@@ -1135,6 +1135,7 @@ impl FilePolicy {
             resource: resource.canonicalize()?,
             user: user.canonicalize()?,
             media_marker: None,
+            network: None,
             windows: std::sync::Arc::new(roots),
         })
     }
