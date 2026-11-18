@@ -892,45 +892,113 @@ pub(super) fn pack(s: &dyn AssetReader, cx: &DecodeContext) -> Result<Vec<Row>> 
     }
     // Native archives can carry an updated fkey. Resolve it from this archive,
     // under the same bounded resource authority, without scanning a directory.
-    if !basic {
-        for (path, name, at, stored, size, compressed, encrypted) in &specs {
-            if !path
-                .rsplit(['/', '\\'])
-                .next()
-                .unwrap_or(path)
-                .contains("pack_keyfile")
-            {
+    // The scan also runs under the basic profile. Native engines read a
+    // keyfile entry raw when no companion fkey exists (its "encrypted" flag
+    // only marks the other entries), so raw, caller-key-decrypted and
+    // basic-decrypted variants are all collected and trusted only after one
+    // of them decodes a real compressed entry below.
+    let mut saw_embedded_keyfile = false;
+    let mut key_candidates: Vec<Vec<u8>> = Vec::new();
+    for (path, name, at, stored, size, compressed, encrypted) in &specs {
+        if !path
+            .rsplit(['/', '\\'])
+            .next()
+            .unwrap_or(path)
+            .contains("pack_keyfile")
+        {
+            continue;
+        }
+        saw_embedded_keyfile = true;
+        ensure!(
+            *size <= cx.limits.max_index_size && *size <= 1 << 20,
+            "QLiE embedded key byte limit"
+        );
+        let raw = index(s, cx, *at, *stored)?;
+        let mut variants = vec![raw];
+        if *encrypted {
+            let one = key1.as_ref().map(|k| k.with_bytes(|k| k.to_vec()));
+            let two = key2.as_ref().map(|k| k.with_bytes(|k| k.to_vec()));
+            variants.push(pack_decrypt(
+                &variants[0],
+                seed,
+                name,
+                one.as_deref(),
+                two.as_deref(),
+            ));
+        }
+        for mut data in variants {
+            if *compressed {
+                data = match pack_decompress(&data, *size as usize) {
+                    Ok(data) => data,
+                    Err(_) => continue,
+                };
+            }
+            if data.len() as u64 == *size {
+                key_candidates.push(data);
+            }
+        }
+    }
+    // Trust is earned, not assumed: an uncompressed keyfile passes the size
+    // check trivially, so every candidate must decode a real compressed
+    // entry before it becomes key1. The smallest compressed entry keeps the
+    // validation cost negligible; encrypted probes discriminate candidates,
+    // plain ones only fall back when no encrypted entry exists.
+    let mut probe: Option<(Vec<u8>, u64, u64, u64, bool)> = None;
+    for want_encrypted in [true, false] {
+        for spec in &specs {
+            let (_, name, at, stored, size, compressed, encrypted) = spec;
+            if !*compressed || *size == 0 || *encrypted != want_encrypted {
                 continue;
             }
-            ensure!(
-                !encrypted || key1.is_some() || key2.is_some(),
-                "QLiE embedded key is encrypted; caller key profile required"
-            );
-            ensure!(
-                *size <= cx.limits.max_index_size && *size <= 1 << 20,
-                "QLiE embedded key byte limit"
-            );
-            let data = index(s, cx, *at, *stored)?;
-            let data = if *encrypted {
-                let one = key1.as_ref().map(|k| k.with_bytes(|k| k.to_vec()));
-                let two = key2.as_ref().map(|k| k.with_bytes(|k| k.to_vec()));
-                pack_decrypt(&data, seed, name, one.as_deref(), two.as_deref())
-            } else {
-                data
+            let better = match &probe {
+                None => true,
+                Some((_, _, _, best_stored, _)) => *stored < *best_stored,
             };
-            let data = if *compressed {
-                pack_decompress(&data, *size as usize)?
-            } else {
-                data
-            };
-            ensure!(data.len() as u64 == *size, "QLiE embedded key size");
-            key1 = Some(crysirror_resource::KeyMaterial::new(data)?);
+            if better {
+                probe = Some((name.clone(), *at, *stored, *size, *encrypted));
+            }
+        }
+        if probe.is_some() {
+            break;
+        }
+    }
+    let probe_data = match &probe {
+        Some((_, at, stored, _, _)) => Some(index(s, cx, *at, *stored)?),
+        None => None,
+    };
+    for candidate in key_candidates {
+        let Ok(material) = crysirror_resource::KeyMaterial::new(candidate) else {
+            continue;
+        };
+        let validated = match (&probe, &probe_data) {
+            (Some((name, _, _, size, encrypted)), Some(raw)) => {
+                let data = if *encrypted {
+                    let one = material.with_bytes(|k| k.to_vec());
+                    let two = key2.as_ref().map(|k| k.with_bytes(|k| k.to_vec()));
+                    pack_decrypt(raw, seed, name, Some(one.as_slice()), two.as_deref())
+                } else {
+                    raw.clone()
+                };
+                match pack_decompress(&data, *size as usize) {
+                    Ok(decoded) => decoded.len() as u64 == *size,
+                    Err(_) => false,
+                }
+            }
+            _ => true,
+        };
+        if validated {
+            key1 = Some(material);
+            break;
         }
     }
     let mut rows = Vec::new();
     for (path, name, at, stored, size, compressed, encrypted) in specs {
-        let plan = if encrypted && (!basic && key1.is_none() && key2.is_none()) {
-            Plan::Unsupported("QLiE encrypted entry requires explicit basic=true or client key1_id/key2_id profile")
+        let plan = if encrypted
+            && key1.is_none()
+            && key2.is_none()
+            && (!basic || saw_embedded_keyfile)
+        {
+            Plan::Unsupported("QLiE encrypted entry needs a decodable embedded keyfile, explicit basic=true without one, or a client key1_id/key2_id profile")
         } else if encrypted || compressed {
             let (k1, k2) = (key1.clone(), key2.clone());
             decode(move |b, e| {

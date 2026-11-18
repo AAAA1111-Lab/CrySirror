@@ -723,13 +723,14 @@ fn qlie_pack_table_names_and_dictionary_compression() {
     t.extend(le(1));
     t.extend(le(0));
     t.extend(le(0));
-    t.extend([0; 28]);
+    t.extend(b"HashVer1.3\0");
+    t.extend([0; 17]);
     t.extend(le(0));
     t.extend([0; 36]);
-    t.extend([0; 256]);
+    t.extend([0; 1024]);
     // A zero seed block has nonzero derive_seed; invert its words so every
     // xor term is zero and the archive seed is explicitly zero.
-    let at = t.len() - 256;
+    let at = t.len() - 1024;
     for i in 0..32 {
         let k = (i as u16 + 1).wrapping_mul(0x0307);
         for j in 0..4 {
@@ -880,7 +881,8 @@ fn qlie_cipher_fixture(body: &[u8]) -> Vec<u8> {
     t.extend(le(0));
     t.extend(le(1));
     t.extend(le(0));
-    t.extend([0; 28]);
+    t.extend(b"HashVer1.3\0");
+    t.extend([0; 17]);
     t.extend(le(0));
     t.extend([0; 36]);
     for i in 0u16..32 {
@@ -889,6 +891,7 @@ fn qlie_cipher_fixture(body: &[u8]) -> Vec<u8> {
             t.extend(k.to_le_bytes());
         }
     }
+    t.extend([0; 768]);
     let mut v = body.to_vec();
     v.extend(t);
     v.extend(b"FilePackVer3.0\0\0");
