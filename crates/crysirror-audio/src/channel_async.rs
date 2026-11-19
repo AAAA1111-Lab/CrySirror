@@ -218,11 +218,16 @@ impl ChannelAudio {
             None
         };
         let budget = self.jobs.budget.clone();
+        // Reservations are worst-case decoded-PCM ceilings, not allocations:
+        // MAX_PCM_FRAMES stereo f32 is 128MB per resident stream (doubled
+        // with an intro), and resident animation sounds legitimately hold
+        // several of them concurrently, so the accounting ceiling must
+        // exceed two resident streams.
         ensure!(
             budget
                 .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n
                     .checked_add(bytes)
-                    .filter(|n| *n <= 512 * 1024 * 1024))
+                    .filter(|n| *n <= 2048 * 1024 * 1024))
                 .is_ok(),
             "channel audio reservation exceeded"
         );
