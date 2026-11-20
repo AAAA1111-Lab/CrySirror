@@ -102,6 +102,7 @@ pub(super) struct AsyncAssets {
     next: u64,
     io: TaskPool,
     cpu: TaskPool,
+    audio: TaskPool,
     entries: BTreeMap<u64, Entry>,
     keys: BTreeMap<(ClientId, AssetKind, String), u64>,
     epochs: BTreeMap<ClientId, u64>,
@@ -110,16 +111,21 @@ pub(super) struct AsyncAssets {
 }
 impl AsyncAssets {
     pub fn new() -> Result<Self> {
-        let cpu = std::thread::available_parallelism()
+        let cores = std::thread::available_parallelism()
             .map_or(2, usize::from)
-            .saturating_sub(2)
-            .clamp(2, 4);
+            .saturating_sub(2);
+        // Image decode/preparation scales with the device's cores; audio
+        // decode previously shared the two-thread IO pool, which starved
+        // realtime preparation on phones with many concurrent streams.
+        let cpu = cores.clamp(2, 6);
+        let audio = cores.clamp(2, 4);
         Ok(Self {
             budget: 256 * 1024 * 1024,
             store: NEXT_STORE.fetch_add(1, Ordering::Relaxed),
             next: 1,
             io: TaskPool::new("assets", 2, 64)?,
             cpu: TaskPool::new("cpu", cpu, 256)?,
+            audio: TaskPool::new("audio", audio, 256)?,
             entries: BTreeMap::new(),
             keys: BTreeMap::new(),
             epochs: BTreeMap::new(),
@@ -301,6 +307,11 @@ impl Assets {
     }
     pub fn cpu_tasks(&self) -> TaskPool {
         self.asynchronous.cpu.clone()
+    }
+    /// Dedicated realtime audio decode/preparation workers, sized for many
+    /// concurrent streams instead of sharing the two-thread IO pool.
+    pub fn audio_tasks(&self) -> TaskPool {
+        self.asynchronous.audio.clone()
     }
     pub fn revision(&self, client: ClientId) -> u64 {
         self.asynchronous.epochs.get(&client).copied().unwrap_or(0)
