@@ -118,7 +118,7 @@ impl AsyncAssets {
         // decode previously shared the two-thread IO pool, which starved
         // realtime preparation on phones with many concurrent streams.
         let cpu = cores.clamp(2, 6);
-        let audio = cores.clamp(2, 4);
+        let audio = cores.clamp(2, 6);
         Ok(Self {
             budget: 256 * 1024 * 1024,
             store: NEXT_STORE.fetch_add(1, Ordering::Relaxed),
