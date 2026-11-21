@@ -34,6 +34,10 @@ pub struct Status {
     pub frames: u64,
     pub attached: bool,
     pub surface_generation: u64,
+    /// PCM output accounting, refreshed with frames; underrun growth marks
+    /// the audible pops produced by producer stalls.
+    pub output_queued: u64,
+    pub output_underrun: u64,
 }
 pub type SurfaceFactory =
     Box<dyn Fn(&wgpu::Instance) -> Result<wgpu::Surface<'static>> + Send + Sync + 'static>;
@@ -108,6 +112,8 @@ impl Session {
                     frames: 0,
                     attached: false,
                     surface_generation: 0,
+                    output_queued: 0,
+                    output_underrun: 0,
                 },
                 surface_request: Some(SurfaceRequest {
                     generation: 1,
@@ -280,6 +286,7 @@ fn prepare(options: &Options, shared: &Shared) -> Result<Core> {
     // invoke desktop subprocess dialogs from a mobile application.
     #[cfg(target_os = "macos")]
     crate::desktop_provider::install(&mut rt, false)?;
+    #[cfg(feature = "engine-siglus")]
     rt.assets
         .decoders
         .register("g00", Arc::new(crysirror_siglus::SiglusImageDecoder))?;
@@ -288,8 +295,12 @@ fn prepare(options: &Options, shared: &Shared) -> Result<Core> {
     // (draining the audio queue into audible underruns). Async asset mode
     // moves decode/preparation onto the cpu pool so the session keeps
     // ticking; the app loop already polls progressive results.
-    rt.assets.set_nonblocking(true);
+    // Audio preparation is realtime from the start. Asset preparation stays
+    // synchronous until the native bootstrap finished: its archive-indexing
+    // loop drives the resource pipeline itself and would never progress in
+    // async mode. run() switches to async assets once bootstrap returns.
     rt.set_audio_nonblocking(true);
+
     let font = options.font.clone().or_else(|| {
         (!rt.project.fonts.contains_key("default"))
             .then(crate::detect::system_font)
@@ -393,6 +404,10 @@ fn attach_surface(
 }
 fn run(options: Options, shared: &Shared) -> Result<()> {
     let mut core = prepare(&options, shared)?;
+    // The bootstrap above indexed the archives synchronously; from here the
+    // tick loop polls progressive results, so asset preparation moves to the
+    // worker pools and stops freezing the shared session thread.
+    core.rt().assets.set_nonblocking(true);
     let mut audio = Audio::new(options.muted);
     let result = (|| {
         let instance =
@@ -646,7 +661,13 @@ fn run(options: Options, shared: &Shared) -> Result<()> {
                 })?;
             renderer.gpu.queue.present(frame);
             frames += 1;
-            shared.state.lock().unwrap().status.frames = frames;
+            {
+                let output = audio.status();
+                let mut m = shared.state.lock().unwrap();
+                m.status.frames = frames;
+                m.status.output_queued = output.queued_frames;
+                m.status.output_underrun = output.underrun_frames;
+            }
         }
         // Surface drops before its retained factory, before the renderer/device.
         drop(attached);
@@ -693,6 +714,8 @@ mod lifecycle_tests {
                         frames: 73,
                         attached: false,
                         surface_generation: 0,
+                        output_queued: 0,
+                        output_underrun: 0,
                     },
                     surface_request: Some(SurfaceRequest {
                         generation: 1,
