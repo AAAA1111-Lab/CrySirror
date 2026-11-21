@@ -7,44 +7,71 @@ rust-version.workspace = true
 description = "Window-independent CrySirror player: engine detection, launch plans, runtime bootstrap and frame materialization (shared by the desktop and console hosts)"
 
 [features]
+# Per-engine compilation: every native engine adapter is behind its own
+# feature so hosts can ship a QLIE-only binary. `default` keeps the upstream
+# all-engines behaviour unchanged.
+default = ["engines-full"]
+engines-full = ["engine-siglus", "engine-krkr", "engine-rfvp", "engine-nscripter", "engine-reallive", "engine-avg32", "engine-bgi", "engine-softpal", "engine-circus", "engine-catsystem2", "engine-majiro", "engine-sugarpot", "engine-nsystem", "engine-systemnnn", "engine-system4", "engine-willplus"]
+engine-siglus = ["dep:crysirror-siglus-integrated"]
+engine-krkr = ["dep:crysirror-krkr", "dep:crysirror-tjs2"]
+engine-rfvp = ["dep:crysirror-rfvp", "dep:crysirror-rfvp-integrated", "dep:crysirror-rfvp-vm"]
+engine-nscripter = ["dep:crysirror-nscripter"]
+engine-reallive = ["dep:crysirror-reallive"]
+engine-avg32 = ["dep:crysirror-avg32"]
+engine-bgi = ["dep:crysirror-bgi-integrated"]
+engine-softpal = ["dep:crysirror-softpal"]
+engine-circus = ["dep:crysirror-circus"]
+engine-catsystem2 = ["dep:crysirror-catsystem2"]
+engine-majiro = ["dep:crysirror-majiro"]
+engine-sugarpot = ["dep:crysirror-sugarpot"]
+engine-nsystem = ["dep:crysirror-nsystem"]
+engine-systemnnn = ["dep:crysirror-system-nnn"]
+engine-system4 = ["dep:crysirror-system4"]
+engine-willplus = ["dep:crysirror-willplus"]
+# nfs/smb keep the plain dependency/feature form: enabling them pulls the
+# optional engine format providers they need.
 nfs = ["crysirror-network/nfs", "crysirror-siglus-integrated/nfs", "crysirror-bgi-integrated/nfs", "crysirror-softpal/nfs", "crysirror-rfvp-integrated/nfs"]
 smb = ["crysirror-network/smb", "crysirror-siglus-integrated/smb", "crysirror-bgi-integrated/smb", "crysirror-softpal/smb", "crysirror-rfvp-integrated/smb"]
 
 [dependencies]
 crysirror-vita-io.workspace = true
 crysirror-qlie = {workspace=true,features=["runtime"]}
-crysirror-sugarpot = {workspace=true,features=["runtime"]}
-crysirror-nsystem = {workspace=true,features=["runtime"]}
-crysirror-reallive.workspace = true
-crysirror-avg32.workspace = true
-crysirror-krkr.workspace = true
-crysirror-rfvp.workspace = true
-crysirror-rfvp-integrated = {path="../crysirror-rfvp-integrated"}
-crysirror-rfvp-vm.workspace = true
-crysirror-siglus-integrated.workspace = true
-crysirror-nscripter.workspace = true
-crysirror-bgi-integrated.workspace = true
-crysirror-softpal.workspace = true
-crysirror-circus = {workspace=true,features=["runtime"]}
-crysirror-catsystem2 = {workspace=true,features=["runtime"]}
-crysirror-majiro = {workspace=true,features=["runtime"]}
-crysirror-system-nnn = {workspace=true,features=["runtime"]}
-crysirror-system4 = {path="../crysirror-system4",features=["runtime"]}
+crysirror-sugarpot = {workspace=true,features=["runtime"],optional=true}
+crysirror-nsystem = {workspace=true,features=["runtime"],optional=true}
+crysirror-reallive = {workspace=true,optional=true}
+crysirror-avg32 = {workspace=true,optional=true}
+crysirror-krkr = {workspace=true,optional=true}
+crysirror-rfvp = {workspace=true,optional=true}
+crysirror-rfvp-integrated = {path="../crysirror-rfvp-integrated",optional=true}
+crysirror-rfvp-vm = {workspace=true,optional=true}
+crysirror-siglus-integrated = {workspace=true,optional=true}
+crysirror-nscripter = {workspace=true,optional=true}
+crysirror-bgi-integrated = {workspace=true,optional=true}
+crysirror-softpal = {workspace=true,optional=true}
+crysirror-circus = {workspace=true,features=["runtime"],optional=true}
+crysirror-catsystem2 = {workspace=true,features=["runtime"],optional=true}
+crysirror-majiro = {workspace=true,features=["runtime"],optional=true}
+crysirror-system-nnn = {workspace=true,features=["runtime"],optional=true}
+crysirror-system4 = {path="../crysirror-system4",features=["runtime"],optional=true}
 crysirror-core.workspace = true
 crysirror-tasks.workspace = true
-crysirror-willplus.workspace = true
+crysirror-willplus = {workspace=true,optional=true}
 crysirror-resource.workspace = true
 crysirror-network = { workspace = true, default-features = false, features = ["http"] }
 crysirror-formats-arc.workspace = true
-crysirror-tjs2.workspace = true
+crysirror-tjs2 = {workspace=true,optional=true}
 crysirror-runtime = { workspace = true, features = ["arc-formats", "blackcyc-formats"] }
 crysirror-wgpu.workspace = true
 crysirror-audio.workspace = true
-crysirror-siglus.workspace = true
+# These three are unused by launch itself (verified: no reference in src/); the
+# hosts that need them (desktop JsHost/g00 decoder/E-mote bridge) declare their
+# own dependency behind the script-js/puppet/engine-siglus features. Optional
+# keeps them out of slim hosts such as the mobile player.
+crysirror-siglus = { workspace = true, optional = true }
 crysirror-engine = { workspace = true, features = ["arc-formats", "blackcyc-formats"] }
 crysirror-puppet.workspace = true
-crysirror-puppet-eluna = { path = "../crysirror-puppet-eluna" }
-crysirror-script-js.workspace = true
+crysirror-puppet-eluna = { path = "../crysirror-puppet-eluna", optional = true }
+crysirror-script-js = { workspace = true, optional = true }
 crysirror-scene.workspace = true
 anyhow.workspace = true
 serde_json.workspace = true

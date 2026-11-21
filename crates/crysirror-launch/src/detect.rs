@@ -5,14 +5,22 @@
 //! protected archives through the shared resource formats to choose their
 //! profile, and produces a typed engine resource plan. Only data is read;
 //! no native executable or external launcher script runs.
+#[cfg(feature = "engine-majiro")]
 mod majiro;
+#[cfg(feature = "engine-systemnnn")]
 mod system_nnn;
+#[cfg(feature = "engine-system4")]
 mod system4;
+#[cfg(feature = "engine-bgi")]
 mod bgi;
+#[cfg(feature = "engine-softpal")]
 mod softpal;
 mod qlie;
+#[cfg(feature = "engine-sugarpot")]
 mod sugarpot;
+#[cfg(feature = "engine-nsystem")]
 mod nsystem;
+#[cfg(feature = "engine-willplus")]
 mod willplus;
 use anyhow::{bail, ensure, Context, Result};
 use serde_json::{json, Value};
@@ -172,6 +180,7 @@ fn detect_layout(dir: &SourcePath) -> Result<Plan> {
         .unwrap_or_else(|| "game".into());
     // CatSystem2 installers can carry the actual capability root in data/.
     // Select it from its own startup/INT content, without executing the wrapper.
+    #[cfg(feature = "engine-catsystem2")]
     for prefix in std::iter::once("").chain(find(&names,"data").map(String::as_str)) {
         let root = dir.join(prefix).canonicalize()?;
         ensure!(root.starts_with(dir.canonicalize()?), "nested game root escapes selected directory");
@@ -190,21 +199,32 @@ fn detect_layout(dir: &SourcePath) -> Result<Plan> {
         if crate::source_path::SourceFile::open(path)?.read_exact(&mut signature).is_err() || signature != *b"KIF\0" { continue; }
         return catsystem2(dir,&local,&name,prefix,&format!("{config}/{startup}"));
     }
+    #[cfg(feature = "engine-system4")]
     if let Some(plan) = system4::detect(dir, &names, &name)? { return Ok(plan); }
+    #[cfg(feature = "engine-majiro")]
     if let Some(plan) = majiro::detect(dir, &names, &name)? { return Ok(plan); }
+    #[cfg(feature = "engine-systemnnn")]
     if let Some(plan) = system_nnn::detect(dir, &names, &name)? { return Ok(plan); }
+    #[cfg(feature = "engine-bgi")]
     if let Some(plan) = bgi::detect(dir,&names,&name)? {return Ok(plan);}
+    #[cfg(feature = "engine-softpal")]
     if let Some(plan) = softpal::detect(dir,&names,&name)? {return Ok(plan);}
     if let Some(plan) = qlie::detect(dir,&names,&name)? {return Ok(plan);}
+    #[cfg(feature = "engine-sugarpot")]
     if let Some(plan) = sugarpot::detect(dir,&names,&name)? {return Ok(plan);}
+    #[cfg(feature = "engine-nsystem")]
     if let Some(plan) = nsystem::detect(dir,&names,&name)? {return Ok(plan);}
+    #[cfg(feature = "engine-willplus")]
     if let Some(plan) = willplus::detect(dir,&names,&name)? {return Ok(plan);}
+    #[cfg(feature = "engine-krkr")]
     if find(&names, "data.xp3").is_some() {
         return krkr(dir, &names, &name);
     }
+    #[cfg(feature = "engine-reallive")]
     if find(&names, "gameexe.ini").is_some() && find(&names, "seen.txt").is_some() {
         return reallive(dir, &names, &name);
     }
+    #[cfg(feature = "engine-avg32")]
     if find(&names, "gameexe.ini").is_some()
         && (find(&names, "pdt").is_some()
             || with_ext(&names, "exe").any(|e| e.to_ascii_lowercase().starts_with("avg32")))
@@ -222,18 +242,22 @@ fn detect_layout(dir: &SourcePath) -> Result<Plan> {
             mounts: Vec::new(),
         });
     }
+    #[cfg(feature = "engine-nscripter")]
     if ["nscript.dat", "pscript.dat", "0.txt", "00.txt"]
         .iter()
         .any(|s| find(&names, s).is_some())
     {
         return nscripter(dir, &names, &name);
     }
+    #[cfg(feature = "engine-siglus")]
     if find(&names, "scene.pck").is_some() {
         return siglus(dir, &names, &name);
     }
+    #[cfg(feature = "engine-rfvp")]
     if with_ext(&names, "hcb").next().is_some() {
         return rfvp(dir, &names, &name);
     }
+    #[cfg(feature = "engine-circus")]
     if let Some(adv) = find(&names, "Advdata") {
         let root = dir.join(adv);
         let entries = listing(&root)?;
@@ -297,6 +321,7 @@ fn detect_layout(dir: &SourcePath) -> Result<Plan> {
             }
         }
     }
+    #[cfg(feature = "engine-circus")]
     if let Some(system)=find(&names,"System.MES") {
         use std::io::Read;
         let mut signature=[0;9];
@@ -311,6 +336,7 @@ fn detect_layout(dir: &SourcePath) -> Result<Plan> {
             });
         }
     }
+    #[cfg(feature = "engine-circus")]
     if let Some(mes)=find(&names,"MES") {
         let scripts=listing(&dir.join(mes))?;
         if let Some(start)=find(&scripts,"start.mes") {
@@ -342,6 +368,7 @@ fn project(name: &str, canvas: [u32; 2], adapter: &str, config: Value) -> Value 
     })
 }
 
+#[cfg(feature = "engine-catsystem2")]
 fn catsystem2(dir:&SourcePath,names:&[String],name:&str,prefix:&str,startup_path:&str)->Result<Plan> {
     {
         use std::io::Read;
@@ -365,6 +392,7 @@ fn catsystem2(dir:&SourcePath,names:&[String],name:&str,prefix:&str,startup_path
 
 /// RealLive: `#SCREENSIZE_MOD` selects the canvas (0 = 640x480, 1 = 800x600,
 /// 999 = explicit size).
+#[cfg(feature = "engine-reallive")]
 fn reallive(dir: &SourcePath, names: &[String], name: &str) -> Result<Plan> {
     let ini = dir.join(find(names, "gameexe.ini").unwrap()).read()?;
     let text = String::from_utf8_lossy(&ini);
@@ -395,6 +423,7 @@ fn reallive(dir: &SourcePath, names: &[String], name: &str) -> Result<Plan> {
 
 // Keep the original voice packs intact. The common resource registry indexes
 // their numbered audio entries; the VM only selects the native pack/sample ID.
+#[cfg(feature = "engine-reallive")]
 fn reallive_voice_mounts(dir: &SourcePath, ini: &[u8]) -> Result<Vec<ArchiveMount>> {
     use crysirror_reallive::vm::{Gameexe, Nls};
     let exe = Gameexe::from_bytes(ini, Nls::Sjis);
@@ -413,6 +442,7 @@ fn reallive_voice_mounts(dir: &SourcePath, ini: &[u8]) -> Result<Vec<ArchiveMoun
     voice_packs_in(dir, &root, &[dir.to_path_buf(), folder])
 }
 
+#[cfg(feature = "engine-reallive")]
 fn voice_packs_in(dir: &SourcePath, root: &SourcePath, folders: &[SourcePath]) -> Result<Vec<ArchiveMount>> {
     let mut packs = std::collections::BTreeMap::new();
     for folder in folders {
@@ -436,6 +466,7 @@ fn voice_packs_in(dir: &SourcePath, root: &SourcePath, folders: &[SourcePath]) -
     Ok(packs.into_iter().map(|(source, format)| ArchiveMount { fallback:false, target: source.clone(), source, options: json!({"format":format}) }).collect())
 }
 
+#[cfg(feature = "engine-krkr")]
 fn krkr(dir: &SourcePath, names: &[String], name: &str) -> Result<Plan> {
     use krkr_probe::*;
     let exe = main_exe(dir, names).context("KiriKiri game without an executable")?;
@@ -497,6 +528,7 @@ fn krkr(dir: &SourcePath, names: &[String], name: &str) -> Result<Plan> {
 /// with the protection profile that startup detection selects and returns
 /// `archive:entry: line` for each script line (or compiled-TJS2 UTF-16
 /// constant) containing `needle`. Reads only; nothing leaves the caller.
+#[cfg(feature = "engine-krkr")]
 pub fn kirikiri_script_search(dir: &Path, needle: &str, limit: usize) -> Result<Vec<String>> {
     use crysirror_resource::read_all;
     use krkr_probe::*;
@@ -594,6 +626,7 @@ pub fn kirikiri_script_search(dir: &Path, needle: &str, limit: usize) -> Result<
     Ok(out)
 }
 
+#[cfg(feature = "engine-krkr")]
 mod krkr_probe {
     use super::*;
     use crysirror_core::{service::AssetReader, state::ClientId};
@@ -934,6 +967,7 @@ mod krkr_probe {
 
 /// Read bounded launch metadata, never an entire archive. A symlink companion
 /// still has to resolve inside the selected game's capability root.
+#[cfg(any(feature = "engine-nscripter", feature = "engine-rfvp", feature = "engine-siglus"))]
 fn read_bounded(dir: &SourcePath, path: &str, limit: usize) -> Result<Vec<u8>> {
     use std::io::Read;
     let full = dir.join(path).canonicalize()?;
@@ -953,6 +987,7 @@ fn read_bounded(dir: &SourcePath, path: &str, limit: usize) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
+#[cfg(feature = "engine-nscripter")]
 fn nscripter(dir: &SourcePath, names: &[String], name: &str) -> Result<Plan> {
     let script = ["0.txt", "00.txt", "nscript.dat", "pscript.dat"]
         .into_iter()
@@ -1038,6 +1073,7 @@ fn nscripter(dir: &SourcePath, names: &[String], name: &str) -> Result<Plan> {
 
 /// Native ONS header convention: the first semicolon configuration line,
 /// with optional '$', selects logical resolution (ScriptHandler.cpp 1175+).
+#[cfg(feature = "engine-nscripter")]
 fn nscript_canvas(bytes: &[u8]) -> Result<[u32; 2]> {
     let prefix = &bytes[..bytes.len().min(65536)];
     let Some(start) = prefix.iter().position(|b| *b == b';') else {
@@ -1105,6 +1141,7 @@ fn nscript_canvas(bytes: &[u8]) -> Result<[u32; 2]> {
     Ok(canvas)
 }
 
+#[cfg(feature = "engine-rfvp")]
 fn rfvp(dir: &SourcePath, names: &[String], name: &str) -> Result<Plan> {
     let scripts: Vec<_> = with_ext(names, "hcb").collect();
     ensure!(
@@ -1138,6 +1175,7 @@ fn rfvp(dir: &SourcePath, names: &[String], name: &str) -> Result<Plan> {
     })
 }
 
+#[cfg(feature = "engine-siglus")]
 fn siglus(dir: &SourcePath, names: &[String], name: &str) -> Result<Plan> {
     use crysirror_siglus_integrated::{
         gameexe::{decode_gameexe_dat_bytes, GameexeConfig},
@@ -1227,6 +1265,7 @@ pub fn system_font() -> Option<PathBuf> {
 mod tests {
     use super::*;
 
+    #[cfg(feature = "engine-reallive")]
     #[test]
     fn reallive_voice_archives_use_shared_mounts_without_extraction() {
         let dir=tempfile::tempdir().unwrap();
@@ -1249,6 +1288,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "engine-catsystem2")]
     fn cat_startup_fixture(root:&Path) {
         std::fs::create_dir_all(root.join("config")).unwrap();
         std::fs::write(root.join("config/startup.xml"),b"<document><SCREEN><width>640</width><height>360</height><v_width>1280</v_width><v_height>720</v_height></SCREEN><SCRIPT><start>kcs.int/main.kcs</start></SCRIPT><ETC><heap>4096</heap></ETC></document>").unwrap();
@@ -1256,6 +1296,7 @@ mod tests {
         std::fs::write(root.join("cs2.exe"),b"MZ").unwrap();
     }
 
+    #[cfg(feature = "engine-system4")]
     #[test]
     fn system4_detection_builds_original_nested_ini_plan_without_unpacking() {
         let dir = tempfile::tempdir().unwrap();
@@ -1279,6 +1320,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "engine-catsystem2")]
     #[test]
     fn catsystem2_detection_selects_original_nested_capability_and_startup() {
         let dir=tempfile::tempdir().unwrap();
@@ -1301,8 +1343,8 @@ mod tests {
         }
     }
 
+    #[cfg(all(unix, feature = "engine-catsystem2"))]
     #[test]
-    #[cfg(unix)]
     fn catsystem2_evidence_cannot_escape_its_selected_client_root() {
         let dir=tempfile::tempdir().unwrap();
         cat_startup_fixture(&dir.path().join("data"));
@@ -1312,6 +1354,7 @@ mod tests {
         assert!(detect(dir.path()).unwrap_err().to_string().contains("escapes client capability root"));
     }
 
+    #[cfg(feature = "engine-circus")]
     #[test]
     fn circus_recognition_selects_only_the_available_native_profile() {
         let dir = tempfile::tempdir().unwrap();
@@ -1346,6 +1389,7 @@ mod tests {
             .contains("no supported game engine"));
     }
 
+    #[cfg(feature = "engine-nscripter")]
     #[test]
     fn native_header_and_unicode_paths_are_bounded() {
         assert_eq!(
@@ -1372,6 +1416,7 @@ mod tests {
         assert_eq!(with_ext(&names, "xp3").count(), 1);
     }
 
+    #[cfg(feature = "engine-nscripter")]
     #[test]
     fn nscripter_plan_mounts_original_archives_and_keeps_native_precedence() {
         let dir = tempfile::tempdir().unwrap();
@@ -1410,7 +1455,7 @@ mod tests {
         );
     }
 
-    #[cfg(unix)]
+    #[cfg(all(unix, any(feature = "engine-nscripter", feature = "engine-rfvp", feature = "engine-siglus")))]
     #[test]
     fn launch_metadata_cannot_escape_selected_folder() {
         let dir = tempfile::tempdir().unwrap();
@@ -1423,6 +1468,7 @@ mod tests {
         assert!(read_bounded(&SourcePath::local(dir.path()), "large", 8).is_err());
     }
 
+    #[cfg(feature = "engine-nscripter")]
     #[test]
     fn renamed_image_cannot_be_selected_as_native_script() {
         let dir = tempfile::tempdir().unwrap();
@@ -1435,6 +1481,7 @@ mod tests {
         assert!(error.contains("image/png"), "{error}");
     }
 
+    #[cfg(feature = "engine-krkr")]
     #[test]
     fn installed_player_selects_native_production_mode_before_game_scripts() {
         let names = vec!["data.xp3".to_owned()];

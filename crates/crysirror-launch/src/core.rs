@@ -28,57 +28,86 @@ impl Core {
 pub fn adapter_registry() -> Result<AdapterRegistry> {
     #[allow(unused_mut)]
     let mut registry = AdapterRegistry::default();
+    // QLIE is always available; every other engine is feature-gated so a
+    // host can compile a QLIE-only player.
+    #[cfg(feature = "engine-siglus")]
     crysirror_siglus_integrated::register(&mut registry)?;
+    #[cfg(feature = "engine-reallive")]
     crysirror_reallive::register(&mut registry)?;
+    #[cfg(feature = "engine-krkr")]
     crysirror_krkr::register(&mut registry)?;
+    #[cfg(feature = "engine-rfvp")]
     crysirror_rfvp_integrated::register(&mut registry)?;
+    #[cfg(feature = "engine-nscripter")]
     crysirror_nscripter::register(&mut registry)?;
+    #[cfg(feature = "engine-bgi")]
     crysirror_bgi_integrated::register(&mut registry)?;
+    #[cfg(feature = "engine-softpal")]
     crysirror_softpal::register(&mut registry)?;
+    #[cfg(feature = "engine-circus")]
     crysirror_circus::register(&mut registry)?;
+    #[cfg(feature = "engine-catsystem2")]
     crysirror_catsystem2::register(&mut registry)?;
+    #[cfg(feature = "engine-majiro")]
     crysirror_majiro::adapter::register(&mut registry)?;
     crysirror_qlie::adapter::register(&mut registry)?;
+    #[cfg(feature = "engine-sugarpot")]
     crysirror_sugarpot::register(&mut registry)?;
+    #[cfg(feature = "engine-nsystem")]
     crysirror_nsystem::register(&mut registry)?;
+    #[cfg(feature = "engine-systemnnn")]
     crysirror_system_nnn::installed::register(&mut registry)?;
+    #[cfg(feature = "engine-system4")]
     crysirror_system4::factory::register(&mut registry)?;
+    #[cfg(feature = "engine-avg32")]
     crysirror_avg32::register(&mut registry)?;
+    #[cfg(feature = "engine-willplus")]
     crysirror_willplus::adapter::register(&mut registry)?;
     Ok(registry)
 }
 pub fn load_project(path: &Path) -> Result<Project> {
     let project = Project::load(path)?;
+    #[cfg(feature = "engine-system4")]
     for client in project.clients.iter().filter(|client|client.adapter=="system4") {
         serde_json::from_value::<crysirror_system4::worker_adapter::Config>(client.config.clone())?.validate()?;
     }
+    #[cfg(feature = "engine-systemnnn")]
     for client in project.clients.iter().filter(|client|client.adapter=="system-nnn") {
         serde_json::from_value::<crysirror_system_nnn::installed::Config>(client.config.clone())?.validate()?;
     }
+    #[cfg(feature = "engine-willplus")]
     for c in project.clients.iter().filter(|c| c.adapter == "willplus") {
         serde_json::from_value::<crysirror_willplus::adapter::Config>(c.config.clone())?.validate()?;
     }
+    #[cfg(feature = "engine-krkr")]
     for c in project.clients.iter().filter(|c| c.adapter == "krkr") {
         serde_json::from_value::<crysirror_krkr::Config>(c.config.clone())?.validate()?;
     }
+    #[cfg(feature = "engine-rfvp")]
     for c in project.clients.iter().filter(|c| c.adapter == "rfvp") {
         serde_json::from_value::<crysirror_rfvp_integrated::Config>(c.config.clone())?.validate()?;
     }
+    #[cfg(feature = "engine-reallive")]
     for c in project.clients.iter().filter(|c| c.adapter == "reallive") {
         serde_json::from_value::<crysirror_reallive::Config>(c.config.clone())?.validate()?;
     }
+    #[cfg(feature = "engine-nscripter")]
     for c in project.clients.iter().filter(|c| c.adapter == "nscripter") {
         serde_json::from_value::<crysirror_nscripter::Config>(c.config.clone())?.validate()?;
     }
+    #[cfg(feature = "engine-circus")]
     for c in project.clients.iter().filter(|c| c.adapter == "circus") {
         crysirror_circus::Config::from_execution_value(c.config.clone())?;
     }
+    #[cfg(feature = "engine-catsystem2")]
     for c in project.clients.iter().filter(|c| c.adapter == "catsystem2") {
         serde_json::from_value::<crysirror_catsystem2::Config>(c.config.clone())?.validate()?;
     }
+    #[cfg(feature = "engine-majiro")]
     for c in project.clients.iter().filter(|c| c.adapter == "majiro") {
         serde_json::from_value::<crysirror_majiro::adapter::Config>(c.config.clone())?.validate()?;
     }
+    #[cfg(feature = "engine-avg32")]
     for c in project.clients.iter().filter(|c| c.adapter == "avg32") {
         serde_json::from_value::<crysirror_avg32::Config>(c.config.clone())?.validate()?;
     }

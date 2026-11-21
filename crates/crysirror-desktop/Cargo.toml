@@ -16,48 +16,74 @@ path = "src/main.rs"
 # Every native VM and format provider is linked unconditionally: a plain
 # `cargo build` is the complete player, including nfs:// and smb:// game
 # sources on the host. Only host-device choices remain optional.
-default = ["audio", "gamepad", "nfs", "smb"]
+# `engines-full` forwards each per-engine feature to crysirror-launch, which
+# owns the engine adapters; hosts that want a slimmer binary (e.g. mobile)
+# build with default-features = false and pick their engines explicitly.
+default = ["audio", "gamepad", "nfs", "smb", "script-js", "puppet", "engines-full"]
 audio = ["crysirror-audio/cpal-output"]
 gamepad = ["dep:gilrs"]
+script-js = ["dep:crysirror-script-js"]
+puppet = ["dep:crysirror-puppet", "dep:crysirror-puppet-eluna"]
+engines-full = ["crysirror-launch/engines-full", "engine-siglus", "engine-krkr", "engine-rfvp", "engine-nscripter", "engine-reallive", "engine-avg32", "engine-bgi", "engine-softpal", "engine-circus", "engine-catsystem2", "engine-majiro", "engine-sugarpot", "engine-nsystem", "engine-systemnnn", "engine-system4", "engine-willplus"]
+engine-siglus = ["crysirror-launch/engine-siglus", "dep:crysirror-siglus"]
+engine-krkr = ["crysirror-launch/engine-krkr"]
+engine-rfvp = ["crysirror-launch/engine-rfvp"]
+engine-nscripter = ["crysirror-launch/engine-nscripter"]
+engine-reallive = ["crysirror-launch/engine-reallive"]
+engine-avg32 = ["crysirror-launch/engine-avg32"]
+engine-bgi = ["crysirror-launch/engine-bgi"]
+engine-softpal = ["crysirror-launch/engine-softpal"]
+engine-circus = ["crysirror-launch/engine-circus"]
+engine-catsystem2 = ["crysirror-launch/engine-catsystem2"]
+engine-majiro = ["crysirror-launch/engine-majiro"]
+engine-sugarpot = ["crysirror-launch/engine-sugarpot"]
+engine-nsystem = ["crysirror-launch/engine-nsystem"]
+engine-systemnnn = ["crysirror-launch/engine-systemnnn"]
+engine-system4 = ["crysirror-launch/engine-system4"]
+engine-willplus = ["crysirror-launch/engine-willplus"]
 nfs = ["crysirror-launch/nfs", "crysirror-siglus-integrated/nfs", "crysirror-bgi-integrated/nfs", "crysirror-softpal/nfs", "crysirror-rfvp-integrated/nfs"]
 smb = ["crysirror-launch/smb", "crysirror-siglus-integrated/smb", "crysirror-bgi-integrated/smb", "crysirror-softpal/smb", "crysirror-rfvp-integrated/smb"]
 acoustics-obvhs = ["crysirror-engine/acoustics-obvhs"]
 
 [dependencies]
-crysirror-launch.workspace = true
+# Launch's per-engine features are forwarded explicitly above; its default
+# (`engines-full`) must stay off here so default-features=false hosts (mobile)
+# compile QLIE-only. A direct path table (like rfvp-integrated/system4 above)
+# is required: workspace inheritance cannot turn launch's own defaults off.
+crysirror-launch = { path = "../crysirror-launch", default-features = false }
 crysirror-library.workspace = true
 crysirror-qlie = {workspace=true,features=["runtime"]}
-crysirror-sugarpot = {workspace=true,features=["runtime"]}
-crysirror-reallive.workspace = true
-crysirror-avg32.workspace = true
-crysirror-krkr.workspace = true
-crysirror-rfvp.workspace = true
-crysirror-rfvp-integrated = {path="../crysirror-rfvp-integrated"}
-crysirror-rfvp-vm.workspace = true
-crysirror-siglus-integrated.workspace = true
-crysirror-nscripter.workspace = true
-crysirror-bgi-integrated.workspace = true
-crysirror-softpal.workspace = true
-crysirror-circus = {workspace=true,features=["runtime"]}
-crysirror-catsystem2 = {workspace=true,features=["runtime"]}
-crysirror-majiro = {workspace=true,features=["runtime"]}
-crysirror-system-nnn = {workspace=true,features=["runtime"]}
-crysirror-system4 = {path="../crysirror-system4",features=["runtime"]}
+crysirror-sugarpot = {workspace=true,features=["runtime"],optional=true}
+crysirror-reallive = {workspace=true,optional=true}
+crysirror-avg32 = {workspace=true,optional=true}
+crysirror-krkr = {workspace=true,optional=true}
+crysirror-rfvp = {workspace=true,optional=true}
+crysirror-rfvp-integrated = {path="../crysirror-rfvp-integrated",optional=true}
+crysirror-rfvp-vm = {workspace=true,optional=true}
+crysirror-siglus-integrated = {workspace=true,optional=true}
+crysirror-nscripter = {workspace=true,optional=true}
+crysirror-bgi-integrated = {workspace=true,optional=true}
+crysirror-softpal = {workspace=true,optional=true}
+crysirror-circus = {workspace=true,features=["runtime"],optional=true}
+crysirror-catsystem2 = {workspace=true,features=["runtime"],optional=true}
+crysirror-majiro = {workspace=true,features=["runtime"],optional=true}
+crysirror-system-nnn = {workspace=true,features=["runtime"],optional=true}
+crysirror-system4 = {path="../crysirror-system4",features=["runtime"],optional=true}
 crysirror-core.workspace = true
 crysirror-tasks.workspace = true
-crysirror-willplus.workspace = true
+crysirror-willplus = {workspace=true,optional=true}
 crysirror-resource.workspace = true
 crysirror-network = { workspace = true, features = ["smb", "nfs", "http"] }
 crysirror-formats-arc.workspace = true
-crysirror-tjs2.workspace = true
+crysirror-tjs2 = {workspace=true,optional=true}
 crysirror-runtime = { workspace = true, features = ["arc-formats", "blackcyc-formats"] }
 crysirror-wgpu.workspace = true
 crysirror-audio.workspace = true
-crysirror-siglus.workspace = true
+crysirror-siglus = {workspace=true,optional=true}
 crysirror-engine = { workspace = true, features = ["arc-formats", "blackcyc-formats"] }
-crysirror-puppet.workspace = true
-crysirror-puppet-eluna = { path = "../crysirror-puppet-eluna" }
-crysirror-script-js.workspace = true
+crysirror-puppet = {workspace=true,optional=true}
+crysirror-puppet-eluna = { path = "../crysirror-puppet-eluna", optional = true }
+crysirror-script-js = {workspace=true,optional=true}
 winit.workspace = true
 wgpu.workspace = true
 pollster.workspace = true
