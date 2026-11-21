@@ -82,7 +82,7 @@ impl Compositor {
         let pipeline = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("subtree crossfade"),
             layout: Some(&pl),
-            cache: None,
+            cache: gpu.pipeline_cache.as_ref(),
             vertex: wgpu::VertexState {
                 module: &shader,
                 entry_point: Some("vs_main"),

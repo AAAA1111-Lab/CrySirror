@@ -300,6 +300,17 @@ fn prepare(options: &Options, shared: &Shared) -> Result<Core> {
     // loop drives the resource pipeline itself and would never progress in
     // async mode. run() switches to async assets once bootstrap returns.
     rt.set_audio_nonblocking(true);
+    // Persisted GPU pipeline cache: the Adreno driver recompiles every
+    // pipeline at creation (seconds each), so the cached driver programs are
+    // loaded before the renderer exists and saved after the first frame.
+    if let Some(path) = options
+        .state_dir
+        .parent()
+        .map(|p| p.join("pipeline_cache.bin"))
+    {
+        let data = std::fs::read(&path).ok();
+        crysirror_wgpu::configure_pipeline_cache(data, Some(path));
+    }
 
     let font = options.font.clone().or_else(|| {
         (!rt.project.fonts.contains_key("default"))
@@ -722,6 +733,9 @@ fn run(options: Options, shared: &Shared) -> Result<()> {
                 slow_note(&state_dir, "render", render_stage.elapsed());
             }
             frames += 1;
+            if frames == 1 {
+                crysirror_wgpu::save_pipeline_cache(&renderer.gpu);
+            }
             {
                 let output = audio.status();
                 let mut m = shared.state.lock().unwrap();
