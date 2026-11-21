@@ -16,7 +16,10 @@ use std::{
     time::Duration,
 };
 pub const OUTPUT_RATE: u32 = 48_000;
-pub const OUTPUT_CAPACITY: usize = OUTPUT_RATE as usize / 4;
+/// Two seconds of queued PCM. The producer is the session loop, whose ticks
+/// can stall for seconds while assets prepare inline; a quarter-second queue
+/// drained into audible underruns on phones during every scene or menu load.
+pub const OUTPUT_CAPACITY: usize = OUTPUT_RATE as usize * 2;
 #[derive(Clone, Copy)]
 struct Packet {
     epoch: u64,
