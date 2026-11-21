@@ -600,6 +600,13 @@ impl App {
             self.input.buttons_down &= !bit;
         }
     }
+    /// Slow-stage evidence for the desktop loop (>=100ms), mirroring the
+    /// mobile perf.log instrumentation.
+    fn perf_log(stage: &str, elapsed: std::time::Duration) {
+        if elapsed >= std::time::Duration::from_millis(100) {
+            log::warn!(target: "perfdesktop", "slow {stage}: {}ms", elapsed.as_millis());
+        }
+    }
     fn redraw(&mut self, el: &ActiveEventLoop) -> Result<()> {
         let profiler = self.core.rt().profiler.clone();
         let _redraw_span = profiler.span(profiler.frame(), "desktop.redraw");
@@ -670,14 +677,18 @@ impl App {
             #[cfg(feature="gamepad")]
             if let Some(gamepad)=&self.gamepad{sources.controller_backend=true;sources.controllers=gamepad.controller_samples();}
             self.core.rt().host.publish_input_sources(sources)?;
+            let tick_stage = std::time::Instant::now();
             self.core.begin_tick(
                 &mut self.audio,
                 if self.presented == 0 { 0 } else { ms },
                 frame_input,
             )?;
+            Self::perf_log("begin_tick", tick_stage.elapsed());
             self.input.buttons_pressed = 0;
         }
+        let mat_stage = std::time::Instant::now();
         materialize_canvases(&mut w.renderer, self.core.rt())?;
+        Self::perf_log("materialize", mat_stage.elapsed());
         let canvas=self.core.rt().project.canvas;
         self.text_input.sync(&w.window,&mut self.core.rt().host,canvas,[w.config.width,w.config.height])?;
         self.core.rt().host.engine.ui.pointer_surface=[w.config.width,w.config.height];
@@ -688,7 +699,9 @@ impl App {
             outer_size:[w.window.outer_size().width,w.window.outer_size().height],
             outer_position:w.window.outer_position().ok().map(|p|[p.x,p.y]),
         });
+        let poll_stage = std::time::Instant::now();
         let tick_ready=self.core.poll_tick(&mut self.audio)?;
+        Self::perf_log("poll_tick", poll_stage.elapsed());
         // Cursor visibility/animation follows live input even when a native
         // resource continuation is holding the scene presentation fence.
         if let Some((_, visible)) = self.core.rt().host.engine.ui.cursor {
@@ -773,6 +786,7 @@ impl App {
         }
         // Always submit the first picture: startup time must not depend on a
         // bitmap callback finishing before the window has ever presented.
+        let snap_stage = std::time::Instant::now();
         if w.pending_snapshot.is_none()
             && (w.render_snapshot.is_none() || !rt.presentation_pending())
         {
@@ -784,6 +798,7 @@ impl App {
                 w.pending_snapshot = None;
             }
         }
+        Self::perf_log("snapshot", snap_stage.elapsed());
         let Some(snapshot) = &w.render_snapshot else {
             return Ok(());
         };
@@ -809,6 +824,7 @@ impl App {
             }
         };
         drop(acquire_span);
+        let render_stage = std::time::Instant::now();
         let view = frame.texture.create_view(&Default::default());
         let rt = self.core.rt();
         w.renderer.set_presentation_scale(rt.host.engine.ui.presentation_scale.map(|(_,mode)|mode).unwrap_or_default());
@@ -841,6 +857,7 @@ impl App {
             let _present_span = profiler.span(profiler.frame(), "desktop.present");
             w.renderer.gpu.queue.present(frame);
         }
+        Self::perf_log("render_present", render_stage.elapsed());
         if reconfigure {
             w.surface.configure(&w.renderer.gpu.device, &w.config);
         }
