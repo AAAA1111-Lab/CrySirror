@@ -9,6 +9,14 @@ use std::{
         Arc, Mutex, OnceLock,
     },
 };
+/// The desktop dependency graph carries winit's android-native-activity
+/// glue, which leaves android_main undefined for the app to provide. The
+/// mobile shell is a Java activity (the surface arrives over JNI) and never
+/// runs a NativeActivity lifecycle, so an empty definition only satisfies
+/// the dynamic linker.
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "C" fn android_main(_state: *mut c_void) {}
 static NEXT: AtomicU64 = AtomicU64::new(1);
 static SESSIONS: OnceLock<Mutex<BTreeMap<u64, Arc<Session>>>> = OnceLock::new();
 fn sessions() -> &'static Mutex<BTreeMap<u64, Arc<Session>>> {
