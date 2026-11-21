@@ -1,4 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
+// Android shell for the retained session player. Fixed sensor landscape,
+// immersive edge-to-edge presentation and a full-bleed capped render surface.
+// Everything engine-side (QLIE adapter, VM, resources, script processing)
+// stays behind the Native C/JNI boundary: initialize/probe/start/attach/
+// detach/command/destroy. The shell only owns surface lifecycle, input
+// mapping, orientation policy and game-folder import.
 package org.crysirror.player;
 import android.app.Activity;
 import android.os.*;
@@ -41,6 +47,11 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
     private long importBytes;
     private long down;
     private float px, py;
+    private long lastBackTap;
+    /// Render buffer cap on the long edge. The SurfaceView itself stays
+    /// full-bleed and the compositor scales the fixed-size buffer; raise or
+    /// lower this single constant to trade sharpness for GPU time.
+    private static final int RENDER_LONG_EDGE_CAP = 1600;
     private final Runnable poll = new Runnable() { public void run() {
         if (session != 0) {
             JSONObject r = command(object("op","status"));
@@ -63,6 +74,12 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
     JSONObject command(JSONObject request) {return session==0 ? new JSONObject() : parse(Native.command(session,request.toString()));}
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            WindowManager.LayoutParams attributes = getWindow().getAttributes();
+            attributes.layoutInDisplayCutoutMode =
+                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+            getWindow().setAttributes(attributes);
+        }
         game=getPreferences(0).getString("game",null);
         JSONObject init=parse(Native.initialize(getApplicationContext()));
         RetainedSession retained=(RetainedSession)getLastNonConfigurationInstance();
@@ -82,8 +99,8 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
     }
     void library() {
         stop();playing=false;
+        applySystemBars();
         LinearLayout root=layout();
-        ImageView icon=new ImageView(this);icon.setImageResource(org.crysirror.player.R.mipmap.ic_launcher);root.addView(icon,new LinearLayout.LayoutParams(128,128));
         TextView title=new TextView(this);title.setText("CrySirror");title.setTextSize(30);root.addView(title);
         status=new TextView(this);status.setText("Choose a game folder to import into application storage.");root.addView(status);
         nls=new Spinner(this);root.addView(nls);
@@ -113,9 +130,21 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
     }
     void showPlayer() {
         playing=true;
-        LinearLayout root=layout();
-        status=new TextView(this);status.setText("Loading…");root.addView(status);
-        SurfaceView view=new SurfaceView(this);root.addView(view,new LinearLayout.LayoutParams(-1,0,1));activeSurface=view.getHolder();activeSurface.addCallback(this);
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        applySystemBars();
+        FrameLayout root=new FrameLayout(this);
+        setContentView(root);
+        SurfaceView view=new SurfaceView(this);
+        root.addView(view,new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT,FrameLayout.LayoutParams.MATCH_PARENT));
+        activeSurface=view.getHolder();activeSurface.addCallback(this);
+        status=new TextView(this);status.setText("Loading…");
+        status.setTextColor(0xFFFFFFFF);status.setBackgroundColor(0x88000000);
+        status.setPadding(12,8,12,8);
+        FrameLayout.LayoutParams overlay=new FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.WRAP_CONTENT,FrameLayout.LayoutParams.WRAP_CONTENT,
+            Gravity.BOTTOM|Gravity.START);
+        overlay.leftMargin=16;overlay.bottomMargin=16;
+        root.addView(status,overlay);
         view.setOnTouchListener((v,event)-> {
             if(!playing || view.getHolder()!=activeSurface)return false;
             // Input x/y are surface pixels; the view can be larger than the
@@ -128,20 +157,39 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
             if(pressed)down|=1L<<16;else down&=~(1L<<16);
             command(object("op","input","x",px,"y",py,"down",down));return true;
         });
-        button(root,"Menu",()-> {command(object("op","input","x",px,"y",py,"down",1L<<17));command(object("op","input","x",px,"y",py,"down",0));});
-        button(root,"Close game",()->command(object("op","close")));
-        button(root,"Library",this::library);
+    }
+    /// Immersive edge-to-edge: hide system bars while a game is on screen and
+    /// re-apply after dialogs or focus changes. Transient bars on swipe.
+    void applySystemBars() {
+        View decor=getWindow().getDecorView();
+        if(Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            getWindow().setDecorFitsSystemWindows(playing);
+            WindowInsetsController controller=getWindow().getInsetsController();
+            if(controller!=null) {
+                if(playing) {
+                    controller.hide(WindowInsets.Type.systemBars());
+                    controller.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+                } else controller.show(WindowInsets.Type.systemBars());
+            }
+        } else {
+            int flags=View.SYSTEM_UI_FLAG_LAYOUT_STABLE|View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION|View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN;
+            if(playing) flags|=View.SYSTEM_UI_FLAG_HIDE_NAVIGATION|View.SYSTEM_UI_FLAG_FULLSCREEN|View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY;
+            decor.setSystemUiVisibility(flags);
+        }
+    }
+    @Override public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if(hasFocus)applySystemBars();
     }
     @Override public void surfaceCreated(SurfaceHolder holder) {if(holder==activeSurface)surfaces.put(holder,new SurfaceBinding());}
     @Override public void surfaceChanged(SurfaceHolder holder,int format,int width,int height) {
         if(!playing || holder!=activeSurface) return;
-        // Render at most ~1600px on the long edge: the engine upscales its
-        // canvas into the surface anyway, and full-display surfaces cost 2-3x
-        // the GPU time on modern phones for no visible gain. setFixedSize
-        // re-enters this callback with the capped size.
+        // The surface buffer stays below the render cap while the SurfaceView
+        // itself remains full-bleed; setFixedSize re-enters this callback with
+        // the capped size.
         int max=Math.max(width,height);
-        if(max>1600){
-            int cw=(int)Math.round(width*1600.0/max);int ch=(int)Math.round(height*1600.0/max);
+        if(max>RENDER_LONG_EDGE_CAP){
+            int cw=(int)Math.round(width*(double)RENDER_LONG_EDGE_CAP/max);int ch=(int)Math.round(height*(double)RENDER_LONG_EDGE_CAP/max);
             holder.setFixedSize(cw-(cw&1),ch-(ch&1));
             return;
         }
@@ -172,6 +220,7 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
         // Clear the Java handle first: callbacks caused by removing the view
         // cannot detach/destroy a subsequently selected game.
         long old=session;session=0;activeSurface=null;down=0;
+        getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         boolean transferred=retainedProcessSession!=null && retainedProcessSession.id==old && sessionOwner.get()!=this;
         if(old!=0 && !transferred)Native.destroy(old);
         if(!transferred && retainedProcessSession!=null && retainedProcessSession.id==old)retainedProcessSession=null;
@@ -193,7 +242,7 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
         long mask=keyMask(key);if(playing && mask!=0) {down&=~mask;command(object("op","input","x",px,"y",py,"down",down));return true;}return super.onKeyUp(key,event);
     }
     @Override protected void onPause() {resumed=false;down=0;command(object("op","pause","paused",true));super.onPause();}
-    @Override protected void onResume() {super.onResume();resumed=true;command(object("op","pause","paused",false));}
+    @Override protected void onResume() {super.onResume();resumed=true;command(object("op","pause","paused",false));applySystemBars();}
     @Override public Object onRetainNonConfigurationInstance() {
         retainSession();return new RetainedSession(session,game,selectedNls,playing);
     }
@@ -206,7 +255,20 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
         if(isFinishing())stop();else retainSession();
         io.shutdownNow();super.onDestroy();
     }
-    @Override public void onBackPressed() {if(playing) {command(object("op","input","x",px,"y",py,"down",1L<<17));command(object("op","input","x",px,"y",py,"down",0));}else super.onBackPressed();}
+    @Override public void onBackPressed() {
+        if(!playing) {super.onBackPressed();return;}
+        // Single back: in-game menu (native bit 17). Double back within the
+        // window returns to the library and releases the session cleanly.
+        long now=System.currentTimeMillis();
+        if(now-lastBackTap<650) {
+            lastBackTap=0;
+            library();
+            return;
+        }
+        lastBackTap=now;
+        command(object("op","input","x",px,"y",py,"down",1L<<17));
+        command(object("op","input","x",px,"y",py,"down",0));
+    }
     @Override protected void onActivityResult(int request,int result,Intent data) {
         super.onActivityResult(request,result,data);
         if(request!=1 || result!=RESULT_OK || data==null || data.getData()==null)return;
