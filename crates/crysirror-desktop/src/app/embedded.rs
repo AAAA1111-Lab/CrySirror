@@ -283,6 +283,12 @@ fn prepare(options: &Options, shared: &Shared) -> Result<Core> {
     rt.assets
         .decoders
         .register("g00", Arc::new(crysirror_siglus::SiglusImageDecoder))?;
+    // Mobile sessions share one worker thread for VM/render/audio; inline
+    // asset decode freezes that loop for seconds on scene and menu changes
+    // (draining the audio queue into audible underruns). Async asset mode
+    // moves decode/preparation onto the cpu pool so the session keeps
+    // ticking; the app loop already polls progressive results.
+    rt.assets.set_nonblocking(true);
     rt.set_audio_nonblocking(true);
     let font = options.font.clone().or_else(|| {
         (!rt.project.fonts.contains_key("default"))
