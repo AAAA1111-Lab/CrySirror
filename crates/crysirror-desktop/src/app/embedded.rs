@@ -446,10 +446,19 @@ fn run(options: Options, shared: &Shared) -> Result<()> {
         slow_note(&state_dir, "bootstrap", stage.elapsed());
         core
     };
-    // The bootstrap above indexed the archives synchronously; from here the
-    // tick loop polls progressive results, so asset preparation moves to the
-    // worker pools and stops freezing the shared session thread.
-    core.rt().assets.set_nonblocking(true);
+    // Asset preparation policy follows the same rule as the windowed desktop
+    // host: only projects whose every client is the script VM may poll
+    // progressive results. Native adapters (QLIE included) publish their own
+    // images through `publish_image_resource` and rely on first-use readiness,
+    // so flipping them to nonblocking here left the VM boot waiting on asset
+    // tickets nobody advanced -- the session stayed in "loading" forever.
+    let progressive = core
+        .rt()
+        .project
+        .clients
+        .iter()
+        .all(|client| client.adapter == "crysirror-script-v1");
+    core.rt().assets.set_nonblocking(progressive);
     let mut audio = Audio::new(options.muted);
     let result = (|| {
         let instance =
