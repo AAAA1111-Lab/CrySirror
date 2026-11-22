@@ -433,6 +433,13 @@ impl App {
             .all(|client| client.adapter == "crysirror-script-v1");
         self.core.rt().assets.set_nonblocking(progressive);
         self.core.rt().set_audio_nonblocking(true);
+        // Share the driver pipeline cache with the embedded host: the first
+        // windowed run pays the shader compiles once and later runs reuse the
+        // compiled programs instead of recompiling every pipeline.
+        if let Some(path) = self.options.state_dir.parent().map(|p| p.join("pipeline_cache.bin")) {
+            let data = std::fs::read(&path).ok();
+            crysirror_wgpu::configure_pipeline_cache(data, Some(path));
+        }
         let canvas = self.core.rt().project.canvas;
         let window = Arc::new(
             el.create_window(
@@ -862,6 +869,13 @@ impl App {
             w.surface.configure(&w.renderer.gpu.device, &w.config);
         }
         self.presented += 1;
+        // Flush periodically, not only after the first frame: pipelines that
+        // first appear on a later screen (settings, menus, transitions) are
+        // exactly the ones whose compiles froze the device, and they are only
+        // in the cache once they have been created.
+        if self.presented == 1 || self.presented % 60 == 0 {
+            crysirror_wgpu::save_pipeline_cache(&w.renderer.gpu);
+        }
         if self.presented % 120 == 0 {
             log::debug!("presented {} frames", self.presented);
         }

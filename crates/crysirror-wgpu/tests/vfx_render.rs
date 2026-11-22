@@ -285,7 +285,7 @@ fn texture_flipbook_mesh_and_ribbon_are_distinct_renderers() {
         wgpu::TextureFormat::Depth32Float,
         wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
     );
-    let mut renderer = VfxRenderer::new(&g.device, wgpu::TextureFormat::Rgba8Unorm, 1).unwrap();
+    let mut renderer = VfxRenderer::new(&g.device, None, wgpu::TextureFormat::Rgba8Unorm, 1).unwrap();
     renderer.begin_frame(&frame_view(), 1).unwrap();
     renderer
         .prepare_cpu(
@@ -364,7 +364,7 @@ fn soft_particle_uses_prepass_depth_in_world_units() {
             wgpu::TextureFormat::Depth32Float,
             wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
         );
-        let mut renderer = VfxRenderer::new(&g.device, wgpu::TextureFormat::Rgba8Unorm, 1).unwrap();
+        let mut renderer = VfxRenderer::new(&g.device, None, wgpu::TextureFormat::Rgba8Unorm, 1).unwrap();
         renderer.begin_frame(&view, 1).unwrap();
         renderer
             .prepare_cpu(
@@ -465,7 +465,7 @@ fn gpu_resident_alpha_particles_sort_per_view_before_indirect_draw() {
         wgpu::TextureFormat::Depth32Float,
         wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
     );
-    let mut renderer = VfxRenderer::new(&g.device, wgpu::TextureFormat::Rgba8Unorm, 1).unwrap();
+    let mut renderer = VfxRenderer::new(&g.device, None, wgpu::TextureFormat::Rgba8Unorm, 1).unwrap();
     renderer.begin_frame(&frame_view(), 1).unwrap();
     let mut encoder = g.device.create_command_encoder(&Default::default());
     depth_clear(&mut encoder, &pre.create_view(&Default::default()), 1.);

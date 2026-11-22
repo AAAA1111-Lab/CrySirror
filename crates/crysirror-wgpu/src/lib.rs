@@ -67,26 +67,58 @@ pub fn configure_pipeline_cache(data: Option<Vec<u8>>, path: Option<std::path::P
 pub fn pipeline_cache_path() -> Option<std::path::PathBuf> {
     PIPELINE_CACHE_PATH.get().cloned().flatten()
 }
+/// Create this device's driver compilation cache. Persisted data seeds it on a
+/// later run, but the cache must also exist with no prior data: otherwise the
+/// first run compiles uncached and has nothing to save, so a cache file was
+/// never produced and every later run stayed cold as well.
 #[allow(unsafe_code)] // SAFETY: the bytes were produced by PipelineCache::get_data() of this same backend in a previous run and stored by our own host.
 fn pipeline_cache_for(device: &wgpu::Device) -> Option<wgpu::PipelineCache> {
-    let data = PIPELINE_CACHE_DATA.get().cloned().flatten()?;
+    // Sound even on a device without the feature: no cache is better than a
+    // validation error that would take the device down at startup.
+    if !device.features().contains(wgpu::Features::PIPELINE_CACHE) {
+        return None;
+    }
+    let data = PIPELINE_CACHE_DATA.get().cloned().flatten();
     Some(unsafe {
         device.create_pipeline_cache(&wgpu::PipelineCacheDescriptor {
             label: Some("crysirror pipeline cache"),
-            data: Some(&data),
+            data: data.as_deref().filter(|d| !d.is_empty()),
             fallback: true,
         })
     })
 }
 /// Persist the driver-compiled pipeline cache once the host's pipelines exist.
+/// Safe to call repeatedly: the data is hashed, the on-disk copy is checked the
+/// first time, and an unchanged cache is not rewritten. Hosts can therefore
+/// flush it periodically as new pipelines appear without churning flash.
 pub fn save_pipeline_cache(gpu: &Gpu) {
     use std::io::Write as _;
+    static LAST: std::sync::Mutex<Option<u64>> = std::sync::Mutex::new(None);
     let Some(path) = pipeline_cache_path() else { return };
     let Some(data) = gpu.pipeline_cache.as_ref().and_then(|c| c.get_data()) else {
         return;
     };
+    // FNV-1a: cheap identity check, never a correctness dependency.
+    let hash = data.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, b| {
+        (h ^ u64::from(*b)).wrapping_mul(0x0000_0100_0000_01b3)
+    });
+    let Ok(mut last) = LAST.lock() else { return };
+    if last.is_none() {
+        // First flush this process: adopt whatever is already persisted so a
+        // run that compiles nothing new does not rewrite the same bytes.
+        *last = std::fs::read(&path).ok().map(|disk| {
+            disk.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, b| {
+                (h ^ u64::from(*b)).wrapping_mul(0x0000_0100_0000_01b3)
+            })
+        });
+    }
+    if *last == Some(hash) {
+        return;
+    }
     if let Ok(mut f) = std::fs::File::create(&path) {
-        let _ = f.write_all(&data);
+        if f.write_all(&data).is_ok() {
+            *last = Some(hash);
+        }
     }
 }
 // The only unsafe operation in this renderer is the upstream experimental-API
@@ -747,7 +779,7 @@ impl Renderer {
             ..Default::default()
         });
         let puppets =
-            puppet::PuppetRenderer::new(d, &texture_layout, wgpu::TextureFormat::Rgba8UnormSrgb, puppet::premultiplied_format(&gpu.adapter));
+            puppet::PuppetRenderer::new(d, gpu.pipeline_cache.as_ref(), &texture_layout, wgpu::TextureFormat::Rgba8UnormSrgb, puppet::premultiplied_format(&gpu.adapter));
         Self {
             movie_capture: false,
             movie_warmed: false,
@@ -792,7 +824,7 @@ impl Renderer {
             ray_lite: None,
             hardware_rt: None,
             pbr: None,
-            transitions: transition::Transitions::new(&gpu.device, &gpu.queue, format),
+            transitions: transition::Transitions::new(&gpu.device, gpu.pipeline_cache.as_ref(), &gpu.queue, format),
             transition: None,
             gpu,
         }
