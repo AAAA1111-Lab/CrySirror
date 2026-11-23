@@ -412,6 +412,13 @@ impl QlieVm {
     /// like the native script_filenotfound error.
     fn resource_to_file(&mut self, h: &mut dyn HostServices, m: &mut Machine, a: &[Value]) -> Result<bool> {
         ensure!(a.len() == 2, "QLIE resource export ABI");
+        // An empty source names no resource. The native exporter reports
+        // script_filenotfound and the script branches on it; it must not abort
+        // the reader (layout.s probes an optional export this way). Nothing is
+        // exported and no result bank is written, matching a failed export.
+        if a[0].text().is_empty() {
+            return Ok(true);
+        }
         let owner = (m.frame.path.clone(), m.frame.pc, "ptof".to_owned());
         if self.misc_io.is_none() {
             let candidates: Vec<String> = self
