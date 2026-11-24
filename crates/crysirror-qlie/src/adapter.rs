@@ -413,15 +413,14 @@ impl QlieVm {
         }));
         // Chinese repacks transcode loose filenames CP932→GBK while packed
         // scripts keep the original names; after the exact name fails, try
-        // the corresponding transcoded spelling before giving up.
+        // the corresponding transcoded spelling (including script/path search
+        // directories as well as the standalone movie folders) before giving up.
         if let Some(transcoded) = crate::program::gbk_filename(name) {
-            for base in ["", "GameData/Movie", "Movie"] {
-                let joined = if base.is_empty() {
-                    transcoded.clone()
-                } else {
-                    format!("{base}/{transcoded}")
-                };
-                if let Ok(logical) = crate::program::canonical(&joined) {
+            if let Ok(extra) = self.resource_candidates(m, &transcoded) {
+                candidates.extend(extra);
+            }
+            for base in ["GameData/Movie", "Movie"] {
+                if let Ok(logical) = crate::program::canonical(&format!("{base}/{transcoded}")) {
                     candidates.push(logical);
                 }
             }

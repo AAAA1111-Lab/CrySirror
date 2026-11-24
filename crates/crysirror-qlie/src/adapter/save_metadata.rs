@@ -454,6 +454,25 @@ impl QlieVm {
     pub(super) fn save_key(&self) -> u32 {
         self.native_save_key()
     }
+    /// Abandon an unfinished save/load job for a different target, cleaning up
+    /// any active thumbnail capture canvas before dropping the job.
+    fn supersede_save_job(&mut self, h: &mut dyn HostServices, owner: &str) -> Result<()> {
+        let Some(job) = self.save_job.as_ref() else {
+            return Ok(());
+        };
+        if job.owner == owner {
+            return Ok(());
+        }
+        let had_thumbnail = matches!(
+            &job.phase,
+            SavePhase::Prepare(prepare) if prepare.thumbnail_job.is_some()
+        );
+        self.save_job = None;
+        if had_thumbnail {
+            self.end_thumbnail(h)?;
+        }
+        Ok(())
+    }
     /// 6D5218 (dat\s, mdat\s, tdat\s). Flags: 1 embeds mdat, 4 skips the
     /// SystemData write, 8 skips the thumbnail. Mode selects 6B6F78's body
     /// codec (0 none, 1 byte pair, 2 word run length; native default 2).
@@ -470,13 +489,7 @@ impl QlieVm {
         // QLIE script re-issues a save after abandoning the previous caller (the
         // resume prompt does exactly that), and a single-slot job must restart
         // for the new target instead of failing the whole scene.
-        if self
-            .save_job
-            .as_ref()
-            .is_some_and(|job| job.owner != owner)
-        {
-            self.save_job = None;
-        }
+        self.supersede_save_job(h, &owner)?;
         if self.save_job.is_none() {
             ensure!((0..=2).contains(&mode), "unsupported QLIE save encoding mode {mode}");
             if flags & 4 == 0 {
@@ -638,14 +651,8 @@ impl QlieVm {
         target: SaveTarget,
     ) -> Result<bool> {
         let owner = target.owner("l");
-        // Supersede an unfinished load for a different target (see save_reader).
-        if self
-            .save_job
-            .as_ref()
-            .is_some_and(|job| job.owner != owner)
-        {
-            self.save_job = None;
-        }
+        // Supersede an unfinished load/save for a different target (see save_reader).
+        self.supersede_save_job(h, &owner)?;
         if self.save_job.is_none() {
             match &target {
                 SaveTarget::File(name) => {
