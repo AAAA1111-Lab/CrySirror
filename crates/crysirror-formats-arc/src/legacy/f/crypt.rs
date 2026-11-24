@@ -894,18 +894,21 @@ pub(super) fn pack(s: &dyn AssetReader, cx: &DecodeContext) -> Result<Vec<Row>> 
     // under the same bounded resource authority, without scanning a directory.
     // The scan also runs under the basic profile. Native engines read a
     // keyfile entry raw when no companion fkey exists (its "encrypted" flag
-    // only marks the other entries), so raw, caller-key-decrypted and
-    // basic-decrypted variants are all collected and trusted only after one
-    // of them decodes a real compressed entry below.
-    let mut saw_embedded_keyfile = false;
-    let mut key_candidates: Vec<Vec<u8>> = Vec::new();
-    for (path, name, at, stored, size, compressed, encrypted) in &specs {
-        if !path
-            .rsplit(['/', '\\'])
+    // only marks the other entries), so decrypted and raw variants are
+    // collected in priority order and validated against a real *encrypted*
+    // compressed non-keyfile entry whenever one exists.
+    let is_keyfile = |path: &str| {
+        path.rsplit(['/', '\\'])
             .next()
             .unwrap_or(path)
             .contains("pack_keyfile")
-        {
+    };
+    let has_companion = key1.is_some() || key2.is_some();
+    let mut saw_embedded_keyfile = false;
+    // (candidate_bytes, allow_without_encrypted_probe)
+    let mut key_candidates: Vec<(Vec<u8>, bool)> = Vec::new();
+    for (path, name, at, stored, size, compressed, encrypted) in &specs {
+        if !is_keyfile(path) {
             continue;
         }
         saw_embedded_keyfile = true;
@@ -914,19 +917,30 @@ pub(super) fn pack(s: &dyn AssetReader, cx: &DecodeContext) -> Result<Vec<Row>> 
             "QLiE embedded key byte limit"
         );
         let raw = index(s, cx, *at, *stored)?;
-        let mut variants = vec![raw];
+        let mut variants: Vec<(Vec<u8>, bool)> = Vec::new();
         if *encrypted {
             let one = key1.as_ref().map(|k| k.with_bytes(|k| k.to_vec()));
             let two = key2.as_ref().map(|k| k.with_bytes(|k| k.to_vec()));
-            variants.push(pack_decrypt(
-                &variants[0],
-                seed,
-                name,
-                one.as_deref(),
-                two.as_deref(),
-            ));
+            let decrypted = pack_decrypt(&raw, seed, name, one.as_deref(), two.as_deref());
+            if has_companion {
+                // Caller supplied companion keys: prefer the decrypted keyfile,
+                // only accepting raw if an encrypted compressed probe proves it.
+                variants.push((decrypted, true));
+                variants.push((raw, false));
+            } else if basic {
+                // Basic profile: native reads the keyfile raw; only accept
+                // basic-decrypted if an encrypted compressed probe proves it.
+                variants.push((raw, true));
+                variants.push((decrypted, false));
+            } else {
+                // Neither companion keys nor basic profile: require a real
+                // encrypted compressed probe before trusting an embedded keyfile.
+                variants.push((raw, false));
+            }
+        } else {
+            variants.push((raw, true));
         }
-        for mut data in variants {
+        for (mut data, fallback_ok) in variants {
             if *compressed {
                 data = match pack_decompress(&data, *size as usize) {
                     Ok(data) => data,
@@ -934,57 +948,47 @@ pub(super) fn pack(s: &dyn AssetReader, cx: &DecodeContext) -> Result<Vec<Row>> 
                 };
             }
             if data.len() as u64 == *size {
-                key_candidates.push(data);
+                key_candidates.push((data, fallback_ok));
             }
         }
     }
     // Trust is earned, not assumed: an uncompressed keyfile passes the size
-    // check trivially, so every candidate must decode a real compressed
-    // entry before it becomes key1. The smallest compressed entry keeps the
-    // validation cost negligible; encrypted probes discriminate candidates,
-    // plain ones only fall back when no encrypted entry exists.
-    let mut probe: Option<(Vec<u8>, u64, u64, u64, bool)> = None;
-    for want_encrypted in [true, false] {
-        for spec in &specs {
-            let (_, name, at, stored, size, compressed, encrypted) = spec;
-            if !*compressed || *size == 0 || *encrypted != want_encrypted {
-                continue;
-            }
-            let better = match &probe {
-                None => true,
-                Some((_, _, _, best_stored, _)) => *stored < *best_stored,
-            };
-            if better {
-                probe = Some((name.clone(), *at, *stored, *size, *encrypted));
-            }
+    // check trivially, so every candidate is validated against the smallest
+    // real *encrypted* compressed non-keyfile entry. Excluding pack_keyfile
+    // prevents probing a keyfile with itself, and requiring an encrypted probe
+    // ensures an unencrypted entry cannot rubber-stamp ciphertext as key1.
+    let mut probe: Option<(Vec<u8>, u64, u64, u64)> = None;
+    for (path, name, at, stored, size, compressed, encrypted) in &specs {
+        if !*compressed || !*encrypted || *size == 0 || is_keyfile(path) {
+            continue;
         }
-        if probe.is_some() {
-            break;
+        let better = match &probe {
+            None => true,
+            Some((_, _, best_stored, _)) => *stored < *best_stored,
+        };
+        if better {
+            probe = Some((name.clone(), *at, *stored, *size));
         }
     }
     let probe_data = match &probe {
-        Some((_, at, stored, _, _)) => Some(index(s, cx, *at, *stored)?),
+        Some((_, at, stored, _)) => Some(index(s, cx, *at, *stored)?),
         None => None,
     };
-    for candidate in key_candidates {
+    for (candidate, fallback_ok) in key_candidates {
         let Ok(material) = crysirror_resource::KeyMaterial::new(candidate) else {
             continue;
         };
         let validated = match (&probe, &probe_data) {
-            (Some((name, _, _, size, encrypted)), Some(raw)) => {
-                let data = if *encrypted {
-                    let one = material.with_bytes(|k| k.to_vec());
-                    let two = key2.as_ref().map(|k| k.with_bytes(|k| k.to_vec()));
-                    pack_decrypt(raw, seed, name, Some(one.as_slice()), two.as_deref())
-                } else {
-                    raw.clone()
-                };
+            (Some((name, _, _, size)), Some(raw)) => {
+                let one = material.with_bytes(|k| k.to_vec());
+                let two = key2.as_ref().map(|k| k.with_bytes(|k| k.to_vec()));
+                let data = pack_decrypt(raw, seed, name, Some(one.as_slice()), two.as_deref());
                 match pack_decompress(&data, *size as usize) {
                     Ok(decoded) => decoded.len() as u64 == *size,
                     Err(_) => false,
                 }
             }
-            _ => true,
+            _ => fallback_ok,
         };
         if validated {
             key1 = Some(material);

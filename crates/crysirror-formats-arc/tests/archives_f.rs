@@ -932,3 +932,67 @@ fn qlie_basic_and_external_key_ciphers() {
         b"abcdefgh"
     );
 }
+
+#[test]
+fn qlie_encrypted_embedded_keyfile_is_not_rubber_stamped_without_probe() {
+    let build_archive = |entries: &[(&[u8], &[u8], u32, u32, u32)]| -> Vec<u8> {
+        let mut body = Vec::new();
+        let mut t = Vec::new();
+        for &(name, data, orig_size, compressed, encrypted) in entries {
+            let offset = body.len() as u64;
+            body.extend(data);
+            t.extend(sh(name.len() as u16));
+            let x = (0x3e_u32 + name.len() as u32) as u8;
+            t.extend(name.iter().enumerate().map(|(i, b)| {
+                let i = (i + 1) as u8;
+                b ^ (i ^ x).wrapping_add(i)
+            }));
+            t.extend(offset.to_le_bytes());
+            t.extend(le(data.len() as u32));
+            t.extend(le(orig_size));
+            t.extend(le(compressed));
+            t.extend(le(encrypted));
+            t.extend(le(0));
+        }
+        t.extend(b"HashVer1.3\0");
+        t.extend([0; 17]);
+        t.extend(le(0));
+        t.extend([0; 36]);
+        for i in 0u16..32 {
+            let k = (i + 1).wrapping_mul(0x307);
+            for _ in 0..4 {
+                t.extend(k.to_le_bytes());
+            }
+        }
+        t.extend([0; 768]);
+        let table_at = body.len() as u64;
+        let mut v = body;
+        v.extend(t);
+        v.extend(b"FilePackVer3.0\0\0");
+        v.extend(le(entries.len() as u32));
+        v.extend(table_at.to_le_bytes());
+        v
+    };
+
+    // Unencrypted compressed sibling + encrypted uncompressed pack_keyfile +
+    // encrypted uncompressed payload. Without companion keys or basic=true,
+    // the unencrypted sibling must NOT validate the ciphertext keyfile.
+    let mut plain_packed = b"1PC\xff".to_vec();
+    plain_packed.extend([0, 0, 0, 0]);
+    plain_packed.extend(le(3));
+    plain_packed.extend([1, 255, b'a', b'b', b'c']);
+    let fake_key = vec![0x5au8; 256];
+    let archive = build_archive(&[
+        (b"plain.txt", &plain_packed, 3, 1, 0),
+        (b"pack_keyfile", &fake_key, fake_key.len() as u32, 0, 1),
+        (b"a.txt", &[99, 158, 155, 172, 64, 243, 94, 33], 8, 0, 1),
+    ]);
+    let cx = DecodeContext::new(ClientId(77));
+    let fmt = crysirror_formats_arc::legacy_archive("qlie/pack").unwrap();
+    let opened = fmt.open(memory(archive), &cx).unwrap();
+    let a = opened.entries().iter().find(|e| e.path == "a.txt").unwrap();
+    assert!(
+        opened.open(a.id, &cx).is_err(),
+        "encrypted entry must remain unsupported when embedded keyfile is unvalidated"
+    );
+}
