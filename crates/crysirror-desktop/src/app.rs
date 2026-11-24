@@ -436,7 +436,13 @@ impl App {
         // Share the driver pipeline cache with the embedded host: the first
         // windowed run pays the shader compiles once and later runs reuse the
         // compiled programs instead of recompiling every pipeline.
-        if let Some(path) = self.options.state_dir.parent().map(|p| p.join("pipeline_cache.bin")) {
+        if let Some(path) = self
+            .options
+            .state_dir
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .map(|p| p.join("pipeline_cache.bin"))
+        {
             let data = std::fs::read(&path).ok();
             crysirror_wgpu::configure_pipeline_cache(data, Some(path));
         }
@@ -873,7 +879,7 @@ impl App {
         // first appear on a later screen (settings, menus, transitions) are
         // exactly the ones whose compiles froze the device, and they are only
         // in the cache once they have been created.
-        if self.presented == 1 || self.presented % 60 == 0 {
+        if self.presented == 1 || self.presented == 60 || self.presented % 600 == 0 {
             crysirror_wgpu::save_pipeline_cache(&w.renderer.gpu);
         }
         if self.presented % 120 == 0 {

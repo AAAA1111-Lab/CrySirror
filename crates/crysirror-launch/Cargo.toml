@@ -28,10 +28,10 @@ engine-nsystem = ["dep:crysirror-nsystem"]
 engine-systemnnn = ["dep:crysirror-system-nnn"]
 engine-system4 = ["dep:crysirror-system4"]
 engine-willplus = ["dep:crysirror-willplus"]
-# nfs/smb keep the plain dependency/feature form: enabling them pulls the
-# optional engine format providers they need.
-nfs = ["crysirror-network/nfs", "crysirror-siglus-integrated/nfs", "crysirror-bgi-integrated/nfs", "crysirror-softpal/nfs", "crysirror-rfvp-integrated/nfs"]
-smb = ["crysirror-network/smb", "crysirror-siglus-integrated/smb", "crysirror-bgi-integrated/smb", "crysirror-softpal/smb", "crysirror-rfvp-integrated/smb"]
+# nfs/smb use weak optional dependency syntax so slim builds enabling network
+# protocols do not force-pull unrelated optional engine crates.
+nfs = ["crysirror-network/nfs", "crysirror-siglus-integrated?/nfs", "crysirror-bgi-integrated?/nfs", "crysirror-softpal?/nfs", "crysirror-rfvp-integrated?/nfs"]
+smb = ["crysirror-network/smb", "crysirror-siglus-integrated?/smb", "crysirror-bgi-integrated?/smb", "crysirror-softpal?/smb", "crysirror-rfvp-integrated?/smb"]
 
 [dependencies]
 crysirror-vita-io.workspace = true

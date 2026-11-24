@@ -41,8 +41,8 @@ engine-nsystem = ["crysirror-launch/engine-nsystem"]
 engine-systemnnn = ["crysirror-launch/engine-systemnnn"]
 engine-system4 = ["crysirror-launch/engine-system4"]
 engine-willplus = ["crysirror-launch/engine-willplus"]
-nfs = ["crysirror-launch/nfs", "crysirror-siglus-integrated/nfs", "crysirror-bgi-integrated/nfs", "crysirror-softpal/nfs", "crysirror-rfvp-integrated/nfs"]
-smb = ["crysirror-launch/smb", "crysirror-siglus-integrated/smb", "crysirror-bgi-integrated/smb", "crysirror-softpal/smb", "crysirror-rfvp-integrated/smb"]
+nfs = ["crysirror-launch/nfs", "crysirror-network/nfs", "crysirror-siglus-integrated?/nfs", "crysirror-bgi-integrated?/nfs", "crysirror-softpal?/nfs", "crysirror-rfvp-integrated?/nfs"]
+smb = ["crysirror-launch/smb", "crysirror-network/smb", "crysirror-siglus-integrated?/smb", "crysirror-bgi-integrated?/smb", "crysirror-softpal?/smb", "crysirror-rfvp-integrated?/smb"]
 acoustics-obvhs = ["crysirror-engine/acoustics-obvhs"]
 
 [dependencies]
@@ -73,7 +73,7 @@ crysirror-core.workspace = true
 crysirror-tasks.workspace = true
 crysirror-willplus = {workspace=true,optional=true}
 crysirror-resource.workspace = true
-crysirror-network = { workspace = true, features = ["smb", "nfs", "http"] }
+crysirror-network = { workspace = true, default-features = false, features = ["http"] }
 crysirror-formats-arc.workspace = true
 crysirror-tjs2 = {workspace=true,optional=true}
 crysirror-runtime = { workspace = true, features = ["arc-formats", "blackcyc-formats"] }
