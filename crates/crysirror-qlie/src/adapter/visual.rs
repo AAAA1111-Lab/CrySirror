@@ -400,12 +400,15 @@ impl QlieVm {
     ) -> Result<bool> {
         ensure!(index < 256, "QLIE image replacement index");
         let requested = index;
+        // `n` in `\li,n,path` is the slot number and may exceed the animation
+        // bundle: the save screen binds four cop states to Button_Move.b, whose
+        // bundle holds three. The object keeps one image per slot and grows the
+        // array on demand below, so a member only decides what already exists.
         let index = if let Some(bundle) = &self.objects[id].bundle {
-            bundle
-                .images
-                .get(index)
-                .context("QLIE native image slot")?
-                .slot
+            match bundle.images.get(index) {
+                Some(member) => member.slot,
+                None => index,
+            }
         } else {
             index
         };
