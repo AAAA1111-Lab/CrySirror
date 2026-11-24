@@ -43,7 +43,7 @@ use geometry::{Vertex2d, Vertex3d, Viewport};
 use std::{
     collections::{BTreeMap, BTreeSet},
     ops::Range,
-    sync::{mpsc, Arc, OnceLock},
+    sync::{mpsc, Arc, Mutex},
 };
 use wgpu::util::DeviceExt;
 
@@ -56,69 +56,115 @@ pub struct Gpu {
     /// runtime shader compiles on drivers like Adreno.
     pub pipeline_cache: Option<wgpu::PipelineCache>,
 }
-static PIPELINE_CACHE_DATA: OnceLock<Option<Vec<u8>>> = OnceLock::new();
-static PIPELINE_CACHE_PATH: OnceLock<Option<std::path::PathBuf>> = OnceLock::new();
-/// Host-provided persisted pipeline cache data and its save path. Call once
-/// before the Gpu is created; absent configuration leaves pipelines uncached.
+struct PipelineCacheConfig {
+    data: Option<Vec<u8>>,
+    path: Option<std::path::PathBuf>,
+    last_saved: Option<(std::path::PathBuf, u64)>,
+}
+static PIPELINE_CACHE: Mutex<PipelineCacheConfig> = Mutex::new(PipelineCacheConfig {
+    data: None,
+    path: None,
+    last_saved: None,
+});
+fn fnv1a64(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, b| {
+        (h ^ u64::from(*b)).wrapping_mul(0x0000_0100_0000_01b3)
+    })
+}
+/// Host-provided persisted pipeline cache data and its save path. Can be
+/// called again when a host starts another session in the same process so the
+/// new GPU seeds from the latest persisted cache instead of starting cold.
 pub fn configure_pipeline_cache(data: Option<Vec<u8>>, path: Option<std::path::PathBuf>) {
-    let _ = PIPELINE_CACHE_DATA.set(data);
-    let _ = PIPELINE_CACHE_PATH.set(path);
+    let mut cfg = PIPELINE_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if cfg.path != path {
+        cfg.last_saved = None;
+    }
+    cfg.data = data;
+    cfg.path = path;
 }
 pub fn pipeline_cache_path() -> Option<std::path::PathBuf> {
-    PIPELINE_CACHE_PATH.get().cloned().flatten()
+    PIPELINE_CACHE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .path
+        .clone()
 }
 /// Create this device's driver compilation cache. Persisted data seeds it on a
 /// later run, but the cache must also exist with no prior data: otherwise the
 /// first run compiles uncached and has nothing to save, so a cache file was
 /// never produced and every later run stayed cold as well.
-#[allow(unsafe_code)] // SAFETY: the bytes were produced by PipelineCache::get_data() of this same backend in a previous run and stored by our own host.
+#[allow(unsafe_code)] // SAFETY: the bytes were produced by PipelineCache::get_data() of this same backend in a previous run and stored atomically by our own host.
 fn pipeline_cache_for(device: &wgpu::Device) -> Option<wgpu::PipelineCache> {
     // Sound even on a device without the feature: no cache is better than a
     // validation error that would take the device down at startup.
     if !device.features().contains(wgpu::Features::PIPELINE_CACHE) {
         return None;
     }
-    let data = PIPELINE_CACHE_DATA.get().cloned().flatten();
+    let (data, path) = {
+        let cfg = PIPELINE_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        (cfg.data.clone(), cfg.path.clone())
+    };
+    // If another session in this process already persisted a cache after the
+    // initial cold start, reload it from disk so the new device starts warm.
+    let data = data.filter(|d| !d.is_empty()).or_else(|| {
+        path.as_deref()
+            .and_then(|p| std::fs::read(p).ok())
+            .filter(|d| !d.is_empty())
+    });
     Some(unsafe {
         device.create_pipeline_cache(&wgpu::PipelineCacheDescriptor {
             label: Some("crysirror pipeline cache"),
-            data: data.as_deref().filter(|d| !d.is_empty()),
+            data: data.as_deref(),
             fallback: true,
         })
     })
 }
 /// Persist the driver-compiled pipeline cache once the host's pipelines exist.
 /// Safe to call repeatedly: the data is hashed, the on-disk copy is checked the
-/// first time, and an unchanged cache is not rewritten. Hosts can therefore
-/// flush it periodically as new pipelines appear without churning flash.
+/// first time, and an unchanged cache is not rewritten. Writes atomically via a
+/// sibling temporary file so a process kill mid-write never leaves a truncated
+/// cache for the driver to load on the next launch.
 pub fn save_pipeline_cache(gpu: &Gpu) {
     use std::io::Write as _;
-    static LAST: std::sync::Mutex<Option<u64>> = std::sync::Mutex::new(None);
     let Some(path) = pipeline_cache_path() else { return };
     let Some(data) = gpu.pipeline_cache.as_ref().and_then(|c| c.get_data()) else {
         return;
     };
-    // FNV-1a: cheap identity check, never a correctness dependency.
-    let hash = data.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, b| {
-        (h ^ u64::from(*b)).wrapping_mul(0x0000_0100_0000_01b3)
-    });
-    let Ok(mut last) = LAST.lock() else { return };
-    if last.is_none() {
-        // First flush this process: adopt whatever is already persisted so a
-        // run that compiles nothing new does not rewrite the same bytes.
-        *last = std::fs::read(&path).ok().map(|disk| {
-            disk.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, b| {
-                (h ^ u64::from(*b)).wrapping_mul(0x0000_0100_0000_01b3)
-            })
-        });
-    }
-    if *last == Some(hash) {
+    if data.is_empty() {
         return;
     }
-    if let Ok(mut f) = std::fs::File::create(&path) {
-        if f.write_all(&data).is_ok() {
-            *last = Some(hash);
+    let hash = fnv1a64(&data);
+    {
+        let mut cfg = PIPELINE_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        if cfg.last_saved.as_ref().map(|(p, _)| p) != Some(&path) {
+            cfg.last_saved = std::fs::read(&path)
+                .ok()
+                .map(|disk| (path.clone(), fnv1a64(&disk)));
         }
+        if cfg.last_saved.as_ref().map(|(_, h)| *h) == Some(hash) {
+            return;
+        }
+    }
+    let mut tmp_name = path.file_name().unwrap_or_default().to_os_string();
+    tmp_name.push(format!(".tmp.{}", std::process::id()));
+    let tmp = path.with_file_name(tmp_name);
+    let written = (|| -> std::io::Result<()> {
+        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+            std::fs::create_dir_all(parent)?;
+        }
+        let mut f = std::fs::File::create(&tmp)?;
+        f.write_all(&data)?;
+        f.sync_all()?;
+        drop(f);
+        std::fs::rename(&tmp, &path)?;
+        Ok(())
+    })();
+    if written.is_ok() {
+        let mut cfg = PIPELINE_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        cfg.last_saved = Some((path, hash));
+        cfg.data = Some(data);
+    } else {
+        let _ = std::fs::remove_file(&tmp);
     }
 }
 // The only unsafe operation in this renderer is the upstream experimental-API
