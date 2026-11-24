@@ -1335,20 +1335,25 @@ impl Machine {
             "garr" => {
                 ensure!(a.len() == 1, "QLIE array extent query ABI");
                 let key = a[0].split('[').next().unwrap().trim().to_ascii_lowercase();
-                ensure!(
-                    self.frame.locals.contains_key(&key)
-                        || self.frame.arrays.contains_key(&key)
-                        || self.global_contains(&key)
-                        || self.global_array_extent(&key).is_some(),
-                    "QLIE array not declared"
-                );
-                let shape = self
-                    .frame_array_shape(&self.frame, &key)
-                    .unwrap_or_else(|| vec![1]);
+                // A query, not a declaration: the shipped callers test the
+                // result to decide whether the array exists (common.s does
+                // `\garr,DelButton` then `ResultInt[0]>0`, and no script in
+                // Snow Woman's eight packs ever declares DelButton). An
+                // undeclared name therefore answers zero extents instead of
+                // aborting the save screen.
+                let shape = self.frame_array_shape(&self.frame, &key);
                 for index in 0..4 {
+                    // Extent 0 reports "not an array" to the caller's `>0`
+                    // test. A fabricated 1 would claim a one-slot array and
+                    // send the save screen down the wrong branch.
                     self.result(
                         index,
-                        Value::Int(shape.iter().rev().nth(index).copied().unwrap_or(1) as i32),
+                        Value::Int(
+                            shape
+                                .as_ref()
+                                .and_then(|s| s.iter().rev().nth(index).copied())
+                                .unwrap_or(0) as i32,
+                        ),
                     );
                 }
             }
@@ -1464,6 +1469,45 @@ mod init_cell_tests {
             m.value("Game_RouteFlag").expect("value"),
             Value::Text(String::new())
         );
+    }
+
+    fn garr(machine: &mut Machine, name: &str) -> [i32; 4] {
+        machine
+            .control(&Instruction {
+                op: "garr".into(),
+                args: vec![name.into()],
+                line: 1,
+                end: None,
+                alternate: None,
+                preprocess: true,
+            })
+            .expect("garr");
+        std::array::from_fn(|i| machine.value(&format!("ResultInt[{i}]")).unwrap().integer().unwrap())
+    }
+
+    /// save/common.s asks `\garr,DelButton` and then branches on
+    /// `ResultInt[0]>0`, and no script declares DelButton. A query has to
+    /// answer "no extent" there rather than abort the save screen.
+    #[test]
+    fn an_undeclared_array_extent_is_zero() {
+        let mut m = machine("@@top\n\ret\n");
+        assert_eq!(garr(&mut m, "DelButton"), [0, 0, 0, 0]);
+    }
+
+    /// A declared array keeps reporting its real extent.
+    #[test]
+    fn a_declared_array_extent_is_unchanged() {
+        let mut m = machine("@@top\n\ret\n");
+        m.control(&Instruction {
+            op: "gvar".into(),
+            args: vec!["int".into(), "Flag[8]".into()],
+            line: 1,
+            end: None,
+            alternate: None,
+            preprocess: true,
+        })
+        .expect("declare array");
+        assert_eq!(garr(&mut m, "Flag"), [8, 0, 0, 0]);
     }
 
     /// Only this crate's own "not declared" report is recoverable; every other
