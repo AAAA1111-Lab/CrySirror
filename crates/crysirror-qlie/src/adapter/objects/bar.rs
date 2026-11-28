@@ -226,7 +226,18 @@ impl QlieVm {
                 self.position(h, id, n(3)?.max(0) as u64)?;
             }
             "?p" => {
-                for (i, value) in self.objects[id].position.into_iter().enumerate() {
+                let o = &self.objects[id];
+                let mut position = o.position;
+                if o.created {
+                    let layer: serde_json::Value = serde_json::from_slice(
+                        &h.query_engine(self.client, EngineQuery::Layer(o.layer))?,
+                    )?;
+                    position[0] =
+                        layer["rect"][0].as_f64().context("QLIE position query X")? as i32;
+                    position[1] =
+                        layer["rect"][1].as_f64().context("QLIE position query Y")? as i32;
+                }
+                for (i, value) in position.into_iter().enumerate() {
                     m.result(i, Value::Int(value));
                 }
             }

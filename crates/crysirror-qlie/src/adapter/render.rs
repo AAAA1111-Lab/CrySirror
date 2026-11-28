@@ -573,7 +573,7 @@ impl Traversal<'_> {
         depth: usize,
     ) -> Result<()> {
         ensure!(depth < 8, "QLIE animation hierarchy depth");
-        let mut external = [0.; 32];
+        let mut external = bundle.animation.external;
         for (index, value) in external.iter_mut().enumerate() {
             if let Some(argument) = self
                 .object
@@ -590,6 +590,7 @@ impl Traversal<'_> {
                     "QLIE external animation number is not finite"
                 );
             }
+            *value *= bundle.animation.external_scale[index];
         }
         let values = animation::Values {
             external,
@@ -1364,6 +1365,12 @@ fn update_bars(
         .collect();
     for id in bars {
         let bar = &vm.objects[&id];
+        if !bar.visible {
+            if bar.ui_registered {
+                ui.push(json!({"op":"set_visible","id":bar.layer,"visible":false}));
+            }
+            continue;
+        }
         let now = vm.visual_time(bar.thread, bar.started, host_now);
         let child = |part: &str| {
             bar.properties
@@ -1371,20 +1378,18 @@ fn update_bars(
                 .and_then(|v| v.first())
                 .map(Value::text)
         };
-        let thumb_id = child("thumb").context("QLIE scrollbar has no thumb resource")?;
+        let thumb_id = child("thumb");
         let track_id = child("track").context("QLIE scrollbar has no track resource")?;
         let fill_id = child("fill");
-        if !bar.visible {
-            if bar.ui_registered {
-                ui.push(json!({"op":"set_visible","id":bar.layer,"visible":false}));
-            }
-            continue;
-        }
-        let thumb = image_extent(
-            vm.objects
-                .get(&thumb_id)
-                .context("QLIE scrollbar thumb object")?,
-        );
+        // QLIE l2 permits an empty thumb; retain track/fill and slider input.
+        let thumb = match thumb_id.as_deref() {
+            Some(id) => image_extent(
+                vm.objects
+                    .get(id)
+                    .context("QLIE scrollbar thumb object")?,
+            ),
+            None => [0., 0.],
+        };
         let track = image_extent(
             vm.objects
                 .get(&track_id)
@@ -1498,7 +1503,7 @@ fn update_bars(
         for (child_id, position, z, is_fill) in [
             (Some(track_id), [0., 0.], 0, false),
             (fill_id, [0., 0.], 5, true),
-            (Some(thumb_id), thumb_position, 10, false),
+            (thumb_id, thumb_position, 10, false),
         ] {
             let Some(child_id) = child_id else { continue };
             let object = vm
@@ -1531,6 +1536,359 @@ fn update_bars(
     }
     Ok(())
 }
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crysirror_core::{
+        Error, Result as CoreResult,
+        image_processing::{ImageProcess, ImageProcessState, ImageResource},
+        path::{Mount, VfsPath},
+        service::{ClientStorage, FileSystem, ImageMetadata},
+    };
+    use std::sync::Arc;
+
+    const BAR_ID: &str = "object/hscroll";
+
+    #[derive(Debug)]
+    struct TestImage([u32; 2]);
+    impl ImageResource for TestImage {
+        fn client(&self) -> ClientId {
+            ClientId(1)
+        }
+        fn size(&self) -> [u32; 2] {
+            self.0
+        }
+        fn rgba(&self) -> Arc<[u8]> {
+            Arc::from(vec![255; (self.0[0] * self.0[1] * 4) as usize])
+        }
+        fn opaque(&self) -> bool {
+            true
+        }
+    }
+    struct ReadyImage(Arc<dyn ImageResource>);
+    impl ImageProcess for ReadyImage {
+        fn poll(&mut self) -> CoreResult<ImageProcessState> {
+            Ok(ImageProcessState::Ready(self.0.clone()))
+        }
+    }
+    struct Images;
+    impl ImageMetadata for Images {
+        fn size(&self, name: &str) -> CoreResult<[u32; 2]> {
+            Ok(if name.to_ascii_lowercase().contains("thumb") {
+                [20, 20]
+            } else {
+                [200, 20]
+            })
+        }
+        fn begin_encoded(
+            &self,
+            name: &str,
+            _bytes: Arc<[u8]>,
+        ) -> CoreResult<crysirror_core::image_processing::ImageJob> {
+            let size = if name.to_ascii_lowercase().contains("thumb") {
+                [20, 20]
+            } else {
+                [200, 20]
+            };
+            Ok(Box::new(ReadyImage(Arc::new(TestImage(size)))))
+        }
+    }
+    struct Storage;
+    impl ClientStorage for Storage {
+        fn read(&self, _path: &VfsPath) -> CoreResult<Vec<u8>> {
+            Ok(b"fixture".to_vec())
+        }
+        fn write_atomic(&self, _path: &VfsPath, _data: &[u8]) -> CoreResult<()> {
+            Err(Error::ReadOnly)
+        }
+        fn remove(&self, _path: &VfsPath) -> CoreResult<()> {
+            Err(Error::ReadOnly)
+        }
+        fn list(&self, _mount: Mount, _dir: &str) -> CoreResult<Vec<String>> {
+            Ok(Vec::new())
+        }
+    }
+    struct Host {
+        now: u64,
+        change: Option<f32>,
+    }
+    impl FileSystem for Host {
+        fn read(&mut self, _client: ClientId, _path: &VfsPath) -> CoreResult<Vec<u8>> {
+            Err(Error::NotFound)
+        }
+        fn write_atomic(
+            &mut self,
+            _client: ClientId,
+            _path: &VfsPath,
+            _data: &[u8],
+        ) -> CoreResult<()> {
+            Err(Error::ReadOnly)
+        }
+    }
+    impl HostServices for Host {
+        fn now_ms(&self) -> u64 {
+            self.now
+        }
+        fn submit(
+            &mut self,
+            _client: ClientId,
+            _commands: &[crysirror_core::state::Command],
+        ) -> CoreResult<()> {
+            Ok(())
+        }
+        fn submit_engine(
+            &mut self,
+            _client: ClientId,
+            _schema: u32,
+            _data: &[u8],
+        ) -> CoreResult<()> {
+            Ok(())
+        }
+        fn query_engine(&mut self, _client: ClientId, query: EngineQuery) -> CoreResult<Vec<u8>> {
+            let value = match query {
+                EngineQuery::Layer(_) => json!({"rect":[10.,20.,0.,0.]}),
+                EngineQuery::UiSubtreeEvents(_) => {
+                    if let Some(value) = self.change {
+                        json!([{"widget":{"owner":1,"id":2},"kind":"change","value":value}])
+                    } else {
+                        json!([])
+                    }
+                }
+                _ => return Err(Error::Unsupported("test engine query")),
+            };
+            Ok(serde_json::to_vec(&value).map_err(|error| Error::Io(error.to_string()))?)
+        }
+        fn storage(&mut self, _client: ClientId) -> CoreResult<Arc<dyn ClientStorage>> {
+            Ok(Arc::new(Storage))
+        }
+        fn image_metadata(&mut self, _client: ClientId) -> CoreResult<Arc<dyn ImageMetadata>> {
+            Ok(Arc::new(Images))
+        }
+        fn publish_image_resource(
+            &mut self,
+            _client: ClientId,
+            id: u32,
+            image: Arc<dyn ImageResource>,
+        ) -> CoreResult<UploadedImage> {
+            Ok(UploadedImage {
+                path: VfsPath::new(Mount::Asset, &format!("decoded/{id}"))?,
+                size: image.size(),
+                opaque: image.opaque(),
+            })
+        }
+    }
+
+    fn vm() -> QlieVm {
+        let script = "layout.s";
+        let assets = ["thumb.png", "track.png", "fill.png"]
+            .into_iter()
+            .map(|name| (name.into(), name.into()))
+            .collect();
+        let config = Config {
+            script: script.into(),
+            canvas: [640, 480],
+            assets,
+            parameters: Vec::new(),
+            executable: None,
+        };
+        let mut vm = QlieVm::new(ClientId(1), config).unwrap();
+        let program = Program::parse_text(script, "").unwrap();
+        vm.machine = Some(
+            Machine::new(
+                BTreeMap::from([(program.path.clone(), Arc::new(program))]),
+                script,
+            )
+            .unwrap(),
+        );
+        vm.objects.insert(
+            BAR_ID.into(),
+            Object {
+                kind: "bar".into(),
+                layer: 2,
+                thread: ThreadKind::Game,
+                visible: true,
+                gain: 1.,
+                ..Default::default()
+            },
+        );
+        vm
+    }
+
+    fn load_bar(vm: &mut QlieVm, host: &mut Host, thumb: &str) {
+        let args = [
+            Value::Text(thumb.into()),
+            Value::Text("track.png".into()),
+            Value::Text("fill.png".into()),
+            Value::Int(0),
+        ];
+        let mut machine = vm.machine.take().unwrap();
+        let mut loaded = false;
+        for _ in 0..100 {
+            if vm
+                .bar_method(host, &mut machine, BAR_ID, "l2", &args)
+                .unwrap()
+            {
+                loaded = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert!(loaded, "l2 resource continuations did not complete");
+        vm.bar_method(host, &mut machine, BAR_ID, "e", &[]).unwrap();
+        vm.machine = Some(machine);
+    }
+
+    fn set_value(vm: &mut QlieVm, host: &mut Host, value: i32, duration: i32) {
+        let mut machine = vm.machine.take().unwrap();
+        vm.bar_method(
+            host,
+            &mut machine,
+            BAR_ID,
+            "v",
+            &[Value::Int(value), Value::Int(duration)],
+        )
+        .unwrap();
+        vm.machine = Some(machine);
+    }
+
+    fn fill_bundle(vm: &mut QlieVm) {
+        let id = vm.objects[BAR_ID].properties["bar/fill_id"][0].text();
+        vm.objects.get_mut(&id).unwrap().bundle = Some(resources::Bundle {
+            id: 0,
+            animation: animation::Animation {
+                size: [200, 20],
+                depth: 0,
+                motions: vec![animation::Motion {
+                    name: String::new(),
+                    duration_ms: 100,
+                    layers: Vec::new(),
+                }],
+                capture_both: false,
+                external: [0.; 32],
+                external_scale: [1.; 32],
+                memo: String::new(),
+            },
+            images: Vec::new(),
+            sounds: Vec::new(),
+        });
+    }
+
+    #[test]
+    fn bar_position_query_reads_current_layer_during_motion() {
+        let mut vm = vm();
+        vm.objects.get_mut(BAR_ID).unwrap().created = true;
+        vm.objects.get_mut(BAR_ID).unwrap().position = [580, 1125, 100];
+        let mut host = Host {
+            now: 1000,
+            change: None,
+        };
+        let mut machine = vm.machine.take().unwrap();
+        vm.bar_method(&mut host, &mut machine, BAR_ID, "?p", &[])
+            .unwrap();
+        assert_eq!(machine.value("resultint[0]").unwrap().integer().unwrap(), 10);
+        assert_eq!(machine.value("resultint[1]").unwrap().integer().unwrap(), 20);
+        assert_eq!(machine.value("resultint[2]").unwrap().integer().unwrap(), 100);
+    }
+
+    #[test]
+    fn hidden_bar_does_not_require_loaded_resources() {
+        let mut vm = vm();
+        let bar = vm.objects.get_mut(BAR_ID).unwrap();
+        bar.created = true;
+        bar.visible = false;
+        let mut host = Host {
+            now: 1000,
+            change: None,
+        };
+        let mut commands = Vec::new();
+        let mut ui = Vec::new();
+        update_bars(&mut vm, &mut host, &mut commands, &mut ui).unwrap();
+        assert!(commands.is_empty());
+        assert!(ui.is_empty());
+    }
+
+    #[test]
+    fn l2_empty_thumb_keeps_track_fill_tween_and_slider_input() {
+        let mut vm = vm();
+        let mut host = Host {
+            now: 1000,
+            change: None,
+        };
+        load_bar(&mut vm, &mut host, "");
+        assert!(!vm.objects[BAR_ID].properties.contains_key("bar/thumb_id"));
+        assert!(!vm.objects.contains_key("object/hscroll/bar/thumb"));
+        set_value(&mut vm, &mut host, 50, 100);
+        fill_bundle(&mut vm);
+        host.now = 1050;
+
+        let mut commands = Vec::new();
+        let mut ui = Vec::new();
+        update_bars(&mut vm, &mut host, &mut commands, &mut ui).unwrap();
+        assert_eq!(commands.len(), 4, "only track and fill layers are created");
+        let fill_id = vm.objects[BAR_ID].properties["bar/fill_id"][0].text();
+        let fill_offset = vm.objects[&fill_id].offset;
+        assert!((25..=50).contains(&fill_offset), "fill tween remains active");
+        let widget = ui.iter().find(|item| item["op"] == "put").unwrap();
+        assert_eq!(widget["widget"]["kind"], "slider");
+        assert_eq!(widget["widget"]["slider_inset"], json!([0., 0.]));
+        assert_eq!(widget["widget"]["rect"], json!([10., 20., 200., 20.]));
+        assert_eq!(widget["widget"]["value"], 0.5);
+
+        host.change = Some(0.8);
+        commands.clear();
+        ui.clear();
+        update_bars(&mut vm, &mut host, &mut commands, &mut ui).unwrap();
+        assert_eq!(property_int(&vm.objects[BAR_ID], "bar/value", 0), 80);
+        assert_eq!(
+            property_int(&vm.objects[BAR_ID], "bar/value_duration", 0),
+            0
+        );
+        assert_eq!(
+            property_int(&vm.objects[BAR_ID], "bar/pending_change", 0),
+            1
+        );
+        assert!(ui.iter().any(|item| {
+            item["op"] == "set_value"
+                && (item["value"].as_f64().unwrap_or(-1.) - 0.8).abs() < 1e-6
+        }));
+    }
+
+    #[test]
+    fn l2_thumb_keeps_native_geometry_and_layer() {
+        let mut vm = vm();
+        let mut host = Host {
+            now: 1000,
+            change: None,
+        };
+        load_bar(&mut vm, &mut host, "thumb.png");
+        set_value(&mut vm, &mut host, 50, 0);
+
+        let mut commands = Vec::new();
+        let mut ui = Vec::new();
+        update_bars(&mut vm, &mut host, &mut commands, &mut ui).unwrap();
+        assert_eq!(
+            commands.len(),
+            6,
+            "thumb, track and fill layers are created"
+        );
+        let thumb_id = vm.objects[BAR_ID].properties["bar/thumb_id"][0].text();
+        let thumb = &vm.objects[&thumb_id];
+        assert_eq!(thumb.position[2], 10);
+        assert!(commands.iter().any(|item| {
+            let id = item["layer"]["id"].as_u64().or_else(|| item["id"].as_u64());
+            let rect_ok = item["layer"]["rect"].as_array().is_some_and(|rect| {
+                rect.iter()
+                    .zip([90., 0., 640., 480.])
+                    .all(|(value, expected)| value.as_f64() == Some(expected))
+            });
+            id == Some(u64::from(thumb.layer)) && rect_ok
+        }));
+        let widget = ui.iter().find(|item| item["op"] == "put").unwrap();
+        assert_eq!(widget["widget"]["slider_inset"], json!([10., 10.]));
+        assert_eq!(widget["widget"]["value"], 0.5);
+    }
+}
+
 pub(super) fn update(vm: &mut QlieVm, h: &mut dyn HostServices) -> Result<()> {
     let host_now = h.now_ms();
     let frozen_game_ms = vm.game_pause_ms;
