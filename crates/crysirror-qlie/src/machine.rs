@@ -62,6 +62,9 @@ pub struct Machine {
     pub executed: u64,
     next_object: u32,
     transient: BTreeSet<String>,
+    /// Undeclared `\garr` names already reported; answering zero extents is a
+    /// compatibility choice, not something to log on every loop iteration.
+    undeclared_arrays_warned: BTreeSet<String>,
     next_transient: u64,
     suspended_game: Option<ExecutionContext>,
 }
@@ -97,6 +100,7 @@ impl Machine {
             executed: 0,
             next_object: 0,
             transient: BTreeSet::new(),
+            undeclared_arrays_warned: BTreeSet::new(),
             next_transient: 0,
             suspended_game: None,
         };
@@ -1342,6 +1346,23 @@ impl Machine {
                 // undeclared name therefore answers zero extents instead of
                 // aborting the save screen.
                 let shape = self.frame_array_shape(&self.frame, &key);
+                if shape.is_none() && self.undeclared_arrays_warned.insert(key.clone()) {
+                    // Evidence: Snow Woman's `save/common.s` queries DelButton
+                    // before any script declares it. The answer stays zero
+                    // extents, but each distinct undeclared name is logged
+                    // once so a missing declaration that matters is visible.
+                    let line = self
+                        .programs
+                        .get(&self.frame.path)
+                        .and_then(|p| p.code.get(self.frame.pc))
+                        .map(|i| i.line)
+                        .unwrap_or(0);
+                    log::warn!(
+                        "QLIE {}:{line} pc={}: \\garr {key} is undeclared; answering zero extents",
+                        self.frame.path,
+                        self.frame.pc
+                    );
+                }
                 for index in 0..4 {
                     // Extent 0 reports "not an array" to the caller's `>0`
                     // test. A fabricated 1 would claim a one-slot array and
