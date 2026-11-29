@@ -803,14 +803,25 @@ impl QlieVm {
                     .and_then(|v| v.integer().ok())
                     .unwrap_or(-1);
                 if !o.properties.contains_key("save/sound_started") {
-                    if !self.play_sound(h, id, loops)? {
+                    if o.asset.is_none() {
+                        // A sound object created but never loaded in the saved
+                        // session has no source to re-arm; native restores it
+                        // silently instead of ending the session.
+                        log::warn!("QLIE restored sound {id} without a loaded asset; skipping re-arm");
+                        self.objects
+                            .get_mut(id)
+                            .unwrap()
+                            .properties
+                            .insert("save/sound_started".into(), vec![Value::Int(1)]);
+                    } else if !self.play_sound(h, id, loops)? {
                         return Ok(None);
+                    } else {
+                        self.objects
+                            .get_mut(id)
+                            .unwrap()
+                            .properties
+                            .insert("save/sound_started".into(), vec![Value::Int(1)]);
                     }
-                    self.objects
-                        .get_mut(id)
-                        .unwrap()
-                        .properties
-                        .insert("save/sound_started".into(), vec![Value::Int(1)]);
                 }
                 let o = &self.objects[id];
                 let position = o
