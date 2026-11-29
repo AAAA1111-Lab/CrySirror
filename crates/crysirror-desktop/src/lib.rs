@@ -115,6 +115,7 @@ enum Command {
     },
     /// Bake local E-mote PSB files into an engine puppet (rig JSON + PNG
     /// textures + report). The output never contains PSB data structures.
+    #[cfg(feature = "puppet")]
     PuppetImport {
         /// Main PSB first, then any additional sources.
         #[arg(required = true)]
@@ -300,6 +301,7 @@ fn load_runtime(path: &Path, dir: &Path) -> Result<Runtime> {
     integrated_roots::bind(&mut project,&root,dir,None)?;
     let mut rt = Runtime::with_asset_root(project,&root,dir,registry)?;
     desktop_provider::install(&mut rt,false)?;
+    #[cfg(feature = "engine-siglus")]
     rt.assets
         .decoders
         .register("g00", Arc::new(crysirror_siglus::SiglusImageDecoder))?;
@@ -332,19 +334,24 @@ fn scripted(
     app.into_runtime()
 }
 fn start_app(rt: Runtime, scripts: &[PathBuf], client: &str) -> Result<crysirror_engine::App> {
-    use crysirror_engine::ScriptHost;
     let mut app = crysirror_engine::App::new(rt, client)?;
-    let mut host = crysirror_script_js::JsHost::new("scripts");
-    for path in scripts {
-        let source = std::fs::read_to_string(path)
-            .map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))?;
-        let name = path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("script.js");
-        host.add_source(name, &source)?;
+    #[cfg(feature = "script-js")]
+    {
+        use crysirror_engine::ScriptHost;
+        let mut host = crysirror_script_js::JsHost::new("scripts");
+        for path in scripts {
+            let source = std::fs::read_to_string(path)
+                .map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))?;
+            let name = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("script.js");
+            host.add_source(name, &source)?;
+        }
+        app.add_script_host(Box::new(host))?;
     }
-    app.add_script_host(Box::new(host))?;
+    #[cfg(not(feature = "script-js"))]
+    let _ = scripts;
     app.init()?;
     app.start()?;
     Ok(app)
@@ -368,19 +375,24 @@ fn script_types(rt: Runtime, client: &str, output: &Path) -> Result<()> {
     Ok(())
 }
 fn engine_core(rt: Runtime, scripts: &[PathBuf], client: &str) -> Result<app::Core> {
-    use crysirror_engine::ScriptHost;
     let mut app = crysirror_engine::App::new(rt, client)?;
-    let mut host = crysirror_script_js::JsHost::new("scripts");
-    for path in scripts {
-        let source = std::fs::read_to_string(path)
-            .map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))?;
-        let name = path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("script.js");
-        host.add_source(name, &source)?;
+    #[cfg(feature = "script-js")]
+    {
+        use crysirror_engine::ScriptHost;
+        let mut host = crysirror_script_js::JsHost::new("scripts");
+        for path in scripts {
+            let source = std::fs::read_to_string(path)
+                .map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))?;
+            let name = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("script.js");
+            host.add_source(name, &source)?;
+        }
+        app.add_script_host(Box::new(host))?;
     }
-    app.add_script_host(Box::new(host))?;
+    #[cfg(not(feature = "script-js"))]
+    let _ = scripts;
     app.init()?;
     app.start()?;
     Ok(app::Core::Scripted(Box::new(app)))
@@ -407,6 +419,7 @@ pub(crate) fn boot_headless_game(
     integrated_roots::bind(&mut project, &local, state_dir, font.as_deref())?;
     let mut rt = Runtime::with_asset_root(project, &local, state_dir, adapter_registry()?)?;
     desktop_provider::install(&mut rt, false)?;
+    #[cfg(feature = "engine-siglus")]
     rt.assets
         .decoders
         .register("g00", Arc::new(crysirror_siglus::SiglusImageDecoder))?;
@@ -540,6 +553,7 @@ fn play(options: PlayOptions) -> Result<()> {
             rt.host.grant_http_origin(crysirror_core::state::ClientId((index+1) as u32),origin)?;
         }
     }
+    #[cfg(feature = "engine-siglus")]
     rt.assets
         .decoders
         .register("g00", Arc::new(crysirror_siglus::SiglusImageDecoder))?;
@@ -906,6 +920,7 @@ fn run() -> Result<()> {
             );
             Ok(())
         }
+        #[cfg(feature = "puppet")]
         Command::PuppetImport {
             sources,
             out,
@@ -964,6 +979,7 @@ pub fn cli_main() -> ExitCode {
     }
 }
 
+#[cfg(feature = "puppet")]
 fn puppet_import(
     sources: &[PathBuf],
     out: &std::path::Path,

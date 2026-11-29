@@ -28,82 +28,126 @@ impl Core {
 pub fn adapter_registry() -> Result<AdapterRegistry> {
     #[allow(unused_mut)]
     let mut registry = AdapterRegistry::default();
+    // QLIE is always available; every other engine is feature-gated so a
+    // host can compile a QLIE-only player.
+    #[cfg(feature = "engine-siglus")]
     crysirror_siglus_integrated::register(&mut registry)?;
+    #[cfg(feature = "engine-reallive")]
     crysirror_reallive::register(&mut registry)?;
+    #[cfg(feature = "engine-krkr")]
     crysirror_krkr::register(&mut registry)?;
+    #[cfg(feature = "engine-rfvp")]
     crysirror_rfvp_integrated::register(&mut registry)?;
+    #[cfg(feature = "engine-nscripter")]
     crysirror_nscripter::register(&mut registry)?;
+    #[cfg(feature = "engine-bgi")]
     crysirror_bgi_integrated::register(&mut registry)?;
-    #[cfg(not(any(target_os = "vita", target_os = "horizon")))]
+    #[cfg(all(feature = "engine-bgi", not(any(target_os = "vita", target_os = "horizon"))))]
     crysirror_bgi_integrated::flash::register(&mut registry)?;
+    #[cfg(feature = "engine-softpal")]
     crysirror_softpal::register(&mut registry)?;
+    #[cfg(feature = "engine-circus")]
     crysirror_circus::register(&mut registry)?;
-    crysirror_cmvs::adapter::register(&mut registry)?;
+    #[cfg(feature = "engine-catsystem2")]
     crysirror_catsystem2::register(&mut registry)?;
+    #[cfg(feature = "engine-cmvs")]
+    crysirror_cmvs::adapter::register(&mut registry)?;
+    #[cfg(feature = "engine-majiro")]
     crysirror_majiro::adapter::register(&mut registry)?;
     crysirror_qlie::adapter::register(&mut registry)?;
+    #[cfg(feature = "engine-minori")]
     crysirror_minori::register(&mut registry)?;
+    #[cfg(feature = "engine-sugarpot")]
     crysirror_sugarpot::register(&mut registry)?;
+    #[cfg(feature = "engine-nsystem")]
     crysirror_nsystem::register(&mut registry)?;
+    #[cfg(feature = "engine-rscript")]
     crysirror_rscript::register(&mut registry)?;
+    #[cfg(feature = "engine-n2system")]
     crysirror_n2system::register(&mut registry)?;
+    #[cfg(feature = "engine-malie")]
     crysirror_malie::register(&mut registry)?;
+    #[cfg(feature = "engine-systemnnn")]
     crysirror_system_nnn::installed::register(&mut registry)?;
+    #[cfg(feature = "engine-system4")]
     crysirror_system4::factory::register(&mut registry)?;
+    #[cfg(feature = "engine-avg32")]
     crysirror_avg32::register(&mut registry)?;
+    #[cfg(feature = "engine-willplus")]
     crysirror_willplus::adapter::register(&mut registry)?;
+    #[cfg(feature = "engine-cm3d2")]
     crysirror_cm3d2::register(&mut registry)?;
+    #[cfg(feature = "engine-exhibit")]
     crysirror_exhibit::register(&mut registry)?;
+    #[cfg(feature = "engine-renpy")]
     crysirror_renpy::adapter::register(&mut registry)?;
+    #[cfg(feature = "engine-cocos2d")]
     crysirror_cocos2d::adapter::register(&mut registry)?;
+    #[cfg(feature = "engine-tyrano")]
     crysirror_tyrano::adapter::register(&mut registry)?;
+    #[cfg(feature = "engine-amanatsu")]
     crysirror_amanatsu::register(&mut registry)?;
     #[cfg(feature = "unity-player")]
     crysirror_unity::player::register(&mut registry)?;
+    #[cfg(feature = "engine-naughty-dog")]
     crysirror_naughty_dog::register(&mut registry)?;
     Ok(registry)
 }
 pub fn load_project(path: &Path) -> Result<Project> {
     let project = Project::load(path)?;
+    #[cfg(feature = "engine-system4")]
     for client in project.clients.iter().filter(|client|client.adapter=="system4") {
         serde_json::from_value::<crysirror_system4::worker_adapter::Config>(client.config.clone())?.validate()?;
     }
+    #[cfg(feature = "engine-systemnnn")]
     for client in project.clients.iter().filter(|client|client.adapter=="system-nnn") {
         serde_json::from_value::<crysirror_system_nnn::installed::Config>(client.config.clone())?.validate()?;
     }
+    #[cfg(feature = "engine-willplus")]
     for c in project.clients.iter().filter(|c| c.adapter == "willplus") {
         serde_json::from_value::<crysirror_willplus::adapter::Config>(c.config.clone())?.validate()?;
     }
+    #[cfg(feature = "engine-krkr")]
     for c in project.clients.iter().filter(|c| c.adapter == "krkr") {
         serde_json::from_value::<crysirror_krkr::Config>(c.config.clone())?.validate()?;
     }
+    #[cfg(feature = "engine-rfvp")]
     for c in project.clients.iter().filter(|c| c.adapter == "rfvp") {
         serde_json::from_value::<crysirror_rfvp_integrated::Config>(c.config.clone())?.validate()?;
     }
+    #[cfg(feature = "engine-reallive")]
     for c in project.clients.iter().filter(|c| c.adapter == "reallive") {
         serde_json::from_value::<crysirror_reallive::Config>(c.config.clone())?.validate()?;
     }
+    #[cfg(feature = "engine-nscripter")]
     for c in project.clients.iter().filter(|c| c.adapter == "nscripter") {
         serde_json::from_value::<crysirror_nscripter::Config>(c.config.clone())?.validate()?;
     }
+    #[cfg(feature = "engine-circus")]
     for c in project.clients.iter().filter(|c| c.adapter == "circus") {
         crysirror_circus::Config::from_execution_value(c.config.clone())?;
     }
+    #[cfg(feature = "engine-catsystem2")]
     for c in project.clients.iter().filter(|c| c.adapter == "catsystem2") {
         serde_json::from_value::<crysirror_catsystem2::Config>(c.config.clone())?.validate()?;
     }
+    #[cfg(feature = "engine-majiro")]
     for c in project.clients.iter().filter(|c| c.adapter == "majiro") {
         serde_json::from_value::<crysirror_majiro::adapter::Config>(c.config.clone())?.validate()?;
     }
+#[cfg(feature = "engine-cm3d2")]
     for c in project.clients.iter().filter(|c| c.adapter == "cm3d2") {
         serde_json::from_value::<crysirror_cm3d2::Config>(c.config.clone())?.validate()?;
     }
+    #[cfg(feature = "engine-amanatsu")]
     for c in project.clients.iter().filter(|c| c.adapter == "amanatsu") {
         serde_json::from_value::<crysirror_amanatsu::Config>(c.config.clone())?.validate()?;
     }
+    #[cfg(feature = "engine-naughty-dog")]
     for c in project.clients.iter().filter(|c| c.adapter == crysirror_naughty_dog::ENGINE_ID) {
         serde_json::from_value::<crysirror_naughty_dog::Config>(c.config.clone())?.validate()?;
     }
+    #[cfg(feature = "engine-avg32")]
     for c in project.clients.iter().filter(|c| c.adapter == "avg32") {
         serde_json::from_value::<crysirror_avg32::Config>(c.config.clone())?.validate()?;
     }
@@ -148,6 +192,7 @@ pub fn bootstrap_interruptible(mut rt: Runtime, plan: &Plan, cancelled: impl Fn(
         let mut engine = crysirror_engine::App::new(rt, "game")?;
         engine.init()?;
         let cx = engine.context();
+        #[cfg(feature = "engine-n2system")]
         if plan.engine=="N2System" {
             use crysirror_core::service::HostServices;
             let state=cx.state()?;
@@ -157,6 +202,7 @@ pub fn bootstrap_interruptible(mut rt: Runtime, plan: &Plan, cancelled: impl Fn(
                 state.resources.keys=material.provider(client,state.runtime.host.storage(client)?)?;
             }
         }
+        #[cfg(feature = "engine-malie")]
         if plan.engine=="Malie" {
             use crysirror_core::{service::HostServices,path::{Mount,VfsPath}};
             let state=cx.state()?;
