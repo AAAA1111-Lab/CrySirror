@@ -368,6 +368,14 @@ fn markup(
                 glyphs(h, message, &character.to_string())?;
             }
             "spd" => message.style.interval = n(1, message.defaults.interval as i32)?.max(0) as u64,
+            // Snow Woman y01-01.s emits [w,200] immediately before [spd,100]
+            // at the head of a page; it is the only such tag across that
+            // game's eight packs. The native handler for this opcode is not
+            // established, and the shared reveal clock interpolates one rate
+            // per run with no per-glyph hold, so the tag contributes no glyph
+            // and no rate here. Aborting the scene over an unknown timing tag
+            // would lose the whole page.
+            "w" => {}
             "b" => {
                 let bold = n(1, 1)? != 0;
                 message.style.bold = bold;
