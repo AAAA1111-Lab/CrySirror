@@ -111,12 +111,15 @@ pub fn decode_video_with_metadata<R: Read + Seek>(
     let duration_ms = siglus_omv_decoder::theora_duration_ms(&mut reader, &mut cancelled)?;
     let mut decoder = siglus_omv_decoder::TheoraVideoStream::open(reader)?;
     let info = decoder.info();
-    if header.is_none() {
-        ensure!(
-            info.pic_x == 0 && info.pic_y == 0,
-            "Ogg picture offsets unsupported"
-        );
-    }
+    // A plain Ogg/Theora stream positions its picture inside the coded frame;
+    // OMV carries the size in its own header and ignores the offset (native
+    // tona3 behaviour). Honour the offset for Ogg instead of refusing the file:
+    // refusing made every stream with picture offsets unplayable.
+    let (pic_x, pic_y) = if header.is_none() {
+        (info.pic_x, info.pic_y)
+    } else {
+        (0, 0)
+    };
     let size = header
         .as_ref()
         .map(|h| [h.display_width, h.display_height])
@@ -147,7 +150,7 @@ pub fn decode_video_with_metadata<R: Read + Seek>(
         let Some(planes) = decoder.read_video_frame()? else {
             break;
         };
-        let rgba = omv::to_rgba(
+        let rgba = omv::to_rgba_offset(
             &planes,
             info.frame_width,
             info.frame_height,
@@ -155,6 +158,8 @@ pub fn decode_video_with_metadata<R: Read + Seek>(
             size[0] as i32,
             size[1] as i32,
             kind,
+            pic_x,
+            pic_y,
         )?;
         let frame = VideoFrame {
             pts_ms: (stats.outputs as f64 * frame_ms).round() as i64,
