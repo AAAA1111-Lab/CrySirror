@@ -1013,7 +1013,21 @@ impl Machine {
                         } else {
                             key.clone()
                         };
-                        let value = self.value(&key)?;
+                        // `init` resets a declared cell to its type default. A
+                        // name that no bank declares is not resettable, and
+                        // native runs it without complaint: the Snow Woman game
+                        // avg/avgsystem_value.s resets Game_RouteFlag, which no
+                        // script in any of its eight packs declares or reads.
+                        // Skipping it also keeps a later `gvar,str` free to
+                        // declare the real kind, which a fabricated int cell
+                        // would pin to int.
+                        let Some(value) = (match self.value(&key) {
+                            Ok(value) => Some(value),
+                            Err(error) if is_undefined_variable(&error) => None,
+                            Err(error) => return Err(error),
+                        }) else {
+                            continue;
+                        };
                         ensure!(
                             !matches!(&value,Value::Text(id) if self.object_types.contains_key(id)),
                             "QLIE object init requires its semantic method"
@@ -1351,6 +1365,11 @@ impl Machine {
     }
 }
 
+/// True when an error is this crate's "variable is not declared" report.
+fn is_undefined_variable(error: &anyhow::Error) -> bool {
+    error.to_string().starts_with("undefined QLIE variable ")
+}
+
 /// Assignment is a single top-level '='. Native cal also accepts ordinary
 /// comparisons (the shipped auto-selection script contains ResultInt[0]==0),
 /// and '=' inside a quoted string or array expression is never a store.
@@ -1381,4 +1400,87 @@ fn assignment_parts(source: &str) -> Option<(&str, &str)> {
 fn trace_enabled() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("QLIE_TRACE").is_some())
+}
+
+#[cfg(test)]
+mod init_cell_tests {
+    use super::*;
+
+    fn machine(source: &str) -> Machine {
+        let program = Program::parse_text("test.s", source).expect("parse");
+        let programs = BTreeMap::from([("test.s".to_owned(), Arc::new(program))]);
+        Machine::new(programs, "test.s").expect("machine")
+    }
+
+    fn declare(machine: &mut Machine, op: &str, kind: &str, name: &str) {
+        machine
+            .control(&Instruction {
+                op: op.into(),
+                args: vec![kind.into(), name.into()],
+                line: 1,
+                end: None,
+                alternate: None,
+                preprocess: true,
+            })
+            .expect("declare");
+    }
+
+    fn init(machine: &mut Machine, name: &str) -> Result<()> {
+        let key = machine.key(name)?;
+        machine
+            .control(&Instruction {
+                op: "init".into(),
+                args: vec![key],
+                line: 1,
+                end: None,
+                alternate: None,
+                preprocess: true,
+            })
+            .map(|_| ())
+    }
+
+    /// 《雪女》 declares every name it resets except Game_RouteFlag, which no
+    /// script in the whole game declares or reads. `init` resets declared cells
+    /// to their type default and leaves such a stray name alone.
+    #[test]
+    fn init_resets_declared_cells_and_ignores_unknown_ones() {
+        let mut m = machine("@@top\n\ret\n");
+        declare(&mut m, "gvar", "str", "_Route");
+        declare(&mut m, "gvar", "int", "_Count");
+        m.cal("_Route=\"a/b.s\",_Count=7").expect("seed values");
+
+        init(&mut m, "_Route").expect("route init");
+        init(&mut m, "Game_RouteFlag").expect("stray init");
+        init(&mut m, "_Count").expect("count init");
+
+        assert_eq!(m.value("_Route").expect("route"), Value::Text(String::new()));
+        assert_eq!(m.value("_Count").expect("count"), Value::Int(0));
+        assert!(is_undefined_variable(&m.value("Game_RouteFlag").unwrap_err()));
+    }
+
+    /// The stray name must not pin a kind: a later `gvar,str` still declares a
+    /// string, which a fabricated int cell from `init` would have shadowed.
+    #[test]
+    fn an_ignored_name_still_takes_its_real_kind_later() {
+        let mut m = machine("@@top\n\ret\n");
+        init(&mut m, "Game_RouteFlag").expect("init");
+        declare(&mut m, "gvar", "str", "Game_RouteFlag");
+        assert_eq!(
+            m.value("Game_RouteFlag").expect("value"),
+            Value::Text(String::new())
+        );
+    }
+
+    /// Only this crate's own "not declared" report is recoverable; every other
+    /// failure must still surface from `init`.
+    #[test]
+    fn only_the_declaration_report_is_recoverable() {
+        let missing = anyhow::anyhow!("undefined QLIE variable game_routeflag");
+        assert!(is_undefined_variable(&missing));
+
+        let other = anyhow::anyhow!("unsupported QLIE variable type obj");
+        assert!(!is_undefined_variable(&other));
+        let io = anyhow::anyhow!("QLIE script_fileloaderror: x.png");
+        assert!(!is_undefined_variable(&io));
+    }
 }
