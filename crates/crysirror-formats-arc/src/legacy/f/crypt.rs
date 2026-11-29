@@ -996,7 +996,17 @@ pub(super) fn pack(s: &dyn AssetReader, cx: &DecodeContext) -> Result<Vec<Row>> 
         }
     }
     let mut rows = Vec::new();
+    let mut guessed_basic = 0usize;
     for (path, name, at, stored, size, compressed, encrypted) in specs {
+        // `basic` is chosen by detection when the folder has neither a
+        // companion fkey nor an executable key source, so an encrypted entry
+        // decoded through it may really be fkey-layer ciphertext: it decrypts
+        // "successfully" into garbage. Zero extents/Unsupported stay the plan;
+        // the guess is counted and reported once below so a garbled screen has
+        // an explanation in the log.
+        if encrypted && basic && key1.is_none() && key2.is_none() && !saw_embedded_keyfile {
+            guessed_basic += 1;
+        }
         let plan = if encrypted
             && key1.is_none()
             && key2.is_none()
@@ -1023,6 +1033,12 @@ pub(super) fn pack(s: &dyn AssetReader, cx: &DecodeContext) -> Result<Vec<Row>> 
             Plan::Raw
         };
         rows.push(Row::packed(path, at, stored, size, plan));
+    }
+    if guessed_basic > 0 {
+        log::warn!(
+            "QLiE: {guessed_basic} encrypted entries decoded with the assumed basic cipher \
+             (no fkey, no executable); output may be garbage if the pack really uses fkey"
+        );
     }
     Ok(rows)
 }
