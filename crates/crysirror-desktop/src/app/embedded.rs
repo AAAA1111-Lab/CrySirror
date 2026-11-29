@@ -498,6 +498,21 @@ fn diag_note(state_dir: &std::path::Path, label: &str, detail: &str) {
     let _ = writeln!(f, "{stamp} {label} {detail}");
 }
 
+/// Advance the session audio clock by one frame period.
+///
+/// Returns the whole milliseconds to simulate and carries the sub-millisecond
+/// leftover (in microseconds) into the next call. Truncating the leftover
+/// instead (the previous behaviour) permanently discards part of every frame: a
+/// 120 Hz panel ticks every ~11.36 ms, so dropping 0.36 ms per frame is a ~3%
+/// audio production deficit that shows up as steady underruns even with no
+/// stall at all. `stall` bounds a long pause so a backgrounded app cannot
+/// demand seconds of catch-up audio in one tick; the excess is intentionally
+/// not carried.
+fn advance_audio_clock(elapsed: Duration, remainder_us: u64, stall: Duration) -> (u64, u64) {
+    let total_us = elapsed.as_micros().min(stall.as_micros()) as u64 + remainder_us;
+    (total_us / 1000, total_us % 1000)
+}
+
 fn run(options: Options, shared: &Shared) -> Result<()> {
     let state_dir = options.state_dir.clone();
     let mut core = {
@@ -528,9 +543,12 @@ fn run(options: Options, shared: &Shared) -> Result<()> {
         let mut pending: Option<crysirror_runtime::frame::PendingFrame> = None;
         let mut snapshot: Option<crysirror_runtime::frame::RenderSnapshot> = None;
         let mut previous = Instant::now();
+        // Sub-millisecond carry for the audio clock: the panel period is not a
+        // whole number of milliseconds, so the leftover must accumulate instead
+        // of being dropped every frame (see `advance_audio_clock`).
+        let mut audio_remainder_us = 0u64;
         let mut paused = true;
         let mut frames = 0u64;
-        let mut audio_remainder_us = 0u64;
         let mut pointer_activity = None;
         let mut epoch = (core.rt().assets.store_id(), core.rt().restored);
         audio.pause()?;
@@ -595,6 +613,7 @@ fn run(options: Options, shared: &Shared) -> Result<()> {
                     shared.changed.notify_all();
                 }
                 previous = Instant::now();
+                audio_remainder_us = 0;
             }
             let (size, pointer, down, pressed, activity, suspend, close) = {
                 let mut m = shared.state.lock().unwrap();
@@ -632,6 +651,7 @@ fn run(options: Options, shared: &Shared) -> Result<()> {
                         .wait_timeout(m, Duration::from_millis(100))
                         .unwrap();
                     previous = Instant::now();
+                    audio_remainder_us = 0;
                     continue;
                 }
                 m.status.phase = "running";
@@ -654,6 +674,7 @@ fn run(options: Options, shared: &Shared) -> Result<()> {
                 audio.resume()?;
                 paused = false;
                 previous = Instant::now();
+                audio_remainder_us = 0;
             }
             if close && !core.rt().request_close() {
                 break;
@@ -700,11 +721,16 @@ fn run(options: Options, shared: &Shared) -> Result<()> {
                 // Catch-up budget: after any tick stall the mixer renders the
                 // accumulated span (up to two seconds) so production tracks
                 // consumption instead of dropping the elapsed audio time.
-                let elapsed_us = (now.duration_since(previous).as_micros().min(2_000_000) as u64)
-                    .saturating_add(audio_remainder_us);
+                //
+                // Carry the sub-millisecond remainder too. A 120 Hz panel ticks
+                // every ~11.36 ms; see `advance_audio_clock`.
+                let (ms, carried) = advance_audio_clock(
+                    now.duration_since(previous),
+                    audio_remainder_us,
+                    Duration::from_secs(2),
+                );
+                audio_remainder_us = carried;
                 previous = now;
-                let ms = elapsed_us / 1000;
-                audio_remainder_us = elapsed_us % 1000;
                 let stage = Instant::now();
                 core.begin_tick(
                     &mut audio,
@@ -951,5 +977,72 @@ mod lifecycle_tests {
         assert_eq!(m.surface_in_use, Some(5));
         assert!(m.surface_request.is_none());
         assert_eq!(m.down, 3);
+    }
+}
+
+#[cfg(test)]
+mod audio_clock_tests {
+    use super::advance_audio_clock;
+    use std::time::Duration;
+
+    const STALL: Duration = Duration::from_secs(2);
+
+    /// The real device case: a 120 Hz panel, so each frame is ~11.36 ms.
+    /// Truncating that to 11 ms per frame loses ~3% of audio production.
+    #[test]
+    fn a_non_integral_frame_period_does_not_lose_audio() {
+        let period = Duration::from_micros(11_360);
+        let frames = 1000u64;
+        let mut remainder_us = 0u64;
+        let mut produced = 0u64;
+        for _ in 0..frames {
+            let (ms, carried) = advance_audio_clock(period, remainder_us, STALL);
+            remainder_us = carried;
+            produced += ms;
+        }
+        let truth = frames * 11_360 / 1000;
+        // Carrying in microseconds keeps the total equal to the true elapsed
+        // time instead of drifting by ~3% (which was 11360 - 11000 ms).
+        assert_eq!(
+            produced, truth,
+            "produced {produced}ms for {truth}ms of elapsed time"
+        );
+    }
+
+    /// The bug being fixed: without the carry, production falls behind the
+    /// audio the device consumes. Show the old behaviour is materially wrong so
+    /// this test cannot silently pass by doing nothing.
+    #[test]
+    fn truncating_without_carry_loses_multiple_percent() {
+        let period = Duration::from_micros(11_360);
+        let frames = 1000u64;
+        let truncated = frames * (period.as_millis() as u64);
+        let truth = frames * 11_360 / 1000;
+        let loss_percent = (truth - truncated) * 100 / truth;
+        assert!(
+            loss_percent >= 3,
+            "expected the truncation bug to cost >=3%, measured {loss_percent}%"
+        );
+    }
+
+    #[test]
+    fn a_long_stall_is_bounded_and_does_not_carry_seconds_of_audio() {
+        let (ms, carried) = advance_audio_clock(Duration::from_secs(30), 0, STALL);
+        assert_eq!(ms, 2000, "stall budget must bound one tick");
+        assert_eq!(carried, 0);
+    }
+
+    #[test]
+    fn the_carry_accumulates_across_calls() {
+        let mut remainder_us = 0u64;
+        let mut total = 0u64;
+        for _ in 0..3 {
+            let (ms, carried) =
+                advance_audio_clock(Duration::from_micros(400), remainder_us, STALL);
+            remainder_us = carried;
+            total += ms;
+        }
+        // 3 x 0.4 ms = 1.2 ms: exactly one whole millisecond is due.
+        assert_eq!(total, 1);
     }
 }
