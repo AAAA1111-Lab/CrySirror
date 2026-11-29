@@ -69,11 +69,15 @@ pub(super) struct Charge {
 }
 impl Charge {
     pub(super) fn reserve(budget: Arc<AtomicUsize>, bytes: usize) -> Result<Self> {
+        // Reservations are worst-case decoded-PCM ceilings, not allocations:
+        // MAX_PCM_FRAMES stereo f32 is 128MB per resident stream (doubled
+        // with an intro), so multiple concurrent resident animation sounds
+        // legitimately exceed 512MB.
         ensure!(
             budget
                 .fetch_update(Ordering::Relaxed, Ordering::Acquire, |n| n
                     .checked_add(bytes)
-                    .filter(|n| *n <= 512 * 1024 * 1024))
+                    .filter(|n| *n <= 2048 * 1024 * 1024))
                 .is_ok(),
             "channel audio reservation exceeded"
         );

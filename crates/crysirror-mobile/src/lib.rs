@@ -140,6 +140,14 @@ pub unsafe extern "C" fn crysirror_command(id: u64, request: *const c_char) -> *
                 q["y"].as_f64().unwrap_or(0.),
                 q["down"].as_u64().unwrap_or(0),
             ),
+            // Platform input-method commit, backspace and focus probe for the
+            // shell's soft keyboard. Edits go through the engine UI text field.
+            "text" => match q["text"].as_str() {
+                Some(text) => s.text(text),
+                None => anyhow::bail!("native text command needs a string"),
+            },
+            "backspace" => s.backspace(q["count"].as_u64().unwrap_or(1).min(256) as usize),
+            "text_input_state" => return Ok(s.text_input_state()),
             "pause" => s.pause(q["paused"].as_bool().unwrap_or(true)),
             "close" => s.request_close(),
             _ => anyhow::bail!("unknown native host command"),
