@@ -944,10 +944,16 @@ impl Renderer {
                 c.renderer.retire_unused_textures(assets)?;
                 let resident_bytes = self.textures.values().map(|t| t.bytes).sum::<u64>();
                 let isolated_bytes = c.renderer.textures.values().map(|t| t.bytes).sum::<u64>();
+                self.trim_snapshot_work_for_budget(
+                    size,
+                    (256u64 * 1024 * 1024)
+                        .saturating_sub(resident_bytes + isolated_bytes + work_bytes),
+                );
+                let cached_work_bytes = self.other_snapshot_work_bytes(size);
                 ensure!(
-                    resident_bytes + isolated_bytes + work_bytes
+                    resident_bytes + isolated_bytes + cached_work_bytes + work_bytes
                         <= 256 * 1024 * 1024,
-                    "snapshot and texture caches exceed 256 MiB (resident={resident_bytes}, isolated={isolated_bytes}, working={work_bytes})"
+                    "snapshot and texture caches exceed 256 MiB (resident={resident_bytes}, isolated={isolated_bytes}, cached_work={cached_work_bytes}, working={work_bytes})"
                 );
                 let Some(_pins) = Self::snapshot_dependencies(
                     &mut self.snapshot_plain_images,
@@ -963,7 +969,7 @@ impl Renderer {
                 // texture never becomes a render attachment, so drivers that
                 // compile programs per framebuffer (Adreno) compile once per
                 // size instead of once per snapshot content.
-                let work = self.snapshot_work_targets(size)?;
+                let work = self.snapshot_work_targets(size, pixels * pixel_bytes * 2)?;
                 c.renderer.render(
                     &SceneState::default(),
                     assets,
@@ -973,10 +979,16 @@ impl Renderer {
                 )?;
                 let resident_bytes = self.textures.values().map(|t| t.bytes).sum::<u64>();
                 let isolated_bytes = c.renderer.textures.values().map(|t| t.bytes).sum::<u64>();
+                self.trim_snapshot_work_for_budget(
+                    size,
+                    (256u64 * 1024 * 1024)
+                        .saturating_sub(resident_bytes + isolated_bytes + work_bytes),
+                );
+                let cached_work_bytes = self.other_snapshot_work_bytes(size);
                 ensure!(
-                    resident_bytes + isolated_bytes + work_bytes
+                    resident_bytes + isolated_bytes + cached_work_bytes + work_bytes
                         <= 256 * 1024 * 1024,
-                    "snapshot and texture caches exceed 256 MiB (resident={resident_bytes}, isolated={isolated_bytes}, working={work_bytes})"
+                    "snapshot and texture caches exceed 256 MiB (resident={resident_bytes}, isolated={isolated_bytes}, cached_work={cached_work_bytes}, working={work_bytes})"
                 );
                 let output = self.gpu.device.create_texture(&wgpu::TextureDescriptor {
                     label: Some("immutable snapshot straight alpha"),
@@ -1112,45 +1124,102 @@ impl Renderer {
 
 /// Persistent per-size work targets for snapshot materialization. Reusing one
 /// framebuffer per size keeps drivers that compile programs per framebuffer
-/// (Adreno) from recompiling for every snapshot content change.
+/// (Adreno) from recompiling for every snapshot content change. Bounded by
+/// count and byte budget so dynamic snapshot sizes cannot grow VRAM forever.
+const SNAPSHOT_WORK_MAX_ENTRIES: usize = 8;
+const SNAPSHOT_WORK_MAX_BYTES: u64 = 64 * 1024 * 1024;
 #[derive(Clone)]
 pub(crate) struct SnapshotWorkTargets {
     pub input_texture: wgpu::Texture,
     pub input_view: wgpu::TextureView,
     pub converted_texture: wgpu::Texture,
     pub converted_view: wgpu::TextureView,
+    pub bytes: u64,
+    pub last_use: u64,
 }
 impl Renderer {
-    fn snapshot_work_targets(&mut self, size: [u32; 2]) -> Result<SnapshotWorkTargets> {
-        if !self.snapshot_work.contains_key(&size) {
-            let input_texture = self.gpu.device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("snapshot work input"),
-                size: wgpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: 1 },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: self.format,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-                view_formats: &[],
-            });
-            let input_view = input_texture.create_view(&Default::default());
-            let converted_texture = self.gpu.device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("snapshot work converted"),
-                size: wgpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: 1 },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: self.format,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
-                view_formats: &[],
-            });
-            let converted_view = converted_texture.create_view(&Default::default());
-            self.snapshot_work.insert(size, SnapshotWorkTargets {
-                input_texture, input_view,
-                converted_texture, converted_view,
-            });
+    fn other_snapshot_work_bytes(&self, current: [u32; 2]) -> u64 {
+        self.snapshot_work
+            .iter()
+            .filter(|(k, _)| **k != current)
+            .map(|(_, v)| v.bytes)
+            .sum()
+    }
+    fn trim_snapshot_work_for_budget(&mut self, keep: [u32; 2], max_other_bytes: u64) {
+        while self.other_snapshot_work_bytes(keep) > max_other_bytes {
+            let Some(oldest) = self
+                .snapshot_work
+                .iter()
+                .filter(|(k, _)| **k != keep)
+                .min_by_key(|(_, v)| v.last_use)
+                .map(|(k, _)| *k)
+            else {
+                break;
+            };
+            self.snapshot_work.remove(&oldest);
         }
-        Ok(self.snapshot_work.get(&size).unwrap().clone())
+    }
+    fn snapshot_work_targets(&mut self, size: [u32; 2], bytes: u64) -> Result<SnapshotWorkTargets> {
+        let stamp = self.snapshot_rasterizations.saturating_add(1);
+        if let Some(existing) = self.snapshot_work.get_mut(&size) {
+            existing.last_use = stamp;
+            return Ok(existing.clone());
+        }
+        // Evict least-recently-used cached sizes before allocating a new pair
+        // so resident work targets stay within the count and VRAM ceilings.
+        while self.snapshot_work.len() >= SNAPSHOT_WORK_MAX_ENTRIES
+            || self
+                .snapshot_work
+                .values()
+                .map(|v| v.bytes)
+                .sum::<u64>()
+                .saturating_add(bytes)
+                > SNAPSHOT_WORK_MAX_BYTES
+        {
+            let Some(oldest) = self
+                .snapshot_work
+                .iter()
+                .min_by_key(|(_, v)| v.last_use)
+                .map(|(k, _)| *k)
+            else {
+                break;
+            };
+            self.snapshot_work.remove(&oldest);
+        }
+        let input_texture = self.gpu.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("snapshot work input"),
+            size: wgpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: self.format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let input_view = input_texture.create_view(&Default::default());
+        let converted_texture = self.gpu.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("snapshot work converted"),
+            size: wgpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: self.format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let converted_view = converted_texture.create_view(&Default::default());
+        let targets = SnapshotWorkTargets {
+            input_texture,
+            input_view,
+            converted_texture,
+            converted_view,
+            bytes,
+            last_use: stamp,
+        };
+        if bytes <= SNAPSHOT_WORK_MAX_BYTES {
+            self.snapshot_work.insert(size, targets.clone());
+        }
+        Ok(targets)
     }
     /// The straight-alpha pixels of a snapshot this renderer has rasterized
     /// (a compacted canvas), or `None` while it has not been drawn yet.
