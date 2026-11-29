@@ -408,13 +408,16 @@ fn slow_note(state_dir: &std::path::Path, stage: &str, elapsed: Duration) {
     let Some(file) = state_dir.parent().map(|p| p.join("perf.log")) else {
         return;
     };
-    let Ok(metadata) = file.metadata() else {
-        return;
-    };
-    if metadata.len() > 4 * 1024 * 1024 {
-        return; // bounded evidence file
+    if let Ok(metadata) = file.metadata() {
+        if metadata.len() > 4 * 1024 * 1024 {
+            return; // bounded evidence file
+        }
     }
-    let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&file) else {
+    let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&file)
+    else {
         return;
     };
     let stamp = std::time::SystemTime::now()
