@@ -1005,6 +1005,8 @@ impl Renderer {
                         });
                 // Reuse the tested isolated compositor's alpha conversion with
                 // identical endpoints. There is no animation or screen capture.
+                // Binding 2 is the layout's uniform slot (not a texture): the
+                // compositor shader reads its crossfade parameters from here.
                 let bind = self
                     .gpu
                     .device
@@ -1022,7 +1024,7 @@ impl Renderer {
                             },
                             wgpu::BindGroupEntry {
                                 binding: 2,
-                                resource: wgpu::BindingResource::TextureView(&work.input_view),
+                                resource: uniform.as_entire_binding(),
                             },
                             // Rule slot unused here (params.a.z = 0).
                             wgpu::BindGroupEntry {

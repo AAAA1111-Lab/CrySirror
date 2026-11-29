@@ -126,6 +126,31 @@ impl Session {
             changed: Condvar::new(),
         });
         let state = shared.clone();
+        let state_dir_for_log = options.state_dir.clone();
+        // A panic on this thread is the only failure mode with no other trace on
+        // a device: stderr is not connected to logcat in the Java-hosted
+        // process. Record the message *and* source location, then let the
+        // default hook still print where it can.
+        let hook_dir = state_dir_for_log.clone();
+        let previous_hook = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            diag_note(
+                &hook_dir,
+                "PANIC",
+                &format!(
+                    "{} at {}",
+                    info.payload()
+                        .downcast_ref::<&str>()
+                        .map(|s| (*s).to_owned())
+                        .or_else(|| info.payload().downcast_ref::<String>().cloned())
+                        .unwrap_or_else(|| "non-string panic payload".into()),
+                    info.location()
+                        .map(|l| format!("{}:{}", l.file(), l.line()))
+                        .unwrap_or_else(|| "unknown location".into())
+                ),
+            );
+            previous_hook(info);
+        }));
         let worker = thread::Builder::new()
             .name("crysirror-session".into())
             .spawn(move || {
@@ -144,9 +169,18 @@ impl Session {
                         m.status.phase = "failed";
                         m.status.message = format!("{e:#}");
                     }
-                    Err(_) => {
+                    Err(payload) => {
+                        // Keep the panic text: on a device the session thread
+                        // has no visible stderr, so a bare "panicked" status
+                        // made every native crash undiagnosable.
+                        let reason = payload
+                            .downcast_ref::<&str>()
+                            .map(|s| (*s).to_owned())
+                            .or_else(|| payload.downcast_ref::<String>().cloned())
+                            .unwrap_or_else(|| "non-string panic payload".into());
                         m.status.phase = "failed";
-                        m.status.message = "Native session panicked".into();
+                        m.status.message = format!("Native session panicked: {reason}");
+                        diag_note(&state_dir_for_log, "PANIC", &reason);
                     }
                 }
                 state.changed.notify_all();
@@ -436,6 +470,32 @@ fn slow_note(state_dir: &std::path::Path, stage: &str, elapsed: Duration) {
         .map(|d| d.as_secs())
         .unwrap_or(0);
     let _ = writeln!(f, "{stamp} {stage} {}ms", elapsed.as_millis());
+}
+/// Append a free-form diagnostic line beside `perf.log` (`run-as` readable).
+/// Session panics carry their reason here, because the session thread's stderr
+/// never reaches logcat in the Java-hosted process.
+fn diag_note(state_dir: &std::path::Path, label: &str, detail: &str) {
+    use std::io::Write as _;
+    let Some(file) = state_dir.parent().map(|p| p.join("perf.log")) else {
+        return;
+    };
+    if let Ok(metadata) = file.metadata() {
+        if metadata.len() > 4 * 1024 * 1024 {
+            return;
+        }
+    }
+    let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&file)
+    else {
+        return;
+    };
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let _ = writeln!(f, "{stamp} {label} {detail}");
 }
 
 fn run(options: Options, shared: &Shared) -> Result<()> {
