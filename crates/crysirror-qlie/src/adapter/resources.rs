@@ -51,8 +51,19 @@ pub(super) fn prepare(
                         .with_context(|| format!("QLIE source {logical}"))?,
                 ),
             );
-        } else {
-            text.insert(logical.clone(), crate::program::decode_text(&bytes)?);
+            continue;
+        }
+        match crate::program::decode_text(&bytes) {
+            Ok(decoded) => {
+                text.insert(logical.clone(), decoded);
+            }
+            // Only the catalogs the adapter actually reads are load-bearing;
+            // every other .txt/.dat here is carried for completeness. The
+            // Chinese-repacked 《理与迷宫的少女》 ships license.txt as GBK,
+            // which decode_text rejects as CP932, and that aborted the whole
+            // preparation before the title screen. No script mentions it.
+            Err(error) if native_text_catalog => return Err(error),
+            Err(_) => {}
         }
     }
     cancel.check()?;
