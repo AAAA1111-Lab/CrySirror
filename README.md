@@ -13,6 +13,13 @@
 > - Branch layout:
 >   - `qlie-android-fix`: Full local testing worktree (upstream fixes + mobile/GPU/QLIE performance optimizations, per-engine build trimming, and diagnostics).
 >   - `qlie-upstream-fixes`: Clean branch rebased/applied on top of upstream `main` containing only the upstream bug, ABI, and platform fixes.
+>   - `qlie-patches-on-upstream`: Every local commit replayed patch-by-patch onto upstream `main` `d6af354`, plus the QLIE-only Android packaging. This is the branch this checkout is on.
+>   - `codex/qlie-upstream-merge-20261129`: The same work reached by an ordinary three-way merge instead; content-identical to `qlie-patches-on-upstream`.
+>
+> Every native engine adapter is its own `cargo` feature (`crysirror-launch` and
+> `crysirror-desktop`), so hosts can link a QLIE-only player. The Android host
+> does exactly that; see
+> [`docs/validation/qlie-only-android-2026-11-29.md`](docs/validation/qlie-only-android-2026-11-29.md).
 
 CrySirror provides shared rendering, physics, animation, audio, text, UI and asset
 systems for building games. Scenes and behaviours can be described as data or
