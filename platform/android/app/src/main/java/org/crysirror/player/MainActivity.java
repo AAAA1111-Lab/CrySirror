@@ -27,6 +27,7 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
     private String game;
     private long session;
     private SurfaceHolder activeSurface;
+    private SurfaceView activeView;
     private static final class SurfaceBinding {long session, generation;}
     private final java.util.IdentityHashMap<SurfaceHolder,SurfaceBinding> surfaces=new java.util.IdentityHashMap<>();
     private boolean resumed;
@@ -87,6 +88,7 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
             getWindow().setAttributes(attributes);
         }
         game=getPreferences(0).getString("game",null);
+        requestStorageAccess();
         JSONObject init=parse(Native.initialize(getApplicationContext()));
         RetainedSession retained=(RetainedSession)getLastNonConfigurationInstance();
         if(retained==null)retained=retainedProcessSession;
@@ -95,6 +97,24 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
             game=retained.game;selectedNls=retained.nls;session=retained.id;showPlayer();
         } else library();
         if(init.has("error"))status.setText(init.optString("error"));main.post(poll);
+    }
+    /// Ask for whole-volume read access so a game can be played where it already
+    /// lives. Without it Android only exposes picked folders to the SAF provider,
+    /// which the native engine cannot read, and the app had to copy every game
+    /// into its own storage.
+    void requestStorageAccess() {
+        try {
+            if(android.os.Build.VERSION.SDK_INT >= 30) {
+                if(!android.os.Environment.isExternalStorageManager()) {
+                    startActivity(new Intent(android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                        Uri.parse("package:"+getPackageName())));
+                }
+            } else if(android.os.Build.VERSION.SDK_INT >= 23) {
+                if(checkSelfPermission(android.Manifest.permission.READ_EXTERNAL_STORAGE)!=android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                    requestPermissions(new String[]{android.Manifest.permission.READ_EXTERNAL_STORAGE},2);
+                }
+            }
+        } catch(Exception ignored) {}
     }
     LinearLayout layout() {
         LinearLayout root=new LinearLayout(this);root.setOrientation(LinearLayout.VERTICAL);root.setPadding(16,16,16,16);
@@ -129,19 +149,55 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
         for(File dir:games) {
             boolean current=dir.getAbsolutePath().equals(game);
             Button entry=button(list,(current?"▶ ":"")+gameLabel(dir),()->select(dir));
+            // Long-press removes an entry from the list. A copied import also
+            // frees its bytes; a folder registered in place is only forgotten,
+            // never deleted, because the bytes are the user's own.
+            entry.setOnLongClickListener(v-> {
+                if(dir.getAbsolutePath().startsWith(getFilesDir().getAbsolutePath())) removeImport(dir);
+                else forgetPath(dir.getAbsolutePath());
+                getPreferences(0).edit().remove("label:"+dir.getAbsolutePath()).apply();
+                library();
+                return true;
+            });
             if(current)playButton=entry;
         }
         if(game!=null) probe(null,game);
     }
-    /// Imported game folders, newest first. Only real directories are listed so
-    /// a failed import cannot leave an unplayable entry.
+    /// Every playable game folder: app-imported copies under files/games plus
+    /// folders registered in place (no copy). Newest first.
     java.util.List<File> installedGames() {
         java.util.List<File> found=new java.util.ArrayList<>();
         File[] children=new File(getFilesDir(),"games").listFiles();
-        if(children==null)return found;
-        for(File child:children) if(child.isDirectory() && child.getName().matches("[0-9a-fA-F-]{36}")) found.add(child);
+        if(children!=null) for(File child:children) if(child.isDirectory() && child.getName().matches("[0-9a-fA-F-]{36}")) found.add(child);
+        for(String path:registeredPaths()) {
+            File dir=new File(path);
+            if(dir.isDirectory() && dir.canRead()) found.add(dir);
+        }
         found.sort((a,b)->Long.compare(b.lastModified(),a.lastModified()));
         return found;
+    }
+    /// Folders the user added without copying, stored as absolute paths.
+    java.util.List<String> registeredPaths() {
+        java.util.List<String> out=new java.util.ArrayList<>();
+        String stored=getPreferences(0).getString("paths","");
+        if(stored==null || stored.isEmpty())return out;
+        for(String line:stored.split("\n")) {
+            String path=line.trim();
+            if(!path.isEmpty() && !out.contains(path)) out.add(path);
+        }
+        return out;
+    }
+    void registerPath(String path) {
+        if(path==null)return;
+        java.util.List<String> paths=registeredPaths();
+        if(paths.contains(path))return;
+        paths.add(path);
+        getPreferences(0).edit().putString("paths",String.join("\n",paths)).apply();
+    }
+    void forgetPath(String path) {
+        java.util.List<String> paths=registeredPaths();
+        paths.remove(path);
+        getPreferences(0).edit().putString("paths",String.join("\n",paths)).apply();
     }
     /// A friendly label without touching the game bytes: the folder's own name
     /// when the import preserved one, else the detected title cached in
@@ -153,12 +209,16 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
                 String line=r.readLine();if(line!=null && !line.trim().isEmpty())return line.trim();
             } catch(Exception ignored) {}
         }
-        return dir.getName().substring(0,8);
+        String cached=getPreferences(0).getString("label:"+dir.getAbsolutePath(),null);
+        if(cached!=null && !cached.trim().isEmpty())return cached.trim();
+        String name=dir.getName();
+        return name.matches("[0-9a-fA-F-]{36}")?name.substring(0,8):name;
     }
     void select(File dir) {
         if(importing)return;
         game=dir.getAbsolutePath();
         getPreferences(0).edit().putString("game",game).apply();
+        if(!game.startsWith(getFilesDir().getAbsolutePath())) registerPath(game);
         selectedNls=String.valueOf(nls.getSelectedItem());
         showPlayer();
     }
@@ -183,9 +243,14 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
         });
     }
     /// Cache the detected title beside the import so the list can show a real
-    /// name next launch without probing every folder.
+    /// name next launch without probing every folder. Folders registered in
+    /// place are only read: never write into a user's own game directory.
     void rememberLabel(String path,String title) {
         if(path==null || title==null || title.trim().isEmpty())return;
+        if(!path.startsWith(getFilesDir().getAbsolutePath())) {
+            getPreferences(0).edit().putString("label:"+path,title.trim()).apply();
+            return;
+        }
         try {java.io.FileWriter w=new java.io.FileWriter(new File(path,".crysirror-label"));w.write(title.trim());w.close();} catch(Exception ignored) {}
     }
     /// The display name of the folder the user picked in the system picker,
@@ -206,6 +271,7 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
         FrameLayout root=new FrameLayout(this);
         setContentView(root);
         SurfaceView view=new SurfaceView(this);
+        activeView=view;
         root.addView(view,new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT,FrameLayout.LayoutParams.MATCH_PARENT));
         activeSurface=view.getHolder();activeSurface.addCallback(this);
         status=new TextView(this);status.setText("Loading…");
@@ -255,14 +321,26 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
     @Override public void surfaceCreated(SurfaceHolder holder) {if(holder==activeSurface)surfaces.put(holder,new SurfaceBinding());}
     @Override public void surfaceChanged(SurfaceHolder holder,int format,int width,int height) {
         if(!playing || holder!=activeSurface) return;
-        // The surface buffer stays below the render cap while the SurfaceView
-        // itself remains full-bleed; setFixedSize re-enters this callback with
-        // the capped size.
+        // Cap the render buffer, then scale it back up to the view. A fixed-size
+        // buffer is presented at its own pixel size, so on a smaller-than-1:1
+        // screen it otherwise covers only part of the window.
         int max=Math.max(width,height);
         if(max>RENDER_LONG_EDGE_CAP){
             int cw=(int)Math.round(width*(double)RENDER_LONG_EDGE_CAP/max);int ch=(int)Math.round(height*(double)RENDER_LONG_EDGE_CAP/max);
             holder.setFixedSize(cw-(cw&1),ch-(ch&1));
             return;
+        }
+        // The buffer is capped above; present it across the whole window. A
+        // fixed-size buffer is composited 1:1 at its own pixel size, so on a
+        // larger display the game otherwise occupied a corner of the screen.
+        if(activeView!=null) {
+            int viewW=activeView.getWidth(),viewH=activeView.getHeight();
+            if(viewW>0 && viewH>0 && width>0 && height>0) {
+                activeView.setScaleX((float)viewW/width);
+                activeView.setScaleY((float)viewH/height);
+                activeView.setPivotX(0f);
+                activeView.setPivotY(0f);
+            }
         }
         SurfaceBinding binding=surfaces.get(holder);
         if(binding==null) {binding=new SurfaceBinding();surfaces.put(holder,binding);}
@@ -343,9 +421,29 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
     @Override protected void onActivityResult(int request,int result,Intent data) {
         super.onActivityResult(request,result,data);
         if(request!=1 || result!=RESULT_OK || data==null || data.getData()==null)return;
-        Uri tree=data.getData();importing=true;if(playButton!=null)playButton.setEnabled(false);if(importButton!=null)importButton.setEnabled(false);status.setText("Importing game files…");
-        File destination=new File(getFilesDir(),"games/"+UUID.randomUUID());
+        Uri tree=data.getData();importing=true;if(playButton!=null)playButton.setEnabled(false);if(importButton!=null)importButton.setEnabled(false);status.setText("Opening game folder…");
         io.execute(()-> {
+            // Preferred path: keep the game where it is. Copying multi-gigabyte
+            // archives into app storage filled the device and made every import
+            // duplicate the whole game, so resolve the SAF tree to a real
+            // filesystem path and persist read access to it instead.
+            String direct=directPath(tree);
+            if(direct!=null) {
+                try {
+                    getContentResolver().takePersistableUriPermission(tree,Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                } catch(Exception ignored) {
+                    // Some providers (SdcardFS trees) grant implicitly; the path
+                    // is still readable if the app holds storage permission.
+                }
+                game=direct;getPreferences(0).edit().putString("game",game).apply();
+                registerPath(direct);
+                rememberLabel(game,importedFolderName(tree));
+                main.post(()-> {importing=false;if(!isDestroyed()&&!isFinishing()) {library();status.setText("Using "+direct+" (no copy).");}});
+                return;
+            }
+            // Fallback: a provider that exposes no path (a cloud or MTP tree).
+            // Copy only then, because the engine reads ordinary files.
+            File destination=new File(getFilesDir(),"games/"+UUID.randomUUID());
             try {
                 importFiles=0;importBytes=0;
                 importTree(tree,DocumentsContract.getTreeDocumentId(tree),destination,0);
@@ -354,6 +452,27 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
                 main.post(()-> {importing=false;if(!isDestroyed()&&!isFinishing())library();});
             } catch(Exception e) {removeImport(destination);main.post(()-> {importing=false;if(!isDestroyed()&&!isFinishing()) {library();status.setText("Import failed: "+e.getMessage());}});}
         });
+    }
+    /// The real filesystem path behind a SAF tree, or null when the provider has
+    /// none. Android exposes picked folders as `primary:<relative>` for the
+    /// shared volume and `<volume-id>:<relative>` for a removable one.
+    String directPath(Uri tree) {
+        try {
+            String id=DocumentsContract.getTreeDocumentId(tree);
+            int colon=id.indexOf(':');
+            if(colon<0)return null;
+            String volume=id.substring(0,colon),relative=id.substring(colon+1);
+            String root;
+            if(volume.equalsIgnoreCase("primary")) root=android.os.Environment.getExternalStorageDirectory().getAbsolutePath();
+            else if(volume.equalsIgnoreCase("home")) return null;
+            else root="/storage/"+volume;
+            File target=relative.isEmpty()?new File(root):new File(root,relative);
+            // Only report a path the engine can actually open.
+            if(!target.isDirectory() || !target.canRead())return null;
+            File[] probe=target.listFiles();
+            if(probe==null || probe.length==0)return null;
+            return target.getAbsolutePath();
+        } catch(Exception e) {return null;}
     }
     // SAF documents are opaque URIs, not filesystem paths. Import through the
     // provider, keep original bytes/names and give Rust an app-owned capability root.
