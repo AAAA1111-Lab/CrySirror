@@ -2100,12 +2100,17 @@ pub(super) fn update(vm: &mut QlieVm, h: &mut dyn HostServices) -> Result<()> {
                         && o.thread == vm.host_thread;
                     if button_wait && activated && vm.button_clicked.is_none() {
                         vm.button_clicked = Some(object_id.clone());
-                    } else if o.kind == "sbtn" && activated {
-                        ensure!(
-                            vm.button_callbacks.len() < 256,
-                            "QLIE pending button callback budget"
-                        );
-                        vm.button_callbacks.push_back(object_id.clone());
+                    } else if activated {
+                        if o.kind == "btn" {
+                            o.properties
+                                .insert("input/pending_click".into(), vec![Value::Int(1)]);
+                        } else if o.kind == "sbtn" {
+                            ensure!(
+                                vm.button_callbacks.len() < 256,
+                                "QLIE pending button callback budget"
+                            );
+                            vm.button_callbacks.push_back(object_id.clone());
+                        }
                     }
                     let name = if activated {
                         "*OnClick"
