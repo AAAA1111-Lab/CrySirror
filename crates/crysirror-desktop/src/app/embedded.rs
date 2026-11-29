@@ -403,7 +403,7 @@ fn attach_surface(
     })
 }
 /// Append slow-stage evidence for host-side diagnosis (`run-as` readable).
-fn slow_note(state_dir: &Path, stage: &str, elapsed: Duration) {
+fn slow_note(state_dir: &std::path::Path, stage: &str, elapsed: Duration) {
     use std::io::Write as _;
     let Some(file) = state_dir.parent().map(|p| p.join("perf.log")) else {
         return;

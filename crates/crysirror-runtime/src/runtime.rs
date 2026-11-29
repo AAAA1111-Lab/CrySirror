@@ -2778,7 +2778,11 @@ impl Runtime {
         self.audio_frame = Some((
             self.restored,
             crysirror_audio::render_job::MixFrame::new(
-                self.assets.cpu_tasks(),
+                // The mix job decodes every active stream and sums it: give it
+                // the dedicated audio pool so asset-decode floods on the
+                // shared cpu pool cannot delay PCM production past the queue
+                // depth (the chronic underruns on phones).
+                self.assets.audio_tasks(),
                 vec![count],
                 extra,
             )?,
