@@ -6,7 +6,17 @@
 //! mixer's voice observation; values without a host counterpart are kept
 //! and reported.
 use super::*;
-use crysirror_core::service::AudioPreparePhase;
+use crysirror_core::service::{AudioPreparePhase, AudioRequest};
+
+/// Computes the combined secondary multiplicative volume factor (`\v2` slots `0..32`).
+pub(super) fn sound_secondary_gain(o: &Object) -> f32 {
+    o.properties
+        .iter()
+        .filter(|(k, _)| k.starts_with("v2/"))
+        .filter_map(|(_, v)| v.first()?.integer().ok())
+        .fold(1.0f32, |acc, raw| acc * (raw as f32 / 256.).clamp(0., 4.))
+        .clamp(0., 4.)
+}
 
 impl QlieVm {
     /// Returns false when `op` is not handled here.
@@ -170,6 +180,42 @@ impl QlieVm {
                     .unwrap_or(256);
                 m.result(0, Value::Int(level));
             }
+            // v2,slot,level[,fade_ms]: per-channel secondary multiplicative gain slot.
+            "v2" => {
+                ensure!((2..=3).contains(&a.len()), "QLIE sound secondary volume ABI");
+                let slot = n(0)?;
+                ensure!((0..32).contains(&slot), "QLIE sound secondary volume slot");
+                let level = n(1)?.clamp(0, 1024);
+                let fade_ms = (n(2)?.max(0) as f32).min(600_000.);
+                self.objects.get_mut(id).unwrap().properties.insert(
+                    format!("v2/{slot}"),
+                    vec![Value::Int(level), Value::Int(fade_ms as i32)],
+                );
+                let gain = sound_secondary_gain(&self.objects[id]);
+                if channel != 0 {
+                    h.submit_audio(
+                        self.client,
+                        AudioRequest::SetStereoGain {
+                            channel,
+                            gains: [gain, gain],
+                            fade_ms,
+                        },
+                    )?;
+                }
+            }
+            "?v2" | "?nv2" => {
+                ensure!(
+                    a.len() == 1 && (0..32).contains(&n(0)?),
+                    "QLIE sound secondary volume query ABI"
+                );
+                let level = self.objects[id]
+                    .properties
+                    .get(&format!("v2/{}", n(0)?))
+                    .and_then(|v| v.first())
+                    .and_then(|v| v.integer().ok())
+                    .unwrap_or(256);
+                m.result(0, Value::Int(level));
+            }
             "pm" => {
                 ensure!(a.len() == 2, "QLIE stream policy ABI");
                 let flags = vec![Value::Int(i32::from(n(0)? == 1)), Value::Int(i32::from(n(1)? == 1))];
@@ -194,5 +240,163 @@ impl QlieVm {
             }
         }
         Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crysirror_core::{
+        Error, Result as CoreResult,
+        path::VfsPath,
+        service::{AudioRequest, FileSystem, HostServices},
+        state::{ClientId, Command},
+    };
+    use std::collections::BTreeMap;
+
+    #[derive(Default)]
+    struct StubHost {
+        requests: Vec<AudioRequest>,
+    }
+    impl FileSystem for StubHost {
+        fn read(&mut self, _: ClientId, _: &VfsPath) -> CoreResult<Vec<u8>> {
+            Err(Error::NotFound)
+        }
+        fn write_atomic(&mut self, _: ClientId, _: &VfsPath, _: &[u8]) -> CoreResult<()> {
+            Ok(())
+        }
+    }
+    impl HostServices for StubHost {
+        fn now_ms(&self) -> u64 {
+            0
+        }
+        fn submit(&mut self, _: ClientId, _: &[Command]) -> CoreResult<()> {
+            Ok(())
+        }
+        fn submit_audio(&mut self, _: ClientId, request: AudioRequest) -> CoreResult<()> {
+            self.requests.push(request);
+            Ok(())
+        }
+    }
+
+    fn vm_and_machine() -> (QlieVm, Machine) {
+        let mut programs = BTreeMap::new();
+        programs.insert(
+            "entry.s".into(),
+            Arc::new(crate::program::Program::parse_text("entry.s", "@@Top\n").unwrap()),
+        );
+        let machine = Machine::new(programs, "entry.s").unwrap();
+        let vm = QlieVm::new(
+            ClientId(1),
+            Config {
+                script: "entry.s".into(),
+                canvas: [1280, 720],
+                assets: BTreeMap::new(),
+                parameters: Vec::new(),
+                executable: None,
+            },
+        )
+        .unwrap();
+        (vm, machine)
+    }
+
+    #[test]
+    fn secondary_volume_slots_multiply_and_emit_stereo_gain() {
+        let (mut vm, mut machine) = vm_and_machine();
+        vm.objects.insert(
+            "bgm".into(),
+            Object {
+                kind: "snd".into(),
+                channel: 42,
+                gain: 0.75,
+                ..Default::default()
+            },
+        );
+        assert_eq!(sound_secondary_gain(&vm.objects["bgm"]), 1.0);
+
+        let mut host = StubHost::default();
+        assert!(
+            vm.snd_native_method(
+                &mut host,
+                &mut machine,
+                "bgm",
+                "v2",
+                &[Value::Int(1), Value::Int(128), Value::Int(300)],
+            )
+            .unwrap()
+        );
+        assert_eq!(vm.objects["bgm"].gain, 0.75);
+        assert!(matches!(
+            host.requests.last(),
+            Some(AudioRequest::SetStereoGain {
+                channel: 42,
+                gains: [l, r],
+                fade_ms: 300.0,
+            }) if (*l - 0.5).abs() < 1e-6 && (*r - 0.5).abs() < 1e-6
+        ));
+
+        assert!(
+            vm.snd_native_method(&mut host, &mut machine, "bgm", "?v2", &[Value::Int(1)])
+                .unwrap()
+        );
+        assert_eq!(machine.eval("ResultInt[0]").unwrap(), Value::Int(128));
+        assert!(
+            vm.snd_native_method(&mut host, &mut machine, "bgm", "?nv2", &[Value::Int(0)])
+                .unwrap()
+        );
+        assert_eq!(machine.eval("ResultInt[0]").unwrap(), Value::Int(256));
+
+        assert!(
+            vm.snd_native_method(
+                &mut host,
+                &mut machine,
+                "bgm",
+                "v2",
+                &[Value::Int(0), Value::Int(128), Value::Int(0)],
+            )
+            .unwrap()
+        );
+        assert!(matches!(
+            host.requests.last(),
+            Some(AudioRequest::SetStereoGain {
+                channel: 42,
+                gains: [l, r],
+                fade_ms: 0.0,
+            }) if (*l - 0.25).abs() < 1e-6 && (*r - 0.25).abs() < 1e-6
+        ));
+
+        assert!(
+            vm.snd_native_method(
+                &mut host,
+                &mut machine,
+                "bgm",
+                "v2",
+                &[Value::Int(1), Value::Int(256)],
+            )
+            .unwrap()
+        );
+        assert!(matches!(
+            host.requests.last(),
+            Some(AudioRequest::SetStereoGain {
+                channel: 42,
+                gains: [l, r],
+                fade_ms: 0.0,
+            }) if (*l - 0.5).abs() < 1e-6 && (*r - 0.5).abs() < 1e-6
+        ));
+
+        assert!(
+            vm.snd_native_method(
+                &mut host,
+                &mut machine,
+                "bgm",
+                "v2",
+                &[Value::Int(32), Value::Int(256)],
+            )
+            .is_err()
+        );
+        assert!(
+            vm.snd_native_method(&mut host, &mut machine, "bgm", "v2", &[Value::Int(1)])
+                .is_err()
+        );
     }
 }
