@@ -2047,28 +2047,30 @@ impl QlieVm {
                     ensure!(a.len() == 1, "QLIE button checked-state ABI");
                     let checked = n(0)? != 0;
                     let o = self.objects.get_mut(&id).unwrap();
+                    let was_checked = o
+                        .properties
+                        .get("ck")
+                        .and_then(|v| v.first())
+                        .and_then(|v| v.integer().ok())
+                        .unwrap_or(0)
+                        != 0;
                     o.properties
                         .insert("ck".into(), vec![Value::Int(i32::from(checked))]);
-                    //6A1D70/6A1D08 use dedicated enable/disable motions; the
-                    //normal motion remains the fallback when none is defined.
-                    let names = if checked {
-                        ["*OnCheckEnable", "*OnCheck"]
-                    } else {
-                        ["*OnCheckDisable", "*OffCheck"]
-                    };
-                    if let Some(motion) = o.bundle.as_ref().and_then(|b| {
-                        names.iter().find_map(|name| {
-                            b.animation
-                                .motions
-                                .iter()
-                                .position(|v| v.name.eq_ignore_ascii_case(name))
-                        })
-                    }) {
-                        o.motion = motion;
-                        o.offset = 0;
-                        o.started = h.now_ms();
-                        o.events.clear();
-                        o.animation_clocks.clear();
+                    if !o.locked && (checked || was_checked) {
+                        // 6A1D70/6A1D08 use dedicated enable/disable motions;
+                        // when a button (like BIMAN1 SoundButton.b) defines
+                        // `*OnCheck` without `*OnCheckDisable`/`*OffCheck`,
+                        // unchecking must fall back to `*OffMouse` / `*Enable`
+                        // so the button does not stay stuck on `*OnCheck`
+                        // (which omits its Hit track and locks the button out).
+                        // The chain is a compatibility guess, so
+                        // apply_button_motion logs when nothing matches.
+                        let names: &[&str] = if checked {
+                            &["*OnCheckEnable", "*OnCheck", "*OnCheckOffMouse"]
+                        } else {
+                            &["*OnCheckDisable", "*OffCheck", "*OffMouse", "*Enable"]
+                        };
+                        apply_button_motion(o, names, h.now_ms());
                     }
                 }
                 "?ck" if matches!(kind.as_str(), "btn" | "sbtn") => {
@@ -2160,6 +2162,9 @@ impl QlieVm {
                             }
                             old.properties.remove("sk");
                         }
+                        old.properties.retain(|k, _| {
+                            !k.starts_with("save/replace/") && !k.starts_with("empty_slot/")
+                        });
                         let mut message = old.message.take();
                         if let Some(message) = &mut message {
                             message.created = false;
@@ -2180,6 +2185,15 @@ impl QlieVm {
                             },
                         );
                         return Ok(true);
+                    }
+                    if !self.objects[&id].preparing {
+                        self.objects
+                            .get_mut(&id)
+                            .unwrap()
+                            .properties
+                            .retain(|k, _| {
+                                !k.starts_with("save/replace/") && !k.starts_with("empty_slot/")
+                            });
                     }
                     if s(0).to_ascii_lowercase().starts_with("$$$gamethreadimage") {
                         return self.load_game_thread_image(h, &id, &s(0));
@@ -2228,11 +2242,25 @@ impl QlieVm {
                 "ls" => {
                     let index = usize::try_from(n(0)?)?;
                     ensure!(index < 256, "QLIE animation sound slot limit");
+                    let source = s(1);
                     // 5D220C records the slot name for ?ls (+536).
                     if index < 32 {
-                        self.objects.get_mut(&id).unwrap().properties.insert(format!("ls/{index}"), vec![Value::Text(s(1))]);
+                        self.objects
+                            .get_mut(&id)
+                            .unwrap()
+                            .properties
+                            .insert(format!("ls/{index}"), vec![Value::Text(source.clone())]);
                     }
-                    let path = self.resolve(m, &s(1))?;
+                    if source.is_empty() {
+                        if let Some(bundle) = self.objects.get_mut(&id).unwrap().bundle.as_mut() {
+                            if let Some(sound) = bundle.sounds.get_mut(index) {
+                                sound.bytes = Arc::from([]);
+                                sound.name.clear();
+                            }
+                        }
+                        return Ok(true);
+                    }
+                    let path = self.resolve(m, &source)?;
                     if self.load.is_none() {
                         let storage = h.storage(self.client)?;
                         let source = path.clone();
@@ -2778,7 +2806,27 @@ impl QlieVm {
                     }
                 }
                 "lk" => {
-                    self.objects.get_mut(&id).unwrap().locked = n(0)? != 0;
+                    let locked = n(0)? != 0;
+                    let o = self.objects.get_mut(&id).unwrap();
+                    let was_locked = o.locked;
+                    o.locked = locked;
+                    if matches!(kind.as_str(), "btn" | "sbtn") && (locked || was_locked) {
+                        let checked = o
+                            .properties
+                            .get("ck")
+                            .and_then(|v| v.first())
+                            .and_then(|v| v.integer().ok())
+                            .unwrap_or(0)
+                            != 0;
+                        let names: &[&str] = if locked {
+                            &["*OnLockEnable", "*OnLock"]
+                        } else if checked {
+                            &["*OnCheckEnable", "*OnCheck", "*OnCheckOffMouse", "*OffMouse", "*Enable"]
+                        } else {
+                            &["*OnLockDisable", "*OffLock", "*OffMouse", "*Enable"]
+                        };
+                        apply_button_motion(o, names, h.now_ms());
+                    }
                     self.put_parent(h, &id)?;
                 }
                 "v" if kind == "snd" => {
@@ -2976,7 +3024,7 @@ impl QlieVm {
                     let resource = status.resource.context("QLIE filtered audio handle")?;
                     h.release_audio_resource_preparation(self.client, ticket)?;
                     self.audio_resource = None;
-                    let (channel, parameters) = self.sound_parameters(id, loops)?;
+                    let (channel, parameters) = self.sound_parameters(h, id, loops)?;
                     let ticket = h.begin_audio(
                         self.client,
                         AudioRequest::PlayResource { channel, resource, parameters },
@@ -3003,6 +3051,18 @@ impl QlieVm {
                 AudioPreparePhase::Ready => {
                     h.release_audio(self.client, ticket)?;
                     self.audio_ticket = None;
+                    let channel = self.objects[id].channel;
+                    let secondary = super::snd_native::sound_secondary_gain(&self.objects[id]);
+                    if channel != 0 && (secondary - 1.0).abs() > f32::EPSILON {
+                        h.submit_audio(
+                            self.client,
+                            AudioRequest::SetStereoGain {
+                                channel,
+                                gains: [secondary, secondary],
+                                fade_ms: 0.,
+                            },
+                        )?;
+                    }
                     return Ok(true);
                 }
             }
@@ -3037,7 +3097,7 @@ impl QlieVm {
             self.audio_resource = Some((ticket, id.to_owned()));
             return self.play_sound(h, id, loops);
         }
-        let (channel, parameters) = self.sound_parameters(id, loops)?;
+        let (channel, parameters) = self.sound_parameters(h, id, loops)?;
         let ticket = h.begin_audio(
             self.client,
             AudioRequest::PlayAsset {
@@ -3051,7 +3111,12 @@ impl QlieVm {
         Ok(false)
     }
     /// Shared voice parameters for a snd object (timescale is a rate).
-    fn sound_parameters(&self, id: &str, loops: i32) -> Result<(u32, AudioParameters)> {
+    fn sound_parameters(
+        &self,
+        h: &mut dyn HostServices,
+        id: &str,
+        loops: i32,
+    ) -> Result<(u32, AudioParameters)> {
         let o = &self.objects[id];
         let group = o
             .properties
@@ -3060,6 +3125,15 @@ impl QlieVm {
             .map(Value::integer)
             .transpose()?
             .unwrap_or(0);
+        // QLIE exposes 32 volume tracks (`0..32`, default unity/unmuted), so a
+        // sound mode or early playback can reference a track before `cfg\vtv`
+        // or `cfg\vtm` has touched it. Ensure the mixer group exists without
+        // clobbering any previously configured gain/mute.
+        let mix_group = if (0..32).contains(&group) {
+            Some(ensure_audio_mix_group(h, self.client, group)?)
+        } else {
+            None
+        };
         let rate = o
             .properties
             .get("fo")
@@ -3096,7 +3170,7 @@ impl QlieVm {
                         .and_then(|v| v.integer().ok())
                         .unwrap_or(0)
                         .max(0) as f32,
-                    mix_group: Some(format!("qlie/{group}")),
+                    mix_group,
                     bus: if group == 0 {
                         PcmBus::Music
                     } else if group == 1 {
@@ -3108,5 +3182,339 @@ impl QlieVm {
                 };
         parameters.rate = rate;
         Ok((o.channel, parameters))
+    }
+}
+
+/// Find the first matching motion index for a button state transition.
+fn find_button_motion(motions: &[animation::Motion], names: &[&str]) -> Option<usize> {
+    names.iter().find_map(|name| {
+        motions
+            .iter()
+            .position(|v| v.name.eq_ignore_ascii_case(name))
+    })
+}
+
+/// Switch a button object to the first matching state motion when different
+/// from its current motion, resetting its playback clock and track events.
+/// When no name matches, the button keeps its current motion; log it because
+/// the fallback chain is a compatibility guess (BIMAN1 `SoundButton.b`
+/// defines `*OnCheck` without its disable counterpart), and a stuck motion can
+/// omit the Hit track and lock the button out.
+fn apply_button_motion(o: &mut Object, names: &[&str], now_ms: u64) {
+    let Some(bundle) = o.bundle.as_ref() else {
+        return;
+    };
+    let found = find_button_motion(&bundle.animation.motions, names);
+    let Some(motion) = found.filter(|&m| m != o.motion) else {
+        if found.is_none() && !o.motion_fallback_warned {
+            o.motion_fallback_warned = true;
+            log::warn!(
+                "QLIE button motion for {names:?} absent in bundle; keeping motion {}",
+                o.motion
+            );
+        }
+        return;
+    };
+    o.motion = motion;
+    o.offset = 0;
+    o.started = now_ms;
+    o.events.clear();
+    o.animation_clocks.clear();
+}
+
+/// Ensure a QLIE volume-track mix group (`qlie/{group}`) exists in the shared
+/// mixer with default settings if the script has not yet configured it.
+pub(super) fn ensure_audio_mix_group(
+    h: &mut dyn HostServices,
+    client: ClientId,
+    group: i32,
+) -> Result<String> {
+    let name = format!("qlie/{group}");
+    if h.audio_mix_group(client, &name)?.is_none() {
+        h.submit_audio(
+            client,
+            AudioRequest::SetMixGroup {
+                name: name.clone(),
+                settings: crysirror_core::service::AudioMixGroupSettings::default(),
+                fade_ms: 0.,
+            },
+        )?;
+    }
+    Ok(name)
+}
+
+#[cfg(test)]
+mod mix_group_tests {
+    use super::ensure_audio_mix_group;
+    use crysirror_core::{
+        Error, Result as CoreResult,
+        path::VfsPath,
+        service::{AudioMixGroupInfo, AudioMixGroupSettings, AudioRequest, FileSystem, HostServices},
+        state::{ClientId, Command},
+    };
+    use std::collections::BTreeMap;
+
+    #[derive(Default)]
+    struct StubHost {
+        groups: BTreeMap<String, AudioMixGroupSettings>,
+        submits: usize,
+    }
+    impl FileSystem for StubHost {
+        fn read(&mut self, _: ClientId, _: &VfsPath) -> CoreResult<Vec<u8>> { Err(Error::NotFound) }
+        fn write_atomic(&mut self, _: ClientId, _: &VfsPath, _: &[u8]) -> CoreResult<()> { Ok(()) }
+    }
+    impl HostServices for StubHost {
+        fn now_ms(&self) -> u64 { 0 }
+        fn submit(&mut self, _: ClientId, _: &[Command]) -> CoreResult<()> { Ok(()) }
+        fn audio_mix_group(&self, _: ClientId, name: &str) -> CoreResult<Option<AudioMixGroupInfo>> {
+            Ok(self.groups.get(name).cloned().map(|settings| AudioMixGroupInfo {
+                gain: if settings.muted { 0. } else { settings.gain },
+                effective_gain: if settings.muted { 0. } else { settings.gain },
+                fade_frames: 0,
+                output_rate: 48_000,
+                settings,
+            }))
+        }
+        fn submit_audio(&mut self, _: ClientId, request: AudioRequest) -> CoreResult<()> {
+            self.submits += 1;
+            if let AudioRequest::SetMixGroup { name, settings, .. } = request {
+                self.groups.insert(name, settings);
+            }
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn lazily_registers_missing_qlie_mix_group_without_overwriting_existing() {
+        let mut host = StubHost::default();
+        let client = ClientId(1);
+        assert_eq!(ensure_audio_mix_group(&mut host, client, 5).unwrap(), "qlie/5");
+        assert_eq!(host.submits, 1);
+        assert_eq!(host.groups.get("qlie/5"), Some(&AudioMixGroupSettings::default()));
+
+        // Existing custom gain/mute must not be overwritten.
+        let custom = AudioMixGroupSettings { gain: 0.5, muted: true, parent: None };
+        host.groups.insert("qlie/5".into(), custom.clone());
+        assert_eq!(ensure_audio_mix_group(&mut host, client, 5).unwrap(), "qlie/5");
+        assert_eq!(host.submits, 1);
+        assert_eq!(host.groups.get("qlie/5"), Some(&custom));
+    }
+
+    #[test]
+    fn button_uncheck_and_unlock_fall_back_to_off_mouse_when_no_off_check_exists() {
+        use super::{animation::Motion, find_button_motion};
+        let motion = |name: &str| Motion {
+            name: name.into(),
+            duration_ms: 0,
+            layers: Vec::new(),
+        };
+        // Matches BIMAN1 SoundButton.b: has *OnCheck and *OnLock (neither with
+        // a Hit track), but no *OffCheck/*OnCheckDisable/*OffLock.
+        let sound_button = [
+            motion("*Enable"),
+            motion("*OffMouse"),
+            motion("*OnMouse"),
+            motion("*OnCheck"),
+            motion("*OnLock"),
+        ];
+        assert_eq!(
+            find_button_motion(&sound_button, &["*OnCheckEnable", "*OnCheck", "*OnCheckOffMouse"]),
+            Some(3)
+        );
+        assert_eq!(
+            find_button_motion(&sound_button, &["*OnCheckDisable", "*OffCheck", "*OffMouse", "*Enable"]),
+            Some(1)
+        );
+        assert_eq!(
+            find_button_motion(&sound_button, &["*OnLockDisable", "*OffLock", "*OffMouse", "*Enable"]),
+            Some(1)
+        );
+        // Matches ControlButton_Loop.b: defines *OffCheck instead of *OffMouse.
+        let loop_button = [motion("*OnCheck"), motion("*OffCheck")];
+        assert_eq!(
+            find_button_motion(&loop_button, &["*OnCheckDisable", "*OffCheck", "*OffMouse", "*Enable"]),
+            Some(1)
+        );
+    }
+
+    #[test]
+    fn empty_ls_clears_animation_sound_slot_instead_of_failing() {
+        use super::super::{animation::Animation, resources, Config, Machine, Object, QlieVm, Value};
+        use crate::program::Program;
+        use serde_json::json;
+        use std::sync::Arc;
+
+        let program = Arc::new(
+            Program::parse("script/config/layout.s", b"@@top\n\t\\ls,1,\"\"\n").unwrap(),
+        );
+        let mut programs = BTreeMap::new();
+        programs.insert("script/config/layout.s".into(), program.clone());
+        let mut machine = Machine::new(programs, "script/config/layout.s").unwrap();
+        let mut vm = QlieVm::new(
+            ClientId(1),
+            Config {
+                script: "script/config/layout.s".into(),
+                canvas: [1920, 1080],
+                assets: BTreeMap::new(),
+                parameters: Vec::new(),
+                executable: None,
+            },
+        )
+        .unwrap();
+        let member = |name: &str, bytes: &[u8]| resources::Member {
+            name: name.into(),
+            bytes: Arc::from(bytes),
+            metadata: json!({}),
+            slot: usize::MAX,
+            nested: None,
+            model: None,
+            scene_model: None,
+        };
+        let mut with_bundle = Object {
+            kind: "btn".into(),
+            layer: 10,
+            gain: 1.,
+            bundle: Some(resources::Bundle {
+                id: 1,
+                animation: Animation {
+                    size: [0, 0],
+                    depth: 0,
+                    motions: Vec::new(),
+                    capture_both: false,
+                    memo: String::new(),
+                },
+                images: Vec::new(),
+                sounds: vec![
+                    member("hover.wav", b"HOV"),
+                    member("click.wav", b"CLK"),
+                ],
+            }),
+            ..Default::default()
+        };
+        with_bundle.properties.insert(
+            "ls/1".into(),
+            vec![Value::Text("click.wav".into())],
+        );
+        vm.objects.insert("btn_with_bundle".into(), with_bundle);
+        vm.objects.insert(
+            "btn_without_bundle".into(),
+            Object {
+                kind: "btn".into(),
+                layer: 11,
+                gain: 1.,
+                ..Default::default()
+            },
+        );
+
+        let ins = &program.code[0];
+        let mut host = StubHost::default();
+        for target in ["btn_with_bundle", "btn_without_bundle"] {
+            machine.object_types.insert(target.into(), "btn".into());
+            machine.frame.selection = vec![target.into()];
+            machine.scope = target.into();
+            assert!(vm.object_method(&mut host, &mut machine, ins).unwrap());
+            assert_eq!(
+                vm.objects[target].properties.get("ls/1").and_then(|v| v.first()).map(Value::text).as_deref(),
+                Some("")
+            );
+        }
+        let bundle = vm.objects["btn_with_bundle"].bundle.as_ref().unwrap();
+        assert_eq!(bundle.sounds[0].bytes.as_ref(), b"HOV");
+        assert!(bundle.sounds[1].bytes.is_empty());
+        assert!(bundle.sounds[1].name.is_empty());
+    }
+
+    #[test]
+    fn script_l_clears_stale_save_replace_and_empty_slot_properties() {
+        use super::super::{Config, Machine, Object, QlieVm, Value};
+        use crate::program::Program;
+
+        use std::sync::Arc;
+        let empty_program =
+            Arc::new(Program::parse("script/main.s", b"@@top\n\t\\l,\"\"\n").unwrap());
+        let movie_program =
+            Arc::new(Program::parse("script/main.s", b"@@top\n\t\\l,\"intro.ogv\"\n").unwrap());
+        let mut programs = BTreeMap::new();
+        programs.insert("script/main.s".into(), empty_program.clone());
+        let mut machine = Machine::new(programs, "script/main.s").unwrap();
+        let mut assets = BTreeMap::new();
+        assets.insert("intro.ogv".into(), "intro.ogv".into());
+        let mut vm = QlieVm::new(
+            ClientId(1),
+            Config {
+                script: "script/main.s".into(),
+                canvas: [1920, 1080],
+                assets,
+                parameters: Vec::new(),
+                executable: None,
+            },
+        )
+        .unwrap();
+
+        let seed_stale = |o: &mut Object| {
+            o.properties.insert(
+                "save/replace/0".into(),
+                vec![Value::Text("movie/op.ogv".into())],
+            );
+            o.properties
+                .insert("empty_slot/2".into(), vec![Value::Int(1)]);
+            o.properties.insert("keep".into(), vec![Value::Int(7)]);
+        };
+
+        let mut img = Object {
+            kind: "img".into(),
+            layer: 10,
+            gain: 1.,
+            ..Default::default()
+        };
+        seed_stale(&mut img);
+        vm.objects.insert("obj_clear".into(), img);
+        machine.object_types.insert("obj_clear".into(), "img".into());
+        machine.frame.selection = vec!["obj_clear".into()];
+        machine.scope = "obj_clear".into();
+        assert!(vm
+            .object_method(&mut StubHost::default(), &mut machine, &empty_program.code[0])
+            .unwrap());
+        assert!(!vm.objects["obj_clear"]
+            .properties
+            .contains_key("save/replace/0"));
+        assert!(!vm.objects["obj_clear"]
+            .properties
+            .contains_key("empty_slot/2"));
+        assert_eq!(
+            vm.objects["obj_clear"]
+                .properties
+                .get("keep")
+                .and_then(|v| v.first())
+                .and_then(|v| v.integer().ok()),
+            Some(7)
+        );
+
+        let mut theora = Object {
+            kind: "theora".into(),
+            layer: 11,
+            gain: 1.,
+            ..Default::default()
+        };
+        seed_stale(&mut theora);
+        vm.objects.insert("obj_reload".into(), theora);
+        machine
+            .object_types
+            .insert("obj_reload".into(), "theora".into());
+        machine.frame.selection = vec!["obj_reload".into()];
+        machine.scope = "obj_reload".into();
+        assert!(vm
+            .object_method(&mut StubHost::default(), &mut machine, &movie_program.code[0])
+            .unwrap());
+        assert!(!vm.objects["obj_reload"]
+            .properties
+            .contains_key("save/replace/0"));
+        assert!(!vm.objects["obj_reload"]
+            .properties
+            .contains_key("empty_slot/2"));
+        assert_eq!(
+            vm.objects["obj_reload"].asset.as_deref(),
+            Some("intro.ogv")
+        );
     }
 }

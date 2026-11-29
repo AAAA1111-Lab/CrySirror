@@ -62,8 +62,14 @@ pub(super) fn prepare(
             // Chinese-repacked 《理与迷宫的少女》 ships license.txt as GBK,
             // which decode_text rejects as CP932, and that aborted the whole
             // preparation before the title screen. No script mentions it.
+            // The skip is not confirmed native behaviour, so log the entry:
+            // a real decoder can replace it once the encoding is understood.
             Err(error) if native_text_catalog => return Err(error),
-            Err(_) => {}
+            Err(error) => {
+                log::warn!(
+                    "QLIE {logical}: undecodable non-catalog text skipped ({error:#})"
+                );
+            }
         }
     }
     cancel.check()?;
