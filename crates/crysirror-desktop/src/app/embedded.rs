@@ -516,14 +516,18 @@ fn attach_surface(
     })
 }
 /// Append slow-stage evidence for host-side diagnosis (`run-as` readable).
+/// The file is bounded at 4 MiB: the appends that reach the cap are followed
+/// by one `perf.log capped` line, then logging stops. Without that marker an
+/// absent tail reads like "the host produced nothing" during diagnosis.
 fn perf_note(state_dir: &std::path::Path, line: &str) {
     use std::io::Write as _;
+    const CAP: u64 = 4 * 1024 * 1024;
     let Some(file) = state_dir.parent().map(|p| p.join("perf.log")) else {
         return;
     };
     if let Ok(metadata) = file.metadata() {
-        if metadata.len() > 4 * 1024 * 1024 {
-            return; // bounded evidence file
+        if metadata.len() > CAP {
+            return;
         }
     }
     let Ok(mut f) = std::fs::OpenOptions::new()
@@ -537,7 +541,12 @@ fn perf_note(state_dir: &std::path::Path, line: &str) {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
+    // The marker makes the cap exceed itself, so the next call takes the early
+    // return above and the marker is written exactly once.
     let _ = writeln!(f, "{stamp} {line}");
+    if f.metadata().map(|m| m.len()).unwrap_or(0) >= CAP {
+        let _ = writeln!(f, "{stamp} perf.log capped at {CAP} bytes");
+    }
 }
 
 fn slow_note(state_dir: &std::path::Path, stage: &str, elapsed: Duration) {
