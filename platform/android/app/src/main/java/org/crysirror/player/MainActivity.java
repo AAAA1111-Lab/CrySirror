@@ -54,7 +54,11 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
     /// Render buffer cap on the long edge. The SurfaceView itself stays
     /// full-bleed and the compositor scales the fixed-size buffer; raise or
     /// lower this single constant to trade sharpness for GPU time.
-    private static final int RENDER_LONG_EDGE_CAP = 1600;
+    /// Render-surface long-edge ceiling. 0 disables the cap and renders at the
+    /// view's full resolution. A capped buffer is composited at its own pixel
+    /// size (setFixedSize shrinks the layer, not just the target), which either
+    /// leaves the picture in a corner or needs a view scale that overflows.
+    private static final int RENDER_LONG_EDGE_CAP = 0;
     private final Runnable poll = new Runnable() { public void run() {
         if (session != 0) {
             JSONObject r = command(object("op","status"));
@@ -218,6 +222,15 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
     }
     void select(File dir) {
         if(importing)return;
+        // Switching games must tear the previous session down first: otherwise
+        // surfaceChanged sees a live session and only resizes it, so the screen
+        // keeps showing the game that was already running.
+        if(game!=null && !game.equals(dir.getAbsolutePath())) {
+            long previous=session;
+            session=0;
+            if(previous!=0) Native.destroy(previous);
+            retainedProcessSession=null;
+        }
         game=dir.getAbsolutePath();
         getPreferences(0).edit().putString("game",game).apply();
         if(!game.startsWith(getFilesDir().getAbsolutePath())) registerPath(game);
@@ -268,6 +281,7 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
     String selectedNls="auto";
     void showPlayer() {
         playing=true;
+        surfaces.clear();
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         applySystemBars();
         FrameLayout root=new FrameLayout(this);
@@ -320,27 +334,39 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
         super.onWindowFocusChanged(hasFocus);
         if(hasFocus)applySystemBars();
     }
-    /// Stretch the SurfaceView so its capped buffer covers the whole window.
-    /// The compositor presents a fixed-size buffer at its own pixel size, so the
-    /// view itself has to grow by the inverse factor.
+    /// Stretch the SurfaceView when a render cap made its buffer smaller than the
+    /// window. With no cap the buffer already matches the view, so no transform
+    /// is applied (a stray scale would crop the picture).
     void applyBufferScale() {
-        if(activeView==null || bufferWidth<=0 || bufferHeight<=0) return;
-        int viewW=activeView.getWidth(), viewH=activeView.getHeight();
-        if(viewW<=0 || viewH<=0) return;
+        if(activeView==null) return;
+        android.graphics.Rect frame=new android.graphics.Rect();
+        android.view.View decor=getWindow().getDecorView();
+        decor.getWindowVisibleDisplayFrame(frame);
+        int viewW=frame.width()>0?frame.width():decor.getWidth();
+        int viewH=frame.height()>0?frame.height():decor.getHeight();
+        float scaleX=1f, scaleY=1f;
+        if(bufferWidth>0 && bufferHeight>0 && viewW>0 && viewH>0) {
+            scaleX=(float)viewW/bufferWidth;
+            scaleY=(float)viewH/bufferHeight;
+            // A buffer that already fills the view needs no transform; rounding
+            // noise must not crop a pixel row.
+            if(Math.abs(scaleX-1f)<0.01f) scaleX=1f;
+            if(Math.abs(scaleY-1f)<0.01f) scaleY=1f;
+        }
         activeView.setPivotX(0f);
         activeView.setPivotY(0f);
-        activeView.setScaleX((float)viewW/bufferWidth);
-        activeView.setScaleY((float)viewH/bufferHeight);
+        activeView.setScaleX(scaleX);
+        activeView.setScaleY(scaleY);
     }
     @Override public void surfaceCreated(SurfaceHolder holder) {if(holder==activeSurface)surfaces.put(holder,new SurfaceBinding());}
     @Override public void surfaceChanged(SurfaceHolder holder,int format,int width,int height) {
         if(!playing || holder!=activeSurface) return;
-        // Cap the render buffer, then stretch the view so the capped buffer still
-        // fills the window. setFixedSize shrinks the composited layer, not just
-        // the render target, so without the stretch the picture sits 1:1 in a
-        // corner.
+        // Cap the render buffer only when a ceiling is configured. Capping with
+        // setFixedSize shrinks the composited layer along with the target, so a
+        // capped buffer needs a matching view scale; the default renders at the
+        // view's own resolution instead.
         int max=Math.max(width,height);
-        if(max>RENDER_LONG_EDGE_CAP){
+        if(RENDER_LONG_EDGE_CAP>0 && max>RENDER_LONG_EDGE_CAP){
             int cw=(int)Math.round(width*(double)RENDER_LONG_EDGE_CAP/max);int ch=(int)Math.round(height*(double)RENDER_LONG_EDGE_CAP/max);
             holder.setFixedSize(cw-(cw&1),ch-(ch&1));
             // Remember the buffer size actually in use.
@@ -348,8 +374,7 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
             return;
         }
         bufferWidth=width;bufferHeight=height;
-        applyBufferScale();
-        SurfaceBinding binding=surfaces.get(holder);
+        applyBufferScale();        SurfaceBinding binding=surfaces.get(holder);
         if(binding==null) {binding=new SurfaceBinding();surfaces.put(holder,binding);}
         if(session==0) {
             String saves=new File(getFilesDir(),"saves/"+new File(game).getName()).getAbsolutePath();
