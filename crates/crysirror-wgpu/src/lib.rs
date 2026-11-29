@@ -364,6 +364,11 @@ pub struct Renderer {
     /// Explicit capture-only generations are bounded even in a headless host
     /// that prepares images without submitting a normal display frame.
     snapshot_readbacks: std::collections::VecDeque<String>,
+    /// Persistent per-size snapshot work targets: rendering reuses one
+    /// framebuffer per size, and the content-keyed readback texture receives
+    /// the result by copy, so drivers that compile programs per framebuffer
+    /// (Adreno) never recompile for new snapshot content.
+    snapshot_work: BTreeMap<[u32; 2], composite::SnapshotWorkTargets>,
     /// Logical scene draws are outside engine_frame; preserve their actual
     /// keys while an immutable capture temporarily installs a probe frame.
     scene_texture_keys: BTreeSet<String>,
@@ -795,6 +800,7 @@ impl Renderer {
             sampler,
             textures: BTreeMap::new(),
             snapshot_readbacks: Default::default(),
+            snapshot_work: Default::default(),
             scene_texture_keys: Default::default(),
             capture_texture_keys: Default::default(),
             snapshot_readers: Default::default(),
