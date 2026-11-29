@@ -1791,6 +1791,45 @@ mod tests {
     }
 
     #[test]
+    fn image_position_query_keeps_last_commanded_target() {
+        let mut vm = vm();
+        let id = "object/image";
+        vm.objects.insert(
+            id.into(),
+            Object {
+                kind: "img".into(),
+                layer: 7,
+                thread: ThreadKind::Game,
+                created: true,
+                visible: true,
+                position: [580, 1125, 100],
+                gain: 1.,
+                ..Default::default()
+            },
+        );
+        let mut host = Host {
+            now: 1000,
+            change: None,
+        };
+        let mut machine = vm.machine.take().unwrap();
+        machine.scope = id.into();
+        machine.object_types.insert(id.into(), "img".into());
+        let instruction = Instruction {
+            op: "?p".into(),
+            args: Vec::new(),
+            line: 0,
+            end: None,
+            alternate: None,
+            preprocess: false,
+        };
+        vm.object_method(&mut host, &mut machine, &instruction)
+            .unwrap();
+        assert_eq!(machine.value("resultint[0]").unwrap().integer().unwrap(), 580);
+        assert_eq!(machine.value("resultint[1]").unwrap().integer().unwrap(), 1125);
+        assert_eq!(machine.value("resultint[2]").unwrap().integer().unwrap(), 100);
+    }
+
+    #[test]
     fn hidden_bar_does_not_require_loaded_resources() {
         let mut vm = vm();
         let bar = vm.objects.get_mut(BAR_ID).unwrap();
