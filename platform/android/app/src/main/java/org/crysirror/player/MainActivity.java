@@ -112,9 +112,59 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
         nls=new Spinner(this);root.addView(nls);
         importButton=button(root,"Import game folder…",()->startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION),1));
         importButton.setEnabled(!importing);
-        Button play=button(root,"Play",this::play);playButton=play;play.setEnabled(false);
-        if(game!=null) probe(play,game);
+        // Every imported folder stays playable: games live under files/games/<id>,
+        // and selecting one only rebinds `game` before starting a session. The
+        // previous build kept a single remembered path and silently relaunched
+        // the old directory after a second import.
+        java.util.List<File> games=installedGames();
+        if(games.isEmpty()) {
+            TextView empty=new TextView(this);empty.setText("No game imported yet.");root.addView(empty);
+            playButton=null;
+            return;
+        }
+        android.widget.ScrollView scroll=new android.widget.ScrollView(this);
+        LinearLayout list=new LinearLayout(this);list.setOrientation(LinearLayout.VERTICAL);
+        scroll.addView(list);
+        root.addView(scroll,new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,0,1f));
+        for(File dir:games) {
+            boolean current=dir.getAbsolutePath().equals(game);
+            Button entry=button(list,(current?"▶ ":"")+gameLabel(dir),()->select(dir));
+            if(current)playButton=entry;
+        }
+        if(game!=null) probe(null,game);
     }
+    /// Imported game folders, newest first. Only real directories are listed so
+    /// a failed import cannot leave an unplayable entry.
+    java.util.List<File> installedGames() {
+        java.util.List<File> found=new java.util.ArrayList<>();
+        File[] children=new File(getFilesDir(),"games").listFiles();
+        if(children==null)return found;
+        for(File child:children) if(child.isDirectory() && child.getName().matches("[0-9a-fA-F-]{36}")) found.add(child);
+        found.sort((a,b)->Long.compare(b.lastModified(),a.lastModified()));
+        return found;
+    }
+    /// A friendly label without touching the game bytes: the folder's own name
+    /// when the import preserved one, else the detected title cached in
+    /// `.crysirror-label`. Reading the directory listing stays app-scoped.
+    String gameLabel(File dir) {
+        File label=new File(dir,".crysirror-label");
+        if(label.isFile()) {
+            try(java.io.BufferedReader r=new java.io.BufferedReader(new java.io.FileReader(label))) {
+                String line=r.readLine();if(line!=null && !line.trim().isEmpty())return line.trim();
+            } catch(Exception ignored) {}
+        }
+        return dir.getName().substring(0,8);
+    }
+    void select(File dir) {
+        if(importing)return;
+        game=dir.getAbsolutePath();
+        getPreferences(0).edit().putString("game",game).apply();
+        selectedNls=String.valueOf(nls.getSelectedItem());
+        showPlayer();
+    }
+    /// Detect the engine for one folder and remember its title as the list
+    /// label. Entries stay clickable regardless of the probe result: a slow or
+    /// failing probe must not lock the library.
     void probe(Button play,String path) {
         status.setText("Detecting engine…");
         io.execute(()-> {
@@ -125,15 +175,30 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
                 java.util.ArrayList<String> choices=new java.util.ArrayList<>();choices.add("auto");
                 JSONArray options=info.optJSONArray("nls_options");if(options!=null) for(int i=0;i<options.length();i++) choices.add(options.optString(i));
                 nls.setAdapter(new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,choices));
-                status.setText(info.optString("title")+" · "+info.optString("engine"));play.setEnabled(!importing);
+                String title=info.optString("title");
+                status.setText(title+" · "+info.optString("engine"));
+                if(play!=null)play.setEnabled(!importing);
+                rememberLabel(path,title);
             });
         });
     }
-    String selectedNls="auto";
-    void play() {
-        if(importing)return;
-        selectedNls=String.valueOf(nls.getSelectedItem());showPlayer();
+    /// Cache the detected title beside the import so the list can show a real
+    /// name next launch without probing every folder.
+    void rememberLabel(String path,String title) {
+        if(path==null || title==null || title.trim().isEmpty())return;
+        try {java.io.FileWriter w=new java.io.FileWriter(new File(path,".crysirror-label"));w.write(title.trim());w.close();} catch(Exception ignored) {}
     }
+    /// The display name of the folder the user picked in the system picker,
+    /// used as the label until the engine probe reports a title.
+    String importedFolderName(Uri tree) {
+        try {
+            String id=DocumentsContract.getTreeDocumentId(tree);
+            String tail=id.contains(":")?id.substring(id.lastIndexOf(':')+1):id;
+            tail=tail.substring(tail.lastIndexOf('/')+1);
+            return tail.isEmpty()?"":tail;
+        } catch(Exception e) {return "";}
+    }
+    String selectedNls="auto";
     void showPlayer() {
         playing=true;
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
@@ -278,13 +343,15 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
     @Override protected void onActivityResult(int request,int result,Intent data) {
         super.onActivityResult(request,result,data);
         if(request!=1 || result!=RESULT_OK || data==null || data.getData()==null)return;
-        Uri tree=data.getData();importing=true;playButton.setEnabled(false);importButton.setEnabled(false);status.setText("Importing game files…");
+        Uri tree=data.getData();importing=true;if(playButton!=null)playButton.setEnabled(false);if(importButton!=null)importButton.setEnabled(false);status.setText("Importing game files…");
         File destination=new File(getFilesDir(),"games/"+UUID.randomUUID());
         io.execute(()-> {
             try {
                 importFiles=0;importBytes=0;
                 importTree(tree,DocumentsContract.getTreeDocumentId(tree),destination,0);
-                game=destination.getAbsolutePath();getPreferences(0).edit().putString("game",game).apply();main.post(()-> {importing=false;if(!isDestroyed()&&!isFinishing())library();});
+                game=destination.getAbsolutePath();getPreferences(0).edit().putString("game",game).apply();
+                rememberLabel(game,importedFolderName(tree));
+                main.post(()-> {importing=false;if(!isDestroyed()&&!isFinishing())library();});
             } catch(Exception e) {removeImport(destination);main.post(()-> {importing=false;if(!isDestroyed()&&!isFinishing()) {library();status.setText("Import failed: "+e.getMessage());}});}
         });
     }
