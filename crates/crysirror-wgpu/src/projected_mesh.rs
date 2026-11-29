@@ -11,7 +11,8 @@ impl Renderer {
         vertices: &mut Vec<clip_sampling::LayerVertex>,
         draws: &mut Vec<Draw>,
         filter_keys: Option<(String, String)>,
-        coverage_active:bool,
+        coverage_active: bool,
+        frame_alpha_opaque: bool,
     ) -> Result<()> {
         let Paint::ProjectedMesh { frame, tint } = &p.paint else {
             unreachable!()
@@ -29,7 +30,7 @@ impl Renderer {
         if p.coverage==crysirror_scene::layer::coverage::Operation::Write {
             //The ordered writer is admitted before whole-face near/cull
             //rejection, even when projection produces no surviving triangles.
-            draws.push(Draw{owner:p.owner,coverage:p.coverage,key:"solid:white".into(),range:0..0,clip:None,blend:Blend::Normal,capture_after:false,filter:None});
+            draws.push(Draw{owner:p.owner,coverage:p.coverage,key:"solid:white".into(),range:0..0,clip:None,blend:Blend::Normal,opaque_stored_overwrite:false,use_raw:false,capture_after:false,filter:None});
         }
         let mut tint = geometry::tint(*tint);
         tint[3] *= f32::from(p.opacity) / 255.;
@@ -65,6 +66,13 @@ impl Renderer {
             let mut sampling=p.sampling;
             sampling.linear=part.linear;
             filter_sampling(&mut record,sampling);
+            let use_raw = self.configure_raw_sampling(
+                &mut record,
+                &key,
+                sampling,
+                filter.encoded_sampling,
+                true,
+            );
             stored_blend::configure(&mut record, part.blend.unwrap_or(p.blend),self.blend_origin,p.opacity);
             coverage::configure(&mut record,coverage_active);
             records.push(record);
@@ -83,13 +91,19 @@ impl Renderer {
             let end=vertices.len() as u32;
             // A destination-reading blend must see prior overlapping faces,
             // including faces batched into one part. Preserve raster order by
-            // taking a fresh destination before each triangle. Ordinary fixed
-            // function blends retain their single draw and hardware ordering.
-            let step=if matches!(blend,Blend::StoredByte{..}) {3}else{(end-start).max(1)};
+            // taking a fresh destination before each triangle. Hardware-exact
+            // raw-view StoredByte modes and fixed-function blends retain their
+            // single draw and hardware ordering.
+            let hw_raw = frame_alpha_opaque
+                && p.coverage != crysirror_scene::layer::coverage::Operation::Write
+                && stored_blend::hw_raw_mode(blend).is_some();
+            let step=if matches!(blend,Blend::StoredByte{..}) && !hw_raw {3}else{(end-start).max(1)};
             for first in (start..end).step_by(step as usize) {
                 draws.push(Draw {
                     owner:p.owner,coverage:p.coverage,
                     key:key.clone(),range:first..(first+step).min(end),clip:p.clip,blend,
+                    opaque_stored_overwrite:false,
+                    use_raw,
                     capture_after:false,filter:filter_keys.clone(),
                 });
             }

@@ -105,7 +105,8 @@ impl Renderer {
         let mut used = Self::frame_cache_keys(assets, &self.engine_frame)?;
         used.extend(self.scene_texture_keys.iter().cloned());
         self.preserve_capture_textures(&mut used);
-        self.textures.retain(|key,_| used.contains(key));
+        self.textures.retain(|key, _| used.contains(key));
+        self.pinned_textures = used;
         Ok(())
     }
 }

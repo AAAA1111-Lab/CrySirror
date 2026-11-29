@@ -89,21 +89,31 @@ impl Renderer {
             .context("sampled image base vanished")?;
         let gpu_texture = texture.texture.clone();
         let view = texture.view.clone();
-        let sampler = self.gpu.device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("retained image addressing"),
-            address_mode_u: address(sampling.address_u),
-            address_mode_v: address(sampling.address_v),
-            mag_filter: if linear {
-                wgpu::FilterMode::Linear
-            } else {
-                wgpu::FilterMode::Nearest
-            },
-            min_filter: if linear {
-                wgpu::FilterMode::Linear
-            } else {
-                wgpu::FilterMode::Nearest
-            },
-            ..Default::default()
+        let raw_view = texture.raw_view.clone();
+        let opaque = texture.opaque;
+        let sampler_key = (
+            linear,
+            sampling.address_u as u8,
+            sampling.address_v as u8,
+        );
+        let gpu = &self.gpu;
+        let sampler = self.samplers.entry(sampler_key).or_insert_with(|| {
+            gpu.device.create_sampler(&wgpu::SamplerDescriptor {
+                label: Some("retained image addressing"),
+                address_mode_u: address(sampling.address_u),
+                address_mode_v: address(sampling.address_v),
+                mag_filter: if linear {
+                    wgpu::FilterMode::Linear
+                } else {
+                    wgpu::FilterMode::Nearest
+                },
+                min_filter: if linear {
+                    wgpu::FilterMode::Linear
+                } else {
+                    wgpu::FilterMode::Nearest
+                },
+                ..Default::default()
+            })
         });
         let bind = self
             .gpu
@@ -118,17 +128,40 @@ impl Renderer {
                     },
                     wgpu::BindGroupEntry {
                         binding: 1,
-                        resource: wgpu::BindingResource::Sampler(&sampler),
+                        resource: wgpu::BindingResource::Sampler(sampler),
                     },
                 ],
             });
+        let raw_bind = raw_view.as_ref().map(|rv| {
+            self.gpu
+                .device
+                .create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("retained image raw sampler alias"),
+                    layout: &self.texture_layout,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: wgpu::BindingResource::TextureView(rv),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: wgpu::BindingResource::Sampler(sampler),
+                        },
+                    ],
+                })
+        });
+        let id = self.next_tex_id();
         self.textures.insert(
             key.into(),
             Texture {
+                id,
                 bind,
                 view,
+                raw_bind,
+                raw_view,
                 texture: gpu_texture,
                 bytes: 0,
+                opaque,
             },
         );
         Ok(true)
