@@ -82,28 +82,6 @@ fn omv_plane_layout(
     (uv_w, uv_h, y_len, uv_len, uv_len)
 }
 
-fn convert_omv_frame(
-    data: &[u8],
-    frame_width: i32,
-    frame_height: i32,
-    fmt: i32,
-    display_width: i32,
-    display_height: i32,
-    theora_type: u32,
-) -> Vec<u8> {
-    convert_omv_frame_to_size(
-        data,
-        frame_width,
-        frame_height,
-        fmt,
-        display_width,
-        display_height,
-        theora_type,
-        display_width.max(1) as usize,
-        display_height.max(1) as usize,
-    )
-}
-
 fn convert_omv_frame_to_size(
     data: &[u8],
     frame_width: i32,
@@ -527,6 +505,16 @@ pub fn to_rgba_offset(
         display_width <= width && display_height <= height,
         "OMV display exceeds coded frame"
     );
+    ensure!(pic_x >= 0 && pic_y >= 0, "Theora picture offset negative");
+    ensure!(
+        pic_x
+            .checked_add(display_width)
+            .is_some_and(|end| end <= width)
+            && pic_y
+                .checked_add(display_height)
+                .is_some_and(|end| end <= height),
+        "Theora picture window exceeds coded frame"
+    );
     if kind != OMV_THEORA_TYPE_YUV {
         ensure!(
             fmt == siglus_omv_decoder::TH_PF_444,
@@ -534,6 +522,10 @@ pub fn to_rgba_offset(
         );
     }
     if kind == OMV_THEORA_TYPE_RGBA {
+        ensure!(
+            pic_x == 0 && pic_y == 0,
+            "OMV RGBA alpha layout does not support picture offsets"
+        );
         ensure!(
             height >= display_height + (display_height + 2) / 3,
             "OMV alpha rows exceed coded frame"
@@ -554,20 +546,52 @@ pub fn to_rgba_offset(
     ))
 }
 
+/// Zero-copy view of tightly packed planes shifted to a Theora (`pic_x`, `pic_y`)
+/// picture origin. Samples beyond the shifted plane extent clamp to the last
+/// valid pixel of that plane rather than reading zeroed chroma (which would
+/// tint the right/bottom edge green in 4:2:0/4:2:2 bilinear resampling).
+struct OffsetOmvPlanes<'a> {
+    data: &'a [u8],
+    offsets: [usize; 3],
+    strides: [usize; 3],
+    origin_x: [usize; 3],
+    origin_y: [usize; 3],
+    vis_w: [usize; 3],
+    vis_h: [usize; 3],
+}
+
+impl OmvPlanes for OffsetOmvPlanes<'_> {
+    fn sample(&self, pli: usize, x: usize, y: usize, default: u8) -> u8 {
+        let vw = self.vis_w[pli];
+        let vh = self.vis_h[pli];
+        if vw == 0 || vh == 0 {
+            return default;
+        }
+        let sx = self.origin_x[pli] + x.min(vw - 1);
+        let sy = self.origin_y[pli] + y.min(vh - 1);
+        get_plane_sample(self.data, self.offsets[pli], self.strides[pli], sx, sy, default)
+    }
+
+    fn row(&self, pli: usize, y: usize, len: usize) -> Option<&[u8]> {
+        let stride = self.strides[pli];
+        if stride == 0 || y >= self.vis_h[pli] || len > self.vis_w[pli] {
+            return None;
+        }
+        let sy = self.origin_y[pli].checked_add(y)?;
+        let start = self.offsets[pli]
+            .checked_add(sy.checked_mul(stride)?)?
+            .checked_add(self.origin_x[pli])?;
+        self.data.get(start..start.checked_add(len)?)
+    }
+}
+
 /// Convert a frame whose Theora display window starts at (`pic_x`, `pic_y`)
 /// inside the coded frame.
 ///
 /// The shared conversion reads the visible rectangle from the plane origin
 /// (native tona3 behaviour, correct for OMV where the header carries the size).
 /// A plain Ogg/Theora stream instead positions its picture explicitly, so the
-/// planes are repacked from that origin first and the hot path stays unchanged.
-/// Convert a frame whose Theora display window starts at (`pic_x`, `pic_y`)
-/// inside the coded frame.
-///
-/// The shared conversion reads the visible rectangle from the plane origin
-/// (native tona3 behaviour, correct for OMV where the header carries the size).
-/// A plain Ogg/Theora stream instead positions its picture explicitly, so the
-/// origin shifts by that offset.
+/// planes are viewed from that origin with edge clamping and zero extra copies.
 #[allow(clippy::too_many_arguments)]
 fn convert_omv_frame_to_size_offset(
     data: &[u8],
@@ -595,38 +619,24 @@ fn convert_omv_frame_to_size_offset(
             output_height,
         );
     }
-    // Repack each plane from the offset origin into a tight plane of the same
-    // declared geometry, then run the unchanged conversion. Repacking keeps the
-    // read path identical, so the offset cannot regress the zero-offset case.
-    let (uv_w, uv_h, y_len, u_len, v_len) = omv_plane_layout(frame_width, frame_height, fmt);
+    let (uv_w, uv_h, y_len, u_len, _v_len) = omv_plane_layout(frame_width, frame_height, fmt);
     let full_w = frame_width.max(1) as usize;
     let full_h = frame_height.max(1) as usize;
     let ox = (pic_x.max(0) as usize).min(full_w.saturating_sub(1));
     let oy = (pic_y.max(0) as usize).min(full_h.saturating_sub(1));
     let cx = (ox >> chroma_shift_x(fmt)).min(uv_w.saturating_sub(1));
     let cy = (oy >> chroma_shift_y(fmt)).min(uv_h.saturating_sub(1));
-    let mut out = vec![0u8; data.len()];
-    // The visible rectangle keeps its declared size; pixels left behind by the
-    // shift are simply absent and stay zero.
-    let mut shift = |plane_offset: usize, width: usize, height: usize, x0: usize, y0: usize| {
-        for y in 0..height.saturating_sub(y0) {
-            let from = plane_offset + (y + y0) * width + x0;
-            let to = plane_offset + y * width;
-            let len = width - x0;
-            if let (Some(src), Some(dst)) = (
-                data.get(from..from + len),
-                out.get_mut(to..to + len),
-            ) {
-                dst.copy_from_slice(src);
-            }
-        }
+    let planes = OffsetOmvPlanes {
+        data,
+        offsets: [0, y_len, y_len.saturating_add(u_len)],
+        strides: [full_w, uv_w, uv_w],
+        origin_x: [ox, cx, cx],
+        origin_y: [oy, cy, cy],
+        vis_w: [full_w.saturating_sub(ox), uv_w.saturating_sub(cx), uv_w.saturating_sub(cx)],
+        vis_h: [full_h.saturating_sub(oy), uv_h.saturating_sub(cy), uv_h.saturating_sub(cy)],
     };
-    shift(0, full_w, full_h, ox, oy);
-    shift(full_w * full_h, uv_w, uv_h, cx, cy);
-    shift(full_w * full_h + u_len, uv_w, uv_h, cx, cy);
-    let _ = (y_len, v_len);
-    convert_omv_frame_to_size(
-        &out,
+    convert_omv_planes_to_size(
+        &planes,
         frame_width,
         frame_height,
         fmt,
@@ -710,5 +720,33 @@ mod tests {
         let rgba = to_rgba_offset(&planes, 4, 2, TH_PF_444, 4, 1, OMV_THEORA_TYPE_RGB, 0, 0)
             .expect("zero offset keeps the OMV behaviour");
         assert_eq!(&rgba[..4], &[30, 20, 10, 255]);
+    }
+
+    /// A 4:2:0 YUV stream with a non-zero pic_y (like 1080p in a 1088px coded
+    /// frame) must not blend zeroed chroma into the bottom visible row.
+    #[test]
+    fn yuv420_picture_offset_keeps_bottom_edge_neutral() {
+        // 16x16 coded frame, visible 16x8 starting at pic_y = 8.
+        // Top half (outside display window) is zero; bottom half is neutral gray
+        // (Y=128, U=128, V=128).
+        let mut planes = vec![0u8; 16 * 16 + 8 * 8 + 8 * 8];
+        for y in 8..16 {
+            planes[y * 16..(y + 1) * 16].fill(128);
+        }
+        let u_off = 16 * 16;
+        let v_off = u_off + 8 * 8;
+        for y in 4..8 {
+            planes[u_off + y * 8..u_off + (y + 1) * 8].fill(128);
+            planes[v_off + y * 8..v_off + (y + 1) * 8].fill(128);
+        }
+        let rgba = to_rgba_offset(&planes, 16, 16, TH_PF_420, 16, 8, OMV_THEORA_TYPE_YUV, 0, 8)
+            .expect("valid 4:2:0 offset must decode");
+        assert_eq!(rgba.len(), 16 * 8 * 4);
+        for px in rgba.chunks_exact(4) {
+            assert_eq!(px, &[128, 128, 128, 255], "edge chroma must stay neutral gray");
+        }
+        // Out-of-bounds or negative picture offsets must be rejected.
+        assert!(to_rgba_offset(&planes, 16, 16, TH_PF_420, 16, 8, OMV_THEORA_TYPE_YUV, 0, 9).is_err());
+        assert!(to_rgba_offset(&planes, 16, 16, TH_PF_420, 16, 8, OMV_THEORA_TYPE_YUV, -1, 0).is_err());
     }
 }
