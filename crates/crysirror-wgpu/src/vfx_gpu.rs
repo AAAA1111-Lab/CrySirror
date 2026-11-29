@@ -292,7 +292,7 @@ impl GpuSimulation {
     pub fn validate_program(plan: &CompiledEmitter) -> Result<()> {
         PackedProgram::compile(plan).map(|_| ())
     }
-    pub fn new(d: &wgpu::Device, capacity: u32) -> Result<Self> {
+    pub fn new(d: &wgpu::Device, cache: Option<&wgpu::PipelineCache>, capacity: u32) -> Result<Self> {
         ensure!(
             (1..=MAX_CAPACITY).contains(&capacity),
             "GPU VFX capacity must be 1..={MAX_CAPACITY}"
@@ -391,7 +391,7 @@ impl GpuSimulation {
                 module: &shader,
                 entry_point: Some(entry),
                 compilation_options: Default::default(),
-                cache: None,
+                cache,
             })
         };
         let instance = NEXT_INSTANCE.fetch_add(1, Ordering::Relaxed);

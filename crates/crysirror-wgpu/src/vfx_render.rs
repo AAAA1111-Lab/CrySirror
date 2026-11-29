@@ -298,7 +298,7 @@ fn blend_state(blend: BlendMode) -> wgpu::BlendState {
 }
 
 impl VfxRenderer {
-    pub fn new(d: &wgpu::Device, color: wgpu::TextureFormat, samples: u32) -> Result<Self> {
+    pub fn new(d: &wgpu::Device, cache: Option<&wgpu::PipelineCache>, color: wgpu::TextureFormat, samples: u32) -> Result<Self> {
         ensure!(
             matches!(samples, 1 | 2 | 4 | 8),
             "invalid VFX raster sample count"
@@ -447,7 +447,7 @@ impl VfxRenderer {
                         ..Default::default()
                     },
                     multiview_mask: None,
-                    cache: None,
+                    cache,
                 }));
             }
         }
@@ -477,7 +477,7 @@ impl VfxRenderer {
                 module: &sort_shader,
                 entry_point: Some(entry),
                 compilation_options: Default::default(),
-                cache: None,
+                cache,
             })
         };
         let sort_initialize = make("initialize");
@@ -508,7 +508,7 @@ impl VfxRenderer {
                 module: &cull_shader,
                 entry_point: Some(entry),
                 compilation_options: Default::default(),
-                cache: None,
+                cache,
             })
         };
         let cull_initialize = cull_pipeline("initialize");
@@ -1915,7 +1915,7 @@ mod tests {
             view_formats: &[],
         });
         let mut renderer =
-            VfxRenderer::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm, 1).unwrap();
+            VfxRenderer::new(&gpu.device, gpu.pipeline_cache.as_ref(), wgpu::TextureFormat::Rgba8Unorm, 1).unwrap();
         renderer.begin_frame(&view, 1).unwrap();
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
         renderer

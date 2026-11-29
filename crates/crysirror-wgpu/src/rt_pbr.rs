@@ -254,7 +254,7 @@ fn texture(binding: u32, sample_type: wgpu::TextureSampleType) -> wgpu::BindGrou
         count: None,
     }
 }
-fn compute(d: &wgpu::Device, layout: &wgpu::BindGroupLayout, label: &str, source: &str, entry: &str) -> wgpu::ComputePipeline {
+fn compute(d: &wgpu::Device, cache: Option<&wgpu::PipelineCache>, layout: &wgpu::BindGroupLayout, label: &str, source: &str, entry: &str) -> wgpu::ComputePipeline {
     let module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some(label),
         source: wgpu::ShaderSource::Wgsl(source.into()),
@@ -270,7 +270,7 @@ fn compute(d: &wgpu::Device, layout: &wgpu::BindGroupLayout, label: &str, source
         module: &module,
         entry_point: Some(entry),
         compilation_options: Default::default(),
-        cache: None,
+        cache,
     })
 }
 
@@ -400,8 +400,8 @@ impl PbrRt {
             entries: &[uniform(0), storage(1, true), storage(5, true), storage(6, false)],
         });
         let source = crysirror_shaders::wgsl::RT_GEOMETRY;
-        let skin_pipeline = compute(d, &skin_layout, "RT dynamic positions", source, "skin_positions");
-        let uv_pipeline = compute(d, &uv_layout, "RT corner attributes", source, "gather_attributes");
+        let skin_pipeline = compute(d, gpu.pipeline_cache.as_ref(), &skin_layout, "RT dynamic positions", source, "skin_positions");
+        let uv_pipeline = compute(d, gpu.pipeline_cache.as_ref(), &uv_layout, "RT corner attributes", source, "gather_attributes");
         let shadow_layout = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("RT PBR shadow"),
             entries: &[
@@ -437,7 +437,7 @@ impl PbrRt {
                 },
             ],
         });
-        let shadow = compute(d, &shadow_layout, "RT PBR sun visibility", &shadow_source(), "main");
+        let shadow = compute(d, gpu.pipeline_cache.as_ref(), &shadow_layout, "RT PBR sun visibility", &shadow_source(), "main");
         let filtered = wgpu::TextureSampleType::Float { filterable: true };
         let reflect_layout = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("RT reflections"),
@@ -482,7 +482,7 @@ impl PbrRt {
                 },
             ],
         });
-        let reflect = compute(d, &reflect_layout, "RT reflections", &reflect_source(), "main");
+        let reflect = compute(d, gpu.pipeline_cache.as_ref(), &reflect_layout, "RT reflections", &reflect_source(), "main");
         let gi_layout = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("RT irradiance probes"),
             entries: &[
@@ -515,7 +515,7 @@ impl PbrRt {
                 },
             ],
         });
-        let gi = compute(d, &gi_layout, "RT irradiance probes", &gi_source(), "update");
+        let gi = compute(d, gpu.pipeline_cache.as_ref(), &gi_layout, "RT irradiance probes", &gi_source(), "update");
         let clear_layout = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("RT PBR empty visibility"),
             entries: &[
@@ -532,7 +532,7 @@ impl PbrRt {
                 texture(5, wgpu::TextureSampleType::Float { filterable: false }),
             ],
         });
-        let clear = compute(d, &clear_layout, "RT PBR empty visibility", &shadow_source(), "clear");
+        let clear = compute(d, gpu.pipeline_cache.as_ref(), &clear_layout, "RT PBR empty visibility", &shadow_source(), "clear");
         crate::hardware_rt::validate_wgsl(crysirror_shaders::wgsl::RT_DENOISE).context("RT denoise")?;
         let storage_out = |binding, format| wgpu::BindGroupLayoutEntry {
             binding,
@@ -560,8 +560,8 @@ impl PbrRt {
             ],
         });
         let denoise_source = crysirror_shaders::wgsl::RT_DENOISE;
-        let temporal = compute(d, &denoise_layout, "RT visibility temporal", denoise_source, "temporal");
-        let spatial = compute(d, &denoise_layout, "RT visibility spatial", denoise_source, "spatial");
+        let temporal = compute(d, gpu.pipeline_cache.as_ref(), &denoise_layout, "RT visibility temporal", denoise_source, "temporal");
+        let spatial = compute(d, gpu.pipeline_cache.as_ref(), &denoise_layout, "RT visibility spatial", denoise_source, "spatial");
         let atlas = d.create_texture(&wgpu::TextureDescriptor {
             label: Some("RT alpha atlas"),
             size: wgpu::Extent3d { width: ATLAS, height: ATLAS, depth_or_array_layers: 1 },
@@ -730,7 +730,7 @@ impl PbrRt {
             depth_stencil: None,
             multisample: Default::default(),
             multiview_mask: None,
-            cache: None,
+            cache: gpu.pipeline_cache.as_ref(),
         });
         self.bake = Some((pipeline, bake_layout));
         Ok(())
