@@ -15,7 +15,7 @@ use std::{
 /// runs a NativeActivity lifecycle, so an empty definition only satisfies
 /// the dynamic linker.
 #[cfg(target_os = "android")]
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub extern "C" fn android_main(_state: *mut c_void) {}
 static NEXT: AtomicU64 = AtomicU64::new(1);
 static SESSIONS: OnceLock<Mutex<BTreeMap<u64, Arc<Session>>>> = OnceLock::new();

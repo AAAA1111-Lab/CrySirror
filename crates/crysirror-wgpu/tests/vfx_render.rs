@@ -251,7 +251,7 @@ fn overlapping_particles_composite_one_coverage_layer() {
     let target = texture(&g, "layer output", format, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC);
     let depth = texture(&g, "layer depth", wgpu::TextureFormat::Depth32Float, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING);
     let depth = depth.create_view(&Default::default());
-    let mut renderer = VfxRenderer::new(&g.device, format, 1).unwrap();
+    let mut renderer = VfxRenderer::new(&g.device, None, format, 1).unwrap();
     renderer.begin_frame(&frame_view(), 1).unwrap();
     renderer.prepare_cpu(&g, &frame, &mut assets, &depth).unwrap();
     renderer.finish_frame();
