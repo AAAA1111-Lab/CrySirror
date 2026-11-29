@@ -351,7 +351,10 @@ fn start_app(rt: Runtime, scripts: &[PathBuf], client: &str) -> Result<crysirror
         app.add_script_host(Box::new(host))?;
     }
     #[cfg(not(feature = "script-js"))]
-    let _ = scripts;
+    anyhow::ensure!(
+        scripts.is_empty(),
+        "JavaScript script execution requires the `script-js` feature"
+    );
     app.init()?;
     app.start()?;
     Ok(app)
@@ -392,7 +395,10 @@ fn engine_core(rt: Runtime, scripts: &[PathBuf], client: &str) -> Result<app::Co
         app.add_script_host(Box::new(host))?;
     }
     #[cfg(not(feature = "script-js"))]
-    let _ = scripts;
+    anyhow::ensure!(
+        scripts.is_empty(),
+        "JavaScript script execution requires the `script-js` feature"
+    );
     app.init()?;
     app.start()?;
     Ok(app::Core::Scripted(Box::new(app)))

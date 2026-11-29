@@ -129,28 +129,9 @@ impl Session {
         let state_dir_for_log = options.state_dir.clone();
         // A panic on this thread is the only failure mode with no other trace on
         // a device: stderr is not connected to logcat in the Java-hosted
-        // process. Record the message *and* source location, then let the
-        // default hook still print where it can.
-        let hook_dir = state_dir_for_log.clone();
-        let previous_hook = std::panic::take_hook();
-        std::panic::set_hook(Box::new(move |info| {
-            diag_note(
-                &hook_dir,
-                "PANIC",
-                &format!(
-                    "{} at {}",
-                    info.payload()
-                        .downcast_ref::<&str>()
-                        .map(|s| (*s).to_owned())
-                        .or_else(|| info.payload().downcast_ref::<String>().cloned())
-                        .unwrap_or_else(|| "non-string panic payload".into()),
-                    info.location()
-                        .map(|l| format!("{}:{}", l.file(), l.line()))
-                        .unwrap_or_else(|| "unknown location".into())
-                ),
-            );
-            previous_hook(info);
-        }));
+        // process. Install the global hook once per process and update its
+        // target directory instead of stacking nested closures across sessions.
+        install_panic_log_hook(&state_dir_for_log);
         let worker = thread::Builder::new()
             .name("crysirror-session".into())
             .spawn(move || {
@@ -340,6 +321,7 @@ fn prepare(options: &Options, shared: &Shared) -> Result<Core> {
     if let Some(path) = options
         .state_dir
         .parent()
+        .filter(|p| !p.as_os_str().is_empty())
         .map(|p| p.join("pipeline_cache.bin"))
     {
         let data = std::fs::read(&path).ok();
@@ -471,16 +453,20 @@ fn slow_note(state_dir: &std::path::Path, stage: &str, elapsed: Duration) {
         .unwrap_or(0);
     let _ = writeln!(f, "{stamp} {stage} {}ms", elapsed.as_millis());
 }
-/// Append a free-form diagnostic line beside `perf.log` (`run-as` readable).
-/// Session panics carry their reason here, because the session thread's stderr
-/// never reaches logcat in the Java-hosted process.
+/// Append a free-form crash/diagnostic line to `panic.log` (`run-as` readable).
+/// Kept separate from `perf.log` so slow-stage telemetry hitting its 4 MiB cap
+/// cannot drop real crash diagnostics.
 fn diag_note(state_dir: &std::path::Path, label: &str, detail: &str) {
     use std::io::Write as _;
-    let Some(file) = state_dir.parent().map(|p| p.join("perf.log")) else {
+    let Some(file) = state_dir
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(|p| p.join("panic.log"))
+    else {
         return;
     };
     if let Ok(metadata) = file.metadata() {
-        if metadata.len() > 4 * 1024 * 1024 {
+        if metadata.len() > 1024 * 1024 {
             return;
         }
     }
@@ -498,16 +484,50 @@ fn diag_note(state_dir: &std::path::Path, label: &str, detail: &str) {
     let _ = writeln!(f, "{stamp} {label} {detail}");
 }
 
+static PANIC_HOOK_ONCE: std::sync::Once = std::sync::Once::new();
+static PANIC_LOG_DIR: Mutex<Option<PathBuf>> = Mutex::new(None);
+
+fn install_panic_log_hook(state_dir: &std::path::Path) {
+    *PANIC_LOG_DIR.lock().unwrap_or_else(|e| e.into_inner()) = Some(state_dir.to_path_buf());
+    PANIC_HOOK_ONCE.call_once(|| {
+        let previous_hook = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            let dir = PANIC_LOG_DIR
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
+            if let Some(dir) = dir {
+                diag_note(
+                    &dir,
+                    "PANIC",
+                    &format!(
+                        "{} at {}",
+                        info.payload()
+                            .downcast_ref::<&str>()
+                            .map(|s| (*s).to_owned())
+                            .or_else(|| info.payload().downcast_ref::<String>().cloned())
+                            .unwrap_or_else(|| "non-string panic payload".into()),
+                        info.location()
+                            .map(|l| format!("{}:{}", l.file(), l.line()))
+                            .unwrap_or_else(|| "unknown location".into())
+                    ),
+                );
+            }
+            previous_hook(info);
+        }));
+    });
+}
+
 /// Advance the session audio clock by one frame period.
 ///
 /// Returns the whole milliseconds to simulate and carries the sub-millisecond
 /// leftover (in microseconds) into the next call. Truncating the leftover
 /// instead (the previous behaviour) permanently discards part of every frame: a
-/// 120 Hz panel ticks every ~11.36 ms, so dropping 0.36 ms per frame is a ~3%
-/// audio production deficit that shows up as steady underruns even with no
-/// stall at all. `stall` bounds a long pause so a backgrounded app cannot
-/// demand seconds of catch-up audio in one tick; the excess is intentionally
-/// not carried.
+/// 120 Hz panel ticks every ~8.33 ms (and ~16.67 ms at 60 Hz), so dropping the
+/// fractional part every frame creates a ~4% audio production deficit that
+/// shows up as steady underruns even with no stall at all.
+/// `stall` bounds a long pause so a backgrounded app cannot demand seconds of
+/// catch-up audio in one tick; the excess is intentionally not carried.
 fn advance_audio_clock(elapsed: Duration, remainder_us: u64, stall: Duration) -> (u64, u64) {
     let total_us = elapsed.as_micros().min(stall.as_micros()) as u64 + remainder_us;
     (total_us / 1000, total_us % 1000)
@@ -832,10 +852,10 @@ fn run(options: Options, shared: &Shared) -> Result<()> {
                 slow_note(&state_dir, "render", render_stage.elapsed());
             }
             frames += 1;
-            // Flush periodically: the settings/menu pipelines that caused the
-            // device stalls compile on first use well after the first frame, so
-            // a frame-1-only save kept them out of the persisted cache.
-            if frames == 1 || frames % 60 == 0 {
+            // Flush after startup, once early screens settle, occasionally during
+            // play, and on session exit so menu/transition pipelines are persisted
+            // without pulling driver cache blobs on the render thread every 0.5s.
+            if frames == 1 || frames == 60 || frames % 600 == 0 {
                 crysirror_wgpu::save_pipeline_cache(&renderer.gpu);
             }
             {
@@ -845,6 +865,9 @@ fn run(options: Options, shared: &Shared) -> Result<()> {
                 m.status.output_queued = output.queued_frames;
                 m.status.output_underrun = output.underrun_frames;
             }
+        }
+        if let Some((r, _)) = &renderer {
+            crysirror_wgpu::save_pipeline_cache(&r.gpu);
         }
         // Surface drops before its retained factory, before the renderer/device.
         drop(attached);
