@@ -8,7 +8,7 @@
 
 > **Fork Notice (QLIE Testing / QLIE 测试用)**
 >
-> - This repository is a fork of [xmoezzz/CrySirror](https://github.com/xmoezzz/CrySirror) maintained under `SIRENA-Core` for **QLIE testing**（QLIE 测试用）.
+> - This repository is a fork of [xmoezzz/CrySirror](https://github.com/xmoezzz/CrySirror) maintained under `AAAA1111-Lab` for **QLIE testing**（QLIE 测试用）.
 > - Upstream licensing is inherited unchanged: CrySirror-authored code remains under **MPL-2.0**, and third-party components retain their original terms (see [LICENSE](LICENSE) and [NOTICE.md](NOTICE.md)).
 > - Branch layout:
 >   - `qlie-android-fix`: Full local testing worktree (upstream fixes + mobile/GPU/QLIE performance optimizations, per-engine build trimming, and diagnostics).
