@@ -2733,7 +2733,7 @@ impl Runtime {
         self.audio_nonblocking = Some(enabled);
         self.host
             .channel_audio
-            .configure_preparation(self.assets.io_tasks(), enabled);
+            .configure_preparation(self.assets.audio_tasks(), enabled);
     }
     /// True while a standalone native/media audio frame awaits worker completion.
     pub fn audio_frame_pending(&self) -> bool {
@@ -2898,7 +2898,7 @@ impl Runtime {
         self.host.decoders = self.assets.decoders.clone();
         self.host
             .channel_audio
-            .configure_preparation(self.assets.io_tasks(), self.audio_is_nonblocking());
+            .configure_preparation(self.assets.audio_tasks(), self.audio_is_nonblocking());
         self.host.channel_audio.poll_preparations()?;
         let vm_span = self.profiler.span(profile_frame, "vm.step");
         self.host.vfx_image_dependencies.clear();
