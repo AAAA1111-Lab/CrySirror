@@ -466,6 +466,17 @@ impl QlieVm {
         mode: i32,
     ) -> Result<bool> {
         let owner = target.owner("s");
+        // A save request for a different target supersedes an unfinished one: a
+        // QLIE script re-issues a save after abandoning the previous caller (the
+        // resume prompt does exactly that), and a single-slot job must restart
+        // for the new target instead of failing the whole scene.
+        if self
+            .save_job
+            .as_ref()
+            .is_some_and(|job| job.owner != owner)
+        {
+            self.save_job = None;
+        }
         if self.save_job.is_none() {
             ensure!((0..=2).contains(&mode), "unsupported QLIE save encoding mode {mode}");
             if flags & 4 == 0 {
@@ -485,10 +496,6 @@ impl QlieVm {
                 })),
             });
         }
-        ensure!(
-            self.save_job.as_ref().unwrap().owner == owner,
-            "QLIE save completion owner"
-        );
         if let SavePhase::Prepare(_) = &self.save_job.as_ref().unwrap().phase {
             if !self.poll_prepare(h)? {
                 return Ok(false);
@@ -633,6 +640,14 @@ impl QlieVm {
         target: SaveTarget,
     ) -> Result<bool> {
         let owner = target.owner("l");
+        // Supersede an unfinished load for a different target (see save_reader).
+        if self
+            .save_job
+            .as_ref()
+            .is_some_and(|job| job.owner != owner)
+        {
+            self.save_job = None;
+        }
         if self.save_job.is_none() {
             match &target {
                 SaveTarget::File(name) => {
@@ -671,10 +686,6 @@ impl QlieVm {
                 }
             }
         }
-        ensure!(
-            self.save_job.as_ref().unwrap().owner == owner,
-            "QLIE load completion owner"
-        );
         if let SavePhase::Read(task) = &mut self.save_job.as_mut().unwrap().phase {
             let bytes = match task.try_take() {
                 Ok(Some(bytes)) => bytes,
@@ -817,5 +828,42 @@ impl QlieVm {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::SaveTarget;
+
+    /// Save and load owners are distinct per operation and target: a job that a
+    /// script abandoned must not be mistaken for the request that replaces it.
+    #[test]
+    fn owner_identifies_operation_and_target() {
+        let file = SaveTarget::File("quick.s".into());
+        assert_eq!(file.owner("s"), "file/s/quick.s");
+        assert_eq!(file.owner("l"), "file/l/quick.s");
+        assert_ne!(file.owner("s"), file.owner("l"));
+
+        let memory = SaveTarget::Memory {
+            store: "stack".into(),
+            name: "slot".into(),
+        };
+        assert_eq!(memory.owner("s"), "stack/s/slot");
+        assert_ne!(memory.owner("s"), file.owner("s"));
+    }
+
+    /// Different names in the same store stay distinct, so a superseded save
+    /// cannot silently satisfy the next request for another slot.
+    #[test]
+    fn owner_separates_names_within_one_store() {
+        let a = SaveTarget::Memory {
+            store: "stack".into(),
+            name: "a".into(),
+        };
+        let b = SaveTarget::Memory {
+            store: "stack".into(),
+            name: "b".into(),
+        };
+        assert_ne!(a.owner("s"), b.owner("s"));
     }
 }
