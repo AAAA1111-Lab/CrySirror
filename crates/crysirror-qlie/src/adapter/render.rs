@@ -1830,6 +1830,42 @@ mod tests {
     }
 
     #[test]
+    fn system_button_callback_is_prioritized_during_frame_event() {
+        let mut vm = vm();
+        let id = "object/config";
+        vm.objects.insert(
+            id.into(),
+            Object {
+                properties: BTreeMap::from([(
+                    "us".into(),
+                    vec![Value::Text("@@!Config".into())],
+                )]),
+                ..Default::default()
+            },
+        );
+        vm.button_callbacks.push_back(id.into());
+        vm.frame_event = Some(FrameEvent {
+            depth: 0,
+            wait: None,
+            poll: None,
+            scope: String::new(),
+            selection: Vec::new(),
+            scope_next: 0,
+        });
+        vm.last_frame_event = Some(1000);
+        assert!(vm.pending_system_button());
+        vm.objects.get_mut(id).unwrap().properties.insert(
+            "us".into(),
+            vec![
+                Value::Text("@@!Local".into()),
+                Value::Text(String::new()),
+                Value::Text("self".into()),
+            ],
+        );
+        assert!(!vm.pending_system_button());
+    }
+
+    #[test]
     fn hidden_bar_does_not_require_loaded_resources() {
         let mut vm = vm();
         let bar = vm.objects.get_mut(BAR_ID).unwrap();

@@ -418,6 +418,19 @@ impl QlieVm {
         }
         bail!("QLIE movie resource absent: {name} relative to {}", m.frame.path)
     }
+    fn pending_system_button(&self) -> bool {
+        self.button_callbacks
+            .front()
+            .and_then(|id| self.objects.get(id))
+            .is_some_and(|object| {
+                object
+                    .properties
+                    .get("us")
+                    .and_then(|values| values.get(2))
+                    .map(Value::text)
+                    .is_none_or(|file| !file.eq_ignore_ascii_case("self"))
+            })
+    }
     fn run(&mut self, h: &mut dyn HostServices, budget: u32) -> Result<VmYield> {
         if self.random.is_none() {
             use crysirror_core::service::{SessionSeedSource, SessionSeedState};
@@ -491,9 +504,10 @@ impl QlieVm {
                 self.collect_objects(h, &mut m)?;
                 self.next_object_collection = m.executed.saturating_add(16384);
             }
-            if self.frame_event.is_none()
+            let system_button_pending = self.pending_system_button();
+            if (self.frame_event.is_none() || system_button_pending)
                 && self.cross_host.is_none()
-                && self.last_frame_event != Some(h.now_ms())
+                && (self.last_frame_event != Some(h.now_ms()) || system_button_pending)
                 && self.load.is_none()
                 && self.image_job.is_none()
                 && self.glyph_sheet.is_none()
