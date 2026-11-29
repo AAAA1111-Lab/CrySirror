@@ -38,6 +38,15 @@ pub struct Status {
     /// the audible pops produced by producer stalls.
     pub output_queued: u64,
     pub output_underrun: u64,
+    /// An engine UI text field currently owns the platform input method.
+    #[serde(default)]
+    pub text_focused: bool,
+    /// Platform input-method edits that never reached the engine (session
+    /// paused or no surface attached, or the bounded queue overflowed). Edits
+    /// the shell already removed from its own editor are unrecoverable, so this
+    /// counter is the only signal that input was lost.
+    #[serde(default)]
+    pub text_dropped: u64,
 }
 pub type SurfaceFactory =
     Box<dyn Fn(&wgpu::Instance) -> Result<wgpu::Surface<'static>> + Send + Sync + 'static>;
@@ -45,12 +54,24 @@ struct SurfaceRequest {
     generation: u64,
     factory: Option<SurfaceFactory>,
 }
+/// Ordered text-field edits queued from the platform input method so
+/// backspaces and committed text apply in exact arrival order within a tick.
+#[derive(Debug, PartialEq, Eq)]
+enum TextEdit {
+    Insert(String),
+    Backspace(usize),
+}
 struct Mailbox {
     size: [u32; 2],
     pointer: [f64; 2],
     down: u64,
     pressed: u64,
     pointer_activity: u64,
+    /// Committed text and backspaces from the platform input method, consumed
+    /// in arrival order on the next tick.
+    text_edits: Vec<TextEdit>,
+    /// Keyboard focus request, cleared once the engine UI reports a field focus.
+    input_requested: u64,
     paused: bool,
     stop: bool,
     close: bool,
@@ -103,6 +124,8 @@ impl Session {
                 down: 0,
                 pressed: 0,
                 pointer_activity: 0,
+                text_edits: Vec::new(),
+                input_requested: 0,
                 paused: false,
                 stop: false,
                 close: false,
@@ -114,6 +137,8 @@ impl Session {
                     surface_generation: 0,
                     output_queued: 0,
                     output_underrun: 0,
+                    text_focused: false,
+                    text_dropped: 0,
                 },
                 surface_request: Some(SurfaceRequest {
                     generation: 1,
@@ -252,6 +277,66 @@ impl Session {
             m.pressed = 0;
         }
         self.shared.changed.notify_one();
+    }
+    /// Platform input-method commit. Control characters are dropped: Enter
+    /// arrives as an InputFrame key, Backspace uses [`Self::backspace`], and
+    /// inserting control chars as text would reject the UI batch (same
+    /// boundary as the desktop IME path).
+    pub fn text(&self, text: &str) {
+        let text: String = text.chars().filter(|c| !c.is_control()).collect();
+        if text.is_empty() {
+            return;
+        }
+        let mut m = self.shared.state.lock().unwrap();
+        if m.paused || !m.status.attached {
+            m.status.text_dropped = m.status.text_dropped.saturating_add(1);
+            return;
+        }
+        if let Some(TextEdit::Insert(existing)) = m.text_edits.last_mut() {
+            if existing.len().saturating_add(text.len()) <= 4096 {
+                existing.push_str(&text);
+                self.shared.changed.notify_one();
+                return;
+            }
+        }
+        if m.text_edits.len() >= 128 {
+            m.text_edits.remove(0);
+            m.status.text_dropped = m.status.text_dropped.saturating_add(1);
+        }
+        m.text_edits.push(TextEdit::Insert(text));
+        self.shared.changed.notify_one();
+    }
+    /// Platform input-method backspace (one or more Unicode scalars). Queued
+    /// alongside [`Self::text`] so rapid/multi-char deletes and subsequent
+    /// commits preserve exact arrival order without bitmask coalescing.
+    pub fn backspace(&self, count: usize) {
+        let count = count.min(256);
+        if count == 0 {
+            return;
+        }
+        let mut m = self.shared.state.lock().unwrap();
+        if m.paused || !m.status.attached {
+            m.status.text_dropped = m.status.text_dropped.saturating_add(1);
+            return;
+        }
+        if let Some(TextEdit::Backspace(existing)) = m.text_edits.last_mut() {
+            *existing = existing.saturating_add(count).min(256);
+        } else {
+            if m.text_edits.len() >= 128 {
+                m.text_edits.remove(0);
+                m.status.text_dropped = m.status.text_dropped.saturating_add(1);
+            }
+            m.text_edits.push(TextEdit::Backspace(count));
+        }
+        self.shared.changed.notify_one();
+    }
+    /// Tell the platform shell whether a text field is waiting for keys, so it
+    /// can show or hide its soft keyboard.
+    pub fn text_input_state(&self) -> serde_json::Value {
+        let mut m = self.shared.state.lock().unwrap();
+        let wanted = m.input_requested > 0;
+        m.input_requested = 0;
+        serde_json::json!({"wanted": wanted, "focused": m.status.text_focused})
     }
     pub fn request_close(&self) {
         self.shared.state.lock().unwrap().close = true;
@@ -418,7 +503,8 @@ fn attach_surface(
         .as_ref()
         .is_none_or(|(_, format)| *format != config.format)
     {
-        let next = Renderer::new(gpu, config.format);
+        let mut next = Renderer::new(gpu, config.format);
+        next.set_gpu_timestamps(false);
         core.rt().host.mesh_frame_history = Some(next.mesh_frame_history_provider());
         *renderer = Some((next, config.format));
     }
@@ -430,7 +516,7 @@ fn attach_surface(
     })
 }
 /// Append slow-stage evidence for host-side diagnosis (`run-as` readable).
-fn slow_note(state_dir: &std::path::Path, stage: &str, elapsed: Duration) {
+fn perf_note(state_dir: &std::path::Path, line: &str) {
     use std::io::Write as _;
     let Some(file) = state_dir.parent().map(|p| p.join("perf.log")) else {
         return;
@@ -451,7 +537,11 @@ fn slow_note(state_dir: &std::path::Path, stage: &str, elapsed: Duration) {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
-    let _ = writeln!(f, "{stamp} {stage} {}ms", elapsed.as_millis());
+    let _ = writeln!(f, "{stamp} {line}");
+}
+
+fn slow_note(state_dir: &std::path::Path, stage: &str, elapsed: Duration) {
+    perf_note(state_dir, &format!("{stage} {}ms", elapsed.as_millis()));
 }
 /// Append a free-form crash/diagnostic line to `panic.log` (`run-as` readable).
 /// Kept separate from `perf.log` so slow-stage telemetry hitting its 4 MiB cap
@@ -533,6 +623,25 @@ fn advance_audio_clock(elapsed: Duration, remainder_us: u64, stall: Duration) ->
     (total_us / 1000, total_us % 1000)
 }
 
+/// Decide whether the platform shell should raise its soft keyboard after a
+/// tick: either focus just entered/switched to a text field, or the user
+/// clicked/tapped the already-focused text field (e.g. after manually
+/// dismissing the keyboard).
+fn should_request_text_input(
+    previous_focus: Option<(u32, u32)>,
+    focused_widget: Option<(u32, u32)>,
+    pointer_on_focused: bool,
+    ticked_press: u64,
+) -> bool {
+    let Some(focused) = focused_widget else {
+        return false;
+    };
+    let newly_focused = Some(focused) != previous_focus;
+    let tapped_focused = (ticked_press & crysirror_core::service::buttons::MOUSE_LEFT != 0)
+        && pointer_on_focused;
+    newly_focused || tapped_focused
+}
+
 fn run(options: Options, shared: &Shared) -> Result<()> {
     let state_dir = options.state_dir.clone();
     let mut core = {
@@ -570,6 +679,12 @@ fn run(options: Options, shared: &Shared) -> Result<()> {
         let mut paused = true;
         let mut frames = 0u64;
         let mut pointer_activity = None;
+        let mut text_focus_widget: Option<(u32, u32)> = None;
+        let mut perf_window_start = Instant::now();
+        let mut perf_frames = 0u64;
+        let mut perf_render_us = 0u64;
+        let mut perf_render_max_us = 0u64;
+        let mut perf_tick_us = 0u64;
         let mut epoch = (core.rt().assets.store_id(), core.rt().restored);
         audio.pause()?;
         loop {
@@ -635,11 +750,24 @@ fn run(options: Options, shared: &Shared) -> Result<()> {
                 previous = Instant::now();
                 audio_remainder_us = 0;
             }
-            let (size, pointer, down, pressed, activity, suspend, close) = {
+            let (size, pointer, down, pressed, activity, suspend, close, text_edits) = {
                 let mut m = shared.state.lock().unwrap();
                 if m.stop {
                     break;
                 }
+                // Only consume the platform-edited queue while an engine text
+                // field owns the input method. The shell deletes committed
+                // characters from its own editor immediately (MainActivity
+                // flushCommittedInput), so taking them without a focused field
+                // would destroy them with no way to replay. The queue is
+                // already bounded (<=128 entries, <=4096 chars each), so
+                // retaining it is safe; overflow is counted in
+                // `status.text_dropped` instead of vanishing.
+                let text_edits = if core.rt().host.engine.ui.focused_text_field() {
+                    std::mem::take(&mut m.text_edits)
+                } else {
+                    Vec::new()
+                };
                 core.rt().host.window_focused = Some(!m.paused && attached.is_some());
                 core.rt().host.window_minimized = Some(m.paused);
                 let suspend = m.paused || m.size.contains(&0) || attached.is_none();
@@ -688,6 +816,7 @@ fn run(options: Options, shared: &Shared) -> Result<()> {
                     m.pointer_activity,
                     suspend,
                     std::mem::take(&mut m.close),
+                    text_edits,
                 )
             };
             if paused && !suspend {
@@ -727,6 +856,35 @@ fn run(options: Options, shared: &Shared) -> Result<()> {
                 core.rt().host.note_pointer_activity()?;
                 pointer_activity = Some(activity);
             }
+            // Platform input-method edits reach the engine UI text field
+            // through the same batch the desktop IME path uses, so field
+            // admission, focus and painting stay engine-owned.
+            if !text_edits.is_empty() && core.rt().host.engine.ui.focused_text_field() {
+                if let Some(focus) = core.rt().host.engine.ui.focus {
+                    let mut ops = Vec::new();
+                    for edit in text_edits {
+                        match edit {
+                            TextEdit::Insert(text) => {
+                                ops.push(serde_json::json!({"op":"insert_text","text":text}));
+                            }
+                            TextEdit::Backspace(count) => {
+                                for _ in 0..count {
+                                    ops.push(serde_json::json!({"op":"backspace","id":focus.id}));
+                                }
+                            }
+                        }
+                    }
+                    if !ops.is_empty() {
+                        let batch = serde_json::json!({"ui": ops});
+                        crysirror_core::service::HostServices::submit_engine(
+                            &mut core.rt().host,
+                            crysirror_core::state::ClientId(focus.owner),
+                            1,
+                            &serde_json::to_vec(&batch)?,
+                        )?;
+                    }
+                }
+            }
             core.rt().host.pointer_observation = crysirror_core::service::PointerObservation {
                 position: Some([x, y]),
                 inside: Some(x >= 0 && y >= 0),
@@ -736,6 +894,7 @@ fn run(options: Options, shared: &Shared) -> Result<()> {
             if mat_stage.elapsed() >= Duration::from_millis(100) {
                 slow_note(&state_dir, "materialize", mat_stage.elapsed());
             }
+            let mut ticked_press = 0u64;
             if !core.frame_pending(&audio) && !audio.device_opening() {
                 let now = Instant::now();
                 // Catch-up budget: after any tick stall the mixer renders the
@@ -762,10 +921,38 @@ fn run(options: Options, shared: &Shared) -> Result<()> {
                         pointer_y: y,
                     },
                 )?;
+                ticked_press = pressed;
                 let stage_elapsed = stage.elapsed();
+                perf_tick_us += stage_elapsed.as_micros() as u64;
                 if stage_elapsed >= Duration::from_millis(100) {
                     slow_note(&state_dir, "begin_tick", stage_elapsed);
                 }
+            }
+            // Report focus transitions and pointer taps on a focused text field
+            // so the platform shell can raise, re-raise after manual keyboard
+            // dismissal, or dismiss its soft keyboard.
+            {
+                let ui = &core.rt().host.engine.ui;
+                let focused_widget = ui
+                    .focused_text_field()
+                    .then_some(ui.focus)
+                    .flatten()
+                    .map(|id| (id.owner, id.id));
+                let pointer_on_focused = focused_widget
+                    .and_then(|(owner, id)| ui.interaction(owner, id))
+                    .is_some_and(|i| i.hovered || i.pressed);
+                let request = should_request_text_input(
+                    text_focus_widget,
+                    focused_widget,
+                    pointer_on_focused,
+                    ticked_press,
+                );
+                text_focus_widget = focused_widget;
+                let mut m = shared.state.lock().unwrap();
+                if request {
+                    m.input_requested = m.input_requested.saturating_add(1);
+                }
+                m.status.text_focused = focused_widget.is_some();
             }
             let mat_stage = Instant::now();
             materialize_canvases(renderer, core.rt())?;
@@ -848,8 +1035,32 @@ fn run(options: Options, shared: &Shared) -> Result<()> {
                     )
                 })?;
             renderer.gpu.queue.present(frame);
-            if render_stage.elapsed() >= Duration::from_millis(100) {
-                slow_note(&state_dir, "render", render_stage.elapsed());
+            let render_elapsed = render_stage.elapsed();
+            let render_us = render_elapsed.as_micros() as u64;
+            perf_frames += 1;
+            perf_render_us += render_us;
+            perf_render_max_us = perf_render_max_us.max(render_us);
+            if render_elapsed >= Duration::from_millis(100) {
+                slow_note(&state_dir, "render", render_elapsed);
+            }
+            let window_elapsed = perf_window_start.elapsed();
+            if window_elapsed >= Duration::from_secs(5) && perf_frames > 0 {
+                let secs = window_elapsed.as_secs_f64();
+                let fps = perf_frames as f64 / secs;
+                let render_avg_ms = (perf_render_us as f64 / perf_frames as f64) / 1000.0;
+                let render_max_ms = perf_render_max_us as f64 / 1000.0;
+                let tick_avg_ms = (perf_tick_us as f64 / perf_frames as f64) / 1000.0;
+                perf_note(
+                    &state_dir,
+                    &format!(
+                        "perf_summary frames={perf_frames} fps={fps:.1} render_avg_ms={render_avg_ms:.2} render_max_ms={render_max_ms:.2} tick_avg_ms={tick_avg_ms:.2}"
+                    ),
+                );
+                perf_window_start = Instant::now();
+                perf_frames = 0;
+                perf_render_us = 0;
+                perf_render_max_us = 0;
+                perf_tick_us = 0;
             }
             frames += 1;
             // Flush after startup, once early screens settle, occasionally during
@@ -905,6 +1116,8 @@ mod lifecycle_tests {
                     down: 0,
                     pressed: 0,
                     pointer_activity: 0,
+                    text_edits: Vec::new(),
+                    input_requested: 0,
                     paused: false,
                     stop: false,
                     close: false,
@@ -916,6 +1129,8 @@ mod lifecycle_tests {
                         surface_generation: 0,
                         output_queued: 0,
                         output_underrun: 0,
+                        text_focused: false,
+                        text_dropped: 0,
                     },
                     surface_request: Some(SurfaceRequest {
                         generation: 1,
@@ -1000,6 +1215,103 @@ mod lifecycle_tests {
         assert_eq!(m.surface_in_use, Some(5));
         assert!(m.surface_request.is_none());
         assert_eq!(m.down, 3);
+    }
+    #[test]
+    fn text_input_state_returns_boolean_wanted_and_consumes_request() {
+        let drops = Arc::new(AtomicUsize::new(0));
+        let session = loading(&drops);
+        {
+            let mut m = session.shared.state.lock().unwrap();
+            m.status.text_focused = true;
+            m.input_requested = 2;
+        }
+        assert_eq!(
+            session.text_input_state(),
+            serde_json::json!({"wanted": true, "focused": true})
+        );
+        assert_eq!(
+            session.text_input_state(),
+            serde_json::json!({"wanted": false, "focused": true})
+        );
+    }
+    #[test]
+    fn text_input_re_requests_when_tapping_already_focused_field() {
+        let mouse = crysirror_core::service::buttons::MOUSE_LEFT;
+        let field_a = Some((1, 10));
+        let field_b = Some((1, 11));
+        // Entering focus requests the keyboard.
+        assert!(should_request_text_input(None, field_a, false, 0));
+        // Staying focused without a tap does not keep forcing the keyboard open.
+        assert!(!should_request_text_input(field_a, field_a, true, 0));
+        // Tapping outside the focused field does not force it open either.
+        assert!(!should_request_text_input(field_a, field_a, false, mouse));
+        // Tapping the focused field re-requests the keyboard after dismissal.
+        assert!(should_request_text_input(field_a, field_a, true, mouse));
+        // Switching to another text field also requests the keyboard.
+        assert!(should_request_text_input(field_a, field_b, true, 0));
+        // No focused text field never requests the keyboard.
+        assert!(!should_request_text_input(field_a, None, false, mouse));
+    }
+    #[test]
+    fn text_and_backspace_preserve_arrival_order_and_coalesce_adjacent_ops() {
+        let drops = Arc::new(AtomicUsize::new(0));
+        let session = loading(&drops);
+        {
+            let mut m = session.shared.state.lock().unwrap();
+            m.status.attached = true;
+        }
+        session.text("ni\n");
+        session.text("hao");
+        session.backspace(1);
+        session.backspace(2);
+        session.text("你好");
+        session.backspace(0);
+        let edits = std::mem::take(&mut session.shared.state.lock().unwrap().text_edits);
+        assert_eq!(
+            edits,
+            vec![
+                TextEdit::Insert("nihao".into()),
+                TextEdit::Backspace(3),
+                TextEdit::Insert("你好".into()),
+            ]
+        );
+    }
+    /// Text that cannot be queued must not disappear silently: the shell has
+    /// already removed the characters from its own editor before the native
+    /// call, so the drop counter is the only evidence left.
+    #[test]
+    fn input_that_cannot_be_queued_is_counted_as_dropped() {
+        let drops = Arc::new(AtomicUsize::new(0));
+        let session = loading(&drops);
+        session.text("lost");
+        session.backspace(2);
+        assert_eq!(session.status().text_dropped, 2);
+        assert!(session.shared.state.lock().unwrap().text_edits.is_empty());
+        {
+            let mut m = session.shared.state.lock().unwrap();
+            m.status.attached = true;
+            m.paused = true;
+        }
+        session.text("paused");
+        assert_eq!(session.status().text_dropped, 3);
+        assert!(session.shared.state.lock().unwrap().text_edits.is_empty());
+    }
+    /// Overflowing the bounded queue drops the oldest edit first, and says so.
+    #[test]
+    fn queue_overflow_drops_the_oldest_edit_and_counts_it() {
+        let drops = Arc::new(AtomicUsize::new(0));
+        let session = loading(&drops);
+        session.shared.state.lock().unwrap().status.attached = true;
+        // Adjacent inserts coalesce, so alternate the two edit kinds to fill
+        // the queue: 130 * 2 = 260 edits against a 128-entry bound.
+        for _ in 0..130 {
+            session.backspace(1);
+            session.text("x");
+        }
+        let edits = std::mem::take(&mut session.shared.state.lock().unwrap().text_edits);
+        assert_eq!(edits.len(), 128);
+        assert_eq!(edits[0], TextEdit::Backspace(1));
+        assert_eq!(session.status().text_dropped, 132);
     }
 }
 
