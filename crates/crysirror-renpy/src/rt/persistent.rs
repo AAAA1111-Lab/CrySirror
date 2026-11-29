@@ -168,9 +168,17 @@ fn pref_table(vm: &Vm) -> PrefTable {
         } else {
             (PREFS_6_99, 18)
         };
+        let mut fields: Vec<_> = fields.iter().map(|(n, d)| (*n, *d, "")).collect();
+        // The music and sound switches through 6.16; fast text 4.2 – 4.7.
+        if (v[0], v[1]) < (6, 17) {
+            fields.extend([("sound", "True", ""), ("music", "True", "")]);
+        }
+        if (v[0], v[1]) < (4, 8) {
+            fields.push(("fast_text", "False", ""));
+        }
         return PrefTable {
             version,
-            fields: fields.iter().map(|(n, d)| (*n, *d, "")).collect(),
+            fields,
             table: false,
         };
     }

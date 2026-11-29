@@ -47,7 +47,12 @@ mod surfaces;
 mod voice;
 mod v1_dialog;
 mod v1_precache;
+mod favorite_voice;
+mod later_text;
 mod v1_printer_page;
+mod v1_portrait;
+mod v1_handycam;
+mod move_seq;
 mod v1_image_billboard;
 mod v1_save;
 mod v1_scaled_draw;
@@ -59,6 +64,8 @@ mod view_definitions;
 mod v1_census;
 #[cfg(test)]
 mod v3_census;
+#[cfg(test)]
+mod corpus_census;
 #[cfg(test)]
 mod scenario_load_tests;
 #[cfg(test)]
@@ -108,6 +115,9 @@ struct Config {
     save_class: Option<String>,
     #[serde(default)]
     native_windows_version: Option<[u8; 3]>,
+    /// The installation's TrueType EUDC face for private-use characters.
+    #[serde(default)]
+    eudc: Option<String>,
     canvas: [u32; 2],
 }
 
@@ -177,7 +187,11 @@ impl Script {
 
     fn branch(&mut self, op: u16, target: i32) -> Result<()> {
         if op == 0x17 {
-            let (frame, block) = self.returns.pop().context("RLD return without call")?;
+            let Some((frame, block)) = self.returns.pop() else {
+                // v1 liteRuntimeError (0x615d0) only beeps and logs.
+                ensure!(self.abi == 1, "RLD return without call");
+                return Ok(());
+            };
             self.seek_record(frame)?;
             self.block = block;
             return Ok(());
@@ -189,11 +203,16 @@ impl Script {
                 branch::labels(&self.bytes, self.start, self.abi)?
             });
         }
-        let to = self
-            .labels
-            .as_ref()
-            .and_then(|l| l.get(&target))
-            .with_context(|| format!("unknown RLD block {target}"))?;
+        let Some(to) = self.labels.as_ref().and_then(|l| l.get(&target)).copied() else {
+            ensure!(self.abi == 1, "unknown RLD block {target}");
+            // v1 liteExec pushes a call's return record before blockId2Index
+            // fails, logs through liteRuntimeError and continues in order.
+            if op == 0x16 {
+                ensure!(self.returns.len() < 65536, "RLD call stack limit");
+                self.returns.push((self.start.remaining - self.remaining, self.block));
+            }
+            return Ok(());
+        };
         if op == 0x16 {
             ensure!(self.returns.len() < 65536, "RLD call stack limit");
             self.returns.push((self.start.remaining - self.remaining, self.block));
@@ -435,6 +454,13 @@ impl Script {
                 at = end;
                 Action::DefineMidoriArea(midori_message::AreaDefinition::parse(raw)?)
             }
+            (op @ (0x28 | 0x47), 0x01 | 0x21, []) if self.abi == 1 => {
+                // cmdDefConfig (0x680c0) replaces the configuration view;
+                // cmdDefDebug keeps its overlay inactive without the debug flag.
+                let (raw, end) = cstring(&self.bytes, at)?;
+                at = end;
+                Action::DefineV1View(op, raw.to_vec())
+            }
             (0x47, 0x21, []) if self.abi == 3 => {
                 let (raw, end) = cstring(&self.bytes, at)?;
                 at = end;
@@ -617,17 +643,35 @@ impl Script {
             (0x4a, flags, args) if self.abi == 3 => {
                 Action::DrawMidoriBackground(midori_background::Draw::full_canvas(flags, args)?)
             }
+            // cmdDraw with effect -1 is maskDraw: the mask number is the
+            // fifteenth word; zero mask offsets keep it aligned with the view.
+            (0x4a, 0, [id, -1, 0, ms, 0, 0, 0, x, y, w, h, 0, 0, flags, mask, 0])
+                if self.abi == 1
+                    && *id >= 0
+                    && (0..=600_000).contains(ms)
+                    && matches!(flags, 0 | 0x10000)
+                    && (0..=9999).contains(mask)
+                    && [*x, *y, *w, *h].into_iter().all(|v| v >= 0) =>
+            {
+                Action::Draw(*id, *ms as u64, [*x, *y, *w, *h], flags & 0x10000 != 0, clip::Transition::Rule { mask: *mask }, false)
+            }
             (
                 0x4a,
                 0,
-                [id, mode @ (9 | 255), 0, ms, 0, 0, 0, x, y, w, h, -1, -1, flags, 0]
-                | [id, mode @ (9 | 255), 0, ms, 0, 0, 0, x, y, w, h, -1, -1, flags, 0, 0],
-            ) if (0..=600_000).contains(ms)
-                && matches!(flags, 0 | 65536)
-                && ((*mode == 9 && *id >= 0 && [*x, *y, *w, *h].into_iter().all(|v| v >= 0))
-                    || (*id != -1 && [*x, *y, *w, *h] == [0; 4] && (*mode == 9 || *ms == 0))) =>
+                [id, effect, param, ms, 0, 0, 0, x, y, w, h, -1, -1, flags, 0]
+                | [id, effect, param, ms, 0, 0, 0, x, y, w, h, -1, -1, flags, 0, 0],
+            ) if self.abi == 1
+                && *effect >= 0
+                && (0..=600_000).contains(ms)
+                && matches!(flags, 0 | 0x10000 | 0x40000 | 0x50000)
+                && *id != -1
+                && (*id >= 0 || [*x, *y, *w, *h] == [0; 4])
+                && [*x, *y, *w, *h].into_iter().all(|v| v >= 0) =>
             {
-                Action::Draw(*id, *ms as u64, [*x, *y, *w, *h], flags & 65536 != 0)
+                // Flag 0x40000 draws through the current clip rectangle
+                // (UxAdvSystem::draw 0x37780, this[362..365]).
+                let transition = clip::Transition::v1(*effect, *param)?;
+                Action::Draw(*id, transition.duration(*ms as u64), [*x, *y, *w, *h], flags & 0x10000 != 0, transition, flags & 0x40000 != 0)
             }
             (0x8b, 0, [first, last, enable, complement])
                 if self.abi == 1 && first == last && (0..127).contains(first) =>
@@ -657,19 +701,20 @@ impl Script {
                 at = end;
                 Action::DefineMessageArea(message_area::Area::parse(raw)?)
             }
-            (0x4e, 0, [1200, 0x30001, 400, 0, 83]) if self.abi == 1 => {
-                Action::V1SceneFade(scene_fade::Kind::Title)
-            }
-            (0x4e, 0, [800, 0x801, 400, 0, 83]) if self.abi == 1 => {
-                Action::V1SceneFade(scene_fade::Kind::ClosePrinter)
-            }
-            (0x52, 0, [1, 1, _, _, 0, _] | [1, 1, _, _, 0, _, _, _, _, _]) if self.abi == 1 => {
-                Action::LeaveCompletedClip
+            (0x4e, 0, words) if self.abi == 1 => Action::V1SceneFade(scene_fade::Kind::parse(words)?),
+            (0x52, 0, [1, 1, _, _, 0, _]) if self.abi == 1 => Action::LeaveCompletedClip,
+            (0x52, 0, [1, 1, x, y, w, h, ms, blur, mode, hq @ (0 | 1)])
+                if self.abi == 1 && *ms >= 0 && (0..=16).contains(blur) && (0..=3).contains(mode) =>
+            {
+                let _ = hq;
+                Action::SettleV1Clip((*w > 0 && *h > 0).then_some([*x, *y, *w, *h]), *ms as u32, *mode)
             }
             (0x52, 0, [mode @ (0 | 1), 0, _, _, _, _]) if self.abi == 1 => {
                 Action::RetireV1Clip(*mode == 0)
             }
-            (0x52, 0, [0, 0, _, _, _, _, _, _, _, _] | [1, 0, _, _, _, _, _, _, _, 0])
+            // With settle clear the trailing word only asks tmExitMagnify for
+            // an HQ resample of the frozen frame (leaveClip 0x39cf0).
+            (0x52, 0, [0, 0, _, _, _, _, _, _, _, _] | [1, 0, _, _, _, _, _, _, _, _])
                 if self.abi == 1 =>
             {
                 Action::RetireV1Clip(values[0] == 0)
@@ -715,16 +760,91 @@ impl Script {
             (0x5e, 0x11 | 0x21, []) if self.abi == 1 => {
                 let (raw, end) = cstring(&self.bytes, at)?;
                 at = end;
-                if raw.split(|&b| b == b',').next() == Some(&b"0"[..]) {
+                if raw.split(|&b| b == b',').next() == Some(&b"1"[..]) {
+                    Action::V1SolidBillboard(surfaces::Solid::parse(raw, flags == 0x21)?)
+                } else if raw.split(|&b| b == b',').next() == Some(&b"0"[..]) {
                     Action::V1CgBillboard(v1_image_billboard::Draw::parse(raw, flags == 0x21)?)
                 } else {
                     Action::Surface(surfaces::Surface::image_csv(raw, flags == 0x21)?)
                 }
             }
-            (0x51, 0, [x, y, w, h, ms, 0, mode, 0])
-                if self.abi == 1 && *ms >= 0 && (0..=3).contains(mode) =>
+            (0x25, 0, words) if self.abi == 1 => Action::V1Character(v1_portrait::Command::enter(words)?),
+            (0x26, 0, [cid, effect]) if self.abi == 1 => {
+                Action::V1Character(v1_portrait::Command::Leave { cid: *cid, effect: *effect })
+            }
+            (0x27, 0, words) if self.abi == 1 => Action::V1Character(v1_portrait::Command::moving(words)?),
+            (0x20, 1, []) if self.abi == 1 => {
+                let (raw, end) = cstring(&self.bytes, at)?;
+                at = end;
+                Action::V1Character(v1_portrait::Command::enter_many(raw)?)
+            }
+            (0x21, 0, [a, b, c, d, flags]) if self.abi == 1 => {
+                Action::V1Character(v1_portrait::Command::LeaveMany { ids: [*a, *b, *c, *d], flags: *flags })
+            }
+            (0x22, 0, [ms, cid, pos, mode]) if self.abi == 1 && *ms >= 0 => {
+                Action::V1Character(v1_portrait::Command::PrepareGroup { ms: *ms as u32, cid: *cid, pos: *pos, mode: *mode })
+            }
+            (0x23, f, words) if self.abi == 1 && f & 0xf == 0 => {
+                Action::V1Character(v1_portrait::Command::exec_group(words, f & 0x70 == 0x10)?)
+            }
+            (0x24, 0, [wait]) if self.abi == 1 => Action::V1Character(v1_portrait::Command::ExitGroup(*wait != 0)),
+            (0x4c, 0x11, []) if self.abi == 1 => {
+                let (raw, end) = cstring(&self.bytes, at)?;
+                at = end;
+                let f: Vec<&[u8]> = raw.split(|b| *b == b',').collect();
+                ensure!(f.len() == 30, "unsupported ExHibit cmdDrawZoom layout");
+                let mut words = [0; 30];
+                for (w, field) in words.iter_mut().zip(f) {
+                    *w = branch::number(field)?;
+                }
+                Action::V1DrawZoom(words)
+            }
+            (0x53, 0, []) if self.abi == 1 => Action::ReleaseClip,
+            (0x4f, 0, []) if self.abi == 1 => Action::EnterBackup,
+            (0x57, 0x01, []) if self.abi == 1 => {
+                // cmdEnterBlur (0x70840): channel, layer, ms, snapshot, kernel.
+                // Kernels 1 and 2 are the centred 3x3 and the full 5x5 boxes
+                // of execBlur (0x3fab0, repeated edges, one division).
+                let (raw, end) = cstring(&self.bytes, at)?;
+                at = end;
+                let f: Vec<&[u8]> = raw.splitn(6, |b| *b == b',').collect();
+                ensure!(f.len() >= 5, "short ExHibit cmdEnterBlur");
+                let n = |i: usize| branch::number(f[i]);
+                let radius = match n(4)? {
+                    0 => 0,
+                    1 => 1,
+                    2 => 2,
+                    k => bail!("unsupported ExHibit blur kernel {k}"),
+                };
+                ensure!(n(1)? == -1 && n(2)? >= 0, "unsupported ExHibit blur layer or time");
+                Action::V1EnterBlur(n(2)? as u32, n(3)? != 0, radius)
+            }
+            (0x58, 0, [_, _]) if self.abi == 1 => Action::V1LeaveBlur,
+            (0x54, 1, []) if self.abi == 1 => {
+                let (raw, end) = cstring(&self.bytes, at)?;
+                at = end;
+                Action::V1Handycam(v1_handycam::Command::enter(raw)?)
+            }
+            (0x55, 1, []) if self.abi == 1 => {
+                at = cstring(&self.bytes, at)?.1;
+                Action::V1Handycam(v1_handycam::Command::Leave)
+            }
+            (0x56, f, []) if self.abi == 1 && f & 0xf == 1 => {
+                let (raw, end) = cstring(&self.bytes, at)?;
+                at = end;
+                Action::V1Handycam(v1_handycam::Command::control(raw, f & 0x70 >= 0x10)?)
+            }
+            // enterClip: x, y, w, h, ms, blur, mode, flags. Flag bit 0 only
+            // selects the HQ resample of the settled frame (0x8cab0). A
+            // positive blur (0..=16) blends each animated frame with the
+            // previous output (TmAsyncMagnify 0x11f00, 0x8bb80); the host has
+            // no frame feedback, so the motion itself plays without that trail
+            // (SATD-exhibit-rld).
+            (op @ (0x50 | 0x51), 0, [x, y, w, h, ms, blur, mode, hq @ (0 | 1)])
+                if self.abi == 1 && *ms >= 0 && (0..=16).contains(blur) && (0..=3).contains(mode) =>
             {
-                Action::Clip([*x, *y, *w, *h], *ms as u32, *mode)
+                let _ = hq;
+                Action::Clip([*x, *y, *w, *h], *ms as u32, *mode, op == 0x50)
             }
             (0x0d, 0, [ms] | [ms, 0] | [ms, 1]) if *ms >= 0 => Action::Wait(*ms as u64),
             (0x71, 1, [id, sound, -1, 0, x, y, w, h]) if *w >= 0 && *h >= 0 => {
@@ -744,11 +864,29 @@ impl Script {
                 })
             }
             (0x72, 0, [wait, fade]) => Action::LeaveMovie(*wait != 0, *fade),
-            (0x76, 0, [0, id, slot, x, y, -1, -1, -2, -1])
-                if self.abi == 1 && *id >= 0 && (0..127).contains(slot) => {
+            (0x76, 0, [channel, id, slot, x, y, -1, -1, -2, -1])
+                if self.abi == 1 && (0..=2).contains(channel) && *id >= 0 && (0..127).contains(slot) => {
                 Action::PrepareOpeningDlt(opening_dlt::Placement { id: *id, slot: *slot as u8, origin: [*x, *y] })
             }
-            (0x77, 0, [0, level, duration, -1])
+            // cmdEnterAnimation (0x67400) is initAnimation + execAnimation;
+            // cmdViewAnimation (0x67200) also waits in exitAnimation.
+            (op @ (0x73 | 0x74), 0x01, []) if self.abi == 1 => {
+                let (raw, end) = cstring(&self.bytes, at)?;
+                at = end;
+                let f = raw.split(|b| *b == b',').map(branch::number).collect::<Result<Vec<_>>>()?;
+                ensure!(f.len() == if op == 0x73 { 13 } else { 12 } && f[1] == 0,
+                    "unsupported ExHibit animation record layout or path source");
+                let (level, ms, rest) = if op == 0x73 { (f[4], f[5], &f[6..12]) } else { (f[4], f[5], &f[6..12]) };
+                let mut records = vec![
+                    (0x76, vec![f[0], f[2], f[3], rest[0], rest[1], rest[2], rest[3], rest[4], rest[5]], vec![]),
+                    (0x77, vec![f[0], level, ms, -1], vec![]),
+                ];
+                if op == 0x73 {
+                    records.push((0x75, vec![f[0], f[12], 1], vec![]));
+                }
+                Action::Expand(records)
+            }
+            (0x77, 0, [_channel @ 0..=2, level, duration, -1])
                 if self.abi == 1 && (0..=16).contains(level) && *duration >= 0 => {
                 Action::StartOpeningDlt(*level as u8, *duration as u32)
             }
@@ -805,6 +943,14 @@ impl Script {
                 };
                 Action::Transfer2011(midori_transfer::Command::parse(target, condition, flags == 0x21)?)
             }
+            (0x11, 0x01, []) if self.abi == 1 => {
+                // Without the condition nibble liteExec transfers unconditionally.
+                let (name, end) = cstring(&self.bytes, at)?;
+                let name = std::str::from_utf8(name)?;
+                script_path(name)?;
+                at = end;
+                Action::Transfer(name.to_owned(), Condition::text(b"*")?)
+            }
             (0x11, 0x12, []) => {
                 let (name, end) = cstring(&self.bytes, at)?;
                 let (condition, end) = cstring(&self.bytes, end)?;
@@ -827,6 +973,42 @@ impl Script {
         Ok(action)
     }
 }
+/// Map a rectangle in view pixels of an enterBackup snapshot to the CG
+/// pixels of the rectangle `backup` that snapshot showed.
+fn backup_rect(backup: [i32; 4], [x, y, w, h]: [i32; 4], [vw, vh]: [u32; 2]) -> [i32; 4] {
+    let [bx, by, bw, bh] = backup;
+    let s = |v: i32, extent: i32, view: u32| (i64::from(v) * i64::from(extent) / i64::from(view.max(1))) as i32;
+    [bx + s(x, bw, vw), by + s(y, bh, vh), s(w, bw, vw), s(h, bh, vh)]
+}
+
+/// Encode ordinary records as a stand-alone RLD for a composite record's
+/// expansion. Each record is (opcode, words, strings).
+fn inline_script(abi: u32, resident: Option<profile::Resident>, records: &[(u16, Vec<i32>, Vec<Vec<u8>>)]) -> Result<Script> {
+    // The high nibble of the flags byte selects a string layout variant;
+    // composite expansions use the extended variant for string records.
+    let mut bytes = b"\0DLR".to_vec();
+    bytes.extend(abi.to_le_bytes());
+    let origin: u32 = if abi == 3 { 12 } else { 16 };
+    bytes.extend(origin.to_le_bytes());
+    bytes.extend((records.len() as u32).to_le_bytes());
+    for (op, words, strings) in records {
+        ensure!(words.len() < 256 && strings.len() < 16, "oversized ExHibit inline record");
+        let variant = if strings.is_empty() { 0 } else { 0x20 };
+        let header = u32::from(*op) | (words.len() as u32) << 16 | (variant | strings.len() as u32) << 24;
+        bytes.extend(header.to_le_bytes());
+        for w in words {
+            bytes.extend(w.to_le_bytes());
+        }
+        for text in strings {
+            bytes.extend(text);
+            bytes.push(0);
+        }
+    }
+    let mut script = Script::new(bytes, abi)?;
+    script.resident = resident;
+    Ok(script)
+}
+
 fn cstring(bytes: &[u8], at: usize) -> Result<(&[u8], usize)> {
     let tail = bytes.get(at..).context("missing RLD string")?;
     let n = tail
@@ -843,13 +1025,29 @@ enum Action {
     V1AutoSave(Vec<u8>),
     LateAssign(late_numeric::Assignment),
     LateScreenUpdate(later_screen::Command),
+    FavoriteVoice(favorite_voice::Call),
+    LateText(later_text::Command),
     NativeMethodReturn,
     SkipBlock(bool),
-    Draw(i32, u64, [i32; 4], bool),
+    Draw(i32, u64, [i32; 4], bool, clip::Transition, bool),
     V1SceneFade(scene_fade::Kind),
     DefineLocalControls(local_controls::Definition),
     DefineCharacter(character::Definition),
     DefineBody(character_body::Definition),
+    V1Character(v1_portrait::Command),
+    V1Handycam(v1_handycam::Command),
+    V1SolidBillboard(surfaces::Solid),
+    SettleV1Clip(Option<[i32; 4]>, u32, i32),
+    V1WorkSurface(i32, [i32; 4]),
+    V1DrawZoom([i32; 30]),
+    ReleaseClip,
+    DefineV1View(u16, Vec<u8>),
+    EnterBackup,
+    /// enterBlur(channel, ms, snapshot, box radius) and leaveBlur(channel, wait).
+    V1EnterBlur(u32, bool, u16),
+    V1LeaveBlur,
+    /// A composite record expanded into ordinary records.
+    Expand(Vec<(u16, Vec<i32>, Vec<Vec<u8>>)>),
     DefineBody2011(character_body::Definition2011),
     DefineMidoriActorSlot(midori_actor::Definition),
     MidoriColorFilter(midori_color_filter::ColorFilter),
@@ -908,7 +1106,8 @@ enum Action {
     RetireV1Clip(bool),
     PanelAnimation(panel_animation::Spec),
     LeavePanelAnimation(panel_animation::Kind, i32, bool),
-    Clip([i32; 4], u32, i32),
+    /// The final flag is native `clip`: enterClip then a waiting leaveClip.
+    Clip([i32; 4], u32, i32, bool),
     Change(Change),
     CancelSkip,
     CancelAuto,
@@ -993,6 +1192,8 @@ struct Vm {
     slot_query: Option<(i32, Task<bool>)>,
     controls: Controls,
     clip: Option<clip::Clip>,
+    /// Record offset of a native `clip` whose leaveClip half is pending.
+    clip_leave: Option<usize>,
     magnify_target: Option<[i32; 4]>,
     panels: select_items::Panels,
     selection: Option<select_items::Selection>,
@@ -1012,12 +1213,37 @@ struct Vm {
     v1_entries: v1_services::Entries,
     v1_resume: Option<v1_services::Resume>,
     v1_voice_defs: Option<character::Catalog>,
+    v1_catalog_task: Option<Task<character::Catalog>>,
+    portraits: v1_portrait::Portraits,
+    handycam: Option<v1_handycam::Handycam>,
+    /// EUDC face path until requested, then its load ticket.
+    eudc: Option<std::result::Result<String, crysirror_core::service::FontJob>>,
+    /// Published identity-palette rule images by mask number.
+    v1_masks: BTreeMap<i32, String>,
+    /// The suspended scenario while a composite record's expansion runs.
+    inline_parent: Option<Script>,
+    /// The v1 entry scenario while def.rld and defChara.rld run.
+    v1_entry: Option<String>,
+    /// Native cmdDefConfig and cmdDefDebug definitions (v1).
+    v1_config_view: Option<Vec<u8>>,
+    v1_debug: Option<Vec<u8>>,
+    /// enterBackup (0x39530): the displayed CG rectangle that view-space
+    /// clip and handycam rectangles refer to until leaveBackup.
+    backup: Option<[i32; 4]>,
+    v1_blur: Option<String>,
+    v1_blur_job: Option<crysirror_core::image_processing::ImageJob>,
+    v1_blur_until: u64,
+    dlt_leave: Option<usize>,
+    v1_mask_job: Option<(i32, Option<Task<crysirror_core::image_processing::ImageInput>>, Option<crysirror_core::image_processing::ImageJob>)>,
     v1_dialogue: Option<V1Dialogue>,
     v1_page_fade: Option<v1_printer_page::ClearFade>,
     v1_image_billboard: Option<v1_image_billboard::Pending>,
     v1_history: std::collections::VecDeque<printer::Line>,
     v1_gallery_movies: Option<movie::Gallery>,
     v1_precache: Option<Task<()>>,
+    favorite_voice: Option<favorite_voice::Settings>,
+    late_text: later_text::TextState,
+    pending_favorite_voice: Option<Task<favorite_voice::Settings>>,
     v1_dialogs: Vec<v1_dialog::Dialog>,
     v3_dialogs: Vec<v1_dialog::DialogV3>,
     view_definitions: view_definitions::Views,
@@ -1262,6 +1488,26 @@ impl Vm {
         if self.halted {
             return Ok(VmYield::Halted);
         }
+        if let Some(eudc) = self.eudc.take() {
+            use crysirror_core::service::{FontLoadSource, FontLoadSpec, FontLoadState};
+            let fonts = h.font_library(self.client)?;
+            let job = match eudc {
+                Ok(path) => fonts.begin(FontLoadSpec {
+                    name: printer::EUDC_ALIAS.into(),
+                    source: FontLoadSource::Storage(VfsPath::new(Mount::Asset, &path)?),
+                    face_index: 0,
+                })?,
+                Err(job) => job,
+            };
+            match fonts.status(job)? {
+                FontLoadState::Pending => {
+                    self.eudc = Some(Err(job));
+                    return Ok(VmYield::BudgetExhausted);
+                }
+                FontLoadState::Ready(_) => {}
+                FontLoadState::Failed(e) => bail!("ExHibit EUDC face: {e}"),
+            }
+        }
         if let Some(mut pending) = self.midori_transfer.take() {
             let Some(next) = pending.task.try_take()? else {
                 self.midori_transfer = Some(pending);
@@ -1293,8 +1539,11 @@ impl Vm {
         }
         self.controls.block.poll(input, self.canvas);
         let clock = h.now_ms();
-        self.animations
-            .tick(&mut self.panels, h, self.client, clock)?;
+        for (slot, id) in self.animations.tick(&mut self.panels, h, self.client, clock)? {
+            // A move program's sound token plays its prepared effect bank.
+            self.audio.issue(h, self.client, &self.registers, &self.worker,
+                sound::Sound::Effect { id, levels: [256, 256], slot, wait: false })?;
+        }
         if let Some(fade) = &mut self.billboard_fade {
             if fade.present(h, self.client)? {
                 self.billboard_fade = None;
@@ -1305,6 +1554,10 @@ impl Vm {
                 self.draw_scene[2..6].copy_from_slice(&clip.crop());
                 self.clip = None;
             }
+        }
+        if let Some(camera) = &mut self.handycam {
+            let commands = camera.tick(clock, self.controls.skip)?;
+            h.submit_engine(self.client, 1, &serde_json::to_vec(&commands)?)?;
         }
         let mut delta_ready = true;
         if let Some(delta) = &mut self.opening_dlt {
@@ -1353,8 +1606,16 @@ impl Vm {
             if !fade.present(h, self.client, self.canvas, &mut self.audio, &mut self.draw_scene)? {
                 return Ok(VmYield::WaitUntil(clock.saturating_add(1)));
             }
+            let kind = fade.kind;
             self.scene_fade = None;
             self.release_v1_scaled_image(h)?;
+            if !kind.fades_text() {
+                if let Some(page) = self.message_backdrop.page {
+                    page.clear(h, self.client, false)?;
+                }
+            }
+            // clearAll(9, 0): every character leaves at once.
+            self.portraits.clear_all(h, self.client, &mut self.panels)?;
         }
         if let Some(fade) = &mut self.v1_page_fade {
             if !fade.present(h, self.client)? {
@@ -1376,6 +1637,13 @@ impl Vm {
         }
         if !self.midori_areas.present(h, self.client, self.controls.skip)? {
             return Ok(VmYield::WaitUntil(clock.saturating_add(1)));
+        }
+        if let Some(task) = &mut self.pending_favorite_voice {
+            let Some(settings) = task.try_take()? else {
+                return Ok(VmYield::BudgetExhausted);
+            };
+            self.favorite_voice = Some(settings);
+            self.pending_favorite_voice = None;
         }
         if let Some(task) = &mut self.v1_precache {
             if task.try_take()?.is_none() {
@@ -1614,6 +1882,12 @@ impl Vm {
             ));
         }
         for _ in 0..budget {
+            if self.script.as_ref().is_some_and(|s| s.remaining == 0) {
+                if let Some(parent) = self.inline_parent.take() {
+                    // A composite record's expansion ran out; resume after it.
+                    self.script = Some(parent);
+                }
+            }
             let script = self.script.as_mut().context("missing ExHibit script")?;
             let pc = script.pc;
             if script.remaining == 0 {
@@ -1628,6 +1902,22 @@ impl Vm {
             let action = script
                 .next()
                 .with_context(|| format!("ExHibit {}.rld+{pc:#x}", self.name))?;
+            let action = match action {
+                // leaveClip(1, 1, rect, ms, blur, mode, hq) (0x39cf0): stop
+                // the magnification where it is and run the native clip to
+                // the remembered or authored target, waiting for it.
+                Action::SettleV1Clip(rect, ms, mode) => {
+                    let current = self.clip.as_ref().map(|c| c.crop())
+                        .or_else(|| (self.draw_scene[4] > 0).then(|| self.draw_scene[2..6].try_into().expect("crop")));
+                    match rect.or(self.magnify_target).zip(current) {
+                        Some((target, current)) if target != current || self.clip.is_some() => {
+                            Action::Clip(target, ms, mode, true)
+                        }
+                        _ => Action::RetireV1Clip(false),
+                    }
+                }
+                action => action,
+            };
             let ms = match action {
                 Action::V1ClearPage(with_name, duration) => {
                     if let Some(page) = self.message_backdrop.page {
@@ -1662,6 +1952,104 @@ impl Vm {
                         self.prepare_say(h, line)?
                     });
                     return Ok(VmYield::BudgetExhausted);
+                }
+                Action::V1Character(command) => {
+                    if self.v1_voice_defs.is_none() {
+                        // defChara is read statically, as for voices.
+                        if self.v1_catalog_task.is_none() {
+                            let storage = h.storage(self.client)?;
+                            let capacity = self.limits.context("missing ExHibit character limits")?.characters + 3;
+                            self.v1_catalog_task = Some(self.worker.spawn(move |cancel| {
+                                cancel.check()?;
+                                character::Catalog::read_v1_voice_definitions(storage.as_ref(), capacity)
+                            })?);
+                        }
+                        match self.v1_catalog_task.as_mut().expect("catalog task").try_take()? {
+                            Some(catalog) => {
+                                self.v1_voice_defs = Some(catalog);
+                                self.v1_catalog_task = None;
+                            }
+                            None => {
+                                script.pc = pc;
+                                script.remaining += 1;
+                                return Ok(VmYield::BudgetExhausted);
+                            }
+                        }
+                    }
+                    let enter_ms = self.registers.read(Value::System(17))?.max(0) as u32;
+                    let leave_ms = self.registers.read(Value::System(18))?.max(0) as u32;
+                    let mut cx = v1_portrait::Cx {
+                        h: &mut *h,
+                        c: self.client,
+                        panels: &mut self.panels,
+                        animations: &mut self.animations,
+                        catalog: self.v1_voice_defs.as_ref().expect("catalog"),
+                        pool: &self.worker,
+                        now,
+                        skip: self.controls.skip,
+                        view: self.canvas,
+                        enter_ms,
+                        leave_ms,
+                    };
+                    let done = if self.portraits.active(pc) {
+                        self.portraits.poll(&mut cx)
+                    } else {
+                        self.portraits.begin(pc, command, &mut cx)
+                    }
+                    .with_context(|| format!("ExHibit {}.rld+{pc:#x}", self.name))?;
+                    if !done {
+                        script.pc = pc;
+                        script.remaining += 1;
+                        return Ok(VmYield::WaitUntil(now.saturating_add(1)));
+                    }
+                    0
+                }
+                Action::V1Handycam(command) => {
+                    use v1_handycam::Command as C;
+                    match command {
+                        C::Enter(params) => {
+                            let params = match self.backup {
+                                Some(b) => params.mapped(|r| backup_rect(b, r, self.canvas)),
+                                None => params,
+                            };
+                            let id = self.draw_scene[0];
+                            ensure!(id >= 0 && self.clip.is_none() && self.movie.is_none(),
+                                "unsupported ExHibit handycam without a CG background");
+                            let asset = format!("res/g/ev/{:02}/{id:04}.gyu", id / 100);
+                            let size = h.image_size(self.client, &asset)?;
+                            let clip: [i32; 4] = self.draw_scene[2..6].try_into()?;
+                            let camera = v1_handycam::Handycam::enter(params, asset, size, clip, self.canvas, now)?;
+                            self.draw_scene[2..6].copy_from_slice(&camera.entry_clip());
+                            self.handycam = Some(camera);
+                        }
+                        C::Control(params, ms, mode) => {
+                            if let Some(camera) = &mut self.handycam {
+                                camera.control(params, ms, mode)?;
+                            }
+                        }
+                        C::Draw(id, rect) => {
+                            if let Some(camera) = &mut self.handycam {
+                                ensure!(id >= 0, "unsupported ExHibit handycam solid draw");
+                                let asset = format!("res/g/ev/{:02}/{id:04}.gyu", id / 100);
+                                let size = h.image_size(self.client, &asset)?;
+                                camera.draw(asset, size, rect, now);
+                            }
+                        }
+                        C::Leave => {
+                            if let Some(camera) = &mut self.handycam {
+                                camera.leave();
+                                if !camera.finished() {
+                                    // tmExitHandycam waits for the effect to end.
+                                    script.pc = pc;
+                                    script.remaining += 1;
+                                    return Ok(VmYield::WaitUntil(now.saturating_add(1)));
+                                }
+                                self.draw_scene[2..6].copy_from_slice(&camera.final_clip());
+                                self.handycam = None;
+                            }
+                        }
+                    }
+                    0
                 }
                 Action::V1AutoSave(memo) => {
                     // liteExec reads the global R3 even if LocalHolder has an
@@ -1811,6 +2199,37 @@ impl Vm {
                     }
                     0
                 }
+                Action::LateText(command) => {
+                    self.late_text.apply(&command, &mut self.registers)
+                        .with_context(|| format!("ExHibit {}.rld+{pc:#x} action {}", self.name, command.selector))?;
+                    0
+                }
+                Action::FavoriteVoice(call) => {
+                    let load = favorite_voice::needs_load(&call, self.favorite_voice.as_ref())
+                        .with_context(|| format!("ExHibit {}.rld+{pc:#x}", self.name))?;
+                    if load {
+                        let storage = h.storage(self.client)?;
+                        self.pending_favorite_voice = Some(self.worker.spawn(move |cancel| {
+                            cancel.check()?;
+                            let read = |path: &VfsPath| -> Result<Option<Vec<u8>>> {
+                                if !storage.exists(path) {
+                                    return Ok(None);
+                                }
+                                Ok(Some(storage.read(path)?))
+                            };
+                            let settings_path = VfsPath::new(Mount::Asset, favorite_voice::SETTINGS)?;
+                            let mut settings = favorite_voice::Settings::parse(read(&settings_path)?.as_deref());
+                            if !settings.entries.is_empty() {
+                                if let Some(bytes) = read(&settings.catalog_path()?)? {
+                                    settings.load_catalog(&bytes);
+                                }
+                            }
+                            Ok(settings)
+                        })?);
+                        return Ok(VmYield::BudgetExhausted);
+                    }
+                    0
+                }
                 Action::LateAssign(assignment) => {
                     assignment.apply(&mut self.registers)
                         .with_context(|| format!("ExHibit {}.rld+{pc:#x}", self.name))?;
@@ -1826,6 +2245,21 @@ impl Vm {
                     if !self.billboard_shown {
                         self.billboard_fade = billboard.begin(h, self.client)?;
                         self.billboard_shown = true;
+                    }
+                    0
+                }
+                Action::V1SolidBillboard(solid) => {
+                    let size = [
+                        if solid.size[0] < 0 { self.canvas[0] } else { solid.size[0] as u32 },
+                        if solid.size[1] < 0 { self.canvas[1] } else { solid.size[1] as u32 },
+                    ];
+                    let initial = if solid.fade.is_some() { 0 } else { solid.level };
+                    self.panels.define_solid(h, self.client, solid.slot, solid.origin, size, solid.rgb, initial)?;
+                    if let Some(ms) = solid.fade {
+                        self.animations.replace_billboard_fade(&self.panels, now, solid.slot, solid.level, ms, self.controls.skip)?;
+                        if self.animations.waiting() {
+                            return Ok(VmYield::WaitUntil(now.saturating_add(1)));
+                        }
                     }
                     0
                 }
@@ -1859,6 +2293,132 @@ impl Vm {
                 }
                 Action::ControlInput(layer, enable, complement) => {
                     self.panels.control_input(layer, enable, complement);
+                    0
+                }
+                Action::SettleV1Clip(..) => unreachable!("settle resolved before dispatch"),
+                Action::V1EnterBlur(ms, snapshot, radius) => {
+                    ensure!(snapshot || self.v1_blur.is_some(), "unsupported ExHibit re-blur without a blurred surface");
+                    if self.v1_blur_job.is_none() {
+                        let id = self.draw_scene[0];
+                        ensure!(id >= 0 && self.clip.is_none() && self.handycam.is_none(),
+                            "unsupported ExHibit blur of a solid or animated background");
+                        let asset = format!("res/g/ev/{:02}/{id:04}.gyu", id / 100);
+                        let size = h.image_size(self.client, &asset)?;
+                        let crop: [i32; 4] = if self.draw_scene[4] > 0 {
+                            self.draw_scene[2..6].try_into()?
+                        } else {
+                            [0, 0, size[0] as i32, size[1] as i32]
+                        };
+                        ensure!(crop[2..] == [self.canvas[0] as i32, self.canvas[1] as i32],
+                            "unsupported ExHibit blur of a scaled background");
+                        let input = crysirror_core::image_processing::ImageInput::Composite {
+                            base: Box::new(crysirror_core::image_processing::ImageInput::Solid { size: self.canvas, color: [0, 0, 0, 255] }),
+                            layers: vec![crysirror_core::image_processing::ImageCompositeLayer {
+                                input: Box::new(crysirror_core::image_processing::ImageInput::Asset { path: asset, size, fingerprint: None }),
+                                source: crop,
+                                destination: [0, 0],
+                                clip: None,
+                                opacity: 255,
+                                math: crysirror_core::image_processing::ImageCompositeMath::Copy,
+                            }],
+                        };
+                        let effects = if radius == 0 {
+                            serde_json::json!([])
+                        } else {
+                            serde_json::json!([{"kind":"box_blur_clamped","spec":{"radii":[radius, radius],"passes":1}}])
+                        };
+                        self.v1_blur_job = Some(h.image_metadata(self.client)?.begin_process(input, serde_json::to_vec(&effects)?.into())?);
+                    }
+                    let image = match self.v1_blur_job.as_mut().expect("blur job").poll()? {
+                        crysirror_core::image_processing::ImageProcessState::Pending => {
+                            let script = self.script.as_mut().context("missing ExHibit blur script")?;
+                            script.pc = pc;
+                            script.remaining += 1;
+                            return Ok(VmYield::BudgetExhausted);
+                        }
+                        crysirror_core::image_processing::ImageProcessState::Failed(e) => bail!("ExHibit blur: {e}"),
+                        crysirror_core::image_processing::ImageProcessState::Ready(image) => image,
+                    };
+                    self.v1_blur_job = None;
+                    let upload = h.publish_image_resource(self.client, 0x4200_0000, image)?;
+                    let path = upload.path.relative().to_owned();
+                    // tmInitDraw(channel, surface, 9, 16 steps, ms) runs
+                    // asynchronously until leaveBlur waits for it.
+                    let duration = self.controls.delay(u64::from(ms));
+                    h.submit_engine(self.client, 1, &serde_json::to_vec(&clip::draw_commands(
+                        serde_json::json!({"kind":"image","asset":path}), self.canvas, None, duration))?)?;
+                    if let Some(old) = self.v1_blur.replace(path) {
+                        h.release_image_resource(self.client, &old)?;
+                    }
+                    self.v1_blur_until = now.saturating_add(duration);
+                    0
+                }
+                Action::V1LeaveBlur => {
+                    if now < self.v1_blur_until {
+                        let script = self.script.as_mut().context("missing ExHibit blur script")?;
+                        script.pc = pc;
+                        script.remaining += 1;
+                        return Ok(VmYield::WaitUntil(self.v1_blur_until));
+                    }
+                    0
+                }
+                Action::EnterBackup => {
+                    let id = self.draw_scene[0];
+                    self.backup = Some(if id >= 0 && self.draw_scene[4] > 0 {
+                        self.draw_scene[2..6].try_into()?
+                    } else if id >= 0 {
+                        let size = h.image_size(self.client, &format!("res/g/ev/{:02}/{id:04}.gyu", id / 100))?;
+                        [0, 0, size[0] as i32, size[1] as i32]
+                    } else {
+                        [0, 0, self.canvas[0] as i32, self.canvas[1] as i32]
+                    });
+                    0
+                }
+                Action::DefineV1View(op, raw) => {
+                    if op == 0x28 {
+                        self.v1_config_view = Some(raw);
+                    } else {
+                        self.v1_debug = Some(raw);
+                    }
+                    0
+                }
+                Action::ReleaseClip => {
+                    // releaseClip (0x3a2d0): settle any magnification at its
+                    // target at once, then drop the work-surface backup.
+                    if let Some(clip) = self.clip.take() {
+                        let target = clip.target();
+                        let id = self.draw_scene[0];
+                        let asset = format!("res/g/ev/{:02}/{id:04}.gyu", id / 100);
+                        let source = h.image_size(self.client, &asset)?;
+                        let mut jump = clip::Clip::new(asset, source, clip.crop(), target, 0, 0)?;
+                        jump.present(h, self.client, self.canvas)?;
+                        self.draw_scene[2..6].copy_from_slice(&target);
+                    }
+                    self.magnify_target = None;
+                    self.backup = None;
+                    0
+                }
+                Action::Expand(records) => {
+                    let inline = inline_script(self.abi, script.resident, &records)?;
+                    let parent = self.script.replace(inline).context("missing ExHibit script")?;
+                    self.inline_parent = Some(parent);
+                    return Ok(VmYield::BudgetExhausted);
+                }
+                Action::V1DrawZoom(f) => {
+                    // drawZoom's own enterBackup supersedes an earlier one;
+                    // the expansion maps its rectangle explicitly.
+                    self.backup = None;
+                    let records = self.draw_zoom_records(h, f)?;
+                    let inline = inline_script(1, None, &records)?;
+                    let parent = self.script.replace(inline).context("missing ExHibit script")?;
+                    self.inline_parent = Some(parent);
+                    return Ok(VmYield::BudgetExhausted);
+                }
+                Action::V1WorkSurface(id, rect) => {
+                    ensure!(self.clip.is_none() && self.handycam.is_none(),
+                        "unsupported ExHibit work surface during a background effect");
+                    self.draw_scene[0] = id;
+                    self.draw_scene[2..6].copy_from_slice(&rect);
                     0
                 }
                 Action::LeaveCompletedClip => {
@@ -2000,7 +2560,24 @@ impl Vm {
                     }
                     0
                 }
-                Action::Clip(target, duration, mode) => {
+                Action::Clip(_, _, _, true) if self.clip_leave == Some(pc) => {
+                    if self.clip.is_some() {
+                        script.pc = pc;
+                        script.remaining += 1;
+                        return Ok(VmYield::WaitUntil(now.saturating_add(1)));
+                    }
+                    self.clip_leave = None;
+                    u64::from(self.magnify_target.take().is_some())
+                }
+                Action::Clip(target, duration, mode, leave) => {
+                    let target = self.backup.map_or(target, |b| backup_rect(b, target, self.canvas));
+                    if self.draw_scene[0] < 0 {
+                        // A clip over the backup of a solid colour leaves the
+                        // picture unchanged; only the native wait remains.
+                        let duration = if leave { u64::from(duration) } else { 0 };
+                        self.deadline = now.saturating_add(self.controls.delay(duration));
+                        continue;
+                    }
                     let id = self.draw_scene[0];
                     ensure!(
                         id >= 0 && self.movie.is_none(),
@@ -2022,6 +2599,14 @@ impl Vm {
                         self.clip = None;
                     } else {
                         self.clip = Some(clip);
+                    }
+                    if leave {
+                        // UxAdvSystem::clip (0x39760) waits for the magnify
+                        // in leaveClip(0, 0, null) before the next record.
+                        self.clip_leave = Some(pc);
+                        script.pc = pc;
+                        script.remaining += 1;
+                        return Ok(VmYield::WaitUntil(now.saturating_add(1)));
                     }
                     0
                 }
@@ -2184,27 +2769,60 @@ impl Vm {
                 }
                 Action::V1SceneFade(kind) => {
                     ensure!(
-                        !self.controls.skip && self.panels.scene_empty()
-                            && !self.animations.live() && self.movie.is_none()
-                            && self.clip.is_none() && self.billboard_fade.is_none()
-                            && self.opening_dlt.is_none()
-                            && (kind != scene_fade::Kind::Title
-                                || (self.name.eq_ignore_ascii_case("title") && self.last_selected_item == Some(10)
-                                    && self.selected_message_area.is_none() && self.draw_scene[0] == 1246)),
+                        !self.controls.skip && !self.animations.live()
+                            && (self.movie.is_none() || kind.flags & 0x400 != 0)
+                            && self.billboard_fade.is_none() && self.opening_dlt.is_none(),
                         "unsupported ExHibit fade scene state at {}.rld+{pc:#x}",
                         self.name
                     );
-                    if kind == scene_fade::Kind::Title {
+                    ensure!(self.movie.is_none(), "unsupported ExHibit scene fade over a live movie");
+                    if kind.resets_viewport() {
+                        // Animation, handycam and clip exits (0x3e1d0 bit 9,
+                        // tmAllExitHandycam, leaveClip(1, 0)).
+                        if let Some(camera) = self.handycam.take() {
+                            self.draw_scene[2..6].copy_from_slice(&camera.final_clip());
+                        }
+                        if let Some(clip) = self.clip.take() {
+                            self.draw_scene[2..6].copy_from_slice(&clip.crop());
+                        }
                         self.magnify_target = None;
+                    }
+                    if kind.environment() {
+                        self.audio.issue(h, self.client, &self.registers, &self.worker, sound::Sound::StopEnvironment(kind.audio_ms() as i32))?;
+                    }
+                    if kind.loops() {
+                        self.audio.issue(h, self.client, &self.registers, &self.worker, sound::Sound::StopLoop(kind.audio_ms() as i32))?;
+                    }
+                    if kind.fades_text() && !self.controls.skip {
+                        if let Some(page) = self.message_backdrop.page {
+                            self.animations.leave(panel_animation::Kind::Fade, 5, false);
+                            self.v1_page_fade = Some(v1_printer_page::ClearFade::new(page, now, kind.duration as u32));
+                        }
                     }
                     self.scene_fade = Some(scene_fade::SceneFade::begin(
                         h, self.client, self.canvas, &self.audio, kind,
                     )?);
                     return Ok(VmYield::WaitUntil(now.saturating_add(1)));
                 }
-                Action::Draw(id, ms, crop, retain_clip) => {
+                Action::Draw(id, ms, crop, retain_clip, transition, current_clip) => {
+                    if !retain_clip {
+                        self.backup = None;
+                    }
+                    if let Some(mask) = transition.rule_mask().filter(|m| !self.v1_masks.contains_key(m)) {
+                        if !self.prepare_v1_mask(h, mask)? {
+                            let script = self.script.as_mut().context("missing ExHibit mask script")?;
+                            script.pc = pc;
+                            script.remaining += 1;
+                            return Ok(VmYield::BudgetExhausted);
+                        }
+                    }
+                    let crop = if current_clip && self.draw_scene[4] > 0 {
+                        self.draw_scene[2..6].try_into()?
+                    } else {
+                        crop
+                    };
                     let opening = clip::is_opening_draw(
-                        script.abi, &self.name, pc, id, ms, crop, retain_clip,
+                        self.abi, &self.name, pc, id, ms, crop, retain_clip,
                     );
                     if opening {
                         ensure!(
@@ -2223,7 +2841,7 @@ impl Vm {
                     } else {
                         let asset = format!("res/g/ev/{:02}/{id:04}.gyu", id / 100);
                         if v1_scaled_draw::supports(crop, self.canvas) {
-                            let work = self.begin_v1_scaled_draw(h, id, &asset, crop, retain_clip, duration);
+                            let work = self.begin_v1_scaled_draw(h, id, &asset, crop, retain_clip, duration, transition);
                             let script = self.script.as_mut().context("missing ExHibit scaled draw script")?;
                             script.pc = pc;
                             script.remaining += 1;
@@ -2242,7 +2860,8 @@ impl Vm {
                     h.submit_engine(
                         self.client,
                         1,
-                        &serde_json::to_vec(&clip::draw_commands(paint, self.canvas, uv, duration))?,
+                        &serde_json::to_vec(&clip::draw_commands_with(paint, self.canvas, uv, duration, transition,
+                            transition.rule_mask().and_then(|m| self.v1_masks.get(&m)).map(String::as_str)))?,
                     )?;
                     self.release_v1_scaled_image(h)?;
                     self.store_v1_draw(id, crop, clip_flag)?;
@@ -2261,12 +2880,41 @@ impl Vm {
                         .start(h, self.client, level, duration)?;
                     return Ok(VmYield::BudgetExhausted);
                 }
-                Action::StopOpeningDlt(channel, duration, wait) => {
-                    if channel == 0 && let Some(delta) = &mut self.opening_dlt {
-                        ensure!(!self.controls.skip && !wait && duration >= 0,
-                            "unsupported ExHibit live delta exit during skip, native completion wait or retained layer");
-                        delta.stop(now, duration as u32)?;
-                        return Ok(VmYield::BudgetExhausted);
+                Action::StopOpeningDlt(_channel, duration, wait) => {
+                    // exitAnimation (0x3c900): with `wait` the current pass
+                    // ends first; -1 keeps the last image on its layer, 0
+                    // hides it and a positive time fades channel 8, waiting.
+                    if let Some(delta) = &mut self.opening_dlt {
+                        let first = self.dlt_leave != Some(pc);
+                        if first && wait {
+                            delta.end_loop();
+                        }
+                        if wait && !delta.pass_finished() {
+                            self.dlt_leave = Some(pc);
+                            script.pc = pc;
+                            script.remaining += 1;
+                            return Ok(VmYield::WaitUntil(now.saturating_add(1)));
+                        }
+                        if duration == -1 {
+                            let delta = self.opening_dlt.take().expect("delta");
+                            if let Some((slot, origin, size, level, path)) = delta.into_layer() {
+                                self.panels.adopt_published(slot, origin, size, level, path);
+                            }
+                            self.dlt_leave = None;
+                            continue;
+                        }
+                        ensure!(duration >= 0, "invalid ExHibit delta exit time");
+                        if self.dlt_leave != Some(-(pc as isize) as usize) {
+                            delta.stop(now, if self.controls.skip { 0 } else { duration as u32 })?;
+                        }
+                        self.dlt_leave = Some(-(pc as isize) as usize);
+                        script.pc = pc;
+                        script.remaining += 1;
+                        return Ok(VmYield::WaitUntil(now.saturating_add(1)));
+                    }
+                    if self.dlt_leave.is_some() {
+                        self.dlt_leave = None;
+                        continue;
                     }
                     // exitAnimation returns immediately when the native channel has no object.
                     0
@@ -2294,6 +2942,14 @@ impl Vm {
                     return Ok(VmYield::BudgetExhausted);
                 }
                 Action::End => {
+                    if script.abi == 1 && self.native_definition {
+                        // The v1 resident runs def.rld and defChara.rld; their
+                        // end hands over to the INI entry scenario.
+                        self.native_definition = false;
+                        let entry = self.v1_entry.take().context("missing ExHibit entry scenario")?;
+                        self.request_transferred_script(entry);
+                        return Ok(VmYield::BudgetExhausted);
+                    }
                     ensure!(!self.native_definition, "unsupported ExHibit original startup after def.rld (camera baseline, local controls and release handoff)");
                     ensure!(self.opening_dlt.is_none(), "unsupported ExHibit end with live delta");
                     if script.abi == 3 {
@@ -2401,6 +3057,116 @@ impl Vm {
         Ok(VmYield::BudgetExhausted)
     }
 }
+impl Vm {
+    /// Publish `res/g/gn/m/NNNN.gyu` with an identity palette: the native
+    /// rule compares stored indices (0x8b920), the host decoded bytes.
+    fn prepare_v1_mask(&mut self, h: &mut dyn HostServices, mask: i32) -> Result<bool> {
+        if self.v1_mask_job.as_ref().is_none_or(|(m, _, _)| *m != mask) {
+            let storage = h.storage(self.client)?;
+            let path = VfsPath::new(Mount::Asset, &format!("res/g/gn/m/{}.gyu", v1_services::decimal(mask, 4)))?;
+            let task = self.worker.spawn(move |cancel| {
+                cancel.check()?;
+                let reader = storage.open_read(&path)?;
+                let mut bytes = crysirror_resource::read_all(reader.as_ref(), 16 << 20)?;
+                let word = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().expect("GYU header"));
+                ensure!(bytes.len() >= 36 + 1024 && bytes.starts_with(b"GYU\x1a") && word(12) == 8 && word(32) == 256,
+                    "unsupported ExHibit rule image");
+                let size = [word(16), word(20)];
+                for (i, entry) in bytes[36..36 + 1024].chunks_exact_mut(4).enumerate() {
+                    entry.copy_from_slice(&[i as u8, i as u8, i as u8, 0]);
+                }
+                Ok(crysirror_core::image_processing::ImageInput::Encoded { name: path.relative().to_owned(), bytes: bytes.into(), size })
+            })?;
+            self.v1_mask_job = Some((mask, Some(task), None));
+        }
+        let (_, task, job) = self.v1_mask_job.as_mut().expect("mask job");
+        if let Some(t) = task {
+            let Some(input) = t.try_take()? else { return Ok(false) };
+            if let crysirror_core::image_processing::ImageInput::Encoded { size, .. } = &input {
+                ensure!(*size == self.canvas, "unsupported ExHibit rule image size");
+            }
+            *job = Some(h.image_metadata(self.client)?.begin_process(input, std::sync::Arc::from(&b"[]"[..]))?);
+            *task = None;
+        }
+        let image = match job.as_mut().expect("mask process").poll()? {
+            crysirror_core::image_processing::ImageProcessState::Pending => return Ok(false),
+            crysirror_core::image_processing::ImageProcessState::Failed(e) => bail!("ExHibit rule image: {e}"),
+            crysirror_core::image_processing::ImageProcessState::Ready(image) => image,
+        };
+        let upload = h.publish_image_resource(self.client, 0x4d00_0000 | mask as u32, image)?;
+        self.v1_masks.insert(mask, upload.path.relative().to_owned());
+        self.v1_mask_job = None;
+        Ok(true)
+    }
+}
+
+impl Vm {
+    /// UxAdvSystem::drawZoom (0x3b730) as ordinary records. enterBackup
+    /// makes the displayed background the clip source, so the zoom-in
+    /// rectangle is in view pixels of the current CG crop.
+    fn draw_zoom_records(&mut self, h: &mut dyn HostServices, f: [i32; 30]) -> Result<Vec<(u16, Vec<i32>, Vec<Vec<u8>>)>> {
+        let [id, ms, x, y, w, hh, blur, mode, plane, color, ms2, x2, y2, w2, h2, x3, y3, w3, h3, blur2, mode2, flags,
+            sound, sl, sr, sound_fade, sound2, sl2, sr2, sound2_fade] = f;
+        ensure!(ms >= 0 && ms2 >= 0 && (-1..127).contains(&plane), "unsupported ExHibit drawZoom operands");
+        let [vw, vh] = self.canvas.map(|v| v as i32);
+        let mut r: Vec<(u16, Vec<i32>, Vec<Vec<u8>>)> = Vec::new();
+        if sound >= 0 {
+            r.push((0x38, vec![sound, sl, sr, 1], vec![]));
+        }
+        let bg = self.draw_scene[0];
+        if bg >= 0 {
+            let asset = format!("res/g/ev/{:02}/{bg:04}.gyu", bg / 100);
+            let source = h.image_size(self.client, &asset)?;
+            let [cx, cy, cw, ch] = if self.draw_scene[4] > 0 {
+                self.draw_scene[2..6].try_into()?
+            } else {
+                [0, 0, source[0] as i32, source[1] as i32]
+            };
+            let map = |v: i32, extent: i32, view: i32| (i64::from(v) * i64::from(extent) / i64::from(view)) as i32;
+            r.push((0x51, vec![cx + map(x, cw, vw), cy + map(y, ch, vh), map(w, cw, vw), map(hh, ch, vh), ms, blur, mode, 0], vec![]));
+        }
+        if plane >= 0 {
+            if ms > 300 {
+                r.push((0x0d, vec![ms - 300], vec![]));
+            }
+            let solid = format!("1,{plane},0,{color},0,0,{vw},{vh},300,9,16,0,-2,0,0,0,0,-1,0,0,*,-1,0,0,0,0,font");
+            r.push((0x5e, vec![], vec![solid.into_bytes()]));
+        }
+        if bg >= 0 {
+            r.push((0x52, vec![0; 10], vec![]));
+        } else if plane < 0 {
+            r.push((0x0d, vec![ms], vec![]));
+        }
+        if sound >= 0 {
+            r.push((0x39, vec![sound_fade, 1], vec![]));
+        }
+        r.push((0x53, vec![], vec![]));
+        if plane >= 0 {
+            r.push((0x4a, vec![color | i32::MIN, 255, 0, 0, 0, 0, 0, 0, 0, 0, 0, -1, -1, 0, 0], vec![]));
+        }
+        if sound2 >= 0 {
+            r.push((0x38, vec![sound2, sl2, sr2, 1], vec![]));
+        }
+        if id >= 256 {
+            r.push((0x4a, vec![id, 255, 0, 0, 0, 0, 0, x2, y2, w2, h2, -1, -1, 0x10000, 0], vec![]));
+            r.push((0x51, vec![x3, y3, w3, h3, ms2, blur2, mode2, 1], vec![]));
+            if plane >= 0 {
+                r.push((0x5f, vec![plane, 0], vec![]));
+            }
+            r.push((0x52, vec![0; 10], vec![]));
+            if flags & 0x10000 == 0 {
+                r.push((0x53, vec![], vec![]));
+            }
+        } else if plane >= 0 {
+            r.push((0x5f, vec![plane, 0], vec![]));
+        }
+        if sound2 >= 0 {
+            r.push((0x39, vec![sound2_fade, 1], vec![]));
+        }
+        Ok(r)
+    }
+}
+
 impl VmAdapter for Vm {
     fn engine_id(&self) -> &'static str {
         "exhibit"
@@ -2564,7 +3330,7 @@ impl Factory {
         registers.set_windows_version(config.native_windows_version);
         Ok(Vm {
             client,
-            name: if config.native_bootstrap { "def".into() } else { config.entry },
+            name: if config.native_bootstrap { "def".into() } else { config.entry.clone() },
             native_definition: config.native_bootstrap,
             canvas: config.canvas,
             script: None,
@@ -2590,6 +3356,7 @@ impl Factory {
             slot_query: None,
             controls: Controls::default(),
             clip: None,
+            clip_leave: None,
             magnify_target: None,
             animations: Default::default(),
             panels: select_items::Panels::for_characters(
@@ -2609,12 +3376,30 @@ impl Factory {
             v1_entries: Default::default(),
             v1_resume: None,
             v1_voice_defs: None,
+            v1_catalog_task: None,
+            portraits: Default::default(),
+            handycam: None,
+            eudc: config.eudc.map(Ok),
+            v1_masks: BTreeMap::new(),
+            v1_mask_job: None,
+            inline_parent: None,
+            v1_entry: (config.abi == 1 && config.native_bootstrap).then(|| config.entry.clone()),
+            v1_config_view: None,
+            v1_debug: None,
+            backup: None,
+            v1_blur: None,
+            v1_blur_job: None,
+            v1_blur_until: 0,
+            dlt_leave: None,
             v1_dialogue: None,
             v1_page_fade: None,
             v1_image_billboard: None,
             v1_history: Default::default(),
             v1_gallery_movies: None,
             v1_precache: None,
+            favorite_voice: None,
+            late_text: Default::default(),
+            pending_favorite_voice: None,
             v1_dialogs: Vec::new(),
             v3_dialogs: Vec::new(),
             view_definitions: Default::default(),
@@ -2710,7 +3495,7 @@ mod tests {
         body.extend([13, 0, 2, 0, 25, 0, 0, 0, 0, 0, 0, 0]);
         body.extend(b"\x11\0\0\x12next\0*\0");
         let mut script = fixture(&body, 3)?;
-        assert_eq!(script.next()?, Action::Draw(321, 750, [0; 4], false));
+        assert_eq!(script.next()?, Action::Draw(321, 750, [0; 4], false, clip::Transition::Crossfade { steps: 16 }, false));
         assert_eq!(script.next()?, Action::Wait(25));
         assert_eq!(
             script.next()?,
@@ -2748,8 +3533,36 @@ mod tests {
         };
         script.branch(op, id)?;
         assert_eq!(script.next()?, Action::End);
+        // v1 logs a missing label or return and continues in order; a call
+        // still pushes its return record (liteExec, liteRuntimeError).
+        let pc = script.pc;
+        script.branch(0x14, 88)?;
+        assert_eq!(script.pc, pc);
+        script.branch(0x16, 88)?;
+        assert_eq!((script.pc, script.returns.len()), (pc, 1));
+        script.branch(0x17, 0)?;
+        script.branch(0x17, 0)?;
+        script.abi = 3;
         assert!(script.branch(0x14, 88).is_err());
-        assert!(script.branch(0x17, 0).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn composite_expansion_parses_as_ordinary_records() -> Result<()> {
+        let solid = b"1,4,0,16777215,0,0,800,600,300,9,16,0,-2,0,0,0,0,-1,0,0,*,-1,0,0,0,0,font".to_vec();
+        let mut script = inline_script(1, None, &[
+            (0x51, vec![10, 20, 400, 300, 500, 0, 3, 0], vec![]),
+            (0x5e, vec![], vec![solid]),
+            (0x52, vec![0; 10], vec![]),
+            (0x53, vec![], vec![]),
+            (0x4a, vec![0xffffff | i32::MIN, 255, 0, 0, 0, 0, 0, 0, 0, 0, 0, -1, -1, 0, 0], vec![]),
+        ])?;
+        assert!(matches!(script.next()?, Action::Clip([10, 20, 400, 300], 500, 3, false)));
+        assert!(matches!(script.next()?, Action::V1SolidBillboard(_)));
+        assert!(matches!(script.next()?, Action::RetireV1Clip(true)));
+        assert!(matches!(script.next()?, Action::ReleaseClip));
+        assert!(matches!(script.next()?, Action::Draw(_, 0, [0, 0, 0, 0], false, clip::Transition::Immediate, false)));
+        assert_eq!(script.remaining, 0);
         Ok(())
     }
 

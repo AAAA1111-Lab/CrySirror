@@ -1024,12 +1024,13 @@ fn late_installed_definitions_and_entry_resources() -> Result<()> {
         assert!(executed.contains_key(&(0xbf, 342)));
         println!("{expected:?} def records={records}, top={counts:x?}, services={services:?}, actions={actions:?}, dispatched in isolation={executed:?}");
         let mut start = storage.read(&script_path("start")?)?;
-        // Both supplied launchers have neither RT_BITMAP/152 nor RCG/152.
+        // Both launchers keep RT_BITMAP/152 in a protected image; the seed
+        // is recovered from the entry scenario itself.
         let before = start.clone();
         seeds.decode("start", &mut start)?;
-        assert_eq!(before, start);
+        assert_ne!(before, start);
         let ordinary = Script::new(start, 3)?;
-        assert!(word(&ordinary.bytes, ordinary.pc)? as u16 > 0x11e);
+        assert_eq!(word(&ordinary.bytes, ordinary.pc)? as u16, 0x05);
 
     }
     Ok(())

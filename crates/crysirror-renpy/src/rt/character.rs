@@ -2952,7 +2952,8 @@ fn c_will_interact(vm: &mut Vm, args: &[Value], _: Kw) -> PyResult<Value> {
 fn c_add_history(vm: &mut Vm, args: &[Value], kw: Kw) -> PyResult<Value> {
     let this = &args[0];
     let hl = cfg(vm, "history_length", Value::None);
-    if py::is_none(&hl) {
+    // Dialogue history arrived in 6.99.
+    if py::is_none(&hl) || !super::state::rt(vm).profile.at_least(6, 99) {
         return Ok(Value::None);
     }
     let enabled = store_get(vm, "_history")?;
@@ -3009,7 +3010,7 @@ fn c_add_history(vm: &mut Vm, args: &[Value], kw: Kw) -> PyResult<Value> {
 }
 
 fn c_pop_history(vm: &mut Vm, _: &[Value], _: Kw) -> PyResult<Value> {
-    if py::is_none(&cfg(vm, "history_length", Value::None)) {
+    if py::is_none(&cfg(vm, "history_length", Value::None)) || !super::state::rt(vm).profile.at_least(6, 99) {
         return Ok(Value::None);
     }
     let enabled = store_get(vm, "_history")?;
@@ -3051,6 +3052,37 @@ fn f_character(vm: &mut Vm, args: &[Value], kw: Kw) -> PyResult<Value> {
         .collect();
     k.push(("kind".into(), kind));
     vm.call(&ty, vec![name], k)
+}
+
+/// The pre-6.5 `Character.__init__(name, who_style='say_label',
+/// what_style='say_dialogue', window_style='say_window',
+/// function=display_say, predict_function=predict_display_say,
+/// condition=None, dynamic=False, **properties)` over ADVCharacter.
+/// `function` and `predict_function` replaced the whole display there;
+/// they are kept as attributes.
+fn old_character_init(vm: &mut Vm, args: &[Value], kw: Kw) -> PyResult<Value> {
+    let this = &args[0];
+    let a = &args[1..];
+    let names = ["name", "who_style", "what_style", "window_style", "function", "predict_function", "condition", "dynamic"];
+    let mut kwargs: Vec<(Rc<str>, Value)> = Vec::new();
+    let mut name = Value::None;
+    for (i, n) in names.iter().enumerate() {
+        let v = a.get(i).cloned().or_else(|| py::kw(kw, n).cloned());
+        let Some(v) = v else { continue };
+        match *n {
+            "name" => name = v,
+            "function" | "predict_function" => py::set(vm, this, n, v)?,
+            _ => kwargs.push(((*n).into(), v)),
+        }
+    }
+    for (k, v) in kw {
+        if !names.contains(&&**k) {
+            kwargs.push((k.clone(), v.clone()));
+        }
+    }
+    let mut call_args = vec![this.clone(), name];
+    call_args.truncate(2);
+    c_init(vm, &call_args, &kwargs)
 }
 
 fn f_dynamic_character(vm: &mut Vm, args: &[Value], kw: Kw) -> PyResult<Value> {
@@ -3224,7 +3256,13 @@ pub fn init_module(vm: &mut Vm) -> PyResult<ObjRef> {
             }
         }
     }
-    set(vm, "ADVCharacter", Value::Obj(adv));
+    set(vm, "ADVCharacter", Value::Obj(adv.clone()));
+    if !at_least(vm, 6, 5) {
+        // Through 6.4 `Character` is the class itself (games subclass it);
+        // 6.5 split it into the factory function and ADVCharacter.
+        let c = py::class(vm, MODULE, "Character", &[Value::Obj(adv)], &[("__init__", old_character_init)], &[])?;
+        set(vm, "Character", Value::Obj(c));
+    }
     set(vm, "afm_text_queue", vm.types.new_list(Vec::new()));
     set(vm, "multiple_count", Value::Int(0));
     set(vm, "less_pauses", Value::Bool(false));

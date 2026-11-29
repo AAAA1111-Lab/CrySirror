@@ -9,6 +9,26 @@ exec("from renpy._profiles.%s import *" % _crysirror_renpy.config_profile())
 # release on its newest version (tools/gen_absent_config.py).
 exec("from renpy._profiles.%s import *" % _crysirror_renpy.config_profile().replace("config_", "absent_"))
 
+if _crysirror_renpy.version()[:2] < (4, 3):
+    # Before 4.3 the behaviours hard-code their keys and buttons
+    # (renpy/display/behavior.py); these are those bindings. Global keys
+    # come from the game's own `renpy.Keymap`.
+    keymap = dict(
+        rollback=[], screenshot=[], toggle_fullscreen=[], toggle_music=[],
+        game_menu=[], hide_windows=[],
+        dismiss=['mouse_1', 'K_RETURN', 'K_SPACE'],
+        rollforward=['mouse_5', 'K_PAGEDOWN'],
+        skip=['K_LCTRL', 'K_RCTRL'],
+        keymouse_left=['K_LEFT'], keymouse_right=['K_RIGHT'],
+        keymouse_up=['K_UP'], keymouse_down=['K_DOWN'],
+        menu_mouseselect=['mouse_1'], menu_keyselect=['K_RETURN'],
+        menu_keyup=['K_UP'], menu_keydown=['K_DOWN'],
+        button_select=['mouse_1'],
+        input_backspace=['K_BACKSPACE'], input_enter=['K_RETURN'],
+        imagemap_select=['mouse_1'],
+        repeating=['K_LCTRL', 'K_RCTRL'],
+    )
+
 language_callbacks = collections.defaultdict(list)
 basedir = "/"
 gamedir = "/game"

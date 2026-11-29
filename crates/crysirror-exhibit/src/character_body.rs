@@ -33,6 +33,24 @@ pub(super) struct Definition {
 }
 
 impl Definition {
+    pub fn face_count(&self) -> usize {
+        self.faces.len()
+    }
+    /// setBodyCorrectPos (+104/+108), added by getRealPos for positions 0–19.
+    pub fn correction(&self) -> [i32; 2] {
+        self.corrected_origin
+    }
+    pub fn face_plan(&self, face: u8) -> Result<crate::midori_actor_image::FacePlan> {
+        ensure!(usize::from(face) < self.faces.len(), "invalid ExHibit v1 face");
+        Ok(crate::midori_actor_image::FacePlan {
+            actor: self.character,
+            body: self.variant,
+            face,
+            cells: self.faces.len() as u32,
+            face_origin: self.face_origin,
+            correction: self.corrected_origin,
+        })
+    }
     pub fn parse(raw: &[u8]) -> Result<Self> {
         ensure!(raw.len() <= 4096, "oversized ExHibit v1 body definition");
         let fields: Vec<_> = raw.splitn(FIELD_COUNT + 1, |&b| b == b',').collect();

@@ -33,6 +33,19 @@ pub trait ScriptContext: ParseContext {
     fn release(&self) -> (u32, u32) {
         (8, 6)
     }
+    /// `renpy.atl.PROPERTIES` (screen language 1 `add`/`transform` styles).
+    fn atl_properties(&self) -> Vec<String> {
+        atl::PROPERTIES.iter().map(|s| s.to_string()).collect()
+    }
+}
+
+impl crate::sl1::Host for Parser<'_> {
+    fn parameters(&mut self, l: &mut Lexer) -> PResult<Option<Signature>> {
+        self.parse_parameters(l)
+    }
+    fn arguments(&mut self, l: &mut Lexer) -> PResult<Option<ArgumentInfo>> {
+        self.parse_arguments(l)
+    }
 }
 
 pub struct Parser<'a> {
@@ -777,11 +790,35 @@ impl<'a> Parser<'a> {
                 self.say_statement(l, &loc)
             }
             "screen" => {
-                if let Some(v) = l.integer() {
-                    let n: i32 = v.parse().unwrap_or(-1);
-                    if !(0..=2).contains(&n) {
-                        return l.error("Bad screen language version.");
+                let release = self.cx.release();
+                let mut sl1 = crate::sl1::default_for(release);
+                if release >= (6, 18) {
+                    if let Some(v) = l.integer() {
+                        let n: i32 = v.parse().unwrap_or(-1);
+                        if !(0..=2).contains(&n) {
+                            return l.error("Bad screen language version.");
+                        }
+                        sl1 = n == 1 && crate::sl1::available(release);
+                        if !(1..=2).contains(&n) && release < (8, 1) {
+                            return l.error("Bad screen language version.");
+                        }
                     }
+                }
+                if sl1 {
+                    let opts = crate::sl1::Options {
+                        release,
+                        atl_properties: self.cx.atl_properties(),
+                    };
+                    let screen = crate::sl1::parse_screen(l, &opts, self)?;
+                    l.advance();
+                    let n = self.add(
+                        &loc,
+                        NodeKind::Screen1 {
+                            screen: Rc::new(screen),
+                        },
+                    );
+                    let create = !l.init;
+                    return Ok(vec![self.init_wrap(l, &loc, n, -500, create)]);
                 }
                 let cx = self.cx;
                 let mut pa = |ll: &mut Lexer| self.parse_parameters(ll);

@@ -116,6 +116,49 @@ fn settings_sum(bytes: &[u8], resident: Resident) -> Result<u32> {
     Ok(u32::from_le_bytes(lanes))
 }
 
+/// `[release] entry=` of the installed INI as the scenario's asset path.
+fn entry_script(ini: &[u8]) -> Result<String> {
+    let mut release = false;
+    for line in ini.split(|b| *b == b'\n') {
+        let line = line.trim_ascii();
+        if line.starts_with(b"[") {
+            release = line.eq_ignore_ascii_case(b"[release]");
+        } else if let Some(v) = line.strip_prefix(b"entry=").filter(|_| release) {
+            let name = std::str::from_utf8(v.trim_ascii()).context("non-ASCII ExHibit entry")?;
+            return Ok(crate::script_path(name)?.relative().to_owned());
+        }
+    }
+    Ok("rld/start.rld".into())
+}
+
+/// The ordinary transform's seed from an encoded scenario. The 0xfc-byte
+/// header area after the 16-byte envelope is either zero (entry scripts) or
+/// a little-endian 1 followed by an ASCII name and zero padding, so its first
+/// word is known and its last 32 words decode to zero. A seed must also yield
+/// a first record whose opcode lies in the late method table.
+fn recover_normal_seed(bytes: &[u8]) -> Result<u32> {
+    ensure!(bytes.len() >= 0x118 && word_at(bytes, 8)? == 0x110, "unrecognized ExHibit scenario header for seed recovery");
+    let first = word_at(bytes, 16)?;
+    let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
+    for plain in [0u32, 1] {
+        let target = first ^ plain;
+        let candidates = Mt19937Split::seeds_where_first(threads, &|seed, mt| seed ^ mt == target);
+        for seed in candidates {
+            let mut copy = bytes[..0x118].to_vec();
+            Seeds { resident: Resident::LateVol1, checkpoint_layout: false, normal: Some(seed), definition: 0 }
+                .decode("", &mut copy)?;
+            if copy[0x90..0x110].iter().all(|b| *b == 0) && (word_at(&copy, 0x114)? as u16) <= 0x11e {
+                return Ok(seed);
+            }
+        }
+    }
+    anyhow::bail!("ExHibit ordinary scenario seed not recoverable from the entry script")
+}
+
+fn word_at(bytes: &[u8], at: usize) -> Result<u32> {
+    Ok(u32::from_le_bytes(bytes.get(at..at + 4).context("truncated RLD header")?.try_into()?))
+}
+
 fn bitmap_word(dib: &[u8]) -> Result<u32> {
     let header = dib
         .get(..40)
@@ -216,10 +259,10 @@ impl Seeds {
                 if rcg.iter().any(|r| r.name == PeResourceName::Id(152)) {
                     None
                 } else {
-                    // FCDib's missing image converts to a 32x32 red surface.
-                    // Every blue sample in column 31 is zero, and liteInit
-                    // leaves the ordinary transform disabled.
-                    Some(0)
+                    // These launchers keep RT_BITMAP/152 inside a protected
+                    // image that is not read here. Recover the resulting
+                    // seed from the installed entry scenario instead.
+                    Some(recover_normal_seed(&read(&entry_script(&ini)?, 8 << 20)?)?)
                 }
             } else {
                 let value = initialization_word(&bitmaps)?;

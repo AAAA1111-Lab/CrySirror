@@ -2389,11 +2389,81 @@ pub fn init_module(vm: &mut Vm) -> PyResult<ObjRef> {
     let last = if rel >= (6, 99) { "screen_id" } else { "on" };
     set(vm, "k", vm.types.new_str("v"));
     set(vm, "v", vm.types.new_str(last));
+    if rel < (6, 11) {
+        let f = vm.types.new_builtin("keymousebehavior", f_keymousebehavior);
+        set(vm, "keymousebehavior", f);
+    }
     // `renpy.game.post_init.append(reset)` at import, as upstream.
     let pi = py::import_attr(vm, "renpy.game", "post_init")?;
     let reset = py::get(vm, &Value::Obj(mm.clone()), "reset")?;
     ops::list_append(vm, &pi, reset)?;
     Ok(mm)
+}
+
+/// `keymousebehavior()`: from 4.8 a retained no-op; 4.3 – 4.7 add a
+/// widget through which the `keymouse_*` keys move the pointer by
+/// `config.keymouse_distance`.
+fn f_keymousebehavior(vm: &mut Vm, _: &[Value], _: Kw) -> PyResult<Value> {
+    if super::release::at_least(vm, &[4, 8]) {
+        return Ok(Value::None);
+    }
+    let cls = keymouse_class(vm)?;
+    let w = vm.call(&cls, Vec::new(), Vec::new())?;
+    f_add(vm, &[w], &[])
+}
+
+/// The `KeymouseBehavior` widget class of 4.2 – 4.7 (`renpy.exports` names
+/// it through 4.7), made once.
+pub fn keymouse_class(vm: &mut Vm) -> PyResult<Value> {
+    let m = py::import(vm, MODULE)?;
+    if let Some(c) = py::get_opt(vm, &m, "_KeymouseBehavior")? {
+        return Ok(c);
+    }
+    let null = py::import_attr(vm, "renpy.display.layout", "Null")?;
+    let cls = Value::Obj(py::class(vm, MODULE, "KeymouseBehavior", &[null], &[("event", keymouse_event)], &[])?);
+    py::set(vm, &m, "_KeymouseBehavior", cls.clone())?;
+    Ok(cls)
+}
+
+fn keymouse_event(vm: &mut Vm, _: &[Value], _: Kw) -> PyResult<Value> {
+    let keymap = py::config(vm, "keymap")?;
+    let dist = py::config(vm, "keymouse_distance").unwrap_or(Value::Int(0));
+    let dist = py::int(vm, &dist).unwrap_or(0) as i32;
+    let pressed: Vec<i64> = super::events::input(vm).borrow().pressed_keys.iter().copied().collect();
+    let mut held = |vm: &mut Vm, name: &str| -> PyResult<bool> {
+        let k = vm.types.new_str(name);
+        let Some(keys) = keymap.obj().map(|o| ops::dict_get(vm, o, &k)).transpose()?.flatten() else {
+            return Ok(false);
+        };
+        for key in py::items(vm, &keys)? {
+            let n = py::string(vm, &key)?;
+            if let Some(code) = super::events::KEYS.iter().find(|(kn, _)| *kn == n).map(|(_, c)| *c)
+                && pressed.contains(&code)
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    };
+    let (mut dx, mut dy) = (0, 0);
+    if held(vm, "keymouse_left")? {
+        dx -= dist;
+    }
+    if held(vm, "keymouse_right")? {
+        dx += dist;
+    }
+    if held(vm, "keymouse_up")? {
+        dy -= dist;
+    }
+    if held(vm, "keymouse_down")? {
+        dy += dist;
+    }
+    if (dx, dy) != (0, 0) {
+        let s = super::events::input(vm);
+        let mut s = s.borrow_mut();
+        s.pos = (s.pos.0 + dx, s.pos.1 + dy);
+    }
+    Ok(Value::None)
 }
 
 pub fn install(vm: &mut Vm) {

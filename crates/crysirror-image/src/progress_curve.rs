@@ -64,6 +64,12 @@ pub enum ProgressShape {
     Steps {
         segments: u32,
     },
+    /// ln(t)/ln(T) over elapsed units t of a duration T > 1 (zero before the
+    /// first unit). Native effects that take the logarithm of elapsed
+    /// milliseconds depend on the duration, not only on normalized progress.
+    LogElapsed {
+        duration: u32,
+    },
 }
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -255,6 +261,7 @@ impl ProgressShape {
                 radians.is_finite() && radians.abs() <= 4_000_000.,
                 "progress curve angular distance"
             ),
+            Self::LogElapsed { duration } => ensure!(duration > 1, "progress log duration"),
             _ => {}
         }
         Ok(())
@@ -268,6 +275,10 @@ impl ProgressShape {
             Self::Linear => p,
             Self::QuadraticIn => p * p,
             Self::SquareRoot => p.sqrt(),
+            Self::LogElapsed { duration } => {
+                let t = p * f64::from(duration);
+                if t < 1. { 0. } else { t.ln() / f64::from(duration).ln() }
+            }
             Self::HalfCosine { pi } => (1. - (p * pi).cos()) * 0.5,
             Self::Sine {direction} => {
                 let half_pi = std::f64::consts::FRAC_PI_2;

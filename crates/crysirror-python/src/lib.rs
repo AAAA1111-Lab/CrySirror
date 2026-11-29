@@ -10,6 +10,7 @@
 #![allow(clippy::too_many_arguments, clippy::type_complexity, clippy::new_without_default)]
 
 pub mod ast;
+pub mod astwalk;
 pub mod builtins;
 mod bytes_ext;
 pub mod code;

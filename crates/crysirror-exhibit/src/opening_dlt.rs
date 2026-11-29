@@ -54,6 +54,7 @@ pub(super) struct OpeningDlt {
     playing: bool,
     finished: bool,
     retired: bool,
+    looping: bool,
 }
 
 fn send(h: &mut dyn HostServices, c: ClientId, op: Value) -> Result<()> {
@@ -103,10 +104,6 @@ impl OpeningDlt {
             let reader = storage.open_read(&asset)?;
             let bytes = crysirror_resource::read_all(reader.as_ref(), 32 << 20)?;
             cancel.check()?;
-            ensure!(
-                bytes.starts_with(&0x0101u32.to_le_bytes()),
-                "unsupported v1 opening DLT version"
-            );
             DltDecoder::open(bytes.into())
         })?;
         Ok(Self {
@@ -123,6 +120,7 @@ impl OpeningDlt {
             playing: false,
             finished: false,
             retired: false,
+            looping: true,
         })
     }
 
@@ -164,6 +162,22 @@ impl OpeningDlt {
         self.retired
     }
 
+    /// tmExitDelta(.., wait): stop looping and let the current pass end.
+    pub fn end_loop(&mut self) {
+        self.looping = false;
+    }
+
+    /// The pass has shown its last image and no decode is outstanding.
+    pub fn pass_finished(&self) -> bool {
+        (self.finished || !self.playing) && self.work.is_none() && self.opening.is_none()
+    }
+
+    /// Hand the shown layer to another owner: (slot, origin, size, level, image).
+    pub fn into_layer(mut self) -> Option<(u8, [i32; 2], [u32; 2], u8, String)> {
+        let path = self.path.take()?;
+        Some((self.placement.slot, self.placement.origin, self.size, self.level, path))
+    }
+
     fn request_frame(&mut self, now: u64, c: ClientId) -> Result<()> {
         if self.work.is_some() || self.finished {
             return Ok(());
@@ -176,13 +190,15 @@ impl OpeningDlt {
             return Ok(());
         }
         let permit = self.worker.reserve()?;
+        let looping = self.looping;
         let mut decoder = self.decoder.take().context("missing ExHibit DLT decoder")?;
         self.work = Some(permit.spawn(move |cancel| {
             let mut latest = None;
             let mut finished = false;
             for _ in 0..count {
                 cancel.check()?;
-                let Some(frame) = decoder.next_looped_frame()? else {
+                let next = if looping { decoder.next_looped_frame()? } else { decoder.next_frame()? };
+                let Some(frame) = next else {
                     finished = true;
                     break;
                 };
@@ -362,6 +378,7 @@ mod tests {
             playing: false,
             finished: false,
             retired: false,
+            looping: true,
         };
         let mut host = Host::default();
         let client = ClientId(1);

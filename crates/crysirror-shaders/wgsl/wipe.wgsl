@@ -358,7 +358,10 @@ fn affected_color(uv: vec2<f32>) -> vec4<f32> {
         let direction = i32(option(0)) % 4;
         let cmode = i32(option(1));
         let nmode = i32(option(2));
-        let c = rect_sample(current_tex, current_smp, uv, move_rect(direction, cmode, p, false), 1.0);
+        // option(3) > 0 selects the outgoing scene's direction (1-based),
+        // for squeezes whose two scenes compress toward opposite edges.
+        let cdir = select(direction, (i32(option(3)) - 1) % 4, option(3) >= 1.0);
+        let c = rect_sample(current_tex, current_smp, uv, move_rect(cdir, cmode, p, false), 1.0);
         let n = rect_sample(next_tex, next_smp, uv, move_rect(direction, nmode, p, true), 1.0);
         return select(alpha_over(n, c), alpha_over(c, n), cmode == 0);
     }

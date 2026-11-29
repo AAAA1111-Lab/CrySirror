@@ -477,6 +477,7 @@ pub fn execute(e: &mut Engine, id: NodeId, node: &Node) -> R {
             crate::screens::define(&mut e.vm, screen.clone())?;
             Ok(Flow::Next(next))
         }
+        NodeKind::Screen1 { .. } => Err(ExecError::Msg("screen language 1 needs the rt runtime".into())),
         NodeKind::Style(style) => {
             crate::style::apply_statement(e, id, style)?;
             Ok(Flow::Next(next))

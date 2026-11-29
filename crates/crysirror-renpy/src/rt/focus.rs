@@ -1148,6 +1148,10 @@ fn f_mouse_handler(vm: &mut Vm, args: &[Value], kw: Kw) -> PyResult<Value> {
 }
 
 fn keyboard_focus(vm: &mut Vm, f: &Value) -> PyResult<bool> {
+    // `style.keyboard_focus` is consulted from 6.18.
+    if !super::release::at_least(vm, &[6, 18]) {
+        return Ok(true);
+    }
     let w = py::get(vm, f, "widget")?;
     let s = py::get(vm, &w, "style")?;
     let k = py::get_or_none(vm, &s, "keyboard_focus")?;
@@ -1270,9 +1274,16 @@ fn focus_nearest(vm: &mut Vm, dir: Dir) -> PyResult<Value> {
     check_keyboard_focus(vm)?;
     let current = get_focused(vm)?;
     if !ops::truthy(vm, &current)? {
-        focus_extreme(vm, mul)?;
-        if !py::is_none(&get_focused(vm)?) {
-            return Ok(Value::None);
+        // With nothing focused: through 7.4.6 the first focusable, then the
+        // first keyboard-focusable; 7.7 / 8.2 try the extreme first.
+        if !super::release::at_least(vm, &[7, 4, 7]) {
+            return change_focus(vm, list[0].clone(), false);
+        }
+        if super::release::state_since_pair(vm, 7, 2) {
+            focus_extreme(vm, mul)?;
+            if !py::is_none(&get_focused(vm)?) {
+                return Ok(Value::None);
+            }
         }
         for f in &list {
             let x = py::get_or_none(vm, f, "x")?;

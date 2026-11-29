@@ -88,6 +88,12 @@ pub(super) fn check(
             let (csv, end) = cstring(bytes, operands_end)?;
             let mut fields = csv.splitn(7, |b| *b == b',');
             let id = native_numbers::integer2011(fields.next().unwrap_or_default());
+            if op == 0xbf && matches!(id, 117 | 118 | 286 | 349) {
+                return Ok(Some((Action::LateText(crate::later_text::Command::parse(id, fields)?), end)));
+            }
+            if (op, id) == (0xbf, 288) {
+                return Ok(Some((Action::FavoriteVoice(crate::favorite_voice::Call::parse(fields)?), end)));
+            }
             if (op, id) == (0xbf, 271) {
                 return Ok(Some((Action::LateScreenUpdate(crate::later_screen::Command::parse(fields)?), end)));
             }

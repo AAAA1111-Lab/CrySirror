@@ -274,6 +274,10 @@ pub enum NodeKind {
     Screen {
         screen: Rc<crate::sl2::Screen>,
     },
+    /// `ast.Screen` holding a screen language 1 `ScreenLangScreen`.
+    Screen1 {
+        screen: Rc<crate::sl1::Screen>,
+    },
     Style(Box<Style>),
     Testcase {
         name: String,

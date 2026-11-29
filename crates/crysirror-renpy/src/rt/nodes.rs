@@ -99,7 +99,7 @@ fn class_for(kind: &NodeKind) -> &'static str {
         NodeKind::PostUserStatement { .. } => "PostUserStatement",
         NodeKind::Define { .. } => "Define",
         NodeKind::Default { .. } => "Default",
-        NodeKind::Screen { .. } => "Screen",
+        NodeKind::Screen { .. } | NodeKind::Screen1 { .. } => "Screen",
         NodeKind::Style(_) => "Style",
         NodeKind::Testcase { .. } => "Testcase",
         NodeKind::Rpy { .. } => "RPY",
@@ -333,6 +333,7 @@ fn kind_attr(vm: &mut Vm, kind: &NodeKind, name: &str) -> PyResult<Value> {
             None => Value::None,
         },
         (NodeKind::Screen { screen }, "screen") => super::slast::screen_value(vm, screen.clone())?,
+        (NodeKind::Screen1 { screen }, "screen") => super::screenlang::screen_value(vm, screen.clone())?,
         (
             NodeKind::Translate { identifier, .. } | NodeKind::TranslateSay { identifier, .. },
             "identifier",

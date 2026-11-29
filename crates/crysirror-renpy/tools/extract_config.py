@@ -12,7 +12,14 @@ the runtime, which supplies them natively.
 import ast, subprocess, sys
 
 repo, tag, out = sys.argv[1:4]
-src = subprocess.run(["git", "-C", repo, "show", f"{tag}:renpy/config.py"], capture_output=True, text=True, check=True).stdout
+# `repo` is a git checkout and `tag` a release tag, or `repo` is an unpacked
+# release (renpy.org/dl, for releases older than the git history) and `tag`
+# names it.
+import os
+if os.path.isfile(os.path.join(repo, "renpy", "config.py")):
+    src = open(os.path.join(repo, "renpy", "config.py"), encoding="latin-1").read()
+else:
+    src = subprocess.run(["git", "-C", repo, "show", f"{tag}:renpy/config.py"], capture_output=True, text=True, check=True).stdout
 tree = ast.parse(src)
 lines = [f"# Generated from Ren'Py {tag} renpy/config.py (MIT). Do not edit.", ""]
 names = []

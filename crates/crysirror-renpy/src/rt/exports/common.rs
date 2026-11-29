@@ -465,10 +465,310 @@ pub fn functions_86_more() -> Vec<(&'static str, Native)> {
     ]
 }
 
+/// `windows()` through 6.13: whether the game runs on Windows (6.14 made
+/// `renpy.windows` a boolean), from the runtime's platform flag.
+fn windows(vm: &mut Vm, _: &[Value], _: Kw) -> PyResult<Value> {
+    let w = py::import_attr(vm, "renpy", "windows")?;
+    Ok(Value::Bool(ops::truthy(vm, &w)?))
+}
+
+// Releases through 6.6 -----------------------------------------------------------------------
+
+/// `interact(*widgets, **kwargs)` (through 4.5): the widgets join the
+/// transient list for this interaction (4pr1 takes no arguments).
+fn interact(vm: &mut Vm, args: &[Value], kw: Kw) -> PyResult<Value> {
+    if !args.is_empty() {
+        let sl = scene_lists(vm)?;
+        let transient = vm.types.new_str("transient");
+        for w in args {
+            vm.call_method(&sl, "add", vec![transient.clone(), w.clone()])?;
+        }
+    }
+    let i = py::import_attr(vm, "renpy.game", "interface")?;
+    let f = ops::getattr(vm, &i, "interact")?;
+    vm.call(&f, Vec::new(), kw.to_vec())
+}
+
+fn scene_lists(vm: &mut Vm) -> PyResult<Value> {
+    let ctx = py::import_attr(vm, "renpy.game", "context")?;
+    let ctx = vm.call(&ctx, Vec::new(), Vec::new())?;
+    py::get(vm, &ctx, "scene_lists")
+}
+
+/// `scene_list_add(listname, displayable, key=None)` (through 4.7).
+fn scene_list_add(vm: &mut Vm, args: &[Value], kw: Kw) -> PyResult<Value> {
+    let name = py::arg_or(args, kw, 0, "listname", Value::None);
+    let d = py::arg_or(args, kw, 1, "displayable", Value::None);
+    let key = py::arg_or(args, kw, 2, "key", Value::None);
+    let n = py::string(vm, &name)?;
+    if !["master", "transient", "overlay", "empty"].contains(&n.as_str()) {
+        return Err(py::error(vm, format!("Scene list '{n}' doesn't exist.")));
+    }
+    let sl = scene_lists(vm)?;
+    vm.call_method(&sl, "add", vec![name, d, key])
+}
+
+/// `set_overlay(overlay_list)` (4.0 – 4.1): the overlay layer shows
+/// exactly these displayables.
+fn set_overlay(vm: &mut Vm, args: &[Value], kw: Kw) -> PyResult<Value> {
+    let l = py::arg_or(args, kw, 0, "overlay_list", Value::None);
+    let sl = scene_lists(vm)?;
+    let overlay = vm.types.new_str("overlay");
+    vm.call_method(&sl, "clear", vec![overlay.clone()])?;
+    for d in py::items(vm, &l)? {
+        vm.call_method(&sl, "add", vec![overlay.clone(), d])?;
+    }
+    Ok(Value::None)
+}
+
+fn watch_overlay(vm: &mut Vm, args: &[Value], _: Kw) -> PyResult<Value> {
+    // Bound data: (expression, style, properties).
+    let data = py::items(vm, &args[0])?;
+    let ev = py::import_attr(vm, "renpy.python", "py_eval")?;
+    let v = vm.call(&ev, vec![data[0].clone()], Vec::new())?;
+    let s = ops::str(vm, &v)?;
+    let t = vm.types.new_string(s);
+    let text = py::import_attr(vm, "renpy.ui", "text")?;
+    let mut kw: Vec<(std::rc::Rc<str>, Value)> = vec![("style".into(), data[1].clone())];
+    for (k, v) in py::str_items(vm, &data[2])? {
+        kw.push((k, v));
+    }
+    vm.call(&text, vec![t], kw)?;
+    Ok(Value::None)
+}
+
+/// `watch(expression, style='default', **properties)` (4.2+): an overlay
+/// showing the expression's value. 4.0 – 4.1 show it at the top right.
+fn watch(vm: &mut Vm, args: &[Value], kw: Kw) -> PyResult<Value> {
+    let expr = py::arg_or(args, kw, 0, "expression", Value::None);
+    let style = py::arg_or(args, kw, 1, "style", vm.types.new_str("default"));
+    let props = vm.types.new_dict();
+    if super::super::state::rt(vm).profile.at_least(4, 2) {
+        for (k, v) in kw.iter().filter(|(k, _)| !matches!(&**k, "expression" | "style")) {
+            ops::setitem(vm, &props, vm.types.new_str(k), v.clone())?;
+        }
+    } else {
+        for (k, v) in [("xpos", Value::Float(1.0)), ("xanchor", vm.types.new_str("right")), ("ypos", Value::Float(0.0)), ("yanchor", vm.types.new_str("top"))] {
+            ops::setitem(vm, &props, vm.types.new_str(k), v)?;
+        }
+    }
+    let data = vm.types.new_tuple(vec![expr, style, props]);
+    let f = py::closure(vm, "overlay_func", watch_overlay, data);
+    let ofs = py::config(vm, "overlay_functions")?;
+    vm.call_method(&ofs, "append", vec![f])?;
+    Ok(Value::None)
+}
+
+fn jumpoutofcontext(vm: &mut Vm, args: &[Value], kw: Kw) -> PyResult<Value> {
+    let label = py::arg_or(args, kw, 0, "label", Value::None);
+    let c = py::import_attr(vm, "renpy.game", "JumpOutException")?;
+    let e = vm.call(&c, vec![label], Vec::new())?;
+    Err(crysirror_python::PyErr::Exc(e.obj().cloned().ok_or_else(|| vm.type_error("JumpOutException"))?))
+}
+
+/// `module_version()`: the version of the `_renpy` extension.
+fn module_version(vm: &mut Vm, _: &[Value], _: Kw) -> PyResult<Value> {
+    let f = py::import_attr(vm, "_renpy", "version")?;
+    vm.call(&f, Vec::new(), Vec::new())
+}
+
+/// `shell_escape(s)` (5.6 – 6.6) for the host's shell quoting.
+fn shell_escape(vm: &mut Vm, args: &[Value], kw: Kw) -> PyResult<Value> {
+    let s = py::arg_or(args, kw, 0, "s", Value::None);
+    let s = py::string(vm, &s)?;
+    let r = if cfg!(windows) {
+        s.replace('\\', "\\\\").replace('"', "\\\"")
+    } else {
+        s.replace('\\', "\\\\").replace('\'', "\\'")
+    };
+    Ok(vm.types.new_string(r))
+}
+
+/// `saved_games(regexp=r'.')` (4.4 – 5.4): a dict of save name to
+/// `(screenshot, extra_info)`, and the newest save's name or None.
+fn saved_games(vm: &mut Vm, args: &[Value], kw: Kw) -> PyResult<Value> {
+    let regexp = py::arg_or(args, kw, 0, "regexp", Value::None);
+    let regexp = if py::is_none(&regexp) { py::s(vm, ".") } else { regexp };
+    let f = py::import_attr(vm, "renpy.loadsave", "list_saved_games")?;
+    let l = vm.call(&f, vec![regexp], Vec::new())?;
+    let info = vm.types.new_dict();
+    let mut newest: Option<(f64, Value)> = None;
+    for e in py::items(vm, &l)? {
+        let e = py::items(vm, &e)?;
+        let (name, extra, shot) = (e[0].clone(), e[1].clone(), e[2].clone());
+        let mtime = py::f64_of(vm, &e[3]).unwrap_or(0.0);
+        let t = vm.types.new_tuple(vec![shot, extra]);
+        ops::setitem(vm, &info, name.clone(), t)?;
+        if newest.as_ref().is_none_or(|(m, _)| mtime >= *m) {
+            newest = Some((mtime, name));
+        }
+    }
+    let newest = newest.map(|(_, n)| n).unwrap_or(Value::None);
+    Ok(vm.types.new_tuple(vec![info, newest]))
+}
+
+/// Functions of releases through 6.6, with their release ranges.
+pub fn functions_old(vm: &Vm) -> Vec<(&'static str, Native)> {
+    let p = &super::super::state::rt(vm).profile;
+    let within = |a: (u32, u32), b: (u32, u32)| p.at_least(a.0, a.1) && !p.at_least(b.0, b.1);
+    let mut v: Vec<(&'static str, Native)> = Vec::new();
+    if within((3, 99), (4, 6)) {
+        v.push(("interact", interact));
+    }
+    if within((3, 99), (4, 8)) {
+        v.push(("scene_list_add", scene_list_add));
+    }
+    if within((4, 0), (4, 2)) {
+        v.push(("set_overlay", set_overlay));
+    }
+    if within((4, 0), (6, 7)) {
+        v.push(("watch", watch));
+    }
+    if within((4, 4), (5, 5)) {
+        v.push(("saved_games", saved_games));
+    }
+    if within((4, 8), (5, 1)) {
+        v.push(("jumpoutofcontext", jumpoutofcontext));
+    }
+    if within((4, 8), (6, 7)) {
+        v.push(("module_version", module_version));
+    }
+    if within((5, 6), (6, 7)) {
+        v.push(("shell_escape", shell_escape));
+    }
+    v
+}
+
+/// Names `renpy.exports` star-imported through 4.7 from `renpy.display`'s
+/// layout, text, behavior and image modules and from `renpy.loadsave`, with
+/// the first and last release defining each.
+const STAR_OLD: &[(&str, (u32, u32), (u32, u32))] = &[
+    ("Bar", (4, 4), (4, 7)),
+    ("Button", (4, 0), (4, 7)),
+    ("Conditional", (4, 4), (4, 7)),
+    ("Input", (4, 0), (4, 7)),
+    ("Keymap", (3, 99), (4, 7)),
+    ("KeymouseBehavior", (4, 2), (4, 7)),
+    ("Menu", (3, 99), (4, 7)),
+    ("PauseBehavior", (4, 5), (4, 7)),
+    ("SayBehavior", (3, 99), (4, 7)),
+    ("TextButton", (4, 0), (4, 7)),
+    ("is_pressed", (4, 3), (4, 7)),
+    ("map_event", (4, 3), (4, 7)),
+    ("map_keyup", (4, 4), (4, 7)),
+    ("skipping", (4, 4), (4, 7)),
+    ("Animation", (4, 0), (4, 7)),
+    ("Frame", (4, 0), (4, 7)),
+    ("Image", (3, 99), (4, 7)),
+    ("ImageButton", (4, 3), (4, 7)),
+    ("ImageMap", (4, 2), (4, 7)),
+    ("ImageReference", (3, 99), (4, 7)),
+    ("Solid", (3, 99), (4, 7)),
+    ("UncachedImage", (4, 0), (4, 7)),
+    ("load_image", (3, 99), (3, 99)),
+    ("Container", (3, 99), (4, 7)),
+    ("Fixed", (4, 0), (4, 7)),
+    ("Grid", (4, 5), (4, 7)),
+    ("HBox", (3, 99), (4, 7)),
+    ("Move", (4, 2), (4, 7)),
+    ("Null", (4, 0), (4, 7)),
+    ("Pan", (4, 1), (4, 7)),
+    ("Position", (3, 99), (4, 7)),
+    ("Sizer", (4, 4), (4, 7)),
+    ("VBox", (3, 99), (4, 7)),
+    ("Window", (3, 99), (4, 7)),
+    ("load", (4, 0), (4, 7)),
+    ("save", (4, 0), (4, 7)),
+    ("ExpressionText", (4, 0), (4, 1)),
+    ("ParameterizedText", (4, 2), (4, 7)),
+    ("Text", (3, 99), (4, 7)),
+    ("get_font", (3, 99), (4, 7)),
+];
+
+/// Where a star-imported name lives in this runtime: the store's callable
+/// first, then the defining modules.
+const STAR_SOURCES: &[&str] = &[
+    "renpy.store",
+    "renpy.display.layout",
+    "renpy.display.behavior",
+    "renpy.display.image",
+    "renpy.display.imagelike",
+    "renpy.display.im",
+    "renpy.display.motion",
+    "renpy.text.text",
+    "renpy.text.font",
+    "renpy.loadsave",
+];
+
+/// Module `__getattr__` of `renpy.exports` before 4.8 (PEP 562), resolving
+/// the star-imported names of the running release lazily.
+fn star_getattr(vm: &mut Vm, args: &[Value], _: Kw) -> PyResult<Value> {
+    let name = py::string(vm, &args[0])?;
+    let p = super::super::state::rt(vm).profile.clone();
+    let known = STAR_OLD.iter().any(|(n, a, b)| {
+        *n == name && p.at_least(a.0, a.1) && !p.at_least(b.0, b.1 + 1)
+    });
+    if known && name == "KeymouseBehavior" {
+        return super::super::ui::keymouse_class(vm);
+    }
+    if known {
+        for m in STAR_SOURCES {
+            let Ok(module) = py::import(vm, m) else { continue };
+            if let Some(v) = py::get_opt(vm, &module, &name)? {
+                return Ok(v);
+            }
+        }
+    }
+    Err(vm.exc_msg(
+        "AttributeError",
+        &format!("module 'renpy.exports' has no attribute '{name}'"),
+    ))
+}
+
+/// Values replacing re-exported names (set after the re-exports).
+pub fn late_values(vm: &mut Vm, m: &crysirror_python::ObjRef) -> PyResult<()> {
+    let p = super::super::state::rt(vm).profile.clone();
+    if p.at_least(4, 0) && !p.at_least(6, 4) {
+        let f = py::import_attr(vm, "renpy.compat.old", "display_say")?;
+        crysirror_python::modules::set(vm, m, "display_say", f);
+    }
+    Ok(())
+}
+
 /// Values of the 8.5 / 8.6 modules.
 pub fn values(vm: &mut Vm, m: &crysirror_python::ObjRef) -> PyResult<()> {
     let p = &super::super::state::rt(vm).profile;
     let (v85, v86) = (p.at_least(8, 5), p.at_least(8, 6));
+    if !p.at_least(6, 14) {
+        let f = vm.types.new_builtin("windows", windows);
+        crysirror_python::modules::set(vm, m, "windows", f);
+    }
+    if !p.at_least(6, 7) {
+        // Through 6.6 `renpy.images` is the image registry itself.
+        let images = py::import_attr(vm, "renpy.display.image", "images")?;
+        crysirror_python::modules::set(vm, m, "images", images);
+        let old = functions_old(vm);
+        for (n, f) in old {
+            let b = vm.types.new_builtin(n, f);
+            crysirror_python::modules::set(vm, m, n, b);
+        }
+    }
+    if !p.at_least(4, 8) {
+        let f = vm.types.new_builtin("__getattr__", star_getattr);
+        crysirror_python::modules::set(vm, m, "__getattr__", f);
+    }
+    if !p.at_least(5, 1) {
+        // Before `renpy.audio` (5.1) `play` and, through 4.7, `music_start`
+        // and `music_stop` come from the old audio layer.
+        let mut names = vec!["play"];
+        if !p.at_least(4, 8) {
+            names.extend(["music_start", "music_stop"]);
+        }
+        for n in names {
+            let f = py::import_attr(vm, "renpy.display.audio", n)?;
+            crysirror_python::modules::set(vm, m, n, f);
+        }
+    }
     if v85 {
         let l = vm.types.new_list(Vec::new());
         crysirror_python::modules::set(vm, m, "filename_line_override_stack", l);

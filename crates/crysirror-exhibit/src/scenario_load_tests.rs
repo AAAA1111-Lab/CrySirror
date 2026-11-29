@@ -168,9 +168,10 @@ fn v1_prologue_fade_closes_the_active_printer_at_the_black_cover() -> Result<()>
     assert!(host.layers.iter().any(|batch| {
         batch["layers"][0] == json!({"op":"set_visible","id":307,"visible":false})
     }));
-    let layers = &host.layers.last().unwrap()["layers"];
+    let layers = &host.layers.iter().rev()
+        .find(|batch| batch["layers"][1] == json!({"op":"remove","id":339}))
+        .expect("cover removal")["layers"];
     assert_eq!(layers[0]["layer"]["paint"]["color"], json!([0, 0, 0, 255]));
-    assert_eq!(layers[1], json!({"op":"remove","id":339}));
     Ok(())
 }
 

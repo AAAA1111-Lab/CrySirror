@@ -124,7 +124,8 @@ impl<'a> Indexed<'a> {
                 && n(32) == 256
                 && n(24) > 0
                 && size.into_iter().all(|v| (1..=4096).contains(&v))
-                && ((body && flags == 3 && alpha > 0) || (!body && flags == 0 && alpha == 0))
+                // v1 bodies keep 17-level alpha (flags 1); 2011 bodies 8-bit (3).
+                && ((body && matches!(flags, 1 | 3) && alpha > 0) || (!body && flags == 0 && alpha == 0))
                 && 36 + 1024 + u64::from(n(24)) + u64::from(alpha) == data.len() as u64,
             "unsupported Midori actor indexed color/alpha layout"
         );

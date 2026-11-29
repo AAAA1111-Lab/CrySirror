@@ -169,6 +169,8 @@ impl Shells {
         }
         if module == "renpy"
             || module.starts_with("renpy.")
+            || module == "_ast"
+            || module == "ast"
             || module == "store"
             || module.starts_with("store.")
         {
@@ -1061,8 +1063,14 @@ impl<'a> Converter<'a> {
             },
             "Screen" => {
                 let s = self.attr(o, "screen")?;
-                NodeKind::Screen {
-                    screen: Rc::new(self.screen(&s, loc)?),
+                if class_name(self.vm, &s).1 == "ScreenLangScreen" {
+                    NodeKind::Screen1 {
+                        screen: Rc::new(self.screen1(&s, loc)?),
+                    }
+                } else {
+                    NodeKind::Screen {
+                        screen: Rc::new(self.screen(&s, loc)?),
+                    }
                 }
             }
             "Style" => {
@@ -1379,13 +1387,55 @@ impl<'a> Converter<'a> {
         })
     }
 
+    /// `renpy.screenlang.ScreenLangScreen`: its `code` PyCode holds the
+    /// screen's pickled `ast.Module`.
+    fn screen1(&mut self, v: &Value, loc: &(Rc<str>, u32)) -> Option<crate::sl1::Screen> {
+        let code = self.attr(v, "code")?;
+        let (module, location) = match code.obj().and_then(|o| ops::get_raw_attr(o, "_state")) {
+            Some(st) => {
+                let p = self.list(&st);
+                (p.get(1).cloned(), p.get(2).cloned())
+            }
+            None => (self.attr(&code, "source"), self.attr(&code, "location")),
+        };
+        let module = module?;
+        let mut location_v = loc.clone();
+        if let Some(l) = location.or_else(|| self.attr(v, "location")) {
+            let parts = self.list(&l);
+            if let (Some(f), Some(Value::Int(n))) = (parts.first(), parts.get(1)) {
+                location_v = (self.s(f).as_str().into(), *n as u32);
+            }
+        }
+        let py2 = class_name(self.vm, &module).0 == "_ast";
+        let body = match (crate::rpyc_pyast::Conv { vm: self.vm, py2 }).module(&module) {
+            Ok(b) => b,
+            Err(e) => {
+                self.errors.push(format!("{}:{}: screen language 1 code: {e}", loc.0, loc.1));
+                return None;
+            }
+        };
+        let p = self.attr(v, "parameters");
+        let kw = |c: &mut Self, n: &str, d: &str| c.str_attr(v, n).unwrap_or_else(|| d.to_string());
+        Some(crate::sl1::Screen {
+            location: location_v,
+            name: self.str_attr(v, "name").unwrap_or_default(),
+            modal: kw(self, "modal", "False"),
+            zorder: kw(self, "zorder", "0"),
+            tag: self.str_attr(v, "tag"),
+            // Class defaults for screens pickled before the attributes.
+            variant: kw(self, "variant", "None"),
+            predict: kw(self, "predict", "False"),
+            parameters: self.signature(p),
+            body,
+            py3: !py2,
+        })
+    }
+
     fn screen(&mut self, v: &Value, loc: &(Rc<str>, u32)) -> Option<sl2::Screen> {
         let (_, cls) = class_name(self.vm, v);
         if cls != "SLScreen" {
-            // Screen language 1 (`renpy.screenlang.ScreenLangScreen`) is
-            // compiled into Python code; it is an explicit unsupported profile here.
             self.errors.push(format!(
-                "{}:{}: screen language 1 screen ({cls}) is not supported",
+                "{}:{}: unknown screen class {cls}",
                 loc.0, loc.1
             ));
             return None;

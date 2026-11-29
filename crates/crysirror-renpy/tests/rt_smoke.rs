@@ -438,6 +438,10 @@ fn installation_versions_are_detected_per_release() {
     );
     assert_eq!(P::detect("version = \"Ren'Py 6.10.2d\"\n", None), Some([6, 10, 2, 4]));
     assert_eq!(P::detect("version = \"Ren'Py 6.11.2\"\n", None), Some([6, 11, 2, 0]));
+    assert_eq!(P::detect("version = \"Ren'Py 5.6.7c\" # note\n", None), Some([5, 6, 7, 3]));
+    assert_eq!(P::detect("version = 'Renpy 4.3.1'\n", None), Some([4, 3, 1, 0]));
+    assert_eq!(P::detect("version = 'Renpy 4.0'\n", None), Some([4, 0, 0, 0]));
+    assert_eq!(P::detect("version = 'Renpy 4 Preview Release 1'\n", None), Some([3, 99, 1, 0]));
 }
 
 #[test]
@@ -684,4 +688,59 @@ import renpy.display.accelerator as acc
 assert acc.RenderTransform and acc.relative_for_crop
 "#,
     );
+}
+
+#[test]
+fn old_viewports_clip_to_their_maximum() {
+    let mut a = vm([6, 11, 2, 0]);
+    run(
+        &mut a,
+        r#"
+import renpy
+renpy.import_all()
+import renpy.display.layout as layout, renpy.display.render as render
+st = renpy.style
+style = st.StyleManager()
+renpy.game.style = style
+style.default = st.Style(None)
+style.viewport = st.Style(style.default)
+style.viewport.clipping = True
+st.build_styles()
+child = layout.Null(width=500, height=900)
+vp = layout.Viewport(child, xmaximum=530, ymaximum=400)
+r = render.render(vp, 800, 600, 0, 0)
+assert r.get_size()[1] <= 400, r.get_size()
+assert r.clipping or r.xclipping, (r.clipping,)
+"#,
+    );
+}
+
+/// Names an old release's `renpy.exports` defines that the runtime lacks:
+/// `RENPY_OLD_EXPORTS` is a file of `name first last` lines (releases as
+/// x.y), `RENPY_OLD_VERSION` the release to check (e.g. 4.5).
+#[test]
+#[ignore]
+fn old_exports_audit() {
+    let (Some(f), Some(v)) = (std::env::var_os("RENPY_OLD_EXPORTS"), std::env::var("RENPY_OLD_VERSION").ok()) else {
+        return;
+    };
+    let parse = |s: &str| -> (u32, u32) {
+        let s = if s == "4pr1" { "3.99" } else { s };
+        let mut it = s.split('.');
+        (it.next().unwrap().parse().unwrap(), it.next().unwrap_or("0").parse().unwrap())
+    };
+    let want = parse(&v);
+    let names: Vec<String> = std::fs::read_to_string(f)
+        .unwrap()
+        .lines()
+        .filter_map(|l| {
+            let p: Vec<&str> = l.split(' ').collect();
+            (parse(p[1]) <= want && want <= parse(p[2])).then(|| p[0].to_owned())
+        })
+        .collect();
+    let mut a = vm([want.0, want.1, 0, 0]);
+    let code = format!(
+        "import renpy\nrenpy.import_all()\nimport renpy.exports as e\nmissing = [n for n in {names:?} if not hasattr(e, n)]\nassert not missing, 'MISSING ' + ' '.join(missing)\n"
+    );
+    run(&mut a, &code);
 }

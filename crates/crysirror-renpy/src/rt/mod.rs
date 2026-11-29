@@ -87,6 +87,8 @@ pub mod sldisplayables;
 pub mod slparser;
 pub mod slproperty_names;
 #[rustfmt::skip]
+pub mod screenlang;
+pub mod sl1_tables;
 pub mod sl_tables;
 pub mod state;
 pub mod statements;
@@ -212,6 +214,7 @@ pub fn install(vm: &mut Vm) -> PyResult<()> {
     ui::install(vm);
     predict::install(vm);
     slast::install(vm);
+    screenlang::install(vm);
     screen::install(vm);
     scenelists::install(vm);
     interface::install(vm);

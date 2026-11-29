@@ -101,8 +101,12 @@ const PY3_KEYWORDS: &[&str] = &[
 const PY2_KEYWORDS: &[&str] = &[
     "and", "as", "assert", "break", "class", "continue", "def", "del", "elif", "else", "except", "exec",
     "finally", "for", "from", "global", "if", "import", "in", "is", "lambda", "not", "or", "pass",
-    "raise", "return", "try", "while", "with", "yield",
+    "raise", "return", "try", "while", "yield",
 ];
+// Python 2.5 code (Ren'Py through 6.9) uses `with` as a name (`renpy.with`,
+// `def f(with)`) unless it imports `with_statement`; later code has
+// with-statements. `with` is soft here: it starts a statement when its
+// logical line ends in a block colon.
 
 impl Parser {
     fn new(src: &str, opts: ParseOptions) -> Result<Parser, SyntaxError> {
@@ -133,7 +137,9 @@ impl Parser {
         matches!(self.tok(), Tok::Op(o) if *o == op)
     }
     fn at_kw(&self, kw: &str) -> bool {
-        matches!(self.tok(), Tok::Name(n) if n == kw) && self.is_keyword(kw)
+        // `with` is soft in the Python 2 dialect; callers ask for it only
+        // where it is the keyword.
+        matches!(self.tok(), Tok::Name(n) if n == kw) && (self.is_keyword(kw) || kw == "with")
     }
     fn is_keyword(&self, w: &str) -> bool {
         if self.py2() {
@@ -271,7 +277,7 @@ impl Parser {
                 self.pos += 1;
                 return self.try_stmt(loc).map(Some);
             }
-            "with" if self.is_keyword("with") => {
+            "with" if self.is_keyword("with") || (self.py2() && self.looks_like_with()) => {
                 self.pos += 1;
                 return self.with_stmt(loc, false).map(Some);
             }
@@ -373,6 +379,26 @@ impl Parser {
         let value = e(ExprKind::Call { func: Box::new(maker), args, keywords: Vec::new() });
         let target = Expr::new(loc.clone(), ExprKind::Name { id: name, ctx: Ctx::Store });
         Ok(Stmt { loc, kind: StmtKind::Assign { targets: vec![target], value } })
+    }
+
+    fn looks_like_with(&self) -> bool {
+        if matches!(self.tok_at(1), Tok::Op("=" | "." | ")" | "," | ":" | "[") | Tok::Newline) {
+            return false;
+        }
+        let mut depth = 0i32;
+        let mut i = self.pos + 1;
+        while i < self.toks.len() {
+            match &self.toks[i].tok {
+                Tok::Op("(" | "[" | "{") => depth += 1,
+                Tok::Op(")" | "]" | "}") => depth -= 1,
+                Tok::Op(":") if depth == 0 => return true,
+                Tok::Op("=") if depth == 0 => return false,
+                Tok::Newline | Tok::EndMarker => return false,
+                _ => {}
+            }
+            i += 1;
+        }
+        false
     }
 
     fn looks_like_match(&self) -> bool {

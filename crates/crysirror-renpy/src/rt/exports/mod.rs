@@ -373,6 +373,7 @@ pub fn init_module(vm: &mut Vm) -> PyResult<ObjRef> {
         };
         set(vm, alias, v);
     }
+    common::late_values(vm, &m)?;
     // Modules upstream's exports import at top level; scripts reach them
     // as `renpy.renpy`, `renpy.os`, ...
     for n in [

@@ -30,6 +30,7 @@ struct Draw {
     crop: [i32; 4],
     retain_clip: bool,
     duration: u64,
+    transition: clip::Transition,
     continuation: usize,
 }
 
@@ -92,6 +93,7 @@ impl Vm {
         crop: [i32; 4],
         retain_clip: bool,
         duration: u64,
+        transition: clip::Transition,
     ) -> Result<()> {
         ensure!(
             self.v1_scaled_draw.is_none() && self.clip.is_none() && self.movie.is_none(),
@@ -113,6 +115,7 @@ impl Vm {
             crop,
             retain_clip,
             duration,
+            transition,
             continuation,
         };
         self.v1_scaled_draw = Some(Pending {
@@ -185,7 +188,7 @@ impl Vm {
         let path = host.publish_image_resource(self.client, 1, image)?.path;
         let relative = path.relative();
         let paint = json!({"kind": "image", "asset": relative});
-        let command = clip::draw_commands(paint, self.canvas, None, draw.duration);
+        let command = clip::draw_commands_with(paint, self.canvas, None, draw.duration, draw.transition, None);
         let published = host.submit_engine(self.client, 1, &serde_json::to_vec(&command)?);
         if let Err(error) = published {
             let _ = host.release_image_resource(self.client, relative);

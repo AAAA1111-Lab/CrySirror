@@ -95,6 +95,7 @@ pub struct ParseCx {
     pending: RefCell<Vec<Pending>>,
     errors: RefCell<Vec<ParseError>>,
     release: (u32, u32),
+    atl_properties: Vec<String>,
 }
 
 impl ParseCx {
@@ -119,6 +120,12 @@ impl ParseCx {
         }
         let release = super::state::try_rt(vm)
             .map_or((8, 6), |r| (r.profile.version[0], r.profile.version[1]));
+        let mut atl_properties = Vec::new();
+        if let Ok(props) = py::import_attr(vm, "renpy.atl", "PROPERTIES") {
+            if let Ok(keys) = py::items(vm, &props) {
+                atl_properties.extend(keys.iter().filter_map(|k| k.as_str().map(str::to_owned)));
+            }
+        }
         ParseCx {
             defs,
             names,
@@ -127,6 +134,7 @@ impl ParseCx {
             pending: RefCell::default(),
             errors: RefCell::default(),
             release,
+            atl_properties,
         }
     }
 
@@ -160,6 +168,10 @@ impl crate::atl::ParseContext for ParseCx {
 impl ScriptContext for ParseCx {
     fn release(&self) -> (u32, u32) {
         self.release
+    }
+
+    fn atl_properties(&self) -> Vec<String> {
+        self.atl_properties.clone()
     }
 
     fn user_statement_names(&self) -> Vec<Vec<String>> {

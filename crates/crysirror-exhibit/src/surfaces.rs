@@ -17,6 +17,51 @@ pub(super) struct Surface {
     pub level: u8,
 }
 
+/// cmdBillboard source 1 (UxAdvSystem::billboard 0x36390): a w×h surface
+/// filled with one palette entry set to the record's COLORREF. Negative
+/// sizes take the view's. Effect 9 fades channel 8 to the level over the
+/// time (a zero time shows at once), 519 shows at level 0, others show
+/// at the level.
+#[derive(Debug, PartialEq)]
+pub(super) struct Solid {
+    pub slot: u8,
+    pub origin: [i32; 2],
+    pub size: [i32; 2],
+    pub rgb: [u8; 3],
+    pub level: u8,
+    pub fade: Option<u32>,
+}
+
+impl Solid {
+    pub fn parse(raw: &[u8], extended: bool) -> Result<Self> {
+        let count = if extended { 27 } else { 26 };
+        let fields: Vec<_> = raw.splitn(count, |b| *b == b',').collect();
+        ensure!(fields.len() == count, "short ExHibit solid billboard definition");
+        let n = |i: usize| number(fields[i]);
+        let text = fields[if extended { 21 } else { 20 }];
+        ensure!(
+            n(0)? == 1 && n(17)? == -1 && n(18)? == 0 && (!extended || n(19)? == 0)
+                && (text.is_empty() || text == b"-1"),
+            "unsupported ExHibit solid billboard properties"
+        );
+        let slot = u8::try_from(n(1)?).ok().filter(|s| *s < 127).context("unsupported ExHibit billboard layer")?;
+        let color = n(3)?;
+        ensure!((0..=0xff_ffff).contains(&color), "unsupported ExHibit billboard colour");
+        let [r, g, b, _] = color.to_le_bytes();
+        let origin = [n(4)?, n(5)?];
+        ensure!(origin.iter().all(|v| (-32768..=32767).contains(v)), "unsupported ExHibit billboard encoded coordinates");
+        let ms = u32::try_from(n(8)?).context("negative ExHibit billboard time")?;
+        let level = u8::try_from(n(10)?).ok().filter(|l| *l <= 16).context("unsupported ExHibit billboard level")?;
+        let effect = if ms == 0 && n(9)? == 9 { 1 } else { n(9)? };
+        let (level, fade) = match effect {
+            9 => (level, Some(ms)),
+            519 => (0, None),
+            _ => (level, None),
+        };
+        Ok(Self { slot, origin, size: [n(6)?, n(7)?], rgb: [r, g, b], level, fade })
+    }
+}
+
 impl Surface {
     pub fn image_csv(raw: &[u8], extended: bool) -> Result<Self> {
         // splitParam preserves the final font descriptor (it has its own commas).

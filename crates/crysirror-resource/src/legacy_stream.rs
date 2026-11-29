@@ -76,6 +76,44 @@ impl Mt19937Split {
         }
         temper(transition(first, second, middle))
     }
+    /// Every seed whose first word satisfies `accept(seed, first)`, ascending.
+    /// The split initialization is affine in the seed, so each candidate jumps
+    /// directly to the three LCG positions the first twist reads; the search
+    /// covers all 2^32 seeds on `threads` scoped workers.
+    pub fn seeds_where_first(threads: usize, accept: &(dyn Fn(u32, u32) -> bool + Sync)) -> Vec<u32> {
+        fn jump(n: u32) -> (u32, u32) {
+            let (mut a, mut c) = (1u32, 0u32);
+            for _ in 0..n {
+                a = a.wrapping_mul(69069);
+                c = c.wrapping_mul(69069).wrapping_add(1);
+            }
+            (a, c)
+        }
+        let jumps = [0, 1, 2, 3, 794, 795].map(jump);
+        let threads = threads.clamp(1, 64) as u64;
+        let mut found: Vec<u32> = std::thread::scope(|scope| {
+            let workers: Vec<_> = (0..threads)
+                .map(|t| {
+                    scope.spawn(move || {
+                        let mut out = Vec::new();
+                        for seed in (t << 32) / threads..((t + 1) << 32) / threads {
+                            let seed = seed as u32;
+                            let x = |i: usize| jumps[i].0.wrapping_mul(seed).wrapping_add(jumps[i].1);
+                            let word = |i: usize| (x(i) & 0xffff0000) | (x(i + 1) >> 16);
+                            let first = temper(transition(word(0), word(2), word(4)));
+                            if accept(seed, first) {
+                                out.push(seed);
+                            }
+                        }
+                        out
+                    })
+                })
+                .collect();
+            workers.into_iter().flat_map(|w| w.join().unwrap_or_default()).collect()
+        });
+        found.sort_unstable();
+        found
+    }
 }
 fn split_seed_word(seed: &mut u32) -> u32 {
     let mut word = *seed & 0xffff0000;
@@ -208,6 +246,16 @@ mod tests {
             assert_eq!(checkpoint.next_u32(), expected[3]);
             assert_eq!(checkpoint.next_u32(), expected[4]);
         }
+    }
+}
+#[cfg(test)]
+mod seed_search_tests {
+    #[test]
+    fn seed_search_finds_the_seed_of_a_first_word() {
+        let seed = 0xdeadbeef;
+        let target = super::Mt19937Split::first_u32(seed);
+        let found = super::Mt19937Split::seeds_where_first(8, &|_, first| first == target);
+        assert!(found.contains(&seed));
     }
 }
 /// Decode complete little-endian words with independently advancing XOR and

@@ -147,6 +147,13 @@ impl PageStyle {
     }
 }
 
+/// Client-local binding of the installation's EUDC face.
+pub(super) const EUDC_ALIAS: &str = "exhibit-eudc";
+
+fn is_private_use(c: char) -> bool {
+    ('\u{e000}'..='\u{f8ff}').contains(&c)
+}
+
 #[derive(Clone, Debug)]
 pub(super) struct Style {
     pub rect: [i32; 4],
@@ -168,14 +175,21 @@ impl Style {
                 .resolve_alias("default")?
                 .context("no scoped ExHibit printer font")?,
         };
-        self.build(rows, &alias, |character| {
+        // Private-use characters come from the installation's EUDC face,
+        // as GDI links it for the printer's font.
+        let eudc = fonts.resolve_alias(EUDC_ALIAS).ok().flatten();
+        self.build(rows, &alias, eudc.as_deref(), |character| {
+            let face = match &eudc {
+                Some(e) if is_private_use(character) => e.as_str(),
+                _ => alias.as_str(),
+            };
             if !character.is_whitespace() {
                 ensure!(
-                    fonts.glyph_id(&alias, character)? != 0,
-                    "missing ExHibit printer glyph"
+                    fonts.glyph_id(face, character)? != 0,
+                    "missing ExHibit printer glyph U+{:04X}", character as u32
                 );
             }
-            Ok(fonts.metrics(&alias, self.font_px as f32, character)?)
+            Ok(fonts.metrics(face, self.font_px as f32, character)?)
         })
     }
 
@@ -189,6 +203,7 @@ impl Style {
         &self,
         rows: impl Iterator<Item = &'a str>,
         alias: &str,
+        eudc: Option<&str>,
         mut measure: impl FnMut(char) -> Result<FontMetrics>,
     ) -> Result<(Value, [i32; 2])> {
         let [_, _, width, height] = self.rect;
@@ -199,6 +214,7 @@ impl Style {
             "invalid ExHibit printer destination or font binding"
         );
         let mut glyphs = Vec::new();
+        let mut overflow = false;
         let mut cursor = [self.rect[0], self.rect[1]];
         let mut top = 0;
         for text in rows {
@@ -223,10 +239,9 @@ impl Style {
             }
             let mut remaining = chars.as_slice();
             loop {
-                ensure!(
-                    top + self.line_px <= height,
-                    "unsupported ExHibit printer vertical clipping"
-                );
+                // Rows past the pane are drawn into the native surface and
+                // clipped by it; the layer clip below reproduces that.
+                overflow |= top + self.line_px > height;
                 let mut advance = 0;
                 let fitted = remaining
                     .iter()
@@ -256,11 +271,12 @@ impl Style {
                     0
                 };
                 for &(character, advance, ascent, descent) in row {
-                    ensure!(
-                        top + ascent + descent + i32::from(outlined) * BORDER_PX <= height,
-                        "unsupported ExHibit printer vertical clipping"
-                    );
-                    glyphs.push(json!({"character": character, "baseline": [x, top + ascent]}));
+                    overflow |= top + ascent + descent + i32::from(outlined) * BORDER_PX > height;
+                    let mut glyph = json!({"character": character, "baseline": [x, top + ascent]});
+                    if let Some(e) = eudc.filter(|_| is_private_use(character)) {
+                        glyph["font"] = json!(e);
+                    }
+                    glyphs.push(glyph);
                     x += advance;
                 }
                 cursor = [self.rect[0] + x, self.rect[1] + top];
@@ -286,12 +302,11 @@ impl Style {
         if outlined && paint["kind"] == "glyph_run" {
             paint["outline"] = json!({"radius":BORDER_PX,"kernel":"disk","color":[0,0,0,255]});
         }
-        Ok((
-            json!({"op":"put","layer":{
-                "id":256+slot,"order":[2,slot],"rect":self.rect,"paint":paint,
-            }}),
-            cursor,
-        ))
+        let mut layer = json!({"id":256+slot,"order":[2,slot],"rect":self.rect,"paint":paint});
+        if overflow {
+            layer["clip"] = json!(self.rect);
+        }
+        Ok((json!({"op":"put","layer":layer}), cursor))
     }
 }
 
@@ -338,6 +353,9 @@ mod tests {
             Ok(None)
         }
         fn resolve_alias(&self, name: &str) -> CoreResult<Option<String>> {
+            if name == EUDC_ALIAS {
+                return Ok(None);
+            }
             assert!(matches!(name, "Synthetic Gothic" | "default"));
             Ok(self.0.then(|| "scoped_gothic".into()))
         }
@@ -432,15 +450,13 @@ mod tests {
             line_px: 30,
             plane: Plane::Inline,
         };
-        assert!(
-            style
-                .build(say.rows(true), "fixture", |_| Ok(FontMetrics {
-                    ascent: 15.0,
-                    descent: -3.0,
-                    advance: 12.0
-                }))
-                .is_err()
-        );
+        // Overflowing rows stay in the run; the pane clips them.
+        let (cmd, _) = style.build(say.rows(true), "fixture", None, |_| Ok(FontMetrics {
+            ascent: 15.0,
+            descent: -3.0,
+            advance: 12.0,
+        }))?;
+        assert_eq!(cmd["layer"]["clip"], json!([0, 0, 64, 30]));
         Ok(())
     }
 
@@ -454,7 +470,7 @@ mod tests {
             line_px: 30,
             plane: Plane::Inline,
         };
-        let (commands, cursor) = style.build(say.rows(true), "fixture", |_| {
+        let (commands, cursor) = style.build(say.rows(true), "fixture", None, |_| {
             Ok(FontMetrics {
                 ascent: 63.0,
                 descent: -12.0,
@@ -479,7 +495,7 @@ mod tests {
             line_px: 24,
             plane: Plane::Inline,
         };
-        let (commands, cursor) = style.build(say.rows(true), "fixture", |_| {
+        let (commands, cursor) = style.build(say.rows(true), "fixture", None, |_| {
             Ok(FontMetrics {
                 ascent: 10.0,
                 descent: -3.0,

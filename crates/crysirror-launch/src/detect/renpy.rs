@@ -39,7 +39,21 @@ pub(super) fn detect(dir: &SourcePath, name: &str) -> Result<Option<Plan>> {
     } else {
         None
     };
-    let Some(version) = Profile::detect(&init, vc.as_deref()) else {
+    // Ren'Py 4.0 – 4.3 record the release only in run_game.py.
+    let version = match Profile::detect(&init, vc.as_deref()) {
+        Some(v) => Some(v),
+        None => {
+            let rg = dir.join("run_game.py");
+            if rg.is_file() {
+                let rg = rg.canonicalize()?;
+                ensure!(rg.starts_with(&root), "Ren'Py installation escapes source root");
+                Profile::detect(&read(rg)?, None)
+            } else {
+                None
+            }
+        }
+    };
+    let Some(version) = version else {
         return Ok(None);
     };
     ensure!(

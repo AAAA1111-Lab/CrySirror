@@ -37,6 +37,8 @@ use Conv as C;
 
 const STYLE_PROPERTIES: &[(&str, Conv)] = &[
     ("activate_sound", C::None),
+    // 6.2 only (the hyperlink time offset of its behaviour).
+    ("initial_time_offset", C::None),
     ("adjust_spacing", C::None),
     ("aft_bar", C::NoneIsNull),
     ("aft_gutter", C::None),
@@ -588,6 +590,13 @@ pub fn get_style(vm: &mut Vm, name: &str) -> PyResult<Value> {
             format!("trace: get_style({name}) missing; {n} styles; main_menu_text={has}"),
         );
     }
+    // Before 6.11 the displayables that later releases give their own
+    // style (vbox, image, frame, viewport, side, ...) used `default` until
+    // the release that added that style to common/00style.rpy; a missing
+    // style there can only be such a name.
+    if !profile_at_least(vm, 6, 11) && name != "default" && !name.contains('_') {
+        return get_style(vm, "default");
+    }
     let missing = |vm: &Vm| py::error(vm, format!("Style {} does not exist.", quote(name)));
     let (start, end) = name.split_once('_').unwrap_or((name, ""));
     let end = if start.is_empty() {
@@ -1000,8 +1009,55 @@ pub fn get_unoffset(vm: &mut Vm, s: &Value, index: usize) -> PyResult<Value> {
 pub fn get_named(vm: &mut Vm, s: &Value, name: &str) -> PyResult<Value> {
     match index(name) {
         Some(i) => get(vm, s, i),
-        None => Err(vm.attr_error(format!("'Style' object has no attribute '{name}'"))),
+        None => {
+            if !profile_at_least(vm, 6, 0)
+                && let Some(v) = free_property(vm, s, name, 0)?
+            {
+                return Ok(v);
+            }
+            Err(vm.attr_error(format!("'Style' object has no attribute '{name}'")))
+        }
     }
+}
+
+/// Through 5.6 a style takes any property name; one CrySirror does not
+/// know is kept in `_free_properties` and read through the parent chain.
+fn free_property(vm: &mut Vm, s: &Value, name: &str, depth: u32) -> PyResult<Option<Value>> {
+    if depth > 64 {
+        return Ok(None);
+    }
+    let free = field(s, "_free_properties");
+    if let Some(o) = free.obj()
+        && let Some(v) = ops::dict_get(vm, o, &vm.types.new_str(name))?
+    {
+        return Ok(Some(v));
+    }
+    let parent = field(s, "parent");
+    if py::is_none(&parent) {
+        return Ok(None);
+    }
+    let parts = py::items(vm, &parent)?;
+    let mut pname = String::new();
+    for (i, p) in parts.iter().enumerate() {
+        if i > 0 {
+            pname.push('_');
+        }
+        pname.push_str(&py::string(vm, p)?);
+    }
+    match get_style(vm, &pname) {
+        Ok(p) if !py::same(&p, s) => free_property(vm, &p, name, depth + 1),
+        _ => Ok(None),
+    }
+}
+
+fn set_free_property(vm: &mut Vm, s: &Value, name: &str, v: Value) -> PyResult<()> {
+    let mut free = field(s, "_free_properties");
+    if py::is_none(&free) {
+        free = vm.types.new_dict();
+        set_field(vm, s, "_free_properties", free.clone());
+    }
+    let k = vm.types.new_str(name);
+    ops::setitem(vm, &free, k, v)
 }
 
 // ---------------------------------------------------------------------------
@@ -1187,9 +1243,13 @@ fn s_setattr(vm: &mut Vm, args: &[Value], _: Kw) -> PyResult<Value> {
         set_field(vm, this, &n, value);
         return Ok(Value::None);
     }
-    let old_only = n.ends_with("sound")
-        && tables().full.get(n.as_str()).is_some_and(|(_, base)| *base == "sound")
-        && profile_at_least(vm, 6, 17);
+    let base = tables().full.get(n.as_str()).map(|(_, b)| *b);
+    let old_only = (base == Some("sound") && profile_at_least(vm, 6, 17))
+        || (base == Some("initial_time_offset") && !(profile_at_least(vm, 6, 2) && !profile_at_least(vm, 6, 3)));
+    if !tables().full.contains_key(n.as_str()) && !profile_at_least(vm, 6, 0) {
+        set_free_property(vm, this, &n, value)?;
+        return Ok(Value::None);
+    }
     if !tables().full.contains_key(n.as_str()) || old_only {
         return Err(py::error(vm, format!("Style property {n} is not known.")));
     }
@@ -1444,7 +1504,8 @@ fn m_setattr(vm: &mut Vm, args: &[Value], _: Kw) -> PyResult<Value> {
     let (this, name, value) = (&args[0], &args[1], &args[2]);
     if !is_style(vm, value) {
         let compat = py::get_opt(vm, value, "_is_style_compat")?.unwrap_or(Value::Bool(false));
-        if py::truthy(vm, &compat)? {
+        // Through 6.16 the manager keeps any other value as an attribute.
+        if py::truthy(vm, &compat)? || !profile_at_least(vm, 6, 17) {
             let d = py::namespace_of(vm, this)?;
             ops::setitem(vm, &d, name.clone(), value.clone())?;
             return Ok(Value::None);

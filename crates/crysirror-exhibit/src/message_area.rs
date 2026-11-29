@@ -131,10 +131,14 @@ impl Catalog {
             let expected = match plane {
                 Plane::Inline => [0x8600, 0xffffff, 0],
                 Plane::FramedBody => [0x8000, 0, 0xffffff],
+                // Inline areas pair their outlined body with a bold
+                // outlined name profile.
+                Plane::FramedName if area.paint_mode == 2 => [0x8701, 0xffffff, 0],
                 Plane::FramedName => [0x8301, 0, 0xffffff],
             };
+            let bold_name = plane == Plane::FramedName && area.paint_mode == 2;
             ensure!(
-                [weight, charset, quality] == [400, 128, 0]
+                [weight, charset, quality] == [if bold_name { 700 } else { 400 }, 128, 0]
                     && [flags, color, outline] == expected
                     && (1..=128).contains(&line_px)
                     && (1..=128).contains(&font_px),
@@ -149,6 +153,15 @@ impl Catalog {
             })
         };
         if let Some(name) = page.name {
+            if area.paint_mode == 2 && area.asset.is_none() {
+                // The installed inline area places its name pane outside
+                // the view; only the inline body is visible.
+                ensure!(name[0] >= 0 && name[1] >= 0, "unsupported ExHibit inline name pane");
+                return Ok(PageStyle {
+                    body: style(&area.font, page.body, Plane::Inline)?,
+                    name: Some(style(&area.name_font, name, Plane::FramedName)?),
+                });
+            }
             ensure!(
                 area.paint_mode == 1 && area.asset.is_some(),
                 "unsupported ExHibit named printer frame"

@@ -1044,6 +1044,15 @@ pub(super) fn syscall(raw: &[u8]) -> Result<crate::Action> {
             crate::billboard::Billboard::parse(tail)?,
         ));
     }
+    if code == 32 {
+        // createWorkSurface (0x3a3c0): load a CG as the clip and handycam
+        // source and set the clip rectangle without drawing it.
+        let args = crate::v1_services::args(tail, count, false)?;
+        ensure!(count == 7, "unsupported ExHibit createWorkSurface arity");
+        let n = |i: usize| crate::native_numbers::integer(args[i]);
+        ensure!(n(0) >= 0 && n(5) == 0 && n(6) == 0, "unsupported ExHibit work surface variant or filter");
+        return Ok(crate::Action::V1WorkSurface(n(0), [n(1), n(2), n(3), n(4)]));
+    }
     match code {
         27 => return Ok(crate::Action::CancelSkip),
         28 => return Ok(crate::Action::CancelAuto),

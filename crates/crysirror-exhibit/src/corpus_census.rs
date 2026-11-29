@@ -1,0 +1,103 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Opt-in parser coverage over every scenario of each supplied installation.
+//! Prints opcode/selector rows with admitted and rejected counts plus the
+//! first rejection message; never executes commands or prints RLD text.
+use crate::{Script, branch, native_numbers, profile, script_path};
+use anyhow::{Context, Result};
+use crysirror_core::path::{Mount, VfsPath};
+use crysirror_core::service::{AssetReader, ClientStorage, MemoryAssetReader};
+use std::{collections::BTreeMap, fs, path::PathBuf, sync::Arc};
+
+struct ReadOnly(PathBuf);
+impl ClientStorage for ReadOnly {
+    fn read(&self, path: &VfsPath) -> crysirror_core::Result<Vec<u8>> {
+        if path.mount() != Mount::Asset {
+            return Err(crysirror_core::Error::ReadOnly);
+        }
+        fs::read(self.0.join(path.relative())).map_err(|e| crysirror_core::Error::Io(e.to_string()))
+    }
+    fn open_read(&self, path: &VfsPath) -> crysirror_core::Result<Arc<dyn AssetReader>> {
+        Ok(Arc::new(MemoryAssetReader(self.read(path)?.into())))
+    }
+    fn write_atomic(&self, _: &VfsPath, _: &[u8]) -> crysirror_core::Result<()> {
+        Err(crysirror_core::Error::ReadOnly)
+    }
+    fn remove(&self, _: &VfsPath) -> crysirror_core::Result<()> {
+        Err(crysirror_core::Error::ReadOnly)
+    }
+    fn list(&self, _: Mount, _: &str) -> crysirror_core::Result<Vec<String>> {
+        Err(crysirror_core::Error::Unsupported("census list"))
+    }
+}
+
+fn census(root: PathBuf, abi: u32, exe: &str) -> Result<()> {
+    let storage = ReadOnly(root.clone());
+    let seeds = (abi == 3)
+        .then(|| {
+            profile::Seeds::read(
+                &storage,
+                &profile::Sources { exe: exe.into(), ini: "ExHIBIT.ini".into(), resident: "resident.dll".into() },
+            )
+        })
+        .transpose()?;
+    // (op, selector) -> [admitted, rejected], first error
+    let mut rows = BTreeMap::<(u16, i32), ([usize; 2], String)>::new();
+    let mut names: Vec<_> = fs::read_dir(root.join("rld"))?
+        .filter_map(|e| e.ok()?.path().file_stem()?.to_str().map(str::to_owned))
+        .collect();
+    names.sort();
+    for name in names {
+        let Ok(path) = script_path(&name) else { continue };
+        let mut bytes = storage.read(&path)?;
+        if let Some(s) = seeds {
+            s.decode(&name, &mut bytes)?;
+        }
+        let mut script = Script::new(bytes, abi).with_context(|| name.clone())?;
+        script.resident = seeds.map(|s| s.resident);
+        let total = script.remaining;
+        let mut pc = script.pc;
+        for _ in 0..total {
+            let (header, first, end) = branch::envelope(&script.bytes, pc)?;
+            let op = header as u16;
+            let selector = if matches!(op, 0x0b | 0xbf) {
+                first.map_or(-1, |f| native_numbers::integer2011(f.split(|b| *b == b',').next().unwrap_or_default()))
+            } else {
+                -1
+            };
+            script.pc = pc;
+            script.remaining = 1;
+            let row = rows.entry((op, selector)).or_default();
+            match script.next() {
+                Ok(_) => row.0[0] += 1,
+                Err(e) => {
+                    row.0[1] += 1;
+                    if row.1.is_empty() {
+                        row.1 = format!("{name}+{pc:#x}: {e:#}");
+                    }
+                }
+            }
+            pc = end;
+        }
+    }
+    let (mut ok, mut bad) = (0, 0);
+    for ((op, sel), ([a, r], e)) in &rows {
+        ok += a;
+        bad += r;
+        if *r > 0 {
+            println!("CENSUS {op:#06x} {sel:>4} admitted={a} rejected={r} {e}");
+        }
+    }
+    println!("CENSUS_TOTAL admitted={ok} rejected={bad} rows={}", rows.len());
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires CRYSIRROR_EXHIBIT_CENSUS_GAME=<root>:<abi>:<exe>; static reads only"]
+fn corpus_parser_census() -> Result<()> {
+    let spec = std::env::var("CRYSIRROR_EXHIBIT_CENSUS_GAME").context("set CRYSIRROR_EXHIBIT_CENSUS_GAME")?;
+    let mut parts = spec.rsplitn(3, ':');
+    let exe = parts.next().context("exe")?.to_owned();
+    let abi: u32 = parts.next().context("abi")?.parse()?;
+    let root = PathBuf::from(parts.next().context("root")?);
+    census(root, abi, &exe)
+}

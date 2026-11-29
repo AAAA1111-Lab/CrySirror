@@ -79,12 +79,18 @@ pub(super) fn detect(dir: &SourcePath, names: &[String], name: &str) -> Result<O
                 (Ok(0x2440), Ok(0x2880)) | (Ok(0x32710), Ok(0x31de0)))
         })
     } else {
-        false
+        // The v1 resident runs def.rld (then defChara.rld) before the entry.
+        abi == 1 && dir.join("rld/def.rld").is_file()
     };
     // INIT_ENTRY passes [setting] CLASS to FCScenario::create, which
     // appends .system.dat beside the game's user directory.
     let save_class = (abi == 1).then(|| values
         .get(&("setting".into(), "class".into())).copied().unwrap_or("ExHIBIT"));
+    // [setting] EUDC names the TrueType EUDC face beside the resources.
+    let eudc = values
+        .get(&("setting".into(), "eudc".into()))
+        .map(|name| format!("res/{}", name.replace('\\', "/")))
+        .filter(|path| VfsPath::new(Mount::Asset, path).is_ok() && dir.join(path).is_file());
     let mounts = if dir.join("res/res2000.grp").is_file() {
         vec![ArchiveMount {
             fallback: false,
@@ -101,7 +107,7 @@ pub(super) fn detect(dir: &SourcePath, names: &[String], name: &str) -> Result<O
             name,
             canvas,
             "exhibit",
-            json!({ "entry":entry,"abi":abi,"canvas":canvas,"sources":sources,"native_bootstrap":native_bootstrap,"limits":limits,"slots":slots,"save_class":save_class }),
+            json!({ "entry":entry,"abi":abi,"canvas":canvas,"sources":sources,"native_bootstrap":native_bootstrap,"limits":limits,"slots":slots,"save_class":save_class,"eudc":eudc }),
         ),
         profiles: Default::default(),
         mounts,

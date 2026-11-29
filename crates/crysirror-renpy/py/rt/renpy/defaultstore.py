@@ -290,6 +290,30 @@ if ((6, 14) <= _version < (6, 99, 2, 399)
         or (8, 1, 2, 23090503) <= _version < (8, 2, 2, 24061201)):
     name_only = adv
 
+if _version < (4, 0):
+    # 4 Preview Release 1 has no styles; see renpy.compat.pr1.
+    import renpy.compat.pr1
+    Character = renpy.compat.pr1.Character
+    say = renpy.compat.pr1.say
+    menu = renpy.compat.pr1.display_menu
+
+    def narrator(what, interact=True):
+        renpy.compat.pr1.display_say(None, what)
+
+if (4, 0) <= _version < (6, 2):
+    def _return(v):
+        return v
+    _return = renpy.curry.curry(_return)
+
+if (4, 8) <= _version < (5, 1):
+    import renpy.display.audio as audio
+
+if (4, 0) <= _version < (6, 4):
+    # 6.4 moved the narrator into common code; before 4.4 `renpy.say`
+    # displayed a None speaker this way itself.
+    def narrator(what, interact=True):
+        renpy.exports.display_say(None, what, what_style='say_thought', interact=interact)
+
 if _version >= (8, 4):
     GLTFModel = _optional("renpy.gl2.assimp", "GLTFModel")
 

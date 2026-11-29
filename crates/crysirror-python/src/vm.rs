@@ -163,6 +163,10 @@ impl Host for NoHost {
 
 pub type ModuleInit = fn(&mut Vm) -> PyResult<ObjRef>;
 
+/// Bound on nested `Vm::call`s (Python frames are bounded separately by
+/// `recursion_limit`).
+const MAX_CALL_DEPTH: usize = 4000;
+
 pub struct Vm {
     pub types: Types,
     pub builtins: ObjRef,
@@ -181,6 +185,8 @@ pub struct Vm {
     /// Frame depth at which a running task may suspend.
     task_base: Option<usize>,
     pub recursion_limit: usize,
+    /// Nesting of `Vm::call`.
+    pub call_depth: usize,
     pub native_depth: usize,
     /// `CRYSIRROR_PY_TRACE_NATIVE`: exceptions record the native functions
     /// they pass through as `<native>` traceback entries (diagnostics only).
@@ -226,6 +232,7 @@ impl Vm {
             module_loaded: None,
             task_base: None,
             recursion_limit: 1000,
+            call_depth: 0,
             native_depth: 0,
             trace_natives: std::env::var_os("CRYSIRROR_PY_TRACE_NATIVE").is_some(),
             dialect_default: crate::Dialect::Py3,
@@ -524,6 +531,18 @@ impl Vm {
     // ---- calls ----
 
     pub fn call(&mut self, func: &Value, args: Vec<Value>, kwargs: Kwargs) -> PyResult<Value> {
+        // Calls between natives add no Python frames; bound their nesting
+        // so unbounded recursion is a RecursionError, not a stack overflow.
+        if self.call_depth >= MAX_CALL_DEPTH {
+            return Err(self.exc_msg("RecursionError", "maximum recursion depth exceeded"));
+        }
+        self.call_depth += 1;
+        let r = self.call_inner(func, args, kwargs);
+        self.call_depth -= 1;
+        r
+    }
+
+    fn call_inner(&mut self, func: &Value, args: Vec<Value>, kwargs: Kwargs) -> PyResult<Value> {
         let Value::Obj(o) = func else {
             return Err(self.type_error(format!("'{}' object is not callable", crate::ops::type_name(self, func))));
         };

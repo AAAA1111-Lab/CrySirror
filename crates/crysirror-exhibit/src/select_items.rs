@@ -331,6 +331,82 @@ impl Panels {
         }
         Ok(())
     }
+    /// Bind a worker-composed image (a character body) to a native slot.
+    pub fn define_image(
+        &mut self,
+        h: &mut dyn HostServices,
+        c: ClientId,
+        slot: u8,
+        origin: [i32; 2],
+        level: u8,
+        size: [u32; 2],
+        image: Arc<dyn crysirror_core::image_processing::ImageResource>,
+    ) -> Result<()> {
+        ensure!(
+            self.layers.get(&slot).is_none_or(|p| p.items.is_empty()),
+            "unsupported ExHibit rebind of attached controls"
+        );
+        let upload = h.publish_image_resource(c, 256 + u32::from(slot), image)?;
+        let path = upload.path.relative().to_owned();
+        let surface = Surface { slot, asset: path.clone(), origin, level };
+        if let Err(e) = surface.put(h, c, size, &path) {
+            h.release_image_resource(c, &path)?;
+            return Err(e);
+        }
+        let previous = self.layers.insert(
+            slot,
+            Layer { surface, size, published: Some(path), clear_rgb: [0; 3], items: BTreeMap::new() },
+        );
+        if let Some(old) = previous.and_then(|layer| layer.published) {
+            h.release_image_resource(c, &old)?;
+        }
+        Ok(())
+    }
+    /// Bind a solid-colour surface (cmdBillboard source 1).
+    pub fn define_solid(
+        &mut self,
+        h: &mut dyn HostServices,
+        c: ClientId,
+        slot: u8,
+        origin: [i32; 2],
+        size: [u32; 2],
+        rgb: [u8; 3],
+        level: u8,
+    ) -> Result<()> {
+        ensure!(
+            self.layers.get(&slot).is_none_or(|p| p.items.is_empty()),
+            "unsupported ExHibit rebind of attached controls"
+        );
+        let [r, g, b] = rgb;
+        h.submit_engine(c, 1, &serde_json::to_vec(&serde_json::json!({"layers":[{"op":"put","layer":{
+            "id":256 + u32::from(slot),"order":[2,slot],"rect":[origin[0],origin[1],size[0],size[1]],
+            "opacity":level.saturating_mul(16),"paint":{"kind":"solid","color":[r,g,b,255]}}}]}))?)?;
+        let surface = Surface { slot, asset: String::new(), origin, level };
+        let previous = self.layers.insert(
+            slot,
+            Layer { surface, size, published: None, clear_rgb: rgb, items: BTreeMap::new() },
+        );
+        if let Some(old) = previous.and_then(|layer| layer.published) {
+            h.release_image_resource(c, &old)?;
+        }
+        Ok(())
+    }
+    /// Register a layer another owner already put on the host (same id
+    /// scheme) together with its published image.
+    pub fn adopt_published(&mut self, slot: u8, origin: [i32; 2], size: [u32; 2], level: u8, path: String) {
+        let surface = Surface { slot, asset: path.clone(), origin, level };
+        self.layers.insert(slot, Layer { surface, size, published: Some(path), clear_rgb: [0; 3], items: BTreeMap::new() });
+    }
+    /// Origin and size of a bound slot.
+    pub fn rect(&self, slot: u8) -> Option<([i32; 2], [u32; 2])> {
+        self.layers.get(&slot).map(|l| (l.surface.origin, l.size))
+    }
+    /// The layer alias `1000 + id` of a character placed by enterEngine.
+    pub fn set_character_layer(&mut self, id: usize, slot: Option<u8>) {
+        if let Some(entry) = self.character_layers.get_mut(id) {
+            *entry = slot;
+        }
+    }
     pub fn values(&self, slot: u8, kind: Kind) -> Result<[i32; 2]> {
         let surface = &self
             .layers

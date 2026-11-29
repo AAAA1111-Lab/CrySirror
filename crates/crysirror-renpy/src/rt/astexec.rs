@@ -1044,7 +1044,11 @@ pub fn execute(vm: &mut Vm, id: NodeId) -> PyResult<()> {
                 Some(e) => ev(vm, e)?,
                 None => Value::None,
             };
-            store_set(vm, "_return", v)?;
+            // Through 6.1 `_return` is the store's curried identity
+            // function and `return` leaves it alone.
+            if super::release::at_least(vm, &[6, 2]) {
+                store_set(vm, "_return", v)?;
+            }
             let ctx = context(vm)?;
             let ip = py::get_or_none(vm, &ctx, "init_phase")?;
             if py::truthy(vm, &ip)? {
@@ -1199,6 +1203,30 @@ pub fn execute(vm: &mut Vm, id: NodeId) -> PyResult<()> {
                 Value::Int(node.linenumber as i64),
             ]);
             vm.call_method(&sv, "define", vec![loc])?;
+            if let Ok(dump) = py::import_attr(vm, "renpy.dump", "screens") {
+                let t = vec![
+                    py::s(vm, &screen.name),
+                    py::s(vm, &node.filename),
+                    Value::Int(node.linenumber as i64),
+                ];
+                let t = vm.types.new_tuple(t);
+                ops::list_append(vm, &dump, t)?;
+            }
+            Ok(())
+        }
+        NodeKind::Screen1 { screen } => {
+            next_id(vm, next)?;
+            statement_name(vm, "screen")?;
+            let sv = super::screenlang::screen_value(vm, screen.clone())?;
+            let rel = super::state::try_rt(vm).map_or((8, 0), |r| (r.profile.version[0], r.profile.version[1]));
+            let mut args = Vec::new();
+            if rel >= (6, 18) {
+                args.push(vm.types.new_tuple(vec![
+                    py::s(vm, &node.filename),
+                    Value::Int(node.linenumber as i64),
+                ]));
+            }
+            vm.call_method(&sv, "define", args)?;
             if let Ok(dump) = py::import_attr(vm, "renpy.dump", "screens") {
                 let t = vec![
                     py::s(vm, &screen.name),

@@ -103,6 +103,10 @@ impl Catalog {
                 catalog.define(Definition::parse(
                     raw.context("missing character definition")?,
                 )?)?;
+            } else if header == 0x0100_0031 {
+                catalog.define_body(character_body::Definition::parse(
+                    raw.context("missing body definition")?,
+                )?)?;
             }
             pc = end;
         }
@@ -165,6 +169,10 @@ impl Catalog {
         );
         self.bodies_2011.insert(key, definition);
         Ok(())
+    }
+
+    pub fn body(&self, actor: u8, variant: u8) -> Option<&character_body::Definition> {
+        self.bodies.get(&(actor, variant))
     }
 
     pub fn body_2011(&self, actor: u8, variant: u8) -> Option<&character_body::Definition2011> {

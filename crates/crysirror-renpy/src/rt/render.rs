@@ -558,9 +558,12 @@ pub fn subsurface(
     d.yclipping = true;
     {
         let src = r.borrow();
-        // Drop clipping on an axis that the crop does not reduce.
-        if src.reverse.is_none()
-            || src
+        // A rectangle-aligned render is cropped to the rectangle (upstream
+        // cuts its children). Only a transformed render drops clipping on
+        // an axis that the crop does not reduce.
+        let transformed = src.reverse.is_some_and(|m| m != Mat::IDENTITY);
+        if transformed
+            && src
                 .reverse
                 .is_some_and(|m| m.0[0] > 0. && m.0[1] == 0. && m.0[4] == 0. && m.0[5] > 0.)
         {
@@ -1268,10 +1271,16 @@ pub fn render(
         )
     })?;
     r.borrow_mut().render_of.push(d.clone());
-    let clipping = ops::getattr_opt(vm, d, "_clipping")?
-        .map(|v| ops::truthy(vm, &v))
-        .transpose()?
-        .unwrap_or(false);
+    // Before 6.99 the displayable's style decides (`style.clipping`).
+    let flag = if super::state::try_rt(vm).is_none_or(|r| r.profile.at_least(6, 99)) {
+        ops::getattr_opt(vm, d, "_clipping")?
+    } else {
+        match ops::getattr_opt(vm, d, "style")? {
+            Some(st) if !st.is_none() => ops::getattr_opt(vm, &st, "clipping")?,
+            _ => None,
+        }
+    };
+    let clipping = flag.map(|v| ops::truthy(vm, &v)).transpose()?.unwrap_or(false);
     if clipping {
         let (rw, rh) = {
             let r = r.borrow();

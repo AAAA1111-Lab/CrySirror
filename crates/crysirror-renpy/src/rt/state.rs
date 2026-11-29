@@ -50,17 +50,27 @@ impl Profile {
             return Some(v);
         }
         // Through 6.11 the release is only a string: `version = "Ren'Py
-        // 6.10.2d"`; a letter suffix orders the builds (a = 1).
+        // 6.10.2d"`; a letter suffix orders the builds (a = 1). 4.0 – 4.3
+        // keep it in run_game.py as `version = 'Renpy 4.3.1'`, and the
+        // first preview is `'Renpy 4 Preview Release 1'`, which predates 4.0
+        // and is numbered 3.99.1.
         if !init_py.contains("version_tuple = (") {
-            let (_, tail) = init_py.split_once("version = \"Ren'Py ")?;
-            let s = tail.split('"').next()?;
+            if init_py.contains("version = 'Renpy 4 Preview Release 1'") {
+                return Some([3, 99, 1, 0]);
+            }
+            let tail = init_py
+                .split_once("version = \"Ren'Py ")
+                .or_else(|| init_py.split_once("version = 'Renpy "))
+                .map(|(_, t)| t)?;
+            let s = tail.split(['"', '\'']).next()?;
             let mut v = [0u32; 4];
             let mut parts = s.split('.');
             v[0] = parts.next()?.parse().ok()?;
             v[1] = parts.next()?.parse().ok()?;
-            let last = parts.next()?;
+            // "4.0" and "4.5" have no patch number.
+            let last = parts.next().unwrap_or("0");
             let digits: String = last.chars().take_while(|c| c.is_ascii_digit()).collect();
-            v[2] = digits.parse().ok()?;
+            v[2] = digits.parse().unwrap_or(0);
             v[3] = last[digits.len()..].chars().next().map_or(0, |c| (c.to_ascii_lowercase() as u32).saturating_sub('a' as u32 - 1));
             return Some(v);
         }
@@ -88,10 +98,11 @@ impl Profile {
         Some(v)
     }
 
-    /// Releases this runtime implements: 6.7 through 8.6.
+    /// Releases this runtime implements: 4 Preview Release 1 (3.99)
+    /// through 8.6.
     pub fn supported(version: [u32; 4]) -> bool {
         let v = (version[0], version[1]);
-        v >= (6, 7) && v <= (8, 6)
+        v >= (3, 99) && v <= (8, 6)
     }
 
     /// `renpy.version_tuple >= (major, minor)`.
@@ -217,6 +228,30 @@ pub fn statement(vm: &Vm, name: &str) -> Option<crate::sl2::StatementSpec> {
 /// Generated `renpy._profiles` per release line (tools/extract_config.py).
 /// 7.5–7.8 are the Python 2 twins of 8.0–8.3.
 const CONFIG_PROFILES: &[(u32, u32, &str)] = &[
+    (3, 99, "config_3_99"),
+    (4, 0, "config_4_0"),
+    (4, 1, "config_4_1"),
+    (4, 2, "config_4_2"),
+    (4, 3, "config_4_3"),
+    (4, 4, "config_4_4"),
+    (4, 5, "config_4_5"),
+    (4, 6, "config_4_6"),
+    (4, 7, "config_4_7"),
+    (4, 8, "config_4_8"),
+    (5, 0, "config_5_0"),
+    (5, 1, "config_5_1"),
+    (5, 2, "config_5_2"),
+    (5, 3, "config_5_3"),
+    (5, 4, "config_5_4"),
+    (5, 5, "config_5_5"),
+    (5, 6, "config_5_6"),
+    (6, 0, "config_6_0"),
+    (6, 1, "config_6_1"),
+    (6, 2, "config_6_2"),
+    (6, 3, "config_6_3"),
+    (6, 4, "config_6_4"),
+    (6, 5, "config_6_5"),
+    (6, 6, "config_6_6"),
     (6, 7, "config_6_7"),
     (6, 9, "config_6_9"),
     (6, 10, "config_6_10"),

@@ -834,9 +834,12 @@ fn multibox_init(vm: &mut Vm, args: &[Value], kw: Kw) -> PyResult<Value> {
     let mut layout = args.get(2).cloned().unwrap_or(Value::None);
     let mut style_v = args.get(3).cloned();
     let mut props = Vec::new();
+    // Through 5.0 HBox / VBox take `padding`, the space between children.
+    let old_padding = !super::release::at_least(vm, &[5, 1]);
     for (k, v) in kw {
         match &**k {
             "spacing" => spacing = v.clone(),
+            "padding" if old_padding => spacing = v.clone(),
             "layout" => layout = v.clone(),
             "style" => style_v = Some(v.clone()),
             _ => props.push((k.clone(), v.clone())),

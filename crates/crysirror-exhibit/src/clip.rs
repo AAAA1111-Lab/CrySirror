@@ -75,8 +75,15 @@ pub(super) fn draw_uv(
         right = right.min(sw);
         bottom = bottom.min(sh);
     }
+    // A crop at least as large as the view on both axes is the native
+    // full-destination reduction (0x8cab0); the host samples it with its
+    // filtered UV path rather than the original's integer reduction.
+    let reduces = right - x >= canvas[0] && bottom - y >= canvas[1];
+    // Crops below a quarter of the view (the drawZoom start rectangle) are
+    // outside the exact upsampler; the filtered UV path magnifies them.
+    let magnifies = (right - x) * 4 <= canvas[0] && (bottom - y) * 4 <= canvas[1];
     ensure!(
-        right <= sw && bottom <= sh && [right - x, bottom - y] == canvas,
+        right <= sw && bottom <= sh && ([right - x, bottom - y] == canvas || reduces || magnifies),
         "unsupported ExHibit CG crop {crop:?} on {sw}x{sh}"
     );
     Ok([
@@ -87,22 +94,117 @@ pub(super) fn draw_uv(
     ])
 }
 
+/// TmAsyncDraw (0x10720) effects of a v1 cmdDraw.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Transition {
+    /// Effect 9 blends in `steps` levels (UxAsyncSubsystem::draw turns a
+    /// zero parameter into 16).
+    Crossfade { steps: u32 },
+    /// Effects 255 and 1 (and any other id outside the table) copy at once.
+    Immediate,
+    /// 11/13/15/17 slide the new image over the old one, 31/33/35/37 push
+    /// both, 81–84 squeeze both into strips at opposite edges. `mode` is
+    /// the native interpolation: linear, square, square root, log of time.
+    Slide { direction: u8, outgoing: u8, squeeze: bool, mode: u8 },
+    /// maskDraw (0x38630): effect 518 over rule image `res/g/gn/m/NNNN`,
+    /// copying a pixel once its stored index is at or below 255·t/T
+    /// (0x8b920). Only the linear interpolation is mapped.
+    Rule { mask: i32 },
+}
+
+impl Transition {
+    pub fn v1(effect: i32, param: i32) -> Result<Self> {
+        // Shader directions: 0 down, 1 up, 2 right, 3 left.
+        let slide = |direction, outgoing, squeeze| -> Result<Self> {
+            ensure!((0..=3).contains(&param), "unsupported ExHibit draw interpolation {param}");
+            Ok(Self::Slide { direction, outgoing, squeeze, mode: param as u8 })
+        };
+        match effect {
+            9 => {
+                ensure!((0..=255).contains(&param), "unsupported ExHibit blend step count");
+                Ok(Self::Crossfade { steps: if param == 0 { 16 } else { param as u32 } })
+            }
+            11 | 31 => slide(3, if effect == 31 { 3 } else { 255 }, false),
+            13 | 33 => slide(0, if effect == 33 { 0 } else { 255 }, false),
+            15 | 35 => slide(2, if effect == 35 { 2 } else { 255 }, false),
+            17 | 37 => slide(1, if effect == 37 { 1 } else { 255 }, false),
+            81 => slide(2, 3, true),
+            82 => slide(3, 2, true),
+            83 => slide(0, 1, true),
+            84 => slide(1, 0, true),
+            18..=20 | 518 | 520 => anyhow::bail!("unsupported ExHibit draw effect {effect}"),
+            _ => Ok(Self::Immediate),
+        }
+    }
+
+    /// Wait in milliseconds; immediate draws finish on their first pass.
+    pub fn duration(self, ms: u64) -> u64 {
+        if self == Self::Immediate { 0 } else { ms }
+    }
+
+    pub fn rule_mask(self) -> Option<i32> {
+        match self {
+            Self::Rule { mask } => Some(mask),
+            _ => None,
+        }
+    }
+
+    fn command(self, duration: u64, rule: Option<&str>) -> Option<Value> {
+        if duration == 0 {
+            return None;
+        }
+        let shape = |mode: u8| match mode {
+            0 => json!({"kind": "linear"}),
+            1 => json!({"kind": "quadratic_in"}),
+            2 => json!({"kind": "square_root"}),
+            _ => json!({"kind": "log_elapsed", "duration": duration.min(u64::from(u32::MAX))}),
+        };
+        let (effect, easing) = match self {
+            Self::Immediate => return None,
+            Self::Rule { .. } => (
+                json!({"kind": "byte_rule", "asset": rule?, "invert": false, "soft": false,
+                    "numerator": 255, "denominator": duration, "step_ms": 1}),
+                json!("linear"),
+            ),
+            Self::Crossfade { steps } => (
+                json!({"kind": "crossfade"}),
+                json!({"progress": {"shape": {"kind": "steps", "segments": steps}}}),
+            ),
+            Self::Slide { direction, outgoing, squeeze, mode } => {
+                let moving = if squeeze { 2 } else { 1 };
+                let old = if outgoing == 255 { 0 } else { moving };
+                let options = if squeeze {
+                    vec![i32::from(direction), old, moving, i32::from(outgoing) + 1]
+                } else {
+                    vec![i32::from(direction), old, moving]
+                };
+                (json!({"kind": "siglus", "code": 200, "options": options}), json!({"progress": {"shape": shape(mode)}}))
+            }
+        };
+        Some(json!({"op": "transition", "transition": {"effect": effect, "duration_ms": duration, "easing": easing}}))
+    }
+}
+
 pub(super) fn draw_commands(
+    paint: Value,
+    size: [u32; 2],
+    uv: Option<[f32; 4]>,
+    duration: u64,
+) -> Value {
+    draw_commands_with(paint, size, uv, duration, Transition::Crossfade { steps: 16 }, None)
+}
+
+pub(super) fn draw_commands_with(
     paint: Value,
     [width, height]: [u32; 2],
     uv: Option<[f32; 4]>,
     duration: u64,
+    transition: Transition,
+    rule: Option<&str>,
 ) -> Value {
     let mut layers = Vec::new();
-    if duration != 0 {
-        layers.push(json!({
-            "op": "transition",
-            "transition": {
-                "effect": {"kind": "crossfade"},
-                "duration_ms": duration,
-                "easing": {"progress": {"shape": {"kind": "steps", "segments": 16}}},
-            }
-        }));
+    if let Some(command) = transition.command(duration, rule) {
+        layers.push(command);
     }
     let mut layer = json!({
         "id": 1,
@@ -175,6 +277,11 @@ impl Clip {
         std::array::from_fn(|i| {
             self.from[i] + offset(self.to[i] - self.from[i], elapsed, self.duration, self.mode)
         })
+    }
+    /// The [x, y, w, h] the magnification is heading for.
+    pub fn target(&self) -> [i32; 4] {
+        let [l, t, r, b] = self.to;
+        [l, t, r - l, b - t]
     }
     pub fn crop(&self) -> [i32; 4] {
         let [l, t, r, b] = self.shown;

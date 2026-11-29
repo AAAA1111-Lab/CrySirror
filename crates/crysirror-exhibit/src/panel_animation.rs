@@ -16,6 +16,8 @@ struct Target {
     value: [i32; 2],
     duration: u32,
     mode: i32,
+    /// The period-separated program of a sequence move lane.
+    program: Option<Vec<u8>>,
 }
 #[derive(Debug, PartialEq)]
 pub(super) struct Spec {
@@ -28,6 +30,24 @@ pub(super) struct Spec {
 }
 impl Spec {
     pub fn parse(kind: Kind, raw: &[u8]) -> Result<Self> {
+        if kind == Kind::Move && raw.splitn(3, |b| *b == b',').nth(1) == Some(b"-1") {
+            // cmdEnterMove's negative-time form: channel, -1, then six
+            // (layer, program) pairs, executed asynchronously.
+            let f: Vec<&[u8]> = raw.splitn(14, |b| *b == b',').collect();
+            ensure!(f.len() >= 4, "short ExHibit move program record");
+            let channel = number(f[0])?;
+            ensure!((0..7).contains(&channel), "unsupported ExHibit animation channel");
+            let mut targets = Vec::new();
+            for pair in f[2..].chunks(2) {
+                let slot = number(pair[0])?;
+                if slot < 0 {
+                    continue;
+                }
+                let program = pair.get(1).context("missing ExHibit move program")?;
+                targets.push(Target { slot, value: [0, 0], duration: 0, mode: 0, program: Some(program.to_vec()) });
+            }
+            return Ok(Self { kind, channel, asynchronous: true, relative: false, delay: 0, targets });
+        }
         let n = raw
             .split(|b| *b == b',')
             .map(number)
@@ -83,6 +103,7 @@ impl Spec {
                 value,
                 duration: ms,
                 mode,
+                program: None,
             });
         }
         Ok(Self {
@@ -93,6 +114,32 @@ impl Spec {
             delay,
             targets,
         })
+    }
+}
+
+impl Spec {
+    /// One synchronous engine lane, as the character engines prepare it.
+    pub fn single(kind: Kind, channel: i32, slot: u8, value: [i32; 2], duration: u32, mode: i32) -> Self {
+        Self::many(kind, channel, vec![(slot, value)], duration, mode)
+    }
+    pub fn many(kind: Kind, channel: i32, targets: Vec<(u8, [i32; 2])>, duration: u32, mode: i32) -> Self {
+        Self {
+            kind,
+            channel,
+            asynchronous: false,
+            relative: false,
+            delay: 0,
+            targets: targets
+                .into_iter()
+                .map(|(slot, value)| Target { slot: i32::from(slot), value, duration, mode, program: None })
+                .collect(),
+        }
+    }
+    pub fn push(&mut self, slot: u8, value: [i32; 2], duration: u32, mode: i32) {
+        self.targets.push(Target { slot: i32::from(slot), value, duration, mode, program: None });
+    }
+    pub fn set_asynchronous(&mut self, asynchronous: bool) {
+        self.asynchronous = asynchronous;
     }
 }
 
@@ -114,6 +161,7 @@ struct Lane {
     to: [i32; 2],
     ms: u32,
     mode: i32,
+    program: Option<crate::move_seq::Program>,
 }
 impl Lane {
     fn sample(&self, kind: Kind, age: u32) -> [i32; 2] {
@@ -165,7 +213,7 @@ impl Animations {
     pub fn replace_billboard_fade(&mut self, panels: &Panels, now: u64, slot: u8, level: u8, duration: u32, skip: bool) -> Result<()> {
         self.leave(Kind::Fade, 8, false);
         self.begin(Spec { kind: Kind::Fade, channel: 8, asynchronous: false, relative: false, delay: 0,
-            targets: vec![Target { slot: i32::from(slot), value: [i32::from(level),0], duration, mode: 0 }],
+            targets: vec![Target { slot: i32::from(slot), value: [i32::from(level),0], duration, mode: 0, program: None }],
         }, panels, now, skip)
     }
 
@@ -202,12 +250,16 @@ impl Animations {
                         && s.lanes.iter().any(|l| l.slot == slot)),
                 "unsupported ExHibit overlapping animation lanes"
             );
+            let program = target.program.as_deref()
+                .map(|raw| crate::move_seq::Program::compile(raw, from))
+                .transpose()?;
             lanes.push(Lane {
                 slot,
                 from,
                 to,
                 ms: if skip { 0 } else { target.duration },
                 mode: target.mode,
+                program,
             });
         }
         for (slot, duration) in empty_fades {
@@ -258,7 +310,8 @@ impl Animations {
         h: &mut dyn HostServices,
         client: ClientId,
         now: u64,
-    ) -> Result<()> {
+    ) -> Result<Vec<(i32, i32)>> {
+        let mut events = Vec::new();
         for (&(kind, _), s) in &mut self.channels {
             if s.done {
                 continue;
@@ -268,7 +321,16 @@ impl Animations {
             };
             let age = u32::try_from(age).unwrap_or(u32::MAX);
             let mut done = true;
-            for l in &s.lanes {
+            for l in &mut s.lanes {
+                if let Some(program) = &mut l.program {
+                    let current = panels.values(l.slot, kind)?;
+                    if let Some(value) = program.sample(u64::from(age), current) {
+                        panels.set_values(h, client, l.slot, kind, value)?;
+                        done = false;
+                    }
+                    events.extend(program.take_events());
+                    continue;
+                }
                 let value = l.sample(kind, age);
                 panels.set_values(h, client, l.slot, kind, value)?;
                 done &= if kind == Kind::Fade {
@@ -290,7 +352,7 @@ impl Animations {
                 self.waiting = None;
             }
         }
-        Ok(())
+        Ok(events)
     }
 }
 
@@ -299,14 +361,14 @@ mod tests {
     use super::*;
     #[test]
     fn empty_fade_requires_a_matching_bound_completion() {
-        let mut bound = Lane { slot: 42, from: [16, 0], to: [0, 0], ms: 500, mode: 0 };
+        let mut bound = Lane { slot: 42, from: [16, 0], to: [0, 0], ms: 500, mode: 0, program: None };
         assert!(covered_empty_fade(&[bound], 500));
         assert!(!covered_empty_fade(&[], 500));
-        bound = Lane { slot: 42, from: [15, 0], to: [0, 0], ms: 500, mode: 0 };
+        bound = Lane { slot: 42, from: [15, 0], to: [0, 0], ms: 500, mode: 0, program: None };
         assert!(!covered_empty_fade(&[bound], 500));
-        bound = Lane { slot: 42, from: [16, 0], to: [0, 0], ms: 499, mode: 0 };
+        bound = Lane { slot: 42, from: [16, 0], to: [0, 0], ms: 499, mode: 0, program: None };
         assert!(!covered_empty_fade(&[bound], 500));
-        bound = Lane { slot: 42, from: [16, 0], to: [1, 0], ms: 500, mode: 0 };
+        bound = Lane { slot: 42, from: [16, 0], to: [1, 0], ms: 500, mode: 0, program: None };
         assert!(!covered_empty_fade(&[bound], 500));
     }
     #[test]
@@ -317,6 +379,7 @@ mod tests {
             to: [0, 0],
             ms: 800,
             mode: 0,
+            program: None,
         };
         assert_eq!(lane.sample(Kind::Fade, 1), [15, 0]);
         assert_eq!(lane.sample(Kind::Fade, 400), [8, 0]);

@@ -84,6 +84,32 @@ fn compile_one(
             return compile_value(vm, &v, keydown, out, depth + 1);
         }
     }
+    // Through 6.2 a binding is matched literally: the typed character, a
+    // pygame `K_` constant (an unknown name never matches), or a mouse
+    // button; there are no modifier prefixes. Through 4.4 `mouse_N` is
+    // the button press.
+    if !release::at_least(vm, &[6, 3]) {
+        let down = key.strip_prefix("mousedown_").or_else(|| key.strip_prefix("mouse_"));
+        let target = if let Some(b) = down.and_then(|b| b.parse().ok()) {
+            if !keydown {
+                return Ok(());
+            }
+            Target::Mouse { up: false, button: b }
+        } else if let Some(b) = key.strip_prefix("mouseup_").and_then(|b| b.parse().ok()) {
+            if !keydown {
+                return Ok(());
+            }
+            Target::Mouse { up: true, button: b }
+        } else if let Some(code) = key_code(key) {
+            Target::Key(code)
+        } else if keydown && key.chars().count() == 1 {
+            Target::Unicode(key.to_owned())
+        } else {
+            return Ok(());
+        };
+        out.push(Matcher { keydown, target, repeat: None, checks: Vec::new() });
+        return Ok(());
+    }
     let mut part: Vec<String> = key.split('_').map(str::to_owned).collect();
     let mut mods: Vec<String> = Vec::new();
     while part.len() > 1 && MODIFIERS.contains(&part[0].as_str()) {

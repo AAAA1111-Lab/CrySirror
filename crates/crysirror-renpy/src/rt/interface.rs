@@ -832,15 +832,20 @@ fn i_show_window(vm: &mut Vm, _: &[Value], _: Kw) -> PyResult<Value> {
     if !py::truthy(vm, &ew)? {
         return Ok(Value::None);
     }
-    let old_history = store(vm, "_history")?;
-    store_set(vm, "_history", Value::Bool(false))?;
+    let history = super::state::rt(vm).profile.at_least(6, 99);
+    let old_history = if history { store(vm, "_history")? } else { Value::None };
+    if history {
+        store_set(vm, "_history", Value::Bool(false))?;
+    }
     let ctx = context(vm)?;
     let osa = g(vm, &ctx, "say_attributes")?;
     let ota = g(vm, &ctx, "temporary_attributes")?;
     st(vm, &ctx, "say_attributes", Value::None)?;
     st(vm, &ctx, "temporary_attributes", Value::None)?;
     let r = vm.call(&ew, Vec::new(), Vec::new());
-    store_set(vm, "_history", old_history)?;
+    if history {
+        store_set(vm, "_history", old_history)?;
+    }
     let ctx = context(vm)?;
     st(vm, &ctx, "say_attributes", osa)?;
     st(vm, &ctx, "temporary_attributes", ota)?;
@@ -2240,6 +2245,9 @@ fn interact_loop(
             st(vm, this, "ticks", Value::Int(t))?;
             call_all(vm, "periodic_callbacks")?;
             call0(vm, "renpy.audio.audio", "periodic")?;
+            if !super::state::rt(vm).profile.at_least(5, 1) {
+                call0(vm, "renpy.display.audio", "periodic")?;
+            }
             call0(vm, "renpy.display.tts", "periodic")?;
             call0(vm, "renpy.display.controller", "periodic")?;
             vm.call_method(this, "update_mouse", vec![mouse_displayable.clone()])?;
