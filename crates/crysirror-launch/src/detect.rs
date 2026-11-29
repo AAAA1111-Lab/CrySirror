@@ -967,7 +967,14 @@ mod krkr_probe {
 
 /// Read bounded launch metadata, never an entire archive. A symlink companion
 /// still has to resolve inside the selected game's capability root.
-#[cfg(any(feature = "engine-nscripter", feature = "engine-rfvp", feature = "engine-siglus"))]
+/// SugarPot's bootstrap probe uses it too (`detect/sugarpot.rs`), so its feature
+/// must be listed here or a sugarpot-only build cannot compile.
+#[cfg(any(
+    feature = "engine-nscripter",
+    feature = "engine-rfvp",
+    feature = "engine-siglus",
+    feature = "engine-sugarpot"
+))]
 fn read_bounded(dir: &SourcePath, path: &str, limit: usize) -> Result<Vec<u8>> {
     use std::io::Read;
     let full = dir.join(path).canonicalize()?;
