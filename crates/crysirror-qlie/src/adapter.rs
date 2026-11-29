@@ -105,6 +105,9 @@ struct Object {
     preparing: bool,
     pending_blob: Option<(String, Arc<[u8]>)>,
     motion: usize,
+    /// A button state transition found no matching motion in the bundle; the
+    /// compatibility fallback chain was reported once already.
+    motion_fallback_warned: bool,
     started: u64,
     offset: u64,
     children: Vec<u32>,
