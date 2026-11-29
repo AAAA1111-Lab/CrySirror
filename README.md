@@ -6,6 +6,14 @@
 
 <p align="center">A data-driven Rust 3D engine with JS/TS scripting, native VN compatibility and MCP tools.</p>
 
+> **Fork Notice (QLIE Testing / QLIE 测试用)**
+>
+> - This repository is a fork of [xmoezzz/CrySirror](https://github.com/xmoezzz/CrySirror) maintained under `SIRENA-Core` for **QLIE testing**（QLIE 测试用）.
+> - Upstream licensing is inherited unchanged: CrySirror-authored code remains under **MPL-2.0**, and third-party components retain their original terms (see [LICENSE](LICENSE) and [NOTICE.md](NOTICE.md)).
+> - Branch layout:
+>   - `qlie-android-fix`: Full local testing worktree (upstream fixes + mobile/GPU/QLIE performance optimizations, per-engine build trimming, and diagnostics).
+>   - `qlie-upstream-fixes`: Clean branch rebased/applied on top of upstream `main` containing only the upstream bug, ABI, and platform fixes.
+
 CrySirror provides shared rendering, physics, animation, audio, text, UI and asset
 systems for building games. Scenes and behaviours can be described as data or
 controlled through Rust and JavaScript/TypeScript APIs. The desktop host uses
