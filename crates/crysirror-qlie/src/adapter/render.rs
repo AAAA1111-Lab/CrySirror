@@ -27,6 +27,20 @@ pub(super) fn release_draw_images(
     }
     Ok(())
 }
+enum CollisionSpec {
+    Rect([[f32; 2]; 4]),
+    Image { source: String, quad: [[f32; 2]; 4] },
+}
+
+type CachedLayerFrame = (
+    [f32; 4],
+    crysirror_scene::layer::SpriteTransform,
+    Option<u32>,
+);
+fn quad_bits(quad: [[f32; 2]; 4]) -> [[u32; 2]; 4] {
+    quad.map(|p| [p[0].to_bits(), p[1].to_bits()])
+}
+
 struct Traversal<'a> {
     host: &'a mut dyn HostServices,
     client: ClientId,
@@ -35,6 +49,7 @@ struct Traversal<'a> {
     next_layer: &'a mut u32,
     next_image: &'a mut u32,
     commands: &'a mut Vec<serde_json::Value>,
+    layer_frames: &'a mut BTreeMap<u32, CachedLayerFrame>,
     active: usize,
     canvas: [u32; 2],
     random: &'a mut animation_clock::RandomTable,
@@ -43,8 +58,8 @@ struct Traversal<'a> {
     message_alpha: [u8; 4],
     matte: Option<crysirror_scene::layer::LayerMask>,
     collision_pending: bool,
-    collision_regions: Vec<([f32;4],crysirror_scene::ui::WidgetHitMask)>,
-    collision_keys: Vec<String>,
+    collision_specs: Vec<CollisionSpec>,
+    collision_keys: Vec<(String, [[u32; 2]; 4])>,
     collision_sources: Vec<String>,
     direct_sample: bool,
     instance_scope: usize,
@@ -59,14 +74,30 @@ impl Traversal<'_> {
         let mut seen=BTreeSet::new();
         while let Some(id)=next {
             ensure!(seen.insert(id) && seen.len()<=64, "QLIE collision ancestor hierarchy");
-            let node=if let Some(node)=self.object.published_children.iter()
-                .find(|node|node["id"].as_u64()==Some(u64::from(id))) {node.clone()}
-            else {serde_json::from_slice(&self.host.query_engine(self.client,EngineQuery::Layer(id))?)?};
-            let rect:[f32;4]=serde_json::from_value(node["rect"].clone()).with_context(||format!("QLIE collision ancestor {id} of {:?}: {node}",self.object.asset))?;
-            let transform=if node["transform"].is_null(){Default::default()}
-                else{serde_json::from_value::<crysirror_scene::layer::SpriteTransform>(node["transform"].clone())?};
-            nodes.push((rect,transform));
-            next=node["parent"].as_u64().map(u32::try_from).transpose()?;
+            if let Some(node) = self
+                .object
+                .published_children
+                .iter()
+                .find(|node| node["id"].as_u64() == Some(u64::from(id)))
+            {
+                let rect:[f32;4]=serde_json::from_value(node["rect"].clone()).with_context(||format!("QLIE collision ancestor {id} of {:?}: {node}",self.object.asset))?;
+                let transform=if node["transform"].is_null(){Default::default()}
+                    else{serde_json::from_value::<crysirror_scene::layer::SpriteTransform>(node["transform"].clone())?};
+                next=node["parent"].as_u64().map(u32::try_from).transpose()?;
+                nodes.push((rect,transform));
+            } else if let Some((rect, transform, parent_id)) = self.layer_frames.get(&id) {
+                nodes.push((*rect, transform.clone()));
+                next = *parent_id;
+            } else {
+                let node: serde_json::Value =
+                    serde_json::from_slice(&self.host.query_engine(self.client, EngineQuery::Layer(id))?)?;
+                let rect:[f32;4]=serde_json::from_value(node["rect"].clone()).with_context(||format!("QLIE collision ancestor {id} of {:?}: {node}",self.object.asset))?;
+                let transform=if node["transform"].is_null(){Default::default()}
+                    else{serde_json::from_value::<crysirror_scene::layer::SpriteTransform>(node["transform"].clone())?};
+                next=node["parent"].as_u64().map(u32::try_from).transpose()?;
+                self.layer_frames.insert(id, (rect, transform.clone(), next));
+                nodes.push((rect,transform));
+            }
         }
         let mut frame=crysirror_scene::projection::HierarchyFrame::default();
         for (rect,transform) in nodes.iter().rev(){frame.push(transform,[rect[0],rect[1]])?;}
@@ -542,6 +573,7 @@ impl Traversal<'_> {
             4 => (4, PcmBus::Ambient),
             _ => bail!("unsupported QLIE animation sound type {native_bus}"),
         };
+        let mix_group = super::objects::ensure_audio_mix_group(self.host, self.client, group)?;
         let ticket = self.host.begin_audio(
             self.client,
             AudioRequest::PlayResident {
@@ -553,7 +585,7 @@ impl Traversal<'_> {
                 intro: None,
                 parameters: AudioParameters {
                     bus,
-                    mix_group: Some(format!("qlie/{group}")),
+                    mix_group: Some(mix_group),
                     gain: gain * self.object.gain,
                     looping: value(55)? != 0,
                     ..Default::default()
@@ -753,16 +785,10 @@ impl Traversal<'_> {
                 //ancestor transform as drawing, including rotated/nested views.
                 let Some(quad)=self.collision_quad(parent,&sample,[1.,1.],
                     [sample.anchor[0]/100.,sample.anchor[1]/100.,0.],sample.scale)? else {continue};
-                let plane=crysirror_scene::ui::WidgetHitMask {
-                    size:[1,1],coverage:Arc::from([255u8]),threshold:1,
-                    strict_bounds:false,source_from_local:None,regions:Vec::new(),
-                };
-                if let Some((bounds,mask))=plane.projected_source(quad,[0.,0.,self.canvas[0]as f32,self.canvas[1]as f32])? {
-                    ensure!(self.collision_regions.len()<256,"QLIE collision region budget");
-                    self.collision_regions.push((bounds,mask));
-                    self.collision_keys.push(serde_json::to_string(&json!(["rect",quad]))?);
-                    self.collision_sources.push("rect".into());
-                }
+                ensure!(self.collision_specs.len()<256,"QLIE collision region budget");
+                self.collision_specs.push(CollisionSpec::Rect(quad));
+                self.collision_keys.push(("rect".into(), quad_bits(quad)));
+                self.collision_sources.push("rect".into());
                 continue;
             }
             if sample.kind == 8 {
@@ -790,9 +816,7 @@ impl Traversal<'_> {
                     reference[1]*sample.anchor[1]/100.+offset[1], -offset[2],
                 ],[sample.scale[0]/100.,sample.scale[1]/100.])? else {continue};
                 let source = image.path.relative().to_owned();
-                let key = serde_json::to_string(&json!([
-                    &source, quad,
-                ]))?;
+                let key = (source.clone(), quad_bits(quad));
                 if !self.object.hit_mask_sources.contains_key(&source) {
                     if self.object.hit_mask_job.is_none() {
                         let image = self.host.published_image_resource(self.client, &source)?
@@ -825,10 +849,9 @@ impl Traversal<'_> {
                         continue;
                     }
                 }
-                let plane = &self.object.hit_mask_sources[&source];
-                let Some((bounds,mask))=plane.projected_source(quad,[0.,0.,self.canvas[0]as f32,self.canvas[1]as f32])? else {continue};
-                ensure!(self.collision_regions.len()<256,"QLIE collision region budget");
-                self.collision_regions.push((bounds,mask));
+                let _plane = &self.object.hit_mask_sources[&source];
+                ensure!(self.collision_specs.len()<256,"QLIE collision region budget");
+                self.collision_specs.push(CollisionSpec::Image { source: source.clone(), quad });
                 self.collision_keys.push(key);
                 self.collision_sources.push(source);
                 continue;
@@ -1371,14 +1394,18 @@ fn update_bars(
                 .and_then(|v| v.first())
                 .map(Value::text)
         };
+        let hide_bar = |vm: &mut QlieVm, ui: &mut Vec<serde_json::Value>| {
+            let bar = vm.objects.get_mut(&id).unwrap();
+            if bar.ui_registered && bar.ui_visible != Some(false) {
+                ui.push(json!({"op":"set_visible","id":bar.layer,"visible":false}));
+                bar.ui_visible = Some(false);
+            }
+        };
         let (thumb_id, track_id) = match (child("thumb"), child("track")) {
             (Some(thumb), Some(track)) => (thumb, track),
             _ => {
                 // Native scrollbars without loaded parts simply do not
                 // present; treating the state as fatal ends the whole VM.
-                if bar.ui_registered {
-                    ui.push(json!({"op":"set_visible","id":bar.layer,"visible":false}));
-                }
                 log::warn!(
                     "QLIE scrollbar {id} without loaded parts ({}); skipping presentation",
                     bar.properties
@@ -1388,29 +1415,24 @@ fn update_bars(
                         .collect::<Vec<_>>()
                         .join(",")
                 );
+                hide_bar(vm, ui);
                 continue;
             }
         };
         let fill_id = child("fill");
         if !bar.visible {
-            if bar.ui_registered {
-                ui.push(json!({"op":"set_visible","id":bar.layer,"visible":false}));
-            }
+            hide_bar(vm, ui);
             continue;
         }
         let Some(thumb_object) = vm.objects.get(&thumb_id) else {
-            if bar.ui_registered {
-                ui.push(json!({"op":"set_visible","id":bar.layer,"visible":false}));
-            }
             log::warn!("QLIE scrollbar {id} thumb object {thumb_id} retired; skipping");
+            hide_bar(vm, ui);
             continue;
         };
         let thumb = image_extent(thumb_object);
         let Some(track_object) = vm.objects.get(&track_id) else {
-            if bar.ui_registered {
-                ui.push(json!({"op":"set_visible","id":bar.layer,"visible":false}));
-            }
             log::warn!("QLIE scrollbar {id} track object {track_id} retired; skipping");
+            hide_bar(vm, ui);
             continue;
         };
         let track = image_extent(track_object);
@@ -1419,9 +1441,7 @@ fn update_bars(
         //can reach both edges of the track. Native6A4050 keeps those zeros.
         //Only the retained input rectangle needs a positive track extent.
         if track.iter().any(|v| *v <= 0.) {
-            if bar.ui_registered {
-                ui.push(json!({"op":"set_visible","id":bar.layer,"visible":false}));
-            }
+            hide_bar(vm, ui);
             continue;
         }
         let vertical = property_int(bar, "bar/vertical", 0) != 0;
@@ -1505,20 +1525,35 @@ fn update_bars(
             },
         ];
         let insets = [minimum, extent - maximum];
+        let enabled = bar.thread == input_thread && !bar.locked;
+        let slider_value = if maximum_value == 0 {
+            0.
+        } else {
+            target as f32 / maximum_value as f32
+        };
         if bar.ui_registered {
-            ui.push(json!({"op":"set_visible","id":layer,"visible":true}));
-            ui.push(json!({"op":"set_enabled","id":layer,"enabled":bar.thread==input_thread&&!bar.locked}));
+            if bar.ui_visible != Some(true) {
+                ui.push(json!({"op":"set_visible","id":layer,"visible":true}));
+            }
+            if bar.ui_enabled != Some(enabled) {
+                ui.push(json!({"op":"set_enabled","id":layer,"enabled":enabled}));
+            }
             if bar.ui_rect != Some(rect) {
                 ui.push(json!({"op":"set_rect","id":layer,"rect":rect}));
             }
-            ui.push(json!({"op":"set_value","id":layer,"value":if maximum_value==0{0.}else{target as f32/maximum_value as f32}}));
+            if bar.ui_bar_value != Some(slider_value) {
+                ui.push(json!({"op":"set_value","id":layer,"value":slider_value}));
+            }
         } else {
-            ui.push(json!({"op":"put","widget":{"id":layer,"parent":widget_roots[usize::from(bar.thread == ThreadKind::System)],"rect":rect,"z":bar.position[2],"kind":"slider","slider_axis":if vertical{"vertical"}else{"horizontal"},"slider_inset":insets,"visible":true,"enabled":bar.thread==input_thread&&!bar.locked,"interaction_only":true,"value":if maximum_value==0{0.}else{target as f32/maximum_value as f32}}}));
+            ui.push(json!({"op":"put","widget":{"id":layer,"parent":widget_roots[usize::from(bar.thread == ThreadKind::System)],"rect":rect,"z":bar.position[2],"kind":"slider","slider_axis":if vertical{"vertical"}else{"horizontal"},"slider_inset":insets,"visible":true,"enabled":enabled,"interaction_only":true,"value":slider_value}}));
         }
         let bar = vm.objects.get_mut(&id).unwrap();
-        let bar_priority=bar.position[2];
+        let bar_priority = bar.position[2];
         bar.ui_registered = true;
         bar.ui_rect = Some(rect);
+        bar.ui_visible = Some(true);
+        bar.ui_enabled = Some(enabled);
+        bar.ui_bar_value = Some(slider_value);
         for (child_id, position, z, is_fill) in [
             (Some(track_id), [0., 0.], 0, false),
             (fill_id, [0., 0.], 5, true),
@@ -1530,15 +1565,18 @@ fn update_bars(
                 .get_mut(&child_id)
                 .context("QLIE scrollbar image child")?;
             object.position[2]=bar_priority.checked_add(z).context("QLIE scrollbar priority overflow")?;
+            let child_state = (layer, position, z);
             if !object.created {
                 commands.push(json!({"op":"put","layer":{"id":object.layer,"parent":layer,"rect":[position[0],position[1],vm.config.canvas[0],vm.config.canvas[1]],"order":[z,0],"paint":{"kind":"group"}}}));
                 commands.push(json!({"op":"set_depth","id":object.layer,"depth":null}));
                 object.created = true;
-            } else {
+                object.bar_child_state = Some(child_state);
+            } else if !object.visible || object.bar_child_state != Some(child_state) {
                 commands.push(json!({"op":"set_parent","id":object.layer,"parent":layer}));
                 commands.push(json!({"op":"set_rect","id":object.layer,"rect":[position[0],position[1],vm.config.canvas[0],vm.config.canvas[1]]}));
                 commands.push(json!({"op":"set_order","id":object.layer,"order":[z,0]}));
                 commands.push(json!({"op":"set_visible","id":object.layer,"visible":true}));
+                object.bar_child_state = Some(child_state);
             }
             object.visible = true;
             if is_fill {
@@ -1624,6 +1662,7 @@ pub(super) fn update(vm: &mut QlieVm, h: &mut dyn HostServices) -> Result<()> {
         })
         .collect();
     order.sort_by_key(|(group, _)| *group);
+    let mut layer_frames = BTreeMap::new();
     for (_, object_id) in &order {
         let o = vm.objects.get_mut(object_id).unwrap();
         if o.thread != vm.host_thread {
@@ -1788,18 +1827,13 @@ pub(super) fn update(vm: &mut QlieVm, h: &mut dyn HostServices) -> Result<()> {
         //Native collision preparation is synchronous. Its worker equivalent
         //must publish a whole replacement shape, not hide the live widget
         //between a pointer-down and release while the new mask is pending.
-        let previous_hit = (o.hit_bounds, o.hit_mask.clone(), o.hit_world_space);
         let image_paths=o.images.iter().filter_map(|image|image.as_ref().map(|image|image.path.relative().to_owned())).collect::<BTreeSet<_>>();
         o.hit_mask_sources.retain(|path,_|image_paths.contains(path));
         let mut collision_pending = false;
-        let mut collision_regions = Vec::new();
+        let mut collision_specs = Vec::new();
         let mut collision_keys = Vec::new();
         let mut collision_sources = Vec::new();
         let collision_pass = o.bundle.is_some();
-        if collision_pass {
-            o.hit_bounds = None;
-            o.hit_world_space = false;
-        }
         let active = if let Some(bundle) = o.bundle.take() {
             let mut traversal = Traversal {
                 host: h,
@@ -1809,6 +1843,7 @@ pub(super) fn update(vm: &mut QlieVm, h: &mut dyn HostServices) -> Result<()> {
                 next_layer: &mut vm.next_layer,
                 next_image: &mut vm.next_image,
                 commands: &mut commands,
+                layer_frames: &mut layer_frames,
                 active: 0,
                 canvas: vm.config.canvas,
                 random: if paused {
@@ -1825,7 +1860,7 @@ pub(super) fn update(vm: &mut QlieVm, h: &mut dyn HostServices) -> Result<()> {
                 message_alpha,
                 matte: None,
                 collision_pending: false,
-                collision_regions: Vec::new(),
+                collision_specs: Vec::new(),
                 collision_keys: Vec::new(),
                 collision_sources: Vec::new(),
                 direct_sample: false,
@@ -1837,7 +1872,7 @@ pub(super) fn update(vm: &mut QlieVm, h: &mut dyn HostServices) -> Result<()> {
             let result = traversal.bundle(&bundle, time, parent, traversal.object.motion, 0);
             let active = traversal.active;
             collision_pending = traversal.collision_pending;
-            collision_regions = std::mem::take(&mut traversal.collision_regions);
+            collision_specs = std::mem::take(&mut traversal.collision_specs);
             collision_keys = std::mem::take(&mut traversal.collision_keys);
             collision_sources = std::mem::take(&mut traversal.collision_sources);
             o.bundle = Some(bundle);
@@ -1875,6 +1910,7 @@ pub(super) fn update(vm: &mut QlieVm, h: &mut dyn HostServices) -> Result<()> {
                     next_layer: &mut vm.next_layer,
                     next_image: &mut vm.next_image,
                     commands: &mut commands,
+                    layer_frames: &mut layer_frames,
                     active: 0,
                     canvas: vm.config.canvas,
                     random: if paused {
@@ -1891,7 +1927,7 @@ pub(super) fn update(vm: &mut QlieVm, h: &mut dyn HostServices) -> Result<()> {
                     message_alpha,
                     matte: None,
                     collision_pending: false,
-                    collision_regions: Vec::new(),
+                    collision_specs: Vec::new(),
                     collision_keys: Vec::new(),
                     collision_sources: Vec::new(),
                     direct_sample: false,
@@ -1906,30 +1942,58 @@ pub(super) fn update(vm: &mut QlieVm, h: &mut dyn HostServices) -> Result<()> {
                 0
             }
         };
-        if collision_pending {
-            //A native collision pass publishes one complete table. A subset
-            //whose sibling source is pending cannot replace a live gesture.
-            o.hit_bounds = previous_hit.0;
-            o.hit_mask = previous_hit.1;
-            o.hit_world_space = previous_hit.2;
-        } else if collision_pass {
-            o.hit_mask_job=None;
-            let mask=crysirror_scene::ui::WidgetHitMask::union(&collision_regions,
-                [0.,0.,vm.config.canvas[0]as f32,vm.config.canvas[1]as f32])?;
-            if let Some((bounds,mask))=mask {
-                o.hit_bounds=Some(bounds);o.hit_mask=Some(mask);o.hit_world_space=true;
-                let key=serde_json::to_string(&collision_keys)?;
-                if o.hit_mask_key.as_deref()!=Some(key.as_str()) {
-                    o.hit_mask_key=Some(key);
-                    let sources=serde_json::to_string(&collision_sources)?;
-                    let property=if o.hit_mask_plane_key.as_deref()==Some(sources.as_str()) {
-                        "prepared_hit_geometry_changed"
-                    } else { "prepared_hit_mask_changed" };
-                    o.hit_mask_plane_key=Some(sources);
-                    o.properties.insert(property.into(),vec![Value::Int(1)]);
+        if !collision_pending && collision_pass {
+            o.hit_mask_job = None;
+            if collision_specs.is_empty() {
+                o.hit_bounds = None;
+                o.hit_mask = None;
+                o.hit_mask_key = None;
+                o.hit_mask_plane_key = None;
+                o.hit_world_space = false;
+            } else if o.hit_mask_key.as_ref() != Some(&collision_keys) || o.hit_bounds.is_none() {
+                let canvas_rect = [0., 0., vm.config.canvas[0] as f32, vm.config.canvas[1] as f32];
+                let unit_plane = crysirror_scene::ui::WidgetHitMask {
+                    size: [1, 1],
+                    coverage: Arc::from([255u8]),
+                    threshold: 1,
+                    strict_bounds: false,
+                    source_from_local: None,
+                    regions: Vec::new(),
+                };
+                let mut collision_regions = Vec::with_capacity(collision_specs.len());
+                for spec in collision_specs {
+                    let projected = match spec {
+                        CollisionSpec::Rect(quad) => {
+                            unit_plane.projected_source(quad, canvas_rect)?
+                        }
+                        CollisionSpec::Image { source, quad } => {
+                            o.hit_mask_sources[&source].projected_source(quad, canvas_rect)?
+                        }
+                    };
+                    if let Some(region) = projected {
+                        collision_regions.push(region);
+                    }
                 }
-            } else {
-                o.hit_bounds=None;o.hit_mask=None;o.hit_mask_key=None;o.hit_mask_plane_key=None;
+                let mask = crysirror_scene::ui::WidgetHitMask::union(&collision_regions, canvas_rect)?;
+                if let Some((bounds, mask)) = mask {
+                    o.hit_bounds = Some(bounds);
+                    o.hit_mask = Some(mask);
+                    o.hit_world_space = true;
+                    o.hit_mask_key = Some(collision_keys);
+                    let property = if o.hit_mask_plane_key.as_ref() == Some(&collision_sources) {
+                        "prepared_hit_geometry_changed"
+                    } else {
+                        "prepared_hit_mask_changed"
+                    };
+                    o.hit_mask_plane_key = Some(collision_sources);
+                    o.properties.insert(property.into(), vec![Value::Int(1)]);
+                } else {
+                    o.hit_bounds = None;
+                    o.hit_mask = None;
+                    o.hit_mask_key = None;
+                    o.hit_mask_plane_key = None;
+                    o.hit_world_space = false;
+                }
             }
         }
         let retired: Vec<_> = o
@@ -1962,21 +2026,21 @@ pub(super) fn update(vm: &mut QlieVm, h: &mut dyn HostServices) -> Result<()> {
         }
         if matches!(o.kind.as_str(), "btn" | "sbtn") {
             let Some(bounds) = o.hit_bounds else {
-                if o.ui_registered {
+                if o.ui_registered && o.ui_visible != Some(false) {
                     ui.push(json!({"op":"set_visible","id":o.layer,"visible":false}));
+                    o.ui_visible = Some(false);
                 }
                 continue;
             };
-            let layer: serde_json::Value =
-                serde_json::from_slice(&h.query_engine(vm.client, EngineQuery::Layer(o.layer))?)?;
-            let x = layer["rect"][0].as_f64().context("QLIE UI position X")?;
-            let y = layer["rect"][1].as_f64().context("QLIE UI position Y")?;
-            let rect = [
-                bounds[0] + if o.hit_world_space {0.}else{x as f32},
-                bounds[1] + if o.hit_world_space {0.}else{y as f32},
-                bounds[2],
-                bounds[3],
-            ];
+            let rect = if o.hit_world_space {
+                bounds
+            } else {
+                let layer: serde_json::Value =
+                    serde_json::from_slice(&h.query_engine(vm.client, EngineQuery::Layer(o.layer))?)?;
+                let x = layer["rect"][0].as_f64().context("QLIE UI position X")? as f32;
+                let y = layer["rect"][1].as_f64().context("QLIE UI position Y")? as f32;
+                [bounds[0] + x, bounds[1] + y, bounds[2], bounds[3]]
+            };
             let group = o
                 .properties
                 .get("in")
@@ -1987,14 +2051,22 @@ pub(super) fn update(vm: &mut QlieVm, h: &mut dyn HostServices) -> Result<()> {
                 && !o.locked
                 && group & input_masks[usize::from(o.thread == ThreadKind::System)] != 0;
             if o.ui_registered {
-                ui.push(json!({"op":"set_visible","id":o.layer,"visible":o.visible}));
-                ui.push(json!({"op":"set_enabled","id":o.layer,"enabled":enabled}));
+                if o.ui_visible != Some(o.visible) {
+                    ui.push(json!({"op":"set_visible","id":o.layer,"visible":o.visible}));
+                    o.ui_visible = Some(o.visible);
+                }
+                if o.ui_enabled != Some(enabled) {
+                    ui.push(json!({"op":"set_enabled","id":o.layer,"enabled":enabled}));
+                    o.ui_enabled = Some(enabled);
+                }
                 if o.ui_rect != Some(rect) {
                     ui.push(json!({"op":"set_rect","id":o.layer,"rect":rect}));
                 }
             } else {
                 ui.push(json!({"op":"put","widget":{"id":o.layer,"parent":widget_roots[usize::from(o.thread == ThreadKind::System)],"rect":rect,"hit_mask":o.hit_mask,"z":o.position[2],"kind":"button","visible":o.visible,"enabled":enabled,"interaction_only":true}}));
                 o.ui_registered = true;
+                o.ui_visible = Some(o.visible);
+                o.ui_enabled = Some(enabled);
             }
             if o.properties.remove("prepared_hit_mask_changed").is_some() {
                 o.properties.remove("prepared_hit_geometry_changed");

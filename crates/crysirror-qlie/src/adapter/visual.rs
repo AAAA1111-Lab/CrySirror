@@ -3,6 +3,13 @@ use crysirror_core::{
     image_processing::ImageProcessState,
     service::{EngineQuery, MediaPhase, MediaRequest},
 };
+pub(super) fn is_movie_path(path: &str) -> bool {
+    [
+        ".ogv", ".ogm", ".avi", ".mp4", ".webm", ".mpg", ".mpeg", ".wmv",
+    ]
+    .iter()
+    .any(|ext| path.to_ascii_lowercase().ends_with(ext))
+}
 impl QlieVm {
     pub(super) fn property_easing(
         &self,
@@ -147,12 +154,7 @@ impl QlieVm {
         id: &str,
         path: &str,
     ) -> Result<bool> {
-        if [
-            ".ogv", ".ogm", ".avi", ".mp4", ".webm", ".mpg", ".mpeg", ".wmv",
-        ]
-        .iter()
-        .any(|ext| path.to_ascii_lowercase().ends_with(ext))
-        {
+        if is_movie_path(path) {
             return self.load_video_image(h, id, path);
         }
         if !self.objects[id].preparing {
@@ -466,10 +468,7 @@ impl QlieVm {
             if bytes.is_empty() {
                 return self.replace_image(h, id, requested, "");
             }
-            let movie = [".ogv", ".ogm", ".avi", ".mp4", ".webm", ".mpg", ".mpeg", ".wmv"]
-                .iter()
-                .any(|ext| path.to_ascii_lowercase().ends_with(ext));
-            if movie {
+            if is_movie_path(path) {
                 // A movie in an ABMP slot is a kind-7 member: the shared media
                 // decoder follows the slot's animation seek clock (render).
                 let o = self.objects.get_mut(id).unwrap();
@@ -563,18 +562,26 @@ impl QlieVm {
             // queue sorting. This root owns geometry, never a painter fence.
             json!([{"op":"put","layer":{"id":o.layer,"parent":parent,"rect":[o.position[0],o.position[1],self.config.canvas[0],self.config.canvas[1]],"order":[o.position[2],0],"visible":o.visible,"paint":{"kind":"group"}}},{"op":"set_depth","id":o.layer,"depth":null}])
         };
+        let visible = o.visible;
+        let enabled = o.thread == self.input_thread() && !o.locked && self.input_mask_allows(o);
         let ui = if o.ui_registered {
             json!([
-                {"op":"set_visible","id":o.layer,"visible":o.visible},
-                {"op":"set_enabled","id":o.layer,"enabled":o.thread==self.input_thread()&&!o.locked&&self.input_mask_allows(o)}
+                {"op":"set_visible","id":o.layer,"visible":visible},
+                {"op":"set_enabled","id":o.layer,"enabled":enabled}
             ])
         } else {
             json!([])
         };
+        let ui_registered = o.ui_registered;
         let fresh = !o.created;
         let batch = json!({"layers":layers,"ui":ui});
         self.submit(h, batch)?;
-        self.objects.get_mut(id).unwrap().created = true;
+        let o = self.objects.get_mut(id).unwrap();
+        o.created = true;
+        if ui_registered {
+            o.ui_visible = Some(visible);
+            o.ui_enabled = Some(enabled);
+        }
         if fresh {
             self.apply_alignment(h, id)?;
         }
