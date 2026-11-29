@@ -38,6 +38,7 @@ pub(crate) struct GpuTimings {
     pub dropped: u64,
     pub failures: u64,
     admitted: bool,
+    active: bool,
 }
 const MAX_TIMING_RENDERERS: usize = 4;
 static TIMING_RENDERERS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -122,11 +123,15 @@ impl GpuTimings {
         };
         Self {
             admitted,
+            active: !slots.is_empty(),
             marker,
             slots,
             dropped: 0,
             failures: 0,
         }
+    }
+    pub fn set_active(&mut self, active: bool) {
+        self.active = active && !self.slots.is_empty();
     }
     pub fn pending(&self) -> usize {
         self.slots
@@ -135,7 +140,7 @@ impl GpuTimings {
             .count()
     }
     pub fn enabled(&self) -> bool {
-        !self.slots.is_empty()
+        self.active && !self.slots.is_empty()
     }
     /// Controlled capture/shutdown only. Live frames never call this fence.
     pub fn finish_offline(&mut self, gpu: &Gpu) -> anyhow::Result<()> {
@@ -156,6 +161,9 @@ impl GpuTimings {
         Ok(())
     }
     pub fn poll(&mut self, gpu: &Gpu) -> anyhow::Result<()> {
+        if !self.active && self.pending() == 0 {
+            return Ok(());
+        }
         gpu.device.poll(wgpu::PollType::Poll)?;
         for s in &mut self.slots {
             if let Some(receiver) = &s.completed {
@@ -230,6 +238,9 @@ impl GpuTimings {
         p: Profiler,
         frame: u64,
     ) -> Option<usize> {
+        if !self.active {
+            return None;
+        }
         let Some(i) = self
             .slots
             .iter()

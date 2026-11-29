@@ -12,6 +12,8 @@ struct FrameTex {
     render: wgpu::TextureView,
     /// Raw (non-sRGB) view: the wipe samples gamma-encoded bytes.
     raw: wgpu::TextureView,
+    present_render: wgpu::BindGroup,
+    present_raw: wgpu::BindGroup,
 }
 struct Frames {
     size: [u32; 2],
@@ -261,14 +263,36 @@ impl Transitions {
             format: Some(self.raw_format),
             ..Default::default()
         });
+        let present_render = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("present render"),
+            layout: &self.present_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::TextureView(&render),
+            }],
+        });
+        let present_raw = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("present raw"),
+            layout: &self.present_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::TextureView(&raw),
+            }],
+        });
         FrameTex {
             texture,
             render,
             raw,
+            present_render,
+            present_raw,
         }
     }
-    /// The view this frame composes into.
-    pub(crate) fn begin(&mut self, device: &wgpu::Device, size: [u32; 2]) -> &wgpu::TextureView {
+    /// The sRGB and raw views this frame composes into.
+    pub(crate) fn begin_views(
+        &mut self,
+        device: &wgpu::Device,
+        size: [u32; 2],
+    ) -> (&wgpu::TextureView, &wgpu::TextureView) {
         if self.frames.as_ref().map_or(true, |f| f.size != size) {
             self.frames = Some(Frames {
                 size,
@@ -279,7 +303,12 @@ impl Transitions {
             });
         }
         let f = self.frames.as_ref().unwrap();
-        &f.tex[1 - f.last].render
+        let cur = 1 - f.last;
+        (&f.tex[cur].render, &f.tex[cur].raw)
+    }
+    /// The view this frame composes into.
+    pub(crate) fn begin(&mut self, device: &wgpu::Device, size: [u32; 2]) -> &wgpu::TextureView {
+        self.begin_views(device, size).0
     }
     /// The texture behind `begin`'s view, for `Paint::Backdrop`, with its formats.
     pub(crate) fn composing(&self) -> Option<(wgpu::Texture, wgpu::TextureFormat, wgpu::TextureFormat)> {
@@ -332,7 +361,7 @@ impl Transitions {
     ) {
         let f = self.frames.as_mut().expect("begin() before finish()");
         let cur = 1 - f.last;
-        let present_src;
+        let present_bind;
         let pipeline;
         match transition {
             Some(t) => {
@@ -432,22 +461,14 @@ impl Transitions {
                 pass.set_bind_group(0, &bind, &[]);
                 pass.draw(0..3, 0..1);
                 drop(pass);
-                present_src = &f.out.raw;
+                present_bind = &f.out.present_raw;
                 pipeline = &self.decode_pipeline;
             }
             None => {
-                present_src = &f.tex[cur].render;
+                present_bind = &f.tex[cur].present_render;
                 pipeline = &self.copy_pipeline;
             }
         }
-        let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("present"),
-            layout: &self.present_layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: wgpu::BindingResource::TextureView(present_src),
-            }],
-        });
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor { multiview_mask: None,
             label: Some("present"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment { depth_slice: None,
@@ -463,7 +484,7 @@ impl Transitions {
             occlusion_query_set: None,
         });
         pass.set_pipeline(pipeline);
-        pass.set_bind_group(0, &bind, &[]);
+        pass.set_bind_group(0, present_bind, &[]);
         pass.draw(0..3, 0..1);
         drop(pass);
         // Outside a transition the frame just shown becomes the retained old scene.

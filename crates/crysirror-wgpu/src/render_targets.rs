@@ -187,13 +187,18 @@ impl Renderer {
                     },
                 ],
             });
+        let id = self.next_tex_id();
         self.textures.insert(
             key,
             Texture {
+                id,
                 texture,
                 view,
                 bind,
+                raw_bind: None,
+                raw_view: None,
                 bytes,
+                opaque: false,
             },
         );
         Ok(())

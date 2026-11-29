@@ -7,7 +7,7 @@ const UNBOUNDED: [f32; 4] = [-1e20, -1e20, 1e20, 1e20];
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 pub(crate) struct LayerVertex {
-    position: [f32; 4],
+    pub(crate) position: [f32; 4],
     uv: [f32; 2],
     pub(crate) color: [f32; 4],
     pub(crate) filter: f32,
@@ -115,5 +115,17 @@ pub(crate) fn mesh_vertex(
         uv:v.uv,
         color:std::array::from_fn(|i|v.color[i]*tint[i]),
         filter, sample_bounds:UNBOUNDED, clip_rect,
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn test_vertex(position: [f32; 4]) -> LayerVertex {
+    LayerVertex {
+        position,
+        uv: [0.0, 0.0],
+        color: [1.0; 4],
+        filter: 0.0,
+        sample_bounds: [0.0; 4],
+        clip_rect: [0.0; 4],
     }
 }
