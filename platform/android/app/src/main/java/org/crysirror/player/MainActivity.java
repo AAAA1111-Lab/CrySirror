@@ -28,6 +28,8 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
     private long session;
     private SurfaceHolder activeSurface;
     private SurfaceView activeView;
+    /// Buffer size currently driving the render surface, in pixels.
+    private int bufferWidth, bufferHeight;
     private static final class SurfaceBinding {long session, generation;}
     private final java.util.IdentityHashMap<SurfaceHolder,SurfaceBinding> surfaces=new java.util.IdentityHashMap<>();
     private boolean resumed;
@@ -318,30 +320,35 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
         super.onWindowFocusChanged(hasFocus);
         if(hasFocus)applySystemBars();
     }
+    /// Stretch the SurfaceView so its capped buffer covers the whole window.
+    /// The compositor presents a fixed-size buffer at its own pixel size, so the
+    /// view itself has to grow by the inverse factor.
+    void applyBufferScale() {
+        if(activeView==null || bufferWidth<=0 || bufferHeight<=0) return;
+        int viewW=activeView.getWidth(), viewH=activeView.getHeight();
+        if(viewW<=0 || viewH<=0) return;
+        activeView.setPivotX(0f);
+        activeView.setPivotY(0f);
+        activeView.setScaleX((float)viewW/bufferWidth);
+        activeView.setScaleY((float)viewH/bufferHeight);
+    }
     @Override public void surfaceCreated(SurfaceHolder holder) {if(holder==activeSurface)surfaces.put(holder,new SurfaceBinding());}
     @Override public void surfaceChanged(SurfaceHolder holder,int format,int width,int height) {
         if(!playing || holder!=activeSurface) return;
-        // Cap the render buffer, then scale it back up to the view. A fixed-size
-        // buffer is presented at its own pixel size, so on a smaller-than-1:1
-        // screen it otherwise covers only part of the window.
+        // Cap the render buffer, then stretch the view so the capped buffer still
+        // fills the window. setFixedSize shrinks the composited layer, not just
+        // the render target, so without the stretch the picture sits 1:1 in a
+        // corner.
         int max=Math.max(width,height);
         if(max>RENDER_LONG_EDGE_CAP){
             int cw=(int)Math.round(width*(double)RENDER_LONG_EDGE_CAP/max);int ch=(int)Math.round(height*(double)RENDER_LONG_EDGE_CAP/max);
             holder.setFixedSize(cw-(cw&1),ch-(ch&1));
+            // Remember the buffer size actually in use.
+            bufferWidth=cw-(cw&1);bufferHeight=ch-(ch&1);
             return;
         }
-        // The buffer is capped above; present it across the whole window. A
-        // fixed-size buffer is composited 1:1 at its own pixel size, so on a
-        // larger display the game otherwise occupied a corner of the screen.
-        if(activeView!=null) {
-            int viewW=activeView.getWidth(),viewH=activeView.getHeight();
-            if(viewW>0 && viewH>0 && width>0 && height>0) {
-                activeView.setScaleX((float)viewW/width);
-                activeView.setScaleY((float)viewH/height);
-                activeView.setPivotX(0f);
-                activeView.setPivotY(0f);
-            }
-        }
+        bufferWidth=width;bufferHeight=height;
+        applyBufferScale();
         SurfaceBinding binding=surfaces.get(holder);
         if(binding==null) {binding=new SurfaceBinding();surfaces.put(holder,binding);}
         if(session==0) {
