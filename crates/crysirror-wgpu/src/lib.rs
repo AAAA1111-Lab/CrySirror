@@ -45,7 +45,7 @@ use geometry::{Vertex2d, Vertex3d, Viewport};
 use std::{
     collections::{BTreeMap, BTreeSet},
     ops::Range,
-    sync::{mpsc, Arc},
+    sync::{mpsc, Arc, OnceLock},
 };
 use wgpu::util::DeviceExt;
 
@@ -53,6 +53,43 @@ pub struct Gpu {
     pub adapter: wgpu::Adapter,
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
+    /// Driver-level pipeline compilation cache (Vulkan VkPipelineCache),
+    /// populated from host-provided persisted data. Cuts the multi-second
+    /// runtime shader compiles on drivers like Adreno.
+    pub pipeline_cache: Option<wgpu::PipelineCache>,
+}
+static PIPELINE_CACHE_DATA: OnceLock<Option<Vec<u8>>> = OnceLock::new();
+static PIPELINE_CACHE_PATH: OnceLock<Option<std::path::PathBuf>> = OnceLock::new();
+/// Host-provided persisted pipeline cache data and its save path. Call once
+/// before the Gpu is created; absent configuration leaves pipelines uncached.
+pub fn configure_pipeline_cache(data: Option<Vec<u8>>, path: Option<std::path::PathBuf>) {
+    let _ = PIPELINE_CACHE_DATA.set(data);
+    let _ = PIPELINE_CACHE_PATH.set(path);
+}
+pub fn pipeline_cache_path() -> Option<std::path::PathBuf> {
+    PIPELINE_CACHE_PATH.get().cloned().flatten()
+}
+#[allow(unsafe_code)] // SAFETY: the bytes were produced by PipelineCache::get_data() of this same backend in a previous run and stored by our own host.
+fn pipeline_cache_for(device: &wgpu::Device) -> Option<wgpu::PipelineCache> {
+    let data = PIPELINE_CACHE_DATA.get().cloned().flatten()?;
+    Some(unsafe {
+        device.create_pipeline_cache(&wgpu::PipelineCacheDescriptor {
+            label: Some("crysirror pipeline cache"),
+            data: Some(&data),
+            fallback: true,
+        })
+    })
+}
+/// Persist the driver-compiled pipeline cache once the host's pipelines exist.
+pub fn save_pipeline_cache(gpu: &Gpu) {
+    use std::io::Write as _;
+    let Some(path) = pipeline_cache_path() else { return };
+    let Some(data) = gpu.pipeline_cache.as_ref().and_then(|c| c.get_data()) else {
+        return;
+    };
+    if let Ok(mut f) = std::fs::File::create(&path) {
+        let _ = f.write_all(&data);
+    }
 }
 // The only unsafe operation in this renderer is the upstream experimental-API
 // consent token. It never bypasses shader/AS validation or introduces pointers.
@@ -166,10 +203,12 @@ impl Gpu {
                 ..Default::default()
             })
             .await?;
+        let pipeline_cache = pipeline_cache_for(&device);
         let gpu = Self {
             adapter,
             device,
             queue,
+            pipeline_cache,
         };
         gpu.capabilities()
             .require(path)
@@ -614,7 +653,7 @@ impl DrawPipelines {
                     fixed(wgpu::BlendFactor::One,wgpu::BlendFactor::One))
             } else {(color,alpha)};
             d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                cache: None,
+                cache: gpu.pipeline_cache.as_ref(),
                 label: Some("layer compositing"),
                 layout: Some(if filtered {
                     &filtered_layout
@@ -675,7 +714,7 @@ impl DrawPipelines {
             force_source_opaque:false,force_output_opaque:false,
         },true,false);
         let mesh_pipeline = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            cache: None,
+            cache: gpu.pipeline_cache.as_ref(),
             label: Some("3D opaque"),
             layout: Some(&mesh_layout),
             vertex: wgpu::VertexState {
@@ -710,7 +749,7 @@ impl DrawPipelines {
             multiview_mask: None,
         });
         let ray_composite_pipeline = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            cache: None,
+            cache: gpu.pipeline_cache.as_ref(),
             label: Some("replace raytraced color"),
             layout: Some(&quad_layout),
             vertex: wgpu::VertexState {
