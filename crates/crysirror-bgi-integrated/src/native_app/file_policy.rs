@@ -1137,10 +1137,6 @@ impl FilePolicy {
             resource: resource.canonicalize()?,
             user: user.canonicalize()?,
             media_marker: None,
-            // The network field only exists with nfs/smb enabled (see the
-            // struct definition); this constructor also compiles without them.
-            #[cfg(any(feature = "nfs", feature = "smb"))]
-            network: None,
             windows: std::sync::Arc::new(roots),
         })
     }
