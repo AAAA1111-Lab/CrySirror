@@ -1376,6 +1376,9 @@ fn update_bars(
             _ => {
                 // Native scrollbars without loaded parts simply do not
                 // present; treating the state as fatal ends the whole VM.
+                if bar.ui_registered {
+                    ui.push(json!({"op":"set_visible","id":bar.layer,"visible":false}));
+                }
                 log::warn!(
                     "QLIE scrollbar {id} without loaded parts ({}); skipping presentation",
                     bar.properties
@@ -1396,11 +1399,17 @@ fn update_bars(
             continue;
         }
         let Some(thumb_object) = vm.objects.get(&thumb_id) else {
+            if bar.ui_registered {
+                ui.push(json!({"op":"set_visible","id":bar.layer,"visible":false}));
+            }
             log::warn!("QLIE scrollbar {id} thumb object {thumb_id} retired; skipping");
             continue;
         };
         let thumb = image_extent(thumb_object);
         let Some(track_object) = vm.objects.get(&track_id) else {
+            if bar.ui_registered {
+                ui.push(json!({"op":"set_visible","id":bar.layer,"visible":false}));
+            }
             log::warn!("QLIE scrollbar {id} track object {track_id} retired; skipping");
             continue;
         };

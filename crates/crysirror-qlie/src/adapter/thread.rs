@@ -233,16 +233,18 @@ impl QlieVm {
         if check_locks && locks & callback.lock_mask() != 0 {
             return Ok(());
         }
-        // An action with no explicit label and no default entry either drives a
-        // host-side toggle (view/auto/skip/scenereturn/minimize) or has no script
-        // behind it at all. Neither can be entered as a script label, so the
-        // native dispatcher ignores them silently: a key bound to "view" without
-        // a body must not fail the whole scene, which is what a bare
-        // `default_label()` unwrap did when a back gesture released.
+        // A recognized host-side action with no explicit label (view/auto/skip/...)
+        // has no script entry to jump to, so dispatch skips it instead of failing
+        // the scene (e.g. back-gesture releasing a key bound to "view"). Unknown
+        // actions with no label still fail visibly so typos cannot hide silently.
         let label = if callback.label.is_empty() {
             match callback.default_label() {
                 Some(label) => label,
-                None => return Ok(()),
+                None if callback.is_host_action() => return Ok(()),
+                None => anyhow::bail!(
+                    "unsupported QLIE native input action {} without a script entry",
+                    callback.action
+                ),
             }
         } else {
             &callback.label
