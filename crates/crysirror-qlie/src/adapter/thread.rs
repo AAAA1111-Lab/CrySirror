@@ -440,14 +440,26 @@ impl QlieVm {
         thread: ThreadKind,
         active: bool,
     ) -> Result<()> {
-        let commands = self
+        let updates = self
             .objects
-            .values()
-            .filter(|o| o.thread == thread && o.ui_registered)
-            .map(|o| json!({"op":"set_enabled","id":o.layer,"enabled":active&&!o.locked&&self.input_mask_allows(o)}))
+            .iter()
+            .filter(|(_, o)| o.thread == thread && o.ui_registered)
+            .map(|(id, o)| {
+                let enabled = active && !o.locked && self.input_mask_allows(o);
+                (id.clone(), o.layer, enabled)
+            })
+            .collect::<Vec<_>>();
+        let commands = updates
+            .iter()
+            .map(|(_, layer, enabled)| json!({"op":"set_enabled","id":layer,"enabled":enabled}))
             .collect::<Vec<_>>();
         if !commands.is_empty() {
             self.submit(h, json!({"ui":commands}))?;
+            for (id, _, enabled) in updates {
+                if let Some(o) = self.objects.get_mut(&id) {
+                    o.ui_enabled = Some(enabled);
+                }
+            }
         }
         Ok(())
     }

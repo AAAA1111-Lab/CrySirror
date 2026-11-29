@@ -195,7 +195,13 @@ impl QlieVm {
                 }
                 if o.ui_registered {
                     let layer = o.layer;
-                    self.submit(h,json!({"ui":[{"op":"set_value","id":layer,"value":if max==0 {0.} else {value as f32/max as f32}}]}))?;
+                    let slider_value = if max == 0 {
+                        0.
+                    } else {
+                        value as f32 / max as f32
+                    };
+                    o.ui_bar_value = Some(slider_value);
+                    self.submit(h,json!({"ui":[{"op":"set_value","id":layer,"value":slider_value}]}))?;
                 }
             }
             "?v" | "?vi" | "?mv" | "?vt" => {
