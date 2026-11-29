@@ -45,6 +45,22 @@ pub fn decode_text(bytes: &[u8]) -> Result<String> {
             .context("QLIE CP932 source")
     }
 }
+/// Chinese repacks often transcode loose (non-packed) filenames from CP932
+/// bytes to GBK while packed scripts keep the original names, leaving movie
+/// and asset lookups facing a mojibake spelling. Returns the corresponding
+/// transcoded spelling, or None when the name does not round-trip CP932 or
+/// the transcoding is a no-op.
+pub fn gbk_filename(name: &str) -> Option<String> {
+    let (bytes, _, had_errors) = encoding_rs::SHIFT_JIS.encode(name);
+    if had_errors {
+        return None;
+    }
+    let (decoded, _, _) = encoding_rs::GBK.decode(&bytes);
+    if decoded == name {
+        return None;
+    }
+    Some(decoded.into_owned())
+}
 /// Commas inside quoted strings, expressions or array subscripts are data.
 pub fn arguments(source: &str) -> Result<Vec<String>> {
     let mut quote = false;
