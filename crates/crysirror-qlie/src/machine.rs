@@ -62,6 +62,9 @@ pub struct Machine {
     pub executed: u64,
     next_object: u32,
     transient: BTreeSet<String>,
+    /// Undeclared `\garr` names already reported; answering zero extents is a
+    /// compatibility choice, not something to log on every loop iteration.
+    undeclared_arrays_warned: BTreeSet<String>,
     next_transient: u64,
     suspended_game: Option<ExecutionContext>,
 }
@@ -97,6 +100,7 @@ impl Machine {
             executed: 0,
             next_object: 0,
             transient: BTreeSet::new(),
+            undeclared_arrays_warned: BTreeSet::new(),
             next_transient: 0,
             suspended_game: None,
         };
@@ -1008,7 +1012,18 @@ impl Machine {
                         } else {
                             key.clone()
                         };
-                        let value = self.value(&key)?;
+                        // `init` resets a declared cell to its type default. A
+                        // name that no bank declares is not resettable, and
+                        // native runs it without complaint. Skipping it also
+                        // keeps a later `gvar,str` free to declare the real
+                        // kind, which a fabricated int cell would pin to int.
+                        let Some(value) = (match self.value(&key) {
+                            Ok(value) => Some(value),
+                            Err(error) if is_undefined_variable(&error) => None,
+                            Err(error) => return Err(error),
+                        }) else {
+                            continue;
+                        };
                         ensure!(
                             !matches!(&value,Value::Text(id) if self.object_types.contains_key(id)),
                             "QLIE object init requires its semantic method"
@@ -1321,20 +1336,39 @@ impl Machine {
             "garr" => {
                 ensure!(a.len() == 1, "QLIE array extent query ABI");
                 let key = a[0].split('[').next().unwrap().trim().to_ascii_lowercase();
-                ensure!(
-                    self.frame.locals.contains_key(&key)
-                        || self.frame.arrays.contains_key(&key)
-                        || self.global_contains(&key)
-                        || self.global_array_extent(&key).is_some(),
-                    "QLIE array not declared"
-                );
-                let shape = self
-                    .frame_array_shape(&self.frame, &key)
-                    .unwrap_or_else(|| vec![1]);
+                // A query, not a declaration: scripts test `ResultInt[0]>0`
+                // to check whether an optional array exists, including names
+                // never declared in any bank. An undeclared name therefore
+                // answers zero extents instead of aborting the script.
+                let shape = self.frame_array_shape(&self.frame, &key);
+                if shape.is_none() && self.undeclared_arrays_warned.insert(key.clone()) {
+                    // The answer stays zero extents, but each distinct
+                    // undeclared name is logged once so a missing declaration
+                    // that matters is visible.
+                    let line = self
+                        .programs
+                        .get(&self.frame.path)
+                        .and_then(|p| p.code.get(self.frame.pc))
+                        .map(|i| i.line)
+                        .unwrap_or(0);
+                    log::warn!(
+                        "QLIE {}:{line} pc={}: \\garr {key} is undeclared; answering zero extents",
+                        self.frame.path,
+                        self.frame.pc
+                    );
+                }
                 for index in 0..4 {
+                    // Extent 0 reports "not an array" to the caller's `>0`
+                    // test. A fabricated 1 would claim a one-slot array and
+                    // send the save screen down the wrong branch.
                     self.result(
                         index,
-                        Value::Int(shape.iter().rev().nth(index).copied().unwrap_or(1) as i32),
+                        Value::Int(
+                            shape
+                                .as_ref()
+                                .and_then(|s| s.iter().rev().nth(index).copied())
+                                .unwrap_or(0) as i32,
+                        ),
                     );
                 }
             }
@@ -1344,6 +1378,11 @@ impl Machine {
         self.executed += 1;
         Ok(true)
     }
+}
+
+/// True when an error is this crate's "variable is not declared" report.
+fn is_undefined_variable(error: &anyhow::Error) -> bool {
+    error.to_string().starts_with("undefined QLIE variable ")
 }
 
 /// Assignment is a single top-level '='. Native cal also accepts ordinary
@@ -1376,4 +1415,124 @@ fn assignment_parts(source: &str) -> Option<(&str, &str)> {
 fn trace_enabled() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("QLIE_TRACE").is_some())
+}
+
+#[cfg(test)]
+mod init_cell_tests {
+    use super::*;
+
+    fn machine(source: &str) -> Machine {
+        let program = Program::parse_text("test.s", source).expect("parse");
+        let programs = BTreeMap::from([("test.s".to_owned(), Arc::new(program))]);
+        Machine::new(programs, "test.s").expect("machine")
+    }
+
+    fn declare(machine: &mut Machine, op: &str, kind: &str, name: &str) {
+        machine
+            .control(&Instruction {
+                op: op.into(),
+                args: vec![kind.into(), name.into()],
+                line: 1,
+                end: None,
+                alternate: None,
+                preprocess: true,
+            })
+            .expect("declare");
+    }
+
+    fn init(machine: &mut Machine, name: &str) -> Result<()> {
+        let key = machine.key(name)?;
+        machine
+            .control(&Instruction {
+                op: "init".into(),
+                args: vec![key],
+                line: 1,
+                end: None,
+                alternate: None,
+                preprocess: true,
+            })
+            .map(|_| ())
+    }
+
+    /// `init` resets declared cells to their type default and leaves any
+    /// undeclared name alone.
+    #[test]
+    fn init_resets_declared_cells_and_ignores_unknown_ones() {
+        let mut m = machine("@@top\n\ret\n");
+        declare(&mut m, "gvar", "str", "_Route");
+        declare(&mut m, "gvar", "int", "_Count");
+        m.cal("_Route=\"a/b.s\",_Count=7").expect("seed values");
+
+        init(&mut m, "_Route").expect("route init");
+        init(&mut m, "UnregisteredFlag").expect("stray init");
+        init(&mut m, "_Count").expect("count init");
+
+        assert_eq!(m.value("_Route").expect("route"), Value::Text(String::new()));
+        assert_eq!(m.value("_Count").expect("count"), Value::Int(0));
+        assert!(is_undefined_variable(&m.value("UnregisteredFlag").unwrap_err()));
+    }
+
+    /// The stray name must not pin a kind: a later `gvar,str` still declares a
+    /// string, which a fabricated int cell from `init` would have shadowed.
+    #[test]
+    fn an_ignored_name_still_takes_its_real_kind_later() {
+        let mut m = machine("@@top\n\ret\n");
+        init(&mut m, "UnregisteredFlag").expect("init");
+        declare(&mut m, "gvar", "str", "UnregisteredFlag");
+        assert_eq!(
+            m.value("UnregisteredFlag").expect("value"),
+            Value::Text(String::new())
+        );
+    }
+
+    fn garr(machine: &mut Machine, name: &str) -> [i32; 4] {
+        machine
+            .control(&Instruction {
+                op: "garr".into(),
+                args: vec![name.into()],
+                line: 1,
+                end: None,
+                alternate: None,
+                preprocess: true,
+            })
+            .expect("garr");
+        std::array::from_fn(|i| machine.value(&format!("ResultInt[{i}]")).unwrap().integer().unwrap())
+    }
+
+    /// Queries on undeclared arrays return zero extents so callers branching on
+    /// `ResultInt[0]>0` take the absent branch rather than aborting.
+    #[test]
+    fn an_undeclared_array_extent_is_zero() {
+        let mut m = machine("@@top\n\ret\n");
+        assert_eq!(garr(&mut m, "OptionalButtons"), [0, 0, 0, 0]);
+    }
+
+    /// A declared array keeps reporting its real extent.
+    #[test]
+    fn a_declared_array_extent_is_unchanged() {
+        let mut m = machine("@@top\n\ret\n");
+        m.control(&Instruction {
+            op: "gvar".into(),
+            args: vec!["int".into(), "Flag[8]".into()],
+            line: 1,
+            end: None,
+            alternate: None,
+            preprocess: true,
+        })
+        .expect("declare array");
+        assert_eq!(garr(&mut m, "Flag"), [8, 0, 0, 0]);
+    }
+
+    /// Only this crate's own "not declared" report is recoverable; every other
+    /// failure must still surface from `init`.
+    #[test]
+    fn only_the_declaration_report_is_recoverable() {
+        let missing = anyhow::anyhow!("undefined QLIE variable unregistered_flag");
+        assert!(is_undefined_variable(&missing));
+
+        let other = anyhow::anyhow!("unsupported QLIE variable type obj");
+        assert!(!is_undefined_variable(&other));
+        let io = anyhow::anyhow!("QLIE script_fileloaderror: x.png");
+        assert!(!is_undefined_variable(&io));
+    }
 }

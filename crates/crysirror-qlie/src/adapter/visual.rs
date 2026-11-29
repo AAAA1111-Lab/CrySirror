@@ -3,6 +3,13 @@ use crysirror_core::{
     image_processing::ImageProcessState,
     service::{EngineQuery, MediaPhase, MediaRequest},
 };
+pub(super) fn is_movie_path(path: &str) -> bool {
+    [
+        ".ogv", ".ogm", ".avi", ".mp4", ".webm", ".mpg", ".mpeg", ".wmv",
+    ]
+    .iter()
+    .any(|ext| path.to_ascii_lowercase().ends_with(ext))
+}
 impl QlieVm {
     pub(super) fn property_easing(
         &self,
@@ -147,12 +154,7 @@ impl QlieVm {
         id: &str,
         path: &str,
     ) -> Result<bool> {
-        if [
-            ".ogv", ".ogm", ".avi", ".mp4", ".webm", ".mpg", ".mpeg", ".wmv",
-        ]
-        .iter()
-        .any(|ext| path.to_ascii_lowercase().ends_with(ext))
-        {
+        if is_movie_path(path) {
             return self.load_video_image(h, id, path);
         }
         if !self.objects[id].preparing {
@@ -400,12 +402,15 @@ impl QlieVm {
     ) -> Result<bool> {
         ensure!(index < 256, "QLIE image replacement index");
         let requested = index;
+        // `n` in `\li,n,path` is the slot number and may exceed the animation
+        // bundle length when scripts bind extra slots into a smaller bundle.
+        // The object keeps one image per slot and grows the array on demand
+        // below, so a member only decides what already exists.
         let index = if let Some(bundle) = &self.objects[id].bundle {
-            bundle
-                .images
-                .get(index)
-                .context("QLIE native image slot")?
-                .slot
+            match bundle.images.get(index) {
+                Some(member) => member.slot,
+                None => index,
+            }
         } else {
             index
         };
@@ -463,10 +468,7 @@ impl QlieVm {
             if bytes.is_empty() {
                 return self.replace_image(h, id, requested, "");
             }
-            let movie = [".ogv", ".ogm", ".avi", ".mp4", ".webm", ".mpg", ".mpeg", ".wmv"]
-                .iter()
-                .any(|ext| path.to_ascii_lowercase().ends_with(ext));
-            if movie {
+            if is_movie_path(path) {
                 // A movie in an ABMP slot is a kind-7 member: the shared media
                 // decoder follows the slot's animation seek clock (render).
                 let o = self.objects.get_mut(id).unwrap();

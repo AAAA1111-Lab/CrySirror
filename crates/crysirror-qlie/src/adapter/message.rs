@@ -271,6 +271,7 @@ fn markup(
     message: &mut Message,
     text: &str,
     fonts: &BTreeMap<i32, FontSlot>,
+    context: &str,
 ) -> Result<()> {
     let mut rest = text;
     while !rest.is_empty() {
@@ -368,6 +369,16 @@ fn markup(
                 glyphs(h, message, &character.to_string())?;
             }
             "spd" => message.style.interval = n(1, message.defaults.interval as i32)?.max(0) as u64,
+            // Some scripts emit [w,200] immediately before [spd,100] at the
+            // head of a page. The native handler for this opcode is not
+            // established, and the shared reveal clock interpolates one rate
+            // per run with no per-glyph hold, so the tag contributes no glyph
+            // and no rate here. Aborting the scene over an unknown timing tag
+            // would lose the whole page. Evidence is unconfirmed: log the
+            // skip so a later pass can converge on the real behaviour.
+            "w" => {
+                log::warn!("QLIE {context}: ignoring unhandled [{}] timing tag", body);
+            }
             "b" => {
                 let bold = n(1, 1)? != 0;
                 message.style.bold = bold;
@@ -539,7 +550,11 @@ impl QlieVm {
                     msg.text.push_str(&text);
                 }
                 let before = msg.glyphs.len();
-                markup(h, msg, &text, &fonts)?;
+                let context = format!(
+                    "{}:{} pc={} \\{}",
+                    m.frame.path, ins.line, m.frame.pc, ins.op
+                );
+                markup(h, msg, &text, &fonts, &context)?;
                 let added = msg.glyphs.len().saturating_sub(before);
                 let auto = self.objects[id]
                     .properties

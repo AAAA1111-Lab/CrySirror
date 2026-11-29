@@ -61,10 +61,20 @@ impl QlieVm {
     /// Source reader's current directory, then root, then insertion-ordered
     /// search directories. 6CC2FC uses first success, not reverse insertion.
     pub(super) fn resource_candidates(&self, m: &Machine, name: &str) -> Result<Vec<String>> {
-        ensure!(
-            !name.is_empty() && name.len() <= 65536,
-            "QLIE resource name limit"
-        );
+        // An empty name names no resource. QLIE scripts routinely probe an
+        // optional file through a string variable that is empty on some paths
+        // (layout.s does exactly that), and the native reader answers "not
+        // found" for the caller to branch on. Returning no candidates keeps
+        // that outcome without aborting the scene.
+        if name.is_empty() {
+            log::debug!(
+                "QLIE empty resource name probed at {} pc={}",
+                m.frame.path,
+                m.frame.pc
+            );
+            return Ok(Vec::new());
+        }
+        ensure!(name.len() <= 65536, "QLIE resource name limit ({name:?})");
         // Validate the request separately: joining it to an existing directory
         // must never turn an absolute/drive path into a capability-relative one.
         ensure!(
@@ -147,6 +157,20 @@ impl QlieVm {
         match op {
             "l" => {
                 let requested = argument()?.text();
+                // An empty name names no resource. QLIE scripts probe optional
+                // files through a variable that may be empty; the native reader
+                // answers "not found" and leaves the object empty instead of
+                // aborting the scene, so clear it exactly like `i` does and let
+                // the script branch on the object.
+                if requested.is_empty() {
+                    let object = self
+                        .objects
+                        .get_mut(id)
+                        .context("QLIE file object absent")?;
+                    object.lines.clear();
+                    object.asset = None;
+                    return Ok(true);
+                }
                 let owner = (
                     id.to_owned(),
                     m.frame.path.clone(),

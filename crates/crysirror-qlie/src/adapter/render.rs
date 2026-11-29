@@ -1371,8 +1371,26 @@ fn update_bars(
                 .and_then(|v| v.first())
                 .map(Value::text)
         };
-        let thumb_id = child("thumb").context("QLIE scrollbar has no thumb resource")?;
-        let track_id = child("track").context("QLIE scrollbar has no track resource")?;
+        let (thumb_id, track_id) = match (child("thumb"), child("track")) {
+            (Some(thumb), Some(track)) => (thumb, track),
+            _ => {
+                // Native scrollbars without loaded parts simply do not
+                // present; treating the state as fatal ends the whole VM.
+                if bar.ui_registered {
+                    ui.push(json!({"op":"set_visible","id":bar.layer,"visible":false}));
+                }
+                log::warn!(
+                    "QLIE scrollbar {id} without loaded parts ({}); skipping presentation",
+                    bar.properties
+                        .keys()
+                        .filter(|k| k.starts_with("bar/"))
+                        .cloned()
+                        .collect::<Vec<_>>()
+                        .join(",")
+                );
+                continue;
+            }
+        };
         let fill_id = child("fill");
         if !bar.visible {
             if bar.ui_registered {
@@ -1380,16 +1398,22 @@ fn update_bars(
             }
             continue;
         }
-        let thumb = image_extent(
-            vm.objects
-                .get(&thumb_id)
-                .context("QLIE scrollbar thumb object")?,
-        );
-        let track = image_extent(
-            vm.objects
-                .get(&track_id)
-                .context("QLIE scrollbar track object")?,
-        );
+        let Some(thumb_object) = vm.objects.get(&thumb_id) else {
+            if bar.ui_registered {
+                ui.push(json!({"op":"set_visible","id":bar.layer,"visible":false}));
+            }
+            log::warn!("QLIE scrollbar {id} thumb object {thumb_id} retired; skipping");
+            continue;
+        };
+        let thumb = image_extent(thumb_object);
+        let Some(track_object) = vm.objects.get(&track_id) else {
+            if bar.ui_registered {
+                ui.push(json!({"op":"set_visible","id":bar.layer,"visible":false}));
+            }
+            log::warn!("QLIE scrollbar {id} track object {track_id} retired; skipping");
+            continue;
+        };
+        let track = image_extent(track_object);
         // A zero declared thumb canvas is deliberate: scroll_button.b
         //uses a centered32px image with logical0x0, so the endpoint center
         //can reach both edges of the track. Native6A4050 keeps those zeros.

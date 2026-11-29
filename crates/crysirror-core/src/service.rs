@@ -2710,9 +2710,45 @@ pub mod buttons {
             0x56 => KEY_V,
             0x57 => KEY_W,
             0x5a => KEY_Z,
+            // The side-specific modifier VKs are the same logical key: this
+            // profile has one SHIFT/CTRL/ALT bit and the QLIE key table's
+            // modifier exemption (0x10..=0x12 | 0xA0..=0xA5) treats them alike.
+            // Leaving them unmapped failed the reader on a bound 0xA0.
+            0xa0 | 0xa1 => SHIFT,
+            0xa2 | 0xa3 => CTRL,
+            0xa4 | 0xa5 => ALT,
             0x70..=0x7b => F1 << (code - 0x70),
             _ => return None,
         })
+    }
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        /// A QLIE key table may bind either side's modifier VK (for example
+        /// 0xA0). This profile has one bit per logical modifier, so both sides
+        /// resolve instead of failing the reader on a legal binding.
+        #[test]
+        fn both_sides_of_a_modifier_resolve_to_its_bit() {
+            for code in [0x10, 0xa0, 0xa1] {
+                assert_eq!(windows_virtual_key(code), Some(SHIFT));
+            }
+            for code in [0x11, 0xa2, 0xa3] {
+                assert_eq!(windows_virtual_key(code), Some(CTRL));
+            }
+            for code in [0x12, 0xa4, 0xa5] {
+                assert_eq!(windows_virtual_key(code), Some(ALT));
+            }
+        }
+
+        /// Ordinary keys keep their plain VK codes and unmapped ones still fail.
+        #[test]
+        fn plain_keys_and_unknown_codes_are_unchanged() {
+            assert_eq!(windows_virtual_key(13), Some(ENTER));
+            assert_eq!(windows_virtual_key(0x70), Some(F1));
+            assert_eq!(windows_virtual_key(0x7b), Some(F1 << 11));
+            assert_eq!(windows_virtual_key(0xa6), None);
+        }
     }
 }
 

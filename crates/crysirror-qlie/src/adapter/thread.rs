@@ -104,6 +104,23 @@ impl Callback {
             _ => None,
         }
     }
+    /// Actions the engine itself services without a script entry. They either
+    /// drive a host-side toggle (view/auto/skip/...) or are dispatched through a
+    /// dedicated adapter path; none of them can be entered as a script label.
+    pub(super) fn is_host_action(&self) -> bool {
+        matches!(
+            self.action.as_str(),
+            "custom"
+                | "screen"
+                | "formclose"
+                | "view"
+                | "auto"
+                | "skip"
+                | "logskip"
+                | "scenereturn"
+                | "minimize"
+        )
+    }
     pub(super) fn lock_mask(&self) -> i32 {
         match self.action.as_str() {
             "save" | "quicksave" => 4,
@@ -120,20 +137,7 @@ impl Callback {
         }
     }
     pub(super) fn has_entry(&self) -> bool {
-        !self.label.is_empty()
-            || self.default_label().is_some()
-            || matches!(
-                self.action.as_str(),
-                "custom"
-                    | "screen"
-                    | "formclose"
-                    | "view"
-                    | "auto"
-                    | "skip"
-                    | "logskip"
-                    | "scenereturn"
-                    | "minimize"
-            )
+        !self.label.is_empty() || self.default_label().is_some() || self.is_host_action()
     }
 }
 impl QlieVm {
@@ -229,31 +233,25 @@ impl QlieVm {
         if check_locks && locks & callback.lock_mask() != 0 {
             return Ok(());
         }
+        // A recognized host-side action with no explicit label (view/auto/skip/...)
+        // has no script entry to jump to, so dispatch skips it instead of failing
+        // the scene (e.g. back-gesture releasing a key bound to "view"). Unknown
+        // actions with no label still fail visibly so typos cannot hide silently.
         let label = if callback.label.is_empty() {
-            callback.default_label().with_context(|| {
-                format!(
+            match callback.default_label() {
+                Some(label) => label,
+                None if callback.is_host_action() => return Ok(()),
+                None => anyhow::bail!(
                     "unsupported QLIE native input action {} without a script entry",
                     callback.action
-                )
-            })?
+                ),
+            }
         } else {
             &callback.label
         };
         if !callback.same_reader && (!callback.action.is_empty()) {
             ensure!(
-                callback.default_label().is_some()
-                    || matches!(
-                        callback.action.as_str(),
-                        "custom"
-                            | "screen"
-                            | "formclose"
-                            | "view"
-                            | "auto"
-                            | "skip"
-                            | "logskip"
-                            | "scenereturn"
-                            | "minimize"
-                    ),
+                callback.default_label().is_some() || callback.is_host_action(),
                 "unsupported QLIE native input action {}",
                 callback.action
             );
@@ -612,5 +610,72 @@ impl QlieVm {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Callback;
+
+    fn callback(action: &str, label: &str) -> Callback {
+        Callback {
+            action: action.into(),
+            label: label.into(),
+            file: String::new(),
+            same_reader: false,
+        }
+    }
+
+    /// A key bound to "view" with no script body is legal: the engine services it
+    /// as a host-side toggle. It must be accepted by has_entry and have no script
+    /// label, so dispatch skips it instead of failing the scene (the back-gesture
+    /// regression).
+    #[test]
+    fn host_actions_need_no_script_entry() {
+        let view = callback("view", "");
+        assert!(view.has_entry());
+        assert!(view.is_host_action());
+        assert_eq!(view.default_label(), None);
+
+        for action in [
+            "custom",
+            "screen",
+            "formclose",
+            "auto",
+            "skip",
+            "logskip",
+            "scenereturn",
+            "minimize",
+        ] {
+            let c = callback(action, "");
+            assert!(c.has_entry(), "{action} must be accepted without a label");
+            assert_eq!(c.default_label(), None, "{action} has no script label");
+        }
+    }
+
+    /// Known system actions keep their default script labels.
+    #[test]
+    fn system_actions_have_default_labels() {
+        assert_eq!(callback("save", "").default_label(), Some("@@!Save"));
+        assert_eq!(callback("load", "").default_label(), Some("@@!Load"));
+        assert_eq!(callback("menu", "").default_label(), Some("@@!Menu"));
+        assert!(!callback("save", "").is_host_action());
+    }
+
+    /// An unknown action with no label and no default must not be admitted, so a
+    /// typo stays visible instead of silently doing nothing.
+    #[test]
+    fn unknown_actions_are_rejected() {
+        let c = callback("definitely-not-an-action", "");
+        assert!(!c.has_entry());
+        assert!(!c.is_host_action());
+        assert_eq!(c.default_label(), None);
+    }
+
+    /// An explicit label always makes the callback actionable, whatever its action.
+    #[test]
+    fn explicit_label_is_authoritative() {
+        let c = callback("definitely-not-an-action", "script.s#entry");
+        assert!(c.has_entry());
     }
 }
