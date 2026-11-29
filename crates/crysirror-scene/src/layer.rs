@@ -3822,7 +3822,9 @@ mod snapshot_nesting_tests {
 
     #[test]
     fn qlie_capture_chain_keeps_unflattenable_snapshot_payloads() {
-        let layers = system(MAX_SNAPSHOT_NESTING - 1);
+        // Config capture after transition/message snapshots failed at the old
+        // three-level bound because this filtered payload cannot be flattened.
+        let layers = system(3);
         let specs = layers
             .snapshot_subtree_specs(ClientId(1), 10)
             .expect("QLIE-style capture chain");
