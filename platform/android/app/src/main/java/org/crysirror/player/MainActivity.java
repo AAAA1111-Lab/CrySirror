@@ -118,7 +118,12 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
         SurfaceView view=new SurfaceView(this);root.addView(view,new LinearLayout.LayoutParams(-1,0,1));activeSurface=view.getHolder();activeSurface.addCallback(this);
         view.setOnTouchListener((v,event)-> {
             if(!playing || view.getHolder()!=activeSurface)return false;
-            px=event.getX();py=event.getY();
+            // Input x/y are surface pixels; the view can be larger than the
+            // capped render surface, so scale by the surface frame ratio.
+            android.graphics.Rect sf=view.getHolder().getSurfaceFrame();
+            double sx=sf.width()>0?(double)sf.width()/v.getWidth():1.0;
+            double sy=sf.height()>0?(double)sf.height()/v.getHeight():1.0;
+            px=(float)(event.getX()*sx);py=(float)(event.getY()*sy);
             int action=event.getActionMasked();boolean pressed=action!=MotionEvent.ACTION_UP && action!=MotionEvent.ACTION_CANCEL;
             if(pressed)down|=1L<<16;else down&=~(1L<<16);
             command(object("op","input","x",px,"y",py,"down",down));return true;
@@ -130,6 +135,16 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
     @Override public void surfaceCreated(SurfaceHolder holder) {if(holder==activeSurface)surfaces.put(holder,new SurfaceBinding());}
     @Override public void surfaceChanged(SurfaceHolder holder,int format,int width,int height) {
         if(!playing || holder!=activeSurface) return;
+        // Render at most ~1600px on the long edge: the engine upscales its
+        // canvas into the surface anyway, and full-display surfaces cost 2-3x
+        // the GPU time on modern phones for no visible gain. setFixedSize
+        // re-enters this callback with the capped size.
+        int max=Math.max(width,height);
+        if(max>1600){
+            int cw=(int)Math.round(width*1600.0/max);int ch=(int)Math.round(height*1600.0/max);
+            holder.setFixedSize(cw-(cw&1),ch-(ch&1));
+            return;
+        }
         SurfaceBinding binding=surfaces.get(holder);
         if(binding==null) {binding=new SurfaceBinding();surfaces.put(holder,binding);}
         if(session==0) {
