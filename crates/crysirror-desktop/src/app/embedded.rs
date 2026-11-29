@@ -582,6 +582,9 @@ fn run(options: Options, shared: &Shared) -> Result<()> {
             materialize_canvases(renderer, core.rt())?;
             if !core.frame_pending(&audio) && !audio.device_opening() {
                 let now = Instant::now();
+                // Catch-up budget: after any tick stall the mixer renders the
+                // accumulated span (up to two seconds) so production tracks
+                // consumption instead of dropping the elapsed audio time.
                 let elapsed_us = (now.duration_since(previous).as_micros().min(2_000_000) as u64)
                     .saturating_add(audio_remainder_us);
                 previous = now;
