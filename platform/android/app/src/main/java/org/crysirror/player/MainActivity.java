@@ -61,9 +61,15 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
             else if (phase.equals("waiting_surface")) status.setText(r.optString("message","Waiting for display…"));
             else if (phase.equals("paused")) status.setText("Paused");
             else if (phase.equals("stopped")) library();
+            long underrun=r.optLong("output_underrun",-1);
+            if(underrun>=0 && underrun!=lastReportedUnderrun) {
+                android.util.Log.i("CrySirrorPerf","output_underrun="+underrun+" (+"+(underrun-lastReportedUnderrun)+") queued="+r.optLong("output_queued",-1)+" frames="+r.optLong("frames",-1));
+                lastReportedUnderrun=underrun;
+            }
         }
         main.postDelayed(this,250);
     }};
+    private long lastReportedUnderrun;
     static JSONObject object(Object... pairs) {
         JSONObject result = new JSONObject();
         try { for(int i=0;i<pairs.length;i+=2) result.put((String)pairs[i],pairs[i+1]); }
