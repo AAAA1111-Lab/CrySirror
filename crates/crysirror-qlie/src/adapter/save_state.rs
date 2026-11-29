@@ -736,6 +736,12 @@ impl QlieVm {
                     if self.objects[id].properties.contains_key(&done) {
                         continue;
                     }
+                    if self.objects[id].bundle.is_none() && super::visual::is_movie_path(&path) {
+                        let o = self.objects.get_mut(id).unwrap();
+                        o.properties.remove(&format!("save/replace/{slot}"));
+                        o.properties.insert(done, vec![Value::Int(1)]);
+                        continue;
+                    }
                     if !self.replace_image(h, id, slot, &path)? {
                         return Ok(None);
                     }
@@ -803,14 +809,25 @@ impl QlieVm {
                     .and_then(|v| v.integer().ok())
                     .unwrap_or(-1);
                 if !o.properties.contains_key("save/sound_started") {
-                    if !self.play_sound(h, id, loops)? {
+                    if o.asset.is_none() {
+                        // A sound object created but never loaded in the saved
+                        // session has no source to re-arm; native restores it
+                        // silently instead of ending the session.
+                        log::warn!("QLIE restored sound {id} without a loaded asset; skipping re-arm");
+                        self.objects
+                            .get_mut(id)
+                            .unwrap()
+                            .properties
+                            .insert("save/sound_started".into(), vec![Value::Int(1)]);
+                    } else if !self.play_sound(h, id, loops)? {
                         return Ok(None);
+                    } else {
+                        self.objects
+                            .get_mut(id)
+                            .unwrap()
+                            .properties
+                            .insert("save/sound_started".into(), vec![Value::Int(1)]);
                     }
-                    self.objects
-                        .get_mut(id)
-                        .unwrap()
-                        .properties
-                        .insert("save/sound_started".into(), vec![Value::Int(1)]);
                 }
                 let o = &self.objects[id];
                 let position = o
@@ -955,5 +972,64 @@ impl Object {
     fn created_before_restore(&self) -> bool {
         self.properties.contains_key("save/created")
             || self.properties.contains_key("save/message_created")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crysirror_core::{
+        Error, Result as CoreResult,
+        path::VfsPath,
+        service::{FileSystem, HostServices},
+        state::Command,
+    };
+
+    #[derive(Default)]
+    struct StubHost;
+    impl FileSystem for StubHost {
+        fn read(&mut self, _: ClientId, _: &VfsPath) -> CoreResult<Vec<u8>> {
+            Err(Error::NotFound)
+        }
+        fn write_atomic(&mut self, _: ClientId, _: &VfsPath, _: &[u8]) -> CoreResult<()> {
+            Ok(())
+        }
+    }
+    impl HostServices for StubHost {
+        fn now_ms(&self) -> u64 { 0 }
+        fn submit(&mut self, _: ClientId, _: &[Command]) -> CoreResult<()> { Ok(()) }
+    }
+
+    #[test]
+    fn phase_replacements_skips_stale_movie_replacement_without_bundle() {
+        let mut vm = QlieVm::new(
+            ClientId(1),
+            Config {
+                script: "script/main.s".into(),
+                canvas: [1920, 1080],
+                assets: BTreeMap::new(),
+                parameters: Vec::new(),
+                executable: None,
+            },
+        )
+        .unwrap();
+        let mut obj = Object {
+            kind: "img".into(),
+            layer: 10,
+            gain: 1.,
+            asset: Some("static.png".into()),
+            bundle: None,
+            ..Default::default()
+        };
+        obj.properties.insert(
+            "save/replace/0".into(),
+            vec![Value::Text("movie/op.ogv".into())],
+        );
+        vm.objects.insert("bg".into(), obj);
+
+        let mut host = StubHost;
+        let next = vm.rebuild_step(&mut host, "bg", Phase::Replacements).unwrap();
+        assert!(matches!(next, Some(None)));
+        assert!(!vm.objects["bg"].properties.contains_key("save/replace/0"));
     }
 }
