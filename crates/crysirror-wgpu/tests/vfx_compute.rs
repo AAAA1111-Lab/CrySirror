@@ -172,7 +172,7 @@ fn all_shapes_spaces_high_ids_and_parameter_history_match_cpu_births() {
                     .0
                 );
             }
-            let mut simulation = GpuSimulation::new(d, 16).unwrap();
+            let mut simulation = GpuSimulation::new(d, None, 16).unwrap();
             let mut encoder = d.create_command_encoder(&Default::default());
             let token = simulation
                 .encode_batch(d, &mut encoder, &plan, &[sa, sb])
@@ -248,7 +248,7 @@ fn actual_resident_kernels_match_the_cpu_oracle_and_submission_boundaries() {
         },
     ];
     let plan = spec.compile(&Default::default()).unwrap();
-    let mut simulation = GpuSimulation::new(d, 64).unwrap();
+    let mut simulation = GpuSimulation::new(d, None, 64).unwrap();
     let mut abandoned = d.create_command_encoder(&Default::default());
     let token = simulation
         .encode_batch(d, &mut abandoned, &plan, &[step(1, 16, 0)])
@@ -306,7 +306,7 @@ fn actual_resident_kernels_match_the_cpu_oracle_and_submission_boundaries() {
         .unwrap_err()
         .to_string()
         .contains("history gap"));
-    let mut fresh = GpuSimulation::new(d, 64).unwrap();
+    let mut fresh = GpuSimulation::new(d, None, 64).unwrap();
     assert!(fresh
         .encode_batch(d, &mut encoder, &plan, &[step(50, 0, 16)])
         .is_err());
@@ -335,7 +335,7 @@ fn gpu_curves_pool_overflow_events_and_depth_sort_are_actual_buffer_results() {
         },
     ];
     let plan = spec.compile(&Default::default()).unwrap();
-    let mut simulation = GpuSimulation::new(d, 32).unwrap();
+    let mut simulation = GpuSimulation::new(d, None, 32).unwrap();
     let mut s = step(1, 48, 0);
     s.sort_alpha = true;
     s.eye = [0.; 3];
@@ -403,7 +403,7 @@ fn resident_hundred_thousand_particle_update_has_valid_gpu_timestamps() {
         },
     ];
     let plan = spec.compile(&Default::default()).unwrap();
-    let mut simulation = GpuSimulation::new(d, 100_000).unwrap();
+    let mut simulation = GpuSimulation::new(d, None, 100_000).unwrap();
     let cold = std::time::Instant::now();
     let mut encoder = d.create_command_encoder(&Default::default());
     let token = simulation
@@ -540,7 +540,7 @@ fn resident_hundred_thousand_particle_update_has_valid_gpu_timestamps() {
     drop(simulation);
     let mut burst_samples = vec![];
     for trial in 0..24 {
-        let mut burst = GpuSimulation::new(d, 100_000).unwrap();
+        let mut burst = GpuSimulation::new(d, None, 100_000).unwrap();
         let mut input = step(1, 100_000, 0);
         input.dt = 0.;
         input.time = 0.;
@@ -583,7 +583,7 @@ fn prefix_allocator_reuses_fragmented_slots_with_original_ids() {
     e.initialize.lifetime = [0.1, 0.9];
     e.initialize.speed = [0.; 2];
     let plan = e.compile(&Default::default()).unwrap();
-    let mut simulation = GpuSimulation::new(d, 257).unwrap();
+    let mut simulation = GpuSimulation::new(d, None, 257).unwrap();
     let mut slots: Vec<Option<crysirror_vfx::Particle>> = vec![None; 257];
     for (tick, count, first) in [(1, 257, 0), (2, 60, 257)] {
         let mut s = step(tick, count, first);

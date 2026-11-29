@@ -737,7 +737,10 @@ fn run(options: Options, shared: &Shared) -> Result<()> {
                 slow_note(&state_dir, "render", render_stage.elapsed());
             }
             frames += 1;
-            if frames == 1 {
+            // Flush periodically: the settings/menu pipelines that caused the
+            // device stalls compile on first use well after the first frame, so
+            // a frame-1-only save kept them out of the persisted cache.
+            if frames == 1 || frames % 60 == 0 {
                 crysirror_wgpu::save_pipeline_cache(&renderer.gpu);
             }
             {

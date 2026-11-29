@@ -90,6 +90,7 @@ fn pixel(device: &wgpu::Device, queue: &wgpu::Queue, rgba: [u8; 4]) -> wgpu::Tex
 impl Transitions {
     pub(crate) fn new(
         device: &wgpu::Device,
+        cache: Option<&wgpu::PipelineCache>,
         queue: &wgpu::Queue,
         format: wgpu::TextureFormat,
     ) -> Self {
@@ -108,7 +109,7 @@ impl Transitions {
             immediate_size: 0,
         });
         let present = |entry: &str| {
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor { cache: None,
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor { cache,
                 label: Some("present"),
                 layout: Some(&present_pl),
                 vertex: wgpu::VertexState {
@@ -170,7 +171,7 @@ impl Transitions {
             bind_group_layouts: &[Some(&wipe_layout)],
             immediate_size: 0,
         });
-        let wipe_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor { cache: None,
+        let wipe_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor { cache,
             label: Some("siglus wipe"),
             layout: Some(&wipe_pl),
             vertex: wgpu::VertexState {
@@ -195,7 +196,7 @@ impl Transitions {
             source: wgpu::ShaderSource::Wgsl(crysirror_shaders::wgsl::ORDERED_DITHER.into()),
         });
         let ordered_dither_pipeline =
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor { cache: None,
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor { cache,
                 label: Some("engine ordered dither"),
                 layout: Some(&wipe_pl),
                 vertex: wgpu::VertexState {

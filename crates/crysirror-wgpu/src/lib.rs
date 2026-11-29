@@ -45,7 +45,7 @@ use geometry::{Vertex2d, Vertex3d, Viewport};
 use std::{
     collections::{BTreeMap, BTreeSet},
     ops::Range,
-    sync::{mpsc, Arc, OnceLock},
+    sync::{mpsc, Arc, Mutex},
 };
 use wgpu::util::DeviceExt;
 
@@ -58,37 +58,115 @@ pub struct Gpu {
     /// runtime shader compiles on drivers like Adreno.
     pub pipeline_cache: Option<wgpu::PipelineCache>,
 }
-static PIPELINE_CACHE_DATA: OnceLock<Option<Vec<u8>>> = OnceLock::new();
-static PIPELINE_CACHE_PATH: OnceLock<Option<std::path::PathBuf>> = OnceLock::new();
-/// Host-provided persisted pipeline cache data and its save path. Call once
-/// before the Gpu is created; absent configuration leaves pipelines uncached.
+struct PipelineCacheConfig {
+    data: Option<Vec<u8>>,
+    path: Option<std::path::PathBuf>,
+    last_saved: Option<(std::path::PathBuf, u64)>,
+}
+static PIPELINE_CACHE: Mutex<PipelineCacheConfig> = Mutex::new(PipelineCacheConfig {
+    data: None,
+    path: None,
+    last_saved: None,
+});
+fn fnv1a64(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, b| {
+        (h ^ u64::from(*b)).wrapping_mul(0x0000_0100_0000_01b3)
+    })
+}
+/// Host-provided persisted pipeline cache data and its save path. Can be
+/// called again when a host starts another session in the same process so the
+/// new GPU seeds from the latest persisted cache instead of starting cold.
 pub fn configure_pipeline_cache(data: Option<Vec<u8>>, path: Option<std::path::PathBuf>) {
-    let _ = PIPELINE_CACHE_DATA.set(data);
-    let _ = PIPELINE_CACHE_PATH.set(path);
+    let mut cfg = PIPELINE_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if cfg.path != path {
+        cfg.last_saved = None;
+    }
+    cfg.data = data;
+    cfg.path = path;
 }
 pub fn pipeline_cache_path() -> Option<std::path::PathBuf> {
-    PIPELINE_CACHE_PATH.get().cloned().flatten()
+    PIPELINE_CACHE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .path
+        .clone()
 }
-#[allow(unsafe_code)] // SAFETY: the bytes were produced by PipelineCache::get_data() of this same backend in a previous run and stored by our own host.
+/// Create this device's driver compilation cache. Persisted data seeds it on a
+/// later run, but the cache must also exist with no prior data: otherwise the
+/// first run compiles uncached and has nothing to save, so a cache file was
+/// never produced and every later run stayed cold as well.
+#[allow(unsafe_code)] // SAFETY: the bytes were produced by PipelineCache::get_data() of this same backend in a previous run and stored atomically by our own host.
 fn pipeline_cache_for(device: &wgpu::Device) -> Option<wgpu::PipelineCache> {
-    let data = PIPELINE_CACHE_DATA.get().cloned().flatten()?;
+    // Sound even on a device without the feature: no cache is better than a
+    // validation error that would take the device down at startup.
+    if !device.features().contains(wgpu::Features::PIPELINE_CACHE) {
+        return None;
+    }
+    let (data, path) = {
+        let cfg = PIPELINE_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        (cfg.data.clone(), cfg.path.clone())
+    };
+    // If another session in this process already persisted a cache after the
+    // initial cold start, reload it from disk so the new device starts warm.
+    let data = data.filter(|d| !d.is_empty()).or_else(|| {
+        path.as_deref()
+            .and_then(|p| std::fs::read(p).ok())
+            .filter(|d| !d.is_empty())
+    });
     Some(unsafe {
         device.create_pipeline_cache(&wgpu::PipelineCacheDescriptor {
             label: Some("crysirror pipeline cache"),
-            data: Some(&data),
+            data: data.as_deref(),
             fallback: true,
         })
     })
 }
 /// Persist the driver-compiled pipeline cache once the host's pipelines exist.
+/// Safe to call repeatedly: the data is hashed, the on-disk copy is checked the
+/// first time, and an unchanged cache is not rewritten. Writes atomically via a
+/// sibling temporary file so a process kill mid-write never leaves a truncated
+/// cache for the driver to load on the next launch.
 pub fn save_pipeline_cache(gpu: &Gpu) {
     use std::io::Write as _;
     let Some(path) = pipeline_cache_path() else { return };
     let Some(data) = gpu.pipeline_cache.as_ref().and_then(|c| c.get_data()) else {
         return;
     };
-    if let Ok(mut f) = std::fs::File::create(&path) {
-        let _ = f.write_all(&data);
+    if data.is_empty() {
+        return;
+    }
+    let hash = fnv1a64(&data);
+    {
+        let mut cfg = PIPELINE_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        if cfg.last_saved.as_ref().map(|(p, _)| p) != Some(&path) {
+            cfg.last_saved = std::fs::read(&path)
+                .ok()
+                .map(|disk| (path.clone(), fnv1a64(&disk)));
+        }
+        if cfg.last_saved.as_ref().map(|(_, h)| *h) == Some(hash) {
+            return;
+        }
+    }
+    let mut tmp_name = path.file_name().unwrap_or_default().to_os_string();
+    tmp_name.push(format!(".tmp.{}", std::process::id()));
+    let tmp = path.with_file_name(tmp_name);
+    let written = (|| -> std::io::Result<()> {
+        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+            std::fs::create_dir_all(parent)?;
+        }
+        let mut f = std::fs::File::create(&tmp)?;
+        f.write_all(&data)?;
+        f.sync_all()?;
+        drop(f);
+        std::fs::rename(&tmp, &path)?;
+        Ok(())
+    })();
+    if written.is_ok() {
+        let mut cfg = PIPELINE_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        cfg.last_saved = Some((path, hash));
+        cfg.data = Some(data);
+    } else {
+        let _ = std::fs::remove_file(&tmp);
     }
 }
 // The only unsafe operation in this renderer is the upstream experimental-API
@@ -223,10 +301,18 @@ const BACKDROP_KEY: &str = "backdrop:frame";
 const WORLD_VIEW_KEY: &str = "world:view";
 #[derive(Clone)]
 struct Texture {
+    id: u64,
     bind: wgpu::BindGroup,
     view: wgpu::TextureView,
+    raw_bind: Option<wgpu::BindGroup>,
+    raw_view: Option<wgpu::TextureView>,
     texture: wgpu::Texture,
     bytes: u64,
+    opaque: bool,
+}
+struct CachedFilterBind {
+    key: [u64; 4],
+    bind: wgpu::BindGroup,
 }
 struct Depth {
     size: [u32; 2],
@@ -247,6 +333,8 @@ struct Draw {
     range: Range<u32>,
     clip: Option<[f32; 4]>,
     blend: Blend,
+    opaque_stored_overwrite: bool,
+    use_raw: bool,
     /// Paint::Backdrop's history mode: capture after drawing instead of before.
     capture_after: bool,
     /// (mask texture key, tone-curve texture key) when a layer filter applies.
@@ -366,6 +454,7 @@ struct DrawPipelines {
     rgba_add_pipeline: wgpu::RenderPipeline,
     rgba_subtract_pipeline: wgpu::RenderPipeline,
     stored_pipeline: wgpu::RenderPipeline,
+    stored_hw_pipelines: [wgpu::RenderPipeline; stored_blend::HW_RAW_COUNT],
     mesh_pipeline: wgpu::RenderPipeline,
     ray_composite_pipeline: wgpu::RenderPipeline,
     coverage_layout: wgpu::BindGroupLayout,
@@ -394,12 +483,19 @@ pub struct Renderer {
     snapshot_plain_images: std::collections::HashMap<(u32, String), blake3::Hash>,
     snapshot_rasterizations: u64,
     filter_buffer: Option<wgpu::Buffer>,
-    mask_viewport:[f32;4],
+    filter_buffer_id: u64,
+    mask_viewport: [f32; 4],
     /// (mask key, curve key) → bind group over this frame's filter buffer.
-    filter_binds: std::collections::HashMap<(String, String), wgpu::BindGroup>,
+    filter_binds: std::collections::HashMap<(String, String), CachedFilterBind>,
+    quad_buffer: Option<wgpu::Buffer>,
     engine_frame: Vec<Primitive>,
     sampler: wgpu::Sampler,
+    samplers: std::collections::HashMap<(bool, u8, u8), wgpu::Sampler>,
     textures: BTreeMap<String, Texture>,
+    next_texture_id: u64,
+    texture_use_seq: u64,
+    texture_last_used: std::collections::HashMap<String, u64>,
+    pinned_textures: BTreeSet<String>,
     /// Explicit capture-only generations are bounded even in a headless host
     /// that prepares images without submitting a normal display frame.
     snapshot_readbacks: std::collections::VecDeque<String>,
@@ -713,6 +809,111 @@ impl DrawPipelines {
             mode: crysirror_image::rgb_lut::ConstantByteBlend::Normal,
             force_source_opaque:false,force_output_opaque:false,
         },true,false);
+        let raw_format = format.remove_srgb_suffix();
+        let hw_alpha = wgpu::BlendComponent {
+            src_factor: wgpu::BlendFactor::Zero,
+            dst_factor: wgpu::BlendFactor::One,
+            operation: wgpu::BlendOperation::Add,
+        };
+        let hw_pipeline = |entry: &str, color: wgpu::BlendComponent| {
+            d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                cache: gpu.pipeline_cache.as_ref(),
+                label: Some("layer compositing hw raw"),
+                layout: Some(&filtered_layout),
+                vertex: wgpu::VertexState {
+                    module: &quad_shader,
+                    entry_point: Some("vs_main"),
+                    compilation_options: Default::default(),
+                    buffers: &[Some(wgpu::VertexBufferLayout {
+                        array_stride: std::mem::size_of::<clip_sampling::LayerVertex>() as u64,
+                        step_mode: wgpu::VertexStepMode::Vertex,
+                        attributes: &LAYER_ATTR,
+                    })],
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &quad_shader,
+                    entry_point: Some(entry),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: raw_format,
+                        blend: Some(wgpu::BlendState {
+                            color,
+                            alpha: hw_alpha,
+                        }),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: None,
+                multisample: wgpu::MultisampleState::default(),
+                multiview_mask: None,
+            })
+        };
+        let stored_hw_pipelines = [
+            // Normal
+            hw_pipeline(
+                "fs_stored_hw_direct",
+                wgpu::BlendComponent {
+                    src_factor: wgpu::BlendFactor::SrcAlpha,
+                    dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+                    operation: wgpu::BlendOperation::Add,
+                },
+            ),
+            // Screen
+            hw_pipeline(
+                "fs_stored_hw_premul",
+                wgpu::BlendComponent {
+                    src_factor: wgpu::BlendFactor::One,
+                    dst_factor: wgpu::BlendFactor::OneMinusSrc,
+                    operation: wgpu::BlendOperation::Add,
+                },
+            ),
+            // Multiply
+            hw_pipeline(
+                "fs_stored_hw_white_lerp",
+                wgpu::BlendComponent {
+                    src_factor: wgpu::BlendFactor::Zero,
+                    dst_factor: wgpu::BlendFactor::Src,
+                    operation: wgpu::BlendOperation::Add,
+                },
+            ),
+            // Lighten
+            hw_pipeline(
+                "fs_stored_hw_premul",
+                wgpu::BlendComponent {
+                    src_factor: wgpu::BlendFactor::One,
+                    dst_factor: wgpu::BlendFactor::One,
+                    operation: wgpu::BlendOperation::Max,
+                },
+            ),
+            // Darken
+            hw_pipeline(
+                "fs_stored_hw_white_lerp",
+                wgpu::BlendComponent {
+                    src_factor: wgpu::BlendFactor::One,
+                    dst_factor: wgpu::BlendFactor::One,
+                    operation: wgpu::BlendOperation::Min,
+                },
+            ),
+            // Add
+            hw_pipeline(
+                "fs_stored_hw_direct",
+                wgpu::BlendComponent {
+                    src_factor: wgpu::BlendFactor::SrcAlpha,
+                    dst_factor: wgpu::BlendFactor::One,
+                    operation: wgpu::BlendOperation::Add,
+                },
+            ),
+            // Subtract
+            hw_pipeline(
+                "fs_stored_hw_direct",
+                wgpu::BlendComponent {
+                    src_factor: wgpu::BlendFactor::SrcAlpha,
+                    dst_factor: wgpu::BlendFactor::One,
+                    operation: wgpu::BlendOperation::ReverseSubtract,
+                },
+            ),
+        ];
         let mesh_pipeline = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             cache: gpu.pipeline_cache.as_ref(),
             label: Some("3D opaque"),
@@ -780,7 +981,7 @@ impl DrawPipelines {
         Self {
             camera_layout, texture_layout, filter_layout, coverage_layout,
             quad_pipelines, filtered_pipelines, rgba_add_pipeline, rgba_subtract_pipeline,
-            mesh_pipeline, ray_composite_pipeline, stored_pipeline, coverage_white,
+            mesh_pipeline, ray_composite_pipeline, stored_pipeline, stored_hw_pipelines, coverage_white,
             _coverage_white_texture: coverage_white_texture,
         }
     }
@@ -815,7 +1016,7 @@ impl Renderer {
             ..Default::default()
         });
         let puppets =
-            puppet::PuppetRenderer::new(d, &draw_pipelines.texture_layout, wgpu::TextureFormat::Rgba8UnormSrgb, puppet::premultiplied_format(&gpu.adapter));
+puppet::PuppetRenderer::new(d, gpu.pipeline_cache.as_ref(), &draw_pipelines.texture_layout, wgpu::TextureFormat::Rgba8UnormSrgb, puppet::premultiplied_format(&gpu.adapter));
         Self {
             movie_capture: false,
             movie_warmed: false,
@@ -830,14 +1031,21 @@ impl Renderer {
             compositor: None,
             snapshot_plain_images: std::collections::HashMap::new(),
             snapshot_rasterizations: 0,
-            draw_pipelines,
-            mask_viewport:[1.,1.,0.,0.],
+draw_pipelines,
+            mask_viewport: [1., 1., 0., 0.],
             coverage_planes: BTreeMap::new(),
             filter_buffer: None,
+            filter_buffer_id: 0,
             filter_binds: std::collections::HashMap::new(),
+            quad_buffer: None,
             engine_frame: Vec::new(),
             sampler,
+            samplers: std::collections::HashMap::new(),
             textures: BTreeMap::new(),
+            next_texture_id: 1,
+            texture_use_seq: 0,
+            texture_last_used: std::collections::HashMap::new(),
+            pinned_textures: BTreeSet::new(),
             snapshot_readbacks: Default::default(),
             snapshot_work: Default::default(),
             scene_texture_keys: Default::default(),
@@ -859,7 +1067,7 @@ impl Renderer {
             ray_lite: None,
             hardware_rt: None,
             pbr: None,
-            transitions: transition::Transitions::new(&gpu.device, &gpu.queue, format),
+            transitions: transition::Transitions::new(&gpu.device, gpu.pipeline_cache.as_ref(), &gpu.queue, format),
             transition: None,
             gpu,
         }
@@ -963,6 +1171,9 @@ impl Renderer {
         if let Some(p) = &mut self.pbr {
             p.set_profiler(self.profiler.clone(), frame);
         }
+    }
+    pub fn set_gpu_timestamps(&mut self, enabled: bool) {
+        self.gpu_timings.set_active(enabled);
     }
     pub fn profile_report(&mut self) -> Result<serde_json::Value> {
         self.gpu_timings.poll(&self.gpu)?;
@@ -1128,6 +1339,50 @@ impl Renderer {
         self.engine_frame = frame;
         Ok(())
     }
+    fn next_tex_id(&mut self) -> u64 {
+        let id = self.next_texture_id;
+        self.next_texture_id = self.next_texture_id.wrapping_add(1).max(1);
+        id
+    }
+    fn is_cacheable_static_texture(key: &str) -> bool {
+        key == "solid:white"
+            || key == "curve:identity"
+            || key.starts_with("image:")
+            || (key.starts_with("sampled:") && key.contains(":image:"))
+    }
+    fn alias_base_key(key: &str) -> Option<&str> {
+        let rest = key.strip_prefix("sampled:")?;
+        let (_, base) = rest.split_once(':')?;
+        Some(base)
+    }
+    fn evict_unpinned_textures(&mut self, max_bytes: u64) {
+        let mut total: u64 = self.textures.values().map(|t| t.bytes).sum();
+        while total > max_bytes {
+            let candidate = self
+                .textures
+                .iter()
+                .filter(|(k, t)| t.bytes > 0 && !self.pinned_textures.contains(*k))
+                .min_by_key(|(k, _)| self.texture_last_used.get(*k).copied().unwrap_or(0))
+                .map(|(k, t)| (k.clone(), t.bytes));
+            let Some((victim, bytes)) = candidate else {
+                break;
+            };
+            self.textures.remove(&victim);
+            self.texture_last_used.remove(&victim);
+            // Never leave a sampled alias pointing at an evicted base image.
+            let aliases: Vec<String> = self
+                .textures
+                .keys()
+                .filter(|k| Self::alias_base_key(k) == Some(victim.as_str()))
+                .cloned()
+                .collect();
+            for alias in aliases {
+                self.textures.remove(&alias);
+                self.texture_last_used.remove(&alias);
+            }
+            total = total.saturating_sub(bytes);
+        }
+    }
     /// The texture `Paint::Backdrop` samples, in the composed frame's own format.
     fn ensure_backdrop(&mut self, size: [u32; 2]) -> Result<()> {
         let Some((_, raw, format)) = self.transitions.composing() else { return Ok(()) };
@@ -1154,7 +1409,8 @@ impl Renderer {
             ],
         });
         let bytes = u64::from(size[0]) * u64::from(size[1]) * 4;
-        self.textures.insert(BACKDROP_KEY.to_owned(), Texture { bind, view, texture, bytes });
+        let id = self.next_tex_id();
+        self.textures.insert(BACKDROP_KEY.to_owned(), Texture { id, bind, view, raw_bind: None, raw_view: None, texture, bytes, opaque: false });
         Ok(())
     }
     /// The target `Paint::WorldView` samples: the World at the frame's
@@ -1187,8 +1443,44 @@ impl Renderer {
             ],
         });
         let bytes = u64::from(size[0]) * u64::from(size[1]) * 4;
-        self.textures.insert(WORLD_VIEW_KEY.to_owned(), Texture { bind, view: view.clone(), texture, bytes });
+        let id = self.next_tex_id();
+        self.textures.insert(
+            WORLD_VIEW_KEY.to_owned(),
+            Texture {
+                id,
+                bind,
+                view: view.clone(),
+                raw_bind: None,
+                raw_view: None,
+                texture,
+                bytes,
+                opaque: false,
+            },
+        );
         Ok(view)
+    }
+    pub(crate) fn configure_raw_sampling(
+        &self,
+        record: &mut FilterGpu,
+        key: &str,
+        sampling: crysirror_scene::layer::ImageSampling,
+        encoded_sampling: bool,
+        allow_hw_sampler: bool,
+    ) -> bool {
+        let stored_byte =
+            sampling.profile == crysirror_scene::layer::ImageSampleProfile::StoredByte128;
+        if !stored_byte && !encoded_sampling {
+            return false;
+        }
+        if self.textures.get(key).is_none_or(|t| t.raw_bind.is_none()) {
+            return false;
+        }
+        let mut flags = record.c[3] as u32 | 8192;
+        if allow_hw_sampler && stored_byte {
+            flags |= 16384;
+        }
+        record.c[3] = flags as f32;
+        true
     }
     fn upload(&mut self, key: String, width: u32, height: u32, rgba: &[u8]) -> Result<()> {
         let limit = self.gpu.device.limits().max_texture_dimension_2d;
@@ -1198,10 +1490,12 @@ impl Renderer {
         );
         let bytes = u64::from(width) * u64::from(height) * 4;
         ensure!(bytes == rgba.len() as u64, "invalid RGBA length");
+        self.evict_unpinned_textures((256 * 1024 * 1024u64).saturating_sub(bytes));
         ensure!(
             self.textures.values().map(|t| t.bytes).sum::<u64>() + bytes <= 256 * 1024 * 1024,
             "GPU texture cache exceeds 256 MiB"
         );
+        let opaque = rgba.chunks_exact(4).all(|px| px[3] == 255);
         let texture = self.gpu.device.create_texture(&wgpu::TextureDescriptor {
             label: Some(&key),
             size: wgpu::Extent3d {
@@ -1214,7 +1508,7 @@ impl Renderer {
             dimension: wgpu::TextureDimension::D2,
             format: wgpu::TextureFormat::Rgba8UnormSrgb,
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[],
+            view_formats: &[wgpu::TextureFormat::Rgba8Unorm],
         });
         self.gpu.queue.write_texture(
             wgpu::TexelCopyTextureInfo {
@@ -1253,13 +1547,39 @@ impl Renderer {
                     },
                 ],
             });
+        let raw_view = texture.create_view(&wgpu::TextureViewDescriptor {
+            format: Some(wgpu::TextureFormat::Rgba8Unorm),
+            ..Default::default()
+        });
+        let raw_bind = self
+            .gpu
+            .device
+            .create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some(&key),
+                layout: &self.draw_pipelines.texture_layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(&raw_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::Sampler(&self.sampler),
+                    },
+                ],
+            });
+        let id = self.next_tex_id();
         self.textures.insert(
             key,
             Texture {
+                id,
                 bind,
                 view,
+                raw_bind: Some(raw_bind),
+                raw_view: Some(raw_view),
                 texture,
                 bytes,
+                opaque,
             },
         );
         Ok(())
@@ -1273,6 +1593,7 @@ impl Renderer {
     /// An empty sRGB texture the GPU renders into (puppet layers).
     fn render_texture(&mut self, key: String, size: [u32; 2]) -> Result<()> {
         let bytes = u64::from(size[0]) * u64::from(size[1]) * 4;
+        self.evict_unpinned_textures((256 * 1024 * 1024u64).saturating_sub(bytes));
         ensure!(
             self.textures.values().map(|t| t.bytes).sum::<u64>() + bytes <= 256 * 1024 * 1024,
             "GPU texture cache exceeds 256 MiB"
@@ -1311,13 +1632,18 @@ impl Renderer {
                     },
                 ],
             });
+        let id = self.next_tex_id();
         self.textures.insert(
             key,
             Texture {
+                id,
                 bind,
                 view,
+                raw_bind: None,
+                raw_view: None,
                 texture,
                 bytes,
+                opaque: false,
             },
         );
         Ok(())
@@ -1366,6 +1692,16 @@ impl Renderer {
         scene: &SceneState,
         assets: &mut Assets,
         canvas: [u32; 2],
+    ) -> Result<(Vec<clip_sampling::LayerVertex>, Vec<Draw>)> {
+        self.prepare_with_target(scene, assets, canvas, false, None)
+    }
+    fn prepare_with_target(
+        &mut self,
+        scene: &SceneState,
+        assets: &mut Assets,
+        canvas: [u32; 2],
+        initial_opaque: bool,
+        backdrop_size: Option<[u32; 2]>,
     ) -> Result<(Vec<clip_sampling::LayerVertex>, Vec<Draw>)> {
         let mut frame = self.engine_frame.clone();
         for (id, node) in scene.draw_order() {
@@ -1542,7 +1878,13 @@ impl Renderer {
             })
             .collect::<Result<Vec<_>>>()?;
         let mut used: BTreeSet<String> = keys.iter().cloned().collect();
-        if frame.iter().any(stored_blend::uses_stored) { used.insert(BACKDROP_KEY.into()); }
+        let needs_backdrop = stored_blend::frame_needs_backdrop(&frame, initial_opaque);
+        if needs_backdrop {
+            used.insert(BACKDROP_KEY.into());
+            if let Some(size) = backdrop_size {
+                self.ensure_backdrop(size)?;
+            }
+        }
         // Sampling aliases share the admitted image allocation. Keep its base
         // key resident so alias creation never requires a second image upload.
         for p in &frame {
@@ -1597,7 +1939,15 @@ impl Renderer {
             used.insert(c.clone());
         }
         self.preserve_capture_textures(&mut used);
-        self.textures.retain(|key, _| used.contains(key.as_str()));
+        self.texture_use_seq = self.texture_use_seq.wrapping_add(1);
+        let seq = self.texture_use_seq;
+        for key in &used {
+            self.texture_last_used.insert(key.clone(), seq);
+        }
+        self.textures
+            .retain(|key, _| used.contains(key.as_str()) || Self::is_cacheable_static_texture(key));
+        self.pinned_textures = used.clone();
+        self.evict_unpinned_textures(192 * 1024 * 1024);
         self.glyph_cells.retain(|key, _| used.contains(key));
         if filter_keys.iter().any(Option::is_some) {
             if !self.textures.contains_key("solid:white") {
@@ -1641,6 +1991,7 @@ impl Renderer {
             }
         }
         let mut coverage_active=BTreeMap::new();
+        let mut running_opaque = initial_opaque;
         for (((p, key), fkeys), tex_keys) in
             frame.iter().zip(keys).zip(filter_keys).zip(puppet_textures)
         {
@@ -1654,12 +2005,36 @@ impl Renderer {
             let active=coverage_active.entry(p.owner).or_insert(false);
             let consume=match p.coverage {C::None=>*active && p.output.is_none(),C::Write=>{*active=true;false},C::Reset{value}=>{*active=value!=255;false}};
             if let C::Reset{..}=p.coverage {
-                draws.push(Draw{rgba_contribution:false,output:None,feedback_source:None,owner:p.owner,coverage:p.coverage,key:"solid:white".into(),range:0..0,clip:None,blend:Blend::Normal,capture_after:false,filter:None});
+draws.push(Draw{rgba_contribution:false,output:None,feedback_source:None,owner:p.owner,coverage:p.coverage,key:"solid:white".into(),range:0..0,clip:None,blend:Blend::Normal,opaque_stored_overwrite:false,use_raw:false,capture_after:false,filter:None});
                 continue;
             }
             if matches!(p.paint,Paint::ProjectedMesh{..}) {
-                self.prepare_projected_mesh(p,assets,canvas,&mut records,&mut vertices,&mut draws,fkeys,consume)?;
+                self.prepare_projected_mesh(
+                    p,
+                    assets,
+                    canvas,
+                    &mut records,
+                    &mut vertices,
+                    &mut draws,
+                    fkeys,
+                    consume,
+                    running_opaque,
+                )?;
+                if p.coverage != C::Write {
+                    if let Paint::ProjectedMesh { frame, .. } = &p.paint {
+                        if !frame
+                            .parts
+                            .iter()
+                            .all(|part| stored_blend::preserves_opaque_frame_alpha(part.blend.unwrap_or(p.blend)))
+                        {
+                            running_opaque = false;
+                        }
+                    }
+                }
                 continue;
+            }
+            if p.coverage != C::Write && !stored_blend::preserves_opaque_frame_alpha(p.blend) {
+                running_opaque = false;
             }
             // The capture exists from the first frame a Backdrop layer has drawn.
             if tex_keys.iter().any(|key| key == BACKDROP_KEY && !self.textures.contains_key(key)) {
@@ -1741,13 +2116,18 @@ impl Renderer {
                                                 },
                                             ],
                                         });
+                                let id = self.next_tex_id();
                                 self.textures.insert(
                                     k.clone(),
                                     Texture {
+                                        id,
                                         texture,
                                         view,
                                         bind,
+                                        raw_bind: None,
+                                        raw_view: None,
                                         bytes: 0,
+                                        opaque: false,
                                     },
                                 );
                             } else {
@@ -1833,11 +2213,21 @@ impl Renderer {
                     continue;
                 }
             }
+let mut use_raw = false;
             if p.target.as_ref().is_some_and(|t|t.spec.opaque) || consume || p.filter.is_some() || matches!(p.blend,Blend::StoredByte{..})
                 ||p.sampling.profile==crysirror_scene::layer::ImageSampleProfile::StoredByte128 {
                 let index = records.len() as f32;
                 let mut record=filter_gpu(&p.filter.clone().unwrap_or_default(),if p.output.is_some(){[1.,1.,0.,0.]}else{self.mask_viewport});
                 filter_sampling(&mut record,p.sampling);
+                let encoded_sampling = p.filter.as_ref().is_some_and(|f| f.encoded_sampling);
+                let allow_hw_sampler = matches!(p.paint, Paint::Image { .. } | Paint::Solid { .. });
+                use_raw = self.configure_raw_sampling(
+                    &mut record,
+                    &key,
+                    p.sampling,
+                    encoded_sampling,
+                    allow_hw_sampler,
+                );
                 stored_blend::configure(&mut record,p.blend,if p.output.is_some(){[0.;2]}else{self.blend_origin},p.opacity);
                 if p.target.as_ref().is_some_and(|t|t.spec.opaque) { record.i[3]=(record.i[3] as u32 | 1) as f32; }
                 coverage::configure(&mut record,consume);
@@ -1846,6 +2236,20 @@ impl Renderer {
                     v.filter = index;
                 }
             }
+            let opaque_stored_overwrite = !consume
+                && p.filter.is_none()
+                && p.opacity == 255
+                && color[3] == 255
+                && stored_blend::opaque_overwrite_blend(p.blend)
+                && (matches!(
+                    p.blend,
+                    Blend::StoredByte {
+                        force_source_opaque: true,
+                        ..
+                    }
+                ) || matches!(p.paint, Paint::Solid { .. })
+                    || (matches!(p.paint, Paint::Image { .. })
+                        && self.textures.get(&key).is_some_and(|t| t.opaque)));
             vertices.extend_from_slice(&quad);
             draws.push(Draw {
                 rgba_contribution:false,
@@ -1856,11 +2260,13 @@ impl Renderer {
                 range: start..start + 6,
                 clip: p.clip,
                 blend: p.blend,
+                opaque_stored_overwrite,
+                use_raw,
                 capture_after: matches!(p.paint, Paint::Backdrop { history: true }),
                 filter: fkeys,
             });
         }
-        // Each destination is admitted as one dependency set. No partial
+// Each destination is admitted as one dependency set. No partial
         // alpha writes are replayed when a later image/curve finishes loading.
         loop {
             let before = pending_targets.len();
@@ -1875,8 +2281,7 @@ impl Renderer {
         }
         draws.retain(|draw|draw.output.as_ref().is_none_or(|(key,_,_)|!pending_targets.contains(key)));
         self.pending_target_outputs = pending_targets;
-        // Upload this frame's filter records and (re)build mask/curve bind groups.
-        self.filter_binds.clear();
+        // Upload this frame's filter records and (re)build changed mask/curve bind groups.
         if records.len() > 1 {
             let bytes: &[u8] = bytemuck::cast_slice(&records);
             if self
@@ -1890,12 +2295,28 @@ impl Renderer {
                     usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
                     mapped_at_creation: false,
                 }));
+                self.filter_buffer_id = self.filter_buffer_id.wrapping_add(1).max(1);
             }
             let buffer = self.filter_buffer.as_ref().unwrap();
             self.gpu.queue.write_buffer(buffer, 0, bytes);
+            let backdrop_tex = self
+                .textures
+                .get(BACKDROP_KEY)
+                .unwrap_or(&self.textures["solid:white"]);
+            let backdrop_id = backdrop_tex.id;
+            let mut active_filters = BTreeSet::new();
             for d in &draws {
                 let Some((mk, ck)) = &d.filter else { continue };
-                if self.filter_binds.contains_key(&(mk.clone(), ck.clone())) {
+                let pair = (mk.clone(), ck.clone());
+                active_filters.insert(pair.clone());
+                let mk_tex = &self.textures[mk];
+                let ck_tex = &self.textures[ck];
+                let cache_key = [self.filter_buffer_id, mk_tex.id, ck_tex.id, backdrop_id];
+                if self
+                    .filter_binds
+                    .get(&pair)
+                    .is_some_and(|cached| cached.key == cache_key)
+                {
                     continue;
                 }
                 let bind = self
@@ -1911,25 +2332,29 @@ impl Renderer {
                             },
                             wgpu::BindGroupEntry {
                                 binding: 1,
-                                resource: wgpu::BindingResource::TextureView(
-                                    &self.textures[mk].view,
-                                ),
+                                resource: wgpu::BindingResource::TextureView(&mk_tex.view),
                             },
                             wgpu::BindGroupEntry {
                                 binding: 2,
-                                resource: wgpu::BindingResource::TextureView(
-                                    &self.textures[ck].view,
-                                ),
+                                resource: wgpu::BindingResource::TextureView(&ck_tex.view),
                             },
                             wgpu::BindGroupEntry {
-                                binding:3,
-                                resource:wgpu::BindingResource::TextureView(&self.textures
-                                    .get(BACKDROP_KEY).unwrap_or(&self.textures["solid:white"]).view),
+                                binding: 3,
+                                resource: wgpu::BindingResource::TextureView(&backdrop_tex.view),
                             },
                         ],
                     });
-                self.filter_binds.insert((mk.clone(), ck.clone()), bind);
+                self.filter_binds.insert(
+                    pair,
+                    CachedFilterBind {
+                        key: cache_key,
+                        bind,
+                    },
+                );
             }
+            self.filter_binds.retain(|k, _| active_filters.contains(k));
+        } else {
+            self.filter_binds.clear();
         }
         Ok((vertices, draws))
     }
@@ -1987,52 +2412,70 @@ impl Renderer {
         //Destination bindings are built during prepare. Admit the actual
         //composition texture first, including on the renderer's first frame,
         //so StoredByte never retains the neutral fallback in its bind group.
-        if !self.flushing_target_writes { self.transitions.begin(&self.gpu.device,target.size); }
-        let blend_viewport=Viewport::with_mode(canvas,target.size,self.presentation_scale);
-        self.mask_viewport=[target.size[0] as f32/blend_viewport.width,target.size[1] as f32/blend_viewport.height,
-            blend_viewport.x/blend_viewport.width,blend_viewport.y/blend_viewport.height];
-        self.blend_origin=[blend_viewport.x.max(0.).floor(),blend_viewport.y.max(0.).floor()];
+        if !self.flushing_target_writes { self.transitions.begin(&self.gpu.device, target.size); }
+        let vp = Viewport::with_mode(canvas, target.size, self.presentation_scale);
+        self.mask_viewport = [
+            target.size[0] as f32 / vp.width,
+            target.size[1] as f32 / vp.height,
+            vp.x / vp.width,
+            vp.y / vp.height,
+        ];
+        self.blend_origin = [vp.x.max(0.).floor(), vp.y.max(0.).floor()];
+        let pbr_active = !self.flushing_target_writes && self.pbr_active();
+        let has_raster_mesh =
+            self.mesh_buffer.is_some() && self.path == RenderingPath::Raster && !pbr_active;
+        let may_have_ray =
+            self.path != RenderingPath::Raster && !pbr_active && self.scene3d.is_some();
+        let initial_frame_opaque =
+            background[3] == 255 && !pbr_active && !has_raster_mesh && !may_have_ray;
+        let backdrop_request = [vp.width.ceil() as u32, vp.height.ceil() as u32];
         if self.engine_frame.iter().any(stored_blend::uses_stored) {
-            let vp=Viewport::with_mode(canvas,target.size,self.presentation_scale);
-            self.ensure_backdrop([vp.width.ceil() as u32,vp.height.ceil() as u32])?;
+            self.ensure_backdrop(backdrop_request)?;
         }
         let owners=self.engine_frame.iter().filter(|p|p.coverage!=crysirror_scene::layer::coverage::Operation::None).map(|p|p.owner).collect();
         self.ensure_coverage(&owners,target.size)?;
-        let (vertices, draws) = self.prepare(scene, assets, canvas)?;
+        let (vertices, draws) =
+            self.prepare_with_target(scene, assets, canvas, initial_frame_opaque, Some(backdrop_request))?;
         let world_target = if !self.flushing_target_writes && draws.iter().any(|d| d.key == WORLD_VIEW_KEY) {
-            let vp = Viewport::with_mode(canvas, target.size, self.presentation_scale);
-            let size = [vp.width.ceil() as u32, vp.height.ceil() as u32];
-            Some((self.ensure_world_view(size)?, size))
+            Some((self.ensure_world_view(backdrop_request)?, backdrop_request))
         } else {
             None
         };
         self.sync_transition_mask(assets)?;
-        if !self.flushing_target_writes { self.depth(target.size); }
-        if let Some(s) = self.scene3d.as_ref().filter(|_|!self.flushing_target_writes) {
+        if !self.flushing_target_writes && has_raster_mesh {
+            self.depth(target.size);
+        }
+        if let Some(s) = &self.scene3d {
             self.gpu.queue.write_buffer(
                 &self.camera_buffer,
                 0,
                 bytemuck::bytes_of(&geometry::camera(s, canvas)),
             );
         }
-        let quad_buffer = if vertices.is_empty() {
-            None
-        } else {
-            Some(
-                self.gpu
-                    .device
-                    .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                        label: Some("2D frame"),
-                        contents: bytemuck::cast_slice(&vertices),
-                        usage: wgpu::BufferUsages::VERTEX,
-                    }),
-            )
-        };
+        let has_quads = !vertices.is_empty();
+        if has_quads {
+            let bytes: &[u8] = bytemuck::cast_slice(&vertices);
+            let needed = (bytes.len() as u64).max(4);
+            if self
+                .quad_buffer
+                .as_ref()
+                .is_none_or(|b| b.size() < needed)
+            {
+                self.quad_buffer = Some(self.gpu.device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("2D frame"),
+                    size: needed.next_power_of_two().max(256),
+                    usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                }));
+            }
+            self.gpu
+                .queue
+                .write_buffer(self.quad_buffer.as_ref().unwrap(), 0, bytes);
+        }
         self.gpu_timings.poll(&self.gpu)?;
         let _profile_span = self
             .profiler
             .span(self.profile_frame, "renderer.prepare_encode_submit");
-        let vp = Viewport::with_mode(canvas, target.size, self.presentation_scale);
         let color = geometry::tint(background);
         let mut encoder = self
             .gpu
@@ -2048,16 +2491,38 @@ impl Renderer {
         let gpu_sample =
             self.gpu_timings
                 .begin(&mut encoder, self.profiler.clone(), self.profile_frame);
-        let pbr_active = !self.flushing_target_writes && self.pbr_active();
-        // Compose into a retained frame; `transitions.finish` presents it.
-        if !self.flushing_target_writes { self.transitions.begin(&self.gpu.device, target.size); }
-        let backdrop_source = if draws.iter().any(|draw| draw.key == BACKDROP_KEY || matches!(draw.blend,Blend::StoredByte{..})) {
-            self.ensure_backdrop([vp.width.ceil() as u32, vp.height.ceil() as u32])?;
+// Compose into a retained frame; `transitions.finish` presents it.
+        // A target-write flush has no raw view to blend hardware modes into,
+        // so it uses the software StoredByte path.
+        let mut draws_need_backdrop = false;
+        let mut check_opaque = initial_frame_opaque && !self.flushing_target_writes;
+        for draw in &draws {
+            let writing = draw.coverage == crysirror_scene::layer::coverage::Operation::Write;
+            let hw_raw = (!writing && check_opaque)
+                .then(|| stored_blend::hw_raw_mode(draw.blend))
+                .flatten()
+                .is_some();
+            if draw.key == BACKDROP_KEY
+                || (matches!(draw.blend, Blend::StoredByte { .. }) && !hw_raw)
+            {
+                draws_need_backdrop = true;
+                break;
+            }
+            if !writing && !stored_blend::preserves_opaque_frame_alpha(draw.blend) {
+                check_opaque = false;
+            }
+        }
+        let backdrop_source = if draws_need_backdrop {
+            self.ensure_backdrop(backdrop_request)?;
             self.transitions.composing()
         } else {
             None
         };
-        let frame_view = if self.flushing_target_writes {target.view} else {self.transitions.begin(&self.gpu.device, target.size)};
+        let (frame_view, frame_raw_view) = if self.flushing_target_writes {
+            (target.view, target.view)
+        } else {
+            self.transitions.begin_views(&self.gpu.device, target.size)
+        };
         ensure!(
             !(pbr_active && self.path == RenderingPath::ComputeRaytrace),
             "the PBR scene renders on the raster path only; compute ray tracing of PBR materials is not implemented"
@@ -2112,7 +2577,22 @@ impl Renderer {
         } else {
             None
         };
-        {
+        let clear_color = wgpu::Color {
+            r: color[0] as f64,
+            g: color[1] as f64,
+            b: color[2] as f64,
+            a: color[3] as f64,
+        };
+        let raw_clear_color = wgpu::Color {
+            r: f64::from(background[0]) / 255.,
+            g: f64::from(background[1]) / 255.,
+            b: f64::from(background[2]) / 255.,
+            a: f64::from(background[3]) / 255.,
+        };
+        let mut frame_cleared = false;
+        let mut frame_alpha_opaque = initial_frame_opaque;
+        if has_raster_mesh {
+            frame_alpha_opaque = false;
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 multiview_mask: None,
                 label: Some("3D/background"),
@@ -2121,12 +2601,7 @@ impl Renderer {
                     view: frame_view,
                     resolve_target: None,
                     ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color {
-                            r: color[0] as f64,
-                            g: color[1] as f64,
-                            b: color[2] as f64,
-                            a: color[3] as f64,
-                        }),
+                        load: wgpu::LoadOp::Clear(clear_color),
                         store: wgpu::StoreOp::Store,
                     },
                 })],
@@ -2141,7 +2616,7 @@ impl Renderer {
                 timestamp_writes: None,
                 occlusion_query_set: None,
             });
-            if let Some(buffer) = self
+if let Some(buffer) = self
                 .mesh_buffer
                 .as_ref()
                 .filter(|_| !self.flushing_target_writes && self.path == RenderingPath::Raster && !pbr_active)
@@ -2152,6 +2627,26 @@ impl Renderer {
                 pass.set_vertex_buffer(0, buffer.slice(..));
                 pass.draw(0..self.mesh_count, 0..1);
             }
+            frame_cleared = true;
+        } else if pbr_active || ray_texture.is_some() {
+            frame_alpha_opaque = false;
+            let _clear = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                multiview_mask: None,
+                label: Some("background"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    depth_slice: None,
+                    view: frame_view,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(clear_color),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+            frame_cleared = true;
         }
         // A WorldView layer takes the World into its own target, composited
         // in retained order below.
@@ -2245,16 +2740,41 @@ impl Renderer {
             pass.set_vertex_buffer(0, buffer.slice(..));
             pass.draw(0..6, 0..1);
         }
-        if let Some(buffer) = &quad_buffer {
+        if let Some(buffer) = self.quad_buffer.as_ref().filter(|_| has_quads) {
             use crysirror_scene::layer::coverage::Operation as C;
             let mut active=BTreeSet::new();
+            let origin = [vp.x.max(0.) as u32, vp.y.max(0.) as u32];
+            let backdrop_extent = if let Some((source, _, _)) = &backdrop_source {
+                let destination = &self
+                    .textures
+                    .get(BACKDROP_KEY)
+                    .context("backdrop texture")?
+                    .texture;
+                let extent = destination.size();
+                [
+                    extent.width.min(source.width().saturating_sub(origin[0])),
+                    extent.height.min(source.height().saturating_sub(origin[1])),
+                ]
+            } else {
+                [0, 0]
+            };
+            let mut backdrop_dirty = stored_blend::DirtyRects::full(backdrop_extent);
             // Consecutive draws into the same attachment share one render
             // pass. A pass per draw reloads/stores the whole target each time,
             // which on tile-based GPUs costs full-frame bandwidth per sprite.
-            // Passes end only at ordering fences: coverage clears, backdrop
-            // copies and attachment changes. Target key: None = frame view,
-            // Some(owner) = that owner's coverage plane.
-            let mut open:Option<(Option<String>,wgpu::RenderPass<'static>)>=None;
+// Passes end only at ordering fences: coverage clears, dirty
+            // backdrop region syncs, and attachment changes. Target key
+            // distinguishes the sRGB frame, its raw (non-sRGB) view used for
+            // hardware StoredByte blending, an owner's coverage plane, and an
+            // offscreen target.
+            #[derive(Clone, PartialEq, Eq)]
+            enum PassTarget {
+                FrameSrgb,
+                FrameRaw,
+                Coverage(u32),
+                Output(String),
+            }
+            let mut open: Option<(PassTarget, wgpu::RenderPass<'static>)> = None;
             for draw in &draws {
                 let writing=draw.coverage==C::Write;
                 if let C::Reset{value}=draw.coverage {
@@ -2284,30 +2804,11 @@ impl Renderer {
                 }
                 let draw_canvas = draw.output.as_ref().map_or(canvas, |(_,size,_)| *size);
                 let draw_size = draw.output.as_ref().map_or(target.size, |(_,size,_)| *size);
-                let draw_vp = if draw.output.is_some() { Viewport::with_mode(draw_canvas, draw_size, crysirror_core::service::PresentationScale::default()) } else { vp };
-                let capture=|encoder:&mut wgpu::CommandEncoder|->Result<()> {
-                    let source=if writing {Some(self.coverage_planes[&draw.owner].texture.clone())}
-                        else if let Some((key,_,_)) = &draw.output {Some(self.textures[key].texture.clone())}
-                        else {backdrop_source.as_ref().map(|(source,_,_)|source.clone())};
-                    if let Some(source)=source {
-                        let destination=&self.textures.get(BACKDROP_KEY).context("backdrop texture")?.texture;
-                        let extent=destination.size();let origin=[draw_vp.x.max(0.)as u32,draw_vp.y.max(0.)as u32];
-                        let copy=wgpu::Extent3d{width:extent.width.min(source.width().saturating_sub(origin[0])),height:extent.height.min(source.height().saturating_sub(origin[1])),depth_or_array_layers:1};
-                        encoder.copy_texture_to_texture(wgpu::TexelCopyTextureInfo{texture:&source,mip_level:0,origin:wgpu::Origin3d{x:origin[0],y:origin[1],z:0},aspect:wgpu::TextureAspect::All},wgpu::TexelCopyTextureInfo{texture:destination,mip_level:0,origin:wgpu::Origin3d::ZERO,aspect:wgpu::TextureAspect::All},copy);
-                    }Ok(())
+                let draw_vp = if draw.output.is_some() {
+                    Viewport::with_mode(draw_canvas, draw_size, crysirror_core::service::PresentationScale::default())
+                } else {
+                    vp
                 };
-                if draw.key==BACKDROP_KEY&&!draw.capture_after||matches!(draw.blend,Blend::StoredByte{..}){open=None;capture(&mut encoder)?;}
-                let target_key=if writing {Some(format!("coverage:{}",draw.owner))}else{draw.output.as_ref().map(|(key,_,_)|key.clone())};
-                if open.as_ref().is_none_or(|(key,_)|*key!=target_key) {
-                    open=None;
-                    let view=if writing{&self.coverage_planes[&draw.owner].view}else if let Some((key,_,_))=&draw.output{&self.textures[key].view}else{frame_view};
-                    let mut pass=encoder.begin_render_pass(&wgpu::RenderPassDescriptor{label:Some("ordered 2D draws"),multiview_mask:None,
-                        color_attachments:&[Some(wgpu::RenderPassColorAttachment{view,depth_slice:None,resolve_target:None,ops:wgpu::Operations{load:wgpu::LoadOp::Load,store:wgpu::StoreOp::Store}})],depth_stencil_attachment:None,timestamp_writes:None,occlusion_query_set:None}).forget_lifetime();
-                    pass.set_viewport(draw_vp.x,draw_vp.y,draw_vp.width,draw_vp.height,0.,1.);
-                    pass.set_vertex_buffer(0,buffer.slice(..));
-                    open=Some((target_key,pass));
-                }
-                let pass=&mut open.as_mut().context("ordered 2D pass")?.1;
                 let c = draw
                     .clip
                     .unwrap_or([0., 0., draw_canvas[0] as f32, draw_canvas[1] as f32]);
@@ -2326,6 +2827,190 @@ impl Renderer {
                 if right <= x || bottom <= y {
                     continue;
                 }
+                let capture_coverage = |encoder: &mut wgpu::CommandEncoder| -> Result<()> {
+                    let source = &self.coverage_planes[&draw.owner].texture;
+                    let destination = &self
+                        .textures
+                        .get(BACKDROP_KEY)
+                        .context("backdrop texture")?
+                        .texture;
+                    let extent = destination.size();
+                    let copy = wgpu::Extent3d {
+                        width: extent.width.min(source.width().saturating_sub(origin[0])),
+                        height: extent.height.min(source.height().saturating_sub(origin[1])),
+                        depth_or_array_layers: 1,
+                    };
+                    encoder.copy_texture_to_texture(
+                        wgpu::TexelCopyTextureInfo {
+                            texture: source,
+                            mip_level: 0,
+                            origin: wgpu::Origin3d {
+                                x: origin[0],
+                                y: origin[1],
+                                z: 0,
+                            },
+                            aspect: wgpu::TextureAspect::All,
+                        },
+                        wgpu::TexelCopyTextureInfo {
+                            texture: destination,
+                            mip_level: 0,
+                            origin: wgpu::Origin3d::ZERO,
+                            aspect: wgpu::TextureAspect::All,
+                        },
+                        copy,
+                    );
+                    Ok(())
+                };
+                let copy_backdrop_rects =
+                    |encoder: &mut wgpu::CommandEncoder,
+                     frame_cleared: &mut bool,
+                     rects: &[[u32; 4]]|
+                     -> Result<()> {
+                        let Some((source, _, _)) = &backdrop_source else {
+                            return Ok(());
+                        };
+                        if !*frame_cleared {
+                            let _clear = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                                multiview_mask: None,
+                                label: Some("background"),
+                                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                                    depth_slice: None,
+                                    view: frame_view,
+                                    resolve_target: None,
+                                    ops: wgpu::Operations {
+                                        load: wgpu::LoadOp::Clear(clear_color),
+                                        store: wgpu::StoreOp::Store,
+                                    },
+                                })],
+                                depth_stencil_attachment: None,
+                                timestamp_writes: None,
+                                occlusion_query_set: None,
+                            });
+                            *frame_cleared = true;
+                        }
+                        let destination = &self
+                            .textures
+                            .get(BACKDROP_KEY)
+                            .context("backdrop texture")?
+                            .texture;
+                        for &r in rects {
+                            let w = r[2].saturating_sub(r[0]);
+                            let h = r[3].saturating_sub(r[1]);
+                            if w == 0 || h == 0 {
+                                continue;
+                            }
+                            encoder.copy_texture_to_texture(
+                                wgpu::TexelCopyTextureInfo {
+                                    texture: source,
+                                    mip_level: 0,
+                                    origin: wgpu::Origin3d {
+                                        x: origin[0] + r[0],
+                                        y: origin[1] + r[1],
+                                        z: 0,
+                                    },
+                                    aspect: wgpu::TextureAspect::All,
+                                },
+                                wgpu::TexelCopyTextureInfo {
+                                    texture: destination,
+                                    mip_level: 0,
+                                    origin: wgpu::Origin3d {
+                                        x: r[0],
+                                        y: r[1],
+                                        z: 0,
+                                    },
+                                    aspect: wgpu::TextureAspect::All,
+                                },
+                                wgpu::Extent3d {
+                                    width: w,
+                                    height: h,
+                                    depth_or_array_layers: 1,
+                                },
+                            );
+                        }
+                        Ok(())
+                    };
+                let draw_rect = (!writing && backdrop_source.is_some())
+                    .then(|| {
+                        stored_blend::draw_backdrop_rect(
+                            &vertices[draw.range.start as usize..draw.range.end as usize],
+                            vp,
+                            origin,
+                            [x, y, right, bottom],
+                            backdrop_extent,
+                        )
+                    })
+                    .flatten();
+                let hw_raw = (!writing && frame_alpha_opaque && draw.output.is_none())
+                    .then(|| stored_blend::hw_raw_mode(draw.blend))
+                    .flatten();
+                if writing {
+                    if (draw.key == BACKDROP_KEY && !draw.capture_after)
+                        || matches!(draw.blend, Blend::StoredByte { .. })
+                    {
+                        open = None;
+                        capture_coverage(&mut encoder)?;
+                        backdrop_dirty.reset_full();
+                    }
+                } else if draw.key == BACKDROP_KEY && !draw.capture_after {
+                    let sync = backdrop_dirty.take_all();
+                    if !sync.is_empty() {
+                        open = None;
+                        copy_backdrop_rects(&mut encoder, &mut frame_cleared, &sync)?;
+                    }
+                } else if matches!(draw.blend, Blend::StoredByte { .. })
+                    && !draw.opaque_stored_overwrite
+                    && hw_raw.is_none()
+                {
+                    if let Some(r) = draw_rect {
+                        let sync = backdrop_dirty.take_sync_rects(r);
+                        if !sync.is_empty() {
+                            open = None;
+                            copy_backdrop_rects(&mut encoder, &mut frame_cleared, &sync)?;
+                        }
+                    }
+                }
+                let target_key = if writing {
+                    PassTarget::Coverage(draw.owner)
+                } else if let Some((key,_,_)) = &draw.output {
+                    PassTarget::Output(key.clone())
+                } else if hw_raw.is_some() {
+                    PassTarget::FrameRaw
+                } else {
+                    PassTarget::FrameSrgb
+                };
+                if open.as_ref().is_none_or(|(key,_)|*key!=target_key) {
+                    drop(open.take());
+                    let (view, load) = match &target_key {
+                        PassTarget::Coverage(owner) => {
+                            (&self.coverage_planes[owner].view, wgpu::LoadOp::Load)
+                        }
+                        PassTarget::Output(key) => (&self.textures[key].view, wgpu::LoadOp::Load),
+                        PassTarget::FrameRaw => (
+                            frame_raw_view,
+                            if !frame_cleared {
+                                frame_cleared = true;
+                                wgpu::LoadOp::Clear(raw_clear_color)
+                            } else {
+                                wgpu::LoadOp::Load
+                            },
+                        ),
+                        PassTarget::FrameSrgb => (
+                            frame_view,
+                            if !frame_cleared {
+                                frame_cleared = true;
+                                wgpu::LoadOp::Clear(clear_color)
+                            } else {
+                                wgpu::LoadOp::Load
+                            },
+                        ),
+                    };
+                    let mut pass=encoder.begin_render_pass(&wgpu::RenderPassDescriptor{label:Some("ordered 2D draws"),multiview_mask:None,
+                        color_attachments:&[Some(wgpu::RenderPassColorAttachment{view,depth_slice:None,resolve_target:None,ops:wgpu::Operations{load,store:wgpu::StoreOp::Store}})],depth_stencil_attachment:None,timestamp_writes:None,occlusion_query_set:None}).forget_lifetime();
+                    pass.set_viewport(draw_vp.x,draw_vp.y,draw_vp.width,draw_vp.height,0.,1.);
+                    pass.set_vertex_buffer(0,buffer.slice(..));
+                    open=Some((target_key,pass));
+                }
+                let pass=&mut open.as_mut().context("ordered 2D pass")?.1;
                 pass.set_scissor_rect(x, y, right - x, bottom - y);
                 let blend_index = match draw.blend {
                     Blend::Normal => 0,
@@ -2344,51 +3029,117 @@ impl Renderer {
                     Blend::DestinationIn => 13,
                     Blend::StoredByte { .. } => 0,
                 };
-                if draw.rgba_contribution {
+if let Some(mode) = hw_raw {
+                    pass.set_pipeline(&self.draw_pipelines.stored_hw_pipelines[mode as usize]);
+                    pass.set_bind_group(
+                        1,
+                        &self
+                            .filter_binds
+                            .get(
+                                draw.filter
+                                    .as_ref()
+                                    .context("stored blend filter record missing")?,
+                            )
+                            .context("stored blend destination binding missing")?
+                            .bind,
+                        &[],
+                    );
+                } else if draw.rgba_contribution {
                     pass.set_pipeline(if draw.blend==Blend::Subtract {&self.draw_pipelines.rgba_subtract_pipeline}else{&self.draw_pipelines.rgba_add_pipeline});
-                    pass.set_bind_group(1,self.filter_binds.get(draw.filter.as_ref().context("component matte filter record")?).context("component matte filter binding")?,&[]);
+                    pass.set_bind_group(1, &self.filter_binds.get(draw.filter.as_ref().context("component matte filter record")?).context("component matte filter binding")?.bind, &[]);
                 } else if matches!(draw.blend,Blend::StoredByte{..}) {
                     pass.set_pipeline(&self.draw_pipelines.stored_pipeline);
-                    pass.set_bind_group(1,self.filter_binds.get(draw.filter.as_ref()
-                        .context("stored blend filter record missing")?)
-                        .context("stored blend destination binding missing")?,&[]);
+                    pass.set_bind_group(
+                        1,
+                        &self
+                            .filter_binds
+                            .get(
+                                draw.filter
+                                    .as_ref()
+                                    .context("stored blend filter record missing")?,
+                            )
+                            .context("stored blend destination binding missing")?
+                            .bind,
+                        &[],
+                    );
                 } else { match &draw.filter {
                     Some(k) => {
                         pass.set_pipeline(&self.draw_pipelines.filtered_pipelines[blend_index]);
                         pass.set_bind_group(
                             1,
-                            self.filter_binds.get(k).context("filter bind group")?,
+                            &self.filter_binds.get(k).context("filter bind group")?.bind,
                             &[],
                         );
                     }
                     None => pass.set_pipeline(&self.draw_pipelines.quad_pipelines[blend_index]),
                 } }
-                pass.set_bind_group(
-                    0,
-                    &self
-                        .textures
-                        .get(&draw.key)
-                        .context("prepared texture disappeared")?
-                        .bind,
-                    &[],
-                );
+                let tex = self
+                    .textures
+                    .get(&draw.key)
+                    .context("prepared texture disappeared")?;
+                let bind = if draw.use_raw {
+                    tex.raw_bind.as_ref().unwrap_or(&tex.bind)
+                } else {
+                    &tex.bind
+                };
+                pass.set_bind_group(0, bind, &[]);
                 if draw.filter.is_some() || matches!(draw.blend,Blend::StoredByte{..}) {
                     let coverage=if !writing&&active.contains(&draw.owner){&self.coverage_planes[&draw.owner].bind}else{&self.draw_pipelines.coverage_white};
                     pass.set_bind_group(2,coverage,&[]);
                 }
                 pass.draw(draw.range.clone(), 0..1);
 
-                if draw.key==BACKDROP_KEY&&draw.capture_after{open=None;capture(&mut encoder)?;}
+                if writing {
+                    if draw.key == BACKDROP_KEY && draw.capture_after {
+                        open = None;
+                        capture_coverage(&mut encoder)?;
+                        backdrop_dirty.reset_full();
+                    }
+                } else {
+                    if !stored_blend::preserves_opaque_frame_alpha(draw.blend) {
+                        frame_alpha_opaque = false;
+                    }
+                    if let Some(r) = draw_rect {
+                        backdrop_dirty.mark_dirty(r);
+                    }
+                    if draw.key == BACKDROP_KEY && draw.capture_after {
+                        let sync = backdrop_dirty.take_all();
+                        if !sync.is_empty() {
+                            open = None;
+                            copy_backdrop_rects(&mut encoder, &mut frame_cleared, &sync)?;
+                        }
+                    }
+                }
             }
             drop(open);
         }
-        if !self.flushing_target_writes { self.transitions.finish(
-            &self.gpu.device,
-            &mut encoder,
-            target.view,
-            self.transition.as_ref(),
-            canvas,
-        ); }
+if !frame_cleared {
+            let _clear = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                multiview_mask: None,
+                label: Some("background"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    depth_slice: None,
+                    view: frame_view,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(clear_color),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+        }
+        if !self.flushing_target_writes {
+            self.transitions.finish(
+                &self.gpu.device,
+                &mut encoder,
+                target.view,
+                self.transition.as_ref(),
+                canvas,
+            );
+        }
         self.gpu_timings.end(&mut encoder, gpu_sample);
         self.gpu.queue.submit(Some(encoder.finish()));
         for draw in &draws {

@@ -71,7 +71,7 @@ fn blend_state(b: PartBlend) -> wgpu::BlendState {
 }
 
 impl PuppetRenderer {
-    pub fn new(d: &wgpu::Device, texture_layout: &wgpu::BindGroupLayout, output: wgpu::TextureFormat, premul: wgpu::TextureFormat) -> Self {
+    pub fn new(d: &wgpu::Device, cache: Option<&wgpu::PipelineCache>, texture_layout: &wgpu::BindGroupLayout, output: wgpu::TextureFormat, premul: wgpu::TextureFormat) -> Self {
         let shader = d.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("puppet"),
             source: wgpu::ShaderSource::Wgsl(crysirror_shaders::wgsl::PUPPET.into()),
@@ -95,7 +95,7 @@ impl PuppetRenderer {
             bias: Default::default(),
         };
         let pipeline = |label: &str, fs: &str, target: wgpu::ColorTargetState, ds: wgpu::DepthStencilState| {
-            d.create_render_pipeline(&wgpu::RenderPipelineDescriptor { cache: None,
+            d.create_render_pipeline(&wgpu::RenderPipelineDescriptor { cache,
                 label: Some(label),
                 layout: Some(&layout),
                 vertex: wgpu::VertexState { module: &shader, entry_point: Some("vs_part"), buffers: &[Some(vertex.clone())], compilation_options: Default::default() },
@@ -123,7 +123,7 @@ impl PuppetRenderer {
             wgpu::ColorTargetState { format: premul, blend: None, write_mask: wgpu::ColorWrites::empty() },
             depth(wgpu::CompareFunction::Always, wgpu::StencilOperation::Replace),
         );
-        let resolve = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor { cache: None,
+        let resolve = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor { cache,
             label: Some("puppet resolve"),
             layout: Some(&layout),
             vertex: wgpu::VertexState { module: &shader, entry_point: Some("vs_full"), buffers: &[], compilation_options: Default::default() },

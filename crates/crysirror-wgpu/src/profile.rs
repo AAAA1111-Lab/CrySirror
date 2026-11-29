@@ -4,18 +4,25 @@ use crate::Gpu;
 use crysirror_tasks::profile::Profiler;
 use std::sync::mpsc::{self, Receiver};
 pub(crate) fn features(adapter: &wgpu::Adapter) -> wgpu::Features {
-    let required = wgpu::Features::TIMESTAMP_QUERY;
-    if adapter.features().contains(required)
+    // The persisted driver pipeline cache is created on every device, so its
+    // feature must be requested whenever the adapter offers it. Without it
+    // `create_pipeline_cache` is a validation error and no cache can be saved,
+    // leaving every launch to recompile every pipeline.
+    let mut required = if adapter.features().contains(wgpu::Features::PIPELINE_CACHE) {
+        wgpu::Features::PIPELINE_CACHE
+    } else {
+        wgpu::Features::empty()
+    };
+    if adapter.features().contains(wgpu::Features::TIMESTAMP_QUERY)
         && adapter
             .get_downlevel_capabilities()
             .flags
             .contains(wgpu::DownlevelFlags::COMPUTE_SHADERS)
         && adapter.limits().max_storage_buffers_per_shader_stage >= 1
     {
-        required
-    } else {
-        wgpu::Features::empty()
+        required |= wgpu::Features::TIMESTAMP_QUERY;
     }
+    required
 }
 struct Slot {
     query: wgpu::QuerySet,
@@ -95,7 +102,7 @@ impl GpuTimings {
                     module: &shader,
                     entry_point: Some("main"),
                     compilation_options: Default::default(),
-                    cache: None,
+                    cache: gpu.pipeline_cache.as_ref(),
                 });
             let scratch = gpu.device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("profiler marker storage"),
