@@ -428,11 +428,26 @@ impl QlieVm {
         // Native standalone movie loaders (BIMAN 513464/517F14) search the
         // installed movie directory in addition to FilePack resources. The
         // script's path manager remains ordered; no arbitrary basename match.
-        let candidates = self.resource_candidates(m, name)?;
-        let movie_candidates = ["GameData/Movie", "Movie"].into_iter().filter_map(|directory| {
+        let mut candidates = self.resource_candidates(m, name)?;
+        candidates.extend(["GameData/Movie", "Movie"].into_iter().filter_map(|directory| {
             crate::program::canonical(&format!("{directory}/{name}")).ok()
-        });
-        for logical in candidates.into_iter().chain(movie_candidates) {
+        }));
+        // Chinese repacks transcode loose filenames CP932→GBK while packed
+        // scripts keep the original names; after the exact name fails, try
+        // the corresponding transcoded spelling before giving up.
+        if let Some(transcoded) = crate::program::gbk_filename(name) {
+            for base in ["", "GameData/Movie", "Movie"] {
+                let joined = if base.is_empty() {
+                    transcoded.clone()
+                } else {
+                    format!("{base}/{transcoded}")
+                };
+                if let Ok(logical) = crate::program::canonical(&joined) {
+                    candidates.push(logical);
+                }
+            }
+        }
+        for logical in candidates {
             if let Some(actual) = self.config.assets.get(&logical) {
                 return Ok(actual.clone());
             }
