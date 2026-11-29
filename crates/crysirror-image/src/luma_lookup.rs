@@ -10,6 +10,12 @@ pub enum LookupIndex {
         coefficients: [u16; 3],
         fractional_bits: u8,
     },
+    /// Integer weighted sum divided (truncating) by `divisor`, e.g. the
+    /// (30R + 59G + 11B) / 100 luminance of GDI-era tone filters.
+    WeightedRgbDivided {
+        coefficients: [u16; 3],
+        divisor: u16,
+    },
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -73,6 +79,12 @@ impl LumaLookup {
                 "colour-map luminance coefficient sum"
             );
         }
+        if let LookupIndex::WeightedRgbDivided { coefficients, divisor } = self.index {
+            ensure!(
+                divisor > 0 && coefficients.iter().map(|n| u32::from(*n)).sum::<u32>() <= u32::from(divisor),
+                "colour-map luminance divisor"
+            );
+        }
         Ok(())
     }
     pub fn apply(
@@ -104,6 +116,14 @@ impl LumaLookup {
                             .map(|(n, c)| u32::from(*n) * u32::from(c))
                             .sum::<u32>()
                             >> fractional_bits) as usize
+                    }
+                    LookupIndex::WeightedRgbDivided { coefficients, divisor } => {
+                        (pixel[..3]
+                            .iter()
+                            .zip(coefficients)
+                            .map(|(n, c)| u32::from(*n) * u32::from(c))
+                            .sum::<u32>()
+                            / u32::from(divisor)) as usize
                     }
                 };
                 pixel.copy_from_slice(&self.table[at]);

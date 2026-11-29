@@ -41,13 +41,20 @@ impl Movie {
 pub(super) struct Gallery {
     data: Vec<u8>,
     offset: usize,
+    /// liteDrawVideo (0x60790): the second field is unused and the third
+    /// is playVideo's colour, so no sound accompanies the clip.
+    videos: bool,
 }
 impl Gallery {
     pub fn new(raw: &[u8]) -> Self {
         Self {
             data: raw.to_vec(),
             offset: 0,
+            videos: false,
         }
+    }
+    pub fn videos(raw: &[u8]) -> Self {
+        Self { videos: true, ..Self::new(raw) }
     }
     fn token(&mut self) -> Option<&[u8]> {
         let tail = self.data.get(self.offset..)?;
@@ -65,6 +72,7 @@ impl Gallery {
             let sound = integer(self.token()?).max(-1);
             self.token()?;
             self.token()?;
+            let sound = if self.videos { -1 } else { sound };
             if id >= 0 {
                 return Some(Movie {
                     cg: Some(id),

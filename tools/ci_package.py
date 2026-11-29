@@ -30,23 +30,9 @@ def metadata() -> dict:
             'run_id': os.environ.get('GITHUB_RUN_ID', ''), 'version': version.group(1)}
 
 
-def notices(destination: Path) -> None:
-    for name in ('LICENSE', 'NOTICE.md'):
-        shutil.copy2(ROOT / name, destination / name)
+def package_metadata(destination: Path) -> None:
     info = metadata()
     (destination / 'build.json').write_text(json.dumps(info, indent=2) + '\n', encoding='utf-8')
-    source = f"https://github.com/{info['repository']}/tree/{info['commit'] or 'main'}"
-    (destination / 'README.txt').write_text(
-        'CrySirror pre-release\n\n'
-        'Desktop: ./crysirror play /path/to/game (Windows: crysirror.exe play C:\\path\\to\\game).\n'
-        'Linux requires the system ALSA, udev, X11/Wayland and graphics-driver libraries.\n'
-        'macOS packages contain a CLI executable, without notarization or an installer.\n'
-        'Web: python3 web_host.py serve --output . (http://127.0.0.1:8080).\n'
-        'Console builds require the corresponding homebrew environment.\n'
-        'Build artifacts do not certify game or physical-device compatibility.\n'
-        'No user games, fonts or keys are included.\n\n'
-        f'Source and build definitions: {source}\n'
-        'See LICENSE and NOTICE.md for component notices.\n', encoding='utf-8')
 
 
 def archive(source: Path, output: Path, name: str, windows: bool = False) -> Path:
@@ -70,7 +56,7 @@ def desktop(binary: Path, system: str, output: Path) -> Path:
         raise FileNotFoundError(binary)
     with tempfile.TemporaryDirectory(prefix='crysirror-package-') as work:
         stage = Path(work)
-        notices(stage)
+        package_metadata(stage)
         shutil.copy2(binary, stage / ('crysirror.exe' if system == 'windows' else 'crysirror'))
         return archive(stage, output, f'crysirror-{system}-{arch}', windows=system == 'windows')
 
@@ -81,7 +67,7 @@ def web(site: Path, output: Path) -> Path:
     with tempfile.TemporaryDirectory(prefix='crysirror-package-') as work:
         stage = Path(work)
         shutil.copytree(site, stage, dirs_exist_ok=True)
-        notices(stage)
+        package_metadata(stage)
         # The shipped server supplies the shared-memory worker headers.
         shutil.copy2(ROOT / 'tools/web_host.py', stage / 'web_host.py')
         return archive(stage, output, 'crysirror-web', windows=True)

@@ -108,43 +108,99 @@ fn read_limited_virtual(dir:&Dir,path:impl AsRef<Path>,virtual_directory:bool)->
 pub fn write_atomic(dir: &Dir, relative: &str, bytes: &[u8]) -> Result<()> {
     write_atomic_with_parent_policy(dir,relative,bytes,true)
 }
-fn write_atomic_with_parent_policy(dir:&Dir,relative:&str,bytes:&[u8],create_parent:bool)->Result<()> {
+fn write_atomic_with_parent_policy(
+    dir: &Dir,
+    relative: &str,
+    bytes: &[u8],
+    create_parent: bool,
+) -> Result<()> {
     VfsPath::new(Mount::Save, relative)?;
     if bytes.len() as u64 > MAX_FILE {
         return Err(Error::Limit("file size"));
     }
+    write_atomic_using(dir, relative, create_parent, OpenOptions::new(), |file| {
+        file.write_all(bytes).map_err(io)
+    })
+}
+fn write_atomic_using<E: From<Error>>(
+    dir: &Dir,
+    relative: &str,
+    create_parent: bool,
+    mut options: OpenOptions,
+    write: impl FnOnce(&mut dyn Write) -> std::result::Result<(), E>,
+) -> std::result::Result<(), E> {
     let target = Path::new(relative);
     let parent = target.parent().unwrap_or_else(|| Path::new(""));
     if create_parent && !parent.as_os_str().is_empty() {
         dir.create_dir_all(parent).map_err(io)?;
     }
+    options.write(true).create_new(true);
     let mut selected: Option<(PathBuf, crysirror_capfs::fs::File)> = None;
     for _ in 0..32 {
         let id = TEMP_ID.fetch_add(1, Ordering::Relaxed);
         let temp = parent.join(format!(".crysirror-{}-{id}.tmp", std::process::id()));
-        match dir.open_with(&temp, OpenOptions::new().write(true).create_new(true)) {
+        match dir.open_with(&temp, &options) {
             Ok(file) => {
                 selected = Some((temp, file));
                 break;
             }
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(e) => return Err(io(e)),
+            Err(e) => return Err(io(e).into()),
         }
     }
-    let (temp, mut file) = selected.ok_or(Error::Limit("temporary filenames"))?;
-    let written = file.write_all(bytes).and_then(|_| file.sync_all());
+    let (path, file) = selected.ok_or(Error::Limit("temporary filenames"))?;
+    let mut temp = AtomicWriteTemp {
+        dir,
+        path,
+        published: false,
+    };
+    let mut file = file;
+    write(&mut file)?;
+    file.sync_all().map_err(io)?;
     drop(file);
-    if let Err(e) = written {
-        let _ = dir.remove_file(&temp);
-        return Err(io(e));
-    }
-    if let Err(e) = dir.rename(&temp, dir, target) {
-        let _ = dir.remove_file(&temp);
-        return Err(io(e));
-    }
+    dir.rename(&temp.path, dir, target).map_err(io)?;
+    temp.published = true;
     // Atomic replacement, not a promise of parent-directory durability on power loss.
     Ok(())
 }
+struct AtomicWriteTemp<'a> {
+    dir: &'a Dir,
+    path: PathBuf,
+    published: bool,
+}
+
+impl Drop for AtomicWriteTemp<'_> {
+    fn drop(&mut self) {
+        if !self.published {
+            let _ = self.dir.remove_file(&self.path);
+        }
+    }
+}
+
+/// A host-owned writer scoped to one client's existing cache directory.
+pub struct CacheWriter(Dir);
+
+impl CacheWriter {
+    /// Write a streamed cache entry and publish it only after the writer succeeds.
+    /// The producer is responsible for limiting the amount of data written.
+    pub fn write_atomic(
+        &self,
+        relative: &str,
+        write: impl FnOnce(&mut dyn Write) -> anyhow::Result<()>,
+    ) -> anyhow::Result<()> {
+        VfsPath::new(Mount::Cache, relative)?;
+        let options = OpenOptions::new();
+        #[cfg(all(unix, not(any(target_os = "horizon", target_os = "vita"))))]
+        let options = {
+            use crysirror_capfs::fs::OpenOptionsExt;
+            let mut options = options;
+            options.mode(0o600);
+            options
+        };
+        write_atomic_using(&self.0, relative, false, options, write)
+    }
+}
+
 struct Mounts {
     asset: Dir,
     save: Dir,
@@ -192,6 +248,10 @@ impl DiskVfs {
     /// Presenting-host-only OS roots for native choosers. VM storage remains
     /// capability-relative and never receives these operating-system paths.
     pub fn desktop_roots(&self,client:ClientId)->Result<DesktopStorageRoots>{self.desktop_roots.get(&client).cloned().ok_or(Error::NotFound)}
+    pub(crate) fn cache_writer(&self, client: ClientId) -> Result<CacheWriter> {
+        let mounts = self.mounts.get(&client).ok_or(Error::NotFound)?;
+        Ok(CacheWriter(mounts.cache.try_clone().map_err(io)?))
+    }
     pub fn register(&mut self, client: ClientId, engine: &str, game: &str) -> Result<()> {
         self.register_with_assets(client, engine, game, "")
     }

@@ -84,6 +84,13 @@ impl RuntimeStorage {
             .desktop_roots(client)
     }
     #[cfg(not(target_arch = "wasm32"))]
+    pub fn cache_writer(&self, client: ClientId) -> Result<crate::vfs::CacheWriter> {
+        self.disk
+            .as_ref()
+            .ok_or(Error::Unsupported("streaming writes for injected storage"))?
+            .cache_writer(client)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn open_asset_file(
         &self,
         client: ClientId,

@@ -23,10 +23,23 @@ pub(super) struct Draw {
     id: i32,
     pub duration: u64,
     pub crop: Option<[i32; 2]>,
+    /// A crop extent other than the view, resampled to it (0x8cab0).
+    pub extent: Option<[i32; 2]>,
+    /// surfaceFilter bits (0xcfc) applied to the loaded CG.
+    pub filter: u32,
+    /// maskDraw (effect -1): the rule image number of a threshold reveal.
+    pub mask: Option<i32>,
 }
 
 impl Draw {
     pub fn full_canvas(flags: u8, args: &[i32]) -> Result<Self> {
+        // cmdDraw effect -1 is maskDraw: rule image in word 14, zero offsets.
+        if let [id, -1, 0, ms, 0, 0, 0, x, y, w, h, 0, 0, fw, mask, 0] = args {
+            ensure!((0..=9999).contains(mask), "unsupported Midori rule image");
+            let mut d = Self::full_canvas(flags, &[*id, 9, 0, *ms, 0, 0, 0, *x, *y, *w, *h, -1, -1, *fw, 0, 0])?;
+            d.mask = Some(*mask);
+            return Ok(d);
+        }
         let [
             id,
             mode,
@@ -60,17 +73,25 @@ impl Draw {
             (*crop_flag, *ratio_y) == (-1, -1),
             "unsupported Midori background scale"
         );
-        let crop = match (*x, *y, *w, *h, *flags_word) {
-            (0, 0, 0, 0, 0) => None,
-            (x, y, 1024, 576, 65536)
-                if *id >= 0 && (0..=4096).contains(&x) && (0..=4096).contains(&y) =>
+        // Flag 0x10000 keeps the clip rectangle; 0xcfc filters the CG.
+        ensure!(*flags_word as u32 & !0x1_0cfc == 0 && (*id >= 0 || *flags_word & 0xcfc == 0),
+            "unsupported Midori retained source rectangle");
+        let filter = *flags_word as u32 & 0xcfc;
+        let (crop, extent) = match (*x, *y, *w, *h) {
+            (0, 0, 0, 0) => (None, None),
+            (x, y, w, h)
+                if *id >= 0 && (0..=4096).contains(&x) && (0..=4096).contains(&y)
+                    && (1..=4096).contains(&w) && (1..=4096).contains(&h) =>
             {
-                Some([x, y])
+                (Some([x, y]), (w as u32 != VIEW[0] || h as u32 != VIEW[1]).then_some([w, h]))
             }
             _ => bail!("unsupported Midori retained source rectangle"),
         };
         Ok(Self {
             crop,
+            extent,
+            filter,
+            mask: None,
             id: *id,
             duration: *ms as u64,
         })
@@ -100,6 +121,11 @@ impl Draw {
 
     pub fn inspect(self, bytes: &[u8]) -> Result<[u32; 2]> {
         let [size, depth] = raw_header(bytes)?;
+        if self.filter != 0 || self.extent.is_some() {
+            // The filtered or resampled source is checked after processing.
+            ensure!(depth[0] == 24 || self.crop.is_none(), "unsupported Midori retained CG source geometry");
+            return Ok(size);
+        }
         if let Some(point) = self.crop {
             ensure!(
                 depth[0] == 24 && dims_contain(size, point),
@@ -123,7 +149,8 @@ impl Draw {
         registers[0] = self.id;
         registers[1] = 0x10000;
         if let Some([x, y]) = self.crop {
-            registers[2..6].copy_from_slice(&[x, y, VIEW[0] as i32, VIEW[1] as i32]);
+            let [w, h] = self.extent.unwrap_or([VIEW[0] as i32, VIEW[1] as i32]);
+            registers[2..6].copy_from_slice(&[x, y, w, h]);
         }
         registers[8] = -1;
         registers[9] = -1;
@@ -194,6 +221,8 @@ enum Pending {
     Cropping(Draw, Image, ImageJob),
     Panning(Pan),
     Fading(Fade),
+    /// A host rule transition runs until this time.
+    Rule(u64),
 }
 
 struct Live {
@@ -305,6 +334,8 @@ impl Fade {
 pub(super) struct Background {
     live: Option<Live>,
     pending: Option<Pending>,
+    /// The published rule image of the next mask draw.
+    rule: Option<String>,
 }
 
 impl Background {
@@ -337,8 +368,13 @@ impl Background {
         }
     }
 
+    pub fn set_rule(&mut self, asset: String) {
+        self.rule = Some(asset);
+    }
+
     pub fn wait_until(&self, now: u64) -> Option<u64> {
         match &self.pending {
+            Some(Pending::Rule(until)) => Some(*until),
             Some(Pending::Fading(fade)) if fade.job.is_none() && fade.phase(now) == fade.step => {
                 Some(fade.next_at())
             }
@@ -357,6 +393,7 @@ impl Background {
             "overlapping Midori background operations"
         );
         let live = self.live.as_ref().context("Midori pan has no live CG")?;
+        ensure!(live.draw.extent.is_none(), "unsupported Midori pan of a resampled crop");
         let from = live.current.context("Midori pan has no retained CG crop")?;
         let source = live
             .frame
@@ -441,9 +478,18 @@ impl Background {
             Some(Pending::Reading(draw, mut task)) => {
                 match task.try_take()? {
                     Some(input) => {
+                        let effects = if draw.filter != 0 {
+                            let size = match &input {
+                                ImageInput::Encoded { size, .. } => *size,
+                                _ => VIEW,
+                            };
+                            serde_json::to_vec(&crate::clip::surface_filter(draw.filter, size)?.0)?
+                        } else {
+                            b"[]".to_vec()
+                        };
                         let image = host
                             .image_metadata(client)?
-                            .begin_process(input, Arc::from(&b"[]"[..]))?;
+                            .begin_process(input, Arc::from(effects))?;
                         self.pending = Some(Pending::Decoding(draw, image));
                     }
                     None => self.pending = Some(Pending::Reading(draw, task)),
@@ -457,6 +503,22 @@ impl Background {
                 }
                 ImageProcessState::Failed(e) => bail!("Midori background decode: {e}"),
                 ImageProcessState::Ready(image) => {
+                    let turned = draw.filter & 0x30 != 0;
+                    if let Some([x, y]) = draw.crop
+                        && (draw.extent.is_some() || turned)
+                    {
+                        // A scaled or quarter-turned crop resamples to the view
+                        // (0x8cab0); the rectangle is in unturned CG pixels.
+                        let [w, h] = draw.extent.unwrap_or([VIEW[0] as i32, VIEW[1] as i32]);
+                        let size = image.size();
+                        let source = crate::clip::turned_crop(draw.filter, [x, y, w, h], [size[1], size[0]]);
+                        let effects = serde_json::to_vec(&json!([{"kind":"rect_resample_byte255",
+                            "spec":{"source":source,"size":VIEW}}]))?;
+                        let job = host.image_metadata(client)?
+                            .begin_process(ImageInput::Resource(image.clone()), Arc::from(effects))?;
+                        self.pending = Some(Pending::Cropping(draw, image, job));
+                        return Ok(false);
+                    }
                     let backing = if let Some(origin) = draw.crop {
                         if origin != [0, 0] || image.size() != VIEW {
                             let crop = crop_job(host, client, image.clone(), origin)?;
@@ -509,6 +571,13 @@ impl Background {
                     Err(e)
                 }
             },
+            Some(Pending::Rule(until)) => {
+                if now < until {
+                    self.pending = Some(Pending::Rule(until));
+                    return Ok(false);
+                }
+                Ok(true)
+            }
             Some(Pending::Fading(mut fade)) => {
                 match self.poll_fade(&mut fade, host, client, registers, now) {
                     Ok(true) => Ok(true),
@@ -600,6 +669,18 @@ impl Background {
                 image.size() == VIEW && image.opaque(),
                 "invalid Midori opaque background"
             );
+        }
+        if let Some(mask) = draw.mask {
+            // maskDraw: a pixel switches once its rule index reaches
+            // 255·t/T (0x8b920), as the v1 byte-rule transition.
+            let rule = self.rule.take().with_context(|| format!("missing Midori rule image {mask}"))?;
+            host.submit_engine(client, 1, &serde_json::to_vec(&json!({"layers":[{"op":"transition","transition":{
+                "effect":{"kind":"byte_rule","asset":rule,"invert":false,"soft":false,
+                    "numerator":255,"denominator":draw.duration.max(1),"step_ms":1},
+                "duration_ms":draw.duration.max(1),"easing":"linear"}}]}))?)?;
+            self.commit(draw, frame, host, client, registers)?;
+            self.pending = Some(Pending::Rule(now + draw.duration));
+            return Ok(true);
         }
         if draw.duration == 0 {
             self.commit(draw, frame, host, client, registers)?;

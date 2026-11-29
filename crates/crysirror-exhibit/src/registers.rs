@@ -1066,6 +1066,10 @@ pub(super) fn syscall(raw: &[u8]) -> Result<crate::Action> {
         29 => return Ok(crate::Action::DisableButton(n(0), n(1))),
         35 => return Ok(crate::Action::PrepareV1Effect(n(0), n(1))),
         42 if n(0) == 3 => return Ok(crate::Action::V1GalleryMovies(crate::movie::Gallery::new(fields[1]))),
+        // liteDrawVideo plays each clip through playVideo, back to back.
+        42 if n(0) == 4 => return Ok(crate::Action::V1GalleryMovies(crate::movie::Gallery::videos(fields[1]))),
+        42 if n(0) == 1 => return Ok(crate::Action::V1GalleryEvents(false, crate::v1_gallery::parse(fields[1])?)),
+        42 if n(0) == 0 => return Ok(crate::Action::V1GalleryEvents(true, crate::v1_gallery::parse_characters(fields[1])?)),
         42 => bail!("unsupported ExHibit v1 gallery operation {}", n(0)),
         33 => Change::Experience(Bank::Cg, vec![n(0)]),
         38 => Change::LocalFlag(n(0), n(1) != 0),

@@ -192,7 +192,7 @@ Use an executable built for the requested target. The packager checks its format
 and explicit resources; it does not compile/sign the host, test target execution
 or prove dependency/asset licensing completeness. `--data-only` replaces
 `--executable`/`--target` when distributing project data without a runtime.
-See [NOTICE.md](../NOTICE.md) for component notices and [icons](../icon/README.md)
+Component notices live alongside their source. See [icons](../icon/README.md)
 for prepared platform icon assets.
 
 ## Local validation

@@ -8,8 +8,8 @@ Manual builds on the default branch can publish too; pull requests and other
 branches do not publish. All required build jobs must succeed first.
 
 The page contains Linux x86_64, Windows x86_64 and macOS arm64 CLI packages,
-a Web ZIP, a PS Vita VPK and a Switch NRO, plus SHA-256 checksums, source commit
-metadata and notices. The macOS CLI is not notarized. Android and iOS remain
+a Web ZIP, a PS Vita VPK and a Switch NRO, plus SHA-256 checksums and source
+commit metadata. The macOS CLI is not notarized. Android and iOS remain
 separate packaging routes below. Only the `pre-release` release/tag is replaced;
 versioned releases are preserved. Builds contain no user game data or fonts.
 

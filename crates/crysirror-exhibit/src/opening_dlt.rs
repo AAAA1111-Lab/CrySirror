@@ -55,6 +55,20 @@ pub(super) struct OpeningDlt {
     finished: bool,
     retired: bool,
     looping: bool,
+    /// tmPrepareDelta clips that follow once the current one runs out.
+    queue: std::collections::VecDeque<i32>,
+    storage: Option<Arc<dyn crysirror_core::service::ClientStorage>>,
+}
+
+fn open_clip(worker: &TaskPool, storage: Arc<dyn crysirror_core::service::ClientStorage>, id: i32) -> Result<Task<DltDecoder>> {
+    Ok(worker.spawn(move |cancel| {
+        cancel.check()?;
+        let asset = VfsPath::new(Mount::Asset, &format!("res/g/ev/{:02}/{id:04}.dlt", id / 100))?;
+        let reader = storage.open_read(&asset)?;
+        let bytes = crysirror_resource::read_all(reader.as_ref(), 32 << 20)?;
+        cancel.check()?;
+        DltDecoder::open(bytes.into())
+    })?)
 }
 
 fn send(h: &mut dyn HostServices, c: ClientId, op: Value) -> Result<()> {
@@ -94,18 +108,7 @@ impl OpeningDlt {
         // The loop runs during dialogue, so it must never occupy the only
         // foreground slot used for voice and script resources.
         let worker = TaskPool::new("exhibit-opening-dlt", 1, 1)?;
-        let opening = worker.spawn(move |cancel| {
-            cancel.check()?;
-            let id = placement.id;
-            let asset = VfsPath::new(
-                Mount::Asset,
-                &format!("res/g/ev/{:02}/{id:04}.dlt", id / 100),
-            )?;
-            let reader = storage.open_read(&asset)?;
-            let bytes = crysirror_resource::read_all(reader.as_ref(), 32 << 20)?;
-            cancel.check()?;
-            DltDecoder::open(bytes.into())
-        })?;
+        let opening = open_clip(&worker, storage.clone(), placement.id)?;
         Ok(Self {
             placement,
             size: [0; 2],
@@ -121,7 +124,14 @@ impl OpeningDlt {
             finished: false,
             retired: false,
             looping: true,
+            queue: Default::default(),
+            storage: Some(storage),
         })
+    }
+
+    /// prepareAnimation (0x3c800) on a live channel queues another clip.
+    pub fn append(&mut self, id: i32) {
+        self.queue.push_back(id);
     }
 
     pub fn start(
@@ -169,7 +179,7 @@ impl OpeningDlt {
 
     /// The pass has shown its last image and no decode is outstanding.
     pub fn pass_finished(&self) -> bool {
-        (self.finished || !self.playing) && self.work.is_none() && self.opening.is_none()
+        (self.finished || !self.playing) && self.work.is_none() && self.opening.is_none() && self.queue.is_empty()
     }
 
     /// Hand the shown layer to another owner: (slot, origin, size, level, image).
@@ -220,14 +230,19 @@ impl OpeningDlt {
             let Some(decoder) = task.try_take()? else {
                 return Ok(false);
             };
+            let first = self.decoder.is_none() && self.path.is_none();
             self.size = decoder.info().size;
-            send(
-                h,
-                c,
-                self.layer(json!({"kind":"solid","color":[0,0,0,0]}), 0),
-            )?;
+            if first {
+                send(
+                    h,
+                    c,
+                    self.layer(json!({"kind":"solid","color":[0,0,0,0]}), 0),
+                )?;
+            }
             self.decoder = Some(decoder);
             self.opening = None;
+            self.finished = false;
+            self.frame = None;
         }
         let now = h.now_ms();
         if let Some(fade) = &self.fade {
@@ -277,6 +292,15 @@ impl OpeningDlt {
                 self.decoder = Some(decoder);
                 self.work = None;
             }
+        }
+        if self.finished && self.work.is_none() && self.opening.is_none()
+            && let Some(id) = self.queue.pop_front()
+        {
+            // TmAsyncDelta::exec (0xe830) replaces an ended clip with the
+            // next queued one, keeping the last image until it decodes.
+            let storage = self.storage.clone().context("missing ExHibit DLT storage")?;
+            self.decoder = None;
+            self.opening = Some(open_clip(&self.worker, storage, id)?);
         }
         if self.playing {
             self.request_frame(now, c)?;
@@ -379,6 +403,8 @@ mod tests {
             finished: false,
             retired: false,
             looping: true,
+            queue: Default::default(),
+            storage: None,
         };
         let mut host = Host::default();
         let client = ClientId(1);

@@ -74,4 +74,5 @@ System-NNN, SugarPot, N-System and WillPlus. See
 [Supported game engines](NATIVE_ADAPTERS.md) and
 [Native opcode and syscall lists](native-api/README.md).
 
-Licence terms for the distributed binary are listed in [NOTICE.md](../NOTICE.md).
+Licence terms for the distributed binary are recorded alongside the linked
+components in the source tree.

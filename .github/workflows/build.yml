@@ -251,7 +251,7 @@ jobs:
 
       - name: Build VPK
         working-directory: platform/psv/player
-        run: cargo +"$CRYSIRROR_NIGHTLY" vita build vpk -- --release
+        run: cargo +"$CRYSIRROR_NIGHTLY" vita build vpk -- --release --locked
 
       - name: Stage VPK
         run: python3 tools/ci_package.py console --platform psv --input platform/psv/player/target/armv7-sony-vita-newlibeabihf/release
@@ -377,18 +377,6 @@ jobs:
           info = {'commit': os.environ['GITHUB_SHA'], 'run_id': os.environ['GITHUB_RUN_ID'],
                   'version': tomllib.loads(Path('Cargo.toml').read_text())['workspace']['package']['version']}
           (root / 'build.json').write_text(json.dumps(info, indent=2) + '\n')
-          for name in ['LICENSE', 'NOTICE.md']:
-              (root / name).write_bytes(Path(name).read_bytes())
-          notes = [f"Rolling pre-release from `{info['commit']}`.", '',
-                   'Only the latest successful build is retained on this page.', '',
-                   '| Platform | Download |', '| --- | --- |']
-          labels = ['Linux x86_64', 'Windows x86_64', 'macOS arm64 CLI', 'Web', 'PS Vita', 'Nintendo Switch']
-          for label, name in zip(labels, expected):
-              notes.append(f'| {label} | [{name}](https://github.com/{os.environ["GITHUB_REPOSITORY"]}/releases/download/pre-release/{name}) |')
-          notes += ['', 'Verify downloads with `SHA256SUMS`. No game data or fonts are bundled.',
-                    'These are pre-release builds. Compilation does not establish game or hardware compatibility.',
-                    'The macOS CLI is not notarized. Android and iOS packages are not included in this build matrix.']
-          Path('release-notes.md').write_text('\n'.join(notes) + '\n')
           with open(os.environ['GITHUB_ENV'], 'a') as env:
               env.write(f"RELEASE_VERSION={info['version']}\n")
           PY
@@ -407,7 +395,7 @@ jobs:
           gh release create pre-release release-assets/* \
             --target "$GITHUB_SHA" --draft --prerelease --latest=false \
             --title "CrySirror v$RELEASE_VERSION pre-release (${GITHUB_SHA::7})" \
-            --notes-file release-notes.md
+            --notes ""
           gh release edit pre-release --draft=false --prerelease --latest=false
 
       - name: Remove transferred build artifacts

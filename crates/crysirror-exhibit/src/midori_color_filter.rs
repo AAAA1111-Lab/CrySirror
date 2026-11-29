@@ -9,6 +9,10 @@ pub(super) struct ColorFilter {
 }
 
 impl ColorFilter {
+    /// Every palette entry replaced by one colour (strength 256).
+    pub fn solid(bgr: u32) -> Self {
+        Self { bgr, strength: 256 }
+    }
     pub fn deferred(raw: &[u8]) -> Result<Self> {
         let fields: Vec<_> = raw.splitn(4, |&b| b == b',').collect();
         ensure!(

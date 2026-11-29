@@ -427,6 +427,47 @@ impl Catalog {
             .collect()
     }
 
+    /// The selected frame's body and name planes as printer styles: the
+    /// definition's fonts (line step, face height), palette colour 1 and
+    /// drop shadows, drawn into the frame's glyph layers.
+    pub fn page_style(&self) -> Result<crate::printer::PageStyle> {
+        use crate::printer::{Ink, PageStyle, Plane, Style};
+        let frame = self.selected.as_ref().context("no selected ExHibit 2011 printer frame")?;
+        let def = &frame.definition;
+        let rgb = |v: i32| [(v >> 16) as u8, (v >> 8) as u8, v as u8, 255];
+        let shadow = |s: &Shadow, slot: u32| {
+            let c = s.color as i32;
+            Some((rgb(c), s.offset, slot))
+        };
+        let style = |font: &Font, rect: [i32; 4], plane, ink| -> Result<Style> {
+            Ok(Style {
+                rect,
+                family: crysirror_resource::text_stream::decode_shift_jis(&font.family, 128)?,
+                font_px: font.words[3],
+                line_px: font.words[2],
+                plane,
+                ink: Some(ink),
+            })
+        };
+        Ok(PageStyle {
+            body: style(&def.fonts[0], frame.body.rect, Plane::FramedBody,
+                Ink { slot: BODY, color: rgb(def.fonts[0].words[6]), shadow: shadow(&def.shadows[0], BODY + 1) })?,
+            name: Some(style(&def.fonts[1], frame.name.rect, Plane::FramedName,
+                Ink { slot: NAME, color: rgb(def.fonts[1].words[6]), shadow: shadow(&def.shadows[1], NAME + 1) })?),
+        })
+    }
+
+    /// cmdClearMessage: the frame's glyph planes return to their cleared state.
+    pub fn clear_text(&self, h: &mut dyn HostServices, c: ClientId) -> Result<()> {
+        let Some(frame) = &self.selected else { return Ok(()) };
+        // Shadow planes sit beneath their text plane and clear to nothing.
+        let shadow = |plane: &GlyphPlane, slot: u32| json!({"op":"put","layer":{"id":LAYER_BASE + slot + 1,
+            "order":[2,slot - 1],"rect":plane.rect,"paint":{"kind":"solid","color":[0,0,0,0]}}});
+        h.submit_engine(c, 1, &serde_json::to_vec(&json!({"layers":[
+            frame.body.layer(BODY), frame.name.layer(NAME), shadow(&frame.body, BODY), shadow(&frame.name, NAME)]}))?)?;
+        Ok(())
+    }
+
     pub fn installed(&self) -> Option<u8> {
         self.selected.as_ref().map(|s| s.definition.id)
     }

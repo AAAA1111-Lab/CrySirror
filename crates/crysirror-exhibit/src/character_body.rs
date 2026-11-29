@@ -119,6 +119,13 @@ pub(super) struct Definition2011 {
 }
 
 impl Definition2011 {
+    pub fn face_count(&self) -> usize {
+        self.faces.len()
+    }
+    /// setBodyCorrectPos (+104/+108), added by getRealPos for computed axes.
+    pub fn correction(&self) -> [i32; 2] {
+        self.corrected_origin
+    }
     pub fn immediate_face(&self, face: u8) -> Result<crate::midori_actor_image::FacePlan> {
         ensure!(
             usize::from(face) < self.faces.len(),

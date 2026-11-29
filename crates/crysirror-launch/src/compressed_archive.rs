@@ -9,15 +9,10 @@ use crysirror_core::{
     vfs::VfsProvider,
 };
 use crysirror_resource::AssetIo;
-use crysirror_runtime::Runtime;
+use crysirror_runtime::{Runtime, vfs::CacheWriter};
 use crysirror_tasks::Cancellation;
 use sha2::{Digest, Sha256};
-use std::{
-    io::{Read, Write},
-    path::Path,
-    sync::Arc,
-    time::Duration,
-};
+use std::{io::Read, sync::Arc, time::Duration};
 
 // Only the installer's outer stream is spooled. Inner entries remain random-access
 // KISS resources. Bound scratch independently of the decoded archive size.
@@ -36,7 +31,7 @@ impl<R: Read> Read for HashReader<R> {
 
 fn prepare(
     storage: &dyn ClientStorage,
-    cache: &Path,
+    cache: &CacheWriter,
     source: &str,
     cancel: &Cancellation,
 ) -> Result<Arc<dyn AssetReader>> {
@@ -66,25 +61,25 @@ fn prepare(
     log::info!("preparing compressed archive {source} in the game cache");
     let compressed = HashReader(AssetIo::new(input)?, Sha256::new());
     let mut decoder = MultiBzDecoder::new(compressed);
-    let mut temporary = tempfile::NamedTempFile::new_in(cache)?;
-    let mut total = 0u64;
-    loop {
-        cancel.check()?;
-        let count = decoder.read(&mut buffer)?;
-        if count == 0 {
-            break;
+    cache.write_atomic(&filename, |file| {
+        let mut total = 0u64;
+        loop {
+            cancel.check()?;
+            let count = decoder.read(&mut buffer)?;
+            if count == 0 {
+                break;
+            }
+            total += count as u64;
+            ensure!(total <= MAX_DECODED, "compressed archive expansion limit");
+            file.write_all(&buffer[..count])?;
         }
-        total += count as u64;
-        ensure!(total <= MAX_DECODED, "compressed archive expansion limit");
-        temporary.write_all(&buffer[..count])?;
-    }
-    ensure!(
-        total != 0 && decoder.into_inner().1.finalize() == digest,
-        "empty archive or compressed input changed during preparation"
-    );
-    cancel.check()?;
-    temporary.as_file().sync_all()?;
-    temporary.persist(cache.join(filename))?;
+        ensure!(
+            total != 0 && decoder.into_inner().1.finalize() == digest,
+            "empty archive or compressed input changed during preparation"
+        );
+        cancel.check()?;
+        Ok(())
+    })?;
     Ok(storage.open_read(&path)?)
 }
 
@@ -124,7 +119,7 @@ pub(super) fn mount(
 ) -> Result<String> {
     let client = ClientId(1);
     let storage = rt.host.storage(client)?;
-    let cache = rt.host.fs.desktop_roots(client)?.cache;
+    let cache = rt.host.fs.cache_writer(client)?;
     let compressed = source.to_owned();
     let mut job = rt
         .assets
@@ -155,7 +150,8 @@ pub(super) fn mount(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crysirror_runtime::vfs::DiskVfs;
+    use crysirror_runtime::{storage::RuntimeStorage, vfs::DiskVfs};
+    use std::io::Write;
 
     #[test]
     fn cache_reopens_random_ranges_and_rejects_incomplete_replacements() -> Result<()> {
@@ -164,7 +160,9 @@ mod tests {
         let client = ClientId(1);
         let mut fs = DiskVfs::new(source.path(), writable.path())?;
         fs.register(client, "test", "archive")?;
+        let fs = RuntimeStorage::from(fs);
         let cache = fs.desktop_roots(client)?.cache;
+        let cache_writer = fs.cache_writer(client)?;
         let storage = fs.storage(client)?;
         let member = "motion.arc.bz2";
         let compressed_path = source.path().join(member);
@@ -175,7 +173,7 @@ mod tests {
         std::fs::write(&compressed_path, &compressed)?;
         let cancel = Cancellation::default();
         for _ in 0..2 {
-            let reader = prepare(storage.as_ref(), &cache, member, &cancel)?;
+            let reader = prepare(storage.as_ref(), &cache_writer, member, &cancel)?;
             assert_eq!(reader.len()?, payload.len() as u64);
             let mut tail = [0; 10];
             let pos = payload.len() - tail.len();
@@ -183,9 +181,9 @@ mod tests {
             assert_eq!(&tail, &payload[pos..]);
         }
         std::fs::write(&compressed_path, &compressed[..compressed.len() - 4])?;
-        assert!(prepare(storage.as_ref(), &cache, member, &cancel).is_err());
+        assert!(prepare(storage.as_ref(), &cache_writer, member, &cancel).is_err());
         cancel.cancel();
-        assert!(prepare(storage.as_ref(), &cache, member, &cancel).is_err());
+        assert!(prepare(storage.as_ref(), &cache_writer, member, &cancel).is_err());
         assert_eq!(std::fs::read_dir(cache)?.count(), 1);
         Ok(())
     }

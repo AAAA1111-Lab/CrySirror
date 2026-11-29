@@ -287,7 +287,7 @@ fn affected_color(uv: vec2<f32>) -> vec4<f32> {
     // behavior for the other effect families until each of those families is
     // audited independently against eng_disp_wipe.cpp.
     let old_to_new_family =
-        (kind >= 5 && kind < 200) || kind == 900 || kind == 901 || kind == 220 || kind == 221 || (kind >= 910 && kind <= 912);
+        (kind >= 5 && kind < 200) || kind == 900 || kind == 901 || kind == 220 || kind == 221 || (kind >= 910 && kind <= 913);
     if (old_to_new_family) {
         if (p <= 0.0) { return next; }
         if (p >= 1.0) { return current; }
@@ -297,6 +297,21 @@ fn affected_color(uv: vec2<f32>) -> vec4<f32> {
     }
     // N-System CDIBOverlap geometric kinds; NEXT is the old scene and
     // CURRENT the new one, as for the mask family above.
+    if (kind == 913) {
+        // Centre reveal: the band half-extent is p/2 on each chosen axis;
+        // parting shifts the old halves outward by the same amount.
+        let axes = vec2<bool>(i32(option(0)) != 0, i32(option(1)) != 0);
+        let d = abs(uv - vec2<f32>(0.5));
+        let half = 0.5 * p;
+        let in_x = !axes.x || d.x < half;
+        let in_y = !axes.y || d.y < half;
+        if (in_x && in_y) { return current; }
+        if (i32(option(2)) == 0) { return next; }
+        var src = uv;
+        if (axes.x) { src.x = uv.x + select(-half, half, uv.x < 0.5); }
+        if (axes.y) { src.y = uv.y + select(-half, half, uv.y < 0.5); }
+        return sample_or_zero(next_tex, next_smp, src);
+    }
     if (kind >= 910 && kind <= 912) {
         let size = max(wipe.kind_progress.zw, vec2<f32>(1.0));
         let px = uv * size;

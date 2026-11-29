@@ -117,6 +117,10 @@ impl Catalog {
         Ok(catalog)
     }
 
+    /// The display name a definition carries (its first text field).
+    pub(super) fn name(&self, id: u8) -> Option<&[u8]> {
+        self.definitions.get(&id).map(|d| d.expression.as_slice()).filter(|n| !n.is_empty())
+    }
     pub(super) fn has_definition(&self, id: u8) -> bool {
         self.definitions.contains_key(&id)
     }

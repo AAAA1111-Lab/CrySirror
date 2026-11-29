@@ -3,6 +3,10 @@ fn main() {
         return;
     }
     let mut build = cc::Build::new();
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("vita") {
+        // The Vita linker needs a GNU archive index; macOS ar writes BSD archives.
+        build.archiver("arm-vita-eabi-ar");
+    }
     build
         .cpp(true)
         .std("c++17")

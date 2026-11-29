@@ -112,4 +112,5 @@ and [NFS launch options](docs/DESKTOP_API.md#games-on-an-nfs-export).
 ## License
 
 CrySirror-authored code uses MPL-2.0. Adopted and third-party components retain
-their applicable licenses; see [LICENSE](LICENSE) and [NOTICE.md](NOTICE.md).
+their applicable licenses. See the root [LICENSE](LICENSE) and the notices
+alongside each component's source.

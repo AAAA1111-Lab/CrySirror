@@ -40,8 +40,15 @@ fn census(root: PathBuf, abi: u32, exe: &str) -> Result<()> {
             )
         })
         .transpose()?;
+    if let Some(s) = seeds {
+        println!("CENSUS_SEED {:?}", s.normal_seed().map(|v| format!("{v:#x}")));
+    }
     // (op, selector) -> [admitted, rejected], first error
     let mut rows = BTreeMap::<(u16, i32), ([usize; 2], String)>::new();
+    // CRYSIRROR_EXHIBIT_CENSUS_DETAIL=<hex op>: every distinct rejection.
+    let detail = std::env::var("CRYSIRROR_EXHIBIT_CENSUS_DETAIL").ok()
+        .and_then(|v| u16::from_str_radix(v.trim_start_matches("0x"), 16).ok());
+    let mut details = BTreeMap::<String, (usize, String)>::new();
     let mut names: Vec<_> = fs::read_dir(root.join("rld"))?
         .filter_map(|e| e.ok()?.path().file_stem()?.to_str().map(str::to_owned))
         .collect();
@@ -70,6 +77,10 @@ fn census(root: PathBuf, abi: u32, exe: &str) -> Result<()> {
             match script.next() {
                 Ok(_) => row.0[0] += 1,
                 Err(e) => {
+                    if detail == Some(op) {
+                        let entry = details.entry(format!("{e:#}")).or_insert((0, format!("{name}+{pc:#x}")));
+                        entry.0 += 1;
+                    }
                     row.0[1] += 1;
                     if row.1.is_empty() {
                         row.1 = format!("{name}+{pc:#x}: {e:#}");
@@ -78,6 +89,9 @@ fn census(root: PathBuf, abi: u32, exe: &str) -> Result<()> {
             }
             pc = end;
         }
+    }
+    for (e, (n, at)) in &details {
+        println!("CENSUS_DETAIL {n} {at}: {e}");
     }
     let (mut ok, mut bad) = (0, 0);
     for ((op, sel), ([a, r], e)) in &rows {

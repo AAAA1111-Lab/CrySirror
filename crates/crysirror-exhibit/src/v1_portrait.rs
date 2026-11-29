@@ -45,9 +45,34 @@ use crysirror_tasks::{Task, TaskPool};
 use std::{collections::BTreeMap, sync::Arc};
 
 const KEEP: i32 = -12345;
-const SLOTS: usize = 4;
-const BASE_LAYER: u8 = 12;
+const SLOTS: usize = 6;
 const BLOCK: u8 = 2;
+
+/// The resident's manager layout: RetouchSystem::create builds 4 entries
+/// from layer 12 with a stride of 2·4+2 (v1 0x54230); the 2011 initScenario
+/// (0x1438f3) builds 6 from layer 24 with a stride of 2·6+2. Both use block 2
+/// when no block-id table is loaded (bid2blockId 0x3e050).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum Profile {
+    #[default]
+    V1,
+    Midori2011,
+}
+
+impl Profile {
+    fn slots(self) -> usize {
+        match self {
+            Self::V1 => 4,
+            Self::Midori2011 => 6,
+        }
+    }
+    fn base(self) -> u8 {
+        match self {
+            Self::V1 => 12,
+            Self::Midori2011 => 24,
+        }
+    }
+}
 const CHANNEL: i32 = 2;
 const GROUP_CHANNEL: i32 = 3;
 
@@ -80,8 +105,12 @@ pub(super) struct Move {
 pub(super) enum Command {
     Enter(Enter),
     EnterMany(Vec<Enter>),
-    Leave { cid: i32, effect: i32 },
-    LeaveMany { ids: [i32; 4], flags: i32 },
+    /// Character, effect and the 2011 leave flags (bit 0 fades while
+    /// sliding, bit 1 slides 64 px instead of off the view).
+    Leave { cid: i32, effect: i32, flags: i32 },
+    /// Ids (unused entries -1), flags; flag 0x1000000 (2011) selects every
+    /// entered character.
+    LeaveMany { ids: [i32; 5], flags: i32 },
     Move(Move),
     /// prepareMoveCharacters(ms, cid, pos, mode) on channel 3.
     PrepareGroup { ms: u32, cid: i32, pos: i32, mode: i32 },
@@ -147,6 +176,55 @@ impl Command {
         Ok(Self::EnterMany(entries))
     }
 
+    /// cmdEnterCharacters 2011 (0x102760), format 3: flags, six groups of
+    /// eight fields from the second, and a layer reference at 49–51 used
+    /// with flag 2. Only the together fade (no flag 1/0x40, no reference
+    /// layer) is mapped.
+    pub fn enter_many_2011(raw: &[u8]) -> Result<Self> {
+        let f: Vec<&[u8]> = raw.splitn(52, |b| *b == b',').collect();
+        let n = |i: usize| -> Result<i32> {
+            match f.get(i) {
+                Some(v) if !v.is_empty() => number(v),
+                _ => Ok(0),
+            }
+        };
+        let flags = n(0)?;
+        ensure!(flags & !2 == 0, "unsupported ExHibit 2011 enter-characters flags {flags:#x}");
+        ensure!(flags & 2 == 0 || n(49)? < 0, "unsupported ExHibit 2011 enter-characters layer reference");
+        let mut entries = Vec::new();
+        for g in 0..6 {
+            let b = 1 + g * 8;
+            let cid = n(b)?;
+            if cid == -1 {
+                continue;
+            }
+            entries.push(Enter {
+                cid,
+                body: n(b + 1)?,
+                face: n(b + 2)?,
+                pos: n(b + 3)?,
+                effect: 253,
+                slot: -1,
+                mode: n(b + 4)?,
+                param: n(b + 5)?,
+                correction: [n(b + 6)?, n(b + 7)?],
+            });
+        }
+        Ok(Self::EnterMany(entries))
+    }
+
+    /// cmdLeaveCharacter 2011 (0xc98d0), CSV form: character, effect, time,
+    /// two positions, mode and a name ("*" none). Only the plain leave.
+    pub fn leave_2011(raw: &[u8]) -> Result<Self> {
+        let f: Vec<&[u8]> = raw.splitn(7, |b| *b == b',').collect();
+        ensure!(f.len() == 7, "short ExHibit 2011 leave-character record");
+        let n = |i: usize| number(f[i]);
+        let flags = n(2)?;
+        ensure!(flags & !3 == 0 && n(3)? == -1 && n(4)? == -1 && n(5)? == 0 && f[6] == b"*",
+            "unsupported ExHibit 2011 leave-character time, move or name");
+        Ok(Self::Leave { cid: n(0)?, effect: n(1)?, flags })
+    }
+
     pub fn moving(words: &[i32]) -> Result<Self> {
         let [cid, ms, mode, relative, virtual_only, absolute, x, y] = words else {
             bail!("unsupported ExHibit cmdMoveCharacter arity {}", words.len());
@@ -187,8 +265,8 @@ struct Slot {
 }
 
 impl Slot {
-    fn layers(index: usize) -> [u8; 2] {
-        let a = BASE_LAYER + 2 * index as u8 + BLOCK * (2 * SLOTS as u8 + 2);
+    fn layers(index: usize, profile: Profile) -> [u8; 2] {
+        let a = profile.base() + 2 * index as u8 + BLOCK * (2 * profile.slots() as u8 + 2);
         [a, a + 1]
     }
 }
@@ -239,6 +317,9 @@ pub(super) struct Portraits {
     group: Option<Spec>,
     /// The `0x20` form shows every body at level 0 and fades them together.
     together: bool,
+    profile: Profile,
+    /// A 2011 enter waiting for the character whose place it takes.
+    queued: Option<(usize, Enter)>,
 }
 
 pub(super) struct Cx<'a> {
@@ -257,7 +338,59 @@ pub(super) struct Cx<'a> {
 
 /// getRealPos (0x27810) for a `w`×`h` body. `correction` is the body's
 /// setBodyCorrectPos pair, added for positions 0–19 (y only for 20–39).
-fn real_pos(pos: i32, [w, h]: [u32; 2], [vw, vh]: [u32; 2], correction: [i32; 2]) -> Option<[i32; 2]> {
+fn real_pos(profile: Profile, pos: i32, size: [u32; 2], view: [u32; 2], correction: [i32; 2]) -> Option<[i32; 2]> {
+    let hi = (pos as u32 >> 16) as u16;
+    if profile == Profile::Midori2011 && hi != 0 && hi != 0xffff {
+        return Some(encoded_pos(pos, size, view, correction));
+    }
+    old_pos(pos, size, view, correction)
+}
+
+/// The 2011 getRealPos (0x392e0) high-word position modes without a camera.
+/// x: bit 0x20000 with low word 0xffff/0xfffe places the body just off the
+/// left/right edge (another low word keeps the centred default); otherwise
+/// bits 0xc0000 select centre (0), left (8), right (4) or a fraction of
+/// the view (0xc, denominator 4·2^n from the top nibble) plus the signed
+/// low word. y: bits 0x600000 select bottom (0), the view top (0x60), below
+/// the view (0x20) or above it (0x40). Corrections join computed axes only.
+fn encoded_pos(pos: i32, [w, h]: [u32; 2], [vw, vh]: [u32; 2], correction: [i32; 2]) -> [i32; 2] {
+    let (w, h, vw, vh) = (w as i32, h as i32, vw as i32, vh as i32);
+    let p = pos as u32;
+    let low = pos as i16 as i32;
+    let (mut x, mut y) = (vw / 2 - w / 2, vh - h);
+    let mut xc = false;
+    let mut yc = false;
+    match p & 0x60_0000 {
+        0 => {
+            y = vh - h;
+            yc = true;
+        }
+        0x60_0000 => y = 0,
+        0x20_0000 => y = vh,
+        _ => y = -h,
+    }
+    if p & 0x2_0000 != 0 {
+        match low as u16 {
+            0xffff => x = -w,
+            0xfffe => x = vw,
+            _ => {}
+        }
+    } else {
+        x = match p & 0xc_0000 {
+            0 => vw / 2 - w / 2 + low,
+            0x8_0000 => low - w / 2,
+            0x4_0000 => vw + low - w / 2,
+            _ => {
+                let den = [4, 8, 16, 32, 64][((p >> 24) & 15).min(4) as usize];
+                vw * low / den - w / 2 + vw / 2
+            }
+        };
+        xc = true;
+    }
+    [x + if xc { correction[0] } else { 0 }, y + if yc { correction[1] } else { 0 }]
+}
+
+fn old_pos(pos: i32, [w, h]: [u32; 2], [vw, vh]: [u32; 2], correction: [i32; 2]) -> Option<[i32; 2]> {
     let (w, h, vw, vh) = (w as i32, h as i32, vw as i32, vh as i32);
     match pos {
         -1 => Some([-w, vh - h]),
@@ -270,38 +403,76 @@ fn real_pos(pos: i32, [w, h]: [u32; 2], [vw, vh]: [u32; 2], correction: [i32; 2]
 
 impl Portraits {
     pub fn active(&self, pc: usize) -> bool {
-        self.phase.as_ref().is_some_and(|(p, _)| *p == pc)
+        self.phase.as_ref().is_some_and(|(p, _)| *p == pc) || self.queued.is_some_and(|(p, _)| p == pc)
     }
-    fn body_correction(catalog: &Catalog, cid: i32, body: i32) -> [i32; 2] {
-        u8::try_from(cid)
-            .ok()
-            .zip(u8::try_from(body).ok())
-            .and_then(|(a, b)| catalog.body(a, b))
-            .map_or([0; 2], |d| d.correction())
+    pub fn for_2011() -> Self {
+        Self { profile: Profile::Midori2011, ..Self::default() }
     }
 
-    fn valid(catalog: &Catalog, cid: i32, body: i32, face: i32) -> bool {
+    fn body_correction(&self, catalog: &Catalog, cid: i32, body: i32) -> [i32; 2] {
+        let Some((a, b)) = u8::try_from(cid).ok().zip(u8::try_from(body).ok()) else { return [0; 2] };
+        match self.profile {
+            Profile::V1 => catalog.body(a, b).map_or([0; 2], |d| d.correction()),
+            Profile::Midori2011 => catalog.body_2011(a, b).map_or([0; 2], |d| d.correction()),
+        }
+    }
+
+    fn valid(&self, catalog: &Catalog, cid: i32, body: i32, face: i32) -> bool {
         let (Ok(a), Ok(b), Ok(f)) = (u8::try_from(cid), u8::try_from(body), usize::try_from(face)) else {
             return false;
         };
-        catalog.body(a, b).is_some_and(|d| f < d.face_count())
+        match self.profile {
+            Profile::V1 => catalog.body(a, b).is_some_and(|d| f < d.face_count()),
+            Profile::Midori2011 => catalog.body_2011(a, b).is_some_and(|d| f < d.face_count()),
+        }
+    }
+
+    fn face_plan(&self, catalog: &Catalog, a: u8, b: u8, f: u8) -> Result<crate::midori_actor_image::FacePlan> {
+        match self.profile {
+            Profile::V1 => catalog.body(a, b).context("missing ExHibit body")?.face_plan(f),
+            Profile::Midori2011 => catalog.body_2011(a, b).context("missing ExHibit body")?.immediate_face(f),
+        }
     }
 
     fn free_slot(&self, wanted: i32) -> Option<usize> {
         match wanted {
-            -1 => (0..SLOTS).find(|&i| self.slots[i].cid.is_none()),
-            -2 => (0..SLOTS).rev().find(|&i| self.slots[i].cid.is_none()),
-            i if (0..SLOTS as i32).contains(&i) && self.slots[i as usize].cid.is_none() => Some(i as usize),
+            -1 => (0..self.profile.slots()).find(|&i| self.slots[i].cid.is_none()),
+            -2 => (0..self.profile.slots()).rev().find(|&i| self.slots[i].cid.is_none()),
+            i if (0..self.profile.slots() as i32).contains(&i) && self.slots[i as usize].cid.is_none() => Some(i as usize),
             _ => None,
         }
     }
 
     /// Manager enter up to the point where the body image is needed.
+    /// cmdEnterCharacter 2011 (0xdfdf0): effect 528 is a level-8 fade (9,
+    /// mode 2, param 8); a position with bit 0x20000 and a low word in 1..255
+    /// takes that character's place (which leaves with 9), keeping the
+    /// position when it names this character or nobody on stage.
+    fn resolve_2011(&self, mut e: Enter) -> Result<(Enter, Option<i32>)> {
+        if e.effect & 0xffff == 528 {
+            (e.effect, e.mode, e.param) = (9, 2, 8);
+        }
+        ensure!(e.effect != 252, "unsupported ExHibit 2011 character move-in effect 252");
+        let hi = (e.pos as u32 >> 16) as u16;
+        let low = e.pos as i16 as i32;
+        if hi != 0 && hi != 0xffff && e.pos & 0x2_0000 != 0 && (1..=255).contains(&low) {
+            if low == e.cid {
+                e.pos = KEEP;
+            } else if let Some(other) = self.actors.get(&low).filter(|a| a.layer.is_some()) {
+                e.pos = other.pos;
+                return Ok((e, Some(low)));
+            } else {
+                e.pos = KEEP;
+            }
+        }
+        Ok((e, None))
+    }
+
     fn plan_enter(&mut self, e: Enter, catalog: &Catalog) -> Result<Option<(Plan, Option<(u8, u8, u8)>)>> {
-        if !Self::valid(catalog, e.cid, e.body, e.face) {
+        if !self.valid(catalog, e.cid, e.body, e.face) {
             return Ok(None);
         }
-        ensure!(e.mode != 1, "unsupported ExHibit character colour-transform mode");
+        ensure!(e.mode != 1 || self.profile == Profile::Midori2011, "unsupported ExHibit character colour-transform mode");
         let level = if e.mode == 2 {
             u8::try_from(e.param).ok().filter(|l| *l <= 16).context("unsupported ExHibit character level")?
         } else {
@@ -319,7 +490,9 @@ impl Portraits {
             (if e.pos == KEEP { actor.pos } else { e.pos }, actor.slot.context("lost ExHibit character slot")?)
         } else {
             let Some(slot) = self.free_slot(e.slot) else { return Ok(None) };
-            (if e.pos == KEEP { 4 } else { e.pos }, slot)
+            // A new 2011 entry defaults to the centred encoded position.
+            let default = if self.profile == Profile::Midori2011 { 0x0101_0000 } else { 4 };
+            (if e.pos == KEEP { default } else { e.pos }, slot)
         };
         // checkUpdate (0x26840).
         let body_change = actor.body != e.body;
@@ -329,7 +502,7 @@ impl Portraits {
             return Ok(None);
         }
         let s = &mut self.slots[slot];
-        let layers = Slot::layers(slot);
+        let layers = Slot::layers(slot, self.profile);
         let (previous, layer) = if body_change {
             let previous = s.current;
             let layer = match previous {
@@ -373,10 +546,24 @@ impl Portraits {
     /// Begin a command; returns whether it finished at once.
     pub fn begin(&mut self, pc: usize, command: Command, cx: &mut Cx) -> Result<bool> {
         ensure!(self.phase.is_none(), "overlapping ExHibit character commands");
+        let command = match command {
+            Command::Enter(e) if self.profile == Profile::Midori2011 => match self.resolve_2011(e)? {
+                (e, Some(other)) => {
+                    // The referenced character leaves with effect 9 first.
+                    if !self.begin_leave(pc, other, 9, cx)? {
+                        self.queued = Some((pc, e));
+                        return Ok(false);
+                    }
+                    Command::Enter(e)
+                }
+                (e, None) => Command::Enter(e),
+            },
+            c => c,
+        };
         match command {
             Command::Enter(e) => self.begin_enter(pc, vec![e], false, cx),
             Command::EnterMany(entries) => self.begin_enter(pc, entries, true, cx),
-            Command::Leave { cid, effect } => self.begin_leave(pc, cid, effect, cx),
+            Command::Leave { cid, effect, flags } => self.begin_leave_flags(pc, cid, effect, flags, cx),
             Command::LeaveMany { ids, flags } => self.begin_leave_many(pc, ids, flags, cx),
             Command::Move(m) => self.begin_move(pc, m, cx),
             Command::PrepareGroup { ms, cid, pos, mode } => {
@@ -408,8 +595,15 @@ impl Portraits {
         for e in entries {
             if let Some((plan, compose)) = self.plan_enter(e, cx.catalog)? {
                 if let Some((a, b, f)) = compose {
-                    let face = cx.catalog.body(a, b).context("missing ExHibit body")?.face_plan(f)?;
-                    jobs.push(Some(face));
+                    let face = self.face_plan(cx.catalog, a, b, f)?;
+                    // 2011 enterEngine mode 1 replaces the body palette with
+                    // the parameter colour (a silhouette, 0x1016d750 at 256).
+                    let filter = if e.mode == 1 && self.profile == Profile::Midori2011 {
+                        ColorFilter::solid(e.param as u32 & 0xff_ffff)
+                    } else {
+                        ColorFilter::default()
+                    };
+                    jobs.push(Some((face, filter)));
                 } else {
                     jobs.push(None);
                 }
@@ -431,8 +625,8 @@ impl Portraits {
             for face in jobs {
                 cancel.check()?;
                 out.push(match face {
-                    Some(face) => {
-                        let input = face.read(storage.as_ref(), ColorFilter::default())?;
+                    Some((face, filter)) => {
+                        let input = face.read(storage.as_ref(), filter)?;
                         let size = input_size(&input)?;
                         (input, size)
                     }
@@ -446,6 +640,11 @@ impl Portraits {
     }
 
     fn begin_leave(&mut self, pc: usize, cid: i32, effect: i32, cx: &mut Cx) -> Result<bool> {
+        self.begin_leave_flags(pc, cid, effect, 0, cx)
+    }
+
+    /// leaveEngine; the 2011 engine (0x3cb40) slides over S18 by default.
+    fn begin_leave_flags(&mut self, pc: usize, cid: i32, effect: i32, flags: i32, cx: &mut Cx) -> Result<bool> {
         let Some(actor) = self.actors.get(&cid).copied() else { return Ok(true) };
         let Some(layer) = actor.layer else { return Ok(true) };
         let mut effect = effect;
@@ -455,10 +654,21 @@ impl Portraits {
             effect = 255;
         }
         let [vw, vh] = cx.view.map(|v| v as i32);
-        let ms = if cx.skip { 0 } else { 400 };
+        let ms = if cx.skip { 0 } else if self.profile == Profile::Midori2011 { cx.leave_ms } else { 400 };
+        if flags & 1 != 0 && matches!(effect, 31 | 33 | 35) {
+            cx.animations.leave(Kind::Fade, CHANNEL, false);
+            cx.animations.begin(Spec::single(Kind::Fade, CHANNEL, layer, [0, 0], cx.leave_ms, 0), cx.panels, cx.now, cx.skip)?;
+        }
+        if flags & 2 != 0 && matches!(effect, 31 | 33 | 35) {
+            let (origin, _) = cx.panels.rect(layer).context("unbound ExHibit character layer")?;
+            let [dx, dy] = match effect { 31 => [-64, 0], 33 => [0, 64], _ => [64, 0] };
+            self.start_move(layer, [origin[0] + dx, origin[1] + dy], ms, 0, cx)?;
+            self.phase = Some((pc, Phase::Settle { release: vec![layer], then: None, leave: vec![cid] }));
+            return self.poll(cx);
+        }
         let size = cx.panels.rect(layer).map(|r| r.1).context("unbound ExHibit character layer")?;
-        let body = Self::body_correction(cx.catalog, cid, actor.body);
-        let target = |pos| real_pos(pos, size, cx.view, body).map(|[x, y]| [x + actor.correction[0], y + actor.correction[1]]);
+        let body = self.body_correction(cx.catalog, cid, actor.body);
+        let target = |pos| real_pos(self.profile, pos, size, cx.view, body).map(|[x, y]| [x + actor.correction[0], y + actor.correction[1]]);
         match effect {
             9 => {
                 cx.animations.leave(Kind::Fade, CHANNEL, false);
@@ -479,7 +689,14 @@ impl Portraits {
         self.poll(cx)
     }
 
-    fn begin_leave_many(&mut self, pc: usize, ids: [i32; 4], flags: i32, cx: &mut Cx) -> Result<bool> {
+    fn begin_leave_many(&mut self, pc: usize, ids: [i32; 5], flags: i32, cx: &mut Cx) -> Result<bool> {
+        ensure!(flags & 0x200_0000 == 0, "unsupported ExHibit leave of characters with their draw slots");
+        let listed: Vec<i32> = if flags & 0x100_0000 != 0 {
+            self.slots.iter().filter_map(|s| s.cid).collect()
+        } else {
+            ids.to_vec()
+        };
+        let flags = flags & 0xff_ffff;
         if flags & 2 != 0 && flags & 1 == 0 {
             // Every entered character leaves with 521, nothing else.
             let all: Vec<i32> = self.slots.iter().filter_map(|s| s.cid).collect();
@@ -494,7 +711,7 @@ impl Portraits {
         }
         let mut layers = Vec::new();
         let mut leave = Vec::new();
-        for cid in ids {
+        for cid in listed {
             if cid < 0 {
                 continue;
             }
@@ -539,11 +756,11 @@ impl Portraits {
                     current => in_range(pos.wrapping_add(current)),
                 };
             }
-            let body = Self::body_correction(cx.catalog, m.cid, actor.body);
+            let body = self.body_correction(cx.catalog, m.cid, actor.body);
             let a = self.actors.get_mut(&m.cid).expect("actor");
             a.pos = pos;
             if !m.virtual_only {
-                if let Some([x, y]) = real_pos(pos, size, cx.view, body) {
+                if let Some([x, y]) = real_pos(self.profile, pos, size, cx.view, body) {
                     let to = [x + actor.correction[0], y + actor.correction[1]];
                     self.start_move(layer, to, m.ms, m.mode, cx)?;
                 }
@@ -557,9 +774,9 @@ impl Portraits {
         let Some(actor) = self.actors.get(&cid).copied() else { return Ok(()) };
         let Some(layer) = actor.layer else { return Ok(()) };
         let (origin, size) = cx.panels.rect(layer).context("unbound ExHibit character layer")?;
-        let body = Self::body_correction(cx.catalog, cid, actor.body);
+        let body = self.body_correction(cx.catalog, cid, actor.body);
         self.actors.get_mut(&cid).expect("actor").pos = pos;
-        let Some([x, y]) = real_pos(pos, size, cx.view, body) else { return Ok(()) };
+        let Some([x, y]) = real_pos(self.profile, pos, size, cx.view, body) else { return Ok(()) };
         let to = [x + actor.correction[0], y + actor.correction[1]];
         if to != origin {
             let group = self.group.get_or_insert_with(|| Spec::many(Kind::Move, GROUP_CHANNEL, vec![], ms, mode));
@@ -576,7 +793,12 @@ impl Portraits {
     /// Advance the active command; true when the record may complete.
     pub fn poll(&mut self, cx: &mut Cx) -> Result<bool> {
         loop {
-            let Some((pc, phase)) = self.phase.take() else { return Ok(true) };
+            let Some((pc, phase)) = self.phase.take() else {
+                if let Some((pc, e)) = self.queued.take() {
+                    return self.begin_enter(pc, vec![e], false, cx);
+                }
+                return Ok(true);
+            };
             match phase {
                 Phase::Compose(plans, mut task) => {
                     let Some(images) = task.try_take()? else {
@@ -630,9 +852,9 @@ impl Portraits {
                         let actor = self.actors.get(&cid).copied().context("lost ExHibit character")?;
                         let layer = actor.layer.context("lost ExHibit character layer")?;
                         let (_, size) = cx.panels.rect(layer).context("unbound ExHibit character layer")?;
-                        let body = Self::body_correction(cx.catalog, cid, actor.body);
+                        let body = self.body_correction(cx.catalog, cid, actor.body);
                         self.actors.get_mut(&cid).expect("actor").pos = pos;
-                        if let Some([x, y]) = real_pos(pos, size, cx.view, body) {
+                        if let Some([x, y]) = real_pos(self.profile, pos, size, cx.view, body) {
                             let to = [x + actor.correction[0], y + actor.correction[1]];
                             self.start_move(layer, to, ms, 0, cx)?;
                         }
@@ -686,10 +908,10 @@ impl Portraits {
         let enter_move = if cx.skip { 0 } else { 300 };
         for (plan, image) in plans.into_iter().zip(images) {
             let actor = *self.actors.get(&plan.cid).context("lost ExHibit character")?;
-            let body = Self::body_correction(cx.catalog, plan.cid, actor.body);
+            let body = self.body_correction(cx.catalog, plan.cid, actor.body);
             if let Some((image, size)) = image {
                 if plan.new_layer {
-                    let at = real_pos(actor.pos, size, cx.view, body)
+                    let at = real_pos(self.profile, actor.pos, size, cx.view, body)
                         .map(|[x, y]| [x + actor.correction[0], y + actor.correction[1]])
                         .context("unsupported ExHibit character position")?;
                     cx.panels.define_image(cx.h, cx.c, plan.layer, at, 0, size, image)?;
@@ -726,7 +948,7 @@ impl Portraits {
                     }
                 }
             }
-            let place = |pos: i32| real_pos(pos, size, cx.view, body).map(|[x, y]| [x + actor.correction[0], y + actor.correction[1]]);
+            let place = |pos: i32| real_pos(self.profile, pos, size, cx.view, body).map(|[x, y]| [x + actor.correction[0], y + actor.correction[1]]);
             match effect {
                 253 | 519 => {
                     if let Some(p) = plan.previous {
@@ -802,13 +1024,19 @@ mod tests {
     #[test]
     fn native_positions_and_slot_layers() {
         let view = [800, 600];
-        assert_eq!(real_pos(4, [764, 579], view, [0, 0]), Some([400 - 382, 21]));
-        assert_eq!(real_pos(-1, [764, 579], view, [0, 0]), Some([-764, 21]));
-        assert_eq!(real_pos(-2, [764, 579], view, [5, 5]), Some([800, 21]));
-        assert_eq!(real_pos(24, [764, 579], view, [5, 7]), Some([400 - 382, 607]));
-        assert_eq!(real_pos(2, [100, 100], view, [3, -4]), Some([153, 496]));
-        assert_eq!(Slot::layers(0), [32, 33]);
-        assert_eq!(Slot::layers(3), [38, 39]);
+        assert_eq!(real_pos(Profile::V1, 4, [764, 579], view, [0, 0]), Some([400 - 382, 21]));
+        assert_eq!(real_pos(Profile::V1, -1, [764, 579], view, [0, 0]), Some([-764, 21]));
+        assert_eq!(real_pos(Profile::V1, -2, [764, 579], view, [5, 5]), Some([800, 21]));
+        assert_eq!(real_pos(Profile::V1, 24, [764, 579], view, [5, 7]), Some([400 - 382, 607]));
+        assert_eq!(real_pos(Profile::V1, 2, [100, 100], view, [3, -4]), Some([153, 496]));
+        assert_eq!(Slot::layers(0, Profile::V1), [32, 33]);
+        assert_eq!(Slot::layers(3, Profile::V1), [38, 39]);
+        assert_eq!(Slot::layers(0, Profile::Midori2011), [52, 53]);
+        assert_eq!(Slot::layers(5, Profile::Midori2011), [62, 63]);
+        let view = [1024, 576];
+        // Centred, then a 12/64 fraction right of centre, both bottom-aligned.
+        assert_eq!(real_pos(Profile::Midori2011, 0x0101_0000, [400, 500], view, [0, 0]), Some([312, 76]));
+        assert_eq!(real_pos(Profile::Midori2011, 0x040d_000c, [400, 500], view, [0, 0]), Some([1024 * 12 / 64 - 200 + 512, 76]));
         assert_eq!(engine_target([KEEP, -20016], [10, 20]), [10, 4]);
     }
 

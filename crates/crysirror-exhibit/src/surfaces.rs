@@ -34,6 +34,10 @@ pub(super) struct Solid {
 
 impl Solid {
     pub fn parse(raw: &[u8], extended: bool) -> Result<Self> {
+        Self::parse_slots(raw, extended, 127)
+    }
+    /// `slots` bounds the native layer index (v1 127, 2011 208).
+    pub fn parse_slots(raw: &[u8], extended: bool, slots: u8) -> Result<Self> {
         let count = if extended { 27 } else { 26 };
         let fields: Vec<_> = raw.splitn(count, |b| *b == b',').collect();
         ensure!(fields.len() == count, "short ExHibit solid billboard definition");
@@ -44,7 +48,7 @@ impl Solid {
                 && (text.is_empty() || text == b"-1"),
             "unsupported ExHibit solid billboard properties"
         );
-        let slot = u8::try_from(n(1)?).ok().filter(|s| *s < 127).context("unsupported ExHibit billboard layer")?;
+        let slot = u8::try_from(n(1)?).ok().filter(|s| *s < slots).context("unsupported ExHibit billboard layer")?;
         let color = n(3)?;
         ensure!((0..=0xff_ffff).contains(&color), "unsupported ExHibit billboard colour");
         let [r, g, b, _] = color.to_le_bytes();
@@ -64,6 +68,9 @@ impl Solid {
 
 impl Surface {
     pub fn image_csv(raw: &[u8], extended: bool) -> Result<Self> {
+        Self::image_csv_slots(raw, extended, 127)
+    }
+    pub fn image_csv_slots(raw: &[u8], extended: bool, slots: u8) -> Result<Self> {
         // splitParam preserves the final font descriptor (it has its own commas).
         let count = if extended { 27 } else { 26 };
         let fields: Vec<_> = raw.splitn(count, |b| *b == b',').collect();
@@ -73,7 +80,7 @@ impl Surface {
         ensure!(n(0)? == 2, "unsupported ExHibit billboard source");
         let slot = n(1)?;
         ensure!(
-            (0..127).contains(&slot),
+            (0..i32::from(slots)).contains(&slot),
             "unsupported ExHibit billboard layer {slot}"
         );
         ensure!(
@@ -154,5 +161,41 @@ mod tests {
         assert!(make(1, 0, 9, 16).is_err());
         assert!(make(1, 100000001, 519, 16).is_err());
         Ok(())
+    }
+}
+
+/// cmdBillboard source 3 (2011): the composed view below a layer range
+/// captured into a billboard (createSnapList 0x…, UxAdvSystem::billboard
+/// 0x59000). The list "-1.0-N" names the viewport and layers 0..=N; it is
+/// captured as the painter prefix below native layer N + 1.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Snapshot {
+    pub slot: u8,
+    pub top: u8,
+    pub origin: [i32; 2],
+    pub size: [i32; 2],
+    pub level: u8,
+    pub fade: Option<u32>,
+}
+
+impl Snapshot {
+    pub fn parse_2011(csv: &[u8], list: &[u8]) -> Result<Self> {
+        let fields: Vec<_> = csv.splitn(27, |b| *b == b',').collect();
+        ensure!(fields.len() == 27, "short ExHibit snapshot billboard");
+        let n = |i: usize| number(fields[i]);
+        ensure!(n(17)? == -1 && n(18)? == 0 && n(19)? == 0 && matches!(fields[21], b"-1" | b""),
+            "unsupported ExHibit snapshot billboard properties");
+        let slot = u8::try_from(n(1)?)?;
+        let list = std::str::from_utf8(list).context("ExHibit snapshot list")?;
+        let (list, _target) = list.split_once(';').unwrap_or((list, ""));
+        let top = list.strip_prefix("-1.0-").context("unsupported ExHibit snapshot layer list")?;
+        let top = crate::view_definitions::layer2011(top.parse()?)?;
+        let level = u8::try_from(n(10)?).ok().filter(|l| *l <= 16).context("unsupported ExHibit snapshot level")?;
+        let (level, fade) = match n(9)? {
+            9 => (level, Some(u32::try_from(n(8)?)?)),
+            1 | 255 => (level, None),
+            other => anyhow::bail!("unsupported ExHibit snapshot effect {other}"),
+        };
+        Ok(Self { slot, top: u8::try_from(top)?, origin: [n(4)?, n(5)?], size: [n(6)?, n(7)?], level, fade })
     }
 }

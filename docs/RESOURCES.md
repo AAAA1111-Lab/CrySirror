@@ -34,7 +34,9 @@ cargo test -p crysirror-engine --features arc-formats --test resource_api
 ```
 
 `arc-formats` remains a library-crate feature because the translated source retains its
-GPL-3.0-or-later license; a distributed desktop binary carries that obligation (NOTICE.md). The resource contract crate retains MPL-2.0.
+GPL-3.0-or-later [license](../crates/crysirror-formats-arc/LICENSE.md). The
+distributed desktop binary carries that obligation. The resource contract
+crate retains MPL-2.0.
 The complete pinned decoder inventory records implemented, partial and pending
 formats; pending formats are never registered as working decoders.
 This ledger describes this migration only. Existing CrySirror image, audio and

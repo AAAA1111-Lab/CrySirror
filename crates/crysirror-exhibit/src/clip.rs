@@ -106,6 +106,10 @@ pub(super) enum Transition {
     /// both, 81–84 squeeze both into strips at opposite edges. `mode` is
     /// the native interpolation: linear, square, square root, log of time.
     Slide { direction: u8, outgoing: u8, squeeze: bool, mode: u8 },
+    /// 18/19 split the old image into halves that part vertically or
+    /// horizontally around the new image's growing centre band; 20 grows
+    /// the new image from the centre on both axes over the old one.
+    Centre { axes: [bool; 2], part: bool, mode: u8 },
     /// maskDraw (0x38630): effect 518 over rule image `res/g/gn/m/NNNN`,
     /// copying a pixel once its stored index is at or below 255·t/T
     /// (0x8b920). Only the linear interpolation is mapped.
@@ -132,7 +136,12 @@ impl Transition {
             82 => slide(3, 2, true),
             83 => slide(0, 1, true),
             84 => slide(1, 0, true),
-            18..=20 | 518 | 520 => anyhow::bail!("unsupported ExHibit draw effect {effect}"),
+            18..=20 => {
+                ensure!((0..=3).contains(&param), "unsupported ExHibit draw interpolation {param}");
+                let axes = [effect != 18, effect != 19];
+                Ok(Self::Centre { axes, part: effect != 20, mode: param as u8 })
+            }
+            518 | 520 => anyhow::bail!("unsupported ExHibit draw effect {effect}"),
             _ => Ok(Self::Immediate),
         }
     }
@@ -180,6 +189,10 @@ impl Transition {
                 };
                 (json!({"kind": "siglus", "code": 200, "options": options}), json!({"progress": {"shape": shape(mode)}}))
             }
+            Self::Centre { axes, part, mode } => (
+                json!({"kind": "centre_reveal", "axes": axes, "part": part}),
+                json!({"progress": {"shape": shape(mode)}}),
+            ),
         };
         Some(json!({"op": "transition", "transition": {"effect": effect, "duration_ms": duration, "easing": easing}}))
     }
@@ -247,6 +260,58 @@ pub(super) fn offset(delta: i32, elapsed: u32, duration: u32, mode: i32) -> i32 
     delta.signum() * step.clamp(0, n) as i32
 }
 
+/// UxAdvSystem::draw surface filters (0x37780, surfaceFilter 0x38bf0) on
+/// the CG before cropping, as shared image effects in native order:
+/// quarter turn (0x10 counter-clockwise, 0x20 clockwise), flips (0x400
+/// vertical, 0x800 horizontal), tone (4 grey, 8 sepia (250, 227, 217) over
+/// the (30R + 59G + 11B) / 100 luminance), then a 3×3 (0x40) or 5×5 (0x80)
+/// box blur. Returns the effects and the size after the turn.
+pub(super) fn surface_filter(bits: u32, [w, h]: [u32; 2]) -> Result<(Value, [u32; 2])> {
+    ensure!(bits & !0xcfc == 0 && bits & 0x30 != 0x30, "unsupported ExHibit draw filter {bits:#x}");
+    let mut effects = Vec::new();
+    let mut size = [w, h];
+    if bits & 0x30 != 0 {
+        effects.push(json!({"kind":"rotate","degrees": if bits & 0x10 != 0 { 270 } else { 90 }}));
+        size = [h, w];
+    }
+    if bits & 0xc00 != 0 {
+        effects.push(json!({"kind":"flip","horizontal": bits & 0x800 != 0,"vertical": bits & 0x400 != 0}));
+    }
+    let tint = if bits & 4 != 0 { Some([255u32, 255, 255]) } else if bits & 8 != 0 { Some([250, 227, 217]) } else { None };
+    if let Some(t) = tint {
+        let table: Vec<[u32; 4]> = (0..256u32).map(|i| [i * t[0] / 255, i * t[1] / 255, i * t[2] / 255, 255]).collect();
+        effects.push(json!({"kind":"luma_lookup","spec":{"table":table,"preserve_alpha":true,
+            "index":{"kind":"weighted_rgb_divided","coefficients":[30,59,11],"divisor":100}}}));
+    }
+    if bits & 0xc0 != 0 {
+        let r = if bits & 0x40 != 0 { 1 } else { 2 };
+        effects.push(json!({"kind":"box_blur_clamped","spec":{"radii":[r,r],"passes":1}}));
+    }
+    Ok((json!(effects), size))
+}
+
+/// A draw rectangle in CG pixels after the filter's quarter turn of a
+/// `width`×`height` CG (correctDrawSrcRect's input).
+pub(super) fn turned_crop(bits: u32, [x, y, w, h]: [i32; 4], [width, height]: [u32; 2]) -> [i32; 4] {
+    if w <= 0 {
+        return [x, y, w, h];
+    }
+    if bits & 0x10 != 0 {
+        [y, width as i32 - (x + w), h, w]
+    } else if bits & 0x20 != 0 {
+        [height as i32 - (y + h), x, h, w]
+    } else {
+        [x, y, w, h]
+    }
+}
+
+/// The scene layer showing CG rectangle `[x, y, w, h]` stretched over the view.
+pub(super) fn scene_put(asset: &str, [sw, sh]: [u32; 2], [x, y, w, h]: [i32; 4], [vw, vh]: [u32; 2]) -> Value {
+    let edges = [x, y, x + w, y + h];
+    let uv = std::array::from_fn::<_, 4, _>(|i| edges[i] as f32 / [sw, sh][i % 2] as f32);
+    json!({"op":"put","layer":{"id":1,"order":[0,0],"rect":[0,0,vw,vh],"uv":uv,"paint":{"kind":"image","asset":asset}}})
+}
+
 impl Clip {
     pub fn new(
         asset: String,
@@ -299,10 +364,8 @@ impl Clip {
             .min(u64::from(self.duration)) as u32;
         let next = self.sample(elapsed);
         if next != self.shown {
-            let [sw, sh] = self.source;
-            let uv = std::array::from_fn::<_, 4, _>(|i| next[i] as f32 / [sw, sh][i % 2] as f32);
-            let [w, height] = canvas;
-            let payload = json!({"layers":[{"op":"put","layer":{"id":1,"order":[0,0],"rect":[0,0,w,height],"uv":uv,"paint":{"kind":"image","asset":self.asset}}}]});
+            let [l, t, r, b] = next;
+            let payload = json!({"layers":[scene_put(&self.asset, self.source, [l, t, r - l, b - t], canvas)]});
             h.submit_engine(client, 1, &serde_json::to_vec(&payload)?)?;
             self.shown = next;
         }

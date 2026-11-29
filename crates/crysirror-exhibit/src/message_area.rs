@@ -145,6 +145,7 @@ impl Catalog {
                 "unsupported ExHibit plain printer profile"
             );
             Ok(Style {
+                ink: None,
                 rect,
                 family: crysirror_resource::text_stream::decode_shift_jis(&font.family, 128)?,
                 font_px,

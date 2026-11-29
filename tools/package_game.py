@@ -32,14 +32,6 @@ def package(project: Path, output: Path, *, executable: Path | None = None,
     inventory = asset_inventory(project, p)
     require((executable is not None) != data_only, "choose an executable or explicit --data-only")
     files: dict[str, tuple[bytes, int]] = {}
-    files["licenses/CrySirror-MPL-2.0.txt"] = ((ROOT / "LICENSE").read_bytes(), 0o644)
-    files["licenses/CrySirror-NOTICE.md"] = ((ROOT / "NOTICE.md").read_bytes(), 0o644)
-    files["licenses/RELEASE-CHECKLIST.txt"] = (
-        b"This is an unverified development package, not a signed release.\n"
-        b"Audit licenses/notices of resolved third-party dependencies and game assets.\n"
-        b"Check dynamic library requirements on each supported target.\n"
-        b"Executable magic is a format check, not an execution test.\n"
-        b"Ensure included engine sources actually correspond to the chosen executable.\n", 0o644)
     files["game/project.json"] = (json.dumps(p, ensure_ascii=False, indent=2).encode()+b"\n", 0o644)
     total = 0
     for name, source in inventory.items():
@@ -52,9 +44,14 @@ def package(project: Path, output: Path, *, executable: Path | None = None,
         target = kind
         require(executable.stat().st_size <= 512*1024*1024, "host executable exceeds 512 MiB")
         # Include our current engine sources, never third-party/SDK/font binaries.
-        source_paths = [ROOT / "Cargo.toml", ROOT / "rust-toolchain.toml", ROOT / "LICENSE"]
-        source_paths += sorted(p for p in (ROOT / "crates").rglob("*")
-                               if p.is_file() and (p.suffix in (".rs", ".toml", ".wgsl") or p.name in ("UPSTREAM.md", "SOURCE_NOTES.md", "HRTF_SOURCES.md", "REVERB_SOURCES.md", "SOURCE.json", "upstream-files.json")))
+        source_paths = [ROOT / "Cargo.toml", ROOT / "rust-toolchain.toml"]
+        source_paths += sorted(
+            p for p in (ROOT / "crates").rglob("*")
+            if p.is_file() and (
+                p.suffix in (".rs", ".toml", ".wgsl")
+                or p.name in ("SOURCE.json", "upstream-files.json")
+            )
+        )
         if (ROOT / "Cargo.lock").is_file():
             source_paths.append(ROOT / "Cargo.lock")
         for source in source_paths:

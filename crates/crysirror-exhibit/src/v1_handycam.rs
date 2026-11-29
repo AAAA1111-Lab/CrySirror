@@ -67,8 +67,7 @@ impl Params {
         ensure!(
             p.crop[2] > 0 && p.crop[3] > 0 && p.valid[2] > 0 && p.valid[3] > 0
                 && (0..=3).contains(&p.mode) && (0..=16).contains(&p.blur)
-                && p.flags & !0x3f == 0 && p.main[0] <= p.main[1] && p.sub[0] <= p.sub[1]
-                && p.time[0] <= p.time[1],
+                && p.flags & !0x3f == 0,
             "unsupported ExHibit handycam parameters"
         );
         Ok(p)
@@ -207,7 +206,8 @@ impl Handycam {
     }
 
     fn random(&mut self, range: [i32; 2]) -> i32 {
-        // xorshift64*; native draws (b - a + 1) values from rand().
+        // xorshift64*; native draws (b - a + 1) values from rand(), and an
+        // empty range (b < a) yields a (0x89f30).
         self.rng ^= self.rng >> 12;
         self.rng ^= self.rng << 25;
         self.rng ^= self.rng >> 27;

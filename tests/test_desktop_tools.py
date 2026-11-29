@@ -185,15 +185,17 @@ class PackagingTests(unittest.TestCase):
                 for name, item in manifest["files"].items():
                     self.assertEqual(hashlib.sha256(z.read(name)).hexdigest(), item["sha256"])
                 self.assertFalse(any(name.endswith((".ttf", ".otf", ".exe")) for name in z.namelist()))
-    def test_packages_include_own_license_and_truthful_release_status(self):
+    def test_data_package_contains_only_project_files_and_truthful_manifest(self):
         with tempfile.TemporaryDirectory() as tmp:
             output = Path(tmp)/"data.zip"
             manifest = pack.package(DEMO, output, data_only=True)
             self.assertFalse(manifest["third_party_notices_audited"])
             self.assertFalse(manifest["runtime_execution_verified"])
             with zipfile.ZipFile(output) as z:
-                self.assertEqual(z.read("licenses/CrySirror-MPL-2.0.txt"), (ROOT/"LICENSE").read_bytes())
-                self.assertIn("licenses/RELEASE-CHECKLIST.txt", z.namelist())
+                self.assertIn("game/project.json", z.namelist())
+                self.assertIn("package-manifest.json", z.namelist())
+                self.assertTrue(all(name.startswith("game/") or name == "package-manifest.json"
+                                    for name in z.namelist()))
 
     def test_executable_packaging_includes_engine_source_without_claiming_execution(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -206,6 +208,8 @@ class PackagingTests(unittest.TestCase):
             self.assertFalse(manifest["source_matches_binary_verified"])
             with zipfile.ZipFile(output) as z:
                 self.assertIn("source/crysirror/crates/crysirror-desktop/src/main.rs", z.namelist())
+                self.assertNotIn("source/crysirror/LICENSE", z.namelist())
+                self.assertFalse(any(name.endswith(".md") for name in z.namelist()))
                 self.assertIn("launch.sh", z.namelist())
                 self.assertNotIn("launch.cmd", z.namelist())
 

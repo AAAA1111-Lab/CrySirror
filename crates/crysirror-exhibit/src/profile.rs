@@ -42,6 +42,13 @@ pub(super) struct Seeds {
     definition: u32,
 }
 
+#[cfg(test)]
+impl Seeds {
+    pub(super) fn normal_seed(&self) -> Option<u32> {
+        self.normal
+    }
+}
+
 fn setting_fields(bytes: &[u8]) -> std::collections::BTreeMap<Vec<u8>, &[u8]> {
     let mut fields = std::collections::BTreeMap::new();
     let mut setting = false;

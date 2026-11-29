@@ -138,6 +138,25 @@ impl Spec {
     pub fn push(&mut self, slot: u8, value: [i32; 2], duration: u32, mode: i32) {
         self.targets.push(Target { slot: i32::from(slot), value, duration, mode, program: None });
     }
+    /// quake2 (0x3b0e0): each listed layer swings from its position by
+    /// -offset, then `count` half-period strokes through +offset, and back,
+    /// as one asynchronous AsyncSeq per layer on move channel `channel`.
+    pub fn quake(channel: i32, layers: &[i32], ms: u32, count: i32, offset: [i32; 2], mode: i32) -> Result<Self> {
+        ensure!((0..7).contains(&channel) && (0..=3).contains(&mode), "unsupported ExHibit quake channel or interpolation");
+        let [dx, dy] = offset;
+        let (quarter, half) = (ms >> 2, ms >> 1);
+        let mut p = format!("2.-12345.-12345.3.{quarter}.{}.{}.{mode}", -dx, -dy);
+        let strokes = if count > 1 { 2 * (count - 1) + 1 } else { 1 };
+        for i in 0..strokes {
+            let sign = if i % 2 == 0 { 2 } else { -2 };
+            p += &format!(".3.{half}.{}.{}.{mode}", sign * dx, sign * dy);
+        }
+        p += &format!(".3.{quarter}.{}.{}.{mode}.255", -dx, -dy);
+        let targets = layers.iter().take_while(|l| **l != -2)
+            .map(|&slot| Target { slot, value: [0, 0], duration: 0, mode: 0, program: Some(p.clone().into_bytes()) })
+            .collect();
+        Ok(Self { kind: Kind::Move, channel, asynchronous: true, relative: false, delay: 0, targets })
+    }
     pub fn set_asynchronous(&mut self, asynchronous: bool) {
         self.asynchronous = asynchronous;
     }
@@ -219,6 +238,11 @@ impl Animations {
 
     pub fn begin(&mut self, spec: Spec, panels: &Panels, now: u64, skip: bool) -> Result<()> {
         let key = (spec.kind, spec.channel);
+        // A finished channel only waits for its leave; preparing it again
+        // starts a new list.
+        if self.channels.get(&key).is_some_and(|s| s.done) && self.waiting != Some(key) {
+            self.channels.remove(&key);
+        }
         ensure!(
             !self.channels.contains_key(&key),
             "unsupported ExHibit append to retained animation channel"
@@ -226,7 +250,8 @@ impl Animations {
         let mut lanes = Vec::new();
         let mut empty_fades = Vec::new();
         for target in spec.targets {
-            let Some(slot) = panels.resolve_slot(target.slot) else {
+            let resolved = if spec.kind == Kind::Move { panels.resolve_move_slot(target.slot) } else { panels.resolve_slot(target.slot) };
+            let Some(slot) = resolved else {
                 continue;
             };
             if spec.kind == Kind::Fade && !panels.is_bound(slot) {
@@ -286,6 +311,22 @@ impl Animations {
             if !spec.asynchronous {
                 self.waiting = Some(key);
             }
+        }
+        Ok(())
+    }
+
+    /// tmExitFade's third operand (2011): without waiting, render the lanes'
+    /// final values at once (TmAsyncFade::renderLast) before removal.
+    pub fn snap(&mut self, kind: Kind, channel: i32, panels: &mut Panels, h: &mut dyn HostServices, client: ClientId) -> Result<()> {
+        if let Some(s) = self.channels.remove(&(kind, channel)) {
+            for l in &s.lanes {
+                if l.program.is_none() {
+                    panels.set_values(h, client, l.slot, kind, l.to)?;
+                }
+            }
+        }
+        if self.waiting == Some((kind, channel)) {
+            self.waiting = None;
         }
         Ok(())
     }

@@ -115,6 +115,19 @@ impl OrdinarySay {
         Ok(Self { speaker, body })
     }
 
+    /// The 2011 say: the speaker is resolved by the caller (cmdMessage
+    /// substitutes the character's own name for "*" and characters 1/2).
+    pub fn with_speaker(speaker: Option<String>, body: &[u8]) -> Result<Self> {
+        let mut say = Self::decode(b"", body)?;
+        say.speaker = speaker.filter(|s| !s.is_empty());
+        Ok(say)
+    }
+
+    pub fn speaker_replaced(mut self, speaker: Option<String>) -> Self {
+        self.speaker = speaker.filter(|s| !s.is_empty());
+        self
+    }
+
     fn rows(&self, inline_name: bool) -> impl Iterator<Item = &str> {
         self.speaker
             .as_deref()
@@ -139,9 +152,15 @@ pub(super) struct PageStyle {
 impl PageStyle {
     pub fn layout(&self, say: &OrdinarySay, fonts: &dyn FontLibrary) -> Result<(Value, [i32; 2])> {
         let (body, cursor) = self.body.layout(say.rows(self.name.is_none()), fonts)?;
-        let mut layers = vec![body];
+        let mut layers = Vec::new();
+        // A shadowed plane yields its shadow and text puts together.
+        let mut push = |op: Value| match op.get("op").and_then(Value::as_str) {
+            Some("batch") => layers.extend(op["layers"].as_array().cloned().unwrap_or_default()),
+            _ => layers.push(op),
+        };
+        push(body);
         if let Some(style) = &self.name {
-            layers.push(style.layout(say.speaker.as_deref().into_iter(), fonts)?.0);
+            push(style.layout(say.speaker.as_deref().into_iter(), fonts)?.0);
         }
         Ok((json!({"layers": layers}), cursor))
     }
@@ -161,6 +180,17 @@ pub(super) struct Style {
     pub font_px: i32,
     pub line_px: i32,
     pub plane: Plane,
+    /// A printer plane with its own layer slot and colours (the 2011
+    /// printer's palette entries and drop shadow) instead of the v1 page's.
+    pub ink: Option<Ink>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Ink {
+    pub slot: u32,
+    pub color: [u8; 4],
+    /// Shadow colour and offset, drawn on `shadow_slot` beneath the text.
+    pub shadow: Option<([u8; 4], [i32; 2], u32)>,
 }
 
 impl Style {
@@ -287,18 +317,38 @@ impl Style {
                 remaining = &remaining[end..];
             }
         }
-        let slot = if self.plane == Plane::FramedName {
+        let slot = if let Some(ink) = self.ink {
+            ink.slot
+        } else if self.plane == Plane::FramedName {
             NAME_SLOT
         } else {
             BODY_SLOT
         };
+        let color = self.ink.map_or_else(|| {
+            let intensity = if outlined { 255 } else { 0 };
+            [intensity, intensity, intensity, 255]
+        }, |ink| ink.color);
         let mut paint = if glyphs.is_empty() {
             json!({"kind":"solid","color":[0,0,0,0]})
         } else {
-            let intensity = if outlined { 255 } else { 0 };
-            json!({"kind":"glyph_run","font":alias,"size":self.font_px,"glyphs":glyphs,
-                "color":[intensity,intensity,intensity,255]})
+            json!({"kind":"glyph_run","font":alias,"size":self.font_px,"glyphs":glyphs,"color":color})
         };
+        if let Some(Ink { shadow: Some((shadow, [dx, dy], shadow_slot)), .. }) = self.ink
+            && paint["kind"] == "glyph_run"
+        {
+            let mut under = paint.clone();
+            under["color"] = json!(shadow);
+            let [x, y, w, h] = self.rect;
+            let mut layer = json!({"id":256+shadow_slot,"order":[2,slot as i32 - 1],"rect":[x + dx, y + dy, w, h],"paint":under});
+            if overflow {
+                layer["clip"] = json!([x + dx, y + dy, w, h]);
+            }
+            let mut top = json!({"id":256+slot,"order":[2,slot],"rect":self.rect,"paint":paint});
+            if overflow {
+                top["clip"] = json!(self.rect);
+            }
+            return Ok((json!({"op":"batch","layers":[{"op":"put","layer":layer},{"op":"put","layer":top}]}), cursor));
+        }
         if outlined && paint["kind"] == "glyph_run" {
             paint["outline"] = json!({"radius":BORDER_PX,"kernel":"disk","color":[0,0,0,255]});
         }
@@ -398,6 +448,7 @@ mod tests {
             font_px: 26,
             line_px: 30,
             plane: Plane::Inline,
+            ink: None,
         };
         assert!(style.layout(say.rows(true), &Fonts(false)).is_err());
         let (cmd, cursor) = style.layout(say.rows(true), &Fonts(true))?;
@@ -426,6 +477,7 @@ mod tests {
             font_px: 26,
             line_px: 30,
             plane: Plane::Inline,
+            ink: None,
         };
         let say = OrdinarySay::decode(&[0x8b, 0x4c, 0x8f, 0x71], &[0x93, 0xfa, 0x96, 0x7b])?;
         assert!(say.speaker.is_none());
@@ -449,6 +501,7 @@ mod tests {
             font_px: 26,
             line_px: 30,
             plane: Plane::Inline,
+            ink: None,
         };
         // Overflowing rows stay in the run; the pane clips them.
         let (cmd, _) = style.build(say.rows(true), "fixture", None, |_| Ok(FontMetrics {
@@ -469,6 +522,7 @@ mod tests {
             font_px: 75,
             line_px: 30,
             plane: Plane::Inline,
+            ink: None,
         };
         let (commands, cursor) = style.build(say.rows(true), "fixture", None, |_| {
             Ok(FontMetrics {
@@ -494,6 +548,7 @@ mod tests {
             font_px: 14,
             line_px: 24,
             plane: Plane::Inline,
+            ink: None,
         };
         let (commands, cursor) = style.build(say.rows(true), "fixture", None, |_| {
             Ok(FontMetrics {
@@ -519,6 +574,7 @@ mod tests {
                 font_px: 26,
                 line_px: 30,
                 plane: Plane::FramedBody,
+                ink: None,
             },
             name: Some(Style {
                 rect: [16, 446, 52, 30],
@@ -526,6 +582,7 @@ mod tests {
                 font_px: 26,
                 line_px: 30,
                 plane: Plane::FramedName,
+                ink: None,
             }),
         };
         let dialogue = OrdinarySay::decode(b"ABC", b"Line")?;

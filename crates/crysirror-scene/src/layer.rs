@@ -1636,6 +1636,11 @@ pub enum TransitionEffect {
     /// turn, then the new scene turns in; `focal` is the pinhole distance in
     /// px (N-System RotDoor, MoveRotDoor 0x42E000).
     DoorFlip { axis: u8, focal: u16 },
+    /// The new scene appears in place inside a centred band that grows to
+    /// the full canvas along the chosen `axes`; with `part`, the old scene's
+    /// two halves slide apart with the band's edges instead of staying put
+    /// (ExHibit TmAsyncDraw effects 18, 19 and 20).
+    CentreReveal { axes: [bool; 2], #[serde(default)] part: bool },
     /// Ordered Bayer-4 fade in logical canvas pixels. This is a shared engine
     /// effect with an independent code, not an alias for a Siglus wipe type.
     OrderedDither {
@@ -1723,7 +1728,7 @@ impl Easing {
 /// Transition codes implemented by shared GPU pipelines. Engine-owned effects
 /// use their own range; Siglus page curls (300/301) remain unsupported.
 pub fn transition_code_supported(code: i32) -> bool {
-    matches!(code, 0..=2 | 5..=199 | 200 | 210..=215 | 220 | 221 | 230 | 231 | 240..=243 | 900 | 901 | 910..=912 | ORDERED_DITHER_TRANSITION_CODE | BYTE_RULE_TRANSITION_CODE | PIXEL_STRETCH_TRANSITION_CODE)
+    matches!(code, 0..=2 | 5..=199 | 200 | 210..=215 | 220 | 221 | 230 | 231 | 240..=243 | 900 | 901 | 910..=913 | ORDERED_DITHER_TRANSITION_CODE | BYTE_RULE_TRANSITION_CODE | PIXEL_STRETCH_TRANSITION_CODE)
 }
 pub const PIXEL_STRETCH_TRANSITION_CODE: i32 = 1002;
 pub const BYTE_RULE_TRANSITION_CODE: i32 = 1001;
@@ -1783,6 +1788,12 @@ impl TransitionSpec {
                 o[1] = i32::from(*focal);
                 (912, o, None)
             }
+            TransitionEffect::CentreReveal { axes, part } => {
+                o[0] = i32::from(axes[0]);
+                o[1] = i32::from(axes[1]);
+                o[2] = i32::from(*part);
+                (913, o, None)
+            }
             TransitionEffect::OrderedDither {
                 cell,
                 diagonal,
@@ -1835,6 +1846,10 @@ impl TransitionSpec {
             TransitionEffect::Bounce { count, .. } => ensure!(*count <= 1024, "bounce count 0..=1024"),
             TransitionEffect::DoorFlip { axis, focal } => {
                 ensure!(*axis < 3 && *focal >= 1, "door flip axis 0..=2, focal >= 1")
+            }
+            TransitionEffect::CentreReveal { axes, part } => {
+                ensure!(axes.iter().any(|v| *v), "centre reveal needs an axis");
+                ensure!(!*part || axes[0] != axes[1], "centre reveal parts along one axis");
             }
             TransitionEffect::OrderedDither { cell, steps, .. } => {
                 ensure!(

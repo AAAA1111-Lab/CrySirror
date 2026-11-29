@@ -137,6 +137,10 @@ struct Layer {
     surface: Surface,
     size: [u32; 2],
     published: Option<String>,
+    /// The published bitmap, kept for compositions such as still.
+    image: Option<Arc<dyn crysirror_core::image_processing::ImageResource>>,
+    /// enterStill hid the layer after baking it into the viewport.
+    hidden: bool,
     clear_rgb: [u8; 3],
     items: BTreeMap<u8, Button>,
 }
@@ -147,7 +151,8 @@ impl Layer {
         c: ClientId,
         image: Arc<dyn crysirror_core::image_processing::ImageResource>,
     ) -> Result<()> {
-        let upload = h.publish_image_resource(c, 256 + u32::from(self.surface.slot), image)?;
+        let upload = h.publish_image_resource(c, 256 + u32::from(self.surface.slot), image.clone())?;
+        self.image = Some(image);
         let path = upload.path.relative();
         if let Err(e) = self.surface.put(h, c, self.size, path) {
             h.release_image_resource(c, path)?;
@@ -170,13 +175,21 @@ pub(super) struct Panels {
     input_blocks: BTreeMap<u8, i32>,
     pending: Option<(Button, Pending)>,
     erase: VecDeque<(u8, Vec<u8>, ImageJob)>,
+    /// Size and origin of the viewport surface (the scene layer), which a
+    /// tmPrepareMove lane addresses as layer -1.
+    view: ([u32; 2], [i32; 2]),
+    /// RLD v3 numbers layers through cmdLid2lid's 2011 table.
+    v3_layers: bool,
 }
+/// Animation pseudo-slot for layer -1, the scobjLayerViewport itself.
+pub(super) const VIEW_SLOT: u8 = 255;
 impl Panels {
     fn hit(&self, group: u8, point: [i32; 2]) -> Option<(u8, u8)> {
         use crysirror_core::region_map::contains_rect;
         let point = point.map(i64::from);
         for (&slot, layer) in self.layers.iter().rev() {
             if (61..=71).contains(&slot)
+                || layer.hidden
                 || layer.surface.level == 0
                 || self.input_blocks.get(&slot).copied().unwrap_or(0) != 0
             {
@@ -209,7 +222,15 @@ impl Panels {
         })
     }
 
+    pub fn set_v3_layers(&mut self, v3: bool) {
+        self.v3_layers = v3;
+    }
     pub fn resolve_slot(&self, layer: i32) -> Option<u8> {
+        if self.v3_layers && (0..1000).contains(&layer) {
+            return crate::view_definitions::layer2011(layer).ok()
+                .and_then(|slot| u8::try_from(slot).ok())
+                .filter(|&slot| slot < VIEW_SLOT);
+        }
         if layer >= 1000 {
             self.character_layers
                 .get((layer - 1000) as usize)
@@ -222,8 +243,25 @@ impl Panels {
     /// cmdInputLayerControl's single-layer range or its complement. These
     /// counters belong to all 127 native slots even before a bitmap is bound.
     pub fn control_input(&mut self, selected: i32, enable: bool, complement: bool) {
+        self.control_inputs(|slot| (slot == selected) != complement, enable);
+    }
+    /// cmdInputLayerControl (0x67000) with distinct bounds. The native
+    /// helpers compare each layer's order value, which equals its slot for
+    /// every layer this adapter creates; -1 opens a bound.
+    pub fn control_input_range(&mut self, first: i32, last: i32, enable: bool, complement: bool) {
+        let (first, last) = if (first, last) == (-1, -1) { (0, -1) } else { (first, last) };
+        match (first, last, complement) {
+            (-1, b, true) => self.control_inputs(|s| s > b + 1, enable),
+            (-1, b, false) => self.control_inputs(|s| s < b, enable),
+            (a, -1, true) => self.control_inputs(|s| s < a - 1, enable),
+            (a, -1, false) => self.control_inputs(|s| s > a, enable),
+            (a, b, true) => self.control_inputs(|s| s < a || s > b, enable),
+            (a, b, false) => self.control_inputs(|s| s >= a && s <= b, enable),
+        }
+    }
+    fn control_inputs(&mut self, selected: impl Fn(i32) -> bool, enable: bool) {
         for slot in 0..127_u8 {
-            if (i32::from(slot) == selected) != complement {
+            if selected(i32::from(slot)) {
                 let count = self.input_blocks.entry(slot).or_default();
                 if enable {
                     if *count > 0 {
@@ -346,7 +384,7 @@ impl Panels {
             self.layers.get(&slot).is_none_or(|p| p.items.is_empty()),
             "unsupported ExHibit rebind of attached controls"
         );
-        let upload = h.publish_image_resource(c, 256 + u32::from(slot), image)?;
+        let upload = h.publish_image_resource(c, 256 + u32::from(slot), image.clone())?;
         let path = upload.path.relative().to_owned();
         let surface = Surface { slot, asset: path.clone(), origin, level };
         if let Err(e) = surface.put(h, c, size, &path) {
@@ -355,7 +393,7 @@ impl Panels {
         }
         let previous = self.layers.insert(
             slot,
-            Layer { surface, size, published: Some(path), clear_rgb: [0; 3], items: BTreeMap::new() },
+            Layer { surface, size, published: Some(path), image: Some(image), hidden: false, clear_rgb: [0; 3], items: BTreeMap::new() },
         );
         if let Some(old) = previous.and_then(|layer| layer.published) {
             h.release_image_resource(c, &old)?;
@@ -384,7 +422,7 @@ impl Panels {
         let surface = Surface { slot, asset: String::new(), origin, level };
         let previous = self.layers.insert(
             slot,
-            Layer { surface, size, published: None, clear_rgb: rgb, items: BTreeMap::new() },
+            Layer { surface, size, published: None, image: None, hidden: false, clear_rgb: rgb, items: BTreeMap::new() },
         );
         if let Some(old) = previous.and_then(|layer| layer.published) {
             h.release_image_resource(c, &old)?;
@@ -395,7 +433,7 @@ impl Panels {
     /// scheme) together with its published image.
     pub fn adopt_published(&mut self, slot: u8, origin: [i32; 2], size: [u32; 2], level: u8, path: String) {
         let surface = Surface { slot, asset: path.clone(), origin, level };
-        self.layers.insert(slot, Layer { surface, size, published: Some(path), clear_rgb: [0; 3], items: BTreeMap::new() });
+        self.layers.insert(slot, Layer { surface, size, published: Some(path), image: None, hidden: false, clear_rgb: [0; 3], items: BTreeMap::new() });
     }
     /// Origin and size of a bound slot.
     pub fn rect(&self, slot: u8) -> Option<([i32; 2], [u32; 2])> {
@@ -407,7 +445,54 @@ impl Panels {
             *entry = slot;
         }
     }
+    /// A bound slot as a composite layer over the view at its origin and
+    /// level (still/enterStill, 0x7fdb0).
+    pub fn still_layer(&self, slot: u8) -> Result<Option<ImageCompositeLayer>> {
+        let Some(l) = self.layers.get(&slot) else { return Ok(None) };
+        if l.hidden {
+            return Ok(None);
+        }
+        let input = match (&l.image, &l.published) {
+            (Some(image), _) => ImageInput::Resource(image.clone()),
+            (None, None) if l.surface.asset.is_empty() => {
+                let [r, g, b] = l.clear_rgb;
+                ImageInput::Solid { size: l.size, color: [r, g, b, 255] }
+            }
+            (None, None) => ImageInput::Asset { path: l.surface.asset.clone(), size: l.size, fingerprint: None },
+            (None, Some(_)) => bail!("unsupported ExHibit still of an adopted surface"),
+        };
+        Ok(Some(ImageCompositeLayer {
+            input: Box::new(input),
+            source: [0, 0, l.size[0] as i32, l.size[1] as i32],
+            destination: l.surface.origin,
+            clip: None,
+            opacity: l.surface.level.saturating_mul(16).min(255),
+            math: ImageCompositeMath::MaskHoldAlphaScalar256,
+        }))
+    }
+    /// enterStill keeps a baked layer bound but invisible (0x80ea0).
+    pub fn hide(&mut self, h: &mut dyn HostServices, c: ClientId, slot: u8) -> Result<()> {
+        if let Some(l) = self.layers.get_mut(&slot) {
+            l.hidden = true;
+            let op = serde_json::json!({"op":"set_visible","id":256 + u32::from(slot),"visible":false});
+            h.submit_engine(c, 1, &serde_json::to_vec(&serde_json::json!({"layers":[op]}))?)?;
+        }
+        Ok(())
+    }
+    pub fn set_view_size(&mut self, size: [u32; 2]) {
+        self.view.0 = size;
+    }
+    /// A move lane's slot: -1 selects the viewport (TmAsyncMove::prepare
+    /// records the viewport origin for it), others resolve as usual.
+    /// In v3, -2 addresses the whole screen; the scene layer stands for it.
+    pub fn resolve_move_slot(&self, layer: i32) -> Option<u8> {
+        if layer == -1 || (self.v3_layers && layer == -2) { Some(VIEW_SLOT) } else { self.resolve_slot(layer) }
+    }
     pub fn values(&self, slot: u8, kind: Kind) -> Result<[i32; 2]> {
+        if slot == VIEW_SLOT {
+            ensure!(kind == Kind::Move, "ExHibit viewport has no fade level");
+            return Ok(self.view.1);
+        }
         let surface = &self
             .layers
             .get(&slot)
@@ -427,6 +512,13 @@ impl Panels {
         value: [i32; 2],
     ) -> Result<()> {
         if self.values(slot, kind)? == value {
+            return Ok(());
+        }
+        if slot == VIEW_SLOT {
+            let [w, height] = self.view.0;
+            let op = serde_json::json!({"op":"set_rect","id":1,"rect":[value[0],value[1],w,height]});
+            h.submit_engine(c, 1, &serde_json::to_vec(&serde_json::json!({"layers":[op]}))?)?;
+            self.view.1 = value;
             return Ok(());
         }
         let layer = self
@@ -513,6 +605,8 @@ impl Panels {
                 surface,
                 size,
                 published: None,
+                image: None,
+                hidden: false,
                 clear_rgb: [0; 3],
                 items: BTreeMap::new(),
             },

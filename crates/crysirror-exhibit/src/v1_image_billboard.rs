@@ -25,6 +25,9 @@ pub(super) struct Draw {
 
 impl Draw {
     pub fn parse(raw: &[u8], extended: bool) -> Result<Self> {
+        Self::parse_slots(raw, extended, 127)
+    }
+    pub fn parse_slots(raw: &[u8], extended: bool, slots: u8) -> Result<Self> {
         let count = if extended { 27 } else { 26 };
         let f: Vec<_> = raw.splitn(count, |&b| b == b',').collect();
         ensure!(f.len() == count, "short ExHibit numbered billboard");
@@ -39,7 +42,7 @@ impl Draw {
             "unsupported ExHibit numbered billboard property"
         );
         let slot = u8::try_from(n(1)?)?;
-        ensure!(slot < 127, "unsupported ExHibit dynamic billboard slot");
+        ensure!(slot < slots, "unsupported ExHibit dynamic billboard slot");
         let origin = [n(4)?, n(5)?];
         ensure!(
             origin.iter().all(|v| (-32768..=32767).contains(v)),
