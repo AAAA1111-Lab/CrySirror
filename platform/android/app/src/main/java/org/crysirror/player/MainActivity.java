@@ -59,14 +59,20 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
     /// size (setFixedSize shrinks the layer, not just the target), which either
     /// leaves the picture in a corner or needs a view scale that overflows.
     private static final int RENDER_LONG_EDGE_CAP = 0;
+    private static boolean storageAccessPrompted;
+    private void setStatus(String text) {
+        if (status == null) return;
+        status.setText(text == null ? "" : text);
+        if (playing) status.setVisibility(text == null || text.isEmpty() ? View.GONE : View.VISIBLE);
+    }
     private final Runnable poll = new Runnable() { public void run() {
         if (session != 0) {
             JSONObject r = command(object("op","status"));
             String phase = r.optString("phase");
-            if (phase.equals("failed")) status.setText(r.optString("message"));
-            else if (phase.equals("running")) status.setText("");
-            else if (phase.equals("waiting_surface")) status.setText(r.optString("message","Waiting for display…"));
-            else if (phase.equals("paused")) status.setText("Paused");
+            if (phase.equals("failed")) setStatus(r.optString("message"));
+            else if (phase.equals("running")) setStatus("");
+            else if (phase.equals("waiting_surface")) setStatus(r.optString("message","Waiting for display…"));
+            else if (phase.equals("paused")) setStatus("Paused");
             else if (phase.equals("stopped")) library();
             long underrun=r.optLong("output_underrun",-1);
             if(underrun>=0 && underrun!=lastReportedUnderrun) {
@@ -109,18 +115,49 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
     /// which the native engine cannot read, and the app had to copy every game
     /// into its own storage.
     void requestStorageAccess() {
+        if(storageAccessPrompted)return;
         try {
             if(android.os.Build.VERSION.SDK_INT >= 30) {
                 if(!android.os.Environment.isExternalStorageManager()) {
+                    storageAccessPrompted=true;
                     startActivity(new Intent(android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
                         Uri.parse("package:"+getPackageName())));
                 }
             } else if(android.os.Build.VERSION.SDK_INT >= 23) {
                 if(checkSelfPermission(android.Manifest.permission.READ_EXTERNAL_STORAGE)!=android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                    storageAccessPrompted=true;
                     requestPermissions(new String[]{android.Manifest.permission.READ_EXTERNAL_STORAGE},2);
                 }
             }
         } catch(Exception ignored) {}
+    }
+    boolean isAppOwnedPath(String path) {
+        if(path==null)return false;
+        String base=getFilesDir().getAbsolutePath();
+        if(!base.endsWith(File.separator))base+=File.separator;
+        return path.startsWith(base);
+    }
+    /// Stable per-game save directory. App-owned imports already live under a
+    /// unique UUID directory; in-place folders include a path digest so two
+    /// different games with the same folder name (e.g. `GameData`) never clash.
+    String saveDirFor(String gamePath) {
+        File dir=new File(gamePath);
+        String name=dir.getName();
+        if(name.isEmpty() || name.equals(".") || name.equals("..")) name="game";
+        if(isAppOwnedPath(gamePath)) {
+            return new File(getFilesDir(),"saves/"+name).getAbsolutePath();
+        }
+        String suffix;
+        try {
+            byte[] digest=java.security.MessageDigest.getInstance("SHA-256")
+                .digest(dir.getAbsolutePath().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            StringBuilder hex=new StringBuilder(12);
+            for(int i=0;i<6;i++) hex.append(String.format(java.util.Locale.US,"%02x",digest[i]&0xff));
+            suffix=hex.toString();
+        } catch(Exception e) {
+            suffix=Integer.toHexString(dir.getAbsolutePath().hashCode());
+        }
+        return new File(getFilesDir(),"saves/"+name+"-"+suffix).getAbsolutePath();
     }
     LinearLayout layout() {
         LinearLayout root=new LinearLayout(this);root.setOrientation(LinearLayout.VERTICAL);root.setPadding(16,16,16,16);
@@ -159,9 +196,15 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
             // frees its bytes; a folder registered in place is only forgotten,
             // never deleted, because the bytes are the user's own.
             entry.setOnLongClickListener(v-> {
-                if(dir.getAbsolutePath().startsWith(getFilesDir().getAbsolutePath())) removeImport(dir);
-                else forgetPath(dir.getAbsolutePath());
-                getPreferences(0).edit().remove("label:"+dir.getAbsolutePath()).apply();
+                String removed=dir.getAbsolutePath();
+                if(isAppOwnedPath(removed)) removeImport(dir);
+                else forgetPath(removed);
+                android.content.SharedPreferences.Editor ed=getPreferences(0).edit().remove("label:"+removed);
+                if(removed.equals(game)) {
+                    game=null;
+                    ed.remove("game");
+                }
+                ed.apply();
                 library();
                 return true;
             });
@@ -228,12 +271,13 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
         if(game!=null && !game.equals(dir.getAbsolutePath())) {
             long previous=session;
             session=0;
+            lastReportedUnderrun=0;
             if(previous!=0) Native.destroy(previous);
             retainedProcessSession=null;
         }
         game=dir.getAbsolutePath();
         getPreferences(0).edit().putString("game",game).apply();
-        if(!game.startsWith(getFilesDir().getAbsolutePath())) registerPath(game);
+        if(!isAppOwnedPath(game)) registerPath(game);
         selectedNls=String.valueOf(nls.getSelectedItem());
         showPlayer();
     }
@@ -262,11 +306,11 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
     /// place are only read: never write into a user's own game directory.
     void rememberLabel(String path,String title) {
         if(path==null || title==null || title.trim().isEmpty())return;
-        if(!path.startsWith(getFilesDir().getAbsolutePath())) {
+        if(!isAppOwnedPath(path)) {
             getPreferences(0).edit().putString("label:"+path,title.trim()).apply();
             return;
         }
-        try {java.io.FileWriter w=new java.io.FileWriter(new File(path,".crysirror-label"));w.write(title.trim());w.close();} catch(Exception ignored) {}
+        try(java.io.FileWriter w=new java.io.FileWriter(new File(path,".crysirror-label"))) {w.write(title.trim());} catch(Exception ignored) {}
     }
     /// The display name of the folder the user picked in the system picker,
     /// used as the label until the engine probe reports a title.
@@ -303,9 +347,12 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
             // Input x/y are surface pixels; the view can be larger than the
             // capped render surface, so scale by the surface frame ratio.
             android.graphics.Rect sf=view.getHolder().getSurfaceFrame();
-            double sx=sf.width()>0?(double)sf.width()/v.getWidth():1.0;
-            double sy=sf.height()>0?(double)sf.height()/v.getHeight():1.0;
-            px=(float)(event.getX()*sx);py=(float)(event.getY()*sy);
+            int vw=v.getWidth(), vh=v.getHeight();
+            double sx=(sf.width()>0 && vw>0)?(double)sf.width()/vw:1.0;
+            double sy=(sf.height()>0 && vh>0)?(double)sf.height()/vh:1.0;
+            float nx=(float)(event.getX()*sx), ny=(float)(event.getY()*sy);
+            if(!Float.isFinite(nx) || !Float.isFinite(ny))return false;
+            px=nx;py=ny;
             int action=event.getActionMasked();boolean pressed=action!=MotionEvent.ACTION_UP && action!=MotionEvent.ACTION_CANCEL;
             if(pressed)down|=1L<<16;else down&=~(1L<<16);
             command(object("op","input","x",px,"y",py,"down",down));return true;
@@ -316,7 +363,7 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
     void applySystemBars() {
         View decor=getWindow().getDecorView();
         if(Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            getWindow().setDecorFitsSystemWindows(playing);
+            getWindow().setDecorFitsSystemWindows(!playing);
             WindowInsetsController controller=getWindow().getInsetsController();
             if(controller!=null) {
                 if(playing) {
@@ -339,6 +386,13 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
     /// is applied (a stray scale would crop the picture).
     void applyBufferScale() {
         if(activeView==null) return;
+        activeView.setPivotX(0f);
+        activeView.setPivotY(0f);
+        if(RENDER_LONG_EDGE_CAP<=0) {
+            activeView.setScaleX(1f);
+            activeView.setScaleY(1f);
+            return;
+        }
         android.graphics.Rect frame=new android.graphics.Rect();
         android.view.View decor=getWindow().getDecorView();
         decor.getWindowVisibleDisplayFrame(frame);
@@ -353,8 +407,6 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
             if(Math.abs(scaleX-1f)<0.01f) scaleX=1f;
             if(Math.abs(scaleY-1f)<0.01f) scaleY=1f;
         }
-        activeView.setPivotX(0f);
-        activeView.setPivotY(0f);
         activeView.setScaleX(scaleX);
         activeView.setScaleY(scaleY);
     }
@@ -374,19 +426,20 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
             return;
         }
         bufferWidth=width;bufferHeight=height;
-        applyBufferScale();        SurfaceBinding binding=surfaces.get(holder);
+        applyBufferScale();
+        SurfaceBinding binding=surfaces.get(holder);
         if(binding==null) {binding=new SurfaceBinding();surfaces.put(holder,binding);}
         if(session==0) {
-            String saves=new File(getFilesDir(),"saves/"+new File(game).getName()).getAbsolutePath();
+            String saves=saveDirFor(game);
             JSONObject r=parse(Native.start(object("game",game,"state_dir",saves,"nls",selectedNls).toString(),holder.getSurface(),width,height));
             session=r.optLong("session",0);binding.session=session;binding.generation=r.optLong("surface_generation",0);
-            if(r.has("error"))status.setText(r.optString("error"));
+            if(r.has("error"))setStatus(r.optString("error"));
             command(object("op","pause","paused",!resumed));
             retainSession();
         } else if(binding.generation==0) {
             JSONObject r=parse(Native.attach(session,holder.getSurface(),width,height));
             binding.session=session;binding.generation=r.optLong("surface_generation",0);
-            if(r.has("error"))status.setText(r.optString("error"));
+            if(r.has("error"))setStatus(r.optString("error"));
         } else command(object("op","resize","width",width,"height",height));
     }
     @Override public void surfaceDestroyed(SurfaceHolder holder) {
@@ -394,13 +447,13 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
         if(holder==activeSurface)down=0;
         if(binding!=null && binding.session!=0 && binding.session==session && binding.generation!=0) {
             JSONObject r=parse(Native.detach(binding.session,binding.generation));
-            if(r.has("error") && holder==activeSurface)status.setText(r.optString("error"));
+            if(r.has("error") && holder==activeSurface)setStatus(r.optString("error"));
         }
     }
     void stop() {
         // Clear the Java handle first: callbacks caused by removing the view
         // cannot detach/destroy a subsequently selected game.
-        long old=session;session=0;activeSurface=null;down=0;
+        long old=session;session=0;activeSurface=null;activeView=null;bufferWidth=0;bufferHeight=0;down=0;lastReportedUnderrun=0;
         getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         boolean transferred=retainedProcessSession!=null && retainedProcessSession.id==old && sessionOwner.get()!=this;
         if(old!=0 && !transferred)Native.destroy(old);
@@ -467,10 +520,15 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
                     // Some providers (SdcardFS trees) grant implicitly; the path
                     // is still readable if the app holds storage permission.
                 }
-                game=direct;getPreferences(0).edit().putString("game",game).apply();
-                registerPath(direct);
-                rememberLabel(game,importedFolderName(tree));
-                main.post(()-> {importing=false;if(!isDestroyed()&&!isFinishing()) {library();status.setText("Using "+direct+" (no copy).");}});
+                final String label=importedFolderName(tree);
+                main.post(()-> {
+                    importing=false;
+                    game=direct;
+                    getPreferences(0).edit().putString("game",game).apply();
+                    registerPath(direct);
+                    rememberLabel(direct,label);
+                    if(!isDestroyed()&&!isFinishing()) {library();status.setText("Using "+direct+" (no copy).");}
+                });
                 return;
             }
             // Fallback: a provider that exposes no path (a cloud or MTP tree).
@@ -479,9 +537,14 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
             try {
                 importFiles=0;importBytes=0;
                 importTree(tree,DocumentsContract.getTreeDocumentId(tree),destination,0);
-                game=destination.getAbsolutePath();getPreferences(0).edit().putString("game",game).apply();
-                rememberLabel(game,importedFolderName(tree));
-                main.post(()-> {importing=false;if(!isDestroyed()&&!isFinishing())library();});
+                final String imported=destination.getAbsolutePath();
+                rememberLabel(imported,importedFolderName(tree));
+                main.post(()-> {
+                    importing=false;
+                    game=imported;
+                    getPreferences(0).edit().putString("game",game).apply();
+                    if(!isDestroyed()&&!isFinishing())library();
+                });
             } catch(Exception e) {removeImport(destination);main.post(()-> {importing=false;if(!isDestroyed()&&!isFinishing()) {library();status.setText("Import failed: "+e.getMessage());}});}
         });
     }
@@ -490,10 +553,12 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
     /// shared volume and `<volume-id>:<relative>` for a removable one.
     String directPath(Uri tree) {
         try {
+            if(!"com.android.externalstorage.documents".equals(tree.getAuthority()))return null;
             String id=DocumentsContract.getTreeDocumentId(tree);
             int colon=id.indexOf(':');
             if(colon<0)return null;
             String volume=id.substring(0,colon),relative=id.substring(colon+1);
+            if(volume.isEmpty() || volume.contains("/") || volume.contains("\\") || volume.contains(".."))return null;
             String root;
             if(volume.equalsIgnoreCase("primary")) root=android.os.Environment.getExternalStorageDirectory().getAbsolutePath();
             else if(volume.equalsIgnoreCase("home")) return null;
