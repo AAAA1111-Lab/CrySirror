@@ -12,7 +12,11 @@ import android.content.Intent;
 import android.database.Cursor;
 import android.net.Uri;
 import android.provider.DocumentsContract;
+import android.text.Editable;
+import android.text.InputType;
+import android.text.TextWatcher;
 import android.view.*;
+import android.view.inputmethod.EditorInfo;
 import android.widget.*;
 import org.json.*;
 import java.io.*;
@@ -24,6 +28,12 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
     private final java.util.concurrent.ExecutorService io = Executors.newSingleThreadExecutor();
     private TextView status;
     private Spinner nls;
+    /// Transparent bridge for the platform input method; the engine paints the
+    /// real text field on its canvas.
+    private EditText inputField;
+    private boolean inputCommitted;
+    private boolean inputShown;
+    private int batchEditDepth;
     private String game;
     private long session;
     private SurfaceHolder activeSurface;
@@ -79,10 +89,200 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
                 android.util.Log.i("CrySirrorPerf","output_underrun="+underrun+" (+"+(underrun-lastReportedUnderrun)+") queued="+r.optLong("output_queued",-1)+" frames="+r.optLong("frames",-1));
                 lastReportedUnderrun=underrun;
             }
+            syncSoftKeyboard();
         }
         main.postDelayed(this,250);
     }};
     private long lastReportedUnderrun;
+    private final Runnable syncKeyboard = this::syncSoftKeyboard;
+    void showSoftKeyboard() {
+        if (inputField == null || !playing || !resumed) return;
+        inputField.setFocusable(true);
+        inputField.setFocusableInTouchMode(true);
+        inputField.requestFocus();
+        inputField.post(() -> {
+            if (inputField == null || !playing || !resumed || !inputShown) return;
+            if (!inputField.hasFocus()) inputField.requestFocus();
+            android.view.inputmethod.InputMethodManager ime =
+                (android.view.inputmethod.InputMethodManager)getSystemService(INPUT_METHOD_SERVICE);
+            boolean shown = false;
+            if (ime != null) {
+                // Explicit show (flags=0): SHOW_IMPLICIT can be ignored after
+                // the user dismissed the keyboard via Back or the hide button.
+                shown = ime.showSoftInput(inputField, 0);
+                if (!shown) {
+                    ime.restartInput(inputField);
+                    shown = ime.showSoftInput(inputField, 0);
+                }
+            }
+            if (!shown && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                WindowInsetsController controller = inputField.getWindowInsetsController();
+                if (controller != null) controller.show(WindowInsets.Type.ime());
+            }
+        });
+    }
+    void clearInputBuffer() {
+        batchEditDepth = 0;
+        if (inputField == null) return;
+        inputCommitted = true;
+        try {
+            Editable s = inputField.getText();
+            if (s != null) {
+                android.view.inputmethod.BaseInputConnection.removeComposingSpans(s);
+                s.clear();
+            }
+        } finally {
+            inputCommitted = false;
+        }
+    }
+    /// Forward any non-composing prefix from the bridge editor to the engine
+    /// while leaving any active IME composing span untouched so CJK Pinyin/Kana
+    /// candidate selection continues uninterrupted.
+    void flushCommittedInput() {
+        if (inputField == null || inputCommitted || batchEditDepth > 0) return;
+        Editable s = inputField.getText();
+        if (s == null || s.length() == 0) return;
+        int composingStart = android.view.inputmethod.BaseInputConnection.getComposingSpanStart(s);
+        int composingEnd = android.view.inputmethod.BaseInputConnection.getComposingSpanEnd(s);
+        if (composingStart > composingEnd) {
+            int tmp = composingStart;
+            composingStart = composingEnd;
+            composingEnd = tmp;
+        }
+        int commitEnd = (composingStart >= 0 && composingEnd > composingStart) ? composingStart : s.length();
+        if (commitEnd <= 0) return;
+        String text = s.subSequence(0, commitEnd).toString();
+        inputCommitted = true;
+        try {
+            s.delete(0, commitEnd);
+        } finally {
+            inputCommitted = false;
+        }
+        if (!text.isEmpty()) command(object("op", "text", "text", text));
+    }
+    /// Commit any remaining text (including active composing text) before an
+    /// explicit submit or canvas tap.
+    void flushAllInput() {
+        if (inputField == null) return;
+        Editable s = inputField.getText();
+        if (s == null || s.length() == 0) return;
+        batchEditDepth = 0;
+        android.view.inputmethod.BaseInputConnection.removeComposingSpans(s);
+        flushCommittedInput();
+    }
+    void sendBackspace(int count) {
+        if (count <= 0 || session == 0) return;
+        command(object("op", "backspace", "count", count));
+    }
+    /// Transparent EditText bridge that preserves IME composing spans and
+    /// forwards backspaces past the local composing buffer to the engine.
+    private final class InputBridge extends EditText {
+        InputBridge(android.content.Context context) { super(context); }
+        @Override public android.view.inputmethod.InputConnection onCreateInputConnection(EditorInfo outAttrs) {
+            batchEditDepth = 0;
+            android.view.inputmethod.InputConnection base = super.onCreateInputConnection(outAttrs);
+            if (base == null) return null;
+            return new android.view.inputmethod.InputConnectionWrapper(base, true) {
+                @Override public boolean beginBatchEdit() {
+                    batchEditDepth++;
+                    return super.beginBatchEdit();
+                }
+                @Override public boolean endBatchEdit() {
+                    boolean result = super.endBatchEdit();
+                    if (batchEditDepth > 0) batchEditDepth--;
+                    if (batchEditDepth == 0) flushCommittedInput();
+                    return result;
+                }
+                @Override public boolean commitText(CharSequence text, int newCursorPosition) {
+                    boolean result = super.commitText(text, newCursorPosition);
+                    if (batchEditDepth == 0) flushCommittedInput();
+                    return result;
+                }
+                @Override public boolean finishComposingText() {
+                    boolean result = super.finishComposingText();
+                    if (batchEditDepth == 0) flushCommittedInput();
+                    return result;
+                }
+                @Override public boolean deleteSurroundingText(int beforeLength, int afterLength) {
+                    Editable s = getText();
+                    int selStart = Math.max(0, getSelectionStart());
+                    int selEnd = Math.max(0, getSelectionEnd());
+                    int available = (s == null || s.length() == 0) ? 0 : Math.min(selStart, selEnd);
+                    int extra = (selStart == selEnd && beforeLength > available) ? (beforeLength - available) : 0;
+                    boolean result = super.deleteSurroundingText(beforeLength, afterLength);
+                    if (extra > 0) sendBackspace(extra);
+                    return result;
+                }
+                @Override public boolean deleteSurroundingTextInCodePoints(int beforeLength, int afterLength) {
+                    Editable s = getText();
+                    int selStart = Math.max(0, getSelectionStart());
+                    int selEnd = Math.max(0, getSelectionEnd());
+                    int end = Math.min(selStart, selEnd);
+                    int available = (s == null || end <= 0) ? 0 : Character.codePointCount(s, 0, Math.min(end, s.length()));
+                    int extra = (selStart == selEnd && beforeLength > available) ? (beforeLength - available) : 0;
+                    boolean result = super.deleteSurroundingTextInCodePoints(beforeLength, afterLength);
+                    if (extra > 0) sendBackspace(extra);
+                    return result;
+                }
+                @Override public boolean sendKeyEvent(KeyEvent event) {
+                    if (event != null && event.getKeyCode() == KeyEvent.KEYCODE_DEL) {
+                        Editable s = getText();
+                        if (s == null || s.length() == 0) {
+                            if (event.getAction() == KeyEvent.ACTION_DOWN) sendBackspace(1);
+                            return true;
+                        }
+                    }
+                    return super.sendKeyEvent(event);
+                }
+            };
+        }
+        @Override public boolean onKeyDown(int keyCode, KeyEvent event) {
+            if (keyCode == KeyEvent.KEYCODE_DEL) {
+                Editable s = getText();
+                if (s == null || s.length() == 0) {
+                    sendBackspace(1);
+                    return true;
+                }
+            }
+            return super.onKeyDown(keyCode, event);
+        }
+        @Override public boolean onKeyUp(int keyCode, KeyEvent event) {
+            if (keyCode == KeyEvent.KEYCODE_DEL) {
+                Editable s = getText();
+                if (s == null || s.length() == 0) return true;
+            }
+            return super.onKeyUp(keyCode, event);
+        }
+    }
+    void hideSoftKeyboard() {
+        if (inputField == null) return;
+        android.view.inputmethod.InputMethodManager ime =
+            (android.view.inputmethod.InputMethodManager)getSystemService(INPUT_METHOD_SERVICE);
+        if (ime != null) ime.hideSoftInputFromWindow(inputField.getWindowToken(), 0);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            WindowInsetsController controller = inputField.getWindowInsetsController();
+            if (controller != null) controller.hide(WindowInsets.Type.ime());
+        }
+        clearInputBuffer();
+        inputField.clearFocus();
+    }
+    /// Raise or dismiss the soft keyboard as the engine's text field takes,
+    /// re-requests (after user dismissal), or releases focus. The engine, not
+    /// this shell, owns editing and painting.
+    void syncSoftKeyboard() {
+        if (inputField == null || session == 0 || !resumed || !hasWindowFocus()) return;
+        JSONObject r = command(object("op","text_input_state"));
+        boolean wanted = r.optBoolean("wanted", false) || r.optLong("wanted", 0) > 0;
+        boolean focused = r.optBoolean("focused", false);
+        if (focused && (wanted || !inputShown)) {
+            inputShown = true;
+            if (wanted) clearInputBuffer();
+            showSoftKeyboard();
+        } else if (!focused && inputShown) {
+            inputShown = false;
+            hideSoftKeyboard();
+        }
+    }
     static JSONObject object(Object... pairs) {
         JSONObject result = new JSONObject();
         try { for(int i=0;i<pairs.length;i+=2) result.put((String)pairs[i],pairs[i+1]); }
@@ -278,7 +478,11 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
         game=dir.getAbsolutePath();
         getPreferences(0).edit().putString("game",game).apply();
         if(!isAppOwnedPath(game)) registerPath(game);
-        selectedNls=String.valueOf(nls.getSelectedItem());
+        // An empty Spinner (no probe has run yet, e.g. after deleting the
+        // current game) yields null, and String.valueOf(null) is the literal
+        // "null" — which the native NLS check rejects, failing the session.
+        Object nlsChoice=nls.getSelectedItem();
+        selectedNls=nlsChoice==null?"auto":String.valueOf(nlsChoice);
         showPlayer();
     }
     /// Detect the engine for one folder and remember its title as the list
@@ -342,6 +546,42 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
             Gravity.BOTTOM|Gravity.START);
         overlay.leftMargin=16;overlay.bottomMargin=16;
         root.addView(status,overlay);
+        // Soft-keyboard bridge. The engine paints its own text field on the
+        // canvas; Android has no native view for it, so committed characters
+        // never arrived and the name prompt could not be answered. This
+        // transparent one-pixel editor preserves IME composing spans and
+        // forwards committed text and backspaces to the engine.
+        inputField=new InputBridge(this);
+        inputField.setSingleLine(true);
+        inputField.setBackground(null);
+        inputField.setTextColor(0x00000000);
+        inputField.setTextSize(1f);
+        inputField.setCursorVisible(false);
+        inputField.setImeOptions(EditorInfo.IME_ACTION_DONE|EditorInfo.IME_FLAG_NO_EXTRACT_UI|EditorInfo.IME_FLAG_NO_FULLSCREEN);
+        inputField.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        inputField.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s,int start,int count,int after) {}
+            @Override public void onTextChanged(CharSequence s,int start,int before,int count) {}
+            @Override public void afterTextChanged(Editable s) {
+                if(inputCommitted || batchEditDepth>0)return;
+                flushCommittedInput();
+            }
+        });
+        // The engine submits a text field on Enter, which is an InputFrame key
+        // bit, not text. Flush any remaining composing text, then map Enter.
+        inputField.setOnEditorActionListener((v,action,event)-> {
+            if(action==EditorInfo.IME_ACTION_DONE||action==EditorInfo.IME_ACTION_GO
+                || action==EditorInfo.IME_ACTION_SEND||action==EditorInfo.IME_ACTION_NEXT
+                || (event!=null && event.getKeyCode()==KeyEvent.KEYCODE_ENTER)) {
+                if(event!=null && event.getAction()!=KeyEvent.ACTION_DOWN) return true;
+                flushAllInput();
+                command(object("op","input","x",px,"y",py,"down",1L<<0));
+                command(object("op","input","x",px,"y",py,"down",0));
+                return true;
+            }
+            return false;
+        });
+        root.addView(inputField,new FrameLayout.LayoutParams(1,1));
         view.setOnTouchListener((v,event)-> {
             if(!playing || view.getHolder()!=activeSurface)return false;
             // Input x/y are surface pixels; the view can be larger than the
@@ -354,8 +594,14 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
             if(!Float.isFinite(nx) || !Float.isFinite(ny))return false;
             px=nx;py=ny;
             int action=event.getActionMasked();boolean pressed=action!=MotionEvent.ACTION_UP && action!=MotionEvent.ACTION_CANCEL;
+            if(action==MotionEvent.ACTION_DOWN && inputShown) flushAllInput();
             if(pressed)down|=1L<<16;else down&=~(1L<<16);
-            command(object("op","input","x",px,"y",py,"down",down));return true;
+            command(object("op","input","x",px,"y",py,"down",down));
+            if(action==MotionEvent.ACTION_UP && inputShown) {
+                main.removeCallbacks(syncKeyboard);
+                main.postDelayed(syncKeyboard, 40);
+            }
+            return true;
         });
     }
     /// Immersive edge-to-edge: hide system bars while a game is on screen and
@@ -379,7 +625,10 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
     }
     @Override public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
-        if(hasFocus)applySystemBars();
+        if(hasFocus) {
+            applySystemBars();
+            if(playing) main.post(syncKeyboard);
+        }
     }
     /// Stretch the SurfaceView when a render cap made its buffer smaller than the
     /// window. With no cap the buffer already matches the view, so no transform
@@ -454,6 +703,14 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
         // Clear the Java handle first: callbacks caused by removing the view
         // cannot detach/destroy a subsequently selected game.
         long old=session;session=0;activeSurface=null;activeView=null;bufferWidth=0;bufferHeight=0;down=0;lastReportedUnderrun=0;
+        main.removeCallbacks(syncKeyboard);
+        // Drop the input-method bridge with the session that owned it.
+        if(inputField!=null) {
+            android.view.inputmethod.InputMethodManager ime=
+                (android.view.inputmethod.InputMethodManager)getSystemService(INPUT_METHOD_SERVICE);
+            if(ime!=null)ime.hideSoftInputFromWindow(inputField.getWindowToken(),0);
+        }
+        inputField=null;inputShown=false;inputCommitted=false;batchEditDepth=0;
         getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         boolean transferred=retainedProcessSession!=null && retainedProcessSession.id==old && sessionOwner.get()!=this;
         if(old!=0 && !transferred)Native.destroy(old);
@@ -466,7 +723,8 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
         case KeyEvent.KEYCODE_DPAD_UP:return 1L<<4;case KeyEvent.KEYCODE_DPAD_DOWN:return 1L<<5;
         case KeyEvent.KEYCODE_TAB:return 1L<<6;case KeyEvent.KEYCODE_SHIFT_LEFT:case KeyEvent.KEYCODE_SHIFT_RIGHT:return 1L<<11;
         case KeyEvent.KEYCODE_CTRL_LEFT:case KeyEvent.KEYCODE_CTRL_RIGHT:return 1L<<12;
-        case KeyEvent.KEYCODE_ESCAPE:return 1L<<19;default:return 0;
+        case KeyEvent.KEYCODE_ESCAPE:return 1L<<19;
+        case KeyEvent.KEYCODE_DEL:return 1L<<20;default:return 0;
         }
     }
     @Override public boolean onKeyDown(int key,KeyEvent event) {
@@ -482,6 +740,7 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
     }
     @Override protected void onDestroy() {
         main.removeCallbacks(poll);
+        main.removeCallbacks(syncKeyboard);
         for(SurfaceBinding binding:new java.util.ArrayList<>(surfaces.values())) {
             if(binding.session==session && binding.generation!=0)Native.detach(binding.session,binding.generation);
         }
