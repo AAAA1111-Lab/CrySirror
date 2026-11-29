@@ -1544,22 +1544,42 @@ fn update_bars(
                 .map(Value::text)
         };
         let thumb_id = child("thumb");
-        let track_id = child("track").context("QLIE scrollbar has no track resource")?;
+        let track_id = match child("track") {
+            Some(track) => track,
+            None => {
+                // Native scrollbars without loaded parts simply do not
+                // present; treating the state as fatal ends the whole VM.
+                log::warn!(
+                    "QLIE scrollbar {id} without loaded parts ({}); skipping presentation",
+                    bar.properties
+                        .keys()
+                        .filter(|k| k.starts_with("bar/"))
+                        .cloned()
+                        .collect::<Vec<_>>()
+                        .join(",")
+                );
+                continue;
+            }
+        };
         let fill_id = child("fill");
         // QLIE l2 permits an empty thumb; retain track/fill and slider input.
         let thumb = match thumb_id.as_deref() {
-            Some(id) => image_extent(
-                vm.objects
-                    .get(id)
-                    .context("QLIE scrollbar thumb object")?,
-            ),
+            Some(id) => match vm.objects.get(id) {
+                Some(object) => image_extent(object),
+                None => {
+                    log::warn!("QLIE scrollbar {id} thumb object {id} retired; skipping");
+                    continue;
+                }
+            },
             None => [0., 0.],
         };
-        let track = image_extent(
-            vm.objects
-                .get(&track_id)
-                .context("QLIE scrollbar track object")?,
-        );
+        let track = match vm.objects.get(&track_id) {
+            Some(object) => image_extent(object),
+            None => {
+                log::warn!("QLIE scrollbar {id} track object {track_id} retired; skipping");
+                continue;
+            }
+        };
         // A zero declared thumb canvas is deliberate: scroll_button.b
         //uses a centered32px image with logical0x0, so the endpoint center
         //can reach both edges of the track. Native6A4050 keeps those zeros.
