@@ -72,6 +72,12 @@ pub(super) fn detect(dir: &SourcePath, names: &[String], name: &str) -> Result<O
     });
     if let Some(fkey) = fkey {
         parameters["fkey"] = fkey.into();
+    } else if executable.is_none() {
+        // No companion fkey and no executable key source: the native engine
+        // falls back to its default (basic) cipher for encrypted entries.
+        // A plain embedded pack_keyfile still takes precedence; an encrypted
+        // one that cannot be decoded keeps entries Unsupported (see pack()).
+        parameters["basic"] = true.into();
     }
     cx.parameters.insert("qlie/pack".into(), parameters.clone());
     let capability = dir.canonicalize()?;
