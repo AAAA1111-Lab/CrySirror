@@ -670,13 +670,18 @@ impl Renderer {
                             },
                         ],
                     });
+                let id = self.next_tex_id();
                 products.insert(
                     key,
                     Texture {
+                        id,
                         bind,
                         view,
+                        raw_bind: None,
+                        raw_view: None,
                         texture: output,
                         bytes: pixel_count * bytes_per_pixel,
+                        opaque: false,
                     },
                 );
             }
@@ -1104,13 +1109,18 @@ impl Renderer {
                             },
                         ],
                     });
+                let id = self.next_tex_id();
                 self.textures.insert(
                     key,
                     Texture {
+                        id,
                         bind,
                         view,
+                        raw_bind: None,
+                        raw_view: None,
                         texture: output,
                         bytes: pixels * pixel_bytes,
+                        opaque: false,
                     },
                 );
                 self.snapshot_rasterizations = self.snapshot_rasterizations.saturating_add(1);

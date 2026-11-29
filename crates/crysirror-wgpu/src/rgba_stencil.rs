@@ -73,6 +73,8 @@ impl Renderer {
                     Blend::Add
                 },
                 capture_after: false,
+                opaque_stored_overwrite: false,
+                use_raw: false,
                 filter: filter.clone(),
             });
         }
