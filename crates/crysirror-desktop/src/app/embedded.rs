@@ -402,8 +402,36 @@ fn attach_surface(
         config,
     })
 }
+/// Append slow-stage evidence for host-side diagnosis (`run-as` readable).
+fn slow_note(state_dir: &Path, stage: &str, elapsed: Duration) {
+    use std::io::Write as _;
+    let Some(file) = state_dir.parent().map(|p| p.join("perf.log")) else {
+        return;
+    };
+    let Ok(metadata) = file.metadata() else {
+        return;
+    };
+    if metadata.len() > 4 * 1024 * 1024 {
+        return; // bounded evidence file
+    }
+    let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&file) else {
+        return;
+    };
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let _ = writeln!(f, "{stamp} {stage} {}ms", elapsed.as_millis());
+}
+
 fn run(options: Options, shared: &Shared) -> Result<()> {
-    let mut core = prepare(&options, shared)?;
+    let state_dir = options.state_dir.clone();
+    let mut core = {
+        let stage = Instant::now();
+        let core = prepare(&options, shared)?;
+        slow_note(&state_dir, "bootstrap", stage.elapsed());
+        core
+    };
     // The bootstrap above indexed the archives synchronously; from here the
     // tick loop polls progressive results, so asset preparation moves to the
     // worker pools and stops freezing the shared session thread.
@@ -578,7 +606,11 @@ fn run(options: Options, shared: &Shared) -> Result<()> {
                 position: Some([x, y]),
                 inside: Some(x >= 0 && y >= 0),
             };
+            let mat_stage = Instant::now();
             materialize_canvases(renderer, core.rt())?;
+            if mat_stage.elapsed() >= Duration::from_millis(100) {
+                slow_note(&state_dir, "materialize", mat_stage.elapsed());
+            }
             if !core.frame_pending(&audio) && !audio.device_opening() {
                 let now = Instant::now();
                 // Catch-up budget: after any tick stall the mixer renders the
@@ -586,6 +618,7 @@ fn run(options: Options, shared: &Shared) -> Result<()> {
                 // 100ms cap turned every stall into permanent audio deficit.
                 let ms = now.duration_since(previous).as_millis().min(1000) as u64;
                 previous = now;
+                let stage = Instant::now();
                 core.begin_tick(
                     &mut audio,
                     if frames == 0 { 0 } else { ms },
@@ -596,9 +629,22 @@ fn run(options: Options, shared: &Shared) -> Result<()> {
                         pointer_y: y,
                     },
                 )?;
+                let stage_elapsed = stage.elapsed();
+                if stage_elapsed >= Duration::from_millis(100) {
+                    slow_note(&state_dir, "begin_tick", stage_elapsed);
+                }
             }
+            let mat_stage = Instant::now();
             materialize_canvases(renderer, core.rt())?;
-            if !core.poll_tick(&mut audio)? {
+            if mat_stage.elapsed() >= Duration::from_millis(100) {
+                slow_note(&state_dir, "materialize", mat_stage.elapsed());
+            }
+            let poll_stage = Instant::now();
+            let polled = core.poll_tick(&mut audio)?;
+            if poll_stage.elapsed() >= Duration::from_millis(100) {
+                slow_note(&state_dir, "poll_tick", poll_stage.elapsed());
+            }
+            if !polled {
                 thread::sleep(Duration::from_millis(1));
                 continue;
             }
@@ -616,7 +662,12 @@ fn run(options: Options, shared: &Shared) -> Result<()> {
                 pending = Some(rt.schedule_render_snapshot()?);
             }
             if let Some(p) = &mut pending {
-                if let Some(s) = p.poll(rt)? {
+                let snap_stage = Instant::now();
+                let polled = p.poll(rt)?;
+                if snap_stage.elapsed() >= Duration::from_millis(100) {
+                    slow_note(&state_dir, "snapshot_poll", snap_stage.elapsed());
+                }
+                if let Some(s) = polled {
                     snapshot = Some(s);
                     pending = None;
                 }
@@ -647,6 +698,7 @@ fn run(options: Options, shared: &Shared) -> Result<()> {
                     anyhow::bail!("native surface validation failed")
                 }
             };
+            let render_stage = Instant::now();
             let view = frame.texture.create_view(&Default::default());
             renderer.set_scene3d(s.simple.as_ref())?;
             renderer.set_pbr_scene(s.pbr.clone())?;
@@ -663,6 +715,9 @@ fn run(options: Options, shared: &Shared) -> Result<()> {
                     )
                 })?;
             renderer.gpu.queue.present(frame);
+            if render_stage.elapsed() >= Duration::from_millis(100) {
+                slow_note(&state_dir, "render", render_stage.elapsed());
+            }
             frames += 1;
             {
                 let output = audio.status();
