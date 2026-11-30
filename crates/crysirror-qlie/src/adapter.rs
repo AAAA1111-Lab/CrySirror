@@ -553,9 +553,14 @@ impl QlieVm {
                 self.next_object_collection = m.executed.saturating_add(16384);
             }
             let system_button_pending = self.pending_system_button();
+            // A queued button callback must not wait behind the frame-event
+            // budget: at most one dispatch happens per millisecond, and the
+            // per-frame event is due again on every one of them, so `eve:onframe`
+            // would own every slot while a click sits in the queue.
+            let button_due = system_button_pending || !self.button_callbacks.is_empty();
             if (self.frame_event.is_none() || system_button_pending)
                 && self.cross_host.is_none()
-                && (self.last_frame_event != Some(h.now_ms()) || system_button_pending)
+                && dispatch_slot_open(button_due, self.last_frame_event == Some(h.now_ms()))
                 && self.load.is_none()
                 && self.image_job.is_none()
                 && self.glyph_sheet.is_none()
@@ -572,6 +577,13 @@ impl QlieVm {
                 && self.sdat_io.is_none()
                 && self.clip_io.is_none()
             {
+                // A pending button callback outranks the per-frame event. Both
+                // share the single "once per millisecond" dispatch slot below,
+                // so draining the per-frame event first starves a system button
+                // for as long as `eve:onframe` stays registered: the click only
+                // surfaced when some later input happened to consume the slot
+                // on a millisecond the frame event had already run. Serving the
+                // click first keeps `Wait::Stop` + `eve:onframe` responsive.
                 let callback = if let Some(id) = self.button_callbacks.pop_front() {
                     if let Some(o) = self.objects.get(&id) {
                         for i in 0..4 {
@@ -1547,6 +1559,17 @@ impl VmFactory for Factory {
         )?))
     }
 }
+/// Whether the single per-millisecond dispatch slot may run this pass.
+///
+/// The per-frame event is due again on every millisecond it has not just run
+/// on, so it would otherwise take the slot unconditionally and a queued button
+/// callback would never reach the front while `eve:onframe` stays registered.
+/// A pending click therefore opens the slot even when the frame event already
+/// ran within this millisecond (6A1xxx: the native dispatcher services the
+/// button before the frame callback).
+fn dispatch_slot_open(button_due: bool, frame_event_ran_this_ms: bool) -> bool {
+    button_due || !frame_event_ran_this_ms
+}
 pub fn register(registry: &mut AdapterRegistry) -> Result<()> {
     registry.register("qlie", Arc::new(Factory))
 }
@@ -1581,5 +1604,28 @@ mod hardening_determinism_tests {
     fn test_hardening_restore_clock_aligned() {
         let _ = <QlieVm as VmAdapter>::step;
         assert_eq!(restore_clock(1_000, 5_000), 1_000);
+    }
+}
+
+#[cfg(test)]
+mod dispatch_slot_tests {
+    use super::dispatch_slot_open;
+
+    /// `Wait::Stop` + `eve:onframe` used to starve system buttons: the frame
+    /// event is due on every millisecond, consumed the slot, and the queued
+    /// click only surfaced on a later pointer event. A pending button has to
+    /// open the slot even inside a millisecond the frame event already used.
+    #[test]
+    fn pending_button_outranks_a_frame_event_that_already_ran() {
+        assert!(dispatch_slot_open(true, true));
+        assert!(dispatch_slot_open(true, false));
+    }
+
+    /// With no click queued the frame event keeps its once-per-millisecond
+    /// cadence; otherwise it would spin on every scheduler pass.
+    #[test]
+    fn frame_event_keeps_its_millisecond_cadence() {
+        assert!(dispatch_slot_open(false, false));
+        assert!(!dispatch_slot_open(false, true));
     }
 }
