@@ -25,6 +25,10 @@ struct Frames {
 pub(crate) struct Transitions {
     format: wgpu::TextureFormat,
     raw_format: wgpu::TextureFormat,
+    /// Whether `raw` really is a distinct view. GLES reuses the storage format,
+    /// so there it is another sRGB view and the wipe's gamma-suppressing read
+    /// would be wrong by one encode.
+    distinct_raw_view: bool,
     present_layout: wgpu::BindGroupLayout,
     copy_pipeline: wgpu::RenderPipeline,
     decode_pipeline: wgpu::RenderPipeline,
@@ -95,6 +99,7 @@ impl Transitions {
         cache: Option<&wgpu::PipelineCache>,
         queue: &wgpu::Queue,
         format: wgpu::TextureFormat,
+        distinct_raw_view: bool,
     ) -> Self {
         let raw_format = format.remove_srgb_suffix();
         let present_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -227,6 +232,7 @@ impl Transitions {
         Self {
             format,
             raw_format,
+            distinct_raw_view,
             present_layout,
             copy_pipeline,
             decode_pipeline,
@@ -241,6 +247,15 @@ impl Transitions {
         }
     }
     fn frame_tex(&self, device: &wgpu::Device, size: [u32; 2]) -> FrameTex {
+        // Where the backend cannot give a second format, `raw` must be the same
+        // view rather than a request the driver will ignore: a distinct view
+        // object over one format is fine, but callers that assume "raw means
+        // bytes" are the ones this engine has to stop trusting.
+        let view_formats: &[wgpu::TextureFormat] = if self.distinct_raw_view {
+            &[self.format]
+        } else {
+            &[]
+        };
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("composed frame"),
             size: wgpu::Extent3d {
@@ -253,14 +268,18 @@ impl Transitions {
             dimension: wgpu::TextureDimension::D2,
             format: self.raw_format,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC,
-            view_formats: &[self.format],
+            view_formats,
         });
         let render = texture.create_view(&wgpu::TextureViewDescriptor {
             format: Some(self.format),
             ..Default::default()
         });
         let raw = texture.create_view(&wgpu::TextureViewDescriptor {
-            format: Some(self.raw_format),
+            format: Some(if self.distinct_raw_view {
+                self.raw_format
+            } else {
+                self.format
+            }),
             ..Default::default()
         });
         let present_render = device.create_bind_group(&wgpu::BindGroupDescriptor {

@@ -57,6 +57,19 @@ pub struct Gpu {
     /// populated from host-provided persisted data. Cuts the multi-second
     /// runtime shader compiles on drivers like Adreno.
     pub pipeline_cache: Option<wgpu::PipelineCache>,
+    /// Whether a texture created with one format really yields a view of a
+    /// different format. Only the `[sRGB, linear]` pair matters here: the
+    /// engine encodes into an sRGB view and, for StoredByte hardware blending,
+    /// also binds the same texture as a linear view.
+    ///
+    /// Vulkan, Metal and D3D12 create a genuinely distinct view. The GLES
+    /// backend does not: `create_texture_view` copies `texture.format` and
+    /// ignores the requested `desc.format`, and GLES advertises no view-format
+    /// capability to reject the request. Sampling an "sRGB" texture through
+    /// that "linear" view therefore still applies the sRGB decode, while the
+    /// shader has been told the bytes are already encoded and skips its own
+    /// encode — every layer then composites about `x^2.2` too dark.
+    pub distinct_srgb_views: bool,
 }
 struct PipelineCacheConfig {
     data: Option<Vec<u8>>,
@@ -68,6 +81,24 @@ static PIPELINE_CACHE: Mutex<PipelineCacheConfig> = Mutex::new(PipelineCacheConf
     path: None,
     last_saved: None,
 });
+/// Whether this backend really produces a second format for a texture view.
+///
+/// Gated by `Gpu::distinct_srgb_views`. The engine renders linear colour and
+/// relies on sRGB attachments to encode, and it samples images through sRGB
+/// views so `textureLoad` returns linear values. Speed paths that instead bind
+/// the "same" texture as `Rgba8Unorm` and skip the shader's own encode assume
+/// the driver honoured that view format. GLES does not: its
+/// `create_texture_view` keeps `texture.format`, and GLES advertises no
+/// view-format capability, so nothing rejects the request. There an sRGB texture
+/// read through the "linear" view is still sRGB-decoded, the shader then treats
+/// those linear values as if they were encoded, and the picture comes out about
+/// `x^2.2` too dark.
+fn distinct_srgb_view_formats(backend: wgpu::Backend) -> bool {
+    match backend {
+        wgpu::Backend::Gl => false,
+        _ => true,
+    }
+}
 fn fnv1a64(bytes: &[u8]) -> u64 {
     bytes.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, b| {
         (h ^ u64::from(*b)).wrapping_mul(0x0000_0100_0000_01b3)
@@ -282,11 +313,32 @@ impl Gpu {
             })
             .await?;
         let pipeline_cache = pipeline_cache_for(&device);
+        // Ask the adapter, not the API name: a texture's view is only a real
+        // format change where the backend implements it. GLES returns the
+        // storage format from `create_texture_view` regardless of what was
+        // requested, so an sRGB/linear pair silently collapses into one format
+        // and the StoredByte fast paths must stay off.
+        let distinct_srgb_views = distinct_srgb_view_formats(adapter.get_info().backend);
+        if !distinct_srgb_views {
+            eprintln!(
+                "backend {:?} reuses one format per texture: keeping sRGB-encoded \
+                 byte paths off the view-format split",
+                adapter.get_info().backend
+            );
+        }
+        if !distinct_srgb_views {
+            eprintln!(
+                "backend {:?} reuses one format per texture: keeping sRGB-encoded \
+                 byte paths off the view-format split",
+                adapter.get_info().backend
+            );
+        }
         let gpu = Self {
             adapter,
             device,
             queue,
             pipeline_cache,
+            distinct_srgb_views,
         };
         gpu.capabilities()
             .require(path)
@@ -1067,7 +1119,13 @@ draw_pipelines,
             ray_lite: None,
             hardware_rt: None,
             pbr: None,
-            transitions: transition::Transitions::new(&gpu.device, gpu.pipeline_cache.as_ref(), &gpu.queue, format),
+            transitions: transition::Transitions::new(
+                &gpu.device,
+                gpu.pipeline_cache.as_ref(),
+                &gpu.queue,
+                format,
+                gpu.distinct_srgb_views,
+            ),
             transition: None,
             gpu,
         }
@@ -1547,27 +1605,35 @@ draw_pipelines,
                     },
                 ],
             });
-        let raw_view = texture.create_view(&wgpu::TextureViewDescriptor {
-            format: Some(wgpu::TextureFormat::Rgba8Unorm),
-            ..Default::default()
-        });
-        let raw_bind = self
-            .gpu
-            .device
-            .create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some(&key),
-                layout: &self.draw_pipelines.texture_layout,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: wgpu::BindingResource::TextureView(&raw_view),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: wgpu::BindingResource::Sampler(&self.sampler),
-                    },
-                ],
+        // Only build the linear alias where the backend really honours it.
+        // GLES ignores the requested view format, so this alias would sample
+        // through the same sRGB decode the shader has been told to skip.
+        let (raw_view, raw_bind) = if self.gpu.distinct_srgb_views {
+            let raw_view = texture.create_view(&wgpu::TextureViewDescriptor {
+                format: Some(wgpu::TextureFormat::Rgba8Unorm),
+                ..Default::default()
             });
+            let raw_bind = self
+                .gpu
+                .device
+                .create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some(&key),
+                    layout: &self.draw_pipelines.texture_layout,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: wgpu::BindingResource::TextureView(&raw_view),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: wgpu::BindingResource::Sampler(&self.sampler),
+                        },
+                    ],
+                });
+            (Some(raw_view), Some(raw_bind))
+        } else {
+            (None, None)
+        };
         let id = self.next_tex_id();
         self.textures.insert(
             key,
@@ -1575,8 +1641,8 @@ draw_pipelines,
                 id,
                 bind,
                 view,
-                raw_bind: Some(raw_bind),
-                raw_view: Some(raw_view),
+                raw_bind,
+                raw_view,
                 texture,
                 bytes,
                 opaque,
