@@ -44,9 +44,9 @@ full-screen illustration. The earlier note called these "renders" and was wrong.
 Row four is different. 雪女 never exceeds 18 and never leaves the darkest
 octile; magnifying it only shows a uniform field. **The colour fault darkens an
 image, it cannot flatten one**, so the sRGB fix explains rows two and three but
-does not by itself explain 雪女. Its two visual objects reach the layer tree
-while the composed frame stays uniform, which remains an open question (see
-below).
+does not by itself explain 雪女. Its reported visible objects (1–2) are not
+nothing, yet the composed frame stays uniform, which remains an open question
+(see below).
 
 **Root cause of the darkening.** `attach_surface` built its configuration from
 `Surface::get_default_config`, which takes whichever format the backend lists
@@ -54,15 +54,31 @@ first. GLES lists the non-sRGB `Rgba8Unorm` *ahead of* `Rgba8UnormSrgb`, so the
 Android session rendered into a linear attachment. The shaders emit linear
 colour and depend on the attachment doing the sRGB encode, exactly as the
 windowed host assumes — it searches the capability list for `is_srgb()`
-explicitly (`app.rs`). Writing linear values into a linear attachment and
-presenting them is the `x^2.2` crush: 62/255 becomes about 9/255, which is the
-number the tablet reported for 万华镜1.
+explicitly (`app.rs`), and `Renderer::capture` refuses any non-sRGB target
+outright (`capture renderer must use RGBA8 or BGRA8 sRGB`).
+
+The arithmetic of that mistake: a pixel whose correct sRGB byte is 59 holds the
+linear value `srgb_to_linear(59/255) = 0.0448`. Written into a linear attachment
+it is stored as byte `0.0448 * 255 = 11.4` and then displayed as if it were
+sRGB. The reference UI reads 59.1 on this device; the two rendering titles read
+15.5 and 8.5. Content differs between titles, so those are the same order rather
+than the same number, which is why the check below matters more than the
+arithmetic.
 
 **Fix.** `surface_format` prefers the format already in use when the surface
 still offers it, then the default when that is sRGB, then the first sRGB format,
 and finally the default; a surface with no sRGB format logs a warning instead of
 failing. Three unit tests cover the GLES-style ordering, a retained format, and a
 backend with no sRGB format. Commit `a9a5d103`.
+
+The whole renderer is self-consistently linear: uploaded textures are bound
+through sRGB views so sampling decodes them, `geometry::tint` linearises vertex
+colours, and `filtered()` returns linear colour. Nothing downstream encodes, so
+the attachment doing the sRGB encode is the only correct configuration and a
+linear attachment dims every opaque surface. The one deliberate exception is the
+`use_raw` sampling path added by `0c1db390`, which exists specifically to sample
+bytes on a linear target for opaque-output `StoredByte` blends; it does not apply
+to the sRGB target this fix selects.
 
 ### Cross-checked against the windowed host
 
