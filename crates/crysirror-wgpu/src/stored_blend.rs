@@ -442,4 +442,22 @@ mod tests {
         }
         assert_eq!(hw_raw_mode(Blend::Normal), None);
     }
+
+    /// The hardware paths above are only exact where a texture really has two
+    /// formats. GLES does not, so `hw_raw_mode` must never be consulted there:
+    /// `Renderer::upload` leaves `raw_bind` empty and `configure_raw_sampling`
+    /// then refuses, which is what keeps the fast path unreachable.
+    #[test]
+    fn gl_backend_has_no_distinct_srgb_views() {
+        use crate::distinct_srgb_view_formats;
+        assert!(!distinct_srgb_view_formats(wgpu::Backend::Gl));
+        for backend in [
+            wgpu::Backend::Vulkan,
+            wgpu::Backend::Metal,
+            wgpu::Backend::Dx12,
+            wgpu::Backend::BrowserWebGpu,
+        ] {
+            assert!(distinct_srgb_view_formats(backend), "{backend:?}");
+        }
+    }
 }
