@@ -486,6 +486,33 @@ fn request_gpu(
         }
     }
 }
+/// Pick the surface format the renderer must use.
+///
+/// The renderer writes linear colour and depends on the attachment to encode
+/// it to sRGB. `get_default_config` cannot be trusted for that: GLES lists the
+/// non-sRGB `Rgba8Unorm` first, and a host that follows it presents every frame
+/// about `x^2.2` too dark — on device a QLIE title read a mean of 9/255 where
+/// the windowed host reads 62/255 for the same scene.
+fn surface_format(
+    caps: &wgpu::SurfaceCapabilities,
+    default: wgpu::TextureFormat,
+    current: Option<wgpu::TextureFormat>,
+) -> wgpu::TextureFormat {
+    if let Some(format) = current {
+        if caps.formats.contains(&format) {
+            return format;
+        }
+    }
+    if default.is_srgb() {
+        return default;
+    }
+    caps.formats
+        .iter()
+        .copied()
+        .find(|f| f.is_srgb())
+        .unwrap_or(default)
+}
+
 fn attach_surface(
     instance: &wgpu::Instance,
     factory: SurfaceFactory,
@@ -508,11 +535,27 @@ fn attach_surface(
         .get_default_config(&gpu.adapter, size[0], size[1])
         .context("native surface configuration")?;
     let caps = surface.get_capabilities(&gpu.adapter);
-    if let Some((_, format)) = renderer.as_ref() {
-        if caps.formats.contains(format) {
-            config.format = *format;
-        }
+    // `get_default_config` takes whichever format the backend lists first.
+    // GLES lists the non-sRGB `Rgba8Unorm` ahead of `Rgba8UnormSrgb`, so an
+    // Android host configured that way stores the shader's linear colour
+    // verbatim and presents every frame about `x^2.2` too dark. The renderer
+    // emits linear colour and relies on the attachment doing the sRGB encode,
+    // as the windowed host already assumes.
+    let previous_format = renderer.as_ref().map(|(_, format)| *format);
+    config.format = surface_format(&caps, config.format, previous_format);
+    if !config.format.is_srgb() {
+        log::warn!(
+            "surface offers no sRGB format (formats {:?}); colours will present dark",
+            caps.formats
+        );
     }
+    log::info!(
+        "native surface {}x{} format {:?} (sRGB {})",
+        size[0],
+        size[1],
+        config.format,
+        config.format.is_srgb()
+    );
     if caps.alpha_modes.contains(&wgpu::CompositeAlphaMode::Opaque) {
         config.alpha_mode = wgpu::CompositeAlphaMode::Opaque;
     }
@@ -1163,6 +1206,7 @@ fn run(options: Options, shared: &Shared) -> Result<()> {
 #[cfg(test)]
 mod lifecycle_tests {
     use super::*;
+    use crate::app::embedded::surface_format;
     use std::sync::atomic::{AtomicUsize, Ordering};
     struct Lease(Arc<AtomicUsize>);
     impl Drop for Lease {
@@ -1203,6 +1247,7 @@ mod lifecycle_tests {
                         output_underrun: 0,
                         text_focused: false,
                         text_dropped: 0,
+                        vm_diagnostics: String::new(),
                     },
                     surface_request: Some(SurfaceRequest {
                         generation: 1,
@@ -1384,6 +1429,56 @@ mod lifecycle_tests {
         assert_eq!(edits.len(), 128);
         assert_eq!(edits[0], TextEdit::Backspace(1));
         assert_eq!(session.status().text_dropped, 132);
+    }
+
+    #[test]
+    fn a_gles_style_format_list_still_presents_in_srgb() {
+        // GLES lists the non-sRGB formats first. Following that order is what
+        // dimmed every Android frame; the picker must override it.
+        let caps = wgpu::SurfaceCapabilities {
+            formats: vec![
+                wgpu::TextureFormat::Rgba8Unorm,
+                wgpu::TextureFormat::Bgra8Unorm,
+                wgpu::TextureFormat::Rgba8UnormSrgb,
+                wgpu::TextureFormat::Bgra8UnormSrgb,
+            ],
+            ..Default::default()
+        };
+        assert_eq!(
+            surface_format(&caps, wgpu::TextureFormat::Rgba8Unorm, None),
+            wgpu::TextureFormat::Rgba8UnormSrgb
+        );
+    }
+
+    #[test]
+    fn an_existing_format_wins_when_the_surface_still_offers_it() {
+        let caps = wgpu::SurfaceCapabilities {
+            formats: vec![
+                wgpu::TextureFormat::Rgba8Unorm,
+                wgpu::TextureFormat::Bgra8UnormSrgb,
+            ],
+            ..Default::default()
+        };
+        assert_eq!(
+            surface_format(
+                &caps,
+                wgpu::TextureFormat::Rgba8Unorm,
+                Some(wgpu::TextureFormat::Bgra8UnormSrgb)
+            ),
+            wgpu::TextureFormat::Bgra8UnormSrgb
+        );
+    }
+
+    #[test]
+    fn a_surface_without_srgb_keeps_its_default() {
+        let caps = wgpu::SurfaceCapabilities {
+            formats: vec![wgpu::TextureFormat::Rgba8Unorm],
+            ..Default::default()
+        };
+        assert_eq!(
+            surface_format(&caps, wgpu::TextureFormat::Rgba8Unorm, None),
+            wgpu::TextureFormat::Rgba8Unorm
+        );
     }
 }
 
