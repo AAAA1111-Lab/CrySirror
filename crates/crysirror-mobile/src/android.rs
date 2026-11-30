@@ -17,6 +17,7 @@ pub extern "system" fn Java_org_crysirror_player_Native_initialize(
     let ptr = guarded(|| {
         let mut slot = CONTEXT.lock().unwrap();
         if slot.is_none() {
+            crate::install_logger();
             let vm = env.get_java_vm()?;
             let global = env.new_global_ref(context)?;
             // SAFETY: serialized exactly-once initialization before any session

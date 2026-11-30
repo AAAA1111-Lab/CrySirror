@@ -47,6 +47,11 @@ pub struct Status {
     /// counter is the only signal that input was lost.
     #[serde(default)]
     pub text_dropped: u64,
+    /// Latest VM-side diagnostics sample (JSON, truncated). Populated every
+    /// sixtieth frame so an embedded host can tell a blank picture caused by a
+    /// waiting reader from one caused by a missing resource.
+    #[serde(default)]
+    pub vm_diagnostics: String,
 }
 pub type SurfaceFactory =
     Box<dyn Fn(&wgpu::Instance) -> Result<wgpu::Surface<'static>> + Send + Sync + 'static>;
@@ -139,6 +144,7 @@ impl Session {
                     output_underrun: 0,
                     text_focused: false,
                     text_dropped: 0,
+                    vm_diagnostics: String::new(),
                 },
                 surface_request: Some(SurfaceRequest {
                     generation: 1,
@@ -337,6 +343,19 @@ impl Session {
         let wanted = m.input_requested > 0;
         m.input_requested = 0;
         serde_json::json!({"wanted": wanted, "focused": m.status.text_focused})
+    }
+    /// Latest sampled VM diagnostics (see `Status::vm_diagnostics`).
+    ///
+    /// Returned as a string of the runtime `inspect()` document so an embedded
+    /// host can show/collect it without deserialising here; an empty string
+    /// means the sample has not been taken yet.
+    pub fn diagnostics(&self) -> serde_json::Value {
+        let m = self.shared.state.lock().unwrap();
+        serde_json::json!({
+            "frames": m.status.frames,
+            "phase": m.status.phase,
+            "sample": m.status.vm_diagnostics,
+        })
     }
     pub fn request_close(&self) {
         self.shared.state.lock().unwrap().close = true;
@@ -1085,6 +1104,49 @@ fn run(options: Options, shared: &Shared) -> Result<()> {
                 m.status.frames = frames;
                 m.status.output_queued = output.queued_frames;
                 m.status.output_underrun = output.underrun_frames;
+                // Sample VM state periodically. A blank screen is otherwise
+                // indistinguishable from a reader waiting for input, and the
+                // device has no other channel to ask.
+                if frames % 60 == 0 {
+                    let inspect = core.rt().inspect();
+                    // Compact summary only: logcat truncates a single line near
+                    // 4k, and the full document is far larger. The counts below
+                    // are what tell a waiting reader from missing resources.
+                    let sessions = inspect["sessions"]
+                        .as_array()
+                        .map(|list| {
+                            list.iter()
+                                .map(|s| {
+                                    let native = &s["native"];
+                                    let visuals = native["visual_objects"]
+                                        .as_array()
+                                        .map(|v| v.len());
+                                    serde_json::json!({
+                                        "engine": s["engine"],
+                                        "yield": s["yield"],
+                                        "vm": native["vm"],
+                                        "thread": native["thread"],
+                                        "pc": native["pc"],
+                                        "line": native["line"],
+                                        "objects": native["objects"],
+                                        "visual_objects": visuals,
+                                        "error": native["error"],
+                                        "unavailable": native["unavailable_capabilities"],
+                                    })
+                                })
+                                .collect::<Vec<_>>()
+                        })
+                        .unwrap_or_default();
+                    let sample = serde_json::json!({
+                        "frame": frames,
+                        "sessions": sessions,
+                    })
+                    .to_string();
+                    if frames % 600 == 0 {
+                        log::info!("vm diagnostics {sample}");
+                    }
+                    m.status.vm_diagnostics = sample;
+                }
             }
         }
         if let Some((r, _)) = &renderer {
