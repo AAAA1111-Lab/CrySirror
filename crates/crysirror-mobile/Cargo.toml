@@ -19,3 +19,7 @@ jni = "0.21.1"
 ndk-sys = "0.6"
 ndk-context = "0.1.1"
 raw-window-handle = "0.6"
+# stderr never reaches logcat, so every adapter `log::warn!` was invisible on
+# device. Route the shared log facade to logcat and keep stderr for desktop.
+log = "0.4"
+android_logger = "0.14"

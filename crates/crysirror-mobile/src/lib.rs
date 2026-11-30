@@ -17,6 +17,25 @@ use std::{
 #[cfg(target_os = "android")]
 #[no_mangle]
 pub extern "C" fn android_main(_state: *mut c_void) {}
+/// Install the log facade once for the process.
+///
+/// The desktop host points `env_logger` at stderr, which on Android disappears.
+/// Every adapter diagnostic (`QLIE ...`, resource misses, retired widgets) was
+/// therefore invisible on device. Route the same `log` records to logcat under
+/// the `crysirror` tag and keep the env filter so a build can still be quieted.
+#[cfg(target_os = "android")]
+pub(crate) fn install_logger() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        android_logger::init_once(
+            android_logger::Config::default()
+                .with_tag("crysirror")
+                .with_max_level(log::LevelFilter::Info),
+        );
+    });
+}
+#[cfg(not(target_os = "android"))]
+pub(crate) fn install_logger() {}
 static NEXT: AtomicU64 = AtomicU64::new(1);
 static SESSIONS: OnceLock<Mutex<BTreeMap<u64, Arc<Session>>>> = OnceLock::new();
 fn sessions() -> &'static Mutex<BTreeMap<u64, Arc<Session>>> {
@@ -97,6 +116,7 @@ pub unsafe extern "C" fn crysirror_start(
     height: u32,
 ) -> *mut c_char {
     guarded(|| {
+        install_logger();
         let options: Options = serde_json::from_str(unsafe { read(request)? })?;
         anyhow::ensure!(!view.is_null(), "native surface is null");
         let address = view as usize;
@@ -156,6 +176,11 @@ pub unsafe extern "C" fn crysirror_command(id: u64, request: *const c_char) -> *
             },
             "backspace" => s.backspace(q["count"].as_u64().unwrap_or(1).min(256) as usize),
             "text_input_state" => return Ok(s.text_input_state()),
+            // VM-side state for on-device triage: which objects exist, what the
+            // reader is waiting on, and where the program counter sits. Without
+            // this the device only shows a picture, so a blank screen cannot be
+            // told apart from a script waiting for input.
+            "diagnostics" => return Ok(s.diagnostics()),
             "pause" => s.pause(q["paused"].as_bool().unwrap_or(true)),
             "close" => s.request_close(),
             _ => anyhow::bail!("unknown native host command"),
