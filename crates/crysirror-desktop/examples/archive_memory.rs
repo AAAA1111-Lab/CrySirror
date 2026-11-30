@@ -40,7 +40,16 @@ impl AssetReader for Reader {
         self.0.metadata().map(|m| m.len()).map_err(|e| crysirror_core::Error::Io(e.to_string()))
     }
     fn read_at(&self, at: u64, out: &mut [u8]) -> crysirror_core::Result<usize> {
-        std::os::unix::fs::FileExt::read_at(&self.0, out, at).map_err(|e| crysirror_core::Error::Io(e.to_string()))
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::FileExt::read_at(&self.0, out, at)
+                .map_err(|e| crysirror_core::Error::Io(e.to_string()))
+        }
+        #[cfg(windows)]
+        {
+            std::os::windows::fs::FileExt::seek_read(&self.0, out, at)
+                .map_err(|e| crysirror_core::Error::Io(e.to_string()))
+        }
     }
 }
 
