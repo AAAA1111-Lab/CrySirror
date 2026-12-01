@@ -83,6 +83,17 @@ impl Traversal<'_> {
         Ok(frame.quad(&transform,[sample.position[0]-pivot[0],sample.position[1]-pivot[1]],
             [0.,0.,size[0],size[1]],self.canvas.map(|value|value as f32)))
     }
+    fn collision_placeholder(&mut self, quad:[[f32;2];4]) -> Result<()> {
+        let plane=crysirror_scene::ui::WidgetHitMask {
+            size:[1,1],coverage:Arc::from([255u8]),threshold:1,
+            strict_bounds:false,source_from_local:None,regions:Vec::new(),
+        };
+        if let Some((bounds,mask))=plane.projected_source(quad,[0.,0.,self.canvas[0]as f32,self.canvas[1]as f32])? {
+            ensure!(self.collision_regions.len()<256,"QLIE collision region budget");
+            self.collision_regions.push((bounds,mask));
+        }
+        Ok(())
+    }
     fn blend_mode(&self,sample:&animation::Sample)->u8 {
         self.object.properties.get("native_bm").and_then(|v|v.first())
             .and_then(|v|v.integer().ok()).map_or(sample.native_blend,|v|v as u8)
@@ -812,6 +823,7 @@ impl Traversal<'_> {
                     }
                     let Some(mask) = self.object.hit_mask_job.as_mut().unwrap().1.try_take()? else {
                         self.collision_pending = true;
+                        self.collision_placeholder(quad)?;
                         continue;
                     };
                     let (owner, _) = self.object.hit_mask_job.take().unwrap();
@@ -823,6 +835,7 @@ impl Traversal<'_> {
                         //the latest image. Never publish a different image's
                         //coverage as this draw's successful collision result.
                         self.collision_pending = true;
+                        self.collision_placeholder(quad)?;
                         continue;
                     }
                 }
@@ -1549,6 +1562,33 @@ mod tests {
 
     const BAR_ID: &str = "object/hscroll";
 
+    #[test]
+    fn pending_collision_placeholder_covers_quad_until_alpha_mask_is_ready() {
+        let plane = crysirror_scene::ui::WidgetHitMask {
+            size: [1, 1],
+            coverage: Arc::from([255u8]),
+            threshold: 1,
+            strict_bounds: false,
+            source_from_local: None,
+            regions: Vec::new(),
+        };
+        let quad = [[10., 20.], [210., 20.], [210., 60.], [10., 60.]];
+        let (bounds, mask) = plane
+            .projected_source(quad, [0., 0., 640., 480.])
+            .unwrap()
+            .unwrap();
+        let (bounds, mask) = crysirror_scene::ui::WidgetHitMask::union(
+            &[(bounds, mask)],
+            [0., 0., 640., 480.],
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(bounds, [10., 20., 200., 40.]);
+        assert!(mask.hit(150, 30, bounds));
+        assert!(!mask.hit(9, 30, bounds));
+        assert!(!mask.hit(210, 30, bounds));
+    }
+
     #[derive(Debug)]
     struct TestImage([u32; 2]);
     impl ImageResource for TestImage {
@@ -1863,6 +1903,156 @@ mod tests {
             ],
         );
         assert!(!vm.pending_system_button());
+    }
+
+    #[test]
+    fn button_and_scrollbar_polls_use_the_active_input_thread() {
+        let mut vm = vm();
+        let input = QlieVm::builtin("inp", ThreadKind::System);
+        vm.objects.insert(
+            input.clone(),
+            Object {
+                kind: "inp".into(),
+                thread: ThreadKind::System,
+                ..Default::default()
+            },
+        );
+        vm.objects.insert(
+            "object/config".into(),
+            Object {
+                kind: "btn".into(),
+                layer: 7,
+                thread: ThreadKind::Game,
+                ui_registered: true,
+                properties: BTreeMap::from([(
+                    "input/pending_click".into(),
+                    vec![Value::Int(1)],
+                )]),
+                ..Default::default()
+            },
+        );
+        vm.objects.insert(
+            "object/scroll".into(),
+            Object {
+                kind: "bar".into(),
+                layer: 8,
+                thread: ThreadKind::Game,
+                ui_registered: true,
+                properties: BTreeMap::from([(
+                    "bar/pending_change".into(),
+                    vec![Value::Int(1)],
+                )]),
+                ..Default::default()
+            },
+        );
+        let mut host = Host {
+            now: 1000,
+            change: None,
+        };
+        let mut machine = vm.machine.take().unwrap();
+        machine.scope = input.clone();
+        machine.object_types.insert(input, "inp".into());
+        let instruction = |op: &str| Instruction {
+            op: op.into(),
+            args: Vec::new(),
+            line: 0,
+            end: None,
+            alternate: None,
+            preprocess: false,
+        };
+        vm.object_method(&mut host, &mut machine, &instruction("gbc"))
+            .unwrap();
+        assert_eq!(
+            machine.value("resultobj[0]").unwrap().text(),
+            "object/config"
+        );
+        vm.object_method(&mut host, &mut machine, &instruction("gsc"))
+            .unwrap();
+        assert_eq!(
+            machine.value("resultobj[0]").unwrap().text(),
+            "object/scroll"
+        );
+    }
+
+    #[test]
+    fn discarding_system_objects_handles_recursively_freed_bar_parts() {
+        let mut vm = vm();
+        let child = "system/scroll/bar/thumb";
+        vm.objects.insert(
+            "system/scroll".into(),
+            Object {
+                kind: "bar".into(),
+                layer: 40,
+                thread: ThreadKind::System,
+                created: true,
+                properties: BTreeMap::from([(
+                    "bar/thumb_id".into(),
+                    vec![Value::Text(child.into())],
+                )]),
+                ..Default::default()
+            },
+        );
+        vm.objects.insert(
+            child.into(),
+            Object {
+                kind: "img".into(),
+                layer: 41,
+                thread: ThreadKind::System,
+                created: true,
+                ..Default::default()
+            },
+        );
+        let mut host = Host {
+            now: 1000,
+            change: None,
+        };
+        vm.discard_system_objects(&mut host).unwrap();
+        assert!(!vm.objects.contains_key("system/scroll"));
+        assert!(!vm.objects.contains_key(child));
+    }
+
+    #[test]
+    fn sound_replacement_without_animation_bundle_keeps_vm_running() {
+        let mut vm = vm();
+        let id = "object/window";
+        vm.objects.insert(
+            id.into(),
+            Object {
+                kind: "img".into(),
+                layer: 9,
+                thread: ThreadKind::Game,
+                ..Default::default()
+            },
+        );
+        let mut host = Host {
+            now: 1000,
+            change: None,
+        };
+        let mut machine = vm.machine.take().unwrap();
+        machine.scope = id.into();
+        machine.object_types.insert(id.into(), "img".into());
+        let instruction = Instruction {
+            op: "ls".into(),
+            args: vec!["0".into(), "\"track.png\"".into()],
+            line: 0,
+            end: None,
+            alternate: None,
+            preprocess: false,
+        };
+        let mut completed = false;
+        for _ in 0..100 {
+            if vm
+                .object_method(&mut host, &mut machine, &instruction)
+                .unwrap()
+            {
+                completed = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert!(completed, "sound replacement continuation did not complete");
+        assert_eq!(vm.objects[id].properties["ls/0"][0].text(), "track.png");
+        vm.machine = Some(machine);
     }
 
     #[test]
@@ -2323,9 +2513,14 @@ pub(super) fn update(vm: &mut QlieVm, h: &mut dyn HostServices) -> Result<()> {
         if collision_pending {
             //A native collision pass publishes one complete table. A subset
             //whose sibling source is pending cannot replace a live gesture.
-            o.hit_bounds = previous_hit.0;
-            o.hit_mask = previous_hit.1;
-            o.hit_world_space = previous_hit.2;
+            if previous_hit.0.is_some() {
+                o.hit_bounds = previous_hit.0;
+                o.hit_mask = previous_hit.1;
+                o.hit_world_space = previous_hit.2;
+            } else if let Some((bounds,mask))=crysirror_scene::ui::WidgetHitMask::union(&collision_regions,
+                [0.,0.,vm.config.canvas[0]as f32,vm.config.canvas[1]as f32])? {
+                o.hit_bounds=Some(bounds);o.hit_mask=Some(mask);o.hit_world_space=true;
+            }
         } else if collision_pass {
             o.hit_mask_job=None;
             let mask=crysirror_scene::ui::WidgetHitMask::union(&collision_regions,

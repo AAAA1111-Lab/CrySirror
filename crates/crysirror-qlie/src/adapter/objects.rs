@@ -1873,6 +1873,7 @@ impl QlieVm {
                     ensure!(a.is_empty(), "QLIE native input receipt ABI");
                     m.thread_globals_mut()
                         .insert("resultobj[0]".into(), Value::Int(0));
+                    let poll_thread = self.input_thread();
                     let selected = if op == "gbc" {
                         // Read only button subtrees: a button poll must not
                         // consume a pending slider change or dialog result.
@@ -1882,7 +1883,7 @@ impl QlieVm {
                             .filter(|(_, o)| {
                                 matches!(o.kind.as_str(), "btn" | "sbtn")
                                     && o.ui_registered
-                                    && o.thread == self.objects[&id].thread
+                                    && o.thread == poll_thread
                             })
                             .map(|(id, o)| (id.clone(), o.layer))
                             .collect::<Vec<_>>();
@@ -1902,7 +1903,7 @@ impl QlieVm {
                             .iter()
                             .find(|(_, o)| {
                                 matches!(o.kind.as_str(), "btn" | "sbtn")
-                                    && o.thread == self.objects[&id].thread
+                                    && o.thread == poll_thread
                                     && o.properties.contains_key("input/pending_click")
                             })
                             .map(|(id, _)| id.clone())
@@ -1911,7 +1912,7 @@ impl QlieVm {
                             .iter()
                             .find(|(_, o)| {
                                 o.kind == "bar"
-                                    && o.thread == self.objects[&id].thread
+                                    && o.thread == poll_thread
                                     && o.properties.contains_key("bar/pending_change")
                             })
                             .map(|(id, _)| id.clone())
