@@ -93,11 +93,43 @@ struct Entry {
     leased: bool,
     touched: web_time::Instant,
     status: AssetStatus,
+    // A decoded payload that would fit once other owners release residency.
+    // Keep only its size, never the rejected allocation.
+    blocked_bytes: Option<usize>,
     job: Option<Task<Prepared>>,
     value: Option<Prepared>,
 }
+impl Entry {
+    fn cache_owned(&self) -> bool {
+        self.automatic
+            && self.pins.load(Ordering::Acquire) == 0
+            && match &self.value {
+                Some(Prepared::Bytes(v)) => Arc::strong_count(v) == 1,
+                Some(Prepared::Image(v)) => Arc::strong_count(v) == 1,
+                Some(Prepared::Model(v, _)) => Arc::strong_count(v) == 1,
+                Some(Prepared::Scene(v, _)) => Arc::strong_count(v) == 1,
+                Some(Prepared::Level(v, m, _)) => {
+                    Arc::strong_count(v) == 1 && Arc::strong_count(m) == 1
+                }
+                None => true,
+            }
+    }
+}
+// Host policy for the aggregate prepared payload. Format-specific decode
+// limits and residency accounting apply independently.
+pub(super) const DEFAULT_PREPARED_BUDGET: Option<usize> = if cfg!(all(
+    target_pointer_width = "64",
+    not(target_family = "wasm"),
+    any(target_os = "windows", target_os = "macos", target_os = "linux",
+        target_os = "ios")
+)) {
+    None
+} else {
+    Some(256 * 1024 * 1024)
+};
+
 pub(super) struct AsyncAssets {
-    budget: usize,
+    pub(super) budget: Option<usize>,
     store: u64,
     next: u64,
     io: TaskPool,
@@ -120,7 +152,7 @@ impl AsyncAssets {
         let cpu = cores.clamp(2, 6);
         let audio = cores.clamp(2, 6);
         Ok(Self {
-            budget: 256 * 1024 * 1024,
+            budget: DEFAULT_PREPARED_BUDGET,
             store: NEXT_STORE.fetch_add(1, Ordering::Relaxed),
             next: 1,
             io: TaskPool::new("assets", 2, 64)?,
@@ -142,22 +174,65 @@ impl AsyncAssets {
         ensure!(entry.status.ticket == t, "foreign asset ticket");
         Ok(entry)
     }
+    fn remove_entry(&mut self, id: u64) {
+        let entry = self.entries.remove(&id).expect("existing asset entry");
+        let status = entry.status;
+        self.resident -= status.bytes;
+        self.keys
+            .remove(&(ClientId(status.ticket.client), status.kind, status.path));
+    }
+
+    fn eviction_candidates(&self) -> impl Iterator<Item = (&u64, &Entry)> {
+        self.entries
+            .iter()
+            .filter(|(_, entry)| entry.status.bytes != 0 && entry.cache_owned())
+    }
+
+    fn make_room(&mut self, bytes: usize) -> bool {
+        let Some(budget) = self.budget else {
+            return self.resident.checked_add(bytes).is_some();
+        };
+        let Some(limit) = budget.checked_sub(bytes) else {
+            return false;
+        };
+        if self.resident <= limit {
+            return true;
+        }
+        let candidates = self.eviction_candidates();
+        let mut victims: Vec<_> = candidates
+            .map(|(&id, e)| (e.touched, id, e.status.bytes))
+            .collect();
+        if victims.iter().map(|v| v.2).sum::<usize>() < self.resident - limit {
+            return false;
+        }
+        victims.sort_unstable();
+        for (_, id, _) in victims {
+            self.remove_entry(id);
+            if self.resident <= limit {
+                break;
+            }
+        }
+        true
+    }
+
     fn finish(&mut self, id: u64, result: Result<Prepared>) {
-        let e = self.entries.get_mut(&id).unwrap();
         match result {
             Ok(value) => {
                 let bytes = value.bytes();
-                if bytes > self.budget
-                    || self
-                        .resident
-                        .checked_add(bytes)
-                        .is_none_or(|n| n > self.budget)
-                {
+                let fits = self.make_room(bytes);
+                let e = self.entries.get_mut(&id).unwrap();
+                if !fits {
                     e.status.state = AssetState::Failed;
-                    e.status.error = Some(format!(
-                        "prepared assets exceed {} MiB budget",
-                        self.budget / (1024 * 1024)
-                    ));
+                    e.blocked_bytes = self.budget.filter(|limit| bytes <= *limit).map(|_| bytes);
+                    e.status.error = Some(match self.budget {
+                        Some(limit) => format!(
+                            "prepared assets exceed {} MiB budget (resident={} bytes, incoming={} bytes)",
+                            limit / (1024 * 1024),
+                            self.resident,
+                            bytes
+                        ),
+                        None => "prepared asset byte accounting overflow".into(),
+                    });
                 } else {
                     self.resident += bytes;
                     e.status.bytes = bytes;
@@ -166,21 +241,34 @@ impl AsyncAssets {
                 }
             }
             Err(error) => {
+                let e = self.entries.get_mut(&id).unwrap();
                 e.status.state = AssetState::Failed;
                 e.status.error = Some(format!("{error:#}"));
             }
         }
     }
+    // A lookup must not publish an unrelated completion that evicts the very
+    // ticket being inspected. The regular runtime poll services all workers.
+    fn poll_one(&mut self, id: u64) {
+        let Some(entry) = self.entries.get_mut(&id) else {
+            return;
+        };
+        let Some(job) = &mut entry.job else { return };
+        let result = job.try_take();
+        if !matches!(result, Ok(None)) {
+            entry.job = None;
+            self.finish(id, result.and_then(|v| v.context("asset result absent")));
+        }
+    }
+
     fn poll(&mut self) {
-        let ids: Vec<_> = self.entries.keys().copied().collect();
+        let ids: Vec<_> = self
+            .entries
+            .iter()
+            .filter_map(|(&id, e)| e.job.as_ref().map(|_| id))
+            .collect();
         for id in ids {
-            let entry = self.entries.get_mut(&id).unwrap();
-            let Some(job) = &mut entry.job else { continue };
-            let result = job.try_take();
-            if !matches!(result, Ok(None)) {
-                entry.job = None;
-                self.finish(id, result.and_then(|v| v.context("asset result absent")));
-            }
+            self.poll_one(id);
         }
     }
     pub fn invalidate(&mut self, client: ClientId) {
@@ -223,13 +311,13 @@ impl Source {
         cancel.check()?;
         let p = VfsPath::new(Mount::Asset, path)?;
         if let Some(data) = self.cache.get(p.relative()) {
-            ensure!(data.len() <= 64 * 1024 * 1024, "async asset exceeds 64 MiB");
+            ensure!(data.len() as u64 <= crysirror_core::limits::LARGE_ASSET_BYTES, "async asset exceeds the asset limit");
             return Ok(data.clone());
         }
         let bytes = if let Some(storage) = &self.storage {
             let reader = storage.open_asset(&p)?;
             let len = reader.len()?;
-            ensure!(len <= 64 * 1024 * 1024, "async asset exceeds 64 MiB");
+            ensure!(len <= crysirror_core::limits::LARGE_ASSET_BYTES, "async asset exceeds the asset limit");
             let mut out = vec![0; len as usize];
             let mut at = 0;
             while at < out.len() {
@@ -295,7 +383,7 @@ impl Assets {
                 && bytes >= self.asynchronous.resident,
             "invalid prepared asset budget or below live residency"
         );
-        self.asynchronous.budget = bytes;
+        self.asynchronous.budget = Some(bytes);
         Ok(())
     }
     pub fn store_id(&self) -> u64 {
@@ -372,13 +460,30 @@ impl Assets {
         let path = VfsPath::new(Mount::Asset, path)?.relative().to_owned();
         self.key(client, &path)?;
         let key = (client, kind, path.clone());
-        if let Some(id) = self.asynchronous.keys.get(&key) {
-            let entry = self.asynchronous.entries.get_mut(id).unwrap();
-            entry.touched = web_time::Instant::now();
-            if explicit {
-                entry.automatic = false;
+        if let Some(&id) = self.asynchronous.keys.get(&key) {
+            let cache = &mut self.asynchronous;
+            let entry = &cache.entries[&id];
+            let retry = entry.blocked_bytes.is_some_and(|bytes| {
+                let Some(budget) = cache.budget else { return false };
+                let required = bytes.saturating_sub(budget - cache.resident);
+                entry.cache_owned()
+                    && bytes <= budget
+                    && (required == 0
+                        || cache
+                            .eviction_candidates()
+                            .map(|(_, e)| e.status.bytes)
+                            .sum::<usize>()
+                            >= required)
+            });
+            if !retry {
+                let entry = cache.entries.get_mut(&id).unwrap();
+                entry.touched = web_time::Instant::now();
+                if explicit {
+                    entry.automatic = false;
+                }
+                return Ok(entry.status.ticket);
             }
-            return Ok(entry.status.ticket);
+            cache.remove_entry(id);
         }
         ensure!(
             self.asynchronous.entries.len() < 4096,
@@ -409,7 +514,20 @@ impl Assets {
                         source
                             .read(uri, &cancel)
                             .map(|b| b.to_vec())
-                            .map_err(|e| crysirror_core::Error::Io(format!("{e:#}")))
+                            .map_err(|e| {
+                                // Format decoders probe optional companions
+                                // (e.g. per-tile extensions); keep absence typed.
+                                if e.chain().any(|c| {
+                                    matches!(
+                                        c.downcast_ref::<crysirror_core::Error>(),
+                                        Some(crysirror_core::Error::NotFound)
+                                    )
+                                }) {
+                                    crysirror_core::Error::NotFound
+                                } else {
+                                    crysirror_core::Error::Io(format!("{e:#}"))
+                                }
+                            })
                     };
                     let image =
                         decoders.decode_with(&name, &bytes, Some(&dependencies), None, None)?;
@@ -461,6 +579,7 @@ impl Assets {
                 pins: Arc::new(AtomicUsize::new(0)),
                 automatic: !explicit,
                 leased: false,
+                blocked_bytes: None,
                 touched: web_time::Instant::now(),
                 status: AssetStatus {
                     ticket,
@@ -507,7 +626,8 @@ impl Assets {
         self.task_status(client, ticket)
     }
     pub fn task_status(&mut self, client: ClientId, ticket: AssetTicket) -> Result<AssetStatus> {
-        self.poll_tasks();
+        self.asynchronous.entry(client, ticket)?;
+        self.asynchronous.poll_one(ticket.id);
         Ok(self.asynchronous.entry(client, ticket)?.status.clone())
     }
     pub fn ticket(&self, client: ClientId, id: u64) -> Result<AssetTicket> {
@@ -534,6 +654,27 @@ impl Assets {
         e.status.state = AssetState::Cancelled;
         Ok(())
     }
+    /// Drop every unpinned prepared entry of `path` (any kind) for the
+    /// client: a released generated model must also leave the prepared
+    /// budget, or repeated scene changes accumulate until loads fail.
+    pub fn release_prepared_path(&mut self, client: ClientId, path: &str) {
+        let ids: Vec<u64> = self
+            .asynchronous
+            .entries
+            .iter()
+            .filter(|(_, e)| e.status.ticket.client == client.0 && e.status.path == path && e.pins.load(Ordering::Acquire) == 0)
+            .map(|(id, _)| *id)
+            .collect();
+        for id in ids {
+            if let Some(mut e) = self.asynchronous.entries.remove(&id) {
+                if let Some(job) = e.job.take() {
+                    job.cancel();
+                }
+                self.asynchronous.resident -= e.status.bytes;
+                self.asynchronous.keys.remove(&(client, e.status.kind, e.status.path));
+            }
+        }
+    }
     pub fn release_task(&mut self, client: ClientId, ticket: AssetTicket) -> Result<()> {
         self.asynchronous.entry(client, ticket)?;
         ensure!(
@@ -543,16 +684,12 @@ impl Assets {
                 == 0,
             "asset is pinned by a streaming lease"
         );
-        let e = self.asynchronous.entries.remove(&ticket.id).unwrap();
-        self.asynchronous.resident -= e.status.bytes;
-        self.asynchronous
-            .keys
-            .remove(&(client, e.status.kind, e.status.path));
+        self.asynchronous.remove_entry(ticket.id);
         Ok(())
     }
     fn resolve(&mut self, client: ClientId, ticket: AssetTicket) -> Result<Option<&Prepared>> {
-        self.poll_tasks();
         self.asynchronous.entry(client, ticket)?;
+        self.asynchronous.poll_one(ticket.id);
         if !self.asynchronous.nonblocking {
             if let Some(job) = self
                 .asynchronous
@@ -578,6 +715,20 @@ impl Assets {
             ),
         }
     }
+    /// Start the ordinary, evictable image decode without waiting or pinning
+    /// its result. The first visible draw uses the same client-scoped entry.
+    /// A saturated worker queue leaves the normal first-use path available.
+    pub fn prefetch_image(&mut self, client: ClientId, path: &str) -> Result<bool> {
+        if self.surface(client, path).is_some() {
+            return Ok(true);
+        }
+        match self.request_inner(client, path, AssetKind::Image, false) {
+            Ok(_) => Ok(true),
+            Err(error) if error.is::<crysirror_tasks::CapacityExceeded>() => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+
     pub fn image_for(
         &mut self,
         client: ClientId,
@@ -631,7 +782,8 @@ impl Assets {
         client: ClientId,
         ticket: AssetTicket,
     ) -> Result<Arc<crysirror_asset::ImportedModel>> {
-        self.poll_tasks();
+        self.asynchronous.entry(client, ticket)?;
+        self.asynchronous.poll_one(ticket.id);
         let entry = self.asynchronous.entry(client, ticket)?;
         match entry.value.as_ref() {
             Some(Prepared::Scene(v, _)) | Some(Prepared::Level(v, _, _)) => Ok(v.clone()),
@@ -646,19 +798,7 @@ impl Assets {
             .entries
             .iter()
             .filter(|(_, e)| {
-                let shared = match &e.value {
-                    Some(Prepared::Bytes(v)) => Arc::strong_count(v) > 1,
-                    Some(Prepared::Image(v)) => Arc::strong_count(v) > 1,
-                    Some(Prepared::Model(v, _)) => Arc::strong_count(v) > 1,
-                    Some(Prepared::Scene(v, _)) => Arc::strong_count(v) > 1,
-                    Some(Prepared::Level(v, m, _)) => {
-                        Arc::strong_count(v) > 1 || Arc::strong_count(m) > 1
-                    }
-                    None => false,
-                };
-                e.automatic
-                    && e.pins.load(Ordering::Acquire) == 0
-                    && !shared
+                e.cache_owned()
                     && (e.leased
                         || (e.status.state != AssetState::Loading
                             && e.touched.elapsed().as_secs() >= 5))
