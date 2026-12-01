@@ -81,11 +81,12 @@ pub(super) fn detect(dir: &SourcePath, names: &[String], name: &str) -> Result<O
     }
     cx.parameters.insert("qlie/pack".into(), parameters.clone());
     let capability = dir.canonicalize()?;
+    let resolver_root = capability.clone();
     cx.resolver = Some(Arc::new(move |name: &str| -> Result<Arc<dyn AssetReader>> {
         let path = crysirror_core::path::VfsPath::new(crysirror_core::path::Mount::Asset, name)
             .map_err(|e| anyhow::anyhow!("{e}"))?;
-        let full = capability.join(path.relative()).canonicalize()?;
-        ensure!(full.starts_with(&capability), "QLIE key companion escapes game root");
+        let full = resolver_root.join(path.relative()).canonicalize()?;
+        ensure!(full.starts_with(&resolver_root), "QLIE key companion escapes game root");
         Ok(Arc::new(Reader(Mutex::new(crate::source_path::SourceFile::open(full)?))))
     }));
     for file in files {
@@ -120,7 +121,7 @@ pub(super) fn detect(dir: &SourcePath, names: &[String], name: &str) -> Result<O
             }
         }
         mounts.push(ArchiveMount {
-            fallback: false,
+            fallback: true,
             source: if prefix.is_empty() {
                 file
             } else {
@@ -130,6 +131,10 @@ pub(super) fn detect(dir: &SourcePath, names: &[String], name: &str) -> Result<O
             options: json!({"format":"qlie/pack","profile":"game"}),
         });
     }
+    // `mount_provider` (fallback: false) prepends (LIFO), whereas
+    // `mount_fallback_provider` (fallback: true) appends (FIFO). Reversing keeps
+    // `loose > patch > data15 > ... > data0` priority intact.
+    mounts.reverse();
     if mounts.is_empty() {
         return Ok(None);
     }
@@ -147,6 +152,17 @@ pub(super) fn detect(dir: &SourcePath, names: &[String], name: &str) -> Result<O
     }
     for movie in movie_dirs {
         catalog_movies(dir, &movie, &mut assets)?;
+    }
+    catalog_loose_overrides(dir, names, &mut assets)?;
+    if let Some(actual) = assets.get("system/etc/game.txt") {
+        if let Some(text) = read_loose_text(dir, &capability, actual)? {
+            settings = Some(text);
+        }
+    }
+    if let Some(actual) = assets.get("system/etc/game.dat") {
+        if let Some(text) = read_loose_text(dir, &capability, actual)? {
+            legacy_settings = Some(text);
+        }
     }
     ensure!(
         assets.contains_key("startup.s"),
@@ -224,4 +240,210 @@ fn catalog_movies(
         assets.entry(logical).or_insert(actual);
     }
     Ok(())
+}
+
+fn catalog_loose_overrides(
+    dir: &SourcePath,
+    names: &[String],
+    assets: &mut std::collections::BTreeMap<String, String>,
+) -> Result<()> {
+    let capability = dir.canonicalize()?;
+    let mut visited = std::collections::BTreeSet::new();
+    let mut files = std::collections::BTreeMap::new();
+    let mut pending = Vec::new();
+    for entry_name in names {
+        if entry_name.starts_with('.') {
+            continue;
+        }
+        let full = dir.join(entry_name).canonicalize()?;
+        ensure!(
+            full.starts_with(&capability),
+            "QLIE loose asset escapes game root"
+        );
+        let metadata = full.metadata()?;
+        if metadata.is_dir() {
+            if matches!(
+                entry_name.to_ascii_lowercase().as_str(),
+                "gamedata" | "dll" | "savedata" | "movie"
+            ) {
+                continue;
+            }
+            pending.push((entry_name.clone(), 0usize));
+        } else if metadata.is_file() {
+            let logical = crysirror_qlie::program::canonical(entry_name)?;
+            if assets.contains_key(&logical) {
+                ensure!(files.len() < 4096, "QLIE loose override file count budget");
+                ensure!(
+                    !files.contains_key(&logical),
+                    "QLIE ambiguous normalized loose filename: {logical}"
+                );
+                files.insert(logical, entry_name.clone());
+            }
+        }
+    }
+    while let Some((relative, depth)) = pending.pop() {
+        ensure!(depth <= 8 && visited.len() < 1024, "QLIE loose override directory budget");
+        let directory = dir.join(&relative).canonicalize()?;
+        ensure!(
+            directory.starts_with(&capability),
+            "QLIE loose override directory escapes game root"
+        );
+        ensure!(visited.insert(directory.to_string()), "QLIE cyclic loose override directory");
+        for entry in directory.read_dir()? {
+            let entry = entry?;
+            let name = entry
+                .file_name()
+                .into_string()
+                .map_err(|_| anyhow::anyhow!("QLIE non-Unicode loose filename"))?;
+            if name.starts_with('.') {
+                continue;
+            }
+            let actual = format!("{relative}/{name}");
+            let full = dir.join(&actual).canonicalize()?;
+            ensure!(
+                full.starts_with(&capability),
+                "QLIE loose asset escapes game root"
+            );
+            let metadata = full.metadata()?;
+            if metadata.is_dir() {
+                pending.push((actual, depth + 1));
+            } else if metadata.is_file() {
+                ensure!(files.len() < 4096, "QLIE loose override file count budget");
+                let logical = crysirror_qlie::program::canonical(&actual)?;
+                ensure!(
+                    !files.contains_key(&logical),
+                    "QLIE ambiguous normalized loose filename: {logical}"
+                );
+                files.insert(logical, actual);
+            }
+        }
+    }
+    for (logical, actual) in files {
+        ensure!(assets.len() < 65536, "QLIE resource catalog limit");
+        assets.insert(logical, actual);
+    }
+    Ok(())
+}
+
+fn read_loose_text(
+    dir: &SourcePath,
+    capability: &SourcePath,
+    relative: &str,
+) -> Result<Option<String>> {
+    let candidate = dir.join(relative);
+    let Ok(full) = candidate.canonicalize() else {
+        return Ok(None);
+    };
+    ensure!(
+        full.starts_with(capability),
+        "QLIE loose asset escapes game root"
+    );
+    if !full.metadata()?.is_file() {
+        return Ok(None);
+    }
+    let source = Reader(Mutex::new(crate::source_path::SourceFile::open(full)?));
+    Ok(Some(crysirror_qlie::program::decode_text(
+        &crysirror_resource::read_all(&source, 65536)?,
+    )?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crysirror_core::{
+        path::{Mount, VfsPath},
+        state::ClientId,
+        vfs::MemoryProvider,
+    };
+    use crysirror_runtime::vfs::DiskVfs;
+
+    #[test]
+    fn loose_override_catalog_replaces_pack_spelling_and_skips_host_dirs() {
+        let root = tempfile::tempdir().unwrap();
+        let p = root.path();
+        std::fs::create_dir_all(p.join("script/dvdmediacheck")).unwrap();
+        std::fs::write(p.join("script/dvdmediacheck/list.txt"), b"").unwrap();
+        std::fs::write(p.join("script/patch.s"), b"\\end\n").unwrap();
+        std::fs::write(p.join("startup.s"), b"\\end\n").unwrap();
+        std::fs::write(p.join("Readme.txt"), b"readme").unwrap();
+        std::fs::write(p.join("ERRORLOG.txt"), b"err").unwrap();
+        std::fs::write(p.join("game.exe"), b"MZ").unwrap();
+        std::fs::create_dir_all(p.join("DLL")).unwrap();
+        std::fs::write(p.join("DLL/Copyright.txt"), b"c").unwrap();
+        std::fs::create_dir_all(p.join("GameData/System")).unwrap();
+        std::fs::write(p.join("GameData/System/config.txt"), b"cfg").unwrap();
+        std::fs::create_dir_all(p.join("SaveData")).unwrap();
+        std::fs::write(p.join("SaveData/SavePath.txt"), b"save").unwrap();
+        std::fs::create_dir_all(p.join(".hidden")).unwrap();
+        std::fs::write(p.join(".hidden/ignore.txt"), b"hid").unwrap();
+
+        let source = SourcePath::local(p);
+        let names = listing(&source).unwrap();
+        let mut assets = std::collections::BTreeMap::from([
+            (
+                "script/dvdmediacheck/list.txt".to_owned(),
+                "Script/DVDMediaCheck/list.txt".to_owned(),
+            ),
+            ("startup.s".to_owned(), "Startup.s".to_owned()),
+        ]);
+        catalog_loose_overrides(&source, &names, &mut assets).unwrap();
+
+        assert_eq!(
+            assets.get("script/dvdmediacheck/list.txt").map(String::as_str),
+            Some("script/dvdmediacheck/list.txt")
+        );
+        assert_eq!(
+            assets.get("script/patch.s").map(String::as_str),
+            Some("script/patch.s")
+        );
+        assert_eq!(assets.get("startup.s").map(String::as_str), Some("startup.s"));
+        for excluded in [
+            "readme.txt",
+            "errorlog.txt",
+            "game.exe",
+            "dll/copyright.txt",
+            "gamedata/system/config.txt",
+            "savedata/savepath.txt",
+            ".hidden/ignore.txt",
+        ] {
+            assert!(!assets.contains_key(excluded), "unexpected catalog entry: {excluded}");
+        }
+    }
+
+    #[test]
+    fn fallback_mount_order_prefers_loose_then_higher_pack_then_lower_pack() {
+        let assets_dir = tempfile::tempdir().unwrap();
+        let state_dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(assets_dir.path().join("script/dvdmediacheck")).unwrap();
+        std::fs::write(assets_dir.path().join("script/dvdmediacheck/list.txt"), b"").unwrap();
+
+        let mut fs = DiskVfs::new(assets_dir.path(), state_dir.path()).unwrap();
+        fs.register(ClientId(1), "qlie", "test").unwrap();
+
+        let mut data0 = MemoryProvider::new();
+        data0.insert("script/dvdmediacheck/list.txt", b"pack0".to_vec()).unwrap();
+        data0.insert("shared.txt", b"from_pack0".to_vec()).unwrap();
+        data0.insert("only0.txt", b"only0".to_vec()).unwrap();
+
+        let mut data1 = MemoryProvider::new();
+        data1.insert("script/dvdmediacheck/list.txt", b"pack1".to_vec()).unwrap();
+        data1.insert("shared.txt", b"from_pack1".to_vec()).unwrap();
+
+        // Mount reversed (higher pack first) via mount_fallback_provider (FIFO).
+        fs.mount_fallback_provider(ClientId(1), "", Arc::new(data1)).unwrap();
+        fs.mount_fallback_provider(ClientId(1), "", Arc::new(data0)).unwrap();
+
+        let storage = fs.storage(ClientId(1)).unwrap();
+        let list_path = VfsPath::new(Mount::Asset, "script/dvdmediacheck/list.txt").unwrap();
+        assert!(storage.read(&list_path).unwrap().is_empty());
+        assert_eq!(storage.open_asset(&list_path).unwrap().len().unwrap(), 0);
+        assert_eq!(
+            storage.read(&VfsPath::new(Mount::Asset, "shared.txt").unwrap()).unwrap(),
+            b"from_pack1"
+        );
+        assert_eq!(
+            storage.read(&VfsPath::new(Mount::Asset, "only0.txt").unwrap()).unwrap(),
+            b"only0"
+        );
+    }
 }
