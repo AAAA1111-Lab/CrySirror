@@ -176,6 +176,47 @@ fn code_decode(hex: &str, key: &str, seed: u32) -> String {
     String::from_utf16_lossy(&units)
 }
 
+/// 0x489994: Windows GetDriveTypeA bitmask check for `\fid`.
+/// 1=NO_ROOT_DIR, 2=REMOVABLE, 3=FIXED, 4=REMOTE, 5=CDROM, 6=RAMDISK; 0 or >6 always pass.
+fn fid_drive_type_allowed(drive_type: u32, mask: u8) -> bool {
+    match drive_type {
+        1 => (mask & 0x01) != 0,
+        2 => (mask & 0x02) != 0,
+        3 => (mask & 0x04) != 0,
+        4 => (mask & 0x08) != 0,
+        5 => (mask & 0x10) != 0,
+        6 => (mask & 0x20) != 0,
+        _ => true,
+    }
+}
+
+/// 0x485228: 32-point 128-byte file fingerprint (`buf[0..8] = size LE`, reverse XOR from 0x77,
+/// 16 sampled bytes formatted as lowercase hex).
+fn fid_file_id(data: &[u8]) -> String {
+    let mut buf = [0u8; 0x1008];
+    let size = data.len() as u64;
+    buf[..8].copy_from_slice(&(size as i64).to_le_bytes());
+    let step = size / 32;
+    for i in 0..32u64 {
+        if let Ok(off) = usize::try_from(step.saturating_mul(i)) {
+            if off < data.len() {
+                let end = (off + 128).min(data.len());
+                let dst = 8 + (i as usize) * 128;
+                buf[dst..dst + (end - off)].copy_from_slice(&data[off..end]);
+            }
+        }
+    }
+    let mut key: u8 = 0x77;
+    for byte in buf.iter_mut().rev() {
+        let orig = *byte;
+        *byte ^= key;
+        key = key.wrapping_add(orig);
+    }
+    (0..16)
+        .map(|j| format!("{:02x}", buf[(j * 0x1008) / 16]))
+        .collect()
+}
+
 impl QlieVm {
     fn capability_path(&self, path: &str) -> Result<String> {
         let path = path.replace('\\', "/");
@@ -352,14 +393,54 @@ impl QlieVm {
                 self.misc_io = Some(MiscPending { owner: owner.clone(), task: Some(task), clock: None });
             }
         }
+        if self.misc_io.is_none() && op == "fid" {
+            let name = a.first().map(Value::text).unwrap_or_default();
+            let expected = a.get(1).map(Value::text).unwrap_or_default();
+            let has_mask = a.len() >= 3;
+            let has_expected = !expected.is_empty();
+            if has_expected || has_mask {
+                if has_mask {
+                    let mask = a[2].integer().unwrap_or(0) as u8;
+                    if !fid_drive_type_allowed(1, mask) {
+                        m.result(0, Value::Int(0));
+                        return Ok(true);
+                    }
+                }
+                let Ok(path) = self.capability_path(&name) else {
+                    m.result(0, Value::Int(0));
+                    return Ok(true);
+                };
+                let storage = h.storage(self.client)?;
+                let task = self.pool.spawn(move |cancel| {
+                    cancel.check()?;
+                    for mount in [Mount::Save, Mount::Asset] {
+                        let Ok(Some(info)) = storage.metadata(mount, &path) else {
+                            continue;
+                        };
+                        if info.is_directory {
+                            continue;
+                        }
+                        if !has_expected {
+                            return Ok(MiscIo::Exists(true));
+                        }
+                        let Ok(vfs_path) = VfsPath::new(mount, &path) else {
+                            return Ok(MiscIo::Exists(false));
+                        };
+                        let Ok(bytes) = storage.read(&vfs_path) else {
+                            return Ok(MiscIo::Exists(false));
+                        };
+                        let actual = fid_file_id(&bytes);
+                        return Ok(MiscIo::Exists(
+                            expected.trim().eq_ignore_ascii_case(&actual),
+                        ));
+                    }
+                    Ok(MiscIo::Exists(false))
+                })?;
+                self.misc_io = Some(MiscPending { owner: owner.clone(), task: Some(task), clock: None });
+            }
+        }
         if self.misc_io.is_none() {
             let name = a.first().map(Value::text).unwrap_or_default();
-            // fid,path,version: a version stamp needs the Windows version
-            // resource of the file (4E68A4), which this host does not read.
-            ensure!(
-                op != "fid" || a.get(1).map(Value::text).unwrap_or_default().is_empty(),
-                "QLIE file version comparison is not supported"
-            );
             let path = self.capability_path(&name)?;
             let storage = h.storage(self.client)?;
             let digest = op == "fsha";
@@ -484,5 +565,66 @@ mod tests {
         assert_eq!(extract_file_path("a\\b\\c.txt"), "a\\b\\");
         assert_eq!(change_file_ext("a.b\\c.txt", ".dat"), "a.b\\c.dat");
         assert_eq!(change_file_ext("a.b\\c", ".dat"), "a.b\\c.dat");
+    }
+
+    #[test]
+    fn fid_drive_type_mask_matches_native() {
+        assert!(fid_drive_type_allowed(0, 0));
+        assert!(fid_drive_type_allowed(7, 0));
+        for dt in 1..=6u32 {
+            let bit = 1u8 << (dt - 1);
+            assert!(fid_drive_type_allowed(dt, bit));
+            assert!(!fid_drive_type_allowed(dt, !bit));
+        }
+        let cd_or_remote = 16 + 8;
+        assert!(!fid_drive_type_allowed(1, cd_or_remote));
+        assert!(!fid_drive_type_allowed(3, cd_or_remote));
+        assert!(fid_drive_type_allowed(4, cd_or_remote));
+        assert!(fid_drive_type_allowed(5, cd_or_remote));
+    }
+
+    #[test]
+    fn fid_file_id_samples_chunks_and_short_reads() {
+        let empty = fid_file_id(&[]);
+        assert_eq!(empty.len(), 32);
+        assert_eq!(empty, "77".repeat(16));
+
+        // Non-multiple-of-32 size: 4127 / 32 = 128, so chunk i = 31 is [3968..4096).
+        // Under (size * i) / 32 it would be 3998..4126, which includes byte 4100.
+        let mut data: Vec<u8> = (0..4127u32).map(|i| ((i * 37 + 11) & 0xff) as u8).collect();
+        let baseline = fid_file_id(&data);
+        assert_eq!(baseline.len(), 32);
+        assert!(baseline.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()));
+
+        data[4100] ^= 0xff;
+        assert_eq!(fid_file_id(&data), baseline);
+
+        data[3968] ^= 0xff;
+        assert_ne!(fid_file_id(&data), baseline);
+
+        // Short-read file (< 4096 bytes) zero-pads any partial 128-byte chunk.
+        let short: Vec<u8> = (0..200u8).map(|i| i.wrapping_mul(13).wrapping_add(5)).collect();
+        let short_id = fid_file_id(&short);
+        let mut expected_buf = [0u8; 0x1008];
+        expected_buf[..8].copy_from_slice(&(200i64).to_le_bytes());
+        let step = 200usize / 32;
+        for i in 0..32usize {
+            let off = step * i;
+            let len = (200 - off).min(128);
+            expected_buf[8 + i * 128..8 + i * 128 + len].copy_from_slice(&short[off..off + len]);
+        }
+        let mut key = 0x77u8;
+        for b in expected_buf.iter_mut().rev() {
+            let orig = *b;
+            *b ^= key;
+            key = key.wrapping_add(orig);
+        }
+        let expected_id: String = (0..16)
+            .map(|j| format!("{:02x}", expected_buf[(j * 0x1008) / 16]))
+            .collect();
+        assert_eq!(short_id, expected_id);
+
+        let padded_upper = format!("  {} \t", short_id.to_ascii_uppercase());
+        assert!(padded_upper.trim().eq_ignore_ascii_case(&short_id));
     }
 }
