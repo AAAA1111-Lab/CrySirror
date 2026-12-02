@@ -11,7 +11,17 @@ autobenches = false
 [lib]
 doctest = false
 
+[features]
+player = ["managed-runtime", "dep:crysirror-runtime", "dep:crysirror-tasks"]
+managed-cli = ["managed-runtime", "dep:crysirror-capfs", "dep:crysirror-network"]
+managed-runtime = ["crysirror-dotnet/managed-runtime", "dep:crysirror-il2cpp", "crysirror-il2cpp/runtime", "dep:crysirror-resource"]
+
 [dependencies]
+crysirror-runtime = { workspace = true, optional = true }
+crysirror-tasks = { workspace = true, optional = true }
+crysirror-capfs = { workspace = true, optional = true }
+crysirror-network = { workspace = true, optional = true, features = ["smb", "nfs"] }
+crysirror-resource = { workspace = true, optional = true }
 anyhow.workspace = true
 crysirror-core.workspace = true
 crysirror-image.workspace = true
@@ -24,6 +34,12 @@ glam.workspace = true
 lz4_flex = { version = "=0.11.6", default-features = false, features = ["safe-decode"] }
 lzma-rs = "0.3"
 crysirror-dotnet.workspace = true
+crysirror-il2cpp = { workspace = true, optional = true }
 
 [dev-dependencies]
 crysirror-dotnet.workspace = true
+
+[[bin]]
+name = "crysirror-unity-managed"
+path = "src/bin/unity_managed.rs"
+required-features = ["managed-cli"]

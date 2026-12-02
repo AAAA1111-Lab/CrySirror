@@ -300,11 +300,10 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Prepare host toolchain before parallel build
+      - name: Verify Switch image toolchains
         run: |
-          # Match rust-toolchain.toml before make starts concurrent host tools.
-          # Otherwise each cargo invocation tries to install the same components.
-          rustup toolchain install stable --profile minimal --component rustfmt --component clippy
+          # The image provides both toolchains. Updating stable here can fail
+          # when rustup renames files from a read-only container image layer.
           rustc +stable --version
           rustc +"$TOOLCHAIN" --version
           "$DEVKITA64/bin/aarch64-none-elf-gcc" --version

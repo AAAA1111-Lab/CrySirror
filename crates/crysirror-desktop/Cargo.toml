@@ -24,7 +24,7 @@ smb = ["crysirror-launch/smb", "crysirror-siglus-integrated/smb", "crysirror-bgi
 acoustics-obvhs = ["crysirror-engine/acoustics-obvhs"]
 
 [dependencies]
-crysirror-launch.workspace = true
+crysirror-launch = { workspace = true, features = ["unity-player"] }
 crysirror-library.workspace = true
 crysirror-qlie = {workspace=true,features=["runtime"]}
 crysirror-sugarpot = {workspace=true,features=["runtime"]}

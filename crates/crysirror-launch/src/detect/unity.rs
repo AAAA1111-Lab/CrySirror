@@ -1,0 +1,73 @@
+// SPDX-License-Identifier: MPL-2.0
+use super::{Plan, SourcePath, find, project, with_ext};
+use anyhow::{Result, ensure};
+use serde_json::json;
+use std::path::Path;
+
+pub(super) fn detect(
+    dir: &SourcePath,
+    names: &[String],
+    title: &str,
+    entry: Option<&str>,
+) -> Result<Option<Plan>> {
+    let mut candidates = Vec::new();
+    for exe in
+        with_ext(names, "exe").filter(|exe| entry.is_none_or(|s| s.eq_ignore_ascii_case(exe)))
+    {
+        let Some(stem) = Path::new(exe).file_stem().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        let Some(data) = find(names, &format!("{stem}_Data")) else {
+            continue;
+        };
+        let root = dir.join(data);
+        if !root.join("globalgamemanagers").is_file() || !root.join("level0").is_file() {
+            continue;
+        }
+        let backend = if dir.join("GameAssembly.dll").is_file()
+            && root
+                .join("il2cpp_data/Metadata/global-metadata.dat")
+                .is_file()
+        {
+            "il2cpp"
+        } else if root.join("Managed/Assembly-CSharp.dll").is_file() {
+            "mono"
+        } else {
+            continue;
+        };
+        candidates.push((exe, data, backend));
+    }
+    if candidates.is_empty() {
+        return Ok(None);
+    }
+    ensure!(
+        candidates.len() == 1,
+        "multiple Unity players found ({}), select the game executable",
+        candidates
+            .iter()
+            .map(|(e, _, _)| e.as_str())
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    let (_, data, backend) = candidates[0];
+    let managers = dir.join(data).join("globalgamemanagers").canonicalize()?;
+    ensure!(
+        managers.starts_with(dir.canonicalize()?),
+        "Unity settings outside game root"
+    );
+    let source = crate::source_path::SourceFile::open(managers)?.into_reader();
+    let managers = crysirror_unity::SerializedFile::open(source)?;
+    let size = crysirror_unity::player_settings::screen_size(&managers)?.unwrap_or([1280, 720]);
+    Ok(Some(Plan {
+        engine: "Unity",
+        project: project(
+            title,
+            size,
+            "unity",
+            json!({"data_dir": data, "backend": backend, "canvas":size}),
+        ),
+        evidence: Vec::new(),
+        profiles: Default::default(),
+        mounts: Vec::new(),
+    }))
+}

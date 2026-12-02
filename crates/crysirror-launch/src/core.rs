@@ -54,6 +54,8 @@ pub fn adapter_registry() -> Result<AdapterRegistry> {
     crysirror_exhibit::register(&mut registry)?;
     crysirror_renpy::adapter::register(&mut registry)?;
     crysirror_amanatsu::register(&mut registry)?;
+    #[cfg(feature = "unity-player")]
+    crysirror_unity::player::register(&mut registry)?;
     crysirror_naughty_dog::register(&mut registry)?;
     Ok(registry)
 }

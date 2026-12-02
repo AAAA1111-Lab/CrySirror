@@ -10,6 +10,8 @@ mod minori;
 mod exhibit;
 mod renpy;
 mod amanatsu;
+#[cfg(feature = "unity-player")]
+mod unity;
 mod naughty_dog;
 mod cm3d2;
 mod com3d2;
@@ -377,6 +379,8 @@ fn detect_layout(dir: &SourcePath, explicit_exe: Option<&str>) -> Result<Plan> {
             }
         }
     }
+    #[cfg(feature = "unity-player")]
+    if let Some(plan) = unity::detect(dir, &names, &name, explicit_exe)? { return Ok(plan); }
     bail!("no supported game engine recognized in {}", dir.display())
 }
 

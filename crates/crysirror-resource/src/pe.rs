@@ -32,7 +32,13 @@ pub struct PeData<'a> {
 impl<'a> PeData<'a> {
     /// Validate PE headers and every section's backed range before admission.
     pub fn parse(bytes: &'a [u8]) -> Result<Self> {
-        ensure!(bytes.len() <= MAX_PE_BYTES, "PE data file budget");
+        Self::parse_with_file_limit(bytes, MAX_PE_BYTES)
+    }
+
+    /// Parse caller-owned local image bytes with an explicit file size budget.
+    /// Independent bounds on each backed slice still apply.
+    pub fn parse_with_file_limit(bytes: &'a [u8], file_limit: usize) -> Result<Self> {
+        ensure!(bytes.len() <= file_limit, "PE data file budget");
         let image = pelite::PeFile::from_bytes(bytes)
             .map_err(|e| anyhow::anyhow!("PE data header: {e}"))?;
         let (image_base, header_size) = match image.optional_header() {

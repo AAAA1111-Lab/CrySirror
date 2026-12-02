@@ -178,3 +178,20 @@ fn com3d2_boot_scene_and_streamed_logo() {
             .any(|p| p[3] == 255 && p[..3] != [255; 3])
     );
 }
+
+/// Exercise the same bounded assembly reader adapters use, on an installed Mono player.
+#[cfg(feature = "managed-runtime")]
+#[test]
+#[ignore = "requires UNITY_DATA pointing to an installed Mono player"]
+fn installed_managed_script_domain() {
+    let data = std::path::PathBuf::from(std::env::var_os("UNITY_DATA").unwrap());
+    use crysirror_core::path::{Mount, VfsPath};
+    use crysirror_dotnet::clr::{ResourceLimits, RuntimeConfig};
+    let (vm, main) = crysirror_unity::managed_runtime::load_script_domain(
+        &VfsPath::new(Mount::Asset, "Managed").unwrap(),
+        "Assembly-CSharp.dll", RuntimeConfig::default(), ResourceLimits::default(),
+        |path| Ok(Arc::new(File(Mutex::new(std::fs::File::open(data.join(path.relative()))?)))),
+    ).unwrap();
+    assert_eq!(vm.assembly(main).unwrap().name, "Assembly-CSharp");
+    eprintln!("loaded {} assemblies", vm.assemblies().count());
+}

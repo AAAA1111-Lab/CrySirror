@@ -2,8 +2,8 @@
 //! Unity 4.x serialized files (`level*`, `mainData`, `*.assets`; format 9)
 //! read as engine-owned data. Player builds of this generation carry no type
 //! trees, so each supported class has a fixed reader for the recorded Unity
-//! version; unknown versions and classes fail visibly. Nothing here executes
-//! game code or depends on a window, GPU or audio device.
+//! version; unknown versions and classes fail visibly. The optional `managed-runtime` feature loads Unity Mono assemblies into a caller-owned
+//! interpreter. The serialized-file readers do not execute code.
 //!
 //! Layout of format 9 (big-endian header, then the declared endianness):
 //! `u32 metadata size, u32 file size, u32 format (9), u32 data offset,
@@ -20,6 +20,34 @@ pub mod events;
 pub mod classes;
 pub mod gltf;
 pub mod managed;
+#[cfg(feature = "managed-runtime")]
+pub mod managed_runtime;
+#[cfg(feature = "managed-runtime")]
+pub mod player_bindings;
+#[cfg(feature = "managed-runtime")]
+pub use crysirror_il2cpp::code as il2cpp_code;
+#[cfg(feature = "managed-runtime")]
+pub use crysirror_il2cpp::types as il2cpp_types;
+#[cfg(feature = "managed-runtime")]
+pub use crysirror_il2cpp::domain as il2cpp_domain;
+#[cfg(feature = "player")]
+pub mod player_scene;
+#[cfg(feature = "player")]
+mod player_resources;
+#[cfg(feature = "player")]
+pub mod scene_utility;
+#[cfg(feature = "player")]
+pub mod player_settings;
+#[cfg(feature = "player")]
+pub mod graphics_settings;
+#[cfg(feature = "player")]
+mod player_paths;
+#[cfg(feature = "player")]
+pub mod burst;
+#[cfg(feature = "player")]
+mod player_init;
+#[cfg(feature = "player")]
+pub mod player;
 pub mod memorypack;
 pub mod msgpack;
 pub mod managed_gen;
@@ -115,10 +143,10 @@ impl SerializedFile {
         let format = be(&header, 8);
         match format {
             9 => Self::open_9(source, length, &header),
-            17 => {
+            17 | 21 => {
                 let (size, offset) = (be(&header, 0) as u64, be(&header, 12) as u64);
-                ensure!(header[16] == 0 && be(&header, 4) as u64 == length, "invalid Unity 17 header");
-                ensure!(size <= MAX_METADATA_BYTES && 20 + size <= offset && offset <= length, "Unity 17 metadata extent");
+                ensure!(header[16] == 0 && be(&header, 4) as u64 == length, "invalid Unity serialized header");
+                ensure!(size <= MAX_METADATA_BYTES && 20 + size <= offset && offset <= length, "Unity serialized metadata extent");
                 let mut meta = vec![0; size as usize];
                 read_exact(source.as_ref(), 20, &mut meta)?;
                 Self::metadata(source, length, offset, &meta, format)
@@ -160,7 +188,7 @@ impl SerializedFile {
             // (the metadata itself starts 4-aligned at 48).
             r.align()?;
             let path_id = r.i64()?;
-            let relative = if format == 17 { u64::from(r.u32()?) } else { u64::try_from(r.i64()?).context("negative Unity object offset")? };
+            let relative = if format < 22 { u64::from(r.u32()?) } else { u64::try_from(r.i64()?).context("negative Unity object offset")? };
             let offset = data_offset.checked_add(relative).context("Unity object offset overflow")?;
             let size = r.u32()?;
             let type_index = r.i32()?;
@@ -186,7 +214,7 @@ impl SerializedFile {
         let ref_count = if format == 17 { 0 } else { r.count(23)? };
         let mut ref_types = Vec::with_capacity(ref_count);
         for _ in 0..ref_count {
-            let (t, names) = read_ref_type(&mut r, type_trees)?;
+            let (t, names) = read_ref_type(&mut r, type_trees, format)?;
             if let (Some(tree), Some((class, namespace, assembly))) = (t.tree, names) {
                 ref_types.push(typetree::RefType { class, namespace, assembly, tree });
             }
@@ -362,7 +390,7 @@ fn read_type(r: &mut Reader, type_trees: bool, format: u32) -> Result<Serialized
 
 /// A format-22 reference `SerializedType` with its class, namespace and
 /// assembly names.
-fn read_ref_type(r: &mut Reader, type_trees: bool) -> Result<(SerializedType, Option<(String, String, String)>)> {
+fn read_ref_type(r: &mut Reader, type_trees: bool, format: u32) -> Result<(SerializedType, Option<(String, String, String)>)> {
     let class_id = r.i32()?;
     let _stripped = r.u8()?;
     let script_type_index = r.i16()?;
@@ -371,7 +399,7 @@ fn read_ref_type(r: &mut Reader, type_trees: bool) -> Result<(SerializedType, Op
     if !type_trees {
         return Ok((SerializedType { class_id, script_type_index, script_id, tree: None }, None));
     }
-    let tree = std::sync::Arc::new(typetree::TypeTree::read_blob(r, 22)?);
+    let tree = std::sync::Arc::new(typetree::TypeTree::read_blob(r, format)?);
     let names = (r.cstring()?, r.cstring()?, r.cstring()?);
     Ok((SerializedType { class_id, script_type_index, script_id, tree: Some(tree) }, Some(names)))
 }

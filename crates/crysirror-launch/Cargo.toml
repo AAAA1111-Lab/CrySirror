@@ -7,10 +7,12 @@ rust-version.workspace = true
 description = "Window-independent CrySirror player: engine detection, launch plans, runtime bootstrap and frame materialization (shared by the desktop and console hosts)"
 
 [features]
+unity-player = ["dep:crysirror-unity"]
 nfs = ["crysirror-network/nfs", "crysirror-siglus-integrated/nfs", "crysirror-bgi-integrated/nfs", "crysirror-softpal/nfs", "crysirror-rfvp-integrated/nfs"]
 smb = ["crysirror-network/smb", "crysirror-siglus-integrated/smb", "crysirror-bgi-integrated/smb", "crysirror-softpal/smb", "crysirror-rfvp-integrated/smb"]
 
 [dependencies]
+crysirror-unity = {workspace=true, optional=true, features=["player"]}
 crysirror-malie.workspace = true
 crysirror-cm3d2 = { workspace = true, features = ["runtime"] }
 crysirror-exhibit.workspace = true

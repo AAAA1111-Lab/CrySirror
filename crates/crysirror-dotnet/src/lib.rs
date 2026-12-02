@@ -5,10 +5,15 @@
 //! tables compiled into managed code can be read from the user's own
 //! installation instead of being copied into CrySirror.
 //!
-//! Only reading and constant evaluation are offered; no managed code runs.
+//! Metadata reading and constant evaluation do not execute managed code.
+//! Enable `managed-runtime` to explicitly create and drive a CLR instance.
 use anyhow::{bail, ensure, Context, Result};
 
 pub mod eval;
+pub use crysirror_il2cpp::metadata as il2cpp;
+
+#[cfg(feature = "managed-runtime")]
+pub use unity_clr as clr;
 
 /// Upper bound on assembly size.
 pub const MAX_ASSEMBLY_BYTES: usize = 64 * 1024 * 1024;

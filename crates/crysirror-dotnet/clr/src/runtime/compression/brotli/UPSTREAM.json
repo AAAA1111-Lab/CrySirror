@@ -1,0 +1,68 @@
+{
+  "name": "brotli-decompressor",
+  "version": "6.4.1",
+  "repository": "https://github.com/dropbox/rust-brotli-decompressor",
+  "revision": "426c339bdbadc12d9417aef97e293b77494cd683",
+  "package_url": "https://static.crates.io/crates/brotli-decompressor/brotli-decompressor-6.4.1.crate",
+  "package_sha256": "50986a054f56ca3e15382f3c09abee2bf494c00311b238daae118a06bc1c15f1",
+  "published_utc": "2026-11-29T23:00:02.171576Z",
+  "original_files": [
+    {
+      "path": "src/context.rs",
+      "sha256": "8fe7865962916fa7ce820b9fb407e6a2dd9b9c373191ad4a41c507b6be373e40",
+      "size": 12521
+    },
+    {
+      "path": "src/decode.rs",
+      "sha256": "f4e68050c78a69cb39e70f8e522990331584f25d9c29794c56ad380377e6ec6c",
+      "size": 245987
+    },
+    {
+      "path": "src/state.rs",
+      "sha256": "05fe5f17a64ece7cea29f4246a521e3a4965dd368736b46843293eb3a006b93a",
+      "size": 44291
+    },
+    {
+      "path": "src/prefix.rs",
+      "sha256": "c98b23a4d7fe604c7bbd0807d38571892da75f34ad9d03c3aef99fd9bcb325f6",
+      "size": 372559
+    },
+    {
+      "path": "src/transform.rs",
+      "sha256": "dd62c9e5816398e75decebe2e6bba2a7799cbc65b333e93ca5cdf3233545c499",
+      "size": 59284
+    },
+    {
+      "path": "src/shared_dictionary.rs",
+      "sha256": "a3664141d29f3e7ce77436796df6940f3ee7a822d7cf5a66d3eb7616bee12157",
+      "size": 38618
+    },
+    {
+      "path": "src/memory.rs",
+      "sha256": "fe29f76fcaceeac07c2309a352b180105af42b4833eb50a369368c68a65f6fbd",
+      "size": 4647
+    },
+    {
+      "path": "src/bit_reader/mod.rs",
+      "sha256": "2ff9d54524fab73f1b62c445f15d024531c094f54be8db8d6a604d519962a712",
+      "size": 33293
+    },
+    {
+      "path": "src/huffman/mod.rs",
+      "sha256": "9ca9b180615a2f3382e19760e8b0f6ec5ebaa4f0ee17d12a7ac0aab5ab9e1acc",
+      "size": 32939
+    },
+    {
+      "path": "src/dictionary/mod.rs",
+      "sha256": "e04c7480c6fb72d5971167d30a9d9936ac85da092f491abcca6d29d8aefaccdf",
+      "size": 760413
+    }
+  ],
+  "adaptations": [
+    "Module-relative paths for this single crate; no Cargo dependencies.",
+    "Only safe decoder core and RFC 7932 built-in dictionary; no upstream I/O, FFI, custom-dictionary public API, or upstream test harness.",
+    "Local typed allocator admits per-stream state bytes before allocation and accounts live buffers including growth overlap.",
+    "Explicit work/output budget hooks before corresponding decode work.",
+    "Independent Unity CLR tests cover the adapted core and managed integration."
+  ]
+}

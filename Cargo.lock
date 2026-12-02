@@ -2196,6 +2196,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "crysirror-clr"
+version = "0.2.0-dev.36"
+
+[[package]]
 name = "crysirror-cm3d2"
 version = "0.1.0"
 dependencies = [
@@ -2415,6 +2419,8 @@ name = "crysirror-dotnet"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "crysirror-clr",
+ "crysirror-il2cpp",
 ]
 
 [[package]]
@@ -2504,6 +2510,17 @@ version = "0.2.0"
 dependencies = [
  "crysirror-compat",
  "crysirror-core",
+]
+
+[[package]]
+name = "crysirror-il2cpp"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "crysirror-clr",
+ "crysirror-resource",
+ "self_cell",
+ "serde_json",
 ]
 
 [[package]]
@@ -2618,6 +2635,7 @@ dependencies = [
  "crysirror-system4",
  "crysirror-tasks",
  "crysirror-tjs2",
+ "crysirror-unity",
  "crysirror-vita-io",
  "crysirror-wgpu",
  "crysirror-willplus",
@@ -3452,10 +3470,16 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "crysirror-asset",
+ "crysirror-capfs",
  "crysirror-core",
  "crysirror-dotnet",
+ "crysirror-il2cpp",
  "crysirror-image",
+ "crysirror-network",
+ "crysirror-resource",
+ "crysirror-runtime",
  "crysirror-scene",
+ "crysirror-tasks",
  "crysirror-vfx",
  "glam 0.27.0",
  "lz4_flex",

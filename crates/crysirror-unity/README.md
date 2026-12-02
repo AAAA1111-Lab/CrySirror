@@ -8,8 +8,46 @@ rects, uncompressed Mesh vertex/index data, renderer material lists, shader
 names, `ResourceManager` paths and `BuildSettings` levels. `managed.rs`
 decodes MonoBehaviour fields under a consumer-supplied schema (see
 `tools/unity_managed_schema.py`); `gltf.rs` assembles hierarchies into GLB for
-the world renderer. No Unity code, scripts or devices are hosted. Other Unity
-versions and compressed meshes fail visibly.
+the world renderer. The default asset reader opens serialized data without executing scripts.
+
+## Standalone player bootstrap (adopt)
+
+The desktop `crysirror play` registry tries this adapter after specialized game
+adapters. It matches a Windows executable to its sibling `*_Data`, checks the
+build managers, first level and scripting backend, and reads assets through
+the client storage capability. Select the executable if a directory contains
+multiple complete Unity players.
+
+For Mono builds the adapter loads the game's own managed assemblies into the
+CrySirror Rust CLR. The build's startup lists determine the callback order.
+The first build scene provides active objects, script identities, execution
+order and serialized component fields. Supported field shapes are restored
+before dispatching `Awake`, `OnEnable`, `Start` and per-frame `Update`.
+Application identity comes from the installation and frame timing from the
+host. Both SceneUtility queries use the ordered paths in BuildSettings.
+Managed execution uses the game CLR profile with explicit Unity bindings.
+Scene changes, arbitrary Unity native methods and general-purpose
+scene presentation still require additional host bindings.
+
+The standalone player loads Windows i386 and AMD64 IL2CPP images through
+[`crysirror-il2cpp`](../crysirror-il2cpp/README.md). The loaded module stays
+alive through the player session. Metadata v27 and v31 each have installed
+AMD64 method execution tests. A generated PE32 player module exercises 32-bit
+registration and cdecl calls. For Windows Unity 2020.3 players, the adapter
+resolves the selected quality level's render pipeline or the graphics default
+from `globalgamemanagers`, follows the serialized asset and MonoScript
+references, and passes the actual asset type and identity to the domain.
+Scene construction with IL2CPP object receivers and
+Unity native API calls still requires additional implementation.
+
+To invoke one installed method by name, build the managed CLI with
+`cargo build --release -p crysirror-unity --features managed-cli --bin crysirror-unity-managed`.
+For example, from the project root:
+
+```sh
+./target/release/crysirror-unity-managed --il2cpp ~/Downloads/game-illusion-Room-Girl \
+  RoomGirl_Data mscorlib System.Array CombineHashCodes 7 11
+```
 
 ## Unity 5.6 player data (serialized format 17)
 
