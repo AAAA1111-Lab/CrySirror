@@ -60,10 +60,15 @@ impl Reader<'_> {
         ensure!(n <= 32768, "ABMP string size");
         if !self.wide {
             let bytes = self.take(n)?;
-            return encoding_rs::SHIFT_JIS
+            if let Some(text) = encoding_rs::SHIFT_JIS
+                .decode_without_bom_handling_and_without_replacement(bytes)
+            {
+                return Ok(text.into_owned());
+            }
+            return encoding_rs::GB18030
                 .decode_without_bom_handling_and_without_replacement(bytes)
                 .map(|s| s.into_owned())
-                .context("ABMP CP932 string");
+                .context("ABMP string encoding");
         }
         let b = self.take(n * 2)?;
         String::from_utf16(

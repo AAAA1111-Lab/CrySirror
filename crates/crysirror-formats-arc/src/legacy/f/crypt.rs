@@ -888,10 +888,32 @@ pub(super) fn cpz(s: &dyn AssetReader, cx: &DecodeContext, v: u8) -> Result<Vec<
     Ok(rows)
 }
 
-const PACK_MAGIC: &[u8] = b"FilePackVer3.0\0\0";
+const PACK_MAGIC_V1: &[u8] = b"FilePackVer1.0\0\0";
+const PACK_MAGIC_V2: &[u8] = b"FilePackVer2.0\0\0";
+const PACK_MAGIC_V3: &[u8] = b"FilePackVer3.0\0\0";
+const PACK_MAGIC_V31: &[u8] = b"FilePackVer3.1\0\0";
 pub(super) fn probe_pack(s: &dyn AssetReader) -> Result<bool> {
     let n = length(s)?;
-    Ok(n >= 28 && (magic(s, n - 28, PACK_MAGIC)? || magic(s, n - 28, b"FilePackVer3.1\0\0")?))
+    if n < 28 {
+        return Ok(false);
+    }
+    let sig = bytes(s, n - 28, 16, 16)?;
+    Ok(matches!(
+        sig.as_slice(),
+        PACK_MAGIC_V1 | PACK_MAGIC_V2 | PACK_MAGIC_V3 | PACK_MAGIC_V31
+    ))
+}
+fn pack_filename(raw: &[u8]) -> Result<String> {
+    if let Ok(name) = sjis(raw) {
+        return Ok(name);
+    }
+    if let Some(name) = encoding_rs::GB18030.decode_without_bom_handling_and_without_replacement(raw) {
+        return Ok(name.into_owned());
+    }
+    if let Ok(name) = std::str::from_utf8(raw) {
+        return Ok(name.to_owned());
+    }
+    anyhow::bail!("invalid QLiE archive filename encoding")
 }
 fn padd(a: u64, b: u64) -> u64 {
     u64::from((a as u32).wrapping_add(b as u32))
@@ -1090,37 +1112,62 @@ pub(super) fn pack_decompress(b: &[u8], size: usize) -> Result<Vec<u8>> {
     ensure!(out.len() == size, "QLiE decompressed size mismatch");
     Ok(out)
 }
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum PackVersion {
+    V1,
+    V2,
+    V3,
+}
 pub(super) fn pack(s: &dyn AssetReader, cx: &DecodeContext) -> Result<Vec<Row>> {
-    if length(s)? >= 28 && magic(s, length(s)? - 28, b"FilePackVer3.1\0\0")? {
-        return qlie31::open(s, cx);
-    }
     let tail = length(s)?
         .checked_sub(28)
         .context("truncated QLiE footer")?;
-    ensure!(magic(s, tail, PACK_MAGIC)?, "QLiE footer signature");
+    let sig = bytes(s, tail, 16, 16)?;
+    if sig.as_slice() == PACK_MAGIC_V31 {
+        return qlie31::open(s, cx);
+    }
+    let version = match sig.as_slice() {
+        PACK_MAGIC_V1 => PackVersion::V1,
+        PACK_MAGIC_V2 => PackVersion::V2,
+        PACK_MAGIC_V3 => PackVersion::V3,
+        _ => anyhow::bail!("QLiE footer signature"),
+    };
     let n = u32_at(s, tail + 16)? as usize;
     limits(cx, n)?;
     let at = u64::from_le_bytes(bytes(s, tail + 20, 8, 8)?.try_into().unwrap());
     let len = tail.checked_sub(at).context("QLiE table offset")?;
     let table = index(s, cx, at, len)?;
     let mut c = Cursor::new(&table);
-    for _ in 0..n {
-        let ns = c.le16()? as usize;
-        c.take(ns + 28)?;
-    }
-    let hash_header = c.take(28)?;
-    let hash14 = hash_header.starts_with(b"HashVer1.4\0");
-    ensure!(hash14 || hash_header.starts_with(b"HashVer1.3\0"), "unsupported QLiE hash directory version");
-    let extra = c.le32()? as usize;
-    c.take(extra)?;
-    // HashVer1.4 adds36 bytes before the1024-byte key table. BIMAN3's
-    // native487FFC reads its trailer from EOF-1088, then derives the seed
-    // from the first256 bytes at EOF-1052. Names and payloads still use
-    // FilePack3.0's original CP932/cipher rules; no encoding fallback applies.
-    let seed_at = table.len().checked_sub(1024).context("QLiE key table")?;
-    ensure!(c.at.checked_add(if hash14 { 72 } else { 36 }) == Some(seed_at), "QLiE hash/key trailer layout");
-    let seed = derive_seed(&table[seed_at..seed_at + 256]) & 0x0fffffff;
-    c.at = 0;
+    let (name_seed, data_seed) = match version {
+        PackVersion::V3 => {
+            for _ in 0..n {
+                let ns = c.le16()? as usize;
+                c.take(ns + 28)?;
+            }
+            let hash_header = c.take(28)?;
+            let hash14 = hash_header.starts_with(b"HashVer1.4\0");
+            ensure!(
+                hash14 || hash_header.starts_with(b"HashVer1.3\0"),
+                "unsupported QLiE hash directory version"
+            );
+            let extra = c.le32()? as usize;
+            c.take(extra)?;
+            // HashVer1.4 adds 36 bytes before the 1024-byte key table. Native
+            // 487FFC reads its trailer from EOF-1088, then derives the seed
+            // from the first 256 bytes at EOF-1052.
+            let seed_at = table.len().checked_sub(1024).context("QLiE key table")?;
+            ensure!(
+                c.at.checked_add(if hash14 { 72 } else { 36 }) == Some(seed_at),
+                "QLiE hash/key trailer layout"
+            );
+            let seed = derive_seed(&table[seed_at..seed_at + 256]) & 0x0fffffff;
+            c.at = 0;
+            (seed, seed)
+        }
+        // Native TFilePack leaves the archive cipher seed zeroed for 1.0/2.0
+        // and obfuscates entry names with 0xC4.
+        PackVersion::V1 | PackVersion::V2 => (0xC4, 0),
+    };
     let p = cx.parameters.get("qlie/pack");
     let (mut key1, key2) = qlie_keys::companions(cx)?;
     let basic = p.and_then(|p| p["basic"].as_bool()) == Some(true);
@@ -1132,19 +1179,26 @@ pub(super) fn pack(s: &dyn AssetReader, cx: &DecodeContext) -> Result<Vec<Row>> 
     for _ in 0..n {
         let len = c.le16()? as usize;
         let mut name = c.take(len)?.to_vec();
-        let x = ((seed ^ 0x3e).wrapping_add(len as u32)) as u8;
+        let x = ((name_seed ^ 0x3e).wrapping_add(len as u32)) as u8;
         for (i, b) in name.iter_mut().enumerate() {
             let i = (i + 1) as u8;
             *b ^= (i ^ x).wrapping_add(i);
         }
-        let path = sjis(&name)?;
-        let at = c.le64()?;
+        let path = pack_filename(&name)?;
+        let entry_at = c.le64()?;
         let stored = u64::from(c.le32()?);
         let size = u64::from(c.le32()?);
         let compressed = c.le32()? > 0;
         let encrypted = c.le32()? > 0;
         c.take(4)?;
-        specs.push((path, name, at, stored, size, compressed, encrypted));
+        ensure!(
+            entry_at.checked_add(stored).is_some_and(|end| end <= at),
+            "QLiE entry overlaps index"
+        );
+        specs.push((path, name, entry_at, stored, size, compressed, encrypted));
+    }
+    if version == PackVersion::V1 {
+        ensure!(c.left() == 0, "QLiE FilePack 1.0 index trailing bytes");
     }
     // Native archives can carry an updated fkey. Resolve it from this archive,
     // under the same bounded resource authority, without scanning a directory.
@@ -1177,7 +1231,7 @@ pub(super) fn pack(s: &dyn AssetReader, cx: &DecodeContext) -> Result<Vec<Row>> 
         if *encrypted {
             let one = key1.as_ref().map(|k| k.with_bytes(|k| k.to_vec()));
             let two = key2.as_ref().map(|k| k.with_bytes(|k| k.to_vec()));
-            let decrypted = pack_decrypt(&raw, seed, name, one.as_deref(), two.as_deref());
+            let decrypted = pack_decrypt(&raw, data_seed, name, one.as_deref(), two.as_deref());
             if has_companion {
                 // Caller supplied companion keys: prefer the decrypted keyfile,
                 // only accepting raw if an encrypted compressed probe proves it.
@@ -1238,7 +1292,7 @@ pub(super) fn pack(s: &dyn AssetReader, cx: &DecodeContext) -> Result<Vec<Row>> 
             (Some((name, _, _, size)), Some(raw)) => {
                 let one = material.with_bytes(|k| k.to_vec());
                 let two = key2.as_ref().map(|k| k.with_bytes(|k| k.to_vec()));
-                let data = pack_decrypt(raw, seed, name, Some(one.as_slice()), two.as_deref());
+                let data = pack_decrypt(raw, data_seed, name, Some(one.as_slice()), two.as_deref());
                 match pack_decompress(&data, *size as usize) {
                     Ok(decoded) => decoded.len() as u64 == *size,
                     Err(_) => false,
@@ -1275,7 +1329,7 @@ pub(super) fn pack(s: &dyn AssetReader, cx: &DecodeContext) -> Result<Vec<Row>> 
                 let data = if encrypted {
                     let one = k1.as_ref().map(|k| k.with_bytes(|k| k.to_vec()));
                     let two = k2.as_ref().map(|k| k.with_bytes(|k| k.to_vec()));
-                    pack_decrypt(b, seed, &name, one.as_deref(), two.as_deref())
+                    pack_decrypt(b, data_seed, &name, one.as_deref(), two.as_deref())
                 } else {
                     b.to_vec()
                 };

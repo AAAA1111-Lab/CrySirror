@@ -645,23 +645,38 @@ impl Machine {
                 && !file.contains(':') && !file.contains('\0'),
             "QLIE relative script path"
         );
-        if let Ok(direct) = program::canonical(file) {
-            if self.programs.contains_key(&direct) {
-                return Ok(direct);
-            }
-        }
         let prefix = source
             .rsplit_once('/')
             .map(|(p, _)| p)
             .unwrap_or("");
-        let joined = if prefix.is_empty() { file.to_owned() }
-            else { format!("{prefix}/{file}") };
-        let relative = program::canonical(&joined)?;
-        ensure!(
-            self.programs.contains_key(&relative),
-            "QLIE script module absent: {file}"
-        );
-        Ok(relative)
+        let resolve_one = |candidate: &str| -> Result<Option<String>> {
+            if let Ok(direct) = program::canonical(candidate) {
+                if self.programs.contains_key(&direct) {
+                    return Ok(Some(direct));
+                }
+            }
+            let joined = if prefix.is_empty() {
+                candidate.to_owned()
+            } else {
+                format!("{prefix}/{candidate}")
+            };
+            let relative = program::canonical(&joined)?;
+            Ok(self.programs.contains_key(&relative).then_some(relative))
+        };
+        if let Some(found) = resolve_one(file)? {
+            return Ok(found);
+        }
+        if !file.is_ascii() {
+            for transcoded in [program::gbk_filename(file), program::sjis_filename(file)]
+                .into_iter()
+                .flatten()
+            {
+                if let Some(found) = resolve_one(&transcoded)? {
+                    return Ok(found);
+                }
+            }
+        }
+        anyhow::bail!("QLIE script module absent: {file}")
     }
     fn find_label(
         &self,

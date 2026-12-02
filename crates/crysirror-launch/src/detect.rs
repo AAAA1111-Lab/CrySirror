@@ -1525,9 +1525,15 @@ pub fn system_font() -> Option<PathBuf> {
         &["/System/Library/Fonts/LanguageSupport/PingFang.ttc",
           "/System/Library/Fonts/Core/PingFang.ttc"]
     } else if cfg!(target_os = "android") {
-        &["/system/fonts/NotoSansCJK-Regular.ttc", "/system/fonts/Roboto-Regular.ttf"]
+        &[
+            "/system/fonts/NotoSansCJK-Regular.ttc",
+            "/system/fonts/NotoSerifCJK-Regular.ttc",
+            "/system/fonts/SECCJK-Regular.ttc",
+            "/system/fonts/Roboto-Regular.ttf",
+        ]
     } else if cfg!(target_os = "windows") {
         &[
+            "C:\\Windows\\Fonts\\msyh.ttc",
             "C:\\Windows\\Fonts\\msgothic.ttc",
             "C:\\Windows\\Fonts\\YuGothR.ttc",
             "C:\\Windows\\Fonts\\meiryo.ttc",

@@ -58,12 +58,10 @@ pub(super) fn prepare(
                 text.insert(logical.clone(), decoded);
             }
             // Only the catalogs the adapter actually reads are load-bearing;
-            // every other .txt/.dat here is carried for completeness. The
-            // Chinese-repacked 《理与迷宫的少女》 ships license.txt as GBK,
-            // which decode_text rejects as CP932, and that aborted the whole
-            // preparation before the title screen. No script mentions it.
-            // The skip is not confirmed native behaviour, so log the entry:
-            // a real decoder can replace it once the encoding is understood.
+            // every other .txt/.dat here is carried for completeness. Some
+            // localized releases ship non-catalog text/license files in encodings
+            // or byte sequences rejected by strict decoding; skip only those
+            // non-catalog entries so boot is not aborted.
             Err(error) if native_text_catalog => return Err(error),
             Err(error) => {
                 log::warn!(
