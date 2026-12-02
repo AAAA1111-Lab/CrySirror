@@ -28,7 +28,10 @@ pub struct Program {
 }
 pub fn decode_text(bytes: &[u8]) -> Result<String> {
     ensure!(bytes.len() <= 16 * 1024 * 1024, "QLIE text size limit");
-    if let Some(rest) = bytes.strip_prefix(&[0xfe, 0xff]) {
+    if let Some(mut rest) = bytes.strip_prefix(&[0xfe, 0xff]) {
+        if rest.len() % 2 == 1 && rest.last() == Some(&0) {
+            rest = &rest[..rest.len() - 1];
+        }
         ensure!(rest.len() % 2 == 0, "QLIE odd UTF16 source");
         return String::from_utf16(
             &rest
@@ -38,17 +41,44 @@ pub fn decode_text(bytes: &[u8]) -> Result<String> {
         )
         .context("QLIE UTF16 source");
     }
-    if bytes.starts_with(&[0xff, 0xfe]) || bytes.iter().take(512).any(|b| *b == 0) {
-        let bytes = bytes.strip_prefix(&[0xff, 0xfe]).unwrap_or(bytes);
-        ensure!(bytes.len() % 2 == 0, "QLIE odd UTF16 source");
+    if let Some(mut rest) = bytes.strip_prefix(&[0xff, 0xfe]) {
+        if rest.len() % 2 == 1 && rest.last() == Some(&0) {
+            rest = &rest[..rest.len() - 1];
+        }
+        ensure!(rest.len() % 2 == 0, "QLIE odd UTF16 source");
         return String::from_utf16(
-            &bytes
+            &rest
                 .chunks_exact(2)
                 .map(|p| u16::from_le_bytes([p[0], p[1]]))
                 .collect::<Vec<_>>(),
         )
         .context("QLIE UTF16 source");
     }
+    if is_bomless_utf16le(bytes) {
+        if let Ok(decoded) = String::from_utf16(
+            &bytes
+                .chunks_exact(2)
+                .map(|p| u16::from_le_bytes([p[0], p[1]]))
+                .collect::<Vec<_>>(),
+        ) {
+            return Ok(decoded);
+        }
+    }
+    // Native 8-bit loaders stop at the first NUL byte.
+    let bytes = if let Some(nul) = bytes.iter().position(|&b| b == 0) {
+        if nul == 0 && bytes.iter().any(|&b| b != 0) {
+            anyhow::bail!("QLIE text source starts with NUL byte before binary data");
+        }
+        if bytes[nul..].iter().any(|&b| b != 0) {
+            log::warn!(
+                "QLIE decode_text: truncating 8-bit text at NUL offset {nul} ({} trailing bytes)",
+                bytes.len() - nul
+            );
+        }
+        &bytes[..nul]
+    } else {
+        bytes
+    };
     if let Some(rest) = bytes.strip_prefix(&[0xef, 0xbb, 0xbf]) {
         return std::str::from_utf8(rest)
             .map(str::to_owned)
@@ -102,6 +132,75 @@ pub fn decode_text(bytes: &[u8]) -> Result<String> {
             anyhow::bail!("QLIE text source is neither UTF-16, UTF-8, CP932, nor GBK")
         }
     }
+}
+
+fn trim_trailing_nuls(mut bytes: &[u8]) -> &[u8] {
+    while let Some((&0, rest)) = bytes.split_last() {
+        bytes = rest;
+    }
+    bytes
+}
+
+fn is_bomless_utf16le(bytes: &[u8]) -> bool {
+    if bytes.len() < 2 || bytes.len() % 2 != 0 {
+        return false;
+    }
+    let sample = &bytes[..bytes.len().min(512)];
+    if !sample.contains(&0) {
+        return false;
+    }
+    // Pure printable 8-bit ASCII/whitespace with trailing NUL padding is not UTF-16LE.
+    let trimmed = trim_trailing_nuls(bytes);
+    if trimmed.len() < bytes.len()
+        && !trimmed.is_empty()
+        && !trimmed.contains(&0)
+        && trimmed
+            .iter()
+            .all(|&b| matches!(b, b'\t' | b'\n' | b'\r' | 0x20..=0x7e))
+    {
+        return false;
+    }
+    let mut odd_ascii_nuls = 0usize;
+    let mut good_u16 = 0usize;
+    let mut bad_u16 = 0usize;
+    let mut units = Vec::with_capacity(sample.len() / 2);
+    for pair in sample.chunks_exact(2) {
+        let u = u16::from_le_bytes([pair[0], pair[1]]);
+        if u == 0 {
+            return false;
+        }
+        let hi = pair[1];
+        let lo = pair[0];
+        if hi == 0 && matches!(lo, b'\t' | b'\n' | b'\r' | 0x20..=0x7e) {
+            odd_ascii_nuls += 1;
+            good_u16 += 1;
+        } else if matches!(
+            u,
+            0x00A0..=0x024F
+                | 0x0370..=0x04FF
+                | 0x2000..=0x2BFF
+                | 0x3000..=0x33FF
+                | 0x4E00..=0x9FFF
+                | 0xF900..=0xFAFF
+                | 0xFE00..=0xFFEF
+                | 0xD800..=0xDFFF
+        ) {
+            good_u16 += 1;
+        } else {
+            bad_u16 += 1;
+        }
+        units.push(u);
+    }
+    if bad_u16 > 0 || good_u16 == 0 {
+        return false;
+    }
+    if odd_ascii_nuls == 0 && !sample.chunks_exact(2).any(|p| p[0] == 0 && p[1] >= 0x20) {
+        return false;
+    }
+    if bytes.len() > sample.len() && matches!(units.last().copied(), Some(0xD800..=0xDBFF)) {
+        units.pop();
+    }
+    String::from_utf16(&units).is_ok()
 }
 
 fn is_plausible_unmarked_utf8(text: &str) -> bool {
@@ -550,6 +649,59 @@ mod tests {
 
         // Short / binary bytes are rejected
         assert!(decode_text(&[0xff, 0xff, 0x01, 0x02]).is_err());
+    }
+
+    #[test]
+    fn decode_text_handles_nul_terminated_mbcs_and_bomless_utf16le() {
+        // Odd-length ASCII / GBK / CP932 with trailing NUL byte(s)
+        assert_eq!(decode_text(b"\\end\r\n\0").unwrap(), "\\end\r\n");
+
+        let (gbk_odd_raw, _, err) = encoding_rs::GB18030.encode("中文测试");
+        assert!(!err);
+        let mut gbk_odd = gbk_odd_raw.into_owned();
+        gbk_odd.push(0);
+        assert_eq!(gbk_odd.len() % 2, 1);
+        assert_eq!(decode_text(&gbk_odd).unwrap(), "中文测试");
+
+        let (sjis_odd_raw, _, err) = encoding_rs::SHIFT_JIS.encode("テスト");
+        assert!(!err);
+        let mut sjis_odd = sjis_odd_raw.into_owned();
+        sjis_odd.push(0);
+        assert_eq!(sjis_odd.len() % 2, 1);
+        assert_eq!(decode_text(&sjis_odd).unwrap(), "テスト");
+
+        // Odd-length with embedded NUL + trailing garbage truncates at NUL
+        let mut with_tail = gbk_odd.clone();
+        with_tail.extend_from_slice(b"tail");
+        assert_eq!(decode_text(&with_tail).unwrap(), "中文测试");
+
+        // Even-length ASCII / GBK / CP932 with trailing NUL must NOT be misdecoded as UTF-16LE
+        assert_eq!(decode_text(b"\\end\n\0").unwrap(), "\\end\n");
+        let movie_even = b"\\movie,\"ed.ogv\"\r\n\0";
+        assert_eq!(movie_even.len() % 2, 0);
+        assert_eq!(decode_text(movie_even).unwrap(), "\\movie,\"ed.ogv\"\r\n");
+        let (gbk_even_raw, _, err) = encoding_rs::GB18030.encode("中文测试a");
+        assert!(!err);
+        let mut gbk_even = gbk_even_raw.into_owned();
+        gbk_even.push(0);
+        assert_eq!(gbk_even.len() % 2, 0);
+        assert_eq!(decode_text(&gbk_even).unwrap(), "中文测试a");
+
+        // BOM-less UTF-16LE (including trailing \n ending in 0x00 and U+3000 starting with 0x00)
+        let to_utf16le = |s: &str| {
+            s.encode_utf16()
+                .flat_map(u16::to_le_bytes)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(decode_text(&to_utf16le("テスト\n")).unwrap(), "テスト\n");
+        assert_eq!(decode_text(&to_utf16le("　テスト")).unwrap(), "　テスト");
+
+        // Leading NUL before binary data is rejected; all-zero decodes to empty
+        assert!(decode_text(&[0x00, 0x01, 0x02, 0x03]).is_err());
+        assert_eq!(decode_text(&[0x00]).unwrap(), "");
+
+        // Explicit UTF-16LE BOM with odd non-zero trailing byte still fails
+        assert!(decode_text(&[0xff, 0xfe, b'a', 0x00, 0x41]).is_err());
     }
 
     #[test]
