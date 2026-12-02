@@ -13,6 +13,8 @@ pub(super) struct Clip {
     started: Option<u64>,
     duration: u32,
     mode: i32,
+    /// The late calcInt (0x22db40) interpolates through sub_1022DC80.
+    late: bool,
 }
 
 fn edges([x, y, w, h]: [i32; 4], [sw, sh]: [u32; 2]) -> Result<[i32; 4]> {
@@ -158,7 +160,7 @@ impl Transition {
         }
     }
 
-    fn command(self, duration: u64, rule: Option<&str>) -> Option<Value> {
+    pub fn command(self, duration: u64, rule: Option<&str>) -> Option<Value> {
         if duration == 0 {
             return None;
         }
@@ -336,10 +338,23 @@ impl Clip {
             started: None,
             duration,
             mode,
+            late: false,
         })
+    }
+    /// Interpolate with the late residents' calcInt (modes 0..=5).
+    pub fn late(mut self) -> Self {
+        self.late = true;
+        self
     }
     fn sample(&self, elapsed: u32) -> [i32; 4] {
         std::array::from_fn(|i| {
+            if self.late {
+                if elapsed >= self.duration {
+                    return self.to[i];
+                }
+                return self.from[i]
+                    + crate::panel_animation::late_move(self.mode, 0, self.to[i] - self.from[i], elapsed, self.duration);
+            }
             self.from[i] + offset(self.to[i] - self.from[i], elapsed, self.duration, self.mode)
         })
     }
@@ -449,6 +464,15 @@ mod tests {
         assert_eq!(ops[1]["layer"]["rect"], json!([0, 0, 800, 600]));
         assert_eq!(ops[1]["layer"]["uv"], json!([0., 0., 1., 1.]));
         assert_eq!(ops[1]["layer"]["paint"]["asset"], asset);
+        Ok(())
+    }
+
+    #[test]
+    fn late_magnify_uses_the_late_curve() -> Result<()> {
+        let c = Clip::new("cg".into(), [1920, 1080], [0, 0, 1920, 1080], [640, 360, 1280, 720], 500, 4)?.late();
+        // Mode 4 runs at 3d/2T to T/2, reaching 3/4 of the way.
+        assert_eq!(c.sample(250), [480, 270, 1920, 1080]);
+        assert_eq!(c.sample(500), [640, 360, 1920, 1080]);
         Ok(())
     }
 

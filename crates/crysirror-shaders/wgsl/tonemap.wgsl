@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
 // ---- Tonemapping ----
 struct Post {
-    // x: exposure multiplier, y: tonemap (0 PBR Neutral, 1 ACES, 2 none, 3 filmic), z: bloom strength
+    // x: exposure multiplier, y: tonemap (0 PBR Neutral, 1 ACES, 2 none, 3 filmic,
+    // 4 Reinhard, 5 Cineon, 6 fitted ACES), z: bloom strength
     params: vec4<f32>,
-    // x: auto exposure enabled, y: compensation (stops)
+    // x: auto exposure enabled, y: compensation (stops), z: unencoded output
     adapt: vec4<f32>,
     // rgb: colour filter, w: unused
     tint: vec4<f32>,
@@ -54,6 +55,39 @@ fn filmic(x: vec3<f32>) -> vec3<f32> {
     return clamp(hable(post.curve2.w * x) / hable(vec3<f32>(post.curve2.z)), vec3<f32>(0.0), vec3<f32>(1.0));
 }
 
+fn reinhard(c: vec3<f32>) -> vec3<f32> {
+    return clamp(c / (vec3<f32>(1.0) + c), vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
+fn cineon(c: vec3<f32>) -> vec3<f32> {
+    let x = max(vec3<f32>(0.0), c - vec3<f32>(0.004));
+    return pow((x * (6.2 * x + 0.5)) / (x * (6.2 * x + 1.7) + 0.06), vec3<f32>(2.2));
+}
+
+// Stephen Hill's fit: sRGB → ACEScg-like input, RRT + ODT, back (row-major
+// constants written as WGSL columns).
+fn aces_fitted(c: vec3<f32>) -> vec3<f32> {
+    let input = mat3x3<f32>(
+        vec3<f32>(0.59719, 0.07600, 0.02840),
+        vec3<f32>(0.35458, 0.90834, 0.13383),
+        vec3<f32>(0.04823, 0.01566, 0.83777));
+    let output = mat3x3<f32>(
+        vec3<f32>(1.60475, -0.10208, -0.00327),
+        vec3<f32>(-0.53108, 1.10813, -0.07276),
+        vec3<f32>(-0.07367, -0.00605, 1.07602));
+    var v = input * (c / 0.6);
+    let a = v * (v + 0.0245786) - 0.000090537;
+    let b = v * (0.983729 * v + 0.4329510) + 0.238081;
+    v = output * (a / b);
+    return clamp(v, vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
+fn srgb_decode(c: vec3<f32>) -> vec3<f32> {
+    let lo = c / 12.92;
+    let hi = pow((c + 0.055) / 1.055, vec3<f32>(2.4));
+    return select(hi, lo, c <= vec3<f32>(0.04045));
+}
+
 @fragment
 fn fs_tonemap(i: FsOut) -> @location(0) vec4<f32> {
     let sample = textureSampleLevel(hdr, hdr_sampler, i.uv, 0.0);
@@ -81,9 +115,19 @@ fn fs_tonemap(i: FsOut) -> @location(0) vec4<f32> {
         o = aces(c);
     } else if post.params.y < 2.5 {
         o = clamp(c, vec3<f32>(0.0), vec3<f32>(1.0));
-    } else {
+    } else if post.params.y < 3.5 {
         o = filmic(c);
+    } else if post.params.y < 4.5 {
+        o = reinhard(c);
+    } else if post.params.y < 5.5 {
+        o = cineon(c);
+    } else {
+        o = aces_fitted(c);
     }
-    // The output view is sRGB: write linear values.
+    // The output view is sRGB: write linear values. Unencoded output
+    // pre-decodes so the view's encoding restores the shaded values.
+    if post.adapt.z > 0.5 {
+        o = srgb_decode(clamp(o, vec3<f32>(0.0), vec3<f32>(1.0)));
+    }
     return vec4<f32>(o, select(1.0, sample.a, post.params.w > 0.5));
 }

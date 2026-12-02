@@ -134,6 +134,47 @@ pub(super) enum Effect2011 {
     },
 }
 
+/// A 2011 cmdPlaySE/cmdPlaySyncSE with its bank word and id choices.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct SePick {
+    /// One id, or the @randomSet candidates.
+    pub ids: Vec<i32>,
+    pub levels: [i32; 2],
+    pub slot: i32,
+    /// Low byte: 0 WAV effect, 1 voice bank, 2 Ogg effect; high byte the
+    /// character of a voice-bank effect.
+    pub kind: u32,
+    pub sync: bool,
+}
+
+impl SePick {
+    pub fn new(ids: Vec<i32>, levels: [i32; 2], slot: i32, kind: u32, sync: bool) -> Result<Self> {
+        ensure!(!ids.is_empty() && ids.iter().all(|i| *i >= 0) && levels.iter().all(|l| (0..=256).contains(l))
+            && (0..=2).contains(&slot) && matches!(kind & 0xff, 0 | 1) && kind >> 16 == 0,
+            "unsupported ExHibit 2011 effect operands");
+        Ok(Self { ids, levels, slot, kind, sync })
+    }
+
+    /// The string form: "expr,left,right,slot,hexkind".
+    pub fn parse(raw: &[u8], sync: bool) -> Result<Self> {
+        let f: Vec<&[u8]> = raw.splitn(5, |b| *b == b',').map(<[u8]>::trim_ascii).collect();
+        ensure!(f.len() == 5, "short ExHibit 2011 effect record");
+        let ids = if let Some(inner) = f[0].strip_prefix(b"@randomSet(").and_then(|s| s.strip_suffix(b")")) {
+            // @randomSet(n'a'b...): n candidates separated by apostrophes.
+            let mut parts = inner.split(|b| *b == b'\'');
+            let n = crate::native_numbers::integer2011(parts.next().unwrap_or_default());
+            let ids: Vec<i32> = parts.map(crate::native_numbers::integer2011).collect();
+            ensure!(n as usize == ids.len(), "unsupported ExHibit @randomSet count");
+            ids
+        } else {
+            vec![crate::branch::number(f[0])?]
+        };
+        let kind = u32::from_str_radix(std::str::from_utf8(f[4])?, 16).context("ExHibit 2011 effect bank")?;
+        let n = |i: usize| crate::native_numbers::integer2011(f[i]);
+        Self::new(ids, [n(1), n(2)], n(3), kind, sync)
+    }
+}
+
 pub(super) fn effect2011(op: u16, flags: u8, args: &[i32]) -> Result<Effect2011> {
     match (op, flags, args) {
         (0x38 | 0x3a, 0x10, [id, l, r, slot, 0])
@@ -272,6 +313,11 @@ pub(super) fn stereo(regs: &Registers, base: i32, levels: [i32; 2]) -> Result<[u
     Ok(stereo)
 }
 /// Packed 2011 master gain: high half left, low half right.
+/// Native 0..256 volumes through the device level table.
+pub(super) fn device_levels(levels: [i32; 2]) -> [u32; 2] {
+    levels.map(|n| u32::from(LEVELS[n.clamp(0, 256) as usize]))
+}
+
 pub(super) fn packed_stereo(regs: &Registers, slot: i32, levels: [i32; 2]) -> Result<[u32; 2]> {
     let packed = regs.read(Value::System(slot))? as u32;
     let master = [packed >> 16, packed & 0xffff].map(|x| x as i32);
@@ -305,6 +351,11 @@ impl Audio {
         }
         Ok(())
     }
+    /// The 2011 loop effect channel (12) and its start levels on S38.
+    pub fn loop_start(&self) -> Option<(u32, [i32; 2])> {
+        self.loop_effect.map(|_| (12, [self.scene[5], self.scene[6]]))
+    }
+
     pub fn scene_music_level(
         &self,
         h: &mut dyn HostServices,
@@ -1043,8 +1094,8 @@ pub(crate) mod tests {
         assert_eq!(music.ids(), [None, None]);
         assert!(!music.stop(&mut h, c, stop, false)?);
         assert_eq!(r.read(Value::Seen(Bank::Sound, 2))?, 1);
-        assert!(crate::midori_music::Track::parse(b"2,0,144,144,1,0,0,R1293,R1294").is_err());
-        assert!(crate::midori_music::Track::parse(b"2,0,144,144,1,0,0,100,110").is_err());
+        assert!(crate::midori_music::Track::parse(b"2,0,144,144,1,0,0,R1293,R1294").is_ok());
+        assert_eq!(crate::midori_music::Track::parse(b"2,0,144,144,1,0,0,100,110")?.loop_end, Some(110));
         assert!(crate::midori_music::stop_duration(400, 1).is_err());
         Ok(())
     }

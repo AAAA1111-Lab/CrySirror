@@ -70,6 +70,23 @@ pub struct InputSourcesFrame {
     pub keyboard_pointer: super::InputFrame,
     pub controller_backend: bool,
     pub controllers: alloc::vec::Vec<ControllerInputSample>,
+    /// Keys held outside the `buttons` mask ([`extended_keys`]).
+    pub extended_keys: u64,
+}
+/// Keys of [`InputSourcesFrame::extended_keys`]: those the full `buttons`
+/// mask has no bit for.
+pub mod extended_keys {
+    pub const KEY_G: u64 = 1;
+    pub const KEY_K: u64 = 1 << 1;
+    pub const KEY_O: u64 = 1 << 2;
+    pub const KEY_P: u64 = 1 << 3;
+    pub const KEY_U: u64 = 1 << 4;
+    pub const KEY_X: u64 = 1 << 5;
+    pub const KEY_Y: u64 = 1 << 6;
+    /// `-` / `_` and the keypad's `-`.
+    pub const MINUS: u64 = 1 << 7;
+    /// `=` / `+` and the keypad's `+`.
+    pub const PLUS: u64 = 1 << 8;
 }
 impl InputSourcesFrame {
     pub fn validate(&self) -> crate::Result<()> {

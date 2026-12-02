@@ -59,6 +59,8 @@ type DrawRow = [Option<i32>; 12];
 enum Position {
     Absolute([i32; 2]),
     CenteredBottom(i32),
+    /// -12345: the slot's current position (resolved when drawing).
+    Keep,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -69,10 +71,18 @@ pub(super) struct Draw {
     face: u8,
     position: Position,
     shown: bool,
+    /// Effect 9: a crossfade over this time; -1 takes sreg 17.
+    pub fade: Option<i32>,
 }
 
 impl Draw {
     pub fn parse(raw: &[u8]) -> Result<Self> {
+        Self::parse_profile(raw, false)
+    }
+
+    /// Late residents size their character, body and face tables from the
+    /// definitions (51 faces), not Midori's 36/36/42.
+    pub fn parse_profile(raw: &[u8], late: bool) -> Result<Self> {
         let fields: Vec<_> = raw
             .splitn(10, |&c| c == b',')
             .map(number)
@@ -85,21 +95,28 @@ impl Draw {
             position,
             x,
             y,
-            effect @ (253 | 255),
-            0,
+            effect @ (253 | 255 | 9),
+            duration,
         ] = fields.as_slice()
         else {
             bail!("unsupported Midori actor position, effect, or duration")
         };
+        // RetouchAdvCharacter::draw: effects 253/255 are immediate; 9 fades
+        // the new lane in and the old one out on fade channel 2.
+        ensure!(
+            if *effect == 9 { *duration == -1 || (0..=600_000).contains(duration) } else { *duration == 0 },
+            "unsupported Midori actor position, effect, or duration"
+        );
+        let (actors, bodies, faces) = if late { (255, 255, 51) } else { (36, 36, 42) };
         ensure!(
             (0..=2).contains(slot)
-                && (3..=36).contains(actor)
-                && (0..36).contains(body)
-                && (0..42).contains(face),
+                && (3..=actors).contains(actor)
+                && (0..bodies).contains(body)
+                && (0..faces).contains(face),
             "unsupported Midori actor slot, body, face, or geometry"
         );
         let position = match (*position, *x, *y, *effect) {
-            (-12346, x, y, 255) if [x, y].into_iter().all(|n| (-8192..=8192).contains(&n)) => {
+            (-12346, x, y, 255 | 9) if [x, y].into_iter().all(|n| (-8192..=8192).contains(&n)) => {
                 Position::Absolute([x, y])
             }
             (
@@ -108,7 +125,8 @@ impl Draw {
                 0,
                 0,
                 _,
-            ) if *effect == 255 || p >> 24 == 4 => Position::CenteredBottom(p),
+            ) if *effect != 253 || p >> 24 == 4 => Position::CenteredBottom(p),
+            (-12345, 0, 0, 255 | 9) => Position::Keep,
             _ => bail!("unsupported Midori actor position, effect, or duration"),
         };
         Ok(Self {
@@ -117,7 +135,8 @@ impl Draw {
             body: *body as u8,
             face: *face as u8,
             position,
-            shown: *effect == 255,
+            shown: *effect != 253,
+            fade: (*effect == 9).then_some(*duration),
         })
     }
 
@@ -125,6 +144,7 @@ impl Draw {
         match self.position {
             Position::Absolute(point) => (-12346, point),
             Position::CenteredBottom(word) => (word, [0, 0]),
+            Position::Keep => (-12345, [0, 0]),
         }
     }
 
@@ -146,6 +166,7 @@ impl Draw {
                 view[0] as i32 / 2 - size[0] as i32 / 2 + i32::from(word as i16) + correction[0],
                 view[1] as i32 - size[1] as i32 + correction[1],
             ],
+            Position::Keep => bail!("unresolved Midori actor position"),
         })
     }
 
@@ -162,15 +183,31 @@ impl Draw {
     }
 }
 
-pub(super) fn clear_slot(raw: &[u8]) -> Result<usize> {
-    let Some((slot, rest)) = raw.split_first() else {
-        bail!("empty Midori actor clear")
-    };
-    ensure!(
-        matches!(slot, b'0'..=b'2') && rest == b",0,255,-1,0,0,*",
-        "unsupported Midori actor clear effect or flags"
-    );
-    Ok((slot - b'0') as usize)
+/// cmdClearCharacter: slot, then 255 (immediate) or 9 with a time (-1:
+/// sreg 17) that fades the lane out before it is removed.
+pub(super) fn clear_slot(raw: &[u8]) -> Result<(usize, Option<i32>)> {
+    let fields: Vec<&[u8]> = raw.split(|b| *b == b',').collect();
+    ensure!(fields.len() == 7 && matches!(fields[0], b"0" | b"1" | b"2") && fields[1] == b"0"
+        && fields[4..] == [b"0".as_slice(), b"0", b"*"],
+        "unsupported Midori actor clear effect or flags");
+    let slot = (fields[0][0] - b'0') as usize;
+    let time = number(fields[3])?;
+    match number(fields[2])? {
+        // Effect 1 clears at once like 255.
+        255 | 1 if time == -1 => Ok((slot, None)),
+        9 if time == -1 || (0..=600_000).contains(&time) => Ok((slot, Some(time))),
+        _ => bail!("unsupported Midori actor clear effect or flags"),
+    }
+}
+
+/// An asynchronous effect-9 transition: the new lane rises 0..16 while the
+/// old lane falls; the old lane and its resource retire at the end.
+struct Crossfade {
+    start: u64,
+    ms: u64,
+    incoming: Option<u32>,
+    outgoing: Option<(u32, String)>,
+    level: u8,
 }
 
 struct Visible {
@@ -201,6 +238,7 @@ enum Pending {
 pub(super) struct Slots {
     slots: [Option<DrawSlot>; 8],
     pending: Option<Pending>,
+    crossfade: Option<Crossfade>,
     view: [u32; 2],
     color_filter: ColorFilter,
 }
@@ -222,6 +260,10 @@ impl Slots {
         }
     }
 
+    /// The engine layers draw slot `slot` shows now.
+    pub fn engine_layers(&self, slot: usize) -> Vec<u32> {
+        self.slots.get(slot).and_then(Option::as_ref).map_or_else(Vec::new, |s| s.layers.iter().map(|l| layer_id(*l)).collect())
+    }
     pub fn set_filter(&mut self, filter: ColorFilter) -> Result<()> {
         ensure!(
             self.pending.is_none(),
@@ -333,6 +375,46 @@ impl Slots {
         self.pending.is_some()
     }
 
+    /// Advances an effect-9 transition; true once none is running.
+    pub fn tick(&mut self, h: &mut dyn HostServices, c: ClientId) -> Result<bool> {
+        let Some(fade) = &mut self.crossfade else { return Ok(true) };
+        let age = h.now_ms().saturating_sub(fade.start);
+        // TmAsyncFade levels are quantized to sixteenths of the time.
+        let level = if fade.ms == 0 { 16 } else { (age.min(fade.ms) * 16 / fade.ms) as u8 };
+        if level == fade.level {
+            return Ok(false);
+        }
+        fade.level = level;
+        let mut ops = Vec::new();
+        if let Some(id) = fade.incoming {
+            ops.push(json!({"op":"set_opacity","id":id,"opacity":(u32::from(level) * 16).min(255)}));
+        }
+        if level == 16 {
+            if let Some((id, _)) = &fade.outgoing {
+                ops.push(json!({"op":"remove","id":id}));
+            }
+            submit(h, c, ops)?;
+            if let Some((_, asset)) = self.crossfade.take().and_then(|f| f.outgoing) {
+                h.release_image_resource(c, &asset)?;
+            }
+            return Ok(true);
+        }
+        if let Some((id, _)) = &fade.outgoing {
+            ops.push(json!({"op":"set_opacity","id":id,"opacity":(16 - u32::from(level)) * 16}));
+        }
+        submit(h, c, ops)?;
+        Ok(false)
+    }
+
+    fn finish_crossfade(&mut self, h: &mut dyn HostServices, c: ClientId) -> Result<()> {
+        if let Some(fade) = &mut self.crossfade {
+            fade.ms = 0;
+            fade.level = 0;
+            self.tick(h, c)?;
+        }
+        Ok(())
+    }
+
     pub fn draw(
         &mut self,
         draw: Draw,
@@ -342,10 +424,20 @@ impl Slots {
         worker: &TaskPool,
     ) -> Result<()> {
         ensure!(self.pending.is_none(), "overlapping Midori portrait jobs");
+        // A new channel-2 fade replaces a running one at its endpoint.
+        self.finish_crossfade(h, c)?;
         let slot = self.slots[draw.slot]
             .as_ref()
             .context("undefined Midori draw slot")?;
         ensure!(slot.layers[0] >= 0, "invalid Midori portrait layer ID");
+        let mut draw = draw;
+        if draw.position == Position::Keep {
+            draw.position = match (&slot.active, slot.last_authored_point) {
+                (Some(v), _) => v.description.position,
+                (None, Some(point)) => Position::Absolute(point),
+                (None, None) => bail!("Midori actor keeps the position of an empty draw slot"),
+            };
+        }
         draw.preflight(self.view)?;
         let plan = draw.face_plan(catalog)?;
         let prepared = Prepared {
@@ -367,6 +459,11 @@ impl Slots {
     }
 
     pub fn present(&mut self, h: &mut dyn HostServices, c: ClientId) -> Result<bool> {
+        self.present_timed(h, c, 0)
+    }
+
+    /// `fade_ms` is the resolved effect-9 time (0 when skipping).
+    pub fn present_timed(&mut self, h: &mut dyn HostServices, c: ClientId, fade_ms: u64) -> Result<bool> {
         let (prepared, image) = match self.pending.take() {
             None => return Ok(true),
             Some(Pending::Read(draw, mut task)) => {
@@ -401,14 +498,15 @@ impl Slots {
         let upload = h.publish_image_resource(c, layer_id(native), image)?;
         let asset = upload.path.relative().to_owned();
         let old = slot.active.as_ref();
+        let fading = draw.fade.is_some() && fade_ms > 0;
         let mut ops = Vec::with_capacity(2);
-        if let Some(old) = old {
+        if let Some(old) = old.filter(|_| !fading) {
             ops.push(json!({"op":"remove","id":layer_id(slot.layers[old.index])}));
         }
         ops.push(json!({"op":"put","layer":{
             "id":layer_id(native),"order":[2,native],
             "rect":[origin[0],origin[1],size[0],size[1]],
-            "opacity":if draw.shown {255} else {0},
+            "opacity":if draw.shown && !fading {255} else {0},
             "paint":{"kind":"image","asset":asset}
         }}));
         if let Err(error) = submit(h, c, ops) {
@@ -422,17 +520,42 @@ impl Slots {
             description: draw,
             origin,
         });
-        if let Some(old) = old {
+        if fading {
+            let outgoing = old.map(|old| (layer_id(slot.layers[old.index]), old.asset));
+            self.crossfade = Some(Crossfade { start: h.now_ms(), ms: fade_ms, incoming: Some(layer_id(native)), outgoing, level: 0 });
+        } else if let Some(old) = old {
             h.release_image_resource(c, &old.asset)?;
         }
         Ok(true)
     }
 
+    /// The (slot, character) pairs of the shown draw slots.
+    pub fn characters(&self) -> Vec<(usize, i32)> {
+        self.slots.iter().enumerate()
+            .filter_map(|(i, s)| Some((i, i32::from(s.as_ref()?.active.as_ref()?.description.actor))))
+            .collect()
+    }
+
     pub fn clear(&mut self, slot: usize, h: &mut dyn HostServices, c: ClientId) -> Result<()> {
+        self.clear_timed(slot, 0, h, c)
+    }
+
+    /// Effect 9 fades the visible lane out over `fade_ms` before removal.
+    pub fn clear_timed(&mut self, slot: usize, fade_ms: u64, h: &mut dyn HostServices, c: ClientId) -> Result<()> {
         ensure!(
             self.pending.is_none(),
             "Midori actor clear while a draw is pending"
         );
+        self.finish_crossfade(h, c)?;
+        if fade_ms > 0 {
+            if let Some(slot) = self.slots[slot].as_mut() {
+                if let Some(retired) = slot.active.take() {
+                    let id = layer_id(slot.layers[retired.index]);
+                    self.crossfade = Some(Crossfade { start: h.now_ms(), ms: fade_ms, incoming: None, outgoing: Some((id, retired.asset)), level: 0 });
+                }
+            }
+            return Ok(());
+        }
         let slot_number = slot;
         let Some(slot) = self.slots[slot_number].as_mut() else {
             return Ok(());
@@ -646,7 +769,7 @@ mod tests {
                 &*first_image.rgba(),
                 "mode zero must not recolor the current live actor"
             );
-            assert!(record(0xa7, b"1,3145728,50").is_err());
+            assert!(record(0xa7, b"2,3145728,50").is_err());
             let second_draw = draw_at(b"0,6,5,1,-12346,9,0,255,0")?;
             slots.draw(second_draw, &catalog, &mut rt.host, c, &worker)?;
             assert_eq!(
@@ -735,7 +858,7 @@ mod tests {
             let Action::ClearMidoriActor(clear) = record(0xfd, b"0,0,255,-1,0,0,*")? else {
                 bail!("expected clear")
             };
-            slots.clear(clear, &mut rt.host, c)?;
+            slots.clear(clear.0, &mut rt.host, c)?;
             assert!(slots.slots[0].as_ref().unwrap().active.is_none());
             assert!(rt.host.engine.layers.get(c, 394).is_none());
             assert!(rt.host.engine.layers.get(c, 395).is_some());
@@ -748,7 +871,7 @@ mod tests {
             );
             assert_eq!(after_clear[1], stable_capture.unwrap()[1]);
             slots.define(Definition::parse(b"0,800")?)?;
-            slots.clear(clear, &mut rt.host, c)?;
+            slots.clear(clear.0, &mut rt.host, c)?;
             assert_eq!(slots.checkpoint_rows().unwrap(), after_clear);
             fs::write(&face_path, original_atlas)?;
             let hidden = draw_at(b"0,6,5,1,67239616,0,0,253,0")?;
@@ -797,12 +920,19 @@ mod tests {
             assert!(draw_at(b"0,6,5,0,50462336,0,0,253,0").is_err());
             for bad in [
                 b"0,6,5,0,-12345,-4,5,255,0".as_slice(),
-                b"0,6,5,0,-12346,-4,5,9,0",
+                b"0,6,5,0,-12346,-4,5,33,0",
+                b"0,6,5,0,-12346,-4,5,9,-5",
                 b"0,6,5,0,-12346,-4,5,255,200",
             ] {
                 assert!(record(0xfc, bad).is_err());
             }
-            assert!(record(0xfd, b"0,0,9,200,0,0,*").is_err());
+            // Effect 9 crossfades (draw) and fades out (clear) over a time.
+            assert!(record(0xfc, b"0,6,5,0,-12346,-4,5,9,-1").is_ok());
+            assert!(record(0xfd, b"0,0,9,200,0,0,*").is_ok());
+            // Effect 1 clears at once; -12345 keeps the slot position.
+            assert!(record(0xfd, b"0,0,1,-1,0,0,*").is_ok());
+            assert!(record(0xfd, b"0,0,1,200,0,0,*").is_err());
+            assert!(record(0xfc, b"0,6,5,0,-12345,0,0,9,200").is_ok());
             Ok(())
         })();
         fs::remove_dir_all(dir)?;

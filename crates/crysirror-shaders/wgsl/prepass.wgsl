@@ -41,7 +41,7 @@ fn fs_main(i: PreOut, @builtin(front_facing) front: bool) -> PreTargets {
     if material.line_params[0].x == 2.0 {
         let cloth = cloth_coverage(uv, frame.camera_pos.xyz, object.model[3].xyz, vec2<u32>(vec2<f32>(i.clip.x, frame.screen.y - i.clip.y)));
         if cloth.x < cloth.y { discard; }
-    } else if material.alpha.x == 1.0 && surface.color.a < material.alpha.y {discard;}
+    } else if (material.alpha.x == 1.0 && surface.color.a < material.alpha.y) || surface.color.a < material.raster.z {discard;}
     var n = normalize(i.normal);
     if !front {
         n = -n;

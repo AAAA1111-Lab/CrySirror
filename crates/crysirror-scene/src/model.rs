@@ -20,6 +20,20 @@ pub struct Camera {
     pub fov_y_degrees: f32,
     pub near: f32,
     pub far: f32,
+    /// Orthographic view-space extents `[left, right, top, bottom]` instead of
+    /// the perspective `fov_y_degrees` (which stays the LOD reference). A
+    /// reversed pair mirrors the view.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub orthographic: Option<[f32; 4]>,
+}
+impl Camera {
+    /// Projection (wgpu depth 0..1) at a canvas aspect.
+    pub fn projection(&self, aspect: f32) -> glam::Mat4 {
+        match self.orthographic {
+            Some([l, r, t, b]) => glam::Mat4::orthographic_rh(l, r, b, t, self.near, self.far),
+            None => glam::Mat4::perspective_rh(self.fov_y_degrees.to_radians(), aspect, self.near, self.far),
+        }
+    }
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -59,6 +73,15 @@ pub enum Geometry {
         vertices: Vec<[f32; 3]>,
         indices: Vec<u32>,
     },
+    /// Line segments (pairs of positions), one pixel wide, coloured per
+    /// vertex (linear RGBA), unlit; drawn depth-tested after the blended
+    /// stage, or over everything when `overlay` (editor handles).
+    Lines {
+        positions: Vec<[f32; 3]>,
+        colors: Vec<[f32; 4]>,
+        #[serde(default)]
+        overlay: bool,
+    },
 }
 fn finite(v: &[f32]) -> bool {
     v.iter().all(|n| n.is_finite() && n.abs() <= 1_000_000.)
@@ -73,6 +96,10 @@ impl Scene3d {
         ensure!(
             c.fov_y_degrees.is_finite() && (1.0..179.0).contains(&c.fov_y_degrees),
             "camera FOV"
+        );
+        ensure!(
+            c.orthographic.is_none_or(|[l, r, t, b]| finite(&[l, r, t, b]) && l != r && t != b),
+            "orthographic extents"
         );
         ensure!(
             c.near.is_finite()
@@ -154,6 +181,14 @@ impl Scene3d {
                         "mesh index out of range"
                     );
                     indices.len()
+                }
+                Geometry::Lines { positions, colors, .. } => {
+                    ensure!(
+                        !positions.is_empty() && positions.len() % 2 == 0 && colors.len() == positions.len(),
+                        "lines need position pairs and a colour per position"
+                    );
+                    ensure!(positions.iter().all(|v| finite(v)) && colors.iter().all(|c| c.iter().all(|x| x.is_finite() && (0.0..=1000.).contains(x))), "non-finite line");
+                    positions.len()
                 }
             };
             total = total.checked_add(count).context("vertex count overflow")?;

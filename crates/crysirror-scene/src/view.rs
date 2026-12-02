@@ -103,6 +103,9 @@ pub struct Fog {
     /// How opacity grows with distance and height.
     #[serde(default)]
     pub model: FogModel,
+    /// `smoothstep`: view depth where the fog reaches `max_opacity`.
+    #[serde(default)]
+    pub end_distance: f32,
 }
 
 /// The fog's opacity model.
@@ -118,6 +121,10 @@ pub enum FogModel {
     /// distance over a linear height ramp. A negative `height_falloff`
     /// thickens the fog with height.
     Gaussian,
+    /// `max_opacity·smoothstep(start_distance, end_distance, depth)` with
+    /// `depth` the fragment's view-space depth, ignoring `density` and
+    /// height (linear fog of WebGL engines). Particles measure distance.
+    Smoothstep,
 }
 fn fog_color() -> [f32; 3] {
     [0.45, 0.5, 0.6]
@@ -141,6 +148,8 @@ impl Fog {
                 && self.base_height.is_finite()
                 && self.base_height.abs() <= 1e6
                 && (0.0..=1e6).contains(&self.start_distance)
+                && self.end_distance.is_finite()
+                && self.end_distance.abs() <= 1e6
                 && (0.0..=1.).contains(&self.max_opacity)
                 && (0.0..=1000.).contains(&self.sun_scattering)
                 && (1.0..=256.).contains(&self.sun_exponent),
@@ -380,6 +389,28 @@ pub enum Tonemap {
     /// linear angle 0.10, toe strength 0.20, toe numerator 0.02, toe
     /// denominator 0.30, white point 11.2, after a fixed 2× exposure bias.
     Filmic,
+    /// Simple Reinhard `c / (1 + c)`.
+    Reinhard,
+    /// Hejl and Burgess-Dawson's filmic fit (Cineon): `x = max(0, c −
+    /// 0.004)`, `(x(6.2x + 0.5) / (x(6.2x + 1.7) + 0.06))^2.2`.
+    Cineon,
+    /// Stephen Hill's ACES fit (the sRGB→ACES input matrix, the RRT+ODT
+    /// rational fit, the output matrix) after a 1/0.6 exposure, as WebGL
+    /// engines ship it.
+    AcesFitted,
+}
+
+/// How the tonemapped colour is written to the display.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OutputTransfer {
+    /// Linear light encoded as sRGB.
+    #[default]
+    Srgb,
+    /// The shaded values written to the display unencoded, as renderers
+    /// without colour management do (their textures and colours are taken
+    /// as display values and lit as if linear).
+    None,
 }
 
 /// Hable's filmic curve `f(x) = (x(Ax + CB) + DE) / (x(Ax + B) + DF) − E/F`
@@ -502,6 +533,9 @@ pub struct Environment {
     /// HDR to display mapping.
     #[serde(default)]
     pub tonemap: Tonemap,
+    /// Display encoding after tonemapping.
+    #[serde(default)]
+    pub output_transfer: OutputTransfer,
     /// Draw the environment as the background (false: black).
     #[serde(default = "yes")]
     pub show_sky: bool,
@@ -583,6 +617,7 @@ impl Default for Environment {
             rotation_degrees: 0.,
             exposure: 0.,
             tonemap: Tonemap::default(),
+            output_transfer: OutputTransfer::default(),
             show_sky: true,
             sun: Some(Sun::default()),
             toon_light: None,
@@ -732,6 +767,10 @@ pub enum PbrDrawable {
         morphs: Vec<(String, f32)>,
         /// Coverage for all draws of this model.
         dither: f32,
+        /// Instance opacity (`AnimationState::opacity`).
+        opacity: Option<f32>,
+        /// Instance tone mapping (`AnimationState::tone_mapped`).
+        tone_mapped: Option<bool>,
         /// Node names whose subtrees are not drawn.
         hidden: Vec<String>,
         /// UV0 offsets of named nodes' meshes.
@@ -746,6 +785,12 @@ pub enum PbrDrawable {
         attach: Option<String>,
         /// Procedural local poses by node name, applied last.
         nodes: Vec<(String, crate::components::NodePose)>,
+    },
+    /// Unlit line segments (`Geometry::Lines`), local positions.
+    Lines {
+        positions: Vec<[f32; 3]>,
+        colors: Vec<[f32; 4]>,
+        overlay: bool,
     },
     /// Untextured triangles (cubes, legacy meshes) with a base color.
     Triangles {
@@ -998,6 +1043,8 @@ impl World {
                             .map(|(n, w)| (n.clone(), *w))
                             .collect(),
                         dither: spec.animation.as_ref().and_then(|a| a.dither).unwrap_or(1.),
+                        opacity: spec.animation.as_ref().and_then(|a| a.opacity),
+                        tone_mapped: spec.animation.as_ref().and_then(|a| a.tone_mapped),
                         hidden: spec.animation.iter().flat_map(|a| a.hidden.iter().cloned()).collect(),
                         uv_offsets: spec.animation.iter().flat_map(|a| a.uv_offsets.iter().map(|(n, o)| (n.clone(), *o))).collect(),
                         base_blend: spec.animation.iter().flat_map(|a| a.base_blend.iter().map(|(n, w)| (n.clone(), *w))).collect(),
@@ -1016,6 +1063,11 @@ impl World {
                             .map(|(n, p)| (n.clone(), *p))
                             .collect(),
                     },
+                    Geometry::Lines { positions, colors, overlay } => PbrDrawable::Lines {
+                        positions: positions.clone(),
+                        colors: colors.clone(),
+                        overlay: *overlay,
+                    },
                     g => {
                         let (vertices, indices) = geometry_data(g);
                         PbrDrawable::Triangles {
@@ -1025,8 +1077,20 @@ impl World {
                         }
                     }
                 };
+                // Instance opacity over a material override fades the
+                // override itself.
+                let mut drawable = drawable;
+                let mut material = spec.material.clone();
+                if let (Some(m), PbrDrawable::Scene { opacity, tone_mapped, .. }) = (&mut material, &mut drawable) {
+                    if let Some(o) = opacity.take() {
+                        *m = m.faded(o);
+                    }
+                    if let Some(t) = tone_mapped.take() {
+                        m.tone_mapped = t;
+                    }
+                }
                 instances.push(PbrInstance {
-                    material: spec.material.clone().map(|m| (client, m)),
+                    material: material.map(|m| (client, m)),
                     key: (u64::from(client) << 32) | u64::from(id),
                     drawable,
                     matrix,

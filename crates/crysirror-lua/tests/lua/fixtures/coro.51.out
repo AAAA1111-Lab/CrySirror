@@ -1,0 +1,14 @@
+1	2	3	end
+suspended
+start	1	2
+true	3
+got	10
+true	20
+suspended
+true	7
+dead	false	cannot resume dead coroutine
+false	table	7
+true	deep
+true	after x
+1	2	2
+true

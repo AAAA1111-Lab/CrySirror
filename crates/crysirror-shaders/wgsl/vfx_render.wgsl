@@ -154,6 +154,9 @@ fn rgba(i:Out)->vec4<f32> {
 // Fog opacity at the fragment (0 without fog).
 fn fog_amount(i:Out)->f32 {
     if frame.fog_params.x<=0.0 {return 0.0;}
+    if frame.screen.w>1.5 {
+        return frame.fog_color.w*smoothstep(frame.fog_params.w,frame.fog_params.y,length(i.world-frame.camera.xyz));
+    }
     let distance=max(length(i.world-frame.camera.xyz)-frame.fog_params.w,0.0);
     if frame.screen.w>0.5 {
         let b=max(1.0-frame.fog_params.y*(i.world.y-frame.fog_params.z),0.0);

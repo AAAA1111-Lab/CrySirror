@@ -43,7 +43,7 @@ mod graph_config;
 mod graph_defaults;
 mod graph_effect;
 #[cfg(not(any(target_os = "vita", target_os = "horizon")))]
-mod graph_flash;
+pub(crate) mod graph_flash;
 #[cfg(any(target_os = "vita", target_os = "horizon"))]
 #[path = "graph_flash_console.rs"]
 mod graph_flash;

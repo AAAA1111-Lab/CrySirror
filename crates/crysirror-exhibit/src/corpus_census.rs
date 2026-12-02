@@ -30,6 +30,19 @@ impl ClientStorage for ReadOnly {
     }
 }
 
+fn record_operands(bytes: &[u8], pc: usize, header: u32) -> (Vec<i32>, Vec<String>) {
+    let n = ((header >> 16) & 255) as usize;
+    let words = (0..n).filter_map(|i| crate::word(bytes, pc + 4 + 4 * i).ok().map(|w| w as i32)).collect();
+    let mut text = Vec::new();
+    let mut at = pc + 4 + 4 * n;
+    for _ in 0..(header >> 24) & 15 {
+        let Ok((raw, next)) = crate::cstring(bytes, at) else { break };
+        text.push(crysirror_resource::text_stream::decode_shift_jis(raw, 1 << 16).unwrap_or_else(|_| String::from_utf8_lossy(raw).into_owned()));
+        at = next;
+    }
+    (words, text)
+}
+
 fn census(root: PathBuf, abi: u32, exe: &str) -> Result<()> {
     let storage = ReadOnly(root.clone());
     let seeds = (abi == 3)
@@ -59,6 +72,10 @@ fn census(root: PathBuf, abi: u32, exe: &str) -> Result<()> {
         if let Some(s) = seeds {
             s.decode(&name, &mut bytes)?;
         }
+        if std::env::var("CRYSIRROR_EXHIBIT_CENSUS_LIST").is_ok_and(|s| s == name) {
+            let head: Vec<String> = bytes.iter().take(0x120).map(|b| format!("{b:02x}")).collect();
+            println!("CENSUS_HEADER {}", head.join(" "));
+        }
         let mut script = Script::new(bytes, abi).with_context(|| name.clone())?;
         script.resident = seeds.map(|s| s.resident);
         let total = script.remaining;
@@ -73,10 +90,42 @@ fn census(root: PathBuf, abi: u32, exe: &str) -> Result<()> {
             };
             script.pc = pc;
             script.remaining = 1;
+            // CRYSIRROR_EXHIBIT_CENSUS_LIST=<name>: every record of one script.
+            if std::env::var("CRYSIRROR_EXHIBIT_CENSUS_LIST").is_ok_and(|s| s == name) {
+                let (words, text) = record_operands(&script.bytes, pc, header);
+                println!("CENSUS_LIST +{pc:#x} {op:#06x} {:#04x} {words:?} {text:?}", header >> 24);
+            }
             let row = rows.entry((op, selector)).or_default();
-            match script.next() {
-                Ok(_) => row.0[0] += 1,
+            // Composite records also parse every record of their expansion.
+            let parsed = script.next().and_then(|action| {
+                let inline = match action {
+                    crate::Action::Expand(records) => crate::inline_script(abi, script.resident, &records)?,
+                    crate::Action::ExpandFlags(records) => crate::inline_script_flags(abi, script.resident, &records)?,
+                    crate::Action::MidoriSay(_, _, _, explain) if !explain.is_empty() => {
+                        let records: Vec<_> = explain.into_iter().map(|i| i.record).collect();
+                        crate::inline_script_flags(abi, script.resident, &records)?
+                    }
+                    _ => return Ok(()),
+                };
+                let mut inline = inline;
+                while inline.remaining > 0 {
+                    let at = inline.pc;
+                    inline.next().with_context(|| format!("expansion record +{at:#x}"))?;
+                }
+                Ok(())
+            });
+            match parsed {
+                Ok(()) => row.0[0] += 1,
                 Err(e) => {
+                    // CRYSIRROR_EXHIBIT_CENSUS_SCRIPT=<name>: every rejection in one script.
+                    if std::env::var("CRYSIRROR_EXHIBIT_CENSUS_SCRIPT").is_ok_and(|s| s == name) {
+                        println!("CENSUS_SCRIPT {name}+{pc:#x} {op:#06x}: {e:#}");
+                    }
+                    // CRYSIRROR_EXHIBIT_CENSUS_DUMP (with DETAIL): each rejected record's operands.
+                    if detail == Some(op) && std::env::var_os("CRYSIRROR_EXHIBIT_CENSUS_DUMP").is_some() {
+                        let (words, text) = record_operands(&script.bytes, pc, header);
+                        println!("CENSUS_DUMP {name}+{pc:#x} {:#04x} {words:?} {text:?}: {e:#}", header >> 24);
+                    }
                     if detail == Some(op) {
                         let entry = details.entry(format!("{e:#}")).or_insert((0, format!("{name}+{pc:#x}")));
                         entry.0 += 1;

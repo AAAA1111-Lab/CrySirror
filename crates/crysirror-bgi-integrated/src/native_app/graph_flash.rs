@@ -20,7 +20,7 @@ const FLASH_STATUS_MISSING_CONTROL: i32 = 1;
 const FLASH_STATUS_LOAD_FAILURE: i32 = 2;
 const FLASH_STATUS_INVALID_BITMAP: i32 = 4;
 
-type RufflePlayer = Arc<Mutex<Player>>;
+pub(crate) type RufflePlayer = Arc<Mutex<Player>>;
 
 pub(crate) struct RuntimeFlashControl {
     pub(crate) width: i32,
@@ -156,26 +156,9 @@ impl RuntimeFlashRegistry {
         if let Some(descriptors) = &self.descriptors {
             return Ok(descriptors.clone());
         }
-
-        // The web cannot block on adapter/device creation; Flash controls
-        // fail to load there instead.
-        #[cfg(target_arch = "wasm32")]
-        return Err("Flash is not available in the web build".into());
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            let backends = wgpu::Backends::all();
-            let instance = create_wgpu_instance(backends, wgpu::BackendOptions::default(), None);
-            let (adapter, device, queue) = pollster::block_on(request_adapter_and_device(
-                backends,
-                &instance,
-                None,
-                wgpu::PowerPreference::HighPerformance,
-            ))
-            .map_err(|error| error.to_string())?;
-            let descriptors = Arc::new(Descriptors::new(instance, adapter, device, queue));
-            self.descriptors = Some(descriptors.clone());
-            Ok(descriptors)
-        }
+        let descriptors = new_descriptors()?;
+        self.descriptors = Some(descriptors.clone());
+        Ok(descriptors)
     }
 
     pub(crate) fn start(&mut self, bitmap: i32) -> i32 {
@@ -302,7 +285,29 @@ impl RuntimeFlashRegistry {
     }
 }
 
-fn capture_player_frame(player: &RufflePlayer) -> Option<DecodedImage> {
+/// A private wgpu device for offscreen Ruffle rendering; frames are read
+/// back and presented by the CrySirror host.
+pub(crate) fn new_descriptors() -> Result<Arc<Descriptors>, String> {
+    // The web cannot block on adapter/device creation; Flash controls
+    // fail to load there instead.
+    #[cfg(target_arch = "wasm32")]
+    return Err("Flash is not available in the web build".into());
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let backends = wgpu::Backends::all();
+        let instance = create_wgpu_instance(backends, wgpu::BackendOptions::default(), None);
+        let (adapter, device, queue) = pollster::block_on(request_adapter_and_device(
+            backends,
+            &instance,
+            None,
+            wgpu::PowerPreference::HighPerformance,
+        ))
+        .map_err(|error| error.to_string())?;
+        Ok(Arc::new(Descriptors::new(instance, adapter, device, queue)))
+    }
+}
+
+pub(crate) fn capture_player_frame(player: &RufflePlayer) -> Option<DecodedImage> {
     let mut player = player.lock().ok()?;
     player.render();
     let renderer =
@@ -339,7 +344,7 @@ fn synthetic_movie_url(resource: &str) -> String {
     format!("file:///bgi/{file_name}")
 }
 
-fn panic_message(payload: Box<dyn Any + Send>) -> String {
+pub(crate) fn panic_message(payload: Box<dyn Any + Send>) -> String {
     if let Some(message) = payload.downcast_ref::<&str>() {
         (*message).to_string()
     } else if let Some(message) = payload.downcast_ref::<String>() {

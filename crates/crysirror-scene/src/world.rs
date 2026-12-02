@@ -1118,7 +1118,7 @@ impl World {
                 // glTF models are drawn by the PBR path, not as flat triangles.
                 if matches!(
                     geometry,
-                    Geometry::Model { .. } | Geometry::Scene { .. } | Geometry::Terrain(_)
+                    Geometry::Model { .. } | Geometry::Scene { .. } | Geometry::Terrain(_) | Geometry::Lines { .. }
                 ) {
                     continue;
                 }
@@ -1163,7 +1163,7 @@ impl World {
 }
 pub fn geometry_data(g: &Geometry) -> (Vec<[f32; 3]>, Vec<u32>) {
     match g {
-        Geometry::Model { .. } | Geometry::Scene { .. } | Geometry::Terrain(_) => {
+        Geometry::Model { .. } | Geometry::Scene { .. } | Geometry::Terrain(_) | Geometry::Lines { .. } => {
             (Vec::new(), Vec::new())
         }
         Geometry::Triangles { vertices, indices } => (vertices.clone(), indices.clone()),
@@ -1193,5 +1193,6 @@ pub fn default_camera() -> Camera {
         fov_y_degrees: 50.,
         near: 0.1,
         far: 1000.,
+        orthographic: None,
     }
 }

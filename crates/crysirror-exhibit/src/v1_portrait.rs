@@ -107,7 +107,9 @@ pub(super) enum Command {
     EnterMany(Vec<Enter>),
     /// Character, effect and the 2011 leave flags (bit 0 fades while
     /// sliding, bit 1 slides 64 px instead of off the view).
-    Leave { cid: i32, effect: i32, flags: i32 },
+    /// 2011/late: slide and fade times (-1: the defaults) and the slide's
+    /// interpolation mode.
+    Leave { cid: i32, effect: i32, flags: i32, times: [i32; 2], mode: i32 },
     /// Ids (unused entries -1), flags; flag 0x1000000 (2011) selects every
     /// entered character.
     LeaveMany { ids: [i32; 5], flags: i32 },
@@ -119,7 +121,7 @@ pub(super) enum Command {
 }
 
 fn interpolation(mode: i32) -> Result<i32> {
-    ensure!((0..=3).contains(&mode), "unsupported ExHibit character move interpolation {mode}");
+    ensure!((0..=3).contains(&mode) || (100..=105).contains(&mode), "unsupported ExHibit character move interpolation {mode}");
     Ok(mode)
 }
 
@@ -189,7 +191,9 @@ impl Command {
             }
         };
         let flags = n(0)?;
-        ensure!(flags & !2 == 0, "unsupported ExHibit 2011 enter-characters flags {flags:#x}");
+        // Flag 1 (cmdEnterCharacters 0xd8f90.. ) enters each entry at once
+        // with effect 1 instead of the grouped 253 fade.
+        ensure!(flags & !3 == 0, "unsupported ExHibit 2011 enter-characters flags {flags:#x}");
         ensure!(flags & 2 == 0 || n(49)? < 0, "unsupported ExHibit 2011 enter-characters layer reference");
         let mut entries = Vec::new();
         for g in 0..6 {
@@ -203,7 +207,7 @@ impl Command {
                 body: n(b + 1)?,
                 face: n(b + 2)?,
                 pos: n(b + 3)?,
-                effect: 253,
+                effect: if flags & 1 != 0 { 1 } else { 253 },
                 slot: -1,
                 mode: n(b + 4)?,
                 param: n(b + 5)?,
@@ -220,9 +224,11 @@ impl Command {
         ensure!(f.len() == 7, "short ExHibit 2011 leave-character record");
         let n = |i: usize| number(f[i]);
         let flags = n(2)?;
-        ensure!(flags & !3 == 0 && n(3)? == -1 && n(4)? == -1 && n(5)? == 0 && f[6] == b"*",
+        // leaveEngine (0x3cb40): field 3 times the slide (else the fade
+        // time), field 4 the fade (else sreg 18), field 5 the slide mode.
+        ensure!(flags & !3 == 0 && n(3)? >= -1 && n(4)? >= -1 && f[6] == b"*",
             "unsupported ExHibit 2011 leave-character time, move or name");
-        Ok(Self::Leave { cid: n(0)?, effect: n(1)?, flags })
+        Ok(Self::Leave { cid: n(0)?, effect: n(1)?, flags, times: [n(3)?, n(4)?], mode: interpolation(n(5)?)? })
     }
 
     pub fn moving(words: &[i32]) -> Result<Self> {
@@ -242,7 +248,8 @@ impl Command {
         }))
     }
 
-    pub fn exec_group(words: &[i32], packed: bool) -> Result<Self> {
+    /// `late` moves interpolate with the late curves (modes 0..=5 as 100..).
+    pub fn exec_group(words: &[i32], packed: bool, late: bool) -> Result<Self> {
         ensure!(!words.is_empty(), "short ExHibit cmdExecMoveCharacters");
         let mut entries = Vec::new();
         if packed {
@@ -250,7 +257,8 @@ impl Command {
             for e in words[1..].chunks_exact(4) {
                 if e[0] >= 0 {
                     ensure!(e[3] >= 0, "unsupported ExHibit negative group move time");
-                    entries.push((e[0], e[1], interpolation(e[2])?, e[3] as u32));
+                    let mode = if late && (0..=5).contains(&e[2]) { e[2] + 100 } else { e[2] };
+                    entries.push((e[0], e[1], interpolation(mode)?, e[3] as u32));
                 }
             }
         }
@@ -320,6 +328,10 @@ pub(super) struct Portraits {
     profile: Profile,
     /// A 2011 enter waiting for the character whose place it takes.
     queued: Option<(usize, Enter)>,
+    /// cmdCorrectCharacter's stored offsets by (character, body); body
+    /// -12345 matches any body. A new entry without its own correction
+    /// pair takes the matching offset.
+    stored_corrections: BTreeMap<(i32, i32), [i32; 2]>,
 }
 
 pub(super) struct Cx<'a> {
@@ -402,11 +414,46 @@ fn old_pos(pos: i32, [w, h]: [u32; 2], [vw, vh]: [u32; 2], correction: [i32; 2])
 }
 
 impl Portraits {
+    /// Entered characters: id, body and native layer.
+    pub fn entered(&self) -> Vec<(i32, i32, u8)> {
+        self.actors.iter().filter_map(|(cid, a)| Some((*cid, a.body, a.layer?))).collect()
+    }
     pub fn active(&self, pc: usize) -> bool {
         self.phase.as_ref().is_some_and(|(p, _)| *p == pc) || self.queued.is_some_and(|(p, _)| p == pc)
     }
     pub fn for_2011() -> Self {
         Self { profile: Profile::Midori2011, ..Self::default() }
+    }
+
+    /// cmdCorrectCharacter (late 0x162620): `store` keeps the offset for
+    /// later entries (None removes it), `entered` sets an entered
+    /// character's enterCorrect pair (KEEP fields stay). Positions take it
+    /// at their next placement, as natively.
+    pub fn correct(&mut self, cid: i32, body: i32, offset: Option<[i32; 2]>, store: bool, entered: bool) {
+        if store {
+            match offset {
+                Some(o) => {
+                    self.stored_corrections.insert((cid, body), o);
+                }
+                None => {
+                    self.stored_corrections.remove(&(cid, body));
+                }
+            }
+        }
+        if entered && let Some(actor) = self.actors.get_mut(&cid).filter(|a| a.layer.is_some()) {
+            let [x, y] = offset.unwrap_or([0, 0]);
+            if x != KEEP {
+                actor.correction[0] = x;
+            }
+            if y != KEEP {
+                actor.correction[1] = y;
+            }
+        }
+    }
+
+    /// LocalPosCorrector::clear (flag 0x40000).
+    pub fn clear_corrections(&mut self) {
+        self.stored_corrections.clear();
     }
 
     fn body_correction(&self, catalog: &Catalog, cid: i32, body: i32) -> [i32; 2] {
@@ -478,7 +525,12 @@ impl Portraits {
         } else {
             16
         };
+        let stored = self.stored_corrections.get(&(e.cid, e.body))
+            .or_else(|| self.stored_corrections.get(&(e.cid, KEEP))).copied();
         let actor = self.actors.entry(e.cid).or_default();
+        if let Some(offset) = stored.filter(|_| actor.layer.is_none() && e.correction == [KEEP; 2]) {
+            actor.correction = offset;
+        }
         if e.correction[0] != KEEP {
             actor.correction[0] = e.correction[0];
         }
@@ -563,7 +615,7 @@ impl Portraits {
         match command {
             Command::Enter(e) => self.begin_enter(pc, vec![e], false, cx),
             Command::EnterMany(entries) => self.begin_enter(pc, entries, true, cx),
-            Command::Leave { cid, effect, flags } => self.begin_leave_flags(pc, cid, effect, flags, cx),
+            Command::Leave { cid, effect, flags, times, mode } => self.begin_leave_flags(pc, cid, effect, flags, times, mode, cx),
             Command::LeaveMany { ids, flags } => self.begin_leave_many(pc, ids, flags, cx),
             Command::Move(m) => self.begin_move(pc, m, cx),
             Command::PrepareGroup { ms, cid, pos, mode } => {
@@ -640,11 +692,12 @@ impl Portraits {
     }
 
     fn begin_leave(&mut self, pc: usize, cid: i32, effect: i32, cx: &mut Cx) -> Result<bool> {
-        self.begin_leave_flags(pc, cid, effect, 0, cx)
+        self.begin_leave_flags(pc, cid, effect, 0, [-1; 2], 0, cx)
     }
 
     /// leaveEngine; the 2011 engine (0x3cb40) slides over S18 by default.
-    fn begin_leave_flags(&mut self, pc: usize, cid: i32, effect: i32, flags: i32, cx: &mut Cx) -> Result<bool> {
+    #[allow(clippy::too_many_arguments)]
+    fn begin_leave_flags(&mut self, pc: usize, cid: i32, effect: i32, flags: i32, times: [i32; 2], mode: i32, cx: &mut Cx) -> Result<bool> {
         let Some(actor) = self.actors.get(&cid).copied() else { return Ok(true) };
         let Some(layer) = actor.layer else { return Ok(true) };
         let mut effect = effect;
@@ -654,15 +707,24 @@ impl Portraits {
             effect = 255;
         }
         let [vw, vh] = cx.view.map(|v| v as i32);
-        let ms = if cx.skip { 0 } else if self.profile == Profile::Midori2011 { cx.leave_ms } else { 400 };
+        let fade_ms = if times[1] >= 0 { times[1] as u32 } else { cx.leave_ms };
+        let ms = if cx.skip {
+            0
+        } else if times[0] >= 0 {
+            times[0] as u32
+        } else if self.profile == Profile::Midori2011 || times[1] >= 0 {
+            fade_ms
+        } else {
+            400
+        };
         if flags & 1 != 0 && matches!(effect, 31 | 33 | 35) {
             cx.animations.leave(Kind::Fade, CHANNEL, false);
-            cx.animations.begin(Spec::single(Kind::Fade, CHANNEL, layer, [0, 0], cx.leave_ms, 0), cx.panels, cx.now, cx.skip)?;
+            cx.animations.begin(Spec::single(Kind::Fade, CHANNEL, layer, [0, 0], fade_ms, 0), cx.panels, cx.now, cx.skip)?;
         }
         if flags & 2 != 0 && matches!(effect, 31 | 33 | 35) {
             let (origin, _) = cx.panels.rect(layer).context("unbound ExHibit character layer")?;
             let [dx, dy] = match effect { 31 => [-64, 0], 33 => [0, 64], _ => [64, 0] };
-            self.start_move(layer, [origin[0] + dx, origin[1] + dy], ms, 0, cx)?;
+            self.start_move(layer, [origin[0] + dx, origin[1] + dy], ms, mode, cx)?;
             self.phase = Some((pc, Phase::Settle { release: vec![layer], then: None, leave: vec![cid] }));
             return self.poll(cx);
         }
@@ -672,16 +734,16 @@ impl Portraits {
         match effect {
             9 => {
                 cx.animations.leave(Kind::Fade, CHANNEL, false);
-                cx.animations.begin(Spec::single(Kind::Fade, CHANNEL, layer, [0, 0], cx.leave_ms, 0), cx.panels, cx.now, cx.skip)?;
+                cx.animations.begin(Spec::single(Kind::Fade, CHANNEL, layer, [0, 0], fade_ms, 0), cx.panels, cx.now, cx.skip)?;
             }
             31 | 35 => {
                 let to = target(if effect == 31 { -1 } else { -2 }).context("ExHibit character leave position")?;
-                self.start_move(layer, to, ms, 0, cx)?;
+                self.start_move(layer, to, ms, mode, cx)?;
             }
             33 => {
                 let (origin, _) = cx.panels.rect(layer).context("unbound ExHibit character layer")?;
                 let _ = vw;
-                self.start_move(layer, [origin[0], vh], ms, 0, cx)?;
+                self.start_move(layer, [origin[0], vh], ms, mode, cx)?;
             }
             _ => {}
         }
@@ -689,8 +751,19 @@ impl Portraits {
         self.poll(cx)
     }
 
+    /// The characters cmdLeaveCharacters lists: every entered one with
+    /// 0x1000000, else the five ids.
+    pub fn leave_list(&self, ids: [i32; 5], flags: i32) -> Vec<i32> {
+        if flags & 0x100_0000 != 0 {
+            self.slots.iter().filter_map(|s| s.cid).collect()
+        } else {
+            ids.into_iter().filter(|c| *c >= 0).collect()
+        }
+    }
+
     fn begin_leave_many(&mut self, pc: usize, ids: [i32; 5], flags: i32, cx: &mut Cx) -> Result<bool> {
-        ensure!(flags & 0x200_0000 == 0, "unsupported ExHibit leave of characters with their draw slots");
+        // Bit 0x2000000 (draw slots) is resolved by the caller, which clears
+        // the draw characters of the listed ids (cmdLeaveCharacters 0x181150).
         let listed: Vec<i32> = if flags & 0x100_0000 != 0 {
             self.slots.iter().filter_map(|s| s.cid).collect()
         } else {

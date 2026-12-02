@@ -1,0 +1,13 @@
+[package]
+name = "crysirror-html"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+description = "Element trees with a CSS subset: cascade, block/inline layout, keyframe animation sampling and retained-layer painting for engines that draw their screen as HTML"
+
+[dependencies]
+anyhow = "1"
+serde.workspace = true
+serde_json.workspace = true

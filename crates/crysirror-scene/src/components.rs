@@ -218,6 +218,17 @@ pub struct AnimationState {
     /// depth and shadow passes. Intermediate values reveal integral sixteenths.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dither: Option<f32>,
+    /// Instance opacity (0..1). When set, even to 1, every material of the
+    /// instance multiplies its base alpha by it and draws in the sorted
+    /// blended stage with depth writes; a masked material keeps its cutoff
+    /// as an alpha test (`Material::blend_alpha_test`). Absent leaves the
+    /// materials as authored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opacity: Option<f32>,
+    /// `Material::tone_mapped` for every material of the instance; absent
+    /// keeps each material's own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tone_mapped: Option<bool>,
     #[serde(default)]
     pub layers: Vec<AnimationLayer>,
     /// State machine instance; when set, layers are derived from it.
@@ -267,6 +278,7 @@ pub const MAX_MORPH_WEIGHTS: usize = 1024;
 impl AnimationState {
     pub fn validate(&self) -> Result<()> {
         ensure!(self.dither.is_none_or(|v| v.is_finite() && (0. ..=1.).contains(&v)), "model dither outside [0,1]");
+        ensure!(self.opacity.is_none_or(|v| v.is_finite() && (0. ..=1.).contains(&v)), "model opacity outside [0,1]");
         ensure!(
             self.attach.as_ref().is_none_or(|n| !n.is_empty() && n.len() <= 256 && self.follow.is_some()),
             "animation attach needs a follow leader and a node name of at most 256 bytes"
@@ -799,6 +811,10 @@ pub enum Falloff {
     /// lights, and artist-tuned lights of older engines). Intensity is then
     /// the illuminance at the light's position.
     Exponent { exponent: f32 },
+    /// `(1 − d/r)^exponent` with no 1/d² term, linear in distance (the
+    /// punctual lights of WebGL engines without physical units).
+    /// Intensity is the illuminance at the light's position.
+    Linear { exponent: f32 },
 }
 /// Photometric unit of [`LightSpec::intensity`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -916,6 +932,12 @@ impl LightSpec {
             ensure!(
                 exponent.is_finite() && (0.01..=64.).contains(&exponent),
                 "invalid light falloff exponent"
+            );
+        }
+        if let Falloff::Linear { exponent } = self.falloff {
+            ensure!(
+                exponent.is_finite() && (0.0..=64.).contains(&exponent),
+                "invalid linear light falloff exponent"
             );
         }
         Ok(())

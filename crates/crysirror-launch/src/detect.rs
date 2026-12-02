@@ -6,6 +6,9 @@
 //! profile, and produces a typed engine resource plan. Only data is read;
 //! no native executable or external launcher script runs.
 mod majiro;
+mod cocos2d;
+mod tyrano;
+mod flash;
 mod minori;
 mod exhibit;
 mod renpy;
@@ -130,7 +133,14 @@ pub fn detect_source_with_entry(dir: &SourcePath, entry: Option<&str>) -> Result
     if let Some(entry) = explicit_exe {
         ensure!(!entry.contains(['/', '\\', ':']) && !entry.contains('\0'), "invalid executable name");
     }
-    let mut plan = detect_layout(dir, explicit_exe)?;
+    let movie = entry.filter(|s| s.to_ascii_lowercase().ends_with(".swf"));
+    let mut plan = match movie {
+        Some(movie) => {
+            let name = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "game".into());
+            flash::plan(dir, movie, &name)?
+        }
+        None => detect_layout(dir, explicit_exe)?,
+    };
     // Original engines clear the game screen to black before their first
     // draw; the authored-project default is a demo colour.
     if plan.project.get("background").is_none() {
@@ -155,7 +165,7 @@ pub fn detect_source_with_entry(dir: &SourcePath, entry: Option<&str>) -> Result
         inputs.insert(scoped(&mount.source));
     }
     let config = &plan.project["clients"][0]["config"];
-    for key in ["script", "scene", "gameexe", "executable"] {
+    for key in ["script", "scene", "gameexe", "executable", "movie"] {
         if let Some(path) = config[key].as_str() {
             if client_dir.join(path).is_file() {
                 inputs.insert(scoped(path));
@@ -231,6 +241,8 @@ fn detect_layout(dir: &SourcePath, explicit_exe: Option<&str>) -> Result<Plan> {
     if let Some(plan) = com3d2::detect(dir, &names, &name)? { return Ok(plan); }
     if let Some(plan) = cm3d2::detect(dir, &names, &name)? { return Ok(plan); }
     if let Some(plan) = renpy::detect(dir, &name)? { return Ok(plan); }
+    if let Some(plan) = cocos2d::detect(dir, &names, &name)? { return Ok(plan); }
+    if let Some(plan) = tyrano::detect(dir, &names, &name)? { return Ok(plan); }
     if let Some(plan) = exhibit::detect(dir, &names, &name)? { return Ok(plan); }
     if let Some(plan) = amanatsu::detect(dir, &names, &name)? { return Ok(plan); }
     if let Some(plan) = naughty_dog::detect(dir, &names, &name)? { return Ok(plan); }
@@ -379,6 +391,7 @@ fn detect_layout(dir: &SourcePath, explicit_exe: Option<&str>) -> Result<Plan> {
             }
         }
     }
+    if let Some(plan) = flash::detect(dir, &names, &name)? { return Ok(plan); }
     #[cfg(feature = "unity-player")]
     if let Some(plan) = unity::detect(dir, &names, &name, explicit_exe)? { return Ok(plan); }
     bail!("no supported game engine recognized in {}", dir.display())
@@ -1609,6 +1622,95 @@ mod tests {
         let names = vec!["日本語".into(), "ゲーム.EXE".into(), "テスト.xp3".into()];
         assert_eq!(with_ext(&names, "exe").count(), 1);
         assert_eq!(with_ext(&names, "xp3").count(), 1);
+    }
+
+    #[test]
+    fn swf_entries_and_unclaimed_folders_play_the_movie() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("intro.swf"), b"FWS\x0a....").unwrap();
+        std::fs::write(dir.path().join("main.swf"), b"CWS\x0a................").unwrap();
+        std::fs::write(dir.path().join("fake.swf"), b"not a movie at all, but larger").unwrap();
+        let plan = detect(dir.path()).unwrap();
+        assert_eq!(plan.engine, "Flash");
+        assert_eq!(plan.project["clients"][0]["config"], json!({"movie":"main.swf"}));
+        let source = SourcePath::local(dir.path());
+        let plan = detect_source_with_entry(&source, Some("intro.swf")).unwrap();
+        assert_eq!(plan.project["clients"][0]["config"], json!({"movie":"intro.swf"}));
+        assert_eq!(plan.project["name"], "intro");
+        assert!(detect_source_with_entry(&source, Some("fake.swf")).is_err());
+    }
+
+    #[test]
+    fn cocos2d_lua_projects_select_entry_frame_and_release() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path();
+        std::fs::create_dir_all(p.join("src")).unwrap();
+        std::fs::create_dir_all(p.join("runtime/win32")).unwrap();
+        std::fs::write(p.join("config.json"), br#"{"init_cfg":{"isLandscape":false,"name":"Plane","width":480,"height":800,"entry":"src/main.lua"}}"#).unwrap();
+        std::fs::write(p.join("src/main.lua"), b"local d = cc.Director:getInstance()\n").unwrap();
+        std::fs::write(p.join("runtime/win32/Cocos2d.lua"), b"cc = cc or {}\n").unwrap();
+        std::fs::write(p.join("runtime/win32/Runtime.exe"), b"MZ....Acocos2d-x 3.2\0....").unwrap();
+        let plan = detect(p).unwrap();
+        assert_eq!(plan.engine, "cocos2d-x");
+        assert_eq!(plan.project["canvas"], json!([480, 800]));
+        let c = &plan.project["clients"][0]["config"];
+        assert_eq!((c["version"].as_str(), c["entry"].as_str(), c["root"].as_str()), (Some("3.2"), Some("src/main.lua"), Some("")));
+        assert_eq!(c["search_paths"], json!(["runtime/win32"]));
+
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path();
+        std::fs::create_dir_all(p.join("Resources")).unwrap();
+        std::fs::write(p.join("Resources/Main.lua"), b"local s = CCScene:create()\nCCDirector:sharedDirector():runWithScene(s)\n").unwrap();
+        let plan = detect(p).unwrap();
+        let c = &plan.project["clients"][0]["config"];
+        assert_eq!((c["version"].as_str(), c["entry"].as_str(), c["root"].as_str()), (Some("2.2.6"), Some("Main.lua"), Some("Resources")));
+    }
+
+    /// A one-member stored zip.
+    fn stored_zip(name: &str, body: &[u8]) -> Vec<u8> {
+        let mut z = Vec::new();
+        let header = |sig: u32, z: &mut Vec<u8>| z.extend(sig.to_le_bytes());
+        header(0x0403_4b50, &mut z);
+        z.extend([20, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        z.extend((body.len() as u32).to_le_bytes());
+        z.extend((body.len() as u32).to_le_bytes());
+        z.extend((name.len() as u16).to_le_bytes());
+        z.extend([0, 0]);
+        z.extend(name.as_bytes());
+        z.extend(body);
+        let cd = z.len() as u32;
+        header(0x0201_4b50, &mut z);
+        z.extend([20, 0, 20, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        z.extend((body.len() as u32).to_le_bytes());
+        z.extend((body.len() as u32).to_le_bytes());
+        z.extend((name.len() as u16).to_le_bytes());
+        z.extend([0; 12]);
+        z.extend(0u32.to_le_bytes());
+        z.extend(name.as_bytes());
+        let cd_len = z.len() as u32 - cd;
+        header(0x0605_4b50, &mut z);
+        z.extend([0, 0, 0, 0, 1, 0, 1, 0]);
+        z.extend(cd_len.to_le_bytes());
+        z.extend(cd.to_le_bytes());
+        z.extend([0, 0]);
+        z
+    }
+
+    #[test]
+    fn quick_cocos2d_x_2_projects_use_the_fork_profile_and_frame() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path();
+        std::fs::create_dir_all(p.join("scripts")).unwrap();
+        std::fs::create_dir_all(p.join("res")).unwrap();
+        std::fs::write(p.join("scripts/main.lua"), b"CCLuaLoadChunksFromZIP(\"res/framework_precompiled.zip\")\nrequire(\"framework.init\")\n").unwrap();
+        std::fs::write(p.join("scripts/config.lua"), b"CONFIG_SCREEN_WIDTH  = 640\nCONFIG_SCREEN_HEIGHT = 960\nCONFIG_SCREEN_ORIENTATION = \"portrait\"\n").unwrap();
+        std::fs::write(p.join("res/framework_precompiled.zip"), stored_zip("framework.init", b"\x1bLJ\x01\x02....\x0aVERSION\x0a2.2.0....")).unwrap();
+        let plan = detect(p).unwrap();
+        assert_eq!(plan.project["canvas"], json!([640, 960]));
+        let c = &plan.project["clients"][0]["config"];
+        assert_eq!((c["binding"].as_str(), c["version"].as_str(), c["entry"].as_str()), (Some("quick"), Some("2.2.1"), Some("scripts/main.lua")));
+        assert_eq!(c["script_paths"], json!(["scripts"]));
+        assert_eq!(plan.profiles["cocos2d"]["profile"], json!("2.2.1-rc"));
     }
 
     #[test]

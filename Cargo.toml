@@ -94,6 +94,9 @@ members = [
     "crates/crysirror-lua",
     "crates/crysirror-python",
     "crates/crysirror-renpy",
+    "crates/crysirror-cocos2d",
+    "crates/crysirror-tyrano",
+    "crates/crysirror-html",
     "crates/crysirror-reallive-dll",
 ]
 exclude = [
@@ -114,6 +117,9 @@ crysirror-willplus = { path = "crates/crysirror-willplus" }
 crysirror-lua = { path = "crates/crysirror-lua" }
 crysirror-python = { path = "crates/crysirror-python" }
 crysirror-renpy = { path = "crates/crysirror-renpy" }
+crysirror-cocos2d = { path = "crates/crysirror-cocos2d" }
+crysirror-tyrano = { path = "crates/crysirror-tyrano" }
+crysirror-html = { path = "crates/crysirror-html" }
 crysirror-minori = { path = "crates/crysirror-minori" }
 crysirror-sugarpot = { path = "crates/crysirror-sugarpot" }
 crysirror-nsystem = { path = "crates/crysirror-nsystem" }

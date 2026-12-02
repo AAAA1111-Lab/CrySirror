@@ -116,6 +116,11 @@ pub enum Attenuation {
     Custom {
         points: Vec<[f32; 2]>,
     },
+    /// WebAudio/OpenAL inverse distance `min / (min + rolloff·(d − min))`,
+    /// `d` clamped to `[min, max]`: no cut-off beyond max.
+    InverseClamped {
+        rolloff: f32,
+    },
 }
 /// Mono point-source position, distance gain and opt-in direct Doppler.
 /// App can infer missing velocities from world poses; standalone Mixer cannot.
@@ -152,6 +157,22 @@ impl Default for Spatial {
     }
 }
 impl Spatial {
+    /// A positional source at `position` with an optional host distance law.
+    pub fn at(position: [f32; 3], distance: Option<crysirror_core::service::SpatialDistance>) -> Self {
+        use crysirror_core::service::SpatialDistanceModel as M;
+        let mut s = Spatial { position, ..Default::default() };
+        if let Some(d) = distance {
+            s.min_distance = d.min;
+            s.max_distance = d.max;
+            s.attenuation = match d.model {
+                M::InverseSquare => Attenuation::InverseSquare,
+                M::Linear => Attenuation::Linear,
+                M::Inverse => Attenuation::Inverse,
+                M::InverseClamped { rolloff } => Attenuation::InverseClamped { rolloff },
+            };
+        }
+        s
+    }
     pub fn validate(&self) -> Result<()> {
         ensure!(
             self.velocity.is_none_or(finite3),
@@ -170,6 +191,9 @@ impl Spatial {
             "invalid spatial audio distances"
         );
         ensure!(unit(self.occlusion), "audio occlusion must be 0..1");
+        if let Attenuation::InverseClamped { rolloff } = self.attenuation {
+            ensure!(rolloff.is_finite() && rolloff >= 0. && rolloff <= 1e6, "inverse distance rolloff");
+        }
         if let Attenuation::Custom { points } = &self.attenuation {
             ensure!(
                 (2..=64).contains(&points.len())
@@ -188,6 +212,11 @@ impl Spatial {
         Ok(())
     }
     pub fn gain_at(&self, distance: f32) -> f32 {
+        if let Attenuation::InverseClamped { rolloff } = self.attenuation {
+            let d = distance.clamp(self.min_distance, self.max_distance);
+            let den = self.min_distance + rolloff * (d - self.min_distance);
+            return if den > 0. { (self.min_distance / den).min(1.) } else { 1. };
+        }
         if distance <= self.min_distance {
             return 1.;
         }
@@ -207,6 +236,7 @@ impl Spatial {
                     p[0][1] + (p[1][1] - p[0][1]) * a
                 })
                 .unwrap_or(0.),
+            Attenuation::InverseClamped { .. } => unreachable!("handled above"),
         }
     }
 }
@@ -1669,6 +1699,10 @@ impl Mixer {
         }
         v.spec.spatial = spatial;
         Ok(())
+    }
+    /// A voice's positional parameters (None when stereo or gone).
+    pub fn spatial(&mut self, client: u32, h: VoiceHandle) -> Option<Spatial> {
+        self.voice(client, h).ok().and_then(|v| v.spec.spatial.clone())
     }
     /// Hold an initial one-shot clock during worker preparation. Replacement of
     /// an installed effect leaves its old source clock/effect running.
@@ -3238,5 +3272,20 @@ impl Mixer {
             sequence,
             new_client,
         })
+    }
+}
+
+#[cfg(test)]
+mod inverse_clamped_tests {
+    use super::*;
+
+    #[test]
+    fn webaudio_inverse_distance_clamps_without_a_cut_off() {
+        let s = Spatial::at([0.; 3], Some(crysirror_core::service::SpatialDistance { min: 200., max: 10000., model: crysirror_core::service::SpatialDistanceModel::InverseClamped { rolloff: 1. } }));
+        s.validate().unwrap();
+        assert_eq!(s.gain_at(100.), 1.);
+        assert!((s.gain_at(400.) - 0.5).abs() < 1e-6, "200 / (200 + 200)");
+        let far = s.gain_at(10000.);
+        assert!((far - 0.02).abs() < 1e-6 && s.gain_at(50000.) == far, "constant beyond max");
     }
 }

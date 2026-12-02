@@ -278,6 +278,25 @@ impl<T> ToonShading<T> {
     }
 }
 
+impl<T: Clone> Material<T> {
+    /// The material at an instance opacity (`AnimationState::opacity`):
+    /// alpha scaled, in the sorted blended stage with depth writes, a mask
+    /// cutoff kept as the blend alpha test.
+    pub fn faded(&self, opacity: f32) -> Self {
+        let mut m = self.clone();
+        m.base_color_factor[3] *= opacity.clamp(0., 1.);
+        if !m.alpha_mode.transparent() {
+            if m.alpha_mode == AlphaMode::Mask {
+                m.blend_alpha_test = m.alpha_cutoff;
+            }
+            m.alpha_mode = AlphaMode::Blend;
+            let cull_front = m.raster_queue.is_some_and(|q| q.cull_front);
+            m.raster_queue = Some(RasterQueue { order: 3000, depth_write: true, cull_front });
+        }
+        m
+    }
+}
+
 /// Authored draw order and Forward depth state. Queues through 2500 use
 /// the geometry stage and depth/normal prepass. Higher values draw in order
 /// in the transparent stage. Both submit to raster shadow maps.
@@ -317,10 +336,22 @@ pub struct Material<T = String> {
     pub raster_queue: Option<RasterQueue>,
     /// Alpha threshold for `mask`.
     pub alpha_cutoff: f32,
+    /// Transparent modes: fragments whose alpha is below this are discarded
+    /// before blending (an alpha test on a blended material, as WebGL
+    /// engines combine them); 0 disables it.
+    pub blend_alpha_test: f32,
     /// Disable back-face culling.
     pub double_sided: bool,
     /// Skip lighting; output base color.
     pub unlit: bool,
+    /// Take part in the view's tone mapping. False shows the shaded colour
+    /// as it is: exact for no/linear, Reinhard, Cineon and both ACES
+    /// operators (without auto exposure, grading or bloom); PBR Neutral and
+    /// the filmic curve still map it.
+    pub tone_mapped: bool,
+    /// Sample the base colour texture as linear values (a picture whose
+    /// bytes are already working-space values; WebGL `LinearEncoding`).
+    pub base_color_linear: bool,
     /// sRGB base color (+ alpha) texture asset.
     pub base_color_texture: Option<T>,
     /// glTF packed texture: roughness in G, metalness in B.
@@ -366,6 +397,9 @@ impl<T> Default for Material<T> {
             alpha_mode: AlphaMode::Opaque,
             raster_queue: None,
             alpha_cutoff: 0.5,
+            blend_alpha_test: 0.,
+            base_color_linear: false,
+            tone_mapped: true,
             double_sided: false,
             unlit: false,
             base_color_texture: None,

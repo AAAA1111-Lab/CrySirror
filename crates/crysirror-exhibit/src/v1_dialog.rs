@@ -6,14 +6,14 @@ use serde::Serialize;
 
 use crate::{profile::Resident, view_definitions};
 
-#[derive(Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub(super) struct Image {
     resource: i32,
     position: [i32; 2],
     name: Vec<u8>,
 }
 
-#[derive(Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub(super) struct Dialog {
     pub id: i32,
     count: i32,
@@ -121,5 +121,33 @@ impl DialogV3 {
             default_item,
             selection_parameters,
         })
+    }
+}
+
+impl DialogV3 {
+    /// A v1 RetouchDialogParam for the same modal flow; v1 layer ids are
+    /// native slots and the selection image is unused by userDialog.
+    pub fn from_v1(dialog: &Dialog) -> Self {
+        Self { dialog: dialog.clone(), default_item: -1, selection_parameters: [0; 2] }
+    }
+    /// The first button's return id, which system_dialog reports as IDYES.
+    pub fn first_button(&self) -> Option<i32> {
+        self.dialog.items.first().map(|i| i.resource)
+    }
+    /// RetouchDialogParam parts for the script-view dialog flow: layer
+    /// slot, background position and image, and (return id, position,
+    /// image) per button (late userDialog 0x1fecc0).
+    #[allow(clippy::type_complexity)]
+    pub fn id(&self) -> i32 {
+        self.dialog.id
+    }
+    pub fn parts(&self) -> (i32, [i32; 2], &[u8], Vec<(i32, [i32; 2], &[u8])>) {
+        let d = &self.dialog;
+        (
+            d.background.resource,
+            d.background.position,
+            &d.background.name,
+            d.items.iter().map(|i| (i.resource, i.position, i.name.as_slice())).collect(),
+        )
     }
 }

@@ -282,7 +282,7 @@ pub(super) fn prepare(
         looping,
         loop_passes: p.loop_passes,
         swap_channels: p.swap_channels,
-        spatial: p.spatial_position.map(|position| crate::mixer::Spatial { position, ..Default::default() }),
+        spatial: p.spatial_position.map(|position| crate::mixer::Spatial::at(position, p.spatial_distance)),
         loop_points,
         fade_in_ms: p.fade_ms,
         paused: p.paused,
@@ -735,14 +735,21 @@ impl ChannelAudio {
                 }
             }
             AudioRequest::SetChannelSpatial { channel, position } => {
-                let spatial = position.map(|position| crate::mixer::Spatial { position, ..Default::default() });
-                if let Some(spec) = &spatial {
-                    spec.validate()?;
-                }
                 if let Some(&handle) = self.voices.get(&(client, channel))
                     .filter(|h| self.mixer.is_playing(client, **h))
                 {
+                    // Moving keeps the voice's distance law.
+                    let spatial = position.map(|position| {
+                        let mut s = self.mixer.spatial(client, handle).unwrap_or_default();
+                        s.position = position;
+                        s
+                    });
+                    if let Some(spec) = &spatial {
+                        spec.validate()?;
+                    }
                     self.mixer.set_spatial(client, handle, spatial)?;
+                } else if let Some(position) = position {
+                    crate::mixer::Spatial { position, ..Default::default() }.validate()?;
                 }
             }
             AudioRequest::SetPan {

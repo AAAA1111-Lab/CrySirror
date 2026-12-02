@@ -146,6 +146,7 @@ impl Catalog {
             );
             Ok(Style {
                 ink: None,
+                ruby: None,
                 rect,
                 family: crysirror_resource::text_stream::decode_shift_jis(&font.family, 128)?,
                 font_px,

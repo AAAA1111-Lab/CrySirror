@@ -42,6 +42,12 @@ fn token(t: &mut std::slice::Iter<&[u8]>) -> Result<i32> {
 impl Program {
     /// Compile `raw` for a layer currently at `origin`.
     pub fn compile(raw: &[u8], origin: [i32; 2]) -> Result<Self> {
+        Self::compile_profile(raw, origin, false)
+    }
+
+    /// Late residents step items through sub_1022DC80 (sub_10094340), whose
+    /// modes 0..=5 are kept as 100..=105.
+    pub fn compile_profile(raw: &[u8], origin: [i32; 2], late: bool) -> Result<Self> {
         let parts: Vec<&[u8]> = raw.split(|b| *b == b'.').collect();
         let mut t = parts.iter();
         let mut cursor = origin;
@@ -58,7 +64,8 @@ impl Program {
                     let ms = u32::try_from(token(&mut t)?).context("negative ExHibit move step")?;
                     let delta = [token(&mut t)?, token(&mut t)?];
                     let mode = token(&mut t)?;
-                    ensure!((0..=3).contains(&mode), "unsupported ExHibit move program interpolation");
+                    ensure!((0..=if late { 5 } else { 3 }).contains(&mode), "unsupported ExHibit move program interpolation");
+                    let mode = if late { mode + 100 } else { mode };
                     if code == 3 {
                         let to = [cursor[0] + delta[0], cursor[1] + delta[1]];
                         items.push(Item::Move { ms, from: cursor, to, mode });
@@ -158,6 +165,9 @@ fn step(from: [i32; 2], to: [i32; 2], t: u32, ms: u32, mode: i32) -> [i32; 2] {
     // TmAsyncMove's first pass only records the start; no sample at t = 0.
     if t == 0 {
         return from;
+    }
+    if mode >= 100 {
+        return std::array::from_fn(|i| crate::panel_animation::late_move(mode - 100, from[i], to[i], t, ms));
     }
     let d = [i64::from(to[0] - from[0]), i64::from(to[1] - from[1])];
     let (t, ms) = (i64::from(t), i64::from(ms));

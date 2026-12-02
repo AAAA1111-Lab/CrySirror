@@ -29,71 +29,87 @@ pub(super) struct Draw {
     pub filter: u32,
     /// maskDraw (effect -1): the rule image number of a threshold reveal.
     pub mask: Option<i32>,
+    /// The resident's view (Midori 1024x576, late residents 1920x1080).
+    pub view: [u32; 2],
+    pub transition: crate::clip::Transition,
+    /// Flag 0x40000: without a rectangle, draw the retained one.
+    pub retain: bool,
 }
 
 impl Draw {
+    #[cfg(test)]
     pub fn full_canvas(flags: u8, args: &[i32]) -> Result<Self> {
+        Self::full_canvas_view(flags, args, VIEW, false)
+    }
+
+    /// The late cmdDraw (0x17ae40) reads the same words; its flag
+    /// 0x400000 asks UxAdvSystem::draw to resample a crop to the view, the
+    /// path the 2011 resident takes for any crop extent.
+    pub fn full_canvas_view(flags: u8, args: &[i32], view: [u32; 2], late: bool) -> Result<Self> {
         // cmdDraw effect -1 is maskDraw: rule image in word 14, zero offsets.
         if let [id, -1, 0, ms, 0, 0, 0, x, y, w, h, 0, 0, fw, mask, 0] = args {
             ensure!((0..=9999).contains(mask), "unsupported Midori rule image");
-            let mut d = Self::full_canvas(flags, &[*id, 9, 0, *ms, 0, 0, 0, *x, *y, *w, *h, -1, -1, *fw, 0, 0])?;
+            let mut d = Self::full_canvas_view(flags, &[*id, 9, 0, *ms, 0, 0, 0, *x, *y, *w, *h, -1, -1, *fw, 0, 0], view, late)?;
             d.mask = Some(*mask);
+            d.transition = crate::clip::Transition::Rule { mask: *mask };
+            d.duration = *ms as u64;
             return Ok(d);
         }
-        let [
-            id,
-            mode,
-            0,
-            ms,
-            0,
-            0,
-            0,
-            x,
-            y,
-            w,
-            h,
-            crop_flag,
-            ratio_y,
-            flags_word,
-            0,
-            0,
-        ] = args
-        else {
+        let [id, mode, param, ms, 0, 0, 0, x, y, w, h, crop_flag, ratio_y, flags_word, 0, 0] = args else {
             bail!("unsupported Midori background effect or crop");
         };
+        // Negative ids other than -1 (enterBackup) are colours: draw fills
+        // with the low 24 bits (0x...BBGGRR) whatever the high byte holds.
         ensure!(
-            flags == 0 && ((0..=9999).contains(id) || *id as u32 & 0xff00_0000 == 0x8000_0000),
+            flags == 0 && ((0..=if late { 99_999 } else { 9999 }).contains(id) || *id < -1),
             "unsupported Midori background operand"
         );
-        ensure!(
-            (*mode == 255 && *ms == 0) || (*mode == 9 && (1..=600_000).contains(ms)),
-            "unsupported Midori background effect or duration"
-        );
+        // TmAsyncDraw shares the v1 effect table (clip::Transition); a zero
+        // time draws at once whatever the effect.
+        ensure!((0..=600_000).contains(ms) && *mode >= 0, "unsupported Midori background effect or duration");
+        let transition = if *ms == 0 {
+            ensure!(*param == 0 || *mode == 9, "unsupported Midori background effect parameter");
+            crate::clip::Transition::Immediate
+        } else {
+            crate::clip::Transition::v1(*mode, *param)?
+        };
         ensure!(
             (*crop_flag, *ratio_y) == (-1, -1),
             "unsupported Midori background scale"
         );
-        // Flag 0x10000 keeps the clip rectangle; 0xcfc filters the CG.
-        ensure!(*flags_word as u32 & !0x1_0cfc == 0 && (*id >= 0 || *flags_word & 0xcfc == 0),
-            "unsupported Midori retained source rectangle");
-        let filter = *flags_word as u32 & 0xcfc;
+        // Flag 0x10000 keeps the clip rectangle, 0x40000 draws the retained
+        // source rectangle (this+4324) when the record gives none; 0xcfc
+        // filters the CG and is ignored for a colour.
+        let scale = late && *flags_word as u32 & 0x40_0000 != 0;
+        let flags_word = &((*flags_word as u32 & !if late { 0x40_0000 } else { 0 }) as i32);
+        ensure!(*flags_word as u32 & !0x5_0cfc == 0, "unsupported Midori retained source rectangle");
+        let retain = *flags_word as u32 & 0x4_0000 != 0;
+        let filter = if *id >= 0 { *flags_word as u32 & 0xcfc } else { 0 };
         let (crop, extent) = match (*x, *y, *w, *h) {
             (0, 0, 0, 0) => (None, None),
             (x, y, w, h)
                 if *id >= 0 && (0..=4096).contains(&x) && (0..=4096).contains(&y)
                     && (1..=4096).contains(&w) && (1..=4096).contains(&h) =>
             {
-                (Some([x, y]), (w as u32 != VIEW[0] || h as u32 != VIEW[1]).then_some([w, h]))
+                // Without flag 0x400000 the late draw still stretches the
+                // rectangle to the view (sub_102278D0 -> sub_10226670).
+                let resized = w as u32 != view[0] || h as u32 != view[1];
+                (Some([x, y]), resized.then_some([w, h]))
             }
             _ => bail!("unsupported Midori retained source rectangle"),
         };
+        ensure!(!retain || *id >= 0, "unsupported Midori retained rectangle for a colour");
+        ensure!(!scale || crop.is_some(), "unsupported late ExHibit scale flag without a crop");
         Ok(Self {
             crop,
             extent,
             filter,
             mask: None,
             id: *id,
-            duration: *ms as u64,
+            duration: transition.duration(*ms as u64),
+            view,
+            transition,
+            retain,
         })
     }
 
@@ -112,11 +128,13 @@ impl Draw {
         let read = storage.open_read(&path)?;
         let bytes = crysirror_resource::read_all(read.as_ref(), 16 << 20)?;
         let size = self.inspect(&bytes)?;
-        Ok(ImageInput::Encoded {
+        let alpha = bytes.get(28..32).is_some_and(|w| w != [0; 4]);
+        let input = ImageInput::Encoded {
             name,
             bytes: Arc::from(bytes),
             size,
-        })
+        };
+        Ok(if alpha { flatten(input, size) } else { input })
     }
 
     pub fn inspect(self, bytes: &[u8]) -> Result<[u32; 2]> {
@@ -128,12 +146,12 @@ impl Draw {
         }
         if let Some(point) = self.crop {
             ensure!(
-                depth[0] == 24 && dims_contain(size, point),
+                depth[0] == 24 && dims_contain(size, point, self.view),
                 "unsupported Midori retained CG source geometry"
             );
         } else {
             ensure!(
-                size == VIEW,
+                size == self.view,
                 "unsupported Midori full-canvas GYU background size"
             );
         }
@@ -149,12 +167,12 @@ impl Draw {
         registers[0] = self.id;
         registers[1] = 0x10000;
         if let Some([x, y]) = self.crop {
-            let [w, h] = self.extent.unwrap_or([VIEW[0] as i32, VIEW[1] as i32]);
+            let [w, h] = self.extent.unwrap_or([self.view[0] as i32, self.view[1] as i32]);
             registers[2..6].copy_from_slice(&[x, y, w, h]);
         }
         registers[8] = -1;
         registers[9] = -1;
-        registers[11] = (VIEW[0] | (VIEW[1] << 16)) as i32;
+        registers[11] = (self.view[0] | (self.view[1] << 16)) as i32;
         registers
     }
 }
@@ -165,25 +183,38 @@ fn raw_header(bytes: &[u8]) -> Result<[[u32; 2]; 2]> {
     let mode = u16::from_le_bytes([header[6], header[7]]);
     let depth = word(12);
     let size = [word(16), word(20)];
+    // Bytes 4..6 carry the late key flags; an alpha plane (word 28) is
+    // ignored by the 24-bit viewport draw (see `flatten`).
     ensure!(
         &header[..4] == b"GYU\x1a"
-            && header[4..6] == [0, 0]
             && matches!(mode, 0x0100 | 0x0400 | 0x0800)
             && word(8) != 0
             && size.into_iter().all(|side| (1..=4096).contains(&side))
             && word(24) > 0
-            && word(28) == 0
             && matches!((depth, word(32)), (8, 256) | (24, 0)),
         "unsupported Midori full-canvas opaque GYU background"
     );
     Ok([size, [depth, word(32)]])
 }
 
-fn dims_contain(size: [u32; 2], origin: [i32; 2]) -> bool {
+/// UxAdvSystem::draw copies a CG's colour into the 24-bit viewport; an
+/// alpha plane is not used, so decode over opaque black copying RGB only.
+fn flatten(input: ImageInput, size: [u32; 2]) -> ImageInput {
+    ImageInput::Solid { size, color: [0, 0, 0, 255] }.with_composite_layer(ImageCompositeLayer {
+        input: Box::new(input),
+        source: [0, 0, size[0] as i32, size[1] as i32],
+        destination: [0, 0],
+        clip: None,
+        opacity: 255,
+        math: ImageCompositeMath::CopyRgb,
+    })
+}
+
+fn dims_contain(size: [u32; 2], origin: [i32; 2], view: [u32; 2]) -> bool {
     (0..2).all(|axis| {
         origin[axis] >= 0
-            && size[axis] >= VIEW[axis]
-            && origin[axis] as u32 <= size[axis] - VIEW[axis]
+            && size[axis] >= view[axis]
+            && origin[axis] as u32 <= size[axis] - view[axis]
     })
 }
 
@@ -192,19 +223,20 @@ pub(super) fn crop_job(
     client: ClientId,
     source: Image,
     origin: [i32; 2],
+    view: [u32; 2],
 ) -> Result<ImageJob> {
     ensure!(
-        source.opaque() && dims_contain(source.size(), origin),
+        source.opaque() && dims_contain(source.size(), origin, view),
         "Midori crop outside retained background"
     );
     let [x, y] = origin;
     let input = ImageInput::Solid {
-        size: VIEW,
+        size: view,
         color: [0, 0, 0, 255],
     }
     .with_composite_layer(ImageCompositeLayer {
         input: Box::new(ImageInput::Resource(source)),
-        source: [x, y, VIEW[0] as i32, VIEW[1] as i32],
+        source: [x, y, view[0] as i32, view[1] as i32],
         destination: [0, 0],
         clip: None,
         opacity: 255,
@@ -230,11 +262,37 @@ struct Live {
     draw: Draw,
     frame: Frame,
     current: Option<[i32; 2]>,
+    /// enterClip's CG rectangle (this[649..652]) once a magnification
+    /// moved it; the layer then samples `source_asset` through UVs.
+    rect: Option<[i32; 4]>,
+    /// The published CG surface a magnification samples.
+    source_asset: Option<String>,
 }
 
 impl Live {
     fn input(&self) -> ImageInput {
+        if let (Some(rect), Some(source)) = (self.rect, self.source()) {
+            // The view shows the magnified rectangle resampled to the view.
+            let effects = json!([{"kind":"rect_resample_byte255","spec":{"source":rect,"size":self.draw.view}}]);
+            return ImageInput::Process {
+                input: Box::new(ImageInput::Resource(source)),
+                effects: Arc::from(serde_json::to_vec(&effects).unwrap_or_default()),
+            };
+        }
         input(self.draw, self.frame.shown.clone())
+    }
+
+    /// The CG surface (after surface filters) enterClip magnifies.
+    fn source(&self) -> Option<Image> {
+        self.frame.backing.clone().or_else(|| self.frame.shown.clone())
+    }
+
+    fn view_rect(&self) -> [i32; 4] {
+        self.rect.unwrap_or_else(|| {
+            let [x, y] = self.current.unwrap_or([0, 0]);
+            let [w, h] = self.draw.extent.unwrap_or([self.draw.view[0] as i32, self.draw.view[1] as i32]);
+            [x, y, w, h]
+        })
     }
 }
 
@@ -272,6 +330,20 @@ impl MoveCrop {
     }
 }
 
+impl MoveCrop {
+    /// The same record as cmdClip: a view-sized rectangle, waited for.
+    pub fn clip(&self) -> crate::midori_clip::Enter {
+        crate::midori_clip::Enter {
+            rect: [self.to[0], self.to[1], VIEW[0] as i32, VIEW[1] as i32],
+            ms: self.duration,
+            blur: 0,
+            mode: self.curve,
+            flags: 0,
+            leave: true,
+        }
+    }
+}
+
 struct Pan {
     motion: MoveCrop,
     start: u64,
@@ -303,7 +375,7 @@ impl Pan {
 fn input(draw: Draw, image: Option<Image>) -> ImageInput {
     image.map_or_else(
         || ImageInput::Solid {
-            size: VIEW,
+            size: draw.view,
             color: draw.solid(),
         },
         ImageInput::Resource,
@@ -394,14 +466,21 @@ impl Background {
         );
         let live = self.live.as_ref().context("Midori pan has no live CG")?;
         ensure!(live.draw.extent.is_none(), "unsupported Midori pan of a resampled crop");
-        let from = live.current.context("Midori pan has no retained CG crop")?;
+        let from = match live.rect {
+            Some([x, y, w, h]) => {
+                ensure!([w, h] == [live.draw.view[0] as i32, live.draw.view[1] as i32],
+                    "Midori pan from a magnified rectangle");
+                [x, y]
+            }
+            None => live.current.context("Midori pan has no retained CG crop")?,
+        };
         let source = live
             .frame
             .backing
             .clone()
             .context("Midori pan has no retained source")?;
         ensure!(
-            dims_contain(source.size(), motion.to),
+            dims_contain(source.size(), motion.to, live.draw.view),
             "Midori pan destination outside retained CG"
         );
         self.pending = Some(Pending::Panning(Pan {
@@ -416,13 +495,56 @@ impl Background {
         Ok(())
     }
 
+    /// The CG rectangle enterClip starts from (this[649..652]), or None
+    /// over a colour background.
+    pub fn clip_rect(&self) -> Option<[i32; 4]> {
+        let live = self.live.as_ref()?;
+        live.frame.shown.as_ref()?;
+        Some(live.view_rect())
+    }
+
+    /// True once a magnification left a rectangle other than the view.
+    pub fn magnified(&self) -> bool {
+        self.live.as_ref().is_some_and(|live| {
+            live.rect.is_some_and(|[_, _, w, h]| [w, h] != [live.draw.view[0] as i32, live.draw.view[1] as i32])
+        })
+    }
+
+    /// The published CG surface a magnification samples and its size.
+    pub fn clip_source(&mut self, host: &mut dyn HostServices, client: ClientId) -> Result<Option<(String, [u32; 2])>> {
+        ensure!(self.pending.is_none(), "Midori clip during a background operation");
+        let Some(live) = self.live.as_mut() else { return Ok(None) };
+        let Some(source) = live.source() else { return Ok(None) };
+        if live.frame.backing.is_none() {
+            let asset = live.asset.clone().context("missing Midori background asset")?;
+            return Ok(Some((asset, source.size())));
+        }
+        if live.source_asset.is_none() {
+            let path = host.publish_image_resource(client, LAYER, source.clone())?.path.relative().to_owned();
+            live.source_asset = Some(path);
+        }
+        Ok(Some((live.source_asset.clone().unwrap_or_default(), source.size())))
+    }
+
+    /// Record where a magnification settled.
+    pub fn set_clip_rect(&mut self, rect: [i32; 4]) {
+        if let Some(live) = self.live.as_mut() {
+            live.rect = Some(rect);
+        }
+    }
+
+    /// The asset the live background shows, if it is a CG.
+    pub fn live_asset(&self) -> Option<String> {
+        self.live.as_ref().and_then(|live| live.asset.clone())
+    }
+
     pub fn current_crop(&self) -> Option<[i32; 2]> {
         self.live.as_ref().and_then(|live| live.current)
     }
 
     pub fn issue(
         &mut self,
-        draw: Draw,
+        mut draw: Draw,
         host: &mut dyn HostServices,
         client: ClientId,
         worker: &TaskPool,
@@ -433,11 +555,18 @@ impl Background {
             registers.configured(),
             "missing Midori background register dimensions"
         );
-        if draw.duration != 0 {
-            ensure!(
-                self.live.is_some(),
-                "Midori background fade has no prior live background"
-            );
+        if draw.duration != 0 && self.live.is_none() {
+            // The viewport starts black: the first fade blends from black.
+            let black = Draw {
+                id: i32::MIN, duration: 0, crop: None, extent: None, filter: 0, mask: None,
+                transition: crate::clip::Transition::Immediate, retain: false, ..draw
+            };
+            let now = host.now_ms();
+            self.prepared(black, Frame::default(), host, client, registers, now)?;
+        }
+        if draw.retain && draw.crop.is_none() && let Some(live) = &self.live {
+            draw.crop = live.draw.crop;
+            draw.extent = live.draw.extent;
         }
         if draw.id < 0 {
             let now = host.now_ms();
@@ -481,7 +610,7 @@ impl Background {
                         let effects = if draw.filter != 0 {
                             let size = match &input {
                                 ImageInput::Encoded { size, .. } => *size,
-                                _ => VIEW,
+                                _ => draw.view,
                             };
                             serde_json::to_vec(&crate::clip::surface_filter(draw.filter, size)?.0)?
                         } else {
@@ -509,19 +638,19 @@ impl Background {
                     {
                         // A scaled or quarter-turned crop resamples to the view
                         // (0x8cab0); the rectangle is in unturned CG pixels.
-                        let [w, h] = draw.extent.unwrap_or([VIEW[0] as i32, VIEW[1] as i32]);
+                        let [w, h] = draw.extent.unwrap_or([draw.view[0] as i32, draw.view[1] as i32]);
                         let size = image.size();
                         let source = crate::clip::turned_crop(draw.filter, [x, y, w, h], [size[1], size[0]]);
                         let effects = serde_json::to_vec(&json!([{"kind":"rect_resample_byte255",
-                            "spec":{"source":source,"size":VIEW}}]))?;
+                            "spec":{"source":source,"size":draw.view}}]))?;
                         let job = host.image_metadata(client)?
                             .begin_process(ImageInput::Resource(image.clone()), Arc::from(effects))?;
                         self.pending = Some(Pending::Cropping(draw, image, job));
                         return Ok(false);
                     }
                     let backing = if let Some(origin) = draw.crop {
-                        if origin != [0, 0] || image.size() != VIEW {
-                            let crop = crop_job(host, client, image.clone(), origin)?;
+                        if origin != [0, 0] || image.size() != draw.view {
+                            let crop = crop_job(host, client, image.clone(), origin, draw.view)?;
                             self.pending = Some(Pending::Cropping(draw, image, crop));
                             return Ok(false);
                         }
@@ -605,7 +734,7 @@ impl Background {
                 .live
                 .as_ref()
                 .context("missing stable Midori back layer")?;
-            submit(host, client, paint(old.draw, old.asset.as_deref()))?;
+            submit(host, client, paint(old.draw, old.asset.as_deref()), old.draw.view)?;
         }
         release(host, client, scratch)
     }
@@ -638,6 +767,7 @@ impl Background {
                             release(host, client, live.asset.replace(path))?;
                             live.frame.shown = Some(image);
                             live.current = Some(target);
+                            live.rect = None;
                             return Ok(true);
                         }
                         release(host, client, pan.scratch.replace(path))?;
@@ -649,7 +779,7 @@ impl Background {
         if target != pan.shown || end && pan.scratch.is_some() {
             // At the endpoint republish from immutable source and roll the
             // scratch into committed state. No source is recropped in place.
-            pan.job = Some((target, crop_job(host, client, pan.source.clone(), target)?));
+            pan.job = Some((target, crop_job(host, client, pan.source.clone(), target, live.draw.view)?));
             return Ok(false);
         }
         Ok(end)
@@ -666,7 +796,7 @@ impl Background {
     ) -> Result<bool> {
         if let Some(image) = frame.shown.as_ref() {
             ensure!(
-                image.size() == VIEW && image.opaque(),
+                image.size() == draw.view && image.opaque(),
                 "invalid Midori opaque background"
             );
         }
@@ -685,6 +815,14 @@ impl Background {
         if draw.duration == 0 {
             self.commit(draw, frame, host, client, registers)?;
             Ok(false)
+        } else if let Some(command) = (draw.transition != crate::clip::Transition::Crossfade { steps: 16 })
+            .then(|| draw.transition.command(draw.duration, None)).flatten()
+        {
+            // Other TmAsyncDraw effects run as the shared screen transition.
+            host.submit_engine(client, 1, &serde_json::to_vec(&json!({"layers":[command]}))?)?;
+            self.commit(draw, frame, host, client, registers)?;
+            self.pending = Some(Pending::Rule(now + draw.duration));
+            Ok(true)
         } else {
             self.pending = Some(Pending::Fading(Fade {
                 draw,
@@ -723,7 +861,7 @@ impl Background {
                             .path
                             .relative()
                             .to_owned();
-                        if let Err(error) = submit(host, client, paint(fade.draw, Some(&path))) {
+                        if let Err(error) = submit(host, client, paint(fade.draw, Some(&path)), fade.draw.view) {
                             let _ = host.release_image_resource(client, &path);
                             return Err(error);
                         }
@@ -749,7 +887,7 @@ impl Background {
             // weight=step*16 is exactly that kernel on the shared byte path.
             let blend = from.with_composite_layer(ImageCompositeLayer {
                 input: Box::new(to),
-                source: [0, 0, VIEW[0] as i32, VIEW[1] as i32],
+                source: [0, 0, fade.draw.view[0] as i32, fade.draw.view[1] as i32],
                 destination: [0, 0],
                 clip: None,
                 opacity: 255,
@@ -776,7 +914,7 @@ impl Background {
         let asset = if let Some(image) = frame.shown.clone() {
             Some(publish(host, client, draw, image)?)
         } else {
-            submit(host, client, paint(draw, None))?;
+            submit(host, client, paint(draw, None), draw.view)?;
             None
         };
         let old = self.live.replace(Live {
@@ -784,11 +922,16 @@ impl Background {
             draw,
             frame,
             current: draw.crop,
+            rect: None,
+            source_asset: None,
         });
         if draw.id >= 0 {
             registers.change(Change::Experience(Bank::Cg, vec![draw.id]))?;
         }
-        release(host, client, old.and_then(|live| live.asset))?;
+        if let Some(old) = old {
+            release(host, client, old.asset)?;
+            release(host, client, old.source_asset)?;
+        }
         Ok(())
     }
 }
@@ -804,7 +947,7 @@ fn publish(
         .path
         .relative()
         .to_owned();
-    if let Err(error) = submit(host, client, paint(draw, Some(&path))) {
+    if let Err(error) = submit(host, client, paint(draw, Some(&path)), draw.view) {
         let _ = host.release_image_resource(client, &path);
         return Err(error);
     }
@@ -826,12 +969,12 @@ fn paint(draw: Draw, asset: Option<&str>) -> Value {
     }
 }
 
-fn submit(host: &mut dyn HostServices, client: ClientId, paint: Value) -> Result<()> {
+fn submit(host: &mut dyn HostServices, client: ClientId, paint: Value, view: [u32; 2]) -> Result<()> {
     host.submit_engine(
         client,
         1,
         &serde_json::to_vec(&json!({"layers":[{"op":"put","layer":{
-            "id": LAYER, "order": [0,0], "rect": [0,0,VIEW[0],VIEW[1]], "paint":paint,
+            "id": LAYER, "order": [0,0], "rect": [0,0,view[0],view[1]], "paint":paint,
         }}]}))?,
     )?;
     Ok(())
@@ -911,7 +1054,7 @@ mod tests {
             };
             let solid = opcode(0x80cafe07u32 as i32, 255, 0)?;
             let image = opcode(7, 255, 0)?;
-            assert!(opcode(8, 9, 0).is_err());
+            assert_eq!(opcode(8, 9, 0)?.duration, 0);
             assert!(opcode(8, 255, 1024).is_err());
             assert!(opcode(-1, 255, 0).is_err());
             assert!(owner.capture().is_none());
@@ -1024,12 +1167,13 @@ mod tests {
             let worker = TaskPool::new("background-fade-test", 1, 1)?;
             let client = ClientId(1);
             let deadline = Instant::now() + Duration::from_secs(10);
+            // A first fade blends from the native black viewport.
+            let mut black = Background::default();
             let fade = opcode_with_duration(7, 9, 0, 101)?;
-            assert!(
-                owner
-                    .issue(fade, &mut runtime.host, client, &worker, &mut regs)
-                    .is_err()
-            );
+            let side = TaskPool::new("background-first-fade", 1, 1)?;
+            assert!(black.issue(fade, &mut runtime.host, client, &side, &mut regs).is_ok());
+            assert!(black.live.is_some());
+            let mut regs = native_state_tests::fresh(3)?;
             let solid = opcode(0x80cafe07u32 as i32, 255, 0)?;
             owner.issue(solid, &mut runtime.host, client, &worker, &mut regs)?;
             runtime.host.submit_engine(

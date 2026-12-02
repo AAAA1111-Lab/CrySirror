@@ -3,6 +3,9 @@
 extern crate wgpu as bgi_wgpu;
 #[cfg(feature = "crysirror-host")]
 mod adapter;
+/// Standalone SWF movies on the embedded Ruffle player.
+#[cfg(all(feature = "crysirror-host", not(any(target_os = "vita", target_os = "horizon"))))]
+pub mod flash;
 #[cfg(all(target_os = "vita", feature = "vita-gxm"))]
 pub mod console;
 mod native_app;

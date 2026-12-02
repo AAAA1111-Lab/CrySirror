@@ -239,8 +239,19 @@ pub(super) struct Registers {
     integer_tables: [BTreeMap<i32, [i32; 8]>; 8],
     string_tables: [midori_string_db::Table; 8],
     windows_version: Option<[u8; 3]>,
+    /// isExistSaveData(0x111) and (0x11): liteStr2Value Q0/Q1.
+    native_saves: [bool; 2],
+    /// Select items present now as (native slot, item id), with the layer
+    /// table that resolves @isValidItem layer ids; refreshed by the VM.
+    pub(crate) valid_items: std::collections::BTreeSet<(i32, i32)>,
+    pub(crate) late_layers: bool,
 }
 impl Registers {
+    /// Native save presence for Q0/Q1; set by the native save owner.
+    #[allow(dead_code)]
+    pub fn set_native_saves(&mut self, exist: [bool; 2]) {
+        self.native_saves = exist;
+    }
     pub fn set_windows_version(&mut self, version: Option<[u8; 3]>) {
         self.windows_version = version;
     }
@@ -257,6 +268,9 @@ impl Registers {
             saved_flag2: self.saved_flag2,
             messages: self.messages.clone(),
             windows_version: self.windows_version,
+            native_saves: self.native_saves,
+            valid_items: self.valid_items.clone(),
+            late_layers: self.late_layers,
             ..Self::default()
         }
     }
@@ -479,6 +493,33 @@ impl Registers {
             *self.messages.entry(id as usize / 32).or_default() |= 1u32 << ((id as usize % 32) ^ 7);
         }
     }
+    /// RetouchResManager::clearCg/clearSound/clearScene: a counter below
+    /// the 0x7fffff00 ceiling returns to zero.
+    pub fn clear_experience(&mut self, bank: Bank, id: i32) -> Result<()> {
+        let l = self.limits.context("missing ExHibit experience capacity")?;
+        let capacity = match bank {
+            Bank::Cg => l.cg,
+            Bank::Sound => l.sound,
+            Bank::Scene => l.scene,
+        };
+        if (0..capacity as i64).contains(&i64::from(id)) {
+            let n = self.seen[bank as usize].entry(id).or_default();
+            if *n < 0x7fff_ff00 {
+                *n = 0;
+            }
+        }
+        Ok(())
+    }
+    pub fn clear_message(&mut self, id: i32) -> Result<()> {
+        let count = self.limits.context("missing ExHibit message capacity")?.messages.max(1);
+        if (0..count as i64).contains(&i64::from(id)) {
+            *self.messages.entry(id as usize / 32).or_default() &= !(1u32 << ((id as usize % 32) ^ 7));
+        }
+        Ok(())
+    }
+    pub fn experience(&mut self, bank: Bank, id: i32) -> Result<()> {
+        self.change(Change::Experience(bank, vec![id]))
+    }
     fn increment_experience(&mut self, bank: Bank, id: i32, capacity: usize) {
         if (id as usize) < capacity {
             let n = self.seen[bank as usize].entry(id).or_default();
@@ -504,6 +545,16 @@ impl Registers {
             .context("missing ExHibit register configuration")?;
         self.store(Value::Local(index), n, limits);
         Ok(())
+    }
+    /// letRegByString: store into an R/S/L register operand.
+    pub fn assign(&mut self, v: Value, n: i32) -> Result<()> {
+        let l = self.limits.context("missing ExHibit register configuration")?;
+        match v {
+            Value::Local(i) => self.set_normal(i, n),
+            Value::System(i) => self.set_system(i, n),
+            Value::RelativeSystem(i) => self.set_system(self.relative(i, l), n),
+            other => bail!("unsupported ExHibit register assignment target {other:?}"),
+        }
     }
     pub fn set_system(&mut self, index: i32, n: i32) -> Result<()> {
         let l = self
@@ -537,6 +588,16 @@ impl Registers {
         }
         self.sys = words.into_iter().enumerate().filter(|&(_, value)| value != 0)
             .map(|(index, value)| (index as i32, value)).collect();
+        Ok(())
+    }
+    /// loadEngine's FCReg/FCStrReg read replaces both scenario banks; the
+    /// LocalHolder overlay belongs to the abandoned liteExec frame.
+    pub fn load_v1_body(&mut self, normal: Vec<i32>, strings: Vec<Vec<u8>>) -> Result<()> {
+        let l = self.limits.context("missing ExHibit register configuration")?;
+        ensure!(normal.len() == l.regs && strings.len() == l.strings, "invalid ExHibit save bank dimensions");
+        self.local.clear();
+        self.normal = normal.into_iter().enumerate().filter(|&(_, v)| v != 0).map(|(i, v)| (i as i32, v)).collect();
+        self.strings = strings.into_iter().enumerate().filter(|(_, v)| !v.is_empty()).map(|(i, v)| (i as i32, v)).collect();
         Ok(())
     }
     // FCRegItem returns element zero for an invalid ordinary/system index.
@@ -587,6 +648,11 @@ impl Registers {
         );
         let native = name.bytes().map(|b| if b == b'/' { b'\\' } else { b }).collect();
         self.scenario_loaded_native(native)
+    }
+
+    #[cfg(test)]
+    pub fn set_text_for_test(&mut self, i: i32, text: &[u8]) {
+        self.strings.insert(i, text.to_vec());
     }
 
     pub fn scenario_loaded_native(&mut self, native: Vec<u8>) -> Result<()> {
@@ -1009,9 +1075,22 @@ pub(super) fn syscall(raw: &[u8]) -> Result<crate::Action> {
     let mut fields = raw.splitn(4, |b| *b == b',');
     let mut next_integer = || crate::native_numbers::integer(fields.next().unwrap_or_default());
     let code = next_integer();
-    let _result_register = next_integer();
+    let result_register = next_integer();
     let count = next_integer();
     let tail = fields.next().unwrap_or_default();
+    match code {
+        2 => {
+            // load(x, y): -12345 keeps the definition's background position.
+            let args = crate::v1_services::args(tail, count, false)?;
+            let n = |i: usize| args.get(i).map_or(-12345, |v| crate::native_numbers::integer(v));
+            return Ok(crate::Action::V1LoadScreen { result: result_register, at: [n(0), n(1)] });
+        }
+        3 => return Ok(crate::Action::V1Restart),
+        24 => return Ok(crate::Action::V1ExecLoad),
+        // system_dialog(4) confirms, then ShellExecute opens the remainder.
+        25 => return Ok(crate::Action::V1OpenUrl(tail.to_vec())),
+        _ => {}
+    }
     if matches!(code, 0 | 1) {
         // liteLoadTitle selects entry name 1, liteLoadExit selects 0.
         return Ok(crate::Action::LoadV1Entry(usize::from(code == 0)));

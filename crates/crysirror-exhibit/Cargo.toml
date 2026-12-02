@@ -9,6 +9,7 @@ rust-version.workspace = true
 [dependencies]
 anyhow.workspace = true
 crysirror-core.workspace = true
+crysirror-image.workspace = true
 crysirror-resource.workspace = true
 crysirror-runtime.workspace = true
 crysirror-tasks.workspace = true

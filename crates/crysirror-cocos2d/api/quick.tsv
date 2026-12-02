@@ -1,0 +1,2907 @@
+# class	kind	name	profiles	value
+	c	ACCELERATE_EVENT	100-104	5
+	c	ANIMATION_LOOP_BACK	97-99	1
+	c	ANIMATION_LOOP_FRONT	97-99	0
+	c	ANIMATION_MAX	97-99	2
+	c	ANIMATION_NO_LOOP	97-99	-3
+	c	ANIMATION_TO_LOOP_BACK	97-99	-1
+	c	ANIMATION_TO_LOOP_FRONT	97-99	-2
+	c	ATTACH_EMPTY_NODE	101-104	0
+	c	ATTACH_RENDER_NODE	101-104	1
+	c	BRIGHT_HIGHLIGHT	101-104	1
+	c	BRIGHT_NONE	101-104	-1
+	c	BRIGHT_NORMAL	101-104	0
+	c	Back_EaseIn	97	25
+	c	Back_EaseInOut	97	27
+	c	Back_EaseOut	97	26
+	c	Bounce_EaseIn	97	28
+	c	Bounce_EaseInOut	97	30
+	c	Bounce_EaseOut	97	29
+	c	CCControlEventTouchCancel	97-104	1 << 7
+	c	CCControlEventTouchDown	97-104	1 << 0
+	c	CCControlEventTouchDragEnter	97-104	1 << 3
+	c	CCControlEventTouchDragExit	97-104	1 << 4
+	c	CCControlEventTouchDragInside	97-104	1 << 1
+	c	CCControlEventTouchDragOutside	97-104	1 << 2
+	c	CCControlEventTouchUpInside	97-104	1 << 5
+	c	CCControlEventTouchUpOutside	97-104	1 << 6
+	c	CCControlEventValueChanged	97-104	1 << 8
+	c	CCControlStateDisabled	97-104	1 << 2
+	c	CCControlStateHighlighted	97-104	1 << 1
+	c	CCControlStateNormal	97-104	1 << 0
+	c	CCControlStateSelected	97-104	1 << 3
+	c	CCStoreReceiptVerifyModeDevice	98-104	1
+	c	CCStoreReceiptVerifyModeNone	98-104	0
+	c	CCStoreReceiptVerifyModeServer	98-104	2
+	c	CCStoreReceiptVerifyStatusInvalidReceipt	98-104	-4
+	c	CCStoreReceiptVerifyStatusInvalidResult	98-104	-2
+	c	CCStoreReceiptVerifyStatusNone	98-104	-1
+	c	CCStoreReceiptVerifyStatusOK	98-104	0
+	c	CCStoreReceiptVerifyStatusRequestFailed	98-104	-3
+	c	CCStoreReceiptVerifyStatusUnknownError	98-104	-5
+	c	CCTMXOrientationHex	97-104	1
+	c	CCTMXOrientationIso	97-104	2
+	c	CCTMXOrientationOrtho	97-104	0
+	c	CHECKBOX_STATE_EVENT_SELECTED	101-104	0
+	c	CHECKBOX_STATE_EVENT_UNSELECTED	101-104	1
+	c	CLEANUP_EVENT	99	kCCNodeOnCleanup
+	c	COMPLETE	98-99	1
+	c	CS_DISPLAY_ARMATURE	98-99	1
+	c	CS_DISPLAY_MAX	98-99	3
+	c	CS_DISPLAY_PARTICLE	98-99	2
+	c	CS_DISPLAY_SHADER	98	3
+	c	CS_DISPLAY_SPRITE	98-99	0
+	c	Circ_EaseIn	97	19
+	c	Circ_EaseInOut	97	21
+	c	Circ_EaseOut	97	20
+	c	Cubic_EaseIn	97	7
+	c	Cubic_EaseInOut	97	9
+	c	Cubic_EaseOut	97	8
+	c	DAMPED_ROTARY_SPRING	103-104	6
+	c	DAMPED_SPRING	103-104	5
+	c	DEFAULT	101-104	ATTACH_EMPTY_NODE
+	c	ENTER_FRAME_EVENT	99	kCCNodeOnEnterFrame
+	c	ENTER_SCENE_EVENT	99	kCCNodeOnEnter
+	c	ENTER_TRANSITION_DID_FINISH_EVENT	99	kCCNodeOnEnterTransitionDidFinish
+	c	EXIT_SCENE_EVENT	99	kCCNodeOnExit
+	c	EXIT_TRANSITION_DID_START_EVENT	99	kCCNodeOnExitTransitionDidStart
+	c	Elastic_EaseIn	97	22
+	c	Elastic_EaseInOut	97	24
+	c	Elastic_EaseOut	97	23
+	c	Expo_EaseIn	97	16
+	c	Expo_EaseInOut	97	18
+	c	Expo_EaseOut	97	17
+	c	GEAR_JOINT	103-104	9
+	c	GL_DST_ALPHA	97-104	772
+	c	GL_DST_COLOR	97-104	774
+	c	GL_ONE	97-104	1
+	c	GL_ONE_MINUS_DST_ALPHA	97-104	773
+	c	GL_ONE_MINUS_DST_COLOR	97-104	775
+	c	GL_ONE_MINUS_SRC_ALPHA	97-104	771
+	c	GL_ONE_MINUS_SRC_COLOR	97-104	769
+	c	GL_SRC_ALPHA	97-104	770
+	c	GL_SRC_COLOR	97-104	768
+	c	GL_ZERO	97-104	0
+	c	GROOVE_JOINT	103-104	4
+	c	KEYPAD_EVENT	100-104	6
+	c	LAYOUT_ABSOLUTE	101-104	0
+	c	LAYOUT_CLIPPING_SCISSOR	101-104	1
+	c	LAYOUT_CLIPPING_STENCIL	101-104	0
+	c	LAYOUT_COLOR_GRADIENT	101-104	2
+	c	LAYOUT_COLOR_NONE	101-104	0
+	c	LAYOUT_COLOR_SOLID	101-104	1
+	c	LAYOUT_LINEAR_HORIZONTAL	101-104	2
+	c	LAYOUT_LINEAR_VERTICAL	101-104	1
+	c	LAYOUT_PARAMETER_LINEAR	101-104	1
+	c	LAYOUT_PARAMETER_NONE	101-104	0
+	c	LAYOUT_PARAMETER_RELATIVE	101-104	2
+	c	LAYOUT_RELATIVE	101-104	3
+	c	LINEAR_GRAVITY_BOTTOM	101-104	4
+	c	LINEAR_GRAVITY_CENTER_HORIZONTAL	101-104	6
+	c	LINEAR_GRAVITY_CENTER_VERTICAL	101-104	5
+	c	LINEAR_GRAVITY_LEFT	101-104	1
+	c	LINEAR_GRAVITY_NONE	101-104	0
+	c	LINEAR_GRAVITY_RIGHT	101-104	3
+	c	LINEAR_GRAVITY_TOP	101-104	2
+	c	LISTVIEW_GRAVITY_BOTTOM	101-104	4
+	c	LISTVIEW_GRAVITY_CENTER_HORIZONTAL	101-104	2
+	c	LISTVIEW_GRAVITY_CENTER_VERTICAL	101-104	5
+	c	LISTVIEW_GRAVITY_LEFT	101-104	0
+	c	LISTVIEW_GRAVITY_RIGHT	101-104	1
+	c	LISTVIEW_GRAVITY_TOP	101-104	3
+	c	LISTVIEW_ONSELECTEDITEM_END	101-104	1
+	c	LISTVIEW_ONSELECTEDITEM_START	101-104	0
+	c	LOOP_COMPLETE	98-99	2
+	c	Linear	97	0
+	c	LoadingBarTypeLeft	101-104	0
+	c	LoadingBarTypeRight	101-104	1
+	c	MENU_ITEM_CLICKED_EVENT	100-104	4
+	c	NODE_ENTER_FRAME_EVENT	100-104	1
+	c	NODE_EVENT	100-104	0
+	c	NODE_TOUCH_CAPTURE_EVENT	100-104	3
+	c	NODE_TOUCH_EVENT	100-104	2
+	c	PAGEVIEW_EVENT_TURNING	101-104	0
+	c	PAGEVIEW_TOUCHLEFT	101-104	0
+	c	PAGEVIEW_TOUCHRIGHT	101-104	1
+	c	PIN_JOINT	103-104	1
+	c	PIVOT_JOINT	103-104	3
+	c	POSITION_ABSOLUTE	101-104	0
+	c	POSITION_PERCENT	101-104	1
+	c	Quad_EaseIn	97	4
+	c	Quad_EaseInOut	97	6
+	c	Quad_EaseOut	97	5
+	c	Quart_EaseIn	97	10
+	c	Quart_EaseInOut	97	12
+	c	Quart_EaseOut	97	11
+	c	Quint_EaseIn	97	13
+	c	Quint_EaseInOut	97	15
+	c	Quint_EaseOut	97	14
+	c	RATCHET_JOINT	103-104	8
+	c	RELATIVE_ALIGN_NONE	101-104	0
+	c	RELATIVE_ALIGN_PARENT_BOTTOM_CENTER_HORIZONTAL	101-104	8
+	c	RELATIVE_ALIGN_PARENT_LEFT_BOTTOM	101-104	7
+	c	RELATIVE_ALIGN_PARENT_LEFT_CENTER_VERTICAL	101-104	4
+	c	RELATIVE_ALIGN_PARENT_RIGHT_BOTTOM	101-104	9
+	c	RELATIVE_ALIGN_PARENT_RIGHT_CENTER_VERTICAL	101-104	6
+	c	RELATIVE_ALIGN_PARENT_TOP_CENTER_HORIZONTAL	101-104	2
+	c	RELATIVE_ALIGN_PARENT_TOP_LEFT	101-104	1
+	c	RELATIVE_ALIGN_PARENT_TOP_RIGHT	101-104	3
+	c	RELATIVE_CENTER_IN_PARENT	101-104	5
+	c	RELATIVE_LOCATION_ABOVE_CENTER	101-104	11
+	c	RELATIVE_LOCATION_ABOVE_LEFTALIGN	101-104	10
+	c	RELATIVE_LOCATION_ABOVE_RIGHTALIGN	101-104	12
+	c	RELATIVE_LOCATION_BELOW_CENTER	101-104	20
+	c	RELATIVE_LOCATION_BELOW_LEFTALIGN	101-104	19
+	c	RELATIVE_LOCATION_BELOW_RIGHTALIGN	101-104	21
+	c	RELATIVE_LOCATION_LEFT_OF_BOTTOMALIGN	101-104	15
+	c	RELATIVE_LOCATION_LEFT_OF_CENTER	101-104	14
+	c	RELATIVE_LOCATION_LEFT_OF_TOPALIGN	101-104	13
+	c	RELATIVE_LOCATION_RIGHT_OF_BOTTOMALIGN	101-104	18
+	c	RELATIVE_LOCATION_RIGHT_OF_CENTER	101-104	17
+	c	RELATIVE_LOCATION_RIGHT_OF_TOPALIGN	101-104	16
+	c	RICH_CUSTOM	101-104	2
+	c	RICH_IMAGE	101-104	1
+	c	RICH_TEXT	101-104	0
+	c	ROTARY_LIMIT	103-104	7
+	c	SCROLLVIEW_DIR_BOTH	101-104	3
+	c	SCROLLVIEW_DIR_HORIZONTAL	101-104	2
+	c	SCROLLVIEW_DIR_NONE	101-104	0
+	c	SCROLLVIEW_DIR_VERTICAL	101-104	1
+	c	SCROLLVIEW_EVENT_BOUNCE_BOTTOM	101-104	6
+	c	SCROLLVIEW_EVENT_BOUNCE_LEFT	101-104	7
+	c	SCROLLVIEW_EVENT_BOUNCE_RIGHT	101-104	8
+	c	SCROLLVIEW_EVENT_BOUNCE_TOP	101-104	5
+	c	SCROLLVIEW_EVENT_SCROLLING	101-104	4
+	c	SCROLLVIEW_EVENT_SCROLL_TO_BOTTOM	101-104	1
+	c	SCROLLVIEW_EVENT_SCROLL_TO_LEFT	101-104	2
+	c	SCROLLVIEW_EVENT_SCROLL_TO_RIGHT	101-104	3
+	c	SCROLLVIEW_EVENT_SCROLL_TO_TOP	101-104	0
+	c	SIMPLE_MOTOR	103-104	10
+	c	SINGLE_FRAME	97-99	-4
+	c	SIZE_ABSOLUTE	101-104	0
+	c	SIZE_PERCENT	101-104	1
+	c	SLIDER_PERCENTCHANGED	101-104	0
+	c	SLIDE_JOINT	103-104	2
+	c	START	98-99	0
+	c	Sine_EaseIn	97	1
+	c	Sine_EaseInOut	97	2
+	c	Sine_EaseOut	97	3
+	c	TEXTFIELD_EVENT_ATTACH_WITH_IME	101-104	0
+	c	TEXTFIELD_EVENT_DELETE_BACKWARD	101-104	3
+	c	TEXTFIELD_EVENT_DETACH_WITH_IME	101-104	1
+	c	TEXTFIELD_EVENT_INSERT_TEXT	101-104	2
+	c	TMXLayerAttribBase64	97-104	1 << 1
+	c	TMXLayerAttribGzip	97-104	1 << 2
+	c	TMXLayerAttribNone	97-104	1 << 0
+	c	TMXLayerAttribZlib	97-104	1 << 3
+	c	TMXPropertyLayer	97-104	2
+	c	TMXPropertyMap	97-104	1
+	c	TMXPropertyNone	97-104	0
+	c	TMXPropertyObject	97-104	4
+	c	TMXPropertyObjectGroup	97-104	3
+	c	TMXPropertyTile	97-104	5
+	c	TOUCH_EVENT_BEGAN	101-104	0
+	c	TOUCH_EVENT_CANCELED	101-104	3
+	c	TOUCH_EVENT_ENDED	101-104	2
+	c	TOUCH_EVENT_MOVED	101-104	1
+	c	TWEEN_EASING_MAX	97	10000
+	c	TWEEN_EASING_MIN	97	-1
+	c	UI_TEX_TYPE_LOCAL	101-104	0
+	c	UI_TEX_TYPE_PLIST	101-104	1
+	c	UNKNOWN	103-104	0
+	c	WidgetTypeContainer	101-104	1
+	c	WidgetTypeWidget	101-104	0
+	c	kCCDirectorProjection2D	97-104	0
+	c	kCCDirectorProjection3D	97-104	1
+	c	kCCDirectorProjectionCustom	97-104	2
+	c	kCCDirectorProjectionDefault	97-104	kCCDirectorProjection3D
+	c	kCCFlipedAll	97-104	(kCCTMXTileHorizontalFlag|kCCTMXTileVerticalFlag|kCCTMXTileDiagonalFlag)
+	c	kCCFlippedMask	97-104	~(kCCFlipedAll)
+	c	kCCHTTPRequestAcceptEncodingDeflate	97-104	2
+	c	kCCHTTPRequestAcceptEncodingGzip	97-104	1
+	c	kCCHTTPRequestAcceptEncodingIdentity	97-104	0
+	c	kCCHTTPRequestMethodGET	97-104	0
+	c	kCCHTTPRequestMethodPOST	97-104	1
+	c	kCCHTTPRequestStateCancelled	97-104	4
+	c	kCCHTTPRequestStateCleared	97-104	1
+	c	kCCHTTPRequestStateCompleted	97-104	3
+	c	kCCHTTPRequestStateFailed	97-104	5
+	c	kCCHTTPRequestStateIdle	97-104	0
+	c	kCCHTTPRequestStateInProgress	97-104	2
+	c	kCCImageFormatJPEG	97-99	0
+	c	kCCImageFormatPNG	97-99	1
+	c	kCCLabelAutomaticWidth	97-104	-1
+	c	kCCMenuStateTrackingTouch	97-99	1
+	c	kCCMenuStateWaiting	97-99	0
+	c	kCCNetworkStatusNotReachable	97-104	0
+	c	kCCNetworkStatusReachableViaWWAN	97-104	2
+	c	kCCNetworkStatusReachableViaWiFi	97-104	1
+	c	kCCNodeOnCleanup	99	5
+	c	kCCNodeOnEnter	99	1
+	c	kCCNodeOnEnterFrame	99	6
+	c	kCCNodeOnEnterTransitionDidFinish	99	3
+	c	kCCNodeOnExit	99	2
+	c	kCCNodeOnExitTransitionDidStart	99	4
+	c	kCCPositionTypeFree	97-104	0
+	c	kCCPositionTypeGrouped	97-104	2
+	c	kCCPositionTypeRelative	97-104	1
+	c	kCCProgressTimerTypeBar	97-104	1
+	c	kCCProgressTimerTypeRadial	97-104	0
+	c	kCCScrollViewDirectionBoth	99-104	2
+	c	kCCScrollViewDirectionHorizontal	99-104	0
+	c	kCCScrollViewDirectionNone	99-104	-1
+	c	kCCScrollViewDirectionVertical	99-104	1
+	c	kCCTMXTileDiagonalFlag	97-104	536870912
+	c	kCCTMXTileHorizontalFlag	97-104	2147483648
+	c	kCCTMXTileVerticalFlag	97-104	1073741824
+	c	kCCTableViewFillBottomUp	99-104	1
+	c	kCCTableViewFillTopDown	99-104	0
+	c	kCCTextAlignmentCenter	97-104	1
+	c	kCCTextAlignmentLeft	97-104	0
+	c	kCCTextAlignmentRight	97-104	2
+	c	kCCTexture2DPixelFormat_A8	97-104	3
+	c	kCCTexture2DPixelFormat_AI88	97-104	5
+	c	kCCTexture2DPixelFormat_Default	97-104	kCCTexture2DPixelFormat_RGBA8888
+	c	kCCTexture2DPixelFormat_I8	97-104	4
+	c	kCCTexture2DPixelFormat_PVRTC2	97-104	9
+	c	kCCTexture2DPixelFormat_PVRTC4	97-104	8
+	c	kCCTexture2DPixelFormat_RGB565	97-104	2
+	c	kCCTexture2DPixelFormat_RGB5A1	97-104	7
+	c	kCCTexture2DPixelFormat_RGB888	97-104	1
+	c	kCCTexture2DPixelFormat_RGBA4444	97-104	6
+	c	kCCTexture2DPixelFormat_RGBA8888	97-104	0
+	c	kCCTouchesAllAtOnce	97-104	0
+	c	kCCTouchesOneByOne	97-104	1
+	c	kCCTransitionOrientationDownOver	97-104	1
+	c	kCCTransitionOrientationLeftOver	97-104	0
+	c	kCCTransitionOrientationRightOver	97-104	1
+	c	kCCTransitionOrientationUpOver	97-104	0
+	c	kCCVerticalTextAlignmentBottom	97-104	2
+	c	kCCVerticalTextAlignmentCenter	97-104	1
+	c	kCCVerticalTextAlignmentTop	97-104	0
+	c	kEditBoxInputFlagInitialCapsAllCharacters	97-104	4
+	c	kEditBoxInputFlagInitialCapsSentence	97-104	3
+	c	kEditBoxInputFlagInitialCapsWord	97-104	2
+	c	kEditBoxInputFlagPassword	97-104	0
+	c	kEditBoxInputFlagSensitive	97-104	1
+	c	kEditBoxInputModeAny	97-104	0
+	c	kEditBoxInputModeDecimal	97-104	5
+	c	kEditBoxInputModeEmailAddr	97-104	1
+	c	kEditBoxInputModeNumeric	97-104	2
+	c	kEditBoxInputModePhoneNumber	97-104	3
+	c	kEditBoxInputModeSingleLine	97-104	6
+	c	kEditBoxInputModeUrl	97-104	4
+	c	kFmtJpg	97-104	0
+	c	kFmtPng	97-104	1
+	c	kFmtRawData	97-104	4
+	c	kFmtTiff	97-104	2
+	c	kFmtUnKnown	97-104	5
+	c	kFmtWebp	97-104	3
+	c	kKeyboardReturnTypeDefault	97-104	0
+	c	kKeyboardReturnTypeDone	97-104	1
+	c	kKeyboardReturnTypeGo	97-104	4
+	c	kKeyboardReturnTypeSearch	97-104	3
+	c	kKeyboardReturnTypeSend	97-104	2
+	c	kLanguageArabic	97-104	11
+	c	kLanguageChinese	97-104	1
+	c	kLanguageChineseTW	100-104	12
+	c	kLanguageEnglish	97-104	0
+	c	kLanguageFrench	97-104	2
+	c	kLanguageGerman	97-104	4
+	c	kLanguageHungarian	97-104	9
+	c	kLanguageItalian	97-104	3
+	c	kLanguageJapanese	97-104	8
+	c	kLanguageKorean	97-104	7
+	c	kLanguagePortuguese	97-104	10
+	c	kLanguageRussian	97-104	6
+	c	kLanguageSpanish	97-104	5
+	c	kNumberOfCellsInTableView	99-104	8
+	c	kResolutionExactFit	97-104	0
+	c	kResolutionFixedHeight	97-104	3
+	c	kResolutionFixedWidth	97-104	4
+	c	kResolutionNoBorder	97-104	1
+	c	kResolutionShowAll	97-104	2
+	c	kResolutionUnKnown	97-104	5
+	c	kScrollViewScroll	99-104	0
+	c	kScrollViewZoom	99-104	1
+	c	kTableCellHighLight	99-104	3
+	c	kTableCellSizeAtIndex	99-104	7
+	c	kTableCellSizeForIndex	99-104	6
+	c	kTableCellTouched	99-104	2
+	c	kTableCellUnhighLight	99-104	4
+	c	kTableCellWillRecycle	99-104	5
+	c	kTableViewScroll	99-104	0
+	c	kTableViewZoom	99-104	1
+	c	kTargetAndroid	97-104	3
+	c	kTargetBlackBerry	97-104	6
+	c	kTargetEmscripten	97-104	8
+	c	kTargetIpad	97-104	5
+	c	kTargetIphone	97-104	4
+	c	kTargetLinux	97-104	1
+	c	kTargetMacOS	97-104	2
+	c	kTargetNaCl	97-104	7
+	c	kTargetTizen	97-104	9
+	c	kTargetWindows	97-104	0
+	c	kTexture2DPixelFormat_A8	97-104	kCCTexture2DPixelFormat_A8
+	c	kTexture2DPixelFormat_Default	97-104	kCCTexture2DPixelFormat_Default
+	c	kTexture2DPixelFormat_RGB565	97-104	kCCTexture2DPixelFormat_RGB565
+	c	kTexture2DPixelFormat_RGB5A1	97-104	kCCTexture2DPixelFormat_RGB5A1
+	c	kTexture2DPixelFormat_RGB888	97-104	kCCTexture2DPixelFormat_RGB888
+	c	kTexture2DPixelFormat_RGBA4444	97-104	kCCTexture2DPixelFormat_RGBA4444
+	c	kTexture2DPixelFormat_RGBA8888	97-104	kCCTexture2DPixelFormat_RGBA8888
+	c	kTypeBackClicked	97-104	1
+	c	kTypeMenuClicked	97-104	2
+ActionTimeline	m	clearFrameEventCallFunc	101-104
+ActionTimeline	m	setFrameEventCallFunc	101-104
+Animation	m	addLayer	103
+Animation	m	addState	103
+Animation	m	advanceTime	103
+Animation	m	create	97
+Animation	m	dispose	103
+Animation	m	getAnimationData	103
+Animation	m	getIsComplete	103
+Animation	m	getIsPlaying	103
+Animation	m	getLastAnimationName	103
+Animation	m	getLastAnimationState	103
+Animation	m	getMovementCount	97
+Animation	m	getMovementID	103
+Animation	m	getState	103
+Animation	m	getTimeScale	103
+Animation	m	gotoAndPlay	103
+Animation	m	hasAnimation	103
+Animation	m	new	103
+Animation	m	new_local	103
+Animation	m	pause	97
+Animation	m	play	97,103
+Animation	m	playByIndex	97
+Animation	m	removeState	103
+Animation	m	resume	97
+Animation	m	setActive	103
+Animation	m	setAnimationScale	97
+Animation	m	setTimeScale	103
+Animation	m	stop	97,103
+Animation	p	ProcessBase	97
+AnimationData	m	addTimeline	103
+AnimationData	m	delete	103
+AnimationData	m	dispose	103
+AnimationData	m	getTimeline	103
+AnimationData	m	new	103
+AnimationData	m	new_local	103
+AnimationData	m	setFadeInTime	103
+AnimationData	p	Timeline	103
+AnimationEvent	m	getMovementID	103
+AnimationEvent	p	Event	103
+AnimationState	m	addMixingTransform	103
+AnimationState	m	addTimelineState	103
+AnimationState	m	advanceTime	103
+AnimationState	m	borrowObject	103
+AnimationState	m	clear	103
+AnimationState	m	clearAll	103
+AnimationState	m	fadeIn	103
+AnimationState	m	fadeOut	103
+AnimationState	m	getClip	103
+AnimationState	m	getCurrentTime	103
+AnimationState	m	getFadeInTime	103
+AnimationState	m	getIsComplete	103
+AnimationState	m	getIsPlaying	103
+AnimationState	m	getLayer	103
+AnimationState	m	getLoop	103
+AnimationState	m	getLoopCount	103
+AnimationState	m	getMixingTransform	103
+AnimationState	m	getTimeScale	103
+AnimationState	m	getTotalTime	103
+AnimationState	m	play	103
+AnimationState	m	removeMixingTransform	103
+AnimationState	m	removeTimelineState	103
+AnimationState	m	returnObject	103
+AnimationState	m	setCurrentTime	103
+AnimationState	m	setTimeScale	103
+AnimationState	m	stop	103
+AnimationState	m	updateTimelineStates	103
+Armature	m	addBone	97,103
+Armature	m	addChild	103
+Armature	m	addDBObject	103
+Armature	m	advanceTime	103
+Armature	m	arriveAtFrame	103
+Armature	m	changeBoneParent	97
+Armature	m	create	97
+Armature	m	dispose	103
+Armature	m	getAnimation	97,103
+Armature	m	getBlendFunc	97
+Armature	m	getBone	97,103
+Armature	m	getBoneByDisplay	103
+Armature	m	getBoneDic	97
+Armature	m	getName	97
+Armature	m	getParentBone	97
+Armature	m	getSlot	103
+Armature	m	getSlotByDisplay	103
+Armature	m	invalidUpdate	103
+Armature	m	new	103
+Armature	m	new_local	103
+Armature	m	removeBone	97,103
+Armature	m	removeBoneByName	103
+Armature	m	removeDBObject	103
+Armature	m	removeSlot	103
+Armature	m	removeSlotByName	103
+Armature	m	setAnimation	97
+Armature	m	setBlendFunc	97
+Armature	m	setName	97
+Armature	m	sortBone	103
+Armature	m	sortBoneList	103
+Armature	m	sortSlot	103
+Armature	m	updateSlotsZOrder	103
+Armature	p	CCNodeRGBA	97
+Armature	p	IAnimatable	103
+ArmatureDataManager	m	addArmatureFileInfo	97
+ArmatureDataManager	m	addSpriteFrameFromFile	97
+ArmatureDataManager	m	purgeArmatureSystem	97
+ArmatureDataManager	m	removeAll	97
+ArmatureDataManager	m	sharedArmatureDataManager	97
+ArmatureDataManager	p	CCObject	97
+AssetsManager	m	checkUpdate	97-103
+AssetsManager	m	delete	97-103
+AssetsManager	m	deleteVersion	97-103
+AssetsManager	m	getConnectionTimeout	97-103
+AssetsManager	m	getPackageUrl	97-103
+AssetsManager	m	getStoragePath	97-103
+AssetsManager	m	getVersion	97-103
+AssetsManager	m	getVersionFileUrl	97-103
+AssetsManager	m	new	97-103
+AssetsManager	m	new_local	97-103
+AssetsManager	m	registerScriptHandler	97-103
+AssetsManager	m	setConnectionTimeout	97-103
+AssetsManager	m	setPackageUrl	97-103
+AssetsManager	m	setStoragePath	97-103
+AssetsManager	m	setVersionFileUrl	97-103
+AssetsManager	m	unregisterScriptHandler	97-103
+AssetsManager	m	update	97-103
+Bone	m	addChild	103
+Bone	m	addChildBone	97
+Bone	m	contains	103
+Bone	m	create	97
+Bone	m	delete	103
+Bone	m	dispose	103
+Bone	m	getArmature	97
+Bone	m	getChildArmature	97,103
+Bone	m	getChildren	97
+Bone	m	getDisplay	103
+Bone	m	getIgnoreMovementBoneData	97
+Bone	m	getName	97
+Bone	m	getParentBone	97
+Bone	m	new	103
+Bone	m	new_local	103
+Bone	m	removeChild	103
+Bone	m	removeChildBone	97
+Bone	m	removeFromParent	97
+Bone	m	setArmature	103
+Bone	m	setDisplay	103
+Bone	m	setIgnoreMovementBoneData	97
+Bone	m	setName	97
+Bone	m	setParentBone	97
+Bone	m	setVisible	103
+Bone	m	updateColor	103
+Bone	p	CCNodeRGBA	97
+Bone	p	DBObject	103
+CCAccelAmplitude	m	create	97-104
+CCAccelAmplitude	p	CCActionInterval	97-104
+CCAccelDeccelAmplitude	m	create	97-104
+CCAccelDeccelAmplitude	p	CCActionInterval	97-104
+CCAccelerometer	m	setAccelerometerInterval	97-104
+CCAction	m	getTag	97-104
+CCAction	m	isDone	97-104
+CCAction	m	setTag	97-104
+CCAction	m	step	97-104
+CCAction	m	update	97-104
+CCAction	p	CCObject	97-104
+CCActionCamera	p	CCActionInterval	97-104
+CCActionEase	m	create	97-104
+CCActionEase	p	CCActionInterval	97-104
+CCActionInstant	p	CCFiniteTimeAction	97-104
+CCActionInterval	m	copy	97-104
+CCActionInterval	p	CCFiniteTimeAction	97-104
+CCActionManager	m	addAction	97-104
+CCActionManager	m	getActionByTag	97-104
+CCActionManager	m	numberOfRunningActionsInTarget	97-104
+CCActionManager	m	pauseAllRunningActions	97-104
+CCActionManager	m	pauseTarget	97-104
+CCActionManager	m	removeAction	97-104
+CCActionManager	m	removeActionByTag	97-104
+CCActionManager	m	removeAllActions	97-104
+CCActionManager	m	removeAllActionsFromTarget	97-104
+CCActionManager	m	resumeTarget	97-104
+CCActionManager	m	resumeTargets	97-104
+CCActionManager	p	CCObject	97-104
+CCAnimate	m	create	97-104
+CCAnimate	p	CCActionInterval	97-104
+CCAnimation	m	addSpriteFrame	97-104
+CCAnimation	m	addSpriteFrameWithFileName	97-104
+CCAnimation	m	addSpriteFrameWithTexture	97-104
+CCAnimation	m	copy	97-104
+CCAnimation	m	create	97-104
+CCAnimation	m	createWithSpriteFrames	97-104
+CCAnimation	m	getDelayPerUnit	97-104
+CCAnimation	m	getDuration	97-104
+CCAnimation	m	getFrames	97-104
+CCAnimation	m	getLoops	97-104
+CCAnimation	m	getRestoreOriginalFrame	97-104
+CCAnimation	m	getTotalDelayUnits	97-104
+CCAnimation	m	setDelayPerUnit	97-104
+CCAnimation	m	setLoops	97-104
+CCAnimation	m	setRestoreOriginalFrame	97-104
+CCAnimation	p	CCObject	97-104
+CCAnimationCache	m	addAnimation	97-104
+CCAnimationCache	m	addAnimationsWithDictionary	97-104
+CCAnimationCache	m	addAnimationsWithFile	97-104
+CCAnimationCache	m	animationByName	97-104
+CCAnimationCache	m	purgeSharedAnimationCache	97-104
+CCAnimationCache	m	removeAnimationByName	97-104
+CCAnimationCache	m	sharedAnimationCache	97-104
+CCAnimationCache	p	CCObject	97-104
+CCAnimationData	m	addMovement	98-99
+CCAnimationData	m	create	98-99
+CCAnimationData	m	getMovement	98-99
+CCAnimationData	m	getMovementCount	98-99
+CCAnimationData	p	CCObject	98-99
+CCAnimationFrame	m	getDelayUnits	97-104
+CCAnimationFrame	m	getSpriteFrame	97-104
+CCAnimationFrame	m	setDelayUnits	97-104
+CCAnimationFrame	m	setSpriteFrame	97-104
+CCAnimationFrame	p	CCObject	97-104
+CCApplication	m	getCurrentLanguage	97-104
+CCApplication	m	getTargetPlatform	97-104
+CCApplication	m	isIOS64bit	104
+CCApplication	m	setAnimationInterval	97-104
+CCApplication	m	sharedApplication	97-104
+CCArmature	m	addBone	98-99
+CCArmature	m	boundingBox	98-99
+CCArmature	m	changeBoneParent	98-99
+CCArmature	m	connectMovementEventSignal	99
+CCArmature	m	create	98-99
+CCArmature	m	disconnectMovementEventSignal	99
+CCArmature	m	getAnimation	98-99
+CCArmature	m	getBatchNode	98-99
+CCArmature	m	getBone	98-99
+CCArmature	m	getBoneAtPoint	98-99
+CCArmature	m	getBoneDic	98-99
+CCArmature	m	getBoundingBox	98-99
+CCArmature	m	getName	98-99
+CCArmature	m	getParentBone	98-99
+CCArmature	m	getTextureAtlas	98-99
+CCArmature	m	removeBone	98-99
+CCArmature	p	CCNode	99
+CCArmature	p	CCNodeRGBA	98
+CCArmatureAnimation	m	create	98-99
+CCArmatureAnimation	m	getAnimationData	98-99
+CCArmatureAnimation	m	getMovementCount	98-99
+CCArmatureAnimation	m	pause	98-99
+CCArmatureAnimation	m	play	98-99
+CCArmatureAnimation	m	playByIndex	98-99
+CCArmatureAnimation	m	resume	98-99
+CCArmatureAnimation	m	setAnimationData	98-99
+CCArmatureAnimation	m	setAnimationScale	98-99
+CCArmatureAnimation	m	setFrameEventCallFunc	100-104
+CCArmatureAnimation	m	setMovementEventCallFunc	100-104
+CCArmatureAnimation	m	stop	98-99
+CCArmatureAnimation	p	CCProcessBase	98-99
+CCArmatureData	m	addBoneData	98-99
+CCArmatureData	m	create	98-99
+CCArmatureData	m	getBoneData	98-99
+CCArmatureData	p	CCObject	98-99
+CCArmatureDataManager	m	addAnimationData	98-99
+CCArmatureDataManager	m	addArmatureData	98-99
+CCArmatureDataManager	m	addArmatureFileInfo	98-99
+CCArmatureDataManager	m	addArmatureFileInfoAsync	100-104
+CCArmatureDataManager	m	addSpriteFrameFromFile	98-99
+CCArmatureDataManager	m	getAnimationData	98-99
+CCArmatureDataManager	m	getArmatureData	98-99
+CCArmatureDataManager	m	purgeArmatureSystem	98-99
+CCArmatureDataManager	m	removeAll	98-99
+CCArmatureDataManager	m	sharedArmatureDataManager	98-99
+CCArmatureDataManager	p	CCObject	98-99
+CCArmatureDisplayData	m	copy	98-99
+CCArmatureDisplayData	m	create	98-99
+CCArmatureDisplayData	m	setParam	98-99
+CCArmatureDisplayData	p	CCDisplayData	98-99
+CCArray	m	addObject	97-104
+CCArray	m	addObjectsFromArray	97-104
+CCArray	m	capacity	97-104
+CCArray	m	containsObject	97-104
+CCArray	m	count	97-104
+CCArray	m	create	97-104
+CCArray	m	createWithArray	97-104
+CCArray	m	createWithCapacity	97-104
+CCArray	m	createWithContentsOfFile	97-104
+CCArray	m	createWithContentsOfFileThreadSafe	97-104
+CCArray	m	createWithObject	97-104
+CCArray	m	exchangeObject	97-104
+CCArray	m	exchangeObjectAtIndex	97-104
+CCArray	m	fastRemoveObject	97-104
+CCArray	m	fastRemoveObjectAtIndex	97-104
+CCArray	m	indexOfObject	97-104
+CCArray	m	insertObject	97-104
+CCArray	m	isEqualToArray	97-104
+CCArray	m	lastObject	97-104
+CCArray	m	objectAtIndex	97-104
+CCArray	m	randomObject	97-104
+CCArray	m	reduceMemoryFootprint	97-104
+CCArray	m	removeAllObjects	97-104
+CCArray	m	removeLastObject	97-104
+CCArray	m	removeObject	97-104
+CCArray	m	removeObjectAtIndex	97-104
+CCArray	m	removeObjectsInArray	97-104
+CCArray	m	replaceObjectAtIndex	97-104
+CCArray	m	reverseObjects	97-104
+CCArray	p	CCObject	97-104
+CCAtlasNode	m	create	97-104
+CCAtlasNode	m	delete	97-104
+CCAtlasNode	m	getBlendFunc	97-104
+CCAtlasNode	m	getColor	97-104
+CCAtlasNode	m	getQuadsToDraw	97-104
+CCAtlasNode	m	getTexture	97-104
+CCAtlasNode	m	getTextureAtlas	97-104
+CCAtlasNode	m	initWithTexture	97-104
+CCAtlasNode	m	initWithTileFile	97-104
+CCAtlasNode	m	isOpacityModifyRGB	97-104
+CCAtlasNode	m	new	97-104
+CCAtlasNode	m	new_local	97-104
+CCAtlasNode	m	setColor	97-104
+CCAtlasNode	m	setOpacity	97-104
+CCAtlasNode	m	setOpacityModifyRGB	97-104
+CCAtlasNode	m	setTexture	97-104
+CCAtlasNode	m	updateAtlasValues	97-104
+CCAtlasNode	p	CCNode	99-104
+CCAtlasNode	p	CCNodeRGBA	97-98
+CCBaseData	m	subtract	98-99
+CCBaseData	p	CCObject	98-99
+CCBatchNode	m	create	98-99
+CCBatchNode	p	CCNode	98-99
+CCBezierBy	m	create	97-104
+CCBezierBy	p	CCActionInterval	97-104
+CCBezierTo	m	create	97-104
+CCBezierTo	p	CCBezierBy	97-104
+CCBlink	m	create	97-104
+CCBlink	p	CCActionInterval	97-104
+CCBlurBaseFilter	m	setParameter	100-103
+CCBlurBaseFilter	p	CCSingleFloatParamFilter	100-103
+CCBone	m	addChildBone	98-99
+CCBone	m	addDisplay	99
+CCBone	m	changeDisplayByIndex	99
+CCBone	m	create	98-99
+CCBone	m	getIgnoreMovementBoneData	98-99
+CCBone	m	getName	98-99
+CCBone	m	getParentBone	98-99
+CCBone	m	removeChildBone	98-99
+CCBone	m	removeDisplay	99
+CCBone	m	removeFromParent	98-99
+CCBone	m	setIgnoreMovementBoneData	98-99
+CCBone	p	CCNode	99
+CCBone	p	CCNodeRGBA	98
+CCBoneData	m	addDisplayData	98-99
+CCBoneData	m	create	98-99
+CCBoneData	m	getDisplayData	98-99
+CCBoneData	p	CCBaseData	98-99
+CCBool	m	create	97-104
+CCBool	m	getValue	97-104
+CCBool	m	new	97-104
+CCBool	m	new_local	97-104
+CCBool	p	CCObject	97-104
+CCBrightnessFilter	m	create	100-103
+CCBrightnessFilter	m	setParameter	100-103
+CCBrightnessFilter	p	CCSingleFloatParamFilter	100-103
+CCCallFunc	m	create	97-104
+CCCallFunc	p	CCActionInstant	97-104
+CCCallFuncN	m	create	97-104
+CCCallFuncN	p	CCCallFunc	97-104
+CCCamera	m	delete	97-104
+CCCamera	m	getCenterXYZ	97-104
+CCCamera	m	getEyeXYZ	97-104
+CCCamera	m	getUpXYZ	97-104
+CCCamera	m	getZEye	97-104
+CCCamera	m	init	97-104
+CCCamera	m	isDirty	97-104
+CCCamera	m	locate	97-104
+CCCamera	m	new	97-104
+CCCamera	m	new_local	97-104
+CCCamera	m	restore	97-104
+CCCamera	m	setCenterXYZ	97-104
+CCCamera	m	setDirty	97-104
+CCCamera	m	setEyeXYZ	97-104
+CCCamera	m	setUpXYZ	97-104
+CCCamera	p	CCObject	97-104
+CCCardinalSplineBy	m	create	97-104
+CCCardinalSplineBy	p	CCCardinalSplineTo	97-104
+CCCardinalSplineTo	m	create	97-104
+CCCardinalSplineTo	m	getPoints	97-104
+CCCardinalSplineTo	m	setPoints	97-104
+CCCardinalSplineTo	p	CCActionInterval	97-104
+CCCatmullRomBy	m	create	97-104
+CCCatmullRomBy	p	CCCardinalSplineBy	97-104
+CCCatmullRomTo	m	create	97-104
+CCCatmullRomTo	p	CCCardinalSplineTo	97-104
+CCCircleShape	m	create	97-104
+CCCircleShape	m	getAngle	97-104
+CCCircleShape	m	getRadius	97-104
+CCCircleShape	m	getSegments	97-104
+CCCircleShape	m	isDrawLineToCenter	97-104
+CCCircleShape	m	isFill	100-104
+CCCircleShape	m	setAngle	97-104
+CCCircleShape	m	setDrawLineToCenter	97-104
+CCCircleShape	m	setFill	100-104
+CCCircleShape	m	setRadius	97-104
+CCCircleShape	m	setSegments	97-104
+CCCircleShape	p	CCShapeNode	97-104
+CCClippingNode	m	create	97-104
+CCClippingNode	m	getAlphaThreshold	97-104
+CCClippingNode	m	getStencil	97-104
+CCClippingNode	m	isInverted	97-104
+CCClippingNode	m	setAlphaThreshold	97-104
+CCClippingNode	m	setInverted	97-104
+CCClippingNode	m	setStencil	97-104
+CCClippingNode	p	CCNode	97-104
+CCClippingRegionNode	m	create	97-104
+CCClippingRegionNode	m	getClippingRegion	97-104
+CCClippingRegionNode	m	isClippingEnabled	97-104
+CCClippingRegionNode	m	setClippingEnabled	97-104
+CCClippingRegionNode	m	setClippingRegion	97-104
+CCClippingRegionNode	p	CCNode	97-104
+CCComponent	m	create	97-104
+CCComponent	m	getName	97-104
+CCComponent	m	getOwner	97-104
+CCComponent	m	isEnabled	97-104
+CCComponent	m	setEnabled	97-104
+CCComponent	m	setOwner	97-104
+CCComponent	p	CCObject	97-104
+CCComponentContainer	m	add	97-104
+CCComponentContainer	m	get	97-104
+CCComponentContainer	m	isEmpty	97-104
+CCComponentContainer	m	remove	97-104
+CCComponentContainer	m	removeAll	97-104
+CCComponentContainer	m	visit	97-104
+CCConfiguration	m	checkForGLExtension	97-104
+CCConfiguration	m	dumpInfo	97-104
+CCConfiguration	m	gatherGPUInfo	97-104
+CCConfiguration	m	getBool	97-104
+CCConfiguration	m	getCString	97-104
+CCConfiguration	m	getMaxModelviewStackDepth	97-104
+CCConfiguration	m	getMaxTextureSize	97-104
+CCConfiguration	m	getMaxTextureUnits	97-104
+CCConfiguration	m	getNumber	97-104
+CCConfiguration	m	getObject	97-104
+CCConfiguration	m	loadConfigFile	97-104
+CCConfiguration	m	setObject	97-104
+CCConfiguration	m	sharedConfiguration	97-104
+CCConfiguration	m	supportsBGRA8888	97-104
+CCConfiguration	m	supportsDiscardFramebuffer	97-104
+CCConfiguration	m	supportsNPOT	97-104
+CCConfiguration	m	supportsPVRTC	97-104
+CCConfiguration	m	supportsShareableVAO	97-104
+CCConfiguration	p	CCObject	97-104
+CCContrastFilter	m	create	100-103
+CCContrastFilter	m	setParameter	100-103
+CCContrastFilter	p	CCSingleFloatParamFilter	100-103
+CCControl	m	addHandleOfControlEvent	97-104
+CCControl	m	getState	97-104
+CCControl	m	hasVisibleParents	97-104
+CCControl	m	isEnabled	97-104
+CCControl	m	isHighlighted	97-104
+CCControl	m	isOpacityModifyRGB	97-104
+CCControl	m	isSelected	97-104
+CCControl	m	removeHandleOfControlEvent	97-104
+CCControl	m	sendActionsForControlEvents	97-104
+CCControl	m	setEnabled	97-104
+CCControl	m	setHighlighted	97-104
+CCControl	m	setOpacityModifyRGB	97-104
+CCControl	m	setSelected	97-104
+CCControl	p	CCLayer	99-104
+CCControl	p	CCLayerRGBA	97-98
+CCControlButton	m	create	97-104
+CCControlButton	m	doesAdjustBackgroundImage	97-104
+CCControlButton	m	getBackgroundSprite	97-104
+CCControlButton	m	getBackgroundSpriteForState	97-104
+CCControlButton	m	getCurrentTitle	97-104
+CCControlButton	m	getCurrentTitleColor	97-104
+CCControlButton	m	getHorizontalOrigin	97-104
+CCControlButton	m	getLabelAnchorPoint	97-104
+CCControlButton	m	getPreferredSize	97-104
+CCControlButton	m	getTitleBMFontForState	97-104
+CCControlButton	m	getTitleColorForState	97-104
+CCControlButton	m	getTitleForState	97-104
+CCControlButton	m	getTitleLabel	97-104
+CCControlButton	m	getTitleLabelForState	97-104
+CCControlButton	m	getTitleTTFForState	97-104
+CCControlButton	m	getTitleTTFSizeForState	97-104
+CCControlButton	m	getVerticalMargin	97-104
+CCControlButton	m	getZoomOnTouchDown	97-104
+CCControlButton	m	isPushed	97-104
+CCControlButton	m	setAdjustBackgroundImage	97-104
+CCControlButton	m	setBackgroundSpriteForState	97-104
+CCControlButton	m	setBackgroundSpriteFrameForState	97-104
+CCControlButton	m	setMargins	97-104
+CCControlButton	m	setPreferredSize	97-104
+CCControlButton	m	setTitleBMFontForState	97-104
+CCControlButton	m	setTitleColorForState	97-104
+CCControlButton	m	setTitleForState	97-104
+CCControlButton	m	setTitleLabelForState	97-104
+CCControlButton	m	setTitleTTFForState	97-104
+CCControlButton	m	setTitleTTFSizeForState	97-104
+CCControlButton	p	CCControl	97-104
+CCControlColourPicker	m	create	97-104
+CCControlColourPicker	m	setColor	97-104
+CCControlColourPicker	p	CCControl	97-104
+CCControlHuePicker	m	create	97-104
+CCControlHuePicker	m	getHue	97-104
+CCControlHuePicker	m	getHuePercentage	97-104
+CCControlHuePicker	m	setHue	97-104
+CCControlHuePicker	m	setHuePercentage	97-104
+CCControlHuePicker	p	CCControl	97-104
+CCControlPotentiometer	m	create	97-104
+CCControlPotentiometer	m	getMaximumValue	97-104
+CCControlPotentiometer	m	getMinimumValue	97-104
+CCControlPotentiometer	m	getValue	97-104
+CCControlPotentiometer	m	setMaximumValue	97-104
+CCControlPotentiometer	m	setMinimumValue	97-104
+CCControlPotentiometer	m	setValue	97-104
+CCControlPotentiometer	p	CCControl	97-104
+CCControlSaturationBrightnessPicker	m	create	97-104
+CCControlSaturationBrightnessPicker	m	getBrightness	97-104
+CCControlSaturationBrightnessPicker	m	getSaturation	97-104
+CCControlSaturationBrightnessPicker	p	CCControl	97-104
+CCControlSlider	m	create	97-104
+CCControlSlider	m	getMaximumAllowedValue	97-104
+CCControlSlider	m	getMaximumValue	97-104
+CCControlSlider	m	getMinimumAllowedValue	97-104
+CCControlSlider	m	getMinimumValue	97-104
+CCControlSlider	m	getValue	97-104
+CCControlSlider	m	setMaximumAllowedValue	97-104
+CCControlSlider	m	setMaximumValue	97-104
+CCControlSlider	m	setMinimumAllowedValue	97-104
+CCControlSlider	m	setMinimumValue	97-104
+CCControlSlider	m	setValue	97-104
+CCControlSlider	p	CCControl	97-104
+CCControlStepper	m	create	97-104
+CCControlStepper	m	getValue	97-104
+CCControlStepper	m	isContinuous	97-104
+CCControlStepper	m	setMaximumValue	97-104
+CCControlStepper	m	setMinimumValue	97-104
+CCControlStepper	m	setStepValue	97-104
+CCControlStepper	m	setValue	97-104
+CCControlStepper	m	setValueWithSendingEvent	97-104
+CCControlStepper	m	setWraps	97-104
+CCControlStepper	p	CCControl	97-104
+CCControlSwitch	m	create	97-104
+CCControlSwitch	m	hasMoved	97-104
+CCControlSwitch	m	isOn	97-104
+CCControlSwitch	m	setOn	97-104
+CCControlSwitch	p	CCControl	97-104
+CCControlUtils	m	CCRectUnion	97-104
+CCControlUtils	m	HSVfromRGB	97-104
+CCControlUtils	m	RGBfromHSV	97-104
+CCCrypto	m	MD5	99-104
+CCCrypto	m	MD5File	100-104
+CCCrypto	m	MD5Lua	97-98
+CCCrypto	m	decodeBase64	99-104
+CCCrypto	m	decodeBase64Lua	97-98
+CCCrypto	m	decryptAES256	99-104
+CCCrypto	m	decryptAES256Lua	97-98
+CCCrypto	m	decryptXXTEA	99-104
+CCCrypto	m	decryptXXTEALua	97-98
+CCCrypto	m	encodeBase64	99-104
+CCCrypto	m	encodeBase64Lua	97-98
+CCCrypto	m	encryptAES256	99-104
+CCCrypto	m	encryptAES256Lua	97-98
+CCCrypto	m	encryptXXTEA	99-104
+CCCrypto	m	encryptXXTEALua	97-98
+CCCrypto	m	getAES256KeyLength	97-104
+CCCrypto	m	sha1Lua	97-98
+CCDBAtlasNode	m	delete	103
+CCDBAtlasNode	m	getColor	103
+CCDBAtlasNode	m	isOpacityModifyRGB	103
+CCDBAtlasNode	m	new	103
+CCDBAtlasNode	m	new_local	103
+CCDBAtlasNode	m	setColor	103
+CCDBAtlasNode	m	setOpacity	103
+CCDBAtlasNode	m	setOpacityModifyRGB	103
+CCDBAtlasNode	p	CCNode	103
+CCDBManager	m	destroyInstance	103
+CCDBManager	m	getInstance	103
+CCDBManager	m	loadData	103
+CCDBManager	m	loadDataAsync	103
+CCDBManager	m	loadDataByDir	103
+CCDBManager	m	loadDataByDirAsync	103
+CCDBManager	m	unloadData	103
+CCDBManager	p	CCDBFactory	103
+CCDampedSpringJoint	m	getAnchrA	103-104
+CCDampedSpringJoint	m	getAnchrB	103-104
+CCDampedSpringJoint	m	setAnchrA	103-104
+CCDampedSpringJoint	m	setAnchrB	103-104
+CCDampedSpringJoint	p	CCJoint	103-104
+CCDeccelAmplitude	m	create	97-104
+CCDeccelAmplitude	p	CCActionInterval	97-104
+CCDelayTime	m	create	97-104
+CCDelayTime	p	CCActionInterval	97-104
+CCDevice	m	getDPI	97-104
+CCDictionary	m	allKeys	97-104
+CCDictionary	m	allKeysForObject	97-104
+CCDictionary	m	count	97-104
+CCDictionary	m	create	97-104
+CCDictionary	m	createWithContentsOfFile	97-104
+CCDictionary	m	createWithContentsOfFileThreadSafe	97-104
+CCDictionary	m	createWithDictionary	97-104
+CCDictionary	m	objectForKey	97-104
+CCDictionary	m	randomObject	97-104
+CCDictionary	m	removeAllObjects	97-104
+CCDictionary	m	removeObjectForKey	97-104
+CCDictionary	m	removeObjectsForKeys	97-104
+CCDictionary	m	setObject	97-104
+CCDictionary	m	valueForKey	97-104
+CCDictionary	m	writeToFile	97-104
+CCDictionary	p	CCObject	97-104
+CCDirector	m	convertToGL	97-104
+CCDirector	m	convertToUI	97-104
+CCDirector	m	endToLua	97-104
+CCDirector	m	getAccelerometer	97-104
+CCDirector	m	getActionManager	97-104
+CCDirector	m	getAnimationInterval	97-104
+CCDirector	m	getContentScaleFactor	97-104
+CCDirector	m	getDeltaTime	97-104
+CCDirector	m	getKeypadDispatcher	97-104
+CCDirector	m	getNotificationNode	100-104
+CCDirector	m	getOpenGLView	97-104
+CCDirector	m	getProjection	97-104
+CCDirector	m	getRunningScene	97-104
+CCDirector	m	getScheduler	97-104
+CCDirector	m	getSecondsPerFrame	97-104
+CCDirector	m	getTotalFrames	97-104
+CCDirector	m	getTouchDispatcher	97-104
+CCDirector	m	getVisibleOrigin	97-104
+CCDirector	m	getVisibleSize	97-104
+CCDirector	m	getWinSize	97-104
+CCDirector	m	getWinSizeInPixels	97-104
+CCDirector	m	isDisplayStats	97-104
+CCDirector	m	isNextDeltaTimeZero	97-104
+CCDirector	m	isPaused	97-104
+CCDirector	m	pause	97-104
+CCDirector	m	popScene	97-104
+CCDirector	m	popToRootScene	97-104
+CCDirector	m	popToSceneStackLevel	97-104
+CCDirector	m	purgeCachedData	97-104
+CCDirector	m	pushScene	97-104
+CCDirector	m	replaceScene	97-104
+CCDirector	m	resume	97-104
+CCDirector	m	runWithScene	97-104
+CCDirector	m	setAlphaBlending	97-104
+CCDirector	m	setAnimationInterval	97-104
+CCDirector	m	setContentScaleFactor	97-104
+CCDirector	m	setDepthTest	97-104
+CCDirector	m	setDisplayStats	97-104
+CCDirector	m	setGLDefaultValues	97-104
+CCDirector	m	setNextDeltaTimeZero	97-104
+CCDirector	m	setNotificationNode	100-104
+CCDirector	m	setProjection	97-104
+CCDirector	m	sharedDirector	97-104
+CCDirector	m	startAnimation	97-104
+CCDirector	m	stopAnimation	97-104
+CCDirector	p	CCObject	97-104
+CCDisplayData	m	changeDisplayToTexture	98-99
+CCDisplayData	m	create	98-99
+CCDisplayData	p	CCObject	98-99
+CCDouble	m	create	97-104
+CCDouble	m	getValue	97-104
+CCDouble	m	new	97-104
+CCDouble	m	new_local	97-104
+CCDouble	p	CCObject	97-104
+CCDragonBones	m	create	103
+CCDragonBones	m	createByDir	103
+CCDragonBones	m	createByFiles	103
+CCDragonBones	m	createByName	103
+CCDragonBones	m	getAnimation	103
+CCDragonBones	m	getAnimationList	103
+CCDragonBones	m	getArmature	103
+CCDragonBones	m	getDisplayNode	103
+CCDragonBones	m	getScriptHandler	103
+CCDragonBones	m	gotoAndPlay	103
+CCDragonBones	m	hasScriptHandler	103
+CCDragonBones	m	registerScriptHandler	103
+CCDragonBones	m	setBoneTexture	103
+CCDragonBones	m	unregisterAllScriptHandler	103
+CCDragonBones	m	unregisterScriptHandler	103
+CCDragonBones	p	CCNode	103
+CCDrawNode	m	clear	97,99-104
+CCDrawNode	m	create	97,99-104
+CCDrawNode	m	drawDot	97,99-104
+CCDrawNode	m	drawPolygon	97,99-104
+CCDrawNode	m	drawSegment	97,99-104
+CCDrawNode	m	getBlendFunc	97,99-104
+CCDrawNode	m	setBlendFunc	97,99-104
+CCDrawNode	p	CCNode	97,99-104
+CCDropShadowFilter	m	create	100-103
+CCDropShadowFilter	m	initSprite	100-103
+CCDropShadowFilter	m	setParameter	100-103
+CCDropShadowFilter	p	CCFilter	100-103
+CCEGLView	m	getDesignResolutionSize	97-104
+CCEGLView	m	getFrameSize	97-104
+CCEGLView	m	getScaleX	97-104
+CCEGLView	m	getScaleY	97-104
+CCEGLView	m	getScissorRect	97-104
+CCEGLView	m	getViewPortRect	97-104
+CCEGLView	m	getVisibleOrigin	97-104
+CCEGLView	m	getVisibleSize	97-104
+CCEGLView	m	isScissorEnabled	97-104
+CCEGLView	m	setDesignResolutionSize	97-104
+CCEGLView	m	setFrameSize	97-104
+CCEGLView	m	setScissorInPoints	97-104
+CCEGLView	m	setViewPortInPoints	97-104
+CCEGLView	m	sharedOpenGLView	97-104
+CCEaseBackIn	m	create	97-104
+CCEaseBackIn	p	CCActionEase	97-104
+CCEaseBackInOut	m	create	97-104
+CCEaseBackInOut	p	CCActionEase	97-104
+CCEaseBackOut	m	create	97-104
+CCEaseBackOut	p	CCActionEase	97-104
+CCEaseBounce	m	create	97-104
+CCEaseBounce	p	CCActionEase	97-104
+CCEaseBounceIn	m	create	97-104
+CCEaseBounceIn	p	CCEaseBounce	97-104
+CCEaseBounceInOut	m	create	97-104
+CCEaseBounceInOut	p	CCEaseBounce	97-104
+CCEaseBounceOut	m	create	97-104
+CCEaseBounceOut	p	CCEaseBounce	97-104
+CCEaseElastic	m	create	97-104
+CCEaseElastic	p	CCActionEase	97-104
+CCEaseElasticIn	m	create	97-104
+CCEaseElasticIn	p	CCEaseElastic	97-104
+CCEaseElasticInOut	m	create	97-104
+CCEaseElasticInOut	p	CCEaseElastic	97-104
+CCEaseElasticOut	m	create	97-104
+CCEaseElasticOut	p	CCEaseElastic	97-104
+CCEaseExponentialIn	m	create	97-104
+CCEaseExponentialIn	p	CCActionEase	97-104
+CCEaseExponentialInOut	m	create	97-104
+CCEaseExponentialInOut	p	CCActionEase	97-104
+CCEaseExponentialOut	m	create	97-104
+CCEaseExponentialOut	p	CCActionEase	97-104
+CCEaseIn	m	create	97-104
+CCEaseIn	p	CCEaseRateAction	97-104
+CCEaseInOut	m	create	97-104
+CCEaseInOut	p	CCEaseRateAction	97-104
+CCEaseOut	m	create	97-104
+CCEaseOut	p	CCEaseRateAction	97-104
+CCEaseRateAction	m	create	97-104
+CCEaseRateAction	p	CCActionEase	97-104
+CCEaseSineIn	m	create	97-104
+CCEaseSineIn	p	CCActionEase	97-104
+CCEaseSineInOut	m	create	97-104
+CCEaseSineInOut	p	CCActionEase	97-104
+CCEaseSineOut	m	create	97-104
+CCEaseSineOut	p	CCActionEase	97-104
+CCEditBox	m	addEditBoxEventListener	97-104
+CCEditBox	m	create	97-104
+CCEditBox	m	getMaxLength	97-104
+CCEditBox	m	getPlaceHolder	97-104
+CCEditBox	m	getReturnType	99-104
+CCEditBox	m	getText	97-104
+CCEditBox	m	registerScriptEditBoxHandler	98-104
+CCEditBox	m	removeEditBoxEventListener	97-104
+CCEditBox	m	setFont	97-104
+CCEditBox	m	setFontColor	97-104
+CCEditBox	m	setFontName	97-104
+CCEditBox	m	setFontSize	97-104
+CCEditBox	m	setInputFlag	97-104
+CCEditBox	m	setInputMode	97-104
+CCEditBox	m	setMaxLength	97-104
+CCEditBox	m	setPlaceHolder	97-104
+CCEditBox	m	setPlaceholderFont	97-104
+CCEditBox	m	setPlaceholderFontColor	97-104
+CCEditBox	m	setPlaceholderFontName	97-104
+CCEditBox	m	setPlaceholderFontSize	97-104
+CCEditBox	m	setReturnType	97-104
+CCEditBox	m	setText	97-104
+CCEditBox	m	unregisterScriptEditBoxHandler	98-104
+CCEditBox	p	CCControlButton	97-104
+CCEventDispatcher	m	addScriptEventListener	99
+CCEventDispatcher	m	hasScriptEventListener	99
+CCEventDispatcher	m	removeAllScriptEventListeners	99
+CCEventDispatcher	m	removeAllScriptEventListenersForEvent	99
+CCEventDispatcher	m	removeScriptEventListener	99
+CCEventDispatcher	p	CCObject	99
+CCExposureFilter	m	create	100-103
+CCExposureFilter	m	setParameter	100-103
+CCExposureFilter	p	CCSingleFloatParamFilter	100-103
+CCFadeIn	m	create	97-104
+CCFadeIn	p	CCActionInterval	97-104
+CCFadeOut	m	create	97-104
+CCFadeOut	p	CCActionInterval	97-104
+CCFadeOutBLTiles	m	create	97-104
+CCFadeOutBLTiles	p	CCFadeOutTRTiles	97-104
+CCFadeOutDownTiles	m	create	97-104
+CCFadeOutDownTiles	p	CCFadeOutUpTiles	97-104
+CCFadeOutTRTiles	m	create	97-104
+CCFadeOutTRTiles	p	CCTiledGrid3DAction	97-104
+CCFadeOutUpTiles	m	create	97-104
+CCFadeOutUpTiles	p	CCFadeOutTRTiles	97-104
+CCFadeTo	m	create	97-104
+CCFadeTo	p	CCActionInterval	97-104
+CCFileUtils	m	addSearchPath	97-104
+CCFileUtils	m	addSearchResolutionsOrder	97-104
+CCFileUtils	m	fullPathForFilename	97-104
+CCFileUtils	m	fullPathFromRelativeFile	97-104
+CCFileUtils	m	getCachePath	97-104
+CCFileUtils	m	getFileData	99-104
+CCFileUtils	m	getFileDataFromZip	99-104
+CCFileUtils	m	getWritablePath	97-104
+CCFileUtils	m	isAbsolutePath	97-104
+CCFileUtils	m	isFileExist	97-104
+CCFileUtils	m	isPopupNotify	97-104
+CCFileUtils	m	loadFilenameLookupDictionaryFromFile	97-104
+CCFileUtils	m	purgeCachedEntries	97-104
+CCFileUtils	m	setCachePath	97-104
+CCFileUtils	m	setFilenameLookupDictionary	97-104
+CCFileUtils	m	setPopupNotify	97-104
+CCFileUtils	m	setSearchRootPath	97-104
+CCFileUtils	m	setWritablePath	97-104
+CCFileUtils	m	sharedFileUtils	97-104
+CCFilter	m	initSprite	100-103
+CCFilter	p	CCObject	100-103
+CCFilteredSprite	m	clearFilter	100-103
+CCFilteredSprite	m	getFilter	100-103
+CCFilteredSprite	m	getFilters	100-103
+CCFilteredSprite	m	setFilter	100-103
+CCFilteredSprite	m	setFilters	100-103
+CCFilteredSprite	p	CCSprite	100-103
+CCFilteredSpriteWithMulti	m	create	100-103
+CCFilteredSpriteWithMulti	m	createWithSpriteFrame	100-103
+CCFilteredSpriteWithMulti	m	createWithSpriteFrameName	100-103
+CCFilteredSpriteWithMulti	m	createWithTexture	100-103
+CCFilteredSpriteWithMulti	m	setFilter	100-103
+CCFilteredSpriteWithMulti	p	CCFilteredSprite	100-103
+CCFilteredSpriteWithOne	m	create	100-103
+CCFilteredSpriteWithOne	m	createWithSpriteFrame	100-103
+CCFilteredSpriteWithOne	m	createWithSpriteFrameName	100-103
+CCFilteredSpriteWithOne	m	createWithTexture	100-103
+CCFilteredSpriteWithOne	m	getFilter	100-103
+CCFilteredSpriteWithOne	m	setFilter	100-103
+CCFilteredSpriteWithOne	m	setFilters	100-103
+CCFilteredSpriteWithOne	p	CCFilteredSprite	100-103
+CCFiniteTimeAction	m	copy	97-104
+CCFiniteTimeAction	m	getDuration	97-104
+CCFiniteTimeAction	m	reverse	97-104
+CCFiniteTimeAction	p	CCAction	97-104
+CCFlipX	m	create	97-104
+CCFlipX	p	CCActionInstant	97-104
+CCFlipX3D	m	create	97-104
+CCFlipX3D	p	CCGrid3DAction	97-104
+CCFlipY	m	create	97-104
+CCFlipY	p	CCActionInstant	97-104
+CCFlipY3D	m	create	97-104
+CCFlipY3D	p	CCFlipX3D	97-104
+CCFloat	m	create	97-104
+CCFloat	m	getValue	97-104
+CCFloat	m	new	97-104
+CCFloat	m	new_local	97-104
+CCFloat	p	CCObject	97-104
+CCFollow	m	create	97-104
+CCFollow	m	isBoundarySet	97-104
+CCFollow	m	setBoudarySet	97-104
+CCFollow	p	CCAction	97-104
+CCFrameData	m	copy	98-99
+CCFrameData	m	create	98-99
+CCFrameData	p	CCBaseData	98-99
+CCGammaFilter	m	create	100-103
+CCGammaFilter	m	setParameter	100-103
+CCGammaFilter	p	CCSingleFloatParamFilter	100-103
+CCGaussianHBlurFilter	m	create	100-103
+CCGaussianHBlurFilter	p	CCBlurBaseFilter	100-103
+CCGaussianVBlurFilter	m	create	100-103
+CCGaussianVBlurFilter	p	CCBlurBaseFilter	100-103
+CCGrayFilter	m	create	100-103
+CCGrayFilter	m	setParameter	100-103
+CCGrayFilter	p	CCFilter	100-103
+CCGraySprite	m	create	97-104
+CCGraySprite	m	createWithSpriteFrame	97-104
+CCGraySprite	m	createWithSpriteFrameName	97-104
+CCGraySprite	m	createWithTexture	97-104
+CCGraySprite	p	CCSprite	97-104
+CCGrid3DAction	p	CCGridAction	97-104
+CCGridAction	p	CCActionInterval	97-104
+CCGrooveJoint	m	getAnchrA	103-104
+CCGrooveJoint	m	getAnchrB	103-104
+CCGrooveJoint	m	getGrooveA	103-104
+CCGrooveJoint	m	getGrooveB	103-104
+CCGrooveJoint	m	setAnchrA	103-104
+CCGrooveJoint	m	setAnchrB	103-104
+CCGrooveJoint	m	setGrooveA	103-104
+CCGrooveJoint	m	setGrooveB	103-104
+CCGrooveJoint	p	CCJoint	103-104
+CCHBlurFilter	m	create	100-103
+CCHBlurFilter	p	CCBlurBaseFilter	100-103
+CCHTTPRequest	m	addFormContents	100-104
+CCHTTPRequest	m	addFormFile	100-104
+CCHTTPRequest	m	addPOSTValue	97-104
+CCHTTPRequest	m	addRequestHeader	97-104
+CCHTTPRequest	m	cancel	97-104
+CCHTTPRequest	m	createWithUrl	99-104
+CCHTTPRequest	m	createWithUrlLua	97-98
+CCHTTPRequest	m	getCookieString	99-104
+CCHTTPRequest	m	getErrorCode	97-104
+CCHTTPRequest	m	getErrorMessage	97-104
+CCHTTPRequest	m	getRequestUrl	99-104
+CCHTTPRequest	m	getResponseData	99-104
+CCHTTPRequest	m	getResponseDataLength	97-104
+CCHTTPRequest	m	getResponseDataLua	97-98
+CCHTTPRequest	m	getResponseHeadersString	99-104
+CCHTTPRequest	m	getResponseStatusCode	97-104
+CCHTTPRequest	m	getResponseString	97-104
+CCHTTPRequest	m	getState	97-104
+CCHTTPRequest	m	saveResponseData	97-104
+CCHTTPRequest	m	setAcceptEncoding	97-104
+CCHTTPRequest	m	setCookieString	99-104
+CCHTTPRequest	m	setPOSTData	97-104
+CCHTTPRequest	m	setRequestUrl	97-104
+CCHTTPRequest	m	setTimeout	97-104
+CCHTTPRequest	m	start	97-104
+CCHTTPRequest	p	CCObject	97-104
+CCHazeFilter	m	create	100-103
+CCHazeFilter	m	setParameter	100-103
+CCHazeFilter	p	CCFilter	100-103
+CCHide	m	create	97-104
+CCHide	p	CCActionInstant	97-104
+CCHueFilter	m	create	100-103
+CCHueFilter	m	setParameter	100-103
+CCHueFilter	p	CCSingleFloatParamFilter	100-103
+CCImage	m	delete	97-104
+CCImage	m	getBitsPerComponent	97-104
+CCImage	m	getColor4B	100-104
+CCImage	m	getColor4F	100-104
+CCImage	m	getHeight	97-104
+CCImage	m	getWidth	97-104
+CCImage	m	hasAlpha	97-104
+CCImage	m	initWithImageData	97-104
+CCImage	m	initWithImageFile	97-104
+CCImage	m	initWithImageFileThreadSafe	97-104
+CCImage	m	isPremultipliedAlpha	97-104
+CCImage	m	new	97-104
+CCImage	m	new_local	97-104
+CCImage	m	saveToFile	97-104
+CCImage	p	CCObject	97-104
+CCInteger	m	create	97-104
+CCInteger	m	getValue	97-104
+CCInteger	m	new	97-104
+CCInteger	m	new_local	97-104
+CCInteger	p	CCObject	97-104
+CCJoint	m	breakJoint	103-104
+CCJoint	m	getBodyA	103-104
+CCJoint	m	getBodyB	103-104
+CCJoint	m	getConstraint	103-104
+CCJoint	m	getJointType	103-104
+CCJoint	p	CCObject	103-104
+CCJumpBy	m	create	97-104
+CCJumpBy	p	CCActionInterval	97-104
+CCJumpTiles3D	m	create	97-104
+CCJumpTiles3D	p	CCTiledGrid3DAction	97-104
+CCJumpTo	m	create	97-104
+CCJumpTo	p	CCJumpBy	97-104
+CCKeypadDispatcher	m	dispatchKeypadMSG	97-104
+CCKeypadDispatcher	p	CCObject	97-104
+CCLabelAtlas	m	create	97-104
+CCLabelAtlas	m	getString	97-104
+CCLabelAtlas	m	setString	97-104
+CCLabelAtlas	p	CCNode	99-104
+CCLabelAtlas	p	CCNodeRGBA	97-98
+CCLabelBMFont	m	create	97-104
+CCLabelBMFont	m	delete	97-104
+CCLabelBMFont	m	getColor	97-104
+CCLabelBMFont	m	getDisplayedColor	97-104
+CCLabelBMFont	m	getDisplayedOpacity	97-104
+CCLabelBMFont	m	getFntFile	97-104
+CCLabelBMFont	m	getOpacity	97-104
+CCLabelBMFont	m	getString	97-104
+CCLabelBMFont	m	init	97-104
+CCLabelBMFont	m	initWithString	97-104
+CCLabelBMFont	m	isCascadeColorEnabled	97-104
+CCLabelBMFont	m	isCascadeOpacityEnabled	97-104
+CCLabelBMFont	m	isOpacityModifyRGB	97-104
+CCLabelBMFont	m	new	97-104
+CCLabelBMFont	m	new_local	97-104
+CCLabelBMFont	m	purgeCachedData	97-104
+CCLabelBMFont	m	setAlignment	97-104
+CCLabelBMFont	m	setCString	97-104
+CCLabelBMFont	m	setCascadeColorEnabled	97-104
+CCLabelBMFont	m	setCascadeOpacityEnabled	97-104
+CCLabelBMFont	m	setColor	97-104
+CCLabelBMFont	m	setFntFile	97-104
+CCLabelBMFont	m	setLineBreakWithoutSpace	97-104
+CCLabelBMFont	m	setOpacity	97-104
+CCLabelBMFont	m	setOpacityModifyRGB	97-104
+CCLabelBMFont	m	setString	97-104
+CCLabelBMFont	m	setWidth	97-104
+CCLabelBMFont	m	updateDisplayedColor	97-104
+CCLabelBMFont	m	updateDisplayedOpacity	97-104
+CCLabelBMFont	m	updateLabel	97-104
+CCLabelBMFont	p	CCSpriteBatchNode	97-104
+CCLabelTTF	m	create	97-104
+CCLabelTTF	m	delete	97-104
+CCLabelTTF	m	disableShadow	97-104
+CCLabelTTF	m	disableStroke	97-104
+CCLabelTTF	m	enableShadow	97-104
+CCLabelTTF	m	enableStroke	97-104
+CCLabelTTF	m	getDimensions	97-104
+CCLabelTTF	m	getFontName	97-104
+CCLabelTTF	m	getFontSize	97-104
+CCLabelTTF	m	getHorizontalAlignment	97-104
+CCLabelTTF	m	getString	97-104
+CCLabelTTF	m	getTextDefinition	97-104
+CCLabelTTF	m	getVerticalAlignment	97-104
+CCLabelTTF	m	init	97-104
+CCLabelTTF	m	initWithString	97-104
+CCLabelTTF	m	initWithStringAndTextDefinition	97-104
+CCLabelTTF	m	new	97-104
+CCLabelTTF	m	new_local	97-104
+CCLabelTTF	m	setDimensions	97-104
+CCLabelTTF	m	setFontFillColor	97-104
+CCLabelTTF	m	setFontName	97-104
+CCLabelTTF	m	setFontSize	97-104
+CCLabelTTF	m	setHorizontalAlignment	97-104
+CCLabelTTF	m	setString	97-104
+CCLabelTTF	m	setTextDefinition	97-104
+CCLabelTTF	m	setVerticalAlignment	97-104
+CCLabelTTF	p	CCSprite	97-104
+CCLayer	m	addAccelerateEventListener	97-99
+CCLayer	m	addKeypadEventListener	97-99
+CCLayer	m	addTouchEventListener	97-98
+CCLayer	m	create	97-104
+CCLayer	m	getTouchMode	97-98
+CCLayer	m	getTouchPriority	97-98
+CCLayer	m	isAccelerometerEnabled	97-104
+CCLayer	m	isKeypadEnabled	97-104
+CCLayer	m	isTouchEnabled	97-98
+CCLayer	m	registerScriptAccelerateHandler	98-99
+CCLayer	m	registerScriptKeypadHandler	98-99
+CCLayer	m	registerScriptTouchHandler	98
+CCLayer	m	removeAccelerateEventListener	97-99
+CCLayer	m	removeKeypadEventListener	97-99
+CCLayer	m	removeTouchEventListener	97-98
+CCLayer	m	setAccelerometerEnabled	97-104
+CCLayer	m	setAccelerometerInterval	97-104
+CCLayer	m	setKeypadEnabled	97-104
+CCLayer	m	setTouchEnabled	97-98
+CCLayer	m	setTouchMode	97-98
+CCLayer	m	setTouchPriority	97-98
+CCLayer	m	unregisterScriptAccelerateHandler	98-99
+CCLayer	m	unregisterScriptKeypadHandler	98-99
+CCLayer	m	unregisterScriptTouchHandler	98
+CCLayer	p	CCNode	97-104
+CCLayerColor	m	changeHeight	97-104
+CCLayerColor	m	changeWidth	97-104
+CCLayerColor	m	changeWidthAndHeight	97-104
+CCLayerColor	m	create	97-104
+CCLayerColor	m	getBlendFunc	97-104
+CCLayerColor	m	isOpacityModifyRGB	97-104
+CCLayerColor	m	setBlendFunc	97-104
+CCLayerColor	m	setColor	97-104
+CCLayerColor	m	setOpacity	97-104
+CCLayerColor	m	setOpacityModifyRGB	97-104
+CCLayerColor	p	CCLayer	99-104
+CCLayerColor	p	CCLayerRGBA	97-98
+CCLayerGradient	m	create	97-104
+CCLayerGradient	m	getEndColor	97-104
+CCLayerGradient	m	getEndOpacity	97-104
+CCLayerGradient	m	getStartColor	97-104
+CCLayerGradient	m	getStartOpacity	97-104
+CCLayerGradient	m	getVector	97-104
+CCLayerGradient	m	isCompressedInterpolation	97-104
+CCLayerGradient	m	setCompressedInterpolation	97-104
+CCLayerGradient	m	setEndColor	97-104
+CCLayerGradient	m	setEndOpacity	97-104
+CCLayerGradient	m	setStartColor	97-104
+CCLayerGradient	m	setStartOpacity	97-104
+CCLayerGradient	m	setVector	97-104
+CCLayerGradient	p	CCLayerColor	97-104
+CCLayerMultiplex	m	addLayer	97-104
+CCLayerMultiplex	m	create	97-104
+CCLayerMultiplex	m	createWithArray	97-104
+CCLayerMultiplex	m	createWithLayer	97-104
+CCLayerMultiplex	m	switchTo	97-104
+CCLayerMultiplex	m	switchToAndReleaseMe	97-104
+CCLayerMultiplex	p	CCLayer	97-104
+CCLayerRGBA	m	create	97-98
+CCLayerRGBA	m	getColor	97-98
+CCLayerRGBA	m	getDisplayedColor	97-98
+CCLayerRGBA	m	getDisplayedOpacity	97-98
+CCLayerRGBA	m	getOpacity	97-98
+CCLayerRGBA	m	isCascadeColorEnabled	97-98
+CCLayerRGBA	m	isCascadeOpacityEnabled	97-98
+CCLayerRGBA	m	isOpacityModifyRGB	97-98
+CCLayerRGBA	m	setCascadeColorEnabled	97-98
+CCLayerRGBA	m	setCascadeOpacityEnabled	97-98
+CCLayerRGBA	m	setColor	97-98
+CCLayerRGBA	m	setOpacity	97-98
+CCLayerRGBA	m	setOpacityModifyRGB	97-98
+CCLayerRGBA	m	updateDisplayedColor	97-98
+CCLayerRGBA	m	updateDisplayedOpacity	97-98
+CCLayerRGBA	p	CCLayer	97-98
+CCLens3D	m	create	97-104
+CCLens3D	m	setPosition	100-104
+CCLens3D	p	CCGrid3DAction	97-104
+CCLinkPosition	m	create	97-99
+CCLinkPosition	p	CCAction	97-99
+CCLiquid	m	create	97-104
+CCLiquid	p	CCGrid3DAction	97-104
+CCMaskFilter	m	create	100-103
+CCMaskFilter	m	createWithSpriteFrameName	100-103
+CCMaskFilter	m	initSprite	100-103
+CCMaskFilter	m	setIsSpriteFrame	100-103
+CCMaskFilter	m	setParameter	100-103
+CCMaskFilter	p	CCFilter	100-103
+CCMenu	m	alignItemsHorizontally	97-104
+CCMenu	m	alignItemsHorizontallyWithPadding	97-104
+CCMenu	m	alignItemsInColumnsWithArray	97-104
+CCMenu	m	alignItemsInRowsWithArray	97-104
+CCMenu	m	alignItemsVertically	97-104
+CCMenu	m	alignItemsVerticallyWithPadding	97-104
+CCMenu	m	create	97-104
+CCMenu	m	createWithArray	97-104
+CCMenu	m	createWithItem	97-104
+CCMenu	m	isEnabled	97-104
+CCMenu	m	isOpacityModifyRGB	97-104
+CCMenu	m	setEnabled	97-104
+CCMenu	m	setHandlerPriority	97-99
+CCMenu	m	setOpacityModifyRGB	97-104
+CCMenu	p	CCLayer	99-104
+CCMenu	p	CCLayerRGBA	97-98
+CCMenuItem	m	activate	97-104
+CCMenuItem	m	create	97-104
+CCMenuItem	m	isEnabled	97-104
+CCMenuItem	m	isSelected	97-104
+CCMenuItem	m	rect	97-104
+CCMenuItem	m	registerScriptTapHandler	97-99
+CCMenuItem	m	selected	97-104
+CCMenuItem	m	setEnabled	97-104
+CCMenuItem	m	unregisterScriptTapHandler	97-99
+CCMenuItem	m	unselected	97-104
+CCMenuItem	p	CCNode	99-104
+CCMenuItem	p	CCNodeRGBA	97-98
+CCMenuItemAtlasFont	m	create	97-104
+CCMenuItemAtlasFont	p	CCMenuItemLabel	97-104
+CCMenuItemFont	m	create	97-104
+CCMenuItemFont	m	fontName	97-104
+CCMenuItemFont	m	fontNameObj	97-104
+CCMenuItemFont	m	fontSize	97-104
+CCMenuItemFont	m	fontSizeObj	97-104
+CCMenuItemFont	m	setFontName	97-104
+CCMenuItemFont	m	setFontNameObj	97-104
+CCMenuItemFont	m	setFontSize	97-104
+CCMenuItemFont	m	setFontSizeObj	97-104
+CCMenuItemFont	p	CCMenuItemLabel	97-104
+CCMenuItemImage	m	create	97-104
+CCMenuItemImage	m	setDisabledSpriteFrame	97-104
+CCMenuItemImage	m	setNormalSpriteFrame	97-104
+CCMenuItemImage	m	setSelectedSpriteFrame	97-104
+CCMenuItemImage	p	CCMenuItemSprite	97-104
+CCMenuItemLabel	m	create	97-104
+CCMenuItemLabel	m	getDisabledColor	97-104
+CCMenuItemLabel	m	getLabel	97-104
+CCMenuItemLabel	m	setDisabledColor	97-104
+CCMenuItemLabel	m	setLabel	97-104
+CCMenuItemLabel	m	setString	97-104
+CCMenuItemLabel	p	CCMenuItem	97-104
+CCMenuItemSprite	m	create	97-104
+CCMenuItemSprite	m	getDisabledImage	97-104
+CCMenuItemSprite	m	getNormalImage	97-104
+CCMenuItemSprite	m	getSelectedImage	97-104
+CCMenuItemSprite	m	setDisabledImage	97-104
+CCMenuItemSprite	m	setNormalImage	97-104
+CCMenuItemSprite	m	setSelectedImage	97-104
+CCMenuItemSprite	p	CCMenuItem	97-104
+CCMenuItemToggle	m	addSubItem	97-104
+CCMenuItemToggle	m	create	97-104
+CCMenuItemToggle	m	getSelectedIndex	97-104
+CCMenuItemToggle	m	getSubItems	97-104
+CCMenuItemToggle	m	selectedItem	97-104
+CCMenuItemToggle	m	setSelectedIndex	97-104
+CCMenuItemToggle	p	CCMenuItem	97-104
+CCMotionBlurFilter	m	create	100-103
+CCMotionBlurFilter	m	initSprite	100-103
+CCMotionBlurFilter	m	setParameter	100-103
+CCMotionBlurFilter	p	CCFilter	100-103
+CCMotionStreak	m	create	97-104
+CCMotionStreak	m	getBlendFunc	101-104
+CCMotionStreak	m	getTexture	101-104
+CCMotionStreak	m	isFastMode	97-104
+CCMotionStreak	m	isStartingPositionInitialized	97-104
+CCMotionStreak	m	reset	97-104
+CCMotionStreak	m	setBlendFunc	101-104
+CCMotionStreak	m	setFastMode	97-104
+CCMotionStreak	m	setStartingPositionInitialized	97-104
+CCMotionStreak	m	setTexture	101-104
+CCMotionStreak	m	tintWithColor	97-104
+CCMotionStreak	p	CCNode	99-104
+CCMotionStreak	p	CCNodeRGBA	97-98
+CCMoveBy	m	create	97-104
+CCMoveBy	p	CCActionInterval	97-104
+CCMoveTo	m	create	97-104
+CCMoveTo	p	CCMoveBy	97-104
+CCMovementBoneData	m	addFrameData	98-99
+CCMovementBoneData	m	create	98-99
+CCMovementBoneData	m	getFrameData	98-99
+CCMovementBoneData	p	CCObject	98-99
+CCMovementData	m	addMovementBoneData	98-99
+CCMovementData	m	create	98-99
+CCMovementData	m	getMovementBoneData	98-99
+CCMovementData	p	CCObject	98-99
+CCNative	m	addAlertButton	97-104
+CCNative	m	cancelAlert	97-104
+CCNative	m	createAlert	97-104
+CCNative	m	getDeviceName	97-104
+CCNative	m	getInputText	97-104
+CCNative	m	getOpenUDID	97-104
+CCNative	m	hideActivityIndicator	97-104
+CCNative	m	openURL	97-104
+CCNative	m	showActivityIndicator	97-104
+CCNative	m	showAlert	99-104
+CCNative	m	showAlertLua	97-98
+CCNative	m	vibrate	97-104
+CCNetwork	m	createHTTPRequest	99-104
+CCNetwork	m	createHTTPRequestLua	97-98
+CCNetwork	m	getInternetConnectionStatus	97-104
+CCNetwork	m	isHostNameReachable	97-104
+CCNetwork	m	isInternetConnectionAvailable	97-104
+CCNetwork	m	isLocalWiFiAvailable	97-104
+CCNode	m	addChild	97-104
+CCNode	m	addComponent	100-104
+CCNode	m	addTouchEventListener	99
+CCNode	m	boundingBox	98-104
+CCNode	m	cleanup	97-104
+CCNode	m	convertToNodeSpace	97-104
+CCNode	m	convertToNodeSpaceAR	97-104
+CCNode	m	convertToWorldSpace	97-104
+CCNode	m	convertToWorldSpaceAR	97-104
+CCNode	m	convertTouchToNodeSpace	97-104
+CCNode	m	convertTouchToNodeSpaceAR	97-104
+CCNode	m	create	97-104
+CCNode	m	draw	97-104
+CCNode	m	getActionByTag	97-104
+CCNode	m	getAnchorPoint	97-104
+CCNode	m	getAnchorPointInPoints	97-104
+CCNode	m	getBoundingBox	97-104
+CCNode	m	getCamera	97-104
+CCNode	m	getCascadeBoundingBox	99-104
+CCNode	m	getChildByTag	97-104
+CCNode	m	getChildren	97-104
+CCNode	m	getChildrenCount	97-104
+CCNode	m	getColor	99-104
+CCNode	m	getComponent	100-104
+CCNode	m	getContentSize	97-104
+CCNode	m	getDisplayedColor	99-104
+CCNode	m	getDisplayedOpacity	99-104
+CCNode	m	getGrid	97-104
+CCNode	m	getNumberOfRunningActions	97-104
+CCNode	m	getOpacity	99-104
+CCNode	m	getOrderOfArrival	97
+CCNode	m	getParent	97-104
+CCNode	m	getPosition	97-104
+CCNode	m	getPositionInCCPoint	97-104
+CCNode	m	getPositionX	97-104
+CCNode	m	getPositionY	97-104
+CCNode	m	getRotation	97-104
+CCNode	m	getRotationX	97-104
+CCNode	m	getRotationY	97-104
+CCNode	m	getScale	97-104
+CCNode	m	getScaleX	97-104
+CCNode	m	getScaleY	97-104
+CCNode	m	getScene	99-104
+CCNode	m	getShaderProgram	97-104
+CCNode	m	getSkewX	97-104
+CCNode	m	getSkewY	97-104
+CCNode	m	getTag	97-104
+CCNode	m	getTouchMode	99-104
+CCNode	m	getTouchPriority	99
+CCNode	m	getUserObject	97-104
+CCNode	m	getVertexZ	97-104
+CCNode	m	getZOrder	97-104
+CCNode	m	ignoreAnchorPointForPosition	97,99-104
+CCNode	m	isCascadeColorEnabled	99-104
+CCNode	m	isCascadeOpacityEnabled	99-104
+CCNode	m	isIgnoreAnchorPointForPosition	97-104
+CCNode	m	isOpacityModifyRGB	99-104
+CCNode	m	isRunning	97-104
+CCNode	m	isTouchCaptureEnabled	100-104
+CCNode	m	isTouchEnabled	99-104
+CCNode	m	isTouchSwallowEnabled	100-104
+CCNode	m	isVisible	97-104
+CCNode	m	numberOfRunningActions	98-104
+CCNode	m	pauseSchedulerAndActions	100-104
+CCNode	m	registerScriptHandler	97-99
+CCNode	m	registerScriptTouchHandler	99
+CCNode	m	removeAllChildren	97-104
+CCNode	m	removeAllChildrenWithCleanup	97-104
+CCNode	m	removeAllComponents	100-104
+CCNode	m	removeChild	97-104
+CCNode	m	removeChildByTag	97-104
+CCNode	m	removeComponent	100-104
+CCNode	m	removeFromParent	97-104
+CCNode	m	removeFromParentAndCleanup	97-104
+CCNode	m	removeSelf	100-104
+CCNode	m	removeTouchEventListener	99
+CCNode	m	reorderChild	97-104
+CCNode	m	resetCascadeBoundingBox	100-104
+CCNode	m	resumeSchedulerAndActions	100-104
+CCNode	m	runAction	97-104
+CCNode	m	scheduleUpdate	97-104
+CCNode	m	scheduleUpdateWithPriority	100-104
+CCNode	m	scheduleUpdateWithPriorityLua	98-99
+CCNode	m	setAdditionalTransform	100-104
+CCNode	m	setAnchorPoint	97-104
+CCNode	m	setCascadeBoundingBox	99-104
+CCNode	m	setCascadeColorEnabled	99-104
+CCNode	m	setCascadeOpacityEnabled	99-104
+CCNode	m	setColor	99-104
+CCNode	m	setContentSize	97-104
+CCNode	m	setGrid	97-104
+CCNode	m	setIgnoreAnchorPointForPosition	98-104
+CCNode	m	setOpacity	99-104
+CCNode	m	setOpacityModifyRGB	99-104
+CCNode	m	setOrderOfArrival	97
+CCNode	m	setParent	97-104
+CCNode	m	setPosition	97-104
+CCNode	m	setPositionX	97-104
+CCNode	m	setPositionY	97-104
+CCNode	m	setRotation	97-104
+CCNode	m	setRotationX	97-104
+CCNode	m	setRotationY	97-104
+CCNode	m	setScale	97-104
+CCNode	m	setScaleX	97-104
+CCNode	m	setScaleY	97-104
+CCNode	m	setShaderProgram	97-104
+CCNode	m	setSkewX	97-104
+CCNode	m	setSkewY	97-104
+CCNode	m	setTag	97-104
+CCNode	m	setTouchCaptureEnabled	100-104
+CCNode	m	setTouchEnabled	99-104
+CCNode	m	setTouchMode	99-104
+CCNode	m	setTouchPriority	99
+CCNode	m	setTouchSwallowEnabled	100-104
+CCNode	m	setUserObject	97-104
+CCNode	m	setVertexZ	97-104
+CCNode	m	setVisible	97-104
+CCNode	m	setZOrder	97-104
+CCNode	m	sortAllChildren	97-104
+CCNode	m	stopAction	97-104
+CCNode	m	stopActionByTag	97-104
+CCNode	m	stopAllActions	97-104
+CCNode	m	unregisterScriptHandler	97-99
+CCNode	m	unregisterScriptTouchHandler	99
+CCNode	m	unscheduleUpdate	97-104
+CCNode	m	updateDisplayedColor	99-104
+CCNode	m	updateDisplayedOpacity	99-104
+CCNode	m	visit	97-104
+CCNode	p	CCEventDispatcher	99
+CCNode	p	CCObject	97-98
+CCNode	p	CCScriptEventDispatcher	100-104
+CCNodeRGBA	m	create	97-98
+CCNodeRGBA	m	getColor	97-98
+CCNodeRGBA	m	getDisplayedColor	97-98
+CCNodeRGBA	m	getDisplayedOpacity	97-98
+CCNodeRGBA	m	getOpacity	97-98
+CCNodeRGBA	m	isCascadeColorEnabled	97-98
+CCNodeRGBA	m	isCascadeOpacityEnabled	97-98
+CCNodeRGBA	m	isOpacityModifyRGB	97-98
+CCNodeRGBA	m	setCascadeColorEnabled	97-98
+CCNodeRGBA	m	setCascadeOpacityEnabled	97-98
+CCNodeRGBA	m	setColor	97-98
+CCNodeRGBA	m	setOpacity	97-98
+CCNodeRGBA	m	setOpacityModifyRGB	97-98
+CCNodeRGBA	m	updateDisplayedColor	97-98
+CCNodeRGBA	m	updateDisplayedOpacity	97-98
+CCNodeRGBA	p	CCNode	97-98
+CCNotificationCenter	m	postNotification	97-104
+CCNotificationCenter	m	purgeNotificationCenter	97-104
+CCNotificationCenter	m	registerScriptObserver	97-104
+CCNotificationCenter	m	removeAllObservers	97-104
+CCNotificationCenter	m	removeObserver	97-104
+CCNotificationCenter	m	sharedNotificationCenter	97-104
+CCNotificationCenter	m	unregisterScriptObserver	97-104
+CCNotificationCenter	p	CCObject	97-104
+CCObject	m	autorelease	97-104
+CCObject	m	copy	97-104
+CCObject	m	isSingleReference	97-104
+CCObject	m	release	97-104
+CCObject	m	retain	97-104
+CCObject	m	retainCount	97-104
+CCObject	m	update	97-104
+CCOrbitCamera	m	create	97-104
+CCOrbitCamera	m	sphericalRadius	97-104
+CCOrbitCamera	p	CCActionCamera	97-104
+CCPageTurn3D	m	create	97-104
+CCPageTurn3D	p	CCGrid3DAction	97-104
+CCParallaxNode	m	addChild	97-104
+CCParallaxNode	m	create	97-104
+CCParallaxNode	p	CCNode	97-104
+CCParticleBatchNode	m	create	97-104
+CCParticleBatchNode	m	createWithTexture	97-104
+CCParticleBatchNode	m	disableParticle	97-104
+CCParticleBatchNode	m	getBlendFunc	97-104
+CCParticleBatchNode	m	getTexture	97-104
+CCParticleBatchNode	m	insertChild	97-104
+CCParticleBatchNode	m	setBlendFunc	97-104
+CCParticleBatchNode	m	setTexture	97-104
+CCParticleBatchNode	p	CCNode	97-104
+CCParticleDisplayData	m	copy	98-99
+CCParticleDisplayData	m	create	98-99
+CCParticleDisplayData	m	setParam	98-99
+CCParticleDisplayData	p	CCDisplayData	98-99
+CCParticleExplosion	m	create	97-104
+CCParticleExplosion	m	createWithTotalParticles	97-104
+CCParticleExplosion	p	CCParticleSystemQuad	97-104
+CCParticleFire	m	create	97-104
+CCParticleFire	m	createWithTotalParticles	97-104
+CCParticleFire	p	CCParticleSystemQuad	97-104
+CCParticleFireworks	m	create	97-104
+CCParticleFireworks	m	createWithTotalParticles	97-104
+CCParticleFireworks	p	CCParticleSystemQuad	97-104
+CCParticleFlower	m	create	97-104
+CCParticleFlower	m	createWithTotalParticles	97-104
+CCParticleFlower	p	CCParticleSystemQuad	97-104
+CCParticleGalaxy	m	create	97-104
+CCParticleGalaxy	m	createWithTotalParticles	97-104
+CCParticleGalaxy	p	CCParticleSystemQuad	97-104
+CCParticleMeteor	m	create	97-104
+CCParticleMeteor	m	createWithTotalParticles	97-104
+CCParticleMeteor	p	CCParticleSystemQuad	97-104
+CCParticleRain	m	create	97-104
+CCParticleRain	m	createWithTotalParticles	97-104
+CCParticleRain	p	CCParticleSystemQuad	97-104
+CCParticleSmoke	m	create	97-104
+CCParticleSmoke	m	createWithTotalParticles	97-104
+CCParticleSmoke	p	CCParticleSystemQuad	97-104
+CCParticleSnow	m	create	97-104
+CCParticleSnow	m	createWithTotalParticles	97-104
+CCParticleSnow	p	CCParticleSystemQuad	97-104
+CCParticleSpiral	m	create	97-104
+CCParticleSpiral	m	createWithTotalParticles	97-104
+CCParticleSpiral	p	CCParticleSystemQuad	97-104
+CCParticleSun	m	create	97-104
+CCParticleSun	m	createWithTotalParticles	97-104
+CCParticleSun	p	CCParticleSystemQuad	97-104
+CCParticleSystem	m	addParticle	97-104
+CCParticleSystem	m	getAngle	97-104
+CCParticleSystem	m	getAngleVar	97-104
+CCParticleSystem	m	getAtlasIndex	97-104
+CCParticleSystem	m	getBatchNode	97-104
+CCParticleSystem	m	getBlendFunc	97-104
+CCParticleSystem	m	getDuration	97-104
+CCParticleSystem	m	getEmissionRate	97-104
+CCParticleSystem	m	getEmitterMode	97-104
+CCParticleSystem	m	getEndColor	97-104
+CCParticleSystem	m	getEndColorVar	97-104
+CCParticleSystem	m	getEndRadius	97-104
+CCParticleSystem	m	getEndRadiusVar	97-104
+CCParticleSystem	m	getEndSize	97-104
+CCParticleSystem	m	getEndSizeVar	97-104
+CCParticleSystem	m	getEndSpin	97-104
+CCParticleSystem	m	getEndSpinVar	97-104
+CCParticleSystem	m	getGravity	97-104
+CCParticleSystem	m	getLife	97-104
+CCParticleSystem	m	getLifeVar	97-104
+CCParticleSystem	m	getOpacityModifyRGB	97-104
+CCParticleSystem	m	getParticleCount	97-104
+CCParticleSystem	m	getPosVar	97-104
+CCParticleSystem	m	getPositionType	97-104
+CCParticleSystem	m	getRadialAccel	97-104
+CCParticleSystem	m	getRadialAccelVar	97-104
+CCParticleSystem	m	getRotatePerSecond	97-104
+CCParticleSystem	m	getRotatePerSecondVar	97-104
+CCParticleSystem	m	getRotationIsDir	97-104
+CCParticleSystem	m	getSourcePosition	97-104
+CCParticleSystem	m	getSpeed	97-104
+CCParticleSystem	m	getSpeedVar	97-104
+CCParticleSystem	m	getStartColor	97-104
+CCParticleSystem	m	getStartColorVar	97-104
+CCParticleSystem	m	getStartRadius	97-104
+CCParticleSystem	m	getStartRadiusVar	97-104
+CCParticleSystem	m	getStartSize	97-104
+CCParticleSystem	m	getStartSizeVar	97-104
+CCParticleSystem	m	getStartSpin	97-104
+CCParticleSystem	m	getStartSpinVar	97-104
+CCParticleSystem	m	getTangentialAccel	97-104
+CCParticleSystem	m	getTangentialAccelVar	97-104
+CCParticleSystem	m	getTexture	97-104
+CCParticleSystem	m	getTotalParticles	97-104
+CCParticleSystem	m	init	97-104
+CCParticleSystem	m	initWithDictionary	97-104
+CCParticleSystem	m	initWithFile	97-104
+CCParticleSystem	m	initWithTotalParticles	97-104
+CCParticleSystem	m	isActive	97-104
+CCParticleSystem	m	isAutoRemoveOnFinish	97-104
+CCParticleSystem	m	isBlendAdditive	97-104
+CCParticleSystem	m	isFull	97-104
+CCParticleSystem	m	resetSystem	97-104
+CCParticleSystem	m	setAngle	97-104
+CCParticleSystem	m	setAngleVar	97-104
+CCParticleSystem	m	setAutoRemoveOnFinish	97-104
+CCParticleSystem	m	setBlendAdditive	97-104
+CCParticleSystem	m	setBlendFunc	97-104
+CCParticleSystem	m	setDuration	97-104
+CCParticleSystem	m	setEmissionRate	97-104
+CCParticleSystem	m	setEmitterMode	97-104
+CCParticleSystem	m	setEndColor	97-104
+CCParticleSystem	m	setEndColorVar	97-104
+CCParticleSystem	m	setEndRadius	97-104
+CCParticleSystem	m	setEndRadiusVar	97-104
+CCParticleSystem	m	setEndSize	97-104
+CCParticleSystem	m	setEndSizeVar	97-104
+CCParticleSystem	m	setEndSpin	97-104
+CCParticleSystem	m	setEndSpinVar	97-104
+CCParticleSystem	m	setGravity	97-104
+CCParticleSystem	m	setLife	97-104
+CCParticleSystem	m	setLifeVar	97-104
+CCParticleSystem	m	setOpacityModifyRGB	97-104
+CCParticleSystem	m	setPosVar	97-104
+CCParticleSystem	m	setPositionType	97-104
+CCParticleSystem	m	setRadialAccel	97-104
+CCParticleSystem	m	setRadialAccelVar	97-104
+CCParticleSystem	m	setRotatePerSecond	97-104
+CCParticleSystem	m	setRotatePerSecondVar	97-104
+CCParticleSystem	m	setRotationIsDir	97-104
+CCParticleSystem	m	setSourcePosition	97-104
+CCParticleSystem	m	setSpeed	97-104
+CCParticleSystem	m	setSpeedVar	97-104
+CCParticleSystem	m	setStartColor	97-104
+CCParticleSystem	m	setStartColorVar	97-104
+CCParticleSystem	m	setStartRadius	97-104
+CCParticleSystem	m	setStartRadiusVar	97-104
+CCParticleSystem	m	setStartSize	97-104
+CCParticleSystem	m	setStartSizeVar	97-104
+CCParticleSystem	m	setStartSpin	97-104
+CCParticleSystem	m	setStartSpinVar	97-104
+CCParticleSystem	m	setTangentialAccel	97-104
+CCParticleSystem	m	setTangentialAccelVar	97-104
+CCParticleSystem	m	setTexture	97-104
+CCParticleSystem	m	setTotalParticles	97-104
+CCParticleSystem	m	stopSystem	97-104
+CCParticleSystem	m	updateWithNoTime	97-104
+CCParticleSystem	p	CCNode	97-104
+CCParticleSystemQuad	m	create	97-104
+CCParticleSystemQuad	m	createWithTotalParticles	97-104
+CCParticleSystemQuad	m	delete	97-104
+CCParticleSystemQuad	m	initIndices	97-104
+CCParticleSystemQuad	m	initTexCoordsWithRect	97-104
+CCParticleSystemQuad	m	initWithTotalParticles	97-104
+CCParticleSystemQuad	m	new	97-104
+CCParticleSystemQuad	m	new_local	97-104
+CCParticleSystemQuad	m	setBatchNode	97-104
+CCParticleSystemQuad	m	setDisplayFrame	97-104
+CCParticleSystemQuad	m	setTexture	97-104
+CCParticleSystemQuad	m	setTextureWithRect	97-104
+CCParticleSystemQuad	m	setTotalParticles	97-104
+CCParticleSystemQuad	m	updateQuadWithParticle	97-104
+CCParticleSystemQuad	p	CCParticleSystem	97-104
+CCPhysicsBody	m	activate	97-104
+CCPhysicsBody	m	addBoxShape	97-104
+CCPhysicsBody	m	addCircleShape	97-104
+CCPhysicsBody	m	addPolygonShape	97-104
+CCPhysicsBody	m	addSegmentShape	97-104
+CCPhysicsBody	m	applyForce	97-104
+CCPhysicsBody	m	applyImpulse	97-104
+CCPhysicsBody	m	bind	97-104
+CCPhysicsBody	m	breakAllJoints	103-104
+CCPhysicsBody	m	breakJointByType	103-104
+CCPhysicsBody	m	create	97-104
+CCPhysicsBody	m	createStaticBody	97-104
+CCPhysicsBody	m	dampedSpringJoint	103-104
+CCPhysicsBody	m	defaultStaticBody	97-104
+CCPhysicsBody	m	dist	97-104
+CCPhysicsBody	m	getAngle	97-104
+CCPhysicsBody	m	getAngleVelocity	97-104
+CCPhysicsBody	m	getAngleVelocityLimit	97-104
+CCPhysicsBody	m	getCollisionGroup	97-104
+CCPhysicsBody	m	getCollisionLayers	97-104
+CCPhysicsBody	m	getCollisionType	97-104
+CCPhysicsBody	m	getElasticity	97-104
+CCPhysicsBody	m	getForce	97-104
+CCPhysicsBody	m	getFriction	97-104
+CCPhysicsBody	m	getInertia	97-104
+CCPhysicsBody	m	getJointsWith	103-104
+CCPhysicsBody	m	getMass	97-104
+CCPhysicsBody	m	getName	97-104
+CCPhysicsBody	m	getNode	97-104
+CCPhysicsBody	m	getPosition	97-104
+CCPhysicsBody	m	getPositionX	97-104
+CCPhysicsBody	m	getPositionY	97-104
+CCPhysicsBody	m	getRotation	97-104
+CCPhysicsBody	m	getTag	97-104
+CCPhysicsBody	m	getTorque	97-104
+CCPhysicsBody	m	getVelocity	97-104
+CCPhysicsBody	m	getVelocityLimit	97-104
+CCPhysicsBody	m	isSensor	97-104
+CCPhysicsBody	m	isSleeping	97-104
+CCPhysicsBody	m	pinJoint	103-104
+CCPhysicsBody	m	pivotJoint	103-104
+CCPhysicsBody	m	removeAllShape	97-104
+CCPhysicsBody	m	removeSelf	97-104
+CCPhysicsBody	m	removeShape	97-104
+CCPhysicsBody	m	removeShapeAtIndex	97-104
+CCPhysicsBody	m	resetForces	97-104
+CCPhysicsBody	m	setAngle	97-104
+CCPhysicsBody	m	setAngleVelocity	97-104
+CCPhysicsBody	m	setAngleVelocityLimit	97-104
+CCPhysicsBody	m	setCollisionGroup	97-104
+CCPhysicsBody	m	setCollisionLayers	97-104
+CCPhysicsBody	m	setCollisionType	97-104
+CCPhysicsBody	m	setElasticity	97-104
+CCPhysicsBody	m	setForce	97-104
+CCPhysicsBody	m	setFriction	97-104
+CCPhysicsBody	m	setInertia	97-104
+CCPhysicsBody	m	setIsSensor	97-104
+CCPhysicsBody	m	setMass	97-104
+CCPhysicsBody	m	setName	97-104
+CCPhysicsBody	m	setPosition	97-104
+CCPhysicsBody	m	setPositionX	97-104
+CCPhysicsBody	m	setPositionY	97-104
+CCPhysicsBody	m	setRotation	97-104
+CCPhysicsBody	m	setTag	97-104
+CCPhysicsBody	m	setTorque	97-104
+CCPhysicsBody	m	setVelocity	97-104
+CCPhysicsBody	m	setVelocityLimit	97-104
+CCPhysicsBody	m	sleep	97-104
+CCPhysicsBody	m	slideJoint	103-104
+CCPhysicsBody	m	unbind	97-104
+CCPhysicsBody	p	CCObject	97-104
+CCPhysicsCollisionEvent	m	getBody1	97-104
+CCPhysicsCollisionEvent	m	getBody2	97-104
+CCPhysicsCollisionEvent	m	getCount	97-104
+CCPhysicsCollisionEvent	m	getDepth	97-104
+CCPhysicsCollisionEvent	m	getElasticity	97-104
+CCPhysicsCollisionEvent	m	getFriction	97-104
+CCPhysicsCollisionEvent	m	getNormal	97-104
+CCPhysicsCollisionEvent	m	getPoint	97-104
+CCPhysicsCollisionEvent	m	getSurfaceVelocities	97-104
+CCPhysicsCollisionEvent	m	getUserData	97-104
+CCPhysicsCollisionEvent	m	getWorld	97-104
+CCPhysicsCollisionEvent	m	isFirstContact	97-104
+CCPhysicsCollisionEvent	m	setElasticity	97-104
+CCPhysicsCollisionEvent	m	setFriction	97-104
+CCPhysicsCollisionEvent	m	setSurfaceVelocities	97-104
+CCPhysicsCollisionEvent	m	setUserData	97-104
+CCPhysicsCollisionEvent	p	CCObject	97-104
+CCPhysicsDebugNode	p	CCNode	97-104
+CCPhysicsShape	m	getCollisionGroup	97-104
+CCPhysicsShape	m	getCollisionLayers	97-104
+CCPhysicsShape	m	getCollisionType	97-104
+CCPhysicsShape	m	getElasticity	97-104
+CCPhysicsShape	m	getFriction	97-104
+CCPhysicsShape	m	isSensor	97-104
+CCPhysicsShape	m	setCollisionGroup	97-104
+CCPhysicsShape	m	setCollisionLayers	97-104
+CCPhysicsShape	m	setCollisionType	97-104
+CCPhysicsShape	m	setElasticity	97-104
+CCPhysicsShape	m	setFriction	97-104
+CCPhysicsShape	m	setIsSensor	97-104
+CCPhysicsShape	p	CCObject	97-104
+CCPhysicsVector	m	add	97-104
+CCPhysicsVector	m	angle	97-104
+CCPhysicsVector	m	create	97-104
+CCPhysicsVector	m	createForAngle	97-104
+CCPhysicsVector	m	createForRotation	97-104
+CCPhysicsVector	m	cross	97-104
+CCPhysicsVector	m	dist	97-104
+CCPhysicsVector	m	distsq	97-104
+CCPhysicsVector	m	dot	97-104
+CCPhysicsVector	m	equal	97-104
+CCPhysicsVector	m	getValue	97-104
+CCPhysicsVector	m	length	97-104
+CCPhysicsVector	m	lengthsq	97-104
+CCPhysicsVector	m	multi	97-104
+CCPhysicsVector	m	negate	97-104
+CCPhysicsVector	m	perp	97-104
+CCPhysicsVector	m	rotate	97-104
+CCPhysicsVector	m	rotation	97-104
+CCPhysicsVector	m	rperp	97-104
+CCPhysicsVector	m	sub	97-104
+CCPhysicsVector	m	sum	97-104
+CCPhysicsVector	p	CCObject	97-104
+CCPhysicsWorld	m	addBody	97-104
+CCPhysicsWorld	m	addCollisionScriptListener	97-104
+CCPhysicsWorld	m	create	97-104
+CCPhysicsWorld	m	createBoxBody	97-104
+CCPhysicsWorld	m	createCircleBody	97-104
+CCPhysicsWorld	m	createDebugNode	97-104
+CCPhysicsWorld	m	createPolygonBody	97-104
+CCPhysicsWorld	m	getAllBodies	99-104
+CCPhysicsWorld	m	getBodyByTag	97-104
+CCPhysicsWorld	m	getDamping	97-104
+CCPhysicsWorld	m	getGravity	97-104
+CCPhysicsWorld	m	getIdleSpeedThreshold	97-104
+CCPhysicsWorld	m	removeAllBodies	97-104
+CCPhysicsWorld	m	removeAllCollisionListeners	97-104
+CCPhysicsWorld	m	removeBody	97-104
+CCPhysicsWorld	m	removeBodyByTag	97-104
+CCPhysicsWorld	m	removeCollisionScriptListener	97-104
+CCPhysicsWorld	m	setDamping	97-104
+CCPhysicsWorld	m	setGravity	97-104
+CCPhysicsWorld	m	setIdleSpeedThreshold	97-104
+CCPhysicsWorld	m	start	97-104
+CCPhysicsWorld	m	step	97-104
+CCPhysicsWorld	m	stop	97-104
+CCPhysicsWorld	p	CCNode	97-104
+CCPinJoint	m	getAnchrA	103-104
+CCPinJoint	m	getAnchrB	103-104
+CCPinJoint	m	getDist	103-104
+CCPinJoint	m	setAnchrA	103-104
+CCPinJoint	m	setAnchrB	103-104
+CCPinJoint	m	setDist	103-104
+CCPinJoint	p	CCJoint	103-104
+CCPivotJoint	m	getAnchrA	103-104
+CCPivotJoint	m	getAnchrB	103-104
+CCPivotJoint	m	setAnchrA	103-104
+CCPivotJoint	m	setAnchrB	103-104
+CCPivotJoint	p	CCJoint	103-104
+CCPlace	m	create	97-104
+CCPlace	p	CCActionInstant	97-104
+CCPoint	m	cross	97-104
+CCPoint	m	dot	97-104
+CCPoint	m	equals	97-104
+CCPoint	m	forAngle	97-104
+CCPoint	m	fuzzyEquals	97-104
+CCPoint	m	getAngle	97-104
+CCPoint	m	getDistance	97-104
+CCPoint	m	getDistanceSq	97-104
+CCPoint	m	getLength	97-104
+CCPoint	m	getLengthSq	97-104
+CCPoint	m	getPerp	97-104
+CCPoint	m	getRPerp	97-104
+CCPoint	m	lerp	97-104
+CCPoint	m	new	97-104
+CCPoint	m	new_local	97-104
+CCPoint	m	normalize	97-104
+CCPoint	m	project	97-104
+CCPoint	m	rotate	97-104
+CCPoint	m	rotateByAngle	97-104
+CCPoint	m	setPoint	97-104
+CCPoint	m	unrotate	97-104
+CCPointArray	m	add	97-104
+CCPointArray	m	count	97-104
+CCPointArray	m	create	97-104
+CCPointArray	m	fetchPoints	97-104
+CCPointArray	m	get	97-104
+CCPointArray	m	insert	97-104
+CCPointArray	m	remove	97-104
+CCPointArray	m	removeAll	97-104
+CCPointArray	m	replace	97-104
+CCPointArray	m	reverse	97-104
+CCPointArray	m	reverseInline	97-104
+CCPointArray	p	CCObject	97-104
+CCPointShape	m	create	97-104
+CCPointShape	p	CCShapeNode	97-104
+CCPolygonShape	m	create	97-104
+CCPolygonShape	m	isClose	97-104
+CCPolygonShape	m	isFill	97-104
+CCPolygonShape	m	setClose	97-104
+CCPolygonShape	m	setFill	97-104
+CCPolygonShape	p	CCShapeNode	97-104
+CCProcessBase	m	getAnimationInternal	98-99
+CCProcessBase	m	getAnimationScale	98-99
+CCProcessBase	m	getCurrentFrameIndex	98-99
+CCProcessBase	m	getCurrentPercent	98-99
+CCProcessBase	m	getIsComplete	98-99
+CCProcessBase	m	getIsPause	98-99
+CCProcessBase	m	getIsPlaying	98-99
+CCProcessBase	m	getLoopType	98-99
+CCProcessBase	m	getRawDuration	98-99
+CCProcessBase	m	getTweenEasing	98-99
+CCProcessBase	m	gotoFrame	98-99
+CCProcessBase	m	pause	98-99
+CCProcessBase	m	play	98-99
+CCProcessBase	m	resume	98-99
+CCProcessBase	m	setAnimationInternal	98-99
+CCProcessBase	m	setAnimationScale	98-99
+CCProcessBase	m	setCurrentPercent	98-99
+CCProcessBase	m	setIsComplete	98-99
+CCProcessBase	m	setIsPause	98-99
+CCProcessBase	m	setIsPlaying	98-99
+CCProcessBase	m	setLoopType	98-99
+CCProcessBase	m	setRawDuration	98-99
+CCProcessBase	m	setTweenEasing	98-99
+CCProcessBase	m	stop	98-99
+CCProcessBase	p	CCObject	98-99
+CCProfiler	m	createAndAddTimerWithName	97-98
+CCProfiler	m	displayTimers	97-98
+CCProfiler	m	releaseAllTimers	97-98
+CCProfiler	m	releaseTimer	97-98
+CCProfiler	m	sharedProfiler	97-98
+CCProfiler	p	CCObject	97-98
+CCProfilingTimer	m	getAverageTime	97-98
+CCProfilingTimer	m	getStartTime	97-98
+CCProfilingTimer	m	reset	97-98
+CCProfilingTimer	m	setAverageTime	97-98
+CCProfilingTimer	p	CCObject	97-98
+CCProgressFromTo	m	create	97-104
+CCProgressFromTo	p	CCActionInterval	97-104
+CCProgressTimer	m	create	97-104
+CCProgressTimer	m	getBarChangeRate	97-104
+CCProgressTimer	m	getMidpoint	97-104
+CCProgressTimer	m	getPercentage	97-104
+CCProgressTimer	m	getSprite	97-104
+CCProgressTimer	m	getType	97-104
+CCProgressTimer	m	isReverseDirection	97-104
+CCProgressTimer	m	setBarChangeRate	97-104
+CCProgressTimer	m	setMidpoint	97-104
+CCProgressTimer	m	setPercentage	97-104
+CCProgressTimer	m	setReverseDirection	97-104
+CCProgressTimer	m	setReverseProgress	97-104
+CCProgressTimer	m	setSprite	97-104
+CCProgressTimer	m	setType	97-104
+CCProgressTimer	p	CCNode	99-104
+CCProgressTimer	p	CCNodeRGBA	97-98
+CCProgressTo	m	create	97-104
+CCProgressTo	p	CCActionInterval	97-104
+CCRGBFilter	m	create	100-103
+CCRGBFilter	m	setParameter	100-103
+CCRGBFilter	p	CCFilter	100-103
+CCRect	m	containsPoint	97-104
+CCRect	m	equals	97-104
+CCRect	m	getMaxX	97-104
+CCRect	m	getMaxY	97-104
+CCRect	m	getMidX	97-104
+CCRect	m	getMidY	97-104
+CCRect	m	getMinX	97-104
+CCRect	m	getMinY	97-104
+CCRect	m	intersectsRect	97-104
+CCRect	m	new	97-104
+CCRect	m	new_local	97-104
+CCRect	m	setRect	97-104
+CCRectShape	m	create	97-104
+CCRectShape	m	getSize	97-104
+CCRectShape	m	isFill	97-104
+CCRectShape	m	setFill	97-104
+CCRectShape	m	setSize	97-104
+CCRectShape	p	CCShapeNode	97-104
+CCRemoveSelf	m	create	97-104
+CCRemoveSelf	p	CCActionInstant	97-104
+CCRenderTexture	m	begin	97-104
+CCRenderTexture	m	beginWithClear	97-104
+CCRenderTexture	m	clear	97-104
+CCRenderTexture	m	clearDepth	97-104
+CCRenderTexture	m	clearStencil	97-104
+CCRenderTexture	m	create	97-104
+CCRenderTexture	m	endToLua	97-104
+CCRenderTexture	m	getClearColor	97-104
+CCRenderTexture	m	getClearDepth	97-104
+CCRenderTexture	m	getClearFlags	97-104
+CCRenderTexture	m	getClearStencil	97-104
+CCRenderTexture	m	getSprite	97-104
+CCRenderTexture	m	isAutoDraw	97-104
+CCRenderTexture	m	newCCImage	97-104
+CCRenderTexture	m	saveToFile	97-104
+CCRenderTexture	m	setAutoDraw	97-104
+CCRenderTexture	m	setClearColor	97-104
+CCRenderTexture	m	setClearDepth	97-104
+CCRenderTexture	m	setClearFlags	97-104
+CCRenderTexture	m	setClearStencil	97-104
+CCRenderTexture	p	CCNode	97-104
+CCRepeat	m	create	97-104
+CCRepeat	p	CCActionInterval	97-104
+CCRepeatForever	m	create	97-104
+CCRepeatForever	p	CCActionInterval	97-104
+CCReuseGrid	m	create	97-104
+CCReuseGrid	p	CCActionInstant	97-104
+CCReverseTime	m	create	97-104
+CCReverseTime	p	CCActionInterval	97-104
+CCRipple3D	m	create	97-104
+CCRipple3D	m	setPosition	100-104
+CCRipple3D	p	CCGrid3DAction	97-104
+CCRotateBy	m	create	97-104
+CCRotateBy	p	CCActionInterval	97-104
+CCRotateTo	m	create	97-104
+CCRotateTo	p	CCActionInterval	97-104
+CCSaturationFilter	m	create	100-103
+CCSaturationFilter	m	setParameter	100-103
+CCSaturationFilter	p	CCSingleFloatParamFilter	100-103
+CCScale9Sprite	m	create	97-104
+CCScale9Sprite	m	createWithInsets	99-104
+CCScale9Sprite	m	createWithSpriteFrame	97-104
+CCScale9Sprite	m	createWithSpriteFrameName	97-104
+CCScale9Sprite	m	getBlendFunc	100-104
+CCScale9Sprite	m	getCapInsets	97-104
+CCScale9Sprite	m	getColor	97-104
+CCScale9Sprite	m	getInsetBottom	97-104
+CCScale9Sprite	m	getInsetLeft	97-104
+CCScale9Sprite	m	getInsetRight	97-104
+CCScale9Sprite	m	getInsetTop	97-104
+CCScale9Sprite	m	getOpacity	97-104
+CCScale9Sprite	m	getOriginalSize	97-104
+CCScale9Sprite	m	getPreferredSize	97-104
+CCScale9Sprite	m	isOpacityModifyRGB	97-104
+CCScale9Sprite	m	resizableSpriteWithCapInsets	97-104
+CCScale9Sprite	m	setBlendFunc	100-104
+CCScale9Sprite	m	setCapInsets	97-104
+CCScale9Sprite	m	setColor	97-104
+CCScale9Sprite	m	setContentSize	97-104
+CCScale9Sprite	m	setInsetBottom	97-104
+CCScale9Sprite	m	setInsetLeft	97-104
+CCScale9Sprite	m	setInsetRight	97-104
+CCScale9Sprite	m	setInsetTop	97-104
+CCScale9Sprite	m	setOpacity	97-104
+CCScale9Sprite	m	setOpacityModifyRGB	97-104
+CCScale9Sprite	m	setPreferredSize	97-104
+CCScale9Sprite	m	setSpriteFrame	97-104
+CCScale9Sprite	p	CCNode	99-104
+CCScale9Sprite	p	CCNodeRGBA	97-98
+CCScaleBy	m	create	97-104
+CCScaleBy	p	CCScaleTo	97-104
+CCScaleTo	m	create	97-104
+CCScaleTo	p	CCActionInterval	97-104
+CCScene	m	create	97-104
+CCScene	p	CCLayer	100-104
+CCScene	p	CCNode	97-99
+CCScheduler	m	getTimeScale	97-104
+CCScheduler	m	isTargetPaused	97-104
+CCScheduler	m	pauseTarget	97-104
+CCScheduler	m	resumeTarget	97-104
+CCScheduler	m	scheduleScriptFunc	97-104
+CCScheduler	m	scheduleUpdateForTarget	97-104
+CCScheduler	m	setTimeScale	97-104
+CCScheduler	m	unscheduleAll	97-104
+CCScheduler	m	unscheduleAllForTarget	97-104
+CCScheduler	m	unscheduleAllWithMinPriority	97-104
+CCScheduler	m	unscheduleScriptEntry	97-104
+CCScheduler	m	unscheduleUpdateForTarget	97-104
+CCScheduler	p	CCObject	97-104
+CCScriptEventDispatcher	m	addNodeEventListener	100-104
+CCScriptEventDispatcher	m	hasNodeEventListener	100
+CCScriptEventDispatcher	m	removeAllNodeEventListeners	100-104
+CCScriptEventDispatcher	m	removeNodeEventListener	100-104
+CCScriptEventDispatcher	m	removeNodeEventListenersByEvent	100-104
+CCScriptEventDispatcher	m	removeNodeEventListenersByTag	100-104
+CCScriptEventDispatcher	p	CCObject	100-104
+CCScrollView	m	addChild	99-104
+CCScrollView	m	ccTouchBegan	99-104
+CCScrollView	m	ccTouchCancelled	99-104
+CCScrollView	m	ccTouchEnded	99-104
+CCScrollView	m	ccTouchMoved	99-104
+CCScrollView	m	create	99-104
+CCScrollView	m	delete	99-104
+CCScrollView	m	getContainer	99-104
+CCScrollView	m	getContentOffset	99-104
+CCScrollView	m	getContentSize	99-104
+CCScrollView	m	getDirection	99-104
+CCScrollView	m	getScriptHandler	99-104
+CCScrollView	m	getViewSize	99-104
+CCScrollView	m	getZoomScale	99-104
+CCScrollView	m	init	99-104
+CCScrollView	m	initWithViewSize	99-104
+CCScrollView	m	isBounceable	99-104
+CCScrollView	m	isClippingToBounds	99-104
+CCScrollView	m	isDragging	99-104
+CCScrollView	m	isNodeVisible	99-104
+CCScrollView	m	isTouchMoved	99-104
+CCScrollView	m	maxContainerOffset	99-104
+CCScrollView	m	minContainerOffset	99-104
+CCScrollView	m	new	99-104
+CCScrollView	m	new_local	99-104
+CCScrollView	m	pause	99-104
+CCScrollView	m	registerScriptHandler	99-104
+CCScrollView	m	registerWithTouchDispatcher	99
+CCScrollView	m	resume	99-104
+CCScrollView	m	setBounceable	99-104
+CCScrollView	m	setClippingToBounds	99-104
+CCScrollView	m	setContainer	99-104
+CCScrollView	m	setContentOffset	99-104
+CCScrollView	m	setContentOffsetInDuration	99-104
+CCScrollView	m	setContentSize	99-104
+CCScrollView	m	setDelegate	99-104
+CCScrollView	m	setDirection	99-104
+CCScrollView	m	setTouchEnabled	99-104
+CCScrollView	m	setViewSize	99-104
+CCScrollView	m	setZoomScale	99-104
+CCScrollView	m	setZoomScaleInDuration	99-104
+CCScrollView	m	unregisterScriptHandler	99-104
+CCScrollView	m	updateInset	99-104
+CCScrollView	p	CCLayer	99-104
+CCSequence	m	create	97-104
+CCSequence	m	createWithTwoActions	97-104
+CCSequence	p	CCActionInterval	97-104
+CCSet	m	addObject	97-104
+CCSet	m	anyObject	97-104
+CCSet	m	containsObject	97-104
+CCSet	m	copy	97-104
+CCSet	m	count	97-104
+CCSet	m	create	97-104
+CCSet	m	mutableCopy	97-104
+CCSet	m	removeAllObjects	97-104
+CCSet	m	removeObject	97-104
+CCSet	p	CCObject	97-104
+CCShaderDisplayData	m	copy	98
+CCShaderDisplayData	m	create	98
+CCShaderDisplayData	m	setParam	98
+CCShaderDisplayData	p	CCDisplayData	98
+CCShaky3D	m	create	97-104
+CCShaky3D	p	CCGrid3DAction	97-104
+CCShakyTiles3D	m	create	97-104
+CCShakyTiles3D	p	CCTiledGrid3DAction	97-104
+CCShapeNode	m	getColor	97-98
+CCShapeNode	m	getLineColor	99-104
+CCShapeNode	m	getLineStipple	97-104
+CCShapeNode	m	getLineWidth	97-104
+CCShapeNode	m	isLineStippleEnabled	97-104
+CCShapeNode	m	setColor	97-98
+CCShapeNode	m	setLineColor	99-104
+CCShapeNode	m	setLineStipple	97-104
+CCShapeNode	m	setLineStippleEnabled	97-104
+CCShapeNode	m	setLineWidth	97-104
+CCShapeNode	p	CCNode	97-104
+CCSharpenFilter	m	create	100-103
+CCSharpenFilter	m	initSprite	100-103
+CCSharpenFilter	m	setParameter	100-103
+CCSharpenFilter	p	CCFilter	100-103
+CCShatteredTiles3D	m	create	97-104
+CCShatteredTiles3D	p	CCTiledGrid3DAction	97-104
+CCShow	m	create	97-104
+CCShow	p	CCActionInstant	97-104
+CCShuffleTiles	m	create	97-104
+CCShuffleTiles	p	CCTiledGrid3DAction	97-104
+CCSingleFloatParamFilter	m	setParameter	100-103
+CCSingleFloatParamFilter	p	CCFilter	100-103
+CCSize	m	equals	97-104
+CCSize	m	new	97-104
+CCSize	m	new_local	97-104
+CCSize	m	setSize	97-104
+CCSkewBy	m	create	97-104
+CCSkewBy	p	CCSkewTo	97-104
+CCSkewTo	m	create	97-104
+CCSkewTo	p	CCActionInterval	97-104
+CCSlideJoint	m	getAnchrA	103-104
+CCSlideJoint	m	getAnchrB	103-104
+CCSlideJoint	m	getMax	103-104
+CCSlideJoint	m	getMin	103-104
+CCSlideJoint	m	setAnchrA	103-104
+CCSlideJoint	m	setAnchrB	103-104
+CCSlideJoint	m	setMax	103-104
+CCSlideJoint	m	setMin	103-104
+CCSlideJoint	p	CCJoint	103-104
+CCSpawn	m	create	97-104
+CCSpawn	m	createWithTwoActions	97-104
+CCSpawn	p	CCActionInterval	97-104
+CCSpeed	m	create	97-104
+CCSpeed	m	getSpeed	97-104
+CCSpeed	m	setSpeed	97-104
+CCSpeed	p	CCAction	97-104
+CCSplitCols	m	create	97-104
+CCSplitCols	p	CCTiledGrid3DAction	97-104
+CCSplitRows	m	create	97-104
+CCSplitRows	p	CCTiledGrid3DAction	97-104
+CCSprite	m	create	97-104
+CCSprite	m	createWithSpriteFrame	97-104
+CCSprite	m	createWithSpriteFrameName	97-104
+CCSprite	m	createWithTexture	97-104
+CCSprite	m	displayFrame	98-104
+CCSprite	m	getAtlasIndex	97-104
+CCSprite	m	getBlendFunc	97-104
+CCSprite	m	getDisplayFrame	97-104
+CCSprite	m	getOffsetPosition	97-104
+CCSprite	m	getTexture	97-104
+CCSprite	m	getTextureRect	97-104
+CCSprite	m	isDirty	97-104
+CCSprite	m	isFlipX	97-104
+CCSprite	m	isFlipY	97-104
+CCSprite	m	isFrameDisplayed	97-104
+CCSprite	m	isTextureRectRotated	97-104
+CCSprite	m	setBlendFunc	97-104
+CCSprite	m	setDirty	97-104
+CCSprite	m	setDisplayFrame	97-104
+CCSprite	m	setDisplayFrameWithAnimationName	97-104
+CCSprite	m	setFlipX	97-104
+CCSprite	m	setFlipY	97-104
+CCSprite	m	setTexture	97-104
+CCSprite	m	setTextureRect	97-104
+CCSprite	m	setVertexRect	97-104
+CCSprite	p	CCNode	99-104
+CCSprite	p	CCNodeRGBA	97-98
+CCSpriteBatchNode	m	appendChild	97-104
+CCSpriteBatchNode	m	atlasIndexForChild	97-104
+CCSpriteBatchNode	m	create	97-104
+CCSpriteBatchNode	m	createWithTexture	97-104
+CCSpriteBatchNode	m	getBlendFunc	97-104
+CCSpriteBatchNode	m	getTexture	97-104
+CCSpriteBatchNode	m	highestAtlasIndexInChild	97-104
+CCSpriteBatchNode	m	insertChild	97-104
+CCSpriteBatchNode	m	lowestAtlasIndexInChild	97-104
+CCSpriteBatchNode	m	rebuildIndexInOrder	97-104
+CCSpriteBatchNode	m	removeChildAtIndex	97-104
+CCSpriteBatchNode	m	removeSpriteFromAtlas	97-104
+CCSpriteBatchNode	m	setBlendFunc	97-104
+CCSpriteBatchNode	m	setTexture	97-104
+CCSpriteBatchNode	p	CCNode	97-104
+CCSpriteDisplayData	m	copy	98-99
+CCSpriteDisplayData	m	create	98-99
+CCSpriteDisplayData	m	setParam	98-99
+CCSpriteDisplayData	p	CCDisplayData	98-99
+CCSpriteFrame	m	create	97-104
+CCSpriteFrame	m	createWithTexture	97-104
+CCSpriteFrame	m	getOffset	97-104
+CCSpriteFrame	m	getOffsetInPixels	97-104
+CCSpriteFrame	m	getOriginalSize	97-104
+CCSpriteFrame	m	getOriginalSizeInPixels	97-104
+CCSpriteFrame	m	getRect	97-104
+CCSpriteFrame	m	getRectInPixels	97-104
+CCSpriteFrame	m	getTexture	97-104
+CCSpriteFrame	m	isRotated	97-104
+CCSpriteFrame	m	setOffset	97-104
+CCSpriteFrame	m	setOffsetInPixels	97-104
+CCSpriteFrame	m	setOriginalSize	97-104
+CCSpriteFrame	m	setOriginalSizeInPixels	97-104
+CCSpriteFrame	m	setRect	97-104
+CCSpriteFrame	m	setRectInPixels	97-104
+CCSpriteFrame	m	setRotated	97-104
+CCSpriteFrame	m	setTexture	97-104
+CCSpriteFrame	p	CCObject	97-104
+CCSpriteFrameCache	m	addSpriteFrame	97-104
+CCSpriteFrameCache	m	addSpriteFramesWithFile	97-104
+CCSpriteFrameCache	m	purgeSharedSpriteFrameCache	97-104
+CCSpriteFrameCache	m	removeSpriteFrameByName	97-104
+CCSpriteFrameCache	m	removeSpriteFrames	97-104
+CCSpriteFrameCache	m	removeSpriteFramesFromFile	97-104
+CCSpriteFrameCache	m	removeSpriteFramesFromTexture	97-104
+CCSpriteFrameCache	m	removeUnusedSpriteFrames	97-104
+CCSpriteFrameCache	m	sharedSpriteFrameCache	97-104
+CCSpriteFrameCache	m	spriteFrameByName	97-104
+CCSpriteFrameCache	p	CCObject	97-104
+CCStopGrid	m	create	97-104
+CCStopGrid	p	CCActionInstant	97-104
+CCStore	m	canMakePurchases	97-104
+CCStore	m	cancelLoadProducts	97-104
+CCStore	m	finishTransaction	99-104
+CCStore	m	finishTransactionLua	97-98
+CCStore	m	getReceiptVerifyMode	98-104
+CCStore	m	getReceiptVerifyServerUrl	98-104
+CCStore	m	isProductLoaded	97-104
+CCStore	m	loadProducts	99-104
+CCStore	m	loadProductsLua	97-98
+CCStore	m	postInitWithTransactionListener	99-104
+CCStore	m	postInitWithTransactionListenerLua	97-98
+CCStore	m	purchase	97-104
+CCStore	m	purgeSharedStore	97-104
+CCStore	m	restore	97-104
+CCStore	m	setReceiptVerifyMode	98-104
+CCStore	m	setReceiptVerifyServerUrl	98-104
+CCStore	m	sharedStore	97-104
+CCString	m	boolValue	97-104
+CCString	m	compare	97-104
+CCString	m	create	97-104
+CCString	m	createWithContentsOfFile	97-104
+CCString	m	doubleValue	97-104
+CCString	m	floatValue	97-104
+CCString	m	getCString	97-104
+CCString	m	intValue	97-104
+CCString	m	isEqual	97-104
+CCString	m	length	97-104
+CCString	m	uintValue	97-104
+CCString	p	CCObject	97-104
+CCTMXLayer	m	create	97-104
+CCTMXLayer	m	delete	97-104
+CCTMXLayer	m	getLayerName	97-104
+CCTMXLayer	m	getLayerOrientation	97-104
+CCTMXLayer	m	getLayerSize	97-104
+CCTMXLayer	m	getMapTileSize	97-104
+CCTMXLayer	m	getProperties	97-104
+CCTMXLayer	m	getTileSet	97-104
+CCTMXLayer	m	initWithTilesetInfo	97-104
+CCTMXLayer	m	new	97-104
+CCTMXLayer	m	new_local	97-104
+CCTMXLayer	m	positionAt	97-104
+CCTMXLayer	m	propertyNamed	97-104
+CCTMXLayer	m	releaseMap	97-104
+CCTMXLayer	m	removeTileAt	97-104
+CCTMXLayer	m	setTileGID	97-104
+CCTMXLayer	m	tileAt	97-104
+CCTMXLayer	m	tileGIDAt	97-104
+CCTMXLayer	p	CCSpriteBatchNode	97-104
+CCTMXLayerInfo	m	delete	97-104
+CCTMXLayerInfo	m	getProperties	97-104
+CCTMXLayerInfo	m	new	97-104
+CCTMXLayerInfo	m	new_local	97-104
+CCTMXLayerInfo	p	CCObject	97-104
+CCTMXMapInfo	m	delete	97-104
+CCTMXMapInfo	m	formatWithTMXFile	97-104
+CCTMXMapInfo	m	formatWithXML	97-104
+CCTMXMapInfo	m	getCurrentString	97-104
+CCTMXMapInfo	m	getLayerAttribs	97-104
+CCTMXMapInfo	m	getLayers	97-104
+CCTMXMapInfo	m	getMapSize	97-104
+CCTMXMapInfo	m	getObjectGroups	97-104
+CCTMXMapInfo	m	getOrientation	97-104
+CCTMXMapInfo	m	getParentElement	97-104
+CCTMXMapInfo	m	getParentGID	97-104
+CCTMXMapInfo	m	getProperties	97-104
+CCTMXMapInfo	m	getStoringCharacters	97-104
+CCTMXMapInfo	m	getTMXFileName	97-104
+CCTMXMapInfo	m	getTileProperties	97-104
+CCTMXMapInfo	m	getTileSize	97-104
+CCTMXMapInfo	m	getTilesets	97-104
+CCTMXMapInfo	m	initWithTMXFile	97-104
+CCTMXMapInfo	m	initWithXML	97-104
+CCTMXMapInfo	m	new	97-104
+CCTMXMapInfo	m	new_local	97-104
+CCTMXMapInfo	m	parseXMLFile	97-104
+CCTMXMapInfo	m	parseXMLString	97-104
+CCTMXMapInfo	m	setCurrentString	97-104
+CCTMXMapInfo	m	setTMXFileName	97-104
+CCTMXMapInfo	m	setTileProperties	97-104
+CCTMXMapInfo	p	CCObject	97-104
+CCTMXObjectGroup	m	getGroupName	97-104
+CCTMXObjectGroup	m	getObjects	97-104
+CCTMXObjectGroup	m	getPositionOffset	97-104
+CCTMXObjectGroup	m	getProperties	97-104
+CCTMXObjectGroup	m	objectNamed	97-104
+CCTMXObjectGroup	m	propertyNamed	97-104
+CCTMXObjectGroup	m	setPositionOffset	97-104
+CCTMXObjectGroup	p	CCObject	97-104
+CCTMXTiledMap	m	create	97-104
+CCTMXTiledMap	m	createWithXML	97-104
+CCTMXTiledMap	m	getMapOrientation	97-104
+CCTMXTiledMap	m	getMapSize	97-104
+CCTMXTiledMap	m	getObjectGroups	97-104
+CCTMXTiledMap	m	getProperties	97-104
+CCTMXTiledMap	m	getTileSize	97-104
+CCTMXTiledMap	m	layerNamed	97-104
+CCTMXTiledMap	m	objectGroupNamed	97-104
+CCTMXTiledMap	m	propertiesForGID	97-104
+CCTMXTiledMap	m	propertyNamed	97-104
+CCTMXTiledMap	p	CCNode	97-104
+CCTMXTilesetInfo	m	delete	97-104
+CCTMXTilesetInfo	m	new	97-104
+CCTMXTilesetInfo	m	new_local	97-104
+CCTMXTilesetInfo	m	rectForGID	97-104
+CCTMXTilesetInfo	p	CCObject	97-104
+CCTableView	m	_updateContentSize	99-104
+CCTableView	m	ccTouchBegan	99-104
+CCTableView	m	ccTouchCancelled	99-104
+CCTableView	m	ccTouchEnded	99-104
+CCTableView	m	ccTouchMoved	99-104
+CCTableView	m	cellAtIndex	99-104
+CCTableView	m	create	99-104
+CCTableView	m	delete	99-104
+CCTableView	m	dequeueCell	99-104
+CCTableView	m	getVerticalFillOrder	99-104
+CCTableView	m	initWithViewSize	99-104
+CCTableView	m	insertCellAtIndex	99-104
+CCTableView	m	new	99-104
+CCTableView	m	new_local	99-104
+CCTableView	m	registerScriptHandler	99-104
+CCTableView	m	reloadData	99-104
+CCTableView	m	removeCellAtIndex	99-104
+CCTableView	m	scrollViewDidScroll	99-104
+CCTableView	m	scrollViewDidZoom	99-104
+CCTableView	m	setDataSource	99-104
+CCTableView	m	setDelegate	99-104
+CCTableView	m	setVerticalFillOrder	99-104
+CCTableView	m	unregisterAllScriptHandler	99-104
+CCTableView	m	updateCellAtIndex	99-104
+CCTableView	p	CCScrollView	99-104
+CCTableViewCell	m	getIdx	99-104
+CCTableViewCell	m	getObjectID	99-104
+CCTableViewCell	m	new	99-104
+CCTableViewCell	m	reset	99-104
+CCTableViewCell	m	setIdx	99-104
+CCTableViewCell	m	setObjectID	99-104
+CCTableViewCell	p	CCNode	99-104
+CCTargetedAction	m	create	97-104
+CCTargetedAction	p	CCActionInterval	97-104
+CCTextFieldTTF	m	attachWithIME	97-104
+CCTextFieldTTF	m	detachWithIME	97-104
+CCTextFieldTTF	m	getCharCount	97-104
+CCTextFieldTTF	m	getColorSpaceHolder	97-104
+CCTextFieldTTF	m	getPlaceHolder	97-104
+CCTextFieldTTF	m	getString	97-104
+CCTextFieldTTF	m	isSecureTextEntry	97-104
+CCTextFieldTTF	m	setColorSpaceHolder	97-104
+CCTextFieldTTF	m	setPlaceHolder	97-104
+CCTextFieldTTF	m	setSecureTextEntry	97-104
+CCTextFieldTTF	m	setString	97-104
+CCTextFieldTTF	m	textFieldWithPlaceHolder	97-104
+CCTextFieldTTF	p	CCLabelTTF	97-104
+CCTexture2D	m	PVRImagesHavePremultipliedAlpha	97-104
+CCTexture2D	m	bitsPerPixelForFormat	97-104
+CCTexture2D	m	defaultAlphaPixelFormat	97-104
+CCTexture2D	m	drawAtPoint	100-104
+CCTexture2D	m	drawInRect	100-104
+CCTexture2D	m	generateMipmap	97-104
+CCTexture2D	m	getContentSize	97-104
+CCTexture2D	m	getContentSizeInPixels	97-104
+CCTexture2D	m	getMaxS	97-104
+CCTexture2D	m	getMaxT	97-104
+CCTexture2D	m	getName	97-104
+CCTexture2D	m	getPixelFormat	97-104
+CCTexture2D	m	getPixelsHigh	97-104
+CCTexture2D	m	getPixelsWide	97-104
+CCTexture2D	m	getShaderProgram	97-104
+CCTexture2D	m	hasMipmaps	97-104
+CCTexture2D	m	hasPremultipliedAlpha	97-104
+CCTexture2D	m	setAliasTexParameters	97-104
+CCTexture2D	m	setAntiAliasTexParameters	97-104
+CCTexture2D	m	setDefaultAlphaPixelFormat	97-104
+CCTexture2D	m	setTexParameters	97-104
+CCTexture2D	m	stringForFormat	97-104
+CCTexture2D	p	CCObject	97-104
+CCTextureCache	m	addETCImage	97-104
+CCTextureCache	m	addImage	97-104
+CCTextureCache	m	addImageAsync	99-104
+CCTextureCache	m	addPVRImage	97-104
+CCTextureCache	m	addUIImage	97-104
+CCTextureCache	m	dumpCachedTextureInfo	97-104
+CCTextureCache	m	purgeSharedTextureCache	97-104
+CCTextureCache	m	reloadAllTextures	97-104
+CCTextureCache	m	removeAllTextures	97-104
+CCTextureCache	m	removeTexture	97-104
+CCTextureCache	m	removeTextureForKey	97-104
+CCTextureCache	m	removeUnusedTextures	97-104
+CCTextureCache	m	sharedTextureCache	97-104
+CCTextureCache	m	snapshotTextures	97-104
+CCTextureCache	m	textureForKey	97-104
+CCTextureCache	p	CCObject	97-104
+CCTileMapAtlas	m	create	97-104
+CCTileMapAtlas	m	delete	97-104
+CCTileMapAtlas	m	initWithTileFile	97-104
+CCTileMapAtlas	m	new	97-104
+CCTileMapAtlas	m	new_local	97-104
+CCTileMapAtlas	m	releaseMap	97-104
+CCTileMapAtlas	m	setTile	97-104
+CCTileMapAtlas	m	tileAt	97-104
+CCTileMapAtlas	p	CCAtlasNode	97-104
+CCTiledGrid3DAction	m	create	97-104
+CCTiledGrid3DAction	p	CCGridAction	97-104
+CCTime	m	gettimeofdayCocos2d	97-104
+CCTime	m	timersubCocos2d	97-104
+CCTintBy	m	create	97-104
+CCTintBy	p	CCActionInterval	97-104
+CCTintTo	m	create	97-104
+CCTintTo	p	CCActionInterval	97-104
+CCToggleVisibility	m	create	97-104
+CCToggleVisibility	p	CCActionInstant	97-104
+CCTouchDispatcher	m	removeAllDelegates	97-104
+CCTouchDispatcher	p	CCObject	97-104
+CCTransitionCrossFade	m	create	97-104
+CCTransitionCrossFade	p	CCTransitionScene	97-104
+CCTransitionFade	m	create	97-104
+CCTransitionFade	p	CCTransitionScene	97-104
+CCTransitionFadeBL	m	create	97-104
+CCTransitionFadeBL	p	CCTransitionFadeTR	97-104
+CCTransitionFadeDown	m	create	97-104
+CCTransitionFadeDown	p	CCTransitionFadeTR	97-104
+CCTransitionFadeTR	m	create	97-104
+CCTransitionFadeTR	p	CCTransitionScene	97-104
+CCTransitionFadeUp	m	create	97-104
+CCTransitionFadeUp	p	CCTransitionFadeTR	97-104
+CCTransitionFlipAngular	m	create	97-104
+CCTransitionFlipAngular	p	CCTransitionSceneOriented	97-104
+CCTransitionFlipX	m	create	97-104
+CCTransitionFlipX	p	CCTransitionSceneOriented	97-104
+CCTransitionFlipY	m	create	97-104
+CCTransitionFlipY	p	CCTransitionSceneOriented	97-104
+CCTransitionJumpZoom	m	create	97-104
+CCTransitionJumpZoom	p	CCTransitionScene	97-104
+CCTransitionMoveInB	m	create	97-104
+CCTransitionMoveInB	p	CCTransitionMoveInL	97-104
+CCTransitionMoveInL	m	create	97-104
+CCTransitionMoveInL	p	CCTransitionScene	97-104
+CCTransitionMoveInR	m	create	97-104
+CCTransitionMoveInR	p	CCTransitionMoveInL	97-104
+CCTransitionMoveInT	m	create	97-104
+CCTransitionMoveInT	p	CCTransitionMoveInL	97-104
+CCTransitionPageTurn	m	create	97-104
+CCTransitionPageTurn	p	CCTransitionScene	97-104
+CCTransitionProgress	p	CCTransitionScene	97-104
+CCTransitionProgressHorizontal	m	create	97-104
+CCTransitionProgressHorizontal	p	CCTransitionProgress	97-104
+CCTransitionProgressInOut	m	create	97-104
+CCTransitionProgressInOut	p	CCTransitionProgress	97-104
+CCTransitionProgressOutIn	m	create	97-104
+CCTransitionProgressOutIn	p	CCTransitionProgress	97-104
+CCTransitionProgressRadialCCW	m	create	97-104
+CCTransitionProgressRadialCCW	p	CCTransitionProgress	97-104
+CCTransitionProgressRadialCW	m	create	97-104
+CCTransitionProgressRadialCW	p	CCTransitionProgress	97-104
+CCTransitionProgressVertical	m	create	97-104
+CCTransitionProgressVertical	p	CCTransitionProgress	97-104
+CCTransitionRotoZoom	m	create	97-104
+CCTransitionRotoZoom	p	CCTransitionScene	97-104
+CCTransitionScene	p	CCScene	97-104
+CCTransitionSceneOriented	m	create	97-104
+CCTransitionSceneOriented	p	CCTransitionScene	97-104
+CCTransitionShrinkGrow	m	create	97-104
+CCTransitionShrinkGrow	p	CCTransitionScene	97-104
+CCTransitionSlideInB	m	create	97-104
+CCTransitionSlideInB	p	CCTransitionSlideInL	97-104
+CCTransitionSlideInL	m	create	97-104
+CCTransitionSlideInL	p	CCTransitionScene	97-104
+CCTransitionSlideInR	m	create	97-104
+CCTransitionSlideInR	p	CCTransitionSlideInL	97-104
+CCTransitionSlideInT	m	create	97-104
+CCTransitionSlideInT	p	CCTransitionSlideInL	97-104
+CCTransitionSplitCols	m	create	97-104
+CCTransitionSplitCols	p	CCTransitionScene	97-104
+CCTransitionSplitRows	m	create	97-104
+CCTransitionSplitRows	p	CCTransitionSplitCols	97-104
+CCTransitionTurnOffTiles	m	create	97-104
+CCTransitionTurnOffTiles	p	CCTransitionScene	97-104
+CCTransitionZoomFlipAngular	m	create	97-104
+CCTransitionZoomFlipAngular	p	CCTransitionSceneOriented	97-104
+CCTransitionZoomFlipX	m	create	97-104
+CCTransitionZoomFlipX	p	CCTransitionSceneOriented	97-104
+CCTransitionZoomFlipY	m	create	97-104
+CCTransitionZoomFlipY	p	CCTransitionSceneOriented	97-104
+CCTurnOffTiles	m	create	97-104
+CCTurnOffTiles	p	CCTiledGrid3DAction	97-104
+CCTwirl	m	create	97-104
+CCTwirl	m	setPosition	100-104
+CCTwirl	p	CCGrid3DAction	97-104
+CCUserDefault	m	flush	97-104
+CCUserDefault	m	getBoolForKey	97-104
+CCUserDefault	m	getDoubleForKey	97-104
+CCUserDefault	m	getFloatForKey	97-104
+CCUserDefault	m	getIntegerForKey	97-104
+CCUserDefault	m	getStringForKey	97-104
+CCUserDefault	m	getXMLFilePath	97-104
+CCUserDefault	m	isXMLFileExist	97-104
+CCUserDefault	m	purgeSharedUserDefault	97-104
+CCUserDefault	m	setBoolForKey	97-104
+CCUserDefault	m	setDoubleForKey	97-104
+CCUserDefault	m	setFloatForKey	97-104
+CCUserDefault	m	setIntegerForKey	97-104
+CCUserDefault	m	setStringForKey	97-104
+CCUserDefault	m	sharedUserDefault	97-104
+CCVBlurFilter	m	create	100-103
+CCVBlurFilter	p	CCBlurBaseFilter	100-103
+CCWaves	m	create	97-104
+CCWaves	p	CCGrid3DAction	97-104
+CCWaves3D	m	create	97-104
+CCWaves3D	p	CCGrid3DAction	97-104
+CCWavesTiles3D	m	create	97-104
+CCWavesTiles3D	p	CCTiledGrid3DAction	97-104
+CCZoomBlurFilter	m	create	100-103
+CCZoomBlurFilter	m	setParameter	100-103
+CCZoomBlurFilter	p	CCFilter	100-103
+CZHelperFunc	m	getFileData	100-104
+CheckBox	m	addEventListenerCheckBox	100-104
+DBObject	m	delete	103
+DBObject	m	dispose	103
+DBObject	m	getArmature	103
+DBObject	m	getVisible	103
+DBObject	m	new	103
+DBObject	m	new_local	103
+DBObject	m	setArmature	103
+DBObject	m	setVisible	103
+DBObject	m	update	103
+DBTransform	m	getRotation	103
+DBTransform	m	new	103
+DBTransform	m	new_local	103
+DBTransform	m	setRotation	103
+DBTransform	m	toString	103
+Event	m	getType	103
+FrameEvent	m	new	103
+FrameEvent	m	new_local	103
+FrameEvent	p	Event	103
+LayoutParameter	m	getMargin	100-104
+LayoutParameter	m	setMargin	100-104
+ListView	m	addEventListenerListView	100-104
+ListView	m	addEventListenerScrollView	100-104
+Object	m	delete	103
+Object	m	new	103
+Object	m	new_local	103
+PageView	m	addEventListenerPageView	100-104
+ProcessBase	m	getAnimationInternal	97
+ProcessBase	m	getAnimationScale	97
+ProcessBase	m	getCurrentFrameIndex	97
+ProcessBase	m	getCurrentPercent	97
+ProcessBase	m	getIsComplete	97
+ProcessBase	m	getIsPause	97
+ProcessBase	m	getIsPlaying	97
+ProcessBase	m	getLoopType	97
+ProcessBase	m	getRawDuration	97
+ProcessBase	m	getTweenEasing	97
+ProcessBase	m	gotoFrame	97
+ProcessBase	m	pause	97
+ProcessBase	m	play	97
+ProcessBase	m	resume	97
+ProcessBase	m	setAnimationInternal	97
+ProcessBase	m	setAnimationScale	97
+ProcessBase	m	setCurrentPercent	97
+ProcessBase	m	setIsComplete	97
+ProcessBase	m	setIsPause	97
+ProcessBase	m	setIsPlaying	97
+ProcessBase	m	setLoopType	97
+ProcessBase	m	setRawDuration	97
+ProcessBase	m	setTweenEasing	97
+ProcessBase	m	stop	97
+ProcessBase	p	CCObject	97
+SimpleAudioEngine	m	getBackgroundMusicVolume	97-104
+SimpleAudioEngine	m	getEffectsVolume	97-104
+SimpleAudioEngine	m	isBackgroundMusicPlaying	97-104
+SimpleAudioEngine	m	pauseAllEffects	97-104
+SimpleAudioEngine	m	pauseBackgroundMusic	97-104
+SimpleAudioEngine	m	pauseEffect	97-104
+SimpleAudioEngine	m	playBackgroundMusic	97-104
+SimpleAudioEngine	m	playEffect	97-104
+SimpleAudioEngine	m	preloadBackgroundMusic	97-104
+SimpleAudioEngine	m	preloadEffect	97-104
+SimpleAudioEngine	m	resumeAllEffects	97-104
+SimpleAudioEngine	m	resumeBackgroundMusic	97-104
+SimpleAudioEngine	m	resumeEffect	97-104
+SimpleAudioEngine	m	rewindBackgroundMusic	97-104
+SimpleAudioEngine	m	setBackgroundMusicVolume	97-104
+SimpleAudioEngine	m	setEffectsVolume	97-104
+SimpleAudioEngine	m	sharedEngine	97-104
+SimpleAudioEngine	m	stopAllEffects	97-104
+SimpleAudioEngine	m	stopBackgroundMusic	97-104
+SimpleAudioEngine	m	stopEffect	97-104
+SimpleAudioEngine	m	unloadEffect	97-104
+SimpleAudioEngine	m	willPlayBackgroundMusic	97-104
+Slider	m	addEventListenerSlider	100-104
+Slot	m	changeDisplay	103
+Slot	m	delete	103
+Slot	m	dispose	103
+Slot	m	getBlendMode	103
+Slot	m	getChildArmature	103
+Slot	m	getDisplay	103
+Slot	m	getZOrder	103
+Slot	m	new	103
+Slot	m	new_local	103
+Slot	m	setArmature	103
+Slot	m	setBlendMode	103
+Slot	m	setChildArmature	103
+Slot	m	setDisplay	103
+Slot	m	setDisplayValue	103
+Slot	m	setVisible	103
+Slot	m	setZOrder	103
+Slot	m	update	103
+Slot	m	updateChildArmatureAnimation	103
+Slot	m	updateVisible	103
+Slot	p	DBObject	103
+TextField	m	addEventListenerTextField	100-104
+Widget	m	addTouchEventListener	100-104
+ccBezierConfig	m	delete	97-104
+ccBezierConfig	m	new	97-104
+ccBezierConfig	m	new_local	97-104
+ccBlendFunc	m	delete	97-104
+ccBlendFunc	m	new	97-104
+ccBlendFunc	m	new_local	97-104
+ccColor3B	m	delete	97-104
+ccColor3B	m	new	97-104
+ccColor3B	m	new_local	97-104
+ccColor4B	m	delete	97-104
+ccColor4B	m	new	97-104
+ccColor4B	m	new_local	97-104
+ccColor4F	m	delete	97-104
+ccColor4F	m	new	97-104
+ccColor4F	m	new_local	97-104
+ccFontDefinition	m	new	97-104
+ccFontDefinition	m	new_local	97-104
+ccTexParams	m	delete	97-104
+ccTexParams	m	new	97-104
+ccTexParams	m	new_local	97-104
+cc_timeval	m	delete	103-104
+cc_timeval	m	new	103-104
+cc_timeval	m	new_local	103-104
+dragonBones.CCDBNode	m	delete	103
+dragonBones.CCDBNode	m	getNode	103
+dragonBones.CCDBNode	m	new	103
+dragonBones.CCDBNode	m	new_local	103

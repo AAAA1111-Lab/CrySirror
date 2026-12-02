@@ -30,9 +30,15 @@ pub(super) struct Solid {
     pub rgb: [u8; 3],
     pub level: u8,
     pub fade: Option<u32>,
+    /// Surface property bits 0..1: an alpha plane cleared to 0.
+    pub transparent: bool,
 }
 
 impl Solid {
+    pub fn with_transparency(mut self, transparent: bool) -> Self {
+        self.transparent = transparent;
+        self
+    }
     pub fn parse(raw: &[u8], extended: bool) -> Result<Self> {
         Self::parse_slots(raw, extended, 127)
     }
@@ -62,7 +68,7 @@ impl Solid {
             519 => (0, None),
             _ => (level, None),
         };
-        Ok(Self { slot, origin, size: [n(6)?, n(7)?], rgb: [r, g, b], level, fade })
+        Ok(Self { slot, origin, size: [n(6)?, n(7)?], rgb: [r, g, b], level, fade, transparent: false })
     }
 }
 
@@ -114,6 +120,32 @@ impl Surface {
             level,
         })
     }
+    /// cmdBillboard source 2 from the 2011/late field layout (after
+    /// billboard_2011): the image file; effect 9 fades in to the field-10
+    /// level over field 8, 1 and 255 show at once, 519 defines it hidden.
+    /// The fade is returned as (milliseconds, target level).
+    pub fn image_csv_2011(raw: &[u8], slots: u8) -> Result<(Self, Option<(u32, u8)>)> {
+        let fields: Vec<_> = raw.splitn(27, |b| *b == b',').collect();
+        ensure!(fields.len() == 27, "short ExHibit billboard definition");
+        let n = |i: usize| number(fields[i]);
+        let ms = n(8)?;
+        let effect = n(9)?;
+        ensure!(matches!(effect, 1 | 9 | 255 | 519), "unsupported ExHibit billboard effect {effect}");
+        let level = u8::try_from(n(10)?).ok().filter(|l| *l <= 16).context("unsupported ExHibit billboard blend level")?;
+        let fade = (effect == 9 && ms > 0).then(|| (ms as u32, level));
+        let initial = if effect == 519 || fade.is_some() { 0 } else { level };
+        // The ordinary parser admits only effects 255/519; pin the start level.
+        let mut normal: Vec<Vec<u8>> = fields.iter().map(|f| f.to_vec()).collect();
+        normal[9] = b"255".to_vec();
+        normal[10] = initial.to_string().into_bytes();
+        // Field 12 is the billboard parameter every 2011/late record and
+        // cmdExitFaceUp pass as -2; the CG and solid paths ignore it too.
+        ensure!(matches!(n(12)?, -2 | 0), "unsupported ExHibit billboard relative positioning");
+        normal[12] = b"0".to_vec();
+        let surface = Self::image_csv_slots(&normal.join(&b","[..]), true, slots)?;
+        Ok((surface, fade))
+    }
+
     fn layer(&self, [width, height]: [u32; 2], asset: &str) -> Value {
         json!({"id":256 + u32::from(self.slot),"order":[2,self.slot],
             "rect":[self.origin[0],self.origin[1],width,height],
@@ -167,19 +199,73 @@ mod tests {
 /// cmdBillboard source 3 (2011): the composed view below a layer range
 /// captured into a billboard (createSnapList 0x…, UxAdvSystem::billboard
 /// 0x59000). The list "-1.0-N" names the viewport and layers 0..=N; it is
-/// captured as the painter prefix below native layer N + 1.
+/// captured as the painter prefix below native layer N + 1. "-1" alone is
+/// the viewport without layers.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Snapshot {
     pub slot: u8,
-    pub top: u8,
+    /// First native layer excluded from the capture.
+    pub below: i32,
     pub origin: [i32; 2],
     pub size: [i32; 2],
     pub level: u8,
     pub fade: Option<u32>,
+    /// A list without the viewport: these layers alone over transparent
+    /// black, in list order (`below` is then unused).
+    pub layers: Vec<u8>,
+}
+
+/// createSnapList (2011 0xdd950): '.'-separated items, each -1 (the
+/// viewport), a layer alias or an alias range "a-b". The capture is a
+/// painter prefix, so the items must cover the viewport and layers 0..=N.
+fn snap_prefix(list: &str, late: bool) -> Result<std::result::Result<i32, Vec<u8>>> {
+    let mut viewport = false;
+    let mut ranges = Vec::new();
+    for item in list.split('.') {
+        let item = item.trim();
+        if item == "-1" {
+            viewport = true;
+            continue;
+        }
+        let ends: Vec<&str> = item.split(['-', ' ', '\t']).filter(|s| !s.is_empty()).collect();
+        let alias = |s: &str| -> Result<i32> {
+            let id = s.parse()?;
+            if late { crate::view_definitions::layer_late(id) } else { crate::view_definitions::layer2011(id) }
+        };
+        let (a, b) = match ends[..] {
+            [one] => (alias(one)?, alias(one)?),
+            [a, b] => (alias(a)?, alias(b)?),
+            _ => anyhow::bail!("unsupported ExHibit snapshot layer item {item:?}"),
+        };
+        ensure!((0..=255).contains(&a) && (0..=255).contains(&b), "unsupported ExHibit snapshot layer {item:?}");
+        ranges.push((a.min(b), a.max(b)));
+    }
+    if !viewport {
+        let mut layers = Vec::new();
+        for (a, b) in ranges {
+            for slot in a..=b {
+                layers.push(u8::try_from(slot)?);
+            }
+        }
+        ensure!(!layers.is_empty(), "empty ExHibit snapshot layer list");
+        return Ok(Err(layers));
+    }
+    ranges.sort_unstable();
+    let mut covered = -1;
+    for (a, b) in ranges {
+        ensure!(a <= covered + 1, "unsupported ExHibit non-prefix snapshot layer list {list:?}");
+        covered = covered.max(b);
+    }
+    Ok(Ok(covered + 1))
 }
 
 impl Snapshot {
+    #[cfg(test)]
     pub fn parse_2011(csv: &[u8], list: &[u8]) -> Result<Self> {
+        Self::parse_profile(csv, list, false)
+    }
+
+    pub fn parse_profile(csv: &[u8], list: &[u8], late: bool) -> Result<Self> {
         let fields: Vec<_> = csv.splitn(27, |b| *b == b',').collect();
         ensure!(fields.len() == 27, "short ExHibit snapshot billboard");
         let n = |i: usize| number(fields[i]);
@@ -188,14 +274,16 @@ impl Snapshot {
         let slot = u8::try_from(n(1)?)?;
         let list = std::str::from_utf8(list).context("ExHibit snapshot list")?;
         let (list, _target) = list.split_once(';').unwrap_or((list, ""));
-        let top = list.strip_prefix("-1.0-").context("unsupported ExHibit snapshot layer list")?;
-        let top = crate::view_definitions::layer2011(top.parse()?)?;
+        let (below, layers) = match snap_prefix(list, late)? {
+            Ok(below) => (below, Vec::new()),
+            Err(layers) => (0, layers),
+        };
         let level = u8::try_from(n(10)?).ok().filter(|l| *l <= 16).context("unsupported ExHibit snapshot level")?;
         let (level, fade) = match n(9)? {
             9 => (level, Some(u32::try_from(n(8)?)?)),
             1 | 255 => (level, None),
             other => anyhow::bail!("unsupported ExHibit snapshot effect {other}"),
         };
-        Ok(Self { slot, top: u8::try_from(top)?, origin: [n(4)?, n(5)?], size: [n(6)?, n(7)?], level, fade })
+        Ok(Self { slot, below, origin: [n(4)?, n(5)?], size: [n(6)?, n(7)?], level, fade, layers })
     }
 }

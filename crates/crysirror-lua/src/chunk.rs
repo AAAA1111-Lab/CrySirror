@@ -28,6 +28,11 @@ pub struct Proto {
     pub upvalues: Vec<(bool, u8)>,
     pub protos: Vec<Arc<Proto>>,
     pub lines: Vec<i32>,
+    /// Lua 5.1 `LUA_COMPAT_VARARG`: a vararg function that never uses
+    /// `...` receives its extra arguments in the local `arg`.
+    pub compat_arg: bool,
+    /// The upvalue holding the function's environment (`_ENV`), if any.
+    pub env_upvalue: Option<u8>,
 }
 
 const MAX_CHUNK: usize = 64 << 20;
@@ -108,10 +113,17 @@ impl Reader<'_> {
             self.int()?;
             self.int()?;
         }
-        for _ in 0..self.count()? {
-            self.string()?;
+        let mut env_upvalue = None;
+        for n in 0..self.count()? {
+            if self.string()?.as_deref() == Some(b"_ENV".as_slice()) {
+                env_upvalue = u8::try_from(n).ok();
+            }
         }
-        Ok(Proto { source, line, params, vararg, stack, code, constants, upvalues, protos, lines })
+        // A stripped main chunk's single upvalue is _ENV.
+        if depth == 0 && env_upvalue.is_none() && upvalues.len() == 1 {
+            env_upvalue = Some(0);
+        }
+        Ok(Proto { source, line, params, vararg, stack, code, constants, upvalues, protos, lines, compat_arg: false, env_upvalue })
     }
 }
 

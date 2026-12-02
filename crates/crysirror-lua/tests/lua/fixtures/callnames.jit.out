@@ -1,0 +1,6 @@
+false	attempt to call global 'undefined_global_fn' (a nil value)
+false	attempt to call field 'missing' (a nil value)
+false	attempt to call method 'absent' (a nil value)
+false	attempt to call field 'deep' (a nil value)
+false	attempt to call method 'nomethod' (a nil value)
+false	attempt to call global 'undefined_global_fn' (a nil value)

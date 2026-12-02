@@ -29,6 +29,8 @@ pub(super) struct Definition {
     text_origin: [i32; 2],
     family: Vec<u8>,
     words: [i32; 8],
+    /// The 2011 select view's own row step (otherwise font word 2).
+    step: Option<i32>,
 }
 
 fn asset(raw: &[u8]) -> Result<String> {
@@ -60,13 +62,20 @@ impl Definition {
             text_origin: [n(8), n(9)],
             family,
             words,
+            step: None,
         })
     }
     fn step(&self) -> i32 {
-        self.words[2]
+        self.step.unwrap_or(self.words[2])
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(background: &[u8], origin: [i32; 2], item: &[u8], text_rect: [i32; 4], text_origin: [i32; 2],
+        family: Vec<u8>, words: [i32; 8], step: Option<i32>) -> Result<Self> {
+        Ok(Self { background: asset(background)?, origin, item: asset(item)?, text_rect, text_origin, family, words, step })
     }
     /// A Win32 COLORREF word as RGBA.
-    fn color(word: i32) -> [u8; 4] {
+    pub(super) fn color(word: i32) -> [u8; 4] {
         let [r, g, b, _] = word.to_le_bytes();
         [r, g, b, 255]
     }
@@ -76,6 +85,12 @@ impl Definition {
 pub(super) struct Ask {
     pub register: i32,
     pub choices: Vec<(i32, Vec<u8>)>,
+    /// 2011: background position override, timeout (result 0), whether
+    /// the right button cancels (result -1) and a background image.
+    pub origin: Option<[i32; 2]>,
+    pub timeout: Option<u64>,
+    pub cancel: bool,
+    pub background: Option<String>,
 }
 
 impl Ask {
@@ -87,7 +102,46 @@ impl Ask {
             .filter(|&k| words[3 + k] > 0)
             .map(|k| (words[3 + k], strings[k].to_vec()))
             .collect();
-        Ok(Self { register: words[0], choices })
+        Ok(Self { register: words[0], choices, origin: None, timeout: None, cancel: false, background: None })
+    }
+
+    /// The 2011 cmdQuestion format 3 (0x13a4b0): 25 tab-separated fields:
+    /// result register, flags, timeout, nine ids, x and y (-12345 keeps the
+    /// definition), nine texts, the initQuestion image and the background
+    /// image passed to execQuestion ("*" or absent for the definition's).
+    /// The late format 6 (0x18a0a0): the 25 2011 fields, then a reserved
+    /// number (-1), a layer (-2 none), a hex fade parameter, a string and
+    /// (flag 0x100) a value. Only the defaults are admitted.
+    pub fn parse_late(raw: &[u8]) -> Result<Self> {
+        let f: Vec<&[u8]> = raw.splitn(30, |b| *b == b'\t').collect();
+        ensure!(f.len() >= 29, "unsupported ExHibit late question layout");
+        let n = |i: usize| crate::native_numbers::integer2011(f[i].trim_ascii());
+        ensure!(n(1) & 0x100 == 0 && n(25) == -1 && n(26) == -2 && matches!(f[28].trim_ascii(), b"-12345" | b"" | b"*"),
+            "unsupported ExHibit late question extension");
+        Self::parse_2011(&f[..25].join(&b"\t"[..]))
+    }
+
+    pub fn parse_2011(raw: &[u8]) -> Result<Self> {
+        let f: Vec<&[u8]> = raw.splitn(25, |b| *b == b'\t').collect();
+        ensure!(f.len() >= 23, "unsupported ExHibit 2011 question layout");
+        let n = |i: usize| crate::native_numbers::integer2011(f[i]);
+        let flags = n(1);
+        // Bit 1 selects execSIQuestion (item images, not admitted).
+        ensure!(flags & !1 == 0, "unsupported ExHibit 2011 question flags {flags:#x}");
+        let [x, y] = [n(12), n(13)];
+        ensure!(x != -99_999_999, "unsupported ExHibit 2011 question layout file");
+        let choices = (0..9).filter(|&k| n(3 + k) > 0).map(|k| (n(3 + k), f[14 + k].to_vec())).collect();
+        let init = f.get(23).copied().unwrap_or(b"*");
+        ensure!(init == b"*", "unsupported ExHibit 2011 question init image");
+        let background = f.get(24).copied().filter(|b| !b.is_empty() && *b != b"*").map(asset).transpose()?;
+        Ok(Self {
+            register: n(0),
+            choices,
+            origin: (x != -12345 || y != -12345).then_some([x, y]),
+            timeout: (n(2) > 0).then(|| n(2) as u64),
+            cancel: flags & 1 != 0,
+            background,
+        })
     }
 }
 
@@ -115,6 +169,9 @@ pub(super) struct Question {
     result: i32,
     phase: Phase,
     level: u8,
+    timeout: Option<u64>,
+    cancel: bool,
+    waiting_since: u64,
 }
 
 fn cell_uv(cell: u32) -> [f32; 4] {
@@ -142,8 +199,12 @@ fn glyphs(fonts: &dyn FontLibrary, family: &str, px: i32, text: &str) -> Result<
 impl Question {
     pub fn begin(h: &mut dyn HostServices, c: ClientId, def: &Definition, ask: Ask, now: u64) -> Result<Self> {
         ensure!(!ask.choices.is_empty(), "ExHibit question without choices");
-        let [bx, by] = def.origin;
-        let back = h.image_size(c, &def.background)?;
+        let [bx, by] = ask.origin.map_or(def.origin, |[x, y]| [
+            if x == -12345 { def.origin[0] } else { x },
+            if y == -12345 { def.origin[1] } else { y },
+        ]);
+        let background = ask.background.clone().unwrap_or_else(|| def.background.clone());
+        let back = h.image_size(c, &background)?;
         let atlas = h.image_size(c, &def.item)?;
         let cell = [atlas[0] / 3, atlas[1]];
         ensure!(cell[0] > 0 && cell[1] > 0, "empty ExHibit question item image");
@@ -155,7 +216,7 @@ impl Question {
         let family = crysirror_resource::text_stream::decode_shift_jis(&def.family, 128)?;
         let fonts = h.font_library(c)?;
         let mut layers = vec![json!({"op":"put","layer":{"id":BACK,"order":[2,56],"opacity":0,
-            "rect":[bx,by,back[0],back[1]],"paint":{"kind":"image","asset":def.background}}})];
+            "rect":[bx,by,back[0],back[1]],"paint":{"kind":"image","asset":background}}})];
         let mut items = Vec::new();
         for (i, (_, text)) in ask.choices.iter().enumerate() {
             let row = i as i32 * step;
@@ -186,6 +247,9 @@ impl Question {
             result: -2,
             phase: Phase::FadeIn(now),
             level: 0,
+            timeout: ask.timeout,
+            cancel: ask.cancel,
+            waiting_since: now,
         })
     }
 
@@ -229,6 +293,7 @@ impl Question {
                 self.set_level(h, c, (16 * age / FADE_IN) as u8)?;
                 if age >= FADE_IN {
                     self.phase = Phase::Wait;
+                    self.waiting_since = now;
                 }
                 Ok(None)
             }
@@ -259,8 +324,15 @@ impl Question {
                 {
                     chosen = Some(k);
                 }
-                if let Some(i) = chosen {
-                    self.result = self.ids[i];
+                let mut result = chosen.map(|i| self.ids[i]);
+                if result.is_none() && self.cancel && p & buttons::MOUSE_RIGHT != 0 {
+                    result = Some(-1);
+                }
+                if result.is_none() && self.timeout.is_some_and(|t| now.saturating_sub(self.waiting_since) >= t) {
+                    result = Some(0);
+                }
+                if let Some(value) = result {
+                    self.result = value;
                     let ms = if skip { 0 } else { registers.read(crate::registers::Value::System(22))?.max(0) as u64 };
                     self.phase = Phase::FadeOut(now, ms);
                 }

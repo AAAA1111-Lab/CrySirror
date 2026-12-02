@@ -52,7 +52,7 @@ impl LayerSpec {
             Paint::LegacyMesh { spec } => {
                 for asset in spec.textures.iter().flatten() { visitor(asset); }
             }
-            Paint::GlyphView{..}|Paint::CoverageReset{..}|Paint::Group { .. } | Paint::OrderedState { .. } | Paint::Solid { .. } | Paint::Text { .. } | Paint::GlyphRun { .. } | Paint::Backdrop { .. } => (),
+            Paint::GlyphView{..}|Paint::CoverageReset{..}|Paint::Group { .. } | Paint::OrderedState { .. } | Paint::Solid { .. } | Paint::Text { .. } | Paint::GlyphRun { .. } | Paint::Backdrop { .. } | Paint::WorldView => (),
         }
     }
 }

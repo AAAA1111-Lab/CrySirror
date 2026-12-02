@@ -3,6 +3,7 @@
 //! definitions before the resident creates visible controls.
 use crate::{native_numbers::integer2011, profile::Resident, view_definitions};
 use anyhow::{Result, ensure};
+use crysirror_core::path::{Mount, VfsPath};
 use serde::Serialize;
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
@@ -87,6 +88,46 @@ fn menu_action(raw: &[u8]) -> Vec<u8> {
 }
 
 impl Definition {
+    /// The visible panel UxLocalCtrl::create builds for this slot. Atlas
+    /// kind 0 is a three-cell button and kind 1 a six-cell toggle; the
+    /// auto/skip roles follow the flag bits or button modes 14/15.
+    pub fn toolbar_part(&self) -> Result<Option<crate::local_controls::NativePart>> {
+        use crate::local_controls::{NativePart, Picture, ToolbarAction};
+        let (Some(background), Some(atlas)) = (&self.background, &self.atlas) else {
+            return Ok(None);
+        };
+        let picture = |image: &Image| -> Result<Picture> {
+            let path = std::str::from_utf8(&image.name)?.replace('\\', "/");
+            Ok(Picture::new(VfsPath::new(Mount::Asset, &path)?, image.origin))
+        };
+        let cells = match self.atlas_options[0] {
+            0 => 3,
+            1 => 6,
+            kind => anyhow::bail!("unsupported ExHibit local-control atlas kind {kind}"),
+        };
+        let (skip, auto) = if self.flags & 4 != 0 {
+            (self.flags >> 27 & 1 != 0, self.flags >> 28 & 1 != 0)
+        } else {
+            (self.button.mode == 15, self.button.mode == 14)
+        };
+        let action = if skip {
+            ToolbarAction::Skip
+        } else if auto {
+            ToolbarAction::Auto
+        } else {
+            ToolbarAction::Native(self.button.mode)
+        };
+        Ok(Some(NativePart {
+            background: picture(background)?,
+            atlas: picture(atlas)?,
+            cells,
+            layer: u32::try_from(self.layer)?,
+            action,
+            slot: u32::from(self.slot),
+            modes: [self.button.mode, self.alternate.mode],
+        }))
+    }
+
     pub fn parse(resident: Resident, flags: u8, raw: &[u8]) -> Result<Option<Self>> {
         let late = resident.late();
         let options_count = if late { 9 } else { 7 };

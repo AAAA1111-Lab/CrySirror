@@ -104,6 +104,10 @@ pub(super) struct Assignment {
     rhs: Value,
     comparison: Option<(Value, u8, Value)>,
     mirror: bool,
+    /// calcExpression / liteCheckCondition forms beyond one operand and one
+    /// comparison (arithmetic, compound conditions).
+    expression: Option<crate::registers::Expression>,
+    condition: Option<crate::branch::Condition>,
 }
 
 fn decimal(raw: &[u8]) -> Result<i32> {
@@ -127,7 +131,7 @@ pub(super) fn scalar(raw: &[u8]) -> Result<Value> {
     }
 }
 
-fn comparison(raw: &[u8]) -> Result<Option<(Value, u8, Value)>> {
+pub(super) fn comparison(raw: &[u8]) -> Result<Option<(Value, u8, Value)>> {
     if raw.is_empty() || raw == b"*" {
         return Ok(None);
     }
@@ -153,6 +157,8 @@ impl Assignment {
     ) -> Result<(Action, usize)> {
         let system = header as u16 == 8;
         let (raw, end) = cstring(bytes, operands_end)?;
+        let mut expression = None;
+        let mut condition = None;
         let (index, flags, rhs, when, mirror) = match header >> 16 {
             0x1100 => {
                 let mut args = raw.split(|b| *b == b',');
@@ -165,7 +171,15 @@ impl Assignment {
                 let local_flags = field();
                 let n = |s: &[u8]| if s.is_empty() { Ok(0) } else { decimal(s) };
                 let mirror = !system && n(local_flags)? & 1 != 0;
-                (n(index)?, n(mode)?, scalar(rhs)?, comparison(when)?, mirror)
+                match scalar(rhs) {
+                    Ok(_) => {}
+                    Err(_) => expression = Some(crate::registers::Expression::parse(rhs)?),
+                }
+                let simple = comparison(when);
+                if simple.is_err() {
+                    condition = Some(crate::branch::Condition::for_abi(when, 3)?);
+                }
+                (n(index)?, n(mode)?, scalar(rhs).unwrap_or(Value::Immediate(0)), simple.unwrap_or(None), mirror)
             }
             // Legacy numeric-record form. Word zero is unused. The original
             // has separate RHS register lookup rules in this branch.
@@ -198,12 +212,19 @@ impl Assignment {
                 rhs,
                 comparison: when,
                 mirror,
+                expression,
+                condition,
             }),
             end,
         ))
     }
 
     pub(super) fn apply(&self, regs: &mut Registers) -> Result<()> {
+        if let Some(condition) = &self.condition
+            && !condition.matches(regs)?
+        {
+            return Ok(());
+        }
         if let Some((left, op, right)) = self.comparison {
             let a = regs.read(left)?;
             let b = regs.read(right)?;
@@ -220,7 +241,10 @@ impl Assignment {
                 return Ok(());
             }
         }
-        let operand = regs.read(self.rhs)?;
+        let operand = match &self.expression {
+            Some(expression) => expression.eval(regs)?,
+            None => regs.read(self.rhs)?,
+        };
         let index = if self.system && self.index >= 1_000_000 {
             self.index
                 .wrapping_sub(1_000_000)
@@ -390,6 +414,81 @@ mod tests {
                 assert_eq!((unsupported.pc, unsupported.remaining), (16, 1));
             }
             assert_eq!(regs.read(Value::System(32))?, -4);
+        }
+        Ok(())
+    }
+}
+
+/// cmdExHIBIT case 46 (late 0x1743ab): for each register from the first
+/// to the second name of one bank, the condition (with '*' replaced by that
+/// register's name; "true" skips it) gates assigning the value. A term
+/// without a comparator leaves liteCheckConditionSub's result true.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct RangeFill {
+    bank: u8,
+    first: i32,
+    last: i32,
+    condition: Vec<u8>,
+    value: Value,
+}
+
+impl RangeFill {
+    pub(super) fn parse(raw: &[u8]) -> Result<Self> {
+        let f: Vec<&[u8]> = raw.splitn(4, |b| *b == b',').collect();
+        ensure!(f.len() == 4, "short ExHibit register range fill");
+        let split = |s: &[u8]| -> Result<(u8, i32)> {
+            let digits = s.iter().position(|b| b.is_ascii_digit()).context("ExHibit range register index")?;
+            ensure!(digits == 1, "unsupported ExHibit range register bank");
+            Ok((s[0].to_ascii_uppercase(), decimal(&s[1..])?))
+        };
+        let (bank, first) = split(f[0])?;
+        let (_, last) = split(f[1])?;
+        ensure!(matches!(bank, b'R' | b'S' | b'L'), "unsupported ExHibit range register bank");
+        ensure!(i64::from(last) - i64::from(first) < 100_000, "ExHibit register range exceeds budget");
+        Ok(Self { bank, first, last, condition: f[2].to_vec(), value: scalar(f[3])? })
+    }
+
+    fn holds(&self, name: &[u8], regs: &Registers) -> Result<bool> {
+        if self.condition == b"true" {
+            return Ok(true);
+        }
+        let mut text = Vec::with_capacity(self.condition.len() + name.len());
+        for &b in &self.condition {
+            if b == b'*' { text.extend_from_slice(name) } else { text.push(b) }
+        }
+        let has_comparator = text.windows(2).any(|p| p[0] == 0x81 && (0x81..=0x86).contains(&p[1]));
+        if !has_comparator {
+            ensure!(!text.iter().any(|b| matches!(b, b'=' | b'<' | b'>' | b'!' | b'&' | b'@')),
+                "unsupported ExHibit range fill condition");
+            return Ok(true);
+        }
+        let (left, op, right) = comparison(&text)?.context("ExHibit range fill condition")?;
+        let (a, b) = (regs.read(left)?, regs.read(right)?);
+        Ok(match op {
+            0x81 => a == b,
+            0x82 => a != b,
+            0x83 => a < b,
+            0x84 => a > b,
+            0x85 => a <= b,
+            _ => a >= b,
+        })
+    }
+
+    pub(super) fn apply(&self, regs: &mut Registers) -> Result<()> {
+        for i in self.first..=self.last {
+            let name = format!("{}{i}", self.bank as char);
+            if !self.holds(name.as_bytes(), regs)? {
+                continue;
+            }
+            let value = regs.read(self.value)?;
+            match self.bank {
+                b'R' => regs.set_local(i, value)?,
+                b'S' => regs.set_system(i, value)?,
+                _ => {
+                    let base = regs.read(Value::System(15))?;
+                    regs.set_system(base.wrapping_add(i), value)?;
+                }
+            }
         }
         Ok(())
     }

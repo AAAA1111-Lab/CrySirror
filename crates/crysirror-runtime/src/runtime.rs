@@ -560,6 +560,7 @@ impl HostServices for SharedHost {
             fov_y_degrees: photo.fov_y_degrees,
             near: photo.near,
             far: photo.far,
+            orthographic: None,
         };
         crysirror_scene::model::Scene3d {
             camera: camera.clone(),

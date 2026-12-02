@@ -159,7 +159,7 @@ pub(super) fn native_literal(bytes: &[u8]) -> Result<i32> {
     number(bytes)
 }
 
-#[allow(dead_code)] // stock action250 remains unsupported until other directive families join
+#[allow(dead_code)] // superseded by rnf::parse for action250; kept for its literal checks
 pub(super) fn parse_literal_rnf(bytes: &[u8]) -> Result<Vec<RnfWrite>> {
     ensure!(bytes.len() <= 65536, "oversized ExHibit 2011 settings file");
     let mut writes = Vec::new();

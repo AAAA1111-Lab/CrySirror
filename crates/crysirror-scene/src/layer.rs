@@ -1009,6 +1009,12 @@ pub enum Paint {
         #[serde(default)]
         history: bool,
     },
+    /// The PBR World seen by its camera, rendered over a transparent
+    /// background (straight colour, alpha is coverage) and fitted to this
+    /// layer's rect at its place in retained order, so layers ordered
+    /// beneath show through it. While a frame has such a layer the World is
+    /// not drawn beneath all layers.
+    WorldView,
     /// Logical fixed-function mesh resource. Shared frame extraction evaluates
     /// shading and projection against its real retained ancestor matrices.
     LegacyMesh {
@@ -1044,7 +1050,7 @@ impl Paint {
             Self::GlyphView{offset,range,..}=>ensure!(offset.iter().all(|v|v.is_finite()&&v.abs()<=1_000_000.) && range.is_none_or(|[start,end]|start<=end&&end<=65536),"glyph view offset/range bounds"),
             Self::Group {add,..} => ensure!(add.iter().all(|v|v.is_finite()&&v.abs()<=1.),"group additive color bounds"),
             Self::OrderedState { command } => command.validate()?,
-            Self::Backdrop { .. } => {}
+            Self::Backdrop { .. } | Self::WorldView => {}
             Self::LegacyMesh { spec } => spec.validate()?,
             Self::ProjectedMesh { frame, .. } => frame.validate()?,
             Self::Image { asset, .. } => {
@@ -2930,7 +2936,7 @@ impl LayerSystem {
                         | LayerCommand::SetFilter { id, .. } => id,
                         _ => unreachable!(),
                     };
-                    let layer = owner.get_mut(id).context("layer missing")?;
+                    let layer = owner.get_mut(id).with_context(|| format!("layer {id} missing"))?;
                     journal.entry(*id).or_insert_with(|| Some(layer.clone()));
                     match other {
                         LayerCommand::SetPaint {paint,..} => {

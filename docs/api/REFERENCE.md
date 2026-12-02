@@ -6,7 +6,7 @@ Generated from the class registry, the command table, serde defaults and Rust do
 `CRYSIRROR_BLESS=1 cargo test --release -p crysirror-engine --test api_docs`.
 Policy and change log: [README](README.md), [CHANGES](CHANGES.md).
 
-API fingerprint: `856a153d826df6b5`
+API fingerprint: `7fd94ad2ac7009e1`
 
 The same classes are exposed to Rust (`EngineContext` calls), to JavaScript/TypeScript (bindings generated from the registry, [crysirror.d.ts](crysirror.d.ts)) and to inspection tools.
 
@@ -1226,6 +1226,7 @@ Reusable image operations. All channels are straight RGBA bytes; RGB-only transf
 | `overwrap_rect` | `spec: crate::layer_ex::OverwrapRect` | Two-input threshold overwrite (layerExBTOA overwrapRect). |
 | `stitch_wrapped_copy` | `spec: crate::layer_ex::StitchWrappedCopy` | Two-input horizontally wrapped row copy (layerStwCopy). |
 | `glitch_copy` | `spec: crate::layer_ex::GlitchCopy` | Two-input block/line displacement with channel splitting (GlitchEffect). |
+| `channel_shift_blocks` | `spec: crate::channel_shift::ChannelShiftBlocks` | Two-input block glitch with per-channel horizontal offsets. |
 | `packed_pair_blend` | `spec: crate::packed_pair_blend::PackedPairBlend` | Three immutable inputs, two independent masks and exact14bit products. |
 | `masked_pair_blend` | `spec: crate::masked_pair::MaskedPairBlend` | — |
 | `transition` | `spec: crate::transition::ImageTransition` | — |
@@ -2588,6 +2589,7 @@ Owner-published physical sources before generic UI/controller navigation is merg
 | `keyboard_pointer` | `super::InputFrame` | — | — |
 | `controller_backend` | `bool` | — | — |
 | `controllers` | `alloc::vec::Vec<ControllerInputSample>` | — | — |
+| `extended_keys` | `u64` | — | Keys held outside the `buttons` mask ([`extended_keys`]). |
 
 ### InputSourcesObservation
 
@@ -3412,6 +3414,7 @@ Variants are tagged by `"kind"`.
 | `cosine` | `radians: f64` | Cosine wave with caller-specified angular distance. |
 | `damped_cosine` | `exponent: f64, radians: f64, absolute: bool, reverse: bool` | Decaying cosine, optionally rectified, or time-reversed. Output may overshoot; preserving it is essential for spring/back animation. |
 | `steps` | `segments: u32` | Right-continuous quantized linear progress. |
+| `log_elapsed` | `duration: u32` | ln(t)/ln(T) over elapsed units t of a duration T > 1 (zero before the first unit). Native effects that take the logarithm of elapsed milliseconds depend on the duration, not only on normalized progress. |
 
 ### ProgressCurve
 
@@ -4389,6 +4392,7 @@ Used by: Rust HostServices/ChannelAudio playback parameters.
 | `rate` | `f32` | — | Source playback rate, default 1. |
 | `pan` | `f32` | — | Stereo balance 0..1, with 0.5 centered. |
 | `spatial_position` | `Option<[f32; 3]>` | — | Positional playback in the client listener frame, or stereo playback. |
+| `spatial_distance` | `Option<SpatialDistance>` | — | Distance law of positional playback; None keeps the mixer default (1–20 m, inverse square). |
 | `looping` | `bool` | — | Repeat source input, default false. |
 | `loop_passes` | `Option<u32>` | — | Total remaining source-range passes, including the current pass. None preserves unbounded looping; Some must be positive and requires looping. |
 | `swap_channels` | `bool` | — | Exchange decoded left/right channels before pan/spatial processing. |
@@ -6015,6 +6019,7 @@ Used by: `World.setEnvironment`, `world.set_environment`.
 | `rotation_degrees` | `f32` | `0.0` | Rotation of the environment around +Y, degrees. |
 | `exposure` | `f32` | `0.0` | Exposure in EV stops added before tonemapping. |
 | `tonemap` | `Tonemap` | `"pbr_neutral"` | HDR to display mapping. |
+| `output_transfer` | `OutputTransfer` | `"srgb"` | Display encoding after tonemapping. |
 | `show_sky` | `bool` | `true` | Draw the environment as the background (false: black). |
 | `sun` | `Option<Sun>` | `null` | Directional sun light; `null` for none. |
 | `toon_light` | `Option<Sun>` | — | Key light of toon materials (direction, colour, intensity; shadow fields unused), for scenes that light characters apart from the world (Unity per-layer character lights). `null` lights them with the sun; cast shadows always come from the sun. |
@@ -6065,6 +6070,7 @@ Height fog. The default model is exponential height fog (the UE "ExponentialHeig
 | `sun_scattering` | `f32` | `0.0` | Extra inscattering toward the sun (color × sun color × strength). |
 | `sun_exponent` | `f32` | `8.0` | Sharpness of the inscattering lobe toward the sun (1..256). |
 | `model` | `FogModel` | `"exponential"` | How opacity grows with distance and height. |
+| `end_distance` | `f32` | `0.0` | `smoothstep`: view depth where the fog reaches `max_opacity`. |
 
 ### AutoExposure
 
@@ -6140,6 +6146,9 @@ Used by: `Environment.tonemap`.
 | `aces` | — | ACES filmic approximation (Narkowicz). |
 | `none` | — | Clamp only, for debugging linear output. |
 | `filmic` | — | Hable's filmic curve as published for Uncharted 2 (GDC 2010, "Uncharted 2: HDR Lighting"): shoulder 0.15, linear strength 0.50, linear angle 0.10, toe strength 0.20, toe numerator 0.02, toe denominator 0.30, white point 11.2, after a fixed 2× exposure bias. |
+| `reinhard` | — | Simple Reinhard `c / (1 + c)`. |
+| `cineon` | — | Hejl and Burgess-Dawson's filmic fit (Cineon): `x = max(0, c − 0.004)`, `(x(6.2x + 0.5) / (x(6.2x + 1.7) + 0.06))^2.2`. |
+| `aces_fitted` | — | Stephen Hill's ACES fit (the sRGB→ACES input matrix, the RRT+ODT rational fit, the output matrix) after a 1/0.6 exposure, as WebGL engines ship it. |
 
 ### EntitySpec
 
@@ -6196,8 +6205,11 @@ Used by: `EntitySpec.material`, `Entity.setMaterial`.
 | `alpha_mode` | `AlphaMode` | `"opaque"` | Opaque, mask (cutout) or one of the transparent blend modes. |
 | `raster_queue` | `Option<RasterQueue>` | `null` | Explicit raster queue and forward depth state. Omission keeps the alpha mode's default passes. |
 | `alpha_cutoff` | `f32` | `0.5` | Alpha threshold for `mask`. |
+| `blend_alpha_test` | `f32` | `0.0` | Transparent modes: fragments whose alpha is below this are discarded before blending (an alpha test on a blended material, as WebGL engines combine them); 0 disables it. |
 | `double_sided` | `bool` | `false` | Disable back-face culling. |
 | `unlit` | `bool` | `false` | Skip lighting; output base color. |
+| `tone_mapped` | `bool` | `true` | Take part in the view's tone mapping. False shows the shaded colour as it is: exact for no/linear, Reinhard, Cineon and both ACES operators (without auto exposure, grading or bloom); PBR Neutral and the filmic curve still map it. |
+| `base_color_linear` | `bool` | `false` | Sample the base colour texture as linear values (a picture whose bytes are already working-space values; WebGL `LinearEncoding`). |
 | `base_color_texture` | `Option<T>` | `null` | sRGB base color (+ alpha) texture asset. |
 | `metallic_roughness_texture` | `Option<T>` | `null` | glTF packed texture: roughness in G, metalness in B. |
 | `normal_texture` | `Option<T>` | `null` | Tangent-space normal texture asset. |
@@ -6259,6 +6271,8 @@ Used by: Entity.play animation state.
 | Field | Rust type | Default | Description |
 |---|---|---|---|
 | `dither` | `Option<f32>` | — | Ordered coverage of every mesh on this model instance (4 × 4 Bayer). Absent or 1 draws the complete model, 0 removes its coverage in colour, depth and shadow passes. Intermediate values reveal integral sixteenths. |
+| `opacity` | `Option<f32>` | — | Instance opacity (0..1). When set, even to 1, every material of the instance multiplies its base alpha by it and draws in the sorted blended stage with depth writes; a masked material keeps its cutoff as an alpha test (`Material::blend_alpha_test`). Absent leaves the materials as authored. |
+| `tone_mapped` | `Option<bool>` | — | `Material::tone_mapped` for every material of the instance; absent keeps each material's own. |
 | `layers` | `Vec<AnimationLayer>` | `[]` | — |
 | `machine` | `Option<crate::animgraph::MachineInstance>` | — | State machine instance; when set, layers are derived from it. |
 | `montage` | `Option<crate::animgraph::MontageInstance>` | — | — |
@@ -6288,6 +6302,9 @@ Variants are tagged by `"kind"`.
 | `directional_lightmap` | `scale: [f32; 2], offset: [f32; 2]` | Directional baked diffuse radiance. The occlusion and metallic-roughness slots carry linear RGB radiance and encoded direction/normalization respectively. UV0 is mapped into the atlas independently of base UV. |
 | `rgb_lightmap` | `scale: [f32; 2], offset: [f32; 2], shadow_color: [f32; 3]` | Multiply the base by an RGB lightmap in the emissive slot. Secondary UVs are stored in `_AUX.xy`; the sun's shadow blends toward `shadow_color`. |
 | `vertex_layer_blend` | — | Two-layer blend by the primitive's `_AUX` vertex stream: the base texture weighted by `aux.x`, the emissive-slot texture by `1 − aux.x`; the emissive slot then contributes no emission. Primitives without `_AUX` show the base layer. |
+| `vertex_color` | — | Base colour and alpha multiplied by the `_AUX` stream as linear RGBA (per-vertex colours, `vertexColors` of WebGL materials). Primitives without `_AUX` are unchanged. |
+| `view_normal` | `display_referred: bool` | Unlit materials: the view-space normal packed to RGB (`n·0.5 + 0.5`, WebGL `MeshNormalMaterial`), never tone mapped. `display_referred` writes the packed values to the display as they are under sRGB output. |
+| `toon_step` | — | Lit materials: two-tone direct diffuse (0.7 where `n·l·0.5 + 0.5 < 0.7`, else 1; no specular), WebGL `MeshToonMaterial` without a gradient map. |
 | `baked_vertex_irradiance` | `intensity: f32, slope_layer: Option<[f32; 3]>, mask_layer: Option<MaskLayer>` | Baked diffuse irradiance from the primitive's `_AUX` vertex stream (linear RGB, scaled by `intensity`) replaces the environment and GI-volume irradiance; direct lights still apply. Primitives without `_AUX` receive white irradiance × `intensity`. |
 | `layered_blinn` | `intensity: f32, softness: f32, mask_power: f32, specular_scale: f32, specular_exponent: f32` | Two opaque albedo layers lit by a directional Blinn lobe and a second Blinn lobe from per-vertex irradiance (`_AUX.rgb`). The occlusion texture's green channel and vertex mask (`_AUX.w`) mix the base and emissive-slot albedos, and the green specular masks in the metallic-roughness (base) and opacity (upper layer) slots. |
 | `slope_layer_blend` | `tint: [f32; 3]` | Two albedo layers by surface slope: the base texture on walls, the emissive-slot texture (white when unbound) × `tint` on upward-facing surfaces, mixed as `mix(top, base, saturate(1 − n.y))` with `n` the interpolated world normal; the emissive slot then contributes no emission. |
@@ -6407,6 +6424,7 @@ Distance attenuation inside [`LightSpec::range`]. Variants are tagged by `"kind"
 |---|---|---|
 | `inverse_square` | — | Physical 1/d² with a smooth window ending at the range. |
 | `exponent` | `exponent: f32` | `(1 − d²/r²)^exponent` with no 1/d² term (UE's non-inverse-squared lights, and artist-tuned lights of older engines). Intensity is then the illuminance at the light's position. |
+| `linear` | `exponent: f32` | `(1 − d/r)^exponent` with no 1/d² term, linear in distance (the punctual lights of WebGL engines without physical units). Intensity is the illuminance at the light's position. |
 
 ### ReflectionProbeSpec
 
@@ -7289,6 +7307,7 @@ Variants are tagged by `"kind"`.
 | `snapshot` | `size: [u32; 2], layers: Arc<Vec<LayerSpec>>` | Frozen, source-local static scene, rasterized once at `size` before the outer Layer's transform, opacity, UV crop and filter are applied. Inputs contain no nested snapshots, external parents or dynamic state. |
 | `projected_mesh` | `frame: Arc<crate::projected_mesh::MeshFrame>, tint: [u8; 4]` | Immutable projected triangles drawn directly in retained order. Vertex depth and clip W survive to rasterization; no composed-screen texture. |
 | `backdrop` | `history: bool` | What has been drawn beneath this layer in the current frame, read back into a quad. With a filter's distortion this is a screen effect over a depth band: layers ordered above stay untouched. Only the top-level frame has such a backdrop; inside isolated targets the layer draws nothing. With `history` it shows what the previous frame had at this depth, then captures again: drawn with an opacity below 255 that is a feedback trail. |
+| `world_view` | — | The PBR World seen by its camera, rendered over a transparent background (straight colour, alpha is coverage) and fitted to this layer's rect at its place in retained order, so layers ordered beneath show through it. While a frame has such a layer the World is not drawn beneath all layers. |
 | `legacy_mesh` | `spec: Arc<crate::legacy_mesh::Spec>` | Logical fixed-function mesh resource. Shared frame extraction evaluates shading and projection against its real retained ancestor matrices. |
 | `mesh` | `frame: Arc<crysirror_puppet::PuppetFrame>, tint: [u8; 4]` | Immutable, validated engine mesh resource. Capturing an evaluated puppet freezes its completed geometry; textures remain client-scoped immutable image dependencies, with no rig/player or device handles. |
 | `puppet` | `asset: String, tint: [u8; 4]` | 2D deformable puppet (ADR 0029): an engine puppet rig JSON asset, fitted into the layer rect (aspect preserved). |
@@ -7757,6 +7776,7 @@ Variants are tagged by `"kind"`.
 | `spin_zoom` | `reverse: bool` | The new scene grows from the canvas centre (scale 0→1) while turning one revolution, counter-clockwise or `reverse`d, over the old scene (N-System CDIBOverlap Rotate, DrawRotate 0x42BC50). |
 | `bounce` | `count: u16, vector: [i16; 2], damped: bool, stretch: bool` | The new scene offset along `vector` (px) by a triangle wave of `count` round trips, uncovered pixels keeping the old scene; `damped` scales the offset by 1 − t/2; `stretch` grows the scene by the offset about its centre instead of moving it (N-System Bound, DrawBound 0x42CA60, modes 0/1 and +10). |
 | `door_flip` | `axis: u8, focal: u16` | A perspective page flip over black: the old scene turns away about `axis` (0 vertical, 1 horizontal, 2 the view axis) through a quarter turn, then the new scene turns in; `focal` is the pinhole distance in px (N-System RotDoor, MoveRotDoor 0x42E000). |
+| `centre_reveal` | `axes: [bool; 2], part: bool` | The new scene appears in place inside a centred band that grows to the full canvas along the chosen `axes`; with `part`, the old scene's two halves slide apart with the band's edges instead of staying put (ExHibit TmAsyncDraw effects 18, 19 and 20). |
 | `ordered_dither` | `cell: [u32; 2], diagonal: bool, steps: u32` | Ordered Bayer-4 fade in logical canvas pixels. This is a shared engine effect with an independent code, not an alias for a Siglus wipe type. |
 | `siglus` | `code: i32, options: Vec<i32>, mask: Option<String>` | A raw Siglus wipe type with its option list. Pattern types (5..=199) without `mask` use the original generated masks. |
 
@@ -8626,6 +8646,37 @@ Used by: UiEvent.widget client/local identity.
 | `gbk` | `bool` | — |
 | `trace` | `bool` | — |
 | `silent` | `bool` | — |
+
+### `flash`
+
+| Field | Rust type | Description |
+|---|---|---|
+| `movie` | `String` | The SWF, relative to the client's asset root. |
+
+### `cocos2d`
+
+| Field | Rust type | Description |
+|---|---|---|
+| `binding` | `String` | Script binding: "lua", "quick" for quick-cocos2d-x 2.x (its own Lua API profiles), "jsb" for cocos2d-js / JSB, or "html5" for a cocos2d-html5 project (run on the JSB natives and scripts). |
+| `version` | `String` | Engine release the game was built with (selects the API profile). |
+| `canvas` | `[u32; 2]` | Frame size in pixels (the host canvas). |
+| `root` | `String` | Resource root inside the game directory ("" or "Resources"). |
+| `entry` | `String` | Entry script, relative to the root. |
+| `search_paths` | `Vec<String>` | Extra search paths appended after the root (simulator runtime directories shipped with a project). |
+| `script_paths` | `Vec<String>` | Script directories the host adds before the entry runs (`LuaStack::addSearchPath`, e.g. quick-cocos2d-x's `scripts`). |
+| `xxtea_key` | `Option<String>` | — |
+| `xxtea_sign` | `Option<String>` | — |
+| `platform` | `i64` | `cc.PLATFORM_OS_*` reported to scripts (default Windows). |
+| `fork` | `Option<String>` | Engine fork whose native extensions the game uses ("quick"). |
+
+### `tyrano`
+
+| Field | Rust type | Description |
+|---|---|---|
+| `version` | `String` | TyranoScript release (selects the tag profile), e.g. "5.20". |
+| `root` | `String` | Project directory inside the game directory ("" or a subfolder). |
+| `canvas` | `[u32; 2]` | `scWidth`/`scHeight` from Config.tjs. |
+| `first` | `String` | First scenario (`index.html #first_scenario_file`, else first.ks). |
 
 ### `softpal`
 

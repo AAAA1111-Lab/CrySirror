@@ -98,6 +98,7 @@ impl Command {
 struct Active {
     channel: u32,
     id: i32,
+    levels: [i32; 2],
 }
 
 struct Preparing {
@@ -120,6 +121,11 @@ pub(super) struct Ambient {
 impl Ambient {
     pub fn define(&mut self, definition: Definition) {
         self.definitions.insert(definition.id, definition);
+    }
+
+    /// The audible channel and the levels it started with.
+    pub fn live_start(&self) -> Option<(u32, [i32; 2])> {
+        self.active.map(|a| (a.channel, a.levels))
     }
 
     pub fn live_volume(&mut self) -> Option<(u32, &mut Lane)> {
@@ -203,7 +209,7 @@ impl Ambient {
                 )?;
                 self.preparing = Some(Preparing {
                     ticket,
-                    voice: Active { channel, id },
+                    voice: Active { channel, id, levels },
                     requested: Lane::ambience(id, overrides),
                     fade,
                 });

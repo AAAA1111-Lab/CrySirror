@@ -1,5 +1,109 @@
 # API change log
 
+## `7fd94ad2ac7009e1` (2026-12-02) — World lines, orthographic cameras, material effects, distance laws
+
+* `Geometry::lines` (`positions`, `colors`, `overlay`): unlit one-pixel line
+  segments, depth-tested after the blended stage or drawn over everything.
+* `Camera.orthographic` (`[left, right, top, bottom]`, reversible) instead
+  of the perspective field of view; light clustering follows it.
+* `ShaderEffect::vertex_color` (base colour × the `_AUX` stream; blended
+  materials now bind `_AUX` too), `view_normal { display_referred }`
+  (packed view-space normals, never tone mapped) and `toon_step` (two-tone
+  direct diffuse).
+* `Material.tone_mapped` and `AnimationState.tone_mapped`: a material shown
+  as shaded, the view's per-channel tone mapping undone in its shader.
+* `Material.base_color_linear`: the base colour texture sampled as linear
+  values (glTF engine materials and live surfaces).
+* `AudioParameters.spatial_distance` (`SpatialDistance`,
+  `SpatialDistanceModel::inverse_clamped`) and the mixer's
+  `Attenuation::inverse_clamped` (WebAudio/OpenAL inverse distance);
+  `SetChannelSpatial` keeps a voice's distance law when it moves.
+* `InputSourcesFrame.extended_keys` (`extended_keys::*`): held keys the
+  `buttons` mask has no bit for (G, K, O, P, U, X, Y, minus, plus).
+
+New fields default to the previous behaviour. Rust struct literals need
+`orthographic: None` (`Camera`), `extended_keys: 0` (`InputSourcesFrame`),
+`spatial_distance: None` (`AudioParameters` without `..Default`), and the
+material fields; exhaustive matches on `Geometry`, `PbrDrawable`,
+`ShaderEffect` and `Attenuation` need the new arms. The prior fingerprint
+was `9f62c686cdcb7493`.
+
+## `9f62c686cdcb7493` (2026-12-02) — World view layers, instance opacity, WebGL lighting terms
+
+* `Paint::world_view`: the PBR World rendered over a transparent background
+  (straight colour, alpha as coverage) and drawn at the layer's place in
+  retained order, so layers beneath show through it. While a frame has such
+  a layer the World is not drawn beneath all layers.
+* `AnimationState.opacity`: instance opacity of a scene entity. When set,
+  every material multiplies its base alpha by it and draws in the sorted
+  blended stage with depth writes, a masked material keeping its cutoff as
+  an alpha test; with a material override the override is faded.
+* `Material.blend_alpha_test`: transparent materials discard fragments
+  below this alpha (0 disables).
+* `Tonemap::reinhard`, `cineon`, `aces_fitted` (the WebGL operators) and
+  `Environment.output_transfer` (`srgb`, default, or `none`: shaded values
+  written unencoded).
+* `FogModel::smoothstep` with `Fog.end_distance` (linear fog by view depth).
+* `Falloff::linear { exponent }`: `(1 − d/r)^exponent` light attenuation.
+
+Existing JSON keeps its meaning: every new field defaults to the previous
+behaviour. Rust code that builds these structs with literals needs the new
+fields (`blend_alpha_test: 0.`, `opacity: None`, `output_transfer`,
+`end_distance`), and exhaustive matches on `Paint`, `Tonemap`, `FogModel`
+and `Falloff` need the new arms. The prior fingerprint was
+`1fa5c0d644882e61`.
+
+## `1fa5c0d644882e61` (2026-12-02) — `tyrano` adapter configuration
+
+Adds the `tyrano` adapter's `clients[].config`: `version` (the TyranoScript
+release selecting the tag profile), `root` (the project directory inside the
+game directory), `canvas` (`scWidth`/`scHeight`) and `first` (the first
+scenario, default `first.ks`). Existing adapter configurations are
+unchanged. The prior fingerprint was `478a005ec6eef35d`.
+
+## `478a005ec6eef35d` (2026-12-01) — `cocos2d` quick binding and script paths
+
+The `cocos2d` adapter's `binding` also accepts `quick` (quick-cocos2d-x 2.x,
+selecting its own API profiles), and `script_paths` lists script
+directories added to the Lua search path before the entry runs
+(`LuaStack::addSearchPath`). Both are optional for existing `lua`
+configurations, which keep their meaning. The prior fingerprint was
+`fd8e25f1c8ed69b2`.
+
+## `fd8e25f1c8ed69b2` (2026-12-01) — `cocos2d` adapter configuration
+
+Adds the `cocos2d` adapter's `clients[].config`: `binding` (`lua`),
+`version` (the engine release selecting the API profile), `canvas` (frame
+size), `root` and `entry` (resource root and entry script), optional
+`search_paths`, `xxtea_key`/`xxtea_sign` and `platform`. Existing adapter
+configurations are unchanged. The prior fingerprint was `42d7bdaff9332d58`.
+
+## `42d7bdaff9332d58` (2026-12-01) — `flash` adapter configuration
+
+Adds the `flash` adapter's `clients[].config`: `movie`, the SWF path
+relative to the client's asset root. It plays standalone SWF movies on the
+Ruffle player embedded in `crysirror-bgi-integrated`. Existing adapter
+configurations are unchanged. The prior fingerprint was `3fac33b725bd865c`.
+
+## `3fac33b725bd865c` (2026-11-30) — channel-shifted block glitch, logarithmic progress and centre reveal
+
+`ImageEffect.channel_shift_blocks` is a two-input block glitch: chosen
+blocks of the destination take red, green and blue from the source row at
+independent signed horizontal offsets (grid or scattered layouts, seeded
+xorshift randomness, so a spec is deterministic). ExHibit cmdGlitch uses it.
+
+`ProgressCurve.log_elapsed` evaluates ln(t)/ln(T) over the elapsed units of
+a duration T > 1; it depends on the duration, not only on normalized
+progress. `LayerTransition.centre_reveal` reveals the new scene inside a
+centred band growing along the chosen axes, optionally parting the old
+scene's halves. Both were added with the ExHibit draw effects before this
+regeneration.
+
+Existing JSON effects, curves and transitions keep their meaning. Rust
+exhaustive matches on `ImageEffect`, `ProgressCurve` and the layer
+transition effect enum must handle the new variants. The prior fingerprint
+was `856a153d826df6b5`.
+
 ## `856a153d826df6b5` (2026-11-27) — stored-byte rectangle resampling
 
 `ImageEffect.rect_resample_byte255` accepts a source rectangle and an output

@@ -140,9 +140,9 @@ pub(super) fn layer_late(id: i32) -> Result<i32> {
 
 #[derive(Debug, PartialEq, Serialize)]
 #[serde(bound(serialize = "[i32; N]: Serialize"))]
-struct ImagePlacement<const N: usize> {
-    name: Vec<u8>,
-    placement: [i32; N],
+pub(super) struct ImagePlacement<const N: usize> {
+    pub name: Vec<u8>,
+    pub placement: [i32; N],
 }
 
 fn font_tokens<'a>(bytes: &'a [u8]) -> impl Iterator<Item = &'a [u8]> {
@@ -169,22 +169,22 @@ fn read_font<'a>(
 
 #[derive(Debug, PartialEq, Serialize)]
 pub(super) struct SlotView {
-    pages: i32,
-    items_per_page: i32,
-    layers: [i32; 5],
-    background: ImagePlacement<2>,
-    page: ImagePlacement<2>,
-    memo: ImagePlacement<2>,
-    mark: ImagePlacement<2>,
-    item_bounds: [i32; 4],
-    memo_length: i32,
-    memo_bounds: [i32; 4],
-    memo_step: [i32; 2],
-    item_button: ImagePlacement<4>,
-    page_button: ImagePlacement<4>,
-    memo_button: ImagePlacement<4>,
-    exit_button: ImagePlacement<2>,
-    font: Font,
+    pub pages: i32,
+    pub items_per_page: i32,
+    pub layers: [i32; 5],
+    pub background: ImagePlacement<2>,
+    pub page: ImagePlacement<2>,
+    pub memo: ImagePlacement<2>,
+    pub mark: ImagePlacement<2>,
+    pub item_bounds: [i32; 4],
+    pub memo_length: i32,
+    pub memo_bounds: [i32; 4],
+    pub memo_step: [i32; 2],
+    pub item_button: ImagePlacement<4>,
+    pub page_button: ImagePlacement<4>,
+    pub memo_button: ImagePlacement<4>,
+    pub exit_button: ImagePlacement<2>,
+    pub font: Font,
     overrides: BTreeMap<i32, [i32; 2]>,
 }
 impl SlotView {
@@ -324,6 +324,20 @@ pub(super) struct SelectView2011 {
 }
 
 impl SelectView2011 {
+    /// The question window of execQuestion (2011 0x1331f0): background and
+    /// placement, item atlas, the item/text bounds relative to the
+    /// background, the row step and the font. Per-item images (modes 1/2)
+    /// are not admitted.
+    pub fn question(&self) -> Result<crate::question::Definition> {
+        let view = self.selected.as_ref().ok_or_else(|| anyhow::anyhow!("ExHibit question without a selection definition"))?;
+        anyhow::ensure!(!self.uses_extra_images, "unsupported ExHibit 2011 per-item question images");
+        let [l, t, r, b] = view.bounds;
+        crate::question::Definition::new(
+            &view.background.name, view.background.placement, &view.item_image,
+            [l, t, r - l, b - t], [0, 0], view.font.family.clone(), view.font.words, Some(view.step[1]),
+        )
+    }
+
     pub fn install(&mut self, mode: u8, bytes: &[u8]) {
         let count = match mode {
             0 => 11,

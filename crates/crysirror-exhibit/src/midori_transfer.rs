@@ -17,11 +17,15 @@ impl Command {
     pub fn parse(raw: &[u8], condition: Option<&[u8]>, csv: bool) -> Result<Self> {
         let mut fields = raw.split(|&b| b == b',');
         let (target, when, mode) = if csv {
-            (
+            let parsed = (
                 fields.next().unwrap_or_default(),
                 fields.next().unwrap_or_default(),
                 integer2011(fields.next().unwrap_or_default()) as u8 & 3,
-            )
+            );
+            // The late format 3 adds a liteSetReg expression ("*": none).
+            ensure!(fields.next().is_none_or(|f| f == b"*"),
+                "unsupported ExHibit scenario transfer register expression");
+            parsed
         } else {
             (raw, condition.unwrap_or_default(), 0)
         };

@@ -180,6 +180,8 @@ impl Gpu {
 
 /// The single readback texture of `Paint::Backdrop`.
 const BACKDROP_KEY: &str = "backdrop:frame";
+/// The World rendered for `Paint::WorldView` this frame.
+const WORLD_VIEW_KEY: &str = "world:view";
 #[derive(Clone)]
 struct Texture {
     bind: wgpu::BindGroup,
@@ -1110,6 +1112,39 @@ impl Renderer {
         self.textures.insert(BACKDROP_KEY.to_owned(), Texture { bind, view, texture, bytes });
         Ok(())
     }
+    /// The target `Paint::WorldView` samples: the World at the frame's
+    /// viewport size in the frame format, cleared transparent each frame.
+    fn ensure_world_view(&mut self, size: [u32; 2]) -> Result<wgpu::TextureView> {
+        let size = [size[0].max(1), size[1].max(1)];
+        if let Some(t) = self.textures.get(WORLD_VIEW_KEY).filter(|t| {
+            let s = t.texture.size();
+            [s.width, s.height] == size && t.texture.usage().contains(wgpu::TextureUsages::RENDER_ATTACHMENT)
+        }) {
+            return Ok(t.view.clone());
+        }
+        let texture = self.gpu.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some(WORLD_VIEW_KEY),
+            size: wgpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: self.format,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        });
+        let view = texture.create_view(&Default::default());
+        let bind = self.gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some(WORLD_VIEW_KEY),
+            layout: &self.draw_pipelines.texture_layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.sampler) },
+            ],
+        });
+        let bytes = u64::from(size[0]) * u64::from(size[1]) * 4;
+        self.textures.insert(WORLD_VIEW_KEY.to_owned(), Texture { bind, view: view.clone(), texture, bytes });
+        Ok(view)
+    }
     fn upload(&mut self, key: String, width: u32, height: u32, rgba: &[u8]) -> Result<()> {
         let limit = self.gpu.device.limits().max_texture_dimension_2d;
         ensure!(
@@ -1425,6 +1460,7 @@ impl Renderer {
                 Paint::LegacyMesh { .. } => anyhow::bail!("legacy mesh must be evaluated by shared layer extraction"),
                 Paint::CoverageWrite{..}|Paint::CoverageReset{..}|Paint::GlyphView{..}|Paint::Group { .. } | Paint::OrderedState { .. } => anyhow::bail!("composition command must be consumed by shared layer extraction"),
                 Paint::Backdrop { .. } => Ok(BACKDROP_KEY.to_string()),
+                Paint::WorldView => Ok(WORLD_VIEW_KEY.to_string()),
                 Paint::Snapshot { size, layers } => {
                     Self::snapshot_key(assets, p.owner, *size, layers)
                 }
@@ -1602,6 +1638,13 @@ impl Renderer {
                 }
                 // A placeholder until the frame's size is known at the copy.
                 Paint::Backdrop { .. } => {
+                    if !self.textures.contains_key(&key) {
+                        self.upload(key.clone(), 1, 1, &[0; 4])?;
+                    }
+                    [255; 4]
+                }
+                // Replaced by the World target in `render`; empty without one.
+                Paint::WorldView => {
                     if !self.textures.contains_key(&key) {
                         self.upload(key.clone(), 1, 1, &[0; 4])?;
                     }
@@ -1911,6 +1954,13 @@ impl Renderer {
         let owners=self.engine_frame.iter().filter(|p|p.coverage!=crysirror_scene::layer::coverage::Operation::None).map(|p|p.owner).collect();
         self.ensure_coverage(&owners,target.size)?;
         let (vertices, draws) = self.prepare(scene, assets, canvas)?;
+        let world_target = if !self.flushing_target_writes && draws.iter().any(|d| d.key == WORLD_VIEW_KEY) {
+            let vp = Viewport::with_mode(canvas, target.size, self.presentation_scale);
+            let size = [vp.width.ceil() as u32, vp.height.ceil() as u32];
+            Some((self.ensure_world_view(size)?, size))
+        } else {
+            None
+        };
         self.sync_transition_mask(assets)?;
         if !self.flushing_target_writes { self.depth(target.size); }
         if let Some(s) = self.scene3d.as_ref().filter(|_|!self.flushing_target_writes) {
@@ -2058,7 +2108,31 @@ impl Renderer {
                 pass.draw(0..self.mesh_count, 0..1);
             }
         }
-        if pbr_active {
+        // A WorldView layer takes the World into its own target, composited
+        // in retained order below.
+        if let Some((view, size)) = &world_target {
+            let (view, size) = (view, *size);
+            encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                multiview_mask: None,
+                label: Some("world view clear"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    depth_slice: None,
+                    view,
+                    resolve_target: None,
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+            if pbr_active {
+                let pbr = self.pbr.as_mut().unwrap();
+                pbr.photo_alpha = true;
+                let encoded = pbr.encode(assets, &mut encoder, view, canvas, [0., 0., size[0] as f32, size[1] as f32]);
+                pbr.photo_alpha = false;
+                encoded?;
+            }
+        } else if pbr_active {
             self.pbr.as_mut().unwrap().encode(
                 assets,
                 &mut encoder,

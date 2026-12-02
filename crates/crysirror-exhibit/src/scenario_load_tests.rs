@@ -444,13 +444,14 @@ fn v3_scene_checkpoints_commit_the_native_register_packets() -> Result<()> {
         }
         vm.registers.set_system(23, flags | 32)?;
         if resident.late() {
-            let error = vm.step(&mut host, InputFrame::default(), 1).unwrap_err();
-            assert!(error.to_string().contains("serialized live layers"));
-            assert_eq!(vm.script.as_ref().unwrap().pc, first);
-            assert_eq!(vm.script.as_ref().unwrap().block, 0);
+            // Live layers that saveLayer would serialize: the block is entered
+            // without its checkpoint, and the skip is counted.
+            vm.step(&mut host, InputFrame::default(), 1)?;
+            assert_ne!(vm.script.as_ref().unwrap().pc, first);
+            assert_eq!(vm.skipped_checkpoints, 1);
             assert_eq!(vm.registers.read(Value::Local(10))?, 444);
             assert!(vm.registers.text(205)?.is_empty());
-            vm.registers.set_system(23, flags)?;
+            continue;
         }
 
         vm.step(&mut host, InputFrame::default(), 1)?;

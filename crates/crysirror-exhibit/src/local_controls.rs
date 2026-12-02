@@ -25,6 +25,26 @@ pub(super) struct Picture {
     origin: [i32; 2],
 }
 
+impl Picture {
+    pub fn new(asset: VfsPath, origin: [i32; 2]) -> Self {
+        Self { asset, origin }
+    }
+}
+
+/// One instantiated 2011/late UxLocalCtrl panel: a parent image with an
+/// atlas of 3 (button) or 6 (toggle) cells on its native layer.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct NativePart {
+    pub background: Picture,
+    pub atlas: Picture,
+    pub cells: u32,
+    pub layer: u32,
+    pub action: ToolbarAction,
+    /// Control slot and the button/alternate packet modes.
+    pub slot: u32,
+    pub modes: [i32; 2],
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Part {
     background: Picture,
@@ -200,10 +220,22 @@ pub(super) enum ToolbarAction {
     Auto,
     Skip,
     History,
+    /// A 2011/late button packet mode dispatched through RetouchAction.
+    Native(i32),
 }
 impl ToolbarAction {
-    pub fn native_id(self) -> u8 {
-        210 + self as u8
+    pub fn native_id(self) -> i32 {
+        match self {
+            Self::Native(id) => id,
+            Self::Help => 210,
+            Self::SystemDialog => 211,
+            Self::Save => 212,
+            Self::Load => 213,
+            Self::Configure => 214,
+            Self::Auto => 215,
+            Self::Skip => 216,
+            Self::History => 217,
+        }
     }
     fn from_part(index: usize) -> Self {
         [
@@ -220,6 +252,8 @@ impl ToolbarAction {
 }
 
 struct PreparePart {
+    layer: u32,
+    action: ToolbarAction,
     origin: [i32; 2],
     size: [u32; 2],
     base: ImageInput,
@@ -255,6 +289,9 @@ impl Preparation {
                 let index = self.images.len();
                 let part = &self.parts[index];
                 self.images.push(PartImages {
+                    layer: part.layer,
+                    action: part.action,
+                    cells: part.cells,
                     origin: part.origin,
                     size: part.size,
                     paths: Vec::with_capacity(part.cells as usize),
@@ -300,6 +337,9 @@ impl Preparation {
     }
 }
 struct PartImages {
+    layer: u32,
+    action: ToolbarAction,
+    cells: u32,
     origin: [i32; 2],
     size: [u32; 2],
     paths: Vec<String>,
@@ -308,11 +348,11 @@ struct PartImages {
 fn cell_count(part: usize) -> u32 {
     if part < 5 { 3 } else { 6 }
 }
-fn atlas_cell(part: usize, on: bool, hovered: bool) -> usize {
-    usize::from(part >= 5 && on) * 3 + usize::from(hovered)
+fn atlas_cell(cells: u32, on: bool, hovered: bool) -> usize {
+    usize::from(cells == 6 && on) * 3 + usize::from(hovered)
 }
-fn layer_index(part: usize) -> u32 {
-    256 + u32::from(FIRST_SLOT) + part as u32
+fn layer_id(layer: u32) -> u32 {
+    256 + layer
 }
 fn opacity(level: u8) -> u8 {
     level.saturating_mul(16)
@@ -345,6 +385,10 @@ struct Fade {
 
 pub(super) struct Toolbar {
     catalog: Catalog,
+    /// Native 2011/late panels from cmdDefCtrl2; replaces the v1 catalog.
+    native: Vec<NativePart>,
+    /// Show/hide fade time (v1 fixed; 2011 sreg 19/20 per transition).
+    fade_ms: u64,
     prepare: Option<Task<(Catalog, Vec<PreparePart>)>>,
     jobs: Option<Preparation>,
     images: Vec<PartImages>,
@@ -352,7 +396,7 @@ pub(super) struct Toolbar {
     depth: u32,
     level: u8,
     pointer: Pointer,
-    bank: [bool; COUNT],
+    bank: Vec<bool>,
     pending_open: bool,
     render_skip: bool,
 }
@@ -361,6 +405,8 @@ impl Default for Toolbar {
     fn default() -> Self {
         Self {
             catalog: Catalog::default(),
+            native: Vec::new(),
+            fade_ms: FADE_MS,
             prepare: None,
             jobs: None,
             images: vec![],
@@ -368,7 +414,7 @@ impl Default for Toolbar {
             depth: 1,
             level: 0,
             pointer: Pointer::default(),
-            bank: [false; COUNT],
+            bank: Vec::new(),
             pending_open: false,
             render_skip: false,
         }
@@ -385,11 +431,48 @@ impl Toolbar {
         Ok(())
     }
 
+    /// Retains a native panel (cmdDefCtrl2 createControl_1). The original
+    /// constructs it hidden; enter/leave fade the whole bar.
+    pub fn define_native(&mut self, part: NativePart) -> Result<()> {
+        ensure!(
+            self.images.is_empty() && self.prepare.is_none() && self.jobs.is_none(),
+            "unsupported ExHibit local-control redefinition after preparation"
+        );
+        if let Some(old) = self.native.iter_mut().find(|p| p.layer == part.layer) {
+            *old = part;
+        } else {
+            self.native.push(part);
+        }
+        Ok(())
+    }
+
+    /// UxLocalCtrl's positive hide depth.
+    pub fn hidden(&self) -> bool {
+        self.depth > 0
+    }
+
+    pub fn has_native(&self) -> bool {
+        !self.native.is_empty()
+    }
+
+    /// Part index of the control bound to `action`, if instantiated.
+    fn index_of(&self, action: ToolbarAction) -> Option<usize> {
+        if self.native.is_empty() {
+            (0..COUNT).find(|&i| ToolbarAction::from_part(i) == action)
+        } else {
+            self.native.iter().position(|p| p.action == action)
+        }
+    }
+
+    /// `auto_on`/`skip_on` are the bank states of the two native toggles.
+    #[allow(clippy::too_many_arguments)]
     pub fn change_scope(
         &mut self,
         open: bool,
         skip: bool,
-        bank: [bool; COUNT],
+        auto_on: bool,
+        skip_on: bool,
+        fade_ms: Option<u64>,
         h: &mut dyn HostServices,
         c: ClientId,
         worker: &TaskPool,
@@ -407,22 +490,47 @@ impl Toolbar {
             return Ok(());
         }
         self.pointer = Pointer::default();
-        self.bank = bank;
+        self.fade_ms = fade_ms.unwrap_or(FADE_MS);
+        let count = if self.native.is_empty() { COUNT } else { self.native.len() };
+        self.bank = vec![false; count];
+        for (action, on) in [(ToolbarAction::Auto, auto_on), (ToolbarAction::Skip, skip_on)] {
+            if let Some(i) = self.index_of(action) {
+                self.bank[i] = on;
+            }
+        }
         if showing && self.images.is_empty() {
             self.pending_open = true;
             self.render_skip = skip;
             let storage = h.storage(c)?;
             let authored = self.catalog.clone();
+            let native = self.native.clone();
             self.prepare = Some(worker.spawn(move |cancel| {
                 let mut catalog = authored;
-                if !catalog.has_parts() {
-                    let reader = storage.open_read(&crate::script_path("def")?)?;
-                    let bytes = crysirror_resource::read_all(reader.as_ref(), 8 << 20)?;
-                    catalog.merge_missing(Catalog::from_v1_definition(bytes)?);
-                }
-                let parts = catalog.parts()?;
-                let mut out = Vec::with_capacity(COUNT);
-                for (index, part) in parts.into_iter().enumerate() {
+                let parts = if native.is_empty() {
+                    if !catalog.has_parts() {
+                        let reader = storage.open_read(&crate::script_path("def")?)?;
+                        let bytes = crysirror_resource::read_all(reader.as_ref(), 8 << 20)?;
+                        catalog.merge_missing(Catalog::from_v1_definition(bytes)?);
+                    }
+                    catalog
+                        .parts()?
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, p)| NativePart {
+                            background: p.background,
+                            atlas: p.atlas,
+                            cells: cell_count(i),
+                            layer: u32::from(FIRST_SLOT) + i as u32,
+                            action: ToolbarAction::from_part(i),
+                            slot: i as u32,
+                            modes: [-1; 2],
+                        })
+                        .collect()
+                } else {
+                    native
+                };
+                let mut out = Vec::with_capacity(parts.len());
+                for part in parts {
                     cancel.check()?;
                     let parent_reader = storage.open_read(&part.background.asset)?;
                     let atlas_reader = storage.open_read(&part.atlas.asset)?;
@@ -430,7 +538,7 @@ impl Toolbar {
                         crate::select_items::palette(parent_reader.as_ref())?;
                     let (atlas_size, atlas_palette) =
                         crate::select_items::palette(atlas_reader.as_ref())?;
-                    let cells = cell_count(index);
+                    let cells = part.cells;
                     ensure!(
                         atlas_size[0] == size[0] * cells && atlas_size[1] == size[1],
                         "unsupported ExHibit toolbar parent/atlas geometry"
@@ -460,6 +568,8 @@ impl Toolbar {
                         fingerprint: None,
                     };
                     out.push(PreparePart {
+                        layer: part.layer,
+                        action: part.action,
                         origin: part.background.origin,
                         size,
                         base,
@@ -477,8 +587,9 @@ impl Toolbar {
 
     fn put(&self, index: usize) -> Value {
         let part = &self.images[index];
-        let cell = atlas_cell(index, self.bank[index], self.pointer.hovered == Some(index));
-        json!({"op":"put","layer":{"id":layer_index(index),"order":[2,u32::from(FIRST_SLOT)+index as u32],
+        let on = self.bank.get(index).copied().unwrap_or(false);
+        let cell = atlas_cell(part.cells, on, self.pointer.hovered == Some(index));
+        json!({"op":"put","layer":{"id":layer_id(part.layer),"order":[2,part.layer],
             "paint":{"kind":"image","asset":part.paths[cell]},
             "rect":[part.origin[0],part.origin[1],part.size[0],part.size[1]],
             "opacity":opacity(self.level)}})
@@ -505,14 +616,15 @@ impl Toolbar {
             Self::submit(
                 h,
                 c,
-                (0..self.images.len())
-                    .map(|i| json!({"op":"remove","id":layer_index(i)}))
+                self.images
+                    .iter()
+                    .map(|p| json!({"op":"remove","id":layer_id(p.layer)}))
                     .collect(),
             )?;
         } else {
             Self::submit(h, c, (0..self.images.len()).map(|i| self.put(i)).collect())?;
         }
-        self.fade = (!skip).then_some(Fade {
+        self.fade = (!skip && self.fade_ms > 0).then_some(Fade {
             start: h.now_ms(),
             showing,
         });
@@ -558,19 +670,20 @@ impl Toolbar {
             self.transition(true, self.render_skip, h, c)?;
         }
         if let Some(fade) = &self.fade {
-            let age = h.now_ms().saturating_sub(fade.start).min(FADE_MS);
-            let level = fade_level(age, fade.showing);
+            let age = h.now_ms().saturating_sub(fade.start);
+            let level = fade_level(age, fade.showing, self.fade_ms);
             let complete = level == if fade.showing { 16 } else { 0 };
             if complete && !fade.showing {
                 Self::submit(
                     h,
                     c,
-                    (0..self.images.len())
-                        .map(|i| json!({"op":"remove","id":layer_index(i)}))
+                    self.images
+                        .iter()
+                        .map(|p| json!({"op":"remove","id":layer_id(p.layer)}))
                         .collect(),
                 )?;
             } else if self.level != level {
-                Self::submit(h, c, (0..self.images.len()).map(|i| json!({"op":"set_opacity","id":layer_index(i),"opacity":opacity(level)})).collect())?;
+                Self::submit(h, c, self.images.iter().map(|p| json!({"op":"set_opacity","id":layer_id(p.layer),"opacity":opacity(level)})).collect())?;
             }
             self.level = level;
             if complete {
@@ -596,8 +709,8 @@ impl Toolbar {
                 .iter()
                 .enumerate()
                 .rev()
-                .find(|(i, part)| {
-                    if blocked(FIRST_SLOT + *i as u8) {
+                .find(|(_, part)| {
+                    if u8::try_from(part.layer).is_ok_and(&blocked) {
                         return false;
                     }
                     let [x, y] = part.origin.map(i64::from);
@@ -619,16 +732,41 @@ impl Toolbar {
                     .collect(),
             )?;
         }
-        Ok((consumed, action.map(ToolbarAction::from_part)))
+        Ok((consumed, action.map(|i| self.images[i].action)))
     }
 
+    /// UxLocalCtrl::notify 1/0x100: toggles whose packet mode is `mode`
+    /// return to their off state (one slot, or -1 for all).
+    pub fn reset_toggles(&mut self, h: &mut dyn HostServices, c: ClientId, mode: i32, slot: i32) -> Result<()> {
+        let targets: Vec<usize> = self
+            .native
+            .iter()
+            .enumerate()
+            .filter(|(i, p)| p.cells == 6 && p.modes.contains(&mode) && (slot == -1 || p.slot == slot as u32) && *i < self.bank.len())
+            .map(|(i, _)| i)
+            .collect();
+        for i in targets {
+            if self.bank[i] {
+                self.bank[i] = false;
+                if self.open() {
+                    Self::submit(h, c, vec![self.put(i)])?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Updates the toggle bound to `action` (auto/skip) when instantiated.
     pub fn set_bank(
         &mut self,
         h: &mut dyn HostServices,
         c: ClientId,
-        i: usize,
+        action: ToolbarAction,
         active: bool,
     ) -> Result<()> {
+        let Some(i) = self.index_of(action).filter(|&i| i < self.bank.len()) else {
+            return Ok(());
+        };
         if self.bank[i] != active {
             self.bank[i] = active;
             if self.open() {
@@ -639,9 +777,12 @@ impl Toolbar {
     }
 }
 
-fn fade_level(age: u64, showing: bool) -> u8 {
-    let age = age.min(FADE_MS);
-    ((if showing { age } else { FADE_MS - age }) * 16 / FADE_MS) as u8
+fn fade_level(age: u64, showing: bool, total: u64) -> u8 {
+    if total == 0 {
+        return if showing { 16 } else { 0 };
+    }
+    let age = age.min(total);
+    ((if showing { age } else { total - age }) * 16 / total) as u8
 }
 
 #[cfg(test)]
@@ -770,7 +911,7 @@ mod tests {
                     },
                 ))?;
             }
-            toolbar.change_scope(true, true, [false; COUNT], &mut rt.host, c, &worker)?;
+            toolbar.change_scope(true, true, false, false, None, &mut rt.host, c, &worker)?;
             let until = Instant::now() + Duration::from_secs(10);
             while !toolbar.present(&mut rt.host, c)? {
                 ensure!(Instant::now() < until, "toolbar image worker timed out");
@@ -800,6 +941,9 @@ mod tests {
         let mut toolbar = Toolbar::default();
         toolbar.images = (0..COUNT)
             .map(|i| PartImages {
+                layer: u32::from(FIRST_SLOT) + i as u32,
+                action: ToolbarAction::from_part(i),
+                cells: cell_count(i),
                 origin: [(i * 40) as i32, 0],
                 size: [40, 31],
                 paths: (0..cell_count(i))
@@ -807,11 +951,11 @@ mod tests {
                     .collect(),
             })
             .collect();
-        toolbar.change_scope(false, false, [false; COUNT], &mut host, client, &worker)?;
+        toolbar.change_scope(false, false, false, false, None, &mut host, client, &worker)?;
         assert!(!toolbar.busy());
-        toolbar.change_scope(true, false, [false; COUNT], &mut host, client, &worker)?;
+        toolbar.change_scope(true, false, false, false, None, &mut host, client, &worker)?;
         assert!(!toolbar.busy());
-        toolbar.change_scope(true, false, [false; COUNT], &mut host, client, &worker)?;
+        toolbar.change_scope(true, false, false, false, None, &mut host, client, &worker)?;
         assert!(toolbar.busy());
         host.clock = 150;
         assert!(!toolbar.present(&mut host, client)?);
@@ -841,7 +985,7 @@ mod tests {
             toolbar.pointer(&mut host, client, release, Some([202, 0]), |_| false)?,
             (true, Some(ToolbarAction::Auto))
         );
-        toolbar.set_bank(&mut host, client, 5, true)?;
+        toolbar.set_bank(&mut host, client, ToolbarAction::Auto, true)?;
         assert_eq!(
             host.submissions.last().unwrap()["layers"][0]["layer"]["paint"]["asset"],
             "part5-cell4"
@@ -860,7 +1004,7 @@ mod tests {
         );
         assert_eq!(ToolbarAction::Skip.native_id(), 216);
 
-        toolbar.change_scope(false, false, [false; COUNT], &mut host, client, &worker)?;
+        toolbar.change_scope(false, false, false, false, None, &mut host, client, &worker)?;
         host.clock = 581;
         assert!(!toolbar.present(&mut host, client)?);
         host.clock = 582;
@@ -870,6 +1014,66 @@ mod tests {
             host.submissions.last().unwrap()["layers"][7],
             json!({"op":"remove","id":324})
         );
+        Ok(())
+    }
+
+    #[test]
+    fn native_parts_use_their_layers_cells_roles_and_fade_time() -> Result<()> {
+        let (mut host, client) = (Host::default(), ClientId(1));
+        let worker = TaskPool::new("v3-toolbar-test", 1, 1)?;
+        let mut toolbar = Toolbar::default();
+        let picture = |name: &str, x| Picture::new(VfsPath::new(Mount::Asset, name).unwrap(), [x, 440]);
+        for (layer, cells, action, x) in [
+            (153, 6, ToolbarAction::Auto, 681),
+            (154, 6, ToolbarAction::Skip, 724),
+            (156, 3, ToolbarAction::Native(111), 810),
+        ] {
+            toolbar.define_native(NativePart {
+                background: picture("bg.gyu", x),
+                atlas: picture("atlas.gyu", 0),
+                cells,
+                layer,
+                action,
+                slot: layer - 153,
+                modes: [-1; 2],
+            })?;
+        }
+        toolbar.images = toolbar
+            .native
+            .iter()
+            .map(|p| PartImages {
+                layer: p.layer,
+                action: p.action,
+                cells: p.cells,
+                origin: p.background.origin,
+                size: [41, 23],
+                paths: (0..p.cells).map(|cell| format!("{}-{cell}", p.layer)).collect(),
+            })
+            .collect();
+        toolbar.change_scope(true, false, false, true, Some(200), &mut host, client, &worker)?;
+        let shown = host.submissions.last().unwrap()["layers"].clone();
+        assert_eq!(shown[0]["layer"]["id"], 256 + 153);
+        assert_eq!(shown[0]["layer"]["order"], json!([2, 153]));
+        assert_eq!(shown[1]["layer"]["paint"]["asset"], "154-3");
+        host.clock = 100;
+        assert!(!toolbar.present(&mut host, client)?);
+        assert_eq!(host.submissions.last().unwrap()["layers"][0]["opacity"], 128);
+        host.clock = 200;
+        assert!(toolbar.present(&mut host, client)?);
+        let press = InputFrame {
+            buttons_down: buttons::MOUSE_LEFT,
+            buttons_pressed: buttons::MOUSE_LEFT,
+            ..Default::default()
+        };
+        toolbar.pointer(&mut host, client, press, Some([815, 450]), |_| false)?;
+        assert_eq!(
+            toolbar.pointer(&mut host, client, InputFrame::default(), Some([815, 450]), |_| false)?,
+            (true, Some(ToolbarAction::Native(111)))
+        );
+        toolbar.set_bank(&mut host, client, ToolbarAction::Auto, true)?;
+        assert_eq!(host.submissions.last().unwrap()["layers"][0]["layer"]["paint"]["asset"], "153-3");
+        toolbar.change_scope(false, true, true, false, Some(0), &mut host, client, &worker)?;
+        assert_eq!(host.submissions.last().unwrap()["layers"][2], json!({"op":"remove","id":256 + 156}));
         Ok(())
     }
 }

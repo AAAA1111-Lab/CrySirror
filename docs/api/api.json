@@ -81,6 +81,101 @@
       ]
     },
     {
+      "adapter": "flash",
+      "config": [
+        {
+          "doc": "The SWF, relative to the client's asset root.",
+          "name": "movie",
+          "rust_type": "String"
+        }
+      ]
+    },
+    {
+      "adapter": "cocos2d",
+      "config": [
+        {
+          "doc": "Script binding: \"lua\", \"quick\" for quick-cocos2d-x 2.x (its own Lua API profiles), \"jsb\" for cocos2d-js / JSB, or \"html5\" for a cocos2d-html5 project (run on the JSB natives and scripts).",
+          "name": "binding",
+          "rust_type": "String"
+        },
+        {
+          "doc": "Engine release the game was built with (selects the API profile).",
+          "name": "version",
+          "rust_type": "String"
+        },
+        {
+          "doc": "Frame size in pixels (the host canvas).",
+          "name": "canvas",
+          "rust_type": "[u32; 2]"
+        },
+        {
+          "doc": "Resource root inside the game directory (\"\" or \"Resources\").",
+          "name": "root",
+          "rust_type": "String"
+        },
+        {
+          "doc": "Entry script, relative to the root.",
+          "name": "entry",
+          "rust_type": "String"
+        },
+        {
+          "doc": "Extra search paths appended after the root (simulator runtime directories shipped with a project).",
+          "name": "search_paths",
+          "rust_type": "Vec<String>"
+        },
+        {
+          "doc": "Script directories the host adds before the entry runs (`LuaStack::addSearchPath`, e.g. quick-cocos2d-x's `scripts`).",
+          "name": "script_paths",
+          "rust_type": "Vec<String>"
+        },
+        {
+          "doc": "",
+          "name": "xxtea_key",
+          "rust_type": "Option<String>"
+        },
+        {
+          "doc": "",
+          "name": "xxtea_sign",
+          "rust_type": "Option<String>"
+        },
+        {
+          "doc": "`cc.PLATFORM_OS_*` reported to scripts (default Windows).",
+          "name": "platform",
+          "rust_type": "i64"
+        },
+        {
+          "doc": "Engine fork whose native extensions the game uses (\"quick\").",
+          "name": "fork",
+          "rust_type": "Option<String>"
+        }
+      ]
+    },
+    {
+      "adapter": "tyrano",
+      "config": [
+        {
+          "doc": "TyranoScript release (selects the tag profile), e.g. \"5.20\".",
+          "name": "version",
+          "rust_type": "String"
+        },
+        {
+          "doc": "Project directory inside the game directory (\"\" or a subfolder).",
+          "name": "root",
+          "rust_type": "String"
+        },
+        {
+          "doc": "`scWidth`/`scHeight` from Config.tjs.",
+          "name": "canvas",
+          "rust_type": "[u32; 2]"
+        },
+        {
+          "doc": "First scenario (`index.html #first_scenario_file`, else first.ks).",
+          "name": "first",
+          "rust_type": "String"
+        }
+      ]
+    },
+    {
       "adapter": "softpal",
       "config": [
         {
@@ -8895,6 +8990,12 @@
         },
         {
           "default": null,
+          "doc": "Two-input block glitch with per-channel horizontal offsets.",
+          "name": "channel_shift_blocks",
+          "rust_type": "spec: crate::channel_shift::ChannelShiftBlocks"
+        },
+        {
+          "default": null,
           "doc": "Three immutable inputs, two independent masks and exact14bit products.",
           "name": "packed_pair_blend",
           "rust_type": "spec: crate::packed_pair_blend::PackedPairBlend"
@@ -12803,6 +12904,12 @@
           "doc": "",
           "name": "controllers",
           "rust_type": "alloc::vec::Vec<ControllerInputSample>"
+        },
+        {
+          "default": null,
+          "doc": "Keys held outside the `buttons` mask ([`extended_keys`]).",
+          "name": "extended_keys",
+          "rust_type": "u64"
         }
       ],
       "name": "InputSourcesFrame",
@@ -15003,6 +15110,12 @@
           "doc": "Right-continuous quantized linear progress.",
           "name": "steps",
           "rust_type": "segments: u32"
+        },
+        {
+          "default": null,
+          "doc": "ln(t)/ln(T) over elapsed units t of a duration T > 1 (zero before the first unit). Native effects that take the logarithm of elapsed milliseconds depend on the duration, not only on normalized progress.",
+          "name": "log_elapsed",
+          "rust_type": "duration: u32"
         }
       ],
       "name": "ProgressShape",
@@ -17553,6 +17666,12 @@
           "doc": "Positional playback in the client listener frame, or stereo playback.",
           "name": "spatial_position",
           "rust_type": "Option<[f32; 3]>"
+        },
+        {
+          "default": null,
+          "doc": "Distance law of positional playback; None keeps the mixer default (1–20 m, inverse square).",
+          "name": "spatial_distance",
+          "rust_type": "Option<SpatialDistance>"
         },
         {
           "default": null,
@@ -22084,6 +22203,12 @@
           "rust_type": "Tonemap"
         },
         {
+          "default": "srgb",
+          "doc": "Display encoding after tonemapping.",
+          "name": "output_transfer",
+          "rust_type": "OutputTransfer"
+        },
+        {
           "default": true,
           "doc": "Draw the environment as the background (false: black).",
           "name": "show_sky",
@@ -22312,6 +22437,12 @@
           "doc": "How opacity grows with distance and height.",
           "name": "model",
           "rust_type": "FogModel"
+        },
+        {
+          "default": 0.0,
+          "doc": "`smoothstep`: view depth where the fog reaches `max_opacity`.",
+          "name": "end_distance",
+          "rust_type": "f32"
         }
       ],
       "name": "Fog",
@@ -22491,6 +22622,24 @@
           "default": null,
           "doc": "Hable's filmic curve as published for Uncharted 2 (GDC 2010, \"Uncharted 2: HDR Lighting\"): shoulder 0.15, linear strength 0.50, linear angle 0.10, toe strength 0.20, toe numerator 0.02, toe denominator 0.30, white point 11.2, after a fixed 2× exposure bias.",
           "name": "filmic",
+          "rust_type": ""
+        },
+        {
+          "default": null,
+          "doc": "Simple Reinhard `c / (1 + c)`.",
+          "name": "reinhard",
+          "rust_type": ""
+        },
+        {
+          "default": null,
+          "doc": "Hejl and Burgess-Dawson's filmic fit (Cineon): `x = max(0, c − 0.004)`, `(x(6.2x + 0.5) / (x(6.2x + 1.7) + 0.06))^2.2`.",
+          "name": "cineon",
+          "rust_type": ""
+        },
+        {
+          "default": null,
+          "doc": "Stephen Hill's ACES fit (the sRGB→ACES input matrix, the RRT+ODT rational fit, the output matrix) after a 1/0.6 exposure, as WebGL engines ship it.",
+          "name": "aces_fitted",
           "rust_type": ""
         }
       ],
@@ -22775,6 +22924,12 @@
           "rust_type": "f32"
         },
         {
+          "default": 0.0,
+          "doc": "Transparent modes: fragments whose alpha is below this are discarded before blending (an alpha test on a blended material, as WebGL engines combine them); 0 disables it.",
+          "name": "blend_alpha_test",
+          "rust_type": "f32"
+        },
+        {
           "default": false,
           "doc": "Disable back-face culling.",
           "name": "double_sided",
@@ -22784,6 +22939,18 @@
           "default": false,
           "doc": "Skip lighting; output base color.",
           "name": "unlit",
+          "rust_type": "bool"
+        },
+        {
+          "default": true,
+          "doc": "Take part in the view's tone mapping. False shows the shaded colour as it is: exact for no/linear, Reinhard, Cineon and both ACES operators (without auto exposure, grading or bloom); PBR Neutral and the filmic curve still map it.",
+          "name": "tone_mapped",
+          "rust_type": "bool"
+        },
+        {
+          "default": false,
+          "doc": "Sample the base colour texture as linear values (a picture whose bytes are already working-space values; WebGL `LinearEncoding`).",
+          "name": "base_color_linear",
           "rust_type": "bool"
         },
         {
@@ -23125,6 +23292,18 @@
           "rust_type": "Option<f32>"
         },
         {
+          "default": null,
+          "doc": "Instance opacity (0..1). When set, even to 1, every material of the instance multiplies its base alpha by it and draws in the sorted blended stage with depth writes; a masked material keeps its cutoff as an alpha test (`Material::blend_alpha_test`). Absent leaves the materials as authored.",
+          "name": "opacity",
+          "rust_type": "Option<f32>"
+        },
+        {
+          "default": null,
+          "doc": "`Material::tone_mapped` for every material of the instance; absent keeps each material's own.",
+          "name": "tone_mapped",
+          "rust_type": "Option<bool>"
+        },
+        {
           "default": [],
           "doc": "",
           "name": "layers",
@@ -23249,6 +23428,24 @@
           "default": null,
           "doc": "Two-layer blend by the primitive's `_AUX` vertex stream: the base texture weighted by `aux.x`, the emissive-slot texture by `1 − aux.x`; the emissive slot then contributes no emission. Primitives without `_AUX` show the base layer.",
           "name": "vertex_layer_blend",
+          "rust_type": ""
+        },
+        {
+          "default": null,
+          "doc": "Base colour and alpha multiplied by the `_AUX` stream as linear RGBA (per-vertex colours, `vertexColors` of WebGL materials). Primitives without `_AUX` are unchanged.",
+          "name": "vertex_color",
+          "rust_type": ""
+        },
+        {
+          "default": null,
+          "doc": "Unlit materials: the view-space normal packed to RGB (`n·0.5 + 0.5`, WebGL `MeshNormalMaterial`), never tone mapped. `display_referred` writes the packed values to the display as they are under sRGB output.",
+          "name": "view_normal",
+          "rust_type": "display_referred: bool"
+        },
+        {
+          "default": null,
+          "doc": "Lit materials: two-tone direct diffuse (0.7 where `n·l·0.5 + 0.5 < 0.7`, else 1; no specular), WebGL `MeshToonMaterial` without a gradient map.",
+          "name": "toon_step",
           "rust_type": ""
         },
         {
@@ -23560,6 +23757,12 @@
           "default": null,
           "doc": "`(1 − d²/r²)^exponent` with no 1/d² term (UE's non-inverse-squared lights, and artist-tuned lights of older engines). Intensity is then the illuminance at the light's position.",
           "name": "exponent",
+          "rust_type": "exponent: f32"
+        },
+        {
+          "default": null,
+          "doc": "`(1 − d/r)^exponent` with no 1/d² term, linear in distance (the punctual lights of WebGL engines without physical units). Intensity is the illuminance at the light's position.",
+          "name": "linear",
           "rust_type": "exponent: f32"
         }
       ],
@@ -26405,6 +26608,12 @@
         },
         {
           "default": null,
+          "doc": "The PBR World seen by its camera, rendered over a transparent background (straight colour, alpha is coverage) and fitted to this layer's rect at its place in retained order, so layers ordered beneath show through it. While a frame has such a layer the World is not drawn beneath all layers.",
+          "name": "world_view",
+          "rust_type": ""
+        },
+        {
+          "default": null,
           "doc": "Logical fixed-function mesh resource. Shared frame extraction evaluates shading and projection against its real retained ancestor matrices.",
           "name": "legacy_mesh",
           "rust_type": "spec: Arc<crate::legacy_mesh::Spec>"
@@ -27867,6 +28076,12 @@
           "doc": "A perspective page flip over black: the old scene turns away about `axis` (0 vertical, 1 horizontal, 2 the view axis) through a quarter turn, then the new scene turns in; `focal` is the pinhole distance in px (N-System RotDoor, MoveRotDoor 0x42E000).",
           "name": "door_flip",
           "rust_type": "axis: u8, focal: u16"
+        },
+        {
+          "default": null,
+          "doc": "The new scene appears in place inside a centred band that grows to the full canvas along the chosen `axes`; with `part`, the old scene's two halves slide apart with the band's edges instead of staying put (ExHibit TmAsyncDraw effects 18, 19 and 20).",
+          "name": "centre_reveal",
+          "rust_type": "axes: [bool; 2], part: bool"
         },
         {
           "default": null,
@@ -30699,7 +30914,7 @@
       "used_by": "UiEvent.widget client/local identity"
     }
   ],
-  "fingerprint": "856a153d826df6b5",
+  "fingerprint": "7fd94ad2ac7009e1",
   "generated_by": "crysirror-engine api_doc (tests/api_docs.rs)",
   "globals": [
     {

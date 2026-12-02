@@ -135,14 +135,48 @@ impl Parts {
 
 /// One plain list update. The resident uses a separate slash/condition-chain
 /// mode; that mode and its possible per-slot auxiliary flags are not admitted.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 pub(super) struct SoundUpdate {
-    pub execute: bool,
+    /// liteCheckConditionEngine: a literal or (late) one register comparison.
+    pub execute: SoundCondition,
     pub first: u8,
     pub values: Vec<i32>,
 }
+#[derive(Debug, PartialEq)]
+pub(super) enum SoundCondition {
+    Literal(bool),
+    /// Left value, CP932 comparison trail byte (0x81..=0x86), right value.
+    Compare(crate::registers::Value, u8, crate::registers::Value),
+}
+
+impl SoundCondition {
+    pub fn holds(&self, regs: &crate::registers::Registers) -> Result<bool> {
+        Ok(match *self {
+            Self::Literal(v) => v,
+            Self::Compare(left, op, right) => {
+                let (a, b) = (regs.read(left)?, regs.read(right)?);
+                match op {
+                    0x81 => a == b,
+                    0x82 => a != b,
+                    0x83 => a < b,
+                    0x84 => a > b,
+                    0x85 => a <= b,
+                    _ => a >= b,
+                }
+            }
+        })
+    }
+}
+
 impl SoundUpdate {
     pub fn parse(raw: &[u8]) -> Result<Self> {
+        Self::parse_profile(raw, false)
+    }
+
+    /// The late action338 mode 0 (0x13f030) keeps this list form, evaluates
+    /// a register condition and stores any id (the late sound table maps
+    /// ids above 999 itself).
+    pub fn parse_profile(raw: &[u8], late: bool) -> Result<Self> {
         let fields: Vec<_> = raw.splitn(8, |&b| b == b',').collect();
         ensure!(
             fields.len() == 8
@@ -156,8 +190,13 @@ impl SoundUpdate {
             "unsupported Midori control sound slot"
         );
         let execute = match fields[6] {
-            b"true" => true,
-            b"false" => false,
+            b"true" => SoundCondition::Literal(true),
+            b"false" => SoundCondition::Literal(false),
+            raw if late => {
+                let (left, op, right) = crate::late_numeric::comparison(raw)?
+                    .ok_or_else(|| anyhow::anyhow!("unsupported late control sound condition"))?;
+                SoundCondition::Compare(left, op, right)
+            }
             _ => anyhow::bail!("unsupported Midori control sound list condition"),
         };
         let values = fields[7]
@@ -167,7 +206,7 @@ impl SoundUpdate {
         ensure!(
             !values.is_empty()
                 && usize::from(first) + values.len() <= SOUND_SLOTS
-                && values.iter().all(|&id| (-1..=999).contains(&id)),
+                && values.iter().all(|&id| id >= -1 && (late || id <= 999)),
             "unsupported Midori control sound list extent or ID"
         );
         Ok(Self {
@@ -224,12 +263,13 @@ impl Definitions {
             self.set_part(part);
         }
     }
-    pub fn update_sound(&mut self, update: SoundUpdate) {
-        if update.execute {
+    pub fn update_sound(&mut self, update: SoundUpdate, regs: &crate::registers::Registers) -> Result<()> {
+        if update.execute.holds(regs)? {
             for (slot, id) in (update.first..).zip(update.values) {
                 self.sounds.plain(slot, id);
             }
         }
+        Ok(())
     }
     pub fn sound_slots(&self) -> &BTreeMap<u8, i32> {
         &self.sounds.ids

@@ -1,0 +1,410 @@
+# tag	file	profiles	vital	pm
+3d_add_group	kag.tag_three.js	19-20	name,group	{"name":"","new_name":"","scale":"","pos":"","rot":"","clone":"false"}
+3d_anim	kag.tag_three.js	17-18	name	{"name":"","time":"1000","effect":"linear","pos":"","rot":"","scale":"","lookat":"","wait":"true"}
+3d_anim	kag.tag_three.js	19	name	{"name":"","time":"1000","effect":"linear","pos":"","rot":"","scale":"","walk":"false","lookat":"","callback":"","wait":"true","next":"true"}
+3d_anim	kag.tag_three.js	20	name	{"name":"","time":"1000","effect":"linear","pos":"","rot":"","scale":"","walk":"false","lookat":"","callback":"","relative":"false","loop":"0","direction":"alternate","wait":"true","next":"true"}
+3d_anim_stop	kag.tag_three.js	17-19	name	{"name":"","finish":"true"}
+3d_anim_stop	kag.tag_three.js	20	name	{"name":"","next":"true"}
+3d_bg360	kag.tag_three.js	20	name,texture	{"name":"","texture":"","folder":"","scale":"0","pos":"10","rot":"0","next":"true"}
+3d_bg360_video	kag.tag_three.js	20	name,texture	{"name":"","texture":"","folder":"","scale":"0","pos":"10","rot":"0","auto":"true","next":"true"}
+3d_box_new	kag.tag_three.js	17-20	name	{"name":"","type":"BoxGeometry","texture":"","color":"0x00ff00","width":"1","height":"1","depth":"1","scale":"1","pos":"0","rot":"0","folder":""}
+3d_camera	kag.tag_three.js	17-20		{"pos":"","rot":"","lookat":"","next":"true"}
+3d_canvas_hide	kag.tag_three.js	17-20		{"time":"1000"}
+3d_canvas_show	kag.tag_three.js	17-20		{"time":"1000"}
+3d_clone	kag.tag_three.js	19-20	name	{"name":"","time":"500","scale":"","pos":"","rot":""}
+3d_close	kag.tag_three.js	17-20		{}
+3d_cylinder_new	kag.tag_three.js	20	name	{"name":"","type":"CylinderGeometry","texture":"","color":"0x00ff00","width":"5","height":"20","segment":"10","side":"front","scale":"1","pos":"0","rot":"0","folder":""}
+3d_debug	kag.tag_three.js	17-18	name	{"name":"","button_text":"3Dインスペクタを閉じる","menu":"true","overlap":"false","reset":"false"}
+3d_debug	kag.tag_three.js	19-20	name	{"name":"","button_text":"閉","menu":"true","overlap":"false","reset":"false","control":"false","orbit":"true"}
+3d_debug_bk	kag.tag_three.js	19-20	name	{"name":"","button_text":"3Dインスペクタを閉じる","menu":"true","overlap":"false","reset":"false"}
+3d_debug_camera	kag.tag_three.js	17-18		{"name":"camera","button_text":"カメラインスペクタを閉じる","menu":"true"}
+3d_debug_camera	kag.tag_three.js	19-20		{"name":"camera","button_text":"カメラインスペクタを閉じる","menu":"true","menu_close":"true","rotate":"true","move":"true"}
+3d_delete	kag.tag_three.js	17-18	name	{"name":""}
+3d_delete	kag.tag_three.js	19	name	{"name":"","next":"true"}
+3d_delete	kag.tag_three.js	20	name	{"name":"","scene":"false","next":"true"}
+3d_delete_all	kag.tag_three.js	17-20		{}
+3d_event	kag.tag_three.js	17-18	name	{"name":"","storage":"","target":""}
+3d_event	kag.tag_three.js	19-20	name	{"name":"","type":"jump","exp":"","storage":"","target":"","distance":"","ground":"","mode":"click"}
+3d_event_delete	kag.tag_three.js	17-20	name	{"name":""}
+3d_event_start	kag.tag_three.js	17-20		{}
+3d_event_stop	kag.tag_three.js	17-20		{}
+3d_fps_control	kag.tag_three.js	19-20		{"joystick":"","camera_pos_y":""}
+3d_gyro	kag.tag_three.js	17-20		{"max_x":"30","max_y":"30","mode":"rotation","next":"true"}
+3d_gyro_stop	kag.tag_three.js	17-20		{"max_x":"30","max_y":"30","frame":"1","next":"true"}
+3d_helper	kag.tag_three.js	19-20		{"name":"","grid":"","axes":"","next":"true"}
+3d_hide	kag.tag_three.js	17-20	name	{"name":"","time":"500","next":"true","wait":"true"}
+3d_hide_all	kag.tag_three.js	17-20		{"time":"500","wait":"true"}
+3d_html_new	kag.tag_three.js	20	name,width,height	{"name":"","type":"PlaneGeometry","texture":"","texture_repeat":"","width":"","height":"","width_vertical":"","width_seg":"1","height_seg":"1","scale":"1","pos":"0","rot":"0","doubleside":"false","tonemap":"false"}
+3d_image_new	kag.tag_three.js	17-18	name,width	{"name":"","type":"PlaneGeometry","texture":"","width":"","height":"","scale":"1","pos":"0","rot":"0","doubleside":"false","tonemap":"false"}
+3d_image_new	kag.tag_three.js	19-20	name,width	{"name":"","type":"PlaneGeometry","texture":"","texture_repeat":"","width":"","height":"","width_vertical":"","width_seg":"1","height_seg":"1","scale":"1","pos":"0","rot":"0","doubleside":"false","tonemap":"false"}
+3d_init	kag.tag_three.js	17-18		{"layer":"0","page":"fore","camera":"Perspective","near":"1","far":"5000","next":"true"}
+3d_init	kag.tag_three.js	19		{"layer":"0","page":"fore","camera":"Perspective","near":"1","far":"5000","ambient_light":"1","directional_light":"0","antialias":"true","studio":"false","fps_rate":"0","stats":"false","background":"true","debug_pos":"true","next":"true"}
+3d_init	kag.tag_three.js	20		{"layer":"0","page":"fore","camera":"Perspective","near":"10","far":"5000","material_type":"basic","ambient_light":"1","directional_light":"0","encoding":"","antialias":"true","studio":"false","fps_rate":"","stats":"","background":"true","debug_pos":"true","xr":"","next":"true"}
+3d_model_mod	kag.tag_three.js	19-20	name	{"name":"","type":"","scale":"","pos":"","rot":"","next":"true"}
+3d_model_new	kag.tag_three.js	17-18	name,storage	{"name":"","storage":"","pos":"0","rot":"0","scale":"100","tonemap":"true","motion":"","next":"true","folder":""}
+3d_model_new	kag.tag_three.js	19	name,storage	{"name":"","storage":"","pos":"0","rot":"0","scale":"100","tonemap":"true","motion":"","next":"true","folder":"","update":""}
+3d_model_new	kag.tag_three.js	20	name,storage	{"name":"","storage":"","pos":"0","rot":"0","scale":"100","tonemap":"true","motion":"","next":"true","folder":"","cache":"","update":""}
+3d_motion	kag.tag_three.js	17-20	name,motion	{"name":"","motion":""}
+3d_new_group	kag.tag_three.js	19-20	name	{"name":""}
+3d_point_light_new	kag.tag_three.js	20	name,color	{"name":"","color":"0xFFFFFF","scale":"0","pos":"10","rot":"0","power":"1","distance":"500","attenuation":"1","helper":"false","next":"true"}
+3d_scene	kag.tag_three.js	17-20		{"tonemap":"","tonemap_value":"0.8","light_amb":"","fog":"","fog_range":"1,3000","fog_color":"0xFFFFFF","next":"true"}
+3d_show	kag.tag_three.js	17-18	name	{"name":"","time":"500","scale":"","pos":"","rot":"","wait":"true"}
+3d_show	kag.tag_three.js	19	name	{"name":"","group":"default","group_uuid":"","time":"500","scale":"","pos":"","rot":"","force_sprite":"false","wait":"true","visible":"true"}
+3d_show	kag.tag_three.js	20	name	{"name":"","group":"default","group_uuid":"","time":"0","scene_add":"false","scale":"","pos":"","rot":"","force_sprite":"false","wait":"true","collision":"true","opacity":"1","visible":"true"}
+3d_sound	kag.tag_three.js	19		{"name":"","target_name":"","pos":"0,0,0","folder":"","storage":"","loop":"false","volume":"","next":"true"}
+3d_sound	kag.tag_three.js	20		{"name":"","target_name":"","pos":"0,0,0","folder":"","storage":"","loop":"false","volume":"","play":"true","next":"true"}
+3d_sound_play	kag.tag_three.js	20	name	{"name":"","volume":"","loop":"false","next":"true"}
+3d_sound_stop	kag.tag_three.js	20	name	{"name":"","volume":"","next":"true"}
+3d_sphere_new	kag.tag_three.js	17-18	name	{"name":"","type":"SphereGeometry","texture":"","color":"0x00ff00","radius":"300","width":"30","height":"30","scale":"1","pos":"0","rot":"0","folder":""}
+3d_sphere_new	kag.tag_three.js	19-20	name	{"name":"","type":"SphereGeometry","texture":"","color":"0x00ff00","radius":"300","width":"30","height":"30","side":"front","scale":"1","pos":"0","rot":"0","folder":""}
+3d_spot_light_new	kag.tag_three.js	20	name,color	{"name":"","color":"0xFFFFFF","scale":"0","pos":"10","rot":"0","target_name":"","power":"5","distance":"2500","attenuation":"1","beam_angle":"6","bokeh":"1","helper":"false","next":"true"}
+3d_sprite_mod	kag.tag_three.js	19-20	name	{"name":"","jname":"","type":"","texture":"","texture_repeat":"","storage":"","texture_reload":"true","scale":"","pos":"","rot":"","width":"","height":"","depth":"","next":"true"}
+3d_sprite_new	kag.tag_three.js	17-20	name,storage	{"name":"","storage":"","scale":"","pos":"0","rot":"0","tonemap":"false","next":"true","folder":""}
+3d_text_mod	kag.tag_three.js	19	name	{"name":"","jname":"","text":"","size":"","canvas_width":"1500","canvas_height":"100","color":"","scale":"","pos":"","rot":"","next":"true"}
+3d_text_mod	kag.tag_three.js	20	name	{"name":"","text":"","size":"42","color":"","scale":"0","pos":"10","rot":"0","tonemap":"false","next":"true","face":"sans-serif","sprite":"false","folder":""}
+3d_text_mod_old	kag.tag_three.js	20	name	{"name":"","jname":"","text":"","size":"","canvas_width":"1500","canvas_height":"100","color":"","scale":"","pos":"","rot":"","next":"true"}
+3d_text_new	kag.tag_three.js	19	name,text	{"name":"","text":"","size":"42","canvas_width":"1500","canvas_height":"100","color":"","width":"5","height":"5","scale":"0","pos":"0","rot":"0","tonemap":"false","next":"true","sprite":"false","folder":""}
+3d_text_new	kag.tag_three.js	20	name,text	{"name":"","text":"","size":"42","color":"","scale":"0","pos":"10","rot":"0","tonemap":"false","next":"true","face":"sans-serif","sprite":"false","folder":""}
+3d_text_new_old	kag.tag_three.js	20	name,text	{"name":"","text":"","size":"42","canvas_width":"1500","canvas_height":"100","color":"","width":"5","height":"5","scale":"0","pos":"0","rot":"0","tonemap":"false","next":"true","sprite":"false","folder":""}
+3d_video_play	kag.tag_three.js	19-20	name	{"name":"","texture":"","scale":"","pos":"","rot":"","auto":"false","loop":"true","next":"true"}
+_s	kag.tag.js	1-20		{}
+anim	kag.tag_ext.js	0-20		{"name":"","layer":"","left":"","top":"","width":"","height":"","opacity":"","color":"","time":"2000","effect":""}
+apply_local_patch	kag.tag_system.js	16-20	file	{"file":"","reload":"false"}
+autoconfig	kag.tag_ext.js	7-20		{"speed":"","clickstop":""}
+autoload	kag.tag_system.js	1-20		{"title":""}
+autosave	kag.tag_system.js	1-20		{"title":""}
+autostart	kag.tag_ext.js	7-20		{}
+autostop	kag.tag_ext.js	7-15		{}
+autostop	kag.tag_ext.js	16-20		{"next":"true"}
+awakegame	kag.tag_system.js	8		{}
+awakegame	kag.tag_system.js	9-17		{"variable_over":"true","bgm_over":"true"}
+awakegame	kag.tag_system.js	18-20		{"variable_over":"true","sound_opt_over":"true","bgm_over":"true"}
+backlay	kag.tag.js	0-20		{"layer":""}
+bg	kag.tag.js	4-10	storage	{"storage":"","method":"crossfade","wait":"true","time":"3000"}
+bg	kag.tag.js	11	storage	{"storage":"","method":"crossfade","wait":"true","time":"3000","cross":"true"}
+bg	kag.tag.js	12-16	storage	{"storage":"","method":"crossfade","wait":"true","time":"3000","cross":"false"}
+bg	kag.tag.js	17-20	storage	{"storage":"","method":"crossfade","wait":"true","time":"3000","cross":"false","position":""}
+bg2	kag.tag.js	16-20	storage	{"name":"","storage":"","method":"crossfade","wait":"true","time":"3000","width":"","height":"","left":"","top":"","cross":"false"}
+bgcamera	kag.tag_ar.js	17-20		{"name":"","wait":"true","time":"1000","fit":"true","width":"","height":"","left":"","top":"","qrcode":"off","debug":"false","mode":"","stop":"false","audio":"false"}
+bgmopt	kag.tag_audio.js	7-10		{"volume":"100","effect":"true"}
+bgmopt	kag.tag_audio.js	11-17		{"volume":"100","effect":"true","buf":""}
+bgmopt	kag.tag_audio.js	18-20		{"volume":"","effect":"true","buf":"","tag_volume":"","next":"true","time":"","samebgm_restart":""}
+bgmovie	kag.tag_ext.js	8	storage	{"storage":"","volume":"","loop":"true","stop":"false"}
+bgmovie	kag.tag_ext.js	9-16	storage	{"storage":"","volume":"","loop":"true","time":"300","stop":"false"}
+bgmovie	kag.tag_ext.js	17-20	storage	{"storage":"","volume":"","loop":"true","mute":"false","time":"300","stop":"false"}
+body	kag.tag_system.js	17-20		{"bgimage":"","bgrepeat":"","bgcolor":"","bgcover":"false","scWidth":"","scHeight":""}
+breakgame	kag.tag_system.js	8-20		{}
+button	kag.tag.js	0-1		{"graphic":"","storage":null,"target":null,"ext":"","name":"","x":"","y":"","width":"","height":"","fix":"false","savesnap":"false","folder":"image","exp":"","prevar":""}
+button	kag.tag.js	2		{"graphic":"","storage":null,"target":null,"ext":"","name":"","x":"","y":"","width":"","height":"","fix":"false","savesnap":"false","folder":"image","exp":"","prevar":"","hint":"","clickse":"","enterse":"","leavese":"","clickimg":"","enterimg":""}
+button	kag.tag.js	3-6		{"graphic":"","storage":null,"target":null,"ext":"","name":"","x":"","y":"","width":"","height":"","fix":"false","savesnap":"false","folder":"image","exp":"","prevar":"","hint":"","clickse":"","enterse":"","leavese":"","clickimg":"","enterimg":"","role":""}
+button	kag.tag.js	7		{"graphic":"","storage":null,"target":null,"ext":"","name":"","x":"","y":"","width":"","height":"","fix":"false","savesnap":"false","folder":"image","exp":"","prevar":"","visible":"true","hint":"","clickse":"","enterse":"","leavese":"","clickimg":"","enterimg":"","role":""}
+button	kag.tag.js	8-16		{"graphic":"","storage":null,"target":null,"ext":"","name":"","x":"","y":"","width":"","height":"","fix":"false","savesnap":"false","folder":"image","exp":"","prevar":"","visible":"true","hint":"","clickse":"","enterse":"","leavese":"","clickimg":"","enterimg":"","auto_next":"yes","role":""}
+button	kag.tag.js	17		{"graphic":"","storage":null,"target":null,"ext":"","name":"","x":"","y":"","width":"","height":"","fix":"false","savesnap":"false","folder":"image","exp":"","prevar":"","visible":"true","hint":"","clickse":"","enterse":"","leavese":"","activeimg":"","clickimg":"","enterimg":"","auto_next":"yes","role":""}
+button	kag.tag.js	18		{"graphic":"","storage":null,"target":null,"ext":"","name":"","x":"","y":"","width":"","height":"","fix":"false","savesnap":"false","folder":"image","exp":"","prevar":"","visible":"true","hint":"","clickse":"","enterse":"","leavese":"","activeimg":"","clickimg":"","enterimg":"","autoimg":"","skipimg":"","keyfocus":"","auto_next":"yes","role":""}
+button	kag.tag.js	19-20		{"graphic":"","storage":null,"target":null,"ext":"","name":"","x":"","y":"","width":"","height":"","fix":"false","savesnap":"false","folder":"image","exp":"","preexp":"","visible":"true","hint":"","clickse":"","enterse":"","leavese":"","activeimg":"","clickimg":"","enterimg":"","autoimg":"","skipimg":"","keyfocus":"","auto_next":"yes","role":""}
+call	kag.tag_system.js	0-4		{"storage":null,"target":null,"countpage":"true"}
+call	kag.tag_system.js	5-20		{"storage":null,"target":null,"countpage":"true","auto_next":"yes"}
+camera	kag.tag_camera.js	8-17		{"time":"1000","from_x":"0","from_y":"0","from_zoom":"1","from_rotate":"0","x":"","y":"","zoom":"","rotate":"","layer":"layer_camera","wait":"true","ease_type":"ease"}
+camera	kag.tag_camera.js	18-20		{"time":"1000","from_x":"","from_y":"","from_zoom":"","from_rotate":"","x":"","y":"","zoom":"","rotate":"","layer":"layer_camera","wait":"true","ease_type":"ease"}
+cancelskip	kag.tag.js	0-17		{}
+cancelskip	kag.tag_ext.js	18-20		{}
+changevol	kag.tag_audio.js	18-20		{"target":"bgm","volume":"","buf":"","time":"","next":"true"}
+chara_config	kag.tag_ext.js	0-3		{"pos_mode":"true","effect":"swing","ptext":""}
+chara_config	kag.tag_ext.js	4-7		{"pos_mode":"true","effect":"swing","ptext":"","time":"600","memory":"false","anim":"true"}
+chara_config	kag.tag_ext.js	8		{"pos_mode":"true","effect":"swing","ptext":"","time":"600","memory":"false","anim":"true","pos_change_time":"","talk_focus":"","brightness_value":"","blur_value":""}
+chara_config	kag.tag_ext.js	9-14		{"pos_mode":"","effect":"","ptext":"","time":"","memory":"","anim":"","pos_change_time":"","talk_focus":"","brightness_value":"","blur_value":""}
+chara_config	kag.tag_ext.js	15-17		{"pos_mode":"","effect":"","ptext":"","time":"","memory":"","anim":"","pos_change_time":"","talk_focus":"","brightness_value":"","blur_value":"","talk_anim":"","talk_anim_time":"","talk_anim_value":""}
+chara_config	kag.tag_ext.js	18-20		{"pos_mode":"","effect":"","ptext":"","time":"","memory":"","anim":"","pos_change_time":"","talk_focus":"","brightness_value":"","blur_value":"","talk_anim":"","talk_anim_time":"","talk_anim_value":"","talk_anim_zoom_rate":"","plus_lighter":""}
+chara_delete	kag.tag_ext.js	0-20	name	{"name":""}
+chara_face	kag.tag_ext.js	1-20	name,face,storage	{"name":"","face":"","storage":""}
+chara_hide	kag.tag_ext.js	0-7	name	{"page":"fore","layer":"0","name":"","wait":"true","time":"1000"}
+chara_hide	kag.tag_ext.js	8-20	name	{"page":"fore","layer":"0","name":"","wait":"true","pos_mode":"true","time":"1000"}
+chara_hide_all	kag.tag_ext.js	8-20		{"page":"fore","layer":"0","wait":"true","time":"1000"}
+chara_layer	kag.tag_ext.js	16-18	name,part,id,storage	{"name":"","part":"","id":"","storage":"","zindex":""}
+chara_layer	kag.tag_ext.js	19-20	name,part,id	{"name":"","part":"","id":"","storage":"","zindex":""}
+chara_layer_mod	kag.tag_ext.js	16-20	name,part	{"name":"","part":"","zindex":""}
+chara_mod	kag.tag_ext.js	0	name,storage	{"name":"","storage":""}
+chara_mod	kag.tag_ext.js	1-3	name	{"name":"","face":"","storage":""}
+chara_mod	kag.tag_ext.js	4-6	name	{"name":"","face":"","storage":"","time":""}
+chara_mod	kag.tag_ext.js	7-11	name	{"name":"","face":"","reflect":"","storage":"","time":""}
+chara_mod	kag.tag_ext.js	12-14	name	{"name":"","face":"","reflect":"","storage":"","time":"","cross":"true"}
+chara_mod	kag.tag_ext.js	15-17	name	{"name":"","face":"","reflect":"","storage":"","time":"","cross":"true","wait":"true"}
+chara_mod	kag.tag_ext.js	18-20	name	{"name":"","face":"","reflect":"","storage":"","time":"","cross":"true","wait":"true","next":"true"}
+chara_move	kag.tag_ext.js	13-20	name	{"name":"","time":"600","anim":"false","left":"","top":"","width":"","height":"","effect":"","wait":"true"}
+chara_new	kag.tag_ext.js	0	name,storage	{"name":"","storage":"","width":"","height":"","jname":"","visible":"false"}
+chara_new	kag.tag_ext.js	1-6	name,storage	{"name":"","storage":"","width":"","height":"","jname":"","visible":"false","map_face":"={}"}
+chara_new	kag.tag_ext.js	7	name,storage	{"name":"","storage":"","width":"","height":"","reflect":"false","jname":"","visible":"false","map_face":"={}"}
+chara_new	kag.tag_ext.js	8-16	name,storage	{"name":"","storage":"","width":"","height":"","reflect":"false","jname":"","visible":"false","color":"","map_face":"={}"}
+chara_new	kag.tag_ext.js	17-20	name,storage	{"name":"","storage":"","width":"","height":"","reflect":"false","jname":"","color":"","map_face":"={}","fuki":"={ enable: \"false\" }","is_show":"false"}
+chara_part	kag.tag_ext.js	16-18	name	{"name":"","allow_storage":"false","time":"","wait":"true"}
+chara_part	kag.tag_ext.js	19-20	name	{"name":"","allow_storage":"false","time":"","wait":"true","force":"false"}
+chara_part_reset	kag.tag_ext.js	16-20	name	{"name":"","part":""}
+chara_ptext	kag.tag_ext.js	0		{"name":""}
+chara_ptext	kag.tag_ext.js	1-20		{"name":"","face":""}
+chara_show	kag.tag_ext.js	0-6	name	{"name":"","page":"fore","layer":"0","wait":"true","left":"0","top":"0","time":"1000"}
+chara_show	kag.tag_ext.js	7	name	{"name":"","page":"fore","layer":"0","wait":"true","left":"0","top":"0","width":"","height":"","zindex":"","reflect":"","time":"1000"}
+chara_show	kag.tag_ext.js	8-14	name	{"name":"","page":"fore","layer":"0","wait":"true","left":"0","top":"0","width":"","height":"","zindex":"","reflect":"","face":"","time":"1000"}
+chara_show	kag.tag_ext.js	15	name	{"name":"","page":"fore","layer":"0","wait":"true","left":"0","top":"0","width":"","height":"","zindex":"1","reflect":"","face":"","time":"1000"}
+chara_show	kag.tag_ext.js	16	name	{"name":"","page":"fore","layer":"0","wait":"true","left":"0","top":"0","width":"","height":"","zindex":"1","reflect":"","face":"","storage":"","time":"1000"}
+chara_show	kag.tag_ext.js	17	name	{"name":"","page":"fore","layer":"0","wait":"true","left":"0","top":"0","width":"","height":"","zindex":"1","depth":"front","reflect":"","face":"","storage":"","time":"1000"}
+chara_show	kag.tag_ext.js	18-20	name	{"name":"","page":"fore","layer":"0","wait":"true","left":"","top":"","width":"","height":"","zindex":"1","depth":"front","reflect":"","face":"","storage":"","time":"1000"}
+check_web_patch	kag.tag_system.js	16-20	url	{"url":"","reload":"false"}
+checkpoint	kag.tag_system.js	20	name	{"name":""}
+clear_checkpoint	kag.tag_system.js	20		{"name":""}
+clearfix	kag.tag_system.js	0-20		{"name":""}
+clearstack	kag.tag_system.js	7-20		{"stack":""}
+clearsysvar	kag.tag_system.js	0-20		{}
+clearvar	kag.tag_system.js	0-16		{}
+clearvar	kag.tag_system.js	17-20		{"exp":""}
+clickable	kag.tag.js	0-2	width,height	{"width":"0","height":"0","border":"none","color":"","mouseopacity":"","opacity":"140","storage":null,"target":null,"name":""}
+clickable	kag.tag.js	3-20	width,height	{"width":"0","height":"0","x":"","y":"","border":"none","color":"","mouseopacity":"","opacity":"140","storage":null,"target":null,"name":""}
+close	kag.tag_system.js	0-20		{"ask":"true"}
+closeconfirm_off	kag.tag_system.js	18-20		{}
+closeconfirm_on	kag.tag_system.js	18-20		{}
+cm	kag.tag.js	0-17		{}
+cm	kag.tag.js	18-20		{"next":"true"}
+commit	kag.tag_system.js	0-20		{}
+config_record_label	kag.tag.js	7-20		{"color":"","skip":""}
+configdelay	kag.tag.js	7-20		{"speed":""}
+ct	kag.tag.js	0-20		{}
+current	kag.tag.js	0-20		{"layer":"","page":"fore"}
+cursor	kag.tag_system.js	3-17	storage	{"storage":"default"}
+cursor	kag.tag_system.js	18-20		{"storage":"","x":"0","y":"0","type":"default","click_effect":"","mousedown_effect":"","touch_effect":"","next":"true"}
+deffont	kag.tag.js	0-20		{}
+delay	kag.tag.js	0-20		{"speed":""}
+dialog	kag.tag_system.js	8-20		{"name":"tf.dialog_value","type":"alert","text":"","storage":"","target":"","storage_cancel":"","target_cancel":"","label_ok":"OK","label_cancel":"Cancel"}
+dialog_config	kag.tag_system.js	18-20		{"okpos":"","btntype":"","btnwidth":"","btnmargin":"","btnpadding":"","fontsize":"","fontbold":"","fontface":"","fontcolor":"","btnfontsize":"","btnfontbold":"","btnfontface":"","btnfontcolor":"","boxradius":"","boxcolor":"","boximg":"","boximgpos":"","boximgrepeat":"","boximgsize":"","boxopacity":"","boxwidth":"","boxheight":"","boxpadding":"","bgcolor":"","bgimg":"","bgimgpos":"","bgimgrepeat":"","bgimgsize":"","bgopacity":"","openeffect":"","opentime":"","closeeffect":"","closetime":"","gotitle":"","ingame":""}
+dialog_config_filter	kag.tag_system.js	18-20		{}
+dialog_config_ng	kag.tag_system.js	18-20		{}
+dialog_config_ok	kag.tag_system.js	18		{"text":"","type":"","width":"","margin":"","padding":"","fontsize":"","fontbold":"","fontface":"","fontcolor":"","img":"","imgwidth":"","enterimg":"","activeimg":"","clickimg":"","enterse":"","leavese":"","clickse":""}
+dialog_config_ok	kag.tag_system.js	19-20		{"text":"","type":"","width":"","margin":"","padding":"","fontsize":"","fontbold":"","fontface":"","fontcolor":"","img":"","imgwidth":"","enterimg":"","activeimg":"","clickimg":"","enterse":"","leavese":"","clickse":"","btnimgtype":""}
+edit	kag.tag_system.js	0-6	name	{"name":"","length":"","color":"black","left":"0","top":"0","size":"20px","width":"200","height":"40","maxchars":"1000"}
+edit	kag.tag_system.js	7-14	name	{"name":"","length":"","color":"black","left":"0","top":"0","size":"20","width":"200","height":"40","maxchars":"1000"}
+edit	kag.tag_system.js	15-16	name	{"name":"","length":"","initial":"","placeholder":"","color":"black","left":"0","top":"0","size":"20","face":"","width":"200","height":"40","maxchars":"1000"}
+edit	kag.tag_system.js	17-20	name	{"name":"","length":"","initial":"","placeholder":"","color":"black","left":"0","top":"0","size":"20","face":"","width":"200","autocomplete":"false","height":"40","maxchars":"1000"}
+else	kag.tag_system.js	0-20		{"exp":""}
+elsif	kag.tag_system.js	0-20	exp	{"exp":""}
+emb	kag.tag_system.js	0-20	exp	{"exp":""}
+endhtml	kag.tag_system.js	0-20		{}
+endif	kag.tag_system.js	0-20		{}
+endignore	kag.tag_system.js	0-20		{}
+endkeyframe	kag.tag_ext.js	0-20		{}
+endlink	kag.tag.js	0-20		{}
+endmacro	kag.tag_system.js	0-20		{}
+endmark	kag.tag.js	17-20		{}
+endnolog	kag.tag_system.js	12-20		{}
+endnowait	kag.tag.js	0-20		{}
+endscript	kag.tag_system.js	0-7		{}
+endscript	kag.tag_system.js	8-20		{"stop":"false"}
+er	kag.tag.js	0-20		{}
+erasemacro	kag.tag_system.js	0-20	name	{"name":""}
+eval	kag.tag_system.js	0-15	exp	{"exp":""}
+eval	kag.tag_system.js	16-20	exp	{"exp":"","next":"true"}
+fadeinbgm	kag.tag_audio.js	0-15	storage,time	{"loop":"true","storage":"","fadein":"true","time":"2000"}
+fadeinbgm	kag.tag_audio.js	16	storage,time	{"loop":"true","storage":"","fadein":"true","sprite_time":"","time":"2000"}
+fadeinbgm	kag.tag_audio.js	17	storage,time	{"loop":"true","storage":"","fadein":"true","sprite_time":"","html5":"false","time":"2000"}
+fadeinbgm	kag.tag_audio.js	18	storage	{"loop":"true","storage":"","fadein":"true","sprite_time":"","html5":"false","time":"2000"}
+fadeinbgm	kag.tag_audio.js	19-20	storage	{"loop":"true","storage":"","fadein":"true","sprite_time":"","html5":"false","time":"2000","pause":"false","seek":""}
+fadeinse	kag.tag_audio.js	0-6	storage,time	{"storage":"","target":"se","loop":"false","fadein":"true","time":"2000"}
+fadeinse	kag.tag_audio.js	7-8	storage,time	{"storage":"","target":"se","loop":"false","volume":"","fadein":"true","time":"2000"}
+fadeinse	kag.tag_audio.js	9-15	storage,time	{"storage":"","target":"se","loop":"false","volume":"","fadein":"true","buf":"0","time":"2000"}
+fadeinse	kag.tag_audio.js	16	storage,time	{"storage":"","target":"se","loop":"false","volume":"","fadein":"true","buf":"0","sprite_time":"","time":"2000"}
+fadeinse	kag.tag_audio.js	17-20	storage,time	{"storage":"","target":"se","loop":"false","volume":"","fadein":"true","buf":"0","sprite_time":"","html5":"false","time":"2000"}
+fadeoutbgm	kag.tag_audio.js	0-20		{"loop":"true","storage":"","fadeout":"true","time":"2000"}
+fadeoutse	kag.tag_audio.js	0-8		{"storage":"","target":"se","loop":"false","fadeout":"true"}
+fadeoutse	kag.tag_audio.js	9-20		{"storage":"","target":"se","loop":"false","buf":"0","fadeout":"true"}
+filter	kag.tag_ext.js	12-15	layer	{"layer":"","page":"fore","name":"","grayscale":"","sepia":"","saturate":"","hue":"","invert":"","opacity":"","brightness":"","contrast":"","blur":""}
+filter	kag.tag_ext.js	16-20		{"layer":"all","page":"fore","name":"","grayscale":"","sepia":"","saturate":"","hue":"","invert":"","opacity":"","brightness":"","contrast":"","blur":""}
+font	kag.tag.js	0-20		{}
+fps_control_start	kag.tag_three.js	19-20		{}
+fps_control_stop	kag.tag_three.js	19-20		{}
+frame	kag.tag_ext.js	0-20	p	{"p":""}
+free	kag.tag.js	9-20	layer,name	{"layer":"","page":"fore","name":"","wait":"true","time":""}
+free_filter	kag.tag_ext.js	12-20		{"layer":"","page":"fore","name":""}
+free_layermode	kag.tag.js	11-20		{"name":"","time":"500","wait":"true"}
+freeimage	kag.tag.js	0-6	layer	{"layer":"","page":"fore"}
+freeimage	kag.tag.js	7-12	layer	{"layer":"","page":"fore","time":""}
+freeimage	kag.tag.js	13-20	layer	{"layer":"","page":"fore","time":"","wait":"true"}
+freelayer	kag.tag.js	9-12	layer	{"layer":"","page":"fore","time":""}
+freelayer	kag.tag.js	13-20	layer	{"layer":"","page":"fore","time":"","wait":"true"}
+fuki_chara	kag.tag.js	17-20	name	{"name":"","sippo":"top","sippo_left":"40","sippo_top":"40","sippo_width":"12","sippo_height":"20","enable":"true","max_width":"300","fix_width":"","font_color":"","font_size":"","color":"","opacity":"","border_size":"","border_color":"","radius":""}
+fuki_start	kag.tag.js	17-20		{"layer":"message0","page":"fore"}
+fuki_stop	kag.tag.js	17-20		{}
+glink	kag.tag.js	2-6		{"color":"black","storage":null,"target":null,"name":"","text":"","x":"auto","y":"","clickse":"","width":"","height":"","size":"30"}
+glink	kag.tag.js	7		{"color":"black","storage":null,"target":null,"name":"","text":"","x":"auto","y":"","clickse":"","width":"","height":"","size":"30","face":""}
+glink	kag.tag.js	8		{"color":"black","storage":null,"target":null,"name":"","text":"","x":"auto","y":"","width":"","height":"","size":"30","graphic":"","enterimg":"","clickse":"","enterse":"","leavese":"","face":""}
+glink	kag.tag.js	9-10		{"color":"black","font_color":"0xffffff","storage":null,"target":null,"name":"","text":"","x":"auto","y":"","width":"","height":"","size":"30","graphic":"","enterimg":"","clickse":"","enterse":"","leavese":"","face":""}
+glink	kag.tag.js	11-16		{"color":"black","font_color":"","storage":null,"target":null,"name":"","text":"","x":"auto","y":"","width":"","height":"","size":"30","graphic":"","enterimg":"","clickse":"","enterse":"","leavese":"","face":""}
+glink	kag.tag.js	17		{"color":"black","font_color":"","storage":null,"target":null,"name":"","text":"","x":"auto","y":"","width":"","height":"","size":"30","graphic":"","enterimg":"","cm":"true","clickse":"","enterse":"","leavese":"","face":""}
+glink	kag.tag.js	18		{"color":"black","font_color":"","storage":null,"target":null,"hold":"","name":"","text":"","x":"auto","y":"","width":"","height":"","size":"30","graphic":"","enterimg":"","cm":"true","opacity":"","clickse":"","enterse":"","leavese":"","face":"","bold":"","keyfocus":""}
+glink	kag.tag.js	19-20		{"color":"black","font_color":"","storage":null,"target":null,"hold":"","name":"","text":"","x":"auto","y":"","width":"","height":"","exp":"","preexp":"","size":"30","graphic":"","enterimg":"","cm":"true","opacity":"","clickse":"","enterse":"","leavese":"","face":"","bold":"","keyfocus":"","autopos":"false"}
+glink_config	kag.tag.js	18-20		{}
+glyph	kag.tag.js	0-17		{"line":"nextpage.gif","layer":"message0","fix":"false","left":"0","top":"0"}
+glyph	kag.tag.js	18-20		{"line":"nextpage.gif","layer":"message0","fix":"false","left":"0","top":"0","name":"","folder":"tyrano/images/system","width":"","height":"","anim":"","time":"","figure":"","color":"0xFFFFFF","html":"","marginl":"3","marginb":"0","keyframe":"","easing":"","count":"","delay":"","derection":"","mode":"","koma_anim":"","koma_count":"","koma_width":"","koma_anim_time":"1000","target":""}
+glyph_auto	kag.tag.js	18-20		{}
+glyph_skip	kag.tag.js	18-20		{}
+graph	kag.tag.js	0-20	storage	{"storage":null}
+hidemenubutton	kag.tag_ext.js	0-20		{}
+hidemessage	kag.tag.js	0-20		{}
+html	kag.tag_system.js	0-20		{"layer":"","top":"0","left":"0"}
+if	kag.tag_system.js	0-20	exp	{"exp":""}
+ignore	kag.tag_system.js	0-20	exp	{"exp":""}
+image	kag.tag.js	0-3		{"layer":"base","page":"fore","visible":"","top":"0","left":"0","x":"0","y":"0","width":"","height":"","pos":"","name":"","folder":""}
+image	kag.tag.js	4-6		{"layer":"base","page":"fore","visible":"","top":"","left":"","x":"","y":"","width":"","height":"","pos":"","name":"","folder":""}
+image	kag.tag.js	7-10		{"layer":"base","page":"fore","visible":"","top":"","left":"","x":"","y":"","width":"","height":"","pos":"","name":"","folder":"","time":""}
+image	kag.tag.js	11-14		{"layer":"base","page":"fore","visible":"","top":"","left":"","x":"","y":"","width":"","height":"","pos":"","name":"","folder":"","time":"","wait":"true","zindex":""}
+image	kag.tag.js	15-16		{"layer":"base","page":"fore","visible":"","top":"","left":"","x":"","y":"","width":"","height":"","pos":"","name":"","folder":"","time":"","wait":"true","zindex":"1"}
+image	kag.tag.js	17-20		{"layer":"base","page":"fore","visible":"","top":"","left":"","x":"","y":"","width":"","height":"","pos":"","name":"","folder":"","time":"","wait":"true","depth":"front","reflect":"","zindex":"1"}
+iscript	kag.tag_system.js	0-20		{}
+jump	kag.tag.js	0-20		{"storage":null,"target":null,"countpage":"true"}
+kanim	kag.tag_ext.js	0-20	keyframe	{"name":"","layer":"","keyframe":""}
+keyframe	kag.tag_ext.js	0-20	name	{"name":""}
+l	kag.tag.js	0-20		{}
+label	kag.tag.js	0-7		{}
+label	kag.tag.js	8-20		{"nextorder":"true"}
+lang_set	kag.tag_system.js	19-20	name	{"name":""}
+layermode	kag.tag.js	11-20		{"name":"","graphic":"","color":"","mode":"multiply","folder":"","opacity":"","time":"500","wait":"true"}
+layermode_movie	kag.tag.js	11-16	video	{"name":"","mode":"multiply","opacity":"","time":"500","wait":"false","video":"","volume":"","loop":"true","speed":"","stop":"false"}
+layermode_movie	kag.tag.js	17-20	video	{"name":"","mode":"multiply","opacity":"","time":"500","wait":"false","video":"","volume":"","loop":"true","mute":"false","speed":"","fit":"true","width":"","height":"","top":"","left":"","stop":"false"}
+layopt	kag.tag.js	0-20	layer	{"layer":"","page":"fore","visible":"","left":"","top":"","opacity":"","autohide":"false","index":"10"}
+link	kag.tag.js	0-17		{"target":null,"storage":null}
+link	kag.tag.js	18-20		{"target":null,"storage":null,"keyfocus":"","once":"true"}
+loadcss	kag.tag_system.js	11-20	file	{"file":""}
+loading_log	kag.tag_system.js	18-20		{"mintime":"","all":"","load":"","save":"","dottime":""}
+loadjs	kag.tag_ext.js	0-18	storage	{"storage":""}
+loadjs	kag.tag_ext.js	19-20	storage	{"storage":"","type":""}
+locate	kag.tag.js	0-20		{"x":null,"y":null}
+macro	kag.tag_system.js	0-20	name	{"name":""}
+mark	kag.tag.js	17-20		{"color":"0xFFFF00","font_color":"","size":""}
+mask	kag.tag_camera.js	12-20		{"time":"1000","effect":"fadeIn","color":"0x000000","graphic":"","folder":""}
+mask_off	kag.tag_camera.js	12-20		{"time":"1000","effect":"fadeOut"}
+message_config	kag.tag.js	18-20		{}
+mode_effect	kag.tag_system.js	18-20		{"all":"","skip":"","auto":"","holdskip":"","stop":"","env":"all"}
+movie	kag.tag_ext.js	0-7	storage	{"storage":"","skip":"false"}
+movie	kag.tag_ext.js	8-16	storage	{"storage":"","volume":"","skip":"false","bgmode":"false","loop":"false"}
+movie	kag.tag_ext.js	17-20	storage	{"storage":"","volume":"","skip":"false","mute":"false","bgmode":"false","loop":"false"}
+mtext	kag.tag.js	7-12	x,y	{"layer":"0","page":"fore","x":"0","y":"0","vertical":"false","text":"","size":"","face":"","color":"","italic":"","bold":"","name":"","zindex":"9999","fadeout":"true","time":"2000","in_effect":"fadeIn","in_delay":"50","in_delay_scale":"1.5","in_sync":"false","in_shuffle":"false","in_reverse":"false","wait":"true","out_effect":"fadeOut","out_delay":"50","out_scale_delay":"","out_sync":"false","out_shuffle":"false","out_reverse":"false"}
+mtext	kag.tag.js	13-14	x,y	{"layer":"0","page":"fore","x":"0","y":"0","vertical":"false","text":"","size":"","face":"","color":"","italic":"","bold":"","shadow":"","edge":"","name":"","zindex":"9999","fadeout":"true","time":"2000","in_effect":"fadeIn","in_delay":"50","in_delay_scale":"1.5","in_sync":"false","in_shuffle":"false","in_reverse":"false","wait":"true","out_effect":"fadeOut","out_delay":"50","out_scale_delay":"","out_sync":"false","out_shuffle":"false","out_reverse":"false"}
+mtext	kag.tag.js	15-20	x,y	{"layer":"0","page":"fore","x":"0","y":"0","vertical":"false","text":"","size":"","face":"","color":"","italic":"","bold":"","shadow":"","edge":"","name":"","zindex":"9999","width":"","align":"left","fadeout":"true","time":"2000","in_effect":"fadeIn","in_delay":"50","in_delay_scale":"1.5","in_sync":"false","in_shuffle":"false","in_reverse":"false","wait":"true","out_effect":"fadeOut","out_delay":"50","out_scale_delay":"","out_sync":"false","out_shuffle":"false","out_reverse":"false"}
+nolog	kag.tag_system.js	12-20		{}
+nowait	kag.tag.js	0-20		{}
+obj_model_mod	kag.tag_three.js	19	name	{"name":"","jname":"","type":"","texture":"","texture_repeat":"","side":"","doubleside":"","storage":"","texture_reload":"true","scale":"","pos":"","rot":"","width":"","height":"","depth":"","color":"","visible":"","next":"true"}
+obj_model_mod	kag.tag_three.js	20	name	{"name":"","jname":"","type":"","texture":"","texture_repeat":"","side":"","doubleside":"","storage":"","folder":"","texture_reload":"true","scale":"","pos":"","rot":"","width":"","height":"","depth":"","color":"","visible":"","next":"true"}
+obj_model_new	kag.tag_three.js	17-18	name,type	{"name":"","type":"","texture":"","color":"","arg1":"0","arg2":"0","arg3":"0","scale":"","pos":"","rot":"","doubleside":"false","tonemap":"true","motion":"","folder":"","next":"true"}
+obj_model_new	kag.tag_three.js	19	name,type	{"name":"","type":"","texture":"","texture_repeat":"","color":"","arg1":"1","arg2":"1","arg3":"1","arg4":"1","update":"false","scale":"","pos":"","rot":"","side":"","doubleside":"false","tonemap":"true","user_data":"","motion":"","opacity":"","folder":"","next":"true"}
+obj_model_new	kag.tag_three.js	20	name,type	{"name":"","type":"","texture":"","texture_repeat":"","color":"","arg1":"1","arg2":"1","arg3":"1","arg4":"1","update":"false","scale":"","pos":"","rot":"","side":"","doubleside":"false","tonemap":"true","material_type":"","user_data":"","motion":"","opacity":"","folder":"","next":"true"}
+p	kag.tag.js	0-20		{}
+pausebgm	kag.tag_audio.js	18-20		{"target":"bgm","buf":"","next":"true"}
+pausese	kag.tag_audio.js	18-20		{"target":"se","buf":"","next":"true"}
+playbgm	kag.tag_audio.js	0-6	storage	{"loop":"true","storage":"","fadein":"false","time":"2000","target":"bgm","click":"false","stop":"false"}
+playbgm	kag.tag_audio.js	7-8	storage	{"loop":"true","storage":"","fadein":"false","time":"2000","volume":"","target":"bgm","click":"false","stop":"false"}
+playbgm	kag.tag_audio.js	9-15	storage	{"loop":"true","storage":"","fadein":"false","time":"2000","volume":"","buf":"0","target":"bgm","click":"false","stop":"false"}
+playbgm	kag.tag_audio.js	16	storage	{"loop":"true","storage":"","fadein":"false","time":"2000","volume":"","buf":"0","target":"bgm","sprite_time":"","click":"false","stop":"false"}
+playbgm	kag.tag_audio.js	17-18	storage	{"loop":"true","storage":"","fadein":"false","time":"2000","volume":"","buf":"0","target":"bgm","sprite_time":"","html5":"false","click":"false","stop":"false"}
+playbgm	kag.tag_audio.js	19-20	storage	{"loop":"true","storage":"","fadein":"false","time":"2000","volume":"","buf":"0","target":"bgm","sprite_time":"","pause":"false","seek":"","html5":"false","click":"false","stop":"false","base64":""}
+playse	kag.tag_audio.js	0-6	storage	{"storage":"","target":"se","loop":"false","clear":"false"}
+playse	kag.tag_audio.js	7-8	storage	{"storage":"","target":"se","volume":"","loop":"false","clear":"false"}
+playse	kag.tag_audio.js	9-15	storage	{"storage":"","target":"se","volume":"","loop":"false","buf":"0","clear":"false"}
+playse	kag.tag_audio.js	16	storage	{"storage":"","target":"se","volume":"","loop":"false","buf":"0","sprite_time":"","clear":"false"}
+playse	kag.tag_audio.js	17-20	storage	{"storage":"","target":"se","volume":"","loop":"false","buf":"0","sprite_time":"","html5":"false","clear":"false"}
+plugin	kag.tag_system.js	11-20	name	{"name":"","storage":"init.ks"}
+popopo	kag.tag_audio.js	20		{"volume":"","time":"","tailtime":"","frequency":"","octave":"","type":"","mode":"","buf":"","storage":"","samplerate":"","chara":"default"}
+position	kag.tag.js	0-16		{"layer":"message0","page":"fore","left":"","top":"","width":"","height":"","color":"","opacity":"","vertical":"","frame":"","marginl":"0","margint":"0","marginr":"0","marginb":"0"}
+position	kag.tag.js	17		{"layer":"message0","page":"fore","left":"","top":"","width":"","height":"","color":"","opacity":"","vertical":"","frame":"","radius":"","border_color":"","border_size":"","marginl":"0","margint":"0","marginr":"0","marginb":"0","next":"true"}
+position	kag.tag.js	18-20		{"layer":"message0","page":"fore","left":"","top":"","width":"","height":"","color":"","opacity":"","vertical":"","frame":"","radius":"","border_color":"","border_size":"","marginl":"","margint":"","marginr":"","marginb":"","margin":"","gradient":"","visible":"","next":"true"}
+position_filter	kag.tag_ext.js	18-20		{"layer":"message0","page":"fore","remove":"false","grayscale":"","sepia":"","saturate":"","hue":"","invert":"","opacity":"","brightness":"","contrast":"","blur":""}
+preload	kag.tag_system.js	0-17	storage	{"storage":"","wait":"false"}
+preload	kag.tag_system.js	18-20	storage	{"storage":"","wait":"false","single_use":"true","name":""}
+ptext	kag.tag.js	0-6	layer,x,y	{"layer":"0","page":"fore","x":"0","y":"0","vertical":"false","text":"　　　　　　　　　　　　　　","size":"","face":"","color":"","italic":"","bold":"","name":"","zindex":"9999","overwrite":"false"}
+ptext	kag.tag.js	7	layer,x,y	{"layer":"0","page":"fore","x":"0","y":"0","vertical":"false","text":"","size":"","face":"","color":"","italic":"","bold":"","name":"","zindex":"9999","overwrite":"false"}
+ptext	kag.tag.js	8-12	layer,x,y	{"layer":"0","page":"fore","x":"0","y":"0","vertical":"false","text":"","size":"","face":"","color":"","italic":"","bold":"","name":"","time":"","zindex":"9999","overwrite":"false"}
+ptext	kag.tag.js	13-14	layer,x,y	{"layer":"0","page":"fore","x":"0","y":"0","vertical":"false","text":"","size":"","face":"","color":"","italic":"","bold":"","edge":"","shadow":"","name":"","time":"","zindex":"9999","overwrite":"false"}
+ptext	kag.tag.js	15-20	layer,x,y	{"layer":"0","page":"fore","x":"0","y":"0","vertical":"false","text":"","size":"","face":"","color":"","italic":"","bold":"","align":"left","edge":"","shadow":"","name":"","time":"","width":"","zindex":"9999","overwrite":"false"}
+pushlog	kag.tag_system.js	12-20	text	{"text":"","join":"false"}
+qr_config	kag.tag_ar.js	17-20		{"qrcode":""}
+qr_define	kag.tag_ar.js	17-20	url	{"url":"","storage":"","target":"","clear":"false"}
+quake	kag.tag.js	0-7	time	{"count":"5","time":"300","timemode":"","hmax":null,"vmax":"10","wait":"true"}
+quake	kag.tag.js	8-20	time	{"count":"5","time":"300","timemode":"","hmax":"0","vmax":"10","wait":"true"}
+quake2	kag.tag.js	18-20		{"time":"1000","hmax":"0","vmax":"200","wait":"true","copybase":"true","skippable":"true"}
+r	kag.tag.js	0-20		{}
+reset_camera	kag.tag_camera.js	8-20		{"time":"1000","wait":"true","ease_type":"ease","layer":"layer_camera"}
+resetdelay	kag.tag.js	7-20		{"speed":""}
+resetfont	kag.tag.js	0-17		{}
+resetfont	kag.tag.js	18-20		{"next":"true"}
+resumebgm	kag.tag_audio.js	18-20		{"target":"bgm","buf":"","next":"true"}
+resumese	kag.tag_audio.js	18-20		{"target":"se","buf":"","next":"true"}
+return	kag.tag_system.js	0-20		{}
+rollback	kag.tag_system.js	20	checkpoint	{"checkpoint":"","variable_over":"true","bgm_over":"false"}
+ruby	kag.tag.js	0-20	text	{"text":""}
+s	kag.tag.js	0-20		{}
+save_img	kag.tag_system.js	11-12	storage	{"storage":"","folder":""}
+save_img	kag.tag_system.js	13-20		{"storage":"","folder":""}
+savesnap	kag.tag_system.js	0-20	title	{"title":""}
+screen_full	kag.tag_system.js	7-20		{}
+seopt	kag.tag_audio.js	7-10		{"volume":"100","effect":"true"}
+seopt	kag.tag_audio.js	11-17		{"volume":"100","effect":"true","buf":""}
+seopt	kag.tag_audio.js	18-20		{"volume":"","effect":"true","buf":"","tag_volume":"","next":"true"}
+set_resizecall	kag.tag_system.js	17-20	storage	{"storage":"","target":""}
+showload	kag.tag_ext.js	0-20		{}
+showlog	kag.tag_ext.js	1-20		{}
+showmenu	kag.tag_ext.js	0-20		{}
+showmenubutton	kag.tag_ext.js	0-17		{}
+showmenubutton	kag.tag_ext.js	18-20		{"keyfocus":"false"}
+showsave	kag.tag_ext.js	0-20		{}
+skipstart	kag.tag_ext.js	0-20		{}
+skipstop	kag.tag_ext.js	0-20		{}
+sleepgame	kag.tag_system.js	8-14		{"storage":"","target":""}
+sleepgame	kag.tag_system.js	15-20		{"storage":"","target":"","next":"true"}
+speak_off	kag.tag_audio.js	16-20		{"volume":""}
+speak_on	kag.tag_audio.js	16-17		{"volume":""}
+speak_on	kag.tag_audio.js	18-20		{"volume":"100","pitch":"100","rate":"100","cancel":"false"}
+start_keyconfig	kag.tag_system.js	13-20		{}
+stop_bgcamera	kag.tag_ar.js	17-20		{"time":"1000","wait":"true"}
+stop_bgmovie	kag.tag_ext.js	8		{}
+stop_bgmovie	kag.tag_ext.js	9-20		{"time":"300","wait":"true"}
+stop_kanim	kag.tag_ext.js	15-20		{"name":"","layer":""}
+stop_keyconfig	kag.tag_system.js	13-20		{}
+stop_xanim	kag.tag_ext.js	18-20		{"name":"","layer":"","complete":"false"}
+stopanim	kag.tag_ext.js	4-20	name	{"name":""}
+stopbgm	kag.tag_audio.js	0-8		{"fadeout":"false","time":"2000","target":"bgm","stop":"false"}
+stopbgm	kag.tag_audio.js	9-16		{"fadeout":"false","time":"2000","target":"bgm","buf":"0","stop":"false"}
+stopbgm	kag.tag_audio.js	17-20		{"fadeout":"false","time":"2000","target":"bgm","buf":"0","buf_all":"false","stop":"false"}
+stopse	kag.tag_audio.js	0-8		{"storage":"","fadeout":"false","time":"2000","target":"se"}
+stopse	kag.tag_audio.js	9-20		{"storage":"","fadeout":"false","time":"2000","buf":"0","target":"se"}
+style	kag.tag.js	0-20		{}
+sysview	kag.tag_system.js	11-20	type,storage	{"type":"","storage":""}
+text	kag.tag.js	0-10		{"val":""}
+text	kag.tag.js	11-20		{"val":"","backlog":"add"}
+title	kag.tag_system.js	0-20	name	{"name":""}
+trace	kag.tag_system.js	0-20		{"exp":""}
+trans	kag.tag.js	0-8	time	{"layer":"base","method":"crossfade","children":"true","time":"1500"}
+trans	kag.tag.js	9-11	time,layer	{"layer":"base","method":"crossfade","children":"false","time":"1500"}
+trans	kag.tag.js	12-20	time,layer	{"layer":"base","method":"fadeIn","children":"false","time":"1500"}
+unload	kag.tag_system.js	18-20		{"storage":"","name":"","all_sound":"false"}
+vchat_chara	kag.tag_vchat.js	17-20	name	{"name":"","color":""}
+vchat_config	kag.tag_vchat.js	17-20		{"chara_name_color":""}
+vchat_in	kag.tag_vchat.js	17-20		{}
+vibrate	kag.tag.js	18-20		{"time":"500","power":"100","count":""}
+vibrate_stop	kag.tag.js	18-20		{}
+voconfig	kag.tag_audio.js	12-17		{"sebuf":"0","name":"","vostorage":"","number":""}
+voconfig	kag.tag_audio.js	18		{"sebuf":"0","name":"","vostorage":"","number":"","waittime":"","preload":""}
+voconfig	kag.tag_audio.js	19-20		{"sebuf":"","name":"","vostorage":"","number":"","waittime":"","preload":""}
+vostart	kag.tag_audio.js	12-20		{}
+vostop	kag.tag_audio.js	12-20		{}
+wa	kag.tag_ext.js	0-20		{}
+wait	kag.tag.js	0-20	time	{"time":"0"}
+wait_bgmovie	kag.tag_ext.js	9-20		{"stop":"false"}
+wait_camera	kag.tag_camera.js	8-20		{}
+wait_cancel	kag.tag.js	15-20		{}
+wait_preload	kag.tag_system.js	20		{}
+wb	kag.tag_audio.js	0-8		{}
+wb	kag.tag.js	9-20		{}
+wbgm	kag.tag_audio.js	9-20		{}
+wc	kag.tag_audio.js	0-8		{}
+web	kag.tag_ext.js	13-20	url	{"url":""}
+wq	kag.tag.js	0-20		{}
+wse	kag.tag_audio.js	9-20		{}
+wt	kag.tag.js	0-20		{}
+xanim	kag.tag_ext.js	18-20		{"name":"","layer":"","keyframe":"","easing":"ease","count":"1","delay":"0","direction":"normal","mode":"forwards","reset":"true","time":"","svg":"","svg_x":"true","svg_y":"true","svg_rotate":"false","next":"true","wait":"false"}
+xchgbgm	kag.tag_audio.js	0-17	storage,time	{"loop":"true","storage":"","fadein":"true","fadeout":"true","time":"2000"}
+xchgbgm	kag.tag_audio.js	18-20	storage	{"loop":"true","storage":"","fadein":"true","fadeout":"true","time":"2000","buf":"0"}

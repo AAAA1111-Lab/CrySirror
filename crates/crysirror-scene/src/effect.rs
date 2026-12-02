@@ -90,6 +90,22 @@ pub enum ShaderEffect {
     /// `1 − aux.x`; the emissive slot then contributes no emission.
     /// Primitives without `_AUX` show the base layer.
     VertexLayerBlend,
+    /// Base colour and alpha multiplied by the `_AUX` stream as linear RGBA
+    /// (per-vertex colours, `vertexColors` of WebGL materials). Primitives
+    /// without `_AUX` are unchanged.
+    VertexColor,
+    /// Unlit materials: the view-space normal packed to RGB (`n·0.5 + 0.5`,
+    /// WebGL `MeshNormalMaterial`), never tone mapped. `display_referred`
+    /// writes the packed values to the display as they are under sRGB
+    /// output.
+    ViewNormal {
+        #[serde(default)]
+        display_referred: bool,
+    },
+    /// Lit materials: two-tone direct diffuse (0.7 where `n·l·0.5 + 0.5 <
+    /// 0.7`, else 1; no specular), WebGL `MeshToonMaterial` without a
+    /// gradient map.
+    ToonStep,
     /// Baked diffuse irradiance from the primitive's `_AUX` vertex stream
     /// (linear RGB, scaled by `intensity`) replaces the environment and
     /// GI-volume irradiance; direct lights still apply. Primitives without
@@ -185,7 +201,7 @@ impl ShaderEffect {
                     && shadow_color.iter().all(|v| range(*v, 0., 16.)),
                 "RGB lightmap parameter range"
             ),
-            Self::VertexLayerBlend => {}
+            Self::VertexLayerBlend | Self::VertexColor | Self::ViewNormal { .. } | Self::ToonStep => {}
             Self::BakedVertexIrradiance { intensity, slope_layer, mask_layer } => ensure!(
                 intensity.is_finite()
                     && (0. ..=64.).contains(intensity)
@@ -273,6 +289,12 @@ impl ShaderEffect {
                 10.
             }
             Self::VertexLayerBlend => 7.,
+            Self::VertexColor => 12.,
+            Self::ViewNormal { display_referred } => {
+                p[0][0] = if *display_referred { 1. } else { 0. };
+                13.
+            }
+            Self::ToonStep => 14.,
             Self::BakedVertexIrradiance { intensity, slope_layer, mask_layer } => {
                 p[0][0] = *intensity;
                 if let Some(t) = slope_layer {

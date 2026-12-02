@@ -30,14 +30,21 @@ pub(super) struct Definition {
 
 impl Definition {
     pub fn parse(raw: &[u8]) -> Result<Self> {
-        Self::parse_profile(raw, Profile::V1)
+        Self::parse_profile(raw, Profile::V1, false)
     }
 
     pub fn parse_2011(raw: &[u8]) -> Result<Self> {
-        Self::parse_profile(raw, Profile::Midori2011)
+        Self::parse_profile(raw, Profile::Midori2011, false)
     }
 
-    fn parse_profile(raw: &[u8], profile: Profile) -> Result<Self> {
+    /// The late cmdCreateCharacter keeps the 2011 semantics; its table
+    /// size comes from the resident (RetouchCharacterManager::create) and
+    /// variant tables are sized by the record, so the 2011 caps do not apply.
+    pub fn parse_late(raw: &[u8]) -> Result<Self> {
+        Self::parse_profile(raw, Profile::Midori2011, true)
+    }
+
+    fn parse_profile(raw: &[u8], profile: Profile, late: bool) -> Result<Self> {
         ensure!(raw.len() <= 2048, "oversized ExHibit character definition");
         let fields: Vec<_> = raw.splitn(15, |&b| b == b',').collect();
         ensure!(
@@ -53,6 +60,7 @@ impl Definition {
         };
         let (max_id, max_variants, base, span) = match profile {
             Profile::V1 => (34, 26, 100, 8),
+            Profile::Midori2011 if late => (u8::MAX, u8::MAX, 200, 4),
             Profile::Midori2011 => (36, 36, 200, 4),
         };
         ensure!(
@@ -85,6 +93,9 @@ pub(super) struct Catalog {
     definitions: BTreeMap<u8, Definition>,
     bodies: BTreeMap<(u8, u8), character_body::Definition>,
     bodies_2011: BTreeMap<(u8, u8), character_body::Definition2011>,
+    /// action242 (late 0x136c00): face animation programs keyed by
+    /// (character, body, face, channel) for the faces defined at the call.
+    face_sequences: BTreeMap<(u8, u8, usize, i32), Vec<u8>>,
 }
 impl Catalog {
     pub(super) fn read_v1_voice_definitions(
@@ -130,6 +141,7 @@ impl Catalog {
             definitions: BTreeMap::new(),
             bodies: BTreeMap::new(),
             bodies_2011: BTreeMap::new(),
+            face_sequences: BTreeMap::new(),
         }
     }
 
@@ -179,6 +191,37 @@ impl Catalog {
         self.bodies.get(&(actor, variant))
     }
 
+    /// setFaceAnimationSeq: body/face -1 select every allocated body or
+    /// face; only channels 0 and 1 are stored by the native face slots.
+    pub fn set_face_sequence(&mut self, actor: u8, body: i32, face: i32, channel: i32, program: &[u8]) -> Result<()> {
+        let variants = self.definitions.get(&actor).map_or(0, |d| d.variants);
+        if !matches!(channel, 0 | 1) {
+            return Ok(());
+        }
+        let bodies: Vec<u8> = if body == -1 {
+            (0..variants).collect()
+        } else {
+            u8::try_from(body).ok().filter(|b| *b < variants).into_iter().collect()
+        };
+        for body in bodies {
+            let Some(faces) = self.bodies_2011.get(&(actor, body)).map(|d| d.face_count()) else { continue };
+            let selected: Vec<usize> = if face == -1 {
+                (0..faces).collect()
+            } else {
+                usize::try_from(face).ok().filter(|f| *f < faces).into_iter().collect()
+            };
+            for f in selected {
+                self.face_sequences.insert((actor, body, f, channel), program.to_vec());
+            }
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub fn face_sequence(&self, actor: u8, body: u8, face: usize, channel: i32) -> Option<&[u8]> {
+        self.face_sequences.get(&(actor, body, face, channel)).map(Vec::as_slice)
+    }
+
     pub fn body_2011(&self, actor: u8, variant: u8) -> Option<&character_body::Definition2011> {
         self.bodies_2011.get(&(actor, variant))
     }
@@ -193,6 +236,49 @@ impl Catalog {
 
     /// The 0x288a0 unpositioned, non-skip path only. The character has not
     /// entered a scene or acquired pan, lip-sync or loop-ducking state.
+    /// The 2011/late say voice volume before the device level table:
+    /// isPlayableVoice (definition voice byte, isMuteVoice) and
+    /// correctVoiceVolume (2011 0x58aa0, late 0xc0630). Character ids index
+    /// the per-character S43/S44 pairs while S30 bit 0 selects them;
+    /// otherwise S30 bit 19 mutes and packed S34 scales. The late resident
+    /// also applies the voice master volume in S9 (get_voice_master_volume
+    /// stores 0x8100 when the register holds no master yet). The
+    /// positional correction of entered characters (correctVoice) is not
+    /// applied (SATD-exhibit-voice).
+    pub fn voice_levels_2011(&self, id: u8, regs: &mut Registers, late: bool) -> Result<Option<[i32; 2]>> {
+        let Some(actor) = self.definitions.get(&id) else { return Ok(None) };
+        ensure!(actor.profile == Profile::Midori2011, "unsupported ExHibit v1 character in a 2011 say");
+        if !actor.voice_enabled {
+            return Ok(None);
+        }
+        let s30 = regs.read(Value::System(30))?;
+        let indexed = (id as usize) < self.capacity;
+        if s30 & 1 == 0 {
+            if s30 & 0x8_0000 != 0 {
+                return Ok(None);
+            }
+            let packed = regs.read(Value::System(34))? as u32;
+            return Ok(Some([(packed >> 16) as i32, (packed & 0xffff) as i32]));
+        }
+        if indexed && regs.read(Value::System(43 + 2 * i32::from(id)))? != 0 {
+            return Ok(None);
+        }
+        let volume = if indexed { regs.read(Value::System(44 + 2 * i32::from(id)))? } else { 256 };
+        let master = if late {
+            let s9 = regs.read(Value::System(9))? as i16;
+            if s9 < 0 {
+                i32::from(s9) & 0x1ff
+            } else {
+                regs.set_system(9, 0x8100)?;
+                256
+            }
+        } else {
+            256
+        };
+        let level = if late { volume * master * 256 / 0x10000 } else { volume * 256 / 256 };
+        Ok(Some([level; 2]))
+    }
+
     pub fn unpositioned_voice_gain(&self, id: u8, regs: &Registers) -> Result<Option<[u32; 2]>> {
         // sc00 reserves the first three unvoiced characters before def.rld.
         if id < 3 && !self.has_definition(id) {

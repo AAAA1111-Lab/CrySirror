@@ -64,7 +64,7 @@ pub struct Settings {
 }
 
 /// `key=value` lines of an RNF text resource; `;` starts a comment line.
-fn rnf(bytes: &[u8]) -> Vec<(&[u8], &[u8])> {
+pub(super) fn rnf(bytes: &[u8]) -> Vec<(&[u8], &[u8])> {
     let mut rv = Vec::new();
     for line in bytes.split(|b| *b == b'\n') {
         let line = line.strip_suffix(b"\r").unwrap_or(line);
@@ -78,11 +78,11 @@ fn rnf(bytes: &[u8]) -> Vec<(&[u8], &[u8])> {
     rv
 }
 
-fn get<'a>(map: &[(&[u8], &'a [u8])], key: &str) -> Option<&'a [u8]> {
+pub(super) fn get<'a>(map: &[(&[u8], &'a [u8])], key: &str) -> Option<&'a [u8]> {
     map.iter().rev().find(|(k, _)| *k == key.as_bytes()).map(|(_, v)| *v)
 }
 
-fn int(v: &[u8]) -> i32 {
+pub(super) fn int(v: &[u8]) -> i32 {
     let s = std::str::from_utf8(v).unwrap_or_default().trim();
     let (digits, radix) = match s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
         Some(h) => (h, 16),
@@ -91,7 +91,7 @@ fn int(v: &[u8]) -> i32 {
     i64::from_str_radix(digits, radix).map_or(0, |v| v as i32)
 }
 
-fn trim(v: &[u8]) -> &[u8] {
+pub(super) fn trim(v: &[u8]) -> &[u8] {
     let s = v.iter().position(|b| !matches!(b, b' ' | b'\t')).unwrap_or(v.len());
     let e = v.iter().rposition(|b| !matches!(b, b' ' | b'\t')).map_or(s, |e| e + 1);
     &v[s..e.max(s)]

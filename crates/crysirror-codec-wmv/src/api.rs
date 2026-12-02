@@ -12,7 +12,7 @@ use crate::decoder::{MacroblockDecoder, YuvFrame};
 use crate::error::{DecoderError, Result};
 use crate::vc1::{PictureHeader, SequenceHeader, vc1_unescape_buffer};
 #[cfg(feature = "audio")]
-use crate::wma::{PcmFrameF32, WmaDecoder, WmaProDecoder};
+use crate::wma::{PcmFrameF32, WmaDecoder, WmaLosslessDecoder, WmaProDecoder};
 use crate::wmv2::{Wmv2FrameHeader, Wmv2FrameType, Wmv2Params};
 
 /// A decoded video frame with timing metadata.
@@ -662,6 +662,7 @@ pub struct AsfWmv2Decoder<R: Read + Seek> {
 enum AudioCodecDecoder {
     Wma12(Box<WmaDecoder>),
     WmaPro(Box<WmaProDecoder>),
+    WmaLossless(Box<WmaLosslessDecoder>),
 }
 
 #[cfg(feature = "audio")]
@@ -670,6 +671,7 @@ impl AudioCodecDecoder {
         match self {
             Self::Wma12(d) => d.sample_rate(),
             Self::WmaPro(d) => d.sample_rate(),
+            Self::WmaLossless(d) => d.sample_rate(),
         }
     }
 
@@ -677,6 +679,7 @@ impl AudioCodecDecoder {
         match self {
             Self::Wma12(d) => d.channels(),
             Self::WmaPro(d) => d.channels(),
+            Self::WmaLossless(d) => d.channels(),
         }
     }
 
@@ -684,6 +687,7 @@ impl AudioCodecDecoder {
         match self {
             Self::Wma12(d) => d.decode_packet(packet, pts_ms),
             Self::WmaPro(d) => d.decode_packet(packet, pts_ms),
+            Self::WmaLossless(d) => d.decode_packet(packet, pts_ms),
         }
     }
 }
@@ -712,25 +716,28 @@ impl<R: Read + Seek> AsfWmaDecoder<R> {
     /// Open an ASF/WMV stream and initialize the WMA decoder.
     ///
     /// The decoder selects the first audio stream with format tag 0x0160 (WMAv1),
-    /// 0x0161 (WMAv2), or 0x0162 (WMA Professional).
+    /// 0x0161 (WMAv2), 0x0162 (WMA Professional) or 0x0163 (WMA Lossless).
     pub fn open(mut reader: R) -> Result<Self> {
         let asf = AsfFile::open(&mut reader)?;
         let mut chosen = None;
         for a in asf.audio_streams.iter() {
-            if matches!(a.format_tag, 0x0160..=0x0162) {
+            if matches!(a.format_tag, 0x0160..=0x0163) {
                 chosen = Some(a.clone());
                 break;
             }
         }
         let Some(audio_info) = chosen else {
             return Err(DecoderError::Unsupported(
-                "No supported WMA (0x0160/0x0161/0x0162) audio stream found".into(),
+                "No supported WMA (0x0160..=0x0163) audio stream found".into(),
             ));
         };
 
         reader.seek(SeekFrom::Start(asf.data_offset))?;
         let decoder = match audio_info.format_tag {
             0x0162 => AudioCodecDecoder::WmaPro(Box::new(WmaProDecoder::new(&audio_info)?)),
+            0x0163 => {
+                AudioCodecDecoder::WmaLossless(Box::new(WmaLosslessDecoder::new(&audio_info)?))
+            }
             _ => AudioCodecDecoder::Wma12(Box::new(WmaDecoder::new(&audio_info)?)),
         };
 

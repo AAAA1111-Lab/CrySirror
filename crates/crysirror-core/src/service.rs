@@ -232,6 +232,26 @@ pub struct AudioMixGroupInfo {
     /// Frames per second used by this group's fade counter.
     pub output_rate: u32,
 }
+/// Distance law of positional playback (listener-frame metres).
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum SpatialDistanceModel {
+    /// The mixer's normalised inverse square between min and max (zero at max).
+    #[default]
+    InverseSquare,
+    Linear,
+    Inverse,
+    /// WebAudio/OpenAL inverse distance: `min / (min + rolloff·(d − min))`
+    /// with `d` clamped to `[min, max]` (no cut-off beyond max).
+    InverseClamped { rolloff: f32 },
+}
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SpatialDistance {
+    pub min: f32,
+    pub max: f32,
+    pub model: SpatialDistanceModel,
+}
 #[derive(Clone, Debug)]
 pub struct AudioParameters {
     /// Optional stepped attenuation installed atomically with the new source.
@@ -249,6 +269,9 @@ pub struct AudioParameters {
     pub pan: f32,
     /// Positional playback in the client listener frame, or stereo playback.
     pub spatial_position: Option<[f32; 3]>,
+    /// Distance law of positional playback; None keeps the mixer default
+    /// (1–20 m, inverse square).
+    pub spatial_distance: Option<SpatialDistance>,
     /// Repeat source input, default false.
     pub looping: bool,
     /// Total remaining source-range passes, including the current pass.
@@ -300,6 +323,7 @@ impl Default for AudioParameters {
             rate: 1.,
             pan: 0.5,
             spatial_position: None,
+            spatial_distance: None,
             looping: false,
             loop_passes: None,
             swap_channels: false,
@@ -698,6 +722,14 @@ pub enum WaveFilter {
     /// Channel vocoder (voclib): the mono-mixed input shapes the carrier.
     Vocoder { carrier: Oscillator, formant_shift: f32, reaction_time: f32, bands: u8, filters_per_band: u8 },
 }
+/// Web Audio `OscillatorType` shapes of [`Oscillator::Periodic`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WaveShape {
+    Sine,
+    Square,
+    Sawtooth,
+    Triangle,
+}
 /// Mono carrier generator of [`WaveFilter::RingMod`] / [`WaveFilter::Vocoder`].
 /// Frequencies are in Hz at the stream rate.
 #[derive(Clone, Debug, PartialEq)]
@@ -711,6 +743,10 @@ pub enum Oscillator {
     Blit { gain: f32, freq: f32, harmonics: u32 },
     BlitSaw { gain: f32, freq: f32, harmonics: u32 },
     BlitSquare { gain: f32, freq: f32, harmonics: u32 },
+    /// A Web Audio `OscillatorNode` periodic wave: the ideal shape's Fourier
+    /// series up to the Nyquist frequency, normalised to peak `gain`,
+    /// starting at phase 0.
+    Periodic { gain: f32, freq: f32, shape: WaveShape },
     /// STK Modulate: vibrato sine plus low-passed random drift.
     Modulate { gain: f32, vibrato_rate: f32, vibrato_gain: f64, random_gain: f64 },
     /// Sum of generators.
@@ -728,7 +764,7 @@ impl Oscillator {
                 Self::Const { value } => fin(&[*value]),
                 Self::Sine { gain, freq } => fin(&[*gain, *freq]),
                 Self::Noise { gain, .. } => fin(&[*gain]),
-                Self::Blit { gain, freq, .. } | Self::BlitSaw { gain, freq, .. } | Self::BlitSquare { gain, freq, .. } => {
+                Self::Blit { gain, freq, .. } | Self::BlitSaw { gain, freq, .. } | Self::BlitSquare { gain, freq, .. } | Self::Periodic { gain, freq, .. } => {
                     fin(&[*gain, *freq]) && *freq > 0.
                 }
                 Self::Modulate { gain, vibrato_rate, vibrato_gain, random_gain } => {

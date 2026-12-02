@@ -34,6 +34,8 @@ pub fn adapter_registry() -> Result<AdapterRegistry> {
     crysirror_rfvp_integrated::register(&mut registry)?;
     crysirror_nscripter::register(&mut registry)?;
     crysirror_bgi_integrated::register(&mut registry)?;
+    #[cfg(not(any(target_os = "vita", target_os = "horizon")))]
+    crysirror_bgi_integrated::flash::register(&mut registry)?;
     crysirror_softpal::register(&mut registry)?;
     crysirror_circus::register(&mut registry)?;
     crysirror_cmvs::adapter::register(&mut registry)?;
@@ -53,6 +55,8 @@ pub fn adapter_registry() -> Result<AdapterRegistry> {
     crysirror_cm3d2::register(&mut registry)?;
     crysirror_exhibit::register(&mut registry)?;
     crysirror_renpy::adapter::register(&mut registry)?;
+    crysirror_cocos2d::adapter::register(&mut registry)?;
+    crysirror_tyrano::adapter::register(&mut registry)?;
     crysirror_amanatsu::register(&mut registry)?;
     #[cfg(feature = "unity-player")]
     crysirror_unity::player::register(&mut registry)?;

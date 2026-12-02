@@ -5,6 +5,7 @@ pub mod krkr_store;
 mod parser;
 mod source;
 mod tag;
+pub mod tyrano;
 
 pub use error::{KagError, Result};
 pub use parser::{

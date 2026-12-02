@@ -74,6 +74,48 @@ impl Define {
     }
 }
 
+/// RetouchSystem::loadShortcut (late 0x1d9c40): `flags`, `keys` (N or -1 for
+/// a run that ends at the first missing entry) and
+/// `keyNNN=vkey,mask,action,p0,p1,p2,p3,s0`. The file replaces every binding.
+pub(super) fn parse_file(bytes: &[u8]) -> Result<(i32, Vec<Define>)> {
+    use crate::favorite_voice::{get, int, rnf, trim};
+    ensure!(bytes.len() <= 0x10000, "oversized ExHibit shortcut file");
+    let map = rnf(bytes);
+    let flags = get(&map, "flags").map_or(0, int);
+    let keys = get(&map, "keys").map_or(-1, int);
+    let mut out = Vec::new();
+    let mut index = 0;
+    while keys < 0 || index < keys {
+        let Some(value) = get(&map, &format!("key{index:03}")) else {
+            if keys < 0 {
+                break;
+            }
+            index += 1;
+            continue;
+        };
+        let f: Vec<&[u8]> = value.splitn(8, |b| *b == b',').map(trim).collect();
+        ensure!(f.len() == 8, "short ExHibit shortcut entry key{index:03}");
+        let n = |i: usize| int(f[i]);
+        let key = u8::try_from(n(0)).context("unsupported ExHibit flick or long-press shortcut")?;
+        let mask = n(1);
+        ensure!(mask & !0x87 == 0, "unsupported ExHibit shortcut mask");
+        let text = trim(f[7].split(|b| *b == b';').next().unwrap_or_default());
+        out.push(Define {
+            clear: false,
+            binding: Binding {
+                key,
+                action: n(2),
+                allowed: (mask & 7) as u8,
+                args: [n(3), n(4), n(5), n(6)],
+                parameter: (text != b"NULL" && !text.is_empty())
+                    .then(|| String::from_utf8_lossy(text).into_owned()),
+            },
+        });
+        index += 1;
+    }
+    Ok((flags, out))
+}
+
 #[derive(Default, Serialize)]
 pub(super) struct Catalog {
     keys: BTreeMap<u8, Binding>,
@@ -81,6 +123,14 @@ pub(super) struct Catalog {
     legacy_key_slots: Option<[i32; 4]>,
 }
 impl Catalog {
+    /// clearShortcut followed by the file's bindings.
+    pub fn replace(&mut self, definitions: Vec<Define>) {
+        *self = Self::default();
+        for definition in definitions {
+            self.define(definition);
+        }
+    }
+
     pub fn define(&mut self, definition: Define) {
         if definition.clear {
             self.keys.clear();
@@ -96,5 +146,26 @@ impl Catalog {
     #[cfg(test)]
     pub fn ordinary_count(&self) -> usize {
         self.keys.len()
+    }
+}
+
+#[cfg(test)]
+mod file_tests {
+    use super::*;
+
+    #[test]
+    fn shortcut_file_binds_until_the_first_missing_key() -> Result<()> {
+        let (flags, defs) = parse_file(
+            b"; c\ninit=1\nkeys=-1\nflags=0x0002\nkey000=0x1B,0x03,120, 17,0,0,0,NULL\n\
+              key001=0x02,0x03,162, 0,0,0,0,NULL   \nkey003=0x41,0x03,143,0,0,0,0,NULL\n",
+        )?;
+        assert_eq!(flags, 2);
+        assert_eq!(defs.len(), 2);
+        assert_eq!(defs[0].binding, Binding { key: 0x1b, action: 120, allowed: 3, args: [17, 0, 0, 0], parameter: None });
+        let mut catalog = Catalog::default();
+        catalog.replace(defs);
+        assert_eq!(catalog.ordinary_count(), 1);
+        assert!(catalog.right.is_some());
+        Ok(())
     }
 }

@@ -196,7 +196,59 @@ fn cluster_of(frag: vec2<f32>, view_depth: f32) -> u32 {
 var<private> spec_weight: f32 = 1.0;
 
 // Cook-Torrance response to unit illuminance from direction l (times n·l).
+// Materials that are not tone mapped (`raster.w`): the colour the view's
+// tone mapping (`baked_lighting.y` operator, `.z` exposure) turns back into
+// it. Per-channel operators invert exactly below white; PBR Neutral and the
+// filmic curve are not inverted.
+fn positive_root(a: vec3<f32>, b: vec3<f32>, c: vec3<f32>) -> vec3<f32> {
+    let d = sqrt(max(b * b - 4.0 * a * c, vec3<f32>(0.0)));
+    return select((-b + d) / (2.0 * a), -c / b, abs(a) < vec3<f32>(1e-6));
+}
+fn untonemap(c: vec3<f32>) -> vec3<f32> {
+    // Packed normals (effect 13) are never tone mapped.
+    if material.raster.w < 0.5 && material.surface.y != 13.0 {
+        return c;
+    }
+    let op = frame.baked_lighting.y;
+    let y = clamp(c, vec3<f32>(0.0), vec3<f32>(0.9995));
+    var x = y;
+    if op > 0.5 && op < 1.5 {
+        // Narkowicz ACES: (2.51 − 2.43y)x² + (0.03 − 0.59y)x − 0.14y = 0.
+        x = positive_root(2.51 - 2.43 * y, 0.03 - 0.59 * y, -0.14 * y);
+    } else if op > 3.5 && op < 4.5 {
+        x = y / (vec3<f32>(1.0) - y);
+    } else if op > 4.5 && op < 5.5 {
+        let t = pow(y, vec3<f32>(1.0 / 2.2));
+        x = positive_root(6.2 * (1.0 - t), 0.5 - 1.7 * t, -0.06 * t) + vec3<f32>(0.004);
+        x = select(x, vec3<f32>(0.0), y <= vec3<f32>(0.0));
+    } else if op > 5.5 {
+        let out_inv = mat3x3<f32>(
+            vec3<f32>(0.64303825, 0.05926869, 0.00596190),
+            vec3<f32>(0.31118675, 0.93143649, 0.06392902),
+            vec3<f32>(0.04577546, 0.00929492, 0.93011838));
+        let in_inv = mat3x3<f32>(
+            vec3<f32>(1.76474097, -0.14702785, -0.03633683),
+            vec3<f32>(-0.67577768, 1.16025151, -0.16243644),
+            vec3<f32>(-0.08896329, -0.01322366, 1.19877327));
+        let r = out_inv * y;
+        let v = positive_root(1.0 - 0.983729 * r, 0.0245786 - 0.432951 * r, -0.000090537 - 0.238081 * r);
+        x = max(in_inv * v * 0.6, vec3<f32>(0.0));
+    } else if op < 0.5 || (op > 2.5 && op < 3.5) {
+        return c;
+    }
+    return x / max(frame.baked_lighting.z, 1e-6);
+}
+
+// Two-tone diffuse (effect 14, WebGL toon without a gradient map): 0.7
+// below `n·l·0.5 + 0.5 = 0.7`, else 1; no specular, no n·l falloff.
+fn toon_step(nl: f32) -> f32 {
+    return select(1.0, 0.7, nl * 0.5 + 0.5 < 0.7);
+}
+
 fn brdf(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, base: vec3<f32>, metallic: f32, f0: vec3<f32>, a: f32, nv: f32) -> vec3<f32> {
+    if material.surface.y == 14.0 {
+        return base * (1.0 - metallic) / PI * toon_step(dot(n, l));
+    }
     let nl = max(dot(n, l), 0.0);
     if nl <= 0.0 {
         return vec3<f32>(0.0);
@@ -238,6 +290,8 @@ fn local_lights(world: vec3<f32>, clip: vec2<f32>, ng: vec3<f32>, n: vec3<f32>, 
             var shape = range_window(dc2, r);
             if exponent > 0.0 {
                 shape = pow(clamp(1.0 - dc2 / (r * r), 0.0, 1.0), exponent);
+            } else if exponent < 0.0 {
+                shape = pow(clamp(1.0 - sqrt(dc2) / r, 0.0, 1.0), -exponent - 1.0);
             }
             let e = li.intensity.rgb * shape;
             if kind > 3.5 {
@@ -271,6 +325,8 @@ fn local_lights(world: vec3<f32>, clip: vec2<f32>, ng: vec3<f32>, n: vec3<f32>, 
         var atten = range_window(d2, r) / d2;
         if exponent > 0.0 {
             atten = pow(clamp(1.0 - d2 / (r * r), 0.0, 1.0), exponent);
+        } else if exponent < 0.0 {
+            atten = pow(clamp(1.0 - sqrt(d2) / r, 0.0, 1.0), -exponent - 1.0);
         }
         var vis = 1.0;
         if kind < 1.5 {
@@ -658,6 +714,9 @@ fn fs_main(i: VertexOut, @builtin(front_facing) front: bool) -> @location(0) vec
     // Vertex layer blend (effect 7): the emissive slot holds the second
     // layer, mixed in by 1 − aux.x; the slot then contributes no emission.
     let layer_b = textureSample(t_emissive, s_material, uv);
+    if material.surface.y == 12.0 {
+        surface.color = surface.color * i.aux;
+    }
     if material.surface.y == 7.0 {
         let w = clamp(i.aux.x, 0.0, 1.0);
         surface.color = vec4<f32>(mix(layer_b.rgb * material.base_color.rgb, surface.color.rgb, w), surface.color.a);
@@ -688,7 +747,7 @@ fn fs_main(i: VertexOut, @builtin(front_facing) front: bool) -> @location(0) vec
     let lm_dx = dpdx(lm_uv);
     let lm_dy = dpdy(lm_uv);
     if material.surface.y == 10.0 {
-        if material.alpha.x == 1.0 && base.a < material.alpha.y { discard; }
+        if (material.alpha.x == 1.0 && base.a < material.alpha.y) || base.a < material.raster.z { discard; }
         let baked = textureSampleGrad(t_emissive, s_material, lm_uv, lm_dx, lm_dy).rgb;
         var attenuation = 1.0;
         if frame.sun_color.w > 0.0 {
@@ -726,7 +785,7 @@ fn fs_main(i: VertexOut, @builtin(front_facing) front: bool) -> @location(0) vec
         let cloth = cloth_coverage(uv, frame.camera_pos.xyz, object.model[3].xyz, vec2<u32>(vec2<f32>(i.clip.x, frame.screen.y - i.clip.y)));
         if cloth.x < cloth.y { discard; }
         alpha = select(1.0,cloth.x,material.alpha.x >= 2.0);
-    } else if material.alpha.x == 1.0 && base.a < material.alpha.y {
+    } else if (material.alpha.x == 1.0 && base.a < material.alpha.y) || base.a < material.raster.z {
         discard;
     }
 
@@ -744,6 +803,16 @@ fn fs_main(i: VertexOut, @builtin(front_facing) front: bool) -> @location(0) vec
     // alpha.z: 0 lit, 1 unlit, 2 toon.
     if material.alpha.z>0.5 && material.alpha.z<1.5 {
         var color=base.rgb+emissive;
+        if material.surface.y == 13.0 {
+            // View-space normal packed to RGB (effect 13); display-referred
+            // values are pre-decoded so the sRGB view writes them as they are.
+            let vn = normalize((frame.view * vec4<f32>(normalize(i.normal), 0.0)).xyz);
+            var packed = vn * 0.5 + vec3<f32>(0.5);
+            if material.effect_params[0].x > 0.5 {
+                packed = select(pow((packed + 0.055) / 1.055, vec3<f32>(2.4)), packed / 12.92, packed <= vec3<f32>(0.04045));
+            }
+            color = packed;
+        }
         if material.surface.y == 5.0 {
             let pixel = vec2<u32>(vec2<f32>(i.clip.x, frame.screen.y - i.clip.y));
             if !shell_visible(front, pixel, toon_base.a) { discard; }
@@ -768,7 +837,8 @@ fn fs_main(i: VertexOut, @builtin(front_facing) front: bool) -> @location(0) vec
         if frame.misc.w > 0.5 {
             return gi_capture(color, i.world, front);
         }
-        return vec4<f32>(select(color,color*alpha,material.alpha.x>=4.0),alpha);
+        let shown = untonemap(color);
+        return vec4<f32>(select(shown,shown*alpha,material.alpha.x>=4.0),alpha);
     }
     if material.alpha.z > 1.5 {
         let p = material.effect_params;
@@ -889,7 +959,8 @@ fn fs_main(i: VertexOut, @builtin(front_facing) front: bool) -> @location(0) vec
         if frame.misc.w > 0.5 {
             return gi_capture(color, i.world, front);
         }
-        return vec4<f32>(select(color, color * alpha, material.alpha.x >= 4.0), alpha);
+        let shown = untonemap(color);
+        return vec4<f32>(select(shown, shown * alpha, material.alpha.x >= 4.0), alpha);
     }
     let roughness = surface.roughness;
     let metallic = surface.metallic;
@@ -953,7 +1024,10 @@ fn fs_main(i: VertexOut, @builtin(front_facing) front: bool) -> @location(0) vec
     if frame.sun_color.w > 0.0 && nl > 0.0 {
         visibility = mix(1.0, sun_shadow(i.world, max(dot(ng, l), 0.0),i.clip.xy), frame.sun_color.w);
     }
-    let direct = (kd * base.rgb / PI + spec) * frame.sun_color.rgb * frame.sun_dir.w * nl * visibility;
+    var direct = (kd * base.rgb / PI + spec) * frame.sun_color.rgb * frame.sun_dir.w * nl * visibility;
+    if material.surface.y == 14.0 {
+        direct = base.rgb * (1.0 - metallic) / PI * toon_step(dot(n, l)) * frame.sun_color.rgb * frame.sun_dir.w * visibility;
+    }
 
     // Image-based lighting (split sum + SH9).
     let fr = f_schlick_roughness(nv, f0, roughness) * spec_weight;
@@ -1001,5 +1075,6 @@ fn fs_main(i: VertexOut, @builtin(front_facing) front: bool) -> @location(0) vec
     if frame.misc.w > 0.5 {
         return gi_capture(color, i.world, front);
     }
-    return vec4<f32>(select(color,color*alpha,material.alpha.x>=4.0),alpha);
+    let shown = untonemap(color);
+    return vec4<f32>(select(shown,shown*alpha,material.alpha.x>=4.0),alpha);
 }

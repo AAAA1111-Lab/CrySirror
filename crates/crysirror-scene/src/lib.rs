@@ -19,6 +19,7 @@ pub mod material;
 pub mod model;
 pub mod physics;
 pub mod projection;
+pub mod raycast;
 pub mod projected_mesh;
 pub mod reading_wait;
 pub mod sequence;

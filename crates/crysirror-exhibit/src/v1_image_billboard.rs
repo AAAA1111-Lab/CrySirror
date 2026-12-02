@@ -21,6 +21,10 @@ pub(super) struct Draw {
     surface: Surface,
     key: i32,
     fade: Option<(u8, u32)>,
+    /// Late source rectangle (-1 sizes: the image) and displayed size.
+    crop: Option<([i32; 4], [i32; 2])>,
+    /// Surface property 0x1000000: 0xRRGGBB tint over the luminance.
+    tint: Option<u32>,
 }
 
 impl Draw {
@@ -75,7 +79,24 @@ impl Draw {
             },
             key,
             fade,
+            crop: None,
+            tint: None,
         })
+    }
+
+    pub fn with_crop(mut self, crop: Option<([i32; 4], [i32; 2])>) -> Result<Self> {
+        if let Some(([x, y, w, h], [dw, dh])) = crop {
+            ensure!(x >= 0 && y >= 0 && (w > 0 || w == -1) && (h > 0 || h == -1) && dw > 0 && dh > 0,
+                "unsupported ExHibit billboard crop");
+            ensure!(self.key == -2, "unsupported ExHibit keyed billboard crop");
+        }
+        self.crop = crop;
+        Ok(self)
+    }
+
+    pub fn with_tint(mut self, tint: Option<u32>) -> Self {
+        self.tint = tint;
+        self
     }
 
     fn size(&self, storage: &dyn ClientStorage) -> Result<[u32; 2]> {
@@ -109,8 +130,20 @@ impl Draw {
     }
 }
 
+/// setSurfaceProperty 0x1000000 (sub_1021C580): each channel becomes
+/// (c + 1) * L >> 8 of the (30R + 59G + 11B) / 100 luminance.
+pub(super) fn tint_effect(rgb: u32) -> serde_json::Value {
+    let [b, g, r, _] = rgb.to_le_bytes();
+    let table: Vec<[u32; 4]> = (0..256u32)
+        .map(|i| [(u32::from(r) + 1) * i >> 8, (u32::from(g) + 1) * i >> 8, (u32::from(b) + 1) * i >> 8, 255])
+        .collect();
+    serde_json::json!({"kind":"luma_lookup","spec":{"table":table,"preserve_alpha":true,
+        "index":{"kind":"weighted_rgb_divided","coefficients":[30,59,11],"divisor":100}}})
+}
+
 pub(super) enum Pending {
     Loading(Task<(Draw, [u32; 2])>),
+    Cropping(Draw, crysirror_core::image_processing::ImageJob),
     Mark(i32),
     Remove(u8),
 }
@@ -190,9 +223,44 @@ impl Vm {
                 self.v1_image_billboard = Some(work);
                 return Ok(Some(VmYield::BudgetExhausted));
             };
+            if draw.crop.is_some() || draw.tint.is_some() {
+                let mut effects = Vec::new();
+                if let Some(([x, y, w, ch], [dw, dh])) = draw.crop {
+                    let source = [x, y, if w < 0 { size[0] as i32 - x } else { w }, if ch < 0 { size[1] as i32 - y } else { ch }];
+                    effects.push(serde_json::json!({"kind":"rect_resample_byte255","spec":{"source":source,"size":[dw, dh]}}));
+                }
+                if let Some(tint) = draw.tint {
+                    effects.push(tint_effect(tint));
+                }
+                let input = crysirror_core::image_processing::ImageInput::Asset {
+                    path: draw.surface.asset.clone(), size, fingerprint: None,
+                };
+                let effects = serde_json::to_vec(&effects)?;
+                let job = h.image_metadata(self.client)?.begin_process(input, std::sync::Arc::from(effects))?;
+                self.v1_image_billboard = Some(Pending::Cropping(draw, job));
+                return Ok(Some(VmYield::BudgetExhausted));
+            }
             let slot = draw.surface.slot;
             self.panels
                 .define_sized(h, self.client, draw.surface, size)?;
+            if let Some((level, duration)) = draw.fade {
+                self.panel_fade(h, slot, level, duration)?;
+            }
+            work = Pending::Mark(draw.cg);
+        }
+        if let Pending::Cropping(draw, job) = &mut work {
+            use crysirror_core::image_processing::ImageProcessState;
+            let image = match job.poll()? {
+                ImageProcessState::Pending => {
+                    self.v1_image_billboard = Some(work);
+                    return Ok(Some(VmYield::BudgetExhausted));
+                }
+                ImageProcessState::Failed(e) => anyhow::bail!("ExHibit billboard crop: {e}"),
+                ImageProcessState::Ready(image) => image,
+            };
+            let slot = draw.surface.slot;
+            let size = image.size();
+            self.panels.define_image(h, self.client, slot, draw.surface.origin, draw.surface.level, size, image)?;
             if let Some((level, duration)) = draw.fade {
                 self.panel_fade(h, slot, level, duration)?;
             }
@@ -207,7 +275,7 @@ impl Vm {
                 .registers
                 .change(Change::Experience(Bank::Cg, vec![cg]))?,
             Pending::Remove(slot) => self.panels.remove(h, self.client, slot)?,
-            Pending::Loading(_) => unreachable!(),
+            Pending::Loading(_) | Pending::Cropping(..) => unreachable!(),
         }
         Ok(None)
     }

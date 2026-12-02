@@ -1029,6 +1029,7 @@ impl Class for WorldClass {
                         .map(Value::as_f32)
                         .transpose()?
                         .unwrap_or(500.),
+                    orthographic: None,
                 };
                 submit(cx, vec![WorldCommand::SetCamera { camera }])?;
                 Ok(Value::Null)

@@ -781,7 +781,7 @@ impl Renderer {
                     }
                 }
                 match paint {
-                    Paint::Solid { .. } | Paint::Backdrop { .. } => {}
+                    Paint::Solid { .. } | Paint::Backdrop { .. } | Paint::WorldView => {}
                     Paint::Image { asset, .. } => {
                         names.insert(asset.as_str());
                     }
@@ -860,7 +860,7 @@ impl Renderer {
                     let bytes = assets.read_for(ClientId(owner), name)?;
                     ensure!(
                         self_contained_image(name, &bytes),
-                        "snapshot requires a self-contained image (PNG, JPEG, BMP, g00): {name}"
+                        "snapshot requires a self-contained image (PNG, JPEG, BMP, g00, GYU): {name}"
                     );
                     let hash = blake3::hash(&bytes);
                     let pinned = *plain.entry((owner, name.to_owned())).or_insert(hash);
@@ -1228,6 +1228,8 @@ fn self_contained_image(name: &str, bytes: &[u8]) -> bool {
         || bytes.starts_with(&[0xFF, 0xD8, 0xFF])
         || bytes.starts_with(b"BM")
         || (ext == "g00" && bytes.first().is_some_and(|v| *v <= 2))
+        // ExHibit GYU: header, palette and pixel planes in one file.
+        || (ext == "gyu" && bytes.starts_with(b"GYU\x1a"))
 }
 
 

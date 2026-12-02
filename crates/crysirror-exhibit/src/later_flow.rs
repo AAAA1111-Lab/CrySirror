@@ -122,7 +122,9 @@ impl Flow {
                 }
                 0x16 => {
                     ensure!(words == 0, "unverified late call with numeric fields");
-                    let mut fields = raw.splitn(3, |&b| b == b',');
+                    // splitParam(3) keeps three fields; format 2 appends a
+                    // fourth ("…,*,0") that liteExec case 22 never reads.
+                    let mut fields = raw.split(|&b| b == b',');
                     flow.target = native_numbers::integer2011(fields.next().unwrap_or_default());
                     flow.when = text_condition(fields.next().unwrap_or_default())?;
                     flow.assignments = fields.next().unwrap_or_default().to_vec();

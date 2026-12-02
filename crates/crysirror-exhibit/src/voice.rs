@@ -4,7 +4,7 @@ use anyhow::{Result, bail, ensure};
 use crysirror_core::{
     path::{Mount, VfsPath},
     service::{
-        AudioParameters, AudioPcm16Gain, AudioRequest, HostServices, PcmBus, ResidentAudioJob,
+        AudioAsset, AudioParameters, AudioPcm16Gain, AudioPreparePhase, AudioRequest, HostServices, PcmBus, ResidentAudioJob,
         ResidentAudioState,
     },
     state::ClientId,
@@ -23,6 +23,10 @@ pub(super) struct Voice {
 enum Source {
     Decoding(Task<Option<DecodedFile>>),
     Preparing(ResidentAudioJob),
+    /// 2011/late: the AiFS bank mounted at res/s/v (isExistVoiceFile asks
+    /// the archive), probed off-thread, then a prepared Ogg asset.
+    Probing(Task<bool>, VfsPath),
+    Asset(u64),
 }
 impl Voice {
     /// Prepare the authored ordinary voice using the loose PCM path. Do not
@@ -72,8 +76,53 @@ impl Voice {
             stereo,
         })
     }
+    /// The 2011/late say voice: `res/s/v/<id:05>.ogg` in the mounted bank.
+    pub fn begin_archive(
+        h: &mut dyn HostServices,
+        worker: &TaskPool,
+        c: ClientId,
+        id: i32,
+        wait: bool,
+        stereo: [u32; 2],
+    ) -> Result<Self> {
+        ensure!((0..=99_999).contains(&id), "unsupported ExHibit archive voice id {id}");
+        let storage = h.storage(c)?;
+        let path = VfsPath::new(Mount::Asset, &format!("res/s/v/{id:05}.ogg"))?;
+        let probe = path.clone();
+        let task = worker.spawn(move |cancel| {
+            cancel.check()?;
+            Ok(storage.metadata(Mount::Asset, probe.relative())?.is_some())
+        })?;
+        Ok(Self { owner: c, source: Source::Probing(task, path), id, wait, stereo })
+    }
     pub fn poll(&mut self, h: &mut dyn HostServices, c: ClientId) -> Result<bool> {
         ensure!(c == self.owner, "foreign ExHibit voice owner");
+        if let Source::Probing(task, path) = &mut self.source {
+            let Some(found) = task.try_take()? else { return Ok(false) };
+            if !found {
+                return Ok(true);
+            }
+            let ticket = h.begin_audio(c, AudioRequest::PlayAsset {
+                channel: CHANNEL,
+                source: AudioAsset { path: path.clone(), frame_limit: None },
+                intro: None,
+                parameters: AudioParameters {
+                    bus: PcmBus::Voice,
+                    pcm16_gain: Some(AudioPcm16Gain { stereo: self.stereo, ..Default::default() }),
+                    ..Default::default()
+                },
+            })?;
+            self.source = Source::Asset(ticket);
+        }
+        if let Source::Asset(ticket) = self.source {
+            let state = h.audio_preparation(c, ticket)?;
+            if state.phase == AudioPreparePhase::Pending {
+                return Ok(false);
+            }
+            h.release_audio(c, ticket)?;
+            ensure!(state.phase != AudioPreparePhase::Failed, "ExHibit voice preparation failed: {:?}", state.error);
+            return Ok(true);
+        }
         if let Source::Decoding(task) = &mut self.source {
             let Some(file) = task.try_take()? else {
                 return Ok(false);

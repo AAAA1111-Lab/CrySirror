@@ -170,7 +170,11 @@ impl Playing {
             return Ok(Some(self.opened.saturating_add(1000)));
         }
         if !self.removed {
-            match h.media_info(client, CHANNEL)?.phase {
+            let info = h.media_info(client, CHANNEL)?;
+            if std::env::var_os("CRYSIRROR_EXHIBIT_TRACE").is_some() {
+                eprintln!("EXHIBIT_MEDIA {now} {:?}", info);
+            }
+            match info.phase {
                 MediaPhase::Failed => bail!("ExHibit movie decoder failed"),
                 MediaPhase::Loading | MediaPhase::Playing if wait => {
                     return Ok(Some(now.saturating_add(1)));

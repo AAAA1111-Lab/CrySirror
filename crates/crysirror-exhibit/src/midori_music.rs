@@ -22,6 +22,16 @@ pub(super) struct Track {
     fade: u32,
     levels: [i32; 2],
     pub loop_start: u64,
+    /// Loop end in the same unit (None: the end of the stream).
+    pub loop_end: Option<u64>,
+    /// Register operands of the restart and end fields (liteStr2Value).
+    loop_operands: [Option<crate::registers::Value>; 2],
+    /// Field 4: the track repeats (playMusic flag bit 0).
+    pub looping: bool,
+    /// Late: the id and fade fields at or above 1000000 name local
+    /// registers, read when the record runs.
+    pub registers: [Option<i32>; 2],
+    late: bool,
 }
 
 impl Track {
@@ -33,16 +43,39 @@ impl Track {
     }
 
     pub fn parse(raw: &[u8]) -> Result<Self> {
-        let fields: Vec<_> = raw
-            .splitn(10, |&b| b == b',')
-            .map(number)
-            .collect::<Result<_>>()?;
-        let [id, fade, left, right, 1, 0, 0, start, -1] = fields.as_slice() else {
+        Self::parse_profile(raw, false)
+    }
+
+    /// The late cmdPlayMusic (0x184c80) keeps this format-3 record; a loop
+    /// restart of -2 (the TmMusicOverride table) is not admitted. Track ids
+    /// are bounded by the m01..m99 names rather than Midori's seventeen.
+    pub fn parse_profile(raw: &[u8], late: bool) -> Result<Self> {
+        let parts: Vec<&[u8]> = raw.splitn(10, |&b| b == b',').collect();
+        ensure!(parts.len() == 9, "unsupported Midori BGM transport variant");
+        // Fields 7/8 (restart, end) pass liteStr2Value: a register operand
+        // is read when the record runs.
+        let mut loop_operands = [None, None];
+        let mut fields = Vec::with_capacity(9);
+        for (i, part) in parts.iter().enumerate() {
+            match number(part) {
+                Ok(v) => fields.push(v),
+                Err(_) if i >= 7 => {
+                    loop_operands[i - 7] = Some(crate::registers::Value::expression(part)?);
+                    fields.push(if i == 7 { 0 } else { -1 });
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        let [id, fade, left, right, looping @ (0 | 1), 0, 0, start, end] = fields.as_slice() else {
             bail!("unsupported Midori BGM transport variant");
         };
+        ensure!(*end == -1 || *end > 0, "unsupported Midori BGM loop end");
+        ensure!(late || *looping == 1, "unsupported Midori BGM transport variant");
+        let reg = |v: i32| (v >= 1_000_000).then(|| v - 1_000_000);
+        let registers = [reg(*id), reg(*fade)];
         ensure!(
-            (1..=17).contains(id)
-                && (0..=600_000).contains(fade)
+            (registers[0].is_some() || (1..=if late { 99 } else { 17 }).contains(id))
+                && (registers[1].is_some() || (0..=600_000).contains(fade))
                 && (0..=256).contains(left)
                 && (0..=256).contains(right)
                 && (0..=i32::MAX / 4).contains(start),
@@ -56,7 +89,35 @@ impl Track {
             fade: *fade as u32,
             levels: [*left, *right],
             loop_start: *start as u64,
+            loop_end: (*end > 0).then(|| *end as u64),
+            loop_operands,
+            looping: *looping == 1,
+            registers,
+            late,
         })
+    }
+
+    /// The track with register operands read (LocalHolder::getReg).
+    pub fn resolve(mut self, regs: &Registers) -> Result<Self> {
+        if let Some(r) = self.registers[0].take() {
+            self.id = regs.read(crate::registers::Value::Local(r))?;
+            ensure!((1..=if self.late { 99 } else { 17 }).contains(&self.id), "unsupported ExHibit BGM register id {}", self.id);
+        }
+        if let Some(v) = self.loop_operands[0].take() {
+            let start = regs.read(v)?;
+            ensure!((0..=i32::MAX / 4).contains(&start), "unsupported ExHibit BGM register restart {start}");
+            self.loop_start = start as u64;
+        }
+        if let Some(v) = self.loop_operands[1].take() {
+            let end = regs.read(v)?;
+            self.loop_end = (end > 0).then(|| end as u64);
+        }
+        if let Some(r) = self.registers[1].take() {
+            let fade = regs.read(crate::registers::Value::Local(r))?;
+            ensure!((0..=600_000).contains(&fade), "unsupported ExHibit BGM register fade {fade}");
+            self.fade = fade as u32;
+        }
+        Ok(self)
     }
 }
 
@@ -112,6 +173,11 @@ impl Music {
         ]
     }
 
+    /// The audible channel and the levels it started with.
+    pub fn live_start(&self) -> Option<(u32, [i32; 2])> {
+        self.audible.map(|live| (live.lane, live.track.levels))
+    }
+
     pub fn live_volume(&mut self) -> Option<(u32, &mut Lane)> {
         let live = self.audible?;
         Some((live.lane, &mut self.requested))
@@ -153,8 +219,9 @@ impl Music {
                 intro: None,
                 parameters: AudioParameters {
                     bus: PcmBus::Music,
-                    looping: true,
+                    looping: track.looping,
                     loop_start: track.loop_start,
+                    loop_end: track.loop_end,
                     fade_ms: fade as f32,
                     pcm16_gain: Some(AudioPcm16Gain {
                         stereo: packed_stereo(regs, 31, track.levels)?,

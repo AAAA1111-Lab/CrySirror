@@ -200,7 +200,7 @@ impl Adopted {
             position: Some([input.pointer_x, input.pointer_y]),
             inside: Some(input.pointer_x >= 0 && input.pointer_y >= 0 && input.pointer_x < canvas[0] as i32 && input.pointer_y < canvas[1] as i32),
         };
-        rt.host.publish_input_sources(InputSourcesFrame { keyboard_pointer: input, controller_backend: false, controllers: Vec::new() })?;
+        rt.host.publish_input_sources(InputSourcesFrame { keyboard_pointer: input, controller_backend: false, controllers: Vec::new(), extended_keys: 0 })?;
         match &mut self.core {
             player::Core::Plain(rt) => rt.tick(u64::from(dt_ms), input)?,
             player::Core::Scripted(engine) => engine.frame(u64::from(dt_ms), input)?,

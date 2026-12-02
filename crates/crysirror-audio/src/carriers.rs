@@ -30,6 +30,70 @@ fn wrap_table(mut phase: f64) -> f64 {
     }
     phase
 }
+/// One period (`TABLE` points) of a Web Audio basic waveform with
+/// `harmonics` partials, normalised to peak 1 (Web Audio §1.29
+/// "Basic Waveform Phase": the sine-series coefficients of the ideal
+/// square, sawtooth and triangle).
+fn periodic_table(shape: crysirror_core::service::WaveShape, harmonics: usize) -> Vec<f64> {
+    use crysirror_core::service::WaveShape;
+    let coeff = |n: usize| -> f64 {
+        let nf = n as f64;
+        match shape {
+            WaveShape::Sine => {
+                if n == 1 { 1. } else { 0. }
+            }
+            WaveShape::Square => {
+                if n % 2 == 1 { 4. / (nf * PI) } else { 0. }
+            }
+            WaveShape::Sawtooth => (if n % 2 == 1 { 2. } else { -2. }) / (nf * PI),
+            WaveShape::Triangle => {
+                if n % 2 == 1 {
+                    let sign = if (n / 2) % 2 == 0 { 1. } else { -1. };
+                    sign * 8. / (PI * nf).powi(2)
+                } else {
+                    0.
+                }
+            }
+        }
+    };
+    let n_max = if shape == WaveShape::Sine { 1 } else { harmonics.min(TABLE as usize / 2) };
+    let mut table: Vec<f64> = (0..TABLE as usize)
+        .map(|i| {
+            let x = 2. * PI * i as f64 / TABLE;
+            (1..=n_max).map(|n| coeff(n) * (n as f64 * x).sin()).sum()
+        })
+        .collect();
+    let peak = table.iter().fold(0f64, |m, v| m.max(v.abs()));
+    if peak > 0. {
+        table.iter_mut().for_each(|v| *v /= peak);
+    }
+    table
+}
+
+/// A generator shaped by a Web Audio style gain automation: `points` are
+/// (seconds, gain) in time order, linearly ramped from gain 0 at time 0
+/// (`setValueAtTime` + `linearRampToValueAtTime`); after the last point
+/// the gain holds. Mono samples at `rate` for `seconds`.
+pub fn shaped(osc: &Oscillator, rate: u32, seconds: f64, points: &[(f64, f32)], cancel: &Cancellation) -> Result<Vec<f32>> {
+    let count = (seconds.max(0.) * rate as f64).ceil() as usize;
+    let mut out = generate(osc, rate, count, cancel)?;
+    let (mut t0, mut g0) = (0f64, 0f32);
+    let mut k = 0;
+    for (i, o) in out.iter_mut().enumerate() {
+        let t = i as f64 / rate as f64;
+        while k < points.len() && t >= points[k].0 {
+            (t0, g0) = points[k];
+            k += 1;
+        }
+        let g = match points.get(k) {
+            Some(&(t1, g1)) if t1 > t0 => g0 + (g1 - g0) * ((t - t0) / (t1 - t0)) as f32,
+            _ => g0,
+        };
+        *o *= g;
+    }
+    Ok(out)
+}
+
 /// MSVC `rand()` as STK Noise uses it in Modulate.
 struct MsRand(u32);
 impl MsRand {
@@ -127,6 +191,19 @@ pub fn generate(osc: &Oscillator, rate: u32, count: usize, cancel: &Cancellation
                     phase -= 2. * PI;
                 }
                 *o = last as f32 * gain;
+            }
+        }
+        Oscillator::Periodic { gain, freq, shape } => {
+            let table = periodic_table(*shape, (0.5 * sr / *freq as f64).floor().max(1.) as usize);
+            let step = *freq as f64 * TABLE / sr;
+            let mut phase = 0f64;
+            for o in &mut out {
+                phase = wrap_table(phase);
+                let i = phase as usize;
+                let a = table[i];
+                let b = table[(i + 1) % table.len()];
+                *o = (a + (b - a) * (phase - i as f64)) as f32 * gain;
+                phase += step;
             }
         }
         Oscillator::Modulate { gain, vibrato_rate, vibrato_gain, random_gain } => {
@@ -253,5 +330,35 @@ impl Vocoder {
             out += sb * h[3];
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crysirror_core::service::WaveShape;
+
+    #[test]
+    fn periodic_waves_peak_at_gain_and_follow_their_shape() {
+        let c = Cancellation::default();
+        for shape in [WaveShape::Sine, WaveShape::Square, WaveShape::Sawtooth, WaveShape::Triangle] {
+            let v = generate(&Oscillator::Periodic { gain: 0.5, freq: 480., shape }, 48000, 100, &c).unwrap();
+            let peak = v.iter().fold(0f32, |m, x| m.max(x.abs()));
+            assert!((peak - 0.5).abs() < 0.03, "{shape:?} peak {peak}");
+            assert!(v[0].abs() < 0.05, "{shape:?} starts at phase 0");
+        }
+        // A triangle at 480 Hz rises for its first quarter period (25 samples).
+        let t = generate(&Oscillator::Periodic { gain: 1., freq: 480., shape: WaveShape::Triangle }, 48000, 25, &c).unwrap();
+        assert!(t.windows(2).all(|w| w[1] >= w[0] - 1e-3));
+    }
+
+    #[test]
+    fn shaped_ramps_linearly_between_points() {
+        let c = Cancellation::default();
+        let v = shaped(&Oscillator::Const { value: 1. }, 1000, 0.03, &[(0., 0.), (0.01, 1.), (0.03, 0.)], &c).unwrap();
+        assert_eq!(v.len(), 30);
+        assert!((v[5] - 0.5).abs() < 1e-4);
+        assert!((v[10] - 1.).abs() < 1e-4);
+        assert!((v[20] - 0.5).abs() < 1e-4);
     }
 }

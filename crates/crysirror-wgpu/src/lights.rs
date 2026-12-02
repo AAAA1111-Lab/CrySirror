@@ -44,6 +44,8 @@ pub struct GpuLight {
 pub struct ClusterView {
     pub view: Mat4,
     pub fov_y_radians: f32,
+    /// Orthographic extents `[left, right, top, bottom]` (no perspective divide).
+    pub orthographic: Option<[f32; 4]>,
     pub aspect: f32,
     pub near: f32,
     pub far: f32,
@@ -85,6 +87,8 @@ pub fn gpu_light(l: &PbrLight, shadow_slot: i32) -> GpuLight {
     cone[2] = match l.falloff {
         crysirror_scene::components::Falloff::InverseSquare => 0.,
         crysirror_scene::components::Falloff::Exponent { exponent } => exponent,
+        // Negative: linear in distance, exponent = −z − 1.
+        crysirror_scene::components::Falloff::Linear { exponent } => -1. - exponent.max(0.),
     };
     let v4 = |v: [f32; 3], w: f32| [v[0], v[1], v[2], w];
     GpuLight {
@@ -131,12 +135,18 @@ pub fn build(lights: &[PbrLight], cv: &ClusterView, shadow_slot: impl Fn(usize) 
         let (mut x0, mut x1, mut y0, mut y1) = (f32::MAX, f32::MIN, f32::MAX, f32::MIN);
         for d in [z0, z1] {
             for x in [c.x - r, c.x + r] {
-                let v = x * sx / d;
+                let v = match cv.orthographic {
+                    Some([l, rr, _, _]) => (2. * x - (rr + l)) / (rr - l),
+                    None => x * sx / d,
+                };
                 x0 = x0.min(v);
                 x1 = x1.max(v);
             }
             for y in [c.y - r, c.y + r] {
-                let v = y * sy / d;
+                let v = match cv.orthographic {
+                    Some([_, _, t, b]) => (2. * y - (t + b)) / (t - b),
+                    None => y * sy / d,
+                };
                 y0 = y0.min(v);
                 y1 = y1.max(v);
             }
@@ -325,6 +335,7 @@ mod tests {
         ClusterView {
             view: Mat4::look_at_rh(Vec3::ZERO, -Vec3::Z, Vec3::Y),
             fov_y_radians: 60f32.to_radians(),
+            orthographic: None,
             aspect: 16. / 9.,
             near: 0.1,
             far: 100.,

@@ -1,0 +1,18 @@
+1	2.5	2.5	1	2	1024	1e+15	1e+16	0.1	100
+true	15	12	1020	3	9	inf	-inf
+5	xxx	ABC	ell	llo
+65	Hi	 3.14|42|hi|"a\
+b"|ff|    r|l    |
+5	3	key	val
+hell0 w0rld	aabbcc	x_y_z
+one,two,three	3
+1 2 5 8
+8 5 2 1
+0 8 5 2 1 9	9	0	4
+nil	true	16	12	35	nil
+3	b	c
+function	nil	table	string	number
+xyz
+1=10;2=20;
+3	3	4	1	3	0.5
+true	true	true	false

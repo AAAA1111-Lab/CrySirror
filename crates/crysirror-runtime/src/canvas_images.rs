@@ -341,6 +341,7 @@ fn validate_layers(layers: &[LayerSpec], pages: &mut BTreeMap<usize, usize>, dep
                 for asset in spec.textures.iter().flatten() { validate_asset(asset)?; }
             }
             Paint::Backdrop { .. } => return Err(Error::Unsupported("Backdrop in a Canvas capture")),
+            Paint::WorldView => return Err(Error::Unsupported("WorldView in a Canvas capture")),
             Paint::Puppet { .. } => return Err(Error::Unsupported("live Puppet Canvas capture")),
             Paint::Group { .. } | Paint::OrderedState { .. } | Paint::Solid { .. } | Paint::Text { .. } | Paint::GlyphRun { .. } => (),
         }

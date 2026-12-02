@@ -49,7 +49,7 @@ impl Seeds {
     }
 }
 
-fn setting_fields(bytes: &[u8]) -> std::collections::BTreeMap<Vec<u8>, &[u8]> {
+pub(super) fn setting_fields(bytes: &[u8]) -> std::collections::BTreeMap<Vec<u8>, &[u8]> {
     let mut fields = std::collections::BTreeMap::new();
     let mut setting = false;
     for line in bytes.split(|b| *b == b'\n') {

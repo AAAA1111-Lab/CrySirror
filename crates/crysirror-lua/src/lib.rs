@@ -3,8 +3,14 @@
 //! whose host functions are dispatched through a caller-supplied `Host`.
 #![forbid(unsafe_code)]
 pub mod chunk;
+pub mod cjson;
+pub mod compile;
 pub mod interp;
+pub mod loader;
+pub mod lua51;
+pub mod luajit;
 pub mod stdlib;
+pub mod stdlib_ext;
 pub mod value;
-pub use interp::{Host, Lua};
-pub use value::{FuncRef, TableRef, Value};
+pub use interp::{CoStatus, Host, Lua, LuaError, error_value};
+pub use value::{Dialect, FuncRef, TableRef, Value};

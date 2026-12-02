@@ -24,6 +24,8 @@ pub(crate) struct Operand {
     banks: Vec<Option<Bank>>,
     local_bit: Option<i32>,
     windows_version: bool,
+    /// Q0/Q1: isExistSaveData(0x111/0x11) (late liteStr2Value 0x1d54e0).
+    save_query: Option<usize>,
 }
 
 impl Operand {
@@ -33,6 +35,7 @@ impl Operand {
             banks: Vec::new(),
             local_bit: None,
             windows_version: false,
+            save_query: None,
         }
     }
 
@@ -54,6 +57,7 @@ impl Operand {
         let number = || integer2011(suffix);
         let mut local_bit = None;
         let mut windows_version = false;
+        let mut save_query = None;
         let source = match head {
             Some(b'R') => Value::Local(number()),
             Some(b'S') => Value::RelativeSystem(number()),
@@ -67,11 +71,15 @@ impl Operand {
                 Value::Local(register)
             }
             Some(b'Q') => match number() {
+                query @ 0..=1 => {
+                    save_query = Some(query as usize);
+                    Value::Immediate(0)
+                }
                 3 => {
                     windows_version = true;
                     Value::Immediate(0)
                 }
-                query @ (0..=2 | 4..=5 | 10..=18 | 20..=29) => {
+                query @ (2 | 4..=5 | 10..=18 | 20..=29) => {
                     bail!("unsupported native ExHibit Q query {query}");
                 }
                 _ => Value::Immediate(0),
@@ -84,13 +92,16 @@ impl Operand {
             banks,
             local_bit,
             windows_version,
+            save_query,
         })
     }
 
     fn read(&self, regs: &Registers) -> Result<i32> {
         // liteStr2Value uses the original UxOsVersion platform/major/minor
         // tuple. The portable host has no Win32 compatibility identity by default.
-        let mut value = if self.windows_version {
+        let mut value = if let Some(query) = self.save_query {
+            i32::from(regs.native_saves[query])
+        } else if self.windows_version {
             match regs.windows_version {
                 Some([1, 4, 0]) => 1,
                 Some([1, 4, 10]) => 2,
@@ -130,6 +141,19 @@ pub(crate) enum Function {
     EmptyText,
     HasText,
     CursorFlag,
+    /// isValidItem(layer, item, expect) (late calcFunction case 2,
+    /// sub_101C7F90): whether that select item exists, or does not.
+    ValidItem,
+    /// isPlay(kind, slot, x) (late calcFunction case 5): kinds 3/4 ask for
+    /// an environment voice lane, 13/14 a voice lane, others are 0. The VM
+    /// starts no lanes from conditions, so all evaluate to 0 here.
+    Playing,
+    /// isCheck(kind, flags, a, b) (2011 calcFunction case 18): 1 the cursor
+    /// flag (system flag 3), 2 system flag a, 3 the unread skip mode, 10/11
+    /// all/any of registers a..=b nonzero (flags >> 16: 0 R, 1 S, 2 S15
+    /// relative); kind 0 asks for full screen, which the VM leaves to the
+    /// host (0). Flag bit 0 inverts.
+    Check,
 }
 
 impl Function {
@@ -151,12 +175,26 @@ impl Function {
             b"isSt" => (Self::EmptyText, 1, true),
             b"isNo" => (Self::HasText, 1, true),
             b"isCu" => (Self::CursorFlag, 1, true),
+            b"isVa" => (Self::ValidItem, 3, true),
+            b"isPl" => (Self::Playing, 3, true),
+            b"isCh" => (Self::Check, 4, true),
             _ if name.len() == 3 && name.starts_with(b"mo") => (Self::Modulo, 2, false),
             _ => bail!(
                 "unsupported ExHibit expression function {}",
                 String::from_utf8_lossy(name)
             ),
         };
+        if matches!(function, Self::Playing | Self::Check) {
+            // These take their fields directly, without a count.
+            let args = raw[open + 1..]
+                .split(|&b| matches!(b, b'\'' | b')'))
+                .map(<[u8]>::trim_ascii)
+                .filter(|s| !s.is_empty())
+                .take(4)
+                .map(|f| Operand::immediate(integer2011(f)))
+                .collect();
+            return Ok(Expression::Function(function, args));
+        }
         let mut fields = raw[open + 1..]
             .split(|&b| matches!(b, b'\'' | b' ' | b'\t' | b')'))
             .filter(|s| !s.is_empty());
@@ -232,6 +270,36 @@ impl Function {
             Self::EmptyText => i32::from(regs.text(a)?.is_empty()),
             Self::HasText => i32::from(!regs.text(a)?.is_empty()),
             Self::CursorFlag => regs.read(Value::SystemFlag(3))? ^ i32::from(a == 0),
+            Self::Playing => 0,
+            Self::Check => {
+                let range = |read: &dyn Fn(i32) -> Result<i32>| -> Result<Vec<i32>> { (c..=d.max(c - 1)).map(read).collect() };
+                let hit = match a {
+                    1 => regs.read(Value::SystemFlag(3))? != 0,
+                    2 => (0..32).contains(&c) && regs.read(Value::SystemFlag(c))? != 0,
+                    3 => regs.read(Value::System(10))? & 0xf0 != 0,
+                    10 | 11 => {
+                        let values = match (b >> 16) & 3 {
+                            0 => range(&|i| regs.read(Value::Local(i)))?,
+                            1 => range(&|i| regs.read(Value::System(i)))?,
+                            _ => range(&|i| regs.read(Value::RelativeSystem(i.wrapping_add(1_000_000))))?,
+                        };
+                        if a == 10 { values.iter().all(|v| *v != 0) } else { values.iter().any(|v| *v != 0) }
+                    }
+                    _ => false,
+                };
+                i32::from(hit != (b & 1 != 0))
+            }
+            Self::ValidItem => {
+                let slot = if a < 0 {
+                    a
+                } else if regs.late_layers {
+                    crate::view_definitions::layer_late(a)?
+                } else {
+                    crate::view_definitions::layer2011(a)?
+                };
+                let valid = regs.valid_items.contains(&(slot, b));
+                i32::from(if c != 0 { valid } else { !valid })
+            }
         })
     }
 }
@@ -243,6 +311,7 @@ impl From<Value> for Expression {
             banks: Vec::new(),
             local_bit: None,
             windows_version: false,
+            save_query: None,
         })
     }
 }

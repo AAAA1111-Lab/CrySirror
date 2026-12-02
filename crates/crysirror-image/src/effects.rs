@@ -291,6 +291,8 @@ pub enum ImageEffect {
     StitchWrappedCopy { spec: crate::layer_ex::StitchWrappedCopy },
     /// Two-input block/line displacement with channel splitting (GlitchEffect).
     GlitchCopy { spec: crate::layer_ex::GlitchCopy },
+    /// Two-input block glitch with per-channel horizontal offsets.
+    ChannelShiftBlocks { spec: crate::channel_shift::ChannelShiftBlocks },
     /// Three immutable inputs, two independent masks and exact14bit products.
     PackedPairBlend {spec:crate::packed_pair_blend::PackedPairBlend},
     MaskedPairBlend {
@@ -495,6 +497,7 @@ impl ImageEffect {
             Self::ShrinkCopy { spec } => spec.validate()?,
             Self::ShrinkFast { spec } => ensure!(spec.step[0] > 0 && spec.step[1] > 0, "shrink factor"),
             Self::BlueToAlpha { .. } | Self::FillAlpha { .. } | Self::OverwrapRect { .. } | Self::StitchWrappedCopy { .. } | Self::GlitchCopy { .. } => {}
+            Self::ChannelShiftBlocks { spec } => spec.validate()?,
             Self::PackedPairBlend{spec}=>spec.validate()?,
             Self::PackedPairBatch{spec}=>spec.validate()?,
             Self::RadialRgbBrushes{spec}=>spec.validate()?,
@@ -667,6 +670,7 @@ impl ImageSurface {
                 | ImageEffect::OverwrapRect { .. }
                 | ImageEffect::StitchWrappedCopy { .. }
                 | ImageEffect::GlitchCopy { .. }
+                | ImageEffect::ChannelShiftBlocks { .. }
                 | ImageEffect::PackedPairBatch{..}
                 | ImageEffect::PackedPairBlend{..}
                 | ImageEffect::MaskedPairBlend { .. }

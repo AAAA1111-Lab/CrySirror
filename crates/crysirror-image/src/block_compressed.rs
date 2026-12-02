@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
-//! GPU block-compressed textures (BC1–BC7, including BC6H) decoded to
+//! GPU block-compressed textures (BC1–BC7, including BC6H, PVRTC 1 and
+//! ETC1) decoded to
 //! top-down RGBA8 through `texture2ddecoder` (MIT/Apache-2.0). Rows follow
 //! the stored order; consumers flip bottom-up sources themselves.
 use crate::{ImageSurface, MAX_DECODED_BYTES};
@@ -16,20 +17,31 @@ pub enum Block {
     /// Unsigned BC6H, tone-clamped to 8 bits.
     Bc6hUnsigned,
     Bc7,
+    /// PVRTC 1, 2 and 4 bits per pixel (Morton-ordered blocks).
+    Pvrtc2,
+    Pvrtc4,
+    /// ETC1 (opaque RGB).
+    Etc1,
 }
 
 impl Block {
     /// Bytes per 4×4 block.
     pub fn block_bytes(self) -> usize {
         match self {
-            Block::Bc1 | Block::Bc4 => 8,
+            Block::Bc1 | Block::Bc4 | Block::Pvrtc2 | Block::Pvrtc4 | Block::Etc1 => 8,
             _ => 16,
         }
     }
 
-    /// Bytes of one `width`×`height` level.
+    /// Bytes of one `width`×`height` level (PVRTC levels are at least
+    /// 2×2 blocks: 16×8 pixels at 2 bpp, 8×8 at 4 bpp).
     pub fn level_bytes(self, width: u32, height: u32) -> usize {
-        (width as usize).div_ceil(4).max(1) * (height as usize).div_ceil(4).max(1) * self.block_bytes()
+        let (w, h) = (width as usize, height as usize);
+        match self {
+            Block::Pvrtc2 => w.max(16) * h.max(8) / 4,
+            Block::Pvrtc4 => w.max(8) * h.max(8) / 2,
+            _ => w.div_ceil(4).max(1) * h.div_ceil(4).max(1) * self.block_bytes(),
+        }
     }
 }
 
@@ -81,6 +93,9 @@ pub fn decode(kind: Block, width: u32, height: u32, data: &[u8]) -> Result<Image
         Block::Bc5 => texture2ddecoder::decode_bc5(data, w, h, &mut out),
         Block::Bc6hUnsigned => texture2ddecoder::decode_bc6_unsigned(data, w, h, &mut out),
         Block::Bc7 => texture2ddecoder::decode_bc7(data, w, h, &mut out),
+        Block::Pvrtc2 => texture2ddecoder::decode_pvrtc_2bpp(data, w, h, &mut out),
+        Block::Pvrtc4 => texture2ddecoder::decode_pvrtc_4bpp(data, w, h, &mut out),
+        Block::Etc1 => texture2ddecoder::decode_etc1(data, w, h, &mut out),
     };
     r.map_err(|e| anyhow::anyhow!("{kind:?} decode: {e}"))?;
     // texture2ddecoder writes BGRA packed in u32 (B in the low byte).

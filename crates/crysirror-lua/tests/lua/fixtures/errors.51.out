@@ -1,0 +1,11 @@
+false	plain
+false	errors.lua:2: msg
+table
+false	true
+true
+false	handled boom
+false	true
+true
+custom
+false	assert msg
+true	1	2

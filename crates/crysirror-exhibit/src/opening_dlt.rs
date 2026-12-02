@@ -60,10 +60,14 @@ pub(super) struct OpeningDlt {
     storage: Option<Arc<dyn crysirror_core::service::ClientStorage>>,
 }
 
-fn open_clip(worker: &TaskPool, storage: Arc<dyn crysirror_core::service::ClientStorage>, id: i32) -> Result<Task<DltDecoder>> {
+fn clip_asset(id: i32) -> String {
+    format!("res/g/ev/{:02}/{id:04}.dlt", id / 100)
+}
+
+fn open_clip(worker: &TaskPool, storage: Arc<dyn crysirror_core::service::ClientStorage>, name: String) -> Result<Task<DltDecoder>> {
     Ok(worker.spawn(move |cancel| {
         cancel.check()?;
-        let asset = VfsPath::new(Mount::Asset, &format!("res/g/ev/{:02}/{id:04}.dlt", id / 100))?;
+        let asset = VfsPath::new(Mount::Asset, &name)?;
         let reader = storage.open_read(&asset)?;
         let bytes = crysirror_resource::read_all(reader.as_ref(), 32 << 20)?;
         cancel.check()?;
@@ -72,7 +76,9 @@ fn open_clip(worker: &TaskPool, storage: Arc<dyn crysirror_core::service::Client
 }
 
 fn send(h: &mut dyn HostServices, c: ClientId, op: Value) -> Result<()> {
-    h.submit_engine(c, 1, &serde_json::to_vec(&json!({"layers":[op]}))?)?;
+    let name = op["op"].as_str().unwrap_or("?").to_owned();
+    h.submit_engine(c, 1, &serde_json::to_vec(&json!({"layers":[op]}))?)
+        .with_context(|| format!("ExHibit delta layer {name}"))?;
     Ok(())
 }
 
@@ -85,8 +91,14 @@ fn native_steps(last: Option<u64>, now: u64, interval: u32) -> usize {
 
 impl OpeningDlt {
     pub fn preparing_cg(&self) -> Option<i32> {
-        self.opening.as_ref().map(|_| self.placement.id)
+        self.opening.as_ref().map(|_| self.placement.id).filter(|id| *id >= 0)
     }
+
+    /// The clip is still being opened.
+    pub fn preparing(&self) -> bool {
+        self.opening.is_some()
+    }
+
 
     pub fn slot(&self) -> u8 {
         self.placement.slot
@@ -104,11 +116,16 @@ impl OpeningDlt {
     }
 
     pub fn prepare(h: &mut dyn HostServices, c: ClientId, placement: Placement) -> Result<Self> {
+        Self::prepare_asset(h, c, placement, clip_asset(placement.id))
+    }
+
+    /// A clip named by file (2011/late path sources keep `placement.id` -1).
+    pub fn prepare_asset(h: &mut dyn HostServices, c: ClientId, placement: Placement, asset: String) -> Result<Self> {
         let storage = h.storage(c)?;
         // The loop runs during dialogue, so it must never occupy the only
         // foreground slot used for voice and script resources.
         let worker = TaskPool::new("exhibit-opening-dlt", 1, 1)?;
-        let opening = open_clip(&worker, storage.clone(), placement.id)?;
+        let opening = open_clip(&worker, storage.clone(), asset)?;
         Ok(Self {
             placement,
             size: [0; 2],
@@ -300,7 +317,7 @@ impl OpeningDlt {
             // next queued one, keeping the last image until it decodes.
             let storage = self.storage.clone().context("missing ExHibit DLT storage")?;
             self.decoder = None;
-            self.opening = Some(open_clip(&self.worker, storage, id)?);
+            self.opening = Some(open_clip(&self.worker, storage, clip_asset(id))?);
         }
         if self.playing {
             self.request_frame(now, c)?;

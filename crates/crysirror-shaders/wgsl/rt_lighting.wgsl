@@ -21,6 +21,7 @@ fn bounce_local(point:vec3<f32>,n:vec3<f32>,count:u32)->vec3<f32> {
         if kind>2.5 {
             var shape=pow(clamp(1.0-q*q,0.0,1.0),2.0);
             if exponent>0.0 {shape=pow(clamp(1.0-q,0.0,1.0),exponent);}
+            else if exponent<0.0 {shape=pow(clamp(1.0-sqrt(center2)/range,0.0,1.0),-exponent-1.0);}
             let cosine=select(max(dot(n,-li.direction_kind.xyz),0.0),1.0,kind>3.5);
             sum+=li.intensity.rgb*(shape*cosine);
             continue;
@@ -42,6 +43,7 @@ fn bounce_local(point:vec3<f32>,n:vec3<f32>,count:u32)->vec3<f32> {
         let r=d2/(range*range);
         var attenuation=pow(clamp(1.0-r*r,0.0,1.0),2.0)/d2;
         if exponent>0.0 {attenuation=pow(clamp(1.0-r,0.0,1.0),exponent);}
+        else if exponent<0.0 {attenuation=pow(clamp(1.0-distance/range,0.0,1.0),-exponent-1.0);}
         let visibility=visible(point+n*0.002,l,max(distance-0.004,0.0001));
         sum+=li.intensity.rgb*(emit*cosine*attenuation*visibility);
     }

@@ -10,6 +10,7 @@ pub mod cm3d2;
 pub mod fbx;
 pub mod glb;
 pub mod pmx;
+pub mod three;
 
 use anyhow::Result;
 use std::{borrow::Cow, collections::BTreeMap};

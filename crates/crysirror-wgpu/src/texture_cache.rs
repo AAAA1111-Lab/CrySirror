@@ -34,6 +34,7 @@ impl Renderer {
                 if p.target.is_none() { match &p.paint {
                     Paint::Solid { .. } => { keys.insert("solid:white".into()); }
                     Paint::Backdrop { .. } => { keys.insert(BACKDROP_KEY.into()); }
+                    Paint::WorldView => { keys.insert(WORLD_VIEW_KEY.into()); }
                     Paint::Image { asset, .. } => {
                         keys.insert(Renderer::image_key(assets, p.owner, asset)?);
                         keys.insert(Renderer::sampled_image_key(assets, p.owner, asset, p.sampling)?);

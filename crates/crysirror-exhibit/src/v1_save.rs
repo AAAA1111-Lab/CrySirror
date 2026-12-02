@@ -23,7 +23,7 @@ pub(super) fn system_path(class: &str, mount: Mount) -> Result<VfsPath> {
     Ok(VfsPath::new(mount, &format!("{class}.system.dat"))?)
 }
 
-fn optional(storage: &dyn ClientStorage, path: &VfsPath) -> Result<Option<Vec<u8>>> {
+pub(super) fn optional(storage: &dyn ClientStorage, path: &VfsPath) -> Result<Option<Vec<u8>>> {
     match storage.open_read(path) {
         Ok(reader) => Ok(Some(read_all(reader.as_ref(), MAX_SAVE_BYTES)?)),
         Err(Error::NotFound) => Ok(None),
@@ -52,7 +52,7 @@ pub(super) fn read_system_path(
         .transpose()
 }
 
-fn append_string(out: &mut Vec<u8>, data: &[u8]) -> Result<()> {
+pub(super) fn append_string(out: &mut Vec<u8>, data: &[u8]) -> Result<()> {
     ensure!(!data.contains(&0), "NUL in ExHibit save string");
     ensure!(
         (out.len() as u64).saturating_add(data.len() as u64 + 5) <= MAX_SAVE_BYTES,
@@ -64,7 +64,7 @@ fn append_string(out: &mut Vec<u8>, data: &[u8]) -> Result<()> {
     Ok(())
 }
 
-fn word_at(bytes: &mut &[u8]) -> Result<u32> {
+pub(super) fn word_at(bytes: &mut &[u8]) -> Result<u32> {
     let (head, rest) = bytes
         .split_at_checked(4)
         .context("truncated ExHibit save word")?;
@@ -72,7 +72,7 @@ fn word_at(bytes: &mut &[u8]) -> Result<u32> {
     Ok(u32::from_le_bytes(head.try_into()?))
 }
 
-fn take_string<'a>(bytes: &mut &'a [u8]) -> Result<&'a [u8]> {
+pub(super) fn take_string<'a>(bytes: &mut &'a [u8]) -> Result<&'a [u8]> {
     let size = word_at(bytes)? as usize;
     let (field, rest) = bytes
         .split_at_checked(size)
@@ -111,7 +111,7 @@ pub(super) fn write_integer_bank(count: usize, mut value: impl FnMut(i32) -> Res
     Ok(out)
 }
 
-fn dos_key(time: CivilTime) -> Result<u32> {
+pub(super) fn dos_key(time: CivilTime) -> Result<u32> {
     // saveNotify passes the UTC FILETIME through SYSTEMTIME and back
     // before packing it, without calling FileTimeToLocalFileTime.
     let time = CivilTime::from_unix_ms(time.client, time.unix_ms, 0)

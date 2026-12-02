@@ -203,7 +203,7 @@ impl ChannelAudio {
         crate::mixer::VoiceSpec {
             gain_envelope: p.gain_envelope,
             mix_group: p.mix_group.clone(),
-            spatial: p.spatial_position.map(|position| crate::mixer::Spatial { position, ..Default::default() }),
+            spatial: p.spatial_position.map(|position| crate::mixer::Spatial::at(position, p.spatial_distance)),
             gain: p.gain,
             rate: p.rate,
             fade_in_ms: p.fade_ms,

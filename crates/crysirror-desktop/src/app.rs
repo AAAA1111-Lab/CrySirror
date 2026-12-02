@@ -205,6 +205,8 @@ pub struct App {
     gamepad: Option<crate::gamepad::Backend>,
     input: InputFrame,
     ctrl_sides: u8,
+    /// Held keys outside the buttons mask (`InputSourcesFrame::extended_keys`).
+    extended_keys: u64,
     focused: bool,
     ime_composing: bool,
     text_input: crate::text_input::Presenter,
@@ -418,6 +420,7 @@ impl App {
             gamepad,
             input: InputFrame::default(),
             ctrl_sides: 0,
+            extended_keys: 0,
             focused: true,
             ime_composing: false,
             text_input: Default::default(),
@@ -735,7 +738,7 @@ impl App {
             if !self.focused {
                 frame_input = InputFrame::default();
             }
-            let mut sources=crysirror_core::service::InputSourcesFrame{keyboard_pointer:if self.focused{self.input}else{InputFrame::default()},..Default::default()};
+            let mut sources=crysirror_core::service::InputSourcesFrame{keyboard_pointer:if self.focused{self.input}else{InputFrame::default()},extended_keys:if self.focused{self.extended_keys}else{0},..Default::default()};
             #[cfg(feature="gamepad")]
             if let Some(gamepad)=&self.gamepad{sources.controller_backend=true;sources.controllers=gamepad.controller_samples();}
             self.core.rt().host.publish_input_sources(sources)?;
@@ -997,6 +1000,7 @@ impl App {
                     self.core.rt().host.window_maximized = Some(w.window.is_maximized());
                 }
                 self.input = InputFrame::default();
+                self.extended_keys = 0;
                 self.ctrl_sides = 0;
                 #[cfg(feature = "gamepad")]
                 if let Some(backend) = &mut self.gamepad {
@@ -1128,6 +1132,23 @@ impl App {
                         KeyCode::KeyT => Some(buttons::KEY_T),
                         KeyCode::KeyB => Some(buttons::KEY_B),
                         KeyCode::KeyN => Some(buttons::KEY_N),
+                        KeyCode::KeyG | KeyCode::KeyK | KeyCode::KeyO | KeyCode::KeyP | KeyCode::KeyU | KeyCode::KeyX | KeyCode::KeyY
+                        | KeyCode::Minus | KeyCode::NumpadSubtract | KeyCode::Equal | KeyCode::NumpadAdd => {
+                            use crysirror_core::service::extended_keys as k;
+                            let bit = match code {
+                                KeyCode::KeyG => k::KEY_G,
+                                KeyCode::KeyK => k::KEY_K,
+                                KeyCode::KeyO => k::KEY_O,
+                                KeyCode::KeyP => k::KEY_P,
+                                KeyCode::KeyU => k::KEY_U,
+                                KeyCode::KeyX => k::KEY_X,
+                                KeyCode::KeyY => k::KEY_Y,
+                                KeyCode::Minus | KeyCode::NumpadSubtract => k::MINUS,
+                                _ => k::PLUS,
+                            };
+                            if pressed { self.extended_keys |= bit } else { self.extended_keys &= !bit }
+                            None
+                        }
                         KeyCode::Delete => Some(buttons::DELETE),
                         KeyCode::Backspace => Some(buttons::BACKSPACE),
                         KeyCode::Home => Some(buttons::HOME),

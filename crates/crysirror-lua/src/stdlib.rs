@@ -58,6 +58,15 @@ pub enum Builtin {
     TableRemove,
     TableConcat,
     TableSort,
+    // stdlib_ext
+    NoOp, SetMetatable, GetMetatable, XPCall, Load, LoadString, Require, DoFile, CollectGarbage, SetFenv, GetFenv, Module,
+    CoCreate, CoResume, CoYield, CoStatusFn, CoWrap, CoWrapCall, CoRunning, CoIsYieldable,
+    MathPow, MathLdexp, MathFrexp, MathLog10, MathAtan, MathAtan2, MathTan, MathAsin, MathAcos, MathSinh, MathCosh, MathTanh,
+    MathDeg, MathRad, MathFmodCompat, TableGetn, TableMaxn, TableForeach, TableForeachi, TablePack,
+    BitToBit, BitToHex, BitNot, BitAnd, BitOr, BitXor, BitLshift, BitRshift, BitArshift, BitRol, BitRor, BitBswap,
+    OsTime, OsClock, OsDate, OsGetenv, OsDifftime, DebugTraceback, DebugGetinfo, DebugGetlocal,
+    // cjson
+    CjsonEncode, CjsonDecode, CjsonNew, CjsonConfig,
 }
 
 pub fn open(lua: &mut Lua) {
@@ -104,6 +113,7 @@ pub fn open(lua: &mut Lua) {
     lua.set_global("table", Value::Table(table)).expect("globals");
     let unpack = lua.builtin(Unpack, vec![]);
     lua.set_global("unpack", unpack).expect("globals");
+    crate::stdlib_ext::open(lua);
 }
 
 fn arg(args: &[Value], n: usize) -> Value {
@@ -112,7 +122,7 @@ fn arg(args: &[Value], n: usize) -> Value {
 fn bytes_arg(args: &[Value], n: usize, name: &str) -> Result<Vec<u8>> {
     match args.get(n) {
         Some(Value::Str(s)) => Ok(s.to_vec()),
-        Some(v @ (Value::Int(_) | Value::Num(_))) => Ok(v.display()),
+        Some(v @ (Value::Int(_) | Value::Num(_))) => Ok(v.display_in(current_dialect())),
         other => bail!("bad argument #{} to '{name}' (string expected, got {})", n + 1, other.map_or("no value", Value::type_name)),
     }
 }
@@ -154,20 +164,41 @@ fn end_index(j: i64, len: usize) -> usize {
 }
 
 pub fn tostring(lua: &Lua, value: &Value) -> Vec<u8> {
-    let _ = lua;
-    value.display()
+    value.display_in(lua.dialect)
+}
+
+thread_local! {
+    static DIALECT: std::cell::Cell<crate::value::Dialect> = const { std::cell::Cell::new(crate::value::Dialect::Lua53) };
+}
+
+/// The dialect of the VM whose built-in runs on this thread.
+fn current_dialect() -> crate::value::Dialect {
+    DIALECT.with(|d| d.get())
 }
 
 pub fn call(lua: &mut Lua, host: &mut dyn Host, this: crate::value::FuncRef, id: Builtin, state: &[Value], args: Vec<Value>) -> Result<Vec<Value>> {
+    let outer = DIALECT.with(|d| d.replace(lua.dialect));
+    let result = call_builtin(lua, host, this, id, state, args);
+    DIALECT.with(|d| d.set(outer));
+    result
+}
+
+fn call_builtin(lua: &mut Lua, host: &mut dyn Host, this: crate::value::FuncRef, id: Builtin, state: &[Value], args: Vec<Value>) -> Result<Vec<Value>> {
     use Builtin::*;
     Ok(match id {
         Print => {
-            let text: Vec<Vec<u8>> = args.iter().map(|v| tostring(lua, v)).collect();
+            let mut text: Vec<Vec<u8>> = Vec::with_capacity(args.len());
+            for v in &args {
+                text.push(lua.tostring(v, host)?);
+            }
             host.print(&text.join(&b'\t'));
             vec![]
         }
         Type => vec![Value::str(args.first().context("bad argument #1 to 'type' (value expected)")?.type_name())],
-        ToString => vec![Value::bytes(&tostring(lua, &arg(&args, 0)))],
+        ToString => {
+            ensure!(!args.is_empty(), "bad argument #1 to 'tostring' (value expected)");
+            vec![Value::bytes(&lua.tostring(&args[0], host)?)]
+        }
         ToNumber => {
             let value = arg(&args, 0);
             match args.get(1) {
@@ -218,11 +249,24 @@ pub fn call(lua: &mut Lua, host: &mut dyn Host, this: crate::value::FuncRef, id:
         Assert => {
             if !arg(&args, 0).truthy() {
                 let message = args.get(1).map(|v| String::from_utf8_lossy(&v.display()).into_owned()).unwrap_or_else(|| "assertion failed!".into());
-                bail!("{message}");
+                let value = args.get(1).cloned().unwrap_or_else(|| Value::str(&message));
+                return Err(anyhow::Error::new(crate::interp::LuaError(value)));
             }
             args
         }
-        Error => bail!("{}", String::from_utf8_lossy(&arg(&args, 0).display())),
+        Error => {
+            // error(message, level): string messages get the caller position.
+            let value = arg(&args, 0);
+            let level = args.get(1).and_then(Value::as_i64).unwrap_or(1);
+            let value = match (&value, level) {
+                (Value::Str(s), l) if l > 0 => match lua.location(l as usize) {
+                    Some(at) => Value::str(&format!("{at} {}", String::from_utf8_lossy(s))),
+                    None => value,
+                },
+                _ => value,
+            };
+            return Err(anyhow::Error::new(crate::interp::LuaError(value)));
+        }
         PCall => {
             let mut args = args.into_iter();
             let func = args.next().unwrap_or_default();
@@ -231,7 +275,7 @@ pub fn call(lua: &mut Lua, host: &mut dyn Host, this: crate::value::FuncRef, id:
                     results.insert(0, Value::Bool(true));
                     results
                 }
-                Err(error) => vec![Value::Bool(false), Value::str(&format!("{error:#}"))],
+                Err(error) => vec![Value::Bool(false), crate::interp::error_value(&error)],
             }
         }
         RawGet => {
@@ -379,7 +423,7 @@ pub fn call(lua: &mut Lua, host: &mut dyn Host, this: crate::value::FuncRef, id:
                                             text.extend_from_slice(&s[start..end]);
                                         } else if d.is_ascii_digit() {
                                             let c = captures.get(usize::from(d - b'1')).map(|c| capture_value(&s, c)).unwrap_or_else(|| whole.clone());
-                                            text.extend(c.display());
+                                            text.extend(c.display_in(lua.dialect));
                                         } else {
                                             text.push(d);
                                         }
@@ -391,7 +435,7 @@ pub fn call(lua: &mut Lua, host: &mut dyn Host, this: crate::value::FuncRef, id:
                                 }
                                 Value::bytes(&text)
                             }
-                            Value::Int(_) | Value::Num(_) => Value::bytes(&replacement.display()),
+                            Value::Int(_) | Value::Num(_) => Value::bytes(&replacement.display_in(lua.dialect)),
                             Value::Table(t) => lua.table(*t)?.get(&first),
                             Value::Function(_) => {
                                 let call_args = if captures.is_empty() { vec![whole.clone()] } else { captures.iter().map(|c| capture_value(&s, c)).collect() };
@@ -401,7 +445,7 @@ pub fn call(lua: &mut Lua, host: &mut dyn Host, this: crate::value::FuncRef, id:
                         };
                         match value {
                             Value::Nil | Value::Bool(false) => out.extend_from_slice(&s[start..end]),
-                            other => out.extend(other.display()),
+                            other => out.extend(other.display_in(lua.dialect)),
                         }
                         if end > start {
                             at = end;
@@ -557,7 +601,7 @@ pub fn call(lua: &mut Lua, host: &mut dyn Host, this: crate::value::FuncRef, id:
                     out.extend_from_slice(&sep);
                 }
                 match table.get_int(n) {
-                    v @ (Value::Str(_) | Value::Int(_) | Value::Num(_)) => out.extend(v.display()),
+                    v @ (Value::Str(_) | Value::Int(_) | Value::Num(_)) => out.extend(v.display_in(lua.dialect)),
                     other => bail!("invalid value (at index {n}) in table for 'concat' ({})", other.type_name()),
                 }
             }
@@ -607,6 +651,8 @@ pub fn call(lua: &mut Lua, host: &mut dyn Host, this: crate::value::FuncRef, id:
             }
             vec![]
         }
+        CjsonEncode | CjsonDecode | CjsonNew | CjsonConfig => return crate::cjson::call(lua, id, &state, args),
+        other => return crate::stdlib_ext::call(lua, host, other, state, args),
     })
 }
 
@@ -999,12 +1045,13 @@ fn format(lua: &Lua, args: &[Value]) -> Result<Vec<u8>> {
                 pad_bytes(text, width, left)
             }
             b'q' => {
-                let s = value.display();
+                let s = value.display_in(lua.dialect);
                 let mut text = vec![b'"'];
                 for b in s {
                     match b {
                         b'"' | b'\\' => text.extend([b'\\', b]),
-                        b'\n' => text.extend(b"\\n"),
+                        // addquoted: a newline is escaped by a backslash.
+                        b'\n' => text.extend(b"\\\n"),
                         b'\r' => text.extend(b"\\r"),
                         0 => text.extend(b"\\0"),
                         _ => text.push(b),

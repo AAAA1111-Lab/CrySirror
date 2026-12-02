@@ -119,6 +119,10 @@ pub(super) struct Definition2011 {
 }
 
 impl Definition2011 {
+    /// The depth block (0..4) cmdFocus groups characters by.
+    pub fn block(&self) -> i32 {
+        self.body_words[0]
+    }
     pub fn face_count(&self) -> usize {
         self.faces.len()
     }
@@ -142,10 +146,17 @@ impl Definition2011 {
     }
 
     pub fn parse(raw: &[u8]) -> Result<Self> {
+        Self::parse_profile(raw, false)
+    }
+
+    /// The late cmdDefCharacter (0x166480) splits 431 fields: the same
+    /// layout with room for 51 eight-field faces instead of 42.
+    pub fn parse_profile(raw: &[u8], late: bool) -> Result<Self> {
+        let (field_count, face_variants) = if late { (431, 51) } else { (FIELD_COUNT_2011, FACE_VARIANTS_2011) };
         ensure!(raw.len() <= 4096, "oversized ExHibit 2011 body definition");
-        let fields: Vec<_> = raw.splitn(FIELD_COUNT_2011 + 1, |&b| b == b',').collect();
+        let fields: Vec<_> = raw.splitn(field_count + 1, |&b| b == b',').collect();
         ensure!(
-            fields.len() == FIELD_COUNT_2011,
+            fields.len() == field_count,
             "unsupported ExHibit 2011 body layout"
         );
         let n = |i: usize| number(fields[i]);
@@ -154,8 +165,8 @@ impl Definition2011 {
         let body_words = [n(2)?, n(3)?];
         let secondary_correction = [n(6)?, n(7)?];
         ensure!(
-            (3..=36).contains(&character)
-                && variant < 36
+            (late || ((3..=36).contains(&character) && variant < 36))
+                && character >= 3
                 && (0..=4).contains(&body_words[0])
                 && body_words[1] == -1
                 && secondary_correction == [-12345; 2]
@@ -166,7 +177,7 @@ impl Definition2011 {
         );
         let count = usize::try_from(n(20)?)?;
         ensure!(
-            (1..=FACE_VARIANTS_2011).contains(&count),
+            (1..=face_variants).contains(&count),
             "invalid Midori face count"
         );
         ensure!(

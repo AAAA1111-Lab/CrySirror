@@ -22,8 +22,11 @@ pub enum Value {
     Str(Bytes),
     Table(TableRef),
     Function(FuncRef),
-    /// Host object handle; indexing is delegated to the `Host`.
+    /// Host object handle. With a metatable from `Lua::set_userdata_meta`
+    /// it behaves like a full userdata; otherwise indexing goes to the `Host`.
     UserData(u32),
+    /// A coroutine.
+    Thread(u32),
 }
 
 impl Value {
@@ -48,6 +51,7 @@ impl Value {
             Value::Table(_) => "table",
             Value::Function(_) => "function",
             Value::UserData(_) => "userdata",
+            Value::Thread(_) => "thread",
         }
     }
     /// Numeric value with Lua string coercion.
@@ -90,6 +94,15 @@ impl Value {
             Value::Table(t) => format!("table: 0x{:08x}", t.0).into_bytes(),
             Value::Function(f) => format!("function: 0x{:08x}", f.0).into_bytes(),
             Value::UserData(u) => format!("userdata: 0x{:08x}", u).into_bytes(),
+            Value::Thread(u) => format!("thread: 0x{:08x}", u).into_bytes(),
+        }
+    }
+    /// `tostring` without metamethods in a dialect: Lua 5.1 and LuaJIT
+    /// print integral floats without the `.0` suffix.
+    pub fn display_in(&self, dialect: Dialect) -> Vec<u8> {
+        match self {
+            Value::Num(v) if dialect != Dialect::Lua53 => format_float_51(*v).into_bytes(),
+            other => other.display(),
         }
     }
     pub fn raw_eq(&self, other: &Value) -> bool {
@@ -103,9 +116,33 @@ impl Value {
             (Value::Table(a), Value::Table(b)) => a == b,
             (Value::Function(a), Value::Function(b)) => a == b,
             (Value::UserData(a), Value::UserData(b)) => a == b,
+            (Value::Thread(a), Value::Thread(b)) => a == b,
             _ => false,
         }
     }
+}
+
+/// Language level of a VM: number formatting, library set and the
+/// semantics that changed between releases.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Dialect {
+    /// Lua 5.1 (cocos2d-x 0.x–2.x ships it).
+    Lua51,
+    /// LuaJIT 2.0/2.1: Lua 5.1 with the `bit` library and 5.2 extensions.
+    LuaJit,
+    #[default]
+    Lua53,
+}
+
+/// `LUA_NUMBER_FMT` `%.14g` of Lua 5.1 and LuaJIT.
+pub fn format_float_51(v: f64) -> String {
+    if v.is_nan() {
+        return if v.is_sign_negative() { "-nan".into() } else { "nan".into() };
+    }
+    if v.is_infinite() {
+        return if v > 0. { "inf".into() } else { "-inf".into() };
+    }
+    crate::stdlib::format_g(v, 14, false)
 }
 
 /// `%.14g` as in Lua 5.3, with a `.0` suffix for integral floats.
@@ -157,6 +194,7 @@ pub enum Key {
     Table(TableRef),
     Function(FuncRef),
     UserData(u32),
+    Thread(u32),
 }
 impl Key {
     pub fn from_value(value: &Value) -> Result<Option<Key>> {
@@ -178,6 +216,7 @@ impl Key {
             Value::Table(t) => Key::Table(*t),
             Value::Function(f) => Key::Function(*f),
             Value::UserData(u) => Key::UserData(*u),
+            Value::Thread(u) => Key::Thread(*u),
         }))
     }
     pub fn value(&self) -> Value {
@@ -189,6 +228,7 @@ impl Key {
             Key::Table(t) => Value::Table(*t),
             Key::Function(f) => Value::Function(*f),
             Key::UserData(u) => Value::UserData(*u),
+            Key::Thread(u) => Value::Thread(*u),
         }
     }
 }
@@ -198,6 +238,8 @@ impl Key {
 #[derive(Clone, Debug, Default)]
 pub struct Table {
     pub array: Vec<Value>,
+    /// `setmetatable`.
+    pub meta: Option<TableRef>,
     entries: Vec<(Key, Value)>,
     index: HashMap<Key, usize>,
     live: usize,
@@ -350,9 +392,13 @@ pub enum Function {
 
 #[derive(Clone, Debug)]
 pub enum Cell {
-    Open(usize),
+    /// A live stack slot of a thread (`MAIN_THREAD` or a coroutine id).
+    Open(u32, usize),
     Closed(Value),
 }
+
+/// The thread id of the main stack.
+pub const MAIN_THREAD: u32 = u32::MAX;
 
 /// Arena with a free list; slots hold `None` once collected.
 #[derive(Debug)]

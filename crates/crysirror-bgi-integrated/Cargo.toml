@@ -50,7 +50,7 @@ kira = { version = "0.8", default-features = false, features = ["mp3", "ogg", "f
 symphonia = { version = "0.5.5", default-features = false, features = ["mp2", "aac"] }
 winit = { version = "0.31.0-beta.3", optional = true }
 wgpu.workspace = true
-ruffle_core = { git = "https://github.com/ruffle-rs/ruffle.git", rev = "f64085ef12bd3c01995105c5ca20fee310fc6d87", features = ["default_font", "lzma", "mp3", "aac", "nellymoser"] }
+ruffle_core = { git = "https://github.com/ruffle-rs/ruffle.git", rev = "f64085ef12bd3c01995105c5ca20fee310fc6d87", features = ["default_font", "lzma", "mp3", "aac", "nellymoser", "audio"] }
 ruffle_render_wgpu = { git = "https://github.com/ruffle-rs/ruffle.git", rev = "f64085ef12bd3c01995105c5ca20fee310fc6d87" }
 
 [target.'cfg(not(any(target_os="vita",target_os="horizon")))'.dependencies]

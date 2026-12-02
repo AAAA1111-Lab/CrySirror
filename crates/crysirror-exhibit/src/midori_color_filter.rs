@@ -15,8 +15,10 @@ impl ColorFilter {
     }
     pub fn deferred(raw: &[u8]) -> Result<Self> {
         let fields: Vec<_> = raw.splitn(4, |&b| b == b',').collect();
+        // Mode bit 0 (cmdSetColorFilter 0xca200) also recolours the entered
+        // characters now; here they take the palette on their next draw.
         ensure!(
-            fields.len() == 3 && fields[0] == b"0",
+            fields.len() == 3 && matches!(fields[0], b"0" | b"1"),
             "unsupported Midori immediate character filter mode"
         );
         let decimal = |field: &[u8]| -> Result<u32> {
@@ -86,7 +88,8 @@ mod tests {
         let mut p = [255, 33, 0, 111, 0, 0, 0, 222];
         f.apply_gyu_palette(&mut p);
         assert_eq!(p, [213, 38, 0, 0, 6, 12, 0, 0]);
-        assert!(ColorFilter::deferred(b"1,3145728,50").is_err());
+        assert!(ColorFilter::deferred(b"1,3145728,50").is_ok());
+        assert!(ColorFilter::deferred(b"2,3145728,50").is_err());
         assert!(ColorFilter::deferred(b"0,R1,48").is_err());
         assert!(ColorFilter::deferred(b"0,16416,257").is_err());
         assert!(ColorFilter::deferred(b"0,16416,48,0").is_err());

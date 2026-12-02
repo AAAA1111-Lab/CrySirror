@@ -134,7 +134,7 @@ pub fn triangles(scene: &Scene3d) -> Result<Vec<Vertex3d>> {
             Geometry::Cube => (&CUBE, &INDICES),
             Geometry::Triangles { vertices, indices } => (vertices, indices),
             // glTF models are drawn only by the PBR path (ADR 0010).
-            Geometry::Model { .. } | Geometry::Scene { .. } | Geometry::Terrain(_) => continue,
+            Geometry::Model { .. } | Geometry::Scene { .. } | Geometry::Terrain(_) | Geometry::Lines { .. } => continue,
         };
         let r = mesh.rotation_degrees.map(f32::to_radians);
         let model = Mat4::from_scale_rotation_translation(
@@ -172,12 +172,7 @@ pub fn triangles(scene: &Scene3d) -> Result<Vec<Vertex3d>> {
 }
 pub fn camera(scene: &Scene3d, canvas: [u32; 2]) -> [[f32; 4]; 4] {
     let c = &scene.camera;
-    (Mat4::perspective_rh(
-        c.fov_y_degrees.to_radians(),
-        canvas[0] as f32 / canvas[1] as f32,
-        c.near,
-        c.far,
-    ) * Mat4::look_at_rh(
+    (c.projection(canvas[0] as f32 / canvas[1] as f32) * Mat4::look_at_rh(
         Vec3::from_array(c.eye),
         Vec3::from_array(c.target),
         Vec3::from_array(c.up),

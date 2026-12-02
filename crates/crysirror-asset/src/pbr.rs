@@ -492,6 +492,7 @@ fn load_pbr_with(
     }
     // Which images are color (sRGB) is decided by material usage.
     let mut srgb = vec![false; doc.images().len()];
+    let mut linear_bases = Vec::new();
     for m in doc.materials() {
         let p = m.pbr_metallic_roughness();
         if let Some(extra) = engine_material(&m)? {
@@ -500,6 +501,9 @@ fn load_pbr_with(
                     *index < srgb.len(),
                     "engine material image index outside model"
                 );
+            }
+            if extra.base_color_linear {
+                linear_bases.extend(extra.base_color_texture);
             }
             for i in [extra.base_color_texture, extra.emissive_texture, extra.specular_texture, extra.toon.as_ref().and_then(|t| t.blend_texture)]
                 .into_iter()
@@ -517,6 +521,9 @@ fn load_pbr_with(
         {
             srgb[t.source().index()] = true;
         }
+    }
+    for i in linear_bases {
+        srgb[i] = false;
     }
     for (i, img) in doc.images().enumerate() {
         if !decode_images {

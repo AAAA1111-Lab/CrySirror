@@ -39,14 +39,18 @@ impl DebugDefinition {
 }
 
 const MARKER_NATIVE: &str = r"res\g\sy\01\01_950.gyu";
-const MARKER_ASSET: &str = "res/g/sy/01/01_950.gyu";
 const MARKER_SEQUENCE: &str = "A.B.C.D.E.F.G.H.";
 const MARKER_SIZE: [u32; 2] = [240, 30];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct MarkerDefinition {
-    fixed: bool,
+    /// cmdSetHitwaitMark flags: bit 0 positions at the anchor (0x10), bit 1
+    /// selects the alternate anchored mode (0x40).
+    mode: u8,
     anchor: [i32; 2],
+    frames: u32,
+    native: String,
+    sequence: String,
 }
 
 impl MarkerDefinition {
@@ -63,21 +67,42 @@ impl MarkerDefinition {
                     ],
             "unsupported Midori hit-wait marker"
         );
-        let fixed = match fields[3] {
-            b"0" => false,
-            b"1" => true,
+        let mode = match fields[3] {
+            b"0" => 0,
+            b"1" => 1,
             _ => bail!("unsupported Midori hit-wait positioning flags"),
         };
         let anchor = [number(fields[4])?, number(fields[5])?];
-        Ok(Self { fixed, anchor })
+        Ok(Self { mode, anchor, frames: 8, native: MARKER_NATIVE.into(), sequence: MARKER_SEQUENCE.into() })
+    }
+
+    /// The late cmdSetHitwaitMark (0x18c710): flags, x, y, frame count,
+    /// atlas name and animation program, passed to createMark(-1, ..).
+    pub fn parse_command(raw: &[u8]) -> Result<Self> {
+        let fields: Vec<_> = raw.splitn(6, |b| *b == b',').collect();
+        ensure!(fields.len() == 6, "short ExHibit hit-wait mark record");
+        let flags = number(fields[0])?;
+        let mode = if flags & 1 != 0 { 1 } else if flags & 2 != 0 { 2 } else { 0 };
+        let frames = u32::try_from(number(fields[3])?)?;
+        ensure!((1..=64).contains(&frames), "unsupported ExHibit hit-wait mark frame count");
+        let text = |f: &[u8]| -> Result<String> {
+            crysirror_resource::text_stream::decode_shift_jis(f, 512)
+        };
+        Ok(Self {
+            mode,
+            anchor: [number(fields[1])?, number(fields[2])?],
+            frames,
+            native: text(fields[4])?,
+            sequence: text(fields[5])?,
+        })
+    }
+
+    fn asset(&self) -> Result<VfsPath> {
+        Ok(VfsPath::new(Mount::Asset, &self.native.replace('\\', "/"))?)
     }
 
     fn image_input(&self) -> Result<ImageInput> {
-        Ok(ImageInput::ScopedAsset {
-            path: VfsPath::new(Mount::Asset, MARKER_ASSET)?,
-            size: MARKER_SIZE,
-            fingerprint: None,
-        })
+        Ok(ImageInput::ScopedAsset { path: self.asset()?, size: MARKER_SIZE, fingerprint: None })
     }
 
     #[cfg(test)]
@@ -100,14 +125,8 @@ impl MarkerDefinition {
     // RetouchPrintManager::saveMark (0x420e0). Mode zero clears both
     // configured position words; the file/program still belong to the atlas.
     fn capture(&self) -> (u32, String) {
-        let [x, y] = if self.fixed { self.anchor } else { [0, 0] };
-        (
-            202,
-            format!(
-                "0;{},{x},{y},8,{MARKER_NATIVE},{MARKER_SEQUENCE}",
-                u8::from(self.fixed)
-            ),
-        )
+        let [x, y] = if self.mode != 0 { self.anchor } else { [0, 0] };
+        (202, format!("0;{},{x},{y},{},{},{}", self.mode, self.frames, self.native, self.sequence))
     }
 }
 
@@ -125,10 +144,15 @@ impl Marker {
         client: ClientId,
     ) -> Result<()> {
         ensure!(!self.preparing(), "overlapping Midori hit-wait marker");
-        let input = def.image_input()?;
-        let job = host
-            .image_metadata(client)?
-            .begin_process(input, Arc::from(&b"[]"[..]))?;
+        let meta = host.image_metadata(client)?;
+        let input = if def.native == MARKER_NATIVE {
+            def.image_input()?
+        } else {
+            let path = def.asset()?;
+            let size = meta.size(path.relative())?;
+            ImageInput::ScopedAsset { path, size, fingerprint: None }
+        };
+        let job = meta.begin_process(input, Arc::from(&b"[]"[..]))?;
         self.pending = Some((def, job));
         Ok(())
     }
@@ -148,8 +172,10 @@ impl Marker {
             }
             ImageProcessState::Failed(error) => bail!("Midori hit-wait marker atlas: {error}"),
             ImageProcessState::Ready(image) => {
+                let [w, _] = image.size();
                 ensure!(
-                    image.client() == client && image.size() == MARKER_SIZE,
+                    image.client() == client && w % def.frames == 0
+                        && (def.native != MARKER_NATIVE || image.size() == MARKER_SIZE),
                     "invalid Midori hit-wait marker image"
                 );
                 self.active = Some((def, image));

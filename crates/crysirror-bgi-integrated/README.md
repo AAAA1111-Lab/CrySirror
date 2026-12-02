@@ -26,6 +26,22 @@ Native saves remain runtime-owned; framework snapshots are unsupported.
 NLS follows the native profile, optional host `gbk` policy and native UTF-8 mode
 selectors. No game data, game-specific key or font is bundled.
 
+## Standalone Flash movies
+
+Mode: `integrated`. [`flash.rs`](src/flash.rs) registers a second adapter,
+`flash`, over the Ruffle player this runtime embeds for its ActiveX Flash
+controls (`native_app/graph_flash.rs`; Ruffle pin `f64085ef`). `crysirror play
+movie.swf` (or a folder that no engine claims and that holds an SWF, the
+largest one) plays the movie directly. Ruffle runs on a session worker with a
+private offscreen wgpu device; each tick returns the read-back RGBA frame,
+presented as one dynamic surface, and 48 kHz stereo PCM from Ruffle's software
+mixer (`audio` feature). The host owns the window and devices. The SWF is read
+through the client's scoped asset storage; Ruffle gets no navigator, network,
+local-storage or external-interface backend (their defaults), and framework
+snapshots are unsupported. Pointer buttons and the mapped CrySirror keys are
+forwarded as Ruffle events; text-entry IME is not. Console targets do not
+build this adapter (graph_flash's console variant has no player).
+
 ## Upstream synchronization
 
 The current source pin is `0bc6d1c0d5b662acc9006be94896324600ad05f1`.

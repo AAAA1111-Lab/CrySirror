@@ -230,7 +230,7 @@ fn static_midori_2011_corpus() -> Result<()> {
                 }
                 Ok(Action::MidoriControlSounds(update)) => {
                     ensure!(
-                        name == "def" && pc == 0x224 && update.execute && update.first == 0
+                        name == "def" && pc == 0x224 && update.execute == midori_control_parts::SoundCondition::Literal(true) && update.first == 0
                             && update.values == [299,-1,299,299,299,299,299,299,299,299,299,-1,-1,-1,-1,299,-1,299,-1]
                             && control_sound.is_none(), "different stock Midori control sound bank"
                     );
@@ -842,6 +842,7 @@ fn check_images(
                         ClientId(1),
                         scene.clone(),
                         [x as i32, y as i32],
+                        midori_background::VIEW,
                     )?;
                     let deadline = Instant::now() + Duration::from_secs(10);
                     let cropped = loop {

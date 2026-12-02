@@ -37,5 +37,5 @@ fn shadow_vertex(position:vec3<f32>,normal:vec3<f32>,uv:vec2<f32>)->Out {
         let cloth = cloth_coverage(uv, light.camera_time.xyz, object.model[3].xyz, vec2<u32>(pixel.x, 3u - (pixel.y % 4u)));
         let cutoff = select(cloth.y, material.alpha.y, material.alpha.x == 2.0);
         if cloth.x < cutoff { discard; }
-    } else if material.alpha.x==1.0 && surface.color.a<material.alpha.y {discard;}
+    } else if (material.alpha.x==1.0 && surface.color.a<material.alpha.y) || surface.color.a<material.raster.z {discard;}
 }

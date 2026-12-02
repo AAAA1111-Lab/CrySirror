@@ -26,6 +26,8 @@ fn cannot_start_line(c: char) -> bool {
 pub(super) struct OrdinarySay {
     speaker: Option<String>,
     body: String,
+    /// Late printEx_jp block markup, by body character index.
+    marks: Vec<crate::print_markup::Mark>,
 }
 
 /// The first ordinary opening form, not the range of native say variants.
@@ -42,7 +44,9 @@ pub(super) struct Line {
 
 pub(super) const MARKER: &str = "res/g/gn/hit.gyu";
 const MARKER_SLOT: u32 = 55;
-pub(super) const MARKER_LAYER: u32 = 256 + MARKER_SLOT;
+/// The marker's own host id; it only takes slot 55's depth, since the late
+/// portrait engine binds native slot 55 (host 256 + 55) to characters.
+pub(super) const MARKER_LAYER: u32 = 0x4d41_524b;
 const MARKER_FRAME_MS: u64 = 140;
 const MARKER_CELL: [i32; 2] = [14, 28];
 
@@ -112,15 +116,21 @@ impl OrdinarySay {
         // liteExec checks the raw narration sentinel at 0x107a04 and
         // substitutes an empty FCString. messageEngine consumes no name row.
         let speaker = (!speaker.is_empty() && speaker != "記述").then_some(speaker);
-        Ok(Self { speaker, body })
+        Ok(Self { speaker, body, marks: Vec::new() })
     }
 
-    /// The 2011 say: the speaker is resolved by the caller (cmdMessage
-    /// substitutes the character's own name for "*" and characters 1/2).
-    pub fn with_speaker(speaker: Option<String>, body: &[u8]) -> Result<Self> {
-        let mut say = Self::decode(b"", body)?;
-        say.speaker = speaker.filter(|s| !s.is_empty());
-        Ok(say)
+    /// The 2011/late say body with printEx_jp block markup (《…》).
+    pub fn with_markup(speaker: Option<String>, body: &[u8]) -> Result<Self> {
+        let raw = decode_shift_jis(body, MAX_ROW_BYTES).context("ExHibit printer text encoding")?;
+        let (body, marks) = crate::print_markup::parse(&raw)?;
+        ensure!(!body.is_empty(), "unsupported ExHibit opening printer control or empty body");
+        Ok(Self { speaker: speaker.filter(|s| !s.is_empty()), body, marks })
+    }
+
+    /// System flag 4 (sreg 23 bit 4) turns ruby annotations off.
+    pub fn without_ruby(mut self) -> Self {
+        self.marks.retain(|m| !matches!(m, crate::print_markup::Mark::Ruby { .. }));
+        self
     }
 
     pub fn speaker_replaced(mut self, speaker: Option<String>) -> Self {
@@ -134,6 +144,11 @@ impl OrdinarySay {
             .filter(move |_| inline_name)
             .into_iter()
             .chain(self.body.split('\n'))
+    }
+
+    /// Body character index of the first body row in `rows`.
+    fn body_row(&self, inline_name: bool) -> usize {
+        usize::from(inline_name && self.speaker.is_some())
     }
 }
 
@@ -151,7 +166,8 @@ pub(super) struct PageStyle {
 
 impl PageStyle {
     pub fn layout(&self, say: &OrdinarySay, fonts: &dyn FontLibrary) -> Result<(Value, [i32; 2])> {
-        let (body, cursor) = self.body.layout(say.rows(self.name.is_none()), fonts)?;
+        let inline = self.name.is_none();
+        let (body, cursor) = self.body.layout_marked(say.rows(inline), say.body_row(inline), &say.marks, fonts)?;
         let mut layers = Vec::new();
         // A shadowed plane yields its shadow and text puts together.
         let mut push = |op: Value| match op.get("op").and_then(Value::as_str) {
@@ -175,6 +191,9 @@ fn is_private_use(c: char) -> bool {
 
 #[derive(Clone, Debug)]
 pub(super) struct Style {
+    /// Ruby plane parameters (printer area fields 19..21); None prints
+    /// annotations nowhere because the area has no ruby font.
+    pub ruby: Option<Ruby>,
     pub rect: [i32; 4],
     pub family: String,
     pub font_px: i32,
@@ -193,10 +212,29 @@ pub(super) struct Ink {
     pub shadow: Option<([u8; 4], [i32; 2], u32)>,
 }
 
+/// Ruby glyph height, gap above the base row top and optional colour.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Ruby {
+    pub px: i32,
+    pub gap: i32,
+    pub color: Option<[u8; 4]>,
+}
+
 impl Style {
     fn layout<'a>(
         &self,
         rows: impl Iterator<Item = &'a str>,
+        fonts: &dyn FontLibrary,
+    ) -> Result<(Value, [i32; 2])> {
+        self.layout_marked(rows, usize::MAX, &[], fonts)
+    }
+
+    /// `marked_row` is the first row that belongs to the marked body.
+    fn layout_marked<'a>(
+        &self,
+        rows: impl Iterator<Item = &'a str>,
+        marked_row: usize,
+        marks: &[crate::print_markup::Mark],
         fonts: &dyn FontLibrary,
     ) -> Result<(Value, [i32; 2])> {
         let alias = match fonts.resolve_alias(&self.family)? {
@@ -208,7 +246,7 @@ impl Style {
         // Private-use characters come from the installation's EUDC face,
         // as GDI links it for the printer's font.
         let eudc = fonts.resolve_alias(EUDC_ALIAS).ok().flatten();
-        self.build(rows, &alias, eudc.as_deref(), |character| {
+        self.build_marked(rows, marked_row, marks, &alias, eudc.as_deref(), |character, px| {
             let face = match &eudc {
                 Some(e) if is_private_use(character) => e.as_str(),
                 _ => alias.as_str(),
@@ -219,7 +257,7 @@ impl Style {
                     "missing ExHibit printer glyph U+{:04X}", character as u32
                 );
             }
-            Ok(fonts.metrics(face, self.font_px as f32, character)?)
+            Ok(fonts.metrics(face, px as f32, character)?)
         })
     }
 
@@ -229,6 +267,7 @@ impl Style {
     /// 0xaba50 wraps to a complete character boundary, moves prohibited
     /// initial characters to the next row with their predecessor, and
     /// centers only the final piece of an explicit line.
+    #[cfg(test)]
     fn build<'a>(
         &self,
         rows: impl Iterator<Item = &'a str>,
@@ -236,6 +275,19 @@ impl Style {
         eudc: Option<&str>,
         mut measure: impl FnMut(char) -> Result<FontMetrics>,
     ) -> Result<(Value, [i32; 2])> {
+        self.build_marked(rows, usize::MAX, &[], alias, eudc, |c, _| measure(c))
+    }
+
+    fn build_marked<'a>(
+        &self,
+        rows: impl Iterator<Item = &'a str>,
+        marked_row: usize,
+        marks: &[crate::print_markup::Mark],
+        alias: &str,
+        eudc: Option<&str>,
+        mut measure: impl FnMut(char, i32) -> Result<FontMetrics>,
+    ) -> Result<(Value, [i32; 2])> {
+        use crate::print_markup::Mark;
         let [_, _, width, height] = self.rect;
         let outlined = self.plane == Plane::Inline;
         let margin = if outlined { 4 } else { 0 };
@@ -247,10 +299,32 @@ impl Style {
         let mut overflow = false;
         let mut cursor = [self.rect[0], self.rect[1]];
         let mut top = 0;
-        for text in rows {
+        // S:n changes the face height until the next S; 0 restores the
+        // area's own height. Placed body glyphs: (x, row top, advance, ascent).
+        let mut px = self.font_px;
+        let mut index = 0usize;
+        let mut placed: Vec<Option<(i32, i32, i32)>> = Vec::new();
+        for (row_number, text) in rows.enumerate() {
+            let marked = row_number >= marked_row;
+            if marked && row_number > marked_row {
+                // The '\n' separating two body rows is a body character.
+                index += 1;
+                placed.push(None);
+            }
             let mut chars = Vec::new();
             for character in text.chars() {
-                let metric = measure(character)?;
+                if marked {
+                    for mark in marks {
+                        if let Mark::Size { at, px: size } = *mark && at == index {
+                            px = if size == 0 { self.font_px } else { size };
+                        }
+                    }
+                }
+                let body_index = marked.then_some(index);
+                if marked {
+                    index += 1;
+                }
+                let metric = measure(character, px)?;
                 ensure!(
                     metric.ascent.is_finite()
                         && metric.descent.is_finite()
@@ -265,6 +339,8 @@ impl Style {
                     metric.advance.round() as i32,
                     metric.ascent.round() as i32,
                     (-metric.descent).round() as i32,
+                    px,
+                    body_index,
                 ));
             }
             let mut remaining = chars.as_slice();
@@ -300,9 +376,18 @@ impl Style {
                 } else {
                     0
                 };
-                for &(character, advance, ascent, descent) in row {
+                for &(character, advance, ascent, descent, size, body_index) in row {
                     overflow |= top + ascent + descent + i32::from(outlined) * BORDER_PX > height;
+                    if let Some(i) = body_index {
+                        if placed.len() <= i {
+                            placed.resize(i + 1, None);
+                        }
+                        placed[i] = Some((x, top, advance));
+                    }
                     let mut glyph = json!({"character": character, "baseline": [x, top + ascent]});
+                    if size != self.font_px {
+                        glyph["size"] = json!(size);
+                    }
                     if let Some(e) = eudc.filter(|_| is_private_use(character)) {
                         glyph["font"] = json!(e);
                     }
@@ -315,6 +400,38 @@ impl Style {
                     break;
                 }
                 remaining = &remaining[end..];
+            }
+        }
+        // printEx_jp block type 1: the ruby run is printed with the ruby
+        // font after its base, centred over the base when it is narrower
+        // and the base stayed on one row, at the base row top minus the
+        // ruby height and gap.
+        if let Some(ruby) = self.ruby {
+            for mark in marks {
+                let Mark::Ruby { start, end, ref text } = *mark else { continue };
+                let first = placed.get(start).copied().flatten();
+                let last = end.checked_sub(1).and_then(|i| placed.get(i).copied().flatten());
+                let (Some((x0, row, _)), Some((x1, last_row, advance))) = (first, last) else { continue };
+                let mut glyph_metrics = Vec::new();
+                for character in text.chars() {
+                    let metric = measure(character, ruby.px)?;
+                    glyph_metrics.push((character, metric.advance.round() as i32, metric.ascent.round() as i32));
+                }
+                let width: i32 = glyph_metrics.iter().map(|g| g.1).sum();
+                let base = x1 + advance - x0;
+                let mut x = if last_row == row && width < base { (base - width) / 2 + x0 } else { x0 };
+                let y = row - ruby.px - ruby.gap;
+                for (character, advance, ascent) in glyph_metrics {
+                    let mut glyph = json!({"character": character, "baseline": [x, y + ascent], "size": ruby.px});
+                    if let Some(color) = ruby.color {
+                        glyph["color"] = json!(color);
+                    }
+                    if let Some(e) = eudc.filter(|_| is_private_use(character)) {
+                        glyph["font"] = json!(e);
+                    }
+                    glyphs.push(glyph);
+                    x += advance;
+                }
             }
         }
         let slot = if let Some(ink) = self.ink {
@@ -338,6 +455,15 @@ impl Style {
         {
             let mut under = paint.clone();
             under["color"] = json!(shadow);
+            // Ruby glyphs carry their own face colour; the shadow plane
+            // draws every glyph in the shadow colour.
+            if let Some(glyphs) = under["glyphs"].as_array_mut() {
+                for glyph in glyphs {
+                    if let Some(g) = glyph.as_object_mut() {
+                        g.remove("color");
+                    }
+                }
+            }
             let [x, y, w, h] = self.rect;
             let mut layer = json!({"id":256+shadow_slot,"order":[2,slot as i32 - 1],"rect":[x + dx, y + dy, w, h],"paint":under});
             if overflow {
@@ -449,6 +575,7 @@ mod tests {
             line_px: 30,
             plane: Plane::Inline,
             ink: None,
+            ruby: None,
         };
         assert!(style.layout(say.rows(true), &Fonts(false)).is_err());
         let (cmd, cursor) = style.layout(say.rows(true), &Fonts(true))?;
@@ -478,6 +605,7 @@ mod tests {
             line_px: 30,
             plane: Plane::Inline,
             ink: None,
+            ruby: None,
         };
         let say = OrdinarySay::decode(&[0x8b, 0x4c, 0x8f, 0x71], &[0x93, 0xfa, 0x96, 0x7b])?;
         assert!(say.speaker.is_none());
@@ -502,6 +630,7 @@ mod tests {
             line_px: 30,
             plane: Plane::Inline,
             ink: None,
+            ruby: None,
         };
         // Overflowing rows stay in the run; the pane clips them.
         let (cmd, _) = style.build(say.rows(true), "fixture", None, |_| Ok(FontMetrics {
@@ -523,6 +652,7 @@ mod tests {
             line_px: 30,
             plane: Plane::Inline,
             ink: None,
+            ruby: None,
         };
         let (commands, cursor) = style.build(say.rows(true), "fixture", None, |_| {
             Ok(FontMetrics {
@@ -549,6 +679,7 @@ mod tests {
             line_px: 24,
             plane: Plane::Inline,
             ink: None,
+            ruby: None,
         };
         let (commands, cursor) = style.build(say.rows(true), "fixture", None, |_| {
             Ok(FontMetrics {
@@ -575,6 +706,7 @@ mod tests {
                 line_px: 30,
                 plane: Plane::FramedBody,
                 ink: None,
+                ruby: None,
             },
             name: Some(Style {
                 rect: [16, 446, 52, 30],
@@ -583,6 +715,7 @@ mod tests {
                 line_px: 30,
                 plane: Plane::FramedName,
                 ink: None,
+                ruby: None,
             }),
         };
         let dialogue = OrdinarySay::decode(b"ABC", b"Line")?;

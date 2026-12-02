@@ -27,22 +27,41 @@ struct Shadow {
     offset: [i32; 2],
 }
 
+/// RetouchMessageParam::setFrame variants, selected by the low flag byte.
+#[derive(Clone, Debug, PartialEq)]
+enum Frame {
+    /// 0: a COLORREF panel at a 0..=16 level over the nominal extent.
+    Color { color: i32, level: i32, size: [i32; 2] },
+    /// 1: a backdrop image; the image supplies the extent.
+    Image(VfsPath),
+    /// 2: no backdrop.
+    Bare,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct AreaDefinition {
     id: u8,
-    asset: VfsPath,
+    /// Late residents (cmdDefMessageArea 0x169b50) bind the printer to
+    /// late layers 138/139/141 instead of 131/132/134.
+    late: bool,
+    frame: Frame,
     anchor: [i32; 2],
     text: [i32; 4],
     name: [i32; 4],
     fonts: [Font; 2],
     direction_steps: [u8; 2],
-    mode: [i32; 3],
+    /// Ruby size, spacing, colour and the flag-0x400000 second colour
+    /// (fields 19..21 and 39; RetouchMessageParam::isRubi needs flag 0x4000).
+    ruby: [i32; 4],
+    /// getMode: flag bits 16..17 shifted to param bits 20..21.
+    layout_mode: u8,
+    no_print_name: bool,
     colors: [[i32; 2]; 8],
     shadows: [Shadow; 2],
 }
 
 impl AreaDefinition {
-    pub fn parse(raw: &[u8]) -> Result<Self> {
+    pub fn parse_profile(raw: &[u8], late: bool) -> Result<Self> {
         ensure!(raw.len() <= 4096, "oversized ExHibit 2011 area definition");
         // 42 top-level native fields: the last splits into two consecutive
         // nine-field CP932 fonts. The shadow and decoration lists are ';'
@@ -52,42 +71,68 @@ impl AreaDefinition {
         let n = |i: usize| number(top[i]);
         let id = u8::try_from(n(0)?)?;
         let flags = n(1)?;
+        // Bit 0x100 is isNoPrintName (param 0x1000). Bits 0x200 (param
+        // 0x20000) and 0xf000 (0x2000 plus a value) alter glyph behaviour
+        // that this printer does not model.
+        let known = 0x0fc3_01ff;
         ensure!(
-            id < 3
-                && flags == 0x0080_0001
-                && n(2)? == -1
-                && n(3)? == 16
-                && top[5].is_empty()
+            if late {
+                id < 16 && flags & !known == 0 && flags & 0x0080_0000 != 0
+            } else {
+                id < 3 && flags == 0x0080_0001
+            } && top[5].is_empty()
                 && top[6].is_empty(),
             "unsupported ExHibit 2011 area mode"
         );
-        let asset = std::str::from_utf8(top[4])?.replace('\\', "/");
-        let asset = VfsPath::new(Mount::Asset, &asset)?;
-        ensure!(
-            asset.relative().starts_with("res/g/") && asset.relative().ends_with(".gyu"),
-            "unsupported ExHibit 2011 area asset"
-        );
+        let frame = match flags & 0xff {
+            1 => {
+                ensure!(n(2)? == -1 && n(3)? == 16, "unsupported ExHibit 2011 area mode");
+                let asset = std::str::from_utf8(top[4])?.replace('\\', "/");
+                let asset = VfsPath::new(Mount::Asset, &asset)?;
+                ensure!(
+                    asset.relative().starts_with("res/g/") && asset.relative().ends_with(".gyu"),
+                    "unsupported ExHibit 2011 area asset"
+                );
+                Frame::Image(asset)
+            }
+            0 => {
+                let (color, level) = (n(2)?, n(3)?);
+                ensure!((0..=0xff_ffff).contains(&color) && (0..=16).contains(&level),
+                    "unsupported ExHibit late colour frame");
+                Frame::Color { color, level, size: [n(9)?, n(10)?] }
+            }
+            2 => Frame::Bare,
+            other => anyhow::bail!("unsupported ExHibit printer frame type {other}"),
+        };
         // The file-backed native setFrame does not use the two nominal
         // extents at 9/10. Its metadata request supplies the actual extent.
         let anchor = [n(7)?, n(8)?];
         let nominal = [n(9)?, n(10)?];
         let text = [n(11)?, n(12)?, n(13)?, n(14)?];
         let name = [n(15)?, n(16)?, n(17)?, n(18)?];
-        for rect in [text, name, [anchor[0], anchor[1], nominal[0], nominal[1]]] {
+        // A non-positive name width leaves the name plane unallocated.
+        ensure!(late || name[2] > 0, "invalid ExHibit 2011 printer rectangle");
+        let rects = if name[2] > 0 { vec![text, name] } else { vec![text] };
+        for rect in rects.into_iter().chain([[anchor[0], anchor[1], nominal[0], nominal[1]]]) {
             ensure!(
                 rect[..2].iter().all(|v| (-16384..=16384).contains(v))
                     && rect[2..].iter().all(|v| (1..=16384).contains(v)),
                 "invalid ExHibit 2011 printer rectangle"
             );
         }
-        let mode = [n(19)?, n(20)?, n(21)?];
+        let ruby = [
+            n(19)?,
+            n(20)?,
+            n(21)?,
+            if flags & 0x40_0000 != 0 { n(39)? } else { -1 },
+        ];
         ensure!(
-            mode == [4, 0, 0]
+            (late || ruby[..3] == [4, 0, 0])
                 && n(34)? == -1
                 && n(35)? == 0
                 && n(36)? == -1
                 && n(37)? == 0
-                && n(39)? == -1
+                && (flags & 0x40_0000 != 0 || n(39)? == -1)
                 && top[40] == b"0;0;0;0",
             "unsupported ExHibit 2011 printer extensions"
         );
@@ -141,21 +186,54 @@ impl AreaDefinition {
         };
         Ok(Self {
             id,
-            asset,
+            late,
+            frame,
             anchor,
             text,
             name,
             fonts: [font(0)?, font(9)?],
             direction_steps: [1 << ((flags >> 26) & 3), 1 << ((flags >> 24) & 3)],
-            mode,
+            ruby,
+            layout_mode: (flags >> 16 & 3) as u8,
+            no_print_name: flags & 0x100 != 0,
             colors,
             shadows: [parse_shadow(0)?, parse_shadow(3)?],
         })
     }
 
+    /// Native printer layers: backdrop, body and name.
+    fn layers(&self) -> [u32; 3] {
+        if self.late { [138, 139, 141] } else { [BACKDROP, BODY, NAME] }
+    }
+
+    /// The selected frame's backdrop paint at full authored level.
+    fn backdrop_paint(&self) -> serde_json::Value {
+        match &self.frame {
+            Frame::Image(asset) => json!({"kind":"image","asset":asset.relative()}),
+            Frame::Color { color, level, .. } => {
+                // COLORREF: red in the low byte.
+                let [r, g, b, _] = color.to_le_bytes();
+                json!({"kind":"solid","color":[r, g, b, (*level as u32 * 255 / 16) as u8]})
+            }
+            Frame::Bare => json!({"kind":"solid","color":[0, 0, 0, 0]}),
+        }
+    }
+
     fn measure(self, image: &dyn ImageMetadata) -> Result<Area> {
+        let asset = match &self.frame {
+            Frame::Image(asset) => asset,
+            Frame::Color { size: [w, h], .. } => {
+                let [x, y] = self.anchor;
+                let backdrop = [x, y, *w, *h];
+                return Ok(Area { definition: self, backdrop });
+            }
+            Frame::Bare => {
+                let [x, y] = self.anchor;
+                return Ok(Area { definition: self, backdrop: [x, y, 0, 0] });
+            }
+        };
         let [width, height] = image
-            .size(self.asset.relative())
+            .size(asset.relative())
             .with_context(|| format!("resolving ExHibit 2011 printer area {}", self.id))?;
         let [width, height] = [i32::try_from(width)?, i32::try_from(height)?];
         ensure!(
@@ -236,7 +314,8 @@ pub(super) struct Visibility {
 impl Visibility {
     pub fn parse(opening: i32, duration: i32) -> Result<Self> {
         ensure!(
-            matches!(opening, 0 | 1) && matches!(duration, -1 | 0 | 400),
+            // cmdFrameView: any nonzero word enters; -1 selects sreg 21/22.
+            matches!(opening, 0 | 1) && (duration == -1 || (0..=600_000).contains(&duration)),
             "unsupported ExHibit 2011 printer visibility operands"
         );
         Ok(Self {
@@ -363,6 +442,8 @@ pub(super) struct Catalog {
     depth: u8,
     level: u8,
     fade: Option<Fade>,
+    /// enterInvisibleWindow: the level an open frame returns to.
+    temp: Option<u8>,
 }
 
 impl Catalog {
@@ -439,6 +520,9 @@ impl Catalog {
             let c = s.color as i32;
             Some((rgb(c), s.offset, slot))
         };
+        let [_, body_slot, name_slot] = def.layers();
+        ensure!(def.fonts.iter().all(|f| !f.family.starts_with(b"@")),
+            "unsupported ExHibit printer vertical font in area {}", def.id);
         let style = |font: &Font, rect: [i32; 4], plane, ink| -> Result<Style> {
             Ok(Style {
                 rect,
@@ -447,24 +531,26 @@ impl Catalog {
                 line_px: font.words[2],
                 plane,
                 ink: Some(ink),
+                ruby: None,
             })
         };
         Ok(PageStyle {
             body: style(&def.fonts[0], frame.body.rect, Plane::FramedBody,
-                Ink { slot: BODY, color: rgb(def.fonts[0].words[6]), shadow: shadow(&def.shadows[0], BODY + 1) })?,
-            name: Some(style(&def.fonts[1], frame.name.rect, Plane::FramedName,
-                Ink { slot: NAME, color: rgb(def.fonts[1].words[6]), shadow: shadow(&def.shadows[1], NAME + 1) })?),
+                Ink { slot: body_slot, color: rgb(def.fonts[0].words[6]), shadow: shadow(&def.shadows[0], body_slot + 1) })?,
+            name: (def.name[2] > 0 && !def.no_print_name).then(|| style(&def.fonts[1], frame.name.rect, Plane::FramedName,
+                Ink { slot: name_slot, color: rgb(def.fonts[1].words[6]), shadow: shadow(&def.shadows[1], name_slot + 1) })).transpose()?,
         })
     }
 
     /// cmdClearMessage: the frame's glyph planes return to their cleared state.
     pub fn clear_text(&self, h: &mut dyn HostServices, c: ClientId) -> Result<()> {
         let Some(frame) = &self.selected else { return Ok(()) };
+        let [_, body_slot, name_slot] = frame.definition.layers();
         // Shadow planes sit beneath their text plane and clear to nothing.
         let shadow = |plane: &GlyphPlane, slot: u32| json!({"op":"put","layer":{"id":LAYER_BASE + slot + 1,
             "order":[2,slot - 1],"rect":plane.rect,"paint":{"kind":"solid","color":[0,0,0,0]}}});
         h.submit_engine(c, 1, &serde_json::to_vec(&json!({"layers":[
-            frame.body.layer(BODY), frame.name.layer(NAME), shadow(&frame.body, BODY), shadow(&frame.name, NAME)]}))?)?;
+            frame.body.layer(body_slot), frame.name.layer(name_slot), shadow(&frame.body, body_slot), shadow(&frame.name, name_slot)]}))?)?;
         Ok(())
     }
 
@@ -509,19 +595,27 @@ impl Catalog {
         Ok(())
     }
 
-    pub fn select_frame(
+    /// The authored "L9,0,-1" form.
+    pub fn select_frame(&mut self, h: &mut dyn HostServices, c: ClientId, regs: &mut Registers, skip: bool) -> Result<bool> {
+        let requested = regs.read(Value::RelativeSystem(1_000_009))?; // L9
+        self.select_frame_with(h, c, regs, skip, requested, None)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn select_frame_with(
         &mut self,
         h: &mut dyn HostServices,
         c: ClientId,
         regs: &mut Registers,
         skip: bool,
+        requested: i32,
+        enter_ms: Option<i32>,
     ) -> Result<bool> {
         ensure!(
             self.fade.is_none(),
             "overlapping ExHibit 2011 printer replacement"
         );
         let active = self.depth > 0;
-        let requested = regs.read(Value::RelativeSystem(1_000_009))?; // L9
         let packed_style = regs.read(Value::System(14))?;
         let current = (packed_style & 0xff) as u8;
         if active {
@@ -566,7 +660,10 @@ impl Catalog {
                 if skip {
                     0
                 } else {
-                    regs.read(Value::System(21))?
+                    match enter_ms {
+                        Some(ms) => ms,
+                        None => regs.read(Value::System(21))?,
+                    }
                 },
             )?
         } else {
@@ -574,16 +671,17 @@ impl Catalog {
         };
         let fade = Fade::begin(h, c, duration, 0, target, true);
         let level = if fade.is_some() { 0 } else { target };
+        let [backdrop_slot, body_slot, name_slot] = def.layers();
         let backdrop = json!({"op":"put","layer":{
-            "id":LAYER_BASE + BACKDROP, "order":[2,BACKDROP], "rect":next.backdrop,
+            "id":LAYER_BASE + backdrop_slot, "order":[2,backdrop_slot], "rect":next.backdrop,
             "visible":active, "opacity":level.saturating_mul(16),
-            "paint":{"kind":"image","asset":def.asset.relative()}
+            "paint":def.backdrop_paint()
         }});
         h.submit_engine(
             c,
             1,
             &serde_json::to_vec(&json!({
-                "layers":[backdrop, next.body.layer(BODY), next.name.layer(NAME)]
+                "layers":[backdrop, next.body.layer(body_slot), next.name.layer(name_slot)]
             }))?,
         )?;
         regs.set_system(14, (packed_style & !255) | i32::from(def.id))?;
@@ -616,12 +714,15 @@ impl Catalog {
         if cmd.opening == (self.depth > 0) {
             return Ok(false);
         }
+        if cmd.opening {
+            self.install_late_style(h, c, regs)?;
+        }
         let selected = self
             .selected
             .as_ref()
             .context("ExHibit 2011 printer has no installed frame")?;
         ensure!(
-            regs.read(Value::System(14))? as u8 == selected.definition.id,
+            selected.definition.late || regs.read(Value::System(14))? as u8 == selected.definition.id,
             "ExHibit 2011 printer style no longer matches its installed frame"
         );
         let ms = if skip {
@@ -655,6 +756,70 @@ impl Catalog {
         Ok(self.fade.is_some())
     }
 
+    /// enterInvisibleWindow (late 0x1b2ab0): an open frame fades to 0 on
+    /// channel 6, waiting, then hides without leaving. Returns whether
+    /// the fade runs.
+    pub fn temp_hide(&mut self, h: &mut dyn HostServices, c: ClientId, ms: i32, skip: bool) -> Result<bool> {
+        ensure!(self.fade.is_none() && self.temp.is_none(), "overlapping ExHibit temporary frame hide");
+        if self.depth == 0 || self.selected.is_none() {
+            return Ok(false);
+        }
+        self.temp = Some(self.level);
+        let ms = if skip { 0 } else { fade_duration(ms.max(0))? };
+        self.fade = Fade::begin(h, c, ms, self.level, 0, false);
+        if self.fade.is_none() {
+            self.apply_level(h, c, 0, Some(false))?;
+        }
+        Ok(self.fade.is_some())
+    }
+
+    /// leaveInvisibleWindow (late 0x1cb500): show again, fading from 0 to
+    /// the saved level when a time is given.
+    pub fn temp_show(&mut self, h: &mut dyn HostServices, c: ClientId, ms: i32, skip: bool) -> Result<bool> {
+        ensure!(self.fade.is_none(), "overlapping ExHibit temporary frame show");
+        let Some(level) = self.temp.take() else { return Ok(false) };
+        let ms = if skip { 0 } else { fade_duration(ms.max(0))? };
+        self.fade = Fade::begin(h, c, ms, 0, level, true);
+        self.apply_level(h, c, if self.fade.is_some() { 0 } else { level }, Some(true))?;
+        Ok(self.fade.is_some())
+    }
+
+    /// The late enterMessage (0x1b33a0) resolves findMessageArea(sreg 14
+    /// low byte, fallback) on every first open; no 0x48 selection precedes it.
+    /// enterMessage of 2011 (0xcf8a0 via cmdSetMessageFrame2) also falls
+    /// back to the sreg 14 area when no frame was selected before.
+    fn install_late_style(&mut self, h: &mut dyn HostServices, c: ClientId, regs: &Registers) -> Result<()> {
+        if !self.areas.values().any(|a| a.definition.late) && self.selected.is_some() {
+            return Ok(());
+        }
+        let style = (regs.read(Value::System(14))? & 0xff) as u8;
+        if self.installed() == Some(style) {
+            return Ok(());
+        }
+        let area = self
+            .areas
+            .get(&style)
+            .or_else(|| self.areas.get(&0))
+            .context("undefined ExHibit late printer area and fallback")?;
+        let def = area.definition.clone();
+        let next = InstalledFrame {
+            definition: def.clone(),
+            backdrop: area.backdrop,
+            body: GlyphPlane::cleared(def.anchor, def.text, &def.fonts[0]),
+            name: GlyphPlane::cleared(def.anchor, def.name, &def.fonts[1]),
+        };
+        let [backdrop_slot, body_slot, name_slot] = def.layers();
+        let backdrop = json!({"op":"put","layer":{
+            "id":LAYER_BASE + backdrop_slot, "order":[2,backdrop_slot], "rect":next.backdrop,
+            "visible":false, "opacity":0, "paint":def.backdrop_paint()
+        }});
+        h.submit_engine(c, 1, &serde_json::to_vec(&json!({
+            "layers":[backdrop, next.body.layer(body_slot), next.name.layer(name_slot)]
+        }))?)?;
+        self.selected = Some(next);
+        Ok(())
+    }
+
     fn apply_level(
         &mut self,
         h: &mut dyn HostServices,
@@ -662,7 +827,8 @@ impl Catalog {
         level: u8,
         visible: Option<bool>,
     ) -> Result<()> {
-        let id = LAYER_BASE + BACKDROP;
+        let backdrop = self.selected.as_ref().map_or(BACKDROP, |f| f.definition.layers()[0]);
+        let id = LAYER_BASE + backdrop;
         let mut batch =
             vec![json!({"op":"set_opacity","id":id,"opacity":level.saturating_mul(16)})];
         if let Some(visible) = visible {
@@ -686,7 +852,10 @@ impl Catalog {
         };
         let end = level == fade.target;
         let closing = !fade.opening;
-        if end && closing {
+        if end && closing && self.temp.is_some() {
+            // execShowHide hides the frame; it stays open.
+            self.apply_level(h, c, 0, Some(false))?;
+        } else if end && closing {
             // The native leave path keeps the glyph owners (all index 0
             // in this admitted profile), hides the frame, and resets its
             // authored opacity without leaving an on-screen sample.
@@ -1174,7 +1343,7 @@ mod tests {
     #[test]
     fn midori_area_retains_native_nested_font_and_direction_fields() -> Result<()> {
         let def = script_action(&raw(2, "res\\g\\frame.gyu", "Body"))?;
-        assert_eq!(def.asset.relative(), "res/g/frame.gyu");
+        assert_eq!(def.frame, Frame::Image(VfsPath::new(Mount::Asset, "res/g/frame.gyu")?));
         assert_eq!(def.text, [2, 3, 15, 12]);
         assert_eq!(def.name, [6, 8, 9, 10]);
         assert_eq!(def.fonts[0].family, b"Body");
@@ -1189,7 +1358,7 @@ mod tests {
             }
         );
         assert_eq!(def.direction_steps, [1, 1]);
-        assert_eq!(def.mode, [4, 0, 0]);
+        assert_eq!(def.ruby, [4, 0, 0, -1]);
         assert!(script_action(&raw(2, "../frame.gyu", "Body")).is_err());
         assert!(script_action(&raw(3, "res/g/frame.gyu", "Body")).is_err());
         assert!(

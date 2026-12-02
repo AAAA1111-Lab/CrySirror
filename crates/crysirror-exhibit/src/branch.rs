@@ -202,6 +202,11 @@ pub(super) struct Block {
     pub condition: Condition,
     pub checkpoint_flag: Option<bool>,
     pub checkpoint_skip: Option<bool>,
+    /// liteExec case 5 flag 0x10: open a closed printer (after
+    /// cmdSetMessageFrame2 of a non-negative frame) over this time.
+    pub open_message: Option<(i32, i32)>,
+    /// Flag 0x20: UxLocalCtrl::enter when the controls are hidden.
+    pub show_controls: bool,
 }
 impl Block {
     pub fn binary(id: i32, marker: i32, title: &[u8]) -> Result<Self> {
@@ -213,6 +218,8 @@ impl Block {
             condition: Condition::text(b"*")?,
             checkpoint_flag: None,
             checkpoint_skip: None,
+            open_message: None,
+            show_controls: false,
         })
     }
     pub fn csv(raw: &[u8], abi: u32, extended: bool) -> Result<Self> {
@@ -224,8 +231,12 @@ impl Block {
             "invalid ExHibit block layout"
         );
         let flags = number(fields[1])?;
+        // Bits 0x10/0x20 open the printer and controls on entry; bits 16,
+        // 18 and 25 are not read by liteExec (late 0x... case 5). The
+        // printer frame field must keep the installed style.
+        let (frame, ms) = if extended { (number(fields[4])?, number(fields[5])?) } else { (-1, 0) };
         ensure!(
-            abi != 3 || flags & 0x30 == 0,
+            abi != 3 || (flags & !0x0305_0073 == 0 && (-1..=255).contains(&frame)),
             "unsupported ExHibit block message/control entry flags {flags:#x}"
         );
         Ok(Self {
@@ -236,6 +247,8 @@ impl Block {
             condition: Condition::for_abi(fields[3], abi)?,
             checkpoint_flag: (abi == 3 && flags & 1 == 0).then_some(flags & 0x40 != 0),
             checkpoint_skip: (abi == 3 && flags & 1 == 0).then_some(flags & 2 != 0),
+            open_message: (abi == 3 && flags & 0x10 != 0).then_some((frame, ms)),
+            show_controls: abi == 3 && flags & 0x20 != 0,
         })
     }
 }

@@ -1,0 +1,6 @@
+(4,6)	true	true	true	false	(1,2)(3,4)	2	(-1,-2)	25
+rex makes a sound (woof)	dog	Dog	true
+10	default:b	nil	a
+locked	false	cannot change a protected metatable
+1	2	nil
+true	7

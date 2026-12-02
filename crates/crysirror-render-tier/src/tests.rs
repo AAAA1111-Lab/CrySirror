@@ -63,6 +63,7 @@ fn heavy() -> PbrScene {
             fov_y_degrees: 60.,
             near: 0.1,
             far: 500.,
+            orthographic: None,
         },
         environment,
         environment_client: 1,

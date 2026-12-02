@@ -748,6 +748,8 @@ struct GpuModel {
     lod_built: bool,
     materials: Vec<GpuMaterial>,
     _textures: Vec<wgpu::Texture>,
+    /// Views of `_textures`, for materials derived from the model's.
+    views: Vec<wgpu::TextureView>,
 }
 struct GpuEnv {
     key: String,
@@ -827,6 +829,8 @@ pub struct PbrRenderer {
     custom_pipelines: HashMap<String, SurfacePipelines>,
     gpu: Arc<Gpu>,
     frame_bgl: wgpu::BindGroupLayout,
+    /// `Geometry::Lines`: depth-tested and overlay pipelines.
+    line_pipelines: [wgpu::RenderPipeline; 2],
     material_bgl: wgpu::BindGroupLayout,
     object_bgl: wgpu::BindGroupLayout,
     shadow_bgl: wgpu::BindGroupLayout,
@@ -962,6 +966,35 @@ fn skin_layout() -> wgpu::VertexBufferLayout<'static> {
         attributes: &ATTRS,
     }
 }
+/// A `Geometry::Lines` vertex (world position, linear RGBA).
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct LineVertex {
+    position: [f32; 3],
+    color: [f32; 4],
+}
+
+/// Line pipelines into the HDR composite (depth-tested, overlay).
+fn line_pipelines(d: &wgpu::Device, frame_bgl: &wgpu::BindGroupLayout) -> [wgpu::RenderPipeline; 2] {
+    let module = shader(d, "world lines", include_str!("../../crysirror-shaders/wgsl/lines.wgsl").into());
+    let layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("world lines"), bind_group_layouts: &[Some(frame_bgl)], immediate_size: 0 });
+    let attrs = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x4];
+    let make = |overlay: bool| {
+        d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some(if overlay { "world overlay lines" } else { "world lines" }),
+            layout: Some(&layout),
+            vertex: wgpu::VertexState { module: &module, entry_point: Some("vs_line"), compilation_options: Default::default(), buffers: &[Some(wgpu::VertexBufferLayout { array_stride: 28, step_mode: wgpu::VertexStepMode::Vertex, attributes: &attrs })] },
+            fragment: Some(wgpu::FragmentState { module: &module, entry_point: Some("fs_line"), compilation_options: Default::default(), targets: &[Some(wgpu::ColorTargetState { format: HDR, blend: Some(wgpu::BlendState::ALPHA_BLENDING), write_mask: wgpu::ColorWrites::ALL })] }),
+            primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::LineList, ..Default::default() },
+            depth_stencil: Some(wgpu::DepthStencilState { format: DEPTH, depth_write_enabled: Some(false), depth_compare: Some(if overlay { wgpu::CompareFunction::Always } else { wgpu::CompareFunction::LessEqual }), stencil: Default::default(), bias: Default::default() }),
+            multisample: Default::default(),
+            multiview_mask: None,
+            cache: None,
+        })
+    };
+    [make(false), make(true)]
+}
+
 fn shader(d: &wgpu::Device, label: &str, src: String) -> wgpu::ShaderModule {
     d.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some(label),
@@ -1110,6 +1143,9 @@ struct SurfacePipelines {
     geometry_blend: Vec<wgpu::RenderPipeline>,
     geometry_no_write: Vec<wgpu::RenderPipeline>,
     late_depth_blend: Vec<wgpu::RenderPipeline>,
+    /// `late_depth_blend` of static primitives with an `_AUX` stream
+    /// (back-face culled, double-sided).
+    late_depth_blend_aux: Vec<wgpu::RenderPipeline>,
 }
 impl SurfacePipelines {
     fn forward_pipeline(d: &wgpu::Device, layout: &wgpu::PipelineLayout, module: &wgpu::ShaderModule,
@@ -1178,6 +1214,10 @@ impl SurfacePipelines {
             self.geometry_blend = geometry_blend;
             self.geometry_no_write = geometry_no_write;
             self.late_depth_blend = late_depth_blend;
+            self.late_depth_blend_aux = [Some(wgpu::Face::Back), None]
+                .into_iter()
+                .map(|cull| Self::forward_pipeline_streams(d, &self.forward_layout, &self.forward_module, cull, false, true, AlphaMode::Blend, true, false, true, self.samples))
+                .collect();
             self.validation = crate::pipeline::Validation::new(error_scope.pop())?;
         }
         if !self.validation.ready()? { return Err(crate::pipeline::PreparationPending.into()); }
@@ -1374,6 +1414,7 @@ impl SurfacePipelines {
             geometry_blend: Vec::new(),
             geometry_no_write: Vec::new(),
             late_depth_blend: Vec::new(),
+            late_depth_blend_aux: Vec::new(),
         })
     }
 }
@@ -2016,6 +2057,7 @@ impl PbrRenderer {
             None,
             samples,
         )?;
+        let lines_pipe = line_pipelines(d, &frame_bgl);
         Ok(Self {
             quality,
             profiler: Default::default(),
@@ -2053,6 +2095,7 @@ impl PbrRenderer {
             pipelines,
             custom_pipelines: HashMap::new(),
             gpu,
+            line_pipelines: lines_pipe,
             frame_bgl,
             material_bgl,
             object_bgl,
@@ -2524,7 +2567,7 @@ impl PbrRenderer {
             toon_light: m.toon.as_ref().map_or([0.; 4], |t| t.shadow_light),
             liquid_tiling: m.toon.as_ref().map_or([1., 1., 0., 0.], |t| t.liquid_tiling),
             liquid_color: m.toon.as_ref().map_or([0.; 4], |t| [t.liquid_color[0], t.liquid_color[1], t.liquid_color[2], if t.liquid_blobs.is_some() && t.liquid_regions.is_some() { 1. } else { 0. }]),
-            raster: [m.raster_queue.map_or(0., |q| if q.cull_front { 1. } else if !m.double_sided { 2. } else { 0. }), if m.toon.as_ref().is_some_and(|t| t.outline_texture.is_some()) { 1. } else { 0. }, 0., 0.],
+            raster: [m.raster_queue.map_or(0., |q| if q.cull_front { 1. } else if !m.double_sided { 2. } else { 0. }), if m.toon.as_ref().is_some_and(|t| t.outline_texture.is_some()) { 1. } else { 0. }, if m.alpha_mode.transparent() { m.blend_alpha_test } else { 0. }, if m.tone_mapped { 0. } else { 1. }],
             line_params: m.toon.as_ref().map_or([[0.; 4]; 2], |t| t.line_model.uniforms()),
             line_color: m.toon.as_ref().filter(|t| t.surface_line_texture.is_some()).map_or([0., 0., 0., -1.], |t| t.line_color),
             shadow_tone_override: m.toon.as_ref().map_or([0.; 4], |t| t.shadow_tone_override),
@@ -2672,6 +2715,26 @@ impl PbrRenderer {
     fn override_key(client: u32, m: &crysirror_scene::material::MaterialSpec) -> Result<String> {
         Ok(format!("{client}:{}", serde_json::to_string(m)?))
     }
+    /// Override key of a model material at an instance opacity (1/1000
+    /// steps) and tone mapping.
+    fn fade_key(model: &str, material: usize, opacity: Option<f32>, tone_mapped: Option<bool>) -> String {
+        let o = opacity.map_or(-1, |o| (o.clamp(0., 1.) * 1000.).round() as i32);
+        format!("fade:{o}:{tone_mapped:?}:{material}:{model}")
+    }
+    /// A model material drawn at an instance opacity: alpha scaled, in the
+    /// sorted blended stage with depth writes, a mask cutoff kept as an
+    /// alpha test.
+    fn faded_material(&self, model: &str, index: usize, opacity: Option<f32>, tone_mapped: Option<bool>) -> GpuMaterial {
+        let gpu = &self.models[model];
+        let mut m = match opacity {
+            Some(o) => gpu.cpu.materials[index].faded(o),
+            None => gpu.cpu.materials[index].clone(),
+        };
+        if let Some(t) = tone_mapped {
+            m.tone_mapped = t;
+        }
+        self.model_material(&m, gpu.materials[index].shader.clone(), &gpu.views)
+    }
     fn load_effect(
         &mut self,
         assets: &mut Assets,
@@ -2750,7 +2813,7 @@ impl PbrRenderer {
             slots[5] = t.liquid_blobs.as_ref();
             slots[6] = t.liquid_regions.as_ref();
         }
-        let srgb_slot = |i: usize| matches!(i, 0 | 4) || (i == 6 && m.toon.is_none());
+        let srgb_slot = |i: usize| (i == 0 && !m.base_color_linear) || i == 4 || (i == 6 && m.toon.is_none());
         for (i, path) in slots.into_iter().enumerate() {
             if let Some(path) = path {
                 let srgb = srgb_slot(i);
@@ -2863,36 +2926,7 @@ impl PbrRenderer {
             .materials
             .iter()
             .enumerate()
-            .map(|(index, m)| {
-                let pick = |i: Option<usize>, fallback: usize| {
-                    i.and_then(|i| views.get(i))
-                        .unwrap_or(&self.defaults[fallback])
-                };
-                GpuMaterial {
-                    raster: RasterPolicy::from_material(m),
-                    rt: Self::rt_coverage(m),
-                    shader: shader_keys[index].clone(),
-                    bind: self.material_bind(
-                        &Self::material_uniform(m),
-                        [
-                            pick(m.base_color_texture, 0),
-                            // Toon: lookup, shadow and highlight textures.
-                            pick(m.toon.as_ref().map_or(m.metallic_roughness_texture, |t| t.lookup_texture), 1),
-                            pick(m.toon.as_ref().and_then(|t| t.surface_line_texture.or(t.outline_texture)).or(m.normal_texture), 2),
-                            pick(m.toon.as_ref().map_or(m.occlusion_texture, |t| t.shadow_texture), 1),
-                            // Toon: the blend texture when present.
-                            pick(m.toon.as_ref().and_then(|t| t.blend_texture).or(m.emissive_texture), 0),
-                            // Toon liquid layer: blobs in the opacity slot,
-                            // regions in the highlight slot.
-                            pick(m.toon.as_ref().and_then(|t| t.liquid_blobs.filter(|_| t.liquid_regions.is_some())).or(m.opacity_texture), 1),
-                            pick(m.toon.as_ref().map_or(m.specular_texture, |t| if t.liquid_blobs.is_some() && t.liquid_regions.is_some() { t.liquid_regions } else { t.highlight_texture }), 0),
-                        ],
-                    ),
-                    double_sided: m.double_sided || m.raster_queue.is_some_and(|q| q.cull_front),
-                    outline: m.toon.as_ref().is_some_and(|t| t.outline_width > 0.),
-                    alpha: m.alpha_mode,
-                }
-            })
+            .map(|(index, m)| self.model_material(m, shader_keys[index].clone(), &views))
             .collect();
         let lod_built = self
             .scene
@@ -2911,11 +2945,43 @@ impl PbrRenderer {
                 meshes,
                 materials,
                 _textures: textures,
+                views,
             },
         );
         Ok(true)
     }
 
+    /// A model material's GPU form over the model's texture views.
+    fn model_material(&self, m: &crysirror_scene::material::Material<usize>, shader: Option<String>, views: &[wgpu::TextureView]) -> GpuMaterial {
+        let pick = |i: Option<usize>, fallback: usize| {
+            i.and_then(|i| views.get(i))
+                .unwrap_or(&self.defaults[fallback])
+        };
+        GpuMaterial {
+            raster: RasterPolicy::from_material(m),
+            rt: Self::rt_coverage(m),
+            shader,
+            bind: self.material_bind(
+                &Self::material_uniform(m),
+                [
+                    pick(m.base_color_texture, 0),
+                    // Toon: lookup, shadow and highlight textures.
+                    pick(m.toon.as_ref().map_or(m.metallic_roughness_texture, |t| t.lookup_texture), 1),
+                    pick(m.toon.as_ref().and_then(|t| t.surface_line_texture.or(t.outline_texture)).or(m.normal_texture), 2),
+                    pick(m.toon.as_ref().map_or(m.occlusion_texture, |t| t.shadow_texture), 1),
+                    // Toon: the blend texture when present.
+                    pick(m.toon.as_ref().and_then(|t| t.blend_texture).or(m.emissive_texture), 0),
+                    // Toon liquid layer: blobs in the opacity slot,
+                    // regions in the highlight slot.
+                    pick(m.toon.as_ref().and_then(|t| t.liquid_blobs.filter(|_| t.liquid_regions.is_some())).or(m.opacity_texture), 1),
+                    pick(m.toon.as_ref().map_or(m.specular_texture, |t| if t.liquid_blobs.is_some() && t.liquid_regions.is_some() { t.liquid_regions } else { t.highlight_texture }), 0),
+                ],
+            ),
+            double_sided: m.double_sided || m.raster_queue.is_some_and(|q| q.cull_front),
+            outline: m.toon.as_ref().is_some_and(|t| t.outline_width > 0.),
+            alpha: m.alpha_mode,
+        }
+    }
     fn terrain_key(client: u32, spec: &crysirror_scene::terrain::TerrainSpec) -> String {
         format!(
             "terrain:{client}:{}",
@@ -2974,6 +3040,7 @@ impl PbrRenderer {
                 meshes: vec![vec![gp]],
                 materials: vec![mat],
                 _textures: vec![tex],
+                views: vec![view],
             },
         );
         Ok(())
@@ -3246,7 +3313,7 @@ impl PbrRenderer {
                 PbrDrawable::Terrain { client, spec } => {
                     self.load_terrain(assets, *client, spec)?
                 }
-                PbrDrawable::Triangles { .. } => {}
+                PbrDrawable::Triangles { .. } | PbrDrawable::Lines { .. } => {}
             }
         }
         let models_complete = scene
@@ -3395,12 +3462,28 @@ impl PbrRenderer {
             .map(|((model, _), local)| crysirror_asset::anim::global_pose(model, local))
             .collect();
         let mut poses: HashMap<_, _> = pose_keys.into_iter().zip(poses).collect();
-        let used: std::collections::HashSet<String> = scene
+        let mut used: std::collections::HashSet<String> = scene
             .instances
             .iter()
             .filter_map(|i| i.material.as_ref())
             .map(|(c, m)| Self::override_key(*c, m))
             .collect::<Result<_>>()?;
+        // Instance opacity draws model materials through derived overrides.
+        let mut faded = Vec::new();
+        for inst in &scene.instances {
+            if let PbrDrawable::Scene { client, asset, opacity, tone_mapped, .. } = &inst.drawable
+                && (opacity.is_some() || tone_mapped.is_some())
+            {
+                let model = format!("{client}@{}:{asset}", assets.revision(ClientId(*client)));
+                let Some(count) = self.models.get(&model).map(|m| m.materials.len()) else { continue };
+                for index in 0..count {
+                    let key = Self::fade_key(&model, index, *opacity, *tone_mapped);
+                    if used.insert(key.clone()) {
+                        faded.push((key, model.clone(), index, *opacity, *tone_mapped));
+                    }
+                }
+            }
+        }
         ensure!(
             used.len() <= 256,
             "more than 256 distinct material overrides in one frame"
@@ -3409,6 +3492,12 @@ impl PbrRenderer {
         for inst in &scene.instances {
             if let Some((client, material)) = &inst.material {
                 self.load_override(assets, *client, material)?;
+            }
+        }
+        for (key, model, index, opacity, tone_mapped) in faded {
+            if !self.overrides.contains_key(&key) {
+                let material = self.faded_material(&model, index, opacity, tone_mapped);
+                self.overrides.insert(key, CachedMaterial { material, _textures: Vec::new(), live: Vec::new(), texture_keys: Vec::new() });
             }
         }
         let held: std::collections::HashSet<&String> = self
@@ -3452,6 +3541,8 @@ impl PbrRenderer {
         let mut next_prev_models: HashMap<u64, [[f32; 4]; 4]> = HashMap::new();
         let mut draws = Vec::new();
         let mut objects: Vec<ObjectUniform> = Vec::new();
+        let mut lines: Vec<LineVertex> = Vec::new();
+        let mut overlay_lines: Vec<LineVertex> = Vec::new();
         let (mut lo, mut hi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
         for inst in &scene.instances {
             let override_key = inst
@@ -3484,6 +3575,13 @@ impl PbrRenderer {
                 }
             };
             match &inst.drawable {
+                PbrDrawable::Lines { positions, colors, overlay } => {
+                    let list = if *overlay { &mut overlay_lines } else { &mut lines };
+                    for (p, c) in positions.iter().zip(colors) {
+                        let w = m.transform_point3(Vec3::from_array(*p));
+                        list.push(LineVertex { position: w.to_array(), color: *c });
+                    }
+                }
                 PbrDrawable::Model {
                     client,
                     asset,
@@ -3543,10 +3641,13 @@ impl PbrRenderer {
                     base_blend,
                     liquid_levels,
                     dither,
+                    opacity,
+                    tone_mapped,
                     ..
                 } => {
                     let key = format!("{client}@{}:{asset}", assets.revision(ClientId(*client)));
                     let model = self.models[&key].cpu.clone();
+                    let (opacity, tone_mapped) = (*opacity, *tone_mapped);
                     let global = poses
                         .remove(&inst.key)
                         .context("prepared animation pose missing")?;
@@ -3652,7 +3753,11 @@ impl PbrRenderer {
                             draws.push(DrawRef {
                                 raster: RasterPolicy::default(),
                                 key: dk,
-                                override_key: override_key.clone(),
+                                override_key: if opacity.is_some() || tone_mapped.is_some() {
+                                    Some(Self::fade_key(&key, p.material, opacity, tone_mapped))
+                                } else {
+                                    override_key.clone()
+                                },
                                 object: obj,
                                 kind: 0,
                                 model: Some(key.clone()),
@@ -3923,7 +4028,7 @@ impl PbrRenderer {
             Vec3::from_array(cam.target),
             Vec3::from_array(cam.up),
         );
-        let proj = Mat4::perspective_rh(cam.fov_y_degrees.to_radians(), aspect, cam.near, cam.far);
+        let proj = cam.projection(aspect);
         let view_proj_nojitter = proj * view;
         self.frame_index = self.frame_index.wrapping_add(1);
         let mut jproj = proj;
@@ -4187,7 +4292,7 @@ impl PbrRenderer {
             fog_sun: env
                 .fog
                 .as_ref()
-                .map_or([0.; 4], |f| [f.sun_scattering, f.sun_exponent, fog_model(f), 0.]),
+                .map_or([0.; 4], |f| [f.sun_scattering, f.sun_exponent, fog_model(f), f.end_distance]),
             ssr: env.reflections.as_ref().map_or([0.; 4], |r| {
                 [
                     r.intensity,
@@ -4218,7 +4323,16 @@ impl PbrRenderer {
                 let c = env.toon_light.as_ref().map_or(sun.color, |t| t.color);
                 [c[0], c[1], c[2], 0.]
             },
-            baked_lighting: [env.baked_vertex_scale, 0., 0., 0.],
+            // y/z: the tone mapping and exposure materials exempt from it undo.
+            baked_lighting: [env.baked_vertex_scale, match env.tonemap {
+                Tonemap::PbrNeutral => 0.,
+                Tonemap::Aces => 1.,
+                Tonemap::None => 2.,
+                Tonemap::Filmic => 3.,
+                Tonemap::Reinhard => 4.,
+                Tonemap::Cineon => 5.,
+                Tonemap::AcesFitted => 6.,
+            }, 2f32.powf(env.exposure), 0.],
         };
         // Irradiance volume (ADR 0028): the first volume; a few probes refresh
         // per frame, nearest to the camera first. After three complete sweeps
@@ -4573,6 +4687,7 @@ impl PbrRenderer {
             &crate::lights::ClusterView {
                 view,
                 fov_y_radians: cam.fov_y_degrees.to_radians(),
+                orthographic: cam.orthographic,
                 aspect,
                 near: cam.near,
                 far: cam.far,
@@ -4644,6 +4759,9 @@ impl PbrRenderer {
             Tonemap::Aces => 1.,
             Tonemap::None => 2.,
             Tonemap::Filmic => 3.,
+            Tonemap::Reinhard => 4.,
+            Tonemap::Cineon => 5.,
+            Tonemap::AcesFitted => 6.,
         };
         self.gpu.queue.write_buffer(
             &self.post_buf,
@@ -4655,7 +4773,7 @@ impl PbrRenderer {
                 if self.photo_alpha { 1. } else { 0. },
                 if env.auto_exposure.is_some() { 1. } else { 0. },
                 env.auto_exposure.as_ref().map_or(0., |a| a.compensation),
-                0.,
+                if env.output_transfer == crysirror_scene::view::OutputTransfer::None { 1. } else { 0. },
                 0.,
                 grading.color_filter[0],
                 grading.color_filter[1],
@@ -4708,8 +4826,10 @@ impl PbrRenderer {
                 viewport: canvas,
                 time: scene.time,
                 fog_color: fog.map_or([0.; 3], |f| f.color),
-                fog: fog.map_or([0.; 4], |f| {
-                    [f.density, f.height_falloff, f.base_height, f.start_distance]
+                fog: fog.map_or([0.; 4], |f| match f.model {
+                    // Smoothstep: active flag, end distance, unused, start.
+                    crysirror_scene::view::FogModel::Smoothstep => [1., f.end_distance, 0., f.start_distance],
+                    _ => [f.density, f.height_falloff, f.base_height, f.start_distance],
                 }),
                 fog_max_opacity: fog.map_or(1., |f| f.max_opacity),
                 fog_model: fog.map_or(0., fog_model),
@@ -5265,6 +5385,7 @@ impl PbrRenderer {
                         &crate::lights::ClusterView {
                             view: fview,
                             fov_y_radians: std::f32::consts::FRAC_PI_2,
+                            orthographic: None,
                             aspect: 1.,
                             near: cam.near,
                             far: cam.far,
@@ -6023,7 +6144,7 @@ impl PbrRenderer {
         } else {
             &t.resolved
         };
-        let hdr_out = if transparent_draws.is_empty() {
+        let hdr_out = if transparent_draws.is_empty() && lines.is_empty() && overlay_lines.is_empty() {
             hdr_out
         } else {
             let bind = d.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -6087,12 +6208,18 @@ impl PbrRenderer {
                         _ => unreachable!(),
                     };
                     let slot = usize::from(r.skinned) * 2 + usize::from(double);
-                    let pipeline = if r.raster.queue.is_some_and(|q| q.depth_write) {
+                    let depth_write = r.raster.queue.is_some_and(|q| q.depth_write);
+                    let aux = (depth_write && !r.skinned).then_some(p.aux.as_ref()).flatten();
+                    let pipeline = if let Some(_) = aux {
+                        &pipelines.late_depth_blend_aux[usize::from(double)]
+                    } else if depth_write {
                         &pipelines.late_depth_blend[slot]
                     } else { &pipelines.transparent[mode * 4 + slot] };
                     pass.set_pipeline(pipeline);
                     if r.skinned {
                         pass.set_vertex_buffer(1, p.skin.as_ref().unwrap().slice(..));
+                    } else if let Some(aux) = aux {
+                        pass.set_vertex_buffer(1, aux.slice(..));
                     }
                     pass.set_bind_group(1, mat, &[]);
                     pass.set_bind_group(
@@ -6102,6 +6229,20 @@ impl PbrRenderer {
                     );
                     pass.set_vertex_buffer(0, vertex_buffer(r, p).slice(..));
                     draw_prim!(pass, r, p, 0);
+                }
+                // Lines after the blended stage: depth-tested, then overlays.
+                for (list, overlay) in [(&lines, false), (&overlay_lines, true)] {
+                    if list.is_empty() {
+                        continue;
+                    }
+                    let buffer = d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                        label: Some("world lines"),
+                        contents: bytemuck::cast_slice(list),
+                        usage: wgpu::BufferUsages::VERTEX,
+                    });
+                    pass.set_pipeline(&self.line_pipelines[usize::from(overlay)]);
+                    pass.set_vertex_buffer(0, buffer.slice(..));
+                    pass.draw(0..list.len() as u32, 0..1);
                 }
             }
             &t.composite
@@ -6467,5 +6608,6 @@ fn fog_model(f: &crysirror_scene::view::Fog) -> f32 {
     match f.model {
         crysirror_scene::view::FogModel::Exponential => 0.,
         crysirror_scene::view::FogModel::Gaussian => 1.,
+        crysirror_scene::view::FogModel::Smoothstep => 2.,
     }
 }

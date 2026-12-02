@@ -116,7 +116,7 @@ pub fn decode_audio<R: Read + Seek>(
     ensure!(
         info.audio_streams
             .iter()
-            .any(|a| matches!(a.format_tag, 0x0160..=0x0162)),
+            .any(|a| matches!(a.format_tag, 0x0160..=0x0163)),
         "ASF audio codec unsupported"
     );
     let mut decoder =
