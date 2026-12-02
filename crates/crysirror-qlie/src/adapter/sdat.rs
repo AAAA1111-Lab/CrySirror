@@ -17,6 +17,28 @@ pub(super) struct SdatPending {
     task: Task<SdatIo>,
 }
 
+fn resolve_existing(
+    storage: &dyn crysirror_core::service::ClientStorage,
+    primary: &VfsPath,
+    fallback: Option<&VfsPath>,
+) -> Result<Option<VfsPath>> {
+    if storage
+        .metadata(primary.mount(), primary.relative())?
+        .is_some_and(|i| !i.is_directory)
+    {
+        return Ok(Some(primary.clone()));
+    }
+    if let Some(fallback) = fallback {
+        if storage
+            .metadata(fallback.mount(), fallback.relative())?
+            .is_some_and(|i| !i.is_directory)
+        {
+            return Ok(Some(fallback.clone()));
+        }
+    }
+    Ok(None)
+}
+
 impl QlieVm {
     pub(super) fn sdat_method(
         &mut self,
@@ -41,40 +63,64 @@ impl QlieVm {
             }
             name = "SystemData.dat".into();
         }
+        let canonical_name = crate::program::canonical(&name.replace('\\', "/"))?;
+        let is_system_data = canonical_name == "systemdata.dat";
+        if op == "s" && is_system_data && self.system_data.foreign {
+            h.append_log(
+                self.client,
+                "QLIE sdat\\s: original-engine SystemData.dat is preserved unchanged",
+            )?;
+            return Ok(true);
+        }
         let owner = (m.frame.path.clone(), m.frame.pc, op.to_owned());
         if self.sdat_io.is_none() {
-            let path = VfsPath::new(Mount::Save, &crate::program::canonical(&name.replace('\\', "/"))?)?;
+            let primary_path = if is_system_data {
+                VfsPath::new(Mount::Save, "SystemData.dat")?
+            } else {
+                VfsPath::new(Mount::Save, &canonical_name)?
+            };
+            let fallback_path = is_system_data
+                .then(|| VfsPath::new(Mount::Save, "systemdata.dat"))
+                .transpose()?;
             let storage = h.storage(self.client)?;
             let task = match op {
                 "s" => {
                     let bytes = self.system_data_bytes(m)?;
                     self.pool.spawn(move |cancel| {
                         cancel.check()?;
-                        storage.write_atomic(&path, &bytes)?;
+                        storage.write_atomic(&primary_path, &bytes)?;
                         Ok(SdatIo::Wrote)
                     })?
                 }
                 "l" => self.pool.spawn(move |cancel| {
                     cancel.check()?;
-                    let found = storage
-                        .metadata(path.mount(), path.relative())?
-                        .is_some_and(|i| !i.is_directory);
-                    Ok(SdatIo::Read(if found { Some(storage.read(&path)?) } else { None }))
+                    Ok(SdatIo::Read(
+                        match resolve_existing(storage.as_ref(), &primary_path, fallback_path.as_ref())? {
+                            Some(path) => Some(storage.read(&path)?),
+                            None => None,
+                        },
+                    ))
                 })?,
                 "d" => self.pool.spawn(move |cancel| {
                     cancel.check()?;
-                    let found = storage.metadata(path.mount(), path.relative())?.is_some();
-                    if found {
-                        storage.remove(&path)?;
-                    }
+                    let found = match resolve_existing(
+                        storage.as_ref(),
+                        &primary_path,
+                        fallback_path.as_ref(),
+                    )? {
+                        Some(path) => {
+                            storage.remove(&path)?;
+                            true
+                        }
+                        None => false,
+                    };
                     Ok(SdatIo::Removed(found))
                 })?,
                 _ => self.pool.spawn(move |cancel| {
                     cancel.check()?;
                     Ok(SdatIo::Exists(
-                        storage
-                            .metadata(path.mount(), path.relative())?
-                            .is_some_and(|i| !i.is_directory),
+                        resolve_existing(storage.as_ref(), &primary_path, fallback_path.as_ref())?
+                            .is_some(),
                     ))
                 })?,
             };
@@ -96,5 +142,163 @@ impl QlieVm {
             m.result(0, Value::Int(1));
         }
         Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::program::Program;
+    use crysirror_core::{
+        Error,
+        path::{Mount, VfsPath},
+        service::{
+            AudioRequest, ClientStorage, FileSystem, HostServices, LogReceipt, StorageMetadata,
+        },
+        state::{ClientId, Command},
+        Result as CoreResult,
+    };
+    use std::sync::{Arc, Mutex};
+
+    #[derive(Default)]
+    struct MemStorage {
+        files: Mutex<BTreeMap<String, Vec<u8>>>,
+    }
+    impl ClientStorage for MemStorage {
+        fn read(&self, path: &VfsPath) -> CoreResult<Vec<u8>> {
+            self.files
+                .lock()
+                .unwrap()
+                .get(path.relative())
+                .cloned()
+                .ok_or(Error::NotFound)
+        }
+        fn open_asset(&self, _: &VfsPath) -> CoreResult<Arc<dyn crysirror_core::service::AssetReader>> {
+            Err(Error::NotFound)
+        }
+        fn write_atomic(&self, path: &VfsPath, data: &[u8]) -> CoreResult<()> {
+            self.files
+                .lock()
+                .unwrap()
+                .insert(path.relative().to_owned(), data.to_vec());
+            Ok(())
+        }
+        fn remove(&self, path: &VfsPath) -> CoreResult<()> {
+            self.files
+                .lock()
+                .unwrap()
+                .remove(path.relative())
+                .map(|_| ())
+                .ok_or(Error::NotFound)
+        }
+        fn list(&self, _: Mount, _: &str) -> CoreResult<Vec<String>> {
+            Ok(self.files.lock().unwrap().keys().cloned().collect())
+        }
+        fn metadata(&self, _: Mount, relative: &str) -> CoreResult<Option<StorageMetadata>> {
+            let files = self.files.lock().unwrap();
+            Ok(files.get(relative).map(|b| StorageMetadata {
+                is_directory: false,
+                size: Some(b.len() as u64),
+                created_ms: None,
+                modified_ms: None,
+                accessed_ms: None,
+            }))
+        }
+    }
+
+    struct MemHost {
+        storage: Arc<MemStorage>,
+        logs: Vec<String>,
+    }
+    impl FileSystem for MemHost {
+        fn read(&mut self, _: ClientId, _: &VfsPath) -> CoreResult<Vec<u8>> {
+            Err(Error::NotFound)
+        }
+        fn write_atomic(&mut self, _: ClientId, _: &VfsPath, _: &[u8]) -> CoreResult<()> {
+            Ok(())
+        }
+    }
+    impl HostServices for MemHost {
+        fn now_ms(&self) -> u64 {
+            0
+        }
+        fn submit(&mut self, _: ClientId, _: &[Command]) -> CoreResult<()> {
+            Ok(())
+        }
+        fn submit_audio(&mut self, _: ClientId, _: AudioRequest) -> CoreResult<()> {
+            Ok(())
+        }
+        fn storage(&mut self, _: ClientId) -> CoreResult<Arc<dyn ClientStorage>> {
+            Ok(self.storage.clone())
+        }
+        fn append_log(&mut self, client: ClientId, text: &str) -> CoreResult<LogReceipt> {
+            self.logs.push(text.to_owned());
+            Ok(LogReceipt {
+                client,
+                sequence: self.logs.len() as u64,
+            })
+        }
+    }
+
+    fn test_vm_and_machine() -> (QlieVm, Machine) {
+        let startup = Arc::new(Program::parse_text("startup.s", "@@Top\n").unwrap());
+        let mut programs = BTreeMap::new();
+        programs.insert("startup.s".into(), startup);
+        let m = Machine::new(programs, "startup.s").unwrap();
+        let vm = QlieVm::new(
+            ClientId(1),
+            crate::adapter::Config {
+                script: "startup.s".into(),
+                canvas: [800, 600],
+                assets: BTreeMap::from([("startup.s".into(), "startup.s".into())]),
+                parameters: Vec::new(),
+                executable: None,
+                loose_overrides: Vec::new(),
+            },
+        )
+        .unwrap();
+        (vm, m)
+    }
+
+    #[test]
+    fn sdat_save_preserves_foreign_system_data_and_normalizes_case() {
+        let (mut vm, mut m) = test_vm_and_machine();
+        let storage = Arc::new(MemStorage::default());
+        storage
+            .files
+            .lock()
+            .unwrap()
+            .insert("SystemData.dat".into(), b"IMOSYSDATA12".to_vec());
+        let mut host = MemHost {
+            storage: storage.clone(),
+            logs: Vec::new(),
+        };
+        vm.system_data.foreign = true;
+
+        assert!(vm.sdat_method(&mut host, &mut m, "s", &[]).unwrap());
+        assert!(
+            vm.sdat_method(&mut host, &mut m, "s", &[Value::Text("systemdata.dat".into())])
+                .unwrap()
+        );
+        assert_eq!(
+            storage.files.lock().unwrap().get("SystemData.dat").map(Vec::as_slice),
+            Some(b"IMOSYSDATA12".as_slice())
+        );
+        assert!(!storage.files.lock().unwrap().contains_key("systemdata.dat"));
+        assert_eq!(host.logs.len(), 2);
+
+        // Non-foreign saves normalize lowercase request to SystemData.dat
+        vm.system_data.foreign = false;
+        while !vm
+            .sdat_method(&mut host, &mut m, "s", &[Value::Text("systemdata.dat".into())])
+            .unwrap()
+        {
+            std::thread::yield_now();
+        }
+        let files = storage.files.lock().unwrap();
+        assert!(!files.contains_key("systemdata.dat"));
+        assert!(files
+            .get("SystemData.dat")
+            .is_some_and(|b| b.starts_with(b"CrySirrorQLIEsd\0")));
     }
 }

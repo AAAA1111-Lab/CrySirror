@@ -169,6 +169,7 @@ pub struct DiskVfs {
     writes: crysirror_tasks::TaskPool,
     pub assets: Dir,
     writable_root: Dir,
+    save_override: Option<PathBuf>,
     mounts: BTreeMap<ClientId, Mounts>,
     /// Per-client provider mounts over the asset namespace, newest first.
     providers: BTreeMap<ClientId, ProviderMounts>,
@@ -184,9 +185,17 @@ impl DiskVfs {
                 .map_err(|e| Error::Io(e.to_string()))?,
             assets: Dir::open_ambient_dir(assets, ambient_authority()).map_err(io)?,
             writable_root: Dir::open_ambient_dir(writable, ambient_authority()).map_err(io)?,
+            save_override: None,
             mounts: BTreeMap::new(),
             providers: BTreeMap::new(),
         })
+    }
+    /// Redirect the first client's `Mount::Save` directly to `dir` while
+    /// keeping cache and lease directories under `writable_root`.
+    pub fn with_save_override(mut self, dir: &Path) -> Result<Self> {
+        std::fs::create_dir_all(dir).map_err(io)?;
+        self.save_override = Some(dir.canonicalize().map_err(io)?);
+        Ok(self)
     }
     /// Presenting-host-only OS roots for native choosers. VM storage remains
     /// capability-relative and never receives these operating-system paths.
@@ -204,14 +213,31 @@ impl DiskVfs {
         if !identity(engine) || !identity(game) || self.mounts.contains_key(&client) {
             return Err(Error::Invalid("VFS identity"));
         }
-        let mut dirs = Vec::new();
-        for kind in ["save", "cache"] {
-            let path = format!("{engine}/{game}/{kind}");
-            self.writable_root.create_dir_all(&path).map_err(io)?;
-            dirs.push(self.writable_root.open_dir(&path).map_err(io)?);
-        }
-        let cache = dirs.pop().ok_or(Error::NotFound)?;
-        let save = dirs.pop().ok_or(Error::NotFound)?;
+        let cache_rel = format!("{engine}/{game}/cache");
+        self.writable_root.create_dir_all(&cache_rel).map_err(io)?;
+        let cache = self.writable_root.open_dir(&cache_rel).map_err(io)?;
+        let (save, desktop_save) = if self.mounts.is_empty() {
+            if let Some(override_dir) = &self.save_override {
+                (
+                    Dir::open_ambient_dir(override_dir, ambient_authority()).map_err(io)?,
+                    override_dir.clone(),
+                )
+            } else {
+                let save_rel = format!("{engine}/{game}/save");
+                self.writable_root.create_dir_all(&save_rel).map_err(io)?;
+                (
+                    self.writable_root.open_dir(&save_rel).map_err(io)?,
+                    self.desktop_writable.join(&save_rel).canonicalize().map_err(io)?,
+                )
+            }
+        } else {
+            let save_rel = format!("{engine}/{game}/save");
+            self.writable_root.create_dir_all(&save_rel).map_err(io)?;
+            (
+                self.writable_root.open_dir(&save_rel).map_err(io)?,
+                self.desktop_writable.join(&save_rel).canonicalize().map_err(io)?,
+            )
+        };
         let asset = if prefix.is_empty() {
             self.assets.try_clone().map_err(io)?
         } else {
@@ -220,8 +246,8 @@ impl DiskVfs {
         };
         self.desktop_roots.insert(client,DesktopStorageRoots{
             assets:self.desktop_assets.join(prefix).canonicalize().map_err(io)?,
-            save:self.desktop_writable.join(format!("{engine}/{game}/save")).canonicalize().map_err(io)?,
-            cache:self.desktop_writable.join(format!("{engine}/{game}/cache")).canonicalize().map_err(io)?,
+            save:desktop_save,
+            cache:self.desktop_writable.join(&cache_rel).canonicalize().map_err(io)?,
         });
         self.mounts.insert(client, Mounts { asset, save, cache });
         self.providers
@@ -1238,6 +1264,37 @@ mod atomic_write_tests {
         let mut op = a.begin_write_atomic(&path, Arc::from(&b"new"[..])).unwrap();
         assert_eq!(poll(&mut *op), StorageWriteState::Ready);
         assert_eq!(a.read(&path).unwrap(), b"new");
+    }
+    #[test]
+    fn save_override_redirects_mount_save_while_keeping_cache_in_writable_root() {
+        let d = tempfile::tempdir().unwrap();
+        let assets = d.path().join("assets");
+        let writable = d.path().join("state");
+        let external_save = d.path().join("external/SaveData");
+        std::fs::create_dir_all(&assets).unwrap();
+        let mut fs = DiskVfs::new(&assets, &writable)
+            .unwrap()
+            .with_save_override(&external_save)
+            .unwrap();
+        fs.register(ClientId(1), "qlie", "demo").unwrap();
+        let store = fs.storage(ClientId(1)).unwrap();
+
+        let save_file = VfsPath::new(Mount::Save, "savedata0.svd").unwrap();
+        store.write_atomic(&save_file, b"slot0").unwrap();
+        assert_eq!(std::fs::read(external_save.join("savedata0.svd")).unwrap(), b"slot0");
+        assert!(!writable.join("qlie/demo/save").exists());
+
+        let cache_file = VfsPath::new(Mount::Cache, "tmp.bin").unwrap();
+        store.write_atomic(&cache_file, b"cached").unwrap();
+        assert_eq!(
+            std::fs::read(writable.join("qlie/demo/cache/tmp.bin")).unwrap(),
+            b"cached"
+        );
+        assert!(!external_save.join("tmp.bin").exists());
+        assert_eq!(
+            fs.desktop_roots(ClientId(1)).unwrap().save,
+            external_save.canonicalize().unwrap()
+        );
     }
 }
 

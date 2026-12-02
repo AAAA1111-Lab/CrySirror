@@ -359,6 +359,125 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
         }
         return new File(getFilesDir(),"saves/"+name+"-"+suffix).getAbsolutePath();
     }
+    boolean isExternalSaveRedirectEnabled() {
+        return getPreferences(0).getBoolean("external_save_redirect", false);
+    }
+    void setExternalSaveRedirectEnabled(boolean enabled) {
+        getPreferences(0).edit().putBoolean("external_save_redirect", enabled).apply();
+    }
+    File findChildCaseInsensitive(File dir, String targetName) {
+        File[] children = dir.listFiles();
+        if (children != null) {
+            for (File child : children) {
+                if (child.getName().equalsIgnoreCase(targetName)) return child;
+            }
+        }
+        return null;
+    }
+    boolean probeWritableDir(File dir) {
+        if (!dir.isDirectory() && !dir.mkdirs()) return false;
+        File probe = new File(dir, ".crysirror-write-probe-" + UUID.randomUUID());
+        try (FileOutputStream out = new FileOutputStream(probe)) {
+            out.write(0);
+            out.flush();
+            return true;
+        } catch (Exception e) {
+            return false;
+        } finally {
+            if (probe.exists()) probe.delete();
+        }
+    }
+    /// Optional external save root `<gameRoot>/SaveData/` for in-place folders.
+    /// Returns null if disabled, app-owned (SAF copy), or not writable.
+    File externalSaveDirFor(String gamePath) {
+        if (!isExternalSaveRedirectEnabled() || gamePath == null || isAppOwnedPath(gamePath)) {
+            return null;
+        }
+        File gameDir = new File(gamePath);
+        if (!gameDir.isDirectory()) return null;
+        File existing = findChildCaseInsensitive(gameDir, "SaveData");
+        File candidate = (existing != null) ? existing : new File(gameDir, "SaveData");
+        if (existing != null && !existing.isDirectory()) return null;
+        return probeWritableDir(candidate) ? candidate : null;
+    }
+    boolean existsCaseInsensitive(File target) {
+        if (target.exists()) return true;
+        File parent = target.getParentFile();
+        if (parent == null || !parent.isDirectory()) return false;
+        return findChildCaseInsensitive(parent, target.getName()) != null;
+    }
+    boolean copyFileAtomic(File src, File dst) {
+        File parent = dst.getParentFile();
+        if (parent != null && !parent.isDirectory() && !parent.mkdirs()) return false;
+        File tmp = new File(parent, "." + dst.getName() + ".tmp-" + UUID.randomUUID());
+        try (InputStream in = new FileInputStream(src);
+             FileOutputStream out = new FileOutputStream(tmp)) {
+            byte[] buf = new byte[65536];
+            int n;
+            while ((n = in.read(buf)) != -1) out.write(buf, 0, n);
+            out.getFD().sync();
+            out.close();
+            if (dst.exists()) return true;
+            if (!tmp.renameTo(dst)) return false;
+            return true;
+        } catch (Exception e) {
+            return false;
+        } finally {
+            if (tmp.exists()) tmp.delete();
+        }
+    }
+    int migrateDirEntries(File srcDir, String relPrefix, File dstRoot, boolean skipLowerSystemData, boolean[] hadError) {
+        int count = 0;
+        File[] children = srcDir.listFiles();
+        if (children == null) return 0;
+        for (File child : children) {
+            String name = child.getName();
+            if (name.startsWith(".")) continue;
+            if (child.isDirectory()) {
+                String nextPrefix = relPrefix.isEmpty() ? name : (relPrefix + "/" + name);
+                count += migrateDirEntries(child, nextPrefix, dstRoot, false, hadError);
+            } else if (child.isFile()) {
+                if (skipLowerSystemData && name.equals("systemdata.dat")) continue;
+                String rel = relPrefix.isEmpty() ? name : (relPrefix + "/" + name);
+                File target = new File(dstRoot, rel);
+                if (existsCaseInsensitive(target)) continue;
+                if (copyFileAtomic(child, target)) {
+                    count++;
+                } else {
+                    hadError[0] = true;
+                }
+            }
+        }
+        return count;
+    }
+    /// One-time non-destructive migration of internal saves into `<gameRoot>/SaveData/`.
+    /// Never overwrites existing files in `extSaveDir` and keeps internal copies as backup.
+    int migrateInternalSavesOnce(String gamePath, File extSaveDir) {
+        String key = "migrated_save_v1:" + gamePath;
+        if (getPreferences(0).getBoolean(key, false)) return 0;
+        File internalRoot = new File(saveDirFor(gamePath));
+        int copied = 0;
+        boolean[] hadError = new boolean[]{false};
+        File[] engines = internalRoot.listFiles();
+        if (engines != null) {
+            for (File engDir : engines) {
+                if (!engDir.isDirectory()) continue;
+                File[] profiles = engDir.listFiles();
+                if (profiles == null) continue;
+                for (File profDir : profiles) {
+                    if (!profDir.isDirectory()) continue;
+                    File saveDir = new File(profDir, "save");
+                    if (!saveDir.isDirectory()) continue;
+                    boolean hasProperSystemData = new File(saveDir, "SystemData.dat").isFile();
+                    copied += migrateDirEntries(saveDir, "", extSaveDir, hasProperSystemData, hadError);
+                }
+            }
+        }
+        if (!hadError[0]) {
+            getPreferences(0).edit().putBoolean(key, true).apply();
+        }
+        return copied;
+    }
     LinearLayout layout() {
         LinearLayout root=new LinearLayout(this);root.setOrientation(LinearLayout.VERTICAL);root.setPadding(16,16,16,16);
         setContentView(root);return root;
@@ -375,6 +494,16 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
         nls=new Spinner(this);root.addView(nls);
         importButton=button(root,"Import game folder…",()->startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION),1));
         importButton.setEnabled(!importing);
+        Switch saveRedirect=new Switch(this);
+        saveRedirect.setText("Save to game SaveData/ folder");
+        saveRedirect.setChecked(isExternalSaveRedirectEnabled());
+        saveRedirect.setOnCheckedChangeListener((v,checked)-> {
+            setExternalSaveRedirectEnabled(checked);
+            setStatus(checked
+                ? "External SaveData/ enabled (one-time migration on launch)"
+                : "Using internal app saves");
+        });
+        root.addView(saveRedirect);
         // Every imported folder stays playable: games live under files/games/<id>,
         // and selecting one only rebinds `game` before starting a session. The
         // previous build kept a single remembered path and silently relaunched
@@ -680,7 +809,16 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
         if(binding==null) {binding=new SurfaceBinding();surfaces.put(holder,binding);}
         if(session==0) {
             String saves=saveDirFor(game);
-            JSONObject r=parse(Native.start(object("game",game,"state_dir",saves,"nls",selectedNls).toString(),holder.getSurface(),width,height));
+            File extSave=externalSaveDirFor(game);
+            JSONObject startReq=object("game",game,"state_dir",saves,"nls",selectedNls);
+            if(extSave!=null) {
+                int migrated=migrateInternalSavesOnce(game,extSave);
+                try { startReq.put("save_dir",extSave.getAbsolutePath()); } catch(JSONException ignored) {}
+                android.util.Log.i("CrySirror","External SaveData enabled: "+extSave.getAbsolutePath()+" (migrated="+migrated+")");
+            } else if(isExternalSaveRedirectEnabled() && !isAppOwnedPath(game)) {
+                android.util.Log.w("CrySirror","External SaveData unavailable/not writable for "+game+"; falling back to internal "+saves);
+            }
+            JSONObject r=parse(Native.start(startReq.toString(),holder.getSurface(),width,height));
             session=r.optLong("session",0);binding.session=session;binding.generation=r.optLong("surface_generation",0);
             if(r.has("error"))setStatus(r.optString("error"));
             command(object("op","pause","paused",!resumed));
