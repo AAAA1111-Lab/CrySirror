@@ -151,7 +151,7 @@ impl Machine {
             }
         }
         for builtin in [
-            "sys", "cfg", "skey", "inp", "dat", "mdat", "eff", "rep", "log", "flog", "llog",
+            "sys", "cfg", "skey", "inp", "dat", "sdat", "mdat", "eff", "rep", "log", "flog", "llog",
             "misc", "math", "cam", "camex", "dlgs", "tdat", "path",
         ] {
             m.globals
@@ -1547,5 +1547,12 @@ mod init_cell_tests {
         assert!(!is_undefined_variable(&other));
         let io = anyhow::anyhow!("QLIE script_fileloaderror: x.png");
         assert!(!is_undefined_variable(&io));
+    }
+
+    #[test]
+    fn machine_registers_sdat_builtin_singleton() {
+        let m = machine("@@top\n\\ret\n");
+        assert_eq!(m.value("sdat").expect("sdat global"), Value::Text("sdat".into()));
+        assert_eq!(m.object_types.get("sdat").map(String::as_str), Some("sdat"));
     }
 }

@@ -277,6 +277,26 @@ pub fn bootstrap_interruptible(mut rt: Runtime, plan: &Plan, cancelled: impl Fn(
                 log::info!("mounted {} at {}", mount.source, mount.target);
             }
         }
+        if plan.engine == "QLIE" {
+            let loose: Vec<String> = engine
+                .runtime_mut()?
+                .project
+                .clients
+                .first()
+                .and_then(|c| c.config.get("loose_overrides"))
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|v| v.as_str().map(str::to_owned))
+                        .collect()
+                })
+                .unwrap_or_default();
+            if !loose.is_empty() {
+                engine
+                    .runtime_mut()?
+                    .mount_loose_files(crysirror_core::state::ClientId(1), loose)?;
+            }
+        }
         ensure!(!cancelled(), "native launch cancelled");
         engine.start()?;
         Ok(Core::Scripted(Box::new(engine)))

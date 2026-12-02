@@ -2605,6 +2605,7 @@ mod stale_movie_replacement_tests {
                 assets: BTreeMap::new(),
                 parameters: Vec::new(),
                 executable: None,
+                loose_overrides: Vec::new(),
             },
         )
         .unwrap();

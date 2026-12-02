@@ -76,6 +76,9 @@ pub struct Config {
     /// The original executable in the game folder (ParamStr(0)), if found.
     #[serde(default)]
     pub executable: Option<String>,
+    /// Loose asset paths in the game folder that shadow packed archive entries.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub loose_overrides: Vec<String>,
 }
 #[derive(Default)]
 struct EmbeddedMedia {

@@ -3358,6 +3358,7 @@ mod mix_group_tests {
                 assets: BTreeMap::new(),
                 parameters: Vec::new(),
                 executable: None,
+                loose_overrides: Vec::new(),
             },
         )
         .unwrap();
@@ -3447,6 +3448,7 @@ mod mix_group_tests {
                 assets,
                 parameters: Vec::new(),
                 executable: None,
+                loose_overrides: Vec::new(),
             },
         )
         .unwrap();
