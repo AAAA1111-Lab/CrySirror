@@ -996,3 +996,129 @@ fn qlie_encrypted_embedded_keyfile_is_not_rubber_stamped_without_probe() {
         "encrypted entry must remain unsupported when embedded keyfile is unvalidated"
     );
 }
+
+#[test]
+fn qlie_filepack_v1_raw_compressed_encrypted_and_gbk_names() {
+    let encode_name_v1 = |name: &[u8]| -> Vec<u8> {
+        let x = ((0xC4u32 ^ 0x3Eu32).wrapping_add(name.len() as u32)) as u8;
+        name.iter()
+            .enumerate()
+            .map(|(idx, b)| {
+                let i = (idx + 1) as u8;
+                b ^ (i ^ x).wrapping_add(i)
+            })
+            .collect()
+    };
+
+    // Uncompressed raw ASCII, CP932 Japanese, and GBK-only (invalid in CP932) names.
+    let cp932_name = encoding_rs::SHIFT_JIS.encode("文字.txt").0.into_owned();
+    let (gbk_name_bytes, _, gbk_err) = encoding_rs::GB18030.encode("龤.txt");
+    assert!(!gbk_err);
+    assert!(
+        encoding_rs::SHIFT_JIS
+            .decode_without_bom_handling_and_without_replacement(&gbk_name_bytes)
+            .is_none(),
+        "test fixture GBK name must be invalid in strict CP932"
+    );
+
+    let mut comp_payload = b"1PC\xff".to_vec();
+    comp_payload.extend([0, 0, 0, 0]);
+    comp_payload.extend(le(3));
+    comp_payload.extend([255, 128, 254]);
+    comp_payload.extend(le(3));
+    comp_payload.extend(b"xyz");
+
+    let mut enc_payload = b"12345678".to_vec();
+    crysirror_resource::lane_feedback::encrypt(&mut enc_payload, 0);
+
+    let entries: Vec<(&[u8], &[u8], u32, u32, u32)> = vec![
+        (b"raw.txt", b"hello-v1", 8, 0, 0),
+        (&cp932_name, b"jp", 2, 0, 0),
+        (&gbk_name_bytes, b"gbk", 3, 0, 0),
+        (b"comp.txt", &comp_payload, 3, 1, 0),
+        (b"enc.txt", &enc_payload, 8, 0, 1),
+    ];
+
+    let mut body = Vec::new();
+    let mut table = Vec::new();
+    for (name, data, orig_size, compressed, encrypted) in &entries {
+        let offset = body.len() as u64;
+        body.extend_from_slice(data);
+        table.extend(sh(name.len() as u16));
+        table.extend(encode_name_v1(name));
+        table.extend(offset.to_le_bytes());
+        table.extend(le(data.len() as u32));
+        table.extend(le(*orig_size));
+        table.extend(le(*compressed));
+        table.extend(le(*encrypted));
+        table.extend(le(0));
+    }
+    let table_at = body.len() as u64;
+    let mut archive = body;
+    archive.extend(table);
+    archive.extend(b"FilePackVer1.0\0\0");
+    archive.extend(le(entries.len() as u32));
+    archive.extend(table_at.to_le_bytes());
+
+    let mut cx = DecodeContext::new(ClientId(77));
+    cx.parameters
+        .insert("qlie/pack".into(), serde_json::json!({"basic":true}));
+    let extracted = extract(&cx, "qlie/pack", archive);
+    assert_eq!(extracted[0], ("raw.txt".into(), b"hello-v1".to_vec()));
+    assert_eq!(extracted[1], ("文字.txt".into(), b"jp".to_vec()));
+    assert_eq!(extracted[2], ("龤.txt".into(), b"gbk".to_vec()));
+    assert_eq!(extracted[3], ("comp.txt".into(), b"xyz".to_vec()));
+    assert_eq!(extracted[4], ("enc.txt".into(), b"12345678".to_vec()));
+}
+
+#[test]
+fn qlie_filepack_v2_with_trailer() {
+    let encode_name_v2 = |name: &[u8]| -> Vec<u8> {
+        let x = ((0xC4u32 ^ 0x3Eu32).wrapping_add(name.len() as u32)) as u8;
+        name.iter()
+            .enumerate()
+            .map(|(idx, b)| {
+                let i = (idx + 1) as u8;
+                b ^ (i ^ x).wrapping_add(i)
+            })
+            .collect()
+    };
+
+    let mut enc_payload = b"abcdefgh".to_vec();
+    crysirror_resource::lane_feedback::encrypt(&mut enc_payload, 0);
+
+    let mut body = Vec::new();
+    let mut table = Vec::new();
+    for (name, data, encrypted) in [(&b"plain.txt"[..], &b"ok"[..], 0u32), (&b"cipher.bin"[..], enc_payload.as_slice(), 1u32)] {
+        let offset = body.len() as u64;
+        body.extend_from_slice(data);
+        table.extend(sh(name.len() as u16));
+        table.extend(encode_name_v2(name));
+        table.extend(offset.to_le_bytes());
+        table.extend(le(data.len() as u32));
+        table.extend(le(data.len() as u32));
+        table.extend(le(0));
+        table.extend(le(encrypted));
+        table.extend(le(0));
+    }
+    // FilePackVer2.0 includes a trailing hash/key directory after the entry table.
+    table.extend(b"HashVer1.3\0");
+    table.extend([0; 17]);
+    table.extend(le(0));
+    table.extend([0; 36]);
+    table.extend([0; 1024]);
+
+    let table_at = body.len() as u64;
+    let mut archive = body;
+    archive.extend(table);
+    archive.extend(b"FilePackVer2.0\0\0");
+    archive.extend(le(2));
+    archive.extend(table_at.to_le_bytes());
+
+    let mut cx = DecodeContext::new(ClientId(77));
+    cx.parameters
+        .insert("qlie/pack".into(), serde_json::json!({"basic":true}));
+    let extracted = extract(&cx, "qlie/pack", archive);
+    assert_eq!(extracted[0], ("plain.txt".into(), b"ok".to_vec()));
+    assert_eq!(extracted[1], ("cipher.bin".into(), b"abcdefgh".to_vec()));
+}

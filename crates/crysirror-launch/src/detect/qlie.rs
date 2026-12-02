@@ -29,9 +29,10 @@ impl AssetReader for Reader {
 }
 pub(super) fn detect(dir: &SourcePath, names: &[String], name: &str) -> Result<Option<Plan>> {
     let prefix = find(names, "GameData").map(String::as_str).unwrap_or("");
+    let capability = dir.canonicalize()?;
     let root = dir.join(prefix).canonicalize()?;
     ensure!(
-        root.starts_with(dir.canonicalize()?),
+        root.starts_with(&capability),
         "QLIE resource root escapes selected game"
     );
     if !root.is_dir() {
@@ -40,18 +41,28 @@ pub(super) fn detect(dir: &SourcePath, names: &[String], name: &str) -> Result<O
     let local = listing(&root)?;
     let format =
         crysirror_formats_arc::legacy_archive("qlie/pack").context("QLIE shared format missing")?;
-    let mut files = with_ext(&local, "pack").cloned().collect::<Vec<_>>();
-    ensure!(files.len() <= 128, "QLIE archive count budget");
+    let mut primary = with_ext(&local, "pack").cloned().collect::<Vec<_>>();
     // Native dataN then update/patch archives, with numeric comparison.
-    files.sort_by_key(|s| {
-        let s = s.to_ascii_lowercase();
-        let number = s
-            .trim_start_matches("data")
-            .trim_end_matches(".pack")
-            .parse::<u32>()
-            .ok();
-        (number.is_none(), number.unwrap_or(0), s)
-    });
+    primary.sort_by_key(|s| pack_sort_key(s));
+    let mut pack_sources: Vec<(SourcePath, String)> = primary
+        .into_iter()
+        .map(|file| {
+            let relative = if prefix.is_empty() {
+                file.clone()
+            } else {
+                format!("{prefix}/{file}")
+            };
+            (root.join(&file), relative)
+        })
+        .collect();
+    if !prefix.is_empty() {
+        let mut root_packs = with_ext(names, "pack").cloned().collect::<Vec<_>>();
+        root_packs.sort_by_key(|s| pack_sort_key(s));
+        for file in root_packs {
+            pack_sources.push((dir.join(&file), file));
+        }
+    }
+    ensure!(pack_sources.len() <= 128, "QLIE archive count budget");
     let mut mounts = Vec::new();
     let mut assets = std::collections::BTreeMap::new();
     let mut settings = None;
@@ -80,7 +91,6 @@ pub(super) fn detect(dir: &SourcePath, names: &[String], name: &str) -> Result<O
         parameters["basic"] = true.into();
     }
     cx.parameters.insert("qlie/pack".into(), parameters.clone());
-    let capability = dir.canonicalize()?;
     let resolver_root = capability.clone();
     cx.resolver = Some(Arc::new(move |name: &str| -> Result<Arc<dyn AssetReader>> {
         let path = crysirror_core::path::VfsPath::new(crysirror_core::path::Mount::Asset, name)
@@ -89,10 +99,10 @@ pub(super) fn detect(dir: &SourcePath, names: &[String], name: &str) -> Result<O
         ensure!(full.starts_with(&resolver_root), "QLIE key companion escapes game root");
         Ok(Arc::new(Reader(Mutex::new(crate::source_path::SourceFile::open(full)?))))
     }));
-    for file in files {
-        let full = root.join(&file).canonicalize()?;
+    for (candidate_path, relative_source) in pack_sources {
+        let full = candidate_path.canonicalize()?;
         ensure!(
-            full.starts_with(&root),
+            full.starts_with(&capability),
             "QLIE archive escapes capability root"
         );
         let source = Arc::new(Reader(Mutex::new(crate::source_path::SourceFile::open(
@@ -101,7 +111,7 @@ pub(super) fn detect(dir: &SourcePath, names: &[String], name: &str) -> Result<O
         if format.probe(source.as_ref())?.confidence == 0 {
             continue;
         }
-        cx.source_name = Some(if prefix.is_empty() { file.clone() } else { format!("{prefix}/{file}") });
+        cx.source_name = Some(relative_source.clone());
         let archive = format.open(source, &cx)?;
         for e in archive.entries() {
             let path = e.path.replace('\\', "/");
@@ -122,11 +132,7 @@ pub(super) fn detect(dir: &SourcePath, names: &[String], name: &str) -> Result<O
         }
         mounts.push(ArchiveMount {
             fallback: false,
-            source: if prefix.is_empty() {
-                file
-            } else {
-                format!("{prefix}/{file}")
-            },
+            source: relative_source,
             target: "".into(),
             options: json!({"format":"qlie/pack","profile":"game"}),
         });
@@ -150,6 +156,7 @@ pub(super) fn detect(dir: &SourcePath, names: &[String], name: &str) -> Result<O
         catalog_movies(dir, &movie, &mut assets)?;
     }
     let loose_overrides = catalog_loose_overrides(dir, names, &mut assets)?;
+    let loose_fonts = catalog_loose_fonts(dir, names, &capability)?;
     if let Some(actual) = assets.get("system/etc/game.txt") {
         if let Some(text) = read_loose_text(dir, &capability, actual)? {
             settings = Some(text);
@@ -183,20 +190,24 @@ pub(super) fn detect(dir: &SourcePath, names: &[String], name: &str) -> Result<O
         (1..=8192).contains(&width) && (1..=8192).contains(&height),
         "QLIE screen geometry"
     );
+    let mut proj = project(
+        name,
+        [width, height],
+        "qlie",
+        json!({
+            "script":"startup.s",
+            "assets":assets,
+            "canvas":[width,height],
+            "executable":executable,
+            "loose_overrides":loose_overrides,
+        }),
+    );
+    if !loose_fonts.is_empty() {
+        proj["fonts"] = json!(loose_fonts);
+    }
     Ok(Some(Plan {
         engine: "QLIE",
-        project: project(
-            name,
-            [width, height],
-            "qlie",
-            json!({
-                "script":"startup.s",
-                "assets":assets,
-                "canvas":[width,height],
-                "executable":executable,
-                "loose_overrides":loose_overrides,
-            }),
-        ),
+        project: proj,
         mounts,
         profiles: std::collections::BTreeMap::from([(
             "game".into(),
@@ -204,6 +215,115 @@ pub(super) fn detect(dir: &SourcePath, names: &[String], name: &str) -> Result<O
         )]),
         evidence: Vec::new(),
     }))
+}
+
+fn pack_sort_key(file: &str) -> (bool, u32, String) {
+    let lower = file.to_ascii_lowercase();
+    let number = lower
+        .strip_prefix("data")
+        .and_then(|rest| rest.strip_suffix(".pack"))
+        .and_then(|digits| digits.parse::<u32>().ok());
+    (number.is_none(), number.unwrap_or(0), lower)
+}
+
+fn safe_font_alias(stem: &str, index: usize, existing: &std::collections::BTreeMap<String, String>) -> String {
+    let mut alias = String::with_capacity(stem.len());
+    for b in stem.bytes() {
+        if b.is_ascii_alphanumeric() {
+            alias.push((b as char).to_ascii_lowercase());
+        } else if matches!(b, b'-' | b'_') {
+            alias.push(b as char);
+        } else if matches!(b, b' ' | b'.') {
+            alias.push('-');
+        }
+    }
+    let valid_base = !alias.is_empty()
+        && alias.len() <= 128
+        && alias != "default"
+        && !alias.starts_with("__font")
+        && alias
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+    let base = if valid_base {
+        alias
+    } else {
+        format!("qlie-patch-font-{index}")
+    };
+    if !existing.contains_key(&base) {
+        return base;
+    }
+    format!("qlie-patch-font-{index}")
+}
+
+fn catalog_loose_fonts(
+    dir: &SourcePath,
+    names: &[String],
+    capability: &SourcePath,
+) -> Result<std::collections::BTreeMap<String, String>> {
+    let mut candidates = Vec::new();
+    for entry_name in names {
+        if entry_name.starts_with('.') {
+            continue;
+        }
+        let lower = entry_name.to_ascii_lowercase();
+        if matches!(lower.as_str(), "font" | "fonts") {
+            let sub = dir.join(entry_name);
+            if let Ok(full_sub) = sub.canonicalize() {
+                if full_sub.starts_with(capability) && full_sub.is_dir() {
+                    if let Ok(sub_names) = listing(&full_sub) {
+                        for file in sub_names {
+                            candidates.push(format!("{entry_name}/{file}"));
+                        }
+                    }
+                }
+            }
+        } else {
+            candidates.push(entry_name.clone());
+        }
+    }
+    let mut fonts = std::collections::BTreeMap::new();
+    for relative in candidates {
+        if fonts.len() >= 8 {
+            break;
+        }
+        let lower = relative.to_ascii_lowercase();
+        if !lower.ends_with(".ttf") && !lower.ends_with(".otf") && !lower.ends_with(".ttc") {
+            continue;
+        }
+        let Ok(full) = dir.join(&relative).canonicalize() else {
+            continue;
+        };
+        if !full.starts_with(capability) {
+            continue;
+        }
+        let Ok(meta) = full.metadata() else {
+            continue;
+        };
+        if !meta.is_file() || meta.len() == 0 || meta.len() > 32 * 1024 * 1024 {
+            continue;
+        }
+        let Ok(mut file) = crate::source_path::SourceFile::open(full) else {
+            continue;
+        };
+        let mut header = [0u8; 4];
+        if std::io::Read::read_exact(&mut file, &mut header).is_err() {
+            continue;
+        }
+        if !matches!(&header, [0x00, 0x01, 0x00, 0x00] | b"OTTO" | b"ttcf" | b"true") {
+            continue;
+        }
+        let file_name = relative.rsplit('/').next().unwrap_or(&relative);
+        let stem = Path::new(file_name)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("");
+        if stem.is_empty() || stem.eq_ignore_ascii_case("default") || stem.to_ascii_lowercase().starts_with("__font") {
+            continue;
+        }
+        let alias = safe_font_alias(stem, fonts.len(), &fonts);
+        fonts.insert(alias, relative);
+    }
+    Ok(fonts)
 }
 
 fn catalog_movies(
@@ -570,5 +690,53 @@ mod tests {
         let source = SourcePath::local(p);
         let names = listing(&source).unwrap();
         assert_eq!(qlie_main_exe(&source, &names).as_deref(), Some("native_game.exe"));
+    }
+
+    #[test]
+    fn pack_sort_key_orders_data_numeric_before_named_and_handles_a_prefix() {
+        let mut names = vec![
+            "patch.pack",
+            "ata.pack",
+            "data10.pack",
+            "Data2.pack",
+            "data0.pack",
+            "a_extra.pack",
+        ];
+        names.sort_by_key(|s| pack_sort_key(s));
+        assert_eq!(
+            names,
+            vec![
+                "data0.pack",
+                "Data2.pack",
+                "data10.pack",
+                "a_extra.pack",
+                "ata.pack",
+                "patch.pack",
+            ]
+        );
+    }
+
+    #[test]
+    fn catalog_loose_fonts_registers_valid_headers_and_skips_invalid_or_default() {
+        let root = tempfile::tempdir().unwrap();
+        let p = root.path();
+        let capability = SourcePath::local(p).canonicalize().unwrap();
+        std::fs::create_dir_all(p.join("Fonts")).unwrap();
+        std::fs::write(p.join("default.ttf"), b"\x00\x01\x00\x00test").unwrap();
+        std::fs::write(p.join("CustomFont.otf"), b"OTTOtest").unwrap();
+        std::fs::write(p.join("Fonts/patch_sc.ttc"), b"ttf\0").unwrap(); // invalid header
+        std::fs::write(p.join("Fonts/PatchCJK.ttc"), b"ttcftest").unwrap();
+        std::fs::write(p.join("Fonts/中文字体.ttf"), b"\x00\x01\x00\x00cjk").unwrap();
+
+        let source = SourcePath::local(p);
+        let names = listing(&source).unwrap();
+        let fonts = catalog_loose_fonts(&source, &names, &capability).unwrap();
+        assert_eq!(fonts.get("customfont").map(String::as_str), Some("CustomFont.otf"));
+        assert!(!fonts.contains_key("default"));
+        assert!(!fonts.values().any(|v| v == "default.ttf"));
+        assert_eq!(fonts.get("patchcjk").map(String::as_str), Some("Fonts/PatchCJK.ttc"));
+        assert!(!fonts.values().any(|v| v.ends_with("patch_sc.ttc")));
+        assert!(fonts.values().any(|v| v.ends_with("中文字体.ttf")));
+        assert_eq!(fonts.len(), 3);
     }
 }

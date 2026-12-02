@@ -84,22 +84,44 @@ impl QlieVm {
         // 6CC2FC order: self path + name, the bare name, then \path prefixes.
         let source = m.source_code_path();
         let directory = source.rsplit_once('/').map(|v| v.0).unwrap_or("");
-        let mut candidates = vec![format!("{directory}/{name}"), name.to_owned()];
-        if directory.is_empty() {
-            candidates.remove(0);
-        }
-        if let Some(path) = self
+        let search_paths = self
             .objects
             .get(&Self::builtin("path", m.source_thread_kind()))
-        {
-            candidates.extend(path.lines.iter().map(|prefix| format!("{prefix}{name}")));
-        }
+            .map(|p| p.lines.as_slice())
+            .unwrap_or(&[]);
         let mut seen = BTreeSet::new();
-        Ok(candidates
-            .into_iter()
-            .filter_map(|candidate| crate::program::canonical(&candidate).ok())
-            .filter(|candidate| seen.insert(candidate.clone()))
-            .collect())
+        let mut out = Vec::new();
+        let mut push_variants = |n: &str| {
+            if !directory.is_empty() {
+                if let Ok(c) = crate::program::canonical(&format!("{directory}/{n}")) {
+                    if seen.insert(c.clone()) {
+                        out.push(c);
+                    }
+                }
+            }
+            if let Ok(c) = crate::program::canonical(n) {
+                if seen.insert(c.clone()) {
+                    out.push(c);
+                }
+            }
+            for prefix in search_paths {
+                if let Ok(c) = crate::program::canonical(&format!("{prefix}{n}")) {
+                    if seen.insert(c.clone()) {
+                        out.push(c);
+                    }
+                }
+            }
+        };
+        push_variants(name);
+        if !name.is_ascii() {
+            if let Some(gbk) = crate::program::gbk_filename(name) {
+                push_variants(&gbk);
+            }
+            if let Some(sjis) = crate::program::sjis_filename(name) {
+                push_variants(&sjis);
+            }
+        }
+        Ok(out)
     }
 
     pub(super) fn file_method(
@@ -204,10 +226,7 @@ impl QlieVm {
                                 let bytes =
                                     crysirror_resource::read_all(stream.as_ref(), LIMIT as u64)?;
                                 cancel.check()?;
-                                let text =
-                                    crysirror_resource::text_stream::decode_bom_or_shift_jis(
-                                        &bytes, LIMIT,
-                                    )?;
+                                let text = crate::program::decode_text(&bytes)?;
                                 let mut cursor =
                                     crysirror_resource::text_stream::LineCursor::default();
                                 cursor.reset(text, LIMIT * 3)?;
@@ -364,7 +383,7 @@ impl QlieVm {
                     let Some(bytes) = decode_list(bytes, mode, key) else {
                         return Ok(None);
                     };
-                    let text = crysirror_resource::text_stream::decode_bom_or_shift_jis(&bytes, LIMIT)?;
+                    let text = crate::program::decode_text(&bytes)?;
                     Ok(Some(vec![text]))
                 })?
             } else {

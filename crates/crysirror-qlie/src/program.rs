@@ -28,22 +28,168 @@ pub struct Program {
 }
 pub fn decode_text(bytes: &[u8]) -> Result<String> {
     ensure!(bytes.len() <= 16 * 1024 * 1024, "QLIE text size limit");
+    if let Some(rest) = bytes.strip_prefix(&[0xfe, 0xff]) {
+        ensure!(rest.len() % 2 == 0, "QLIE odd UTF16 source");
+        return String::from_utf16(
+            &rest
+                .chunks_exact(2)
+                .map(|p| u16::from_be_bytes([p[0], p[1]]))
+                .collect::<Vec<_>>(),
+        )
+        .context("QLIE UTF16 source");
+    }
     if bytes.starts_with(&[0xff, 0xfe]) || bytes.iter().take(512).any(|b| *b == 0) {
         let bytes = bytes.strip_prefix(&[0xff, 0xfe]).unwrap_or(bytes);
         ensure!(bytes.len() % 2 == 0, "QLIE odd UTF16 source");
-        String::from_utf16(
+        return String::from_utf16(
             &bytes
                 .chunks_exact(2)
                 .map(|p| u16::from_le_bytes([p[0], p[1]]))
                 .collect::<Vec<_>>(),
         )
-        .context("QLIE UTF16 source")
-    } else {
-        encoding_rs::SHIFT_JIS
-            .decode_without_bom_handling_and_without_replacement(bytes)
-            .map(|s| s.into_owned())
-            .context("QLIE CP932 source")
+        .context("QLIE UTF16 source");
     }
+    if let Some(rest) = bytes.strip_prefix(&[0xef, 0xbb, 0xbf]) {
+        return std::str::from_utf8(rest)
+            .map(str::to_owned)
+            .context("QLIE UTF-8 source");
+    }
+    if bytes.is_ascii() {
+        return Ok(String::from_utf8(bytes.to_vec()).unwrap());
+    }
+    if let Ok(text) = std::str::from_utf8(bytes) {
+        if is_plausible_unmarked_utf8(text) {
+            return Ok(text.to_owned());
+        }
+    }
+    let sjis = encoding_rs::SHIFT_JIS.decode_without_bom_handling_and_without_replacement(bytes);
+    let gbk = encoding_rs::GB18030.decode_without_bom_handling_and_without_replacement(bytes);
+    match (sjis, gbk) {
+        (Some(s), None) => Ok(s.into_owned()),
+        (None, Some(g)) => Ok(g.into_owned()),
+        (Some(s), Some(g)) => {
+            if score_gbk_bytes(bytes) > score_sjis_bytes(bytes) {
+                Ok(g.into_owned())
+            } else {
+                Ok(s.into_owned())
+            }
+        }
+        (None, None) => {
+            if !has_binary_control_bytes(bytes) {
+                let (s_text, _) = encoding_rs::SHIFT_JIS.decode_without_bom_handling(bytes);
+                let (g_text, _) = encoding_rs::GB18030.decode_without_bom_handling(bytes);
+                let count_stats = |t: &str| {
+                    let repl = t.chars().filter(|&c| c == '\u{FFFD}').count();
+                    let non_ascii = t.chars().filter(|&c| !c.is_ascii() && c != '\u{FFFD}').count();
+                    (repl, non_ascii)
+                };
+                let (s_repl, s_non_ascii) = count_stats(&s_text);
+                let (g_repl, g_non_ascii) = count_stats(&g_text);
+                let use_gbk = g_repl < s_repl
+                    || (g_repl == s_repl && score_gbk_bytes(bytes) > score_sjis_bytes(bytes));
+                let (enc, text, repl, non_ascii) = if use_gbk {
+                    ("GBK", g_text, g_repl, g_non_ascii)
+                } else {
+                    ("CP932", s_text, s_repl, s_non_ascii)
+                };
+                if non_ascii >= 16 && repl.saturating_mul(100) <= non_ascii {
+                    log::warn!(
+                        "QLIE decode_text: lossy {enc} fallback ({repl} replacement chars in {non_ascii} non-ASCII chars)"
+                    );
+                    return Ok(text.into_owned());
+                }
+            }
+            anyhow::bail!("QLIE text source is neither UTF-16, UTF-8, CP932, nor GBK")
+        }
+    }
+}
+
+fn is_plausible_unmarked_utf8(text: &str) -> bool {
+    let mut high_cjk_or_wide = 0usize;
+    let mut low_non_ascii = 0usize;
+    for c in text.chars() {
+        if c >= '\u{2000}' {
+            high_cjk_or_wide += 1;
+        } else if ('\u{0080}'..'\u{2000}').contains(&c) {
+            low_non_ascii += 1;
+        }
+    }
+    high_cjk_or_wide > 0 && high_cjk_or_wide >= low_non_ascii
+}
+
+fn has_binary_control_bytes(bytes: &[u8]) -> bool {
+    bytes
+        .iter()
+        .any(|&b| b < 0x20 && !matches!(b, b'\t' | b'\n' | b'\r' | 0x0c | 0x1a))
+}
+
+fn score_sjis_bytes(bytes: &[u8]) -> i64 {
+    let mut score = 0i64;
+    let mut i = 0;
+    while i < bytes.len() {
+        let b1 = bytes[i];
+        if b1 < 0x80 {
+            i += 1;
+        } else if (0xa1..=0xdf).contains(&b1) {
+            score -= 2;
+            i += 1;
+        } else if (matches!(b1, 0x81..=0x9f | 0xe0..=0xfc)) && i + 1 < bytes.len() {
+            let b2 = bytes[i + 1];
+            score += if b1 == 0x82 && (0x9f..=0xf1).contains(&b2) {
+                4
+            } else if b1 == 0x83 && (0x40..=0x96).contains(&b2) {
+                4
+            } else if b1 == 0x81 && (0x40..=0xac).contains(&b2) {
+                3
+            } else if b1 == 0x82 && (0x4f..=0x9a).contains(&b2) {
+                2
+            } else if (0x88..=0x97).contains(&b1) || (b1 == 0x98 && b2 <= 0x72) {
+                2
+            } else if (0x98..=0x9f).contains(&b1) || (0xe0..=0xea).contains(&b1) {
+                1
+            } else if b1 >= 0xed {
+                -1
+            } else {
+                1
+            };
+            i += 2;
+        } else {
+            score -= 4;
+            i += 1;
+        }
+    }
+    score
+}
+
+fn score_gbk_bytes(bytes: &[u8]) -> i64 {
+    let mut score = 0i64;
+    let mut i = 0;
+    while i < bytes.len() {
+        let b1 = bytes[i];
+        if b1 < 0x80 {
+            i += 1;
+        } else if (0x81..=0xfe).contains(&b1) && i + 1 < bytes.len() {
+            let b2 = bytes[i + 1];
+            if b2 < 0x40 || b2 == 0x7f || b2 == 0xff {
+                score -= 4;
+            } else if (0xb0..=0xd7).contains(&b1) && (0xa1..=0xfe).contains(&b2) {
+                score += 3;
+            } else if (0xa1..=0xa3).contains(&b1) && (0xa1..=0xfe).contains(&b2) {
+                score += 3;
+            } else if (0xa4..=0xa5).contains(&b1) && (0xa1..=0xf6).contains(&b2) {
+                score += 2;
+            } else if (0xd8..=0xf7).contains(&b1) && (0xa1..=0xfe).contains(&b2) {
+                score += 2;
+            } else if (0xa6..=0xaf).contains(&b1) && (0xa1..=0xfe).contains(&b2) {
+                score += 1;
+            }
+            i += 2;
+        } else {
+            score -= 4;
+            i += 1;
+        }
+    }
+    score
 }
 /// Chinese repacks often transcode loose (non-packed) filenames from CP932
 /// bytes to GBK while packed scripts keep the original names, leaving movie
@@ -56,6 +202,20 @@ pub fn gbk_filename(name: &str) -> Option<String> {
         return None;
     }
     let (decoded, _, _) = encoding_rs::GBK.decode(&bytes);
+    if decoded == name {
+        return None;
+    }
+    Some(decoded.into_owned())
+}
+/// Inverse of `gbk_filename` for localized scripts that reference filenames
+/// transcoded to GBK while base packs retain original CP932 names.
+pub fn sjis_filename(name: &str) -> Option<String> {
+    let (bytes, _, had_errors) = encoding_rs::GBK.encode(name);
+    if had_errors {
+        return None;
+    }
+    let decoded = encoding_rs::SHIFT_JIS
+        .decode_without_bom_handling_and_without_replacement(&bytes)?;
     if decoded == name {
         return None;
     }
@@ -326,5 +486,77 @@ impl Program {
         }
         ensure!(blocks.is_empty(), "QLIE unclosed block in {path}");
         Ok(p)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decode_text_handles_utf16_utf8_ascii_cp932_and_gbk() {
+        // UTF-16LE with and without BOM, and UTF-16BE with BOM
+        let mut utf16le_bom = vec![0xff, 0xfe];
+        let mut utf16le_nobom = Vec::new();
+        let mut utf16be_bom = vec![0xfe, 0xff];
+        for u in "テスト\n测试".encode_utf16() {
+            utf16le_bom.extend_from_slice(&u.to_le_bytes());
+            utf16le_nobom.extend_from_slice(&u.to_le_bytes());
+            utf16be_bom.extend_from_slice(&u.to_be_bytes());
+        }
+        assert_eq!(decode_text(&utf16le_bom).unwrap(), "テスト\n测试");
+        assert_eq!(decode_text(&utf16le_nobom).unwrap(), "テスト\n测试");
+        assert_eq!(decode_text(&utf16be_bom).unwrap(), "テスト\n测试");
+
+        // UTF-8 BOM, pure ASCII, and unmarked CJK UTF-8
+        assert_eq!(decode_text(b"\xef\xbb\xbfhello UTF-8").unwrap(), "hello UTF-8");
+        assert_eq!(decode_text(b"\\end\n").unwrap(), "\\end\n");
+        assert_eq!(
+            decode_text("日本語・中文テキスト。".as_bytes()).unwrap(),
+            "日本語・中文テキスト。"
+        );
+
+        // CP932 Japanese dialogue, pure-Kanji title, fullwidth font name, halfwidth katakana
+        for jp in [
+            "「こんにちは、テストです。」",
+            "魔導書",
+            "ＭＳ ゴシック",
+            "ﾃｽﾄ",
+        ] {
+            let (bytes, _, err) = encoding_rs::SHIFT_JIS.encode(jp);
+            assert!(!err);
+            assert_eq!(decode_text(&bytes).unwrap(), jp);
+        }
+
+        // GBK Chinese prose that is also byte-valid CP932 + short GBK words
+        for zh in [
+            "你好世界，这是中文测试。",
+            "中文",
+            "微软雅黑",
+            "宋体",
+            "一",
+        ] {
+            let (bytes, _, err) = encoding_rs::GB18030.encode(zh);
+            assert!(!err);
+            assert_eq!(decode_text(&bytes).unwrap(), zh, "failed on GBK {zh}");
+        }
+
+        // Long GBK text with a single stray invalid byte falls back cleanly via lossy decoder
+        let long_zh = "中文测试".repeat(30);
+        let (raw_long, _, _) = encoding_rs::GB18030.encode(&long_zh);
+        let mut raw_with_err = raw_long.into_owned();
+        raw_with_err.push(0xff);
+        assert!(decode_text(&raw_with_err).unwrap().starts_with(&long_zh));
+
+        // Short / binary bytes are rejected
+        assert!(decode_text(&[0xff, 0xff, 0x01, 0x02]).is_err());
+    }
+
+    #[test]
+    fn gbk_and_sjis_filename_transcoding_round_trips() {
+        assert_eq!(gbk_filename("ロゴ.ogv").as_deref(), Some("儘僑.ogv"));
+        assert_eq!(sjis_filename("儘僑.ogv").as_deref(), Some("ロゴ.ogv"));
+        assert_eq!(gbk_filename("plain.png"), None);
+        assert_eq!(sjis_filename("plain.png"), None);
     }
 }
