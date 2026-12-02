@@ -268,6 +268,28 @@ impl DiskVfs {
         list.push((point,provider));
         Ok(())
     }
+    /// Overlay a bounded set of known loose files ahead of existing mounts
+    /// without probing disk for non-member paths.
+    pub fn mount_loose_files(
+        &mut self,
+        client: ClientId,
+        files: impl IntoIterator<Item = String>,
+    ) -> Result<()> {
+        let mut set = std::collections::BTreeSet::new();
+        for path in files {
+            let canonical = VfsPath::new(Mount::Asset, &path)?;
+            if canonical.relative() != path {
+                return Err(Error::Invalid("loose override path must be canonical"));
+            }
+            set.insert(path);
+        }
+        if set.is_empty() {
+            return Ok(());
+        }
+        let mount = self.mounts.get(&client).ok_or(Error::NotFound)?;
+        let asset = mount.asset.try_clone().map_err(io)?;
+        self.mount_provider(client, "", Arc::new(fallback::LooseFiles::new(asset, set)))
+    }
     /// A thread-safe handle with this client's authority only (ADR 0008).
     /// Later provider mounts are visible to existing handles on their next
     /// operation; an already opened reader retains its original data source.

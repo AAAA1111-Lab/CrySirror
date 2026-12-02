@@ -2702,6 +2702,19 @@ impl Runtime {
         self.physics.invalidate_client(client.0);
         Ok(())
     }
+    /// Overlay known loose files ahead of existing mounts with zero disk probing
+    /// for non-member paths.
+    pub fn mount_loose_files(
+        &mut self,
+        client: ClientId,
+        files: impl IntoIterator<Item = String>,
+    ) -> Result<()> {
+        core(self.host.fs.mount_loose_files(client, files))?;
+        self.assets
+            .refresh_storage(client, core(self.host.fs.storage(client))?)?;
+        self.physics.invalidate_client(client.0);
+        Ok(())
+    }
     pub fn all_halted(&self) -> bool {
         !self.native_restores.any_active() && !self.host.native_restore_requests.any_active()
             && self.sessions.iter().all(|s| s.yielded == VmYield::Halted)

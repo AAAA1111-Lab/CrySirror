@@ -69,6 +69,20 @@ impl RuntimeStorage {
             "mounting fallback providers on injected storage",
         ))
     }
+    pub fn mount_loose_files(
+        &mut self,
+        client: ClientId,
+        files: impl IntoIterator<Item = String>,
+    ) -> Result<()> {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(disk) = &mut self.disk {
+            return disk.mount_loose_files(client, files);
+        }
+        let _ = (self.storage(client)?, files.into_iter().count());
+        Err(Error::Unsupported(
+            "mounting loose files on injected storage",
+        ))
+    }
     pub fn provider_mounts(&self, client: ClientId) -> Vec<(String, &'static str)> {
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(disk) = &self.disk {

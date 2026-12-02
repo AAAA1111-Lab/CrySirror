@@ -121,7 +121,7 @@ pub(super) fn detect(dir: &SourcePath, names: &[String], name: &str) -> Result<O
             }
         }
         mounts.push(ArchiveMount {
-            fallback: true,
+            fallback: false,
             source: if prefix.is_empty() {
                 file
             } else {
@@ -131,10 +131,6 @@ pub(super) fn detect(dir: &SourcePath, names: &[String], name: &str) -> Result<O
             options: json!({"format":"qlie/pack","profile":"game"}),
         });
     }
-    // `mount_provider` (fallback: false) prepends (LIFO), whereas
-    // `mount_fallback_provider` (fallback: true) appends (FIFO). Reversing keeps
-    // `loose > patch > data15 > ... > data0` priority intact.
-    mounts.reverse();
     if mounts.is_empty() {
         return Ok(None);
     }
@@ -153,7 +149,7 @@ pub(super) fn detect(dir: &SourcePath, names: &[String], name: &str) -> Result<O
     for movie in movie_dirs {
         catalog_movies(dir, &movie, &mut assets)?;
     }
-    catalog_loose_overrides(dir, names, &mut assets)?;
+    let loose_overrides = catalog_loose_overrides(dir, names, &mut assets)?;
     if let Some(actual) = assets.get("system/etc/game.txt") {
         if let Some(text) = read_loose_text(dir, &capability, actual)? {
             settings = Some(text);
@@ -193,7 +189,13 @@ pub(super) fn detect(dir: &SourcePath, names: &[String], name: &str) -> Result<O
             name,
             [width, height],
             "qlie",
-            json!({"script":"startup.s","assets":assets,"canvas":[width,height],"executable":main_exe(dir,names)}),
+            json!({
+                "script":"startup.s",
+                "assets":assets,
+                "canvas":[width,height],
+                "executable":main_exe(dir,names),
+                "loose_overrides":loose_overrides,
+            }),
         ),
         mounts,
         profiles: std::collections::BTreeMap::from([(
@@ -246,7 +248,7 @@ fn catalog_loose_overrides(
     dir: &SourcePath,
     names: &[String],
     assets: &mut std::collections::BTreeMap<String, String>,
-) -> Result<()> {
+) -> Result<Vec<String>> {
     let capability = dir.canonicalize()?;
     let mut visited = std::collections::BTreeSet::new();
     let mut files = std::collections::BTreeMap::new();
@@ -318,11 +320,14 @@ fn catalog_loose_overrides(
             }
         }
     }
+    let mut loose = Vec::with_capacity(files.len());
     for (logical, actual) in files {
         ensure!(assets.len() < 65536, "QLIE resource catalog limit");
+        loose.push(actual.clone());
         assets.insert(logical, actual);
     }
-    Ok(())
+    loose.sort();
+    Ok(loose)
 }
 
 fn read_loose_text(
@@ -352,6 +357,7 @@ mod tests {
     use super::*;
     use crysirror_core::{
         path::{Mount, VfsPath},
+        service::ClientStorage,
         state::ClientId,
         vfs::MemoryProvider,
     };
@@ -386,7 +392,15 @@ mod tests {
             ),
             ("startup.s".to_owned(), "Startup.s".to_owned()),
         ]);
-        catalog_loose_overrides(&source, &names, &mut assets).unwrap();
+        let loose = catalog_loose_overrides(&source, &names, &mut assets).unwrap();
+        assert_eq!(
+            loose,
+            vec![
+                "script/dvdmediacheck/list.txt",
+                "script/patch.s",
+                "startup.s",
+            ]
+        );
 
         assert_eq!(
             assets.get("script/dvdmediacheck/list.txt").map(String::as_str),
@@ -411,7 +425,7 @@ mod tests {
     }
 
     #[test]
-    fn fallback_mount_order_prefers_loose_then_higher_pack_then_lower_pack() {
+    fn loose_files_overlay_prefers_loose_then_higher_pack_then_lower_pack() {
         let assets_dir = tempfile::tempdir().unwrap();
         let state_dir = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(assets_dir.path().join("script/dvdmediacheck")).unwrap();
@@ -429,14 +443,20 @@ mod tests {
         data1.insert("script/dvdmediacheck/list.txt", b"pack1".to_vec()).unwrap();
         data1.insert("shared.txt", b"from_pack1".to_vec()).unwrap();
 
-        // Mount reversed (higher pack first) via mount_fallback_provider (FIFO).
-        fs.mount_fallback_provider(ClientId(1), "", Arc::new(data1)).unwrap();
-        fs.mount_fallback_provider(ClientId(1), "", Arc::new(data0)).unwrap();
+        // Mount data0 then data1 via normal mount_provider (LIFO), then LooseFiles on top.
+        fs.mount_provider(ClientId(1), "", Arc::new(data0)).unwrap();
+        fs.mount_provider(ClientId(1), "", Arc::new(data1)).unwrap();
+        fs.mount_loose_files(
+            ClientId(1),
+            vec!["script/dvdmediacheck/list.txt".to_owned()],
+        )
+        .unwrap();
 
         let storage = fs.storage(ClientId(1)).unwrap();
         let list_path = VfsPath::new(Mount::Asset, "script/dvdmediacheck/list.txt").unwrap();
         assert!(storage.read(&list_path).unwrap().is_empty());
         assert_eq!(storage.open_asset(&list_path).unwrap().len().unwrap(), 0);
+        assert!(storage.serving_container(&list_path).is_none());
         assert_eq!(
             storage.read(&VfsPath::new(Mount::Asset, "shared.txt").unwrap()).unwrap(),
             b"from_pack1"
@@ -444,6 +464,10 @@ mod tests {
         assert_eq!(
             storage.read(&VfsPath::new(Mount::Asset, "only0.txt").unwrap()).unwrap(),
             b"only0"
+        );
+        assert_eq!(
+            storage.metadata(Mount::Asset, "script/nonexistent.txt").unwrap(),
+            None
         );
     }
 }
