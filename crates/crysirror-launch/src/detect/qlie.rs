@@ -117,7 +117,7 @@ pub(super) fn detect(dir: &SourcePath, names: &[String], name: &str) -> Result<O
             let path = e.path.replace('\\', "/");
             let logical = crysirror_qlie::program::canonical(&path)?;
             ensure!(assets.len() < 65536, "QLIE resource catalog limit");
-            assets.insert(logical.clone(), path);
+            insert_asset_with_encoding_aliases(&mut assets, logical.clone(), path);
             if logical == "system/etc/game.txt" {
                 settings = Some(crysirror_qlie::program::decode_text(
                     &crysirror_resource::read_all(archive.open(e.id, &cx)?.as_ref(), 65536)?,
@@ -136,6 +136,59 @@ pub(super) fn detect(dir: &SourcePath, names: &[String], name: &str) -> Result<O
             target: "".into(),
             options: json!({"format":"qlie/pack","profile":"game"}),
         });
+    }
+    if let Some(evb_format) = crysirror_formats_arc::legacy_archive("evb/container") {
+        let mut evb_candidates: Vec<String> = with_ext(names, "exe")
+            .filter(|n| !is_tool_exe(n))
+            .chain(with_ext(names, "evb"))
+            .cloned()
+            .collect();
+        evb_candidates.sort_by_key(|s| s.to_ascii_lowercase());
+        for file in evb_candidates {
+            let full = dir.join(&file).canonicalize()?;
+            ensure!(
+                full.starts_with(&capability),
+                "QLIE EVB container escapes capability root"
+            );
+            let source = Arc::new(Reader(Mutex::new(crate::source_path::SourceFile::open(
+                full,
+            )?)));
+            if evb_format.probe(source.as_ref())?.confidence == 0 {
+                continue;
+            }
+            cx.source_name = Some(file.clone());
+            let archive = evb_format.open(source, &cx)?;
+            for e in archive.entries() {
+                let path = e.path.replace('\\', "/");
+                let lower = path.to_ascii_lowercase();
+                if [".exe", ".dll", ".bat", ".cmd", ".pdb", ".rar", ".zip", ".7z"]
+                    .iter()
+                    .any(|ext| lower.ends_with(ext))
+                {
+                    continue;
+                }
+                let Ok(logical) = crysirror_qlie::program::canonical(&path) else {
+                    continue;
+                };
+                ensure!(assets.len() < 65536, "QLIE resource catalog limit");
+                insert_asset_with_encoding_aliases(&mut assets, logical.clone(), path);
+                if logical == "system/etc/game.txt" {
+                    settings = Some(crysirror_qlie::program::decode_text(
+                        &crysirror_resource::read_all(archive.open(e.id, &cx)?.as_ref(), 65536)?,
+                    )?);
+                } else if logical == "system/etc/game.dat" {
+                    legacy_settings = Some(crysirror_qlie::program::decode_text(
+                        &crysirror_resource::read_all(archive.open(e.id, &cx)?.as_ref(), 65536)?,
+                    )?);
+                }
+            }
+            mounts.push(ArchiveMount {
+                fallback: false,
+                source: file,
+                target: "".into(),
+                options: json!({"format":"evb/container","profile":"game"}),
+            });
+        }
     }
     if mounts.is_empty() {
         return Ok(None);
@@ -444,10 +497,33 @@ fn catalog_loose_overrides(
     for (logical, actual) in files {
         ensure!(assets.len() < 65536, "QLIE resource catalog limit");
         loose.push(actual.clone());
-        assets.insert(logical, actual);
+        insert_asset_with_encoding_aliases(assets, logical, actual);
     }
     loose.sort();
     Ok(loose)
+}
+
+fn insert_asset_with_encoding_aliases(
+    assets: &mut std::collections::BTreeMap<String, String>,
+    logical: String,
+    actual: String,
+) {
+    if !logical.is_ascii() {
+        for alt in [
+            crysirror_qlie::program::sjis_filename(&logical),
+            crysirror_qlie::program::gbk_filename(&logical),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if let Ok(alt_key) = crysirror_qlie::program::canonical(&alt) {
+                if alt_key != logical && assets.contains_key(&alt_key) {
+                    assets.insert(alt_key, actual.clone());
+                }
+            }
+        }
+    }
+    assets.insert(logical, actual);
 }
 
 fn read_loose_text(
@@ -518,6 +594,25 @@ fn has_qlie_icon_key(dir: &SourcePath, capability: &SourcePath, name: &str) -> b
     })
 }
 
+fn is_evb_exe(dir: &SourcePath, capability: &SourcePath, name: &str) -> bool {
+    let Some(evb_format) = crysirror_formats_arc::legacy_archive("evb/container") else {
+        return false;
+    };
+    let Ok(full) = dir.join(name).canonicalize() else {
+        return false;
+    };
+    if !full.starts_with(capability) {
+        return false;
+    }
+    let Ok(file) = crate::source_path::SourceFile::open(full) else {
+        return false;
+    };
+    let source = Reader(Mutex::new(file));
+    evb_format
+        .probe(&source)
+        .is_ok_and(|probe| probe.confidence > 0)
+}
+
 fn qlie_main_exe(dir: &SourcePath, names: &[String]) -> Option<String> {
     let exes: Vec<&String> = with_ext(names, "exe")
         .filter(|n| !is_tool_exe(n))
@@ -541,8 +636,12 @@ fn qlie_main_exe(dir: &SourcePath, names: &[String]) -> Option<String> {
     if let Ok(capability) = dir.canonicalize() {
         if let Some((best, _)) = sized
             .iter()
-            .filter(|(n, len)| *len <= max_pe && has_qlie_icon_key(dir, &capability, n))
-            .max_by_key(|(_, len)| *len)
+            .filter(|(n, len)| {
+                *len <= max_pe
+                    && !is_evb_exe(dir, &capability, n)
+                    && has_qlie_icon_key(dir, &capability, n)
+            })
+            .min_by_key(|(_, len)| *len)
         {
             return Some(best.clone());
         }
@@ -738,5 +837,26 @@ mod tests {
         assert!(!fonts.values().any(|v| v.ends_with("patch_sc.ttc")));
         assert!(fonts.values().any(|v| v.ends_with("中文字体.ttf")));
         assert_eq!(fonts.len(), 3);
+    }
+
+    #[test]
+    fn insert_asset_with_encoding_aliases_overrides_cp932_entry_with_gbk_mojibake_overlay() {
+        let mut assets = std::collections::BTreeMap::from([(
+            "scenario/本編/w00_op_01.s".to_owned(),
+            "scenario/本編/w00_op_01.s".to_owned(),
+        )]);
+        insert_asset_with_encoding_aliases(
+            &mut assets,
+            "scenario/杮曇/w00_op_01.s".to_owned(),
+            "scenario/杮曇/w00_op_01.s".to_owned(),
+        );
+        assert_eq!(
+            assets.get("scenario/本編/w00_op_01.s").map(String::as_str),
+            Some("scenario/杮曇/w00_op_01.s")
+        );
+        assert_eq!(
+            assets.get("scenario/杮曇/w00_op_01.s").map(String::as_str),
+            Some("scenario/杮曇/w00_op_01.s")
+        );
     }
 }
