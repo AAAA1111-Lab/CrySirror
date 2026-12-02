@@ -61,7 +61,7 @@ pub(super) fn detect(dir: &SourcePath, names: &[String], name: &str) -> Result<O
     // Key companions remain scoped resources, not bytes serialized into the
     // launch plan. The same profile is retained by every runtime mount.
     let mut parameters = json!({});
-    let executable = main_exe(dir, names);
+    let executable = qlie_main_exe(dir, names);
     if let Some(executable) = &executable {
         parameters["executable"] = executable.clone().into();
     }
@@ -193,7 +193,7 @@ pub(super) fn detect(dir: &SourcePath, names: &[String], name: &str) -> Result<O
                 "script":"startup.s",
                 "assets":assets,
                 "canvas":[width,height],
-                "executable":main_exe(dir,names),
+                "executable":executable,
                 "loose_overrides":loose_overrides,
             }),
         ),
@@ -352,6 +352,91 @@ fn read_loose_text(
     )?))
 }
 
+fn is_tool_exe(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    [
+        "support", "setup", "config", "uninst", "launcher", "update", "crash",
+    ]
+    .iter()
+    .any(|t| lower.contains(t))
+}
+
+fn has_qlie_icon_key(dir: &SourcePath, capability: &SourcePath, name: &str) -> bool {
+    let Ok(full) = dir.join(name).canonicalize() else {
+        return false;
+    };
+    if !full.starts_with(capability) {
+        return false;
+    }
+    let Ok(file) = crate::source_path::SourceFile::open(full) else {
+        return false;
+    };
+    let source = Reader(Mutex::new(file));
+    let Ok(bytes) = crysirror_resource::read_all(
+        &source,
+        crysirror_resource::pe::MAX_PE_BYTES as u64,
+    ) else {
+        return false;
+    };
+    let Ok(pe) = crysirror_resource::pe::PeData::parse(&bytes) else {
+        return false;
+    };
+    let Ok(resources) = pe.raw_resources(
+        &crysirror_resource::pe::PeResourceName::Id(10),
+        &|| Ok(()),
+    ) else {
+        return false;
+    };
+    const COMPONENT: &[u8] = b"\x06TImage\x0cIconKeyImage";
+    resources.into_iter().any(|r| {
+        matches!(
+            r.name,
+            crysirror_resource::pe::PeResourceName::Name(ref n)
+                if n.eq_ignore_ascii_case("TFORM1")
+        ) && r.bytes.starts_with(b"TPF0")
+            && r.bytes.windows(COMPONENT.len()).any(|w| w == COMPONENT)
+    })
+}
+
+fn qlie_main_exe(dir: &SourcePath, names: &[String]) -> Option<String> {
+    let exes: Vec<&String> = with_ext(names, "exe")
+        .filter(|n| !is_tool_exe(n))
+        .collect();
+    if let Some(e) = exes.iter().find(|e| {
+        find(names, &format!("{e}.sig")).is_some() || find(names, &format!("{e}.emb")).is_some()
+    }) {
+        return Some((*e).clone());
+    }
+    if exes.len() <= 1 {
+        return exes.first().map(|e| (*e).clone());
+    }
+    let sized: Vec<(String, u64)> = exes
+        .into_iter()
+        .map(|e| {
+            let len = dir.join(e).metadata().map(|m| m.len()).unwrap_or(0);
+            (e.clone(), len)
+        })
+        .collect();
+    let max_pe = crysirror_resource::pe::MAX_PE_BYTES as u64;
+    if let Ok(capability) = dir.canonicalize() {
+        if let Some((best, _)) = sized
+            .iter()
+            .filter(|(n, len)| *len <= max_pe && has_qlie_icon_key(dir, &capability, n))
+            .max_by_key(|(_, len)| *len)
+        {
+            return Some(best.clone());
+        }
+    }
+    if let Some((best, _)) = sized
+        .iter()
+        .filter(|(_, len)| *len <= max_pe)
+        .max_by_key(|(_, len)| *len)
+    {
+        return Some(best.clone());
+    }
+    sized.into_iter().max_by_key(|(_, len)| *len).map(|(n, _)| n)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -469,5 +554,21 @@ mod tests {
             storage.metadata(Mount::Asset, "script/nonexistent.txt").unwrap(),
             None
         );
+    }
+
+    #[test]
+    fn qlie_main_exe_skips_oversized_packed_exe_and_prefers_in_budget_candidate() {
+        let root = tempfile::tempdir().unwrap();
+        let p = root.path();
+        std::fs::write(p.join("native_game.exe"), vec![0u8; 1000]).unwrap();
+        let oversized = std::fs::File::create(p.join("packed_cn.exe")).unwrap();
+        oversized
+            .set_len(crysirror_resource::pe::MAX_PE_BYTES as u64 + 1024)
+            .unwrap();
+        std::fs::write(p.join("UnInstall.exe"), vec![0u8; 2000]).unwrap();
+
+        let source = SourcePath::local(p);
+        let names = listing(&source).unwrap();
+        assert_eq!(qlie_main_exe(&source, &names).as_deref(), Some("native_game.exe"));
     }
 }
