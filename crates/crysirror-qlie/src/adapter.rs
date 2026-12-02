@@ -300,6 +300,26 @@ pub struct QlieVm {
     rule_preparation: rule_prepare::RulePreparation,
     colour_flash: bool,
 }
+fn valid_asset_catalog_mapping(logical: &str, actual: &str) -> Result<bool> {
+    let canonical_actual = crate::program::canonical(actual)?;
+    if canonical_actual == logical {
+        return Ok(true);
+    }
+    if !canonical_actual.is_ascii() {
+        for alt in [
+            crate::program::sjis_filename(&canonical_actual),
+            crate::program::gbk_filename(&canonical_actual),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if crate::program::canonical(&alt).ok().as_deref() == Some(logical) {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
 impl QlieVm {
     pub fn new(client: ClientId, config: Config) -> Result<Self> {
         ensure!(
@@ -313,7 +333,7 @@ impl QlieVm {
         VfsPath::new(Mount::Asset, &config.script)?;
         for (path, value) in &config.assets {
             ensure!(
-                crate::program::canonical(value)? == *path,
+                valid_asset_catalog_mapping(path, value)?,
                 "QLIE resource catalog key"
             );
             VfsPath::new(Mount::Asset, value)?;
@@ -1634,5 +1654,18 @@ mod dispatch_slot_tests {
     fn frame_event_keeps_its_millisecond_cadence() {
         assert!(dispatch_slot_open(false, false));
         assert!(!dispatch_slot_open(false, true));
+    }
+
+    #[test]
+    fn valid_asset_catalog_mapping_accepts_canonical_and_encoding_aliases_only() {
+        use super::valid_asset_catalog_mapping;
+        assert!(valid_asset_catalog_mapping("startup.s", "Startup.s").unwrap());
+        assert!(valid_asset_catalog_mapping(
+            "scenario/本編/w00_op_01.s",
+            "scenario/杮曇/w00_op_01.s"
+        )
+        .unwrap());
+        assert!(valid_asset_catalog_mapping("movie/儘僑.ogv", "Movie/ロゴ.ogv").unwrap());
+        assert!(!valid_asset_catalog_mapping("a.s", "b.s").unwrap());
     }
 }
