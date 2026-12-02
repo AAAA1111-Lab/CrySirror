@@ -207,6 +207,8 @@ fn glyphs(h: &dyn HostServices, message: &mut Message, text: &str) -> Result<()>
                     '「' => Some(['「', '」']),
                     '（' => Some(['（', '）']),
                     '『' => Some(['『', '』']),
+                    '“' => Some(['“', '”']),
+                    '‘' => Some(['‘', '’']),
                     _ => None,
                 })
                 .collect()
