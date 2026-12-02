@@ -381,6 +381,7 @@ pub(super) fn parse_save_body(bytes: &[u8], key: u32) -> Result<Option<ParsedSav
     Ok(Some(ParsedSave { state }))
 }
 /// Objects whose resources and engine layers are being rebuilt after load.
+#[derive(Default)]
 pub(super) struct Rebuild {
     pending: std::collections::VecDeque<(String, Phase)>,
     /// Fields that load_image's native reset discards, reinstated after it.
@@ -1196,6 +1197,18 @@ impl QlieVm {
             .checked_add(1)
             .context("QLIE layer identity exhausted")?;
         Ok(layer)
+    }
+    /// Cancel an unfinished save rebuild and clear any pending preparation flags.
+    pub(super) fn cancel_rebuild(&mut self) {
+        if let Some(rebuild) = self.rebuild.take() {
+            for (id, _) in rebuild.pending {
+                if let Some(o) = self.objects.get_mut(&id) {
+                    o.preparing = false;
+                }
+            }
+            self.load = None;
+            self.image_job = None;
+        }
     }
     /// Rebuild restored objects through the same resumable resource paths
     /// their native methods use. Done once every object is presented; Failed

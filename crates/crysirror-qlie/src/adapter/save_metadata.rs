@@ -463,11 +463,15 @@ impl QlieVm {
         if job.owner == owner {
             return Ok(());
         }
+        let was_rebuild = matches!(job.phase, SavePhase::Rebuild);
         let had_thumbnail = matches!(
             &job.phase,
             SavePhase::Prepare(prepare) if prepare.thumbnail_job.is_some()
         );
         self.save_job = None;
+        if was_rebuild {
+            self.cancel_rebuild();
+        }
         if had_thumbnail {
             self.end_thumbnail(h)?;
         }
