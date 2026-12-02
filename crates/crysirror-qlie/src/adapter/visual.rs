@@ -73,6 +73,17 @@ impl QlieVm {
             .context("QLIE game-thread capture extension")?;
         let priority = crate::expression::parse_integer(priority)
             .context("QLIE game-thread capture priority")?;
+        if self
+            .thread_image
+            .as_ref()
+            .is_some_and(|(owner, _, _)| owner != id)
+        {
+            let (old_owner, old_canvas, _) = self.thread_image.take().unwrap();
+            if let Some(o) = self.objects.get_mut(&old_owner) {
+                o.preparing = false;
+            }
+            self.submit(h, json!({"canvases":[{"op":"destroy","id":old_canvas}]}))?;
+        }
         if self.thread_image.is_none() {
             let mut object = self
                 .objects
@@ -157,7 +168,24 @@ impl QlieVm {
         if is_movie_path(path) {
             return self.load_video_image(h, id, path);
         }
-        if !self.objects[id].preparing {
+        let job_key = format!("load:{id}:{path}");
+        let continuing = self.objects[id].preparing
+            && self.objects[id].asset.as_deref() == Some(path)
+            && self.objects[id].media.is_none()
+            && (self
+                .load
+                .as_ref()
+                .is_some_and(|(expected, _)| expected == path)
+                || (self.load.is_none()
+                    && self
+                        .image_job
+                        .as_ref()
+                        .is_some_and(|(key, _)| key == &job_key)
+                    && (self.objects[id].pending_blob.is_some()
+                        || self.objects[id].bundle.is_some())));
+        if !continuing {
+            self.load = None;
+            self.image_job = None;
             let mut old = self.objects.remove(id).unwrap();
             let mut generator = old.generator.take();
             if let Some(group) = &mut generator {
@@ -218,7 +246,7 @@ impl QlieVm {
         }
         loop {
             let index = self.objects[id].images.len();
-            if let Some(job) = &mut self.image_job {
+            if let Some((_, job)) = &mut self.image_job {
                 match job.poll()? {
                     ImageProcessState::Pending => return Ok(false),
                     ImageProcessState::Failed(e) => bail!("QLIE shared image decode: {e}"),
@@ -271,12 +299,20 @@ impl QlieVm {
                 o.images.push(None);
                 continue;
             }
-            self.image_job = Some(h.image_metadata(self.client)?.begin_encoded(&name, bytes)?);
+            self.image_job = Some((
+                job_key.clone(),
+                h.image_metadata(self.client)?.begin_encoded(&name, bytes)?,
+            ));
             return Ok(false);
         }
     }
     fn load_video_image(&mut self, h: &mut dyn HostServices, id: &str, path: &str) -> Result<bool> {
-        if !self.objects[id].preparing {
+        let continuing = self.objects[id].preparing
+            && self.objects[id].asset.as_deref() == Some(path)
+            && self.objects[id].media.is_some();
+        if !continuing {
+            self.load = None;
+            self.image_job = None;
             let mut old = self.objects.remove(id).unwrap();
             let mut generator = old.generator.take();
             if let Some(group) = &mut generator {
@@ -431,7 +467,22 @@ impl QlieVm {
             }
             return Ok(true);
         }
+        let job_key = format!("replace:{id}:{index}:{path}");
+        if self
+            .image_job
+            .as_ref()
+            .is_some_and(|(k, _)| k != &job_key)
+        {
+            self.image_job = None;
+        }
         if self.image_job.is_none() {
+            if self
+                .load
+                .as_ref()
+                .is_some_and(|(expected, _)| expected != path)
+            {
+                self.load = None;
+            }
             if self.load.is_none() {
                 let storage = h.storage(self.client)?;
                 let client = self.client;
@@ -493,9 +544,12 @@ impl QlieVm {
                 );
                 return Ok(true);
             }
-            self.image_job = Some(h.image_metadata(self.client)?.begin_encoded(path, bytes)?);
+            self.image_job = Some((
+                job_key,
+                h.image_metadata(self.client)?.begin_encoded(path, bytes)?,
+            ));
         }
-        match self.image_job.as_mut().unwrap().poll()? {
+        match self.image_job.as_mut().unwrap().1.poll()? {
             ImageProcessState::Pending => Ok(false),
             ImageProcessState::Failed(e) => bail!("QLIE replacement image: {e}"),
             ImageProcessState::Ready(image) => {
@@ -1087,5 +1141,224 @@ impl QlieVm {
             }
         }
         super::render::update(self, h).context("QLIE object presentation")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crysirror_core::{
+        image_processing::{ImageJob, ImageProcess, ImageProcessState, RgbaImage},
+        path::{Mount, VfsPath},
+        service::{
+            AudioRequest, ClientStorage, FileSystem, ImageMetadata, LogReceipt, MemoryAssetReader,
+            StorageMetadata, UploadedImage,
+        },
+        Error, Result as CoreResult,
+    };
+    use std::sync::Mutex;
+
+    struct MemStorage {
+        files: Mutex<BTreeMap<String, Vec<u8>>>,
+    }
+    impl ClientStorage for MemStorage {
+        fn read(&self, path: &VfsPath) -> CoreResult<Vec<u8>> {
+            self.files
+                .lock()
+                .unwrap()
+                .get(path.relative())
+                .cloned()
+                .ok_or(Error::NotFound)
+        }
+        fn open_asset(&self, path: &VfsPath) -> CoreResult<Arc<dyn crysirror_core::service::AssetReader>> {
+            let bytes = self.read(path)?;
+            Ok(Arc::new(MemoryAssetReader(bytes.into())))
+        }
+        fn write_atomic(&self, _: &VfsPath, _: &[u8]) -> CoreResult<()> {
+            Err(Error::Unsupported("read-only test storage"))
+        }
+        fn remove(&self, _: &VfsPath) -> CoreResult<()> {
+            Err(Error::Unsupported("read-only test storage"))
+        }
+        fn list(&self, _: Mount, _: &str) -> CoreResult<Vec<String>> {
+            Ok(self.files.lock().unwrap().keys().cloned().collect())
+        }
+        fn metadata(&self, _: Mount, relative: &str) -> CoreResult<Option<StorageMetadata>> {
+            let files = self.files.lock().unwrap();
+            Ok(files.get(relative).map(|b| StorageMetadata {
+                is_directory: false,
+                size: Some(b.len() as u64),
+                created_ms: None,
+                modified_ms: None,
+                accessed_ms: None,
+            }))
+        }
+    }
+
+    struct ReadyJob {
+        client: ClientId,
+        polls: u32,
+    }
+    impl ImageProcess for ReadyJob {
+        fn poll(&mut self) -> CoreResult<ImageProcessState> {
+            self.polls += 1;
+            if self.polls == 1 {
+                return Ok(ImageProcessState::Pending);
+            }
+            let img = RgbaImage::new(self.client, [1, 1], Arc::from([255u8, 255, 255, 255]))?;
+            Ok(ImageProcessState::Ready(Arc::new(img)))
+        }
+    }
+
+    struct StubImageMetadata {
+        client: ClientId,
+    }
+    impl ImageMetadata for StubImageMetadata {
+        fn size(&self, _asset: &str) -> CoreResult<[u32; 2]> {
+            Ok([1, 1])
+        }
+        fn begin_encoded(&self, _name: &str, _bytes: Arc<[u8]>) -> CoreResult<ImageJob> {
+            Ok(Box::new(ReadyJob {
+                client: self.client,
+                polls: 0,
+            }))
+        }
+    }
+
+    struct VisualTestHost {
+        storage: Arc<MemStorage>,
+    }
+    impl FileSystem for VisualTestHost {
+        fn read(&mut self, _: ClientId, _: &VfsPath) -> CoreResult<Vec<u8>> {
+            Err(Error::NotFound)
+        }
+        fn write_atomic(&mut self, _: ClientId, _: &VfsPath, _: &[u8]) -> CoreResult<()> {
+            Ok(())
+        }
+    }
+    impl HostServices for VisualTestHost {
+        fn now_ms(&self) -> u64 {
+            100
+        }
+        fn submit(&mut self, _: ClientId, _: &[crysirror_core::state::Command]) -> CoreResult<()> {
+            Ok(())
+        }
+        fn submit_audio(&mut self, _: ClientId, _: AudioRequest) -> CoreResult<()> {
+            Ok(())
+        }
+        fn storage(&mut self, _: ClientId) -> CoreResult<Arc<dyn ClientStorage>> {
+            Ok(self.storage.clone())
+        }
+        fn append_log(&mut self, client: ClientId, _: &str) -> CoreResult<LogReceipt> {
+            Ok(LogReceipt {
+                client,
+                sequence: 1,
+            })
+        }
+        fn image_metadata(&mut self, client: ClientId) -> CoreResult<Arc<dyn ImageMetadata>> {
+            Ok(Arc::new(StubImageMetadata { client }))
+        }
+        fn publish_image_resource(
+            &mut self,
+            _: ClientId,
+            id: u32,
+            image: Arc<dyn crysirror_core::image_processing::ImageResource>,
+        ) -> CoreResult<UploadedImage> {
+            Ok(UploadedImage {
+                path: VfsPath::new(Mount::Asset, &format!("published/{id}.rgba"))?,
+                size: image.size(),
+                opaque: image.opaque(),
+            })
+        }
+        fn release_image_resource(&mut self, _: ClientId, _: &str) -> CoreResult<()> {
+            Ok(())
+        }
+    }
+
+    fn test_vm() -> QlieVm {
+        QlieVm::new(
+            ClientId(1),
+            crate::adapter::Config {
+                script: "startup.s".into(),
+                canvas: [800, 600],
+                assets: BTreeMap::from([("startup.s".into(), "startup.s".into())]),
+                parameters: Vec::new(),
+                executable: None,
+                loose_overrides: Vec::new(),
+            },
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn load_image_supersedes_abandoned_preparing_owner() {
+        let mut vm = test_vm();
+        vm.objects.insert(
+            "eff".into(),
+            Object {
+                thread: ThreadKind::Game,
+                kind: "eff".into(),
+                layer: 10,
+                preparing: true,
+                asset: Some("old.png".into()),
+                ..Default::default()
+            },
+        );
+        vm.load = Some((
+            "old.png".into(),
+            vm.pool
+                .spawn(|_| Ok(resources::Loaded::Blob(Arc::from(b"stale".as_slice()))))
+                .unwrap(),
+        ));
+
+        let mut host = VisualTestHost {
+            storage: Arc::new(MemStorage {
+                files: Mutex::new(BTreeMap::from([("new.png".into(), b"PNGDATA".to_vec())])),
+            }),
+        };
+
+        // Must supersede the stale "old.png" preparation without failing on
+        // "QLIE image continuation owner" and drive the new image to completion.
+        while !vm.load_image(&mut host, "eff", "new.png").unwrap() {
+            std::thread::yield_now();
+        }
+        let eff = &vm.objects["eff"];
+        assert!(!eff.preparing);
+        assert_eq!(eff.asset.as_deref(), Some("new.png"));
+        assert_eq!(eff.images.len(), 1);
+    }
+
+    #[test]
+    fn load_image_restarts_same_path_when_jobs_were_cleared() {
+        let mut vm = test_vm();
+        vm.objects.insert(
+            "eff".into(),
+            Object {
+                thread: ThreadKind::Game,
+                kind: "eff".into(),
+                layer: 10,
+                preparing: true,
+                asset: Some("rule.png".into()),
+                ..Default::default()
+            },
+        );
+        assert!(vm.load.is_none());
+        assert!(vm.image_job.is_none());
+
+        let mut host = VisualTestHost {
+            storage: Arc::new(MemStorage {
+                files: Mutex::new(BTreeMap::from([("rule.png".into(), b"PNGDATA".to_vec())])),
+            }),
+        };
+
+        // First call must restart loading rather than finishing with 0 images.
+        let first = vm.load_image(&mut host, "eff", "rule.png").unwrap();
+        assert!(!first);
+        while !vm.load_image(&mut host, "eff", "rule.png").unwrap() {
+            std::thread::yield_now();
+        }
+        let eff = &vm.objects["eff"];
+        assert!(!eff.preparing);
+        assert_eq!(eff.images.len(), 1);
     }
 }

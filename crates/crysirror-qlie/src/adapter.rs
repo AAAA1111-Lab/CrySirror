@@ -198,7 +198,7 @@ pub struct QlieVm {
     next_layer: u32,
     next_image: u32,
     load: Option<(String, Task<resources::Loaded>)>,
-    image_job: Option<crysirror_core::image_processing::ImageJob>,
+    image_job: Option<(String, crysirror_core::image_processing::ImageJob)>,
     glyph_sheet: Option<glyph_pictures::SheetJob>,
     sound_scan: Option<(String, Task<f64>)>,
     /// Reader clock origins (time), game and system readers.
@@ -433,6 +433,38 @@ impl QlieVm {
             m.frame.path
         )
     }
+    fn continuation_pending(&self) -> bool {
+        self.load.is_some()
+            || self.image_job.is_some()
+            || self.glyph_sheet.is_some()
+            || self.sound_scan.is_some()
+            || self.thread_image.is_some()
+            || self.file_hash.is_some()
+            || self.filter_job.is_some()
+            || self.audio_ticket.is_some()
+            || self.audio_seek.is_some()
+            || self.audio_resource.is_some()
+            || self.file_query.is_some()
+            || self.save_query.is_some()
+            || self.file_operation.is_some()
+            || self.list_io.is_some()
+            || self.misc_io.is_some()
+            || self.sdat_io.is_some()
+            || self.clip_io.is_some()
+            || self.rule_preparation.is_pending()
+            || self.save_job.is_some()
+            || self.rebuild.is_some()
+            || self.objects.values().any(|o| o.preparing)
+    }
+    fn wait_yield(&self, now: u64) -> Option<VmYield> {
+        self.wait.as_ref().map(|wait| match wait {
+            Wait::Clock(t) | Wait::FixedClock(t) => VmYield::WaitUntil((*t).min(now + 1)),
+            Wait::Stop(_) => VmYield::WaitUntil(now + 1),
+            Wait::Button { deadline: Some(t) } => VmYield::WaitUntil((*t).min(now + 1)),
+            Wait::Time { deadline, .. } => VmYield::WaitUntil((*deadline).min(now + 1)),
+            _ => VmYield::WaitUntil(now + 1),
+        })
+    }
     fn resolve_movie(&self, m: &Machine, name: &str) -> Result<String> {
         // Native standalone movie loaders (BIMAN 513464/517F14) search the
         // installed movie directory in addition to FilePack resources. The
@@ -547,21 +579,7 @@ impl QlieVm {
             if self.frame_event.is_none()
                 && self.cross_host.is_none()
                 && dispatch_slot_open(button_due, self.last_frame_event == Some(h.now_ms()))
-                && self.load.is_none()
-                && self.image_job.is_none()
-                && self.glyph_sheet.is_none()
-                && self.sound_scan.is_none()
-                && self.thread_image.is_none()
-                && self.file_hash.is_none()
-                && self.filter_job.is_none()
-                && self.audio_ticket.is_none()
-                && self.audio_seek.is_none()
-                && self.save_query.is_none()
-                && self.file_operation.is_none()
-                && self.list_io.is_none()
-                && self.misc_io.is_none()
-                && self.sdat_io.is_none()
-                && self.clip_io.is_none()
+                && !self.continuation_pending()
             {
                 // A pending button callback outranks the per-frame event. Both
                 // share the single "once per millisecond" dispatch slot below,
@@ -645,14 +663,27 @@ impl QlieVm {
                     self.dispatch_callback(h, &mut m, callback)?;
                 }
             }
-            if let Some(yielded) = self.poll_wait(h, &mut m)? {
-                return Ok(yielded);
+            if !self.continuation_pending() {
+                if let Some(yielded) = self.poll_wait(h, &mut m)? {
+                    return Ok(yielded);
+                }
             }
             for _ in 0..budget {
                 let Some(ins) = m.current()? else {
                     if m.return_call()? {
+                        self.apply_frame_wait(h, &mut m)?;
                         self.finish_thread_call(h, &m)?;
                         if let Some(yielded) = self.finish_frame_event(h, &mut m)? {
+                            return Ok(yielded);
+                        }
+                        if let Some((depth, label)) = &self.stop_poll {
+                            if m.stack.len() == *depth {
+                                self.wait = Some(Wait::Stop(label.clone()));
+                                self.stop_poll = None;
+                                return Ok(VmYield::WaitUntil(h.now_ms() + 1));
+                            }
+                        }
+                        if let Some(yielded) = self.wait_yield(h.now_ms()) {
                             return Ok(yielded);
                         }
                         continue;
@@ -676,6 +707,9 @@ impl QlieVm {
                             return Ok(VmYield::WaitUntil(h.now_ms() + 1));
                         }
                     }
+                    if let Some(yielded) = self.wait_yield(h.now_ms()) {
+                        return Ok(yielded);
+                    }
                     continue;
                 }
                 let before = (m.frame.path.clone(), m.frame.pc);
@@ -689,16 +723,8 @@ impl QlieVm {
                     m.frame.pc += 1;
                 }
                 m.executed += 1;
-                if self.wait.is_some() {
-                    return Ok(match self.wait {
-                        Some(Wait::Clock(t) | Wait::FixedClock(t)) => {
-                            VmYield::WaitUntil(t.min(h.now_ms() + 1))
-                        }
-                        Some(Wait::Stop(_)) => VmYield::WaitUntil(h.now_ms() + 1),
-                        Some(Wait::Button { deadline: Some(t) }) => VmYield::WaitUntil(t.min(h.now_ms() + 1)),
-                        Some(Wait::Time { deadline, .. }) => VmYield::WaitUntil(deadline.min(h.now_ms() + 1)),
-                        _ => VmYield::WaitUntil(h.now_ms() + 1),
-                    });
+                if let Some(yielded) = self.wait_yield(h.now_ms()) {
+                    return Ok(yielded);
                 }
             }
             Ok(VmYield::BudgetExhausted)
@@ -1474,6 +1500,7 @@ impl VmAdapter for QlieVm {
             || self.image_job.is_some()
             || self.thread_image.is_some()
             || self.filter_job.is_some()
+            || self.rule_preparation.is_pending()
     }
     fn engine_id(&self) -> &'static str {
         "qlie"
@@ -1591,5 +1618,64 @@ mod dispatch_slot_tests {
         .unwrap());
         assert!(valid_asset_catalog_mapping("movie/儘僑.ogv", "Movie/ロゴ.ogv").unwrap());
         assert!(!valid_asset_catalog_mapping("a.s", "b.s").unwrap());
+    }
+
+    fn test_vm() -> super::QlieVm {
+        super::QlieVm::new(
+            crysirror_core::state::ClientId(1),
+            super::Config {
+                script: "startup.s".into(),
+                canvas: [800, 600],
+                assets: std::collections::BTreeMap::from([("startup.s".into(), "startup.s".into())]),
+                parameters: Vec::new(),
+                executable: None,
+                loose_overrides: Vec::new(),
+            },
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn continuation_pending_covers_preparing_objects_and_rebuild() {
+        let mut vm = test_vm();
+        assert!(!vm.continuation_pending());
+
+        vm.objects.insert(
+            "eff".into(),
+            super::Object {
+                preparing: true,
+                ..Default::default()
+            },
+        );
+        assert!(vm.continuation_pending());
+        vm.objects.clear();
+        assert!(!vm.continuation_pending());
+
+        vm.rebuild = Some(super::save_state::Rebuild::default());
+        assert!(vm.continuation_pending());
+        vm.cancel_rebuild();
+        assert!(!vm.continuation_pending());
+    }
+
+    #[test]
+    fn wait_yield_covers_active_waits_for_return_and_control_paths() {
+        use crysirror_core::vm::VmYield;
+        let mut vm = test_vm();
+        assert!(matches!(vm.wait_yield(100), None));
+
+        vm.wait = Some(super::Wait::Clock(150));
+        assert!(matches!(vm.wait_yield(100), Some(VmYield::WaitUntil(101))));
+
+        vm.wait = Some(super::Wait::Time {
+            deadline: 105,
+            label: String::new(),
+        });
+        assert!(matches!(vm.wait_yield(100), Some(VmYield::WaitUntil(101))));
+
+        vm.wait = Some(super::Wait::Stop(super::StopWait {
+            label: "@@stop".into(),
+            deadline: None,
+        }));
+        assert!(matches!(vm.wait_yield(100), Some(VmYield::WaitUntil(101))));
     }
 }

@@ -2257,6 +2257,13 @@ impl QlieVm {
                         return Ok(true);
                     }
                     let path = self.resolve(m, &source)?;
+                    if self
+                        .load
+                        .as_ref()
+                        .is_some_and(|(expected, _)| expected != &path)
+                    {
+                        self.load = None;
+                    }
                     if self.load.is_none() {
                         let storage = h.storage(self.client)?;
                         let source = path.clone();

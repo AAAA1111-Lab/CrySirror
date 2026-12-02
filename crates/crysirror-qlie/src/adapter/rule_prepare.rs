@@ -17,6 +17,11 @@ pub(super) struct RulePreparation {
     job: Option<(String, ImageJob)>,
     ready: Option<(String, UploadedImage)>,
 }
+impl RulePreparation {
+    pub(super) fn is_pending(&self) -> bool {
+        self.job.is_some()
+    }
+}
 impl QlieVm {
     fn rule_pose(&self, eff: &str) -> Result<[i32; 5]> {
         let mut pose = [0, 0, 100, 100, 0];
