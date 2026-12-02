@@ -2500,11 +2500,27 @@ impl Runtime {
         writable: &Path,
         registry: AdapterRegistry,
     ) -> Result<Self> {
+        Self::with_asset_root_and_save_dir(project, root, writable, None, registry)
+    }
+    /// Variant of [`Self::with_asset_root`] that redirects the primary
+    /// client's `Mount::Save` directory to `save_dir` when supplied while
+    /// keeping caches and lock leases under `writable`.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn with_asset_root_and_save_dir(
+        project: Project,
+        root: &Path,
+        writable: &Path,
+        save_dir: Option<&Path>,
+        registry: AdapterRegistry,
+    ) -> Result<Self> {
         let root = root.canonicalize().context("asset directory missing")?;
         ensure!(root.is_dir(), "asset root is not a directory");
         Self::with_stores(project, registry, |project| {
             let assets = Assets::new(&root)?;
             let mut fs = core(crate::vfs::DiskVfs::new(&root, writable))?;
+            if let Some(save_dir) = save_dir {
+                fs = core(fs.with_save_override(save_dir))?;
+            }
             for (i, spec) in project.clients.iter().enumerate() {
                 core(fs.register_with_assets(ClientId((i + 1) as u32), &spec.adapter, &spec.game, &spec.asset_prefix))?;
             }
