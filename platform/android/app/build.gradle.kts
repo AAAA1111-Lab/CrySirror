@@ -10,13 +10,25 @@ android {
         versionName = "0.2.0"
         testInstrumentationRunner = "org.crysirror.player.NativeHostInstrumentation"
         ndk { abiFilters += (project.findProperty("crysirrorAbis") as String? ?: "arm64-v8a").split(',') }
+        manifestPlaceholders["crysirrorAppLabel"] = "CrySirror"
     }
     // gradle :app:connectedReleaseAndroidTest -PcrysirrorHostTest=true
     testBuildType = "release"
     buildTypes { release {
         isMinifyEnabled = false
-        // Opt-in local instrumentation only; distributable Release stays unsigned.
-        if (project.findProperty("crysirrorHostTest") == "true") {
+        val suffix = (project.findProperty("crysirrorReleaseIdSuffix") as String?)?.trim().orEmpty()
+        if (suffix.isNotEmpty()) {
+            applicationIdSuffix = suffix
+        }
+        val label = (project.findProperty("crysirrorReleaseLabel") as String?)?.trim().orEmpty()
+        if (label.isNotEmpty()) {
+            manifestPlaceholders["crysirrorAppLabel"] = label
+        }
+        // Opt-in local instrumentation / coexisting local release signing;
+        // default distributable Release stays unsigned.
+        if (project.findProperty("crysirrorHostTest") == "true"
+            || project.findProperty("crysirrorReleaseSign") == "debug"
+        ) {
             signingConfig = signingConfigs.getByName("debug")
         }
     } }
