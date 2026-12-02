@@ -21,6 +21,8 @@ pub struct Options {
     pub game: PathBuf,
     pub state_dir: PathBuf,
     #[serde(default)]
+    pub save_dir: Option<PathBuf>,
+    #[serde(default)]
     pub font: Option<PathBuf>,
     #[serde(default)]
     pub nls: Option<String>,
@@ -381,6 +383,13 @@ fn prepare(options: &Options, shared: &Shared) -> Result<Core> {
     let game = options.game.canonicalize().context("game source")?;
     std::fs::create_dir_all(&options.state_dir)?;
     let state = options.state_dir.canonicalize()?;
+    let save_dir = match options.save_dir.as_deref() {
+        Some(dir) => {
+            std::fs::create_dir_all(dir).context("save directory")?;
+            Some(dir.canonicalize().context("save directory")?)
+        }
+        None => None,
+    };
     let (mut project, root, plan) =
         if game.is_file() && game.extension().is_some_and(|s| s == "json") {
             let p = crate::load_project(&game)?;
@@ -399,8 +408,20 @@ fn prepare(options: &Options, shared: &Shared) -> Result<Core> {
     let mut value = serde_json::to_value(&project)?;
     crate::nls::apply(&mut value, options.nls.as_deref())?;
     project = serde_json::from_value(value)?;
-    crate::integrated_roots::bind(&mut project, &root, &state, options.font.as_deref())?;
-    let mut rt = Runtime::with_asset_root(project, &root, &state, crate::adapter_registry()?)?;
+    crate::integrated_roots::bind_with_save_dir(
+        &mut project,
+        &root,
+        &state,
+        save_dir.as_deref(),
+        options.font.as_deref(),
+    )?;
+    let mut rt = Runtime::with_asset_root_and_save_dir(
+        project,
+        &root,
+        &state,
+        save_dir.as_deref(),
+        crate::adapter_registry()?,
+    )?;
     // Interactive OS services need a presenter-specific implementation. Do not
     // invoke desktop subprocess dialogs from a mobile application.
     #[cfg(target_os = "macos")]

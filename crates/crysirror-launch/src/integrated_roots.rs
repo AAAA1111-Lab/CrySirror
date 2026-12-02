@@ -9,8 +9,19 @@ pub fn bind(
     state: &Path,
     font: Option<&Path>,
 ) -> Result<()> {
+    bind_with_save_dir(project, assets, state, None, font)
+}
+
+pub fn bind_with_save_dir(
+    project: &mut Project,
+    assets: &Path,
+    state: &Path,
+    save_dir: Option<&Path>,
+    font: Option<&Path>,
+) -> Result<()> {
     project.validate()?;
     let assets = assets.canonicalize().context("integrated asset root")?;
+    let single_client = project.clients.len() == 1;
     let fallback = font
         .map(Path::to_path_buf)
         .or_else(super::detect::system_font);
@@ -50,7 +61,13 @@ pub fn bind(
             resource.starts_with(&base) && resource.is_dir(),
             "integrated resource root escapes client assets"
         );
-        let user = state.join(&client.adapter).join(&client.game).join("save");
+        let user = if single_client {
+            save_dir
+                .map(Path::to_path_buf)
+                .unwrap_or_else(|| state.join(&client.adapter).join(&client.game).join("save"))
+        } else {
+            state.join(&client.adapter).join(&client.game).join("save")
+        };
         std::fs::create_dir_all(&user).context("integrated native save directory")?;
         let user = user.canonicalize().context("integrated native save root")?;
         config.insert("resource_root".into(), serde_json::to_value(&resource)?);
