@@ -1238,3 +1238,79 @@ fn evb_container_parses_standalone_modern_separated_layout() {
         ]
     );
 }
+
+#[test]
+fn qlie_abmp10_ignores_trailing_bytes_after_absound10_and_supports_abimgdat12_gbk() {
+    let mut base = fixed(b"abmp12", 16);
+    base.extend(fixed(b"abdata13", 16));
+    base.extend(le(3));
+    base.extend(b"abc");
+
+    base.extend(fixed(b"abimage10", 16));
+    base.push(2);
+    let (gbk_name, _, err) = encoding_rs::GB18030.encode("警告");
+    assert!(!err);
+    base.extend(fixed(b"abimgdat12", 16));
+    base.extend(sh(gbk_name.len() as u16));
+    base.extend_from_slice(&gbk_name);
+    base.extend(sh(0));
+    base.push(3);
+    base.extend(le(10));
+    base.extend(le(20));
+    base.extend(le(4));
+    base.extend(b"img1");
+
+    base.extend(fixed(b"abimgdat13", 16));
+    base.extend(sh(2));
+    base.extend(b"bg");
+    base.extend(sh(0));
+    base.push(3);
+    base.extend(le(1));
+    base.extend(le(2));
+    base.extend(le(3));
+    base.extend(le(4));
+    base.extend(b"img2");
+
+    let no_sound_prefix = base.clone();
+
+    base.extend(fixed(b"absound10", 16));
+    base.push(1);
+    base.extend(fixed(b"absnddat11", 16));
+    base.extend(sh(0));
+    base.extend(sh(0));
+    base.push(1);
+    base.extend(le(0));
+
+    let fmt = crysirror_formats_arc::legacy_archive("qlie/abmp10").unwrap();
+    let cx = DecodeContext::new(ClientId(77));
+
+    for pad_len in [10usize, 20usize] {
+        let mut blob = base.clone();
+        blob.extend(std::iter::repeat_n(0xAAu8, pad_len));
+        let archive = fmt.open(memory(blob), &cx).expect("open abmp12 with trailing bytes");
+        let entries = archive.entries();
+        assert_eq!(entries.len(), 4);
+        assert_eq!(entries[0].path, "unknown.dat");
+        assert_eq!(
+            read_all(archive.open(entries[0].id, &cx).unwrap().as_ref(), 1024).unwrap(),
+            b"abc"
+        );
+        assert_eq!(entries[1].path, "警告.dat");
+        assert_eq!(entries[1].metadata["offset"], serde_json::json!([10, 20, 0]));
+        assert_eq!(
+            read_all(archive.open(entries[1].id, &cx).unwrap().as_ref(), 1024).unwrap(),
+            b"img1"
+        );
+        assert_eq!(entries[2].path, "bg.dat");
+        assert_eq!(entries[2].metadata["offset"], serde_json::json!([1, 2, 3]));
+        assert_eq!(
+            read_all(archive.open(entries[2].id, &cx).unwrap().as_ref(), 1024).unwrap(),
+            b"img2"
+        );
+        assert_eq!(entries[3].path, "__empty/3.dat");
+    }
+
+    let mut bad = no_sound_prefix;
+    bad.extend([0u8; 10]);
+    assert!(fmt.open(memory(bad), &cx).is_err());
+}
