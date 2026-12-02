@@ -1147,3 +1147,119 @@ fn qlie_filepack_v2_with_trailer() {
     assert_eq!(extracted[0], ("plain.txt".into(), b"ok".to_vec()));
     assert_eq!(extracted[1], ("cipher.bin".into(), b"abcdefgh".to_vec()));
 }
+
+fn build_evb_node(name: &str, objs: u32, node_type: u8, meta: &[u8]) -> Vec<u8> {
+    let mut body = Vec::new();
+    body.extend([0u8; 8]);
+    body.extend(le(objs));
+    for u in name.encode_utf16() {
+        body.extend(sh(u));
+    }
+    body.extend([0u8, 0]);
+    body.push(node_type);
+    body.extend_from_slice(meta);
+    let mut out = le(body.len() as u32).to_vec();
+    out.extend(body);
+    out
+}
+
+fn evb_file_meta(orig_size: u64, stored_size: u64) -> Vec<u8> {
+    let mut meta = vec![0u8; 49];
+    meta[2..10].copy_from_slice(&orig_size.to_le_bytes());
+    meta[41..49].copy_from_slice(&stored_size.to_le_bytes());
+    meta
+}
+
+fn evb_folder_meta() -> Vec<u8> {
+    vec![0u8; 29]
+}
+
+fn build_evb_blob(entries: Vec<u8>) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend(b"EVB\0");
+    out.extend(le(64));
+    out.extend([0u8; 56]);
+    // Main node (15 bytes body, root_objs = 2)
+    out.extend(le(15));
+    out.extend([0u8; 8]);
+    out.extend(le(2));
+    out.extend([0u8; 3]);
+    out.extend(entries);
+    out
+}
+
+#[test]
+fn evb_container_parses_pe_enigma1_legacy_interleaved_and_strips_default_folder() {
+    let mut evb_stream = Vec::new();
+    // Root child 1: %DEFAULT FOLDER% -> 2 items: script/hello.s and root.txt
+    evb_stream.extend(build_evb_node("%DEFAULT FOLDER%", 2, 3, &evb_folder_meta()));
+    evb_stream.extend(build_evb_node("script", 1, 3, &evb_folder_meta()));
+    evb_stream.extend(build_evb_node("hello.s", 0, 2, &evb_file_meta(6, 6)));
+    evb_stream.extend(b"\\end\r\n");
+    evb_stream.extend(build_evb_node("root.txt", 0, 2, &evb_file_meta(4, 4)));
+    evb_stream.extend(b"data");
+    // Root child 2: %System Folder% (skipped in rows, payload still stepped over)
+    evb_stream.extend(build_evb_node("%System Folder%", 1, 3, &evb_folder_meta()));
+    evb_stream.extend(build_evb_node("ignored.dll", 0, 2, &evb_file_meta(3, 3)));
+    evb_stream.extend(b"MZ!");
+
+    // Minimal PE embedding .enigma1 section at offset 0x200
+    let mut pe = vec![0u8; 0x200];
+    pe[0..2].copy_from_slice(b"MZ");
+    pe[0x3c..0x40].copy_from_slice(&le(0x80));
+    pe[0x80..0x84].copy_from_slice(b"PE\0\0");
+    pe[0x86..0x88].copy_from_slice(&sh(1)); // NumberOfSections
+    pe[0x94..0x96].copy_from_slice(&sh(0xe0)); // SizeOfOptionalHeader
+    let sec_off = 0x80 + 24 + 0xe0;
+    pe[sec_off..sec_off + 8].copy_from_slice(b".enigma1");
+    let raw_off = 0x200u32;
+    let evb_blob = build_evb_blob(evb_stream);
+    let sec_data = [&[0u8; 16][..], &evb_blob[..]].concat();
+    pe[sec_off + 16..sec_off + 20].copy_from_slice(&le(sec_data.len() as u32));
+    pe[sec_off + 20..sec_off + 24].copy_from_slice(&le(raw_off));
+    pe.extend(sec_data);
+
+    let mut reg = FormatRegistry::default();
+    crysirror_formats_arc::register(&mut reg).unwrap();
+    let fmt = crysirror_formats_arc::legacy_archive("evb/container").unwrap();
+    assert_eq!(fmt.probe(memory(pe.clone()).as_ref()).unwrap().confidence, 100);
+
+    let cx = DecodeContext::new(ClientId(77));
+    let out = extract(&cx, "evb/container", pe);
+    assert_eq!(
+        out,
+        vec![
+            ("script/hello.s".into(), b"\\end\r\n".to_vec()),
+            ("root.txt".into(), b"data".to_vec()),
+        ]
+    );
+}
+
+#[test]
+fn evb_container_parses_standalone_modern_separated_layout() {
+    let mut tree = Vec::new();
+    tree.extend(build_evb_node("%DEFAULT FOLDER%", 1, 3, &evb_folder_meta()));
+    tree.extend(build_evb_node("avg", 2, 3, &evb_folder_meta()));
+    tree.extend(build_evb_node("a.s", 0, 2, &evb_file_meta(5, 5)));
+    tree.extend(build_evb_node("b.bin", 0, 2, &evb_file_meta(3, 3)));
+    tree.extend(build_evb_node("loose_top.txt", 0, 2, &evb_file_meta(2, 2)));
+
+    let mut blob = build_evb_blob(tree);
+    blob.extend(b"first");
+    blob.extend(b"2nd");
+    blob.extend(b"hi");
+
+    let fmt = crysirror_formats_arc::legacy_archive("evb/container").unwrap();
+    assert_eq!(fmt.probe(memory(blob.clone()).as_ref()).unwrap().confidence, 100);
+
+    let cx = DecodeContext::new(ClientId(77));
+    let out = extract(&cx, "evb/container", blob);
+    assert_eq!(
+        out,
+        vec![
+            ("avg/a.s".into(), b"first".to_vec()),
+            ("avg/b.bin".into(), b"2nd".to_vec()),
+            ("loose_top.txt".into(), b"hi".to_vec()),
+        ]
+    );
+}

@@ -2,10 +2,16 @@
 // Native layouts and codecs ported from arc_unpacker (C) 2016 rr-.
 use super::*;
 mod crypt;
+mod evb;
 mod pictures;
 mod tables;
 
 pub(crate) static FORMATS: &[Legacy] = &[
+    Legacy {
+        id: "evb/container",
+        probe: Some(evb::probe),
+        open: evb::open,
+    },
     Legacy {
         id: "kaguya/link",
         probe: Some(tables::probe_link),

@@ -14,6 +14,8 @@ pub(super) fn prepare(
 ) -> Result<Prepared> {
     let mut programs = BTreeMap::new();
     let mut text = BTreeMap::new();
+    let mut parsed_programs: BTreeMap<String, Arc<Program>> = BTreeMap::new();
+    let mut decoded_texts: BTreeMap<String, String> = BTreeMap::new();
     let mut used = 0usize;
     let mut pack_slots = BTreeSet::new();
     let mut container_dirs = BTreeSet::from([String::new(), "GameData".into()]);
@@ -35,6 +37,19 @@ pub(super) fn prepare(
             && !native_text_catalog {
             continue;
         }
+        if super::files::is_dvd_media_check_list(logical) {
+            text.insert(logical.clone(), String::new());
+            continue;
+        }
+        if logical.ends_with(".s") {
+            if let Some(existing) = parsed_programs.get(path) {
+                programs.insert(logical.clone(), Arc::clone(existing));
+                continue;
+            }
+        } else if let Some(existing) = decoded_texts.get(path) {
+            text.insert(logical.clone(), existing.clone());
+            continue;
+        }
         cancel.check()?;
         let r = storage.open_asset(&VfsPath::new(Mount::Asset, path)?)?;
         let bytes = crysirror_resource::read_all(r.as_ref(), 16 * 1024 * 1024)?;
@@ -44,17 +59,17 @@ pub(super) fn prepare(
             "QLIE script/text preparation budget"
         );
         if logical.ends_with(".s") {
-            programs.insert(
-                logical.clone(),
-                Arc::new(
-                    Program::parse(logical, &bytes)
-                        .with_context(|| format!("QLIE source {logical}"))?,
-                ),
+            let parsed = Arc::new(
+                Program::parse(logical, &bytes)
+                    .with_context(|| format!("QLIE source {logical}"))?,
             );
+            parsed_programs.insert(path.clone(), Arc::clone(&parsed));
+            programs.insert(logical.clone(), parsed);
             continue;
         }
         match crate::program::decode_text(&bytes) {
             Ok(decoded) => {
+                decoded_texts.insert(path.clone(), decoded.clone());
                 text.insert(logical.clone(), decoded);
             }
             // Only the catalogs the adapter actually reads are load-bearing;

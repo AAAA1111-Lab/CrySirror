@@ -5,6 +5,10 @@ use super::*;
 
 const LIMIT: usize = 16 * 1024 * 1024;
 
+pub(super) fn is_dvd_media_check_list(logical: &str) -> bool {
+    logical == "dvdmediacheck/list.txt" || logical.ends_with("/dvdmediacheck/list.txt")
+}
+
 // Delphi StrToIntDef ->405044: leading U+0020 only, no trailing whitespace,
 // signed decimal or $, x/X, 0x/0X hexadecimal; hex retains all 32 bits.
 fn integer_or_zero(text: &str) -> i32 {
@@ -223,6 +227,12 @@ impl QlieVm {
                                     Err(Error::NotFound) => continue,
                                     Err(error) => return Err(error.into()),
                                 };
+                                if is_dvd_media_check_list(&logical) {
+                                    log::info!(
+                                        "QLIE: optical media check list {logical} treated as empty in sandboxed VFS"
+                                    );
+                                    return Ok((logical, Vec::new()));
+                                }
                                 let bytes =
                                     crysirror_resource::read_all(stream.as_ref(), LIMIT as u64)?;
                                 cancel.check()?;
@@ -417,5 +427,19 @@ impl QlieVm {
             }
         }
         Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dvd_media_check_list_matches_standard_and_nested_paths_only() {
+        assert!(is_dvd_media_check_list("script/dvdmediacheck/list.txt"));
+        assert!(is_dvd_media_check_list("dvdmediacheck/list.txt"));
+        assert!(!is_dvd_media_check_list("script/list.txt"));
+        assert!(!is_dvd_media_check_list("system/etc/game.txt"));
+        assert!(!is_dvd_media_check_list("script/dvdmediacheck/other.txt"));
     }
 }
