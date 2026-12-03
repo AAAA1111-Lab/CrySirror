@@ -1041,9 +1041,12 @@ impl QlieVm {
                 self.copy_native_value_object(h, m, &destination.text(), &source.text())?;
             }
             "scp" => {
-                ensure!(!a.is_empty() && a.len() <= 16, "QLIE object selection ABI");
+                ensure!(a.len() <= 16, "QLIE object selection ABI");
                 let mut selection = Vec::new();
                 for name in a {
+                    if name.trim().is_empty() {
+                        continue;
+                    }
                     let key = m.key(name)?;
                     let id = m.value(&key)?.text();
                     ensure!(
@@ -1052,7 +1055,7 @@ impl QlieVm {
                     );
                     selection.push(id);
                 }
-                m.scope = selection[0].clone();
+                m.scope = selection.first().cloned().unwrap_or_default();
                 m.frame.selection = selection.clone();
                 self.selection = selection;
                 self.scope_next = 0;
@@ -1686,5 +1689,60 @@ mod dispatch_slot_tests {
             deadline: None,
         }));
         assert!(matches!(vm.wait_yield(100), Some(VmYield::WaitUntil(101))));
+    }
+
+    #[test]
+    fn empty_scp_clears_selection_and_skips_empty_slots() {
+        use crysirror_core::{
+            path::VfsPath,
+            service::{FileSystem, HostServices},
+            state::{ClientId, Command},
+            Result as CoreResult,
+        };
+        use std::{collections::BTreeMap, sync::Arc};
+
+        struct NoopHost;
+        impl FileSystem for NoopHost {
+            fn read(&mut self, _: ClientId, _: &VfsPath) -> CoreResult<Vec<u8>> {
+                unreachable!()
+            }
+            fn write_atomic(&mut self, _: ClientId, _: &VfsPath, _: &[u8]) -> CoreResult<()> {
+                unreachable!()
+            }
+        }
+        impl HostServices for NoopHost {
+            fn now_ms(&self) -> u64 {
+                0
+            }
+            fn submit(&mut self, _: ClientId, _: &[Command]) -> CoreResult<()> {
+                Ok(())
+            }
+        }
+
+        let program = Arc::new(
+            crate::program::Program::parse("startup.s", b"@@top\n\t\\scp,,a,\n\t\\scp\n").unwrap(),
+        );
+        let mut machine =
+            super::Machine::new(BTreeMap::from([("startup.s".into(), program.clone())]), "startup.s")
+                .unwrap();
+        let obj_id = "object/game/1".to_owned();
+        machine.object_types.insert(obj_id.clone(), "list".into());
+        machine.globals.insert("a".into(), super::Value::Text(obj_id.clone()));
+
+        let mut vm = test_vm();
+        let mut host = NoopHost;
+
+        assert!(vm.native(&mut host, &mut machine, &program.code[0]).unwrap());
+        assert_eq!(machine.scope, obj_id);
+        assert_eq!(machine.frame.selection, vec![obj_id.clone()]);
+        assert_eq!(vm.selection, vec![obj_id]);
+        assert_eq!(vm.scope_next, 0);
+
+        vm.scope_next = 1;
+        assert!(vm.native(&mut host, &mut machine, &program.code[1]).unwrap());
+        assert!(machine.scope.is_empty());
+        assert!(machine.frame.selection.is_empty());
+        assert!(vm.selection.is_empty());
+        assert_eq!(vm.scope_next, 0);
     }
 }
