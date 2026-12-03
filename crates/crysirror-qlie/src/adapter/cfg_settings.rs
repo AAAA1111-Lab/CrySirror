@@ -210,11 +210,11 @@ impl QlieVm {
                 set(self, op, Value::Int(n(0)?.clamp(1, 8)));
             }
             // Presentation/buffer setters of the older loader table.
-            "blt" | "gim" => {
+            "blt" | "gim" | "md" => {
                 ensure!(a.len() == 1, "QLIE presentation setting ABI");
                 set(self, op, Value::Int(n(0)?));
             }
-            "fdm" => {
+            "fdm" | "cm" => {
                 ensure!(a.len() == 1, "QLIE fullscreen display mode ABI");
                 set(self, op, Value::Int(i32::from(n(0)? != 0)));
             }
