@@ -36,11 +36,14 @@ pub(super) const CONFIG_KEYS: &[(&str, &str)] = &[
 #[derive(Default)]
 pub(super) struct State {
     pub config: Option<String>,
+    boot_started: bool,
     config_boot: Option<Task<Option<Vec<u8>>>>,
     config_written: Option<u64>,
     config_write: Option<Task<()>>,
     boot: Option<Task<Option<Vec<u8>>>>,
+    boot_bytes: Option<Vec<u8>>,
     overlay_boot: Option<Task<Option<(String, Vec<u8>)>>>,
+    overlay_bytes: Option<(String, Vec<u8>)>,
     pub loaded: bool,
     pub(super) foreign: bool,
     pub(super) overlay_active: bool,
@@ -123,7 +126,8 @@ impl QlieVm {
         if self.system_data.loaded {
             return Ok(true);
         }
-        if self.system_data.boot.is_none() {
+        if !self.system_data.boot_started {
+            self.system_data.boot_started = true;
             let storage = h.storage(self.client)?;
             let config = storage.clone();
             if self.config.overlay_pc_system_data {
@@ -138,40 +142,44 @@ impl QlieVm {
                 Some(self.pool.spawn(move |cancel| read_file(config, CONFIG, &cancel))?);
         }
         if let Some(task) = self.system_data.config_boot.as_mut() {
-            let Some(bytes) = task.try_take()? else {
-                return Ok(false);
-            };
-            self.system_data.config_boot = None;
-            if let Some(bytes) = bytes {
-                // TStrings.SaveToFile writes UTF-16LE with a byte-order mark.
-                let units = bytes
-                    .strip_prefix(&[0xff, 0xfe])
-                    .context("QLIE user config encoding")?
-                    .chunks_exact(2)
-                    .map(|p| u16::from_le_bytes([p[0], p[1]]))
-                    .collect::<Vec<_>>();
-                self.system_data.config_written = Some(digest(&bytes));
-                self.system_data.config = Some(String::from_utf16(&units)?);
+            if let Some(bytes) = task.try_take()? {
+                self.system_data.config_boot = None;
+                if let Some(bytes) = bytes {
+                    // TStrings.SaveToFile writes UTF-16LE with a byte-order mark.
+                    let units = bytes
+                        .strip_prefix(&[0xff, 0xfe])
+                        .context("QLIE user config encoding")?
+                        .chunks_exact(2)
+                        .map(|p| u16::from_le_bytes([p[0], p[1]]))
+                        .collect::<Vec<_>>();
+                    self.system_data.config_written = Some(digest(&bytes));
+                    self.system_data.config = Some(String::from_utf16(&units)?);
+                }
             }
         }
-        let Some(bytes) = self.system_data.boot.as_mut().unwrap().try_take()? else {
+        if let Some(task) = self.system_data.boot.as_mut() {
+            if let Some(bytes) = task.try_take()? {
+                self.system_data.boot = None;
+                self.system_data.boot_bytes = bytes;
+            }
+        }
+        if let Some(task) = self.system_data.overlay_boot.as_mut() {
+            if let Some(res) = task.try_take()? {
+                self.system_data.overlay_boot = None;
+                self.system_data.overlay_bytes = res;
+            }
+        }
+        if self.system_data.config_boot.is_some()
+            || self.system_data.boot.is_some()
+            || self.system_data.overlay_boot.is_some()
+        {
             return Ok(false);
-        };
-        let overlay = if let Some(task) = self.system_data.overlay_boot.as_mut() {
-            let Some(res) = task.try_take()? else {
-                return Ok(false);
-            };
-            res
-        } else {
-            None
-        };
-        self.system_data.boot = None;
-        self.system_data.overlay_boot = None;
+        }
         self.system_data.loaded = true;
-        if let Some(bytes) = bytes {
+        if let Some(bytes) = self.system_data.boot_bytes.take() {
             self.apply_system_data(h, m, &bytes)?;
         }
-        if let Some((source, native_bytes)) = overlay {
+        if let Some((source, native_bytes)) = self.system_data.overlay_bytes.take() {
             self.apply_native_system_data_overlay(h, m, &source, &native_bytes)?;
         }
         Ok(true)
