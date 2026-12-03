@@ -28,6 +28,8 @@ pub struct Options {
     pub nls: Option<String>,
     #[serde(default)]
     pub muted: bool,
+    #[serde(default)]
+    pub unlock_gallery_logs: bool,
 }
 #[derive(Clone, Serialize)]
 pub struct Status {
@@ -407,6 +409,17 @@ fn prepare(options: &Options, shared: &Shared) -> Result<Core> {
     anyhow::ensure!(!cancelled(), "native launch cancelled");
     let mut value = serde_json::to_value(&project)?;
     crate::nls::apply(&mut value, options.nls.as_deref())?;
+    if options.unlock_gallery_logs {
+        if let Some(clients) = value["clients"].as_array_mut() {
+            for client in clients {
+                if client["adapter"].as_str() == Some("qlie") {
+                    if let Some(config) = client["config"].as_object_mut() {
+                        config.insert("unlock_gallery_logs".into(), serde_json::Value::Bool(true));
+                    }
+                }
+            }
+        }
+    }
     project = serde_json::from_value(value)?;
     crate::integrated_roots::bind_with_save_dir(
         &mut project,

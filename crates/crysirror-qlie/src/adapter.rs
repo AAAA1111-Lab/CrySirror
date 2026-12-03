@@ -79,6 +79,9 @@ pub struct Config {
     /// Loose asset paths in the game folder that shadow packed archive entries.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub loose_overrides: Vec<String>,
+    /// In-memory bypass for `flog`/`llog` `?g`/`g` queries; never persisted to saves.
+    #[serde(default)]
+    pub unlock_gallery_logs: bool,
 }
 #[derive(Default)]
 struct EmbeddedMedia {
@@ -1630,6 +1633,7 @@ mod dispatch_slot_tests {
                 parameters: Vec::new(),
                 executable: None,
                 loose_overrides: Vec::new(),
+                unlock_gallery_logs: false,
             },
         )
         .unwrap()
