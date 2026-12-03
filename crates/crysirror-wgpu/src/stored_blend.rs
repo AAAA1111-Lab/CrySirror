@@ -43,11 +43,14 @@ pub(super) fn configure(record: &mut FilterGpu, blend: Blend, origin: [f32; 2], 
         };
         // Exact binary fraction; do not overfill the packed flag/opacity word.
         let kind=match mode {M::MaskPiecewise256{weight}=>id as f32+f32::from(weight)/512.,_=>id as f32};
+        // Preserve non-blend bits (e.g. raw-view/HW-sampler flags) in i[3].
+        let preserved = record.i[3] as u32 & !0xFF03;
         record.i = [
             kind,
             origin[0],
             origin[1],
-            (u32::from(force_source_opaque)
+            (preserved
+                | u32::from(force_source_opaque)
                 | (u32::from(force_output_opaque) << 1)
                 | (u32::from(opacity) << 8)) as f32,
         ];
@@ -459,5 +462,27 @@ mod tests {
         ] {
             assert!(distinct_srgb_view_formats(backend), "{backend:?}");
         }
+    }
+
+    #[test]
+    fn raw_sampling_flags_in_i3_survive_stored_blend_and_leave_c3_clear() {
+        let mut record = filter_gpu(&Default::default(), [0.; 4]);
+        record.i[3] = (record.i[3] as u32 | Renderer::RAW_VIEW_FLAG | Renderer::RAW_HW_SAMPLER_FLAG) as f32;
+        configure(
+            &mut record,
+            Blend::StoredByte {
+                mode: crysirror_image::rgb_lut::ConstantByteBlend::Normal,
+                force_source_opaque: true,
+                force_output_opaque: true,
+            },
+            [12., 34.],
+            200,
+        );
+        let word = record.i[3] as u32;
+        assert_ne!(word & Renderer::RAW_VIEW_FLAG, 0);
+        assert_ne!(word & Renderer::RAW_HW_SAMPLER_FLAG, 0);
+        assert_eq!(word & 0x3, 0x3);
+        assert_eq!((word >> 8) & 0xFF, 200);
+        assert_eq!(record.c[3] as u32 & 16384, 0);
     }
 }

@@ -107,34 +107,35 @@ fn sample_axis(pixel:i32,size:i32,repeat:bool,mirror:bool)->i32 {
     if repeat {return ((pixel%size)+size)%size;}
     return clamp(pixel,0,size-1);
 }
-fn encoded_byte_load(pixel:vec2<i32>,size:vec2<i32>,flags:u32)->vec4<i32> {
+fn encoded_byte_load(pixel:vec2<i32>,size:vec2<i32>,flags:u32,raw:bool)->vec4<i32> {
     let p=vec2<i32>(sample_axis(pixel.x,size.x,(flags&256u)!=0u,(flags&512u)!=0u),
         sample_axis(pixel.y,size.y,(flags&1024u)!=0u,(flags&2048u)!=0u));
     let c=textureLoad(image,p,0);
-    if (flags&8192u)!=0u {
+    if raw {
         return vec4<i32>(round(c*255.0));
     }
     return vec4<i32>(round(vec4<f32>(to_gamma(c.rgb),c.a)*255.0));
 }
 fn sample_color(uv:vec2<f32>,f:LayerFilter)->vec4<f32> {
     let flags=u32(f.c.w);
-    let raw=(flags&8192u)!=0u;
+    let ext=u32(f.i.w);
+    let raw=(ext&4u)!=0u;
     if (flags&128u)!=0u {
-        if (flags&16384u)!=0u {
+        if (ext&8u)!=0u {
             return textureSampleLevel(image,image_sampler,uv,0.0);
         }
         let size=vec2<i32>(textureDimensions(image,0));
         if (flags&64u)!=0u {
-            return vec4<f32>(encoded_byte_load(vec2<i32>(floor(uv*vec2<f32>(size))),size,flags))/255.0;
+            return vec4<f32>(encoded_byte_load(vec2<i32>(floor(uv*vec2<f32>(size))),size,flags,raw))/255.0;
         }
         let p=uv*vec2<f32>(size)-vec2<f32>(0.5);
         let base=vec2<i32>(floor(p));
         let fraction=vec2<u32>(floor(fract(p)*65536.0));
         let weight=(fraction+vec2<u32>(1u))>>vec2<u32>(9u);
-        let a=encoded_byte_load(base,size,flags);
-        let b=encoded_byte_load(base+vec2<i32>(1,0),size,flags);
-        let c=encoded_byte_load(base+vec2<i32>(0,1),size,flags);
-        let d=encoded_byte_load(base+vec2<i32>(1,1),size,flags);
+        let a=encoded_byte_load(base,size,flags,raw);
+        let b=encoded_byte_load(base+vec2<i32>(1,0),size,flags,raw);
+        let c=encoded_byte_load(base+vec2<i32>(0,1),size,flags,raw);
+        let d=encoded_byte_load(base+vec2<i32>(1,1),size,flags,raw);
         let top=a+(((b-a)*i32(weight.x))>>vec4<u32>(7u));
         let bottom=c+(((d-c)*i32(weight.x))>>vec4<u32>(7u));
         return vec4<f32>(top+(((bottom-top)*i32(weight.y))>>vec4<u32>(7u)))/255.0;
