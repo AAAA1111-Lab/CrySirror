@@ -65,11 +65,16 @@ impl QlieVm {
         }
         let canonical_name = crate::program::canonical(&name.replace('\\', "/"))?;
         let is_system_data = canonical_name == "systemdata.dat";
-        if op == "s" && is_system_data && self.system_data.foreign {
+        if op == "s" && is_system_data && (self.system_data.foreign || self.system_data.overlay_active)
+        {
             h.append_log(
                 self.client,
-                "QLIE sdat\\s: original-engine SystemData.dat is preserved unchanged",
+                "QLIE sdat\\s: SystemData.dat is preserved unchanged",
             )?;
+            return Ok(true);
+        }
+        if op == "l" && is_system_data && self.system_data.overlay_active {
+            m.result(0, Value::Int(1));
             return Ok(true);
         }
         let owner = (m.frame.path.clone(), m.frame.pc, op.to_owned());
@@ -153,7 +158,8 @@ mod tests {
         Error,
         path::{Mount, VfsPath},
         service::{
-            AudioRequest, ClientStorage, FileSystem, HostServices, LogReceipt, StorageMetadata,
+            AudioRequest, ClientStorage, FileSystem, HostServices, LogReceipt, MemoryAssetReader,
+            StorageMetadata,
         },
         state::{ClientId, Command},
         Result as CoreResult,
@@ -163,18 +169,30 @@ mod tests {
     #[derive(Default)]
     struct MemStorage {
         files: Mutex<BTreeMap<String, Vec<u8>>>,
+        assets: Mutex<BTreeMap<String, Vec<u8>>>,
     }
     impl ClientStorage for MemStorage {
         fn read(&self, path: &VfsPath) -> CoreResult<Vec<u8>> {
-            self.files
-                .lock()
+            let map = match path.mount() {
+                Mount::Asset => &self.assets,
+                _ => &self.files,
+            };
+            map.lock()
                 .unwrap()
                 .get(path.relative())
                 .cloned()
                 .ok_or(Error::NotFound)
         }
-        fn open_asset(&self, _: &VfsPath) -> CoreResult<Arc<dyn crysirror_core::service::AssetReader>> {
-            Err(Error::NotFound)
+        fn open_asset(&self, path: &VfsPath) -> CoreResult<Arc<dyn crysirror_core::service::AssetReader>> {
+            if path.mount() != Mount::Asset {
+                return Err(Error::ReadOnly);
+            }
+            let bytes = self.read(path)?;
+            Ok(Arc::new(MemoryAssetReader(bytes.into())))
+        }
+        fn open_read(&self, path: &VfsPath) -> CoreResult<Arc<dyn crysirror_core::service::AssetReader>> {
+            let bytes = self.read(path)?;
+            Ok(Arc::new(MemoryAssetReader(bytes.into())))
         }
         fn write_atomic(&self, path: &VfsPath, data: &[u8]) -> CoreResult<()> {
             self.files
@@ -191,11 +209,19 @@ mod tests {
                 .map(|_| ())
                 .ok_or(Error::NotFound)
         }
-        fn list(&self, _: Mount, _: &str) -> CoreResult<Vec<String>> {
-            Ok(self.files.lock().unwrap().keys().cloned().collect())
+        fn list(&self, mount: Mount, _: &str) -> CoreResult<Vec<String>> {
+            let map = match mount {
+                Mount::Asset => &self.assets,
+                _ => &self.files,
+            };
+            Ok(map.lock().unwrap().keys().cloned().collect())
         }
-        fn metadata(&self, _: Mount, relative: &str) -> CoreResult<Option<StorageMetadata>> {
-            let files = self.files.lock().unwrap();
+        fn metadata(&self, mount: Mount, relative: &str) -> CoreResult<Option<StorageMetadata>> {
+            let map = match mount {
+                Mount::Asset => &self.assets,
+                _ => &self.files,
+            };
+            let files = map.lock().unwrap();
             Ok(files.get(relative).map(|b| StorageMetadata {
                 is_directory: false,
                 size: Some(b.len() as u64),
@@ -301,5 +327,66 @@ mod tests {
         assert!(files
             .get("SystemData.dat")
             .is_some_and(|b| b.starts_with(b"CrySirrorQLIEsd\0")));
+    }
+
+    #[test]
+    fn native_overlay_loads_in_memory_without_touching_crysirror_saves() {
+        let (mut base_vm, base_m) = test_vm_and_machine();
+        base_vm.read_lines.insert(("scenario/ch1.s".into(), 42));
+        let crysirror_bytes = base_vm.system_data_bytes(&base_m).unwrap();
+        drop(base_vm);
+        drop(base_m);
+
+        let native_bytes = super::super::native_system_data::build_test_unicode_envelope(
+            &[("ClearFlag", Value::Int(1)), ("TitleText", Value::Text("Unlocked".into()))],
+            &[("cg\\ev01.png", 5)],
+            &[("scenario/ch1.s@@end1", 9)],
+            344815,
+        );
+
+        let storage = Arc::new(MemStorage::default());
+        storage
+            .files
+            .lock()
+            .unwrap()
+            .insert("SystemData.dat".into(), crysirror_bytes.clone());
+        storage
+            .assets
+            .lock()
+            .unwrap()
+            .insert("SaveData/SystemData.dat".into(), native_bytes);
+
+        let mut host = MemHost {
+            storage: storage.clone(),
+            logs: Vec::new(),
+        };
+        let (mut vm, mut m) = test_vm_and_machine();
+        vm.config.unlock_gallery_logs = true;
+        while !vm.poll_system_data_boot(&mut host, &mut m).unwrap() {
+            std::thread::yield_now();
+        }
+
+        assert!(vm.system_data.overlay_active);
+        assert!(vm.read_lines.contains(&("scenario/ch1.s".into(), 42)));
+        assert_eq!(m.eval("clearflag").unwrap().integer().unwrap(), 1);
+        assert_eq!(m.eval("titletext").unwrap().text(), "Unlocked");
+        assert_eq!(
+            vm.objects["flog"].table.get("cg/ev01.png").map(String::as_str),
+            Some("5")
+        );
+        assert_eq!(
+            vm.objects["llog"].table.get("scenario/ch1.s@@end1").map(String::as_str),
+            Some("9")
+        );
+
+        // Both periodic persistence and sdat\s must leave CrySirror's save intact.
+        vm.persist_system_data(&mut host, &m, true).unwrap();
+        assert!(vm.sdat_method(&mut host, &mut m, "s", &[]).unwrap());
+        assert!(vm.sdat_method(&mut host, &mut m, "l", &[]).unwrap());
+        assert_eq!(m.eval("clearflag").unwrap().integer().unwrap(), 1);
+        assert_eq!(
+            storage.files.lock().unwrap().get("SystemData.dat"),
+            Some(&crysirror_bytes)
+        );
     }
 }
