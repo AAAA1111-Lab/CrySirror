@@ -1310,6 +1310,7 @@ mod tests {
                 parameters: Vec::new(),
                 executable: None,
                 loose_overrides: Vec::new(),
+                unlock_gallery_logs: false,
             },
         )
         .unwrap()

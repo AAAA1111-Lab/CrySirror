@@ -365,6 +365,12 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
     void setExternalSaveRedirectEnabled(boolean enabled) {
         getPreferences(0).edit().putBoolean("external_save_redirect", enabled).apply();
     }
+    boolean isUnlockGalleryLogsEnabled() {
+        return getPreferences(0).getBoolean("unlock_gallery_logs", false);
+    }
+    void setUnlockGalleryLogsEnabled(boolean enabled) {
+        getPreferences(0).edit().putBoolean("unlock_gallery_logs", enabled).apply();
+    }
     File findChildCaseInsensitive(File dir, String targetName) {
         File[] children = dir.listFiles();
         if (children != null) {
@@ -504,6 +510,16 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
                 : "Using internal app saves");
         });
         root.addView(saveRedirect);
+        Switch galleryUnlock=new Switch(this);
+        galleryUnlock.setText("Unlock CG/Scene logs (in-memory only)");
+        galleryUnlock.setChecked(isUnlockGalleryLogsEnabled());
+        galleryUnlock.setOnCheckedChangeListener((v,checked)-> {
+            setUnlockGalleryLogsEnabled(checked);
+            setStatus(checked
+                ? "In-memory CG/Scene log unlock enabled (saves untouched)"
+                : "In-memory CG/Scene log unlock disabled");
+        });
+        root.addView(galleryUnlock);
         // Every imported folder stays playable: games live under files/games/<id>,
         // and selecting one only rebinds `game` before starting a session. The
         // previous build kept a single remembered path and silently relaunched
@@ -817,6 +833,10 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
                 android.util.Log.i("CrySirror","External SaveData enabled: "+extSave.getAbsolutePath()+" (migrated="+migrated+")");
             } else if(isExternalSaveRedirectEnabled() && !isAppOwnedPath(game)) {
                 android.util.Log.w("CrySirror","External SaveData unavailable/not writable for "+game+"; falling back to internal "+saves);
+            }
+            if(isUnlockGalleryLogsEnabled()) {
+                try { startReq.put("unlock_gallery_logs",true); } catch(JSONException ignored) {}
+                android.util.Log.i("CrySirror","In-memory gallery log unlock enabled (saves untouched)");
             }
             JSONObject r=parse(Native.start(startReq.toString(),holder.getSurface(),width,height));
             session=r.optLong("session",0);binding.session=session;binding.generation=r.optLong("surface_generation",0);
