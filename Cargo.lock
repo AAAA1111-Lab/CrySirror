@@ -3519,23 +3519,32 @@ name = "crysirror-unity"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "crc32fast",
  "crysirror-asset",
+ "crysirror-audio",
  "crysirror-capfs",
  "crysirror-core",
  "crysirror-dotnet",
  "crysirror-il2cpp",
  "crysirror-image",
  "crysirror-network",
+ "crysirror-physics",
  "crysirror-resource",
  "crysirror-runtime",
  "crysirror-scene",
  "crysirror-tasks",
+ "crysirror-text",
  "crysirror-vfx",
+ "crysirror-video",
  "glam 0.27.0",
+ "http",
+ "log",
  "lz4_flex",
  "lzma-rs",
+ "percent-encoding",
  "serde",
  "serde_json",
+ "url",
 ]
 
 [[package]]
