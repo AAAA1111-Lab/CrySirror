@@ -2369,7 +2369,13 @@ impl LayerSystem {
         self.depth_orders
             .freeze(client.0, &self.clients, &mut out)?;
         snapshot_opacity::isolate(&mut out)?;
-        out.sort_by_key(|layer| (layer.order, layer.id));
+        out.sort_by_key(|layer| {
+            (
+                layer.order,
+                layer.tie_order.unwrap_or(u64::from(layer.id)),
+                layer.id,
+            )
+        });
         Ok(out)
     }
     /// Apply atomically. Commands mutate in place while an undo journal keeps

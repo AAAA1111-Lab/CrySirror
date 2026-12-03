@@ -538,3 +538,92 @@ fn capture_requires_a_completed_owner_frame_and_refuses_live_surface_dependencie
     assert!(canvases.apply_batch(CLIENT,&[copy(100)],&mut layers).unwrap_err().to_string().contains("live surface"));
     assert_eq!(serde_json::to_value(&canvases).unwrap(),before);
 }
+
+#[test]
+fn present_target_of_tie_order_subtree_can_be_recaptured_within_nesting_budget() {
+    let rect = [0., 0., 16., 16.];
+    let mut root = solid(100, None, rect, [0; 4], 0);
+    root.tie_order = Some(100);
+    let mut group = solid(101, Some(100), rect, [0; 4], 10);
+    group.opacity = 128;
+    group.clip = Some(rect);
+    group.tie_order = Some(101);
+    let mut leaf_a = solid(102, Some(101), rect, [10, 20, 30, 255], 11);
+    leaf_a.tie_order = Some(102);
+    let mut leaf_b = solid(103, Some(101), rect, [40, 50, 60, 255], 12);
+    leaf_b.tie_order = Some(103);
+    leaf_b.blend = Blend::StoredByte {
+        mode: crysirror_image::rgb_lut::ConstantByteBlend::Scalar256,
+        force_source_opaque: false,
+        force_output_opaque: false,
+    };
+    let mut layers = LayerSystem::default();
+    layers
+        .install(CLIENT, &[root, group, leaf_a, leaf_b])
+        .unwrap();
+
+    let mut canvases = CanvasSystem::default();
+    canvases
+        .apply_batch(
+            CLIENT,
+            &[
+                C::Create {
+                    id: 1,
+                    width: 16,
+                    height: 16,
+                },
+                C::Clear {
+                    id: 1,
+                    color: [0, 0, 0, 255],
+                },
+                C::CopySubtree {
+                    source: 100,
+                    destination: 1,
+                    rect,
+                    position: [0., 0.],
+                    clip: None,
+                },
+                C::PresentTarget {
+                    id: 1,
+                    layer: 200,
+                    order: 60000,
+                    parent: Some(100),
+                    position: [0., 0.],
+                },
+            ],
+            &mut layers,
+        )
+        .unwrap();
+
+    canvases
+        .apply_batch(
+            CLIENT,
+            &[
+                C::Create {
+                    id: 2,
+                    width: 16,
+                    height: 16,
+                },
+                C::Clear {
+                    id: 2,
+                    color: [0, 0, 0, 255],
+                },
+                C::CopySubtree {
+                    source: 100,
+                    destination: 2,
+                    rect,
+                    position: [0., 0.],
+                    clip: None,
+                },
+            ],
+            &mut layers,
+        )
+        .unwrap();
+
+    let req = canvases.capture_request(CLIENT, 2).unwrap();
+    let paint = Paint::Snapshot {
+        size: req.size,
+        layers: req.layers,
+    };
+    paint.validate().unwrap();
+}

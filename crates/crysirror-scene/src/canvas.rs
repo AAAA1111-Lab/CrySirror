@@ -2018,6 +2018,36 @@ fn region_paint(nodes: &[CanvasNode], region: [f32; 4]) -> Result<(Paint, [f32; 
         region[2].ceil().max(1.) as u32,
         region[3].ceil().max(1.) as u32,
     ];
+    let uv = [
+        0.,
+        0.,
+        region[2] / size[0] as f32,
+        region[3] / size[1] as f32,
+    ];
+    if let [CanvasNode::Draw { layer }] = nodes {
+        if let Paint::Snapshot { size: snap_size, .. } = &layer.paint {
+            if *snap_size == size
+                && layer.rect == region
+                && layer.visible
+                && layer.opacity == 255
+                && layer.clip.is_none()
+                && layer.source_crop.is_none()
+                && layer.viewport_clip.is_none()
+                && layer.filter.is_none()
+                && matches!(layer.blend, crate::layer::Blend::Normal)
+                && layer.transform == crate::layer::SpriteTransform::default()
+                && layer
+                    .uv
+                    .unwrap_or([0., 0., 1., 1.])
+                    .iter()
+                    .zip(uv)
+                    .all(|(a, b)| (*a - b).abs() < 1e-6)
+                && layer.paint.validate().is_ok()
+            {
+                return Ok((layer.paint.clone(), uv));
+            }
+        }
+    }
     let root = [
         -region[0],
         -region[1],
@@ -2049,15 +2079,7 @@ fn region_paint(nodes: &[CanvasNode], region: [f32; 4]) -> Result<(Paint, [f32; 
             }
         }
     };
-    Ok((
-        paint,
-        [
-            0.,
-            0.,
-            region[2] / size[0] as f32,
-            region[3] / size[1] as f32,
-        ],
-    ))
+    Ok((paint, uv))
 }
 
 fn fold_copy_clips(nodes: &[CanvasNode], parent: Option<([f32; 2], [f32; 4])>, out: &mut Vec<CanvasNode>) {
@@ -2120,9 +2142,12 @@ fn region_snapshot(layer: &LayerSpec) -> Option<&[LayerSpec]> {
         // their immutable snapshot target rather than silently rebasing them.
         && layers.iter().all(|node|node.viewport_clip.is_none())
         // The page is inlined as one contiguous painter range. Leave pages
-        // with a different internal ordering or dynamic order policy isolated.
-        && layers.windows(2).all(|w| (w[0].order, w[0].id) <= (w[1].order, w[1].id))
-        && layers.iter().all(|node| node.tie_order.is_none() && node.transform.geometry_order.is_none())
+        // with a different internal ordering or geometry order policy isolated.
+        && layers.windows(2).all(|w| {
+            (w[0].order, w[0].tie_order.unwrap_or(u64::from(w[0].id)), w[0].id)
+                <= (w[1].order, w[1].tie_order.unwrap_or(u64::from(w[1].id)), w[1].id)
+        })
+        && layers.iter().all(|node| node.transform.geometry_order.is_none())
         && layer.filter.is_none()
         && matches!(layer.blend, crate::layer::Blend::Normal)
         //Inlining removes the outer draw. Every transform component must
@@ -2169,6 +2194,7 @@ fn snapshot_specs(
                     let mut l = l.clone();
                     l.id = map[&l.id];
                     l.order = [0, l.id as i32];
+                    l.tie_order = None;
                     match l.parent {
                         Some(p) => l.parent = Some(map[&p]),
                         None => {
@@ -2273,6 +2299,96 @@ mod region_snapshot_tests {
             else { panic!("expected region snapshot") };
         assert_eq!(layers.len(), 3);
         assert!(layers[1..].iter().all(|s| matches!(s.paint, Paint::Snapshot { .. })));
+    }
+
+    #[test]
+    fn single_full_region_snapshot_passes_through_without_extra_nesting() {
+        let rect = [0., 0., 16., 16.];
+        let inner_snap = Paint::Snapshot {
+            size: [16, 16],
+            layers: vec![spec(1, rect, Paint::Solid { color: [10, 20, 30, 255] })].into(),
+        };
+        let mut child_a = spec(2, rect, inner_snap);
+        child_a.parent = Some(1);
+        child_a.tie_order = Some(100);
+        let mut child_b = spec(3, rect, Paint::Solid { color: [40, 50, 60, 255] });
+        child_b.parent = Some(1);
+        child_b.tie_order = Some(200);
+        child_b.transform.geometry_order = Some(crate::projection::GeometryOrder {
+            aggregate: crate::projection::DepthAggregate::Average,
+            xy_weight: 0.,
+            quantize: 1.,
+            negative_truncation_bias: false,
+            apply_to_descendants: false,
+        });
+        let snap = Paint::Snapshot {
+            size: [16, 16],
+            layers: vec![
+                spec(1, rect, Paint::Solid { color: [0; 4] }),
+                child_a,
+                child_b,
+            ]
+            .into(),
+        };
+        let mut draw = spec(0, rect, snap);
+        draw.uv = Some([0., 0., 1., 1.]);
+        let (Paint::Snapshot { layers, .. }, uv) =
+            region_paint(&[CanvasNode::Draw { layer: draw }], rect).unwrap()
+        else {
+            panic!("expected snapshot")
+        };
+        assert_eq!(uv, [0., 0., 1., 1.]);
+        assert_eq!(crate::layer::snapshot_nesting(&layers), 1);
+        assert_eq!(layers[1].tie_order, Some(100));
+        assert!(layers[2].transform.geometry_order.is_some());
+    }
+
+    #[test]
+    fn region_snapshot_inlines_tie_order_layers_preserving_order() {
+        let rect = [0., 0., 16., 16.];
+        let mut first_painted = spec(3, rect, Paint::Solid { color: [1, 2, 3, 255] });
+        first_painted.parent = Some(1);
+        first_painted.tie_order = Some(10);
+        let mut second_painted = spec(2, rect, Paint::Solid { color: [4, 5, 6, 255] });
+        second_painted.parent = Some(1);
+        second_painted.tie_order = Some(20);
+        let page = Paint::Snapshot {
+            size: [16, 16],
+            layers: vec![
+                spec(1, rect, Paint::Solid { color: [0; 4] }),
+                first_painted,
+                second_painted,
+            ]
+            .into(),
+        };
+        let mut page_draw = spec(0, rect, page);
+        page_draw.uv = Some([0., 0., 1., 1.]);
+        assert!(region_snapshot(&page_draw).is_some());
+        let extra = spec(0, rect, Paint::Solid { color: [7, 8, 9, 255] });
+        let (Paint::Snapshot { layers, .. }, _) = region_paint(
+            &[
+                CanvasNode::Draw { layer: page_draw },
+                CanvasNode::Draw { layer: extra },
+            ],
+            rect,
+        )
+        .unwrap()
+        else {
+            panic!("expected snapshot")
+        };
+        assert_eq!(crate::layer::snapshot_nesting(&layers), 0);
+        assert!(layers.iter().all(|l| l.tie_order.is_none()));
+        let colors: Vec<[u8; 4]> = layers
+            .iter()
+            .filter_map(|l| match l.paint {
+                Paint::Solid { color } if color[3] != 0 => Some(color),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            colors,
+            vec![[1, 2, 3, 255], [4, 5, 6, 255], [7, 8, 9, 255]]
+        );
     }
 }
 
