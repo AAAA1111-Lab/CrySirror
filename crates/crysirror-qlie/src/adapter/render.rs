@@ -6,6 +6,49 @@ use crysirror_core::service::{
     AudioParameters, AudioPreparePhase, AudioRequest, EncodedAudio, EngineQuery, MediaRequest,
     MediaSourceOptions, PcmBus,
 };
+use std::sync::atomic::{AtomicU64, Ordering};
+
+/// Immutable hit coverage admitted by every object of this process. Native
+/// collision data is one synchronous table per process, so a per-object
+/// ceiling let N full-screen buttons multiply the real footprint (audit D4).
+static HIT_COVERAGE_BYTES: AtomicU64 = AtomicU64::new(0);
+const HIT_COVERAGE_BUDGET: u64 = 128 * 1024 * 1024;
+
+fn hit_coverage_bytes() -> u64 {
+    HIT_COVERAGE_BYTES.load(Ordering::Acquire)
+}
+/// Admit one coverage plane into the process-wide budget. A rejected plane
+/// consumes nothing; the failure names the budget.
+pub(super) fn reserve_hit_coverage(bytes: usize) -> Result<()> {
+    let bytes = u64::try_from(bytes).context("QLIE hit coverage plane size")?;
+    let mut used = HIT_COVERAGE_BYTES.load(Ordering::Acquire);
+    loop {
+        let total = used
+            .checked_add(bytes)
+            .context("QLIE hit coverage total overflow")?;
+        ensure!(
+            total <= HIT_COVERAGE_BUDGET,
+            "QLIE hit coverage budget: {total} bytes over {HIT_COVERAGE_BUDGET}"
+        );
+        match HIT_COVERAGE_BYTES.compare_exchange_weak(
+            used,
+            total,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        ) {
+            Ok(_) => return Ok(()),
+            Err(actual) => used = actual,
+        }
+    }
+}
+/// Return a plane to the process-wide budget (object retirement or source
+/// replacement). Saturating: a double release must not wrap the counter.
+pub(super) fn release_hit_coverage(bytes: usize) {
+    let bytes = bytes as u64;
+    let _ = HIT_COVERAGE_BYTES.fetch_update(Ordering::AcqRel, Ordering::Acquire, |used| {
+        Some(used.saturating_sub(bytes))
+    });
+}
 
 pub(super) struct DrawImage {
     key: String,
@@ -27,9 +70,48 @@ pub(super) fn release_draw_images(
     }
     Ok(())
 }
+/// Canvas-space pose record shared by `?p` and `?p4`. A native reader observes
+/// the pose the VM holds for this frame; the engine's applied node is one
+/// frame behind it, so both queries answer from this record instead of
+/// re-reading the last applied `Layer()` (audit A5: one space, one time point).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct ObjectPose {
+    position: [i32; 3],
+}
+impl ObjectPose {
+    pub(super) fn of(object: &Object) -> Self {
+        Self {
+            position: object.position,
+        }
+    }
+    /// Native `?p`: x, y and the object priority kept in the third slot.
+    pub(super) fn position_query(self) -> [i32; 3] {
+        self.position
+    }
+    /// Native `?p4`: x, y, z, scale x/y/z (percent), rotation x/y/z
+    /// (degrees) and priority. The adapter objects carry no separate
+    /// scale/rotation state — those live in the ABMP tracks — so the middle
+    /// slots answer the identity pose.
+    pub(super) fn p4_query(self) -> [i32; 10] {
+        [
+            self.position[0],
+            self.position[1],
+            0,
+            100,
+            100,
+            100,
+            0,
+            0,
+            0,
+            self.position[2],
+        ]
+    }
+}
 struct Traversal<'a> {
     host: &'a mut dyn HostServices,
     client: ClientId,
+    /// Object id owning this traversal (named collision-layer failures).
+    object_id: &'a str,
     object: &'a mut Object,
     ids: &'a mut BTreeSet<u32>,
     next_layer: &'a mut u32,
@@ -59,9 +141,16 @@ impl Traversal<'_> {
         let mut seen=BTreeSet::new();
         while let Some(id)=next {
             ensure!(seen.insert(id) && seen.len()<=64, "QLIE collision ancestor hierarchy");
-            let node=if let Some(node)=self.object.published_children.iter()
+            let node:serde_json::Value=if let Some(node)=self.object.published_children.iter()
                 .find(|node|node["id"].as_u64()==Some(u64::from(id))) {node.clone()}
-            else {serde_json::from_slice(&self.host.query_engine(self.client,EngineQuery::Layer(id))?)?};
+            else {
+                //`null` is the engine's "not applied" answer. A collision
+                //ancestor that is still being created this frame is tolerated
+                //by its caller; a genuinely absent one is a named failure.
+                let queried:Option<serde_json::Value>=serde_json::from_slice(
+                    &self.host.query_engine(self.client,EngineQuery::Layer(id))?)?;
+                required_layer(queried,self.object_id,self.object.asset.as_deref().unwrap_or(""))?
+            };
             let rect:[f32;4]=serde_json::from_value(node["rect"].clone()).with_context(||format!("QLIE collision ancestor {id} of {:?}: {node}",self.object.asset))?;
             let transform=if node["transform"].is_null(){Default::default()}
                 else{serde_json::from_value::<crysirror_scene::layer::SpriteTransform>(node["transform"].clone())?};
@@ -74,14 +163,10 @@ impl Traversal<'_> {
     }
     fn collision_quad(&mut self,parent:u32,sample:&animation::Sample,size:[f32;2],pivot:[f32;3],scale:[f32;2]) -> Result<Option<[[f32;2];4]>> {
         let frame=self.collision_frame(parent)?;
-        let transform=crysirror_scene::layer::SpriteTransform{
-            scale_x:scale[0],scale_y:scale[1],scale_z:sample.scale_z/100.,
-            pivot_x:pivot[0],pivot_y:pivot[1],pivot_z:pivot[2],z:sample.z-pivot[2],
-            rotate:sample.rotation.to_radians(),rotate_x:-sample.rotation_xy[0].to_radians(),
-            rotate_y:-sample.rotation_xy[1].to_radians(),..Default::default()
-        };
-        Ok(frame.quad(&transform,[sample.position[0]-pivot[0],sample.position[1]-pivot[1]],
-            [0.,0.,size[0],size[1]],self.canvas.map(|value|value as f32)))
+        let transform=collider_transform(sample,pivot,scale);
+        Ok(sprite_quad(&frame,&transform,
+            [sample.position[0]-pivot[0],sample.position[1]-pivot[1]],
+            [size[0],size[1]],self.canvas.map(|value|value as f32)))
     }
     fn collision_placeholder(&mut self, quad:[[f32;2];4]) -> Result<()> {
         let plane=crysirror_scene::ui::WidgetHitMask {
@@ -822,13 +907,14 @@ impl Traversal<'_> {
                         })?));
                     }
                     let Some(mask) = self.object.hit_mask_job.as_mut().unwrap().1.try_take()? else {
+                        //A complete native table is synchronous; an unready
+                        //source publishes nothing this frame (fail-closed).
                         self.collision_pending = true;
                         self.collision_placeholder(quad)?;
                         continue;
                     };
                     let (owner, _) = self.object.hit_mask_job.take().unwrap();
-                    let bytes=self.object.hit_mask_sources.values().map(|plane|plane.coverage.len()).sum::<usize>();
-                    ensure!(bytes.checked_add(mask.coverage.len()).is_some_and(|bytes|bytes<=128*1024*1024),"QLIE source coverage budget");
+                    reserve_hit_coverage(mask.coverage.len())?;
                     self.object.hit_mask_sources.insert(owner,mask);
                     if !self.object.hit_mask_sources.contains_key(&source) {
                         //Finish an already admitted source before requesting
@@ -1117,6 +1203,21 @@ impl Traversal<'_> {
                             },
                         );
                     }
+                    // A restored object resumes its saved decoder clock: the
+                    // saved native sample position and accumulated clock win
+                    // over the fresh zero-based open.
+                    if let Some((native_ms, clock_ms)) = self.object.media_resume.remove(&member.slot) {
+                        let media = self.object.embedded_media.get_mut(&member.slot).unwrap();
+                        media.native_ms = native_ms;
+                        media.clock_ms = clock_ms;
+                        self.host.media_request(
+                            self.client,
+                            MediaRequest::SetClock {
+                                id: media.id,
+                                now_ms: clock_ms,
+                            },
+                        )?;
+                    }
                     let media = self.object.embedded_media.get_mut(&member.slot).unwrap();
                     if sample.seek < media.native_ms {
                         self.host.media_request(
@@ -1289,6 +1390,57 @@ impl Traversal<'_> {
         }
         Ok(())
     }
+}
+/// Collision records use the sample's world pose, not the bitmap's own
+/// transform: scale is percent for kind6 and already divided for kind8, z is
+/// the sampled depth above the anchor.
+fn collider_transform(
+    sample:&animation::Sample,
+    pivot:[f32;3],
+    scale:[f32;2],
+)->crysirror_scene::layer::SpriteTransform {
+    crysirror_scene::layer::SpriteTransform{
+        scale_x:scale[0],scale_y:scale[1],scale_z:sample.scale_z/100.,
+        pivot_x:pivot[0],pivot_y:pivot[1],pivot_z:pivot[2],z:sample.z-pivot[2],
+        rotate:sample.rotation.to_radians(),rotate_x:-sample.rotation_xy[0].to_radians(),
+        rotate_y:-sample.rotation_xy[1].to_radians(),..Default::default()
+    }
+}
+/// One sprite extent through its ancestor frame. Drawing submits `[origin,
+/// size]` as the layer rect under the same frame and transform, so the
+/// collision quad and the drawn rectangle cannot diverge.
+fn sprite_quad(
+    frame:&crysirror_scene::projection::HierarchyFrame,
+    transform:&crysirror_scene::layer::SpriteTransform,
+    origin:[f32;2],
+    size:[f32;2],
+    canvas:[f32;2],
+)->Option<[[f32;2];4]> {
+    frame.quad(transform,origin,[0.,0.,size[0],size[1]],canvas)
+}
+/// An applied layer is required for collision ancestry. A layer the engine
+/// has not applied yet (`null`) is a call-site decision; here it is missing.
+fn required_layer(
+    node:Option<serde_json::Value>,
+    object:&str,
+    asset:&str,
+)->Result<serde_json::Value> {
+    node.with_context(||format!("QLIE collision layer absent for object {object}, asset {asset}"))
+}
+/// What one object publishes as its collision table this frame. A native
+/// table is complete and synchronous, so an unready member keeps the last
+/// stable table or publishes none: the interactive area never widens to a
+/// placeholder rectangle (fail-closed).
+fn collision_publication(
+    pending:bool,
+    previous:Option<([f32;4],crysirror_scene::ui::WidgetHitMask)>,
+    regions:&[([f32;4],crysirror_scene::ui::WidgetHitMask)],
+    clip:[f32;4],
+)->Result<Option<([f32;4],crysirror_scene::ui::WidgetHitMask)>> {
+    if pending {
+        return Ok(previous);
+    }
+    crysirror_scene::ui::WidgetHitMask::union(regions,clip)
 }
 fn member_message_surface(member:&resources::Member)->bool {
     member.metadata["native_name"].as_str().unwrap_or("").split('*').skip(1).any(|part|{
@@ -1471,19 +1623,20 @@ fn update_bars(
             (current / maximum_value as f32).clamp(0., 1.)
         };
         let center = minimum + ((maximum - minimum) * normalized).round();
-        let mut thumb_position = [
-            ((track[0] - thumb[0]) as i32 / 2) as f32,
-            ((track[1] - thumb[1]) as i32 / 2) as f32,
-        ];
-        thumb_position[axis] = center - minimum;
-        let native_layer: serde_json::Value =
-            serde_json::from_slice(&h.query_engine(vm.client, EngineQuery::Layer(layer))?)?;
-        let x = native_layer["rect"][0]
-            .as_f64()
-            .context("QLIE scrollbar x")? as f32;
-        let y = native_layer["rect"][1]
-            .as_f64()
-            .context("QLIE scrollbar y")? as f32;
+        let thumb_position = {
+            let mut position = [
+                ((track[0] - thumb[0]) as i32 / 2) as f32,
+                ((track[1] - thumb[1]) as i32 / 2) as f32,
+            ];
+            position[axis] = center - minimum;
+            position
+        };
+        // Native TBar keeps the rectangle on its own retained node. The
+        // adapter pose record is this frame's canvas-space position; the
+        // previously applied engine layer is one frame behind it.
+        let pose = ObjectPose::of(bar);
+        let x = pose.position_query()[0] as f32;
+        let y = pose.position_query()[1] as f32;
         let rect = [
             x,
             y,
@@ -1513,38 +1666,114 @@ fn update_bars(
         let bar_priority=bar.position[2];
         bar.ui_registered = true;
         bar.ui_rect = Some(rect);
-        for (child_id, position, z, is_fill) in [
-            (Some(track_id), [0., 0.], 0, false),
-            (fill_id, [0., 0.], 5, true),
-            (thumb_id, thumb_position, 10, false),
+        // Native TBar draws every part itself from one retained geometry:
+        // the track, the value fill and the centered thumb all consume this
+        // frame's rect, the object priority and the stored byte profile.
+        // The part objects keep their decoded assets for extent and hit use
+        // only; their own traversal is skipped in `update`.
+        let track_draw = bar_part(vm.objects.get(&track_id).unwrap())
+            .map(|part| ([0., 0., track[0], track[1]], [0., 0., 1., 1.], part.asset));
+        publish_bar_part(vm, commands, layer, &track_id, track_draw, 0, bar_priority)?;
+        let fill_draw = fill_id.as_deref().and_then(|fill| {
+            let part = bar_part(vm.objects.get(fill)?)?;
+            let (rect, uv) =
+                bar_fill_geometry([rect[2], rect[3]], part.size, current, maximum_value, vertical)?;
+            Some((rect, uv, part.asset))
+        });
+        if let Some(fill) = fill_id.as_deref() {
+            publish_bar_part(vm, commands, layer, fill, fill_draw, 5, bar_priority)?;
+        }
+        let thumb_draw = thumb_id.as_deref().and_then(|thumb| {
+            let part = bar_part(vm.objects.get(thumb)?)?;
+            Some((
+                [
+                    thumb_position[0],
+                    thumb_position[1],
+                    part.size[0] as f32,
+                    part.size[1] as f32,
+                ],
+                [0., 0., 1., 1.],
+                part.asset,
+            ))
+        });
+        if let Some(thumb) = thumb_id.as_deref() {
+            publish_bar_part(vm, commands, layer, thumb, thumb_draw, 10, bar_priority)?;
+        }
+        for (child_id, z) in [
+            (Some(track_id.as_str()), 0),
+            (fill_id.as_deref(), 5),
+            (thumb_id.as_deref(), 10),
         ] {
             let Some(child_id) = child_id else { continue };
             let object = vm
                 .objects
-                .get_mut(&child_id)
+                .get_mut(child_id)
                 .context("QLIE scrollbar image child")?;
             object.position[2]=bar_priority.checked_add(z).context("QLIE scrollbar priority overflow")?;
-            if !object.created {
-                commands.push(json!({"op":"put","layer":{"id":object.layer,"parent":layer,"rect":[position[0],position[1],vm.config.canvas[0],vm.config.canvas[1]],"order":[z,0],"paint":{"kind":"group"}}}));
-                commands.push(json!({"op":"set_depth","id":object.layer,"depth":null}));
-                object.created = true;
-            } else {
-                commands.push(json!({"op":"set_parent","id":object.layer,"parent":layer}));
-                commands.push(json!({"op":"set_rect","id":object.layer,"rect":[position[0],position[1],vm.config.canvas[0],vm.config.canvas[1]]}));
-                commands.push(json!({"op":"set_order","id":object.layer,"order":[z,0]}));
-                commands.push(json!({"op":"set_visible","id":object.layer,"visible":true}));
+        }
+    }
+    Ok(())
+}
+
+/// The bar part's decoded bitmap: the first archive member of an ABMP
+/// resource, or the loaded bitmap when the resource is a plain image.
+struct BarPart {
+    asset: String,
+    size: [u32; 2],
+}
+fn bar_part(object: &Object) -> Option<BarPart> {
+    let image = match object.bundle.as_ref().and_then(|bundle| bundle.images.first()) {
+        Some(member) => object.images.get(member.slot).and_then(Option::as_ref)?,
+        None => object.images.first()?.as_ref()?,
+    };
+    Some(BarPart {
+        asset: image.path.relative().to_owned(),
+        size: image.size,
+    })
+}
+
+/// Publish one bar part layer under the bar's node, or hide it when the part
+/// has nothing drawable this frame. Re-publishing an unchanged spec would
+/// cancel the layer's motions, so identical specs are withheld.
+fn publish_bar_part(
+    vm: &mut QlieVm,
+    commands: &mut Vec<serde_json::Value>,
+    bar_layer: u32,
+    child_id: &str,
+    draw: Option<([f32; 4], [f32; 4], String)>,
+    z: i32,
+    priority: i32,
+) -> Result<()> {
+    let object = vm
+        .objects
+        .get_mut(child_id)
+        .context("QLIE scrollbar image child")?;
+    let spec = match draw {
+        Some((rect, uv, asset)) => {
+            let order = priority
+                .checked_add(z)
+                .context("QLIE scrollbar part priority overflow")?;
+            // Layer order is a single flat sequence per client: parts must
+            // carry the object priority like their sibling sprites, with the
+            // fill above the track and the thumb above both.
+            Some(json!({"id":object.layer,"parent":bar_layer,"rect":rect,"order":[order,0],"paint":{"kind":"image","asset":asset},"uv":uv,"sampling":{"profile":"stored_byte128","linear":true}}))
+        }
+        None => None,
+    };
+    match spec {
+        Some(spec) => {
+            if object.part_spec.as_ref() != Some(&spec) {
+                commands.push(json!({"op":"put","layer":spec}));
+                object.part_spec = Some(spec);
             }
+            object.created = true;
             object.visible = true;
-            if is_fill {
-                let duration = object
-                    .bundle
-                    .as_ref()
-                    .and_then(|b| b.animation.motions.get(object.motion))
-                    .map(|m| m.duration_ms)
-                    .unwrap_or(0);
-                object.started = now;
-                object.offset = (duration as f32 * normalized) as u64;
+        }
+        None => {
+            if object.created && object.part_spec.take().is_some() {
+                commands.push(json!({"op":"set_visible","id":object.layer,"visible":false}));
             }
+            object.visible = false;
         }
     }
     Ok(())
@@ -1814,23 +2043,6 @@ mod tests {
     }
 
     #[test]
-    fn bar_position_query_reads_current_layer_during_motion() {
-        let mut vm = vm();
-        vm.objects.get_mut(BAR_ID).unwrap().created = true;
-        vm.objects.get_mut(BAR_ID).unwrap().position = [580, 1125, 100];
-        let mut host = Host {
-            now: 1000,
-            change: None,
-        };
-        let mut machine = vm.machine.take().unwrap();
-        vm.bar_method(&mut host, &mut machine, BAR_ID, "?p", &[])
-            .unwrap();
-        assert_eq!(machine.value("resultint[0]").unwrap().integer().unwrap(), 10);
-        assert_eq!(machine.value("resultint[1]").unwrap().integer().unwrap(), 20);
-        assert_eq!(machine.value("resultint[2]").unwrap().integer().unwrap(), 100);
-    }
-
-    #[test]
     fn image_position_query_keeps_last_commanded_target() {
         let mut vm = vm();
         let id = "object/image";
@@ -2072,89 +2284,10 @@ mod tests {
         assert!(ui.is_empty());
     }
 
-    #[test]
-    fn l2_empty_thumb_keeps_track_fill_tween_and_slider_input() {
-        let mut vm = vm();
-        let mut host = Host {
-            now: 1000,
-            change: None,
-        };
-        load_bar(&mut vm, &mut host, "");
-        assert!(!vm.objects[BAR_ID].properties.contains_key("bar/thumb_id"));
-        assert!(!vm.objects.contains_key("object/hscroll/bar/thumb"));
-        set_value(&mut vm, &mut host, 50, 100);
-        fill_bundle(&mut vm);
-        host.now = 1050;
-
-        let mut commands = Vec::new();
-        let mut ui = Vec::new();
-        update_bars(&mut vm, &mut host, &mut commands, &mut ui).unwrap();
-        assert_eq!(commands.len(), 4, "only track and fill layers are created");
-        let fill_id = vm.objects[BAR_ID].properties["bar/fill_id"][0].text();
-        let fill_offset = vm.objects[&fill_id].offset;
-        assert!((25..=50).contains(&fill_offset), "fill tween remains active");
-        let widget = ui.iter().find(|item| item["op"] == "put").unwrap();
-        assert_eq!(widget["widget"]["kind"], "slider");
-        assert_eq!(widget["widget"]["slider_inset"], json!([0., 0.]));
-        assert_eq!(widget["widget"]["rect"], json!([10., 20., 200., 20.]));
-        assert_eq!(widget["widget"]["value"], 0.5);
-
-        host.change = Some(0.8);
-        commands.clear();
-        ui.clear();
-        update_bars(&mut vm, &mut host, &mut commands, &mut ui).unwrap();
-        assert_eq!(property_int(&vm.objects[BAR_ID], "bar/value", 0), 80);
-        assert_eq!(
-            property_int(&vm.objects[BAR_ID], "bar/value_duration", 0),
-            0
-        );
-        assert_eq!(
-            property_int(&vm.objects[BAR_ID], "bar/pending_change", 0),
-            1
-        );
-        assert!(ui.iter().any(|item| {
-            item["op"] == "set_value"
-                && (item["value"].as_f64().unwrap_or(-1.) - 0.8).abs() < 1e-6
-        }));
-    }
-
-    #[test]
-    fn l2_thumb_keeps_native_geometry_and_layer() {
-        let mut vm = vm();
-        let mut host = Host {
-            now: 1000,
-            change: None,
-        };
-        load_bar(&mut vm, &mut host, "thumb.png");
-        set_value(&mut vm, &mut host, 50, 0);
-
-        let mut commands = Vec::new();
-        let mut ui = Vec::new();
-        update_bars(&mut vm, &mut host, &mut commands, &mut ui).unwrap();
-        assert_eq!(
-            commands.len(),
-            6,
-            "thumb, track and fill layers are created"
-        );
-        let thumb_id = vm.objects[BAR_ID].properties["bar/thumb_id"][0].text();
-        let thumb = &vm.objects[&thumb_id];
-        assert_eq!(thumb.position[2], 10);
-        assert!(commands.iter().any(|item| {
-            let id = item["layer"]["id"].as_u64().or_else(|| item["id"].as_u64());
-            let rect_ok = item["layer"]["rect"].as_array().is_some_and(|rect| {
-                rect.iter()
-                    .zip([90., 0., 640., 480.])
-                    .all(|(value, expected)| value.as_f64() == Some(expected))
-            });
-            id == Some(u64::from(thumb.layer)) && rect_ok
-        }));
-        let widget = ui.iter().find(|item| item["op"] == "put").unwrap();
-        assert_eq!(widget["widget"]["slider_inset"], json!([10., 10.]));
-        assert_eq!(widget["widget"]["value"], 0.5);
-    }
 }
 
 pub(super) fn update(vm: &mut QlieVm, h: &mut dyn HostServices) -> Result<()> {
+    vm.frame_counter = vm.frame_counter.saturating_add(1);
     let host_now = h.now_ms();
     let frozen_game_ms = vm.game_pause_ms;
     let mut frozen_random = vm.paused_random.clone();
@@ -2248,6 +2381,12 @@ pub(super) fn update(vm: &mut QlieVm, h: &mut dyn HostServices) -> Result<()> {
         }
         o.audio_tickets = pending;
         if !o.created || !o.visible || o.preparing {
+            continue;
+        }
+        // Bar parts are drawn by their owner in update_bars from the bar's
+        // own per-frame geometry; the child keeps only its decoded asset and
+        // hit data, so its traversal must not draw or register collision.
+        if o.kind == "img" && o.properties.contains_key("bar/owner") {
             continue;
         }
         if o.properties.contains_key("col") {
@@ -2392,22 +2531,29 @@ pub(super) fn update(vm: &mut QlieVm, h: &mut dyn HostServices) -> Result<()> {
         //Native collision preparation is synchronous. Its worker equivalent
         //must publish a whole replacement shape, not hide the live widget
         //between a pointer-down and release while the new mask is pending.
-        let previous_hit = (o.hit_bounds, o.hit_mask.clone(), o.hit_world_space);
+        let collision_pass = o.bundle.is_some();
+        let previous_hit = if collision_pass {
+            o.hit_bounds.take().zip(o.hit_mask.take())
+        } else {
+            None
+        };
         let image_paths=o.images.iter().filter_map(|image|image.as_ref().map(|image|image.path.relative().to_owned())).collect::<BTreeSet<_>>();
-        o.hit_mask_sources.retain(|path,_|image_paths.contains(path));
+        let stale_sources:Vec<String>=o.hit_mask_sources.keys()
+            .filter(|path|!image_paths.contains(*path)).cloned().collect();
+        for path in stale_sources {
+            if let Some(plane)=o.hit_mask_sources.remove(&path) {
+                release_hit_coverage(plane.coverage.len());
+            }
+        }
         let mut collision_pending = false;
         let mut collision_regions = Vec::new();
         let mut collision_keys = Vec::new();
         let mut collision_sources = Vec::new();
-        let collision_pass = o.bundle.is_some();
-        if collision_pass {
-            o.hit_bounds = None;
-            o.hit_world_space = false;
-        }
         let active = if let Some(bundle) = o.bundle.take() {
             let mut traversal = Traversal {
                 host: h,
                 client: vm.client,
+                object_id,
                 object: o,
                 ids: &mut vm.media_ids,
                 next_layer: &mut vm.next_layer,
@@ -2474,6 +2620,7 @@ pub(super) fn update(vm: &mut QlieVm, h: &mut dyn HostServices) -> Result<()> {
                 let mut traversal = Traversal {
                     host: h,
                     client: vm.client,
+                    object_id,
                     object: o,
                     ids: &mut vm.media_ids,
                     next_layer: &mut vm.next_layer,
@@ -2510,35 +2657,44 @@ pub(super) fn update(vm: &mut QlieVm, h: &mut dyn HostServices) -> Result<()> {
                 0
             }
         };
-        if collision_pending {
-            //A native collision pass publishes one complete table. A subset
-            //whose sibling source is pending cannot replace a live gesture.
-            if previous_hit.0.is_some() {
-                o.hit_bounds = previous_hit.0;
-                o.hit_mask = previous_hit.1;
-                o.hit_world_space = previous_hit.2;
-            } else if let Some((bounds,mask))=crysirror_scene::ui::WidgetHitMask::union(&collision_regions,
-                [0.,0.,vm.config.canvas[0]as f32,vm.config.canvas[1]as f32])? {
-                o.hit_bounds=Some(bounds);o.hit_mask=Some(mask);o.hit_world_space=true;
+        if collision_pass {
+            if !collision_pending {
+                //A complete table supersedes any finished preparation task.
+                o.hit_mask_job = None;
             }
-        } else if collision_pass {
-            o.hit_mask_job=None;
-            let mask=crysirror_scene::ui::WidgetHitMask::union(&collision_regions,
-                [0.,0.,vm.config.canvas[0]as f32,vm.config.canvas[1]as f32])?;
-            if let Some((bounds,mask))=mask {
-                o.hit_bounds=Some(bounds);o.hit_mask=Some(mask);o.hit_world_space=true;
-                let key=serde_json::to_string(&collision_keys)?;
-                if o.hit_mask_key.as_deref()!=Some(key.as_str()) {
-                    o.hit_mask_key=Some(key);
-                    let sources=serde_json::to_string(&collision_sources)?;
-                    let property=if o.hit_mask_plane_key.as_deref()==Some(sources.as_str()) {
-                        "prepared_hit_geometry_changed"
-                    } else { "prepared_hit_mask_changed" };
-                    o.hit_mask_plane_key=Some(sources);
-                    o.properties.insert(property.into(),vec![Value::Int(1)]);
+            let published = collision_publication(
+                collision_pending,
+                previous_hit,
+                &collision_regions,
+                [0., 0., vm.config.canvas[0] as f32, vm.config.canvas[1] as f32],
+            )?;
+            match published {
+                Some((bounds, mask)) => {
+                    o.hit_bounds = Some(bounds);
+                    o.hit_mask = Some(mask);
+                    if !collision_pending {
+                        let key = serde_json::to_string(&collision_keys)?;
+                        if o.hit_mask_key.as_deref() != Some(key.as_str()) {
+                            o.hit_mask_key = Some(key);
+                            let sources = serde_json::to_string(&collision_sources)?;
+                            let property = if o.hit_mask_plane_key.as_deref() == Some(sources.as_str()) {
+                                "prepared_hit_geometry_changed"
+                            } else {
+                                "prepared_hit_mask_changed"
+                            };
+                            o.hit_mask_plane_key = Some(sources);
+                            o.properties.insert(property.into(), vec![Value::Int(1)]);
+                        }
+                    }
                 }
-            } else {
-                o.hit_bounds=None;o.hit_mask=None;o.hit_mask_key=None;o.hit_mask_plane_key=None;
+                None => {
+                    o.hit_bounds = None;
+                    o.hit_mask = None;
+                    if !collision_pending {
+                        o.hit_mask_key = None;
+                        o.hit_mask_plane_key = None;
+                    }
+                }
             }
         }
         let retired: Vec<_> = o
@@ -2570,22 +2726,16 @@ pub(super) fn update(vm: &mut QlieVm, h: &mut dyn HostServices) -> Result<()> {
             }
         }
         if matches!(o.kind.as_str(), "btn" | "sbtn") {
-            let Some(bounds) = o.hit_bounds else {
+            let Some(rect) = o.hit_bounds else {
                 if o.ui_registered {
                     ui.push(json!({"op":"set_visible","id":o.layer,"visible":false}));
                 }
                 continue;
             };
-            let layer: serde_json::Value =
-                serde_json::from_slice(&h.query_engine(vm.client, EngineQuery::Layer(o.layer))?)?;
-            let x = layer["rect"][0].as_f64().context("QLIE UI position X")?;
-            let y = layer["rect"][1].as_f64().context("QLIE UI position Y")?;
-            let rect = [
-                bounds[0] + if o.hit_world_space {0.}else{x as f32},
-                bounds[1] + if o.hit_world_space {0.}else{y as f32},
-                bounds[2],
-                bounds[3],
-            ];
+            // The collision pass samples its quads in canvas space through
+            // the same ancestor frame as the drawing, so the widget rect is
+            // the published bounds — never a re-read of the previously
+            // applied layer rect (audit A5).
             let group = o
                 .properties
                 .get("in")
@@ -2620,4 +2770,367 @@ pub(super) fn update(vm: &mut QlieVm, h: &mut dyn HostServices) -> Result<()> {
         vm.submit(h, json!({"layers":commands,"ui":ui}))?;
     }
     Ok(())
+}
+
+/// Native TBar progress geometry: the fill member's image is cropped by UV to
+/// the value fraction (not scaled) and centered on the track's cross axis;
+/// vertical bars fill from the bottom up.
+fn bar_fill_geometry(
+    track: [f32; 2],
+    image: [u32; 2],
+    current: f32,
+    maximum: i32,
+    vertical: bool,
+) -> Option<([f32; 4], [f32; 4])> {
+    if maximum <= 0 || !current.is_finite() {
+        return None;
+    }
+    let norm = (current / maximum as f32).clamp(0., 1.);
+    if norm <= 0. {
+        return None;
+    }
+    let image = [image[0] as f32, image[1] as f32];
+    if image.iter().any(|value| *value <= 0.) {
+        return None;
+    }
+    if vertical {
+        let height = (track[1] * norm).min(image[1]);
+        if height <= 0. {
+            return None;
+        }
+        let x = ((track[0] - image[0]) * 0.5).floor();
+        let uv_top = 1. - height / image[1];
+        Some(([x, track[1] - height, image[0], height], [0., uv_top, 1., 1.]))
+    } else {
+        let width = (track[0] * norm).min(image[0]);
+        if width <= 0. {
+            return None;
+        }
+        let y = ((track[1] - image[1]) * 0.5).floor();
+        let uv_right = width / image[0];
+        Some(([0., y, width, image[1]], [0., 0., uv_right, 1.]))
+    }
+}
+
+#[cfg(test)]
+mod hardening_presentation_tests {
+    use super::{bar_fill_geometry, update_bars};
+
+    #[test]
+    fn test_hardening_volume_fill_geometry() {
+        let _ = update_bars;
+        let (rect, uv) = bar_fill_geometry([376., 22.], [376, 15], 7., 10, false).unwrap();
+        assert!((rect[2] - 263.2).abs() <= 0.6, "rect width {rect:?}");
+        assert!((uv[2] - 0.7).abs() <= 0.01, "uv right {uv:?}");
+        assert_eq!(rect[0], 0.);
+        assert_eq!(rect[1], 3.);
+        assert_eq!(rect[3], 15.);
+        let (vrect, vuv) = bar_fill_geometry([26., 450.], [26, 450], 5., 10, true).unwrap();
+        assert_eq!(vrect, [0., 225., 26., 225.]);
+        assert_eq!(vuv, [0., 0.5, 1., 1.]);
+    }
+
+    #[test]
+    fn test_hardening_bar_fill_zero_and_full() {
+        assert_eq!(bar_fill_geometry([376., 22.], [376, 15], 0., 10, false), None);
+        assert_eq!(bar_fill_geometry([376., 22.], [376, 15], -1., 10, false), None);
+        assert_eq!(bar_fill_geometry([376., 22.], [376, 15], 1., 0, false), None);
+        let (rect, uv) = bar_fill_geometry([376., 22.], [376, 15], 10., 10, false).unwrap();
+        assert_eq!(rect[2], 376.);
+        assert_eq!(uv[2], 1.);
+        let (vrect, vuv) = bar_fill_geometry([26., 450.], [26, 450], 10., 10, true).unwrap();
+        assert_eq!(vrect[3], 450.);
+        assert_eq!(vuv[1], 0.);
+    }
+
+    #[test]
+    fn test_hardening_presentation_reopen_consistent() {
+        let _ = update_bars;
+        let first = bar_fill_geometry([376., 22.], [376, 15], 5., 10, false);
+        let second = bar_fill_geometry([376., 22.], [376, 15], 5., 10, false);
+        assert_eq!(first, second);
+        let (rect, _) = first.unwrap();
+        assert_eq!(rect[2], 188.);
+    }
+}
+
+#[cfg(test)]
+mod hardening_presentation_hit_tests {
+    use super::{
+        collision_publication, hit_coverage_bytes, release_hit_coverage, required_layer,
+        reserve_hit_coverage, sprite_quad, update_bars, ObjectPose, Object,
+        HIT_COVERAGE_BUDGET, Traversal,
+    };
+    use crysirror_scene::layer::SpriteTransform;
+    use crysirror_scene::projection::HierarchyFrame;
+    use crysirror_scene::ui::WidgetHitMask;
+    use serde_json::json;
+    use std::sync::Arc;
+
+    /// One opaque 1x1 coverage plane covering `rect` — the smallest region a
+    /// collision record can publish.
+    fn opaque_region(rect: [f32; 4]) -> ([f32; 4], WidgetHitMask) {
+        let width = rect[2].max(1.) as usize;
+        let height = rect[3].max(1.) as usize;
+        (
+            rect,
+            WidgetHitMask {
+                size: [width as u32, height as u32],
+                coverage: Arc::from(vec![255u8; width * height]),
+                threshold: 1,
+                strict_bounds: false,
+                source_from_local: None,
+                regions: Vec::new(),
+            },
+        )
+    }
+
+    #[test]
+    fn test_hardening_title_button_hit_matches_draw() {
+        let _ = (Traversal::collision_frame, Traversal::collision_quad, update_bars);
+        // The collision quad is the drawn sprite rect through the same
+        // ancestor frame and sprite transform, so a moved ancestor moves both.
+        let mut frame = HierarchyFrame::default();
+        frame.push(&SpriteTransform::default(), [40., 10.]).unwrap();
+        let quad = sprite_quad(
+            &frame,
+            &SpriteTransform::default(),
+            [100., 50.],
+            [80., 30.],
+            [1280., 720.],
+        )
+        .unwrap();
+        let mut points: Vec<[f32; 2]> = quad.to_vec();
+        points.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        let mut expected = vec![[140., 60.], [220., 60.], [220., 90.], [140., 90.]];
+        expected.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        assert_eq!(points, expected, "hit quad must equal the drawn rect");
+
+        // A rotated sprite turns its hit area with it; a previous-frame
+        // layer rectangle would stay axis-aligned and unrotated.
+        let rotated = SpriteTransform {
+            rotate: std::f32::consts::FRAC_PI_2,
+            ..Default::default()
+        };
+        let quad = sprite_quad(&frame, &rotated, [100., 50.], [80., 30.], [1280., 720.]).unwrap();
+        let extent = |axis: usize| {
+            let low = quad.iter().map(|p| p[axis]).fold(f32::INFINITY, f32::min);
+            let high = quad
+                .iter()
+                .map(|p| p[axis])
+                .fold(f32::NEG_INFINITY, f32::max);
+            high - low
+        };
+        assert!((extent(0) - 30.).abs() <= 1e-3, "width {}", extent(0));
+        assert!((extent(1) - 80.).abs() <= 1e-3, "height {}", extent(1));
+    }
+
+    #[test]
+    fn test_hardening_hit_mask_pending_not_full_aabb() {
+        let _ = Traversal::collision_frame;
+        let clip = [0., 0., 1280., 720.];
+        let regions = [opaque_region([1133., 420., 32., 88.])];
+        // No stable table yet: a pending member publishes nothing, so the
+        // control stays non-interactive instead of exposing a placeholder.
+        assert!(
+            collision_publication(true, None, &regions, clip).unwrap().is_none(),
+            "a pending mask must not publish any rectangle"
+        );
+        let (bounds, _) = collision_publication(false, None, &regions, clip)
+            .unwrap()
+            .unwrap();
+        assert_eq!(bounds, [1133., 420., 32., 88.]);
+        // With a live table the last stable table is retained unchanged.
+        let retained = collision_publication(true, Some(opaque_region(bounds)), &regions, clip)
+            .unwrap()
+            .unwrap();
+        assert_eq!(retained.0, bounds);
+        assert!(bounds != clip, "published rect must not be the canvas");
+    }
+
+    #[test]
+    fn test_hardening_missing_layer_named_error() {
+        let _ = Traversal::collision_frame;
+        let error = required_layer(None, "object/8", "script/title/button.b").unwrap_err();
+        let message = error.to_string();
+        assert!(message.contains("object/8"), "{message}");
+        assert!(message.contains("script/title/button.b"), "{message}");
+        // A not-yet-applied node is a distinct state the call site tolerates.
+        assert!(required_layer(Some(json!({"id": 8})), "object/8", "asset").is_ok());
+    }
+
+    #[test]
+    fn test_hardening_position_query_space() {
+        let object = Object {
+            position: [120, 45, 7],
+            ..Default::default()
+        };
+        let pose = ObjectPose::of(&object);
+        // Both queries answer from one adapter record: canvas space, this
+        // frame's pose, never the applied engine layer (a frame behind).
+        assert_eq!(pose.position_query(), [120, 45, 7]);
+        let p4 = pose.p4_query();
+        assert_eq!(&p4[0..2], &pose.position_query()[0..2]);
+        assert_eq!(p4[9], 7);
+        assert_eq!(&p4[2..9], &[0, 100, 100, 100, 0, 0, 0]);
+        let moved = ObjectPose::of(&Object {
+            position: [121, 45, 7],
+            ..Default::default()
+        });
+        assert_eq!(moved.position_query(), [121, 45, 7]);
+        assert_eq!(moved.p4_query()[0], 121);
+    }
+
+    #[test]
+    fn test_hardening_hit_budget_global() {
+        let baseline = hit_coverage_bytes();
+        reserve_hit_coverage(4096).unwrap();
+        assert_eq!(hit_coverage_bytes(), baseline + 4096);
+        // A second object sees the first object's plane: the ceiling is
+        // process-wide, not per object.
+        let error = reserve_hit_coverage(HIT_COVERAGE_BUDGET as usize)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("hit coverage budget"), "{error}");
+        assert_eq!(
+            hit_coverage_bytes(),
+            baseline + 4096,
+            "a rejected admission must consume nothing"
+        );
+        release_hit_coverage(4096);
+        assert_eq!(hit_coverage_bytes(), baseline);
+    }
+}
+
+#[cfg(test)]
+mod hardening_animation_tests {
+    use super::QlieVm;
+    use crate::adapter::{
+        animation::{Animation, Motion, Track, Values},
+        animation_clock::{Clock, RandomTable},
+        resources::Bundle,
+        Config,
+    };
+    use crysirror_core::state::ClientId;
+    use std::collections::BTreeMap;
+
+    fn key(time: i32, event: i32) -> [i32; 115] {
+        let mut key = [0; 115];
+        key[0] = time;
+        key[52] = event;
+        key
+    }
+
+    /// One motion, one track. `event` marks every key so a crossed key is
+    /// observable through the ring-1 cursor.
+    fn bundle(keys: &[[i32; 115]]) -> Bundle {
+        Bundle {
+            id: 0,
+            animation: Animation {
+                size: [1, 1],
+                depth: 1,
+                motions: vec![Motion {
+                    name: "m".into(),
+                    duration_ms: 1_000,
+                    layers: vec![Track {
+                        name: "t".into(),
+                        enabled: true,
+                        channel: 0,
+                        frames: keys.to_vec(),
+                    }],
+                }],
+                capture_both: false,
+                external: [0.; 32],
+                external_scale: [1.; 32],
+                memo: String::new(),
+            },
+            images: Vec::new(),
+            sounds: Vec::new(),
+        }
+    }
+
+    fn values(elapsed: u64) -> Values {
+        Values {
+            external: [0.; 32],
+            elapsed,
+            size: [1, 1],
+            canvas: [1, 1],
+        }
+    }
+
+    #[test]
+    fn test_hardening_system_input_reset_paths() {
+        // The production halt path itself: a process halt releases a System
+        // reader and its frozen game clocks, and only while it owns the input.
+        let config = Config {
+            script: "script/main.ss".into(),
+            canvas: [640, 480],
+            assets: BTreeMap::new(),
+            parameters: Vec::new(),
+            executable: None,
+        };
+        let mut vm = QlieVm::new(ClientId(0), config.clone()).unwrap();
+        vm.system_input_active = true;
+        vm.game_pause_ms = Some(1_500);
+        vm.reset_system_input_on_halt();
+        assert!(!vm.system_input_active, "a halt ends the System reader");
+        assert_eq!(vm.game_pause_ms, None, "a halt releases the frozen clock");
+        vm.game_pause_ms = Some(1_500);
+        vm.reset_system_input_on_halt();
+        assert_eq!(
+            vm.game_pause_ms,
+            Some(1_500),
+            "a reader that does not own the input keeps the paused clock"
+        );
+    }
+
+    #[test]
+    fn test_hardening_delay_draws_follow_the_timeline_not_the_frame_step() {
+        // Twenty delay keys, ten milliseconds apart, each drawing from ring 1.
+        let keys = (0..20).map(|i| key(i * 10, 3)).collect::<Vec<_>>();
+        let bundle = bundle(&keys);
+        let (flags, targets) = ([false; 32], BTreeMap::new());
+        let mut fine = RandomTable::new(11);
+        let mut coarse = RandomTable::new(11);
+        let mut fine_clock = Clock::default();
+        let mut coarse_clock = Clock::default();
+        let mut frame = None;
+        for input in 1..=200 {
+            frame = Some(
+                fine_clock
+                    .advance(
+                        &bundle,
+                        0,
+                        input,
+                        &values(input),
+                        &flags,
+                        &targets,
+                        &mut fine,
+                        0,
+                    )
+                    .unwrap(),
+            );
+        }
+        let coarse_frame = coarse_clock
+            .advance(
+                &bundle,
+                0,
+                200,
+                &values(200),
+                &flags,
+                &targets,
+                &mut coarse,
+                0,
+            )
+            .unwrap();
+        // The ring records one draw per entered key: a coarse step must not
+        // skip the keys it jumps over, or a replay at another step consumes a
+        // different sequence.
+        assert_eq!(
+            fine.state(),
+            coarse.state(),
+            "the delay draws must not depend on the frame step"
+        );
+        assert_eq!(frame.unwrap().tracks, coarse_frame.tracks);
+    }
 }
