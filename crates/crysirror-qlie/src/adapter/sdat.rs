@@ -281,6 +281,7 @@ mod tests {
                 executable: None,
                 loose_overrides: Vec::new(),
                 unlock_gallery_logs: false,
+                overlay_pc_system_data: false,
             },
         )
         .unwrap();
@@ -354,14 +355,14 @@ mod tests {
             .assets
             .lock()
             .unwrap()
-            .insert("SaveData/SystemData.dat".into(), native_bytes);
+            .insert("pcsavedata/SystemData.dat".into(), native_bytes);
 
         let mut host = MemHost {
             storage: storage.clone(),
             logs: Vec::new(),
         };
         let (mut vm, mut m) = test_vm_and_machine();
-        vm.config.unlock_gallery_logs = true;
+        vm.config.overlay_pc_system_data = true;
         while !vm.poll_system_data_boot(&mut host, &mut m).unwrap() {
             std::thread::yield_now();
         }

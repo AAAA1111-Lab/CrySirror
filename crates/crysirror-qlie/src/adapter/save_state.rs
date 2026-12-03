@@ -2620,6 +2620,7 @@ mod stale_movie_replacement_tests {
                 executable: None,
                 loose_overrides: Vec::new(),
                 unlock_gallery_logs: false,
+                overlay_pc_system_data: false,
             },
         )
         .unwrap();

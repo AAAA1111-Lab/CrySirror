@@ -83,6 +83,9 @@ pub struct Config {
     /// In-memory bypass for `flog`/`llog` `?g`/`g` queries; never persisted to saves.
     #[serde(default)]
     pub unlock_gallery_logs: bool,
+    /// In-memory read-only overlay of native desktop `IMOSYSDATA12` from `pcsavedata/SystemData.dat`.
+    #[serde(default)]
+    pub overlay_pc_system_data: bool,
 }
 #[derive(Default)]
 struct EmbeddedMedia {
@@ -1711,6 +1714,7 @@ mod dispatch_slot_tests {
                 executable: None,
                 loose_overrides: Vec::new(),
                 unlock_gallery_logs: false,
+                overlay_pc_system_data: false,
             },
         )
         .unwrap()
