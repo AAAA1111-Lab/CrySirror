@@ -1517,6 +1517,10 @@ draw_pipelines,
         );
         Ok(view)
     }
+    /// Bit in `FilterGpu.i[3]` indicating that the bound texture is a raw non-sRGB view.
+    pub(crate) const RAW_VIEW_FLAG: u32 = 1 << 2;
+    /// Bit in `FilterGpu.i[3]` enabling hardware linear filtering on a raw StoredByte view.
+    pub(crate) const RAW_HW_SAMPLER_FLAG: u32 = 1 << 3;
     pub(crate) fn configure_raw_sampling(
         &self,
         record: &mut FilterGpu,
@@ -1533,11 +1537,11 @@ draw_pipelines,
         if self.textures.get(key).is_none_or(|t| t.raw_bind.is_none()) {
             return false;
         }
-        let mut flags = record.c[3] as u32 | 8192;
+        let mut ext = record.i[3] as u32 | Self::RAW_VIEW_FLAG;
         if allow_hw_sampler && stored_byte {
-            flags |= 16384;
+            ext |= Self::RAW_HW_SAMPLER_FLAG;
         }
-        record.c[3] = flags as f32;
+        record.i[3] = ext as f32;
         true
     }
     fn upload(&mut self, key: String, width: u32, height: u32, rgba: &[u8]) -> Result<()> {
