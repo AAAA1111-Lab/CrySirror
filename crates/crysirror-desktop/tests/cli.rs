@@ -39,9 +39,11 @@ fn inspection_reports_only_actually_registered_native_vms() {
         "circus",
         "cm3d2",
         "cmvs",
+        "cocos2d",
         "com3d2",
         "crysirror-script-v1",
         "exhibit",
+        "flash",
         "krkr",
         "majiro",
         "malie",
@@ -60,6 +62,8 @@ fn inspection_reports_only_actually_registered_native_vms() {
         "sugarpot",
         "system-nnn",
         "system4",
+        "tyrano",
+        "unity",
         "willplus",
     ];
     expected.sort_unstable();
