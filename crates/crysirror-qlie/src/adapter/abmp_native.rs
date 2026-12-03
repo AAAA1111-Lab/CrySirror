@@ -115,16 +115,25 @@ impl QlieVm {
                 m.result(0, Value::Int(index));
             }
             "?tt" => {
-                ensure!(a.len() == 1, "QLIE motion duration query ABI");
-                let duration = self.objects[id]
+                ensure!(a.len() <= 1, "QLIE motion duration query ABI");
+                let o = &self.objects[id];
+                let duration = o
                     .bundle
                     .as_ref()
                     .filter(|b| !b.animation.motions.is_empty())
                     .map(|b| {
-                        let i = n(0).unwrap_or(0).clamp(0, b.animation.motions.len() as i32 - 1);
-                        b.animation.motions[i as usize].duration_ms
+                        let i = if a.is_empty() {
+                            let current = o
+                                .animation_clocks
+                                .get(&b.id)
+                                .map_or(o.motion, |c| c.current_motion());
+                            current.min(b.animation.motions.len() - 1)
+                        } else {
+                            n(0).unwrap_or(0).clamp(0, b.animation.motions.len() as i32 - 1) as usize
+                        };
+                        b.animation.motions[i].duration_ms
                     })
-                    .context("QLIE motion duration query without animation")?;
+                    .unwrap_or(0);
                 m.result(0, Value::Int(i32::try_from(duration)?));
             }
             "gfs" | "gfk" => {
@@ -204,7 +213,7 @@ impl QlieVm {
                     .bundle
                     .as_ref()
                     .map(|b| b.animation.memo.clone())
-                    .context("QLIE mem without animation")?;
+                    .unwrap_or_default();
                 if !self.objects.contains_key(&target) {
                     let layer = self.next_layer;
                     self.next_layer = self.next_layer.checked_add(1).context("QLIE object layer identity")?;

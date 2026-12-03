@@ -711,6 +711,8 @@ impl QlieVm {
                     ("ms", "messagespeed", 10),
                     ("mtw", "autoplaywaittime", 30),
                     ("mcw", "autoplayclicktime", 1500),
+                    ("cm", "colormode", 1),
+                    ("md", "moviedecoder", 1),
                 ] {
                     let value = settings
                         .get(key)
@@ -760,7 +762,7 @@ impl QlieVm {
                 return Ok(true);
             }
             match op {
-                "?fdm" | "?fps" | "?sb" | "?cs" | "?blt" | "?gim" | "?sfs" => {
+                "?fdm" | "?fps" | "?sb" | "?cs" | "?blt" | "?gim" | "?sfs" | "?cm" | "?md" => {
                     ensure!(
                         a.is_empty(),
                         "QLIE configured presentation/buffer query ABI"
@@ -2780,7 +2782,7 @@ impl QlieVm {
                         .insert("native_bm".into(), vec![Value::Int(i32::from(native))]);
                 }
                 "p" | "pp" => {
-                    ensure!((3..=4).contains(&a.len()), "QLIE image position ABI");
+                    ensure!(a.len() <= 4, "QLIE image position ABI");
                     let o = self.objects.get_mut(&id).unwrap();
                     o.position = [n(0)?, n(1)?, n(2)?];
                     self.position(
@@ -3324,6 +3326,7 @@ mod mix_group_tests {
     impl HostServices for StubHost {
         fn now_ms(&self) -> u64 { 0 }
         fn submit(&mut self, _: ClientId, _: &[Command]) -> CoreResult<()> { Ok(()) }
+        fn submit_engine(&mut self, _: ClientId, _: u32, _: &[u8]) -> CoreResult<()> { Ok(()) }
         fn audio_mix_group(&self, _: ClientId, name: &str) -> CoreResult<Option<AudioMixGroupInfo>> {
             Ok(self.groups.get(name).cloned().map(|settings| AudioMixGroupInfo {
                 gain: if settings.muted { 0. } else { settings.gain },
@@ -3790,5 +3793,148 @@ mod mix_group_tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn img_mem_tt_p_and_cfg_cm_md_and_misc_exct_match_native_abi() {
+        use super::super::{
+            animation::{Animation, Motion},
+            resources, Config, Machine, Object, QlieVm,
+        };
+        use crate::program::Program;
+        use std::sync::Arc;
+
+        let program = Arc::new(
+            Program::parse(
+                "script/main.s",
+                b"@@top\n\t\\mem,mylist\n\t\\?tt\n\t\\p\n\t\\?tt\n\t\\?cm\n\t\\cm,2\n\t\\?cm\n\t\\cm,0\n\t\\?cm\n\t\\?md\n\t\\md,3\n\t\\?md\n\t\\exct,\"http://example.invalid/\",\"\"\n",
+            )
+            .unwrap(),
+        );
+        let mut programs = BTreeMap::new();
+        programs.insert("script/main.s".into(), program.clone());
+        let mut machine = Machine::new(programs, "script/main.s").unwrap();
+        let mut vm = QlieVm::new(
+            ClientId(1),
+            Config {
+                script: "script/main.s".into(),
+                canvas: [1024, 768],
+                assets: BTreeMap::new(),
+                parameters: Vec::new(),
+                executable: None,
+                loose_overrides: Vec::new(),
+                unlock_gallery_logs: false,
+                overlay_pc_system_data: false,
+            },
+        )
+        .unwrap();
+
+        let empty_img = Object {
+            kind: "img".into(),
+            layer: 1,
+            gain: 1.,
+            position: [12, 34, 56],
+            ..Default::default()
+        };
+        let anim_img = Object {
+            kind: "img".into(),
+            layer: 2,
+            gain: 1.,
+            motion: 1,
+            bundle: Some(resources::Bundle {
+                id: 7,
+                animation: Animation {
+                    size: [0, 0],
+                    depth: 0,
+                    motions: vec![
+                        Motion {
+                            name: "idle".into(),
+                            duration_ms: 450,
+                            layers: Vec::new(),
+                        },
+                        Motion {
+                            name: "active".into(),
+                            duration_ms: 920,
+                            layers: Vec::new(),
+                        },
+                    ],
+                    capture_both: false,
+                    memo: String::new(),
+                },
+                images: Vec::new(),
+                sounds: Vec::new(),
+            }),
+            ..Default::default()
+        };
+        let mut mylist = Object {
+            kind: "list".into(),
+            layer: 3,
+            gain: 1.,
+            ..Default::default()
+        };
+        mylist.lines = vec!["stale".into()];
+        vm.objects.insert("emptyimg".into(), empty_img);
+        vm.objects.insert("animimg".into(), anim_img);
+        vm.objects.insert("mylist".into(), mylist);
+        machine.object_types.insert("emptyimg".into(), "img".into());
+        machine.object_types.insert("animimg".into(), "img".into());
+        machine.object_types.insert("mylist".into(), "list".into());
+        machine
+            .frame
+            .locals
+            .insert("mylist".into(), super::super::Value::Text("mylist".into()));
+        for builtin in ["cfg", "misc"] {
+            let id = QlieVm::builtin(builtin, machine.source_thread_kind());
+            machine.object_types.insert(id, builtin.into());
+        }
+
+        let mut host = StubHost::default();
+        let int0 = |m: &Machine| {
+            m.thread_globals()
+                .get("resultint[0]")
+                .and_then(|v| v.integer().ok())
+        };
+
+        // 1. \mem,mylist, \?tt (0-arg), and \p (0-arg) on img without animation
+        machine.frame.selection = vec!["emptyimg".into()];
+        machine.scope = "emptyimg".into();
+        assert!(vm.object_method(&mut host, &mut machine, &program.code[0]).unwrap());
+        assert!(vm.objects["mylist"].lines.is_empty());
+
+        assert!(vm.object_method(&mut host, &mut machine, &program.code[1]).unwrap());
+        assert_eq!(int0(&machine), Some(0));
+
+        assert!(vm.object_method(&mut host, &mut machine, &program.code[2]).unwrap());
+        assert_eq!(vm.objects["emptyimg"].position, [0, 0, 0]);
+
+        // 2. \?tt (0-arg) on animated img reads active motion duration
+        machine.frame.selection = vec!["animimg".into()];
+        machine.scope = "animimg".into();
+        assert!(vm.object_method(&mut host, &mut machine, &program.code[3]).unwrap());
+        assert_eq!(int0(&machine), Some(920));
+
+        // 3. cfg \?cm / \cm / \?md / \md
+        let cfg_id = QlieVm::builtin("cfg", machine.source_thread_kind());
+        machine.frame.selection = vec![cfg_id.clone()];
+        machine.scope = cfg_id;
+        assert!(vm.object_method(&mut host, &mut machine, &program.code[4]).unwrap());
+        assert_eq!(int0(&machine), Some(1));
+        assert!(vm.object_method(&mut host, &mut machine, &program.code[5]).unwrap());
+        assert!(vm.object_method(&mut host, &mut machine, &program.code[6]).unwrap());
+        assert_eq!(int0(&machine), Some(1));
+        assert!(vm.object_method(&mut host, &mut machine, &program.code[7]).unwrap());
+        assert!(vm.object_method(&mut host, &mut machine, &program.code[8]).unwrap());
+        assert_eq!(int0(&machine), Some(0));
+        assert!(vm.object_method(&mut host, &mut machine, &program.code[9]).unwrap());
+        assert_eq!(int0(&machine), Some(1));
+        assert!(vm.object_method(&mut host, &mut machine, &program.code[10]).unwrap());
+        assert!(vm.object_method(&mut host, &mut machine, &program.code[11]).unwrap());
+        assert_eq!(int0(&machine), Some(3));
+
+        // 4. misc \exct with http:// URL is a safe no-op
+        let misc_id = QlieVm::builtin("misc", machine.source_thread_kind());
+        machine.frame.selection = vec![misc_id.clone()];
+        machine.scope = misc_id;
+        assert!(vm.object_method(&mut host, &mut machine, &program.code[12]).unwrap());
     }
 }

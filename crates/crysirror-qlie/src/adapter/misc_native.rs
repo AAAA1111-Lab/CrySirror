@@ -302,6 +302,23 @@ impl QlieVm {
                 let path = self.capability_path(&s(0))?;
                 h.open_document(self.client, &VfsPath::new(Mount::Asset, &path)?)?;
             }
+            // Older QLIE alias for `exec` (`ShellExecuteA(..., "open", arg1, arg2, ...)`).
+            // External URI launches (e.g., official website buttons) are ignored safely
+            // instead of aborting the VM; local assets still go through `open_document`.
+            "exct" => {
+                ensure!((1..=2).contains(&a.len()), "QLIE shell open ABI");
+                let target = s(0);
+                let lower = target.to_ascii_lowercase();
+                if lower.starts_with("http://")
+                    || lower.starts_with("https://")
+                    || lower.starts_with("mailto:")
+                {
+                    return Ok(Some(true));
+                }
+                ensure!(s(1).is_empty(), "QLIE exct parameters are not supported: {}", s(1));
+                let path = self.capability_path(&target)?;
+                h.open_document(self.client, &VfsPath::new(Mount::Asset, &path)?)?;
+            }
             // code,text,mode,seed,key: mode 0 encodes, otherwise decodes; a
             // zero seed is 0xC4 (6EF018).
             "code" => {
