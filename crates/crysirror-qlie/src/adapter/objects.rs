@@ -536,10 +536,57 @@ impl QlieVm {
                             .unwrap_or(-1),
                     ),
                 ),
-                "d" => {
+                "dd" => {
+                    ensure!(a.len() == 1, "QLIE line deletion ABI");
                     let index = usize::try_from(n(0)?)?;
                     ensure!(index < object.lines.len(), "QLIE line deletion index");
                     object.lines.remove(index);
+                    reindex(object);
+                }
+                "d" => {
+                    if kind == "table" {
+                        ensure!(a.len() == 1, "QLIE line deletion ABI");
+                        let key = s(0);
+                        if let Some(index) = object.lines.iter().position(|line| {
+                            line.split_once('=')
+                                .is_some_and(|(name, _)| name.eq_ignore_ascii_case(&key))
+                        }) {
+                            object.lines.remove(index);
+                            reindex(object);
+                        } else if matches!(a.first(), Some(Value::Int(_))) {
+                            if let Ok(index) = usize::try_from(n(0)?) {
+                                if index < object.lines.len() {
+                                    object.lines.remove(index);
+                                    reindex(object);
+                                }
+                            }
+                        }
+                    } else if a.is_empty() {
+                        ensure!(!object.lines.is_empty(), "QLIE line deletion index");
+                        object.lines.pop();
+                        reindex(object);
+                    } else {
+                        ensure!(a.len() == 1, "QLIE line deletion ABI");
+                        let index = usize::try_from(n(0)?)?;
+                        ensure!(index < object.lines.len(), "QLIE line deletion index");
+                        object.lines.remove(index);
+                        reindex(object);
+                    }
+                }
+                "c" => {
+                    ensure!(a.len() == 1, "QLIE list resize ABI");
+                    let count = usize::try_from(n(0)?)?;
+                    ensure!(count <= 65536, "QLIE string container line budget");
+                    object.lines.resize_with(count, String::new);
+                    reindex(object);
+                }
+                "aa" => {
+                    ensure!((1..=2).contains(&a.len()), "QLIE list insert ABI");
+                    ensure!(object.lines.len() < 65536, "QLIE string container line budget");
+                    let index = usize::try_from(n(0)?)?;
+                    ensure!(index <= object.lines.len(), "QLIE list insert index");
+                    let text = if a.len() >= 2 { s(1) } else { s(0) };
+                    object.lines.insert(index, text);
                     reindex(object);
                 }
                 "a" => object.lines.push(s(0)),
@@ -3640,5 +3687,108 @@ mod mix_group_tests {
             query(&mut vm, &mut machine, &mut host, "flog", 0),
             (Some(0), Some(String::new()))
         );
+    }
+
+    #[test]
+    fn list_and_table_methods_support_dd_c_aa_and_key_deletion_d() {
+        use super::super::{Config, Machine, Object, QlieVm, Value};
+        use crate::program::Program;
+        use std::sync::Arc;
+
+        let program = Arc::new(
+            Program::parse(
+                "script/main.s",
+                b"@@top\n\t\\a,\"zero\"\n\t\\a,\"one\"\n\t\\a,\"two\"\n\t\\dd,1\n\t\\aa,1,\"mid\"\n\t\\c,5\n\t\\d\n\t\\c,2\n\t\\v,\"Alpha\",\"10\"\n\t\\v,\"Beta\",\"20\"\n\t\\d,\"alpha\"\n\t\\d,\"missing\"\n\t\\?v,\"Alpha\"\n\t\\?v,\"Beta\"\n",
+            )
+            .unwrap(),
+        );
+        let mut programs = BTreeMap::new();
+        programs.insert("script/main.s".into(), program.clone());
+        let mut machine = Machine::new(programs, "script/main.s").unwrap();
+        let mut vm = QlieVm::new(
+            ClientId(1),
+            Config {
+                script: "script/main.s".into(),
+                canvas: [1024, 768],
+                assets: BTreeMap::new(),
+                parameters: Vec::new(),
+                executable: None,
+                loose_overrides: Vec::new(),
+                unlock_gallery_logs: false,
+                overlay_pc_system_data: false,
+            },
+        )
+        .unwrap();
+
+        vm.objects.insert(
+            "mylist".into(),
+            Object {
+                kind: "list".into(),
+                layer: 1,
+                gain: 1.,
+                ..Default::default()
+            },
+        );
+        vm.objects.insert(
+            "mytable".into(),
+            Object {
+                kind: "table".into(),
+                layer: 2,
+                gain: 1.,
+                ..Default::default()
+            },
+        );
+        machine.object_types.insert("mylist".into(), "list".into());
+        machine
+            .object_types
+            .insert("mytable".into(), "table".into());
+
+        let mut host = StubHost::default();
+        machine.frame.selection = vec!["mylist".into()];
+        machine.scope = "mylist".into();
+        for idx in 0..8 {
+            assert!(vm
+                .object_method(&mut host, &mut machine, &program.code[idx])
+                .unwrap());
+            if idx == 3 {
+                assert_eq!(vm.objects["mylist"].lines, vec!["zero", "two"]);
+            } else if idx == 4 {
+                assert_eq!(vm.objects["mylist"].lines, vec!["zero", "mid", "two"]);
+            } else if idx == 5 {
+                assert_eq!(vm.objects["mylist"].lines.len(), 5);
+            } else if idx == 6 {
+                assert_eq!(vm.objects["mylist"].lines.len(), 4);
+            }
+        }
+        assert_eq!(vm.objects["mylist"].lines, vec!["zero", "mid"]);
+
+        machine.frame.selection = vec!["mytable".into()];
+        machine.scope = "mytable".into();
+        for idx in 8..14 {
+            assert!(vm
+                .object_method(&mut host, &mut machine, &program.code[idx])
+                .unwrap());
+            if idx == 12 {
+                assert_eq!(
+                    machine
+                        .thread_globals()
+                        .get("resultint[0]")
+                        .and_then(|v| v.integer().ok()),
+                    Some(0)
+                );
+                assert_eq!(
+                    machine.thread_globals().get("resultstr[0]").map(Value::text),
+                    Some(String::new())
+                );
+            } else if idx == 13 {
+                assert_eq!(
+                    machine
+                        .thread_globals()
+                        .get("resultint[0]")
+                        .and_then(|v| v.integer().ok()),
+                    Some(20)
+                );
+            }
+        }
     }
 }
