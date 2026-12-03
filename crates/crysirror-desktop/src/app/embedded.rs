@@ -30,6 +30,8 @@ pub struct Options {
     pub muted: bool,
     #[serde(default)]
     pub unlock_gallery_logs: bool,
+    #[serde(default)]
+    pub overlay_pc_system_data: bool,
 }
 #[derive(Clone, Serialize)]
 pub struct Status {
@@ -409,12 +411,17 @@ fn prepare(options: &Options, shared: &Shared) -> Result<Core> {
     anyhow::ensure!(!cancelled(), "native launch cancelled");
     let mut value = serde_json::to_value(&project)?;
     crate::nls::apply(&mut value, options.nls.as_deref())?;
-    if options.unlock_gallery_logs {
+    if options.unlock_gallery_logs || options.overlay_pc_system_data {
         if let Some(clients) = value["clients"].as_array_mut() {
             for client in clients {
                 if client["adapter"].as_str() == Some("qlie") {
                     if let Some(config) = client["config"].as_object_mut() {
-                        config.insert("unlock_gallery_logs".into(), serde_json::Value::Bool(true));
+                        if options.unlock_gallery_logs {
+                            config.insert("unlock_gallery_logs".into(), serde_json::Value::Bool(true));
+                        }
+                        if options.overlay_pc_system_data {
+                            config.insert("overlay_pc_system_data".into(), serde_json::Value::Bool(true));
+                        }
                     }
                 }
             }
