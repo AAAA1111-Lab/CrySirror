@@ -511,13 +511,13 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
         });
         root.addView(saveRedirect);
         Switch galleryUnlock=new Switch(this);
-        galleryUnlock.setText("Unlock CG/Scene logs (in-memory only)");
+        galleryUnlock.setText("Full CG / Gallery bypass (in-memory only)");
         galleryUnlock.setChecked(isUnlockGalleryLogsEnabled());
         galleryUnlock.setOnCheckedChangeListener((v,checked)-> {
             setUnlockGalleryLogsEnabled(checked);
             setStatus(checked
-                ? "In-memory CG/Scene log unlock enabled (saves untouched)"
-                : "In-memory CG/Scene log unlock disabled");
+                ? "In-memory gallery bypass ON (overlays PC SystemData.dat if present; saves untouched)"
+                : "In-memory gallery bypass OFF");
         });
         root.addView(galleryUnlock);
         // Every imported folder stays playable: games live under files/games/<id>,

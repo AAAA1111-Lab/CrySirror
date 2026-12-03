@@ -40,8 +40,10 @@ pub(super) struct State {
     config_written: Option<u64>,
     config_write: Option<Task<()>>,
     boot: Option<Task<Option<Vec<u8>>>>,
+    overlay_boot: Option<Task<Option<(String, Vec<u8>)>>>,
     pub loaded: bool,
     pub(super) foreign: bool,
+    pub(super) overlay_active: bool,
     write: Option<Task<()>>,
     written: Option<u64>,
     checked_at: Option<u64>,
@@ -81,6 +83,46 @@ fn read_file(
     let reader = storage.open_read(&VfsPath::new(Mount::Save, file)?)?;
     Ok(Some(crysirror_resource::read_all(reader.as_ref(), LIMIT)?))
 }
+fn read_native_overlay(
+    storage: Arc<dyn ClientStorage>,
+    cancel: &crysirror_tasks::Cancellation,
+) -> Result<Option<(String, Vec<u8>)>> {
+    const CANDIDATES: &[(Mount, &str)] = &[
+        (Mount::Save, "SystemData.native.dat"),
+        (Mount::Save, "SystemData.dat"),
+        (Mount::Save, "systemdata.dat"),
+        (Mount::Asset, "SaveData/SystemData.native.dat"),
+        (Mount::Asset, "SaveData/SystemData.dat"),
+        (Mount::Asset, "SystemData.native.dat"),
+        (Mount::Asset, "SystemData.dat"),
+    ];
+    for &(mount, rel) in CANDIDATES {
+        cancel.check()?;
+        let bytes = match mount {
+            Mount::Save => match read_file(storage.clone(), rel, cancel)? {
+                Some(b) => b,
+                None => continue,
+            },
+            Mount::Asset => {
+                let path = VfsPath::new(Mount::Asset, rel)?;
+                let reader = match storage.open_asset(&path) {
+                    Ok(r) => r,
+                    Err(Error::NotFound) => continue,
+                    Err(e) => return Err(e.into()),
+                };
+                if reader.len()? > LIMIT {
+                    continue;
+                }
+                crysirror_resource::read_all(reader.as_ref(), LIMIT)?
+            }
+            Mount::Cache => unreachable!(),
+        };
+        if super::native_system_data::is_native_system_data(&bytes) {
+            return Ok(Some((format!("{mount:?}/{rel}"), bytes)));
+        }
+    }
+    Ok(None)
+}
 fn digest(bytes: &[u8]) -> u64 {
     // FNV-1a; only detects whether a rewrite is needed.
     bytes.iter().fold(0xcbf29ce484222325, |h, b| (h ^ u64::from(*b)).wrapping_mul(0x100000001b3))
@@ -98,6 +140,13 @@ impl QlieVm {
         if self.system_data.boot.is_none() {
             let storage = h.storage(self.client)?;
             let config = storage.clone();
+            if self.config.unlock_gallery_logs {
+                let overlay_storage = storage.clone();
+                self.system_data.overlay_boot = Some(
+                    self.pool
+                        .spawn(move |cancel| read_native_overlay(overlay_storage, &cancel))?,
+                );
+            }
             self.system_data.boot = Some(self.pool.spawn(move |cancel| read(storage, &cancel))?);
             self.system_data.config_boot =
                 Some(self.pool.spawn(move |cancel| read_file(config, CONFIG, &cancel))?);
@@ -122,12 +171,102 @@ impl QlieVm {
         let Some(bytes) = self.system_data.boot.as_mut().unwrap().try_take()? else {
             return Ok(false);
         };
-        self.system_data.boot = None;
-        self.system_data.loaded = true;
-        let Some(bytes) = bytes else {
-            return Ok(true);
+        let overlay = if let Some(task) = self.system_data.overlay_boot.as_mut() {
+            let Some(res) = task.try_take()? else {
+                return Ok(false);
+            };
+            res
+        } else {
+            None
         };
-        self.apply_system_data(h, m, &bytes)?;
+        self.system_data.boot = None;
+        self.system_data.overlay_boot = None;
+        self.system_data.loaded = true;
+        if let Some(bytes) = bytes {
+            self.apply_system_data(h, m, &bytes)?;
+        }
+        if let Some((source, native_bytes)) = overlay {
+            self.apply_native_system_data_overlay(h, m, &source, &native_bytes)?;
+        }
+        Ok(true)
+    }
+    /// Overlay native IMOSYSDATA12 state in memory when bypass is enabled.
+    /// Failure logs a warning and falls back to Option 1 without aborting.
+    pub(super) fn apply_native_system_data_overlay(
+        &mut self,
+        h: &mut dyn HostServices,
+        m: &mut Machine,
+        source: &str,
+        bytes: &[u8],
+    ) -> Result<bool> {
+        let key = self.save_key();
+        let native = match super::native_system_data::decode(bytes, key) {
+            Ok(data) => data,
+            Err(error) => {
+                let message = format!(
+                    "QLIE native SystemData overlay ignored ({source}): {error:#}"
+                );
+                h.append_log(self.client, &message)?;
+                log::warn!("{message}");
+                return Ok(false);
+            }
+        };
+        let svar_count = native.values.len();
+        let flog_count = native.flog.len();
+        let llog_count = native.llog.len();
+        m.overlay_shared_bank(
+            native.values,
+            native.arrays,
+            native.array_types,
+            native.array_shapes,
+        )?;
+        for (name, entries) in [("flog", native.flog), ("llog", native.llog)] {
+            if entries.is_empty() {
+                continue;
+            }
+            ensure!(entries.len() <= 1_000_000, "QLIE SystemData overlay log budget");
+            if !self.objects.contains_key(name) {
+                let layer = self.allocate_layer()?;
+                self.objects.insert(
+                    name.into(),
+                    Object {
+                        kind: name.into(),
+                        layer,
+                        gain: 1.,
+                        ..Default::default()
+                    },
+                );
+            }
+            let o = self.objects.get_mut(name).unwrap();
+            for (raw_key, val) in entries {
+                let v = val.to_string();
+                let lower = raw_key.to_ascii_lowercase();
+                o.table.insert(lower.clone(), v.clone());
+                if lower.contains('\\') {
+                    o.table.insert(lower.replace('\\', "/"), v.clone());
+                }
+                if !lower.is_ascii() {
+                    for alt in [
+                        crate::program::gbk_filename(&lower),
+                        crate::program::sjis_filename(&lower),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    {
+                        if alt.contains('\\') {
+                            o.table.insert(alt.replace('\\', "/"), v.clone());
+                        }
+                        o.table.insert(alt, v.clone());
+                    }
+                }
+            }
+        }
+        self.system_data.overlay_active = true;
+        let message = format!(
+            "QLIE in-memory native SystemData overlay loaded from {source} (svar={svar_count}, flog={flog_count}, llog={llog_count}; saves untouched)"
+        );
+        h.append_log(self.client, &message)?;
+        log::info!("{message}");
         Ok(true)
     }
     /// 6D5904 body: shared calculator bank, flog/llog and read lines.
@@ -255,7 +394,7 @@ impl QlieVm {
         m: &Machine,
         force: bool,
     ) -> Result<()> {
-        if !self.system_data.loaded || self.system_data.foreign {
+        if !self.system_data.loaded || self.system_data.foreign || self.system_data.overlay_active {
             return Ok(());
         }
         if let Some(task) = self.system_data.write.as_mut() {
