@@ -439,7 +439,7 @@ fn catalog_loose_overrides(
         if metadata.is_dir() {
             if matches!(
                 entry_name.to_ascii_lowercase().as_str(),
-                "gamedata" | "dll" | "savedata" | "movie"
+                "gamedata" | "dll" | "savedata" | "pcsavedata" | "movie"
             ) {
                 continue;
             }

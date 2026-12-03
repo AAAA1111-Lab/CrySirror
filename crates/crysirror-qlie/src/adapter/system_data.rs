@@ -87,38 +87,24 @@ fn read_native_overlay(
     storage: Arc<dyn ClientStorage>,
     cancel: &crysirror_tasks::Cancellation,
 ) -> Result<Option<(String, Vec<u8>)>> {
-    const CANDIDATES: &[(Mount, &str)] = &[
-        (Mount::Save, "SystemData.native.dat"),
-        (Mount::Save, "SystemData.dat"),
-        (Mount::Save, "systemdata.dat"),
-        (Mount::Asset, "SaveData/SystemData.native.dat"),
-        (Mount::Asset, "SaveData/SystemData.dat"),
-        (Mount::Asset, "SystemData.native.dat"),
-        (Mount::Asset, "SystemData.dat"),
+    const CANDIDATES: &[&str] = &[
+        "pcsavedata/SystemData.dat",
+        "pcsavedata/systemdata.dat",
     ];
-    for &(mount, rel) in CANDIDATES {
+    for &rel in CANDIDATES {
         cancel.check()?;
-        let bytes = match mount {
-            Mount::Save => match read_file(storage.clone(), rel, cancel)? {
-                Some(b) => b,
-                None => continue,
-            },
-            Mount::Asset => {
-                let path = VfsPath::new(Mount::Asset, rel)?;
-                let reader = match storage.open_asset(&path) {
-                    Ok(r) => r,
-                    Err(Error::NotFound) => continue,
-                    Err(e) => return Err(e.into()),
-                };
-                if reader.len()? > LIMIT {
-                    continue;
-                }
-                crysirror_resource::read_all(reader.as_ref(), LIMIT)?
-            }
-            Mount::Cache => unreachable!(),
+        let path = VfsPath::new(Mount::Asset, rel)?;
+        let reader = match storage.open_asset(&path) {
+            Ok(r) => r,
+            Err(Error::NotFound) => continue,
+            Err(e) => return Err(e.into()),
         };
+        if reader.len()? > LIMIT {
+            continue;
+        }
+        let bytes = crysirror_resource::read_all(reader.as_ref(), LIMIT)?;
         if super::native_system_data::is_native_system_data(&bytes) {
-            return Ok(Some((format!("{mount:?}/{rel}"), bytes)));
+            return Ok(Some((format!("Asset/{rel}"), bytes)));
         }
     }
     Ok(None)
@@ -140,7 +126,7 @@ impl QlieVm {
         if self.system_data.boot.is_none() {
             let storage = h.storage(self.client)?;
             let config = storage.clone();
-            if self.config.unlock_gallery_logs {
+            if self.config.overlay_pc_system_data {
                 let overlay_storage = storage.clone();
                 self.system_data.overlay_boot = Some(
                     self.pool
@@ -190,8 +176,8 @@ impl QlieVm {
         }
         Ok(true)
     }
-    /// Overlay native IMOSYSDATA12 state in memory when bypass is enabled.
-    /// Failure logs a warning and falls back to Option 1 without aborting.
+    /// Overlay native IMOSYSDATA12 state in memory from `pcsavedata/SystemData.dat`.
+    /// Failure logs a warning and continues without aborting.
     pub(super) fn apply_native_system_data_overlay(
         &mut self,
         h: &mut dyn HostServices,
