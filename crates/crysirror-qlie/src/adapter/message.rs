@@ -73,6 +73,14 @@ struct Style {
     bold: bool,
     bold_override: Option<bool>,
     interval: u64,
+    #[serde(default)]
+    inline_style: i32,
+    #[serde(default)]
+    prev_inline_style: i32,
+    #[serde(default)]
+    prev_size: Option<[i32; 2]>,
+    #[serde(default)]
+    prev_pitch: Option<[i32; 2]>,
 }
 impl Default for Style {
     fn default() -> Self {
@@ -92,6 +100,10 @@ impl Default for Style {
             bold: false,
             bold_override: None,
             interval: 30,
+            inline_style: 0,
+            prev_inline_style: 0,
+            prev_size: None,
+            prev_pitch: None,
         }
     }
 }
@@ -114,6 +126,10 @@ pub(super) struct Message {
     kinsoku_length: i32,
     indent: String,
     indent_enabled: bool,
+    #[serde(default)]
+    pixel_limit: i32,
+    #[serde(default)]
+    pixel_limit_count: i32,
     /// Text added since the page was cleared (+ED0), read by `gt`.
     #[serde(default)]
     pub(super) text: String,
@@ -173,6 +189,8 @@ impl Message {
             kinsoku_length: 0,
             indent: String::new(),
             indent_enabled: false,
+            pixel_limit: 0,
+            pixel_limit_count: 0,
             text: String::new(),
             pictures: Default::default(),
             stashed_images: Vec::new(),
@@ -227,7 +245,16 @@ fn glyphs(h: &dyn HostServices, message: &mut Message, text: &str) -> Result<()>
             &message.kinsoku_end,
         )
         .with_context(|| format!("QLIE message layout {remaining:?} at {cursor:?}"))?;
+        let inline_style = message.style.inline_style;
+        let effective_bold = message.style.bold || (inline_style & 1 != 0);
+        let underline = inline_style & 4 != 0;
+        let strikeout = inline_style & 8 != 0;
         for glyph in layout.glyphs {
+            if message.pixel_limit > 0
+                && message.pixel_limit_count + message.style.size[0] > message.pixel_limit
+            {
+                return Ok(());
+            }
             let ascent = h
                 .font_metrics(&message.style.font, size as f32, glyph.character)?
                 .ascent;
@@ -237,23 +264,43 @@ fn glyphs(h: &dyn HostServices, message: &mut Message, text: &str) -> Result<()>
                 message.style.size,
                 message.style.color,
             );
+            let style = if let Some(mut style) = message.style.glyph_style {
+                style.bold = effective_bold;
+                style.underline = underline;
+                style.strikeout = strikeout;
+                Some(style)
+            } else if underline || strikeout {
+                let mut style = native_glyph_style(0, 2, 0)?;
+                style.bold = effective_bold;
+                style.underline = underline;
+                style.strikeout = strikeout;
+                Some(style)
+            } else {
+                None
+            };
             message.glyphs.push(PositionedGlyph {
                 image,
-                style: message.style.glyph_style.map(|mut style| {
-                    style.bold = message.style.bold;
-                    style
-                }),
+                style,
                 font: Some(message.style.font.clone()),
                 character: glyph.character,
                 baseline: [glyph.position[0] as f32, glyph.position[1] as f32 + ascent],
                 size: Some(size as f32),
                 color: Some(message.style.color),
-                bold: Some(message.style.bold),
+                bold: Some(effective_bold),
                 horizontal_scale: Some(message.style.size[0] as f32 / size as f32),
                 crop: None,
                 font_width: None,
                 cell_width: None,
             });
+            if message.pixel_limit > 0 {
+                let glyph_width = if crysirror_text::legacy_width::is_single_column(glyph.character)
+                {
+                    message.style.size[0] / 2
+                } else {
+                    message.style.size[0]
+                };
+                message.pixel_limit_count += glyph_width + message.style.pitch[0];
+            }
         }
         remaining = &remaining[layout.consumed..];
         if !remaining.is_empty() {
@@ -289,14 +336,22 @@ fn markup(
             + 1;
         let body = &rest[at + 1..end];
         let args = crate::program::arguments(body)?;
-        let tag = args.first().map(String::as_str).unwrap_or("");
+        let tag = args
+            .first()
+            .map(|s| s.to_ascii_lowercase())
+            .unwrap_or_default();
         let n = |i: usize, default: i32| -> Result<i32> {
             args.get(i)
                 .map(|v| crate::expression::parse_integer(v).context("QLIE message tag integer"))
                 .transpose()
                 .map(|v| v.unwrap_or(default))
         };
-        match tag {
+        let n_def = |i: usize, default: i32| {
+            args.get(i)
+                .and_then(|v| crate::expression::parse_integer(v))
+                .unwrap_or(default)
+        };
+        match tag.as_str() {
             "f" => {
                 let index = n(1, 0)?;
                 let slot = fonts
@@ -319,6 +374,7 @@ fn markup(
                 message.style.ruby_style = Some(slot.style);
             }
             "s" => {
+                message.style.prev_size = Some(message.style.size);
                 message.style.size = [n(1, 24)?.clamp(1, 512), n(2, n(1, 24)?)?.clamp(1, 512)];
             }
             "c" | "rc" => {
@@ -330,13 +386,28 @@ fn markup(
                     message.style.ruby_color = color;
                 }
             }
-            "pi" => message.style.pitch = [n(1, 0)?, n(2, 0)?],
+            "pi" => {
+                message.style.prev_pitch = Some(message.style.pitch);
+                message.style.pitch = [n(1, 0)?, n(2, 0)?];
+            }
             "rs" => {
                 message.style.ruby_size = [n(1, 10)?.clamp(1, 512), n(2, n(1, 10)?)?.clamp(1, 512)]
             }
             "rp" => message.style.ruby_position = [n(1, 0)?, n(2, -8)?],
             "rpi" => message.style.ruby_pitch = [n(1, 0)?, n(2, 0)?],
-            "n" => glyphs(h, message, "\n")?,
+            "n" => {
+                if args.len() >= 2 {
+                    let dy = n_def(1, 0);
+                    if dy >= 1 {
+                        message.cursor.position[0] = 0;
+                        message.cursor.position[1] += dy;
+                    } else {
+                        glyphs(h, message, "\n")?;
+                    }
+                } else {
+                    glyphs(h, message, "\n")?;
+                }
+            }
             "p" => {
                 message.cursor.position = [n(1, 0)?, n(2, 0)?];
             }
@@ -347,6 +418,96 @@ fn markup(
                     message.cursor.position[0] = (message.cursor.position[0]
                         + crate::expression::parse_integer(&args[1]).unwrap_or(0))
                     .max(0);
+                }
+            }
+            "st" => {
+                if args.len() >= 2 {
+                    message.style.prev_inline_style = message.style.inline_style;
+                    message.style.inline_style = n_def(1, 0);
+                } else {
+                    message.style.inline_style = message.style.prev_inline_style;
+                }
+            }
+            "lim" => {
+                if args.len() >= 2 {
+                    message.pixel_limit = n_def(1, 0).max(0);
+                    message.pixel_limit_count = 0;
+                }
+            }
+            "ip" => {
+                if args.len() >= 2 {
+                    let pct = n_def(1, 100);
+                    let dx = ((message.style.size[0] + message.style.pitch[0]) * pct) / 100;
+                    message.cursor.position[0] = (message.cursor.position[0] + dx).max(0);
+                }
+            }
+            "pp" => {
+                if args.len() >= 3 {
+                    let w = (message.area[2] - message.area[0]).max(0);
+                    let h_area = (message.area[3] - message.area[1]).max(0);
+                    message.cursor.position =
+                        [(w * n_def(1, 0)) / 100, (h_area * n_def(2, 0)) / 100];
+                } else {
+                    message.cursor.position = [0, 0];
+                }
+            }
+            "np" => {
+                if args.len() >= 2 {
+                    let pct = n_def(1, 100);
+                    let dy = ((message.style.size[1] + message.style.pitch[1]) * pct) / 100;
+                    if dy >= 1 {
+                        message.cursor.position[0] = 0;
+                        message.cursor.position[1] += dy;
+                    } else {
+                        glyphs(h, message, "\n")?;
+                    }
+                } else {
+                    glyphs(h, message, "\n")?;
+                }
+            }
+            "nn" | "nnp" => {
+                let dy = if args.len() >= 2 {
+                    let v = n_def(1, 0);
+                    if tag == "nnp" {
+                        ((message.style.size[1] + message.style.pitch[1]) * v) / 100
+                    } else {
+                        v
+                    }
+                } else {
+                    0
+                };
+                if dy >= 1 {
+                    message.cursor.position[0] = 0;
+                    message.cursor.position[1] += dy;
+                } else {
+                    glyphs(h, message, "\n")?;
+                }
+                message.cursor.position[0] = 0;
+            }
+            "sp" => {
+                if args.len() >= 3 {
+                    let px = n_def(1, 100);
+                    let py = n_def(2, 100);
+                    message.style.prev_size = Some(message.style.size);
+                    message.style.size = [
+                        ((message.style.size[0] * px) / 100).clamp(4, 512),
+                        ((message.style.size[1] * py) / 100).clamp(4, 512),
+                    ];
+                } else if let Some(prev) = message.style.prev_size {
+                    message.style.size = prev;
+                }
+            }
+            "pip" => {
+                if args.len() >= 3 {
+                    let px = n_def(1, 32);
+                    let py = n_def(2, 32);
+                    message.style.prev_pitch = Some(message.style.pitch);
+                    message.style.pitch = [
+                        (message.style.pitch[0] * px) / 100,
+                        (message.style.pitch[1] * py) / 100,
+                    ];
+                } else if let Some(prev) = message.style.prev_pitch {
+                    message.style.pitch = prev;
                 }
             }
             "pc" | "pr" => {
@@ -600,6 +761,8 @@ impl QlieVm {
                 msg.cursor = CellCursor::at_start();
                 msg.initial = 0;
                 msg.click = 0;
+                msg.pixel_limit = 0;
+                msg.pixel_limit_count = 0;
                 self.publish_message(h, id)?;
             }
             "ts" => {
@@ -819,5 +982,130 @@ impl QlieVm {
             _ => return Ok(false),
         }
         Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crysirror_core::{
+        Error, Result as CoreResult,
+        path::VfsPath,
+        service::{FileSystem, FontMetrics, HostServices},
+        state::{ClientId, Command},
+    };
+
+    #[derive(Default)]
+    struct MsgHost;
+    impl FileSystem for MsgHost {
+        fn read(&mut self, _: ClientId, _: &VfsPath) -> CoreResult<Vec<u8>> {
+            Err(Error::NotFound)
+        }
+        fn write_atomic(&mut self, _: ClientId, _: &VfsPath, _: &[u8]) -> CoreResult<()> {
+            Ok(())
+        }
+    }
+    impl HostServices for MsgHost {
+        fn now_ms(&self) -> u64 {
+            0
+        }
+        fn submit(&mut self, _: ClientId, _: &[Command]) -> CoreResult<()> {
+            Ok(())
+        }
+        fn font_metrics(&self, _: &str, _: f32, _: char) -> CoreResult<FontMetrics> {
+            Ok(FontMetrics {
+                ascent: 18.,
+                descent: 6.,
+                advance: 24.,
+            })
+        }
+    }
+
+    #[test]
+    fn st_and_case_insensitive_inline_style_tags_update_and_restore_glyph_styles() {
+        let host = MsgHost;
+        let fonts = BTreeMap::new();
+        let mut msg = Message::new(1, [800, 600]);
+        markup(
+            &host,
+            &mut msg,
+            "[st,4]A[st,8]B[ST,1]C[st]D[ST,0]E",
+            &fonts,
+            "test",
+        )
+        .unwrap();
+        assert_eq!(msg.glyphs.len(), 5);
+        assert!(msg.glyphs[0].style.unwrap().underline);
+        assert!(!msg.glyphs[0].style.unwrap().strikeout);
+        assert!(msg.glyphs[1].style.unwrap().strikeout);
+        assert!(!msg.glyphs[1].style.unwrap().underline);
+        assert_eq!(msg.glyphs[2].bold, Some(true));
+        // [st] restores previous inline_style (8 = strikeout from [st,8])
+        assert!(msg.glyphs[3].style.unwrap().strikeout);
+        assert_eq!(msg.glyphs[4].bold, Some(false));
+        assert!(msg.glyphs[4].style.is_none());
+    }
+
+    #[test]
+    fn lim_tag_truncates_emission_cleanly_at_pixel_budget() {
+        let host = MsgHost;
+        let fonts = BTreeMap::new();
+        let mut msg = Message::new(1, [400, 100]);
+        msg.style.size = [24, 24];
+        msg.style.pitch = [0, 0];
+        markup(&host, &mut msg, "[lim,48]あいうえお", &fonts, "test").unwrap();
+        assert_eq!(msg.glyphs.len(), 2);
+        assert_eq!(msg.glyphs[0].character, 'あ');
+        assert_eq!(msg.glyphs[1].character, 'い');
+    }
+
+    #[test]
+    fn positioning_sizing_and_pitch_percent_tags_match_native_behavior() {
+        let host = MsgHost;
+        let fonts = BTreeMap::new();
+        let mut msg = Message::new(1, [1000, 400]);
+        msg.style.size = [20, 40];
+        msg.style.pitch = [10, 20];
+
+        markup(&host, &mut msg, "[ip,50]", &fonts, "test").unwrap();
+        // (20 + 10) * 50 / 100 = 15
+        assert_eq!(msg.cursor.position, [15, 0]);
+
+        markup(&host, &mut msg, "[pp,50,25]", &fonts, "test").unwrap();
+        assert_eq!(msg.cursor.position, [500, 100]);
+
+        markup(&host, &mut msg, "[pp]", &fonts, "test").unwrap();
+        assert_eq!(msg.cursor.position, [0, 0]);
+
+        markup(&host, &mut msg, "[np,50]", &fonts, "test").unwrap();
+        // (40 + 20) * 50 / 100 = 30
+        assert_eq!(msg.cursor.position, [0, 30]);
+
+        markup(&host, &mut msg, "[nn,12]", &fonts, "test").unwrap();
+        assert_eq!(msg.cursor.position, [0, 42]);
+
+        markup(&host, &mut msg, "[nnp,50]", &fonts, "test").unwrap();
+        assert_eq!(msg.cursor.position, [0, 72]);
+
+        markup(&host, &mut msg, "[sp,50,150]", &fonts, "test").unwrap();
+        assert_eq!(msg.style.size, [10, 60]);
+        markup(&host, &mut msg, "[sp]", &fonts, "test").unwrap();
+        assert_eq!(msg.style.size, [20, 40]);
+
+        markup(&host, &mut msg, "[pip,50,50]", &fonts, "test").unwrap();
+        assert_eq!(msg.style.pitch, [5, 10]);
+        markup(&host, &mut msg, "[pip]", &fonts, "test").unwrap();
+        assert_eq!(msg.style.pitch, [10, 20]);
+    }
+
+    #[test]
+    fn message_and_style_round_trip_serde_json() {
+        let mut msg = Message::new(5, [1280, 720]);
+        msg.style.inline_style = 5;
+        msg.pixel_limit = 200;
+        let json = serde_json::to_string(&msg).unwrap();
+        let decoded: Message = serde_json::from_str(&json).unwrap();
+        assert_eq!(decoded.style.inline_style, 5);
+        assert_eq!(decoded.pixel_limit, 200);
     }
 }
