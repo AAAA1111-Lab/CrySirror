@@ -3,11 +3,15 @@
 //! crate; `k` (Shift-JIS awareness) is implicit for Unicode text.
 use anyhow::{bail, ensure, Context, Result};
 
-/// Parses `s<d>pattern<d>replacement<d>flags`. Returns the compiled pattern,
-/// a `regex`-crate replacement template and whether `g` was given.
-pub fn substitution(command: &str) -> Result<(regex::Regex, String, bool)> {
+fn parse_command(
+    command: &str,
+    prefix: char,
+    expected_fields: usize,
+) -> Result<(regex::Regex, Vec<String>, bool)> {
     ensure!(command.len() <= 65536, "QLIE BREGEXP command length");
-    let rest = command.strip_prefix('s').context("QLIE BREGEXP substitution")?;
+    let rest = command
+        .strip_prefix(prefix)
+        .context("QLIE BREGEXP command")?;
     let delimiter = rest.chars().next().context("QLIE BREGEXP delimiter")?;
     ensure!(
         !delimiter.is_alphanumeric() && !delimiter.is_whitespace() && delimiter != '\\',
@@ -27,14 +31,17 @@ pub fn substitution(command: &str) -> Result<(regex::Regex, String, bool)> {
                 }
                 None => bail!("QLIE BREGEXP trailing escape"),
             }
-        } else if c == delimiter && fields.len() < 3 {
+        } else if c == delimiter && fields.len() < expected_fields {
             fields.push(String::new());
         } else {
             fields.last_mut().unwrap().push(c);
         }
     }
-    ensure!(fields.len() == 3, "QLIE BREGEXP substitution fields");
-    let flags = &fields[2];
+    ensure!(
+        fields.len() == expected_fields,
+        "QLIE BREGEXP command fields"
+    );
+    let flags = fields.last().unwrap();
     let mut builder = regex::RegexBuilder::new(&fields[0]);
     builder.size_limit(1024 * 1024);
     let mut global = false;
@@ -58,7 +65,21 @@ pub fn substitution(command: &str) -> Result<(regex::Regex, String, bool)> {
             _ => bail!("QLIE BREGEXP flag {flag}"),
         }
     }
-    Ok((builder.build()?, replacement(&fields[1]), global))
+    Ok((builder.build()?, fields, global))
+}
+
+/// Parses `s<d>pattern<d>replacement<d>flags`. Returns the compiled pattern,
+/// a `regex`-crate replacement template and whether `g` was given.
+pub fn substitution(command: &str) -> Result<(regex::Regex, String, bool)> {
+    let (regex, fields, global) = parse_command(command, 's', 3)?;
+    Ok((regex, replacement(&fields[1]), global))
+}
+
+/// Parses `m<d>pattern<d>flags`. Returns the compiled pattern and whether `g`
+/// was given.
+pub fn match_pattern(command: &str) -> Result<(regex::Regex, bool)> {
+    let (regex, _, global) = parse_command(command, 'm', 2)?;
+    Ok((regex, global))
 }
 
 /// Perl `$1`, `${1}`, `\1` and `$&` become `regex` group references; every
@@ -139,5 +160,18 @@ mod tests {
         assert_eq!(apply(r"s/[n]$//k", "ann"), "an");
         assert_eq!(apply(r"s/.*?\[(.*?)\].*/\1/k", "ab[cd]ef"), "cd");
         assert_eq!(apply(r"s/a/$x\//g", "aa"), "$x/$x/");
+    }
+
+    #[test]
+    fn match_command_forms() {
+        let (re, global) = match_pattern(r"m/[a-zA-Z]\d/k").unwrap();
+        assert!(!global);
+        assert!(re.is_match("a0"));
+        assert!(!re.is_match("aa"));
+
+        let (re, global) = match_pattern(r"m#(ab)(\d+)#ig").unwrap();
+        assert!(global);
+        let found: Vec<&str> = re.find_iter("AB12 cd ab34").map(|m| m.as_str()).collect();
+        assert_eq!(found, vec!["AB12", "ab34"]);
     }
 }

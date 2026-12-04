@@ -713,6 +713,7 @@ impl QlieVm {
                     ("mcw", "autoplayclicktime", 1500),
                     ("cm", "colormode", 1),
                     ("md", "moviedecoder", 1),
+                    ("sm", "surfacemode", 0),
                 ] {
                     let value = settings
                         .get(key)
@@ -762,7 +763,8 @@ impl QlieVm {
                 return Ok(true);
             }
             match op {
-                "?fdm" | "?fps" | "?sb" | "?cs" | "?blt" | "?gim" | "?sfs" | "?cm" | "?md" => {
+                "?fdm" | "?fps" | "?sb" | "?cs" | "?blt" | "?gim" | "?sfs" | "?cm" | "?md"
+                | "?sm" => {
                     ensure!(
                         a.is_empty(),
                         "QLIE configured presentation/buffer query ABI"
@@ -2073,6 +2075,33 @@ impl QlieVm {
                     }
                     for (i, code) in active.into_iter().enumerate() {
                         m.result(i, Value::Int(code));
+                    }
+                }
+                // Early QLIE kl[,mode...]: scans VK 0..=0xFF (skipping Shift/Ctrl/Alt
+                // VKs 0x10..=0x12) per mode and stores up to 16 active codes.
+                "kl" => {
+                    let modes: Vec<i32> = if a.is_empty() {
+                        vec![0]
+                    } else {
+                        a.iter().map(Value::integer).collect::<Result<_>>()?
+                    };
+                    let mut active = Vec::new();
+                    'scan: for mode in modes {
+                        for vk in 0..=0xFF {
+                            if matches!(vk, 0x10 | 0x11 | 0x12) {
+                                continue;
+                            }
+                            let code = (mode & !0xFF) | vk;
+                            if self.native_key_active(code).unwrap_or(false) {
+                                active.push(code);
+                                if active.len() >= 16 {
+                                    break 'scan;
+                                }
+                            }
+                        }
+                    }
+                    for i in 0..16 {
+                        m.result(i, Value::Int(active.get(i).copied().unwrap_or(0)));
                     }
                 }
                 _ => bail!("unsupported QLIE input method \\{op}"),
@@ -3936,5 +3965,61 @@ mod mix_group_tests {
         machine.frame.selection = vec![misc_id.clone()];
         machine.scope = misc_id;
         assert!(vm.object_method(&mut host, &mut machine, &program.code[12]).unwrap());
+    }
+
+    #[test]
+    fn cfg_sm_and_inp_kl_match_native_abi() {
+        use super::super::{Config, Machine, QlieVm, Value};
+        use std::sync::Arc;
+        let mut vm = QlieVm::new(
+            ClientId(1),
+            Config {
+                script: "startup.s".into(),
+                canvas: [800, 600],
+                assets: BTreeMap::from([("startup.s".into(), "startup.s".into())]),
+                parameters: Vec::new(),
+                executable: None,
+                loose_overrides: Vec::new(),
+                unlock_gallery_logs: false,
+                overlay_pc_system_data: false,
+            },
+        )
+        .unwrap();
+        let src = b"@@top\n\t\\?sm\n\t\\sm,2\n\t\\?sm\n\t\\kl,$10000\n";
+        let program = Arc::new(crate::program::Program::parse("startup.s", src).unwrap());
+        let mut machine =
+            Machine::new(BTreeMap::from([("startup.s".into(), program.clone())]), "startup.s")
+                .unwrap();
+        for builtin in ["cfg", "inp"] {
+            let id = QlieVm::builtin(builtin, machine.source_thread_kind());
+            machine.object_types.insert(id, builtin.into());
+        }
+        let mut host = StubHost::default();
+        let int_at = |m: &Machine, idx: usize| {
+            m.thread_globals()
+                .get(&format!("resultint[{idx}]"))
+                .and_then(|v| v.integer().ok())
+        };
+
+        let cfg_id = QlieVm::builtin("cfg", machine.source_thread_kind());
+        machine.frame.selection = vec![cfg_id.clone()];
+        machine.scope = cfg_id;
+        assert!(vm.object_method(&mut host, &mut machine, &program.code[0]).unwrap());
+        assert_eq!(int_at(&machine, 0), Some(0));
+        assert!(vm.object_method(&mut host, &mut machine, &program.code[1]).unwrap());
+        assert!(vm.object_method(&mut host, &mut machine, &program.code[2]).unwrap());
+        assert_eq!(int_at(&machine, 0), Some(2));
+
+        // Simulate ESC click-release ($1001B) and stale ResultInt[1]
+        machine.result(1, Value::Int(999));
+        vm.input.buttons_pressed = crysirror_core::service::buttons::ESCAPE;
+        vm.keys.buttons.step(crysirror_core::service::buttons::ESCAPE, crysirror_core::service::buttons::ESCAPE, 1);
+        vm.keys.buttons.step(0, 0, 2);
+        let inp_id = QlieVm::builtin("inp", machine.source_thread_kind());
+        machine.frame.selection = vec![inp_id.clone()];
+        machine.scope = inp_id;
+        assert!(vm.object_method(&mut host, &mut machine, &program.code[3]).unwrap());
+        assert_eq!(int_at(&machine, 0), Some(0x1001B));
+        assert_eq!(int_at(&machine, 1), Some(0));
     }
 }

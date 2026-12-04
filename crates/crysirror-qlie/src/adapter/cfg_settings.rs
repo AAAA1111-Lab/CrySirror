@@ -210,7 +210,7 @@ impl QlieVm {
                 set(self, op, Value::Int(n(0)?.clamp(1, 8)));
             }
             // Presentation/buffer setters of the older loader table.
-            "blt" | "gim" | "md" => {
+            "blt" | "gim" | "md" | "sm" => {
                 ensure!(a.len() == 1, "QLIE presentation setting ABI");
                 set(self, op, Value::Int(n(0)?));
             }
