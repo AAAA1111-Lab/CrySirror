@@ -1339,3 +1339,116 @@ fn qlie_abmp10_ignores_trailing_bytes_after_absound10_and_supports_abimgdat12_gb
     bad.extend([0u8; 10]);
     assert!(fmt.open(memory(bad), &cx).is_err());
 }
+
+#[test]
+fn qlie_v3_lane_feedback_pack_with_companion_fkey_and_compressed_keyfile() {
+    let encode_name_v3 = |name: &[u8]| -> Vec<u8> {
+        let x = (0x3e_u32.wrapping_add(name.len() as u32)) as u8;
+        name.iter()
+            .enumerate()
+            .map(|(idx, b)| {
+                let i = (idx + 1) as u8;
+                b ^ (i ^ x).wrapping_add(i)
+            })
+            .collect()
+    };
+    let make_1pc = |raw: &[u8]| -> Vec<u8> {
+        let mut out = b"1PC\xff".to_vec();
+        out.extend([0, 0, 0, 0]);
+        out.extend(le(raw.len() as u32));
+        out.extend([255, 128, 254]);
+        out.extend(le(raw.len() as u32));
+        out.extend_from_slice(raw);
+        out
+    };
+    let build_v3 = |entries: &[(&[u8], Vec<u8>, u32, u32)]| -> Vec<u8> {
+        let mut body = Vec::new();
+        let mut t = Vec::new();
+        for (name, data, orig_size, compressed) in entries {
+            let offset = body.len() as u64;
+            body.extend_from_slice(data);
+            t.extend(sh(name.len() as u16));
+            t.extend(encode_name_v3(name));
+            t.extend(offset.to_le_bytes());
+            t.extend(le(data.len() as u32));
+            t.extend(le(*orig_size));
+            t.extend(le(*compressed));
+            t.extend(le(1)); // encrypted = 1
+            t.extend(le(0));
+        }
+        t.extend(b"HashVer1.3\0");
+        t.extend([0; 17]);
+        t.extend(le(0));
+        t.extend([0; 36]);
+        for i in 0u16..32 {
+            let k = (i + 1).wrapping_mul(0x307);
+            for _ in 0..4 {
+                t.extend(k.to_le_bytes());
+            }
+        }
+        t.extend([0; 768]);
+        let table_at = body.len() as u64;
+        let mut v = body;
+        v.extend(t);
+        v.extend(b"FilePackVer3.0\0\0");
+        v.extend(le(entries.len() as u32));
+        v.extend(table_at.to_le_bytes());
+        v
+    };
+
+    let keyfile_plain = vec![0x42u8; 256];
+    let mut keyfile_enc = make_1pc(&keyfile_plain);
+    crysirror_resource::lane_feedback::encrypt(&mut keyfile_enc, 0);
+
+    let msg_plain = b"hello-v3-lf";
+    let mut msg_enc = make_1pc(msg_plain);
+    crysirror_resource::lane_feedback::encrypt(&mut msg_enc, 0);
+
+    let mut raw_enc = b"12345678".to_vec();
+    crysirror_resource::lane_feedback::encrypt(&mut raw_enc, 0);
+
+    let with_probe = build_v3(&[
+        (b"pack_keyfile_test.key", keyfile_enc.clone(), keyfile_plain.len() as u32, 1),
+        (b"script/a.txt", msg_enc, msg_plain.len() as u32, 1),
+    ]);
+    let without_probe = build_v3(&[
+        (b"pack_keyfile_test.key", keyfile_enc, keyfile_plain.len() as u32, 1),
+        (b"asset.bin", raw_enc, 8, 0),
+    ]);
+
+    let mut cx_comp = DecodeContext::new(ClientId(77));
+    let keys = MemoryKeyProvider::default();
+    keys.insert(cx_comp.client, "fkey", vec![0x11u8; 256]).unwrap();
+    cx_comp.keys = Arc::new(keys);
+    cx_comp
+        .parameters
+        .insert("qlie/pack".into(), serde_json::json!({"key1_id": "fkey"}));
+
+    let rows_probe = extract(&cx_comp, "qlie/pack", with_probe);
+    assert!(
+        rows_probe
+            .iter()
+            .any(|(p, d)| p == "script/a.txt" && d == msg_plain),
+        "compressed lane_feedback payload must decode cleanly even with unrelated companion fkey"
+    );
+
+    let rows_raw_companion = extract(&cx_comp, "qlie/pack", without_probe.clone());
+    assert!(
+        rows_raw_companion
+            .iter()
+            .any(|(p, d)| p == "asset.bin" && d == b"12345678"),
+        "uncompressed lane_feedback archive with compressed keyfile must verify via keyfile"
+    );
+
+    let mut cx_basic = DecodeContext::new(ClientId(78));
+    cx_basic
+        .parameters
+        .insert("qlie/pack".into(), serde_json::json!({"basic": true}));
+    let rows_raw_basic = extract(&cx_basic, "qlie/pack", without_probe);
+    assert!(
+        rows_raw_basic
+            .iter()
+            .any(|(p, d)| p == "asset.bin" && d == b"12345678"),
+        "basic=true profile must decode lane_feedback archive carrying compressed pack_keyfile"
+    );
+}

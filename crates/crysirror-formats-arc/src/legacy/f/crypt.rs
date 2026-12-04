@@ -1169,7 +1169,7 @@ pub(super) fn pack(s: &dyn AssetReader, cx: &DecodeContext) -> Result<Vec<Row>> 
         PackVersion::V1 | PackVersion::V2 => (0xC4, 0),
     };
     let p = cx.parameters.get("qlie/pack");
-    let (mut key1, key2) = qlie_keys::companions(cx)?;
+    let (mut key1, mut key2) = qlie_keys::companions(cx)?;
     let basic = p.and_then(|p| p["basic"].as_bool()) == Some(true);
     ensure!(
         !basic || (key1.is_none() && key2.is_none()),
@@ -1215,6 +1215,8 @@ pub(super) fn pack(s: &dyn AssetReader, cx: &DecodeContext) -> Result<Vec<Row>> 
     };
     let has_companion = key1.is_some() || key2.is_some();
     let mut saw_embedded_keyfile = false;
+    let mut saw_lane_feedback_keyfile = false;
+    let mut basic_verified = false;
     // (candidate_bytes, allow_without_encrypted_probe)
     let mut key_candidates: Vec<(Vec<u8>, bool)> = Vec::new();
     for (path, name, at, stored, size, compressed, encrypted) in &specs {
@@ -1236,21 +1238,22 @@ pub(super) fn pack(s: &dyn AssetReader, cx: &DecodeContext) -> Result<Vec<Row>> 
                 // Caller supplied companion keys: prefer the decrypted keyfile,
                 // only accepting raw if an encrypted compressed probe proves it.
                 variants.push((decrypted, true));
-                variants.push((raw, false));
+                variants.push((raw.clone(), false));
             } else if basic {
                 // Basic profile: native reads the keyfile raw; only accept
                 // basic-decrypted if an encrypted compressed probe proves it.
-                variants.push((raw, true));
+                variants.push((raw.clone(), true));
                 variants.push((decrypted, false));
             } else {
                 // Neither companion keys nor basic profile: require a real
                 // encrypted compressed probe before trusting an embedded keyfile.
-                variants.push((raw, false));
+                variants.push((raw.clone(), false));
             }
         } else {
-            variants.push((raw, true));
+            variants.push((raw.clone(), true));
         }
-        for (mut data, fallback_ok) in variants {
+        let mut decoded_any_variant = false;
+        for (idx_v, (mut data, fallback_ok)) in variants.into_iter().enumerate() {
             if *compressed {
                 data = match pack_decompress(&data, *size as usize) {
                     Ok(data) => data,
@@ -1258,7 +1261,25 @@ pub(super) fn pack(s: &dyn AssetReader, cx: &DecodeContext) -> Result<Vec<Row>> 
                 };
             }
             if data.len() as u64 == *size {
+                decoded_any_variant = true;
+                if *encrypted && *compressed && !has_companion && basic && idx_v == 1 {
+                    saw_lane_feedback_keyfile = true;
+                }
                 key_candidates.push((data, fallback_ok));
+            }
+        }
+        // Early FilePackVer3.0 (lane_feedback-only) archives still bundle a
+        // DLL/key.fkey and compressed pack_keyfile_* encrypted with lane_feedback.
+        // If companion/raw variants failed compression magic, test lane_feedback
+        // with fallback_ok=false so a non-keyfile probe (or basic/companion empty-probe
+        // verification) can confirm the lane_feedback profile.
+        if *encrypted && *compressed && !decoded_any_variant {
+            let lf = pack_decrypt(&raw, data_seed, name, None, None);
+            if let Ok(decoded) = pack_decompress(&lf, *size as usize) {
+                if decoded.len() as u64 == *size {
+                    saw_lane_feedback_keyfile = true;
+                    key_candidates.push((decoded, false));
+                }
             }
         }
     }
@@ -1284,6 +1305,7 @@ pub(super) fn pack(s: &dyn AssetReader, cx: &DecodeContext) -> Result<Vec<Row>> 
         Some((_, at, stored, _)) => Some(index(s, cx, *at, *stored)?),
         None => None,
     };
+    let mut key_validated = false;
     for (candidate, fallback_ok) in key_candidates {
         let Ok(material) = crysirror_resource::KeyMaterial::new(candidate) else {
             continue;
@@ -1302,7 +1324,33 @@ pub(super) fn pack(s: &dyn AssetReader, cx: &DecodeContext) -> Result<Vec<Row>> 
         };
         if validated {
             key1 = Some(material);
+            key_validated = true;
             break;
+        }
+    }
+    if !key_validated {
+        if let (Some((name, _, _, size)), Some(raw)) = (&probe, &probe_data) {
+            let companion_ok = has_companion && {
+                let one = key1.as_ref().map(|k| k.with_bytes(|k| k.to_vec()));
+                let two = key2.as_ref().map(|k| k.with_bytes(|k| k.to_vec()));
+                let data = pack_decrypt(raw, data_seed, name, one.as_deref(), two.as_deref());
+                pack_decompress(&data, *size as usize)
+                    .is_ok_and(|decoded| decoded.len() as u64 == *size)
+            };
+            if !companion_ok {
+                let data = pack_decrypt(raw, data_seed, name, None, None);
+                if pack_decompress(&data, *size as usize)
+                    .is_ok_and(|decoded| decoded.len() as u64 == *size)
+                {
+                    key1 = None;
+                    key2 = None;
+                    basic_verified = true;
+                }
+            }
+        } else if probe.is_none() && saw_lane_feedback_keyfile && (basic || has_companion) {
+            key1 = None;
+            key2 = None;
+            basic_verified = true;
         }
     }
     let mut rows = Vec::new();
@@ -1314,12 +1362,19 @@ pub(super) fn pack(s: &dyn AssetReader, cx: &DecodeContext) -> Result<Vec<Row>> 
         // "successfully" into garbage. Zero extents/Unsupported stay the plan;
         // the guess is counted and reported once below so a garbled screen has
         // an explanation in the log.
-        if encrypted && basic && key1.is_none() && key2.is_none() && !saw_embedded_keyfile {
+        if encrypted
+            && basic
+            && !basic_verified
+            && key1.is_none()
+            && key2.is_none()
+            && !saw_embedded_keyfile
+        {
             guessed_basic += 1;
         }
         let plan = if encrypted
             && key1.is_none()
             && key2.is_none()
+            && !basic_verified
             && (!basic || saw_embedded_keyfile)
         {
             Plan::Unsupported("QLiE encrypted entry needs a decodable embedded keyfile, explicit basic=true without one, or a client key1_id/key2_id profile")
