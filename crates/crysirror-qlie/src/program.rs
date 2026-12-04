@@ -545,7 +545,9 @@ impl Program {
                         alternate: None,
                         preprocess,
                     };
-                    if op == "end" {
+                    // Early QLIE engines dispatch `\fi`, `\next`, and `\end`
+                    // through the same block-closing opcode handler.
+                    if matches!(op.as_str(), "end" | "fi" | "next") {
                         let (start, other) = blocks.pop().context("QLIE end without block")?;
                         p.code[start].end = Some(pc + 1);
                         if let Some(other) = other {
@@ -710,5 +712,41 @@ mod tests {
         assert_eq!(sjis_filename("儘僑.ogv").as_deref(), Some("ロゴ.ogv"));
         assert_eq!(gbk_filename("plain.png"), None);
         assert_eq!(sjis_filename("plain.png"), None);
+    }
+
+    #[test]
+    fn parse_supports_fi_and_next_block_closers() {
+        let src = "\
+@@top
+\\if,1
+\\else
+\\fi
+\\for,i=0,i<2,i++
+\\next
+\\case,1
+\\ans,1
+\\if,1
+\\fi
+\\end
+";
+        let program = Program::parse_text("test.s", src).expect("parse fi/next blocks");
+        // pc 0: if, pc 1: else, pc 2: fi
+        assert_eq!(program.code[0].alternate, Some(2));
+        assert_eq!(program.code[0].end, Some(3));
+        assert_eq!(program.code[1].end, Some(3));
+        assert_eq!(program.code[2].op, "fi");
+        assert_eq!(program.code[2].end, Some(0));
+        // pc 3: for, pc 4: next
+        assert_eq!(program.code[3].end, Some(5));
+        assert_eq!(program.code[4].op, "next");
+        assert_eq!(program.code[4].end, Some(3));
+        // pc 5: case, pc 6: ans, pc 7: if, pc 8: fi, pc 9: end
+        assert_eq!(program.code[5].end, Some(10));
+        assert_eq!(program.code[7].end, Some(9));
+        assert_eq!(program.code[8].end, Some(7));
+        assert_eq!(program.code[9].end, Some(5));
+
+        assert!(Program::parse_text("err_fi.s", "\\fi\n").is_err());
+        assert!(Program::parse_text("err_next.s", "\\next\n").is_err());
     }
 }
