@@ -73,22 +73,29 @@ pub(super) fn detect(dir: &SourcePath, names: &[String], name: &str) -> Result<O
     // launch plan. The same profile is retained by every runtime mount.
     let mut parameters = json!({});
     let executable = qlie_main_exe(dir, names);
-    if let Some(executable) = &executable {
-        parameters["executable"] = executable.clone().into();
-    }
-    let fkey = find(names, "key.fkey").cloned().or_else(|| {
-        let dll = find(names, "DLL")?;
-        let files = listing(&dir.join(dll)).ok()?;
-        find(&files, "key.fkey").map(|file| format!("{dll}/{file}"))
-    });
-    if let Some(fkey) = fkey {
-        parameters["fkey"] = fkey.into();
-    } else if executable.is_none() {
-        // No companion fkey and no executable key source: the native engine
-        // falls back to its default (basic) cipher for encrypted entries.
-        // A plain embedded pack_keyfile still takes precedence; an encrypted
-        // one that cannot be decoded keeps entries Unsupported (see pack()).
+    let lane_feedback_only = executable
+        .as_deref()
+        .is_some_and(|e| is_qlie_lane_feedback_only(dir, &capability, e));
+    if lane_feedback_only {
         parameters["basic"] = true.into();
+    } else {
+        if let Some(executable) = &executable {
+            parameters["executable"] = executable.clone().into();
+        }
+        let fkey = find(names, "key.fkey").cloned().or_else(|| {
+            let dll = find(names, "DLL")?;
+            let files = listing(&dir.join(dll)).ok()?;
+            find(&files, "key.fkey").map(|file| format!("{dll}/{file}"))
+        });
+        if let Some(fkey) = fkey {
+            parameters["fkey"] = fkey.into();
+        } else if executable.is_none() {
+            // No companion fkey and no executable key source: the native engine
+            // falls back to its default (basic) cipher for encrypted entries.
+            // A plain embedded pack_keyfile still takes precedence; an encrypted
+            // one that cannot be decoded keeps entries Unsupported (see pack()).
+            parameters["basic"] = true.into();
+        }
     }
     cx.parameters.insert("qlie/pack".into(), parameters.clone());
     let resolver_root = capability.clone();
@@ -552,29 +559,30 @@ fn is_tool_exe(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
     [
         "support", "setup", "config", "uninst", "launcher", "update", "crash",
+        "エンジン設定",
     ]
     .iter()
     .any(|t| lower.contains(t))
 }
 
-fn has_qlie_icon_key(dir: &SourcePath, capability: &SourcePath, name: &str) -> bool {
-    let Ok(full) = dir.join(name).canonicalize() else {
-        return false;
-    };
+fn read_pe_bytes(dir: &SourcePath, capability: &SourcePath, name: &str) -> Option<Vec<u8>> {
+    let full = dir.join(name).canonicalize().ok()?;
     if !full.starts_with(capability) {
-        return false;
+        return None;
     }
-    let Ok(file) = crate::source_path::SourceFile::open(full) else {
-        return false;
-    };
+    let file = crate::source_path::SourceFile::open(full).ok()?;
     let source = Reader(Mutex::new(file));
-    let Ok(bytes) = crysirror_resource::read_all(
+    let bytes = crysirror_resource::read_all(
         &source,
         crysirror_resource::pe::MAX_PE_BYTES as u64,
-    ) else {
-        return false;
-    };
-    let Ok(pe) = crysirror_resource::pe::PeData::parse(&bytes) else {
+    )
+    .ok()?;
+    crysirror_resource::pe::PeData::parse(&bytes).ok()?;
+    Some(bytes)
+}
+
+fn has_icon_key_in_pe_bytes(bytes: &[u8]) -> bool {
+    let Ok(pe) = crysirror_resource::pe::PeData::parse(bytes) else {
         return false;
     };
     let Ok(resources) = pe.raw_resources(
@@ -592,6 +600,36 @@ fn has_qlie_icon_key(dir: &SourcePath, capability: &SourcePath, name: &str) -> b
         ) && r.bytes.starts_with(b"TPF0")
             && r.bytes.windows(COMPONENT.len()).any(|w| w == COMPONENT)
     })
+}
+
+fn has_qlie_icon_key(dir: &SourcePath, capability: &SourcePath, name: &str) -> bool {
+    read_pe_bytes(dir, capability, name)
+        .is_some_and(|bytes| has_icon_key_in_pe_bytes(&bytes))
+}
+
+fn has_qlie_engine_markers(bytes: &[u8]) -> bool {
+    bytes.windows(4).any(|w| w == b"1PC\xff")
+        && (bytes.windows(10).any(|w| w == b"HashVer1.3")
+            || bytes.windows(10).any(|w| w == b"HashVer1.4")
+            || bytes.windows(11).any(|w| w == b"FilePackVer"))
+}
+
+fn has_qlie_engine_markers_file(dir: &SourcePath, capability: &SourcePath, name: &str) -> bool {
+    read_pe_bytes(dir, capability, name).is_some_and(|bytes| has_qlie_engine_markers(&bytes))
+}
+
+fn is_qlie_lane_feedback_only(dir: &SourcePath, capability: &SourcePath, name: &str) -> bool {
+    let Some(bytes) = read_pe_bytes(dir, capability, name) else {
+        return false;
+    };
+    has_qlie_engine_markers(&bytes)
+        && bytes
+            .windows(4)
+            .any(|w| w == &0xFEC9_753Eu32.to_le_bytes())
+        && !bytes
+            .windows(4)
+            .any(|w| w == &0x0085_F532u32.to_le_bytes())
+        && !has_icon_key_in_pe_bytes(&bytes)
 }
 
 fn is_evb_exe(dir: &SourcePath, capability: &SourcePath, name: &str) -> bool {
@@ -640,6 +678,17 @@ fn qlie_main_exe(dir: &SourcePath, names: &[String]) -> Option<String> {
                 *len <= max_pe
                     && !is_evb_exe(dir, &capability, n)
                     && has_qlie_icon_key(dir, &capability, n)
+            })
+            .min_by_key(|(_, len)| *len)
+        {
+            return Some(best.clone());
+        }
+        if let Some((best, _)) = sized
+            .iter()
+            .filter(|(n, len)| {
+                *len <= max_pe
+                    && !is_evb_exe(dir, &capability, n)
+                    && has_qlie_engine_markers_file(dir, &capability, n)
             })
             .min_by_key(|(_, len)| *len)
         {
@@ -858,5 +907,67 @@ mod tests {
             assets.get("scenario/杮曇/w00_op_01.s").map(String::as_str),
             Some("scenario/杮曇/w00_op_01.s")
         );
+    }
+
+    #[test]
+    fn qlie_main_exe_prefers_native_engine_markers_and_detects_lane_feedback_only() {
+        let make_pe = |payload: &[u8]| -> Vec<u8> {
+            let mut pe = vec![0u8; 0x200 + payload.len().max(0x200)];
+            pe[0..2].copy_from_slice(b"MZ");
+            pe[0x3c..0x40].copy_from_slice(&0x80u32.to_le_bytes());
+            pe[0x80..0x84].copy_from_slice(b"PE\0\0");
+            pe[0x84..0x86].copy_from_slice(&0x014cu16.to_le_bytes()); // x86
+            pe[0x86..0x88].copy_from_slice(&1u16.to_le_bytes()); // 1 section
+            pe[0x94..0x96].copy_from_slice(&0xe0u16.to_le_bytes()); // SizeOfOptionalHeader
+            pe[0x96..0x98].copy_from_slice(&0x0102u16.to_le_bytes()); // EXECUTABLE_IMAGE | 32BIT
+            let opt = 0x98usize;
+            pe[opt..opt + 2].copy_from_slice(&0x010bu16.to_le_bytes()); // PE32
+            pe[opt + 0x1c..opt + 0x20].copy_from_slice(&0x0040_0000u32.to_le_bytes());
+            pe[opt + 0x20..opt + 0x24].copy_from_slice(&0x1000u32.to_le_bytes());
+            pe[opt + 0x24..opt + 0x28].copy_from_slice(&0x200u32.to_le_bytes());
+            pe[opt + 0x38..opt + 0x3c].copy_from_slice(&0x2000u32.to_le_bytes());
+            pe[opt + 0x3c..opt + 0x40].copy_from_slice(&0x200u32.to_le_bytes()); // SizeOfHeaders
+            let sec = opt + 0xe0;
+            pe[sec..sec + 5].copy_from_slice(b".text");
+            let raw_len = payload.len().max(0x200) as u32;
+            pe[sec + 8..sec + 12].copy_from_slice(&raw_len.to_le_bytes());
+            pe[sec + 12..sec + 16].copy_from_slice(&0x1000u32.to_le_bytes());
+            pe[sec + 16..sec + 20].copy_from_slice(&raw_len.to_le_bytes());
+            pe[sec + 20..sec + 24].copy_from_slice(&0x200u32.to_le_bytes());
+            pe[0x200..0x200 + payload.len()].copy_from_slice(payload);
+            pe
+        };
+
+        let root = tempfile::tempdir().unwrap();
+        let p = root.path();
+
+        let mut lf_payload = Vec::new();
+        lf_payload.extend_from_slice(b"1PC\xff");
+        lf_payload.extend_from_slice(b"HashVer1.3");
+        lf_payload.extend_from_slice(&0xFEC9_753Eu32.to_le_bytes());
+
+        let mut mt_payload = lf_payload.clone();
+        mt_payload.extend_from_slice(&0x0085_F532u32.to_le_bytes());
+
+        let mut wrapper_payload = vec![0u8; 4096];
+        wrapper_payload[..4].copy_from_slice(b"NOPE");
+
+        std::fs::write(p.join("エンジン設定.exe"), make_pe(&lf_payload)).unwrap();
+        std::fs::write(p.join("native.exe"), make_pe(&lf_payload)).unwrap();
+        std::fs::write(p.join("mt.exe"), make_pe(&mt_payload)).unwrap();
+        std::fs::write(p.join("wrapper.exe"), make_pe(&wrapper_payload)).unwrap();
+
+        let source = SourcePath::local(p);
+        let capability = source.canonicalize().unwrap();
+        // Exclude mt.exe to simulate a folder with tool + native + larger wrapper.
+        let names = vec![
+            "エンジン設定.exe".to_owned(),
+            "native.exe".to_owned(),
+            "wrapper.exe".to_owned(),
+        ];
+        assert_eq!(qlie_main_exe(&source, &names).as_deref(), Some("native.exe"));
+        assert!(is_qlie_lane_feedback_only(&source, &capability, "native.exe"));
+        assert!(!is_qlie_lane_feedback_only(&source, &capability, "mt.exe"));
+        assert!(!is_qlie_lane_feedback_only(&source, &capability, "wrapper.exe"));
     }
 }
