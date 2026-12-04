@@ -1117,20 +1117,34 @@ impl Machine {
             }
             "for" => {
                 ensure!(a.len() <= 3, "QLIE for ABI");
-                if self.frame.loops.insert(self.frame.pc) {
-                    if let Some(initial) = a.first() {
-                        self.cal(initial)?;
+                if a.len() == 1 {
+                    let cond = &a[0];
+                    if !cond.is_empty() {
+                        self.frame.loops.insert(self.frame.pc);
+                        if !self.eval(cond)?.truth() {
+                            self.frame.loops.remove(&self.frame.pc);
+                            self.frame.pc = ins.end.context("QLIE for end")?;
+                            return Ok(true);
+                        }
+                    } else {
+                        self.frame.loops.insert(self.frame.pc);
+                    }
+                } else {
+                    if self.frame.loops.insert(self.frame.pc) {
+                        if let Some(initial) = a.first() {
+                            self.cal(initial)?;
+                        }
+                    }
+                    if a.get(1).is_some_and(|condition| !condition.is_empty())
+                        && !self.eval(&a[1])?.truth()
+                    {
+                        self.frame.loops.remove(&self.frame.pc);
+                        self.frame.pc = ins.end.context("QLIE for end")?;
+                        return Ok(true);
                     }
                 }
-                if a.get(1).is_some_and(|condition| !condition.is_empty())
-                    && !self.eval(&a[1])?.truth()
-                {
-                    self.frame.loops.remove(&self.frame.pc);
-                    self.frame.pc = ins.end.context("QLIE for end")?;
-                    return Ok(true);
-                }
             }
-            "end" => {
+            "end" | "fi" | "next" => {
                 let start = ins.end.context("QLIE block start")?;
                 let begin = &self.programs[&self.frame.path].code[start];
                 if begin.op == "for" {
@@ -1204,7 +1218,7 @@ impl Machine {
                         let op = p.code[pc].op.as_str();
                         if matches!(op, "if" | "for" | "case") {
                             depth += 1;
-                        } else if op == "end" {
+                        } else if matches!(op, "end" | "fi" | "next") {
                             depth -= 1;
                         } else if depth == 0 && matches!(op, "of" | "ans" | "else") {
                             target = pc;
@@ -1564,5 +1578,101 @@ mod init_cell_tests {
         let m = machine("@@top\n\\ret\n");
         assert_eq!(m.value("sdat").expect("sdat global"), Value::Text("sdat".into()));
         assert_eq!(m.object_types.get("sdat").map(String::as_str), Some("sdat"));
+    }
+
+    fn run_control(m: &mut Machine, limit: usize) {
+        for _ in 0..limit {
+            let Some(ins) = m.current().expect("current instruction") else {
+                return;
+            };
+            if ins.op == "ret" {
+                return;
+            }
+            assert!(
+                m.control(&ins).expect("control execution"),
+                "unexpected non-control op {}",
+                ins.op
+            );
+        }
+        panic!("step limit {limit} exceeded");
+    }
+
+    #[test]
+    fn if_else_fi_and_for_next_execute_correctly() {
+        let mut m = machine(
+            "\
+@@top
+\\var,int,a,b,sum,k
+\\if,1
+\\cal,a=10
+\\else
+\\cal,a=99
+\\fi
+\\if,0
+\\cal,b=99
+\\else
+\\cal,b=20
+\\fi
+\\for,k=0,k<3,k++
+\\cal,sum=sum+k+1
+\\next
+\\ret
+",
+        );
+        run_control(&mut m, 100);
+        assert_eq!(m.value("a").unwrap(), Value::Int(10));
+        assert_eq!(m.value("b").unwrap(), Value::Int(20));
+        assert_eq!(m.value("sum").unwrap(), Value::Int(6));
+    }
+
+    #[test]
+    fn one_arg_for_condition_loop_iterates_and_skips_when_false() {
+        let mut m = machine(
+            "\
+@@top
+\\var,int,i,acc,zero_iters
+\\cal,i=0,acc=0,zero_iters=0
+\\for,i<3
+\\cal,acc=acc+10,i++
+\\next
+\\for,i<3
+\\cal,zero_iters=1
+\\next
+\\ret
+",
+        );
+        run_control(&mut m, 100);
+        assert_eq!(m.value("i").unwrap(), Value::Int(3));
+        assert_eq!(m.value("acc").unwrap(), Value::Int(30));
+        assert_eq!(m.value("zero_iters").unwrap(), Value::Int(0));
+    }
+
+    #[test]
+    fn case_branch_scan_respects_nested_fi_and_next() {
+        let mut m = machine(
+            "\
+@@top
+\\var,int,sel,out,k
+\\cal,sel=2,out=0
+\\case,sel
+\\ans,1
+\\if,1
+\\cal,out=11
+\\fi
+\\for,k=0,k<2,k++
+\\cal,out=out+1
+\\next
+\\ans,2
+\\if,1
+\\cal,out=22
+\\fi
+\\else
+\\cal,out=99
+\\end
+\\ret
+",
+        );
+        run_control(&mut m, 100);
+        assert_eq!(m.value("out").unwrap(), Value::Int(22));
     }
 }
