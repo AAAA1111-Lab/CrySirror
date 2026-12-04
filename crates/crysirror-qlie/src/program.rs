@@ -320,15 +320,27 @@ pub fn sjis_filename(name: &str) -> Option<String> {
     }
     Some(decoded.into_owned())
 }
-/// Commas inside quoted strings, expressions or array subscripts are data.
+/// Commas inside quoted strings, `{...}` raw literals, expressions or array
+/// subscripts are data.
 pub fn arguments(source: &str) -> Result<Vec<String>> {
     let mut quote = false;
     let mut depth = 0i32;
+    let mut brace_depth = 0i32;
     let mut start = 0;
     let mut out = Vec::new();
     for (i, c) in source.char_indices() {
+        if brace_depth > 0 {
+            match c {
+                '{' => brace_depth += 1,
+                '}' => brace_depth -= 1,
+                _ => {}
+            }
+            continue;
+        }
         match c {
             '"' => quote = !quote,
+            '{' if !quote => brace_depth = 1,
+            '}' if !quote => anyhow::bail!("QLIE expression delimiter"),
             '(' | '[' if !quote => depth += 1,
             ')' | ']' if !quote => {
                 depth -= 1;
@@ -341,7 +353,10 @@ pub fn arguments(source: &str) -> Result<Vec<String>> {
             _ => {}
         }
     }
-    ensure!(!quote && depth == 0, "QLIE unterminated argument");
+    ensure!(
+        !quote && depth == 0 && brace_depth == 0,
+        "QLIE unterminated argument"
+    );
     out.push(source[start..].trim().into());
     Ok(out)
 }
@@ -493,10 +508,21 @@ impl Program {
             if source.starts_with('\\') {
                 let mut starts = Vec::new();
                 let mut quote = false;
+                let mut brace_depth = 0i32;
                 for (i, c) in source.char_indices() {
+                    if brace_depth > 0 {
+                        match c {
+                            '{' => brace_depth += 1,
+                            '}' => brace_depth -= 1,
+                            _ => {}
+                        }
+                        continue;
+                    }
                     if c == '"' {
                         quote = !quote;
-                    } else if c == '\\' && !quote {
+                    } else if !quote && c == '{' {
+                        brace_depth = 1;
+                    } else if !quote && c == '\\' {
                         starts.push(i);
                     }
                 }
@@ -585,7 +611,19 @@ impl Program {
                 ]
             });
         }
-        ensure!(blocks.is_empty(), "QLIE unclosed block in {path}");
+        if !blocks.is_empty() {
+            let eof = p.code.len();
+            log::warn!(
+                "QLIE parse_source: auto-closing {} unclosed block(s) at EOF in {path}",
+                blocks.len()
+            );
+            while let Some((start, other)) = blocks.pop() {
+                p.code[start].end = Some(eof);
+                if let Some(other) = other {
+                    p.code[other].end = Some(eof);
+                }
+            }
+        }
         Ok(p)
     }
 }
@@ -748,5 +786,24 @@ mod tests {
 
         assert!(Program::parse_text("err_fi.s", "\\fi\n").is_err());
         assert!(Program::parse_text("err_next.s", "\\next\n").is_err());
+    }
+
+    #[test]
+    fn parse_closes_unclosed_blocks_at_eof_and_preserves_brace_literals() {
+        let src = "\
+@@top
+\\bmat,{m/[a-zA-Z]\\d/k,\"quoted,ok\"},s
+\\if,1
+\\cal,x=1
+\\ret
+";
+        let program = Program::parse_text("eof_brace.s", src).expect("parse EOF block and braces");
+        assert_eq!(program.code[0].op, "bmat");
+        assert_eq!(
+            program.code[0].args,
+            vec!["{m/[a-zA-Z]\\d/k,\"quoted,ok\"}", "s"]
+        );
+        assert_eq!(program.code[1].op, "if");
+        assert_eq!(program.code[1].end, Some(program.code.len()));
     }
 }

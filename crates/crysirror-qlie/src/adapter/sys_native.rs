@@ -203,13 +203,28 @@ impl QlieVm {
                     m.result_text(0, label);
                 }
             }
-            // srr executes "\ret,<sr label>" (6E6704) on this thread.
-            "srr" => {
-                let label = self.sys_text(id, "sr");
-                ensure!(
-                    m.return_named((!label.is_empty()).then_some(label.as_str()))?,
-                    "QLIE srr outside subroutine"
-                );
+            // srr executes "\ret,<sr label>" (6E6704) on this thread; rsr is
+            // the early scene-return sibling (deferring cross-thread when \srct,1).
+            "srr" | "rsr" => {
+                let explicit = a.first().map(Value::text).unwrap_or_default();
+                let label = if !explicit.is_empty() {
+                    explicit
+                } else {
+                    self.sys_text(id, "sr")
+                };
+                if self.objects[id].thread != m.thread_kind() {
+                    set(self, "pending/rsr", vec![Value::Text(label)]);
+                } else if op == "srr" {
+                    ensure!(
+                        m.return_named((!label.is_empty()).then_some(label.as_str()))?,
+                        "QLIE srr outside subroutine"
+                    );
+                } else {
+                    let target = (!label.is_empty()).then_some(label.as_str());
+                    if !matches!(m.return_named(target), Ok(true)) && !label.is_empty() {
+                        m.jump(&label, None, None, false)?;
+                    }
+                }
             }
             // hdr/?hdr: the master output level limiter (5BFBE8 on the
             // mixer's +28 stage): min/max level, attack and release rates and

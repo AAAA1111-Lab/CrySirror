@@ -1001,13 +1001,9 @@ impl Machine {
                     .and_then(|ins| ins.end)
                     .is_some_and(|end| pc < end)
         });
-        self.frame.cases.retain(|(_, _, end)| {
-            program
-                .code
-                .get(end.saturating_sub(1))
-                .and_then(|ins| ins.end)
-                .is_some_and(|start| start <= pc && pc < *end)
-        });
+        self.frame
+            .cases
+            .retain(|(_, _, end)| case_active_at(&program.code, pc, *end));
         let a = &ins.args;
         match ins.op.as_str() {
             "var" | "gvar" | "svar" => self.declare(&ins.op, a)?,
@@ -1178,11 +1174,9 @@ impl Machine {
                 //their end instruction. Retire only those lexical cases.
                 let target = self.frame.pc;
                 let code = &self.programs[&self.frame.path].code;
-                self.frame.cases.retain(|(_, _, end)| {
-                    code.get(end.saturating_sub(1))
-                        .and_then(|ins| ins.end)
-                        .is_some_and(|start| start <= target && target < *end)
-                });
+                self.frame
+                    .cases
+                    .retain(|(_, _, end)| case_active_at(code, target, *end));
                 return Ok(true);
             }
             "case" => {
@@ -1212,9 +1206,14 @@ impl Machine {
                     self.frame.cases.last_mut().unwrap().1 = true;
                 } else {
                     let p = &self.programs[&self.frame.path];
+                    let has_closer = p
+                        .code
+                        .get(end.saturating_sub(1))
+                        .is_some_and(|ins| matches!(ins.op.as_str(), "end" | "fi" | "next"));
+                    let scan_end = if has_closer { end - 1 } else { end };
                     let mut depth = 0;
-                    let mut target = end - 1;
-                    for pc in self.frame.pc + 1..end - 1 {
+                    let mut target = scan_end;
+                    for pc in self.frame.pc + 1..scan_end {
                         let op = p.code[pc].op.as_str();
                         if matches!(op, "if" | "for" | "case") {
                             depth += 1;
@@ -1412,6 +1411,15 @@ impl Machine {
         self.frame.pc += 1;
         self.executed += 1;
         Ok(true)
+    }
+}
+
+/// True while `pc` lies inside a lexical `case` block ending at `end`
+/// (either explicitly closed by `\end`/`\fi`/`\next` or auto-closed at EOF).
+fn case_active_at(code: &[Instruction], pc: usize, end: usize) -> bool {
+    match code.get(end.saturating_sub(1)).and_then(|ins| ins.end) {
+        Some(start) => start <= pc && pc < end,
+        None => pc < end,
     }
 }
 
@@ -1674,5 +1682,58 @@ mod init_cell_tests {
         );
         run_control(&mut m, 100);
         assert_eq!(m.value("out").unwrap(), Value::Int(22));
+    }
+
+    #[test]
+    fn unclosed_if_and_case_at_eof_execute_cleanly() {
+        // (a) Unclosed \if at EOF with false condition skips cleanly to EOF
+        let mut m_false = machine(
+            "\
+@@top
+\\var,int,a
+\\cal,a=7
+\\if,0
+\\cal,a=99
+",
+        );
+        for _ in 0..50 {
+            let Some(ins) = m_false.current().expect("current") else {
+                break;
+            };
+            assert!(m_false.control(&ins).expect("control"), "op {}", ins.op);
+        }
+        assert_eq!(m_false.value("a").unwrap(), Value::Int(7));
+
+        // (b) Unclosed \if returning via \ret and unclosed \case at EOF
+        let mut m = machine(
+            "\
+@@top
+\\var,int,a,b
+\\cal,a=0,b=0
+\\sub,@@helper,self,1
+\\cal,a=ResultInt[0]
+\\case,a
+\\ans,99
+\\cal,b=999
+\\ans,42
+\\cal,b=b+100
+\\jmp,@@done
+@@helper
+\\var,int,v
+\\if,ParamInt[0]
+\\cal,v=42
+\\cal,ResultInt[0]=v
+\\ret
+@@done
+",
+        );
+        for _ in 0..100 {
+            let Some(ins) = m.current().expect("current") else {
+                break;
+            };
+            assert!(m.control(&ins).expect("control"), "op {}", ins.op);
+        }
+        assert_eq!(m.value("a").unwrap(), Value::Int(42));
+        assert_eq!(m.value("b").unwrap(), Value::Int(100));
     }
 }

@@ -546,6 +546,20 @@ impl QlieVm {
                         self.paused_random = None;
                         let saved = self.suspended_host.take().unwrap();
                         self.restore_host_context(saved, h.now_ms());
+                        if let Some(pending) = self
+                            .objects
+                            .get_mut("sys")
+                            .and_then(|o| o.properties.remove("pending/rsr"))
+                        {
+                            self.wait = None;
+                            self.stop_poll = None;
+                            self.frame_event = None;
+                            let label = pending.first().map(Value::text).unwrap_or_default();
+                            let target = (!label.is_empty()).then_some(label.as_str());
+                            if !matches!(m.return_named(target), Ok(true)) && !label.is_empty() {
+                                m.jump(&label, None, None, false)?;
+                            }
+                        }
                         self.submit(h,json!({"layers":[{"op":"set_clock_paused","id":1,"paused":false},{"op":"set_visible","id":1,"visible":true},{"op":"set_visible","id":self.root_layer_for(ThreadKind::System),"visible":false}]}))?;
                         self.thread_ui(h, ThreadKind::Game, true)?;
                     }
@@ -689,5 +703,116 @@ mod tests {
     fn explicit_label_is_authoritative() {
         let c = callback("definitely-not-an-action", "script.s#entry");
         assert!(c.has_entry());
+    }
+
+    #[test]
+    fn cross_thread_sys_rsr_unwinds_game_thread_on_thrd_zero() {
+        use super::super::ThreadKind;
+        use crysirror_core::{
+            path::VfsPath,
+            service::{FileSystem, HostServices},
+            state::{ClientId, Command},
+            Result as CoreResult,
+        };
+        use std::{collections::BTreeMap, sync::Arc};
+
+        struct NoopHost;
+        impl FileSystem for NoopHost {
+            fn read(&mut self, _: ClientId, _: &VfsPath) -> CoreResult<Vec<u8>> {
+                unreachable!()
+            }
+            fn write_atomic(&mut self, _: ClientId, _: &VfsPath, _: &[u8]) -> CoreResult<()> {
+                unreachable!()
+            }
+        }
+        impl HostServices for NoopHost {
+            fn now_ms(&self) -> u64 {
+                0
+            }
+            fn submit(&mut self, _: ClientId, _: &[Command]) -> CoreResult<()> {
+                Ok(())
+            }
+            fn submit_engine(&mut self, _: ClientId, _: u32, _: &[u8]) -> CoreResult<()> {
+                Ok(())
+            }
+        }
+
+        let game_prog = Arc::new(
+            crate::program::Program::parse(
+                "startup.s",
+                b"@@top\n\t\\sub,@@scene,self\n\t\\cal,x=1\n\t\\ret\n@@scene\n\t\\thrd,1,\"@@!Sys\"\n\t\\ret\n",
+            )
+            .unwrap(),
+        );
+        let sys_prog = Arc::new(
+            crate::program::Program::parse(
+                "sysstartup.s",
+                b"@@!Top\n@@!Sys\n\t\\srct,1\n\t\\scp,sys\n\t\\rsr\n\t\\srct,0\n\t\\thrd,0\n",
+            )
+            .unwrap(),
+        );
+        let programs = BTreeMap::from([
+            ("startup.s".into(), game_prog.clone()),
+            ("sysstartup.s".into(), sys_prog.clone()),
+        ]);
+        let mut machine = super::super::Machine::new(programs, "startup.s").unwrap();
+        let mut vm = super::super::QlieVm::new(
+            ClientId(1),
+            super::super::Config {
+                script: "startup.s".into(),
+                canvas: [800, 600],
+                assets: BTreeMap::from([
+                    ("startup.s".into(), "startup.s".into()),
+                    ("sysstartup.s".into(), "sysstartup.s".into()),
+                ]),
+                parameters: Vec::new(),
+                executable: None,
+                loose_overrides: Vec::new(),
+                unlock_gallery_logs: false,
+                overlay_pc_system_data: false,
+            },
+        )
+        .unwrap();
+        let sys_game = super::super::QlieVm::builtin("sys", ThreadKind::Game);
+        vm.objects.insert(
+            sys_game.clone(),
+            super::super::Object {
+                kind: "sys".into(),
+                thread: ThreadKind::Game,
+                layer: 1,
+                gain: 1.0,
+                ..Default::default()
+            },
+        );
+        machine.object_types.insert(sys_game, "sys".into());
+
+        let mut host = NoopHost;
+        // Game calls @@scene (frame_stack pushes @@top pc=1) and enters System @@!Sys
+        assert!(machine.control(&game_prog.code[0]).unwrap());
+        assert_eq!(machine.stack.len(), 1);
+        assert!(vm.thread_instruction(&mut host, &mut machine, &game_prog.code[3]).unwrap());
+        assert_eq!(machine.thread_kind(), ThreadKind::System);
+
+        // System executes \srct,1 \scp,sys \rsr \srct,0 \thrd,0
+        let ins = machine.current().unwrap().unwrap();
+        assert!(vm.thread_instruction(&mut host, &mut machine, &ins).unwrap());
+        machine.frame.pc += 1;
+        let ins = machine.current().unwrap().unwrap();
+        assert!(vm.native(&mut host, &mut machine, &ins).unwrap());
+        machine.frame.pc += 1;
+        let ins = machine.current().unwrap().unwrap();
+        assert!(vm.native(&mut host, &mut machine, &ins).unwrap());
+        assert!(vm.objects["sys"].properties.contains_key("pending/rsr"));
+        machine.frame.pc += 1;
+        let ins = machine.current().unwrap().unwrap();
+        assert!(vm.thread_instruction(&mut host, &mut machine, &ins).unwrap());
+        machine.frame.pc += 1;
+        let ins = machine.current().unwrap().unwrap();
+        assert!(vm.thread_instruction(&mut host, &mut machine, &ins).unwrap());
+
+        // GameThread resumed and unwound back to caller frame right after \sub,@@scene (pc=1)
+        assert_eq!(machine.thread_kind(), ThreadKind::Game);
+        assert_eq!(machine.stack.len(), 0);
+        assert_eq!(machine.frame.pc, 1);
     }
 }

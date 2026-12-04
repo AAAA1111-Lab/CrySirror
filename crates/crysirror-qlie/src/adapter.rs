@@ -1201,10 +1201,15 @@ impl QlieVm {
             }
             "bsub" => {
                 // BIMAN titles call the bundled BREGEXP.DLL BSubst form
-                // `\bsub,"s/pattern/replacement/flags",target`; the older
+                // `\bsub,"s/pattern/replacement/flags",target`; early titles also
+                // pass `{s/pattern/replacement/flags}`, and the older
                 // three-field (text, pattern, replacement) form is retained.
                 let (text, regex, replacement, global) = if a.len() == 2 {
-                    let command = m.eval(&a[0])?.text();
+                    let command = if let Some(inner) = unwrap_brace_literal(&a[0]) {
+                        inner.to_owned()
+                    } else {
+                        m.eval(&a[0])?.text()
+                    };
                     let text = m.eval(&a[1])?.text();
                     let (regex, replacement, global) =
                         crate::bregexp::substitution(&command)?;
@@ -1431,13 +1436,26 @@ impl QlieVm {
             // first match's groups; a failed match has no groups.
             "bmat" => {
                 ensure!(a.len() >= 2, "QLIE regex match ABI");
-                let text = m.eval(&a[0])?.text();
-                let pattern_value = m.eval(&a[1])?;
-                let pattern = pattern_value.text();
-                let all = crate::expression::parse_integer(&pattern) == Some(1);
-                let regex = regex::RegexBuilder::new(&pattern)
-                    .size_limit(1024 * 1024)
-                    .build()?;
+                let (text, regex, all) = if let Some(inner) = unwrap_brace_literal(&a[0]) {
+                    let (regex, global) = crate::bregexp::match_pattern(inner)?;
+                    (m.eval(&a[1])?.text(), regex, global)
+                } else {
+                    let first = m.eval(&a[0])?.text();
+                    if let Some((regex, global)) = (a.len() == 2 && first.starts_with('m'))
+                        .then(|| crate::bregexp::match_pattern(&first).ok())
+                        .flatten()
+                    {
+                        (m.eval(&a[1])?.text(), regex, global)
+                    } else {
+                        let pattern_value = m.eval(&a[1])?;
+                        let pattern = pattern_value.text();
+                        let all = crate::expression::parse_integer(&pattern) == Some(1);
+                        let regex = regex::RegexBuilder::new(&pattern)
+                            .size_limit(1024 * 1024)
+                            .build()?;
+                        (first, regex, all)
+                    }
+                };
                 let found: Vec<String> = if all {
                     regex
                         .find_iter(&text)
@@ -1458,7 +1476,7 @@ impl QlieVm {
                     m.result_text(i, s);
                 }
             }
-            "stid" => {
+            "stid" | "fint" => {
                 let s = m.eval(a.first().context("QLIE stid")?)?.text();
                 let fallback = a
                     .get(1)
@@ -1588,6 +1606,10 @@ impl VmFactory for Factory {
 /// A pending click therefore opens the slot even when the frame event already
 /// ran within this millisecond (6A1xxx: the native dispatcher services the
 /// button before the frame callback).
+fn unwrap_brace_literal(raw: &str) -> Option<&str> {
+    raw.trim().strip_prefix('{')?.strip_suffix('}')
+}
+
 fn dispatch_slot_open(button_due: bool, frame_event_ran_this_ms: bool) -> bool {
     button_due || !frame_event_ran_this_ms
 }
@@ -1744,5 +1766,63 @@ mod dispatch_slot_tests {
         assert!(machine.frame.selection.is_empty());
         assert!(vm.selection.is_empty());
         assert_eq!(vm.scope_next, 0);
+    }
+
+    #[test]
+    fn bmat_brace_match_and_fint_parse_decimal_and_hex() {
+        use crysirror_core::{
+            path::VfsPath,
+            service::{FileSystem, HostServices},
+            state::{ClientId, Command},
+            Result as CoreResult,
+        };
+        use std::{collections::BTreeMap, sync::Arc};
+
+        struct NoopHost;
+        impl FileSystem for NoopHost {
+            fn read(&mut self, _: ClientId, _: &VfsPath) -> CoreResult<Vec<u8>> {
+                unreachable!()
+            }
+            fn write_atomic(&mut self, _: ClientId, _: &VfsPath, _: &[u8]) -> CoreResult<()> {
+                unreachable!()
+            }
+        }
+        impl HostServices for NoopHost {
+            fn now_ms(&self) -> u64 {
+                0
+            }
+            fn submit(&mut self, _: ClientId, _: &[Command]) -> CoreResult<()> {
+                Ok(())
+            }
+        }
+
+        let src = b"@@top
+\t\\gvar,str,s
+\t\\cal,s=\"A1\"
+\t\\bmat,{m/[a-zA-Z]\\d/k},s
+\t\\fint,\"$FFFFFFFF\",0
+\t\\fint,\"bad\",77
+";
+        let program = Arc::new(crate::program::Program::parse("startup.s", src).unwrap());
+        let mut machine =
+            super::Machine::new(BTreeMap::from([("startup.s".into(), program.clone())]), "startup.s")
+                .unwrap();
+        let mut vm = test_vm();
+        let mut host = NoopHost;
+
+        assert!(machine.control(&program.code[0]).unwrap());
+        assert!(machine.control(&program.code[1]).unwrap());
+        assert!(vm.native(&mut host, &mut machine, &program.code[2]).unwrap());
+        assert_eq!(machine.value("ResultInt[0]").unwrap(), super::Value::Int(1));
+        assert_eq!(
+            machine.value("ResultStr[0]").unwrap(),
+            super::Value::Text("A1".into())
+        );
+
+        assert!(vm.native(&mut host, &mut machine, &program.code[3]).unwrap());
+        assert_eq!(machine.value("ResultInt[0]").unwrap(), super::Value::Int(-1));
+
+        assert!(vm.native(&mut host, &mut machine, &program.code[4]).unwrap());
+        assert_eq!(machine.value("ResultInt[0]").unwrap(), super::Value::Int(77));
     }
 }
