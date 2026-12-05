@@ -10,7 +10,114 @@ pub(super) fn is_movie_path(path: &str) -> bool {
     .iter()
     .any(|ext| path.to_ascii_lowercase().ends_with(ext))
 }
+const BUNDLE_CACHE_BYTES: usize = 64 * 1024 * 1024;
+const BLOB_CACHE_BYTES: usize = 32 * 1024 * 1024;
+const IMAGE_CACHE_BYTES: usize = 128 * 1024 * 1024;
+/// Decode image members concurrently instead of one member per rendered frame.
+/// The shared image pool has at most six workers, so more requests only queue.
+const MAX_IMAGE_DECODE_JOBS: usize = 6;
+/// One worker decode started while an object's ABMP members are installed.
+enum DecodeSlot {
+    End,
+    Empty,
+    Decode,
+}
+pub(super) struct ImageBatchJob {
+    object: String,
+    /// Index into the object's image list (`member.slot`).
+    slot: usize,
+    /// Decoded-image cache key; `usize::MAX` marks a standalone image blob.
+    cache_slot: usize,
+    job: crysirror_core::image_processing::ImageJob,
+}
+fn bundle_bytes(bundle: &resources::Bundle) -> usize {
+    bundle
+        .images
+        .iter()
+        .chain(bundle.sounds.iter())
+        .map(|member| {
+            member.bytes.len() + member.nested.as_deref().map_or(0, bundle_bytes)
+        })
+        .sum()
+}
 impl QlieVm {
+    fn remember_bundle(&mut self, path: &str, bundle: &resources::Bundle) {
+        let bytes = bundle_bytes(bundle);
+        if bytes > BUNDLE_CACHE_BYTES / 4 {
+            return;
+        }
+        if let Some(old) = self.bundle_cache.remove(path) {
+            self.bundle_cache_bytes = self.bundle_cache_bytes.saturating_sub(bundle_bytes(&old));
+        }
+        self.bundle_cache
+            .insert(path.into(), Arc::new(bundle.clone()));
+        self.bundle_cache_bytes += bytes;
+        while self.bundle_cache_bytes > BUNDLE_CACHE_BYTES {
+            let Some(key) = self.bundle_cache.keys().next().cloned() else {
+                break;
+            };
+            if let Some(old) = self.bundle_cache.remove(&key) {
+                self.bundle_cache_bytes = self.bundle_cache_bytes.saturating_sub(bundle_bytes(&old));
+            }
+        }
+    }
+    fn remember_blob(&mut self, path: &str, bytes: &Arc<[u8]>) {
+        if bytes.len() > BLOB_CACHE_BYTES / 4 {
+            return;
+        }
+        if let Some(old) = self.blob_cache.remove(path) {
+            self.blob_cache_bytes = self.blob_cache_bytes.saturating_sub(old.len());
+        }
+        self.blob_cache.insert(path.into(), bytes.clone());
+        self.blob_cache_bytes += bytes.len();
+        while self.blob_cache_bytes > BLOB_CACHE_BYTES {
+            let Some(key) = self.blob_cache.keys().next().cloned() else {
+                break;
+            };
+            if let Some(old) = self.blob_cache.remove(&key) {
+                self.blob_cache_bytes = self.blob_cache_bytes.saturating_sub(old.len());
+            }
+        }
+    }
+    fn remember_image(
+        &mut self,
+        path: &str,
+        slot: usize,
+        image: &Arc<dyn crysirror_core::image_processing::ImageResource>,
+    ) {
+        let bytes = image.size()[0] as usize * image.size()[1] as usize * 4;
+        if bytes > IMAGE_CACHE_BYTES / 4 {
+            return;
+        }
+        let key = (path.to_owned(), slot);
+        if let Some(old) = self.image_cache.remove(&key) {
+            self.image_cache_bytes = self.image_cache_bytes.saturating_sub(
+                old.size()[0] as usize * old.size()[1] as usize * 4,
+            );
+        }
+        self.image_cache.insert(key.clone(), image.clone());
+        self.image_cache_bytes += bytes;
+        // Refresh the eviction order without leaving stale duplicate entries.
+        self.image_cache_order.retain(|existing| existing != &key);
+        self.image_cache_order.push_back(key);
+        while self.image_cache_bytes > IMAGE_CACHE_BYTES {
+            let Some(key) = self.image_cache_order.pop_front() else {
+                break;
+            };
+            if let Some(old) = self.image_cache.remove(&key) {
+                self.image_cache_bytes = self.image_cache_bytes.saturating_sub(
+                    old.size()[0] as usize * old.size()[1] as usize * 4,
+                );
+            }
+        }
+    }
+    fn cached_image(
+        &self,
+        path: &str,
+        slot: usize,
+    ) -> Option<Arc<dyn crysirror_core::image_processing::ImageResource>> {
+        self.image_cache.get(&(path.to_owned(), slot)).cloned()
+    }
     pub(super) fn property_easing(
         &self,
         id: &str,
@@ -173,7 +280,6 @@ impl QlieVm {
         if is_movie_path(path) {
             return self.load_video_image(h, id, path);
         }
-        let job_key = format!("load:{id}:{path}");
         let continuing = self.objects[id].preparing
             && self.objects[id].asset.as_deref() == Some(path)
             && self.objects[id].media.is_none()
@@ -181,16 +287,13 @@ impl QlieVm {
                 .load
                 .as_ref()
                 .is_some_and(|(expected, _)| expected == path)
-                || (self.load.is_none()
-                    && self
-                        .image_job
-                        .as_ref()
-                        .is_some_and(|(key, _)| key == &job_key)
-                    && (self.objects[id].pending_blob.is_some()
-                        || self.objects[id].bundle.is_some())));
+                || self.image_batch.iter().any(|job| job.object == id));
         if !continuing {
             self.load = None;
             self.image_job = None;
+            self.image_batch.clear();
+            self.image_batch_cursor = 0;
+            self.image_batch_owner = Some(id.into());
             let mut old = self.objects.remove(id).unwrap();
             let mut generator = old.generator.take();
             if let Some(group) = &mut generator {
@@ -224,14 +327,31 @@ impl QlieVm {
                     ..Default::default()
                 },
             );
-            let storage = h.storage(self.client)?;
-            let source = path.to_owned();
-            let client = self.client;
-            self.load = Some((
-                path.into(),
-                self.pool
-                    .spawn(move |cancel| resources::load(storage, client, &source, &cancel))?,
-            ));
+            // Reuse an already decoded archive or blob before touching storage:
+            // a load reinstates objects that share one ABMP or image file.
+            let cached = !path.starts_with("$$$");
+            if cached && path.to_ascii_lowercase().ends_with(".b") {
+                if let Some(bundle) = self.bundle_cache.get(path) {
+                    self.objects.get_mut(id).unwrap().bundle = Some((**bundle).clone());
+                }
+            } else if cached {
+                if let Some(bytes) = self.blob_cache.get(path) {
+                    self.objects
+                        .get_mut(id)
+                        .unwrap()
+                        .pending_blob = Some((path.into(), bytes.clone()));
+                }
+            }
+            if self.objects[id].bundle.is_none() && self.objects[id].pending_blob.is_none() {
+                let storage = h.storage(self.client)?;
+                let source = path.to_owned();
+                let client = self.client;
+                self.load = Some((
+                    path.into(),
+                    self.pool
+                        .spawn(move |cancel| resources::load(storage, client, &source, &cancel))?,
+                ));
+            }
         }
         ensure!(
             self.objects[id].asset.as_deref() == Some(path),
@@ -243,71 +363,188 @@ impl QlieVm {
                 return Ok(false);
             };
             self.load = None;
-            let o = self.objects.get_mut(id).unwrap();
             match loaded {
-                resources::Loaded::Blob(bytes) => o.pending_blob = Some((path.into(), bytes)),
-                resources::Loaded::Bundle(bundle) => o.bundle = Some(bundle),
+                resources::Loaded::Blob(bytes) => {
+                    if !path.starts_with("$$$") {
+                        self.remember_blob(path, &bytes);
+                    }
+                    self.objects.get_mut(id).unwrap().pending_blob = Some((path.into(), bytes));
+                }
+                resources::Loaded::Bundle(bundle) => {
+                    self.remember_bundle(path, &bundle);
+                    self.objects.get_mut(id).unwrap().bundle = Some(bundle);
+                }
             }
         }
+        if self.image_batch_owner.as_deref() != Some(id) {
+            // A batch that belongs to this object keeps its cursor; one left
+            // by a superseded owner is already discarded by the restart above.
+            if self.image_batch.is_empty() {
+                self.image_batch_cursor = 0;
+            }
+            self.image_batch_owner = Some(id.into());
+        }
+        let bundle_slots = self.objects[id].bundle.is_some();
         loop {
-            let index = self.objects[id].images.len();
-            if let Some((_, job)) = &mut self.image_job {
+            // Publish every completed member before starting more work.
+            let mut pending = Vec::new();
+            for entry in std::mem::take(&mut self.image_batch) {
+                let mut job = entry.job;
                 match job.poll()? {
-                    ImageProcessState::Pending => return Ok(false),
+                    ImageProcessState::Pending => pending.push(ImageBatchJob {
+                        object: entry.object,
+                        slot: entry.slot,
+                        cache_slot: entry.cache_slot,
+                        job,
+                    }),
                     ImageProcessState::Failed(e) => bail!("QLIE shared image decode: {e}"),
                     ImageProcessState::Ready(image) => {
+                        if !self.objects.contains_key(id) {
+                            continue;
+                        }
                         self.next_image = self
                             .next_image
                             .checked_add(1)
                             .context("QLIE image id exhausted")?;
-                        let published =
-                            h.publish_image_resource(self.client, self.next_image, image)?;
-                        self.image_job = None;
+                        let published = h
+                            .publish_image_resource(self.client, self.next_image, image.clone())?;
+                        self.remember_image(path, entry.cache_slot, &image);
                         let o = self.objects.get_mut(id).unwrap();
-                        o.images.push(Some(published));
+                        if o.images.len() <= entry.slot {
+                            o.images.resize(entry.slot + 1, None);
+                        }
+                        o.images[entry.slot] = Some(published);
                         if let Some(bundle) = &mut o.bundle {
                             bundle
-                                .slot_mut(index)
+                                .slot_mut(entry.slot)
                                 .context("QLIE decoded image slot")?
                                 .bytes = Arc::from([]);
                         } else {
                             o.pending_blob = None;
                         }
-                        continue;
                     }
                 }
             }
-            let o = self.objects.get_mut(id).unwrap();
-            let next = if let Some(bundle) = &o.bundle {
-                bundle.slot(index).map(|member| {
-                    (
-                        member.name.clone(),
-                        if member.nested.is_some() || member.model.is_some() || member.is_video() {
-                            Arc::from([])
-                        } else {
-                            member.bytes.clone()
+            self.image_batch = pending;
+            // Fill up to the worker count with cache hits, empties or decodes.
+            let mut opened = false;
+            while self.image_batch.len() < MAX_IMAGE_DECODE_JOBS {
+                let cursor = self.image_batch_cursor;
+                let (kind, member) = {
+                    let o = &self.objects[id];
+                    match &o.bundle {
+                        Some(bundle) => match bundle.slot(cursor) {
+                            None => (DecodeSlot::End, None),
+                            Some(member)
+                                if member.nested.is_some()
+                                    || member.model.is_some()
+                                    || member.is_video() =>
+                            {
+                                (DecodeSlot::Empty, None)
+                            }
+                            Some(member) => (
+                                DecodeSlot::Decode,
+                                Some((member.name.clone(), member.bytes.clone())),
+                            ),
                         },
-                    )
-                })
-            } else {
-                o.pending_blob.clone()
-            };
-            let Some((name, bytes)) = next else {
-                o.preparing = false;
-                o.started = h.now_ms();
-                // `\l,""` retires the layer but keeps the stored alignment;
-                // the native percentage applies to the newly loaded extent.
-                self.apply_alignment(h, id)?;
-                return Ok(true);
-            };
-            if bytes.is_empty() {
-                o.images.push(None);
-                continue;
+                        None => match &o.pending_blob {
+                            Some((_, bytes)) if cursor == 0 => {
+                                (DecodeSlot::Decode, Some((path.to_owned(), bytes.clone())))
+                            }
+                            _ => (DecodeSlot::End, None),
+                        },
+                    }
+                };
+                match kind {
+                    DecodeSlot::End => break,
+                    DecodeSlot::Empty => {
+                        let slot = self.image_batch_cursor;
+                        let o = self.objects.get_mut(id).unwrap();
+                        if o.images.len() <= slot {
+                            o.images.resize(slot + 1, None);
+                        }
+                        o.images[slot] = None;
+                        if let Some(bundle) = &mut o.bundle {
+                            if let Some(member) = bundle.slot_mut(slot) {
+                                member.bytes = Arc::from([]);
+                            }
+                        } else {
+                            o.pending_blob = None;
+                        }
+                        self.image_batch_cursor += 1;
+                    }
+                    DecodeSlot::Decode => {
+                        let (name, bytes) = member.unwrap();
+                        let slot = self.image_batch_cursor;
+                        let cache_slot = if bundle_slots { slot } else { usize::MAX };
+                        self.image_batch_cursor += 1;
+                        if let Some(image) = self.cached_image(path, cache_slot) {
+                            self.next_image = self
+                                .next_image
+                                .checked_add(1)
+                                .context("QLIE image id exhausted")?;
+                            let published =
+                                h.publish_image_resource(self.client, self.next_image, image)?;
+                            let o = self.objects.get_mut(id).unwrap();
+                            if o.images.len() <= slot {
+                                o.images.resize(slot + 1, None);
+                            }
+                            o.images[slot] = Some(published);
+                            if let Some(bundle) = &mut o.bundle {
+                                if let Some(member) = bundle.slot_mut(slot) {
+                                    member.bytes = Arc::from([]);
+                                }
+                            } else {
+                                o.pending_blob = None;
+                            }
+                            continue;
+                        }
+                        if bytes.is_empty() {
+                            let o = self.objects.get_mut(id).unwrap();
+                            if o.images.len() <= slot {
+                                o.images.resize(slot + 1, None);
+                            }
+                            o.images[slot] = None;
+                            if let Some(bundle) = &mut o.bundle {
+                                if let Some(member) = bundle.slot_mut(slot) {
+                                    member.bytes = Arc::from([]);
+                                }
+                            } else {
+                                o.pending_blob = None;
+                            }
+                            continue;
+                        }
+                        let job = h
+                            .image_metadata(self.client)?
+                            .begin_encoded(&name, bytes)?;
+                        self.image_batch.push(ImageBatchJob {
+                            object: id.into(),
+                            slot,
+                            cache_slot,
+                            job,
+                        });
+                        opened = true;
+                    }
+                }
             }
-            self.image_job = Some((
-                job_key.clone(),
-                h.image_metadata(self.client)?.begin_encoded(&name, bytes)?,
-            ));
+            // Nothing decodes and nothing is queued: every member is installed.
+            if self.image_batch.is_empty() && !opened {
+                let end = match &self.objects[id].bundle {
+                    Some(bundle) => bundle.slot(self.image_batch_cursor).is_none(),
+                    None => self.image_batch_cursor >= 1,
+                };
+                if end {
+                    let o = self.objects.get_mut(id).unwrap();
+                    o.preparing = false;
+                    o.started = h.now_ms();
+                    self.image_batch_owner = None;
+                    self.image_batch_cursor = 0;
+                    // `\l,""` retires the layer but keeps the stored alignment;
+                    // the native percentage applies to the newly loaded extent.
+                    self.apply_alignment(h, id)?;
+                    return Ok(true);
+                }
+            }
             return Ok(false);
         }
     }

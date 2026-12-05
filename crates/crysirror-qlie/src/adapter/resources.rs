@@ -117,6 +117,7 @@ fn pack_slot(source: &str) -> Option<u32> {
         .ok()?;
     (slot < 32).then_some(slot)
 }
+#[derive(Clone)]
 pub(super) struct Member {
     pub name: String,
     pub bytes: Arc<[u8]>,
@@ -136,6 +137,7 @@ impl Member {
             || (self.metadata["kind"] == 4 && self.bytes.starts_with(b"IMOAVI\0\0"))
     }
 }
+#[derive(Clone)]
 pub(super) struct Bundle {
     pub id: usize,
     pub animation: animation::Animation,

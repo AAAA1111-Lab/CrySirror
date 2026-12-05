@@ -373,6 +373,8 @@ struct Prepare {
     date: Option<f64>,
     want_thumbnail: bool,
     thumbnail_job: Option<crysirror_core::image_processing::ImageJob>,
+    /// Wall time the capture job started, for the slow-save evidence line.
+    thumbnail_started: Option<u64>,
     thumbnail: Option<Arc<dyn crysirror_core::image_processing::ImageResource>>,
 }
 pub(super) enum SaveTarget {
@@ -496,10 +498,22 @@ impl QlieVm {
         self.supersede_save_job(h, &owner)?;
         if self.save_job.is_none() {
             ensure!((0..=2).contains(&mode), "unsupported QLIE save encoding mode {mode}");
+            let started = h.now_ms();
             if flags & 4 == 0 {
                 self.persist_system_data(h, m, true)?;
             }
+            let objects = self
+                .objects
+                .iter()
+                .filter(|(id, o)| Self::is_game_save_object(id, o))
+                .count();
+            let capture_started = h.now_ms();
             let body = super::save_state::capture_body(self.capture_state(h, m, flags)?)?;
+            log::info!(
+                target: "crysirror_qlie::load_window",
+                "qlie-save-begin at_ms={started} objects={objects} capture_ms={}",
+                h.now_ms().saturating_sub(capture_started)
+            );
             self.save_job = Some(SaveJob {
                 owner: owner.clone(),
                 phase: SavePhase::Prepare(Box::new(Prepare {
@@ -509,6 +523,7 @@ impl QlieVm {
                     date: None,
                     want_thumbnail: flags & 8 == 0,
                     thumbnail_job: None,
+                    thumbnail_started: None,
                     thumbnail: None,
                 })),
             });
@@ -541,6 +556,11 @@ impl QlieVm {
                             name: name.clone(),
                             envelope,
                         });
+                    log::info!(
+                        target: "crysirror_qlie::load_window",
+                        "qlie-save-end at_ms={} target=memory",
+                        h.now_ms()
+                    );
                     self.save_job = None;
                     m.result(0, Value::Int(1));
                     return Ok(true);
@@ -554,6 +574,11 @@ impl QlieVm {
         if task.try_take()?.is_none() {
             return Ok(false);
         }
+        log::info!(
+            target: "crysirror_qlie::load_window",
+            "qlie-save-end at_ms={} target=file",
+            h.now_ms()
+        );
         self.save_job = None;
         m.result(0, Value::Int(1));
         Ok(true)
@@ -584,6 +609,7 @@ impl QlieVm {
                     unreachable!()
                 };
                 prepare.thumbnail_job = Some(job);
+                prepare.thumbnail_started = Some(h.now_ms());
             }
             let SavePhase::Prepare(prepare) = &mut self.save_job.as_mut().unwrap().phase else {
                 unreachable!()
@@ -596,6 +622,14 @@ impl QlieVm {
                     bail!("QLIE save thumbnail capture: {error}")
                 }
                 ImageProcessState::Ready(image) => {
+                    if let Some(started) = prepare.thumbnail_started.take() {
+                        log::info!(
+                            target: "crysirror_qlie::load_window",
+                            "qlie-save-thumbnail at_ms={} capture_ms={}",
+                            h.now_ms(),
+                            h.now_ms().saturating_sub(started)
+                        );
+                    }
                     prepare.thumbnail = Some(image);
                     prepare.thumbnail_job = None;
                     self.end_thumbnail(h)?;

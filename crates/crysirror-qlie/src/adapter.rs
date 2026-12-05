@@ -218,6 +218,21 @@ pub struct QlieVm {
     next_image: u32,
     load: Option<(String, Task<resources::Loaded>)>,
     image_job: Option<(String, crysirror_core::image_processing::ImageJob)>,
+    /// Decoded ABMP templates and standalone blobs reused by later objects,
+    /// save restore and repeated scene rebuilds.
+    bundle_cache: BTreeMap<String, Arc<resources::Bundle>>,
+    bundle_cache_bytes: usize,
+    blob_cache: BTreeMap<String, Arc<[u8]>>,
+    blob_cache_bytes: usize,
+    /// Decoded image resources keyed by `(asset path, physical slot)`.
+    /// Replacements use `usize::MAX` as their slot.
+    image_cache: BTreeMap<(String, usize), Arc<dyn crysirror_core::image_processing::ImageResource>>,
+    image_cache_bytes: usize,
+    image_cache_order: std::collections::VecDeque<(String, usize)>,
+    /// Concurrent member decodes for the object whose image is being loaded.
+    image_batch: Vec<visual::ImageBatchJob>,
+    image_batch_cursor: usize,
+    image_batch_owner: Option<String>,
     /// A `\l` slot binding is waiting for its animation bundle to finish; skip
     /// the per-frame slot scan when no binding was recorded.
     slot_overrides_dirty: bool,
@@ -368,6 +383,16 @@ impl QlieVm {
             next_image: 0,
             load: None,
             image_job: None,
+            bundle_cache: BTreeMap::new(),
+            bundle_cache_bytes: 0,
+            blob_cache: BTreeMap::new(),
+            blob_cache_bytes: 0,
+            image_cache: BTreeMap::new(),
+            image_cache_bytes: 0,
+            image_cache_order: std::collections::VecDeque::new(),
+            image_batch: Vec::new(),
+            image_batch_cursor: 0,
+            image_batch_owner: None,
             slot_overrides_dirty: false,
             glyph_sheet: None,
             sound_scan: None,
@@ -464,6 +489,7 @@ impl QlieVm {
     fn continuation_pending(&self) -> bool {
         self.load.is_some()
             || self.image_job.is_some()
+            || !self.image_batch.is_empty()
             || self.glyph_sheet.is_some()
             || self.sound_scan.is_some()
             || self.thread_image.is_some()
@@ -1572,6 +1598,7 @@ impl VmAdapter for QlieVm {
     fn presentation_pending(&self) -> bool {
         self.load.is_some()
             || self.image_job.is_some()
+            || !self.image_batch.is_empty()
             || self.thread_image.is_some()
             || self.filter_job.is_some()
             || self.rule_preparation.is_pending()
