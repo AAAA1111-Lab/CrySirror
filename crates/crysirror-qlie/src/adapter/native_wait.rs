@@ -28,6 +28,12 @@ fn menu_pacing(path: &str) -> bool {
     path.contains("/saveload/") || path.contains("/config/")
 }
 
+/// Imported library routines keep the reader file in `reader_path`, so a
+/// menu-owned call can have `path` pointing at shared library code.
+fn menu_pacing_frame(m: &Machine) -> bool {
+    menu_pacing(&m.frame.path) || menu_pacing(&m.frame.reader_path)
+}
+
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub(super) struct Record {
     pub mode: u8,
@@ -88,7 +94,7 @@ impl QlieVm {
                 } else {
                     let mut target = int(m, 0)?.max(0);
                     let label = text(m, 1)?;
-                    if target > 0 && menu_pacing(&m.frame.path) {
+                    if target > 0 && menu_pacing_frame(m) {
                         log::info!(
                             target: "crysirror_qlie::wait",
                             "qlie-menu-time-skip path={} pc={} ms={target}",
@@ -117,10 +123,33 @@ impl QlieVm {
                 let channel = int(m, 0)?.clamp(0, 63);
                 self.wait = Some(Wait::Wave { channel });
             }
-            "msg" => self.wait = Some(Wait::Message),
+            "msg" => {
+                if menu_pacing_frame(m) {
+                    // Menu labels reveal at the text interval; waiting for
+                    // every label serialises menu construction by its
+                    // typewriter duration. Complete the reveal and continue.
+                    let revealing = self.message_revealing(h)?;
+                    if !revealing.is_empty() {
+                        let commands: Vec<_> = revealing
+                            .into_iter()
+                            .map(|id| json!({"op":"complete_reveal","id":id}))
+                            .collect();
+                        self.submit(h, json!({"layers":commands}))?;
+                    }
+                    log::info!(
+                        target: "crysirror_qlie::wait",
+                        "qlie-menu-msg-skip path={} reader={} pc={}",
+                        m.frame.path,
+                        m.frame.reader_path,
+                        m.frame.pc
+                    );
+                } else {
+                    self.wait = Some(Wait::Message);
+                }
+            }
             "btn" => {
                 let ms = int(m, 0)?;
-                if ms >= 50 && menu_pacing(&m.frame.path) {
+                if ms >= 50 && menu_pacing_frame(m) {
                     log::info!(
                         target: "crysirror_qlie::wait",
                         "qlie-menu-btn-wait path={} pc={} ms={ms}",
