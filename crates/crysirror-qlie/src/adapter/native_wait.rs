@@ -19,6 +19,15 @@
 //!   timeout answers ResultObj0 null, ResultInt0 0 and ResultStr0 "".
 use super::*;
 
+/// Reader menu scripts stagger each element with a short `time` wait. The
+/// native engine's waits are presentation pacing, not resource ownership, so
+/// collapsing them only in the save/load and settings scripts removes seconds
+/// of menu construction latency without touching story waits.
+fn menu_pacing(path: &str) -> bool {
+    let path = path.replace('\\', "/").to_ascii_lowercase();
+    path.contains("/saveload/") || path.contains("/config/")
+}
+
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub(super) struct Record {
     pub mode: u8,
@@ -77,13 +86,24 @@ impl QlieVm {
                     let slot = self.clock_slot();
                     self.script_clock[slot] = now;
                 } else {
-                    let target = int(m, 0)?;
+                    let mut target = int(m, 0)?.max(0);
                     let label = text(m, 1)?;
-                    let origin = self.script_clock[self.clock_slot()];
-                    self.wait = Some(Wait::Time {
-                        deadline: origin.saturating_add(target.max(0) as u64),
-                        label,
-                    });
+                    if target > 0 && menu_pacing(&m.frame.path) {
+                        log::info!(
+                            target: "crysirror_qlie::wait",
+                            "qlie-menu-time-skip path={} pc={} ms={target}",
+                            m.frame.path,
+                            m.frame.pc
+                        );
+                        target = 0;
+                    }
+                    if target > 0 {
+                        let origin = self.script_clock[self.clock_slot()];
+                        self.wait = Some(Wait::Time {
+                            deadline: origin.saturating_add(target as u64),
+                            label,
+                        });
+                    }
                 }
             }
             "sndt" => {
@@ -100,6 +120,14 @@ impl QlieVm {
             "msg" => self.wait = Some(Wait::Message),
             "btn" => {
                 let ms = int(m, 0)?;
+                if ms >= 50 && menu_pacing(&m.frame.path) {
+                    log::info!(
+                        target: "crysirror_qlie::wait",
+                        "qlie-menu-btn-wait path={} pc={} ms={ms}",
+                        m.frame.path,
+                        m.frame.pc
+                    );
+                }
                 self.wait = Some(Wait::Button {
                     deadline: (ms > 0).then(|| now.saturating_add(ms as u64)),
                 });
