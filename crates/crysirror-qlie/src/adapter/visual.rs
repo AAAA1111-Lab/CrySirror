@@ -1094,6 +1094,45 @@ impl QlieVm {
         }
         self.submit(h, json!({"layers":commands}))
     }
+    /// Apply the loose image files bound by `\l,file,slot0,slot1,...` once the
+    /// animation container has finished decoding its embedded parts. The image
+    /// decode slot is shared, so wait until no other object is preparing.
+    pub(super) fn update_slot_overrides(&mut self, h: &mut dyn HostServices) -> Result<()> {
+        if self.load.is_some()
+            || self.image_job.is_some()
+            || self.objects.values().any(|object| object.preparing)
+        {
+            return Ok(());
+        }
+        let pending: Vec<(String, Vec<(usize, String)>)> = self
+            .objects
+            .iter()
+            .filter(|(_, object)| object.bundle.is_some())
+            .filter_map(|(id, object)| {
+                let slots = object
+                    .properties
+                    .iter()
+                    .filter_map(|(key, value)| {
+                        let slot = key.strip_prefix("load/slot/")?.parse::<usize>().ok()?;
+                        let path = value.first().map(Value::text).unwrap_or_default();
+                        (!path.is_empty()).then_some((slot, path))
+                    })
+                    .collect::<Vec<_>>();
+                (!slots.is_empty()).then(|| (id.clone(), slots))
+            })
+            .collect();
+        for (id, slots) in pending {
+            for (slot, path) in slots {
+                if !self.replace_image(h, &id, slot, &path)? {
+                    return Ok(());
+                }
+                if let Some(object) = self.objects.get_mut(&id) {
+                    object.properties.remove(&format!("load/slot/{slot}"));
+                }
+            }
+        }
+        Ok(())
+    }
     pub(super) fn update_visuals(&mut self, h: &mut dyn HostServices) -> Result<()> {
         self.update_native_positions(h)?;
         self.update_anchor_proxies(h)?;

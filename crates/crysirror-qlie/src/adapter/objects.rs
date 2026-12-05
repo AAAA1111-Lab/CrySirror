@@ -2285,6 +2285,29 @@ impl QlieVm {
                     } else {
                         self.resolve(m, &s(0))?
                     };
+                    if !matches!(kind.as_str(), "theora" | "snd") {
+                        // Native `\l,file,slot0,slot1,...` binds loose images
+                        // to the animation's image slots. The container often
+                        // carries only placeholder parts (Button.b ships the
+                        // Start pair) while each menu button names its own
+                        // Load/System/... pair here.
+                        self.objects
+                            .get_mut(&id)
+                            .unwrap()
+                            .properties
+                            .retain(|key, _| !key.starts_with("load/slot/"));
+                        for (index, value) in a.iter().skip(1).enumerate() {
+                            let name = value.text();
+                            if name.is_empty() {
+                                continue;
+                            }
+                            let slot_path = self.resolve(m, &name)?;
+                            self.objects.get_mut(&id).unwrap().properties.insert(
+                                format!("load/slot/{index}"),
+                                vec![Value::Text(slot_path)],
+                            );
+                        }
+                    }
                     if kind == "theora" || kind == "snd" {
                         let o = self.objects.get_mut(&id).unwrap();
                         if kind == "snd" && o.asset.as_deref() != Some(&path) {

@@ -152,7 +152,7 @@ impl Machine {
         }
         for builtin in [
             "sys", "cfg", "skey", "inp", "dat", "sdat", "mdat", "eff", "rep", "log", "flog", "llog",
-            "misc", "math", "cam", "camex", "dlgs", "tdat", "path",
+            "misc", "math", "cam", "camex", "dlgs", "tdat", "path", "csr", "scsr",
         ] {
             m.globals
                 .insert(builtin.into(), Value::Text(builtin.into()));
@@ -1564,6 +1564,18 @@ mod init_cell_tests {
         assert_eq!(
             m.value("_QuickSaveFilename").expect("quick slot"),
             Value::Text("QuickSaveData.svd".into())
+        );
+    }
+
+    /// The cursor objects are native builtins: the AVG system selects `csr`
+    /// and `scsr` before any script declares them.
+    #[test]
+    fn native_cursor_objects_are_predefined() {
+        let m = machine("@@top\n\ret\n");
+        assert_eq!(m.value("csr").expect("cursor"), Value::Text("csr".into()));
+        assert_eq!(
+            m.value("scsr").expect("system cursor"),
+            Value::Text("scsr".into())
         );
     }
 

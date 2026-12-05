@@ -638,6 +638,7 @@ impl Traversal<'_> {
             4 => (4, PcmBus::Ambient),
             _ => bail!("unsupported QLIE animation sound type {native_bus}"),
         };
+        let mix_group = super::objects::ensure_audio_mix_group(self.host, self.client, group)?;
         let ticket = self.host.begin_audio(
             self.client,
             AudioRequest::PlayResident {
@@ -649,7 +650,7 @@ impl Traversal<'_> {
                 intro: None,
                 parameters: AudioParameters {
                     bus,
-                    mix_group: Some(format!("qlie/{group}")),
+                    mix_group: Some(mix_group),
                     gain: gain * self.object.gain,
                     looping: value(55)? != 0,
                     ..Default::default()
@@ -2327,6 +2328,7 @@ pub(super) fn update(vm: &mut QlieVm, h: &mut dyn HostServices) -> Result<()> {
     let widget_roots = [vm.root_layer_for(ThreadKind::Game), vm.root_layer_for(ThreadKind::System)];
     let mut commands = Vec::new();
     let mut ui = Vec::new();
+    vm.update_slot_overrides(h)?;
     update_bars(vm, h, &mut commands, &mut ui)?;
     // Scrollbar part roots must exist before parts query their hierarchy.
     if !commands.is_empty() || !ui.is_empty() {
