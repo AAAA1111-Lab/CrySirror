@@ -2108,6 +2108,16 @@ impl QlieVm {
             }
             return Ok(true);
         }
+        // Filter application is asynchronous: `image_filter` returns false
+        // while its job runs, which must keep the instruction pending. The
+        // generic `abmp || image` dispatch below treats false as "not handled"
+        // and would then reject `flt` as an unsupported image method.
+        if matches!(kind.as_str(), "img" | "btn" | "msg" | "simg" | "sbtn") && op == "flt" {
+            ensure!(a.len() == 2, "QLIE filter ABI");
+            let slot = usize::try_from(n(0)?).context("QLIE filter slot")?;
+            ensure!(slot < 32, "QLIE filter slot");
+            return self.image_filter(h, &id, slot, &s(1));
+        }
         if matches!(kind.as_str(), "img" | "btn" | "msg" | "simg" | "sbtn")
             && (self.abmp_native_method(h, m, &id, op, &a)?
                 || self.image_native_method(h, m, &id, op, &a)?)

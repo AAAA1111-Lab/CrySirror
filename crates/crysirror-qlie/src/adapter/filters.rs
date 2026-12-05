@@ -123,6 +123,14 @@ impl QlieVm {
             }
             return Ok(true);
         }
+        // Scenarios occasionally pass a bare name (or a stale variable) where
+        // a native filter command string is expected. Native filter parsing
+        // simply has no operation to run for such text; keep the decoded image
+        // instead of aborting the whole VM.
+        if !source.contains('\\') {
+            log::warn!("QLIE named filter {source:?} has no native filter commands; skipping");
+            return Ok(true);
+        }
         if self.filter_job.is_none() {
             let steps = self.filter_steps(source)?;
             let o = self.objects.get_mut(id).unwrap();
