@@ -394,10 +394,32 @@ impl QlieVm {
         o.started = h.now_ms();
         Ok(true)
     }
+    /// A restore/rollback can retire a scene subtree while an object still
+    /// reports `created`; deleting that object must not turn an already
+    /// completed removal into a failed script instruction.
+    pub(super) fn remove_layer_if_present(
+        &mut self,
+        h: &mut dyn HostServices,
+        id: u32,
+    ) -> Result<()> {
+        let present = match h.query_engine(
+            self.client,
+            crysirror_core::service::EngineQuery::Layer(id),
+        ) {
+            Ok(bytes) => serde_json::from_slice::<serde_json::Value>(&bytes)
+                .ok()
+                .is_none_or(|spec| !spec.is_null()),
+            Err(_) => true,
+        };
+        if present {
+            self.submit(h, json!({"layers":[{"op":"remove","id":id}]}))?;
+        }
+        Ok(())
+    }
     pub(super) fn free_visual(&mut self, h: &mut dyn HostServices, o: &Object) -> Result<()> {
         super::render::release_draw_images(h, self.client, o)?;
         if o.created {
-            self.submit(h, json!({"layers":[{"op":"remove","id":o.layer}]}))?;
+            self.remove_layer_if_present(h, o.layer)?;
             if o.ui_registered {
                 self.submit(h, json!({"ui":[{"op":"remove","id":o.layer}]}))?;
             }

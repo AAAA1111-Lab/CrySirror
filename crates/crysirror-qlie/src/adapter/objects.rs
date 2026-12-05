@@ -267,16 +267,13 @@ impl QlieVm {
             }
         }
         if matches!(o.kind.as_str(), "cam" | "camex") && o.properties.contains_key("col") {
-            self.submit(
-                h,
-                json!({"layers":[{"op":"remove","id":o.layer+0x20000000}]}),
-            )?;
+            self.remove_layer_if_present(h, o.layer.wrapping_add(0x20000000))?;
         }
         if o.ui_registered {
             self.submit(h, json!({"ui":[{"op":"remove","id":o.layer}]}))?;
         }
         if o.created {
-            self.submit(h, json!({"layers":[{"op":"remove","id":o.layer}]}))?;
+            self.remove_layer_if_present(h, o.layer)?;
         }
         if o.kind == "snd" && o.channel != 0 {
             h.submit_audio(
@@ -2351,8 +2348,22 @@ impl QlieVm {
                             }
                         }
                         if !slots.is_empty() {
-                            if !self.load_image(h, &id, &path)? {
+                            // A pending `\l` is re-executed every frame. Once
+                            // the container is decoded, do not reload it: the
+                            // reload would cancel the in-flight slot image job
+                            // and the instruction would never finish.
+                            let loaded = self.objects[&id].asset.as_deref() == Some(path.as_str())
+                                && !self.objects[&id].preparing
+                                && (self.objects[&id].bundle.is_some()
+                                    || self.objects[&id].pending_blob.is_some());
+                            if !loaded && !self.load_image(h, &id, &path)? {
                                 return Ok(false);
+                            }
+                            // Only ABMP containers have image slots. A plain
+                            // image with surplus `\l` arguments has nothing to
+                            // wait for.
+                            if self.objects[&id].bundle.is_none() {
+                                return Ok(true);
                             }
                             // Install every replacement before the instruction
                             // completes, so the object is never published with
