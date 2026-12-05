@@ -84,6 +84,22 @@ impl Reader<'_> {
             .into())
     }
 }
+/// Native metadata uses Delphi number text. `*value` defaults may be written
+/// as hexadecimal integer literals (`$FFFFFF`); the native value bank clamps
+/// to 0xFFFFFF, so keep the literal's numeric value instead of rejecting it.
+fn parse_value(text: &str) -> Option<f32> {
+    let text = text.trim();
+    if let Ok(value) = text.parse::<f32>() {
+        return Some(value);
+    }
+    let (negative, digits) = text
+        .strip_prefix('-')
+        .map_or((false, text), |rest| (true, rest));
+    let digits = digits.strip_prefix('$')?;
+    let value = i64::from_str_radix(digits, 16).ok()?;
+    Some(if negative { -(value as f32) } else { value as f32 })
+}
+
 impl Animation {
     pub fn parse(bytes: &[u8], wide: bool, section: &str) -> Result<Self> {
         let mut r = Reader {
@@ -157,15 +173,13 @@ impl Animation {
                 continue;
             }
             let fields = rest.split(',').map(str::trim).collect::<Vec<_>>();
-            let default = fields[0]
-                .parse::<f32>()
+            let default = parse_value(fields[0])
                 .with_context(|| format!("ABMP external default {line}"))?;
             let scale = fields
                 .get(2)
                 .filter(|value| !value.is_empty())
                 .map_or(Ok(1.), |value| {
-                    value
-                        .parse::<f32>()
+                    parse_value(value)
                         .with_context(|| format!("ABMP external scale {line}"))
                 })?;
             ensure!(
@@ -730,7 +744,7 @@ mod tests {
         bytes.extend(2u32.to_le_bytes());
         text(
             &mut bytes,
-            "*value[0]=6400,0,0.1\r\n*value[1]=3100,0,0.1\r\n*value[2]=1\r\n",
+            "*value[0]=6400,0,0.1\r\n*value[1]=3100,0,0.1\r\n*value[2]=1\r\n*value[3]=$FFFFFF\r\n",
         );
         bytes.push(0);
         let animation = Animation::parse(&bytes, true, "abdata12").expect("metadata");
@@ -739,7 +753,8 @@ mod tests {
         assert_eq!(animation.external[1], 3100.);
         assert_eq!(animation.external[2], 1.);
         assert_eq!(animation.external_scale[2], 1.);
-        assert_eq!(animation.external[3], 0.);
+        // Native metadata accepts Delphi hexadecimal integer literals.
+        assert_eq!(animation.external[3], 16_777_215.);
         assert_eq!(animation.external_scale[3], 1.);
         assert!(animation.motions.is_empty());
     }

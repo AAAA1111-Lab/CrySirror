@@ -120,6 +120,13 @@ impl QlieVm {
             }
             let layer: serde_json::Value =
                 serde_json::from_slice(&h.query_engine(self.client, EngineQuery::Layer(id))?)?;
+            // A reader may name a root or child the engine has not published
+            // yet (for example the System root before its first switch). An
+            // absent layer draws nothing, so it contributes no alpha node
+            // rather than aborting the capture.
+            if layer.is_null() {
+                continue;
+            }
             if let Some(parent) = layer["parent"].as_u64() {
                 ids.push(u32::try_from(parent)?);
             }
@@ -131,17 +138,20 @@ impl QlieVm {
             .filter_map(|l| l["parent"].as_u64().map(|v| v as u32))
             .collect();
         for (&id, layer) in &tree {
-            let original = layer["opacity"]
-                .as_u64()
-                .context("QLIE capture layer alpha")?;
+            let Some(original) = layer["opacity"].as_u64() else {
+                continue;
+            };
             let mut chain = Vec::new();
             let mut parent = layer["parent"].as_u64();
             while let Some(id) = parent {
                 ensure!(chain.len() < 30, "QLIE capture alpha ancestor budget");
-                let p = tree
-                    .get(&(id as u32))
-                    .context("QLIE capture alpha parent")?;
-                chain.push(p["opacity"].as_u64().context("QLIE ancestor alpha")?);
+                let Some(p) = tree.get(&(id as u32)) else {
+                    break;
+                };
+                let Some(alpha) = p["opacity"].as_u64() else {
+                    break;
+                };
+                chain.push(alpha);
                 parent = p["parent"].as_u64();
             }
             // Match the engine's root-to-leaf byte multiplication order.

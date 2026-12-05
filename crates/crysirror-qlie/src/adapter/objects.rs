@@ -1282,7 +1282,12 @@ impl QlieVm {
                     o.table.remove(&s(0).to_ascii_lowercase());
                 }
                 // ?k answers the raw 6E9520 read state, k its ==1 test.
+                // The native query clears every result bank first (5519FC);
+                // callers concatenate ResultStr[0] with the message body, so a
+                // stale value from an earlier `?ver` would be prefixed to
+                // every line.
                 "?k" | "?k2" | "k2" | "k" if kind == "llog" => {
+                    native_log::clear_results(m);
                     m.result(0, Value::Int(i32::from(self.last_read)))
                 }
                 _ => bail!("unsupported QLIE native {kind} method \\{op}"),
@@ -3750,10 +3755,14 @@ mod mix_group_tests {
         );
         assert!(vm.objects["llog"].table.is_empty());
 
-        // llog ?k (read-line skip state) stays untouched
+        // llog ?k (read-line skip state) answers ResultInt[0] and clears the
+        // stale string bank, so a prior `?ver` value cannot prefix messages.
+        machine
+            .thread_globals_mut()
+            .insert("resultstr[0]".into(), Value::Text("Release".into()));
         assert_eq!(
-            query(&mut vm, &mut machine, &mut host, "llog", 4).0,
-            Some(0)
+            query(&mut vm, &mut machine, &mut host, "llog", 4),
+            (Some(0), Some(String::new()))
         );
 
         // Turning off the toggle immediately restores real table state
