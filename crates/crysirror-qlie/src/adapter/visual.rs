@@ -10,12 +10,16 @@ pub(super) fn is_movie_path(path: &str) -> bool {
     .iter()
     .any(|ext| path.to_ascii_lowercase().ends_with(ext))
 }
-const BUNDLE_CACHE_BYTES: usize = 64 * 1024 * 1024;
-const BLOB_CACHE_BYTES: usize = 32 * 1024 * 1024;
-const IMAGE_CACHE_BYTES: usize = 128 * 1024 * 1024;
+const BUNDLE_CACHE_BYTES: usize = 32 * 1024 * 1024;
+const BLOB_CACHE_BYTES: usize = 16 * 1024 * 1024;
+const IMAGE_CACHE_BYTES: usize = 64 * 1024 * 1024;
+/// Full-screen art and movies stay transient; the cache is for the many
+/// small UI/animation members that repeat across objects.
+const IMAGE_CACHE_ENTRY_BYTES: usize = 4 * 1024 * 1024;
 /// Decode image members concurrently instead of one member per rendered frame.
-/// The shared image pool has at most six workers, so more requests only queue.
-const MAX_IMAGE_DECODE_JOBS: usize = 6;
+/// Two keeps the peak decoded-image working set small on mobile; the shared
+/// image pool still schedules further requests as these complete.
+const MAX_IMAGE_DECODE_JOBS: usize = 2;
 /// One worker decode started while an object's ABMP members are installed.
 enum DecodeSlot {
     End,
@@ -86,7 +90,7 @@ impl QlieVm {
         image: &Arc<dyn crysirror_core::image_processing::ImageResource>,
     ) {
         let bytes = image.size()[0] as usize * image.size()[1] as usize * 4;
-        if bytes > IMAGE_CACHE_BYTES / 4 {
+        if bytes > IMAGE_CACHE_ENTRY_BYTES {
             return;
         }
         let key = (path.to_owned(), slot);
@@ -294,6 +298,7 @@ impl QlieVm {
             self.image_batch.clear();
             self.image_batch_cursor = 0;
             self.image_batch_owner = Some(id.into());
+            self.image_batch_started = Some(h.now_ms());
             let mut old = self.objects.remove(id).unwrap();
             let mut generator = old.generator.take();
             if let Some(group) = &mut generator {
@@ -381,6 +386,7 @@ impl QlieVm {
             // by a superseded owner is already discarded by the restart above.
             if self.image_batch.is_empty() {
                 self.image_batch_cursor = 0;
+                self.image_batch_started = Some(h.now_ms());
             }
             self.image_batch_owner = Some(id.into());
         }
@@ -534,9 +540,18 @@ impl QlieVm {
                     None => self.image_batch_cursor >= 1,
                 };
                 if end {
+                    let now = h.now_ms();
+                    if let Some(started) = self.image_batch_started.take() {
+                        log::info!(
+                            target: "crysirror_qlie::load_window",
+                            "qlie-image-done id={id} path={path} slots={} ms={}",
+                            self.image_batch_cursor,
+                            now.saturating_sub(started)
+                        );
+                    }
                     let o = self.objects.get_mut(id).unwrap();
                     o.preparing = false;
-                    o.started = h.now_ms();
+                    o.started = now;
                     self.image_batch_owner = None;
                     self.image_batch_cursor = 0;
                     // `\l,""` retires the layer but keeps the stored alignment;

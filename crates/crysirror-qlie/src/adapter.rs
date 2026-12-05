@@ -233,6 +233,8 @@ pub struct QlieVm {
     image_batch: Vec<visual::ImageBatchJob>,
     image_batch_cursor: usize,
     image_batch_owner: Option<String>,
+    /// Wall time the current object image load began, for the done line.
+    image_batch_started: Option<u64>,
     /// A `\l` slot binding is waiting for its animation bundle to finish; skip
     /// the per-frame slot scan when no binding was recorded.
     slot_overrides_dirty: bool,
@@ -393,6 +395,7 @@ impl QlieVm {
             image_batch: Vec::new(),
             image_batch_cursor: 0,
             image_batch_owner: None,
+            image_batch_started: None,
             slot_overrides_dirty: false,
             glyph_sheet: None,
             sound_scan: None,

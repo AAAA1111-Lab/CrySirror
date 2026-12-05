@@ -1225,6 +1225,7 @@ impl QlieVm {
             self.image_batch.clear();
             self.image_batch_cursor = 0;
             self.image_batch_owner = None;
+            self.image_batch_started = None;
         }
     }
     /// Rebuild restored objects through the same resumable resource paths

@@ -386,6 +386,16 @@ fn catalog_loose_fonts(
     Ok(fonts)
 }
 
+/// Fully extracted commercial installs can carry thousands of loose
+/// directories and files. The catalog itself admits 65536 entries, and the
+/// walk is already bounded by depth and canonical containment, so these limits
+/// only need to stop pathological trees rather than ordinary large installs.
+const CATALOG_DEPTH_LIMIT: usize = 16;
+const MOVIE_DIRECTORY_LIMIT: usize = 4_096;
+const MOVIE_FILE_LIMIT: usize = 16_384;
+const LOOSE_DIRECTORY_LIMIT: usize = 16_384;
+const LOOSE_FILE_LIMIT: usize = 65_536;
+
 fn catalog_movies(
     dir: &SourcePath,
     movie: &str,
@@ -396,7 +406,10 @@ fn catalog_movies(
     let mut visited = std::collections::BTreeSet::new();
     let mut files = std::collections::BTreeMap::new();
     while let Some((relative, depth)) = pending.pop() {
-        ensure!(depth <= 8 && visited.len() < 1024, "QLIE movie directory budget");
+        ensure!(
+            depth <= CATALOG_DEPTH_LIMIT && visited.len() < MOVIE_DIRECTORY_LIMIT,
+            "QLIE movie directory budget"
+        );
         let directory = dir.join(&relative).canonicalize()?;
         ensure!(directory.starts_with(&capability), "QLIE movie directory escapes game root");
         ensure!(visited.insert(directory.to_string()), "QLIE cyclic movie directory");
@@ -410,7 +423,7 @@ fn catalog_movies(
             if metadata.is_dir() {
                 pending.push((actual, depth + 1));
             } else if metadata.is_file() {
-                ensure!(files.len() < 4096, "QLIE movie file count budget");
+                ensure!(files.len() < MOVIE_FILE_LIMIT, "QLIE movie file count budget");
                 let logical = crysirror_qlie::program::canonical(&actual)?;
                 ensure!(!files.contains_key(&logical), "QLIE ambiguous normalized movie filename: {logical}");
                 files.insert(logical, actual);
@@ -454,7 +467,10 @@ fn catalog_loose_overrides(
         } else if metadata.is_file() {
             let logical = crysirror_qlie::program::canonical(entry_name)?;
             if assets.contains_key(&logical) {
-                ensure!(files.len() < 4096, "QLIE loose override file count budget");
+                ensure!(
+                    files.len() < LOOSE_FILE_LIMIT,
+                    "QLIE loose override file count budget"
+                );
                 ensure!(
                     !files.contains_key(&logical),
                     "QLIE ambiguous normalized loose filename: {logical}"
@@ -464,7 +480,10 @@ fn catalog_loose_overrides(
         }
     }
     while let Some((relative, depth)) = pending.pop() {
-        ensure!(depth <= 8 && visited.len() < 1024, "QLIE loose override directory budget");
+        ensure!(
+            depth <= CATALOG_DEPTH_LIMIT && visited.len() < LOOSE_DIRECTORY_LIMIT,
+            "QLIE loose override directory budget"
+        );
         let directory = dir.join(&relative).canonicalize()?;
         ensure!(
             directory.starts_with(&capability),
@@ -490,7 +509,10 @@ fn catalog_loose_overrides(
             if metadata.is_dir() {
                 pending.push((actual, depth + 1));
             } else if metadata.is_file() {
-                ensure!(files.len() < 4096, "QLIE loose override file count budget");
+                ensure!(
+                    files.len() < LOOSE_FILE_LIMIT,
+                    "QLIE loose override file count budget"
+                );
                 let logical = crysirror_qlie::program::canonical(&actual)?;
                 ensure!(
                     !files.contains_key(&logical),
