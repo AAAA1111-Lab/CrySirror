@@ -631,16 +631,11 @@ impl QlieVm {
         } else {
             json!([])
         };
-        let ui_registered = o.ui_registered;
         let fresh = !o.created;
         let batch = json!({"layers":layers,"ui":ui});
         self.submit(h, batch)?;
         let o = self.objects.get_mut(id).unwrap();
         o.created = true;
-        if ui_registered {
-            o.ui_visible = Some(visible);
-            o.ui_enabled = Some(enabled);
-        }
         if fresh {
             self.apply_alignment(h, id)?;
         }
