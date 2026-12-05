@@ -304,12 +304,18 @@ fn glyphs(h: &dyn HostServices, message: &mut Message, text: &str) -> Result<()>
         }
         remaining = &remaining[layout.consumed..];
         if !remaining.is_empty() {
-            ensure!(message.auto_scroll, "QLIE message text area overflow");
-            let shift = (size + message.style.pitch[1]).max(1);
-            for g in &mut message.glyphs {
-                g.baseline[1] -= shift as f32;
+            if message.auto_scroll {
+                let shift = (size + message.style.pitch[1]).max(1);
+                for g in &mut message.glyphs {
+                    g.baseline[1] -= shift as f32;
+                }
+                message.cursor.position[1] -= shift;
+            } else {
+                // Native message boxes clip text that does not fit when
+                // auto-scroll is disabled. Aborting the VM here turns an
+                // overflowing save-menu label into a fatal I/O error.
+                return Ok(());
             }
-            message.cursor.position[1] -= shift;
         }
     }
     ensure!(message.glyphs.len() <= 65536, "QLIE message glyph budget");
@@ -653,18 +659,22 @@ impl QlieVm {
                 } else {
                     a.first().map(Value::text).unwrap_or_default()
                 };
-                let layer = self.objects[id].message.as_ref().unwrap().layer;
-                let created = self.objects[id].message.as_ref().unwrap().created;
+                let (layer, created, previous_initial) = {
+                    let message = self.objects[id].message.as_ref().unwrap();
+                    (message.layer, message.created, message.initial)
+                };
                 let visible = if created {
-                    let layer: LayerSpec = serde_json::from_slice(&h.query_engine(
+                    let spec: LayerSpec = serde_json::from_slice(&h.query_engine(
                         self.client,
                         crysirror_core::service::EngineQuery::Layer(layer),
                     )?)?;
-                    layer
-                        .paint
+                    // A message whose engine layer is no longer a glyph run
+                    // keeps its current reveal position instead of jumping
+                    // back to hidden.
+                    spec.paint
                         .glyph_reveal_status()
                         .map(|s| s.visible)
-                        .unwrap_or(0)
+                        .unwrap_or(previous_initial)
                 } else {
                     0
                 };
@@ -709,7 +719,7 @@ impl QlieVm {
                     msg.style.glyph_style = Some(slot.style);
                     msg.style.bold = msg.style.bold_override.unwrap_or(slot.style.bold);
                 }
-                msg.initial = visible;
+                msg.initial = visible.min(msg.glyphs.len());
                 if msg.text.len() + text.len() <= 1 << 20 {
                     msg.text.push_str(&text);
                 }
