@@ -494,7 +494,9 @@ impl QlieVm {
             }
             return Ok(true);
         }
-        let job_key = format!("replace:{id}:{index}:{path}");
+        // The caller tracks the requested slot (`\li,n` or `\l,...,slot`);
+        // the bundle's physical member slot can differ from it.
+        let job_key = format!("replace:{id}:{requested}:{path}");
         if self
             .image_job
             .as_ref()
