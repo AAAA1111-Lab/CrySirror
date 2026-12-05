@@ -214,6 +214,18 @@ impl Machine {
             m.globals
                 .insert(name.to_ascii_lowercase(), Value::Int(value));
         }
+        // Native TImoScript.Initialize also registers the reserved save slot
+        // names. `backup/main.s` reads `_BackUpSaveFilename` before any game
+        // script declares or assigns it; a missing native constant aborts the
+        // whole VM at boot.
+        for (name, value) in [
+            ("_SelectSaveFilename", "SelectSaveData.svd"),
+            ("_BackUpSaveFilename", "BackUpSaveData.svd"),
+            ("_QuickSaveFilename", "QuickSaveData.svd"),
+        ] {
+            m.globals
+                .insert(name.to_ascii_lowercase(), Value::Text(value.into()));
+        }
         // Each native calculator registers its own builtins before System's
         // shared (svar) bank is linked to Game's; gvar remains per-thread.
         m.system_bank = banks::ValueBank {
@@ -1531,6 +1543,27 @@ mod init_cell_tests {
         assert_eq!(
             m.value("Game_RouteFlag").expect("value"),
             Value::Text(String::new())
+        );
+    }
+
+    /// The native constant table also registers the reserved save slot names.
+    /// `backup/main.s` reads `_BackUpSaveFilename` before any script assigns
+    /// it, so the VM must answer the native text value instead of reporting an
+    /// undefined variable and aborting the tick.
+    #[test]
+    fn native_save_slot_filenames_are_predefined() {
+        let m = machine("@@top\n\ret\n");
+        assert_eq!(
+            m.value("_SelectSaveFilename").expect("select slot"),
+            Value::Text("SelectSaveData.svd".into())
+        );
+        assert_eq!(
+            m.value("_BackUpSaveFilename").expect("backup slot"),
+            Value::Text("BackUpSaveData.svd".into())
+        );
+        assert_eq!(
+            m.value("_QuickSaveFilename").expect("quick slot"),
+            Value::Text("QuickSaveData.svd".into())
         );
     }
 
