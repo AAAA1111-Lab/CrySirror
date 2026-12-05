@@ -92,10 +92,14 @@ impl QlieVm {
                 {"op":"put","widget":{"id":root+7,"parent":root,"kind":"button","rect":[80,height-88.,52,28],"text":"↓","font":"default"}},
                 {"op":"put","widget":{"id":root+2,"parent":root,"kind":"label","rect":[144,height-88.,width-164.,28],"text":"","font":"default","text_size":16,"keyboard_focusable":false}},
                 {"op":"put","widget":{"id":root+5,"parent":root,"kind":"button","rect":[20,height-48.,(width-176.).max(100.),32],"text":a[3].text(),"visible":!a[3].text().is_empty(),"font":"default","text_size":18}},
-                {"op":"put","widget":{"id":button,"parent":root,"kind":"button","rect":[width-140.,height-48.,120,32],"text":a[5].text(),"font":"default","text_size":18}},
-                {"op":"focus","id":button}
+                {"op":"put","widget":{"id":button,"parent":root,"kind":"button","rect":[width-140.,height-48.,120,32],"text":a[5].text(),"font":"default","text_size":18}}
             ]}))?;
             self.list_dialog_rows(h, root, &picker)?;
+            // Focus belongs to an editable row, not the close button: the
+            // shared UI only admits focus on an editable text field.
+            if picker.editable && picker.offset < picker.lines.len() {
+                self.submit(h, json!({"ui":[{"op":"focus","id":root + 32}]}))?;
+            }
             self.dialog = Some(TextDialog {
                 root,
                 field,
@@ -187,5 +191,105 @@ impl QlieVm {
         self.submit(h, json!({"ui":[{"op":"remove","id":dialog.root}]}))?;
         m.result(0, Value::Int(1));
         Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crysirror_core::{
+        path::VfsPath,
+        service::{FileSystem, HostServices},
+        state::{ClientId, Command},
+    };
+    use std::{collections::BTreeMap, sync::Arc};
+
+    #[derive(Default)]
+    struct RecordingHost {
+        batches: Vec<serde_json::Value>,
+    }
+    impl FileSystem for RecordingHost {
+        fn read(&mut self, _: ClientId, _: &VfsPath) -> crysirror_core::Result<Vec<u8>> {
+            unreachable!()
+        }
+        fn write_atomic(&mut self, _: ClientId, _: &VfsPath, _: &[u8]) -> crysirror_core::Result<()> {
+            unreachable!()
+        }
+    }
+    impl HostServices for RecordingHost {
+        fn now_ms(&self) -> u64 {
+            0
+        }
+        fn submit(&mut self, _: ClientId, _: &[Command]) -> crysirror_core::Result<()> {
+            Ok(())
+        }
+        fn submit_engine(
+            &mut self,
+            _: ClientId,
+            _: u32,
+            data: &[u8],
+        ) -> crysirror_core::Result<()> {
+            self.batches.push(serde_json::from_slice(data).unwrap());
+            Ok(())
+        }
+    }
+
+    /// The close button is not a text field. Focusing it made the shared UI
+    /// reject an editable `\sl` list before any user action.
+    #[test]
+    fn editable_list_dialog_focuses_the_first_row_not_the_close_button() {
+        let program = Arc::new(crate::program::Program::parse(
+            "script/main.s",
+            b"@@top\n",
+        )
+        .unwrap());
+        let mut programs = BTreeMap::new();
+        programs.insert("script/main.s".into(), program);
+        let mut machine = Machine::new(programs, "script/main.s").unwrap();
+        let mut vm = QlieVm::new(
+            ClientId(1),
+            Config {
+                script: "script/main.s".into(),
+                canvas: [1920, 1080],
+                assets: BTreeMap::new(),
+                parameters: Vec::new(),
+                executable: None,
+                loose_overrides: Vec::new(),
+                unlock_gallery_logs: false,
+                overlay_pc_system_data: false,
+            },
+        )
+        .unwrap();
+        vm.objects.insert(
+            "list".into(),
+            Object {
+                kind: "list".into(),
+                layer: 10,
+                gain: 1.,
+                lines: vec!["row".into()],
+                ..Default::default()
+            },
+        );
+        let args = vec![
+            Value::Text("list".into()),
+            Value::Text("title".into()),
+            Value::Text(String::new()),
+            Value::Text(String::new()),
+            Value::Text(String::new()),
+            Value::Text("close".into()),
+            Value::Int(1),
+            Value::Int(500),
+            Value::Int(400),
+        ];
+        let mut host = RecordingHost::default();
+        assert!(!vm.list_dialog(&mut host, &mut machine, &args).unwrap());
+        let focus = host
+            .batches
+            .iter()
+            .flat_map(|batch| batch["ui"].as_array().into_iter().flatten())
+            .find(|command| command["op"] == "focus")
+            .expect("editable list focuses a row");
+        assert_eq!(focus["id"], 0x40000020);
+        assert_ne!(focus["id"], 0x40000004);
     }
 }

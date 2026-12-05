@@ -2414,7 +2414,15 @@ pub(super) fn update(vm: &mut QlieVm, h: &mut dyn HostServices) -> Result<()> {
             }
         }
         o.audio_tickets = pending;
-        if !o.created || !o.visible || o.preparing {
+        // Loose images bound by `\l,container,slot0,...` replace animation
+        // slots asynchronously. Keep the object off screen until every slot is
+        // installed; otherwise the first frames show the container defaults
+        // before the state is corrected.
+        let slot_overrides_pending = o.bundle.is_some()
+            && o.properties
+                .keys()
+                .any(|key| key.starts_with("load/slot/"));
+        if !o.created || !o.visible || o.preparing || slot_overrides_pending {
             continue;
         }
         // Bar parts are drawn by their owner in update_bars from the bar's

@@ -202,6 +202,21 @@ impl QlieVm {
         if !bind.is_empty() {
             self.submit(h, json!({"layers":bind}))?;
         }
+        // A caller may ask for a subtree whose root was never published (for
+        // example the System root before the first System switch). The canvas
+        // still needs its clear, so drop only the copy that names an absent
+        // layer instead of failing the whole capture.
+        let commands = commands
+            .into_iter()
+            .filter(|command| {
+                if command["op"] != "copy_subtree" {
+                    return true;
+                }
+                command["source"]
+                    .as_u64()
+                    .is_some_and(|source| tree.contains_key(&(source as u32)))
+            })
+            .collect::<Vec<_>>();
         let captured = self.submit(h, json!({"canvases":commands}));
         let restored = if restore.is_empty() {
             Ok(())
