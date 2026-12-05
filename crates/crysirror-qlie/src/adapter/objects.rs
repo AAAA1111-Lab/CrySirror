@@ -2365,6 +2365,11 @@ impl QlieVm {
                             if self.objects[&id].bundle.is_none() {
                                 return Ok(true);
                             }
+                            // The render-side pass clears the dirty flag while
+                            // the container bundle is still loading. This
+                            // instruction owns the pending slots, so re-arm it
+                            // before driving the replacement jobs to completion.
+                            self.slot_overrides_dirty = true;
                             // Install every replacement before the instruction
                             // completes, so the object is never published with
                             // the container's placeholder slot images.
