@@ -85,24 +85,35 @@ impl Reader<'_> {
     }
 }
 impl Animation {
-    pub fn parse(bytes: &[u8], wide: bool) -> Result<Self> {
+    pub fn parse(bytes: &[u8], wide: bool, section: &str) -> Result<Self> {
         let mut r = Reader {
             b: bytes,
             at: 0,
             wide,
         };
         r.text()?;
-        let version = r.int()?;
-        ensure!(version <= 2, "ABMP data version {version}");
+        // abdata10/11 are the older, shorter headers: the two (or three)
+        // leading integers are the viewport width, height and depth, directly
+        // followed by the motion count. abdata12+ append a version word and a
+        // metadata string before the count; only version 1 inserts two extra
+        // integers. The first integer is a size, not a version: shipped
+        // payloads legitimately start with 30, 34, 250 or 800 (their viewport
+        // width), which the old version check rejected.
         let size = [r.int()?, r.int()?];
         ensure!(size.iter().all(|n| *n <= 8192), "ABMP viewport size");
-        let depth = r.int()?;
+        let legacy = matches!(section, "abdata10" | "abdata11");
+        let depth = if section == "abdata10" { 0 } else { r.int()? };
         ensure!(depth <= 8192, "ABMP viewport depth");
-        if version == 1 {
-            r.int()?;
-            r.int()?;
-        }
-        let metadata = r.text()?;
+        let metadata = if legacy {
+            String::new()
+        } else {
+            let version = r.int()?;
+            if version == 1 {
+                r.int()?;
+                r.int()?;
+            }
+            r.text()?
+        };
         let capture_both = metadata
             .lines()
             .any(|line| line.trim().eq_ignore_ascii_case("*CaptureFadein=1"));
@@ -171,34 +182,54 @@ impl Animation {
             for _ in 0..n {
                 let tag = r.tag()?;
                 let name = r.text()?;
-                let enabled = r.byte()? != 0;
-                let count = if matches!(
+                // The oldest layer records have no enabled flag: the two
+                // bytes after the name are the key count and channel. Their
+                // key records are shorter prefixes of the 162-byte compact
+                // record (56/57/92 bytes).
+                let (enabled, count, channel, stride) = if matches!(
                     tag.as_str(),
-                    "ablayer15"
-                        | "ablayer16"
-                        | "ablayer17"
-                        | "ablayer18"
-                        | "ablayer20"
-                        | "ablayer21"
-                        | "ablayer22"
-                        | "ablayer23"
-                        | "ablayer24"
+                    "ablayer10" | "ablayer12" | "ablayer13" | "ablayer14"
                 ) {
-                    r.byte()? as usize
+                    let count = r.byte()? as usize;
+                    let channel = r.byte()?;
+                    let stride = match tag.as_str() {
+                        "ablayer10" => 56,
+                        "ablayer12" | "ablayer13" => 57,
+                        "ablayer14" => 92,
+                        _ => unreachable!(),
+                    };
+                    (true, count, channel, stride)
                 } else {
-                    r.int()? as usize
-                };
-                let channel = r.byte()?;
-                let stride = match tag.as_str() {
-                    "ablayer15" => 92,
-                    "ablayer16" => 145,
-                    "ablayer17" | "ablayer18" => 162,
-                    "ablayer20" | "ablayer21" | "ablayer22" | "ablayer23" | "ablayer24" => 440,
-                    "ablayer25" => r.int()? as usize,
-                    _ => bail!("unsupported ABMP layer layout {tag}"),
+                    let enabled = r.byte()? != 0;
+                    let count = if matches!(
+                        tag.as_str(),
+                        "ablayer15"
+                            | "ablayer16"
+                            | "ablayer17"
+                            | "ablayer18"
+                            | "ablayer20"
+                            | "ablayer21"
+                            | "ablayer22"
+                            | "ablayer23"
+                            | "ablayer24"
+                    ) {
+                        r.byte()? as usize
+                    } else {
+                        r.int()? as usize
+                    };
+                    let channel = r.byte()?;
+                    let stride = match tag.as_str() {
+                        "ablayer15" => 92,
+                        "ablayer16" => 145,
+                        "ablayer17" | "ablayer18" => 162,
+                        "ablayer20" | "ablayer21" | "ablayer22" | "ablayer23" | "ablayer24" => 440,
+                        "ablayer25" => r.int()? as usize,
+                        _ => bail!("unsupported ABMP layer layout {tag}"),
+                    };
+                    (enabled, count, channel, stride)
                 };
                 ensure!(
-                    matches!(stride, 162 | 440 | 460)
+                    matches!(stride, 56 | 57 | 92 | 162 | 440 | 460)
                         || matches!(
                             (tag.as_str(), stride),
                             ("ablayer15", 92) | ("ablayer16", 145)
@@ -211,18 +242,32 @@ impl Animation {
                 let mut frames = Vec::with_capacity(count);
                 for _ in 0..count {
                     let raw = r.take(stride)?;
-                    let mut values =
-                        if matches!(tag.as_str(), "ablayer15" | "ablayer16" | "ablayer17") {
-                            legacy::upgrade(&tag, raw)?
-                        } else if stride == 162 {
-                            compact_key(raw)?
-                        } else {
+                    let mut values = match tag.as_str() {
+                        // Oldest records are the leading bytes of the compact
+                        // 162-byte record; the untouched tail keeps its zero
+                        // defaults so compact_key can promote them.
+                        "ablayer10" | "ablayer12" | "ablayer13" => {
+                            let mut packed = [0_u8; 162];
+                            packed[..stride].copy_from_slice(raw);
+                            compact_key(&packed)?
+                        }
+                        "ablayer14" | "ablayer15" | "ablayer16" | "ablayer17" => {
+                            let legacy_tag = if tag == "ablayer14" {
+                                "ablayer15"
+                            } else {
+                                tag.as_str()
+                            };
+                            legacy::upgrade(legacy_tag, raw)?
+                        }
+                        _ if stride == 162 => compact_key(raw)?,
+                        _ => {
                             let mut values = [0; 115];
                             for (i, word) in raw.chunks_exact(4).enumerate() {
                                 values[i] = i32::from_le_bytes(word.try_into()?);
                             }
                             values
-                        };
+                        }
+                    };
                     if stride < 460
                         && !matches!(
                             tag.as_str(),
@@ -259,7 +304,12 @@ impl Animation {
                     frames.push(values);
                 }
                 if stride < 460 {
-                    legacy::finish(&tag, channel, &mut frames);
+                    let finish_tag = if tag == "ablayer14" {
+                        "ablayer15"
+                    } else {
+                        tag.as_str()
+                    };
+                    legacy::finish(finish_tag, channel, &mut frames);
                 }
                 layers.push(Track {
                     name,
@@ -655,16 +705,16 @@ mod tests {
     fn external_value_metadata_defaults_and_scales() {
         let mut bytes = Vec::new();
         text(&mut bytes, "dump");
-        bytes.extend(2u32.to_le_bytes());
         bytes.extend(1280u32.to_le_bytes());
         bytes.extend(720u32.to_le_bytes());
         bytes.extend(0u32.to_le_bytes());
+        bytes.extend(2u32.to_le_bytes());
         text(
             &mut bytes,
             "*value[0]=6400,0,0.1\r\n*value[1]=3100,0,0.1\r\n*value[2]=1\r\n",
         );
         bytes.push(0);
-        let animation = Animation::parse(&bytes, true).expect("metadata");
+        let animation = Animation::parse(&bytes, true, "abdata12").expect("metadata");
         assert_eq!(animation.external[0], 6400.);
         assert_eq!(animation.external_scale[0], 0.1);
         assert_eq!(animation.external[1], 3100.);
@@ -674,4 +724,68 @@ mod tests {
         assert_eq!(animation.external_scale[3], 1.);
         assert!(animation.motions.is_empty());
     }
+
+    /// `abdata12` stores width, height and depth before the version word.
+    /// Shipped payloads legitimately start with 30, 34, 250 or 800, which the
+    /// old "first integer is a version" check rejected as ABMP data versions.
+    #[test]
+    fn abdata12_header_starts_with_viewport_size() {
+        for width in [0u32, 30, 34, 250, 800] {
+            let mut bytes = Vec::new();
+            text(&mut bytes, "dump");
+            bytes.extend(width.to_le_bytes());
+            bytes.extend(600u32.to_le_bytes());
+            bytes.extend(0u32.to_le_bytes());
+            bytes.extend(0u32.to_le_bytes());
+            text(&mut bytes, "");
+            bytes.push(0);
+            let animation = Animation::parse(&bytes, true, "abdata12")
+                .unwrap_or_else(|error| panic!("width {width}: {error:#}"));
+            assert_eq!(animation.size, [width, 600]);
+            assert_eq!(animation.depth, 0);
+            assert!(animation.motions.is_empty());
+        }
+        // Version 1 is the one layout that inserts two extra integers after
+        // the version word.
+        let mut bytes = Vec::new();
+        text(&mut bytes, "dump");
+        bytes.extend(1280u32.to_le_bytes());
+        bytes.extend(720u32.to_le_bytes());
+        bytes.extend(0u32.to_le_bytes());
+        bytes.extend(1u32.to_le_bytes());
+        bytes.extend(0u32.to_le_bytes());
+        bytes.extend(0u32.to_le_bytes());
+        text(&mut bytes, "");
+        bytes.push(0);
+        let animation = Animation::parse(&bytes, true, "abdata12").expect("version 1");
+        assert_eq!(animation.size, [1280, 720]);
+        assert!(animation.motions.is_empty());
+    }
+
+    /// `abdata10` has only the viewport width/height before the count;
+    /// `abdata11` adds depth but still has no version word or metadata string.
+    #[test]
+    fn older_abdata_headers_have_no_version_or_metadata() {
+        let mut bytes = Vec::new();
+        text(&mut bytes, "dump");
+        bytes.extend(800u32.to_le_bytes());
+        bytes.extend(600u32.to_le_bytes());
+        bytes.push(0);
+        let animation = Animation::parse(&bytes, true, "abdata10").expect("abdata10");
+        assert_eq!(animation.size, [800, 600]);
+        assert_eq!(animation.depth, 0);
+        assert!(animation.motions.is_empty());
+
+        let mut bytes = Vec::new();
+        text(&mut bytes, "dump");
+        bytes.extend(800u32.to_le_bytes());
+        bytes.extend(600u32.to_le_bytes());
+        bytes.extend(500u32.to_le_bytes());
+        bytes.push(0);
+        let animation = Animation::parse(&bytes, true, "abdata11").expect("abdata11");
+        assert_eq!(animation.size, [800, 600]);
+        assert_eq!(animation.depth, 500);
+        assert!(animation.motions.is_empty());
+    }
+
 }

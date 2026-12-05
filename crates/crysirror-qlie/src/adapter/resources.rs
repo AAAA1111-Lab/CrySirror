@@ -198,15 +198,14 @@ fn bundle(
     let archive = format.open(Arc::new(Memory(input)), &cx)?;
     let mut metadata = None;
     let mut wide = true;
+    let mut metadata_section = "abdata12";
     let mut images = Vec::new();
     let mut sounds = Vec::new();
     for e in archive.entries() {
         cancel.check()?;
         if e.path == "metadata.bin" || e.path == "unknown.dat" {
-            wide = matches!(
-                e.metadata["section"].as_str(),
-                Some("abdata14" | "abdata15")
-            );
+            metadata_section = e.metadata["section"].as_str().unwrap_or("abdata12");
+            wide = matches!(metadata_section, "abdata14" | "abdata15");
             metadata = Some(crysirror_resource::read_all(
                 archive.open(e.id, &cx)?.as_ref(),
                 8 * 1024 * 1024,
@@ -280,6 +279,7 @@ fn bundle(
     let animation = animation::Animation::parse(
         &metadata.context("ABMP native animation metadata absent")?,
         wide,
+        metadata_section,
     )?;
     cancel.check()?;
     Ok(Bundle {
