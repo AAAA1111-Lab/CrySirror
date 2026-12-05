@@ -2285,7 +2285,10 @@ impl QlieVm {
                     } else {
                         self.resolve(m, &s(0))?
                     };
-                    if !matches!(kind.as_str(), "theora" | "snd") {
+                    if !matches!(kind.as_str(), "theora" | "snd")
+                        && !super::visual::is_movie_path(&path)
+                        && !path.starts_with("$$$")
+                    {
                         // Native `\l,file,slot0,slot1,...` binds loose images
                         // to the animation's image slots. The container often
                         // carries only placeholder parts (Button.b ships the
@@ -2296,6 +2299,7 @@ impl QlieVm {
                             .unwrap()
                             .properties
                             .retain(|key, _| !key.starts_with("load/slot/"));
+                        let mut bound = false;
                         for (index, value) in a.iter().skip(1).enumerate() {
                             let name = value.text();
                             if name.is_empty() {
@@ -2306,6 +2310,10 @@ impl QlieVm {
                                 format!("load/slot/{index}"),
                                 vec![Value::Text(slot_path)],
                             );
+                            bound = true;
+                        }
+                        if bound {
+                            self.slot_overrides_dirty = true;
                         }
                     }
                     if kind == "theora" || kind == "snd" {

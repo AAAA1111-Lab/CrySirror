@@ -1098,16 +1098,13 @@ impl QlieVm {
     /// animation container has finished decoding its embedded parts. The image
     /// decode slot is shared, so wait until no other object is preparing.
     pub(super) fn update_slot_overrides(&mut self, h: &mut dyn HostServices) -> Result<()> {
-        if self.load.is_some()
-            || self.image_job.is_some()
-            || self.objects.values().any(|object| object.preparing)
-        {
+        if !self.slot_overrides_dirty {
             return Ok(());
         }
         let pending: Vec<(String, Vec<(usize, String)>)> = self
             .objects
             .iter()
-            .filter(|(_, object)| object.bundle.is_some())
+            .filter(|(_, object)| object.bundle.is_some() && !object.preparing)
             .filter_map(|(id, object)| {
                 let slots = object
                     .properties
@@ -1121,14 +1118,31 @@ impl QlieVm {
                 (!slots.is_empty()).then(|| (id.clone(), slots))
             })
             .collect();
-        for (id, slots) in pending {
-            for (slot, path) in slots {
-                if !self.replace_image(h, &id, slot, &path)? {
-                    return Ok(());
-                }
-                if let Some(object) = self.objects.get_mut(&id) {
-                    object.properties.remove(&format!("load/slot/{slot}"));
-                }
+        let Some((id, slots)) = pending.into_iter().next() else {
+            self.slot_overrides_dirty = false;
+            return Ok(());
+        };
+        let Some((slot, path)) = slots.into_iter().next() else {
+            return Ok(());
+        };
+        // The one shared replacement job still has to be polled on later
+        // frames. Only wait for jobs owned by another object/path; otherwise
+        // the image_job below would never be polled again.
+        let job_key = format!("replace:{id}:{slot}:{path}");
+        let owns_job = self
+            .image_job
+            .as_ref()
+            .is_some_and(|(key, _)| key == &job_key);
+        let owns_load = self.load.as_ref().is_some_and(|(expected, _)| expected == &path);
+        let other_busy = (self.image_job.is_some() && !owns_job)
+            || (self.load.is_some() && !owns_load)
+            || self.objects.values().any(|object| object.preparing);
+        if other_busy {
+            return Ok(());
+        }
+        if self.replace_image(h, &id, slot, &path)? {
+            if let Some(object) = self.objects.get_mut(&id) {
+                object.properties.remove(&format!("load/slot/{slot}"));
             }
         }
         Ok(())

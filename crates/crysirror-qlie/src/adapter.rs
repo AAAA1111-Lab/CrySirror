@@ -218,6 +218,9 @@ pub struct QlieVm {
     next_image: u32,
     load: Option<(String, Task<resources::Loaded>)>,
     image_job: Option<(String, crysirror_core::image_processing::ImageJob)>,
+    /// A `\l` slot binding is waiting for its animation bundle to finish; skip
+    /// the per-frame slot scan when no binding was recorded.
+    slot_overrides_dirty: bool,
     glyph_sheet: Option<glyph_pictures::SheetJob>,
     sound_scan: Option<(String, Task<f64>)>,
     /// Reader clock origins (time), game and system readers.
@@ -365,6 +368,7 @@ impl QlieVm {
             next_image: 0,
             load: None,
             image_job: None,
+            slot_overrides_dirty: false,
             glyph_sheet: None,
             sound_scan: None,
             script_clock: [0; 2],

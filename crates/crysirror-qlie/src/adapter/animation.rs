@@ -92,28 +92,47 @@ impl Animation {
             wide,
         };
         r.text()?;
-        // abdata10/11 are the older, shorter headers: the two (or three)
-        // leading integers are the viewport width, height and depth, directly
-        // followed by the motion count. abdata12+ append a version word and a
-        // metadata string before the count; only version 1 inserts two extra
-        // integers. The first integer is a size, not a version: shipped
-        // payloads legitimately start with 30, 34, 250 or 800 (their viewport
-        // width), which the old version check rejected.
-        let size = [r.int()?, r.int()?];
-        ensure!(size.iter().all(|n| *n <= 8192), "ABMP viewport size");
-        let legacy = matches!(section, "abdata10" | "abdata11");
-        let depth = if section == "abdata10" { 0 } else { r.int()? };
-        ensure!(depth <= 8192, "ABMP viewport depth");
-        let metadata = if legacy {
-            String::new()
-        } else {
-            let version = r.int()?;
-            if version == 1 {
-                r.int()?;
-                r.int()?;
+        // Four header layouts coexist:
+        //   abdata10: width, height, count
+        //   abdata11: width, height, depth, count
+        //   abdata12: width, height, depth, version, [v1 extras], metadata, count
+        //   abdata13+: version, width, height, depth, [v1 extras], metadata, count
+        // The first integer is a size only from abdata12 onward; treating the
+        // version-first abdata13 header as width-first left every following
+        // field shifted and reported trailing animation data.
+        let (size, depth, metadata) = match section {
+            "abdata10" => {
+                let size = [r.int()?, r.int()?];
+                (size, 0, String::new())
             }
-            r.text()?
+            "abdata11" => {
+                let size = [r.int()?, r.int()?];
+                let depth = r.int()?;
+                (size, depth, String::new())
+            }
+            "abdata12" => {
+                let size = [r.int()?, r.int()?];
+                let depth = r.int()?;
+                let version = r.int()?;
+                if version == 1 {
+                    r.int()?;
+                    r.int()?;
+                }
+                (size, depth, r.text()?)
+            }
+            _ => {
+                let version = r.int()?;
+                let size = [r.int()?, r.int()?];
+                let depth = r.int()?;
+                if version == 1 {
+                    r.int()?;
+                    r.int()?;
+                }
+                (size, depth, r.text()?)
+            }
         };
+        ensure!(size.iter().all(|n| *n <= 8192), "ABMP viewport size");
+        ensure!(depth <= 8192, "ABMP viewport depth");
         let capture_both = metadata
             .lines()
             .any(|line| line.trim().eq_ignore_ascii_case("*CaptureFadein=1"));
@@ -788,4 +807,37 @@ mod tests {
         assert!(animation.motions.is_empty());
     }
 
+    /// `abdata13+` returns to a version-first header: version, width, height,
+    /// depth, the two version-1 extras, metadata, count. The older sample's
+    /// `library/dialog/animation.b` uses it.
+    #[test]
+    fn abdata13_header_is_version_first() {
+        let mut bytes = Vec::new();
+        text(&mut bytes, "dump");
+        bytes.extend(1u32.to_le_bytes());
+        bytes.extend(1280u32.to_le_bytes());
+        bytes.extend(720u32.to_le_bytes());
+        bytes.extend(0u32.to_le_bytes());
+        bytes.extend(0u32.to_le_bytes());
+        bytes.extend(1u32.to_le_bytes());
+        text(&mut bytes, "");
+        bytes.push(0);
+        let animation = Animation::parse(&bytes, true, "abdata13").expect("abdata13 v1");
+        assert_eq!(animation.size, [1280, 720]);
+        assert_eq!(animation.depth, 0);
+        assert!(animation.motions.is_empty());
+
+        let mut bytes = Vec::new();
+        text(&mut bytes, "dump");
+        bytes.extend(0u32.to_le_bytes());
+        bytes.extend(800u32.to_le_bytes());
+        bytes.extend(600u32.to_le_bytes());
+        bytes.extend(500u32.to_le_bytes());
+        text(&mut bytes, "");
+        bytes.push(0);
+        let animation = Animation::parse(&bytes, true, "abdata14").expect("abdata14 v0");
+        assert_eq!(animation.size, [800, 600]);
+        assert_eq!(animation.depth, 500);
+        assert!(animation.motions.is_empty());
+    }
 }
