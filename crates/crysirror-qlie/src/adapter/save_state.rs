@@ -466,8 +466,22 @@ impl LoadCover {
     fn remove(&mut self, vm: &mut QlieVm, h: &mut dyn HostServices) -> Result<()> {
         let mut failure = None;
         if let Some(layer) = self.layer.take() {
-            if let Err(error) = vm.submit(h, json!({"layers":[{"op":"remove","id":layer}]})) {
-                failure = Some(error);
+            // A rollback may already have torn the whole scene down, taking
+            // the cover layer with it. Removing a layer that no longer exists
+            // is a completed cleanup, not a failed load.
+            let present = match h.query_engine(
+                vm.client,
+                crysirror_core::service::EngineQuery::Layer(layer),
+            ) {
+                Ok(bytes) => serde_json::from_slice::<serde_json::Value>(&bytes)
+                    .ok()
+                    .is_none_or(|spec| !spec.is_null()),
+                Err(_) => true,
+            };
+            if present {
+                if let Err(error) = vm.submit(h, json!({"layers":[{"op":"remove","id":layer}]})) {
+                    failure = Some(error);
+                }
             }
         }
         if let Err(error) =
@@ -1880,8 +1894,6 @@ impl QlieVm {
             json!({"op":"create","id":canvas,"width":self.config.canvas[0],"height":self.config.canvas[1]}),
             json!({"op":"clear","id":canvas,"color":[0,0,0,255]}),
             json!({"op":"copy_subtree","source":self.root_layer_for(ThreadKind::Game),"destination":canvas,"rect":[0,0,self.config.canvas[0],self.config.canvas[1]],"position":[0,0]}),
-            // The System root composites above the game scene, in engine order.
-            json!({"op":"copy_subtree","source":self.root_layer_for(ThreadKind::System),"destination":canvas,"rect":[0,0,self.config.canvas[0],self.config.canvas[1]],"position":[0,0]}),
         ];
         let old = self.host_thread;
         self.host_thread = ThreadKind::Game;
@@ -2034,10 +2046,10 @@ pub(super) fn restore_matrix_entry(kind: &str) -> Result<&'static [RestorePhase]
         .with_context(|| format!("QLIE restore matrix has no entry for object kind {kind}"))
 }
 
-/// Threads whose visible roots feed the save thumbnail: the Game scene plus
-/// the System overlay, composited in engine root order.
+/// Save thumbnails show the paused game progress, not the System save/load
+/// screen that invoked the save.
 pub(super) fn visible_capture_threads() -> [bool; 2] {
-    [true, true]
+    [true, false]
 }
 
 /// Snapshot depth a capture actually produced, read from the layer specs the
@@ -2394,7 +2406,7 @@ mod hardening_save_restore_tests {
     #[test]
     fn test_hardening_thumbnail_visible_root() {
         let _ = QlieVm::begin_thumbnail;
-        assert_eq!(visible_capture_threads(), [true, true]);
+        assert_eq!(visible_capture_threads(), [true, false]);
     }
 
     #[test]

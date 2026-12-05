@@ -2418,7 +2418,10 @@ pub(super) fn update(vm: &mut QlieVm, h: &mut dyn HostServices) -> Result<()> {
         // slots asynchronously. Keep the object off screen until every slot is
         // installed; otherwise the first frames show the container defaults
         // before the state is corrected.
-        let slot_overrides_pending = o.bundle.is_some()
+        let slot_overrides_pending = o
+            .asset
+            .as_deref()
+            .is_some_and(|path| path.to_ascii_lowercase().ends_with(".b"))
             && o.properties
                 .keys()
                 .any(|key| key.starts_with("load/slot/"));

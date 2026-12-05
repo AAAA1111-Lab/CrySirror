@@ -2309,26 +2309,74 @@ impl QlieVm {
                         // carries only placeholder parts (Button.b ships the
                         // Start pair) while each menu button names its own
                         // Load/System/... pair here.
-                        self.objects
-                            .get_mut(&id)
-                            .unwrap()
-                            .properties
-                            .retain(|key, _| !key.starts_with("load/slot/"));
-                        let mut bound = false;
+                        let mut slots = Vec::new();
                         for (index, value) in a.iter().skip(1).enumerate() {
                             let name = value.text();
                             if name.is_empty() {
                                 continue;
                             }
-                            let slot_path = self.resolve(m, &name)?;
-                            self.objects.get_mut(&id).unwrap().properties.insert(
-                                format!("load/slot/{index}"),
-                                vec![Value::Text(slot_path)],
-                            );
-                            bound = true;
+                            slots.push((index, self.resolve(m, &name)?));
                         }
-                        if bound {
-                            self.slot_overrides_dirty = true;
+                        slots.sort_by_key(|(index, _)| *index);
+                        // Re-executing a pending `\l` must not reset slots that
+                        // were already installed. The marker is separate from
+                        // the pending `load/slot/*` keys so retries can resume.
+                        let signature = slots
+                            .iter()
+                            .map(|(index, path)| format!("{index}:{path}"))
+                            .collect::<Vec<_>>()
+                            .join("\n");
+                        let same = self.objects[&id]
+                            .properties
+                            .get("load/slot-set")
+                            .and_then(|v| v.first())
+                            .is_some_and(|value| value.text() == signature);
+                        if !same {
+                            let object = self.objects.get_mut(&id).unwrap();
+                            object
+                                .properties
+                                .retain(|key, _| !key.starts_with("load/slot/"));
+                            object.properties.insert(
+                                "load/slot-set".into(),
+                                vec![Value::Text(signature.clone())],
+                            );
+                            for (index, slot_path) in &slots {
+                                object.properties.insert(
+                                    format!("load/slot/{index}"),
+                                    vec![Value::Text(slot_path.clone())],
+                                );
+                            }
+                            if !slots.is_empty() {
+                                self.slot_overrides_dirty = true;
+                            }
+                        }
+                        if !slots.is_empty() {
+                            if !self.load_image(h, &id, &path)? {
+                                return Ok(false);
+                            }
+                            // Install every replacement before the instruction
+                            // completes, so the object is never published with
+                            // the container's placeholder slot images.
+                            loop {
+                                let pending = self.objects[&id]
+                                    .properties
+                                    .keys()
+                                    .filter(|key| key.starts_with("load/slot/"))
+                                    .count();
+                                if pending == 0 {
+                                    break;
+                                }
+                                self.update_slot_overrides(h)?;
+                                let after = self.objects[&id]
+                                    .properties
+                                    .keys()
+                                    .filter(|key| key.starts_with("load/slot/"))
+                                    .count();
+                                if after == pending {
+                                    return Ok(false);
+                                }
+                            }
+                            return Ok(true);
                         }
                     }
                     if kind == "theora" || kind == "snd" {
