@@ -10,16 +10,15 @@ pub(super) fn is_movie_path(path: &str) -> bool {
     .iter()
     .any(|ext| path.to_ascii_lowercase().ends_with(ext))
 }
-const BUNDLE_CACHE_BYTES: usize = 32 * 1024 * 1024;
-const BLOB_CACHE_BYTES: usize = 16 * 1024 * 1024;
+const BUNDLE_CACHE_BYTES: usize = 64 * 1024 * 1024;
+const BLOB_CACHE_BYTES: usize = 32 * 1024 * 1024;
 const IMAGE_CACHE_BYTES: usize = 64 * 1024 * 1024;
 /// Full-screen art and movies stay transient; the cache is for the many
 /// small UI/animation members that repeat across objects.
 const IMAGE_CACHE_ENTRY_BYTES: usize = 4 * 1024 * 1024;
 /// Decode image members concurrently instead of one member per rendered frame.
-/// Two keeps the peak decoded-image working set small on mobile; the shared
-/// image pool still schedules further requests as these complete.
-const MAX_IMAGE_DECODE_JOBS: usize = 2;
+/// The shared image pool has at most six workers, so more requests only queue.
+const MAX_IMAGE_DECODE_JOBS: usize = 6;
 /// One worker decode started while an object's ABMP members are installed.
 enum DecodeSlot {
     End,
@@ -470,13 +469,10 @@ impl QlieVm {
                             o.images.resize(slot + 1, None);
                         }
                         o.images[slot] = None;
-                        if let Some(bundle) = &mut o.bundle {
-                            if let Some(member) = bundle.slot_mut(slot) {
-                                member.bytes = Arc::from([]);
-                            }
-                        } else {
-                            o.pending_blob = None;
-                        }
+                        // Embedded movies/models/nested bundles are not image
+                        // members: their payload stays on the bundle for the
+                        // media/model paths. Zeroing it here made embedded
+                        // title movies open as an empty encoded stream.
                         self.image_batch_cursor += 1;
                     }
                     DecodeSlot::Decode => {
@@ -1711,5 +1707,54 @@ mod tests {
         let eff = &vm.objects["eff"];
         assert!(!eff.preparing);
         assert_eq!(eff.images.len(), 1);
+    }
+
+    #[test]
+    fn embedded_video_bytes_survive_image_member_install() {
+        let mut vm = test_vm();
+        let bundle = resources::Bundle {
+            id: usize::MAX,
+            animation: super::super::animation::Animation {
+                size: [1, 1],
+                depth: 0,
+                motions: Vec::new(),
+                capture_both: false,
+                external: [0.; 32],
+                external_scale: [0.; 32],
+                memo: String::new(),
+            },
+            images: vec![resources::Member {
+                name: "movie".into(),
+                bytes: Arc::from(b"IMOAVI\0\0payload".as_slice()),
+                metadata: serde_json::json!({"kind": 7}),
+                slot: 0,
+                nested: None,
+                model: None,
+                scene_model: None,
+            }],
+            sounds: Vec::new(),
+        };
+        vm.bundle_cache
+            .insert("title_video.b".into(), Arc::new(bundle));
+        vm.objects.insert(
+            "eff".into(),
+            Object {
+                thread: ThreadKind::Game,
+                kind: "eff".into(),
+                layer: 10,
+                ..Default::default()
+            },
+        );
+        let mut host = VisualTestHost {
+            storage: Arc::new(MemStorage {
+                files: Mutex::new(BTreeMap::new()),
+            }),
+        };
+        // The cached bundle installs its video member as a null image slot;
+        // the encoded stream must stay on the bundle for the media path.
+        assert!(vm.load_image(&mut host, "eff", "title_video.b").unwrap());
+        let member = vm.objects["eff"].bundle.as_ref().unwrap().slot(0).unwrap();
+        assert!(member.is_video());
+        assert!(member.bytes.starts_with(b"IMOAVI"));
     }
 }
