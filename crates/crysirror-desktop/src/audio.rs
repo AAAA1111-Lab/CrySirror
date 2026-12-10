@@ -10,6 +10,10 @@ pub struct Audio {
     #[cfg(feature = "audio")]
     mixer_output: crysirror_audio::pcm_output::PcmOutput,
     mixer_restored: Option<u64>,
+    /// Set once the platform output device fails (for example a headset is
+    /// unplugged). Audio becomes silent; gameplay and the VM keep running.
+    #[cfg(feature = "audio")]
+    output_failed: bool,
     remainder: u64,
     frame: Option<(u64, crysirror_audio::render_job::MixFrame)>,
     pause_pending: Option<bool>,
@@ -41,6 +45,8 @@ impl Audio {
             #[cfg(feature = "audio")]
             mixer_output: Default::default(),
             mixer_restored: None,
+            #[cfg(feature = "audio")]
+            output_failed: false,
             remainder: 0,
             frame: None,
             pause_pending: None,
@@ -79,15 +85,41 @@ impl Audio {
         let _ = now;
         None
     }
-    pub fn poll_device(&self) -> Result<()> {
+    /// A lost output device is a capability loss, not a session failure: latch
+    /// silence, log once, and let the VM/render loop continue. The host does not
+    /// switch devices automatically; a later session/retry may reopen one.
+    pub fn poll_device(&mut self) -> Result<()> {
         if self.capture.is_some() {
             return Ok(());
         }
         #[cfg(feature = "audio")]
-        if !self.muted {
-            self.mixer_output.poll()?;
+        if !self.muted && !self.output_failed {
+            if let Err(error) = self.mixer_output.poll() {
+                self.mark_output_failed(error);
+            }
         }
         Ok(())
+    }
+    #[cfg(feature = "audio")]
+    fn mark_output_failed(&mut self, error: impl std::fmt::Display) {
+        if !self.output_failed {
+            self.output_failed = true;
+            log::warn!(
+                "audio output failed; continuing without a device: {error:#}"
+            );
+        }
+        self.mixer_output.begin_close();
+    }
+    /// True after the output device failed; audio is intentionally silent.
+    pub fn output_failed(&self) -> bool {
+        #[cfg(feature = "audio")]
+        {
+            self.output_failed
+        }
+        #[cfg(not(feature = "audio"))]
+        {
+            false
+        }
     }
     pub fn close_device(&mut self) {
         #[cfg(feature = "audio")]
@@ -218,11 +250,22 @@ impl Audio {
         #[cfg(feature = "audio")]
         {
             let _ = legacy_voices_present;
+            if self.output_failed {
+                return Ok(());
+            }
             if self.mixer_restored != Some(restored) {
                 self.mixer_output.reset();
                 self.mixer_restored = Some(restored);
             }
-            self.mixer_output.submit(frames)
+            // A device can disappear between the tick's poll and this submit;
+            // keep the session alive and go silent instead of failing the VM.
+            match self.mixer_output.submit(frames) {
+                Ok(()) => Ok(()),
+                Err(error) => {
+                    self.mark_output_failed(error);
+                    Ok(())
+                }
+            }
         }
         #[cfg(not(feature = "audio"))]
         {
@@ -259,7 +302,7 @@ mod tests {
     use super::mix_pcm;
     #[cfg(feature = "audio")]
     #[test]
-    fn async_device_failure_is_visible_without_a_subsequent_pcm_submission() {
+    fn async_device_failure_does_not_abort_or_poison_following_frames() {
         use crysirror_audio::pcm_output::{OutputConsumer, OutputSignals, PcmOutput};
         let mut audio = super::Audio::new(false);
         audio.mixer_output = PcmOutput::with_backend(|_: OutputConsumer, _: OutputSignals| {
@@ -271,13 +314,10 @@ mod tests {
             assert!(std::time::Instant::now() < deadline);
             std::thread::yield_now();
         }
-        assert!(
-            audio
-                .poll_device()
-                .unwrap_err()
-                .to_string()
-                .contains("authored desktop output failure")
-        );
+        assert!(audio.poll_device().is_ok());
+        assert!(audio.output_failed());
+        // A failed device must not poison later PCM submission or the VM tick.
+        audio.sync_mixed(&[[0.5; 2]], false, 0).unwrap();
         audio.close_device();
     }
     #[test]
