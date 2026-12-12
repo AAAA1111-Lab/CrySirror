@@ -92,7 +92,7 @@ tracks remaining engine capabilities.
 | [0077](0077-prepared-audio-resources-and-native-replay.md) | immutable audio resources and native retained-source replay | implemented prepared-source replay scope; later native audio/DSP extensions in 0078–0086 |
 | [0078](0078-mix-groups-and-siglus-pcm-se.md) | shared gain groups, playback age and Siglus PCM/SE | implemented gain-group/PCM/SE scope; voice/PCMCH/cue extensions in 0081/0083/0086 |
 | [0079](0079-worker-final-audio-frames.md) | exclusive worker DSP frames and owner publication | implemented worker final-DSP scope; independent audio render clock remains open |
-| [0080](0080-async-output-worker-and-bounded-pcm-transfer.md) | asynchronous output worker and bounded PCM transfer | implemented worker/device-transfer scope; local CoreAudio evidence, other platforms unverified |
+| [0080](0080-async-output-worker-and-bounded-pcm-transfer.md) | asynchronous output worker and bounded PCM transfer | implemented worker/device-transfer scope; local CoreAudio evidence, other platforms unverified; Android device-loss recovery added 2026-12-11, device-free evidence |
 | [0081](0081-prepared-voice-compression-and-siglus-koe.md) | prepared PCM voice compression and original global Siglus KOE | implemented global profile; full speech/mouth/routing/discovery remains open |
 | [0082](0082-acoustic-instance-snapshots.md) | reusable acoustic mesh BVHs and moving instance snapshots | implemented affine/enabled profile; deformation, prototypes and TLAS refit remain open |
 | [0083](0083-shared-transport-and-siglus-pcmch.md) | shared transport clocks and original Siglus PCMCH | implemented bounded profile; full native routing/events/discovery remain open |

@@ -102,20 +102,71 @@ failure. Audio.rendering remains final DSP readiness, not hardware readiness.
 Reflective Audio signatures, native opcodes/save layouts and logical audio waits
 are unchanged; device pointer/state never enters project or VM serialization.
 
+## Recovering output across device changes (2026-12-11)
+
+Explicit sessions (`with_backend`) keep the contract above: the first lost
+stream or open error fails them, and `retry` remains the host's decision.
+`PcmOutput::with_recovery(backend, OutputRecovery)` instead keeps one session
+across device changes.
+
+- A backend reports an ended platform stream with `OutputSignals::lost`; CPAL's
+  error callback uses it. A misaligned host buffer still calls `fail`, as do
+  worker and destruction panics. Those stay terminal under recovery too.
+- The worker drops the lost stream on its own thread, clears the loss only once
+  that drop quiesced the callbacks (Oboe reports one disconnection before and
+  once after closing), then reopens the default device. A failed open is retried
+  the same way, so a missing device never fails the session.
+- `OutputRecovery` waits `first_delay` before the first reopen and doubles it up
+  to `max_delay` (100 ms to 2 s by default). The first delay returns only after
+  a stream stayed ready for `stable` (5 s), so a route that drops again at once
+  keeps backing off instead of spinning.
+- The session is retained: its number, pause state and counters stay valid, and
+  `submit` keeps admitting PCM into the bounded queue while no device plays.
+  `OutputPhase::Recovering` reports a pending reopen with `restarts` and
+  `last_error`. `error` and `poll` remain reserved for terminal failures.
+
+Two consequences follow from the engine clock following simulation frames.
+`Opening` is still the startup dependency hosts wait for; `Recovering` never
+holds simulation, because a route that disappears must not stall the VM. A
+successful reopen then calls `reset` once: nothing drained the queue during the
+outage, and replaying it would leave audio behind the picture by the outage
+length, accumulating up to the queue's two seconds. Audio resumes at the frame
+being produced, after a silent gap. There is no crossfade.
+
+`PcmOutput::default` selects recovery on Android only. CPAL 0.15.3 uses Oboe
+there, whose default output is a synthetic `Device(None)` and whose AAudio
+streams are disconnected when their device is removed or stops being the primary
+output: every route change before API 37, and configuration-changing ones
+after. The default device is therefore followed by reopening, not monitored.
+Proactive default-device switch monitoring remains unimplemented, and a
+same-configuration route change on API 37+ only raises the routing callback
+that CPAL does not register. Desktop hosts keep the explicit contract.
+
+`begin_close` publishes Closing with a compare-exchange. A worker that finishes
+between the owner's closed check and its phase store must keep the Closed phase
+it already published; a plain store left the receipt reporting Closing after
+`closed` became true.
+
 ## Validation and remaining scope
 
 Device-free tests use independent sample oracles and genuinely gated backend
 opening/destruction, not a registered factory alone. They verify ownership,
 readiness, bounded overflow, rate/channel conversion, pause/reset, retained
 failure, panic, retry generations, control mutex independence and desktop gates.
-The optional output_probe example performs a silent-level real device lifecycle
-check; actual platform/callback results must be recorded separately.
+Recovery adds a lost stream reopened inside one session, retried opens with
+growing delays, outage audio discarded rather than replayed, a close that
+interrupts the reopen wait, duplicate disconnections coalescing, and terminal
+errors staying terminal. The optional output_probe example performs a
+silent-level real device lifecycle check; actual platform/callback results must
+be recorded separately.
 
 Final engine DSP still follows simulation frames. This change does not establish
 an independent audio render clock, timestamped command scheduling, cross-mixer
-sidechains, latency tuning, high-quality device resampling, default-device switch
-monitoring or automatic device-loss recovery. Explicit failure/retry is available.
-Windows/Linux source support is not runtime validation; the local macOS probe
-cannot establish hardware portability, listening quality or throughput. A short
+sidechains, latency tuning, high-quality device resampling or default-device
+switch monitoring. Device-loss recovery is limited to the Android default above;
+explicit failure/retry is available everywhere. Windows/Linux source support is
+not runtime validation; the local macOS probe cannot establish hardware
+portability, listening quality or throughput. Recovery likewise has device-free
+evidence only: Android route behavior on hardware is not yet validated. A short
 intentional burst pads its exhausted input with silence; its underrun counter
 is not a streaming performance benchmark.
