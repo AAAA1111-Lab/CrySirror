@@ -1173,7 +1173,7 @@ fn installed_video_player_targets_texture_material_and_camera_plane() -> Result<
     let started = std::time::Instant::now();
     let source = loop {
         crate::native::bind::video::frame(e, &mut vm)?;
-        let (decoding, source) = crate::native::bind::video::test_hooks::audio(video_id)?;
+        let (decoding, source) = crate::native::bind::video::test_hooks::audio(e, video_id)?;
         if !decoding || started.elapsed().as_secs() > 10 {
             break source;
         }
@@ -1768,3 +1768,6 @@ fn installed_component_generic_lookup() -> Result<()> {
     }
     Ok(())
 }
+
+#[path = "installed_2d.rs"]
+mod installed_2d;

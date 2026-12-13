@@ -47,7 +47,7 @@ fn ptr(vm: &mut Runtime, this: &Value) -> R<isize> {
     }
 }
 
-fn frustum_planes(m: Mat4) -> [Vec4; 6] {
+pub(super) fn frustum_planes(m: Mat4) -> [Vec4; 6] {
     let r = [m.row(0), m.row(1), m.row(2), m.row(3)];
     [r[3] + r[0], r[3] - r[0], r[3] + r[1], r[3] - r[1], r[3] + r[2], r[3] - r[2]].map(|p| p / p.truncate().length().max(1e-12))
 }

@@ -17,6 +17,8 @@ pub(super) struct Axis {
     negative: [Option<i32>; 2],
     kind: i64,
     coordinate: i64,
+    joystick: i64,
+    dead: f32,
     gravity: f32,
     sensitivity: f32,
     snap: bool,
@@ -86,6 +88,8 @@ impl InputState {
                 snap: a.bool("snap").unwrap_or(false),
                 invert: a.bool("invert").unwrap_or(false),
                 kind: a.int("type").context("InputAxis.type")?,
+                joystick: a.int("joyNum").unwrap_or(0),
+                dead: a.float("dead").unwrap_or_default() as f32,
                 coordinate: a.int("axis").context("InputAxis.axis")?,
                 raw: 0.,
                 value: 0.,
@@ -122,8 +126,11 @@ impl InputState {
                         _ => 0.,
                     };
                 axis.value = axis.raw;
+            } else if axis.kind == 2 {
+                let value = sign * self.tracking.axis(axis.joystick, axis.coordinate);
+                axis.raw = if value.abs() <= axis.dead { 0. } else { value };
+                axis.value = axis.raw;
             }
-            // No joystick axes are sampled on the current InputFrame contract.
         }
     }
 

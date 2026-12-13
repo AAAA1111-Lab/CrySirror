@@ -4,7 +4,7 @@ Mode: `integrated`. The default player registers this crate as `siglus`.
 The maintained upstream VM, native resources, text, composition, effects,
 audio, proc flow and original saves live in its internal modules. Source
 revision/digests are recorded in [SOURCE.json](SOURCE.json).
-The current complete-runtime baseline is `739cd34d34ef00fec9d8f9fd20059d980686dfca`;
+The current complete-runtime baseline is `04deac3433ded8b9847eb930cbdcf8249e2e39b5`;
 [UPSTREAM.md](UPSTREAM.md) lists the source mapping and retained host changes.
 
 ## Host boundary

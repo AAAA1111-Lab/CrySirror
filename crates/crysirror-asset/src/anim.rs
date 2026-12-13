@@ -117,9 +117,30 @@ pub fn local_pose(model: &PbrModel, layers: &[(&Clip, f32, f32)]) -> Vec<Trs> {
 /// their rest transform. Additive layers then apply their deltas (see
 /// [`PoseLayer::additive`]).
 pub fn local_pose_layered(model: &PbrModel, layers: &[PoseLayer<&Clip>]) -> Vec<Trs> {
-    let (additive, base): (Vec<_>, Vec<_>) = layers.iter().cloned().partition(|l| l.additive);
-    let mut pose = blend_layers(model, &base);
-    for l in additive.iter().filter(|l| l.weight > 1e-6) {
+    local_pose_with_joint_deltas(model, layers, &[])
+}
+
+/// An opt-in delta is local to the preceding base joint, not an offset
+/// in parent space on the final result. A pair is a single layer in the
+/// outer blend: it contributes the base mask and uses the outer weight once.
+/// Each index identifies the second member of a same-weight pair.
+pub fn local_pose_with_joint_deltas(
+    model: &PbrModel, layers: &[PoseLayer<&Clip>], joint_deltas: &[usize],
+) -> Vec<Trs> {
+    let mut base = Vec::with_capacity(layers.len());
+    let mut additive = Vec::new();
+    let mut pairs = Vec::with_capacity(joint_deltas.len());
+    for (i, layer) in layers.iter().enumerate() {
+        if !layer.additive {
+            base.push(layer.clone());
+        } else if i > 0 && joint_deltas.contains(&i) && !layers[i - 1].additive {
+            pairs.push((base.len() - 1, layer));
+        } else {
+            additive.push(layer);
+        }
+    }
+    let mut pose = blend_layers(model, &base, &pairs);
+    for l in additive.into_iter().filter(|l| l.weight > 1e-6) {
         let w = l.weight.min(1.);
         let mut delta: Vec<Trs> = model.nodes.iter().map(|n| n.rest).collect();
         sample_clip(model, l.clip, clip_time(l), &mut delta);
@@ -151,7 +172,9 @@ where
     }
 }
 
-fn blend_layers(model: &PbrModel, layers: &[PoseLayer<&Clip>]) -> Vec<Trs> {
+fn blend_layers(
+    model: &PbrModel, layers: &[PoseLayer<&Clip>], pairs: &[(usize, &PoseLayer<&Clip>)],
+) -> Vec<Trs> {
     let rest: Vec<Trs> = model.nodes.iter().map(|n| n.rest).collect();
     if layers.iter().all(|l| l.weight <= 1e-6) {
         return rest;
@@ -168,6 +191,20 @@ fn blend_layers(model: &PbrModel, layers: &[PoseLayer<&Clip>]) -> Vec<Trs> {
             }
         }
         samples.push((p, mask));
+    }
+    for &(index, layer) in pairs {
+        // Delta-only joints have no base to transform. Unkeyed channels
+        // of a delta are identity, not the rest transform of that joint.
+        let mut delta = vec![Trs { translation: Vec3::ZERO, rotation: Quat::IDENTITY, scale: Vec3::ONE }; n];
+        sample_clip(model, layer.clip, clip_time(layer), &mut delta);
+        let (p, mask) = &mut samples[index];
+        for ((joint, active), d) in p.iter_mut().zip(mask).zip(delta) {
+            if *active {
+                joint.translation += joint.rotation * (joint.scale * d.translation);
+                joint.rotation = (joint.rotation * d.rotation).normalize();
+                joint.scale *= d.scale;
+            }
+        }
     }
     let mut order: Vec<usize> = (0..layers.len()).collect();
     order.sort_by_key(|i| std::cmp::Reverse(layers[*i].layer));
@@ -471,6 +508,30 @@ mod tests {
     }
 
     #[test]
+    fn joint_offset_is_composed_before_fading_and_cannot_create_a_joint() {
+        let m = two_bone();
+        let bend = &m.animations[0];
+        let mut delta = bend.clone();
+        let mut dx = delta.channels[0].clone();
+        dx.path = ChannelPath::Translation;
+        dx.values = vec![[1., 0., 0., 0.]; 2];
+        delta.channels = vec![dx.clone(), Channel { node: 1, ..dx }];
+        let base = PoseLayer {clip: bend, time: 1., weight: 0.25, looping: false, layer: 0, additive: false};
+        let layers = [
+            base.clone(),
+            PoseLayer { clip: &delta, additive: true, ..base.clone() },
+            PoseLayer { time: 0., weight: 0.75, ..base },
+        ];
+        let composed = local_pose_with_joint_deltas(&m, &layers, &[1]);
+        assert!(composed[0].translation.abs_diff_eq(Vec3::Y * 0.25, 1e-5));
+        assert_eq!(composed[1], m.nodes[1].rest);
+        let legacy = local_pose_layered(&m, &layers);
+        assert!(legacy[0].translation.abs_diff_eq(Vec3::X * 0.25, 1e-5));
+        assert_ne!(legacy[1].translation, composed[1].translation);
+        assert!(legacy[0].rotation.abs_diff_eq(composed[0].rotation, 1e-5));
+    }
+
+    #[test]
     fn retargeted_clips_follow_and_overrides_bind_by_name() {
         let library = two_bone();
         // A part: different node order, an extra node, the same bone names.
@@ -545,12 +606,25 @@ pub fn local_poses_parallel(
     pool: &crysirror_tasks::TaskPool,
     requests: &[LocalPoseRequest],
 ) -> anyhow::Result<Vec<Vec<Trs>>> {
+    local_poses_parallel_with_joint_deltas(pool, requests, &[])
+}
+
+/// As above, with the pre-blend composition indices for each request.
+/// An empty list retains ordinary additive semantics for every request.
+pub fn local_poses_parallel_with_joint_deltas(
+    pool: &crysirror_tasks::TaskPool,
+    requests: &[LocalPoseRequest],
+    joint_deltas: &[Vec<usize>],
+) -> anyhow::Result<Vec<Vec<Trs>>> {
+    anyhow::ensure!(joint_deltas.is_empty() || joint_deltas.len() == requests.len(), "pose request count mismatch");
     let mut out = Vec::with_capacity(requests.len());
     let batch = pool.stats().workers.max(1) * 2;
     for chunk in requests.chunks(batch) {
         let jobs = chunk
             .iter()
-            .map(|(model, layers)| {
+            .enumerate()
+            .map(|(index, (model, layers))| {
+                let offsets = joint_deltas.get(out.len() + index).cloned().unwrap_or_default();
                 let model = model.clone();
                 let layers = layers.clone();
                 pool.spawn(move |cancel| {
@@ -559,7 +633,7 @@ pub fn local_poses_parallel(
                         .iter()
                         .map(|l| PoseLayer { clip: l.clip.as_ref(), time: l.time, weight: l.weight, looping: l.looping, layer: l.layer, additive: l.additive })
                         .collect();
-                    Ok(local_pose_layered(&model, &bound))
+                    Ok(local_pose_with_joint_deltas(&model, &bound, &offsets))
                 })
             })
             .collect::<anyhow::Result<Vec<_>>>()?;

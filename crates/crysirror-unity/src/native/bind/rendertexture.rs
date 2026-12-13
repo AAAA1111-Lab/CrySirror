@@ -364,8 +364,8 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         Ok(None)
     });
     const TX: &str = "UnityEngine.Texture";
-    on(vm, e, TX, &["INTERNAL_CALL_GetNativeTexturePtr"], 2, true, |_, vm, a| {
-        put(vm, &a[1], Value::NativeInt(0))?;
+    on(vm, e, TX, &["INTERNAL_CALL_GetNativeTexturePtr"], 2, true, |e, vm, a| {
+        put(vm, &a[1], super::material::pages::handle(e,&a[0])?)?;
         Ok(None)
     });
     on(vm, e, TX, &["Internal_GetActiveTextureColorSpace"], 0, false, |_, _, _| Ok(Some(Value::I32(0))));

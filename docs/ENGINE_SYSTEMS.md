@@ -38,6 +38,12 @@ compilation, CPU/GPU results and remaining limits: [ADR 0015](adr/0015-engine-ma
 
 ## Data and execution
 
+A Rust host holding a rooted managed delegate can invoke it synchronously
+with `Runtime::call_delegate`. The CLR resolves bound targets in invocation
+order and stops on a thrown exception. Release subsystem locks before making
+this call because the delegate can reenter host bindings. The method adds no
+reflective script command or project data field.
+
 Native adapters can set live channel gains and retained media gains together
 through `HostServices::set_playback_gains`. The runtime validates each
 client-owned media slot and all gains before applying the mixer update. Missing

@@ -23,11 +23,11 @@ pub(super) fn surface_channel(time: f32) -> f32 {
     *CHANNEL.get_or_init(|| match std::env::var("CRYSIRROR_HDR_PROBE_CHANNEL").as_deref() {
         Ok("albedo")=>1., Ok("sun-factors")=>2., Ok("incoming-key")=>3.,
         Ok("indirect")=>4., Ok("key-result")=>5., Ok("pre-fog")=>6.,
-        Ok("owner-fog")=>7., Ok("normal")=>8., Ok("zero")=>9., Ok("world")=>10., Ok("surface-family")=>11., Ok("draw-id")=>12., _=>0.,
+        Ok("owner-fog")=>7., Ok("normal")=>8., Ok("zero")=>9., Ok("world")=>10., Ok("surface-family")=>11., Ok("draw-id")=>12., Ok("opaque-eye-depth")=>13., Ok("draw-depth-series")=>14., _=>0.,
     })
 }
 pub(super) fn draw_table_dir(time:f32)->Option<&'static std::path::Path>{
-    (surface_channel(time)==12.).then(||config().unwrap().0.as_path())
+    matches!(surface_channel(time),12.0|14.0).then(||config().unwrap().0.as_path())
 }
 /// Capture originals with the regular materials, fog and post intact, but
 /// split transparent particle radiance from the geometry it overlays.
@@ -36,6 +36,10 @@ pub(super) fn geometry_only(time: f32) -> bool {
     if time < *after {return false;}
     static OMIT:OnceLock<bool>=OnceLock::new();
     *OMIT.get_or_init(||std::env::var("CRYSIRROR_HDR_PROBE_CHANNEL").as_deref()==Ok("geometry-only"))
+}
+pub(super) fn model_descriptor_dir()->Option<&'static std::path::Path>{
+    static DIR:OnceLock<Option<PathBuf>>=OnceLock::new();
+    DIR.get_or_init(||std::env::var_os("CRYSIRROR_MODEL_DESCRIPTOR_DIR").map(PathBuf::from).filter(|d|d.is_dir())).as_deref()
 }
 pub(super) fn enabled()->bool{config().is_some()}
 pub(super) fn copy_usage() -> wgpu::TextureUsages {
@@ -56,8 +60,12 @@ pub(super) fn record(
         return;
     }
     static ONCE: std::sync::Once = std::sync::Once::new();
-    ONCE.call_once(|| {
+    let series=surface_channel(time)==14.;
+    // Multiple materializations of the same simulation tick must never be
+    // mistaken for adjacent simulation ticks. Keep a single opaque pass.
+    let mut capture=|| {
         for &(name, v, layer) in views {
+            if series && name!="opaque" {continue;}
             let t = v.texture();
             let fmt = t.format();
             let bytes = match fmt {
@@ -103,7 +111,8 @@ pub(super) fn record(
                 },
                 wgpu::Extent3d {width:w,height:h,depth_or_array_layers:1},
             );
-            let f = dir.join(format!("{name}-{w}x{h}-{fmt:?}.raw"));
+            let f=if series { dir.join(format!("frame-{:010}-{w}x{h}.raw",(time*1000.).round()as i64)) }
+                else { dir.join(format!("{name}-{w}x{h}-{fmt:?}.raw")) };
             let keep = out.clone();
             e.map_buffer_on_submit(&out, wgpu::MapMode::Read, .., move |ok| {
                 if ok.is_err() {
@@ -121,5 +130,10 @@ pub(super) fn record(
                 }
             });
         }
-    });
+    };
+    if series {
+        use std::sync::atomic::{AtomicU32,Ordering};
+        static LAST:AtomicU32=AtomicU32::new(u32::MAX);
+        if LAST.swap(time.to_bits(),Ordering::Relaxed)!=time.to_bits(){capture();}
+    }else{ONCE.call_once(capture);}
 }

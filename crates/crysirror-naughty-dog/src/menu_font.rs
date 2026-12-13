@@ -147,7 +147,7 @@ impl MenuFont {
                 let mut page=colour.decode(root.as_ref(),dir.texture_base)?;
                 let coverage=mask.decode(root.as_ref(),dir.texture_base)?;
                 for (dst,src) in page.rgba.chunks_exact_mut(4).zip(coverage.rgba.chunks_exact(4)) { dst[3]=src[0]; }
-                crate::hud::ammo_quad_uv(&mut page);
+                crate::hud::retail_quad_uv(&mut page);
                 Ok((metrics,page.rgba))
             };
             if let Ok((metrics, rgba))=load() {

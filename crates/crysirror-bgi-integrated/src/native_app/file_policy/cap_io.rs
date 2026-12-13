@@ -299,17 +299,39 @@ impl Roots {
         if aliased.starts_with("bgi-resource/") {
             return Err(denied());
         }
-        if name.replace('\\', "/").starts_with("bgi-resource/") {
-            self.user.create_dir_all(&path)?;
+        // Follow the same save-directory probe as the fd backend. Keep each
+        // created component relative to its parent handle for rollback.
+        let mut created = Vec::new();
+        let mut result = (|| {
+            let mut dir = self.user.try_clone()?;
+            for part in path.components() {
+                let std::path::Component::Normal(name) = part else {
+                    continue;
+                };
+                dir = match dir.open_dir(name) {
+                    Ok(next) => next,
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                        let parent = dir.try_clone()?;
+                        match dir.create_dir(name) {
+                            Ok(()) => created.push((parent, name)),
+                            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+                            Err(e) => return Err(e),
+                        }
+                        dir.open_dir(name)?
+                    }
+                    Err(e) => return Err(e),
+                };
+            }
+            let temp = format!(".ethornell-probe-{}", std::process::id());
+            drop(dir.open_with(&temp, OpenOptions::new().write(true).create_new(true))?);
+            dir.remove_file(temp)
+        })();
+        for (parent, name) in created.into_iter().rev() {
+            if let Err(e) = parent.remove_dir(name) {
+                result = Err(e);
+            }
         }
-        let dir = self.user.open_dir(if path.as_os_str().is_empty() {
-            Path::new(".")
-        } else {
-            &path
-        })?;
-        let temp = format!(".ethornell-probe-{}", std::process::id());
-        drop(dir.open_with(&temp, OpenOptions::new().write(true).create_new(true))?);
-        dir.remove_file(temp)
+        result
     }
     pub fn rename(&self, from: &str, to: &str) -> io::Result<()> {
         self.user.rename(

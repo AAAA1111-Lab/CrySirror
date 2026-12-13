@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Publish Unity AudioSources through the client's mixer. Archive/codec
 //! preparation runs on workers; scene destruction cancels unpublished voices.
+pub(super) mod capture;
 use super::{Engine, Voice, props};
 use anyhow::{Context, Result, ensure};
 use crysirror_audio::fsb5;
@@ -257,7 +258,9 @@ impl Controls {
             "reverse AudioSource playback requires reverse sample transport"
         );
         drop(a);
-        let mut gain = gain;
+        let (group_gain, group_pitch) = super::mixer::levels(e, v)?;
+        let mut gain = gain * group_gain;
+        let rate = rate * group_pitch;
         let mut pan = (0.5 + 0.5 * n("Pan2D", 0.)).clamp(0., 1.);
         let blend = spatial_blend(&f);
         if blend > 0.
@@ -292,11 +295,8 @@ fn spatial_blend(f: &crate::managed::Fields) -> f32 {
 /// linear or custom rolloff (curve over distance / max distance) between
 /// min and max distance; spread narrows the pan. Doppler is not applied.
 fn spatial(e: &Engine, id: i32, f: &crate::managed::Fields) -> Result<Option<(f32, f32)>> {
-    use crate::native::world::Kind;
     let w = e.world()?;
-    let listener = w.order.iter().copied().find(|&c| {
-        w.objects.get(&c).is_some_and(|o| o.class == 81 && matches!(&o.kind, Kind::Component(rc) if rc.fields.bool("m_Enabled").unwrap_or(rc.enabled) && w.active_in_hierarchy(rc.go)))
-    });
+    let listener = active_listener(&w);
     let Some(listener) = listener else { return Ok(None) };
     let lm = w.world_matrix(w.transform_of(w.owner(listener)?)?)?;
     let sm = w.world_matrix(w.transform_of(w.owner(id)?)?)?;
@@ -414,7 +414,10 @@ impl Output {
                 self.channels.swap_remove(i);
                 continue;
             };
-            let settings = Controls::read(e, c.owner, c.level, c.one_shot, v)?;
+            let mut settings = Controls::read(e, c.owner, c.level, c.one_shot, v)?;
+            if e.audio()?.capture.is_some() {
+                settings.gain = 0.;
+            }
             match &mut c.stage {
                 Stage::AwaitClip(id) => match super::loading::state(e, *id)? {
                     1 => {}
@@ -651,4 +654,13 @@ pub(crate) fn decoded_clip_sample(e: &Engine, clip: i32) -> Result<(u32, usize, 
         count += n;
     }
     Ok((decoder.sample_rate(), count, peak))
+}
+
+/// Keep extension lookups and spatial attenuation on the same listener.
+pub(super) fn active_listener(w: &crate::native::world::World) -> Option<i32> {
+    use crate::native::world::Kind;
+    w.component_ids(81).iter().copied().find(|&id| {
+        w.objects.get(&id).is_some_and(|o| matches!(&o.kind, Kind::Component(rc)
+            if rc.fields.bool("m_Enabled").unwrap_or(rc.enabled) && w.active_in_hierarchy(rc.go)))
+    })
 }

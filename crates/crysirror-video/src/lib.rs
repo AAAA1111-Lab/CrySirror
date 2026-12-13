@@ -463,6 +463,7 @@ pub struct Player {
     pub looping: bool,
     time_ms: f64,
     current: Option<Frame>,
+    ordinal: Option<u64>,
     next: Option<Frame>,
     ended: bool,
     /// Bumped whenever the presented frame changes (texture upload key).
@@ -475,6 +476,7 @@ impl Player {
             looping,
             time_ms: 0.,
             current: None,
+            ordinal: None,
             next: None,
             ended: false,
             revision: 0,
@@ -496,6 +498,69 @@ impl Player {
     pub fn frame(&self) -> Option<&Frame> {
         self.current.as_ref()
     }
+    /// Zero-based ordinal of the presented picture, even without nominal FPS.
+    pub fn frame_index(&self) -> Option<u64> {
+        self.ordinal
+    }
+
+    fn restart(&mut self) -> Result<()> {
+        self.stream.rewind()?;
+        let first = self.stream.next_frame()?.context("video empty after rewind")?;
+        self.next = Some(first);
+        self.current = None;
+        self.ordinal = None;
+        self.time_ms = 0.;
+        self.ended = false;
+        self.revision = self.revision.wrapping_add(1);
+        Ok(())
+    }
+
+    /// Decode to a picture ordinal without approximating VFR timestamps.
+    /// An index beyond EOF stops on the last available picture.
+    pub fn seek_frame(&mut self, target: u64) -> Result<()> {
+        if self.ordinal.is_some_and(|i| i > target) {
+            self.restart()?;
+        }
+        while self.ordinal.is_none_or(|i| i < target) {
+            let Some(frame) = self.next.take() else {
+                self.ended = !self.looping;
+                break;
+            };
+            self.time_ms = frame.pts_ms as f64;
+            self.present(frame)?;
+        }
+        if self.ordinal == Some(target) {
+            self.time_ms = self.current.as_ref().unwrap().pts_ms as f64;
+            self.ended = false;
+        }
+        Ok(())
+    }
+
+    fn present(&mut self, frame: Frame) -> Result<()> {
+        self.ordinal = Some(self.ordinal.map_or(0, |i| i + 1));
+        self.current = Some(frame);
+        self.revision = self.revision.wrapping_add(1);
+        self.next = self.stream.next_frame()?;
+        Ok(())
+    }
+
+    /// Seek to an absolute presentation time. Streams without a native
+    /// index decode forward from the start for a backward seek. Do not
+    /// replay a looping stream indefinitely when seeking beyond its end.
+    pub fn seek_ms(&mut self, target: f64) -> Result<()> {
+        ensure!(target.is_finite() && target >= 0., "invalid video seek");
+        if target < self.time_ms || self.ended {
+            self.restart()?;
+        }
+        let looping = std::mem::replace(&mut self.looping, false);
+        let advanced = self.advance(target - self.time_ms);
+        self.looping = looping;
+        if looping && self.ended {
+            self.time_ms = self.current.as_ref().map_or(0., |f| f.pts_ms as f64);
+            self.ended = false;
+        }
+        advanced
+    }
     pub fn advance(&mut self, dt_ms: f64) -> Result<()> {
         ensure!(dt_ms.is_finite() && dt_ms >= 0., "invalid video time step");
         if self.ended {
@@ -505,9 +570,7 @@ impl Player {
         loop {
             match self.next.take() {
                 Some(f) if (f.pts_ms as f64) <= self.time_ms => {
-                    self.current = Some(f);
-                    self.revision += 1;
-                    self.next = self.stream.next_frame()?;
+                    self.present(f)?;
                 }
                 Some(f) => {
                     self.next = Some(f);
@@ -516,6 +579,7 @@ impl Player {
                 None if self.looping => {
                     let duration = self.current.as_ref().map_or(0., |c| c.pts_ms as f64) + 1.;
                     self.stream.rewind()?;
+                    self.ordinal = None;
                     self.time_ms = (self.time_ms - duration).max(0.);
                     self.next = self.stream.next_frame()?;
                     if self.next.is_none() {

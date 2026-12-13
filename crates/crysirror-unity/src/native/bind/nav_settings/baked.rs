@@ -406,6 +406,11 @@ pub(super) struct Crossing {
     pub exit_corner:usize,
 }
 
+pub(super) fn active_link_mask(e: &Engine, handle: i32) -> R<u32> {
+    Ok(data(e)?.baked.links.get(&handle).filter(|l| l.active)
+        .map_or(0, |l| 1u32.checked_shl(l.area).unwrap_or(0)))
+}
+
 pub(super) fn link_status(e: &Engine, handle: i32) -> R<Option<(bool, i32)>> {
     Ok(data(e)?
         .baked

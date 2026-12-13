@@ -3,7 +3,7 @@
 //! bags behind `m_Ptr`. Accessors are enumerated from the shipped
 //! IMGUIModule's internal calls, so every getter returns the stored value or
 //! the property type's default.
-mod draw;
+pub(crate) mod draw;
 mod event;
 mod font;
 mod style;
@@ -22,6 +22,7 @@ use std::collections::HashMap;
 
 #[derive(Default)]
 pub(crate) struct Bags {
+    painters: HashMap<isize, &'static str>,
     values: HashMap<(isize, String), (Value, Option<RootedObject>)>,
     offsets: HashMap<(isize, i32), isize>,
     states: HashMap<(isize, i32), isize>,

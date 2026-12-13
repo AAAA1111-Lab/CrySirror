@@ -165,6 +165,7 @@ pub(crate) struct ProgramRenderer {
     pipelines: HashMap<u64, wgpu::RenderPipeline>,
     instances: HashMap<u64, Instance>,
     images: HashMap<String, wgpu::TextureView>,
+    cubes: HashMap<String, wgpu::TextureView>,
     fallbacks: HashMap<String, wgpu::TextureView>,
     /// This frame's draws: (queue, instance key).
     frame: Vec<(u16, u64)>,
@@ -298,6 +299,7 @@ fn attribute_format(f: program::AttributeFormat) -> wgpu::VertexFormat {
     }
 }
 
+mod cube;
 impl ProgramRenderer {
     fn package(&mut self, gpu: &Gpu, assets: &mut Assets, client: u32, asset: &str) -> Result<Arc<Package>> {
         let key = format!("{client}@{}:{asset}", assets.revision(ClientId(client)));
@@ -501,6 +503,9 @@ impl ProgramRenderer {
             }
         }
         self.instances.retain(|k, _| live.contains(k));
+        // Keep large cube chains only while a draw binds their views.
+        self.cubes.retain(|_, view| self.instances.values().any(|instance|
+            instance.views.values().any(|v| v == &*view)));
         self.frame.sort_by_key(|&(q, k)| (q, k));
         Ok(errors)
     }
@@ -547,6 +552,7 @@ impl ProgramRenderer {
                     }
                     let view = match t.and_then(|t| t.image.as_ref().map(|i| (i, t.srgb, t.bottom_up))) {
                         Some((image, srgb, bottom_up)) if dim == TextureKind::D2 && sample == TextureSample::Float => self.image(gpu, assets, client, image, srgb, bottom_up)?,
+                        Some((image, srgb, _)) if dim == TextureKind::Cube && sample == TextureSample::Float => self.cube(gpu, assets, client, image, srgb)?,
                         _ => self.fallback(gpu, dim, sample, t.map_or([0., 0., 0., 1.], |t| t.fallback)),
                     };
                     views.insert((group, binding), view);

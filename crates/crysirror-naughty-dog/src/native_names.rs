@@ -473,6 +473,7 @@ pub const NATIVES: &[(&str, u32)] = &[
     ("player-disable-jump", 0x672fe4),
     ("player-disable-jump-away-from-edge", 0x6739f8),
     ("player-disable-jump-from-edge", 0x672214),
+    ("player-disable-ledge-grab", 0x671fbc),
     ("player-disable-melee", 0x672e04),
     ("player-disable-roll", 0x671f44),
     ("player-edge-character-relative-controls", 0x672804),

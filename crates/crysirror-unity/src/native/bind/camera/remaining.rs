@@ -106,18 +106,16 @@ fn motion(e: &Engine, id: i32) -> R<(Mat4, Vec3)> {
     Ok((m.previous, m.velocity))
 }
 
-/// Ray origin and direction of a managed Ray (by reference or value).
-fn ray(e: &Engine, vm: &mut Runtime, v: &Value) -> R<(Vec3, Vec3)> {
-    let f = e.layouts.read(vm, "UnityEngine.Ray", v)?;
-    Ok((Vec3::new(f[0], f[1], f[2]), Vec3::new(f[3], f[4], f[5])))
-}
-
 fn raycast_try(e: &Engine, vm: &mut Runtime, r: &Value, distance: &Value, mask: &Value, two_d: bool) -> R<Option<Value>> {
-    let (origin, direction) = ray(e, vm, r)?;
+    // Ray contains two nested Vector3 values, not six scalar fields.
+    let (origin, direction) = crate::native::bind::physics::ray(e, vm, r)?;
+    if direction.length_squared() == 0. || !direction.is_finite() {
+        return Ok(Some(Value::Null));
+    }
     let distance = f32_arg(distance)?;
     let mask = mask.as_i32()?;
     let hit = if two_d {
-        crate::native::bind::physics2d::first_hit(e, origin.truncate(), direction.truncate(), distance, mask)?
+        crate::native::bind::physics2d::first_hit(e, origin, direction, distance, mask)?
     } else {
         crate::native::bind::physics::first_hit(e, vm, origin, direction.normalize_or_zero(), distance, mask)?
     };
@@ -287,10 +285,23 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
     });
 
     // ---- OnMouse picking ----
-    on(vm, e, C, &["RaycastTry_Injected"], 3, false, |e, vm, a| raycast_try(e, vm, &a[1], &a[2], &a[3], false));
-    on(vm, e, C, &["INTERNAL_CALL_RaycastTry"], 4, true, |e, vm, a| raycast_try(e, vm, &a[1], &a[2], &a[3], false));
-    on(vm, e, C, &["RaycastTry2D_Injected"], 3, false, |e, vm, a| raycast_try(e, vm, &a[1], &a[2], &a[3], true));
-    on(vm, e, C, &["INTERNAL_CALL_RaycastTry2D"], 4, true, |e, vm, a| raycast_try(e, vm, &a[1], &a[2], &a[3], true));
+    // 2017 static Camera internal call, 2018 Camera instance call,
+    // 2019 static InputLegacyModule helper. In each case a[0] is the camera.
+    for (injected, legacy, two_d) in [
+        ("RaycastTry_Injected", "INTERNAL_CALL_RaycastTry", false),
+        ("RaycastTry2D_Injected", "INTERNAL_CALL_RaycastTry2D", true),
+    ] {
+        for (ty, name, arity, is_static) in [
+            (C, legacy, 4, true),
+            (C, injected, 3, false),
+            ("UnityEngine.CameraRaycastHelper", injected, 4, true),
+        ] {
+            on(vm, e, ty, &[name], arity, is_static, move |e, vm, a| {
+                camera_id(e, &a[0])?;
+                raycast_try(e, vm, &a[1], &a[2], &a[3], two_d)
+            });
+        }
+    }
 
     // ---- Legacy (2017) forms ----
     on(vm, e, C, &["INTERNAL_CALL_ResetAspect"], 1, true, |e, _, a| {

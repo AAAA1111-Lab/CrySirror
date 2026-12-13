@@ -144,6 +144,9 @@ pub(crate) enum NativeValue {
     Gradient(GradientData),
     Offset([i32; 4]),
     Style(Fields),
+    Event(super::vfx::Attributes),
+    Spawner(super::vfx::spawner::State),
+    Expressions(super::vfx::spawner::Expressions),
     /// A MaterialPropertyBlock's values.
     Block(crate::native::gfx::MaterialData),
 }
@@ -176,7 +179,7 @@ impl Engine {
     }
 }
 
-fn ptr(vm: &mut Runtime, this: &Value) -> R<isize> {
+pub(super) fn ptr(vm: &mut Runtime, this: &Value) -> R<isize> {
     match vm.get_field(this.as_object()?, "m_Ptr")? {
         Value::NativeInt(p) => Ok(p),
         Value::I64(p) => Ok(p as isize),

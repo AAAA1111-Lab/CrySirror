@@ -7,6 +7,7 @@
 //! `(x, y)` plus the eight adjustment offsets; scaling and rotation happen
 //! around the origin plus the "rep origin".
 
+use crysirror_image::g00::Region;
 use std::rc::Rc;
 
 use crate::vm::gan::Gan;
@@ -187,7 +188,49 @@ impl Default for ObjectParams {
     }
 }
 
+// Shared by layer projection and child hit testing (siglus_rs 265ea55c).
+pub(crate) struct PatternGeometry {
+    pub region: Region,
+    pub pivot: (i32, i32),
+    pub dest: (i32, i32),
+    pub scale: (f64, f64),
+}
+
 impl ObjectParams {
+    pub(crate) fn pattern_geometry(
+        &self,
+        mut region: Region,
+        position: (i32, i32),
+        pattern_origin: (i32, i32),
+        parent_scale: (f64, f64),
+    ) -> PatternGeometry {
+        if let Some(own) = self.own_clip {
+            region.x1 = (region.x1 + own.x).max(region.x1);
+            region.y1 = (region.y1 + own.y).max(region.y1);
+            region.x2 = region.x2.min(region.x1 + own.w - 1);
+            region.y2 = region.y2.min(region.y1 + own.h - 1);
+        }
+        let anchor = if self.origin != (0, 0) {
+            self.origin
+        } else {
+            pattern_origin
+        };
+        let (sx, sy) = self.scale();
+        let scale = (sx * parent_scale.0, sy * parent_scale.1);
+        let pivot = (anchor.0 + self.rep_origin.0, anchor.1 + self.rep_origin.1);
+        // The pivot lands at position + pivot - anchor (upstream `dest`).
+        let dest = (
+            position.0 + pivot.0 - anchor.0,
+            position.1 + pivot.1 - anchor.1,
+        );
+        PatternGeometry {
+            region,
+            pivot,
+            dest,
+            scale,
+        }
+    }
+
     pub fn adjust_sum(&self) -> (i32, i32) {
         (
             self.adjust_x.iter().sum(),
@@ -777,7 +820,11 @@ impl Object {
     }
 
     /// Size of the current pattern (for `objGetDims`).
-    pub fn dimensions(&self, now: u64, text_size: &dyn Fn(&TextParams) -> (i32, i32)) -> (i32, i32) {
+    pub fn dimensions(
+        &self,
+        now: u64,
+        text_size: &dyn Fn(&TextParams) -> (i32, i32),
+    ) -> (i32, i32) {
         let (scale_x, scale_y) = self.params.scale();
         let (w, h) = match self.data.as_ref() {
             Some(ObjectData::File { image, .. } | ObjectData::Gan { image, .. }) => {
@@ -785,9 +832,7 @@ impl Object {
                 let region = image.region(pattern);
                 (region.width(), region.height())
             }
-            Some(ObjectData::Text) => {
-                text_size(&self.params.text)
-            }
+            Some(ObjectData::Text) => text_size(&self.params.text),
             Some(ObjectData::Rect(rect)) => (rect.w, rect.h),
             Some(ObjectData::Digits { image, .. } | ObjectData::Drift { image, .. }) => {
                 let region = image.region(0);
@@ -830,6 +875,61 @@ impl Object {
         let y = f64::from(p.y + ay + offset.1 + pivot.1 - anchor.1) - f64::from(pivot.1) * sy;
         Rect::new(x.round() as i32, y.round() as i32, w, h)
     }
+    // Normal art fixes the hit area even when hover/press use different patterns.
+    pub(crate) fn child_button_bounds(
+        &self,
+        now: u64,
+        text_size: &dyn Fn(&TextParams) -> (i32, i32),
+        screen: Rect,
+        parent: &ObjectParams,
+    ) -> Rect {
+        use crysirror_image::surface::{Rect as ImageRect, Transform};
+        let (ax, ay) = parent.adjust_sum();
+        let (px, py) = (parent.x + ax, parent.y + ay);
+        let p = &self.params;
+        let mut clip = p.clip.unwrap_or(screen).intersect(&screen);
+        if let Some(own) = parent.own_clip {
+            clip = clip.intersect(&Rect::new(px + own.x, py + own.y, own.w, own.h));
+        }
+        let (region, offset) = match self.data.as_ref() {
+            Some(ObjectData::File { image, .. } | ObjectData::Gan { image, .. }) => {
+                let (pattern, offset, _) = self.current_frame(now);
+                if pattern < 0 {
+                    return Rect::new(0, 0, 0, 0);
+                }
+                (image.region(pattern), offset)
+            }
+            Some(ObjectData::Text) => {
+                let (w, h) = text_size(&p.text);
+                (Region::full(w, h), (0, 0))
+            }
+            _ => return self.bounds(now, text_size, (px, py)).intersect(&clip),
+        };
+        let (ax, ay) = p.adjust_sum();
+        let pos = (px + p.x + ax + offset.0, py + p.y + ay + offset.1);
+        let PatternGeometry {
+            region,
+            pivot,
+            dest,
+            scale,
+        } = p.pattern_geometry(
+            region,
+            pos,
+            (region.origin_x, region.origin_y),
+            parent.scale(),
+        );
+        if region.width() <= 0 || region.height() <= 0 {
+            return Rect::new(0, 0, 0, 0);
+        }
+        let transform = Transform::new(
+            (pivot.0.into(), pivot.1.into()),
+            (dest.0.into(), dest.1.into()),
+            f64::from(p.rotation) / 10.0,
+            scale,
+        );
+        let r = transform.bounds(ImageRect::new(0, 0, region.width(), region.height()));
+        Rect::new(r.x, r.y, r.w, r.h).intersect(&clip)
+    }
 }
 
 pub fn digit_patterns(d: &DigitParams) -> Vec<i32> {
@@ -865,4 +965,3 @@ pub fn digit_patterns(d: &DigitParams) -> Vec<i32> {
     out.extend(digits);
     out
 }
-

@@ -336,20 +336,8 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
 
     // ---- SortingGroup settings ----
     const SG: &str = "UnityEngine.Rendering.SortingGroup";
-    props::table(vm, e, SG, &[("sortingLayerID", "m_SortingLayerID", P::Int(0)), ("sortingOrder", "m_SortingOrder", P::Int(0))]);
-    on(vm, e, SG, &["get_sortingLayerName"], 0, false, |e, vm, a| {
-        let id = props::get_num(e, me(e, a)?, "m_SortingLayerID", 0.0)? as i64;
-        let name = if id == 0 { "Default".to_owned() } else { e.sorting_layers.iter().find(|(_, u)| i64::from(*u) == id).map_or("<unknown layer>".into(), |(n, _)| n.clone()) };
-        e.string(vm, &name)
-    });
-    on(vm, e, SG, &["set_sortingLayerName"], 1, false, |e, vm, a| {
-        let id = me(e, a)?;
-        let name = if a[1].is_null() { String::new() } else { crate::native::text(vm, &a[1])? };
-        let layer = e.sorting_layers.iter().find(|(n, _)| *n == name).map_or(0, |(_, u)| *u);
-        props::update_fields(e, id, |f| props::set_field(f, "m_SortingLayerID", managed::Value::Int(i64::from(layer))))?;
-        Ok(None)
-    });
-    on(vm, e, SG, &["UpdateAllSortingGroups"], 0, true, |_, _, _| Ok(None));
+    super::misc_core::bind_sorting(vm, e, SG);
+    on(vm, e, SG, &["UpdateAllSortingGroups"], 0, true, |e, _, _| { super::sorting::refresh(e)?; Ok(None) });
 
     // ---- AvatarMask: body parts (m_Mask) and transform paths (m_Elements) ----
     const AM: &str = "UnityEngine.AvatarMask";

@@ -1,0 +1,830 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Unity 2019.4 VFX Graph value ABI. Exposed expression indices live in
+//! the asset. The component owns named overrides; event payloads own
+//! independent copies of the CPU layout. Callback dispatch lives in spawner.
+use super::{
+    on, props,
+    values::{self, NativeValue},
+};
+use crate::managed::{Fields, Value as Field};
+use crate::native::{
+    Engine, R, Shared, host,
+    math::{bool_arg, boolean, f32_arg},
+};
+use crysirror_dotnet::clr::{Runtime, Value};
+use std::collections::HashMap;
+
+mod resources;
+pub(crate) mod spawner;
+const FX: &str = "UnityEngine.VFX.VisualEffect";
+const EVENT: &str = "UnityEngine.VFX.VFXEventAttribute";
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(i32)]
+enum Ty {
+    Float = 1,
+    V2 = 2,
+    V3 = 3,
+    V4 = 4,
+    Int = 5,
+    UInt = 6,
+    Matrix = 12,
+    Bool = 17,
+}
+const TYPES: [Ty; 8] = [
+    Ty::Float,
+    Ty::V2,
+    Ty::V3,
+    Ty::V4,
+    Ty::Int,
+    Ty::UInt,
+    Ty::Matrix,
+    Ty::Bool,
+];
+
+impl Ty {
+    fn api(self) -> &'static str {
+        match self {
+            Self::Float => "Float",
+            Self::V2 => "Vector2",
+            Self::V3 => "Vector3",
+            Self::V4 => "Vector4",
+            Self::Matrix => "Matrix4x4",
+            Self::Int => "Int",
+            Self::UInt => "UInt",
+            Self::Bool => "Bool",
+        }
+    }
+    fn field(self) -> &'static str {
+        match self {
+            Self::Float => "m_Float",
+            Self::V2 => "m_Vector2f",
+            Self::V3 => "m_Vector3f",
+            Self::V4 => "m_Vector4f",
+            Self::Matrix => "m_Matrix4x4f",
+            Self::Int => "m_Int",
+            Self::UInt => "m_Uint",
+            Self::Bool => "m_Bool",
+        }
+    }
+    fn words(self) -> usize {
+        match self {
+            Self::V2 => 2,
+            Self::V3 => 3,
+            Self::V4 => 4,
+            Self::Matrix => 16,
+            _ => 1,
+        }
+    }
+    fn read(self, e: &Engine, vm: &mut Runtime, v: &Value) -> R<Field> {
+        Ok(match self {
+            Self::Float => Field::Float(f32_arg(v)? as f64),
+            Self::Bool => Field::Bool(bool_arg(v)?),
+            Self::Int => Field::Int(i64::from(v.as_i32()?)),
+            Self::UInt => Field::Int(i64::from(v.as_i32()? as u32)),
+            _ => Field::Floats(
+                e.layouts
+                    .read(vm, &format!("UnityEngine.{}", self.api()), v)?,
+            ),
+        })
+    }
+    fn output(self, e: &Engine, vm: &mut Runtime, v: &Field, args: &[Value]) -> R<Option<Value>> {
+        let number = || props::num(Some(v)).ok_or_else(|| host("VFX scalar property type"));
+        Ok(match self {
+            Self::Float => Some(Value::F32(number()? as f32)),
+            Self::Bool => boolean(number()? != 0.),
+            Self::Int | Self::UInt => Some(Value::I32(number()? as i64 as i32)),
+            Self::Matrix if matches!(v, Field::Struct(_)) => {
+                // Serialized e00,e01,... are rows. The managed Matrix4x4
+                // fields and runtime overrides use column-major order.
+                let Field::Struct(matrix) = v else {
+                    unreachable!()
+                };
+                let mut values = [0.; 16];
+                for i in 0..4 {
+                    for j in 0..4 {
+                        values[j * 4 + i] = matrix
+                            .float(&format!("e{i}{j}"))
+                            .ok_or_else(|| host("malformed VFX matrix"))?
+                            as f32;
+                    }
+                }
+                e.layouts
+                    .write(vm, "UnityEngine.Matrix4x4", &args[2], &values)?;
+                None
+            }
+            _ => {
+                let f = props::floats(Some(v), self.words())
+                    .filter(|v| v.len() == self.words())
+                    .ok_or_else(|| host("VFX vector property type"))?;
+                e.layouts
+                    .write(vm, &format!("UnityEngine.{}", self.api()), &args[2], &f)?;
+                None
+            }
+        })
+    }
+    fn initial(self, data: &[u32]) -> Field {
+        match self {
+            Self::Float => Field::Float(f32::from_bits(data[0]) as f64),
+            Self::Int => Field::Int(i64::from(data[0] as i32)),
+            Self::UInt => Field::Int(i64::from(data[0])),
+            Self::Bool => Field::Bool(data[0] != 0),
+            _ => Field::Floats(data.iter().copied().map(f32::from_bits).collect()),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Attributes {
+    asset: Option<i32>,
+    values: HashMap<i32, (Ty, Field)>,
+}
+
+fn records<'a>(f: &'a Fields, k: &str) -> impl Iterator<Item = &'a Fields> {
+    f.array(k).unwrap_or_default().iter().filter_map(|v| {
+        if let Field::Struct(f) = v {
+            Some(f)
+        } else {
+            None
+        }
+    })
+}
+
+fn defaults(infos: &Fields, name: &str, field: &str) -> Option<Field> {
+    let index = records(infos, "m_ExposedExpressions")
+        .find(|v| v.string("nameId") == Some(name))?
+        .int("index")?;
+    let group = infos.fields("m_PropertySheet")?.fields(field)?;
+    records(group, "m_Array")
+        .find(|v| v.int("m_ExpressionIndex") == Some(index))?
+        .get("m_Value")
+        .cloned()
+}
+
+fn fetch(
+    e: &Engine,
+    vm: &mut Runtime,
+    id: i32,
+    key: i32,
+    field: &str,
+) -> R<Option<(Field, Option<usize>)>> {
+    let Some(asset) = props::object_id(e, vm, id, "m_Asset")? else {
+        return Ok(None);
+    };
+    let name = e.gfx()?.property_name(key);
+    let Some(default) = props::with_fields(e, asset, |f, file| {
+        Some((defaults(f.fields("m_Infos")?, &name, field)?, file))
+    })?
+    else {
+        return Ok(None);
+    };
+    let value = props::with_fields(e, id, |f, file| {
+        let group = f.fields("m_PropertySheet")?.fields(field)?;
+        let row = records(group, "m_Array")
+            .find(|v| v.string("m_Name") == Some(&name) && v.bool("m_Overridden") == Some(true))?;
+        Some((row.get("m_Value")?.clone(), file))
+    })?;
+    Ok(Some(value.unwrap_or(default)))
+}
+
+fn component_value(e: &Engine, vm: &mut Runtime, id: i32, key: i32, ty: Ty) -> R<Option<Field>> {
+    Ok(fetch(e, vm, id, key, ty.field())?.map(|v| v.0))
+}
+
+fn get_mut<'a>(f: &'a mut Fields, name: &str) -> Option<&'a mut Field> {
+    f.0.iter_mut().find(|(k, _)| k == name).map(|(_, v)| v)
+}
+
+fn override_field(e: &Engine, id: i32, key: i32, field: &str, value: Field) -> R<()> {
+    let name = e.gfx()?.property_name(key);
+    let mut written = false;
+    props::update_fields(e, id, |f| {
+        let path = format!("m_PropertySheet.{field}.m_Array");
+        if props::field(f, &path).is_none() {
+            props::set_field(f, &path, Field::Array(vec![]))
+        }
+        let Some(Field::Struct(sheet)) = get_mut(f, "m_PropertySheet") else {
+            return;
+        };
+        let Some(Field::Struct(group)) = get_mut(sheet, field) else {
+            return;
+        };
+        let Some(Field::Array(rows)) = get_mut(group, "m_Array") else {
+            return;
+        };
+        if let Some(row) = rows.iter_mut().find_map(|v| match v {
+            Field::Struct(f) if f.string("m_Name") == Some(&name) => Some(f),
+            _ => None,
+        }) {
+            props::set_field(row, "m_Overridden", Field::Bool(true));
+            props::set_field(row, "m_Value", value)
+        } else {
+            rows.push(Field::Struct(Fields(vec![
+                ("m_Name".into(), Field::String(name)),
+                ("m_Value".into(), value),
+                ("m_Overridden".into(), Field::Bool(true)),
+            ])));
+        }
+        written = true;
+    })?;
+    if !written {
+        return Err(host(format!("invalid VFX override array {field}")));
+    }
+    Ok(())
+}
+
+fn with_event<T>(e: &Engine, p: isize, callback: impl FnOnce(&mut Attributes) -> R<T>) -> R<T> {
+    let mut native = e.natives.lock().map_err(|_| host("native value lock"))?;
+    let Some(NativeValue::Event(payload)) = native.0.get_mut(&p) else {
+        return Err(host("invalid or released VFX event"));
+    };
+    callback(payload)
+}
+
+fn event(e: &Engine, p: isize) -> R<Attributes> {
+    match e.native_get(p)? {
+        NativeValue::Event(event) => Ok(event),
+        _ => Err(host("not a VFX event payload")),
+    }
+}
+
+// Only accept an unambiguous single-record event layout. A graph may
+// contain unrelated CPU buffers. Never treat GPU particle data as events.
+fn from_asset(e: &Engine, asset: i32) -> R<Attributes> {
+    let buffers = props::with_fields(e, asset, |f, _| {
+        let infos = f
+            .fields("m_Infos")
+            .ok_or_else(|| host("missing VisualEffectInfo"))?;
+        Ok::<_, crysirror_dotnet::clr::Error>(
+            records(infos, "m_CPUBuffers")
+                .filter(|b| records(b, "layout").any(|l| l.string("name") == Some("spawnCount")))
+                .cloned()
+                .collect::<Vec<_>>(),
+        )
+    })??;
+    let [buffer] = buffers.as_slice() else {
+        return Err(host("expected one VFX event CPU layout with spawnCount"));
+    };
+    let words = buffer
+        .fields("initialData")
+        .and_then(|f| f.array("data"))
+        .ok_or_else(|| host("no VFX initial data"))?;
+    let mut payload = Attributes {
+        asset: Some(asset),
+        ..Default::default()
+    };
+    for entry in records(buffer, "layout") {
+        let name = entry
+            .string("name")
+            .ok_or_else(|| host("VFX layout missing name"))?;
+        let ty = TYPES
+            .into_iter()
+            .find(|t| entry.int("type") == Some(*t as i64))
+            .ok_or_else(|| host(format!("unsupported VFX event type for {name}")))?;
+        let offset = entry
+            .fields("offset")
+            .ok_or_else(|| host("VFX layout missing offset"))?;
+        if offset.int("bucket") != Some(0) || offset.int("structure") != Some(0) {
+            return Err(host("non-flat VFX CPU buffer layout"));
+        }
+        let start = offset
+            .int("element")
+            .and_then(|v| usize::try_from(v).ok())
+            .ok_or_else(|| host("invalid event offset"))?;
+        let mut data = [0u32; 16];
+        for (i, word) in data[..ty.words()].iter_mut().enumerate() {
+            let Some(Field::Int(bits)) = start.checked_add(i).and_then(|i| words.get(i)) else {
+                return Err(host("missing VFX event initial word"));
+            };
+            *word = *bits as u32;
+        }
+        let key = e.gfx()?.property_id(name);
+        if payload
+            .values
+            .insert(key, (ty, ty.initial(&data[..ty.words()])))
+            .is_some()
+        {
+            return Err(host("duplicate VFX event attribute"));
+        }
+    }
+    Ok(payload)
+}
+
+fn value(
+    e: &Engine,
+    vm: &mut Runtime,
+    obj: &Value,
+    key: i32,
+    ty: Ty,
+    is_event: bool,
+) -> R<Option<Field>> {
+    if is_event {
+        let p = values::ptr(vm, obj)?;
+        with_event(e, p, |event| {
+            Ok(event
+                .values
+                .get(&key)
+                .filter(|v| v.0 == ty)
+                .map(|v| v.1.clone()))
+        })
+    } else {
+        let id = e.world()?.id(obj)?;
+        component_value(e, vm, id, key, ty)
+    }
+}
+
+pub(super) fn install(vm: &mut Runtime, e: &Shared) {
+    if !e.unity_version.starts_with("2019.4.") {
+        return;
+    }
+    resources::install(vm, e);
+    spawner::install(vm, e);
+    props::table(
+        vm,
+        e,
+        FX,
+        &[
+            ("visualEffectAsset", "m_Asset", props::P::Object),
+            ("resetSeedOnPlay", "m_ResetSeedOnPlay", props::P::Bool(true)),
+        ],
+    );
+    on(vm, e, FX, &["get_startSeed"], 0, false, |e, _, a| {
+        let id = e.world()?.id(&a[0])?;
+        Ok(Some(Value::I32(props::with_fields(e, id, |f, _| {
+            f.int("m_StartSeed").unwrap_or(0) as i32
+        })?)))
+    });
+    on(vm, e, FX, &["set_startSeed"], 1, false, |e, _, a| {
+        let id = e.world()?.id(&a[0])?;
+        let seed = a[1].as_i32()? as u32;
+        props::update_fields(e, id, |f| {
+            props::set_field(f, "m_StartSeed", Field::Int(seed as i64))
+        })?;
+        Ok(None)
+    });
+    for (get, set, by_id) in [
+        ("get_initialEventName", "set_initialEventName", false),
+        ("get_initialEventID", "set_initialEventID", true),
+    ] {
+        on(vm, e, FX, &[get], 0, false, move |e, vm, a| {
+            let id = e.world()?.id(&a[0])?;
+            let overridden = props::with_fields(e, id, |f, _| {
+                if f.bool("m_InitialEventNameOverriden")? {
+                    f.string("m_InitialEventName").map(str::to_owned)
+                } else {
+                    None
+                }
+            })?;
+            let name = if let Some(value) = overridden {
+                value
+            } else if let Some(asset) = props::object_id(e, vm, id, "m_Asset")? {
+                props::with_fields(e, asset, |f, _| {
+                    f.fields("m_Infos")
+                        .and_then(|f| f.string("m_InitialEventName"))
+                        .unwrap_or("OnPlay")
+                        .to_owned()
+                })?
+            } else {
+                "OnPlay".into()
+            };
+            if by_id {
+                Ok(Some(Value::I32(e.gfx()?.property_id(&name))))
+            } else {
+                e.string(vm, &name)
+            }
+        });
+        on(vm, e, FX, &[set], 1, false, move |e, vm, a| {
+            let id = e.world()?.id(&a[0])?;
+            let name = if by_id {
+                let key = a[1].as_i32()?;
+                let name = e.gfx()?.property_name(key);
+                if name.is_empty() {
+                    return Err(host(format!("unknown VFX event ID {key}")));
+                }
+                name
+            } else {
+                crate::native::text(vm, &a[1])?
+            };
+            props::update_fields(e, id, |f| {
+                props::set_field(f, "m_InitialEventNameOverriden", Field::Bool(true));
+                props::set_field(f, "m_InitialEventName", Field::String(name));
+            })?;
+            Ok(None)
+        });
+    }
+    on(vm, e, FX, &["ResetOverride"], 1, false, |e, _, a| {
+        let id = e.world()?.id(&a[0])?;
+        let name = e.gfx()?.property_name(a[1].as_i32()?);
+        props::update_fields(e, id, |f| {
+            let Some(Field::Struct(sheet)) = get_mut(f, "m_PropertySheet") else {
+                return;
+            };
+            for (_, group) in &mut sheet.0 {
+                let Field::Struct(group) = group else {
+                    continue;
+                };
+                let Some(Field::Array(rows)) = get_mut(group, "m_Array") else {
+                    continue;
+                };
+                for row in rows {
+                    if let Field::Struct(row) = row
+                        && row.string("m_Name") == Some(&name)
+                    {
+                        props::set_field(row, "m_Overridden", Field::Bool(false))
+                    }
+                }
+            }
+        })?;
+        Ok(None)
+    });
+    on(vm, e, EVENT, &["Internal_Create"], 0, true, |e, _, _| {
+        Ok(Some(Value::NativeInt(
+            e.native_new(NativeValue::Event(Attributes::default()))?,
+        )))
+    });
+    on(vm, e, EVENT, &["Internal_Destroy"], 1, true, |e, _, a| {
+        let p = a[0].as_native_int()?;
+        event(e, p)?;
+        e.native_drop(p);
+        Ok(None)
+    });
+    on(
+        vm,
+        e,
+        EVENT,
+        &["Internal_InitFromAsset"],
+        1,
+        false,
+        |e, vm, a| {
+            let p = values::ptr(vm, &a[0])?;
+            event(e, p)?;
+            let asset = e.world()?.id(&a[1])?;
+            e.native_set(p, NativeValue::Event(from_asset(e, asset)?))?;
+            Ok(None)
+        },
+    );
+    for (method, init) in [
+        ("Internal_InitFromEventAttribute", true),
+        ("CopyValuesFrom", false),
+    ] {
+        on(vm, e, EVENT, &[method], 1, false, move |e, vm, a| {
+            let p = values::ptr(vm, &a[0])?;
+            let mut dst = event(e, p)?;
+            let src = event(e, values::ptr(vm, &a[1])?)?;
+            if init {
+                // This wrapper was allocated by the managed copy constructor.
+                // Release only calls Internal_Destroy for owning wrappers.
+                vm.set_field(a[0].as_object()?, "m_Owner", Value::I32(1))?;
+            }
+            if init || dst.asset == src.asset {
+                dst = src
+            } else {
+                for (key, (ty, v)) in src.values {
+                    if let Some((dt, dv)) = dst.values.get_mut(&key)
+                        && *dt == ty
+                    {
+                        *dv = v
+                    }
+                }
+            }
+            e.native_set(p, NativeValue::Event(dst))?;
+            Ok(None)
+        });
+    }
+    for (owner, is_event) in [(FX, false), (EVENT, true)] {
+        for ty in TYPES {
+            let suffix = if is_event && ty == Ty::UInt {
+                "Uint"
+            } else {
+                ty.api()
+            };
+            let injected = if ty.words() > 1 { "_Injected" } else { "" };
+            on(
+                vm,
+                e,
+                owner,
+                &[&format!("Has{suffix}")],
+                1,
+                false,
+                move |e, vm, a| {
+                    Ok(boolean(
+                        value(e, vm, &a[0], a[1].as_i32()?, ty, is_event)?.is_some(),
+                    ))
+                },
+            );
+            on(
+                vm,
+                e,
+                owner,
+                &[&format!("Get{suffix}{injected}")],
+                if ty.words() > 1 { 2 } else { 1 },
+                false,
+                move |e, vm, a| {
+                    let key = a[1].as_i32()?;
+                    let v = value(e, vm, &a[0], key, ty, is_event)?
+                        .ok_or_else(|| host(format!("missing VFX {ty:?} property {key}")))?;
+                    ty.output(e, vm, &v, a)
+                },
+            );
+            on(
+                vm,
+                e,
+                owner,
+                &[&format!("Set{suffix}{injected}")],
+                2,
+                false,
+                move |e, vm, a| {
+                    let key = a[1].as_i32()?;
+                    let v = ty.read(e, vm, &a[2])?;
+                    if is_event {
+                        let p = values::ptr(vm, &a[0])?;
+                        with_event(e, p, |dst| {
+                            let Some((_, target)) = dst.values.get_mut(&key).filter(|v| v.0 == ty)
+                            else {
+                                return Err(host(format!(
+                                    "missing VFX event {ty:?} property {key}"
+                                )));
+                            };
+                            *target = v;
+                            Ok(())
+                        })?;
+                    } else {
+                        let id = e.world()?.id(&a[0])?;
+                        if component_value(e, vm, id, key, ty)?.is_none() {
+                            return Err(host(format!("missing VFX {ty:?} property {key}")));
+                        }
+                        override_field(e, id, key, ty.field(), v)?
+                    }
+                    Ok(None)
+                },
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::native::{bind, session};
+    fn fields<const N: usize>(rows: [(&str, Field); N]) -> Fields {
+        Fields(rows.into_iter().map(|(k, v)| (k.into(), v)).collect())
+    }
+    fn record<const N: usize>(rows: [(&str, Field); N]) -> Field {
+        Field::Struct(fields(rows))
+    }
+    fn asset(tex: i32, mesh: i32) -> Fields {
+        let mut exposed = vec![];
+        let mut sheet = Fields::default();
+        let mut layout = vec![];
+        let mut words = vec![];
+        for (i, (ty, name)) in TYPES
+            .into_iter()
+            .zip([
+                "spawnCount",
+                "uv",
+                "position",
+                "tint",
+                "index",
+                "mask",
+                "matrix",
+                "flag",
+            ])
+            .enumerate()
+        {
+            let index = Field::Int(41 - i as i64);
+            let key = Field::String(name.into());
+            exposed.push(record([("index", index.clone()), ("nameId", key.clone())]));
+            let val = if ty == Ty::Matrix {
+                Field::Struct(Fields(
+                    (0..16)
+                        .map(|n| (format!("e{}{}", n / 4, n % 4), Field::Float(n as f64)))
+                        .collect(),
+                ))
+            } else if ty == Ty::Float {
+                Field::Float(5.)
+            } else {
+                ty.initial(&[0; 16][..ty.words()])
+            };
+            sheet.0.push((
+                ty.field().into(),
+                record([(
+                    "m_Array",
+                    Field::Array(vec![record([
+                        ("m_ExpressionIndex", index),
+                        ("m_Value", val),
+                    ])]),
+                )]),
+            ));
+            layout.push(record([
+                ("type", Field::Int(ty as i64)),
+                ("name", key),
+                (
+                    "offset",
+                    record([
+                        ("element", Field::Int(words.len() as i64)),
+                        ("structure", Field::Int(0)),
+                        ("bucket", Field::Int(0)),
+                    ]),
+                ),
+            ]));
+            words.extend(std::iter::repeat_n(Field::Int(0), ty.words()));
+        }
+        words[0] = Field::Int(2.25f32.to_bits() as i64);
+        let mut objects = vec![];
+        for (index, key, id) in [(7, "map", tex), (9, "shape", mesh)] {
+            exposed.push(record([
+                ("index", Field::Int(index)),
+                ("nameId", Field::String(key.into())),
+            ]));
+            objects.push(record([
+                ("m_ExpressionIndex", Field::Int(index)),
+                (
+                    "m_Value",
+                    Field::PPtr(crate::PPtr {
+                        file_id: props::INSTANCE_FILE,
+                        path_id: i64::from(id),
+                    }),
+                ),
+            ]));
+        }
+        sheet.0.push((
+            "m_NamedObject".into(),
+            record([("m_Array", Field::Array(objects))]),
+        ));
+        for (index, key, group) in [
+            (11, "ramp", "m_Gradient"),
+            (12, "speed", "m_AnimationCurve"),
+        ] {
+            exposed.push(record([
+                ("index", Field::Int(index)),
+                ("nameId", Field::String(key.into())),
+            ]));
+            sheet.0.push((
+                group.into(),
+                record([(
+                    "m_Array",
+                    Field::Array(vec![record([
+                        ("m_ExpressionIndex", Field::Int(index)),
+                        ("m_Value", Field::Struct(Fields::default())),
+                    ])]),
+                )]),
+            ));
+        }
+        let cpu = record([
+            ("layout", Field::Array(layout)),
+            ("initialData", record([("data", Field::Array(words))])),
+        ]);
+        fields([(
+            "m_Infos",
+            record([
+                ("m_PropertySheet", Field::Struct(sheet)),
+                ("m_ExposedExpressions", Field::Array(exposed)),
+                ("m_CPUBuffers", Field::Array(vec![cpu])),
+                ("m_InitialEventName", Field::String("Boot".into())),
+                (
+                    "m_Events",
+                    Field::Array(vec![
+                        record([("name", Field::String("Boot".into()))]),
+                        record([("name", Field::String("Stop".into()))]),
+                    ]),
+                ),
+            ]),
+        )])
+    }
+
+    #[test]
+    fn typed_expressions_use_mapping_not_declaration_order() {
+        let f = asset(1, 2);
+        let info = f.fields("m_Infos").unwrap();
+        assert_eq!(
+            defaults(info, "spawnCount", Ty::Float.field()),
+            Some(Field::Float(5.))
+        );
+        assert_eq!(defaults(info, "spawnCount", Ty::UInt.field()), None);
+        assert!(matches!(
+            defaults(info, "matrix", Ty::Matrix.field()),
+            Some(Field::Struct(_))
+        ));
+    }
+
+    #[test]
+    #[ignore = "VFX_MODULES and LEGACY_GUI_PROBES with compiled VfxValues.dll"]
+    fn managed_values() -> anyhow::Result<()> {
+        use std::{fs, path::PathBuf};
+        let mut vm = Runtime::with_game_config(Default::default());
+        let dir = PathBuf::from(std::env::var_os("VFX_MODULES").unwrap());
+        for module in ["CoreModule", "VFXModule"] {
+            vm.load_assembly(&fs::read(dir.join(format!("UnityEngine.{module}.dll")))?)?;
+        }
+        let root = PathBuf::from(std::env::var_os("LEGACY_GUI_PROBES").unwrap());
+        let probe = vm.load_assembly(&fs::read(root.join("VfxValues.dll"))?)?;
+        let e = session::empty_engine("2019.4.9f1", [640, 480]);
+        bind::install(&mut vm, &e);
+        let scene = e.world()?.new_scene("FX", "FX.unity", 0);
+        e.world()?.active_scene = scene;
+        let mut args = vec![];
+        let ty = e.managed_type(&vm, FX)?;
+        for name in ["a", "b"] {
+            let go = bind::core::create_game_object(&e, &mut vm, None, name, false)?;
+            let id = bind::core::add_component(&e, &mut vm, go, &ty)?;
+            args.push(e.world()?.wrapper(id)?);
+        }
+        let graph = vm.new_object(&e.managed_type(&vm, "UnityEngine.VFX.VisualEffectAsset")?)?;
+        let mut objects = vec![];
+        for (class, name) in [
+            (28, "Texture2D"),
+            (43, "Mesh"),
+            (28, "Texture2D"),
+            (43, "Mesh"),
+        ] {
+            let obj = vm.new_object(&e.managed_type(&vm, &format!("UnityEngine.{name}"))?)?;
+            let id = bind::material::new_asset(&e, &mut vm, obj, class, name, Fields::default())?;
+            objects.push((id, Value::Object(obj)));
+        }
+        let mut data = asset(objects[0].0, objects[1].0);
+        let handler = vm.new_object(&vm.find_type(probe, "CallbackProbe")?)?;
+        let processor =
+            bind::material::new_asset(&e, &mut vm, handler, 114, "Callback", Fields::default())?;
+        let mut inputs = vec![];
+        for (i, n) in [
+            "rate", "uv", "position", "tint", "index", "mask", "matrix", "flag", "map", "shape",
+            "ramp", "speed",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let ix = if i < 8 {
+                41 - i as i64
+            } else {
+                [7, 9, 11, 12][i - 8]
+            };
+            inputs.push(record([
+                ("nameId", Field::String(n.into())),
+                ("index", Field::Int(ix)),
+            ]));
+        }
+        let task = record([
+            ("type", Field::Int(0x10000004)),
+            ("values", Field::Array(inputs)),
+            (
+                "processor",
+                Field::PPtr(crate::PPtr {
+                    file_id: props::INSTANCE_FILE,
+                    path_id: i64::from(processor),
+                }),
+            ),
+        ]);
+        props::set_field(
+            &mut data,
+            "m_Systems",
+            Field::Array(vec![record([
+                ("type", Field::Int(0)),
+                ("tasks", Field::Array(vec![task])),
+            ])]),
+        );
+        props::set_field(
+            &mut data,
+            "m_Infos.m_Events",
+            Field::Array(vec![
+                record([
+                    ("name", Field::String("Fire".into())),
+                    ("playSystems", Field::Array(vec![Field::Int(0)])),
+                ]),
+                record([
+                    ("name", Field::String("Stop".into())),
+                    ("stopSystems", Field::Array(vec![Field::Int(0)])),
+                ]),
+            ]),
+        );
+        bind::material::new_asset(&e, &mut vm, graph, 2058629509, "Graph", data)?;
+        args.push(Value::Object(graph));
+        args.extend(objects.into_iter().map(|(_, v)| v));
+        let result = vm.invoke_static(probe, "VfxValues", "Run", &args)?;
+        assert_eq!(result, Some(Value::I32(0)));
+        let invoke = |vm: &mut Runtime, method: &str, params: &[Value]| -> anyhow::Result<()> {
+            let status = vm.invoke_static(probe, "CallbackProbe", method, params)?;
+            assert_eq!(status, Some(Value::I32(0)), "{method}");
+            Ok(())
+        };
+        invoke(&mut vm, "Begin", &args[..1])?;
+        e.clock.lock().unwrap().delta = 0.75;
+        spawner::frame(&e, &mut vm)?;
+        invoke(&mut vm, "Resume", &args[..1])?;
+        spawner::frame(&e, &mut vm)?;
+        invoke(&mut vm, "Check", &[])?;
+        for (method, error) in [
+            ("StaleState", "expired VFX spawner"),
+            ("StaleValues", "expired VFX expression"),
+        ] {
+            let err = vm
+                .invoke_static(probe, "CallbackProbe", method, &[])
+                .unwrap_err();
+            assert!(err.to_string().contains(error), "{err}");
+        }
+        assert!(!e.natives.lock().unwrap().0.values().any(|v| matches!(
+            v,
+            NativeValue::Event(_) | NativeValue::Spawner(_) | NativeValue::Expressions(_)
+        )));
+        Ok(())
+    }
+}

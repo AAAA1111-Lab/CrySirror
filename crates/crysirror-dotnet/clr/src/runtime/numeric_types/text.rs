@@ -306,7 +306,7 @@ pub(super) fn format(number: Number, format: &str) -> Result<String> {
 fn whitespace(c: char) -> bool {
     c == ' ' || ('\t'..='\r').contains(&c)
 }
-fn style_valid(kind: Kind, style: i32) -> bool {
+pub(super) fn style_valid(kind: Kind, style: i32) -> bool {
     if style < 0 || style & !0x7ff != 0 {
         return false;
     }
@@ -618,7 +618,7 @@ pub(super) fn write(vm: &mut Runtime, destination: &View, units: &[u16]) -> Resu
         .collect::<Vec<_>>();
     vm.span_write_values(&destination.span, 0, &values)
 }
-fn read_text(vm: &mut Runtime, input: &Value, name: &str) -> Result<Option<String>> {
+pub(super) fn read_text(vm: &mut Runtime, input: &Value, name: &str) -> Result<Option<String>> {
     if name == "System.String" {
         if matches!(input, Value::Null) {
             return Ok(None);
@@ -820,6 +820,17 @@ pub(super) fn call(
 }
 
 /// Double decimal parsing shares the invariant grammar, without narrowing through Half.
+pub(super) fn parse_single(input: &str, style: i32) -> Result<f32> {
+    // Decimal -> f64 -> f32 would round twice at adjacent f32 midpoints.
+    if input.bytes().any(|b| matches!(b, b'i' | b'I' | b'n' | b'N')) {
+        return parse_double(input, style).map(|v| v as f32);
+    }
+    let Parsed { negative, digits, scale } = decimal_grammar(input, style)?;
+    format!("{}{digits}e{scale}", if negative { "-" } else { "" })
+        .parse::<f32>()
+        .map_err(|_| format_error())
+}
+
 pub(super) fn parse_double(input: &str, style: i32) -> Result<f64> {
     if !style_valid(Kind::Half, style) {
         return Err(managed("System.ArgumentException", "style"));

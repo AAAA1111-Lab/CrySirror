@@ -30,7 +30,7 @@ const CLASS_TERRAIN: i32 = 218;
 const NOT_WALKABLE: i32 = 1;
 
 /// Fields of a struct value (or byref to one) by name.
-fn named(vm: &mut Runtime, v: &Value) -> R<HashMap<String, Value>> {
+pub(super) fn named(vm: &mut Runtime, v: &Value) -> R<HashMap<String, Value>> {
     let Value::Struct(s) = deref(vm, v)? else { return Err(host("expected a struct value")) };
     let mut out = HashMap::new();
     for (f, value) in s.fields.iter() {
@@ -51,7 +51,7 @@ fn make(e: &Engine, vm: &mut Runtime, ty: &str, mut value: impl FnMut(&mut Runti
     Ok(Value::Struct(s))
 }
 
-fn num(map: &HashMap<String, Value>, name: &str) -> f32 {
+pub(super) fn num(map: &HashMap<String, Value>, name: &str) -> f32 {
     match map.get(name) {
         Some(Value::F32(v)) => *v,
         Some(Value::F64(v)) => *v as f32,
@@ -60,15 +60,15 @@ fn num(map: &HashMap<String, Value>, name: &str) -> f32 {
     }
 }
 
-fn int(map: &HashMap<String, Value>, name: &str) -> i32 {
+pub(super) fn int(map: &HashMap<String, Value>, name: &str) -> i32 {
     match map.get(name) {
         Some(Value::I32(v)) => *v,
         _ => 0,
     }
 }
 
-struct Source {
-    transform: Mat4,
+pub(super) struct Source {
+    pub(super) transform: Mat4,
     size: Vec3,
     shape: i32,
     area: i32,
@@ -89,7 +89,7 @@ fn under(e: &Engine, go: i32, root: i32) -> R<bool> {
     Ok(false)
 }
 
-fn collect(e: &Engine, vm: &mut Runtime, mask: u32, bounds: Option<(Vec3, Vec3)>, root: Option<i32>, colliders: bool, default_area: i32, markups: &[(i32, bool, i32, bool)]) -> R<Vec<Source>> {
+pub(super) fn collect(e: &Engine, vm: &mut Runtime, mask: u32, bounds: Option<(Vec3, Vec3)>, root: Option<i32>, colliders: bool, default_area: i32, markups: &[(i32, bool, i32, bool)]) -> R<Vec<Source>> {
     let candidates: Vec<(i32, i32, i32)> = {
         let w = e.world()?;
         let wanted: &[i32] = if colliders {
@@ -206,7 +206,7 @@ fn collect(e: &Engine, vm: &mut Runtime, mask: u32, bounds: Option<(Vec3, Vec3)>
 }
 
 /// World-space bounds of a source.
-fn source_bounds(e: &Engine, s: &Source) -> R<(Vec3, Vec3)> {
+pub(super) fn source_bounds(e: &Engine, s: &Source) -> R<(Vec3, Vec3)> {
     let local = match s.shape {
         0 => mesh::mesh(e, s.object)?.bounds,
         1 => {

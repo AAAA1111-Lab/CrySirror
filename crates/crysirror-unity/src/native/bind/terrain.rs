@@ -923,8 +923,8 @@ fn install_more(vm: &mut Runtime, e: &Shared) {
             return Ok(None);
         };
         let d = load(e, data)?;
-        let r = e.layouts.read(vm, "UnityEngine.Ray", &a[1])?;
-        let (origin, dir) = (Vec3::new(r[0], r[1], r[2]), Vec3::new(r[3], r[4], r[5]).normalize_or_zero());
+        let (origin, dir) = super::physics::ray(e, vm, &a[1])?;
+        let dir = dir.normalize_or_zero();
         let max = f32_arg(&a[2])?.min(1e6);
         let hit_holes = bool_arg(&a[3])?;
         let pos = { let w = e.world()?; let tr = w.transform_of(w.owner(collider)?)?; w.world_position(tr)? };

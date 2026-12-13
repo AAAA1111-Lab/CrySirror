@@ -18,12 +18,13 @@ upstream release. Selected later imports are listed separately.
 
 | Engine | Upstream | Recorded base | Later selected imports | Source record |
 | --- | --- | --- | --- | --- |
-| Siglus | [siglus_rs](https://github.com/xmoezzz/siglus_rs) | [`739cd34d`](https://github.com/xmoezzz/siglus_rs/commit/739cd34d34ef00fec9d8f9fd20059d980686dfca) | Included in the recorded baseline | [SOURCE.json](../crates/crysirror-siglus-integrated/SOURCE.json) |
-| BGI | [ethornell-rs](https://github.com/xmoezzz/ethornell-rs) | [`904a7296`](https://github.com/xmoezzz/ethornell-rs/commit/904a7296b5e9756473e174cf204feb5393f238e2) | Included in the recorded baseline | [SOURCE.json](../crates/crysirror-bgi-integrated/SOURCE.json) |
+| Siglus | [siglus_rs](https://github.com/xmoezzz/siglus_rs) | [`04deac34`](https://github.com/xmoezzz/siglus_rs/commit/04deac3433ded8b9847eb930cbdcf8249e2e39b5) | Included in the recorded baseline | [SOURCE.json](../crates/crysirror-siglus-integrated/SOURCE.json) |
+| BGI | [ethornell-rs](https://github.com/xmoezzz/ethornell-rs) | [`011a4495`](https://github.com/xmoezzz/ethornell-rs/commit/011a4495ec29a5bc140636baa724cf6ba7de5205) | Included in the recorded baseline | [SOURCE.json](../crates/crysirror-bgi-integrated/SOURCE.json) |
 | SoftPAL | [sena-rs](https://github.com/xmoezzz/sena-rs) | [`5ea58b0a`](https://github.com/xmoezzz/sena-rs/commit/5ea58b0a02bd591b0267c8b48b6969147c76ccd3) | [Vita driver provenance](../crates/crysirror-softpal/native/vita/README.md) | [SOURCE.json](../crates/crysirror-softpal/SOURCE.json) |
 | RFVP | [rfvp](https://github.com/xmoezzz/rfvp) | [`9f07adef`](https://github.com/xmoezzz/rfvp/commit/9f07adef2eb5d559777f9bf59a67b756875cb24f) | Network readers: `91ef488` | [SOURCE.json](../crates/crysirror-rfvp-native/SOURCE.json) |
 | CMVS / CVNS | [cmvs-rs](https://github.com/Shizuku-in/cmvs-rs) | [`4f893928`](https://github.com/Shizuku-in/cmvs-rs/commit/4f893928b0147a3424cccb299d87a56bfbf47a32) | Included in the recorded baseline | [SOURCE.json](../crates/crysirror-cmvs-native/SOURCE.json) |
 
+The [December 12 update](validation/bgi-siglus-sync-2026-12-12.md) covers BGI and Siglus.
 Siglus, BGI and SoftPAL were synchronized together in the [December 10 update](validation/integrated-upstream-sync-2026-12-10.md).
 
 | Siglus console component | Recorded upstream revision | Record |

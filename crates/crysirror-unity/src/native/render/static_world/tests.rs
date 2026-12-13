@@ -309,3 +309,25 @@ fn model_texture_conversion_is_lazy_per_usage_and_observes_pixel_revisions() -> 
     assert_eq!(decodes.get(), first_decodes * 2);
     Ok(())
 }
+
+#[test]
+fn world_sun_uses_project_color_and_quality_before_upload() {
+    let light = fields(&[
+        ("m_Color", Field::Floats(vec![0.5, 0.25, 1., 0.])),
+        ("m_Shadows", Field::Struct(fields(&[
+            ("m_Type", Field::Int(2)),
+            ("m_Strength", Field::Float(0.75)),
+        ]))),
+    ]);
+    let sun = DirectionalLight::read(&light, Vec3::X, 2., true, true);
+    let value = sun.world_sun();
+    assert_eq!(value["direction"], json!([-1., 0., 0.]));
+    assert!((value["color"][0].as_f64().unwrap() - 0.214041).abs() < 1e-5);
+    assert_eq!(value["intensity"], 2.);
+    assert_eq!(value["shadows"], true);
+    assert_eq!(value["shadow_strength"], 0.75);
+    let gamma = DirectionalLight::read(&light, Vec3::X, 2., false, false);
+    assert_eq!(gamma.world_sun()["color"], json!([0.5, 0.25, 1.]));
+    assert_eq!(gamma.world_sun()["shadows"], false);
+    assert_eq!(gamma.shadow, None);
+}

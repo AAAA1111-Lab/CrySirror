@@ -202,8 +202,12 @@ impl Ctx<'_> {
                 if let Some(agent) = self.world.agents_ref().and_then(|x| x.get(who)) {
                     return ok(agent.health.to_bits());
                 }
+                // The active player can also have a registered spawner.
+                // 146670 uses the character component, not the object type.
+                if who == sid("player") && self.world.locator(who).is_some() {
+                    return ok(self.world.player_health().to_bits());
+                }
                 match self.world.object_type(who) {
-                    None if who == sid("player") => ok(self.world.player_health().to_bits()),
                     None => {
                         self.inner.error(format!("get-object-health: Object {who:#010x} was not found"));
                         ok(0)

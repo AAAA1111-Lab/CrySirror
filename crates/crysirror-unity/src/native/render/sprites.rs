@@ -9,7 +9,7 @@ use super::{Clip, Corner, DrawPart, Group, canvas_geometry, draw_report};
 use crate::managed;
 use crate::native::{
     Engine, R,
-    bind::{camera, material, misc_core, props, renderer, text},
+    bind::{camera, material, misc_core, props, renderer, sorting, text},
     loader::ASSET_SCENE,
     world::Kind,
 };
@@ -21,7 +21,7 @@ const CLASS_MESH_RENDERER: i32 = 23;
 const CLASS_TEXT_MESH: i32 = 102;
 const CLASS_SPRITE_RENDERER: i32 = 212;
 
-fn rgba_color(f: &managed::Fields, key: &str, default: [f32; 4]) -> Vec4 {
+pub(crate) fn rgba_color(f: &managed::Fields, key: &str, default: [f32; 4]) -> Vec4 {
     if let Some(v) = props::floats(props::field(f, key), 4) {
         return Vec4::new(v[0], v[1], v[2], v[3]);
     }
@@ -39,13 +39,6 @@ fn rgba_color(f: &managed::Fields, key: &str, default: [f32; 4]) -> Vec4 {
     Vec4::from_array(default)
 }
 
-fn sorting_info(e: &Engine, renderer_id: i32) -> (i32, i32) {
-    let layer_id = props::get_num(e, renderer_id, "m_SortingLayerID", 0.0).unwrap_or(0.0) as i32;
-    let layer_val = misc_core::layer_value_from_id(e, layer_id);
-    let order = props::get_num(e, renderer_id, "m_SortingOrder", 0.0).unwrap_or(0.0) as i32;
-    (layer_val, order)
-}
-
 enum ItemKind {
     Sprite {
         renderer: i32,
@@ -61,10 +54,10 @@ enum ItemKind {
 }
 
 struct SortedItem {
+    path: Vec<sorting::Key>,
     sorting_layer: i32,
     sorting_order: i32,
     depth: f32,
-    id: i32,
     kind: ItemKind,
 }
 
@@ -86,18 +79,16 @@ pub(crate) fn emit(e: &Engine, vm: &mut Runtime, screen: Vec2, groups: &mut Vec<
     let cameras = camera::cameras(e)?;
     for (cam_idx, cam) in cameras.into_iter().enumerate() {
         let (cam_fields, _) = props::component_fields(e, cam)?;
-        if cam_fields.int("m_TargetDisplay").unwrap_or(0) != 0
-            || cam_fields.pptr("m_TargetTexture").is_some_and(|p| !p.is_null())
-        {
+        if !super::screen_camera(&cam_fields) {
             continue;
         }
         let view = camera::view(e, cam)?;
         if view.pixel[2] <= 0.0 || view.pixel[3] <= 0.0 {
             continue;
         }
-        let culling_mask = props::get_num(e, cam, "m_CullingMask", -1.0)? as i32 as u32;
-        let near = props::get_num(e, cam, "near clip plane", 0.3)? as f32;
-        let far = props::get_num(e, cam, "far clip plane", 1000.0)? as f32;
+        let culling_mask = super::static_world::mask_value(&cam_fields, "m_CullingMask");
+        let near = cam_fields.float("near clip plane").unwrap_or(0.3) as f32;
+        let far = cam_fields.float("far clip plane").unwrap_or(1000.0) as f32;
         let clip: Clip = [
             view.pixel[0],
             view.pixel[1],
@@ -108,14 +99,14 @@ pub(crate) fn emit(e: &Engine, vm: &mut Runtime, screen: Vec2, groups: &mut Vec<
         let mut items = Vec::new();
         {
             let w = e.world()?;
-            for &rid in w.component_ids(CLASS_SPRITE_RENDERER) {
+            for &rid in w.component_ids(CLASS_SPRITE_RENDERER).iter().chain(w.component_ids(crate::native::bind::sprite_shape::CLASS)) {
                 let Some(o) = w.objects.get(&rid) else { continue };
                 let Kind::Component(c) = &o.kind else { continue };
                 if !c.enabled || !w.active_in_hierarchy(c.go) {
                     continue;
                 }
                 let Ok(go) = w.go(c.go) else { continue };
-                if go.scene == ASSET_SCENE || (culling_mask & (1u32 << (go.layer & 31))) == 0 {
+                if go.scene == ASSET_SCENE || !super::static_world::layer_matches(culling_mask, go.layer) {
                     continue;
                 }
                 let Ok(tr) = w.transform_of(c.go) else { continue };
@@ -124,12 +115,12 @@ pub(crate) fn emit(e: &Engine, vm: &mut Runtime, screen: Vec2, groups: &mut Vec<
                 if depth < near - 1e-3 || depth > far + 1e-3 {
                     continue;
                 }
-                let (sorting_layer, sorting_order) = sorting_info(e, rid);
+                let (sorting_layer, sorting_order) = misc_core::sorting_key(e, &c.fields);
                 items.push(SortedItem {
                     sorting_layer,
                     sorting_order,
                     depth,
-                    id: rid,
+                    path: sorting::path(e,&w,tr,view.world_to_camera,sorting::Key(sorting_layer,sorting_order,depth,rid))?,
                     kind: ItemKind::Sprite {
                         renderer: rid,
                         go: c.go,
@@ -144,17 +135,15 @@ pub(crate) fn emit(e: &Engine, vm: &mut Runtime, screen: Vec2, groups: &mut Vec<
                     continue;
                 }
                 let Ok(go) = w.go(c.go) else { continue };
-                if go.scene == ASSET_SCENE || (culling_mask & (1u32 << (go.layer & 31))) == 0 {
+                if go.scene == ASSET_SCENE || !super::static_world::layer_matches(culling_mask, go.layer) {
                     continue;
                 }
-                let mesh_renderer = go.components.iter().copied().find(|&cid| {
-                    w.objects.get(&cid).is_some_and(|co| co.class == CLASS_MESH_RENDERER)
+                let mesh_renderer = go.components.iter().find_map(|&id| {
+                    let o = w.objects.get(&id)?;
+                    let Kind::Component(renderer) = &o.kind else { return None };
+                    (o.class == CLASS_MESH_RENDERER).then_some((id, renderer))
                 });
-                if let Some(mr) = mesh_renderer
-                    && let Some(mo) = w.objects.get(&mr)
-                    && let Kind::Component(mc) = &mo.kind
-                    && !mc.enabled
-                {
+                if mesh_renderer.is_some_and(|(_, renderer)| !renderer.enabled) {
                     continue;
                 }
                 let Ok(tr) = w.transform_of(c.go) else { continue };
@@ -164,16 +153,16 @@ pub(crate) fn emit(e: &Engine, vm: &mut Runtime, screen: Vec2, groups: &mut Vec<
                     continue;
                 }
                 let (sorting_layer, sorting_order) = mesh_renderer
-                    .map(|mr| sorting_info(e, mr))
+                    .map(|(_, renderer)| misc_core::sorting_key(e, &renderer.fields))
                     .unwrap_or((0, 0));
                 items.push(SortedItem {
                     sorting_layer,
                     sorting_order,
                     depth,
-                    id: tid,
+                    path: sorting::path(e,&w,tr,view.world_to_camera,sorting::Key(sorting_layer,sorting_order,depth,tid))?,
                     kind: ItemKind::TextMesh {
                         text_mesh: tid,
-                        mesh_renderer,
+                        mesh_renderer: mesh_renderer.map(|(id, _)| id),
                         go: c.go,
                         tr,
                     },
@@ -186,18 +175,30 @@ pub(crate) fn emit(e: &Engine, vm: &mut Runtime, screen: Vec2, groups: &mut Vec<
         }
         // Unity 2D sorting: sortingLayer ascending, sortingOrder ascending,
         // farther from camera first (depth descending), then stable id.
-        items.sort_by(|a, b| {
-            a.sorting_layer
-                .cmp(&b.sorting_layer)
-                .then(a.sorting_order.cmp(&b.sorting_order))
-                .then(b.depth.total_cmp(&a.depth))
-                .then(a.id.cmp(&b.id))
-        });
+        items.sort_by(|a, b| sorting::compare(&a.path,&b.path));
 
         let mut parts = Vec::new();
         for item in items {
             match item.kind {
                 ItemKind::Sprite { renderer: rid, go, tr } => {
+                    let shape=e.gfx()?.shapes.get(&rid).cloned();
+                    if let Some(shape)=shape {
+                        let matrix=e.world()?.world_matrix(tr)?;
+                        let m=&shape.mesh;
+                        for (sub,texture) in m.submeshes.iter().zip(&shape.textures){
+                            let mut part=new_part();
+                            let mut geom=canvas_geometry::Geometry::new(&mut part,screen.y);
+                            for t in sub.indices.chunks_exact(3){
+                                geom.triangle([0,1,2].map(|k|{
+                                    let i=t[k] as usize;
+                                    let sp=view.world_to_screen(matrix.transform_point3(m.positions[i]));
+                                    Corner{p:Vec2::new(sp.x,sp.y),uv:m.uv[0][i].truncate().truncate(),color:Vec4::ONE}
+                                }),Some(clip));
+                            }
+                            if !part.indices.is_empty(){parts.push(DrawPart{texture:*texture,part,label:draw_report().is_some().then(||format!("SpriteShape {rid}"))});}
+                        }
+                        continue;
+                    }
                     let Some(sid) = props::object_id(e, vm, rid, "m_Sprite")? else { continue };
                     let s = material::sprite(e, vm, sid)?;
                     if s.rect[2] <= 0.0 || s.rect[3] <= 0.0 || s.ppu <= 0.0 {
@@ -245,18 +246,36 @@ pub(crate) fn emit(e: &Engine, vm: &mut Runtime, screen: Vec2, groups: &mut Vec<
                         (Vec3::new(x1, y1, 0.0), Vec2::new(u1, v1)),
                         (Vec3::new(x0, y1, 0.0), Vec2::new(u0, v1)),
                     ];
-                    let c: [Corner; 4] = local.map(|(lp, luv)| {
-                        let sp = view.world_to_screen(matrix.transform_point3(lp));
+                    let snap = e.gfx()?.sprites.snap;
+                    let project = |lp: Vec3, luv: Vec2, color| {
+                        let mut world = matrix.transform_point3(lp);
+                        if snap > 0.0 && snap.is_finite() {
+                            world.x = (world.x / snap).round() * snap;
+                            world.y = (world.y / snap).round() * snap;
+                        }
+                        let sp = view.world_to_screen(world);
                         Corner {
                             p: Vec2::new(sp.x, sp.y),
                             uv: luv,
                             color,
                         }
-                    });
+                    };
                     let mut part = new_part();
                     let mut geom = canvas_geometry::Geometry::new(&mut part, screen.y);
-                    geom.triangle([c[0], c[1], c[2]], Some(clip));
-                    geom.triangle([c[0], c[2], c[3]], Some(clip));
+                    if mode == 0 && let Some(data) = crate::native::bind::sprite_data::geometry(e, vm, sid, rid)? {
+                        let corners = data.vertices.into_iter().map(|(mut lp, uv, tint)| {
+                            if flip_x { lp.x = -lp.x; }
+                            if flip_y { lp.y = -lp.y; }
+                            project(lp, uv, color * tint)
+                        }).collect::<Vec<_>>();
+                        for tri in data.triangles {
+                            geom.triangle(tri.map(|i| corners[i]), Some(clip));
+                        }
+                    } else {
+                        let c = local.map(|(lp, uv)| project(lp, uv, color));
+                        geom.triangle([c[0], c[1], c[2]], Some(clip));
+                        geom.triangle([c[0], c[2], c[3]], Some(clip));
+                    }
                     if !part.indices.is_empty() {
                         let label = draw_report().is_some().then(|| {
                             let w = e.world().ok()?;

@@ -833,7 +833,7 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         write_out(vm, &a[4], v)?;
         Ok(None)
     });
-    for (name, arity, skip) in [("INTERNAL_CALL_Internal_LinecastAll", 3usize, 0usize), ("LinecastAll_Internal_Injected", 4, 1)] {
+    for (name, arity, skip) in [("INTERNAL_CALL_Internal_LinecastAll", 3usize, 0usize), ("LinecastAll_Internal_Injected", 3, 0), ("LinecastAll_Internal_Injected", 4, 1)] {
         on(vm, e, P2, &[name], arity, true, move |e, vm, a| {
             let a = &a[skip..];
             let hits = line(e, vm, &a[0], &a[1], &a[2])?;
@@ -925,6 +925,25 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         array(e, vm, "UnityEngine.ContactPoint2D", items)
     });
     // Collider geometry edits.
+    on(vm,e,"UnityEngine.PolygonCollider2D",&["CreatePrimitive_Internal_Injected"],4,false,|e,vm,a|{
+        let id=me(e,a)?;
+        let n=a[1].as_i32()?;
+        if !(3..=65535).contains(&n){return Err(host("invalid PolygonCollider2D side count"))}
+        let scale=e.layouts.vec2(vm,&a[2])?;
+        let offset=e.layouts.vec2(vm,&a[3])?;
+        let refresh=a[4].as_i32()?!=0;
+        if !scale.is_finite() || !offset.is_finite(){return Err(host("invalid polygon coordinates"))}
+        let points=(0..n).map(|i|{
+            let angle=std::f32::consts::TAU * i as f32 / n as f32;
+            let p=offset+Vec2::new(angle.sin(),angle.cos())*scale;
+            managed::Value::Floats(p.to_array().to_vec())
+        }).collect();
+        super::props::update_fields(e,id,|f|{
+            super::props::set_field(f,"m_Points.m_Paths",managed::Value::Array(vec![managed::Value::Array(points)]));
+            super::props::set_field(f,"m_AutoRefresh",managed::Value::Bool(refresh));
+        })?;
+        Ok(None)
+    });
     on(vm, e, "UnityEngine.EdgeCollider2D", &["set_points"], 1, false, |e, vm, a| {
         let id = me(e, a)?;
         let pts = vec2_array(e, vm, &a[1])?;
@@ -1075,12 +1094,9 @@ mod tests {
     }
 }
 
-/// The 2D collider the ray's projection onto the XY plane hits first
-/// (Camera OnMouse picking on 2D colliders), honouring `mask` and
-/// `Physics2D.queriesHitTriggers`.
-pub(crate) fn first_hit(e: &Engine, origin: Vec2, direction: Vec2, distance: f32, mask: i32) -> R<Option<i32>> {
-    let filter = Filter { triggers: flag2d(e, "m_QueriesHitTriggers", true)?, mask: Some(mask as u32), depth: None };
-    let cols = colliders(e)?;
-    Ok(cast(&cols, &filter, origin, direction, distance, 0.0).first().map(|h| h.collider))
+/// A camera ray hits each collider at its own world Z. Flattening the
+/// direction first loses the distance ordering and all head-on rays.
+pub(crate) fn first_hit(e: &Engine, origin: Vec3, direction: Vec3, distance: f32, mask: i32) -> R<Option<i32>> {
+    let hits = queries::ray_intersection(e, &colliders(e)?, origin, direction, distance, mask)?;
+    Ok(hits.first().map(|h| h.collider))
 }
-

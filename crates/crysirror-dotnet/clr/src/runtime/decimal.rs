@@ -1126,6 +1126,10 @@ impl Runtime {
     pub(crate) fn decimal_hash(&self, value: &Value) -> Result<Option<i32>> {
         Ok(self.decimal_read(value)?.map(Decimal::hash))
     }
+    pub(super) fn decimal_invariant_format(&self, value: &Value, format: &str) -> Result<String> {
+        let number = self.decimal_read(value)?.ok_or_else(|| invalid("expected Decimal"))?;
+        decimal_format(number, format)
+    }
     pub(crate) fn decimal_text(&self, value: &Value) -> Result<Option<String>> {
         Ok(self.decimal_read(value)?.map(Decimal::text))
     }

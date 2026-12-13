@@ -112,6 +112,7 @@ pub fn intrinsic_assembly_profile(identity: &AssemblyIdentity) -> Option<Intrins
             (CONTRACT_TOKEN, IntrinsicAssemblyProfile::FrameworkFacade)
         }
         "system.private.uri"
+        | "system.net.primitives"
         | "system.runtime"
         | "system.runtime.loader"
         | "system.runtime.extensions"

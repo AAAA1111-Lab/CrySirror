@@ -74,6 +74,24 @@ pub const KNOWLEDGE_UNAWARE: u32 = 0;
 pub const KNOWLEDGE_PREOCCUPIED: u32 = 1;
 pub const KNOWLEDGE_COMBAT: u32 = 4;
 
+/// BCAS20097 Faction values (85AD4: Object=0, Player=1, Soldier=2).
+/// 86020 builds the single-player default relation table; 85A58 reads
+/// [lhs][rhs]. These are the original Player column before director overrides.
+/// An unknown/missing faction is not an affirmative hostile relation.
+pub const PLAYER_FACTION: u32 = 1;
+const PLAYER_RELATIONS: [u8;12] = [0,1,2,2,1,1,1,1,1,1,2,1];
+pub fn default_relation_to_player(faction:Option<u32>) -> Option<u8> {
+    PLAYER_RELATIONS.get(faction? as usize).copied()
+}
+/// The three NPC classes currently recognized by the stage. Their native
+/// class constructors call F36C4 *before* common AI setup. Do not infer a
+/// new class's faction from its display name, team slot or art package.
+pub fn spawn_faction(kind:u32)->Option<u32> {
+    use crate::dc::sid;
+    if kind==sid("SecurityGuard") || kind==sid("Soldier") {Some(2)}
+    else if kind==sid("SlaBeast") {Some(3)} else {None}
+}
+
 /// Contact status codes of `npc-override-contact-status` (argument 0, 1,
 /// 2 → `sub_1D6748` status 1, 2, 3).
 pub fn contact_status(arg: u32) -> Option<u32> {
@@ -95,11 +113,13 @@ pub struct Configuration {
     pub zone_update_method: u32,
     /// +0xD0: the zone marker's frame when following one.
     pub zone_marker: Option<[f32; 3]>,
+    /// 0x29CCC captures the body and its lifetime along with the last pose.
+    pub zone_marker_binding: Option<crate::ss::FrameBinding>,
 }
 
 impl Default for Configuration {
     fn default() -> Self {
-        Self { flinch: true, skills: 0, shooting_disabled: false, shot_damage_multiplier: 1., zone_update_method: 0, zone_marker: None }
+        Self { flinch: true, skills: 0, shooting_disabled: false, shot_damage_multiplier: 1., zone_update_method: 0, zone_marker: None, zone_marker_binding: None }
     }
 }
 
@@ -112,12 +132,29 @@ pub struct Zone {
     pub y_threshold: f32,
 }
 
+/// Ordinary navigation for the native BuddyFollowDrakeSkill (skill index
+/// 37); intentionally separate from script orders polled by wait-npc.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BuddyPath {
+    goal: Vec3,
+    path: Vec<[f32; 3]>,
+    motion: Motion,
+    pub(crate) action: Option<u32>,
+}
+
 /// An order of the scripted skill.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Order {
     /// `sub_29A170`/`sub_29A2C8`: follow `path` (nav corners ending at
     /// the target) at `motion`'s speed, then `goal` (with the facing).
     Move { path: Vec<[f32; 3]>, motion: Motion, goal: Goal, face: Option<f32>, radius: f32 },
+    /// Scripted movement across a separately authored, animated navigation
+    /// link. Walking stops at its entry. The host starts the native clip
+    /// there and only routes from the observed landing, not a projected warp.
+    Traverse {
+        approach: Vec<[f32; 3]>, action: u32, request: Option<u64>,
+        target: [f32; 3], motion: Motion, goal: Goal, face: Option<f32>, radius: f32,
+    },
     /// `sub_299E34`: turn in place to face a yaw (radians).
     Turn { yaw: f32 },
     /// `sub_299994`: occupy scripted action pack `spawner`.
@@ -147,8 +184,13 @@ pub struct Agent {
     pub prefer_target: Option<u32>,
     /// Requested demeanour 0–2 (`sub_1A3EE4`).
     pub demeanor: u8,
+    /// Native animation controller posture, independent of contact knowledge.
+    /// None means its actor class has not supplied the native value yet.
+    pub anim_gunout: Option<bool>,
     /// `npc-set-combat-behavior` (a behaviour `StringId`).
     pub combat_behavior: u32,
+    /// Retail configuration+0x90: engine tick at the last distinct selection.
+    pub combat_behavior_since: u32,
     /// Health component's invulnerability toggle (+0x15C vtable +0x4C).
     pub can_die: bool,
     pub can_be_hit: bool,
@@ -161,16 +203,24 @@ pub struct Agent {
     /// Faction 0–11 (`set-object-faction`, `sub_F36C4`).
     pub faction: Option<u32>,
     pub zones: [Zone; 2],
+    /// +0x1858 bit 30. Without a secondary override 0x1CDAE0
+    /// copies all three primary fields, even on static zones.
+    pub separate_secondary_zone: bool,
     pub weapon_visible: bool,
     /// The facial clip playing (`npc-play-facial-anim`).
     pub facial: Option<u32>,
     /// Script process the scripted skill is bound to (`wait-npc-bind`).
     pub bound: Option<u32>,
     pub order: Option<Order>,
+    pub buddy: Option<BuddyPath>,
     /// Scripted action pack occupied after `UseAp` arrives.
     pub ap: Option<u32>,
     /// Current ground speed (presentation).
     pub speed: f32,
+    /// Original class service +0x54, set only for the verified locomotion
+    /// controller; unrelated movers retain their existing behavior.
+    pub(crate) guard_stop_allowance: Option<f32>,
+    pub(crate) guard_stop_command: bool,
     /// Health fraction (`get-object-health`: health component vtable
     /// +0x3C).
     pub health: f32,
@@ -208,7 +258,9 @@ impl Agent {
             contacts: HashMap::new(),
             prefer_target: None,
             demeanor: 0,
+            anim_gunout: None,
             combat_behavior: 0,
+            combat_behavior_since: 0,
             can_die: true,
             can_be_hit: true,
             ignored: false,
@@ -216,12 +268,14 @@ impl Agent {
             defunct: false,
             faction: None,
             zones: [Zone::default(); 2],
+            separate_secondary_zone: false,
             weapon_visible: true,
             facial: None,
             bound: None,
             order: None,
+            buddy: None,
             ap: None,
-            speed: 0.,
+            speed: 0., guard_stop_allowance:None, guard_stop_command:false,
             health: 1.,
             archetype: 0,
             hit_points: 100.,
@@ -236,13 +290,105 @@ impl Agent {
         }
     }
 
+    /// The native 0x1cab78 selector cannot execute a skill outside the
+    /// live mask. 0x2a13f0 slot 16 -> 0x271704, name "CoverSkill".
+    /// This gate applies only to autonomous generic cover; ScriptSkill
+    /// can still explicitly request an order, independently of slot 16.
+    pub fn allows_autonomous_cover(&self) -> bool {
+        self.config.skills & (1 << 16) != 0
+    }
+
     pub fn rotation(&self) -> [f32; 4] {
         glam::Quat::from_rotation_y(self.yaw).to_array()
+    }
+
+    /// Retail 0x1ce988 calls 0x1cdae0 on each NPC update. The primary
+    /// combat-zone origin can follow this NPC (1), the live player (2),
+    /// or its configured marker frame (3). Store world coordinates here:
+    /// this backend also stores all actor positions in world coordinates.
+    /// A missing live actor does not zero or replace the previous zone.
+    pub fn update_primary_zone(&mut self, player: Option<[f32; 3]>) {
+        let center = match self.config.zone_update_method {
+            1 => Some(self.position),
+            2 => player,
+            3 => self.config.zone_marker,
+            _ => None,
+        };
+        if let Some(p) = center { self.zones[0].center = Some(p); }
+        if !self.separate_secondary_zone { self.zones[1] = self.zones[0]; }
+    }
+
+    /// This backend implements autonomous follow for the selected companion
+    /// slot in live free control only; the host must let scripted/root-motion
+    /// performances, active combat, APs and explicit orders keep ownership.
+    pub fn update_buddy_follow(&mut self, player: Option<Vec3>, free: bool, dt: f32,
+        route: impl FnOnce(Vec3,Vec3)->Option<(Vec<[f32;3]>,Option<u32>)>) -> Option<u32> {
+        if !free || self.config.skills & (1u64<<37)==0 || default_relation_to_player(self.faction)!=Some(1)
+            || self.config.zone_update_method!=2 || self.order.is_some() || self.bound.is_some()
+            || self.ap.is_some() || self.patrol.is_some() || self.in_combat() || self.defunct
+            || self.grappled || self.health<=0. {
+            self.buddy=None; return None;
+        }
+        let (Some(player),Some(center))=(player,self.zones[0].center.map(Vec3::from_array)) else {
+            self.buddy=None; return None;
+        };
+        // 0x264e2c -> 0x254a14: player constrained to the active combat
+        // zone, then offset horizontally by 2m on this NPC's own side.
+        let d=player-center;
+        let planar=Vec3::new(d.x,0.,d.z).clamp_length_max(self.zones[0].radius);
+        let center=center + planar + Vec3::Y*d.y.clamp(-self.zones[0].y_threshold,self.zones[0].y_threshold);
+        let from=Vec3::from_array(self.position);
+        let d=from-center;
+        let Some(side)=Vec3::new(d.x,0.,d.z).try_normalize() else { self.buddy=None; return None };
+        let goal=center+2.*side;
+        let distance=goal.distance(from);
+        // 0x264d48 / 0x265628, requested locomotion codes at 0x265b38.
+        let mode=if distance>4. { Some(Motion::Run) }
+            else if distance>2. && distance<4. {Some(Motion::Walk)} else {None};
+        if mode.is_some() && self.buddy.as_ref().is_none_or(|b|b.goal.distance(goal)>1.) {
+            let (path,action)=route(from,goal).unwrap_or_default();
+            self.buddy=Some(BuddyPath{goal,path,motion:mode.unwrap(),action});
+        }
+        if let Some(b)=&mut self.buddy {
+            if let Some(m)=mode {b.motion=m;}
+            if !b.path.is_empty() {
+                let speed=b.motion.speed();
+                let done=follow(&mut self.position,&mut self.yaw,&mut b.path,speed*dt.clamp(0.,0.25),0.);
+                if !done {self.speed=speed;}
+            }
+            if b.path.is_empty() && b.action.is_some() {
+                let action=b.action.take();
+                self.buddy=None;
+                return action;
+            }
+            if mode.is_none() && b.path.is_empty() {self.buddy=None;}
+        }
+        None
+    }
+
+    /// 0x1cf650 does not restart a valid behavior when asked for the same
+    /// name again. An unresolved explicit change selects the distinct native
+    /// fallback (0x23a730) and stamps the clock even if already there.
+    pub fn select_combat_behavior(&mut self, known: Option<u32>, now: f64) {
+        if known.is_some_and(|k| k == self.combat_behavior) { return; }
+        self.combat_behavior = known.unwrap_or(2107705225);
+        self.combat_behavior_since = (now * 300.).round() as u32;
+    }
+
+    pub fn combat_behavior_seconds(&self, now: f64) -> f32 {
+        ((now * 300.).round() as u32).wrapping_sub(self.combat_behavior_since) as f32 / 300.
     }
 
     /// `npc-in-combat?` (`sub_1BB62C`: knowledge state 4).
     pub fn in_combat(&self) -> bool {
         self.knowledge == KNOWLEDGE_COMBAT
+    }
+
+    /// 0x227828: a nonzero object checks its own contact record, not the
+    /// actor's overall knowledge. An explicit null asks about any record.
+    pub fn has_confirmed_contact(&self, object: u32) -> bool {
+        if object == 0 { self.contacts.values().any(|&s| s == 3) }
+        else { self.contacts.get(&object) == Some(&3) }
     }
 
     /// `npc-is-player-in-front?` (`sub_228A40`): the player is within 2 m
@@ -262,11 +408,25 @@ impl Agent {
     /// this step.
     pub fn step(&mut self, dt: f32) -> bool {
         let dt = dt.clamp(0., 0.25);
+        let was_walking=self.speed>0.;
+        self.guard_stop_command=false;
         self.speed = 0.;
         let Some(order) = self.order.as_mut() else { return false };
         match order {
             Order::Move { path, motion, goal, face, radius } => {
                 let speed = motion.speed();
+                if let (Some(allowance),Motion::Walk,Goal::Stop,Some(_),[last])=
+                    (self.guard_stop_allowance,*motion,*goal,*face,path.as_slice()) && was_walking {
+                    // 2C89E0: signed projected remaining distance on the final straight
+                    // segment. 219AD4 tells the controller to stop; it does NOT snap the
+                    // world pose or instantly resolve wait-npc. Keep route ownership separate.
+                    let d=Vec3::from_array(*last)-Vec3::from_array(self.position);
+                    let heading=Vec3::new(self.yaw.sin(),0.,self.yaw.cos());
+                    // 2CAD00 first enters Adjusting only for the final path leg
+                    // with remaining travel <= max(0.5, virtual allowance)+radius.
+                    self.guard_stop_command=d.length()<=allowance.max(0.5)+*radius
+                        && d.dot(heading)<=allowance+*radius+0.03;
+                }
                 let done = follow(&mut self.position, &mut self.yaw, path, speed * dt, *radius);
                 self.speed = if done && *goal != Goal::Continue { 0. } else { speed };
                 if done {
@@ -277,6 +437,16 @@ impl Agent {
                     self.order = None;
                     return true;
                 }
+                false
+            }
+            Order::Traverse { approach, request, motion, .. } => {
+                if request.is_none() && !approach.is_empty() {
+                    let v = motion.speed();
+                    let arrived = follow(&mut self.position, &mut self.yaw, approach, v * dt, 0.);
+                    self.speed = if arrived { 0. } else { v };
+                }
+                // The wait-npc-move-to owner must remain blocked while
+                // the root drive and the subsequent walking order run.
                 false
             }
             Order::Cover { path } => {
@@ -341,6 +511,53 @@ fn follow(position: &mut [f32; 3], yaw: &mut f32, path: &mut Vec<[f32; 3]>, mut 
     }
     *position = p.to_array();
     path.is_empty()
+}
+
+/// NpcManager's dispatch list, not the order of entries in the AI hash map.
+/// 1D0820 / 1DE91C append once. 1DDBE8 fills a vacancy with the last
+/// entry, without renumbering the cursor. 1DF050 takes a rotated copy
+/// before calling 1CE988; a skill can't alter the current iteration.
+/// BCAS20097 uses at most 32 entries. Keep larger custom casts intact.
+#[derive(Debug, Default)]
+pub(crate) struct Dispatch {
+    active: Vec<u32>,
+    cursor: usize,
+}
+
+impl Dispatch {
+    pub(crate) fn register(&mut self, id: u32) {
+        if !self.active.contains(&id) {
+            self.active.push(id);
+        }
+    }
+
+    pub(crate) fn remove(&mut self, id: u32) {
+        if let Some(index) = self.active.iter().position(|&other| id == other) {
+            self.active.swap_remove(index);
+        }
+    }
+
+    pub(crate) fn prune(&mut self, live: &HashMap<u32, Agent>) {
+        // 1DEAD8..1DEB58 advances the index even after a swap. A stale
+        // tail moved into a vacant slot is skipped by the consumer and
+        // cleared on the next frame, not compacted a second time here.
+        let mut index = 0;
+        while index < self.active.len() {
+            if !live.contains_key(&self.active[index]) {
+                self.active.swap_remove(index);
+            }
+            index += 1;
+        }
+    }
+
+    pub(crate) fn advance(&mut self, dt: f32) -> Vec<u32> {
+        // 1DEB5C / 1E0DB8: don't advance normal AI on a frozen clock.
+        if dt <= 0. { return Vec::new(); }
+        self.cursor += 1;
+        if self.cursor >= self.active.len() { self.cursor = 0; }
+        let (head, tail) = self.active.split_at(self.cursor);
+        tail.iter().chain(head).copied().collect()
+    }
 }
 
 /// The live NPCs by spawner name.
@@ -412,6 +629,61 @@ pub fn death_clip(hit: Hit, behind: bool, moving: bool, seed: u32) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn manager_dispatch_matches_registered_ppu_slots_and_swapped_removals() {
+        let mut m = Dispatch::default();
+        m.register(7);
+        assert_eq!(m.advance(0.016), [7]);
+        for id in [6, 5, 7] { m.register(id); }
+        assert_eq!(m.advance(0.016), [6, 5, 7]);
+        assert!(m.advance(0.).is_empty());
+        assert_eq!(m.advance(0.016), [5, 7, 6]);
+        assert_eq!(m.advance(0.016), [7, 6, 5]);
+        m.remove(7);
+        assert_eq!(m.advance(0.016), [6, 5]);
+        m.register(8);
+        assert_eq!(m.advance(0.016), [8, 5, 6]);
+        m.remove(6);
+        assert_eq!(m.advance(0.016), [5, 8]);
+        m.remove(5);
+        assert_eq!(m.advance(0.016), [8]);
+        for id in [7, 5, 6] { m.register(id); }
+        let live = [5, 7].into_iter()
+            .map(|id| (id, Agent::new([0.; 3], [0., 0., 0., 1.])))
+            .collect();
+        m.prune(&live);
+        assert_eq!(m.active, [6, 7, 5]);
+        m.prune(&live);
+        assert_eq!(m.active, [5, 7]);
+    }
+
+    #[test]
+    fn retail_security_walk_stop_requests_idle_before_completion_and_not_on_a_remote_corner() {
+        use super::*;
+        let make=|dist:f32,face:Option<f32>| {
+            let mut a=Agent::new([0.;3],glam::Quat::IDENTITY.to_array());a.guard_stop_allowance=Some(0.25);
+            a.speed=1.5;a.order=Some(Order::Move{path:vec![[0.,0.,dist]],motion:Motion::Walk,goal:Goal::Stop,face,radius:0.});a
+        };
+        for (d,face,stop) in [(0.281,Some(0.),false),(0.279,Some(0.),true),(0.279,None,false),(-2.,Some(0.),false)] {
+            let mut a=make(d,face);assert!(!a.step(0.016));assert_eq!(a.guard_stop_command,stop);assert!(a.order.is_some());
+        }
+        let mut a=make(0.279,Some(0.));a.guard_stop_allowance=None;assert!(!a.step(0.016));assert!(!a.guard_stop_command);
+    }
+
+
+    #[test]
+    fn faction_defaults_follow_the_original_actor_and_matrix() {
+        use crate::dc::sid;
+        for (name,id) in [("Soldier",2),("SecurityGuard",2),("SlaBeast",3)] {
+            assert_eq!(spawn_faction(sid(name)),Some(id));
+            assert_eq!(default_relation_to_player(Some(id)),Some(2));
+        }
+        assert_eq!(spawn_faction(sid("Locator")),None);
+        assert_eq!(default_relation_to_player(None),None);
+        assert_eq!(default_relation_to_player(Some(12)),None);
+        assert_eq!((0..12).map(|f|default_relation_to_player(Some(f)).unwrap()).collect::<Vec<_>>(),
+            vec![0,1,2,2,1,1,1,1,1,1,2,1]);
+    }
 
     #[test]
     fn hit_clips_stay_within_the_soldier_variants() {
@@ -444,6 +716,21 @@ mod tests {
     }
 
     #[test]
+    fn confirmed_contact_is_target_specific_and_independent_of_combat_knowledge() {
+        let mut a = Agent::new([0.;3], glam::Quat::IDENTITY.to_array());
+        a.knowledge = KNOWLEDGE_COMBAT;
+        assert!(!a.has_confirmed_contact(0));
+        a.contacts.insert(8, 3); a.contacts.insert(7, 2);
+        assert!(a.has_confirmed_contact(0));
+        assert!(!a.has_confirmed_contact(7));
+        assert!(a.has_confirmed_contact(8));
+        a.knowledge = KNOWLEDGE_UNAWARE;
+        assert!(a.has_confirmed_contact(8));
+        a.contacts.remove(&8);
+        assert!(!a.has_confirmed_contact(0));
+    }
+
+    #[test]
     fn party_role_shares_live_agent_and_cannot_revive_a_removed_spawner() {
         let mut npcs = Agents::default();
         npcs.party_roles.insert(1, 2);
@@ -455,6 +742,20 @@ mod tests {
         npcs.agents.remove(&2);
         assert!(npcs.get(1).is_none());
     }
+    #[test]
+    fn scripted_crossing_stays_at_entry_until_root_drive_consumes_order() {
+        let mut a = Agent::new([0.; 3], [0., 0., 0., 1.]);
+        a.order = Some(Order::Traverse { approach: vec![[0., 0., 0.25]], action: 17,
+            request: None, target: [0., 0., 8.], motion: Motion::Walk, goal: Goal::Stop,
+            face: None, radius: 0. });
+        for _ in 0..10 { assert!(!a.step(0.1)); }
+        assert!((a.position[2] - 0.25).abs() < 1e-5);
+        let Some(Order::Traverse { approach, request, .. }) = a.order.as_mut() else { panic!("wait released early") };
+        assert!(approach.is_empty()); *request = Some(27);
+        assert!(!a.step(0.1));
+        assert!((a.position[2] - 0.25).abs() < 1e-5);
+    }
+
     #[test]
     fn move_order_follows_corners_then_faces() {
         let mut a = Agent::new([0.; 3], [0., 0., 0., 1.]);
@@ -469,6 +770,42 @@ mod tests {
         assert!((a.yaw - 1.0).abs() < 1e-6);
         // 4 m at 1.5 m/s plus the turn.
         assert!((27..40).contains(&steps), "{steps}");
+    }
+
+    #[test]
+    fn buddy_skill_requests_two_metre_standoff_on_its_own_side_and_yields_to_script() {
+        let mut a=Agent::new([0.,0.,0.],[0.,0.,0.,1.]);
+        a.config.zone_update_method=2; a.zones[0].radius=3.;
+        let player=Vec3::new(8.,0.,0.); a.update_primary_zone(Some(player.to_array()));
+        a.faction=Some(PLAYER_FACTION);
+        a.update_buddy_follow(Some(player),true,0.1,|_,_|panic!("ungranted skill"));
+        a.config.skills=1<<37;
+        a.update_buddy_follow(Some(player),true,0.1,|_,g|{assert_eq!(g,Vec3::new(6.,0.,0.));Some((vec![g.to_array()],None))});
+        assert_eq!(a.buddy.as_ref().unwrap().motion,Motion::Run);
+        assert!(a.position[0]>0. && a.position[0]<1.);
+        a.update_buddy_follow(Some(player),true,0.1,|_,_|panic!("unchanged goal re-routed"));
+        let before=a.position;
+        a.order=Some(Order::Turn{yaw:0.});
+        a.update_buddy_follow(Some(player),true,0.1,|_,_|panic!("script must win"));
+        assert!(a.buddy.is_none());assert_eq!(a.position,before);
+        a.order=None;
+        a.update_buddy_follow(Some(player),true,0.1,|_,_|None);
+        assert_eq!(a.position,before,"cannot walk a straight fallback over a missing corridor");
+    }
+
+    #[test]
+    fn primary_zone_tracks_selected_reference_without_moving_its_actor() {
+        let mut a=Agent::new([2.,3.,4.],[0.,0.,0.,1.]);
+        a.zones[0]=Zone{center:Some([1.;3]),radius:3.,y_threshold:7.};
+        a.separate_secondary_zone = true;
+        a.zones[1]=Zone{center:Some([8.;3]),..Zone::default()};
+        for (method,player,expected) in [(0,Some([5.;3]),[1.;3]),(1,None,[2.,3.,4.]),(2,None,[2.,3.,4.]),(2,Some([6.;3]),[6.;3]),(3,None,[9.;3])] {
+            a.config.zone_marker=Some([9.;3]); a.config.zone_update_method=method;
+            a.update_primary_zone(player);
+            assert_eq!(a.zones[0],Zone{center:Some(expected),radius:3.,y_threshold:7.});
+            assert_eq!(a.zones[1].center,Some([8.;3]));
+            assert_eq!(a.position,[2.,3.,4.]);
+        }
     }
 
     #[test]

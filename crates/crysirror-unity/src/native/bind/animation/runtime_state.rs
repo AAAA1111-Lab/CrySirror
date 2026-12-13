@@ -53,8 +53,12 @@ fn avatar(e: &Engine, id: i32) -> R<Option<managed::Fields>> {
     let (file, ptr) = {
         let w = e.world()?;
         let Kind::Component(c) = &w.obj(id)?.kind else { return Err(host("expected Animator component")) };
+        let p = c.fields.pptr("m_Avatar").unwrap_or_default();
+        if p.file_id == props::INSTANCE_FILE {
+            return Ok(w.objects.get(&(p.path_id as i32)).and_then(|o| match &o.kind {Kind::Asset(a)=>a.fields.clone(),_=>None}));
+        }
         let Some(file) = c.file else { return Ok(None) };
-        (file, c.fields.pptr("m_Avatar").unwrap_or_default())
+        (file, p)
     };
     let mut files = e.files()?;
     let Some(src) = resolve(&mut files, file, ptr)? else { return Ok(None) };
@@ -79,7 +83,7 @@ fn is_human(avatar: &managed::Fields) -> bool {
 
 /// Avatar-relative transform path of a human bone, through the human
 /// skeleton, the avatar skeleton node hash and the TOS path table.
-fn bone_path(avatar: &managed::Fields, bone: usize) -> Option<String> {
+pub(super) fn bone_path(avatar: &managed::Fields, bone: usize) -> Option<String> {
     let human_index = *ints(props::field(avatar, "m_Avatar.m_Human.data.m_HumanBoneIndex")).get(bone)?;
     let node = *ints(props::field(avatar, "m_Avatar.m_HumanSkeletonIndexArray")).get(usize::try_from(human_index).ok()?)?;
     let hash = *ints(props::field(avatar, "m_Avatar.m_AvatarSkeleton.data.m_ID")).get(usize::try_from(node).ok()?)? as u32;

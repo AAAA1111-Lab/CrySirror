@@ -1,5 +1,24 @@
 # API change log
 
+## `081a2246f184bfeb` (2026-12-13) — Authored scene lighting and particle stages
+
+Regenerated from the current workspace (previous fingerprint:
+`81d6303f60b434a7`). `Environment` adds opt-in screen lighting, depth of
+field, local material lighting and authored particle/fog options.
+`Fog.texture_modulation` and `Material.shadow_only` are optional/defaulted.
+`ShaderEffect` adds `screen_local_diffuse`, `foreground_diffuse` and
+`placed_cube_blinn`. Rust constructors for the two slope effects now accept
+`slope_response: None` to retain the default path.
+
+`VfxEmitterSpec` adds `draw_stage` and optional `root_priority`;
+`VfxInitSpec` adds optional `volume_motion`. Exhaustive Rust
+`VfxSpawnShape` matches now include `ScheduledBoxes`. Sprite
+`triplanar_coverage` uses `SpriteCoverage`. Rust struct literals should
+initialize new optional fields or use the corresponding defaults; review
+the generated reference for field and variant definitions.
+`AnimationLayer.joint_delta` is a nested opt-in field, defaults to false,
+and requires an adjacent absolute layer with matching source and fade.
+
 ## `81d6303f60b434a7` (2026-12-10) — Cubism blends, puppet layers and screen colours
 
 `PartBlend::Cubism { color, alpha }` adds the Cubism 5.3 shader blends

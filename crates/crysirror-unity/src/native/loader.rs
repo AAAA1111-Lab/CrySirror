@@ -152,9 +152,9 @@ fn load_one(engine: &Engine, vm: &mut Runtime, src: Source) -> R<Option<i32>> {
         return Ok(Some(id));
     }
     let (info, fields) = {
-        let files = engine.files()?;
+        let mut files = engine.files()?;
         let info = files.info(src).map_err(anyhow_err)?;
-        let fields = files.decode(src).map_err(anyhow_err)?;
+        let fields = files.decode_live(src, &info).map_err(anyhow_err)?;
         (info, fields)
     };
     let class = info.class_id;

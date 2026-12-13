@@ -476,6 +476,8 @@ fn install_with_symbols(
         vm.app_context_host.locations.insert(id, origin);
     }
     vm.assemblies.push(Arc::new(image));
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    if let Some(cache) = &mut vm.leaf_jit { cache.assembly(id, data); }
     vm.commit_metadata_admission(data.len());
     vm.statics.insert(assembly_cache, assembly_value);
     if let Some(owner) = prepared_owner { vm.managed_loading.loader_owners.insert(context, owner); }

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! PhysicsModule call conventions for 2017.4, 2018.2 and 2019.4.
 mod cooked;
+mod batch;
 mod bounds;
 pub(crate) mod body;
 mod planes;
@@ -26,7 +27,7 @@ const PHYS: &str = "UnityEngine.Physics";
 const SCENE: &str = "UnityEngine.PhysicsScene";
 const HIT: &str = "UnityEngine.RaycastHit";
 
-fn named(e: &Engine, vm: &mut Runtime, ty: &str, values: &[(&str, Value)]) -> R<Value> {
+pub(crate) fn named(e: &Engine, vm: &mut Runtime, ty: &str, values: &[(&str, Value)]) -> R<Value> {
     let layout = e.layouts.get(vm, ty)?;
     let Value::Struct(mut s) = vm.default_value(&layout.ty)? else {
         return Err(host(format!("invalid {ty} layout")));
@@ -58,7 +59,7 @@ pub(crate) fn member(vm: &Runtime, value: &Value, name: &str) -> R<Value> {
     Err(host(format!("missing {name}")))
 }
 
-fn ray(e: &Engine, vm: &mut Runtime, value: &Value) -> R<(Vec3, Vec3)> {
+pub(super) fn ray(e: &Engine, vm: &mut Runtime, value: &Value) -> R<(Vec3, Vec3)> {
     let origin = member(vm, value, "m_Origin")?;
     let direction = member(vm, value, "m_Direction")?;
     Ok((
@@ -144,9 +145,29 @@ fn triggers(e: &Engine, vm: &mut Runtime, v: &Value) -> R<bool> {
 }
 
 pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
+    for (name, transform) in [("GetGlobalExtents_Injected",false),("CalculateTransform_Injected",true)] {
+        on(vm,e,"UnityEngine.CapsuleCollider",&[name],1,false,move |e,vm,a|{
+            let (shape,pose) = {
+                let w=e.world()?;
+                let id=w.id(&a[0])?;
+                let crate::native::world::Kind::Component(c)=&w.obj(id)?.kind else {return Err(host("invalid capsule"))};
+                let tr=w.transform_of(c.go)?;
+                geometry::primitive_desc(136,&c.fields,w.world_matrix(tr)?,w.world_rotation(tr)?)?
+            };
+            let Shape::Capsule{half_height,radius}=shape else {return Err(host("expected capsule"))};
+            if transform {
+                e.layouts.put_mat4(vm,&a[1],glam::Mat4::from_rotation_translation(pose.rotation,pose.translation))?;
+            } else {
+                e.layouts.put_vec2(vm,&a[1],glam::Vec2::new(radius,2.0*(half_height+radius)))?;
+            }
+            Ok(None)
+        });
+    }
     bounds::install(vm, e);
     body::install(vm, e);
     planes::install(vm, e);
+    batch::install(vm,e);
+    body::wheels::install(vm, e);
     queries::install(vm, e);
     character::install(vm, e);
     on(

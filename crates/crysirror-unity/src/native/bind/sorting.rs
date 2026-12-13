@@ -1,0 +1,169 @@
+// SPDX-License-Identifier: MPL-2.0
+//! SortingGroup hierarchy. The outer group competes as a single object;
+//! renderer-local sort keys only break ties inside their common parent.
+use super::{misc_core, on};
+use crate::native::{
+    Engine, R, Shared,
+    world::{Kind, World},
+};
+use crysirror_dotnet::clr::{Runtime, Value};
+use glam::Mat4;
+const CLASS: i32 = 210;
+const INVALID: i32 = 0xfffff;
+const SG: &str = "UnityEngine.Rendering.SortingGroup";
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Key(pub i32, pub i32, pub f32, pub i32);
+pub(crate) fn compare(a: &[Key], b: &[Key]) -> std::cmp::Ordering {
+    for (l, r) in a.iter().zip(b) {
+        let cmp =
+            l.0.cmp(&r.0)
+                .then(l.1.cmp(&r.1))
+                .then(r.2.total_cmp(&l.2))
+                .then(l.3.cmp(&r.3));
+        if !cmp.is_eq() {
+            return cmp;
+        }
+    }
+    a.len().cmp(&b.len())
+}
+fn enabled(w: &World, id: i32) -> bool {
+    w.objects.get(&id).is_some_and(|o|matches!(&o.kind,Kind::Component(c) if o.class==CLASS&&c.enabled&&w.active_in_hierarchy(c.go)))
+}
+fn index(w: &World, id: i32) -> i32 {
+    w.component_ids(CLASS)
+        .iter()
+        .copied()
+        .filter(|&i| enabled(w, i))
+        .position(|i| i == id)
+        .map_or(INVALID, |n| n as i32)
+}
+fn chain(w: &World, mut tr: Option<i32>) -> R<Vec<(i32, i32)>> {
+    let mut path = Vec::new();
+    if w.component_ids(CLASS).is_empty() {
+        return Ok(path);
+    }
+    while let Some(t) = tr {
+        let node = w.tr(t)?;
+        if let Some(&id) = w.go(node.go)?.components.iter().find(|&&i| enabled(w, i)) {
+            path.push((id, t));
+        }
+        tr = node.parent;
+    }
+    path.reverse();
+    Ok(path)
+}
+pub(crate) fn path(e: &Engine, w: &World, tr: i32, view: Mat4, mut local: Key) -> R<Vec<Key>> {
+    let mut keys = Vec::new();
+    for (id, t) in chain(w, Some(tr))? {
+        let Kind::Component(c) = &w.obj(id)?.kind else {
+            unreachable!()
+        };
+        let (layer, order) = misc_core::sorting_key(e, &c.fields);
+        let depth = if keys.is_empty() {
+            -view.transform_point3(w.world_position(t)?).z
+        } else {
+            0.
+        };
+        keys.push(Key(layer, order, depth, id))
+    }
+    if !keys.is_empty() {
+        local.2 = 0.;
+    }
+    keys.push(local);
+    Ok(keys)
+}
+/// Publish the grouping used for 2D drawing to Renderer property readers.
+pub(super) fn refresh(e: &Engine) -> R<()> {
+    let w = e.world()?;
+    let mut groups = std::collections::BTreeMap::<i32, Vec<((i32, i32), i32)>>::new();
+    for &id in &w.order {
+        let Some(o) = w.objects.get(&id) else {
+            continue;
+        };
+        if !matches!(
+            o.class,
+            23 | 96 | 120 | 137 | 199 | 212 | super::sprite_shape::CLASS
+        ) {
+            continue;
+        }
+        let Kind::Component(c) = &o.kind else {
+            continue;
+        };
+        let tr = w.transform_of(c.go)?;
+        let parent = chain(&w, Some(tr))?
+            .last()
+            .map_or(INVALID, |(p, _)| index(&w, *p));
+        groups
+            .entry(parent)
+            .or_default()
+            .push((misc_core::sorting_key(e, &c.fields), id));
+    }
+    drop(w);
+    for (group, mut list) in groups {
+        list.sort_unstable();
+        for (rank, (_, id)) in list.into_iter().enumerate() {
+            super::props::update_fields(e, id, |f| {
+                super::props::set_field(
+                    f,
+                    "m_SortingGroupID",
+                    crate::managed::Value::Int(group.into()),
+                );
+                super::props::set_field(
+                    f,
+                    "m_SortingGroupOrder",
+                    crate::managed::Value::Int(if group == INVALID { 0 } else { rank as i64 }),
+                );
+            })?;
+        }
+    }
+    Ok(())
+}
+pub(super) fn install(vm: &mut Runtime, e: &Shared) {
+    for (member, what) in [
+        ("get_index", 0),
+        ("get_sortingGroupID", 1),
+        ("get_sortingGroupOrder", 2),
+    ] {
+        on(vm, e, SG, &[member], 0, false, move |e, _, a| {
+            let w = e.world()?;
+            let id = w.id(&a[0])?;
+            let tr = w.transform_of(w.owner(id)?)?;
+            let parent = chain(&w, w.tr(tr)?.parent)?.last().copied();
+            let n = match what {
+                0 => index(&w, id),
+                1 => parent.map_or(INVALID, |(p, _)| index(&w, p)),
+                _ => {
+                    let mut siblings = vec![];
+                    for &other in w.component_ids(CLASS) {
+                        if !enabled(&w, other) {
+                            continue;
+                        }
+                        let t = w.transform_of(w.owner(other)?)?;
+                        if chain(&w, w.tr(t)?.parent)?.last().copied() == parent
+                            && let Kind::Component(c) = &w.obj(other)?.kind
+                        {
+                            siblings.push((misc_core::sorting_key(e, &c.fields), other));
+                        }
+                    }
+                    siblings.sort_unstable();
+                    siblings
+                        .iter()
+                        .position(|p| p.1 == id)
+                        .map_or(-1, |i| i as i32)
+                }
+            };
+            Ok(Some(Value::I32(n)))
+        });
+    }
+}
+#[test]
+fn parent_priority_precedes_child_order() {
+    let mut items = [
+        vec![Key(0, 1, 2., 9), Key(0, -50, 0., 3)],
+        vec![Key(0, 0, 1., 7), Key(0, 25, 0., 2)],
+        vec![Key(0, 0, 1., 7), Key(0, -10, 0., 1)],
+        vec![Key(0, 1, 3., 5)],
+    ];
+    items.sort_by(|a, b| compare(a, b));
+    assert_eq!(items.map(|v| v.last().unwrap().3), [1, 2, 5, 3]);
+}

@@ -46,3 +46,25 @@ pub fn system_font() -> Option<&'static [u8]> {
 pub fn font_face_index() -> u32 {
     SCOPE.with(|s| s.borrow().as_ref().map_or(0, |s| s.font_face_index))
 }
+
+#[cfg(test)]
+pub(crate) fn with_system_font<T>(font: &'static [u8], run: impl FnOnce() -> T) -> T {
+    struct Restore(Option<Scope>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            SCOPE.with(|scope| scope.replace(self.0.take()));
+        }
+    }
+    let root = std::env::temp_dir().canonicalize().unwrap();
+    let _restore = Restore(SCOPE.with(|scope| {
+        scope.replace(Some(Scope {
+            resource_root: root.clone(),
+            user_root: root,
+            font: None,
+            font_face_index: 0,
+            material: Default::default(),
+            system_font: Some(font),
+        }))
+    }));
+    run()
+}

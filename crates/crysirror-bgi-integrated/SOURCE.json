@@ -1,6 +1,6 @@
 {
   "repository": "https://github.com/xmoezzz/ethornell-rs",
-  "revision": "904a7296b5e9756473e174cf204feb5393f238e2",
+  "revision": "011a4495ec29a5bc140636baa724cf6ba7de5205",
   "license": "MPL-2.0",
   "mode": "integrated",
   "reconciliation_base": "0cfff1d274ecc4554d0af8af1c7b1c7908595e96",
@@ -93,16 +93,16 @@
     },
     {
       "source": "crates/ethornell-app/src/file_policy.rs",
-      "sha256": "706004d8a3d6ce08850b416ea76e89c52345a4eb419b84d5ad709d73c17f4c78",
+      "sha256": "19d7e3835a4e59afab6678e14fcc037bb16d1efb9e6ba243e2fc2d0eb6e5a55f",
       "local": "src/native_app/file_policy.rs",
-      "local_sha256": "ef8fb7dc47c8a275b93274e3d50dfdda200b64c4a7c563f56ebcd65d6141a27a",
+      "local_sha256": "878e37596be93aef9787bf3f3d0ff87f5652ec415b9b6c5a0cd368be40811ce3",
       "host_changes": true
     },
     {
       "source": "crates/ethornell-app/src/file_policy/hosted.rs",
-      "sha256": "8fa2db05c5b1f15545d53eade0ed34fbffa327f8dd263c07104543f618d59718",
+      "sha256": "953c95068bd3fc6d76ad515310499b46e6298f002fa2c0f008accb6b26257571",
       "local": "src/native_app/file_policy/hosted.rs",
-      "local_sha256": "76b0c2133e308e0ebbd19ca648b63232a59f02dceb9eea38b22467402a50734d",
+      "local_sha256": "08c502d3d2da0ee2d521b76303050f304c8267061fa7d3745eaa1001f0c1bc65",
       "host_changes": true
     },
     {
@@ -124,6 +124,13 @@
       "sha256": "354b3a0d508db69505b774a62426dee5f0d4b51b2fee406be2afa919e6fe7b8c",
       "local": "src/native_app/frame_presenter.rs",
       "local_sha256": "5ad72277d4621c2a5fe37a77c9194da48eaad38e5e8fc6e430b48b81cb3baaff",
+      "host_changes": false
+    },
+    {
+      "source": "crates/ethornell-app/src/game_config.rs",
+      "sha256": "0ef3006f9ea9c86656589c74b94305d60cacea2bd26286f005de710def07604d",
+      "local": "src/native_app/game_config.rs",
+      "local_sha256": "e41e082d0b58f2a9785e46bc413e3eeceffbf663e396f8650eb5f8b49ce591fb",
       "host_changes": false
     },
     {
@@ -254,9 +261,9 @@
     },
     {
       "source": "crates/ethornell-app/src/host_runtime.rs",
-      "sha256": "334afbe8b4a48fbfb6b9c2b361c752f7b1468158ff9b1a78df9b0150752d2282",
+      "sha256": "b20ff597aba80079f31502cce2a237b91ee9979eac3cc03f28b671ed427d0c1a",
       "local": "src/native_app/host_runtime.rs",
-      "local_sha256": "00465702ebadd846ac44d807d9c440ead14af7d04ed853b4a35db1f0aaf1fa6a",
+      "local_sha256": "c87bcb0313523908b06f346a468651845aaef065d85b98f030307f1daecff81e",
       "host_changes": true
     },
     {
@@ -275,9 +282,9 @@
     },
     {
       "source": "crates/ethornell-app/src/lib.rs",
-      "sha256": "5e111816484e2d05f1de795c0e55b7341ccb68aa84403417b1208431243a2e9d",
+      "sha256": "46aa9f39bdbd10973853a5e5eca47d0d966f33f95b41ff3b79c10bbe3a508827",
       "local": "src/native_app/mod.rs",
-      "local_sha256": "7fda978f1ef45c7ad9dd4859c476f8a94c24c77ba077e1130f28ebdc24f228e4",
+      "local_sha256": "15b8441e30ec4e33614f36a763a3cc15845538527ace1dc78051b82dfec3ba06",
       "host_changes": true
     },
     {
@@ -415,9 +422,9 @@
     },
     {
       "source": "crates/ethornell-app/src/native_profile.rs",
-      "sha256": "2745d5d835823c40e2e06df014827611e49668b78ae567f201a40c7f0460ac35",
+      "sha256": "eed193951582e60af889f3946bb6bda33f15591269bf14066dde9518de2895ef",
       "local": "src/native_app/native_profile.rs",
-      "local_sha256": "72af68d0cb95fa6debc13c563d9d4064e8f49596bb0cc7748145593333dd3bde",
+      "local_sha256": "d64d40cc87174b972b78ce8f457ec179782593a938d13a285636bf961d69efbc",
       "host_changes": false
     },
     {
@@ -436,9 +443,9 @@
     },
     {
       "source": "crates/ethornell-app/src/native_sound.rs",
-      "sha256": "53c4451d2aa0eebe10f87ae60560f3b49a647f5a08700320733473ca16ddaea4",
+      "sha256": "ce4ef9637b5e174d6a17169d40ff9788eb9c0a0d30100412222df6bc24fac558",
       "local": "src/native_app/native_sound.rs",
-      "local_sha256": "606b03ce695702c6427d2a0f6a349bc878a1f742b5cfe4eec10d6ca83a86e0ca",
+      "local_sha256": "f77628061bc7119a9b26a895c91d94ed6a8e70d98e1b80dd4a804c750a4714dc",
       "host_changes": false
     },
     {
@@ -506,9 +513,9 @@
     },
     {
       "source": "crates/ethornell-app/src/platform.rs",
-      "sha256": "3786ed5c91206f53be877a3d0f499e79130b666fdca3f1a11e0e11b64fe57c31",
+      "sha256": "198005c17aef88b064f551bb20a08c93a34624a283a06e116be410cfc8cde892",
       "local": "src/native_app/platform.rs",
-      "local_sha256": "d182e65b3879015d91581fd5dbafc04b77b5bace0288e0cd4720e9cbf3567b2b",
+      "local_sha256": "4429ce349431a30464ff22f880ee270fa4c5a5338e666f183fc55cb65cee1978",
       "host_changes": false
     },
     {
@@ -569,17 +576,17 @@
     },
     {
       "source": "crates/ethornell-app/src/script_api_profile.rs",
-      "sha256": "c53bc5f459d4c1238998332e63485555ba13163af4a076451461b9d0ca714847",
+      "sha256": "3ac0e3f2c8a74430eb8106ddb733ba6c3318ee6662b934e8fc9b2b2401aadff3",
       "local": "src/native_app/script_api_profile.rs",
-      "local_sha256": "5c78b74934de18854732ab02c22208dcf24cff7845e9eed69340c26978e94655",
+      "local_sha256": "ea5086f57da829c72c9d8a464e4545e5625627944b4c9c72abd90143e0d0b789",
       "host_changes": false
     },
     {
       "source": "crates/ethornell-app/src/snapshot.rs",
-      "sha256": "60e8855081b069d2f47bf4680eed47ef3dd231345ecd7cf445a3822f801256f3",
+      "sha256": "b276e5d219438f1c01c40eeb85f9630b80f61622618fd7db40a6e67bf5034a57",
       "local": "src/native_app/snapshot.rs",
-      "local_sha256": "e50644e5a405eff188c1e50ae1072ddf7c172781a1f5514f0e87bd9b257baf97",
-      "host_changes": false
+      "local_sha256": "669bded2843bb4707ce2c8112b3bfa31453a50fbc25ba889f33e6ba5a955abdb",
+      "host_changes": true
     },
     {
       "source": "crates/ethornell-app/src/surface_controls.rs",
@@ -611,9 +618,9 @@
     },
     {
       "source": "crates/ethornell-app/src/text_encoding.rs",
-      "sha256": "a3be51653e7d89855d36e67670a82b0b721ab2d3e0ad87431cbc94409ea4c08f",
+      "sha256": "c7c3d16f77eb0046e1b0865681c52d5fb4c797f3dcb0c5cd0729388b7b58a091",
       "local": "src/native_app/text_encoding.rs",
-      "local_sha256": "88438c865279e424b3639ed436b0c834d66f105a17199709365878c69f45a4e7",
+      "local_sha256": "2f379e6efdd64a43226b60afd8375442d23923e37ba9bd568a60f7d40be55cce",
       "host_changes": false
     },
     {
@@ -646,9 +653,9 @@
     },
     {
       "source": "crates/ethornell-app/src/user_files.rs",
-      "sha256": "4b552cab34f1adf45dff4a5699108880cc96be199e5959ba2ceaab174b06e676",
+      "sha256": "51542c16187e4131e8fc355190150b8e98fb17ebdee03cfe02670feb19bc8af9",
       "local": "src/native_app/user_files.rs",
-      "local_sha256": "ed61c13078779ed1044e17e3c51151f3c99da949e9cc437a76cd57b8cde0761f",
+      "local_sha256": "69535092459f2cd0f66ac89e93385e3ec62e3cb4cfd8f2d66199b05014065bc2",
       "host_changes": true
     },
     {
@@ -660,9 +667,9 @@
     },
     {
       "source": "crates/ethornell-app/src/window.rs",
-      "sha256": "39e41a03967e34c20deab42d53ec0843f79015e76bf267e49742357aa747e722",
+      "sha256": "1103ac109bece66c36a47a82a2d84d95c347c6bb2e5189716497b7b85c741e73",
       "local": "src/native_app/window.rs",
-      "local_sha256": "40079c6fa73aee0439eb9d824920886842490fc4cfc9cc57c7e8d59bf2900845",
+      "local_sha256": "5c221a2350fa5309086493ca294f03531757633d2af5645aab5449a0a1c896c2",
       "host_changes": false
     },
     {
@@ -730,9 +737,9 @@
     },
     {
       "source": "crates/ethornell-core/src/lib.rs",
-      "sha256": "2ec9c568acd286f68d23ad25714dc265f5c18ef282125e049c83f38c2694f4de",
+      "sha256": "bb75ca82f8f8d5453c1331fb4b86efaa785eaa899e9b0bb3d6174947545c4c4c",
       "local": "src/native_core/mod.rs",
-      "local_sha256": "87324e583ee8df8a931e4d4a242e4304fe632c9754cfd54f9854be87ccbdc4c1",
+      "local_sha256": "d875f6138ccce6293c5b99236aee6b9a8e12bdf36d7e73c2133bb8322375de4c",
       "host_changes": false
     },
     {
@@ -786,16 +793,16 @@
     },
     {
       "source": "crates/ethornell-render/src/font.rs",
-      "sha256": "68d8b0252018fb33a0684b602c1b49b1cba3dd797cd8bcd52002e8831fbe5877",
+      "sha256": "74cc4bb56ff7065d6284249a3f76b99dfa756ae574b13a91207f6a9fc350b0d7",
       "local": "src/native_render/font.rs",
-      "local_sha256": "b107a3735e2d6f9297fdb33cbe41fc036ea41b6da9bc2096abceb5f88049fa94",
+      "local_sha256": "cb7e5e8e674cff15e48046a527201853509ca61a3cb265f637fa8dea8ce3fde6",
       "host_changes": true
     },
     {
       "source": "crates/ethornell-render/src/font_fallback.rs",
-      "sha256": "6a47755a45c6620bc66155ccb150b3532cf466fb2613dbc48045aba3cdf6c8b9",
+      "sha256": "062c4bb8b8e1039f122f2a6dc6cb8768008a5dbd69e2165e826818de06e1e385",
       "local": "src/native_render/font_fallback.rs",
-      "local_sha256": "c2d236cc1f781009d63bc88e4414260e3c2e31c470533f44cafed12e425f337b",
+      "local_sha256": "c85c30403cd87c7e1e8e2d3f98256c51b7d0aec272915f3718fc395f1c629747",
       "host_changes": false
     },
     {
@@ -828,9 +835,9 @@
     },
     {
       "source": "crates/ethornell-render/src/wgpu_renderer.rs",
-      "sha256": "b484cc07abb739e6435b42f53aae25a246efd6155caa5499185ac4b02649ce49",
+      "sha256": "d7bedf950b1136c540045d9f171699b09374a0caf788d90ea1162569458cd6c0",
       "local": "src/native_render/wgpu_renderer.rs",
-      "local_sha256": "f6c9b29eaf92c68414e7baa0f71c7bcdcecebfd2e01e8385c29d69b1a2b32ad4",
+      "local_sha256": "28c2000b89d0768f0d930b88769557ae5f801bd6b5bb6dc0118a9d22301e2acd",
       "host_changes": false
     },
     {
@@ -842,30 +849,30 @@
     },
     {
       "source": "crates/ethornell-script/src/calls.rs",
-      "sha256": "5f755e59a2e8a34f912246e716d5cbc4a73800c394e32b179cabeefd737a845d",
+      "sha256": "06710dca43ead2206a4dce3434374ebb7c39e353b91e9ece590a9e7e37160e09",
       "local": "src/native_script/calls.rs",
-      "local_sha256": "79d19c6d5b1f454d49f9bb473ea065117927c20d5a93eaf56e4768fdc28a5843",
+      "local_sha256": "19d72d82e78345740dc485adb8cef5fa26600533ac305f9c69173d19f5c7e3a1",
       "host_changes": false
     },
     {
       "source": "crates/ethornell-script/src/decompile.rs",
-      "sha256": "987051dde3d3f61f1d9d54f6d87d39e3cab0d4a942911bfc9b94e96c2abbe3e8",
+      "sha256": "7baccc48efa0d16b9843f2f36ab9285b7a9c15ca939ff0600c50d27e9eedab89",
       "local": "src/native_script/decompile.rs",
-      "local_sha256": "8949bfc94c92d3dc3950d658a8c6c0fcbf187f12f944c3a5a33e7432ad443469",
+      "local_sha256": "7a128800db4e9e617299e333b759201e9c93fd33525be255d51553bd469bb608",
       "host_changes": false
     },
     {
       "source": "crates/ethornell-script/src/lib.rs",
-      "sha256": "f492b8d881838bf847ac0fe1cc604ec40e0cdb70d19a599441fa116b23d222f7",
+      "sha256": "54dfee4356810ddc677404da9b1a7860b65359916cc446cb45554f16d6ee771c",
       "local": "src/native_script/mod.rs",
-      "local_sha256": "8cf9797205bdacbc4bdcb62ddb741b21e7d2558a095f7810ff1dfa03d4c582be",
+      "local_sha256": "1947b42b903a8f09c7632d0eafd67b5e8a6037fadae9c840b64b9f868cff4bcb",
       "host_changes": true
     },
     {
       "source": "crates/ethornell-script/src/native_abi.rs",
-      "sha256": "1045191bcf14e9163567ba4fb0510d674c1f3df911558f63cadffb9111d0c0e9",
+      "sha256": "ef08b60493fba66fdd4fccb51ef8fe9133bebc483c3ff6bbc88cd879006b677f",
       "local": "src/native_script/native_abi.rs",
-      "local_sha256": "3500cf88fbdf3ddbb6e91db750cdb9e3088d8ac7465ec40b39abb6f1f984c9e3",
+      "local_sha256": "5fb50f954387cf2b2a2d16f5134a95eb36016574b7f2210aad38986f53bbcf3c",
       "host_changes": true
     },
     {
@@ -877,9 +884,9 @@
     },
     {
       "source": "crates/ethornell-script/src/vm_opcode.rs",
-      "sha256": "f032b811534f666754916c397d090fdb456346931961318cf5eb7531bca7ee25",
+      "sha256": "b3ae68f03a8e7e349992904b5122b74bbac7c8763ae683184b5b493defcd1287",
       "local": "src/native_script/vm_opcode.rs",
-      "local_sha256": "0354911eae7399ff4cffdb02f45d5e406f929c0b6b298909137e74711d3b77fc",
+      "local_sha256": "ba5ba70bd1fb4ff498fc9a1e6f2d722f3a606f2ae0dea056732a9fea19a1de84",
       "host_changes": false
     },
     {
@@ -947,9 +954,9 @@
     },
     {
       "source": "crates/ethornell-vm/src/lib.rs",
-      "sha256": "fec652329ce6d0eb037e9bfc53981e3187276d942bca12608871dc3fc74e5529",
+      "sha256": "a07ee3d2a5071143122847837ba61efb542db12e91942bd180bd6662185f2884",
       "local": "src/native_vm/mod.rs",
-      "local_sha256": "fddf63bbf768a7405424a93e98c0a2265ad4978e7ac1f3e5c0976f3f22dd60c5",
+      "local_sha256": "0c25ecca094447deba18d295505b21bb2e4d7078f254d0c667929f86ebb3a8c7",
       "host_changes": true
     },
     {
@@ -1031,9 +1038,9 @@
     },
     {
       "source": "crates/ethornell-vm/src/native_call.rs",
-      "sha256": "c0d38a0d3ce83bb836b5860cb05468cc134ff2ea73dba6c2a879d34692a597f3",
+      "sha256": "0e4173aa0e0f93e27e2df505ced7ac8e7650b43e9961668a0f82c6458194fa3e",
       "local": "src/native_vm/native_call.rs",
-      "local_sha256": "5bb2b135f16e6679ba40b160de35e0ba9475fea05544c42722efc73f926298d6",
+      "local_sha256": "00f92761e2ccd98ebd2ac79ec866049c70da779e541bd0507b5b35c409322d17",
       "host_changes": false
     },
     {
@@ -1254,5 +1261,5 @@
     "revision": "2f8a9272a8f7ca075d82ac88fb802fa7247b3a99",
     "changes": "Included in the complete-runtime source pin. Preserve CrySirror client-scoped network readers, Windows capability support, local user overlays and existing defaults."
   },
-  "previous_revision": "0bc6d1c0d5b662acc9006be94896324600ad05f1"
+  "previous_revision": "904a7296b5e9756473e174cf204feb5393f238e2"
 }

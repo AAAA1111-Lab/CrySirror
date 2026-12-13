@@ -513,7 +513,7 @@ struct Line {
     height: f32,
 }
 
-fn layout(e: &Engine, font: i32, items: &[Item], s: &Settings, scale_size: f32) -> R<Laid> {
+fn layout(e: &Engine, font: i32, items: &[Item], s: &Settings, scale_size: f32, tab: Option<f32>) -> R<Laid> {
     let width = s.extents.x * s.scale;
     let wrap = !s.horizontal_overflow && width > 0.0;
     let mut placed: Vec<(f32, usize, Option<Glyph>)> = Vec::with_capacity(items.len());
@@ -550,8 +550,16 @@ fn layout(e: &Engine, font: i32, items: &[Item], s: &Settings, scale_size: f32) 
             continue;
         }
         let px = (f32::from(it.run.size) * scale_size).round().max(1.0) as u16;
-        let g = if it.visible { glyph(e, font, it.ch, px, it.run.style)? } else { None };
-        let adv = g.map_or(0.0, |g| g.advance);
+        let (g, adv) = if !it.visible {
+            (None, 0.0)
+        } else if it.ch == '\t' && let Some(columns) = tab {
+            let space = glyph(e, font, ' ', px, it.run.style)?.map_or(px as f32, |g| g.advance);
+            let step = space * columns;
+            (None, if step.is_finite() && step > 0.0 { step - pen.rem_euclid(step) } else { 0.0 })
+        } else {
+            let g = glyph(e, font, it.ch, px, it.run.style)?;
+            (g, g.map_or(0.0, |g| g.advance))
+        };
         if wrap && it.visible && !it.ch.is_whitespace() && pen + adv > width + 0.01 && i > start {
             // Break after the last space, else before this character.
             let at = match last_break {
@@ -598,7 +606,7 @@ fn generate(e: &Engine, font: i32, text: &str, s: &Settings) -> R<Generated> {
     let base = |size: f32| Run { size: size.max(1.0) as u16, style: s.style, color: s.color };
     let mut size = base_size;
     let mut its = items(text, s.rich, base(size));
-    let mut laid = layout(e, font, &its, s, s.scale)?;
+    let mut laid = layout(e, font, &its, s, s.scale, None)?;
     if s.best_fit {
         // Largest size in [min, max] whose layout fits.
         let (mut lo, mut hi) = (s.min.max(1), s.max.max(s.min.max(1)));
@@ -606,7 +614,7 @@ fn generate(e: &Engine, font: i32, text: &str, s: &Settings) -> R<Generated> {
         while lo <= hi {
             let mid = (lo + hi) / 2;
             let try_items = items(text, s.rich, base(mid as f32));
-            let l = layout(e, font, &try_items, s, s.scale)?;
+            let l = layout(e, font, &try_items, s, s.scale, None)?;
             if fits(&l, s) {
                 best = mid;
                 lo = mid + 1;
@@ -616,7 +624,7 @@ fn generate(e: &Engine, font: i32, text: &str, s: &Settings) -> R<Generated> {
         }
         size = best as f32;
         its = items(text, s.rich, base(size));
-        laid = layout(e, font, &its, s, s.scale)?;
+        laid = layout(e, font, &its, s, s.scale, None)?;
     }
     let width = s.extents.x * s.scale;
     let height = s.extents.y * s.scale;
@@ -854,15 +862,15 @@ pub(crate) struct TextMeshQuad {
     pub color: [u8; 4],
 }
 
-struct TextMeshLayout {
-    font: i32,
-    quads: Vec<TextMeshQuad>,
-    min: Vec3,
-    max: Vec3,
+pub(super) struct TextMeshLayout {
+    pub font: i32,
+    pub quads: Vec<TextMeshQuad>,
+    pub min: Vec3,
+    pub max: Vec3,
 }
 
 #[allow(clippy::too_many_arguments)]
-fn text_mesh_layout(
+pub(super) fn text_mesh_layout(
     e: &Engine,
     vm: &mut Runtime,
     font_opt: Option<i32>,
@@ -876,6 +884,7 @@ fn text_mesh_layout(
     rich: bool,
     offset_z: f32,
     color: [u8; 4],
+    tab: Option<f32>,
 ) -> R<Option<TextMeshLayout>> {
     if text.is_empty() || character_size == 0.0 {
         return Ok(None);
@@ -919,7 +928,7 @@ fn text_mesh_layout(
         color,
     };
     let its = items(text, rich, base);
-    let laid = layout(e, font, &its, &settings, 1.0)?;
+    let laid = layout(e, font, &its, &settings, 1.0, tab)?;
     let mut tops = Vec::with_capacity(laid.lines.len());
     let mut y = 0.0f32;
     for (i, _) in laid.lines.iter().enumerate() {
@@ -1018,23 +1027,26 @@ pub(crate) fn text_mesh_quads(
     }
     let Some(laid) = text_mesh_layout(
         e, vm, font_opt, text, font_size, character_size, line_spacing,
-        anchor, alignment, style, rich, offset_z, color,
+        anchor, alignment, style, rich, offset_z, color, None,
     )? else {
         return Ok(None);
     };
     if laid.quads.is_empty() {
         return Ok(None);
     }
+    Ok(mesh_texture(e, vm, laid.font)?.map(|t| (t, laid.quads)))
+}
+
+pub(super) fn mesh_texture(e: &Engine, vm: &mut Runtime, font: i32) -> R<Option<i32>> {
     let texture = e
         .fonts()?
         .fonts
-        .get(&laid.font)
+        .get(&font)
         .and_then(|s| s.atlas.as_ref().map(|a| a.texture));
-    let texture = match texture {
+    Ok(match texture {
         Some(t) => Some(t),
-        None => super::props::object_id(e, vm, laid.font, "m_Texture")?,
-    };
-    Ok(texture.map(|t| (t, laid.quads)))
+        None => super::props::object_id(e, vm, font, "m_Texture")?,
+    })
 }
 
 /// Local-space bounds `(center, extents)` of a `TextMesh` component (class 102).
@@ -1059,7 +1071,7 @@ pub(crate) fn text_mesh_local_bounds(
     let offset_z = super::props::get_num(e, tid, "m_OffsetZ", 0.0)? as f32;
     let Some(laid) = text_mesh_layout(
         e, vm, font_opt, body, font_size, char_size, line_spacing,
-        anchor, alignment, style, rich, offset_z, [255; 4],
+        anchor, alignment, style, rich, offset_z, [255; 4], None,
     )? else {
         return Ok(None);
     };
@@ -1133,23 +1145,7 @@ pub(super) fn gui_text(e: &Engine, vm: &mut Runtime, font: &Value, text: &str, s
         return Ok(None);
     }
     let id = font_id(e, vm, font)?;
-    let settings = Settings {
-        color: [255; 4],
-        size: size.clamp(0, 500) as f32,
-        scale: 1.0,
-        spacing: 1.0,
-        style,
-        rich,
-        best_fit: false,
-        min: 0,
-        max: 0,
-        vertical_overflow: true,
-        horizontal_overflow: !wrap,
-        anchor,
-        extents,
-        pivot: Vec2::new(0.0, 1.0),
-        legacy: false,
-    };
+    let settings = gui_settings(size,style,rich,wrap,anchor,extents);
     let g = generate(e, id, text, &settings)?;
     let Some(texture) = e.fonts()?.fonts.get(&id).and_then(|f| f.atlas.as_ref().map(|a| a.texture)) else {
         return Ok(None);
@@ -1406,4 +1402,38 @@ pub(crate) mod test_hooks {
         }
         Ok(None)
     }
+}
+
+fn gui_settings(size:i32, style:u8, rich:bool,wrap:bool,anchor:i32,extents:Vec2)->Settings{
+    Settings {
+        color: [255; 4],
+        size: size.clamp(0, 500) as f32,
+        scale: 1.0,
+        spacing: 1.0,
+        style,
+        rich,
+        best_fit: false,
+        min: 0,
+        max: 0,
+        vertical_overflow: true,
+        horizontal_overflow: !wrap,
+        anchor,
+        extents,
+        pivot: Vec2::new(0.0, 1.0),
+        legacy: false,
+    }
+}
+
+pub(super) fn gui_metrics(e:&Engine,vm:&mut Runtime,font:&Value,label:&str,size:i32,style:u8,rich:bool,wrap:bool,anchor:i32,extents:Vec2,cursor:Option<usize>)->R<Vec2>{
+    let id=font_id(e,vm,font)?;
+    let settings=gui_settings(size,style,rich,wrap,anchor,extents);
+    if let Some(index)=cursor{
+        let data=generate(e,id,label,&settings)?;
+        let p=data.chars[index.min(data.chars.len()-1)].0;
+        return Ok(Vec2::new(p.x,-p.y));
+    }
+    let base=if size>0{size.min(500) as u16}else{e.fonts()?.fonts.get(&id).map_or(14,|f|f.size as u16)};
+    let runs=items(label,rich,Run{size:base,style,color:[255;4]});
+    let result=layout(e,id,&runs,&settings,1.0,None)?;
+    Ok(Vec2::new(result.lines.iter().map(|l|l.width).fold(0.,f32::max),result.lines.iter().map(|l|l.height).sum()))
 }

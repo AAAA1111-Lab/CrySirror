@@ -11,6 +11,8 @@ mod catalog_dev19;
 mod binary_primitives;
 mod advanced_half;
 mod conversions;
+mod primitive_parse;
+pub(super) use primitive_parse::{accepts as parse_owner, call as parse_scalar};
 mod primitive_text;
 mod simd;
 mod complex;

@@ -63,6 +63,9 @@ impl NumberFormat {
             integers: [2, 1, 2, 0, 0, 2, 0, 0, 1], groups: [vec![3], vec![3], vec![3]],
             native_digits: (b'0'..=b'9').map(|n| vec![n as u16]).collect() }
     }
+    pub(crate) fn parse_symbols(&self) -> Vec<String> {
+        self.strings.iter().map(|s| String::from_utf16_lossy(s)).collect()
+    }
     pub(crate) fn standard_format(&self, format: &str) -> String {
         if format.len() == 1 {
             let slot = match format.as_bytes()[0].to_ascii_uppercase() { b'F' | b'N' => Some(0), b'C' => Some(2), b'P' => Some(5), _ => None };

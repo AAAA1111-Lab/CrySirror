@@ -25,6 +25,7 @@ pub(crate) struct Operation {
     pub wrapper: Option<RootedObject>,
     /// Completes at the start of the next frame.
     pub deferred: bool,
+    pub skip_bundle_checks: bool,
 }
 
 enum SceneAction {
@@ -146,6 +147,8 @@ fn load_requested(e: &Engine, vm: &mut Runtime, source: SceneSource, additive: b
         if w.active_scene == handle {
             w.active_scene = w.scenes.iter().find(|s| s.loaded).map_or(0, |s| s.handle);
         }
+        drop(w);
+        super::auto::release_scene(e, handle)?;
         return Err(err);
     }
     if previous != e.world()?.active_scene {
@@ -163,7 +166,7 @@ pub(crate) fn load_into(e: &Engine, vm: &mut Runtime, index: i32, handle: i32) -
 }
 
 fn load_file_into(e: &Engine, vm: &mut Runtime, file: usize, handle: i32, additive: bool) -> R<()> {
-    super::auto::scene_changed(e);
+    super::auto::release_scene(e, handle)?;
     if let Some(s) = e.world()?.scene_mut(handle) { s.source_file = Some(file); }
     let gos = loader::load_scene(e, vm, file, handle)?;
     if let Some(s) = e.world()?.scene_mut(handle) {
@@ -191,6 +194,7 @@ fn unload_scene(e: &Engine, vm: &mut Runtime, handle: i32) -> R<()> {
     let scene = scene_value(e, vm, handle)?;
     let notified = invoke_scene_event(e, vm, "Internal_SceneUnloaded", vec![scene]);
     e.world()?.scenes.retain(|s| s.handle != handle);
+    super::auto::release_scene(e, handle)?;
     notified
 }
 
@@ -212,7 +216,6 @@ fn unload_selected(e: &Engine, vm: &mut Runtime, handle: i32) -> R<()> {
     unload_scene(e, vm, handle)?;
     if let Some(next) = replacement {
         e.world()?.active_scene = next;
-        super::auto::scene_changed(e);
         let old = scene_value(e, vm, handle)?;
         let active = scene_value(e, vm, next)?;
         invoke_scene_event(e, vm, "Internal_ActiveSceneChanged", vec![old, active])?;
@@ -334,7 +337,6 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         let ok = e.world()?.scene(h).is_some_and(|s| s.loaded);
         if ok && e.world()?.active_scene != h {
             let old = e.world()?.active_scene;
-            super::auto::scene_changed(e);
             e.world()?.active_scene = h;
             let (o, n) = (scene_value(e, vm, old)?, scene_value(e, vm, h)?);
             invoke_scene_event(e, vm, "Internal_ActiveSceneChanged", vec![o, n])?;
@@ -454,7 +456,7 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
             w.active_scene = dst;
         }
         drop(w);
-        super::auto::scene_changed(e);
+        super::auto::release_scene(e, src)?;
         Ok(None)
     });
     // Obsolete synchronous UnloadScene.
@@ -492,6 +494,23 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     });
     on(vm, e, SC, &["IsValidInternal"], 1, true, |e, _, a| Ok(boolean(e.world()?.scene(a[0].as_i32()?).is_some())));
     on(vm, e, SC, &["GetIsLoadedInternal"], 1, true, |e, _, a| Ok(boolean(e.world()?.scene(a[0].as_i32()?).is_some_and(|s| s.loaded))));
+    on(vm, e, SC, &["GetGUIDInternal"], 1, true, |e, vm, a| {
+        let scene = e.world()?.scene(a[0].as_i32()?).cloned();
+        let Some(scene) = scene else { return Ok(Some(Value::Null)) };
+        let files = e.files()?;
+        let lookup = scene.source_file.and_then(|i|files.files.get(i)).map(|f|f.name.as_str());
+        let path=crate::native::assets::key(&scene.path);
+        // A player may strip editor GUIDs. Never synthesize one from its path.
+        let guid=files.files.iter().flat_map(|file|file.file.externals.iter().zip(&file.file.external_guids))
+            .find_map(|(name,guid)|{
+                let key=crate::native::assets::key(name);
+                (guid != &[0;16] && (Some(key.as_str())==lookup||!path.is_empty()&&key==path)).then(||{
+                    crate::player_settings::guid_text(std::array::from_fn(|i|u32::from_le_bytes(guid[4*i..4*i+4].try_into().unwrap())))
+                })
+            }).unwrap_or_default();
+        drop(files);
+        e.string(vm,&guid)
+    });
     on(vm, e, SC, &["GetNameInternal"], 1, true, |e, vm, a| {
         let n = e.world()?.scene(a[0].as_i32()?).map(|s| s.name.clone());
         match n {

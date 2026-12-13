@@ -861,6 +861,8 @@ impl<'m, 'p> Domain<'m, 'p> {
                 )?;
             }
             let handle = compiled?;
+            #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+            self.shared_runtime().lock()?.llvm_origin(&handle, &key.0, token, rva);
             self.methods.insert(
                 key.clone(),
                 Compiled {
@@ -1297,7 +1299,10 @@ impl LoadedModule {
                     Some(d) => d.metadata(&files.metadata)?,
                     None => Metadata::parse(&files.metadata)?,
                 };
-                Domain::new(&tables, &files.native)
+                let domain = Domain::new(&tables, &files.native)?;
+                #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+                domain.shared_runtime().lock()?.llvm_image(&files.native, &files.metadata);
+                Ok::<_, anyhow::Error>(domain)
             },
         )?;
         Ok(Self(resident))

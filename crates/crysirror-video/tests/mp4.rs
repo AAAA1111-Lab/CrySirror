@@ -103,3 +103,37 @@ fn common_video_dispatch_and_rewind_use_native_mp4() {
     stream.rewind().unwrap();
     assert_eq!(stream.next_frame().unwrap().unwrap(), first);
 }
+
+#[test]
+fn absolute_player_seek_reconstructs_presented_pixels_after_end() {
+    let mut player = crysirror_video::Player::new(
+        crysirror_video::open(include_bytes!("fixtures/h264_main.mp4").to_vec()).unwrap(),
+        false,
+    )
+    .unwrap();
+    let first = player.frame().unwrap().clone();
+    player.advance(400.).unwrap();
+    let middle = player.frame().unwrap().clone();
+    assert_eq!(middle.pts_ms, 400);
+    player.advance(600.).unwrap();
+    assert!(player.ended());
+    let revision = player.revision;
+    player.seek_ms(401.).unwrap();
+    assert_eq!(player.frame(), Some(&middle));
+    assert!(player.revision > revision && !player.ended());
+    assert_eq!(player.time_ms(), 401.);
+    player.seek_ms(0.).unwrap();
+    assert_eq!(player.frame(), Some(&first));
+    assert!(player.seek_ms(f64::NAN).is_err());
+    assert_eq!(player.frame(), Some(&first));
+    player.seek_frame(3).unwrap();
+    assert_eq!(player.frame_index(), Some(3));
+    assert_eq!(player.time_ms(), 600.);
+    player.seek_frame(2).unwrap();
+    assert_eq!(player.frame(), Some(&middle));
+    player.looping = true;
+    player.seek_ms(1e12).unwrap();
+    assert_eq!(player.time_ms(), 800.);
+    player.advance(201.).unwrap();
+    assert_eq!(player.frame().unwrap().pts_ms, 200);
+}

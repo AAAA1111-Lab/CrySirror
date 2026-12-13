@@ -14,6 +14,7 @@ use crate::native::{Engine, R, Shared, host};
 use crysirror_dotnet::clr::{Runtime, Value};
 use glam::Vec3;
 
+mod bake;
 const LR: &str = "UnityEngine.LineRenderer";
 const TR: &str = "UnityEngine.TrailRenderer";
 const SR: &str = "UnityEngine.SpriteRenderer";
@@ -110,6 +111,7 @@ pub(crate) fn store_curve(e: &Engine, vm: &mut Runtime, id: i32, path: &str, cur
 }
 
 pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
+    bake::install(vm,e);
     fn me(e: &Engine, a: &[Value]) -> R<i32> { e.world()?.id(&a[0]) }
     // ---- LineUtility ----
     const LU: &str = "UnityEngine.LineUtility";

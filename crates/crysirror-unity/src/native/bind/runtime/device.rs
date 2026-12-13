@@ -52,7 +52,7 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
     }
     for name in [
         "GetGraphicsUVStartsAtTop", "get_graphicsUVStartsAtTop", "HasDynamicUniformArrayIndexingInFragmentShaders", "HasMipMaxLevel",
-        "Supports32bitsIndexBuffer", "Supports3DRenderTextures", "get_supports3DRenderTextures", "SupportsAudio", "get_supportsAudio",
+        "SupportsSparseTextures", "get_supportsSparseTextures", "Supports32bitsIndexBuffer", "Supports3DRenderTextures", "get_supports3DRenderTextures", "SupportsAudio", "get_supportsAudio",
         "SupportsMultisampleAutoResolve", "SupportsRawShadowDepthSampling", "get_supportsRawShadowDepthSampling", "SupportsRenderToCubemap",
         "get_supportsRenderToCubemap", "SupportsSeparatedRenderTargetsBlend", "SupportsSetConstantBuffer", "get_supportsCubemapArrayTextures",
         "get_supportsAsyncCompute", "get_supportsGPUFence",
@@ -62,7 +62,7 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
     for name in [
         "HasHiddenSurfaceRemovalOnGPU", "IsGyroAvailable", "get_supportsGyroscope", "MinConstantBufferOffsetAlignment", "SupportsAccelerometer",
         "get_supportsAccelerometer", "SupportsGeometryShaders", "SupportsHardwareQuadTopology", "SupportsLocationService",
-        "get_supportsLocationService", "SupportsMipStreaming", "SupportsRayTracing", "SupportsSparseTextures", "get_supportsSparseTextures",
+        "get_supportsLocationService", "SupportsMipStreaming", "SupportsRayTracing",
         "SupportsTessellationShaders", "SupportsVibration", "get_supportsVibration", "UsesLoadStoreActions",
     ] {
         on(vm, e, SI, &[name], 0, true, |_, _, _| Ok(boolean(false)));

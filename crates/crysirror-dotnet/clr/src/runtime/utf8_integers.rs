@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Invariant UTF-8 scalar parsing and formatting over guest memory.
 use super::*;
+mod extended;
 
 #[derive(Clone, Copy)]
 struct Scalar {
@@ -237,9 +238,9 @@ pub(super) fn handles(key: &MethodKey) -> bool {
     key.is_static
         && consumed == "System.Int32&"
         && match (key.type_name.as_str(), key.name.as_str()) {
-            ("System.Buffers.Text.Utf8Formatter", "TryFormat") => Scalar::named(first).is_some(),
+            ("System.Buffers.Text.Utf8Formatter", "TryFormat") => Scalar::named(first).is_some() || extended::handles(first),
             ("System.Buffers.Text.Utf8Parser", "TryParse") => {
-                second.strip_suffix('&').and_then(Scalar::named).is_some()
+                second.strip_suffix('&').is_some_and(|name| Scalar::named(name).is_some() || extended::handles(name))
             }
             _ => false,
         }
@@ -277,14 +278,17 @@ pub(super) fn call(
         ("System.Buffers.Text.Utf8Formatter", "TryFormat")
             if p[1] == "System.Span`1[System.Byte]" && p[3] == standard_format::NAME =>
         {
-            let kind = Scalar::named(&p[0]).ok_or_else(miss)?;
-            let bits = if kind.bits == 64 {
-                a[0].as_i64()? as u64
-            } else {
-                a[0].as_i32()? as u64
-            };
             let (s, n) = standard_format::parts(vm, &a[3])?.ok_or_else(miss)?;
-            let text = render(kind, bits, s, n)?;
+            let text = if let Some(kind) = Scalar::named(&p[0]) {
+                let bits = if kind.bits == 64 {
+                    a[0].as_i64()? as u64
+                } else {
+                    a[0].as_i32()? as u64
+                };
+                render(kind, bits, s, n)?
+            } else {
+                extended::format(vm, &p[0], &a[0], s, n)?
+            };
             let dst = vm.deref(&a[1])?;
             vm.span_validate(&dst)?;
             let fits = vm.span_parts(&dst)?.3 >= text.len() as i32;
@@ -305,13 +309,36 @@ pub(super) fn call(
         ("System.Buffers.Text.Utf8Parser", "TryParse")
             if p[0] == "System.ReadOnlySpan`1[System.Byte]" && p[3] == "System.Char" =>
         {
-            let kind = p[1]
-                .strip_suffix('&')
-                .and_then(Scalar::named)
-                .ok_or_else(miss)?;
+            let name = p[1].strip_suffix('&').ok_or_else(miss)?;
             let src = vm.deref(&a[0])?;
             vm.span_validate(&src)?;
             let n = vm.span_parts(&src)?.3 as usize;
+            let Some(kind) = Scalar::named(name) else {
+                let symbol = a[3].as_i32()? as u16;
+                if !extended::valid_symbol(name, symbol) {
+                    // Binary floating overloads parse into a temporary. When
+                    // the format throws only bytesConsumed has been written.
+                    if !matches!(name, "System.Single" | "System.Double") {
+                        let ty = vm.builtin_type(name);
+                        let default = vm.default_value(&ty)?;
+                        put(vm, &a[1], default)?;
+                    }
+                    put(vm, &a[2], Value::I32(0))?;
+                    return Err(bad_format());
+                }
+                let parsed = extended::parse(vm, name, &src, symbol as u8, n)?;
+                let ok = parsed.is_some();
+                let (value, count) = match parsed {
+                    Some(value) => value,
+                    None => {
+                        let ty = vm.builtin_type(name);
+                        (vm.default_value(&ty)?, 0)
+                    }
+                };
+                put(vm, &a[1], value)?;
+                put(vm, &a[2], Value::I32(count as i32))?;
+                return Ok(Some(Value::I32(i32::from(ok))));
+            };
             let parsed = parse(kind, a[3].as_i32()? as u16, n, |i| {
                 vm.steps = vm
                     .steps

@@ -33,6 +33,14 @@ For Unity 2017.4 through 2019.4, see the [Mono player validation](../../docs/val
 These Unity 2017.4–2019.4 internal-call families are adopt-mode
 implementations over CrySirror capabilities (`src/native/bind`):
 
+- `unet.rs` binds the Windows Mono low-level networking configuration and
+  transport generations separately. Hosts communicate inside one managed
+  domain. Connection and topology snapshots outlive their source wrappers.
+  Transport polls deliver delayed events and broadcast discovery. The CLR
+  invokes callbacks outside the transport lock. Local messages have no UDP
+  headers. No host sockets, remote relay, TLS or native plug-ins are opened.
+  See the [LLAPI harness](../../docs/validation/unity-net-2026-12-13.md)
+  for tested paths, unbound entries and limits.
 - `video.rs`: VideoPlayer/VideoClip. The clip's external resource (or a
   scoped `url`) is decoded by `crysirror-video`, advanced with game time ×
   `playbackSpeed`, and published to the RenderTexture target; the other
@@ -46,12 +54,25 @@ implementations over CrySirror capabilities (`src/native/bind`):
   decoded by `crysirror-audio` (AAC/MP4 through Symphonia) on a worker and
   plays as a runtime AudioClip on the track's target AudioSource or, for
   Direct output, on a player-owned source, following Play/Pause/Stop.
-  Other tracks, the APIOnly sample provider and tracks over ten minutes
-  are not played.
+  These two output modes limit tracks to ten minutes. APIOnly in 2018.2
+  and 2019.4 feeds a bounded AudioSampleProvider from the first mono or
+  stereo track, driven by the video clock. Other tracks are unsupported.
+- `audio/mixer.rs` resolves group trees and snapshot IDs, interpolates
+  default transitions and applies exposed parameter overrides. Source
+  output follows group gain, pitch, mute and solo. AudioRenderer records
+  stereo and optional group taps via the shared mixer. See the
+  [audio harnesses and limitations](../../docs/validation/unity-audio-provider-2026-12-13.md).
 - `terrain.rs`: Terrain/TerrainData heightmaps (16-bit samples over 32766),
   splat alphamaps from the alpha textures, detail layers, tree/prototype
   arrays, `SampleHeight` (two triangles per cell) and interpolated normals.
   Script edits are kept per asset.
+- Camera picking reads the two vectors of a managed Ray and returns the
+  owner of the nearest eligible collider. The 2017 and 2018 Camera methods
+  and 2019 CameraRaycastHelper share that path. A 2D pick intersects the
+  ray with each collider's world Z before testing its footprint. The 2018
+  three-argument `LinecastAll_Internal_Injected` has no scene prefix.
+  Ordinary 2019 scenes share the default PhysicsScene2D. Separate local
+  physics worlds are outside this support.
 - `physics2d.rs`: Physics2D queries over world-space 2D primitives
   (polygons, circles, capsules, edges; ear-clipped polygon paths) with
   ContactFilter2D trigger/layer/depth filtering. Rigidbody2D runs in a
@@ -234,6 +255,29 @@ implementations over CrySirror capabilities (`src/native/bind`):
   `crysirror-dxbc`. A variant is the one matching the most enabled
   keywords, then with the fewest others, then the first listed; the pixel
   variant is chosen against the vertex variant's keywords.
+- Camera skies on the Mono world path use the enabled camera Skybox's
+  `m_CustomSkybox` or the active scene's RenderSettings material. Additive
+  loads and active-scene switches preserve per-instance render and lightmap
+  settings until unload. With sky clear flags the selected world camera
+  submits the custom sphere's D3D11 passes through the shared program
+  renderer, independently of the mesh program switch. The pass order,
+  material/global constants, sampler slots and blending come from the
+  original shader. Six-sided geometry, extra shader stages and GrabPass
+  skies are outside this path. Only one screen world camera is selected.
+- Authored BC1, BC3 and BC7 cube textures carry six face-major mip chains
+  in a generated program resource. The wgpu backend uses native BC sampling
+  when available, otherwise it expands one face level at a time within the
+  asset limit. Program references keep the resource alive during staged
+  uploads and while bound. Unbound reflection probes still use flat ambient.
+- PBR and translated passes share the strongest active scene directional
+  light, project color conversion and quality shadow switch. The world
+  receives a mirrored ray direction and separate intensity. Forward shaders
+  receive a direction toward the light and a color scaled by intensity.
+  The draw report includes the actual WorldLighting sun and ambient.
+- The verified `Enviro/ShadowCookie` blit samples the weather map's red
+  channel and applies the script's shadow intensity to all four channels
+  of the destination. Generating the cookie alone does not project it
+  onto the scene or implement volumetric clouds.
 - Program draws (`render/static_world/programs.rs`, opt-in with
   `CRYSIRROR_UNITY_PROGRAMS=1`): a MeshRenderer or SkinnedMeshRenderer
   whose every submesh
@@ -248,8 +292,8 @@ implementations over CrySirror capabilities (`src/native/bind`):
   `_GrabTexture`/GrabPass targets and `_CameraOpaqueTexture` to the
   renderer's opaque depth (reversed) and colour, and converts the pass
   state and queue. Unset textures use the property's declared default
-  (`white`/`black`/`gray`/`bump`/`red`), undeclared ones gray; reflection
-  cubemaps fall back to the flat ambient colour. Resolved draws are cached
+  (`white`/`black`/`gray`/`bump`/`red`), undeclared ones gray; unbound
+  reflection cubemaps fall back to the flat ambient colour. Resolved draws are cached
   per (mesh, submesh, deformed, material) and only constants are rebuilt
   per frame; uploads are bounded per frame by bytes. Shaders that cannot
   be translated or linked are reported once and drawn by the PBR

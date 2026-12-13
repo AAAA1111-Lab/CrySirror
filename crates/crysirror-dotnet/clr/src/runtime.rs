@@ -40,6 +40,8 @@ mod bcl_metadata;
 mod execution_context;
 mod finalization;
 mod game_network;
+mod game_callbacks;
+mod net_primitives;
 mod memory_views;
 mod native_memory;
 mod unsafe_memory;
@@ -410,6 +412,7 @@ enum CompoundTypeKind {
 pub struct RuntimeDomain {
     // Fixed at domain creation and shared by every managed thread.
     game_host: bool,
+    game_callbacks: game_callbacks::Registry,
     game_links: Option<Vec<game_network::Link>>,
     pub config: RuntimeConfig,
     pub heap: Heap,
@@ -573,11 +576,12 @@ impl Runtime {
             thread_affinity: std::marker::PhantomData,
             domain: Some(RuntimeDomain {
                 game_host,
+                game_callbacks: Default::default(),
                 game_links: None,
                 config,
                 heap: Heap::new(),
                 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-                leaf_jit: leaf_jit::Cache::from_env(),
+                leaf_jit: leaf_jit::Cache::from_env(game_host),
                 method_profile: method_profile::MethodProfile::from_env(),
                 resources: resource_limits::ResourceState::default(),
                 assemblies: Vec::new(),
@@ -720,6 +724,8 @@ impl Runtime {
         self.reserve_metadata_admission()?;
         self.assembly_identities.insert(identity, id);
         self.assemblies.push(Arc::new(a));
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        if let Some(cache) = &mut self.leaf_jit { cache.assembly(id, bytes); }
         self.commit_metadata_admission(bytes.len());
         Ok(id)
     }
@@ -1266,6 +1272,13 @@ impl Runtime {
                 self.recycle_values(args);
                 return Ok(ManagedStart::Immediate(value));
             }
+            #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+            if let Some(leaf_jit::Kernel::Llvm(leaf)) = prepared.leaf.as_deref()
+                && let Some(value) = self.invoke_ready_leaf(leaf, &args)?
+            {
+                self.recycle_values(args);
+                return Ok(ManagedStart::Immediate(Some(value)));
+            }
             let id = self.next_frame;
             self.next_frame = self
                 .next_frame
@@ -1483,7 +1496,7 @@ impl Runtime {
             let boundaries = Arc::new(interpreter::validate_code(&body)?);
             let fast = interpreter::fast::decode(&body.code, &boundaries);
             #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-            let leaf = self.leaf_jit.as_mut().and_then(|cache| cache.prepare(&definition.signature, &body));
+            let leaf = self.leaf_jit.as_mut().and_then(|cache| cache.prepare(&method, &definition.signature, &body, &boundaries));
             // Locals of reference-free defaults can be reused as a template.
             if locals.iter().all(|v| !matches!(v, Value::Object(_) | Value::ByRef(_))) {
                 self.prepared.insert(

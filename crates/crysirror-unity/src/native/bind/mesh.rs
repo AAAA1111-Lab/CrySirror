@@ -2,6 +2,7 @@
 //! Runtime Mesh data (`new Mesh()`, `SetVertices`, `SetTriangles`, …) and
 //! `NoAllocHelpers`, which exposes `List<T>` storage to engine calls.
 mod buffers;
+mod static_batch;
 pub(crate) use buffers::Buffers;
 mod skin_channels;
 use super::on;
@@ -248,7 +249,7 @@ pub(crate) fn bounds_value(e: &Engine, vm: &mut Runtime, center: Vec3, extents: 
     Ok(Value::Struct(Box::new(bounds)))
 }
 
-fn read_bounds(e: &Engine, vm: &mut Runtime, value: &Value) -> R<(Vec3, Vec3)> {
+pub(super) fn read_bounds(e: &Engine, vm: &mut Runtime, value: &Value) -> R<(Vec3, Vec3)> {
     let Value::Struct(bounds) = crate::native::math::deref(vm, value)? else {
         return Err(host("expected mesh Bounds"));
     };
@@ -291,6 +292,7 @@ fn recalculate_surface(mesh: &mut MeshData, tangents: bool) {
 }
 
 pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
+    static_batch::install(vm,e);
     skin_channels::install(vm, e);
     const M: &str = "UnityEngine.Mesh";
     on(vm, e, M, &["Internal_Create"], 1, true, |e, vm, a| {

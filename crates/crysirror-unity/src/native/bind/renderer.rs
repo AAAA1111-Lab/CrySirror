@@ -321,32 +321,7 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         Ok(None)
     });
     on(vm, e, RE, &["SetStaticBatchInfo"], 2, false, |_, _, _| Ok(None));
-    props::table(
-        vm,
-        e,
-        RE,
-        &[
-            ("sortingLayerID", "m_SortingLayerID", props::P::Int(0)),
-            ("sortingOrder", "m_SortingOrder", props::P::Int(0)),
-        ],
-    );
-    on(vm, e, RE, &["get_sortingLayerName"], 0, false, |e, vm, a| {
-        let id = props::get_num(e, e.world()?.id(&a[0])?, "m_SortingLayerID", 0.0)? as i32;
-        e.string(vm, super::misc_core::id_to_name(e, id))
-    });
-    on(vm, e, RE, &["set_sortingLayerName"], 1, false, |e, vm, a| {
-        let id = e.world()?.id(&a[0])?;
-        let name = if a[1].is_null() {
-            String::new()
-        } else {
-            crate::native::text(vm, &a[1])?
-        };
-        let layer = super::misc_core::name_to_id(e, &name);
-        props::update_fields(e, id, |f| {
-            props::set_field(f, "m_SortingLayerID", managed::Value::Int(i64::from(layer)))
-        })?;
-        Ok(None)
-    });
+    super::misc_core::bind_sorting(vm, e, RE);
     on(vm, e, RE, &["GetClosestReflectionProbesInternal"], 1, false, |_, vm, a| {
         if let Value::Object(l) = &a[1] {
             vm.list_assign(*l, Vec::new())?;
@@ -616,6 +591,7 @@ pub(crate) fn sprite_renderer_local_bounds(
     vm: &mut Runtime,
     renderer: i32,
 ) -> R<Option<(Vec3, Vec3)>> {
+    if let Some(bounds) = e.gfx()?.sprites.bounds(renderer) { return Ok(Some(bounds)); }
     let Some(sid) = props::object_id(e, vm, renderer, "m_Sprite")? else {
         return Ok(None);
     };

@@ -2,9 +2,9 @@
 //! HUD elements of `hud-settings.bin` (`hud-button` records), shown by
 //! `display-button-hud` (`sub_8A26D0`). A record is `{x, y, w, h}`
 //! (floats, 1280×720 screen), …, +0x28 text catalog key (string, may be
-//! empty), +0x30/+0x34 text offset, +0x38 RGBA colour (floats), +0x48 an
-//! array object of texture paths (`general/hud/buttons/…`, in
-//! `pak22/hud.pak`).
+//! empty), +0x30/+0x34 text offset, +0x38 RGBA colour (floats). Retail
+//! 0x8a18d8 loads materials from +0x20 (count at +0x18, stride 16).
+//! +0x48 is a separate optional string consumed by 0x8a21b0.
 use crate::dc::{Dc, sid};
 use anyhow::{Result, ensure};
 use std::collections::HashMap;
@@ -30,22 +30,137 @@ pub fn parse(bytes: &[u8]) -> Result<HashMap<u32, HudButton>> {
         }
         let f = |o: u32| m.f32(p + o);
         let text = m.u32(p + 0x28).ok().filter(|t| *t != 0).and_then(|t| m.cstr(t).ok()).filter(|t| !t.is_empty());
-        // The image list: an array object `{.., count?, paths…}` whose
-        // string pointers follow its `array` tag.
+        // 0x8a18d8 prepares each authored frame, reading the diffuse
+        // material at +0 and an optional second layer at +4. +0x48 is
+        // not a frame array. Reading beyond that empty string was enough
+        // to pick up an unrelated neighboring button's resource.
+        let count = m.u32(p + 0x18)?;
+        ensure!(count <= 4096, "HUD button frame count");
+        let frames = m.u32(p + 0x20)?;
         let mut images = Vec::new();
-        if let Ok(list) = m.u32(p + 0x48) {
-            for k in 0..8u32 {
-                let Ok(q) = m.u32(list + 8 + 4 * k) else { break };
-                let Ok(s) = m.cstr(q) else { continue };
-                if s.starts_with("general/") && !images.contains(&s) {
-                    images.push(s);
-                }
-            }
+        for frame in 0..count {
+            let path = m.u32(frames + 16 * frame)?;
+            // Keep authored ordering and duplicates. Do not substitute
+            // the next frame's material for a frame with no base layer.
+            let path = if path == 0 { String::new() } else { m.cstr(path)? };
+            images.push(path);
         }
         out.insert(name, HudButton { rect: [f(0)?, f(4)?, f(8)?, f(12)?], text, text_offset: [f(0x30)?, f(0x34)?], color: [f(0x38)?, f(0x3c)?, f(0x40)?, f(0x44)?], images });
     }
     ensure!(out.len() <= 4096, "HUD element count");
     Ok(out)
+}
+
+/// Catalogue behind CF824/D45C4. The per-id records are not HUD buttons.
+/// Timers are in seconds; lambda pointers are already relocated by Dc.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct MessageDef {
+    pub text: u32, flags: u32, duration: f32, delay: f32, period: f32,
+    repetitions: i32, style: u32, min_display: f32, unconditional: bool,
+}
+impl MessageDef {
+    fn modal_button(self) -> Option<u32> {
+        // Original D1AF0 pauses clocks for flags&1. D0E08 independently
+        // maps +0x18's dismissal bits to the *rising* raw input word.
+        // Only these two unconditional profiles have been verified. Timed
+        // overlays, arbitrary callbacks and multi-lane arbitration differ.
+        if !self.unconditional || self.duration != -1. || self.delay != 0.
+            || self.period != 0. || self.repetitions != -1 || self.style != 0x22 {
+            return None;
+        }
+        match self.flags {
+            0x00800201 if self.min_display.is_finite() && self.min_display >= 0. => Some(crate::pad::SQUARE),
+            0x00000101 if self.min_display == -1. => Some(crate::pad::CIRCLE),
+            _ => None,
+        }
+    }
+    /// D1AF0: both zero and four use gameplay time with no dismissal/pause
+    /// bits. The latter has a separately evaluated per-frame profile gate.
+    /// All three listed calls are source-free. Other callbacks are unverified.
+    fn cover_overlay(self,id:u32)->bool {
+        let (expected,flags)=match id {
+            0x107e80c9=>(4.,0), 0x9625748a=>(-1.,0), 0x2a5ad5fc=>(10000.,4),
+            _=>return false,
+        };
+        self.unconditional && self.duration==expected && self.flags==flags
+            && self.delay==0. && self.period==0. && self.repetitions== -1
+            && self.style==0x22 && self.min_display== -1.
+    }
+}
+pub(crate) fn message_defs(bytes: &[u8]) -> Result<HashMap<u32, MessageDef>> {
+    let mut dc = Dc::default();
+    dc.load(sid("message"),bytes)?;
+    let p = *dc.symbols.get(&0xa8ffda9e).ok_or_else(||anyhow::anyhow!("message catalogue absent"))?;
+    let m = &dc.mem;
+    let (n,base)=(m.u32(p)?,m.u32(p+4)?);
+    ensure!(n <= 4096, "too many message records");
+    m.bytes(base,n as usize*0x34)?;
+    let mut defs=HashMap::new();
+    for i in 0..n {
+        let r=base+i*0x34;
+        let mut unconditional=true;
+        for o in [0x1c,0x20,0x24] {
+            let cb=m.u32(r+o)?;
+            if cb!=0 {
+                let code=m.u32(cb)?;
+                unconditional &= m.type_of(cb)? == crate::dc::TYPE_SCRIPT_LAMBDA
+                    && m.bytes(code,8)? == [0x0c,0,0xff,0xff,0,0,0,0];
+            }
+        }
+        defs.insert(m.u32(r)?,MessageDef{text:m.u32(r+4)?,duration:m.f32(r+8)?,
+            delay:m.f32(r+12)?,period:m.f32(r+16)?,repetitions:m.u32(r+20)? as i32,
+            flags:m.u32(r+24)?,style:m.u32(r+44)?,min_display:m.f32(r+48)?,unconditional});
+    }
+    Ok(defs)
+}
+#[derive(Default)]
+pub(crate) struct RegisteredMessages {
+    pub defs: HashMap<u32,MessageDef>,
+    overlay: Option<(u32,u32,f64)>, // id, resolved text, gameplay clock
+    active: Option<(u32,u32,f64,bool)>, // id, resolved text, real clock, latched press
+}
+impl RegisteredMessages {
+    pub fn show(&mut self,id:u32,text:u32,now:f64)->bool {
+        let Some(&def)=self.defs.get(&id).filter(|d|d.modal_button().is_some()) else{return false};
+        self.active=Some((id,if text!=0{text}else{def.text},now,false));
+        true
+    }
+    pub fn show_overlay(&mut self,id:u32,text:u32,game:f64)->bool {
+        let Some(&def)=self.defs.get(&id).filter(|d|d.cover_overlay(id)) else{return false;};
+        self.overlay=Some((id,if text==0{def.text}else{text},game));
+        true
+    }
+    pub fn visible_overlay(&self,game:f64,hints:bool,difficulty:u32)->Option<(u32,u8)> {
+        let (id,text,at)=self.overlay?;
+        let def=self.defs.get(&id)?;
+        // D1AF0, single-player: flags&4 requires profile+1DEC !=0 and
+        // sub_57040()!=4. A settings change hides a live row, not its timer.
+        if def.flags&4!=0 && (!hints || difficulty==4){return None;}
+        let age=game-at;
+        let duration=f64::from(def.duration);
+        if age<0. || (duration>0. && age>=duration){return None;}
+        Some((text,(age*4.*255.).clamp(0.,255.) as u8))
+    }
+    pub fn hide(&mut self,id:u32) {
+        if self.overlay.is_some_and(|row|row.0==id){self.overlay=None;}
+        if self.active.is_some_and(|c|c.0==id){self.active=None;}
+    }
+    pub fn clear(&mut self){self.active=None;self.overlay=None;}
+    pub fn visible(&self,real:f64)->Option<(u32,u8)> {
+        let (_,text,at,_)=self.active?;
+        // D0448 adds frame_delta_300Hz * 1/75 to alpha. RGB is E0E0E0.
+        Some((text,((real-at)*4.*255.).clamp(0.,255.) as u8))
+    }
+    pub fn step(&mut self,real:f64,pressed:u32)->bool {
+        let Some((id,_,at,latched))=self.active.as_mut() else{return false;};
+        // D0E08: flag 0x100 → raw 0x80 (Circle); 0x200 → raw 0x40 (Square). Pad[0]+94
+        // at manager+0x780+0x94 is the rising edge, NOT the held word +9C.
+        // D1AF0 latches early presses; removes at/after the row's +30 limit.
+        let Some(button)=self.defs[id].modal_button() else{return false};
+        *latched |= pressed & button != 0;
+        if *latched && real-*at>=f64::from(self.defs[id].min_display){self.active=None;}
+        true
+    }
 }
 
 /// HUD material names (lowercase, `…/default`) → pass-0 colour and mask
@@ -84,10 +199,11 @@ impl AmmoRequest {
     }
 }
 
-/// Native 0x8b2b78 submits the ammo quad as (u, 1-v). The shared 2D
-/// canvas already uses top-first RGBA so materialise precisely that mapping
-/// for these quads, leaving their rectangles and non-ammo HUD untouched.
-pub(crate) fn ammo_quad_uv(image: &mut crysirror_image::ImageSurface) {
+/// Native 0x8b2b78 writes (u, 1-v) for every submitted quad, including
+/// button images (8a1c20 -> 8a2ce8 -> 8b3328/8b32d0) and ammunition.
+/// Apply this only to callers known to use that path; the 2D canvas itself
+/// displays top-first RGBA and screen rectangles stay unchanged.
+pub(crate) fn retail_quad_uv(image: &mut crysirror_image::ImageSurface) {
     let stride = image.width as usize * 4;
     if stride == 0 { return; }
     for y in 0..image.height as usize / 2 {

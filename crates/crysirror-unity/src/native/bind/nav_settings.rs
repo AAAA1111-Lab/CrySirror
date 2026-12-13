@@ -4,6 +4,7 @@ mod agent;
 mod asset;
 mod baked;
 mod builder;
+mod validation;
 mod query;
 /// Test access to runtime building and queries.
 #[cfg(test)]
@@ -185,6 +186,7 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
     asset::install(vm, e);
     baked::install(vm, e);
     query::install(vm, e);
+    validation::install(vm, e);
     builder::install(vm, e);
     agent::install(vm, e);
     on(

@@ -67,6 +67,8 @@ pub struct JointTrack {
 
 #[derive(Clone, Debug)]
 pub struct Clip {
+    /// ANIM +4 bit 0, retained on mirrored clips too.
+    pub looping: bool,
     /// ANIM +4 bit 1, the native additive flag (PPU 0x2ea370).
     pub additive: bool,
     pub name: String,
@@ -199,6 +201,15 @@ pub fn hierarchy(p: &Loaded, payload: usize) -> Result<u32> {
     p.u32(cd + 4)
 }
 
+/// Native actor animation lookup: 2D3C88 → 2EAC18 applies the actor's
+/// logical aliases, then 2E95C8 filters registered entries by bank, requires
+/// ANIM item +0x34 (payload +0x14) to match that bank, and compares the
+/// compiled clip's +4 hierarchy to the receiver skeleton. This check applies
+/// to controller actions, not directed cinematics with explicit retargeting.
+pub fn controller_clip_binds(p: &Loaded, payload: usize, receiver: &crate::skeleton::Skeleton) -> Result<bool> {
+    Ok(p.u32(payload+0x14)? == receiver.animation_bank && hierarchy(p, payload)? == receiver.hash)
+}
+
 /// Decode the clip of an `ANIM` payload for a skeleton with `animated`
 /// animated joints.
 pub fn decode(p: &Loaded, payload: usize, name: &str, animated: usize) -> Result<Clip> {
@@ -226,7 +237,7 @@ pub fn decode(p: &Loaded, payload: usize, name: &str, animated: usize) -> Result
         }
         _ => 0.,
     };
-    Ok(Clip { additive: p.u32(payload + 4)? & 2 != 0, name: name.to_owned(), hierarchy: u32_at(4)?, frames, fps, phase_per_frame: f32::from_bits(u32_at(0x24)?), joints, root_speed, align, ap_reference, ankles, phase_frames: usize::from(u16_at(0x22)?), unsupported })
+    Ok(Clip { looping: looping(p, payload)?, additive: p.u32(payload + 4)? & 2 != 0, name: name.to_owned(), hierarchy: u32_at(4)?, frames, fps, phase_per_frame: f32::from_bits(u32_at(0x24)?), joints, root_speed, align, ap_reference, ankles, phase_frames: usize::from(u16_at(0x22)?), unsupported })
 }
 
 /// CD descriptors are *per work group*: the reference output buffer and
@@ -713,11 +724,12 @@ mod tests {
             (Vec3::new(0.3, 1.4, 0.), Quat::from_rotation_z(0.4), Vec3::ONE),
             (Vec3::new(-0.3, 1.4, 0.), Quat::from_rotation_z(-0.4) * Quat::from_rotation_x(std::f32::consts::PI), Vec3::ONE),
         ];
-        Skeleton { hash: 1, names: vec!["root".into(), "l_arm".into(), "r_arm".into()], parents: vec![None, Some(0), Some(0)], animated: 3, inverse_bind: vec![[0.; 16]; 3], rest }
+        Skeleton { animation_bank: 0, hash: 1, names: vec!["root".into(), "l_arm".into(), "r_arm".into()], parents: vec![None, Some(0), Some(0)], animated: 3, inverse_bind: vec![[0.; 16]; 3], rest }
     }
 
     fn clip(rotations: [Quat; 2]) -> Clip {
         Clip {
+            looping: false,
             additive: false,
             name: "lift".into(),
             hierarchy: 1,

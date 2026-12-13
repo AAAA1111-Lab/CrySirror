@@ -78,7 +78,9 @@ impl PartialEq for TypeArgs {
         match (&self.0, &other.0) {
             (Some(a), Some(b)) => std::sync::Arc::ptr_eq(a, b) || a == b,
             (None, None) => true,
-            _ => false,
+            // DerefMut can leave allocated storage empty after clear, pop or
+            // retain. Type identity and hashing depend only on the arguments.
+            (Some(args), None) | (None, Some(args)) => args.is_empty(),
         }
     }
 }

@@ -50,6 +50,20 @@ pub(super) fn parts(vm: &Runtime, value: &Value) -> Result<(TypeHandle, Value, i
     ))
 }
 
+impl Runtime {
+    /// Expose the original array to another intrinsic without duplicating
+    /// the managed segment layout or copying its storage.
+    pub(in crate::runtime) fn array_segment_view(
+        &mut self,
+        ty: &TypeHandle,
+        array: ObjectRef,
+        offset: i32,
+        count: i32,
+    ) -> VmResult<Value> {
+        construct(self, ty, Value::Object(array), offset, count)
+    }
+}
+
 pub(super) fn construct(
     vm: &mut Runtime,
     ty: &TypeHandle,

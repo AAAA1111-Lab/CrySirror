@@ -145,6 +145,8 @@ pub(crate) fn size(e: &Engine, id: i32, mip: i32) -> R<(i32, i32)> {
 }
 
 pub(crate) fn published(e: &Engine, id: i32, mip: i32) -> R<Pixels> {
+    let id = super::pages::resolve(e,id)?;
+    if mip != 0 && let Some(p) = super::pages::sparse(e,id,mip)? {return Ok(p);}
     if mip == 0 {
         return pixels(e, id)?.ok_or_else(|| host("texture has no pixel storage"));
     }

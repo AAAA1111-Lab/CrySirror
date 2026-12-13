@@ -244,10 +244,15 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
         vm,
         e,
         "UnityEngine.AnimatorClipInfo",
-        &["ClipInstanceToScriptingObject"],
+        &["ClipInstanceToScriptingObject", "InstanceIDToAnimationClipPPtr"],
         1,
         true,
-        |e, _, a| Ok(Some(e.world()?.wrapper_opt(Some(a[0].as_i32()?)))),
+        |e, _, a| {
+            let id = a[0].as_i32()?;
+            let w = e.world()?;
+            let clip = w.objects.get(&id).filter(|o| o.class == 74).map(|_| id);
+            Ok(Some(w.wrapper_opt(clip)))
+        },
     );
     super::on_twin(vm, e, &["GetLayerIndex"], 1, &["GetLayerIndexInternal"], |e, vm, a| {
         let id = super::subject(e, vm, &a[0])?;

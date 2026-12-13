@@ -39,6 +39,8 @@ pub(crate) const BUILD_SETTINGS: &str = "crysirror:BuildSettings";
 /// Serialized settings object behind a static class.
 fn settings_class(ty: &str) -> Option<i32> {
     Some(match ty {
+        "UnityEngine.Rendering.SplashScreen" => 129,
+        super::framework18::CONNECT => 310,
         "UnityEngine.RenderSettings" => 104,
         "UnityEngine.QualitySettings" => 47,
         "UnityEngine.Physics" => 55,
@@ -54,7 +56,9 @@ fn settings_class(ty: &str) -> Option<i32> {
 /// Properties whose serialized field is not `m_` + PascalCase.
 fn alias(ty: &str, prop: &str) -> Option<&'static str> {
     Some(match (ty, prop) {
+        ("UnityEngine.Rendering.GraphicsSettings","INTERNAL_renderPipelineAsset") => "m_CustomRenderPipeline",
         ("UnityEngine.RenderSettings", "ambientLight") => "m_AmbientSkyColor",
+        ("UnityEngine.Skybox", "material") => "m_CustomSkybox",
         ("UnityEngine.RenderSettings", "skybox") => "m_SkyboxMaterial",
         ("UnityEngine.RenderSettings", "fogStartDistance") => "m_LinearFogStart",
         ("UnityEngine.RenderSettings", "fogEndDistance") => "m_LinearFogEnd",
@@ -100,7 +104,8 @@ enum Kind {
 
 #[derive(Default)]
 pub(crate) struct Statics {
-    settings: HashMap<String, (Fields, Option<usize>)>,
+    // Scene instances can share the same level file, but not their overrides.
+    settings: HashMap<Option<i32>, HashMap<String, (Fields, Option<usize>)>>,
     used: HashSet<String>,
 }
 
@@ -156,16 +161,24 @@ fn fields_of(e: &Engine, vm: &mut Runtime, ty: &str, this: Option<&Value>) -> R<
     Ok((f, file, None))
 }
 
+fn scope(e: &Engine, ty: &str) -> R<Option<i32>> {
+    Ok(match settings_class(ty) {
+        Some(104 | 157) => Some(e.world()?.active_scene),
+        _ => None,
+    })
+}
+
 pub(crate) fn static_fields(e: &Engine, ty: &str) -> R<(Fields, Option<usize>)> {
     if ty == super::quality::OWNER {
         let settings = e.settings()?;
         return Ok((settings.quality.active.clone(), settings.quality.file));
     }
-    if let Some(entry) = e.statics()?.settings.get(ty).cloned() {
+    let key = scope(e, ty)?;
+    if let Some(entry) = e.statics()?.settings.get(&key).and_then(|m| m.get(ty)).cloned() {
         return Ok(entry);
     }
     let entry = load_settings(e, ty)?;
-    e.statics()?.settings.insert(ty.to_owned(), entry.clone());
+    e.statics()?.settings.entry(key).or_default().insert(ty.to_owned(), entry.clone());
     Ok(entry)
 }
 
@@ -202,7 +215,8 @@ pub(crate) fn store(e: &Engine, ty: &str, id: Option<i32>, path: &str, v: manage
             Ok(())
         }
         None => {
-            if let Some((f, _)) = e.statics()?.settings.get_mut(ty) {
+            let key = scope(e, ty)?;
+            if let Some((f, _)) = e.statics()?.settings.entry(key).or_default().get_mut(ty) {
                 props::set_field(f, path, v);
             }
             Ok(())
@@ -362,15 +376,30 @@ fn note(e: &Engine, ty: &str, prop: &str) {
     }
 }
 
-/// Settings objects follow the loaded scenes.
-pub(crate) fn scene_changed(e: &Engine) {
-    if let Ok(mut s) = e.statics() {
-        s.settings.remove("UnityEngine.RenderSettings");
-        s.settings.remove("UnityEngine.LightmapSettings");
-    }
+/// Loading another scene additively or switching the active scene must
+/// not discard a live material, lighting or fog set by the scene scripts.
+pub(crate) fn release_scene(e: &Engine, handle: i32) -> R<()> {
+    e.statics()?.settings.remove(&Some(handle));
+    Ok(())
 }
 
 pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
+    for owner in ["UnityEngine.RenderSettings", "UnityEngine.LightmapSettings"] {
+        super::on(vm,e,owner,&["Reset"],0,true,move |e,_,_|{
+            let scene = scope(e,owner)?;
+            e.statics()?.settings.entry(scene).or_default().insert(owner.to_owned(),(Fields::default(),None));
+            Ok(None)
+        });
+    }
+    const RS: &str = "UnityEngine.RenderSettings";
+    const EDITOR_RS: &str = "UnityEditor.Experimental.RenderSettings";
+    super::on(vm,e,EDITOR_RS,&["get_useRadianceAmbientProbe"],0,true,|e,_,_|{
+        Ok(crate::native::math::boolean(static_fields(e,RS)?.0.bool("m_UseRadianceAmbientProbe").unwrap_or(false)))
+    });
+    super::on(vm,e,EDITOR_RS,&["set_useRadianceAmbientProbe"],1,true,|e,_,a|{
+        store(e,RS,None,"m_UseRadianceAmbientProbe",managed::Value::Bool(a[0].as_i32()?!=0))?;
+        Ok(None)
+    });
     let mut plans = Vec::new();
     for &ty in CLASSES {
         let Ok(handle) = e.managed_type(vm, ty) else { continue };

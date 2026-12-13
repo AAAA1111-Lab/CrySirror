@@ -17,7 +17,7 @@ fn ints(v: Option<&managed::Value>) -> Vec<i64> {
 }
 
 /// The axes record of a native human bone.
-fn axes(f: &managed::Fields, bone: usize) -> Option<managed::Fields> {
+pub(super) fn axes(f: &managed::Fields, bone: usize) -> Option<managed::Fields> {
     let node = *ints(props::field(f, "m_Avatar.m_Human.data.m_HumanBoneIndex")).get(bone)?;
     let node = usize::try_from(node).ok()?;
     let Some(managed::Value::Array(nodes)) = props::field(f, "m_Avatar.m_Human.data.m_Skeleton.data.m_Node") else { return None };
@@ -30,7 +30,7 @@ fn axes(f: &managed::Fields, bone: usize) -> Option<managed::Fields> {
     }
 }
 
-fn quat(a: &managed::Fields, name: &str) -> Quat {
+pub(super) fn quat(a: &managed::Fields, name: &str) -> Quat {
     props::floats(props::field(a, name), 4).map_or(Quat::IDENTITY, |q| Quat::from_xyzw(q[0], q[1], q[2], q[3]))
 }
 

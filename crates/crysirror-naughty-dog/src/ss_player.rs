@@ -71,6 +71,13 @@ pub const SETTING_RAGDOLL_FLOW: u32 = 0x00e1_4cb0;
 /// at priority 100; the next landing is a hard one.
 pub const SETTING_FORCE_HARD_LAND: u32 = 0x00f5_04f1;
 pub const SETTING_CAMERA_CUT_COMPENSATE: u32 = 0xfaa7_265b;
+// 67350C: E10674 -> DC627C; DBE42C -> F5047D. Sibling force-stealth
+// reads DBE434 -> F5047C instead. Both pass zero extra ticks to 15F480.
+pub const SETTING_FORCE_NO_STEALTH: u32 = 0x00f5_047d;
+// 6723CC: TOC DBE398 -> F504A0, owner 97E5FDAB, byte true, 30 extra ticks.
+// Retail 5409FC returns 0.5 in place of collision object member +E4 while set.
+// Do not replace every world collision radius: these are scoped controller reads.
+pub const SETTING_FORCE_UBOAT_COLLISION: u32 = 0x00f5_04a0;
 const SETTING_FRAMES: u64 = 9;
 
 /// Flag overrides set to true by their natives, keyed by the setting
@@ -89,6 +96,9 @@ pub const FLAG_SETTINGS: &[(&str, u32)] = &[
     ("disable-follow-camera-collision", 0x00f5_047b),
     ("player-disable-cover", 0x00f5_04ea),
     ("player-disable-cover-exit-over", 0x00f5_047e),
+    // 673788 posts its own variable. Neither of the tutorial's ordinary
+    // exit/vault inhibitors is this around-the-side gate (55EC7C).
+    ("disable-low-cover-exit-around", 0x00f5_0528),
     ("force-stealth-off", 0x00e1_63f4),
     ("player-disable-jump", 0x00f5_04e4),
     ("player-disable-jump-from-edge", SETTING_DISABLE_EDGE_JUMP),
@@ -97,6 +107,7 @@ pub const FLAG_SETTINGS: &[(&str, u32)] = &[
     ("player-train-wreck-dyno-jump-hack", SETTING_DYNO_TRAIN_SLOPE_BYPASS),
     ("player-force-medium-combo-tutorial", 0x00f4_0e1b),
     ("player-force-stealth", 0x00f5_047c),
+    ("player-force-no-stealth", SETTING_FORCE_NO_STEALTH),
     ("player-hide-weapons", 0x00f5_0536),
     ("player-set-teaching-combo-mode", 0x00f4_0e1d),
     ("set-player-on-collapsing-building", 0x00f5_052e),
@@ -159,10 +170,27 @@ impl Ctx<'_> {
         let ok = |v: u32| Ok(Some((v, Status::Continue)));
         let player = self.world.locator(sid("player")).is_some();
         if let Some(&(_, var)) = FLAG_SETTINGS.iter().find(|(k, _)| *k == name) {
+            // 6730D4 → DBE40C. Keep the generic setting mirror for
+            // script queries, but time the actual grip override in game ticks.
+            if var == SETTING_FORCE_HANG { self.world.force_hanging(); }
             self.set_setting(var, 1);
             return ok(0);
         }
         match name {
+            // 671FBC: script/DBE370 -> F504F0, true, priority 100,
+            // no extra ticks. This setting uses the 300 Hz game clock.
+            "player-disable-ledge-grab" => self.world.suppress_top_ledge_grab(),
+            // 6731BC gives F5052F a false base and a priority-100
+            // override until 15F480's clock + 9 + 300. This clock is
+            // in 300 Hz game ticks, not calls to the host frame loop.
+            "force-death-camera" => {
+                let tick = (self.world.now() * 300.).round() as i64;
+                self.world.force_death_camera(tick + 9 + 300);
+            }
+            "force-uboat-collision" => {
+                self.inner.settings.insert(SETTING_FORCE_UBOAT_COLLISION,
+                    Setting { value: 1, until: self.inner.frame + SETTING_FRAMES + 30 });
+            }
             "set-player-max-fall-height" => self.set_setting(SETTING_MAX_FALL_HEIGHT, if n > 0 { a[0] } else { DEFAULT_MAX_FALL_HEIGHT.to_bits() }),
             "player-set-dyno-jump-aim-angle" => {
                 if n > 0 { self.set_setting(SETTING_DYNO_AIM_ANGLE, a[0]); }
@@ -343,7 +371,7 @@ impl Ctx<'_> {
                     self.inner.error("pget-player-health: cannot find player".into());
                     return ok(0);
                 }
-                ok(self.world.player_health().round() as i32 as u32)
+                ok(self.world.player_hit_points() as u32)
             }
             // The length of the player's horizontal velocity.
             "get-player-speed" => {
@@ -407,8 +435,9 @@ impl Ctx<'_> {
             }
             "player-climbing-up?" => ok(u32::from(self.state_is("EdgeClimbUp"))),
             "player-in-cover?" => ok(u32::from(self.state_is("Cover"))),
-            // No swing bars, pushing, aiming or melee in the controller.
-            "player-hanging-on-bar?" | "player-is-aiming?" | "player-can-melee?" | "player-teach-combo-square?" | "player-teach-combo-triangle?" => {
+            "player-can-melee?" => ok(self.world.player_can_melee(self.proc.map(|p|self.inner.procs[p].name)) as u32),
+            // No swing bars or combo-teaching predicates in the controller.
+            "player-hanging-on-bar?" | "player-is-aiming?" | "player-teach-combo-square?" | "player-teach-combo-triangle?" => {
                 if name == "player-hanging-on-bar?" && player.is_none() {
                     self.inner.error("player-hanging-on-bar? - player not found".into());
                 }
@@ -422,7 +451,7 @@ impl Ctx<'_> {
                 ok(0)
             }
             "player-pushing-speed" | "player-push-forward-speed" => okf(0.),
-            "player-initiate-melee" => ok(0),
+            "player-initiate-melee" => {self.world.initiate_melee();ok(0)},
             // Hurt within the last half second.
             "player-check-for-got-hit" => ok(u32::from(self.world.player_hit_age() < 0.5)),
             "get-player-platform" => ok(self.world.player_support().unwrap_or(0)),
@@ -501,7 +530,7 @@ impl Ctx<'_> {
                 ok(u32::from(stick_towards([s[0],s[1]],cam,p,point(dc,a[0])?)))
             }
             // (pad-get-button-press-interval pad button).
-            "pad-get-button-press-interval" => okf(self.world.button_press_interval(if n > 0 { a[0] } else { 0 }, if n > 1 { a[1] } else { 0 })),
+            "pad-get-button-press-interval" => okf(if n < 2 { 0. } else { self.world.button_press_interval(a[0],a[1]) }),
             "calc-start-phase" | "calc-start-phase-range" | "calc-start-phase-max-frames" | "calc-new-phase-from-speed" => {
                 let op = crate::player::phase_native(sid(name)).expect("phase native");
                 okf(op.evaluate(&a[..n], |id| self.world.player_clip(id), || self.world.player_ankles())?)
@@ -526,6 +555,7 @@ impl Ctx<'_> {
                 let (forward, right) = (flat(glam::Vec3::Z), flat(glam::Vec3::X));
                 for (i, direction) in [forward, -forward, -right, right].into_iter().enumerate() {
                     if desired.dot(direction) > 0.707 {
+                        if std::env::var_os("ND_TRACE_STUMBLE").is_some(){eprintln!("stumble-select who={who:08x} yaw={rot:?} direction={direction:?} candidate={:08x} distance={:.3}",a[2+i],f(8+i,0.));}
                         if a[2 + i] != 0 && self.world.stumble_clearance(pos.into(), direction, f(8 + i, 0.))? {
                             return ok(a[2 + i]);
                         }

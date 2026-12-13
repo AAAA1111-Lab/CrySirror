@@ -785,7 +785,8 @@ spawners, inactive receivers and duplicate delivery.
 
 One of those regions (`rs-perch-entrance-1`) reads pad 1: its `inside`
 handler calls the actual bytecode function 0x35df9f5c in script-funcs.bin,
-which reads pad-get-info word 0 and tests bit 4, d-pad right. Its original
+which reads pad-get-info word 0 and tests mask 0x4: physical Cross (original
+0x137B28; P48 corrected the former D-pad Right label). Its original
 `anim` property is `drake-bench-side`, not a synthetic climb clip. The
 four-second action finishes [13.97,-6.36,1.09], 4 cm above moving seat A.
 Although the script supplied no option-9 override, the prior runtime would
@@ -1083,8 +1084,9 @@ not the exact camera, and do not use this as proof of later gunplay, story,
 explosion, materials or chapter handoff.
 
 **Cattle-car entrance and real follow camera:** The original region's
-`script-funcs.bin` helper 35df9f5c uses held pad 1 mask 1 (D-pad Up,
-Inspect), independently of Triangle for the physical pickup. Moving to the
+`script-funcs.bin` helper 35df9f5c uses script pad 1 mask 1 (physical Triangle,
+not D-pad Up: P48 recovered the original 137B28 conversion). This is a
+scripted interaction, distinct from the pickup handled by the player. Moving to the
 authored pad, Drake and the door start cattle-car-entrance-drake (4.20 s)
 and cattle-car-entrance-door-anim (2.70 s). The opening is at the end of
 the sliding door: the pre/post collision meshes moved 0.89 m along its rail,

@@ -42,6 +42,13 @@ static void run(int st){
     for(U j=0;j<16;j++)val=(val<<8)|(j>=off&&j<off+4?j-off:j+16);
     out=pack(val);break;}
   case OP_brhz:if(!(out.w[0]&65535))next=b;break;case OP_brhnz:if(out.w[0]&65535)next=b;break;
+  case OP_bisl:next=(B.w[0]&0xfffffffc)-0x4000;out={{U(0x4000+pc+4),0,0,0}};break;
+  case OP_cdd:{U off=(U(b)+C.w[0])&8;for(U j=0;j<16;j++)val=(val<<8)|(j>=off&&j<off+8?j-off:j+16);out=pack(val);break;}
+  case OP_cntb:for(int j=0;j<16;j++)val=(val<<8)|__builtin_popcount(by(B,j));out=pack(val);break;
+  case OP_gbb:for(int j=0;j<16;j++)val=val<<1|(by(B,j)&1);out={{U(val),0,0,0}};break;
+  case OP_clgtbi:for(int j=0;j<16;j++)val=(val<<8)|(by(B,j)>U(c&255)?255:0);out=pack(val);break;
+  case OP_rotqmby:{U n=((-C.w[0])&31)*8;out=pack(n>=128?0:q(B)>>n);}break;
+  case OP_shlqby:{U n=(C.w[0]&31)*8;out=pack(n>=128?0:q(B)<<n);}break;
   case OP_brsl:out={{U(0x4000+pc+4),0,0,0}};next=b;break;
   case OP_stopd:fprintf(stderr,"original SPU assertion %x\n",pc);exit(2);
   case OP_lqa:out=mem(b);break;
@@ -59,6 +66,9 @@ static void run(int st){
   case OP_gb:for(int j=0;j<4;j++)val=val<<1|(B.w[j]&1);out={{U(val),0,0,0}};break;
   case OP_sumb:for(int j=0;j<4;j++){U sb=0,sc=0;for(int k=j*4;k<j*4+4;k++){sb+=by(B,k);sc+=by(C,k);}out.w[j]=sc<<16|sb;}break;
   default:for(int j=0;j<4;j++){U x=B.w[j],y=C.w[j],z=D.w[j],v=0;float fx=f(x),fy=f(y),fz=f(z);switch(op){
+   case OP_mpyhhu:v=(x>>16)*(y>>16);break;case OP_mpyui:v=(x&65535)*(c&65535);break;
+   case OP_xshw:v=U(S(int16_t(x)));break;case OP_clgt:v=x>y?~0u:0;break;case OP_xorbi:v=x^((U(c)&255u)*0x01010101u);break;
+   case OP_frsqest:v=F(fx!=0?1.f/std::sqrt(std::abs(fx)):0);break;
    case OP_xor:v=x^y;break;case OP_and:v=x&y;break;case OP_andc:v=x&~y;break;case OP_or:v=x|y;break;case OP_orc:v=x|~y;break;
    case OP_ori:v=x|U(c);break;case OP_ilh:v=U(b&65535)*0x10001u;break;
    case OP_andi:v=x&U(c);break;case OP_andhi:v=x&((U(c&65535)<<16)|(c&65535));break;case OP_iohl:v=out.w[j]|(b&65535);break;

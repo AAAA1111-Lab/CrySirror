@@ -10,7 +10,7 @@ use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 
 pub const PATH: &str = "naughty-dog/uc2-progress.json";
-const VERSION: u32 = 2;
+const VERSION: u32 = 3; // v3 writes retail difficulty indices.
 const MAX_SAVE: usize = 1 << 20;
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -34,6 +34,10 @@ pub struct Progress {
 }
 
 impl Progress {
+    pub(crate) fn supported_version(&self) -> bool {
+        (1..=VERSION).contains(&self.version)
+    }
+
     pub fn capture(rt: &Runtime) -> Self {
         let tasks = &rt.inner.tasks;
         let task = rt.inner.task.map(|(i, j)| (tasks.nodes[i].id, tasks.nodes[i].subnodes[j].id));
@@ -63,7 +67,7 @@ impl Progress {
 
     /// Write the progress into a runtime; returns the task to start.
     pub fn restore(&self, rt: &mut Runtime) -> Result<Option<(usize, usize)>> {
-        ensure!((1..=VERSION).contains(&self.version), "save version {}", self.version);
+        ensure!(self.supported_version(), "save version {}", self.version);
         for node in rt.inner.tasks.nodes.clone() {
             for s in &node.subnodes {
                 let w = if self.version == 1 {
@@ -82,7 +86,13 @@ impl Progress {
         }
         rt.inner.weapons = self.weapons.iter().copied().collect();
         rt.inner.current_weapon = self.current_weapon;
-        rt.inner.difficulty = self.difficulty;
+        // v1/v2 public New Game wrote easy/normal/hard/crushing as
+        // 0..3 and very-easy as 4. Preserve the selected menu label for old
+        // saves. Old demo-reset also wrote 2; those records contain no marker
+        // that distinguishes that value from a manual Hard selection.
+        rt.inner.difficulty = if self.version < 3 {
+            match self.difficulty {0..=3=>self.difficulty+1,4=>0,x=>x}
+        } else { self.difficulty };
         rt.inner.restore_stats(&self.stats);
         rt.inner.game.journal_page = self.journal_page;
         Ok(self.task.and_then(|(node, sub)| rt.inner.tasks.find_in_node(node, sub)))
@@ -102,6 +112,16 @@ impl Progress {
 mod tests {
     use super::*;
 
+    #[test]
+    fn retail_difficulty_keeps_v2_menu_selection() {
+        let mut rt=Runtime::new(crate::dc::Dc::default());
+        for (old, retail) in [(4,0),(0,1),(1,2),(2,3),(3,4)] {
+            let mut p=Progress::capture(&rt); p.version=2; p.difficulty=old;
+            p.restore(&mut rt).unwrap(); assert_eq!(rt.inner.difficulty,retail);
+            let p=Progress::capture(&rt);assert_eq!((p.version,p.difficulty),(3,retail));
+            p.restore(&mut rt).unwrap();assert_eq!(rt.inner.difficulty,retail);
+        }
+    }
     #[test]
     fn progress_round_trips() {
         let p = Progress { version: VERSION, task: Some((1, 2)), completion: Vec::new(), chapter_completion: vec![((1, 5), 3)], weapons: vec![(7, -1)], current_weapon: Some(7), difficulty: 2, stats: vec![((1, 0), 4)], journal_page: -1 };

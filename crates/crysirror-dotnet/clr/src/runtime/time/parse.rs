@@ -27,6 +27,18 @@ struct Parts {
     offset: Option<i32>, utc_mark: bool,
 }
 
+// Reject mixed input before calendar defaults erase the distinction
+// between an absent time and an explicitly supplied midnight.
+fn accept_civil(p:&Parts, target:Option<&str>)->bool {
+    match target {
+        None=>true,
+        Some(_) if p.offset.is_some() || p.utc_mark=>false,
+        Some("System.DateOnly")=>p.hour.is_none() && p.minute.is_none()
+            && p.second.is_none() && p.fraction.is_none() && p.pm.is_none(),
+        Some(_)=>p.year.is_none() && p.month.is_none() && p.day.is_none()
+            && p.weekday.is_none() && p.era.is_none(),
+    }
+}
 type Parsed<T> = std::result::Result<T, ()>;
 fn units(s: &str) -> Vec<u16> { s.encode_utf16().collect() }
 fn digit(c: u16) -> bool { (48..=57).contains(&c) }
@@ -269,7 +281,8 @@ impl Runtime {
     }
     pub(crate) fn datetime_static_target(&mut self,target:&CallTarget,constraint:&TypeHandle)->Result<Option<CallTarget>>{
         let CallTarget::External(e)=target else{return Ok(None);};
-        let Some(offset)=self.datetime_parse_interface(e)else{return Ok(None);};
+        let offset=if self.civil_parser(e).is_some(){false}
+            else if let Some(offset)=self.datetime_parse_interface(e){offset}else{return Ok(None);};
         if e.owner.generic_args.first()!=Some(constraint){return Ok(None);}
         let p=self.external_key(e)?.parameter_types.clone();
         if self.datetime_parse_shape(e,&p,p.len(),offset){Ok(Some(target.clone()))}else{Ok(None)}
@@ -280,7 +293,8 @@ impl Runtime {
             ||!e.signature.params.iter().all(|sig|self.linq_signature_type_kind(e,sig,0))
             ||!self.linq_signature_type_kind(e,&e.signature.return_type,0){return false;}
         let own=self.base_type_name(&e.owner).ok();
-        let name=if offset{"System.DateTimeOffset"}else{"System.DateTime"};
+        let civil=self.civil_parser(e);
+        let name=civil.unwrap_or(if offset{"System.DateTimeOffset"}else{"System.DateTime"});
         if own.as_deref()==Some(name)&&!e.owner.generic_args.is_empty(){return false;}
         let input=|s:&str|matches!(s,"System.String"|"System.ReadOnlySpan`1[System.Char]");
         let provider="System.IFormatProvider";let style="System.Globalization.DateTimeStyles";
@@ -292,7 +306,7 @@ impl Runtime {
             if ret.as_ref().and_then(|r|self.base_type_name(r).ok()).as_deref()!=Some(name){return false;}
         }
         if matches!(own.as_deref(),Some("System.IParsable`1"|"System.ISpanParsable`1")){
-            if self.datetime_parse_interface(e)!=Some(offset){return false;}
+            if civil.is_none() && self.datetime_parse_interface(e)!=Some(offset){return false;}
             let text=if own.as_deref()==Some("System.IParsable`1"){"System.String"}else{"System.ReadOnlySpan`1[System.Char]"};
             return matches!(e.name.as_str(),"Parse"|"TryParse")&&count==2&&p[0]==text&&p[1]==provider;
         }
@@ -302,8 +316,9 @@ impl Runtime {
                     ||count==2&&p[1]==provider
                     ||count==3&&p[1]==provider&&p[2]==style),
             "ParseExact"|"TryParseExact"=>p.first().is_some_and(|s|input(s))
-                &&(count==4||count==3&&!trying&&p[0]=="System.String"&&p[1]=="System.String")
-                &&(p[1]=="System.String[]"||p[1]==p[0])&&p[2]==provider&&(count==3||p[3]==style),
+                &&(count==4 || civil.is_some() && count==2
+                    ||civil.is_none() && count==3&&!trying&&p[0]=="System.String"&&p[1]=="System.String")
+                &&(p[1]=="System.String[]"||p[1]==p[0])&&(count==2||p[2]==provider&&(count==3||p[3]==style)),
             _=>false,
         }
     }
@@ -349,13 +364,34 @@ impl Runtime {
                 ||!out_of_range_only&&error.managed_type_name()==Some("System.ArgumentException"),
         }
     }
+    pub(super) fn civil_parser(&self,e:&ExternalMethod)->Option<&'static str>{
+        if e.signature.has_this || !e.owner.is_builtin()
+            || !matches!(e.name.as_str(),"Parse"|"TryParse"|"ParseExact"|"TryParseExact"){return None;}
+        let t=if matches!(self.base_type_name(&e.owner).ok()?.as_str(),"System.IParsable`1"|"System.ISpanParsable`1"){
+            e.owner.generic_args.first()?
+        }else{&e.owner};
+        if !t.is_builtin() || !t.generic_args.is_empty(){return None;}
+        match self.base_type_name(t).ok()?.as_str(){
+            "System.DateOnly"=>Some("System.DateOnly"),
+            "System.TimeOnly"=>Some("System.TimeOnly"),
+            _=>None,
+        }
+    }
     pub(super) fn datetime_parse_call(&mut self,e:&ExternalMethod,args:&[Value],offset:bool)->VmResult<Option<Value>>{
         let p=self.external_key(e)?.parameter_types.clone();
         if !self.datetime_parse_shape(e,&p,args.len(),offset){return Err(unsupported(e));}
+        let civil=self.civil_parser(e);
         let trying=e.name.starts_with("Try");let exact=e.name.ends_with("Exact");
         let count=p.len()-usize::from(trying);let span=p[0]!="System.String";
         let array=exact&&p[1]=="System.String[]";
         let style=if exact&&count==4{args[3].as_i32()?}else if !exact&&count==3{args[2].as_i32()?}else{0};
+        if civil.is_some() && style & !(LEADING|INNER|TRAILING) != 0 {
+            if !trying {return Err(self.completion_parameter_error("System.ArgumentException","style"));}
+            let Value::ByRef(slot)=args.last().unwrap()else{return Err(unsupported(e));};
+            let value=self.time_value(civil.unwrap(),0,0,0);
+            self.write_byref(slot,value)?;
+            return Ok(Some(Value::I32(0)));
+        }
         if style&!255!=0 || style&LOCAL!=0&&style&UNIVERSAL!=0
             || !offset&&style&ROUNDTRIP!=0&&style&(LOCAL|UNIVERSAL|ADJUST)!=0 || offset&&style&NO_CURRENT!=0 {
             return Err(self.completion_parameter_error("System.ArgumentException",if !offset&&exact{"style"}else{"styles"}));
@@ -370,7 +406,7 @@ impl Runtime {
                 if trying{return Ok(Err(()));}
                 return Err(self.completion_parameter_error("System.ArgumentNullException","format"));
             }
-            let provider=if exact{&args[2]}else if count>=2{&args[1]}else{&Value::Null};
+            let provider=if exact{if count>2{&args[2]}else{&Value::Null}}else if count>=2{&args[1]}else{&Value::Null};
             let info=self.globalization_date_format(provider)?;
             if let Some(value)=&info.owner{self.transient_roots.push(value.clone());}
             if let Some(value)=&info.calendar{self.transient_roots.push(value.clone());}
@@ -389,32 +425,45 @@ impl Runtime {
                     let requested=self.datetime_parse_text(&value,false)?;
                     if requested.is_empty(){return Ok(Err(()));}
                     let text=self.datetime_parse_text(&args[0],span)?;
-                    if let Ok(value)=self.datetime_parse_exact_text(&text,&requested,&info,style,offset)?{return Ok(Ok(value));}
+                    if let Ok(value)=self.datetime_parse_exact_text(&text,&requested,&info,style,offset,civil)?{return Ok(Ok(value));}
                 }
                 return Ok(Err(()));
             }
             let text=self.datetime_parse_text(&args[0],span)?;
             if exact {
                 let requested=self.datetime_parse_text(&args[1],span)?;
-                self.datetime_parse_exact_text(&text,&requested,&info,style,offset)
-            }else{self.datetime_parse_general_text(&text,&info,style,offset)}
+                self.datetime_parse_exact_text(&text,&requested,&info,style,offset,civil)
+            }else{self.datetime_parse_general_text(&text,&info,style,offset,civil)}
         })();
         self.transient_roots.truncate(roots);
-        let parsed=parsed?;
+        let parsed=match (parsed?,civil){
+            (Ok(value),Some(name))=>{
+                let ticks=self.time_get(&value,TICKS)?;
+                Ok(self.time_value(name,if name=="System.TimeOnly"{ticks%DAY}else{ticks/DAY*DAY},0,0))
+            }
+            (value,_)=>value
+        };
         if trying {
             let Value::ByRef(slot)=args.last().unwrap()else{return Err(invalid("date TryParse requires a byref result slot").into());};
             let valid=parsed.is_ok();
-            let value=parsed.unwrap_or_else(|_|self.time_value(if offset{"System.DateTimeOffset"}else{"System.DateTime"},0,0,0));
+            let value=parsed.unwrap_or_else(|_|self.time_value(civil.unwrap_or(if offset{"System.DateTimeOffset"}else{"System.DateTime"}),0,0,0));
             self.write_byref(slot,value)?;Ok(Some(Value::I32(i32::from(valid))))
         }else{Ok(Some(parsed.map_err(|_|format_error())?))}
     }
-    fn datetime_parse_exact_text(&mut self,text:&[u16],requested:&[u16],info:&format::DateFormat,style:i32,offset:bool)->VmResult<Parsed<Value>>{
+    fn datetime_parse_exact_text(&mut self,text:&[u16],requested:&[u16],info:&format::DateFormat,style:i32,offset:bool,civil:Option<&str>)->VmResult<Parsed<Value>>{
         if text.is_empty()||requested.is_empty(){return Ok(Err(()));}
         self.datetime_parse_admit(info,requested.len(),false)?;
-        let (pattern,data,assume,utc)=match expand(requested,info,offset){Ok(value)=>value,Err(true)=>return Err(format_error().into()),Err(false)=>return Ok(Err(()))};
+        let fixed=if let (Some(name), &[c])=(civil,requested){
+            match civil::standard_format(name=="System.DateOnly",c){Ok(pattern)=>pattern,Err(_)=>return Ok(Err(()))}
+        }else{None};
+        let (pattern,data,assume,utc)=if let Some(fmt)=fixed{
+            (units(fmt),format::DateFormat::invariant(),0,false)
+        }else{match expand(requested,info,offset){Ok(value)=>value,Err(true)=>return Err(format_error().into()),Err(false)=>return Ok(Err(()))}};
         self.datetime_parse_work(pattern.len().saturating_add(text.len()))?;
         let mut parts=match custom(text,&pattern,&data,style,false){Ok(p)=>p,Err(_)=>return Ok(Err(()))};
         if utc{parts.offset=Some(0);parts.utc_mark=true;}
+        // Exact custom patterns may explicitly consume both date and clock.
+        // The requested civil component is extracted after validation.
         self.datetime_parse_finish(parts,&data,style|assume,offset)
     }
     fn datetime_parse_finish(&mut self,mut p:Parts,data:&format::DateFormat,style:i32,offset:bool)->VmResult<Parsed<Value>>{
@@ -513,7 +562,7 @@ impl Runtime {
 
     /// General parsing is organized as complete grammar alternatives, with no
     /// regex backtracking, culture-independent month/day guessing, or host CLR.
-    fn datetime_parse_general_text(&mut self,text:&[u16],info:&format::DateFormat,style:i32,offset:bool)->VmResult<Parsed<Value>>{
+    fn datetime_parse_general_text(&mut self,text:&[u16],info:&format::DateFormat,style:i32,offset:bool,civil:Option<&str>)->VmResult<Parsed<Value>>{
         let mut text=trim(text,true,true);
         // CoreCLR accepts trailing U+0000 after complete general date strings.
         while text.last()==Some(&0){text=&text[..text.len()-1];text=trim(text,true,true);}
@@ -574,6 +623,7 @@ impl Runtime {
             // Once a complete culture grammar matched, semantic failures such
             // as an invalid calendar date are final. Retrying another numeric
             // order would change the date and repeat user Calendar callbacks.
+            if !accept_civil(&parsed,civil){return Ok(Err(()));}
             return self.datetime_parse_finish(parsed,info,style,offset);
         }
         Ok(Err(()))

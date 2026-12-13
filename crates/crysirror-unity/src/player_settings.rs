@@ -97,7 +97,7 @@ impl ApplicationInfo {
 }
 
 #[cfg(feature = "player")]
-fn guid_text(words: [u32; 4]) -> String {
+pub(crate) fn guid_text(words: [u32; 4]) -> String {
     // UnityPlayer writes successive low nibbles of each serialized u32.
     let mut text = String::with_capacity(32);
     for word in words {

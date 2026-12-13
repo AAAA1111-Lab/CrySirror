@@ -4,6 +4,7 @@
 use super::*;
 
 mod join;
+mod utf16_ptr;
 
 pub(super) fn call(
     vm: &mut Runtime,
@@ -66,6 +67,8 @@ pub(super) fn call(
     match e.name.as_str() {
         ".ctor" if offset == 1 => {
             let chars = match p.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
+                _ if matches!(e.signature.params.first(),Some(TypeSig::Ptr(t)) if **t==TypeSig::Char) =>
+                    utf16_ptr::read(vm,e,args)?,
                 ["System.ReadOnlySpan`1[System.Char]"]
                     if e.signature.return_type == TypeSig::Void
                         && e.signature.generic_arity == 0 && e.method_args.is_empty()

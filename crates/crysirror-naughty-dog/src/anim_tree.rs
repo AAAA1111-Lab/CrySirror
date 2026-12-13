@@ -115,6 +115,16 @@ impl Natives for TreeNatives<'_> {
                 op.evaluate(&a[..argc as usize], |id| motion.get(&id), || self.feet)?
             }
             (7, 2) => f(0) * f(1),
+            // player-lerp-anim-update-rate (BCAS20097 2DB638).
+            // The two arguments are resolved clip SIDs, not durations.
+            (8, 4) => {
+                let motion = self.motion.context("jump rate without player clips")?;
+                let rate = |id| -> Result<f32> {
+                    let c = motion.get(&id).context("jump rate without selected clip")?;
+                    Ok(if c.phase_frames > 1 { c.fps * c.phase_per_frame } else { 0. })
+                };
+                (1. - f(3)) * rate(a[1])? + f(3) * rate(a[2])?
+            }
             _ => bail!("anim tree native {id} with {argc} arguments"),
         };
         Ok((v.to_bits(), Status::Continue))
@@ -128,6 +138,8 @@ impl Natives for TreeNatives<'_> {
             Some(ANGLE_MOD)
         } else if s == sid("from-ups") {
             Some(7)
+        } else if s == sid("player-lerp-anim-update-rate") {
+            Some(8)
         } else {
             PHASE_NAMES.iter().position(|n| sid(n) == s).map(|i| 3 + i as u32)
         }
@@ -244,6 +256,15 @@ impl Graph {
 
     /// Whether a state's mirror lambda (`State::mirror`) asks for the
     /// mirrored clips, with the inputs of the last evaluation.
+    /// BCAS20097 58D5F4 → 158180/158288. Named movement selectors take
+    /// (info, instance); they are not the three-argument tree leaves.
+    pub(crate) fn resolve_movement_clip(&mut self, name: u32) -> Result<u32> {
+        let lambda = self.dc.module(self.module)
+            .and_then(|m| m.entries.iter().find(|(id, _)| *id == name))
+            .map(|&(_, at)| at).context("missing movement selector")?;
+        self.call(lambda, &[self.info, self.instance])
+    }
+
     pub fn mirrored(&mut self, lambda: u32) -> bool {
         lambda != 0 && self.call(lambda, &[0, self.info, self.instance]).is_ok_and(|v| v != 0)
     }

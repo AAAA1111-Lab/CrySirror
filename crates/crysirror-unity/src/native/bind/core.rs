@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Object, GameObject, Component, Behaviour, MonoBehaviour, ScriptableObject,
 //! Transform and RectTransform.
+mod config;
 mod primitive;
 mod remaining;
 use super::on;
@@ -19,7 +20,7 @@ fn class_by_managed(name: &str) -> Option<i32> {
     static MAP: OnceLock<HashMap<String, i32>> = OnceLock::new();
     MAP.get_or_init(|| {
         let mut m = HashMap::new();
-        for id in 0..2000 {
+        for id in (0..2000).chain([1971053207, 2058629509, 2083052967, 2083778819]) {
             if let Some(n) = classes::managed(id) {
                 m.entry(n).or_insert(id);
             }
@@ -408,6 +409,7 @@ pub(crate) fn screen_size(e: &Engine) -> Vec2 {
 }
 
 pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
+    config::install(vm, e);
     primitive::install(vm,e);
     remaining::install(vm, e);
     // 2019+ reads the id from the native object at m_CachedPtr; the cached
@@ -1009,6 +1011,28 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
 /// unmanaged `CastHelper<T>` address in 2017.4+; the closed generic methods
 /// are bound whole so no raw pointer into a managed local is formed.
 fn generic_components(vm: &mut Runtime, e: &Shared) {
+    // CastHelper<T> holds a live managed reference immediately before
+    // onePointerFurtherThanT. Never serialize an ObjectRef as a native int.
+    for owner in ["UnityEngine.GameObject", "UnityEngine.Component"] {
+        on(vm,e,owner,&["GetComponentFastPath"],2,false,|e,vm,a|{
+            use crysirror_dotnet::clr::value::ManagedByRef;
+            let Value::ByRef(ManagedByRef::StructField{parent,field})=&a[2] else{
+                return Err(host("GetComponentFastPath needs a managed CastHelper field address"))
+            };
+            if vm.assembly(field.assembly)?.field(field.token)?.name!="onePointerFurtherThanT" ||
+               !vm.type_name(&field.owner)?.starts_with("UnityEngine.CastHelper`1"){
+                return Err(host("invalid GetComponentFastPath result layout"))
+            }
+            let ty=type_arg(vm,&a[1])?;
+            let go={let w=e.world()?;w.owner(w.id(&a[0])?)?};
+            let found=find_component(e,vm,go,&ty)?;
+            let out=vm.instance_fields(&field.owner)?.into_iter()
+                .find(|f|vm.assembly(f.assembly).and_then(|m|m.field(f.token)).is_ok_and(|f|f.name=="t"))
+                .ok_or_else(||host("CastHelper.t missing"))?;
+            vm.write_byref(&ManagedByRef::StructField{parent:parent.clone(),field:out},e.world()?.wrapper_opt(found))?;
+            Ok(None)
+        });
+    }
     for owner in ["UnityEngine.GameObject", "UnityEngine.Component"] {
         let Ok(ty) = e.managed_type(vm, owner) else { continue };
         let Ok(asm) = vm.assembly(ty.assembly) else { continue };
@@ -1287,13 +1311,13 @@ fn transforms(vm: &mut Runtime, e: &Shared) {
     });
     on(vm, e, T, &["get_childCount"], 0, false, |e, _, a| {
         let w = e.world()?;
-        Ok(Some(Value::I32(w.tr(w.id(&a[0])?)?.children.len() as i32)))
+        Ok(Some(Value::I32(w.tr(w.id(&a[0])?)?.children.iter().filter(|id| !w.hidden_bones.contains_key(id)).count() as i32)))
     });
     on(vm, e, T, &["GetChild"], 1, false, |e, _, a| {
         let w = e.world()?;
         let i = a[1].as_i32()?;
         let children = &w.tr(w.id(&a[0])?)?.children;
-        let c = usize::try_from(i).ok().and_then(|i| children.get(i)).copied();
+        let c = usize::try_from(i).ok().and_then(|i| children.iter().filter(|id| !w.hidden_bones.contains_key(id)).nth(i)).copied();
         match c {
             Some(c) => w.wrapper(c).map(Some),
             None => Err(crysirror_dotnet::clr::Error::Managed {
@@ -1368,12 +1392,12 @@ fn transforms(vm: &mut Runtime, e: &Shared) {
     on(vm, e, T, &["Find"], 1, false, |e, vm, a| {
         let path = text(vm, &a[1])?;
         let w = e.world()?;
-        Ok(Some(w.wrapper_opt(w.find_child(w.id(&a[0])?, &path))))
+        Ok(Some(w.wrapper_opt(w.find_child(w.id(&a[0])?, &path).filter(|t| !w.hidden_bones.contains_key(t)))))
     });
     on(vm, e, T, &["FindRelativeTransformWithPath"], 3, true, |e, vm, a| {
         let path = text(vm, &a[1])?;
         let w = e.world()?;
-        let found = w.find_child(w.id(&a[0])?, &path);
+        let found = w.find_child(w.id(&a[0])?, &path).filter(|t| !w.hidden_bones.contains_key(t));
         let active_only = bool_arg(&a[2])?;
         let found = found.filter(|&t| !active_only || w.tr(t).is_ok_and(|t| w.active_in_hierarchy(t.go)));
         Ok(Some(w.wrapper_opt(found)))
@@ -1402,7 +1426,7 @@ fn transforms(vm: &mut Runtime, e: &Shared) {
     });
     on(vm, e, T, &["GetChildCount"], 0, false, |e, _, a| {
         let w = e.world()?;
-        Ok(Some(Value::I32(w.tr(w.id(&a[0])?)?.children.len() as i32)))
+        Ok(Some(Value::I32(w.tr(w.id(&a[0])?)?.children.iter().filter(|id| !w.hidden_bones.contains_key(id)).count() as i32)))
     });
 
     const RT: &str = "UnityEngine.RectTransform";

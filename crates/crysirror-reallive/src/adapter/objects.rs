@@ -353,7 +353,7 @@ impl RealLiveVm {
         &self,
         p: &ObjectParams,
         image: &Image,
-        mut region: crysirror_image::g00::Region,
+        region: crysirror_image::g00::Region,
         position: (i32, i32),
         pattern_origin: (i32, i32),
         alpha: i32,
@@ -361,19 +361,9 @@ impl RealLiveVm {
         id: u32,
         rank: i32,
     ) -> Result<Value> {
-        if let Some(own) = p.own_clip {
-            region.x1 = (region.x1 + own.x).max(region.x1);
-            region.y1 = (region.y1 + own.y).max(region.y1);
-            region.x2 = region.x2.min(region.x1 + own.w - 1);
-            region.y2 = region.y2.min(region.y1 + own.h - 1);
-        }
+        let crate::vm::object::PatternGeometry { region, pivot, dest, scale } =
+            p.pattern_geometry(region, position, pattern_origin, parent_scale);
         let (w, h) = (region.width(), region.height());
-        let anchor = if p.origin != (0, 0) { p.origin } else { pattern_origin };
-        let (sx, sy) = p.scale();
-        let scale = (sx * parent_scale.0, sy * parent_scale.1);
-        let pivot = (anchor.0 + p.rep_origin.0, anchor.1 + p.rep_origin.1);
-        // The pivot lands at position + pivot - anchor (upstream `dest`).
-        let dest = (position.0 + pivot.0 - anchor.0, position.1 + pivot.1 - anchor.1);
         let (iw, ih) = (image.width.max(1) as f32, image.height.max(1) as f32);
         let uv = [
             region.x1 as f32 / iw,
@@ -458,10 +448,13 @@ mod tests {
         let vm = RealLiveVm::new(ClientId(1), serde_json::from_value(json!({})).unwrap()).unwrap();
         let code = crate::vm::bytecode::asm::command(crate::vm::bytecode::Opcode::new(1, 4, 100, 0), 1, &[crate::vm::expr::encode::int(1)]);
         let archive = Archive::from_bytes(archive::build(&[(1, scenario::build(&code, &[], &[]))]), "synthetic", Nls::Sjis).unwrap();
-        let machine = Machine::new(Rc::new(archive), Rc::new(Gameexe::default())).unwrap();
+        let mut machine = Machine::new(Rc::new(archive), Rc::new(Gameexe::default())).unwrap();
         let image = Rc::new(Image { asset: "synthetic.png".into(), width: 200, height: 120, regions: vec![crysirror_image::g00::Region::full(200, 120)] });
         let mut child = Object::new(ObjectData::File { name: "synthetic".into(), image });
         child.params.visible = true;
+        child.params.button.is_button = 1;
+        child.params.button.group = 1;
+        child.params.button.number = 12;
         child.params.x = 7;
         child.params.y = 11;
         child.params.width = 80;
@@ -492,5 +485,15 @@ mod tests {
         let primitives = engine.frame([640,480]).unwrap();
         let sprite = primitives.iter().find(|p| matches!(&p.paint, crysirror_scene::layer::Paint::Image { .. })).unwrap();
         assert_eq!(sprite.clip, Some([30.0,26.0,50.0,60.0]));
+
+        // The drawn 200x120 pattern scales to a 40x36 button at (35, 33).
+        machine.sys.gfx.fg[0] = Some(parent);
+        let mut buttons = crate::vm::select::PolledButtons::new(1);
+        for (point, number) in [((34, 33), -1), ((35, 33), 12), ((74, 68), 12),
+                                ((75, 68), -1), ((74, 69), -1)] {
+            machine.sys.input.mouse = point;
+            buttons.update(&mut machine.sys);
+            assert_eq!(buttons.hovered(), number, "child hit at {point:?}");
+        }
     }
 }

@@ -44,16 +44,31 @@ pub(super) fn read(e: &Engine, vm: &mut Runtime, id: i32) -> R<RenderData> {
     })?;
     let Some(key) = key else { return Ok(direct) };
     let value = props::resolve_pointer(e, vm, file, atlas)?;
-    let Some(atlas) = e.world()?.try_id(&value) else {
-        return Ok(direct);
-    };
-    let packed = props::with_fields(e, atlas, |f, file| {
-        crate::unity6::atlas_entry(f, &key).map(|rd| RenderData::extract(rd, file))
-    })?;
-    Ok(packed.unwrap_or(direct))
+    let assigned = e.world()?.try_id(&value);
+    let atlases = e.gfx()?.registered_atlases.clone();
+    for atlas in assigned.into_iter().chain(atlases.into_iter().rev()) {
+        if let Some(packed) = props::with_fields(e, atlas, |f, file| {
+            crate::unity6::atlas_entry(f, &key).map(|rd| RenderData::extract(rd, file))
+        })? { return Ok(packed); }
+    }
+    Ok(direct)
 }
 
 pub(super) fn install(vm: &mut Runtime, e: &Shared) {
+    const MANAGER: &str = "UnityEngine.U2D.SpriteAtlasManager";
+    on(vm,e,MANAGER,&["Register"],1,true,|e,vm,a|{
+        let id=e.world()?.id(&a[0])?;
+        let ty=vm.runtime_type(&a[0])?;
+        if !e.derives(vm,&ty,"UnityEngine.U2D.SpriteAtlas")?{return Err(host("invalid SpriteAtlas"))}
+        {
+            let mut g=e.gfx()?;
+            g.registered_atlases.retain(|&i|i!=id);
+            g.registered_atlases.push(id);
+        }
+        let module=e.managed_type(vm,MANAGER)?.assembly;
+        vm.invoke_static(module,MANAGER,"PostRegisteredAtlas",a)?;
+        Ok(None)
+    });
     const SPRITE: &str = "UnityEngine.Sprite";
     on(
         vm,

@@ -501,6 +501,52 @@ mod tests {
         Ok(())
     }
 
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    #[test]
+    #[ignore = "requires an empty private CRYSIRROR_CLR_LLVM_CACHE and system clang"]
+    fn llvm_pe32_domain_keeps_method_identity_across_reload() -> Result<()> {
+        use std::time::{Duration, Instant};
+        // Use the actual PE/metadata loader and let the domain publish origins.
+        // Resolve the same two methods in opposite orders to vary CLR handles.
+        for (wrapper_first, changed) in [(true, false), (false, false), (true, true)] {
+            let (metadata, mut image) = pe32_fixture();
+            if changed {
+                image[0x22] ^= 1; // Unused DOS header byte, same method body.
+            }
+            let mut module = crate::LoadedModule::load(metadata, image)?;
+            let runtime = module.shared_runtime();
+            let start = Instant::now();
+            for i in 0..512i32 {
+                let x = i.wrapping_mul(0x7fff_ffff);
+                let y = i.wrapping_sub(200);
+                if (i % 2 == 0) == wrapper_first {
+                    let result = module.invoke_static(
+                        "Example", "", "Math", "CallSubtractThenAddSeven", &[x, y],
+                    )?;
+                    assert_eq!(result, Some(x.wrapping_sub(y).wrapping_add(7)));
+                } else {
+                    let result = module.invoke_static_token("Example.dll", 0x0600_0001, &[x, y])?;
+                    assert_eq!(result, Some(x.wrapping_sub(y)));
+                }
+                if i == 255 {
+                    loop {
+                        let (cold, hits, _, _, rejected) = runtime.lock()?.llvm_stats().unwrap();
+                        assert_eq!(rejected, 0);
+                        if cold + hits == 1 {
+                            assert_eq!(hits, usize::from(!wrapper_first));
+                            break;
+                        }
+                        assert!(start.elapsed() < Duration::from_secs(5), "LLVM timeout");
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                }
+            }
+            assert_eq!(module.compiled_count(), 2);
+            assert!(runtime.lock()?.llvm_stats().unwrap().3 > 100);
+        }
+        Ok(())
+    }
+
     #[test]
     fn resolves_pe32_relative_call_with_live_stack_arguments_and_return() -> Result<()> {
         let (metadata, image) = pe32_fixture();

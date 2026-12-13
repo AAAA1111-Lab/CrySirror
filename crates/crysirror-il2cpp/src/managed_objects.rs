@@ -1359,7 +1359,7 @@ impl ManagedObjects {
                     .map(|v| match v {
                         Value::Null => Ok(0),
                         Value::Object(o) => {
-                            st.tickets.get(o).copied().context("missing vector element")
+                            st.tickets.get(&o).copied().context("missing vector element")
                         }
                         _ => bail!("invalid vector state"),
                     })
@@ -1397,7 +1397,7 @@ impl ManagedObjects {
                 let value = elements.get(i).context("invalid reference slot")?;
                 FieldValue::Reference(match value {
                     Value::Null => None,
-                    Value::Object(o) => Some(*o),
+                    Value::Object(o) => Some(o),
                     _ => bail!("invalid reference field value"),
                 })
             } else {

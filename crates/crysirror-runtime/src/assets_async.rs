@@ -766,6 +766,41 @@ impl Assets {
             _ => unreachable!(),
         }
     }
+    /// Hand off a renderer-only generated model after upload. The generated
+    /// GLB and its immutable external images remain available for re-import.
+    /// Never retire explicit tickets, leases, shared CPU consumers or levels.
+    /// Image identities are in glTF order and survive dropping decoded mips.
+    pub fn take_generated_upload(
+        &mut self,
+        client: ClientId,
+        path: &str,
+        model: &Arc<crysirror_asset::pbr::PbrModel>,
+    ) -> Option<Vec<std::sync::Weak<[u8]>>> {
+        if model.images.is_empty() || !path.starts_with("__crysirror/") || !path.ends_with(".glb") {
+            return None;
+        }
+        let key = self.key(client, path).ok()?;
+        let images = self.model_image_users.get(&key)?;
+        // Mixed embedded/external images cannot be indexed by filtered URIs.
+        if images.len() != model.images.len() {
+            return None;
+        }
+        let state = &self.asynchronous;
+        let id = *state.keys.get(&(client, AssetKind::Model, path.to_owned()))?;
+        let entry = state.entries.get(&id)?;
+        let Prepared::Model(prepared, _) = entry.value.as_ref()? else { return None };
+        if !entry.automatic || entry.leased || entry.pins.load(Ordering::Acquire) != 0
+            || !Arc::ptr_eq(prepared, model) || Arc::strong_count(model) != 2
+        {
+            return None;
+        }
+        let sources = images.iter()
+            .map(|key| self.cached(key).map(Arc::downgrade))
+            .collect::<Option<Vec<_>>>()?;
+        self.asynchronous.remove_entry(id);
+        Some(sources)
+    }
+
     /// Consume only a ready CPU import; this never joins a worker.
     pub fn ready_scene(
         &mut self,

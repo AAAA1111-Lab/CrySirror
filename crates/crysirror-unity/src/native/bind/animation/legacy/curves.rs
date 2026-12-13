@@ -11,7 +11,7 @@ pub(crate) struct Data {
     pub start: f32,
     pub end: f32,
     pub wrap: i32,
-    pub events: Vec<super::events::Event>,
+    pub(super) events: Vec<super::events::Event>,
 }
 struct Track {
     target: Binding,
@@ -112,6 +112,7 @@ impl Data {
                 });
             }
         }
+        let mut rotations = std::collections::BTreeMap::new();
         for record in f.array("m_FloatCurves").unwrap_or_default() {
             let Field::Struct(tr) = record else {
                 return Err(host("invalid legacy float track"));
@@ -142,14 +143,16 @@ impl Data {
                     "x" => 0,
                     "y" => 1,
                     "z" => 2,
+                    "w" if prop == "m_LocalRotation" => 3,
                     _ => return Err(host(format!("unsupported legacy Transform axis {name}"))),
                 };
                 binding.attribute = match prop {
                     "m_LocalPosition" => 1,
                     "m_LocalScale" => 3,
+                    "m_LocalRotation" => 2,
                     _ => return Err(host(format!("unsupported legacy Transform channel {name}"))),
                 };
-                binding.curves = 3;
+                binding.curves = if binding.attribute == 2 { 4 } else { 3 };
             } else if class == 114 || binding.ugui(0).is_none() {
                 return Err(host(format!(
                     "unsupported legacy scalar binding {class}:{name}"
@@ -194,7 +197,14 @@ impl Data {
                     },
                 });
             }
-            if !curve.keys.is_empty() {
+            curve.pre = raw.int("m_PreInfinity").unwrap_or(2) as i32;
+            curve.post = raw.int("m_PostInfinity").unwrap_or(2) as i32;
+            if class == 4 && binding.attribute == 2 && !curve.keys.is_empty() {
+                let (_, channels) = rotations
+                    .entry(path)
+                    .or_insert_with(|| (binding, vec![Curve::default(); 4]));
+                channels[first] = curve;
+            } else if !curve.keys.is_empty() {
                 tracks.push(Track {
                     target: binding,
                     channels: vec![curve],
@@ -202,6 +212,17 @@ impl Data {
                     first_channel: first,
                 });
             }
+        }
+        for (path, (target, channels)) in rotations {
+            if channels.iter().any(|c| c.keys.is_empty()) {
+                return Err(host(format!("incomplete quaternion curves at {path}")));
+            }
+            tracks.push(Track {
+                target,
+                channels,
+                euler: None,
+                first_channel: 0,
+            });
         }
         Ok(Self {
             tracks,

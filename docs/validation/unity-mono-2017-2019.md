@@ -4,6 +4,10 @@ The fixtures use EC 2017.4.24f1, AI 2018.2.21f1 and KKS 2019.4.9f1 for Windows.
 The player runs their shipped managed assemblies in the Rust CLR. The release
 desktop entry selects the executable explicitly because AI also installs a studio.
 
+For the later camera sky, cubemap and lighting work, see the
+[12 December sky validation](unity-sky-2026-12-12.md). The flat sky
+observations below describe the earlier builds.
+
 ## Reproduction
 
 From the workspace root on macOS, build and play with isolated writable storage.

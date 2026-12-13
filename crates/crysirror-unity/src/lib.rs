@@ -129,6 +129,8 @@ pub struct SerializedFile {
     pub objects: Vec<ObjectInfo>,
     /// External file path names, in reference order (`file_id − 1`).
     pub externals: Vec<String>,
+    #[allow(dead_code)]
+    pub(crate) external_guids: Vec<[u8; 16]>,
     by_path: HashMap<i64, usize>,
     source: Arc<dyn AssetReader>,
 }
@@ -216,9 +218,10 @@ impl SerializedFile {
         }
         let externals_count = r.count(22)?;
         let mut externals = Vec::with_capacity(externals_count);
+        let mut external_guids = Vec::with_capacity(externals_count);
         for _ in 0..externals_count {
             let _asset_path = r.cstring()?;
-            r.take(16)?;
+            external_guids.push(r.take(16)?.try_into().unwrap());
             let _kind = r.i32()?;
             externals.push(r.cstring()?);
         }
@@ -230,7 +233,7 @@ impl SerializedFile {
                 ref_types.push(typetree::RefType { class, namespace, assembly, tree });
             }
         }
-        Ok(Self { unity_version, platform, format, types, ref_types, objects, externals, by_path, source })
+        Ok(Self { unity_version, platform, format, types, ref_types, objects, externals, external_guids, by_path, source })
     }
 
     fn open_9(source: Arc<dyn AssetReader>, length: u64, header: &[u8]) -> Result<Self> {
@@ -272,13 +275,14 @@ impl SerializedFile {
         }
         let externals_count = r.count(22)?;
         let mut externals = Vec::with_capacity(externals_count);
+        let mut external_guids = Vec::with_capacity(externals_count);
         for _ in 0..externals_count {
             let _asset_path = r.cstring()?;
-            r.take(16)?;
+            external_guids.push(r.take(16)?.try_into().unwrap());
             let _kind = r.i32()?;
             externals.push(r.cstring()?);
         }
-        Ok(Self { unity_version, platform, format: 9, types: Vec::new(), ref_types: Vec::new(), objects, externals, by_path, source })
+        Ok(Self { unity_version, platform, format: 9, types: Vec::new(), ref_types: Vec::new(), objects, externals, external_guids, by_path, source })
     }
 
     /// The type tree of an object (format ≥ 13 files with type trees).
@@ -346,6 +350,10 @@ pub struct TreeRegistry {
 }
 
 impl TreeRegistry {
+    #[cfg(feature="player")]
+    pub(crate) fn snapshot(&self)->Self{
+        Self{by_class:self.by_class.clone(),by_script:self.by_script.clone(),alternates:self.alternates.clone()}
+    }
     /// Record the trees of a file (the first tree of a key wins).
     pub fn add(&mut self, file: &SerializedFile) {
         for t in &file.types {

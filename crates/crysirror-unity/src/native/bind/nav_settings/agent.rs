@@ -6,6 +6,7 @@
 //! turns at `angularSpeed` and follows registered surface and link segments.
 //! Dynamic link crossings support both automatic motion and script completion.
 //! Crowd avoidance and imported scene OffMeshLink components have separate requirements.
+mod sample;
 use super::{Engine, R, Shared, baked, data, host, on};
 use crate::native::bind::{extras::put_fields, props};
 use crate::native::math::{bool_arg, boolean, f32_arg};
@@ -366,6 +367,7 @@ pub(crate) fn frame(e: &Engine, delta: f32) -> R<()> {
 }
 
 pub(super) fn install(vm: &mut Runtime, e: &Shared) {
+    sample::install(vm, e);
     // ---- NavMeshPath ----
     on(vm, e, PATH, &["InitializeNavMeshPath"], 0, true, |e, _, _| {
         let mut s = data(e)?;

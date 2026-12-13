@@ -806,6 +806,12 @@ impl Runtime {
                 }
                 return Ok(field);
             }
+            if let Some((field, expected)) = net_primitives::intrinsic_field(self, &owner, &m.name)? {
+                if self.resolve_sig(a, signature, &owner.generic_args, ma)? != expected {
+                    return Err(Error::MissingField(format!("{}::{} has an incompatible signature", self.type_name(&owner)?, m.name)));
+                }
+                return Ok(field);
+            }
             if let Some((field, expected)) = uri::intrinsic_field(self, &owner, &m.name)? {
                 if self.resolve_sig(a, signature, &owner.generic_args, ma)? != expected {
                     return Err(Error::MissingField(format!(
@@ -1918,7 +1924,7 @@ impl Runtime {
                 || self.corlib_value_type(ty)
                 || self.modern_value_type(ty)?
                 || tasks::is_task_value_type(&self.base_type_name(ty)?)
-                || time::is_time_value(&self.base_type_name(ty)?)
+                || time::is_time_record_type(&self.base_type_name(ty)?)
                 || gc_control::is_value_type(&self.base_type_name(ty)?)
                 || self.base_type_name(ty)? == standard_format::NAME
                 || numeric_types::is_value_type(&self.base_type_name(ty)?)
@@ -1947,7 +1953,7 @@ impl Runtime {
                     self.base_type_name(ty)?.as_str(),
                     "System.DateTimeKind"
                         | "System.IO.SeekOrigin"
-                        | "System.DayOfWeek"
+                        | "System.Net.Sockets.AddressFamily" | "System.DayOfWeek"
                         | "System.Threading.ThreadState"
                         | "System.Threading.ThreadPriority"
                         | "System.Threading.ApartmentState"
@@ -2037,7 +2043,7 @@ impl Runtime {
             return Ok(matches!(
                 self.base_type_name(ty)?.as_str(),
                 "System.DateTimeKind"
-                    | "System.DayOfWeek"
+                    | "System.Net.Sockets.AddressFamily" | "System.DayOfWeek"
                     | "System.Threading.ThreadState"
                     | "System.Threading.ThreadPriority"
                     | "System.Threading.ApartmentState"
@@ -2220,13 +2226,13 @@ impl Runtime {
             if let Some(value) = self.numeric_types_default(ty)? {
                 return Ok(value);
             }
-            if time::is_time_value(&self.base_type_name(ty)?) {
+            if time::is_time_record_type(&self.base_type_name(ty)?) {
                 return Ok(self.time_default(ty.clone()));
             }
             if matches!(
                 self.base_type_name(ty)?.as_str(),
                 "System.DateTimeKind"
-                    | "System.DayOfWeek"
+                    | "System.Net.Sockets.AddressFamily" | "System.DayOfWeek"
                     | "System.Threading.ThreadState"
                     | "System.Threading.ThreadPriority"
                     | "System.Threading.ApartmentState"
@@ -3022,7 +3028,7 @@ impl Runtime {
                 parents.push(("System.TimeProvider", vec![]));
             }
             "System.DateTimeKind"
-            | "System.DayOfWeek"
+            | "System.Net.Sockets.AddressFamily" | "System.DayOfWeek"
             | "System.MidpointRounding"
             | "System.Globalization.NumberStyles"
             | "System.TypeCode"
@@ -3118,12 +3124,19 @@ impl Runtime {
                 parents.push(("System.ISpanParsable`1", vec![ty.clone()]));
                 parents.push(("System.IParsable`1", vec![ty.clone()]));
             }
-            "System.TimeSpan" | "System.DateTime" | "System.DateTimeOffset" => {
+            "System.TimeSpan" | "System.DateTime" | "System.DateTimeOffset"
+            | "System.DateOnly" | "System.TimeOnly" => {
                 parents.push(("System.ValueType", vec![]));
                 parents.push(("System.IComparable", vec![]));
                 parents.push(("System.IComparable`1", vec![ty.clone()]));
                 parents.push(("System.IEquatable`1", vec![ty.clone()]));
                 parents.push(("System.IFormattable", vec![]));
+                if matches!(self.base_type_name(ty)?.as_str(), "System.DateOnly" | "System.TimeOnly") {
+                    parents.push(("System.ISpanFormattable", vec![]));
+                    parents.push(("System.IUtf8SpanFormattable", vec![]));
+                    parents.push(("System.ISpanParsable`1", vec![ty.clone()]));
+                    parents.push(("System.IParsable`1", vec![ty.clone()]));
+                }
             }
             "UnityClr.LinqOrdered`1" if args.len() == 1 => {
                 parents.push(("System.Linq.IOrderedEnumerable`1", (args.clone()).into()));
@@ -3382,6 +3395,8 @@ impl Runtime {
                 parents.push(("System.IDisposable", vec![]));
                 parents.push(("System.IAsyncDisposable", vec![]));
             }
+            "System.Net.IPEndPoint" | "System.Net.DnsEndPoint" => parents.push(("System.Net.EndPoint", vec![])),
+            "System.Net.SocketAddress" => parents.push(("System.IEquatable`1", vec![ty.clone()])),
             "System.IO.StreamReader" => parents.push(("System.IO.TextReader", vec![])),
             "System.IO.StreamWriter" => parents.push(("System.IO.TextWriter", vec![])),
             "System.IO.TextReader" | "System.IO.TextWriter" => {

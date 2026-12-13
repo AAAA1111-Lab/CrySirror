@@ -204,10 +204,11 @@ fn sweep(cols: &[Collider2], f: &Filter, shape: &Prim, dir: Vec2, max: f32) -> V
 }
 
 /// A 3D ray against 2D colliders at their transform depth, nearest first.
-fn ray_intersection(cols: &[Collider2], origin: Vec3, dir: Vec3, max: f32, mask: i32) -> Vec<Hit2> {
+pub(super) fn ray_intersection(e: &Engine, cols: &[Collider2], origin: Vec3, dir: Vec3, max: f32, mask: i32) -> R<Vec<Hit2>> {
+    let triggers = flag2d(e, "m_QueriesHitTriggers", true)?;
     let mut hits = Vec::new();
     let d = dir.normalize_or_zero();
-    for c in cols.iter().filter(|c| mask & (1 << c.layer) != 0) {
+    for c in cols.iter().filter(|c| (triggers || !c.trigger) && mask & (1 << c.layer) != 0) {
         if d.z.abs() < 1e-9 {
             continue;
         }
@@ -221,7 +222,7 @@ fn ray_intersection(cols: &[Collider2], origin: Vec3, dir: Vec3, max: f32, mask:
         }
     }
     hits.sort_by(|a, b| a.distance.total_cmp(&b.distance));
-    hits
+    Ok(hits)
 }
 
 #[derive(Clone, Copy)]
@@ -347,7 +348,7 @@ fn run_query(e: &Engine, vm: &mut Runtime, shape: Shape, out: Out, a: &[Value]) 
             hits_out(e, vm, out, hits, a.get(next))
         }
         Query::Ray3(o, d, max, mask) => {
-            let hits = ray_intersection(&cols, o, d, max, mask);
+            let hits = ray_intersection(e, &cols, o, d, max, mask)?;
             hits_out(e, vm, out, hits, a.get(next))
         }
     }
@@ -563,23 +564,20 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
     }
     // 2017 3D-ray forms take a Ray struct: (ray, distance, mask, out hit) and
     // (ray, results, distance, mask).
-    let ray3 = |e: &Engine, vm: &mut Runtime, ray: &Value| -> R<(Vec3, Vec3)> {
-        let f = e.layouts.read(vm, "UnityEngine.Ray", ray)?;
-        Ok((Vec3::new(f[0], f[1], f[2]), Vec3::new(f[3], f[4], f[5])))
-    };
+    let ray3 = crate::native::bind::physics::ray;
     on(vm, e, P2, &["INTERNAL_CALL_Internal_GetRayIntersection"], 4, true, move |e, vm, a| {
         let (o, d) = ray3(e, vm, &a[0])?;
-        let hits = ray_intersection(&colliders(e)?, o, d, f32_arg(&a[1])?, a[2].as_i32()?);
+        let hits = ray_intersection(e, &colliders(e)?, o, d, f32_arg(&a[1])?, a[2].as_i32()?)?;
         hits_out(e, vm, Out::First, hits, Some(&a[3]))
     });
     on(vm, e, P2, &["INTERNAL_CALL_GetRayIntersectionAll"], 3, true, move |e, vm, a| {
         let (o, d) = ray3(e, vm, &a[0])?;
-        let hits = ray_intersection(&colliders(e)?, o, d, f32_arg(&a[1])?, a[2].as_i32()?);
+        let hits = ray_intersection(e, &colliders(e)?, o, d, f32_arg(&a[1])?, a[2].as_i32()?)?;
         hits_out(e, vm, Out::All, hits, None)
     });
     on(vm, e, P2, &["INTERNAL_CALL_GetRayIntersectionNonAlloc"], 4, true, move |e, vm, a| {
         let (o, d) = ray3(e, vm, &a[0])?;
-        let hits = ray_intersection(&colliders(e)?, o, d, f32_arg(&a[2])?, a[3].as_i32()?);
+        let hits = ray_intersection(e, &colliders(e)?, o, d, f32_arg(&a[2])?, a[3].as_i32()?)?;
         hits_out(e, vm, Out::Buffer, hits, Some(&a[1]))
     });
 
@@ -754,8 +752,38 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
     // Queries read collider transforms directly and simulation syncs on
     // each step, so there is no pending transform state to flush.
     on(vm, e, P2, &["SyncTransforms"], 0, true, |_, _, _| Ok(None));
-    on(vm, e, S2, &["IsValid_Internal_Injected"], 1, true, |_, _, _| Ok(boolean(true)));
-    on(vm, e, S2, &["IsEmpty_Internal_Injected"], 1, true, |e, _, _| Ok(boolean(colliders(e)?.is_empty())));
+    // The 2019 module implements defaultPhysicsScene with initobj
+    // PhysicsScene2D. Ordinary additive scenes share that world. The
+    // managed extension validates the Scene first and checks IsValid on
+    // the returned physics scene. No independent local worlds here.
+    on(vm, e, "UnityEngine.PhysicsSceneExtensions2D", &["GetPhysicsScene_Internal_Injected"], 2, true, |e, vm, a| {
+        let handle = member(vm, &a[0], "m_Handle")?.as_i32()?;
+        if e.world()?.scene(handle).is_none() {
+            return Err(host("PhysicsScene2D lookup requires a live scene"));
+        }
+        let scene = crate::native::bind::physics::named(e, vm, S2, &[("m_Handle", Value::I32(0))])?;
+        write_out(vm, &a[1], scene)?;
+        Ok(None)
+    });
+    on(vm, e, S2, &["IsValid_Internal_Injected"], 1, true, |_, vm, a| {
+        Ok(boolean(member(vm, &a[0], "m_Handle")?.as_i32()? == 0))
+    });
+    on(vm, e, S2, &["IsEmpty_Internal_Injected"], 1, true, |e, _, _| {
+        let w = e.world()?;
+        for &id in &w.physics_2d {
+            let o = w.obj(id)?;
+            let Kind::Component(c) = &o.kind else { continue };
+            if o.class == CLASS_RIGIDBODY_2D
+                && w.active_in_hierarchy(c.go)
+                && w.go(c.go)?.scene != crate::native::loader::ASSET_SCENE
+                && c.fields.bool("m_Simulated").unwrap_or(true)
+            {
+                return Ok(boolean(false));
+            }
+        }
+        drop(w);
+        Ok(boolean(colliders(e)?.is_empty()))
+    });
     install_components(vm, e);
 }
 

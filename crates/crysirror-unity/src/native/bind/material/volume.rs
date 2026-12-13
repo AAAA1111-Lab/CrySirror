@@ -470,12 +470,23 @@ fn element_range(vm: &Runtime, data: &Value, start: i32, size: i32) -> R<Vec<u8>
 
 pub(crate) const CUBE_CLASS: i32 = 89;
 pub(crate) const CUBE_ARRAY_CLASS: i32 = 188;
+mod seams;
+impl Volume {
+    pub(crate) fn published_level(&self,mip:i32)->Option<([usize;3],Arc<Vec<[u8;4]>>)>{
+        let m=usize::try_from(mip).ok()?;
+        let data=self.published.get(m)?.as_ref()?;
+        let mut size=self.dims.map(|n|(n>>m).max(1));
+        if self.array{size[2]=self.dims[2];}
+        Some((size,data.clone()))
+    }
+}
 const CUBE: &str = "UnityEngine.Cubemap";
 const CUBE_ARRAY: &str = "UnityEngine.CubemapArray";
 
 /// Cubemaps and cubemap arrays as slice arrays of 6 x count faces (face
 /// order +X, -X, +Y, -Y, +Z, -Z, as CubemapFace).
 pub(super) fn install_cube(vm: &mut Runtime, e: &Shared) {
+    seams::install(vm,e);
     fn create(e: &Engine, vm: &mut Runtime, wrapper: &Value, size: i32, count: i32, format: i32, mips: i32, array: bool) -> R<()> {
         let v = Volume::with_kind([size, size, 6 * count], format, mips, true)?;
         let mut f = Fields::default();

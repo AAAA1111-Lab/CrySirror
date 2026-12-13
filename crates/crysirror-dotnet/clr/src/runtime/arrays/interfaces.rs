@@ -43,18 +43,23 @@ impl Runtime {
         let object = args[0].as_object()?;
         self.heap
             .check_array_replacement_for_type(object, &element, count, rank, &default)?;
-        let mut elements = Vec::new();
-        elements
-            .try_reserve_exact(count)
-            .map_err(|_| managed("System.OutOfMemoryException", "array allocation failed"))?;
-        elements.resize(count, default);
+        let elements = if let Some(layout) = self.heap.packed_layout(&element) {
+            Elements::zeroed(layout, count)
+                .map_err(|_| managed("System.OutOfMemoryException", "array allocation failed"))?
+        } else {
+            let mut elements = Vec::new();
+            elements.try_reserve_exact(count)
+                .map_err(|_| managed("System.OutOfMemoryException", "array allocation failed"))?;
+            elements.resize(count, default);
+            elements.into()
+        };
         self.heap.replace_data(
             object,
             ObjectData::Array {
                 element_type: element,
                 lengths,
                 lower_bounds: lower,
-                elements: elements.into(),
+                elements,
             },
         )?;
         Ok(None)

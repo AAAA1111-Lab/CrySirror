@@ -7,6 +7,7 @@ use crate::native_image::{
 };
 use crate::native_render::{RenderCommand, Renderer, TextStyleSpan, TextureHandle};
 use crate::native_script::calls::known_call_arg_count;
+use crate::native_script::native_abi::GetcharLayout;
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -36,6 +37,7 @@ pub use file_policy::hosted as hosted_files;
 mod dc_cache;
 mod dialog_protocol;
 mod font_transform;
+mod game_config;
 mod game_font;
 mod graph;
 mod graph_bitmap_nodes;
@@ -248,6 +250,7 @@ fn configured_game_id(manager: &ResourceManager) -> (String, &'static str) {
 }
 #[derive(Clone, Copy)]
 struct NativeRuntimeProfile {
+    known_getchar_layout: Option<GetcharLayout>,
     abi: crate::native_vm::NativeAbiProfile,
     se_channels: usize,
     modern_gradient_blur: bool,
@@ -260,6 +263,7 @@ struct NativeRuntimeProfile {
 impl Default for NativeRuntimeProfile {
     fn default() -> Self {
         Self {
+            known_getchar_layout: None,
             abi: crate::native_vm::NativeAbiProfile::Tayutama,
             se_channels: 64,
             modern_gradient_blur: false,
@@ -271,6 +275,62 @@ impl Default for NativeRuntimeProfile {
     }
 }
 
+impl NativeRuntimeProfile {
+    fn getchar_layout(self) -> GetcharLayout {
+        self.known_getchar_layout
+            .unwrap_or_else(|| self.abi.getchar_layout())
+    }
+}
+
+pub struct NativeProfileResolution {
+    profile: NativeRuntimeProfile,
+    pending_api_profile: Option<script_api_profile::PendingProfile>,
+    missing_layout: Option<EthornellError>,
+}
+
+impl NativeProfileResolution {
+    fn confirm(
+        self,
+    ) -> Result<(
+        NativeRuntimeProfile,
+        Option<script_api_profile::PendingProfile>,
+    )> {
+        if let Some(error) = self.missing_layout {
+            return Err(error);
+        }
+        Ok((self.profile, self.pending_api_profile))
+    }
+
+    /// Retain version-derived opcode layouts when the full runtime ABI is unavailable.
+    pub fn for_bp_inspection(self) -> (crate::native_vm::NativeAbiProfile, GetcharLayout) {
+        if let Some(error) = self.missing_layout {
+            tracing::warn!(%error, "using the default BP grammar for inspection");
+        }
+        (self.profile.abi, self.profile.getchar_layout())
+    }
+
+    pub fn for_bp_execution(self) -> Result<(crate::native_vm::NativeAbiProfile, GetcharLayout)> {
+        let (profile, _) = self.confirm()?;
+        Ok((profile.abi, profile.getchar_layout()))
+    }
+}
+
+/// Use the runtime's engine identification when inspecting archived or extracted BP scripts.
+pub fn game_bp_profile(manager: &ResourceManager) -> Result<NativeProfileResolution> {
+    // Inspection also accepts archive sets without an IPL. Use the same
+    // language view as startup whenever the set does provide one.
+    let view = manager
+        .for_native_bootstrap(manager.archive_language())
+        .ok();
+    let manager = view.as_ref().unwrap_or(manager);
+    let bootstrap = manager
+        .find_in_archive("system.arc", "ipl._bp")
+        .map(|entry| manager.read_by_entry_decoded(&entry))
+        .transpose()?
+        .unwrap_or_default();
+    resolve_native_profile(manager, "system.arc:ipl._bp", &bootstrap)
+}
+
 fn confirmed_native_profile(
     manager: &ResourceManager,
     script: &str,
@@ -279,28 +339,49 @@ fn confirmed_native_profile(
     NativeRuntimeProfile,
     Option<script_api_profile::PendingProfile>,
 )> {
+    resolve_native_profile(manager, script, bootstrap)?.confirm()
+}
+
+fn resolve_native_profile(
+    manager: &ResourceManager,
+    script: &str,
+    bootstrap: &[u8],
+) -> Result<NativeProfileResolution> {
     let resource_profile = resource_native_profile(manager, bootstrap);
-    let mut profile = resource_profile.unwrap_or_default();
-    let unavailable = match native_profile::apply(manager, &mut profile)? {
-        native_profile::ProfileInspection::Confirmed => return Ok((profile, None)),
+    let mut resolution = NativeProfileResolution {
+        profile: resource_profile.unwrap_or_default(),
+        pending_api_profile: None,
+        missing_layout: None,
+    };
+    let unavailable = match native_profile::apply(manager, &mut resolution.profile)? {
+        native_profile::ProfileInspection::Confirmed => return Ok(resolution),
         native_profile::ProfileInspection::Unavailable(error) => error,
     };
     if resource_profile.is_some() {
-        return Ok((profile, None));
+        return Ok(resolution);
     }
-    match script_api_profile::detect(manager, script, bootstrap) {
-        Ok(Some((mut selected, pending))) => {
-            selected.display_modes = profile.display_modes;
-            return Ok((selected, pending));
-        }
-        Err(error) => tracing::warn!(%error, "could not analyze BP modules for API set selection"),
-        Ok(None) => {}
+    let fallback = match script_api_profile::configured(manager, script, bootstrap)? {
+        Some(selected) => Some((selected, None)),
+        None => match script_api_profile::detect(manager, script, bootstrap) {
+            Ok(selected) => selected,
+            Err(error) => {
+                tracing::warn!(%error, "could not analyze BP modules for API set selection");
+                None
+            }
+        },
+    };
+    if let Some((mut selected, pending)) = fallback {
+        selected.known_getchar_layout = resolution.profile.known_getchar_layout;
+        selected.display_modes = resolution.profile.display_modes;
+        resolution.profile = selected;
+        resolution.pending_api_profile = pending;
+        return Ok(resolution);
     }
-    if let Some(error) = unavailable {
-        return Err(error);
+    if unavailable.is_none() {
+        tracing::warn!(abi = ?resolution.profile.abi, "retaining legacy default profile without confirmed layout");
     }
-    tracing::warn!(abi = ?profile.abi, "retaining legacy default profile without confirmed layout");
-    Ok((profile, None))
+    resolution.missing_layout = unavailable;
+    Ok(resolution)
 }
 
 fn resource_native_profile(
@@ -321,9 +402,14 @@ fn resource_native_profile(
         ..NativeRuntimeProfile::default()
     };
     let expected_title = match (bootstrap.len(), fingerprint(bootstrap)) {
-        (10176, CONFIRMED_BOOTSTRAP_FNV) => {
-            Some((CONFIRMED_TITLE_LEN, CONFIRMED_TITLE_FNV, amachoco))
-        }
+        (10176, CONFIRMED_BOOTSTRAP_FNV) => Some((
+            CONFIRMED_TITLE_LEN,
+            CONFIRMED_TITLE_FNV,
+            NativeRuntimeProfile {
+                known_getchar_layout: Some(GetcharLayout::WithByteCount),
+                ..amachoco
+            },
+        )),
         // Animal Panic 48A5E0 -> 498990 -> 464000: the resource-mode
         // selector matches, without importing unrelated later text signatures.
         (7664, 0x8ba4d6240ac73523) => Some((
@@ -369,6 +455,7 @@ fn resource_native_profile(
             0x0ea897ebfe086a0a,
             NativeRuntimeProfile {
                 abi: crate::native_vm::NativeAbiProfile::HaremKingdom,
+                known_getchar_layout: Some(GetcharLayout::WithByteCount),
                 ..NativeRuntimeProfile::default()
             },
         )),
@@ -528,7 +615,11 @@ pub fn run(config: AppConfig) -> Result<()> {
         .force_text_test
         .then(|| "こんにちは\nHello Ethornell".to_string());
     if headless {
-        run_headless("ethornell-rs runtime", image, text, bgm.ok(), runtime)
+        snapshot::with_font_fallback(
+            &font,
+            &crate::native_render::FontFallback::system(&font),
+            || run_headless("ethornell-rs runtime", image, text, bgm.ok(), runtime),
+        )
     } else {
         let mut runtime = runtime;
         if let Some(runtime) = runtime.as_mut() {
@@ -1580,6 +1671,7 @@ struct RuntimeTraceApi {
     shader_effect_enabled: bool,
     native_system: native_system::NativeSystemState,
     bp_profile: crate::native_vm::NativeAbiProfile,
+    getchar_layout: GetcharLayout,
     native_user: native_user::NativeUserState,
     native_effect: native_effect::NativeEffectState,
     /// Portable backend for Windows-only registry/installer metadata. Native
@@ -1998,6 +2090,7 @@ impl RuntimeTraceApi {
             shader_effect_enabled: false,
             native_system: native_system::NativeSystemState::default(),
             bp_profile: crate::native_vm::NativeAbiProfile::Tayutama,
+            getchar_layout: Default::default(),
             native_user: native_user::NativeUserState::default(),
             native_effect: native_effect::NativeEffectState::default(),
             platform_store: platform::PortablePlatformStore::from_environment(),
@@ -3048,10 +3141,11 @@ impl RuntimeTraceApi {
             return program.clone();
         }
         let program = match self.manager.read_decoded_from_archive(archive, file) {
-            Ok(bytes) => crate::native_script::parse_bp_program_profile(
+            Ok(bytes) => crate::native_script::parse_bp_program_with_layout(
                 Some(key.clone()),
                 &bytes,
                 self.bp_profile,
+                self.getchar_layout,
             ),
             Err(err) => {
                 if file_policy::restricted() {
@@ -3114,14 +3208,16 @@ impl RuntimeTraceApi {
                 return -1;
             };
             let explicit = name.replace('\\', "/").starts_with("bgi-");
-            let metadata = policy.metadata(&file_policy::read_alias(&name)).or_else(|| {
-                if explicit {
-                    None
-                } else {
-                    user_files::authorized_container_name(&self.manager, file)
-                        .and_then(|p| policy.metadata(&p))
-                }
-            });
+            let metadata = policy
+                .metadata(&file_policy::read_alias(&name))
+                .or_else(|| {
+                    if explicit {
+                        None
+                    } else {
+                        user_files::authorized_container_name(&self.manager, file)
+                            .and_then(|p| policy.metadata(&p))
+                    }
+                });
             return metadata
                 .filter(|m| m.is_file())
                 .map(|m| m.len().min(i32::MAX as u64) as i32)
@@ -10648,10 +10744,11 @@ impl RuntimeEngine {
         encoding: GameEncodings,
     ) -> Result<Self> {
         let (profile, pending_api_profile) = confirmed_native_profile(&manager, script, bytes)?;
-        let program = crate::native_script::parse_bp_program_profile(
+        let program = crate::native_script::parse_bp_program_with_layout(
             Some(script.to_string()),
             bytes,
             profile.abi,
+            profile.getchar_layout(),
         );
         let mut vm = crate::native_vm::Vm::with_main_thread_regions(
             profile.main_code_bytes,
@@ -10668,6 +10765,7 @@ impl RuntimeEngine {
                 let mut api = RuntimeTraceApi::new_with_native_root(manager, native_root);
                 api.configure_native_sound_channels(profile.se_channels);
                 api.bp_profile = profile.abi;
+                api.getchar_layout = profile.getchar_layout();
                 api.modern_gradient_blur = profile.modern_gradient_blur;
                 if let Some(sizes) = profile.display_modes {
                     api.display_mode_sizes = sizes.map(Some);
@@ -23847,7 +23945,7 @@ impl crate::native_vm::SysApi for RuntimeTraceApi {
         }
         runtime_file_path_from_root(&self.manager, &self.native_root, path)
             .as_deref()
-            .is_some_and(platform::test_path_writable)
+            .is_some_and(crate::native_core::directory_is_readable_and_writable)
     }
     fn begin_host_request(
         &mut self,
@@ -28666,7 +28764,12 @@ impl crate::native_vm::GraphApi for RuntimeTraceApi {
                 // step target; the native contract is windowless in 1.622.
                 let step_value = pop_int_value(stack).unwrap_or_default();
                 let target = pop_int_value(stack).unwrap_or_default();
-                tracing::info!(id = format_args!("0x{id:02X}"), target, step_value, "Graph90_Split");
+                tracing::info!(
+                    id = format_args!("0x{id:02X}"),
+                    target,
+                    step_value,
+                    "Graph90_Split"
+                );
                 return Ok(crate::native_vm::Value::None);
             }
             (0x90, 0x90) => {

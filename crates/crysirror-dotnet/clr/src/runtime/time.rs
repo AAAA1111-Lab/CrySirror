@@ -5,10 +5,12 @@ use std::sync::OnceLock;
 use std::time::{Instant, UNIX_EPOCH};
 mod json;
 mod calendar;
+mod civil;
 mod local;
 mod parse;
 pub(super) mod zone;
 mod span;
+pub(super) mod utf8;
 #[cfg(test)]
 mod span_tests;
 pub(crate) mod format;
@@ -45,6 +47,10 @@ pub(super) fn is_time_value(name: &str) -> bool {
         name,
         "System.TimeSpan" | "System.DateTime" | "System.DateTimeOffset"
     )
+}
+// JSON and Utf8Formatter recognize only the original three time types.
+pub(super) fn is_time_record_type(name: &str) -> bool {
+    is_time_value(name) || matches!(name, "System.DateOnly" | "System.TimeOnly")
 }
 fn field(ty: &TypeHandle, token: u32) -> FieldHandle {
     FieldHandle::new(usize::MAX, token, ty.clone())
@@ -373,7 +379,7 @@ impl Runtime {
     fn time_record(&self, value: &Value) -> Result<StructValue> {
         match self.deref(value)? {
             Value::Struct(s)
-                if s.ty.is_builtin() && is_time_value(&self.base_type_name(&s.ty)?) =>
+                if s.ty.is_builtin() && is_time_record_type(&self.base_type_name(&s.ty)?) =>
             {
                 Ok(*s)
             }
@@ -550,7 +556,7 @@ impl Runtime {
         };
         let actual_name = self.base_type_name(actual)?;
         if !actual.is_builtin()
-            || !(is_time_value(&actual_name) || actual_name == "System.TimeZoneInfo")
+            || !(is_time_record_type(&actual_name) || actual_name == "System.TimeZoneInfo")
             || !e.owner.is_builtin()
             || !e.signature.has_this
         {
@@ -559,12 +565,17 @@ impl Runtime {
         let declared = self.base_type_name(&e.owner)?;
         if !matches!(
             declared.as_str(),
-            "System.Object" | "System.ValueType" | "System.IComparable" | "System.IFormattable" | "System.IEquatable`1"
+            "System.Object" | "System.ValueType" | "System.IComparable" | "System.IFormattable" | "System.IEquatable`1" | "System.IComparable`1"
         ) || !matches!(
             e.name.as_str(),
             "ToString" | "GetHashCode" | "Equals" | "CompareTo"
         ) {
             return Ok(None);
+        }
+        // The declaring interface supplies !0. Keep it until time_call
+        // resolves the concrete receiver and validates the type argument.
+        if declared=="System.IEquatable`1" || declared=="System.IComparable`1" {
+            return Ok(Some(target.clone()));
         }
         let mut forwarded = e.clone();
         std::sync::Arc::make_mut(&mut forwarded).owner = actual.clone();
@@ -598,6 +609,9 @@ impl Runtime {
         if self.time_record(value).is_err() {
             return Ok(None);
         }
+        if self.base_type_name(&self.time_record(value)?.ty)? == "System.DateOnly" {
+            return Ok(Some((self.time_get(value, TICKS)? / DAY) as i32));
+        }
         Ok(Some(hash_ticks(self.time_comparison_ticks(value)?)))
     }
     pub(crate) fn time_text(&mut self, value: &Value) -> VmResult<Option<Vec<u16>>> {
@@ -612,6 +626,9 @@ impl Runtime {
         let Ok(r)=self.time_record(value) else{return Ok(None);};
         let name=self.base_type_name(&r.ty)?;
         let ticks=self.time_get(value,TICKS)?;
+        if matches!(name.as_str(), "System.DateOnly" | "System.TimeOnly") {
+            return self.civil_text(name == "System.DateOnly", ticks, &[], &Value::Null).map(Some);
+        }
         if name=="System.TimeSpan"{return Ok(Some(span_text(ticks,"c")?.encode_utf16().collect()));}
         let mut kind=self.time_get(value,KIND)? as i32;
         if name=="System.DateTime" && kind==2 && self.time_get(value,OFFSET)?!=0 {kind=3;}
@@ -631,6 +648,9 @@ impl Runtime {
             Ok(n) => n,
             Err(x) => return Some(Err(x.into())),
         };
+        if self.civil_parser(e).is_some() {
+            return Some(self.datetime_parse_call(e, args, false));
+        }
         if self.timespan_parse_interface(e) {
             return Some(self.timespan_text_call(e, args));
         }
@@ -673,7 +693,7 @@ impl Runtime {
         if name == "System.Diagnostics.Stopwatch" {
             return Some(self.stopwatch_call(e, args));
         }
-        if is_time_value(&name) {
+        if is_time_record_type(&name) {
             return Some(self.time_dispatch(e, args, &name));
         }
         if e.signature.has_this
@@ -733,6 +753,9 @@ impl Runtime {
     ) -> VmResult<Option<Value>> {
         if name == "System.TimeSpan" {
             return self.timespan_call(e, args);
+        }
+        if matches!(name, "System.DateOnly" | "System.TimeOnly") {
+            return self.civil_call(e, args, name);
         }
         self.datetime_call(e, args, name == "System.DateTimeOffset")
     }
@@ -1021,6 +1044,29 @@ fn compare_value(name: &str, a: i64, b: i64) -> Value {
         "op_LessThanOrEqual" => a <= b,
         _ => a >= b,
     }))
+}
+
+fn shift_months(t: i64, n: &str, v: i32) -> Result<i64> {
+    let months = if n == "AddYears" {
+        if !(-10000..=10000).contains(&v) {
+            return Err(range("years outside range").into());
+        }
+        v * 12
+    } else {
+        if !(-120000..=120000).contains(&v) {
+            return Err(range("months outside range").into());
+        }
+        v
+    };
+    let (y, m, d) = date_parts(t)?;
+    let index = (y - 1) * 12 + m - 1 + months;
+    if !(0..9999 * 12).contains(&index) {
+        return Err(range("result year outside range").into());
+    }
+    let ny = index / 12 + 1;
+    let nm = index % 12 + 1;
+    let nd = d.min(month_days(ny, nm)?);
+    Ok(date_ticks(ny, nm, nd)? + t % DAY)
 }
 
 fn clock_ticks(a: &[Value]) -> Result<i64> {
@@ -1406,27 +1452,7 @@ impl Runtime {
                 )?
             }
             ("AddMonths" | "AddYears", 2) => {
-                let v = args[1].as_i32()?;
-                let months = if n == "AddYears" {
-                    if !(-10000..=10000).contains(&v) {
-                        return Err(range("years outside range").into());
-                    }
-                    v * 12
-                } else {
-                    if !(-120000..=120000).contains(&v) {
-                        return Err(range("months outside range").into());
-                    }
-                    v
-                };
-                let (y, m, d) = date_parts(t)?;
-                let index = (y - 1) * 12 + m - 1 + months;
-                if !(0..9999 * 12).contains(&index) {
-                    return Err(range("result year outside range").into());
-                }
-                let ny = index / 12 + 1;
-                let nm = index % 12 + 1;
-                let nd = d.min(month_days(ny, nm)?);
-                self.date_make(offset_type, date_ticks(ny, nm, nd)? + t % DAY, k, off)?
+                self.date_make(offset_type, shift_months(t, n, args[1].as_i32()?)?, k, off)?
             }
             ("ToOffset", 2) if offset_type => {
                 let offset = checked_offset(self.timespan_ticks(&args[1])?)?;

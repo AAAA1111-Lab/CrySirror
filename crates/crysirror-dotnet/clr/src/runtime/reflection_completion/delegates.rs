@@ -574,6 +574,9 @@ impl Runtime {
         if let Some(result) = self.expression_delegate_target(invocation, arguments) {
             return result;
         }
+        if let Some(result) = self.game_callback_target(invocation, arguments) {
+            return result;
+        }
         if let Some(result) = self.native_function_delegate_target(invocation, arguments) {
             return result;
         }

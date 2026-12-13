@@ -99,7 +99,7 @@ impl Sim {
             next: 1,
         })
     }
-    fn add(
+    pub(crate) fn add(
         &mut self,
         desc: crysirror_physics::BodyDesc,
         tri: &[[Vec3; 3]],

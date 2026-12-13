@@ -14,6 +14,8 @@ use glam::{EulerRot, Mat4, Quat, Vec2, Vec3};
 /// Pointer and key state presented to `UnityEngine.Input` for a frame.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct InputState {
+    events: native_events::Events,
+    pub(crate) tracking: super::xr::Tracking,
     pub mouse: Vec2,
     pub scroll: Vec2,
     pub buttons: [bool; 3],
@@ -31,6 +33,7 @@ pub(crate) struct InputState {
 
 #[path = "runtime/input_frame.rs"]
 mod input_frame;
+pub(crate) mod native_events;
 #[path = "runtime/ime.rs"]
 pub(crate) mod ime;
 #[path = "runtime/device.rs"]
@@ -61,9 +64,12 @@ impl InputState {
     }
 }
 
+mod reports;
 /// Mutable engine settings scripts read back.
 #[derive(Clone, Debug)]
 pub(crate) struct Settings {
+    pub capture_exceptions: bool,
+    pub graphics_tier:i32,
     pub quality: super::quality::Quality,
     pub target_frame_rate: i32,
     pub run_in_background: bool,
@@ -77,6 +83,8 @@ pub(crate) struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            capture_exceptions: true,
+            graphics_tier:2,
             quality: Default::default(),
             target_frame_rate: -1,
             run_in_background: false,
@@ -125,6 +133,18 @@ impl Engine {
 /// KeyCode values of the names `Input.GetKey(string)` accepts.
 fn key_code(name: &str) -> Option<i32> {
     let n = name.to_ascii_lowercase();
+    if let Some(rest) = n.strip_prefix("joystick ") {
+        let (slot, button) = if let Some(b) = rest.strip_prefix("button ") {
+            (0, b)
+        } else {
+            let (pad,b)=rest.split_once(" button ")?;
+            let slot=pad.parse::<i32>().ok()?;
+            if !(1..=8).contains(&slot) {return None}
+            (slot,b)
+        };
+        let b=button.parse::<i32>().ok()?;
+        return (0..20).contains(&b).then_some(330 + 20 * slot + b);
+    }
     Some(match n.as_str() {
         "backspace" => 8,
         "tab" => 9,
@@ -157,6 +177,7 @@ fn key_code(name: &str) -> Option<i32> {
 }
 
 pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
+    reports::install(vm,e);
     const A: &str = "UnityEngine.Application";
     on(vm, e, A, &["get_platform"], 0, true, |_, _, _| Ok(Some(Value::I32(2)))); // WindowsPlayer
     on(vm, e, A, &["get_isPlaying"], 0, true, |_, _, _| Ok(boolean(true)));
@@ -311,6 +332,14 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     on(vm, e, S, &["set_sleepTimeout", "RequestOrientation", "set_orientation"], 1, true, |_, _, _| Ok(None));
 
     const D: &str = "UnityEngine.DebugLogHandler";
+    on(vm, e, "UnityEngine.UnityLogWriter", &["WriteStringToUnityLogImpl"], 1, true, |e, vm, a| {
+        let message = text(vm, &a[0])?;
+        let mut log = crate::native::lock(&e.log, "UnityLogWriter")?;
+        if log.len() < 10_000 {
+            log.push(message);
+        }
+        Ok(None)
+    });
     let log = |e: &Engine, vm: &mut Runtime, level: &Value, msg: &Value| -> R<Option<Value>> {
         let m = if msg.is_null() { String::new() } else { text(vm, msg)? };
         let kind = match level.as_i32().unwrap_or(3) {
@@ -335,7 +364,9 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
             }
         };
         let trace: String = stack.iter().take(12).map(|l| format!("\n  at {l}")).collect();
-        e.warn(format!("Debug.LogException: {ty}: {msg}{trace}"));
+        let detail = format!("{ty}: {msg}{trace}");
+        if e.settings()?.capture_exceptions && let Err(err) = reports::capture(e,&detail) { e.warn(format!("CrashReport: {err}")); }
+        e.warn(format!("Debug.LogException: {detail}"));
         Ok(None)
     });
     const DBG: &str = "UnityEngine.Debug";
@@ -576,6 +607,7 @@ pub(crate) fn html_color(s: &str) -> Option<[u8; 4]> {
 }
 
 fn input(vm: &mut Runtime, e: &Shared) {
+    native_events::install(vm, e);
     const I: &str = "UnityEngine.Input";
     on(vm, e, I, &["GetKeyInt", "GetKey"], 1, true, |e, vm, a| {
         let code = match &a[0] {
@@ -658,8 +690,9 @@ fn input(vm: &mut Runtime, e: &Shared) {
     on(vm, e, I, &["get_touchSupported", "get_touchPressureSupported", "get_multiTouchEnabled", "get_simulateMouseWithTouches", "get_imeIsSelected"], 0, true, |_, _, _| Ok(boolean(false)));
     on(vm, e, I, &["set_multiTouchEnabled", "set_simulateMouseWithTouches"], 1, true, |_, _, _| Ok(None));
     on(vm, e, I, &["ResetInputAxes"], 0, true, |_, _, _| Ok(None));
-    on(vm, e, I, &["GetJoystickNames"], 0, true, |_, vm, _| {
-        Ok(Some(crate::player_bindings::string_array(vm, std::iter::empty())?))
+    on(vm, e, I, &["GetJoystickNames"], 0, true, |e, vm, _| {
+        let names = e.input()?.tracking.names();
+        Ok(Some(crate::player_bindings::string_array(vm, names.into_iter())?))
     });
     on(vm, e, I, &["get_acceleration_Injected", "INTERNAL_get_acceleration"], 1, true, |e, vm, a| {
         e.layouts.put_vec3(vm, &a[0], Vec3::ZERO)?;

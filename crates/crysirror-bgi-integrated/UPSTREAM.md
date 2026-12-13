@@ -5,14 +5,21 @@ Mode: `integrated`.
 | Item | Recorded value |
 | --- | --- |
 | Repository | [https://github.com/xmoezzz/ethornell-rs](https://github.com/xmoezzz/ethornell-rs) |
-| Complete-runtime base | `904a7296b5e9756473e174cf204feb5393f238e2` |
+| Complete-runtime base | `011a4495ec29a5bc140636baa724cf6ba7de5205` |
 | Source record | [SOURCE.json](SOURCE.json) |
 
-Previous synchronized revision: `0bc6d1c0d5b662acc9006be94896324600ad05f1`.
+Previous synchronized revision: `904a7296b5e9756473e174cf204feb5393f238e2`.
 
-The update includes script API profile detection, archive name encoding, font fallback, HiDPI text support and Vita rendering and movie changes.
+The update propagates the version-specific `getchar` layout through BP loading,
+execution and snapshots. It validates configured BP API sets, applies native
+decibel attenuation, and extends desktop glyph fallback. Directory probes
+check the requested save path and undo temporary directories. CrySirror's
+capability backend mirrors this behavior inside the private overlay. The
+standalone upstream CLI remains outside the player.
 
 ## Changes retained in CrySirror
+
+- Select system glyph fallback after loading the session primary face on macOS, Linux and Windows, independently of the standalone window feature.
 
 - CrySirror-owned session worker, immutable completed frames and session-owned 48 kHz stereo PCM. The host output queue uses the upstream independent scene/movie schedule.
 - Keep host-selected bootstrap, font, input/dialog handling and installed-resource view. Launch detection uses the retained BP image bounds and language-tag policy.
@@ -27,4 +34,4 @@ Later selected imports, rendering/output paths and platform boundaries are in
 observed behavior belong in the linked validation notes, separately from the
 imported source revision.
 
-Latest synchronization: [2026-12-10 validation](../../docs/validation/integrated-upstream-sync-2026-12-10.md).
+Latest synchronization: [2026-12-12 validation](../../docs/validation/bgi-siglus-sync-2026-12-12.md).

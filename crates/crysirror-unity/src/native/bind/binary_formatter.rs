@@ -5,7 +5,7 @@
 //!
 //! Arbitrary object-graph deserialization remains rejected with
 //! `System.NotSupportedException`; only primitive `byte[]`
-//! (`ArraySinglePrimitive`, Byte=2), `string` (`BinaryObjectString`) and `null`
+//! (`ArraySinglePrimitive`, Byte=2), `string` (`BinaryObjectString`) and legacy `null` reads
 //! (`ObjectNull`) are encoded/decoded, matching the exact Windows .NET MS-NRBF
 //! wire layout so original save files interchange byte-for-byte.
 use super::on;
@@ -52,23 +52,6 @@ fn write_7bit_len(out: &mut Vec<u8>, mut len: usize) {
     }
 }
 
-fn read_7bit_len(data: &[u8], pos: &mut usize) -> R<usize> {
-    let mut result = 0usize;
-    let mut shift = 0u32;
-    loop {
-        if *pos >= data.len() || shift >= 35 {
-            return Err(serialization_err("invalid MS-NRBF 7-bit string length"));
-        }
-        let b = data[*pos];
-        *pos += 1;
-        result |= usize::from(b & 0x7f) << shift;
-        if b & 0x80 == 0 {
-            return Ok(result);
-        }
-        shift += 7;
-    }
-}
-
 fn encode_header(out: &mut Vec<u8>, root_id: i32) {
     out.push(REC_HEADER);
     out.extend_from_slice(&root_id.to_le_bytes());
@@ -79,7 +62,9 @@ fn encode_header(out: &mut Vec<u8>, root_id: i32) {
 
 fn encode_bytes(bytes: &[u8]) -> R<Vec<u8>> {
     if bytes.len() > MAX_PAYLOAD_BYTES {
-        return Err(serialization_err("BinaryFormatter byte[] exceeds 64 MiB limit"));
+        return Err(serialization_err(
+            "BinaryFormatter byte[] exceeds 64 MiB limit",
+        ));
     }
     let mut out = Vec::with_capacity(28 + bytes.len());
     encode_header(&mut out, 1);
@@ -95,7 +80,9 @@ fn encode_bytes(bytes: &[u8]) -> R<Vec<u8>> {
 fn encode_string(text: &str) -> R<Vec<u8>> {
     let raw = text.as_bytes();
     if raw.len() > MAX_PAYLOAD_BYTES {
-        return Err(serialization_err("BinaryFormatter string exceeds 64 MiB limit"));
+        return Err(serialization_err(
+            "BinaryFormatter string exceeds 64 MiB limit",
+        ));
     }
     let mut out = Vec::with_capacity(28 + raw.len());
     encode_header(&mut out, 1);
@@ -113,55 +100,67 @@ enum Decoded {
     String(String),
 }
 
-fn decode_nrbf(data: &[u8]) -> R<Decoded> {
-    if data.len() < 18 || data[0] != REC_HEADER {
-        return Err(serialization_err("missing MS-NRBF SerializedStreamHeader"));
-    }
-    let major = i32::from_le_bytes(data[9..13].try_into().unwrap());
-    if major != 1 {
-        return Err(serialization_err("unsupported MS-NRBF major version"));
-    }
-    let mut pos = 17;
-    let rec = *data.get(pos).ok_or_else(|| serialization_err("truncated MS-NRBF record"))?;
-    pos += 1;
-    let decoded = match rec {
-        REC_NULL => Decoded::Null,
-        REC_ARRAY_PRIM => {
-            if pos + 9 > data.len() {
-                return Err(serialization_err("truncated MS-NRBF ArraySinglePrimitive"));
-            }
-            let _object_id = i32::from_le_bytes(data[pos..pos + 4].try_into().unwrap());
-            let len = i32::from_le_bytes(data[pos + 4..pos + 8].try_into().unwrap());
-            let prim = data[pos + 8];
-            pos += 9;
-            if prim != PRIM_BYTE {
-                return Err(not_supported(&format!(
-                    "BinaryFormatter ArraySinglePrimitive type {prim} is not supported"
-                )));
-            }
-            let len = usize::try_from(len)
-                .ok()
-                .filter(|&n| n <= MAX_PAYLOAD_BYTES && pos + n <= data.len())
-                .ok_or_else(|| serialization_err("invalid MS-NRBF byte[] length"))?;
-            let bytes = data[pos..pos + len].to_vec();
-            pos += len;
-            Decoded::Bytes(bytes)
+// BinaryFormatter consumes exactly one message. A save stream can contain
+// several independent records followed by data in a game-specific format.
+fn decode_nrbf(mut read: impl FnMut(usize) -> R<Vec<u8>>) -> R<Decoded> {
+    let mut exact = |count: usize| -> R<Vec<u8>> {
+        if count > MAX_PAYLOAD_BYTES {
+            return Err(serialization_err(
+                "BinaryFormatter payload exceeds 64 MiB limit",
+            ));
         }
-        REC_STRING => {
-            if pos + 4 > data.len() {
-                return Err(serialization_err("truncated MS-NRBF BinaryObjectString"));
+        let mut bytes = Vec::new();
+        while bytes.len() < count {
+            let request = (count - bytes.len()).min(65536);
+            let chunk = read(request)?;
+            if chunk.is_empty() || chunk.len() > request {
+                return Err(serialization_err("invalid or truncated MS-NRBF record"));
             }
-            let _object_id = i32::from_le_bytes(data[pos..pos + 4].try_into().unwrap());
-            pos += 4;
-            let len = read_7bit_len(data, &mut pos)?;
-            if len > MAX_PAYLOAD_BYTES || pos + len > data.len() {
-                return Err(serialization_err("invalid MS-NRBF string length"));
+            if bytes.is_empty() {
+                bytes = chunk;
+            } else {
+                bytes
+                    .try_reserve(chunk.len())
+                    .map_err(|_| Error::ResourceLimit("NRBF buffer".into()))?;
+                bytes.extend_from_slice(&chunk);
             }
-            let text = std::str::from_utf8(&data[pos..pos + len])
-                .map_err(|_| serialization_err("invalid UTF-8 in MS-NRBF string"))?
-                .to_owned();
-            pos += len;
-            Decoded::String(text)
+        }
+        Ok(bytes)
+    };
+    let header = exact(18)?;
+    if header[0] != REC_HEADER || header[9..13] != 1i32.to_le_bytes() {
+        return Err(serialization_err("invalid MS-NRBF SerializedStreamHeader"));
+    }
+    let decoded = match header[17] {
+        REC_NULL => Decoded::Null,
+        REC_ARRAY_PRIM | REC_STRING => {
+            let id = exact(4)?;
+            if id != header[1..5] {
+                return Err(serialization_err("MS-NRBF root object mismatch"));
+            }
+            if header[17] == REC_ARRAY_PRIM {
+                let info = exact(5)?;
+                if info[4] != PRIM_BYTE {
+                    return Err(not_supported("only byte[] primitive arrays are supported"));
+                }
+                let len = u32::from_le_bytes(info[..4].try_into().unwrap());
+                Decoded::Bytes(exact(len as usize)?)
+            } else {
+                let mut len = 0u32;
+                for shift in (0..=28).step_by(7) {
+                    let byte = exact(1)?[0];
+                    if shift == 28 && byte > 7 {
+                        return Err(serialization_err("invalid MS-NRBF string length"));
+                    }
+                    len |= u32::from(byte & 0x7f) << shift;
+                    if byte < 128 {
+                        break;
+                    }
+                }
+                let text = String::from_utf8(exact(len as usize)?)
+                    .map_err(|_| serialization_err("invalid UTF-8 in MS-NRBF string"))?;
+                Decoded::String(text)
+            }
         }
         other => {
             return Err(not_supported(&format!(
@@ -169,7 +168,7 @@ fn decode_nrbf(data: &[u8]) -> R<Decoded> {
             )));
         }
     };
-    if data.get(pos) != Some(&REC_END) {
+    if exact(1)?[0] != REC_END {
         return Err(serialization_err("missing MS-NRBF MessageEnd"));
     }
     Ok(decoded)
@@ -184,13 +183,14 @@ fn serialize_graph(vm: &mut Runtime, stream: &Value, graph: &Value) -> R<()> {
         });
     }
     let stream_obj = stream.as_object()?;
-    let encoded = if graph.is_null() {
-        let mut out = Vec::with_capacity(19);
-        encode_header(&mut out, 0);
-        out.push(REC_NULL);
-        out.push(REC_END);
-        out
-    } else {
+    if graph.is_null() {
+        return Err(Error::Managed {
+            type_name: "System.ArgumentNullException".into(),
+            message: "graph".into(),
+            stack_trace: Vec::new(),
+        });
+    }
+    let encoded = {
         let obj = graph.as_object()?;
         let byte_ty = vm.builtin("System.Byte");
         match vm.heap.get(obj)? {
@@ -198,12 +198,22 @@ fn serialize_graph(vm: &mut Runtime, stream: &Value, graph: &Value) -> R<()> {
             ObjectData::Array {
                 element_type,
                 elements,
-                ..
-            } if *element_type == byte_ty => {
-                let bytes: Vec<u8> = (0..elements.len())
-                    .map(|i| elements.get(i).and_then(|v| v.as_i32().ok()).unwrap_or(0) as u8)
-                    .collect();
-                encode_bytes(&bytes)?
+                lengths,
+                lower_bounds,
+            } if *element_type == byte_ty
+                && lengths.len() == 1
+                && lower_bounds.as_slice() == [0] =>
+            {
+                if elements.len() > MAX_PAYLOAD_BYTES {
+                    return Err(serialization_err(
+                        "BinaryFormatter byte[] exceeds 64 MiB limit",
+                    ));
+                }
+                if let Some(raw) = elements.bytes() {
+                    encode_bytes(raw)?
+                } else {
+                    encode_bytes(&vm.byte_array(obj)?)?
+                }
             }
             other => {
                 let ty = match other {
@@ -234,24 +244,9 @@ fn deserialize_graph(vm: &mut Runtime, stream: &Value) -> R<Value> {
         });
     }
     let stream_obj = stream.as_object()?;
-    let mut raw = Vec::new();
-    loop {
-        let chunk = vm.io_stream_read(stream_obj, 65536)?;
-        if chunk.is_empty() {
-            break;
-        }
-        if raw.len() + chunk.len() > MAX_PAYLOAD_BYTES + 64 {
-            return Err(serialization_err("BinaryFormatter stream exceeds 64 MiB limit"));
-        }
-        raw.extend_from_slice(&chunk);
-    }
-    match decode_nrbf(&raw)? {
+    match decode_nrbf(|count| vm.io_stream_read(stream_obj, count))? {
         Decoded::Null => Ok(Value::Null),
-        Decoded::Bytes(bytes) => {
-            let ty = vm.builtin("System.Byte");
-            let values = bytes.into_iter().map(|b| Value::I32(i32::from(b))).collect();
-            Ok(Value::Object(vm.new_array(ty, values)?))
-        }
+        Decoded::Bytes(bytes) => Ok(Value::Object(vm.new_byte_array(bytes)?)),
         Decoded::String(text) => Ok(Value::Object(vm.string(&text)?)),
     }
 }
@@ -277,6 +272,40 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
 mod tests {
     use super::*;
 
+    fn read_message(source: &mut &[u8], chunk: usize) -> R<Decoded> {
+        decode_nrbf(|n| {
+            let (head, tail) = source.split_at(n.min(chunk).min(source.len()));
+            *source = tail;
+            Ok(head.to_vec())
+        })
+    }
+
+    #[test]
+    fn consecutive_messages_preserve_the_trailer_even_with_short_reads() {
+        let bytes = vec![0x0b; 65537];
+        let name = "界".repeat(60);
+        let mut data = encode_bytes(&bytes).unwrap();
+        data.extend(encode_string(&name).unwrap());
+        data.push(0x34);
+        let mut src = data.as_slice();
+        assert!(matches!(read_message(&mut src, 103), Ok(Decoded::Bytes(b)) if b == bytes));
+        assert!(matches!(read_message(&mut src, 1), Ok(Decoded::String(t)) if t == name));
+        assert_eq!(src, &[0x34]);
+    }
+
+    #[test]
+    fn invalid_lengths_and_truncation_are_rejected() {
+        let mut data = encode_bytes(&[1, 2]).unwrap();
+        for end in 0..data.len() {
+            assert!(read_message(&mut &data[..end], 8).is_err());
+        }
+        data[22..26].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert!(read_message(&mut data.as_slice(), 9).is_err());
+        let mut s = encode_string("").unwrap();
+        s.splice(22..23, [128, 128, 128, 128, 16]);
+        assert!(read_message(&mut s.as_slice(), 1).is_err());
+    }
+
     #[test]
     fn nrbf_byte_array_round_trips_exact_layout() {
         let payload = br#"{"language":"japanese"}"#;
@@ -285,7 +314,7 @@ mod tests {
         assert_eq!(wire[17], 0x0F);
         assert_eq!(wire[26], 2);
         assert_eq!(*wire.last().unwrap(), 0x0B);
-        match decode_nrbf(&wire).unwrap() {
+        match read_message(&mut wire.as_slice(), 65536).unwrap() {
             Decoded::Bytes(out) => assert_eq!(out, payload),
             _ => panic!("expected byte array"),
         }
@@ -294,7 +323,7 @@ mod tests {
     #[test]
     fn nrbf_string_round_trips() {
         let wire = encode_string("レイジングループ").unwrap();
-        match decode_nrbf(&wire).unwrap() {
+        match read_message(&mut wire.as_slice(), 65536).unwrap() {
             Decoded::String(s) => assert_eq!(s, "レイジングループ"),
             _ => panic!("expected string"),
         }

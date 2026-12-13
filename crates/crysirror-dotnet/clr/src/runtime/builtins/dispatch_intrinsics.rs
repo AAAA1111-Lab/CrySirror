@@ -66,6 +66,9 @@ pub(super) fn call(
         ))
         .into());
     }
+    if vm.game_host && let Some(result) = vm.game_callback_call(e, args) {
+        return result;
+    }
     let key = vm.external_key(e)?;
     if e.owner.is_builtin() && key.type_name == "System.Environment" && matches!(e.name.as_str(), "get_TickCount" | "get_TickCount64") {
         static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
@@ -204,6 +207,22 @@ pub(super) fn call(
     if e.owner.is_builtin() && key.type_name == "System.Runtime.InteropServices.Marshal" && matches!(key.name.as_str(), "SizeOf" | "OffsetOf") {
         vm.validate_intrinsic_modifiers(e)?;
         return marshal_layout::call(vm, e, &key, args);
+    }
+    if e.owner.is_builtin() && matches!(e.name.as_str(), "Parse" | "TryParse")
+        && numeric_types::parse_owner(&key.type_name)
+    {
+        vm.validate_intrinsic_modifiers(e)?;
+        let mark = vm.transient_roots.len();
+        vm.transient_roots.extend_from_slice(args);
+        let result = numeric_types::parse_scalar(vm, e, args, &key.type_name);
+        vm.transient_roots.truncate(mark);
+        return result;
+    }
+    // Pure data conversions. No access to sockets, interfaces or host DNS.
+    if e.owner.is_builtin() && net_primitives::candidate(&key)
+        && let Some(result) = net_primitives::call(vm, e, &key, args)
+    {
+        return result;
     }
     if e.owner.is_builtin() && guid::utf8::handles(&key) {
         vm.validate_intrinsic_modifiers(e)?;

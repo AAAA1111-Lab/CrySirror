@@ -27,6 +27,17 @@ fn main() -> Result<()> {
     println!("movement types {}: {}", graph.movement_types.len(), graph.movement_types.iter().map(|s| name(*s)).collect::<Vec<_>>().join(" "));
     println!("weapons {}: {}", graph.weapons.len(), graph.weapons.iter().map(|s| name(*s)).collect::<Vec<_>>().join(" "));
     let additive = |s: u32| deltas.contains(&s);
+    // A named clip existing somewhere in a PAK does not mean the current
+    // player state invokes it. List static reachability, NOT actual dispatch.
+    if let Ok(list) = std::env::var("FIND_CLIPS") {
+        for clip in list.split(',').filter(|s| !s.is_empty()) {
+            let id = sid(clip);
+            let states: Vec<_> = table.states.iter().filter(|s| graph.clips(s.tree).contains(&id)).map(|s| s.name.as_str()).collect();
+            println!("reachable {clip}: {}", states.join(" "));
+        }
+        return Ok(());
+    }
+
     if args.len() < 4 {
         let (mut ok, mut failed) = (0, 0);
         for s in &table.states {

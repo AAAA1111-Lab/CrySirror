@@ -811,6 +811,28 @@ pub fn translate(
     group: u32,
     linkage: &Linkage,
 ) -> Result<Translation> {
+    translate_stage(p, inputs, outputs, group, linkage, false)
+}
+
+/// Fragment stage for a target using SrcAlpha / OneMinusSrcAlpha RGB
+/// blending. Zero coverage has no RGB contribution. A non-finite colour
+/// (e.g. log2(0) * 0 in a disabled layer) would otherwise poison the HDR
+/// destination via NaN * 0. Keep the alpha, depth and discard semantics.
+pub fn translate_straight_alpha(shader: &crate::Shader, group: u32, linkage: &Linkage) -> Result<Translation> {
+    if shader.program.stage != Stage::Pixel {
+        bail!("straight alpha requires a pixel stage");
+    }
+    translate_stage(&shader.program, &shader.inputs, &shader.outputs, group, linkage, true)
+}
+
+fn translate_stage(
+    p: &Program,
+    inputs: &[SigElement],
+    outputs: &[SigElement],
+    group: u32,
+    linkage: &Linkage,
+    straight_alpha: bool,
+) -> Result<Translation> {
     let (entry, attr) = match p.stage {
         Stage::Vertex => ("vs_main", "@vertex"),
         Stage::Pixel => ("fs_main", "@fragment"),
@@ -956,6 +978,9 @@ pub fn translate(
             (Stage::Pixel, _, "SV_TARGET") => {
                 out_fields.push(format!("@location({}) {name}: {}", el.index, wgsl_type(el.component)));
                 copy_out.push(format!("output.{name} = {};", typed(el.component, &gathered)));
+                if straight_alpha && el.index == 0 && el.component == ComponentType::Float && el.component_count() == 4 {
+                    copy_out.push(format!("if (output.{name}.w == 0.0) {{ output.{name} = vec4<f32>(0.0); }}"));
+                }
             }
             (Stage::Pixel, _, s) if s.starts_with("SV_DEPTH") => {
                 out_fields.push(format!("@builtin(frag_depth) {name}: f32"));

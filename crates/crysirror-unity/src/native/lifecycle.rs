@@ -667,9 +667,15 @@ pub(crate) fn destroy_now(engine: &Engine, vm: &mut Runtime, id: i32) -> R<()> {
     }
     for t in targets {
         if let Some(o) = w.forget(vm, t)? {
+            engine.gfx()?.indirect.remove(t);
+            engine.gfx()?.sprites.remove(vm, t)?;
+            engine.gfx()?.registered_atlases.retain(|&a|a!=t);
+            engine.gfx()?.pages.remove(vm, t)?;
             match o.class {
-                super::bind::material::CLASS_TEXTURE_2D | super::bind::material::volume::CLASS | super::bind::rendertexture::CLASS_RENDER_TEXTURE | super::bind::rendertexture::CLASS_CUSTOM_RENDER_TEXTURE => engine.gfx()?.forget_texture(t),
+                152 | 171 | super::bind::material::CLASS_TEXTURE_2D | super::bind::material::volume::CLASS | super::bind::rendertexture::CLASS_RENDER_TEXTURE | super::bind::rendertexture::CLASS_CUSTOM_RENDER_TEXTURE => engine.gfx()?.forget_texture(t),
+                super::bind::sprite_shape::CLASS => {engine.gfx()?.shapes.remove(&t);}
                 super::bind::mesh::CLASS_MESH => engine.gfx()?.forget_mesh(t),
+                240 | 241 => { engine.audio()?.forget_mixer(t); }
                 super::bind::audio::CLASS_AUDIO_CLIP => { engine.audio()?.forget_clip(t); }
                 super::bind::audio::CLASS_AUDIO_SOURCE => { engine.audio()?.voices.remove(&t); }
                 _ => {}
@@ -727,24 +733,29 @@ pub(crate) fn frame(engine: &Engine, vm: &mut Runtime) -> R<()> {
     }
     run_starts(engine, vm)?;
     super::clock::fixed_updates(engine, || {
+        super::bind::runtime::native_events::phase(engine, vm, 2)?;
         broadcast(engine, vm, "FixedUpdate")?;
         super::bind::animation::fixed_frame(engine, vm)?;
         super::bind::physics::body::fixed(engine, vm)?;
         super::bind::physics2d::fixed(engine)?;
         run_coroutines(engine, vm, CoroutinePhase::Fixed)
     })?;
+    super::bind::runtime::native_events::phase(engine, vm, 1)?;
     broadcast(engine, vm, "Update")?;
     run_invokes(engine, vm)?;
     run_coroutines(engine, vm, CoroutinePhase::Update)?;
     run_starts(engine, vm)?;
     super::bind::nav_settings::agent_frame(engine, engine.clock()?.delta)?;
     super::bind::playables::frame(engine)?;
+    super::bind::indirect::frame(engine)?;
     super::bind::video::frame(engine, vm)?;
+    super::bind::vfx::spawner::frame(engine, vm)?;
     super::bind::culling::frame(engine, vm)?;
     super::bind::animation::frame(engine, vm)?;
     super::bind::animation::stream::frame(engine, vm)?;
     broadcast(engine, vm, "LateUpdate")?;
     super::bind::cloth::frame(engine, vm)?;
+    super::bind::runtime::native_events::phase(engine, vm, 4)?;
     will_render_canvases(engine, vm)?;
     super::bind::imgui::on_gui(engine, vm)?;
     run_coroutines(engine, vm, CoroutinePhase::End)?;

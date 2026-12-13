@@ -159,6 +159,29 @@ impl PhysicsWorld {
             generation,
         })
     }
+    /// A hinge with authored frames. An axis-only revolute reconstructs two
+    /// arbitrary perpendiculars, losing the zero-angle reference for the limit.
+    pub fn create_framed_hinge(
+        &mut self, a: BodyHandle, b: BodyHandle, frames: [crate::Pose; 2], limits: [f32; 2],
+    ) -> Result<JointHandle> {
+        for &frame in &frames {
+            validate_pose(frame)?;
+        }
+        ensure!(limits.iter().all(|x| x.is_finite()) && limits[0] <= limits[1], "invalid hinge limits");
+        let a = self.native_handle(a)?;
+        let b = self.native_handle(b)?;
+        ensure!(a != b, "self joint");
+        let mut data = GenericJoint::new(JointAxesMask::LOCKED_REVOLUTE_AXES);
+        data.set_local_frame1(iso(frames[0])).set_local_frame2(iso(frames[1]));
+        data.set_limits(JointAxis::AngX, limits);
+        data.set_contacts_enabled(false);
+        self.pending_changes = true;
+        let h = self.impulse_joints.insert(a, b, data, true);
+        self.joint_bodies.insert(h, (a, b));
+        let (index, generation) = h.into_raw_parts();
+        Ok(JointHandle { client: self.client, world: self.nonce, index, generation })
+    }
+
     /// Ball joint with a *coupled* circular swing cone about local X and
     /// independent signed twist. Per-axis boxes do not preserve a cone.
     pub fn create_swing_twist_joint(&mut self, a:BodyHandle, b:BodyHandle,
@@ -175,6 +198,30 @@ impl PhysicsWorld {
         self.pending_changes=true;let h=self.impulse_joints.insert(a,b,data,true);
         self.joint_bodies.insert(h,(a,b));let (index,generation)=h.into_raw_parts();
         Ok(JointHandle{client:self.client,world:self.nonce,index,generation})
+    }
+    /// Limit the angle between frame A's and frame B's X axes. Unlike a
+    /// spherical joint this adds no redundant pivot or axial twist rows.
+    /// Both bounds are distances on the unit sphere, in radians [0, pi].
+    pub fn create_angular_distance_limit(
+        &mut self, a: BodyHandle, b: BodyHandle, frames: [crate::Pose; 2], limits: [f32; 2],
+    ) -> Result<JointHandle> {
+        for &frame in &frames {
+            validate_pose(frame)?;
+        }
+        ensure!(0. <= limits[0] && limits[0] <= limits[1] && limits[1] <= std::f32::consts::PI,
+            "invalid angular distance limits");
+        let a = self.native_handle(a)?;
+        let b = self.native_handle(b)?;
+        ensure!(a != b, "self joint");
+        let mut data = GenericJoint::new(JointAxesMask::empty());
+        data.set_local_frame1(iso(frames[0])).set_local_frame2(iso(frames[1]));
+        data.coupled_axes = JointAxesMask::ANG_Y | JointAxesMask::ANG_Z;
+        data.set_limits(JointAxis::AngY, limits).set_contacts_enabled(false);
+        self.pending_changes = true;
+        let h = self.impulse_joints.insert(a, b, data, true);
+        self.joint_bodies.insert(h, (a, b));
+        let (index, generation) = h.into_raw_parts();
+        Ok(JointHandle { client: self.client, world: self.nonce, index, generation })
     }
     pub fn update_joint(&mut self, h: JointHandle, desc: &JointDesc) -> Result<()> {
         let h = self.native_joint(h)?;

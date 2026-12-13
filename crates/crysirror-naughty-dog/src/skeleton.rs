@@ -20,6 +20,10 @@ pub const MAGIC: u32 = 0x4a48_010a;
 
 #[derive(Clone, Debug)]
 pub struct Skeleton {
+    /// JOINT_HIERARCHY item +0x3c (payload +0x1c): original animation lookup bank.
+    /// Separate from the ICE hierarchy hash; a matching joint layout alone
+    /// does not make a controller clip available to this actor.
+    pub animation_bank: u32,
     pub hash: u32,
     pub names: Vec<String>,
     /// Parent joint, `None` for roots (not necessarily a lower index).
@@ -85,7 +89,7 @@ pub fn read(p: &Loaded, payload: usize) -> Result<Skeleton> {
             *local = (translation, rotation.normalize(), scale);
         }
     }
-    let mut skeleton = Skeleton { hash, names, parents, animated, inverse_bind, rest };
+    let mut skeleton = Skeleton { animation_bank: p.u32(payload+0x1c)?, hash, names, parents, animated, inverse_bind, rest };
     skeleton.bind_constraint_roots(p, jh, &world)?;
     for j in 0..count {
         let mut at = j;
