@@ -6,7 +6,7 @@ Generated from the class registry, the command table, serde defaults and Rust do
 `CRYSIRROR_BLESS=1 cargo test --release -p crysirror-engine --test api_docs`.
 Policy and change log: [README](README.md), [CHANGES](CHANGES.md).
 
-API fingerprint: `081a2246f184bfeb`
+API fingerprint: `a1e992376e7f34ef`
 
 The same classes are exposed to Rust (`EngineContext` calls), to JavaScript/TypeScript (bindings generated from the registry, [crysirror.d.ts](crysirror.d.ts)) and to inspection tools.
 
@@ -7836,6 +7836,7 @@ Used by: `LayerFilter.mask`.
 | `offset` | `f32` | — | — |
 | `scale` | `f32` | — | Signed multiplier of the selected encoded byte, before `offset` and saturation. Negative values implement inverted rule-image wipes. |
 | `preserve_source_alpha` | `bool` | — | Multiply the selected mask byte by each original source alpha byte. |
+| `alpha_operation` | `Option<MaskAlphaOperation>` | — | Combine each source texel's stored alpha with the selected mask byte before sampling. An absent value uses the existing replacement or multiplication behavior. |
 | `source_space` | `bool` | — | Address mask pixels in source-image coordinates; outside pixels keep their original alpha instead of stretching or clamping the mask. |
 | `coverage` | `Option<MaskCoverage>` | — | Continuous coverage computed after interpolating mask bytes. None keeps the existing per-texel integer mask profile unchanged. |
 
