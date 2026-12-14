@@ -1,5 +1,10 @@
 # Desktop player and project guide
 
+On Windows, borderless fullscreen hides the host-only CrySirror menu bar
+so the render surface can fill the monitor. Ctrl+Comma remains available.
+Returning to windowed mode restores the same menu. Guest menu bars stay
+accessible in both modes. A maximized window is still windowed.
+
 The default workspace target is `crysirror-desktop`, binary `crysirror`.
 Build locally with the locked dependencies and release profile:
 

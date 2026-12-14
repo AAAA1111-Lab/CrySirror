@@ -847,6 +847,10 @@ impl App {
                 log::debug!("applied game fullscreen request {enabled}");
             }
         }
+        #[cfg(target_os = "windows")]
+        if let Some(menu) = &mut self.native_menu {
+            menu.sync_fullscreen(window_is_fullscreen(&w.window))?;
+        }
         if let Some((_, policy)) = self.core.rt().host.engine.ui.window_policy {
             let decorated = window_decorations(
                 policy.decorated,
