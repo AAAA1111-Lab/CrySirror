@@ -17,6 +17,20 @@ fn stick_towards(stick:[f32;2],camera:[f32;3],player:[f32;3],target:[f32;3])->bo
     wish.dot(offset)>0.7
 }
 
+/// BCAS20097 678810..6788CC. Project the offset, not the actor's
+/// forward. A vertically aligned point uses world +Z, including when
+/// the player faces the opposite way. The angular boundary is exclusive.
+fn facing_position(p: [f32; 3], q: [f32; 4], target: [f32; 3], degrees: f32) -> bool {
+    let offset = glam::Vec3::new(target[0] - p[0], 0., target[2] - p[2]);
+    let direction = if offset.length_squared() > 1e-30 {
+        offset.normalize()
+    } else {
+        glam::Vec3::Z
+    };
+    let forward = glam::Quat::from_array(q).normalize() * glam::Vec3::Z;
+    forward.dot(direction).clamp(-1., 1.).acos().to_degrees() < degrees
+}
+
 /// Original fresh-game/chapter loadout (PPU 0x7e84cc). Not invoked on
 /// natural subnode or level changes; an empty saved loadout is legitimate.
 pub(super) fn reset_starting_weapons(dc: &Dc, inner: &mut super::Inner) -> Result<()> {
@@ -71,6 +85,13 @@ pub const SETTING_RAGDOLL_FLOW: u32 = 0x00e1_4cb0;
 /// at priority 100; the next landing is a hard one.
 pub const SETTING_FORCE_HARD_LAND: u32 = 0x00f5_04f1;
 pub const SETTING_CAMERA_CUT_COMPENSATE: u32 = 0xfaa7_265b;
+// 67350C: E10674 -> DC627C; DBE42C -> F5047D. Sibling force-stealth
+// reads DBE434 -> F5047C instead. Both pass zero extra ticks to 15F480.
+pub const SETTING_FORCE_NO_STEALTH: u32 = 0x00f5_047d;
+// 6723CC: TOC DBE398 -> F504A0, owner 97E5FDAB, byte true, 30 extra ticks.
+// Retail 5409FC returns 0.5 in place of collision object member +E4 while set.
+// Do not replace every world collision radius: these are scoped controller reads.
+pub const SETTING_FORCE_UBOAT_COLLISION: u32 = 0x00f5_04a0;
 const SETTING_FRAMES: u64 = 9;
 
 /// Flag overrides set to true by their natives, keyed by the setting
@@ -84,11 +105,14 @@ pub const FLAG_SETTINGS: &[(&str, u32)] = &[
     ("player-no-reload", 0x00f5_041c),
     ("player-disable-melee", 0x00f5_0534),
     ("player-force-hanging", SETTING_FORCE_HANG),
-    ("player-disable-flat-jump", 0x00f5_04e7),
+    ("player-disable-flat-jump", SETTING_DISABLE_FLAT_JUMP),
     ("journal-disable", 0x00f5_0538),
     ("disable-follow-camera-collision", 0x00f5_047b),
     ("player-disable-cover", 0x00f5_04ea),
     ("player-disable-cover-exit-over", 0x00f5_047e),
+    // 673788 posts its own variable. Neither of the tutorial's ordinary
+    // exit/vault inhibitors is this around-the-side gate (55EC7C).
+    ("disable-low-cover-exit-around", 0x00f5_0528),
     ("force-stealth-off", 0x00e1_63f4),
     ("player-disable-jump", 0x00f5_04e4),
     ("player-disable-jump-from-edge", SETTING_DISABLE_EDGE_JUMP),
@@ -97,6 +121,7 @@ pub const FLAG_SETTINGS: &[(&str, u32)] = &[
     ("player-train-wreck-dyno-jump-hack", SETTING_DYNO_TRAIN_SLOPE_BYPASS),
     ("player-force-medium-combo-tutorial", 0x00f4_0e1b),
     ("player-force-stealth", 0x00f5_047c),
+    ("player-force-no-stealth", SETTING_FORCE_NO_STEALTH),
     ("player-hide-weapons", 0x00f5_0536),
     ("player-set-teaching-combo-mode", 0x00f4_0e1d),
     ("set-player-on-collapsing-building", 0x00f5_052e),
@@ -125,6 +150,7 @@ pub const SETTING_FORCE_HANG: u32 = 0x00f5_04e2;
 pub const SETTING_DISABLE_EDGE_JUMP: u32 = 0x00f5_042d;
 /// 0x67305C -> 0x15F480: independently gates the opposed-edge query at 0x5AD27C.
 pub const SETTING_DISABLE_EDGE_180: u32 = 0x00f5_04e3;
+pub const SETTING_DISABLE_FLAT_JUMP: u32 = 0x00f5_04e7;
 pub const SETTING_DISABLE_JUMP: u32 = 0x00f5_04e4;
 pub const SETTING_DISABLE_COVER: u32 = 0x00f5_04ea;
 pub const SETTING_NO_RELOAD: u32 = 0x00f5_041c;
@@ -159,10 +185,31 @@ impl Ctx<'_> {
         let ok = |v: u32| Ok(Some((v, Status::Continue)));
         let player = self.world.locator(sid("player")).is_some();
         if let Some(&(_, var)) = FLAG_SETTINGS.iter().find(|(k, _)| *k == name) {
+            // 6730D4 → DBE40C. Keep the generic setting mirror for
+            // script queries, but time the actual grip override in game ticks.
+            if var == SETTING_FORCE_HANG { self.world.force_hanging(); }
+            // 672124 also uses 15F480, +9 game ticks with no extension.
+            if var == SETTING_DISABLE_FLAT_JUMP { self.world.suppress_in_place_jump(); }
             self.set_setting(var, 1);
             return ok(0);
         }
         match name {
+            // 671FBC: script/DBE370 -> F504F0, true, priority 100,
+            // no extra ticks. This setting uses the 300 Hz game clock.
+            "player-disable-ledge-grab" => self.world.suppress_top_ledge_grab(),
+            // DBEC7C → DF9EF8 → 67219C, .9 in F504F4 for +9 game ticks.
+            "player-force-shorter-jumps" => self.world.force_shorter_jumps(),
+            // 6731BC gives F5052F a false base and a priority-100
+            // override until 15F480's clock + 9 + 300. This clock is
+            // in 300 Hz game ticks, not calls to the host frame loop.
+            "force-death-camera" => {
+                let tick = (self.world.now() * 300.).round() as i64;
+                self.world.force_death_camera(tick + 9 + 300);
+            }
+            "force-uboat-collision" => {
+                self.inner.settings.insert(SETTING_FORCE_UBOAT_COLLISION,
+                    Setting { value: 1, until: self.inner.frame + SETTING_FRAMES + 30 });
+            }
             "set-player-max-fall-height" => self.set_setting(SETTING_MAX_FALL_HEIGHT, if n > 0 { a[0] } else { DEFAULT_MAX_FALL_HEIGHT.to_bits() }),
             "player-set-dyno-jump-aim-angle" => {
                 if n > 0 { self.set_setting(SETTING_DYNO_AIM_ANGLE, a[0]); }
@@ -343,7 +390,7 @@ impl Ctx<'_> {
                     self.inner.error("pget-player-health: cannot find player".into());
                     return ok(0);
                 }
-                ok(self.world.player_health().round() as i32 as u32)
+                ok(self.world.player_hit_points() as u32)
             }
             // The length of the player's horizontal velocity.
             "get-player-speed" => {
@@ -407,8 +454,9 @@ impl Ctx<'_> {
             }
             "player-climbing-up?" => ok(u32::from(self.state_is("EdgeClimbUp"))),
             "player-in-cover?" => ok(u32::from(self.state_is("Cover"))),
-            // No swing bars, pushing, aiming or melee in the controller.
-            "player-hanging-on-bar?" | "player-is-aiming?" | "player-can-melee?" | "player-teach-combo-square?" | "player-teach-combo-triangle?" => {
+            "player-can-melee?" => ok(self.world.player_can_melee(self.proc.map(|p|self.inner.procs[p].name)) as u32),
+            // No swing bars or combo-teaching predicates in the controller.
+            "player-hanging-on-bar?" | "player-is-aiming?" | "player-teach-combo-square?" | "player-teach-combo-triangle?" => {
                 if name == "player-hanging-on-bar?" && player.is_none() {
                     self.inner.error("player-hanging-on-bar? - player not found".into());
                 }
@@ -422,7 +470,7 @@ impl Ctx<'_> {
                 ok(0)
             }
             "player-pushing-speed" | "player-push-forward-speed" => okf(0.),
-            "player-initiate-melee" => ok(0),
+            "player-initiate-melee" => {self.world.initiate_melee();ok(0)},
             // Hurt within the last half second.
             "player-check-for-got-hit" => ok(u32::from(self.world.player_hit_age() < 0.5)),
             "get-player-platform" => ok(self.world.player_support().unwrap_or(0)),
@@ -465,11 +513,7 @@ impl Ctx<'_> {
             "player-facing-position?" => {
                 let (Some((p, q)), true) = (player, n > 1 && a[0] != 0) else { return ok(0) };
                 let target = point(dc, a[0])?;
-                let fwd = glam::Quat::from_array(q).normalize() * glam::Vec3::Z;
-                let d = glam::Vec3::from_array(target) - glam::Vec3::from_array(p);
-                let (fh, dh) = (glam::Vec3::new(fwd.x, 0., fwd.z).normalize_or_zero(), glam::Vec3::new(d.x, 0., d.z).normalize_or_zero());
-                let angle = fh.dot(dh).clamp(-1., 1.).acos().to_degrees();
-                ok(u32::from(angle <= f(1, 0.)))
+                ok(u32::from(facing_position(p, q, target, f(1, 0.))))
             }
             // (player-in-npc-way? npc): within 1.5 m ahead of the NPC.
             "player-in-npc-way?" => {
@@ -501,7 +545,7 @@ impl Ctx<'_> {
                 ok(u32::from(stick_towards([s[0],s[1]],cam,p,point(dc,a[0])?)))
             }
             // (pad-get-button-press-interval pad button).
-            "pad-get-button-press-interval" => okf(self.world.button_press_interval(if n > 0 { a[0] } else { 0 }, if n > 1 { a[1] } else { 0 })),
+            "pad-get-button-press-interval" => okf(if n < 2 { 0. } else { self.world.button_press_interval(a[0],a[1]) }),
             "calc-start-phase" | "calc-start-phase-range" | "calc-start-phase-max-frames" | "calc-new-phase-from-speed" => {
                 let op = crate::player::phase_native(sid(name)).expect("phase native");
                 okf(op.evaluate(&a[..n], |id| self.world.player_clip(id), || self.world.player_ankles())?)
@@ -526,6 +570,7 @@ impl Ctx<'_> {
                 let (forward, right) = (flat(glam::Vec3::Z), flat(glam::Vec3::X));
                 for (i, direction) in [forward, -forward, -right, right].into_iter().enumerate() {
                     if desired.dot(direction) > 0.707 {
+                        if std::env::var_os("ND_TRACE_STUMBLE").is_some(){eprintln!("stumble-select who={who:08x} yaw={rot:?} direction={direction:?} candidate={:08x} distance={:.3}",a[2+i],f(8+i,0.));}
                         if a[2 + i] != 0 && self.world.stumble_clearance(pos.into(), direction, f(8 + i, 0.))? {
                             return ok(a[2 + i]);
                         }
@@ -589,7 +634,7 @@ impl Ctx<'_> {
             }
             // Still without a consumer: animation update rate,
             // binoculars and health regeneration.
-            "player-lerp-anim-update-rate" | "show-binoculars" | "set-health-parameters" => ok(0),
+            "player-lerp-anim-update-rate" | "show-binoculars" => ok(0),
             _ => Ok(None),
         }
     }
@@ -615,6 +660,32 @@ pub enum PlayerRequest {
 #[cfg(test)]
 mod move_tracker_tests {
     use super::{MoveTracker,stick_towards};
+
+    #[test]
+    fn facing_gate_matches_the_isolated_retail_geometry() {
+        // tools/replay_nd_player_facing.py: supplied player and valid query.
+        use super::facing_position;
+        let p = [1., 2., 3.];
+        let q = glam::Quat::IDENTITY.to_array();
+        for (v, angle) in [
+            ([0.,0.,1.], 0.), ([1.,0.,0.], 90.), ([0.,0.,-1.], 180.),
+            ([0.,5.,1.], 0.), ([1.,5.,0.], 90.), ([0.,2.,0.], 0.),
+            ([0.;3], 0.), ([1.,0.,1.], 45.),
+        ] {
+            let target = std::array::from_fn(|i| p[i] + v[i]);
+            for limit in [0., 1., 30., 45., 46., 89., 90., 91., 120., 180., 181.] {
+                assert_eq!(facing_position(p, q, target, limit), angle < limit, "{v:?} {limit}");
+            }
+        }
+        for (dx, expected) in [(1e-17, true), (1e-16, true), (1e-14, false), (1e-13, false)] {
+            assert_eq!(facing_position([0.;3], q, [dx,0.,0.], 30.), expected);
+        }
+        let yaw = glam::Quat::from_rotation_y(90f32.to_radians()).to_array();
+        let pitch = glam::Quat::from_rotation_x(-60f32.to_radians()).to_array();
+        assert_eq!([89., 91.].map(|l| facing_position(p, yaw, [1.,4.,3.], l)), [false,true]);
+        assert_eq!([30., 61.].map(|l| facing_position(p, pitch, [1.,2.,4.], l)), [false,true]);
+    }
+
     #[test]
     fn snow_cliff_wake_input_agrees_with_the_displayed_camera_and_pad_up() {
         // Real burning-tree camera, prone Drake root and leap-dest-pos-1.

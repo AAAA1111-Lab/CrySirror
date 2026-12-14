@@ -4,6 +4,7 @@
 mod calls;
 mod scene;
 mod simulation;
+pub(super) mod wheels;
 
 use super::{Engine, R, Shared, anyhow_err, auto, host};
 use crysirror_dotnet::clr::Runtime;
@@ -240,6 +241,7 @@ fn simulate(e: &Engine, vm: &mut Runtime, dt: f32) -> R<()> {
         return Ok(());
     }
     constant_forces(e, sim)?;
+    wheels::step(e, vm, sim, dt)?;
     sim.step(dt)?;
     let mut w = e.world()?;
     let mut poses = Vec::new();

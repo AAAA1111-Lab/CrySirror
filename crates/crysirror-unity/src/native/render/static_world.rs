@@ -101,7 +101,7 @@ pub(crate) struct Presentation {
     /// Program-drawn submeshes by world entity id.
     program_entities: BTreeMap<u32, crysirror_scene::program::ProgramSpec>,
     camera: Option<Camera>,
-    environment: Option<Value>,
+    pub(crate) environment: Option<Value>,
     warnings: BTreeSet<String>,
 }
 
@@ -111,6 +111,7 @@ pub(crate) struct ViewLayer {
     pub rect: [f32; 4],
     pub renderers: usize,
     pub skins: usize,
+    pub sky_passes: usize,
 }
 
 fn x_mirror(v: Vec3) -> [f32; 3] {
@@ -138,7 +139,7 @@ fn camera_data(view: &camera::View) -> Option<Camera> {
     {
         return None;
     }
-    let (near, far, orthographic) = if ortho {
+    let (mut near, mut far, orthographic) = if ortho {
         (
             (p.w_axis.z + 1.) / p.z_axis.z,
             (p.w_axis.z - 1.) / p.z_axis.z,
@@ -157,10 +158,24 @@ fn camera_data(view: &camera::View) -> Option<Camera> {
         )
     };
     let inverse = view.world_to_camera.inverse();
-    let pos = inverse.transform_point3(Vec3::ZERO);
+    let mut pos = inverse.transform_point3(Vec3::ZERO);
+    let mut target_pos = inverse.transform_point3(Vec3::NEG_Z);
+    // Unity allows orthographic cameras with near <= 0 (common in 2D setups).
+    // Shifting eye and target backward along -forward by `shift` with
+    // near' = near + shift and far' = far + shift preserves the exact
+    // orthographic frustum and depth mapping while keeping near > 0 for
+    // CrySirror's scene camera contract.
+    if ortho && near <= 0.0 && far > near {
+        let shift = 1.0 - near;
+        let forward = (target_pos - pos).normalize_or(Vec3::Z);
+        pos -= forward * shift;
+        target_pos -= forward * shift;
+        near += shift;
+        far += shift;
+    }
     Some(Camera {
         eye: x_mirror(pos),
-        target: x_mirror(inverse.transform_point3(Vec3::NEG_Z)),
+        target: x_mirror(target_pos),
         up: x_mirror(inverse.transform_vector3(Vec3::Y).normalize()),
         fov_y_degrees: if ortho {
             60.
@@ -208,11 +223,46 @@ pub(super) fn layer_matches(mask: u32, layer: i32) -> bool {
         .is_some_and(|b| b & mask != 0)
 }
 
-/// Scene directional light and ambient settings used by the PBR world.
-fn environment(e: &Engine) -> Result<Value> {
+/// Scene lights are stored in Unity space. Only the world renderer mirrors
+/// X. The program path needs the opposite direction (toward the light).
+struct DirectionalLight {
+    forward: Vec3,
+    color: Vec3,
+    intensity: f32,
+    shadow: Option<f32>,
+}
+
+fn project_color(c: f32, linear: bool) -> f32 {
+    if !linear {
+        c
+    } else if c <= 0.04045 {
+        c / 12.92
+    } else {
+        ((c + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+impl DirectionalLight {
+    fn read(fields: &crate::managed::Fields, forward: Vec3, intensity: f32, linear: bool, shadows: bool) -> Self {
+        let color = props::floats(fields.get("m_Color"), 3)
+            .filter(|c| c.len() >= 3)
+            .map_or(Vec3::ONE, |c| Vec3::from_array([c[0], c[1], c[2]].map(|v| project_color(v, linear))));
+        let shadow = fields.fields("m_Shadows")
+            .filter(|s| shadows && s.int("m_Type").unwrap_or(0) != 0)
+            .map(|s| s.float("m_Strength").unwrap_or(1.).clamp(0., 1.) as f32);
+        Self { forward, color, intensity, shadow }
+    }
+
+    fn world_sun(&self) -> Value {
+        json!({"direction":x_mirror(self.forward),"color":self.color.to_array(),"intensity":self.intensity,
+            "shadows":self.shadow.is_some(),"shadow_strength":self.shadow.unwrap_or(0.)})
+    }
+}
+
+fn main_light(e: &Engine, linear: bool, shadows: bool) -> Result<Option<DirectionalLight>> {
     let w = e.world()?;
     let mut strongest = 0.;
-    let mut sun = Value::Null;
+    let mut sun = None;
     for &id in &w.order {
         let Some(o) = w.objects.get(&id) else {
             continue;
@@ -232,15 +282,19 @@ fn environment(e: &Engine) -> Result<Value> {
         if intensity <= strongest {
             continue;
         }
-        let color = props::floats(c.fields.get("m_Color"), 3).unwrap_or_else(|| vec![1.; 3]);
         let dir = w.world_rotation(w.transform_of(c.go)?)? * Vec3::Z;
-        let shadows = c.fields.fields("m_Shadows");
-        sun = json!({"direction":x_mirror(dir),"color":[color[0],color[1],color[2]],"intensity":intensity,
-            "shadows":shadows.is_some_and(|s|s.int("m_Type").unwrap_or(0)!=0),
-            "shadow_strength":shadows.and_then(|s|s.float("m_Strength")).unwrap_or(1.).clamp(0.,1.)});
+        sun = Some(DirectionalLight::read(&c.fields, dir, intensity, linear, shadows));
         strongest = intensity;
     }
-    drop(w);
+    Ok(sun)
+}
+
+fn environment(e: &Engine) -> Result<Value> {
+    let (linear, shadows) = {
+        let s = e.settings()?;
+        (s.quality.color_space == 1, s.quality.shadows() != 0)
+    };
+    let sun = main_light(e, linear, shadows)?.map(|light| light.world_sun());
     let (settings, source) =
         crate::native::bind::auto::static_fields(e, "UnityEngine.RenderSettings")?;
     let ambient =
@@ -250,7 +304,7 @@ fn environment(e: &Engine) -> Result<Value> {
     )
 }
 
-pub(super) fn candidates(e: &Engine) -> Result<Vec<(i32, i32)>> {
+pub(crate) fn candidates(e: &Engine) -> Result<Vec<(i32, i32)>> {
     let w = e.world()?;
     let mut out = Vec::new();
     for &id in &w.order {
@@ -615,6 +669,7 @@ impl Presentation {
         host: &mut dyn HostServices,
         client: ClientId,
         screen: Vec2,
+        skies: &[super::skybox::Submission],
     ) -> Result<Option<ViewLayer>> {
         let renderers = candidates(e)?;
         let mut systems = particle_candidates(e)?;
@@ -626,11 +681,11 @@ impl Presentation {
         systems.retain(|(ps, _, _)| !children.contains(ps));
         let legacy = legacy_candidates(e)?;
         let mut chosen = None;
-        if !renderers.is_empty() || !systems.is_empty() || !legacy.is_empty() {
+        if !renderers.is_empty() || !systems.is_empty() || !legacy.is_empty() || !skies.is_empty() {
             for (order, cam) in camera::cameras(e)?.into_iter().enumerate().rev() {
                 let (f, _) = props::component_fields(e, cam)?;
                 let mask = mask_value(&f, "m_CullingMask");
-                if !(renderers.iter().any(|&(_, layer)| layer_matches(mask, layer))
+                if !(skies.iter().any(|s| s.camera == cam) || renderers.iter().any(|&(_, layer)| layer_matches(mask, layer))
                     || systems.iter().any(|&(_, _, layer)| layer_matches(mask, layer))
                     || legacy.iter().any(|&(_, layer)| layer_matches(mask, layer)))
                     || !super::screen_camera(&f)
@@ -652,6 +707,7 @@ impl Presentation {
                             rect: [x, screen.y - y - height, width, height],
                             renderers: 0,
                             skins: 0,
+                            sky_passes: 0,
                         },
                     ));
                     break;
@@ -674,7 +730,34 @@ impl Presentation {
         let mut env = None;
         let prepared: Result<()> = (|| {
             if let Some((camera, mask, view)) = &mut chosen {
+                if let Some(sky) = skies.iter().find(|s| s.camera == view.camera) {
+                    match programs::draw_sky(&mut self.programs, e, vm, host, client, sky, screen.to_array()) {
+                        Ok(specs) => {
+                            for (index, spec) in specs.into_iter().enumerate() {
+                                let eid = 0x6000_0000 + index as u32;
+                                match self.program_entities.get(&eid) {
+                                    None => ops.push(json!({"op":"spawn","entity":{"id":eid,"name":format!("sky#{index}"),"geometry":crysirror_scene::model::Geometry::Program(spec.clone())}})),
+                                    Some(prev) if *prev != spec => ops.push(json!({"op":"set_program","id":eid,"program":spec})),
+                                    Some(_) => {}
+                                }
+                                next_programs.insert(eid, spec);
+                                view.sky_passes += 1;
+                            }
+                        }
+                        Err(err) => self.warn_once(e, format!("camera {} sky program: {err:#}", view.camera)),
+                    }
+                }
                 let frame = if program_mode { Some(programs::Frame::new(e, view.camera, [screen.x, screen.y])?) } else { None };
+                let mut renderers=renderers;
+                {
+                    let gfx=e.gfx()?;
+                    if gfx.srp.active {
+                        let ids=gfx.srp.submitted.order.get(&view.camera);
+                        let rank=ids.into_iter().flatten().enumerate().map(|(n,&id)|(id,n)).collect::<std::collections::HashMap<_,_>>();
+                        renderers.retain(|(id,_)|rank.contains_key(id));
+                        renderers.sort_by_key(|(id,_)|rank[id]);
+                    }
+                }
                 for (id, layer) in renderers {
                     if !layer_matches(*mask, layer) {
                         continue;
@@ -978,7 +1061,7 @@ impl Presentation {
                     }
                     next_particles.insert(id, entry);
                 }
-                if view.renderers > 0 {
+                if view.renderers > 0 || view.sky_passes > 0 {
                     if self.camera.as_ref() != Some(camera) {
                         ops.push(json!({"op":"set_camera","camera":camera}));
                     }
@@ -1025,8 +1108,9 @@ impl Presentation {
         self.retained = next;
         self.particles = next_particles;
         self.program_entities = next_programs;
+        self.programs.release_unused_cubes(host, client, &self.program_entities)?;
         self.environment = env;
-        let visible = chosen.filter(|(_, _, v)| v.renderers > 0);
+        let visible = chosen.filter(|(_, _, v)| v.renderers > 0 || v.sky_passes > 0);
         self.camera = visible.as_ref().map(|(c, _, _)| c.clone());
         for p in released {
             host.release_model(client, &p)?;

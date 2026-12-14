@@ -519,3 +519,295 @@ Production playback from the original Vista checkpoint, same input replay, frame
 - The installed regression validates opaque face/scalp versus masked fringe, the real mask and original strand/cube bindings on both characters. 114/114 adapter tests, including installed-disc regressions, passed in the hair-only build.
 
 **White wedge under Drake's fringe (follow-up).** This was a second, separate material: the opaque skinned head-backing insert referencing `shambala-creature/base/black/default`. Its source lighting pass specifies black `g_cDiffuse` and has no local specular input; treating it as default white produced the wedge. Archived raw draw-program and posed depth hits in `hair/fringe-white-{source,owner-rays}.txt`. At pixel (455,116) this insert lies 2.5933 m along the camera ray, ahead of the nearest fringe card at 2.6039 m; (478,128) also first hits the insert, whereas (505,146) hits no cast geometry. The production correction honoring the zero diffuse factor changes the first two pixels from (234,232,227)/(229,226,220) to (22,16,12)/(32,25,19). Same simulation, camera, and input, with separately repeated captures `backing-{4605,4635,4670}.png`. This is not a correction to the outdoor background or a claim that the remaining forehead shape is authentic. A/B: `hair/fringe-backing-before-after.jpg`.
+
+## Manual acceptance still open (December 12)
+
+An input replay advancing a chapter proves the state transition, not that
+Elena/Chloe follow correctly, guardians move and look right, destructible
+geometry reaches the screen, or the complete retail HUD is present.
+
+| Report | Proven on an earlier build | Still to check in ordinary play |
+| --- | --- | --- |
+| Inanimate, snowman-like enemies | The first two guardian spawn records name retail `anim-sla-base` intro clips; those clips moved the drawn roots and damage capsules. A third death later advanced the authored task. | At three separate encounter phases, inspect each visible actor's chosen mesh, material, skeleton, current clip/time and joint changes. Distinguish white geometry from a frozen pose and intro motion from interactive combat. |
+| Companions stay put | All three actors play their own `sha-building-slide-outro` performance at recovery. This is not free-follow AI. | Compare normal movement vs stopping just after control returns and during the lead-in. Record separate AI/script goals, path/order, root and skeletal motion for Elena and Chloe. Check that the retail state actually wants each to move at this point. |
+| Large-scale destruction does not start when Drake moves | A continuous input route previously crossed the original vista collapse trigger, executed the six-track recovery and subsequently played the distinct courtyard movie. | Compare the same path against one deliberately stopping before the trigger: actual player crossing, region/name, resident script dispatch and destruction target, then successive mesh transforms/particles/audio. Recovery or movie playback alone does not prove the world breaks at the right place. |
+| Full UI absent | The retail pistol icon direction and ammo panel have isolated real-input visibility, magazine and reload tests in `uncharted2-window-hud-2026-12-10.md`. | Survey the retail HUD in the same phase (including when hidden); compare distinct active components, anchors, glyphs/icons, timing and interaction prompts. A correct panel or the Chapter 1 tutorial glyph is not the whole Shambhala HUD. |
+
+These new manual reports remain open. The renderer fix to a Chapter 1
+double-sided shadow proxy is independent of all four.
+
+### Vista companions: visible idle motion (P29/P30)
+
+Direct vista entry, retail gameplay script and animation packages, fixed tick
+1505. Old and new camera and Drake positions match in all compared stills.
+This is an A/B of CrySirror, **not** a comparison to a PS3 capture.
+The Shambhala script selects native demeanor 2 (combat, not aware).
+In the original combat idle graph both characters resolve all five leaves on
+their own character rig. The right-hand gun-down layer only owns 52/189
+joints of Chloe's rig and 18/186 of Elena's. It must not suppress the other
+joints of the left-hand full-body idle. Merely enabling the graph without
+fixing its blend still left Chloe's one-frame gun-down pose frozen.
+
+In a fixed-camera normal player run with no walk input, at 11.344 s and
+17.584 s, the previous build moved zero of 196/212 sampled skinned
+landmarks by more than 1 mm. After the state and sparse-layer fixes Chloe
+moved 195/196 (maximum 6.52 cm); Elena 207/212 (maximum 6.99 cm).
+Their standing roots did not translate. See
+`opening-manual-1212/shambhala-follow-repro/shambhala-sparse-measure.json`
+and `shambhala-companions-poses-tick1505.jpg` under the ultra-1210 artifacts.
+121 regular tests passed, plus the installed-disc two-rig regression.
+This proves idle motion at the vista entrance, **not** active companion
+follow, enemy combat animation, the collapse, or the complete retail HUD.
+
+### Vista ground follow and its first off-mesh obstruction (P31)
+
+Both original vista continue spawners grant BuddyFollowDrakeSkill (slot 37)
+through their own AI archetypes. Original 0x1ce988/0x1cdae0 updates the
+combat-zone center; that update alone does not move an NPC. 0x264e2c and
+0x254a14 generate the follow goal, 0x264d48/0x265628 select walk/run and
+0x265804 reissues a moved goal. The adapter now navigates this independent
+skill on original traversable ground without overwriting scripted orders.
+On the same ordinary W-then-stop route, Drake moves 9.08 m in both builds
+with identical final player and camera. Old roots move 0 m; new Chloe moves
+4.42 m and Elena 4.80 m. Both stay put in the no-input control. Baseline
+and result: `shambhala-follow-repro/buddy-follow-1100-verified.json`,
+`shambhala-buddy-follow-440.jpg`. This is not PS3 pixel parity.
+
+Both still stopped at navshape-4538→4539. There is no shared walking edge:
+two retail static TraversalActionPacks straddle that seam (4249 and 4261).
+0x195298 and 0x19d2e8 pair authored entry and destination; ai.bin selects
+`run-drop-down-0-5m`, and both real rigs have distinct animations and
+apReference tracks. Do not infer missing terrain or bridge it by walking.
+
+### P32: the missing half-metre traversal is an authored link, not a navmesh weld
+
+At the first gap down the vista stairs, normal walking leaves the source floor.
+The original ai.bin list (variable 0x80d51242; 249 typed entries) contains the
+local entry, exit and animation for the half-metre traversal. Vista places it
+twice: traversal-action-pack-4249 and -4261. The two ends on disc are on
+different navigable floors, [5,6] and [6,5]. The buddy now walks to a supported
+entry, plays **her own** six- or seven-frame motion relative to the action point,
+verifies the actual landing, and continues on the target floor. She does not
+jump to the destination or treat every disconnected mesh as walkable.
+
+On the private ordinary W-then-release replay Elena crossed at 8.080–8.704 s;
+Chloe at 9.120–9.648 s. Both landed on [6,5]. No-input control: neither crossed.
+On the same executable/input with these links disabled, neither crossed the seam.
+Their endpoint distance from Drake improved from about 8.5/8.8 to 2.2/2.7 m;
+the player endpoints themselves differed 1.4 m, so do not treat those two final
+screenshots as registered same-camera evidence. This covers two static
+placements and one traversal family; moving targets and other traversal
+actions are not validated. Evidence: ultra-1210/opening-manual-1212/
+shambhala-follow-repro/verified-on.log, p32-same-build-control.json,
+and p32-tap-geometry.txt.
+
+### P33: courtyard guardians, model selection and runtime presentation
+
+The two early visible guardians were originally rendered by CrySirror as bare
+npc-normal-base, holding the final frame of their entrance clip. The third used
+the SLA body but not its costume or controller. The original process type of
+all three is SlaBeast. Its character-variant is resolved by 0x3dd48; 0x10b460
+uses the row's body (+0x14) and its separately selected art parts (+0x18).
+The restored source data names body sla and, for guardian 1/3/2 respectively,
+sections sla-armor-set-03/04/06 in sla-parts.pak. They have 17,590/20,359/22,494
+triangles respectively, not seven outfits layered on top of the same body.
+The native SLA constructor 0x1ff1b8 also selects anim-sla and the guardian
+animation set (0xd3b77c58), rather than generic anim-npc. Both idle states'
+mapped leaves resolve on the actual guardian hierarchy (0x5e771104). The
+installed-disc test installed_courtyard_sla_variant_uses_its_own_body_outfit_and_controller
+passed. Treat actual continued movement, tactical attacks, clothing appearance
+and the ordinary courtyard encounter as separate checks, not implied by that test.
+
+P33 actual output: the normal courtyard input track `act17.json` was
+replayed on the P32 and P33 release binaries. Tick 2000 shows the
+previous white shape replaced by guardian 3's equipped body, not just a
+different pose of the white model. Camera and player traces on the
+adjacent sampled ticks (1992 and 2016) match. The same crop is provided at
+`shambhala-follow-repro/shambhala-courtyard-guardian-body-tick2000.jpg`.
+The B image still has a bright, cool rim; it is not a matched PS3
+material comparison.
+
+On the separate `aim-entry-b.json` run, with identical final camera and
+player between builds, every one of the 24 sampled skinned body vertices
+on each of the two active guardians moved more than 1 mm between ticks
+1710/1750 and 1750/1799. Median body travel was 2.61/2.63 cm in the first
+interval and 1.55/1.54 cm in the second. All 128 and 148 sampled attached
+armor vertices moved as well. See `p33-guardian-skin-motion.json`.
+This proves continued presented body motion after the entry clips, not
+pursuit or tactical attack decisions. The third actor was still offstage
+in that sample. Do not mark full guardian AI or original material parity
+complete.
+
+### Combat behavior is not the character animation controller
+
+The courtyard spawn property 0x55efbfa7 is `sla-warrior` for guardians 1/2
+and `sla-warrior-charge-with-timeout` for guardian 3. The resident story
+script may then set `cb-close-range` on its selected flanker and later
+restore `sla-warrior`. This input was omitted entirely on host spawn.
+Native 0x1e303c puts it at spawn configuration+0x10; 0x1cf7a8 prefers
+that override, checking it with 0x240c9c. This lookup uses the dictionary
+at the root DC symbol 0x5bfca00e + 8, not the similarly named archetype
+or animation set. It has 70 distinct records on BCAS20097. The actual
+SlaChargeSkill callback (slot 22, CanActivate 0x2a2360) reads +0xa8:
+7/15/10 for the ordinary warrior, timeout charge, and close-range rows,
+before other independent gates. SlaStalkSkill (slot 25, 0x2a74c4)
+distinguishes +0xac = 0/1/0 in these rows.
+
+P35 connects the original dictionary and explicit valid spawn override,
+and restores the game-clock contract of script changes: 0x22b798 ->
+0x1cf650 timestamps a changed selection (not repeated selection of the
+same valid name); 0x22c5ac -> 0x1c0560 returns elapsed ticks / 300.
+An unresolved explicit request uses the fallback ID from 0x23a730.
+The installed test spawns all three actual courtyard rows and checks the
+selected behaviors, table values and timer changes. This is a recovered
+input to combat selection; neither the full +0x0c skill arbitration,
+the subsequent charge/path/attack animation, nor the default virtual
+selection of a different NPC without an explicit behavior is claimed.
+
+### Spawned combat areas are distinct from scripts that later move them
+
+Original spawn factory 0x1e34b0 sets config +0x34/+0x38 from the actor's
+two named markers. At 0x1cf7a8 the non-marker center starts at the actual
+actor frame (0xf39e0); a found marker replaces it with 0x7fa3c's placed
+world transform. Radius/vertical half-height come from the marker's
+0xa28a0aec/0xac43d55d fields. With no overrides, the secondary zone is
+copied once. Original TOC 0xda5d60 resolves the sentinel to 0, unmarked
+radius to 10000, and the explicit-radius fallback half-height to 2;
+unmarked height is 1000. For a second marker the fallback comes from
+the *primary* numeric scratch slots, even if secondary scalars were set.
+Keep those dimensions when later native calls only change the center.
+
+Previously neither spawn zone was read and both started with zero extent
+unless a later resident script happened to set them. In the installed
+courtyard, the first and second original SlaBeast spawn with their real
+marker at [28.40,-7.55,16.02] (25 m radius/1.5 m half-height); the third
+has its own far marker [20.07,-4.39,16.33] (8/10 m). The later resident
+zone change for the flanker remains separate. These are inputs to an
+original tactical decision, **not** evidence of completed pursuit or
+attacks. The original charge skill also requires its current target,
+cooldown, range scaled by current health, and an actually reachable
+approach; broad nearest-cover or always-running-at-Drake heuristics
+would not reproduce its behavior.
+
+The engine was additionally assigning a generic nearest-cover walk to
+these guardians on sight. Native 0x1cab78 schedules masked skills; retail
+slot 16 (0x2a13f0 → constructor 0x271704, ELF string "CoverSkill" at
+0xb151d8) is absent from both guardian archetypes. The host now checks
+that capability before choosing generic cover. This does **not** filter
+a script's explicit cover order through that bit, and it is not a
+substitute for the guardian-specific SlaCharge/OpenCombat/Stalk actions.
+
+#### Next tactical interface: input to the guardian's decision, not an assumed chase
+
+* The native selector at 0x1cab78 walks the current 39-bit capability
+  mask and calls vtable +0x0c for each granted skill in order. The
+  native tactical-point producer is separate: 0x1ce288 first resets the
+  actor's candidate count/best index (NPC +0x26d4, a pool with capacity
+  400), calls +0x10 on each granted skill, then scores available points.
+  Both guardian OpenCombat and SlaGrenade use contributor 0x2a53d4:
+  the current target must exist; it passes the active zone, the actor's
+  navigation info and selected ai.bin behavior parameters +0x40/+0x44
+  through 0x182db0 -> 0x18a168. Charge and Stalk have a null contributor
+  (0x25d020). Their own activation is independent. A cover point found in
+  the scene is therefore not interchangeable with a scored position.
+* Charge's approach helper 0x2a20a8 for a standing player can consult a
+  **128 × 128 local bit field** (0x2b6238 -> 0x2b0c28) for the nearest free
+  cell within a radius. This test is not an ordinary line-of-sight ray
+  and not a generic A* query. The non-grid fallback 0x2be310 -> 0x2bb7c0
+  tests a 3.5 m horizontal/0.5 m vertical neighborhood of native nav
+  candidates. Edge/PeekOver/EdgeAimNew have a different approach-anchor
+  path. Only on success does the original start 0x2a2ffc -> 0x2a2648
+  request motion 5/goal 2. We have not demonstrated end-to-end parity for
+  the tactical list, grid cells, or action selection in manual combat.
+
+#### Formal zone check and a separate regression on the walk to the collapse
+
+The P37 release (not the editor or an injected entity state) was launched from
+`sham-courtyard-pre-combat` with act17.json and ordinary buttons for 2,000
+ticks. Two guardians actually spawned in this run: #1 at 11.280 s with
+behavior 0x6b9ac53f and primary marker radius/vertical half-height 25/1.5 m;
+#3 at 11.296 s with behavior 0x255cffc0 and 8/10 m. At 11.31 s the native
+resident script also called npc-set-zone-marker. #2 did not spawn inside
+this sample. This says nothing about attack-choice/aim fidelity or all
+actors appearing simultaneously.
+
+The previously green `sham-vista-platform.json` was rerun without immunity or
+remote task selection. In two ordinary P35 launches, Drake repeatedly played
+the full-body hero-generic-hit-reaction and stopped. The previous walk no
+longer reliably reached the river platform, even before a control sequence
+first releases the stick. In a short traced launch normal bullets came from
+npc-sham-vista-2/3 and npc-sla-vista-3. It is not valid to fix this by hiding
+enemies or disabling hits: the original intro script 0x8369b5a6 (retail
+ss-sham.bin lambda 0x1173c) actually overrides the third warrior's contact
+with the player (status input 2).
+
+The host conflated ordinary bullets with melee/explosion flinches. On a
+normal shot in a ground/landing state it forced the locomotion controller to
+a full-body generic reaction, stopped processing move input until it
+finished, and eventually reset it to idle. The retail hierarchy instead
+has a dedicated component (game/player/player-shot-reaction.cpp). Its
+selector 0x67a6d8 checks Move = 0xe1939f43; the moving branch uses three
+DC state IDs at 0xb50a10, not three clip IDs. The separate 0x679e30 slot
+(type 1: one slot, among 14 slots of eight types) calls 0x2d9484 then
+0x2e7c38. The release tree selects real ANIM leaves from proto.pak:
+run-tense-flinch-a1/a2/a3 (9/11/13 frames at 10 Hz), including the a3-no-arms
+alternative. All are genuinely additive. Movement continues, its root
+and action state don't come from the hit animation. The native interval
+source at 0x67b014 is 1 + random; the high-speed Move blend is 0.2 s and
+weight 0.65 up to 2 m/s or 1 above it.
+
+P38 keeps bullet health/damage and non-bullet reactions separate, wires those
+three trees on a second layer, and never treats a missing ordinary-shot
+variant as a reason to force the generic action. On the installed archive,
+45 consecutive frames compared against a no-hit input have identical
+locomotion states and root speeds; 44 show a nonzero separately sampled
+flinch layer. This is not parity for the unported stationary, shield, aim,
+edge-hang, low-speed, carried-actor and facial variants. Nor does it prove
+anything about the choice of the NPC's target or PS3 timing. Whole-encounter
+and actual falling-architecture checks are independent of that fixture.
+
+**Ordinary input vs. direct checkpoint, not the same test.** Two 3,900-tick
+recordings from `sham-vista-intro` with P38 show the 5.056 s jump and 5.680 s
+landing while the flinch remains a separate layer. Both stop at the thin
+stone lip in front of the stairs. At 14.800 s Drake grabs it; at 15.952 s he
+tries to mantle and at 17.056 s returns to hanging. The installed feature is
+edge 67 with endpoints (-176.873, 48.999, -80.854) and (-176.830, 49.019,
+-80.826). Neither recording crosses the ordinary collapse trigger. In a
+*separate* direct `sham-vista-building-collapse` recording, the platform,
+wall, arches and tree rigs are present. Over 2.864–5.584 s the platform moves
+20.27 m at its most-displaced of 108 measured landmarks. Through 6.704 s a
+large- and small-tree landmark move 20.76 m and 12.25 m, respectively. This
+establishes moving native geometry, not that every player walking from the
+entrance can yet activate it. Evidence: `collapse-controlled/p38-crossed`,
+`p38-stopped`, `p38-direct-collapse`, `asset-delta.py`, `vista-floors.tsv`.
+
+### P39 — ordinary vista soldiers: resolve the body variant, not just its rig
+
+The white human seen at this checkpoint is not one of the Sla guardians.
+All eight vista Soldier spawners name `npc-normal-base` as a common rig and
+a separate character variant. The previous player drew the unadorned rig.
+The retail character constructor 0x10b460 supplies the foreground section at
+body-record +0x14 to 0x2eebe8, adds the section list at +0x18, and resolves a
+head or head group. 0x3d688 and 0x3de18 look up the head group and attachment
+records. Optional spawner property 0x9c05bb08 overrides the variant head at
++8. The installed archive fixture exercises the actual eight spawners:
+medium machine-gunner/pistol body sol-body-med-02 plus pack 08/07,
+the RPG set with five extras, and the heavy armor body, head, goggles, and
+extra armor. Each required section is unique. Matching ordered sections and
+one head are bound to the actual anim-soldier set. Choices within a head
+group use the retail integer recurrence and group length; the original
+global seed and call history were not synchronized. No claim about exact
+head identity, other soldier variants, target selection, or rendering from
+this asset fixture alone.
+
+P39 release direct checkpoint/frame 180: one unobscured ordinary soldier in
+the left foreground now has a colored face/hair, dark uniform and belt
+gear instead of a faceless white body. Before/after FOV is 58.716° in both;
+separate runs differ by 1.94 m in camera origin, so this is a visual asset
+check, not a pixel-perfect overlay. Actual frame/full detail:
+`collapse-controlled/uc2-shambhala-soldier-outfit-before-after.jpg` and
+`p39-direct-cast/scene-000180.png`. The entire encounter did not pass: the
+player dies at 5.520 s on this run; the death branch reports missing
+`force-death-camera` (0x6731bc). A blank current error does not erase the
+historical warnings in `script_errors`. Independent of the soldier model,
+the visible primary Drake entity is in an A-pose at this sampling point.

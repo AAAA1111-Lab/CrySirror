@@ -57,13 +57,17 @@ impl Ctx<'_> {
             self.inner.error("wait-npc-move-to: Npc doesn't have the scripted skill!!".into());
             return Some((0, Status::Continue));
         }
-        let Some(path) = self.world.nav_path(from, target) else {
+        let order = if let Some(path) = self.world.scripted_nav_path(from, target) {
+            Order::Move { path, motion, goal, face, radius }
+        } else if let Some((approach, action)) = self.world.scripted_nav_crossing(from, target) {
+            Order::Traverse { approach, action, request: None, target, motion, goal, face, radius }
+        } else {
             self.inner.error(format!("{native}: Npc {who:#010x} told to move off the nav mesh/map! ({target:?})"));
             return Some((0, Status::Continue));
         };
         if let Some(agent) = self.agent(who) {
             agent.ap = None;
-            agent.order = Some(Order::Move { path, motion, goal, face, radius });
+            agent.order = Some(order);
         }
         if wait {
             if self.proc.is_none() {
@@ -103,7 +107,15 @@ impl Ctx<'_> {
                 if !self.has_agent(who) {
                     return ok(0);
                 }
-                let Some((center, _)) = self.world.locator(marker) else { return ok(0) };
+                // 0x22CE80 -> 0x7FA3C / 0x7F240 / 0x29CCC. Bind the
+                // spawner to the named foreground body, not the actor AP.
+                let Some(((center, _), owner)) = self.world.spawner_locator(marker) else { return ok(0) };
+                let binding = owner.map(|parent| super::FrameBinding {
+                    parent,
+                    generation: self.world.binding_generation(parent),
+                    local: glam::Mat4::IDENTITY,
+                    source_spawner: Some(marker),
+                });
                 let float = |w: &dyn super::World, tag| match w.property(marker, tag) {
                     Some(super::Property::Float(v)) => v,
                     Some(super::Property::Int(v)) => v as f32,
@@ -113,6 +125,7 @@ impl Ctx<'_> {
                 if let Some(agent) = self.agent(who) {
                     agent.zones[0].center = Some(center);
                     agent.config.zone_marker = Some(center);
+                    agent.config.zone_marker_binding = binding;
                     agent.config.zone_update_method = 3;
                     if radius >= 0. {
                         agent.zones[0].radius = radius.abs();
@@ -168,7 +181,7 @@ impl Ctx<'_> {
             // (npc-override-contact-status npc contact status).
             "npc-override-contact-status" => {
                 let who = self.arg_or_self(a, n, 0);
-                if !self.has_agent(who) {
+                if self.world.agents_ref().and_then(|agents| agents.contacts(who)).is_none() {
                     self.inner.error(format!("{name}: Can't find npc: {who:#010x}"));
                     return ok(0);
                 }
@@ -179,8 +192,8 @@ impl Ctx<'_> {
                     return ok(0);
                 }
                 if let Some(status) = npc::contact_status(if n > 2 { a[2] } else { 0 }) {
-                    if let Some(agent) = self.agent(who) {
-                        agent.contacts.insert(contact, status);
+                    if let Some(agents) = self.world.agents() {
+                        agents.override_contact(who, contact, status);
                     }
                 }
                 ok(0)
@@ -234,10 +247,18 @@ impl Ctx<'_> {
             "npc-set-combat-behavior" => {
                 let who = self.arg_or_self(a, n, 0);
                 let behavior = self.arg_or_self(a, n, 1);
+                let known = self.world.npc_combat_behavior_exists(behavior).then_some(behavior);
+                let now = self.world.now();
                 if let Some(agent) = self.agent(who) {
-                    agent.combat_behavior = behavior;
+                    agent.select_combat_behavior(known, now);
                 }
                 ok(0)
+            }
+            "npc-combat-behavior-time" => {
+                let who = self.arg_or_self(a, n, 0);
+                let now = self.world.now();
+                ok(self.world.agents_ref().and_then(|m| m.get(who))
+                    .map_or(0, |agent| agent.combat_behavior_seconds(now).to_bits()))
             }
             "npc-enable-shooting" | "npc-set-shot-damage-multiplier" => {
                 if n <= 1 {
@@ -262,6 +283,24 @@ impl Ctx<'_> {
                     None => {
                         self.missing_npc(name, who);
                     }
+                }
+                ok(0)
+            }
+            // All 18 resolved campaign call sites supply all five parameters.
+            // The two floats affect regeneration; the points are integers.
+            "set-health-parameters" => {
+                let who = self.arg_or_self(a, n, 0);
+                let delay = if n > 1 { f(1) } else { -1. };
+                let rate = if n > 2 { f(2) } else { -1. };
+                let maximum = if n > 3 { a[3] as i32 } else { 0 };
+                let current = if n > 4 { a[4] as i32 } else { 0 };
+                let now = self.world.now();
+                if let Some(agent) = self.agent(who) {
+                    agent.set_health_parameters(now, delay, rate, maximum, current);
+                } else if who != sid("player")
+                    || !self.world.set_player_health_parameters(delay, rate, maximum, current)
+                {
+                    self.inner.error(format!("{name}: Unable to find character {who:#010x}"));
                 }
                 ok(0)
             }
@@ -523,9 +562,12 @@ impl Ctx<'_> {
                     self.inner.error(format!("{name}: Can't find bound frame"));
                     return ok(0);
                 }
-                let near = Self::vec3(dc, a[1])?;
-                let threat = self.world.locator(self.arg_or_self(a, n, 2)).map(|(p, _)| p);
-                let Some(cover) = self.world.closest_cover(near, threat) else { return ok(0) };
+                let near = if let Some(binding) = self.inner.bound_frames.get(&a[1]) {
+                    let Some(pose) = binding.resolve(self.world) else { return ok(0) };
+                    pose.w_axis.truncate().to_array()
+                } else { Self::vec3(dc, a[1])? };
+                let threat = (n > 2 && a[2] != 0).then(|| self.world.locator(a[2])).flatten().map(|(p, _)| p);
+                let Some(cover) = self.world.scripted_npc_cover(who, near, threat) else { return ok(0) };
                 let path = self.world.nav_path(from, cover).unwrap_or_else(|| vec![cover]);
                 if let Some(agent) = self.agent(who) {
                     agent.order = Some(Order::Cover { path });
@@ -538,8 +580,12 @@ impl Ctx<'_> {
                 let who = self.arg_or_self(a, n, 0);
                 let route = self.arg_or_self(a, n, 1);
                 let start = if n > 2 { a[2] as i32 } else { -1 };
+                if self.world.set_named_patrol(who, route, start) {
+                    return ok(0);
+                }
                 let distance = if start > 0 { self.world.spline_distance(route, self.world.locator(who).map_or([0.; 3], |l| l.0)).unwrap_or(0.) } else { 0. };
                 if let Some(agent) = self.agent(who) {
+                    agent.entry_patrol = None;
                     agent.patrol = (route != 0).then_some((route, distance, 1.));
                 }
                 ok(0)
@@ -550,6 +596,7 @@ impl Ctx<'_> {
                 match self.agent(who) {
                     Some(agent) => {
                         agent.order = None;
+                        agent.entry_patrol = None;
                         agent.patrol = None;
                         ok(1)
                     }
@@ -576,25 +623,33 @@ impl Ctx<'_> {
         let who = self.arg_or_self(a, n, 0);
         let arg = |i: usize| if n > i { a[i] } else { 0 };
         match name {
-            // (wait-npc-use-closest-cover npc [threat] [radius]): walk into
-            // the nearest cover (`sub_299C14`) and wait.
+            // PPU 22B278: the second argument is a required BoundFrame,
+            // not a threat ID or the NPC's own position. 29A538 and the
+            // non-waiting 299C14 both use 299B24, which copies these 80
+            // original bytes to skill+48. Arg 3 selects an optional threat;
+            // zero requests the non-targeted cover mode.
             "wait-npc-use-closest-cover" => {
                 let Some(from) = self.world.agents_ref().and_then(|x| x.get(who)).map(|x| x.position) else {
                     self.inner.error(format!("wait-npc-use-closest-cover: Cannot find npc '{who:#010x}'"));
                     return ok(0);
                 };
-                let threat = if n > 1 && a[1] != 0 { self.world.locator(a[1]).map(|(p, _)| p) } else { self.world.locator(sid("player")).map(|(p, _)| p) };
-                let Some(cover) = self.world.closest_cover(from, threat) else {
+                if n < 2 || a[1] == 0 {
                     self.inner.error("wait-npc-use-closest-cover: Can't find bound frame".into());
-                    return ok(0);
-                };
-                let path = self.world.nav_path(from, cover).unwrap_or_else(|| vec![cover]);
-                if let Some(agent) = self.agent(who) {
-                    agent.order = Some(Order::Cover { path });
+                    return ok(0)
                 }
-                if self.proc.is_some() {
-                    return Ok(Some(self.suspend(Wait::Npc(who))));
+                let near=if let Some(binding)=self.inner.bound_frames.get(&a[1]) {
+                    let Some(pose)=binding.resolve(self.world) else {return ok(0)};
+                    pose.w_axis.truncate().to_array()
+                } else {Self::vec3(dc,a[1])?};
+                let threat=(n>2 && a[2]!=0).then(||self.world.locator(a[2])).flatten().map(|(p,_)|p);
+                let Some(cover) = self.world.scripted_npc_cover(who, near, threat) else {return ok(0)};
+                let path = self.world.nav_path(from, cover);
+                if std::env::var_os("ND_TRACE_SCRIPTED_PATH").is_some() {
+                    eprintln!("scripted-cover actor={who:08x} from={from:?} frame={near:?} threat={threat:?} chosen={cover:?} corridor={}",path.is_some());
                 }
+                let path=path.unwrap_or_else(||vec![cover]);
+                if let Some(agent) = self.agent(who) {agent.order = Some(Order::Cover { path });}
+                if self.proc.is_some() {return Ok(Some(self.suspend(Wait::Npc(who))))}
                 ok(1)
             }
             // (wait-npc-use-scripted-ap npc ap): as `npc-use-scripted-ap`,
@@ -694,10 +749,10 @@ impl Ctx<'_> {
                 }
                 ok(0)
             }
-            // The player's faction (`set-object-faction` 0).
+            // 228868 calls F36C4(actor,1); 0 is Object, not Player.
             "npc-set-to-player-faction" => {
                 if let Some(agent) = self.agent(who) {
-                    agent.faction = Some(0);
+                    agent.faction = Some(npc::PLAYER_FACTION);
                 }
                 ok(0)
             }
@@ -713,14 +768,22 @@ impl Ctx<'_> {
                 }
                 ok(1)
             }
-            // (npc-has-confirmed-status? npc status): in combat.
-            "npc-has-confirmed-status?" => ok(u32::from(self.world.agents_ref().and_then(|x| x.get(who)).is_some_and(|x| x.in_combat()))),
+            // 227828 -> 711028/1D2A48: resolve the named object, then
+            // test status 3 for *that* contact. A null target scans all slots.
+            "npc-has-confirmed-status?" => {
+                let target = self.arg_or_self(a, n, 1);
+                let Some(agents) = self.world.agents_ref() else { return ok(0) };
+                let Some(contacts) = agents.contacts(who) else { return Ok(self.missing_npc(name, who)) };
+                let object = agents.object_name(target);
+                let exists = target == 0 || self.world.object_spawned(target) || self.inner.process(target).is_some();
+                ok(u32::from(exists && npc::confirmed(contacts, object)))
+            }
             // (npc-using-skill? npc skill): only the scripted skill runs
             // orders here.
             "npc-using-skill?" => ok(u32::from(self.world.agents_ref().and_then(|x| x.get(who)).is_some_and(|x| x.order.is_some()))),
             "npc-entered-action-pack?" => ok(u32::from(self.world.agents_ref().and_then(|x| x.get(who)).is_some_and(|x| x.ap.is_some() && x.order.is_none()))),
             "npc-is-in-scripted-anim?" | "npc-playing-scripted-animation?" => ok(u32::from(self.world.animation_phase(who).is_some())),
-            "npc-in-melee-with-player?" => ok(0),
+            "npc-in-melee-with-player?" => ok(u32::from(self.world.npc_in_melee_with_player(who))),
             // (npc-is-nav-map-position-blocked? npc frame): no nav path to
             // the point.
             "npc-is-nav-map-position-blocked?" => {
@@ -788,14 +851,14 @@ impl Ctx<'_> {
                 self.world.set_visible(who, false);
                 ok(1)
             }
-            // Every NPC not of the player's faction dies.
+            // 2216A8 -> 1DE6E0 dispatches only for relation [1][npc] == 2.
             "all-enemy-npcs-die" => {
-                let enemies: Vec<u32> = self.world.agents_ref().map(|x| x.agents.iter().filter(|(_, ag)| ag.faction != Some(0)).map(|(k, _)| *k).collect()).unwrap_or_default();
+                let enemies: Vec<u32> = self.world.agents_ref().map(|x| x.agents.iter().filter(|(_, ag)| npc::default_relation_to_player(ag.faction)==Some(2)).map(|(k, _)| *k).collect()).unwrap_or_default();
                 for e in enemies {
                     self.world.npc_die(e);
                     self.world.set_visible(e, false);
                 }
-                ok(0)
+                ok(1)
             }
             // (set-object-health object fraction): hit points = fraction ×
             // the maximum (health system virtuals +0x28, +0x10).
@@ -807,8 +870,7 @@ impl Ctx<'_> {
                 let fraction = if n > 1 { f32::from_bits(a[1]) } else { 1. };
                 match self.agent(who) {
                     Some(agent) => {
-                        agent.hit_points = agent.max_hit_points * fraction.clamp(0., 1.);
-                        agent.health = fraction.clamp(0., 1.);
+                        agent.set_points(agent.max_hit_points * fraction.clamp(0., 1.));
                     }
                     None => {
                         self.inner.error(format!("set-object-health: Object '{who:#010x}' was not of type npc"));

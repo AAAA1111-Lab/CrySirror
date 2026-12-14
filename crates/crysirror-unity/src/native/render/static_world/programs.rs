@@ -8,6 +8,8 @@
 //!
 //! Projection matrices are Unity's Direct3D ones (reversed depth); the
 //! translated vertex stage returns standard depth for the world renderer.
+mod sky;
+pub(crate) use sky::draw_sky;
 use super::super::super::{
     Engine,
     bind::{camera, material, mesh, props},
@@ -38,10 +40,12 @@ pub(super) struct Translated {
 #[derive(Default)]
 pub(crate) struct Programs {
     shaders: HashMap<i32, Option<Arc<(ShaderInfo, Vec<u8>)>>>,
-    translations: HashMap<(i32, Vec<String>), Option<Arc<Translated>>>,
+    translations: HashMap<(i32, Vec<String>, Option<usize>), Option<Arc<Translated>>>,
     packages: HashMap<(i32, u64, usize, bool, i32, Vec<String>), String>,
     pub(crate) failures: BTreeSet<String>,
     draws: Draws,
+    cubes: HashMap<i32, String>,
+    cube_requests: BTreeSet<i32>,
     /// Program texture assets by (texture, pixel revision).
     textures: HashMap<(i32, u64), String>,
     /// Upload bytes left this frame (raw texels or package bytes); the
@@ -93,6 +97,7 @@ impl Programs {
     }
 
     pub(crate) fn begin_frame(&mut self) {
+        self.cube_requests.clear();
         self.budget = UPLOAD_BYTES_PER_FRAME;
         self.uploaded_this_frame = false;
     }
@@ -229,7 +234,7 @@ impl Programs {
         let value = match loaded {
             Ok(v) => Some(Arc::new(v)),
             Err(err) => {
-                let msg = format!("shader {id}: {err:#}; drawn by the PBR approximation");
+                let msg = format!("shader {id}: {err:#}");
                 if self.failures.insert(msg.clone()) {
                     e.warn(msg);
                 }
@@ -240,16 +245,19 @@ impl Programs {
         value
     }
 
-    fn translate(&mut self, e: &Engine, shader_id: i32, keywords: &BTreeSet<String>) -> Option<Arc<Translated>> {
-        let key = (shader_id, keywords.iter().cloned().collect::<Vec<_>>());
+    fn translate(&mut self, e: &Engine, shader_id: i32, keywords: &BTreeSet<String>, sky_pass: Option<usize>) -> Option<Arc<Translated>> {
+        let key = (shader_id, keywords.iter().cloned().collect::<Vec<_>>(), sky_pass);
         if let Some(t) = self.translations.get(&key) {
             return t.clone();
         }
         let result = (|| -> Result<Translated> {
             let s = self.shader(e, shader_id).context("shader unavailable")?;
             let (info, blob) = &*s;
-            let (si, pi) = select_pass(info).with_context(|| format!("{}: no forward or unlit pass", info.name))?;
-            let pass = &info.sub_shaders[si].passes[pi];
+            let (si, pi) = match sky_pass {
+                Some(index) => (0, index),
+                None => select_pass(info).with_context(|| format!("{}: no forward or unlit pass", info.name))?,
+            };
+            let pass = info.sub_shaders.get(si).and_then(|s| s.passes.get(pi)).context("missing shader pass")?;
             let vs = shader::select(&pass.vertex, keywords).context("no vertex variant")?.clone();
             // The fragment variant of the chosen vertex variant: its keywords, or
             // the best subset of them (stages may strip unused keywords).
@@ -260,7 +268,18 @@ impl Programs {
             ensure!(unlinked.is_empty(), "{}: fragment variant {:?} reads {unlinked:?}, which vertex variant {:?} does not write", info.name, ps.keywords, vs.keywords);
             let varyings = Linkage::varyings(&v.outputs, &f.inputs);
             let vertex = v.to_wgsl(0, &Linkage { inputs: Default::default(), outputs: varyings.clone(), reversed_depth: true }).with_context(|| format!("{} vertex", info.name))?;
-            let fragment = f.to_wgsl(1, &Linkage { inputs: varyings, outputs: Default::default(), reversed_depth: false }).with_context(|| format!("{} fragment", info.name))?;
+            let link = Linkage { inputs: varyings, outputs: Default::default(), reversed_depth: false };
+            let blend = &pass.state.blend[0];
+            // Translation is cached across materials. Only specialize a
+            // fixed blend state, never one driven by material properties.
+            let straight = blend.src.property.is_none() && blend.src.value == 5.
+                && blend.dst.property.is_none() && blend.dst.value == 10.
+                && blend.op.property.is_none() && blend.op.value == 0.;
+            let fragment = if straight {
+                crysirror_dxbc::wgsl::translate_straight_alpha(&f, 1, &link)
+            } else {
+                f.to_wgsl(1, &link)
+            }.with_context(|| format!("{} fragment", info.name))?;
             let queue_tag = info.sub_shaders[si].tags.get("QUEUE").or_else(|| pass.tags.get("QUEUE")).cloned();
             let grab_names = info.sub_shaders[si].passes.iter().filter(|p| p.kind == 2 && !p.texture_name.is_empty()).map(|p| p.texture_name.clone()).collect();
             Ok(Translated { vertex, fragment, vs, ps, pass: pass.clone(), queue_tag, grab_names, texture_defaults: info.texture_defaults.clone() })
@@ -268,7 +287,10 @@ impl Programs {
         let value = match result {
             Ok(t) => Some(Arc::new(t)),
             Err(err) => {
-                let msg = format!("shader {shader_id} [{}]: {err:#}; drawn by the PBR approximation", key.1.join(" "));
+                let msg = match sky_pass {
+                    Some(i) => format!("sky pass {i} shader {shader_id}: {err:#}"),
+                    None => format!("shader {shader_id} [{}]: {err:#}; drawn by the PBR approximation", key.1.join(" ")),
+                };
                 if self.failures.insert(msg.clone()) {
                     e.warn(msg);
                 }
@@ -282,6 +304,7 @@ impl Programs {
 
 /// Per-frame values Unity provides to every draw of a camera.
 pub(crate) struct Frame {
+    scene: i32,
     pub view: Mat4,
     pub projection: Mat4,
     pub camera: Vec3,
@@ -296,6 +319,7 @@ pub(crate) struct Frame {
     /// screen-space sun shadow mask) at this strength.
     pub shadows: Option<f32>,
     pub ambient: [Vec4; 3],
+    radiance: Option<[f32;27]>,
     pub fog_color: Vec4,
     pub fog_params: Vec4,
     pub linear: bool,
@@ -322,35 +346,15 @@ impl Frame {
             let s = e.settings()?;
             (s.quality.color_space == 1, s.quality.shadows() != 0)
         };
-        let to_linear = |c: f32| if linear { if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) } } else { c };
-        // Brightest active directional light.
-        let mut light_dir = Vec4::new(0., 1., 0., 0.);
-        let mut light_color = Vec4::ZERO;
-        let mut shadows = None;
-        {
-            let w = e.world()?;
-            let mut best = 0f32;
-            // As the world environment chooses its sun: in world order,
-            // scene lights only.
-            for &id in &w.order {
-                let Some(o) = w.objects.get(&id).filter(|o| o.class == 108) else { continue };
-                let super::super::super::world::Kind::Component(c) = &o.kind else { continue };
-                if !c.enabled || !w.active_in_hierarchy(c.go) || w.go(c.go).map_or(true, |g| g.scene == super::super::super::loader::ASSET_SCENE) || c.fields.int("m_Type") != Some(1) {
-                    continue;
-                }
-                let intensity = c.fields.float("m_Intensity").unwrap_or(1.) as f32;
-                if intensity <= best {
-                    continue;
-                }
-                best = intensity;
-                let color = props::floats(c.fields.get("m_Color"), 3).unwrap_or_else(|| vec![1.; 3]);
-                light_color = Vec4::new(to_linear(color[0]) * intensity, to_linear(color[1]) * intensity, to_linear(color[2]) * intensity, 1.);
-                let forward = w.transform_of(c.go).and_then(|t| w.world_rotation(t)).map_or(Vec3::Z, |r| r * Vec3::Z);
-                light_dir = (-forward).normalize_or(Vec3::Y).extend(0.);
-                let s = c.fields.fields("m_Shadows");
-                shadows = s.filter(|s| s.int("m_Type").unwrap_or(0) != 0).map(|s| s.float("m_Strength").unwrap_or(1.).clamp(0., 1.) as f32);
-            }
-        }
+        let to_linear = |c: f32| super::project_color(c, linear);
+        let (light_dir, light_color, shadows) = match super::main_light(e, linear, quality_shadows)? {
+            Some(light) => (
+                (-light.forward).normalize_or(Vec3::Y).extend(0.),
+                (light.color * light.intensity).extend(1.),
+                light.shadow,
+            ),
+            None => (Vec3::Y.extend(0.), Vec4::ZERO, None),
+        };
         let (rs, _) = super::super::super::bind::auto::static_fields(e, "UnityEngine.RenderSettings")?;
         let rcolor = |n: &str, d: [f32; 3]| rs.components(n).filter(|c| c.len() >= 3).map_or(d, |c| [c[0], c[1], c[2]]);
         let intensity = rs.float("m_AmbientIntensity").unwrap_or(1.) as f32;
@@ -382,7 +386,6 @@ impl Frame {
         } else {
             Mat4::perspective_rh_gl(fov.to_radians(), aspect, near, far)
         };
-        let shadows = shadows.filter(|_| quality_shadows);
         Ok(Self {
             view: view.world_to_camera,
             projection: d3d_projection(gl),
@@ -395,7 +398,9 @@ impl Frame {
             light_dir,
             light_color,
             shadows,
+            scene: e.world()?.active_scene,
             ambient,
+            radiance: crate::native::bind::extras::radiance(&rs),
             fog_color,
             fog_params,
             linear,
@@ -414,7 +419,7 @@ enum Value {
 }
 
 /// A constant by Unity name for one draw.
-fn builtin(name: &str, f: &Frame, object: Mat4) -> Option<Value> {
+fn builtin(name: &str, f: &Frame, object: Mat4, probe: &[Vec4; 7]) -> Option<Value> {
     let vp = f.projection * f.view;
     let (n, fa) = (f.near, f.far);
     let t = f.time;
@@ -447,10 +452,13 @@ fn builtin(name: &str, f: &Frame, object: Mat4) -> Option<Value> {
         // x: 1 - strength; z = w = 0: no distance fade (the engine's
         // cascades end the shadows).
         "_LightShadowData" => Value::V(Vec4::new(1. - f.shadows.unwrap_or(0.), 0., 0., 0.)),
-        "unity_SHAr" => Value::V(f.ambient[0]),
-        "unity_SHAg" => Value::V(f.ambient[1]),
-        "unity_SHAb" => Value::V(f.ambient[2]),
-        "unity_SHBr" | "unity_SHBg" | "unity_SHBb" | "unity_SHC" => Value::V(Vec4::ZERO),
+        "unity_SHAr" => Value::V(probe[0]),
+        "unity_SHAg" => Value::V(probe[1]),
+        "unity_SHAb" => Value::V(probe[2]),
+        "unity_SHBr" => Value::V(probe[3]),
+        "unity_SHBg" => Value::V(probe[4]),
+        "unity_SHBb" => Value::V(probe[5]),
+        "unity_SHC" => Value::V(probe[6]),
         "unity_FogColor" => Value::V(f.fog_color),
         "unity_FogParams" => Value::V(f.fog_params),
         // No LOD transition in progress: no fade or SpeedTree LOD morph.
@@ -469,7 +477,7 @@ fn builtin(name: &str, f: &Frame, object: Mat4) -> Option<Value> {
 /// A material or global property by name (colors converted to the
 /// project's color space as Unity uploads them).
 fn property(name: &str, m: &MaterialData, globals: &super::super::super::gfx::Gfx, linear: bool, sizes: &dyn Fn(i32) -> Option<(u32, u32)>) -> Option<Value> {
-    let to_linear = |c: f32| if linear { if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) } } else { c };
+    let to_linear = |c: f32| super::project_color(c, linear);
     if let Some(v) = m.floats.get(name).or_else(|| globals.global_floats.get(name)) {
         return Some(Value::V(Vec4::splat(*v)));
     }
@@ -478,7 +486,7 @@ fn property(name: &str, m: &MaterialData, globals: &super::super::super::gfx::Gf
         let is_color = name.to_ascii_lowercase().contains("color") || name.ends_with("Tint");
         return Some(Value::V(if is_color { Vec4::new(to_linear(c.x), to_linear(c.y), to_linear(c.z), c.w) } else { *c }));
     }
-    if let Some(mx) = m.matrices.get(name) {
+    if let Some(mx) = m.matrices.get(name).or_else(|| globals.global_matrices.get(name)) {
         return Some(Value::M(*mx));
     }
     if let Some(base) = name.strip_suffix("_ST")
@@ -614,7 +622,7 @@ pub(crate) fn draw(
         Arc::ptr_eq(&r.material, &base) && r.block.as_ref().map(Arc::as_ptr) == block.as_ref().map(Arc::as_ptr) && r.mesh_revision == data.revision && r.keywords == frame.keywords && r.receive_shadows == receive_shadows && r.texture_ids.iter().all(|(n, id)| texture_id(e, &m, n) == *id)
     });
     if !fresh {
-        match resolve(programs, e, host, client, frame, &m, &data, mesh_id, submesh, deformed, receive_shadows)? {
+        match resolve(programs, e, host, client, frame, &m, &data, mesh_id, submesh, deformed, receive_shadows, None)? {
             Some(mut r) => {
                 r.material = base.clone();
                 r.block = block.clone();
@@ -624,26 +632,7 @@ pub(crate) fn draw(
         }
     }
     let r = &programs.draws.0[&key];
-    let t = &r.translated;
-    // Constants, per draw and frame.
-    let gfx = e.gfx()?;
-    let sizes = |id: i32| gfx.textures.get(&id).map(|p| (p.width, p.height));
-    let mut uniforms = Vec::new();
-    for (group, sub, tr) in [(0u32, &t.vs, &t.vertex), (1, &t.ps, &t.fragment)] {
-        for b in &tr.bindings {
-            let Binding::Uniform { slot, binding, size } = b else { continue };
-            let mut words = vec![0u32; *size as usize * 4];
-            if let Some(cb) = sub.buffers.iter().find(|c| c.slot == *slot) {
-                for p in &cb.params {
-                    let value = builtin(&p.name, frame, object).or_else(|| property(&p.name, &m, &gfx, frame.linear, &sizes));
-                    if let Some(v) = value {
-                        write(&mut words, p, &v);
-                    }
-                }
-            }
-            uniforms.push(sp::UniformData { group, binding: *binding, words });
-        }
-    }
+    let uniforms = constants(e, &r.translated, frame, object, &m)?;
     // Blend shape frames in the package's (channel, frame) order.
     let skin = deformation.map(|d| {
         let shapes = data.skin.as_ref().map_or(&[][..], |s| &s.shapes[..]);
@@ -655,6 +644,32 @@ pub(crate) fn draw(
         sp::SkinPose { palette: d.palette.clone(), morphs: d.frames.iter().filter_map(|&(c, f, w)| Some(((first.get(c)? + f) as u32, w))).collect() }
     });
     Ok(Some(ProgramSpec { package: r.package.clone(), uniforms, textures: r.textures.clone(), samplers: r.samplers.clone(), state: r.state.clone(), queue: r.queue, skin }))
+}
+
+
+fn constants(e: &Engine, t: &Translated, frame: &Frame, object: Mat4, m: &MaterialData) -> Result<Vec<sp::UniformData>> {
+    // Constants, per draw and frame.
+    let gfx = e.gfx()?;
+    let sizes = |id: i32| gfx.textures.get(&id).map(|p| (p.width, p.height));
+    let probe = gfx.indirect.probe_with_radiance(frame.ambient,frame.radiance,object.w_axis.truncate(),frame.scene);
+    let mut uniforms = Vec::new();
+    for (group, sub, tr) in [(0u32, &t.vs, &t.vertex), (1, &t.ps, &t.fragment)] {
+        for b in &tr.bindings {
+            let Binding::Uniform { slot, binding, size } = b else { continue };
+            let mut words = vec![0u32; *size as usize * 4];
+            if let Some(cb) = sub.buffers.iter().find(|c| c.slot == *slot) {
+                for p in &cb.params {
+                    let debug = if p.name == "_Color" {gfx.indirect.inspect().map(Value::V)}else{None};
+                    let value = debug.or_else(|| builtin(&p.name, frame, object, &probe)).or_else(|| property(&p.name, m, &gfx, frame.linear, &sizes));
+                    if let Some(v) = value {
+                        write(&mut words, p, &v);
+                    }
+                }
+            }
+            uniforms.push(sp::UniformData { group, binding: *binding, words });
+        }
+    }
+    Ok(uniforms)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -670,17 +685,22 @@ fn resolve(
     submesh: usize,
     deformed: bool,
     receive_shadows: bool,
+    sky_pass: Option<usize>,
 ) -> Result<Option<Resolved>> {
     let Some(shader_id) = m.shader else { return Ok(None) };
     let mut keywords: BTreeSet<String> = m.keywords.iter().cloned().collect();
     keywords.extend(e.gfx()?.global_keywords.iter().cloned());
-    keywords.insert("DIRECTIONAL".into());
-    keywords.insert("LIGHTPROBE_SH".into());
+    if sky_pass.is_none() {
+        keywords.insert("DIRECTIONAL".into());
+        keywords.insert("LIGHTPROBE_SH".into());
+    } else if !frame.linear {
+        keywords.insert("UNITY_COLORSPACE_GAMMA".into());
+    }
     if frame.shadows.is_some() && receive_shadows {
         keywords.insert("SHADOWS_SCREEN".into());
     }
-    let Some(t) = programs.translate(e, shader_id, &keywords) else { return Ok(None) };
-    let Some(sub) = data.submeshes.get(submesh) else { return Ok(None) };
+    let Some(t) = programs.translate(e, shader_id, &keywords, sky_pass) else { return Ok(None) };
+    let Some(sub) = data.submeshes.get(if sky_pass.is_some() { 0 } else { submesh }) else { return Ok(None) };
     ensure!(sub.topology == 0, "program draws need triangle submeshes");
     // Package: one tight stream per vertex input, the submesh indices.
     let pkey = (mesh_id, data.revision, submesh, deformed, shader_id, keywords.iter().cloned().collect::<Vec<_>>());
@@ -775,7 +795,7 @@ fn resolve(
             let bindings = layouts(&t.vertex, 0).chain(layouts(&t.fragment, 1)).collect();
             let package = ProgramPackage { vertex: t.vertex.wgsl.clone(), fragment: t.fragment.wgsl.clone(), streams, indices, vertex_count: n as u32, bindings, skin };
             let glb = sp::encode_package(&package, &bin)?;
-            let id = 0x6100_0000u32 ^ ((mesh_id as u32).wrapping_mul(31).wrapping_add(submesh as u32) & 0x007f_ffff) ^ (u32::from(deformed) << 23);
+            let id = if let Some(pass) = sky_pass { 0x6300_0000 + pass as u32 } else { 0x6100_0000u32 ^ ((mesh_id as u32).wrapping_mul(31).wrapping_add(submesh as u32) & 0x007f_ffff) ^ (u32::from(deformed) << 23) };
             let path = match host.upload_model(client, id, &glb) {
                 Ok(p) => p.relative().to_owned(),
                 // The host's per-frame upload budget: retry next frame.
@@ -797,7 +817,11 @@ fn resolve(
             texture_ids.push((param.name.clone(), resolved));
             let id = resolved.map(|(id, _)| id);
             let image = match id {
-                Some(id) => match programs.texture(e, host, client, id)? {
+                Some(id) => match if tr.bindings.iter().any(|b| matches!(b, Binding::Texture { slot: s, dim: TextureDim::Cube, .. } if *s == slot)) {
+                    programs.cube(e, host, client, id)?
+                } else {
+                    programs.texture(e, host, client, id)?
+                } {
                     Upload::Ready(path) => Some(path),
                     Upload::Later => return Ok(None),
                     Upload::None => None,

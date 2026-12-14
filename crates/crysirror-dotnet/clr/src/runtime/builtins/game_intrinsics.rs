@@ -15,6 +15,11 @@ pub(super) fn call(
     if sig.explicit_this || sig.calling_convention != 0 || sig.sentinel.is_some() {
         return dispatch_intrinsics::unbound_game_method(vm, e, args, key);
     }
+    if key.type_name == "System.Runtime.InteropServices.Marshal"
+        && matches!(e.name.as_str(), "GetFunctionPointerForDelegate" | "GetDelegateForFunctionPointer")
+        && let Some(result) = vm.native_callback_call(e,args) {
+        return result;
+    }
     if let Some(result) = linked_list::call(vm,e,args,key) { return result; }
     if let Some(result) = crate::runtime::game_network::call(vm, e, args, key) {
         return result;
@@ -76,7 +81,7 @@ pub(super) fn call(
                 return result;
             }
         }
-        "System.TimeSpan" => {
+        "System.TimeSpan" | "System.DateOnly" | "System.TimeOnly" => {
             if let Some(result) = vm.time_call(e, args) {
                 return result;
             }
@@ -260,6 +265,8 @@ pub(super) fn call(
         ("System.Text.Unicode.Utf8", "FromUtf16" | "ToUtf16" | "IsValid", false, _, _)
             if let Some(result) = vm.text_primitives_call(e, args) => result,
         ("System.HashCode" | "System.Text.Ascii", _, _, _, _) => vm.modern_call(e, args),
+        ("System.String", ".ctor", true, [Ptr(t)] | [Ptr(t), I4, I4], Void)
+            if **t == Char => vm.string_call(e, args, key),
         ("System.String", "Format", false, _, String) if sig.generic_arity == 0 => {
             vm.modern_call(e, args)
         }

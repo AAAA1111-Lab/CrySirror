@@ -13,6 +13,7 @@ pub mod host_fs;
 use host_fs::HostEntry;
 use file_data::FileData;
 mod text_stream;
+mod span_stream;
 #[cfg(test)]
 mod dev32_tests;
 
@@ -652,6 +653,24 @@ impl Runtime {
                 Err(err) => return Some(Err(err.into())),
             };
             if actual.is_builtin() {
+                if matches!(e.name.as_str(), "Read" | "Write" | "ReadExactly" | "ReadAtLeast")
+                    && matches!(name.as_str(), "System.IO.Stream" | "System.IO.MemoryStream" | "System.IO.FileStream")
+                    && matches!(e.signature.params.first(), Some(TypeSig::GenericInst { .. }))
+                    && matches!(self.base_type_name(&actual).as_deref(), Ok(
+                        "System.IO.MemoryStream" | "System.IO.FileStream"
+                        | "System.IO.UnmanagedMemoryStreamWrapper" | "UnityClr.ManifestResourceStream"
+                    ))
+                {
+                    return Some(self.io_span_transfer(object, e, args));
+                }
+                if e.name == "ReadExactly" && name == "System.IO.Stream"
+                    && matches!(self.base_type_name(&actual).as_deref(), Ok(
+                        "System.IO.MemoryStream" | "System.IO.FileStream"
+                        | "System.IO.UnmanagedMemoryStreamWrapper" | "UnityClr.ManifestResourceStream"
+                    ))
+                {
+                    return Some(self.io_read_exactly(object, e, args));
+                }
                 match self.base_type_name(&actual).as_deref() {
                     Ok("System.IO.MemoryStream" | "System.IO.UnmanagedMemoryStreamWrapper") => {
                         return Some(self.memory_stream_call(e, args, object))
@@ -735,15 +754,72 @@ impl Runtime {
             elements: elements.into(),
         })
     }
-    fn io_byte_array(&mut self, bytes: Vec<u8>) -> Result<ObjectRef> {
-        self.io_array(
-            TypeHandle::builtin(5),
-            bytes
-                .into_iter()
-                .map(|b| Value::I32(i32::from(b)))
-                .collect(),
-        )
+    // Stream.ReadExactly(byte[], int, int) for intrinsic streams. On EOF,
+    // bytes already read remain visible and the stream is not rewound.
+    fn io_read_exactly(&mut self, stream: ObjectRef, e: &ExternalMethod, args: &[Value])
+        -> VmResult<Option<Value>>
+    {
+        if args.len() != 4 || e.signature.return_type != TypeSig::Void
+            || e.signature.generic_arity != 0 || e.signature.explicit_this
+            || e.signature.sentinel.is_some() || e.signature.params != [
+                TypeSig::SzArray(Box::new(TypeSig::U1)), TypeSig::I4, TypeSig::I4,
+            ]
+        {
+            return Err(unsupported(e));
+        }
+        if args[1].is_null() {
+            return Err(self.completion_parameter_error("System.ArgumentNullException", "buffer"));
+        }
+        let len = self.io_byte_elements(&args[1])?.len();
+        let offset = args[2].as_i32()?;
+        let count = args[3].as_i32()?;
+        if offset < 0 {
+            return Err(self.completion_parameter_error("System.ArgumentOutOfRangeException", "offset"));
+        }
+        if count < 0 || offset as usize + count as usize > len {
+            return Err(self.completion_parameter_error("System.ArgumentOutOfRangeException", "count"));
+        }
+        let buffer = args[1].as_object()?;
+        // Preserve memmove semantics when the destination is GetBuffer().
+        let stream_type = self.object_type_data(self.heap.get(stream)?);
+        let alias = self.base_type_name(&stream_type)? == "System.IO.MemoryStream"
+            && self.io_memory_state(stream)?.buffer == buffer;
+        let mut done = 0;
+        while done < count as usize {
+            let remaining = count as usize - done;
+            let block = self.io_stream_read(stream, if alias { remaining } else { remaining.min(65536) })?;
+            if block.is_empty() {
+                return Err(managed("System.IO.EndOfStreamException", "Unable to read beyond the end of the stream.").into());
+            }
+            self.io_write_array(buffer, offset as usize + done, &block)?;
+            done += block.len();
+        }
+        Ok(None)
     }
+
+    fn io_byte_array(&mut self, bytes: Vec<u8>) -> Result<ObjectRef> {
+        self.new_byte_array(bytes)
+    }
+
+    // Preserve the backing array identity (including publicly exposed buffers).
+    // Zero only the newly visible range, without a second gap-sized allocation.
+    fn io_zero_range(&mut self, buffer: ObjectRef, start: usize, end: usize) -> Result<()> {
+        let ObjectData::Array { elements, .. } = self.heap.get_mut(buffer)? else {
+            return Err(argument("expected a byte array"));
+        };
+        if start > end || end > elements.len() {
+            return Err(argument("stream range exceeds buffer"));
+        }
+        if let Some(raw) = elements.bytes_mut() {
+            raw[start..end].fill(0);
+        } else {
+            for i in start..end {
+                elements.set(i, Value::I32(0))?;
+            }
+        }
+        Ok(())
+    }
+
     pub(in crate::runtime) fn io_bytes(&self, value: &Value) -> Result<Vec<u8>> {
         if matches!(value, Value::Null) {
             return Err(null_argument("buffer is null"));
@@ -1294,7 +1370,7 @@ impl Runtime {
                     if !matches!(line, Value::Null) {
                         units.extend(self.string_value(&line)?);
                     }
-                    if cfg!(windows) {
+                    if crate::runtime::environment::newline(self) == "\r\n" {
                         units.push(13);
                     }
                     units.push(10);
@@ -1755,7 +1831,7 @@ impl Runtime {
                 .min(i32::MAX as usize)
         };
         self.heap.check_array_allocation_for_type(&TypeHandle::builtin(5), capacity, 1, &Value::I32(0))?;
-        let previous = self.io_bytes(&Value::Object(state.buffer))?;
+        let previous = self.io_byte_elements(&Value::Object(state.buffer))?;
         let mut bytes = Vec::new();
         bytes.try_reserve_exact(capacity).map_err(|_| {
             managed(
@@ -1764,7 +1840,13 @@ impl Runtime {
             )
         })?;
         bytes.resize(capacity, 0);
-        bytes[..state.length].copy_from_slice(&previous[..state.length]);
+        if let Some(raw) = previous.bytes() {
+            bytes[..state.length].copy_from_slice(&raw[..state.length]);
+        } else {
+            for (b, value) in bytes.iter_mut().zip(previous.iter()).take(state.length) {
+                *b = value.as_i32()? as u8;
+            }
+        }
         state.buffer = self.io_byte_array(bytes)?;
         state.capacity = capacity;
         Ok(())
@@ -1838,7 +1920,7 @@ impl Runtime {
             ("get_CanWrite", 1) => return Ok(boolean(state.open && state.writable)),
             ("get_CanTimeout", 1) => return Ok(boolean(false)),
             ("ToArray", 1) => {
-                let bytes = self.io_bytes(&Value::Object(state.buffer))?;
+                let buffer = Value::Object(state.buffer);
                 let actual = self.object_type_data(self.heap.get(object)?);
                 let data =
                     if self.base_type_name(&actual)? == "System.IO.UnmanagedMemoryStreamWrapper" {
@@ -1847,18 +1929,47 @@ impl Runtime {
                         }
                         // CLR wrapper reads from the current position into a
                         // Length-sized zeroed array; it does not rewind the stream.
-                        let mut data = vec![0; state.length - state.origin];
                         let count = state.length.saturating_sub(state.position);
+                        let mut data = self.io_byte_range(&buffer, state.position.min(state.length), count)?;
+                        data.resize(state.length - state.origin, 0);
                         if count != 0 {
-                            data[..count].copy_from_slice(&bytes[state.position..state.length]);
                             state.position += count;
                             self.io_save_memory(object, &state)?;
                         }
                         data
                     } else {
-                        bytes[state.origin..state.length].to_vec()
+                        self.io_byte_range(&buffer, state.origin, state.length - state.origin)?
                     };
                 return Ok(Some(Value::Object(self.io_byte_array(data)?)));
+            }
+            // Visibility and the segment extent survive Close. Position
+            // and spare capacity are deliberately excluded from the slice.
+            ("TryGetBuffer", 2) => {
+                let ([TypeSig::ByRef(inner)], Value::ByRef(output)) =
+                    (e.signature.params.as_slice(), &args[1])
+                else {
+                    return Err(unsupported(e));
+                };
+                if e.signature.return_type != TypeSig::Bool || e.signature.generic_arity != 0
+                    || e.signature.explicit_this || e.signature.sentinel.is_some()
+                    || e.signature.calling_convention != 0
+                {
+                    return Err(unsupported(e));
+                }
+                let ty = self.resolve_sig(e.assembly, inner, &e.owner.generic_args, &e.method_args)?;
+                if !ty.is_builtin() || self.base_type_name(&ty)? != "System.ArraySegment`1"
+                    || ty.generic_args != [TypeHandle::builtin(5)]
+                {
+                    return Err(unsupported(e));
+                }
+                let segment = if state.exposed {
+                    self.array_segment_view(&ty, state.buffer, state.origin as i32,
+                        (state.length - state.origin) as i32)?
+                } else {
+                    self.default_value(&ty)?
+                };
+                self.write_byref(output, segment)?;
+                return Ok(boolean(state.exposed));
             }
             ("GetBuffer", 1) => {
                 if !state.exposed {
@@ -1934,11 +2045,7 @@ impl Runtime {
                 let length = length as usize + state.origin;
                 self.io_memory_capacity(&mut state, length, false)?;
                 if length > state.length {
-                    self.io_write_array(
-                        state.buffer,
-                        state.length,
-                        &vec![0; length - state.length],
-                    )?;
+                    self.io_zero_range(state.buffer, state.length, length)?;
                 }
                 state.length = length;
                 state.position = state.position.min(length);
@@ -1972,8 +2079,8 @@ impl Runtime {
                 if matches!(args[1], Value::Null) {
                     return Err(null_argument("destination is null").into());
                 }
-                let bytes = self.io_bytes(&Value::Object(state.buffer))?;
-                self.io_stream_write(args[1].as_object()?, &bytes[state.origin..state.length])?;
+                let bytes = self.io_byte_range(&Value::Object(state.buffer), state.origin, state.length - state.origin)?;
+                self.io_stream_write(args[1].as_object()?, &bytes)?;
                 Ok(None)
             }
             ("CopyTo", 2 | 3) => self.io_copy_stream(object, e, args),
@@ -2116,6 +2223,20 @@ impl Runtime {
             }
             ("Read", 4) => {
                 let (buffer, offset, count) = self.io_buffer_range(&args[1], &args[2], &args[3])?;
+                // Use the checked byte[] slice directly for intrinsic file
+                // streams. FileData cannot re-enter the managed runtime.
+                let domain = &mut **self;
+                if let ObjectData::Array { elements, .. } = domain.heap.get_mut(buffer)?
+                    && let Some(raw) = elements.bytes_mut()
+                {
+                    let f = domain.io_state.files.get_mut(&object).ok_or_else(disposed)?;
+                    if f.access & 1 == 0 {
+                        return Err(not_supported("stream is not readable").into());
+                    }
+                    let n = f.file.read(&mut raw[offset..offset + count])
+                        .map_err(|err| io_error(err, Some(&f.path)))?;
+                    return Ok(Some(Value::I32(n as i32)));
+                }
                 let bytes = self.io_stream_read(object, count)?;
                 self.io_write_array(buffer, offset, &bytes)?;
                 Ok(Some(Value::I32(bytes.len() as i32)))
@@ -2209,7 +2330,7 @@ impl Runtime {
             .map_err(|err| io_error(err, Some(&f.path)))
             .map(|n| n as i64)
     }
-    pub(in crate::runtime) fn io_stream_read(&mut self, object: ObjectRef, count: usize) -> Result<Vec<u8>> {
+    pub fn io_stream_read(&mut self, object: ObjectRef, count: usize) -> Result<Vec<u8>> {
         let actual = self.object_type_data(self.heap.get(object)?);
         if !actual.is_builtin() {
             return Err(Error::Unsupported(
@@ -2257,7 +2378,7 @@ impl Runtime {
             )),
         }
     }
-    pub(in crate::runtime) fn io_stream_write(
+    pub fn io_stream_write(
         &mut self,
         object: ObjectRef,
         bytes: &[u8],
@@ -2287,11 +2408,7 @@ impl Runtime {
                     .ok_or_else(|| managed("System.IO.IOException", "stream length overflow"))?;
                 self.io_memory_capacity(&mut state, end, false)?;
                 if state.position > state.length {
-                    self.io_write_array(
-                        state.buffer,
-                        state.length,
-                        &vec![0; state.position - state.length],
-                    )?;
+                    self.io_zero_range(state.buffer, state.length, state.position)?;
                 }
                 self.io_write_array(state.buffer, state.position, bytes)?;
                 state.position = end;

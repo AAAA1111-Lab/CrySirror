@@ -100,26 +100,27 @@ fn initialize(vm: &mut Runtime, c: &Callback) -> Result<()> {
     Ok(())
 }
 
-impl Session {
-    pub fn start(vm: &mut Runtime, setup: Setup, callbacks: &[Callback], now: u64) -> Result<Self> {
-        let mut files = Files::new(setup.storage.clone(), &setup.data_dir, setup.registry);
-        let managers_index = files.player_file("globalgamemanagers")?;
-        let (tags, layers, sorting_layers) = tag_manager(&files.files[managers_index].file);
-        let resources = {
-            let f = &files.files[managers_index].file;
-            match f.objects.iter().find(|o| o.class_id == class_id::RESOURCE_MANAGER) {
-                Some(info) => crate::classes::resource_container_64(&f.bytes(info)?)?
-                    .into_iter()
-                    .map(|(n, p)| (n.to_ascii_lowercase(), p))
-                    .collect(),
-                None => Vec::new(),
-            }
-        };
-        let clock = Clock::from_player(&files, managers_index)?;
-        let quality = bind::quality::Quality::from_player(&files, managers_index)?;
-        let nav_settings = bind::nav_settings::Settings::load(&files, managers_index)?;
-        let input = bind::runtime::InputState::load(&files, managers_index)?;
-        let engine = Arc::new(Engine {
+/// Serialized manager state is separate from engine construction so binding
+/// tests can use a completely empty domain with no player files or callbacks.
+#[derive(Default)]
+struct Managers {
+    tags: Vec<String>,
+    layers: Vec<String>,
+    sorting_layers: Vec<(String, u32)>,
+    resources: Vec<(String, crate::PPtr)>,
+    resource_file: Option<usize>,
+    clock: Clock,
+    quality: bind::quality::Quality,
+    nav_settings: bind::nav_settings::Settings,
+    input: bind::runtime::InputState,
+    vfx: bind::vfx::spawner::Manager,
+}
+
+impl Managers {
+    fn into_engine(self, setup: Setup, files: Files) -> Shared {
+        let Self { tags, layers, sorting_layers, resources, resource_file,
+            clock, quality, nav_settings, input, vfx } = self;
+        Arc::new(Engine {
             world: Mutex::new(World::new()),
             files: Mutex::new(files),
             layouts: Default::default(),
@@ -146,7 +147,7 @@ impl Session {
             scene_requests: Mutex::new(Vec::new()),
             bundles: Mutex::new(bind::assets::Bundles {
                 resources,
-                resource_file: Some(managers_index),
+                resource_file,
                 ..Default::default()
             }),
             storage: setup.storage,
@@ -160,6 +161,7 @@ impl Session {
             command_buffers: Default::default(),
             animators: Default::default(),
             nav_settings: Mutex::new(nav_settings),
+            vfx: Mutex::new(vfx),
             captures: Mutex::default(),
             probes: Default::default(),
             font_engine: Default::default(),
@@ -172,7 +174,65 @@ impl Session {
             particles: Default::default(),
             attachments: Default::default(),
             audio: Mutex::new(bind::audio::Audio::new()),
-        });
+            video: Default::default(),
+        })
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn empty_engine(version: &str, canvas: [u32; 2]) -> Shared {
+    use crysirror_core::path::{Mount, VfsPath};
+    struct Empty;
+    impl ClientStorage for Empty {
+        fn read(&self, _: &VfsPath) -> crysirror_core::Result<Vec<u8>> {
+            Err(crysirror_core::Error::NotFound)
+        }
+        fn write_atomic(&self, _: &VfsPath, _: &[u8]) -> crysirror_core::Result<()> {
+            Err(crysirror_core::Error::ReadOnly)
+        }
+        fn remove(&self, _: &VfsPath) -> crysirror_core::Result<()> {
+            Err(crysirror_core::Error::ReadOnly)
+        }
+        fn list(&self, _: Mount, _: &str) -> crysirror_core::Result<Vec<String>> {
+            Ok(vec![])
+        }
+    }
+    let setup = Setup {
+        storage: Arc::new(Empty), data_dir: String::new(), registry: TreeRegistry::default(),
+        build_scenes: vec![], unity_version: version.into(), canvas, log: vec![],
+        identity: crate::player_settings::ApplicationInfo {
+            product: String::new(), company: String::new(), version: None,
+            cloud_project: None, build_guid: None, pro_build: None,
+        },
+    };
+    let files = Files::new(setup.storage.clone(), "", TreeRegistry::default());
+    Managers::default().into_engine(setup, files)
+}
+
+impl Session {
+    pub fn start(vm: &mut Runtime, mut setup: Setup, callbacks: &[Callback], now: u64) -> Result<Self> {
+        let mut files = Files::new(setup.storage.clone(), &setup.data_dir, std::mem::take(&mut setup.registry));
+        let managers_index = files.player_file("globalgamemanagers")?;
+        let (tags, layers, sorting_layers) = tag_manager(&files.files[managers_index].file);
+        let resources = {
+            let f = &files.files[managers_index].file;
+            match f.objects.iter().find(|o| o.class_id == class_id::RESOURCE_MANAGER) {
+                Some(info) => crate::classes::resource_container_64(&f.bytes(info)?)?
+                    .into_iter()
+                    .map(|(n, p)| (n.to_ascii_lowercase(), p))
+                    .collect(),
+                None => Vec::new(),
+            }
+        };
+        let clock = Clock::from_player(&files, managers_index)?;
+        let quality = bind::quality::Quality::from_player(&files, managers_index)?;
+        let nav_settings = bind::nav_settings::Settings::load(&files, managers_index)?;
+        let input = bind::runtime::InputState::load(&files, managers_index)?;
+        let vfx = bind::vfx::spawner::Manager::load(&files, managers_index)?;
+        let engine = Managers {
+            tags, layers, sorting_layers, resources, resource_file: Some(managers_index),
+            clock, quality, nav_settings, input, vfx,
+        }.into_engine(setup, files);
         bind::install(vm, &engine);
         let missing = std::env::var_os("CRYSIRROR_UNITY_ICALL_REPORT");
         let inventory = std::env::var_os("CRYSIRROR_UNITY_ICALL_MATRIX");
@@ -201,7 +261,10 @@ impl Session {
         let e = &*self.engine;
         {
             let mut c = e.clock.lock().map_err(|_| host("clock"))?;
-            c.advance_frame(now.saturating_sub(self.previous), now.saturating_sub(self.started));
+            let elapsed = now.saturating_sub(self.previous);
+            let step = if c.frame == 0 && elapsed == 0 { 16 } else { elapsed };
+            let realtime = now.saturating_sub(self.started).max(if c.frame == 0 { step } else { 0 });
+            c.advance_frame(step, realtime);
         }
         if e.clock()?.frame > 1 {
             bind::collections::expire_temp(e, vm)?;
@@ -244,20 +307,23 @@ impl Session {
         if super::render::draw_report().is_some() {
             for sky in &frame.skyboxes {
                 report.push_str(&format!(
-                    "Skybox pending camera={} material={} triangles={} gamma={} sky_textures={:?} cirrus_texture={:?}\n",
+                    "Skybox input camera={} material={} triangles={} gamma={} sky_textures={:?} cirrus_texture={:?}\n",
                     sky.camera, sky.material, sky.geometry.len(), sky.gamma, sky.sky_textures, sky.cirrus_texture,
                 ));
             }
         }
         bind::probes::present(e, host, client)?;
         bind::capture::present(e, vm, host, client)?;
-        if let Some(view) = self.static_world.sync(e, vm, host, client, frame.size)? {
+        if let Some(view) = self.static_world.sync(e, vm, host, client, frame.size, &frame.skyboxes)? {
             const WORLD_VIEW: u32 = 0x7100_0000;
             ids.push(WORLD_VIEW);
             ops.push(serde_json::json!({"op":"put","layer":{"id":WORLD_VIEW,
                 "order":[-10000,2 * view.order + 1],"rect":view.rect,"paint":{"kind":"world_view"}}}));
             if super::render::draw_report().is_some() {
-                report.push_str(&format!("WorldView camera={} static_mesh_renderers={} skinned_mesh_renderers={}\n", view.camera, view.renderers-view.skins, view.skins));
+                report.push_str(&format!("WorldView camera={} static_mesh_renderers={} skinned_mesh_renderers={} sky_passes={}\n", view.camera, view.renderers-view.skins, view.skins, view.sky_passes));
+                if let Some(env) = &self.static_world.environment {
+                    report.push_str(&format!("WorldLighting sun={} ambient={}\n", env["sun"], env["ambient"]));
+                }
             }
         }
         // VideoPlayer camera planes: a far plane draws after the camera's
@@ -330,6 +396,50 @@ impl Session {
     }
 }
 
+// Only evaluated for an explicit heap report. Count owned capacities, not
+// RSS. Field vectors are separate from the CLR heap and decoded textures.
+fn serialized_fields_report(world: &World, out: &mut String) {
+    use crate::managed::{Fields, Value as Field};
+    use super::world::Kind;
+    fn dynamic(v: &Field) -> usize {
+        match v {
+            Field::Bytes(b) => b.capacity(),
+            Field::Floats(b) => b.capacity() * size_of::<f32>(),
+            Field::String(s) => s.capacity(),
+            Field::Array(a) => a.capacity() * size_of::<Field>() + a.iter().map(dynamic).sum::<usize>(),
+            Field::Struct(f) => fields(f),
+            _ => 0,
+        }
+    }
+    fn fields(f: &Fields) -> usize {
+        f.0.capacity() * size_of::<(String, Field)>()
+            + f.0.iter().map(|(name, v)| name.capacity() + dynamic(v)).sum::<usize>()
+    }
+    let mut total = 0;
+    let mut groups = std::collections::BTreeMap::new();
+    for obj in world.objects.values() {
+        let f = match &obj.kind {
+            Kind::Asset(a) => a.fields.as_ref(),
+            Kind::Component(c) => Some(&c.fields),
+            _ => None,
+        };
+        if let Some(f) = f {
+            total += f.0.capacity() * size_of::<(String, Field)>();
+            for (name, value) in &f.0 {
+                let bytes = name.capacity() + dynamic(value);
+                total += bytes;
+                *groups.entry((obj.class, name.as_str())).or_insert(0usize) += bytes;
+            }
+        }
+    }
+    let mut rows: Vec<_> = groups.into_iter().collect();
+    rows.sort_by_key(|(_, bytes)| std::cmp::Reverse(*bytes));
+    out.push_str(&format!("serialized_field_bytes={total}\n"));
+    for ((class, name), bytes) in rows.into_iter().take(16) {
+        out.push_str(&format!("{bytes:>14} class={class} field={name}\n"));
+    }
+}
+
 /// Memory diagnostic: live managed objects by representation and type.
 fn heap_report(vm: &Runtime, e: &Engine, models: &super::render::static_world::Presentation, path: &std::path::Path) -> R<()> {
     let rows = vm.heap.census();
@@ -349,6 +459,7 @@ fn heap_report(vm: &Runtime, e: &Engine, models: &super::render::static_world::P
         .chain(gfx.mip_chains.values().flat_map(|c| c.base.iter().chain(c.published.values()).chain(c.pending.values())))
         .filter(|p| unique.insert(std::sync::Arc::as_ptr(&p.rgba)))
         .map(|p| p.rgba.capacity()).sum();
+    serialized_fields_report(&world, &mut out);
     let raw_texture_bytes: usize = gfx.mip_chains.values().map(|c| c.raw_capacity()).sum();
     out += &format!("frame={frame} active={active:?} loaded={loaded:?} objects={} textures={} rgba_bytes={rgba_bytes} raw_texture_bytes={raw_texture_bytes} model_png_bytes={}\n",
         world.objects.len(), unique.len(), models.encoded_bytes());
@@ -428,4 +539,58 @@ pub(crate) fn texture_path(e: &Engine, host: &mut dyn crysirror_core::service::H
     }
     g.retired_uploads.remove(&path);
     Ok(Some(path))
+}
+
+/// Inspect framework declarations without loading a scene, application DLL,
+/// streaming asset, startup hook, storage root or desktop player.
+#[cfg(test)]
+#[test]
+#[ignore = "Requires UNITY_MODULES_2017/2018/2019 and an empty UNITY_MATRIX_DIR"]
+fn framework_icall_inventory() -> Result<()> {
+    use std::{env, fs, path::PathBuf};
+    let output = PathBuf::from(env::var_os("UNITY_MATRIX_DIR").context("UNITY_MATRIX_DIR")?);
+    fs::create_dir_all(&output)?;
+    for (version, total) in [("2017.4.24f1", 6118), ("2018.2.21f1", 6449), ("2019.4.9f1", 7679)] {
+        let key = format!("UNITY_MODULES_{}", &version[..4]);
+        let dir = PathBuf::from(env::var_os(&key).context(key)?);
+        let mut files = vec![];
+        for entry in fs::read_dir(dir)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if name.starts_with("UnityEngine.") && name.ends_with("Module.dll")
+                && entry.file_type()?.is_file() {
+                files.push(entry.path());
+            }
+        }
+        files.sort();
+        let mut vm = Runtime::with_game_config(Default::default());
+        for file in files {
+            vm.load_assembly(&fs::read(&file)?).with_context(|| file.display().to_string())?;
+        }
+        let e = empty_engine(version, [640, 480]);
+        // These four services are installed before Session::start in the
+        // player. Use the empty world's storage and scene table here too.
+        crate::player_prefs::install(&mut vm, e.storage.clone(), "Harness", "Inventory")?;
+        crate::player_paths::install(&mut vm, "Harness_Data", e.storage.clone());
+        crate::burst::install(&mut vm);
+        crate::scene_utility::install(&mut vm, e.build_scenes.clone());
+        bind::install(&mut vm, &e);
+        let matrix = output.join(format!("{version}.tsv"));
+        let missing = output.join(format!("{version}.missing"));
+        anyhow::ensure!(!matrix.exists() && !missing.exists(), "use a fresh matrix directory");
+        icall_report(&vm, Some(&missing), Some(&matrix))?;
+        let data = fs::read_to_string(matrix)?;
+        let count = data.lines().skip(1).count();
+        let unresolved = data.lines().filter(|l| l.ends_with("\tunbound")).count();
+        eprintln!("{version} declarations {count}, unbound {unresolved}");
+        assert_eq!(count, total, "different framework inventory");
+        let remaining = fs::read_to_string(missing)?;
+        for owner in ["UnityEngine.GUIElement", "UnityEngine.GUILayer", "UnityEngine.GUIText",
+                      "UnityEngine.GUITexture", "UnityEngine.VFX.VFXEventAttribute",
+                      "UnityEngine.VFX.VisualEffectAsset"] {
+            assert!(!remaining.contains(&format!("{owner}::")), "{version} missing {owner}");
+        }
+    }
+    Ok(())
 }

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-// Narrow SPU interpreter for the original tiled BrightPass subroutine only.
+// Shared bounded SPU fixture interpreter. Entry points and ranges are caller supplied.
 // The generated instructions are temporary test data, never distributed.
 #include <array>
 
@@ -32,16 +32,31 @@ static std::array<int,5> I[ND_INSTRUCTIONS_LIMIT/4];
 #endif
 static void run(int st){
  pc=st;for(int steps=0;pc!=ND_STOP && ++steps<3000000;){
+#ifdef ND_SPU_INTERCEPT
+  if (ND_SPU_INTERCEPT()) continue;
+#endif
   if(pc<ND_START||pc>=ND_END){fprintf(stderr,"unhandled pc %x after %d\n",pc,steps);exit(2);}
   int *ins=I[pc/4].data(),op=ins[0],a=ins[1],b=ins[2],c=ins[3],d=ins[4],next=pc+4;V &out=r[a&127];V B=r[b&127],C=r[c&127],D=r[d&127];Q val=0;
   auto by=[](V xx,int j){return (xx.w[j/4]>>(24-(j%4)*8))&255;};
   switch(op){
-  case OP_nop:case OP_lnop:case OP_hbr:case OP_hbrr:break;
+  case OP_cbd:{U off=(U(b)+C.w[0])&15;for(U j=0;j<16;j++)val=val<<8|(j==off?3:j+16);out=pack(val);break;}
+  case OP_chd:{U off=(U(b)+C.w[0])&14;for(U j=0;j<16;j++)val=val<<8|(j>=off&&j<off+2?j-off+2:j+16);out=pack(val);break;}
+  case OP_orx:out={{B.w[0]|B.w[1]|B.w[2]|B.w[3],0,0,0}};break;
+  case OP_biz:if(!out.w[0])next=(B.w[0]&0xfffffffc)-0x4000;break;
+  case OP_binz:if(out.w[0])next=(B.w[0]&0xfffffffc)-0x4000;break;
+  case OP_hbrp: case OP_nop:case OP_lnop:case OP_hbr:case OP_hbrr:break;
   // Word-insertion shuffle mask and halfword branches (SPU ParticleSort).
   case OP_cwd:case OP_cwx:{U off=((op==OP_cwd?U(b):B.w[0])+C.w[0])&12;
     for(U j=0;j<16;j++)val=(val<<8)|(j>=off&&j<off+4?j-off:j+16);
     out=pack(val);break;}
   case OP_brhz:if(!(out.w[0]&65535))next=b;break;case OP_brhnz:if(out.w[0]&65535)next=b;break;
+  case OP_bisl:next=(B.w[0]&0xfffffffc)-0x4000;out={{U(0x4000+pc+4),0,0,0}};break;
+  case OP_cdd:{U off=(U(b)+C.w[0])&8;for(U j=0;j<16;j++)val=(val<<8)|(j>=off&&j<off+8?j-off:j+16);out=pack(val);break;}
+  case OP_cntb:for(int j=0;j<16;j++)val=(val<<8)|__builtin_popcount(by(B,j));out=pack(val);break;
+  case OP_gbb:for(int j=0;j<16;j++)val=val<<1|(by(B,j)&1);out={{U(val),0,0,0}};break;
+  case OP_clgtbi:for(int j=0;j<16;j++)val=(val<<8)|(by(B,j)>U(c&255)?255:0);out=pack(val);break;
+  case OP_rotqmby:{U n=((-C.w[0])&31)*8;out=pack(n>=128?0:q(B)>>n);}break;
+  case OP_shlqby:{U n=(C.w[0]&31)*8;out=pack(n>=128?0:q(B)<<n);}break;
   case OP_brsl:out={{U(0x4000+pc+4),0,0,0}};next=b;break;
   case OP_stopd:fprintf(stderr,"original SPU assertion %x\n",pc);exit(2);
   case OP_lqa:out=mem(b);break;
@@ -59,6 +74,9 @@ static void run(int st){
   case OP_gb:for(int j=0;j<4;j++)val=val<<1|(B.w[j]&1);out={{U(val),0,0,0}};break;
   case OP_sumb:for(int j=0;j<4;j++){U sb=0,sc=0;for(int k=j*4;k<j*4+4;k++){sb+=by(B,k);sc+=by(C,k);}out.w[j]=sc<<16|sb;}break;
   default:for(int j=0;j<4;j++){U x=B.w[j],y=C.w[j],z=D.w[j],v=0;float fx=f(x),fy=f(y),fz=f(z);switch(op){
+   case OP_mpyhhu:v=(x>>16)*(y>>16);break;case OP_mpyui:v=(x&65535)*(c&65535);break;
+   case OP_xshw:v=U(S(int16_t(x)));break;case OP_clgt:v=x>y?~0u:0;break;case OP_xorbi:v=x^((U(c)&255u)*0x01010101u);break;
+   case OP_frsqest:v=F(fx!=0?1.f/std::sqrt(std::abs(fx)):0);break;
    case OP_xor:v=x^y;break;case OP_and:v=x&y;break;case OP_andc:v=x&~y;break;case OP_or:v=x|y;break;case OP_orc:v=x|~y;break;
    case OP_ori:v=x|U(c);break;case OP_ilh:v=U(b&65535)*0x10001u;break;
    case OP_andi:v=x&U(c);break;case OP_andhi:v=x&((U(c&65535)<<16)|(c&65535));break;case OP_iohl:v=out.w[j]|(b&65535);break;
@@ -75,7 +93,13 @@ static void run(int st){
      case OP_andbi:v=x&((U(c)&255u)*0x01010101u);break;
    case OP_orbi:v=x|((U(c)&255u)*0x01010101u);break;
      case OP_fm:v=F(fx*fy);break;case OP_fa:v=F(fx+fy);break;case OP_fs:v=F(fx-fy);break;
-   case OP_fma:v=F(std::fma(fx,fy,fz));break;case OP_fnms:v=F(std::fma(-fx,fy,fz));break;case OP_fcgt:v=fx>fy?~0u:0;break;
+   case OP_ceqhi:v=((x>>16)==(U(c)&65535)?0xffff0000:0)|((x&65535)==(U(c)&65535)?0xffff:0);break;
+   case OP_fms:v=F(std::fma(fx,fy,-fz));break;case OP_fceq:v=fx==fy?~0u:0;break;
+  case OP_mpyu:v=(x&65535)*(y&65535);break;
+  case OP_cg:v=U((x+y)<x);break;case OP_addx:v=x+y+(out.w[j]&1);break;
+  case OP_rotmai:v=U(S(x)>>std::min(unsigned((-c)&63),31U));break;
+  case OP_nor:v=~(x|y);break;case OP_nand:v=~(x&y);break;
+  case OP_clgti:v=x>U(c)?~0u:0;break;case OP_fma:v=F(std::fma(fx,fy,fz));break;case OP_fnms:v=F(std::fma(-fx,fy,fz));break;case OP_fcgt:v=fx>fy?~0u:0;break;
    case OP_frest:v=F(fx!=0?1.f/fx:0);break;case OP_fi:v=y;break;
    default:fprintf(stderr,"opcode=%d pc=%x\n",op,pc);exit(2);
   }out.w[j]=v;}break;

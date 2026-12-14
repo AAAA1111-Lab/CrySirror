@@ -7,6 +7,8 @@
 //! Textures are referenced by instance id;
 //! the player uploads changed pixels before submitting the batch.
 mod canvas_geometry;
+mod sprites;
+pub(crate) use sprites::rgba_color;
 pub(crate) mod static_world;
 pub(crate) mod skybox;
 
@@ -228,11 +230,9 @@ impl Walk<'_> {
     }
 
     fn sort_key(&mut self, canvas: i32) -> R<(i32, i32, i32, usize)> {
-        let mode = canvas_num(self.e, canvas, "m_RenderMode", 0.0) as i32;
-        // Overlay canvases draw after every camera.
-        let overlay = i32::from(mode == 0);
-        let layer = canvas_num(self.e, canvas, "m_SortingLayerID", 0.0) as i32;
-        let order = canvas_num(self.e, canvas, "m_SortingOrder", 0.0) as i32;
+        let (overlay, layer, order) = props::with_fields(self.e, canvas, |f, _| {
+            super::bind::ui::canvas_sort_key(self.e, f)
+        })?;
         self.seq += 1;
         Ok((overlay, layer, order, self.seq))
     }
@@ -261,7 +261,7 @@ fn root_canvas_go(w: &World, go: i32) -> Option<i32> {
     found
 }
 
-fn screen_camera(fields: &crate::managed::Fields) -> bool {
+pub(crate) fn screen_camera(fields: &crate::managed::Fields) -> bool {
     fields.int("m_TargetDisplay").unwrap_or(0) == 0
         && fields.pptr("m_TargetTexture").is_none_or(|p| p.is_null())
 }
@@ -269,6 +269,7 @@ fn screen_camera(fields: &crate::managed::Fields) -> bool {
 pub(crate) fn frame(e: &Engine, vm: &mut Runtime) -> R<Frame> {
     let screen = super::bind::core::screen_size(e);
 
+    super::bind::srp::run(e,vm)?;
     let mut clears = Vec::new();
     let mut skyboxes = Vec::new();
     for (order, cam) in camera::cameras(e)?.into_iter().enumerate() {
@@ -279,7 +280,8 @@ pub(crate) fn frame(e: &Engine, vm: &mut Runtime) -> R<Frame> {
             }
             continue;
         }
-        let flags = canvas_num(e, cam, "m_ClearFlags", 1.0) as i32;
+        let mut flags = canvas_num(e, cam, "m_ClearFlags", 1.0) as i32;
+        { let gfx=e.gfx()?;if gfx.srp.active{flags=if gfx.srp.submitted.sky.contains(&cam){1}else{4};} }
         if !matches!(flags, 1 | 2) {
             continue;
         }
@@ -326,6 +328,8 @@ pub(crate) fn frame(e: &Engine, vm: &mut Runtime) -> R<Frame> {
         walk.walk(g, go, 1.0, None)?;
     }
     let mut groups = walk.groups;
+    sprites::emit(e, vm, screen, &mut groups)?;
+    super::bind::legacy_gui::emit(e, vm, screen, &mut groups)?;
     groups.retain(|g| !g.parts.is_empty());
     groups.sort_by_key(|g| g.key);
     // The last IMGUI Repaint draws above every canvas.
@@ -333,6 +337,8 @@ pub(crate) fn frame(e: &Engine, vm: &mut Runtime) -> R<Frame> {
     if !gui.is_empty() {
         groups.push(Group { key: (2, 0, 0, usize::MAX), parts: gui });
     }
+    let splash = super::bind::splash::draw(e, vm, screen)?;
+    if !splash.is_empty() { groups.push(Group { key: (3,0,0,usize::MAX), parts:splash }); }
     // Immediate submissions last one frame.
     {
         let mut g = e.gfx()?;

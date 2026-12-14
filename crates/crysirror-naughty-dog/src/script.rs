@@ -100,6 +100,16 @@ impl Thread {
     /// Run until the outermost frame returns, a native suspends or the
     /// lambda is abandoned.
     pub fn run(&mut self, dc: &mut Dc, natives: &mut dyn Natives) -> Result<Outcome> {
+        self.eval(dc, natives, false)
+    }
+
+    /// A synchronous callback (PPU 0x158288), not a resumable track
+    /// (0x1594E0). CallFf recurses through the same evaluator in this mode.
+    pub(crate) fn run_immediate(&mut self, dc: &mut Dc, natives: &mut dyn Natives) -> Result<Outcome> {
+        self.eval(dc, natives, true)
+    }
+
+    fn eval(&mut self, dc: &mut Dc, natives: &mut dyn Natives, immediate: bool) -> Result<Outcome> {
         let mut steps = 0u64;
         loop {
             steps += 1;
@@ -183,7 +193,19 @@ impl Thread {
                     if crate::ss::trace_natives().is_some() {
                         eprintln!("[native result] {value:#010x} {status:?}");
                     }
-                    self.frames.last_mut().expect("frame").regs[a] = value;
+                    // 0x153618/0x15362C write a private word at args[-1]
+                    // before Call stores its result. In 0x158288 the word
+                    // is visible in r23 but is not a scheduler command.
+                    if immediate {
+                        match status {
+                            Status::Continue => {}
+                            Status::Suspend => r[ARG_BASE - 1] = 1,
+                            Status::Abort => r[ARG_BASE - 1] = 2,
+                        }
+                        r[a] = value;
+                        continue;
+                    }
+                    r[a] = value;
                     match status {
                         Status::Continue => {}
                         Status::Suspend => return Ok(Outcome::Suspended),
@@ -257,10 +279,10 @@ mod tests {
     impl Natives for Log {
         fn call(&mut self, _: &mut Dc, id: u32, args: &[u32; MAX_ARGS], argc: u32) -> Result<(u32, Status)> {
             self.0.push((id, args[..argc as usize].to_vec()));
-            Ok((7, if id == 1 { Status::Suspend } else { Status::Continue }))
+            Ok((7, match id { 1 => Status::Suspend, 2 => Status::Abort, _ => Status::Continue }))
         }
         fn lookup(&self, s: u32) -> Option<u32> {
-            [sid("n0"), sid("n1")].iter().position(|n| *n == s).map(|i| i as u32)
+            [sid("n0"), sid("n1"), sid("n2")].iter().position(|n| *n == s).map(|i| i as u32)
         }
         fn error(&mut self, m: String) {
             panic!("{m}");
@@ -270,7 +292,7 @@ mod tests {
     /// Module with one lambda: statics [n0, n1, 5]; code calls n0(5),
     /// n1(), then returns r(n0 result) + 3 via IAddImm.
     fn module(code: &[u32]) -> Vec<u8> {
-        let statics = [sid("n0"), sid("n1"), 5];
+        let statics = [sid("n0"), sid("n1"), 5, sid("n2")];
         let lam = 0x2cu32;
         let code_at = lam + 12 + 4;
         let statics_at = code_at + 4 * code.len() as u32 + 4;
@@ -282,6 +304,27 @@ mod tests {
         w[2] = size;
         w.extend_from_slice(&[4, 0x10, 0x24, 0x2c, 0x30]);
         w.iter().flat_map(|v| v.to_be_bytes()).collect()
+    }
+
+    #[test]
+    fn inline_group_callbacks_observe_native_status_but_do_not_yield() {
+        // The Shambhala opening calls wait-one-frame from for-group.
+        // Probe of 0x158288 with result 7, status 0/1/2 → 10/11/12.
+        for (index, expected) in [(0, 10), (1, 11), (3, 12)] {
+            let code = [
+                0x15000000 | index << 8, // r0 = lookup n0/n1/n2
+                0x1c020000, // r2 = native()
+                0x01030217, // r3 = r2 + r23
+                0x3b040303, // r4 = r3 + 3
+                0x00000400, // return r4
+            ];
+            let mut dc = Dc::default();
+            dc.load(sid("m"), &module(&code)).unwrap();
+            let mut t = Thread::new(&dc, dc.symbols[&sid("f")], &[]).unwrap();
+            let mut log = Log(Vec::new());
+            assert_eq!(t.run_immediate(&mut dc, &mut log).unwrap(), Outcome::Returned(expected));
+            assert_eq!(log.0.len(), 1);
+        }
     }
 
     #[test]

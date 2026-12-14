@@ -141,6 +141,8 @@ pub(crate) struct World {
     pub by_wrapper: HashMap<ObjectRef, i32>,
     pub rigidbodies: BTreeSet<i32>,
     pub physics_colliders: BTreeSet<i32>,
+    /// Animator-owned bones remain available to skinning but leave the public hierarchy.
+    pub hidden_bones: std::collections::HashMap<i32,i32>,
     /// Rigidbody2D and Collider2D components.
     pub physics_2d: BTreeSet<i32>,
     pub script_execution_order: HashMap<TypeHandle, i32>,
@@ -186,6 +188,7 @@ impl World {
             by_wrapper: HashMap::default(),
             rigidbodies: Default::default(),
             physics_colliders: Default::default(),
+            hidden_bones: Default::default(),
             physics_2d: Default::default(),
             script_execution_order: HashMap::default(),
             next_id: -2,
@@ -689,6 +692,8 @@ impl World {
         self.pending_starts.remove(&id);
         self.rigidbodies.remove(&id);
         self.physics_colliders.remove(&id);
+        self.hidden_bones.remove(&id);
+        if !self.hidden_bones.is_empty() { self.hidden_bones.retain(|_,root| *root != id); }
         self.physics_2d.remove(&id);
         self.by_wrapper.remove(&obj.wrapper.object());
         let _ = vm.set_field(obj.wrapper.object(), "m_CachedPtr", Value::NativeInt(0));

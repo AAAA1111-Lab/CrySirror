@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! XR with no device and no XR provider, as the Windows player behaves
+//! Unless the VR module activates VRTestMock, XR with no device and no XR provider, as the Windows player behaves
 //! when no VR SDK or XR plugin is loaded (2019.4 player: every XRSettings,
 //! XRDevice, Boundary and XRStats entry first reads the loaded device and
 //! falls back when it is null; XR input queries search an empty device
@@ -13,8 +13,10 @@
 //! nothing. Device lists, node states and feature queries are empty or
 //! false, and bone, hand and eye queries fail because no device data exists.
 //!
-//! Subsystems and their descriptors are created only by XR providers, of
-//! which there are none, so their instance calls fail visibly.
+//! The 2018 input subsystem is discoverable after a test provider registers a node.
+mod subsystems;
+mod tracking;
+pub(crate) use tracking::Tracking;
 use super::on;
 use crate::native::math::boolean;
 use crate::native::{Engine, R, Shared, host};
@@ -79,26 +81,9 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         on(vm, e, owner, &["TryGetDroppedFrameCount", "TryGetFramePresentCount", "TryGetGPUTimeLastFrame"], 1, true, |_, _, _| Ok(boolean(false)));
     }
 
-    // ---- InputTracking: no tracked nodes ----
-    const T: &str = "UnityEngine.XR.InputTracking";
-    on(vm, e, T, &["GetLocalPosition_Injected", "INTERNAL_CALL_GetLocalPosition"], 2, true, |e, vm, a| {
-        singleton_node(e, a[0].as_i32()?, "GetLocalPosition");
-        e.layouts.put_vec3(vm, &a[1], Vec3::ZERO)?;
-        Ok(None)
-    });
-    on(vm, e, T, &["GetLocalRotation_Injected", "INTERNAL_CALL_GetLocalRotation"], 2, true, |e, vm, a| {
-        singleton_node(e, a[0].as_i32()?, "GetLocalRotation");
-        let v = e.layouts.make(vm, "UnityEngine.Quaternion", &Quat::IDENTITY.to_array())?;
-        crate::native::math::put(vm, &a[1], v)?;
-        Ok(None)
-    });
-    on(vm, e, T, &["GetDeviceIdAtXRNode"], 1, true, |_, _, _| Ok(Some(Value::I64(-1))));
-    on(vm, e, T, &["GetDeviceIdsAtXRNode_Internal"], 2, true, |_, vm, a| { empty_list(vm, &a[1])?; Ok(None) });
-    on(vm, e, T, &["GetNodeStates_Internal", "GetNodeStatesInternal"], 1, true, |_, vm, a| { empty_list(vm, &a[0])?; Ok(None) });
-    on(vm, e, T, &["GetNodeName"], 1, true, |_, _, _| Ok(Some(Value::Null)));
-    on(vm, e, T, &["Recenter"], 0, true, |_, _, _| Ok(None));
-    on(vm, e, T, &["get_disablePositionalTracking"], 0, true, |_, _, _| Ok(boolean(false)));
-    on(vm, e, T, &["set_disablePositionalTracking"], 1, true, |_, _, _| Ok(None));
+    tracking::install(vm, e);
+    subsystems::install(vm,e);
+
 
     // ---- InputDevices: the device list is empty ----
     const I: &str = "UnityEngine.XR.InputDevices";

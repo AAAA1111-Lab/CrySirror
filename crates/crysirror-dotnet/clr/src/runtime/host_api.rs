@@ -391,6 +391,24 @@ impl Runtime {
         Ok((self.type_name(&ty)?, message, stack))
     }
 
+    /// Invoke a rooted managed delegate from a synchronous host callback.
+    /// Resolve each target through the CLR so that multicast ordering, bound
+    /// receivers, closed generics and exceptions match Delegate.Invoke.
+    pub fn call_delegate(&mut self, object: ObjectRef, args: &[Value]) -> Result<Option<Value>> {
+        self.thread_status_check()?;
+        let top = self.frames.is_empty();
+        if top {
+            self.reset_step_budget();
+        }
+        let _root = self.root(object)?;
+        let result = self.invoke_delegate_list(&Value::Object(object), args)
+            .map_err(|e| self.transport_error(e));
+        if top {
+            self.pending_exception = None;
+        }
+        result
+    }
+
     pub fn call(&mut self, method: MethodHandle, args: &[Value]) -> Result<Option<Value>> {
         self.invoke(method, args)
     }

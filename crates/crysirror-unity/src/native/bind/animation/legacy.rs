@@ -73,6 +73,8 @@ struct State {
     start: f32,
     end: f32,
     loop_frame: f32,
+    // Retain the requested range, even when edits temporarily empty the clip.
+    source_range: (f32, f32),
     clip_wrap: i32,
     wrap: i32,
     layer: i32,
@@ -136,18 +138,18 @@ fn add(
         return Err(host("Animation.AddClip requires a legacy clip"));
     }
     let (lo, hi) = clips::time_bounds(&f)?;
-    let (start, end, extra) = if let Some((first, last, loop_frame)) = frames {
+    let (first, last, extra) = if let Some((first, last, loop_frame)) = frames {
         let rate = f.float("m_SampleRate").unwrap_or(60.) as f32;
         if !rate.is_finite() || rate <= 0. || first > last {
             return Err(host("invalid legacy clip frame range"));
         }
         (
-            (first as f32 / rate).clamp(lo, hi),
-            (last as f32 / rate).clamp(lo, hi),
+            if first == i32::MIN { f32::NEG_INFINITY } else { first as f32 / rate },
+            if last == i32::MAX { f32::INFINITY } else { last as f32 / rate },
             if loop_frame { 1. / rate } else { 0. },
         )
     } else {
-        (lo, hi, 0.)
+        (f32::NEG_INFINITY, f32::INFINITY, 0.)
     };
     let ty = e.managed_type(vm, "UnityEngine.AnimationState")?;
     let wrapper = vm.new_object(&ty)?;
@@ -178,9 +180,10 @@ fn add(
             owner,
             clip,
             name,
-            start,
-            end,
+            start: first.clamp(lo, hi),
+            end: last.clamp(lo, hi),
             loop_frame: extra,
+            source_range: (first, last),
             clip_wrap: f.int("m_WrapMode").unwrap_or(0) as i32,
             wrap: 0,
             layer: 0,
@@ -284,6 +287,15 @@ fn ensure_component(e: &Engine, vm: &mut Runtime, id: i32) -> R<()> {
         }
     }
     created
+}
+pub(super) fn edited(e: &Engine, clip: i32, (lo, hi): (f32, f32)) -> R<()> {
+    let mut guard = e.animators()?;
+    guard.legacy.clips.remove(&clip);
+    for state in guard.legacy.states.values_mut().filter(|s| s.clip == clip) {
+        state.start = state.source_range.0.clamp(lo, hi);
+        state.end = state.source_range.1.clamp(lo, hi);
+    }
+    Ok(())
 }
 pub(super) fn data(e: &Engine, clip: i32) -> R<Arc<Data>> {
     if let Some(c) = e.animators()?.legacy.clips.get(&clip) {

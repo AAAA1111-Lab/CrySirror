@@ -3,7 +3,7 @@
 //! clients. It neither executes a launcher script nor extracts an archive.
 use crate::{app, input_track::InputTrack};
 pub use crysirror_launch::core::{bootstrap, bootstrap_interruptible};
-use anyhow::{bail, ensure, Context, Result};
+use anyhow::{ensure, Context, Result};
 use crysirror_runtime::Runtime;
 use crysirror_wgpu::{Gpu, RenderingPath};
 use std::{path::Path, sync::Arc};
@@ -95,6 +95,19 @@ pub fn offscreen(
         let (a,b)=v.split_once(':').context("timing range first:last")?;let (a,b)=(a.parse()?,b.parse()?);
         ensure!(a<=b && b<frames && b-a<2048,"timing range outside run or too large");Ok((a,b))
     }).transpose()?;
+    // Opt-in offline game PCM for synchronized validation recordings. Use precisely the
+    // normal desktop mixing route, but its memory-only sink, never the device/loopback.
+    // Each tick's PCM corresponds to the simulation interval ending on that tick.
+    let pcm_path=std::env::var_os("CRYSIRROR_HEADLESS_PCM_WAV").map(std::path::PathBuf::from);
+    let pcm_range=if pcm_path.is_some() {
+        let spec=std::env::var("CRYSIRROR_HEADLESS_PCM_RANGE").context("PCM requires first:last inclusive tick range")?;
+        let (lo,hi)=spec.split_once(':').context("PCM range must be first:last")?;
+        let (lo,hi)=(lo.parse::<u32>()?,hi.parse::<u32>()?);
+        ensure!(lo>0 && lo<=hi && hi<frames && hi-lo<5_625, "PCM range must be in this run and at most 90 seconds");
+        Some((lo,hi))
+    } else {None};
+    let mut pcm_sink=pcm_path.as_ref().map(|_|crate::audio::Audio::capturing());
+    let mut pcm_out:Vec<[f32;2]>=Vec::new();
     let mut profile_view=None;
     let mut profile_frames=Vec::new();
     for frame in 0..frames {
@@ -137,9 +150,28 @@ pub fn offscreen(
             }
         }
         let completion_deadline = std::time::Instant::now() + std::time::Duration::from_millis(16);
-        let step = crysirror_tasks::with_completion_deadline(completion_deadline, || match &mut core {
-            app::Core::Plain(rt) => rt.tick(dt, frame_input),
-            app::Core::Scripted(engine) => engine.frame(dt, frame_input),
+        let step = crysirror_tasks::with_completion_deadline(completion_deadline, || -> Result<()> {
+            if let Some(sink)=pcm_sink.as_mut() {
+                use crate::app::CoreHost as _;
+                core.begin_tick(sink,dt,frame_input)?;
+                let wait=std::time::Instant::now();
+                while !core.poll_tick(sink)? {
+                    ensure!(wait.elapsed()<std::time::Duration::from_secs(120),"offline game mixer did not complete");
+                    std::thread::yield_now();
+                }
+                let samples=sink.take_captured();
+                if pcm_range.is_some_and(|(a,b)|(a..=b).contains(&frame)) {
+                    ensure!(samples.len()==(dt*48) as usize,
+                        "native offline mixer produced {} samples at tick {frame}, expected {}",samples.len(),dt*48);
+                    pcm_out.extend_from_slice(&samples);
+                }
+                Ok(())
+            } else {
+                match &mut core {
+                    app::Core::Plain(rt) => rt.tick(dt, frame_input),
+                    app::Core::Scripted(engine) => engine.frame(dt, frame_input),
+                }
+            }
         });
         if let Err(error) = step {
             // Preserve the real VM frontier once, before propagating its
@@ -210,6 +242,11 @@ pub fn offscreen(
         let report=materializer.profile_report_offline()?;
         let path=output.with_extension("offscreen-timing.json");
         std::fs::write(&path,serde_json::to_vec(&serde_json::json!({"mode":"one draw per tick, offscreen, no present/readback during sample, uncapped","samples":profile_frames,"gpu_frame_us":rt.profiler.gpu_frame_samples(profile_frames.first().and_then(|v|v["profile_frame"].as_u64()).unwrap_or(0),profile_frames.last().and_then(|v|v["profile_frame"].as_u64()).unwrap_or(0)),"profile":report}))?)?;
+    }
+    if let (Some(path),Some((first,last)))=(&pcm_path,pcm_range) {
+        ensure!(pcm_out.len()==(last-first+1) as usize*768,"game ended before all requested PCM intervals were captured");
+        crate::showcase::write_wav(path,&pcm_out)?;
+        eprintln!("offline native mix: ticks={first}:{last} samples={} stereo_rate=48000 device_opened=false",pcm_out.len());
     }
     let stats = app::capture_existing(&mut materializer, rt, font, output)?;
     println!(

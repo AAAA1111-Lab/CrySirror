@@ -146,14 +146,16 @@ fn colliders(e: &Engine) -> R<Vec<Collider2>> {
         match o.class {
             61 => {
                 let h = v2(f, "m_Size", Vec2::ONE) * 0.5;
-                let corners = [Vec2::new(-h.x, -h.y), Vec2::new(h.x, -h.y), Vec2::new(h.x, h.y), Vec2::new(-h.x, h.y)];
-                let poly = ccw(corners.iter().map(|&c| to(offset + c)).collect());
-                if edge > 0.0 {
-                    for i in 0..4 {
-                        prims.push(Prim::Capsule(poly[i], poly[(i + 1) % 4], edge));
+                if h.x > 0.0 && h.y > 0.0 {
+                    let corners = [Vec2::new(-h.x, -h.y), Vec2::new(h.x, -h.y), Vec2::new(h.x, h.y), Vec2::new(-h.x, h.y)];
+                    let poly = ccw(corners.iter().map(|&c| to(offset + c)).collect());
+                    if edge > 0.0 {
+                        for i in 0..4 {
+                            prims.push(Prim::Capsule(poly[i], poly[(i + 1) % 4], edge));
+                        }
                     }
+                    prims.push(Prim::Poly(poly));
                 }
-                prims.push(Prim::Poly(poly));
             }
             58 => {
                 let r = f.float("m_Radius").unwrap_or(0.5) as f32 * scale.max_element();
@@ -310,6 +312,13 @@ fn distance(p: Vec2, prim: &Prim) -> f32 {
     match prim {
         Prim::Capsule(a, b, r) => p.distance(point_segment(p, *a, *b)) - r,
         Prim::Poly(poly) => {
+            if poly.len() <= 2 {
+                return f32::INFINITY;
+            }
+            let area: f32 = (0..poly.len()).map(|i| poly[i].perp_dot(poly[(i + 1) % poly.len()])).sum();
+            if area <= 1e-12 {
+                return f32::INFINITY;
+            }
             let edges = (0..poly.len()).map(|i| p.distance(point_segment(p, poly[i], poly[(i + 1) % poly.len()]))).fold(f32::INFINITY, f32::min);
             let inside = (0..poly.len()).all(|i| (poly[(i + 1) % poly.len()] - poly[i]).perp_dot(p - poly[i]) >= 0.0);
             if inside { -edges } else { edges }
@@ -389,7 +398,26 @@ struct Hit2 {
 fn cast(cols: &[Collider2], f: &Filter, o: Vec2, dir: Vec2, max: f32, radius: f32) -> Vec<Hit2> {
     let len = dir.length();
     if len < 1e-12 {
-        return Vec::new();
+        // Unity Physics2D.Raycast(origin, Vector2.zero) tests overlap at origin.
+        let mut hits: Vec<(f32, Hit2)> = cols
+            .iter()
+            .filter(|c| f.accepts(c) && c.prims.iter().any(|p| distance(o, p) <= radius))
+            .map(|c| {
+                (
+                    c.z,
+                    Hit2 {
+                        collider: c.id,
+                        point: o,
+                        normal: Vec2::ZERO,
+                        centroid: o,
+                        distance: 0.0,
+                        fraction: 0.0,
+                    },
+                )
+            })
+            .collect();
+        hits.sort_by(|a, b| a.0.total_cmp(&b.0));
+        return hits.into_iter().map(|(_, h)| h).collect();
     }
     let d = dir / len;
     let max = if max.is_finite() { max } else { f32::MAX };
@@ -805,7 +833,7 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         write_out(vm, &a[4], v)?;
         Ok(None)
     });
-    for (name, arity, skip) in [("INTERNAL_CALL_Internal_LinecastAll", 3usize, 0usize), ("LinecastAll_Internal_Injected", 4, 1)] {
+    for (name, arity, skip) in [("INTERNAL_CALL_Internal_LinecastAll", 3usize, 0usize), ("LinecastAll_Internal_Injected", 3, 0), ("LinecastAll_Internal_Injected", 4, 1)] {
         on(vm, e, P2, &[name], arity, true, move |e, vm, a| {
             let a = &a[skip..];
             let hits = line(e, vm, &a[0], &a[1], &a[2])?;
@@ -897,6 +925,25 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         array(e, vm, "UnityEngine.ContactPoint2D", items)
     });
     // Collider geometry edits.
+    on(vm,e,"UnityEngine.PolygonCollider2D",&["CreatePrimitive_Internal_Injected"],4,false,|e,vm,a|{
+        let id=me(e,a)?;
+        let n=a[1].as_i32()?;
+        if !(3..=65535).contains(&n){return Err(host("invalid PolygonCollider2D side count"))}
+        let scale=e.layouts.vec2(vm,&a[2])?;
+        let offset=e.layouts.vec2(vm,&a[3])?;
+        let refresh=a[4].as_i32()?!=0;
+        if !scale.is_finite() || !offset.is_finite(){return Err(host("invalid polygon coordinates"))}
+        let points=(0..n).map(|i|{
+            let angle=std::f32::consts::TAU * i as f32 / n as f32;
+            let p=offset+Vec2::new(angle.sin(),angle.cos())*scale;
+            managed::Value::Floats(p.to_array().to_vec())
+        }).collect();
+        super::props::update_fields(e,id,|f|{
+            super::props::set_field(f,"m_Points.m_Paths",managed::Value::Array(vec![managed::Value::Array(points)]));
+            super::props::set_field(f,"m_AutoRefresh",managed::Value::Bool(refresh));
+        })?;
+        Ok(None)
+    });
     on(vm, e, "UnityEngine.EdgeCollider2D", &["set_points"], 1, false, |e, vm, a| {
         let id = me(e, a)?;
         let pts = vec2_array(e, vm, &a[1])?;
@@ -1047,12 +1094,9 @@ mod tests {
     }
 }
 
-/// The 2D collider the ray's projection onto the XY plane hits first
-/// (Camera OnMouse picking on 2D colliders), honouring `mask` and
-/// `Physics2D.queriesHitTriggers`.
-pub(crate) fn first_hit(e: &Engine, origin: Vec2, direction: Vec2, distance: f32, mask: i32) -> R<Option<i32>> {
-    let filter = Filter { triggers: flag2d(e, "m_QueriesHitTriggers", true)?, mask: Some(mask as u32), depth: None };
-    let cols = colliders(e)?;
-    Ok(cast(&cols, &filter, origin, direction, distance, 0.0).first().map(|h| h.collider))
+/// A camera ray hits each collider at its own world Z. Flattening the
+/// direction first loses the distance ordering and all head-on rays.
+pub(crate) fn first_hit(e: &Engine, origin: Vec3, direction: Vec3, distance: f32, mask: i32) -> R<Option<i32>> {
+    let hits = queries::ray_intersection(e, &colliders(e)?, origin, direction, distance, mask)?;
+    Ok(hits.first().map(|h| h.collider))
 }
-

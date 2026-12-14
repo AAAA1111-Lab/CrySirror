@@ -242,6 +242,7 @@ fn motion_layers(
                 source: None,
                 blend_layer: 0,
                 additive: false,
+                joint_delta: false,
             });
         }
     };
@@ -453,6 +454,7 @@ pub fn compose(
             source: None,
             blend_layer: 0,
             additive: false,
+            joint_delta: false,
         });
     }
     layers.retain(|l| l.weight > 1e-4);

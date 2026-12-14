@@ -331,6 +331,7 @@ fn read(e: &Engine, vm: &mut Runtime, v: &M, ty: &TypeHandle, depth: usize) -> R
                 } else if let Some(elem) = vm.array_element_type(ty) {
                     match v {
                         M::Nil => Value::Null,
+                        M::Bin(b) if elem == TypeHandle::builtin(5) => Value::Object(vm.new_byte_array(b.to_vec())?),
                         M::Bin(b) => Value::Object(vm.new_array(elem, b.iter().map(|&x| Value::I32(i32::from(x))).collect())?),
                         M::Array(items) => {
                             let mut values = Vec::with_capacity(items.len());
@@ -632,11 +633,17 @@ fn write(e: &Engine, vm: &mut Runtime, out: &mut Vec<u8>, v: &Value, ty: &TypeHa
                         write(e, vm, out, &x, &elem, depth + 1)?;
                     }
                 } else if let Some(elem) = vm.array_element_type(ty) {
-                    let list = items(vm, v)?;
-                    if vm.type_name(&elem)? == "System.Byte" {
-                        let b: Vec<u8> = list.iter().map(|x| x.as_i32().unwrap_or(0) as u8).collect();
-                        w_bin(out, &b);
+                    if elem == TypeHandle::builtin(5) {
+                        let object = v.as_object()?;
+                        if let ObjectData::Array { elements, .. } = vm.heap.get(object)?
+                            && let Some(raw) = elements.bytes()
+                        {
+                            w_bin(out, raw);
+                        } else {
+                            w_bin(out, &vm.byte_array(object)?);
+                        }
                     } else {
+                        let list = items(vm, v)?;
                         w_header(out, list.len(), 0x90, 15, 0xdc, 0xdd);
                         for x in list {
                             write(e, vm, out, &x, &elem, depth + 1)?;
@@ -788,9 +795,7 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
                         let t = m.method_args.first().cloned().ok_or_else(|| host("Serialize<T> without T"))?;
                         let mut out = Vec::new();
                         write(e, vm, &mut out, &a[0], &t, 0)?;
-                        let ty = vm.builtin("System.Byte");
-                        let values = out.into_iter().map(|b| Value::I32(i32::from(b))).collect();
-                        Ok(Some(Value::Object(vm.new_array(ty, values)?)))
+                        Ok(Some(Value::Object(vm.new_byte_array(out)?)))
                     });
                 }
                 _ => {}

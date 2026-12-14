@@ -13,6 +13,8 @@ from audit_nd_render_graph import EXPECTED
 # PPU registry entry, original job address and size. Deliberately do not
 # identify these programs by the names of pre-existing scratch files.
 JOBS = {
+    "HavokWwsSpherecast": (0xdd1c48, 0xc8ba00, 0x135c0),
+    "IceAnimation": (0xdd1c78, 0xc2bd80, 0xaa70),
     "ParticleCull": (0xdd1ab4, 0xbb8900, 0x16260),
     "ParticleSort": (0xdd1acc, 0xbceb80, 0x3ac0),
     "Bloom": (0xdd1bb8, 0xc25380, 0x3c10),

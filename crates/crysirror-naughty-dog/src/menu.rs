@@ -6,10 +6,9 @@
 //! `StringId`), flags at +0x1c and its button list at +0x20 (`{count,
 //! array}`). A button is 0x48 bytes: name at +0, type +8, action +0xc,
 //! text key at +0x14 (pointer, `StringId`) and a visibility condition at
-//! +0x1c (0 always shown; for example 0xf on Continue, 0x13 on Load Game
-//! and Medals, which depend on saved progress). The condition codes are
-//! evaluated by the EBOOT and are not decoded here: buttons with a
-//! condition are hidden, matching a profile without saves.
+//! +0x1c and argument +0x20. The provider can supply a dynamic string
+//! even if the serialized text pointer is null. Separators are records
+//! in the list but not buttons for the cursor to visit.
 use crate::dc::{Dc, sid};
 use anyhow::{Context, Result, ensure};
 
@@ -17,7 +16,9 @@ use anyhow::{Context, Result, ensure};
 pub struct Button {
     pub name: String,
     pub text: String,
+    pub kind: u32,
     pub condition: u32,
+    pub argument: u32,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -52,7 +53,9 @@ pub fn pages(bytes: &[u8]) -> Result<Vec<Page>> {
                 buttons.push(Button {
                     name: text(button).unwrap_or_default(),
                     text: text(button + 0x14).unwrap_or_default(),
+                    kind: m.u32(button + 8)?,
                     condition: m.u32(button + 0x1c)?,
+                    argument: m.u32(button + 0x20)?,
                 });
             }
         }

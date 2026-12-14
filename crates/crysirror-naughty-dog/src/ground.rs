@@ -14,6 +14,16 @@ use crate::{mesh::Mesh, scene};
 use glam::{Mat4, Vec3};
 use std::collections::HashMap;
 
+mod stationary;
+pub(crate) use stationary::PropCollision;
+
+// Move has its own triangle solver even when no rigid prop is
+// registered. Keep the general camera/head/interaction queries separate.
+enum CastMode {
+    General,
+    Move(Option<u32>),
+}
+
 const CELL: f32 = 4.;
 /// Triangles steeper than this (normal y below) are not walkable.
 const MIN_UP: f32 = 0.5;
@@ -60,6 +70,8 @@ pub struct RayHit {
 
 /// A movable set of triangles (an entity's meshes).
 struct Body {
+    /// Retail TAG_INT parenting_joint_name resolves a skeleton joint, not a group index.
+    parenting_joint: Option<usize>,
     freeze_nonphysical: bool,
     local: Vec<[[f32; 3]; 3]>,
     world: Vec<[[f32; 3]; 3]>,
@@ -83,6 +95,7 @@ struct Body {
 
 /// Ranges from a single native hkpRigidBody and its own feature database.
 struct CollisionGroup {
+    hulls: std::sync::Arc<[stationary::Hull]>,
     attachments:Vec<crate::prop_motion::Attachment>,
     driven:Option<crate::prop_motion::DrivenJoint>,
     mass:Option<crate::prop_motion::MassFrame>, motion:crate::prop_motion::Motion,
@@ -269,8 +282,8 @@ impl Ground {
             }
         }
         let (stand, pat) = (vec![true; local.len()], vec![0; local.len()]);
-        let groups = vec![CollisionGroup { attachments:vec![],driven:None,solved:None,mass:None,motion:Default::default(),motion_type:None, bound_world:Mat4::IDENTITY, joint: None, triangles: 0..local.len(), edges: 0..0, skin: Mat4::IDENTITY }];
-        let mut body = Body { freeze_nonphysical:false, local, world: Vec::new(), stand, pat, groups, edges_local: Vec::new(), edges: Vec::new(), edge_query: Vec::new(), lo: [0.; 3], hi: [0.; 3], enabled, features: true, character_collision: true, transform: [0.; 16] };
+        let groups = vec![CollisionGroup { hulls:Default::default(), attachments:vec![],driven:None,solved:None,mass:None,motion:Default::default(),motion_type:None, bound_world:Mat4::IDENTITY, joint: None, triangles: 0..local.len(), edges: 0..0, skin: Mat4::IDENTITY }];
+        let mut body = Body { parenting_joint:None, freeze_nonphysical:false, local, world: Vec::new(), stand, pat, groups, edges_local: Vec::new(), edges: Vec::new(), edge_query: Vec::new(), lo: [0.; 3], hi: [0.; 3], enabled, features: true, character_collision: true, transform: [0.; 16] };
         body.place(world);
         self.bodies.insert(id, body);
     }
@@ -301,9 +314,9 @@ impl Ground {
                 pat.push(t.pat);
             }
             collision::append_edges(&mut edges_local, edges);
-            groups.push(CollisionGroup { attachments:vec![],driven:None,solved:None,mass, motion:Default::default(),bound_world:Mat4::IDENTITY, motion_type, joint, triangles: start..local.len(), edges: edge_start..edges_local.len(), skin: Mat4::IDENTITY });
+            groups.push(CollisionGroup { hulls:Default::default(), attachments:vec![],driven:None,solved:None,mass, motion:Default::default(),bound_world:Mat4::IDENTITY, motion_type, joint, triangles: start..local.len(), edges: edge_start..edges_local.len(), skin: Mat4::IDENTITY });
         }
-        let mut body = Body { freeze_nonphysical:false, local, world: Vec::new(), stand, pat, groups, edges_local, edges: Vec::new(), edge_query: Vec::new(), lo: [0.; 3], hi: [0.; 3], enabled, features: true, character_collision: true, transform: [0.; 16] };
+        let mut body = Body { parenting_joint:None, freeze_nonphysical:false, local, world: Vec::new(), stand, pat, groups, edges_local, edges: Vec::new(), edge_query: Vec::new(), lo: [0.; 3], hi: [0.; 3], enabled, features: true, character_collision: true, transform: [0.; 16] };
         body.place(world);
         self.bodies.insert(id, body);
     }
@@ -347,6 +360,16 @@ impl Ground {
         match body {
             Some(id) => self.bodies.get(&id).filter(|b| b.enabled).and_then(|b| b.edges.get(index)).copied(),
             None => self.edges.get(index).copied(),
+        }
+    }
+
+    /// Owner frame of an edge, as used by Body::place. The body root
+    /// alone misses an articulated carriage's current joint transform.
+    pub(crate) fn edge_binding(&self, body: Option<u32>, index: usize) -> Option<Mat4> {
+        match body {
+            None => self.edges.get(index).map(|_| Mat4::IDENTITY),
+            Some(id) => self.bodies.get(&id).filter(|b| b.enabled)?
+                .groups.iter().find(|g| g.edges.contains(&index)).map(|g| g.bound_world),
         }
     }
 
@@ -509,10 +532,6 @@ impl Ground {
         if let Some(body) = self.bodies.get_mut(&id) { body.character_collision = enabled; }
     }
 
-    fn live_bodies(&self) -> impl Iterator<Item = &Body> {
-        self.bodies.values().filter(|b| b.enabled)
-    }
-
     /// Build the ray hierarchy over the triangles added so far.
     pub fn prepare(&mut self) {
         if !self.nodes.is_empty() || self.solid.is_empty() {
@@ -574,8 +593,14 @@ impl Ground {
         self.raycast_filtered(from,to,false)
     }
 
+    /// A completed NPC sensor distinguishes no hit from a hit on the
+    /// static level (no live rigid owner). Only the latter unregisters it.
+    pub(crate) fn character_ray_owned(&self, from: [f32; 3], to: [f32; 3]) -> Option<(Option<u32>, RayHit)> {
+        self.raycast_filtered(from, to, true)
+    }
+
     pub(crate) fn character_ray(&self, from: [f32; 3], to: [f32; 3]) -> Option<RayHit> {
-        self.raycast_filtered(from, to, true).map(|(_,h)|h)
+        self.character_ray_owned(from, to).map(|(_,h)|h)
     }
 
     /// Cast the character query sphere against the same retail PAT triangles
@@ -584,19 +609,102 @@ impl Ground {
         self.sphere_cast_filtered(from,offset,radius,|_|true)
     }
     fn sphere_cast_filtered(&self,from:Vec3,offset:Vec3,radius:f32,accept:impl Fn(Vec3)->bool)->anyhow::Result<Option<RayHit>>{
+        Ok(self.sphere_cast_owned(from, offset, radius, accept)?.map(|(_, hit)| hit))
+    }
+
+    /// 5420E4 queries the player's parent independently from the walking
+    /// controller's landing test. Only retain a previously registered group
+    /// here: no new attachment on jumps, no snap to a nearby prop. Require
+    /// the centerline floor and nearest shape to agree on the rigid group.
+    pub(crate) fn player_support_under(&self, at: Vec3, prior: Support) -> Option<(Support, Mat4)> {
+        let (_, floor) = self.contact_at(at.x, at.z, at.y + 0.5)?;
+        if floor != Some(prior) { return None; }
+        let (owner, hit) = self.player_registration_hit(at)?;
+        if owner != Some(prior) || hit.pat & (1 << 6) != 0 { return None; }
+        Some((prior, self.support_transform(prior)?))
+    }
+
+    /// 5420E4 single-player registration probe, independent of the floor
+    /// query. Result +32 bit 6 is checked by the caller.
+    pub(crate) fn player_registration_hit(&self, at: Vec3) -> Option<(Option<Support>, RayHit)> {
+        self.sphere_cast_owned(at + Vec3::Y * 0.5, -Vec3::Y * 0.85, 0.4, |_| true).ok()?
+    }
+
+    /// A previously standing rider can still have feet on its current
+    /// rigid piece even if the foot center leaves the triangle. This
+    /// tests support only: a parent hit alone cannot stop a fall, and
+    /// nothing here acquires a different piece or updates the world Y.
+    pub(crate) fn carries_standing_player(&self, at: Vec3, prior: Support) -> bool {
+        let Some((Some(parent), registration)) = self.player_registration_hit(at) else {
+            return false;
+        };
+        if parent != prior || registration.pat & (1 << 6) != 0 {
+            return false;
+        }
+        // BCAS20097 545C38 -> 540DD0, standing path (+256 set).
+        // Each shape has its own nearest hit. Rejecting a steep first
+        // contact must not see through it to a lower face on the same ray.
+        for radius in [0.15, 0.075, 0.0375] {
+            let origin = at + Vec3::Y * (0.20 + radius);
+            let Ok(result) = self.sphere_cast_owned(origin, -Vec3::Y * 0.70, radius, |_| true) else {
+                return false;
+            };
+            let Some((owner, hit)) = result else { continue };
+            if hit.pat & (1 << 12) != 0
+                || (hit.pat & collision::PAT_NO_STAND == 0 && hit.normal[1] > 0.707)
+            {
+                return owner == Some(prior);
+            }
+        }
+        false
+    }
+
+    fn sphere_cast_owned(
+        &self, from: Vec3, offset: Vec3, radius: f32, accept: impl Fn(Vec3) -> bool,
+    ) -> anyhow::Result<Option<(Option<Support>, RayHit)>> {
+        self.sphere_cast_shapes(from, offset, radius, accept, CastMode::General)
+    }
+
+    // Do not feed the plane fans into a query that already includes the
+    // rounded convex they came from. Other callers retain triangle behavior.
+    fn sphere_cast_shapes(
+        &self, from: Vec3, offset: Vec3, radius: f32, accept: impl Fn(Vec3) -> bool, mode: CastMode,
+    ) -> anyhow::Result<Option<(Option<Support>, RayHit)>> {
+        let (projected, rounded) = match mode {
+            CastMode::Move(owner) => (true, owner),
+            CastMode::General => (false, None),
+        };
         let length = offset.length();
         if !from.is_finite() || !length.is_finite() || length <= 0. { return Ok(None); }
         let lo = from.min(from + offset) - Vec3::splat(radius);
         let hi = from.max(from + offset) + Vec3::splat(radius);
         let overlaps = |a: Vec3, b: Vec3| lo.cmple(b).all() && hi.cmpge(a).all();
         let mut nearest = None::<RayHit>;
-        let mut test = |points: [[f32; 3]; 3], pat| -> anyhow::Result<()> {
+        let mut nearest_owner = None;
+        let mut test = |points: [[f32; 3]; 3], pat, owner| -> anyhow::Result<()> {
             let [a, b, c] = points.map(Vec3::from_array);
             if !overlaps(a.min(b).min(c), a.max(b).max(c)) || (b-a).cross(c-a).length_squared() < 1e-18 { return Ok(()); }
             let limit=nearest.map_or(1.,|hit|hit.t);
-            let hit=crysirror_physics::sweep_ball_triangle(from,offset,radius,[a,b,c],limit)?;
-            if let Some((t, normal)) = hit.filter(|(t,n)| accept(*n) && nearest.is_none_or(|prev| *t < prev.t)) {
+            // Registered Move uses the world agent's iterative edge normal.
+            // 999244..9992B0 → 9918EC..991920 → Spherecast 4288..462C.
+            // Its final plane, not the generic convex simplex, decides
+            // whether the .15/.075/.0375 contact can carry the player.
+            let hit = if projected {
+                crysirror_physics::sweep_ball_triangle_projected(
+                    from, offset, radius, [a, b, c], limit,
+                    crysirror_physics::SweepRefinement {
+                        contact_distance: 0.01, min_closing: f32::EPSILON, max_iterations: 20,
+                    },
+                )
+            } else {
+                crysirror_physics::sweep_ball_triangle(from,offset,radius,[a,b,c],limit)?
+            };
+            if let Some((t, normal)) = hit.filter(|(t,n)| {
+                (!projected || *t != 0. || stationary::moving_inward(*t, n.dot(offset)))
+                    && accept(*n) && nearest.is_none_or(|prev| *t < prev.t)
+            }) {
                 nearest = Some(RayHit { t, normal: normal.to_array(), pat });
+                nearest_owner = owner;
             }
             Ok(())
         };
@@ -608,14 +716,32 @@ impl Ground {
             if node.count == 0 { stack.extend([node.start, node.start + 1]); }
             else {
                 for k in node.start as usize..(node.start + node.count) as usize {
-                    test(self.solid[k], self.solid_pat[k])?;
+                    test(self.solid[k], self.solid_pat[k], None)?;
                 }
             }
         }
-        for body in self.live_bodies().filter(|b| b.character_collision && overlaps(b.lo.into(), b.hi.into())) {
-            for (&tri, &pat) in body.world.iter().zip(&body.pat) { test(tri, pat)?; }
+        for (&entity, body) in &self.bodies {
+            if !body.enabled || !body.character_collision || !overlaps(body.lo.into(), body.hi.into()) { continue; }
+            for (group, part) in body.groups.iter().enumerate() {
+                let owner = Some(Support { entity, group });
+                if rounded == Some(entity) && !part.hulls.is_empty() {
+                    for i in part.mesh_indices() { test(body.world[i], body.pat[i], owner)?; }
+                } else {
+                    for i in part.triangles.clone() { test(body.world[i], body.pat[i], owner)?; }
+                }
+            }
         }
-        Ok(nearest)
+        if let Some(entity) = rounded
+            && let Some(body) = self.bodies.get(&entity).filter(|b| b.enabled && b.character_collision) {
+            for (group, part) in body.groups.iter().enumerate().filter(|(_, g)| !g.hulls.is_empty()) {
+                if let Some(hit) = part.cast_hulls(from, offset, radius, &accept, nearest.map_or(1., |h| h.t))?
+                    && nearest.is_none_or(|h| hit.t < h.t) {
+                    nearest_owner = Some(Support { entity, group });
+                    nearest = Some(hit);
+                }
+            }
+        }
+        Ok(nearest.map(|hit| (nearest_owner, hit)))
     }
 
     fn raycast_filtered(&self, from: [f32; 3], to: [f32; 3], character: bool) -> Option<(Option<u32>,RayHit)> {
@@ -714,8 +840,15 @@ impl Ground {
     pub(crate) fn head_travel(&self, foot:Vec3, delta:Vec3)->anyhow::Result<f32>{
         use crate::combat::{CHARACTER_HEIGHT as H,CHARACTER_RADIUS as R};
         if delta.length_squared()<1e-12 {return Ok(1.)}
-        Ok(self.sphere_cast_filtered(foot+Vec3::Y*(H-R),delta,R,
-            |n|n.dot(delta)< -1e-5*delta.length())?.map_or(1.,|h|h.t.clamp(0.,1.)))
+        let hit=self.sphere_cast_filtered(foot+Vec3::Y*(H-R),delta,R,
+            |n|n.dot(delta)< -1e-5*delta.length())?;
+        if let Some(h)=hit {
+            static TRACE:std::sync::OnceLock<bool>=std::sync::OnceLock::new();
+            if delta.y>0. && *TRACE.get_or_init(||std::env::var_os("ND_TRACE_ASCENT_CONTACT").is_some()){
+                eprintln!("nd-ascent-contact foot={foot:.5?} rise={:.5} hit={:.5} normal={:?} pat={:08x}",delta.y,h.t,h.normal,h.pat);
+            }
+        }
+        Ok(hit.map_or(1.,|h|h.t.clamp(0.,1.)))
     }
 
     /// A glancing upper-body contact must not cancel forward motion.
@@ -793,13 +926,26 @@ impl Ground {
         out.into()
     }
 
+    pub(crate) fn set_parenting_joint(&mut self,id:u32,joint:usize) {
+        if let Some(b)=self.bodies.get_mut(&id) {b.parenting_joint=Some(joint);}
+    }
+
+    /// Registered rigid body used to carry authored child actors. Some
+    /// compound scenery has a nonmoving root bone beside its animated floor.
+    pub(crate) fn authored_parent_support(&self,entity:u32)->Option<Support>{
+        let b=self.bodies.get(&entity).filter(|b|b.enabled)?;
+        let joint=b.parenting_joint?;
+        let group=b.groups.iter().position(|g|g.joint==Some(joint))?;
+        Some(Support{entity,group})
+    }
+
     /// Frame of the default foreground physics binding, distinct from the
     /// animation AP frame. 0x399608 selects the first native binding when
     /// no joint override is supplied. Do not substitute render geometry or a
     /// nearby contact, and keep a missing/unregistered binding on the actor path.
     pub(crate) fn default_region_binding(&self, id: u32) -> Option<Mat4> {
         let b=self.bodies.get(&id).filter(|b| b.enabled)?;
-        let group=b.groups.first()?;
+        let group=match b.parenting_joint {Some(j)=>b.groups.iter().find(|g|g.joint==Some(j))?, None=>b.groups.first()?};
         group.joint?;
         group.motion_type.filter(|t| *t!=0)?;
         Some(group.bound_world)
@@ -816,6 +962,13 @@ impl Ground {
 
     /// [`Ground::height`] with the body that surface belongs to (`None`:
     /// the level).
+    /// Broad-phase rejection only; a rider still needs a walkable triangle
+    /// in the same rigid group, at its feet, for the current tick.
+    pub(crate) fn over_body_xz(&self,id:u32,x:f32,z:f32)->bool {
+        self.bodies.get(&id).is_some_and(|b|b.enabled && b.character_collision &&
+            (b.lo[0]..=b.hi[0]).contains(&x) && (b.lo[2]..=b.hi[2]).contains(&z))
+    }
+
     pub fn support(&self, x: f32, z: f32, top: f32) -> Option<(f32, Option<u32>)> {
         self.contact_at(x, z, top).map(|(h, contact)| (h, contact.map(|c| c.entity)))
     }
@@ -891,4 +1044,69 @@ pub(crate) fn ray_triangle(o: [f32; 3], d: [f32; 3], [a, b, c]: [[f32; 3]; 3]) -
     }
     let t = dot(e2, q) / det;
     (t > 0.).then_some(t)
+}
+
+impl Ground {
+    /// Collision for an articulated actor's swept bounds. The group (not the
+    /// spawner) owns the matrix: a collapsing foreground can have independent
+    /// kinematic fragments under the same entity. Use the collision PAT rather
+    /// than the player's walkability filter; walls are legitimate contacts.
+    pub(crate) fn articulated_contacts(
+        &mut self, lo: Vec3, hi: Vec3,
+        seen: &mut std::collections::HashSet<[[u32;3];3]>,
+        mut moving: impl FnMut(u32,usize,Mat4,&[[[f32;3];3]],&[u32]) -> anyhow::Result<()>,
+    ) -> anyhow::Result<Vec<[Vec3;3]>> {
+        self.prepare();
+        let outside = |a, b| Vec3::from_array(a).cmpgt(hi).any() || Vec3::from_array(b).cmplt(lo).any();
+        let mut tris=Vec::new();
+        let mut stack=if self.nodes.is_empty(){vec![]}else{vec![0usize]};
+        while let Some(k)=stack.pop(){
+            let n=&self.nodes[k];
+            if outside(n.lo,n.hi){continue}
+            if n.count==0 {stack.extend([n.start as usize,n.start as usize+1]);continue}
+            // Loading another sector can rebuild/reorder the level BVH.
+            // Match the prop solver's cache identity, not a transient leaf.
+            for j in n.start as usize..(n.start+n.count) as usize {
+                let t=self.solid[j];
+                if self.solid_pat[j]&(collision::PAT_PASS_THRU|collision::PAT_WATER)==0 &&
+                    seen.insert(t.map(|v|v.map(f32::to_bits))) {
+                    tris.push(t.map(Vec3::from_array));
+                }
+            }
+        }
+        let mut bodies=self.bodies.iter().filter(|(_,b)|b.enabled && b.character_collision && !outside(b.lo,b.hi)).collect::<Vec<_>>();
+        bodies.sort_unstable_by_key(|(id,_)|**id);
+        for (&id,b) in bodies {
+            for (i,g) in b.groups.iter().enumerate() {
+                if !g.triangles.is_empty(){
+                    moving(id,i,g.bound_world,&b.local[g.triangles.clone()],&b.pat[g.triangles.clone()])?;
+                }
+            }
+        }
+        Ok(tris)
+    }
+
+    pub(crate) fn registered_piece(&self, id:u32, index:usize) -> Option<Mat4> {
+        let b=self.bodies.get(&id).filter(|b|b.enabled && b.character_collision)?;
+        Some(b.groups.get(index)?.bound_world)
+    }
+}
+
+
+#[test]
+fn articulated_terrain_survives_new_sector_rebuilding_leaf_zero() -> anyhow::Result<()> {
+    let mut ground = Ground::default();
+    let mut seen = std::collections::HashSet::new();
+    let tri = |y| [[0., y, 0.], [0., y, 1.], [1., y, 0.]];
+    let mut collect = |g: &mut Ground| {
+        g.articulated_contacts(-Vec3::ONE, Vec3::ONE, &mut seen, |_, _, _, _, _| unreachable!())
+    };
+    ground.add_solid(tri(0.), 0);
+    assert_eq!(collect(&mut ground)?, vec![tri(0.).map(Vec3::from_array)]);
+    ground.add_solid(tri(0.5), collision::PAT_NO_STAND);
+    ground.add_solid(tri(0.25), collision::PAT_PASS_THRU);
+    ground.add_solid(tri(0.75), collision::PAT_WATER);
+    assert_eq!(collect(&mut ground)?, vec![tri(0.5).map(Vec3::from_array)]);
+    assert!(collect(&mut ground)?.is_empty());
+    Ok(())
 }

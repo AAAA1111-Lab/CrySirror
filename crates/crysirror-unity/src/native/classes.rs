@@ -95,6 +95,9 @@ pub(crate) fn name(id: i32) -> Option<&'static str> {
         128 => "Font",
         129 => "PlayerSettings",
         130 => "NamedObject",
+        131 => "GUITexture",
+        132 => "GUIText",
+        133 => "GUIElement",
         134 => "PhysicMaterial",
         135 => "SphereCollider",
         136 => "CapsuleCollider",
@@ -149,6 +152,7 @@ pub(crate) fn name(id: i32) -> Option<&'static str> {
         208 => "NavMeshObstacle",
         210 => "SortingGroup",
         212 => "SpriteRenderer",
+        1971053207 => "SpriteShapeRenderer",
         213 => "Sprite",
         214 => "CachedSpriteAtlas",
         215 => "ReflectionProbe",
@@ -217,6 +221,9 @@ pub(crate) fn name(id: i32) -> Option<&'static str> {
         1109 => "AnimatorTransition",
         1111 => "AnimatorTransitionBase",
         1120 => "LightingDataAsset",
+        2058629509 => "VisualEffectAsset",
+        2083052967 => "VisualEffect",
+        2083778819 => "LocalizationAsset",
         _ => return None,
     })
 }
@@ -226,14 +233,16 @@ pub(crate) fn name(id: i32) -> Option<&'static str> {
 pub(crate) fn managed(id: i32) -> Option<String> {
     let name = name(id)?;
     let (ns, name) = match name {
-        "AudioMixerController" => ("UnityEngine.Audio", "AudioMixer"),
-        "AudioMixerGroupController" => ("UnityEngine.Audio", "AudioMixerGroup"),
-        "AudioMixerSnapshotController" => ("UnityEngine.Audio", "AudioMixerSnapshot"),
+        "AudioMixer" | "AudioMixerController" => ("UnityEngine.Audio", "AudioMixer"),
+        "AudioMixerGroup" | "AudioMixerGroupController" => ("UnityEngine.Audio", "AudioMixerGroup"),
+        "AudioMixerSnapshot" | "AudioMixerSnapshotController" => ("UnityEngine.Audio", "AudioMixerSnapshot"),
         "AnimatorController" => ("UnityEngine", "RuntimeAnimatorController"),
         "NavMeshAgent" | "NavMeshObstacle" | "OffMeshLink" | "NavMeshData" => ("UnityEngine.AI", name),
         "VideoPlayer" | "VideoClip" => ("UnityEngine.Video", name),
+        "VisualEffectAsset" | "VisualEffect" => ("UnityEngine.VFX", name),
         "PlayableDirector" => ("UnityEngine.Playables", name),
-        "SortingGroup" => ("UnityEngine.Rendering", name),
+        "SortingGroup" | "GraphicsSettings" => ("UnityEngine.Rendering", name),
+        "SpriteShapeRenderer" => ("UnityEngine.Experimental.U2D", name),
         "CachedSpriteAtlas" => ("UnityEngine.U2D", "SpriteAtlas"),
         other => ("UnityEngine", other),
     };
@@ -245,9 +254,9 @@ pub(crate) fn is_component(id: i32) -> bool {
     matches!(
         id,
         2 | 4 | 8 | 12 | 15 | 20 | 23 | 25 | 26 | 33 | 45 | 50 | 53..=61 | 64..=70 | 75 | 76 | 81 | 82 | 87 | 88 | 92 | 95
-            | 96 | 102 | 108 | 111 | 114 | 119..=125 | 135..=138 | 143..=146 | 148 | 154
+            | 96 | 102 | 108 | 111 | 114 | 119..=125 | 131 | 132 | 135..=138 | 143..=146 | 148 | 154
             | 164..=170 | 180..=183 | 191..=193 | 195 | 198 | 199 | 205 | 208 | 210 | 212
             | 215 | 218 | 220 | 222..=225 | 227 | 229..=235 | 246..=257 | 259 | 320 | 328
-            | 330 | 331
+            | 330 | 331 | 1971053207 | 2083052967
     )
 }

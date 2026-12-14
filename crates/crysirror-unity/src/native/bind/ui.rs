@@ -59,6 +59,12 @@ pub(crate) fn rect_changed(e: &Engine, vm: &mut Runtime, tr: i32, old_rect: [f32
     Ok(())
 }
 
+pub(crate) fn canvas_sort_key(e: &Engine, fields: &crate::managed::Fields) -> (i32, i32, i32) {
+    let overlay = i32::from(fields.int("m_RenderMode").unwrap_or(0) == 0);
+    let (layer, order) = super::misc_core::sorting_key(e, fields);
+    (overlay, layer, order)
+}
+
 /// The uGUI raycaster resolves overlapping hits using each Graphic's depth.
 /// Follow the same parent-before-children and sibling order as canvas paint.
 pub(crate) fn refresh_canvas_depths(e: &Engine) -> R<()> {
@@ -74,10 +80,7 @@ pub(crate) fn refresh_canvas_depths(e: &Engine) -> R<()> {
             || !w.active_in_hierarchy(c.go) || canvases_above(&w, c.go).last() != Some(&id) {
             continue;
         }
-        let overlay = c.fields.int("m_RenderMode").unwrap_or(0) == 0;
-        let layer = c.fields.int("m_SortingLayerID").unwrap_or(0);
-        let order = c.fields.int("m_SortingOrder").unwrap_or(0);
-        roots.push(((overlay, layer, order), id));
+        roots.push((canvas_sort_key(e, &c.fields), id));
         let mut absolute = 0i32;
         let mut local = std::collections::HashMap::<i32, i32>::new();
         stack.push((c.go, id));
@@ -260,8 +263,6 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         ("pixelPerfect", "m_PixelPerfect", P::Bool(false)),
         ("overridePixelPerfect", "m_OverridePixelPerfect", P::Bool(false)),
         ("overrideSorting", "m_OverrideSorting", P::Bool(false)),
-        ("sortingOrder", "m_SortingOrder", P::Int(0)),
-        ("sortingLayerID", "m_SortingLayerID", P::Int(0)),
         ("targetDisplay", "m_TargetDisplay", P::Int(0)),
         ("normalizedSortingGridSize", "m_SortingBucketNormalizedSize", P::Float(0.1)),
         ("sortingGridNormalizedSize", "m_SortingBucketNormalizedSize", P::Float(0.1)),
@@ -288,9 +289,12 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         let root = canvases_above(&w, w.owner(id)?).last().copied().unwrap_or(id);
         Ok(Some(Value::I32(e.gfx()?.canvas_render_order.get(&root).copied().unwrap_or(-1))))
     });
-    on(vm, e, CV, &["get_cachedSortingLayerValue"], 0, false, |_, _, _| Ok(Some(Value::I32(0))));
-    on(vm, e, CV, &["get_sortingLayerName"], 0, false, |e, vm, _| e.string(vm, "Default"));
-    on(vm, e, CV, &["set_sortingLayerName"], 1, false, |_, _, _| Ok(None));
+    super::misc_core::bind_sorting(vm, e, CV);
+    on(vm, e, CV, &["get_cachedSortingLayerValue"], 0, false, |e, _, a| {
+        let id = e.world()?.id(&a[0])?;
+        let layer = props::with_fields(e, id, |f, _| super::misc_core::sorting_key(e, f).0)?;
+        Ok(Some(Value::I32(layer)))
+    });
     on(vm, e, CV, &["INTERNAL_get_pixelRect", "get_pixelRect_Injected"], 1, false, |e, vm, a| {
         let s = screen_size(e);
         e.layouts.put_rect(vm, &a[1], [0.0, 0.0, s.x, s.y])?;

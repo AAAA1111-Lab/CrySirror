@@ -30,7 +30,32 @@ pub enum BpOpcode {
     Unknown(u8),
 }
 
+const GETCHAR_WITH_BYTE_COUNT: &str = "getchar_with_byte_count";
+const GETCHAR_WITHOUT_BYTE_COUNT: &str = "getchar_without_byte_count";
+
 impl BpOpcode {
+    pub fn getchar_layout(&self) -> Option<native_abi::GetcharLayout> {
+        self.getchar_layout_or(native_abi::GetcharLayout::Legacy)
+    }
+
+    pub fn getchar_layout_or(
+        &self,
+        fallback: native_abi::GetcharLayout,
+    ) -> Option<native_abi::GetcharLayout> {
+        match self {
+            Self::Known {
+                code: 0x6c,
+                name: GETCHAR_WITH_BYTE_COUNT,
+            } => Some(native_abi::GetcharLayout::WithByteCount),
+            Self::Known {
+                code: 0x6c,
+                name: GETCHAR_WITHOUT_BYTE_COUNT,
+            } => Some(native_abi::GetcharLayout::Legacy),
+            Self::Known { code: 0x6c, .. } => Some(fallback),
+            _ => None,
+        }
+    }
+
     pub fn from_byte(code: u8) -> Self {
         match opcode_name(code) {
             Some(name) => Self::Known { code, name },
@@ -897,6 +922,15 @@ pub fn parse_bp_program_profile(
     buf: &[u8],
     profile: native_abi::NativeAbiProfile,
 ) -> BpProgram {
+    parse_bp_program_with_layout(script_name, buf, profile, profile.getchar_layout())
+}
+
+pub fn parse_bp_program_with_layout(
+    script_name: Option<String>,
+    buf: &[u8],
+    profile: native_abi::NativeAbiProfile,
+    getchar_layout: native_abi::GetcharLayout,
+) -> BpProgram {
     let range = detect_code_range(buf);
     let module_size = declared_module_size(buf);
     // The disassembly boundary excludes the literal pool after the last ret.
@@ -924,6 +958,13 @@ pub fn parse_bp_program_profile(
         let mut opcode_name_override = None;
 
         match opcode_byte {
+            0x6c if getchar_layout == native_abi::GetcharLayout::WithByteCount => {
+                opcode_name_override = Some(GETCHAR_WITH_BYTE_COUNT);
+            }
+            // Preserve an explicit engine version that predates the ABI family's default.
+            0x6c if profile.getchar_layout() != getchar_layout => {
+                opcode_name_override = Some(GETCHAR_WITHOUT_BYTE_COUNT);
+            }
             0x7f if profile == native_abi::NativeAbiProfile::ModernFused => {
                 opcode_name_override = Some("native_buffer");
                 if let Some(id) = read_u8_operand(&mut cursor, &mut raw_len, &mut warning) {
@@ -1596,7 +1637,11 @@ mod tests {
     #[test]
     fn names_every_opcode_registered_by_the_native_interpreter() {
         assert_eq!(NATIVE_REGISTERED_OPCODES.len(), 161);
-        assert!(NATIVE_REGISTERED_OPCODES.windows(2).all(|pair| pair[0] < pair[1]));
+        assert!(
+            NATIVE_REGISTERED_OPCODES
+                .windows(2)
+                .all(|pair| pair[0] < pair[1])
+        );
         assert!(
             NATIVE_REGISTERED_OPCODES
                 .iter()

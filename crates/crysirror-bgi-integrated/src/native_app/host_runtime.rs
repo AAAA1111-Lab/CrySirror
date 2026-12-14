@@ -293,8 +293,6 @@ impl HostRuntime {
         #[cfg(target_os = "ios")]
         let font_fallback =
             FontFallback::ios(encoding.scenario() == encoding_rs::GBK, config.strict);
-        #[cfg(not(target_os = "ios"))]
-        let font_fallback = FontFallback::default();
         let mut manager = policy.open_manager_with_encoding(encoding.system())?;
         let font = match (config.font_data, config.font_path.as_deref()) {
             (Some(bytes), _) => {
@@ -324,6 +322,13 @@ impl HostRuntime {
                 }
             }
         };
+
+        // The integrated desktop host does not enable the standalone window.
+        // Keep the fallback cache scoped to the same primary face as the session.
+        #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+        let font_fallback = FontFallback::system(&font);
+        #[cfg(not(any(target_os = "macos", target_os = "linux", windows, target_os = "ios")))]
+        let font_fallback = FontFallback::default();
 
         if bootstrap.eq_ignore_ascii_case("system.arc:ipl._bp") {
             manager = manager.for_native_bootstrap(None)?;
@@ -1235,8 +1240,12 @@ impl RuntimeEngine {
         encoding: GameEncodings,
     ) -> Result<Self> {
         let (profile, pending_api_profile) = confirmed_native_profile(&manager, script, bytes)?;
-        let program =
-            crate::native_script::parse_bp_program_profile(Some(script.into()), bytes, profile.abi);
+        let program = crate::native_script::parse_bp_program_with_layout(
+            Some(script.into()),
+            bytes,
+            profile.abi,
+            profile.getchar_layout(),
+        );
         let mut vm = crate::native_vm::Vm::with_main_thread_regions(
             profile.main_code_bytes,
             profile.main_data_bytes,
@@ -1252,6 +1261,7 @@ impl RuntimeEngine {
                 let mut api = RuntimeTraceApi::new_with_native_root(manager, root);
                 api.configure_native_sound_channels(profile.se_channels);
                 api.bp_profile = profile.abi;
+                api.getchar_layout = profile.getchar_layout();
                 if let Some(sizes) = profile.display_modes {
                     api.display_mode_sizes = sizes.map(Some);
                     api.display_mode_limit = 16;
@@ -1856,7 +1866,10 @@ mod tests {
         host.step(1_000_000).unwrap();
         host.step(100_000_000).unwrap();
         let integrated = cfg!(feature = "crysirror-host");
-        assert_eq!(host.runtime.api.engine_time_ms, before + if integrated { 99 } else { 0 });
+        assert_eq!(
+            host.runtime.api.engine_time_ms,
+            before + if integrated { 99 } else { 0 }
+        );
         assert!(!file_policy::restricted());
         drop(host);
         std::fs::remove_dir_all(root).unwrap();

@@ -7,8 +7,8 @@
 //! / Page Down (right). The host's key mask has no X or G, so cross is on
 //! Space, select moves to Tab and R3 is on B.
 //!
-//! Buttons use the bits scripts see (`sub_137B28`); the keyboard gives
-//! full stick deflection.
+//! Action bits below are adapter-internal physical buttons. Script input has
+//! a separate ABI; never use these internal numeric masks as script values.
 use crysirror_core::service::{InputFrame, InputSourcesFrame, ControllerAxis as Axis, ControllerButton as Button, buttons as b};
 
 pub const UP: u32 = 0x1;
@@ -27,6 +27,28 @@ pub const R3: u32 = 0x1000;
 pub const START: u32 = 0x2000;
 pub const SELECT: u32 = 0x4000;
 pub const L3: u32 = 0x8000;
+
+// Shared by retail 137B28 (physical to script) and 14685C (script to physical).
+const SCRIPT_PRIORITY: [u32; 16] = [
+    TRIANGLE, CIRCLE, CROSS, SQUARE, L1, L2, L3, R1,
+    R2, R3, START, SELECT, LEFT, RIGHT, UP, DOWN,
+];
+pub(crate) fn physical_for_script_mask(mask: u32) -> Option<u32> {
+    SCRIPT_PRIORITY.get(mask.trailing_zeros() as usize).copied()
+}
+
+/// BCAS20097 5B6750..5B693C: the restriction opcode has its own bit
+/// order, distinct from pad-get-info. 10..13 are the D-pad; 14/15 feed
+/// independent analogue-axis clears in 93448, not a global disable.
+/// Bit 5 also excludes the retail pressure-derived bit 20, not exposed
+/// as an independent button by this adapter.
+const NO_LEFT_STICK:u32=1<<30;
+const NO_RIGHT_STICK:u32=1<<31;
+pub(crate) fn explicit_restrictions(script:u32)->u32 {
+    let fields=[TRIANGLE,CIRCLE,CROSS,SQUARE,L1,L2,L3,R1,R2,R3,UP,DOWN,LEFT,RIGHT,
+        NO_LEFT_STICK,NO_RIGHT_STICK];
+    fields.iter().enumerate().fold(0,|mask,(bit,&field)| if script & (1<<bit)!=0 {mask|field} else {mask})
+}
 
 /// Host key → pad button.
 pub const KEYS: [(u64, u32); 16] = [
@@ -105,11 +127,17 @@ impl Pad {
         pad.right=choose(pad.right,Axis::RightX,Axis::RightY);
         pad
     }
-    /// pad-get-info (0x1459e8) maps each event word through 0x137b28.
-    /// Its first qualifying physical bit wins. Our bits are already in
-    /// that priority order. Gameplay still sees simultaneous buttons.
-    pub(crate) fn script_button_words(&self)->[u32;3] {
-        [self.held,self.pressed,self.released].map(|bits|bits & bits.wrapping_neg())
+    /// BCAS20097: AE318 reads CellPad DIGITAL1/2 via the 16 retail
+    /// bytes at E12F50. These produce Naughty Dog's physical bits, not the
+    /// standard CellPad packing. AFCD8 writes +94 rising, +98 falling,
+    /// +9C held. 1459E8 passes those three fields through 137B28, which
+    /// returns *one* script bit in this fixed action priority per field.
+    /// Keep simultaneous buttons available to direct gameplay controls.
+    pub(crate) fn script_button_words(&self) -> [u32; 3] {
+        [self.pressed, self.released, self.held].map(|bits| {
+            SCRIPT_PRIORITY.iter().position(|&button| bits & button != 0)
+                .map_or(0, |i| 1u32 << i)
+        })
     }
 
     pub(crate) fn filtered(self, enabled: bool, blocked_buttons: u32) -> Self {
@@ -120,7 +148,8 @@ impl Pad {
             held: self.held & !blocked_buttons,
             pressed: self.pressed & !blocked_buttons,
             released: self.released & !blocked_buttons,
-            ..self
+            left: if blocked_buttons & NO_LEFT_STICK!=0 {[0.;2]}else{self.left},
+            right: if blocked_buttons & NO_RIGHT_STICK!=0 {[0.;2]}else{self.right},
         }
     }
 
@@ -139,8 +168,18 @@ mod tests {
     #[test]
     fn scripts_read_one_priority_button_per_event_word_not_all_buttons() {
         let p=Pad{held:RIGHT|CROSS,pressed:R1|START,released:0,..Default::default()};
-        assert_eq!(p.script_button_words(),[RIGHT,R1,0]);
+        assert_eq!(p.script_button_words(),[0x80,0,0x4]);
         assert!(p.down(RIGHT) && p.down(CROSS));
+    }
+
+    #[test]
+    fn museum_observe_is_not_the_triangle_context_action_and_hold_is_not_a_new_press() {
+        let mut p = Pad {held: UP, pressed: UP, ..Default::default()};
+        assert_eq!(p.script_button_words(), [0x4000, 0, 0x4000]);
+        p = Pad {held: TRIANGLE, pressed: TRIANGLE, released: UP, ..Default::default()};
+        assert_eq!(p.script_button_words(), [1, 0x4000, 1]);
+        p.pressed = 0; p.released = 0;
+        assert_eq!(p.script_button_words(), [0, 0, 1]);
     }
 
     #[test]

@@ -266,3 +266,7 @@ pub fn is_float_struct(type_name: &str) -> bool {
 fn unsupported(t: &str) -> Result<Value> {
     bail!("type tree type {t} is not decodable")
 }
+
+#[cfg(feature = "player")]
+#[path = "typetree_inline.rs"]
+mod inline;

@@ -78,7 +78,7 @@ pub(crate) fn encode_texels(rgba: &[u8], format: i32) -> R<Vec<u8>> {
     })
 }
 
-fn raw_data(e: &Engine, id: i32) -> R<Vec<u8>> {
+pub(super) fn raw_data(e: &Engine, id: i32) -> R<Vec<u8>> {
     require_readable(e, id)?;
     let (format, authored, file) = props::with_fields(e, id, |f, file| {
         (
@@ -258,7 +258,7 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
     // ---- Raw data ----
     on(vm, e, T2, &["GetRawTextureData"], 0, false, |e, vm, a| {
         let id = e.world()?.id(&a[0])?;
-        let bytes = raw_data(e, id)?;
+        let bytes = match pages::mapped(e,vm,id)? { Some(b) => b, None => raw_data(e,id)? };
         bytes_out(vm, bytes)
     });
     on(vm, e, T2, &["GetRawImageDataSize"], 0, false, |e, _, a| {

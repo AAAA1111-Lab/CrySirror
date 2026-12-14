@@ -320,3 +320,13 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     on(vm, e, CS, &["Dispatch"], 4, false, |e, _, a| dispatch(e, &a[0], a[1].as_i32()?));
     on(vm, e, CS, &["Internal_DispatchIndirect"], 3, false, |e, _, a| dispatch(e, &a[0], a[1].as_i32()?));
 }
+
+/// Store light indices as raw 32-bit words, as with SetData(NativeArray).
+pub(super) fn fill_indices(vm:&mut Runtime,buffer:&Value,indices:&[i32])->R<()>{
+    let p=ptr(vm,buffer)?;
+    let mut all=buffers()?;
+    let b=all.get_mut(&p).ok_or_else(||host("released light-index buffer"))?;
+    if b.stride!=4 || b.count<indices.len(){return Err(host("light-index buffer capacity or stride mismatch"))}
+    for (i,v) in indices.iter().enumerate(){b.raw.insert(i,v.to_le_bytes().to_vec());}
+    Ok(())
+}

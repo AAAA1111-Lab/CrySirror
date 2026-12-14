@@ -129,3 +129,28 @@ fn prismatic_motor_moves_only_along_its_axis() {
     assert!(s.pose.translation.y.abs() < 0.01);
     assert!(s.pose.rotation.angle_between(Quat::IDENTITY) < 0.01);
 }
+
+
+#[test]
+fn angular_distance_enforces_both_sides_of_a_plane_without_locking_the_pivot() {
+    use std::f32::consts::FRAC_PI_2;
+    let residual = |theta: f32| {
+        let mut w = world();
+        let a = body(&mut w, 0, BodyKind::Fixed, Vec3::ZERO);
+        let b = body(&mut w, 1, BodyKind::Dynamic, Vec3::Y * 3.);
+        w.set_pose(b, Pose { rotation: Quat::from_rotation_z(theta),
+            translation: Vec3::Y * 3. }, true).unwrap();
+        // Signed deviation from A's horizontal plane is +0.2 / -0.4.
+        let parent = Pose { rotation: Quat::from_rotation_z(FRAC_PI_2), translation: Vec3::ZERO };
+        w.create_angular_distance_limit(a, b, [parent, Pose::at(Vec3::ZERO)],
+            [FRAC_PI_2 - 0.2, FRAC_PI_2 + 0.4]).unwrap();
+        steps(&mut w, 2);
+        let pose = w.state(b).unwrap().pose;
+        assert!(pose.translation.y < 3. && pose.translation.y > 2.9);
+        (pose.rotation * Vec3::X).y.asin()
+    };
+    assert!(residual(0.6) < 0.59);
+    assert!(residual(-0.6) > -0.59);
+    assert!((residual(-0.3) + 0.3).abs() < 0.0001);
+    assert!(residual(0.3) < 0.299);
+}

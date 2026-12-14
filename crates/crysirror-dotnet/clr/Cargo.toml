@@ -24,3 +24,6 @@ single-threaded = []
 
 [target.'cfg(all(target_os = "macos", target_arch = "aarch64"))'.dependencies]
 memmap2 = "0.9.12"
+sha2 = "0.10.9"
+blake3.workspace = true
+object = { version = "0.39.1", default-features = false, features = ["read_core","macho","unaligned"] }

@@ -5,7 +5,8 @@
 //! pairs. The `anim-npc` blend trees name logical animations (`0x950f8fb1`
 //! in `s_ambient-idle`) that each character's set maps to its clips (the
 //! `*flynn-anim-set*` maps it to `look-add--up-down` in `anim-flynn.pak`).
-//! No module or the EBOOT stores which set a character uses; the set names
+//! The SlaBeast constructor 0x1ff1b8 selects the guardian/beast sets directly.
+//! For other NPCs whose selector has not been recovered, the set names
 //! follow `*NAME-anim-set*` for 11 spawn-character and art-group names
 //! (`flynn`, `flynn-heist`, `elena`, `chloe`, `sullivan`, `lazarevic`, …),
 //! which is how a character's sets are chosen here, the art group's

@@ -180,10 +180,9 @@ pub fn lex_text(input: &[u8]) -> Result<Vec<Token>> {
                 i += 1;
                 while i < bytes.len() {
                     let c = bytes[i];
-                    if c.is_ascii_digit()
-                        || matches!(c, b'.' | b'e' | b'E' | b'+' | b'-' | b'#')
-                        || c.is_ascii_alphabetic()
-                    {
+                    // Exporter node names may start with a digit. Keep the
+                    // entire token together before classifying it as a number.
+                    if c == b'#' || is_ident_continue(c as char) {
                         i += 1;
                     } else {
                         break;

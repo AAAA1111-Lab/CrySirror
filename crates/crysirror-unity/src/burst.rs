@@ -3,18 +3,14 @@
 //! the 2019 standalone player. No native Burst code is generated or entered.
 use crysirror_dotnet::clr::{
     Error, Result, Runtime, Value,
-    heap::{ObjectData, RootedObject},
     runtime::MethodKey,
-    value::RuntimeToken,
 };
 use std::{
     collections::HashMap,
-    sync::{Arc, Mutex},
+    sync::Mutex,
 };
 
 const SERVICE: &str = "Unity.Burst.LowLevel.BurstCompilerService";
-const MARSHAL: &str = "System.Runtime.InteropServices.Marshal";
-const LOG_DELEGATE: &str = "Unity.Burst.BurstRuntime+NativeLogDelegate";
 
 #[derive(Default)]
 struct SharedStatics(HashMap<[u32; 4], (u32, u32, usize)>);
@@ -99,82 +95,9 @@ pub fn install(vm: &mut Runtime) {
         },
     );
 
-    // FunctionPointer<T>.Invoke round-trips through Marshal in the managed
-    // assembly. Negative, domain-local handles never contain executable addresses.
-    let delegates = Arc::new(Mutex::new(Vec::<RootedObject>::new()));
-    let registry = delegates.clone();
-    vm.bind(
-        MethodKey::new(
-            MARSHAL,
-            "GetFunctionPointerForDelegate",
-            &[LOG_DELEGATE],
-            true,
-        ),
-        move |vm, args| {
-            let obj = args[0].as_object()?;
-            let ObjectData::Delegate { ty, .. } = vm.heap.get(obj)? else {
-                return Err(Error::InvalidProgram(
-                    "expected a managed Burst log delegate".into(),
-                ));
-            };
-            if vm.type_name(ty)? != LOG_DELEGATE || vm.assembly(ty.assembly)?.name != "Unity.Burst"
-            {
-                return Err(Error::InvalidProgram(
-                    "expected Unity.Burst log delegate".into(),
-                ));
-            }
-            let mut callbacks = registry
-                .lock()
-                .map_err(|_| Error::Host("Burst delegate lock poisoned".into()))?;
-            let i = if let Some(i) = callbacks.iter().position(|d| d.object() == obj) {
-                i
-            } else {
-                callbacks
-                    .try_reserve(1)
-                    .map_err(|e| Error::ResourceLimit(e.to_string()))?;
-                callbacks.push(vm.root(obj)?);
-                callbacks.len() - 1
-            };
-            Ok(Some(Value::NativeInt(!(i as isize))))
-        },
-    );
-    vm.bind(
-        MethodKey::new(
-            MARSHAL,
-            "GetDelegateForFunctionPointer",
-            &["System.IntPtr", "System.Type"],
-            true,
-        ),
-        move |vm, args| {
-            let handle = args[0].as_native_int()?;
-            let callbacks = delegates
-                .lock()
-                .map_err(|_| Error::Host("Burst delegate lock poisoned".into()))?;
-            let root = callbacks.get((!handle) as usize).ok_or_else(|| {
-                Error::Unsupported(
-                    "native function pointer has no managed callback in this game domain".into(),
-                )
-            })?;
-            let ObjectData::Delegate { ty, .. } = vm.heap.get(root.object())? else {
-                return Err(Error::InvalidHandle("Burst callback".into()));
-            };
-            let ObjectData::Reflection {
-                target: RuntimeToken::Type(expected),
-                ..
-            } = vm.heap.get(args[1].as_object()?)?
-            else {
-                return Err(Error::InvalidProgram(
-                    "callback requires a delegate type".into(),
-                ));
-            };
-            if ty != expected {
-                return Err(Error::InvalidProgram(
-                    "incompatible Burst callback delegate type".into(),
-                ));
-            }
-            Ok(Some(Value::Object(root.object())))
-        },
-    );
+    // The game CLR handles the Marshal round trip for all delegate
+    // types. The original ManagedNativeLog static owns this callback.
+
 }
 
 #[cfg(test)]
@@ -221,6 +144,7 @@ mod tests {
     #[test]
     #[ignore = "set UNITY_DATA to a 2019.4 player containing Unity.Burst.dll"]
     fn installed_burst_initializer_stores_a_managed_logging_callback() -> anyhow::Result<()> {
+        use std::sync::Arc;
         use crate::managed_runtime::load_player_domain;
         use anyhow::Context;
         use crysirror_core::{

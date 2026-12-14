@@ -124,11 +124,71 @@ fn installed_ai_shader_find_resolves_the_original_weather_program() -> Result<()
     let pix = crate::native::bind::material::pixels(e, id)?.context("weather map pixels")?;
     assert_eq!(
         pix.rgba,
-        std::sync::Arc::new([
-            255, 0, 186, 0, 189, 0, 146, 0, 205, 0, 154, 0, 24, 0, 63, 0, 25, 0, 63, 0, 252, 0,
-            177, 0, 228, 0, 165, 0, 255, 0, 198, 0
-        ].to_vec())
+        std::sync::Arc::new(
+            [
+                255, 0, 186, 0, 189, 0, 146, 0, 205, 0, 154, 0, 24, 0, 63, 0, 25, 0, 63, 0, 252, 0,
+                177, 0, 228, 0, 165, 0, 255, 0, 198, 0
+            ]
+            .to_vec()
+        )
     );
+    // The next material samples the weather result and writes a scalar
+    // transmittance to all four channels. A plain blit would preserve B and A.
+    let find = vm.find_method(ty.assembly, "UnityEngine.Shader", "Find", 1)?;
+    let name = Value::Object(vm.string("Enviro/ShadowCookie")?);
+    let shader = vm.invoke(find, &[name])?.context("cookie shader")?;
+    let cookie = Value::Object(vm.new_object(&mat)?);
+    vm.invoke(
+        MethodHandle::new(mat.assembly, ctor),
+        &[cookie.clone(), shader],
+    )?;
+    let property = Value::Object(vm.string("_shadowIntensity")?);
+    let setter = method(&vm, "SetFloat")?;
+    vm.invoke(setter, &[cookie.clone(), property, Value::F32(1.)])?;
+    let dest = Value::Object(vm.new_object(&rt)?);
+    let create = vm.find_method(rt.assembly, "UnityEngine.RenderTexture", ".ctor", 3)?;
+    vm.invoke(
+        create,
+        &[dest.clone(), Value::I32(4), Value::I32(2), Value::I32(0)],
+    )?;
+    // EnviroSky.PreInit IL_04e4 blits the weather texture before its
+    // first write. Ensure the target exists and the shader still runs.
+    let fresh = Value::Object(vm.new_object(&rt)?);
+    let create = vm.find_method(rt.assembly, "UnityEngine.RenderTexture", ".ctor", 3)?;
+    vm.invoke(
+        create,
+        &[fresh.clone(), Value::I32(4), Value::I32(2), Value::I32(0)],
+    )?;
+    let fresh_id = e.world()?.id(&fresh)?;
+    assert!(!e.gfx()?.textures.contains_key(&fresh_id));
+    vm.invoke(
+        MethodHandle::new(gfx.assembly, blit),
+        &[fresh, dest.clone(), cookie.clone()],
+    )?;
+    let dest_id = e.world()?.id(&dest)?;
+    assert!(e.gfx()?.textures.contains_key(&fresh_id));
+    assert_eq!(e.gfx()?.textures[&dest_id].rgba.as_slice(), &[255; 32]);
+    vm.invoke(
+        MethodHandle::new(gfx.assembly, blit),
+        &[target, dest.clone(), cookie],
+    )?;
+    let result = crate::native::bind::material::pixels(e, dest_id)?.context("cookie output")?;
+    let expected: Vec<_> = [0u8, 66, 50, 231, 230, 3, 27, 0]
+        .into_iter()
+        .flat_map(|v| [v; 4])
+        .collect();
+    assert_eq!(*result.rgba, expected);
+    let set = vm.find_method(ty.assembly, "UnityEngine.Shader", "SetGlobalTextureImpl", 2)?;
+    let get = vm.find_method(ty.assembly, "UnityEngine.Shader", "GetGlobalTextureImpl", 1)?;
+    let key = Value::I32(e.gfx()?.property_id("_CloudMap"));
+    vm.invoke(set.clone(), &[key.clone(), dest])?;
+    let actual = vm
+        .invoke(get.clone(), std::slice::from_ref(&key))?
+        .context("global cookie")?;
+    assert_eq!(e.world()?.id(&actual)?, dest_id);
+    vm.invoke(set, &[key.clone(), Value::Null])?;
+    assert!(vm.invoke(get, &[key])?.context("cleared global")?.is_null());
+
     Ok(())
 }
 
@@ -601,7 +661,212 @@ fn installed_ai_sky_camera_resolves_both_original_passes_and_cube_bindings() -> 
         assert_eq!(cube.class, 89);
         assert_eq!(cube.name, name);
     }
-    vm.invoke(set_sky, &[Value::Null])?;
+    use crate::native::render::static_world::programs::{Programs, draw_sky};
+    use crysirror_core::{
+        Error as HostError, Result as HostResult,
+        path::{Mount, VfsPath},
+        service::{FileSystem, HostServices},
+        state::Command,
+    };
+    use crysirror_scene::program::{
+        Factor,
+        cube::{Compression, Cube},
+    };
+    #[derive(Default)]
+    struct Capture {
+        cubes: Vec<Cube>,
+        released: Vec<String>,
+    }
+    impl FileSystem for Capture {
+        fn read(&mut self, _: ClientId, _: &VfsPath) -> HostResult<Vec<u8>> {
+            Err(HostError::NotFound)
+        }
+        fn write_atomic(&mut self, _: ClientId, _: &VfsPath, _: &[u8]) -> HostResult<()> {
+            Err(HostError::ReadOnly)
+        }
+    }
+    impl HostServices for Capture {
+        fn now_ms(&self) -> u64 {
+            0
+        }
+        fn submit(&mut self, _: ClientId, _: &[Command]) -> HostResult<()> {
+            unreachable!()
+        }
+        fn upload_model(&mut self, _: ClientId, id: u32, bytes: &[u8]) -> HostResult<VfsPath> {
+            if let Ok((cube, raw)) = Cube::decode(bytes) {
+                assert_eq!(raw.len(), 67_108_944);
+                self.cubes.push(cube);
+            }
+            VfsPath::new(Mount::Asset, &format!("sky/{id}.glb"))
+        }
+        fn release_model(&mut self, _: ClientId, path: &VfsPath) -> HostResult<()> {
+            self.released.push(path.relative().to_owned());
+            Ok(())
+        }
+    }
+    let mut host = Capture::default();
+    let mut programs = Programs::default();
+    let mut passes = vec![];
+    for _ in 0..6 {
+        programs.begin_frame();
+        passes = draw_sky(
+            &mut programs,
+            e,
+            &mut vm,
+            &mut host,
+            ClientId(1),
+            &draw,
+            [1920., 1080.],
+        )?;
+        programs.release_unused_cubes(&mut host, ClientId(1), &Default::default())?;
+        if passes.len() == 2 {
+            break;
+        }
+    }
+    assert_eq!(passes.len(), 2, "{:?}", programs.failures);
+    assert!(host.released.is_empty());
+    assert_eq!(
+        host.cubes,
+        vec![
+            Cube {
+                edge: 4096,
+                levels: 13,
+                format: Compression::Bc1
+            };
+            2
+        ]
+    );
+    assert!(
+        passes
+            .iter()
+            .all(|p| p.validate().is_ok() && !p.state.depth_write)
+    );
+    assert!(passes[0].state.blend.is_none());
+    let blend = passes[1].state.blend.unwrap()[0];
+    assert_eq!(
+        (blend.src, blend.dst),
+        (Factor::SrcAlpha, Factor::OneMinusSrcAlpha)
+    );
+    assert_eq!(
+        passes[0]
+            .textures
+            .iter()
+            .filter(|t| t.image.is_some())
+            .count(),
+        2
+    );
+    assert!(passes[0].queue < passes[1].queue);
+    programs.begin_frame();
+    programs.release_unused_cubes(&mut host, ClientId(1), &Default::default())?;
+    assert_eq!(host.released.len(), 2);
+    // A camera-local material survives clearing RenderSettings. The
+    // script accessor and renderer must agree on the serialized PPtr.
+    let ty = e.managed_type(&vm, "UnityEngine.Skybox")?;
+    let component = core::add_component(e, &mut vm, go, &ty)?;
+    let obj = e.world()?.wrapper(component)?;
+    let set = vm.find_method(ty.assembly, "UnityEngine.Skybox", "set_material", 1)?;
+    let get = vm.find_method(ty.assembly, "UnityEngine.Skybox", "get_material", 0)?;
+    let original = e.world()?.wrapper(id)?;
+    vm.invoke(set.clone(), &[obj.clone(), original.clone()])?;
+    let got = vm
+        .invoke(get, std::slice::from_ref(&obj))?
+        .context("camera sky")?;
+    assert_eq!(e.world()?.id(&got)?, id);
+    let (fields, _) = crate::native::bind::props::component_fields(e, component)?;
+    assert_eq!(
+        fields
+            .pptr("m_CustomSkybox")
+            .context("skybox PPtr")?
+            .path_id,
+        i64::from(id)
+    );
+    vm.invoke(set_sky.clone(), &[Value::Null])?;
+    assert_eq!(skybox::prepare(e, &mut vm, camera)?.unwrap().material, id);
+    vm.invoke(set, &[obj, Value::Null])?;
     assert!(skybox::prepare(e, &mut vm, camera)?.is_none());
+    // Two active-scene switches must restore the first scene's live
+    // material even when both instances refer to the same serialized level.
+    let first = e.world()?.active_scene;
+    let second = {
+        let mut world = e.world()?;
+        let file = world.scene(first).unwrap().source_file;
+        let other = world.new_scene("Other", "", 0);
+        let scene = world.scene_mut(other).unwrap();
+        scene.source_file = file;
+        scene.loaded = true;
+        world.active_scene = other;
+        other
+    };
+    vm.invoke(set_sky.clone(), &[original.clone()])?;
+    assert_eq!(skybox::prepare(e, &mut vm, camera)?.unwrap().material, id);
+    e.world()?.active_scene = first;
+    assert!(skybox::prepare(e, &mut vm, camera)?.is_none());
+    e.world()?.active_scene = second;
+    assert_eq!(skybox::prepare(e, &mut vm, camera)?.unwrap().material, id);
+    e.world()?.active_scene = first;
+    crate::native::bind::auto::release_scene(e, second)?;
+    vm.invoke(set_sky, &[original])?;
+    assert_eq!(skybox::prepare(e, &mut vm, camera)?.unwrap().material, id);
     Ok(())
+}
+
+#[test]
+#[ignore = "requires original AI-Syoujyo title scenes and scripts"]
+fn installed_ai_title_sky_parameters() -> Result<()> {
+    use crate::native::{
+        bind::{camera, material},
+        render::skybox,
+    };
+    let mut live = live_ai_graphics()?;
+    let mut title_material = None;
+    for frame in 0..1100 {
+        live.update(frame * 16)?;
+        let e = &live.session.as_ref().context("session")?.engine;
+        let mut vm = live.domain.lock()?;
+        let scene = {
+            let w = e.world()?;
+            w.scene(w.active_scene)
+                .map(|s| s.name.clone())
+                .unwrap_or_default()
+        };
+        if !matches!(scene.as_str(), "Title" | "map_title") {
+            continue;
+        }
+        for cam in camera::cameras(e)? {
+            let Some(sky) = skybox::prepare(e, &mut vm, cam)? else {
+                continue;
+            };
+            if !sky.sky_textures[1..=2].iter().all(Option::is_some) {
+                continue;
+            }
+            let m = material::material(e, &mut vm, sky.material)?;
+            if scene == "Title" {
+                title_material = Some(sky.material);
+                continue;
+            }
+            assert_ne!(
+                sky.material,
+                title_material.context("script-created title sky")?
+            );
+            // The second scene uses a different material. Scattering inputs
+            // supplied by the weather script must remain available globally.
+            let g = e.gfx()?;
+            for key in ["_SkyLuminance", "_Exposure", "_SunIntensity"] {
+                assert!(!m.floats.contains_key(key));
+                assert!(
+                    g.global_floats
+                        .get(key)
+                        .is_some_and(|v| *v > 0. && v.is_finite()),
+                    "{key}"
+                );
+            }
+            let sun = g
+                .global_vectors
+                .get("_SunDir")
+                .context("global sun direction")?;
+            assert!((sun.truncate().length() - 1.).abs() < 0.001);
+            return Ok(());
+        }
+    }
+    bail!("no title map sky after 1100 updates")
 }

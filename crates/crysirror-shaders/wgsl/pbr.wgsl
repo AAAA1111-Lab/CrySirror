@@ -1129,6 +1129,22 @@ fn fs_main(i: VertexOut, @builtin(front_facing) front: bool) -> @location(0) vec
         let id=object.draw_probe.x;
         return vec4<f32>(f32(id&255u),f32((id>>8u)&255u),f32((id>>16u)&255u),1.);
     }
+    // Pack a draw ID (0..65535) and its actual eye-space distance into a
+    // single opaque sample. Edges mixed by MSAA are not exact-ID pixels.
+    if frame.planar_mode.z==14.0 {
+        let id=object.draw_probe.x;
+        let z=max(0.,-(frame.view*vec4<f32>(i.world,1.)).z);
+        // Non-PBR sky/composite shaders keep normal colours in this
+        // target. Tag both ID bytes so their sky pixels can never decode
+        // as a low-numbered real draw.
+        return vec4<f32>(512.+f32(id&255u),512.+f32((id>>8u)&255u),z,1.);
+    }
+    // Opt-in readback of actual opaque eye distance in metres, after the
+    // same raster/cutout/LOD tests as draw-ID. Not a material-family probe.
+    if frame.planar_mode.z==13.0 {
+        let z=max(0.,-(frame.view*vec4<f32>(i.world,1.)).z);
+        return vec4<f32>(z,z,z,1.);
+    }
     // alpha.z: 0 lit, 1 unlit, 2 toon.
     if material.alpha.z>0.5 && material.alpha.z<1.5 {
         var color=base.rgb+emissive;

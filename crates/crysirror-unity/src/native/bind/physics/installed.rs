@@ -44,6 +44,170 @@ fn installed_physics_raycast_and_overlap() -> Result<()> {
         .layouts
         .new_vec3(&mut vm, glam::Vec3::new(10000., 0., 0.))?;
     let direction = e.layouts.new_vec3(&mut vm, glam::Vec3::Z)?;
+    // Invoke the actual managed wrappers. 2019 moved these off Camera.
+    let cam_ty = e.managed_type(&vm, "UnityEngine.Camera")?;
+    let cam = add_component(e, &mut vm, go, &cam_ty)?;
+    let cam_obj = e.world()?.wrapper(cam)?;
+    let (owner, ty, arity) =
+        if let Ok(helper) = e.managed_type(&vm, "UnityEngine.CameraRaycastHelper") {
+            ("UnityEngine.CameraRaycastHelper", helper, 4)
+        } else {
+            ("UnityEngine.Camera", cam_ty, 3)
+        };
+    let ray = crate::native::bind::physics::named(
+        e,
+        &mut vm,
+        "UnityEngine.Ray",
+        &[
+            ("m_Origin", origin.clone()),
+            ("m_Direction", direction.clone()),
+        ],
+    )?;
+    let pick = |vm: &mut Runtime, name: &str, max: f32, mask: i32| -> Result<Option<i32>> {
+        let wrapper = vm.find_method(ty.assembly, owner, name, arity)?;
+        let value = vm
+            .invoke(
+                wrapper,
+                &[
+                    cam_obj.clone(),
+                    ray.clone(),
+                    Value::F32(max),
+                    Value::I32(mask),
+                ],
+            )?
+            .context("camera pick returned void")?;
+        Ok(e.world()?.try_id(&value))
+    };
+    ensure!(
+        pick(&mut vm, "RaycastTry", 3., i32::MIN)? == Some(go),
+        "3D owner"
+    );
+    ensure!(
+        pick(&mut vm, "RaycastTry", 2., i32::MIN)?.is_none(),
+        "3D distance"
+    );
+    ensure!(pick(&mut vm, "RaycastTry", 4., 0)?.is_none(), "3D layer");
+
+    let box2 = e.managed_type(&vm, "UnityEngine.BoxCollider2D")?;
+    // Insert the farther collider first. A head-on ray has no XY direction.
+    let mut boxes = Vec::new();
+    for (obj, z) in [
+        (go, 0.),
+        (create_game_object(e, &mut vm, None, "Near", false)?, -1.),
+    ] {
+        {
+            let mut w = e.world()?;
+            let t = w.transform_of(obj)?;
+            w.go_mut(obj)?.layer = 31;
+            w.tr_mut(t)?.position = glam::Vec3::new(10000., 0., z);
+        }
+        boxes.push(add_component(e, &mut vm, obj, &box2)?);
+        ensure!(
+            pick(&mut vm, "RaycastTry2D", 4., i32::MIN)? == Some(obj),
+            "2D order at {z}"
+        );
+        ensure!(
+            pick(&mut vm, "RaycastTry2D", z + 2.9, i32::MIN)?.is_none(),
+            "2D distance"
+        );
+        ensure!(pick(&mut vm, "RaycastTry2D", 4., 0)?.is_none(), "2D mask");
+    }
+    let p2 = e.managed_type(&vm, "UnityEngine.Physics2D")?;
+    let from = e.layouts.new_vec2(&mut vm, glam::Vec2::new(9997., 0.))?;
+    let to = e.layouts.new_vec2(&mut vm, glam::Vec2::new(10003., 0.))?;
+    let line = vm
+        .invoke_static(
+            p2.assembly,
+            "UnityEngine.Physics2D",
+            "LinecastAll",
+            &[
+                from,
+                to,
+                Value::I32(i32::MIN),
+                Value::F32(-1.5),
+                Value::F32(-0.5),
+            ],
+        )?
+        .context("LinecastAll returned void")?;
+    let values = vm.array_values(&line)?;
+    ensure!(
+        values.len() == 1,
+        "2D depth found {} colliders",
+        values.len()
+    );
+    let distance = crate::native::bind::physics::member(&vm, &values[0], "m_Distance")?;
+    ensure!(
+        matches!(distance, Value::F32(x) if (x - 2.5).abs() < 0.001),
+        "line distance {distance:?}"
+    );
+    let ray_hit = vm
+        .invoke_static(
+            p2.assembly,
+            "UnityEngine.Physics2D",
+            "GetRayIntersection",
+            &[ray.clone(), Value::F32(4.), Value::I32(i32::MIN)],
+        )?
+        .context("GetRayIntersection returned void")?;
+    let depth = crate::native::bind::physics::member(&vm, &ray_hit, "m_Distance")?;
+    ensure!(
+        matches!(depth, Value::F32(x) if (x - 2.).abs() < 0.001),
+        "ray depth {depth:?}"
+    );
+    crate::native::bind::props::update_fields(e, boxes[1], |f| {
+        crate::native::bind::props::set_field(f, "m_IsTrigger", crate::managed::Value::Bool(true))
+    })?;
+    let near = e.world()?.owner(boxes[1])?;
+    for (setting, expected) in [(0, go), (1, near)] {
+        vm.invoke_static(
+            p2.assembly,
+            "UnityEngine.Physics2D",
+            "set_queriesHitTriggers",
+            &[Value::I32(setting)],
+        )?;
+        ensure!(
+            pick(&mut vm, "RaycastTry2D", 4., i32::MIN)? == Some(expected),
+            "2D trigger {setting}"
+        );
+    }
+    if e.unity_version.starts_with("2019.") {
+        let handle = e.world()?.active_scene;
+        let scene = crate::native::bind::core::scene_value(e, &mut vm, handle)?;
+        let physics_scene = vm
+            .invoke_static(
+                p2.assembly,
+                "UnityEngine.PhysicsSceneExtensions2D",
+                "GetPhysicsScene2D",
+                &[scene],
+            )?
+            .context("missing PhysicsScene2D")?;
+        let default_scene = vm
+            .invoke_static(
+                p2.assembly,
+                "UnityEngine.Physics2D",
+                "get_defaultPhysicsScene",
+                &[],
+            )?
+            .context("missing default physics scene")?;
+        let get_handle = |v| crate::native::bind::physics::member(&vm, v, "m_Handle")?.as_i32();
+        ensure!(get_handle(&physics_scene)? == get_handle(&default_scene)?);
+        let scene_query = |vm: &mut Runtime, method: &str, scene: Value| -> Result<bool> {
+            Ok(vm
+                .invoke_static(p2.assembly, "UnityEngine.PhysicsScene2D", method, &[scene])?
+                .context("missing physics scene response")?
+                .as_i32()?
+                != 0)
+        };
+        ensure!(!scene_query(&mut vm, "IsEmpty_Internal", physics_scene)?);
+        let invalid = crate::native::bind::physics::named(
+            e,
+            &mut vm,
+            "UnityEngine.PhysicsScene2D",
+            &[("m_Handle", Value::I32(42))],
+        )?;
+        ensure!(!scene_query(&mut vm, "IsValid_Internal", invalid)?);
+        eprintln!("default 2D world, occupancy and invalid handle checked");
+    }
+    eprintln!("camera {owner} and LinecastAll checked");
     let phys = e.managed_type(&vm, "UnityEngine.Physics")?;
     let query = |vm: &mut Runtime, origin: &Value| -> Result<Vec<Value>> {
         let value = vm

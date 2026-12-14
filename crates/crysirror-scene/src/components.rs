@@ -196,6 +196,10 @@ pub struct AnimationLayer {
     /// normalisation.
     #[serde(default, skip_serializing_if = "is_false")]
     pub additive: bool,
+    /// Compose this full-strength local offset into the preceding clip
+    /// *before* its outer crossfade. Both entries share the fade weight.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub joint_delta: bool,
 }
 fn is_zero(v: &u32) -> bool {
     *v == 0
@@ -311,7 +315,16 @@ impl AnimationState {
             self.layers.len() <= MAX_ANIMATION_LAYERS,
             "too many animation layers"
         );
-        for l in &self.layers {
+        for (index, l) in self.layers.iter().enumerate() {
+            if l.joint_delta {
+                let base = index.checked_sub(1).and_then(|i| self.layers.get(i));
+                ensure!(
+                    l.additive && base.is_some_and(|b| !b.additive && b.source == l.source
+                        && b.blend_layer == l.blend_layer && b.weight == l.weight
+                        && b.target_weight == l.target_weight && b.fade == l.fade),
+                    "joint delta requires an adjacent absolute layer with matching source and fade"
+                );
+            }
             ensure!(
                 !l.clip.is_empty()
                     && l.clip.len() <= 256
@@ -421,6 +434,7 @@ impl AnimationState {
                 looping,
                 blend_layer: 0,
                 additive: false,
+                joint_delta: false,
             });
         }
     }
@@ -652,6 +666,27 @@ impl ColliderSpec {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn joint_local_offsets_require_their_own_base() {
+        let mut a = AnimationState::default();
+        a.play("base", 1., 0., false);
+        let mut d = a.layers[0].clone();
+        d.clip = "offset".into();
+        d.additive = true;
+        d.joint_delta = true;
+        a.layers.push(d);
+        a.validate().unwrap();
+        a.layers[0].source = Some("other.glb".into());
+        assert!(a.validate().is_err());
+        a.layers[0].source = None;
+        a.layers[0].target_weight = 0.5;
+        assert!(a.validate().is_err());
+        a.layers.remove(0);
+        assert!(a.validate().is_err());
+        // A stand-alone additive layer is still supported without opt-in.
+        a.layers[0].joint_delta = false;
+        a.validate().unwrap();
+    }
     #[test]
     fn crossfade_moves_weights_and_drops_faded_layers() {
         let mut a = AnimationState::default();

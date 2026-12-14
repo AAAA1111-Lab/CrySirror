@@ -1,6 +1,6 @@
 {
   "repository": "https://github.com/xmoezzz/siglus_rs",
-  "revision": "739cd34d34ef00fec9d8f9fd20059d980686dfca",
+  "revision": "04deac3433ded8b9847eb930cbdcf8249e2e39b5",
   "license": "MPL-2.0",
   "mode": "integrated",
   "files": [
@@ -798,5 +798,5 @@
     "crates/siglus_key_recovery/src/lib.rs": "src/native_assets/key_recovery.rs",
     "paths": "Rewrite crate-relative and sibling-crate references to internal modules."
   },
-  "previous_revision": "bef39ea90c745a4888a92a09d18be1eecfdd10ca"
+  "previous_revision": "739cd34d34ef00fec9d8f9fd20059d980686dfca"
 }

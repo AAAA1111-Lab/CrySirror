@@ -122,6 +122,14 @@ impl Default for CanvasRendererState {
 
 #[derive(Default)]
 pub(crate) struct Gfx {
+    pub indirect: super::bind::indirect::Indirect,
+    pub sprites: super::bind::sprite_data::Storage,
+    pub shapes: HashMap<i32,std::sync::Arc<super::bind::sprite_shape::Shape>>,
+    pub registered_atlases: Vec<i32>,
+    pub splash: super::bind::splash::Splash,
+    pub srp: super::bind::srp::Pipeline,
+    pub pages: super::bind::material::pages::State,
+    pub movies: HashMap<i32, super::bind::video::legacy::Movie>,
     /// Native copies behind `Mesh.GetAllBoneWeights`/`GetBonesPerVertex`
     /// (Allocator.None arrays the mesh owns): skin identity, weights and
     /// per-vertex count addresses.
@@ -147,7 +155,6 @@ pub(crate) struct Gfx {
     pub parsed_shaders: HashMap<i32, std::sync::Arc<crate::shader::ShaderInfo>>,
     /// Signature checks for encountered Enviro weather shader variants.
     pub weather_programs: HashMap<i32, bool>,
-    pub skybox_programs: HashMap<i32, bool>,
     pub moon_programs: HashMap<i32, Option<crate::native::bind::graphics::offscreen::Program>>,
     pub offscreen_mips: Option<(i32, std::sync::Arc<Vec<crysirror_image::ImageSurface>>)>,
     pub offscreen_depth: HashMap<i32, Vec<f32>>,
@@ -183,6 +190,7 @@ impl Gfx {
         *count = count.wrapping_add(1);
     }
     pub(crate) fn forget_texture(&mut self, id: i32) {
+        self.movies.remove(&id);
         self.offscreen_depth.remove(&id);
         if self.offscreen_mips.as_ref().is_some_and(|(tex, _)| *tex == id) {
             self.offscreen_mips = None;

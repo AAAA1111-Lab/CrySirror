@@ -557,3 +557,51 @@ fn querying_an_unpinned_ticket_does_not_fail_an_unrelated_completion() {
     );
     assert!(assets.task_status(client, first).is_err());
 }
+
+#[test]
+fn generated_upload_releases_only_exclusive_mips_and_can_reimport() {
+    let t = tempfile::tempdir().unwrap();
+    let client = ClientId(1);
+    let mut a = Assets::new(t.path()).unwrap();
+    a.register(client, "").unwrap();
+    let path = "__crysirror/probe.glb";
+    let uri = "__crysirror/tex-probe.png";
+    let pixels = vec![13, 81, 192, 255].repeat(16);
+    let image = crysirror_image::encode_png(&crysirror_image::ImageSurface {
+        width: 4,
+        height: 4,
+        rgba: pixels.clone(),
+    }).unwrap();
+    a.register_generated(client, uri, image).unwrap();
+    let mut json = br#"{"asset":{"version":"2.0"},"scenes":[{"nodes":[]}],"scene":0,"images":[{"uri":"tex-probe.png"}]}"#.to_vec();
+    json.resize(json.len().next_multiple_of(4), b' ');
+    let mut glb = b"glTF".to_vec();
+    for v in [2, 20 + json.len() as u32, json.len() as u32] {
+        glb.extend_from_slice(&v.to_le_bytes());
+    }
+    glb.extend_from_slice(b"JSON");
+    glb.extend_from_slice(&json);
+    a.register_generated(client, path, glb).unwrap();
+    let mut model = a.model_for(client, path).unwrap().unwrap();
+    let mip = Arc::downgrade(&model.images[0]);
+    let other = model.clone();
+    assert!(a.take_generated_upload(client, path, &model).is_none());
+    drop(other);
+    let sources = a.take_generated_upload(client, path, &model).unwrap();
+    assert!(Arc::ptr_eq(&sources[0].upgrade().unwrap(), &a.generated_for(client, uri).unwrap().unwrap()));
+    Arc::get_mut(&mut model).unwrap().images.clear();
+    assert!(mip.upgrade().is_none());
+    assert_eq!(a.tasks_inspect()["resident_bytes"], 0);
+    let reload = a.model_for(client, path).unwrap().unwrap();
+    assert_eq!(reload.images[0].levels[0], pixels);
+    assert_eq!(reload.images[0].levels.len(), 3);
+    let lease = a.lease(client, path, AssetKind::Model).unwrap();
+    assert!(a.take_generated_upload(client, path, &reload).is_none());
+    let ticket = a.request(client, path, AssetKind::Model).unwrap();
+    drop(lease);
+    assert!(a.take_generated_upload(client, path, &reload).is_none());
+    assert_eq!(a.task_status(client, ticket).unwrap().state, AssetState::Ready);
+    a.release_task(client, ticket).unwrap();
+    a.release_generated(client, path).unwrap();
+    assert!(a.generated_for(client, uri).unwrap().is_none());
+}

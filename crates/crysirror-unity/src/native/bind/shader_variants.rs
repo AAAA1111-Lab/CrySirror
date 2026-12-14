@@ -122,6 +122,32 @@ fn variant_op(e: &Engine, vm: &mut Runtime, a: &[Value], op: u8) -> R<Option<Val
 }
 
 pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
+    on(vm,e,"UnityEngine.ShaderVariantCollection+ShaderVariant",&["CheckShaderVariant"],3,true,|e,vm,a|{
+        let Some(id)=e.world()?.try_id(&a[0]) else{return e.string(vm,"Shader cannot be null")};
+        let keys=keywords(vm,&a[2])?;
+        let tag=match a[1].as_i32()? {
+            0=>"Always",1=>"Vertex",2=>"VertexLM",3=>"VertexLMRGBM",4=>"ForwardBase",
+            5=>"ForwardAdd",6=>"PrePassBase",7=>"PrePassFinal",8=>"ShadowCaster",
+            10=>"Deferred",11=>"Meta",12=>"MotionVectors",13=>"ScriptableRenderPipeline",
+            14=>"SRPDefaultUnlit",_=>return e.string(vm,"Unknown shader pass type")
+        };
+        let f=material::asset_fields(e,id)?.0;
+        let shader=crate::shader::ShaderInfo::decode(&f).map_err(crate::native::anyhow_err)?;
+        let wanted=keys.split_whitespace().map(str::to_owned).collect::<std::collections::BTreeSet<_>>();
+        for pass in shader.sub_shaders.iter().flat_map(|s|&s.passes){
+            let mode=pass.tags.iter().find(|(k,_)|k.eq_ignore_ascii_case("LightMode")).map_or("Always",|(_,v)|v.as_str());
+            if !mode.eq_ignore_ascii_case(tag){continue}
+            let stages=[&pass.vertex,&pass.fragment];
+            let mut union=std::collections::BTreeSet::new();
+            for stage in stages{for v in stage {union.extend(v.keywords.iter().cloned());}}
+            if wanted.is_subset(&union)&&stages.into_iter().all(|stage|{
+                let active=stage.iter().flat_map(|v|v.keywords.iter().cloned()).collect();
+                let subset=wanted.intersection(&active).cloned().collect::<std::collections::BTreeSet<_>>();
+                stage.is_empty()||stage.iter().any(|v|v.keywords==subset)
+            }){return Ok(Some(Value::Null))}
+        }
+        e.string(vm,&format!("No {tag} shader variant for keywords {keys}"))
+    });
     on(vm, e, SVC, &["Internal_Create"], 1, true, |e, vm, a| {
         let fields = Fields(vec![("m_Shaders".to_owned(), managed::Value::Array(Vec::new()))]);
         material::new_asset(e, vm, a[0].as_object()?, CLASS, "", fields)?;

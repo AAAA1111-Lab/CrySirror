@@ -267,6 +267,31 @@ impl Soundtrack {
         Ok(elapsed as i64 - 1000 * i64::from(self.preroll_seconds))
     }
 
+    /// Synchronous channel controls cannot be sent until asynchronous
+    /// preparation resolves. The paused owner retries, without advancing VM
+    /// time or turning a paused source into a false end-of-movie event.
+    pub(crate) fn pause_movie(
+        &self,
+        host: &mut dyn HostServices,
+        client: ClientId,
+        paused: bool,
+    ) -> Result<bool> {
+        let Some(voice) = self.movie.as_ref() else { return Ok(true) };
+        if let Some(ticket) = voice.ticket
+            && host.audio_preparation(client, ticket)?.phase == AudioPreparePhase::Pending
+        {
+            return Ok(false);
+        }
+        if host.audio_info(client, voice.channel)?.is_some() {
+            host.submit_audio(client, AudioRequest::Pause {
+                channel: voice.channel,
+                paused,
+                fade_ms: 0.,
+            })?;
+        }
+        Ok(true)
+    }
+
     pub(crate) fn stop_movie(
         &mut self,
         host: &mut dyn HostServices,

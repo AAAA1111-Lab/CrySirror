@@ -3,6 +3,8 @@
 //! position follows the player clock; the session hands active voices to the
 //! host's audio service.
 mod clip;
+mod mixer;
+pub(crate) mod provider;
 pub(crate) mod loading;
 pub(crate) mod output;
 mod remaining;
@@ -26,6 +28,7 @@ pub(crate) const CLASS_AUDIO_CLIP: i32 = 83;
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Voice {
     pub clip: Option<i32>,
+    route: Option<(i32, usize)>,
     /// DSP time corresponding to the stored source cursor.
     pub started: f64,
     pub paused_at: Option<f64>,
@@ -48,9 +51,11 @@ impl Voice {
 
 #[derive(Default)]
 pub(crate) struct Audio {
+    providers: provider::Providers,
+    capture: Option<output::capture::Capture>,
     pub voices: HashMap<i32, Voice>,
     pub(crate) active_sources: HashSet<i32>,
-    pub mixer_values: HashMap<(i32, String), f32>,
+    mixers: HashMap<i32, mixer::State>,
     pub listener_volume: f32,
     pub listener_paused: bool,
     pub runtime_clips: HashMap<i32, clip::Resident>,
@@ -69,6 +74,7 @@ impl Engine {
 }
 
 impl Audio {
+    pub(crate) fn forget_mixer(&mut self, id: i32) { self.mixers.remove(&id); }
     pub(crate) fn forget_clip(&mut self, id: i32) {
         self.runtime_clips.remove(&id);
         if let Some(loading::State::Loading(job)) = self.imported.remove(&id) {
@@ -158,10 +164,12 @@ fn seek(e: &Engine, vm: &mut Runtime, id: i32, seconds: f64) -> R<()> {
 }
 pub(crate) fn play(e: &Engine, vm: &mut Runtime, id: i32, delay: f64) -> R<()> {
     let clip = props::object_id(e, vm, id, "m_audioClip")?;
+    let route = mixer::route(e, vm, id)?;
     let t = now(e)? + delay;
     let mut a = e.audio()?;
     let v = a.voices.entry(id).or_default();
     v.revision = v.revision.wrapping_add(1);
+    v.route = route;
     if v.playing || v.clip != clip {
         v.cursor = 0.;
     }
@@ -222,6 +230,21 @@ pub(crate) fn activate_sources(e: &Engine, vm: &mut Runtime) -> R<()> {
 }
 
 pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
+    on(vm, e, "UnityEngine.AudioExtensionManager", &["GetAudioListener"], 0, true, |e, _, _| {
+        let w = e.world()?;
+        Ok(Some(w.wrapper_opt(output::active_listener(&w))))
+    });
+    const LP: &str = "UnityEngine.AudioLowPassFilter";
+    on(vm, e, LP, &["get_customCutoffCurve"], 0, false, |e, vm, a| {
+        let id = e.world()?.id(&a[0])?;
+        Ok(Some(super::lines::curve_object(e, vm, id, "lowpassLevelCustomCurve")?))
+    });
+    on(vm, e, LP, &["set_customCutoffCurve"], 1, false, |e, vm, a| {
+        let id = e.world()?.id(&a[0])?;
+        super::lines::store_curve(e, vm, id, "lowpassLevelCustomCurve", &a[1])?;
+        Ok(None)
+    });
+    provider::install(vm, e);
     const AS: &str = "UnityEngine.AudioSource";
     table(
         vm,
@@ -259,7 +282,6 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
             ("spatializeInternal", "Spatialize", P::Bool(false)),
             ("spatializePostEffects", "SpatializePostEffects", P::Bool(false)),
             ("velocityUpdateMode", "crysirror.velocityUpdateMode", P::Int(0)),
-            ("outputAudioMixerGroup", "OutputAudioMixerGroup", P::Object),
         ],
     );
     for (getter, setter, static_call) in [
@@ -379,15 +401,21 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
             Ok(None)
         });
     }
-    let shot = |e: &Engine, _: &mut Runtime, a: &[Value]| {
+    let shot = |e: &Engine, vm: &mut Runtime, a: &[Value]| {
         let id = e.world()?.id(&a[0])?;
         let Some(clip) = e.world()?.try_id(&a[1]) else {
             return Ok(None);
         };
         let scale = f32_arg(&a[2])?;
+        let route = mixer::route(e, vm, id)?;
         let t = now(e)?;
         let mut audio = e.audio()?;
+        let revision = audio.voices.get(&id).map_or(0, |v| v.stop_shots);
+        if let Some(rec) = &mut audio.capture {
+            rec.shot(id, revision, clip, t, scale)?;
+        }
         let v = audio.voices.entry(id).or_default();
+        v.route = route;
         v.outstanding_shots = v.outstanding_shots.checked_add(1).ok_or_else(|| host("AudioSource one-shot count"))?;
         v.one_shots.push((clip, t, scale));
         Ok(None)
@@ -581,103 +609,8 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     });
     clip::install(vm, e);
 
-    const MX: &str = "UnityEngine.Audio.AudioMixer";
-    on(vm, e, MX, &["SetFloat"], 2, false, |e, vm, a| {
-        let id = e.world()?.id(&a[0])?;
-        let name = text(vm, &a[1])?;
-        let v = f32_arg(&a[2])?;
-        e.audio()?.mixer_values.insert((id, name), v);
-        Ok(boolean(true))
-    });
-    on(vm, e, MX, &["GetFloat"], 2, false, |e, vm, a| {
-        let id = e.world()?.id(&a[0])?;
-        let name = text(vm, &a[1])?;
-        let v = e.audio()?.mixer_values.get(&(id, name)).copied();
-        put(vm, &a[2], Value::F32(v.unwrap_or(0.0)))?;
-        Ok(boolean(true))
-    });
-    on(vm, e, MX, &["ClearFloat"], 1, false, |e, vm, a| {
-        let id = e.world()?.id(&a[0])?;
-        let name = text(vm, &a[1])?;
-        Ok(boolean(
-            e.audio()?.mixer_values.remove(&(id, name)).is_some(),
-        ))
-    });
-    on(vm, e, MX, &["FindMatchingGroups"], 1, false, |e, vm, a| {
-        let id = e.world()?.id(&a[0])?;
-        let path = if a[1].is_null() {
-            String::new()
-        } else {
-            text(vm, &a[1])?
-        };
-        let (fields, file) = props::component_fields(e, id)?;
-        let mut found = Vec::new();
-        // Groups are serialized assets referenced from the controller.
-        let mut groups = Vec::new();
-        if let Some(managed::Value::PPtr(p)) = fields.get("m_MasterGroup") {
-            groups.push(*p);
-        }
-        for p in groups {
-            if let Some(file) = file {
-                let v = crate::native::loader::load_pptr(e, vm, file, p)?;
-                if let Some(gid) = e.world()?.try_id(&v) {
-                    let n = e.world()?.obj(gid)?.name.clone();
-                    if path.is_empty()
-                        || n.to_ascii_lowercase().contains(&path.to_ascii_lowercase())
-                        || path.eq_ignore_ascii_case("master")
-                    {
-                        found.push(v);
-                    }
-                }
-            }
-        }
-        let ty = e.managed_type(vm, "UnityEngine.Audio.AudioMixerGroup")?;
-        Ok(Some(Value::Object(vm.new_array(ty, found)?)))
-    });
-    on(vm, e, MX, &["FindSnapshot"], 1, false, |_, _, _| {
-        Ok(Some(Value::Null))
-    });
-    on(
-        vm,
-        e,
-        MX,
-        &["TransitionToSnapshot", "TransitionToSnapshotInternal"],
-        2,
-        false,
-        |_, _, _| Ok(None),
-    );
-    on(
-        vm,
-        e,
-        MX,
-        &["TransitionToSnapshots"],
-        3,
-        false,
-        |_, _, _| Ok(None),
-    );
-    on(
-        vm,
-        e,
-        MX,
-        &["get_outputAudioMixerGroup"],
-        0,
-        false,
-        |_, _, _| Ok(Some(Value::Null)),
-    );
-    on(
-        vm,
-        e,
-        MX,
-        &["set_outputAudioMixerGroup"],
-        1,
-        false,
-        |_, _, _| Ok(None),
-    );
-    on(vm, e, MX, &["get_updateMode"], 0, false, |_, _, _| {
-        Ok(Some(Value::I32(0)))
-    });
-    on(vm, e, MX, &["set_updateMode"], 1, false, |_, _, _| Ok(None));
-
+    mixer::install(vm, e);
+    output::capture::install(vm, e);
     const AL: &str = "UnityEngine.AudioListener";
     on(vm, e, AL, &["get_volume"], 0, true, |e, _, _| {
         Ok(Some(Value::F32(e.audio()?.listener_volume)))
@@ -748,7 +681,7 @@ fn tap(e: &Engine, vm: &mut Runtime, ids: &[i32], samples: &Value, channel: i32,
         let v = e.audio()?.voices.get(&id).cloned().unwrap_or_default();
         let Some(clip) = v.clip else { continue };
         let t = cursor(e, id, &v)?;
-        let volume = props::get_num(e, id, "m_Volume", 1.)? as f32;
+        let volume = props::get_num(e, id, "m_Volume", 1.)? as f32 * mixer::levels(e, &v)?.0;
         let (_, data) = match output::tap_window(e, clip, t, frames) {
             Ok(w) => w,
             Err(err) => {

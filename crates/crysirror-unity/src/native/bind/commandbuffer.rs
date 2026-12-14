@@ -11,6 +11,7 @@ use crate::native::{Engine, R, Shared, host, math::f32_arg};
 use crysirror_dotnet::clr::{Runtime, Value, heap::RootedObject, metadata::TypeSig};
 use std::collections::HashMap;
 
+mod fences;
 const CB: &str = "UnityEngine.Rendering.CommandBuffer";
 
 pub(crate) struct Command {
@@ -21,6 +22,7 @@ pub(crate) struct Command {
 
 #[derive(Default)]
 pub(crate) struct Buffers {
+    fences: fences::Fences,
     lists: HashMap<isize, (String, Vec<Command>)>,
     next: isize,
 }
@@ -84,6 +86,8 @@ pub(crate) fn execute(e: &Engine, vm: &mut Runtime, buffer: &Value) -> R<()> {
     for (name, args) in commands {
         let prop = |e: &Engine, v: &Value| -> R<String> { Ok(e.gfx()?.property_name(v.as_i32()?)) };
         match name.as_str() {
+            "SignalGPUFence" => e.buffers()?.fences.signal(args[0].as_native_int()?)?,
+            "WaitOnGPUFence_Internal" => e.buffers()?.fences.wait(args[0].as_native_int()?)?,
             "SetGlobalFloat" | "SetGlobalInt" if args.len() == 2 => {
                 let key = prop(e, &args[0])?;
                 let v = match &args[1] {
@@ -119,6 +123,7 @@ pub(crate) fn execute(e: &Engine, vm: &mut Runtime, buffer: &Value) -> R<()> {
 }
 
 pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
+    fences::install(vm,e);
     on(vm, e, CB, &["InitBuffer"], 0, true, |e, _, _| Ok(Some(Value::NativeInt(new_list(e)?))));
     on(vm, e, CB, &["InitBuffer"], 1, true, |e, vm, a| {
         let p = new_list(e)?;
@@ -127,13 +132,17 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     });
     on(vm, e, CB, &["ReleaseBuffer"], 0, false, |e, vm, a| {
         if let Ok(p) = ptr(vm, &a[0]) {
-            e.buffers()?.lists.remove(&p);
+            let mut b=e.buffers()?;
+            b.fences.clear(p);
+            b.lists.remove(&p);
         }
         Ok(None)
     });
     on(vm, e, CB, &["Clear"], 0, false, |e, vm, a| {
         let p = ptr(vm, &a[0])?;
-        if let Some((_, list)) = e.buffers()?.lists.get_mut(&p) {
+        let mut b=e.buffers()?;
+        b.fences.clear(p);
+        if let Some((_, list)) = b.lists.get_mut(&p) {
             list.clear();
         }
         Ok(None)

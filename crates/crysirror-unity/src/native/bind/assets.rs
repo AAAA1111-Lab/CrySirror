@@ -152,6 +152,26 @@ fn create_bundle_wrapper(e:&Engine,vm:&mut Runtime,path:&VfsPath,index:usize)->R
     Ok(obj)
 }
 
+fn manifest_hash(fields: &managed::Fields, target: &str) -> R<[u8; 16]> {
+    let pairs = |name| fields.array(name).ok_or_else(|| host(format!("missing manifest {name}")));
+    let id = pairs("AssetBundleNames")?.iter().find_map(|row| {
+        let managed::Value::Struct(p) = row else { return None };
+        p.string("second")?.eq_ignore_ascii_case(target).then(|| p.int("first")).flatten()
+    });
+    let Some(id) = id else { return Ok([0; 16]) };
+    let hash = pairs("AssetBundleInfos")?.iter().find_map(|row| {
+        let managed::Value::Struct(p) = row else { return None };
+        if p.int("first")? != id { return None }
+        p.fields("second")?.fields("AssetBundleHash")
+    }).ok_or_else(|| host("missing AssetBundleHash for manifest entry"))?;
+    let mut result = [0; 16];
+    for (i, b) in result.iter_mut().enumerate() {
+        *b = hash.int(&format!("bytes[{i}]")).and_then(|v| u8::try_from(v).ok())
+            .ok_or_else(|| host(format!("invalid AssetBundleHash byte {i}")))?;
+    }
+    Ok(result)
+}
+
 fn bundle_of<'a>(b: &'a Bundles, v: &Value) -> R<&'a LiveBundle> {
     b.live.get(&v.as_object()?).ok_or_else(|| host("unloaded AssetBundle"))
 }
@@ -227,7 +247,9 @@ fn object_array(e: &Engine, vm: &mut Runtime, values: Vec<Value>, ty: &Option<Ty
     Ok(Value::Object(vm.new_array(element, values)?))
 }
 
+mod patch;
 pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
+    patch::install(vm,e);
     const AB: &str = "UnityEngine.AssetBundle";
     let load_file = |e: &Engine, vm: &mut Runtime, a: &[Value]| -> R<Value> {
         if a[0].is_null() {
@@ -337,7 +359,12 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
             Value::NativeInt(p) => p,
             _ => return Err(host("AssetBundleCreateRequest")),
         };
-        Ok(Some(e.with_op(id, |o| o.result.as_ref().map_or(Value::Null, |r| Value::Object(r.object())))?))
+        let (result,skip)=e.with_op(id, |o| (o.result.as_ref().map_or(Value::Null, |r| Value::Object(r.object())),o.skip_bundle_checks))?;
+        if e.unity_version.starts_with("2018.2.")&&!skip&&!result.is_null()&&!patch::compatible(e,&result)?{
+            e.warn("asset bundle serialized for an incompatible player");
+            return Ok(Some(Value::Null))
+        }
+        Ok(Some(result))
     });
     let request_value = |e: &Engine, vm: &mut Runtime, this: &Value, all: bool| -> R<Option<Value>> {
         let id = match vm.get_field(this.as_object()?, "m_Ptr")? {
@@ -537,11 +564,22 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
             Ok(Some(crate::player_bindings::string_array(vm, out.into_iter().filter_map(|i| names.get(&i).cloned()).collect::<Vec<_>>().into_iter())?))
         });
     }
-    on(vm, e, MF, &["GetAssetBundleHash_Injected", "INTERNAL_CALL_GetAssetBundleHash"], 2, false, |e, vm, a| {
-        let v = e.layouts.make(vm, "UnityEngine.Hash128", &[0.0; 4])?;
-        crate::native::math::put(vm, &a[2], v)?;
+    // 2017/18 pass self explicitly, 2019 uses an instance call. The
+    // serialized Hash128 is sixteen numbered bytes, not a hash of the name.
+    let bundle_hash = |e: &Engine, vm: &mut Runtime, a: &[Value]| {
+        let target = text(vm, &a[1])?;
+        let bytes = {
+            let w = e.world()?;
+            let crate::native::world::Kind::Asset(asset) = &w.obj(w.id(&a[0])?)?.kind else {
+                return Err(host("not an AssetBundleManifest"));
+            };
+            manifest_hash(asset.fields.as_ref().ok_or_else(|| host("missing manifest"))?, &target)?
+        };
+        super::misc_core::put_hash(vm, &a[2], bytes)?;
         Ok(None)
-    });
+    };
+    on(vm, e, MF, &["GetAssetBundleHash_Injected"], 2, false, bundle_hash);
+    on(vm, e, MF, &["INTERNAL_CALL_GetAssetBundleHash"], 3, true, bundle_hash);
 
     // Resources.
     let resources_load = |e: &Engine, vm: &mut Runtime, path: &Value, ty: &Value, all: bool| -> R<Vec<Value>> {

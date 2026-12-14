@@ -13,7 +13,8 @@
 //!   digits count as 0).
 //! - `Mathf.CorrelatedColorTemperatureToRGB` clamps to [1000, 40000] K and
 //!   evaluates the player's rational fits in kelvin / 1000.
-use super::on;
+use super::{on, props};
+use crate::managed::{self, Fields};
 use crate::native::bind::extras::{get_field, put_fields};
 use crate::native::math::{boolean, f32_arg};
 use crate::native::{Engine, R, Shared, host, text};
@@ -25,25 +26,53 @@ fn default_index(e: &Engine) -> i32 {
     e.sorting_layers.iter().position(|(_, id)| *id == 0).map_or(0, |i| i as i32)
 }
 
-fn layer_value_from_id(e: &Engine, id: i32) -> i32 {
+pub(crate) fn layer_value_from_id(e: &Engine, id: i32) -> i32 {
     if id == 0 {
         return 0;
     }
     e.sorting_layers.iter().position(|(_, u)| *u as i32 == id).map_or(0, |i| i as i32 - default_index(e))
 }
 
-fn name_to_id(e: &Engine, name: &str) -> i32 {
+pub(crate) fn name_to_id(e: &Engine, name: &str) -> i32 {
     if name.is_empty() {
         return 0;
     }
     e.sorting_layers.iter().find(|(n, _)| n == name).map_or(0, |(_, id)| *id as i32)
 }
 
-fn id_to_name(e: &Engine, id: i32) -> &str {
+pub(crate) fn id_to_name(e: &Engine, id: i32) -> &str {
     if id == 0 {
         return "Default";
     }
     e.sorting_layers.iter().find(|(_, u)| *u as i32 == id).map_or("<unknown layer>", |(n, _)| n.as_str())
+}
+
+// Drawing and GraphicRaycaster must order by TagManager position, never by
+// the (arbitrary, possibly high-bit-set) serialized layer identifier.
+pub(crate) fn sorting_key(e: &Engine, fields: &Fields) -> (i32, i32) {
+    let id = fields.int("m_SortingLayerID").unwrap_or(0) as i32;
+    let order = fields.int("m_SortingOrder").unwrap_or(0) as i32;
+    (layer_value_from_id(e, id), order)
+}
+
+pub(super) fn bind_sorting(vm: &mut Runtime, e: &Shared, ty: &'static str) {
+    props::table(vm, e, ty, &[
+        ("sortingLayerID", "m_SortingLayerID", props::P::Int(0)),
+        ("sortingOrder", "m_SortingOrder", props::P::Int(0)),
+    ]);
+    on(vm, e, ty, &["get_sortingLayerName"], 0, false, |e, vm, a| {
+        let id = e.world()?.id(&a[0])?;
+        let layer = props::with_fields(e, id, |f, _| f.int("m_SortingLayerID").unwrap_or(0) as i32)?;
+        e.string(vm, id_to_name(e, layer))
+    });
+    on(vm, e, ty, &["set_sortingLayerName"], 1, false, |e, vm, a| {
+        let id = e.world()?.id(&a[0])?;
+        let layer = if a[1].is_null() { 0 } else { name_to_id(e, &text(vm, &a[1])?) };
+        props::update_fields(e, id, |f| {
+            props::set_field(f, "m_SortingLayerID", managed::Value::Int(i64::from(layer)))
+        })?;
+        Ok(None)
+    });
 }
 
 // ------------------------------------------------------------ SpookyHash
@@ -195,7 +224,7 @@ fn hash_bytes(vm: &Runtime, v: &Value) -> R<[u8; 16]> {
     Ok(out)
 }
 
-fn put_hash(vm: &mut Runtime, out: &Value, b: [u8; 16]) -> R<()> {
+pub(super) fn put_hash(vm: &mut Runtime, out: &Value, b: [u8; 16]) -> R<()> {
     let w = |i: usize| Value::I32(u32::from_le_bytes(b[i * 4..i * 4 + 4].try_into().expect("4 bytes")) as i32);
     put_fields(vm, out, &[("m_u32_0", w(0)), ("m_u32_1", w(1)), ("m_u32_2", w(2)), ("m_u32_3", w(3))])
 }

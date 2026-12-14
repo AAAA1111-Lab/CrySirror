@@ -4,7 +4,9 @@
 pub(crate) mod volume;
 mod introspection;
 mod sprite_data;
+mod sprite_shapes;
 mod pixel_data;
+pub(crate) mod pages;
 pub(crate) mod mips;
 pub(crate) mod textures;
 pub(crate) use volume::array_bytes;
@@ -104,8 +106,21 @@ pub(crate) fn find_shader(e: &Engine, vm: &mut Runtime, name: &str) -> R<Option<
     }
     let registered = e.files()?.registered_shader(name).map_err(anyhow_err)?;
     if let Some((file, p)) = registered {
-        let value = loader::load_pptr(e, vm, file, p)?;
-        return Ok(e.world()?.try_id(&value));
+        // Some 2017 players index built-in shaders against the default
+        // resource file even when the object is in unity_builtin_extra.
+        // Only recover a missing built-in by class and exact shader name.
+        let target = e.files()?.resolve(file, p.file_id).map_err(anyhow_err)?;
+        let missing_builtin = if let Some(index) = target {
+            let files = e.files()?;
+            let entry = &files.files[index];
+            entry.name == "library/unity default resources" && entry.file.object(p.path_id).is_none()
+        } else {
+            false
+        };
+        if !missing_builtin {
+            let value = loader::load_pptr(e, vm, file, p)?;
+            return Ok(e.world()?.try_id(&value));
+        }
     }
     for file in ["resources/unity_builtin_extra", "library/unity default resources", "globalgamemanagers.assets"] {
         let Ok(index) = e.files()?.player_file(file) else { continue };
@@ -131,9 +146,11 @@ pub(crate) fn shader_field_name(f: &Fields) -> String {
 
 /// Pixels of a texture (decoding serialized data once).
 pub(crate) fn pixels(e: &Engine, id: i32) -> R<Option<Pixels>> {
+    let id = pages::resolve(e,id)?;
     if let Some(p) = e.gfx()?.textures.get(&id) {
         return Ok(Some(p.clone()));
     }
+    if let Some(p) = pages::sparse(e,id,0)? { return Ok(Some(p)); }
     let Some(mut p) = serialized_pixels(e, id, 0)? else { return Ok(None) };
     let mut g = e.gfx()?;
     p.revision = g.revision();
@@ -144,13 +161,15 @@ pub(crate) fn pixels(e: &Engine, id: i32) -> R<Option<Pixels>> {
 /// A model conversion owns its staging pixels. Runtime textures (including
 /// guest writes) still use the same authoritative storage as other readers.
 pub(crate) fn model_pixels(e: &Engine, id: i32) -> R<Option<Pixels>> {
+    let id = pages::resolve(e,id)?;
     if let Some(p) = e.gfx()?.textures.get(&id) {
         return Ok(Some(p.clone()));
     }
+    if let Some(p) = pages::sparse(e,id,0)? { return Ok(Some(p)); }
     serialized_pixels(e, id, 0)
 }
 
-fn texture_stream(files: &crate::native::assets::Files, file: Option<usize>, path: &str) -> Option<std::sync::Arc<dyn crysirror_core::service::AssetReader>> {
+pub(crate) fn texture_stream(files: &crate::native::assets::Files, file: Option<usize>, path: &str) -> Option<std::sync::Arc<dyn crysirror_core::service::AssetReader>> {
     let name = crate::native::assets::key(path);
     let short = name.rsplit('/').next().unwrap_or(&name);
     file.and_then(|i| files.files.get(i)).into_iter().chain(files.files.iter())
@@ -421,7 +440,7 @@ pub(crate) fn sprite(e: &Engine, vm: &mut Runtime, id: i32) -> R<SpriteInfo> {
     })
 }
 
-fn sprite_uv(e: &Engine, s: &SpriteInfo, inner: bool) -> R<Vec4> {
+pub(crate) fn sprite_uv(e: &Engine, s: &SpriteInfo, inner: bool) -> R<Vec4> {
     let (w, h) = match s.texture {
         Some(t) => texture_size(e, t)?,
         None => (1, 1),
@@ -442,6 +461,7 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     volume::install_array(vm, e);
     volume::install_cube(vm, e);
     textures::install(vm, e);
+    pages::install(vm, e);
     const MA: &str = "UnityEngine.Material";
     let create = |e: &Engine, vm: &mut Runtime, this: &Value, source: Option<MaterialData>, shader: Option<i32>| -> R<Option<Value>> {
         let name = match shader {
@@ -732,13 +752,14 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     };
     on(vm, e, SH, &["SetGlobalVectorImpl_Injected", "INTERNAL_CALL_SetGlobalVectorImpl"], 2, true, move |e, vm, a| set_global_vec(e, vm, &a[0], &a[1], false));
     on(vm, e, SH, &["SetGlobalColorImpl_Injected", "INTERNAL_CALL_SetGlobalColorImpl"], 2, true, move |e, vm, a| set_global_vec(e, vm, &a[0], &a[1], true));
-    on(vm, e, SH, &["SetGlobalMatrixImpl_Injected", "INTERNAL_CALL_SetGlobalMatrixImpl", "SetGlobalBufferImpl"], 2, true, |_, _, _| Ok(None));
     on(vm, e, SH, &["SetGlobalTextureImpl", "SetGlobalRenderTextureImpl"], 2, true, |e, _, a| {
         let t = e.world()?.try_id(&a[1]);
         let mut g = e.gfx()?;
         let n = g.property_name(a[0].as_i32()?);
         if let Some(t) = t {
             g.global_textures.insert(n, t);
+        } else {
+            g.global_textures.remove(&n);
         }
         Ok(None)
     });
@@ -815,7 +836,7 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         e.layouts.put_vec2(vm, &a[1], Vec2::new(1.0 / w.max(1) as f32, 1.0 / h.max(1) as f32))?;
         Ok(None)
     });
-    on(vm, e, TX, &["GetNativeTexturePtr"], 0, false, |_, _, _| Ok(Some(Value::NativeInt(0))));
+    on(vm, e, TX, &["GetNativeTexturePtr"], 0, false, |e, _, a| pages::handle(e,&a[0]).map(Some));
     on(vm, e, TX, &["GetNativeTextureID"], 0, false, |_, _, _| Ok(Some(Value::I32(0))));
     on(vm, e, TX, &["get_masterTextureLimit", "get_anisotropicFiltering"], 0, true, |_, _, _| Ok(Some(Value::I32(0))));
     on(vm, e, TX, &["set_masterTextureLimit", "set_anisotropicFiltering"], 1, true, |_, _, _| Ok(None));
@@ -831,17 +852,20 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
             let (w,h) = (a[1].as_i32()?, a[2].as_i32()?);
             let id = create_texture(&engine,vm,&a[0],w,h,a[3].as_i32()?)?;
             mips::set_count(&engine,id,w,h,-1,bool_arg(&a[4])?)?;
+        pages::attach(&engine,vm,id,&a[6])?;
             Ok(None)
         });
     // 2018+: Internal_CreateImpl(mono, w, h, mipCount, format, flags, nativeTex).
     on(vm, e, T2, &["Internal_CreateImpl"], 7, true, |e, vm, a| {
         let id = create_texture(e, vm, &a[0], a[1].as_i32()?, a[2].as_i32()?, super::graphics_format::texture_id(a[4].as_i32()?)?)?;
         mips::set_count(e,id,a[1].as_i32()?,a[2].as_i32()?,a[3].as_i32()?,a[5].as_i32()? & 1 != 0)?;
+        pages::attach(e,vm,id,&a[6])?;
         Ok(boolean(true))
     });
     on(vm, e, T2, &["Internal_CreateImpl"], 6, true, |e, vm, a| {
         let id = create_texture(e, vm, &a[0], a[1].as_i32()?, a[2].as_i32()?, super::graphics_format::texture_id(a[3].as_i32()?)?)?;
         mips::set_count(e,id,a[1].as_i32()?,a[2].as_i32()?,-1,a[4].as_i32()? & 1 != 0)?;
+        pages::attach(e,vm,id,&a[5])?;
         Ok(boolean(true))
     });
     on(vm, e, T2, &["get_whiteTexture"], 0, true, |e, vm, _| solid_texture(e, vm, true).map(Some));
@@ -851,9 +875,10 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         Ok(Some(Value::I32(asset_fields(e, id)?.0.int("m_TextureFormat").unwrap_or(4) as i32)))
     });
     on(vm, e, T2, &["get_mipmapCount"], 0, false, |e, _, a| { let id = e.world()?.id(&a[0])?; Ok(Some(Value::I32(mips::count(e,id)?))) });
-    on(vm, e, T2, &["Apply", "ApplyImpl"], 2, false, |e, _, a| {
+    on(vm, e, T2, &["Apply", "ApplyImpl"], 2, false, |e, vm, a| {
         let id = e.world()?.id(&a[0])?;
         require_readable(e, id)?;
+        pages::flush(e,vm,id)?;
         mips::apply(e,id,bool_arg(&a[1])?)?;
         if bool_arg(&a[2])? {
             props::update_fields(e, id, |f| props::set_field(f, "m_IsReadable", managed::Value::Bool(false)))?;
@@ -908,7 +933,7 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         color_array(e, vm, &c, true).map(Some)
     });
     for arity in [2,4] {
-        on(vm,e,T2,&["Resize","ResizeImpl","Internal_ResizeWH","ResizeWithFormatImpl"],arity,false,|e,_,a|{
+        on(vm,e,T2,&["Resize","ResizeImpl","Internal_ResizeWH","ResizeWithFormatImpl"],arity,false,|e,vm,a|{
             let id=e.world()?.id(&a[0])?;
             require_readable(e,id)?;
             let (w,h)=(a[1].as_i32()?,a[2].as_i32()?);
@@ -919,6 +944,7 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
             let mut rgba=Vec::new();
             rgba.try_reserve_exact(length).map_err(|_|host("Texture2D resize allocation failed"))?;
             rgba.resize(length,0);
+            e.gfx()?.pages.unmap(vm,id)?;
             {
                 let mut g=e.gfx()?;
                 let revision=g.revision();
@@ -1062,15 +1088,7 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         Ok(Some(e.world()?.wrapper_opt(t)))
     });
     sprite_data::install(vm, e);
-    on(vm, e, SP, &["Internal_GetPhysicsShapePointCount"], 1, false, |_, _, _| Ok(Some(Value::I32(0))));
-    on(vm, e, SP, &["GetPhysicsShapeImpl"], 3, true, |_, vm, a| {
-        if let Value::Object(l) = &a[2] {
-            vm.list_assign(*l, Vec::new())?;
-        }
-        Ok(None)
-    });
-    on(vm, e, SP, &["OverridePhysicsShape"], 3, true, |_, _, _| Ok(None));
-    on(vm, e, SP, &["OverridePhysicsShapeCount"], 2, true, |_, _, _| Ok(None));
+    sprite_shapes::install(vm, e);
     on(vm, e, SP, &["INTERNAL_get_bounds", "get_bounds_Injected"], 1, false, |e, vm, a| {
         let id = e.world()?.id(&a[0])?;
         let s = sprite(e, vm, id)?;
@@ -1130,6 +1148,7 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         if indices.len() % 3 != 0 || indices.iter().any(|&i| i as usize >= verts.len()) {
             return Err(host("Sprite.OverrideGeometry: invalid triangle list"));
         }
+        e.gfx()?.sprites.invalidate(vm, id)?;
         props::update_fields(e, id, |f| {
             props::set_field(f, "crysirror:geometry", managed::Value::Floats(flat));
             props::set_field(f, "crysirror:triangles", managed::Value::Array(indices.into_iter().map(managed::Value::Int).collect()));
@@ -1137,52 +1156,12 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         Ok(None)
     });
     let quad = |e: &Engine, vm: &mut Runtime, this: &Value, what: u8| -> R<Option<Value>> {
-        let id = e.world()?.id(this)?;
-        let s = sprite(e, vm, id)?;
-        let (custom, tris) = props::with_fields(e, id, |f, _| {
-            let v = props::floats(props::field(f, "crysirror:geometry"), 0).map(|v| v.chunks_exact(2).map(|c| Vec2::new(c[0], c[1])).collect::<Vec<_>>());
-            let t = match props::field(f, "crysirror:triangles") { Some(managed::Value::Array(t)) => t.iter().filter_map(|i| props::num(Some(i)).map(|n| n as i32)).collect::<Vec<_>>(), _ => Vec::new() };
-            (v, t)
-        })?;
-        if let Some(custom) = custom {
-            let values = match what {
-                2 => {
-                    let ty = vm.builtin("System.UInt16");
-                    return Ok(Some(Value::Object(vm.new_array(ty, tris.into_iter().map(Value::I32).collect())?)));
-                }
-                0 => custom.iter().map(|p| e.layouts.new_vec2(vm, Vec2::new(p.x - s.pivot.x * s.rect[2], p.y - s.pivot.y * s.rect[3]) / s.ppu)).collect::<R<Vec<_>>>()?,
-                _ => {
-                    let uv = sprite_uv(e, &s, false)?;
-                    custom.iter().map(|p| e.layouts.new_vec2(vm, Vec2::new(uv.x + (uv.z - uv.x) * p.x / s.rect[2].max(1e-6), uv.y + (uv.w - uv.y) * p.y / s.rect[3].max(1e-6)))).collect::<R<Vec<_>>>()?
-                }
-            };
-            let ty = e.layouts.get(vm, "UnityEngine.Vector2")?.ty;
-            return Ok(Some(Value::Object(vm.new_array(ty, values)?)));
-        }
-        if what == 2 {
-            let ty = vm.builtin("System.UInt16");
-            let v = [0, 1, 2, 2, 3, 0].into_iter().map(Value::I32).collect();
-            return Ok(Some(Value::Object(vm.new_array(ty, v)?)));
-        }
-        let pts: Vec<Vec2> = if what == 0 {
-            let (w, h) = (s.rect[2] / s.ppu, s.rect[3] / s.ppu);
-            let o = Vec2::new(-s.pivot.x * w, -s.pivot.y * h);
-            vec![o, o + Vec2::new(0.0, h), o + Vec2::new(w, h), o + Vec2::new(w, 0.0)]
-        } else {
-            let uv = sprite_uv(e, &s, false)?;
-            vec![Vec2::new(uv.x, uv.y), Vec2::new(uv.x, uv.w), Vec2::new(uv.z, uv.w), Vec2::new(uv.z, uv.y)]
-        };
-        let mut values = Vec::new();
-        for p in pts {
-            values.push(e.layouts.new_vec2(vm, p)?);
-        }
-        let ty = e.layouts.get(vm, "UnityEngine.Vector2")?.ty;
-        Ok(Some(Value::Object(vm.new_array(ty, values)?)))
+        if let Some(v) = super::sprite_data::managed(e, vm, this, what)? { return Ok(Some(v)); }
+        raw_quad(e, vm, this, what)
     };
     on(vm, e, SP, &["get_vertices", "GetVertices"], 0, false, move |e, vm, a| quad(e, vm, &a[0], 0));
     on(vm, e, SP, &["get_uv", "GetUV"], 0, false, move |e, vm, a| quad(e, vm, &a[0], 1));
     on(vm, e, SP, &["get_triangles", "GetTriangles"], 0, false, move |e, vm, a| quad(e, vm, &a[0], 2));
-    on(vm, e, SP, &["GetPhysicsShapeCount"], 0, false, |_, _, _| Ok(Some(Value::I32(0))));
     let create_sprite = |e: &Engine, vm: &mut Runtime, texture: &Value, rect: &Value, pivot: &Value, ppu: f32, border: Option<&Value>| -> R<Option<Value>> {
         let tex = e.world()?.try_id(texture);
         let r = e.layouts.rect(vm, rect)?;
@@ -1251,27 +1230,29 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     });
 
     const TA: &str = "UnityEngine.TextAsset";
-    let script_bytes = |e: &Engine, this: &Value| -> R<Vec<u8>> {
-        let id = e.world()?.id(this)?;
-        let (f, _) = asset_fields(e, id)?;
-        Ok(match f.get("m_Script") {
-            Some(managed::Value::String(s)) => s.as_bytes().to_vec(),
-            Some(managed::Value::Bytes(b)) => b.clone(),
-            _ => Vec::new(),
+    // Borrow the script in place. Only the mutable managed byte[] needs
+    // an independent copy. A Vec<Value> per byte dwarfs binary TextAssets.
+    fn script_bytes<'a>(world: &'a world::World, this: &Value) -> R<&'a [u8]> {
+        let Kind::Asset(asset) = &world.obj(world.id(this)?)?.kind else {
+            return Err(host("not a TextAsset"));
+        };
+        Ok(match asset.fields.as_ref().and_then(|f| f.get("m_Script")) {
+            Some(managed::Value::String(s)) => s.as_bytes(),
+            Some(managed::Value::Bytes(b)) => b,
+            _ => &[],
         })
-    };
-    on(vm, e, TA, &["get_bytes", "GetPreviewBytes"], 0, false, move |e, vm, a| {
-        let b = script_bytes(e, &a[0])?;
-        let ty = vm.builtin("System.Byte");
-        let values = b.into_iter().map(|x| Value::I32(i32::from(x))).collect();
-        Ok(Some(Value::Object(vm.new_array(ty, values)?)))
+    }
+    on(vm, e, TA, &["get_bytes", "GetPreviewBytes"], 0, false, |e, vm, a| {
+        let b = script_bytes(&*e.world()?, &a[0])?.to_vec();
+        Ok(Some(Value::Object(vm.new_byte_array(b)?)))
     });
-    on(vm, e, TA, &["get_text"], 0, false, move |e, vm, a| {
-        let b = script_bytes(e, &a[0])?;
-        let b = b.strip_prefix(&[0xef, 0xbb, 0xbf][..]).unwrap_or(&b);
+    on(vm, e, TA, &["get_text"], 0, false, |e, vm, a| {
+        let w = e.world()?;
+        let b = script_bytes(&w, &a[0])?;
+        let b = b.strip_prefix(&[0xef, 0xbb, 0xbf][..]).unwrap_or(b);
         e.string(vm, &String::from_utf8_lossy(b))
     });
-    on(vm, e, TA, &["get_dataSize"], 0, false, move |e, _, a| Ok(Some(Value::I64(script_bytes(e, &a[0])?.len() as i64))));
+    on(vm, e, TA, &["get_dataSize"], 0, false, |e, _, a| Ok(Some(Value::I64(script_bytes(&*e.world()?, &a[0])?.len() as i64))));
     on(vm, e, TA, &["Internal_CreateInstance"], 2, true, |e, vm, a| {
         let t = if a[1].is_null() { String::new() } else { text(vm, &a[1])? };
         let mut f = Fields::default();
@@ -1351,3 +1332,47 @@ pub(crate) fn texture_from_image(e: &Engine, vm: &mut Runtime, bytes: &[u8], rea
     let id = new_asset(e, vm, obj, 28, "", f)?;
     Ok(if load_image_into(e, id, bytes, readable)? { Value::Object(obj) } else { Value::Null })
 }
+
+pub(super) fn raw_quad(e: &Engine, vm: &mut Runtime, this: &Value, what: u8) -> R<Option<Value>> {
+        let id = e.world()?.id(this)?;
+        let s = sprite(e, vm, id)?;
+        let (custom, tris) = props::with_fields(e, id, |f, _| {
+            let v = props::floats(props::field(f, "crysirror:geometry"), 0).map(|v| v.chunks_exact(2).map(|c| Vec2::new(c[0], c[1])).collect::<Vec<_>>());
+            let t = match props::field(f, "crysirror:triangles") { Some(managed::Value::Array(t)) => t.iter().filter_map(|i| props::num(Some(i)).map(|n| n as i32)).collect::<Vec<_>>(), _ => Vec::new() };
+            (v, t)
+        })?;
+        if let Some(custom) = custom {
+            let values = match what {
+                2 => {
+                    let ty = vm.builtin("System.UInt16");
+                    return Ok(Some(Value::Object(vm.new_array(ty, tris.into_iter().map(Value::I32).collect())?)));
+                }
+                0 => custom.iter().map(|p| e.layouts.new_vec2(vm, Vec2::new(p.x - s.pivot.x * s.rect[2], p.y - s.pivot.y * s.rect[3]) / s.ppu)).collect::<R<Vec<_>>>()?,
+                _ => {
+                    let uv = sprite_uv(e, &s, false)?;
+                    custom.iter().map(|p| e.layouts.new_vec2(vm, Vec2::new(uv.x + (uv.z - uv.x) * p.x / s.rect[2].max(1e-6), uv.y + (uv.w - uv.y) * p.y / s.rect[3].max(1e-6)))).collect::<R<Vec<_>>>()?
+                }
+            };
+            let ty = e.layouts.get(vm, "UnityEngine.Vector2")?.ty;
+            return Ok(Some(Value::Object(vm.new_array(ty, values)?)));
+        }
+        if what == 2 {
+            let ty = vm.builtin("System.UInt16");
+            let v = [0, 1, 2, 2, 3, 0].into_iter().map(Value::I32).collect();
+            return Ok(Some(Value::Object(vm.new_array(ty, v)?)));
+        }
+        let pts: Vec<Vec2> = if what == 0 {
+            let (w, h) = (s.rect[2] / s.ppu, s.rect[3] / s.ppu);
+            let o = Vec2::new(-s.pivot.x * w, -s.pivot.y * h);
+            vec![o, o + Vec2::new(0.0, h), o + Vec2::new(w, h), o + Vec2::new(w, 0.0)]
+        } else {
+            let uv = sprite_uv(e, &s, false)?;
+            vec![Vec2::new(uv.x, uv.y), Vec2::new(uv.x, uv.w), Vec2::new(uv.z, uv.w), Vec2::new(uv.z, uv.y)]
+        };
+        let mut values = Vec::new();
+        for p in pts {
+            values.push(e.layouts.new_vec2(vm, p)?);
+        }
+        let ty = e.layouts.get(vm, "UnityEngine.Vector2")?.ty;
+        Ok(Some(Value::Object(vm.new_array(ty, values)?)))
+    }

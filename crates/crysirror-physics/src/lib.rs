@@ -6,7 +6,10 @@ mod joints;
 mod queries;
 mod shapes;
 mod shape_query;
-pub use shape_query::{ShapeQuery, SurfaceHit, sweep_ball_triangle};
+pub use shape_query::{
+    ShapeQuery, SurfaceHit, SweepRefinement, overlap_ball_triangle, sweep_ball_triangle,
+    sweep_ball_triangle_projected,
+};
 mod types;
 mod world;
 pub use types::*;

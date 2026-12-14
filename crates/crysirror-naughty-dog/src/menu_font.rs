@@ -77,6 +77,13 @@ fn controller_token(text: &str) -> Option<(usize,u8,f32)> {
 pub(super) struct MenuFont(Vec<Face>);
 
 impl MenuFont {
+    #[cfg(all(test, feature = "runtime"))]
+    pub fn with_metrics_for_test(metrics: Vec<PackedFont>) -> Self {
+        Self(metrics.into_iter().enumerate().map(|(i, metrics)| Face {
+            metrics, atlas: format!("test/{i}"), symbols: false,
+        }).collect())
+    }
+
     pub fn load(
         host: &mut dyn HostServices,
         client: ClientId,
@@ -147,7 +154,7 @@ impl MenuFont {
                 let mut page=colour.decode(root.as_ref(),dir.texture_base)?;
                 let coverage=mask.decode(root.as_ref(),dir.texture_base)?;
                 for (dst,src) in page.rgba.chunks_exact_mut(4).zip(coverage.rgba.chunks_exact(4)) { dst[3]=src[0]; }
-                crate::hud::ammo_quad_uv(&mut page);
+                crate::hud::retail_quad_uv(&mut page);
                 Ok((metrics,page.rgba))
             };
             if let Ok((metrics, rgba))=load() {
@@ -157,6 +164,45 @@ impl MenuFont {
             }
         }
         Ok(Self(faces))
+    }
+
+    /// 171688: measure, then centre in a width-minus-500 box about
+    /// height-minus-100. 73E7C8 wraps by word (or wide character) and
+    /// recognizes a literal backslash. This uses the installed packed face
+    /// and default 0.8 scale, not an inferred per-language override.
+    pub fn movie_caption(&self, id: u32, text: &str) -> Option<Value> {
+        let primary = &self.0.first()?.metrics;
+        let size = (primary.size as f32 * 0.8).round() as u16;
+        let advance = |s: &str| -> Option<f32> {
+            let mut prior = None;
+            let mut width = 0.;
+            for ch in s.chars() {
+                let (i, face, glyph) = self.0.iter().enumerate().filter(|(_, f)| !f.symbols)
+                    .find_map(|(i,f)| f.metrics.glyph(ch).map(|g| (i, &f.metrics, g)))?;
+                let kern = prior.filter(|(idx, _)| *idx == i)
+                    .map_or(0, |(_, c)| face.kerning(c, ch));
+                width += (glyph.advance + kern) as f32 * size as f32 / face.size as f32;
+                prior = Some((i, ch));
+            }
+            Some(width)
+        };
+        let mut lines = Vec::new();
+        for part in text.split(['\\', '\n']) {
+            let mut current = String::new();
+            for word in part.split_inclusive(|c: char| c == ' ' || u32::from(c) > 0x100) {
+                let prefix = current.len();
+                current.push_str(word);
+                if prefix > 0 && advance(current.trim_end())? > 780. {
+                    current.truncate(prefix);
+                    lines.push(current.trim_end().to_owned());
+                    current = word.to_owned();
+                }
+            }
+            lines.push(current.trim_end().to_owned());
+        }
+        let h = (lines.len() as f32 * primary.line_height as f32 * size as f32 / primary.size as f32).ceil() as i32;
+        self.layer(id, [250, 620 - h / 2, 780, h], &lines.join("\n"), [0xe0,0xd8,0xc0,255],
+            LabelStyle::Menu(size), true)
     }
 
     pub fn layer(

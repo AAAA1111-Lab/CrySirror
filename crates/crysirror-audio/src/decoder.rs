@@ -621,7 +621,14 @@ impl AudioSource for Stream {
                 &MetadataOptions::default(),
             )?
             .format;
-        let track = format.default_track().context("audio track disappeared")?;
+        // Preserve the selected stream across a re-probe. In particular the
+        // default track of a video-first MP4 can be H.264, not the AAC track
+        // selected at open time.
+        let track = format
+            .tracks()
+            .iter()
+            .find(|track| track.id == self.track && track.codec_params.sample_rate == Some(self.rate))
+            .context("audio track disappeared")?;
         self.decoder =
             crate::opus::codecs().make(&track.codec_params, &DecoderOptions::default())?;
         self.track = track.id;

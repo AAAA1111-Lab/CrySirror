@@ -11,10 +11,7 @@ fn bytes(vm: &mut Runtime, data: &[u8]) -> R<Value> {
     let ty = TypeHandle::builtin(5);
     vm.heap
         .check_array_allocation_for_type(&ty, data.len(), 1, &Value::I32(0))?;
-    Ok(Value::Object(vm.new_array(
-        ty,
-        data.iter().map(|x| Value::I32(i32::from(*x))).collect(),
-    )?))
+    Ok(Value::Object(vm.new_byte_array(data.to_vec())?))
 }
 pub(super) fn install(vm: &mut Runtime, e: &Shared) {
     on(

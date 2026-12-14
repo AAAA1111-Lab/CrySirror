@@ -19,6 +19,7 @@ use wgpu::util::DeviceExt;
 
 #[path = "hdr_probe.rs"]
 mod hdr_probe;
+mod model_images;
 pub(crate) const HDR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 pub(crate) const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 const CASCADES: usize = 4;
@@ -798,7 +799,7 @@ struct GpuModel {
     /// Whether static primitives were given cluster DAGs at load.
     lod_built: bool,
     materials: Vec<GpuMaterial>,
-    _textures: Vec<wgpu::Texture>,
+    _textures: Vec<Arc<wgpu::Texture>>,
     /// Views of `_textures`, for materials derived from the model's.
     views: Vec<wgpu::TextureView>,
 }
@@ -963,10 +964,7 @@ pub struct PbrRenderer {
     defaults: [wgpu::TextureView; 4],
     _owned: Vec<wgpu::Texture>,
     models: HashMap<String, GpuModel>,
-    /// GPU textures of decoded model images by image identity, so models
-    /// sharing an image (`Arc<MipImage>`) share one texture. Entries whose
-    /// image no model holds any more are pruned with the model cache.
-    model_textures: HashMap<usize, (std::sync::Weak<cpu::MipImage>, wgpu::Texture, wgpu::TextureView)>,
+    model_textures: model_images::Images,
     env: Option<GpuEnv>,
     targets: Option<Targets>,
     scene: Option<PbrScene>,
@@ -2257,7 +2255,7 @@ impl PbrRenderer {
             defaults,
             _owned: owned,
             models: HashMap::new(),
-            model_textures: HashMap::new(),
+            model_textures: model_images::Images::default(),
             env: None,
             targets: None,
             scene: None,
@@ -3029,9 +3027,30 @@ impl PbrRenderer {
         {
             return Ok(true);
         }
-        let Some(model) = assets.model_for(ClientId(client), asset)? else {
+        let Some(mut model) = assets.model_for(ClientId(client), asset)? else {
             return Ok(false);
         };
+        // Optional provenance for draw picking. Keep the small glTF descriptor
+        // only: never copy buffers or embedded texture data into the trace.
+        if let Some(dir)=hdr_probe::model_descriptor_dir() {
+            if let Some(file)=std::path::Path::new(asset).file_name() {
+                let out=dir.join(file).with_extension("json");
+                if !out.exists() {
+                    if let Ok(b)=assets.read_for(ClientId(client),asset) {
+                        if b.get(..4)==Some(b"glTF") && b.get(16..20)==Some(b"JSON") {
+                            if let Some(n)=b.get(12..16).and_then(|v|v.try_into().ok()).map(u32::from_le_bytes) {
+                                if let Some(j)=20usize.checked_add(n as usize).and_then(|e|b.get(20..e)) {
+                                    if let Ok(v)=serde_json::from_slice::<serde_json::Value>(j) {
+                                        let slim=serde_json::json!({"meshes":v["meshes"],"nodes":v["nodes"],"materials":v["materials"]});
+                                        if let Ok(data)=serde_json::to_vec(&slim) {let _=std::fs::write(out,data);}
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
         let shader_keys = model
             .materials
             .iter()
@@ -3039,18 +3058,16 @@ impl PbrRenderer {
             .collect::<Result<Vec<_>>>()?;
         let mut textures = Vec::new();
         let mut views = Vec::new();
-        for img in &model.images {
-            let id = std::sync::Arc::as_ptr(img) as usize;
-            let (t, v) = match self.model_textures.get(&id).filter(|(w, ..)| w.upgrade().is_some_and(|i| std::sync::Arc::ptr_eq(&i, img))) {
-                Some((_, t, v)) => (t.clone(), v.clone()),
-                None => {
-                    let (t, v) = Self::upload_rgba(&self.gpu, img.width, img.height, &img.levels, img.srgb);
-                    self.model_textures.insert(id, (std::sync::Arc::downgrade(img), t.clone(), v.clone()));
-                    (t, v)
-                }
-            };
-            textures.push(t);
-            views.push(v);
+        let sources = assets.take_generated_upload(ClientId(client), asset, &model);
+        for (index, img) in model.images.iter().enumerate() {
+            let source = sources.as_ref().map(|list| &list[index]);
+            let (texture, view) = self.model_textures.upload(&self.gpu, img, source);
+            textures.push(texture);
+            views.push(view);
+        }
+        if sources.is_some() && let Some(owned) = Arc::get_mut(&mut model) {
+            // Posing uses nodes and geometry. Materials index the GPU views.
+            owned.images.clear();
         }
         let materials = model
             .materials
@@ -3169,7 +3186,7 @@ impl PbrRenderer {
                 }),
                 meshes: vec![vec![gp]],
                 materials: vec![mat],
-                _textures: vec![tex],
+                _textures: vec![Arc::new(tex)],
                 views: vec![view],
             },
         );
@@ -3461,7 +3478,7 @@ impl PbrRenderer {
             })
             .collect();
         self.models.retain(|key, _| active_models.contains(key));
-        self.model_textures.retain(|_, (image, ..)| image.strong_count() > 0);
+        self.model_textures.prune();
         let mut ready_models = std::collections::HashSet::new();
         for inst in &scene.instances {
             match &inst.drawable {
@@ -3517,6 +3534,7 @@ impl PbrRenderer {
         });
         let mut pose_keys = Vec::new();
         let mut pose_requests: Vec<crysirror_asset::anim::LocalPoseRequest> = Vec::new();
+        let mut joint_deltas = Vec::new();
         let mut pose_links: Vec<(Option<u64>, Option<&str>, &[(String, crysirror_scene::components::NodePose)])> =
             Vec::new();
         let mut live_clips = std::collections::HashSet::new();
@@ -3535,6 +3553,7 @@ impl PbrRenderer {
                 let key = format!("{client}@{}:{asset}", assets.revision(ClientId(*client)));
                 let model = self.models[&key].cpu.clone();
                 let mut layers = Vec::with_capacity(animation.len());
+                let mut offsets = Vec::new();
                 for l in animation {
                     let (source_key, source) = match &l.source {
                         None => (key.clone(), model.clone()),
@@ -3563,6 +3582,11 @@ impl PbrRenderer {
                         }
                     };
                     live_clips.insert(id);
+                    // A validated pair always shares its source. If the
+                    // library is still importing both entries are skipped.
+                    if l.joint_delta {
+                        offsets.push(layers.len());
+                    }
                     layers.push(crysirror_asset::anim::PoseLayer {
                         clip,
                         time: l.time,
@@ -3575,12 +3599,13 @@ impl PbrRenderer {
                 pose_keys.push(instance.key);
                 pose_matrices.push(Mat4::from_cols_array_2d(&instance.matrix));
                 pose_requests.push((model, layers));
+                joint_deltas.push(offsets);
                 pose_links.push((*follow, attach.as_deref(), nodes.as_slice()));
             }
         }
         self.bound_clips.retain(|id, _| live_clips.contains(id));
         let mut locals =
-            crysirror_asset::anim::local_poses_parallel(&assets.cpu_tasks(), &pose_requests)?;
+            crysirror_asset::anim::local_poses_parallel_with_joint_deltas(&assets.cpu_tasks(), &pose_requests, &joint_deltas)?;
         // Followers take their leader's final local pose, then their own
         // procedural nodes; chains resolve leader-first, cycles are cut.
         let slot: HashMap<u64, usize> = pose_keys.iter().enumerate().map(|(i, k)| (*k, i)).collect();
@@ -3892,6 +3917,42 @@ impl PbrRenderer {
                                     .iter()
                                     .map(|x| x.to_cols_array_2d())
                                     .collect();
+                            // Developer-only: evaluate the actually selected mesh's foot
+                            // vertices with its final four-weight GPU palette. A pelvis
+                            // or ankle joint alone cannot establish a floating shoe.
+                            static FOOT_IDS:std::sync::OnceLock<Vec<u32>>=std::sync::OnceLock::new();
+                            let foot_ids=FOOT_IDS.get_or_init(||std::env::var("ND_PROBE_FOOT_ENTITIES").unwrap_or_default()
+                                .split(',').filter_map(|s|s.trim().parse().ok()).collect());
+                            if foot_ids.contains(&(inst.key as u32)) && inst.shadow_casting.visible()
+                                && let Some(dir)=POSE_PROBE_DIR.get().and_then(Option::as_ref) {
+                                let skin_joints=&model.skins[si].joints;
+                                let side:Vec<_>=skin_joints.iter().map(|&j|{
+                                    let n=model.nodes[j].name.to_ascii_lowercase();
+                                    if !["ankle","foot","toe"].iter().any(|x|n.contains(x)){return None}
+                                    if n.starts_with("l_"){Some(0usize)}else if n.starts_with("r_"){Some(1usize)}else{None}
+                                }).collect();
+                                let matrices:Vec<_>=pal.iter().map(Mat4::from_cols_array_2d).collect();
+                                let mut evidence=Vec::new();
+                                for (pi,cp) in model.meshes[mesh].iter().enumerate(){
+                                    if model.materials[cp.material].shadow_only {continue}
+                                    let Some(attrs)=&cp.skin_attrs else {continue};
+                                    let morphed=cp.morphed(|n|morphs.iter().find(|(k,_)|k==n).map_or(0.,|(_,w)|*w));
+                                    let verts=morphed.as_deref().unwrap_or(&cp.vertices);
+                                    let used:std::collections::BTreeSet<_>=cp.indices.iter().map(|&j| j as usize).collect();
+                                    for j in used{
+                                        let (Some(&(joints,weights)),Some(v))=(attrs.get(j),verts.get(j)) else {continue};
+                                        let mut sw=[0f32;2];
+                                        for (&n,&w) in joints.iter().zip(&weights){if let Some(Some(i))=side.get(usize::from(n)){sw[*i]+=w;}}
+                                        if sw[0].max(sw[1])<0.5 {continue}
+                                        if let Some(sm)=crysirror_asset::anim::skin_matrix(&matrices,joints,weights){
+                                            evidence.push((pi,j,usize::from(sw[1]>sw[0]),(world*sm).transform_point3(Vec3::from_array(v.position)).to_array()));
+                                        }
+                                    }
+                                }
+                                if !evidence.is_empty() && let Ok(data)=serde_json::to_vec(&evidence){
+                                    let _=std::fs::write(dir.join(format!("feet-{}-{ni}.json",inst.key as u32)),data);
+                                }
+                            }
                             let prev_pal = self
                                 .prev_palettes
                                 .get(&sub)
@@ -4203,7 +4264,8 @@ impl PbrRenderer {
                 let _=writeln!(table,"{id}\t{}\t{}\t{}\t{mat:?}\t{}\t{}",d.model.as_deref().unwrap_or("flat"),d.mesh,d.prim,d.flat,d.object);
                 d.object=objects.len() as u32;objects.push(u);
             }
-            let _=std::fs::write(dir.join("draws.tsv"),table);
+            let tsv=if hdr_probe::surface_channel(scene.time)==14.{dir.join(format!("frame-{:010}-draws.tsv",(scene.time*1000.).round()as i64))}else{dir.join("draws.tsv")};
+            let _=std::fs::write(tsv,table);
         }
         // Object uniforms with dynamic offsets.
         if objects.len() as u64 > self.object_capacity {
@@ -4398,6 +4460,59 @@ impl PbrRenderer {
             }
         }
         self.lod_stats = lod_stats;
+        // Optional native geometry continuity trace. It observes the existing
+        // submitted transforms/draw list and camera; it does not replace a
+        // shader, camera, input, culling choice or pose. Repeated capture
+        // renders of the same simulation instant retain their own frame number.
+        static PROP_TRACE:std::sync::OnceLock<Option<(std::path::PathBuf,Vec<u32>)>>=std::sync::OnceLock::new();
+        if let Some((dir,ids))=PROP_TRACE.get_or_init(||{
+            let dir=std::path::PathBuf::from(std::env::var_os("CRYSIRROR_PROP_TRACE_DIR")?);
+            let ids=std::env::var("CRYSIRROR_PROP_TRACE_IDS").ok()?.split(',').map(|s|s.trim().parse().ok()).collect::<Option<Vec<u32>>>()?;
+            (dir.is_dir()&&!ids.is_empty()).then_some((dir,ids))
+        }) {
+            let refs: HashMap<_,_>=draws.iter().map(|d|(d.key,d)).collect();
+            let mut entities=Vec::new();
+            for inst in scene.instances.iter().filter(|i|ids.contains(&(i.key as u32))) {
+                let PbrDrawable::Scene{client,asset,..}=&inst.drawable else{continue};
+                let key=format!("{client}@{}:{asset}",assets.revision(ClientId(*client)));
+                let Some(model)=self.models.get(&key)else{continue};
+                let mut nodes=Vec::new();
+                for (ni,node) in model.cpu.nodes.iter().enumerate(){
+                    let Some(mesh)=node.mesh else{continue};
+                    let sub=inst.key.wrapping_mul(0x9E37_79B9_7F4A_7C15)^(ni as u64+1);
+                    let mut selected=Vec::new();let mut model_matrix=None;
+                    for (pi,p) in model.meshes[mesh].iter().enumerate(){
+                        let Some(d)=refs.get(&draw_key(sub,pi as u64))else{continue};
+                        let o=&objects[d.object as usize];model_matrix=Some(o.model);
+                        let c=Mat4::from_cols_array_2d(&o.model).transform_point3((p.bounds.0+p.bounds.1)*0.5);
+                        let ndc=view_proj_nojitter.project_point3(c);
+                        let mut landmarks=Vec::new();
+                        if let Some(cp)=model.cpu.meshes.get(mesh).and_then(|v|v.get(pi)) && !cp.vertices.is_empty() {
+                            for k in [0,cp.vertices.len()/3,2*cp.vertices.len()/3,cp.vertices.len()-1] {
+                                let v=Vec3::from_array(cp.vertices[k].position);let mut deformed=v;
+                                if d.skinned && let Some((j,w))=cp.skin_attrs.as_ref().and_then(|s|s.get(k)) {
+                                    let skinned=j.iter().zip(w).filter(|(_,weight)|**weight!=0.).filter_map(|(joint,weight)|
+                                        palettes.get(o.skin[0]as usize+*joint as usize).map(|p|Mat4::from_cols_array_2d(p).transform_point3(v)* *weight));
+                                    deformed=skinned.fold(Vec3::ZERO,|acc,p|acc+p);
+                                }
+                                let actual=Mat4::from_cols_array_2d(&o.model).transform_point3(deformed);
+                                landmarks.push([actual.to_array(),view_proj_nojitter.project_point3(actual).to_array()]);
+                            }
+                        }
+                        selected.push(serde_json::json!([pi,p.material,d.skinned,c.to_array(),ndc.to_array(),d.ranges.len(),d.gpu.is_some(),landmarks]));
+                    }
+                    let joint_palette=node.skin.and_then(|si| {
+                        let n=model.cpu.skins.get(si)?.joints.len();
+                        let d=refs.get(&draw_key(sub,0))?; let begin=objects[d.object as usize].skin[0]as usize;
+                        palettes.get(begin..begin.checked_add(n)?)
+                    });
+                    nodes.push(serde_json::json!({"node":ni,"mesh":mesh,"name":node.name,"skin":node.skin,"joint_palette":joint_palette,"native_lod":model.cpu.mesh_distance_lods.get(&mesh),"matrix":model_matrix,"selected":selected}));
+                }
+                entities.push(serde_json::json!({"id":inst.key as u32,"asset":asset,"matrix":inst.matrix,"nodes":nodes}));
+            }
+            let state=serde_json::json!({"seconds":scene.time,"render_index":self.frame_index,"view_projection":view_proj_nojitter.to_cols_array(),"eye":cam.eye,"target":cam.target,"fov":cam.fov_y_degrees,"near":cam.near,"far":cam.far,"entities":entities});
+            if let Ok(bytes)=serde_json::to_vec(&state){let _=std::fs::write(dir.join(format!("{:010}-{:06}.json",(scene.time*1000.).round()as u64,self.frame_index)),bytes);}
+        }
         let prev_view_proj = self.prev_view_proj.unwrap_or(view_proj_nojitter);
         if lo.x > hi.x {
             (lo, hi) = (Vec3::splat(-1.), Vec3::splat(1.));

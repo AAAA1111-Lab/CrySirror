@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //! AnimationClip time bounds and the original controller's ordered clip table.
+mod edit;
 use super::{on, props};
 use crate::managed::{Fields, Value as Field};
 use crate::native::{R, Shared, host, loader};
@@ -344,21 +345,7 @@ fn install_clip_data(vm: &mut Runtime, e: &Shared) {
         super::super::material::new_asset(e, vm, a[0].as_object()?, 74, "", f)?;
         Ok(None)
     });
-    let clear = |e: &crate::native::Engine, this: &Value| -> R<Option<Value>> {
-        let id = e.world()?.id(this)?;
-        props::update_fields(e, id, |f| {
-            for k in CURVES {
-                props::set_field(f, k, Field::Array(Vec::new()));
-            }
-        })?;
-        Ok(None)
-    };
-    on(vm, e, CLIP, &["ClearCurves"], 0, false, move |e, _, a| clear(e, &a[0]));
-    on(vm, e, CLIP, &["INTERNAL_CALL_ClearCurves"], 1, true, move |e, _, a| clear(e, &a[0]));
-    // Imported quaternion keys are already continuous, and no script curve
-    // (SetCurve) is stored, so there is nothing to rewrite.
-    on(vm, e, CLIP, &["EnsureQuaternionContinuity"], 0, false, |_, _, _| Ok(None));
-    on(vm, e, CLIP, &["INTERNAL_CALL_EnsureQuaternionContinuity"], 1, true, |_, _, _| Ok(None));
+    edit::install(vm, e);
 }
 
 #[cfg(test)]

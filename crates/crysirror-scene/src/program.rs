@@ -10,6 +10,7 @@
 //! vertex and index data it addresses by byte range.
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
+pub mod cube;
 
 /// Vertex attribute format of a stream.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

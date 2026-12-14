@@ -110,6 +110,24 @@ fn translated_exceptions_keep_identity_and_parameter_across_managed_reentry() ->
 }
 
 #[test]
+fn generic_definition_identity_survives_empty_argument_storage() {
+    use crysirror_dotnet::clr::TypeHandle;
+    let open = TypeHandle::new(1, 0x02000002);
+    let mut closed = open.clone();
+    closed.generic_args.push(TypeHandle::builtin(8));
+    let definitions = std::collections::HashSet::from([open.clone()]);
+    assert!(!definitions.contains(&closed));
+    let mut cleared = closed.clone();
+    cleared.generic_args.clear();
+    assert!(definitions.contains(&cleared));
+    assert_eq!(closed.generic_args.len(), 1);
+    closed.generic_args.pop();
+    assert_eq!(closed, open);
+    assert_eq!(open, cleared);
+    assert_eq!(closed, cleared);
+}
+
+#[test]
 fn game_tables_concatenation_and_open_generic_descriptors() {
     for method in ["CompositeStrings", "RectangularTable", "GenericDescriptors", "OrderedFormattersAndSearch"] {
         assert_eq!(startup_query(method), Some(Value::I32(1)), "{method}");
@@ -177,7 +195,7 @@ fn installed_bundle_pack_and_sirenix_open_interface_search() -> anyhow::Result<(
     let crysirror_dotnet::clr::heap::ObjectData::Array { lengths, elements, .. } = vm.heap.get(table)?
         else { panic!("missing initialized package names") };
     assert_eq!(lengths, &[4, 3]);
-    assert_eq!(vm.string_value(&elements[5])?, "Free".encode_utf16().collect::<Vec<_>>());
+    assert_eq!(vm.string_value(&elements.get(5).expect("package name at index 5"))?, "Free".encode_utf16().collect::<Vec<_>>());
 
     let mut vm = Runtime::with_game_config(RuntimeConfig::default());
     let fixture = vm.load_assembly(include_bytes!("fixtures/StartupQueries.dll.bytes"))?;

@@ -8,7 +8,7 @@ use crate::{
     package::Directory,
     texture::VramDesc,
 };
-use anyhow::Result;
+use anyhow::{Context,Result};
 use crysirror_asset::interchange::glb::{Document, Material, Node, Primitive};
 use crysirror_core::service::AssetReader;
 use std::collections::HashMap;
@@ -204,6 +204,19 @@ pub fn start_camera(p: &mesh::Loaded, payload: usize) -> Result<Option<StartCame
 
 /// Every render mesh of a package (collision collections excluded).
 /// The prototype meshes of an already relocated package.
+/// Resolve a named foreground drawable section, not its collision PM item or
+/// the other outfits sharing its package. The shared pointer is the prototype
+/// table, identical to the FOREGROUND_SECTION/PM pair used for distance LOD.
+pub fn section_meshes(loaded:&mesh::Loaded,directory:&Directory,name:&str)->Result<Vec<Mesh>>{
+    let sec=directory.items.iter().find(|i|i.kind=="FOREGROUND_SECTION" && i.name==name).context("ND missing foreground variant section")?;
+    let handle=loaded.ptr(sec.payload_offset as usize)?;
+    let mut out=Vec::new();
+    for row in directory.items.iter().filter(|i|i.kind=="PM_COLLECTION_2" && !i.name.starts_with("mesh.collision.")){
+        let a=row.payload_offset as usize;
+        if loaded.ptr(a+4).ok()==Some(handle){out.extend(mesh::prototype_meshes(loaded,a)?);}
+    }Ok(out)
+}
+
 pub fn meshes_of(loaded: &mesh::Loaded, directory: &Directory) -> Result<Vec<Mesh>> {
     // FOREGROUND_SECTION[0] and PM_COLLECTION_2[+4] point to the
     // same prototype table. Original names and skeleton family distinguish
@@ -254,6 +267,15 @@ pub fn place_art_group(meshes: &mut [Mesh]) {
         m.instances.push(IDENTITY);
         m.spheres.clear();
     }
+}
+
+/// BCAS20097 0x47f6c recognizes this TAG_INT and copies its payload
+/// to ArtGroup +0x538. 0x399ee0 resolves that StringId on the active
+/// skeleton before choosing a matching native rigid-body binding.
+pub(crate) fn parenting_joint(loaded: &mesh::Loaded, skeleton: &crate::skeleton::Skeleton) -> Option<usize> {
+    let tag=loaded.directory.items.iter().find(|item|item.kind=="TAG_INT" && item.name=="parenting_joint_name")?;
+    let name=loaded.u32(tag.payload_offset as usize).ok()?;
+    skeleton.names.iter().position(|joint|crate::dc::sid(joint)==name)
 }
 
 /// The `vis_sphere` tag (`TAG_VEC4`) of an art-group package.
@@ -928,7 +950,11 @@ pub fn document_lit(name: &str, meshes: &[Mesh], source: &dyn AssetReader, direc
             // prototype. The 0x5800 subset encloses the car; its 0x4000
             // neighbour is not marked. Do not hide every use of this material.
             engine.shadow_only = group.draw_flags & 0x0800 != 0 && matches!(group.material.name.as_str(),
-                "general/ik-only/shadowblocker" | "general/shadowblocker/shadowblocker");
+                // Car B uses 0x4800 on its five double-sided proxy fragments.
+                // The 0x7880 pass word describes the proxy's sidedness, not
+                // a licence to submit it as an opaque colour receiver.
+                "general/ik-only/shadowblocker" | "general/shadowblocker/shadowblocker" |
+                "general/shadowblocker-double/shadowblocker");
             engine.uv_mask_diffuse=group.material.player_wet_diffuse;
             if group.material.name.contains("trnwrk-snow-boulder-med") && std::env::var_os("ND_DIAG_BOULDER_DRAW").is_some() {
                 // Diagnostic ID colour only: fixed geometry/depth/camera and no texture lookup.
@@ -1127,6 +1153,15 @@ impl AnklePose {
         let pose = self.globals();
         Some(ankles.map(|i| pose[i].w_axis.truncate()))
     }
+    /// Player target bindings 529B88–529C0C: names, not hard-coded
+    /// skeleton indices. 1DA00 supplies identity local offsets for both.
+    pub(crate) fn death_targets(&self) -> Option<[glam::Vec3; 2]> {
+        let model = &self.library.0;
+        let index = |name: &str| model.nodes.iter().position(|node| node.name == name);
+        let indices = [index("pelvis")?, index("spineb")?];
+        let pose = self.globals();
+        Some(indices.map(|i| pose[i].w_axis.truncate()))
+    }
     pub(crate) fn snow_joints(&self) -> [Option<glam::Vec3>; 14] {
         let (_, _, indices) = self.library.as_ref(); let pose = self.globals();
         std::array::from_fn(|j| indices[j].map(|i| {
@@ -1136,12 +1171,88 @@ impl AnklePose {
     }
     fn globals(&self) -> Vec<glam::Mat4> {
         let (model, _, _) = self.library.as_ref();
-        let layers: Vec<_> = self.layers.iter().filter_map(|l| {
-            let clip = model.animations.iter().find(|c| c.name == l.clip)?;
-            Some(crysirror_asset::anim::PoseLayer { clip, time: l.time, weight: l.weight, looping: true, layer: u32::from(l.partial), additive: l.additive })
+        player_globals(model, &self.layers)
+    }
+}
+
+/// Keep the player contact, snow and skin palettes on the same local
+/// composition. Sparse tracked rigs can omit a clip, so remap indices
+/// only after matching it in this rig.
+pub(crate) fn player_globals(
+    model: &crysirror_asset::pbr::PbrModel, tracks: &[crate::player::Layer],
+) -> Vec<glam::Mat4> {
+    use crysirror_asset::anim::{PoseLayer, global_pose, local_pose_with_joint_deltas};
+    let mut layers = Vec::with_capacity(tracks.len());
+    let mut offsets = Vec::new();
+    let mut last = None;
+    for (i, l) in tracks.iter().enumerate() {
+        let Some(clip) = model.animations.iter().find(|c| c.name == l.clip) else { continue };
+        if crate::player::pipe_joint_delta(tracks, i) {
+            if last != i.checked_sub(1) { continue; }
+            offsets.push(layers.len());
+        }
+        layers.push(PoseLayer { clip, time: l.time, weight: l.weight, looping: l.looping, layer: u32::from(l.partial), additive: l.additive });
+        last = Some(i);
+    }
+    let local = local_pose_with_joint_deltas(model, &layers, &offsets);
+    global_pose(model, &local)
+}
+
+/// A CPU view of the exact same retail layers used by the renderer, retaining
+/// only the contact joints' ancestry. The immutable clip library is shared for NPCs.
+pub(crate) struct SensorRig {
+    model: crysirror_asset::pbr::PbrModel,
+    head: usize,
+    shoulder: Option<usize>,
+    socket: Option<usize>,
+}
+#[derive(Clone, Copy)]
+pub(crate) struct SensorPose {
+    pub(crate) head: glam::Mat4,
+    pub(crate) shoulder: Option<glam::Vec3>,
+    pub(crate) socket_axis: Option<glam::Vec3>,
+}
+impl SensorRig {
+    pub(crate) fn from_rig(rig: &Rig) -> Result<Option<Self>> {
+        if rig.clips.is_empty() { return Ok(None); }
+        let Some(head)=rig.skeleton.names.iter().position(|s|s=="headb") else {return Ok(None)};
+        // 1B56B4 registers the animated r_shoulder as targRShoulder
+        // on npc-normal-base, cached separately from the head at +5376.
+        let shoulder = (rig.skeleton.hash == 0x6077_142a)
+            .then(||rig.skeleton.names.iter().position(|name| name == "r_shoulder")).flatten();
+        // 86E148 -> 2A204 uses the previously posed child's forward
+        // axis. Keep the full arm chain even when the head is still.
+        let socket = shoulder.and_then(|_| rig.skeleton.names.iter().position(|n| n == "r_hand_prop_attachment"));
+        let mut keep=vec![false;rig.skeleton.names.len()];
+        for joint in [Some(head), shoulder, socket].into_iter().flatten() {
+            let mut p=Some(joint);
+            let mut remaining=keep.len();
+            while let Some(i)=p {
+                anyhow::ensure!(remaining > 0 && i < keep.len(), "invalid NPC sensor hierarchy");
+                remaining -= 1;
+                keep[i]=true;
+                p=rig.skeleton.parents[i];
+            }
+        }
+        let doc=tracked_animation_library(rig,Some(&keep));
+        let model=crysirror_asset::pbr::load_pbr(&doc.to_glb()?, |_| anyhow::bail!("external resource in NPC eye library"))?;
+        Ok(Some(Self{model,head,shoulder,socket}))
+    }
+    pub(crate) fn sample(&self,layers:&[crate::player::Layer])->glam::Mat4{
+        self.sample_contacts(layers).head
+    }
+    pub(crate) fn sample_contacts(&self,layers:&[crate::player::Layer])->SensorPose{
+        let layers:Vec<_>=layers.iter().filter_map(|l|{
+            let clip=self.model.animations.iter().find(|c|c.name==l.clip)?;
+            Some(crysirror_asset::anim::PoseLayer{clip,time:l.time,weight:l.weight,looping:l.looping,layer:u32::from(l.partial),additive:l.additive})
         }).collect();
-        let local = crysirror_asset::anim::local_pose_layered(model, &layers);
-        crysirror_asset::anim::global_pose(model, &local)
+        let trs=crysirror_asset::anim::local_pose_layered(&self.model,&layers);
+        let globals = crysirror_asset::anim::global_pose(&self.model,&trs);
+        SensorPose {
+            head: globals[self.head],
+            shoulder: self.shoulder.map(|i| globals[i].w_axis.truncate()),
+            socket_axis: self.socket.and_then(|i| globals[i].z_axis.truncate().try_normalize()),
+        }
     }
 }
 
@@ -1306,6 +1417,7 @@ mod palette_tests {
     #[test]
     fn wide_rig_preserves_native_joint_order_and_fragment_binding() {
         let skeleton = crate::skeleton::Skeleton {
+            animation_bank: 0,
             hash: 7,
             names: (0..300).map(|i| format!("joint{i}")).collect(),
             parents: (0..300).map(|i| (i != 0).then_some(0)).collect(),

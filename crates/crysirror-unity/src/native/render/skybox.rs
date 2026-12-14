@@ -4,7 +4,7 @@ mod geometry;
 use crate::native::{
     Engine, R,
     bind::{auto, material, props, ui},
-    loader, shader_program,
+    loader,
     world::Kind,
 };
 use crysirror_dotnet::clr::Runtime;
@@ -30,7 +30,7 @@ fn camera_material(e: &Engine, vm: &mut Runtime, camera: i32) -> R<Option<i32>> 
         })
     };
     if let Some(id) = component
-        && let Some(mat) = props::object_id(e, vm, id, "m_Material")?
+        && let Some(mat) = props::object_id(e, vm, id, "m_CustomSkybox")?
     {
         return Ok(Some(mat));
     }
@@ -53,31 +53,17 @@ pub(crate) fn prepare(e: &Engine, vm: &mut Runtime, camera: i32) -> R<Option<Sub
         return Ok(None);
     };
     let mat = material::material(e, vm, id)?;
-    let Some(shader) = mat.shader else {
-        return Ok(None);
-    };
-    let cached = e.gfx()?.skybox_programs.get(&shader).copied();
-    let recognized = if let Some(value) = cached {
-        value
-    } else {
-        let w = e.world()?;
-        let obj = w.obj(shader)?;
-        let value = obj.name == "Enviro/Skybox"
-            && matches!(&obj.kind, Kind::Asset(a) if a.fields.as_ref().is_some_and(|fields| shader_program::matches_programs(fields, &[
-                (1572, 0xdf43af84), (1572, 0xdf43af84), (4212, 0x1a1d5911),
-                (4292, 0x79a9fca6), (788, 0x40329717), (956, 0x2baf54b5),
-            ])));
-        drop(w);
-        e.gfx()?.skybox_programs.insert(shader, value);
-        value
-    };
-    if !recognized {
+    // Program selection and validation belong to the renderer. The camera
+    // selects its material independently of the shader name or bytecode hash.
+    if mat.shader.is_none() {
         return Ok(None);
     }
     let gfx = e.gfx()?;
-    let texture = |name: &str| match mat.textures.get(name) {
-        Some(t) => t.texture,
-        None => gfx.global_textures.get(name).copied(),
+    let texture = |name: &str| {
+        mat.textures
+            .get(name)
+            .and_then(|t| t.texture)
+            .or_else(|| gfx.global_textures.get(name).copied())
     };
     Ok(Some(Submission {
         camera,

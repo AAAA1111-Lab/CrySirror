@@ -177,6 +177,7 @@ pub(super) fn actors(
             }
         }
         let (shape, local_pose) = match o.class {
+            146 => continue, // Ray suspension, not a solid collision shape.
             65 | 135 | 136 | 143 => {
                 super::super::geometry::primitive_desc(o.class, &c.fields, aligned, local_rotation)?
             }

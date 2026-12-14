@@ -363,6 +363,9 @@ impl Runtime {
             if let Some(text) = reference_tuple::text(self, &value)? {
                 return Ok(text);
             }
+            if let Some(text) = net_primitives::display(self, &value)? {
+                return Ok(text.encode_utf16().collect());
+            }
             if let Some(text) = uri::text(self, &value)? {
                 return Ok(text);
             }
@@ -1197,6 +1200,21 @@ impl Runtime {
             _ => Err(argument("object is not a delegate")),
         }
     }
+    pub(super) fn invoke_delegate_list(
+        &mut self, delegate: &Value, arguments: &[Value],
+    ) -> VmResult<Option<Value>> {
+        let (_, invocations) = self
+            .delegate_parts(delegate)?
+            .ok_or_else(|| managed("System.NullReferenceException", "null delegate"))?;
+        let mut result = None;
+        for invocation in invocations {
+            let (target, call_args) =
+                self.reflection_delegate_target(&invocation, arguments)?;
+            result = self.invoke_target(target, call_args)?;
+        }
+        Ok(result)
+    }
+
     pub(crate) fn delegate_call(
         &mut self,
         e: &ExternalMethod,
@@ -1223,16 +1241,7 @@ impl Runtime {
                 Ok(None)
             }
             "Invoke" if e.signature.has_this => {
-                let (_, invocations) = self
-                    .delegate_parts(&args[0])?
-                    .ok_or_else(|| managed("System.NullReferenceException", "null delegate"))?;
-                let mut result = None;
-                for invocation in invocations {
-                    let (target, call_args) =
-                        self.reflection_delegate_target(&invocation, &args[1..])?;
-                    result = self.invoke_target(target, call_args)?;
-                }
-                Ok(result)
+                self.invoke_delegate_list(&args[0], &args[1..])
             }
             "Combine" | "Remove" if !e.signature.has_this && args.len() == 2 => {
                 let left = self.delegate_parts(&args[0])?;
@@ -1905,6 +1914,9 @@ impl Runtime {
     }
     fn intrinsic_equal_inner(&mut self, left: &Value, right: &Value) -> VmResult<bool> {
         if let Some(equal) = reference_tuple::equal(self, left, right)? {
+            return Ok(equal);
+        }
+        if let Some(equal) = net_primitives::equal(self, left, right)? {
             return Ok(equal);
         }
         if let Some(equal) = uri::intrinsic_equal(self, left, right)? {

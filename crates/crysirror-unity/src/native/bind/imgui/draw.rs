@@ -217,7 +217,7 @@ fn quad(g: &Gui, h: f32, r: [f32; 4], uv: [f32; 4], color: Vec4) -> Vec<Corner> 
 /// Nine-slice `rect` by pixel borders (left, right, top, bottom) of a
 /// `size` texture; corners keep their pixel size, shrinking evenly when the
 /// rect is smaller than the borders.
-fn nine_slice(g: &Gui, h: f32, r: [f32; 4], uv: [f32; 4], border: [i32; 4], size: (i32, i32), color: Vec4) -> Vec<Vec<Corner>> {
+pub(crate) fn nine_slice(g: &Gui, h: f32, r: [f32; 4], uv: [f32; 4], border: [i32; 4], size: (i32, i32), color: Vec4) -> Vec<Vec<Corner>> {
     let [l, rt, t, b] = border.map(|v| v.max(0) as f32);
     if l + rt + t + b == 0.0 || size.0 <= 0 || size.1 <= 0 {
         return vec![quad(g, h, r, uv, color)];
@@ -587,7 +587,9 @@ pub(super) fn default_skin(e: &Engine, vm: &mut Runtime) -> R<Value> {
     Err(host("default resources have no GameSkin"))
 }
 
+mod painter;
 pub(super) fn install(vm: &mut Runtime, e: &Shared) {
+    painter::install(vm,e);
     on(vm, e, "UnityEngine.Graphics", &["Internal_DrawTexture"], 1, true, |e, vm, a| {
         draw_texture(e, vm, &a[0])?;
         Ok(None)
@@ -733,10 +735,13 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
 /// The last finished Repaint as presentation parts (bottom-left pixels in,
 /// top-left vertex positions out), in paint order.
 pub(crate) fn presented(e: &Engine, screen: Vec2) -> R<Vec<crate::native::render::DrawPart>> {
+    Ok(parts(&gui(e)?.presented, screen, "IMGUI"))
+}
+
+pub(crate) fn parts(draws: &[Draw], screen: Vec2, label: &str) -> Vec<crate::native::render::DrawPart> {
     use crysirror_scene::projected_mesh::{Part, Vertex};
-    let g = gui(e)?;
-    let mut out = Vec::with_capacity(g.presented.len());
-    for d in &g.presented {
+    let mut out = Vec::with_capacity(draws.len());
+    for d in draws {
         let mut part = Part { program: None, depth_test: false, depth_write: false, vertices: Vec::new(), indices: Vec::new(), texture: None, blend: None, add: [0.0; 3], linear: true };
         for poly in &d.polys {
             let start = part.vertices.len() as u32;
@@ -747,9 +752,9 @@ pub(crate) fn presented(e: &Engine, screen: Vec2) -> R<Vec<crate::native::render
                 part.indices.extend([start, start + k, start + k + 1]);
             }
         }
-        out.push(crate::native::render::DrawPart { texture: d.texture, part, label: crate::native::render::draw_report().map(|_| "IMGUI".to_owned()) });
+        out.push(crate::native::render::DrawPart { texture: d.texture, part, label: crate::native::render::draw_report().map(|_| label.to_owned()) });
     }
-    Ok(out)
+    out
 }
 
 #[cfg(test)]

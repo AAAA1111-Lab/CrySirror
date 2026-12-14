@@ -409,7 +409,7 @@ fn spawn_encoder(m: &Manifest, width: u32, height: u32, path: &Path) -> Result<C
         .context("start ffmpeg (required for showcase recording)")
 }
 
-fn write_wav(path: &Path, pcm: &[[f32; 2]]) -> Result<()> {
+pub(crate) fn write_wav(path: &Path, pcm: &[[f32; 2]]) -> Result<()> {
     let mut out = Vec::with_capacity(44 + pcm.len() * 4);
     let data = (pcm.len() * 4) as u32;
     out.extend(b"RIFF");

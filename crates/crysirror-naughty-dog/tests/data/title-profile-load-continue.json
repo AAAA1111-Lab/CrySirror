@@ -1,0 +1,11 @@
+[
+  {"frame":200,"pressed":["enter"]},
+  {"frame":500,"pressed":["enter"]},
+  {"frame":800,"pressed":["enter"]},
+  {"frame":880,"pressed":["up"]},
+  {"frame":1100,"pressed":["enter"]},
+  {"frame":1130,"pressed":["c"]},
+  {"frame":1170,"pressed":["enter"]},
+  {"frame":1210,"pressed":["space"]},
+  {"frame":1290,"pressed":["enter"]}
+]

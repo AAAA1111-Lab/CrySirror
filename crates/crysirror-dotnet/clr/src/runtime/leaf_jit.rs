@@ -1,5 +1,8 @@
 //! Opt-in Darwin arm64 experiment for CIL comparison-and-select leaves.
-//! Only the two complete, forward-only CIL shapes below reach native code.
+//! Game domains also tier hot pure integer expressions through LLVM by default.
+mod llvm;
+mod lower;
+mod store;
 use super::*;
 use crate::metadata::TypeSig;
 use memmap2::{Mmap, MmapMut};
@@ -112,13 +115,18 @@ impl Select {
 }
 
 #[derive(Debug)]
-pub(super) struct Kernel {
+pub(super) enum Kernel {
+    Select(SelectKernel),
+    Llvm(llvm::Leaf),
+}
+#[derive(Debug)]
+pub(super) struct SelectKernel {
     shape: Select,
     code: Mmap,
     calls: AtomicU64,
 }
 
-impl Kernel {
+impl SelectKernel {
     fn compile(shape: Select) -> std::io::Result<Self> {
         // Eight possible closed shapes per domain, each owns one W^X page.
         let page = unsafe { getpagesize() } as usize;
@@ -173,28 +181,53 @@ impl Kernel {
     }
 }
 
-#[derive(Default)]
 pub(super) struct Cache {
+    select: bool,
+    llvm: Option<llvm::Tier>,
     kernels: Vec<Arc<Kernel>>,
     unavailable: bool,
 }
 
 impl Cache {
-    pub(super) fn from_env() -> Option<Self> {
-        (std::env::var_os("CRYSIRROR_CLR_LEAF_JIT").as_deref() == Some(std::ffi::OsStr::new("1")))
-            .then(Self::default)
+    pub(super) fn from_env(game_host: bool) -> Option<Self> {
+        let select = std::env::var_os("CRYSIRROR_CLR_LEAF_JIT").as_deref()
+            == Some(std::ffi::OsStr::new("1"));
+        let llvm = llvm::Tier::open(game_host);
+        (select || llvm.is_some()).then_some(Self {
+            select,
+            llvm,
+            kernels: Vec::new(),
+            unavailable: false,
+        })
     }
-    pub(super) fn prepare(&mut self, sig: &MethodSig, body: &MethodBody) -> Option<Arc<Kernel>> {
-        let shape = Select::detect(sig, body)?;
-        if let Some(k) = self.kernels.iter().find(|k| k.shape == shape) {
+    pub(super) fn assembly(&mut self, id: usize, image: &[u8]) {
+        if let Some(tier) = &mut self.llvm {
+            tier.assembly(id, image);
+        }
+    }
+    pub(super) fn prepare(
+        &mut self,
+        handle: &MethodHandle,
+        sig: &MethodSig,
+        body: &Arc<MethodBody>,
+        boundaries: &HashSet<usize>,
+    ) -> Option<Arc<Kernel>> {
+        let Some(shape) = self.select.then(|| Select::detect(sig, body)).flatten() else {
+            return self.llvm.as_mut()?.prepare(handle, sig, body, boundaries);
+        };
+        if let Some(k) = self
+            .kernels
+            .iter()
+            .find(|k| matches!(k.as_ref(),Kernel::Select(s) if s.shape==shape))
+        {
             return Some(k.clone());
         }
         if self.unavailable {
             return None;
         }
-        match Kernel::compile(shape) {
+        match SelectKernel::compile(shape) {
             Ok(k) => {
-                let k = Arc::new(k);
+                let k = Arc::new(Kernel::Select(k));
                 self.kernels.push(k.clone());
                 Some(k)
             }
@@ -209,40 +242,127 @@ impl Cache {
 
 impl Drop for Cache {
     fn drop(&mut self) {
-        eprintln!(
-            "CLR leaf JIT: {} kernels, {} executable bytes, {} calls",
-            self.kernels.len(),
-            self.kernels.iter().map(|k| k.code.len()).sum::<usize>(),
-            self.kernels
-                .iter()
-                .map(|k| k.calls.load(Ordering::Relaxed))
-                .sum::<u64>()
-        );
+        if self.select {
+            let (mut bytes, mut calls) = (0, 0);
+            for k in &self.kernels {
+                if let Kernel::Select(s) = k.as_ref() {
+                    bytes += s.code.len();
+                    calls += s.calls.load(Ordering::Relaxed);
+                }
+            }
+            eprintln!(
+                "CLR leaf JIT: {} kernels, {bytes} executable bytes, {calls} calls",
+                self.kernels.len()
+            );
+        }
     }
 }
 
 impl Runtime {
+    /// Per-domain LLVM counters: fresh installs, disk hits, executable bytes,
+    /// native invocations, and rejected compilations. None when disabled.
+    pub fn llvm_stats(&self) -> Option<(usize, usize, usize, u64, usize)> {
+        Some(self.leaf_jit.as_ref()?.llvm.as_ref()?.stats())
+    }
+
+    /// Scope lifted scalar methods to a particular native image and metadata pair.
+    pub fn llvm_image(&mut self, native: &[u8], metadata: &[u8]) {
+        if let Some(tier) = self.leaf_jit.as_mut().and_then(|c| c.llvm.as_mut()) {
+            tier.native(native, metadata);
+        }
+    }
+    /// Bind the original image-local identity before this handle's first call.
+    pub fn llvm_origin(&mut self, handle: &MethodHandle, module: &str, token: u32, rva: u32) {
+        if let Some(tier) = self.leaf_jit.as_mut().and_then(|c| c.llvm.as_mut()) {
+            tier.origin(handle, module, token, rva);
+        }
+    }
+
+    /// A verified straight-line integer leaf needs no interpreter stack.
+    /// Arity, initialization and call depth have already been checked.
+    /// Keep the ordinary frame path for scheduling, profiling and traps.
+    #[inline]
+    pub(super) fn invoke_ready_leaf(
+        &mut self,
+        leaf: &llvm::Leaf,
+        args: &[Value],
+    ) -> VmResult<Option<Value>> {
+        let Some(steps) = leaf.ready_steps() else {
+            return Ok(None);
+        };
+        let count = steps + 1; // include ret
+        if self.thread_quantum + count >= 128
+            || self.config.gc_stress
+            || self.method_profile.is_some()
+            || self
+                .config
+                .max_steps
+                .is_some_and(|max| max.saturating_sub(self.steps) < u64::from(count))
+        {
+            return Ok(None);
+        }
+        let Some((n, _)) = leaf.run(args) else {
+            return Ok(None);
+        };
+        // Neither arguments nor the result contain GC references. There
+        // are no allocations, branches, exceptions or calls in this tier.
+        self.gc_safepoint()?;
+        self.thread_quantum += count;
+        self.steps += u64::from(count);
+        Ok(Some(Value::I32(n)))
+    }
+
     pub(super) fn try_leaf_jit(&mut self, id: u64) -> VmResult<()> {
         let remaining = self
             .config
             .max_steps
             .unwrap_or(u64::MAX)
             .saturating_sub(self.steps);
-        if self.thread_quantum > 117 || remaining < 10 {
+        let f = self.frame(id)?;
+        let Some(k) = f.leaf.as_deref() else {
+            return Ok(());
+        };
+        let bound = match k {
+            Kernel::Select(_) => 9,
+            Kernel::Llvm(l) => {
+                let Some(steps) = l.steps() else {
+                    return Ok(());
+                };
+                steps
+            }
+        };
+        if self.thread_quantum + bound >= 127
+            || remaining <= u64::from(bound)
+            || !f.stack.is_empty()
+        {
             return Ok(());
         }
-        // Use the interpreter whenever a scheduler handoff or instruction budget
-        // could split the leaf. GC sees a normal frame before its first instruction.
+        let (value, count, last_pc, local) = match k {
+            Kernel::Select(s) => {
+                let Some((value, count)) = s.run(&f.args) else {
+                    return Ok(());
+                };
+                (value, count, f.body.code.len() - 2, true)
+            }
+            Kernel::Llvm(l) => {
+                let Some(value) = l.run(&f.args) else {
+                    return Ok(());
+                };
+                (Value::I32(value.0), bound, value.1, false)
+            }
+        };
+        // Both kernels are pure. Commit only after the normal GC safepoint,
+        // and leave ret (including its budget charge) to the interpreter.
         self.gc_safepoint()?;
         let f = self.frame_mut(id)?;
-        if let Some((value, count)) = f.leaf.as_ref().and_then(|k| k.run(&f.args)) {
+        if local {
             f.locals[0] = value.clone();
-            f.stack.push(value);
-            f.pc = f.body.code.len() - 1;
-            f.last_pc = f.pc - 1;
-            self.thread_quantum += count;
-            self.steps += u64::from(count);
         }
+        f.stack.push(value);
+        f.pc = f.body.code.len() - 1;
+        f.last_pc = last_pc;
+        self.thread_quantum += count;
+        self.steps += u64::from(count);
         Ok(())
     }
 }

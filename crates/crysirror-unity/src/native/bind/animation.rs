@@ -3,6 +3,7 @@
 //! Controller parameters and Humanoid retargeting are separate capabilities.
 mod blend;
 mod avatar;
+mod human_pose;
 mod clips;
 mod constraints;
 mod human_trait;
@@ -31,6 +32,8 @@ use std::sync::Arc;
 #[derive(Default)]
 pub(crate) struct Animators {
     legacy: legacy::Registry,
+    poses: HashMap<isize, Arc<human_pose::Handler>>,
+    next_pose: isize,
     overrides: HashMap<overrides::Asset, overrides::Config>,
     instances: HashMap<i32, Instance>,
     directors: HashMap<i32, director::play::Player>,
@@ -466,6 +469,7 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     blend::install(vm, e);
     parameters::install(vm, e);
     avatar::install(vm, e);
+    human_pose::install(vm, e);
     clips::install(vm, e);
     constraints::install(vm, e);
     human_trait::install(vm, e);

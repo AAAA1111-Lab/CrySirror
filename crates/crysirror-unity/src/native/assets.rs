@@ -190,6 +190,27 @@ impl Files {
         Ok(index)
     }
 
+    /// Keep old sources alive for already instantiated objects. During patch
+    /// preparation only the private lookup table changes. No managed calls
+    /// observe it until all replacement containers have decoded successfully.
+    pub(super) fn patch_snapshot(&self) -> (usize,usize,HashMap<String,usize>,TreeRegistry) {
+        (self.files.len(),self.bundles.len(),self.by_name.clone(),self.registry.snapshot())
+    }
+    pub(super) fn restore_patch(&mut self, checkpoint:(usize,usize,HashMap<String,usize>,TreeRegistry), old:&[usize]) {
+        self.files.truncate(checkpoint.0);
+        self.bundles.truncate(checkpoint.1);
+        self.by_name=checkpoint.2;
+        self.registry=checkpoint.3;
+        for &index in old{self.bundles[index].unloaded=false;}
+    }
+    pub(super) fn invalidate_external_targets(&mut self,old:&[usize]){
+        let retired=old.iter().flat_map(|&b|self.bundles[b].files.iter().copied()).collect::<std::collections::HashSet<_>>();
+        for file in &mut self.files{
+            for target in &mut file.externals{
+                if target.is_some_and(|x|retired.contains(&x)){*target=None}
+            }
+        }
+    }
     pub fn unload_bundle(&mut self, index: usize) {
         if let Some(b) = self.bundles.get_mut(index) {
             b.unloaded = true;
@@ -250,6 +271,36 @@ impl Files {
         let f = &self.files[src.file].file;
         let info = f.object(src.path_id)?;
         info.type_index.and_then(|i| f.types.get(i)).and_then(|t| t.script_id)
+    }
+
+    /// Retain a reader into the original CAB instead of duplicating large
+    /// inline images in every live texture. The usual mip and raw-data
+    /// readers validate ranges against this image, never the enclosing CAB.
+    pub fn decode_live(&mut self, src: Source, info: &crate::ObjectInfo) -> Result<Fields> {
+        use crate::managed::Value;
+        if !matches!(info.class_id, 28 | 89 | 117) || info.size < 256 * 1024 {
+            return self.decode(src);
+        }
+        let file = &self.files[src.file].file;
+        let tree = self.tree(src).context("missing texture type tree")?;
+        let (mut fields, range) = tree.texture_fields(&file.bytes(info)?, &file.ref_types)
+            .with_context(|| format!("Unity texture {} in {}", src.path_id, self.files[src.file].name))?;
+        if let Some(span) = range {
+            let size = span.len();
+            let start = info.offset.checked_add(span.start as u64).context("inline texture offset")?;
+            let reader = crysirror_resource::io::subrange(file.source.clone(), start, size as u64)?;
+            // The NUL prefix cannot collide with a terminated bundle node name.
+            let key = format!("\0inline_{}_{}", src.file, src.path_id);
+            let stream = Value::Struct(Fields(vec![
+                ("path".into(), Value::String(key.clone())),
+                ("offset".into(), Value::Int(0)),
+                ("size".into(), Value::Int(size as i64)),
+            ]));
+            fields.0.retain(|(name, _)| name != "m_StreamData");
+            fields.0.push(("m_StreamData".into(), stream));
+            self.files[src.file].streams.insert(key, reader);
+        }
+        Ok(fields)
     }
 
     pub fn decode(&self, src: Source) -> Result<Fields> {

@@ -2,9 +2,9 @@
 //! HUD elements of `hud-settings.bin` (`hud-button` records), shown by
 //! `display-button-hud` (`sub_8A26D0`). A record is `{x, y, w, h}`
 //! (floats, 1280×720 screen), …, +0x28 text catalog key (string, may be
-//! empty), +0x30/+0x34 text offset, +0x38 RGBA colour (floats), +0x48 an
-//! array object of texture paths (`general/hud/buttons/…`, in
-//! `pak22/hud.pak`).
+//! empty), +0x30/+0x34 text offset, +0x38 RGBA colour (floats). Retail
+//! 0x8a18d8 loads materials from +0x20 (count at +0x18, stride 16).
+//! +0x48 is a separate optional string consumed by 0x8a21b0.
 use crate::dc::{Dc, sid};
 use anyhow::{Result, ensure};
 use std::collections::HashMap;
@@ -30,22 +30,265 @@ pub fn parse(bytes: &[u8]) -> Result<HashMap<u32, HudButton>> {
         }
         let f = |o: u32| m.f32(p + o);
         let text = m.u32(p + 0x28).ok().filter(|t| *t != 0).and_then(|t| m.cstr(t).ok()).filter(|t| !t.is_empty());
-        // The image list: an array object `{.., count?, paths…}` whose
-        // string pointers follow its `array` tag.
+        // 0x8a18d8 prepares each authored frame, reading the diffuse
+        // material at +0 and an optional second layer at +4. +0x48 is
+        // not a frame array. Reading beyond that empty string was enough
+        // to pick up an unrelated neighboring button's resource.
+        let count = m.u32(p + 0x18)?;
+        ensure!(count <= 4096, "HUD button frame count");
+        let frames = m.u32(p + 0x20)?;
         let mut images = Vec::new();
-        if let Ok(list) = m.u32(p + 0x48) {
-            for k in 0..8u32 {
-                let Ok(q) = m.u32(list + 8 + 4 * k) else { break };
-                let Ok(s) = m.cstr(q) else { continue };
-                if s.starts_with("general/") && !images.contains(&s) {
-                    images.push(s);
-                }
-            }
+        for frame in 0..count {
+            let path = m.u32(frames + 16 * frame)?;
+            // Keep authored ordering and duplicates. Do not substitute
+            // the next frame's material for a frame with no base layer.
+            let path = if path == 0 { String::new() } else { m.cstr(path)? };
+            images.push(path);
         }
         out.insert(name, HudButton { rect: [f(0)?, f(4)?, f(8)?, f(12)?], text, text_offset: [f(0x30)?, f(0x34)?], color: [f(0x38)?, f(0x3c)?, f(0x40)?, f(0x44)?], images });
     }
     ensure!(out.len() <= 4096, "HUD element count");
     Ok(out)
+}
+
+/// Catalogue behind CF824/D45C4. The per-id records are not HUD buttons.
+/// Timers are in seconds; lambda pointers are already relocated by Dc.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct MessageDef {
+    pub text: u32, flags: u32, duration: f32, delay: f32, period: f32,
+    repetitions: i32, style: u32, min_display: f32, unconditional: bool, literal_triple: bool,
+}
+impl MessageDef {
+    fn modal_button(self) -> Option<u32> {
+        // Original D1AF0 pauses clocks for flags&1. D0E08 independently
+        // maps +0x18's dismissal bits to the *rising* raw input word.
+        // Only these two unconditional profiles have been verified. Timed
+        // overlays, arbitrary callbacks and multi-lane arbitration differ.
+        if !self.unconditional || self.duration != -1. || self.delay != 0.
+            || self.period != 0. || self.repetitions != -1 || self.style != 0x22 {
+            return None;
+        }
+        match self.flags {
+            0x00800201 if self.min_display.is_finite() && self.min_display >= 0. => Some(crate::pad::SQUARE),
+            0x00000101 if self.min_display == -1. => Some(crate::pad::CIRCLE),
+            _ => None,
+        }
+    }
+    /// Source-free single-player overlays. For the timed hint family,
+    /// require all three literal-true callbacks and no extra +28 callback
+    /// (22/100 installed records); do not run unknown script predicates.
+    fn gameplay_overlay(self, id: u32) -> bool {
+        let (expected, flags) = match id {
+            0x107e80c9 => (4., 0),
+            0x9625748a => (-1., 0),
+            0x2a5ad5fc => (10000., 4),
+            _ if self.literal_triple => (4., 4),
+            _ => return false,
+        };
+        self.unconditional && self.duration == expected && self.flags == flags
+            && self.delay == 0. && self.period == 0. && self.repetitions == -1
+            && self.style == 0x22 && self.min_display == -1.
+    }
+}
+pub(crate) fn message_defs(bytes: &[u8]) -> Result<HashMap<u32, MessageDef>> {
+    let mut dc = Dc::default();
+    dc.load(sid("message"),bytes)?;
+    let p = *dc.symbols.get(&0xa8ffda9e).ok_or_else(||anyhow::anyhow!("message catalogue absent"))?;
+    let m = &dc.mem;
+    let (n,base)=(m.u32(p)?,m.u32(p+4)?);
+    ensure!(n <= 4096, "too many message records");
+    m.bytes(base,n as usize*0x34)?;
+    let mut defs=HashMap::new();
+    for i in 0..n {
+        let r=base+i*0x34;
+        let mut unconditional=true;
+        let mut literal_triple=m.u32(r+0x28)?==0;
+        for o in [0x1c,0x20,0x24] {
+            let cb=m.u32(r+o)?;
+            literal_triple &= cb!=0;
+            if cb!=0 {
+                let code=m.u32(cb)?;
+                unconditional &= m.type_of(cb)? == crate::dc::TYPE_SCRIPT_LAMBDA
+                    && m.bytes(code,8)? == [0x0c,0,0xff,0xff,0,0,0,0];
+            }
+        }
+        defs.insert(m.u32(r)?,MessageDef{text:m.u32(r+4)?,duration:m.f32(r+8)?,
+            delay:m.f32(r+12)?,period:m.f32(r+16)?,repetitions:m.u32(r+20)? as i32,
+            flags:m.u32(r+24)?,style:m.u32(r+44)?,min_display:m.f32(r+48)?,unconditional,
+            literal_triple:literal_triple && unconditional});
+    }
+    Ok(defs)
+}
+#[derive(Clone, Copy)]
+struct Overlay {
+    id: u32,
+    text: u32,
+    overridden: bool,
+    alpha: f32,
+}
+
+fn overlay_tick(game: f64) -> i64 {
+    (game * 300.).round() as i64
+}
+
+#[derive(Default)]
+pub(crate) struct RegisteredMessages {
+    pub defs: HashMap<u32,MessageDef>,
+    overlays: [Option<Overlay>; 8],
+    overlay_starts: [i64; 8],
+    last_overlay_tick: Option<i64>,
+    active: Option<(u32,u32,f64,bool)>, // id, resolved text, real clock, latched press
+}
+impl RegisteredMessages {
+    pub fn show(&mut self,id:u32,text:u32,now:f64)->bool {
+        let Some(&def)=self.defs.get(&id).filter(|d|d.modal_button().is_some()) else{return false};
+        self.active=Some((id,if text!=0{text}else{def.text},now,false));
+        true
+    }
+    pub fn show_overlay(&mut self, id: u32, text: u32, game: f64) -> bool {
+        let Some(&def) = self.defs.get(&id).filter(|d| d.gameplay_overlay(id)) else {
+            return false;
+        };
+        let now = overlay_tick(game);
+        self.last_overlay_tick.get_or_insert(now);
+        // D45C4 only keeps +2c (opacity) if the same non-overridden row
+        // was at the front. D2E18 compacts the pointers, NOT the clocks;
+        // then nulls duplicates and shifts both eight-slot arrays right.
+        let alpha = self.overlays[0].filter(|o| o.id == id && !o.overridden)
+            .map_or(0., |o| o.alpha);
+        let mut to = 0;
+        for from in 0..self.overlays.len() {
+            if let Some(row) = self.overlays[from].take() {
+                self.overlays[to] = (row.id != id).then_some(row);
+                to += 1;
+            }
+        }
+        self.overlays.rotate_right(1);
+        self.overlay_starts.rotate_right(1);
+        self.overlays[0] = Some(Overlay {
+            id, alpha, overridden: text != 0, text: if text == 0 { def.text } else { text },
+        });
+        self.overlay_starts[0] = now;
+        true
+    }
+    /// Single-player, source-free messages only. D1AF0 expires the whole
+    /// queue in game time. D0448's +125 gate advances the first eligible
+    /// card's alpha only. A suppressed frame still consumes elapsed time.
+    pub fn update_overlays(&mut self, game: f64, profile: Option<(bool, u32)>) -> Option<(u32,u8)> {
+        let now = overlay_tick(game);
+        let delta = now.saturating_sub(self.last_overlay_tick.replace(now).unwrap_or(now)).max(0);
+        let mut result = None;
+        for (slot, &start) in self.overlays.iter_mut().zip(&self.overlay_starts) {
+            let Some(row) = slot.as_mut() else { continue };
+            let Some(def) = self.defs.get(&row.id) else { continue };
+            let age = now.saturating_sub(start);
+            if def.duration > 0. && age >= overlay_tick(f64::from(def.duration)) {
+                *slot = None;
+                continue;
+            }
+            let Some((hints, difficulty)) = profile else { continue };
+            if result.is_some() || age < 0 || (def.flags & 4 != 0 && (!hints || difficulty == 4)) {
+                continue;
+            }
+            row.alpha = (row.alpha + delta as f32 * (1. / 75.)).min(1.);
+            result = Some((row.text, (row.alpha * 255.) as u8));
+        }
+        result
+    }
+    #[cfg(test)]
+    pub fn visible_overlay(&mut self, game: f64, hints: bool, difficulty: u32) -> Option<(u32,u8)> {
+        self.update_overlays(game, Some((hints, difficulty)))
+    }
+    pub fn hide(&mut self,id:u32) {
+        for slot in &mut self.overlays {
+            if slot.is_some_and(|row| row.id == id) { *slot = None; }
+        }
+        if self.active.is_some_and(|c|c.0==id){self.active=None;}
+    }
+    pub fn clear(&mut self) {
+        self.active = None;
+        self.overlays.fill(None);
+        self.overlay_starts.fill(0);
+        self.last_overlay_tick = None;
+    }
+    pub fn visible(&self,real:f64)->Option<(u32,u8)> {
+        let (_,text,at,_)=self.active?;
+        // D0448 adds frame_delta_300Hz * 1/75 to alpha. RGB is E0E0E0.
+        Some((text,((real-at)*4.*255.).clamp(0.,255.) as u8))
+    }
+    pub fn step(&mut self,real:f64,pressed:u32)->bool {
+        let Some((id,_,at,latched))=self.active.as_mut() else{return false;};
+        // D0E08: flag 0x100 → raw 0x80 (Circle); 0x200 → raw 0x40 (Square). Pad[0]+94
+        // at manager+0x780+0x94 is the rising edge, NOT the held word +9C.
+        // D1AF0 latches early presses; removes at/after the row's +30 limit.
+        let Some(button)=self.defs[id].modal_button() else{return false};
+        *latched |= pressed & button != 0;
+        if *latched && real-*at>=f64::from(self.defs[id].min_display){self.active=None;}
+        true
+    }
+}
+
+#[cfg(test)]
+mod overlay_tests {
+    use super::*;
+
+    fn hint() -> MessageDef {
+        MessageDef {
+            text: 1, flags: 4, duration: 4., delay: 0., period: 0., repetitions: -1,
+            style: 0x22, min_display: -1., unconditional: true, literal_triple: true,
+        }
+    }
+
+    #[test]
+    fn bounded_pointer_order_and_slot_clocks_match_registration_probe() {
+        let mut rows = RegisteredMessages::default();
+        for id in 1..=9 {
+            rows.defs.insert(id, hint());
+        }
+        for (tick, n) in [0,1,2,1,3,4,5,6,7,8].into_iter().enumerate() {
+            let now = (4000 + tick) as f64 / 300.;
+            assert!(rows.show_overlay(n+1, 0, now));
+            let order = rows.overlays.map(|row| row.map_or(-1, |r| r.id as i32 - 1));
+            match tick {
+                3 => assert_eq!(order, [1,2,-1,0,-1,-1,-1,-1]),
+                4 => {
+                    assert_eq!(order, [3,1,2,0,-1,-1,-1,-1]);
+                    assert_eq!(rows.overlay_starts, [4004,4003,4002,4001,4000,0,0,0]);
+                }
+                9 => assert_eq!(order, [8,7,6,5,4,3,1,2]),
+                _ => {}
+            }
+        }
+        rows.clear();
+        assert_eq!(rows.update_overlays(100., Some((true, 2))), None);
+    }
+
+    #[test]
+    fn restricted_profile_rejects_near_matches_and_keeps_hidden_time_separate() {
+        let mut rows = RegisteredMessages::default();
+        for bad in [
+            MessageDef { literal_triple: false, ..hint() },
+            MessageDef { unconditional: false, ..hint() },
+            MessageDef { flags: 0, ..hint() },
+            MessageDef { duration: 0., ..hint() },
+            MessageDef { period: 1., ..hint() },
+            MessageDef { style: 0x24, ..hint() },
+        ] {
+            rows.defs.insert(1, bad);
+            assert!(!rows.show_overlay(1, 0, 0.));
+        }
+        rows.defs.insert(1, hint());
+        assert!(rows.show_overlay(1, 0, 0.));
+        assert_eq!(rows.update_overlays(1., None), None);
+        assert_eq!(rows.visible_overlay(1. + 1./300., true, 2), Some((1, 3)));
+        assert_eq!(rows.visible_overlay(1.25, true, 2), Some((1, 255)));
+        assert!(rows.show_overlay(1, 123, 1.25));
+        assert_eq!(rows.visible_overlay(1.25, true, 2), Some((123, 255)));
+        assert!(rows.show_overlay(1, 0, 1.25));
+        assert_eq!(rows.visible_overlay(1.25, true, 2), Some((1, 0)));
+        assert_eq!(rows.update_overlays(5.25, None), None);
+        assert!(rows.overlays.iter().all(Option::is_none));
+    }
 }
 
 /// HUD material names (lowercase, `…/default`) → pass-0 colour and mask
@@ -84,10 +327,11 @@ impl AmmoRequest {
     }
 }
 
-/// Native 0x8b2b78 submits the ammo quad as (u, 1-v). The shared 2D
-/// canvas already uses top-first RGBA so materialise precisely that mapping
-/// for these quads, leaving their rectangles and non-ammo HUD untouched.
-pub(crate) fn ammo_quad_uv(image: &mut crysirror_image::ImageSurface) {
+/// Native 0x8b2b78 writes (u, 1-v) for every submitted quad, including
+/// button images (8a1c20 -> 8a2ce8 -> 8b3328/8b32d0) and ammunition.
+/// Apply this only to callers known to use that path; the 2D canvas itself
+/// displays top-first RGBA and screen rectangles stay unchanged.
+pub(crate) fn retail_quad_uv(image: &mut crysirror_image::ImageSurface) {
     let stride = image.width as usize * 4;
     if stride == 0 { return; }
     for y in 0..image.height as usize / 2 {

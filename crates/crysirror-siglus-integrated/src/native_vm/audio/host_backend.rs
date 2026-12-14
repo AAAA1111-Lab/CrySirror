@@ -19,3 +19,15 @@ impl HostBackend {
         Ok((0..frames).map(|_| {let f=renderer.process();[f.left,f.right]}).collect())
     }
 }
+
+impl Drop for HostBackend {
+    fn drop(&mut self) {
+        // BgmEngine drops first and queues immediate stops. The pull backend has
+        // no device callback after shutdown. Kira reads commands at block start
+        // and publishes Stopped to its decoder on the first processed sample.
+        if let Some(renderer) = self.renderer.as_mut() {
+            renderer.on_start_processing();
+            let _ = renderer.process();
+        }
+    }
+}

@@ -11,9 +11,19 @@ impl Runtime {
         Ok(value)
     }
     pub(super) fn arr_new(&mut self, element: &TypeHandle, count: usize) -> Result<ObjectRef> {
+        self.note_array_elements(element)?;
         let default = self.default_value(element)?;
         self.heap
             .check_array_allocation_for_type(element, count, 1, &default)?;
+        if let Some(layout) = self.heap.packed_layout(element) {
+            return self.heap.allocate(ObjectData::Array {
+                element_type: element.clone(),
+                lengths: vec![count],
+                lower_bounds: vec![0],
+                elements: Elements::zeroed(layout, count)
+                    .map_err(|_| managed("System.OutOfMemoryException", "array allocation"))?,
+            });
+        }
         let mut values = Vec::new();
         values
             .try_reserve_exact(count)
@@ -166,7 +176,14 @@ impl Runtime {
                 }
                 for i in 0..count / 2 {
                     self.arr_tick()?;
-                    self.arr_swap(info.object, None, start + i, start + count - 1 - i)?;
+                    // Keep each budget tick / safepoint before the swap.
+                    if let ObjectData::Array { elements, .. } = self.heap.get_mut(info.object)?
+                        && let Some(bytes) = elements.bytes_mut()
+                    {
+                        bytes.swap(start + i, start + count - 1 - i);
+                    } else {
+                        self.arr_swap(info.object, None, start + i, start + count - 1 - i)?;
+                    }
                 }
                 Ok(None)
             }

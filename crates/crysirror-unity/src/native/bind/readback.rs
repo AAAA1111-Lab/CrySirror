@@ -67,6 +67,23 @@ fn source_format(e: &Engine, id: i32) -> R<i32> {
 
 /// Bytes of the region in `format`, bottom-up rows; None on error.
 fn capture(e: &Engine, id: i32, mip: i32, region: Option<[i32; 6]>, format: Option<i32>) -> R<Option<(Vec<Vec<u8>>, [i32; 3])>> {
+    let volume=e.gfx()?.volumes.get(&id).map(|v|v.published_level(mip));
+    if let Some(level)=volume {
+        let Some(([w,h,d],data))=level else{return Ok(None)};
+        let [x,rw,y,rh,z,depth]=region.unwrap_or([0,w as i32,0,h as i32,0,d as i32]);
+        if [(x,rw,w),(y,rh,h),(z,depth,d)].iter().any(|&(a,n,dim)|a<0||n<=0||a as usize+n as usize>dim){return Ok(None)}
+        let fmt=match format{Some(f)=>f,None=>source_format(e,id)?};
+        let mut layers=Vec::new();
+        for layer in z..z+depth{
+            let mut bytes=Vec::new();
+            for row in y..y+rh{
+                let start=(layer as usize*h+row as usize)*w+x as usize;
+                bytes.extend_from_slice(data[start..start+rw as usize].as_flattened());
+            }
+            layers.push(super::material::textures::encode_texels(&bytes,fmt)?);
+        }
+        return Ok(Some((layers,[rw,rh,depth])));
+    }
     if mip != 0 {
         return Ok(None);
     }

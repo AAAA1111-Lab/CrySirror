@@ -70,11 +70,20 @@ fn state() -> R<std::sync::MutexGuard<'static, State>> {
     STATE.get_or_init(Default::default).lock().map_err(|_| host("player extras lock"))
 }
 
+pub(crate) fn radiance(f:&crate::managed::Fields) -> Option<[f32;27]>{
+    if !f.bool("m_UseRadianceAmbientProbe").unwrap_or(false){return None}
+    let probe=f.fields("m_AmbientProbe")?;
+    let mut coeff=[0.;27];
+    for (i,c) in coeff.iter_mut().enumerate(){*c=probe.float(&format!("sh[{i:2}]"))? as f32;}
+    Some(coeff)
+}
+
 /// Ambient SH from the RenderSettings ambient colours (flat or trilight;
 /// a skybox ambient uses the sky colour), in Unity's premultiplied
 /// SphericalHarmonicsL2 coefficient order (L00, L1-1 = y, L10 = z, L11 = x, ...).
 pub(crate) fn ambient_sh(e: &Engine) -> R<[f32; 27]> {
     let (f, _) = super::auto::static_fields(e, "UnityEngine.RenderSettings")?;
+    if let Some(coeff)=radiance(&f){return Ok(coeff)}
     let color = |name: &str, d: [f32; 3]| f.components(name).filter(|c| c.len() >= 3).map_or(d, |c| [c[0], c[1], c[2]]);
     let intensity = f.float("m_AmbientIntensity").unwrap_or(1.0) as f32;
     let sky = color("m_AmbientSkyColor", [0.212, 0.227, 0.259]);
@@ -268,6 +277,26 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
 
     // ---- Gizmos: state only; drawing belongs to the editor Scene view ----
     const GZ: &str = "UnityEngine.Gizmos";
+    on(vm,e,GZ,&["get_color_Injected"],1,true,|e,vm,a|{
+        let c=state()?.gizmo_color.clone().unwrap_or_else(||vec![1.;4]);
+        let value=e.layouts.make(vm,"UnityEngine.Color",&c)?;
+        put(vm,&a[0],value)?;
+        Ok(None)
+    });
+    on(vm,e,GZ,&["DrawIcon_Injected"],3,true,|e,vm,a|{
+        let center=e.layouts.vec3(vm,&a[0])?;
+        let name=text(vm,&a[1])?;
+        let scalable=a[2].as_i32()?!=0;
+        if !center.is_finite() {return Err(host("Gizmos.DrawIcon invalid position"))}
+        // No SceneView in a standalone player. Retain editor drawing commands
+        // in the same diagnostic stream as other draw observations.
+        if let Some(path)=crate::native::render::draw_report(){
+            use std::io::Write;
+            let mut log=std::fs::OpenOptions::new().append(true).create(true).open(path).map_err(|err|host(err.to_string()))?;
+            writeln!(log,"gizmo icon={name:?} center={center:?} scale={scalable} matrix={:?}",state()?.gizmo_matrix).map_err(|err|host(err.to_string()))?;
+        }
+        Ok(None)
+    });
     on(vm, e, GZ, &["set_color_Injected", "INTERNAL_set_color"], 1, true, |e, vm, a| {
         let c = e.layouts.read(vm, "UnityEngine.Color", &a[0])?;
         state()?.gizmo_color = Some(c);
@@ -322,7 +351,6 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         Ok(boolean(props::get_num(e, id, "crysirror:warmed", 0.0)? != 0.0))
     });
     // No realtime global illumination: environment updates have no target.
-    on(vm, e, "UnityEngine.DynamicGI", &["UpdateEnvironment"], 0, true, |_, _, _| Ok(None));
     // BuiltinShaderMode.UseBuiltin, the GraphicsSettings default per type.
     on(vm, e, "UnityEngine.Rendering.GraphicsSettings", &["GetShaderMode"], 1, true, |_, _, _| Ok(Some(Value::I32(1))));
     on(vm, e, "UnityEngine.Cubemap", &["get_format"], 0, false, |e, _, a| {

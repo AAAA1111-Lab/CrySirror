@@ -22,6 +22,16 @@ corpus, reference toolchains, previous versions and compiled tools remain in
 the download. The focused workspace suite uses the author's small managed test
 assemblies and includes their C# sources.
 
+## Embedded delegate callbacks
+
+The game profile resolves generic and non-generic Marshal delegate conversions
+through a domain-owned table. Opaque handles cannot enter arbitrary machine
+code. The managed caller must keep its delegate alive for the entire period of
+use. Host consumers root retained delegates explicitly. A callback created
+with `Runtime::register_game_callback` is rooted until the domain is dropped.
+See the [callback harness](../../docs/validation/unity-audio-provider-2026-12-13.md)
+for the .NET reference comparison and boundaries.
+
 ## Portable DLL components
 
 A game CLR domain resolves registered native imports using the caller's
@@ -48,7 +58,25 @@ comparison and equality supplied by a managed struct.
 The embedded domain also dispatches managed arrays,
 sorted collections, encodings, bit conversion, decimal arithmetic, TimeSpan,
 GC controls and synchronous MemoryStream operations to the core runtime.
+Intrinsic streams accept byte-span Read, Write, ReadExactly and ReadAtLeast
+through the same storage and position as byte-array IO. MemoryStream's
+TryGetBuffer returns an ArraySegment over the visible backing storage,
+including its origin, or clears the output for hidden buffers. See the
+[stream and Unity API checks](../../docs/validation/unity-clr-apis-2026-12-12.md).
 Member signatures and host capabilities still determine which calls can run.
+
+The intrinsic network value types include IPAddress, IPEndPoint, DnsEndPoint,
+SocketAddress and WebUtility. They parse values in memory and never perform
+name resolution or open sockets. The embedded Windows profile serializes
+Windows socket headers. The standalone profile uses the platform layout for
+IPv4 and IPv6. [Network API checks](../../docs/validation/unity-net-2026-12-13.md)
+cover CoreCLR 8, three Mono BCL profiles and both Rust policies.
+
+The shared numeric parser accepts string, UTF-16 span and UTF-8 span input
+for the fixed-width primitive integers, native integers, Single and Double.
+The [parse harness](../../docs/validation/unity-net-2026-12-13.md#clr-numeric-parsing-and-mono)
+exercises 204 public .NET 8 signatures. Embedded Mono can construct strings
+from terminated or ranged UTF-16 data in CLR-tracked memory.
 
 The heap is generational. Every mutable access path (`get_mut`,
 `replace_data`, native mirror write-back) is a write barrier that adds an

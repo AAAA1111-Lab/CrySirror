@@ -45,6 +45,20 @@ pub trait VmAdapter {
         input: InputFrame,
         instruction_budget: u32,
     ) -> Result<VmYield>;
+    /// Optional render-only hook after a changed world-video picture is
+    /// published, before scene extraction. The index is the zero-based
+    /// ordinal actually presented, not a revision, tick or time estimate.
+    /// It can jump on seeks or go backwards on loops. Use this only for
+    /// synchronous overlays (e.g. caption layers) using existing resources.
+    /// Do not advance game state, change playback or queue asset/audio work.
+    fn video_frame_published(
+        &mut self,
+        _host: &mut dyn HostServices,
+        _name: &str,
+        _frame_index: u64,
+    ) -> Result<()> {
+        Ok(())
+    }
     /// Call only at an adapter-defined safepoint. Never serialize raw GPU handles.
     fn snapshot(&self) -> Result<Vec<u8>>;
     /// Implementations must validate before replacing live VM state.

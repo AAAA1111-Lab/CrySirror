@@ -226,6 +226,15 @@
 1	bool	m_LightsUseColorTemperature	1	0
 1	bool	m_LogWhenShaderIsCompiled	1	0
 1	bool	m_AllowEnlightenSupportForUpgradedProject	1	0
+#45	Skybox
+0	Skybox	Base	25	32768
+1	PPtr<GameObject>	m_GameObject	12	65
+2	int	m_FileID	4	65
+2	SInt64	m_PathID	8	65
+1	UInt8	m_Enabled	1	16641
+1	PPtr<Material>	m_CustomSkybox	12	0
+2	int	m_FileID	4	8388609
+2	SInt64	m_PathID	8	8388609
 #47	QualitySettings
 0	QualitySettings	Base	-1	32768
 1	int	m_CurrentQuality	4	0
@@ -989,6 +998,264 @@
 10	int	size	4	1
 10	char	data	1	1
 8	int	passType	4	0
+#240	AudioMixer
+0	AudioMixer	Base	-1	32768
+1	string	m_Name	-1	557057
+2	Array	Array	-1	540673
+3	int	size	4	524289
+3	char	data	1	524289
+1	PPtr<AudioMixerGroup>	m_OutputGroup	12	0
+2	int	m_FileID	4	8388609
+2	SInt64	m_PathID	8	8388609
+1	PPtr<AudioMixerGroup>	m_MasterGroup	12	0
+2	int	m_FileID	4	8388609
+2	SInt64	m_PathID	8	8388609
+1	vector	m_Snapshots	-1	32768
+2	Array	Array	-1	16384
+3	int	size	4	0
+3	PPtr<AudioMixerSnapshot>	data	12	0
+4	int	m_FileID	4	8388609
+4	SInt64	m_PathID	8	8388609
+1	PPtr<AudioMixerSnapshot>	m_StartSnapshot	12	0
+2	int	m_FileID	4	8388609
+2	SInt64	m_PathID	8	8388609
+1	float	m_SuspendThreshold	4	0
+1	bool	m_EnableSuspend	1	16384
+1	int	m_UpdateMode	4	16384
+1	AudioMixerConstant	m_MixerConstant	-1	49152
+2	vector	groups	-1	32768
+3	Array	Array	-1	32768
+4	int	size	4	0
+4	GroupConstant	data	19	32768
+5	int	parentConstantIndex	4	0
+5	unsigned int	volumeIndex	4	0
+5	unsigned int	pitchIndex	4	0
+5	unsigned int	sendIndex	4	0
+5	bool	mute	1	0
+5	bool	solo	1	0
+5	bool	bypassEffects	1	16384
+2	vector	groupGUIDs	-1	0
+3	Array	Array	-1	0
+4	int	size	4	0
+4	GUID	data	16	0
+5	unsigned int	data[0]	4	0
+5	unsigned int	data[1]	4	0
+5	unsigned int	data[2]	4	0
+5	unsigned int	data[3]	4	0
+2	vector	effects	-1	32768
+3	Array	Array	-1	32768
+4	int	size	4	0
+4	EffectConstant	data	-1	32768
+5	int	type	4	0
+5	unsigned int	groupConstantIndex	4	0
+5	unsigned int	sendTargetEffectIndex	4	0
+5	unsigned int	wetMixLevelIndex	4	0
+5	unsigned int	prevEffectIndex	4	0
+5	bool	bypass	1	16384
+5	vector	parameterIndices	-1	0
+6	Array	Array	-1	0
+7	int	size	4	0
+7	unsigned int	data	4	0
+2	vector	effectGUIDs	-1	0
+3	Array	Array	-1	0
+4	int	size	4	0
+4	GUID	data	16	0
+5	unsigned int	data[0]	4	0
+5	unsigned int	data[1]	4	0
+5	unsigned int	data[2]	4	0
+5	unsigned int	data[3]	4	0
+2	unsigned int	numSideChainBuffers	4	0
+2	vector	snapshots	-1	0
+3	Array	Array	-1	0
+4	int	size	4	0
+4	SnapshotConstant	data	-1	0
+5	unsigned int	nameHash	4	0
+5	vector	values	-1	0
+6	Array	Array	-1	0
+7	int	size	4	0
+7	float	data	4	0
+5	vector	transitionTypes	-1	0
+6	Array	Array	-1	0
+7	int	size	4	0
+7	unsigned int	data	4	0
+5	vector	transitionIndices	-1	0
+6	Array	Array	-1	0
+7	int	size	4	0
+7	unsigned int	data	4	0
+2	vector	snapshotGUIDs	-1	0
+3	Array	Array	-1	0
+4	int	size	4	0
+4	GUID	data	16	0
+5	unsigned int	data[0]	4	0
+5	unsigned int	data[1]	4	0
+5	unsigned int	data[2]	4	0
+5	unsigned int	data[3]	4	0
+2	vector	groupNameBuffer	-1	16384
+3	Array	Array	-1	0
+4	int	size	4	0
+4	char	data	1	0
+2	vector	snapshotNameBuffer	-1	16384
+3	Array	Array	-1	0
+4	int	size	4	0
+4	char	data	1	0
+2	vector	pluginEffectNameBuffer	-1	16384
+3	Array	Array	-1	0
+4	int	size	4	0
+4	char	data	1	0
+2	vector	exposedParameterNames	-1	0
+3	Array	Array	-1	0
+4	int	size	4	0
+4	unsigned int	data	4	0
+2	vector	exposedParameterIndices	-1	0
+3	Array	Array	-1	0
+4	int	size	4	0
+4	unsigned int	data	4	0
+#241	AudioMixerController
+0	AudioMixerController	Base	-1	32768
+1	string	m_Name	-1	557057
+2	Array	Array	-1	540673
+3	int	size	4	524289
+3	char	data	1	524289
+1	PPtr<AudioMixerGroup>	m_OutputGroup	12	0
+2	int	m_FileID	4	8388609
+2	SInt64	m_PathID	8	8388609
+1	PPtr<AudioMixerGroup>	m_MasterGroup	12	0
+2	int	m_FileID	4	8388609
+2	SInt64	m_PathID	8	8388609
+1	vector	m_Snapshots	-1	32768
+2	Array	Array	-1	16384
+3	int	size	4	0
+3	PPtr<AudioMixerSnapshot>	data	12	0
+4	int	m_FileID	4	8388609
+4	SInt64	m_PathID	8	8388609
+1	PPtr<AudioMixerSnapshot>	m_StartSnapshot	12	0
+2	int	m_FileID	4	8388609
+2	SInt64	m_PathID	8	8388609
+1	float	m_SuspendThreshold	4	0
+1	bool	m_EnableSuspend	1	16384
+1	int	m_UpdateMode	4	16384
+1	AudioMixerConstant	m_MixerConstant	-1	49152
+2	vector	groups	-1	32768
+3	Array	Array	-1	32768
+4	int	size	4	0
+4	GroupConstant	data	19	32768
+5	int	parentConstantIndex	4	0
+5	unsigned int	volumeIndex	4	0
+5	unsigned int	pitchIndex	4	0
+5	unsigned int	sendIndex	4	0
+5	bool	mute	1	0
+5	bool	solo	1	0
+5	bool	bypassEffects	1	16384
+2	vector	groupGUIDs	-1	0
+3	Array	Array	-1	0
+4	int	size	4	0
+4	GUID	data	16	0
+5	unsigned int	data[0]	4	0
+5	unsigned int	data[1]	4	0
+5	unsigned int	data[2]	4	0
+5	unsigned int	data[3]	4	0
+2	vector	effects	-1	32768
+3	Array	Array	-1	32768
+4	int	size	4	0
+4	EffectConstant	data	-1	32768
+5	int	type	4	0
+5	unsigned int	groupConstantIndex	4	0
+5	unsigned int	sendTargetEffectIndex	4	0
+5	unsigned int	wetMixLevelIndex	4	0
+5	unsigned int	prevEffectIndex	4	0
+5	bool	bypass	1	16384
+5	vector	parameterIndices	-1	0
+6	Array	Array	-1	0
+7	int	size	4	0
+7	unsigned int	data	4	0
+2	vector	effectGUIDs	-1	0
+3	Array	Array	-1	0
+4	int	size	4	0
+4	GUID	data	16	0
+5	unsigned int	data[0]	4	0
+5	unsigned int	data[1]	4	0
+5	unsigned int	data[2]	4	0
+5	unsigned int	data[3]	4	0
+2	unsigned int	numSideChainBuffers	4	0
+2	vector	snapshots	-1	0
+3	Array	Array	-1	0
+4	int	size	4	0
+4	SnapshotConstant	data	-1	0
+5	unsigned int	nameHash	4	0
+5	vector	values	-1	0
+6	Array	Array	-1	0
+7	int	size	4	0
+7	float	data	4	0
+5	vector	transitionTypes	-1	0
+6	Array	Array	-1	0
+7	int	size	4	0
+7	unsigned int	data	4	0
+5	vector	transitionIndices	-1	0
+6	Array	Array	-1	0
+7	int	size	4	0
+7	unsigned int	data	4	0
+2	vector	snapshotGUIDs	-1	0
+3	Array	Array	-1	0
+4	int	size	4	0
+4	GUID	data	16	0
+5	unsigned int	data[0]	4	0
+5	unsigned int	data[1]	4	0
+5	unsigned int	data[2]	4	0
+5	unsigned int	data[3]	4	0
+2	vector	groupNameBuffer	-1	16384
+3	Array	Array	-1	0
+4	int	size	4	0
+4	char	data	1	0
+2	vector	snapshotNameBuffer	-1	16384
+3	Array	Array	-1	0
+4	int	size	4	0
+4	char	data	1	0
+2	vector	pluginEffectNameBuffer	-1	16384
+3	Array	Array	-1	0
+4	int	size	4	0
+4	char	data	1	0
+2	vector	exposedParameterNames	-1	0
+3	Array	Array	-1	0
+4	int	size	4	0
+4	unsigned int	data	4	0
+2	vector	exposedParameterIndices	-1	0
+3	Array	Array	-1	0
+4	int	size	4	0
+4	unsigned int	data	4	0
+#243	AudioMixerGroupController
+0	AudioMixerGroupController	Base	-1	32768
+1	string	m_Name	-1	557057
+2	Array	Array	-1	540673
+3	int	size	4	524289
+3	char	data	1	524289
+1	PPtr<AudioMixer>	m_AudioMixer	12	0
+2	int	m_FileID	4	8388609
+2	SInt64	m_PathID	8	8388609
+1	GUID	m_GroupID	16	0
+2	unsigned int	data[0]	4	0
+2	unsigned int	data[1]	4	0
+2	unsigned int	data[2]	4	0
+2	unsigned int	data[3]	4	0
+1	vector	m_Children	-1	49152
+2	Array	Array	-1	16384
+3	int	size	4	0
+3	PPtr<AudioMixerGroup>	data	12	0
+4	int	m_FileID	4	8388609
+4	SInt64	m_PathID	8	8388609
+#245	AudioMixerSnapshotController
+0	AudioMixerSnapshotController	Base	-1	32768
+1	string	m_Name	-1	557057
+2	Array	Array	-1	540673
+3	int	size	4	524289
+3	char	data	1	524289
+1	PPtr<AudioMixer>	m_AudioMixer	12	0
+2	int	m_FileID	4	8388609
+2	SInt64	m_PathID	8	8388609
+1	GUID	m_SnapshotID	16	0
+2	unsigned int	data[0]	4	0
+2	unsigned int	data[1]	4	0
+2	unsigned int	data[2]	4	0
+2	unsigned int	data[3]	4	0
 #258	LightProbes
 0	LightProbes	Base	-1	32768
 1	string	m_Name	-1	557057
@@ -1128,6 +1395,40 @@
 5	Array	Array	-1	0
 6	int	size	4	0
 6	SInt8	data	1	0
+#272	AudioMixerSnapshot
+0	AudioMixerSnapshot	Base	-1	32768
+1	string	m_Name	-1	557057
+2	Array	Array	-1	540673
+3	int	size	4	524289
+3	char	data	1	524289
+1	PPtr<AudioMixer>	m_AudioMixer	12	0
+2	int	m_FileID	4	8388609
+2	SInt64	m_PathID	8	8388609
+1	GUID	m_SnapshotID	16	0
+2	unsigned int	data[0]	4	0
+2	unsigned int	data[1]	4	0
+2	unsigned int	data[2]	4	0
+2	unsigned int	data[3]	4	0
+#273	AudioMixerGroup
+0	AudioMixerGroup	Base	-1	32768
+1	string	m_Name	-1	557057
+2	Array	Array	-1	540673
+3	int	size	4	524289
+3	char	data	1	524289
+1	PPtr<AudioMixer>	m_AudioMixer	12	0
+2	int	m_FileID	4	8388609
+2	SInt64	m_PathID	8	8388609
+1	GUID	m_GroupID	16	0
+2	unsigned int	data[0]	4	0
+2	unsigned int	data[1]	4	0
+2	unsigned int	data[2]	4	0
+2	unsigned int	data[3]	4	0
+1	vector	m_Children	-1	32768
+2	Array	Array	-1	16384
+3	int	size	4	0
+3	PPtr<AudioMixerGroup>	data	12	0
+4	int	m_FileID	4	8388609
+4	SInt64	m_PathID	8	8388609
 #300	RuntimeInitializeOnLoadManager
 0	RuntimeInitializeOnLoadManager	Base	-1	32768
 1	vector	m_AssemblyNames	-1	32768
@@ -1342,6 +1643,49 @@
 1	bool	m_Looping	1	0
 1	bool	m_WaitForFirstFrame	1	0
 1	bool	m_FrameReadyEventEnabled	1	0
+#329	VideoClip
+0	VideoClip	Base	-1	32768
+1	string	m_Name	-1	557057
+2	Array	Array	-1	540673
+3	int	size	4	524289
+3	char	data	1	524289
+1	string	m_OriginalPath	-1	49153
+2	Array	Array	-1	16385
+3	int	size	4	1
+3	char	data	1	1
+1	unsigned int	m_ProxyWidth	4	1
+1	unsigned int	m_ProxyHeight	4	1
+1	unsigned int	Width	4	1
+1	unsigned int	Height	4	1
+1	unsigned int	m_PixelAspecRatioNum	4	1
+1	unsigned int	m_PixelAspecRatioDen	4	1
+1	double	m_FrameRate	8	1
+1	UInt64	m_FrameCount	8	1
+1	int	m_Format	4	1
+1	vector	m_AudioChannelCount	-1	49153
+2	Array	Array	-1	16385
+3	int	size	4	1
+3	UInt16	data	2	1
+1	vector	m_AudioSampleRate	-1	49153
+2	Array	Array	-1	16385
+3	int	size	4	1
+3	unsigned int	data	4	1
+1	vector	m_AudioLanguage	-1	49153
+2	Array	Array	-1	49153
+3	int	size	4	1
+3	string	data	-1	32769
+4	Array	Array	-1	16385
+5	int	size	4	1
+5	char	data	1	1
+1	StreamedResource	m_ExternalResources	-1	32768
+2	string	m_Source	-1	32769
+3	Array	Array	-1	16385
+4	int	size	4	1
+4	char	data	1	1
+2	UInt64	m_Offset	8	1
+2	UInt64	m_Size	8	1
+1	bool	m_HasSplitAlpha	1	0
+1	bool	m_sRGB	1	1
 #330	ParticleSystemForceField
 0	ParticleSystemForceField	Base	-1	32768
 1	PPtr<GameObject>	m_GameObject	12	65
@@ -1690,3 +2034,621 @@
 1	float	m_MaxDeltaTime	4	0
 #1403656975	StreamingManager
 0	StreamingManager	Base	0	0
+#2058629509	VisualEffectAsset
+0	VisualEffectAsset	Base	-1	32768
+1	string	m_Name	-1	557057
+2	Array	Array	-1	540673
+3	int	size	4	524289
+3	char	data	1	524289
+1	VisualEffectInfo	m_Infos	-1	32768
+2	VFXExpressionContainer	m_Expressions	-1	32768
+3	vector	m_Expressions	-1	32768
+4	Array	Array	-1	16384
+5	int	size	4	0
+5	Expression	data	24	0
+6	int	op	4	0
+6	int	valueIndex	4	0
+6	int	data[0]	4	0
+6	int	data[1]	4	0
+6	int	data[2]	4	0
+6	int	data[3]	4	0
+3	bool	m_NeedsLocalToWorld	1	0
+3	bool	m_NeedsWorldToLocal	1	16384
+3	int	m_NeededMainCameraBuffers	4	0
+2	VFXPropertySheetSerializedBase	m_PropertySheet	-1	32768
+3	VFXField	m_Float	-1	32768
+4	vector	m_Array	-1	32768
+5	Array	Array	-1	49152
+6	int	size	4	0
+6	VFXEntryExpressionValue	data	8	32768
+7	unsigned int	m_ExpressionIndex	4	0
+7	float	m_Value	4	16384
+3	VFXField	m_Vector2f	-1	32768
+4	vector	m_Array	-1	32768
+5	Array	Array	-1	49152
+6	int	size	4	0
+6	VFXEntryExpressionValue	data	12	32768
+7	unsigned int	m_ExpressionIndex	4	0
+7	Vector2f	m_Value	8	2113536
+8	float	x	4	2097152
+8	float	y	4	2097152
+3	VFXField	m_Vector3f	-1	32768
+4	vector	m_Array	-1	32768
+5	Array	Array	-1	49152
+6	int	size	4	0
+6	VFXEntryExpressionValue	data	16	32768
+7	unsigned int	m_ExpressionIndex	4	0
+7	Vector3f	m_Value	12	2113536
+8	float	x	4	2097152
+8	float	y	4	2097152
+8	float	z	4	2097152
+3	VFXField	m_Vector4f	-1	32768
+4	vector	m_Array	-1	32768
+5	Array	Array	-1	49152
+6	int	size	4	0
+6	VFXEntryExpressionValue	data	20	32768
+7	unsigned int	m_ExpressionIndex	4	0
+7	Vector4f	m_Value	16	2113536
+8	float	x	4	2097152
+8	float	y	4	2097152
+8	float	z	4	2097152
+8	float	w	4	2097152
+3	VFXField	m_Uint	-1	32768
+4	vector	m_Array	-1	32768
+5	Array	Array	-1	49152
+6	int	size	4	0
+6	VFXEntryExpressionValue	data	8	32768
+7	unsigned int	m_ExpressionIndex	4	0
+7	unsigned int	m_Value	4	16384
+3	VFXField	m_Int	-1	32768
+4	vector	m_Array	-1	32768
+5	Array	Array	-1	49152
+6	int	size	4	0
+6	VFXEntryExpressionValue	data	8	32768
+7	unsigned int	m_ExpressionIndex	4	0
+7	int	m_Value	4	16384
+3	VFXField	m_Matrix4x4f	-1	32768
+4	vector	m_Array	-1	32768
+5	Array	Array	-1	49152
+6	int	size	4	0
+6	VFXEntryExpressionValue	data	68	32768
+7	unsigned int	m_ExpressionIndex	4	0
+7	Matrix4x4f	m_Value	64	16384
+8	float	e00	4	0
+8	float	e01	4	0
+8	float	e02	4	0
+8	float	e03	4	0
+8	float	e10	4	0
+8	float	e11	4	0
+8	float	e12	4	0
+8	float	e13	4	0
+8	float	e20	4	0
+8	float	e21	4	0
+8	float	e22	4	0
+8	float	e23	4	0
+8	float	e30	4	0
+8	float	e31	4	0
+8	float	e32	4	0
+8	float	e33	4	0
+3	VFXField	m_AnimationCurve	-1	32768
+4	vector	m_Array	-1	32768
+5	Array	Array	-1	49152
+6	int	size	4	0
+6	VFXEntryExpressionValue	data	-1	32768
+7	unsigned int	m_ExpressionIndex	4	0
+7	AnimationCurve	m_Value	-1	49152
+8	vector	m_Curve	-1	32769
+9	Array	Array	-1	16385
+10	int	size	4	1
+10	Keyframe	data	28	1
+11	float	time	4	1
+11	float	value	4	1
+11	float	inSlope	4	1
+11	float	outSlope	4	1
+11	int	weightedMode	4	1
+11	float	inWeight	4	1
+11	float	outWeight	4	1
+8	int	m_PreInfinity	4	1
+8	int	m_PostInfinity	4	1
+8	int	m_RotationOrder	4	1
+3	VFXField	m_Gradient	-1	32768
+4	vector	m_Array	-1	32768
+5	Array	Array	-1	49152
+6	int	size	4	0
+6	VFXEntryExpressionValue	data	170	32768
+7	unsigned int	m_ExpressionIndex	4	0
+7	Gradient	m_Value	166	49152
+8	ColorRGBA	key0	16	2097153
+9	float	r	4	2097153
+9	float	g	4	2097153
+9	float	b	4	2097153
+9	float	a	4	2097153
+8	ColorRGBA	key1	16	2097153
+9	float	r	4	2097153
+9	float	g	4	2097153
+9	float	b	4	2097153
+9	float	a	4	2097153
+8	ColorRGBA	key2	16	2097153
+9	float	r	4	2097153
+9	float	g	4	2097153
+9	float	b	4	2097153
+9	float	a	4	2097153
+8	ColorRGBA	key3	16	2097153
+9	float	r	4	2097153
+9	float	g	4	2097153
+9	float	b	4	2097153
+9	float	a	4	2097153
+8	ColorRGBA	key4	16	2097153
+9	float	r	4	2097153
+9	float	g	4	2097153
+9	float	b	4	2097153
+9	float	a	4	2097153
+8	ColorRGBA	key5	16	2097153
+9	float	r	4	2097153
+9	float	g	4	2097153
+9	float	b	4	2097153
+9	float	a	4	2097153
+8	ColorRGBA	key6	16	2097153
+9	float	r	4	2097153
+9	float	g	4	2097153
+9	float	b	4	2097153
+9	float	a	4	2097153
+8	ColorRGBA	key7	16	2097153
+9	float	r	4	2097153
+9	float	g	4	2097153
+9	float	b	4	2097153
+9	float	a	4	2097153
+8	UInt16	ctime0	2	1
+8	UInt16	ctime1	2	1
+8	UInt16	ctime2	2	1
+8	UInt16	ctime3	2	1
+8	UInt16	ctime4	2	1
+8	UInt16	ctime5	2	1
+8	UInt16	ctime6	2	1
+8	UInt16	ctime7	2	1
+8	UInt16	atime0	2	1
+8	UInt16	atime1	2	1
+8	UInt16	atime2	2	1
+8	UInt16	atime3	2	1
+8	UInt16	atime4	2	1
+8	UInt16	atime5	2	1
+8	UInt16	atime6	2	1
+8	UInt16	atime7	2	1
+8	int	m_Mode	4	1
+8	UInt8	m_NumColorKeys	1	1
+8	UInt8	m_NumAlphaKeys	1	16385
+3	VFXField	m_NamedObject	-1	32768
+4	vector	m_Array	-1	32768
+5	Array	Array	-1	49152
+6	int	size	4	0
+6	VFXEntryExpressionValue	data	16	32768
+7	unsigned int	m_ExpressionIndex	4	0
+7	PPtr<NamedObject>	m_Value	12	16384
+8	int	m_FileID	4	8388609
+8	SInt64	m_PathID	8	8388609
+3	VFXField	m_Bool	-1	32768
+4	vector	m_Array	-1	32768
+5	Array	Array	-1	49152
+6	int	size	4	0
+6	VFXEntryExpressionValue	data	5	32768
+7	unsigned int	m_ExpressionIndex	4	0
+7	bool	m_Value	1	16384
+2	vector	m_ExposedExpressions	-1	32768
+3	Array	Array	-1	49152
+4	int	size	4	0
+4	VFXMapping	data	-1	32768
+5	string	nameId	-1	32768
+6	Array	Array	-1	16385
+7	int	size	4	1
+7	char	data	1	1
+5	int	index	4	0
+2	vector	m_Buffers	-1	32768
+3	Array	Array	-1	49152
+4	int	size	4	0
+4	VFXGPUBufferDesc	data	-1	32768
+5	int	type	4	0
+5	unsigned int	size	4	0
+5	vector	layout	-1	32768
+6	Array	Array	-1	49152
+7	int	size	4	0
+7	VFXLayoutElementDesc	data	-1	32768
+8	string	name	-1	32768
+9	Array	Array	-1	16385
+10	int	size	4	1
+10	char	data	1	1
+8	int	type	4	0
+8	VFXLayoutOffset	offset	12	0
+9	unsigned int	bucket	4	0
+9	unsigned int	structure	4	0
+9	unsigned int	element	4	0
+5	unsigned int	capacity	4	0
+5	unsigned int	stride	4	0
+2	vector	m_TemporaryBuffers	-1	32768
+3	Array	Array	-1	49152
+4	int	size	4	0
+4	VFXTemporaryGPUBufferDesc	data	-1	32768
+5	VFXGPUBufferDesc	desc	-1	32768
+6	int	type	4	0
+6	unsigned int	size	4	0
+6	vector	layout	-1	32768
+7	Array	Array	-1	49152
+8	int	size	4	0
+8	VFXLayoutElementDesc	data	-1	32768
+9	string	name	-1	32768
+10	Array	Array	-1	16385
+11	int	size	4	1
+11	char	data	1	1
+9	int	type	4	0
+9	VFXLayoutOffset	offset	12	0
+10	unsigned int	bucket	4	0
+10	unsigned int	structure	4	0
+10	unsigned int	element	4	0
+6	unsigned int	capacity	4	0
+6	unsigned int	stride	4	0
+5	unsigned int	frameCount	4	0
+2	vector	m_CPUBuffers	-1	32768
+3	Array	Array	-1	49152
+4	int	size	4	0
+4	VFXCPUBufferDesc	data	-1	32768
+5	unsigned int	capacity	4	0
+5	unsigned int	stride	4	0
+5	vector	layout	-1	32768
+6	Array	Array	-1	49152
+7	int	size	4	0
+7	VFXLayoutElementDesc	data	-1	32768
+8	string	name	-1	32768
+9	Array	Array	-1	16385
+10	int	size	4	1
+10	char	data	1	1
+8	int	type	4	0
+8	VFXLayoutOffset	offset	12	0
+9	unsigned int	bucket	4	0
+9	unsigned int	structure	4	0
+9	unsigned int	element	4	0
+5	VFXCPUBufferData	initialData	-1	32768
+6	vector	data	-1	32768
+7	Array	Array	-1	16384
+8	int	size	4	0
+8	unsigned int	data	4	0
+2	vector	m_Events	-1	32768
+3	Array	Array	-1	49152
+4	int	size	4	0
+4	VFXEventDesc	data	-1	32768
+5	string	name	-1	32768
+6	Array	Array	-1	16385
+7	int	size	4	1
+7	char	data	1	1
+5	vector	playSystems	-1	32768
+6	Array	Array	-1	16384
+7	int	size	4	0
+7	unsigned int	data	4	0
+5	vector	stopSystems	-1	32768
+6	Array	Array	-1	16384
+7	int	size	4	0
+7	unsigned int	data	4	0
+2	unsigned int	m_RuntimeVersion	4	0
+2	VFXRendererSettings	m_RendererSettings	17	32768
+3	int	motionVectorGenerationMode	4	0
+3	int	shadowCastingMode	4	0
+3	bool	receiveShadows	1	16384
+3	int	reflectionProbeUsage	4	0
+3	int	lightProbeUsage	4	0
+2	int	m_CullingFlags	4	0
+2	int	m_UpdateMode	4	0
+2	float	m_PreWarmDeltaTime	4	0
+2	unsigned int	m_PreWarmStepCount	4	0
+2	string	m_InitialEventName	-1	32768
+3	Array	Array	-1	16385
+4	int	size	4	1
+4	char	data	1	1
+1	vector	m_Systems	-1	32768
+2	Array	Array	-1	49152
+3	int	size	4	0
+3	VFXSystemDesc	data	-1	32768
+4	int	type	4	0
+4	int	flags	4	0
+4	unsigned int	capacity	4	0
+4	unsigned int	layer	4	0
+4	vector	buffers	-1	32768
+5	Array	Array	-1	49152
+6	int	size	4	0
+6	VFXMapping	data	-1	32768
+7	string	nameId	-1	32768
+8	Array	Array	-1	16385
+9	int	size	4	1
+9	char	data	1	1
+7	int	index	4	0
+4	vector	values	-1	32768
+5	Array	Array	-1	49152
+6	int	size	4	0
+6	VFXMapping	data	-1	32768
+7	string	nameId	-1	32768
+8	Array	Array	-1	16385
+9	int	size	4	1
+9	char	data	1	1
+7	int	index	4	0
+4	vector	tasks	-1	32768
+5	Array	Array	-1	49152
+6	int	size	4	0
+6	VFXTaskDesc	data	-1	32768
+7	int	type	4	0
+7	vector	buffers	-1	32768
+8	Array	Array	-1	49152
+9	int	size	4	0
+9	VFXMapping	data	-1	32768
+10	string	nameId	-1	32768
+11	Array	Array	-1	16385
+12	int	size	4	1
+12	char	data	1	1
+10	int	index	4	0
+7	vector	temporaryBuffers	-1	32768
+8	Array	Array	-1	49152
+9	int	size	4	0
+9	VFXMappingTemporary	data	-1	32768
+10	VFXMapping	mapping	-1	32768
+11	string	nameId	-1	32768
+12	Array	Array	-1	16385
+13	int	size	4	1
+13	char	data	1	1
+11	int	index	4	0
+10	unsigned int	pastFrameIndex	4	0
+10	bool	perCameraBuffer	1	16384
+7	vector	values	-1	32768
+8	Array	Array	-1	49152
+9	int	size	4	0
+9	VFXMapping	data	-1	32768
+10	string	nameId	-1	32768
+11	Array	Array	-1	16385
+12	int	size	4	1
+12	char	data	1	1
+10	int	index	4	0
+7	vector	params	-1	32768
+8	Array	Array	-1	49152
+9	int	size	4	0
+9	VFXMapping	data	-1	32768
+10	string	nameId	-1	32768
+11	Array	Array	-1	16385
+12	int	size	4	1
+12	char	data	1	1
+10	int	index	4	0
+7	PPtr<NamedObject>	processor	12	0
+8	int	m_FileID	4	8388609
+8	SInt64	m_PathID	8	8388609
+#2083052967	VisualEffect
+0	VisualEffect	Base	-1	32768
+1	PPtr<GameObject>	m_GameObject	12	65
+2	int	m_FileID	4	65
+2	SInt64	m_PathID	8	65
+1	UInt8	m_Enabled	1	16641
+1	PPtr<VisualEffectAsset>	m_Asset	12	0
+2	int	m_FileID	4	8388609
+2	SInt64	m_PathID	8	8388609
+1	string	m_InitialEventName	-1	32768
+2	Array	Array	-1	16385
+3	int	size	4	1
+3	char	data	1	1
+1	UInt8	m_InitialEventNameOverriden	1	16640
+1	unsigned int	m_StartSeed	4	0
+1	UInt8	m_ResetSeedOnPlay	1	16640
+1	VFXPropertySheetSerializedBase	m_PropertySheet	-1	32768
+2	VFXField	m_Float	-1	32768
+3	vector	m_Array	-1	32768
+4	Array	Array	-1	49152
+5	int	size	4	0
+5	VFXEntryExposed	data	-1	32768
+6	float	m_Value	4	16384
+6	string	m_Name	-1	32768
+7	Array	Array	-1	16385
+8	int	size	4	1
+8	char	data	1	1
+6	bool	m_Overridden	1	16384
+2	VFXField	m_Vector2f	-1	32768
+3	vector	m_Array	-1	32768
+4	Array	Array	-1	49152
+5	int	size	4	0
+5	VFXEntryExposed	data	-1	32768
+6	Vector2f	m_Value	8	2113536
+7	float	x	4	2097152
+7	float	y	4	2097152
+6	string	m_Name	-1	32768
+7	Array	Array	-1	16385
+8	int	size	4	1
+8	char	data	1	1
+6	bool	m_Overridden	1	16384
+2	VFXField	m_Vector3f	-1	32768
+3	vector	m_Array	-1	32768
+4	Array	Array	-1	49152
+5	int	size	4	0
+5	VFXEntryExposed	data	-1	32768
+6	Vector3f	m_Value	12	2113536
+7	float	x	4	2097152
+7	float	y	4	2097152
+7	float	z	4	2097152
+6	string	m_Name	-1	32768
+7	Array	Array	-1	16385
+8	int	size	4	1
+8	char	data	1	1
+6	bool	m_Overridden	1	16384
+2	VFXField	m_Vector4f	-1	32768
+3	vector	m_Array	-1	32768
+4	Array	Array	-1	49152
+5	int	size	4	0
+5	VFXEntryExposed	data	-1	32768
+6	Vector4f	m_Value	16	2113536
+7	float	x	4	2097152
+7	float	y	4	2097152
+7	float	z	4	2097152
+7	float	w	4	2097152
+6	string	m_Name	-1	32768
+7	Array	Array	-1	16385
+8	int	size	4	1
+8	char	data	1	1
+6	bool	m_Overridden	1	16384
+2	VFXField	m_Uint	-1	32768
+3	vector	m_Array	-1	32768
+4	Array	Array	-1	49152
+5	int	size	4	0
+5	VFXEntryExposed	data	-1	32768
+6	unsigned int	m_Value	4	16384
+6	string	m_Name	-1	32768
+7	Array	Array	-1	16385
+8	int	size	4	1
+8	char	data	1	1
+6	bool	m_Overridden	1	16384
+2	VFXField	m_Int	-1	32768
+3	vector	m_Array	-1	32768
+4	Array	Array	-1	49152
+5	int	size	4	0
+5	VFXEntryExposed	data	-1	32768
+6	int	m_Value	4	16384
+6	string	m_Name	-1	32768
+7	Array	Array	-1	16385
+8	int	size	4	1
+8	char	data	1	1
+6	bool	m_Overridden	1	16384
+2	VFXField	m_Matrix4x4f	-1	32768
+3	vector	m_Array	-1	32768
+4	Array	Array	-1	49152
+5	int	size	4	0
+5	VFXEntryExposed	data	-1	32768
+6	Matrix4x4f	m_Value	64	16384
+7	float	e00	4	0
+7	float	e01	4	0
+7	float	e02	4	0
+7	float	e03	4	0
+7	float	e10	4	0
+7	float	e11	4	0
+7	float	e12	4	0
+7	float	e13	4	0
+7	float	e20	4	0
+7	float	e21	4	0
+7	float	e22	4	0
+7	float	e23	4	0
+7	float	e30	4	0
+7	float	e31	4	0
+7	float	e32	4	0
+7	float	e33	4	0
+6	string	m_Name	-1	32768
+7	Array	Array	-1	16385
+8	int	size	4	1
+8	char	data	1	1
+6	bool	m_Overridden	1	16384
+2	VFXField	m_AnimationCurve	-1	32768
+3	vector	m_Array	-1	32768
+4	Array	Array	-1	49152
+5	int	size	4	0
+5	VFXEntryExposed	data	-1	32768
+6	AnimationCurve	m_Value	-1	49152
+7	vector	m_Curve	-1	32769
+8	Array	Array	-1	16385
+9	int	size	4	1
+9	Keyframe	data	28	1
+10	float	time	4	1
+10	float	value	4	1
+10	float	inSlope	4	1
+10	float	outSlope	4	1
+10	int	weightedMode	4	1
+10	float	inWeight	4	1
+10	float	outWeight	4	1
+7	int	m_PreInfinity	4	1
+7	int	m_PostInfinity	4	1
+7	int	m_RotationOrder	4	1
+6	string	m_Name	-1	32768
+7	Array	Array	-1	16385
+8	int	size	4	1
+8	char	data	1	1
+6	bool	m_Overridden	1	16384
+2	VFXField	m_Gradient	-1	32768
+3	vector	m_Array	-1	32768
+4	Array	Array	-1	49152
+5	int	size	4	0
+5	VFXEntryExposed	data	-1	32768
+6	Gradient	m_Value	166	49152
+7	ColorRGBA	key0	16	2097153
+8	float	r	4	2097153
+8	float	g	4	2097153
+8	float	b	4	2097153
+8	float	a	4	2097153
+7	ColorRGBA	key1	16	2097153
+8	float	r	4	2097153
+8	float	g	4	2097153
+8	float	b	4	2097153
+8	float	a	4	2097153
+7	ColorRGBA	key2	16	2097153
+8	float	r	4	2097153
+8	float	g	4	2097153
+8	float	b	4	2097153
+8	float	a	4	2097153
+7	ColorRGBA	key3	16	2097153
+8	float	r	4	2097153
+8	float	g	4	2097153
+8	float	b	4	2097153
+8	float	a	4	2097153
+7	ColorRGBA	key4	16	2097153
+8	float	r	4	2097153
+8	float	g	4	2097153
+8	float	b	4	2097153
+8	float	a	4	2097153
+7	ColorRGBA	key5	16	2097153
+8	float	r	4	2097153
+8	float	g	4	2097153
+8	float	b	4	2097153
+8	float	a	4	2097153
+7	ColorRGBA	key6	16	2097153
+8	float	r	4	2097153
+8	float	g	4	2097153
+8	float	b	4	2097153
+8	float	a	4	2097153
+7	ColorRGBA	key7	16	2097153
+8	float	r	4	2097153
+8	float	g	4	2097153
+8	float	b	4	2097153
+8	float	a	4	2097153
+7	UInt16	ctime0	2	1
+7	UInt16	ctime1	2	1
+7	UInt16	ctime2	2	1
+7	UInt16	ctime3	2	1
+7	UInt16	ctime4	2	1
+7	UInt16	ctime5	2	1
+7	UInt16	ctime6	2	1
+7	UInt16	ctime7	2	1
+7	UInt16	atime0	2	1
+7	UInt16	atime1	2	1
+7	UInt16	atime2	2	1
+7	UInt16	atime3	2	1
+7	UInt16	atime4	2	1
+7	UInt16	atime5	2	1
+7	UInt16	atime6	2	1
+7	UInt16	atime7	2	1
+7	int	m_Mode	4	1
+7	UInt8	m_NumColorKeys	1	1
+7	UInt8	m_NumAlphaKeys	1	16385
+6	string	m_Name	-1	32768
+7	Array	Array	-1	16385
+8	int	size	4	1
+8	char	data	1	1
+6	bool	m_Overridden	1	16384
+2	VFXField	m_NamedObject	-1	32768
+3	vector	m_Array	-1	32768
+4	Array	Array	-1	49152
+5	int	size	4	0
+5	VFXEntryExposed	data	-1	32768
+6	PPtr<NamedObject>	m_Value	12	16384
+7	int	m_FileID	4	8388609
+7	SInt64	m_PathID	8	8388609
+6	string	m_Name	-1	32768
+7	Array	Array	-1	16385
+8	int	size	4	1
+8	char	data	1	1
+6	bool	m_Overridden	1	16384
+2	VFXField	m_Bool	-1	32768
+3	vector	m_Array	-1	32768
+4	Array	Array	-1	49152
+5	int	size	4	0
+5	VFXEntryExposed	data	-1	32768
+6	bool	m_Value	1	16384
+6	string	m_Name	-1	32768
+7	Array	Array	-1	16385
+8	int	size	4	1
+8	char	data	1	1
+6	bool	m_Overridden	1	16384

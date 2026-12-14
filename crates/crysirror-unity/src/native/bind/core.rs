@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Object, GameObject, Component, Behaviour, MonoBehaviour, ScriptableObject,
 //! Transform and RectTransform.
+mod config;
 mod primitive;
 mod remaining;
 use super::on;
@@ -19,7 +20,7 @@ fn class_by_managed(name: &str) -> Option<i32> {
     static MAP: OnceLock<HashMap<String, i32>> = OnceLock::new();
     MAP.get_or_init(|| {
         let mut m = HashMap::new();
-        for id in 0..2000 {
+        for id in (0..2000).chain([1971053207, 2058629509, 2083052967, 2083778819]) {
             if let Some(n) = classes::managed(id) {
                 m.entry(n).or_insert(id);
             }
@@ -217,6 +218,23 @@ pub(crate) fn add_component(e: &Engine, vm: &mut Runtime, go: i32, ty: &TypeHand
             vm.invoke(ctor, &[Value::Object(wrapper)])?;
         }
         lifecycle::activate(e, vm, &[id])?;
+    } else if class == 212 {
+        super::renderer::init_sprite_renderer_material(e, vm, id)?;
+    } else if class == 61 {
+        let sr = {
+            let w = e.world()?;
+            w.go(go)
+                .ok()
+                .and_then(|g| g.components.iter().copied().find(|&c| w.objects.get(&c).is_some_and(|o| o.class == 212)))
+        };
+        if let Some(sr) = sr
+            && let Some((center, extent)) = super::renderer::sprite_renderer_local_bounds(e, vm, sr)?
+        {
+            super::props::update_fields(e, id, |f| {
+                super::props::set_field(f, "m_Size", crate::managed::Value::Floats(vec![extent.x * 2.0, extent.y * 2.0]));
+                super::props::set_field(f, "m_Offset", crate::managed::Value::Floats(vec![center.x, center.y]));
+            })?;
+        }
     }
     Ok(id)
 }
@@ -391,6 +409,7 @@ pub(crate) fn screen_size(e: &Engine) -> Vec2 {
 }
 
 pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
+    config::install(vm, e);
     primitive::install(vm,e);
     remaining::install(vm, e);
     // 2019+ reads the id from the native object at m_CachedPtr; the cached
@@ -403,24 +422,46 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         },
     );
     const O: &str = "UnityEngine.Object";
+    fn name_target(w: &crate::native::world::World, id: i32) -> i32 {
+        w.owner(id)
+            .ok()
+            .filter(|g| w.objects.contains_key(g))
+            .unwrap_or(id)
+    }
+    fn object_name(w: &crate::native::world::World, id: i32) -> R<String> {
+        Ok(w.obj(name_target(w, id))?.name.clone())
+    }
+    fn set_object_name(w: &mut crate::native::world::World, id: i32, name: String) -> R<Option<Value>> {
+        let target = name_target(w, id);
+        w.obj_mut(target)?.name = name;
+        Ok(None)
+    }
     on(vm, e, O, &["GetInstanceID"], 0, false, |e, _, a| Ok(Some(Value::I32(e.world()?.id(&a[0])?))));
     on(vm, e, O, &["get_name", "GetName"], 0, false, |e, vm, a| {
-        let n = e.at(&a[0])?.obj()?.name.clone();
+        let n = {
+            let w = e.world()?;
+            object_name(&w, w.id(&a[0])?)?
+        };
         e.string(vm, &n)
     });
     on(vm, e, O, &["GetName"], 1, true, |e, vm, a| {
-        let n = e.at(&a[0])?.obj()?.name.clone();
+        let n = {
+            let w = e.world()?;
+            object_name(&w, w.id(&a[0])?)?
+        };
         e.string(vm, &n)
     });
     on(vm, e, O, &["set_name"], 1, false, |e, vm, a| {
         let n = text(vm, &a[1])?;
-        e.at(&a[0])?.obj_mut()?.name = n;
-        Ok(None)
+        let mut w = e.world()?;
+        let i = w.id(&a[0])?;
+        set_object_name(&mut w, i, n)
     });
     on(vm, e, O, &["SetName"], 2, true, |e, vm, a| {
         let n = text(vm, &a[1])?;
-        e.at(&a[0])?.obj_mut()?.name = n;
-        Ok(None)
+        let mut w = e.world()?;
+        let i = w.id(&a[0])?;
+        set_object_name(&mut w, i, n)
     });
     on(vm, e, O, &["get_hideFlags"], 0, false, |e, _, a| Ok(Some(Value::I32(e.at(&a[0])?.obj()?.hide_flags))));
     on(vm, e, O, &["set_hideFlags"], 1, false, |e, _, a| {
@@ -430,8 +471,8 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     on(vm, e, O, &["ToString"], 0, false, |e, vm, a| {
         let (n, ty) = {
             let w = e.world()?;
-            let o = w.obj(id(e, &a[0])?)?;
-            (o.name.clone(), o.ty.clone())
+            let i = w.id(&a[0])?;
+            (object_name(&w, i)?, w.obj(i)?.ty.clone())
         };
         let t = vm.type_name(&ty)?;
         e.string(vm, &format!("{n} ({t})"))
@@ -970,6 +1011,28 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
 /// unmanaged `CastHelper<T>` address in 2017.4+; the closed generic methods
 /// are bound whole so no raw pointer into a managed local is formed.
 fn generic_components(vm: &mut Runtime, e: &Shared) {
+    // CastHelper<T> holds a live managed reference immediately before
+    // onePointerFurtherThanT. Never serialize an ObjectRef as a native int.
+    for owner in ["UnityEngine.GameObject", "UnityEngine.Component"] {
+        on(vm,e,owner,&["GetComponentFastPath"],2,false,|e,vm,a|{
+            use crysirror_dotnet::clr::value::ManagedByRef;
+            let Value::ByRef(ManagedByRef::StructField{parent,field})=&a[2] else{
+                return Err(host("GetComponentFastPath needs a managed CastHelper field address"))
+            };
+            if vm.assembly(field.assembly)?.field(field.token)?.name!="onePointerFurtherThanT" ||
+               !vm.type_name(&field.owner)?.starts_with("UnityEngine.CastHelper`1"){
+                return Err(host("invalid GetComponentFastPath result layout"))
+            }
+            let ty=type_arg(vm,&a[1])?;
+            let go={let w=e.world()?;w.owner(w.id(&a[0])?)?};
+            let found=find_component(e,vm,go,&ty)?;
+            let out=vm.instance_fields(&field.owner)?.into_iter()
+                .find(|f|vm.assembly(f.assembly).and_then(|m|m.field(f.token)).is_ok_and(|f|f.name=="t"))
+                .ok_or_else(||host("CastHelper.t missing"))?;
+            vm.write_byref(&ManagedByRef::StructField{parent:parent.clone(),field:out},e.world()?.wrapper_opt(found))?;
+            Ok(None)
+        });
+    }
     for owner in ["UnityEngine.GameObject", "UnityEngine.Component"] {
         let Ok(ty) = e.managed_type(vm, owner) else { continue };
         let Ok(asm) = vm.assembly(ty.assembly) else { continue };
@@ -1145,27 +1208,24 @@ fn transforms(vm: &mut Runtime, e: &Shared) {
         });
     }
     // Static INTERNAL_CALL_* (2017) take `self` first; instance _Injected forms take it as `this`.
-    type Xf = fn(&Mat4, Vec3) -> Vec3;
+    type Xf = fn(&world::World, i32, Vec3) -> R<Vec3>;
     let xforms: [(&[&str], &[&str], Xf); 6] = [
-        (&["INTERNAL_CALL_TransformPoint"], &["TransformPoint_Injected"], |m, v| m.transform_point3(v)),
-        (&["INTERNAL_CALL_InverseTransformPoint"], &["InverseTransformPoint_Injected"], |m, v| m.inverse().transform_point3(v)),
-        (&["INTERNAL_CALL_TransformVector"], &["TransformVector_Injected"], |m, v| m.transform_vector3(v)),
-        (&["INTERNAL_CALL_InverseTransformVector"], &["InverseTransformVector_Injected"], |m, v| m.inverse().transform_vector3(v)),
-        (&["INTERNAL_CALL_TransformDirection"], &["TransformDirection_Injected"], |m, v| {
-            let (_, r, _) = m.to_scale_rotation_translation();
-            r * v
-        }),
-        (&["INTERNAL_CALL_InverseTransformDirection"], &["InverseTransformDirection_Injected"], |m, v| {
-            let (_, r, _) = m.to_scale_rotation_translation();
-            r.inverse() * v
-        }),
+        (&["INTERNAL_CALL_TransformPoint"], &["TransformPoint_Injected"], |w, tr, v| Ok(w.world_matrix(tr)?.transform_point3(v))),
+        (&["INTERNAL_CALL_InverseTransformPoint"], &["InverseTransformPoint_Injected"], |w, tr, v| Ok(w.world_matrix(tr)?.inverse().transform_point3(v))),
+        (&["INTERNAL_CALL_TransformVector"], &["TransformVector_Injected"], |w, tr, v| Ok(w.world_matrix(tr)?.transform_vector3(v))),
+        (&["INTERNAL_CALL_InverseTransformVector"], &["InverseTransformVector_Injected"], |w, tr, v| Ok(w.world_matrix(tr)?.inverse().transform_vector3(v))),
+        (&["INTERNAL_CALL_TransformDirection"], &["TransformDirection_Injected"], |w, tr, v| Ok(w.world_rotation(tr)? * v)),
+        (&["INTERNAL_CALL_InverseTransformDirection"], &["InverseTransformDirection_Injected"], |w, tr, v| Ok(w.world_rotation(tr)?.inverse() * v)),
     ];
     for (statics, instances, f) in xforms {
         let run = move |e: &Engine, vm: &mut Runtime, this: &Value, input: &Value, out: &Value| -> R<Option<Value>> {
             let tr = id(e, this)?;
             let v = e.layouts.vec3(vm, input)?;
-            let m = e.world()?.world_matrix(tr)?;
-            e.layouts.put_vec3(vm, out, f(&m, v))?;
+            let res = {
+                let w = e.world()?;
+                f(&w, tr, v)?
+            };
+            e.layouts.put_vec3(vm, out, res)?;
             Ok(None)
         };
         on(vm, e, T, statics, 3, true, move |e, vm, a| run(e, vm, &a[0], &a[1], &a[2]));
@@ -1251,13 +1311,13 @@ fn transforms(vm: &mut Runtime, e: &Shared) {
     });
     on(vm, e, T, &["get_childCount"], 0, false, |e, _, a| {
         let w = e.world()?;
-        Ok(Some(Value::I32(w.tr(w.id(&a[0])?)?.children.len() as i32)))
+        Ok(Some(Value::I32(w.tr(w.id(&a[0])?)?.children.iter().filter(|id| !w.hidden_bones.contains_key(id)).count() as i32)))
     });
     on(vm, e, T, &["GetChild"], 1, false, |e, _, a| {
         let w = e.world()?;
         let i = a[1].as_i32()?;
         let children = &w.tr(w.id(&a[0])?)?.children;
-        let c = usize::try_from(i).ok().and_then(|i| children.get(i)).copied();
+        let c = usize::try_from(i).ok().and_then(|i| children.iter().filter(|id| !w.hidden_bones.contains_key(id)).nth(i)).copied();
         match c {
             Some(c) => w.wrapper(c).map(Some),
             None => Err(crysirror_dotnet::clr::Error::Managed {
@@ -1332,12 +1392,12 @@ fn transforms(vm: &mut Runtime, e: &Shared) {
     on(vm, e, T, &["Find"], 1, false, |e, vm, a| {
         let path = text(vm, &a[1])?;
         let w = e.world()?;
-        Ok(Some(w.wrapper_opt(w.find_child(w.id(&a[0])?, &path))))
+        Ok(Some(w.wrapper_opt(w.find_child(w.id(&a[0])?, &path).filter(|t| !w.hidden_bones.contains_key(t)))))
     });
     on(vm, e, T, &["FindRelativeTransformWithPath"], 3, true, |e, vm, a| {
         let path = text(vm, &a[1])?;
         let w = e.world()?;
-        let found = w.find_child(w.id(&a[0])?, &path);
+        let found = w.find_child(w.id(&a[0])?, &path).filter(|t| !w.hidden_bones.contains_key(t));
         let active_only = bool_arg(&a[2])?;
         let found = found.filter(|&t| !active_only || w.tr(t).is_ok_and(|t| w.active_in_hierarchy(t.go)));
         Ok(Some(w.wrapper_opt(found)))
@@ -1366,7 +1426,7 @@ fn transforms(vm: &mut Runtime, e: &Shared) {
     });
     on(vm, e, T, &["GetChildCount"], 0, false, |e, _, a| {
         let w = e.world()?;
-        Ok(Some(Value::I32(w.tr(w.id(&a[0])?)?.children.len() as i32)))
+        Ok(Some(Value::I32(w.tr(w.id(&a[0])?)?.children.iter().filter(|id| !w.hidden_bones.contains_key(id)).count() as i32)))
     });
 
     const RT: &str = "UnityEngine.RectTransform";

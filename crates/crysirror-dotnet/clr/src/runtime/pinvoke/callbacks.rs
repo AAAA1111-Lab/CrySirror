@@ -1072,6 +1072,9 @@ impl Runtime {
                     )
                     .into());
                 }
+                if self.game_host {
+                    return Ok(Some(Value::NativeInt(self.game_callback_handle(value.as_object()?)?)));
+                }
                 return Ok(Some(Value::NativeInt(
                     self.native_callback_pointer(&value, &ty)? as isize,
                 )));
@@ -1127,6 +1130,9 @@ impl Runtime {
                     if generic { "TDelegate" } else { "t" },
                     "Type must be a non-generic delegate.",
                 ));
+            }
+            if self.game_host {
+                return Ok(Some(Value::Object(self.game_callback(pointer as isize, &ty)?)));
             }
             let value = self.native_delegate_from_pointer(pointer, &ty)?;
             if generic && !self.assignable(&value, &ty)? {

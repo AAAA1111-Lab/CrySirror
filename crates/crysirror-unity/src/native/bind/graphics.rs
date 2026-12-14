@@ -64,6 +64,7 @@ impl Default for Gl {
     }
 }
 
+#[cfg(test)]
 fn sample(p: &Pixels, u: f32, v: f32) -> [u8; 4] {
     let x = ((u * p.width as f32).floor() as i64).clamp(0, i64::from(p.width) - 1) as u32;
     // Pixels are top-down; v runs bottom-up.
@@ -82,50 +83,106 @@ pub(crate) fn blit(e: &Engine, src: Option<i32>, dst: Option<i32>, scale: Vec2, 
     if src_id == dst && scale == Vec2::ONE && offset == Vec2::ZERO {
         return Ok(());
     }
-    // Load decoded pixels once; afterwards they are read in place.
-    if super::material::pixels(e, src_id)?.is_none() {
-        return Ok(());
-    }
-    let Some((w, h)) = ({
-        if !e.gfx()?.textures.contains_key(&dst) {
-            if super::rendertexture::is_render_texture(e.world()?.obj(dst)?.class) {
-                super::rendertexture::ensure_pixels(e, dst)?;
-            } else {
-                super::material::pixels(e, dst)?;
-            }
-        }
-        e.gfx()?.textures.get(&dst).map(|t| (t.width, t.height))
-    }) else {
-        return Ok(());
-    };
-    // A same-size copy with the identity transform samples each texel at its
-    // own centre: the source pixels unchanged.
-    let copied = {
-        let g = e.gfx()?;
-        g.textures.get(&src_id).filter(|p| p.width == w && p.height == h && scale == Vec2::ONE && offset == Vec2::ZERO).map(|p| p.rgba.clone())
-    };
-    if let Some(rgba) = copied {
-        let mut g = e.gfx()?;
-        let revision = g.revision();
-        g.textures.insert(dst, Pixels { width: w, height: h, rgba, revision });
-        return Ok(());
-    }
+    // Pin the source before editing the destination, including self-blits
+    // and two render targets which still share an identity copy.
     let Some(src) = super::material::pixels(e, src_id)? else { return Ok(()) };
-    let mut out = vec![0u8; (w * h * 4) as usize];
-    for y in 0..h {
-        for x in 0..w {
-            let u = (x as f32 + 0.5) / w as f32 * scale.x + offset.x;
-            let v = 1.0 - (y as f32 + 0.5) / h as f32;
-            let v = v * scale.y + offset.y;
-            let c = sample(&src, u, v);
-            let at = ((y * w + x) * 4) as usize;
-            out[at..at + 4].copy_from_slice(&c);
+    if !e.gfx()?.textures.contains_key(&dst) {
+        if super::rendertexture::is_render_texture(e.world()?.obj(dst)?.class) {
+            super::rendertexture::ensure_pixels(e, dst)?;
+        } else {
+            super::material::pixels(e, dst)?;
         }
     }
     let mut g = e.gfx()?;
     let revision = g.revision();
-    g.textures.insert(dst, Pixels { width: w, height: h, rgba: std::sync::Arc::new(out), revision });
+    if let Some(dest) = g.textures.get_mut(&dst) {
+        copy_pixels(&src, dest, scale, offset)?;
+        dest.revision = revision;
+    }
     Ok(())
+}
+
+fn copy_pixels(src: &Pixels, dest: &mut Pixels, scale: Vec2, offset: Vec2) -> R<()> {
+    use std::sync::Arc;
+    let (w, h) = (dest.width as usize, dest.height as usize);
+    if src.width == dest.width && src.height == dest.height && scale == Vec2::ONE && offset == Vec2::ZERO {
+        dest.rgba = src.rgba.clone();
+        return Ok(());
+    }
+    if w == 0 || h == 0 { return Ok(()) }
+    let sw = src.width as usize;
+    let sh = src.height as usize;
+    let (source, _) = src.rgba.as_chunks::<4>();
+    if sw == 0 || sh == 0 || sw.checked_mul(sh).is_none_or(|n| n > source.len()) {
+        return Err(crate::native::host("invalid blit source extent"));
+    }
+    let len = w.checked_mul(h).and_then(|n| n.checked_mul(4))
+        .ok_or_else(|| crate::native::host("blit size overflow"))?;
+    // Preserve the original f32 centre sampling (including flips), but
+    // evaluate each axis independently instead of once per texel.
+    let mut columns = Vec::new();
+    columns.try_reserve_exact(w).map_err(|_| crate::native::host("blit column allocation"))?;
+    for x in 0..w {
+        let u = (x as f32 + 0.5) / w as f32 * scale.x + offset.x;
+        columns.push(((u * sw as f32).floor() as usize).min(sw - 1));
+    }
+    let direct = sw == w && columns.iter().copied().eq(0..w);
+    if dest.rgba.len() != len || Arc::get_mut(&mut dest.rgba).is_none() {
+        // The entire target is overwritten. No copy of the old image is needed.
+        let mut buf = Vec::new();
+        buf.try_reserve_exact(len).map_err(|_| crate::native::host("blit target allocation"))?;
+        buf.resize(len, 0);
+        dest.rgba = Arc::new(buf);
+    }
+    let (out, _) = Arc::get_mut(&mut dest.rgba).unwrap().as_chunks_mut::<4>();
+    let mut last = None;
+    for y in 0..h {
+        let v = (1.0 - (y as f32 + 0.5) / h as f32) * scale.y + offset.y;
+        let sy = (((1.0 - v) * sh as f32).floor() as usize).min(sh - 1);
+        if last == Some(sy) {
+            out.copy_within((y - 1) * w..y * w, y * w);
+            continue;
+        }
+        last = Some(sy);
+        let from = &source[sy * sw..(sy + 1) * sw];
+        let row = &mut out[y * w..(y + 1) * w];
+        if direct {
+            row.copy_from_slice(from);
+        } else {
+            for (pixel, &x) in row.iter_mut().zip(&columns) {
+                *pixel = from[x];
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn blit_matches_pixel_centres_and_preserves_shared_sources() {
+    use std::sync::Arc;
+    let src = Pixels { width: 7, height: 5, rgba: Arc::new((0..140).collect()), revision: 1 };
+    let mut dst = src.clone();
+    for (w, h, scale, offset) in [
+        (7, 5, Vec2::ONE, Vec2::ZERO),
+        (7, 5, -Vec2::ONE, Vec2::ONE),
+        (31, 23, Vec2::ONE, Vec2::ZERO),
+        (31, 23, Vec2::new(-2., 0.75), Vec2::new(1.2, -0.2)),
+        (7, 2, Vec2::ONE, Vec2::ZERO),
+        (3, 1, Vec2::ONE, Vec2::ZERO),
+    ] {
+        dst.width = w;
+        dst.height = h;
+        copy_pixels(&src, &mut dst, scale, offset).unwrap();
+        for y in 0..h {
+            for x in 0..w {
+                let u = (x as f32 + 0.5) / w as f32 * scale.x + offset.x;
+                let v = (1.0 - (y as f32 + 0.5) / h as f32) * scale.y + offset.y;
+                let at = ((y * w + x) * 4) as usize;
+                assert_eq!(dst.rgba[at..at + 4], sample(&src, u, v));
+            }
+        }
+    }
+    assert_eq!(src.rgba.as_slice(), (0..140).collect::<Vec<u8>>());
 }
 
 /// Plain Graphics.Blit leaves an explicit destination selected. CopyTexture
@@ -214,7 +271,7 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         on(vm, e, G, names, arity, true, |e, vm, a| {
             let m = id_of(e, &a[2])?;
             let dst = id_of(e, &a[1])?;
-            if !weather::try_blit(e, vm, m, dst, a[3].as_i32()?)? {
+            if !weather::try_blit(e, vm, id_of(e, &a[0])?, m, dst, a[3].as_i32()?)? {
                 note_shader(e, m);
                 blit(e, id_of(e, &a[0])?, dst, Vec2::ONE, Vec2::ZERO)?;
             }
@@ -306,16 +363,6 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     on(vm, e, G, &["Internal_GetMaxDrawMeshInstanceCount"], 0, true, |_, _, _| Ok(Some(Value::I32(1023))));
     on(vm, e, G, &["GetActiveColorGamut", "get_activeColorGamut"], 0, true, |_, _, _| Ok(Some(Value::I32(0))));
     on(vm, e, G, &["GetPreserveFramebufferAlpha"], 0, true, |_, _, _| Ok(Some(Value::I32(0))));
-    on(vm, e, G, &["get_activeTier"], 0, true, |_, _, _| Ok(Some(Value::I32(2))));
-    on(vm, e, G, &["set_activeTier"], 1, true, |_, _, _| Ok(None));
-    on(vm, e, G, &["CreateGPUFenceImpl"], 1, true, |_, _, _| Ok(Some(Value::NativeInt(1))));
-    on(vm, e, G, &["CreateGPUFenceImpl"], 2, true, |_, _, _| Ok(Some(Value::NativeInt(1))));
-    on(vm, e, G, &["INTERNAL_CALL_Internal_CreateGPUFence"], 2, true, |_, vm, a| {
-        put(vm, &a[1], Value::NativeInt(1))?;
-        Ok(None)
-    });
-    on(vm, e, G, &["WaitOnGPUFenceImpl", "WaitOnGPUFence_Internal"], 2, true, |_, _, _| Ok(None));
-    on(vm, e, G, &["ExecuteCommandBufferAsync"], 2, true, |_, _, _| Ok(None));
     // Mesh draws for the presentation of this frame.
     on(vm, e, G, &["Internal_DrawMesh_Injected"], 12, true, |e, vm, a| {
         let m = e.layouts.mat4(vm, &a[2])?;

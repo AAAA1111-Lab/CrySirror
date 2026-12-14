@@ -157,6 +157,7 @@ impl Gpu {
             .request_device(&wgpu::DeviceDescriptor {
                 label: Some("CrySirror"),
                 required_features: profile::features(&adapter)
+                    | (adapter.features() & wgpu::Features::TEXTURE_COMPRESSION_BC)
                     | (adapter.features() & wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES)
                     // Filterable R32Float frame copies for program draws.
                     | (adapter.features() & wgpu::Features::FLOAT32_FILTERABLE)

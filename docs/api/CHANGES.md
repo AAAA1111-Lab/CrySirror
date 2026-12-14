@@ -8,7 +8,26 @@ of its alpha and the transformed mask byte. `subtract` removes that byte
 from source alpha with saturation at zero. Both operations precede texture
 filtering. Omit the field to keep the existing mask behavior. Rust struct
 literals can add `alpha_operation: None`. The previous fingerprint was
-`81d6303f60b434a7`.
+`081a2246f184bfeb`.
+
+## `081a2246f184bfeb` (2026-12-13) — Authored scene lighting and particle stages
+
+Regenerated from the current workspace (previous fingerprint:
+`81d6303f60b434a7`). `Environment` adds opt-in screen lighting, depth of
+field, local material lighting and authored particle/fog options.
+`Fog.texture_modulation` and `Material.shadow_only` are optional/defaulted.
+`ShaderEffect` adds `screen_local_diffuse`, `foreground_diffuse` and
+`placed_cube_blinn`. Rust constructors for the two slope effects now accept
+`slope_response: None` to retain the default path.
+
+`VfxEmitterSpec` adds `draw_stage` and optional `root_priority`;
+`VfxInitSpec` adds optional `volume_motion`. Exhaustive Rust
+`VfxSpawnShape` matches now include `ScheduledBoxes`. Sprite
+`triplanar_coverage` uses `SpriteCoverage`. Rust struct literals should
+initialize new optional fields or use the corresponding defaults; review
+the generated reference for field and variant definitions.
+`AnimationLayer.joint_delta` is a nested opt-in field, defaults to false,
+and requires an adjacent absolute layer with matching source and fade.
 
 ## `81d6303f60b434a7` (2026-12-10) — Cubism blends, puppet layers and screen colours
 

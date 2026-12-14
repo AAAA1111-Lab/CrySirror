@@ -709,6 +709,7 @@ impl FontCache {
             if let Ok(font) = FontRef::try_from_slice(bytes) {
                 self.font = Some(FontArc::from(font));
                 self.loaded_from = Some(PathBuf::from("system:shared-font"));
+                self.em_ascent_ratio = face_em_ascent_ratio(bytes, 0);
                 self.loaded_face_index = 0;
                 return true;
             }
@@ -3021,6 +3022,32 @@ fn glyph_5x7(ch: char) -> [u8; 7] {
     }
 }
 
+// Upstream tests use a bundled face. Exercise the host font path here,
+// without embedding any font in the application or test executable.
+#[cfg(test)]
+fn test_font_bytes() -> &'static [u8] {
+    static FACE: OnceLock<Vec<u8>> = OnceLock::new();
+    FACE.get_or_init(|| {
+        let paths = std::env::var_os("CRYSIRROR_SIGLUS_TEST_FONT")
+            .map(|p| vec![PathBuf::from(p)])
+            .unwrap_or_else(platform_font_candidates);
+        for path in paths {
+            let Ok(bytes) = std::fs::read(path) else {
+                continue;
+            };
+            let Ok(font) = FontRef::try_from_slice(&bytes) else {
+                continue;
+            };
+            if ['A', '中'].iter().all(|&ch| font.glyph_id(ch).0 != 0)
+                && face_em_ascent_ratio(&bytes, 0) > 0.0
+            {
+                return bytes;
+            }
+        }
+        panic!("set CRYSIRROR_SIGLUS_TEST_FONT to a CJK font with typographic ascent")
+    })
+}
+
 #[cfg(test)]
 mod unicode_layout_tests {
     use super::*;
@@ -3057,14 +3084,16 @@ mod unicode_layout_tests {
         assert_eq!(source[1].utf16, 2..5);
 
         let mut font = FontCache::with_layout_profile(profile);
-        assert!(font.try_load_embedded_default_font());
+        crate::host_scope::with_system_font(test_font_bytes(), || {
+            assert!(font.try_load_embedded_default_font())
+        });
         let image = |text| {
             font.render_mwnd_text_rgba(text, 24.0, 240, 100, Some((0, 10)))
                 .unwrap()
         };
         assert_eq!(image(composed).rgba, image(decomposed).rgba);
 
-        // The bundled CJK face has full-cell Greek/Cyrillic glyphs. A Unicode
+        // CJK faces may have full-cell Greek/Cyrillic glyphs. A Unicode
         // narrow property must not force their actual ink into half cells.
         let alphabetic = "ΚαλημέραПривет";
         let metrics = font.cell_metrics(alphabetic);
@@ -3137,14 +3166,19 @@ mod fallback_tests {
     }
 
     fn primary_font_bytes() -> Vec<u8> {
-        let full = FontArc::from(FontRef::try_from_slice(DEFAULT_FONT_BYTES).unwrap());
+        let full = FontArc::from(FontRef::try_from_slice(test_font_bytes()).unwrap());
         assert_ne!(full.glyph_id('中').0, 0);
-        // Reuse the repository font's outlines, with a synthetic cmap exposing
-        // only 'A'. No external or commercial test font is needed.
-        let mut bytes = DEFAULT_FONT_BYTES.to_vec();
-        let count = u16::from_be_bytes(bytes[4..6].try_into().unwrap()) as usize;
+        // Restrict the local test copy to one face with an ASCII-only cmap.
+        let mut bytes = test_font_bytes().to_vec();
+        let face = if bytes.starts_with(b"ttcf") {
+            bytes[8..12].copy_from_slice(&1u32.to_be_bytes());
+            u32::from_be_bytes(bytes[12..16].try_into().unwrap()) as usize
+        } else {
+            0
+        };
+        let count = u16::from_be_bytes(bytes[face + 4..face + 6].try_into().unwrap()) as usize;
         let record = (0..count)
-            .map(|i| 12 + i * 16)
+            .map(|i| face + 12 + i * 16)
             .find(|&at| &bytes[at..at + 4] == b"cmap")
             .unwrap();
         let offset =
@@ -3165,7 +3199,7 @@ mod fallback_tests {
     }
 
     fn fixture() -> (FontCache, FontArc) {
-        let full = FontArc::from(FontRef::try_from_slice(DEFAULT_FONT_BYTES).unwrap());
+        let full = FontArc::from(FontRef::try_from_slice(test_font_bytes()).unwrap());
         let primary = FontArc::try_from_vec(primary_font_bytes()).unwrap();
         assert_eq!(primary.glyph_id('中').0, 0);
         let mut cache = FontCache::new();
@@ -3180,9 +3214,14 @@ mod fallback_tests {
     #[test]
     fn loaded_face_records_its_typographic_ascent() {
         let mut cache = FontCache::new();
-        assert!(cache.try_load_embedded_default_font());
-        // The bundled face declares 220/256 for both hhea and OS/2.
-        assert!((cache.em_ascent_ratio - 220.0 / 256.0).abs() < 1e-6);
+        let bytes = test_font_bytes();
+        crate::host_scope::with_system_font(bytes, || {
+            assert!(cache.try_load_embedded_default_font())
+        });
+        let face = ttf_parser::Face::parse(bytes, 0).unwrap();
+        let expected =
+            f32::from(face.typographic_ascender().unwrap()) / f32::from(face.units_per_em());
+        assert!((cache.em_ascent_ratio - expected.min(1.0)).abs() < 1e-6);
     }
 
     #[test]
@@ -3200,7 +3239,7 @@ mod fallback_tests {
     #[test]
     fn unnamed_and_unmatched_faces_use_the_dat_font_as_primary() {
         let project = FontProject::new();
-        let path = project.write("DaT", "bundled.OTF", DEFAULT_FONT_BYTES);
+        let path = project.write("DaT", "bundled.OTF", test_font_bytes());
         for requested in ["", "siglus-nonexistent-font-family-for-test"] {
             let mut cache = FontCache::new();
             assert!(cache.load_for_project_named(&project.0, requested));
@@ -3218,9 +3257,9 @@ mod fallback_tests {
     fn repeated_font_selection_keeps_alias_and_project_invalidation() {
         let first = FontProject::new();
         let second = FontProject::new();
-        let first_path = first.write("dat", "bundled.ttf", DEFAULT_FONT_BYTES);
-        let second_path = second.write("dat", "bundled.ttf", DEFAULT_FONT_BYTES);
-        let family = font_face_names(DEFAULT_FONT_BYTES)[0][0].clone();
+        let first_path = first.write("dat", "bundled.ttf", test_font_bytes());
+        let second_path = second.write("dat", "bundled.ttf", test_font_bytes());
+        let family = font_face_names(test_font_bytes())[0][0].clone();
         let vertical = format!("@{family}");
         let mut cache = FontCache::new();
         for name in [&family, &family, &vertical, &vertical, &family] {
@@ -3236,8 +3275,8 @@ mod fallback_tests {
     #[test]
     fn named_dat_font_matches_family_and_vertical_name_prefix() {
         let project = FontProject::new();
-        let path = project.write("dat", "bundled.ttf", DEFAULT_FONT_BYTES);
-        let family = font_face_names(DEFAULT_FONT_BYTES)[0][0].clone();
+        let path = project.write("dat", "bundled.ttf", test_font_bytes());
+        let family = font_face_names(test_font_bytes())[0][0].clone();
         assert!(!family.is_empty());
         for requested in [family.clone(), format!("@{family}")] {
             let mut cache = FontCache::new();
@@ -3249,9 +3288,9 @@ mod fallback_tests {
     #[test]
     fn generic_project_font_fallback_preserves_directory_priority() {
         let project = FontProject::new();
-        let family = font_face_names(DEFAULT_FONT_BYTES)[0][0].clone();
+        let family = font_face_names(test_font_bytes())[0][0].clone();
         for directory in ["dat", "fonts", "font"] {
-            let path = project.write(directory, "bundled.ttf", DEFAULT_FONT_BYTES);
+            let path = project.write(directory, "bundled.ttf", test_font_bytes());
             for requested in ["", "siglus-nonexistent-font-family-for-test", &family] {
                 let mut cache = FontCache::new();
                 assert!(cache.load_for_project_named(&project.0, requested));
@@ -3265,7 +3304,7 @@ mod fallback_tests {
         let project = FontProject::new();
         project.write("dat", "msgothic.ttf", b"invalid font");
         project.write("dat", "readme.txt", b"not a font");
-        let path = project.write("dat", "bundled.otf", DEFAULT_FONT_BYTES);
+        let path = project.write("dat", "bundled.otf", test_font_bytes());
         let mut cache = FontCache::new();
         assert!(cache.load_for_project_named(&project.0, ""));
         assert_eq!(cache.loaded_from(), Some(path.as_path()));
@@ -3275,7 +3314,7 @@ mod fallback_tests {
     fn dat_glyph_fallback_preserves_primary_and_resets_when_changing_game() {
         let first = FontProject::new();
         let primary_path = first.write("font", "primary.ttf", &primary_font_bytes());
-        let fallback_path = first.write("dat", "bundled.ttf", DEFAULT_FONT_BYTES);
+        let fallback_path = first.write("dat", "bundled.ttf", test_font_bytes());
         let mut cache = FontCache::new();
         assert!(cache.load_for_project_named(&first.0, ""));
         assert_eq!(cache.loaded_from(), Some(primary_path.as_path()));
@@ -3295,7 +3334,7 @@ mod fallback_tests {
         );
 
         let second = FontProject::new();
-        let second_path = second.write("dat", "bundled.ttf", DEFAULT_FONT_BYTES);
+        let second_path = second.write("dat", "bundled.ttf", test_font_bytes());
         assert!(cache.load_for_project_named(&second.0, ""));
         assert_eq!(cache.loaded_from(), Some(second_path.as_path()));
         assert!(cache.fallback_files.get().is_none());
@@ -3303,18 +3342,15 @@ mod fallback_tests {
     }
 
     #[test]
-    fn absent_project_fonts_still_use_engine_default() {
+    fn absent_project_fonts_still_use_host_default() {
         let project = FontProject::new();
-        for requested in ["", "siglus-nonexistent-font-family-for-test"] {
-            let mut cache = FontCache::new();
-            assert!(cache.load_for_project_named(&project.0, requested));
-            assert!(
-                cache
-                    .loaded_from()
-                    .unwrap()
-                    .ends_with(embedded_font::EMBEDDED_DEFAULT_FONT_SOURCE.unwrap())
-            );
-        }
+        crate::host_scope::with_system_font(test_font_bytes(), || {
+            for requested in ["", "siglus-nonexistent-font-family-for-test"] {
+                let mut cache = FontCache::new();
+                assert!(cache.load_for_project_named(&project.0, requested));
+                assert_eq!(cache.loaded_from(), Some(Path::new("system:shared-font")));
+            }
+        });
     }
 
     #[test]

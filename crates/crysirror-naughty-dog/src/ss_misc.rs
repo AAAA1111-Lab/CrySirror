@@ -136,6 +136,14 @@ impl Ctx<'_> {
                 if let (true, Some((p, q))) = (spawned, (n > 1 && a[1] != 0).then(|| self.world.locator(a[1])).flatten()) {
                     self.world.place(a[0], p, q);
                 }
+                // 0x223708 → 0x80E00 → 0x708268 calls slot +0x10
+                // synchronously (SlaBeast 0x1FEF08 → 0x1CF7A8). NPC
+                // registration at 0x1D0820 precedes return. A different
+                // track can query 0x1E2968 before the next world tick.
+                // Materialize the agent after applying the spawn locator.
+                if spawned && self.world.npc(a[0]) == Some(false) {
+                    let _ = self.world.agents();
+                }
                 ok(u32::from(spawned))
             }
             // (npc-collect-one): above ten live NPCs, despawn one the
@@ -291,7 +299,7 @@ impl Ctx<'_> {
                     if message.2 != 0 {
                         self.world.show_message(message.0, message.1, message.2);
                     } else {
-                        self.world.message(message.0);
+                        self.world.registered_message(message.0,message.1);
                     }
                 }
                 ok(0)
@@ -315,7 +323,7 @@ impl Ctx<'_> {
                     return ok(0);
                 }
                 let receiver = if a[1] == sid("self") { self.proc.map_or(0, |p| self.inner.procs[p].name) } else { a[1] };
-                self.send(a[0], receiver, a[2..n.min(MAX_ARGS)].to_vec());
+                self.dispatch_event(a[0], receiver, super::EventArgs::from_script(&a[2..n.min(MAX_ARGS)], true));
                 ok(0)
             }
             "net-kill-entity" if n > 0 => {
@@ -400,8 +408,8 @@ impl Ctx<'_> {
                 ok(0)
             }
             // (is-difficulty-very-easy?): the profile's very-easy level
-            // (index 4 here).
-            "is-difficulty-very-easy?" => ok(u32::from(self.inner.difficulty == 4)),
+            // sub_140B0C returns one iff abs(raw difficulty) == 0.
+            "is-difficulty-very-easy?" => ok(u32::from(self.inner.difficulty == 0)),
             // (set-render-settings name [name blend]): apply a record at
             // priority 140 (`sub_12A7D0`) or blend two (`sub_127BA4`); 1
             // when the records exist. (set-render-settings-defaults) drops
@@ -500,8 +508,7 @@ impl Ctx<'_> {
                 }
                 ok(1)
             }
-            // (look-at character point [blend]): head look (presentation;
-            // the point form keeps the target object's form off).
+            // 221188: (look-at character world-point [slot=1]).
             "look-at" => {
                 if n < 2 || a[0] == 0 || a[1] == 0 {
                     self.inner.error("look-at: Expected at least two arguments (character-name world-point)".into());
@@ -512,7 +519,11 @@ impl Ctx<'_> {
                     self.inner.error(format!("look-at: Unable to find character '{who:#010x}'"));
                     return ok(0);
                 }
-                self.world.look_at(who, None);
+                let slot = if n > 2 { a[2] } else { 1 };
+                if slot > 1 { return ok(0); }
+                let p = [dc.mem.f32(a[1])?, dc.mem.f32(a[1]+4)?, dc.mem.f32(a[1]+8)?];
+                if !p.iter().all(|v| v.is_finite()) { return ok(0); }
+                self.world.look_at(who, slot, Some(super::LookTarget::Point(p)));
                 ok(1)
             }
             // (cutscene-hide-actor name).
@@ -1035,7 +1046,7 @@ impl Ctx<'_> {
             // Journal and tutorial state.
             "journal-get-page" => ok(self.inner.game.journal_page.max(0) as u32 + u32::from(self.inner.game.journal_page >= 0)),
             "journal-open?" => ok(self.inner.game.journal_open as u32),
-            "tutorial-hints-on?" => ok(1),
+            "tutorial-hints-on?" => ok(u32::from(self.inner.tutorial_hints)),
             // Vectors and locators.
             "make-vector" => {
                 let at = dc.mem.alloc(16)?;
@@ -1084,10 +1095,9 @@ impl Ctx<'_> {
                 let off = glam::Quat::from_array(q).normalize() * glam::Vec3::from_array(vec3(dc, a[1])?);
                 ok(super::rail_natives::alloc_frame(dc, (glam::Vec3::from_array(p) + off).to_array(), q)?)
             }
-            // (get-align-locator object anim …) / (get-spawner-locator-
-            // projected spawner …): the object's frame (the clip alignment
-            // and the ground projection are not applied).
-            "get-align-locator" | "get-spawner-locator-projected" => match self.world.locator(arg(0)) {
+            // (get-align-locator object anim …): the object's frame
+            // (the clip alignment is not applied).
+            "get-align-locator" => match self.world.locator(arg(0)) {
                 Some((p, q)) => ok(super::rail_natives::alloc_frame(dc, p, q)?),
                 None => {
                     self.inner.error(format!("{name}: Unable to find spawner '{:#010x}'", arg(0)));
