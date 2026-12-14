@@ -564,8 +564,6 @@ impl Machine {
         let crate::system::System { lua, registry, loaded } = system;
         let mut bridge = Bridge { state, registry, services: host, client: *client, res, now, checkpoint, checkpoint_text, global_written };
         crate::system::run_chunks(lua, &chunks, &mut bridge)?;
-        let helper = lua.compile(MENU_BUTTON_HELPERS, "=crysirror-menu-buttons")?;
-        lua.call(&helper, vec![], &mut bridge)?;
         *loaded = true;
         Ok(())
     }
@@ -1515,26 +1513,6 @@ impl Machine {
             0x13 => {
                 self.dirty = true;
             }
-            0x73 => {
-                //0x73 key group slot: face-image set of a layer key. In
-                //CastOff every set sits behind `if flag130` and flag130's only
-                //write is 0x0B=0, so the reachable form is the empty-group
-                //clear right before that test; the slot operand names the
-                //variable the scripts would branch on. Nothing to unload —
-                //the port has no face-set state yet — but keep it visible.
-                let key = string(program, &o[0])?;
-                let group = string(program, &o[1])?;
-                let _slot = short(&o[2])?;
-                log::info!("AdvHD 0x73 face set key={key:?} group={group:?} (no state)");
-            }
-            0x75 => {
-                //0x75 alias source: bind the first layer key to the layer the
-                //second key currently names (CastOff sets @STKEYNAME per
-                //var140, then aliases @STNAME onto it; 0x2100 unbinds both).
-                let alias = string(program, &o[0])?;
-                let source = string(program, &o[1])?;
-                alias_layer_key(&mut self.state.keys, &alias, &source);
-            }
             0x14 => {
                 let id = match o[0] {
                     Operand::Integer(v) => v,
@@ -2443,45 +2421,6 @@ fn unpremultiply_and_bleed_rgba(rgba: &mut [u8], width: u32, height: u32) {
     }
 }
 
-const MENU_BUTTON_HELPERS: &[u8] = br#"
-function __crysirrorMenuButtonDown(set, key, record, x, y, flag)
-  for _, menu in pairs(g_Menu) do
-    local p = menu.ptr
-    if p ~= nil and p.MenuInf.SetName == set then
-      local inf = p.MenuInf
-      if inf.enabled == true and inf.effect == false then
-        local ret = 0
-        if p.MenuButton ~= nil then
-          ret = p.MenuButton:mouseLdown(key, record, x, y, flag)
-        end
-        p:MenuButtonJobPos(ret, "LD", x, y)
-        return true, ret
-      end
-      return false
-    end
-  end
-  return false
-end
-function __crysirrorMenuButtonUp(set, key, record, x, y, flag)
-  for _, menu in pairs(g_Menu) do
-    local p = menu.ptr
-    if p ~= nil and p.MenuInf.SetName == set then
-      local inf = p.MenuInf
-      if inf.enabled == true and inf.effect == false then
-        local ret = 0
-        if p.MenuButton ~= nil then
-          ret = p.MenuButton:mouseLup(key, record, x, y, flag)
-        end
-        p:MenuButtonJobPos(ret, "LU", x, y)
-        return true, ret
-      end
-      return false
-    end
-  end
-  return false
-end
-"#;
-
 fn resolve_optional_key(keys: &BTreeMap<String, String>, raw: &str) -> Option<String> {
     if raw.starts_with('@') {
         keys.get(raw).cloned()
@@ -2909,59 +2848,20 @@ pub(crate) fn sound_channel(name: &str) -> u32 {
     16 + hash % 4000
 }
 
-///openConfig page a 0x1B value selects (b0/b1 system, b4 save, b5 load).
-fn system_screen_page(value: u8) -> Option<i64> {
-    match value {
-        0 | 1 => Some(0),
-        n @ (4 | 5) => Some(i64::from(n)),
-        _ => None,
-    }
-}
-
-///Bind ``alias`` to the layer ``source`` currently names (WS2 0x75). An
-///unbound or empty source clears the alias, mirroring the 0x6E empty form.
-fn alias_layer_key(keys: &mut BTreeMap<String, String>, alias: &str, source: &str) {
-    match keys.get(source).cloned() {
-        Some(target) if !target.is_empty() => {
-            keys.insert(alias.to_owned(), target);
-        }
-        _ => {
-            keys.remove(alias);
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn system_screen_values_map_to_openconfig_pages() {
-        // mainmenu: b0 CONFIG entry, b5 LOAD entry; b1 was the earlier config
-        // return path, b4 the save page.
-        assert_eq!(system_screen_page(0), Some(0));
-        assert_eq!(system_screen_page(1), Some(0));
-        assert_eq!(system_screen_page(4), Some(4));
-        assert_eq!(system_screen_page(5), Some(5));
-        assert_eq!(system_screen_page(2), None);
-        assert_eq!(system_screen_page(0xff), None);
+        assert_eq!(screen_action(system_screen(0).unwrap()), ScreenAction::OpenConfig(0));
+        assert_eq!(screen_action(system_screen(1).unwrap()), ScreenAction::OpenConfig(0));
+        assert_eq!(screen_action(system_screen(4).unwrap()), ScreenAction::OpenConfig(4));
+        assert_eq!(screen_action(system_screen(5).unwrap()), ScreenAction::OpenConfig(5));
+        assert_eq!(screen_action(system_screen(2).unwrap()), ScreenAction::OpenConfig(1));
+        assert!(system_screen(0xff).is_err());
     }
 
-    #[test]
-    fn alias_layer_key_follows_the_source_binding() {
-        use std::collections::BTreeMap;
-        let mut keys = BTreeMap::new();
-        keys.insert("@STKEYNAME".to_owned(), "bg02".to_owned());
-        alias_layer_key(&mut keys, "@STNAME", "@STKEYNAME");
-        assert_eq!(keys.get("@STNAME").map(String::as_str), Some("bg02"));
-        // An unbound source clears the alias, mirroring the 0x6E empty form.
-        alias_layer_key(&mut keys, "@STNAME", "@MISSING");
-        assert!(!keys.contains_key("@STNAME"));
-        keys.insert("@STNAME".to_owned(), "stale".to_owned());
-        keys.insert("@STKEYNAME".to_owned(), String::new());
-        alias_layer_key(&mut keys, "@STNAME", "@STKEYNAME");
-        assert!(!keys.contains_key("@STNAME"));
-    }
     #[test]
     fn ruby_spans_index_plain_characters() {
         let (plain, spans) = ruby_spans("{表示:ひょうじ}の\n{漢字:かんじ}");
@@ -3266,7 +3166,7 @@ end
     #[test]
     fn put_layer_clears_running_tweens_of_replaced_layer() {
         let mut vm = Machine::new(ClientId(1), vec![], "START");
-        vm.put_layer("bg01", Source::Image("bg_wide.png".into()));
+        vm.put_layer("bg01", Source::Image("bg_wide.png".into()), "bg_wide.png".into());
         vm.state.tweens.push(Tween {
             layer: "bg01".into(),
             queue: "effect01".into(),
@@ -3279,7 +3179,7 @@ end
         vm.tick_tweens(5_000).unwrap();
         assert!(vm.state.layers["bg01"].offset[0] < -100.);
 
-        vm.put_layer("bg01", Source::Image("bg_std.png".into()));
+        vm.put_layer("bg01", Source::Image("bg_std.png".into()), "bg_std.png".into());
         vm.tick_tweens(10_000).unwrap();
         assert_eq!(vm.state.layers["bg01"].offset, [0.; 4], "replacing a layer must not inherit the old layer's running tween");
         assert!(vm.state.tweens.is_empty());
