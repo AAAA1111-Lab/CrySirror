@@ -2,6 +2,7 @@ use super::{
     profile::Title,
     slots::{self, Slot},
     story::MESSAGES,
+    sound::SpeechStart,
     ui,
 };
 use anyhow::{Context, Result, ensure};
@@ -15,8 +16,22 @@ use crysirror_tasks::{Task, TaskPool};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 mod room_history;
+mod scenario_reads;
+mod postgame;
+mod quick;
+mod music;
+mod action_skip;
+pub(crate) use action_skip::ActionSkip;
+mod notebook_audio;
+use crate::room::progress::{Fact, Progress};
+use scenario_reads::ScenarioReads;
+mod room_cg;
 mod room_input;
+mod room_movie;
+mod soot_seeds;
+mod soot_overlay;
 mod room_standing;
+mod message_face;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Screen {
@@ -25,6 +40,7 @@ pub enum Screen {
     Story,
     Settings,
     Bonus,
+    Music,
     Gallery,
     RecallMenu,
     Recall,
@@ -37,6 +53,13 @@ pub enum Screen {
     Investigation,
     Notebook,
 }
+impl Screen {
+    fn runs_investigation_events(self, parent: Self) -> bool {
+        self == Self::Investigation || parent == Self::Investigation
+            && matches!(self, Self::Settings | Self::Notebook | Self::Backlog | Self::Save | Self::Load)
+    }
+}
+
 #[derive(Default, PartialEq, Eq, Copy, Clone, Debug)]
 pub enum Forward {
     #[default]
@@ -45,13 +68,26 @@ pub enum Forward {
     Read,
     All,
 }
+
+impl Forward {
+    fn cancel_on_input(&mut self, activate: bool) -> bool {
+        if activate && *self != Self::Manual {
+            *self = Self::Manual;
+            return true;
+        }
+        false
+    }
+}
 const READ_FILE: &str = "silky-kimaten-01-read-v1.bits";
 type ReadBits = [u8; MESSAGES.div_ceil(8)];
 pub struct Library {
+    pub(crate) music_loops: BTreeMap<String, crysirror_resource::WaveLoop>,
     pub slots: [Slot; slots::COUNT],
     pub settings: Settings,
-    pub quick: Vec<usize>,
+    pub quick: Vec<slots::quick::Entry>,
     pub read: ReadBits,
+    pub(crate) scenario_reads: ScenarioReads,
+    pub(crate) progress: Progress,
 }
 pub use super::settings::Settings;
 #[cfg(test)]
@@ -91,19 +127,30 @@ pub fn initial(storage: &dyn crysirror_core::service::ClientStorage) -> Result<L
         read.copy_from_slice(&bytes);
     }
     Ok(Library {
+        music_loops: super::sound::music_loops(storage)?,
         slots: slots::catalogue(storage)?,
         settings,
-        quick: slots::quick_slots(storage)?,
+        quick: slots::quick::catalogue(storage)?,
         read,
+        scenario_reads: ScenarioReads::load(storage)?,
+        progress: Progress::load(storage)?,
     })
 }
 enum Completion {
-    RoomRule(u8, std::sync::Arc<crysirror_core::image_processing::RgbaImage>),
+    MusicExit(u32),
+    Progress(Vec<Fact>),
+    ReturnTitle(usize),
+    RoomMovie(std::sync::Arc<dyn crysirror_core::service::AssetReader>),
+    RoomRule(usize, crate::room::RuleMask, std::sync::Arc<crysirror_core::image_processing::RgbaImage>),
     RoomModule(crate::mes::Module),
     RoomVoice(crate::room::VoiceTrack),
     RoomMouth(Vec<f32>),
     RoomHistory(usize, Box<crate::room::Room>),
+    RoomCutInReady(String, [u32; 4]),
     RecallMenu(crate::dynamic_cg::Menu),
+    RecallGrants(u8),
+    GalleryGrants(Vec<usize>),
+    ScenarioLineRead(String, i32),
     RecallPages(crate::dynamic_cg::Segment),
     GalleryOpened(crate::gallery::Seen),
     GalleryReleased(crate::gallery::Seen),
@@ -112,7 +159,8 @@ enum Completion {
     LoadedRoom(usize, Box<crate::room::Room>),
     SettingsStored(Screen),
     SettingsAction(SystemAction),
-    QuickSaved(Vec<usize>),
+    QuickSaved(Result<Vec<slots::quick::Entry>>),
+    QuickLoaded(Result<Box<crate::room::Room>>),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -127,38 +175,54 @@ pub enum SystemAction {
 pub struct Play {
     pub(crate) room: Option<crate::room::Room>,
     pub(crate) room_highlight: Option<crate::room::ActiveHighlight>,
-    pub(crate) room_rule: Option<(u8, String)>,
+    pub(crate) room_rules: [Option<(crate::room::RuleMask, String)>; 2],
     pub(crate) notebook: crate::room::notebook::Notebook,
+    pub(crate) title_notebook: Option<crate::mes::machine::Variables>,
+    pub(crate) action_skip: Option<ActionSkip>,
+    pub(crate) progress: Progress,
     pub(crate) notebook_hint_step: u8,
     pub(crate) room_notices: Vec<crate::room::notebook::Notice>,
     pub(crate) recall_menu: Option<crate::dynamic_cg::Menu>,
     pub(crate) recall_pages: Vec<super::story::Page>,
+    pub(crate) recall_stills: crate::room::recall::Stills,
+    recall_outro: bool,
     recall_choices: BTreeMap<usize, String>,
     pub(crate) choice_hovered: bool,
     pub(crate) recall_at: usize,
     recall_boundary: Option<usize>,
     recall_dismissals: BTreeMap<usize, crate::dynamic_cg::Dismissal>,
     pub(crate) recall_ramp: Option<crate::dynamic_cg::OpacityRamp>,
+    room_cg: room_cg::Players,
     pub(crate) previous_portrait: super::portrait::Portrait,
     previous_recall_page: Option<usize>,
     room_pair_pc: Option<usize>,
+    message_faces: message_face::Players,
     pub(crate) remember_recall_exit: bool,
     pub screen: Screen,
     pub sound: super::sound::Sound,
     pub portrait: super::portrait::Portrait,
-    new_speech: Option<bool>,
+    new_speech: Option<SpeechStart>,
     parent: Screen,
     pub page: usize,
     pub visible: usize,
     message_press_pending: bool,
     pub message_hidden: bool,
     entered: u64,
+    effect_clock: crate::motion::EffectClock,
     next_skip: u64,
+    message_clock: super::settings::MessageClock,
     pub read: ReadBits,
     read_dirty: bool,
+    pub(crate) scenario_reads: ScenarioReads,
+    saved_recall_grants: u8,
+    saved_gallery_grants: crate::gallery::Seen,
     read_task: Option<Task<()>>,
+    soot_seeds: soot_seeds::SootSeeds,
+    soot_overlay: soot_overlay::SootOverlay,
+    pub(crate) movie_surface: Option<String>,
+    pub(crate) movie_visible: bool,
     pub forward: Forward,
-    pub quick: Vec<usize>,
+    pub quick: Vec<slots::quick::Entry>,
     pub history: Vec<usize>,
     room_history: room_history::RoomHistory,
     pub log_end: usize,
@@ -169,6 +233,7 @@ pub struct Play {
     pub sound_tab: bool,
     pub viewer: super::viewer::Viewer,
     pub gallery: crate::gallery::Gallery,
+    pub(crate) music: music::Music,
     pub message_offset: i32,
     drag_window: Option<(i32, i32)>,
     pub system_action: Option<SystemAction>,
@@ -186,12 +251,17 @@ impl Default for Play {
         Self {
             room: None,
             room_highlight: None,
-            room_rule: None,
+            room_rules: [None, None],
             notebook: Default::default(),
+            title_notebook: None,
+            action_skip: None,
+            progress: Progress::default(),
             notebook_hint_step: 0,
             room_notices: Vec::new(),
             recall_menu: None,
             recall_pages: Vec::new(),
+            recall_stills: Default::default(),
+            recall_outro: false,
             recall_choices: BTreeMap::new(),
             choice_hovered: false,
             recall_at: 0,
@@ -199,7 +269,9 @@ impl Default for Play {
             recall_dismissals: BTreeMap::new(),
             recall_ramp: None,
             previous_portrait: super::portrait::Portrait::alternate_plane(),
+            room_cg: Default::default(),
             room_pair_pc: None,
+            message_faces: Default::default(),
             previous_recall_page: None,
             remember_recall_exit: false,
             screen: Screen::Title,
@@ -212,10 +284,19 @@ impl Default for Play {
             message_press_pending: false,
             message_hidden: false,
             entered: 0,
+            effect_clock: Default::default(),
             next_skip: 0,
+            message_clock: Default::default(),
             read: Default::default(),
             read_dirty: false,
+            scenario_reads: ScenarioReads::default(),
+            saved_recall_grants: 0,
+            saved_gallery_grants: Default::default(),
             read_task: None,
+            soot_seeds: Default::default(),
+            soot_overlay: Default::default(),
+            movie_surface: None,
+            movie_visible: false,
             forward: Forward::Manual,
             quick: Vec::new(),
             history: Vec::new(),
@@ -228,6 +309,7 @@ impl Default for Play {
             sound_tab: false,
             viewer: Default::default(),
             gallery: Default::default(),
+            music: Default::default(),
             message_offset: 0,
             drag_window: None,
             system_action: None,
@@ -253,6 +335,8 @@ impl Play {
     }
     pub(crate) fn enter_recall(&mut self, segment: crate::dynamic_cg::Segment, message: usize, now: u64) {
         self.recall_pages = segment.pages;
+        self.recall_stills = segment.stills;
+        if message == 0 { self.recall_stills.begin(message); }
         self.recall_choices = segment.choices;
         self.recall_boundary = segment.boundary;
         self.recall_dismissals = segment.dismissals;
@@ -260,7 +344,7 @@ impl Play {
         self.recall_at = message;
         self.visible = self.initial_recall_text();
         self.goto(Screen::Recall, now);
-        self.new_speech = Some(false);
+        self.new_speech = Some(SpeechStart::Normal);
     }
 
     pub(crate) fn recall_choice(&self) -> Option<&str> {
@@ -274,11 +358,33 @@ impl Play {
     fn begin_cg_presentation(&mut self, pc: usize) {
         // Group 48/2 presents the current object over the previous one.
         // The native controller uses a 32-update ramp even with no predecessor.
-        self.recall_ramp = Some(crate::dynamic_cg::OpacityRamp::new(pc, 0, 255, 32));
+        self.recall_ramp = Some(crate::dynamic_cg::OpacityRamp::present(pc));
+    }
+
+    pub(super) fn update_dialogue_voice(
+        &mut self,
+        host: &mut dyn HostServices,
+        client: ClientId,
+        opening: &[super::story::Page],
+    ) -> Result<()> {
+        let page = match self.screen {
+            Screen::Story => opening.get(self.page),
+            Screen::Recall => self.recall_pages.get(self.recall_at),
+            Screen::Investigation => self.room.as_ref().and_then(|room| room.page.as_ref()),
+            _ => None,
+        };
+        let repeat = page.filter(|_| self.voice_repeat && self.settings.audible[3])
+            .and_then(|page| page.voice.as_deref());
+        self.sound.update_voice(host, client, repeat, &self.settings)
     }
 
     fn next_recall_message(&mut self, host: &mut dyn HostServices, client: ClientId, now: u64, skip: bool) -> Result<()> {
         if self.recall_at + 1 == self.recall_pages.len() {
+            if self.recall_stills.begin(self.recall_pages.len()) {
+                self.recall_outro = true;
+                self.dirty = true;
+                return Ok(());
+            }
             self.sound.silence_speech(host, client)?;
             self.sound.bgm(host, client, None)?;
             self.recall_pages.clear();
@@ -302,11 +408,12 @@ impl Play {
                 self.begin_cg_presentation(pc);
             }
             self.recall_at += 1;
+            self.recall_stills.begin(self.recall_at);
             self.choice_hovered = false;
             self.visible = self.initial_recall_text();
             self.entered = now;
             self.next_skip = now.saturating_add(220 - 2 * u64::from(self.settings.skip_speed));
-            self.new_speech = Some(false);
+            self.new_speech = Some(if skip { SpeechStart::Skipped } else { SpeechStart::Normal });
             self.dirty = true;
         }
         Ok(())
@@ -395,11 +502,28 @@ impl Play {
         !self.quick.is_empty() || self.slots.iter().any(|s| matches!(s, Slot::At(_) | Slot::Room(_)))
     }
     fn goto(&mut self, s: Screen, now: u64) {
-        if self.screen == Screen::Investigation && let Some(room) = &mut self.room {
+        if self.screen == Screen::RecallMenu && !matches!(s, Screen::Recall | Screen::RecallMenu) {
+            self.recall_menu = None;
+        }
+        if self.screen == Screen::Gallery && s != Screen::Gallery {
+            self.gallery = Default::default();
+        }
+        self.effect_clock = Default::default();
+        self.action_skip = None;
+        if self.title_notebook.is_some()
+            && !matches!(s, Screen::Notebook | Screen::Settings | Screen::Load | Screen::QuickList)
+        {
+            self.title_notebook = None;
+            self.parent = Screen::Title;
+        }
+        if !s.runs_investigation_events(self.parent) && let Some(room) = &mut self.room {
             room.suspend_voice_clock();
         }
         if self.screen == Screen::Recall && s != Screen::Recall {
             self.recall_ramp = None;
+            self.recall_stills = Default::default();
+            self.recall_outro = false;
+            self.new_speech = None;
             self.recall_dismissals.clear();
             self.recall_choices.clear();
             self.choice_hovered = false;
@@ -442,7 +566,7 @@ impl Play {
             }
             self.history.push(id);
         }
-        self.new_speech = Some(false);
+        self.new_speech = Some(SpeechStart::Normal);
         self.page = id;
         self.visible = 0;
         self.goto(Screen::Story, now);
@@ -487,12 +611,41 @@ impl Play {
     ) -> Result<()> {
         self.dirty = true;
         match result {
-            Ok(Completion::RoomRule(rule, image)) => {
-                ensure!(self.room.as_ref().and_then(|room| room.surface_tween())
-                    .is_some_and(|(_, tween)| tween.rule == rule) && self.room_rule.is_none(),
+            Ok(Completion::MusicExit(destination)) => {
+                self.leave_music(title, host, client, pool, destination, now)?;
+            }
+            Ok(Completion::Progress(facts)) => {
+                for fact in facts { self.progress.accept(fact); }
+            }
+            Ok(Completion::ReturnTitle(article)) => self.finish_ending(host, client, article, now)?,
+            Ok(Completion::RoomCutInReady(path, bounds)) => {
+                let room = self.room.as_mut().context("missing room after cut-in decode")?;
+                ensure!(matches!(&room.wait, crate::room::Wait::LoadCutInSurface(name)
+                    | crate::room::Wait::PrepareCutInLayer(name) if name == &path),
+                    "cut-in preparation no longer matches the suspended call");
+                if matches!(room.wait, crate::room::Wait::LoadCutInSurface(_)) {
+                    room.cut_in_surface_bounds = Some(bounds);
+                }
+                room.reply(&title.opening.script, &title.library, None)?;
+                self.room_presentation(host, client, pool, now)?;
+            }
+            Ok(Completion::RoomRule(slot, rule, image)) => {
+                ensure!(self.room.as_ref().and_then(|room| room.requested_rule(slot))
+                    .is_some_and(|(requested, _)| requested == rule) && self.room_rules[slot].is_none(),
                     "lost room surface task");
-                let uploaded = host.publish_image_resource(client, 0x534b0001, image)?;
-                self.room_rule = Some((rule, uploaded.path.relative().to_owned()));
+                let uploaded = host.publish_image_resource(client, [0x534b0001, 0x534b0003][slot], image)?;
+                self.room_rules[slot] = Some((rule, uploaded.path.relative().to_owned()));
+            }
+            Ok(Completion::RoomMovie(reader)) => {
+                ensure!(self.movie_surface.is_none() && matches!(self.room.as_ref().map(|r| &r.wait),
+                    Some(crate::room::Wait::MovieOpen(_))), "lost movie start");
+                let surface = host.media_reader(client, room_movie::ID, reader,
+                    crysirror_core::service::MediaSourceOptions { looping: false, audio: true,
+                        gain: self.settings.gain(0, 0) })?;
+                self.movie_surface = Some(surface.relative().to_owned());
+                self.movie_visible = false;
+                self.room.as_mut().unwrap().reply(&title.opening.script, &title.library, None)?;
+                self.room_presentation(host, client, pool, now)?;
             }
             Ok(Completion::RoomModule(module)) => {
                 self.room.as_mut().context("lost scenario transfer")?.module_loaded(&title.opening.script, &title.library, module)?;
@@ -504,8 +657,19 @@ impl Play {
             }
             Ok(Completion::RoomMouth(samples))=>{
                 let page=self.room.as_mut().and_then(|r|r.page.as_mut()).context("lost room voice preparation")?;
-                page.mouth=samples; self.new_speech=Some(false);
+                page.mouth=samples; self.new_speech=Some(SpeechStart::Normal);
             }
+            Ok(Completion::ScenarioLineRead(name, label)) => {
+                let room = self.room.as_mut().context("lost story read acknowledgement")?;
+                ensure!(room.message_key() == Some((name.as_str(), label)), "stale story read acknowledgement");
+                self.scenario_reads.mark(name, label);
+                room.reply(&title.opening.script, &title.library, None)?;
+                self.room_presentation(host, client, pool, now)?;
+            }
+            Ok(Completion::GalleryGrants(grants)) => {
+                for index in grants { self.saved_gallery_grants.mark(index); }
+            }
+            Ok(Completion::RecallGrants(grants)) => self.saved_recall_grants |= grants,
             Ok(Completion::RecallMenu(menu)) => {
                 self.recall_menu = Some(menu);
                 self.goto(Screen::RecallMenu, now);
@@ -544,10 +708,11 @@ impl Play {
                 self.slots[id] = state;
                 if let Slot::At(page) = state {
                     self.room_history.truncate(0);
+                    self.sound.background_voices(host, client, [(0, None), (1, None)], &self.settings)?;
                     self.room=None;
                     self.forward = Forward::Manual;
                     self.message(page, now);
-                    self.new_speech = Some(true);
+                    self.new_speech = Some(SpeechStart::Restored);
                 } else {
                     self.note = "Slot is empty or outside this opening.".into();
                 }
@@ -561,11 +726,23 @@ impl Play {
             Ok(Completion::SettingsAction(action)) => {
                 self.perform(action, now, host, client, pool)?
             }
-            Ok(Completion::QuickSaved(pages)) => {
+            Ok(Completion::QuickSaved(Ok(pages))) => {
                 self.quick = pages;
                 self.note = "クイックセーブしました".into();
             }
-            Err(e) if self.screen == Screen::Investigation => return Err(e),
+            Ok(Completion::QuickLoaded(Ok(room))) => {
+                if let Err(error) = room.validate(&title.opening.script, &title.library) {
+                    self.note = format!("Storage: {error:#}");
+                } else {
+                    self.history.clear();
+                    self.room_history.truncate(0);
+                    self.restore_room(*room, now);
+                }
+            }
+            Ok(Completion::QuickSaved(Err(error)) | Completion::QuickLoaded(Err(error))) => {
+                self.note = format!("Storage: {error:#}");
+            }
+            Err(e) if matches!(self.screen, Screen::Investigation | Screen::Notebook) => return Err(e),
             Err(e) => self.note = format!("Storage: {e:#}"),
         }
         Ok(())
@@ -581,10 +758,16 @@ impl Play {
         self.restore_room(room, now);
     }
 
-    fn restore_room(&mut self, room: crate::room::Room, now: u64) {
+    fn restore_room(&mut self, mut room: crate::room::Room, now: u64) {
+        self.progress.apply(&mut room);
+        // Retire the outgoing recording even when restoring a non-message wait.
+        room.background_voices.extend([(0, None), (1, None)]);
+        self.message_faces.invalidate();
+        self.room_cg.invalidate();
+        self.message_hidden = false;
         self.goto(Screen::Investigation, now);
         self.visible = room.page.as_ref().map_or(0, |page| page.text.chars().count());
-        self.new_speech = room.page.as_ref().map(|_| true);
+        self.new_speech = room.page.as_ref().map(|_| SpeechStart::Restored);
         self.voice_repeat = false;
         self.room_notices.clear();
         self.room = Some(room);
@@ -671,6 +854,43 @@ impl Play {
         self.next_skip = now.saturating_add(220 - 2 * u64::from(self.settings.skip_speed));
         Ok(())
     }
+    pub(crate) fn soot_overlay_path(&self) -> Option<&str> {
+        self.soot_overlay.path.as_deref()
+    }
+
+    fn automatic_message(&self) -> bool {
+        self.forward == Forward::Auto && self.confirm.is_none() && !self.message_hidden
+            && match self.screen {
+                Screen::Story => true,
+                Screen::Recall => self.recall_ramp.is_none() && self.recall_choice().is_none() && !self.recall_stills.playing(),
+                Screen::Investigation => self.room.as_ref().is_some_and(|r| r.wait == crate::room::Wait::Message),
+                _ => false,
+            }
+    }
+
+    pub(super) fn frame_schedule(&self) -> Option<crysirror_core::vm::FrameSchedule> {
+        use crysirror_core::vm::FrameSchedule;
+        let message = if self.automatic_message() { self.message_clock.frame_schedule() } else { None };
+        if self.screen != Screen::Story && !self.screen.runs_investigation_events(self.parent) {
+            return message;
+        }
+        let deadline = self.room.as_ref().and_then(|room| room.canvas_effect.as_ref())
+            .and_then(|effect| effect.deadline());
+        let deadline = deadline.into_iter().chain(self.room.as_ref().and_then(|room| room.text_effect.deadline())).min();
+        let lights = self.room.as_ref().and_then(|room| room.lights.as_ref());
+        let deadline = deadline.into_iter().chain(lights.and_then(|effect| effect.deadline())).min();
+        let deadline = deadline.into_iter()
+            .chain(self.room.as_ref().and_then(|r| r.burst.as_ref()?.deadline()))
+            .chain(self.room.as_ref().and_then(|r| r.shake.as_ref()?.deadline())).min();
+        let spin = self.room.as_ref().and_then(|room| room.spin.as_ref());
+        let deadline = deadline.into_iter().chain(spin.map(|effect| effect.deadline())).min();
+        match (message, deadline) {
+            (Some(hint), Some(next)) => Some(FrameSchedule { next_tick_ms: hint.next_tick_ms.min(next), ..hint }),
+            (None, Some(next)) => Some(FrameSchedule { next_tick_ms: next, redraw: true }),
+            _ => message,
+        }
+    }
+
     pub fn tick(
         &mut self,
         title: &Title,
@@ -680,14 +900,135 @@ impl Play {
         input: InputFrame,
     ) -> Result<()> {
         let now = host.now_ms();
+        let message = match self.screen {
+            Screen::Story => title.opening.pages.get(self.page),
+            Screen::Recall => self.recall_pages.get(self.recall_at),
+            Screen::Investigation => self.room.as_ref().and_then(|r| r.page.as_ref()),
+            _ => None,
+        };
+        let active = host.task_driven_presentation() && self.automatic_message() && message.is_some();
+        let emote = self.portrait.active().is_some() || message.is_some_and(|p| p.scene.portrait.is_some());
+        self.portrait.emote_task_due = self.message_clock.begin_live_tasks(
+            now, active, emote, message.is_some_and(|p| p.voice.is_some()),
+        );
+        if self.forward != Forward::Auto {
+            self.message_clock.cancel_advance();
+        }
         let notices = self.room_notices.len();
         self.room_notices.retain(|notice| notice.until > now);
         self.dirty |= self.room_notices.len() != notices;
         let skip_cg = input.buttons_down & buttons::CTRL != 0 && !self.settings.read_only_skip
             || self.forward == Forward::All;
+        if (self.screen == Screen::Story || self.screen.runs_investigation_events(self.parent))
+            && let Some(effect) = self.room.as_mut().and_then(|room| room.canvas_effect.as_mut())
+        {
+            let changed = effect.tick(now);
+            self.dirty |= changed && matches!(self.screen, Screen::Investigation | Screen::Story);
+        }
+        if (self.screen == Screen::Story || self.screen.runs_investigation_events(self.parent))
+            && let Some(lights) = self.room.as_mut().and_then(|room| room.lights.as_mut())
+        {
+            let changed = lights.update(host, client, now)?;
+            self.dirty |= changed && matches!(self.screen, Screen::Investigation | Screen::Story);
+        }
+        if (self.screen == Screen::Story || self.screen.runs_investigation_events(self.parent))
+            && let Some(spin) = self.room.as_mut().and_then(|room| room.spin.as_mut())
+        {
+            let changed = spin.advance(now);
+            self.dirty |= changed && matches!(self.screen, Screen::Investigation | Screen::Story);
+        }
+        if (self.screen == Screen::Story || self.screen.runs_investigation_events(self.parent))
+            && let Some(room) = self.room.as_mut()
+        {
+            if let Some(effect) = &mut room.burst {
+                self.dirty |= effect.update(host, client, now)?;
+            }
+            if let Some(effect) = &mut room.shake {
+                self.dirty |= effect.update(now);
+            }
+        }
+        if self.room.as_ref().and_then(|room| room.soot.as_ref()).and_then(|effect| effect.overlay_phases()).is_none() {
+            self.dirty |= self.soot_overlay.clear();
+        }
+        if let Some(effect) = self.room.as_mut().and_then(|room| room.soot.as_mut()) {
+            if matches!(self.screen, Screen::Investigation | Screen::Story) {
+                let ready = match effect.overlay_phases() {
+                    Some(phase) => self.soot_overlay.prepare(host, client, pool, phase)?,
+                    None => true,
+                };
+                if ready { self.dirty |= self.soot_seeds.step(host, client, effect)?; }
+            }
+        } else {
+            self.soot_seeds = Default::default();
+        }
         self.persist_read(host, client, pool)?;
         self.sound.poll(host, client)?;
         self.sound.update_gains(host, client, &self.settings)?;
+        // The original keeps the waiting message's event controller live behind
+        // reading panels. Only the investigation screen presents that scene.
+        if self.new_speech.is_none() && self.screen.runs_investigation_events(self.parent)
+            && let Some(room) = &mut self.room && room.page.is_some()
+            && room.tick_voice_track(now)? && self.screen == Screen::Investigation
+        {
+            self.dirty = true;
+        }
+        if let Some(room) = &mut self.room {
+            room.alternate_cg_data = title.alternate_cg_data;
+            room.display_speed = self.settings.effects;
+        }
+        // The original sets the first recall flag immediately before the chapter
+        // transfer. Publish earned flags before the next host call or menu input.
+        if self.io.is_none() && let Some(room) = &self.room {
+            let flags = title.recall_flag_ids;
+            let grants = room.recall_grants(&flags) & !self.saved_recall_grants;
+            if grants != 0 {
+                let storage = host.storage(client)?;
+                self.io = Some(pool.spawn(move |cancel| {
+                    cancel.check()?;
+                    crate::dynamic_cg::save_grants(storage.as_ref(), &flags, grants)?;
+                    Ok(Completion::RecallGrants(grants))
+                })?);
+            }
+        }
+        if self.io.is_none() && let Some(room) = &mut self.room {
+            let mut indices = Vec::new();
+            for path in room.gallery_requests.drain(..) {
+                if let Some(index) = title.gallery.images.iter().position(|image| image == &path)
+                    && !self.saved_gallery_grants.has(index) && !indices.contains(&index)
+                {
+                    indices.push(index);
+                }
+            }
+            if !indices.is_empty() {
+                let storage = host.storage(client)?;
+                self.io = Some(pool.spawn(move |cancel| {
+                    for &index in &indices {
+                        cancel.check()?;
+                        crate::gallery::Seen::store(storage.as_ref(), index)?;
+                    }
+                    Ok(Completion::GalleryGrants(indices))
+                })?);
+            }
+        }
+        if self.io.is_none() && let Some(room) = &self.room {
+            let grants = self.progress.pending(room);
+            if !grants.is_empty() {
+                self.persist_progress(host, client, pool, grants)?;
+            }
+        }
+        // The opening uses the title's reviewed scene projection before Room
+        // starts. Grant only the music from the currently reached page.
+        let opening_music = match self.screen {
+            Screen::Card(_) => Some(13),
+            Screen::Story => title.opening.pages[self.page].scene.music,
+            _ => None,
+        };
+        if self.io.is_none()
+            && let Some(track) = opening_music
+            && let Some(fact) = self.progress.opening_music(track)
+        {
+            self.persist_progress(host, client, pool, vec![fact])?;
+        }
         let last_screen = self.screen;
         if let Some(io) = self.io.as_mut() {
             let result = match io.try_take() {
@@ -698,10 +1039,6 @@ impl Play {
             self.io = None;
             self.storage_complete(now, result, title, host, client, pool)?;
         } else if self.new_speech.is_none() {
-            if self.screen == Screen::Investigation && let Some(room) = &mut self.room
-                && room.page.is_some() && room.tick_voice_track(now)? {
-                self.dirty = true;
-            }
             if self.confirmed_action.is_none() {
                 self.input(title, host, client, pool, input, now)?;
             }
@@ -721,25 +1058,48 @@ impl Play {
             Screen::Card(_) => self.sound.bgm(host, client, Some(13))?,
             Screen::Investigation => {
                 if self.room.is_none() {
-                    self.room = Some(crate::room::Room::enter(&title.opening.script,&title.library,&title.opening.pages[self.page].scene)?);
+                    let mut room = crate::room::Room::enter(&title.opening.script, &title.library, &title.opening.pages[self.page].scene)?;
+                    self.progress.apply(&mut room);
+                    self.room = Some(room);
                     self.dirty=true;
                 }
-                let room=self.room.as_ref().unwrap();
-                if room.page.is_none() && (last_screen != self.screen || self.dirty) {
-                    self.sound.voice(host, client, None, false)?;
+                let room=self.room.as_mut().unwrap();
+                self.sound.background_voices(host, client, room.background_voices.drain(..), &self.settings)?;
+                // Do not replace a scripted voice fade with an immediate stop
+                // as LIB 11 walks the effect and voice lanes in sequence.
+                if room.page.is_none() && (last_screen != self.screen || self.dirty)
+                    && self.sound.primary_voice_attached()
+                    && !matches!(room.wait, crate::room::Wait::StopEffect { .. }
+                        | crate::room::Wait::StopVoice { .. } | crate::room::Wait::VoicePlaying)
+                {
+                    self.sound.voice(host, client, None, &self.settings)?;
+                }
+                for command in room.music_commands.drain(..) {
+                    self.sound.room_music(host, client, command)?;
                 }
                 self.sound.bgm(host,client,room.scene.music)?;
             }
+            // OMAKE.MES restarts LIB13(21) on both image menus and on return
+            // to MAIN. Sound::bgm keeps the current track across sibling tabs.
+            Screen::Bonus | Screen::Gallery | Screen::RecallMenu if last_screen != self.screen => {
+                self.sound.bgm(host, client, Some(21))?;
+            }
             Screen::Title if last_screen != self.screen => {
                 self.sound.silence_speech(host, client)?;
-                self.sound.bgm(host, client, None)?;
+                self.sound.bgm(host, client, Some(21))?;
             }
             _ => {}
         }
         if matches!(last_screen, Screen::Story | Screen::Recall) && self.screen != last_screen && self.voice_repeat {
-            self.sound.voice(host, client, None, false)?;
+            self.sound.voice(host, client, None, &self.settings)?;
             self.voice_repeat = false;
         }
+        self.message_faces.update(
+            self.room.as_ref(), self.screen == Screen::Investigation && !self.message_hidden,
+            self.settings.stand_animation, self.new_speech.is_none(), host, client, pool,
+        )?;
+        let cg_ready = self.room_cg.update(self.room.as_ref(), self.screen == Screen::Investigation,
+            self.settings.cg_animation, host, client, pool)?;
         self.prepare_room_standing(host, client, pool)?;
         let model = if self.screen == Screen::Recall {
             self.recall_pages.get(self.recall_at)
@@ -780,15 +1140,24 @@ impl Play {
         )?;
         let waiting_for_main = model.is_some_and(|p| p.scene.portrait.as_deref() != self.portrait.active());
         let ready = self.present_room_standing(host, client, pool, skip_cg)?;
-        if waiting_for_main || !ready {
+        if waiting_for_main || !ready || !cg_ready {
             self.entered = now;
             self.next_skip = now.saturating_add(220 - 2 * u64::from(self.settings.skip_speed));
             return Ok(());
         }
         let mut presenting = false;
+        if self.screen == Screen::Recall && self.recall_stills.playing() {
+            self.recall_stills.advance(&mut self.sound, host, client, skip_cg)?;
+            self.entered = now;
+            self.dirty = true;
+            presenting = self.recall_stills.playing();
+            if !presenting && self.recall_outro {
+                self.next_recall_message(host, client, now, skip_cg)?;
+            }
+        }
         if let Some(ramp) = &mut self.recall_ramp && ramp.to == 255 {
             if ramp.step < ramp.steps {
-                let opacity = ramp.advance(skip_cg);
+                let opacity = ramp.advance_at(&mut self.effect_clock, host.presentation_time_ms(), skip_cg);
                 self.portrait.set_opacity(host, client, opacity)?;
                 self.entered = now;
                 presenting = true;
@@ -800,33 +1169,29 @@ impl Play {
         if !presenting && self.previous_recall_page.take().is_some() {
             self.previous_portrait.sync(host, client, pool, None, None, None, false, None, false)?;
         }
-        if !presenting && let Some(restored) = self.new_speech.take() {
+        if !presenting && let Some(start) = self.new_speech.take() {
             self.sound.speech(
                 host,
                 client,
                 if self.screen == Screen::Recall { &self.recall_pages[self.recall_at] }
                 else if self.screen == Screen::Investigation { self.room.as_ref().and_then(|room|room.page.as_ref()).context("missing investigation dialogue")? }
                 else { &title.opening.pages[self.page] },
-                restored,
+                start,
                 &self.settings,
             )?;
             if self.screen == Screen::Investigation && let Some(room) = &mut self.room {
                 self.room_history.publish(room)?;
                 self.dirty |= room.tick_voice_track(now)?;
             }
-        } else if self.screen == Screen::Recall && self.voice_repeat && self.settings.audible[3]
-            && !self.sound.voice_busy(host, client)?
-            && let Some(path) = self.recall_pages[self.recall_at].voice.as_deref()
-        {
-            // The native message controller tests the voice channel on update
-            // and dispatches a fresh one-shot only after the prior clip ends.
-            self.sound.voice(host, client, Some(path), false)?;
         }
+        self.update_dialogue_voice(host, client, &title.opening.pages)?;
 
+        // The investigation can also change independent room layers.
+        self.message_clock.finish_live_tasks(self.dirty || self.portrait.layer_changed || self.screen == Screen::Investigation);
         if self.dirty {
             title.room_maps.sync_highlight(&mut self.room_highlight,
                 self.room.as_ref().filter(|_|self.screen==Screen::Investigation),host,client)?;
-            let next = ui::draw(self, title);
+            let next = ui::draw(self, title)?;
             let mut ops = Vec::new();
             for id in self.drawn.keys().filter(|id| !next.contains_key(id)) {
                 ops.push(json!({"op":"remove","id":id}));
@@ -840,9 +1205,14 @@ impl Play {
                 host.submit_engine(client, 1, &serde_json::to_vec(&json!({"layers":ops}))?)?;
             }
             self.drawn = next;
-            if self.room.as_ref().and_then(|r| r.surface_tween()).is_none()
-                && let Some((_, path)) = self.room_rule.take() {
-                host.release_image_resource(client, &path)?;
+            self.soot_overlay.retire(host, client)?;
+            for (slot, loaded) in self.room_rules.iter_mut().enumerate() {
+                let requested = self.room.as_ref().and_then(|room| room.requested_rule(slot));
+                if let Some((mask, path)) = loaded
+                    && requested.map(|(rule, _)| rule) != Some(*mask) {
+                    host.release_image_resource(client, path)?;
+                    *loaded = None;
+                }
             }
             self.dirty = false;
         }
@@ -944,11 +1314,10 @@ impl Play {
                 if self.message_hidden {
                     return Ok(());
                 }
-                let total = title.opening.pages[self.page].text.chars().count();
-                let interval = 1 + (100 - self.settings.speed) as u64 / 2;
-                let count = self.settings.visible(
-                    &title.opening.pages[self.page].text,
-                    now.saturating_sub(self.entered),
+                let page = &title.opening.pages[self.page];
+                let total = page.text.chars().count();
+                let count = self.message_clock.reveal(
+                    &self.settings, &page.text, self.visible, now,
                 );
                 if count > self.visible {
                     self.visible = count;
@@ -972,8 +1341,7 @@ impl Play {
                     self.menu(Screen::Save, now);
                 } else if input.buttons_pressed & buttons::F8 != 0 {
                     self.menu(Screen::Load, now);
-                } else if self.forward != Forward::Manual && (click || enter) {
-                    self.forward = Forward::Manual;
+                } else if self.forward.cancel_on_input(click || enter) {
                     self.dirty = true;
                 } else if self.forward == Forward::Read && !self.is_read(self.page) {
                     self.forward = Forward::Manual;
@@ -984,10 +1352,11 @@ impl Play {
                 {
                     self.advance(now);
                 } else if self.forward == Forward::Auto
-                    && self.visible == total
-                    && now.saturating_sub(self.entered)
-                        >= total as u64 * interval + 2000 - u64::from(self.settings.auto_speed) * 20
-                    && !self.sound.voice_busy(host, client)?
+                    && self.new_speech.is_none()
+                    && self.message_clock.advance(self.entered, now, self.settings.auto_message_ready(
+                        &page.text, now.saturating_sub(self.entered), self.visible == total,
+                        self.sound.page_voice_busy(host, client, page)?,
+                    ))
                 {
                     self.advance(now);
                 } else {
@@ -997,7 +1366,7 @@ impl Play {
             }
             Screen::Backlog => {
                 if back || click && x >= 1030 && y >= 666 {
-                    self.sound.voice(host, client, None, false)?;
+                    self.sound.voice(host, client, None, &self.settings)?;
                     self.back(now);
                 } else if input.buttons_pressed & (buttons::WHEEL_UP | buttons::UP) != 0
                     || click && (65..190).contains(&x) && y >= 666
@@ -1023,7 +1392,7 @@ impl Play {
                             };
                             self.request(action, 8);
                         } else if let Some(path) = self.log_line(title, index).and_then(|(_, _, voice)| voice).map(str::to_owned) {
-                            self.sound.voice(host, client, Some(&path), false)?;
+                            self.sound.voice(host, client, Some(&path), &self.settings)?;
                         }
                     }
                 }
@@ -1034,46 +1403,17 @@ impl Play {
                 } else if click
                     && (65..1205).contains(&x)
                     && (84..644).contains(&y)
-                    && let Some(&page) = self.quick.get(((y - 84) / 56) as usize)
                 {
-                    self.restore_quick(page, now);
+                    self.load_quick(((y - 84) / 56) as usize, now, host, client, pool)?;
                 }
             }
+            Screen::Music => self.music_input(title, host, client, pool, input, now)?,
             Screen::Bonus => {
                 if back {
                     self.goto(Screen::Title, now)
                 } else if click && let Some(a) = title.bonus_controls.iter().find(|a| a.hit(x, y)) {
-                    if a.id == 256 {
-                        let storage = host.storage(client)?;
-                        let mut story_images = Vec::new();
-                        for (i, page) in title.opening.pages.iter().enumerate() {
-                            if (self.is_read(i)
-                                || self.history.contains(&i)
-                                || self.slots.contains(&Slot::At(i)))
-                                && let Some(image) = title
-                                    .gallery
-                                    .images
-                                    .iter()
-                                    .position(|path| path == &page.scene.background)
-                            {
-                                story_images.push(image);
-                            }
-                        }
-                        self.io = Some(pool.spawn(move |cancel| {
-                            cancel.check()?;
-                            let mut seen = crate::gallery::Seen::load(storage.as_ref())?;
-                            for image in story_images {
-                                seen.mark(image);
-                            }
-                            Ok(Completion::GalleryOpened(seen))
-                        })?);
-                    } else if a.id == 257 {
-                        let storage = host.storage(client)?;
-                        let flags = title.recall_flag_ids;
-                        self.io = Some(pool.spawn(move |cancel| {
-                            cancel.check()?;
-                            Ok(Completion::RecallMenu(crate::dynamic_cg::Menu::load(storage.as_ref(),&flags)?))
-                        })?);
+                    if matches!(a.id, 256..=258) {
+                        self.open_collection(title, host, client, pool, a.id, now)?;
                     } else if a.id == 259 {
                         self.viewer = Default::default();
                         for (id, page) in title.opening.pages.iter().enumerate() {
@@ -1086,6 +1426,10 @@ impl Play {
                             }
                         }
                         self.goto(Screen::Viewer, now)
+                    } else if a.id == 260 && self.progress.byte(3006) != 0 {
+                        self.title_notebook = Some(self.progress.notebook());
+                        self.notebook = Default::default();
+                        self.menu(Screen::Notebook, now);
                     } else if a.id == 261 {
                         self.goto(Screen::Title, now)
                     }
@@ -1093,12 +1437,14 @@ impl Play {
             }
             Screen::RecallMenu => {
                 let menu = self.recall_menu.as_mut().context("recall menu unavailable")?;
-                let hit = menu.controls.iter().find(|a| a.hit(x, y)).map(|a| a.id);
+                let hit = music::focus(&menu.controls, &mut menu.pointer, menu.hover, input, 3);
                 if menu.hover != hit { menu.hover = hit; self.dirty = true; }
-                if back || click && hit == Some(768) {
-                    self.recall_menu = None;
+                let activate = (enter || click).then_some(hit).flatten();
+                if back || activate == Some(768) {
                     self.goto(Screen::Bonus, now);
-                } else if click && let Some(i) = hit.map(|v| v as usize)
+                } else if let Some(tab) = activate.and_then(|id| music::shortcut(self.screen, id)) {
+                    self.open_collection(title, host, client, pool, tab, now)?;
+                } else if let Some(i) = activate.map(|v| v as usize)
                     && menu.unlocked.get(i) == Some(&true)
                 {
                     let path = menu.modules[i].clone();
@@ -1111,12 +1457,13 @@ impl Play {
             }
             Screen::Recall => {
                 let skipping = ctrl && !self.settings.read_only_skip || self.forward == Forward::All;
+                if self.recall_stills.playing() { return Ok(()); }
                 if let Some(ramp) = &mut self.recall_ramp {
                     if ramp.step == ramp.steps {
                         self.recall_ramp = None;
                         self.next_recall_message(host, client, now, skipping)?;
                     } else {
-                        let opacity = ramp.advance(skipping);
+                        let opacity = ramp.advance_at(&mut self.effect_clock, host.presentation_time_ms(), skipping);
                         self.portrait.set_opacity(host, client, opacity)?;
                     }
                     return Ok(());
@@ -1148,16 +1495,19 @@ impl Play {
                         self.toolbar(button, title, host, client, pool, now)?;
                     }
                     self.dirty = true;
+                } else if self.forward.cancel_on_input(click || enter) {
+                    self.dirty = true;
                 } else if (click || enter) && self.visible < length {
                     self.visible = length;
                     self.dirty = true;
                 } else if click || enter || skipping && now >= self.next_skip
-                    || self.forward == Forward::Auto && self.visible == length
-                        && now.saturating_sub(self.entered) >= length as u64 * (1+u64::from(100-self.settings.speed)/2)
-                            + 2000 - u64::from(self.settings.auto_speed)*20
-                        && !self.sound.voice_busy(host,client)? {
+                    || self.forward == Forward::Auto && self.new_speech.is_none()
+                        && self.message_clock.advance(self.entered, now, self.settings.auto_message_ready(
+                            &page.text, now.saturating_sub(self.entered), self.visible == length,
+                            self.sound.page_voice_busy(host, client, page)?,
+                        )) {
                     if self.voice_repeat {
-                        self.sound.voice(host, client, None, false)?;
+                        self.sound.voice(host, client, None, &self.settings)?;
                         self.voice_repeat = false;
                     }
                     if !skipping && self.settings.cg_animation && self.portrait.active().is_some()
@@ -1170,7 +1520,7 @@ impl Play {
                         self.next_recall_message(host, client, now, skipping)?;
                     }
                 } else {
-                    let count = self.settings.visible(&page.text, now.saturating_sub(self.entered));
+                    let count = self.message_clock.reveal(&self.settings, &page.text, self.visible, now);
                     if count > self.visible { self.visible=count;self.dirty=true; }
                 }
             }
@@ -1187,6 +1537,10 @@ impl Play {
                     self.dirty = true;
                 } else if matches!(g.stage, Stage::Image { .. }) {
                     self.dirty |= g.browse_image(input.buttons_pressed, &title.gallery);
+                } else if g.stage == Stage::Index
+                    && let Some(tab) = activate.and_then(|id| music::shortcut(self.screen, id))
+                {
+                    self.open_collection(title, host, client, pool, tab, now)?;
                 } else if activate == Some(UNLOCK) {
                     self.system_action = Some(SystemAction::ReleaseGallery);
                     self.dirty = true;
@@ -1340,7 +1694,7 @@ impl Play {
                 }
             }
             Screen::Investigation => self.room_input(title, host, client, pool, input, now)?,
-            Screen::Notebook => self.notebook_input(title, input, now)?,
+            Screen::Notebook => self.notebook_input(title, host, client, pool, input, now)?,
             Screen::Title => {}
             Screen::ExitPrompt => self.goto(Screen::Title, now),
         }
@@ -1370,7 +1724,7 @@ impl Play {
         self.room=None;
         self.forward = Forward::Manual;
         self.message(page, now);
-        self.new_speech = Some(true);
+        self.new_speech = Some(SpeechStart::Restored);
     }
     fn toolbar(
         &mut self,
@@ -1388,32 +1742,11 @@ impl Play {
             Button::Save => self.menu(Screen::Save, now),
             Button::Load => self.menu(Screen::Load, now),
             Button::Settings => self.menu(Screen::Settings, now),
-            Button::QuickSave => {
-                let storage = host.storage(client)?;
-                let page = self.page;
-                self.io = Some(pool.spawn(move |cancel| {
-                    cancel.check()?;
-                    Ok(Completion::QuickSaved(slots::quick_save(
-                        storage.as_ref(),
-                        page,
-                    )?))
-                })?);
-            }
-            Button::QuickLoad => {
-                if let Some(&page) = self.quick.first() {
-                    self.restore_quick(page, now);
-                }
-            }
+            Button::QuickSave => self.save_quick(host, client, pool)?,
+            Button::QuickLoad => self.load_quick(0, now, host, client, pool)?,
             Button::Voice => {
                 self.forward = Forward::Manual;
                 self.voice_repeat = !self.voice_repeat;
-                if self.screen != Screen::Recall {
-                    let page = if self.screen == Screen::Investigation {
-                        self.room.as_ref().and_then(|r|r.page.as_ref())
-                    } else {title.opening.pages.get(self.page)};
-                    let path = page.filter(|_|self.voice_repeat).and_then(|p|p.voice.as_deref());
-                    self.sound.voice(host, client, path, self.voice_repeat)?;
-                }
             }
             Button::Jump => {
                 let mut dest = self.page;
@@ -1434,7 +1767,7 @@ impl Play {
             }
             Button::Auto | Button::Read | Button::All => {
                 if self.voice_repeat {
-                    self.sound.voice(host, client, None, false)?;
+                    self.sound.voice(host, client, None, &self.settings)?;
                     self.voice_repeat = false;
                 }
                 let mode = match button {
@@ -1459,6 +1792,17 @@ impl Play {
 #[cfg(test)]
 mod message_input_tests {
     use super::{Play, Screen};
+
+    #[test]
+    fn cancelling_recall_fast_forward_consumes_the_click_and_keeps_the_current_page() {
+        let mut play = Play { screen: Screen::Recall, forward: super::Forward::All, recall_at: 4, ..Play::default() };
+        assert!(!play.forward.cancel_on_input(false));
+        assert!(play.forward.cancel_on_input(true));
+        assert_eq!(play.forward, super::Forward::Manual);
+        assert_eq!(play.recall_at, 4);
+        assert!(play.new_speech.is_none());
+        assert!(!play.forward.cancel_on_input(true));
+    }
 
     #[test]
     fn completed_message_starts_the_next_voice_once_on_mouse_release() {

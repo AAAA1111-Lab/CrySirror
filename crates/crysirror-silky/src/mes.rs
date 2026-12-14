@@ -63,6 +63,7 @@ pub(crate) struct Module {
     name: String,
     bytes: Vec<u8>,
     body: usize,
+    pub(crate) digest: [u8; 32],
     starts: Vec<u32>,
     labels: Vec<u32>,
 }
@@ -79,12 +80,13 @@ impl Module {
         );
         let code = profile::code(&bytes).with_context(|| format!("{name}: MES header"))?;
         let body = bytes.len() - code.len();
-        // The room modules and registered library use only the first label table.
-        ensure!(
-            bytes[4..8] == [0; 4],
-            "{name}: unsupported secondary label table"
-        );
-        let labels: Vec<u32> = bytes[8..body]
+        use sha2::{Digest, Sha256};
+        let digest = Sha256::digest(&bytes).into();
+        let primary_end = 8 + 4 * u32::from_le_bytes(bytes[..4].try_into()?) as usize;
+        let secondary: Vec<_> = bytes[primary_end..body].chunks_exact(4)
+            .map(|v| u32::from_le_bytes(v.try_into().unwrap())).collect();
+        let mut seen_secondary = vec![false; secondary.len()];
+        let labels: Vec<u32> = bytes[8..primary_end]
             .chunks_exact(4)
             .map(|v| u32::from_le_bytes(v.try_into().unwrap()))
             .collect();
@@ -96,15 +98,21 @@ impl Module {
             let pc = code.len() - cursor.len();
             let op = cursor[0];
             ensure!(
-                matches!(op, 0x00..=0x06 | 0x0a..=0x11 | 0x14..=0x19 |
-                0x1c | 0x32..=0x36 | 0x3a | 0x3c..=0x3e | 0x41..=0x43),
+                matches!(op, 0x00..=0x06 | 0x0a..=0x11 | 0x14..=0x1c |
+                0x32..=0x38 | 0x3a..=0x43),
                 "{name}:{pc:#x}: unsupported MES opcode {op:#04x}"
             );
             let ins = instruction(code, pc, &mut cursor)
                 .with_context(|| format!("{name}:{pc:#x}: decoding opcode {op:#04x}"))?;
             starts.push(pc as u32);
             match ins.op {
-                0x14..=0x16 => targets.push((pc, ins.op, ins.integer)),
+                0x14..=0x16 | 0x1b => targets.push((pc, ins.op, ins.integer)),
+                0x1a => {
+                    let id = ins.integer as usize;
+                    ensure!(secondary.get(id) == Some(&((code.len() - cursor.len()) as u32)),
+                        "{name}:{pc:#x}: choice label does not match header");
+                    seen_secondary[id] = true;
+                }
                 0x19 => {
                     let id = ins.integer as usize;
                     ensure!(
@@ -118,7 +126,7 @@ impl Module {
             }
         }
         ensure!(
-            seen.iter().all(|&present| present),
+            seen.iter().chain(&seen_secondary).all(|&present| present),
             "{name}: missing label instruction"
         );
         for (pc, op, target) in targets {
@@ -131,6 +139,7 @@ impl Module {
             name: name.to_owned(),
             bytes,
             body,
+            digest,
             starts,
             labels,
         })

@@ -11,8 +11,10 @@ Unsupported revisions fail visibly. No installed game is included.
 Title, opening, settings, slots, portrait viewer, CG gallery and authored scene recall.
 After the opening, the bounded MES interpreter runs the first investigation,
 the move to the café and acquisition of the investigation notebook. The
-action menu, hotspot map and dialogue each support saving and resuming
-their pending input in a CrySirror `SK02` sidecar.
+same interpreter runs subsequent investigations, choices, nested scenarios,
+dynamic CG, movie and staff sequences through six endings. CrySirror
+`SK02` sidecars preserve pending actions, hotspots, evidence, navigation,
+choices and dialogue. The title collections include CG, Scene and Music.
 
 ## Native contract
 
@@ -36,8 +38,23 @@ Run `cargo test --release --locked -p crysirror-silky --lib` for synthetic
 regressions. The ignored integration cases need local, revision-matched inputs.
 Set `KIMATEN_SCENE_SCRIPTS` to the reviewed MES/LIB directory and
 `KIMATEN_ROOM_CUES` to its matching VO directory for the room checks.
-The full installed suite also needs `KIMATEN_PORTRAIT_MODELS` and
-`KIMATEN_CG_MODELS`. Run it with `-- --include-ignored --test-threads=1`.
+Model checks use `KIMATEN_PORTRAIT_MODELS` and `KIMATEN_CG_MODELS`.
+Before running with `-- --include-ignored --test-threads=1`, supply the
+per-test local chapter checkpoints for both routes, particle references
+and movie inputs named in the ignored tests. Use fresh copies of saves
+and an isolated `--data-dir` for player runs.
 See [scope and limitations](SATD.md).
 
-The [MES contract](ROOM_MES.md) documents operands, waits and the initial investigation.
+The [MES contract](ROOM_MES.md) documents operands, waits and chapter transfers.
+
+Later modules use the same service and save boundary. The optional movie ARC
+is mounted when present. Playback needs the corresponding movie assets.
+The adapter selects source-frame loop markers, native volume increments,
+the presentation schedule and profile-specific particle parameters. The
+shared services do not infer those choices from the game name.
+
+The CG, Scene and Music menus resolve IDs 0xa00 through 0xa02 against
+the two other destinations. A transition from Music ends preview playback
+and restores the menu track. Exit returns to Bonus. Collection navigation
+does not grant progress. Six ending markers survive a return to MAIN and
+a subsequent restart. Synthetic cases exercise input, locking and lifecycle.

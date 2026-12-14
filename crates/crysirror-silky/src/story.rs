@@ -1,6 +1,6 @@
 //! Straight-line MES execution profile up to the first room-action dispatch.
 use super::mes::{Instruction, Module};
-use super::profile::{dimensions, member, read, verify_bytes};
+use super::profile::{dimensions, member, read, scenarios};
 use anyhow::{Context, Result, ensure};
 use crysirror_core::service::ClientStorage;
 use encoding_rs::SHIFT_JIS;
@@ -8,7 +8,6 @@ use encoding_rs::SHIFT_JIS;
 /// Label 142 starts the investigation controller and contains no dialogue.
 pub const MESSAGES: usize = 142;
 pub const APARTMENT_MESSAGES: usize = 28;
-const MODULE: &str = "e86a6c1cbc081bf19ccf8092970409b545402b9e17ee0607546fc74906cd6696";
 
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize, PartialEq)]
 pub struct Scene {
@@ -32,11 +31,14 @@ pub struct Scene {
     /// Standing plane from group 40. Opening and Viewer use plane zero.
     #[serde(default)]
     pub(crate) standing_plane: u8,
+    /// Native group 40/8 adds these logical pixels to the current plane origin.
+    #[serde(default)]
+    pub(crate) standing_offset: [i32; 2],
 }
 
 impl Scene {
     pub(crate) fn standing_x(&self) -> f32 {
-        match self.standing_plane {
+        self.standing_offset[0] as f32 + match self.standing_plane {
             1 => -400.,
             2 | 3 => 400.,
             _ => 0.,
@@ -45,7 +47,7 @@ impl Scene {
     /// Story and Viewer create these standing models about the same scaled pivot.
     pub fn model_origin_y(&self) -> f32 {
         let scale = f32::from(self.scale) / 100.;
-        super::profile::CANVAS[1] as f32 * 0.5 + ((1. - scale) * -50. + scale * 400.).trunc()
+        self.standing_offset[1] as f32 + super::profile::CANVAS[1] as f32 * 0.5 + ((1. - scale) * -50. + scale * 400.).trunc()
     }
 }
 
@@ -193,9 +195,9 @@ pub(crate) fn load_mouth_curves(storage: &dyn ClientStorage, pages: &mut [Page])
 
 impl Opening {
     pub fn load(storage: &dyn ClientStorage, main: &[u8]) -> Result<Self> {
-        let script = read(storage, &member(main, 0xdb0, "script", ".MES")?, 2 << 20)?;
-        verify_bytes(&script, MODULE, "opening MES")?;
-        let module = Module::parse("01.MES", script)?;
+        let opening = member(main, 0xdb0, "script", ".MES")?;
+        let module = scenarios::load(storage, &opening)?;
+        ensure!(module.name() == scenarios::OPENING, "unexpected Silky opening module");
         let code = module.code();
         let cards = [0x21d, 0x426, 0x564, 0x7a1]
             .into_iter()

@@ -13,6 +13,11 @@ pub(crate) struct StandingModels {
 }
 
 impl StandingModels {
+    pub(crate) fn active_bank(&self) -> usize { usize::from(self.face >= 8) }
+    pub(crate) fn arm_overlay(&self, bank: usize) -> Option<usize> {
+        self.arm.map(|arm| arm + if bank == 1 { 9 } else { 10 })
+    }
+    pub(crate) fn banks(&self) -> &[String; 2] { &self.banks }
     pub(crate) fn uses(&self, banks: &[String; 2]) -> bool { self.banks == *banks }
     pub(crate) fn cue_expression(&mut self, face: i32, blush: i32) -> Result<()> {
         if self.face != usize::try_from(face)? { self.expression(face, blush.max(0))?; }
@@ -42,7 +47,7 @@ impl StandingModels {
         scene.portrait = Some(self.banks[usize::from(second)].clone());
         scene.face = Some(if second { self.face - 7 } else { self.face });
         scene.overlays = [
-            self.arm.map(|arm| arm + if second { 9 } else { 10 }),
+            self.arm_overlay(usize::from(second)),
             Some(self.blush + if second { 7 } else { 8 }),
         ];
     }

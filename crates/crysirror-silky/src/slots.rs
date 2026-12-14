@@ -11,8 +11,9 @@ use crysirror_resource::read_all;
 pub const COUNT: usize = 8;
 const QUICK: &str = "silky-kimaten-01-quick-v1.json";
 pub const QUICK_COUNT: usize = 10;
+pub(crate) mod quick;
 
-pub fn quick_slots(storage: &dyn ClientStorage) -> Result<Vec<usize>> {
+fn legacy_quick_slots(storage: &dyn ClientStorage) -> Result<Vec<usize>> {
     let path = VfsPath::new(Mount::Save, QUICK)?;
     if storage.metadata(Mount::Save, QUICK)?.is_none() {
         return Ok(Vec::new());
@@ -26,17 +27,6 @@ pub fn quick_slots(storage: &dyn ClientStorage) -> Result<Vec<usize>> {
     Ok(pages)
 }
 
-pub fn quick_save(storage: &dyn ClientStorage, page: usize) -> Result<Vec<usize>> {
-    ensure!(page < MESSAGES, "quick save outside Silky opening");
-    let mut pages = quick_slots(storage)?;
-    pages.insert(0, page);
-    pages.truncate(QUICK_COUNT);
-    storage.write_atomic(
-        &VfsPath::new(Mount::Save, QUICK)?,
-        &serde_json::to_vec(&pages)?,
-    )?;
-    Ok(pages)
-}
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Slot {
     Empty,

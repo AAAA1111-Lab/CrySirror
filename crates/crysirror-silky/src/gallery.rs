@@ -12,6 +12,7 @@ use crate::profile::Area;
 pub const PER_PAGE: usize = 12;
 const IMAGES: usize = 261;
 const FLAGS: usize = IMAGES.div_ceil(8);
+const SEEN_DIRECTORY: &str = "silky-kimaten-cg-seen-v1";
 const ALL_FILE: &str = "silky-kimaten-cg-release-v1";
 
 pub struct Group {
@@ -143,12 +144,27 @@ impl Seen {
             );
             return Ok(Self([255; FLAGS]));
         }
-        if storage.metadata(Mount::Save, "FLAG000")?.is_none() {
-            return Ok(Self::default());
+        let mut seen = Self::default();
+        if storage.metadata(Mount::Save, "FLAG000")?.is_some() {
+            let flag = VfsPath::new(Mount::Save, "FLAG000")?;
+            seen = Self::from_native(&read_all(storage.open_read(&flag)?.as_ref(), 14848)?)?;
         }
-        let flag = VfsPath::new(Mount::Save, "FLAG000")?;
-        Self::from_native(&read_all(storage.open_read(&flag)?.as_ref(), 14848)?)
+        if storage.metadata(Mount::Save, SEEN_DIRECTORY)?.is_some() {
+            for entry in storage.list(Mount::Save, SEEN_DIRECTORY)? {
+                if let Ok(index) = entry.parse::<usize>() && index < IMAGES {
+                    seen.mark(index);
+                }
+            }
+        }
+        Ok(seen)
     }
+    pub(crate) fn store(storage: &dyn ClientStorage, index: usize) -> Result<()> {
+        ensure!(index < IMAGES, "gallery index out of bounds");
+        let marker = VfsPath::new(Mount::Save, &format!("{SEEN_DIRECTORY}/{index}"))?;
+        storage.write_atomic(&marker, &[1])?;
+        Ok(())
+    }
+
     fn from_native(bytes: &[u8]) -> Result<Self> {
         ensure!(
             bytes.len() == 14848 && bytes.starts_with(b"flagini.mes\0"),
@@ -533,6 +549,31 @@ mod tests {
         assert_eq!(cat.overview_caption(1, 512, &seen), Some("page zero"));
         assert_eq!(cat.overview_caption(1, BACK, &seen), Some("back"));
     }
+    #[test]
+    fn collection_shortcuts_belong_only_to_the_index() {
+        let cat = catalogue();
+        let mut g = Gallery::default();
+        let areas = [
+            Area { id: 0, rect: [276, 164, 234, 134] },
+            Area { id: 2561, rect: [8, 300, 210, 164] },
+            Area { id: 2562, rect: [38, 479, 210, 164] },
+        ];
+        g.point([393, 231], false, &cat, &areas);
+        g.navigate(buttons::LEFT, &cat, &areas);
+        assert_eq!(g.hover, Some(2561));
+        g.navigate(buttons::DOWN, &cat, &areas);
+        g.point([393, 231], false, &cat, &areas);
+        assert_eq!(g.hover, Some(2562));
+        g.select(0, &cat);
+        assert_eq!(g.stage, Stage::Index);
+        g.seen.mark(0);
+        g.select(0, &cat);
+        assert!(matches!(g.stage, Stage::Variants { .. }));
+        assert_eq!(g.hit(&cat, &areas, 113, 382), None);
+        assert!(!g.back(&cat));
+        assert_eq!(g.hit(&cat, &areas, 113, 382), Some(2561));
+    }
+
     #[test]
     fn difference_keyboard_focus_survives_idle_and_yields_to_the_pointer() {
         let cat = catalogue();

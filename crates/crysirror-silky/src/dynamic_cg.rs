@@ -3,7 +3,9 @@
 use crate::mes::{Instruction, instruction};
 use anyhow::{Context, Result, ensure};
 use crysirror_puppet_eluna::ElunaPuppet;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+mod controller;
+pub(crate) use controller::{CgController, CgPhase};
 
 /// Kimaten saves adjacent top-level configuration sections, with numeric tag
 /// names in some unrelated sections. Read only the original loader's field.
@@ -187,8 +189,25 @@ pub(crate) fn unlocks(data: &[u8], flag_ids: &[u32]) -> Result<Vec<bool>> {
         .collect()
 }
 
+fn recall_marker(flag: u32) -> Result<crysirror_core::path::VfsPath> {
+    use crysirror_core::path::{Mount, VfsPath};
+    Ok(VfsPath::new(Mount::Save, &format!("silky-kimaten-recall-{flag}-v1"))?)
+}
+
+/// One monotonic marker per authored scene flag. Independent writers can never
+/// discard a different scene grant or overwrite an imported native system file.
+pub(crate) fn save_grants(
+    storage: &dyn crysirror_core::service::ClientStorage, flags: &[u32; 8], grants: u8,
+) -> Result<()> {
+    for (index, &flag) in flags.iter().enumerate() {
+        if grants & (1 << index) != 0 { storage.write_atomic(&recall_marker(flag)?, &[1])?; }
+    }
+    Ok(())
+}
+
 pub(crate) struct Menu {
     pub controls: Vec<crate::profile::Area>,
+    pub pointer: Option<[i32; 2]>,
     pub modules: Vec<String>,
     pub unlocked: Vec<bool>,
     pub hover: Option<u32>,
@@ -210,7 +229,7 @@ impl Menu {
             modules.len() == flags.len(),
             "recall menu and script dispatch differ"
         );
-        let unlocked = if storage.metadata(Mount::Save, "FLAG000")?.is_some() {
+        let mut unlocked = if storage.metadata(Mount::Save, "FLAG000")?.is_some() {
             let p = VfsPath::new(Mount::Save, "FLAG000")?;
             unlocks(
                 &crysirror_resource::read_all(storage.open_read(&p)?.as_ref(), 14848)?,
@@ -219,11 +238,20 @@ impl Menu {
         } else {
             vec![false; flags.len()]
         };
+        for (seen, &flag) in unlocked.iter_mut().zip(flags) {
+            let path = recall_marker(flag)?;
+            if !*seen && storage.metadata(Mount::Save, path.relative())?.is_some() {
+                let value = crysirror_resource::read_all(storage.open_read(&path)?.as_ref(), 1)?;
+                ensure!(value == [1], "invalid saved recall grant {flag}");
+                *seen = true;
+            }
+        }
         Ok(Self {
             controls,
             modules,
             unlocked,
             hover: None,
+            pointer: None,
         })
     }
 }
@@ -261,6 +289,7 @@ pub fn initial_placement(puppet: &ElunaPuppet) -> Result<[f32; 2]> {
 
 pub(crate) struct Segment {
     pub pages: Vec<crate::story::Page>,
+    pub stills: crate::room::recall::Stills,
     pub choices: std::collections::BTreeMap<usize, String>,
     pub boundary: Option<usize>,
     /// Selector 3 completes before the following dialogue (or the module end).
@@ -302,7 +331,7 @@ pub(crate) struct Dismissal {
     pub steps: u32,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub(crate) struct OpacityRamp {
     pub source_pc: usize,
     pub from: u8,
@@ -312,12 +341,26 @@ pub(crate) struct OpacityRamp {
 }
 
 impl OpacityRamp {
+    pub(crate) fn present(pc: usize) -> Self { Self::new(pc, 0, 255, 32) }
+
     pub fn new(source_pc: usize, from: u8, to: u8, steps: u32) -> Self {
         Self { source_pc, from, to, steps: steps.max(1), step: 0 }
     }
 
-    pub fn advance(&mut self, skip: bool) -> u8 {
-        self.step = if skip { self.steps } else { self.step.saturating_add(1).min(self.steps) };
+    pub(crate) fn advance_at(&mut self, clock: &mut crate::motion::EffectClock, now: u64, skip: bool) -> u8 {
+        self.step = clock.advance(now, self.step, self.steps, skip);
+        self.opacity()
+    }
+
+    // Script-only route fixtures supply one authored update per call.
+    #[cfg(test)]
+    pub(crate) fn advance(&mut self, skip: bool) -> u8 {
+        let mut clock = crate::motion::EffectClock::default();
+        clock.advance(0, self.step, self.steps, false);
+        self.advance_at(&mut clock, if self.step == 0 { 0 } else { 17 }, skip)
+    }
+
+    pub(crate) fn opacity(&self) -> u8 {
         let start = i64::from(self.from);
         (start + (i64::from(self.to) - start) * i64::from(self.step) / i64::from(self.steps)) as u8
     }
@@ -325,8 +368,18 @@ impl OpacityRamp {
 
 impl Segment {
     pub(crate) fn load(storage: &dyn crysirror_core::service::ClientStorage, path: &str) -> Result<Self> {
-        let module = crate::profile::read(storage, path, 1 << 20)?;
-        let mut segment = opening_cg_pages(&module, alternate_data(storage)?)?;
+        let bytes = crate::profile::read(storage, path, 1 << 20)?;
+        let mut segment = if call_sites(&bytes)?.is_empty() {
+            use crate::mes::{Module, machine::Library};
+            let name = path.strip_prefix("silky/script/").context("unscoped recall script")?;
+            let script = Module::parse(name, bytes)?;
+            let data = crate::profile::read(storage, "silky/script/LIBLARY.LIB", 1 << 20)?;
+            crate::profile::verify_bytes(&data, crate::profile::LIBRARY, "recall library")?;
+            let library = Library::load(Module::parse("LIBLARY.LIB", data)?)?;
+            crate::room::recall::project(&script, &library)?
+        } else {
+            opening_cg_pages(&bytes, alternate_data(storage)?)?
+        };
         crate::story::load_mouth_curves(storage, &mut segment.pages)?;
         Ok(segment)
     }
@@ -373,27 +426,13 @@ pub(crate) fn opening_cg_pages(module: &[u8], alternate: bool) -> Result<Segment
             .then_some(&CgCommand::Transition(32)));
         if let Some(command) = command {
             match command {
-                CgCommand::Load(stem) => {
-                    standing = Default::default();
-                    scene = Scene {
-                        background: scene.background,
-                        music: scene.music,
-                        portrait: Some(model_path(stem, alternate)?),
-                        cg_load_pc: Some(pc),
-                        scale: 100,
-                        ..Scene::default()
-                    };
-                    lip_curve = None;
+                CgCommand::Load(_) | CgCommand::Main(_) | CgCommand::Difference(_) | CgCommand::Present => {
+                    if matches!(command, CgCommand::Load(_)) {
+                        standing = Default::default();
+                        lip_curve = None;
+                    }
+                    command.configure(&mut scene, pc, alternate)?;
                 }
-                CgCommand::Main(index) => {
-                    scene.pose = Some(*index);
-                    scene.pose_pc = Some(pc);
-                }
-                CgCommand::Difference(index) => {
-                    scene.face = Some(*index);
-                    scene.cg_face_pc = Some(pc);
-                }
-                CgCommand::Present => scene.cg_present_pc = Some(pc),
                 CgCommand::Transition(ticks) => {
                     if scene.cg_load_pc.is_some() {
                         dismissals.insert(pages.len(), Dismissal { pc, steps: (*ticks).max(1) as u32 });
@@ -489,7 +528,7 @@ pub(crate) fn opening_cg_pages(module: &[u8], alternate: bool) -> Result<Segment
     } else if boundary.is_none() {
         boundary = Some(code.len());
     }
-    Ok(Segment { pages, choices, boundary, dismissals })
+    Ok(Segment { pages, choices, boundary, dismissals, stills: Default::default() })
 }
 
 #[cfg(test)]
@@ -499,13 +538,16 @@ mod tests {
     fn native_opacity_ramps_use_signed_integer_steps_and_can_finish_on_skip() {
         let mut hide = OpacityRamp::new(10, 255, 0, 32);
         let mut show = OpacityRamp::new(20, 0, 255, 32);
-        let fading: Vec<_> = (0..32).map(|_| hide.advance(false)).collect();
+        let mut clock = crate::motion::EffectClock::default();
+        let fading: Vec<_> = (0u64..32)
+            .map(|i| hide.advance_at(&mut clock, (i * 1000).div_ceil(60), false))
+            .collect();
         assert_eq!(&fading[..4], &[248, 240, 232, 224]);
         assert_eq!(&fading[28..], &[24, 16, 8, 0]);
-        assert_eq!(show.advance(false), 7);
-        assert_eq!(show.advance(true), 255);
+        assert_eq!(show.advance_at(&mut clock, 900, false), 7);
+        assert_eq!(show.advance_at(&mut clock, 900, true), 255);
         assert_eq!(show.step, 32);
-        assert_eq!(OpacityRamp::new(30, 255, 0, 0).advance(false), 0);
+        assert_eq!(OpacityRamp::new(30, 255, 0, 0).advance_at(&mut clock, 950, false), 0);
     }
     #[test]
     fn cg_data_family_reads_only_the_native_top_level_setting() -> Result<()> {
@@ -572,6 +614,29 @@ mod tests {
                 .context("scoped recall module")?;
             let bytes = fs::read(root.join(module))?;
             let sites = call_sites(&bytes)?;
+            if sites.is_empty() {
+                use crate::mes::{Module, machine::Library};
+                assert_eq!(module, "KI_SCENE_06.MES");
+                let script = Module::parse(module, bytes)?;
+                let library = Library::load(Module::parse("LIBLARY.LIB", fs::read(root.join("LIBLARY.LIB"))?)?)?;
+                let segment = crate::room::recall::project(&script, &library)?;
+                assert_eq!(segment.pages.len(), 132);
+                assert!(segment.boundary.is_none() && segment.choices.is_empty());
+                assert!(segment.pages.iter().all(|page| page.scene.music == Some(17)
+                    && page.scene.portrait.is_none() && page.scene.cg_load_pc.is_none()));
+                assert_eq!(segment.pages.iter().filter(|page|page.voice.is_some()).count(), 50);
+                for (index, stem) in [(0,"HG011300_00"), (5,"HG011300_10"), (8,"HG011300_20"),
+                    (15,"HG011300_21"), (19,"HG011300_22"), (24,"HG011300_10"), (34,"HG011300_30"),
+                    (45,"HG011300_31"), (58,"HG011300_33"), (79,"HG011300_43"), (85,"HG011300_41"),
+                    (90,"HG011300_43"), (125,"BG009_02")] {
+                    assert_eq!(segment.pages[index].scene.background, format!("silky/layer/{stem}.AKB"));
+                }
+                assert_eq!(segment.pages[0].pc, 0x2a5);
+                assert_eq!(segment.pages[131].pc, 0x8233);
+                assert_eq!(segment.pages[131].voice.as_deref(), Some("silky/voice/KT_A2965.OGG"));
+                segment.stills.check_installed();
+                continue;
+            }
             match opening_cg_pages(&bytes, false) {
                 Ok(segment) => {
                     let pages = segment.pages;
@@ -593,7 +658,6 @@ mod tests {
                         assert!(pages[0].voice.is_some());
                     }
                 }
-                Err(error) if module == "KI_SCENE_06.MES" && sites.is_empty() => eprintln!("{module}: {error:#}"),
                 Err(error) => return Err(error),
             }
         }

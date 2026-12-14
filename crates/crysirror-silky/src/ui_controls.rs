@@ -206,11 +206,35 @@ impl View {
                 a.rect,
                 [
                     [0, 110, 270, 433, 599, 702][i],
-                    if matches!(a.id, 256 | 257 | 259 | 261) { 248 } else { 434 },
+                    if matches!(a.id, 256 | 257 | 258 | 259 | 261)
+                        || a.id == 260 && p.progress.byte(3006) != 0 { 248 } else { 434 },
                 ],
             );
         }
         if !p.note.is_empty() { self.text(40, [30,600,1220,42], 20, WHITE, &p.note); }
+    }
+    pub(super) fn action_skip(&mut self, prompt: crate::play::ActionSkip) {
+        use crate::play::ActionSkip;
+        self.panel(2000, FULL, [0, 0, 0, 127]);
+        match prompt {
+            ActionSkip::Tutorial(hover) => {
+                self.pic(2001, FULL, "silky/layer/MOVESKIP_TUTORIAL.AKB");
+                self.atlas(2002, "OKBOTTON", [102, 176], [1028, 566, 102, 44],
+                    [0, 44 * u32::from(hover)]);
+            }
+            ActionSkip::Confirm(hover) => self.confirmation(5, hover),
+        }
+    }
+    pub(super) fn confirmation(&mut self, row: u32, hover: Option<bool>) {
+        let asset = "DIALOG_P";
+        let atlas = [1485, 920];
+        self.atlas(2001, asset, atlas, [338, 115, 605, 276], [0, 0]);
+        self.atlas(2002, asset, atlas, [450, 215, 380, 29], [878, 200]);
+        self.atlas(2003, asset, atlas, [450, 244, 380, 51], [878, 229 + 51 * row]);
+        for (id, yes, x, src) in [(2004, true, 494, 605), (2005, false, 694, 699)] {
+            self.atlas(id, asset, atlas, [x, 295, 94, 51],
+                [src, 200 + 51 * u32::from(hover == Some(yes))]);
+        }
     }
     pub(super) fn viewer(&mut self, p: &Play, title: &Title) {
         let v = &p.viewer;

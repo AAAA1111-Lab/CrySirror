@@ -34,11 +34,13 @@ The [desktop guide](DESKTOP_API.md) lists the available launch options.
 Use the [Engine Wiki](wiki/README.md) for individual adapter pages. The notes
 below are technical background, not a current game-coverage matrix.
 
-[Silky](../crates/crysirror-silky/README.md) supports the reviewed Kimagure Temptation patch through the opening,
-including settings, save slots, the portrait viewer, CG gallery and scene recall.
-After the opening, the bounded MES interpreter runs the first room investigation,
-the move to the café and acquisition of the notebook. Room checkpoints preserve
-pending menu, hotspot and dialogue input.
+[Silky](../crates/crysirror-silky/README.md) supports the reviewed
+Kimagure Temptation patch (`kimaten_patch.exe`). The profile includes
+the opening, settings, slots, portrait viewer, investigations, notebook,
+nested scenarios, dynamic CG, staff playback and six ending routes.
+CrySirror checkpoints restore pending input. Permanent unlocks survive
+slot loads and restarts. CG, Scene and Music link to one another.
+Movie playback requires the corresponding assets.
 
 ## KiriKiri
 
