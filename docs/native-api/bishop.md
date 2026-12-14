@@ -237,13 +237,8 @@ registered by the loop above.
 | `lua:03e1f0` | UnlockAchievement | achievement unlock | 0x1780B0 / 0x03E1F0 `mov eax,[esp+4]; push 0` | Open（SATD-bishop-lua-native） |
 | `lua:03e210` | GetMuseumAchievementRate | museum completion rate | 0x178094 / 0x03E210 `push ebp; mov ebp,esp` | Open（SATD-bishop-lua-native） |
 | `lua:03e330` | OpenCSVDB | open a CSV database | 0x178088 / 0x03E330 `push ebp; mov ebp,esp` | Open（SATD-bishop-lua-native） |
-<<<<<<< HEAD
-| `lua:03e510` | OutputData | save write | 0x17807C / 0x03E510 `push ebp; mov ebp,esp` | pending (subset 16; the rewritten save covers it) |
-| `lua:03e680` | InputData | save read | 0x178070 / 0x03E680 `push -1; push 0x55e668` | pending (subset 16; the rewritten save covers it) |
-=======
-| `lua:03e510` | OutputData | save write | 0x17807C / 0x03E510 `push ebp; mov ebp,esp` | 已实现（子集 16 绑定；原生体未解码） |
-| `lua:03e680` | InputData | save read | 0x178070 / 0x03E680 `push -1; push 0x55e668` | 已实现（子集 16 绑定；原生体未解码） |
->>>>>>> 170efe00 (Implement Bishop OutputData/InputData native save and BSXScript game execution (07.2-07.3))
+| `lua:03e510` | OutputData | save write | 0x17807C / 0x03E510 `push ebp; mov ebp,esp` | implemented (subset-16 binding; native body not decoded) |
+| `lua:03e680` | InputData | save read | 0x178070 / 0x03E680 `push -1; push 0x55e668` | implemented (subset-16 binding; native body not decoded) |
 | `lua:03e820` | PlaySystemSE | system sound effect | 0x178060 / 0x03E820 `sub esp,0x20c; mov eax,[0x598384]` | Open（SATD-bishop-lua-native） |
 | `lua:03e8a0` | LoadExScript | load a script unit | 0x178050 / 0x03E8A0 `sub esp,0x20c; mov eax,[0x598384]` | implemented (subset-1 binding; native body not decoded) |
 | `lua:03e930` | IsHitDecisionKey | decision-key hit test | 0x17803C / 0x03E930 `call 0x48f620; call 0x430f60` | Open（SATD-bishop-lua-native） |
@@ -291,19 +286,11 @@ at RVAs 0x1782F8 and 0x178330.
 | `lua:0437a0` | CreatePlane | DIB plane create | 0x17887C / 0x0437A0 `push ebx; push ebp` | Open（SATD-bishop-lua-native） |
 | `lua:043810` | CreateFont | font object create | 0x178870 / 0x043810 `sub esp,0x210; mov eax,[0x598384]` | Open（SATD-bishop-lua-native） |
 
-<<<<<<< HEAD
-**Status.** 1 is implemented (the subset-1 binding; the native body of `lua:03e8a0` LoadExScript is not decoded), 2
-are pending (native container; the rewritten save covers them) (`lua:03e510` OutputData, `lua:03e680`
-InputData, subset row 16), 47 `Open` under `SATD-bishop-lua-native`;
-1 + 2 + 47 = 50. The `global:` rows of `API` are the same three names at the
-record program's call sites; the rows above are their native bodies.
-=======
-**Status.** 3 已实现（子集 1 的 LoadExScript 绑定、子集 16 的 OutputData /
-InputData 重写存档绑定；三个原生体未解码），47 `Open` under
-`SATD-bishop-lua-native`; 3 + 47 = 50. The `global:` rows of `API` are the same
-three names at the record program's call sites; the rows above are their
-native bodies.
->>>>>>> 170efe00 (Implement Bishop OutputData/InputData native save and BSXScript game execution (07.2-07.3))
+**Status.** 3 implemented (the subset-1 `LoadExScript` binding and the subset-16
+`OutputData` / `InputData` rewritten-save bindings; the three native bodies are
+not decoded), 47 `Open` under `SATD-bishop-lua-native`; 3 + 47 = 50. The
+`global:` rows of `API` are the same three names at the record program's call
+sites; the rows above are their native bodies.
 
 **Address space.** Every number in this subsection is a module RVA
 (VA − 0x400000). Both dumps are flat images from base 0x400000, so the same
