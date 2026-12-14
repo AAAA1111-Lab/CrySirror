@@ -41,6 +41,7 @@ pub fn adapter_registry() -> Result<AdapterRegistry> {
     crysirror_cmvs_integrated::register(&mut registry)?;
     crysirror_catsystem2::register(&mut registry)?;
     crysirror_majiro::adapter::register(&mut registry)?;
+    crysirror_silky::register(&mut registry)?;
     crysirror_qlie::adapter::register(&mut registry)?;
     crysirror_minori::register(&mut registry)?;
     crysirror_sugarpot::register(&mut registry)?;

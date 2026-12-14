@@ -2205,6 +2205,7 @@ dependencies = [
  "crysirror-script-js",
  "crysirror-siglus",
  "crysirror-siglus-integrated",
+ "crysirror-silky",
  "crysirror-softpal",
  "crysirror-srpgstudio",
  "crysirror-sugarpot",
@@ -2928,6 +2929,25 @@ dependencies = [
  "rustc-hash 2.1.3",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "crysirror-silky"
+version = "0.2.0"
+dependencies = [
+ "anyhow",
+ "crysirror-core",
+ "crysirror-puppet",
+ "crysirror-puppet-eluna",
+ "crysirror-resource",
+ "crysirror-runtime",
+ "crysirror-tasks",
+ "encoding_rs",
+ "fastrand",
+ "quick-xml 0.41.0",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
 ]
 
 [[package]]

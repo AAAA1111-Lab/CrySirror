@@ -46,6 +46,7 @@ crysirror-softpal.workspace = true
 crysirror-circus = {workspace=true,features=["runtime"]}
 crysirror-catsystem2 = {workspace=true,features=["runtime"]}
 crysirror-majiro = {workspace=true,features=["runtime"]}
+crysirror-silky.workspace = true
 crysirror-system-nnn = {workspace=true,features=["runtime"]}
 crysirror-system4 = {path="../crysirror-system4",features=["runtime"]}
 crysirror-core.workspace = true

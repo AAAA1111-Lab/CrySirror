@@ -6,6 +6,7 @@
 //! profile, and produces a typed engine resource plan. Only data is read;
 //! no native executable or external launcher script runs.
 mod majiro;
+mod silky;
 mod cocos2d;
 mod tyrano;
 mod flash;
@@ -269,6 +270,7 @@ fn detect_layout(dir: &SourcePath, explicit_exe: Option<&str>) -> Result<Plan> {
     if let Some(plan) = naughty_dog::detect(dir, &names, &name)? { return Ok(plan); }
     if let Some(plan) = system4::detect(dir, &names, &name)? { return Ok(plan); }
     if let Some(plan) = majiro::detect(dir, &names, &name)? { return Ok(plan); }
+    if let Some(plan) = silky::detect(dir, &names, &name, explicit_exe)? { return Ok(plan); }
     if let Some(plan) = cmvs::detect(dir, &names, &name)? { return Ok(plan); }
     if let Some(plan) = system_nnn::detect(dir, &names, &name)? { return Ok(plan); }
     if let Some(plan) = bgi::detect(dir,&names,&name)? {return Ok(plan);}

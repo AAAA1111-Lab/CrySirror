@@ -1,0 +1,22 @@
+[package]
+name = "crysirror-silky"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Silky MES native title controller over shared ARC and image services"
+
+[dependencies]
+anyhow.workspace = true
+crysirror-core.workspace = true
+crysirror-resource.workspace = true
+crysirror-runtime.workspace = true
+crysirror-tasks.workspace = true
+crysirror-puppet.workspace = true
+crysirror-puppet-eluna.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "0.10.9"
+fastrand = "2"
+encoding_rs = "0.8"
+quick-xml = "0.41"
