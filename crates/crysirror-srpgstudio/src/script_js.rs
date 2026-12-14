@@ -2086,7 +2086,7 @@ fn gate_values(ctx: &mut Context, client: ClientId, gate: &SaveGate) -> Result<J
     Ok(values.into())
 }
 
-fn gate_object<'a>(gate: &'a JsValue, method: &str) -> JsResult<&'a JsObject> {
+fn gate_object(gate: &JsValue, method: &str) -> JsResult<JsObject> {
     gate.as_object()
         .ok_or_else(|| js_err(format!("srpgstudio: {method} gate is not an object")))
 }
@@ -2134,7 +2134,7 @@ fn gate_map(gate: &JsValue, method: &str, ctx: &mut Context) -> JsResult<Option<
 /// `null`. The save screen's custom object is plain data.
 fn json_arg(args: &[JsValue], index: usize, ctx: &mut Context) -> Value {
     args.get(index)
-        .and_then(|value| value.to_json(ctx).ok())
+        .and_then(|value| value.to_json(ctx).ok().flatten())
         .unwrap_or(Value::Null)
 }
 
@@ -2157,7 +2157,7 @@ fn meta_value(ctx: &mut Context, key: &str) -> Option<JsValue> {
 
 fn meta_json(ctx: &mut Context, key: &str) -> Value {
     meta_value(ctx, key)
-        .and_then(|value| value.to_json(ctx).ok())
+        .and_then(|value| value.to_json(ctx).ok().flatten())
         .unwrap_or(Value::Null)
 }
 
@@ -2264,7 +2264,7 @@ fn restore_state(
         let value = ctx
             .global_object()
             .get(JsString::from("__p2a_metaSession"), ctx)?;
-        value.as_object().cloned()
+        value.as_object()
     } {
         let set_json = |meta: &JsObject, key: &str, value: &Value, ctx: &mut Context| -> JsResult<()> {
             let value = JsValue::from_json(value, ctx)
@@ -2341,7 +2341,6 @@ fn difficulty_info_object(value: &Value, ctx: &mut Context) -> JsResult<JsValue>
         match JsValue::from_json(value, ctx) {
             Ok(value) if value.is_object() => value
                 .as_object()
-                .cloned()
                 .unwrap_or_else(|| JsObject::with_object_proto(ctx.intrinsics())),
             _ => JsObject::with_object_proto(ctx.intrinsics()),
         }

@@ -2597,74 +2597,74 @@ fn srpg_session_map_info_answers_the_decoded_lists() -> anyhow::Result<()> {
     };
     let value = crysirror_srpgstudio::script_js::game_session(Some(&record), None, &mut ctx)?;
     let session = value.as_object().expect("the session object");
-    let map = call_script_method(session, "getCurrentMapInfo", &[], &mut ctx)?;
+    let map = call_script_method(&session, "getCurrentMapInfo", &[], &mut ctx)?;
     let map = map.as_object().expect("the installed map answers an object");
 
-    let description = call_script_method(map, "getDescription", &[], &mut ctx)?;
+    let description = call_script_method(&map, "getDescription", &[], &mut ctx)?;
     assert_eq!(
         description
             .as_string()
             .map(|text| text.to_std_string_escaped()),
         Some("説明".to_string())
     );
-    let background = call_script_method(map, "getFixedBackgroundImage", &[], &mut ctx)?;
+    let background = call_script_method(&map, "getFixedBackgroundImage", &[], &mut ctx)?;
     let background = background.as_object().expect("the fixed background is a handle");
-    let null = call_script_method(background, "isNullHandle", &[], &mut ctx)?;
+    let null = call_script_method(&background, "isNullHandle", &[], &mut ctx)?;
     assert_eq!(null.as_boolean(), Some(false));
 
-    let count = call_script_method(map, "getReinforcementPosCount", &[], &mut ctx)?;
+    let count = call_script_method(&map, "getReinforcementPosCount", &[], &mut ctx)?;
     assert_eq!(count.as_number(), Some(1.0));
-    let pos = call_script_method(map, "getReinforcementPos", &[JsValue::from(0.0)], &mut ctx)?;
+    let pos = call_script_method(&map, "getReinforcementPos", &[JsValue::from(0.0)], &mut ctx)?;
     let pos = pos.as_object().expect("the position object");
-    let x = call_script_method(pos, "getX", &[], &mut ctx)?;
+    let x = call_script_method(&pos, "getX", &[], &mut ctx)?;
     assert_eq!(x.as_number(), Some(3.0));
-    let pages = call_script_method(pos, "getPageCount", &[], &mut ctx)?;
+    let pages = call_script_method(&pos, "getPageCount", &[], &mut ctx)?;
     assert_eq!(pages.as_number(), Some(1.0));
-    let page = call_script_method(pos, "getPage", &[JsValue::from(0.0)], &mut ctx)?;
+    let page = call_script_method(&pos, "getPage", &[JsValue::from(0.0)], &mut ctx)?;
     let page = page.as_object().expect("the page object");
-    let direction = call_script_method(page, "getDirectionType", &[], &mut ctx)?;
+    let direction = call_script_method(&page, "getDirectionType", &[], &mut ctx)?;
     assert_eq!(direction.as_number(), Some(1.0));
 
-    let count = call_script_method(map, "getForceSortieCount", &[], &mut ctx)?;
+    let count = call_script_method(&map, "getForceSortieCount", &[], &mut ctx)?;
     assert_eq!(count.as_number(), Some(1.0));
-    let sortie = call_script_method(map, "getForceSortie", &[JsValue::from(0.0)], &mut ctx)?;
+    let sortie = call_script_method(&map, "getForceSortie", &[JsValue::from(0.0)], &mut ctx)?;
     let sortie = sortie.as_object().expect("the sortie object");
-    let number = call_script_method(sortie, "getNumber", &[], &mut ctx)?;
+    let number = call_script_method(&sortie, "getNumber", &[], &mut ctx)?;
     assert_eq!(number.as_number(), Some(2.0));
 
-    let switches = call_script_method(map, "getLocalSwitchTable", &[], &mut ctx)?;
+    let switches = call_script_method(&map, "getLocalSwitchTable", &[], &mut ctx)?;
     let switches = switches.as_object().expect("the switch list");
-    let count = call_script_method(switches, "getCount", &[], &mut ctx)?;
+    let count = call_script_method(&switches, "getCount", &[], &mut ctx)?;
     assert_eq!(count.as_number(), Some(1.0));
-    let switch = call_script_method(switches, "getData", &[JsValue::from(0.0)], &mut ctx)?;
+    let switch = call_script_method(&switches, "getData", &[JsValue::from(0.0)], &mut ctx)?;
     let switch = switch.as_object().expect("the switch object");
-    let name = call_script_method(switch, "getSwitchName", &[], &mut ctx)?;
+    let name = call_script_method(&switch, "getSwitchName", &[], &mut ctx)?;
     assert_eq!(
         name.as_string().map(|text| text.to_std_string_escaped()),
         Some("スイッチ".to_string())
     );
-    call_script_method(switch, "setSwitch", &[JsValue::from(false)], &mut ctx)?;
-    let on = call_script_method(switch, "isSwitchOn", &[], &mut ctx)?;
+    call_script_method(&switch, "setSwitch", &[JsValue::from(false)], &mut ctx)?;
+    let on = call_script_method(&switch, "isSwitchOn", &[], &mut ctx)?;
     assert_eq!(on.as_boolean(), Some(false), "setSwitch writes +0x20");
 
-    let victory = call_script_method(map, "getVictoryCondition", &[], &mut ctx)?;
+    let victory = call_script_method(&map, "getVictoryCondition", &[], &mut ctx)?;
     let victory = victory.as_object().expect("the victory list");
-    let text = call_script_method(victory, "getData", &[JsValue::from(0.0)], &mut ctx)?;
+    let text = call_script_method(&victory, "getData", &[JsValue::from(0.0)], &mut ctx)?;
     assert_eq!(
         text.as_string().map(|text| text.to_std_string_escaped()),
         Some("勝利".to_string())
     );
-    let shops = call_script_method(map, "getShopDataList", &[], &mut ctx)?;
+    let shops = call_script_method(&map, "getShopDataList", &[], &mut ctx)?;
     let shops = shops.as_object().expect("the shop list");
-    let shop = call_script_method(shops, "getData", &[JsValue::from(0.0)], &mut ctx)?;
+    let shop = call_script_method(&shops, "getData", &[JsValue::from(0.0)], &mut ctx)?;
     let shop = shop.as_object().expect("the shop object");
-    let id = call_script_method(shop, "getId", &[], &mut ctx)?;
+    let id = call_script_method(&shop, "getId", &[], &mut ctx)?;
     assert_eq!(id.as_number(), Some(0.0));
-    let aggregation = call_script_method(map, "getSortieAggregation", &[], &mut ctx)?;
+    let aggregation = call_script_method(&map, "getSortieAggregation", &[], &mut ctx)?;
     let aggregation = aggregation.as_object().expect("the aggregation object");
-    let objects = call_script_method(aggregation, "getObjectCount", &[], &mut ctx)?;
+    let objects = call_script_method(&aggregation, "getObjectCount", &[], &mut ctx)?;
     assert_eq!(objects.as_number(), Some(1.0));
-    let color = call_script_method(map, "getMapColorIndex", &[], &mut ctx)?;
+    let color = call_script_method(&map, "getMapColorIndex", &[], &mut ctx)?;
     assert_eq!(color.as_number(), Some(0.0), "no project colour table published");
     Ok(())
 }
