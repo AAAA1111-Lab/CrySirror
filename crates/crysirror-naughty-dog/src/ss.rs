@@ -99,10 +99,19 @@ pub enum ParticleRequest {
     Kill { handle: u32 },
 }
 
+/// 221188 stores a point. 222EF8 keeps re-evaluating an attachment.
+#[derive(Clone, Copy, Debug)]
+pub enum LookTarget {
+    Object { name: u32, joint: u32 },
+    Point([f32; 3]),
+}
+
 /// Engine services natives use. Names are `StringId`s.
 pub trait World {
     /// Seconds since the level started.
     fn now(&self) -> f64;
+    /// 0x97DF4: selected content region and active language channels.
+    fn is_japan(&self) -> bool { false }
     fn real_seconds(&self) -> f64 { self.now() }
     fn print(&mut self, text: &str);
     fn level_spawned(&self, level: u32) -> bool;
@@ -123,6 +132,7 @@ pub trait World {
     fn fade(&mut self, color: [f32; 3], alpha: f32, seconds: f32);
     fn camera(&mut self, name: u32, seconds: f32);
     fn named_follow_camera(&mut self,name:u32,seconds:f32){self.camera(name,seconds);}
+    fn pivot_camera(&mut self, name: u32, seconds: f32) { self.camera(name, seconds); }
     fn semi_fixed_camera(&mut self,name:u32,seconds:f32){self.camera(name,seconds);}
     fn camera_rail(&mut self,name:u32,_mode:u32,seconds:f32,_rate:f32,_duration:f32){ self.camera(name,seconds); }
     fn animated_camera(&mut self, name: u32) { self.camera(name, 0.); }
@@ -132,6 +142,8 @@ pub trait World {
     fn external_leg_contact(&mut self,_actor:u32,_enabled:bool) {}
     fn store_camera_locator(&mut self) {}
     fn suppress_cover_camera(&mut self) {}
+    fn suppress_in_place_jump(&mut self) {}
+    fn force_shorter_jumps(&mut self) {}
     fn suppress_top_ledge_grab(&mut self) {}
     fn force_hanging(&mut self) {}
     fn select_balance_spawner(&mut self,_spawner:u32) {}
@@ -195,6 +207,11 @@ pub trait World {
     /// Spawner `name`'s NPC while its process exists: `Some(dead)`.
     fn npc(&self, _name: u32) -> Option<bool> {
         None
+    }
+    /// NPC predicate 2296A8. Requires an owned player pair, not any
+    /// attack, animation, generic contact, or KO.
+    fn npc_in_melee_with_player(&self, _name: u32) -> bool {
+        false
     }
     /// Whether spawner `name`'s NPC was killed; kept after its process
     /// is gone (the spawner's flag 0x2000_0000).
@@ -315,9 +332,9 @@ pub trait World {
     fn make_inert(&mut self, _name: u32) -> bool {
         false
     }
-    /// Point `character`'s head at `(target, attach point, blend)`, or
-    /// stop (`None`).
-    fn look_at(&mut self, _character: u32, _target: Option<(u32, u32, u32)>) {}
+    /// The optional argument selects one of two independent target slots,
+    /// not an animation blend. Clearing the high slot reveals the low slot.
+    fn look_at(&mut self, _character: u32, _slot: u32, _target: Option<LookTarget>) {}
     fn set_mesh_visible(&mut self, _object: u32, _mesh: u32, _visible: bool) -> bool {
         false
     }
@@ -328,6 +345,9 @@ pub trait World {
     /// Health fraction of a breakable or rail vehicle.
     fn object_health(&self, _object: u32) -> Option<f32> {
         None
+    }
+    fn set_player_health_parameters(&mut self, _delay: f32, _rate: f32, _max: i32, _current: i32) -> bool {
+        false
     }
     /// Whole points (player component +0x24); do not round a fraction here.
     fn player_hit_points(&self) -> i32 {
@@ -401,6 +421,11 @@ pub trait World {
     /// Arc distance along spline `spline` of its point closest to `point`.
     fn spline_distance(&self, _spline: u32, _point: [f32; 3]) -> Option<f32> {
         None
+    }
+    /// 22DBC8 → 1CDFC0 writes +BC/+C0 and re-enters the skill selector.
+    /// Return false for routes not implemented by the named-event controller.
+    fn set_named_patrol(&mut self, _actor: u32, _route: u32, _start: i32) -> bool {
+        false
     }
     fn spline_length(&self, _spline: u32) -> Option<f32> {
         None
@@ -522,6 +547,10 @@ pub struct Animate {
     pub exit_mode: u32,
     /// Option 8 selects the request track (+4); zero owns the full body.
     pub track: u32,
+    /// Option 1, request +08. A signed per-clip rate; zero means hold.
+    pub rate: Option<f32>,
+    /// Option 6, request +18. 1 carries phase, 2 mirrors it on a clip change.
+    pub phase_mode: u32,
     pub blend_in: Option<f32>,
     pub blend_out: Option<f32>,
     /// Option 5: normalized initial phase, request +0x1c. Not seconds.
@@ -567,14 +596,69 @@ struct Track {
 
 #[derive(Clone)]
 enum EventArgs {
+    /// Native posts are values already, never SS tag/value pairs.
     Words(Vec<u32>),
     BoundFrame(u32),
+    Script { words: Vec<u32>, tags: Vec<u8> },
 }
 
 impl EventArgs {
+    /// BCAS20097 83DA8 -> 83430 -> 82FF0, also 854F4 (network flag).
+    /// The SS stack carries pairs. The receiving group indexes *records*
+    /// (81EEC), not the original words, and tag 4 is not itself a symbol.
+    fn from_script(raw: &[u32], network: bool) -> Self {
+        if raw.is_empty() {
+            return Self::Words(Vec::new());
+        }
+        let mut words = Vec::with_capacity(raw.len() / 2);
+        let mut tags = Vec::with_capacity(raw.len() / 2);
+        for pair in raw.chunks_exact(2) {
+            let v = pair[1];
+            let (tag, payload) = match pair[0] {
+                0 => (1, u32::from(v != 0)),
+                1 => (2, v),
+                2 | 4 => (3, v),
+                3 => (6, v),
+                // 82F9C copies a vector into a non-scalar record. Keep its
+                // place; no vector getter is implemented, never expose the
+                // caller's transient address as a symbol or bound frame.
+                5 if !network && v != 0 => (8, 0),
+                6 => (11, v),
+                _ => continue,
+            };
+            words.push(payload);
+            tags.push(tag);
+        }
+        Self::Script { words, tags }
+    }
+
+    fn scalar(&self, index: usize, getter: &str) -> Option<u32> {
+        let value = *self.words().get(index)?;
+        let Self::Script { tags, .. } = self else { return Some(value) };
+        let tag = tags[index];
+        match getter {
+            "event-arg-symbol" if tag == 3 => Some(value), // 82E4C
+            "event-arg-float" => match tag {                // 8506C
+                2 => Some((value as i32 as f32).to_bits()),
+                3 => Some((value as f32).to_bits()),
+                6 => Some(value),
+                _ => None,
+            },
+            "event-arg-int32" | "event-arg-boolean" => {  // 82C04, 83C00
+                let integer = match tag {
+                    1..=3 => value,
+                    6 => f32::from_bits(value) as i32 as u32,
+                    _ => return None,
+                };
+                Some(if getter == "event-arg-boolean" { u32::from(integer != 0) } else { integer })
+            }
+            _ => None,
+        }
+    }
+
     fn words(&self) -> &[u32] {
         match self {
-            Self::Words(words) => words,
+            Self::Words(words) | Self::Script { words, .. } => words,
             Self::BoundFrame(frame) => std::slice::from_ref(frame),
         }
     }
@@ -582,6 +666,7 @@ impl EventArgs {
     fn bound_frame(&self, index: usize) -> Option<u32> {
         match self {
             Self::BoundFrame(frame) if index == 0 => Some(*frame),
+            Self::Script { words, tags } if tags.get(index) == Some(&11) => Some(words[index]), // 84EB8
             _ => None,
         }
     }
@@ -893,6 +978,12 @@ impl Runtime {
         Ok(true)
     }
 
+    /// 23BEA4 resolves an explicit script recipient via 710C58 and
+    /// posts a zero-argument 820D0 event. Never target every nearby NPC.
+    pub(crate) fn post_patrol_arrival(&mut self, target: u32, event: u32) -> Result<bool> {
+        self.post_feature_event(target,event)
+    }
+
     /// Hint's A6368 posts one empty event to its +0xc4 callback process.
     pub(crate) fn post_native_hint_look(&mut self, owner: u32)->Result<bool>{
         self.post_feature_event(owner,0x3837_5bec)
@@ -962,9 +1053,22 @@ impl Runtime {
             for side in self.active_side_arms(at){
                 let owner=&self.inner.tasks.nodes[side.0].subnodes[side.1];
                 if !owner.level.is_empty()&&!world.level_spawned(sid(&owner.level)){self.inner.side_needs_scan=true;continue}
-                let rec=self.dc.mem.u32(owner.address+0x1c)?;
-                if rec!=0{self.dc.mem.write_u32(rec,2)?}
-                self.start_task_process(side)?;
+                // 7E6AB0 → 7E40B8. A live process/foreground shortcut
+                // cannot turn a pending join into a runnable side task.
+                match self.inner.tasks.activation(&self.dc, side)? {
+                    crate::task::Activation::Eligible => {
+                        let record = self.dc.mem.u32(owner.address + 0x1c)?;
+                        self.dc.mem.write_u32(record, 2)?;
+                        self.start_task_process(side)?;
+                    }
+                    // select_task reconstructs an already active arm
+                    // before its level becomes resident. Attach that
+                    // process once, never restart an existing owner.
+                    crate::task::Activation::Running if !self.inner.task_processes.contains_key(&side) => {
+                        self.start_task_process(side)?;
+                    }
+                    _ => {}
+                }
             }
         }
         self.inner.now = world.now();
@@ -1277,13 +1381,16 @@ impl Runtime {
 
     /// Make `at` the current task subnode. Completion is native runtime
     /// state in each subnode's +0x1c record: word 0 is 3 once complete
-    /// (`task-subnode-complete?` in `task-defines.bin`). Every subnode
-    /// ordered before `at` is marked complete, the others not.
+    /// (`task-subnode-complete?` in `task-defines.bin`). On a cold checkpoint,
+    /// include task-only effects of skipped predecessors before scheduling.
     pub fn select_task(&mut self, at: (usize, usize)) -> Result<()> {
         let continuing=self.inner.task.is_some_and(|prev|prev==at || (prev.0==at.0 && self.inner.tasks.before(prev,at)));
-        if !continuing {self.inner.side_completed.clear();self.inner.side_needs_scan=false;}
-        let parallel = self.active_side_arms(at);
         let completed = self.inner.tasks.completed_at(at);
+        if !continuing {
+            self.inner.side_completed = self.inner.tasks.restored_sides(&mut self.dc, at, &completed)?;
+            self.inner.side_needs_scan = false;
+        }
+        let parallel = self.active_side_arms(at);
         // A background script survives advancing the other arm of the fork.
         // On leaving its scope retire just its task-owned process (the
         // script-only branches selected by parallel_scripts have no callbacks).
@@ -1324,6 +1431,12 @@ impl Runtime {
         self.dc.mem.write_u32(at + 24, damage.round() as i32 as u32)?;
         self.inner.procs[p].events.push_back((EVENT_ATTACK, EventArgs::Words(vec![at]), Some(source)));
         Ok(true)
+    }
+
+    /// PPU 5DB3F8..5DB440: one type-3 actor name (+4C) broadcast
+    /// on pair start via 7CDAB0, separately from the NPC's own packet.
+    pub fn post_player_pair(&mut self, actor: u32) -> Result<usize> {
+        self.post_global_words(0x4617_6a87, &[actor], None)
     }
 
     /// The NPC death path (PPU 0x1bd7c0) broadcasts 0x80618d78 to live
@@ -1439,6 +1552,10 @@ impl Ctx<'_> {
         (1, Status::Suspend)
     }
     fn send(&mut self, event: u32, target: u32, args: Vec<u32>) -> u32 {
+        self.dispatch_event(event, target, EventArgs::Words(args))
+    }
+
+    fn dispatch_event(&mut self, event: u32, target: u32, args: EventArgs) -> u32 {
         // "self" is a receiver designator, not a globally named native
         // object. The courtyard coordinator uses it to re-arm the tracker.
         let receiver = if target == sid("self") { self.proc } else { self.inner.process(target) };
@@ -1446,15 +1563,15 @@ impl Ctx<'_> {
             // Objects without a script process (native processes such as
             // hints) get their events through the host.
             if self.inner.native_events.len() < 256 {
-                self.inner.native_events.push((target, event, args));
+                self.inner.native_events.push((target, event, args.words().to_vec()));
             }
             return 0;
         };
         if event == sid("go") {
-            self.inner.procs[p].pending_go = args.first().copied();
+            self.inner.procs[p].pending_go = args.words().first().copied();
         } else {
             let sender = self.proc.map(|q| self.inner.procs[q].name);
-            self.inner.procs[p].events.push_back((event, EventArgs::Words(args), sender));
+            self.inner.procs[p].events.push_back((event, args, sender));
         }
         1
     }
@@ -1684,8 +1801,8 @@ impl Natives for Ctx<'_> {
                 if n < 2 {
                     return ok(0);
                 }
-                let args = a[2..n.min(MAX_ARGS)].to_vec();
-                ok(self.send(a[0], a[1], args))
+                let args = EventArgs::from_script(&a[2..n.min(MAX_ARGS)], false);
+                ok(self.dispatch_event(a[0], a[1], args))
             }
             "event-arg-bound-frame" => {
                 let frame = if n == 0 { None } else {
@@ -1697,7 +1814,7 @@ impl Natives for Ctx<'_> {
             }
             "event-arg-int32" | "event-arg-float" | "event-arg-symbol" | "event-arg-boolean" => {
                 let i = a[0] as usize;
-                let v = self.proc.and_then(|p| self.inner.procs[p].groups.iter().rev().find(|g| g.kind == KIND_EVENT)).and_then(|g| g.args.words().get(i).copied());
+                let v = self.proc.and_then(|p| self.inner.procs[p].groups.iter().rev().find(|g| g.kind == KIND_EVENT)).and_then(|g| g.args.scalar(i, name));
                 ok(v.unwrap_or(0))
             }
             "spawn-script" => {
@@ -1928,12 +2045,17 @@ impl Natives for Ctx<'_> {
                 let mut options = Animate { producer: self.proc.map(|p| self.inner.procs[p].name), waited: name == "wait-animate", ..Animate::default() };
                 for k in (2..n.saturating_sub(1)).step_by(2) {
                     match a[k] {
+                        1 => {
+                            let rate = Self::arg_f(a, k + 1);
+                            if rate.is_finite() { options.rate = Some(rate); }
+                        }
                         2 => options.blend_in = Some(Self::arg_f(a, k + 1)),
                         4 => options.blend_out = Some(Self::arg_f(a, k + 1)),
                         5 => {
                             let phase = Self::arg_f(a, k + 1);
                             if phase.is_finite() { options.start_phase = phase.clamp(0., 1.); }
                         }
+                        6 => options.phase_mode = a[k + 1],
                         8 => options.track = a[k + 1],
                         9 => options.exit_mode = a[k + 1],
                         11 => options.force_loop = a[k + 1] != 0,
@@ -2191,6 +2313,8 @@ impl Natives for Ctx<'_> {
                     let mode=if n>1{a[1]}else{0};
                     if matches!(mode,crate::camera_rail::FOLLOW|crate::camera_rail::DAMPED|crate::camera_rail::TIMED) {
                         self.world.camera_rail(owner,mode,blend,if n>4{Self::arg_f(a,4)}else{1.},if n>5{Self::arg_f(a,5)}else{10.});
+                    }else if mode==crate::camera_rail::PIVOT {
+                        self.world.pivot_camera(owner, blend);
                     }else if mode==crate::camera_rail::SEMI_FIXED{ self.world.semi_fixed_camera(owner,blend); }
                     else if mode==sid("follow"){ self.world.named_follow_camera(owner,blend); }else{self.world.camera(owner,blend);}
                 }
@@ -2254,8 +2378,13 @@ impl Natives for Ctx<'_> {
             }
             "task-node-active?" => b(self.inner.task.is_some_and(|(i, _)| self.inner.tasks.nodes[i].id == a[0])),
             "task-subnode-active?" => {
-                let (Some(current), Some(at)) = (self.inner.task, self.inner.tasks.nodes.iter().enumerate().find_map(|(i, nd)| nd.subnodes.iter().position(|s| s.address == a[0]).map(|j| (i, j)))) else { return b(false) };
-                b(at == current || self.inner.task_processes.get(&at).is_some_and(|&i| self.inner.procs.get(i).is_some_and(|p| !p.dead)))
+                let Some(at) = self.inner.tasks.nodes.iter().enumerate().find_map(|(i, node)|
+                    node.subnodes.iter().position(|s| s.address == a[0]).map(|j| (i, j)))
+                    else { return b(false) };
+                // 140EFC → 7E4020: an eligible subnode is already
+                // visible to script queries before its process spawns.
+                use crate::task::Activation;
+                b(matches!(self.inner.tasks.activation(dc, at)?, Activation::Eligible | Activation::Running))
             }
             // (jump label): continue the current track at the entry
             // labelled `label` (`sub_7D4678`).
@@ -2406,6 +2535,7 @@ impl Natives for Ctx<'_> {
             "get-difficulty" => ok(self.inner.difficulty),
             // (disc? id): the `-disc` command-line id (game state +0x1DA0,
             // e.g. `e3`); unset on the retail disc.
+            "is-japan?" => b(self.world.is_japan()),
             "disc?" => b(n > 0 && self.inner.disc.is_some_and(|d| d == a[0])),
             // (is-fma): the game state's flag byte +0x1DC5.
             "is-fma" => b(self.inner.fma),
@@ -2460,6 +2590,41 @@ impl Natives for Ctx<'_> {
 #[cfg(test)]
 mod event_argument_tests {
     use super::EventArgs;
+
+    #[test]
+    fn museum_flynn_receiver_indexes_encoded_symbols_not_argv_tags() {
+        // ss-museum +1C86C -> +1564C/+1565C/+1566C; replay_nd_museum_event_payload.py.
+        let values = [0xd5c5_5b48, 0x3070_3ff1, 0xf1c8_6e47];
+        let args = EventArgs::from_script(&values.map(|v| [4, v]).concat(), false);
+        assert_eq!(args.words(), values);
+        for (i, value) in values.into_iter().enumerate() {
+            assert_eq!(args.scalar(i, "event-arg-symbol"), Some(value));
+            assert_eq!(args.bound_frame(i), None);
+        }
+        assert_eq!(args.scalar(3, "event-arg-symbol"), None);
+        assert_eq!(EventArgs::Words(vec![4, 6]).scalar(0, "event-arg-symbol"), Some(4));
+    }
+
+    #[test]
+    fn typed_event_payload_preserves_positions_conversions_and_frame_ownership() {
+        let ptr = 0x1200_0020;
+        let raw = [0, 7, 1, (-2i32) as u32, 2, ptr, 3, 1.75f32.to_bits(),
+                   4, ptr, 5, 0, 6, ptr, 5, ptr, 8, 9, 4];
+        let args = EventArgs::from_script(&raw, false);
+        assert_eq!(args.words().len(), 7);
+        assert_eq!(args.scalar(0, "event-arg-boolean"), Some(1));
+        assert_eq!(args.scalar(1, "event-arg-float"), Some((-2f32).to_bits()));
+        assert_eq!(args.scalar(1, "event-arg-symbol"), None);
+        assert_eq!(args.scalar(2, "event-arg-symbol"), Some(ptr));
+        assert_eq!(args.scalar(3, "event-arg-int32"), Some(1));
+        assert_eq!(args.scalar(4, "event-arg-symbol"), Some(ptr));
+        assert_eq!(args.bound_frame(4), None);
+        assert_eq!(args.bound_frame(5), Some(ptr));
+        assert_eq!(args.scalar(5, "event-arg-symbol"), None);
+        assert_eq!(args.scalar(6, "event-arg-int32"), None);
+        assert_eq!(args.bound_frame(6), None);
+        assert_eq!(EventArgs::from_script(&raw, true).words().len(), 6);
+    }
 
     #[test]
     fn a_scalar_with_the_same_value_as_a_locator_is_not_a_frame_argument() {

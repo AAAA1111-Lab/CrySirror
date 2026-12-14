@@ -140,7 +140,11 @@ pub fn parse_module(dc: &Dc, name: u32) -> Result<StateTable> {
             for k in 0..n {
                 let e = at + 0x24 * k;
                 let flags=m.u32(e+4)?;
-                let goal_phase=if name.starts_with("edge-") || matches!(name.as_str(),
+                let goal_phase=if name.starts_with("edge-")
+                    || (module.name == sid("anim-player") && (crate::player::ground_ledge_launch(m.u32(s + 4)?)
+                        || crate::player::short_climb_exit(m.u32(s + 4)?)
+                        || matches!(name.as_str(), "run-jump-long" | "idle-jump-long")))
+                    || matches!(name.as_str(),
                     "stiff-vine-idle" | "ledge-overhead-swing" | "ledge-jump-mid" | "1-hand-grab-hang" | "2-hand-grab" | "2-hand-grab-2") {
                     // Only supported predicates are a normalized phase interval.
                     // Don't accidentally turn an unknown physics/instance predicate into true.
@@ -181,6 +185,14 @@ pub fn parse_module(dc: &Dc, name: u32) -> Result<StateTable> {
             ] {
                 return Ok(f);
             }
+            // +438B0 / +43B28 are direct six-argument reads of the
+            // targeted flight child's clock (info+352), not rate kernels.
+            if offset == 0x38 && crate::player::ground_ledge_air(m.u32(s + 4)?) && code.as_slice() == [
+                0x16001800, 0x16011900, 0x16021a00, 0x16031b00, 0x16041c00, 0x16051d00,
+                0x18060100, 0x0c076001, 0x01060607, 0x0e060600, 0x00060600,
+            ] {
+                return Ok(f);
+            }
             let mut uses_phase = false;
             let mut constants = Vec::new();
             for w in code {
@@ -210,7 +222,10 @@ pub fn parse_module(dc: &Dc, name: u32) -> Result<StateTable> {
                         // rows. Never call them for a single-clip fallback.
                         let jump = offset == 0x38 && native == sid("player-lerp-anim-update-rate")
                             && matches!(name.as_str(), "ledge-jump-begin" | "ledge-jump-mid");
-                        uses_phase |= free_swing || ledge_strafe || outside || jump || crate::player::phase_native(native).is_some();
+                        // +42064/+42458: from-ups with lerp(instance +296/+300, phase).
+                        let short_exit = offset == 0x38 && native == sid("from-ups")
+                            && matches!(name.as_str(), "climb-short-run" | "climb-short-close-run");
+                        uses_phase |= free_swing || ledge_strafe || outside || jump || short_exit || crate::player::phase_native(native).is_some();
                     }
                     0x3f => constants.push(m.u32(statics + 4 * index)?),
                     _ => {}
@@ -221,6 +236,21 @@ pub fn parse_module(dc: &Dc, name: u32) -> Result<StateTable> {
         let (entry_phase, update_phase) = if module.name == sid("anim-player") {
             (phase_callback(0x34)?, phase_callback(0x38)?)
         } else { (0, 0) };
+        // +ABF8 has a fixed pose, but all of its +44 return paths read
+        // constant primary IDs. Request their CD records as well as the
+        // pose's. These are not candidate leaves or alternate poses.
+        if module.name == sid("anim-player") && name == "wall-rope-idle" {
+            phase_clips.push(m.u32(s + 0x14)?);
+            let selector = m.u32(s + 0x44)?;
+            if selector != 0 && m.type_of(selector)? == sid("script-lambda") {
+                let (statics, code) = crate::script::lambda_code(dc, selector)?;
+                for word in code.into_iter().filter(|w| *w >> 24 == 0x3f) {
+                    phase_clips.push(m.u32(statics + 4 * ((word >> 8) & 255))?);
+                }
+                phase_clips.sort_unstable();
+                phase_clips.dedup();
+            }
+        }
         states.push(State { address: s, entry_phase, update_phase, phase_clips, name, id: m.u32(s + 4)?, animation: m.u32(s + 0x14)?, tree: m.u32(s + 0x10)?, transitions, mirror });
     }
     let mut guard_stop=std::collections::HashMap::new();

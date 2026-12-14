@@ -96,6 +96,20 @@ pub fn actor_variant_random(s:&mut [u32;5])->u32 {
     *s=[v as u32,s[0],s[1],s[2],(v>>32)as u32];s[0]
 }
 
+/// A pre-placed ProcessRagdoll's keyframed controller, not a Soldier or
+/// a live actor being converted to a simulated ragdoll. 10A5F0 reads
+/// the clip and request flag, 10889C passes that flag to 2DC200.
+/// Only the sustained branch is handled here: 10A228 transfers a
+/// non-looping pose to physics, not to an endlessly held last frame.
+pub(crate) fn authored_ragdoll_loop(s: &crate::scene::SpawnerRecord) -> Option<u32> {
+    if s.process_type != sid("ProcessRagdoll") || s.art_group.as_deref() != Some("npc-normal-base")
+        || !s.properties.iter().any(|(key, p)| *key == 0xe130_a0cf && matches!(p,crate::ss::Property::Int(1))) {
+        return None;
+    }
+    let name = spawner_text(s, 0x711d_8d5b)?;
+    (!name.is_empty()).then(|| sid(&name))
+}
+
 impl Variants {
     pub fn parse(bytes:&[u8])->Result<Self>{
         let mut dc=Dc::default(); let module=dc.load(sid("character-variants"),bytes)?.clone();
@@ -135,16 +149,26 @@ impl Variants {
     pub fn soldier(&self,s:&crate::scene::SpawnerRecord,random:&mut [u32;5])->Option<SoldierAssembly>{
         let soldier=s.process_type==sid("Soldier");
         let security=s.process_type==sid("SecurityGuard");
-        if !soldier && !security{return None}
+        let posed = authored_ragdoll_loop(s).is_some();
+        if !soldier && !security && !posed{return None}
         let key=spawner_text(s,sid("character-variant"))?;
         let (body,parts)=self.0.get(&sid(&key))?;
         // Each class uses its own verified foreground body. The Museum guard
         // registers sec-body-med-01 and one selected head in sec-part-heads;
         // it does not wear a Soldier mesh or the entire heads package.
-        if !(soldier && matches!(body.as_str(),"sol-body-med-02"|"sol-armor-body-01")
+        if !(soldier && matches!(body.as_str(),"sol-body-med-01"|"sol-body-med-02"|"sol-armor-body-01")
+            || posed && body=="sol-body-med-01"
             || security && body=="sec-body-med-01"){return None}
         let mut sections=vec![body.clone()];sections.extend_from_slice(parts);
-        let head=spawner_text(s,0x9c05_bb08).or_else(||self.1.get(&sid(&key)).cloned())?;
+        // 10B858 → 10B460 registers the explicit birth parts when
+        // there is no inherited live owner. No speculative RNG draws.
+        let head = if posed {
+            let head = spawner_text(s,0x9c05_bb08)?;
+            if self.2.contains_key(&sid(&head)) { return None; }
+            head
+        } else {
+            spawner_text(s,0x9c05_bb08).or_else(||self.1.get(&sid(&key)).cloned())?
+        };
         let selected=if let Some(l)=self.2.get(&sid(&head)){
             if l.is_empty(){return None}l.get(actor_variant_random(random)as usize%l.len())?
         }else{&head};

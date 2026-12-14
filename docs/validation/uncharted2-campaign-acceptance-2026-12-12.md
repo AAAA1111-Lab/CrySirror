@@ -4618,3 +4618,4626 @@ release at 417.088, reach rs-jump-to-cliff-1 at 426.064 and switch
 to movie-intro-flashback-flynn at 443.312 s. Route verified,
 summit 3/3, treadmill 5/5, no treadmill reload, no missing natives
 or script errors. This is one controlled route, not visual approval.
+
+### P190 · Shared Cross and the moving side seat (audit before edit)
+
+* T20255 physical Cross (space), stick [0,0], no direction, hanging
+  on #1322:1. +17428 at ss-train-wreck.bin +2E4A4 calls
+  35DF9F5C(1,4) then goes to 3F494411. P179 +17448's side branch at
+  +2E608 uses the original projected frame with options 7, 2=.30,
+  4=.30, **no** 9 (not the mode-2 shimmy or mode-4 pipe). Same
+  324.064 s frame shows ordinary ledge-jump-begin over hanging
+  idle (.16/.84) and then drake-bench-side for 4 s. T20255 actor
+  [14.517,−8.578,.161] → T20256 [14.357,−8.666,.611], 48.56 cm.
+* P150's 66FD00 → 67000C..67005C: 2E7B88(FFFF) removes pending
+  commands, **not** the active head. In an isolated probe supplying
+  +9890 active and 2E5110(F795F9F7, +686A4) pending, the original
+  queue moves F795F9F7 to the retired area (+576), leaving active
+  2113723F, sole request C16536EE. Both the grip and +9DE8 begin
+  have 44 flags, +BC90 has 1074; in either case the old AP cannot
+  be discarded at elapsed=0. Pose and motion are both linear .30 s.
+  This alone does not order the PS3's script and gameplay jobs or
+  prove whether a simultaneous jump was still queued on console.
+* The host processes player input first, then SS; the earlier
+  animation step has already replaced the visible grip state before
+  script_animations reads it. Its existing traversal_entry paths
+  capture pipe (4) or unbound shuffle (2) only. Mode 0 with a bound
+  locator uses 100% script position in both passes even though the
+  layer changes over .30 s. This is not evidence for a different
+  locator, grip range or input.
+* 35DF9F5C is pad-button-pressed?, script-funcs.bin +60 →
+  +1F4/+5B4, calling pad-get-info (6EFFA5EC). This is one Cross
+  delivered to two paths, not two independent inputs. P179's
+  tools/replay_nd_projected_locator.py now checks the precise
+  preceding event, mask and the .30/.30 values. With the same
+  owner's ELF/HURT_PAK/CLIMB_PAK as P150, also run:
+
+```sh
+python3 tools/replay_nd_pipe_entry.py "$ELF" --player "$PLAYER_BIN" \
+  --hurt "$HURT_PAK" --rail "$CLIMB_PAK" --proto "$PROTO_PAK"
+```
+
+  Use dc1.psarc anim-player.bin and actor27 proto.pak as for P187.
+  The active-list probe seeds resolved leaves, supplied phases
+  and independent identity carriers. 2E27D0 and 2D5C80 use the real
+  references. 2E2A5C → 2E5010 → 2D6408 matches 100 sampled positions
+  to <10 µm: 20 each from two hanging phases, one launch phase
+  and two three-node cases (host .10 s and +686A4 .20 s inner fades).
+  In both overlapping cases the third target is mixed over the
+  **whole live result** of the first two, not just the heavier leaf.
+  The outer weight at 0/16/288/304 ms is 0/.053333/.96/1.
+* Since the host already performed its activation, use that active
+  result and its own pose weights, evaluated once per update, as
+  the outgoing controller. No new leap selection, activation order,
+  collision, projected locator change, duration override or decision
+  about console input priority. The old hanging launch itself
+  (including its fitted target and .10 s inner blend) is not certified
+  by these controlled probes.
+
+**P190 matched verification.** Base f838310b, release SHA-256
+`349188c98715da65089add5e744f50da9cbd12c6ce3b65538535a1bc4e6d7d5c`.
+41 scoped tests including installed cases passed. Empty-profile New Game,
+28,200 ticks × 16 ms headless without audio, exact checked-in
+`tests/data/train-wreck-first-summit-retimed.json` from P189 (under
+the engine crate). Compared with that release, the **only** different
+boundary positions at logged precision are T20256–20274. At T20256 the
+one-step displacement falls from 48.56 cm to 0.37 cm, not by freezing
+the root: the retiring launch at (14.519, −8.579, 0.164) advances into
+the moving AP. Peak over the following handoff is 9.11 cm at T20268.
+All 19 traced roots reproduce the two-controller blend within 1.3 µm
+before mm logging; positions coincide again at T20275. The window
+(332.592 s), pre-slide (413.088), release (417.088), cliff trigger
+(426.064) and Flynn movie (443.312) are unchanged. Summit 3/3,
+treadmill 5/5, no treadmill reload, route verifier true, no script
+errors or missing natives. This measures root continuity and subsequent
+progression, not visual, hand, foot or whole-chapter parity.
+
+### P191 · Positive mode-2 entries are still AP handoffs (audit before edit)
+
+BCAS20097, the same empty-profile retimed New Game. Three **separate**
+transitions, not the same anomaly moving between frames. The ordinary
+spawner call is 14BF58/14C138, not P190's 14BBC4 projection.
+
+| P190 boundary (16 ms, position trace at mm precision) | ss-train-wreck.bin | outgoing primary → full body, explicit seconds |
+|---|---|---|
+| T10717 (171.440 s), 80.25 cm | +13C68 / +1F9CC animate shift-01-drake, origin-position-1 | +16700 → +16868, 0.30/0.30 |
+| T11677 (186.800), 34.15 cm | +1A228 / +39E88 wait-animate hurt-dyno-jump, ap-ref-train-car-1 | +16820 → +9890 → +9DE8, 0.20/0.30 |
+| T20789 (332.592), 89.8 cm | +19AE8 / +38714 wait-animate drake-bench-window, same bound AP | +9BA8, 0.30/0.30 |
+
+* Script time names the controller update; boundary is the displayed
+  sample after it. The SS command decoder now checks register moves,
+  arguments (7 frame, 9=2, 2 and 4) and call arities. Second shared
+  Cross at +1A218/+39E44 calls 35DF9F5C(1,4), goes to 299758D9,
+  +3264 → +73EC → +A07C → +D22C → +1211C → +1A228. The host launch
+  was braced (#1292:94 → :95), not the hanging side seat.
+* 7C0FB8 defaults +12 and +20 to zero, +16 to FLT_MAX. In all
+  three requests +16 is omitted, so 670028 → 7BFA10 again takes
+  +12. With 2E7B88/2E7C38, the supplied pending jump is retired
+  without destroying the active primary; .20 enters as type 1 for
+  both motion and pose. The +BC90 target and states above (1074,
+  46, 44 and 04) all have bit 4: 2D6408 → 2D60F8. A non-AP run
+  (+9188, flags zero, 2D5F04) is **not** that case.
+* Re-run the two P190 probes with the same arguments including --hurt.
+  2E27D0, 2D5C80, 2E2A5C, 2E5010, 2D6408 with installed channels
+  match another 82 positions (<10 µm) including the case that
+  still has three predecessors: mirrored terminal at phase 1,
+  +B7BA8 type 4 .4 s, supplied short launch, then the directed
+  action. 14 samples each with no launch, host .10 launch and
+  installed .20 type-2 edge. Pull-up and first shift each have
+  20 samples, the latter with the +B70F8 .20 type-2 transition
+  in flight. Supplied phases, leaves and identity owners isolate
+  weighting, not a measurement of a console actor or bindings.
+* CrySirror already evaluates each live root in play (including
+  follow_grip on #1324:0). Only the unbound shuffle, pipe and
+  P190 hanging jump could carry them into a directed action.
+  Extend the shared per-tick sample to the identified active stacks;
+  never carry over an old camera-adjusted value or reuse a different
+  controller's motion. This does not certify underlying launch fits,
+  vertical timing, the moving support's sampling order or IK.
+* The much larger steps at +23C3C (shift-03-drake) and +35EFC
+  (drake-fall) have no explicit entry time. They are not evidence
+  of a missing positive script fade. Keep them separate. Do not
+  infer a new blend value from observed travel.
+
+**P191 matched verification.** Base f838310b, private desktop release
+SHA-256 dd6120e369aa51f4563e2cb3c36bb81557143062f0bf3d094ae70c6b5d6db511.
+42 focused tests passed, including installed-data paths. Same empty
+profile New Game, 28,200 ticks at 16 ms, no audio, no video capture,
+same retimed input as P190. At mm precision these are the **only**
+changed root samples relative to P190:
+
+| Entry | Changed boundaries | First step before → after | Largest step through return | First identical again |
+| --- | --- | --- | --- | --- |
+| First shift | 10717–10735 | 80.25 → 2.52 cm | 10.86 cm | 10736 |
+| Braced jump | 11677–11689 | 34.15 → 0.62 cm | 3.11 cm | 11690 |
+| Pull through window | 20789–20807 | 89.82 → 2.45 cm | 10.91 cm | 20808 |
+
+All 51 raw traced roots agree with the interpolated old and new
+targets within 1.5 µm. The T20256 seat entry stays at 0.37 cm.
+Pre-slide 413.088 s, release 417.088, cliff region 426.064 and Flynn
+movie 443.312 remain reached. Summit 3/3 and treadmill 5/5, route
+verifier true, no treadmill reload, no script errors or missing
+natives. This is not an acceptance of the underlying controller,
+rendered body placement, uninterrupted manual play or PS3 parity.
+
+### P192 · Ground run to directed action (audit before edit)
+
+* P190, same retimed profile and 16 ms clock. Unlike the hanging
+  cases, at 413.088 s the player is already in run since 410.640 and
+  the earlier action has released at 412.272. The ordinary walk took
+  (14.422, 4.886, 3.038) to (14.421, 4.886, 3.009) at T25819,
+  with a floor hit at 4.891 on car #1284. The region launches a new
+  camera and three simultaneous actions. The very next boundary
+  (15.225, 4.916, 3.238) is an **82.81 cm** step to the full new AP.
+  Not a new grip, distinct from the later zero-entry cliff action.
+* Installed fg +A550 `regionshape-3578` and +1AB00
+  `train-car-a-pos-1` both parent to +191C0 (car A, not B).
+  ss-train-wreck +146D8 → +22E74 calls wait-animate on the player
+  with the spawner locator in 7, .30 in 2 and 4, no 9. Thus mode 0,
+  14BF58 bound frame, and the same 670028/7BFA10 .30 motion as pose.
+  Re-run both P190 owner-supplied data commands. The extra call and
+  parent checks are in replay_nd_projected_locator.py.
+* BCAS20097 52AE9C uses actor +90h, layer 7339D08C. The old node is
+  anim-player.bin +9188 (`run`, flags 0), **not** a second AP.
+  2E7FC8 clears prior deltas via 2E27D0. 2E4318 → 2E1778 samples the
+  previous and current phases. 2D6408 → 2D5F04 → 2E2840 reads
+  align (76655CC5); 1CF54 composes this relative motion in the
+  actor's axes. +BC90 is still 1074 → 2D60F8. E5A28 blends the
+  resulting world targets. 2D6B60 returns the local difference,
+  not a second absolute displacement to apply to the moved actor.
+* replay_nd_pipe_entry.py supplies the resolved leaf from
+  anim-proto-hurt.pak +97358 and directed clip from
+  anim-train-wreck-climb.pak +1BDAF8. At phases 0, .425 and .84
+  feed one nonzero heading back through 20 consecutive steps each.
+  Check the original walk delta against independent 2EB898 channel
+  samples, then the world target and the controller's local result
+  (<2 µm) and shortest yaw arc (<0.4 µrad). These controls bypass
+  resource validation and marker dispatch. The old leaf advances
+  2.24–4.99 cm over these inputs, **not** a constant 1.85 m/s. They
+  do not resolve full live graph selection, carrier time, unmodified
+  retail phase, contact correction, body presentation or camera.
+* The host has the sampled align pair in player::Animator::root, but
+  adapter::script_animations and the pre-SS camera pass ignore it
+  in this transition. Use just this pure old motion at the current
+  carried actor before the ordinary walk. Do not add it to that step,
+  replace unrelated collision, change normal locomotion, snap any
+  transform to match a trace, or override the destination lifetime.
+
+**Independent camera control (P193 audit).** No gameplay adjustment
+to either zero-entry action. +14968 → +23A60 and +19078 → +35D74
+request camera-enable(self, animated, 0, …) next to the corresponding
+wait-animate +23C3C and +35EFC on origin-position-1. Compare 14C908,
+356770 and ss.rs::camera-enable → Stage::animated_camera. The brief
+“camera release None” log by itself says nothing about the final
+shot. The stage logger filtered out “animated camera owner”.
+In actor27 anim-train-wreck-climb.pak, +1BDEB8 and +1BE378 both
+contain 306C3455 and EB87513F. With identity custom frame, zero phase
+and one +BC90 primary installed as in the P190 fixture, 2D5C80 and
+2D6408 yield (16.13816, −1.40345, 0.07058) and
+(13.23477, 4.72185, −1.93327). These match P190 T23267 and T26631
+at the logged precision. 2EB898 camera samples composed via 1CF54
+at those roots predict eyes (22.44055, −6.53201, 1.44473) and
+(4.37921, 6.15393, −6.53372), both with 35 mm channels. This does
+not give the last interactive root, live frame timing or display.
+Use optional ND_TRACE_DIRECTED_CAMERA=1 to compare actual controller,
+action producer and the submitted view to CameraClip::shot_at on
+entry. It does not install a camera or run an extra update.
+
+**P192 matched result.** On f838310b plus local changes the debug and
+release scoped runtime suites each pass 44 tests. Both isolated probes
+above reproduce the pre-edit output. Private desktop release
+1831eababe0c99bf35013c1f6e85951aba41359ebfb3df8aeb52511b0973d272,
+fresh New Game, 28,200 silent headless updates at 16 ms, same
+train-wreck-first-summit-retimed.json and guards as P191. At T25820
+the first world step is 3.206 cm instead of 82.808 cm. At elapsed
+zero the prior target (14.42042, 4.88594, 3.00614) wins; at +16 ms
+its own advancing target (14.41637, 4.88594, 2.97427) is mixed
+with (15.22545, 4.91574, 3.23809). The 19 sampled roots match the
+two-source calculation within 0.8 µm at trace precision. The largest
+single step here is 12.606 cm at T25825, not a hard cap. The rounded
+boundary samples differ from P191 over T25820–25838 and first rejoin
+at T25839. Control release is still at 417.088 s, but subsequent
+movement is **not** identical. While the directed action still owns
+the root, the underlying proposed walk first differs at T25862
+(0.027 mm). T26070 starts the release step at the same (15.798287,
+4.4543843, 3.9983788) but finishes 0.0043 mm apart. Following
+treadmill steps diverge up to 0.2114 m at T26598. The cliff trigger
+moves 426.064 → 426.096 s and the Flynn movie task 443.312 → 443.344 s
+(+2 ticks). Do not infer why the console would choose either timing.
+Summit 3/3, roof playable, treadmill 5/5, no treadmill reload, no
+missing natives or script errors; route verifier true, not parity.
+
+**P193 matched camera controls, no gameplay edit.** At both +16 and
++32 ms the directed-camera owner equals the action producer for
+shift-03-drake (372.240) and drake-fall (426.096). At those same
+phases, supply the resolved leaves to 2D5C80/2D6408 and compose
+2EB898 channel 306C3455 via 1CF54 as above. The four unmodified
+clip eyes in the host match within 0.005 mm and forward vector norm
+error 0.000001. They are not necessarily the submitted view.
+At 372.256 / 372.272 the submitted eye differs by 24.66 / 24.51 mm.
+CameraAnimation 27F169E6 began 335.472. For the 40 s loop in
+camera-train-wreck.pak +561F8, sample the original channel at
+phase (now − 335.472) / 40, project its translation change into
+the first sample's frame and apply the shot axes as in animate_camera.
+The offset accounts for both eye differences within 0.001 mm.
+The next wait-animate (+149C8 → +23CAC, no positive entry) cuts
+the shot too: old 3.296 and new 0 s roots (17.765, −2.946, 0.271)
+and (18.050, −2.971, 0.267) reproduce T23473/4 in the single-node
+probe. The old 3.300 s terminal differs from the incoming root too.
+At 426.112 / 426.128 the final eye is 28.97 / 23.39 mm from the
+clip; 7454338C alone as a full-strength offset does not explain it.
+Do not change the blend, suppress the modifier, or call this a missing
+camera simply because the immediately prior rail was released.
+Neither the retail final composite nor the display has been verified.
+
+### P194 · Injured pull-up, knee → top (audit before edit)
+
+* On the retimed New Game route the first three interactive rises keep
+  their grip owner, edge and arc position. P191 boundaries: T18209
+  (#1292:117, run) moves 21.34 cm, T24373 (#1314:10, idle) 20.63 cm and
+  T24892 (#1292:198, run) 21.48 cm. The pose already shows 92/8 or
+  84/16 old/new plus a partial or additive overlay. In contrast the
+  root goes straight from the terminal knee to the unweighted incoming
+  target. At T25643 (#1284:7) the same state names are visible but
+  drake-climb-stumble already owns the actor. Keep it as a control.
+* BCAS20097 anim-player.bin +9BF0, +9CC8, +9D10 have AP bit 4. Exit
+  edges +6AF4C and +6AF70 request idle/run with .10/.20 s and motion
+  -1. +215C0 selects the injured knee leaf, 53FEE7FD (hurt +96558,
+  1.7 s). With the injured unarmed instance +216FC and +21898 take
+  the original selectors (158288) and left branches past five/seven
+  overlays: 2E149C skips the other AP when byte +9 has bit 2 set.
+  This resolves +13F1A4/+13F238 to the knee-to-idle/run leaves in
+  proto.pak (+7CFA10, +7CFA90).
+* Reproduce: python3 tools/replay_nd_pullup.py EBOOT.elf
+  anim-player.bin anim-proto-hurt.pak proto.pak (owner files).
+  In addition to the 44 earlier isolated samples, supply a common
+  moving grip frame, the terminal old pose and the above transitions
+  to 2E2A5C → 2D5C80 → 2D6408: 22 samples at 16 ms including both
+  endpoints. First run target (0.00396136, 0, 0.15351644), idle
+  (0.01209002, 0, 0.14005473), instead of full incoming. These are
+  local points in a supplied frame. This is not a live console trace,
+  proof of the original timing of the request, a hand/foot solve or
+  evidence for other movement sets.
+* CrySirror player::Controller already requests the installed edges
+  and advances the pose. But clip_infos discarded those three live
+  references; the Mode::Climb caller admitted only ledge-climb-up,
+  so follow_grip used only the new root. Limit the existing shared
+  grip solve to the audited terminal injured pair outside script
+  ownership. Do not alter animation clocks, selection, carry or floor.
+
+**P194 pre-integration correction.** The installed fixture initially
+omitted both top-state trees from its wanted set, leaving only an
+additive incoming track. More importantly Animator::present marked
+the outgoing 1.816 s knee as looping despite its installed ANIM flags
+being zero. Run the same resolved fixture through the non-head
+2E4318 update (marker delivery bypassed) for all 18 still-weighted
+outgoing ticks. The phase stays 1, the AP stays at the terminal key.
+Keep this one-shot non-looping in presentation too, without changing
+the controller's exit clock. Include the complete top-state leaves in
+the installed test rather than weakening the two-full-layer check.
+
+### P194 results and P193 camera cross-check
+
+* Private release `82b59a10aaaa4d2afb07d0b71476fdae7139212ac1bf7ce4065e442886cdc2a5`
+  on f838310b + local changes. 44 targeted checks passed in each of
+  debug/release including installed data. Same fresh New Game, 28,200
+  ticks, 16 ms, headless/no audio, same retimed fixture SHA-256
+  `4b62a3bf6381d3dc819692ff70e646106d20f0b96be09cf9d35b86ff9dbf7041`.
+  Relative to P192 only T18209–20, T24373–78 and T24892–24903
+  change in sampled root/grip traces (30 ticks; same event sequence,
+  12,119 grip samples). First steps in cm, full precision root trace:
+  21.32 → 1.58 (peak 4.99), 20.57 → 3.31 (3.31), 21.46 → 1.73 (4.87).
+  Incoming AP residuals at the first two ticks drop from 131–199 mm
+  to 0.13–1.53 mm. Grip IDs/arc coordinates unchanged. The scripted
+  fourth boundary at T25643 stays identical, not a new AP solve.
+  Summit 3/3, roof and treadmill 5/5, no checkpoint reload, missing
+  native or script error. Cliff trigger 426.096 s, Flynn 443.344 s.
+  This does not certify all visuals, IK or the following chapter.
+* P193 control: at 426.112/426.128 s both camera shake contributors
+  matter. 27F169E6 (camera-train-wreck-exterior-small, 335.472,
+  40 s period) and 7454338C (417.104, 190/30 s) correspond to
+  +16568 → +2ADC8 and +14768 → +2315C. The +35F38 single-argument
+  disable is ignored at 1422E0. Using both from camera-train-wreck.pak
+  +561F8/+561B8 explains the host eye's 28.97/23.39 mm difference
+  from raw within 0.0005 mm; forward/up residuals below 1e-6. Not a
+  live original camera composite. No camera change.
+* A different 26.86 cm rise at T25010→11 is on foot, not the knee
+  transition: owner 1292:1 → 0, highest hit 1333 (PAT16) Y=1.33521 →
+  108 (PAT13) Y=1.60383. Initial overlaps at 108/115 prevent the
+  isolated 540DD0 three-radius fixture from proving the original
+  collision recovery. Do not modify the floor or masks by inference.
+
+### P195 · Targeted ascent: air target versus first supported grip (pre-edit)
+
+* P194 on the same route: #1331:2 and #1324:0 acquire a grip at
+  T18608/T20726. Local (Y,Z) is approximately (−1.733,0), then
+  (−1.777,−0.198) one tick later on the same edge and arc. First
+  visible catch leaf in the log is the braced injured one. Controls
+  T24561 #1292:198 and T25195 #1284:139 remain braced. In all four
+  cases the close/far midjump leaf starts .256 s before the request,
+  past its 6/30 s last key. These are CrySirror timestamps.
+* Original BCAS20097 D813B8 / D81488: +10 6D46F0 → +A8 6D4B40
+  supplies B52BD0 (jump-up-2-75m) at +292 for both midjumps. +0
+  6CA598 checks the state through 6EFD38, +B0 6DAAAC → 6F1DF8
+  resolves that nominal AP. 2E95C8 with a supplied matching bank and
+  the raw proto.pak +7E4FD0 channel resolves the target (0,−1.75,
+  −.17), both mirrors. No matching SID found in anim-sets.bin. A
+  live actor-specific alias is not ruled out. This target is not
+  the final pose selected at the grip.
+* +B4 6CFC70 → 6CFB50 → 6CF7C8 → 6CF870/58DBC0 publishes the two-foot
+  result to instance +36 **before** pending AP 2E4B5C and 4FD72C.
+  Message D720C → 4FCE28 → 2E7C38 requests 4B4985BE ledge-grab-climb
+  at zero, pose .30, motion .20, kind 1. Ladder bit 5 is handled by
+  6CFC70 separately. anim-player.bin +13808 (flag 4) → +43C9C
+  with 158288, movement 11/14 unarmed: 0/2 = A5660B5E
+  jump-up-2-75m-hurt (hurt +964D8), 1 = 190CCF8A
+  jump-up-2-75m^ledge-hang (proto +7E4F50).
+* Run `python3 tools/replay_nd_ground_ledge_catch.py EBOOT.elf anim-player.bin anim-proto-hurt.pak proto.pak`
+  with owner files. Isolated PPU: supplied foot fractions and midjump,
+  three requests, six installed selections, two nominal aims, 4 × 20
+  raw clip samples. 2E4318 holds the terminal non-AP outgoing pose
+  (zero delta). 2E2A5C/2E27D0/2D5C80/2D6408 then blend the previous
+  actor towards the live inverse incoming AP by min(t/.20,1) each
+  update, not the pose weight min(t/.30,1). First 16 ms: hanging
+  (−1.75108,−.17232), braced (−1.74864,−.1564). Motion reaches one
+  at tick 13, outgoing pose retires at tick 19.
+* Host Controller::ground_ledge_catch_root had evaluated the future
+  graph without +36 for the air target. Adapter asked grip_support
+  only after acquisition, a tick too late. Controller::step requested
+  .10 and follow_grip snapped to a single full-strength root. Correct
+  the endpoint, publish the existing feet result in time and limit
+  the audited blend to the terminal full-body pair, outside script
+  control. Do not change trajectory timing or collision in this step.
+* Separate timing evidence: 6DAAAC → 6D860C, D81108 +28 6D7A54 and
+  +10 6EEA44 for four endpoint pairs × seven engine ticks gives linear
+  targets over max(.25,−.20 × rise,horizontal/8.9) seconds; expiration
+  is strict (75/300 false, 76/300 true for .25). That alone does not
+  prove the delivered actor position: audit 6CC2C0 and downstream
+  movement before replacing the host fit. No whole-game PS3 trace.
+
+### P195 results
+
+* Private release `4fb3ce42452252efefeb7477144844a89ce740ad41a11c3deb1b40622fbe6aa0`
+  on f838310b plus local work. 44 targeted tests passed in each of
+  debug and release, including installed-data cases. Headless, no
+  audio, 16 ms, fresh New Game, same retimed fixture as P194. The
+  adapter source hashes were unchanged across the run. Independent
+  scene/GPU edits in the shared checkout mean this build is **not**
+  a controlled presentation benchmark.
+* #1331:2 at T18608 and #1324:0 at T20726 now select the hanging
+  catch on acquisition. Their next steps shrink from 20.29/20.25 to
+  0.59/0.58 cm, with peaks 1.86/1.87 cm over the next 19 intervals.
+  First two local root residuals vs the isolated PPU target are
+  2.11/2.86 and 1.33/1.82 mm respectively. The two supported
+  controls still use the braced leaf: T24561/T25195 peak steps
+  **increase** from 1.68/1.79 to 3.59/3.58 cm but errors vs the
+  reference drop from 134–157 mm to 0.27–0.88 mm. No claim of a
+  uniform reduction of speed or of visual acceptance.
+* 28,200 ticks, identical 12,119 grip ownership records, matched
+  route events and unchanged rounded positions from T25306 through
+  the end. Summit 3/3, roof, treadmill 5/5, no treadmill checkpoint
+  reload, missing native or script error. Cliff trigger 426.096 s,
+  Flynn 443.344 s. This does not validate launch or flight timing.
+
+### P196 · Targeted ascent: flight controller and previous node (pre-edit)
+
+* P195 still fits launch plus midjump ANIM displacement to a live target
+  using the midjump's Y travel as a weight. It ends on the sum of the
+  inclusive clip durations and rolls the outgoing pose forward. Neither
+  the translation nor the midjump clock follows that path in the ELF.
+* BCAS20097 6CB9AC saves the source parent at +176. 6D46F0 → 6D4B40
+  records the expected midjump SID at +300. 6CA3A0(initial) → 6CC358,
+  6EFD80 clears info+352 even with stale input. 6CA598 reads the
+  actual primary head (6EFD38 → 2E77B0); only then does 6DAAAC call
+  F39E0, 29BF0 and 6D860C to capture the actor in its source frame and
+  the nominal AP in its target frame. It records the start tick and
+  computes duration **once**, not from either clip.
+* On update, 6CA3A0 → 6CC358 → 6F0510 queries elapsed 300 Hz time.
+  6D7A54 → 29B6C resolves both points each update, then linearly
+  interpolates in world space. 6CC2C0 → 54317C, 54660C → 54262C →
+  540BC4 → F4B30 → 29AF4 delivers that position before 6EEA44 and
+  6CFC70. 6EFD80 writes the same phase read directly by anim-player.bin
+  +438B0/+43B28 (code +AACC8/+AAF60). The host callback allowlist
+  excluded both because they contain no native call.
+* Extended the P195 probe, same command and files. Supplied active heads,
+  resolved bank, two independently moving parents: the real 6CA598
+  update and 158288 match at 18 times for each variant including
+  +75 vs +77. Orientation (6CC3E0), scene collision (545C38), message
+  side effects and further postprocessing are outside this fixture.
+* Important counterexample: a shared-info fixture moving the outgoing
+  phase from .96 to 1 on arrival advances by 4 cm up and 9.19/3.54 cm
+  forward. That is **not** the normal main layer. 46578C sets r8=1
+  → 2D3E2C → 2E7218 → 2E40C8 allocates per-node +248; 2E7FC8 resolves
+  requests then 2E3048 refreshes **only** the head. With two snapshots
+  and linked nodes, +352 changes to 1 but 2E4318 sees the predecessor
+  held at .96 (or 1, control), no outgoing delta. 2D6408 matches the
+  P195 recurrence for both clocks, both distances, both grips, 20
+  updates each, without manually writing either output phase.
+* Scope: observe the real midjump head, deliver the sampled position
+  before the AP mix, use the installed clock and preserve the outgoing
+  sample. No change here to launch-state eligibility, start selection,
+  launch alignment, actor yaw, masks or late physics. This is isolated
+  original-program evidence, not a simultaneous PS3 scene capture.
+
+### P196 results
+
+* Private release SHA-256
+  `cb8083858934eba0da7b6e526e4313ffed22d298e516c780c88fc8cd23f480da`,
+  45 selected debug + 45 release tests passed. A separate build replaced
+  the public executable while this build waited for the shared object
+  cache. Checked the source, private executable and track independently;
+  the public binary was **not** used as either side of this comparison.
+* P195 → P196, identical retimed input, fresh New Game. No rounded actor
+  position change before T18592. Same launches at T18576, 20698, 24529
+  and 25163, same midjump IDs at T18592, 20710, 24545 and 25179. D81108
+  begins on the following update at +0 ticks in each case. Duration .25 s,
+  phase .96 at +72, finished at +77. All four reach the same handles
+  (1331:2, 1324:0, 1292:198 and 1284:139) one frame later at T18609,
+  20727, 24562, 25196. Before acquisition, the largest difference between
+  the logged flight point and the actor position rounded to mm is .81 mm.
+* Maximum single step, midjump through contact, from the rounded world
+  samples: 24.52 → 16.30, 8.56 → 7.37, 12.25 → 8.71, 11.28 → 8.73 cm.
+  The **last** steps onto the handles increased to 9.53, 4.32, 6.33,
+  5.90 cm since the preceding sample was at .96 rather than 1. Neither
+  these measurements nor the isolated clock prove visual parity.
+  The independent floor-height change is still present: T25011→12 is
+  now a 27.35 cm rise from 1292:1 to 1292:0 before the fourth approach.
+* 28,200 updates at 16 ms through the same retimed track, route and
+  window pass, summit 3/3, roof playable, treadmill 5/5, no treadmill
+  reload, missing native or script error. Ordered player state names
+  unchanged. Cliff region 426.096 → 426.176 s and Flynn movie
+  443.344 → 443.424 s. This does not establish full Chapter 1 parity.
+
+### P197 · Grounded ascent: launch head → midjump (pre-edit)
+
+* BCAS20097 6D46F0 → 6D4B40 → 6CBB68, 4FCE28: in the ordinary ground
+  case the main layer receives phase 0, pose and motion .15 s, type 1.
+  A distance strictly below 1.5 m selects the close path; the selected
+  +300 midjump is verified before 6CA3A0. With supplied actor +576,
+  a vector length above 2 or a current climb-short-run or
+  climb-short-close-run selects run. A generic run state at zero speed
+  **does not**. CrySirror currently uses horizontal measured speed or
+  run. That discrepancy is distinct from timing; +576 is movement
+  control data (e.g. 5430A4 and 54317C write actor+512+64), not
+  necessarily the post-contact displacement measured by the host.
+  Do not reinterpret it here or infer the rare override and corner paths.
+* Extended the same four-file replay_nd_ground_ledge_catch.py probe:
+  36 ordinary requests (overrides disabled, message side effects omitted),
+  4 loaded launch states × 3 update rates. The existing P196 oracle
+  outputs are unchanged. 2E265C / 2E06E0 resolve idle/run as 7/30 and
+  5/30 s (not the host's 8/30 and 6/30). anim-player.bin +13658,
+  +136A0, +13730, +13778 use +AABF4, +AAC5C, +AAE8C, +AAEF4. The
+  original predicate 2E3A50 rejects .899 and accepts .9. The former
+  host only parsed that interval for other actions.
+* Link an actual source head and spare node, AP channels, relocated
+  state lambdas and a two-state bank fixture. Run 2E7FC8 → 2E6C58 →
+  2E67C0 → 2E3610 → 2E4318, suppressing animation events. At 16 ms
+  installation occurs 14/10 updates after entry at .96 (P196: 16/12).
+  At 60 Hz, 13/9. Pre-tick transitions advance the new type-2 .10 s
+  weight immediately (at 16 ms: .068608, .241664, .470016 …), not
+  linearly. At 30 Hz the prior head reaches 1 from below .9 on update
+  6/4; the new weight is then zero until the following update. Indices
+  begin with the launch update at 0. The outgoing nonlooping leaf stays
+  on the final key. The incoming mirror is set; its clock follows
+  info +352, not the outgoing weight.
+* Scope: use the loaded gate and period, ordinary entry fade and typed
+  transition, with both timing orders covered in the installed-disc
+  regression. Retain the P196 flight controller. Does not validate
+  pre-flight physical displacement, foot casts or actor selection in a
+  live PS3 frame.
+
+
+### P197 results
+
+* 45 selected tests in both debug and release. Installed controller
+  replay above: 36 requests, 12 successor checks. Private release
+  8faa9264e142c7a0e483e6e28a9c851f4db4cbe4da7b7ff5fbfd167e25489e22,
+  base f838310b plus local changes. Discarded an interrupted run.
+  Reran from an empty profile, no audio, headless 16 ms ticks, 28,200
+  updates using tests/data/train-wreck-first-summit-retimed.json
+  (4b62a3bf…, unchanged), not a checkpoint start.
+* Entry ticks 18576/20698/24529/25163 on 1331:2, 1324:0, 1292:198
+  and 1284:139 stay put. Midjump/grip ticks P196 → P197:
+  18592/18609 → 18590/18607, 20710/20727 → 20708/20725,
+  24545/24562 → 24543/24560, 25179/25196 → 25177/25194.
+  No reordered player states. Window and roof pass, summit 3/3,
+  treadmill 5/5 without reload, 443.248 s handoff to
+  movie-intro-flashback-flynn. No script errors or missing natives.
+  The independent rise at T25010 is still present, not fixed by timing.
+
+### P198 · Existing ground movement: stationary contacts (audit before edit)
+
+* T24996–25010 of that run is controlled movement, state run (+9188)
+  with walk-hurt-long, not the preceding ledge action. At T25010,
+  controller [14.8676605,1.3351302,4.946461] steps to
+  XZ [14.841025,4.9545083]. Highest surface jumps to 1.6038351 m
+  from group 1 to group 0 on the same entity 1292. The contact trace
+  uses the query's rigid frame before the script animation update.
+* The owner's train-wreck-car-b foreground collision has distinct
+  registered shapes. File +3FE30, body +3FFA0, list +401C0: child 7
+  (+402A0) points to the .02 m convex +40CC0 (PAT 13 hex), not two
+  different planes #108 and #115. #47–48 are another convex +40760.
+  +1A330 is a mesh tree including mesh triangle 961 (#1333, PAT 16
+  hex). Reconstructing the two groups in the recorded query frame
+  with the bind translation (−.01318367,0,.00143123) reproduced 96/96
+  reported local-neighborhood triangles within 2.1 µm at T25010.
+* Retail controller callback at D7D4B8+8 is 63B840. The ordinary run
+  branch (+236=1 with sufficient weight, actor handler byte +4=1)
+  reaches 546230 → 546174 → 545F7C. All eight direct constructors
+  found at 63CAD0…640770 write 1. 545FC4 calls 544E18 before the
+  separate 5432C8 and 545C38 corrections, so this is not by itself
+  the final foot position. 541D5C initializes radius .5; 530188
+  selects player+6664 dispatch D72AC8+100 → 5305CC → 5409FC
+  (normally retain current), 530CA8 resets .5. Other overrides
+  include MoveCarryNpc +.75 at 636270, MoveShield .70 at 649444,
+  both restore .5; the separate parent-registration probe .4 is not
+  sufficient evidence of this movement radius.
+* 543A58 stationary pair: 3AA938 flags A2, two collectors of five
+  starts, 3AB7D8 mask 1A. Subsequent motion uses 82, DA.
+  3E3BEC defaults layer 3. 3E4708 writes body filter +2C.
+  Ownership and masks matter: on the SPU 21B0 → 4A00, isolated
+  8001001A and a different owner 00020013 accept, same-owner
+  00010013 or layer 2 reject. 8401001A vs 04020013 rejects.
+  These are controls, not live RSX/PS3 world IDs.
+* Job identity from executable, not filename: 2559C → 25698/2569C,
+  8D4D90/8D5E3C (table +1312), 8D6058–8D608C → AB8D54,
+  descriptor DD1C48 points to C8BA00 length 135C0
+  (f98bb3f501b67816a2384bd3c4fa86e1064f98cf4953e7aa6366c56fbdd695ac).
+  3C6368 → AB1270. SPU addresses here relative to the job image:
+  3D88 generic pair dispatch, 3FD8 → 8AC0, type 1 vs type 6.
+  Isolated replay uses caller-provided local vertices in original
+  order, original radii, identity body frame and direct cache access
+  instead of DMA. Capture initial contact at 4234 only, not a
+  complete broadphase or later sweep. SPU arithmetic is approximate.
+* 3A7D40 → 3C5298 clamps the time to zero but 3ABA04 can still
+  retrieve signed distance. In the 5443E0 Move path of 543A58, the
+  strongest correction wins, not the first triangle at t=0. Reject
+  downward correction, preserve lateral motion. Supplying those
+  records to the actual PPU and returning miss on the following
+  motion sweep, measured against the same no-hit displacement:
+  at .50 the isolated step first overlaps T24997 (11.84 mm);
+  .40 control T24999 (24.18 mm). **Not necessarily first response:**
+  at .50 with side and step together, T25000 selects the upper
+  sphere on the side (−99.71 mm), T25001 selects the lower against
+  the step (−108.71 mm), correction [+69.39,+81.03,−20.90] mm;
+  at T25010 [+24.30,+266.34,−6.80] mm. Independent same-position
+  samples, not an integrated trajectory. Live collision overrides,
+  competing mesh contacts and final grounding are separate questions.
+* In contrast, collision.rs::hull triangulates displaced faces;
+  ground.rs::sphere_cast_owned drops all zero-displacement queries,
+  horizontal_head_step sweeps only the upper ball. adapter.rs runs
+  that and move_character (two thin rays) then contact_at with
+  +.6 m and snaps vertically. No stationary body response. This is
+  a verified missing mechanism, not yet proof of final retail motion.
+
+**P198 supplemental audit before mesh integration.** 3E3BEC assigns
+layer 3, 3E4708 includes owner and group and upper material flags.
+Do not equate a triangle PAT (e.g. metal sheet 0x16) with a filter
+layer. For a different-owner default layer the companion mesh may also
+report contacts. For the same installed package and P197 poses:
+
+* SPU 4E4 → 3DC0 and 54C → 5740 populate sphere vs triangle
+  (1,3) with 3DF8. Flags A2 do not enable the alternative backface
+  path. 3F28 → 11720 reports point-to-triangle distance; 3F40..3F80
+  subtract the two radii. 5E4 and vtable 16A38+8 dispatch via 60
+  to 17D8. 1904 appends until capacity; 1B40 scans for largest
+  signed separation and replaces it only when the new one is less.
+  The isolated collector kept −6,−3,−2,−4,−5 after −1,−3,−2,−4,
+  −5,−6,−.5,−1 in that order.
+* `python3 tools/replay_nd_player_overlap.py "$ELF" "$CAR_B" "$LOG"`
+  (P197 input and diagnostics, uncompressed owner package). 634 SPU
+  pair queries including AABB candidates from all 2,325 mesh faces.
+  115 mesh starts, 28 records over capacity; 32 PPU samples with
+  two five-slot collectors. Compared with the two convexes alone,
+  four .4 controls at T24995..24998 differ. No .5 controls change.
+  The independent 544E18 comparison error is below .6 µm. This
+  excludes other bodies and later sweeps and is not an observation
+  of live contact traversal order.
+* Shared physics API assessment: the existing triangle sweep has
+  this exact projection but discards signed depth and rejects t=0
+  without inward motion. ShapeQuery can project onto a complete
+  mesh but cannot return competing triangle contacts. Extract the
+  existing projection for a sibling stateless Rust-only helper.
+  No change to moving-sweep behavior, reflected methods, trust
+  scope, object lifetimes, saved data or serialized schemas.
+
+**P198 movement audit before connecting the starts.** Same controller
+and assets; 32/32 input poses also checked at 5452B4, not only the
+final subtraction. The original second cast originates at the corrected
+lower sphere; its *command* is unchanged. Not a final post-move nudge.
+17D8 in-place replacement of the weakest slot (instead of sorting)
+leaves all 32 results unchanged. The installed host fixture with all
+29 real hulls plus the original mesh agrees on 14/14 sampled start
+responses (<.1 mm tolerance) including the upper→lower change.
+
+* 544E18, compare 5456FC/5458A0 against TOC DBE2D8−32480 (.4).
+  With a normal (−sqrt(1−y²),y,0) at t=.25, y=.39 gives no Y,
+  .4 gives +8.791 mm and .82 +9.344 mm. PAT bit 7 prevents
+  ramp response, bit 12 forces it. Slide projects onto the tangent
+  and normalizes to the remaining length only on accepted faces.
+  Verified both orders of a lateral wall + slope. The original
+  steep wall branch preserves XZ sliding without adding upward speed.
+  A further sweep sees that result. End at <.1 mm remaining or
+  after the fifth hit. Original code is not the two thin rays in
+  move_character or a flat projection for every face.
+* 545F7C adds the 544E18 result before calling 5432C8 at 545FDC.
+  6C5258 boundary trace: one lower sphere at y+r, delta −.60 m,
+  filter 26. A floor at t=.25 contributes −.15 m; miss and t=0
+  give zero height delta. At n.y=.4 and t=.1, 5432C8 re-sweeps
+  from the hit with [+.19797,−.45360,0], unlike n.y=.6 which
+  gives −.06 m directly. This comparison uses **strict** >.4.
+  545C38 then checks standing, not a replacement height. 5420E4
+  registration is separate. Full collector/broadphase masks, support
+  loss, animated dynamics, actions overriding radius, and other-body
+  sweeps cannot be inferred from these captures. Limit new behavior
+  to the verified running controller on registered rigid compound
+  foreground with decoded hulls, known default path, no explicit
+  collision-layer override and successful same-entity support checks.
+  This is a bounded host compatibility step, not general Havok parity.
+
+**P198 negative result, not accepted.** Private release
+`4bcc1cf3e17e6fc874f519c0b7355cf62e4d6069b3bb539bc9a7338bfabe007a`
+passed the 47 scoped adapter tests (both profiles) and 4 release
+physics tests, including 14/14 installed starts to 0.1 mm. That did
+**not** suffice. Same P197 empty-profile New Game input
+`tests/data/train-wreck-first-summit-retimed.json` (SHA256
+`4b62a3bf6381d3dc819692ff70e646106d20f0b96be09cf9d35b86ff9dbf7041`),
+16 ms, through T28199: jump / grip pairs 18576/18607, 20698/20725,
+24529/24560, 25163/25194 still matched; summit 3/3, treadmill **0/5**
+and six reloads, unlike P197 5/5, zero reloads and Flynn T27703. The
+large center-ray snap shifted from T25010 to T25035, it did not go
+away. At T26105, after the scripted lead-in, a −292.307 mm downcast
+followed by a +291.479 mm start correction is independently suspect.
+T26156..26224 had 11/69 steps with swept distance under 10% of
+requested, T26225..26398 26/174. Not proof that any one of these
+caused the later death. No public binary updated.
+
+### P199 · Distinguish carrier from support and starts from sweeps (audit)
+
+* Same car B #1292: the P198 lower sphere climbs 17.3 then 16.6 mm
+  at T25014–15. At the end of T25015 and the carried pre-position
+  T25016 the registration sphere (r=.4, y+.5, −.85) is on group 0,
+  face 115 PAT 0x13 (t=.1702692 at pre). Standing tests (.15/.075/
+  .0375, y+.20+r, −.70) are on group 1, face 1333 PAT 0x16,
+  t=.37146623/.37777896/.38093533, normal.y=.944358. These are
+  measured host contacts from 96 exported triangles; injecting them
+  into original 545C38→540DD0 returns standing and 4FE530 resets
+  gravity. It does not require a group match to the independent
+  carrier from 5420E4/542CAC. In contrast Ground::carries_standing_player
+  demanded exact group equality *twice*. At T25016 center is already
+  77 mm low; adapter drops grounded, then takes the thin-ray path,
+  losing registration. T25017..23 lack the rider record. At T25024
+  'run-idle' stops using the P198 controller even with registration,
+  allowing the old +274 mm snap T25035.
+* Retail anim-player.bin 'run' 25A767CF @9188 custom +1F2B0 and
+  'run-idle' 66D4BF80 @90B0 custom +1EE08 both have +236=1.
+  63B840 default active handler → 5430A4/F39A8/F4B88/546230;
+  546230 calls 545F7C with reset, then 540BC4/5425AC. Distinct
+  idle-run-f special handling and jump-long-land-run (+236=0) are
+  not justification to route all locomotion through this branch.
+* 3B5748→3AF4FC (3AF5A0..658) uses E1C050=0x34000000 for both
+  tolerances +7228/+7232, 3AA938→3AAC1C..90 writes both sphere
+  slots at +32/+36. SPU 2DD8..2E24 reads those, 4234→4244..4284
+  records a start separately from the inward t=0 hit at 42FC.
+  For the latter dot(delta,n)+2^-23 must be **strictly** negative
+  and gap+dot(delta,n) nonpositive. Original PPC slot writes and
+  original SPU callback, 18 touch/penetration controls around this
+  exact limit; see tools/replay_nd_player_overlap.py. Host P198 uses
+  dot<0 and ShapeQuery::sweep rejects intersecting pairs separately
+  from separation() (strict penetration only). Need isolate real
+  samples before assigning either the t=0 or the downcast error.
+
+**Isolated P198 failures before changing the controller.** Reconstruct
+the two installed props via PropCollision, install each recorded pose,
+start from the measured foot and feed the logged command just once.
+All 14 samples reproduced the P198 post positions bit-for-bit without
+scripts, other entities, a renderer or any chapter launch.
+
+* Car A #1284: actor27 train-wreck-car-a.pak has 91 mesh faces in
+  the MOPP at 0xD9B50 and 7 hulls (84 generated faces) in the list
+  at 0xFAB00. At T26105 the downward sweep from the moved lower ball
+  starts exactly tangent to hull beginning at face 24 (PAT 0x1000800F,
+  gap 0.000000000, normal.y=.998585, dot=−.5991513). Parry
+  intersection true, strict separation None, sweep None. It then
+  chooses face-set 0 at t=.48717895, descending through the first
+  hull to the next. The original touching + inward case reports t=0.
+* T24931 (B) after sliding first on the floor then at a wall, next
+  dots −1.7826096e−10, −3.637979e−12 and −3.637979e−12 exhaust all
+  five casts instead of applying the residual. T26112 (A) four dots
+  −1.16415e−10 after the first valid ramp hit. T26260 (A) four
+  −2.3283064e−10 after the wall. All are on the **reject** side of
+  the measured strict start test. T24971 is different: alternating
+  distinct normals, with all five inward values beyond the cutoff;
+  do not raise the iteration limit to get rid of all stops.
+
+**P199 private result, not a passing default.** At f838310b with
+the changes above, 49/49 scoped tests each in debug and release.
+Private 3dfc195054b4093b9f66f91a23939df9546ac8de7d51ebbbf5d69383abfdc6d5
+with the same 4b62a3bf track, fresh New Game, 28,200 ticks, first
+reaches bench-climb 260.096; fall-death 293.152/401.280 and reloads
+295.136/403.264. Summit **0/3**, treadmill **0/5**; a true early
+train_route_verified does not cover these. P198 vs P199 first rounded
+position change T18266. At #1292 after T18237, the forward commands
+are blocked by the support gate. After W releases, T18265 run-idle
+has (−.011888515,0,−.011621887) applied, then another 2.58 mm at
+T18273. T18274 loses standing. These are not evidence for zeroing
+the transition, moving the actor back or changing the slope cutoff.
+
+### P200 · What changes across the carried support check? (audit)
+
+Rebuilt the installed car and transformed each triangle at each
+recorded pose; supplied the exact pre/post foot to its existing
+standing probe. At T18273 post, the .15-m cast against face 1133
+of #1292 yields normal.y=.7280103 here. After carrying to T18274
+pre, the same face yields .7030816. A separate closest-point /
+bisection sphere sweep of the exported local surfaces gives .690127
+and .690129, both below .707. In the same order at T18265 post and
+T18273 pre, reference .707508/.707476 vs host .738106/.713874,
+both above. This identifies a host precision problem on a specific
+edge, not yet how the original job treats that edge or the cause of
+the entire failed route.
+
+**Isolated executable result before implementing a replacement.**
+3B1C74 calls 9990F0 with the world info. Executing 999244..9992B0
+against the file's E11210 TOC gives +148 = DD4A8C = 0x3C23D70A
+(.01) and +152 = 20. The 998F98 preset only writes +116/+120/+124.
+3B1D54/60 builds/stores the world at +7160. The same info passed
+through 990DF0 (9918D8..991920, E1120C TOC) overwrites both defaults
+in *(collisionInput+248). 3C6368 reads world+108 into job+16. The
+0xC8BA00 SPU job copies 256 bytes from there, then 2974..29F0 loads
+the settings from +248; 2AA4/8 writes the pointer at castInput+168.
+
+* 4244..4298 checks closing over the whole segment and slot+36
+  tolerance; 429C..42FC additionally reports an inward, reachable
+  positive gap within .01 **at zero**. For a wider gap 4480..45E0
+  advances to the projected contact, recomputes closest distance
+  and normal, advances the fraction again, then checks the *last*
+  gap against .01 and count against 20. A control (z=.104) caught
+  an important distinction: 44CC/D4 has stored the sampled fraction
+  .34481183 **before** 4528 refines the rejection bound to .34558114.
+  462C reports the earlier sampled fraction and its normal, not the
+  advanced bound or a fully converged normal.
+* Isolated 3FD8 → 3DF8 with these parameters and each of the 430
+  available triangle candidates per .15 sphere gives only two hits
+  each time, #1133/#1142 (PAT decimal 16), both agree within .00001
+  in Y. For T18265 post, T18273 pre/post, T18274 pre the values on
+  #1133 are .709467, .709444, .692627, .692627. T18273 post is a
+  **false positive standing test** here. At T18274 pre, 545C38
+  with independent sensor contacts also rejected; fallback 544E18
+  travelled ~.2499 m, not below .16. This is a forced-input replay
+  on the recorded poses, not a PS3 world trace. Broadphase, live
+  masks, solved convex moving responses, and contact order beyond
+  these probes are unknown.
+* Shared capability: use the existing Parry triangle projection for
+  stateless conservative advancement with caller-selected tolerances.
+  This is a sibling Rust query; leave the existing GJK path, script
+  registrations, owners and saves alone. Only the adapter's keyframed
+  compound queries request this policy, not every floor or NPC.
+
+**P200 bounded verification.** Five physics query cases and 49
+scoped ND tests in each profile (development and release), including
+the same installed, carried pre/post support poses. With the owner's
+ELF, car B and P197 motion trace, tools/replay_nd_player_overlap.py
+exercised 634 shape requests, four mask checks, 18 start decisions,
+the moving-edge controls and 32 PPU responses (max error 5.16e−7 m).
+In the installed local frame T18273 before/after the step, faces 761
+and 770 (1133 and 1142 in the export) both give .709425 and .692609,
+respectively. No claim about the full edge sequence from these tests.
+
+### P201 · What requests the last few mm? (separate pre-edit audit)
+
+A stopped stick isn't zero displacement. In the P199 host trace,
+T18252 has walk-hurt (0xE300D199; decimal 3808481689) for both script
+movement settings, base walk-hurt-long and speed 1.850 m/s. W
+releases T18260. T18264 has a 60:40 base split with walk-hurt-l^idle,
+speed 1.174. player.rs computes a weighted mean of **clip** speeds,
+with linear blend here: this request isn't opted into the existing
+transition curve. The old layer clock advances, but the numeric speed
+does not use either sampled step. Do not replace this with a stick
+multiplier or a zero on release.
+
+* anim-player.bin 9188 run → 62DD4 run-idle request → 90B0,
+  +4=80 (hex), 0.2 s. 2E6C58 → 2E291C/2E29BC → 2EBCE0 selects
+  the type-2 weight. Both custom records +236=1 (P199). 63A6FC uses
+  it as well as the motion owner's active weight.
+* 644E54 → 644CE8 searches 108-byte rows by +64, using actor +1308.
+  walk-hurt row 5468 and run-fast-hurt 54D4 have +0=1. run-hurt
+  5324 and plain run 4E80 do **not**. 638BC0 returns active base
+  state. In 63F598 for these tested run/run-idle and flagged rows,
+  the magnitude of actor +592 / dt takes precedence over the incoming
+  nominal speed. 644FCC tests equality of +1304 and +1308; on the
+  equal branch the previous value (movement owner +372) is capped at
+  2.5 before the change limit, not the new request. 640B58..640B94
+  then writes the actor velocity at +576 via 646890/5430A4.
+* Executed against installed injured clips, four outgoing phases,
+  16 ms. Supplied layer, nodes, movement table and identity facing;
+  638BC0 → 2D2CB0 → 2E77B0 and 527EB8 → 2E4850 resolve the
+  active state and custom record; no gameplay world. Original
+  2E4318 and 2E2A5C on both nodes, 2E5010, 2D6B60 and 52AE9C
+  give the blended delta, not a blend of average speeds. At phase .25,
+  previous speed 1.85, fade step 1: weight .018176 (not .08), +Z
+  .0228271, reported speed 1.802 vs host mean 1.715; at step 13
+  weight 1, +Z .0061035, speed 1.226 vs host mean .161. These
+  are conditional isolated results. They do not identify the live
+  prior speed, selected phase, state exit, heading, control owner or
+  prove a cause for any later fall or the entire route.
+* Reproducer: tools/replay_nd_ground_stride.py EBOOT.elf
+  anim-player.bin anim-proto-hurt.pak. 72 discriminators (run and
+  run-idle, hold/change walk ID independently from the row flag,
+  three incoming speeds, three supplied displacements), 48 single
+  steps, 60 two-node steps. At full owner weight, aligned forward,
+  actor velocity and owner +372 agree with the flagged/nominal tests
+  to 2.39e−7 m/s; delta error <1.91e−6 m; fade error <1.79e−7.
+  With the row flag clear, even +592=0 and both IDs equal choose
+  positive nominal input 1.87; with the flag set a zero step requests
+  zero instead. Only the incoming speed is limited to 2.5 on equality;
+  measured slopes are 3 m/s² there and 15 m/s² on the tested unequal
+  branch. 644F8C's two exceptional rows do not include walk-hurt.
+  The normal 63B840 case reads +576, adds a separate external term
+  and publishes it for 546230. That external term was not measured.
+
+**P201 immediate blocker: now idle.** P200 private 1aac0c3eeeafa05e835a45e7b734eaf4b9a525cd508952cc2de4d1bac8a34258
+on the same fresh retimed input did **not** take the extra step at
+T18273, and kept carrier 1292:1 past the former T18274 loss. It
+entered idle at 293.440. Stance on the moving edge lasted through
+T18361; T18362 lost it, slid 2.12 mm and saw a center floor 4.057 m
+below. It died at 294.560, instead of 293.152. This remains a failure.
+
+* Recovered 8BA0 idle → custom 1D23C +236=1. The extended stride
+  fixture invokes the actual D7D4B8+8 callback 63B840. Supplied
+  current actor and active state, no outside impulse, yaw publication
+  suppressed. For run, run-idle **and idle** with handler byte +4,
+  executable reaches 63BC5C → 546230 → 546174 → 5461A8 call to
+  545F7C (r7=1). Clearing the byte instead reaches 63C314. No
+  collision callback or world outcome was injected or inferred.
+  Stage::default_foreground_move excludes idle, reverting both the
+  stance and displacement queries to a different implementation despite
+  the same carrier. Fix just this omission; no new actor, slope
+  adjustment, grounded override or retimed controls.
+* Supply the actual P200 T18362 pre and post to the original
+  spherecast job on the local mesh. Both faces 761/770 give .711111
+  on .15 at pre, .697376 at post. At post the .075 hit is .08533,
+  .0375 misses. Registration still hits .96448/.96304. Coverage
+  is the measured mesh, not the live world. The ungrounded fallback
+  at ground.rs::move_character permits a >3 m drop; it would refuse
+  the same advance while standing.
+* Separate unresolved cause for the small command: 61014 auto to
+  idle, type 4, 2 s. 2DFD50 with C9758 → E6148 rejects .899 and
+  accepts .9/.912/1. For each of the latter, 24 paired advances with
+  installed walk-hurt-l^idle and one-key idle-hurt give **zero**
+  displacement, even with the old pose still weighted. The .137 m/s
+  synthetic prior speed becomes .089, .041, 0 in the tested driver;
+  host T18360 still commands .135. No claim about live state timing,
+  previous physical speed or actual controller selection. Do not fix
+  this by discarding the entire blend or disabling idle collision.
+* P200 full retimed endpoint T28199: two fall-death events
+  (294.560, 402.352), restarts 296.544, 404.336, summit 0/3,
+  treadmill 0/5, no script errors. No change to public release.
+
+### P201 results · Idle retained; late route **not accepted**
+
+Both test profiles 49/49, including the loaded #1292 edge before and
+after the recorded T18362 residual step. P201 private desktop release
+`0376f2b4f381ee7f2f85775c6919c0129c66df3d3a42f6030a15cc420c09a56a`,
+public binary unchanged, same P197 title → New Game empty profile,
+28,200 × 16 ms, retimed input SHA
+`4b62a3bf6381d3dc819692ff70e646106d20f0b96be09cf9d35b86ff9dbf7041`.
+
+* T18362 pre and post [15.99667, −12.456675, 2.215952], not the
+  P200 [15.995101, −12.456675, 2.2145202] post. Four launch / mid /
+  catch events back at 18576/18590/18607, 20698/20708/20725,
+  24529/24543/24560 and 25163/25177/25194, same edges as P197.
+  Summit 3/3, roof playable. T26105–6 pre→post Y +1.44 and +1.68 mm
+  vs −289.21 and +291.48 mm in P198. This only proves the specific
+  regressions, **not** equivalent motion over the whole level.
+* Treadmill 0/5. First damage-independent observation here is a
+  fall-death state at 426.208 s. Three death/task reload pairs
+  426.208/428.192, 429.472/431.456, 436.512/438.496; the task-guard
+  counter totals 6, **not** six observed deaths. `Guard::plan`
+  counts repeated plans. A non-reused task calls it through both
+  `change_task → plan` and `change_task → begin → plan` in adapter.rs.
+  Check the transition trace, not a fixed divisor. No missing natives
+  or script errors, no Flynn. The earlier verifier bit is insufficient.
+* Compare P197 (host, not PS3) and P201 at original ss-train-wreck
+  +1500/+22E74. Pre-slide 413.072/413.152, car A handoff
+  417.072/417.152. At tick +37 from those events, local frame
+  [−.1070,1.5703,10.2347]/[−.1059,1.5725,10.2444]. Same T26119 D
+  is 5 ticks earlier relative to that point. At +110 already
+  [.7508,1.5717,10.3371]/[.6800,1.5725,10.5158]. rs-shift-04
+  triggers at 420.688/421.424 (46 ticks); 422.368 jump positions
+  [17.56,2.81,8.32]/[18.74,2.10,11.44]. Distinguish input phase,
+  same-tick contacts, changed carrier pose and command feedback
+  before drawing conclusions. No adjustment to inputs or behavior.
+
+
+### P202 · Command, clock, contact: do not conflate the three (pre-edit)
+
+Original BCAS20097 + installed anim-player, supplied actor/owner,
+16 ms as in the retimed New Game input, **isolated**, no collision
+feedback, no claim about live PS3 positions:
+
+* D7D448+10 → 641988, execute 641ADC..641B24. 644E54,
+  F3704 and 2D2BC0 publish the movement row flag as float into
+  instance[32]. For walk-hurt/run-fast-hurt = 1, run-hurt/run = 0.
+  This is not just the speed setting: on 9188 run, +38 1F290 →
+  63330 ends with lerp (10B8 → 63B0, a+(b-a)*t). With row 14,
+  the inputs are speed-driven phases based on info+60 versus
+  phase+from-ups(rate,dt), t=instance[32]. 2DB580 multiplies.
+  Thus the **flagged** result selects the node rate, not the
+  speed subexpression. 2ECAB0 on walk-hurt-long at phase .425,
+  1.85 m/s gives .42629528, not .42652383 (time-driven). The
+  latter is the branch selected by that flag. Neither implies the
+  other movement rows use this speed or the player actually traveled.
+* 90B0 run-idle, +34 1EDE8 → 6103C chooses walk-hurt-l^idle
+  within [0,.1]; +38 is absent. 2E7FC8 first checks 2E6C58 before
+  advancing weights and phases on an enabled layer. 2E3A50 with
+  the complete 9-entry 60EF4 array, no outstanding request, rejects
+  .899 and accepts .9/.912/1. Stop at 2E6EB8: r4=relocated 8BA0
+  idle, r10=4. This is a real pre-step path, not an inference from
+  the .9 literal or an observed frame rate. The clip has 40 intervals
+  at 30 Hz, not 41. In the host, clip_infos retains an inclusive
+  duration, Animator::present uses that for ordinary movement, waits
+  until 1, then fades average movement speed from the outgoing layer.
+* Paired run and stop nodes, supply the selected time-rate and prior
+  owner speed. Advance 2E27D0, 2E2A5C, 2E4318, 2E5010, 52AE9C
+  and 640B58..640B94 at each step until the first pre-tick auto.
+  Controlled (run phase, stop entry, prior speed) → (first eligible
+  tick, integrated command m, speed before exit), from tick 1:
+  (0,0,1.85)→(76,.723602,0); (.25,.05,1.85)→(72,.555712,0);
+  (.5,.1,1.85)→(68,.555712,0); (.75,0,0)→(76,.092703,0).
+  All four are stationary before idle. These are longitudinal
+  commands, not travel. Almost all motion in the P200 host log
+  beside the edge was rejected by support. Retaining a carrier or
+  preventing a fall does not settle the outgoing animation's clock.
+  Unknown: exact live start phase, row selection and concurrent
+  impulses. No attempt to suppress movement via a timed cutoff,
+  coordinate gate, synthetic velocity seed or altered input.
+
+Reproduce with `python3 tools/replay_nd_ground_stride.py EBOOT.elf anim-player.bin anim-proto-hurt.pak`
+on local installed dumps. Two byte-identical JSON witnesses SHA256
+`0ea68b1fcad93c074d9ff4e774dedf0ddbe4b39d0535f53a859e5b89d0b34190`.
+No P202 gameplay change. First isolate the late P201 route loss.
+
+### P203 · Which view owns a held direction? (pre-edit)
+
+* P201 enters a 9-key DAMPED rail at 413.152 (96c7c574,
+  rate 2, train-wreck-climb-fg-ingame10). Its keys are children of
+  train-wreck-car-a-1. The ss-train-wreck treadmill entry
+  0x150C / lambda 0x14768 / pc 0x2315C includes the 7454338C
+  camera animation. That additive clip starts later (417.168);
+  it is not the Free Camera. 16 calls of allow-camera-cut-compensate
+  in this module belong to other blocks, not proof that it was
+  active here.
+* BCAS20097 35B534 (35B554..64) points manager +100 at EDF300.
+  35C740 (35CB38..60) updates it via 3432D8. 64BF28 calls
+  E1BE0(actor+7168,.3,1) then 57A9AC at 64C550/68. E1878
+  reads the pad via AD2BC; E19CC reads that same EDF300. E1340
+  produces horizontal direction (+652), not the actor-facing
+  direction; 57A9AC projects into the two actor basis vectors
+  (+6916, +6940) then back at +7844. The separate 64B7B8 /
+  movement dispatch can further filter the command.
+* E1720/E19CC: optional 142674 → 15F480 setting (EAF414).
+  A fast cut can retain the prior basis, not the prior output:
+  at least 500 deg/s between 3D forwards, age at most 900 ticks,
+  remapped radius >= .5 and direction dot >= .8 vs the saved pad.
+  Offline witness: `python3 tools/replay_nd_ground_camera.py EBOOT.elf`
+  on a local, hash-checked ELF. Two byte-identical outputs SHA256
+  bdfefde5a60a0f4c8eff9bc91ef8872981772dde4582fa7053c103d53ce26ae9.
+  22 samples × 2 actor bases × flag off/on. At 16 ms, 7.9° follows,
+  8.1° with flag holds; input W → D immediately rebinds. An isolated
+  timestamp jump to +900 holds and +901 releases. This is not a
+  retail gameplay recording.
+* Verified host discrepancy: adapter input before P203 rejects all
+  rails for ground_stick_heading, even though Stage::sample_rail →
+  apply_camera_transition → final camera_view is available. The
+  hidden follow yaw itself turns toward movement. On #1284 under
+  one D press P201 changes the carrier-relative travel command
+  5.56° → 158.72° from relative step +46 to +88. The +110 step
+  still commands 71.57° under W and sweeps only 3.19 mm. The
+  rs-shift-04 sprint event in P201 is 46 ticks later than P197.
+  The input-source mismatch is proven. It does not establish exact
+  retail contact, cut flag, player turn rate or why this route dies.
+  Scope this change to normal DAMPED rail ground input. Preserve
+  scripted walk, climb, semi, timed and orbit ownership. Compare
+  active lens → command before any full retimed input replay.
+
+### P203 · Ground lens preflight, not a traversal result
+
+* `Stage::ground_input` now uses the displayed DAMPED camera for
+  controller-owned ground travel. `GroundView::motion` projects from
+  the optionally retained view. The normal walk request still wins
+  and actor heading is not set to the input directly. Host tests
+  `ground_stick_uses_damped_lens_and_measured_cut_gate` and
+  `installed_train_damped_input_before_aisle_turn` (P201 T26118
+  and T26162) are included in the ND crate type check. It succeeds
+  with cached release dependencies; this is not a linked test run.
+* Executed the current Rust projection and cut state in isolation
+  against the ELF fixture above. Saved stamp and output match all
+  **44** reference cases (two actor bases agree in the ELF);
+  maximum vector error 0.000000708 versus six-place output.
+* Separately re-used the P201 364 consecutive post-step positions /
+  #1284 matrices at T25822–26185, the nine actual passenger camera
+  knots and the packaged linear spline. With the existing Rust
+  spline → DAMPED sample → unlocked framing → direction functions,
+  the rail-only target relative to car −Z for the next command
+  is 6.587° before D, 96.569° at D, 97.420° at the last D and
+  7.463° on W (T26117/118/161/162 lens samples). Repeated probe
+  output SHA256 9bfb24719906a9be239d05184d8cc444e61946b76eb3cfe92a61719d8c9e173e.
+  This freezes the host pose path, not a retail trajectory. It
+  excludes final additive cameras, action overrides and collisions.
+  These are projected stick requests, NOT the post-turn capsule
+  commands recorded in P201. The full normal-input release route
+  and its final result are still open.
+* Narrow additive control: both original camera channels 306C3455
+  (+561F8/+561B8, clocks from P201 335.456/417.168), using the
+  host's update cadence, `CameraAnimation::sample` and rotation
+  composition with the frozen sequence above. The two update blocks
+  (kind 3) are +53DC and +459C. +16558 requests cut compensation
+  next to +16568; no assumption about its effective runtime flags.
+  Feed each composed quaternion at T26117–26184 back into the real
+  BCAS20097 E1BE0 and 57A9AC, first with compensation disabled then
+  enabled. All **136/136** targets agree with Rust (maximum error
+  0.000000839), no latched sample. Relative D target 95.574° →
+  97.284°, first W 7.455°. This isolates the projection under
+  these supplied rolled views. It is not proof of a matching PS3
+  camera path, actor response or a successful crossing.
+* Private release, f838310b + local compatibility changes, SHA256
+  716e3abdce6286dd1aa7cbd5ac52d0c13ca539046023bf0fc17c705d4a1b8ebb.
+  The disk reserve stopped Cargo after the executable linked. Its
+  Mach-O signature verifies and the CLI runs; this is **not** a
+  clean Cargo exit or a linked unit-test result. Empty profile,
+  16 ms, headless, same retimed input (SHA256
+  4b62a3bf6381d3dc819692ff70e646106d20f0b96be09cf9d35b86ff9dbf7041):
+  menu 7.984, movie-intro-cliffhanger 19.184, train-wreck-climb
+  88.752, exterior camera clip 94.592 s. First run stopped by the
+  disk reserve before the target section, not by a game transition.
+* Isolate the next link with `replay_nd_ground_camera.py EBOOT.elf --pre-motion`.
+  BCAS20097 64C5D8 → 64B7B8 reads +7816 and +7844, resets owner+80+32
+  on neutral or a drop below half the **squared** radius, then
+  delivers strength² at +4 and the normalized command at +16
+  only after >14 clock ticks. With +1296+172 clear, stop at
+  64B8F8, **before** 64B418 can test contacts. Full W at +14
+  produces 0 and at +15 produces 1; D at +20 and W again at +25
+  immediately change direction. Physical .72 at +30 remaps to .60:
+  output 0 at +44, .36 at +45. Both settings agree (two runs,
+  SHA256 f35466d794b569dc8d5bb6e8fa0c2398c162614a3e6c1945eb6d918e870c18d4).
+  This is separate from the camera cut latch. The host does not
+  implement this onset gate; it is not a reason to delay every
+  held-stick turn, or to change jump eligibility. Contact filtering
+  and the installed actor's active movement state remain separate.
+
+### P203 · Empty profile through the Flynn handoff (same input)
+
+* Second run, same private executable and track SHA256s as above. All
+  28,200 × 16 ms steps, exit 0; headless trace SHA256
+  d8df19b00ec69d7dc8c9565e2a74d35475b44342b3bd4ee118838a5a079fd1b0.
+  No checkpoint start, input changes, user save or public binary
+  replacement. Source and both executable hashes checked after exit.
+* The first changed command was **earlier** than the final aisle:
+  T18233, support 1292:1, same pre-step [15.969098,-12.43875,2.5038533].
+  The first differing action is the previous climb-up-rh at 299.584 s
+  missing after #1329:0. The window breaks at 336.000 instead of
+  332.576 s. All four measured catches still occur at T18607 #1331:2,
+  T20725 #1324:0, T24560 #1292:198, T25194 #1284:139. This does **not**
+  establish equivalence of hand choices, climb timing or poses.
+* P201 and P203 regain the same scripted phase: treadmill task
+  397.200, pre-slide stumble 413.152 and treadmill animation 417.152.
+  At T26183 after D → W the actual post-turn command relative to
+  car −Z changes from 71.57° to 9.84°, horizontal sweep 3.19 → 28.0 mm.
+  rs-shift-04 enters at 419.056 instead of 421.424; car-local Z just
+  before jumping at T26398 is −4.586 rather than +6.482 m. Same Cross
+  at 422.368; rgn-final-jump-1 at 423.056, leap-to-cliff at 423.616,
+  hang-climb at 432.960; movie-intro-flashback-flynn at **440.864**.
+  At 440.912 movie=true, still true at 451.184. This is dispatch,
+  not a new visual, audio or presentation check.
+* Roof playable, summit **3/3**, treadmill **5/5** (P201 **0/5**);
+  zero fall deaths and zero treadmill checkpoint reloads vs three
+  deaths / six guard activations. No missing natives or script
+  errors. This is one normal-input route, not the whole chapter.
+* Release library suite (runtime, offline, locked, serial, exact with
+  ignored installed probes explicitly enabled): **51 passed**, 0
+  failed, 286 filtered out. P201's 49 plus
+  `ground_stick_uses_damped_lens_and_measured_cut_gate` and
+  `installed_train_damped_input_before_aisle_turn`. Both binary
+  hashes and the source manifest checked again after the suite.
+
+## P204. A stationary hand must not round a moving seat's corner
+
+Pre-edit audit. P203 313.520→313.536 s, ticks 19595→19596: no keys,
+zero pad and zero lateral, `ledge-grab` both ticks. Seat C #1327:0 at
+s=1.488545 becomes #1327:1 at s=0.00000023841858. The world anchor
+travels 1.13 mm; the player moves 0.739 m and turns 89.36 degrees. P201
+had a similar switch on D #1329:0 at tick 18725. P203's different
+approach put that grip 5.06 cm earlier, but did not fix the mechanism.
+
+* `adapter.rs::follow_grip` re-measures each transformed edge's world
+  length every tick, even for a stationary hold. It took any overrun
+  across a link, including two ULPs with no sideways motion. An idle
+  `GripTurn` has no shimmy to integrate; suppressing the yaw alone
+  would still leave the wrong feature and facing for the next action.
+* BCAS20097 59F7F0→5A0FAC/5A0FF4 calls D74738+64 → 59086C,
+  retaining the AP translation. At 5A11FC–5A1210 the mapped amount
+  +7816 of zero goes to 5A1564 (D74738+20 → 58EA0C), not to the
+  lateral start tests. A value of .006 only reaches those tests,
+  not necessarily a new controller. A pre-existing type-2 controller
+  is a different path: 59CC48→59CF8C→59AA48 rejects the sharp link
+  (flat wall-normal dot must exceed .35); 59CF9C→509B90 applies
+  endpoint clearance. Do **not** infer a 10 cm inset for a passive
+  hold or replace authored corner transfers with this probe.
+* `tools/replay_nd_grip_seam.py EBOOT.elf <seat-pak-dir> --trace
+  <P203 matched-2 log>`: hash-checked installed actor27 seat C/D
+  collision features, world-resolved using one trace tick per pair
+  (opposite edge derived from the same rigid basis, endpoint checked
+  within 4 µm). Separate original PPU idle and active-controller
+  probes, not a PS3 gameplay capture. On C and D world normals
+  (.0114887, −.0027745), even the active resolver remains on edge
+  zero at −15 cm, −5.0609 cm, 0, +2 ULP and +1 cm, adjusting the
+  last four to 10 cm on this path. Straight +1 cm control crosses
+  to edge one. Two identical outputs (SHA256
+  `d40ae5de7a032ed7d3e2f77e61b4721cfd11d06b90d671ea2bc0689a95c4ebcb`).
+  This isolates passive retention. Exact original jump selection, the
+  controller history before the catch and final hand IK are not proven.
+
+### P204 · Stationary seam A/B, route regression
+
+* Narrow scope: `Grip::advance_hang` keeps the original face for
+  zero travel in ledge-grab, clamping arc distance to its transformed
+  span only. The existing four-link moving traversal and authored
+  turns are separate. Exact stationary/straight controls and P203
+  suite: **52 passed**, 0 failed, 286 filtered out (17 installed).
+* Private release SHA256
+  `73ce0b46afa6f824de1621690dedb12607546c3295828453c5465fbf2cf6a1eb`,
+  P203 input unchanged, empty profile, 28,200 × 16 ms from title, no
+  debug skip; log SHA256
+  `485c4adf2f8bcbb3343f33b885b2f6fd07e7fbdb6abe2aa81617a3db6a463ef8`.
+  Source manifest and public executable unchanged through validation.
+* First different grip exactly T19596 (313.536). C holds #1327:0
+  rather than changing to #1327:1. The same 1.131 mm AP translation
+  now gives 0.0216° rather than 89.3628° yaw, root step 16.61 cm
+  rather than 73.93 cm. The remaining vertical settle is **not**
+  accepted as original.
+* Same Cross at 315.584 now reaches A #1322:7 instead of :8.
+  At 324.064 the region branch becomes drake-bench-front (3.8 s)
+  instead of drake-bench-side (4.0 s). Handoff 327.872
+  [14.28,−6.32,.83] instead of 328.064 [14.03,−6.36,1.10].
+  T20688 during idle-run-f the support falls through to #1327:0
+  before Cross T20697 (331.136): run-jump-long, not the B catch.
+  Fall death at 333.040, restart, no window break by the horizon:
+  summit **0/3**, treadmill **0/5**, Flynn not reached. Exit 0
+  and empty missing_natives/script_errors are **not** acceptance.
+  Keep P203's result separate; this branch fails the route.
+
+### P205 · Departing the front perch, audit before change
+
+* T20688 on the newly selected front route:
+  [14.147984,−6.353067,.761412] → [14.180515,−6.353067,.751251].
+  `nd-player-exit` registration still hits #1322:1 (t=.112800,
+  normal Y=.983912, PAT .24 hex), while the fallback center contact
+  reports #1327:0 at Y=−7.196677. This is not proof of valid standing:
+  540DD0 and 5420E4 are separate from the registration sphere.
+* `Stage::default_foreground_move` omits idle-run-f (installed
+  anim-player.bin 8E70, custom 1E188, +236=1) and its seven directional
+  siblings. A subtle difference from P201: original D7D4B8+8→63B840
+  selects a **different** path for each of the eight. The 63BF18 call
+  to 638C0C gets the current phase via 2E4804→2E2718 (+232).
+  63BF1C..63C000 mixes +592/dt toward +576 with
+  clamp((phase−.2)×10,0,1), then 63C074 → 546230 → 5461A8 → 545F7C,
+  even with callback byte +4 clear. With .016 m X displacement,
+  dt=.016 and supplied +1 m/s Z velocity, original isolated callback
+  result X/Z=[1,0] at phase 0/.1, [.5,.5] at .25, [0,1] at .5..1
+  for all eight × both flag values (no external impulse, no yaw
+  publication, supplied actor/layer; not live state/contacts).
+  Host uses layer-average scalar speed in the body heading. Check
+  which samples and colliders apply before attributing the miss.
+
+### P205 contact check; P206 static audit (ordinary train, T20685..20697)
+
+* Pack wrk-passenger-car-seat-a, bodies +7350/+9080 and list leaves
+  +9330/+9450. Supplied T20688 pose on #1322, original isolated
+  sphere casts over the installed seat: radii .15/.075/.0375 resolve
+  at fractions .285706/.287443/.288307, Y normals .9839/.9839/.9832
+  on triangles 41/48/48. Registration radius .4 t=.112829. These are
+  controlled contacts, not a live console timeline. The host's .844 m
+  instantaneous drop to a different body is not supported by these
+  contacts. Move's eight directional starts now share registered-body
+  collision and support with the rest of that controller. 53 selected
+  release tests passed, including the installed seat. This does NOT
+  prove Move owns the initial input.
+* First divergence is earlier, **T20685** (D+S, no Cross). On the
+  bench-front branch the player is already in perch. Our controller
+  forced idle on any directional input, then immediately idle-run-f.
+  Original 57D1E4..57D1F4 → 663554 → 663480 binds +6668 to D7EE28;
+  5287D4..5287E4 → 6EF528 binds +6432 to D82EE8. D7EDE8+C → 662F4C
+  checks perch / perch-point via 662260 and support 5787B0 → 540A24.
+  Absent support selects actor+220. With support, 662AD0 → 6622E0 →
+  6F2934 asks for a **point** target, then 6626D8 requests the posture.
+  No press: 6629C4, then D7EE28+24 (6620EC) returns zero. It does not
+  start Move. Preview is not an obstacle event.
+* **T20697** first Cross. 6630A4 mask .20 hex → 6632D8 → 6F2EFC →
+  6F2A78 requests the same angle-bounded query. A miss keeps Perch;
+  a ground edge (D813B8) dispatches 6F2C84 → 6D46F0 and actor+1F8.
+  tools/replay_nd_perch_exit.py: 84 cases, 2 states × 7 sticks ×
+  2 supplied query results × 3 support/button inputs. Original skill
+  executes, except 6EF5A8 global selector (supplied edge or none),
+  outgoing animation, external notifications, auxiliary aiming, tail
+  and launch callbacks. Separate replay_nd_ground_ledge_catch.py now
+  checks 6D46F0's own request for perch/perch-point at rest too:
+  idle-climb-ledge-grab, suffix -close iff horizontal distance <1.5.
+  No claim of a measured in-game target, auxiliary pose weights,
+  global arbitration, other skill interrupts or live PS3 pose.
+
+### P207 pointing layer, separate pre-edit audit
+
+* An admitted edge is not a hand pose. With an active target and no
+  jump, 662E84 → D813B8+C (6D85D4) samples the chosen +32 transform,
+  **not** an animated hanging root. The winning AP is stored through
+  6CFFA8 and the 6D0024/6D0048/6D0058 edge transform path. 662EF4..
+  662F3C takes the player-relative unit vector to the AP in actor axes
+  and retains it at Perch+192. 664378..6643B4 starts the smoothed
+  direction and velocities at zero and side at .5.
+* 6629C4 → 662808 runs 3FF20 (rate 10 vector) then 3FFEC (rate 20
+  side). Published info[616,620,624,628] = damped sign selector
+  (negative X is 1), magnitude of X in normalized horizontal direction,
+  selector for negative Y, magnitude of Y in the smoothed vector.
+  17F78 anim-player.bin → 52014 (E1AD4 reads +268 hex), C3DA0/
+  C3DB8 (+C), E1A54/E1A94 (+4), E1A6C/E1AAC (+8). The host's
+  Controller::finish sends **none** of those inputs. Preview may own
+  the actor correctly without animating the selected direction.
+* Extended replay_nd_perch_exit.py runs the real auxiliary update
+  independently, with 5 yaws × 46 frames (12 at one target, 20
+  another, 14 with no new target), fixed .016 s dt, stance supplied.
+  All 230 direction and four-weight comparisons pass (absolute vector
+  errors below 2e-5 and 4e-5 respectively). Last target is retained on
+  query misses, not a promise that a point posture will still be shown.
+  At yaw 0, offset [1,2,1], first weights [.4793542,.7071068,0,.0092214]
+  and twelfth [.0521395,.7071068,0,.4660291]. Not a live player trace.
+
+### P206 host admission · scoped release preflight
+
+* player::Controller::step now distinguishes a live Perch from idle
+  stepping through its volume. adapter samples the same angle-bounded
+  aim on preview and Cross. Only Cross commits to ground_ledge_start
+  and can emit 68CA61F4. A missed Cross remains in Perch. Uses the
+  existing host support test and ground-ledge family; other jump
+  families and the 0x80 button are not validated by this change.
+* 55/55 selected --release tests, including 18 installed-data tests.
+  On anim-player.bin and the installed actor27 clips: 191 supported
+  ticks followed by 12 facing inputs retain perch-point with no
+  movement/lift. Then the three supplied branches give perch,
+  idle-climb-ledge-grab-close and fall, respectively. The idle control
+  still takes idle-run-f. Independently reran the ground-ledge PPU
+  harness (44 requests, 12 launch clock cases and its previous
+  trajectory/transition/aim checks). A preview was not counted as
+  proof of a real route target.
+
+### P206 continuous baseline; P207–P210 controller contracts (2026-12-14 JST)
+
+* P206 private release c22d8d9b67bb16d0ffa6ee843605741d2b4ea34ade69d811c8d52f3150014664,
+  first 28,200 ticks, 16 ms, empty profile via title. Train/treadmill
+  397.200 s, movie-intro-flashback-flynn 440.864 s, still playing that
+  movie at tick 28199. This baseline does **not** reach the museum.
+  P207 below denotes the actuator correction, distinct from the
+  pre-edit pointing notes above; no pointing pose inferred.
+* Script ownership (P207). BCAS20097, 2DAF40 / 2DB0C4 → 2DA900,
+  message 09A3F435 → 162BA8 → 2DE078 → 2DCB18 → 2DCD40. Request
+  key 1 is a signed per-clip rate (+08), key 5 initial phase (+1C),
+  key 6 phase transfer mode (+18). Old ss.rs dropped key 1. Bind
+  these effects only to the confirmed SimpleActor primary receiver,
+  not paths inferred from a similar animation name. The adapter now
+  preserves zero, reverse, carry and complementary phases (same-clip
+  carry for mode 2), advances the clip rather than the blend clock,
+  and finishes at the directional boundary. This changes sampled
+  world/collision transforms, not just end notifications.
+  Original isolated receiver, 21 distinct bindings, plus 12 phase
+  cases. At 16 ms the train seat (bench-c-slide, 1.5x), boxcar door
+  (.7x), museum pigeon (3x) and Shambhala arch (.75x) advance by
+  .024, .01018184, .16000003 and .00080001 cycles respectively.
+  Installed train script +25FB8 waits .25 s, then +26060 owns the
+  seat. The wait is pending at clip .656 s and released by .672 s.
+  Tests: simple_actor_signed_rate_and_phase_transfer_match_the_original_receiver,
+  installed_simple_actor_rates_match_four_original_ppu_samples and
+  installed_train_contact_starts_only_its_seat_owner_script. The
+  scripted seat check uses a null locator, not a world contact proof.
+* Pose callbacks (P208). 2E01E8 at 2E03BC..2E03FC supplies
+  clip+28 → CD+22 (key count minus one), not zero, as argument 5
+  to 2DF794 → 158288. Graph::evaluate_bound receives the mapped
+  clip's span. 562 callbacks over 19 player cover/water states share
+  the audited bytecode; 9 callbacks in other banks are **not**
+  presumed equivalent. installed_cover_leaf_callbacks_use_the_bound_cd_span:
+  20/20 isolated PPU sample comparisons, 8 differ from the old ABI.
+  This does not invent the producer of nonzero instance+04 in play.
+* P208 de49a0d30d89297c5a7b61f00b423d7e897fb07ba011d08d9a17ee57fe0fc12d,
+  same 125-event opening input (track SHA-256
+  4b62a3bf6381d3dc819692ff70e646106d20f0b96be09cf9d35b86ff9dbf7041).
+  First changed compared boundary tick 19613 after 12,463 matches
+  (seat in motion). Treadmill and Flynn times unchanged. The P63
+  suffix, aligned by +531 ticks at Flynn, reaches burning-tree at
+  688.160 s. Guard stopped tick 47029: cattle-car had **not** loaded.
+  Neither a route success nor proof of an engine regression without
+  matching input reception/ownership after the movie.
+* Independent state and pose time (P209). 2E3610/2E3E48 install,
+  2E265C → 158288 → 2E86D0 and 2E06E0 → 2E95C8. For wall-rope-idle
+  +ABF8 the +44 primary callback +24494 consults instance+30;
+  default idle-base-noarms (92F91FF5, 32 keys at 10 Hz) clocks
+  the state at 1/3.1 s whereas wall-vine-idle-big (3243AF00, 44
+  keys at 10 Hz) drives the pose over 4.3 s. Separate binding only
+  for this audited state. installed_wall_rope_idle_has_separate_primary_and_pose_clocks:
+  9 installed input cases checked against isolated 16 ms PPU output.
+* Task eligibility (P210). script-funcs +194 → 140EFC → 7E4020:
+  status 3 is inactive, status 2 active, otherwise all direct parents
+  must exist and be complete. Start (7E6AB0 → 7E40B8) additionally
+  excludes an already-running node. This is not a foreground pointer
+  comparison. Reverse edges include 7E15D8 → E01590 → 7E1B78;
+  %start traverses 7E1428 → E01560 → 7E1858 into the previous %end.
+  Installed task graph + isolated status probes: 160 combinations
+  over 4 train/museum cases and 64 for the train-wreck-first %end
+  join (weather + find-dagger) → museum %start.
+  installed_task_activity_matches_retail_predicates_and_cross_chapter_join,
+  198 regular tests and 11 focused tests passed after disambiguating
+  the duplicate weather record by parent node in the fixture.
+  Scope: task-active? and side-scheduler readiness, **not** full
+  foreground scheduling, prerequisite auto-start, or end-to-end
+  chapter acceptance. Graph::next cannot prove those properties.
+
+### P211 · decoded-picture subtitle slot
+
+* Installed BCAS20097 EBOOT: 0xDB850 reads movie1/subtitles.txt. At
+  0xD9D88 → 0xDADE4/0xDAE10, r29 is the current picture and r25 is
+  that index plus one; 0xDB02C uses r25−1. DB004..DB024 and DB6DC..DB710
+  change the enabled byte on a fresh Square (physical bit 0x40) unless
+  blocked by mapped movie bit 4. DB028..DB0EC publishes each qualifying
+  [start,end) entry to one 171678 slot in file order. 171688 rechecks
+  enabled/forced at draw, **not** mapped bit 2. 171A68 cold boot is off;
+  6714D8's enable is the demo reset. 7EDEF8 → D93B8 maps task options
+  independently. See tools/replay_nd_movie_subtitles.py: 105 original
+  branch/slot/draw-boundary samples, isolated synthetic state, with
+  non-target notification bypassed. Not full PS3 movie playback.
+* 53 movie tracks, 2,757 sidecar rows, 26 adjacent overlaps. English,
+  Japanese and Chinese cases use the installed string tables. Adapter
+  captions use a new default-empty VmAdapter::video_frame_published
+  hook at runtime presentation, carrying actual Player.frame_index.
+  No timestamp-derived frame, game-dialogue substitution or generated
+  text. Blank forced English quote rows select an ID but create no layer:
+  the first test erroneously removed an absent layer at picture 127.
+  Separate slot selection and layer lifetime now handle that boundary.
+* Private release 58c6d5db69907a4e3d9b67bfcdbaa8d534ec0609f7189e5c02c1a7f3ca9ea260.
+  Fresh title, Normal, intro at 19.184 s; Z on tick 2000. Picture 739
+  publishes 2cee259a; 810 clears. Natural movie end → train-wreck-climb
+  at 88.752 s and a temporary save. 199 regular tests; two subtitle
+  fixtures rerun on the corrected release. This checks publication and
+  lifecycle, not pixel equivalence, profile persistence, regional layout
+  overrides, physical audio or general in-game speech.
+
+* Shared runtime suite control: release tests on the modified tree and
+  a control routing all five changed dependency source trees (runtime,
+  core, vfx, scene, physics) to git archive f838310b under a private build
+  root gave the same 109 per-name outcomes: 100 pass, 1 ignored, 8 fail.
+  Seven report unregistered Siglus adapters, one gets [] rather than [42].
+  This establishes a matched baseline for those failures; not a green
+  runtime suite or validation of any Siglus change.
+
+### P212 · post-Flynn control handoffs (separate, not a fix by retuning)
+
+* ss-train-wreck +36F48/+37118 gates wake and waits on drake-get-up.
+  At +38ABC..+38F24 the explicit 0x8000 mask protects the right stick,
+  not movement. +38E38 starts 56286af8, +38E64 waits 8 s, +38E90
+  fades for 8 s, +38EB8 waits 8 s and +38FBC gives back preset 5.
+  tools/replay_nd_explicit_player_controls.py verifies the original
+  filter. P63 accepted an early W only after earlier whole-pad blocking
+  ended; P208 actually moves 14.32 s earlier. Do not reintroduce the old
+  blocking to force one input track through the scene.
+* Direct burning-tree diagnostic, 16 ms input ticks. Align wake at 489,
+  release 519, W at the P63 observed movement onset 1783; WD 2199, W
+  2229, SA 3219. On the natural cut into cattle-car at 53.504 s,
+  +34D08..+34E30 manage cameras 175f1995 then 1a1c3f4c. Releasing
+  immediately instead of holding the recorded 87 ticks took the player
+  back towards the tree. With the original hold, release 3432, W 3492,
+  WD 3922, W 3937, WD 4068, W 4193: P211 crosses rs-oil-right-fire-1
+  at 54.528 s, rs-turn-off-burning-tree-fire-1 at 55.056, the rail
+  at 59.904, squeeze at 67.680. drake-tight + three companion clips
+  (2CB40/2CB9C/2CBF8) start within a tick. This is a checkpoint suffix,
+  not a continuous title run or a claim about PS3 camera parity.
+
+* Extended on private P213 (identity below), no game code re-timing.
+  Burning-tree start and the input prefix above; splice the P63 key
+  changes strictly after rsa-drake-squeeze-through-1 (46926→4230),
+  input index −42696+1. At 16 ms for 8650 updates: cattle-car 53.504 s,
+  squeeze 67.680, entrance 83.664, exit-lock 121.552 and door 123.152,
+  flaming-boxcar 132.128. rs-scare-japan-1 fired at 134.384 and 137.840.
+  is-japan? was missing twice; the empty-vox and a3cb433d warnings are
+  separately unresolved. Not a continuous replay from the title.
+
+### P213 · distinct offline movie pause, resume and skip
+
+* 0x432E68 selects PAGE_PAUSE_MOVIE instead of PAGE_PAUSE_GAME when
+  appropriate. 0x436E28 branches to 437C44 (pause), 4383E8 (skip)
+  or ignore. Raw manager flags, not the mapped subtitle flags, gate
+  that action. 23670/23C9C..23DD8 sets the normal disc profile byte
+  +7580; DB33C..DB3C0's separate direct Triangle abort requires it
+  clear. Raw Cross abort is demo-gated by 978C4. Isolated original
+  dispatch and abort predicates: tools/replay_nd_movie_pause.py, 70
+  plus 160 cases, with synthetic profiles and single movie tasks.
+* menu.bin PAGE_PAUSE_MOVIE +2F4: 32D4 Resume, 331C type 3 provider 1
+  key 346ae9ca, separator 3364, 33AC Skip. 430AC8/430F14 use the
+  41A738/41A748 subtitles option shared with Square. 435B84 dispatches
+  38a05cbd to resume; only 3f54fd47 calls D9D60 at 4362B8. No chapter
+  transition on simply showing the pause menu. Media and soundtrack
+  owners receive pause/resume requests while session time is held.
+* Private release 2341e347f91f786cfb9496212d2ad98d86c24820ab2a8627ea73a3dec5e6272c,
+  --headless --no-audio --frames 3450 --input-track
+  crates/crysirror-naughty-dog/tests/data/title-movie-pause.json with an
+  empty isolated data directory, ND_TRACE_MOVIE_PAUSE=1,
+  ND_TRACE_MOVIE_CAPTIONS=1 and ND_TRACE_TRAIN_ROUTE=1. Ordinary title
+  to Normal. Space at 1560 does not skip. Enter 1900, Down/Right/Up
+  enable subtitles, Space at 2020 resumes. Clock 30.368 s stays put;
+  picture 739 at 45.760 s instead of 43.840 s, exactly 120 ticks later.
+  V at 3050 pauses, Down twice then Space at 3200 explicitly skips;
+  mission clock 46.880 s → train with weather side thread, v3 temporary
+  progress and no script errors or missing natives. 201 regular and
+  17 focused checks passed (overlapping selections). Host keyboard
+  mappings, not all controller aliases. No audible, PS3-screen,
+  in-game pause or multi-slot save acceptance from this test.
+
+### P214 · Title Load and Continue are separate operations
+
+* BCAS20097 435B84 → 438680 requests 6 for 161522F1 (Continue), 11
+  for F7A5B490 (Load) and 9 for 62CA5C41 (Save). 436E28 → 8C9EDC
+  uses selector 12, list operation 2/1 respectively; 8CC660 chooses
+  AE0D9C/AE0E3C (cellSaveDataListLoad2/ListSave2). 8CA29C supplies
+  operation results. 43817C–43819C returns title Load success to
+  4387D0, page 82D5C00B. In-game success at 4382BC and Continue at
+  437490 use different modes of 8C9E80. Isolated original probes in
+  tools/replay_nd_save_menu.py: 3 dispatches, 28 result paths, 20
+  pause-gate cases and restart-dialog arguments, not an OS simulation.
+* Private 1bd2cc193e34c66a21da4e4053a867af502075daf021c8aed0d32ff1bbf75c46,
+  203 regular, 7 scoped checks (overlap), headless silent 1460 updates
+  using tests/data/title-profile-load-continue.json, ND_TRACE_SAVE_MENU=1,
+  ND_TRACE_TRAIN_ROUTE=1 and isolated copies of P213 local progress.
+  Before (P215 binary) Load itself started train-wreck-climb at 17.584.
+  After: open at 17.600, cancel at 18.080, reopen at 18.720, select at
+  19.360 back to the title profile, separate Continue at 20.624 enters
+  train. No unbound natives or script errors. Single validated local
+  checkpoint, not full OS list/multiple slots, in-game pause or manual save.
+
+### P215 · is-japan? in the post-Flynn boxcar
+
+* 140DC4 → 97DF4: region 0 or internal text, speech or subtitle
+  selector 8. 97BD4 derives the region from the product and system.
+  9266C0 records at +4 and +12 distinguish internal 8 from physical
+  catalog 11 (92979C). tools/replay_nd_language.py: six product/system
+  cases × eight selector masks on isolated retail code. CrySirror uses
+  PARAM.SFO, a common menu/subtitle catalog and English speech; custom
+  console profiles and developer overrides are not covered.
+* Private f1053468c4715819f441ce0bd4c7aad2682ac651e76b03726fe51041690cdc13,
+  202 regular + 2 focused (overlap). P213 and P215, separate data dirs,
+  train-wreck-flaming-boxcar, 550 silent headless updates. W at 0,
+  PageDown 289, Q+W 349, PageDown 522 (16 ms); first rs-scare-japan-1
+  at 1.888. is-japan? absent → bound, false on this profile as was the
+  old unbound fallback. Same native sequence and returns; 26,464
+  native/route rows match as a multiset. No claimed progress fix from
+  this alone. Unrelated `tag-boolean: no tag 0xa3cb433d` remains.
+
+### P216 · Post-Flynn flaming boxcar: registered light Soldier
+
+* BCAS20097 train-wreck-a-fg-ingame10.pak +20110 (1EABD490, no auto
+  birth) selects sol-light-pistol-01, head-light-ver3, light-pistol-upgrade.
+  character-variants.bin +16C / +71C resolve sol-body-med-01 / sol-head-03;
+  spawn-character.bin +1A0 provides npc-normal-base and anim-soldier. The
+  native actor responsible is a Soldier, not a guardian, a museum guard
+  or either of the two ProcessRagdolls placed immediately before it.
+  ss-train-wreck +12738 spawns it; +12748..+12778 remove four skills.
+  +12788 protects the actor; +17388's soldier-propane-soldier-blowup and
+  +173A8's npc-die are later script operations, not a generic AI action.
+* Previously the whitelist omitted the body and the light class, so 270
+  was a single bare npc-normal-base and couldn't submit the controller's
+  pose. It could still translate. 200A88 then 2020C0..202154 (original
+  selector before registration) produce 95FEBF6D/4C13B402/304AE41C and
+  1047EECA for this mode. See tools/replay_nd_spawn_controllers.py, using
+  the local EBOOT.elf and anim-train-wreck-a.pak; class/skill inputs are
+  controlled. The six original class/mode samples are not a live trace.
+* Installed fixture: colour 730F6A2D, E0C81069. Five body and six head
+  primitives with skin, UV and decoded base texture. Idle leaf coverage
+  3/3 ambient, 3/3 aware-gunout, 5/5 combat-gunout. 10 selected release tests
+  including installed fixtures, 203 regular (overlap).
+* P214 diagnostic vs private a7e4c601d13436681ba4b7f405fb29fbd4704a17a5da78634562cbb161339624,
+  task train-wreck-flaming-boxcar, headless and silent, 770 updates, 16 ms.
+  Held keys W 0, PageDown 289, Q+W 349, PageDown 522, W 560, W+Space
+  605 (press), W 606, W+Q 670. ND_TRACE_NPC_VISUAL=ai-propane-guy-1
+  and ND_TRACE_NPC_SPAWN_AI=1: at end body 275, head 281, both visible
+  (scene flag only), each submitted 660 times. Not parity: this includes
+  hidden pre-spawn ticking; state FD496248 throughout. Loading length
+  changed by 18 updates (spawn 3.456 → 3.744); late camera positions are
+  not aligned and the final frame is obstructed. No missing native. The
+  same tag-boolean warning as P215. No conclusion about held objects,
+  combat, death or continuity from New Game.
+
+### P217 · The two placed actors are not live Soldiers
+
+* train-wreck-a-fg-ingame10.pak +1FE30 / +1FFA0: ai-window-corpse-4
+  and -1 are ProcessRagdoll F790F48C with explicit heads ver2 and ver1,
+  not random variants. 10B858 → 10B460 → 3DD48 / 3D688 registers the
+  supplied parts for this non-inherited case. character-variants.bin
+  +704 and +6EC yield sol-head-06 and sol-head-05 respectively, both
+  on sol-body-med-01. Neither should enter the live NPC controller.
+* 10A5F0 reads 711D8D5B and E130A0CF into +458/+45C. 10889C resolves
+  the controller, calls 2DE078 and uses 2DC200 to replace bit 62, not
+  just the generic clip flag. Original isolated 10889C then 2DE550
+  with real anim-train-wreck-a +100C40 and +101200, bank 2628A5DC,
+  hierarchy 6077142A. At 3.8/4.0/4.2 s the 61-key post-cattle-car-guy
+  gives phases .95/0/.05 with flag 1 vs .95/1/1 with flag 0.
+  The single-key dead-guy-w-gun stays at phase zero. Both placements
+  request flag 1. No claim about the unimplemented non-looping physics
+  handoff or a live actor dying.
+* Installed release test installed_light_soldier_preplaced_ragdolls_keep_their_own_pose
+  binds 113 animated joints each, checks the converted library and starts
+  both sections only on creation, not preload or duplicate spawn. 11
+  selected tests and 203 regular tests passed. In-game check follows.
+
+### P218 · Spawned Soldier controller, distinct from preloaded costume
+
+* 1CF7A8 / 1E33E8 record the explicit posture, demeanor and active
+  skill. tools/replay_nd_spawn_controllers.py executes the original
+  1CFC0C and 1CFC6C branch slices, 1EDA78 table lookup and 1B5EF0
+  write to +1808 with no authored intro. Six controlled cases exercise
+  the three demeanor rows with/without an active skill. For the real
+  1EABD490 spawner this selects DCF59DCA, not FD496248. No live
+  console timing or post-contact state choice follows from that test.
+* The adapter starts a fresh controller at actor birth, not as soon
+  as the outfit loads. Only explicit armed aware/combat births with
+  proven bindings enter this path. Ambient-gunout has a cyclic selector
+  (1B15E8, leaf FFC770EC); overrides and intros remain separate.
+* 11 selected tests and 203 regular tests passed. Private release
+  7a1e9a5a, train-wreck-flaming-boxcar, no audio, 16 ms updates.
+  Keep W from tick zero. Relative to first control f, PageDown at
+  f+179, Q+W at f+224, Q+W+A at f+238. End after f+335 updates.
+  P216 f=110 vs P218 f=100; terminal hero (-20.566,3.648,-52.015),
+  NPC (-22.874,4.950,-58.136) and camera (-19.723,5.388,-50.973)
+  match. Before, the hidden controller was already running at f.
+  Now spawn-entity 1EABD490 at 3.584, outfit 275 and head 282
+  first submitted at 3.600 in DCF59DCA. Both change to 9EDC41EF
+  at 6.352 and 96C80E67 at 6.368, 210 submissions each. The latter
+  transitions describe the host, not proof of retail AI timing.
+  Neither hand prop was present. No missing native; tag-boolean
+  still reports missing tag A3CB433D. This is a checkpoint test,
+  not a traversal from New Game. The two preplaced actors' pose
+  layers were not seen in this terminal scene; P217 needs follow-up.
+
+### P219 · Separate held scene art, not inventory or a HUD image
+
+* tools/replay_nd_handheld_art.py runs the original 8741E0..874218
+  primary-art copy and C6450..C6438 registry lookup with local
+  BCAS20097 weapons.bin and looks.bin. Rows +9E10 and +9CF0 select
+  art 034643B1 and 396011BB via +34; look rows +38 and +50 each
+  resolve one package and section, rig FA45DFC0; absence returns zero.
+  This test supplies the branch, owner, descriptor, entry table and
+  item definition, not a synthetic copy of the scheduler.
+* 52996C and 1B56B4 register rightHand with 1DA00, 1DFAC evaluates its
+  posed alias. For the verified drawn branch (6C0430 / 1B1400 and
+  23FD40 → 873F68), follow the owning actor's r_hand_prop_attachment
+  at the child root. Render a separate skin, not a fixed point on the
+  actor, a world pickup or a new child inheriting every matching bone.
+  No independent model choice from appearance. No holsters, alternate
+  prop types, player idle draw, grip solver, muzzle effects or drops
+  inferred from this lookup.
+* Installed test installed_light_soldier_and_player_follow_separate_original_prop_sockets
+  loads one skin and two textured primitives per prop, checking each
+  child root against its carrier's posed socket for the measured 0.176
+  and 0.592 s animations (max matrix component error < 8e-7);
+  78195970 unarmed is a negative control. 12 selected and 203 normal
+  tests passed. Private a89d1fcd, same P218 track byte-for-byte,
+  same f=100, 435 updates, same camera, positions, animation phases
+  and 210+210 body/head submissions. Previously missing, the soldier
+  and hero props now appear in the terminal frame, following 275 at
+  3.584 and 264 at 5.184 respectively. Both the 770-update P216 track
+  and the matched 435-update route retained zero missing natives and
+  the pre-existing A3CB433D tag warning. No audio or public build.
+
+### P220 · End-to-end validation of the two preplaced pose bindings
+
+* Follow-up to P217. A 14-update P219 capture retained a library
+  with 1 clip for each rig, followed by four "no bound pose" entries:
+  2A7CE590 and 2C4024C2, each on body and head. The loader was checking
+  the skin-only copy after emptying the clips to avoid duplicate mesh
+  uploads. 10889C operates on the registered controller instead.
+  actor_mesh_and_pose now resolves the exact authored SID while
+  splitting the skin from that controller. The installed test uses
+  the same operation and also rejects missing or wrong clips.
+* 3d9db95c private, 12 selected and 203 regular tests passed. Same
+  inputs as P219 (first 14, 103 and 435 updates). Lookup failures
+  4 → 0. ss-train-wreck.bin +183B8/+183C8 (code +326BC/+326E0)
+  instantiate ED991CEA and FA5C7781 at 1.600. Independent body/head
+  pairs 269/288 and 272/286 each hold their own library and loop.
+  Elapsed clock pairs 0.032 and 5.344 s, previously no animation.
+  These are layer times, not unwrapped source frame numbers. Terminal
+  P219 and P220 frame SHA-256 match: both placements are outside
+  that final camera; only the submitted state proves this binding.
+  Same held props, 210+210 live body/head updates and tag warning.
+* Correction to the scope of P216. Script 025C1F76 (ss-boxcar-combat-1)
+  has state +0F30. +127A8 is an event handler for 548047E7, NOT the
+  next unconditional operation after +12788. Script 62880CB8
+  (ss-burning-man) owns +16ED8; on the matched route the predicate
+  becomes true at 6.34 and queues the line 3EA7A15A. On P219's 770
+  updates, +12848 and +128B8 run the scripted effect and the car clip.
+  +17388 and +173A8 belong instead to 77ADAFCF (propane-guy), state
+  +2184. Its initial +2160 requires event 77ADAFCF. That path was
+  not observed here. Do not add its actor animation/death to the
+  other script or assume all spawned actors must leave pickups.
+
+### P221 · Script-owned Soldier's autonomous entry, not a generic chase
+
+* BCAS20097 train-wreck-a-fg-ingame10.pak: spawner +20110's
+  6405A12B property (+202A0) resolves path 6375585D at +23804;
+  its three knots are at +23D70, props C3A0A758=0, 47DD87A8=1.
+  1E34B0 placement +40 → 1CF7A8 config +BC. ai.bin 8461AE52 +7AF0
+  authorizes skill 31 even after ss-train-wreck +12748..+12778
+  (effective 1A405C084). Previously only explicit script patrol
+  commands could move an agent onto a route.
+* tools/replay_nd_entry_patrol.py: hash-checked isolated original
+  1CAB78 arbitration with all 10 granted profiles wins 31 at knowledge
+  0–3, 29 at 4, 31 again after return to 0. Empty action queue, no
+  preferred target, selected actor virtual returns and unavailable AP
+  are controlled inputs, NOT a retail frame. Disabled route / missing
+  key / masked skill are negative controls. 3B2A0 initializes spline
+  coefficients. 296610 → 23DC90 / 23CFF0 → 23D318 / 23B6FC emits
+  1A628C r7/r8 = 1/2, 1/0 (Walk, Continue then Stop) at knots 1
+  and 2, not 0. Still moving, 23B068 rejects 1.1 m, accepts .9 m.
+  End state 8 and 296524 clears +BC.
+* Scope: ordinary, short, unparented open entry paths with matching
+  properties and start projection, no per-point actions. Host movement
+  speed and final stop tolerance, combat tactics, exact arbitration
+  clock and live retail route timing are NOT claimed. The route is
+  neither a script wait nor a replacement transform.
+* Private 44e5ab1e, 203 regular + 12 selected installed checks.
+  Same controller alignment (100), 435 updates at 16 ms, same camera
+  and player endpoint as P220. Previously still 3.60–6.34. New:
+  3.616 walk 28D0F22E (sol-p-patrol-investigate-a-fw), 4.960 goal
+  2, 6.016 stopped 4.89 cm from the second target, 6.10 line
+  3EA7A15A, 6.112 combat idle and 6.128 run. Body and head each
+  presented 210 times. The separate legacy first-sight cover order
+  subsequently takes the actor beyond his small zone. Do not count
+  that order, the unchanged A3CB433D warning or full gameplay as
+  solved by entry movement. Checkpoint, headless, no audio.
+
+### P222 · Scripted actor health is state, not a successful no-op
+
+* Located 18 five-argument calls in six installed script modules. On
+  the ordinary story sequence after Flynn, ss-train-wreck.bin +12838
+  (call +1B040) writes [1EABD490,1.0,1.0,15000,15000] before the
+  explosion. This is not the separate defeat event. ss-ice-cave
+  +16AE4 writes player [0,100,100,30]; ss-dig +14650 legitimately
+  writes current 10000 > max 1000.
+* Isolated EBOOT test: tools/replay_nd_health_parameters.py with
+  EBOOT.elf and ss-train-wreck.bin. 221410 resolves 46038, actor+15C
+  and vtable +1C/+18/+14/+10 (A2430/A21F8/A21F0/A2720): delay
+  quantized to 300 Hz, recovery rate, max, then current and anchor.
+  A2468 applies integer recovery since the anchor; A297C with death
+  vetoed floors at one. After 15020 damage at tick 900 the samples
+  at ticks 900/1200/1499/1500/2400 were 1/1/1/2/5. With death
+  allowed the lethal control returned zero. The probe supplies actor
+  lookup, component dispatch and clock, not a live retail session.
+* ss_player previously silently dropped these calls. ss_npc now
+  resolves live agents or the player, shares the existing recovery
+  clock and keeps scripted component points/fraction in sync. Existing
+  ordinary fractional hit arithmetic is not asserted retail-exact.
+  Private 10954e03: 204 regular + 15 selected checks. Same 770 updates,
+  train-wreck-flaming-boxcar forward input, headless and no sound.
+  Both versions report 100 at 8.448 s and the same death-veto release
+  at 8.67; at 8.832 and 12.288 s P221 still read 100, P222 reads
+  15000. Identical terminal frame digest 0848d7645ff14c…; no missing
+  natives, same A3CB433D warning. Not evidence for a kill, pickup
+  drop, full chapter or live retail timing.
+
+### P223 · A placed encounter zone limits first-sight cover goals
+
+* The snow boxcar actor's 3AE640B8 at train-wreck-a-fg-ingame10.pak
+  +20110 selects aiz-propane-guy-1 (+1C500), radius 0.5, half-height
+  2. Host first sight was redirecting the actor to the nearest corner
+  (FEATURE_DB_2, train-wreck-a-ingame10.pak +166E0) without filtering
+  by this zone. The raw corner is not the navigation goal.
+* tools/replay_nd_cover_zone.py: EBOOT 200A88 and 2025AC–202658 give
+  Soldier class and clearance input (four class controls, explicit
+  7E8C1423 override retained); 2AE090 gives clearance 0.53027624.
+  197F10, 1B52A8 and 271010 → 192B94 → 1B5510 → 254B98 on the
+  installed records give goal (-20.929686,3.687928,-53.598492),
+  XZ distance 3.025914 from the actual zone center. Rejected; the
+  translated and at-boundary controls pass. Eleven eligibility cases
+  with one candidate, supplied enabled controller, active zone index,
+  no target, config 0x20 and static parent. Not a live trace of retail
+  skill selection. Host filters the equivalent first-sight case only;
+  no new ranking, dynamic parents or dual-zone arbitration assumed.
+* Private aa736c80: 205 regular + 16 selected checks. P222 vs P223,
+  byte-matched 435-update direct train-wreck-flaming-boxcar input,
+  headless, no audio. Update 432: (-21.37,3.90,-54.21) became
+  (-22.05,4.49,-56.48), remaining by the entry marker with combat
+  active. Presentation binds 5/5 idle leaves and the carried prop.
+  Same player HP 93 → 86 at updates 384 → 432; no missing natives;
+  A3CB433D warning unchanged. Does not establish full AI parity or
+  ordinary death/loot behavior.
+
+### P224 · Inventory release boundary (original probe only)
+
+* tools/replay_nd_inventory_release.py EBOOT.elf
+  train-wreck-a-fg-ingame10.pak exercises the installed +20110
+  placement's integer keys through 1E3C20–1E3CC0. 1CF7A8 passes
+  actor+6068 to 1E34B0; A126BC5F defaults to signed -1 at +6190
+  here. A controlled integer override 7 is retained; type 4 is not.
+* Soldier D677D8 vtable +1BC (1BD7C0) and +234 (1BD550) both
+  conditionally reach 1BCB18. This is not proof of death in a
+  particular frame. In isolated single-row fixtures, the ordinary
+  branch (+130 → 1B672C, 23EE68/23FC50, 23F518) removes a valid
+  type-1 inventory slot, clears item+480, sets +552=0.1/+802=1.
+  Negative count reaches 86F840, zero and positive reach 872D14;
+  veto (+6232 bit 34), stale handle and a different slot skip release.
+  The probe supplies inventory, actor and flags, and stops before
+  quantity generation. It does not exercise special replacements,
+  other modes, the separate scripted defeat, the world item's motion,
+  a landing or pickup. Host contact with placed WeaponPickup spawners
+  is distinct; no synthetic drop or static loot patch applied.
+
+### P225–226 · A scripted look is not a one-time turn
+
+* BCAS20097, ss-train-wreck+127E8: a slot-1 look-at-object on
+  1EABD490 names player CDE4B742 / targHead 9C4FB3B0. 222EF8 →
+  1A2C88/1A1BCC stores a generation-checked request at +5696 +
+  80×lane, not an absolute position. 2218FC → 1A2BB4 clears one
+  lane; 221188 → 1A2D60 sets a point. 1A721C gives lane 1 priority.
+  1A3AA8/1A4F88 refresh the joint or invalidate stale handles.
+  52996C registers the player target. 1B56B4 → 1FFC68/1A4674
+  registers targEye on the Soldier head (+Z 0.07, +X quarter turn);
+  1B0814 caches the posed result. 1A72C4/172D78 damps the target.
+* 2E3610 copies state+0xC to layer+120; 2E278C/2EC578 weight
+  flag 0x10000. 1A95C4 → 205B30 (>0.5, no override) corrects
+  previous posed-eye error rather than using the absolute 205CC8
+  branch. 20587C and 21F044 supply +140/+144/+148/+152, **not**
+  body navigation or aim. tools/replay_nd_npc_look.py EBOOT.elf
+  runs 20 original angular samples, four branch decisions, five
+  target updates and the head registration in isolation.
+* ss_object/ss_misc and adapter/gaze.rs now carry and consume both
+  slots. P225 a17b71fc moved the two look-add leaves off their
+  fixed 0.05 s samples, but feedback still saw the bind pose:
+  actor_mesh_and_pose registered an empty-clip rig after separating
+  skin and animation bank for GLB. P226 preserves the full rig for
+  CPU sensors only. The installed two-pose check compares decoded
+  sparse sampling against full head transforms at identical base time.
+* P226 private d72dfa12, 208 regular, 19 focused and two additional
+  installed guard checks passed. Against P223, byte-identical direct
+  train-wreck-flaming-boxcar input, 435 headless updates/no audio:
+  210 paired body/head presentations, zero part mismatches, zero
+  unrelated leaf/state changes. First change at 5.312 s after the
+  5.30 request. Angle from sampled eye to current player target
+  77.1° → 4.7° at 5.920, back to 40.1° during the turn at 6.144,
+  8.1° at 6.944. These are host measurements, not retail frame
+  deltas. No missing native; A3CB433D tag still absent. Independent
+  forward track, 770 updates: 482 gaze samples, all seven watched
+  actor/event calls match P222 including the 4.59 request, 8.59
+  health/explosion, 8.67 death release and 8.93 dialogue.
+* Scope: ordinary unparented Soldier, homogeneous graph contributors,
+  point and player targHead targets. Other sockets, mixed ownership,
+  AP/scripted overrides, external vision jobs and reactive AI remain
+  separate. Neither direct fixture proves a continuous chapter run.
+
+### P227 · Released item state request (original probe only)
+
+* D85E48+84 → 874BF8 → E7B78 (Active, C82FA912). With a valid
+  binding (+807), E57FC consumes +552, clears attachment flags
+  +803/+804 and dispatches +110 → 86EDC0 → 709014 → 708B9C.
+  tools/replay_nd_item_expiry.py EBOOT.elf: four 8-tick isolated
+  fixtures, 16 ms. From P224's 0.1 s timer, tick 6 remains
+  attached; tick 7 requests Dropped (FF44A856, priority 4).
+  Disabled binding never advances. A pending priority 3 blocks the
+  request but not detachment, priority 5 permits it.
+* 874040 → E896C → 3E7A60 resolves looks+0x10 → 2EEB60 and
+  requires a live physics body. The installed 396011BB package has
+  one COLLISION_DATA_FOREGROUND at E4C0 (1001, one entry E4D0,
+  joint 0, wrapper A390, embedded packfile A3B0). Presence is
+  not a live binding. The isolated timer probe supplies binding
+  and omits callbacks; 86EE7C → E71D0 world entry, 87396C →
+  E802C motion, collection, and actual owner death on the route
+  are not established by it. No host loot spawned by these tests.
+
+### P228–229 · Standing upper-body layer ownership after first visual contact
+
+* BCAS20097: installed 1EABD490 after ss-train-wreck+12748..12778
+  has mask 1A405C084. 1CAB78 prioritizes eligible skills. In the
+  isolated ordinary branch 1BB940 → 24E2E0 → 1D57C0, D69CF8+C →
+  290F68 selects 18 on a confirmed contact; not a blanket action on
+  birth. Higher interruption predicates and the live acquisition
+  schedule remain outside this probe. See tools/replay_nd_entry_patrol.py.
+* 1B56B4 registers r_shoulder as targRShoulder (3411880A);
+  1B0808 caches it, 1A1288 returns world coordinates. 2914E8 →
+  1DAC90 produces the segment from that joint plus 0.25 m Y to the
+  remembered contact. 1DA9C0 / 292424 reject pending work and
+  accept a clear segment or a hit at or after 75 percent.
+  295458..2954E4 selects 238208 or 238EC4. Slot 5 D69148+10 →
+  2387DC → 9244A0 advances a ten-substep spring at 17 or 4, keeping
+  velocity across reversal. 206178 → F3704 → 2D2BB8 writes +80.
+  tools/replay_nd_upper_pose.py checks the original producer, six
+  decision cases and 75 consecutive 16 ms steps against info+80.
+* anim-npc.bin 9EDC41EF tree 6340 → E058/1949C: +80 selects
+  6C4F9DF4 with 100A2B27, or that base with three FCBFE6B0
+  additives. The independent +5C/+60 axes are not the head look.
+  The installed full-pose regression samples 0, 0.5 and 1 and checks
+  that the lower/base weight and posed hand actually respond.
+* P228 af6dcb43 passed the isolated checks but never activated in
+  the encounter: the Soldier retains demeanor 1 and no guard-specific
+  anim_gunout override. P229 c767d4f0 uses the real armed controller
+  selection instead. Direct train-wreck-flaming-boxcar, same 435
+  updates as P226: entry patrol ends 6.016, host sight 6.096, graph
+  switches 6.112. A conservative all-four-target gate still delayed
+  the blend until 6.752. At 6.944 the upper weight is 0.8698796,
+  not a discrete shot. 210 multipart samples, zero body/head
+  mismatch, 13 changed, same watched script calls. 210 regular,
+  21 focused and two additional guard checks passed. Host sight is
+  still generic for this class; no claim of retail contact timing,
+  full combat behavior, or player-to-chapter continuity.
+
+### P230–231 · Post-Flynn snow: observed point and independent upper-body axes
+
+* BCAS20097 57D818 → 52AC9C → 3DF30 → F5640 → 708AFC,
+  57C400 → 52C3F4 → 3F6A0 → 708BEC: ordinary player flags.
+  52996C resolves spined/F83E8 and registers targChest/4F62CD9D.
+  F6D80 → 172890 chooses slot zero; FB518 → 1723E4 → 171F98
+  refreshes the alias from the posed rig. 2519D0 calls F36E4 for
+  this branch, not the 8848C special case. 252F60 → 252040 records
+  the endpoint on success via 1D6FE0 → 23A97C → 29AF4. 291458
+  reads the primary contact through 1BB940 → 23A808 → 29B6C and
+  1A7980 writes the local point. This is not a requirement to see
+  all four corners of the target. P230 75097e44 retains the observed
+  posed point, not a continuously updated unobserved player. 6.112 s
+  weight 0.0316479, 6.944 s 0.9999895. 211 ordinary, 22 focused
+  and two guard checks passed.
+* 1AB490 → 1AAC50 → 1A9184 reads slot-five status BEFORE the
+  2063B8 update. 23813C/238D80/238200 gate the switch to feedback
+  at prior weight 0.9153158 on tick 15. 205CC8/205B30 consume
+  actor+5648 minus actor+5376, with/without the preceding visual
+  axis. The rig has an empty +0x88 name and zero +0xB8 rotation;
+  872FC0 → 86FC88 resolves fallback joint zero and 86E148 →
+  1D638 → 1DFAC → 2A204 supplies its posed +Z. D68408 slot six
+  runs at 7, not the head rate of 14. This concerns in-game pose
+  only. See tools/replay_nd_upper_pose.py and replay_nd_upper_axes.py.
+* P231 ec284488 vs P230, identical 435-step direct flaming-boxcar
+  diagnostic input (includes a view control, not campaign acceptance):
+  6.112 s first changed pose; 6.352 s first feedback; 6.944 s phases
+  [0.5413259,0.5432416]. 53 of 210 paired body/head samples changed,
+  zero part disagreements, same four watched native calls. Separate
+  770-update forward input matched all nine selected events vs P226
+  through 8.93 s including 8.59 s shake, 8.70 s car animation. 213
+  ordinary, 24 focused, two additional guard checks passed. Missing
+  Boolean tag A3CB433D remains. This does not establish the exact
+  console sight schedule, death, dropped items or full encounter AI.
+
+### P232 · Post-Flynn boxcar camera: two distinct original impulses
+
+* Installed BCAS20097 `ss-train-wreck.bin` +12848/+12858/+12868:
+  event settings CDE75E83 at CF200271, authored effect entity AAC07D2A,
+  then camera-shake 409CFF29 (amount 3). Do not replace the effect entity
+  with the settings ID. EBOOT 14A348→EE608→1581BC→158048→EE098 reads
+  `explosions.bin` +1150, group +56 null vs camera +104 non-null.
+  The separate entity, train-wreck-ingame10 +1D0A0, owns the particle
+  group. Distinct from the soldier death state (+17388/+173A8).
+* 366880 samples distance to the player, not the camera, with gains 1
+  at 8 m to .05 at 30 m. 13FFAC→140250→3669C8 supplies its own gain.
+  Both reach 366730 with no name, not one refreshed instance. Vtable
+  D6C0B8+14→366A28 and 900E68→1CD48 resolve 827A8E14, the global
+  dummy-camera-object.pak, animation 7F36E1FE at +16DE8, 45 samples.
+  The old level-only lookup missed that source. The adapter now keeps
+  phase and damping per request; 36491C/366C64 advance and retire,
+  3657D0 damps motion, 364B2C/364CB0 use the negative translation
+  relative to frame zero; 365ACC applies a separate masked lens delta.
+* Isolated hash-checked retail probe `tools/replay_nd_camera_impact.py`,
+  installed test `installed_boxcar_camera_impacts_stack_then_expire`.
+  Six 16 ms samples (1,2,5,10,30,91) match the isolated reference
+  with max position error <0.000001 m, max quaternion component error
+  <0.000006 and vertical FOV error <0.00002 degrees. Expires at 92.
+  Not a trace of an entire console game or every camera mode.
+* Private 05beaada48ce7b1aa84731ab87a6c251dc5ecaf64cc03d082c6d199e7e057465,
+  214 ordinary, 29 focused, 3 extra installed tests. P231 same direct
+  train-wreck-flaming-boxcar 770-update track (16 ms silent headless):
+  P232 records two births 8.592 s (.9145906 and 3), 91 samples EACH
+  from 8.608 to 10.048 s. Same logged view at 528 and 672, different
+  at 552; all nine tracked script calls at identical times. This does
+  not establish console-scene parity, effect audio or death/drop behavior.
+
+### P233 · Post-Flynn snow: scripted gameplay cards are not modal
+
+* BCAS20097 ss-train-wreck +127F8 emits spawn-message 96AE1001
+  with no source element while the player is still in control. Its
+  message.bin +F40 row selects A5E60736. No literal translation
+  replacement: 2.common, 11.common, 16.common have authored strings.
+  Existing host action for this branch was a log entry (only three
+  different museum profiles had an implemented card).
+* D46D4 → D45C4 uses the first three arguments. D2E18 operates on
+  eight slots, compacts pointers independently of timestamps, drops
+  duplicates, then pushes to the front. D1AF0 gates the non-modal
+  lane, D0448 draws only the first eligible item and ramps opacity
+  over 75 ticks. Only the 22/100 verified equivalent catalogue rows
+  (literal-true triple, no element or source, four seconds, flags 4,
+  style 0x22) are added. The modal museum route is separate.
+* tools/replay_nd_message_overlay.py (local EBOOT.elf, message.bin):
+  176 isolated observations including display at 0, 1 and 1199,
+  removal at 1200 (300 Hz), hints off, difficulty 4, supplied player
+  cancellation. Also ten queue operations including a duplicate and
+  capacity, and six opacity samples 0/1/37/74/75/76. The script
+  callbacks and player service returns are supplied, not a console
+  playthrough. The actual 576240 player-state cancellation, multiplayer
+  and other callback profiles are not claimed here.
+* Private 3b4c1f571cda66dc99f874e6f158be71471da39e8762a73c03080691e186c935:
+  216 regular, 33 focused (overlap) and three additional installed checks.
+  Reused P232's 435 and 770 update headless/silent tracks, fresh profiles,
+  starting train-wreck-flaming-boxcar. At 435 the 5.296 s trigger has
+  produced the actual localized instruction and both inline button icons.
+  P232 → P233: 3810 pixels differ, all within [482,800) × [570,595) in
+  the final 1280×720 frame. The 770-step instruction at 4.592 s has
+  expired by the last frame (zero differences). 19,614 / 37,592
+  native log rows, 422 / 1092 actor visual rows and 184 impact rows
+  unchanged in order. Route lines match as multisets. This is an
+  encounter checkpoint, not new-game progression, audio or proof of
+  every tutorial. The foreground geometry seam remains visible.
+
+### P234 · Facing gate at the train-wreck boxcar door
+
+* Original BCAS20097 train-wreck-a-fg-ingame10.pak +EB10
+  rs-flaming-boxcar-door-1, locator +1C250. ss-train-wreck.bin
+  +16F08 checks levels then +16F28 → +2D28C obtains the locator,
+  +2D29C asks player-facing-position? 120°, +2D2B0 draws button
+  6AA81A8A. Input is checked separately (script-funcs +1F4);
+  +16F58/+16F78 request the player and door animations. This is not
+  the earlier cattle-car squeeze. Of 177 compiled DC modules, seven
+  calls: two in ss-train-wreck, three ss-global, one each ss-gompa,
+  ss-gompa-tunnel. Five use 120°; two use a variable.
+* 678678 → 678810 flattens the target delta but not the actor's
+  transformed +Z axis (2A204); at length² ≤ 1e-30 use world +Z.
+  6788C8 excludes equality. tools/replay_nd_player_facing.py:
+  105 isolated EBOOT observations, including pitch and the absent
+  query case. Services 575744 and the 1A9688EE result are supplied.
+  +X against +Z fails at 90 and passes at 91. At coincidence facing
+  −Z, 120 now fails instead of treating the zero vector as 90°.
+* ss_player::facing_position, installed_boxcar_door_facing_gate_controls_the_retail_prompt:
+  the installed callback selects the prompt in four directions and
+  two coincident cases with neutral input. Release test executable
+  045be48a47d55fc2fbd5002349f05844169632fd87c134a0e9c7d927b03a9a98:
+  217 regular, 35 focused (overlap), three additional checks. Not a
+  new desktop executable, no claim of improved passage from this
+  boundary correction. The regular player locator still supplies yaw
+  only; full query-service ownership is not attested here.
+
+### P235 · Post-Flynn static start, after the burning-tree encounter
+
+* Negative control: P233 private player 3b4c1f57, fresh headless,
+  no audio, --start-task train-wreck-burning-tree, retained-through.json
+  e1fbcce84e2eed549de8d50790708c6cfa5394575553da44e55c85f7018966c8,
+  14,900 normal 16 ms updates (camera via the mapped right stick).
+  Cattle car 53.504 s, flaming boxcar 132.128 s, rs-5 139.392,
+  rs-2 140.288, rs-3 142.400. The third event (1C68AF5C)
+  selects ss-train-wreck.bin +12838 (health 15000), +128B8
+  (door animation 142.512). It does not establish the other
+  +17388 defeat/+173A8 kill or a dropped item. Actor 1EABD490
+  (body med-01/head-03) moved, HP on the player fell to 37.
+  No missing natives. Two retained diagnostics: empty vox at
+  the squeeze, missing Boolean tag A3CB433D. Do not suppress these.
+* Door trigger 147.376, actors 148.640, rail 09332876 at 149.776,
+  control back at [-21.86,6.32,-69.46] 152.912. Same location as
+  historical P63 at 836.032, **not** same subsequent heading:
+  stick-relative ground travel is now projected onto the visible
+  rail. Do not revert the camera from this observation. Jump
+  162.272, two ledges 163.456/164.576, knee→run 167.808,
+  run 168.192; still at [-13.947157,11.213109,-67.826614] at exit.
+  Four attempts to jump land the update after jump-long, multiple
+  movement states without translation. **No tanker or Chloe.**
+* On the installed train-wreck-a mesh (45,166 triangles), the
+  exact last root has floor Y=11.213109, but all four .04 m
+  horizontal head steps are zero and a .06 m rise has fraction 0.
+  Feature #425 in train-wreck-a-ingame10 +A2B0 matches top and
+  facing; not a trace of that exact AP index in the P233 replay.
+  587D08 → 6C5CD0 on authored points 10/50/90% emits a crouched
+  sweep r=.30 at y+.60 from .30 out, inward .65625, then r=.20
+  down .60 from .45 inside. It does not test upright clearance.
+  The matching first and second queries in Ground::mantle_clear
+  pass on the three samples. Do not reject mantles just because
+  the upright envelope overlaps at the eventual handoff.
+* anim-player.bin +9D10→218DC climb-onto-1-75m^run and +9CC8→21740
+  idle have +236=0, while run (+9188→1F2B0), run-idle and idle
+  have +236=1. See P198, P201 and tools/replay_nd_ground_stride.py
+  for the supplied 63B840 callback → 546230 → 545F7C. 543A58
+  collects two r=.50 starts before 544E18's lateral motion; this
+  work does not change AP or climb animation movement. Previously
+  only registered moving foregrounds reached that response on host.
+* Private p235/v3/entries.py and compare.py, using the installed
+  disc and ELF, same SPU job/PPU harness as tools/replay_nd_player_overlap.py,
+  162 stationary sphere/triangle pairs at the stuck root and two
+  rounded controls. Stuck: 20/29 negative lower/upper SPU starts,
+  nearest triangles 5913/5904 PAT 0x11, depths .284696/.369592 m.
+  Separately feeding the two five-entry collectors into original
+  543A58→544E18 (subsequent motion supplied miss) yields
+  [-.363924,0,.051186] m; supplying the host primitive's contacts
+  instead differs by <8 µm. After the original correction alone
+  the .06 m rise succeeds and all four .04 m legacy head probes
+  translate. The two control points have no upper contact. This is
+  isolated evidence, not a PS3 world capture or a claim about the
+  exact collision masks, competing bodies, or first offending tick.
+
+**P235 private regression, not a replacement for P233.**
+`ground/stationary.rs` added level-only stationary contacts (one
+five-start collector per ball). `ground.rs` separated the projected
+sweep from rounded-body ownership. `adapter.rs` invoked it for
+unowned, non-aiming, controlled Move after an upper lateral start.
+217 regular and 41 focused tests passed, including the installed
+pull-up contact, on the Release test executable 3b6ce361. Nonetheless
+the private desktop release
+`90bed391b97bdfd3c795e451e897cddd78ae0996805f0b92c588726f10fe39b2`
+**failed**. Normal-input segment starting at train-wreck-burning-tree,
+fresh profile, 14,900 × 16 ms, same track as P233 (3b4c1f57)
+`e1fbcce84e2eed549de8d50790708c6cfa5394575553da44e55c85f7018966c8`.
+First level response T3597, not at the later ledge. Cattle-car
+53.504, squeeze region 67.584, entrance animation 88.112. Missed
+the 94.624 s return into the car. A subsequent jump did re-enter
+the region at 162.368, but the run ended still in cattle-car
+[3.14517, 2.41434, −49.80806]. No flaming-boxcar or tanker.
+Do not call the door a permanent lock or the 168 s problem fixed.
+
+### P236 · Reacquiring a level support through a center-ray miss
+
+* Existing saves contain task progress, not the state of these dynamic
+  contacts. Replayed the same P235 hash/track from the same task to
+  5,980 steps; ND_TRACE_TASK_WINDOW=5700:5970 yields **pre**-step
+  roots rounded to mm. T5792 [3.663,2.249,−48.656] -> T5793
+  [3.663,2.525,−48.643]. A legacy ray already changes height here.
+  T5793 (92.688 s) logs command [.015466681,0,.033067744], upper
+  start [.08562636,0,−.17385748], swept zero, down
+  [−.04193397,−.03893864,−.04159227]. T5794 starts at
+  [3.707,2.486,−48.859]. No new start was logged after T5793
+  during this window. T5795/6/7/8 Y=2.483/2.478/2.471/2.461.
+* Original-first probe: validation p236/window/{complete.py,pairs,
+  pairs.full.json}, installed level AABB candidates only, original
+  Spherecast SPU contact routines, 543A58 starts with paired
+  five-slot collectors -> 544E18 motion -> 5432C8 downward casts
+  -> 545C38, with supplied SPU results. (No live mask or prop
+  traversal. For simultaneous hits the offline harness supplies
+  the first matching level-order minimum, not a demonstrated retail
+  tie order.) At rounded T5793 both collectors' strongest entry
+  is #5387: −.178215/−.193996 m, PAT 0xe. The PPU result
+  [3.70646,2.48578,−48.85889] agrees with the observed boundary
+  to <1 mm. All three 540DD0 probes latch #1907 PAT 0x1c
+  (normal.y=.994), leaving **+256=1**. The enabled 4FE530
+  modifier clears velocity on that bit (see also
+  tools/replay_nd_player_ground.py).
+* Divergence: this position's center ray hits Y=2.27089, **21.49 cm
+  below** the stance. Only a moving platform could previously retain
+  standing in adapter.rs; the level contact therefore lost grounded
+  status and skipped Move. At the preceding solver result, supplying
+  the same command for one more step instead selects lower #4852
+  (PAT 0x10000093, a NoStand **start**, not a floor). It gives
+  [3.56792,2.49073,−48.93732]; support #30609, PAT 0x20000,
+  normal.y=.996 on all three probes. Both of the paired host
+  body solves differ from their isolated PPU samples by <2 µm.
+  This is a two-step fixture, not six-step parity. A separate later
+  input with simultaneous impacts differs by 2.53 cm, unresolved.
+* Scope: preserve the immediately preceding level Move's supported
+  point when the existing center check misses. Require the identical
+  root, same owner class and current 545C38 sensors. A revalidated
+  continuation may have a lower start or none. No synthetic carrier,
+  height override, per-map coordinate adjustment, input edit or new
+  collision threshold. Do not attribute all prior trajectory drift
+  or general scene traversal to this one issue.
+
+P236 validation: 42 focused cases and 217 regular cases passed.
+Private release `1f0d5a43e92ed6943e03700590d1c6bb1d63492d5e7904e379647602ddd754a1`,
+`p236/p236-route`, P233/P235 retained input SHA-256
+`e1fbcce84e2eed549de8d50790708c6cfa5394575553da44e55c85f7018966c8`.
+All 14,900 updates of the 16-ms, silent, headless checkpoint route
+from `train-wreck-burning-tree`, isolated profile. Not New Game;
+the existing track includes camera controls and is a regression
+fixture, not a recording of someone playing this revision.
+
+* Same T5793 pre, command, sweep and post as P235. At T5794
+  [3.706903,2.4857965,−48.85852], center 2.2708693: standing
+  now retained. T5795 [3.5678515,2.490697,−48.937515] still
+  supported. At 93.776 Y≈2.50 (P235 ≈2.26). Interior rail 95.264,
+  regions 95.456/95.488, first failure 102.512, lock 121.552,
+  success 123.152. Flaming boxcar 132.128, combat regions 5/2/3
+  at 139.392/140.288/142.416, door 142.528, vertical door
+  trigger 147.344, rail 09332876 at 149.824, handoff 152.912 at
+  [−21.86,6.32,−69.46]. This does not demonstrate a combat kill.
+* T10508 at 168.128, upper PAT 0x11 correction
+  [−.36392385,0,+.05118097] at the P233 blocker; original
+  isolated initial correction agrees within 6 µm. A fresh climb
+  at 173.696, catch at 174.880, and 185.984 genuine
+  `rs-task-flaming-boxcar-complete-2` → `train-wreck-tanker-exp`.
+  Thus both previously failed transitions hold in one run.
+* **Not accepted past tanker.** P63 at matched time 183.792
+  (absolute 866.912) had grabbed [−14.87,15.48,−67.28], waited,
+  then shimmied left at 190.448, climbing up at 192.208. P236 at
+  183.840 grabbed [−14.98,15.38,−68.09] and climbed at 183.856
+  under the same held forward input. On top in run at 187.456
+  (P63 195.808), off the far edge at 188.384, fall-death at
+  189.440 before even the first release at 190.128. Other deaths
+  194.880/200.320/206.912, reloads 191.424/196.864/202.304/208.896,
+  terminal [−14.05608,16.77131,−68.64172] in tanker, one
+  `tag-boolean: no tag 0xa3cb433d`. The old sequence no longer
+  steers at the summit in time. Neither that nor the different
+  ledge choice proves an original game fault; do not change
+  traversal logic to accommodate historical absolute-time input.
+
+### P237 · Audit: the moving query has two outputs
+
+The P236 supplied sweep was useful to isolate standing, **not** a
+faithful replay of the moving selector. In particular the previously
+unexplained 2.53 cm fourth-position difference compares the host to
+a harness that never wrote the moving query's second output. It is
+not an estimate of the game's position error. No retail frame here.
+
+* 5452A0/5452B0 passes sp+336 as the ninth argument of 543A58. The
+  caller uses both a hit record at sp+400 and this resolved center.
+  5440FC/411C read travel for each slot. 3C52D0..3C52EC clips the
+  stored fraction at zero. 54413C/4154 load the two normals.
+  5442E4..544310: if only one slot hits, use it. If both hit, slot 0
+  wins only for strictly smaller t. At equal fractions slot 1 wins.
+  544270..5442C4 forms origin + travel × t + normal × .001
+  (EBOOT data B05000), stored by 544310, 544C2C, 544CF4 or 544D9C.
+  545630 advances by t, 5457F0..54586C substitutes the resolved center
+  if within radius; 54563C projected travel still uses (1−t).
+  No such extra offset is inferred for 5432C8 or for standing.
+* Replaced the moving r9-only supply in a separate original-only
+  fixture, not the older raw proof. Feed the actual PPU two moving
+  slots through the async boundary including 3A7D40/3A9350 reads.
+  The six orthogonal controls (equal t=0 and .25, both strict orders,
+  lower-only, upper-only) all select the expected axis and produce
+  normal × 1 mm. A fraction of .25 on the lower wall with step.x
+  .024244 yields Δx=.0050602; both slots at zero yield Δz=.00099999
+  on the upper wall. These test the PPU, not the full PS3 world.
+* Local, installed SPU sphere/triangle jobs → supplied pairs → original
+  543A58 (stationary **and** moving), 544E18, 5432C8 and 545C38.
+  p236/window/native-support.json, p237/next.json. Re-evaluate the
+  same rounded first foot and command: [3.700613,2.484723,−48.866179],
+  then feed this answer as the next input with the held command:
+  [3.567799,2.490211,−48.938059]. Standing remains true, respectively
+  #1907 and #30609. Of six independent inputs, a private host probe
+  using the new selector is within 6 µm on five; one is .481 mm off
+  at an intra-slot simultaneous edge. Real world masks, props and
+  the original same-slot tie order are not certified by these samples.
+
+Implementation and paired checks: ground/stationary.rs applies this
+selection and resolved position to the moving samples. Includes a
+replayable probe in tools/replay_nd_player_body.py. P233, P235 and
+P236 source manifests, private executables and retained input intact.
+
+* p237/matched.{json,host} are 18 **independent** one-step samples
+  from the earlier T5794..5811 window. At T5796 the recorded pre-foot
+  [3.5591128,2.5003262,−48.918945] and step [.015466681,0,.033067744]
+  put lower #5452 and upper #5387 at t=0. Original selects #5387,
+  then #4852 at t=.694710672. Original post [3.576740039,2.50052528,
+  −48.91147964]; P236 [3.5815449,2.506869,−48.90811], difference
+  8.642 mm. P237 differs by .0004 mm here, ≤.0022 mm on 17/18,
+  .481 mm at T5795. Neither accumulated error nor same-slot order
+  is certified. At the later, independent P233 stuck point the four
+  directional controls agree within .102 mm, the actual T10508 step
+  within .0078 mm. The moving-carrier path still adds host support
+  corrections, with two supplied probes differing by <.9 mm.
+* Release: 42 targeted + 217 regular passed. Private desktop SHA-256
+  1c24faaf813636f64543c903969e7b3a0666e178c05949cf23acd20eed3b559b.
+  p237/p237-route: same 14,900 × 16 ms as P233 from burning tree,
+  no debug transition. Cattle car 53.504, squeeze region 67.648,
+  entrance animation 88.240. Different approach phase now: upper
+  PAT 0xe at 92.752, stable near [3.575,2.504,−48.903] at 93.776.
+  Door mechanism 121.552, door 123.152, flaming-boxcar 132.128,
+  combat regions 5/2/3 at 139.408/140.304/142.416. T10508
+  (168.128): upper slot PAT 0x11 depenetrates [−.363924,0,.051181],
+  T10509 [−14.315,11.214,−67.780]. Reaches last grab 183.840,
+  climb-up 183.856, tanker 185.984 via rs-task-flaming-boxcar-complete-2.
+  Like P236 this is not a finish. Top run 187.456, old W still held;
+  fall-death 189.440, 194.880, 200.320 and 206.912. End task tanker,
+  [−14.0561,16.7713,−68.6417]. No proof of reaching the slide.
+  The older normal route needed a lateral shimmy here; its run state
+  was 8.352 s (522 ticks) later, so replay timing alone is no longer
+  an aligned control past the last grab. No controller retuning.
+* Residual tag-boolean warning A3CB433D is not by itself the blocker.
+  Cattle-car-exit-1 6375EBA5, installed +21780 (25 props) and class
+  +1558 (40 declarations): +2759C reads the key at +275E0; absent.
+  Isolated original 7D4400 returns false after 7D4584 warning. Controls
+  902E1BD4/E85F9421 true, 871AAB05 false. Do not synthesize a tag.
+
+### P238 · Inside-region setting and the in-place fallback
+
+* rs-kill-jump-1 (E21EE31D, train-wreck-a-fg-ingame10.pak +11FD0)
+  → ss-train-wreck.bin A5E92DDC +9C8, +27D8 FD1C5374 (inside,
+  1155CC), +66EC, +112B4 → lambda +18A88, +34360 calls
+  player-disable-flat-jump. 672124 → 15F480 owner 8F89203B, byte
+  F504E7, true, priority 100, zero extension; expires only when
+  end=now+9 falls below the current 300 Hz clock (15ECB0).
+* InPlaceJump DC0ECC, table D80948 → +8 6C7F38 eligibility, +16
+  6C6EBC → 6C6F48 → 4FD72C requests EED96072 (jump-in-place).
+  tools/replay_nd_in_place_jump.py executes the hash-checked PPU
+  against isolated RAM, supplying the single upward cast response.
+  For fractions −1, 0, .5 and 1, only −1 with suppression OFF passes.
+  This does not implement the original clearance query (mask 474) or
+  prove behavior of distinct wall/heading/edge controllers.
+* Divergence: ss_player.rs mirrored 1 in a short-lived host settings
+  table, but player.rs always issued the neutral jump and upward lift.
+  P237 direct tanker checkpoint, fresh profile, 242 updates: enter
+  1.600 s, E21EE31D/660027D8 native at 2.86 and 2.88, no stick,
+  Cross T180. jump-in-place at 2.880, Y 16.771 → 17.306 at T189.
+  This is separate from the earlier held-W walk off the car.
+
+Implementation and paired result: ss_player.rs sends the setting to
+World::suppress_in_place_jump; adapter.rs keeps the 300 Hz expiry
+and passes the live decision to player.rs. Only the unforced, neutral,
+no-target fallback queries this setting. An installed +18A88 fixture
+confirms immediate, +9 and +10 expiry; 47 targeted and 217 regular
+Release tests passed. Private P238
+9dab54c3ebc8f9b87e3d8d6f21d2f819847002be0a44c7fe29293c689d3c38b5,
+p238/neutral.json, p237-flag and p238-flag. Same authored inside
+event, times and Cross: no jump-in-place in P238, Y 16.771 at both
+T189 and T220. This does not globally suppress directional jumping.
+
+The old absolute replay is preserved separately. p238/aligned.py
+uses the last completed climb to map P63 natural and P237 direct
+ticks. Removing the P63 origin 42695, the tanker task, climb-onto-
+1-75m^run, camera rail 8 and run (54841/54909/54922/54933 in P63,
+11624/11692/11705/11716 in P237) all differ by exactly 522 ticks.
+Keep all 156 input events through T11018, omit the unneeded lateral
+shimmy controls, subtract 522 from all 44 events starting at T12225.
+First changed input at T11703. Separate route, not a pass on the
+unchanged track or a teleport; p238/aligned.json SHA-256
+5ccc77f46acec3e8d65b3c356c3982e9247f997f153789deb42a6e31d6bfa152.
+
+Full phase-aligned P238 result: 14,900 updates from the burning tree.
+The complete nd-boundary and nd-move-body streams T5700..11702 match
+P237 (concatenated SHA-256 e72d2c59d43fe028cb605c03bb4a19398df8fce28354f41d5ecbbc2030b3d7b6).
+The 92.688 s and 168.128 s windows passed; tanker at 185.984.
+Aiming 187.472, aim-run-forward 187.680, idle 188.336. At 188.656
+**already falling**. Cross T11806 (188.896) at [−12.529,15.177,−70.134]
+is 15 ticks after the fall state; T11817 rs-jump-down-2, not the
+historical -1. Death 189.712, 195.152, 200.592, each reload +1.984.
+Ended on tanker [−14.0553,16.7714,−68.6417]. One earlier A3CB433D
+warning. Neither the old nor the phase-aligned inputs reach the slide.
+
+### P239 · Tanker deck: distinguish action selection from support
+
+1. BasicJump DC0EE4, constructor 6C8268 → 6C7368; D80A68+8 →
+   6C84E8, nonzero heading input and no optional candidate supplied.
+   D83608+4 → 6FC5A0: 6C5258 sphere casts r=.2, mask 282.
+   With F504E7 active, an extra obstruction probe is submitted from
+   1.5 m up for 3 m along heading. Then a 4 m (otherwise 2.5 m)
+   downward probe off the end. The result matters to 6FBB20, not a
+   blanket veto on every jump. Original PPU with both flag values,
+   supplied static spherecast pairs at the old run-jump-long position
+   and P238 T11771: active path misses twice, eligibility returns 1
+   either way. Not a live-world test: heading supplied, no optional
+   candidates, dynamic bodies, actual winner or control scheduling.
+   Separate launch D80A68+16 → 6C82D8 → +128 6C7740 → 6C783C:
+   0, 1.99, 2 and (1.6,1.2,0) at actor+576 request 47B1DCB8
+   (idle-jump-long +12B18); 2.01 and vertical 3 request 0D00228C
+   (run-jump-long +12BA8). Host uses the latter for all directional
+   basics. Do not infer +576 from measured horizontal travel (P197).
+   Private p239/basic.py, supply.py, top.py, action.py.
+2. First missed stance: T11771, Q released, idle, horizontal step
+   (.027,0,−.029) reconstructed from adjacent rounded boundaries.
+   Input foot (−13.290,16.758,−69.757), static center 16.757648.
+   The old contact_at at the legacy destination reads 16.611614,
+   outside the existing grounded branch. T11772 Y 16.755; T11773
+   center 7.531788. Only the lower ball overlaps 6064/6120, PAT
+   0x11, no upper. The normal active 63B840 → 546230 → 545F7C
+   (P198, P201) is not conditional on an upper overlap. On the
+   supplied stationary/moving pairs, 544E18, 5432C8, 545C38 give
+   (−13.26521,16.77104,−69.78687) supported by #6064, normal Y
+   .986. The same standing decision survives with 545C38 queried at
+   the unadjusted horizontal destination (separate from Move), as
+   used in the +4-clear 54660C case. No proof of a live +4 byte.
+3. Twelve isolated steps T11769..T11780, not integrated trajectory:
+   both supplied series have 545C38 standing through T11775 and
+   false on T11776..T11780. T11775 full Move normal Y .712 on
+   .15, others miss. T11776 full Move #6120 normal Y .397 on .15,
+   others miss. These are bounded installed static results, not
+   evidence that waiting until T11806 should work. On host the
+   matching body_move already returns the supported response in
+   isolation; level_wall_move demands upper overlap or a prior
+   body_move result, so the route never asks. Private p239/stance/
+   paired.json, unadjusted.json and host. No prospective fix may
+   force support after losing the actual contacts.
+
+* Independent cross-check on the cattle exit, T8260..8270 P238:
+  same rising lower PAT 0x0E, no upper. At T8262 old translated
+  center 3.297785 versus foot 3.358. The first 545C38 sensor hits
+  #5504, normal Y .990; #5499 and #5504 on the others. Original
+  isolated standing 11/11. Host body_move in isolation, provided
+  the actual lower start: 11/11 agrees on standing; maximum position
+  difference .995 mm. On the tanker 12/12 (7 supported, 5 misses)
+  with maximum supported difference .006 mm. No conclusion about
+  the live motion-owner command or how much longer the actor can walk.
+* Only when the old grounded level controller would lose the
+  center, with no prior registered step, no carrier, no non-additive
+  script or aim ownership, allow the same lower-only body branch.
+  Recheck native foot support at entry; the positive initial overlap
+  alone is insufficient. Reject competing prop starts and keep both
+  final move_standing and next-tick verification. Replace legacy
+  displacement from the original foot, not a second step or a height
+  adjustment. The existing legacy landing predicate is a host routing
+  guard, *not* a proposed extra retail rule. This bounded integration
+  does not yet put every ordinary walk on the original solver.
+
+**Two independent checks; the integration is not accepted.**
+
+* P238 held fixed (9dab54c3). From the phase-aligned input only Cross
+  moves from T11806 to the nearest still-supported approach to P63's
+  successful launch point, T11771, with W unchanged. Full track
+  7ca1b1b40f44b5beb62c33680bee17453dd2568171699e68986d3c59539e91e3,
+  from train-wreck-burning-tree, 14,900 × 16 ms, fresh isolated profile.
+  This is a distinct physical input test, **not** a repair by P239.
+  188.336 run-jump-long [−13.29,16.76,−69.76]; 188.752 rs-jump-down-1;
+  189.024 rs-cam-path-wash-ent-1; 189.344 rs-compensate-2; 189.424
+  rs-start-flash-1; 189.664 jump-long-land-run [−9.87,13.99,−74.16].
+  On T11856 and T11964 W produces .0766/.0762 m commands, but the
+  head sweep admits zero each time. The P63 landing was elsewhere:
+  [−8.63,13.66,−73.29]. Ends on tanker [−8.146,13.902,−74.182].
+  Not a continuous crossing or proof this is the intended input.
+* P239, 48 narrow and 217 regular release tests passed. Private build
+  45845bb62cadf8bfb898f32de5002a6e6498cd3e8fdafec035a3fbd4f4de0a10,
+  same deck track. First two lower entries are much earlier on
+  descending ground. Using their actual pre/command inputs, re-run the
+  original isolated static pairs (p240/window/paired.json). T2072:
+  [7.15149,3.48224,−12.50631], standing #15941, #15940, #15939.
+  T2160: [5.70552,3.20186,−14.62262], standing #38303, #38303, #38302.
+  All six PAT 0x20000; both post positions agree with the host to
+  displayed precision. This establishes neither the correctness of the
+  inputs delivered to the solve nor the following camera or movement.
+  Rail FB7C9FAD starts one tick earlier. S+A at 51.504 now elicits
+  run-180. Cattle-car at 54.688 instead of 53.504. The fixed track's
+  W at 55.872 is now before the camera's 56.704 release, not after it;
+  the actor retriggers rs-cam-path-burning-tree-1 at 56.224.
+
+### P240 · What the original requests on a BasicJump ground landing
+
+* Stock code check: python3 tools/replay_nd_ground_landing.py EBOOT.elf
+  (owner's BCAS20097 ELF). Seven pad samples and 40 selector cases,
+  SHA-256 ea455c8b252e8c4fce4e0eea4a76bd107fdca2597e3ec0cab204ec22d3e96dc4.
+  Isolated instructions, synthetic owner with timer, arbitration, actor
+  access, notification and allocation boundaries supplied, not retail
+  world execution. No interpolation from clips or appearance.
+* 6F12D8 → AD2BC (left, .5, 1) → 920B8, virtual D82EE8+44h →
+  6EEABC stores radial amplitude in controller+188. At +48h, 6EFEEC
+  loads it into F1 at 6EFF20 and calls active task+0; BasicJump
+  D80A68 → 6C7A78. Before jump-long 7A92466E, 6C7BBC caches the
+  amplitude at task+100 on the update path with no alternative
+  receiver. 6C7DEC sets task+96, so this is not a fresh heading read
+  when the actor touches the ground. Radius .5 is zero, .501 gives
+  .001999974, .75 gives .5; (0,1) and (.6,.8) give 1.
+* 6C7F1C / 6C7DC0 load that field → 6FF790 / 6FF8D4. 6F5F24 registers
+  GroundLanding, priority 2, F750A8, D83088. D83088+0 → 6F5808 checks
+  nonascending velocity and 540A24 support. D83088+8 → 6F54F0,
+  6F5568 active state, 6F55A4 / 6F55AC actor+576 lane 1, DC2390
+  −5 m/s. For a regular jump-long, nonzero cached drive and Y > −5
+  requests 01370F40 (+12CC8); Y ≤ −5 requests C99EE3C6 (+12D10).
+  With no drive the corresponding requests are DBCC08B2 (+12C80)
+  and 5A870D74 (+12C38), in that order, not inferred from their
+  names. Both rope mid states 4AA4878C and 3D11A5EB select 7EF8138B
+  instead; 672D6EA1 sets a separate flag. These are not the ordinary
+  fall grade or the script's force-hard-land setting.
+* Host player.rs used only the current heading to choose run or idle,
+  omitting both the cache and the split. The regular and hard moving
+  landings have distinct graphs with the same authored auto → run
+  destination (+A78C8 / +A7B3C); neutral auto → idle (+A7430 /
+  +A76E4). Whether a changed request affects the wash obstruction
+  remains unknown; motion and contact are independent checks.
+* P239 full 14,900 × 16 ms **failed** before the squeeze at
+  [−3.9958844,2.1590629,−35.6310844], still on cattle-car. This is a
+  regression of the retained input, not deferred acceptance or a
+  successful tanker retest. Preserve the P233/237/238 baselines.
+* P240 caches BasicJump's selected input before the state switch
+  and passes pre-support Y velocity to the four requests above. Local
+  installed graph test changes the stick after the decision and checks
+  the landing pose, auto destination, −5 equality, both signs either
+  side and no input. Release 49 focused and 217 regular passed. The
+  six graph cases are not an end-to-end run.
+
+### P241 · First camera-owned discontinuity after the recovered contacts
+
+* 3,615 × 16 ms, same 7ca1b1b4 input and fresh profiles. Matched P238
+  and P239 both reach [2.240,2.697,−29.884] with no travel against the
+  contact under W; visible scripted rail FB7C9FAD, four keys, .75,
+  started at 36.608 / 36.592. At T3216 facing +1.863 / +1.864 rad.
+  T3219 S+A triggers the host run-180 request only in P239. At T3228
+  speed 1.850 / .441, and camera release 55.520 / 56.704. The second W
+  is thus under a different camera. The approximated player.rs
+  absolute-angle > 135° branch is **not** retail evidence. In particular
+  63F1E0 → 63CAD0 additionally tests state, active context and a
+  dot of −.6 (DBCAEC); 638FD4 is a separate selector. That does not
+  justify changing one angle constant or suppressing this one turn.
+* Original BCAS20097: 352E94..9C AB040CDB → 35315C → 3531C8/CC
+  (r9=1), 353018..20 EC5E3B7F → 3531DC → 353248/4C (r9=0).
+  Both call 3691BC, store the mode at +304. In 367720 the mode
+  dispatch 3679E4..A08 bypasses the 368130 damper for mode 1.
+  This is a lens producer difference, not a pad source. See P203
+  for 35C740 → 3432D8 and E19CC consuming the same EDF300;
+  no second orbit at that boundary. The independent 64B7B8,
+  movement filters and action selection downstream remain separate.
+* Host ss.rs camera-enable → Stage::camera_rail → Stage::sample_rail
+  → presented camera_view handles both paths. But ground_input used
+  this basis only for EC5E3B7F; in AB040CDB it used the hidden follow
+  orbit which also adjusts under walls. Actual spline FB7C9FAD is in
+  pak22/train-wreck-a-fg-ingame10.pak (+C408). Only ground, pad
+  enabled, non-directed, non-semi, non-named rail control is in
+  scope. No claim that correcting that contract preserves an input
+  captured with a different lens, or that retail follows these positions.
+* Installed rail fixture: unblended settled (not an as-played retail
+  trace) at [4.990,2.375,−24.212], W maps to (−.298614,−.954374).
+  At [2.240,2.697,−29.884] W maps to (−.648976,−.760809), S+A to
+  (−.079078,.996868). Reconstructed both lens quaternions from
+  forward/up; actual installed PPU E1BE0 + 57A9AC supplied with the
+  same lenses, two actor bases and compensation 0/1 (fresh gate).
+  16/16 within 3.48e−7 of host. Private p241/ppu-follow.json SHA256
+  f5f1b59d181baaf30eda37591e25a44f4c8356cdfb8d6e85ed1cc775b80fd8ac.
+  Release 53 focused including DAMPED and FOLLOW and 217 regular
+  passed. This is a projection comparison, not contact acceptance.
+
+### P242 · Separate movement-row permission from the lens
+
+* T3216 and T3228, P238/P239: both authored movement slots report
+  3808481689 (walk-hurt); current state immediately before S+A is
+  run. 640770 at 64107C and 641988 at 641DF8 call 63F1E0. With
+  drive and active state 25A767CF (run), 63F2EC → 644E54 reads
+  actor+1296+12, 644CE8 scans installed +FC4 (108-byte rows,
+  +64 ID). For the assisted turn, 63F334 checks 63A6FC (run
+  +9188 → 1F2B0 +236 = 1), 63F398 checks the forward dot and
+  63F3D4..D8 separately rejects movement+80 == 0. In that case,
+  63F3A4 → 63D748, run → 63D92C / 4FED6C requests 25A767CF.
+  It does not issue 5182722B. Idle includes different logic.
+* Raw walk-hurt +5468, index +76 = 14, +80 = 0. walk +4F58 also
+  has 0; run +4E80, run-hurt +5324 and run-fast-hurt +54D4 have
+  1. 63CAD0 → 638FD4 is a separate 8-way selector (22.5°, 67.5°,
+  112.5°, 157.5°, side exchange via 527BFC). Do not assume a
+  nonzero row means the caller must queue run-180, or that pose
+  side, phase, mode producer or other animation owners are known.
+* Private p242/turn.json SHA256
+  432c76da7b81d7e5c6e9ebd285d360fcf49669005cf4d6a479f89819fc2525dd:
+  5 installed movement rows × 9 nonzero directions on the isolated
+  original 63F1E0 path. Includes 134.99°, 135°, 135.01°, 180°.
+  Supplied run state, its installed custom record, +224 command,
+  identity transform, simulated clock, mirrored flag off. Stubbed
+  owner/asset lookup, name lookup, event queue and allocation.
+  Each walk and walk-hurt case keeps the run request, independently
+  of that tiny angle change. Separate 638FD4 fixture, both mirror
+  choices, 200 samples, p242/selector.json SHA256
+  27835eca11e632c9bd68f5c985ff3be26827267e5c4c67c44a9ec2004cfc34c3.
+  Host Graph::load only keeps +64 and +76, and player.rs decides
+  a running reversal solely from |relative| > 135°. First prevent
+  that request where the installed row prohibits it. This does
+  not resolve the positive case or override world movement.
+
+* P242 test result: `tools/replay_nd_ground_turn.py` against the
+  retained installed ELF and anim-player.bin reproduces both output
+  files. 54 targeted installed/owner regressions and 217 ordinary
+  tests pass in Release. No distinct P242 route result yet.
+
+### P243 · Follow rail to valve cut: ownership of the movement basis (pre-edit)
+
+* Same P239 deck input on the private P241 executable: W now
+  reaches rs-tree-burn-4 at 46.656 (2916 × 16 ms), rather than
+  arriving after SA (53.504 on P238). At 46.656 camera-disable-all
+  then camera-enable(175F1995, BE348D4D, 0, 12). 46.688 still W,
+  run-180. The changed task is not a stage reset. The new 2118F0AD
+  movement type (walk-fast-hurt, anim-player.bin +5540, index 16)
+  also has +80 = 0. Preventing the turn animation does not address
+  the separate reversal of the movement command.
+* train-wreck-a-fg-ingame10.pak +1C1C0 = cam-burning-tree-valve-2
+  (175F1995), +1ACE0 = cam-burning-tree-valve-1 (1A1C3F4C).
+  ss-train-wreck +34D08..34E30: first a fixed shot, second
+  E3B546DF with 2.0 at 47.664, releases at 48.672. Do not confuse
+  the two controllers. BCAS20097 14C908 → 356770; 352E28 fixed
+  selector → 343870 reads the spawner axes. The second controller
+  uses a different virtual initializer; exact blend is not proved.
+  The P241 trace has allow-camera-cut-compensate on every tick of
+  the shot (including T2915..3045). 142674, 142698 TOC
+  *(*E0FF74−31664) = EAF414, 1426C8 / 15F480 writes the setting
+  FAA7265B with 9-tick expiry. E19CC reads EAF414, uses shared
+  EDF300, conditional E1720 (see P203). It does not clear the saved
+  input orientation on a camera type change. On the host,
+  Stage::ground_input clears ground_view for every fixed spawner,
+  even while the setting and ground controls are active.
+* Original E1BE0 → 57A9AC, two settled P241 FB7C9FAD samples
+  then the actual +1C1C0 quaternion, W, direction change, release,
+  age controls, two actor orientations, latch on/off. 112 rows,
+  p243/ppu-latched.json SHA256
+  cb1e87a75d612d120ebe45a6d9e219d444669cb6b98af0a8b8e6597bf987a5d2.
+  E.g. the [2.24,2.697,-29.884] control holds (-.64898,-.76081)
+  through tick +900, switches to (.98352,.18080) at +901;
+  disabling compensation switches immediately. This is an isolated
+  input proof, not an original play trace or the exact moving rail
+  sample, impulse or additive pose.
+
+* Superseding observations: the *unmodified* 14,900 × 16 ms deck
+  validation on private P241 SHA256
+  7d5b7a72ca817b1672c9598971bb1b4e3015deb6c84da2352abaf705973ac208
+  ended at train-wreck-cattle-car [-4.00817,2.16834,-35.53635],
+  no VM errors, no squeeze. p241/p241-deck/run.log SHA256
+  a726e1b6fd7a460f37917b33414d1d0278b96ce310acfa3b12f937a74a50e50b.
+  Early key arrival and matching an isolated original branch are not
+  full-route acceptance.
+* The fixed shot now calls GroundView::motion using the submitted
+  camera fed by Stage::camera_view, with the same permission and
+  300 Hz age guards as the rail. No interpolation was added. Two
+  actual installed rail samples through script natives into the first
+  valve spawner, on/off, held/released/rotated stick, ages 5/900/901.
+  P243 extends tools/replay_nd_ground_turn.py with walk-fast-hurt:
+  54 turns + 240 selectors, matching all 45+200 prior rows. Host:
+  54 targeted and 217 ordinary tests pass in Release.
+* **Full control did not finish the route**: unchanged deck input
+  7ca1b1b4… over 14,900 × 16 ms from train-wreck-burning-tree,
+  private c077ed339943e3d98ffb65e3361396443742f02073c1036c93e1263bc0529bcc.
+  At 46.656 s rs-tree-burn-4, W holds heading −2.087 instead
+  of reversing under the fixed cut (P241 at 46.688). Oil-right
+  at 47.584, turn-off-fire at 48.624, S+A at 51.504 now backs
+  away. It recovers by normal movement: cam-path-cattle-car-1
+  at 70.224, no-roll-1 at 78.288, squeeze at 80.000 and camera
+  release at 87.072. Fourteen consecutive script landmarks including the
+  linked clips agree with P238-deck plus 772 ticks. The unchanged
+  T5080 key arrives *during* the squeeze. Final task cattle-car,
+  [7.94685,1.96819,−47.27664], no missing natives or VM failure,
+  one empty VO argument diagnostic. p243/p243-deck/run.log SHA256
+  7023f59a21dc97a4b22c714b81554bc4e9d57b889a880ea311ad7f937e6c8c7d.
+
+### P244 — second valve shot is a pivot, not another fixed camera (audit before edit)
+
+* Script `ss-train-wreck +34D08..34E30`: first cut is fixed (P243).
+  The next enable at +1.008 s in the P241 trace is
+  `1A1C3F4C E3B546DF 40000000 0000000C` (pivot, blend 2 s).
+  It releases after only about one second. The second camera's presence
+  does not explain an earlier turn at +32 ms. The host mode dispatcher
+  in `ss.rs` previously treated this mode as an inert spawner lens.
+* BCAS20097: 14C908 → 356770 → 353C48/353AE4 loads the
+  camera.bin F0B7F216 common block (+42D0) then 33E164 reads the
+  spawner's EFFA69C5 local target, 6FBD6D25 FOV, eye and basis into
+  +10/+20/+30/+40. Camera cam-burning-tree-valve-1 is in
+  pak22/train-wreck-a-fg-ingame10.pak +1ACE0, FOV 75, no offset.
+  The default actor comes from 575744 (F40424). 352E28 mode E3B546DF
+  → 33EAC0 / 363544 (CameraControlPivot, vtable D6BF18), slot +98
+  → 3639DC/3634E4/363464 captures checked actor, configuration (+104)
+  and eye (+304). Slot +70 → 36370C gets actor vtable+44 then
+  88468 slot 2. Eye stays fixed; forward points to slot + rotated
+  local offset with Y up (12350); 3573C0 consumes FOV.
+* F40424 player vtable D72488, +44 F36EC returns actor+316's
+  64-byte store, created via 52C614/88950/88364. 883D8 reads +32
+  when byte +56 bit 4 is set. +188 52A674 refreshes this slot;
+  +19C 5786C4 falls back to 5291C4 on no event 9E2C1D8F answer.
+  Ordinary untagged path: actor position + Y*(1.3+min(0,0.5-1.5*f))
+  with f the previous valid support fraction, not this frame's.
+  The next query at 6C4620, captured at the actual call boundary,
+  starts +0.7 Y, sweeps −1.5 Y at radius 0.2, mask 011E.
+  3FFEC damps Y at 5…10, 172D78 damps XZ at 20 for ordinary
+  Move. First sample initializes, distance over 6 snaps the position.
+* Original isolated experiments `p244/{pivot,cast}.py`, with supplied
+  focus rows or a controlled fallback actor and query results in
+  emulator RAM, never a rendered PS3 capture: 18 lens rows (two
+  spawner poses × three offsets × three anchors), 110 support/clock
+  rows. Maximum absolute vector error below 1e-6 using double-precision
+  reference arithmetic. Unresolved: actor event overrides, moving-parent
+  deltas (5418F8), special tags, full mask parity in the collision backend,
+  camera blend-out, scheduling relative to the live retail game.
+* Implemented the placed player pivot and unparented ordinary
+  Move focus clock in camera_rail.rs, ss.rs and adapter.rs. Tool:
+  tools/replay_nd_pivot.py; 57 targeted and 218 ordinary Release
+  tests passed. Private SHA256
+  4499bae234f013d81e5feb2343bf9f4fec86ba3197468ca1e71fda0cec2c6e60.
+  The next control is explicitly **event-aligned, not identical
+  absolute input**: unchanged through T5000 (W), append the original
+  deck events after T4228 shifted by +772. p244/align.py verifies
+  the 14 anchored events. squeeze.json SHA256
+  617690b36a8c7904758d33eae6dd5b0d7786274ccdb3f69a493441a6e1005342.
+* P244 finished 15,672 ticks at 16 ms from burning-tree (not a
+  fresh save from title), p244/p244-squeeze/run.log. Of the two
+  camera owners, 63 pivot samples 47.680..48.672; squeeze 80.000,
+  camera return 87.072, lock 133.904, exit door 135.504, flaming
+  boxcar 144.480, rs-boxcar-combat-5/-2/-3 151.728/152.640/154.752,
+  ordinary climb to tanker 198.336. Jump from (-13.29,16.76,-69.76)
+  200.688 reaches rs-jump-down-1, wash camera, compensate-2 and flash;
+  jump-long-land-run-hard 202.016, run 204.000. Still only tanker at
+  timeout (-5.626,13.694,-73.482), no fatal script error or unknown
+  native, still an empty vox and tag A3CB433D errors. NOT chapter
+  continuity or combat acceptance.
+
+### P245 — BasicJump GroundLanding owner and separate motion curve (before edits)
+
+* Failure boundary in that trace: T12627, support 714/1, center
+  floor y=13.896773. No registered Move until T12750 (run). T12627
+  ..T12749 translates ~1.5 cm horizontally despite the stumble;
+  on T12750 the delayed lower contact 714/0 PAT149 pushes by
+  (.271165,0,.242911). Analogous in p239/p238-deck T11855..11978.
+  player.rs forces 0.1 for all four requests, Animator::present
+  reuses the visual weights for a mean clip speed. adapter.rs
+  foreground_move_state excludes these requests; on this contact
+  the horizontal fallback consumes no forward command.
+* BCAS20097 EBOOT.elf: 6F54F0 allocates a 28-byte D72208
+  request, D72098 motion owner and D72798 task (+1C motion, +24
+  request); D720C → 527A2C → D79F8 slot 0. D8538 (527630,
+  52D66C, 5290B8) ticks it. State 3 from 5258EC does not remove
+  the last node under the ordinary zero slot flags: mode 1 still
+  reaches 525208 → 4FD9E8. That function takes actor+592, zeroes
+  positive Y only, computes actor+576 via 54317C and uses 546230
+  / 546174 → 545F7C with r7=1, the full body, not 63BC5C or a
+  head-only sweep. p245/proof.py controlled slots and actor, QEMU
+  with allocator boundaries, intercept before 545F7C: 48 samples
+  across the four request IDs, two dt's and six supplied deltas.
+* DC237C / DC2360 are .2 and .4. Separate original 4FCE28 →
+  2E7B88 / 2E7C38 → 2E6C58 → 2E6B20 → 2E67C0, stop at 2E3610
+  dispatch (p245/request.py): phase 0, pose .2, motion .4 all four.
+  2E291C / 2E29BC set the two clocks. 2E4318 → 2E2A5C → 2E5010 →
+  2D6B60 → 52AE9C with supplied paired nodes and real actor27/proto
+  align channels (p245/paired.py; 1,504 sample steps): +216 is
+  the linear pose fraction, +228 the linear motion fraction.
+  Local step = lerp of the two clamped per-tick align differences,
+  then rotate into actor space. At outgoing normalized phase .63,
+  first 16 ms for either run: local (.00001245,-.06453354,.08026545),
+  pose .08, motion .04. This is NOT a full game timing capture.
+* Scope: anim-player.bin +12BF0 jump-long, +12CC8 / +12D10
+  land-med/hard^run-stumble and +12C38 / +12C80 land-hard/med^idle.
+  No phase callbacks at these addresses. No extrapolation to rope,
+  ledge or other tasks using the same animation name. Mixed previous
+  owners at impact, active orientation overrides, exact live task
+  lifetime and downstream tanker progression are not proven.
+
+P245 implementation and verification
+
+* player.rs Animator::begin_ground_landing / ground_landing_step and
+  adapter.rs foreground_body_move use the two clocks, signed align,
+  grounded body movement and the selected contact. Fallback remains
+  for mixed or missing prior bindings. In the installed fixture the
+  outgoing motion continues at step 17 although the visible jump is
+  gone; checks cover both sides of the vertical speed threshold,
+  stick reversal and all four requests. 57 selected / 218 ordinary
+  release tests passed. Pinned private SHA-256
+  d80dd96c85a7de6d24a236e2ae35e23ee461d3c2a72aff4eb9cf321e1995ae61.
+* P244 and P245 p244/squeeze.json, identical controls, 15,672 headless
+  updates from train-wreck-burning-tree. First visual weight .16 → .08
+  at 113.072; rs-cattle-car-exit-1 113.536 → 113.520; 135.504 success,
+  144.480 flaming-boxcar, 151.728 / 152.640 / 154.752 combat 5/2/3,
+  154.864 boxcar track and 198.336 tanker held. On 202.016 T12627
+  command (.032998,−.100587,−.058345) now goes directly to the lower
+  714/0 PAT149; initial separation (.278696,0,.249658), immediately
+  followed by 714/7 responses including (.040588,0,.534330). This is
+  not evidence that actor approach or contact is retail-identical.
+* P244 never entered these four regions. P245 212.064 wash-middle
+  and jump-to-rail, 212.672 target-car, 212.704 wash-exit. Input ends
+  214.176; final T15671 ambient-stand-a2 [−3.687,14.801,−77.986].
+  No death, no missing native, no fatal error; NULL vox and unresolved
+  assertion tag A3CB433D still reported. Does NOT validate hill slide.
+  p245/route.py retained 174 events through release; from first idle
+  T13448 [−3.693,14.797,−77.970] reinstate the stick P63 held at
+  T55232 [−3.64,14.81,−78.02] and shift later P63 controls by that
+  difference alone. Spatially close (~7.4 cm), different state,
+  yaw and clocks; separate route, not fixed-input acceptance.
+  p245/rail.json SHA-256
+  a3f483454ca772421699ea6020553b2c2deba66ff2c9fb5a10b5c2bd2949a6d8.
+
+### P246 — BasicJump before GroundLanding (audit before edits)
+
+* P245 player.rs Controller::step directional request applied 4.5 m/s
+  immediately, .1 fade, no +A6E8C predicate, used actor facing for
+  motion while airborne. adapter.rs applied 9.8 m/s² from that tick.
+  P245 T12543 200.688 yaw 2.48 Y 16.758; 200.944 jump-long Y 17.57:
+  +.81 m during run^jump-long, before original ballistic ownership.
+* BCAS20097 6C84E8 sets task+48 and normalized +64, 6C82D8 derives
+  target +80, 6FF2E4 clears +32 (6FF8D4 / 6FF790 can install another
+  owner). 6C7740 / 6C783C → 4FD72C, 4FCE28 → 2E3610 with supplied
+  slot: phase 0, pose .2, motion 0, both requests (p246/request.py).
+  anim-player.bin +12B18 / +12BA8 share 457C4CEA and identical +3C /
+  +44 code and ID constants. The chosen binding, not horizontal XY
+  displacement, matters. Their auto records +A6C74 / +A6E8C, conditions
+  +DBBF8 / +DBCBC → +F9628 / +F9734 select jump-long at phase .9,
+  not clip end. p246/{idle,gate}.py 2E3A50 and 2E7FC8: 14 supplied
+  original cases including .899 false, .9 true, stop before installation.
+* p246/paired.py: 120 original paired accumulation steps (both entries;
+  supplied previous nodes and selected run^jump-long). 2E2A5C →
+  2E5010 → 2D6B60 motion weight 1 even while first pose weight is .08,
+  maximum vector error 6.04e-8 m. p246/pre.py: 2EB898 real proto ANIM
+  +7CE410, 7 intervals / 30 Hz, 15 clamped samples per side per view.
+  D71FD8+4=1; 4FE68C rotates actor+592 to task target relative to
+  F39A8, calls 54317C, intercept before 5464D4. 120 samples, error
+  <1.22e-8 m; whole clip local (±.055907,0,.723097) m. Do not use
+  full-clip total as the displacement up to the phase gate. 6C7BBC →
+  92AE58, F4B88 intercepted: 35 directed yaw samples, shortest-arc
+  fraction 5dt, error below 2.7e-7 rad for dt up to .2.
+* 6EFD38 checks the newest 7339D08C node. On 7A92466E, 6C7DEC sets
+  +96, replaces slot 0 and calls D80A68+140 6C74D0. 6C7E94 →
+  6F1F48 → 6EFB34 records velocity +128, position +144, clock+176,
+  acceleration +196. 6C7EB0 → 6C7CD8 with +32 absent → 6C7ED4 →
+  6F007C / 6F0800 and +132 6C7448 → 54317C; intercept 5464D4. Use
+  p246/arc.py (not the earlier lift.py with supplied zero origin).
+  54 cases with nonzero origin, three headings, 3 multipliers and six
+  times: P(T)−P(T−dt), T=elapsed/300, P=origin+v0*T−Y*5*T²;
+  v0=multiplier*(5*heading+Y*2.75). Max difference 5.73e-5 m/s.
+  Default at F504F4 is 1 (577EF8, 5780F8, 578270 → 15FD54). .9 is
+  an override (67219C, 5BE17C, 62A01C), not a fixed speed.
+* Unknowns for integration: live winning child in +32, dynamic
+  multiplier, exact host tick ordering across task vs graph dispatch,
+  actual +576 selector where no producer is known, and collision.
+  5464D4 → 5462C8 uses 544E18(...,0,0) and 545C38, **not**
+  545F7C's grounded (...,1,0) + 5432C8 path. The probes stop before
+  those contacts; no new retail world-position claim.
+
+### P245-rail — preserved continuation baseline (P245, not the new P246)
+
+* Pinned private release SHA-256
+  d80dd96c85a7de6d24a236e2ae35e23ee461d3c2a72aff4eb9cf321e1995ae61.
+  The p245/rail.json track described above retains p244/squeeze.json
+  until the wash exit, then re-anchors the later P63 inputs. It is NOT
+  unchanged P63 or a run from the title. p245/p245-rail/run.log:
+  15,672 windowless, silent 16 ms updates with fresh profile. Delete,
+  Home, PageDown are right stick in pad.rs. No viewer or debug step
+  (ND_DEBUG_TASK_STEP unset; inspection_step returns zero).
+* 0.000 burning-tree 1F79E1FF, process 71; 46.656 cattle-car;
+  144.480 flaming-boxcar; 151.728 / 152.640 / 154.752
+  rs-boxcar-combat-5 / -2 / -3; 198.336 tanker-exp; 212.704
+  rs-cam-wash-exit-1. Resume W 215.168, wash-back 216.320, actual
+  run-climb-ledge-grab 219.504 (T13719), mid jump 219.664,
+  rs-dyno-jump-success-1 219.808, ledge-grab-climb 219.936, next
+  ledge jump 221.456, climb-up 222.688. rs-hill_slide-1 224.256:
+  simultaneous player drake-washing-machine 17.33 s and 3 car slides;
+  tanker-explode-1 227.056; drake-washing-machine-idle 241.600;
+  249.600 movie-intro-flashback-chloe. Last update T15671 250.736:
+  task started, movie=true, end_ms=352725. No prediction about the
+  remaining movie/decode, audio or the Museum. The new movie session's
+  empty warnings cannot clear prior gameplay warnings or imply AI parity.
+* Reproduce with the matching build, empty temporary data directory and
+  the 185 events actually in range below. Test fixture omits 28 later
+  records outside this window; parsed event equality checked, SHA-256
+  47fd05dba86c3d19a1a81ba87378a9a56a258fd16e6e11004763a4a89e1377a6.
+
+```sh
+ND_DEBUG_TASK_STEP=0 ND_TRACE_TRAIN_ROUTE=1 ND_TRACE_TASK_WINDOW=12400:15672 \
+  "$PLAYER" play "$UNCHARTED2_ROOT" --headless --no-audio \
+  --start-task train-wreck-burning-tree --frames 15672 \
+  --input-track crates/crysirror-naughty-dog/tests/data/train-wreck-burning-tree-to-chloe-p245.json \
+  --data-dir "$(mktemp -d)"
+```
+
+### P246 — directional preparation and free-flight commands
+
+* Narrow reproduction `python3 tools/replay_nd_basic_jump.py EBOOT.elf
+  anim-player.bin proto.pak`: 14 paired predicate/selection checks,
+  120 alignment steps (worst rotation mismatch 1.214e-8 m), 108
+  unassisted flight commands at 16 ms and 1/60 s (worst 8.865e-5 m/s).
+  The 16 ms samples use nonzero +144; reduce cancellation in the host
+  via the equivalent velocity form, not a second gravity integration.
+* Native registry DBEC7C +12 → B50188 player-force-shorter-jumps,
+  DF9EF8 → 67219C → 15F934, 4-byte override, F504F4=.9 until clock
+  +9; 4D95EDB1 is the setting owner, NOT the script ID C4EAAA65.
+  The unrelated 5BE17C / 62A01C owners are not synthesized. Host uses
+  mapped heading for the normalized direction, not a claim about the
+  available rail/target solver. Only direct, grounded directional
+  requests own the new motion, not scripted jumps, in-place jumps,
+  ledge launches or actors forced to a similarly named clip.
+* The installed controller test steps actual animation graphs through
+  14 preparation ticks at 16 ms. First pose weight .08, full first
+  translation (±.01675774,0,.049583826) m, total (±.050660945,0,
+  .694173455) m when time=.224 s; yaw, two launch multipliers and
+  retained trajectory with the input reversed and setting expired
+  are independently asserted. 57 selected (including installed)
+  release checks and 218 default release checks passed. Guarded
+  private player SHA256
+  21d6fa0164e72339f5bad1ab1eb4d9caae44f86b7557ee6033c1de4f64090c70.
+
+### P247 · BasicJump landing ownership, before any host change
+
+* Local command: `python3 tools/replay_nd_jump_receivers.py EBOOT.elf`.
+  6EEE08 → task at +184, D80A68 +56 → 6C6C30 returns false;
+  5C23F8's unrelated generic falling grab isn't an extra receiver.
+  During preparation (+96=0, +32=0), 6C7DCC → 6FF8D4 → D836B8+8
+  (6FF28C) accepts only receiver category 5. 6F5F24 installs twelve
+  receivers; 6F11EC returns the list. In this exact table only
+  FreeRopeLanding qualifies. It is **not** a general release from
+  a BasicJump to a wall rope, ledge or landing while preparing.
+* In flight 6C7CF0 → 6EFDC0 → F3704 / 2D2CB0 (7339D08C) →
+  2E4804 head +808 → 2E2718 phase +232. 6C7D08 compares to DC0E50.
+  When +32 is clear, phase .1 is still closed, .10001 starts the
+  full 6FF790 search (D836D8+8 / 6FF284). If +32 already has a child,
+  6C7D18 calls its +12 regardless of phase. 16 original gate cases.
+  At 6C7D50 the *separate* 6FBB20 (task+208+52) condition selects
+  whether an unclaimed jump requests completion at phase >.9
+  (DC0E60, nonzero result) or >.65 (DC0E58, zero). 24 isolated
+  cases stop at 6C7D80 or 6C7BB8. No replacement for the real support
+  test can be inferred from the animation clock alone.
+* Original reverse walk 6FF5F0, priority fields +12: free rope and
+  three wall ropes (9), hand (7), bar (6), chest (5), waist (4),
+  knee (3), ground (2), vault (1), wall hit (0). Seven dispatches
+  execute the original traversal and filters. Geometry hits at the +0
+  methods are deliberately *supplied*; no claim as to which would
+  win a particular live frame or as to the relative update order
+  of scheduler and graph. Stop before executing the child skill.
+* Host discrepancy: player.rs controller consumes wall rope before
+  free rope, then edge or support, without the owner's phase gate.
+  adapter.rs even retains a free-rope handle before the state choice.
+  Keep collision itself distinct from accepting a landing action;
+  forced animation, scripted arcs and bar releases are not evidence
+  of a D80A68 owner.
+* GroundLanding D83088 +0 = 6F5808: ten isolated vertical velocity
+  and support combinations (including ±1e-5) agree with actor+576.y
+  nonpositive **and** support at +768. The admission test does not
+  itself constrain the PPU callback order in the live game.
+
+### P246 matched run result — not accepted
+
+The private P246 release completed the **same** 15,672-update run
+as P245. The scene regressed. Cattle car 46.656, squeeze 80.000 and
+entrance 100.464 are intact. T7014 / 112.224 s at
+(-3.654,2.960,-50.384), heading -1.706 rad, matches P245. At T7015
+P245 had applied immediate vertical lift (3.030); P246 is still
+in preparation (2.960), enters jump-long 112.448 and lands 113.008
+without crossing the object. The next press at 114.224 also fails.
+T15671 is still cattle car (-1.152,2.812,-48.736), **not** Chloe.
+Changing the BasicJump height or removing the wall is not justified.
+The local Ground window finds the lower forward ray hitting PAT
+0x40095, upper +1.2 clear, no X movement, apex 3.379 below the 3.924
+crest. The question precedes the flight task: which owner should
+receive this button?
+
+### P248 · On-foot obstacle action selection (static and isolated only)
+
+* Ground action 6F2EFC → 6F2A78 → 6EF5A8. 4FC568 → 4F6DE8 fills
+  24-byte candidates. 4F6924 → 4F6848 masks Y with B125B0 =
+  (1,0,1,1), clamps the XZ projection, then interpolates XYZ, not
+  nearest-vertex or Euclidean 3D. The predicate gets the projected
+  point at +12. Candidate broad phase itself is not reproduced.
+* Execute 6C8168, 6CEB5C, 700BC8 with (1,65535); group zero at
+  F73E38 contains 20 enabled entries. D82FB8+4 → 6F0D70 takes them
+  from the last index down to the supplied minimum, dispatches +8
+  for entries with enabled byte +28, stops on the first success.
+  Ladder (20), wall ropes and stiff vine (17), TruckJump (16)
+  precede Vault (15); VaultOver1M (14) is a different owner.
+  BasicJump is 1, InPlaceJump 0. The short ground climb branch
+  does not outrank Vault.
+* Offline + matched-window probe: import the actual static edges
+  18 (0x8012) and 19 (0x8010) from the foreground scene, T7014
+  rounded actor position, unit input and heading above. 4F6924
+  returns (-3.838105,3.924292,-50.474525) and
+  (-3.748627,3.919062,-50.430531). No dynamic ladder, vine or
+  wall-rope list, TruckJump override, equipped special carry or
+  collapsing-building flag supplied. QEMU runs the actual reverse
+  walk, not a manually selected winner. F75750/D836F8+8,
+  701110 → 700210 / 7020D0 chooses #18, 7004F8 / 7023A8 #19.
+  Intercept 6C5258 and supply nearest approaching contacts from
+  the original HavokWwsSpherecast job on the retained local
+  level triangles, not the whole world's filtering machinery:
+  return sites 702C98 and 702D00 (radius .2, mask 474) miss,
+  702D88 (.1, 282) returns triangle 5374, PAT 14, t=.188496292.
+  702E04 reads bit 6 of hit+32; not set. Winner F75750, +160 = 0.
+  With F5052E set, the same non-grab pair is rejected by 701110.
+  This is direct evidence for a missing host action, not proof
+  of the live console's full candidate set or exact frame.
+* 29B6C on the result returns entry +48 (-3.568934,3.924288,
+  -50.342060), exit +192 (-3.838012,3.924288,-50.474716);
+  both world quaternions (0,-.849171,0,.528118). D836F8+16
+  701DC4 binds the first AP to 7339D08C via 2E4B5C; >2.0 m/s
+  (DC2994) selects run^vault, otherwise idle^vault. D836F8+0
+  **6FFBB0**, not VaultOver1M's 700D20, tests phase >.8
+  (DC2858) before directing a non-grab exit and binding +192.
+  The observed host instead goes from walk-hurt to run-jump-long.
+
+**P248 host and branch limits.** In adapter.rs, the grounded Move
+candidate now reaches player/vault.rs before BasicJump or a ground
+ledge. Preserve the direct 6C4344 pair intersection, world-space
+entry and exit, and switch exactly at the skill's two boundaries.
+4FDCF0 on D720B8 (+4=0) uses 54660C, not 546230: an AP step is
+not a velocity to collide against the same front face a second time.
+6FFBB0 takes the *current* jump-stick decision (6EEABC) when the
+entry phase has passed .8. Non-grab vault^run and vault^idle release
+after .3 via 6EE594, 6EFE10 and 6EFEC0; this is not the end of the
+presentation clip. This scope does not cover the mounted, rotating,
+grab, redirected crossing (>25 degrees), special skill or rope
+branches. The fixture exercises ordinary level edges, not the
+complete PPU query filter and moving/body arbitration.
+
+**Original AP replay.** Run tools/replay_nd_vault_motion.py with the
+locally provided EBOOT.elf, anim-player.bin, proto.pak and
+anim-proto-hurt.pak in that order. Prebind a pair of installed leaves
+and supply unrotated APs (0,1,-.3) and (0,1,0), a clock, state metadata,
+and two sparse channels. Advance 2E7FC8 to 2E81C0; read 2D5C80 and
+2D6408 against a separate sample via 2EB898. Entry uses walk-hurt
+relative align, pose .2 s and motion .4 s. For exit the outgoing AP
+is *also* absolute, still sampled beyond the handoff using the old
+anchor, and both fades take .2 s. Compare the inverse reference
+including its rotation (not simply minus the translation). 156/156
+steps (six leaf pairs × 26 updates of 16 ms); largest error of the
+reconstructed translation vs the original mixer was below 9e-8 m.
+That is a numerical mixer check only, **not** an observed console
+position accuracy or a demonstration of host live gameplay.
+
+### P248 · Matched release replay, not a campaign pass
+
+Private 2fbb37d5728d0ed59fa65cdc3548e3d3eea56d8bdd7dfac9762b9dfc5ba52b55,
+same burning-tree checkpoint, empty profile, 16 ms, 15,672 ticks and
+P245 input (SHA256 a3f483454ca772421699ea6020553b2c2deba66ff2c9fb5a10b5c2bd2949a6d8).
+No change of input to clear the cattle car. All 9,122 traced task
+boundaries T6550–15671 present. T7014 on the same foot: idle^vault
+112.224 → vault^run 112.624. T7055 (-4.286,2.924,-50.456), T7060
+(-4.382,3.002,-50.490) beyond the edge. rs-cattle-car-exit-1
+114.816, door 135.504, flaming boxcar 144.480. The failed interaction
+at T7179 still shows (-8.791,3.480,-51.637) → (-9.894,3.322,-51.391)
+at T7180. Script handoff alignment/smoothness is **not** signed off.
+
+The late segment still fails. Combat regions 5/2 at 151.744/152.640,
+W+Cross T9635 (154.160) at (-18.966,3.514,-52.072), heading -2.823,
+jump-long 154.384, jump-long-land-run 154.928 without passing the
+second obstacle. At 156.752 the propane vehicle animation starts,
+death 167.184, reload 169.168. A different walking approach after
+reload *does* enter combat region 3 (194.400, T12150 at
+-21.407,3.802,-52.783) without the jump. Death 204.096 and reload
+206.080; T15671 still flaming boxcar, not tanker or Chloe. Keep the
+preparation-free P245 result as history only, not a reason to restore
+instant lift. Death timing alone does not prove which damage caused it.
+
+### P249 · Injured vault leaves and the second decision
+
+* anim-player.bin +44944, +44E48, +44FD8 distinguish row 11
+  (run-hurt) from 14 (walk-hurt). Row 11 emits idle^vault-hurt and
+  vault^idle-hurt even for the exit state named vault^run. Retain
+  these leaves at the clip loader. installed_level_vault now checks
+  three entry/exit pairs including the actual exit position. Guarded
+  private binary 1ebad177c442b75c0764235281d07a48a3ac0f3f04ef3a9d5f94a3113a2d55b3;
+  58 narrow release checks (including installed) and 218 default
+  release checks passed. This is not a fix for T9635.
+* Offline T9635 window: 14 supplied level edge candidates, original
+  4F6924 projection, group-zero 6F0D70 walking the enabled entries.
+  Vault 701110 rejects, as do 703380, directed 6C86C8, 6DA01C
+  and 6C88AC. The 19th callback, D80A68+8 → 6C84E8, succeeds at
+  F6E7C0 with target byte +97 zero. The 6FC7C4 down cast sees local
+  face 2, normal Y .366754, before face 33173 (.957519). The nine
+  6D9894 sweep rays at Y=4.814 encounter the near face; center
+  fraction .174595, local triangle 1143, PAT 0x18011. PPU control
+  code and original SPU narrow phase, **supplied** static hit records,
+  rounded host input, empty posture query and no live dynamic world,
+  actor state or broad phase. This supports the host action family
+  but neither proves actual retail trajectory nor justifies adding
+  a second forced vault. Camera-relative steering around the side is
+  a separate playability check, not a matched fix to this failed press.
+
+### P250 · Burning tree through Chloe, ordinary side approach
+
+No further runtime changes since P249. P249 private 1ebad177, track
+`crates/crysirror-naughty-dog/tests/data/train-wreck-burning-tree-side-route-p250.json`
+(5f8ae7a9c8c07d31afc6fa48e6c3328b53bb976fefeb9968a938fd54317a965f).
+Run `play "$UNCHARTED2_ROOT" --headless --no-audio --start-task train-wreck-burning-tree --input-track <track> --frames 15776 --data-dir <fresh>`.
+16 ms per step. No state injection, debug camera, reload or skip.
+The old P245 route remains separate. Same prefix through T9552,
+split the right-stick yaw into two parts, walk around the side of
+the second obstacle instead of jumping at T9635, then retime
+T10062 onward by +104 ticks. This does **not** establish that the
+old failed jump should work, or that every intervening interaction
+is correct.
+
+* Cattle car 46.656, exit attempt 114.864, second gate animation
+  133.904. Flaming boxcar 144.480, rs-boxcar-combat-5/2/3
+  151.744/152.640/156.192, door trigger 161.568, player and door
+  paired actions 162.656. T10304 matches the P245 T10200 actor
+  position (-22.158,6.369,-69.333); same again at T12647 vs
+  T12543 (-13.290,16.758,-69.758). Routes do differ subsequently;
+  the first dyno success region is reached **earlier**, 212.880.
+* Tanker task 200.000; rejoin by T14120 vs old T14016 at
+  (.499,19.080,-81.925); slide 225.920, explosion 228.720,
+  washing-machine idle 243.264. Chloe flashback movie starts
+  251.264 and is still active at last update 252.400. End-state
+  script_errors=[] and missing_natives={}; not proof all transient
+  diagnostics absent. Not a title-to-museum acceptance or an audio,
+  visual or controller hardware check.
+
+### P251 · Live BasicJump node underneath a located script
+
+* P250 at T7179 (114.864), hero (-8.791,3.480,-51.637).
+  `jump-long` has been active since 114.448. At the button edge,
+  the first gate attempt starts. T7180 (-9.894,3.322,-51.391)
+  instead of motion from the outgoing action; a 1.14 m step.
+  Internal land-run starts 114.880. The host had not retained
+  the previous jump when placing an actor on a new script root.
+* Original BCAS20097 ss-global.bin +26320/+26340/+2634C check
+  regions and aim. +27190 tag CED4A760, +271D0 get-spawner-locator,
+  +27208 wait-animate (or +272C0 reverse and +272F8 wait-animate)
+  request player, keys 2=.30, 4=.50, 7=locator, 20=posture.
+  No explicit grounding check in those lambdas. The exit spawner
+  is at train-wreck-a-fg-ingame10.pak +21780; pos-cattle-car-1 at
+  +1C910 has no moving parent. This is not proof of simultaneous
+  airborne eligibility in every upstream script / console schedule.
+* EBOOT 2DB0C4 → 2DA900 +0C/+14/+34. Player 66FD00, +34 posture
+  cases rejoin before 67000C → 2E7B88(FFFF) (clears pending, retains
+  active) → 670028 → 7BFA10, 670058 → 2E7C38 type 1; no separate
+  airborne veto inside this request path. For an accepted request
+  the outgoing actor is not immediately replaced.
+* Extend tools/replay_nd_pipe_entry.py with --gate <owner's unpacked
+  anim-train-wreck-a.pak> alongside --player, --proto and --rail
+  as in P190. Original anim-player.bin +12BF0 (0), +BC90 (1074),
+  proto.pak +7CE390 jump-long (40 keys/30 Hz), gate package
+  +100A40 cattle-car-exit-drake-fail (70/10). Three supplied outgoing
+  phases (0/.32/.56), 20 samples each, 16 ms, identity binding.
+  Existing isolation constraints apply: supplied node metadata,
+  resolved leaves and actor, no collision, events or retail frame.
+  2E4318/2D5F04 use the full three-axis align difference in carried
+  actor space, 2D60F8 incoming AP, 2D6408 mixes absolute results,
+  2D6B60 returns local delta. Max absolute yaw and Euclidean
+  position/local errors <1e-5. Not a frozen pose, scalar velocity,
+  timer retune or extra ballistic step.
+* adapter.rs JumpCarrier and entering_jump_script retain this
+  predecessor for the unbound mode-zero waiting case only. Both
+  region/camera and submission use the same pre-move frame. Keep
+  only a resolved full-weight single leaf with enough keys left.
+  The successor's pending land controller is not the outgoing pose.
+  Installed test compares the three mid-blend poses to the original
+  outputs, rejects a phase passing its last key and a different exit
+  mode. Release 59 selected (incl. disc), 218 ordinary checks pass.
+
+### P252 · P251 through Chloe and the first real post-wake departure
+
+Private 0b49048954a3e2bf370d0a3c6d05538864600629ed64803bdba91facc6387ab7.
+The first run disconnected at T11332. A new profile restarted the
+same track (461cc341cd5fa4aafd7c8e99cbd3c5d7216cfc0477c69110fa606937117a20ea).
+The P250 side track through T15775 is unchanged, then P63's ordinary
+wake-to-sewer tail placed at T22144. No debug changes. No world edit
+after P251. 16 ms updates, headless, no device audio.
+
+* Compare P250/P252: same buttons on all 9,225 common samples from
+  T6550. T7179→7180 step 1.14109 → .07944 m, largest step over the
+  next 21 intervals .19031 m. First departure resolves by T7199.
+  Do not claim identical downstream positions: 884 sample deltas in
+  all, a further millimetre at T9043 grows to .699 m at T10001.
+  Last differing sample T10166. Flaming boxcar 144.480, combat
+  regions 5/2/3 151.760 / 152.640 / 156.320, boxcar event 156.432,
+  paired door 162.656, tanker 200.000, dyno 212.880, slide 225.920,
+  explosion 228.720, wash idle 243.264, Chloe movie 251.264.
+* Original DC1 tasks.bin: BC0CC7F4 → 4BF2360E → 01C7E6B4 (level
+  train-wreck-b, script 1F79E1FF) → 1C6B76F1 → 11285028 → F48B464B
+  (end lambda 1B168), then node museum, start 1D0FAEAF. Compare
+  task.rs next, adapter.rs game_next/enter_task. ss-train-wreck
+  +309FC, +30A38/40 (14D574), +30B84, +30E84 drive idle, input
+  test, sit and rise. On P252: wake task 354.400, idle 355.632
+  (64 ms later than aligned P63), sit 356.864, get-up 363.568,
+  boxcar-1 368.576. At 369.024 both at [37.45,8.99,-70.25]
+  but W now gives idle-run-b, not P63's idle-run-r. Cross at
+  372.848 x39.75 rather than x41.44; not inside the jump setup
+  region on the active input. Re-entry 373.104 is too late.
+  Original rs-fall-to-death-11 at 374.304, death, reload 376.320.
+  A second attempt after reload did select the target but from
+  [41.93,8.69,-69.06]; still a death, not a rail-grab pass.
+* Repeated reloads and the stale suffix are **not** a success.
+  P63 is historical. Do not change the lens, target, launch speed,
+  gravity, grab volumes, fall test or camera release to pass an old
+  sequence. P203's proved input source changed how it must be played.
+
+### P253 · What an unclaimed jump can return to
+
+Before changing any more movement code: `python3
+tools/replay_nd_jump_receivers.py EBOOT.elf --disposition` supplies
+the graph head, no-child result, predictor and below-body support.
+Twenty isolated BCAS20097 outcomes. +260 zero requires phase >.65,
+nonzero >.9, not ≥. 6C7D50 → 6C7D80 → 6EE594(1) sets F75098/99.
+D82EE8+48 → 6EFEEC and 6EFE10, D80A68+4 → 6C6D6C returns.
+In 6F1548 → 6F16D4 → 6F17C8, case zero 6F1A8C → D82EE8+54
+(6EEB8C) → D80A68+20 (6FF2F0, no child) and 540A24 distinguish
+support. No support gives 6F1A6C → actor D72488+220 → 5BDC2C
+(Fall). With support, +1AC → 64948C. Stop before executing either
+next owner, not a measured console trajectory.
+
+At P250 tanker T12647 a supplied −13.29/16.758/−69.758 origin,
+heading .917896/0/−.396822 derived from later flight, 6C84E8 →
+6FC5A0 and 6C5258's radius .2 mask 282 on the relevant static level
+pairs give no initial candidate for either F504E7 value. The host
+retains jump at T12714 while already unsupported. This is not
+evidence the original prediction, pose phase, dynamic world or
+later receiver search would be identical. No timeout retune.
+
+### P254 · Recovering an actual input path under the active camera
+
+Installed ss-train-wreck +391E4/+39270 enables 119C1F70/EC5E3B7F.
+train-wreck-b-ingame10.pak cam-wash-back-0/+A1E0 and -1/+A290,
+middle +A150, exit +9BB0. rs-jump-to-rail-1 (+5230, planes +5260)
+rides wrk-passenger-car-02 (+B8D0). +5578 set-player-jump-spawner
+targets 2C810A91 (+BD70, pos-post-wash-rail-jump-1) on a different
+car, wrk-box-car-02 (+B680). 67314C F50548/6C84E8 → 6C8668 →
+6FEB08, 6FEFD0 → C0E60 → 7FA3C use the parent horizontal locator
+and a dot threshold (40.107 × π/180, not its cosine). Host ss_player,
+adapter and Stage::holds_point: on P251 the feet are still below
+the setup plane on Cross, not inside it until 18.784. A successful
+catch does not by itself prove the targeted receiver was selected.
+
+No code change. P251 direct train-wreck-boxcar-1-wake-up at 16 ms,
+silent/headless: P203 reads the lens yaw −2.234, not the hidden
+orbit +1.73. D+S on exit, D+W into Cross, reach body 281 edge 59
+at 19.664; corner at 22.336; re-grab 36.544; boxcar-2 at 37.728.
+Right-stick turn from +.50 toward −1.26 rad before the next Cross;
+door 43.712, jump 45.248, broken-floor landing 45.904.
+Actual trap door at 63.232, player drop clip 63.568 for 9.00 s,
+controller release 72.576. The old D → W egress now steers at
+.775 rad and stops in a wall. Turning to +1.93 alone is insufficient:
+the automatic follow rotates back to +1.66 while accelerating.
+
+Matching the older shot's +1.20 heading with a later right-stick
+move hits real triangles 15162 and 17280 (10010082) at T4716,
+[31.243,6.711,-89.227]. There is a traversable alternative. Hold
+PageDown T4573..4579 from the released camera +.338; press W at
+4580 (heading ≈2.60) and climb the clear ramp into rs-task-knife-found-1
+at [34.11,8.83,-98.09], 78.336. Movie-wrk-find-dagger → museum-start
+at 258.384. This is an input solution, not an engine code change.
+
+**Long verification, P251 private release 0b490489.** Fresh profile,
+headless, sound off, start task train-wreck-burning-tree (after Flynn),
+16 ms per update. Reproduce using the same installed data:
+
+    "$PLAYER" play "$UNCHARTED2_ROOT" --headless --no-audio \
+      --start-task train-wreck-burning-tree --frames 43427 \
+      --input-track crates/crysirror-naughty-dog/tests/data/train-wreck-burning-tree-to-museum-p254.json \
+      --data-dir "$(mktemp -d)"
+
+218 normal pad events, no task-step switch. The verified 10 task
+entries with no reload were burning-tree → cattle-car (46.656) →
+flaming-boxcar (144.480) → tanker-exp (200.000) → Chloe movie
+(251.264) → boxcar-1-wake-up (354.400) → boxcar-1 (368.576) →
+boxcar-2 (392.032) → dagger movie (432.640) → museum-start
+(612.688). Both enter-sewer-001 requests (614.576, 616.240)
+and 4.21 m of controllable movement after entry. No claim of
+audible voice, rendered output, New Game or the rest of Chapter 2.
+The empty final diagnostic list describes only the museum session:
+the direct post-Chloe controls separately found six premature
+museum script requests before the level transition.
+
+### P255 · Falling catch interrupted at the rail (audit before edits)
+
+* P251 boxcar-1-wake-up, same input and 16 ms ticks as P254. The
+  controller remains on carrier 281, edge 59, s=.083085686. At
+  T1360/21.760 the state becomes ledge-grab with .98 weight on
+  falling-ledge-grab. T1361/21.776 is ledge-shimmy-right with
+  .98 on ledge-hang-idle-base, **no catch**, and the controller
+  moves from (43.26861,7.2782173,−74.39767) to
+  (43.35359,6.4603777,−74.34087): 824 mm in 16 ms. This is a
+  controller discontinuity without a change of attachment, not a
+  measurement of visible hand displacement or a fall off the rail.
+* BCAS20097 anim-player.bin +97B8 → +20B80 falling-ledge-grab.
+  +67FF8 permits ledge-grab at phase 1 with an .8 s cubic fade.
+  +67B0C/+67B30 permit direct left/right requests at .12 or later
+  (.2 s fade). +68680 permits right from ledge-grab. At the last
+  catch key, the inverse grip reference 76655CC5/EB87513F from
+  proto.pak +7D2410 is approximately (+.043,−1.430,−.50).
+  The hang idle at +7D1190 is (−.060,−2.247,−.50). This difference
+  accounts for both the vertical and horizontal controller step.
+* Reproduce with tools/replay_nd_falling_grip.py EBOOT.elf
+  anim-player.bin proto.pak anim-proto-hurt.pak, using the owner's
+  installed data. PPU 2E3A50 confirmed the three transition predicates
+  at seven boundary phases each. 2EB898/2E27D0, 2E2A5C, 2E5010,
+  2D6408 in the isolated original produced 51 ordinary, 14 interrupted
+  and 14 direct AP observations. With the right request on the update
+  following the idle entry, the first/sixth movement update
+  Y is −1.444373/−1.810608, NOT an immediate −2.247.
+* Corresponding host: adapter::clip_infos omitted this grip track.
+  player::Animator::present did not retain the automatic exit as a
+  GripTail across interruption. The default clock also counted the
+  terminal key as a further interval. Restrict handling to this
+  entered action. The test supplies the states/ages and an identity
+  attachment. D74928+10 → 5A5A78 → 5A7260 → 2E5110 and the
+  predicates do NOT establish the live request timing, contact
+  eligibility, or which receiver retail BasicJump selected here.
+  No change to those decisions is justified by these samples.
+
+Matched post-Chloe replay, P255 private release f5b3bca3, 21,300
+silent/headless updates. On carrier 281 edge 59 at the same contact
+parameter, catch → idle at 21.648, shimmy at 21.664 with .98 catch
+and .02 movement. T1354→1355 first displacement 14.91 mm. Across
+T1300..1385, consecutive same-parameter samples peak at **96.74 mm**
+(T1359→1360), formerly 824.20 (T1360→1361). This verifies the
+controller discontinuity was removed, not exact console hand motion.
+Corner at 22.224. Upward jump 35.200, boxcar-2 37.728, trap 63.232,
+drop 63.568, dagger feature 78.336, museum 258.384, both sewer lines,
+4.21 m under control and idle. 218 ordinary tests and a separate
+60-test selection including the installed replay; not additive.
+
+### P256 · A cached level must not start its actors' scripts (pre-edit audit)
+
+* Before edits: P251 post-Chloe at 920 updates and later snapshots.
+  Six script errors: four processes and two region state machines,
+  all for museum-sewer-start, long before we reach the museum.
+  world-train-wreck-first-ingame10.pak +2D0, +5C8/+5D8,
+  level-load-train-wreck-first-1 scheme 4 has museum-sewer-start and
+  museum-sound-const in **both** lists. The no-display flag is last.
+  The train-wreck-b cache list alone is not an activation rule.
+* museum-sewer-start-ingame10.pak: C013A7CD +22030
+  ss-museum-start-flynn-controller-1, +23290 ss-flashlight-controller-2,
+  +234E0 ss-start-hint-controller-1, +2F6F0 ss-sewer-start-1;
+  +3E524 rs-flynn-well-climb-1 and +41C34 rgn-control-hint-1.
+  The next museum-start task explicitly displays the level (scheme 1).
+* BCAS20097 PPU BA9D0 → BA258 → C11F8 → BABF0 → B51D0(level,0)
+  clears bit 0 at level +10. B4E40 checks age >25 and branches to
+  B4B68 (regions; B4F08/B4FEC) and 816C0 (spawners; B4F6C). The
+  latter additionally tests +10 bit 3. Creation paths include
+  1109F0 → 11083C → 708268 and 811C0 → 80E00 → 708268 respectively.
+  Run python3 tools/replay_nd_level_script_gate.py EBOOT.elf:
+  32 combinations, receiver bodies replaced by observers only.
+  At 25 neither is called; at 26 both are disabled with deactivation
+  requested when bit 0 is clear, even if the caller enables them.
+  Not a measurement of the live loader clock or process lifetime.
+* Host: Stage::level_ready already respected script_disabled_levels,
+  but load_next unconditionally handed every package's records to
+  Game::start plus every region state script to start_region_scripts.
+  Track pending spawner and region starts by package ownership; hold
+  only groups whose resident owners are all explicitly no-display.
+  Drain in original order at boot, stream completion or a visibility
+  transition without I/O. Do not suppress eligible missing-symbol
+  diagnostics. No new timing threshold, reload or despawn policy;
+  the two additional retail start checks remain separate.
+
+P255 f5b3bca3 versus P256 2f9d3482, equal 920-update controls:
+same installed data, command as P254 with --start-task
+train-wreck-boxcar-1-wake-up, W T160..274 then neutral. The committed
+train-wreck-first-wake-to-museum.json and tested escape track have
+identical events before T920. 85 resident entries unchanged, as were
+the load schemes, levels, player (.34 yaw, 1.72 view, position
+37.4525/8.9938/−70.2452), and train weather state. The six missing
+script diagnostics became zero.
+
+The initial process-count equality check **failed** (31 → 30).
+All other state pairs match exactly. The sole absent state,
+8BF07522:8E93AC28, belongs to the seventh descriptor: region
+rs-302-to-303-refl-3 +464A0, descriptor +46780, FB06E328 **does**
+resolve in ss-global. The other two region offsets above are ID
+fields (+4 from each record). We had actually started a museum
+reflection controller while still at the wreck. This doesn't imply
+a visible reflection change there. The installed museum test still
+activates the controller and verifies the original 12→11 spline
+at three fractions. 220 ordinary tests; separate 62 targeted + four
+museum checks. Verify the paired reports with
+tools/verify_nd_level_script_gate.py BEFORE.log AFTER.log. It rejects
+both same-build controls.
+
+For the P254 checkpoint replay above enable ND_TRACE_TRAIN_ROUTE=1
+and ND_TRACE_SPEECH=1, keeping stderr and stdout together. Check
+via tools/verify_nd_first_chapter.py --post-flynn LOG. Without
+--post-flynn, it still requires the full New Game guard, rejects the
+P254 log and cannot mistake this checkpoint for a title traversal.
+
+P256 integrated checkpoint check, BCAS20097, 2026-12-14 JST.
+Pinned 2f9d3482f1068a322b3ec0cfed2f1f15862ac83449b766915d3bb9b4761799e4,
+ND source and private executable hashes unchanged at exit. Reused the
+unaltered P254 controls (SHA256 02e41bc2…0327c4a, 218 events), fresh local
+profile, silent headless, 43,427 updates. The --post-flynn checker passed:
+all ten tasks from burning-tree, tanker-explode-1 228.720, Chloe 251.264,
+boxcar-1-wake-up 354.400, dagger 432.640 and museum-start 612.688.
+Both enter-sewer-001 submissions (614.576, 616.240); ordinary forward and
+release 4.21 m to idle. No retained script diagnostics or missing natives.
+Same nine task transition timestamps as the P251 run. Not an identical
+per-frame output: actor-aware event comparison (not coincident order)
+lost four 1.600 trn-wrk-idle starts; EFE5F5BA retained its 19 on/off
+cycles but their timestamps changed. Do not infer visible or audible
+equivalence from these events or credit the New Game prefix on this run.
+
+### P257 · New Game, full Chapter 1 crossing, ordinary control in Chapter 2
+
+This run starts at the menu with no profile or checkpoint override. It
+does **not** compose two output logs. P256 private player 2f9d3482…1799e4,
+16 ms updates, SHA256 of input
+a72c1df0a5e46a42e10d98c12fdb4a5c2333e068958d35cfbfcc402ac588e54a.
+Use the preserved input, not the historical P34 test:
+
+```sh
+ND_TRACE_TRAIN_ROUTE=1 ND_VERIFY_TRAIN_ROUTE=first ND_TRACE_SPEECH=1 \
+  "$PLAYER" play "$UNCHARTED2_ROOT" --headless --no-audio --frames 86437 \
+  --data-dir "$(mktemp -d)" \
+  --input-track crates/crysirror-naughty-dog/tests/data/train-wreck-first-through-museum-p257.json \
+  > "$LOG" 2>&1
+python3 tools/verify_nd_first_chapter.py "$LOG"
+```
+
+The recorded verification additionally requested ND_TRACE_TASK_WINDOW=
+7100:86437 and ND_TRACE_GROUND_FROM=43000. No script jump, start task or
+preloaded save. 125 ordinary inputs of the P206 fixture followed by the
+218 preserved P254 inputs shifted by 43,010 updates (the earlier
+Flynn end-clock boundary, not a skip). On this build the actual Flynn
+end was 37 updates later; first movement still followed the feature.
+
+- 19.184 cliffhanger, 88.752 climb, 260.096 bench, 397.200 treadmill,
+  441.456 Flynn, 688.752 burning tree, 734.800 cattle car, 832.624
+  flaming boxcar, 888.144 tanker, 939.408 Chloe, 1042.544 wake,
+  1056.720 boxcar-1, 1080.176 boxcar-2, 1120.784 dagger and 1300.832
+  museum-start. 938D6926 soldier-propane-boxcar at 844.464 is the
+  scripted prop clip, not proof of a Soldier pose. 5F460505 actually
+  starts tanker-explode-1 at 916.864.
+- All 15 task changes in order. Guard: three window views, three
+  shutters, three summit and five treadmill beats, zero treadmill
+  checkpoint reloads, 15 snow beats. First two sewer speech submissions
+  at 1302.720 / 1304.384. Forward and release 4.21 m; v3 progress
+  stores [6577A65A,1D0FAEAF] (museum, museum-start), final retained
+  script errors empty, script_error null and no missing native entries.
+- Compared with the independent P256 post-Flynn route: 36,777 paired
+  diagnostic samples with positions, same input bits and task names.
+  This is **not** per-frame determinism. E.g. up to 0.641 m separation
+  on suffix ticks 9000..10166; poses re-align at authored handoffs.
+  Do not infer all options, visuals, contacts, device audio, every AI
+  action or further chapters from this successful path. Executable
+  and ND source hash lists checked unchanged on exit.
+
+### P258 · First activation of resident foreground objects (audit before runtime change)
+
+BCAS20097 01.00. This is not a second change to player velocity, a
+substitute for the retail level scheduler, or a claim of a visible overlap.
+
+* At 920 updates of the same post-Chloe wake route as P256,
+  level-load-train-wreck-first-1 scheme 4 both requests and masks
+  museum-sewer-start. Runtime world client 1, entity 730
+  mus-ladder-well:boost-ladder-1 nonetheless reports visible=true.
+  The installed record is museum-sewer-start-ingame10.pak +30020,
+  SID 06F4037A, process 516A073B, flags zero, no parent/task condition.
+  mus-ladder-well.pak +16780 has two foreground collision entries.
+  This is an allocation/activation difference, not proof of a visible
+  ladder in the train camera. The same object is supposed to be live
+  in the subsequent museum-start task (P256 final entity 4745).
+* In the *earlier* scheme 3, train-wreck-c is held. It has eight
+  auto SimpleActors. In particular +24AC0 5D2FF08C shares art
+  wrk-exploding-tanker-b (+CBE20, three FG entries) with +21EA0
+  5F460505 of train-wreck-a-fg. They have different poses and are not
+  coincident. Gate by originating package, never by mesh or name prefix.
+  Scheme 4 requests train-wreck-c without masking it.
+* B4E40 tests display and readiness before 816C0 processes the group.
+  811C0 checks spawner+4C condition, +28/+2C generation, +38 birth
+  flags and +40 parent before 80E00 creation. In the inactive path
+  7EDC0 checks D64D58+40 → 1077C; 7095F0 / 7093D8 reaches +5C →
+  F555C and clears the live generation. tools/replay_nd_level_actor_gate.py
+  executes the original decisions with age 26, root actor, no task,
+  four high flag words, absent/live/stale handle, display and bit 3.
+  Creation and teardown callbacks are *observers*. 48 cases, six calls
+  to creation and eight releases, not live scene or impact comparisons.
+* The host P256 package reader queues just (art, records) and
+  load_actor installs visible art, idle and foreground collision on
+  the automatic branch even for masked levels. P256's dispatch check
+  fixes the state-script arm only. Among the inspected train, museum,
+  ice-cave and Shambhala packages, 489 named automatic SimpleActors
+  belong to levels present on at least one no-display list. These are
+  potential candidates, **not** 489 simultaneously active defects.
+  All are unconditional roots. 289 share art across level names.
+* Scope for a host change: prevent the first automatic appearance
+  before display, preserve explicit actions, unmasked resident owners,
+  viewer and package queue order. Do not assert full actor retirement,
+  reactivation of a removed generation, parent/child permission, live
+  age/bit-3 scheduling, or particle and NPC lifecycle behavior.
+
+### P258 · Deferred automatic root, paired controls and post-Flynn replay
+
+* Private release b0a1f3159112e4641bcd67df93a702cc5199c497cbb3e692b85e0ed95ae6f82f
+  vs P256 2f9d3482. In adapter.rs, Load::Actor retains the level;
+  adapter/level_scripts.rs defers auto activation, foreground body
+  and idle for task-owned SimpleActor roots in the serialized hidden
+  level set. Residency, asset order and explicit spawn calls remain
+  independent. Drain the pending birth before preparing collision on
+  first display. Not a simulation of live generation retirement.
+* 221 ordinary ND tests, 64 targeted checks. Installed ladder FG
+  probe: the selected ray cannot hit this body while deferred, hits it
+  on release. Paired release reports: run
+  `tools/verify_nd_level_actor_gate.py OLD_WAKE NEW_WAKE NEW_SEWER --controls OLD_TREE NEW_TREE OLD_SEWER`
+  (arguments are logs; see tool header). Wake 920 updates with W
+  held 160..274, 14.688 s: same 85 packages and 275 entities; only
+  #730 mus-ladder-well:boost-ladder-1 visibility true → false. Museum
+  start 220 neutral: #269 stays visible. Burning tree 220 neutral:
+  eight cached C objects become hidden; A-fg #327 remains visible
+  with *the same art* as C #931. Wake scheme 4 shows all eight.
+* Post-Flynn direct burning-tree start, temporary profile, 43,427
+  updates, headless silent 16 ms. Input 02e41bc2f37053272be3de80bb1f3865e3afe07ab4594c4b8a0c322710327c4a.
+  `tools/verify_nd_first_chapter.py --post-flynn LOG` passes all ten
+  tasks in order, both opening speech requests, 4.21 m sewer motion.
+  P256/P258 36,777 matched nd-boundary samples T6550..43426, zero
+  task or key differences and zero distance at logged precision.
+  This is not a fresh continuous New Game on P258 or a second-chapter
+  completion. No public player replacement.
+* Inventory refinement after the initial audit: the 489 figure
+  excluded zones whose artist name lacked the level-load prefix.
+  Selecting by serialized properties across the same 60 sampled
+  packages gives 15 instead of 12 zones, 513 candidates, 511 roots
+  and two parented objects (cart-wall-1 and -2); 295 share art across
+  level names. Additional 24: 20 museum-courtyard-1, 3 belltower,
+  1 sewer-end. None of these counts estimates simultaneous issues.
+  The 36-case parent probe used 812F4 → 7ECF0 → 71124C and +AC →
+  10788. A missing/stale parent prevented creation. No parented
+  actor behavior was generalized from the parentless ladder test.
+
+### P259 · Continue from P257, short-climb first divergence (static + isolated original)
+
+* SHA256 b0a1f315… P258, a copy of the real P257 post-Flynn save
+  (42b892b7…), accepted through title **Continue**, fixed 16 ms, same
+  museum-continue-first-well.json (ef08dcfa…) as the old well tests.
+  Both the long run and its first 2,202 ticks in isolation stop at
+  museum-start. W at 2000, Cross at 2140 against rs-hint-x-climb-1:
+  foot (-115.18178,-29.498169,71.67791), heading
+  (-.7526395,0,.65843284). A .85713 m lip is not a high ledge.
+  adapter::targeted_ground_ledge requires flag 0x24 and 1.5–3.5 m,
+  VaultTarget has no answer, so player::step selects run-jump-long.
+  Do not change BasicJump height or force the historical path through.
+* BCAS20097 6C8168 / 6CEB5C / 700BC8 then 6F0D70 with supplied
+  group zero, movement + unmounted branch and the observed samples.
+  Private p259/exact.py loads all 1,227 local edges from installed
+  museum-sewer-start-ingame10 including real +38/+3A/+3E links;
+  4F6924 populates the nearby candidate points. Cast services use the
+  original isolated SPU sphere/triangle job on local static triangles,
+  nearest approaching results, not a captured PS3 world/filter list.
+  701110, 703380 and D80EB8/6D64CC reject (6CCCA0 has t=0 hits on
+  14748 and 14892). F6F120/D81148 wins. 6CB9AC→6CFE44→6D5FE8
+  accepts bit 2 (edges 822/1021 coincide, 8012); 6D5D60 projection,
+  +80=20°, +84=2.5 m, +B8/+BC=.6–1.3 m. Three radius .2 casts
+  at 6D6418 miss. 50A82C→509B90 insets .10 m from p0 (adjacent
+  507D7C links are not 0x24). AP (-115.267113,-28.641035,71.721313),
+  q=(0,-.413259685,0,.91061324). No moving/linked hang generalization.
+* p259/action.py: isolated 6CA4BC→6D4B40, 6CBB68 normal launches
+  C6CA34EB/EAFD1533 (actor+576 speed >2 or two prior short-run
+  states), +300=807E13D8, pose/motion .15/.15. +12F08/12F50
+  → +A8914/A897C, midjump begins on update 14/10 at 16 ms, 13/9
+  at 60 Hz, 6/4 at 30 Hz. 6CA598 checks the head, +B0 6D8E9C
+  selects jump-onto-1m^run (proto +7E50D0) for destination reference,
+  inverse AP (0,0,-.17999995) on both mirrors.
+* p259/landing.py: original D81108 child, independently moved
+  parents; +12F98 / +422C0 → +A89E8 reads info+352. At elapsed
+  75/300 s the endpoint is reached; 77/300 is past expiry.
+  +B4 6CFDAC→6CFB50→6CF7C8→4FCE28 requests 1284C021,
+  climb-short-run at zero with **.10/.20** pose/motion, not hang.
+  The original 6CFB50 tail reads 2EAD8C(+296 clip) / child+76,
+  min 1 (6/30 s over >=.25 s), and movement row+36 times
+  .29673591256, min 1. Replay with supplied installed rows and
+  158288 on +42458 / +A8BF8 using 2DB580 and module +10B8:
+  instance +296/+300 = (1,1.18694365) for run/run-hurt, (1,1)
+  for walk/walk-hurt; 20 phase samples. DC +A8BAC auto→run .90,
+  idle→run-idle .80. This is a measured action contract, **not**
+  a fully observed live actor +576 producer, IK or contact replay.
+
+### P260 · Static low lip traversal and a fresh Continue into storage
+
+The P259 contract now drives the unlinked, static low-climb decision,
+destination AP, short clip, motion reference and landing in
+`adapter/short_climb.rs`, `adapter.rs`, `player.rs`, `anim_tree.rs` and
+`anim_state.rs`. The first installed clip test caught an omitted moving
+`jump-onto-1m^run` reference. The corrected selection passed 68 scoped
+tests (including installed cases) and 221 normal tests (168 ignored).
+The present speed uses the host achieved-speed proxy; actor+576, moving
+or linked low lips and higher-priority D80EB8 arbitration are not proved.
+
+Private release SHA256
+`0e4449e915a1ccaf461e6b87fbb5dd75190794fb947ca3fb92a1589ac603263b`.
+Paired with P258 and the **old** first-well input, the approach through
+T2140 is unchanged. Edge 822 takes idle-climb-short at 34.224, midjump
+at 34.448 (10339→10416, +77 clock ticks through expiry), climb-short-run
+at 34.720, run at 35.200. At T2201 Y is −28.644 instead of −29.498.
+This fixes the first failure but does **not** pass the whole old input:
+its next reverse jump at T2340 is about 3.8 m short of the high platform.
+That trace still stays in museum-start across 18,900 updates.
+
+The new input keeps W for another 67 ticks, reverses and jumps at T2407
+from (−119.65924, −28.634727, 79.54689), then steers west using the left
+stick to correct the later landing offset. The old interaction inputs
+resume at T7525. No checkpoint jumps, state edits or progress overrides.
+The exact fixture is `museum-continue-first-well-p260.json` (SHA256
+6207f680d879c64b481a43f35238618d6a18c54ee096a07eb620440b35b6bddd).
+Use a **copy** of the real P257 profile from the run above (the v3 file
+`naughty-dog/local-installed/save/naughty-dog/uc2-progress.json` was
+42b892b7c3024d672e7464643c0074b47a34d711039eebea0f9751cc17952d76).
+This is a separate title Continue, not one continuous New Game through storage.
+
+```sh
+set -eu
+test -n "$P257_PROFILE"
+pair=$(mktemp -d)
+fixture=crates/crysirror-naughty-dog/tests/data/museum-continue-first-well-p260.json
+for role in well up; do
+  out="$pair/$role"
+  mkdir "$out"
+  cp -R "$P257_PROFILE" "$out/profile"
+  frames=18900
+  if [ "$role" = up ]; then frames=11900; fi
+  python3 - "$fixture" "$role" "$out/input.json" <<'PY'
+import json,sys
+events=json.load(open(sys.argv[1]))
+if sys.argv[2]=='up':
+    for e in events:
+        if e['frame'] in (10772,17155):
+            assert e['pressed']==['v']
+            e.update(pressed=['up'],down=['up'])
+json.dump(events,open(sys.argv[3],'w'),indent=2)
+PY
+  ND_TRACE_TRAIN_ROUTE=1 ND_TRACE_SPEECH=1 ND_TRACE_TASK_WINDOW=1950:$frames \
+    ND_TRACE_GROUND_FROM=1950 "$PLAYER" play "$UNCHARTED2_ROOT" \
+    --headless --no-audio --input-track "$out/input.json" --frames "$frames" \
+    --data-dir "$out/profile" > "$out/run.log" 2>&1
+done
+python3 tools/verify_nd_museum_well.py "$pair/well" "$pair/up"
+```
+
+Positive: museum-start-pipe-room 56.704, rail 71.648, jump 73.040,
+grab 74.224, transfers 79.344/83.024, rs-flynn-well-climb-1 114.912.
+D-pad up looks up, Triangle at T10772 (172.336) starts Flynn, Drake and
+ladder together. Flynn climbs at 207.056/255.776, exit manhole starts
+274.464, storage / museum-steam at 291.920. The D-pad-only control
+through T11900 remains in museum-start-pipe-room with hint 6AA81A8A,
+no boost. The second changed key is beyond that run. The verifier
+passes with **two** separately reported storage errors: contact process
+and NPC preoccupation fail for CB820B4D. No unbound native. This is
+not acceptance of the next room, guard logic, sound or presentation.
+
+### P261 · An invisible rigid prop is not an empty package (pre-edit audit)
+
+The installed museum-sewer-storage-ingame10.pak +2B780 records
+mus-steam-blocker-1 (1204535C), SimpleActor 516A073B, parentless, flags
+40000000 at (−148.72,10.86,99.90). ss-museum spawns it at +162EC and
+kills it at +165BC. mus-steam-blocker.pak: ARTGROUP_DATA +1518,
+FOREGROUND_SECTION +1CB0, COLLISION_DATA_FOREGROUND +1A00 (header
++19E0, referenced at ARTGROUP+30, not +28). Type 1001, one joint-0
+motion-type-6 body, 12 triangles, pattern 08010001; **zero rendered
+triangles**. The adapter returns before PropCollision::read in this case.
+
+Retail PPU 47928 (CC12811D) resolves ARTGROUP via 8FE990 and the
+foreground collision through 1CDC8. 2EE5C0 registers 28-byte rows
+(+4 collision, +12 name); 160F58 → F8568 (physics enabled via 3AD3F0)
+→ 399608 looks up the process art parts (+284 → +444 count, not an
+offset in ARTGROUP_DATA). Active 44-byte look rows +32, name +4 feed
+2EEB60, collision header +20 must be 1001, then 397C30 → 3E76F4.
+There is no draw-triangle prerequisite on this path.
+
+An isolated host probe on the unmodified art, manually registering the
+decoded shape at its spawn transform, gives an X hit at t=.1265961
+from (−147.72578,12.834132,98.91436) to (−149.30559,12.834132,98.91436),
+normal +X; no hit while disabled or after disabling it again. This
+establishes source geometry and the loader omission, **not** the
+live player obstruction, valve behavior or cause of the guard errors.
+
+**Follow-up, private P260/P261.** P260 was also paired with P258 on the
+post-Flynn input (P254). `verify_nd_first_chapter.py --post-flynn`
+accepted all ten tasks from burning-tree to museum-start, 43,427 ticks,
+museum at 612.688, then 4.21 m of sewer control. Across 36,777 logged
+boundaries (T6550–43426), same task, key mask and position to log
+precision. This is a checkpoint regression, not a replacement for the
+P257 New Game evidence.
+
+P261 adds `adapter/rigid_nodes.rs`: admit only script-owned, parentless
+named SimpleActor rigid foreground groups with an unambiguous fixed
+joint-zero body, no render triangles or hang features. Keep the empty
+node on the same spawner activity gate as other prop collision and tear
+it down without releasing a nonexistent mesh. The installed test
+`installed_museum_rigid_node_obeys_spawn_and_kill` (prefix:
+`installed_museum_rigid_node`) checks absent → spawned/hit → killed/absent
+and non-scripted rejection. Compare to the real x of C314B8BB
+(−148.72160339), not the rounded spawner display. 69 selected tests and
+221 ordinary tests passed; 169 ignored in the ordinary run.
+
+P261 SHA256 5035739b0a500ed84cbb11a6323f3f7c9141b89cc0f2475b218cc7a5be770c34.
+Repeat the P260 Continue pair above: boost 172.336, manhole 274.464,
+steam 291.920 and the up-only control remains in museum-start-pipe-room.
+Load another copy of the resulting museum-steam save (8d7885e17211dc15fb3258fb2ea7164a90610a864f8276dcff9b7fc26b4dce60)
+from title with `museum-steam-storage-to-valve.json`, 9,140 ticks, log
+from T1050 with ND_TRACE_NATIVES=entity. Spawn 1204535C at 18.560
+both times; now a scene node with the original transform, no geometry,
+visible/active, previously absent. Across 7,979 boundaries, all
+positions (logged precision), tasks and key masks agree. This route
+still stops below the valve; no claim of a live kill or valve pass.
+
+### P262 · Which NPC is missing in storage?
+
+Installed ss-museum.bin C3430824, ss-cover-transition-tutorial-1
+(museum-courtyard-1-ingame10 +6BA80), +1C1BC and DC9C9854 +1D95C:
+level 9EB59025 and both actors required. Despite the storage location,
+regionshape-7252 appears in the trace. `script-funcs` +194/+3D4 and
+`script-user-funcs` +414 identify 13E68C9F active, F1360136 complete,
+4D2BF414 neither. +1C1CC/+1C1DC permit waiting for or active on
+BA5C7494 (lower balcony), +1C1EC exits when complete. After .5 s
+(+1C1FC), +1C20C zone, +1C21C contact and +1C22C preoccupation
+reference CB820B4D. This is npc-courtyard-3, +71DE0, flags 40240000,
+not automatically spawned. +1D96C for active lower balcony sends
+652585CA then 188EFA1C. The alternate process 76950377 track 3
+(+19FCC→+19FDC, 20970115, +1DA0C) sends 652585CA later; +1D98C
+spawns at pos-npc-courtyard-3-spawn-1.
+
+The two retained errors have retail counterparts: 227D88→711028
+(missing contact, 7CFA48 / B1B338) and 224910→1E2968 (absent NPC,
+7CFA48 / B1A8D0); compare ss_npc.rs. This proves neither console
+timing nor an early-spawn fix. 140E50→1384C8→B6A30→7F838/7F6A8/7F358
+inspects registered spawned counts, the host level_spawned proxy uses
+residency/display. Keep the errors until the courtyard lifecycle is
+observed; do not force the NPC into the previous room.
+
+### P263 · Storage obstacle, second traversal owner (pre-edit)
+
+The old T1290 foot (−141.818,−2.499997,89.688), direction
+(−.935969,0,.352084), fails both vaults, then the low climb. Original
+6F0D70 takes D80A68 BasicJump just like the host. Increasing the jump
+height or removing the obstacle would not repair arbitration.
+
+Instead, follow the slanted beam's long face. P261 Continue with a
+left-stick approach and Cross T1324 (7059ba96db9cab108bb2680a12d9ab0603b3305fa8f56a72da9c2630dadf68f4)
+at the logged foot (−142.092,−2.500,92.365), yaw about −1.83,
+goes to run-jump-long, clips movement against the near side, returns
+to the same floor. Supply the rounded foot and unit aim (−.96659,0,
+−.25631) to 4F6924 + 6F0D70 under the P248 fixture limits on
+museum-sewer-storage-ingame10's static edges and the neighboring
+museum-sewer-storage triangles. 701110 rejects; 703380 succeeds,
+F75AB0/D838F8, destination 0. 702C98 and 702D00 miss; 702D88
+hits triangle 15589, 08000001, t=.187356487. This is an isolated
+retail PPU/SPU test with supplied contacts, not a retail frame trace.
+
+For pair 334 / 333 (~.97 m), ordinary D836F8 +132→6FFAB4 reads
+DC2820=.70, D838F8 +132→6FFAF8 reads DC2830=1.02. 702300/703270
+exclude bit 1 on both faces before ordinary ranking. 703380 copies
++48 to +288, offsets entry by −.5 local Z, +288 by .1 world Y.
+29B6C gives three world transforms; 700D20 reads existing node phase
+via 6EFDC0→2E2718 (+232), interpolates +48 to +288 via E5A28, binds
+via 2E57A8 and 2E4B5C before 6FFBB0. This is not just a width
+constant. Original interpolation sampled at 0, .25, .5, .8, .832 and
+1, e.g. phase .5 = (−143.025375,−1.538505,92.105247). Previous host
+`player/vault.rs` implements only D836F8.
+
+**P263 verified, private Release** `567ade9e0c764afc0b6f686580d09cd9789ba9035c8447d14c72a0fd599fb745`.
+`player/vault.rs` now evaluates the two direct static skills in order.
+`player.rs` binds the sampled entry AP before the existing phase switch.
+No global jump impulse, collision radius, actor teleport or map branch.
+`adapter::tests::installed_museum_vault_over_1m` checks all six PPU
+interpolations, actual facing and exit against the installed room.
+70 selected checks, 221 default checks, 17 installed Museum checks all
+passed (overlap; not additive). No change to the public executable.
+
+* Same actual menu Continue save (P260 well; 8d7885e17211dc15fb3258fb2ea7164a90610a864f8276dcff9b7fc26b4dce60),
+  same input above, equal logged task/keys/foot T1200–1324. New
+  run^vault 21.168 → vault^run 21.568 → run 22.368, over the beam.
+  Signed distance past exit at T1490 −1.0498 m → +1.7208 m,
+  both on the y=−2.5 floor. Not a fix for the unrelated T1290 approach.
+* Continue moving to rgn-boost-2 at 24.384; hold Triangle T2071–3019.
+  33.120 entry, 35.248 Flynn vault, 38.576 joint performance + ladder,
+  44.224 handoff, 48.384 Flynn traverses, 50.864 ladder drop.
+  Single-press control T2071/release T2072 returns the prompt, no boost.
+* From the new camera azimuth −1.01, turn left 22 ticks to face the
+  ladder. First grip T3795 at 60.704, .90 m lower than P52; old
+  release T4340 stops holding body 583 at y=1.08. Three more 70-tick
+  cycles of forward input reach the lip at 70.784, pull up at 70.800
+  and return to run at 72.496, upper platform (−150.651,2.991,89.141).
+  No claim that the initial choice of rung matches retail.
+* Both inactive 0xCB820B4D guard errors and two voice warnings
+  (3B6FA41C, BDD87938) remain through the boost. No missing native
+  reported for that pair. These are windowless silent 16 ms runs on
+  installed data, not console captures.
+
+**P263 valve and ordinary input fixture.** Arrival at
+`rs-drake-close-to-steam-1` 91.280, `rs-valve-cam-1` 107.008.
+As in P52, 22D2A4DB +1631C only accepts the action in the actual
+region. In `museum-sewer-storage-ingame10`, regionshape-4163 +BE90
+→ +BEC0 (six planes). The earlier +210-tick input continuation
+re-entered at 111.776 yet T7100 was already outside (~.10 m at the
+limiting plane). No geometry/trigger modification. Keep the approach
+and press at T7020 instead (inside, ~.15 m). Single press/release
+T7020/7022 starts turn 1, no turn 2, prompt 527AE032 at the end.
+Repeating thereafter triggers aligned actor+valve turns at 112.304,
+114.576, 115.952, player exit 117.280 and **museum-steam-vault** at
+117.568 with control. Flynn traverses after gas at 120.432. Same
+four warnings as the boost, no missing natives in the positive run.
+The resulting isolated v3 progress file SHA-256 is
+`3c71eb64736f246786d3981334f4beed67036fa6afcf2c4ae901c6d17e0d30da`.
+This is an actual title Continue, not a debug task change. It does not
+cover the remaining storage traversal or the courtyard.
+
+Leave P52's original track intact. From the P260 (or matching) well
+save, the five runs for `tools/verify_nd_museum_steam.py` are all
+prefixes of a single fixture except the early release of the hold.
+Use a **fresh copy** of this temporary profile per run.
+
+```sh
+set -eu
+test -n "$WELL_PROFILE"
+test -x "$PLAYER"
+check=$(mktemp -d)
+fixture=crates/crysirror-naughty-dog/tests/data/museum-steam-storage-to-valve-p263.json
+for role in hold tap ascent valve once; do
+  out="$check/$role"; mkdir "$out"; cp -R "$WELL_PROFILE" "$out/profile"
+  frames=$(python3 - "$fixture" "$role" "$out/input.json" <<'PY'
+import hashlib,json,pathlib,sys
+data=pathlib.Path(sys.argv[1]).read_bytes()
+assert hashlib.sha256(data).hexdigest()=='12e8441e441a5159b6a446ad25e7b443e8ce440220ed6b5e9f670bb5fe9c8dd3'
+role=sys.argv[2]
+cut,frames={'hold':(3020,3600),'tap':(3020,2700),'ascent':(4550,4660),
+            'valve':(9999,8460),'once':(7022,8460)}[role]
+track=[r for r in json.loads(data) if r['frame']<=cut]
+if role=='tap': track[-1]['frame']=2072
+pathlib.Path(sys.argv[3]).write_text(json.dumps(track,indent=2))
+print(frames)
+PY
+  )
+  ND_TRACE_TRAIN_ROUTE=1 ND_TRACE_SPEECH=1 "$PLAYER" play "$HOME/Downloads/game-Uncharted2" \
+    --headless --no-audio --data-dir "$out/profile" --frames "$frames" \
+    --input-track "$out/input.json" > "$out/run.log" 2>&1
+done
+python3 tools/verify_nd_museum_steam.py "$check/hold" "$check/tap" \
+  --ascent "$check/ascent" --valve "$check/valve" --one-press "$check/once"
+```
+
+P263 extended regression on this same private player: the post-Flynn
+burning-tree checkpoint replay completed 43,427 updates through the two
+movies and wake-ups, the first two museum voices and 4.21 m of museum
+movement. No retained script or missing native diagnostics in the first
+chapter verifier. The 36,777 comparable P260 boundary records all matched
+task, pressed keys and position to printed precision. The separately earned
+museum-start save, title Continue, 18,900 tick positive and 11,900 tick
+negative routes also passed verify_nd_museum_well.py: up + Triangle
+at 172.336 s, manhole at 274.464, storage at 291.920; up alone remains
+at the pipe room. Same resulting save SHA-256 8d7885e17211dc15fb3258fb2ea7164a90610a864f8276dcff9b7fc26b4dce60,
+two CB820B4D warnings, no missing natives. Not a single New Game run.
+
+### P264 · Steam vault to courtyard reveal, without a runtime edit
+
+Private P263, unchanged. Copy the P263 three-turn temporary progress
+file (3c71eb64…30da) to a new test profile at the same relative path.
+Use normal title Continue, fixed 16 ms per tick, no task override:
+
+```sh
+ND_TRACE_TRAIN_ROUTE=1 ND_TRACE_SPEECH=1 "$PLAYER" play "$HOME/Downloads/game-Uncharted2" \
+  --headless --no-audio --data-dir "$fresh_copy" --frames 10120 \
+  --input-track crates/crysirror-naughty-dog/tests/data/museum-steam-through-courtyard-reveal-p264.json
+```
+
+- P53's first Cross at T2920 is now outside the P148 original input
+  phase window (0.96154 before updating); T3270 is valid, and releases
+  on the later swing. T2952 in this track is preceded by 0.19785,
+  giving release 47.264 s, museum-catwalk 48.128, 2-hand-grab 48.144,
+  2-hand-grab-2 49.088, ledge-grab on #176 at 49.984. Releasing movement
+  T2957 hangs on the same edge; holding tops out by 54.688. This is **not**
+  the older fall-grab-edge trace expected by verify_nd_museum_swing.py.
+- The root enters rs-fall-to-death-wide-1 at 48.256. This is not by
+  itself a death. BCAS20097 museum-courtyard-1-ingame10.pak +407C0
+  D8AD3609, planes +407F0, 1157C38C +40D50: lambda +40D68/+40D78,
+  +40D8C 1B000002 tests F1360136 (script-funcs +3D4) on museum
+  6577A65A / museum-courtyard-2-rooftops D23D8957. +40D90 2F0D0000
+  branches to return +40DAC when incomplete. Only true reaches
+  2722ADE3. No death/reload was observed. Keep P53's historical checker
+  separate rather than weaken it to accept either result.
+- Window jump T3990, rs-flynn-to-window-1 64.320, catch 64.816,
+  hang 66.800; Circle 75.984 to lower hang 77.280. After traversing
+  to edge #502 over the landing, stop T6210, drop T6260, grounded at
+  100.576. Earlier release T5910 still outside the landing was rejected.
+- rs-drake-in-range-1 139.152. Original ss-courtyard-reveal
+  +1A87C..+1A8BC opens modal 5E6C478B, waits one frame, disables
+  controls explicitly and waits for approach. No input leaves VM tick
+  7538 paused. A fresh Circle at T8780 launches the paired Drake /
+  Flynn courtyard-reveal clips at 141.392; 87540E6B releases the
+  camera and ground control at 155.904, (-128.367,7.440,81.518).
+  This is the reveal, **not yet** the storage room beyond it.
+
+### P265 · Close short climb before the storeroom (pre-edit audit)
+
+Same profile and preceding track plus the historical turn and approach:
+at (-117.799,7.500,81.383), aim (.994043,0,-.108987), T10667,
+P263 takes run-jump-long then jump-long, blocked at x=-117.799
+below the 8.5 m platform. Do not restore the old BasicJump height.
+Original 6C8168 / 6CEB5C / 700BC8 proximity and 6F0D70 arbitration,
+isolated with supplied group and collision queries on the installed
+museum-sewer-storage data, selected F6EE70 D80EB8 (6CB9AC/6D64CC)
+before ordinary D81148, not BasicJump. #125 flags 8012, projection
+(-117.5,8.5,81.383), 6D5D60 aimed AP (-117.5,8.5,81.350220).
+6CCCA0 clear; both 6D6A04 paths clear; 4F6BD8 exterior hit #18052
+t=.085; 6EFFA0/6C5CD0 upper horizontal clear, down hit #15532
+t=.66667. Previously adapter/short_climb.rs explicitly discarded
+the first clear case. Not a live PS3 broadphase/filter capture.
+6CB418 / 6D4B40 / 6CBB68 / 4FCE28 request 63C75C5E or 7A87BD5E
+with .15 pose/motion. anim-player.bin +12DA0/+12DE8, original 158288
+and sampled +36 selectors 0..2 resolve idle^climb-onto-1m F3171640.
+2E265C / 2E06E0 / 2E3A50 / 2E7FC8 change at phase 1 to +12E30
+0DAB777C (climb-onto-1m F42C44DE) with no crossfade on update
+11 / 10 / 5 at 16 ms / 60 Hz / 30 Hz. 6CA598 / 6D9210 / 6F1DF8
+use the inverse climb-onto-1m^idle reference. 6D860C / 6D7A54
+sampled (0,1,.299) at .25 s, expiry next 1/300 tick. 6CFDF4 /
+6CFB50 / 6CF7C8 / 4FCE28 request D28C92B7 or BE3A75EF with .05
+pose and motion in the two isolated +184 cases. Original execution
+of supplied inputs is not evidence of all action modes or live AI.
+
+6F12D8 / AD2BC uses the radial left-stick threshold .5. 6EEABC
+stores +188; 6EFF20 / 6CA598 / 6C9DD4 carry the value into +184.
++12E78 close-idle and +12EC0 close-run are separate from the regular
+short jump. The run leaf uses +7E5390 and exits via +A8664 / +A8688;
+idle exits via +A8434. Original 158288, supplied rows, 4 movement
+rows × 5 phases: all 20 matched the existing movement rate calculation.
+Host: adapter/short_climb.rs, adapter.rs, player.rs, anim_state.rs.
+Limit admission to static horizontal tops with the observed clearance
+and support. No task whitelist, nudges, teleport or gravity change.
+Speed is the achieved-speed proxy for the original fast/idle request;
+the entire native +576 producer is not reproduced. The 0x24-flagged,
+moving and sloped cases are not asserted by this test.
+
+Original `museum-sewer-storage-ingame10.pak` +D750
+rs-task-catwalk-complete-1, +D780 plane limits X [-119.801,-112.584],
+Y [8.006,13.006], Z [77.834,79.343]. +DA30→+DA48/+DA58 calls
+81A97A4C(6577A65A,C49B5FD6). `script-funcs.bin` +304/+9BC →
+32EA7B74 / 143358 and D4050C6E / 13F5E4. `tasks.bin` +21A8
+museum-catwalk → +69B0 museum-storage-room (8DEAEE97). This is a
+physical region after the platform, not a time cue or progress
+granted merely by the climb. `ss.rs` task dispatch and `task.rs`
+successor logic are unchanged. Page Down / Delete are horizontal
+right stick in `pad.rs`; `inspection_step` in `adapter.rs` is off
+outside the viewer with ND debug stepping unset.
+
+**P265 scope and exercise.** The two installed_museum_short_climb
+cases, ordinary and close, are included in 71 specified and 18 installed
+Museum tests; 221 default tests passed separately (sets can overlap).
+Private release 167e08b612ed906a1f64a01905e6e8425dcd7e3616dac75b62bad15b192a59d2,
+public executable unchanged. Continue from the earned P263
+museum-steam-vault save on each player. Use normal title input,
+16 ms steps, `ND_TRACE_TRAIN_ROUTE=1 ND_TRACE_TASK_WINDOW=2460:11360`,
+`--headless --no-audio --frames 11360` and
+`tests/data/museum-steam-to-storage-room-p265.json`
+(f51788cb55219f7f1c99fc10e053aab7005247efbb6fa00c33812fdb6e34bbf5).
+Keep each input.json, profile and run.log separate. No start task.
+`python3 tools/verify_nd_museum_gallery.py CURRENT --before PRIOR`
+checks the paired raw boundary T10667, key bits, root, pose heading
+and full preceding route. Optional `--prompt WAIT` supplies the
+P264 unacknowledged card control. Evidence: p264/p265-after-reveal,
+p264/p263-after-reveal, p264/p263-shimmy.
+
+Same P263/P265 approach, yaw 1.68. Instead of the blocked jump:
+169.344 idle-climb-short-close, 169.504 climb-short-close-mid-jump,
+169.776 climb-short-close-run, 170.112 run (-116.91,8.50,81.25).
+Next a short step off the other side and recovery, then
+rs-task-catwalk-complete-1 and museum-storage-room together at
+177.312. Saved v3 SHA-256
+bacd4ff9c3dc9dfec4e0fca612a16b2886dcbdfdf3e84dc6dfc5c848dc0bc1f3.
+No unbound native reported, both CB820B4D pre-spawn diagnostics retained.
+Times above are stage seconds, not host time.
+
+### P266 · Verify the three storeroom interactions separately
+
+Static inventory before the current run: on BCAS20097 the
+`ss-museum.bin` script for AFC5D182, +3B5C, handles FD1C5374
+(original 1155CC, `trigger.rs`). +3B68→+1BA7C, +1BA9C, +1BAAC
+animate Flynn, lock prop, and player with the same lock-pick AP.
++1BACC posts 971E51CA to the alarm. 5177789C +298C handles the
+activation event, +2998 handles the inside event, +29A4→+18CCC
+and +18CDC animate the box and player. +18CFC/+18D0C post
+971E51CA to the courtyard and 0B68A0CA to 6B66DA66 (Flynn).
+722AE0AC +2F98 handles that activation, +2FA4→+19B2C/+19B3C
+enters and waits. Only returning to rgn-open-door-2 in that state
+(`museum-sewer-storage-ingame10.pak` +E108/+E138: B3189857
+send-event E8D51517 to 6B66DA66, then +19B4C) advances to
++2FB0→+19B5C/+19B6C (door and Flynn). Compare `ss.rs`
+send-event/animate/wait-animate, `adapter.rs` animate. A successful
+lock-pick alone cannot demonstrate either the alarm or the exit.
+
+**P266 ordinary exit, unchanged P265 private release.** Two fresh
+Continue profiles copied from the earned v3 above, 15480 updates each,
+`tests/data/museum-storage-to-stealth-tutorial.json` (no Square)
+and that same input plus fresh Z/Square on T14660, release T14661
+(the historical P72 physical pair input). No direct start. Original
+stage clock is not a keyboard clock: in the current player,
+`adapter.rs` logs nd-boundary before consuming the input,
+`Stage::advance_time` advances by rate-scaled elapsed time and
+registered messages can pause it. Legacy time/.016 was one frame
+early at the first lock. Enable `ND_TRACE_TRAIN_ROUTE=1` and
+`ND_TRACE_TASK_WINDOW=1000:15480` and run
+`python3 tools/verify_nd_museum_storage.py CURRENT STORE --opening --boundaries`.
+This opt-in mode requires the exact fresh input at each traced boundary
+and its corresponding held bit. No frame tolerance; negative checks
+reject a one-tick shift and W without Space. Historical mode unchanged.
+
+- 17.584 Continue into the storeroom. T4360 Triangle: all three clips
+  start at 69.744, release 92.912. T8350 Space: crate grab 133.584.
+  Alarm region 139.040. T9005 Triangle: paired panel 144.064–151.664.
+- Flynn enters the action at 152.384 and waits at 154.192; the earlier
+  116.032 crossing did not open the door. Physical return 170.352:
+  door and Flynn together. Courtyard entry 216.752, task at 227.536.
+- `python3 tools/verify_nd_museum_paired.py SQUARE STORE --terminal`:
+  first guard C2003023 tutorial at 231.520 in both, Square alone
+  yields paired entry 231.552 and main 231.856, authentic task
+  handoff 233.712, held final animation checked on body and head.
+  Neutral stays in museum-courtyard-1-start. Not a ragdoll test.
+  Both runs retain two CB820B4D warnings and no missing native.
+  Evidence p266/p265-guard, p266/p265-square. These are headless
+  gameplay checks, not console capture or audiovisual parity.
+
+### P267 · Museum balcony descent: original-first audit
+
+P265, Title Continue from the earned museum-storage-room slot, historical
+P94 control track (no task override). The lower-balcony task arrived at
+271.056 with the player **still upstairs**. At T17909 (283.504 stage s)
+W+D and a fresh Cross, root (-105.97215,9.5,59.858883), stick
+(-.6459659,0,-.76336634), select a generic run-jump-long and remain
+behind the wall; a later Square is an air-punch, not a paired takedown.
+P94 used a former unregistered generic jump to clear this obstacle.
+Do not reinstate that jump or use a successful checkpoint tag as proof.
+
+* Import museum-courtyard-1-ingame10 and museum-courtyard-1 static
+  edges/triangles. Same isolated setup and exclusions as P248, current
+  actor and stick above; no live console broad phase. 4F6924, 6F0D70,
+  D836F8+8 → 701110, 700210 / 7004F8: first #1804, opposing #1805.
+  Clearance .2 misses twice. 702D88 returns triangle 16763, PAT 1,
+  t=.701181591 (supplied original local SPU results). Matching Rust
+  acquire, instrumented out of tree: identical entry, exit and
+  t=.70118153, PAT 1. Both attempts then discard the valid pair.
+* The non-grab path at 702E04 rejects bit 6. 702E14 multiplies
+  fraction by 7, rejects values below .9; **above 1.9** branches to
+  7031CC, not failure. 703260–64 writes 2; 7004F8 copies this to
+  skill+160. Here the original isolated winner F75750 has +160=2.
+  World APs via 29B6C: (-106.021507,10.508271,59.809521) and
+  (-106.257278,10.508271,59.573753), yaw quaternion
+  (0,.92387944,0,-.38268372) up to sign. The prior host kept only
+  +160=0, and had no high exit state or AP whitelist entry.
+* 6FFBB0, 6FFD78 strict entry phase >.8. +160=2 takes 6FFF38–5C
+  requesting 9FFE41B9, .2 s fade regardless of current stick;
+  anim-player.bin+13F58, leaf +45178, proto.pak+7E4990 vault^fall.
+  Controlled QEMU (dropgate.py, stub actor readers, no queue execution):
+  idle^vault .8 does not request; .8000001 requests 9FFE41B9.
+  The original exit routine at 700028–7001C0 probes only after .5,
+  from root+.1Y a radius .1 downward .1 (D836F8+128), not the height
+  of the balcony. Cast t=0 and .5 released via 6EE594(1), clearing
+  actor+768. Misses at .51 and .7 did not release, .72 did.
+  Release on time does not clear actor+768. No actor-byte equivalence
+  or world mask is assumed. This is not the ordinary .3 release.
+* Supplied serial leaves, P248 original mixer probe extended to
+  vault^fall. 27 x 16 ms with no ground hit, period .6, phase .72,
+  exit AP (0,1,0): 2D6408 returns (.2466973,.00670236,1.0805496).
+  Neither a physical landing nor the second guard follows from the
+  isolated probe. Distinguish the separate +160=1 grab selector.
+
+**P265 backward check finished on its pinned pre-drop executable.**
+The P254 post-Flynn checkpoint track completed 43,427 updates again:
+10 tasks including both movie boundaries, museum-start and 4.21 m of
+movement there. Compare P263 and P265: 36,777 matched pre-action
+position boundaries; zero differences in task, button mask or printed
+position. This starts at train-wreck-burning-tree, not before Flynn.
+The earned-save Continue controls (well/walk vs D-pad up only, boost
+hold vs tap, upper ladder, valve vs one turn) also passed:
+p265/{paired,postflynn,well,steam}.json. First boost 172.336,
+manhole 274.464, steam 291.920. New separate Continue: Flynn vault
+35.248, boost 38.576, platform 72.496, three turns 112.304/114.576/
+115.952, steam-vault 117.568. Same v3 save SHA-256
+3c71eb64736f246786d3981334f4beed67036fa6afcf2c4ae901c6d17e0d30da.
+These keep two CB820B4D setup warnings and on the valve branch
+late say/voice diagnostics (3B6FA41C and BDD87938); not an audio pass.
+This earlier executable is not the P267 high drop change.
+
+**P267 scoped evidence.** Run tools/replay_nd_vault_drop.py on the
+local executable for all eight phase and substituted hit conditions.
+The mixer tool from P248 now also covers 27 frames of vault^fall
+(max translation error below 6e-8 for this synthetic AP/clock).
+installed_museum_vault_drop checks the retail static pair, opposite
+stick rejection, held and released high exits, supplied floor touch
+and ordinary miss, 19 or 27 frames, and the same terminal AP sample.
+This only implements host release, not all uses of actor+768.
+Private release tests: 72 focused, 19 installed Museum (overlap),
+221 nonignored unit tests. Real input follows separately.
+
+**P267 ordinary input, pinned 13701547a48595c69e95912440b677c381dca402df6eaab188edc52c11fd8ca1.**
+Two isolated title Continue runs, each 21,560 updates, exactly the same
+earned v3 storage slot (bacd4ff9…dc0bc1f3; see P265 for provenance),
+historical P94 track and .016 s clock. No task argument, changes to
+player placement, or assisted transitions. The public executable was
+unchanged. First guard transition still 233.712 s. All 16,910 observed
+boundaries from tick 1000 through 17,909 inclusive matched in task, keys
+and printed coordinates. At that fresh W+D+Cross the P265 candidate
+run-jump-long ended upstairs (−105.999, 9.500, 59.859). P267 went
+idle^vault 283.504 → vault^fall 283.904 → rgn-disable-controls-1
+284.784 → fall-land-medium-idle 285.168; stable (−107.398, 6, 58.473)
+through the last frame before resuming W. Verified with
+tools/verify_nd_museum_drop.py p267/{p265,p267}-balcony, negative
+old-vs-old rejected. The 86-command prefix for reproducing this
+comparison is tests/data/museum-storage-to-balcony.json, 18,120 updates.
+
+The unchanged longer track also reached rs-put-player-in-low-cover-1
+293.504, edge-cover-left 297.056, rs-around-first-corner-1 302.352,
+rgn-move-npc-1 309.888, and rgn-low-cover-stealth-kill-1 317.408.
+At tick 20,945 (318.544 stage seconds), despite entering the correct
+low-cover stealth zone, physical Square in edge-cover-right repeated
+P94's generic front entry against CB820B4D. No second-guard claim.
+The two early CB820B4D setup warnings remain; missing natives empty.
+Timing is stage time, not wall or the stopped card clock.
+
+### P268–269 · Physical Square from low cover, second courtyard guard
+
+* The same earned storage Continue, not a task launch. P268 b99549eb
+  captures edge 1141, hero (−98.56441,6,50.75136), yaw 0, live CB820B4D
+  (−97.40833,6.00815,51.59544), yaw .814466, knowledge 0, plus ally
+  6DC8A0B3 (−99.44018,6.00026,53.40927). Both root projections enter
+  the broad span of the one-metre query. The host's blanket rejection
+  of this mixed set led to the same generic front action as P94.
+* BCAS20097 5DC7A8 → 5DC4E4 → 5DB9E0 → 6C5258, mask C0,
+  radius 2 from the locator +Y, along +Z in this sample.
+  6C3CA0 (D6D468 +C) invokes 3ACB28 **before** actor enumeration.
+  3AC2C8 orders by hit+1C, 3ACC54 reads a halfword at header+8;
+  flags 2, not 400, keep only the earliest + .0001 window. Do not
+  eliminate allies based on targeting configuration. 13 isolated
+  collector controls in tools/replay_nd_paired_contacts.py.
+  With measured locators, prior Backhand, supplied contact outcomes
+  and the matching static casts, a controlled 5DC550 selection
+  for the guard returned target but no category-3 row, then category 1
+  F4E790 (Sleeper). An ally first did not. These are isolated PPU
+  observations, NOT a capture of live PS3 broadphase, puppet or timing.
+* Host adapter/paired_contact.rs reconstructs the last submitted ordinary
+  controller layers and the 17 authored actor shapes from npc-normal-base
+  and flynn-base (the latter query-only, not a new death controller).
+  Resolve only one inward penetrating start where all other candidates
+  are farther outside than the retention bound. Unknown, tied, missing
+  or scripted poses remain unsupported. No synthesized active wall row,
+  forced actor, knowledge change, script jump or case-by-name choice.
+* Private P269 69cc050354ad0a83c1f5ef6956b02159ed078db11082cba5f480412b05aef6f7,
+  74 focused, 222 default, 20 installed Museum tests (groups overlap).
+  With the same 112 inputs in tests/data/museum-storage-second-guard.json
+  and same v3 storage slot, 21,560 updates on P267 and P269;
+  all 19,946 boundaries T1000 through press T20945 inclusive match.
+  Guard gap −.65151 m and approaching; Flynn gap +.41711 m.
+  At 318.544 s both roles enter Sleeper and at 318.848 start its main
+  clip; the original marker resolves after 5.008 s. NPC-death reaches
+  four script listeners. Both P262 setup warnings remain identical.
+  tools/verify_nd_museum_cover_pair.py OLD NEW tests/data/museum-second-guard-ppu-select.json
+  passed with the minimal isolated selector receipt and rejected OLD/OLD;
+  the P267 vault verifier also still passed. This **does not finish**
+  museum-courtyard-1-lower-balcony or establish PS3 visual equivalence.
+
+### P270 · Two background patrols unblock the lower balcony
+
+* P270 audited the *independent* background process, not a third takedown.
+  ss-museum +1D97C starts 16C13068; +1DA1C tests group 308259F0 and
+  variable 300889D7, +1DA2C also requires 16C13068 state B4E4034E (done).
+  The action is script-funcs.bin +304/+9BC → task-find and
+  task-subnode-complete(6577A65A,BA5C7494). No change to that task logic.
+  +158EC and +1592C spawn npc-courtyard-22 and -23, SecurityGuard / fists,
+  not guard -3 at the low wall. Their splines' +2C knot tables were ignored.
+  In museum-courtyard-1-ingame10.pak +85A8C, +85ABC and +8680C the last
+  knot names 16C13068 via 6F688F0E, event ID via 0F498FF3, and actor 22's
+  initial stop carries AAF39867 = 3 s. ss-museum +1593C handles CC659089,
+  waits 5 s and gives guard 22 route 8E8D6B4E, start -1. +1596C and +159BC
+  process 98922021 and 9C533D96 after 1 s, kill each actor and increment
+  755D8306 (script-user-funcs +494/+18B0 → add-int32 +404/+146C).
+  +15A0C tests >= 2 before done. Neither of the alternative player region
+  shortcuts (+403D8 rs-kill-intro-dudes-1, +39018 lower balcony complete)
+  is required for this proof; explicitly check neither fires.
+* tools/replay_nd_museum_patrol.py EBOOT.elf museum-courtyard-1-ingame10.pak ai.bin
+  runs 1CAB78 → 31 under supplied flags and no live target, 23B1E8/23B6FC
+  for the spline, then 23D9F0 → 23BEA4 → 710C58 → 820D0, under successful
+  and empty intermediate navigation. The original emitted all three SIDs
+  in both branches, with 3/13/3 vs 2/5/3 goals. This supplies arrivals,
+  virtual conditions and receiver. It does not prove PS3 nav timing.
+  Host deliberately accepts only this unparented one-way Walk terminal
+  schema with a start projected at knot 0. No event is emitted without
+  a walkable route. Wait on arrival (23D940) is separate from script wait.
+* Private Release c5ff773b455aba69cc71a2ca6a6b87b81f07bbb76de62b34550476c89e1fee7e.
+  Same earned storage Continue and tests/data/museum-storage-second-guard.json,
+  no task flags or alternate region. Same 21,560 updates. Spawn 22/23 at
+  254.432/254.448. The first event reaches the named script at 259.664,
+  second order takes effect at 264.688. The final events post at 270.112
+  and 272.048. Same second-guard pair at 318.544; at 323.872 the game
+  changes to museum-courtyard-1-traversal-to-upper-balcony. Ending the
+  subnode also completes lower-balcony-ai via tasks.bin +19748.
+  The new v3 file is f00d70671846a3b31640a095459675fee0d6171fc6aa0e583375d6544b860577,
+  task 6577A65A/02AC79A4. It does **not** mean the upper balcony is climbed.
+  tools/verify_nd_museum_patrol.py P269_DIR P270_DIR ORIGINAL_REPORT passed
+  and rejects P269/P269. P267 drop and P269 pair verifiers still passed.
+  No missing natives, both prior contact-setup warnings remain unchanged.
+  222 default tests, 75 focused including installed_museum_terminal_patrol_events,
+  and 21 installed Museum tests passed (overlap). No public executable change.
+
+### P271–272 · Museum gate climb, first linked inside corner
+
+* Start from P270's earned v3 Continue at
+  `museum-courtyard-1-traversal-to-upper-balcony`, not a task flag.
+  `museum-courtyard-1-ingame10.pak` +42738 sets Flynn's controller
+  boolean 76B1763F via `rs-drake-close-to-gate-1`. The wait in
+  `ss-museum` +1C6CC follows the move to gate 2 and precedes the
+  8BEA7A9A animation at +1C6DC. Upper progression is separate:
+  `regionshape-5343` +45C28 posts 7451A9AA to A2CF34D6, then calls
+  81A97A4C (task completion). The gate animation isn't that event.
+* P270 entered the gate region at 20.784 s and Flynn ran the installed
+  10.70 s climb, reaching balcony idle at 31.488. The player caught
+  1923, 1921, 1914, 1919, 1916, 1917 and 922. Holding left stopped
+  on 922 at s=0.101664856 for all ticks 2400..2959. FEATURE_DB_2
+  (+97270, 1962 edges) explicitly links 922 (+23DD0) to 927 and
+  926 to 924. The host proximity search rejected both nonconvex
+  bends (endpoint separation 0.368 m, limit 0.22 m).
+* EBOOT 5A5A78: 5A5E38/5A6564 choose hanging/braced. 5072E4 checks
+  the linked index against the other end of the 64-byte record.
+  5A6F10..64 measures current hold to *receiving endpoint*, not
+  endpoint gap. For 922 it is 0.446646 m against 1.1 × 0.6 m
+  (6974A4 loads AC6E6A19 from player-traversal-settings.bin +50→+A4).
+  5A6D90..5A6EB8/509B90 inset 0.30/0.50 m with 0.10 m remaining.
+  5A682C classifies inside. 5A6944..5A6BA4 applies the two 0.20 m
+  radius sweeps, and 5A7518..5A75C4 checks reach and floor clearance
+  through 4F6924/4F6BD8. D0435D17 at 5A75EC carries target +48,
+  edge +80 and direction/inside +92/+93. 59F7F0→59A990→5405F4;
+  anim-player.bin +688E4/+68878 map the requests to the left/right
+  inside actions. These are executable addresses, not original source.
+* `tools/replay_nd_museum_corner.py EBOOT.elf museum-courtyard-1-ingame10.pak player-traversal-settings.bin`
+  reproduced byte-identical results twice. First twelve positive branches:
+  both directions, both stances, all three links including the convex
+  middle control. Eight rejection controls: missing link, entry hit,
+  exit hit and floor hit for each stance. The selector and message
+  producer execute in isolation, with filtered lateral, candidate
+  eligibility after 596400 and collision replies supplied. These are
+  not console input timing or live world-collision traces.
+* `adapter.rs::linked_inside_corner` is scoped to plain static level
+  reciprocal perpendicular inside bends. Reuses host foot support,
+  ground casts, ledge graph and action ownership. The installed test
+  resolves braced in both directions for each inside bend. It does
+  not model arbitrary chains, moving rails or oblique corners. Other
+  routes retain their existing fallbacks. 223 default, 77 focused
+  and 22 installed Museum tests passed (overlap).
+* Private Release 320a3dc22d4bcf0a83e11ddcc1e31e67e09fef124a9385a7ca022b7e110a2590.
+  Same P270 save, 3,020 updates, `tests/data/museum-continue-gate-corners.json`
+  (Enter through title, W/D, Cross, held A, release). First recorded
+  root difference at tick 2351. Turn-in/idle → 927 at 2424, prior
+  outside turn → 926 at 2608, turn-in/idle → 924 at 2798. Added four
+  original rechecks at the last two incoming distances along each rail.
+  PPU 5A6F64 rejects 0.662538 then accepts 0.655187 m on 922;
+  0.666447 then 0.659083 on 926. Total 24 isolated cases, twice.
+  `tools/verify_nd_museum_corner.py OLD NEW WITNESS` compares both
+  transition pairs, both acquired anchors (<0.003 mm against logged
+  values; this is not a pose measurement), the matched climb and Flynn
+  preconditions. Rejects the blocked run as its own positive control.
+  No missing natives or script errors. The player is still hanging on
+  924, not yet on top of the balcony.
+* Same 21,560-update storage-room control as P270 passes the drop,
+  second guard pair and patrol verifiers. All 20,560 captured
+  `nd-boundary` rows from tick 1000 and resulting v3 save byte-identical.
+  Two known contact/setup warnings are unchanged in that longer run.
+
+### P273 · Upper balcony, from a held edge to the far floor
+
+* The task name alone gave a false positive: the opening into
+  `regionshape-5343` advances to upper-balcony at 46.176 s **before**
+  the player is over the rail. This is a normal Continue from P270's
+  earned v3 traversal save (SHA-256 prefix f00d7067); both runs have the
+  same unedited controller track `museum-continue-upper-edge-vault.json`
+  (0dff095f), 3,540 updates at 16 ms, no warps. Same twelve edge
+  acquisitions from 1923 to 1635, same position rows through tick 3150.
+* Original BCAS20097 PPU: 59F398 reads Cross rise (+928, bit 0x20),
+  braced 6EF8E4 → 6EF5A8 → 6F0A78, hanging 6F274C → 6F0D70.
+  Under the supplied ordinary no-higher-transfer conditions 5A2848 →
+  5A29EC → 6F2D24 → 6F2A78 → 700EC0 dispatches group 4. In
+  `tools/replay_nd_museum_edge_vault.py`, four isolated retail controls:
+  no press → none, braced → F75990, hanging → F75870, collapse veto →
+  none. The braced top/exit APs are (-95.41819,13.5,40.05745) and
+  (-95.66819,13.5,40.05745). 703670 reorients the entry; 6FFBB0
+  handles the 0.8 transition. The local original job check on the
+  relevant static triangles found clear/clear and floor #16857 at
+  fraction 0.2 on the three casts in 701408. The portable discriminator
+  **supplies** those cast results and 17 candidates, not the full world.
+  700320 requires the closest passing pair; this slice covers direct
+  parallel level exits, not arbitrary endcaps, falls or moving owners.
+* `anim-player.bin`+13DA8 selects ledge-grab^vault vs ledge-hang^vault
+  through 44998. `tools/replay_nd_vault_motion.py` adds 99 isolated
+  original AP samples (including run and idle exits) to the prior 183.
+  Implemented in `player/vault.rs`, `player.rs`, `adapter.rs`. Release
+  tests: 223 default, 78 targeted, 23 Museum (overlap, not additive).
+* `tools/verify_nd_museum_edge_vault.py OLD NEW WITNESS` passes P272
+  320a3dc… vs P273 307786de and rejects OLD vs OLD. Cross+forward on
+  tick 3150 formerly remained on #1635 at s=0.71432173 through 3539;
+  first changed root at 3151, edge^vault 50.384 s, vault^run 50.864,
+  run 51.664, rs-walk-out-1 51.952, rgn-vox-guards-spotted-1 52.880,
+  standing at (-102.500,12.500,40.040). No script errors or missing
+  natives. This verifies traversal only. The Continue trace runs an
+  earlier AI arm than the uninterrupted route; arriving at the voices
+  is **not** evidence of the corresponding guards or their interaction.
+
+### P274 · Restore the parallel AI arm after loading a checkpoint
+
+* The triggering region and the guard voices are **independent** of
+  successful actor creation. In museum-courtyard-1-ingame10 +45C28,
+  regionshape-5343 sends 7451A9AA to A2CF34D6 and also completes
+  02AC79A4. ss-museum.bin +1B24C starts 17E4F96F: +1B25C and +1B28C
+  request npc-courtyard-4 and -5. Before this change, a cold Continue
+  started the wrong arm, leaving that mailbox unbound. Both event
+  misses were in the native log, not the missing-native counter.
+* Retail 7E5058 → 7E15D8 → E01788/7E6384 → 7E6108(task,0):
+  the zero does not suppress +3C (7E6220 → 158288). Installed
+  tasks.bin +18A18, +19748, +17D58, +19E80 call script-funcs.bin
+  81A97A4C (+304, code +9BC) to complete start, lower, upper and gate
+  AI respectively. task-find 143358 and task-subnode-complete
+  13F5E4 → 7E6C60 complete records even without live processes.
+  tools/replay_nd_museum_restore_arms.py runs this actual PPU walk
+  and then independently checks eligibility using 7E40B8. Eight
+  checkpoints, eight negative controls (only the four end callbacks
+  omitted in guest data). Traversal gives statuses 3/3/0/0 vs
+  0/0/0/0. This supplies a minimal registry, storage/catwalk already
+  done and no running processes; it is not a PS3 gameplay trace.
+* ss.rs select_task now projects skipped predecessor completions via
+  task.rs restored_sides. Execute the real closure and task wrapper
+  against a task-only receiver, not a synthetic mapping from level
+  names to AI. Does not execute unrelated world-affecting callbacks,
+  replay live entity state, or modify the active task-end path.
+  installed_museum_resume_uses_end_callbacks_before_starting_eligible_arm
+  covers all eight checkpoints. 223 default and 100 focused Release
+  tests (24 Museum, overlap). Private Release
+  89bb61aaa2f889c72f6367e786163ded6e0e8231ca2f38d66e722dddcb1cbf4e.
+* tools/verify_nd_museum_restore_arms.py OLD NEW WITNESS CONTROL passes
+  P273 vs P274 and rejects P273 vs itself. The 21,560-update earned
+  storage → lower balcony control matches P272 on **all 20,560**
+  logged boundaries and the v3 traversal save hash f00d7067…,
+  including upper-balcony-ai, no missing natives and the same two
+  earlier CB820B4D contact-setup warnings. On reloading those exact
+  bytes the former start-ai now matches the uninterrupted control's
+  upper-balcony-ai. With identical input, 3,540 updates, identical
+  grips and logged player positions, trigger 46.176 s, NPCs spawn at
+  46.192 and 46.208 s. Both uniform bodies and heads 03/05 submitted
+  visible at authored transforms. No script errors or missing natives
+  on that shorter Continue. P273 paired vault verifier still passes.
+  The longer control ends before the upper climb. Neither test
+  proves camera visibility, combat, or end-to-end gate progression.
+
+### P275 · The upper partner event and its receiver are different contracts
+
+* Original BCAS20097 EBOOT.elf (compiled game, not source):
+  `python3 tools/replay_nd_museum_melee_state.py "$ELF"` executes the
+  original 5D02E0/5FC04C initializers and isolates the 5DB0D8 handle,
+  5DB1D4 gate, 5DB3F8 global and 5DB4B0 target packets. Category 1,
+  rows 31–37, both upper guards. Entry emits **46176A87** (one type 3
+  target symbol) *before* the separate NPC message. The receiver's
+  slot 3 on SecurityGuard (D68F38, 234618) is not a combat or health
+  flag. The original 2296A8 poll through 1E2968 → 23437C → 5FB404
+  checks the active descriptor and the **NPC** base layer. 84 probes:
+  intro 1, follow-up until but not including ratio .9, phase 3 off,
+  and mismatched target false. Handle/phase fixtures are supplied;
+  not execution of the entire melee selector, AI or scene.
+* `paired.rs` checks both rigs and the intro/follow-up clips on the
+  installed bank. `Stage::own_player_pair` binds both animation tokens
+  and starts the event once on entry, not again on follow-up.
+  `ss_npc.rs` reads ownership/phase; `Runtime::post_player_pair`
+  reports the same target symbol to the script listeners. The existing
+  front combo choice is **not** the full retail action selector.
+  224 default, 101 focused Release tests (25 installed Museum; overlap).
+  Private f5bf62313c4f60f2ea423027364cab7d51ee1fac826a5d0abbba4b7a69beb08b.
+* P274/P275 paired Continue, save f00d7067…, identical
+  `tests/data/museum-continue-upper-guard5.json`, 3,970 updates at 16 ms.
+  T3150 Cross clears the top lip, 53.184 rs-force-sighting-1,
+  T3490 Square (55.824 s) schedules both row 35 enters on player and
+  D10446FF. P274 no partner notification. P275 one listener logs the
+  target **5** and starts Flynn's handler, but BAD TARGET, five new
+  script errors (1 invalid move, 2 null locators, 2 nav queries) and
+  only Flynn's half of the animation. A positive event result is not
+  acceptance of the interaction. Both builds also move the player
+  root from (-106.738, 12.500, 39.888) to (-104.788, 12.504, 39.542)
+  in the next tick; no original equivalent root comparison yet.
+
+### P276 · Preserve typed SS event payloads across the partner dispatch
+
+* Installed ss-museum +1B3CC listens for 46176A87. +1C82C polls
+  ownership; +1C86C sends D764E03D to ss-flynn-kills-1. The
+  three arguments are *tag/value pairs* (op tag 4); the receiver
+  +1564C/+1565C/+1566C wants three symbols, not six raw words.
+  `python3 tools/replay_nd_museum_event_payload.py "$ELF"` exercises
+  the original serializer and accessor in isolation, not the whole
+  dispatch. BCAS20097 83DA8 → 83430 → 82FF0 and 854F4, 81EEC then
+  82E4C (record type 3). Both targets checked: D5C55B48/30703FF1 or
+  D10446FF/6BD1E33B, then F1C86E47. Previously the first target was
+  literally 4. +156DC takes the **actor's** locator instead of
+  substituting the neighboring named stand.
+* ss.rs EventArgs and ss_misc.rs net-send-event now distinguish these
+  pairs from already packed native words and apply the original scalar
+  read types. A vector's argument position is kept; not claiming full
+  vector or network support. 226 default and 101 focused Release tests
+  (25 installed Museum, overlapping). Private
+  c59c4eb75e816664329ba3f7b229d59d595280a6a72c96ab308c63183ebb89f8.
+* `tools/verify_nd_museum_melee_state.py P274 P275 P276 PAIR PAYLOAD`
+  on three identical Continue/guard5 runs: 2,316 matched pre-action
+  boundaries. Flynn starts to #4 at 55.840 s; +1577C/+157BC both
+  actors begin their distinct 2.60/2.30 s actions at **56.864 s**.
+  Both #4 head and body submit positive weight on the receiving clip.
+  +157DC notifies five death listeners. The old bad target and five
+  script errors are gone, but the stricter `--require-clean` still
+  fails: a subsequent contact override cannot find dead D5C55B48.
+  #5 body still lacks an animation layer at end. Neither the player
+  placement nor the full courtyard fight is accepted.
+
+### P277 · The upper guards lose their base pose upon becoming aware
+
+* Both installed museum-courtyard-1-ingame10.pak records (+71760,
+  +720E0) use the non-flashlight guard bank, holstered. ss-museum
+  +1B33C/+1B34C changes demeanor to 1; BCAS20097 227118 → 1A3EE4 →
+  21CDE0 → 219B04, 1EDA40/B174EC selects aware A05B6C4E. In
+  anim-npc.bin +C68, tree +5684, nested mixes +B9D8/+B9F0, the leaf
+  +1704C C777F305 binds grd-idle-c-nw, while 0FA531DC/4D05AE1F
+  have no binding on this chain. Installed regression
+  installed_museum_aware_guard_retains_base_under_unbound_pose_leaves.
+* `tools/replay_nd_museum_guard_pose.py EBOOT.elf anim-npc.bin anim-security-guard.pak`
+  supplies descriptors to the original 2E0C14/93245C and 2E1044.
+  Root joint mask fffffffe00000001ffffc00000060000 equals the bound
+  base; both missing operands have empty masks. The PPU emits one
+  decode and two null/mix pairs even with blend weight 1. Controls:
+  all missing → one null; identical coverage → one decode. Not
+  execution of the SPU, retail streaming or a captured retail frame.
+  Host anim_tree.rs Graph::evaluate_bound previously treated an
+  unresolved leaf as full coverage, removing the absolute base
+  before Animator::present discarded the missing leaves. Preserve
+  the base for this sparse operand; no replacement clip by name.
+* 226 default, 102 focused Release tests passed. Private
+  41071d37f7c4c722207bca8bf9f0c99a999f641033006ca601ddee9a032ed509.
+  `tools/verify_nd_museum_guard_pose.py P276 P277 ORIGINAL` compares
+  the same 3,970-update Continue/guard5 track and logs #4 submissions.
+  53.200–56.864 s: 230 continuous ticks per section, empty → positive
+  advancing base on both head and uniform. #5's final head and body
+  now carry that base too. Same 2,316 approach boundaries and
+  timestamped event inventory, including the 56.864 s pair. Same
+  residual post-death contact warning. #4's final submitted body
+  location differs (-106.657,12.531,41.327 → -107.401,12.720,41.492);
+  position, death physics and full-fight parity not accepted.
+
+### P278 · Museum guard HP and contact-registration lifetime
+
+* The event +1B3DC in installed ss-museum.bin handles npc-killed
+  80618D78. Its for-group 34434447 still overrides contact status
+  on the named members. A1BF0 → A0A88/A0CE8 → A09AC copies
+  the member symbol (+4) without a health filter. Counting alive
+  (220CD8) is a different operation. Guard actor +1B8 →
+  1B12E4 → 1A4940 changes HP; +128 reads health. Neither
+  equals the +58/+5C → 1B6C78/1CA9E4 → 1DDBE8 deregistration.
+  Both 227D88 and 227828 go through 1E2968's generation-valid
+  registry (EC3484+10) and the +9828 contact process.
+* `tools/replay_nd_museum_contact_lifetime.py ELF` exercises the
+  isolated original paths. At both 100 and 0 HP the same registered
+  handle reaches 1D6748 with statuses 1/2/3; seeded knowledge gives
+  0/0/1 for the confirmed-contact probe. Stale generation and
+  removal both fail. Not the full contact update, contact
+  arbitration, or a prediction of the exact release frame.
+  Host Stage::npc_die previously evicted the only knowledge record
+  with the live NPC. Agents now preserves just the defeated
+  owner's contacts, not AI orders, until release/reset. Missing
+  owners still report an error.
+* 226 default + 103 focused Release tests passed. Private
+  3e21ab028d2d3a7b339d86cd590b58e94d9811c868e743fbd3602c8ac94efc7c.
+  `tools/verify_nd_museum_contact_lifetime.py P277 P278 ORIGINAL`
+  on the 3,970-update Continue track: 2,970 identical input/VM
+  boundaries, 462 identical pre-pair guard section samples,
+  unchanged #4/#5 terminal transforms and animation layers on
+  body and head (same SHA; GLB registry index can differ).
+  Script errors 1 → 0; no missing natives. P277/P277 fails the
+  clean requirement. `verify_nd_museum_melee_state.py` also passes
+  with --require-clean (P274/P275/P278). Still not complete:
+  at 55.840 → 55.856 hero jumps ~1.98 m while starting the
+  controller's generic combo; #5 is not defeated.
+
+### P279–P281 · Distinguishing the SP frame from MP clip aliases
+
+* Same P278 v3 Continue, 3,970 updates,
+  `tests/data/museum-continue-upper-guard5.json`, Square tick 3490.
+  `ND_TRACE_COVER_PAIR=1 ND_TRACE_GROUND_PAIR=1` in addition to the
+  previous verifier flags. P279 4f8250b5 captured the actual pre-input
+  run-idle (`move^idle2`, 1.760 s) and both target states. At simulation
+  55.824, #5 is ~1.188 m away; #4 ~2.092 m. The host chose #5.
+  55.840 → 55.856 are *boundary*, not animation, timestamps.
+* Original BCAS20097 executable: 59F7F0 → 57F9D8 → 5DC638 →
+  5DC4E4 → 5DB9E0 → 5D4EE0. The SP descriptor for these supplied
+  first contacts is F40E30 (D750A8), **not** the MP F4F920 descriptor
+  merely because the clip IDs are the same. P275's event proof stands;
+  it did not establish the SP selector or its later phase gate.
+  234618 → 234504 → 233990 reads `ai.bin` archetype +A0
+  (security-guard-fists +7980 → +FFCC [0,0]), not the contact's 4.
+  +28 5CAFEC → 5D7134 → 68DDA8 → 29AF4 / 2BE1C places the frame
+  at the **receiver**, forward along the horizontal hero-to-receiver
+  line. +164 5D4168 keeps the intro frame. 5C7D04 supplies intro
+  table 875656B6. Profile and difficulty controls select different
+  descriptors. Reproduce with `tools/replay_nd_museum_ground_frame.py`;
+  #4/#5 supplied independently, not the original first-hit arbitration.
+* The initial host locator was the hero. P280 2828698c still jumped
+  1.980463 m: the entry predicate compared normalized health to 100.
+  P281 85b671d6ba365f12c1be3b8124f937ff5cf0980f22ae8dcdfba6555e2f74e020
+  uses raw points separately from 1.0. Restrict to registered healthy
+  stationary front entry with both actors' actual bindings and normal
+  profile. The choice and event time are still host approximations.
+* 5D3310 → 68BF70 → 4FD72C → 4FCE28 → 2E7C38 schedules
+  player-combos +50 (0.2 s, curve 1) on the hero. Compute located
+  world roots *before* mixing out of stationary idle. Compare with
+  `tools/replay_nd_museum_entry_motion.py` (isolated original 2E27D0,
+  2E2A5C, 2E5010, 2D6408, supplied leaves, no full graph).
+  P281: 103 focused and 228 default Release tests passed. No entry
+  jump, next step 0.05772 m. Sixteen samples agreed in position
+  (max 0.011 mm raw, 0.734 mm rounded publication) but **failed**
+  quaternion error at 0.001767. No claim on full-body pose.
+
+### P282 — Museum front pair: verified entry rotation and automatic handoff
+
+* The uncorrected P281 quaternion was consistent with the guest 0x40
+  alternate; active 429D344E has flags 0x200004 instead. Project the
+  incoming located hero root to yaw before mixing in
+  `ScriptAnimation::presented_root`, only for the traced front pair.
+* Isolated retail `tools/replay_nd_museum_sync.py`: 5CA984 → 690A10
+  consumes 0.016 s per active step. 68E2D8 → 2EAD8C gives 3.0 s⁻¹.
+  5D1E60 → 5D2878 → 5D4168 retains the intro frame. 5D2A70 →
+  5C92DC → 5C8A80 reads the +4C receiver allowlist. The two
+  player-combos.bin intros +1844/+18B0 select +9B0/+A1C, respectively.
+  5D2AB4 queues the hero without a fresh 0.2 s blend, 5D2AE0 sets
+  stage 2 and the pending receiver flag. 5CA4B8 installs the matching
+  receiver phase at zero. No fresh edge required. Implemented in
+  `Stage::advance_guard_sync` with liveness, serial and binding checks.
+* Private 6b14b40545c94a7203d14195da86a31ed8527a829797f4117bb340a3d43b7baf:
+  228 default and 103 focused Release passes. Real Continue, same 3970
+  ticks, lower balcony. One input at 55.824, both +A1C clips
+  05DDC2CF/1C82C40F at 56.160 (+21 ticks), other guard #4 handled by
+  Flynn separately. `tools/verify_nd_museum_entry_motion.py --sync`
+  against P280: no jump, 0.057723 m first step. All 16 hero samples
+  pass (raw 0.0102 mm, published 0.734 mm, quaternion 1.89e-7 max).
+  P281 replay fails that comparison. This is not defeat of #5,
+  full-body contact parity or a no-checkpoint playthrough.
+
+### P283 — timing of first receiver-side points
+
+* `tools/replay_nd_museum_receiver_points.py` runs the isolated retail
+  5D3768 receiver branch, including +84 → 5CA4B8, stopping at +30 →
+  5CAD1C (animation queue) and resuming at LR 5D3BE8. With a live
+  receiver and the measured normal conditions (+412=0, pending +456),
+  5D3C40 → 5D4D98 → NPC +234 1BD550 → 1B12E4 → 1A4940 →
+  A297C writes points on stage 2, not stage 1. Stop before +78.
+  Sixteen cases: both rows, no pending controls and the discontinuous
+  21→1, 20→5, 6→5, 5→5, 1→1 boundary. Neither lethal resolution nor
+  arbitrary incoming attacks are inferred.
+* In this owned pair only, defer generic one-third press damage to
+  the actual sync handoff. Don't emit a duplicate hit or a second
+  event. Check changed serial and consumed handoff independently.
+  229 default and 103 focused Release passes; private
+  0cf0de88e38acc80019f71e6efc3d30c5e9d82cfcf0f2bc4fc4bd30b99959bb5.
+  Same Continue replay as P282: a single 100→80 at 56.160; all
+  2,970 traced VM/position lines identical; all 16 root checks pass.
+* Independent negative control: add a fresh second Square at tick
+  3523 (+12 active steps). Same first handoff, but at 56.352 the host
+  immediately acquires a generic new locator and starts idh-punch.
+  Retail 5CA984 → 5CE4A0 buffers instead. In
+  `tools/replay_nd_museum_chain.py` +A1C row, ticks +7 and +33 reject,
+  +8/+12/+21/+22/+32 accept, and +12 delays advancement to +21
+  (56.496, nine ticks later). Conditional decoded button and owner,
+  not a prediction of first contact, random draw or terminal defeat.
+
+### P284 — second-press ownership and paired follow-up
+
+* BCAS20097 5CA984: 5CE4A0/5C87EC check the last phase using
+  5C7174 before 690A10. Stage 2 on the +A1C branch buffers the
+  next rising edge as 4. 5D1E60 consumes the updated phase strictly
+  above +20; 5C92DC/5C8A80 use +14 on the original default combo
+  and filter 11 → 10 receivers with +48. 5C903C rotates into the
+  pool and chooses its first least-used pair. Reproduce conditional
+  original +2740 under 90A920(1,FFFF) initialization, not the state
+  of the entire game's random stream. 5D4168 uses the incoming AP
+  reference, then 68D404 and 5D3B78 queue both roles. Independently
+  check 22 receiver transitions with replay_nd_museum_receiver_points.py
+  --chain. Credits do not assume a third strike or a lethal outcome.
+* In this verified branch only, retain both live outgoing poses,
+  defer points until the correct handoff, and consume the second
+  edge without acquiring a new target. Private Release
+  3ff0ac86405da453e9f79bb76e0f9bad063048e3afd02af47f0946b9240c2f8f:
+  229 default, 103 focused tests, then 3,970-update Continue
+  (identical v3, track and first 2,523 traced boundaries to P283).
+  At 56.352 s phase 0.264 buffers; at 56.496 s 0.504 triggers
+  55D7A23F / CF2A5EF1, 80→60. Edge displacement 1.353 m→2.73 cm,
+  handoff 3.01 cm, peak 3.41 cm over 30 ticks. With actual pre-hit
+  transforms, replay_nd_museum_chain.py returns locator error
+  3.58e-7 m and quaternion delta 9.47e-8. verify_nd_museum_chain.py
+  also checks one #5 event, one Flynn/#4 death and no script errors.
+  This is neither a normal-route acceptance nor a #5 defeat.
+
+### P285 — preserve third input until the original pair and impact
+
+* Separate three-edge regression (Continue, not an all-chapter pass):
+  identical P284/P285 v3 profile, 3,970 updates and first 2,556 traced
+  boundaries. At 56.880 s P284 discarded the second pair, selected stage 3
+  with no entry pose and displaced the player **1.218 m in one update**.
+  This is not a claim that the old task could not progress.
+* BCAS20097 5CE4A0 (+1A0) checks input before the 690A10 advance;
+  5D02E0→5CDD48 reads +420, not +468. 5C87EC schedules action 2;
+  5D1E60 waits for the strict phase threshold. replay_nd_museum_finish.py
+  calls isolated original code with the installed specimen: +22/+48
+  reject, +23/+24/+32/+47 accept. Preserve the intervening 5C9230 RNG
+  draw for side 3; 5C8A80 excludes two, 5C903C selects +310C from five
+  in the conditioned 90A920(1,FFFF) run, not a full-game RNG trace.
+  replay_nd_museum_receiver_points.py --finish checks 14 transfers
+  across seven candidate pairs: no points removed at that handoff.
+  +2C marker 10/30 from 5C72D0 is separate from exit +28;
+  5D1E60→5D77A4→1BD550→1B12E4→1A4940 and A297C change 60 to 0.
+* Private 79904faa390fd1731d7502c168f0a2ed9afc8a125bc7a06c00a6584662f071d3,
+  229 default + 103 focused tests. verify_nd_museum_finish.py: at previous
+  phase .368, edge 3556 buffers and moves 4 mm; at 57.008 s phase .512
+  handoff moves 1 mm to 299F209A / 1841CBE5, conditioned original AP
+  error 2.75e-6 m and quaternion delta 7.47e-8. At elapsed .336 s
+  (57.344 s) the same live pair settles the marker once. Both logs show
+  one #5 and then one Flynn/#4 death (not an inferred reversal).
+  Pre-gate starts at 58.960 s vs 59.024 s, no script error or missing
+  native. Not evidence for generic melee completion, alternate inputs,
+  final physics, feedback/cues, or entry into the gate.
+
+### P286–P287 — Museum gate: dispatch, guard patrol and live route replacement
+
+* The original entry is region 17 at +39978 of museum-courtyard-1-ingame10,
+  event 7451A9AA. In ss-museum.bin +44FC state 8E93AC28,
+  +1DA6C opens the gate, spawns group 2A041442, and owns the camera
+  window. This flow by itself did not prove anyone walked. P285 reached
+  the task with all three guards rendered at the exact spawn locations.
+* BCAS20097 1E34B0 → 1CF7A8 (+BC), 1CAB78 skill 31 with no higher
+  priority client, 296610 → 23D9F0 → 23B068 → 23BEA4. +2C has
+  separate knot columns 0F498FF3 / 6F688F0E / AAF39867. #6 +71A70
+  (717593D2, +85BAC) sends F5EFF103, 68D276C3, FC87C2D0.
+  #7 +710F0 (F1E533B5, +85B7C) sends F5EFF103 at the first knot
+  only. #9 +723C0 (E844A1DA, +85BDC) has just a two-point walk,
+  zero wait, no sender. P285 admitted terminal-only notifications and
+  therefore rejected all three. P286's installed fixture also checks the
+  disabled-path negative, strict distance test and movement bound. It
+  permits the existing walk controller's 5 cm stopping radius rather
+  than moving actors to their mathematical knots to satisfy a test.
+* On FC87C2D0 the +1DA7C receiver sets Flynn's 59936094 and switches #6
+  and #7 with index -1. For unsupported orders the previous host used
+  spline distance zero as an actor position instead of a navigation
+  goal. P287: 22DBC8 → 1CDFC0 → 23DC90, 23CFF0 → 35DB8 / 35AE0.
+  Open mode 0 becomes 2. #7 (FCA6156C, +8599C) projects at the end
+  of the spline, walks toward 16 then 15 ... 0 and reverses. #6
+  (7C36B50B, +85C0C) goes to 1, 2, 3 and posts 26CE6738 on stop
+  before waiting 1,000,000 s. #9's separate +1DA8C command
+  (E5078703, +867DC) starts at 4 in the isolated order probe, waits
+  3 s at 4 in both directions and sends 0C14972C at 6. The order
+  fixture checks 21 and 19 successive goals for #7 and #9, and 3
+  holds at 4. 23D940 resumes only after elapsed exceeds the wait.
+  This only implements the open, short-leg shuttle subset and bounded
+  one-way cases. Host nearest-point sampling and navigation remain
+  approximations. No unverified route teleports were used as controls.
+* tools/replay_nd_museum_patrol.py ELF PAK AI --gate and --orders run
+  the unmodified native routines on local retail data, with supplied
+  navigation results and instrumented receiver lookup/mailbox, not
+  retail gameplay. Repeat --orders --starts with #6 arrival positions
+  (keys dc476026, d8867d91, e408dd9b from the installed knot fixture)
+  to check the reordered goals from measured host coordinates.
+  P286: 104 focused + 229 default; P287: 105 focused + 229 default.
+* Private 7315803c607cf50b0dd7828e155d16ec9688e2d5570ae7e71c281bc1468edb0d
+  vs P285: title Continue on the same temporary P270 v3 lower-balcony
+  profile (digest f00d70671846a3b31640a095459675fee0d6171fc6aa0e583375d6544b860577)
+  and tests/data/museum-lower-balcony-to-gate.json, 5810 updates at 16 ms.
+  tools/verify_nd_museum_gate.py OLD NEW GATE_JSON ORDERS_JSON passed.
+  80.880 region, 80.896 up, 81.392 camera and spawn, 81.408 movement,
+  85.632 FC87C2D0, 85.648 both route changes, 86.912 down, 89.152
+  26CE6738 delivered, 90.400 camera release, 91.152 gate task.
+  No listeners for F5EFF103 or 68D276C3 there, as authored. The 484,
+  721 and 154 patrol samples reached each actor's presented transform,
+  maximum step 0.024014 m; scripted timing unchanged. No missing
+  native or script error. At 91.17 Flynn was sent to ap-vault-1.
+  This run does not prove his vault, #9's second command in live play,
+  the rest of stealth, visual quality or normal entry from chapter start.
+
+### P288 — Use the normal vault request on the gate rail, not a basic jump
+
+Static check before runtime edits: in `museum-courtyard-1-ingame10.pak`
+FEATURE_DB_2 directory +97270 the paired lips here are #462 (+1CAD0,
+0x8016) and #459 (+1CA10, 0x8012). BCAS20097 PPU 6F0D70 → D836F8
+skill 701110 → 700210/7004F8. The unmodified player crossed the same area
+with a basic jump but **did not** reach the lower side. The two proven
+host exclusions in player/vault.rs::pair:
+
+* 7024BC..2504 measures opposing normals. 702790..7F8 keeps that first
+  normal **inside** 25°, not the player's aim. Outside, 702ED0..2F84
+  blends toward aim with sine weights `sin(t θ)/sin θ` for aim and
+  `sin((1-t) θ)/sin θ` for normal (t = 25 / degrees(θ)); normalize.
+  The resulting axis drives direct 6C4344 crossings, placements and all
+  three casts. The host had rejected outside this cone altogether.
+* 702DD0..703120: 378544 reads edge flags; 0x24 is a branch mask, not
+  unconditional failure. In an ordinary standing request with the two
+  .2 casts clear, a valid floor, PAT bit 6 clear and no forced catch,
+  58DE3C tests **bit 5**. #462, bit 2 without bit 5, takes 702E04,
+  7031CC and +160=2, not +160=1. Keep the latter unsupported rather than
+  treat a vault-to-grab as a fall. F503FC+173 = disable-vault-to-edge
+  (671EC8), +313 = force-vault-to-edge (672C9C), +36 > 10 can also
+  request a catch for a drop ≥ 2. See 142788 camera-local-space and
+  81ED70. Neither force/disable SID occurs in any of the installed 177
+  dc1 modules. camera-local-space occurs in ss-sham, ss-train and
+  ss-warzone, not ss-museum. This normal static path does not implement
+  those other settings, a moving receiver, redirected endpoint or grab.
+* `tools/replay_nd_museum_gate_vault.py ELF INGAME_PAK`: 8 isolated
+  requests with original PPU and the owner's packed edges. Supply actor
+  readers, the ten local candidates, no competing scripted owner, and
+  sweep replies independently measured with the local HavokWwsSpherecast
+  job on supplied static triangles: 702C98/702D00 clear, 702D88 #14935
+  PAT 1 t=.486711979, depth 3.407. T6123 foot (−116.53571,12.5,47.38348),
+  aim (−.9037307,0,−.42810148). 29B6C entry (−117.45049,13.506984,
+  46.956913), exit (−117.752754,13.506984,46.815964). 30° gives those
+  same APs, 15° keeps the root Z. Forcing a catch, +36=10.125 or changing
+  only bit 5 in guest RAM gives +160=1; force + disable, or +36=10,
+  gives 2. No reconstructed whole PS3 world or live PS3 timing claim.
+* Release `installed_museum_vault_gate` covers actual and both angular
+  controls plus the altered bit-5 negative. 106 targeted tests passed
+  (including prior storage and edge starts), default 229 passed and 183
+  ignored. No public binary replacement.
+* `tools/verify_nd_museum_gate_vault.py OLD NEW WITNESS` checks
+  P287 7315803c against private P288
+  f1101ce3d802d29296106ac786d02ec473ad161a6ea5a59ec6cb8d32cbd7eee7.
+  Title → Continue on the earned v3 lower-balcony profile (f00d7067);
+  `tests/data/museum-lower-balcony-gate-cross.json`, 6,600 ×16 ms,
+  headless, muted, no start override. All 1,020 input boundaries match.
+  Positions agree T5580..6123; first difference T6124. Cross 97.952 s:
+  basic jump and final (−117.309,12.5,45.486) before; run^vault →
+  vault^fall 98.352, first far side T6155, fall-land-medium-idle
+  99.408, sustained (−119.340,10.5,46.348) after. A transient idle
+  between 98.944 and 99.104 while descending is observed, not yet
+  compared with the live original controller.
+* Region 26 `regionshape-5376` +3B7B8 posts FC87C2D0 and D074254A
+  to E0DBD7D6. +1DA8C replaces #9's route with E5078703 at -1.
+  Only P288 enters at 99.328, first order sample 99.344. #9 moves
+  through targets 4..8, 3.024 s sample gap at 4; 0C14972C posted
+  once, 103.632. 202 samples, maximum displacement .024008 m, last
+  (−119.382,10.55,63.014) also on the visible body. No native/script
+  error. Both controls: ss-museum +1C96C..1CA3C sends Flynn to
+  ap-vault-1, 93.264 courtyard-1-vault-2 (1F034DA9), cover-4 95.38,
+  dialogue, 59936094 101.23, cover-5 103.68 then waits for 268B21F6
+  103.90. This is expected pending #9, not proof of the stealth exit,
+  normal entry from the previous chapter or full courtyard acceptance.

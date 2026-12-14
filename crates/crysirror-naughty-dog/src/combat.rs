@@ -92,10 +92,16 @@ impl BulletDef {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Archetype {
+    /// ai-archetype +14. Used independently by the Soldier constructor
+    /// for navigation and for animation sets (200A88, 202488, 202060).
+    pub class: u32,
     pub vision: f32,
     pub damage_class: u32,
     pub health: u32,
     pub weapon_skill: u32,
+    /// 234504 copies both words from the archetype's +A0 record into
+    /// the melee controller. This is NOT contact knowledge (actor +2664).
+    pub melee_profile: Option<[u32; 2]>,
     /// Original archetype gate at +0xac, consulted by Npc::CanThrowGrenade.
     pub grenade_skill: u32,
     /// At spawn 0x1cf7a8 copies the original archetype +0x20 to configuration +0x20.
@@ -223,6 +229,11 @@ pub struct CombatBehaviorDef {
 #[derive(Clone, Debug, Default)]
 pub struct CombatData {
     pub weapons: HashMap<u32, WeaponDef>,
+    /// Definition -> drawn prop art key, not the pickup-to-inventory table.
+    pub(crate) carried_art: HashMap<u32, u32>,
+    /// Subset with an empty visual alias selector and identity
+    /// local rotation (872FC0); other rigs need their own offsets.
+    pub(crate) carried_root_axis: std::collections::HashSet<u32>,
     /// Retail weapons.bin art-group to pickup weapon map (0x4077a4a4).
     pub pickup_models: HashMap<u32,u32>,
     /// SP player-weapon-settings.bin inclusive default collectible ranges, not magazine capacities.
@@ -331,7 +342,6 @@ impl CombatData {
                 }
             }
         }
-        let mut soldier_classes = HashMap::new();
         let mut soldier_skills = HashMap::new();
         for module in ["weapons", "ai"] {
             for map in maps(&dc, sid(module))? {
@@ -341,6 +351,26 @@ impl CombatData {
                     let w = |o: u32| dc.mem.u32(v + o);
                     if kind == def {
                         let name = |o: u32| -> u32 { w(o).ok().filter(|p| *p != 0).and_then(|p| dc.mem.cstr(p).ok()).filter(|s| !s.is_empty()).map_or(0, |s| sid(&s)) };
+                        // 873F68 -> 8741C8: the process id is +F8; 874204
+                        // uses +34 for its model. A nonempty +38 selects
+                        // a different path. Only the primary class-0
+                        // right-hand branch is verified here.
+                        if w(0x0c)? == 0 && w(0xf8).ok() == Some(0x9df9_7f47)
+                            && w(0x38).is_ok_and(|p| p == 0 || dc.mem.cstr(p).is_ok_and(|s| s.is_empty()))
+                        {
+                            let art = name(0x34);
+                            if art != 0 {
+                                data.carried_art.insert(key, art);
+                                // F83E8: empty selector misses, falling back to
+                                // joint zero. A null/malformed string is unknown.
+                                if w(0x88).is_ok_and(|p| p != 0 && dc.mem.cstr(p).is_ok_and(|s| s.is_empty()))
+                                    && w(0xb8).ok() == Some(0) {
+                                    data.carried_root_axis.insert(key);
+                                } else {
+                                    data.carried_root_axis.remove(&key);
+                                }
+                            }
+                        }
                         data.weapons.insert(key, WeaponDef {
                             automatic: w(0x8)? != 0,
                             class: w(0xc)?,
@@ -357,8 +387,10 @@ impl CombatData {
                             muzzle_effect: name(0x8c),
                         });
                     } else if kind == arch {
-                        soldier_classes.insert(key, w(0x14)?);
-                        data.archetypes.insert(key, Archetype { vision: f(0x10)?, damage_class: w(0x18)?, health: w(0x3c)?, weapon_skill: w(0x50)?, grenade_skill: w(0xac)?, granted_skills: ((w(0x20)? as u64) << 32) | w(0x24)? as u64 });
+                        let melee_profile = w(0xa0).ok().filter(|&p| p != 0).and_then(|p| {
+                            Some([dc.mem.u32(p).ok()?, dc.mem.u32(p.checked_add(4)?).ok()?])
+                        });
+                        data.archetypes.insert(key, Archetype { melee_profile, class: w(0x14)?, vision: f(0x10)?, damage_class: w(0x18)?, health: w(0x3c)?, weapon_skill: w(0x50)?, grenade_skill: w(0xac)?, granted_skills: ((w(0x20)? as u64) << 32) | w(0x24)? as u64 });
                     } else if kind == skill {
                         // 25EC44: archetype +50 selects the primary skill at
                         // actor +2118. The animation selectors are in that
@@ -372,13 +404,18 @@ impl CombatData {
                 }
             }
         }
-        for (id, class) in soldier_classes {
+        for (&id, archetype) in &data.archetypes {
+            let class = archetype.class;
             let Some(&(mode, primary, alternate, alternate_enabled)) =
-                soldier_skills.get(&data.archetypes[&id].weapon_skill) else { continue };
+                soldier_skills.get(&archetype.weapon_skill) else { continue };
             // BCAS20097 200A88 classifies actor+2114 -> +2770.
             // 202060 then installs base, override, cyclic list, and finally
             // the skill overlay. Restrict this to verified modular bodies.
             let (base, extra, list) = match class {
+                // 200A88 maps 2AE7D6DB to 0. 202328 selects two
+                // different Light overrides and cyclic lists by skill mode.
+                c if c == sid("light") && mode == 0 => (0x95fe_bf6d, 0x4c13_b402, 0x304a_e41c),
+                c if c == sid("light") => (0x6dc7_43b6, 0x843c_a5d5, 0xa2e2_c5a8),
                 c if c == sid("medium") && mode == 0 => (0x95fe_bf6d, 0, 0x1517_1cc1),
                 c if c == sid("medium") => (0x6dc7_43b6, 0, 0xd1ab_7af3),
                 c if c == sid("armored") || c == sid("armor") => (0x6dc7_43b6, 0x7afe_a512, 0x8afe_d500),
@@ -536,6 +573,9 @@ pub struct Health {
     pub since_damage: f32,
     pub dead: bool,
     profile: PlayerRecovery,
+    // 221410 replaces the live delay and rate. The next player Attack
+    // reinstalls player-settings values (5B6C14); NPC writes persist.
+    script_recovery: Option<(f32, f32)>,
     now: f64,
     // The initial rate is zero (57CA48). The first Attack configures
     // recovery. A later script write resets the timestamp, not the rate.
@@ -551,7 +591,22 @@ impl Default for Health {
 impl Health {
     pub(crate) fn new(profile: PlayerRecovery) -> Self {
         Self { value: profile.maximum, since_damage: f32::INFINITY, dead: false,
-            profile, now: 0., recovering_from: None }
+            profile, script_recovery: None, now: 0., recovering_from: None }
+    }
+    /// Shared +15C component, single-player script native 221410. The
+    /// +14 setter writes maximum, +10 current (not the other way round).
+    /// The latter is not capped at maximum: ss-dig +14650 sets 1000/10000.
+    pub(crate) fn apply_script(&mut self, delay: f32, rate: f32, maximum: i32, current: i32) {
+        let (old_delay, old_rate) = self.script_recovery.unwrap_or_else(|| {
+            if self.recovering_from.is_some() { (self.profile.delay, self.profile.rate) }
+            else { (0., 0.) }
+        });
+        // 221508 FCTIWZ → A2430; convert seconds through integer game ticks.
+        let delay = if delay >= 0. { (delay * 300.).trunc() * (1. / 300.) } else { old_delay };
+        self.script_recovery = Some((delay, if rate >= 0. { rate } else { old_rate }));
+        self.profile.maximum = maximum as f32;
+        self.value = current as f32;
+        self.recovering_from = Some((self.tick(), self.value));
     }
     fn tick(&self) -> i64 {
         (self.now * 300.).round() as i64
@@ -575,6 +630,7 @@ impl Health {
         // those until their respective conversions are established.
         self.value = (self.value - amount).max(0.);
         self.since_damage = 0.;
+        self.script_recovery = None;
         self.recovering_from = Some((self.tick(), self.value));
         self.dead = self.value == 0.;
         self.dead
@@ -587,11 +643,12 @@ impl Health {
         self.since_damage += (seconds - self.now).max(0.) as f32;
         self.now = seconds;
         let Some((at, base)) = self.recovering_from else { return };
-        if base <= 0. || base >= self.profile.maximum || self.profile.rate <= 0. { return; }
+        let (delay, rate) = self.script_recovery.unwrap_or((self.profile.delay, self.profile.rate));
+        if base <= 0. || base >= self.profile.maximum || rate <= 0. { return; }
         // A2468 computes from +32 (last write), +36 (delay), +40 (rate),
         // +44 (stored points); it does not integrate the whole crossing frame.
-        let elapsed = (self.tick() - at) as f32 * (1. / 300.) - self.profile.delay;
-        let gain = (elapsed.max(0.) * self.profile.rate).trunc();
+        let elapsed = (self.tick() - at) as f32 * (1. / 300.) - delay;
+        let gain = (elapsed.max(0.) * rate).trunc();
         self.value = (base + gain).min(self.profile.maximum);
     }
 }

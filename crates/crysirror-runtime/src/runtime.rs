@@ -2805,6 +2805,17 @@ impl Runtime {
                         f.height,
                         f.rgba.clone(),
                     )?;
+                    // Frame-addressed overlays must see this exact picture,
+                    // not the VM's preceding tick or a nominal FPS.
+                    if let Some(index) = p.player.frame_index()
+                        && let Some(s) = self.sessions.iter_mut().find(|s| s.id.0 == client)
+                        && s.yielded != VmYield::Halted
+                        && !self.native_restores.active(s.id)
+                        && !self.host.native_restore_requests.active(s.id)
+                    {
+                        core(s.vm.video_frame_published(&mut self.host, &name, index))
+                            .with_context(|| format!("VM {} video {name} frame {index}", s.name))?;
+                    }
                 }
                 p.published = p.player.revision;
             }

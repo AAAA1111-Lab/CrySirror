@@ -181,7 +181,7 @@ impl Ctx<'_> {
             // (npc-override-contact-status npc contact status).
             "npc-override-contact-status" => {
                 let who = self.arg_or_self(a, n, 0);
-                if !self.has_agent(who) {
+                if self.world.agents_ref().and_then(|agents| agents.contacts(who)).is_none() {
                     self.inner.error(format!("{name}: Can't find npc: {who:#010x}"));
                     return ok(0);
                 }
@@ -192,9 +192,8 @@ impl Ctx<'_> {
                     return ok(0);
                 }
                 if let Some(status) = npc::contact_status(if n > 2 { a[2] } else { 0 }) {
-                    let contact = self.world.agents_ref().map_or(contact, |agents| agents.object_name(contact));
-                    if let Some(agent) = self.agent(who) {
-                        agent.contacts.insert(contact, status);
+                    if let Some(agents) = self.world.agents() {
+                        agents.override_contact(who, contact, status);
                     }
                 }
                 ok(0)
@@ -284,6 +283,24 @@ impl Ctx<'_> {
                     None => {
                         self.missing_npc(name, who);
                     }
+                }
+                ok(0)
+            }
+            // All 18 resolved campaign call sites supply all five parameters.
+            // The two floats affect regeneration; the points are integers.
+            "set-health-parameters" => {
+                let who = self.arg_or_self(a, n, 0);
+                let delay = if n > 1 { f(1) } else { -1. };
+                let rate = if n > 2 { f(2) } else { -1. };
+                let maximum = if n > 3 { a[3] as i32 } else { 0 };
+                let current = if n > 4 { a[4] as i32 } else { 0 };
+                let now = self.world.now();
+                if let Some(agent) = self.agent(who) {
+                    agent.set_health_parameters(now, delay, rate, maximum, current);
+                } else if who != sid("player")
+                    || !self.world.set_player_health_parameters(delay, rate, maximum, current)
+                {
+                    self.inner.error(format!("{name}: Unable to find character {who:#010x}"));
                 }
                 ok(0)
             }
@@ -563,8 +580,12 @@ impl Ctx<'_> {
                 let who = self.arg_or_self(a, n, 0);
                 let route = self.arg_or_self(a, n, 1);
                 let start = if n > 2 { a[2] as i32 } else { -1 };
+                if self.world.set_named_patrol(who, route, start) {
+                    return ok(0);
+                }
                 let distance = if start > 0 { self.world.spline_distance(route, self.world.locator(who).map_or([0.; 3], |l| l.0)).unwrap_or(0.) } else { 0. };
                 if let Some(agent) = self.agent(who) {
+                    agent.entry_patrol = None;
                     agent.patrol = (route != 0).then_some((route, distance, 1.));
                 }
                 ok(0)
@@ -575,6 +596,7 @@ impl Ctx<'_> {
                 match self.agent(who) {
                     Some(agent) => {
                         agent.order = None;
+                        agent.entry_patrol = None;
                         agent.patrol = None;
                         ok(1)
                     }
@@ -751,17 +773,17 @@ impl Ctx<'_> {
             "npc-has-confirmed-status?" => {
                 let target = self.arg_or_self(a, n, 1);
                 let Some(agents) = self.world.agents_ref() else { return ok(0) };
-                let Some(agent) = agents.get(who) else { return Ok(self.missing_npc(name, who)) };
+                let Some(contacts) = agents.contacts(who) else { return Ok(self.missing_npc(name, who)) };
                 let object = agents.object_name(target);
                 let exists = target == 0 || self.world.object_spawned(target) || self.inner.process(target).is_some();
-                ok(u32::from(exists && agent.has_confirmed_contact(object)))
+                ok(u32::from(exists && npc::confirmed(contacts, object)))
             }
             // (npc-using-skill? npc skill): only the scripted skill runs
             // orders here.
             "npc-using-skill?" => ok(u32::from(self.world.agents_ref().and_then(|x| x.get(who)).is_some_and(|x| x.order.is_some()))),
             "npc-entered-action-pack?" => ok(u32::from(self.world.agents_ref().and_then(|x| x.get(who)).is_some_and(|x| x.ap.is_some() && x.order.is_none()))),
             "npc-is-in-scripted-anim?" | "npc-playing-scripted-animation?" => ok(u32::from(self.world.animation_phase(who).is_some())),
-            "npc-in-melee-with-player?" => ok(0),
+            "npc-in-melee-with-player?" => ok(u32::from(self.world.npc_in_melee_with_player(who))),
             // (npc-is-nav-map-position-blocked? npc frame): no nav path to
             // the point.
             "npc-is-nav-map-position-blocked?" => {
@@ -848,8 +870,7 @@ impl Ctx<'_> {
                 let fraction = if n > 1 { f32::from_bits(a[1]) } else { 1. };
                 match self.agent(who) {
                     Some(agent) => {
-                        agent.hit_points = agent.max_hit_points * fraction.clamp(0., 1.);
-                        agent.health = fraction.clamp(0., 1.);
+                        agent.set_points(agent.max_hit_points * fraction.clamp(0., 1.));
                     }
                     None => {
                         self.inner.error(format!("set-object-health: Object '{who:#010x}' was not of type npc"));

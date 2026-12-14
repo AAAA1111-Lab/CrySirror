@@ -494,6 +494,7 @@ pub const NATIVES: &[(&str, u32)] = &[
     ("player-force-near-dyno-jumps", 0x6718e0),
     ("player-force-no-stealth", 0x67350c),
     ("player-force-num-punches", 0x6719f8),
+    ("player-force-shorter-jumps", 0x67219c),
     ("player-force-stealth", 0x67364c),
     ("player-foreground-edge-search", 0x672ef4),
     ("player-get-closest-edge-locator", 0x678ee8),

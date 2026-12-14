@@ -104,7 +104,34 @@ def probe(g, u, execute, b, hurt):
                     hanging=value, move=move, clips=[hex(c) for c in selected], first_root_y=samples
                 )
             )
-    return dict(periods=periods, routes=records)
+    # Knee → stand. Follow the installed selectors with the supplied
+    # injured / no-weapon instance. 2E149C always reads the left child
+    # and *skips* the right AP when byte +9 has bit 2 (0x00040000).
+    g.word(inst + 36, 1)
+    g.word(inst + 48, 11)
+    g.word(inst + 52, 0)
+    exits = []
+    for target, edge, requested, expected, overlays in (
+        (0x9CC8, 0x6AF4C, "idle", "ledge-grab-knee^idle", 5),
+        (0x9D10, 0x6AF70, "run", "ledge-grab-knee^run", 7),
+    ):
+        assert word(target + 12) == word(0x9BF0 + 12) == 4
+        assert word(edge) == sid(requested)
+        assert word(edge + 4) == 0x80
+        assert word(edge + 12) == word(target + 4) == sid("climb-onto-1-75m^" + requested)
+        duration, motion = unpack_from(">2f", b, edge + 24)
+        assert abs(duration - (0.2 if requested == "run" else 0.1)) < 1e-6 and motion == -1
+        t = word(target + 16)
+        for _ in range(12):
+            if word(t - 4) != 0x1C3F471C:
+                break
+            t = invoke(word(t + 12), t, info, inst)
+        for _ in range(overlays):
+            assert word(t - 4) == 0xB249AC72 and b[t + 9] & 4
+            t = word(t)
+        assert word(t - 4) == 0xEF949D7D and word(t) == sid(expected)
+        exits.append(dict(edge=hex(edge), clip=expected, leaf=hex(t), seconds=duration))
+    return dict(periods=periods, routes=records, exits=exits)
 
 
 def solve(g, u, execute, b, proto, hurt):
@@ -114,13 +141,17 @@ def solve(g, u, execute, b, proto, hurt):
     a claim that this duration/curve was used in a live game. Hold old keys
     fixed to isolate AP weighting from their clocks. A third leaf exercises
     the tail of the .4 s vertical transfer even after starting the pull-up.
+    The last two cases instead start at the terminal injured knee pose
+    and use the original idle/run edge durations checked above.
     """
     names = ["ledge-hang-idle-base", "climb-up--^idle"]
     entries = [
         "ledge-grab-idle-hurt",
         "ledge-hang-idle^chest-hurt",
         "ledge-grab^ledge-grab-chest-hurt",
+        "ledge-grab-chest^ledge-grab-knee-hurt",
     ]
+    names.extend(["ledge-grab-knee^idle", "ledge-grab-knee^run"])
     refs = {}
     periods = {}
     for pkg, selection, base in ((proto, names, 0x2500000), (hurt, entries, 0x3300000)):
@@ -155,12 +186,18 @@ def solve(g, u, execute, b, proto, hurt):
     g.write(info, b[word(0x1310 + 40) : word(0x1310 + 40) + 648])
     g.write(tmp, pack(">f", 0.016))
     g.write(code, pack(">II", 0xC0290000, 0x48000000 | ((0x2E2A5C - code - 4) & 0x3FFFFFC)))
+    # Only the old knee below uses the non-head phase update. Bypass
+    # marker dispatch, not 2E4318, the clip flags or the AP lookup.
+    g.word(0x2E0FF0, 0x4E800020)
+    advance = code + 16
+    g.write(advance, pack(">II", 0xC0290000, 0x48000000 | ((0x2E4318 - advance - 4) & 0x3FFFFFC)))
     rows = []
     mid = 0x2343000
-    for ids in ((0, 3), (2, 4), (1, 2, 3), (1, 2, 4)):
+    for ids in ((0, 3), (2, 4), (1, 2, 3), (1, 2, 4), (5, 6), (5, 7)):
+        rising = ids[0] == 5
         anchors = [old, mid, idle] if len(ids) == 3 else [old, idle]
-        nameset = [names[0], names[1], *entries]
-        sts = [0x9890, 0x16868, 0x9890, 0x9BA8, 0x9BA8]
+        nameset = [*names[:2], *entries, *names[2:]]
+        sts = [0x9890, 0x16868, 0x9890, 0x9BA8, 0x9BA8, 0x9BF0, 0x9CC8, 0x9D10]
         incoming = nameset[ids[-1]]
         g.write(layer + 800, pack(">4I", layer + 800, layer + 800, idle, old))
         points = []
@@ -170,6 +207,9 @@ def solve(g, u, execute, b, proto, hurt):
             n, sta = nameset[which], sts[which]
             at = 0.0 if node == idle else 0.04 if node == mid else 1.0
             fade = 0.4 if node == mid else 0.15
+            if rising:
+                edge = 0x6AF70 if ids[-1] == 7 else 0x6AF4C
+                fade = unpack_from(">f", b, edge + 24)[0]
             g.write(node, bytes(512))
             leaf = node + 0x400
             src = b.index(pack(">2I", 0xEF949D7D, sid(n))) + 4
@@ -192,7 +232,7 @@ def solve(g, u, execute, b, proto, hurt):
             execute(0x2E27D0, node)
             execute(0x2D5C80, node + 0x800, node, tmp + 192)
             points.append(read(tmp + 192))
-        count = 10
+        count = math.ceil(fade / 0.016)
         for step in range(count + 1):
             if step:
                 hold = 0
@@ -200,6 +240,12 @@ def solve(g, u, execute, b, proto, hurt):
                     g.ok(f"P9={tmp:016x}")
                     execute(code, node, 0, hold, 0)
                     hold = int(g.cmd("p3"), 16)
+                if rising and step < count:
+                    g.ok(f"P9={tmp:016x}")
+                    execute(advance, old, 0, 0, 0)
+                    assert read(old + 232, 1)[0] == 1.0, (step, read(old + 232, 1))
+                    execute(0x2D5C80, old + 0x800, old, tmp + 192)
+                    assert math.dist(read(tmp + 192), points[0]) < 1e-5
                 at = min(1.0, step * 0.016 / periods[incoming])
                 g.write(idle + 232, pack(">f", at))
                 execute(0x2E27D0, idle)
@@ -216,6 +262,12 @@ def solve(g, u, execute, b, proto, hurt):
             if len(ids) == 3:
                 q = 1.0 - step * 0.016 / 0.4
                 assert abs(w[1] - (1.0 - q**3 * (2.5 - 1.5 * q * q))) < 0.00001
+            if rising and step == 1:
+                assert abs(w[-1] - (0.08 if ids[-1] == 7 else 0.16)) < 1e-5
+                first = (
+                    (0.00396136, 0.0, 0.15351644) if ids[-1] == 7 else (0.01209002, 0.0, 0.14005473)
+                )
+                assert math.dist(actual, first) < 1e-5
             if step <= 2 or step == count:
                 rows.append(
                     dict(nodes=[nameset[i] for i in ids], tick=step, weights=w, position=actual)

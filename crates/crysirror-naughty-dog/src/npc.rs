@@ -5,7 +5,8 @@
 //! of the scripted skill (skill 2, `sub_2A10B0(npc+0x1864, 2)`).
 //!
 //! The natives look the NPC up in the NPC manager (`sub_1E2968`), which
-//! holds only live NPCs. Engine motion (path following, turning) is
+//! tracks process lifetime separately from HP. Only live AI is
+//! stepped. Engine motion (path following, turning) is
 //! stepped by the host each frame; the native skill drives animation
 //! controllers with root motion, so the speeds here are approximations
 //! (SATD-nd-retail-runtime).
@@ -132,6 +133,16 @@ pub struct Zone {
     pub y_threshold: f32,
 }
 
+impl Zone {
+    /// 254B98 compares vertical distance and squared XZ distance separately;
+    /// equality is allowed on both boundaries. Input is in the zone's frame.
+    pub(crate) fn contains(self, goal: Vec3) -> bool {
+        let Some(center) = self.center else { return false };
+        let d = goal - Vec3::from_array(center);
+        d.y.abs() <= self.y_threshold && d.x.mul_add(d.x, d.z * d.z) <= self.radius * self.radius
+    }
+}
+
 /// Ordinary navigation for the native BuddyFollowDrakeSkill (skill index
 /// 37); intentionally separate from script orders polled by wait-npc.
 #[derive(Clone, Debug, PartialEq)]
@@ -140,6 +151,49 @@ pub struct BuddyPath {
     path: Vec<[f32; 3]>,
     motion: Motion,
     pub(crate) action: Option<u32>,
+}
+
+mod patrol;
+
+/// Autonomous skill 31; not a script order and must not block wait-npc.
+/// An initial unparented walk or its script-selected patrol continuation.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct EntryPatrol {
+    pub(crate) route: u32,
+    /// The start marker is a projection anchor, not a teleport destination.
+    pub(crate) next: usize,
+    named: Option<patrol::Cursor>,
+    path: Vec<[f32; 3]>,
+}
+
+impl EntryPatrol {
+    pub(crate) fn from_start(route: &crate::nav::Spline, position: [f32; 3]) -> Option<Self> {
+        // 23DC90: C3A0A758=0 -> native motion 1 (Walk),
+        // 47DD87A8=1 -> terminate (neither loop 0 nor ping-pong 2).
+        // Don't flatten routes carrying knot messages, APs or waits.
+        if route.flags != 0 || route.parent.is_some() || route.has_point_properties
+            || route.points.len() < 3 || route.properties.len() != 2
+            || !route.properties.contains(&(0xc3a0_a758, 1, 0))
+            || !route.properties.contains(&(0x47dd_87a8, 1, 1))
+        {
+            return None;
+        }
+        // 23B1E8 uses floor(max(1, segment_length * .5)). The one-step
+        // branch goes to the *end* of this segment. Other branches and
+        // interior start projections require their own route cursors.
+        let mut start = 0.;
+        for &end in &route.cumulative {
+            let length = end - start;
+            if !(length > 0. && length < 4.) { return None; }
+            start = end;
+        }
+        if route.cumulative.len() != route.segments()
+            || route.closest_distance(position.into()) != 0.
+        {
+            return None;
+        }
+        Some(Self { route: route.id, next: 1, path: Vec::new(), named: None })
+    }
 }
 
 /// An order of the scripted skill.
@@ -180,6 +234,9 @@ pub struct Agent {
     pub knowledge: u32,
     /// Contact statuses by process name (`npc-override-contact-status`).
     pub contacts: HashMap<u32, u32>,
+    /// Last ordinary player observation (contact +64). A script status
+    /// alone has no observed point. This does not grant perception.
+    pub player_sight_point: Option<[f32; 3]>,
     /// Knowledge +0x1190 preferred target (`npc-prefer-target`).
     pub prefer_target: Option<u32>,
     /// Requested demeanour 0–2 (`sub_1A3EE4`).
@@ -228,10 +285,13 @@ pub struct Agent {
     pub archetype: u32,
     pub hit_points: f32,
     pub max_hit_points: f32,
+    /// Lazily allocated only after an explicit set-health-parameters.
+    script_health: Option<Box<crate::combat::Health>>,
     pub gun: crate::combat::Gun,
     /// Patrol route (a spline) and the arc distance and direction walked
     /// (`npc-set-patrol-route`, `sub_1CDFC0`).
     pub patrol: Option<(u32, f32, f32)>,
+    pub(crate) entry_patrol: Option<EntryPatrol>,
     /// Combat cover was sought.
     pub took_cover: bool,
     /// `npc-set-perfect-aim`: every shot hits.
@@ -256,6 +316,7 @@ impl Agent {
             config: Configuration::default(),
             knowledge: KNOWLEDGE_UNAWARE,
             contacts: HashMap::new(),
+            player_sight_point: None,
             prefer_target: None,
             demeanor: 0,
             anim_gunout: None,
@@ -280,14 +341,47 @@ impl Agent {
             archetype: 0,
             hit_points: 100.,
             max_hit_points: 100.,
+            script_health: None,
             gun: crate::combat::Gun { ammo: 30, ..Default::default() },
             patrol: None,
+            entry_patrol: None,
             took_cover: false,
             perfect_aim: false,
             weapon_lowered: false,
             last_shot: f64::NEG_INFINITY,
             params: std::collections::BTreeMap::new(),
         }
+    }
+
+    fn publish_points(&mut self, value: f32) {
+        self.hit_points = value;
+        // A265C: nonnegative numerator, but no upper clamp.
+        self.health = if self.max_hit_points > 0. { value.max(0.) / self.max_hit_points } else { 0. };
+    }
+    pub(crate) fn set_points(&mut self, value: f32) {
+        if let Some(component) = self.script_health.as_mut() {
+            component.set_points(value);
+        }
+        self.publish_points(value);
+    }
+    pub(crate) fn set_health_parameters(&mut self, now: f64, delay: f32, rate: f32, max: i32, current: i32) {
+        let component = self.script_health.get_or_insert_with(Default::default);
+        component.advance_to(now);
+        component.apply_script(delay, rate, max, current);
+        self.max_hit_points = component.maximum();
+        self.publish_points(current as f32);
+    }
+    pub(crate) fn advance_health(&mut self, now: f64) {
+        if let Some(component) = self.script_health.as_mut() {
+            component.advance_to(now);
+            let value = component.value;
+            self.publish_points(value);
+        }
+    }
+    pub(crate) fn damage_points(&mut self, dealt: f32) {
+        // A297C: the +3C death veto is a floor of one point, not a
+        // deferred death test after publishing a zero health fraction.
+        self.set_points((self.hit_points - dealt).max(if self.can_die { 0. } else { 1. }));
     }
 
     /// The native 0x1cab78 selector cannot execute a skill outside the
@@ -387,8 +481,7 @@ impl Agent {
     /// 0x227828: a nonzero object checks its own contact record, not the
     /// actor's overall knowledge. An explicit null asks about any record.
     pub fn has_confirmed_contact(&self, object: u32) -> bool {
-        if object == 0 { self.contacts.values().any(|&s| s == 3) }
-        else { self.contacts.get(&object) == Some(&3) }
+        confirmed(&self.contacts, object)
     }
 
     /// `npc-is-player-in-front?` (`sub_228A40`): the player is within 2 m
@@ -402,6 +495,62 @@ impl Agent {
         let forward = glam::Quat::from_rotation_y(self.yaw) * Vec3::Z;
         let unit = if distance > f32::EPSILON { d / distance } else { Vec3::ZERO };
         unit.dot(forward) >= 0.5
+    }
+
+    /// 1CAB78 resolves skill 29 (combat) before skill 31. The route
+    /// produces navigation goals, not offsets added to the actor or a
+    /// spline sample replacing its pose. Keep ordinary host locomotion
+    /// and collision/path limits; its speed is still approximate.
+    pub(crate) fn step_entry_patrol(
+        &mut self, dt: f32, available: bool, spline: Option<&crate::nav::Spline>,
+        nav: &crate::nav::Navigation,
+    ) -> Option<crate::nav::Terminal> {
+        let free = available && self.config.skills & (1 << 31) != 0
+            && !self.in_combat() && self.order.is_none() && self.bound.is_none()
+            && self.ap.is_none() && self.patrol.is_none() && !self.defunct
+            && !self.grappled && self.health > 0. && self.hit_points > 0.;
+        let Some(cursor) = self.entry_patrol.as_mut() else { return None };
+        let Some(spline) = spline.filter(|s| free && s.id == cursor.route) else {
+            cursor.path.clear();
+            return None;
+        };
+        if cursor.named.is_some() {
+            let (notice, retired) = cursor.step_named(dt, spline, nav,
+                &mut self.position, &mut self.yaw, &mut self.speed);
+            if retired { self.entry_patrol = None; }
+            return notice;
+        }
+        let at = Vec3::from_array(self.position);
+        let Some(&target) = spline.points.get(cursor.next) else {
+            self.entry_patrol = None;
+            return None;
+        };
+        // 23B068 tests strictly < 1 squared while the move is active.
+        // 23D318 emits Continue for the intermediate goal, Stop for the
+        // last. Never skip a fresh goal, even when its leg is short.
+        if !cursor.path.is_empty() && cursor.next + 1 < spline.points.len()
+            && at.distance_squared(target) < 1.
+        {
+            cursor.next += 1;
+            cursor.path.clear();
+        }
+        if cursor.path.is_empty() {
+            let Some(path) = nav.path(at, spline.points[cursor.next]) else { return None; };
+            cursor.path = path.into_iter().map(|p| p.to_array()).collect();
+        }
+        let speed = Motion::Walk.speed();
+        let done = follow(&mut self.position, &mut self.yaw, &mut cursor.path,
+            speed * dt.clamp(0., 0.25), 0.);
+        if done && cursor.next + 1 == spline.points.len() {
+            // On completion 296524 consumes configuration+BC. The final
+            // Stop target belongs to locomotion even as the skill ends.
+            self.entry_patrol = None;
+            self.speed = 0.;
+        } else {
+            if done { cursor.next += 1; }
+            self.speed = speed;
+        }
+        None
     }
 
     /// Advance the current order by `dt` seconds; true when it completed
@@ -560,10 +709,19 @@ impl Dispatch {
     }
 }
 
+pub(crate) fn confirmed(contacts: &HashMap<u32, u32>, object: u32) -> bool {
+    if object == 0 { contacts.values().any(|&s| s == 3) }
+    else { contacts.get(&object) == Some(&3) }
+}
+
 /// The live NPCs by spawner name.
 #[derive(Clone, Debug, Default)]
 pub struct Agents {
     pub agents: HashMap<u32, Agent>,
+    /// Death (+128) is not process removal (+58/+5C → 1DDBE8).
+    /// Only keep the +2664 contacts of registered, defeated owners,
+    /// not their AI, navigation orders or animation controllers.
+    defeated_contacts: HashMap<u32, HashMap<u32, u32>>,
     /// A scripted party role and its task-specific continue spawner name the
     /// same live NPC. Keep one agent/order, including when polling a wait.
     pub(crate) party_roles: HashMap<u32, u32>,
@@ -580,6 +738,39 @@ impl Agents {
         let name = self.object_name(name);
         self.agents.get_mut(&name)
     }
+    pub(crate) fn on_defeat(&mut self, name: u32) {
+        if let Some(a) = self.agents.get_mut(&name) {
+            self.defeated_contacts.insert(name, std::mem::take(&mut a.contacts));
+        }
+    }
+
+    pub(crate) fn release_contacts(&mut self, name: u32) {
+        self.defeated_contacts.remove(&name);
+        for contacts in self.defeated_contacts.values_mut() {
+            contacts.remove(&name);
+        }
+    }
+
+    /// Both 227D88 and 227828 look up knowledge through the generation-
+    /// checked manager slot, not the actor's health predicate.
+    pub(crate) fn contacts(&self, name: u32) -> Option<&HashMap<u32, u32>> {
+        let name = self.object_name(name);
+        self.defeated_contacts.get(&name).or_else(|| self.agents.get(&name).map(|a| &a.contacts))
+    }
+
+    pub(crate) fn override_contact(&mut self, who: u32, contact: u32, status: u32) {
+        let name = self.object_name(who);
+        let contact = self.object_name(contact);
+        if let Some(table) = self.defeated_contacts.get_mut(&name) {
+            table.insert(contact, status);
+        } else if let Some(agent) = self.agents.get_mut(&name) {
+            agent.contacts.insert(contact, status);
+            if contact == crate::dc::sid("player") {
+                agent.player_sight_point = None;
+            }
+        }
+    }
+
     /// Step every order; returns the agents whose order completed.
     pub fn step(&mut self, dt: f32) -> Vec<u32> {
         let mut done = Vec::new();
@@ -629,6 +820,17 @@ pub fn death_clip(hit: Hit, behind: bool, moving: bool, seed: u32) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn cover_zone_applies_both_inclusive_limits_after_offset() {
+        let z = Zone { center: Some([5., 2., -4.]), radius: 0.5, y_threshold: 2. };
+        assert!(z.contains(Vec3::new(5.5, 4., -4.)));
+        assert!(z.contains(Vec3::new(5., 0., -4.5)));
+        assert!(!z.contains(Vec3::new(5.4, 2., -4.4)));
+        assert!(!z.contains(Vec3::new(5., 4.01, -4.)));
+        assert!(!z.contains(Vec3::new(5., -0.01, -4.)));
+        assert!(!Zone::default().contains(Vec3::ZERO));
+    }
+
     #[test]
     fn manager_dispatch_matches_registered_ppu_slots_and_swapped_removals() {
         let mut m = Dispatch::default();

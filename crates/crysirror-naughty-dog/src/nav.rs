@@ -368,6 +368,66 @@ fn catmull_rom(c: [Vec3; 4], u: f32) -> (Vec3, Vec3) {
 const GAUSS: [(f32, f32); 5] = [(-0.906_179_8, 0.236_926_88), (-0.538_469_3, 0.478_628_67), (0., 0.568_888_9), (0.538_469_3, 0.478_628_67), (0.906_179_8, 0.236_926_88)];
 const ARC_SAMPLES: usize = 31;
 
+/// Named zero-argument notification at a patrol knot.
+/// +2C properties use per-knot arrays, not the route's scalar +14 tags.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Terminal {
+    pub recipient: u32,
+    pub event: u32,
+    pub wait: f32,
+}
+/// Wait-only points do not send a zero-valued event (23BEA4).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PatrolKnot {
+    pub message: Option<(u32, u32)>,
+    pub wait: f32,
+}
+
+impl PatrolKnot {
+    pub(crate) fn notice(self) -> Option<Terminal> {
+        let (event, recipient) = self.message?;
+        Some(Terminal { event, recipient, wait: self.wait })
+    }
+
+    fn read(p: &Loaded, at: usize, count: usize) -> Option<Vec<Self>> {
+        // 33A8C / 33B9C. Reject unknown or duplicate columns, effects at
+        // knot zero, unnamed recipients and APs.
+        if count < 2 || p.u32(at).ok()? as usize != count { return None; }
+        let fields = p.u32(at + 4).ok()?;
+        if !(1..=3).contains(&fields) { return None; }
+        let props = p.ptr(at + 8).ok()?;
+        let (mut events, mut recipients, mut delays) = (None, None, None);
+        for i in 0..fields as usize {
+            let column = props + 12 * i;
+            let values = p.ptr(column + 8).ok()?;
+            match (p.u32(column).ok()?, p.u32(column + 4).ok()?) {
+                (0x0f49_8ff3, 3) if events.is_none() => events = Some(values),
+                (0x6f68_8f0e, 3) if recipients.is_none() => recipients = Some(values),
+                (0xaaf3_9867, 2) if delays.is_none() => delays = Some(values),
+                _ => return None,
+            }
+        }
+        if events.is_some() != recipients.is_some() { return None; }
+        let mut knots = Vec::with_capacity(count);
+        for k in 0..count {
+            let read = |base: Option<usize>| match base {
+                None => Some(0),
+                Some(offset) => p.u32(offset + 4*k).ok(),
+            };
+            let (event, recipient, wait) = (read(events)?, read(recipients)?, f32::from_bits(read(delays)?));
+            if !wait.is_finite() || wait < 0. || (k == 0 && wait != 0.) { return None; }
+            let message = match (event, recipient) {
+                (0, 0) => None,
+                (0, _) | (_, 0 | 0xffb7_5566) => return None,
+                _ if k != 0 => Some((event, recipient)),
+                _ => return None,
+            };
+            knots.push(Self { message, wait });
+        }
+        Some(knots)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Spline {
     pub id: u32,
@@ -376,6 +436,11 @@ pub struct Spline {
     pub flags: u32,
     /// `{key, type, value}` properties. String values (type 3) are stored as StringIds.
     pub properties: Vec<(u32, u32, u32)>,
+    /// +2C, per-point fields read by 33A8C and 33B9C (actions/delays).
+    pub has_point_properties: bool,
+    /// Supported arrival table, including empty slots; None means that
+    /// this schema is not handled, not permission to ignore its effects.
+    pub patrol_knots: Option<Vec<PatrolKnot>>,
     pub points: Vec<Vec3>,
     /// Cumulative segment end lengths.
     pub cumulative: Vec<f32>,
@@ -413,7 +478,7 @@ impl Spline {
         idx.map(|j| self.points[j])
     }
 
-    fn eval(&self, i: usize, u: f32) -> (Vec3, Vec3) {
+    pub(crate) fn eval(&self, i: usize, u: f32) -> (Vec3, Vec3) {
         let c = self.controls(i);
         if self.linear() { (c[1] + (c[2] - c[1]) * u, c[2] - c[1]) } else { catmull_rom(c, u) }
     }
@@ -561,7 +626,8 @@ pub fn splines(p: &Loaded, directory: &crate::package::Directory) -> Result<Vec<
                 }).collect::<Result<_>>()?,
                 Err(_) => Vec::new(),
             };
-            let mut spline = Spline { id: p.u32(a)?, parent, flags: p.u32(a + 0xc)?, properties, points, cumulative: Vec::new(), arc: Vec::new() };
+            let mut spline = Spline { id: p.u32(a)?, parent, flags: p.u32(a + 0xc)?, properties, has_point_properties: p.ptr(a + 0x2c).is_ok(),
+                patrol_knots: p.ptr(a + 0x2c).ok().and_then(|t| PatrolKnot::read(p, t, count)), points, cumulative: Vec::new(), arc: Vec::new() };
             let mut total = 0.;
             for s in 0..spline.segments() {
                 total += spline.arc_length(s, 1.);
@@ -685,7 +751,7 @@ mod tests {
 
     #[test]
     fn catmull_rom_spline_ends_and_length() {
-        let mut s = Spline { id: 0, parent: None, flags: 0, properties: vec![], points: vec![Vec3::ZERO, Vec3::X, Vec3::new(2., 0., 0.)], cumulative: vec![], arc: vec![] };
+        let mut s = Spline { id: 0, parent: None, flags: 0, has_point_properties: false, patrol_knots: None, properties: vec![], points: vec![Vec3::ZERO, Vec3::X, Vec3::new(2., 0., 0.)], cumulative: vec![], arc: vec![] };
         let mut total = 0.;
         for i in 0..s.segments() {
             total += s.arc_length(i, 1.);

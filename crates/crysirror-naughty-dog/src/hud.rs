@@ -56,7 +56,7 @@ pub fn parse(bytes: &[u8]) -> Result<HashMap<u32, HudButton>> {
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct MessageDef {
     pub text: u32, flags: u32, duration: f32, delay: f32, period: f32,
-    repetitions: i32, style: u32, min_display: f32, unconditional: bool,
+    repetitions: i32, style: u32, min_display: f32, unconditional: bool, literal_triple: bool,
 }
 impl MessageDef {
     fn modal_button(self) -> Option<u32> {
@@ -74,17 +74,20 @@ impl MessageDef {
             _ => None,
         }
     }
-    /// D1AF0: both zero and four use gameplay time with no dismissal/pause
-    /// bits. The latter has a separately evaluated per-frame profile gate.
-    /// All three listed calls are source-free. Other callbacks are unverified.
-    fn cover_overlay(self,id:u32)->bool {
-        let (expected,flags)=match id {
-            0x107e80c9=>(4.,0), 0x9625748a=>(-1.,0), 0x2a5ad5fc=>(10000.,4),
-            _=>return false,
+    /// Source-free single-player overlays. For the timed hint family,
+    /// require all three literal-true callbacks and no extra +28 callback
+    /// (22/100 installed records); do not run unknown script predicates.
+    fn gameplay_overlay(self, id: u32) -> bool {
+        let (expected, flags) = match id {
+            0x107e80c9 => (4., 0),
+            0x9625748a => (-1., 0),
+            0x2a5ad5fc => (10000., 4),
+            _ if self.literal_triple => (4., 4),
+            _ => return false,
         };
-        self.unconditional && self.duration==expected && self.flags==flags
-            && self.delay==0. && self.period==0. && self.repetitions== -1
-            && self.style==0x22 && self.min_display== -1.
+        self.unconditional && self.duration == expected && self.flags == flags
+            && self.delay == 0. && self.period == 0. && self.repetitions == -1
+            && self.style == 0x22 && self.min_display == -1.
     }
 }
 pub(crate) fn message_defs(bytes: &[u8]) -> Result<HashMap<u32, MessageDef>> {
@@ -99,8 +102,10 @@ pub(crate) fn message_defs(bytes: &[u8]) -> Result<HashMap<u32, MessageDef>> {
     for i in 0..n {
         let r=base+i*0x34;
         let mut unconditional=true;
+        let mut literal_triple=m.u32(r+0x28)?==0;
         for o in [0x1c,0x20,0x24] {
             let cb=m.u32(r+o)?;
+            literal_triple &= cb!=0;
             if cb!=0 {
                 let code=m.u32(cb)?;
                 unconditional &= m.type_of(cb)? == crate::dc::TYPE_SCRIPT_LAMBDA
@@ -109,14 +114,29 @@ pub(crate) fn message_defs(bytes: &[u8]) -> Result<HashMap<u32, MessageDef>> {
         }
         defs.insert(m.u32(r)?,MessageDef{text:m.u32(r+4)?,duration:m.f32(r+8)?,
             delay:m.f32(r+12)?,period:m.f32(r+16)?,repetitions:m.u32(r+20)? as i32,
-            flags:m.u32(r+24)?,style:m.u32(r+44)?,min_display:m.f32(r+48)?,unconditional});
+            flags:m.u32(r+24)?,style:m.u32(r+44)?,min_display:m.f32(r+48)?,unconditional,
+            literal_triple:literal_triple && unconditional});
     }
     Ok(defs)
 }
+#[derive(Clone, Copy)]
+struct Overlay {
+    id: u32,
+    text: u32,
+    overridden: bool,
+    alpha: f32,
+}
+
+fn overlay_tick(game: f64) -> i64 {
+    (game * 300.).round() as i64
+}
+
 #[derive(Default)]
 pub(crate) struct RegisteredMessages {
     pub defs: HashMap<u32,MessageDef>,
-    overlay: Option<(u32,u32,f64)>, // id, resolved text, gameplay clock
+    overlays: [Option<Overlay>; 8],
+    overlay_starts: [i64; 8],
+    last_overlay_tick: Option<i64>,
     active: Option<(u32,u32,f64,bool)>, // id, resolved text, real clock, latched press
 }
 impl RegisteredMessages {
@@ -125,27 +145,72 @@ impl RegisteredMessages {
         self.active=Some((id,if text!=0{text}else{def.text},now,false));
         true
     }
-    pub fn show_overlay(&mut self,id:u32,text:u32,game:f64)->bool {
-        let Some(&def)=self.defs.get(&id).filter(|d|d.cover_overlay(id)) else{return false;};
-        self.overlay=Some((id,if text==0{def.text}else{text},game));
+    pub fn show_overlay(&mut self, id: u32, text: u32, game: f64) -> bool {
+        let Some(&def) = self.defs.get(&id).filter(|d| d.gameplay_overlay(id)) else {
+            return false;
+        };
+        let now = overlay_tick(game);
+        self.last_overlay_tick.get_or_insert(now);
+        // D45C4 only keeps +2c (opacity) if the same non-overridden row
+        // was at the front. D2E18 compacts the pointers, NOT the clocks;
+        // then nulls duplicates and shifts both eight-slot arrays right.
+        let alpha = self.overlays[0].filter(|o| o.id == id && !o.overridden)
+            .map_or(0., |o| o.alpha);
+        let mut to = 0;
+        for from in 0..self.overlays.len() {
+            if let Some(row) = self.overlays[from].take() {
+                self.overlays[to] = (row.id != id).then_some(row);
+                to += 1;
+            }
+        }
+        self.overlays.rotate_right(1);
+        self.overlay_starts.rotate_right(1);
+        self.overlays[0] = Some(Overlay {
+            id, alpha, overridden: text != 0, text: if text == 0 { def.text } else { text },
+        });
+        self.overlay_starts[0] = now;
         true
     }
-    pub fn visible_overlay(&self,game:f64,hints:bool,difficulty:u32)->Option<(u32,u8)> {
-        let (id,text,at)=self.overlay?;
-        let def=self.defs.get(&id)?;
-        // D1AF0, single-player: flags&4 requires profile+1DEC !=0 and
-        // sub_57040()!=4. A settings change hides a live row, not its timer.
-        if def.flags&4!=0 && (!hints || difficulty==4){return None;}
-        let age=game-at;
-        let duration=f64::from(def.duration);
-        if age<0. || (duration>0. && age>=duration){return None;}
-        Some((text,(age*4.*255.).clamp(0.,255.) as u8))
+    /// Single-player, source-free messages only. D1AF0 expires the whole
+    /// queue in game time. D0448's +125 gate advances the first eligible
+    /// card's alpha only. A suppressed frame still consumes elapsed time.
+    pub fn update_overlays(&mut self, game: f64, profile: Option<(bool, u32)>) -> Option<(u32,u8)> {
+        let now = overlay_tick(game);
+        let delta = now.saturating_sub(self.last_overlay_tick.replace(now).unwrap_or(now)).max(0);
+        let mut result = None;
+        for (slot, &start) in self.overlays.iter_mut().zip(&self.overlay_starts) {
+            let Some(row) = slot.as_mut() else { continue };
+            let Some(def) = self.defs.get(&row.id) else { continue };
+            let age = now.saturating_sub(start);
+            if def.duration > 0. && age >= overlay_tick(f64::from(def.duration)) {
+                *slot = None;
+                continue;
+            }
+            let Some((hints, difficulty)) = profile else { continue };
+            if result.is_some() || age < 0 || (def.flags & 4 != 0 && (!hints || difficulty == 4)) {
+                continue;
+            }
+            row.alpha = (row.alpha + delta as f32 * (1. / 75.)).min(1.);
+            result = Some((row.text, (row.alpha * 255.) as u8));
+        }
+        result
+    }
+    #[cfg(test)]
+    pub fn visible_overlay(&mut self, game: f64, hints: bool, difficulty: u32) -> Option<(u32,u8)> {
+        self.update_overlays(game, Some((hints, difficulty)))
     }
     pub fn hide(&mut self,id:u32) {
-        if self.overlay.is_some_and(|row|row.0==id){self.overlay=None;}
+        for slot in &mut self.overlays {
+            if slot.is_some_and(|row| row.id == id) { *slot = None; }
+        }
         if self.active.is_some_and(|c|c.0==id){self.active=None;}
     }
-    pub fn clear(&mut self){self.active=None;self.overlay=None;}
+    pub fn clear(&mut self) {
+        self.active = None;
+        self.overlays.fill(None);
+        self.overlay_starts.fill(0);
+        self.last_overlay_tick = None;
+    }
     pub fn visible(&self,real:f64)->Option<(u32,u8)> {
         let (_,text,at,_)=self.active?;
         // D0448 adds frame_delta_300Hz * 1/75 to alpha. RGB is E0E0E0.
@@ -160,6 +225,69 @@ impl RegisteredMessages {
         *latched |= pressed & button != 0;
         if *latched && real-*at>=f64::from(self.defs[id].min_display){self.active=None;}
         true
+    }
+}
+
+#[cfg(test)]
+mod overlay_tests {
+    use super::*;
+
+    fn hint() -> MessageDef {
+        MessageDef {
+            text: 1, flags: 4, duration: 4., delay: 0., period: 0., repetitions: -1,
+            style: 0x22, min_display: -1., unconditional: true, literal_triple: true,
+        }
+    }
+
+    #[test]
+    fn bounded_pointer_order_and_slot_clocks_match_registration_probe() {
+        let mut rows = RegisteredMessages::default();
+        for id in 1..=9 {
+            rows.defs.insert(id, hint());
+        }
+        for (tick, n) in [0,1,2,1,3,4,5,6,7,8].into_iter().enumerate() {
+            let now = (4000 + tick) as f64 / 300.;
+            assert!(rows.show_overlay(n+1, 0, now));
+            let order = rows.overlays.map(|row| row.map_or(-1, |r| r.id as i32 - 1));
+            match tick {
+                3 => assert_eq!(order, [1,2,-1,0,-1,-1,-1,-1]),
+                4 => {
+                    assert_eq!(order, [3,1,2,0,-1,-1,-1,-1]);
+                    assert_eq!(rows.overlay_starts, [4004,4003,4002,4001,4000,0,0,0]);
+                }
+                9 => assert_eq!(order, [8,7,6,5,4,3,1,2]),
+                _ => {}
+            }
+        }
+        rows.clear();
+        assert_eq!(rows.update_overlays(100., Some((true, 2))), None);
+    }
+
+    #[test]
+    fn restricted_profile_rejects_near_matches_and_keeps_hidden_time_separate() {
+        let mut rows = RegisteredMessages::default();
+        for bad in [
+            MessageDef { literal_triple: false, ..hint() },
+            MessageDef { unconditional: false, ..hint() },
+            MessageDef { flags: 0, ..hint() },
+            MessageDef { duration: 0., ..hint() },
+            MessageDef { period: 1., ..hint() },
+            MessageDef { style: 0x24, ..hint() },
+        ] {
+            rows.defs.insert(1, bad);
+            assert!(!rows.show_overlay(1, 0, 0.));
+        }
+        rows.defs.insert(1, hint());
+        assert!(rows.show_overlay(1, 0, 0.));
+        assert_eq!(rows.update_overlays(1., None), None);
+        assert_eq!(rows.visible_overlay(1. + 1./300., true, 2), Some((1, 3)));
+        assert_eq!(rows.visible_overlay(1.25, true, 2), Some((1, 255)));
+        assert!(rows.show_overlay(1, 123, 1.25));
+        assert_eq!(rows.visible_overlay(1.25, true, 2), Some((123, 255)));
+        assert!(rows.show_overlay(1, 0, 1.25));
+        assert_eq!(rows.visible_overlay(1.25, true, 2), Some((1, 0)));
+        assert_eq!(rows.update_overlays(5.25, None), None);
+        assert!(rows.overlays.iter().all(Option::is_none));
     }
 }
 

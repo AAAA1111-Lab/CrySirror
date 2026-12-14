@@ -32,6 +32,7 @@ pub mod geometry;
 pub mod hud;
 pub mod menu;
 mod menu_font;
+mod subtitles;
 pub mod mesh;
 pub mod nav;
 pub mod npc;

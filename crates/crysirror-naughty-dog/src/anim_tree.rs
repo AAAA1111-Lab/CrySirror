@@ -9,7 +9,7 @@
 //!   selector lambda, 0}`; the lambda gets `(node, info, instance)` and
 //!   returns the child to evaluate (`default` or an element of the array);
 //! - `anim-node-animation`: `{clip StringId, ?, ?, phase lambda, ?, clip
-//!   lambda}`; the phase lambda `(node, info, instance, state phase, 0)`
+//!   lambda}`; the phase lambda `(node, info, instance, state phase, key span)`
 //!   returns the phase to sample (look sweeps read it from `info`: the
 //!   NPCs' +144), the clip lambda `(node, info, instance)` a clip
 //!   `StringId` replacing the stored one (`face-reaction`).
@@ -67,6 +67,10 @@ pub struct Graph {
     instance: u32,
     /// Movement-type `StringId` by index.
     pub movement_types: Vec<u32>,
+    /// 63F2EC → 644E54; +80 gates the directed turn out of run.
+    movement_turns: Vec<bool>,
+    /// 6CFB50 reads the selected DC movement row +36 on landing.
+    short_climb_rates: Vec<f32>,
     /// Weapon `StringId` by index.
     pub weapons: Vec<u32>,
     pub(crate) foot_pose: Option<crate::scene::AnklePose>,
@@ -165,15 +169,21 @@ impl Graph {
         let entry = |name: u32| module.entries.iter().find(|(n, _)| *n == name).map(|(_, a)| *a);
         let m = &dc.mem;
         let mut movement_types = Vec::new();
+        let mut movement_turns = Vec::new();
+        let mut short_climb_rates = Vec::new();
         if let Some(table) = entry(MOVEMENT_TYPES) {
             let (array, count) = (m.u32(table)?, m.u32(table + 4)?);
             ensure!(count <= 256, "ND movement-type count");
             movement_types = vec![0; count as usize];
+            movement_turns = vec![false; count as usize];
+            short_climb_rates = vec![1.; count as usize];
             for i in 0..count {
                 let r = array + 0x6c * i;
                 let index = m.u32(r + 0x4c)? as usize;
                 ensure!(index < movement_types.len(), "ND movement-type index");
                 movement_types[index] = m.u32(r + 0x40)?;
+                movement_turns[index] = m.u32(r + 0x50)? != 0;
+                short_climb_rates[index] = (m.f32(r + 36)? * 0.296_735_9).max(1.);
             }
         }
         let mut weapons = Vec::new();
@@ -187,11 +197,19 @@ impl Graph {
         }
         let info = dc.mem.alloc(INFO_BYTES)?;
         let instance = dc.mem.alloc(INSTANCE_BYTES)?;
-        Ok(Self { dc, module: sid(name), info, instance, movement_types, weapons, foot_pose: None })
+        Ok(Self { dc, module: sid(name), info, instance, movement_types, movement_turns, short_climb_rates, weapons, foot_pose: None })
     }
 
     pub fn movement_index(&self, name: u32) -> Option<u32> {
         self.movement_types.iter().position(|s| *s == name).map(|i| i as u32)
+    }
+
+    pub(crate) fn movement_allows_turn(&self, index: u32) -> Option<bool> {
+        self.movement_turns.get(index as usize).copied()
+    }
+
+    pub(crate) fn short_climb_rate(&self, index: u32) -> Option<f32> {
+        self.short_climb_rates.get(index as usize).copied()
     }
 
     pub fn weapon_index(&self, name: u32) -> Option<u32> {
@@ -274,6 +292,14 @@ impl Graph {
         self.call_with(lambda, args, &mut natives)
     }
 
+    /// 2E265C resolves state +44 (or +14), independently of 2E0814's
+    /// leaf bindings. Use the same info/instance as the current node.
+    pub(crate) fn primary_clip(&mut self, state: &crate::anim_state::State) -> Result<u32> {
+        let script = self.dc.mem.u32(state.address + 0x44)?;
+        if script == 0 { return Ok(state.animation); }
+        self.call(script, &[state.address, self.info, self.instance])
+    }
+
     pub(crate) fn state_phase(&mut self, s: &crate::anim_state::State, enter: bool, clips: &std::collections::HashMap<u32, crate::player::ClipInfo>, phase: f32, rate: f32, dt: f32) -> Result<f32> {
         let feet = if enter { self.foot_pose.as_ref().and_then(|p| p.sample()) } else { None };
         let mut natives = TreeNatives { errors: Vec::new(), motion: Some(clips), feet };
@@ -299,7 +325,30 @@ impl Graph {
 
     pub(crate) fn evaluate_layered(&mut self, node:u32, inputs:&Inputs, additive:&dyn Fn(u32)->bool, partial:&dyn Fn(u32)->bool)->Result<Vec<Leaf>> {
         self.set_inputs(inputs)?;
-        self.evaluate_loaded(node, inputs, additive, partial)
+        // Structural queries have no bound CD records.
+        self.evaluate_loaded(node, inputs, additive, partial, &|_| 0.)
+    }
+
+    /// 2E0814 binds a logical leaf through the current animation set.
+    /// 2E01E8 reads that binding, not the state's main clock or the
+    /// number of decoded joint samples. One key spans zero intervals.
+    pub(crate) fn evaluate_bound(
+        &mut self, node: u32, inputs: &Inputs,
+        clips: &std::collections::HashMap<u32, crate::player::ClipInfo>,
+        resolve: &dyn Fn(u32) -> u32,
+    ) -> Result<Vec<Leaf>> {
+        self.set_inputs(inputs)?;
+        let binding = |id| clips.get(&resolve(id));
+        self.evaluate_loaded(node, inputs,
+            &|id| binding(id).is_some_and(|c| c.additive),
+            // 2E0C14 returns an empty joint mask for an unresolved
+            // descriptor. 2E1044 still emits the left decode at w=1
+            // if the right mask doesn't cover it (null pose 0xA0002).
+            // A missing leaf owns no channels; like a sparse overlay it
+            // cannot attenuate a present full base. The presenter skips
+            // its null binding, without inventing an alternate clip.
+            &|id| binding(id).is_none_or(|c| c.partial),
+            &|id| binding(id).map_or(0., |c| c.phase_frames.saturating_sub(1) as f32))
     }
 
     pub(crate) fn set_inputs(&mut self, inputs: &Inputs) -> Result<()> {
@@ -319,9 +368,9 @@ impl Graph {
         Ok(())
     }
 
-    fn evaluate_loaded(&mut self, node: u32, inputs: &Inputs, additive: &dyn Fn(u32) -> bool, partial: &dyn Fn(u32) -> bool) -> Result<Vec<Leaf>> {
+    fn evaluate_loaded(&mut self, node: u32, inputs: &Inputs, additive: &dyn Fn(u32) -> bool, partial: &dyn Fn(u32) -> bool, span: &dyn Fn(u32) -> f32) -> Result<Vec<Leaf>> {
         let mut out = Vec::new();
-        self.node(node, 1., inputs.phase, additive, partial, 0, &mut out)?;
+        self.node(node, 1., inputs.phase, additive, partial, span, 0, &mut out)?;
         let mut merged: Vec<Leaf> = Vec::with_capacity(out.len());
         for l in out {
             match merged.iter_mut().find(|m| m.clip == l.clip && m.additive == l.additive && m.partial == l.partial && m.phase == l.phase) {
@@ -333,7 +382,7 @@ impl Graph {
         Ok(merged)
     }
 
-    fn node(&mut self, node: u32, weight: f32, phase: f32, additive: &dyn Fn(u32) -> bool, partial: &dyn Fn(u32) -> bool, depth: usize, out: &mut Vec<Leaf>) -> Result<()> {
+    fn node(&mut self, node: u32, weight: f32, phase: f32, additive: &dyn Fn(u32) -> bool, partial: &dyn Fn(u32) -> bool, span: &dyn Fn(u32) -> f32, depth: usize, out: &mut Vec<Leaf>) -> Result<()> {
         ensure!(depth <= MAX_DEPTH, "ND anim tree depth");
         if node == 0 || weight <= 1e-4 {
             return Ok(());
@@ -345,13 +394,13 @@ impl Graph {
                 let w = if lambda == 0 { m.f32(node + 0x10)? } else { f32::from_bits(self.call(lambda, &[node, self.info, phase.to_bits(), self.instance])?) };
                 let w = if w.is_finite() { w.clamp(0., 1.) } else { 0. };
                 let mut right_leaves = Vec::new();
-                self.node(right, 1., phase, additive, partial, depth + 1, &mut right_leaves)?;
+                self.node(right, 1., phase, additive, partial, span, depth + 1, &mut right_leaves)?;
                 let delta = !right_leaves.is_empty() && right_leaves.iter().all(|l| additive(l.clip));
                 // A sparse absolute pose applies only to named joint tracks.
                 // At weight one, the rest of the rig still uses the base tree.
                 let sparse = right_leaves.iter().any(|l|l.weight>1e-4) && right_leaves.iter().filter(|l|l.weight>1e-4).all(|l|partial(l.clip) || additive(l.clip));
                 let start = out.len();
-                self.node(left, if delta || sparse { weight } else { weight * (1. - w) }, phase, additive, partial, depth + 1, out)?;
+                self.node(left, if delta || sparse { weight } else { weight * (1. - w) }, phase, additive, partial, span, depth + 1, out)?;
                 if sparse && !delta {
                     attenuate_overlapping_sparse(&mut out[start..], &right_leaves, w);
                 }
@@ -360,12 +409,17 @@ impl Graph {
             TYPE_SELECT => {
                 let (default, lambda) = (m.u32(node)?, m.u32(node + 0xc)?);
                 let target = if lambda == 0 { default } else { self.call(lambda, &[node, self.info, self.instance])? };
-                self.node(if target == 0 { default } else { target }, weight, phase, additive, partial, depth + 1, out)?;
+                self.node(if target == 0 { default } else { target }, weight, phase, additive, partial, span, depth + 1, out)?;
             }
             TYPE_ANIMATION => {
                 let (stored, phase_lambda, clip_lambda) = (m.u32(node)?, m.u32(node + 0xc)?, m.u32(node + 0x14)?);
                 let clip = if clip_lambda == 0 { stored } else { Some(self.call(clip_lambda, &[node, self.info, self.instance])?).filter(|c| *c != 0).unwrap_or(stored) };
-                let phase = if phase_lambda == 0 { None } else { Some(f32::from_bits(self.call(phase_lambda, &[node, self.info, self.instance, phase.to_bits(), 0])?)).filter(|p| p.is_finite()).map(|p| p.clamp(0., 1.)) };
+                let phase = if phase_lambda == 0 { None } else {
+                    // 2E03BC..2E03FC → 2DF794: fifth argument is a float.
+                    let args = [node, self.info, self.instance, phase.to_bits(), span(clip).to_bits()];
+                    let sample = f32::from_bits(self.call(phase_lambda, &args)?);
+                    sample.is_finite().then(|| sample.clamp(0., 1.))
+                };
                 out.push(Leaf { clip, weight, additive: false, partial: partial(clip), phase });
             }
             other => bail!("ND anim node type {other:08x}"),

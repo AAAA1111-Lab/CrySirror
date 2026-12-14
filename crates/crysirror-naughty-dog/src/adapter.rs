@@ -42,6 +42,18 @@ use serde_json::json;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+mod carried;
+mod camera_impact;
+mod gaze;
+mod upper;
+mod locale;
+mod movie_pause;
+mod level_scripts;
+mod rigid_nodes;
+mod short_climb;
+mod paired_contact;
+mod profile_load;
+
 pub const ENGINE_ID: &str = "naughty-dog";
 pub(crate) const MAIN: &str = "PS3_GAME/USRDIR/build/main";
 /// Largest decoded package and base-colour image edge for the viewer.
@@ -189,8 +201,9 @@ fn package_path(mount: &ArchiveMount, name: &str) -> Option<String> {
 enum Load {
     /// A level package of `pak22.psarc`.
     Package(String),
-    /// An art group of `actor27.psarc`, placed at each spawner.
-    Actor(String, Vec<SpawnerRecord>),
+    /// Art group, spawners, and *originating level package*. The same art
+    /// may appear in both an active and a masked level.
+    Actor(String, Vec<SpawnerRecord>, String),
     /// Part of a package's meshes whose model exceeded the host's
     /// per-model limit: `(package, archive path, meshes)`.
     Part(String, String, Vec<crate::mesh::Mesh>),
@@ -234,6 +247,8 @@ struct Player {
     /// The body the player stands on and its transform then: the player
     /// rides its motion (the hanging car).
     platform: Option<(crate::ground::Support, glam::Mat4)>,
+    /// Last standing level Move (545C38). Not a moving platform.
+    level_stance: Option<glam::Vec3>,
     /// The edge held while hanging or climbing.
     grip: Option<Grip>,
     grip_turn: crate::player::GripTurn,
@@ -454,14 +469,27 @@ const ROPE_REACH: f32 = 0.7;
 const ROPE_PUSH: f32 = 2.5;
 const ROPE_DAMPING: f32 = 0.3;
 
+#[derive(Clone, Copy)]
+struct ScriptPair {
+    target: u32,
+    serial: [u64; 2],
+    main: bool,
+}
+
 /// Engine side of the script natives: spawner entities, prints and fades.
 #[derive(Default)]
 struct Stage {
+    japanese_content: bool,
+    // Preloaded sections share their controller, but start on actual
+    // creation in Stage::spawn, not while hidden in the loading queue.
+    ragdoll_loops: HashMap<u32, (String, String)>,
     ground: Ground,
     // Keyed by the rendered entity, not the string-id of a whole outfit.
     accessories:HashMap<u32,(u32,String,crate::gadget::Instance)>,
     accessory_rigs:HashMap<String,crate::gadget::Library>,
     physical_rigs:HashMap<String,crate::character_physics::Library>,
+    // Query-only actor slots must not enable unsupported death controllers.
+    pair_rigs: HashMap<String, crate::character_physics::Library>,
     scripted_deaths:HashMap<u32,crate::character_physics::Death>,
     leg_targets:HashMap<u32,crate::external_legs::Target>,
     leg_surfaces:HashMap<String,Arc<crate::external_legs::Surface>>,
@@ -474,6 +502,8 @@ struct Stage {
     spawners: HashMap<u32, SpawnerRecord>,
     /// Entities of each spawner.
     entities: HashMap<u32, Vec<u32>>,
+    /// Transform-only foreground entities have no model to release.
+    rigid_nodes: Vec<u32>,
     visible: HashSet<u32>,
     levels: HashSet<u32>,
     // The level-manager enable bit, not the presence of a resident package.
@@ -490,6 +520,8 @@ struct Stage {
     camera_rail: Option<crate::camera_rail::Rail>,
     fading_rail: Option<crate::camera_rail::Rail>,
     camera_semi: Option<crate::camera_rail::SemiFixed>,
+    camera_pivot: Option<crate::camera_rail::Pivot>,
+    player_focus: crate::camera_rail::PlayerFocus,
     camera_transition: Option<crate::camera_rail::Transition>,
     /// Owner of an animated absolute shot, distinct from additive camera shake.
     directed_camera: Option<u32>,
@@ -506,6 +538,14 @@ struct Stage {
     player_health: crate::combat::Health,
     player_requests: Vec<crate::ss::player_natives::PlayerRequest>,
     melee_query_stamp:Option<(Option<u32>,u64)>,
+    front_rig_bindings: HashMap<String, ([bool; 4], Option<Arc<crate::paired::FrontReferences>>)>,
+    front_references: HashMap<u32, Arc<crate::paired::FrontReferences>>,
+    front_history: crate::combo::FrontHistory,
+    front_actor_bindings: HashMap<u32, [bool; 4]>,
+    /// 23437C: the receiver owns the active descriptor. The two track
+    /// serials detect interruption even by another instance of a clip.
+    script_pair: Option<ScriptPair>,
+    pair_started: Option<u32>,
     rear_rig_bindings:HashMap<String,[bool;2]>,
     rear_actor_bindings:HashMap<u32,[bool;2]>,
     cover_far_markers:Option<Option<[glam::Vec3;2]>>,
@@ -548,6 +588,7 @@ struct Stage {
     /// Camera animations by name: clip, start, blend-in seconds and the
     /// time a disable began blending it out.
     camera_animations: Vec<CameraAnimation>,
+    camera_impacts: HashMap<u32, camera_impact::Event>,
     /// Current world transforms of spawned objects moved away from their
     /// spawner (script root motion, or a moved parent spawner).
     poses: HashMap<u32, glam::Mat4>,
@@ -609,8 +650,9 @@ struct Stage {
     disabled_aps: HashSet<u32>,
     /// Objects made inert (no collision, no script animation).
     inert: HashSet<u32>,
-    /// Look-at targets by character: target, attach point, blend.
-    look_at: HashMap<u32, (u32, u32, u32)>,
+    /// One head controller per live owner, not per rendered body part.
+    look_at: HashMap<u32, gaze::Controller>,
+    upper: HashMap<u32, upper::Controller>,
     /// Sub-meshes scripts hid, by object.
     hidden_meshes: HashMap<u32, HashSet<u32>>,
     /// Collision layers scripts set, by object.
@@ -647,6 +689,7 @@ struct Stage {
     // A6368 +0xb0: per actively observed Hint, not one flag for the whole HUD.
     hint_look_acknowledged: HashSet<u32>,
     hint_look_events: Vec<(u32,u32)>,
+    patrol_arrivals: Vec<(u32,crate::nav::Terminal)>,
     /// Objects whose edges are not offered (`disable-object-features`).
     featureless: HashSet<u32>,
     /// Water bodies of the loaded packages.
@@ -695,6 +738,7 @@ struct Stage {
     /// The presented camera: eye, unit forward, up, vertical field of
     /// view (degrees) and aspect.
     camera_view: Option<([f32; 3], [f32; 3], [f32; 3], f32)>,
+    ground_view: Option<GroundView>,
     death_camera_through: Option<i64>,
     death_camera: Option<crate::camera_settings::ForcedDeath>,
     follow_profile: Option<(i64, f32, f32)>,
@@ -702,6 +746,8 @@ struct Stage {
     /// (distance, HFOV) are copied from its original authored fields.
     named_follow: Option<(Option<f32>, Option<f32>)>,
     cover_camera_off_until: Option<i64>,
+    in_place_jump_off_until: Option<i64>,
+    shorter_jumps_until: Option<i64>,
     top_ledge_grab_off_until: Option<i64>,
     force_hang_until: Option<i64>,
     // PPU override 0xef851c8d points at the spawner-id field 0xf50510.
@@ -763,7 +809,8 @@ struct CameraAnimation {
     refreshed: f64,
     blend_in: i64,
     blend_out: i64,
-    /// DC requests are clocked. The old non-scripted Shake path is separate.
+    /// Anonymous camera pulses use an independent clock and gain.
+    impact: Option<camera_impact::Pulse>,
     hold: Option<i64>,
     stop: Option<i64>,
 }
@@ -808,6 +855,7 @@ struct CameraClip {
     duration: f32,
     looping: bool,
     samples: Vec<(Option<f32>, glam::Quat, glam::Vec3)>,
+    lens_mask: Vec<f32>,
 }
 
 /// The camera channel of camera clips (`camera-train-wreck.pak`): per
@@ -852,6 +900,61 @@ impl PipeEntry {
     }
 }
 
+/// Relative, non-AP motion at the transition to a directed script.
+/// Keep the *carried actor* from before this tick's controller step.
+/// Do not apply another launch displacement to a post-physics root.
+#[derive(Clone, Copy)]
+struct JumpCarrier {
+    position: glam::Vec3,
+    yaw: f32,
+    seconds: f32,
+    // Only set on a resolved, single-node BasicJump flight.
+    source_time: Option<f32>,
+}
+
+impl JumpCarrier {
+    fn flight_time(state: u32, step: &crate::player::Step) -> Option<f32> {
+        if state != sid("jump-long") || !matches!(step.basic_motion, Some(crate::player::JumpMotion::Flight(_))) {
+            return None;
+        }
+        let [leaf] = step.layers.as_slice() else { return None };
+        (leaf.clip == "jump-long" && !leaf.additive && !leaf.partial && leaf.weight == 1.)
+            .then_some(leaf.time)
+    }
+
+    /// Authored mode-zero, unbound wait-animate (ss-global +27208).
+    /// Do not infer the action of a mirrored clip, a transition stack,
+    /// an attached body, or an outgoing node passing its last key.
+    fn capture(self, stage: &Stage, request: &crate::ss::Animate) -> Option<f32> {
+        let time = self.source_time?;
+        let fade = request.blend_in?;
+        let clip = stage.player_clips.get(&sid("jump-long"))?;
+        (request.exit_mode == 0 && request.waited && request.binding.is_none()
+            && time >= self.seconds && time + fade <= clip.phase_period()
+            && !clip.align.is_empty()).then_some(time)
+    }
+
+    /// 2E4318 → 2D5F04, then 2D6408 → 2D6B60. The predecessor's
+    /// *align* delta has three components. Continue that node under
+    /// the script, not the land controller chosen on the next tick.
+    fn mix(self, clip: &crate::player::ClipInfo, time: f32, weight: f32, script: glam::Mat4)
+        -> Option<(glam::Mat4, crate::player::Layer)>
+    {
+        let (before, ra) = clip.align_at(time - self.seconds);
+        let (after, rb) = clip.align_at(time);
+        if ra != glam::Quat::IDENTITY || rb != glam::Quat::IDENTITY { return None; }
+        let facing = glam::Quat::from_rotation_y(self.yaw);
+        let prior = self.position + facing * (after - before);
+        let (_, turn, at) = script.to_scale_rotation_translation();
+        let mixed = glam::Mat4::from_rotation_translation(
+            facing.slerp(turn.normalize(), weight), prior.lerp(at, weight));
+        Some((mixed, crate::player::Layer {
+            clip: clip.name.clone(), time, weight: 1. - weight,
+            additive: false, partial: false, looping: false,
+        }))
+    }
+}
+
 /// 59CC48 / 2E4804 and 2E4D28 update the active head, not all the
 /// nodes fading under it. The old AP follows its own binding; its
 /// reference continues to be sampled by the outgoing shimmy graph.
@@ -878,6 +981,103 @@ impl ShimmyEntry {
     }
 }
 
+/// The outgoing controller can already be mixing several APs.
+/// Track its active primary, not the heaviest remnant of its pose.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum EntryMotion { HangingJump, BracedJump, VerticalFinish, PullUp, HurtWalk }
+
+impl EntryMotion {
+    /// Only admit the verified live stacks at takeover. After that
+    /// their lower layers retire independently during the outer fade.
+    fn capture_grip(state: u32, layers: &[crate::player::Layer]) -> Option<(Self, bool)> {
+        if layers.iter().any(|l| l.partial || l.additive) { return None; }
+        let primary = layers.last()?.clip.as_str();
+        if state == sid("ledge-jump-begin") {
+            match primary {
+                "ledge-jump-up-long" => Some((Self::HangingJump, matches!(layers,
+                    [old, _] if old.clip == "ledge-hang-idle-base"))),
+                "ledge-jump-up-short" => Some((Self::BracedJump, matches!(layers,
+                    [old, idle, _] if old.clip == "climb-up--^idle@mirror"
+                        && idle.clip == "ledge-grab-idle-hurt"))),
+                _ => None,
+            }
+        } else if state == sid("climb-up-rh^idle") && primary == "climb-up--^idle" {
+            Some((Self::VerticalFinish, matches!(layers, [old, _] if old.clip == "climb-up")))
+        } else if state == sid("ledge-climb-up") && primary == "ledge-hang-idle^chest-hurt" {
+            Some((Self::PullUp, layers.len() == 1))
+        } else { None }
+    }
+
+    fn accepts(self, exit_mode: u32, waited: bool, bound: bool) -> bool {
+        // ss-train-wreck +2E608 uses projection. +39E88 and +38714
+        // use an ordinary bound frame. +1F9CC is a nonwaiting action
+        // on the unparented world locator. No duration overrides.
+        match self {
+            // +22E74 is an ordinary bound frame, also mode zero.
+            Self::HangingJump | Self::HurtWalk => exit_mode == 0 && waited && bound,
+            Self::BracedJump | Self::PullUp => exit_mode == 2 && waited && bound,
+            Self::VerticalFinish => exit_mode == 2 && !waited && !bound,
+        }
+    }
+}
+
+/// Frozen for this tick only, before either camera/regions or final
+/// presentation applies the directed action.
+#[derive(Clone, Copy)]
+struct EntrySample {
+    position: glam::Vec3,
+    yaw: f32,
+    motion: EntryMotion,
+    eligible: bool,
+}
+
+impl EntrySample {
+    /// Original +9188 has no AP. Only the resolved translation-only
+    /// walk contributes the relative align delta (2E4318 → 2D5F04).
+    /// The spine and lean overlays are not co-owners. Do not guess an
+    /// unwrapped sample or mix an unresolved transition's base leaves.
+    fn walk_step(state: u32, layers: &[crate::player::Layer], root: &crate::player::Root,
+        seconds: f32) -> Option<glam::Vec3>
+    {
+        if state != sid("run") || root.ap.is_some() || root.clip != "walk-hurt-long" {
+            return None;
+        }
+        let mut full = layers.iter().filter(|l| !l.additive && !l.partial);
+        let base = full.next()?;
+        if full.next().is_some() || base.clip != root.clip || base.time < seconds
+            || root.before.1 != glam::Quat::IDENTITY || root.align.1 != glam::Quat::IDENTITY {
+            return None;
+        }
+        Some(root.align.0 - root.before.0)
+    }
+
+    /// 52AE9C → 2D6B60: apply the old node to the carried actor (not
+    /// the result of advancing by mean speed), then mix the new AP.
+    fn walking(actor: [f32; 3], yaw: f32, delta: glam::Vec3, eligible: bool) -> Self {
+        Self {
+            position: glam::Vec3::from_array(actor) + glam::Quat::from_rotation_y(yaw) * delta,
+            yaw, motion: EntryMotion::HurtWalk, eligible,
+        }
+    }
+}
+
+/// 2E4318: a retiring, unlocated run keeps its own clip clock. The
+/// time consumed by the controller is shared by camera and presentation.
+#[derive(Clone, Copy, Debug)]
+struct RetiringRun {
+    start: f32,
+    sampled: f32,
+}
+
+/// Only set on the hero for verified SP transitions.
+#[derive(Clone, Copy)]
+enum FrontMotion {
+    Intro(glam::Mat4, f32, Option<RetiringRun>),
+    Sync { phase: f32, queued: bool },
+    Follow,
+    Finish { marker: f32, consumed: bool },
+}
+
 /// A clip a script plays on an object (`animate`). The clip is found and
 /// decoded by the adapter after the script tick; until then it reports
 /// phase 0.
@@ -886,6 +1086,9 @@ struct ScriptAnimation {
     serial:u64,
     clip: u32,
     options: crate::ss::Animate,
+    /// SimpleActor 2DCD40 advances the entry fade in controller seconds,
+    /// independently of the signed clip clock, even on a paused key.
+    simple_fade_start: Option<f64>,
     start: f64,
     /// Seconds, once the clip is loaded.
     duration: Option<f32>,
@@ -905,7 +1108,13 @@ struct ScriptAnimation {
     simple_bank: Option<(u32, u32)>,
     /// A replaced SimpleActor AP is sampled but owns no script events.
     outgoing_simple: Option<Box<ScriptAnimation>>,
+    /// Stationary outgoing world root and motion interval for the
+    /// verified 5D32A8 intro only. Not a generic scripted crossfade.
+    front_motion: Option<FrontMotion>,
+    outgoing_front: Option<Box<ScriptAnimation>>,
     pipe_entry: Option<PipeEntry>,
+    jump_entry: Option<f32>,
+    controller_entry: Option<EntryMotion>,
     shimmy_entry: Option<Box<ShimmyEntry>>,
     /// Player mode 2 queries joints at the live release phase. Only these
     /// requests retain the unskinned pose library for the query.
@@ -929,10 +1138,10 @@ impl CameraClip {
     fn read(loaded: &crate::mesh::Loaded, at: usize, fps: f32) -> Option<Self> {
         // Scale.x is the film lens. A constant 35mm lens lives in the
         // header even if only rotation/translation vary (components=6).
-        let samples: Vec<_> = crate::anim::raw_transforms(loaded,at,CAMERA_CHANNEL)?.into_iter()
-            .map(|(t,r,s)|(Some(s.x).filter(|x|x.is_finite() && *x>0.),r,t)).collect();
+        let (samples,lens_mask): (Vec<_>,Vec<_>) = crate::anim::raw_transforms(loaded,at,CAMERA_CHANNEL)?.into_iter()
+            .map(|(t,r,s)|((Some(s.x).filter(|x|x.is_finite() && *x>0.),r,t),s.y)).unzip();
         (!samples.is_empty()).then_some(Self {
-            fps, samples,
+            fps, samples, lens_mask,
             duration: crate::anim::duration(loaded, at).ok()?,
             looping: crate::anim::looping(loaded, at).ok()?,
         })
@@ -969,6 +1178,11 @@ fn supported_npc_step(before:glam::Vec3,wanted:glam::Vec3,hit_y:f32)->glam::Vec3
     let towards=glam::vec3(wanted.x,hit_y,wanted.z)-before;
     let length=towards.length();
     if length<=f32::EPSILON {before} else { before+towards*(before.distance(wanted)/length).min(1.) }
+}
+
+fn trace_npc_visual(id: u32) -> bool {
+    static TRACE: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
+    *TRACE.get_or_init(|| std::env::var("ND_TRACE_NPC_VISUAL").ok().map(|v| sid(&v))) == Some(id)
 }
 
 fn trace_passenger(id: u32) -> bool {
@@ -1048,6 +1262,7 @@ impl ScriptAnimation {
     // Do not let a resumed clip restart at zero or extend a script wait.
     fn begin_playback(&mut self, now: f64, seconds: f32) {
         self.start = now;
+        if self.simple_fade_start.is_some() { self.simple_fade_start = Some(now); }
         self.duration = Some(seconds);
         self.base = self.options.start_phase * seconds;
     }
@@ -1055,13 +1270,16 @@ impl ScriptAnimation {
     /// Motion and rig must use the same envelope for the unit-rate
     /// full-body action. ScriptController +12 (7C19B0, 7C0A30) releases at
     /// 1 - blend_out/duration, not at the last key of an outgoing action.
-    fn blend(&self, elapsed: f32, t: f32, d: f32, terminal: bool) -> (f32, bool) {
-        let bin = self.options.blend_in.unwrap_or(SCRIPT_BLEND);
-        let bout = self.options.blend_out.unwrap_or(SCRIPT_BLEND);
-        let played = elapsed - self.options.start_phase * d;
+    fn blend(&self, now: f64, t: f32, d: f32, terminal: bool) -> (f32, bool) {
+        let default = if self.simple_fade_start.is_some() { 0. } else { SCRIPT_BLEND };
+        let bin = self.options.blend_in.unwrap_or(default);
+        let bout = self.options.blend_out.unwrap_or(default);
+        let played = self.simple_fade_start.map_or_else(
+            || self.elapsed(now) - self.options.start_phase * d, |start| (now - start) as f32);
         let w_in = if bin > 0. { played / bin } else { 1. };
-        let leaving = !terminal && !self.looping && bout > 0. && d - t <= bout;
-        let w_out = if leaving { (d - t) / bout } else { 1. };
+        let left = if self.speed < 0. { t } else { d - t };
+        let leaving = !terminal && !self.looping && bout > 0. && left <= bout;
+        let w_out = if leaving { left / bout } else { 1. };
         (w_in.min(w_out).clamp(0., 1.), leaving)
     }
 
@@ -1071,7 +1289,7 @@ impl ScriptAnimation {
         !self.failed && self.duration.is_none_or(|duration| {
             let elapsed = self.elapsed(now);
             self.sample_time(elapsed, duration)
-                .is_some_and(|t| !self.blend(elapsed, t, duration, false).1)
+                .is_some_and(|t| !self.blend(now, t, duration, false).1)
         })
     }
 
@@ -1113,7 +1331,7 @@ impl ScriptAnimation {
         let out = self.options.blend_out?;
         let elapsed = self.elapsed(now);
         let t = self.sample_time(elapsed, d)?;
-        if !self.blend(elapsed, t, d, false).1 { return None; }
+        if !self.blend(now, t, d, false).1 { return None; }
         *consumed = Some(self.serial);
         // Fraction of the current step since the phase-zero idle request.
         // This is the same clock used by the complementary pose weight.
@@ -1150,10 +1368,61 @@ impl ScriptAnimation {
         Some((old, t, x * x * (3. - 2. * x)))
     }
 
+    // 5D258C → 68D404 → 4FCE28 passes curve 1 on the hero.
+    // 5D3BE4 → 5CAD1C → 68DFC0 → 2CF338 passes curve 2 for the NPC.
+    // Keep the previous node ticking in its own frame, never an idle
+    // controller posing under a still-active pair.
+    fn front_entry_node(&self, now: f64) -> Option<(&Self, f32, f32)> {
+        let old = self.outgoing_front.as_deref()?;
+        let x = self.elapsed(now).max(0.) / self.options.blend_in?;
+        if x >= 1. { return None; }
+        let t = old.sample_time(old.elapsed(now), old.duration?)?;
+        let w = if self.front_motion.is_some() { x } else { x*x*(3. - 2.*x) };
+        Some((old, t, w))
+    }
+
+    // 2D6408 dispatches the outgoing node to 2D5F04 (unlocated),
+    // not 2D60F8. Apply its local align delta to the last mixed actor,
+    // once per clock update. E5A28 below then mixes with the located node.
+    fn advance_run_intro(&mut self, now: f64, clip: &crate::player::ClipInfo, position: [f32; 3], yaw: f32) {
+        let elapsed = self.elapsed(now);
+        let Some(FrontMotion::Intro(world, fade, Some(run))) = &mut self.front_motion else { return };
+        if elapsed <= run.sampled || elapsed >= *fade { return; }
+        let before = clip.align_at(run.start + run.sampled).0;
+        let after = clip.align_at(run.start + elapsed).0;
+        let facing = glam::Quat::from_rotation_y(yaw);
+        *world = glam::Mat4::from_rotation_translation(
+            facing, glam::Vec3::from_array(position) + facing * (after - before));
+        run.sampled = elapsed;
+    }
+
     fn presented_root(&self, now: f64, seconds: f32) -> Option<glam::Mat4> {
         let next = self.world_root(seconds)?;
-        let Some((old, t, weight)) = self.simple_entry(now) else { return Some(next) };
-        let prev = old.world_root(t)?;
+        // 2D6408 projects each node before E5A28 mixes world roots.
+        // fight-combo-state (429D344E) has flags 0x200004: no 0x40.
+        // Do not apply this projection to the receiver or scripted APs.
+        let next = if self.front_motion.is_some() {
+            let (_, q, p) = next.to_scale_rotation_translation();
+            let yaw = glam::Quat::from_xyzw(0., q.y, 0., q.w);
+            if yaw.length_squared() > 0. {
+                glam::Mat4::from_rotation_translation(yaw.normalize(), p)
+            } else { next }
+        } else { next };
+        let (prev, weight) = if let Some(FrontMotion::Intro(previous, duration, _)) = self.front_motion {
+            // 5D3310 -> 68BF70 -> 4FD72C -> 4FCE28 -> 2E7C38:
+            // Curve 1: mix world roots. move^idle2 is stationary;
+            // move advances before both the camera and render reads.
+            if seconds >= duration { return Some(next); }
+            (previous, (seconds / duration).max(0.))
+        } else if let Some((old, t, weight)) = self.front_entry_node(now) {
+            (old.presented_root(now, t)?, weight)
+        } else {
+            let (old, t, weight) = match self.simple_entry(now) {
+                Some(entry) => entry,
+                None => return Some(next),
+            };
+            (old.world_root(t)?, weight)
+        };
         if weight == 0. { return Some(prev); }
         let (_, q0, p0) = prev.to_scale_rotation_translation();
         let (_, q1, p1) = next.to_scale_rotation_translation();
@@ -1168,7 +1437,7 @@ impl ScriptAnimation {
     fn entry_blend(&self, now: f64) -> Option<(f32, f32)> {
         let elapsed = self.elapsed(now);
         if self.speed != 1. || elapsed >= self.options.blend_in? || self.traversal_release.is_some() { return None; }
-        let (weight, leaving) = self.blend(elapsed, elapsed, self.duration?, false);
+        let (weight, leaving) = self.blend(now, elapsed, self.duration?, false);
         (!leaving).then_some((elapsed, weight))
     }
 
@@ -1176,6 +1445,29 @@ impl ScriptAnimation {
         let entry = self.pipe_entry.as_ref()?;
         let (elapsed, weight) = self.entry_blend(stage.now)?;
         entry.sample(stage, elapsed, weight, script)
+    }
+
+    fn entering_jump_script(&self, stage: &Stage, carrier: Option<JumpCarrier>, script: glam::Mat4)
+        -> Option<(glam::Mat4, crate::player::Layer)>
+    {
+        let start = self.jump_entry?;
+        let (elapsed, weight) = self.entry_blend(stage.now)?;
+        carrier?.mix(stage.player_clips.get(&sid("jump-long"))?, start + elapsed, weight, script)
+    }
+
+    /// 67000C clears pending requests, not an active transition.
+    /// 2E2A5C → 2E5010 → 2D6408 composites the new AP over the
+    /// entire still-changing previous result. Do not restart that
+    /// transition, choose one of its leaves or blend twice.
+    fn entering_controller_script(&self, now: f64, live: Option<EntrySample>, script: glam::Mat4) -> Option<glam::Mat4> {
+        let live = live?;
+        if self.controller_entry? != live.motion { return None; }
+        let (_, weight) = self.entry_blend(now)?;
+        let (_, rotation, target) = script.to_scale_rotation_translation();
+        Some(glam::Mat4::from_rotation_translation(
+            glam::Quat::from_rotation_y(live.yaw).slerp(rotation.normalize(), weight),
+            live.position.lerp(target, weight),
+        ))
     }
 
     fn entering_shimmy_script(&self, stage: &Stage, player: Option<&Player>, script: glam::Mat4)
@@ -1196,7 +1488,11 @@ impl ScriptAnimation {
     fn directed_player_root(&self, now: f64, target: [f32; 3], yaw: f32) -> Option<glam::Mat4> {
         if self.failed || self.options.locator.is_none() { return None; }
         let duration=self.duration?;
-        let script = self.world_root(self.sample_time(self.elapsed(now),duration).unwrap_or(duration))?;
+        let time = self.sample_time(self.elapsed(now),duration).unwrap_or_else(|| self.end_key(duration));
+        if matches!(self.front_motion, Some(FrontMotion::Intro(_, _, Some(_)))) {
+            return self.presented_root(now, time);
+        }
+        let script = self.world_root(time)?;
         let Some(w) = self.traversal_outgoing_weight(now) else { return Some(script) };
         // 52AE9C -> 2D6B60 -> 2D6408, both 1074 and 44 take the
         // 2D60F8 branch. Mix the two live AP targets, not velocities.
@@ -1266,16 +1562,27 @@ impl ScriptAnimation {
                 // wrapped phase for sampling, not the entry envelope.
                 let elapsed = self.elapsed(now);
                 self.sample_time(elapsed, d)
-                    .is_some_and(|t| self.blend(elapsed, t, d, false).0 >= 1.)
+                    .is_some_and(|t| self.blend(now, t, d, false).0 >= 1.)
             })
     }
 
-    /// A loop includes its closing key only once at the seam.
+    // 162640 checks direction before notifying a waiter. Holding a key,
+    // even at the forward endpoint, is not a completion. A reverse clip
+    // must leave both the collision and presentation on the first key.
+    fn crossed_end(&self, elapsed: f32, duration: f32) -> bool {
+        duration <= 0. || (self.speed > 0. && elapsed >= duration)
+            || (self.speed < 0. && elapsed <= 0.)
+    }
+
+    fn end_key(&self, duration: f32) -> f32 {
+        if self.speed < 0. { 0. } else { duration }
+    }
+
     fn sample_time(&self, elapsed: f32, duration: f32) -> Option<f32> {
-        if self.looping && duration > 0. {
+        if self.looping && duration > 0. && self.speed != 0. {
             Some(elapsed.rem_euclid(duration))
         } else {
-            (duration > 0. && elapsed < duration).then_some(elapsed.max(0.))
+            (!self.crossed_end(elapsed, duration)).then(|| elapsed.clamp(0., duration))
         }
     }
 
@@ -1288,7 +1595,34 @@ impl ScriptAnimation {
 /// Default blend time of script animations without a blend option.
 const SCRIPT_BLEND: f32 = 0.2;
 
+// BCAS20097 D7D4B8+8 → 63B840. The eight starts (anim-player
+// 8E70..9068) take 63BF10 → 63C074 even with callback +4 clear.
+// They share 546230 → 545F7C and the standing queries, *not* the
+// velocity calculation at 63BC5C. Do not infer other Ground states.
+fn foreground_move_state(state: u32) -> bool {
+    const STATES: [u32; 11] = [
+        sid("run"), sid("run-idle"), sid("idle"),
+        sid("idle-run-f"), sid("idle-run-fr"), sid("idle-run-fl"),
+        sid("idle-run-l"), sid("idle-run-r"), sid("idle-run-b"),
+        sid("idle-run-bl"), sid("idle-run-br"),
+    ];
+    STATES.contains(&state)
+}
+
+// D72798+14 → 525208 → 4FD9E8 also calls 546230 with full
+// standing queries. It is a different owner from 63B840; landing
+// pose names alone (also used by other skills) do not select it.
+fn foreground_body_move(ctl: &crate::player::Controller) -> bool {
+    foreground_move_state(ctl.anim.machine.state) || ctl.anim.ground_landing_active()
+}
+
 impl Stage {
+    fn default_foreground_move(&self, p: &Player, entity: u32) -> bool {
+        p.controls && p.anim.as_ref().is_some_and(foreground_body_move) && !self.collision_layers.keys().any(|name| {
+            self.entities.get(name).is_some_and(|ids| ids.contains(&entity))
+        })
+    }
+
     /// Clear individual actor state, not shared skeletons or clip bindings.
     /// animation_library() caches the asset for the session: a checkpoint
     /// restart reuses it without re-uploading or rerunning add_external().
@@ -1301,6 +1635,8 @@ impl Stage {
         self.script_npcs.clear();
         self.party_spawners.clear();
         self.npc_dead.clear();
+        self.look_at.clear();
+        self.upper.clear();
         self.scripted_deaths.clear();
         self.agents = Default::default();
     }
@@ -1540,6 +1876,9 @@ impl Stage {
         for id in ids {
             self.ops.push(json!({"op": "set_visible", "id": id, "visible": visible}));
         }
+        if !visible && self.npc_dead.contains(&name) && !self.script_npcs.contains(&name) {
+            self.agents.release_contacts(name);
+        }
         if visible { self.visible.insert(name) } else { self.visible.remove(&name) }
     }
     fn light_frame(&self, locator: LightLocator) -> Option<([f32; 3], [f32; 4])> {
@@ -1634,6 +1973,50 @@ impl Stage {
         self.lights = lights;
     }
 
+    fn nearest_cover(&self, point: [f32; 3], threat: Option<[f32; 3]>) -> Option<crate::nav::Cover> {
+        let point = glam::Vec3::from_array(point);
+        self.cover.iter()
+            .filter(|c| threat.is_none_or(|t| (glam::Vec3::from_array(t) - c.position).dot(c.direction) > 0.))
+            .filter(|c| !self.cover_removed.iter().any(|o| World::locator(self, *o).is_some_and(|(p, _)| glam::Vec3::from_array(p).distance(c.position) < 2.)))
+            .min_by(|a, b| a.position.distance_squared(point).total_cmp(&b.position.distance_squared(point)))
+            .copied()
+    }
+
+    /// A proposed autonomous AP still has to pass CoverSkill (271010).
+    /// Preserve legacy proposal/ranking and scripts. We know the current
+    /// zone without a selector only for a single static, unparented cylinder.
+    fn first_sight_cover(&self, who: u32, agent: &crate::npc::Agent, threat: [f32; 3]) -> Option<[f32; 3]> {
+        let c = self.nearest_cover(agent.position, Some(threat))?;
+        if c.position.distance(glam::Vec3::from_array(agent.position)) >= 15. { return None; }
+        let legacy = Some(c.position.to_array());
+        if agent.separate_secondary_zone || agent.config.zone_update_method != 0 || agent.zones[0] != agent.zones[1] {
+            return legacy;
+        }
+        let Some(s) = self.spawners.get(&who) else { return legacy };
+        if s.parent.is_some() || s.process_type != sid("Soldier") { return legacy; }
+        // Only apply to explicitly authored zones, not default infinite space.
+        match World::property(self, who, 0x3ae6_40b8) {
+            Some(m) => {
+                let marker = match m { Property::Str(n) => sid(&n), Property::Sid(id) => id, _ => return legacy };
+                if self.spawners.get(&marker).is_none_or(|m| m.parent.is_some()) { return legacy; }
+            }
+            None if !matches!(World::property(self, who, 0xa28a_0aec), Some(Property::Float(r)) if r > 0.) => return legacy,
+            None => {}
+        }
+        let Some(arch) = self.combat.as_ref().and_then(|data| data.archetypes.get(&agent.archetype)) else { return legacy };
+        if ![sid("light"), sid("medium"), sid("armored"), sid("armor")].contains(&arch.class) { return legacy; }
+        // 2025AC..202658 sets +5924 only when not explicitly configured.
+        let request = match World::property(self, who, 0x7e8c_1423) {
+            None | Some(Property::Float(0.)) => 0.375,
+            Some(Property::Float(r)) if r > 0. && r.is_finite() => r,
+            _ => return legacy,
+        };
+        // 2710DC -> 192B94 uses nav+124 BEFORE 1B5510 -> 254B98.
+        // Do not test raw p0, clamp it to the zone, or invent another AP.
+        let dest = c.npc_goal(crate::nav::npc_nav_clearance(request, 0.25)?);
+        agent.zones[0].contains(dest).then(|| dest.to_array())
+    }
+
     /// 0x1e34b0 copies these spawn fields; 0x1cf7a8 initializes the two
     /// combat cylinders before the first AI update. World stores absolute
     /// origins; 0x1b2da0 converts those same origins for native storage.
@@ -1684,21 +2067,27 @@ impl Stage {
     /// Conservative supported slice of the native category-1 query. Decline
     /// mixed-target, near-ledge or non-rear states instead of fabricating a
     /// successful candidate from a distance/range approximation alone.
-    fn query_ground_rear(&self)->Option<crate::paired::Choice>{
+    fn query_ground_rear(&self, presented: &[Npc])->Option<crate::paired::Choice>{
         if self.rear_playing.is_some()||self.player_grappled{return None}
         let (position,rotation)=self.player_locator?;
         let hero=glam::Vec3::from_array(position);
         let forward=(glam::Quat::from_array(rotation)*glam::Vec3::Z).with_y(0.).try_normalize()?;
         // 6C5258 -> 6C4620 queries only NPC/allied-NPC layer bits 6+7.
-        // Accept just an unambiguous root inside the 2m sweep. Use the
-        // conservative interior branch, not an assumed Havok body shape.
+        // Keep the single-root shortcut for the established script path.
+        // Resolve mixed physical queries only with actual character shapes.
         let mut possible=self.agents.agents.iter().filter(|(id,a)|{
             if self.npc(**id)!=Some(false) || a.defunct{return false}
             let d=(glam::Vec3::from_array(a.position)-hero).with_y(0.);
             (d-forward*d.dot(forward).clamp(0.,1.)).length_squared()<=4.
         });
-        let (&id,agent)=possible.next()?;
-        if possible.next().is_some()||agent.ignored||agent.grappled
+        let (&first,_) = possible.next()?;
+        let id = if let Some((&second,_)) = possible.next() {
+            if presented.is_empty() { return None; }
+            let actors = [first,second].into_iter().chain(possible.map(|(&name,_)|name));
+            paired_contact::first(self,presented,actors,hero,forward)?
+        } else { first };
+        let agent = self.agents.get(id)?;
+        if agent.ignored||agent.grappled
             || crate::npc::default_relation_to_player(agent.faction)!=Some(2){return None}
         let target=glam::Vec3::from_array(agent.position);let d=target-hero;
         if d.with_y(0.).length_squared()>4.{return None}
@@ -1709,11 +2098,240 @@ impl Stage {
             || !self.ground.sphere_cast(b.0,b.1,b.2).ok()?.is_some_and(|h|h.normal[1]>0.){return None}
         Some(crate::paired::Choice{actor:id,row,frame})
     }
+    // 5DB0D8 installs the descriptor; +BC admits the notification for
+    // every row supported here. 5F675C changing 1 -> 2 is NOT a new start.
+    fn own_player_pair(&mut self, target: u32, main: bool) {
+        let serial = [self.animation_token(sid("player")), self.animation_token(target)];
+        self.script_pair = Some(ScriptPair { target, serial, main });
+        if !main {
+            self.pair_started = Some(target);
+        }
+    }
+
+    // Normal, grounded, neutral input against a healthy unarmed guard.
+    // Only fix the shared locator of a bound SP intro. Contact knowledge
+    // may be 4 even when the independently loaded melee profile is [0,0].
+    fn guard_entry_frame(&self, target: u32, hero: [f32; 3], strike: crate::combo::Strike)
+        -> Option<([f32; 3], [f32; 4])>
+    {
+        let npc = self.agents.get(target)?;
+        if self.npc(target) != Some(false) || npc.defunct || npc.ignored || npc.grappled
+            || self.player_low_edge.is_some() || npc.order.is_some()
+            || npc.archetype != sid("security-guard-fists")
+            || crate::npc::default_relation_to_player(npc.faction) != Some(2) { return None; }
+        let arch = self.combat.as_ref()?.archetypes.get(&npc.archetype)?;
+        if arch.melee_profile != Some([0, 0]) || arch.weapon_skill != 0
+            || arch.health == 0 || npc.hit_points != arch.health as f32 || npc.health != 1. { return None; }
+        crate::paired::front_frame(glam::Vec3::from_array(hero), glam::Vec3::from_array(npc.position),
+            npc.yaw, *self.front_actor_bindings.get(&target)?, [strike.hero, strike.npc])
+    }
+
+    fn begin_combo_clips(&mut self, target: u32, stage: usize, strike: crate::combo::Strike, options: &crate::ss::Animate) {
+        let hero = self.animate(sid("player"), strike.hero, options);
+        let receiver = strike.npc != 0 && self.animate(target, strike.npc, options);
+        // The existing combo adapter chooses the intro. Only bridge an
+        // actual bound, registered pair here; this does not select the row
+        // or synthesize its damage, target, or timing.
+        if hero && receiver && stage == 0 && self.npc(target) == Some(false)
+            && self.front_actor_bindings.get(&target).is_some_and(|&ready|
+                crate::paired::front_entry(ready, [strike.hero, strike.npc]))
+        {
+            self.own_player_pair(target, false);
+        }
+    }
+
+    // A registered intro has its own receiver-side points update.
+    // A failed, interrupted or unrelated attack must not borrow it.
+    fn guard_intro_owns(&self, target: u32) -> bool {
+        let id = sid("player");
+        self.script_pair.is_some_and(|pair| pair.target == target && !pair.main
+            && pair.serial == [self.animation_token(id), self.animation_token(target)])
+            && self.animations.get(&id).is_some_and(|h| !h.failed
+                && matches!(h.front_motion, Some(FrontMotion::Intro(..))))
+            && self.animations.get(&target).is_some_and(|n| !n.failed)
+    }
+
+    // 5CA984 → 690A10 / 5D1E60. The intro clock is the hero's, not
+    // the NPC's or PRESS_AFTER. Switch both owners on the first tick
+    // at phase one; 5D4168 retains the frame and 5D2AB4 resets phase.
+    fn advance_guard_sync(&mut self, combo: &crate::combo::Combo, state: &mut crate::combo::ComboState) {
+        let Some(mut pair) = self.script_pair else { return };
+        let id = sid("player");
+        let target = pair.target;
+        if state.stage != 0 || state.target != target || pair.main
+            || self.npc(target) != Some(false) || !self.entities.contains_key(&target)
+            || self.agents.get(target).is_none_or(|n| n.defunct || n.health <= 0.)
+        { return; }
+        let (Some(h), Some(n)) = (self.animations.get(&id), self.animations.get(&target)) else { return };
+        if pair.serial != [h.serial, n.serial] || h.failed || n.failed || h.looping
+            || !matches!(h.front_motion, Some(FrontMotion::Intro(..)))
+            || !h.duration.is_some_and(|d| d > 0. && h.elapsed(self.now) >= d)
+            || h.options.locator.is_none() || h.options.locator != n.options.locator
+        { return; }
+        let Some(next) = combo.following_intro(crate::combo::Strike { hero: h.clip, npc: n.clip }) else { return };
+        if !self.front_actor_bindings.get(&target).is_some_and(|&bound|
+            crate::paired::front_sync(bound, [h.clip, n.clip, next.hero, next.npc]))
+        { return; }
+        let mut hero = h.options.clone();
+        let mut npc = n.options.clone();
+        hero.blend_in = Some(0.);
+        npc.blend_in = Some(0.); // 5D3B68: stage 2
+        // Both objects were checked above. Do not send a second start
+        // notification, consume another input, or fabricate a second hit.
+        self.animate(id, next.hero, &hero);
+        self.animate(target, next.npc, &npc);
+        self.animations.get_mut(&id).unwrap().front_motion = Some(FrontMotion::Sync { phase: 0., queued: false });
+        pair.serial = [self.animation_token(id), self.animation_token(target)];
+        self.script_pair = Some(pair);
+        state.stage = 1;
+        self.apply_guard_points(target);
+        if std::env::var_os("ND_TRACE_GROUND_PAIR").is_some() {
+            eprintln!("nd-open-sync t={:.3} target={target:08x} clips={:08x}/{:08x} frame={:?}",
+                self.now, next.hero, next.npc, hero.locator);
+        }
+    }
+
+    fn apply_guard_points(&mut self, target: u32) {
+        // 5D3C40 → 5D4D98 → NPC+234 (1BD550) → 1B12E4 → A297C.
+        // The original directly updates health here. No generic hit
+        // reaction or second script Attack replaces the paired motion.
+        if let Some(agent) = self.agents.get_mut(target) && agent.can_be_hit {
+            let before = agent.hit_points;
+            let deduction = crate::paired::front_sync_deduction(before);
+            if deduction > 0. { agent.damage_points(deduction); }
+            if std::env::var_os("ND_TRACE_GROUND_PAIR").is_some() {
+                eprintln!("nd-open-points t={:.3} target={target:08x} before={before} after={}",
+                    self.now, agent.hit_points);
+            }
+        }
+    }
+
+    fn guard_finish_owner(&self, state: &crate::combo::ComboState) -> Option<(ScriptPair, f32)> {
+        let pair = self.script_pair?;
+        let target = pair.target;
+        if pair.main || state.stage != 3 || target != state.target || self.npc(target) != Some(false)
+            || !self.entities.contains_key(&target)
+            || self.agents.get(target).is_none_or(|n| n.defunct || n.health <= 0.)
+        { return None; }
+        let hero = self.animations.get(&sid("player"))?;
+        let npc = self.animations.get(&target)?;
+        let Some(FrontMotion::Finish { marker, consumed: false }) = hero.front_motion else { return None };
+        (pair.serial == [hero.serial, npc.serial] && !hero.failed && !npc.failed && !hero.looping
+            && hero.options.locator.is_some() && hero.options.locator == npc.options.locator)
+            .then_some((pair, marker))
+    }
+
+    // D750A8 stage 3: 5D3768 consumes the new receiver without the
+    // stage 2/4 payment. The hero clock 5D1E60 calls +FC (5D77A4)
+    // once eligible at row +2C / 30; +234 is the same points path
+    // as the existing rear action. No generic hit animation here.
+    fn consume_guard_finish(&mut self, state: &crate::combo::ComboState) {
+        let Some((pair, marker)) = self.guard_finish_owner(state) else { return };
+        let h = self.animations.get_mut(&sid("player")).unwrap();
+        let Some(duration) = h.duration.filter(|d| *d > 0.) else { return };
+        if (h.elapsed(self.now) / duration) * duration < marker { return; }
+        h.front_motion = Some(FrontMotion::Finish { marker, consumed: true });
+        let target = pair.target;
+        let Some(npc) = self.agents.get_mut(target).filter(|a| a.can_be_hit) else { return };
+        let before = npc.hit_points;
+        let after = crate::paired::contact_health(before, npc.can_die);
+        npc.set_points(after);
+        if after == 0. && self.npc_die(target) { self.rear_terminal.insert(target, pair.serial[1]); }
+        if std::env::var_os("ND_TRACE_GROUND_PAIR").is_some() {
+            eprintln!("nd-open-finish t={:.3} target={target:08x} marker={marker:.6} before={before} after={after}", self.now);
+        }
+    }
+
+    fn guard_follow_owner(&self, link: &crate::combo::FrontLink, state: &crate::combo::ComboState)
+        -> Option<(ScriptPair, f32, f32, bool)>
+    {
+        let pair = self.script_pair?;
+        let target = pair.target;
+        if state.target != target || pair.main
+            || self.npc(target) != Some(false) || !self.entities.contains_key(&target)
+            || !self.front_references.contains_key(&target)
+            || self.agents.get(target).is_none_or(|n| n.defunct || n.health <= 0.)
+        { return None; }
+        let h = self.animations.get(&sid("player"))?;
+        let n = self.animations.get(&target)?;
+        let Some(FrontMotion::Sync { phase, queued }) = h.front_motion else { return None; };
+        let duration = h.duration?;
+        (pair.serial == [h.serial, n.serial] && !h.failed && !n.failed && !h.looping
+            && h.clip == link.from.hero && n.clip == link.from.npc && duration > 0.
+            && h.options.locator.is_some() && h.options.locator == n.options.locator)
+            .then_some((pair, duration, phase, queued))
+    }
+
+    // 5CA984 calls +1A0 BEFORE +74. A rising edge while this pair
+    // owns the button must not also start a freestanding strike.
+    fn guard_follow_button(&mut self, link: &crate::combo::FrontLink, state: &crate::combo::ComboState) -> bool {
+        if self.guard_finish_owner(state).is_some() { return true; }
+        let Some(link) = link.for_stage(state.stage) else { return false };
+        let Some((pair, duration, phase, queued)) = self.guard_follow_owner(link, state) else { return false };
+        let accepted = !queued && link.admits(phase, duration);
+        if accepted {
+            self.animations.get_mut(&sid("player")).unwrap().front_motion =
+                Some(FrontMotion::Sync { phase, queued: true });
+        }
+        if std::env::var_os("ND_TRACE_GROUND_PAIR").is_some() {
+            eprintln!("nd-open-buffer t={:.3} target={:08x} previous={phase:.6} accepted={accepted}", self.now, pair.target);
+        }
+        true
+    }
+
+    // +1CC 5D1E60 consumes the new phase. The selected pair enters
+    // guest stage 4 (host index 2) or 3 without reacquisition.
+    fn advance_guard_follow(&mut self, link: &crate::combo::FrontLink, state: &mut crate::combo::ComboState) {
+        if state.stage == 3 { self.consume_guard_finish(state); return; }
+        let Some(link) = link.for_stage(state.stage) else { return };
+        let Some((mut pair, duration, _, queued)) = self.guard_follow_owner(link, state) else { return };
+        let id = sid("player");
+        let target = pair.target;
+        let hero = self.animations.get_mut(&id).unwrap();
+        let phase = hero.elapsed(self.now) / duration;
+        hero.front_motion = Some(FrontMotion::Sync { phase, queued });
+        if !queued || !link.ready(phase) { return; }
+        let Some((hero_at, _)) = self.player_locator else { return };
+        let Some((at, rotation)) = self.locator(target) else { return };
+        let mut history = self.front_history.clone();
+        let Some(choice) = history.choose(link) else { return };
+        let next = choice.strike;
+        let incoming = if state.stage == 2 {
+            let Some(marker) = choice.marker else { return };
+            FrontMotion::Finish { marker, consumed: false }
+        } else if link.finish.as_ref().is_some_and(|next_link| next_link.from == next) {
+            FrontMotion::Sync { phase: 0., queued: false }
+        } else { FrontMotion::Follow };
+        let Some(frame) = self.front_references[&target].frame(next.hero, hero_at.into(),
+            at.into(), glam::Quat::from_array(rotation)) else { return };
+        self.front_history = history;
+        for (actor, clip) in [(id, next.hero), (target, next.npc)] {
+            let old = self.animations.remove(&actor).unwrap();
+            let mut options = old.options.clone();
+            options.locator = Some(frame);
+            options.blend_in = Some(0.3); // 5D2554 / 5D3B78
+            self.animate(actor, clip, &options);
+            let active = self.animations.get_mut(&actor).unwrap();
+            active.outgoing_front = Some(Box::new(old));
+            if actor == id { active.front_motion = Some(incoming); }
+        }
+        pair.serial = [self.animation_token(id), self.animation_token(target)];
+        self.script_pair = Some(pair);
+        state.stage += 1;
+        state.at = self.now;
+        if state.stage == 2 { self.apply_guard_points(target); }
+        if std::env::var_os("ND_TRACE_GROUND_PAIR").is_some() {
+            eprintln!("nd-open-follow t={:.3} target={target:08x} phase={phase:.6} clips={:08x}/{:08x} actors={:?} frame={frame:?}",
+                self.now, next.hero, next.npc, (hero_at, at, rotation));
+        }
+    }
+
     fn enter_ground_rear_phase(&mut self,c:crate::paired::Choice,main:bool)->bool{
         let clips=crate::paired::ids(c.row);let k=if main{2}else{0};
         if !self.entities.contains_key(&c.actor){return false}
         let opts=crate::ss::Animate{locator:Some(c.frame),..Default::default()};
         if !self.animate(sid("player"),clips[k],&opts)||!self.animate(c.actor,clips[k+1],&opts){return false}
+        self.own_player_pair(c.actor, main);
         self.rear_playing=Some(crate::paired::Playing{choice:c,main,impact:false,start:self.now,
             serial:[self.animation_token(sid("player")),self.animation_token(c.actor)],durations:None});
         self.log(format!("paired: {} {:?} target {:08x}",if main{"main"}else{"enter"},c.row,c.actor));
@@ -1740,7 +2358,7 @@ impl Stage {
             if p.main && !p.impact && elapsed>=c.row.impact_seconds(){
                 p.impact=true;
                 if let Some(target)=self.agents.get_mut(c.actor) && target.hit_points>0. {
-                    target.hit_points=crate::paired::contact_health(target.hit_points,target.can_die);
+                    target.set_points(crate::paired::contact_health(target.hit_points,target.can_die));
                     let lethal=target.hit_points==0.;
                     if lethal && self.npc_die(c.actor) {self.rear_terminal.insert(c.actor,p.serial[1]);}
                     self.log(format!("paired: original damage marker {:?} elapsed={elapsed:.3} target={:08x} lethal={lethal}",c.row,c.actor));
@@ -1780,6 +2398,13 @@ impl Stage {
                     if let Some((demeanor,gunout))=self.spawners.get(&name).and_then(security_guard_spawn_stance) {
                         agent.demeanor=demeanor;
                         agent.anim_gunout=Some(gunout);
+                    } else if let Some(d) = self.spawners.get(&name)
+                        .and_then(|s| soldier_birth_demeanor(s, self.combat.as_deref()))
+                    {
+                        // The proven selector describes birth. It is not a
+                        // permanent pose override. Preserve the subsequent
+                        // contact/locomotion transition in npc_state.
+                        agent.demeanor = d;
                     }
                     // 0x1e303c -> 0x1cf7a8: explicit behavior (+16) precedes
                     // the secondary default (+12); the key must resolve in ai.bin.
@@ -1806,6 +2431,26 @@ impl Stage {
                         agent.max_hit_points = a.health.max(1) as f32;
                         agent.hit_points = agent.max_hit_points;
                         agent.gun.ammo = w.map_or(30, |w| w.clip.max(1));
+                    }
+                    // 1E34B0 +40 -> 1CF7A8 configuration +BC, distinct from
+                    // NPC-SET-PATROL-ROUTE. Only the default +C4, index -1,
+                    // unparented placement branch is covered by the probe.
+                    if let Some(spawn) = self.spawners.get(&name)
+                        && spawn.parent.is_none()
+                        && !spawn.properties.iter().any(|(key, _)| matches!(*key, 0x2b0c_551b | 0x388f_178a | 0xe3db_0e62))
+                    {
+                        let route = match World::property(self, name, 0x6405_a12b) {
+                            Some(Property::Str(path)) => Some(sid(&path)),
+                            Some(Property::Sid(path)) => Some(path),
+                            _ => None,
+                        };
+                        if let Some(spline) = route.and_then(|id| self.splines.get(&id)) {
+                            if spawn.process_type == sid("SecurityGuard") && archetype == sid("security-guard-fists") {
+                                agent.entry_patrol = crate::npc::EntryPatrol::named(spline, p);
+                            } else if soldier_anim_profile(spawn, self.combat.as_deref()).is_some() {
+                                agent.entry_patrol = crate::npc::EntryPatrol::from_start(spline, p);
+                            }
+                        }
                     }
                     self.npc_dispatch.register(name);
                     self.agents.agents.insert(name, agent);
@@ -1845,7 +2490,18 @@ impl Stage {
     fn advance_time(&mut self, real: f64, rate: f32) {
         self.now += (real - self.real_seconds).max(0.) * f64::from(rate);
         self.player_health.advance_to(self.now);
+        for agent in self.agents.agents.values_mut() {
+            agent.advance_health(self.now);
+        }
         self.real_seconds = real;
+    }
+
+    fn shorter_jumps_active(&self, tick: i64) -> bool {
+        self.shorter_jumps_until.is_some_and(|end| tick <= end)
+    }
+
+    fn in_place_jump_disabled(&self) -> bool {
+        self.in_place_jump_off_until.is_some_and(|end| (self.now * 300.).round() as i64 <= end)
     }
 
     fn hanging_forced(&self) -> bool {
@@ -1941,11 +2597,41 @@ impl Stage {
         self.fading_rail = None;
         // Keep a live outgoing locator on a moving prop. An overlapping
         // transition begins from its already-composited current view.
-        let source=self.camera.filter(|id|self.camera_transition.is_none() && self.camera_semi.is_none() && self.named_follow.is_none() && self.spawners.contains_key(id) && self.directed_camera.is_none());
+        let source=self.camera.filter(|id|self.camera_transition.is_none() && self.camera_semi.is_none() && self.camera_pivot.is_none() && self.named_follow.is_none() && self.spawners.contains_key(id) && self.directed_camera.is_none());
         self.camera_transition=self.camera_view.and_then(|(eye,f,u,v)|
             crate::camera_rail::Lens::from_axes(eye,f,u,v,SCREEN[0] as f32/SCREEN[1] as f32))
             .and_then(|base|crate::camera_rail::Transition::new(base,source,self.now,seconds));
     }
+    /// Ground projection is relative to the presented lens. Keep all
+    /// other controllers on their existing contracts (notably climbs
+    /// and the free look orbit). 35CB38 and E19CC share EDF300.
+    fn ground_input(
+        &mut self, ground: bool, stick: [f32; 2], orbit: (f32, f32), dt: f32, compensate: bool,
+    ) -> [f32; 2] {
+        let owned = ground && self.named_follow.is_none()
+            && self.camera_semi.is_none() && self.directed_camera.is_none();
+        let shown = self.camera_view.map(|(_, f, u, _)| (f, u));
+        // 3531CC/35324C → 3691BC. +304 distinguishes the spline
+        // parameter update, not the E19CC input lens (EDF300).
+        let rail = self.camera_rail.as_ref().is_some_and(|r| {
+            matches!(r.mode, crate::camera_rail::DAMPED | crate::camera_rail::FOLLOW)
+        });
+        // 343870 installs the fixed spawner lens. E19CC still reads
+        // EAF414 on a cut to that lens; camera-disable-all releases
+        // the camera, not the player's saved control orientation.
+        let fixed = owned && self.camera_rail.is_none()
+            && self.camera.is_some_and(|id| self.spawners.contains_key(&id));
+        if (fixed || (owned && rail))
+            && let Some(view) = shown
+            && let Some(command) = GroundView::motion(
+                &mut self.ground_view, view, stick, (self.now * 300.).round() as i64, dt, compensate,
+            ) {
+            return command;
+        }
+        self.ground_view = None;
+        ground_stick_heading(stick, orbit, if fixed { shown } else { None })
+    }
+
     fn sample_rail(&self, rail: &mut crate::camera_rail::Rail, player: [f32; 3], dt: f32, locked: bool)
         -> Option<crate::camera_rail::Lens>
     {
@@ -2291,8 +2977,24 @@ impl Stage {
         let player = self.player_locator.map(|(p, _)| p);
         self.update_combat_zones(player);
         let before: Vec<(u32, [f32; 3], f32)> = self.agents.agents.iter().map(|(n, a)| (*n, a.position, a.yaw)).collect();
-        self.agents.step(seconds);
+        let finished_orders = self.agents.step(seconds);
         self.step_scripted_crossings();
+        for (&id, agent) in &mut self.agents.agents {
+            let Some(route) = agent.entry_patrol.as_ref().map(|p| p.route) else { continue };
+            let available = !finished_orders.contains(&id) && !self.animations.contains_key(&id)
+                && !self.inactive_splines.contains(&route);
+            let next = agent.entry_patrol.as_ref().map(|p| p.next);
+            let before = agent.position;
+            if let Some(notice) = agent.step_entry_patrol(seconds, available, self.splines.get(&route), &self.navigation) {
+                self.patrol_arrivals.push((id,notice));
+            }
+            if (next != agent.entry_patrol.as_ref().map(|p| p.next)
+                || before != agent.position) && std::env::var_os("ND_TRACE_NPC_PATROL").is_some()
+            {
+                eprintln!("nd-entry-patrol t={:.3} actor={id:08x} route={route:08x} target={:?} pos={:?}",
+                    self.now, agent.entry_patrol.as_ref().map(|p| p.next), agent.position);
+            }
+        }
         let nav=&self.navigation;
         static TRACE:std::sync::OnceLock<bool>=std::sync::OnceLock::new();
         let trace=*TRACE.get_or_init(||std::env::var_os("ND_TRACE_BUDDY_FOLLOW").is_some());
@@ -2443,6 +3145,7 @@ impl Stage {
 }
 
 impl World for Stage {
+    fn is_japan(&self) -> bool { self.japanese_content }
     fn real_seconds(&self) -> f64 { self.real_seconds }
     fn now(&self) -> f64 {
         self.now
@@ -2483,7 +3186,16 @@ impl World for Stage {
         if !self.visible.contains(&name) && self.detached_platforms.remove(&name) {
             self.poses.remove(&name);
         }
-        self.set_visible(name, true);
+        if self.set_visible(name, true)
+            && let Some((clip, source)) = self.ragdoll_loops.get(&name)
+        {
+            for &id in &self.entities[&name] {
+                self.ops.push(ragdoll_start(id, clip, source));
+            }
+            if std::env::var_os("ND_TRACE_NPC_VISUAL").is_some() {
+                eprintln!("nd-ragdoll-loop t={:.3} actor={name:08x} ids={:?} clip={clip} source={source}", self.now, self.entities[&name]);
+            }
+        }
         self.spawners.contains_key(&name)
     }
     fn kill(&mut self, name: u32) -> bool {
@@ -2498,9 +3210,17 @@ impl World for Stage {
         let killed = self.set_visible(name, false) || party || npc;
         if killed {
             self.npc_dispatch.remove(name);
+            self.look_at.remove(&name);
+            self.upper.remove(&name);
+            self.agents.release_contacts(name);
             // The original per-object contact handle carries a generation.
             // A respawn with the same script name is not the previous object.
-            for agent in self.agents.agents.values_mut() { agent.contacts.remove(&name); }
+            for agent in self.agents.agents.values_mut() {
+                agent.contacts.remove(&name);
+                if name == sid("player") {
+                    agent.player_sight_point = None;
+                }
+            }
             *self.binding_generations.entry(name).or_default() += 1;
             self.agent_platform_frames.remove(&name); self.agent_boarded.remove(&name); self.passenger_fall.remove(&name);
             self.predicted_bindings.remove(&name);
@@ -2514,6 +3234,19 @@ impl World for Stage {
         let name = self.party_actor(name);
         (self.npc_spawners.contains(&name) && (self.script_npcs.contains(&name) || self.visible.contains(&name))).then(|| self.npc_dead.contains(&name))
     }
+    fn npc_in_melee_with_player(&self, name: u32) -> bool {
+        let Some(pair) = self.script_pair else { return false };
+        let target = self.party_actor(name);
+        if target != pair.target || self.npc(target).is_none()
+            || pair.serial != [self.animation_token(sid("player")), self.animation_token(target)]
+            || self.animation_phase(sid("player")).is_none() {
+            return false;
+        }
+        // 23437C -> 5FB404 -> 68CC04, regular (+408 == 0) rows:
+        // phase 1 active, matching phase 2 below .9 on the NPC base
+        // controller. Replaced or expired tracks no longer own the pair.
+        self.animation_phase(target).is_some_and(|phase| !pair.main || phase < 0.9)
+    }
     fn npc_killed(&self, name: u32) -> bool {
         let name = self.party_actor(name);
         self.npc_dead.contains(&name)
@@ -2521,7 +3254,12 @@ impl World for Stage {
     fn npc_die(&mut self, name: u32) -> bool {
         let name = self.party_actor(name);
         if self.npc(name).is_some() && self.npc_dead.insert(name) {
+            // 1FDDD0 → 1BD7C0 posts npc-killed while the registered
+            // process can still receive a contact override from a group.
+            self.agents.on_defeat(name);
             self.npc_dispatch.remove(name);
+            self.look_at.remove(&name);
+            self.upper.remove(&name);
             self.npc_death_events.push(name);
             true
         } else { false }
@@ -2745,11 +3483,23 @@ impl World for Stage {
         self.speech_requests.retain(|(s, _)| *s != speaker);
         self.speech_stops.push(speaker);
     }
-    /// The explosion's particle group (named like the explosion type) at
-    /// the frame and a camera shake scaled by distance; damage and
-    /// physics impulses are not applied.
+    /// EE098: +56 is an optional group name; +104 is a separate
+    /// camera request, measured from the player, not the camera.
+    /// Scripted damage, sound and physics remain separate from this cue.
     fn spawn_explosion(&mut self, kind: u32, position: [f32; 3], rotation: [f32; 4]) {
         self.log(format!("explosion {kind:#010x} at {position:?}"));
+        if let Some(event) = self.camera_impacts.get(&kind).copied() {
+            if let Some(group) = event.group {
+                let handle = World::spawn_particles(self, group, position, rotation);
+                self.transient_effects.push((handle, self.now + EXPLOSION_EFFECT_SECONDS));
+            }
+            if let Some((player,_)) = self.player_locator {
+                let distance=glam::Vec3::from_array(player).distance(glam::Vec3::from_array(position));
+                self.camera_impact(event.gain(distance));
+            }
+            return;
+        }
+        // Legacy callers also pass a resolved group rather than a DC row.
         let handle = World::spawn_particles(self, kind, position, rotation);
         self.transient_effects.push((handle, self.now + EXPLOSION_EFFECT_SECONDS));
         let near = self.camera_eye.map_or(f32::INFINITY, |e| glam::Vec3::from_array(e).distance(glam::Vec3::from_array(position)));
@@ -2830,11 +3580,15 @@ impl World for Stage {
         self.animations.remove(&name);
         true
     }
-    fn look_at(&mut self, character: u32, target: Option<(u32, u32, u32)>) {
-        match target {
-            Some(t) => self.look_at.insert(character, t),
-            None => self.look_at.remove(&character),
+    fn look_at(&mut self, character: u32, slot: u32, target: Option<crate::ss::LookTarget>) {
+        let owner = self.party_actor(character);
+        let generation = match target {
+            Some(crate::ss::LookTarget::Object { name, .. }) => self.binding_generation(name),
+            _ => 0,
         };
+        if target.is_some() || self.look_at.contains_key(&owner) {
+            self.look_at.entry(owner).or_default().assign(slot, target, generation);
+        }
     }
     /// Recorded per object; the shared scene has no per-node visibility
     /// for the entity's model, so the mesh stays drawn.
@@ -2847,17 +3601,13 @@ impl World for Stage {
         true
     }
     fn camera_shake(&mut self, shake: crate::ss::object_natives::Shake) {
-        use crate::ss::object_natives::{GRENADE_SHAKE_CLIP, Shake};
+        use crate::ss::object_natives::Shake;
         match shake {
             Shake::Stop => self.shake = None,
             // Amplitude of the procedural shake (not native: the shake
             // record's parameters are runtime-built by `sub_364890`).
             Shake::Procedural { amount } => self.shake = Some((0.05 * amount.clamp(0., 10.), self.now)),
-            Shake::Grenade { amount } => {
-                if amount > 0. {
-                    World::camera_animation(self, GRENADE_SHAKE_CLIP, GRENADE_SHAKE_CLIP, 0, None);
-                }
-            }
+            Shake::Grenade { amount } => self.camera_impact(amount),
         }
     }
     fn set_collision_layer(&mut self, object: u32, layer: u32) -> bool {
@@ -2987,12 +3737,18 @@ impl World for Stage {
         let body = self.player_support?;
         self.entities.iter().find(|(_, ids)| ids.contains(&body)).map(|(n, _)| *n)
     }
+    fn set_player_health_parameters(&mut self, delay: f32, rate: f32, max: i32, current: i32) -> bool {
+        if self.player_locator.is_none() { return false; }
+        self.player_health.apply_script(delay, rate, max, current);
+        true
+    }
     fn player_hit_points(&self) -> i32 {
         // 670A68 -> A2468: integer points, including truncated recovery.
         self.player_health.value as i32
     }
     fn player_health(&self) -> f32 {
-        self.player_hit_points().max(0) as f32 / self.player_health.maximum()
+        let maximum = self.player_health.maximum();
+        if maximum > 0. { self.player_hit_points().max(0) as f32 / maximum } else { 0. }
     }
     fn player_hit_age(&self) -> f32 {
         self.player_health.since_damage
@@ -3129,7 +3885,7 @@ impl World for Stage {
                     nearby.iter().map(|(distance,id,a,delta)|(format!("{id:08x}"),distance,a.position,a.yaw,delta.y,a.faction,a.knowledge,a.demeanor,a.defunct)).collect::<Vec<_>>());
             }
         }
-        self.rear_choice=self.query_ground_rear();
+        self.rear_choice=self.query_ground_rear(&[]);
         if let Some(c)=self.rear_choice && std::env::var_os("ND_TRACE_MELEE_QUERY").is_some(){
             eprintln!("nd-melee-selected now={:.3} actor={:08x} row={:?} frame={:?}",self.now,c.actor,c.row,c.frame);
         }
@@ -3194,13 +3950,7 @@ impl World for Stage {
           .map(|(_,id,a)|(a.into_iter().map(|p|p.to_array()).collect(), id))
     }
     fn closest_cover(&self, point: [f32; 3], threat: Option<[f32; 3]>) -> Option<[f32; 3]> {
-        let point = glam::Vec3::from_array(point);
-        self.cover.iter()
-            // Cover faces into its wall: a threat must lie beyond it.
-            .filter(|c| threat.is_none_or(|t| (glam::Vec3::from_array(t) - c.position).dot(c.direction) > 0.))
-            .filter(|c| !self.cover_removed.iter().any(|o| World::locator(self, *o).is_some_and(|(p, _)| glam::Vec3::from_array(p).distance(c.position) < 2.)))
-            .min_by(|a, b| a.position.distance_squared(point).total_cmp(&b.position.distance_squared(point)))
-            .map(|c| c.position.to_array())
+        self.nearest_cover(point, threat).map(|c| c.position.to_array())
     }
     fn scripted_npc_cover(&self, who: u32, near: [f32; 3], threat: Option<[f32; 3]>) -> Option<[f32; 3]> {
         let Some(spawner) = self.spawners.get(&self.party_actor(who)) else { return self.closest_cover(near, threat) };
@@ -3224,6 +3974,20 @@ impl World for Stage {
         let (p, t) = s.at(distance);
         let m = self.spline_frame(s);
         Some((m.transform_point3(p).to_array(), m.transform_vector3(t).to_array()))
+    }
+    fn set_named_patrol(&mut self, actor: u32, route: u32, start: i32) -> bool {
+        if start != -1 || !self.spawners.get(&actor).is_some_and(|s| s.process_type == sid("SecurityGuard")) {
+            return false;
+        }
+        let Some(agent) = self.agents.get_mut(actor) else { return false };
+        if agent.archetype != sid("security-guard-fists") { return false; }
+        // 1CDFC0 does not restart an unchanged key/index pair.
+        if agent.entry_patrol.as_ref().is_some_and(|p| p.route == route) { return true; }
+        let Some(cursor) = self.splines.get(&route)
+            .and_then(|s| crate::npc::EntryPatrol::ordered(s, agent.position)) else { return false; };
+        agent.patrol = None;
+        agent.entry_patrol = Some(cursor);
+        true
     }
     fn spline_distance(&self, spline: u32, point: [f32; 3]) -> Option<f32> {
         let s = self.splines.get(&spline)?;
@@ -3297,7 +4061,7 @@ impl World for Stage {
     fn camera(&mut self, name: u32, seconds: f32) {
         self.begin_camera_transition(name,seconds);
         self.camera_rail=None;
-        self.camera_semi=None;
+        self.camera_semi=None;self.camera_pivot=None;
         self.camera = Some(name);
         self.named_follow=None;
         self.directed_camera = None;
@@ -3314,6 +4078,13 @@ impl World for Stage {
         self.named_follow=Some(profile);
         self.log(format!("follow camera {name:08x} distance={:?} hfov={:?}",profile.0,profile.1));
     }
+    fn pivot_camera(&mut self, name: u32, blend: f32) {
+        let Some(cam) = self.spawners.get(&name) else { return };
+        let Some((pos, rot)) = self.locator(name) else { return };
+        let pivot = crate::camera_rail::Pivot::new(cam, pos, rot);
+        self.camera(name, blend);
+        self.camera_pivot = Some(pivot);
+    }
     fn semi_fixed_camera(&mut self,name:u32,blend:f32){
         let Some(cam)=self.spawners.get(&name)else{self.log(format!("semi-fixed camera missing spawner {name:08x}"));return};
         let Some((p,q))=self.locator(name)else{return};
@@ -3328,7 +4099,7 @@ impl World for Stage {
         if keys.is_empty() || !self.splines.contains_key(&name) {self.log(format!("camera rail {name:08x} missing spline/control keys"));return;}
         self.log(format!("camera rail {name:08x} mode={mode:08x} keys={} rate={rate}",keys.len()));
         self.begin_camera_transition(name,blend);
-        self.camera=Some(name);self.directed_camera=None;self.camera_semi=None;self.named_follow=None;
+        self.camera=Some(name);self.directed_camera=None;self.camera_semi=None;self.camera_pivot=None;self.named_follow=None;
         self.camera_rail=Some(crate::camera_rail::Rail::new(name,keys,mode,rate,duration));
     }
     fn set_e3_loading_screen(&mut self, enabled: bool) {
@@ -3338,6 +4109,12 @@ impl World for Stage {
     fn suppress_cover_camera(&mut self) { self.cover_camera_off_until=Some((self.now*300.).round() as i64+9); }
     fn force_hanging(&mut self) {
         self.force_hang_until = Some((self.now * 300.).round() as i64 + 9);
+    }
+    fn force_shorter_jumps(&mut self) {
+        self.shorter_jumps_until = Some((self.now * 300.).round() as i64 + 9);
+    }
+    fn suppress_in_place_jump(&mut self) {
+        self.in_place_jump_off_until = Some((self.now * 300.).round() as i64 + 9);
     }
     fn suppress_top_ledge_grab(&mut self) {
         // 15F480 writes current + 9 + extra; 15ECB0 expires only after that tick.
@@ -3351,7 +4128,7 @@ impl World for Stage {
     fn animated_camera(&mut self, owner: u32) {
         self.camera_transition=None;
         self.fading_rail=None;
-        self.camera_rail=None;self.camera_semi=None;
+        self.camera_rail=None;self.camera_semi=None;self.camera_pivot=None;
         self.named_follow=None;
         self.camera = Some(owner);
         self.directed_camera = Some(owner);
@@ -3385,7 +4162,7 @@ impl World for Stage {
             self.named_follow=None;
             self.camera_transition=None;
             self.fading_rail=None;
-            self.camera_rail=None;self.camera_semi=None;
+            self.camera_rail=None;self.camera_semi=None;self.camera_pivot=None;
             self.directed_camera = None;
         }
     }
@@ -3407,7 +4184,7 @@ impl World for Stage {
             self.log(format!("camera animation {name:08x}"));
             self.camera_animations.push(CameraAnimation {
                 name, clip, start: self.now, refreshed: self.now,
-                blend_in: blend, blend_out: blend, hold, stop: None,
+                blend_in: blend, blend_out: blend, hold, stop: None, impact: None,
             });
         }
     }
@@ -3441,6 +4218,25 @@ impl World for Stage {
         }
         self.rear_terminal.remove(&object);
         if options.locator.is_some(){self.agent_boarded.remove(&object); self.passenger_fall.remove(&object);}
+        // 2DA900 → 162BA8 → 2DE078. Resolve the primary SimpleActor's
+        // request against the previous live node *before* replacing it.
+        // The per-node rate (+7C) is not a persistent set-animation-speed.
+        let mut options = options.clone();
+        let directed = options.track == 0 && (options.rate.is_some() || options.phase_mode != 0)
+            && self.spawners.get(&object).is_some_and(|s| s.process_type == sid("SimpleActor"));
+        if directed && matches!(options.phase_mode, 1 | 2) {
+            let prior = self.animations.get(&object).filter(|old| !old.failed && old.options.track == 0);
+            let phase = prior.and_then(|old| {
+                let d = old.duration.filter(|d| *d > 0.)?;
+                Some(old.sample_time(old.elapsed(self.now), d).unwrap_or_else(|| old.end_key(d)) / d)
+            }).unwrap_or(0.);
+            options.start_phase = if options.phase_mode == 2 && !prior.is_some_and(|old| old.clip == clip) {
+                1. - phase
+            } else { phase };
+        }
+        let simple_fade_start = directed.then_some(self.now);
+        let speed = self.animation_speeds.get(&object).copied().unwrap_or(1.)
+            * if directed { options.rate.unwrap_or(1.) } else { 1. };
         // Retail simple animator replacement 0x162ba8 releases the old
         // request (0x7bf5d8 -> 0x7bf338) before binding the new one.
         // Distinguish repeated requests even for the same clip and tick.
@@ -3471,7 +4267,7 @@ impl World for Stage {
                 && !old.options.force_loop && old.outgoing_simple.is_none()
                 && old.full_fixed_ap(self.now)).map(Box::new)
         } else { None };
-        self.animations.insert(object, ScriptAnimation { outgoing_ap, outgoing_simple, simple_bank: None, pipe_entry: None, shimmy_entry: None, additive:false, serial:self.animation_serial, clip, options: options.clone(), start: self.now, duration: None, looping: false, source: None, collision_clip: None, support_base: None, supported_motion: None, edge_pose: None, traversal_release: None, root: None, clip_reference: glam::Mat4::IDENTITY, directed_clip: None, failed: false, speed: self.animation_speeds.get(&object).copied().unwrap_or(1.), base: 0. });
+        self.animations.insert(object, ScriptAnimation { outgoing_ap, outgoing_simple, simple_bank: None, front_motion: None, outgoing_front: None, pipe_entry: None, jump_entry: None, controller_entry: None, shimmy_entry: None, additive:false, serial:self.animation_serial, clip, options, simple_fade_start, start: self.now, duration: None, looping: false, source: None, collision_clip: None, support_base: None, supported_motion: None, edge_pose: None, traversal_release: None, root: None, clip_reference: glam::Mat4::IDENTITY, directed_clip: None, failed: false, speed, base: 0. });
         true
     }
     fn animation_token(&self, object:u32)->u64{
@@ -3483,7 +4279,7 @@ impl World for Stage {
         // when the clip continues looping (sub_162640 -> sub_7BF338).
         self.animations.get(&object).is_none_or(|a| {
             // A waited primary traversal exit notifies via 7BFFEC -> 7BF5D8.
-            a.traversal_release.is_some() || a.failed || a.duration.is_some_and(|d| a.elapsed(self.now) >= d)
+            a.traversal_release.is_some() || a.failed || a.duration.is_some_and(|d| a.crossed_end(a.elapsed(self.now), d))
         })
     }
     fn update_ap_ref(&mut self, object: u32, frame: ([f32; 3], [f32; 4]), binding: Option<crate::ss::FrameBinding>) {
@@ -3605,6 +4401,7 @@ struct Session {
     river_draw:crate::water_program::State,
     rain_draw:RainDraw,
     textured_fog:Option<VfsPath>,
+    carried: carried::Props,
     journal: Option<OpenJournal>,
     last_body_mask:Vec<u8>,
     last_reflection_plane:Option<[f32;4]>,
@@ -3629,8 +4426,8 @@ struct Session {
     /// A no-display alternate without a Havok object has no character collision;
     /// its decorative render triangles must not become an obstruction.
     display_alternates:HashSet<String>,
-    /// First new records/regions when streaming into an already running task.
-    stream_from: Option<(usize, usize)>,
+    /// A batch of packages is being added to the running task.
+    streaming: bool,
     /// Spawned entities and their uploaded models.
     entities: Vec<(u32, VfsPath)>,
     next_model: u32,
@@ -3650,7 +4447,7 @@ struct Session {
     tasks: Vec<(usize, usize)>,
     plan: Option<TaskPlan>,
     stage: Stage,
-    records: Vec<SpawnerRecord>,
+    level_scripts: level_scripts::Pending,
     player: Option<Player>,
     started: bool,
     /// Baked light probes of the loaded levels.
@@ -3663,6 +4460,9 @@ struct Session {
     movie: Option<f64>,
     soundtrack: crate::soundtrack::Soundtrack,
     movie_video: bool,
+    movie_captions: crate::subtitles::MovieCaptions,
+    story_movie_options: Option<u32>,
+    movie_pause: Option<movie_pause::Pause>,
     /// A movie started at its task change, over the level load.
     movie_early: Option<String>,
     movie_waiting_for_sound: Option<String>,
@@ -3747,6 +4547,8 @@ struct Session {
     hud_shown: String,
     /// Present only when a saved campaign task resolves on this disc.
     menu_checkpoint: Option<MenuCheckpoint>,
+    profile_picker: Option<profile_load::Picker>,
+    loaded_profile: Option<crate::save::Progress>,
     /// The Scream banks of `sound1/banks.psarc`.
     banks: crate::sound::Banks,
     motion_tracks: crate::motion_sound::Tracks,
@@ -3768,7 +4570,7 @@ struct Session {
     preroll_hits: u64,
     /// Audio channels by speaker.
     speech_channels: HashMap<u32, u32>,
-    security_sensor_rigs: HashMap<String, Option<scene::SensorRig>>,
+    sensor_rigs: HashMap<String, Option<scene::SensorRig>>,
     npc_rigs: HashMap<String, Option<(crate::skeleton::Skeleton, Vec<crate::anim::Clip>)>>,
     /// `anim-npc.bin` states and trees, `anim-sets.bin`, the NPCs they
     /// drive and each NPC rig's clips by name `StringId`.
@@ -3899,7 +4701,14 @@ struct Npc {
     gunout: bool,
     /// Each presented rig has an independent animator, including overlays.
     consumed_release: Option<u64>,
+    /// None for actors whose first controller state is not known.
+    /// Do not advance the registered pose while the model is preloaded.
+    birth: Option<SoldierBirth>,
     sensor_head: Option<glam::Mat4>,
+    sensor_shoulder: Option<glam::Vec3>,
+    sensor_socket: Option<glam::Vec3>,
+    /// Previous ordinary actor sample for a physical cover interaction.
+    pair_pose: Vec<crate::player::Layer>,
     /// The spawner (agent) name.
     name: u32,
     animator: crate::player::Animator,
@@ -4003,6 +4812,25 @@ fn npc_heading_owned(machine: &crate::anim_state::Machine, flags: impl Fn(u32) -
     owns(machine.state) && (machine.time >= machine.fade || machine.previous.is_none_or(|(id, _)| owns(id)))
 }
 
+struct SoldierBirth {
+    state: u32,
+    last_generation: Option<u64>,
+}
+
+impl SoldierBirth {
+    fn current(&mut self, stage: &Stage, name: u32, animator: &mut crate::player::Animator) -> bool {
+        if stage.npc(name).is_none() { return false; }
+        let generation = stage.binding_generations.get(&name).copied().unwrap_or_default();
+        if self.last_generation != Some(generation) {
+            *animator = crate::player::Animator::new(crate::anim_state::Machine {
+                state: self.state, time: 0., previous: None, fade: 0.,
+            });
+            self.last_generation = Some(generation);
+        }
+        true
+    }
+}
+
 impl Npc {
     /// The same controller target for selection and diagnostics. SLA has its
     /// own armed and unarmed combat states, independent of the soldier table.
@@ -4094,7 +4922,7 @@ enum Ui {
 
 /// What a front-end button does in the player. Pages are entered by the
 /// button names the EBOOT dispatches on; buttons without a player action
-/// (multiplayer, saves) are drawn dimmed.
+/// (e.g. multiplayer) are drawn dimmed.
 #[derive(Clone, Copy)]
 enum MenuAction {
     Page(&'static str),
@@ -4103,6 +4931,8 @@ enum MenuAction {
     NewGame(u32),
     /// Continue from the saved checkpoint.
     Continue,
+    LoadProfile,
+    Movie(movie_pause::Choice),
     None,
 }
 
@@ -4115,7 +4945,8 @@ fn menu_action(button: &str, has_profile: bool) -> MenuAction {
         "BUTTON_TITLE_START" => MenuAction::Page(if has_profile { "PAGE_PROFILE" } else { "PAGE_NEWPROFILE" }),
         "BUTTON_NEWGAME" => MenuAction::Page("PAGE_NEWGAME"),
         "BUTTON_OPTIONS" => MenuAction::Page("PAGE_OPTIONS"),
-        "BUTTON_CONTINUE" | "BUTTON_LOADGAME" => MenuAction::Continue,
+        "BUTTON_CONTINUE" => MenuAction::Continue,
+        "BUTTON_LOADGAME" => MenuAction::LoadProfile,
         "BUTTON_NEWGAME_EASY" => MenuAction::NewGame(1),
         "BUTTON_NEWGAME_HARD" => MenuAction::NewGame(3),
         "BUTTON_NEWGAME_ULTRAHARD" => MenuAction::NewGame(4),
@@ -4159,6 +4990,16 @@ struct MenuRow<'a> {
 /// supported front end. Other pages must not create blank focus targets.
 fn menu_rows(page: &crate::menu::Page, checkpoint: Option<MenuCheckpoint>) -> impl Iterator<Item = MenuRow<'_>> {
     page.buttons.iter().filter_map(move |button| {
+        if page.name == movie_pause::PAGE {
+            use movie_pause::Choice;
+            let choice = match (button.kind, button.name.as_str(), button.condition, button.argument) {
+                (2, "BUTTON_MOVIEPAUSE_RESUME", 0, _) => Choice::Resume,
+                (3, _, 1, 0x346a_e9ca) => Choice::Subtitles,
+                (2, "BUTTON_MOVIEPAUSE_SKIP", 0, _) => Choice::Skip,
+                _ => return None,
+            };
+            return Some(MenuRow {key: &button.text, action: MenuAction::Movie(choice)});
+        }
         // Type 1 is a separator (0x430fa4), type 2 a button (0x401ffc).
         if button.kind != 2 {
             return None;
@@ -4359,7 +5200,7 @@ impl NaughtyDogVm {
             task_origin: glam::Vec3::ZERO,
             active_load_volumes: Vec::new(),
             static_package_draws:HashMap::new(),hidden_static_packages:HashSet::new(),display_alternates:HashSet::new(),
-            stream_from: None,
+            streaming: false,
             entities: Vec::new(),
             next_model: 0,
             pending: Default::default(),
@@ -4371,10 +5212,17 @@ impl NaughtyDogVm {
             game: None,
             tasks: Vec::new(),
             plan: None,
+            carried: carried::Props::default(),
             journal: None,last_body_mask:vec![],last_reflection_plane:None,
-            stage: Stage { rain_curve: storage.open_asset(&VfsPath::new(Mount::Asset,"PS3_GAME/USRDIR/EBOOT.elf")?)
+            stage: Stage {
+                japanese_content: locale::is_japan(
+                    &storage.open_asset(&VfsPath::new(Mount::Asset, "PS3_GAME/PARAM.SFO")?)
+                        .ok().and_then(|r| read_all(r.as_ref(), 1 << 20).ok()).unwrap_or_default(),
+                    self.config.language.unwrap_or(2),
+                ),
+                rain_curve: storage.open_asset(&VfsPath::new(Mount::Asset,"PS3_GAME/USRDIR/EBOOT.elf")?)
                 .ok().and_then(|r|crate::water::RainCurve::from_elf(r.as_ref()).ok()), ..Stage::default() },
-            records: Vec::new(),
+            level_scripts: Default::default(),
             player: None,
             started: false,
             probes: Default::default(),
@@ -4383,6 +5231,9 @@ impl NaughtyDogVm {
             movie: None,
             soundtrack: Default::default(),
             movie_video: false,
+            movie_captions: Default::default(),
+            story_movie_options: None,
+            movie_pause: None,
             movie_early: None,
             movie_waiting_for_sound: None,
             backdrop: LoadingBackdrop::Clear,
@@ -4406,6 +5257,8 @@ impl NaughtyDogVm {
             soldier_birth_rng:[0x2545_f491,0x7310_aa37,0x8662_6203,0x0898_64b6,0],
             speech: None,
             menu_checkpoint: None,
+            profile_picker: None,
+            loaded_profile: None,
             hud_defs: HashMap::new(),
             reticles:HashMap::new(),
             ammo_panels: HashMap::new(), ammo_quad_count: 0, ammo_request: Default::default(),
@@ -4444,7 +5297,7 @@ impl NaughtyDogVm {
             preroll_hits: 0,
             speech_channels: HashMap::new(),
             npc_rigs: HashMap::new(),
-            security_sensor_rigs: HashMap::new(),
+            sensor_rigs: HashMap::new(),
             npc_anim: None,
             sla_anim: None,
             anim_sets: Default::default(),
@@ -4496,6 +5349,19 @@ impl NaughtyDogVm {
             let text = ArchiveMount::new(text, context.clone())?;
             let catalog = format!("{}.common", self.config.language.unwrap_or(2));
             session.catalog = text.open(&catalog).ok().map(|r| read_all(r.as_ref(), 16 << 20)).transpose()?;
+            // Optional in stripped installations. Do not use the common label
+            // catalogue, a fixed FPS or a different language as a fallback.
+            if let Ok(sheet) = open("movie1/subtitles.txt")
+                && let Ok(localized) = text.open(&format!("{}.subtitles", self.config.language.unwrap_or(2)))
+            {
+                let result = (|| crate::subtitles::MovieCaptions::parse(
+                    &read_all(sheet.as_ref(), 1 << 20)?, &read_all(localized.as_ref(), 8 << 20)?
+                ))();
+                match result {
+                    Ok(cues) => session.movie_captions = cues,
+                    Err(e) => session.stage.log(format!("movie subtitles: {e:#}")),
+                }
+            }
             let (_, dc) = registry.open(open("dc1.psarc")?, Some("sony/psarc"), &context)?;
             let modules = ArchiveMount::new(dc, context.clone())?;
             let mut game = Game::boot(&modules, &mut session.stage)?;
@@ -4505,6 +5371,10 @@ impl NaughtyDogVm {
             match crate::game::ModuleSource::read(&modules, "vox").and_then(|b| crate::vox::VoxTable::parse(&b)) {
                 Ok(t) => session.stage.vox = Some(Arc::new(t)),
                 Err(e) => session.stage.log(format!("vox.bin: {e:#}")),
+            }
+            match crate::game::ModuleSource::read(&modules, "explosions").and_then(|b| camera_impact::Event::catalog(&b)) {
+                Ok(events) => session.stage.camera_impacts = events,
+                Err(e) => session.stage.log(format!("explosions.bin: {e:#}")),
             }
             let combat = (|| -> Result<crate::combat::CombatData> {
                 let names = ["weapons", "ai", "damage-settings", "dda-settings"];
@@ -4522,6 +5392,11 @@ impl NaughtyDogVm {
                     session.stage.combat = Some(Arc::new(c));
                 }
                 Err(e) => session.stage.log(format!("combat tables: {e:#}")),
+            }
+            if let Err(e) = crate::game::ModuleSource::read(&modules, "looks")
+                .and_then(|b| session.carried.catalogue(&b))
+            {
+                session.stage.log(format!("looks.bin: {e:#}"));
             }
             match crate::game::ModuleSource::read(&modules, "camera").and_then(|b| crate::camera_settings::CameraSettings::parse(&b)) {
                 Ok(c) => session.camera_settings = c,
@@ -4543,9 +5418,7 @@ impl NaughtyDogVm {
                 session.stage.log(format!("hud-settings.bin: {e:#}"));
                 HashMap::new()
             });
-            session.menu_checkpoint = VfsPath::new(Mount::Save, crate::save::PATH).ok()
-                .and_then(|p| host.read(self.client, &p).ok())
-                .and_then(|b| crate::save::Progress::from_bytes(&b).ok())
+            session.menu_checkpoint = profile_load::read(host, self.client, &game)
                 .and_then(|p| MenuCheckpoint::from_save(&game, &p));
             match crate::game::ModuleSource::read(&modules, "audio").and_then(|b| crate::sound::SoundTable::parse(&b)) {
                 Ok(t) => session.stage.sounds = Some(Arc::new(t)),
@@ -4634,8 +5507,12 @@ impl NaughtyDogVm {
         session.stage.registered_messages.clear();
         session.last_body_mask.clear();
         session.last_reflection_plane=None;
+        session.carried.begin();
         if let Some(b)=session.journal.take(){host.release_model(self.client,&b.hero_source)?;}
         let mut world = vec![environment(None, None)];
+        for id in session.stage.rigid_nodes.drain(..) {
+            world.push(json!({"op": "despawn", "id": id}));
+        }
         for (id, asset) in session.entities.drain(..) {
             world.push(json!({"op": "despawn", "id": id}));
             host.release_model(self.client, &asset)?;
@@ -4652,14 +5529,14 @@ impl NaughtyDogVm {
         session.stage.script_disabled_levels.clear();
         session.task_origin=glam::Vec3::ZERO;
         session.active_load_volumes.clear();
-        session.stream_from = None;
+        session.streaming = false;
         session.stage.death_camera_through = None;
         session.stage.death_camera = None;
         session.stage.camera_eye = None;
         session.bounds = None;
         session.start = None;
         session.lit = false;
-        session.records.clear();
+        session.level_scripts = Default::default();
         session.stage.ground = Ground::default();
         session.player = None;
         session.started = false;
@@ -4678,8 +5555,18 @@ impl NaughtyDogVm {
         if std::mem::take(&mut session.movie_video) {
             world.push(json!({"op": "set_video", "name": "movie", "video": null}));
             layers.push(json!({"op": "remove", "id": MOVIE_LAYER}));
+            session.movie_captions.stop(&mut layers);
+        }
+        session.story_movie_options = None;
+        if let Some(pause) = session.movie_pause.take() {
+            // The inspector can leave a paused movie out of band.
+            world.push(json!({"op": "pause", "paused": false}));
+            session.start_ms = session.start_ms.saturating_add(host.now_ms().saturating_sub(pause.since));
+            layers.extend(Self::ui_layers(session));
         }
         session.ui = None;
+        session.profile_picker = None;
+        session.loaded_profile = None;
         session.stage.walk_destination = None;
         if let Some(pose) = &mut session.stage.foot_pose { pose.layers = Default::default(); }
         session.stage.detached_platforms.clear();
@@ -4714,6 +5601,11 @@ impl NaughtyDogVm {
         session.rain_draw.previous=None;session.rain_draw.last=None;
         session.river_draw.clear(&mut world);
         session.stage.entities.clear();
+        session.stage.ragdoll_loops.clear();
+        session.stage.front_actor_bindings.clear();
+        session.stage.front_references.clear();
+        session.stage.script_pair = None;
+        session.stage.pair_started = None;
         session.stage.rear_actor_bindings.clear();session.stage.rear_choice=None;
         session.stage.rear_pending=false;session.stage.rear_playing=None;session.stage.rear_terminal.clear();
         session.stage.accessories.clear();session.stage.accessory_rigs.clear();
@@ -4725,11 +5617,14 @@ impl NaughtyDogVm {
         session.stage.animations.clear();session.prop_cue_clocks.clear();
         session.stage.held_frames.clear();
         session.stage.agent_platform_frames.clear(); session.stage.agent_boarded.clear(); session.stage.passenger_fall.clear();
+        session.stage.ground_view = None;
         session.stage.camera = None;
         session.stage.named_follow=None;
         session.stage.camera_transition=None;
         session.stage.fading_rail=None;
         session.stage.camera_rail=None;session.stage.camera_semi=None;
+        session.stage.camera_pivot = None;
+        session.stage.player_focus = Default::default();
         session.stage.directed_camera = None;
         session.stage.camera_animations.clear();
         session.stage.poses.clear();
@@ -4783,23 +5678,24 @@ impl NaughtyDogVm {
         let started = std::time::Instant::now();
         let what = match &step {
             Load::Package(n) => format!("package {n}"),
-            Load::Actor(a, _) => format!("actor {a}"),
+            Load::Actor(a, _, _) => format!("actor {a}"),
             Load::Particles(s) => format!("particles ×{}", s.len()),
             Load::Part(n, _, _) => format!("part {n}"),
         };
         let mut world = Vec::new();
         let package_name = match step {
             Load::Package(name) => name,
-            Load::Actor(art, spawners) => {
+            Load::Actor(art, spawners, origin) => {
                 // Different soldiers can share a head or uniform but not the
                 // animation-set stack. Preserve the package queue (and original
                 // input ticks) and entity order while separating their rigs.
-                let profile = |s: &SpawnerRecord| soldier_anim_profile(s, session.stage.combat.as_deref());
+                let profile = |s: &SpawnerRecord| (soldier_anim_profile(s, session.stage.combat.as_deref()),
+                    crate::characters::authored_ragdoll_loop(s));
                 let profiles: Vec<_> = spawners.iter().map(profile).collect();
                 let mut first = 0;
                 for chunk in profiles.chunk_by(|a, b| a == b) {
                     let end = first + chunk.len();
-                    self.load_actor(host, session, &art, &spawners[first..end], &mut world)?;
+                    self.load_actor(host, session, &art, &spawners[first..end], &origin, &mut world)?;
                     first = end;
                 }
                 String::new()
@@ -4843,6 +5739,7 @@ impl NaughtyDogVm {
                     }
                 }
             }
+            let mut scripts = level_scripts::Scripts::default();
             // Spawned art groups follow the level packages.
             // A single visible section can be worn by both normal and
             // flashlight guards. Preserve the per-spawn controller selection.
@@ -4868,11 +5765,13 @@ impl NaughtyDogVm {
                     if s.process_type == sid("PartSpawner") {
                         emitters.push(s.clone());
                     }
-                    session.records.push(s);
+                    if s.properties.iter().any(|(key, _)| *key == crate::game::PROP_STATE_SCRIPT) {
+                        scripts.spawners.push(s);
+                    }
                 }
             }
             for ((art, _), list) in groups {
-                session.pending.push_back(Load::Actor(art, list));
+                session.pending.push_back(Load::Actor(art, list, package_name.clone()));
             }
             if !emitters.is_empty() {
                 session.pending.push_back(Load::Particles(emitters));
@@ -4929,6 +5828,9 @@ impl NaughtyDogVm {
                             let at = |o: Option<usize>| base.zip(o).and_then(|(b, o)| u32::try_from(o).ok().map(|o| b + o));
                             let first=session.stage.regions.len();
                             for (i,r) in regions.iter().enumerate(){
+                                if r.state_script.is_some() {
+                                    scripts.regions.push(first + i);
+                                }
                                 if r.categories.contains(&0x7f9f90df){session.stage.region_origins.insert(first+i,package_origin);}
                                 let owners=Self::particle_region_owners(r);
                                 if !owners.is_empty(){session.stage.particle_volumes.push((first+i,package_origin,owners));}
@@ -4987,6 +5889,7 @@ impl NaughtyDogVm {
                 Ok(receivers)=>meshes.extend(receivers),
                 Err(e)=>session.stage.log(format!("{package_name}: water receivers: {e:#}")),
             }
+            session.level_scripts.register(&package_name, &session.all_levels, scripts);
             let sky = if package_name.starts_with("sky-") { scene::sky_texture(&meshes, package.as_ref(), &directory)? } else { None };
             if let Some(image) = sky {
                 // The sky is drawn behind everything at infinity, as the
@@ -5020,15 +5923,17 @@ impl NaughtyDogVm {
             }).or_else(|| session.start.as_ref().map(|cam| cam.position));
             if let Some(point) = start { self.update_load_regions(session, point)?; }
         }
+        if session.pending.is_empty() && session.game.is_some() {
+            // Display schemes are known now. Eligible foreground bodies must
+            // exist before initial ground preparation and player placement.
+            session.level_scripts.release_actors(&mut session.stage);
+        }
         if session.pending.is_empty() && session.started {
             // Entering a new volume must not respawn the player, reset the
             // current VM or replay this checkpoint's on-start callback.
-            if let Some((records, regions)) = session.stream_from.take() {
+            if std::mem::take(&mut session.streaming) {
                 session.stage.ground.prepare();
-                if let (Some(game), Some(modules)) = (session.game.as_mut(), session.modules.as_ref()) {
-                    game.start(modules, &mut session.stage, &session.records[records..])?;
-                    Self::start_region_scripts_from(game, &session.stage, regions)?;
-                }
+                level_scripts::start(session, false)?;
                 world.append(&mut session.stage.ops);
             }
         } else if session.pending.is_empty() {
@@ -5317,7 +6222,12 @@ impl NaughtyDogVm {
         if !session.camera_clips.contains_key(&clip) {
             let mut found = None;
             let actors: Vec<String> = session.plan.iter().flat_map(|p| &p.levels).filter_map(|l| session.all_levels.get(l)).flat_map(|l| l.actors.iter().filter(|a| a.starts_with("camera-")).cloned()).collect();
-            for actor in actors {
+            // 366A28 resolves the common camera rig (827A8E14), not
+            // a level's director track. Do not change precedence for
+            // ambiguous named shots in the level actor list.
+            let global = (clip == crate::ss::object_natives::GRENADE_SHAKE_CLIP)
+                .then(|| "dummy-camera-object".to_owned());
+            for actor in global.into_iter().chain(actors) {
                 let package = format!("{actor}.pak");
                 if !session.actors.exists(&package) {
                     continue;
@@ -5352,11 +6262,24 @@ impl NaughtyDogVm {
         let mut fov = cam["fov_y_degrees"].as_f64().unwrap_or(60.) as f32;
         let mut changed = false;
         let mut running = std::mem::take(&mut session.stage.camera_animations);
-        running.retain(|animation| {
+        running.retain_mut(|animation| {
             let Some(c) = Self::camera_clip(session, animation.clip) else {
                 return animation.hold.is_none() && animation.stop.is_none();
             };
             let Some((x,w)) = animation.sample(now, c) else { return false };
+            if let Some(impact) = &mut animation.impact {
+                let (offset,rot,new_fov) = impact.sample(now,c,x,w,fov);
+                let basis = glam::Mat3::from_cols(up.cross(forward).normalize_or_zero(), up, forward);
+                eye += basis * offset;
+                forward = basis * (rot * glam::Vec3::Z);
+                up = basis * (rot * glam::Vec3::Y);
+                fov = new_fov;
+                if camera_impact::trace() {
+                    eprintln!("nd-impact sample t={now:.3} frame={x:.5} offset={offset:?} rot={rot:?} vfov={fov:.5}");
+                }
+                changed = true;
+                return true;
+            }
             let (i, f) = (x.floor() as usize % c.samples.len(), x.fract());
             let (fa, ra, ta) = c.samples[i];
             let (fb, rb, tb) = c.samples[(i + 1) % c.samples.len()];
@@ -5385,23 +6308,9 @@ impl NaughtyDogVm {
         }
     }
 
+    #[cfg(test)]
     fn start_region_scripts(game: &mut crate::game::Game, stage: &Stage) -> Result<()> {
-        Self::start_region_scripts_from(game, stage, 0)
-    }
-
-    fn start_region_scripts_from(game: &mut crate::game::Game, stage: &Stage, first: usize) -> Result<()> {
-        for (region, _) in &stage.regions[first..] {
-            if let Some(script) = region.state_script && game.rt.process_by_name(region.id).is_none() {
-                // Region processes are independent, like spawner processes in Game::start.
-                // Retain the diagnostic without freezing all unrelated script tracks.
-                if !game.rt.dc.symbols.contains_key(&script) {
-                    game.rt.inner.error(format!("region {} state script {script:#010x} is not loaded", region.name));
-                    continue;
-                }
-                game.rt.spawn(region.id, script, Some(region.id)).with_context(|| format!("region {} state script {script:#010x}", region.name))?;
-            }
-        }
-        Ok(())
+        level_scripts::start_regions(game, stage, 0..stage.regions.len())
     }
 
     /// Place the player and start the level's state-script processes.
@@ -5424,8 +6333,7 @@ impl NaughtyDogVm {
             let line = format!("task {} level {}: menu camera", plan.name, plan.level);
             Self::update_effects(session, world);
             session.stage.log(line);
-            let (Some(game), Some(modules)) = (session.game.as_mut(), session.modules.as_ref()) else { return Ok(()) };
-            if let Err(e) = game.start(modules, &mut session.stage, &session.records).and_then(|n| { Self::start_region_scripts(game, &session.stage)?; Ok(n) }) {
+            if let Err(e) = level_scripts::start(session, false) {
                 session.script_error = Some(format!("{e:#}"));
             }
             world.append(&mut session.stage.ops);
@@ -5466,7 +6374,7 @@ impl NaughtyDogVm {
         let anim = session.anim_table.as_ref().filter(|_| entity.is_some()).map(|t| crate::player::Controller::new(t, yaw));
         // The camera starts behind the player (eye offset `(-sin, cos)` of
         // the view yaw opposite the facing `(sin, cos)` of the yaw).
-        let mut player = Player { entity, position, yaw, fall: 0., view_yaw: std::f32::consts::PI - yaw, view_pitch: -0.25, controls: true, blocked_buttons: 0, anim, air_top: None, fall_state_seconds:0., view_distance: FOLLOW_DISTANCE, aiming: None, aim_blend: 0., platform: None, grip: None, grip_turn:Default::default(),outside:None,settling:None,directed_grip_owner: None, swing_flight: None, ground_ledge: None, leap: None, pipe: None, regrab: 0., rope: None, wall_rope: None, transfer_from: None, wall_flight: None };
+        let mut player = Player { entity, position, yaw, fall: 0., view_yaw: std::f32::consts::PI - yaw, view_pitch: -0.25, controls: true, blocked_buttons: 0, anim, air_top: None, fall_state_seconds:0., view_distance: FOLLOW_DISTANCE, aiming: None, aim_blend: 0., platform: None, level_stance: None, grip: None, grip_turn:Default::default(),outside:None,settling:None,directed_grip_owner: None, swing_flight: None, ground_ledge: None, leap: None, pipe: None, regrab: 0., rope: None, wall_rope: None, transfer_from: None, wall_flight: None };
         // The continue camera spawner sets the starting view direction
         // (eye offset `(-sin y · cos p, -sin p, cos y · cos p)` from the head).
         if let Some(c) = camera {
@@ -5517,8 +6425,7 @@ impl NaughtyDogVm {
             world.push(env);
         }
         session.stage.log(format!("task {} level {}: player at {:?}", plan.name, plan.level, position));
-        let (Some(game), Some(modules)) = (session.game.as_mut(), session.modules.as_ref()) else { return Ok(()) };
-        match game.start(modules, &mut session.stage, &session.records).and_then(|n| { Self::start_region_scripts(game, &session.stage)?; Ok(n) }) {
+        match level_scripts::start(session, false) {
             Ok(n) => session.stage.log(format!("{n} state-script processes")),
             Err(e) => session.script_error = Some(format!("{e:#}")),
         }
@@ -5529,7 +6436,7 @@ impl NaughtyDogVm {
     }
 
     /// A `TaskManagerPlayMovie` subnode plays `movie1/NAME.m2v` full
-    /// screen; it completes when the stream ends or Enter/Escape skips it.
+    /// screen. In a story task, Start opens the movie page rather than aborting.
     fn start_movie(&self, host: &mut dyn HostServices, session: &mut Session, name: &str) -> Result<Option<(serde_json::Value, serde_json::Value)>> {
         let path = format!("{MAIN}/movie1/{name}.m2v");
         let storage = host.storage(self.client)?;
@@ -5551,6 +6458,17 @@ impl NaughtyDogVm {
         session.movie = Some(session.stage.real_seconds + seconds - picture_ms as f64 / 1000.);
         session.movie_waiting_for_sound = (picture_ms < 0).then(|| path.clone());
         session.movie_video = true;
+        // A movie may start before the profiler/VM has entered its task.
+        // Use the selected task index, not the outgoing foreground process.
+        let flags = if let (Some(game), Some(&(n,s))) = (&session.game, session.tasks.get(session.current)) {
+            let node = &game.rt.inner.tasks.nodes[n];
+            let sub = &node.subnodes[s];
+            if !BOOT_NODES.contains(&node.name.as_str()) && matches!(&sub.manager, Manager::PlayMovie(_)) {
+                session.story_movie_options = Some(sub.movie_options(&game.rt.dc)?);
+            }
+            sub.movie_flags(&game.rt.dc)?
+        } else { 0 };
+        session.movie_captions.start(name, flags);
         if name=="intro-cliffhanger" && let Some(g)=session.train_replay.as_mut() {g.intro_played=true;}
         session.stage.log(format!("movie {name}.m2v {seconds:.1} s"));
         let video = json!({"op": "set_video", "name": "movie", "video": {"asset": path, "playing": picture_ms >= 0, "time_ms": picture_ms.max(0)}});
@@ -5636,7 +6554,9 @@ impl NaughtyDogVm {
         // A fixed set of layers always exists; unused ones are transparent.
         let mut out: Vec<serde_json::Value> = (0..UI_LAYERS).map(|i| json!({"op": "put", "layer": {"id": UI_LAYER + i, "rect": [0, 0, 1, 1], "paint": {"kind": "solid", "color": [0, 0, 0, 0]}}})).collect();
         // sub_431E18 draws slot 1 underneath the page widgets when flag 2 is clear.
-        let edge = match &session.ui {
+        let paused = session.movie_pause.as_ref().map(|p| Ui::Menu {stack: vec![p.page], selected:p.selected});
+        let ui = paused.as_ref().or(session.ui.as_ref());
+        let edge = match ui {
             Some(Ui::Menu { stack, .. }) if stack.last().and_then(|i| session.menu_pages.get(*i)).is_some_and(|page| page.flags & 2 == 0) => session.menu_edge.as_ref(),
             _ => None,
         };
@@ -5644,14 +6564,14 @@ impl NaughtyDogVm {
             Some(path) => json!({"op": "put", "layer": {"id": MENU_EDGE_LAYER, "rect": [0, 0, SCREEN[0], SCREEN[1]], "paint": {"kind": "image", "asset": path.relative()}}}),
             None => json!({"op": "put", "layer": {"id": MENU_EDGE_LAYER, "rect": [0, 0, 1, 1], "paint": {"kind": "solid", "color": [0, 0, 0, 0]}}}),
         });
-        match session.ui.as_ref() {
+        match ui {
             None => {}
             Some(Ui::Message(t)) => out[0] = text(UI_LAYER, [160, 260, SCREEN[0] as i32 - 320, 200], t, [255, 255, 255, 255], 28),
             Some(Ui::Menu { stack, selected }) => {
                 let Some(page) = stack.last().and_then(|i| session.menu_pages.get(*i)) else { return out };
                 use crate::menu_font::LabelStyle;
                 let root = page.name == "PAGE_ROOT_MAIN";
-                if let Some((asset, w, h)) = &session.logo {
+                if page.name != movie_pause::PAGE && let Some((asset, w, h)) = &session.logo {
                     let (w, h) = (*w as i32, *h as i32);
                     let rect = if root {
                         [(SCREEN[0] as i32 - w) / 2, 80, w, h]
@@ -5664,6 +6584,18 @@ impl NaughtyDogVm {
                     session.menu_font.layer(id, rect, label, color, style, centered)
                         .unwrap_or_else(|| text(id, rect, label, color, style.height()))
                 };
+                if let Some(picker) = &session.profile_picker {
+                    // Host-side equivalent of the PS3 system list. Only
+                    // display the typed task actually found in this client.
+                    let title = session.text("MENU_LOADGAME");
+                    let entry = picker.label().map(|s| format!("> {s}"))
+                        .unwrap_or_else(|| session.text_id(0x3ba9_bc27));
+                    out[1] = make_label(UI_LAYER + 1, [128, 340, 900, 60], &title,
+                        [235, 225, 200, 255], LabelStyle::Menu(30), false);
+                    out[2] = make_label(UI_LAYER + 2, [128, 400, 1030, 50], &entry,
+                        [255, 255, 255, 255], LabelStyle::Menu(32), false);
+                    return out;
+                }
                 if let Some(t) = page.title.as_deref().filter(|_| !root) {
                     out[1] = make_label(UI_LAYER + 1, [128, 340, 900, 60], &session.text(t), [235, 225, 200, 255], LabelStyle::Menu(30), false);
                 }
@@ -5685,7 +6617,12 @@ impl NaughtyDogVm {
                     let y = if root { 470 } else { 400 + 46 * i as i32 };
                     let rect = if root { [0, y, SCREEN[0] as i32, 50] } else { [128, y, 700, 50] };
                     let (style, color) = if root { (LabelStyle::PressStart, [200, 200, 195, 255]) } else { (LabelStyle::Menu(32), color) };
-                    out[2 + i] = make_label(UI_LAYER + 2 + i as u32, rect, &format!("{}{}", if on && !root { "> " } else { "" }, session.text(row.key)), color, style, root);
+                    let mut label = session.text(row.key);
+                    if matches!(row.action, MenuAction::Movie(movie_pause::Choice::Subtitles)) {
+                        label.push_str("  ");
+                        label.push_str(&session.text(if session.movie_captions.enabled() { "MENU_ON" } else { "MENU_OFF" }));
+                    }
+                    out[2 + i] = make_label(UI_LAYER + 2 + i as u32, rect, &format!("{}{}", if on && !root { "> " } else { "" }, label), color, style, root);
                 }
             }
         }
@@ -6273,6 +7210,14 @@ impl NaughtyDogVm {
     /// (`crate::combat`).
     fn step_combat(&self, session: &mut Session, dt: f32) {
         session.stage.consume_ground_rear();
+        if session.death.is_none() && !session.scripted_death
+            && let (Some(combo), Some(state)) = (&session.combo, &mut session.combo_state)
+        {
+            if let Some(link) = &combo.front_link {
+                session.stage.advance_guard_follow(link, state);
+            }
+            session.stage.advance_guard_sync(combo, state);
+        }
         // The simulation clock drives the manager, not the availability of a
         // player target. 1DEA90 prunes before 1DF050 assembles the snapshot.
         session.stage.npc_dispatch.prune(&session.stage.agents.agents);
@@ -6308,6 +7253,7 @@ impl NaughtyDogVm {
         // substitute for raycasts or a successful/automatic melee action.
         let player_rotation=glam::Quat::from_rotation_y(player.yaw);
         let mut player_contact_samples:Option<[glam::Vec3;3]>=None;
+        let mut sighted_point = None;
         let mut hostile_contact=false;
         let mut grenade_candidates=Vec::new();
         let mut damage = 0.;
@@ -6397,8 +7343,7 @@ impl NaughtyDogVm {
                 // On first sight, cover within 15 m that faces the player.
                 if !script_owns_skill && agent.allows_autonomous_cover() && !agent.took_cover && agent.bound.is_none() && agent.order.is_none() && agent.ap.is_none() {
                     let here = agent.position;
-                    let cover = World::closest_cover(&session.stage, here, Some(chest.to_array()))
-                        .filter(|c| glam::Vec3::from_array(*c).distance(glam::Vec3::from_array(here)) < 15.);
+                    let cover = session.stage.first_sight_cover(name, &agent, chest.to_array());
                     let path = cover.and_then(|c| World::nav_path(&session.stage, here, c));
                     if let Some(a) = session.stage.agents.get_mut(name) {
                         a.took_cover = true;
@@ -6423,7 +7368,11 @@ impl NaughtyDogVm {
                 if !script_owns_skill && !authored_heading {
                     session.stage.face_unordered_agent(name, chest - eye);
                 }
+                // Only accepted visual reports own a new point. One player
+                // pose evaluation for this dispatch, not one per observer.
+                let observed = *sighted_point.get_or_insert_with(|| upper::sighted_player(session));
                 if let Some(a) = session.stage.agents.get_mut(name) {
+                    a.player_sight_point = observed;
                     // Associate the existing perception decision with the
                     // object actually seen. Unlike a script-level combat
                     // request, this update has a resolved target (1C30E8).
@@ -6518,8 +7467,7 @@ impl NaughtyDogVm {
                 session.stage.attacks.push((name, shooter, dealt));
                 let killed = session.stage.agents.get_mut(name).is_some_and(|a| {
                     if a.can_be_hit {
-                        a.hit_points -= dealt;
-                        a.health = (a.hit_points / a.max_hit_points).clamp(0., 1.);
+                        a.damage_points(dealt);
                     }
                     a.hit_points <= 0. && a.can_die
                 });
@@ -6542,8 +7490,7 @@ impl NaughtyDogVm {
                 let dealt = session.stage.agents.get(name).map_or(0., |a| a.max_hit_points * (1. - glam::Vec3::from_array(a.position).distance(at) / BLAST_RADIUS) * 1.5);
                 session.stage.attacks.push((name, 0, dealt));
                 let killed = session.stage.agents.get_mut(name).is_some_and(|a| {
-                    a.hit_points -= dealt;
-                    a.health = (a.hit_points / a.max_hit_points).clamp(0., 1.);
+                    a.damage_points(dealt);
                     a.hit_points <= 0. && a.can_die
                 });
                 Self::npc_hit(session, name, at, killed, crate::npc::Hit::Explosion);
@@ -6572,16 +7519,17 @@ impl NaughtyDogVm {
             session.death = Some(0.);
             return;
         }
-        // A melee strike: the NPC in front takes a third of its hit points,
-        // a combo finisher all that remain (not native), and reacts.
-        if let Some((target, finish)) = session.melee_target.take() {
+        // The normal SP paired entry pays on receiver handoff instead.
+        // Other host strikes still use the generic press policy.
+        if let Some((target, finish)) = session.melee_target.take()
+            && !session.stage.guard_intro_owns(target)
+        {
             let dealt = session.stage.agents.get(target).map_or(0., |a| if finish { a.hit_points.max(1.) } else { a.max_hit_points / 3. });
             session.stage.attacks.push((target, sid("player"), dealt));
             let killed = session.stage.agents.get_mut(target).is_some_and(|a| {
                 a.knowledge = crate::npc::KNOWLEDGE_COMBAT;
                 if a.can_be_hit {
-                    a.hit_points -= dealt;
-                    a.health = (a.hit_points / a.max_hit_points).clamp(0., 1.);
+                    a.damage_points(dealt);
                 }
                 a.hit_points <= 0. && a.can_die
             });
@@ -6735,8 +7683,7 @@ impl NaughtyDogVm {
             if let Some(a) = session.stage.agents.get_mut(name) {
                 a.knowledge = crate::npc::KNOWLEDGE_COMBAT;
                 if a.can_be_hit {
-                    a.hit_points -= dealt;
-                    a.health = (a.hit_points / a.max_hit_points).clamp(0., 1.);
+                    a.damage_points(dealt);
                     killed = a.hit_points <= 0. && a.can_die;
                 }
             }
@@ -7022,7 +7969,8 @@ impl NaughtyDogVm {
         session.stage.speaking.retain(|_, end| now < *end);
     }
 
-    fn script_animations(&self, host: &mut dyn HostServices, session: &mut Session, world: &mut Vec<serde_json::Value>, player_selectors: Option<(u32,u32)>) {
+    fn script_animations(&self, host: &mut dyn HostServices, session: &mut Session, world: &mut Vec<serde_json::Value>,
+        player_selectors: Option<(u32,u32)>, entry_sample: Option<EntrySample>, jump_carrier: Option<JumpCarrier>) {
         let objects: Vec<u32> = session.stage.animations.iter().filter(|(_, a)| a.source.is_none() && !a.failed).map(|(o, _)| *o).collect();
         for object in objects {
             let clip = session.stage.animations[&object].clip;
@@ -7066,6 +8014,12 @@ impl NaughtyDogVm {
             let pipe_entry = if traversal_entry && request.exit_mode == 4 {
                 current.and_then(|m| PipeEntry::capture(&session.stage, session.player.as_ref()?, m))
             } else { None };
+            let jump_entry = if traversal_entry {
+                jump_carrier.and_then(|c| c.capture(&session.stage, request))
+            } else { None };
+            let controller_entry = entry_sample.filter(|s| traversal_entry && s.eligible
+                && s.motion.accepts(request.exit_mode, request.waited, request.binding.is_some()))
+                .map(|s| s.motion);
             let shimmy_entry = if traversal_entry && request.exit_mode == 2 && request.binding.is_none() {
                 current.and_then(|m| ShimmyEntry::capture(&session.stage, session.player.as_ref()?, m))
             } else { None };
@@ -7105,7 +8059,11 @@ impl NaughtyDogVm {
                     if !a.looping && !a.additive && a.root.is_some()
                         && a.options.blend_in.unwrap_or(0.) + a.options.blend_out.unwrap_or(SCRIPT_BLEND) < lib.seconds {
                         a.pipe_entry = pipe_entry;
-                        if a.speed == 1. { a.shimmy_entry = shimmy_entry.map(Box::new); }
+                        if a.speed == 1. {
+                            a.controller_entry = controller_entry;
+                            a.jump_entry = jump_entry;
+                            a.shimmy_entry = shimmy_entry.map(Box::new);
+                        }
                     }
                     session.stage.log(format!("animate {object:08x} {} {:.2}s", lib.name, lib.seconds));
                 }
@@ -7261,7 +8219,7 @@ impl NaughtyDogVm {
             let Some(d)=a.duration else {continue};
             let sample=a.sample_time(a.elapsed(now),d);
             if !a.additive_reaction() && let Some(model) = &a.collision_clip && let Some(clip) = model.animations.first() && !model.skins.is_empty() {
-                let t = sample.unwrap_or(d);
+                let t = sample.unwrap_or_else(|| a.end_key(d));
                 let t = if a.looping && clip.duration > 0. { t.rem_euclid(clip.duration) } else { t };
                 let mut local: Vec<_> = model.nodes.iter().map(|node| node.rest).collect();
                 crysirror_asset::anim::sample_clip(model, clip, t, &mut local);
@@ -7276,6 +8234,9 @@ impl NaughtyDogVm {
             }
         }
         for a in session.stage.animations.values_mut() {
+            if a.outgoing_front.is_some() && a.front_entry_node(now).is_none() {
+                a.outgoing_front = None;
+            }
             if a.outgoing_simple.is_some() && a.simple_entry(now).is_none() {
                 a.outgoing_simple = None;
             }
@@ -7311,7 +8272,7 @@ impl NaughtyDogVm {
                     }
                     None => glam::Mat4::IDENTITY,
                 };
-                let phase = a.sample_time(a.elapsed(now), duration).unwrap_or(duration);
+                let phase = a.sample_time(a.elapsed(now), duration).unwrap_or_else(|| a.end_key(duration));
                 let Some(raw) = a.world_root(phase) else { continue };
                 let raw_local = frame.inverse().transform_point3(raw.w_axis.truncate());
                 let old_raw = a.supported_motion.map_or(raw_local, |(last, _)| last);
@@ -7322,7 +8283,7 @@ impl NaughtyDogVm {
                 let corrected = a.passenger_heading(script_flags, carrier, local_actor, authored, raw_delta);
                 let (delta, target_q) = corrected.unwrap_or((raw_delta, authored));
                 let dt = session.stage.frame_seconds;
-                let (weight, leaving) = a.blend(a.elapsed(now), phase, duration, false);
+                let (weight, leaving) = a.blend(now, phase, duration, false);
                 // Both installed states retain full 0x10 suppression during
                 // entry, so do not run a floor correction between layers.
                 if leaving || a.looping || script_flags != Some(0x1070) || ap_flags != Some(0x1074) {
@@ -7362,7 +8323,7 @@ impl NaughtyDogVm {
             let Some(duration)=a.duration else{continue};
             let Some(rigid)=session.stage.ground.support_transform(c) else{continue};
             let inverse=rigid.inverse();
-            let phase=a.sample_time(a.elapsed(now),duration).unwrap_or(duration);
+            let phase=a.sample_time(a.elapsed(now),duration).unwrap_or_else(|| a.end_key(duration));
             let Some(raw)=a.world_root(phase).map(|m|m.w_axis.truncate()) else{continue};
             let raw_local=inverse.transform_point3(raw);
             let (old_raw,old_root)=match a.supported_motion {
@@ -7420,24 +8381,35 @@ impl NaughtyDogVm {
             // hold the end key for the remainder of the controller fade.
             let sample = a.sample_time(elapsed, d).or_else(|| tail.filter(|w| *w > 0.).map(|_| d));
             if let Some(tracks)=session.prop_track_assets.get(asset) {
-                session.prop_cue_clocks.entry(*object).or_default().advance(tracks,a.serial as u32,name,sample.unwrap_or(d),
+                session.prop_cue_clocks.entry(*object).or_default().advance(tracks,a.serial as u32,name,sample.unwrap_or_else(|| a.end_key(d)),
                     d,session.stage.frame_seconds,false,|cue|{
                         if let Some(id)=cue.sound(None,None){prop_cues.push((*object,id,cue));}
                     });
             }
             // After traversal release, play() already presented this
             // tick's mixed action and script root before camera/SS sampling.
-            let mut pipe_underlay = None;
-            if tail.is_none() && let Some(m) = a.presented_root(now, sample.unwrap_or(d)) {
-                let m = if let Some((mixed, layer)) = a.entering_pipe_script(&session.stage, m) {
+            let mut retiring_underlay = None;
+            let mut mixing_controller = false;
+            if tail.is_none() && let Some(m) = a.presented_root(now, sample.unwrap_or_else(|| a.end_key(d))) {
+                let m = if let Some((mixed, layer)) = a.entering_pipe_script(&session.stage, m)
+                    .or_else(|| a.entering_jump_script(&session.stage, jump_carrier, m)) {
                     let source = session.rig_libraries.get(&format!("{:?}", RigRef::Player));
                     if std::env::var_os("ND_TRACE_TRAIN_ROUTE").is_some() {
-                        eprintln!("pipe-entry {now:.3} {} {:.4} outgoing={:.5} root={:?} scripted={:?}",
+                        let from = if a.jump_entry.is_some() { "jump" } else { "pipe" };
+                        eprintln!("{from}-entry {now:.3} {} {:.4} outgoing={:.5} root={:?} scripted={:?}",
                             layer.clip, layer.time, layer.weight, mixed.w_axis.truncate(), m.w_axis.truncate());
                     }
-                    pipe_underlay = Some(json!({"clip":layer.clip, "source":source, "time":layer.time,
+                    retiring_underlay = Some(json!({"clip":layer.clip, "source":source, "time":layer.time,
                         "speed":0.0, "weight":layer.weight, "target_weight":layer.weight,
                         "looping":layer.looping, "additive":false, "blend_layer":0}));
+                    mixed
+                } else if let Some(mixed) = a.entering_controller_script(now, entry_sample, m) {
+                    mixing_controller = true;
+                    if std::env::var_os("ND_TRACE_GRIP").is_some() {
+                        let source = if a.controller_entry == Some(EntryMotion::HurtWalk) { "walk" } else { "grip" };
+                        eprintln!("nd-{source}-entry {now:.3} elapsed={elapsed:.3} root={:?} scripted={:?} previous={:?} motion={:?}",
+                            mixed.w_axis.truncate(), m.w_axis.truncate(), entry_sample.map(|s| s.position), a.controller_entry);
+                    }
                     mixed
                 } else if let Some(mixed) = a.entering_shimmy_script(&session.stage, session.player.as_ref(), m) {
                     if std::env::var_os("ND_TRACE_GRIP").is_some() {
@@ -7447,6 +8419,9 @@ impl NaughtyDogVm {
                     mixed
                 } else { m };
                 let (_, r, pos) = m.to_scale_rotation_translation();
+                if a.front_motion.is_some() && std::env::var_os("ND_TRACE_GROUND_PAIR").is_some() {
+                    eprintln!("nd-combo-root t={now:.3} seconds={elapsed:.6} pos={:?} rot={:?}", pos.to_array(), r.to_array());
+                }
                 let (pos, heading) = supported_positions.get(object).copied().unwrap_or((pos, None));
                 let r = passenger_entries.get(object).map_or(heading.unwrap_or(r), |(q, _)| *q);
                 moves.push((*object, pos.to_array(), r));
@@ -7454,7 +8429,7 @@ impl NaughtyDogVm {
                     match a.options.exit_mode {
                         4 if release => pipe_exit = Some(m),
                         2 => {
-                            let wrists = a.edge_pose.as_deref().and_then(|rig| posed_wrists(rig, sample.unwrap_or(d)));
+                            let wrists = a.edge_pose.as_deref().and_then(|rig| posed_wrists(rig, sample.unwrap_or_else(|| a.end_key(d))));
                             edge_exit = Some((wrists.map(|joints| joints.map(|p| m.transform_point3(p))), r * glam::Vec3::Z, release));
                         }
                         // Animated-player exit, 0x66f364 → 0x2e7c38:
@@ -7471,14 +8446,33 @@ impl NaughtyDogVm {
                 let entities = Self::animation_entities(session, *object);
                 let controlled = entities.iter().any(|e| session.player.as_ref().is_some_and(|p| p.entity == Some(*e)) || session.npcs.iter().any(|n| n.entity == *e));
                 if !controlled || terminal_receiver {
-                    held.push((*object, (asset.clone(), name.clone(), d)));
+                    held.push((*object, (asset.clone(), name.clone(), a.end_key(d))));
                 }
                 continue;
             };
-            let w = if release { 1. } else { tail.unwrap_or_else(|| a.blend(elapsed, t, d, terminal_receiver).0) };
+            let w = if let Some(FrontMotion::Intro(_, fade, Some(run))) = a.front_motion {
+                // The run fades under the paired clip, not under a second
+                // independent air-punch request from the gameplay controller.
+                let gain = (elapsed / fade).clamp(0., 1.);
+                if gain < 1. {
+                    let source = session.rig_libraries.get(&format!("{:?}", RigRef::Player));
+                    retiring_underlay = Some(json!({"clip":"move","source":source,"time":run.start + run.sampled,
+                        "speed":0.,"weight":1.-gain,"target_weight":1.-gain,"looping":false,"additive":false}));
+                }
+                gain
+            } else if let Some((old, time, gain)) = a.front_entry_node(now)
+                && let Some((source, clip)) = &old.source
+            {
+                retiring_underlay = Some(json!({"clip":clip,"source":source,"time":time,
+                    "speed":0.,"weight":1.-gain,"target_weight":1.-gain,"looping":false,"additive":false}));
+                gain
+            } else if release { 1. } else { tail.unwrap_or_else(|| a.blend(now, t, d, terminal_receiver).0) };
             let additive=a.additive_reaction();
-            let entry = pipe_underlay.as_ref().or_else(|| passenger_entries.get(object).map(|(_, l)| l));
-            let gain = if entry.is_some() { w } else { w.max(1e-3) };
+            let entry = retiring_underlay.as_ref().or_else(|| passenger_entries.get(object).map(|(_, l)| l));
+            // The live controller layers are already present at their own
+            // weights. A queued zero-weight clip owns no pose yet.
+            if mixing_controller && w == 0. { continue; }
+            let gain = if mixing_controller || entry.is_some() { w } else { w.max(1e-3) };
             let layer = json!({"clip": name, "source": asset, "time": t, "speed": 0.0, "weight": gain, "target_weight": gain, "looping": a.looping, "additive": additive});
             for e in Self::animation_entities(session, *object) {
                 let found = world.iter_mut().rev().find(|op| op["op"] == "set_animation" && op["id"] == e);
@@ -7721,6 +8715,7 @@ impl NaughtyDogVm {
         match mode {
             crate::player::Mode::Pipe | crate::player::Mode::Rope | crate::player::Mode::RopeTransfer | crate::player::Mode::WallRope => return,
             crate::player::Mode::Hang => {
+                let mut travel = 0.;
                 if let Some(r) = root {
                     let delta = p.anim.as_ref().and_then(|a| a.anim.shimmy_dx)
                         .map_or_else(|| r.align.0 - r.before.0, |x| glam::Vec3::X * x);
@@ -7730,27 +8725,17 @@ impl NaughtyDogVm {
                     if !settling && !r.clip.starts_with("ledge-grab-handheld^corner-90-out")
                         && !crate::player::top_drop_clip(&r.clip) && !r.clip.starts_with("swing-bars-") && r.clip!="idle^swing" && r.clip!="falling-ledge-grab" && !r.clip.starts_with("wall-vine-jump-right^ledge-grab") && delta.length() < 0.2 {
                         let frame = edge_frame(&edge, grip.s);
-                        grip.s += frame.transform_vector3(glam::Vec3::new(delta.x, 0., 0.)).dot((edge.p1 - edge.p0).normalize_or_zero());
+                        travel = frame.transform_vector3(glam::Vec3::new(delta.x, 0., 0.)).dot((edge.p1 - edge.p0).normalize_or_zero());
                     }
                 }
                 let previous_edge = grip.edge;
                 let previous_yaw = edge_yaw(&edge);
-                // Past an end: the linked edge, else the end.
-                for _ in 0..4 {
-                    let len = (edge.p1 - edge.p0).length();
-                    let link = if grip.s < 0. { edge.prev } else if grip.s > len { edge.next } else { None };
-                    let Some(next) = link.and_then(|i| ground.edge(grip.body, i).map(|e| (i, e))) else {
-                        grip.s = grip.s.clamp(0., len);
-                        break;
-                    };
-                    grip.s = if grip.s < 0. { (next.1.p1 - next.1.p0).length() + grip.s } else { grip.s - len };
-                    (grip.edge, edge) = next;
-                }
+                let state = p.anim.as_ref().map_or(0, |a| a.anim.machine.state);
+                edge = grip.advance_hang(ground, edge, state, travel);
                 // 59CC48 carries the AP orientation when projection changes
                 // its edge reference. Only the facing controller turns it;
                 // switching raw normals here also teleports the off-axis root.
                 let change = if grip.edge == previous_edge { 0. } else { previous_yaw - edge_yaw(&edge) };
-                let state = p.anim.as_ref().map_or(0, |a| a.anim.machine.state);
                 let offset = p.grip_turn.advance(state, change, seconds);
                 let mut frame = edge_frame(&edge, grip.s);
                 if offset != 0. {
@@ -8102,12 +9087,23 @@ impl NaughtyDogVm {
         };
         let Some(skeleton) = crate::skeleton::of_package(&read("proto.pak")?)? else { return Ok(None) };
         let mut clips = Vec::new();
-        for package in PLAYER_CLIP_PACKAGES {
-            if !actors.exists(package) {
+        // Only consult the additional player banks for explicitly
+        // requested primary clocks. They must not shadow common rig
+        // actions (and, e.g., anim-shield has a different hierarchy).
+        let clock_banks: [(&str, &[u32]); 3] = [
+            ("anim-proto-shield.pak", &[sid("shield-idle"), sid("shield-idle-aim")]),
+            ("anim-proto-multiplayer.pak", &[sid("heavy-gun-idle")]),
+            ("anim-proto-carry-guy.pak", &[sid("hero-carry-guy-idle")]),
+        ];
+        for (package, clocks) in PLAYER_CLIP_PACKAGES.iter().map(|&p| (p, None))
+            .chain(clock_banks.into_iter().map(|(p, ids)| (p, Some(ids))))
+        {
+            if clocks.is_some_and(|ids| !ids.iter().any(|id| wanted.contains(id))) || !actors.exists(package) {
                 continue;
             }
             let loaded = read(package)?;
-            for (n, at) in crate::anim::items(&loaded).filter(|(n, _)| wanted.contains(&sid(n))) {
+            for (n, at) in crate::anim::items(&loaded).filter(|(n, _)| wanted.contains(&sid(n))
+                && clocks.is_none_or(|ids| ids.contains(&sid(n)))) {
                 if clips.iter().any(|c: &crate::anim::Clip| c.name == n) {
                     continue;
                 }
@@ -8268,7 +9264,8 @@ impl NaughtyDogVm {
         // sub_BF890 returns both sets. 0xBA9D0 first adds requested resident
         // records, then 0xBA258 sets their no-display bit (0x80000000). A
         // level may be in both arrays; the later mask wins. Keep its data
-        // resident, and change only the static scenery, including split GLBs.
+        // resident. Gate initial script dispatch separately from the static
+        // scenery (including split GLBs).
         if !session.active_load_volumes.is_empty() {
             let mut next=HashSet::new();
             let mut disabled_levels=HashSet::new();
@@ -8292,8 +9289,13 @@ impl NaughtyDogVm {
             session.stage.script_disabled_levels=disabled_levels;
             session.hidden_static_packages=next;
         }
-        if session.started && !session.pending.is_empty() {
-            session.stream_from.get_or_insert((session.records.len(), session.stage.regions.len()));
+        if session.started {
+            if session.pending.is_empty() {
+                // A cached level can become active without new package I/O.
+                level_scripts::start(session, true)?;
+            } else {
+                session.streaming = true;
+            }
         }
         Ok(())
     }
@@ -8366,6 +9368,8 @@ impl NaughtyDogVm {
     fn play(&self, host: &mut dyn HostServices, session: &mut Session, input: &InputFrame, seconds: f32) -> Result<()> {
         let mut world = Vec::new();
         let mut player_selectors = None;
+        let mut entry_sample = None;
+        let mut jump_carrier = None;
         let mut layers = Vec::new();
         let real = host.now_ms().saturating_sub(session.start_ms) as f64 / 1000.;
         let physical=host.input_sources(self.client).ok();
@@ -8405,6 +9409,12 @@ impl NaughtyDogVm {
             session.camera.step(input, wall_step);
             world.push(session.camera.op());
         } else if let Some(p) = &mut session.player {
+            if let Some(a) = session.stage.animations.get_mut(&sid("player"))
+                && matches!(a.front_motion, Some(FrontMotion::Intro(_, _, Some(_))))
+                && let Some(clip) = session.stage.player_clips.get(&sid("move"))
+            {
+                a.advance_run_intro(session.stage.now, clip, p.position, p.yaw);
+            }
             // Script requests (`crate::ss::player_natives::PlayerRequest`).
             let (mut forced_climb, mut forced_drop, mut forced_jump) = (false, false, false);
             let mut hide = false;
@@ -8449,17 +9459,13 @@ impl NaughtyDogVm {
             p.view_yaw += pad.right[0] * turn;
             p.view_pitch = (p.view_pitch - pad.right[1] * turn).clamp(-1.2, 0.6);
             let mode = p.anim.as_ref().zip(session.anim_table.as_ref()).map_or(crate::player::Mode::Ground, |(a, t)| a.mode(t));
-            // While the director owns the displayed view, the hidden free
-            // camera still follows the actor. It is not the control frame
-            // for running on the ground (a held sideways stick otherwise
-            // rotates its own axes, making Drake run in a circle).
-            // Fixed spawners (retail 0xbe348d4d). Rails, semis and authored
-            // performances have separate control/blend contracts.
-            let authored=mode==crate::player::Mode::Ground && session.stage.named_follow.is_none() && session.stage.camera_rail.is_none() && session.stage.camera_semi.is_none()
-                && session.stage.directed_camera.is_none() && session.stage.camera.is_some_and(|id|session.stage.spawners.contains_key(&id));
-            let ground_forward=authored.then_some(session.stage.camera_view).flatten().map(|(_,f,u,_)|(f,u));
+            let compensate = session.game.as_ref().is_some_and(|g| {
+                g.rt.setting(crate::ss::player_natives::SETTING_CAMERA_CUT_COMPENSATE) == Some(1)
+            });
             let (fx,fz)=(p.view_yaw.sin(),-p.view_yaw.cos());
-            let mut mv=if p.controls {ground_stick_heading(pad.left,(fx,fz),ground_forward)} else {[0.;2]};
+            let mut mv = session.stage.ground_input(
+                mode == crate::player::Mode::Ground && p.controls, pad.left, (fx, fz), seconds, compensate,
+            );
             // The state script drives the regular walk, including while pad input is disabled.
             let scripted_walk = session.stage.walk_destination;
             if let Some(to) = scripted_walk {
@@ -8527,12 +9533,37 @@ impl NaughtyDogVm {
                 mode == crate::player::Mode::Ground && p.grip.is_none()
                     && p.air_top.is_none() && p.fall == 0. && p.wall_flight.is_none()
                     && below.is_none_or(|y| y < p.position[1] - 0.05)
-                    && session.stage.ground.carries_standing_player(p.position.into(), id)
+                    && if session.stage.default_foreground_move(p, id.entity)
+                        && session.stage.ground.registered_body(id)
+                    {
+                        session.stage.ground.registered_support(id.entity, p.position.into())
+                            .is_ok_and(|carrier| carrier == Some(id))
+                    } else {
+                        session.stage.ground.carries_standing_player(p.position.into(), id)
+                    }
             }).map(|id| (id, p.position));
             if carried_stance.is_some() && trace_passenger(sid("player")) {
                 eprintln!("nd-player-stance tick={} carrier={carried_stance:?} center={below:?}", host.now_ms()/FRAME_MS);
             }
-            let below = carried_stance.map(|(_, at)| at[1]).or(below);
+            // 545F7C -> 545C38 maintains standing independently of
+            // 5420E4's carrier. A center ray through a seam can be
+            // well below the accepted foot probes (cattle-car door).
+            // Give a displaced root or a new owner no inherited stance.
+            let level_stance = p.level_stance.take().filter(|_| {
+                p.platform.is_none() && mode == crate::player::Mode::Ground && p.controls
+                    && p.grip.is_none() && p.ground_ledge.is_none()
+                    && p.air_top.is_none() && p.fall == 0. && p.wall_flight.is_none()
+                    && below.is_none_or(|y| y < p.position[1] - 0.05)
+                    && p.anim.as_ref().is_some_and(foreground_body_move)
+                    && !session.stage.animations.get(&sid("player")).is_some_and(|a| !a.additive_reaction())
+            });
+            let level_stance = if session.stage.ground.level_stance_at(level_stance, p.position.into())? {
+                level_stance
+            } else { None };
+            if level_stance.is_some() && trace_passenger(sid("player")) {
+                eprintln!("nd-level-stance tick={} foot={:?} center={below:?}", host.now_ms()/FRAME_MS, p.position);
+            }
+            let below = carried_stance.map(|(_, at)| at[1]).or(level_stance.map(|at|at.y)).or(below);
             let in_arc = p.wall_flight.and_then(|w| w.arc);
             let arc_grip = in_arc.filter(|a| a.elapsed >= a.seconds && session.stage.ground.edge(a.grip.body, a.grip.edge).is_some()).map(|a| a.grip);
             let grounded = in_arc.is_none() && p.fall >= 0. && below.is_some_and(|h| h >= p.position[1] - p.fall.max(0.) * seconds - 0.05);
@@ -8551,6 +9582,18 @@ impl NaughtyDogVm {
             let (mut lateral, mut climb, mut release) = (0., false, false);
             let mut leap_to = None;
             let mut step = 0i8;
+            // The pose is decided by the two foot probes, not by the
+            // later overhead-swing ray/fan. Keep the departure grip
+            // while the current edge owns a climb step.
+            let force_hang = session.stage.hanging_forced();
+            // 539D28 -> 59C078 has published the receiver by the time
+            // the turn hands back to Hang. Don't re-enter as braced
+            // because EdgeLeap temporarily owns this grip.
+            let ledge_support = if matches!(mode, crate::player::Mode::Hang | crate::player::Mode::Leap)
+                && let Some(g) = p.grip.or_else(|| p.outside.as_ref().map(|turn| turn.receiver.grip))
+                && let Some(e) = session.stage.ground.edge(g.body, g.edge) {
+                Some(grip_support(&session.stage.ground, &e, g.s, force_hang)?)
+            } else { None };
             let mut corner = None;
             p.regrab = (p.regrab - seconds).max(0.);
             if mode == crate::player::Mode::Hang {
@@ -8579,7 +9622,10 @@ impl NaughtyDogVm {
                             .or_else(|| aimed_ledge(&session.stage.ground, g, aim.normalize_or(glam::Vec3::Y), session.game.as_ref().is_none_or(|game|game.rt.setting(crate::ss::player_natives::SETTING_DISABLE_EDGE_180).is_none()))));
                     } else if lateral.abs() > 0.5 && !climb {
                         if !session.stage.animations.get(&sid("player")).is_some_and(|a| a.owns_shimmy_handoff(session.stage.now))
-                            && let Some((target, request)) = p.grip.and_then(|g| corner_target(&session.stage.ground, g, lateral, outside_corner_travel(&session.stage.player_clips))) {
+                            && let Some(g) = p.grip
+                            && let Some((target, request)) = linked_inside_corner(&session.stage.ground, g, lateral, ledge_support)?
+                                .or_else(|| corner_target(&session.stage.ground, g, lateral, outside_corner_travel(&session.stage.player_clips)))
+                        {
                             leap_to = Some(target);
                             corner = Some(request);
                         }
@@ -8624,18 +9670,6 @@ impl NaughtyDogVm {
             // Bare overhead holds, and platforms obstructed at the top, still swing.
             let supported_pullup = climb && p.grip.and_then(|g| session.stage.ground.edge(g.body, g.edge))
                 .is_some_and(|e| e.flags & crate::collision::EDGE_CAN_STAND != 0);
-            // The pose is decided by the two foot probes, not by the
-            // later overhead-swing ray/fan. Keep the departure grip
-            // while the current edge owns a climb step.
-            let force_hang = session.stage.hanging_forced();
-            // 539D28 -> 59C078 has published the receiver by the time
-            // the turn hands back to Hang. Don't re-enter as braced
-            // because EdgeLeap temporarily owns this grip.
-            let ledge_support = if matches!(mode, crate::player::Mode::Hang | crate::player::Mode::Leap)
-                && let Some(g) = p.grip.or_else(|| p.outside.as_ref().map(|turn| turn.receiver.grip))
-                && let Some(e) = session.stage.ground.edge(g.body, g.edge) {
-                Some(grip_support(&session.stage.ground, &e, g.s, force_hang)?)
-            } else { None };
             let on_bar = !supported_pullup && mode == crate::player::Mode::Hang && (p.directed_grip_owner.is_none() || bar_intent)
                 && match p.grip.as_ref() {
                     Some(g) => is_bar(&session.stage.ground, g, ledge_support)?,
@@ -8688,6 +9722,7 @@ impl NaughtyDogVm {
             // native control scheme (SATD-nd-retail-runtime).
             use crate::ss::player_natives as pn;
             let setting = |id: u32| session.game.as_ref().and_then(|g| g.rt.setting(id));
+            let collapsing_building = setting(0x00f5_052e).is_some();
             let no_jump = setting(pn::SETTING_DISABLE_JUMP).is_some()
                 || (mode == crate::player::Mode::Hang && pad.hit(pb::CROSS) && setting(pn::SETTING_DISABLE_EDGE_JUMP).is_some());
             let pipe_edge_enabled = setting(pn::SETTING_DISABLE_EDGE_JUMP).is_none()
@@ -8786,7 +9821,7 @@ impl NaughtyDogVm {
                 && !session.stage.rear_pending && session.stage.player_low_edge.is_some()
                 && let Some(state)=p.anim.as_ref().zip(session.anim_table.as_ref()).map(|(a,t)|a.name(t))
                 && matches!(state.as_str(),"edge-cover-right"|"edge-move-right"|"edge-cover-left"|"edge-move-left")
-                && let Some(c)=session.stage.query_ground_rear()
+                && let Some(c)=session.stage.query_ground_rear(&session.npcs)
                 && let Some(agent)=session.stage.agents.get(c.actor)
             {
                 let local=glam::Quat::from_rotation_y(-p.yaw)*
@@ -8809,7 +9844,10 @@ impl NaughtyDogVm {
                     session.stage.log(format!("paired: physical cover Square → supported ground fallback {:?} target {:08x}",c.row,c.actor));
                 }
             }
-            let melee_target = (pad.hit(pb::SQUARE) && p.controls && !session.stage.player_grappled && session.stage.rear_playing.is_none() && !session.stage.rear_pending).then(|| {
+            let owned = pad.hit(pb::SQUARE) && p.controls && !session.stage.player_grappled
+                && session.combo.as_ref().and_then(|c| c.front_link.as_ref()).zip(session.combo_state.as_ref())
+                    .is_some_and(|(link, state)| session.stage.guard_follow_button(link, state));
+            let melee_target = (!owned && pad.hit(pb::SQUARE) && p.controls && !session.stage.player_grappled && session.stage.rear_playing.is_none() && !session.stage.rear_pending).then(|| {
                 let here = glam::Vec3::from_array(p.position);
                 let ahead = glam::Quat::from_rotation_y(p.yaw) * glam::Vec3::Z;
                 session.stage.agents.agents.iter().filter(|(_, a)| {
@@ -8817,23 +9855,60 @@ impl NaughtyDogVm {
                     !a.ignored && !a.grappled && d.length() < 1.6 && d.dot(ahead) > 0.
                 }).min_by(|a, b| glam::Vec3::from_array(a.1.position).distance(here).total_cmp(&glam::Vec3::from_array(b.1.position).distance(here))).map(|(n, _)| *n)
             }).flatten();
-            if mode==crate::player::Mode::Cover && pad.hit(pb::SQUARE) && std::env::var_os("ND_TRACE_COVER_PAIR").is_some() {
+            if pad.hit(pb::SQUARE)
+                && ((mode == crate::player::Mode::Cover && std::env::var_os("ND_TRACE_COVER_PAIR").is_some())
+                    || (mode == crate::player::Mode::Ground && std::env::var_os("ND_TRACE_GROUND_PAIR").is_some()))
+            {
+                // Inspect the existing rear query without recording a choice.
+                // A missing contact, relation, binding or ledge result remains
+                // a rejection, never an invitation to synthesize a hit.
+                if mode == crate::player::Mode::Ground {
+                    let stage = &session.stage;
+                    let candidate = stage.query_ground_rear(&session.npcs);
+                    let clearance = melee_target.and_then(|id| {
+                        let a = stage.agents.get(id)?;
+                        let at = glam::Vec3::from_array(a.position);
+                        let from = glam::Vec3::from_array(stage.player_locator?.0);
+                        Some(crate::paired::ledge_sweeps(at, at-from).map(|(pos,dir,r)| {
+                            let hit = stage.ground.sphere_cast(pos,dir,r);
+                            (pos.to_array(),dir.to_array(),r,format!("{:?}",hit.map(|o|o.map(|h|h.normal))))
+                        }))
+                    });
+                    eprintln!("ND_GROUND_PAIR now={:.3} stick={:?} controls={} rear={candidate:?} clearance={clearance:?}", stage.now, pad.left, p.controls);
+                }
                 // Sample before the fallback strike overwrites the two actor placements.
                 let clip=p.anim.as_ref().and_then(|a|a.anim.root(&session.stage.player_clips,0.))
                     .map(|r|json!({"clip":r.clip,"align":(r.align.0.to_array(),r.align.1.to_array()),"ap":r.ap.map(|(v,q)|(v.to_array(),q.to_array()))}));
                 let state=p.anim.as_ref().zip(session.anim_table.as_ref()).map(|(a,t)|(a.name(t),a.anim.machine.time));
                 let peer=melee_target.and_then(|id|session.stage.agents.get(id).map(|a|json!({"id":id,"p":a.position,"yaw":a.yaw,"locator":session.stage.locator(id),"hp":a.hit_points,"knowledge":a.knowledge,"ignored":a.ignored,"grappled":a.grappled,"order":format!("{:?}",a.order),"bound":a.bound,"ap":a.ap,"tracks":session.stage.animations.get(&id).map(|t|(t.clip,t.options.locator,t.root.as_ref().map(|x|x.2.to_cols_array())))})));
+                // Keep the entire nearby roster: a chosen combo opponent is not
+                // necessarily the first dynamic contact of the cover sweep.
+                let mut roster = session.stage.agents.agents.iter().filter_map(|(&id,npc)| {
+                    let d = glam::Vec3::from_array(npc.position) - glam::Vec3::from_array(p.position);
+                    (d.with_y(0.).length_squared() <= 16.).then(|| (id, json!({
+                        "id":format!("{id:08x}"),"p":npc.position,"yaw":npc.yaw,"npc":session.stage.npc(id),
+                        "faction":npc.faction,"defunct":npc.defunct,"ignored":npc.ignored,"grappled":npc.grappled,
+                        "knowledge":npc.knowledge,"bindings":session.stage.rear_actor_bindings.get(&id),
+                        "contact":npc.contacts.get(&sid("player")),"demeanor":npc.demeanor,
+                        "front":session.stage.front_actor_bindings.get(&id),
+                        "order":format!("{:?}",npc.order)
+                    })))
+                }).collect::<Vec<_>>();
+                roster.sort_unstable_by_key(|(id,_)|*id);
+                eprintln!("ND_COVER_ROSTER {}",json!({"t":session.stage.now,"actors":roster,"history":session.stage.rear_history}));
                 eprintln!("ND_COVER_PAIR {}",json!({"t":session.stage.now,"hero":p.position,"yaw":p.yaw,"locator":session.stage.player_locator,"clip":clip,"state":state,"edge":session.stage.player_low_edge,"peer":peer}));
             }
             let melee = pad.hit(pb::SQUARE) && p.controls && session.stage.rear_playing.is_none() && !session.stage.rear_pending;
-            // Against an NPC each press plays the combo's next paired
-            // strike on both at the player's position, facing the NPC.
+            // The press and target policy is still the host approximation.
+            // For supported SP intros both roles share the receiver's frame.
             session.melee_target = match (melee_target, session.combo.as_ref()) {
                 (Some(target), Some(combo)) => {
                     let now = session.stage.now;
                     combo.next_stage(session.combo_state.as_ref(), target, now).map(|stage| {
                         let strikes = &combo.stages[stage];
-                        let strike = strikes[(now * 13.) as usize % strikes.len()];
+                        let row = (now * 13.) as usize % strikes.len();
+                        let strike = strikes[row];
+                        let prior_yaw = p.yaw;
                         let finish = combo.is_finish(stage);
                         session.combo_state = Some(crate::combo::ComboState { target, stage, at: now });
                         if let Some(a) = session.stage.agents.get(target) {
@@ -8841,10 +9916,45 @@ impl NaughtyDogVm {
                             p.yaw = d.x.atan2(d.z);
                         }
                         let rotation = glam::Quat::from_rotation_y(p.yaw).to_array();
-                        let options = crate::ss::Animate { blend_in: Some(0.1), blend_out: Some(0.2), locator: Some((p.position, rotation)), ..Default::default() };
-                        World::animate(&mut session.stage, sid("player"), strike.hero, &options);
-                        if strike.npc != 0 {
-                            World::animate(&mut session.stage, target, strike.npc, &options);
+                        let entry = if stage == 0 && mode == crate::player::Mode::Ground
+                            && pad.left == [0.; 2] && aim.is_none() && !throw
+                            && session.game.as_ref().is_some_and(|g| g.rt.inner.difficulty == 2) {
+                            session.stage.guard_entry_frame(target, p.position, strike)
+                        } else { None };
+                        let predecessor = entry.and_then(|_| {
+                            let seconds = *combo.intro_seconds.get(row)?;
+                            let a = p.anim.as_ref()?;
+                            if !seconds.is_finite() || seconds <= 0. { return None; }
+                            // 5D7134 already selected a shared frame. A released
+                            // stick does not imply that run has retired. Keep
+                            // the verified +9188 → +B1E0 path independent of idle.
+                            let (leaf, time) = a.anim.main_sample()?;
+                            let clip = session.stage.player_clips.get(&leaf)?;
+                            let run = match (a.name(session.anim_table.as_ref()?).as_str(), clip.name.as_str()) {
+                                ("run-idle", "move^idle2") => None,
+                                ("run", "move") if leaf == sid("move") && clip.ap.is_none()
+                                    && time >= 0. && time + seconds <= clip.phase_period()
+                                    && !clip.align.is_empty()
+                                    && clip.align.iter().all(|&(_, q)| q == glam::Quat::IDENTITY)
+                                    => Some(RetiringRun { start: time, sampled: 0. }),
+                                _ => return None,
+                            };
+                            Some((glam::Mat4::from_rotation_translation(
+                                glam::Quat::from_rotation_y(prior_yaw), glam::Vec3::from_array(p.position)), seconds, run))
+                        });
+                        if std::env::var_os("ND_TRACE_GROUND_PAIR").is_some() {
+                            eprintln!("nd-open-frame t={now:.3} target={target:08x} stage={stage} entry={entry:?} predecessor={predecessor:?}");
+                        }
+                        let options = crate::ss::Animate { blend_in: Some(0.1), blend_out: Some(0.2),
+                            locator: Some(entry.unwrap_or((p.position, rotation))), ..Default::default() };
+                        session.stage.begin_combo_clips(target, stage, strike, &options);
+                        if let Some(old) = predecessor
+                            && session.stage.script_pair.is_some_and(|pair| pair.target == target
+                                && pair.serial == [session.stage.animation_token(sid("player")),
+                                    session.stage.animation_token(target)])
+                            && let Some(a) = session.stage.animations.get_mut(&sid("player"))
+                        {
+                            a.front_motion = Some(FrontMotion::Intro(old.0, old.1, old.2));
                         }
                         (target, finish)
                     })
@@ -9040,20 +10150,95 @@ impl NaughtyDogVm {
             let leave_cover = mode == crate::player::Mode::Cover &&
                 !no_cover_exit && (ctrl || (pad.hit(pb::CROSS) && !no_cover_over));
             let hard_land = session.game.as_ref().and_then(|g| g.rt.setting(crate::ss::player_natives::SETTING_FORCE_HARD_LAND)).is_some();
-            // Resolve before the press is consumed. 0x6d46f0 starts a
-            // targeted climb from the ground and notifies its owner *then*.
-            // The generic free/airborne grab controller never sends this event.
-            let mut ground_ledge_start=if mode==crate::player::Mode::Ground && grounded && p.grip.is_none() &&
-                p.ground_ledge.is_none() && !swim && !no_jump && p.controls && pad.hit(pb::CROSS) &&
-                !session.stage.animations.get(&sid("player")).is_some_and(|a|!a.additive_reaction()) {
-                targeted_ground_ledge(&session.stage.ground,glam::Vec3::from_array(p.position),
-                    if len>0. {stick} else {facing},session.stage.player_speed.unwrap_or(0.)>2. ||
-                        p.anim.as_ref().is_some_and(|a|a.anim.machine.state==sid("run")),
+            // 662260 tests the active layer. The spline acquires Perch;
+            // while active, it is support and the next skill, not a fresh
+            // region enter or neutral stick, that decide when it ends.
+            let foreground = !session.stage.animations.get(&sid("player")).is_some_and(|a| !a.additive_reaction());
+            let perching = p.anim.as_ref().is_some_and(|a| crate::player::perch_state(a.anim.machine.state));
+            let perch_heading = if foreground && !forced_jump && scripted_walk.is_none() {
+                if perching {
+                    session.stage.parallel_perch_heading(p.position).or(Some(p.yaw))
+                } else if grounded && heading.is_none() {
+                    session.stage.parallel_perch_heading(p.position)
+                } else { None }
+            } else { None };
+            let on_perch = perching && perch_heading.is_some();
+            let preview = on_perch && len > 0.;
+            let cross = pad.hit(pb::CROSS);
+            let ground_target = if mode == crate::player::Mode::Ground && grounded && p.grip.is_none()
+                && p.ground_ledge.is_none() && !swim && !no_jump && p.controls && foreground && (cross || preview)
+            {
+                let query = if on_perch { perch_aim(facing, stick) } else if len > 0. { stick } else { facing };
+                targeted_ground_ledge(&session.stage.ground, glam::Vec3::from_array(p.position),
+                    query, session.stage.player_speed.unwrap_or(0.) > 2. ||
+                        p.anim.as_ref().is_some_and(|a| a.anim.machine.state == sid("run")),
                     &session.stage.player_clips)
-            } else {None};
+            } else { None };
+            // Only actual admission creates a launch / notifies the obstacle
+            // owner (6D46F0). Looking at a possible target has no such effect.
+            // 701110: no collapsed-building override, no mounted
+            // train-car branch (+274), no moving AP or higher skill.
+            let ordinary_move = cross && !forced_jump && !no_jump && p.controls && foreground
+                && !perching && !collapsing_building && !swim && grounded && scripted_walk.is_none()
+                && p.platform.is_none() && p.grip.is_none() && p.ground_ledge.is_none()
+                && mode == crate::player::Mode::Ground && p.anim.as_ref().zip(session.anim_table.as_ref())
+                    .is_some_and(|(ctl,table)| crate::player::ground_action_class(&ctl.name(table)) == Some("Move"));
+            let vault = if ordinary_move {
+                crate::player::VaultTarget::acquire(&session.stage.ground, p.position.into(), stick)?
+            } else if cross && !forced_jump && !no_jump && p.controls && foreground
+                && !collapsing_building && !swim && scripted_walk.is_none()
+                && mode == crate::player::Mode::Hang && !bar && !release && !climb
+                && corner.is_none() && leap_to.is_none() && step == 0 && pipe_request.is_none()
+                && p.anim.as_ref().is_some_and(|c| c.anim.machine.state == sid("ledge-grab"))
+                && let Some(g) = p.grip.filter(|g| g.body.is_none())
+                && let Some(e) = session.stage.ground.edge(None, g.edge)
+                && let Some(support) = ledge_support
+            {
+                // 59F398 → 5A2848: use the grip, not the root or
+                // a guessed standing surface behind the handhold.
+                crate::player::VaultTarget::from_grip(&session.stage.ground, &e,
+                    edge_frame(&e, g.s).w_axis.truncate(), stick * len, support)?
+            } else { None };
+            // 6F0D70: both vault skills precede D80EB8, then D81148.
+            let short_climb = if ordinary_move && vault.is_none() {
+                short_climb::acquire(&session.stage.ground, p.position.into(), stick,
+                    session.stage.player_speed.unwrap_or(0.), &session.stage.player_clips)?
+            } else { None };
+            let mut ground_ledge_start = short_climb.or(ground_target.filter(|_| cross && vault.is_none()));
             let ongoing_ledge=p.ground_ledge.filter(|a|session.stage.ground.edge(a.grip.body,a.grip.edge).is_some());
+            // 6CA598: start only when the primary ANIM matches +300.
+            // Use the actor here, not its pose at the original button press.
+            let flight_sample = if let Some(a) = p.ground_ledge.as_mut()
+                && let Some(e) = session.stage.ground.edge(a.grip.body, a.grip.edge)
+                && !p.anim.as_ref().is_some_and(|ctl|crate::player::short_climb_exit(ctl.anim.machine.state))
+                && (a.flight.is_some() || p.anim.as_ref().is_some_and(|ctl|
+                    ctl.anim.machine.state == a.midjump)) {
+                let tick = (session.stage.now * 300.).round() as i64;
+                let source = a.source.and_then(|s| session.stage.ground.support_transform(s));
+                let target = a.target(&e);
+                let flight = a.flight.get_or_insert_with(||
+                    GroundLedgeFlight::begin(tick, p.position.into(), source, target));
+                let sample = flight.sample(tick, source, target);
+                static TRACE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+                if *TRACE.get_or_init(|| std::env::var_os("ND_TRACE_GROUND_ACQUIRE").is_some()) {
+                    eprintln!("nd-ledge-flight t={:.3} clock={tick} begin={} sec={:.7} source={:?} start={:?} local={:?} edge={:?}:{} target={target:?} phase={:.7} finished={} at={:?}",
+                        session.stage.now, flight.tick, flight.duration, a.source, flight.start, flight.local,
+                        a.grip.body, a.grip.edge, sample.phase, sample.finished, sample.position);
+                }
+                Some(sample)
+            } else { None };
+            let landing = ongoing_ledge.filter(|_| flight_sample.is_some_and(|s| s.finished));
+            // 6CF870 writes instance +36 before 4FD72C resolves the
+            // incoming leaf. p.grip is not published until after step.
+            let landing_support = if let Some(a) = landing.filter(|a| !a.short())
+                && let Some(e) = session.stage.ground.edge(a.grip.body, a.grip.edge) {
+                Some(grip_support(&session.stage.ground, &e, a.grip.s, force_hang)?)
+            } else { ledge_support };
             let mut ground_speed = None;
+            let mut basic_motion = None;
+            let mut vault_pose = None;
             let mut step_mode = mode;
+            jump_carrier = Some(JumpCarrier { position: p.position.into(), yaw: p.yaw, seconds, source_time: None });
             // Only scripted low cover retains an actual selected edge. Never
             // turn a nearby generic corner/ledge into a straight travel rail.
             let low_edge=session.stage.player_low_edge.and_then(|i|session.stage.ground.edge(None,i));
@@ -9107,6 +10292,8 @@ impl NaughtyDogVm {
                 }
             }
             let mut step_root = None;
+            let mut grip_motion = None;
+            let mut walk_step = None;
             let mut pipe_plane = None;
             let mut pipe_step = None;
             let mut bar_target = None;
@@ -9117,15 +10304,26 @@ impl NaughtyDogVm {
                 let running = scripted_walk.is_none();
                 let wanted = movement[usize::from(running)];
                 let wanted = if wanted == 0 { sid(if running { "run" } else { "walk" }) } else { wanted };
+                let jump_tick = (session.stage.now * 300.).round() as i64;
                 let mut frame = crate::player::Frame {
+                    jump_tick,
+                    shorter_jumps: session.stage.shorter_jumps_active(jump_tick),
+                    scripted_jump: forced_jump,
                     off_balance:session.stage.off_balance_frame(glam::Vec3::from_array(p.position)),heading,
+                    vault,
+                    vault_floor_contact: anim.vault_floor_contact(&session.stage.ground, p.position.into())?,
                     ground_ledge:ground_ledge_start.map(|a|(a.state,a.yaw)),
                     top_ledge_drop:top_drop.map(|(_,state)|state),
                     ground_ledge_valid:ongoing_ledge.is_some(),
-                    ground_ledge_finished:ongoing_ledge.is_some_and(|a|a.elapsed+0.00001>=a.total),
-                    perch_heading: if grounded && heading.is_none() && !session.stage.animations.get(&sid("player")).is_some_and(|a|!a.additive_reaction()) {session.stage.parallel_perch_heading(p.position)} else {None},
+                    ground_ledge_finished: landing.is_some(),
+                    ground_ledge_phase: ongoing_ledge.map(|_| flight_sample.map_or(0., |s| s.phase)),
+                    perch_heading,
+                    perch_point: preview && ground_target.is_some(),
+                    in_place_jump_disabled: !forced_jump && session.stage.in_place_jump_disabled(),
                     jump: (pad.hit(pb::CROSS) && p.controls && !no_jump) || forced_jump,
                     grounded,
+                    jump_pad: pad.left,
+                    vertical_velocity: -p.fall,
                     dropped,
                     slope,
                     movement: graph.movement_index(wanted).or_else(|| graph.movement_index(sid("run"))).unwrap_or(0),
@@ -9140,7 +10338,7 @@ impl NaughtyDogVm {
                     pipe_reverse_start:pipe_reverse.is_some(),
                     pipe_reverse_landed:p.leap.as_ref().is_some_and(|l|l.pipe.is_some_and(|a|l.elapsed+seconds>=a.contact_time())),
                     bar_landing: bar_landing.map(|(_, kind, _)| kind),
-                    ledge_support,
+                    ledge_support: landing_support,
 
                     jump_frames_ready: p.grip_turn.settled() && p.grip.zip(leap_to).is_some_and(|(from, to)| {
                         let ground = &session.stage.ground;
@@ -9187,8 +10385,12 @@ impl NaughtyDogVm {
                     wall_ahead,
                 };
                 if let Some(a)=ground_ledge_start.as_mut() {
-                    if let Some(offset)=crate::player::Controller::ground_ledge_catch_root(graph,table,&session.stage.player_clips,&frame)? {
+                    if let Some(next) = table.get(sid(a.state)).and_then(|s| s.auto())
+                        .filter(|e| crate::player::ground_ledge_air(e.target) && table.get(e.target).is_some_and(|s| s.update_phase != 0))
+                        && let Some(offset)=crate::player::Controller::ground_ledge_catch_root(graph,table,&session.stage.player_clips,&frame)? {
                         a.catch_offset=offset;
+                        a.source = p.platform.map(|(s, _)| s);
+                        a.midjump = next.target;
                     } else { ground_ledge_start=None;frame.ground_ledge=None; }
                 }
                 if let Some((id, distance, local_facing)) = pipe_entry {
@@ -9205,6 +10407,11 @@ impl NaughtyDogVm {
                         step_mode = step.mode;
                         step_root = step.root.clone();
                         let state = anim.anim.machine.state;
+                        if matches!(step_mode, crate::player::Mode::Leap | crate::player::Mode::Climb) {
+                            grip_motion = EntryMotion::capture_grip(state, &step.layers);
+                        } else if step_mode == crate::player::Mode::Ground && let Some(root) = &step.root {
+                            walk_step = EntrySample::walk_step(state, &step.layers, root, seconds);
+                        }
                         // A contact on a different moving joint is not
                         // reconstructible from separate launch/landing ticks.
                         if state == sid("ledge-jump-begin")
@@ -9244,7 +10451,11 @@ impl NaughtyDogVm {
                             // position, even across a linked-edge move.
                             let turn = p.outside.take();
                             let previous = p.settling.take();
-                            if state == sid("ledge-climb-up") {
+                            // A body action can own the visible pose while the
+                            // locomotion graph finishes a pull-up underneath.
+                            if state == sid("ledge-climb-up")
+                                || (step_mode == crate::player::Mode::Climb
+                                    && !session.stage.animations.get(&sid("player")).is_some_and(|a| !a.additive_reaction())) {
                                 bar_target = crate::player::bar_grip_target(&anim.anim.machine,
                                     &session.stage.player_clips, &step.layers);
                             }
@@ -9298,6 +10509,17 @@ impl NaughtyDogVm {
                                 crate::player::bar_grip_target(&anim.anim.machine, &session.stage.player_clips, &step.layers)
                             };
                         }
+                        if step_mode == crate::player::Mode::Hang && retained_grip.is_none()
+                            && let Some((local, incoming)) = anim.anim.ground_catch_motion(&session.stage.player_clips)
+                            && !session.stage.animations.get(&sid("player")).is_some_and(|a| !a.additive_reaction()) {
+                            bar_target = Some(local);
+                            if incoming < 1. {
+                                // 6CC2C0 delivers the final flight position
+                                // before 6CFC70 and the grip AP blend.
+                                let outgoing = flight_sample.map_or_else(|| p.position.into(), |s| s.position);
+                                retained_grip = Some((outgoing, glam::Quat::from_rotation_y(p.yaw), 1. - incoming));
+                            }
+                        }
                         if step_mode==crate::player::Mode::Pipe && table.get(anim.anim.machine.state)
                             .is_some_and(|s| s.name.starts_with("stiff-vine-")) {
                             if table.get(anim.anim.machine.state).is_some_and(|s|
@@ -9312,7 +10534,23 @@ impl NaughtyDogVm {
                         if let Some(state) = &step.state {
                             session.stage.log(format!("player state {state} at {:?} yaw {:.2}: {}", p.position.map(|v| (v * 100.).round() / 100.), anim.yaw, step.layers.iter().map(|l| format!("{}×{:.2}", l.clip, l.weight)).collect::<Vec<_>>().join(" ")));
                         }
-                        if let Some(lift) = step.lift {
+                        vault_pose = anim.vault_pose(&session.stage.player_clips, p.position.into(), seconds);
+                        if let Some(a) = ongoing_ledge.filter(|a| a.short())
+                            && crate::player::short_climb_exit(anim.anim.machine.state)
+                            && let Some(e) = session.stage.ground.edge(a.grip.body, a.grip.edge) {
+                            let from = flight_sample.map_or_else(|| p.position.into(), |s| s.position);
+                            vault_pose = anim.short_climb_pose(&session.stage.player_clips, a.anchor(&e), a.yaw, from);
+                        }
+                        basic_motion = step.basic_motion;
+                        if let Some(carrier) = &mut jump_carrier
+                            && p.platform.is_none() && p.grip.is_none() && p.ground_ledge.is_none()
+                            && in_arc.is_none() && !swim && !session.stage.animations.contains_key(&sid("player"))
+                        {
+                            carrier.source_time = JumpCarrier::flight_time(state, &step);
+                        }
+                        if let Some(crate::player::JumpMotion::Flight(velocity)) = basic_motion {
+                            p.fall = -velocity.y;
+                        } else if let Some(lift) = step.lift {
                             p.fall = -lift;
                         }
                         if let Some(root) = &step.root {
@@ -9366,7 +10604,7 @@ impl NaughtyDogVm {
                     && let Some(game)=session.game.as_mut() && game.rt.post_obstacle_targeted(o)? {
                     session.stage.log(format!("targeted climb event 68ca61f4 to {o:08x} from {}",a.state));
                 }
-            } else if let Some(a)=ongoing_ledge && step_mode==crate::player::Mode::Hang && a.elapsed+0.00001>=a.total {
+            } else if let Some(a) = landing && step_mode == crate::player::Mode::Hang {
                 p.grip=Some(a.grip);p.ground_ledge=None;
             } else if p.ground_ledge.is_some() && p.anim.as_ref().zip(session.anim_table.as_ref()).is_none_or(|(a,t)|!crate::player::ground_ledge_state(&a.name(t))) {
                 p.ground_ledge=None;
@@ -9509,6 +10747,11 @@ impl NaughtyDogVm {
                             Some(RailAnchor::compose(from, yaw, point, q, weight))
                         } else { pose };
                         if let Some((position, yaw)) = pose {
+                            if !leap.corner && leap.bar.is_none() && leap.pipe.is_none() && p.outside.is_none()
+                                && let Some((motion, eligible)) = grip_motion
+                                && (motion != EntryMotion::VerticalFinish || retained_grip.is_some()) {
+                                entry_sample = Some(EntrySample { position, yaw, motion, eligible });
+                            }
                             p.position = position.to_array();
                             p.yaw = yaw;
                             if let Some(anim) = p.anim.as_mut() { anim.yaw = yaw; }
@@ -9542,6 +10785,11 @@ impl NaughtyDogVm {
                     p.grip = found.map(|(edge, e, body)| Grip { body, edge, s: (reach - e.p0).dot((e.p1 - e.p0).normalize_or_zero()).clamp(0., (e.p1 - e.p0).length()) });
                 }
                 Self::follow_grip(p, &session.stage.ground, step_mode, step_root.as_ref(), bar_target, retained_grip, seconds);
+                if let Some((EntryMotion::PullUp, eligible)) = grip_motion
+                    && p.grip.is_some() && step_root.as_ref().is_some_and(|r| r.ap.is_some()) {
+                    entry_sample = Some(EntrySample { position: p.position.into(), yaw: p.yaw,
+                        motion: EntryMotion::PullUp, eligible });
+                }
                 // Activate the original owner subscription only on acquisition,
                 // not every frame or on linked seams of the same moving body.
                 if step_mode==crate::player::Mode::Hang && let Some(body)=p.grip.and_then(|g|g.body)
@@ -9612,18 +10860,80 @@ impl NaughtyDogVm {
                 let st = a.anim.machine.state;
                 st == sid("aim-idle") || st == sid("aim-run-forward") || st == sid("aim-run-backward")
             });
-            let travel = (ground_travel_velocity(p.yaw, heading, speed, aim_locomotion)
-                + carried.map_or(glam::Vec3::ZERO, |w| w.velocity)) * seconds;
+            let landing = if step_mode == crate::player::Mode::Ground && p.controls && grounded
+                && !swim && !in_flight && aim.is_none() && p.grip.is_none() && p.ground_ledge.is_none()
+                && !session.stage.animations.get(&sid("player")).is_some_and(|a| !a.additive_reaction())
+            {
+                p.anim.as_ref().and_then(|ctl| ctl.anim.ground_landing_step(&session.stage.player_clips, seconds, p.yaw))
+            } else { None };
+            // BasicJump owns both the align command and subsequent
+            // unassisted flight. Use existing host collision here, not a
+            // second grounded step-down or the generic gait speed.
+            let jump_travel = basic_motion.map(|motion| match motion {
+                crate::player::JumpMotion::Preparation(delta) => delta,
+                crate::player::JumpMotion::Flight(v) => v.with_y(0.) * seconds,
+            });
+            let travel = jump_travel.or(landing).unwrap_or_else(|| {
+                (ground_travel_velocity(p.yaw, heading, speed, aim_locomotion)
+                    + carried.map_or(glam::Vec3::ZERO, |w| w.velocity)) * seconds
+            });
             let mut trace_head=1.;
             let before_walk=p.position;
-            if swing_pose.is_none() && in_arc.is_none() && travel.length_squared() > 0. {
+            if let Some(delta) = walk_step
+                && !swim && !aim_locomotion && carried.is_none() && p.grip.is_none()
+                && swing_pose.is_none() && in_arc.is_none() && p.ground_ledge.is_none() {
+                // Do not modify ordinary walking or resolve contacts twice.
+                // Only an active, positively blended, bound mode-0 request
+                // may consume this target in place of a 100% script root.
+                entry_sample = Some(EntrySample::walking(before_walk, p.yaw, delta, grounded && !in_flight));
+            }
+            let mut registered_step=None;
+            let mut level_fallback=None;
+            if let Some((position, yaw)) = vault_pose {
+                // D720B8+8 → 4FDCF0, flag +4=0 → 54660C: direct
+                // AP motion. Don't apply ordinary Move and gravity too.
+                p.position = position.to_array();
+                p.yaw = yaw;
+                if let Some(ctl) = p.anim.as_mut() { ctl.yaw = yaw; }
+                p.air_top = None;
+                p.fall = 0.;
+                p.level_stance = None;
+            } else if swing_pose.is_none() && in_arc.is_none() && travel.length_squared() > 0. {
                 let mut travel = session.stage.limit_walk_step(p.position, travel);
                 if step_mode==crate::player::Mode::Ground && !swim {
-                    let slid=session.stage.ground.horizontal_head_step(p.position.into(),travel)?;
-                    trace_head=slid.length()/travel.length().max(1e-9);
-                    travel=slid;
+                    if grounded && !in_flight && aim.is_none()
+                        && p.grip.is_none() && p.ground_ledge.is_none()
+                    {
+                        if let Some((prior,_)) = p.platform {
+                            if session.stage.default_foreground_move(p, prior.entity) {
+                                registered_step=session.stage.ground.registered_move(prior,p.position.into(),travel)?;
+                            }
+                        } else if p.controls && p.anim.as_ref().is_some_and(foreground_body_move)
+                            && !session.stage.animations.get(&sid("player")).is_some_and(|a| !a.additive_reaction())
+                        {
+                            registered_step=session.stage.ground.level_wall_move(p.position.into(),travel,level_stance)?;
+                            if registered_step.is_none() && level_stance.is_none() {
+                                level_fallback=Some(travel);
+                            }
+                        }
+                    }
+                    if let Some(response)=registered_step {
+                        p.position=response.position.to_array();
+                        trace_head=response.swept.length()/travel.length().max(1e-9);
+                        if trace_passenger(sid("player")) {
+                            let start=response.initial.map(|c|(c.support,c.ball,c.pat,c.displacement));
+                            eprintln!("nd-move-body tick={} start={start:?} command={travel:?} swept={:?} down={:?} owner={:?}",
+                                host.now_ms()/FRAME_MS,response.swept,response.down,response.carrier);
+                        }
+                    } else {
+                        let slid=session.stage.ground.horizontal_head_step(p.position.into(),travel)?;
+                        trace_head=slid.length()/travel.length().max(1e-9);
+                        travel=slid;
+                    }
                 }
-                session.stage.ground.move_character(&mut p.position, travel, grounded, in_flight);
+                if registered_step.is_none() {
+                    session.stage.ground.move_character(&mut p.position, travel, grounded, in_flight);
+                }
             }
             static GROUND_PROBE_START: std::sync::OnceLock<Option<u64>>=std::sync::OnceLock::new();
             if let Some(first)=*GROUND_PROBE_START.get_or_init(||std::env::var("ND_TRACE_GROUND_FROM").ok()?.parse().ok()) {
@@ -9633,8 +10943,24 @@ impl NaughtyDogVm {
                     eprintln!("ground-step {tick} pad={:?} motion={:?} heading={:.3} speed={speed:.3} delta={travel:.4?} head={trace_head:.3} actual={:.4?} position={:.2?} controlled={} base={:?}",pad.left,movement,p.yaw,glam::Vec3::from(p.position)-glam::Vec3::from(before_walk),p.position,p.controls,source);
                 }
             }
-            let support = if swing_pose.is_some() || on_edge || in_arc.is_some() {
+            // The existing landing test, also used to detect when the
+            // fallback center alone would begin a descent.
+            let supported = |height: f32, root: f32, fall: f32| {
+                fall >= 0. && height >= root - fall * seconds - 0.05
+            };
+            let support = if vault_pose.is_some() || swing_pose.is_some() || on_edge || in_arc.is_some() {
                 None
+            } else if let Some(hit)=registered_step {
+                p.level_stance = hit.carrier.is_none().then_some(hit.position);
+                Some((hit.position.y,hit.carrier))
+            } else if let Some(at) = level_stance
+                && p.position == at.to_array() && travel.length_squared() == 0.
+                && !swim && !in_flight && step_mode == crate::player::Mode::Ground
+                && aim.is_none() && p.fall == 0. && p.air_top.is_none()
+                && p.anim.as_ref().is_some_and(foreground_body_move)
+            {
+                p.level_stance = Some(at);
+                Some((at.y, None))
             } else if let Some((owner, at)) = carried_stance
                 && p.position == at && p.fall == 0. && p.air_top.is_none()
                 && p.platform.is_some_and(|(id, _)| id == owner)
@@ -9643,7 +10969,25 @@ impl NaughtyDogVm {
                 // landing still have to acquire their own contacts.
                 Some((at[1], Some(owner)))
             } else {
-                session.stage.ground.contact_at(p.position[0], p.position[2], p.position[1] + 0.6)
+                let center=session.stage.ground.contact_at(p.position[0], p.position[2], p.position[1] + 0.6);
+                // On a grounded, non-scripted level Move only, the center
+                // can enter the gap before the foot probes leave the deck.
+                // Replace the legacy step from its original root, never add
+                // a second motion to the already translated position.
+                if let Some(cmd)=level_fallback
+                    && center.is_none_or(|(h, owner)| owner.is_none() && !supported(h, p.position[1], p.fall))
+                    && let Some(hit)=session.stage.ground.level_rim_move(before_walk.into(),cmd)?
+                {
+                    if trace_passenger(sid("player")) {
+                        eprintln!("nd-level-rim tick={} pre={before_walk:?} command={cmd:?} center={center:?} post={:?}",
+                            host.now_ms()/FRAME_MS,hit.position);
+                    }
+                    p.position=hit.position.to_array();
+                    p.level_stance=Some(hit.position);
+                    Some((hit.position.y,None))
+                } else {
+                    center
+                }
             };
             // Swimming holds the body 1.3 m under the surface, no fall.
             if let (true, Some(h)) = (swim, surface) {
@@ -9668,7 +11012,7 @@ impl NaughtyDogVm {
             }
             let prior_platform = p.platform.take().map(|(contact, _)| contact);
             match support.map(|(h, _)| h).filter(|_| !swim) {
-                Some(h) if p.fall >= 0. && h >= p.position[1] - p.fall * seconds - 0.05 => {
+                Some(h) if supported(h, p.position[1], p.fall) => {
                     // Landing after a drop beyond the maximum fall height
                     // (`set-player-max-fall-height`, default 8 m) kills.
                     if p.air_top.is_some_and(|top| top - h > max_fall) {
@@ -9700,7 +11044,9 @@ impl NaughtyDogVm {
                     }
                     let top = p.air_top.get_or_insert(p.position[1]);
                     *top = top.max(p.position[1]);
-                    p.fall = (p.fall + 9.8 * seconds).min(30.);
+                    if !matches!(basic_motion, Some(crate::player::JumpMotion::Flight(_))) {
+                        p.fall = (p.fall + 9.8 * seconds).min(30.);
+                    }
                     let rise=-p.fall*seconds;
                     if rise>0. {
                         let fraction=session.stage.ground.head_travel(p.position.into(),glam::Vec3::Y*rise)?;
@@ -9795,10 +11141,10 @@ impl NaughtyDogVm {
                     }
                 }
             }
-            if let Some(a)=p.ground_ledge.as_mut() && let Some(edge)=session.stage.ground.edge(a.grip.body,a.grip.edge) {
+            if let Some(a)=p.ground_ledge.as_mut() && vault_pose.is_none() && (ongoing_ledge.is_some() || ground_ledge_start.is_some()) {
                 let before=glam::Vec3::from_array(p.position);
-                a.elapsed=(a.elapsed+seconds).min(a.total);
-                if let Some(at)=a.root(&edge,&session.stage.player_clips) {
+                a.elapsed += seconds;
+                if let Some(at)=flight_sample.map(|s| s.position).or_else(|| a.launch_root(&session.stage.player_clips)) {
                     p.position=at.to_array();p.fall=(before.y-at.y)/seconds.max(1e-5);
                     p.air_top=Some(p.air_top.unwrap_or(at.y).max(at.y));p.platform=None;p.yaw=a.yaw;
                 }
@@ -9813,6 +11159,8 @@ impl NaughtyDogVm {
                 // The later presentation pass recomputes from the same
                 // bound AP and live tree, never from this already-mixed root.
                 Some(a.entering_pipe_script(&session.stage, m).map(|(mixed, _)| mixed)
+                    .or_else(|| a.entering_jump_script(&session.stage, jump_carrier, m).map(|(mixed, _)| mixed))
+                    .or_else(|| a.entering_controller_script(session.stage.now, entry_sample, m))
                     .or_else(|| a.entering_shimmy_script(&session.stage, Some(p), m)).unwrap_or(m))
             }) {
                 let (_,r,t)=m.to_scale_rotation_translation();
@@ -9878,7 +11226,33 @@ impl NaughtyDogVm {
                     Self::follow_at(p,&session.stage.ground,&settings,seconds,cover)
                 },
             };
-            if let Some(l)=session.stage.camera_semi.and_then(|s|s.sample(p.position.into(),&session.camera_settings)) {
+            // The actor owns the focus history, not the camera: populate it
+            // before a cut. Only the grounded, unparented Move producer is
+            // established here. Keep the prior spawner fallback otherwise.
+            let ordinary = step_mode == crate::player::Mode::Ground && !swim && !in_flight
+                && p.platform.is_none() && p.anim.as_ref().zip(session.anim_table.as_ref())
+                    .is_some_and(|(anim, table)| crate::player::ground_action_class(&anim.name(table)) == Some("Move"))
+                && !session.stage.animations.get(&sid("player")).is_some_and(|clip|
+                    !clip.failed && !clip.additive_reaction() && clip.options.track == 0
+                    && clip.duration.is_none_or(|d| clip.sample_time(clip.elapsed(session.stage.now), d).is_some()));
+            let pivot = if ordinary {
+                // 5291C4 → 6C4620. Same measured origin, delta and
+                // radius; the host uses its character collision layers.
+                let root = glam::Vec3::from(p.position);
+                let hit = session.stage.ground.sphere_cast(
+                    root + glam::Vec3::Y * 0.7, -glam::Vec3::Y * 1.5, 0.2,
+                )?;
+                let focus = session.stage.player_focus.step(root, hit.map(|h| h.t), seconds);
+                let lens = session.stage.camera_pivot.and_then(|cam| cam.sample(focus, &session.camera_settings));
+                if let Some(l) = lens && std::env::var_os("ND_TRACE_CAMERA_PIVOT").is_some() {
+                    eprintln!("nd-pivot t={:.3} root={root:?} focus={focus:?} eye={:?} f={:?} h={}", session.stage.now, l.pos, l.rot * glam::Vec3::Z, l.hfov);
+                }
+                lens
+            } else {
+                session.stage.player_focus = Default::default();
+                None
+            };
+            if let Some(l) = pivot.or_else(|| session.stage.camera_semi.and_then(|s|s.sample(p.position.into(),&session.camera_settings))) {
                 let vfov=crate::camera_settings::vertical_fov(l.hfov,SCREEN[0] as f32/SCREEN[1] as f32);
                 camera=json!({"op":"set_camera","camera":{"eye":l.pos.to_array(),"target":(l.pos+l.rot*glam::Vec3::Z).to_array(),"up":(l.rot*glam::Vec3::Y).to_array(),"fov_y_degrees":vfov,"near":0.1,"far":20000.}});
             }
@@ -9940,6 +11314,20 @@ impl NaughtyDogVm {
                 (Some(e), Some(t), Some(u), Some(fov)) => Some((e, [t[0] - e[0], t[1] - e[1], t[2] - e[2]], u, fov as f32)),
                 _ => None,
             };
+            // Compare the clip's first shot to the final submitted transform;
+            // no camera fallback or additional animation updates in this trace.
+            static TRACE_DIRECTED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+            if *TRACE_DIRECTED.get_or_init(|| std::env::var_os("ND_TRACE_DIRECTED_CAMERA").is_some()) {
+                let stage = &session.stage;
+                if let Some(action) = stage.animations.get(&sid("player")) {
+                    let elapsed = action.elapsed(stage.now);
+                    if elapsed <= seconds * 2. && !action.additive_reaction() {
+                        eprintln!("nd-directed {:.3} elapsed={elapsed:.4} clip={:08x} controller={:?} producer={:?} root={:?} view={:?} shot={}",
+                            stage.now, action.clip, stage.directed_camera, action.options.producer,
+                            death_at, stage.camera_view, action.directed_shot(stage.now).unwrap_or(serde_json::Value::Null));
+                    }
+                }
+            }
             Self::serve_particle_requests(session, &mut world);
             Self::update_effects(session, &mut world);
             // Lighting transitions can replace the environment even when the
@@ -10065,7 +11453,13 @@ impl NaughtyDogVm {
                 .map(|(_, at, q)| (at.to_array(), q.to_array()))
         });
         {
+            upper::step(session, seconds as f32);
+            gaze::step(session, seconds as f32);
+            let mut sampled_heads = HashSet::new();
             for npc in &mut session.npcs {
+                npc.pair_pose.clear();
+                if let Some(birth) = &mut npc.birth
+                    && !birth.current(&session.stage, npc.name, &mut npc.animator) { continue; }
                 if session.stage.rear_terminal.contains_key(&npc.name){continue}
                 if session.stage.scripted_deaths.get(&npc.name).is_some_and(|d|d.sim.is_some()){continue}
                 let Some((graph,table))=(if npc.guardian{&mut session.sla_anim}else{&mut session.npc_anim}).as_mut() else{continue};
@@ -10137,14 +11531,42 @@ impl NaughtyDogVm {
                     eprintln!("nd-npc-anim name={actor} id={} state={before:08x} target={target:?} tree={:08x} bound={bound}/{} rigclips={} rig={} order={:?}",
                         npc.entity,state.tree,leaves.len(),clips.len(),npc.rig,session.stage.agents.get(npc.name).and_then(|a|a.order.as_ref()));
                 }
-                match npc.animator.present(graph, table, clips, &|c| sets.resolve(chain, c), npc_inputs(), before, pose_dt) {
+                let mut inputs = npc_inputs();
+                if let Some(upper) = session.stage.upper.get(&npc.name) {
+                    upper.apply(&mut inputs);
+                }
+                if let Some(gaze) = session.stage.look_at.get(&npc.name) {
+                    gaze.apply(&mut inputs);
+                }
+                match npc.animator.present(graph, table, clips, &|c| sets.resolve(chain, c), inputs, before, pose_dt) {
                     Ok((layers, _)) => {
-                        if let Some(Some(rig))=session.security_sensor_rigs.get(&npc.rig){
-                            npc.sensor_head=Some(rig.sample(&layers));
+                        if let Some(Some(rig))=session.sensor_rigs.get(&npc.rig) {
+                            if npc.birth.is_some() {
+                                // One authoritative sample per multipart Soldier.
+                                let sample = (session.stage.npc(npc.name) == Some(false)
+                                    && !layers.is_empty() && sampled_heads.insert(npc.name))
+                                    .then(|| rig.sample_contacts(&layers));
+                                npc.sensor_head = sample.map(|pose| pose.head);
+                                npc.sensor_shoulder = sample.and_then(|pose| pose.shoulder);
+                                npc.sensor_socket = sample.and_then(|pose| pose.socket_axis);
+                            } else if session.stage.spawners.get(&npc.name).is_some_and(|s|s.process_type == sid("SecurityGuard")) {
+                                npc.sensor_head=Some(rig.sample(&layers));
+                            }
                         }
                         let source = session.rig_libraries.get(&format!("{:?}", RigRef::Npc(npc.rig.clone())));
-                        let layers: Vec<_> = layers.iter().map(|l| json!({"clip": l.clip, "source": source, "time": l.time, "speed": 0.0, "weight": l.weight, "target_weight": l.weight, "looping": true, "additive": l.additive, "blend_layer":u32::from(l.partial)})).collect();
+                        let controller = layers;
+                        let layers: Vec<_> = controller.iter().map(|l| json!({"clip": l.clip, "source": source, "time": l.time, "speed": 0.0, "weight": l.weight, "target_weight": l.weight, "looping": true, "additive": l.additive, "blend_layer":u32::from(l.partial)})).collect();
+                        if trace_npc_visual(npc.name) {
+                            eprintln!("nd-npc-visual t={:.3} actor={:08x} entity={} state={before:08x} layers={}",
+                                session.stage.now, npc.name, npc.entity, serde_json::Value::Array(layers.clone()));
+                        }
                         world.push(json!({"op": "set_animation", "id": npc.entity, "animation": {"layers": layers}}));
+                        if !session.stage.rear_actor_bindings.is_empty()
+                            && controller.len()<=crysirror_scene::components::MAX_ANIMATION_LAYERS
+                            && !session.stage.animations.contains_key(&npc.name)
+                            && session.stage.visible.contains(&npc.name) {
+                            npc.pair_pose=controller;
+                        }
                     }
                     Err(e) => session.stage.log(format!("npc animation: {e:#}")),
                 }
@@ -10152,6 +11574,15 @@ impl NaughtyDogVm {
         }
         session.stage.frame_seconds = seconds as f32;
         session.stage.step_agents(seconds as f32);
+        for (actor,notice) in std::mem::take(&mut session.stage.patrol_arrivals) {
+            if let Some(game) = session.game.as_mut() {
+                let posted = game.rt.post_patrol_arrival(notice.recipient,notice.event)?;
+                if std::env::var_os("ND_TRACE_NPC_PATROL").is_some() {
+                    eprintln!("nd-patrol-end t={:.3} actor={actor:08x} receiver={:08x} event={:08x} wait={} posted={posted}",
+                        session.stage.now,notice.recipient,notice.event,notice.wait);
+                }
+            }
+        }
         session.stage.step_vehicles(seconds as f32);
         session.stage.step_followers(seconds as f32);
         session.stage.step_grenades(seconds as f32);
@@ -10187,6 +11618,10 @@ impl NaughtyDogVm {
             for (hint, target) in std::mem::take(&mut session.stage.hint_look_events) {
                 let handled=game.rt.post_native_hint_look(target)?;
                 session.stage.log(format!("observe hint {hint:08x} -> {target:08x} handled {handled}"));
+            }
+            if let Some(target) = session.stage.pair_started.take() {
+                let listeners = game.rt.post_player_pair(target)?;
+                session.stage.log(format!("player-pair 46176a87 target {target:08x}, {listeners} active script listeners"));
             }
             for (target, source, damage) in attacks {
                 game.rt.post_attack(target, source, damage)?;
@@ -10323,7 +11758,7 @@ impl NaughtyDogVm {
             session.player=None; // not death: do not run the two-second respawn timer
             session.death=None;
         }
-        self.script_animations(host, session, &mut world, player_selectors);
+        self.script_animations(host, session, &mut world, player_selectors, entry_sample, jump_carrier);
         if !session.stage.predicted_bindings.is_empty() {
             session.stage.ground.sample_bound_motion(seconds);
         }
@@ -10353,18 +11788,16 @@ impl NaughtyDogVm {
         session.stage.player_locator = session.player.as_ref().map(|p| (p.position, glam::Quat::from_rotation_y(p.yaw).to_array()));
         session.stage.publish_lights();
         // Props collide while spawned.
-        for (name, ids) in &session.stage.entities {
-            let on = session.stage.visible.contains(name) && !session.stage.inert.contains(name);
-            let features = !session.stage.featureless.contains(name);
-            for id in ids {
-                session.stage.ground.enable_body(*id, on);
-                session.stage.ground.enable_features(*id, features);
-            }
-        }
+        session.stage.sync_prop_activity();
         world.append(&mut session.stage.ops);
         use crate::pad as pb;
         let pad = session.stage.pad;
-        let skip = pad.hit(pb::START | pb::CROSS);
+        if session.movie_video && pad.hit(pb::SQUARE) {
+            session.movie_captions.square_pressed();
+        }
+        // Boot and kiosk retain their existing controls; story input was
+        // routed through the independent movie page before this update.
+        let skip = session.story_movie_options.is_none() && pad.hit(pb::START | pb::CROSS);
         let mut change = session.game.as_mut().and_then(|g| g.rt.inner.task_change.take());
         // Boot screens: Enter dismisses a message; the menu moves with
         // Up/Down and New Game starts the story.
@@ -10379,6 +11812,32 @@ impl NaughtyDogVm {
                     game.rt.finish_task(&mut session.stage, at, true)?;
                 }
                 change = change.or_else(|| at.and_then(|at| game_next(session, at)));
+            }
+            Some(Ui::Menu { stack, selected }) if session.profile_picker.is_some() => {
+                let action = session.profile_picker.as_ref().unwrap().input(pad);
+                if action != profile_load::Input::Wait {
+                    let picker = session.profile_picker.take().unwrap();
+                    ui_changed = true;
+                    // 43817C..43819C: a title-mode ListLoad success
+                    // re-enters PAGE_PROFILE, never directly starts play.
+                    if action == profile_load::Input::Select
+                        && let (Some(progress), Some(game)) = (picker.selected(), session.game.as_ref())
+                        && let Some(checkpoint) = MenuCheckpoint::from_save(game, &progress)
+                        && let Some(page) = session.menu_pages.iter().position(|p| p.name == "PAGE_PROFILE") {
+                        session.menu_checkpoint = Some(checkpoint);
+                        session.loaded_profile = Some(progress);
+                        if let Some(i) = stack.iter().position(|&p| p == page) {
+                            stack.truncate(i + 1);
+                        } else {
+                            stack.push(page);
+                        }
+                        *selected = 0;
+                    }
+                    if std::env::var_os("ND_TRACE_SAVE_MENU").is_some() {
+                        eprintln!("nd-profile ms={} action={action:?} row={} active={:?}",
+                            host.now_ms(), *selected, session.loaded_profile.as_ref().and_then(|s| s.task));
+                    }
+                }
             }
             Some(Ui::Menu { stack, selected }) => {
                 let page = stack.last().and_then(|i| session.menu_pages.get(*i));
@@ -10419,12 +11878,20 @@ impl NaughtyDogVm {
                                 change = game.story_task_address();
                             }
                         }
+                        Some(MenuAction::LoadProfile) => {
+                            if let Some(game) = session.game.as_ref() {
+                                let picker = profile_load::Picker::open(host, self.client, game);
+                                if std::env::var_os("ND_TRACE_SAVE_MENU").is_some() {
+                                    eprintln!("nd-profile ms={} action=Open row={} entry={:?}",
+                                        host.now_ms(), *selected, picker.label());
+                                }
+                                session.profile_picker = Some(picker);
+                                ui_changed = true;
+                            }
+                        }
                         Some(MenuAction::Continue) => {
-                            let path = VfsPath::new(Mount::Save, crate::save::PATH);
-                            let saved = path.ok().and_then(|p| host.read(self.client, &p).ok()).and_then(|b| crate::save::Progress::from_bytes(&b).ok());
-                            // A checkpoint inside the boot nodes (written by
-                            // an earlier build) is not resumed.
-                            let saved = saved.filter(|p| session.game.as_ref().is_some_and(|g| MenuCheckpoint::from_save(g, p).is_some()));
+                            let saved = session.loaded_profile.take().or_else(||
+                                session.game.as_ref().and_then(|g| profile_load::read(host, self.client, g)));
                             if let (Some(progress), Some(game)) = (saved, session.game.as_mut()) {
                                 match progress.restore(&mut game.rt) {
                                     Ok(task) => {
@@ -10436,7 +11903,7 @@ impl NaughtyDogVm {
                                 }
                             }
                         }
-                        Some(MenuAction::None) | None => {}
+                        Some(MenuAction::None | MenuAction::Movie(_)) | None => {}
                     }
                 }
             }
@@ -10449,10 +11916,12 @@ impl NaughtyDogVm {
             if skip || session.stage.real_seconds >= end {
                 session.movie = None;
                 session.movie_waiting_for_sound = None;
+                session.story_movie_options = None;
                 session.soundtrack.stop_movie(host, self.client)?;
                 if std::mem::take(&mut session.movie_video) {
                     world.push(json!({"op": "set_video", "name": "movie", "video": null}));
                     layers.push(json!({"op": "remove", "id": MOVIE_LAYER}));
+                    session.movie_captions.stop(&mut layers);
                 }
                 if let Some(game) = session.game.as_mut() {
                     if let Some(at) = game.rt.inner.task {
@@ -10488,6 +11957,7 @@ impl NaughtyDogVm {
         session.stage.step_accessories(seconds as f32,&mut world)?;
         Self::step_scripted_deaths(session,seconds as f32,&mut world)?;
         self.serve_journal(host,session,&mut world)?;
+        self.serve_props(host,session,&mut world)?;
         Self::refresh_drawable_probes(session,&mut world);
         host.submit_engine(self.client, 1, &serde_json::to_vec(&json!({"layers": layers, "world": world}))?)?;
         if let Some(at) = change {
@@ -10590,11 +12060,13 @@ impl NaughtyDogVm {
             .and_then(|g|g.rt.inner.current_weapon).filter(|w|!matches!(*w,0x84713f65|0x515243b6));
         // Consecutive tutorials can replace the message in the SAME HUD slot.
         let active_text:Vec<_>=active.iter().map(|key|(*key,session.stage.hud_text.get(key).copied())).collect();
-        let card=session.stage.registered_messages.visible(session.stage.real_seconds).or_else(||{
-            (!hidden && in_level && session.movie.is_none() && session.ui.is_none() && session.journal.is_none())
-                .then(||session.game.as_ref().and_then(|g|session.stage.registered_messages.visible_overlay(
-                    now,g.rt.inner.tutorial_hints,g.rt.inner.difficulty))).flatten()
-        });
+        let messages = &mut session.stage.registered_messages;
+        let modal = messages.visible(session.stage.real_seconds);
+        let profile = session.game.as_ref()
+            .filter(|_| modal.is_none() && !hidden && in_level && session.movie.is_none()
+                && session.ui.is_none() && session.journal.is_none())
+            .map(|g| (g.rt.inner.tutorial_hints, g.rt.inner.difficulty));
+        let card = modal.or(messages.update_overlays(now, profile));
         let signature = format!("{hidden} {tint} {ammo:?} {active_text:?} {reticle:?} {card:?}");
         if signature == session.hud_shown {
             return;
@@ -10794,13 +12266,16 @@ impl NaughtyDogVm {
         Ok(Some(recipe.sections))
     }
 
-    fn load_actor(&self, host: &mut dyn HostServices, session: &mut Session, art: &str, spawners: &[SpawnerRecord], world: &mut Vec<serde_json::Value>) -> Result<()> {
+    fn load_actor(&self, host: &mut dyn HostServices, session: &mut Session, art: &str, spawners: &[SpawnerRecord], origin: &str, world: &mut Vec<serde_json::Value>) -> Result<()> {
         // 0x10b460: body and variant pieces each register against the same actor.
         // The seven sets are different FOREGROUND_SECTIONs of one package;
         // never render the other guardians' outfits on top of this one.
         let armor = art.starts_with("sla-armor-set-") && spawners.iter().all(|s|session.variants.guardian(s).is_some_and(|(_,p)|p.iter().any(|n|n==art)));
         let guardian=(art=="sla" || armor) && spawners.iter().all(|s|s.process_type==sid("SlaBeast"));
-        let soldier=spawners.iter().all(|s|s.process_type==sid("Soldier") || s.process_type==sid("SecurityGuard")).then(||session.soldier_parts.get(art).cloned()).flatten();
+        let posed = spawners.first().and_then(crate::characters::authored_ragdoll_loop);
+        let soldier = (posed.is_some() || spawners.iter().all(|s| s.process_type == sid("Soldier") || s.process_type == sid("SecurityGuard")))
+            .then(|| session.soldier_parts.get(art).cloned()).flatten();
+        let posed = posed.filter(|_| soldier.is_some());
         let model_art=if let Some((_,v))=&soldier{v.as_str()}else if armor{"sla"}else{art};
         let path = if let Some((p,_))=&soldier{format!("{p}.pak")}else if armor{"sla-parts.pak".to_string()}else{format!("{art}.pak")};
         if !session.actors.exists(&path) {
@@ -10813,6 +12288,11 @@ impl NaughtyDogVm {
             scene::section_meshes(&loaded,&directory,art)?
         }else{scene::meshes_of(&loaded,&directory)?};
         if meshes.iter().all(|m| m.fragments.iter().all(|f| f.triangles.is_empty())) {
+            if session.game.is_some() && soldier.is_none() && !armor {
+                if let Err(e) = session.stage.load_rigid_nodes(art, &loaded, spawners, &mut session.next_model, world) {
+                    session.stage.log(format!("art {art}: rigid node: {e:#}"));
+                }
+            }
             return Ok(());
         }
         scene::place_art_group(&mut meshes);
@@ -10821,7 +12301,18 @@ impl NaughtyDogVm {
         // models to the `proto.pak` rig, NPCs to their `*-base` package.
         let skinned = meshes.iter().any(|m| m.skinned);
         let own = crate::skeleton::of_package(&loaded)?;
-        let binding = if skinned && own.is_none() { crate::characters::rig_of(&session.characters, model_art) } else { None };
+        let mut binding = if skinned && own.is_none() { crate::characters::rig_of(&session.characters, model_art) } else { None };
+        if posed.is_some() && let Some((Some(_), packages)) = &mut binding {
+            // 10889C looks up the requested clip in the registered model
+            // bank. pak22.txt lists the level-side ANIM providers.
+            for level in session.plan.iter().flat_map(|p| &p.levels) {
+                if let Some(l) = session.all_levels.get(level) {
+                    for pack in l.actors.iter().filter(|p| p.starts_with("anim-")) {
+                        if !packages.contains(pack) { packages.push(pack.clone()); }
+                    }
+                }
+            }
+        }
         if matches!(binding, Some((None, _))) && session.player_rig.is_none() {
             let mut wanted: HashSet<u32> = [sid("idle")].into();
             // Clips of states whose mirror lambda holds are also built
@@ -10857,12 +12348,13 @@ impl NaughtyDogVm {
         // character: `flynn-heist`, `flynn`).
         let character = crate::characters::character_of(&session.characters, art).map(|c| c.name.clone());
         let prefixes: Vec<&str> = art.match_indices('-').map(|(i, _)| &art[..i]).rev().collect();
-        let npc_sets = if guardian{session.anim_sets.sets_for(["sla-guardian"])}
+        let npc_sets = if posed.is_some() { Vec::new() }
+        else if guardian{session.anim_sets.sets_for(["sla-guardian"])}
         else if let Some(set)=spawners.first().and_then(security_guard_anim_set) {
             session.anim_sets.sets_for([set])
         }else if soldier.is_some(){
             // 1B7BA4 -> 2E87A8 prepends each set. No cyclic-list entry
-            // overrides a leaf of the three NPC_STANCES trees we evaluate
+            // overrides a leaf of the Soldier stance trees we evaluate
             // (installed-data regression below); do not invent an RNG pick.
             match spawners.first().and_then(|s| soldier_anim_profile(s, session.stage.combat.as_deref())) {
                 Some([base, extra, _, overlay]) => [overlay, extra, base].into_iter().filter(|&k| k != 0).collect(),
@@ -10871,10 +12363,15 @@ impl NaughtyDogVm {
         }else{session.anim_sets.sets_for([art].into_iter().chain(prefixes).chain(character.as_deref()))};
         // On the same base rig, the Museum guard also loads anim-security-guard.
         // Shared meshes may reuse a library only when its registered clips match.
-        let npc_key = binding.as_ref().and_then(|(base, clips)|base.as_ref().map(|b|format!("{b}:{:08x?}:{}",npc_sets,clips.join("|"))));
+        let npc_key = binding.as_ref().and_then(|(base, clips)|base.as_ref().map(|b| {
+            let mut key = format!("{b}:{:08x?}:{}",npc_sets,clips.join("|"));
+            if let Some(clip) = posed { key.push_str(&format!(":ragdoll-{clip:08x}")); }
+            key
+        }));
         if let (Some((Some(base), anims)), Some(key)) = (&binding, &npc_key) {
             if !session.npc_rigs.contains_key(key) {
-                let wanted=if guardian{session.sla_anim.as_ref().map_or_else(HashSet::new,|(graph,table)|{
+                let wanted=if let Some(clip) = posed { HashSet::from([clip]) }
+                else if guardian{session.sla_anim.as_ref().map_or_else(HashSet::new,|(graph,table)|{
                     let mut w=HashSet::new();for stance in ["combat","combat-gunout"] {for motion in NPC_MOTIONS{
                         if let Some(st)=table.get(sid(&npc_controller_state(stance,motion))){w.extend(graph.clips(st.tree).into_iter().map(|id|session.anim_sets.resolve(&npc_sets,id)));}
                     }}w
@@ -10939,13 +12436,15 @@ impl NaughtyDogVm {
         // Decode the main slot once per distinct registered rig. Its
         // physics world is allocated only on a script-requested release.
         if let (Some((Some(base),_)),Some(key),Some(r))=(&binding,&npc_key,&rig)
-            && base=="npc-normal-base" && !session.stage.physical_rigs.contains_key(key) {
+            && matches!(base.as_str(), "npc-normal-base" | "flynn-base")
+            && !session.stage.physical_rigs.contains_key(key) && !session.stage.pair_rigs.contains_key(key) {
             let reader=session.actors.open(&format!("{base}.pak"))?;
             let pack=crate::mesh::Loaded::read(reader.as_ref(),PACKAGE_LIMIT)?;
             match crate::collision::actor_physics(&pack,r.skeleton) {
                 Ok(main)=>{
                     let animation=crate::gadget::PoseLibrary::new(r,None)?;
-                    session.stage.physical_rigs.insert(key.clone(),crate::character_physics::Library{rig:main,animation});
+                    let slots=if base=="npc-normal-base" { &mut session.stage.physical_rigs } else { &mut session.stage.pair_rigs };
+                    slots.insert(key.clone(),crate::character_physics::Library{rig:main,animation});
                 }
                 Err(e)=>session.stage.log(format!("actor physics {base}: {e:#}")),
             }
@@ -10980,28 +12479,40 @@ impl NaughtyDogVm {
                 session.stage.leg_libraries.insert(k.clone(),crate::gadget::PoseLibrary::new(r,Some(&keep))?);
             }Some(k)
         }else{None};
-        let rig = rig.map(|r| scene::Rig { skeleton: r.skeleton, clips: &[] });
         if skinned && own.is_none() {
             session.stage.log(format!("art {art}: rig {:?}, {} clips, anim set {:?}", binding.as_ref().map(|b| b.0.clone().unwrap_or_else(|| "proto".into())), rig.as_ref().map_or(0, |r| r.clips.len()), npc_sets.iter().map(|s| format!("{s:08x}")).collect::<Vec<_>>()));
         }
-        let glb = scene::document_lit(art, &meshes, package.as_ref(), &directory, MAX_TEXTURE, None, rig.as_ref())?.to_glb()?;
+        // Only the drawable omits clips. The animated target/eye
+        // registration below must still see the full shared library.
+        let (skin, placed_pose) = actor_mesh_and_pose(rig.as_ref(), posed);
+        let glb = {
+            let doc = scene::document_lit(art, &meshes, package.as_ref(), &directory, MAX_TEXTURE, None, skin.as_ref())?;
+            for s in spawners.iter().filter(|s| trace_npc_visual(sid(&s.name))) {
+                let materials: Vec<_> = doc.materials.iter().map(|m| (m.name.as_str(), m.base_color_texture)).collect();
+                eprintln!("nd-npc-visual actor={} section={art} package={path} rig={npc_key:?} skins={} materials={materials:?} images={}",
+                    s.name, doc.skins.len(), doc.images.len());
+            }
+            doc.to_glb()?
+        };
         session.next_model += 1;
         let asset = host.upload_model(self.client, 0x4e44_0000 + session.next_model, &glb)?;
         let triangles: usize = meshes.iter().flat_map(|m| &m.fragments).map(|f| f.triangles.len()).sum();
         let task = session.game.is_some();
+        let alternate = session.display_alternates.contains(origin);
+        let mut births = level_scripts::Scripts::default();
         // Native prop collision in the art-group frame (bind pose of the
         // collision joints) and its climb edges.
         let bind = |j: usize| own.as_ref().and_then(|s| s.inverse_bind.get(j)).map(|m| glam::Mat4::from_cols_array(m).inverse());
         let collision = if task && binding.is_none() {
-            crate::collision::prop_objects(&loaded, &bind).unwrap_or_else(|e| {
+            crate::ground::PropCollision::read(&loaded, &bind).unwrap_or_else(|e| {
                 session.stage.log(format!("art {art}: collision: {e:#}"));
-                Vec::new()
+                Default::default()
             })
         } else {
-            Vec::new()
+            Default::default()
         };
         let parenting_joint=own.as_ref().and_then(|skeleton|scene::parenting_joint(&loaded,skeleton));
-        let has_collision = collision.iter().any(|o| !o.triangles.is_empty() || !o.features.edges.is_empty());
+        let has_collision = collision.objects.iter().any(|o| !o.triangles.is_empty() || !o.features.edges.is_empty());
         let directional = meshes.iter().any(|m|m.groups.iter().any(|g|g.material.directional_probe_blinn || g.material.foreground_diffuse.is_some()
             || (g.material.actor_frost_slots.is_some_and(|a|a.uv==crate::rsx::FrostUv::Diffuse) && std::env::var_os("ND_DIAG_INLINE_ACTOR_AMBIENT").is_none())));
         for s in spawners {
@@ -11009,14 +12520,15 @@ impl NaughtyDogVm {
             let id = 0x100 + session.next_model;
             let q = glam::Quat::from_array(s.rotation).normalize();
             let (x, y, z) = q.to_euler(glam::EulerRot::XYZ);
-            let visible = !task || s.flags & NO_AUTO_BIRTH == 0;
+            let (visible, deferred) = level_scripts::initial_visibility(s, task, alternate);
+            let mut idle_op = None;
             // BCAS20097 prop bodies come from native foreground Havok records.
             // A render mesh is not an implicit collider. The animated train
             // lamps have zero foreground collision items; their bind-pose
             // render triangles used to wall off the playable car A doorway.
             if task && binding.is_none() && has_collision {
                 let m=glam::Mat4::from_rotation_translation(q,glam::Vec3::from_array(s.position));
-                session.stage.ground.add_art_collision(id,&collision,m.to_cols_array(),visible);
+                session.stage.ground.add_prop_collision(id,&collision,m.to_cols_array(),visible);
                 if let Some(j)=parenting_joint{session.stage.ground.set_parenting_joint(id,j);}
                 if session.stage.predicted_bindings.contains(&sid(&s.name)) {session.stage.ground.predict_bound_motion(id,true);}
                 if session.stage.frozen_nonphysical_bindings.contains(&sid(&s.name)) {session.stage.ground.freeze_nonphysical_binding(id,true);}
@@ -11032,7 +12544,16 @@ impl NaughtyDogVm {
             world.push(json!({"op": "spawn", "entity": {"id": id, "diffuse_probe":diffuse_probe, "name": format!("{art}:{}", s.name), "visible": visible, "transform": {"translation": s.position, "rotation_degrees": [x.to_degrees(), y.to_degrees(), z.to_degrees()], "scale": [1.0, 1.0, 1.0]}, "geometry": {"kind": "scene", "asset": asset.relative()}}}));
             // Weapon pickups have a rig for their moving parts, not a live NPC.
             let driven = npc_key.as_ref().filter(|k| s.process_type != sid("WeaponPickup") && session.npc_clips.get(*k).is_some_and(|c| !c.is_empty()) && if guardian{session.sla_anim.is_some()}else{session.npc_anim.is_some()});
-            if let Some(key) = driven {
+            if let Some(clip) = posed {
+                // Posed props have no AI controller. Bind only a clip
+                // selected by npc_rig's original bank + hierarchy check.
+                if let (Some(source), Some(name)) = (&library, placed_pose) {
+                    session.stage.ragdoll_loops.insert(sid(&s.name), (name.to_owned(), source.clone()));
+                    if visible { world.push(ragdoll_start(id, name, source)); }
+                } else {
+                    session.stage.log(format!("ragdoll {}: no bound pose {clip:08x}", s.name));
+                }
+            } else if let Some(key) = driven {
                 let machine = crate::anim_state::Machine { state: sid(if guardian{"s_combat-idle"}else{NPC_INITIAL_STATE}), time: 0., previous: None, fade: 0. };
                 let gunout=s.properties.iter().any(|(k,v)|*k==0x7c87ff22 && matches!(v,crate::ss::Property::Str(n) if n=="gunout"));
                 // 5D7960 queries the same registered package separately for the
@@ -11042,6 +12563,36 @@ impl NaughtyDogVm {
                     let Some((_,packs))=&binding && packs.iter().any(|p|p=="anim-security-guard") &&
                     let Some((hero,_))=session.player_rig.as_ref().and_then(|r|r.as_ref()) &&
                     let Some(npc)=rig.as_ref() {
+                    // The front descriptors use the level's fight library;
+                    // do not infer it solely from the guard's skeleton.
+                    if session.plan.as_ref().is_some_and(|plan| plan.levels.iter().any(|l|
+                        session.all_levels.get(l).is_some_and(|level| level.actors.iter().any(|a| a == "anim-fight-museum"))))
+                    {
+                        let package = "anim-fight-museum.pak";
+                        if !session.stage.front_rig_bindings.contains_key(key) && session.actors.exists(package) {
+                            let loaded;
+                            let pack = if let Some(cached) = session.anim_packages.get(package) {
+                                cached.as_ref()
+                            } else {
+                                let r = session.actors.open(package)?;
+                                loaded = crate::mesh::Loaded::read(r.as_ref(), PACKAGE_LIMIT)?;
+                                &loaded
+                            };
+                            let ready = crate::paired::front_bindings(pack, hero, npc.skeleton)?;
+                            let refs = if let Some(link) = session.combo.as_ref().and_then(|c| c.front_link.as_ref()) {
+                                crate::paired::FrontReferences::bind(pack, hero, npc.skeleton, link)?.map(Arc::new)
+                            } else { None };
+                            session.stage.front_rig_bindings.insert(key.clone(), (ready, refs));
+                        }
+                        if let Some((ready, refs)) = session.stage.front_rig_bindings.get(key) {
+                            session.stage.front_actor_bindings.insert(sid(&s.name), *ready);
+                            if let Some(data) = refs {
+                                session.stage.front_references.insert(sid(&s.name), Arc::clone(data));
+                            } else {
+                                session.stage.front_references.remove(&sid(&s.name));
+                            }
+                        }
+                    }
                     if !session.stage.rear_rig_bindings.contains_key(key){
                         let package="anim-security-guard.pak";
                         if !session.anim_packages.contains_key(package) && session.actors.exists(package){
@@ -11055,16 +12606,25 @@ impl NaughtyDogVm {
                     }
                     if let Some(&ready)=session.stage.rear_rig_bindings.get(key){session.stage.rear_actor_bindings.insert(sid(&s.name),ready);}
                 }
-                if s.process_type==sid("SecurityGuard") && !session.security_sensor_rigs.contains_key(key) && let Some(r)=rig.as_ref() {
-                    session.security_sensor_rigs.insert(key.clone(),scene::SensorRig::from_rig(r)?);
+                // 1B5EF0 gives +17E4 (authored intro) priority. Without it,
+                // 1ED170 writes the selected idle directly to +1808. This
+                // is birth, not a .25 s blend from a pre-ticked idle.
+                let birth = soldier_birth_demeanor(s, session.stage.combat.as_deref())
+                    .map(|d| SoldierBirth {
+                        state: sid(&npc_controller_state(NPC_STANCES[usize::from(d)], "idle")),
+                        last_generation: None,
+                    });
+                if (birth.is_some() || s.process_type==sid("SecurityGuard")) && !session.sensor_rigs.contains_key(key) && let Some(r)=rig.as_ref() {
+                    session.sensor_rigs.insert(key.clone(),scene::SensorRig::from_rig(r)?);
                 }
-                session.npcs.push(Npc { entity: id, guardian,gunout,consumed_release:None,sensor_head:None, name: sid(&s.name), animator: crate::player::Animator::new(machine), sets: npc_sets.clone(), rig: key.clone() });
+                session.npcs.push(Npc { entity: id, guardian,gunout,birth,consumed_release:None,sensor_head:None,sensor_shoulder:None,sensor_socket:None, pair_pose:Vec::new(), name: sid(&s.name), animator: crate::player::Animator::new(machine), sets: npc_sets.clone(), rig: key.clone() });
                 session.stage.declare_npc(sid(&s.name));
             } else if let (Some(clip), Some(source)) = (&idle, &library)
                 && (own_idle.is_none() || s.process_type == sid("SimpleActor"))
             {
                 let looping = own_idle.as_ref().is_none_or(|(_, looping)| *looping);
-                world.push(json!({"op": "set_animation", "id": id, "animation": {"layers": [{"clip": clip, "source": source, "looping": looping}]}}));
+                let op = json!({"op": "set_animation", "id": id, "animation": {"layers": [{"clip": clip, "source": source, "looping": looping}]}});
+                if deferred { idle_op = Some(op); } else { world.push(op); }
             }
             session.entities.push((id, asset.clone()));
             if let Some(r) = &rig_ref {
@@ -11083,15 +12643,29 @@ impl NaughtyDogVm {
             session.stage.entities.entry(name).or_default().push(id);
             if visible {
                 session.stage.visible.insert(name);
+            } else if deferred {
+                births.actors.push(level_scripts::ActorBirth { name, entity: id, idle: idle_op });
             }
             session.triangles += triangles;
         }
+        session.level_scripts.register(origin, &session.all_levels, births);
         session.packages.push(format!("{art}×{}", spawners.len()));
         Ok(())
     }
 }
 
 impl VmAdapter for NaughtyDogVm {
+    fn video_frame_published(&mut self, host: &mut dyn HostServices, name: &str, frame_index: u64) -> crysirror_core::Result<()> {
+        if name == "movie"
+            && let Some(session) = self.state.as_mut()
+            && session.movie_video
+            && let Some(op) = session.movie_captions.present(frame_index, &session.menu_font)
+        {
+            let bytes = serde_json::to_vec(&json!({"layers":[op]})).map_err(|e| Error::Io(e.to_string()))?;
+            host.submit_engine(self.client, 1, &bytes)?;
+        }
+        Ok(())
+    }
     fn engine_id(&self) -> &'static str {
         ENGINE_ID
     }
@@ -11184,6 +12758,14 @@ impl VmAdapter for NaughtyDogVm {
             begun.map_err(fail)?;
             return Ok(VmYield::WaitUntil(host.now_ms() + FRAME_MS));
         }
+        if session.movie_pause.is_some() || session.story_movie_options.is_some() {
+            let menu = self.movie_menu(host, &mut session, &input);
+            if !matches!(menu, Ok(false)) {
+                self.state = Some(session);
+                menu.map_err(fail)?;
+                return Ok(VmYield::WaitUntil(host.now_ms() + FRAME_MS));
+            }
+        }
         session.soundtrack.update(host, self.client).map_err(fail)?;
         if session.movie_waiting_for_sound.is_some() {
             let time_ms = session.soundtrack.picture_time(host, self.client).map_err(fail)?;
@@ -11206,7 +12788,7 @@ impl VmAdapter for NaughtyDogVm {
         }
         if !session.pending.is_empty() {
             let resource = match session.pending.front() {
-                Some(Load::Package(n) | Load::Part(n,_,_) | Load::Actor(n,_)) => n.clone(),
+                Some(Load::Package(n) | Load::Part(n,_,_) | Load::Actor(n,_,_)) => n.clone(),
                 Some(Load::Particles(_)) => "resident particle resources".into(),
                 None => String::new(),
             };
@@ -11537,10 +13119,16 @@ fn clip_infos(clips: &[crate::anim::Clip]) -> HashMap<u32, crate::player::ClipIn
                 cover_phase_table: cover_reference_phases(c),
                 grip_reference: if ap.is_some() && (c.name.starts_with("ledge-jump-up-") ||
                     matches!(c.name.trim_end_matches(crate::anim::MIRROR_SUFFIX),
+                    "idle^vault" | "run^vault" | "vault^idle" | "vault^run" | "vault^fall" |
+                    "ledge-grab-base" | "ledge-grab^vault" | "ledge-hang^vault" |
+                    "idle^vault-hurt" | "vault^idle-hurt" |
                     "hurt-wall-pipe-idle" | "hurt-wall-pipe-idle^climb" | "hurt-wall-pipe-climb" |
+                    "jump-up-2-75m-hurt" | "jump-up-2-75m^ledge-hang" | "jump-onto-1m^run" |
+                    "climb-onto-1m^idle" | "climb-onto-1m^run" |
                     "idle^swing" | "swing-bars-swing" | "swing-bars-jump" | "swing-bars-jump^fall" |
-                    "ledge-grab-idle-base-mo" | "ledge-grab-idle-stealth" |
+                    "ledge-grab-idle-base-mo" | "ledge-grab-idle-stealth" | "falling-ledge-grab" |
                     "ledge-hang-idle^chest-hurt" | "ledge-grab^ledge-grab-chest-hurt" |
+                    "ledge-grab-chest^ledge-grab-knee-hurt" | "ledge-grab-knee^idle" | "ledge-grab-knee^run" |
                     "ledge-grab-shuffle-r" | "ledge-grab-strafe-r" |
                     "ledge-grab-idle-hurt" | "ledge-grab-shuffle-r-hurt" |
                     "ledge-grab-strafe-r-hurt" | "ledge-hang-strafe-r-med-hurt" |
@@ -11604,6 +13192,37 @@ struct Grip {
     s: f32,
 }
 
+impl Grip {
+    fn advance_hang(
+        &mut self,
+        ground: &Ground,
+        mut edge: crate::collision::Edge,
+        state: u32,
+        travel: f32,
+    ) -> crate::collision::Edge {
+        // 59086C keeps the attached AP. 5A11FC→5A1564 does not
+        // start a lateral controller at rest. A moving owner can
+        // shorten the measured world span by a few ULPs; that is
+        // not travel onto a linked face (or a scripted corner).
+        if state == sid("ledge-grab") && travel == 0. {
+            self.s = self.s.clamp(0., edge.p0.distance(edge.p1));
+            return edge;
+        }
+        self.s += travel;
+        for _ in 0..4 {
+            let len = edge.p0.distance(edge.p1);
+            let link = if self.s < 0. { edge.prev } else if self.s > len { edge.next } else { None };
+            let Some((i, next)) = link.and_then(|i| ground.edge(self.body, i).map(|e| (i, e))) else {
+                self.s = self.s.clamp(0., len);
+                break;
+            };
+            self.s = if self.s < 0. { next.p0.distance(next.p1) + self.s } else { self.s - len };
+            (self.edge, edge) = (i, next);
+        }
+        edge
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 struct PipeHold {
     id: u32,
@@ -11613,31 +13232,66 @@ struct PipeHold {
     from: glam::Vec3,
 }
 
-/// The ascent clips carry the authored launch/flight root; the selected
-/// obstacle is a moving reference. Only the difference between the authored
-/// end and this edge's hanging position is fitted along the clip.
-#[derive(Clone,Copy)]
+/// The launch precedes the air controller. 6CB9AC captures the
+/// initial parent, not the launch position for the air interpolation.
+#[derive(Clone, Copy)]
 struct GroundLedgeAction {
-    grip:Grip, start:glam::Vec3,yaw:f32,state:&'static str,
-    launch:u32, flight:u32,elapsed:f32,total:f32,catch_offset:glam::Vec3,
+    grip: Grip, start: glam::Vec3, yaw: f32, state: &'static str,
+    launch: u32, midjump: u32, elapsed: f32, catch_offset: glam::Vec3,
+    source: Option<crate::ground::Support>, flight: Option<GroundLedgeFlight>,
 }
 
 impl GroundLedgeAction {
-    fn root(self,e:&crate::collision::Edge,clips:&HashMap<u32,crate::player::ClipInfo>)->Option<glam::Vec3>{
-        let launch=clips.get(&self.launch)?;let flight=clips.get(&self.flight)?;
-        let delta=|c:&crate::player::ClipInfo,t:f32| c.align_at(t).0-c.align_at(0.).0;
-        let end_launch=delta(launch,launch.duration);
-        let here=if self.elapsed<=launch.duration {delta(launch,self.elapsed)}
-            else {end_launch+delta(flight,self.elapsed-launch.duration)};
-        let full=end_launch+delta(flight,flight.duration);
-        let end=edge_frame(e,self.grip.s).transform_point3(self.catch_offset);
-        let rot=glam::Quat::from_rotation_y(self.yaw);
-        let weight=if self.elapsed<=launch.duration {0.} else {
-            let rise=delta(flight,flight.duration).y;
-            if rise.abs()>1e-6 {(delta(flight,self.elapsed-launch.duration).y/rise).clamp(0.,1.)}
-            else {((self.elapsed-launch.duration)/flight.duration).clamp(0.,1.)}
-        };
-        Some(self.start+rot*here+(end-self.start-rot*full)*weight)
+    fn launch_root(self, clips: &HashMap<u32, crate::player::ClipInfo>) -> Option<glam::Vec3> {
+        let launch = clips.get(&self.launch)?;
+        let delta = launch.align_at(self.elapsed.min(launch.duration)).0 - launch.align_at(0.).0;
+        Some(self.start + glam::Quat::from_rotation_y(self.yaw) * delta)
+    }
+
+    fn short(self) -> bool {
+        self.midjump == sid("climb-short-mid-jump") || self.midjump == sid("climb-short-close-mid-jump")
+    }
+
+    fn anchor(self, e: &crate::collision::Edge) -> glam::Vec3 {
+        e.p0 + (e.p1 - e.p0).normalize_or_zero() * self.grip.s
+    }
+
+    fn target(self, e: &crate::collision::Edge) -> glam::Vec3 {
+        if self.short() {
+            return self.anchor(e) + glam::Quat::from_rotation_y(self.yaw) * self.catch_offset;
+        }
+        edge_frame(e, self.grip.s).transform_point3(self.catch_offset)
+    }
+}
+
+/// D81108, translation only. The two points remain attached to
+/// independent frames. Only the initial world distance sets duration.
+#[derive(Clone, Copy)]
+struct GroundLedgeFlight {
+    start: glam::Vec3, local: Option<glam::Vec3>, tick: i64, duration: f32,
+}
+
+#[derive(Clone, Copy)]
+struct GroundLedgeSample {
+    position: glam::Vec3, phase: f32, finished: bool,
+}
+
+impl GroundLedgeFlight {
+    fn begin(tick: i64, start: glam::Vec3, source: Option<glam::Mat4>, target: glam::Vec3) -> Self {
+        // 6DAAAC → 6D860C on observing the actual midjump head.
+        let delta = target - start;
+        let horizontal = glam::Vec2::new(delta.x, delta.z).length();
+        let local = source.map(|m| m.inverse().transform_point3(start));
+        Self { start, local, tick, duration: 0.25f32.max(-0.2 * delta.y).max(horizontal / 8.9) }
+    }
+
+    fn sample(self, tick: i64, source: Option<glam::Mat4>, target: glam::Vec3) -> GroundLedgeSample {
+        let elapsed = (tick - self.tick).max(0) as f32 / 300.;
+        let phase = (elapsed / self.duration).min(1.);
+        let start = self.local.zip(source).map_or(self.start, |(p, m)| m.transform_point3(p));
+        // 6D7A54 sets +72 *after* evaluating the endpoint; 6EEA44
+        // still reports false exactly on the duration boundary.
+        GroundLedgeSample { position: start.lerp(target, phase), phase, finished: elapsed > self.duration }
     }
 }
 
@@ -11651,10 +13305,14 @@ fn ground_ledge_projection(
     b: glam::Vec3,
     outward: glam::Vec3,
 ) -> Option<f32> {
+    ledge_projection_in_cone(foot, aim, a, b, outward, 40f32.to_radians().cos()) // 6C9B68
+}
+
+fn ledge_projection_in_cone(foot: glam::Vec3, aim: glam::Vec3, a: glam::Vec3, b: glam::Vec3,
+    outward: glam::Vec3, cone:f32) -> Option<f32> {
     use glam::Vec3;
     let flat = |v: Vec3| Vec3::new(v.x, 0., v.z);
     let radius = 2.5_f32; // 6C9A5C
-    let cone = 40f32.to_radians().cos(); // 6C9B68
     let t = feature_aim_projection(foot, aim, a, b, cone)?;
     let start = flat(a - foot);
     let span = flat(b - a);
@@ -11686,6 +13344,15 @@ fn ground_ledge_projection(
     };
     let direction = (start + t * span).try_normalize()?;
     (direction.dot(aim) >= cone && direction.dot(-outward) > 0.5).then_some(t)
+}
+
+/// 6622E0 and 66333C..663450 publish the same vector to the point
+/// query and Cross dispatcher. This is an angular fraction used in a
+/// *linear* mix, not a rotation through acos(.8). The idle stick is zero.
+fn perch_aim(facing: glam::Vec3, stick: glam::Vec3) -> glam::Vec3 {
+    let dot = facing.dot(stick).clamp(-1., 1.);
+    let mix = if dot >= 0.8 { 1. } else { 0.8_f32.acos() / dot.acos() };
+    facing.lerp(stick, mix).with_y(0.5)
 }
 
 /// 0x6d5d60, 0x6d6ac0 and 0x6d70d4: a forward sector, the receiving
@@ -11736,7 +13403,8 @@ fn targeted_ground_ledge(ground:&Ground,from:glam::Vec3,aim:glam::Vec3,running:b
             // Keep the horizontal range test for the near controller.
             let score = (-5.0_f32).mul_add(dir.dot(aim), d.length());
             Some((score,i,body,GroundLedgeAction{grip:Grip{body,edge:i,s:t*span.length()},start:from,
-                yaw:(-normal.x).atan2(-normal.z),state,launch,flight,elapsed:0.,total:a.duration+b.duration,catch_offset:-HANG_REACH}))
+                yaw:(-normal.x).atan2(-normal.z),state,launch,elapsed:0.,catch_offset:-HANG_REACH,
+                midjump:0,source:None,flight:None}))
         }).collect::<Vec<_>>();
     choices.sort_by(|a,b|a.0.total_cmp(&b.0).then(a.2.cmp(&b.2)).then(a.1.cmp(&b.1)));
     choices.first().map(|x|x.3)
@@ -12143,6 +13811,24 @@ fn authored_jump_heading(stick:f32,from:[f32;3],target:[f32;3],gate:f32)->Option
     (d.dot(glam::Vec2::new(stick.sin(),stick.cos()))>=gate.to_radians()).then(||d.x.atan2(d.y))
 }
 
+/// 10889C resolves the authored loop against the registered controller
+/// bank, not the mesh-only skin. Preserve that lookup while splitting the
+/// loaded rig: the full clips stay in the separately uploaded library.
+fn actor_mesh_and_pose<'a>(
+    rig: Option<&scene::Rig<'a>>, requested: Option<u32>,
+) -> (Option<scene::Rig<'a>>, Option<&'a str>) {
+    let Some(rig) = rig else { return (None, None) };
+    let name = requested.and_then(|key| rig.clips.iter().find(|c| sid(&c.name) == key))
+        .map(|c| c.name.as_str());
+    (Some(scene::Rig { skeleton: rig.skeleton, clips: &[] }), name)
+}
+
+fn ragdoll_start(id: u32, clip: &str, source: &str) -> serde_json::Value {
+    json!({"op":"set_animation", "id":id, "animation":{"layers":[
+        {"clip":clip, "source":source, "time":0.0, "looping":true}
+    ]}})
+}
+
 fn soldier_anim_profile(s: &SpawnerRecord, combat: Option<&crate::combat::CombatData>) -> Option<[u32; 4]> {
     if s.process_type != sid("Soldier") { return None; }
     let (_, prop) = s.properties.iter().find(|(k, _)| *k == sid("archetype"))?;
@@ -12152,6 +13838,30 @@ fn soldier_anim_profile(s: &SpawnerRecord, combat: Option<&crate::combat::Combat
         _ => return None,
     };
     combat?.soldier_animation_sets.get(&key).copied()
+}
+
+/// 1CFC0C and 1CFC6C override the two class defaults independently.
+/// The second branch requires an active skill at actor+184C. 1E33E8
+/// looks up an explicit +14 override first. Never infer it, an unbound
+/// archetype, or an unspecified posture from the appearance of a model.
+fn soldier_birth_demeanor(s: &SpawnerRecord, data: Option<&crate::combat::CombatData>) -> Option<u8> {
+    let data = data?;
+    if s.process_type != sid("Soldier")
+        || s.properties.iter().any(|(k,_)| matches!(*k, 0xe3db_0e62 | 0x388f_178a))
+    {
+        return None;
+    }
+    let key = |id| s.properties.iter().find(|(k,_)| *k == id).and_then(|(_,p)| match p {
+        Property::Str(n) => Some(sid(n)), Property::Sid(n) => Some(*n), _ => None,
+    });
+    let arch = key(sid("archetype"))?;
+    if key(0x7c87_ff22)? != sid("gunout") || !data.soldier_animation_sets.contains_key(&arch)
+        || data.npc_weapon(arch)?.2.is_none() { return None; }
+    // Only these two armed columns have verified non-cyclic bindings.
+    // Ambient-gunout also needs 1B15E8's rotating list (leaf FFC770EC).
+    match key(0x1d91_f3e7)? {
+        0xba0e_8f3d => Some(1), 0x4651_23bf => Some(2), _ => None,
+    }
 }
 
 /// 1CF7A8 explicit posture and demeanor, 1E33E8 actual equipped skill.
@@ -12234,6 +13944,49 @@ fn shimmy_axis(
     // 5990F4 ramp: cos(60 deg), cos(45 deg), B49580 = .707.
     let strength = ((cosine.abs() - 0.5) / (std::f32::consts::FRAC_1_SQRT_2 - 0.5) / 0.707).clamp(0., 1.);
     Some(strength.copysign(cosine) * stick.length())
+}
+
+/// BCAS20097 E1BE0 -> E19CC: a cut can preserve a control
+/// basis. It does not freeze the stick, camera, or actor's heading.
+#[derive(Clone, Copy, Debug)]
+struct GroundView {
+    forward: glam::Vec3,
+    up: [f32; 3],
+    stick: glam::Vec2,
+    tick: i64,
+}
+
+impl GroundView {
+    fn motion(
+        saved: &mut Option<Self>,
+        view: ([f32; 3], [f32; 3]),
+        stick: [f32; 2],
+        tick: i64,
+        dt: f32,
+        compensate: bool,
+    ) -> Option<[f32; 2]> {
+        let forward = glam::Vec3::from_array(view.0).try_normalize()?;
+        let input = glam::Vec2::from_array(stick);
+        // 64C518..550 passes .3 and 1 to the original radial pad map.
+        // The .5 cut gate tests its OUTPUT, not the physical stick.
+        let strength = ((input.length() - 0.3) / 0.7).clamp(0., 1.);
+        let direction = input.normalize_or_zero();
+        let retain = compensate && strength >= 0.5 && dt >= 1e-4
+            && saved.is_some_and(|s| {
+                // E1720 uses the full 3D lens direction before E1340's
+                // horizontal projection. Compare against the stored cut,
+                // not the immediately preceding sample in a held sequence.
+                (0..=900).contains(&(tick - s.tick))
+                    && direction.dot(s.stick) >= 0.8
+                    && s.forward.dot(forward).clamp(-1., 1.).acos().to_degrees() >= 500. * dt
+            });
+        if !retain {
+            *saved = Some(Self { forward, up: view.1, stick: direction, tick });
+        }
+        let lens = saved.as_ref()?;
+        let axes = Some((lens.forward.to_array(), lens.up));
+        Some(ground_stick_heading((direction * strength).to_array(), (0., 0.), axes))
+    }
 }
 
 /// Ground input uses the visible camera projected onto the world floor.
@@ -12428,6 +14181,73 @@ fn outside_corner_travel(clips: &HashMap<u32,crate::player::ClipInfo>)->Option<g
     let start=clips.get(&sid("ledge-hang-corner-out-90-begin"))?.align.first()?.0;
     let finish=clips.get(&sid("ledge-hang-corner-out-90^idle"))?.align.last()?.0;
     Some((finish-start).abs())
+}
+
+/// Static, horizontal, reciprocal inside corners. 5A5A78 follows the
+/// FEATURE_DB_2 link, not a proximity search across unrelated rails.
+/// Keep other shapes and outside turns on their own existing paths.
+fn linked_inside_corner(
+    ground: &Ground,
+    grip: Grip,
+    lateral: f32,
+    support: Option<crate::player::LedgeSupport>,
+) -> Result<Option<(Grip, u32)>> {
+    use crate::{collision::EDGE_CAN_HANG, player::LedgeSupport};
+    use glam::Vec3;
+    let (inset, limit): (f32, f32) = match support {
+        Some(LedgeSupport::Hanging) => (0.3, 0.33),
+        Some(LedgeSupport::Braced) => (0.5, 0.53),
+        _ => return Ok(None),
+    };
+    if grip.body.is_some() || lateral.abs() <= 0.5 { return Ok(None); }
+    let Some(edge) = ground.edge(None, grip.edge) else { return Ok(None); };
+    let frame = edge_frame(&edge, grip.s);
+    let here = frame.w_axis.truncate();
+    let travel = -frame.x_axis.truncate() * lateral.signum();
+    let forward = travel.dot(edge.p1 - edge.p0) > 0.;
+    let (link, end) = if forward { (edge.next, edge.p1) } else { (edge.prev, edge.p0) };
+    // 5A6F84 / 5A7EE8. On a single straight segment with no
+    // intermediate link, the distance to its end bounds shimmy travel.
+    if here.distance(end) >= limit { return Ok(None); }
+    let Some(index) = link else { return Ok(None); };
+    let Some(next) = ground.edge(None, index) else { return Ok(None); };
+    let (back, near, far) = if forward { (next.prev, next.p0, next.p1) } else { (next.next, next.p1, next.p0) };
+    // Only the plain, level 90-degree case here. 5072E4 also handles
+    // moving owners; short/oblique chains need their own link traversal.
+    let plain = |e: &crate::collision::Edge| e.flags & !0x8000 == EDGE_CAN_HANG
+        && e.n0 == Vec3::Y && e.n1.y == 0. && e.p0.y == e.p1.y;
+    let length = near.distance(far);
+    if back != Some(grip.edge) || !plain(&edge) || !plain(&next) || near.y != here.y
+        || length <= 0.2 || !next.n1.abs_diff_eq(-travel, 1e-4)
+        || !(far - near).normalize_or_zero().abs_diff_eq(edge.n1, 1e-4)
+    {
+        return Ok(None);
+    }
+    // 6974A4: AC6E6A19 = 0.6 (player-traversal-settings.bin).
+    // 5A6F10..64 tests current grip to receiving endpoint, not the
+    // distance between endpoints. 509B90 reserves 10 cm at the far end.
+    if here.distance(near) > 1.1 * 0.6 { return Ok(None); }
+    let along = inset.min(length - 0.1);
+    let target = Grip { body: None, edge: index, s: if forward { along } else { length - along } };
+    let at = edge_frame(&next, target.s).w_axis.truncate();
+    // 5A682C marks inside by the sign against the current outward
+    // normal. 5A7518 also requires the selected grip to be within 2 m.
+    if (at - here).dot(edge.n1) <= 0. || here.distance(at) >= 2. { return Ok(None); }
+    // 5A6944..5A6BA4: two swept centers, each radius .2, through
+    // the common offset at mean height. Then 4F6924 -> 4F6BD8 tests
+    // vertical clearance under the new anchor (hit fraction, not length).
+    let start = here + inset * (edge.n1 - Vec3::Y);
+    let stop = at + 0.3 * (next.n1 - Vec3::Y);
+    let mut bend = near + 0.3 * (edge.n1 + next.n1);
+    bend.y = (start.y + stop.y) * 0.5;
+    for (from, delta) in [(start, bend - start), (bend, stop - bend)] {
+        if delta.length_squared() > 0. && ground.sphere_cast(from, delta, 0.2)?.is_some() {
+            return Ok(None);
+        }
+    }
+    let down = ground.sphere_cast(at + 0.30 * next.n1, 2.68 * next.n1 - 10. * Vec3::Y, 0.15)?;
+    if 0.25 + 10. * down.map_or(1., |h| h.t) < 2. { return Ok(None); }
+    Ok(Some((target, if lateral < 0. { 0x021d_142b } else { 0x7dd2_73cc })))
 }
 
 fn corner_target(ground: &Ground, grip: Grip, lateral: f32, authored:Option<glam::Vec3>) -> Option<(Grip, u32)> {
@@ -12844,6 +14664,60 @@ mod tests {
         assert!(a.passenger_heading(Some(0x1070), carrier, first, basis, raw).is_none());
     }
     #[test]
+    fn player_move_starts_share_the_registered_controller_not_air_or_perch() {
+        for suffix in ["f", "fr", "fl", "l", "r", "b", "bl", "br"] {
+            assert!(foreground_move_state(sid(&format!("idle-run-{suffix}"))));
+        }
+        for name in ["run", "run-idle", "idle"] {
+            assert!(foreground_move_state(sid(name)));
+        }
+        for name in ["perch", "idle-turn-l", "jump-long-land-run", "run-jump-long", "fall", "ledge-grab"] {
+            assert!(!foreground_move_state(sid(name)));
+        }
+    }
+    #[test]
+    fn player_grip_release_idle_does_not_walk_a_shortened_world_seam() {
+        use crate::collision::Edge;
+        use glam::{Mat4, Vec3};
+        // P203 tick 19596 / replay_nd_grip_seam.py. Keep the two
+        // measured ULPs relative to the reconstructed f32 span.
+        let a = Edge {
+            p0: Vec3::new(13.238042, -6.545327, 1.8395752),
+            p1: Vec3::new(14.411342, -6.617735, 0.92639977),
+            n0: Vec3::new(-0.10382777, 0.9720686, -0.2104814),
+            n1: Vec3::new(0.60657203, 0.22960067, 0.7611531),
+            prev: None, next: Some(1), flags: 0xa004,
+        };
+        let b = Edge {
+            p0: a.p1, p1: Vec3::new(14.174577, -6.7073555, 0.62929684),
+            n1: Vec3::new(0.78821963, -0.048643354, -0.61346847),
+            prev: Some(0), next: None, ..a
+        };
+        let mut ground = Ground::default();
+        let mut add = |id, second| ground.add_body_collision(
+            id, &[], &[a, second], Mat4::IDENTITY.to_cols_array(), true,
+        );
+        add(1, b);
+        add(2, Edge { p1: a.p1 + (a.p1 - a.p0).normalize() * 0.24, n1: a.n1, ..b });
+        let len = a.p0.distance(a.p1);
+        let mut g = Grip { body: Some(1), edge: 0, s: f32::from_bits(len.to_bits() + 2) };
+        assert_eq!(g.s - len, 2. * f32::EPSILON);
+        let held = g.advance_hang(&ground, a, sid("ledge-grab"), 0.);
+        assert_eq!((g.edge, g.s, held.n1), (0, len, a.n1));
+        g.s = len - 0.050609;
+        g.advance_hang(&ground, a, sid("ledge-grab"), 0.);
+        assert_eq!(g.s, len - 0.050609, "no active-controller inset at rest");
+        g.edge = 1;
+        g.s = -f32::EPSILON;
+        g.advance_hang(&ground, b, sid("ledge-grab"), 0.);
+        assert_eq!((g.edge, g.s), (1, 0.));
+        let mut moving = Grip { body: Some(2), edge: 0, s: len };
+        moving.advance_hang(&ground, a, sid("ledge-shimmy-right"), 0.01);
+        assert_eq!(moving.edge, 1);
+        assert!((moving.s - 0.01).abs() < 1e-6);
+    }
+
+    #[test]
     fn player_grip_release_projection_preserves_valid_t_and_insets_only_outside() {
         use glam::Vec3;
         // BCAS20097 EBOOT.elf 6F3230 in isolation, f1 = 20 degrees.
@@ -12910,6 +14784,108 @@ mod tests {
     }
 
     #[test]
+    fn player_grip_release_bound_script_uses_retiring_stack_not_just_heaviest_clip() {
+        use EntryMotion::*;
+        let layer = |name: &str| crate::player::Layer { clip: name.into(), looping: false,
+            time: 0., weight: 1., partial: false, additive: false };
+        let launch = sid("ledge-jump-begin");
+        let mut parts = [layer("climb-up--^idle@mirror"), layer("ledge-grab-idle-hurt"),
+            layer("ledge-jump-up-short")];
+        for (l, w) in parts.iter_mut().zip([0.80, 0.04, 0.16]) { l.weight = w; }
+        assert_eq!(EntryMotion::capture_grip(launch, &parts), Some((BracedJump, true)));
+        assert_eq!(EntryMotion::capture_grip(launch, &parts[2..]), Some((BracedJump, false)));
+        assert!(BracedJump.accepts(2, true, true));
+        assert!(!BracedJump.accepts(0, true, true));
+        assert!(!HangingJump.accepts(2, true, true));
+        parts[0].additive = true;
+        assert_eq!(EntryMotion::capture_grip(launch, &parts), None);
+        assert_eq!(EntryMotion::capture_grip(sid("ledge-climb-up"), &[layer("ledge-hang-idle^chest-hurt")]),
+            Some((PullUp, true)));
+        assert!(PullUp.accepts(2, true, true));
+        assert!(!PullUp.accepts(2, true, false));
+        assert_eq!(EntryMotion::capture_grip(sid("climb-up-rh^idle"), &[layer("climb-up"), layer("climb-up--^idle")]),
+            Some((VerticalFinish, true)));
+        assert!(VerticalFinish.accepts(2, false, false));
+        assert!(!VerticalFinish.accepts(2, true, true));
+    }
+
+    #[test]
+    fn player_grip_release_non_ap_walk_uses_latest_actor_and_align_not_mean_speed() {
+        use glam::{Quat, Vec3};
+        let make = |name: &str, additive| crate::player::Layer {
+            clip: name.into(), looping: true, time: 1., weight: 1., partial: false, additive,
+        };
+        let base = make("walk-hurt-long", false);
+        let mut layers = vec![base.clone(), make("run-spine-down", true)];
+        let mut root = crate::player::Root {
+            clip: base.clip.clone(), before: (Vec3::Z, Quat::IDENTITY),
+            align: (1.04 * Vec3::Z, Quat::IDENTITY), ap: None,
+        };
+        let active = |r: &crate::player::Root, l: &[crate::player::Layer]|
+            EntrySample::walk_step(sid("run"), l, r, 0.016);
+        let step = active(&root, &layers).unwrap();
+        let old = EntrySample::walking([2., 3., 4.], std::f32::consts::FRAC_PI_2, step, true);
+        assert!(old.position.abs_diff_eq(Vec3::new(2.04, 3., 4.), 1e-6));
+        assert!(old.motion.accepts(0, true, true));
+        assert!(!old.motion.accepts(0, false, true));
+        assert!(!old.motion.accepts(0, true, false));
+        assert!(!old.motion.accepts(2, true, true));
+        assert!(EntrySample::walk_step(sid("idle"), &layers, &root, 0.016).is_none());
+        layers.push(base);
+        assert!(active(&root, &layers).is_none());
+        layers.pop();
+        layers[0].time = 0.001;
+        assert!(active(&root, &layers).is_none());
+        layers[0].time = 1.;
+        root.ap = Some((Vec3::X, Quat::IDENTITY));
+        assert!(active(&root, &layers).is_none());
+        root.ap = None;
+        root.align.1 = Quat::from_rotation_y(1.);
+        assert!(active(&root, &layers).is_none());
+    }
+
+    #[test]
+    fn player_grip_release_jump_script_composes_live_controller_once() {
+        use glam::{Mat4, Quat, Vec3};
+        let mut stage = Stage::default();
+        let hero = sid("player");
+        let opts = crate::ss::Animate {
+            waited: true, exit_mode: 0, blend_in: Some(0.30), blend_out: Some(0.30),
+            locator: Some(([0.; 3], Quat::IDENTITY.to_array())), ..Default::default()
+        };
+        assert!(stage.animate(hero, sid("drake-bench-side"), &opts));
+        let a = stage.animations.get_mut(&hero).unwrap();
+        a.begin_playback(0., 4.);
+        let incoming = Mat4::from_rotation_translation(Quat::from_rotation_y(1.), Vec3::Z);
+        let mut old = EntrySample { position: Vec3::Y, yaw: -1., motion: EntryMotion::HangingJump, eligible: true };
+        assert!(a.entering_controller_script(0., Some(old), incoming).is_none());
+        a.controller_entry = Some(EntryMotion::HangingJump);
+        assert!(a.entering_controller_script(0., None, incoming).is_none());
+        for tick in 0..=18 {
+            let seconds = f64::from(tick) * 0.016;
+            let w = seconds as f32 / 0.3;
+            let launch = ((tick + 1) as f32 * 0.016 / 0.1).min(1.);
+            old.position = Vec3::Y.lerp(Vec3::X, launch);
+            let result = a.entering_controller_script(seconds, Some(old), incoming).unwrap();
+            let expected = Mat4::from_rotation_translation(Quat::from_rotation_y(2. * w - 1.),
+                Vec3::Y * ((1. - launch) * (1. - w)) + Vec3::X * (launch * (1. - w)) + Vec3::Z * w);
+            assert!(result.abs_diff_eq(expected, 1e-5));
+        }
+        assert!(a.entering_controller_script(0.304, Some(old), incoming).is_none());
+        a.controller_entry = Some(EntryMotion::BracedJump);
+        a.options.blend_in = Some(0.20);
+        assert!(a.entering_controller_script(0., Some(old), incoming).is_none());
+        old.motion = EntryMotion::BracedJump;
+        old.eligible = false; // Already active: the two earlier leaves can retire.
+        for i in 0..=12 {
+            let t = f64::from(i) * 0.016;
+            let m = a.entering_controller_script(t, Some(old), incoming).unwrap();
+            assert!(m.w_axis.truncate().abs_diff_eq(old.position.lerp(Vec3::Z, t as f32 / 0.20), 1e-5));
+        }
+        assert!(a.entering_controller_script(0.208, Some(old), incoming).is_none());
+    }
+
+    #[test]
     fn player_grip_release_pipe_entry_follows_old_parent_and_old_phase() {
         use glam::{Mat4, Quat, Vec3};
         let mut stage = Stage::default();
@@ -12929,7 +14905,7 @@ mod tests {
         stage.spawners.insert(51, SpawnerRecord { name: "rail".into(), process_type: 0,
             art_group: None, flags: 0, parent: None, properties: vec![],
             position: [0.; 3], rotation: Quat::IDENTITY.to_array() });
-        stage.splines.insert(45, crate::nav::Spline { id: 45, parent: Some(51), flags: 0,
+        stage.splines.insert(45, crate::nav::Spline { id: 45, parent: Some(51), flags: 0, has_point_properties: false, patrol_knots: None,
             points: vec![], properties: vec![], cumulative: vec![], arc: vec![] });
         stage.inactive_splines.insert(45);
         stage.player_clips.insert(sid("climb"), crate::player::ClipInfo {
@@ -13059,7 +15035,7 @@ mod tests {
         a.begin_playback(0.984, 1.3);
         let before = Vec3::new(1.1, 1.9, 3.2);
         let incoming = before + Vec3::new(0.08, -0.01, 0.06);
-        let (weight, _) = a.blend(a.elapsed(1.), a.elapsed(1.), 1.3, false);
+        let (weight, _) = a.blend(1., a.elapsed(1.), 1.3, false);
         // Isolated 1AC150, 2D60F8 / 2D5F04 with the two active states from
         // anim-npc.bin: translation is relative to the *current* actor.
         let (pos, q, layer) = a.passenger_entry(1., weight, incoming, Quat::IDENTITY).unwrap();
@@ -13254,7 +15230,7 @@ mod tests {
         let old=Grip{body:Some(1296),edge:1,s:0.14};
         let mut p=Player{entity:None,position:pos,yaw:2.27,fall:0.,view_yaw:4.55,view_pitch:0.,
             controls:true,blocked_buttons:0,anim:None,air_top:None,fall_state_seconds:0.,view_distance:4.,
-            aiming:None,aim_blend:0.,platform:None,grip:Some(old),grip_turn:Default::default(),outside:None,settling:None,directed_grip_owner:Some(old.body),
+            aiming:None,aim_blend:0.,platform:None,level_stance:None,grip:Some(old),grip_turn:Default::default(),outside:None,settling:None,directed_grip_owner:Some(old.body),
             swing_flight:None,ground_ledge:None,leap:None,pipe:None,regrab:0.,rope:None,wall_rope:None,transfer_from:None,wall_flight:None};
         // Throwing away mode 2's old edge belongs to its own wrist test
         // (mode 4, used for a pipe, is not a default ground exit either).
@@ -13287,6 +15263,44 @@ mod tests {
             assert!((ask(b, a, a.distance(b) - distance, [0., -0.5]) + expected * 0.5).abs() < 0.001);
             assert_eq!(ask(a, b, distance, [0.; 2]), 0.);
         }
+    }
+
+    #[test]
+    fn ground_stick_uses_damped_lens_and_measured_cut_gate() {
+        // replay_nd_ground_camera.py: the 300 Hz clock and 16 ms
+        // integration step are independent. A cut keeps the reference,
+        // not the output direction. The hidden orbit here faces -X.
+        use crate::camera_rail::{DAMPED, Rail};
+        let mut stage = Stage::default();
+        stage.camera_rail = Some(Rail::new(42, vec![], DAMPED, 2., 0.));
+        let forward = [0., 1.];
+        let right = [1., 0.];
+        let mut check = |tick, yaw: f32, pitch: f32, stick, enabled, want: f32, strength: f32| {
+            let q = glam::Quat::from_rotation_y(yaw.to_radians())
+                * glam::Quat::from_rotation_x(pitch.to_radians());
+            stage.now = f64::from(tick) / 300.;
+            stage.camera_view = Some(([0.; 3], (q * glam::Vec3::Z).to_array(), (q * glam::Vec3::Y).to_array(), 60.));
+            let mv = stage.ground_input(true, stick, (-1., 0.), 0.016, enabled);
+            let (s, c) = want.to_radians().sin_cos();
+            assert!(glam::Vec2::from_array(mv).distance(glam::vec2(s, c) * strength) < 2e-5, "{tick}: {mv:?}");
+        };
+        check(0, 0., 0., forward, true, 0., 1.);
+        check(5, 7.9, 0., forward, true, 7.9, 1.);
+        check(10, 16., 0., forward, true, 7.9, 1.);
+        check(15, 25., 0., right, true, -65., 1.);
+        check(20, 51., 0., right, true, -65., 1.);
+        check(25, 51., 0., right, false, -39., 1.);
+        check(30, 0., 0., forward, true, 0., 1.);
+        check(35, 1., 20., forward, true, 0., 1.);
+        check(930, 2., 20., forward, true, 0., 1.);
+        check(931, 3., 20., forward, true, 3., 1.);
+        check(936, 30., 30., [0., 0.49], true, 30., 0.19 / 0.7);
+        check(941, 43., 10., [0., 0.79], true, 30., 0.7);
+        check(946, 67., 0., [0., 0.29], true, 67., 0.);
+        assert_eq!(stage.ground_input(false, forward, (-1., 0.), 0.016, true), [-1., 0.]);
+        assert!(stage.ground_view.is_none());
+        stage.camera_rail = None;
+        assert_eq!(stage.ground_input(true, forward, (-1., 0.), 0.016, true), [-1., 0.]);
     }
 
     #[test]
@@ -13527,6 +15541,376 @@ mod tests {
         Ok(())
     }
 
+    #[cfg(feature = "runtime")]
+    #[test]
+    #[ignore = "requires installed Uncharted 2 disc"]
+    fn installed_light_soldier_and_player_follow_separate_original_prop_sockets() -> Result<()> {
+        let data = installed_archive("carried-dc", "dc1.psarc")?;
+        let art = installed_archive("carried-actors", "actor27.psarc")?;
+        carried::check_installed(&data, &art)
+    }
+
+    #[cfg(feature = "runtime")]
+    #[test]
+    #[ignore = "requires installed Uncharted 2 disc"]
+    fn installed_light_soldier_uses_its_own_parts_and_animator() -> Result<()> {
+        let data = installed_archive("light-soldier-dc", "dc1.psarc")?;
+        let actors = installed_archive("light-soldier-art", "actor27.psarc")?;
+        let levels = installed_archive("light-soldier-stage", "pak22.psarc")?;
+        let read = |n: &str| -> Result<Vec<u8>> { read_all(data.open(n)?.as_ref(), PACKAGE_LIMIT) };
+        let variants = crate::characters::Variants::parse(&read("character-variants.bin")?)?;
+        let chars = crate::characters::parse(&read("spawn-character.bin")?)?;
+        let level = crate::mesh::Loaded::read(levels.open("train-wreck-a-fg-ingame10.pak")?.as_ref(), PACKAGE_LIMIT)?;
+        let mut spawners = Vec::new();
+        for group in level.directory.items.iter().filter(|i| i.kind == "SPAWNER_GROUP") {
+            spawners.extend(scene::spawner_records(&level, group.payload_offset as usize)?);
+        }
+        let actor = spawners.iter().find(|s| s.name == "ai-propane-guy-1").context("live scripted actor")?;
+        assert_eq!(actor.process_type, sid("Soldier"));
+        assert_eq!(actor.art_group.as_deref(), Some("npc-normal-base"));
+        let recipe = variants.soldier(actor, &mut [17,49,66,51,0]).context("light Soldier visual recipe")?;
+        assert_eq!(recipe.variant, "sol-light-pistol-01");
+        assert_eq!(recipe.sections, ["sol-body-med-01", "sol-head-03"]);
+        let sections = NaughtyDogVm::resolve_soldier_sections(&actors, &chars, &mut HashMap::new(), &recipe)?
+            .context("foreground sections in the original character packages")?;
+        let (base, anims) = crate::characters::rig_of(&chars, &recipe.variant).context("shared rig")?;
+        assert_eq!(base.as_deref(), Some("npc-normal-base"));
+        let combat = crate::combat::CombatData::parse(&[("weapons", &read("weapons.bin")?), ("ai", &read("ai.bin")?)])?;
+        let profile = soldier_anim_profile(actor, Some(&combat)).context("light controller")?;
+        let mut custom = actor.clone();
+        custom.properties.push((0xe3db_0e62, Property::Sid(42)));
+        assert_eq!(soldier_birth_demeanor(&custom, Some(&combat)), None);
+        custom.properties.pop();
+        custom.properties.push((0x388f_178a, Property::Sid(42)));
+        assert_eq!(soldier_birth_demeanor(&custom, Some(&combat)), None);
+        custom.properties.pop();
+        custom.properties.iter_mut().find(|(k,_)| *k == 0x1d91_f3e7).unwrap().1 = Property::Sid(0x3a73_d108);
+        assert_eq!(soldier_birth_demeanor(&custom, Some(&combat)), None);
+        assert_eq!(soldier_birth_demeanor(actor, None), None);
+        assert_eq!(soldier_birth_demeanor(actor, Some(&combat)), Some(1));
+        let k=sid(&actor.name);
+        let mut stage = Stage {combat:Some(Arc::new(combat)), ..Default::default()};
+        stage.spawners.insert(k,actor.clone());
+        let marker = spawners.iter().find(|s| s.name == "aiz-propane-guy-1").context("actor zone")?;
+        stage.spawners.insert(sid(&marker.name), marker.clone());
+        stage.declare_npc(k);
+        let mut animator=crate::player::Animator::new(crate::anim_state::Machine {
+            state: sid(NPC_INITIAL_STATE), time: 2., previous: None, fade: 0.,
+        });
+        let mut birth=SoldierBirth {state:0xdcf5_9dca, last_generation:None};
+        assert!(!birth.current(&stage,k,&mut animator));
+        for _ in 0..2 {
+            assert!(stage.spawn(k));
+            stage.sync_agents();
+            let agent=stage.agents.get(k).context("born soldier")?;
+            assert_eq!(sid(&npc_state(agent)),0xdcf5_9dca);
+            assert!(!agent.in_combat());
+            let mut engaged = agent.clone();
+            engaged.knowledge = crate::npc::KNOWLEDGE_COMBAT;
+            engaged.speed = 3.;
+            assert_eq!(sid(&npc_state(&engaged)), 0x96c8_0e67);
+            assert!(birth.current(&stage,k,&mut animator));
+            assert_eq!(animator.machine.state, sid("s_aware-gunout-idle"));
+            assert_eq!(animator.machine.time,0.);
+            assert_eq!(animator.machine.previous,None);
+            animator.machine.time=0.75;
+            assert!(birth.current(&stage,k,&mut animator));
+            assert_eq!(animator.machine.time,0.75);
+            assert!(stage.kill(k));
+            stage.sync_agents();
+        }
+        // Same BCAS20097 spawner, mesh, mask, and goals used by the PPU
+        // selector probe. The route exists at birth, not via a script order.
+        for mesh in crate::nav::nav_meshes(&level, &level.directory)? { stage.navigation.add(mesh); }
+        for route in crate::nav::splines(&level, &level.directory)? { stage.splines.insert(route.id, route); }
+        assert!(stage.spawn(k));
+        stage.sync_agents();
+        let route = 0x6375_585d;
+        let actor = stage.agents.get_mut(k).context("patrol actor")?;
+        assert_eq!(actor.entry_patrol.as_ref().map(|e| e.route), Some(route));
+        for bit in [4, 5, 30, 6] { actor.config.skills &= !(1 << bit); }
+        assert_eq!(actor.config.skills, 0x1a405c084);
+        let start = actor.position;
+        actor.config.skills &= !(1 << 31);
+        stage.step_agents(0.016);
+        assert_eq!(stage.agents.get(k).unwrap().position, start);
+        stage.agents.get_mut(k).unwrap().config.skills |= 1 << 31;
+        stage.inactive_splines.insert(route);
+        stage.step_agents(0.016);
+        assert_eq!(stage.agents.get(k).unwrap().position, start);
+        stage.inactive_splines.remove(&route);
+        let goals = stage.splines[&route].points.clone();
+        assert!((goals[1] - glam::vec3(-22.074322, 4.5954323, -57.061138)).length() < 0.00001);
+        assert!((goals[2] - glam::vec3(-22.051796, 4.482877, -56.42788)).length() < 0.00001);
+        stage.step_agents(0.016);
+        let actor = stage.agents.get_mut(k).unwrap();
+        assert!(actor.order.is_none());
+        assert_eq!(npc_state(actor), "s_aware-gunout-walk");
+        assert!((glam::Vec3::from_array(actor.position) - glam::Vec3::from_array(start)).length() < 0.03);
+        assert_ne!(actor.position, start);
+        let pause = actor.position;
+        actor.knowledge = crate::npc::KNOWLEDGE_COMBAT;
+        stage.step_agents(0.016);
+        assert_eq!(stage.agents.get(k).unwrap().position, pause);
+        stage.agents.get_mut(k).unwrap().knowledge = crate::npc::KNOWLEDGE_UNAWARE;
+        let mut targets = vec![1];
+        for _ in 0..250 {
+            stage.step_agents(0.016);
+            let Some(next) = stage.agents.get(k).unwrap().entry_patrol.as_ref().map(|e| e.next) else { break };
+            if targets.last() != Some(&next) { targets.push(next); }
+        }
+        assert_eq!(targets, [1, 2]);
+        let actor = stage.agents.get(k).unwrap();
+        assert!(actor.entry_patrol.is_none());
+        // The live Soldier keeps the initial aware selector. No
+        // SecurityGuard-only animation override is written at spawn.
+        assert_eq!((actor.demeanor, actor.anim_gunout), (1, None));
+        assert!(!upper::controller_requests_pose(actor));
+        let mut contact = actor.clone();
+        contact.knowledge = crate::npc::KNOWLEDGE_COMBAT;
+        assert!(upper::controller_requests_pose(&contact));
+        contact.anim_gunout = Some(false);
+        assert!(!upper::controller_requests_pose(&contact));
+        contact.anim_gunout = None;
+        contact.speed = 1.5;
+        assert!(!upper::controller_requests_pose(&contact));
+        let end = actor.position;
+        assert!(glam::Vec3::from_array(end).distance(goals[2]) < 0.05);
+        stage.step_agents(0.1);
+        assert_eq!(stage.agents.get(k).unwrap().position, end);
+
+        // replay_nd_cover_zone.py: exact installed corner at +166E0.
+        let scenery = crate::mesh::Loaded::read(levels.open("train-wreck-a-ingame10.pak")?.as_ref(), PACKAGE_LIMIT)?;
+        let features = crate::collision::level_object(&scenery)?.features;
+        stage.cover.extend(features.corners.iter().filter_map(crate::nav::cover));
+        let threat = [-19.30, 3.55, -52.13];
+        let raw = [-20.679873, 3.6879277, -53.019836];
+        let goal = glam::vec3(-20.929686, 3.6879277, -53.59849);
+        let mut engaged = stage.agents.get(k).unwrap().clone();
+        assert_eq!(engaged.zones[0], crate::npc::Zone { center: Some(marker.position), radius: 0.5, y_threshold: 2. });
+        assert_eq!(World::closest_cover(&stage, end, Some(threat)), Some(raw));
+        assert_eq!(stage.first_sight_cover(k, &engaged, threat), None);
+        for z in &mut engaged.zones { z.center = Some(raw); }
+        assert_eq!(stage.first_sight_cover(k, &engaged, threat), None);
+        for z in &mut engaged.zones { z.center = Some(goal.to_array()); }
+        let selected = stage.first_sight_cover(k, &engaged, threat).context("inside cylinder")?;
+        assert!(glam::Vec3::from_array(selected).distance(goal) < 0.00003);
+        engaged.separate_secondary_zone = true;
+        assert_eq!(stage.first_sight_cover(k, &engaged, threat), Some(raw));
+        assert_eq!(profile, [0x95fe_bf6d, 0x4c13_b402, 0x304a_e41c, 0x1047_eeca]);
+        let [base_set, extra, list, overlay] = profile;
+        let graph = crate::anim_tree::Graph::load("anim-npc", &read("anim-npc.bin")?)?;
+        let table = crate::anim_state::parse_module(&graph.dc, graph.module)?;
+        let bytes = read("anim-sets.bin")?;
+        let sets = crate::anim_sets::AnimSets::parse(&bytes)?;
+        let logical = npc_controller_clips(&graph, &table, &sets, &[]);
+        let mut dc = crate::dc::Dc::default();
+        dc.load(sid("anim-sets"), &bytes)?;
+        let h = dc.symbols[&list];
+        let m = &dc.mem;
+        assert_eq!(m.type_of(h)?, 0x1a11_7490);
+        for i in 0..m.u32(h + 4)? {
+            let row = m.u32(h)? + 12 * i;
+            for j in 0..m.u32(row + 4)? {
+                let set = m.u32(row)? + 8 * j;
+                for k in 0..m.u32(set + 4)? {
+                    let leaf = m.u32(m.u32(set)? + 8 * k)?;
+                    assert!(!logical.contains(&leaf), "cyclic leaf {leaf:08x} requires actual list selection");
+                }
+            }
+        }
+        let chain = [overlay, extra, base_set];
+        let wanted = npc_controller_clips(&graph, &table, &sets, &chain);
+        let (skeleton, clips) = NaughtyDogVm::npc_rig(&actors, "npc-normal-base", &anims, &wanted)?.context("actor rig")?;
+        assert_eq!((skeleton.hash, skeleton.animation_bank), (0x6077_142a, 0x2628_a5dc));
+        // An eye on a mesh-only rig returned the unanimated bind pose,
+        // even when both submitted layers had changing samples. Verify
+        // the sparse CPU path against the full animated head at the same
+        // patrol time and two post-request phases from the real controller.
+        let rig=scene::Rig { skeleton:&skeleton, clips:&clips };
+        let (skin,_)=actor_mesh_and_pose(Some(&rig),None);
+        assert!(scene::SensorRig::from_rig(skin.as_ref().context("skin")?)?.is_none());
+        let eye=scene::SensorRig::from_rig(&rig)?.context("headb eye library")?;
+        let head=skeleton.names.iter().position(|n|n=="headb").context("headb")?;
+        let full=crysirror_asset::pbr::load_pbr(&scene::animation_library(&rig).to_glb()?, |_| anyhow::bail!("external model"))?;
+        let mut neutral=None;
+        for (x,y) in [(0.05,0.05),(0.012637685,0.057316072)] {
+            let sample=|clip:&str,time,additive|crate::player::Layer {
+                clip:clip.into(),time,weight:1.,looping:true,partial:false,additive,
+            };
+            let layers=[
+                sample("sol-p-patrol-investigate-a-fw",2.,false),
+                sample("look-add--left-right",x,true),
+                sample("look-add--up-down",y,true),
+            ];
+            for layer in &layers {
+                assert!(full.animations.iter().any(|c| c.name==layer.clip), "missing {}",layer.clip);
+            }
+            let scene::SensorPose {head:sparse, shoulder, socket_axis} = eye.sample_contacts(&layers);
+            let globals = scene::player_globals(&full,&layers);
+            let joint = skeleton.names.iter().position(|n| n=="r_shoulder").context("r_shoulder")?;
+            assert!(shoulder.context("animated shoulder")?.abs_diff_eq(globals[joint].w_axis.truncate(), 1e-5));
+            let socket = skeleton.names.iter().position(|n| n=="r_hand_prop_attachment").context("socket")?;
+            assert!(socket_axis.context("animated socket")?.abs_diff_eq(globals[socket].z_axis.truncate().normalize(), 1e-5));
+            let expected=globals[head];
+            assert!(sparse.abs_diff_eq(expected,1e-5));
+            if let Some(bind)=neutral {
+                assert!(!sparse.abs_diff_eq(bind,1e-4),"look layers must change the posed head");
+                eprintln!("light posed eye changed: {:?} to {:?}",-bind.y_axis,-sparse.y_axis);
+            } else {
+                neutral=Some(sparse);
+            }
+        }
+        // 9EDC41EF +6340 selects the original partial pose or the
+        // three additive samples. The full-body clock remains underneath.
+        let mut graph = graph;
+        let mapped = |key| sets.resolve(&chain,key);
+        let info = npc_clip_infos(&clips, &sets, &chain);
+        let state = sid("s_combat-gunout-idle");
+        let hand = skeleton.names.iter().position(|n| n=="r_palm").context("r_palm")?;
+        let mut prior = None;
+        for value in [0., 0.5, 1.] {
+            let mut machine = crate::anim_state::Machine::new(&table);
+            machine.state = state;
+            let mut animator = crate::player::Animator::new(machine);
+            let mut input = npc_inputs();
+            input.info.push((80,value));
+            let (layers, _) = animator.present(&mut graph,&table,&info,&mapped,input,state,0.016)?;
+            let weight = |key| layers.iter().filter(|l| sid(&l.clip)==mapped(key)).map(|l|l.weight).sum::<f32>();
+            let base=weight(0x6c4f9df4);
+            let lowered=weight(0x100a2b27);
+            let sweep=weight(0xfcbfe6b0);
+            let pose=scene::player_globals(&full, &layers)[hand];
+            eprintln!("light slot5={value}: base={base} down={lowered} sweep={sweep} hand={:?}",pose.w_axis);
+            assert!((base-1.).abs()<1e-5 && (lowered-(1.-value)).abs()<1e-5);
+            assert_eq!(sweep>0., value>0.);
+            if let Some(old)=prior { assert!(!pose.abs_diff_eq(old,1e-4)); }
+            prior=Some(pose);
+        }
+        // Compare full vs sparse hand motion and prove +92 and +96
+        // independently reach the installed three-sample graph.
+        let socket = skeleton.names.iter().position(|n| n=="r_hand_prop_attachment").context("socket")?;
+        let mut neutral_axis:Option<glam::Vec3>=None;
+        for phases in [[0.5,0.5],[0.26751915,0.5],[0.5,0.6784233]] {
+            let mut machine = crate::anim_state::Machine::new(&table);
+            machine.state = state;
+            let mut animator = crate::player::Animator::new(machine);
+            let mut input=npc_inputs();
+            input.info.push((80,1.));
+            for (k,v) in [92,96].into_iter().zip(phases) {
+                input.info.iter_mut().find(|t| t.0==k).unwrap().1=v;
+            }
+            let (layers,_) = animator.present(&mut graph,&table,&info,&mapped,input,state,0.016)?;
+            assert_eq!(animator.unmixed_state(),Some(state));
+            let samples=layers.iter().filter(|l| sid(&l.clip)==mapped(0xfcbfe6b0)).map(|l|l.time).collect::<Vec<_>>();
+            assert_eq!(samples.len(),3);
+            let axis=eye.sample_contacts(&layers).socket_axis.context("posed socket")?;
+            let expected=scene::player_globals(&full,&layers)[socket].z_axis.truncate().normalize();
+            assert!(axis.abs_diff_eq(expected,1e-5));
+            if let Some(neutral)=neutral_axis {
+                assert!(!axis.abs_diff_eq(neutral,1e-4),"frozen +92/+96 {phases:?}: {samples:?}");
+            } else { neutral_axis=Some(axis); }
+            eprintln!("light slot6={phases:?}: samples={samples:?} axis={axis:?}");
+        }
+        for stance in NPC_STANCES {
+            let state = table.get(sid(&npc_controller_state(stance, "idle"))).context("idle state")?;
+            let leaves = graph.clips(state.tree);
+            let bound = leaves.iter().filter(|&&k| clips.iter().any(|c| sid(&c.name) == sets.resolve(&chain,k))).count();
+            eprintln!("light {stance}: {bound}/{} idle leaves", leaves.len());
+            assert!(bound > 0);
+        }
+        for (section, pack) in sections {
+            let reader = actors.open(&format!("{pack}.pak"))?;
+            let p = crate::mesh::Loaded::read(reader.as_ref(), PACKAGE_LIMIT)?;
+            let mut meshes = scene::section_meshes(&p, &p.directory, &section)?;
+            let expected = if section == "sol-body-med-01" { 0x730f_6a2d } else { 0xe0c8_1069 };
+            assert!(meshes.iter().flat_map(|m| &m.groups).any(|g|g.material.samplers.contains(&expected)), "{section}: original colour");
+            scene::place_art_group(&mut meshes);
+            let rig = scene::Rig { skeleton: &skeleton, clips: &[] };
+            let doc = scene::document_lit(&section, &meshes, reader.as_ref(), &p.directory, MAX_TEXTURE, None, Some(&rig))?;
+            let n = doc.meshes.iter().flat_map(|(_,prims)| prims).filter(|p| {
+                !p.indices.is_empty() && !p.joints.is_empty() && p.uvs.len()==p.positions.len()
+                    && p.material.and_then(|i| doc.materials.get(i)).and_then(|m|m.base_color_texture)
+                    .and_then(|i|doc.images.get(i)).is_some_and(|(b,_)|!b.is_empty())
+            }).count();
+            eprintln!("light {pack}/{section}: {n} textured and skinned primitives");
+            assert!(n > 0 && !doc.skins.is_empty(), "{section}: final draw geometry");
+        }
+        Ok(())
+    }
+
+    #[cfg(feature = "runtime")]
+    #[test]
+    #[ignore = "requires installed Uncharted 2 disc"]
+    fn installed_light_soldier_preplaced_ragdolls_keep_their_own_pose() -> Result<()> {
+        let data = installed_archive("pose-dc", "dc1.psarc")?;
+        let actors = installed_archive("pose-actors", "actor27.psarc")?;
+        let levels = installed_archive("pose-stage", "pak22.psarc")?;
+        let read = |name: &str| read_all(data.open(name)?.as_ref(), PACKAGE_LIMIT);
+        let variants = crate::characters::Variants::parse(&read("character-variants.bin")?)?;
+        let chars = crate::characters::parse(&read("spawn-character.bin")?)?;
+        let level = crate::mesh::Loaded::read(levels.open("train-wreck-a-fg-ingame10.pak")?.as_ref(), PACKAGE_LIMIT)?;
+        let mut records = Vec::new();
+        for group in level.directory.items.iter().filter(|i| i.kind == "SPAWNER_GROUP") {
+            records.extend(scene::spawner_records(&level, group.payload_offset as usize)?);
+        }
+        assert!(crate::characters::authored_ragdoll_loop(records.iter().find(|s|s.name=="ai-propane-guy-1").unwrap()).is_none());
+        for (name, head, pose, keys) in [
+            ("ai-window-corpse-4", "sol-head-06", "dead-guy-w-gun", 1),
+            ("ai-window-corpse-1", "sol-head-05", "post-cattle-car-guy", 61),
+        ] {
+            let s = records.iter().find(|s|s.name==name).context("placed ragdoll")?;
+            assert_ne!(s.flags & NO_AUTO_BIRTH, 0);
+            assert!(!is_native_npc_process(s.process_type));
+            assert_eq!(crate::characters::authored_ragdoll_loop(s), Some(sid(pose)));
+            let seed = [17,49,66,51,0];
+            let mut state = seed;
+            let recipe = variants.soldier(s, &mut state).context("placed outfit")?;
+            assert_eq!(state, seed);
+            assert_eq!(recipe.sections, ["sol-body-med-01", head]);
+            let parts = NaughtyDogVm::resolve_soldier_sections(&actors, &chars, &mut HashMap::new(), &recipe)?
+                .context("all explicit actor parts")?;
+            assert_eq!(parts.len(), 2);
+            let (base, mut anims) = crate::characters::rig_of(&chars, &recipe.variant).context("rig")?;
+            anims.push("anim-train-wreck-a".into());
+            let (skel, clips) = NaughtyDogVm::npc_rig(&actors, &base.context("base")?, &anims, &HashSet::from([sid(pose)]))?
+                .context("pose rig")?;
+            assert_eq!((skel.animation_bank,skel.hash),(0x2628_a5dc,0x6077_142a));
+            let clip = clips.iter().find(|c|c.name==pose).context("bound authored pose")?;
+            assert_eq!(clip.frames,keys);
+            let channels = clip.joints.iter().filter(|j|j.rotation.is_some() || j.translation.is_some()).count();
+            assert!(channels > 0);
+            let glb = scene::animation_library(&scene::Rig { skeleton:&skel, clips:&clips }).to_glb()?;
+            let lib = crysirror_asset::pbr::load_geometry(&glb,|_|anyhow::bail!("external pose asset"))?;
+            assert!(lib.animations.iter().any(|c|c.name==pose));
+            eprintln!("light {name}: {head} {pose}, {keys} frames, {channels} animated joints");
+            let k = sid(name);
+            let mut stage = Stage::default();
+            stage.spawners.insert(k,s.clone());
+            stage.entities.insert(k,vec![28,29]);
+            let full = || Some(scene::Rig { skeleton: &skel, clips: &clips });
+            let requested = crate::characters::authored_ragdoll_loop(s);
+            let (skin, bound) = actor_mesh_and_pose(full().as_ref(), requested);
+            assert!(skin.as_ref().is_some_and(|r| r.clips.is_empty() && r.skeleton.hash == skel.hash));
+            assert_eq!(bound, Some(pose));
+            assert_eq!(actor_mesh_and_pose(skin.as_ref(), requested).1, None);
+            assert_eq!(actor_mesh_and_pose(full().as_ref(), Some(sid("wrong-clip"))).1, None);
+            assert_eq!(actor_mesh_and_pose(full().as_ref(), None).1, None);
+            stage.ragdoll_loops.insert(k,(bound.unwrap().into(),"pose.glb".into()));
+            for _ in 0..2 {
+                stage.ops.clear();
+                assert!(stage.spawn(k));
+                assert!(!stage.npc_spawners.contains(&k));
+                assert_eq!(&stage.ops[2..], &[ragdoll_start(28,pose,"pose.glb"),ragdoll_start(29,pose,"pose.glb")]);
+                stage.ops.clear();
+                assert!(stage.spawn(k));
+                assert!(stage.ops.iter().all(|op|op["op"]!="set_animation"));
+                assert!(stage.kill(k));
+            }
+        }
+        Ok(())
+    }
+
     #[cfg(feature="runtime")]
     #[test]
     #[ignore="requires installed Uncharted 2 disc"]
@@ -13648,6 +16032,109 @@ mod tests {
         assert!(!crate::paired::straight_cover_rows_excluded(glam::vec3(1.2057953,0.0081496,0.695858),true,m));
         assert!(!crate::paired::straight_cover_rows_excluded(glam::vec3(0.19714,0.,1.17125),true,m));
         assert!(!crate::paired::straight_cover_rows_excluded(m[1],false,m));Ok(())
+    }
+    #[cfg(feature="runtime")]
+    #[test]
+    #[ignore="requires installed Uncharted 2 disc"]
+    fn installed_museum_defeat_retains_only_registered_contact_knowledge() -> Result<()> {
+        let levels = installed_archive("museum-contact-owner", "pak22.psarc")?;
+        let p = crate::mesh::Loaded::read(levels.open("museum-courtyard-1-ingame10.pak")?.as_ref(), PACKAGE_LIMIT)?;
+        let who = sid("npc-courtyard-4");
+        let player = sid("player");
+        let mut stage = Stage::default();
+        stage.player_locator = Some(([0.; 3], glam::Quat::IDENTITY.to_array()));
+        for item in p.directory.items.iter().filter(|i| i.kind == "SPAWNER_GROUP") {
+            for actor in scene::spawner_records(&p, item.payload_offset as usize)? {
+                if sid(&actor.name) == who {
+                    assert_eq!(actor.process_type, sid("SecurityGuard"));
+                    stage.declare_npc(who);
+                    stage.spawners.insert(who, actor);
+                }
+            }
+        }
+        let mut rt = Runtime::new(Dc::default());
+        let set = "npc-override-contact-status";
+        let get = "npc-has-confirmed-status?";
+        assert!(World::spawn(&mut stage, who));
+        stage.sync_agents();
+        rt.call_for_test(&mut stage, set, &[who, player, 1])?;
+        assert_eq!(stage.agents.contacts(who).and_then(|c| c.get(&player)), Some(&2));
+        // ss-museum +157DC, then the group callback at +1B3DC.
+        assert_eq!(rt.call_for_test(&mut stage, "npc-die", &[who, 0, 0])?, 1);
+        stage.sync_agents();
+        assert_eq!(World::npc(&stage, who), Some(true));
+        assert_eq!(World::npc_alive_count(&stage), 0);
+        assert!(stage.agents.get(who).is_none());
+        assert_eq!(stage.agents.contacts(who).and_then(|c| c.get(&player)), Some(&2));
+        assert_eq!(rt.call_for_test(&mut stage, get, &[who, 0])?, 0);
+        rt.call_for_test(&mut stage, set, &[who, player, 2])?;
+        assert_eq!(rt.call_for_test(&mut stage, get, &[who, player])?, 1);
+        assert_eq!(rt.call_for_test(&mut stage, get, &[who, 0])?, 1);
+        assert!(rt.inner.errors.is_empty(), "{:?}", rt.inner.errors);
+        assert!(stage.agents.get(who).is_none());
+        assert!(World::kill(&mut stage, who));
+        assert!(stage.agents.contacts(who).is_none());
+        rt.call_for_test(&mut stage, set, &[who, player, 2])?;
+        assert_eq!(rt.inner.errors.len(), 1);
+        assert!(rt.inner.errors[0].contains("Can't find npc: 0xd5c55b48"));
+        Ok(())
+    }
+
+    #[cfg(feature="runtime")]
+    #[test]
+    #[ignore="requires installed Uncharted 2 disc"]
+    fn installed_museum_aware_guard_retains_base_under_unbound_pose_leaves() -> Result<()> {
+        // 1B33C/1B34C switch the two upper guards to aware, not gunout.
+        // No flashlight property. Resolve the actual graph and character
+        // clips rather than substituting an animation by state or SID.
+        let levels = installed_archive("museum-upper-aware", "pak22.psarc")?;
+        let p = crate::mesh::Loaded::read(levels.open("museum-courtyard-1-ingame10.pak")?.as_ref(), PACKAGE_LIMIT)?;
+        let mut guards = Vec::new();
+        for item in p.directory.items.iter().filter(|i| i.kind == "SPAWNER_GROUP") {
+            for actor in scene::spawner_records(&p, item.payload_offset as usize)? {
+                if matches!(actor.name.as_str(), "npc-courtyard-4" | "npc-courtyard-5") {
+                    assert_eq!(security_guard_anim_set(&actor), Some("security-guard"));
+                    assert_eq!(security_guard_spawn_stance(&actor), Some((0, false)));
+                    guards.push(actor.name);
+                }
+            }
+        }
+        guards.sort();
+        assert_eq!(guards, ["npc-courtyard-4", "npc-courtyard-5"]);
+        let dc = installed_archive("museum-guard-aware-dc", "dc1.psarc")?;
+        let actors = installed_archive("museum-guard-aware-rig", "actor27.psarc")?;
+        let read = |name: &str| -> Result<Vec<u8>> { read_all(dc.open(name)?.as_ref(), PACKAGE_LIMIT) };
+        let characters = crate::characters::parse(&read("spawn-character.bin")?)?;
+        let (base, banks) = crate::characters::rig_of(&characters, "security-guard-01").context("security guard rig")?;
+        let mut graph = crate::anim_tree::Graph::load("anim-npc", &read("anim-npc.bin")?)?;
+        let table = crate::anim_state::parse_module(&graph.dc, graph.module)?;
+        let sets = crate::anim_sets::AnimSets::parse(&read("anim-sets.bin")?)?;
+        let chain = sets.sets_for(Some("security-guard"));
+        let wanted = npc_controller_clips(&graph, &table, &sets, &chain);
+        let (_, cc) = NaughtyDogVm::npc_rig(&actors, &base.context("security guard base")?, &banks, &wanted)?
+            .context("guard controller binding")?;
+        let clips = clip_infos(&cc);
+        let state = sid("s_aware-idle");
+        let tree = table.get(state).context("aware-idle")?.tree;
+        let resolve = |id| sets.resolve(&chain, id);
+        assert_eq!(resolve(0xc777_f305), sid("grd-idle-c-nw"));
+        assert!(!clips.contains_key(&resolve(0x0fa5_31dc)));
+        assert!(!clips.contains_key(&resolve(0x4d05_ae1f)));
+        let leaves = graph.evaluate_bound(tree, &npc_inputs(), &clips, &resolve)?;
+        let bound = leaves.iter().filter(|l| clips.contains_key(&resolve(l.clip))).collect::<Vec<_>>();
+        assert_eq!(bound.len(), 1);
+        assert_eq!((bound[0].clip, bound[0].weight), (0xc777_f305, 1.0));
+        let mut animator = crate::player::Animator::new(crate::anim_state::Machine {
+            state, time: 0., previous: None, fade: 0.,
+        });
+        let (layers, _) = animator.present(&mut graph, &table, &clips, &resolve, npc_inputs(), state, 0.016)?;
+        assert_eq!(layers.len(), 1);
+        assert_eq!(layers[0].clip, "grd-idle-c-nw");
+        assert_eq!(layers[0].weight, 1.);
+        // A fully unbound graph must not silently manufacture any pose.
+        let (empty, _) = animator.present(&mut graph, &table, &HashMap::new(), &resolve, npc_inputs(), state, 0.016)?;
+        assert!(empty.is_empty());
+        Ok(())
     }
     #[cfg(feature="runtime")]
     #[test]
@@ -15193,6 +17680,206 @@ mod tests {
         stage.camera_disable(None);assert!(stage.camera_semi.is_none());Ok(())
     }
 
+    #[cfg(feature = "runtime")]
+    #[test]
+    #[ignore = "requires local BCAS20097 01.00 via UNCHARTED2_ROOT"]
+    fn installed_burning_tree_pivot_keeps_eye_and_tracks_slot_two() -> Result<()> {
+        use glam::{Quat, Vec3};
+        let levels = installed_archive("train-burn-pivot", "pak22.psarc")?;
+        let file = levels.open("train-wreck-a-fg-ingame10.pak")?;
+        let pak = crate::mesh::Loaded::read(file.as_ref(), PACKAGE_LIMIT)?;
+        let mut stage = Stage::default();
+        for group in pak.directory.items.iter().filter(|i| i.kind == "SPAWNER_GROUP") {
+            for rec in scene::spawner_records(&pak, group.payload_offset as usize)? {
+                stage.spawners.insert(sid(&rec.name), rec);
+            }
+        }
+        let id = sid("cam-burning-tree-valve-1");
+        let fixed = sid("cam-burning-tree-valve-2");
+        let mut rt = crate::ss::Runtime::new(crate::dc::Dc::default());
+        let settings = crate::camera_settings::CameraSettings::default();
+        assert_eq!((id, sid("pivot")), (0x1a1c3f4c, crate::camera_rail::PIVOT));
+        rt.call_for_test(&mut stage, "camera-enable", &[fixed, sid("fixed"), 0, 12])?;
+        assert!(stage.camera_pivot.is_none());
+        let cam = &stage.spawners[&fixed];
+        let q = Quat::from_array(cam.rotation).normalize();
+        stage.camera_view = Some((cam.position, (q*Vec3::Z).into(), (q*Vec3::Y).into(), 45.));
+        rt.call_for_test(&mut stage, "camera-enable", &[id, sid("pivot"), 2f32.to_bits(), 12])?;
+        rt.call_for_test(&mut stage, "camera-disable", &[fixed])?;
+        assert!(stage.camera_transition.is_some());
+        let controller = stage.camera_pivot.context("pivot missing")?;
+        let point = Vec3::new(-0.92, 2.45, -30.73);
+        let a = controller.sample(point, &settings).context("lens")?;
+        // replay_nd_pivot.py, unmodified 0x36370C output. Compare axes;
+        // the sign chosen when converting the rotation is immaterial.
+        let expected = Quat::from_xyzw(0.122038126, 0.7823825, -0.16216058, 0.58880234);
+        assert!(a.pos.distance(Vec3::new(-7.41771, 5.378869, -28.85803)) < 2e-5);
+        assert!((a.hfov-75.).abs() < 1e-5);
+        for axis in [Vec3::X, Vec3::Y, Vec3::Z] {
+            assert!((a.rot * axis).distance(expected * axis) < 1e-5);
+        }
+        let next = Vec3::new(-2.75, 2.2, -32.38);
+        let b = controller.sample(next, &settings).context("second lens")?;
+        assert_eq!(a.pos, b.pos);
+        assert!((b.rot * Vec3::Z).distance((next - a.pos).normalize()) < 1e-5);
+        assert!(a.rot.dot(b.rot).abs() < 0.999);
+        rt.call_for_test(&mut stage, "camera-disable", &[id])?;
+        assert!(stage.camera_pivot.is_none() && stage.camera.is_none());
+        Ok(())
+    }
+
+    #[cfg(feature = "runtime")]
+    #[test]
+    #[ignore = "requires local BCAS20097 01.00 via UNCHARTED2_ROOT"]
+    fn installed_burning_tree_follow_input_uses_presented_rail_not_hidden_orbit() -> Result<()> {
+        use glam::{Vec2, Vec3};
+        let levels = installed_archive("train-burn-follow-input", "pak22.psarc")?;
+        let file = levels.open("train-wreck-a-fg-ingame10.pak")?;
+        let pak = crate::mesh::Loaded::read(file.as_ref(), PACKAGE_LIMIT)?;
+        let mut stage = Stage::default();
+        for group in pak.directory.items.iter().filter(|i| i.kind == "SPAWNER_GROUP") {
+            for s in scene::spawner_records(&pak, group.payload_offset as usize)? {
+                stage.spawners.insert(sid(&s.name), s);
+            }
+        }
+        for sp in crate::nav::splines(&pak, &pak.directory)? { stage.splines.insert(sp.id, sp); }
+        stage.camera_rail(0xfb7c9fad, crate::camera_rail::FOLLOW, 0., 0.75, 0.);
+        let mut rail = stage.camera_rail.take().context("burning-tree rail")?;
+        assert_eq!(rail.keys.len(), 4);
+        // P239: sample two long-held positions. Do not claim a replay of
+        // the incoming blend, previous damped frame angles or live cut.
+        for position in [[4.990, 2.375, -24.212], [2.240, 2.697, -29.884]] {
+            for _ in 0..60 {
+                stage.sample_rail(&mut rail, position, 0.016, false).context("settling")?;
+            }
+            let lens = stage.sample_rail(&mut rail, position, 0.016, false).context("rail")?;
+            let f = lens.rot * Vec3::Z;
+            let up = lens.rot * Vec3::Y;
+            let forward = Vec2::new(f.x, f.z).normalize();
+            let right = Vec2::new(-forward.y, forward.x);
+            stage.camera_view = Some((lens.pos.to_array(), f.to_array(), up.to_array(), 45.));
+            stage.camera_rail = Some(rail);
+            for (stick, expected) in [([0., 1.], forward), ([-1., -1.], (-forward - right).normalize())] {
+                for orbit in [(0., 1.), (1., 0.)] {
+                    let got = stage.ground_input(true, stick, orbit, 0.016, false);
+                    assert!(Vec2::from_array(got).distance(expected) < 2e-5, "{position:?}: {got:?}");
+                }
+                eprintln!("burn-follow {position:?} f={f:?} up={up:?} stick={stick:?} move={expected:?}");
+            }
+            assert_eq!(stage.ground_input(false, [0., 1.], (1., 0.), 0.016, false), [1., 0.]);
+            assert!(stage.ground_view.is_none());
+            // ss-train-wreck +34D08: W is still held across the
+            // zero-blend valve cut. Exercise the actual script natives
+            // with the installed spawner, not a yaw chosen by the test.
+            let incoming = stage.camera_view;
+            let mut rt = crate::ss::Runtime::new(crate::dc::Dc::default());
+            for enabled in [false, true] {
+                stage.camera_view = incoming;
+                stage.now = 0.;
+                stage.ground_view = None;
+                let w = [0., 1.];
+                let orbit = (0., 1.);
+                let before = stage.ground_input(true, w, orbit, 0.016, false);
+                let live = stage.camera_rail.clone();
+                if enabled {
+                    rt.call_for_test(&mut stage, "allow-camera-cut-compensate", &[])?;
+                }
+                rt.call_for_test(&mut stage, "camera-disable-all", &[])?;
+                let id = sid("cam-burning-tree-valve-2");
+                assert_eq!(id, 0x175f1995);
+                rt.call_for_test(&mut stage, "camera-enable", &[id, sid("fixed"), 0, 12])?;
+                assert_eq!(stage.camera, Some(id));
+                assert!(stage.camera_rail.is_none() && stage.camera_transition.is_none());
+                let cam = &stage.spawners[&id];
+                let q = glam::Quat::from_array(cam.rotation).normalize();
+                let fixed = q * Vec3::Z;
+                let expected = Vec2::new(fixed.x, fixed.z).normalize();
+                stage.camera_view = Some((cam.position, fixed.to_array(), (q * Vec3::Y).to_array(), 45.));
+                let active = rt.setting(crate::ss::player_natives::SETTING_CAMERA_CUT_COMPENSATE) == Some(1);
+                assert_eq!(active, enabled);
+                let previous = stage.ground_view;
+                for (tick, stick, hold) in [
+                    (5, w, true), (900, w, true), (901, w, false), (5, [1., 0.], false), (5, [0., 0.], false),
+                ] {
+                    stage.ground_view = previous;
+                    stage.now = tick as f64 / 300.;
+                    let got = stage.ground_input(true, stick, orbit, 0.016, active);
+                    let want = if hold && enabled { Vec2::from_array(before) }
+                        else { expected * stick[1] + Vec2::new(-expected.y, expected.x) * stick[0] };
+                    assert!(Vec2::from_array(got).distance(want) < 2e-5, "{tick} {stick:?}: {got:?} vs {want:?}");
+                    assert_eq!(stage.ground_view.unwrap().tick, if hold && enabled { 0 } else { tick });
+                }
+                stage.camera_disable(None);
+                stage.camera_rail = live;
+            }
+            rail = stage.camera_rail.take().unwrap();
+        }
+        Ok(())
+    }
+
+    #[cfg(feature = "runtime")]
+    #[test]
+    #[ignore = "requires local BCAS20097 01.00 via UNCHARTED2_ROOT"]
+    fn installed_train_damped_input_before_aisle_turn() -> Result<()> {
+        // P201, empty profile, retimed ordinary input; actor/rig just
+        // before D at T26119 and W at T26163. Sample the real knots
+        // independently of the later actor turn/collision and full replay.
+        use glam::{Mat4, Quat, Vec2, Vec3};
+        let levels = installed_archive("train-damped-input", "pak22.psarc")?;
+        let file = levels.open("train-wreck-climb-fg-ingame10.pak")?;
+        let pak = crate::mesh::Loaded::read(file.as_ref(), PACKAGE_LIMIT)?;
+        let mut stage = Stage::default();
+        for group in pak.directory.items.iter().filter(|i| i.kind == "SPAWNER_GROUP") {
+            for s in scene::spawner_records(&pak, group.payload_offset as usize)? {
+                stage.spawners.insert(sid(&s.name), s);
+            }
+        }
+        for sp in crate::nav::splines(&pak, &pak.directory)? { stage.splines.insert(sp.id, sp); }
+        let path = 0x96c7c574;
+        let parent = sid("train-wreck-car-a-1");
+        assert_eq!(stage.splines[&path].parent, Some(parent));
+        let pose = |s: &SpawnerRecord| Mat4::from_rotation_translation(
+            Quat::from_array(s.rotation).normalize(), s.position.into(),
+        );
+        let placed = pose(&stage.spawners[&parent]);
+        for (tick, position, frame, stick) in [
+            (26118, [15.673075, 4.2645392, 3.836727], [
+                0.92200714, -0.0099523375, -0.38704497, 0., 0.029799435, 0.99852836, 0.045311533, 0.,
+                0.38602442, -0.05331128, 0.92094684, 0., 11.860349, 3.2267044, -5.491998, 1.,
+            ], [1., 0.]),
+            (26162, [17.247026, 3.8167639, 5.844343], [
+                0.92198277, -0.010435202, -0.3870902, 0., 0.031253394, 0.99838096, 0.04752583, 0.,
+                0.38596755, -0.055915877, 0.9208162, 0., 12.646454, 2.8282788, -3.4585855, 1.,
+            ], [0., 1.]),
+        ] {
+            stage.camera_rail(path, crate::camera_rail::DAMPED, 0., 2., 0.);
+            let mut rail = stage.camera_rail.take().context("treadmill rail")?;
+            assert_eq!(rail.keys.len(), 9);
+            let carrier = Mat4::from_cols_array(&frame);
+            stage.poses.insert(parent, carrier);
+            let delta = carrier * placed.inverse();
+            for key in &rail.keys {
+                assert_eq!(stage.binding_parent(key.id), Some(parent));
+                stage.poses.insert(key.id, delta * pose(&stage.spawners[&key.id]));
+            }
+            let lens = stage.sample_rail(&mut rail, position, 0.016, false).context("active lens")?;
+            stage.camera_rail = Some(rail);
+            let f = lens.rot * Vec3::Z;
+            stage.camera_view = Some((lens.pos.to_array(), f.to_array(), (lens.rot * Vec3::Y).to_array(), 45.));
+            let forward = Vec2::new(f.x, f.z).normalize();
+            let want = stick[1] * forward + stick[0] * Vec2::new(-forward.y, forward.x);
+            stage.now = f64::from(tick) * 0.016;
+            for orbit in [(0., 1.), (1., 0.)] {
+                let command = stage.ground_input(true, stick, orbit, 0.016, false);
+                assert!(Vec2::from_array(command).distance(want) < 2e-5, "{tick}: {command:?}");
+            }
+            let local = carrier.inverse().transform_vector3(Vec3::new(want.x, 0., want.y));
+            eprintln!("T{tick}: damper forward {f:?}, projected {want:?}, local {local:?}");
+            stage.camera_disable(None);
+        }
+        Ok(())
+    }
+
     #[cfg(feature="runtime")]
     #[test]
     #[ignore="requires installed Uncharted 2 disc"]
@@ -15347,7 +18034,7 @@ mod tests {
     }
 
     #[cfg(feature = "runtime")]
-    fn installed_archive(name: &str, archive: &str) -> Result<ArchiveMount> {
+    pub(super) fn installed_archive(name: &str, archive: &str) -> Result<ArchiveMount> {
         let root = std::env::var_os("UNCHARTED2_ROOT").context("UNCHARTED2_ROOT")?;
         let dir = std::path::Path::new(&root).join("PS3_GAME/USRDIR/build/main");
         let writable = std::env::temp_dir().join(format!("crysirror-actor-{name}-{}", std::process::id()));
@@ -15360,6 +18047,82 @@ mod tests {
         let reader = vfs.storage(CLIENT)?.open_asset(&VfsPath::new(Mount::Asset, archive)?)?;
         let (_, archive) = registry.open(reader, Some("sony/psarc"), &ctx)?;
         ArchiveMount::new(archive, ctx)
+    }
+
+    #[cfg(feature = "runtime")]
+    #[test]
+    #[ignore = "requires local BCAS20097 01.00 via UNCHARTED2_ROOT"]
+    fn installed_movie_caption_sidecar_tracks_picture_and_task_flags() -> Result<()> {
+        let modules = installed_archive("caption-flags", "dc1.psarc")?;
+        let pages=crate::menu::pages(&crate::game::ModuleSource::read(&modules,"menu")?)?;
+        let pause=pages.iter().find(|p|p.name==movie_pause::PAGE).context("installed movie pause page")?;
+        use movie_pause::Choice;
+        let choices=menu_rows(pause,None).filter_map(|row|match row.action {
+            MenuAction::Movie(choice)=>Some((row.key,choice)),
+            _=>None
+        }).collect::<Vec<_>>();
+        assert_eq!(choices,[("MENU_RESUMEMOVIE",Choice::Resume),("MENU_SUBTITLES",Choice::Subtitles),("MENU_SKIPMOVIE",Choice::Skip)]);
+        let game = crate::game::Game::boot(&modules, &mut Stage::default())?;
+        let mut flags = std::collections::BTreeMap::new();
+        for node in &game.rt.inner.tasks.nodes {
+            for task in &node.subnodes {
+                if let Manager::PlayMovie(name) = &task.manager {
+                    let bits = task.movie_flags(&game.rt.dc)?;
+                    *flags.entry(bits).or_insert(0) += 1;
+                    match name.as_str() {
+                        "intro-cliffhanger" | "wrk-find-dagger" => assert_eq!(bits, 0),
+                        "intro-flashback-flynn" | "intro-flashback-chloe" => assert_eq!(bits, 16),
+                        "sce-ndi-logos" => assert_eq!(bits, 5),
+                        _ => {}
+                    }
+                }
+            }
+        }
+        assert_eq!(flags, [(0, 54), (5, 1), (16, 2)].into());
+        let text = installed_archive("caption-table", "text1.psarc")?;
+        let root = std::path::PathBuf::from(std::env::var_os("UNCHARTED2_ROOT").unwrap());
+        let cues = std::fs::read(root.join(MAIN).join("movie1/subtitles.txt"))?;
+        for (language, primary) in [(2, "main"), (11, "japanese"), (16, "chinese")] {
+            let fonts = root.join("PS3_GAME/USRDIR/data/fonts");
+            let mut faces = Vec::new();
+            for name in std::iter::once(primary).chain((primary != "main").then_some("main")) {
+                let fnt = std::fs::read_to_string(fonts.join(format!("{name}.fnt")))?;
+                faces.push(crysirror_image::bmfont::PackedFont::parse(&fnt)?);
+            }
+            let font = crate::menu_font::MenuFont::with_metrics_for_test(faces);
+            let bytes = read_all(text.open(&format!("{language}.subtitles"))?.as_ref(), 8 << 20)?;
+            let mut captions = crate::subtitles::MovieCaptions::parse(&cues, &bytes)?;
+            captions.start("intro-cliffhanger", 0);
+            assert!(captions.present(48, &font).is_none());
+            let quote = captions.present(49, &font);
+            assert_eq!(quote.is_some(), language != 2, "localized compulsory text, {language}");
+            assert!(captions.present(126, &font).is_none());
+            let end = captions.present(127, &font);
+            // Removing a layer after a blank baked-in line is a runtime error.
+            assert_eq!(end.as_ref().and_then(|op| op["op"].as_str()), quote.as_ref().map(|_| "remove"));
+            let mut stopped = Vec::new();
+            for i in [128, 216, 218] { let _ = captions.present(i, &font); }
+            captions.stop(&mut stopped);
+            assert_eq!(stopped.len(), usize::from(language != 2));
+            captions.start("intro-cliffhanger", 0);
+            assert!(captions.present(739, &font).is_none());
+            captions.square_pressed();
+            assert!(captions.present(738, &font).is_none());
+            let op = captions.present(739, &font).context("first nonmandatory caption missing")?;
+            let glyphs = op["layer"]["paint"]["glyphs"].as_array().context("glyphs")?;
+            assert!(!glyphs.is_empty());
+            assert_eq!(op["layer"]["rect"][0], 250);
+            assert_eq!(op["layer"]["rect"][2], 780);
+            assert!(captions.present(809, &font).is_none());
+            assert_eq!(captions.present(810, &font).unwrap()["op"], "remove");
+            assert!(captions.present(739, &font).is_some());
+            let mut layers = Vec::new();
+            captions.stop(&mut layers);
+            assert_eq!(layers.len(), 1);
+            assert_eq!(layers[0]["op"], "remove");
+            assert!(captions.present(739, &font).is_none());
+        }
+        Ok(())
     }
 
     #[test]
@@ -15402,6 +18165,77 @@ mod tests {
         Ok(())
     }
 
+    #[cfg(feature = "runtime")]
+    #[test]
+    #[ignore = "requires local BCAS20097 01.00 via UNCHARTED2_ROOT"]
+    fn installed_cover_leaf_callbacks_use_the_bound_cd_span() -> Result<()> {
+        let dc = installed_archive("cover-leaf-dc", "dc1.psarc")?;
+        let actors = installed_archive("cover-leaf-bank", "actor27.psarc")?;
+        let mut graph = crate::anim_tree::Graph::new(&read_all(dc.open("anim-player.bin")?.as_ref(), PACKAGE_LIMIT)?)?;
+        let base = graph.dc.module(graph.module).context("anim-player")?.base;
+        let wanted = ["cover-low-idle-r", "cover-low-idle-l", "cover-stand-l"].map(sid);
+        let (_, clips) = NaughtyDogVm::player_rig(&actors, &HashSet::from(wanted), &HashSet::new())?.context("player rig")?;
+        let infos = clip_infos(&clips);
+        // These are the four real 2E01E8 leaf-direct tests, not a
+        // claim about which subtrees a live cover controller selects.
+        for (offset, clip, keys, one) in [
+            (0x15ad7c, wanted[0], 6, 0.2f32), (0x15972c, wanted[1], 6, 0.2),
+            (0x191b54, wanted[2], 101, 0.01), (0x192874, wanted[2], 101, 0.01),
+        ] {
+            assert_eq!(infos[&clip].phase_frames, keys);
+            let span = (keys - 1) as f32;
+            for (input, expected) in [(0f32, 0f32), (1., one), (0.5 * span, 0.5), (span, 1.), (span + 2., 1.)] {
+                let args = crate::anim_tree::Inputs {
+                    instance: vec![(4, input.to_bits())], phase: 0.37, ..Default::default()
+                };
+                let leaves = graph.evaluate_bound(base + offset, &args, &infos, &|id| id)?;
+                assert_eq!(leaves.len(), 1);
+                assert_eq!(leaves[0].clip, clip);
+                assert!((leaves[0].phase.context("leaf phase")? - expected).abs() < 1e-6);
+            }
+        }
+        let args = crate::anim_tree::Inputs { instance: vec![(4, 1f32.to_bits())], ..Default::default() };
+        let mapped = graph.evaluate_bound(base + 0x15ad7c, &args, &infos, &|_| wanted[2])?;
+        assert!((mapped[0].phase.context("mapped phase")? - 0.01).abs() < 1e-6);
+        Ok(())
+    }
+
+    #[cfg(feature = "runtime")]
+    #[test]
+    #[ignore = "requires local BCAS20097 01.00 via UNCHARTED2_ROOT"]
+    fn installed_wall_rope_idle_has_separate_primary_and_pose_clocks() -> Result<()> {
+        let dc = installed_archive("wall-primary-dc", "dc1.psarc")?;
+        let actors = installed_archive("wall-primary-bank", "actor27.psarc")?;
+        let mut graph = crate::anim_tree::Graph::new(&read_all(dc.open("anim-player.bin")?.as_ref(), PACKAGE_LIMIT)?)?;
+        let table = crate::anim_state::parse_loaded(&graph.dc)?;
+        let state = table.get(sid("wall-rope-idle")).context("wall rope idle")?;
+        let mut wanted = HashSet::from_iter(graph.clips(state.tree));
+        assert_eq!(wanted, HashSet::from([sid("wall-vine-idle-big")]));
+        wanted.extend(&state.phase_clips);
+        assert_eq!(wanted.len(), 6);
+        let (_, clips) = NaughtyDogVm::player_rig(&actors, &wanted, &HashSet::new())?.context("player rig")?;
+        let infos = clip_infos(&clips);
+        assert_eq!(infos.len(), 6);
+        // Original 2E265C → 2E06E0 with real ANIM/CD headers, same bank
+        // and hierarchy; no claim that all movement types occur here.
+        for (movement, id, rate) in [
+            (0, 0x92f9_1ff5, 0.32258064f32), (5, 0xce17_8187, 30.), (6, 0x2a0e_fa9a, 30.),
+            (26, 0xf2f2_6648, 30.), (27, 0xf2f2_6648, 30.), (28, 0xf2f2_6648, 30.),
+            (29, 0xf2f2_6648, 30.), (35, 0x3a2b_1d19, 0.19736843), (36, 0x3a2b_1d19, 0.19736843),
+        ] {
+            let mut machine = crate::anim_state::Machine::new(&table);
+            machine.force(state.id, 0.);
+            let mut actor = crate::player::Animator::new(machine);
+            let inputs = crate::anim_tree::Inputs { instance: vec![(0x30, movement)], ..Default::default() };
+            let (layers, _) = actor.present(&mut graph, &table, &infos, &|id| id, inputs, state.id, 0.016)?;
+            assert_eq!(graph.primary_clip(state)?, id);
+            assert_eq!(layers.len(), 1);
+            assert_eq!(layers[0].clip, "wall-vine-idle-big");
+            assert!((layers[0].time - 4.3 * (0.016 * rate)).abs() < 1e-5, "{movement} {:?}", layers[0].time);
+        }
+        Ok(())
+    }
+
     /// The Shambhala collapse checkpoint switches Drake to run-mo. Its idle
     /// leaf is a delta in anim-proto-mo; without that archive it is mistaken
     /// for an absolute pose and the entire actor, including hands, becomes bindpose.
@@ -15431,6 +18265,7 @@ mod tests {
         assert!(matches!(menu_action("BUTTON_TITLE_START", false), MenuAction::Page("PAGE_NEWPROFILE")));
         assert!(matches!(menu_action("BUTTON_TITLE_START", true), MenuAction::Page("PAGE_PROFILE")));
         assert!(matches!(menu_action("BUTTON_CONTINUE", true), MenuAction::Continue));
+        assert!(matches!(menu_action("BUTTON_LOADGAME", true), MenuAction::LoadProfile));
     }
 
     #[test]
@@ -15475,6 +18310,8 @@ mod tests {
         save.task=Some((entry.0,sid("train-wreck-climb")));
         let resume=MenuCheckpoint::from_save(&g,&save).context("train save")?;
         assert_eq!(labels(profile,Some(resume)),["Continue","Multiplayer","Options","Bonuses","New Game","Load Game"]);
+        assert!(matches!(menu_rows(profile,Some(resume)).last().unwrap().action, MenuAction::LoadProfile));
+        assert_eq!(catalog.get(0x3ba9_bc27), Some("There is no saved data"));
         let fresh=get("PAGE_NEWPROFILE")?;
         assert_eq!(labels(fresh,None),["New Game","Multiplayer","Options"]);
         let difficulty=get("PAGE_NEWGAME")?;
@@ -15632,6 +18469,938 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn perch_aim_uses_the_shared_preview_and_launch_mix() {
+        use glam::Vec3;
+        // BCAS20097, replay_nd_perch_exit.py, +Z lens and facing.
+        for (stick, expected) in [
+            (Vec3::ZERO, [0., 0.5, 0.5903345]),
+            (Vec3::Z, [0., 0.5, 1.]),
+            (Vec3::X, [0.40966552, 0.5, 0.5903345]),
+            ((-Vec3::X - Vec3::Z).normalize(), [-0.19311817, 0.5, 0.53377146]),
+            (Vec3::new(0.6, 0., -0.8), [0.15455821, 0.5, 0.5363253]),
+        ] {
+            assert!(perch_aim(Vec3::Z, stick).distance(expected.into()) < 1e-5);
+        }
+    }
+
+    #[cfg(feature = "runtime")]
+    #[test]
+    #[ignore = "requires installed Uncharted 2 disc"]
+    fn installed_walk_movement_rows_keep_run_through_reversal() -> Result<()> {
+        use crate::player::{Controller, Frame};
+        let dc = installed_archive("move-reversal", "dc1.psarc")?;
+        let actors = installed_archive("move-reversal", "actor27.psarc")?;
+        let mut graph = crate::anim_tree::Graph::new(
+            &read_all(dc.open("anim-player.bin")?.as_ref(), PACKAGE_LIMIT)?,
+        )?;
+        let table = crate::anim_state::parse_loaded(&graph.dc)?;
+        let mut wanted = HashSet::new();
+        for name in ["idle", "run", "run-180"] {
+            let state = table.get(sid(name)).context("installed gait")?;
+            wanted.extend(graph.clips(state.tree));
+        }
+        let (_, clips) = NaughtyDogVm::player_rig(&actors, &wanted, &HashSet::new())?.context("rig")?;
+        let info = clip_infos(&clips);
+        let weapon = graph.weapon_index(sid("no-weapon")).context("unarmed")?;
+        assert_eq!(graph.movement_allows_turn(u32::MAX), None);
+        for (name, enabled) in [
+            ("walk-hurt", false), ("walk-fast-hurt", false), ("walk", false),
+            ("run-hurt", true), ("run", true), ("run-fast-hurt", true),
+        ] {
+            let movement = graph.movement_index(sid(name)).context("movement")?;
+            assert_eq!(graph.movement_allows_turn(movement), Some(enabled), "{name}");
+            // Nonzero only grants eligibility: the resulting request
+            // additionally depends on the actual actor basis and mode.
+            if enabled { continue; }
+            for degrees in [0_f32, 90., 125., 128., 134.99, 135., 135.01, 180., -135.] {
+                let mut actor = Controller::new(&table, 0.);
+                actor.anim.machine.force(sid("run"), 0.);
+                let input = Frame {
+                    seconds: 0.016, movement, weapon, grounded: true,
+                    heading: Some(degrees.to_radians()), ..Default::default()
+                };
+                let out = actor.step(&mut graph, &table, &info, &input)?;
+                assert_eq!(actor.name(&table), "run", "{name} {degrees}");
+                assert!(!out.layers.is_empty(), "{name} {degrees}");
+            }
+        }
+        Ok(())
+    }
+
+    #[cfg(feature = "runtime")]
+    #[test]
+    #[ignore = "requires installed Uncharted 2 disc"]
+    fn installed_museum_short_climb() -> Result<()> {
+        check_museum_short_climb(false)
+    }
+
+    #[cfg(feature = "runtime")]
+    #[test]
+    #[ignore = "requires installed Uncharted 2 disc"]
+    fn installed_museum_short_climb_close() -> Result<()> {
+        check_museum_short_climb(true)
+    }
+
+    #[cfg(feature = "runtime")]
+    fn check_museum_short_climb(close: bool) -> Result<()> {
+        use crate::player::{Controller, Frame, VaultTarget};
+        use glam::{Vec3, vec3};
+        let level = installed_archive("short-climb", "pak22.psarc")?;
+        let mut ground = Ground::default();
+        let (packages, foot, stick, reference) = if close {
+            (["museum-sewer-storage-ingame10.pak", "museum-sewer-storage.pak"],
+                vec3(-117.799, 7.5, 81.383), vec3(0.994043, 0., -0.108987),
+                vec3(-117.5,8.5,81.350220))
+        } else {
+            (["museum-sewer-start-ingame10.pak", "museum-sewer-start.pak"],
+                vec3(-115.18178,-29.498169,71.67791), vec3(-0.7526395,0.,0.65843284),
+                vec3(-115.267113,-28.641035,71.721313))
+        };
+        for name in packages {
+            let pack = crate::mesh::Loaded::read(level.open(name)?.as_ref(), PACKAGE_LIMIT)?;
+            let obj = crate::collision::level_object(&pack)?;
+            ground.add_feature_db(&obj.features);
+            ground.add_collision(&obj.triangles);
+        }
+        ground.prepare();
+        assert!(VaultTarget::acquire(&ground, foot, stick)?.is_none());
+        let dc = installed_archive("short-climb", "dc1.psarc")?;
+        let actors = installed_archive("short-climb", "actor27.psarc")?;
+        let mut graph = crate::anim_tree::Graph::new(
+            &read_all(dc.open("anim-player.bin")?.as_ref(), PACKAGE_LIMIT)?,
+        )?;
+        let table = crate::anim_state::parse_loaded(&graph.dc)?;
+        let mut wanted = HashSet::new();
+        for name in ["run", "idle", "run-idle", "run-climb-short", "idle-climb-short", "climb-short-mid-jump", "climb-short-run",
+                     "run-climb-short-close", "idle-climb-short-close", "climb-short-close-mid-jump",
+                     "climb-short-close-idle","climb-short-close-run"] {
+            let state = table.get(sid(name)).with_context(|| format!("missing state {name}"))?;
+            wanted.extend(graph.clips(state.tree));
+        }
+        let (_, clips) = NaughtyDogVm::player_rig(&actors, &wanted, &HashSet::new())?.context("rig")?;
+        let info = clip_infos(&clips);
+        let weapon = graph.weapon_index(sid("no-weapon")).context("weapon")?;
+        let movement = graph.movement_index(sid("run")).context("run")?;
+        assert!((graph.short_climb_rate(movement).unwrap() - 1.18694365).abs() < 1e-6);
+        assert!(short_climb::acquire(&ground,foot,Vec3::ZERO,0.,&info)?.is_none());
+        if !close {
+            assert!(short_climb::acquire(&ground,foot,-stick,0.,&info)?.is_none());
+            assert!(targeted_ground_ledge(&ground,foot,stick,false,&info).is_none());
+        }
+        let exit = table.get(sid(if close {"climb-short-close-run"} else {"climb-short-run"})).context("exit")?;
+        for (phi, expected) in [(0.,0.028235296),(0.2,0.22929098),(0.5,0.5308745)] {
+            graph.set_inputs(&crate::anim_tree::Inputs {
+                instance: vec![(296,1f32.to_bits()),(300,1.18694365f32.to_bits())],..Default::default()
+            })?;
+            let actual = graph.state_phase(exit,false,&info,phi,30./17.,0.016)?;
+            assert!((actual-expected).abs()<1e-6,"{phi}→{actual}");
+        }
+        let (middle, variants) = if close {
+            // 6CB418 launches +12DA0/+12DE8; both resolve to the
+            // same 5/30 s leaf. Switch on the 11th .016 update.
+            ("climb-short-close-mid-jump",
+              [(2., "idle-climb-short-close",10,true), (2.01, "run-climb-short-close",10,false)])
+        } else {
+            ("climb-short-mid-jump",
+              [(2.,"idle-climb-short",14,true), (2.01, "run-climb-short",10,false)])
+        };
+        for (speed, start, tick, moving) in variants {
+            let mut a=short_climb::acquire(&ground,foot,stick,speed,&info)?.context("short acquisition")?;
+            assert!(if close {a.grip.edge == 125} else {matches!(a.grip.edge,822|1021)},"{}",a.grip.edge);
+            assert_eq!(a.state,start);
+            let e=ground.edge(None,a.grip.edge).context("lip")?;
+            let anchor=a.anchor(&e);
+            assert!(anchor.distance(reference)<2e-5,"{anchor:?}");
+            let mut actor=Controller::new(&table,a.yaw);
+            actor.anim.machine.force(sid("run"),0.);
+            let frame = Frame { seconds:0.016, movement, weapon,
+                ground_speed:speed, heading:Some(a.yaw), jump_pad:[0.,1.],
+                jump:true, grounded:true, ground_ledge:Some((start,a.yaw)), ..Frame::default() };
+            a.catch_offset=Controller::ground_ledge_catch_root(&mut graph,&table,&info,&frame)?.context("catch")?;
+            let expected=if close {vec3(-0.000255873,0.,0.)} else {vec3(0.,0.,-0.18)};
+            assert!(a.catch_offset.distance(expected)<1e-5,"{:?}",a.catch_offset);
+            a.midjump=sid(middle);
+            let mut pos=foot;
+            let mut released=false;
+            for k in 0..96 {
+                let mut sample=None;
+                if actor.anim.machine.state==a.midjump {
+                    let target=a.target(&e);
+                    let at=(k as f32*4.8).round() as i64;
+                    let flight=a.flight.get_or_insert_with(||GroundLedgeFlight::begin(at,pos,None,target));
+                    sample=Some(flight.sample(at,None,target));
+                }
+                let moving=moving || k<=tick;
+                let f=Frame {
+                    jump:k==0,grounded:k==0,ground_ledge:(k==0).then_some((start,a.yaw)),
+                    ground_ledge_valid:k!=0,ground_ledge_phase:Some(sample.map_or(0.,|s|s.phase)),
+                    ground_ledge_finished:sample.is_some_and(|s|s.finished),
+                    heading:moving.then_some(a.yaw),jump_pad:[0.,if moving{1.}else{0.}],
+                    ..frame.clone()
+                };
+                let step=actor.step(&mut graph,&table,&info,&f)?;
+                assert!(step.basic_motion.is_none() && step.lift.is_none());
+                let name=actor.name(&table);
+                if k<tick { assert_eq!(name,start,"update {k}"); }
+                if k==tick { assert_eq!(name,middle); }
+                if close && f.ground_ledge_finished {
+                    assert_eq!(name,if moving{"climb-short-close-run"}else{"climb-short-close-idle"});
+                    assert_eq!(a.flight.unwrap().duration,0.25);
+                    assert!((actor.anim.machine.fade-0.05).abs()<1e-6);
+                }
+                if k>tick && !crate::player::ground_ledge_state(&name) {
+                    assert_eq!(name,if moving{"run"}else if close{"idle"}else{"run-idle"});
+                    assert!((pos.y-anchor.y).abs()<0.1, "{name} at {pos:?}");
+                    released=true;
+                    break;
+                }
+                if let Some(x)=sample {pos=x.position}
+                if crate::player::short_climb_exit(sid(&name)) {
+                    pos=actor.short_climb_pose(&info,anchor,a.yaw,pos).context("exit pose")?.0;
+                } else if sample.is_none() {
+                    a.elapsed+=0.016;
+                    pos=a.launch_root(&info).context("launch root")?;
+                }
+            }
+            assert!(released,"stuck in {}",actor.name(&table));
+        }
+        Ok(())
+    }
+
+    #[cfg(feature = "runtime")]
+    #[test]
+    #[ignore = "requires installed Uncharted 2 disc"]
+    fn installed_museum_vault_over_1m() -> Result<()> {
+        use crate::player::VaultTarget;
+        use glam::{Vec3, vec3};
+        let level = installed_archive("museum-vault-over-1m", "pak22.psarc")?;
+        let mut ground = Ground::default();
+        for name in ["museum-sewer-storage-ingame10.pak", "museum-sewer-storage.pak"] {
+            let pack = crate::mesh::Loaded::read(level.open(name)?.as_ref(), PACKAGE_LIMIT)?;
+            let obj = crate::collision::level_object(&pack)?;
+            ground.add_feature_db(&obj.features);
+            ground.add_collision(&obj.triangles);
+        }
+        ground.prepare();
+        // The old oblique jump at the short end gets BasicJump even on
+        // the PPU. Do not award a vault there to make a replay pass.
+        assert!(VaultTarget::acquire(&ground, vec3(-141.818, -2.499997, 89.688),
+            vec3(-0.935969, 0., 0.352084))?.is_none());
+        // T1324 rounded approach. 6F0D70 declines 701110, accepts
+        // 703380. Installed pair 334/333, QEMU 29B6C and E5A28.
+        let target = VaultTarget::acquire(&ground, vec3(-142.092, -2.499997, 92.365),
+            vec3(-0.96659, 0., -0.25631))?.context("no wide vault")?;
+        for (phase, original) in [
+            (0., vec3(-142.78453, -1.5885046, 92.17227)),
+            (0.5, vec3(-143.02538, -1.5385046, 92.10525)),
+            (0.8, vec3(-143.16988, -1.5085045, 92.06503)),
+            (0.832, vec3(-143.1853, -1.5053046, 92.060745)),
+            (1., vec3(-143.26622, -1.4885045, 92.03822)),
+        ] {
+            assert!(target.entry_at(phase).distance(original) < 4e-5, "{target:?} at {phase}");
+        }
+        assert!(target.exit.distance(vec3(-143.84425, -1.5885046, 91.877365)) < 4e-5, "{target:?}");
+        assert!((target.facing * Vec3::Z).distance(vec3(-0.963392, 0., -0.268097)) < 3e-5);
+        Ok(())
+    }
+
+    #[cfg(feature = "runtime")]
+    #[test]
+    #[ignore = "requires installed Uncharted 2 disc"]
+    fn installed_museum_edge_vault() -> Result<()> {
+        use crate::player::{Controller, Frame, LedgeSupport, VaultTarget};
+        use glam::{Vec3, vec3};
+        let level = installed_archive("museum-edge-vault", "pak22.psarc")?;
+        let mut ground = Ground::default();
+        for name in ["museum-courtyard-1-ingame10.pak", "museum-courtyard-1.pak"] {
+            let pack = crate::mesh::Loaded::read(level.open(name)?.as_ref(), PACKAGE_LIMIT)?;
+            let obj = crate::collision::level_object(&pack)?;
+            ground.add_feature_db(&obj.features);
+            ground.add_collision(&obj.triangles);
+        }
+        ground.prepare();
+        let edge = ground.edge(None, 1635).context("grip")?;
+        let s = 0.71432173;
+        let grip = edge_frame(&edge, s).w_axis.truncate();
+        assert_eq!(grip_support(&ground, &edge, s, false)?, LedgeSupport::Braced);
+        assert_eq!(edge.flags, 0x8014);
+        let facing = -Vec3::X;
+        let from = |e: &crate::collision::Edge, input, support| VaultTarget::from_grip(&ground, e, grip, input, support);
+        assert!(from(&edge, -facing, LedgeSupport::Braced)?.is_none());
+        for flags in [edge.flags | crate::collision::EDGE_CAN_STAND,
+                      edge.flags & !crate::collision::EDGE_CAN_HANG] {
+            assert!(from(&crate::collision::Edge { flags, ..edge }, facing, LedgeSupport::Braced)?.is_none());
+        }
+        let dc = installed_archive("museum-edge-vault", "dc1.psarc")?;
+        let actors = installed_archive("museum-edge-vault", "actor27.psarc")?;
+        let mut graph = crate::anim_tree::Graph::new(
+            &read_all(dc.open("anim-player.bin")?.as_ref(), PACKAGE_LIMIT)?,
+        )?;
+        let table = crate::anim_state::parse_loaded(&graph.dc)?;
+        let mut wanted = HashSet::new();
+        for name in ["idle", "run", "ledge-grab", "edge^vault", "vault^idle", "vault^run"] {
+            wanted.extend(graph.clips(table.get(sid(name)).context("state")?.tree));
+        }
+        let (_, clips) = NaughtyDogVm::player_rig(&actors, &wanted, &HashSet::new())?.context("rig")?;
+        let info = clip_infos(&clips);
+        let weapon = graph.weapon_index(sid("no-weapon")).context("weapon")?;
+        let movement = graph.movement_index(sid("walk")).context("movement")?;
+        // 700EC0 group 4, level exit. The hanging case is an isolated
+        // +36 selector control, not a second claim about feet at #1635.
+        for (support, leaf, out, reference) in [
+            (LedgeSupport::Braced, "ledge-grab^vault", "vault^run", vec3(0.000001, -0.144507, -0.019677)),
+            (LedgeSupport::Hanging, "ledge-hang^vault", "vault^idle", vec3(0.199310, 0., 0.040448)),
+        ] {
+            let target = from(&edge, facing, support)?.context("vault destination")?;
+            assert!(target.entry.distance(vec3(-95.41819, 13.5, 40.057453)) < 2e-5);
+            assert!(target.exit.distance(vec3(-95.66819, 13.5, 40.057453)) < 2e-5);
+            assert!((target.facing * Vec3::Z).distance(facing) < 2e-5);
+            let yaw = -std::f32::consts::FRAC_PI_2;
+            let mut actor = Controller::new(&table, yaw);
+            actor.hang(0.);
+            // Seed the outgoing node, so the first twelve samples
+            // exercise the old AP, not a fallback to the last root.
+            let previous = actor.step(&mut graph, &table, &info, &Frame {
+                seconds: 0.016, movement, weapon, ledge_support: Some(support),
+                ..Default::default()
+            })?;
+            let braced = support == LedgeSupport::Braced;
+            let prior = if braced { "ledge-grab-base" } else { "ledge-hang-idle-base" };
+            assert!(previous.layers.iter().any(|l| l.clip == prior && l.weight > 0.),
+                "{:?}", previous.layers.iter().map(|l| &l.clip).collect::<Vec<_>>());
+            let mut at = vec3(-94.91819, 12.069943, 40.057453);
+            let mut exit = false;
+            for i in 0..60 {
+                let held = i == 0 || out == "vault^run";
+                let step = actor.step(&mut graph, &table, &info, &Frame {
+                    seconds: 0.016, movement, weapon, vault: (i == 0).then_some(target),
+                    ledge_support: (i == 0).then_some(support),
+                    jump_pad: [0., if held {1.} else {0.}], heading: held.then_some(yaw),
+                    jump: i == 0, ..Default::default()
+                })?;
+                let Some((pos, rot)) = actor.vault_pose(&info, at, 0.016) else {
+                    assert!(exit, "premature release {i}: {}", actor.name(&table));
+                    break;
+                };
+                at = pos;
+                actor.yaw = rot;
+                let state = actor.name(&table);
+                if state == "edge^vault" {
+                    assert!(step.layers.iter().any(|l| l.clip == leaf && l.weight > 0.), "{i}: {leaf}");
+                    if braced && i == 3 {
+                        let local = target.facing.inverse() * (at - target.exit) + Vec3::Y;
+                        assert!(local.distance(vec3(0.000001, -0.406157, -0.456810)) < 4e-5,
+                            "{leaf} outgoing: {local:?}");
+                    }
+                    if i == 12 {
+                        // Released outgoing, first full incoming sample from
+                        // 2E7FC8 → 2D5C80 → 2D6408. See replay_nd_vault_motion.
+                        let local = target.facing.inverse() * (at - target.exit) + Vec3::Y;
+                        assert!(local.distance(reference) < 4e-5, "{leaf}: {local:?}");
+                    }
+                } else {
+                    assert_eq!(state, out);
+                    exit = true;
+                }
+            }
+            assert!(exit);
+        }
+        Ok(())
+    }
+
+    #[cfg(feature = "runtime")]
+    #[test]
+    #[ignore = "requires installed Uncharted 2 disc"]
+    fn installed_museum_vault_gate() -> Result<()> {
+        use crate::player::VaultTarget;
+        use glam::{Vec3, vec3};
+        let level = installed_archive("museum-vault-gate", "pak22.psarc")?;
+        let mut ground = Ground::default();
+        let mut catch = Ground::default();
+        let mut edge_base = 0;
+        for name in ["museum-courtyard-1-ingame10.pak", "museum-courtyard-1.pak"] {
+            let pack = crate::mesh::Loaded::read(level.open(name)?.as_ref(), PACKAGE_LIMIT)?;
+            let mut obj = crate::collision::level_object(&pack)?;
+            ground.add_feature_db(&obj.features);
+            ground.add_collision(&obj.triangles);
+            // Isolated 703124 control: bit 5 on the same edge gives
+            // +160=1 (grab), which must not turn into vault^fall.
+            if let Some(edge) = obj.features.edges.iter_mut().enumerate()
+                .find_map(|(i, e)| (edge_base + i == 462).then_some(e)) {
+                assert_eq!(edge.flags, 0x8016);
+                edge.flags |= crate::collision::EDGE_LADDER;
+            }
+            edge_base += obj.features.edges.len();
+            catch.add_feature_db(&obj.features);
+            catch.add_collision(&obj.triangles);
+        }
+        ground.prepare();
+        catch.prepare();
+        assert_eq!(ground.edge(None, 459).unwrap().flags, 0x8012);
+        assert_eq!(catch.edge(None, 462).unwrap().flags, 0x8036);
+        // Continue T6123; the two controls straddle 7027F4. Original
+        // D836F8 +160=2, 702D88 hits #14935 PAT 1 at .486711979.
+        let foot = vec3(-116.53571, 12.5, 47.38348);
+        let stick = vec3(-0.9037307, 0., -0.42810148);
+        for aim in [stick, vec3(-0.8660254, 0., -0.50)] {
+            let t = VaultTarget::acquire(&ground, foot, aim)?.context("missing oblique vault")?;
+            assert!(t.entry.distance(vec3(-117.45049, 13.506984, 46.956913)) < 2e-5);
+            assert!(t.exit.distance(vec3(-117.752754, 13.506984, 46.815964)) < 2e-5);
+            assert!((t.facing * Vec3::Z).distance(vec3(-0.9063078, 0., -0.4226183)) < 1e-5);
+        }
+        let t = VaultTarget::acquire(&ground, foot, vec3(-0.9659258, 0., -0.25881904))?
+            .context("missing normal vault")?;
+        assert!(t.entry.distance(vec3(-117.41924, 13.506984, 47.38348)) < 2e-5);
+        assert!(t.exit.distance(vec3(-117.752754, 13.506984, 47.38348)) < 2e-5);
+        assert!((t.facing * Vec3::Z).distance(Vec3::NEG_X) < 1e-5);
+        assert!(VaultTarget::acquire(&catch, foot, stick)?.is_none());
+        Ok(())
+    }
+
+    #[cfg(feature = "runtime")]
+    #[test]
+    #[ignore = "requires installed Uncharted 2 disc"]
+    fn installed_museum_vault_drop() -> Result<()> {
+        use crate::player::{Controller, Frame, VaultTarget};
+        use glam::{Vec3, vec3};
+        let level = installed_archive("museum-vault-drop", "pak22.psarc")?;
+        let mut ground = Ground::default();
+        for name in ["museum-courtyard-1-ingame10.pak", "museum-courtyard-1.pak"] {
+            let pack = crate::mesh::Loaded::read(level.open(name)?.as_ref(), PACKAGE_LIMIT)?;
+            let obj = crate::collision::level_object(&pack)?;
+            ground.add_feature_db(&obj.features);
+            ground.add_collision(&obj.triangles);
+        }
+        ground.prepare();
+        // T17909 from museum-storage-room. 6F0D70 selects D836F8;
+        // 702D88 t=.701181591 on #16763, PAT 1 → +160=2.
+        let foot = vec3(-105.97215, 9.5, 59.858883);
+        let stick = vec3(-0.6459659, 0., -0.76336634);
+        let target = VaultTarget::acquire(&ground, foot, stick)?.context("no high vault")?;
+        assert!(target.entry.distance(vec3(-106.02151, 10.508271, 59.80952)) < 2e-5);
+        assert!(target.exit.distance(vec3(-106.25728, 10.508271, 59.573753)) < 2e-5);
+        assert!((target.facing * Vec3::Z).distance(vec3(-0.707107, 0., -0.707106)) < 1e-5);
+        assert!(VaultTarget::acquire(&ground, foot, -stick)?.is_none());
+        let dc = installed_archive("museum-vault-drop", "dc1.psarc")?;
+        let actors = installed_archive("museum-vault-drop", "actor27.psarc")?;
+        let mut graph = crate::anim_tree::Graph::new(
+            &read_all(dc.open("anim-player.bin")?.as_ref(), PACKAGE_LIMIT)?,
+        )?;
+        let table = crate::anim_state::parse_loaded(&graph.dc)?;
+        let mut wanted = HashSet::new();
+        for name in ["run", "idle", "idle^vault", "run^vault", "vault^fall"] {
+            let state = table.get(sid(name)).with_context(|| format!("missing state {name}"))?;
+            wanted.extend(graph.clips(state.tree));
+        }
+        let (_, clips) = NaughtyDogVm::player_rig(&actors, &wanted, &HashSet::new())?.context("rig")?;
+        let info = clip_infos(&clips);
+        let weapon = graph.weapon_index(sid("no-weapon")).context("weapon")?;
+        let movement = graph.movement_index(sid("walk-hurt")).context("movement")?;
+        // 6FFBB0 doesn't choose a level exit when the stick is released.
+        // A supplied touch at phase .48 must not release; at .50667 it must.
+        for (moving, contact, expected) in [(true, false, 27), (false, false, 27), (true, true, 19)] {
+            let mut actor = Controller::new(&table, stick.x.atan2(stick.z));
+            actor.anim.machine.force(sid("run"), 0.);
+            let mut at = foot;
+            let mut ticks = 0;
+            for i in 0..70 {
+                let held = moving || i == 0;
+                let hit = actor.vault_floor_contact(&ground, at)?;
+                assert!(!hit, "no contact expected above the lower landing: {at:?}");
+                let step = actor.step(&mut graph, &table, &info, &Frame {
+                    seconds: 0.016, movement, weapon,
+                    vault: (i == 0).then_some(target), grounded: i == 0, ground_speed: 2.,
+                    vault_floor_contact: hit || (contact && ticks >= 18),
+                    jump_pad: [0., if held {1.} else {0.}], heading: held.then_some(stick.x.atan2(stick.z)),
+                    jump: i == 0, ..Default::default()
+                })?;
+                assert!(step.basic_motion.is_none() && step.lift.is_none());
+                let Some((next, yaw)) = actor.vault_pose(&info, at, 0.016) else {
+                    assert_eq!(ticks, expected, "release at {i}");
+                    break;
+                };
+                at = next;
+                actor.yaw = yaw;
+                let state = actor.name(&table);
+                if state == "vault^fall" {
+                    ticks += 1;
+                    assert!(step.layers.iter().any(|l| l.clip == "vault^fall" && l.weight > 0.));
+                } else {
+                    assert_eq!(state, "idle^vault");
+                }
+            }
+            assert_eq!(ticks, expected);
+            if !contact {
+                let relative = target.facing.inverse() * (at - target.exit) + Vec3::Y;
+                // Original 2D6408 on the installed leaf, normalized phase .72.
+                assert!(relative.distance(vec3(0.2466973, 0.00670236, 1.0805496)) < 3e-5, "{relative:?}");
+            }
+        }
+        Ok(())
+    }
+
+    #[cfg(feature = "runtime")]
+    #[test]
+    #[ignore = "requires installed Uncharted 2 disc"]
+    fn installed_level_vault() -> Result<()> {
+        use crate::player::{Controller, Frame, VaultTarget};
+        use glam::{Vec3, vec3};
+        let level = installed_archive("level-vault", "pak22.psarc")?;
+        let mut ground = Ground::default();
+        for name in ["train-wreck-a-ingame10.pak", "train-wreck-a.pak"] {
+            let pack = crate::mesh::Loaded::read(level.open(name)?.as_ref(), PACKAGE_LIMIT)?;
+            let obj = crate::collision::level_object(&pack)?;
+            ground.add_feature_db(&obj.features);
+            ground.add_collision(&obj.triangles);
+        }
+        ground.prepare();
+        // T7014 rounded root, installed edges 18 and 19. QEMU executes
+        // 6F0D70 with static SPU contact results. Direct APs from 29B6C.
+        let foot = vec3(-3.654, 2.960, -50.384);
+        let stick = vec3(-0.9908739, 0., -0.13479213);
+        let target = VaultTarget::acquire(&ground, foot, stick)?.context("no level vault")?;
+        assert!(target.entry.distance(vec3(-3.5689344, 3.924288, -50.34206)) < 2e-5, "{target:?}");
+        assert!(target.exit.distance(vec3(-3.838012, 3.924288, -50.474716)) < 2e-5, "{target:?}");
+        assert!((target.facing * Vec3::Z).distance(vec3(-0.896925, 0., -0.442184)) < 1e-5);
+        assert!(VaultTarget::acquire(&ground, foot, Vec3::ZERO)?.is_none());
+        assert!(VaultTarget::acquire(&ground, foot, -stick)?.is_none());
+        let dc = installed_archive("level-vault", "dc1.psarc")?;
+        let actors = installed_archive("level-vault", "actor27.psarc")?;
+        let mut graph = crate::anim_tree::Graph::new(
+            &read_all(dc.open("anim-player.bin")?.as_ref(), PACKAGE_LIMIT)?,
+        )?;
+        let table = crate::anim_state::parse_loaded(&graph.dc)?;
+        let mut wanted = HashSet::new();
+        for name in ["run", "idle", "idle^vault", "run^vault", "vault^idle", "vault^run"] {
+            let state = table.get(sid(name)).with_context(|| format!("missing state {name}"))?;
+            wanted.extend(graph.clips(state.tree));
+        }
+        let (_, clips) = NaughtyDogVm::player_rig(&actors, &wanted, &HashSet::new())?.context("rig")?;
+        let info = clip_infos(&clips);
+        let weapon = graph.weapon_index(sid("no-weapon")).context("weapon")?;
+        // Entry is chosen by achieved speed. Holding or releasing at
+        // the handoff determines the successor. anim-player.bin +44944,
+        // +44E48 and +44FD8 also substitute an injured *leaf* on row 11.
+        for (movement, speed, enter, after, exit_leaf, last_relative) in [
+            ("walk-hurt", 2., "idle^vault", "vault^run", "vault^run", vec3(0.2146653, 0., 0.3932345)),
+            ("walk-hurt", 2.1, "run^vault", "vault^idle", "vault^idle", vec3(0.2178753, 0.7277827, 0.3313214)),
+            ("run-hurt", 2., "idle^vault", "vault^run", "vault^idle-hurt", vec3(-0.3243958, 0., 0.3719913)),
+        ] {
+            let movement = graph.movement_index(sid(movement)).context("movement")?;
+            let mut actor = Controller::new(&table, stick.x.atan2(stick.z));
+            actor.anim.machine.force(sid("run"), 0.);
+            let mut at = foot;
+            let mut entry_ticks = 0;
+            let mut exit_ticks = 0;
+            let mut released = false;
+            for i in 0..70 {
+                let moving = i == 0 || after == "vault^run";
+                let step = actor.step(&mut graph, &table, &info, &Frame {
+                    seconds: 0.016,
+                    movement, weapon,
+                    vault: (i == 0).then_some(target), grounded: true, ground_speed: speed,
+                    jump_pad: [0., if moving {1.} else {0.}], heading: moving.then_some(stick.x.atan2(stick.z)),
+                    jump: i == 0, ..Default::default()
+                })?;
+                assert!(step.basic_motion.is_none() && step.lift.is_none());
+                let name = actor.name(&table);
+                let Some((next,yaw)) = actor.vault_pose(&info, at, 0.016) else {
+                    assert!(exit_ticks > 0, "no pose at {i}: {name}");
+                    released = true;
+                    break;
+                };
+                at = next;
+                actor.yaw = yaw;
+                if name == after {
+                    exit_ticks += 1;
+                    assert!(step.layers.iter().any(|l| l.clip == exit_leaf && l.weight > 0.));
+                } else {
+                    assert_eq!(name, enter);
+                    assert_eq!(exit_ticks, 0);
+                    entry_ticks += 1;
+                    if movement == 11 {
+                        assert!(step.layers.iter().any(|l| l.clip == "idle^vault-hurt"));
+                    }
+                }
+            }
+            if movement == 14 { assert_eq!(entry_ticks, 25); }
+            assert_eq!(exit_ticks, if exit_leaf == "vault^run" { 16 } else { 17 });
+            // tools/replay_nd_vault_motion.py, original 2D6408. The
+            // fixture exit AP is (0,1,0); compare in that frame.
+            let relative = target.facing.inverse() * (at - target.exit) + Vec3::Y;
+            assert!(released && relative.distance(last_relative) < 2e-5,
+                "movement={movement}, acquired={target:?}, exit={relative:?}");
+        }
+        Ok(())
+    }
+
+    #[cfg(feature = "runtime")]
+    #[test]
+    #[ignore = "requires installed Uncharted 2 disc"]
+    fn installed_jump_entry_gate() -> Result<()> {
+        use glam::{Mat4, Quat, vec3};
+        let actors = installed_archive("jump-gate-actor", "actor27.psarc")?;
+        let wanted = HashSet::from([sid("jump-long")]);
+        let (_, clips) = NaughtyDogVm::player_rig(&actors, &wanted, &HashSet::new())?.context("player")?;
+        let mut stage = Stage::default();
+        stage.player_clips = clip_infos(&clips);
+        let hero = sid("player");
+        let incoming = Mat4::from_rotation_translation(Quat::from_rotation_y(-std::f32::consts::FRAC_PI_6),
+            vec3(-5.425231, -1.405511, -1.1980304));
+        let request = crate::ss::Animate {
+            waited: true, exit_mode: 0, blend_in: Some(0.30), blend_out: Some(0.50),
+            locator: Some(([0.; 3], Quat::IDENTITY.to_array())), ..Default::default()
+        };
+        // replay_nd_pipe_entry.py --gate, identity AP, initial facing .81.
+        // The samples at step 9 differ in all axes, even for identical
+        // incoming frames. An absolute snap, frozen old pose or lerp from
+        // a fixed starting point fails these comparisons.
+        for (phase, target) in [
+            (0., vec3(-5.115955, -1.2476242, -1.0653795)),
+            (0.32, vec3(-5.120261, -1.3488219, -1.0642036)),
+            (0.56, vec3(-5.130994, -1.424795, -1.0491457)),
+        ] {
+            let mut actor = JumpCarrier {
+                position: vec3(0.60, 0.30, -0.75), yaw: 0.81,
+                seconds: 0.016, source_time: Some(phase * 1.3 + 0.016),
+            };
+            let entry = actor.capture(&stage, &request).context("verified flight")?;
+            assert!(JumpCarrier { source_time: Some(1.15), ..actor }.capture(&stage, &request).is_none());
+            let mut wrong = request.clone();
+            wrong.exit_mode = 2;
+            assert!(actor.capture(&stage, &wrong).is_none());
+            stage.now = 0.;
+            stage.animations.clear();
+            assert!(stage.animate(hero, sid("cattle-car-exit-drake-fail"), &request));
+            let action = stage.animations.get_mut(&hero).context("script")?;
+            action.begin_playback(0., 6.9);
+            action.jump_entry = Some(entry);
+            actor.source_time = None;
+            for tick in 0..=18 {
+                stage.now = f64::from(tick) * 0.016;
+                let action = &stage.animations[&hero];
+                let (world, leaf) = action.entering_jump_script(&stage, Some(actor), incoming).context("retiring")?;
+                let (again, _) = action.entering_jump_script(&stage, Some(actor), incoming).unwrap();
+                assert_eq!(world, again);
+                assert_eq!(leaf.clip, "jump-long");
+                assert!((leaf.time - (entry + stage.now as f32)).abs() < 1e-6);
+                assert!((leaf.weight - (1. - stage.now as f32 / 0.30)).abs() < 1e-6);
+                let (_, turn, position) = world.to_scale_rotation_translation();
+                actor.yaw = yaw_of(turn.to_array());
+                actor.position = position;
+                if tick == 9 {
+                    assert!(position.distance(target) < 1e-5, "{phase}: {position:?}");
+                    assert!((actor.yaw + 0.4541662).abs() < 1e-5);
+                }
+            }
+            stage.now = 0.304;
+            assert!(stage.animations[&hero].entering_jump_script(&stage, Some(actor), incoming).is_none());
+        }
+        Ok(())
+    }
+
+    #[cfg(feature = "runtime")]
+    #[test]
+    #[ignore = "requires installed Uncharted 2 disc"]
+    fn installed_basic_jump_landing() -> Result<()> {
+        use crate::player::{Controller, Frame};
+        let dc = installed_archive("basic-jump-landing", "dc1.psarc")?;
+        let actors = installed_archive("basic-jump-landing", "actor27.psarc")?;
+        let mut graph = crate::anim_tree::Graph::new(
+            &read_all(dc.open("anim-player.bin")?.as_ref(), PACKAGE_LIMIT)?,
+        )?;
+        let table = crate::anim_state::parse_loaded(&graph.dc)?;
+        let mut wanted = HashSet::new();
+        for name in [
+            "idle", "run", "run-jump-long", "jump-long",
+            "jump-long-land-run", "jump-long-land-run-hard",
+            "jump-long-land-idle", "jump-long-land-idle-med",
+        ] {
+            let state = table.get(sid(name)).with_context(|| format!("missing state {name}"))?;
+            wanted.extend(graph.clips(state.tree));
+        }
+        let (_, clips) = NaughtyDogVm::player_rig(&actors, &wanted, &HashSet::new())?.context("rig")?;
+        let info = clip_infos(&clips);
+        let base = Frame {
+            seconds: 0.016,
+            movement: graph.movement_index(sid("walk-hurt")).context("movement")?,
+            weapon: graph.weapon_index(sid("no-weapon")).context("weapon")?,
+            ..Default::default()
+        };
+        // Installed +A6C74/+A6E8C; original isolated requests, motion
+        // accumulation, trajectory and facing probes in the P246 ledger.
+        for name in ["run-jump-long", "idle-jump-long"] {
+            let edge = table.get(sid(name)).and_then(|s| s.auto()).context("basic auto")?;
+            assert_eq!((edge.target, edge.phase_start()), (sid("jump-long"), Some(0.9)));
+        }
+        use crate::player::JumpMotion;
+        for (yaw, scale) in [(0., 1.), (2.48, 0.9)] {
+            let mut actor = Controller::new(&table, yaw);
+            actor.anim.machine.force(sid("idle"), 0.);
+            actor.step(&mut graph, &table, &info, &Frame { grounded: true, ..base.clone() })?;
+            let mut displacement = glam::Vec3::ZERO;
+            for i in 0..14 {
+                let step = actor.step(&mut graph, &table, &info, &Frame {
+                    jump: i == 0, jump_tick: 500 + i * 5, grounded: true,
+                    jump_pad: [0., 1.], heading: Some(if i == 0 { 0. } else { 1. }),
+                    ..base.clone()
+                })?;
+                assert_eq!(actor.name(&table), "run-jump-long", "preparation {i}");
+                assert_eq!(step.lift, None);
+                let Some(JumpMotion::Preparation(delta)) = step.basic_motion else {
+                    anyhow::bail!("missing basic align {i}: {:?}", step.layers);
+                };
+                if i == 0 {
+                    let l = step.layers.iter().find(|l| l.clip.starts_with("run^jump-long")).context("takeoff")?;
+                    assert!((info[&sid(&l.clip)].phase_period() - 7./30.).abs() < 1e-6);
+                    let dx = if l.clip.ends_with(crate::anim::MIRROR_SUFFIX) { -0.01675774 } else { 0.01675774 };
+                    assert!((l.weight - 0.08).abs() < 1e-5, "{l:?}");
+                    assert!(delta.distance(glam::vec3(dx, 0., 0.049583826)) < 2e-6, "{l:?} {delta:?}");
+                    assert!((actor.yaw - yaw * 0.92).abs() < 1e-5);
+                }
+                displacement += delta;
+            }
+
+            assert!((actor.anim.machine.time - 0.224).abs() < 1e-6);
+            assert!((displacement.x.abs() - 0.050660945).abs() < 2e-6, "{displacement:?}");
+            assert!((displacement.z - 0.694173455).abs() < 2e-6, "{displacement:?}");
+            // After take-off, opposite stick and an expired script
+            // setting cannot change the launch vector already captured.
+            let original = if scale < 1. {
+                [(2.5550125, 4.4999714), (2.3883579, 4.4999714), (-0.1116991, 4.4999714), (-4.1117067, 4.4999714)]
+            } else {
+                [(2.8299687, 4.9999948), (2.6633737, 4.9999948), (0.1633763, 4.9999948), (-3.8366911, 4.9999352)]
+            };
+            for (i, (vy, vz)) in [0, 5, 80, 200].into_iter().zip(original) {
+                let step = actor.step(&mut graph, &table, &info, &Frame {
+                    jump_tick: 570 + i, grounded: i == 0,
+                    shorter_jumps: if i == 0 { scale < 1. } else { scale == 1. },
+                    jump_pad: [0., -1.], heading: Some(3.),
+                    ..base.clone()
+                })?;
+                assert_eq!(actor.name(&table), "jump-long");
+                let Some(JumpMotion::Flight(v)) = step.basic_motion else { anyhow::bail!("missing flight {i}"); };
+                assert!(v.distance(glam::vec3(0., vy, vz)) < 1e-4, "{i} {v:?}");
+            }
+            let step = actor.step(&mut graph, &table, &info, &Frame {
+                grounded: true, vertical_velocity: -4., jump_tick: 775, ..base.clone()
+            })?;
+            assert!(step.basic_motion.is_none());
+            assert!(actor.anim.ground_landing_active());
+        }
+        let mut stage = Stage::default();
+        stage.now = 3.;
+        let mut rt = crate::ss::Runtime::new(crate::dc::Dc::default());
+        assert!(!stage.shorter_jumps_active(900));
+        rt.call_for_test(&mut stage, "player-force-shorter-jumps", &[])?;
+        assert!(stage.shorter_jumps_active(900) && stage.shorter_jumps_active(909));
+        assert!(!stage.shorter_jumps_active(910) && !stage.in_place_jump_disabled());
+        // GroundLanding D83088+8. Cross the .5 pad and -5 m/s falling
+        // boundaries independently. Reverse the input after take-off.
+        for (pad, vy, expected, next) in [
+            ([0., 0.5], -4.99, "jump-long-land-idle-med", "idle"),
+            ([0.3, 0.4], -5., "jump-long-land-idle", "idle"),
+            ([0., 0.], -11., "jump-long-land-idle", "idle"),
+            ([0.501, 0.], -4.99, "jump-long-land-run", "run"),
+            ([0., 0.75], -5., "jump-long-land-run-hard", "run"),
+            ([0., 1.], -8.5, "jump-long-land-run-hard", "run"),
+        ] {
+            let mut actor = Controller::new(&table, 0.);
+            actor.anim.machine.force(sid("run-jump-long"), 0.);
+            let prep = Frame { jump_pad: pad, heading: Some(0.), ..base.clone() };
+            for _ in 0..80 {
+                actor.step(&mut graph, &table, &info, &prep)?;
+                if actor.name(&table) == "jump-long" { break; }
+            }
+            assert_eq!(actor.name(&table), "jump-long");
+            let held = next == "idle";
+            let air = Frame {
+                jump_pad: [0., f32::from(held as u8)],
+                heading: held.then_some(0.), vertical_velocity: vy,
+                ..base.clone()
+            };
+            actor.step(&mut graph, &table, &info, &air)?;
+            let land = Frame { grounded: true, ..air };
+            let first = actor.step(&mut graph, &table, &info, &land)?;
+            assert_eq!(actor.name(&table), expected, "{pad:?} {vy}");
+            let mut new_clip = false;
+            let recovery = Frame { grounded: true, heading: (next == "run").then_some(0.), ..base.clone() };
+            for _ in 0..200 {
+                let out = actor.step(&mut graph, &table, &info, &recovery)?;
+                if actor.name(&table) == next { break; }
+                new_clip |= !out.layers.is_empty() && actor.name(&table) == expected;
+            }
+            assert!(new_clip && !first.layers.is_empty());
+            assert_eq!(actor.name(&table), next);
+            assert!(!actor.anim.ground_landing_active());
+        }
+
+        // QEMU paired node fixture at phase .63, ordinary injured
+        // selector. The visible predecessor is gone by step 17, but
+        // its negative y must still contribute until motion step 25.
+        for (drive, vy) in [(true, -4.99), (true, -5.), (false, -4.99), (false, -5.)] {
+            let mut actor = Controller::new(&table, 0.);
+            actor.anim.machine.force(sid("run-jump-long"), 0.);
+            let prep = Frame {
+                jump_pad: [0., if drive { 1. } else { 0. }],
+                heading: Some(0.), ..base.clone()
+            };
+            for _ in 0..80 {
+                actor.step(&mut graph, &table, &info, &prep)?;
+                if actor.name(&table) == "jump-long" { break; }
+            }
+            let period = info[&sid("jump-long")].phase_period();
+            assert!((period - 1.3).abs() < 1e-5);
+            actor.anim.machine.time = 0.63 * period - base.seconds;
+            actor.step(&mut graph, &table, &info, &prep)?;
+            // Let the take-off blend finish before the isolated pair.
+            for _ in 0..7 {
+                actor.anim.machine.time = 0.63 * period - base.seconds;
+                actor.step(&mut graph, &table, &info, &prep)?;
+            }
+            let land = Frame { grounded: true, vertical_velocity: vy,
+                heading: drive.then_some(0.), ..base.clone() };
+            for k in 1..=27 {
+                let step = actor.step(&mut graph, &table, &info, &land)?;
+                assert!(actor.anim.ground_landing_active());
+                let incoming = step.layers.iter().find(|l| l.clip.starts_with("land-")).context("landing leaf")?;
+                assert!((incoming.weight - (k as f32 * 0.08).min(1.)).abs() < 1e-5);
+                let delta = actor.anim.ground_landing_step(&info, base.seconds, 0.).context("landing delta")?;
+                let point = match (k, drive) {
+                    (1, true) => [0.0000124, -0.0645335, 0.0802654],
+                    (17, true) => [0.0003175, -0.0349866, 0.0740875],
+                    (27, true) => [0.0110668, 0., 0.0852783],
+                    (1, false) => [-0.0000108, -0.0645335, 0.0774090],
+                    (17, false) => [0.0002857, -0.0349866, 0.0202277],
+                    (27, false) => [-0.0004754, 0., -0.0010342],
+                    _ => continue,
+                };
+                assert!(delta.distance(glam::Vec3::from(point)) < 3e-6, "k={k} {} {delta:?} {point:?}", incoming.clip);
+            }
+        }
+        Ok(())
+    }
+
+    #[cfg(feature = "runtime")]
+    #[test]
+    #[ignore = "requires installed Uncharted 2 disc"]
+    fn installed_in_place_jump_obeys_only_its_script_window() -> Result<()> {
+        use crate::player::{Controller, Frame};
+        let dc = installed_archive("wreck-flat-jump", "dc1.psarc")?;
+        let actors = installed_archive("wreck-flat-jump", "actor27.psarc")?;
+        let mut rt = crate::ss::Runtime::new(crate::dc::Dc::default());
+        let base = rt.dc.load(
+            sid("ss-train-wreck"),
+            &read_all(dc.open("ss-train-wreck.bin")?.as_ref(), PACKAGE_LIMIT)?,
+        )?.base;
+        let mut stage = Stage::default();
+        stage.now = 3.;
+        // rs-kill-jump-1, script A5E92DDC, state +27D8, inside block
+        // +66EC; run its installed body, not an injected flag.
+        assert!(!stage.in_place_jump_disabled());
+        let lambda = rt.dc.mem.u32(base + 0x112b4)?;
+        assert_eq!(lambda, base + 0x18a88);
+        rt.run_lambda(&mut stage, lambda, &[])?;
+        assert_eq!(rt.setting(crate::ss::player_natives::SETTING_DISABLE_FLAT_JUMP), Some(1));
+        assert_eq!(rt.setting(crate::ss::player_natives::SETTING_DISABLE_JUMP), None);
+        let mut graph = crate::anim_tree::Graph::new(
+            &read_all(dc.open("anim-player.bin")?.as_ref(), PACKAGE_LIMIT)?,
+        )?;
+        let table = crate::anim_state::parse_loaded(&graph.dc)?;
+        let ledge = "idle-climb-ledge-grab-close";
+        let mut wanted = HashSet::new();
+        for name in ["idle", "jump-in-place", "run-jump-long", ledge] {
+            let state = table.get(sid(name)).with_context(|| format!("missing state {name}"))?;
+            wanted.extend(graph.clips(state.tree));
+        }
+        let (_, clips) = NaughtyDogVm::player_rig(&actors, &wanted, &HashSet::new())?.context("rig")?;
+        let info = clip_infos(&clips);
+        let rest = Frame {
+            grounded: true, seconds: 0.016, jump: true,
+            movement: graph.movement_index(sid("walk-hurt")).context("movement")?,
+            weapon: graph.weapon_index(sid("no-weapon")).context("weapon")?,
+            ..Default::default()
+        };
+        for (elapsed, heading, target, expected, lift) in [
+            (0, None, None, "idle", false),
+            (9, None, None, "idle", false),
+            (10, None, None, "jump-in-place", true),
+            // Controls: do not turn this into a global prohibition.
+            (0, None, Some((ledge, 0.)), ledge, false),
+            (0, Some(0.), None, "run-jump-long", false), // no lift during preparation
+        ] {
+            stage.now = 3. + f64::from(elapsed) / 300.;
+            let mut actor = Controller::new(&table, 0.);
+            actor.anim.machine.force(sid("idle"), 0.);
+            let frame = Frame {
+                in_place_jump_disabled: stage.in_place_jump_disabled(),
+                heading, ground_ledge: target, ..rest.clone()
+            };
+            let out = actor.step(&mut graph, &table, &info, &frame)?;
+            assert_eq!(actor.name(&table), expected);
+            assert_eq!(out.lift.is_some(), lift);
+        }
+        Ok(())
+    }
+
+    #[cfg(feature = "runtime")]
+    #[test]
+    #[ignore = "requires installed Uncharted 2 disc"]
+    fn installed_player_perch_owns_pointing_until_cross_or_lost_support() -> Result<()> {
+        use crate::player::{Controller, Frame};
+        let dc = installed_archive("wreck-perch-anim-tree", "dc1.psarc")?;
+        let actors = installed_archive("wreck-perch-player", "actor27.psarc")?;
+        let bytes = read_all(dc.open("anim-player.bin")?.as_ref(), PACKAGE_LIMIT)?;
+        let mut graph = crate::anim_tree::Graph::new(&bytes)?;
+        let table = crate::anim_state::parse_loaded(&graph.dc)?;
+        let mut wanted = HashSet::new();
+        let launch = "idle-climb-ledge-grab-close";
+        for name in ["idle", "perch", "perch-point", "idle-run-f", launch, "fall"] {
+            let st = table.get(sid(name)).with_context(|| format!("missing state {name}"))?;
+            wanted.extend(graph.clips(st.tree));
+        }
+        let (_, clips) = NaughtyDogVm::player_rig(&actors, &wanted, &HashSet::new())?.context("player rig")?;
+        let info = clip_infos(&clips);
+        let yaw = 2.21;
+        let rest = Frame {
+            grounded: true, seconds: 0.016, perch_heading: Some(yaw),
+            movement: graph.movement_index(sid("walk-hurt")).context("movement")?,
+            weapon: graph.weapon_index(sid("no-weapon")).context("weapon")?,
+            ..Default::default()
+        };
+        let preview = Frame { heading: Some(yaw - 0.7), perch_point: true, ..rest.clone() };
+        for (grounded, target, expected) in [
+            (true, None, "perch"),
+            (true, Some((launch, yaw)), launch),
+            (false, None, "fall"),
+        ] {
+            let mut actor = Controller::new(&table, yaw);
+            actor.anim.machine.force(sid("idle"), 0.);
+            for _ in 0..191 {
+                let step = actor.step(&mut graph, &table, &info, &rest)?;
+                assert_eq!(actor.name(&table), "perch");
+                assert_eq!(step.speed, 0.);
+            }
+            // T20685..20696 has direction alone. An edge supplied to the
+            // preview is not an authorized transition out of this skill.
+            for _ in 0..12 {
+                let step = actor.step(&mut graph, &table, &info, &preview)?;
+                assert_eq!(actor.name(&table), "perch-point");
+                assert_eq!((actor.yaw, step.speed, step.lift), (yaw, 0., None));
+            }
+            let press = Frame { grounded, jump: true, ground_ledge: target, perch_point: target.is_some(), ..preview.clone() };
+            let step = actor.step(&mut graph, &table, &info, &press)?;
+            assert_eq!(actor.name(&table), expected);
+            assert_eq!(step.lift, None);
+        }
+        let mut actor = Controller::new(&table, yaw);
+        actor.anim.machine.force(sid("idle"), 0.);
+        actor.step(&mut graph, &table, &info, &Frame { heading: Some(yaw), ..rest })?;
+        assert_eq!(actor.name(&table), "idle-run-f");
+        Ok(())
+    }
+
     #[cfg(feature = "runtime")]
     #[test]
     #[ignore = "requires installed Uncharted 2 disc"]
@@ -15649,12 +19418,29 @@ mod tests {
         let walk = &info[&sid("walk-hurt-long")];
         assert!(spine.additive && spine.speed == 0.);
         assert!(!walk.additive && (walk.speed - 1.85).abs() < 0.01);
+        // 2E4318 -> 2D6B60 in replay_nd_pipe_entry.py. Forward
+        // displacement from these three installed phases differs from
+        // mean speed * dt. Only the retiring walk in an AP entry uses it.
+        let probe_walk = |time: f32| crate::player::Root {
+            clip: walk.name.clone(), align: walk.align_at(time),
+            before: walk.align_at(time - 0.016), ap: walk.ap,
+        };
         let movement = graph.movement_index(sid("walk-hurt")).context("movement")?;
         let weapon = graph.weapon_index(sid("no-weapon")).context("weapon")?;
         for blend in [0., 0.5, 1.] {
             let input = crate::anim_tree::Inputs { info: vec![(44, blend)], instance: vec![(48, movement), (52, weapon)], ..Default::default() };
             let layers = graph.evaluate_layered(run, &input, &|id| info.get(&id).is_some_and(|c| c.additive), &|id| info.get(&id).is_some_and(|c| c.partial))?;
             assert!(layers.iter().any(|l| l.clip == sid("walk-hurt-long") && !l.additive && (l.weight - 1.).abs() < 1e-4));
+            for (phase, dz) in [(0., 0.03326777), (0.425, 0.03482345), (0.84, 0.02235603)] {
+                let t = phase * walk.phase_period() + 0.016;
+                let resolved: Vec<_> = layers.iter().map(|l| crate::player::Layer {
+                    clip: info[&l.clip].name.clone(), looping: true, time: t, weight: l.weight,
+                    additive: l.additive, partial: l.partial,
+                }).collect();
+                let d = EntrySample::walk_step(sid("run"), &resolved, &probe_walk(t), 0.016)
+                    .context("installed retiring walk")?;
+                assert!(d.abs_diff_eq(glam::Vec3::Z * dz, 1e-5), "{phase} {d:?}");
+            }
             if blend > 0. { assert!(layers.iter().any(|l| l.clip == sid("run-spine-down") && l.additive && (l.weight - blend).abs() < 1e-4)); }
         }
         Ok(())
@@ -16243,6 +20029,524 @@ mod tests {
     }
 
     #[cfg(feature = "runtime")]
+    fn museum_patrol_fixture(ids: &[u32]) -> Result<Stage> {
+        let data = installed_archive("courtyard-patrol-dc", "dc1.psarc")?;
+        let levels = installed_archive("courtyard-patrol-stage", "pak22.psarc")?;
+        let read = |n: &str| -> Result<Vec<u8>> { read_all(data.open(n)?.as_ref(), PACKAGE_LIMIT) };
+        let db = crate::combat::CombatData::parse(&[("ai", &read("ai.bin")?)])?;
+        let level = crate::mesh::Loaded::read(levels.open("museum-courtyard-1-ingame10.pak")?.as_ref(), PACKAGE_LIMIT)?;
+        let mut stage = Stage {combat:Some(Arc::new(db)), ..Default::default()};
+        for mesh in crate::nav::nav_meshes(&level, &level.directory)? {
+            stage.navigation.add(mesh);
+        }
+        for spline in crate::nav::splines(&level, &level.directory)? {
+            stage.splines.insert(spline.id,spline);
+        }
+        for group in level.directory.items.iter().filter(|i| i.kind == "SPAWNER_GROUP") {
+            for actor in scene::spawner_records(&level, group.payload_offset as usize)? {
+                let id = sid(&actor.name);
+                if ids.contains(&id) {
+                    stage.spawners.insert(id, actor);
+                    stage.declare_npc(id);
+                    assert!(stage.spawn(id));
+                }
+            }
+        }
+        stage.sync_agents();
+        Ok(stage)
+    }
+
+    #[cfg(feature = "runtime")]
+    #[test]
+    #[ignore="requires BCAS20097 retail installation"]
+    fn installed_museum_gate_knot_patrol_events() -> Result<()> {
+        let ids = ["npc-courtyard-6","npc-courtyard-7","npc-courtyard-9"].map(sid);
+        let mut stage = museum_patrol_fixture(&ids)?;
+        let routes = [0x7175_93d2,0xf1e5_33b5,0xe844_a1da];
+        let mut arrivals = [Vec::new(),Vec::new(),Vec::new()];
+        let mut last = ids.map(|id| stage.agents.get(id).unwrap().position);
+        for (id,route) in ids.into_iter().zip(routes) {
+            let actor = stage.agents.get(id).unwrap();
+            let spline = &stage.splines[&route];
+            assert_eq!(actor.entry_patrol.as_ref().map(|p|p.route),Some(route),
+                "{id:08x}: {:?} projection {} knots {:?}", actor.position, spline.closest_distance(actor.position.into()), spline.patrol_knots);
+        }
+        // A disabled route cannot send an early knot message.
+        stage.inactive_splines.extend(routes);
+        stage.step_agents(0.016);
+        assert_eq!(last, ids.map(|id| stage.agents.get(id).unwrap().position));
+        assert!(stage.patrol_arrivals.is_empty());
+        stage.inactive_splines.clear();
+        for _ in 0..850 {
+            stage.step_agents(0.016);
+            for (i,id) in ids.iter().enumerate() {
+                let here = stage.agents.get(*id).unwrap().position;
+                assert!(glam::Vec3::from_array(here).distance(last[i].into()) <= crate::npc::Motion::Walk.speed() * 0.016 + 0.0001);
+                last[i] = here;
+            }
+            for (id,notice) in std::mem::take(&mut stage.patrol_arrivals) {
+                assert_eq!(notice.recipient,0xe0db_d7d6);
+                assert_eq!(notice.wait,0.);
+                arrivals[ids.iter().position(|&k| k==id).unwrap()].push(notice.event);
+            }
+        }
+        for (id,route) in ids.into_iter().zip(routes) {
+            let actor = stage.agents.get(id).unwrap();
+            let end = *stage.splines[&route].points.last().unwrap();
+            // npc::follow stops within the existing 5cm walk radius;
+            // the native queue contract does not snap to the exact knot.
+            assert!(actor.entry_patrol.is_none() && end.distance(actor.position.into()) <= 0.05,
+                "{id:08x} at {:?}, goal {end:?}, cursor {:?}, events {arrivals:x?}", actor.position, actor.entry_patrol);
+        }
+        assert_eq!(arrivals,[vec![0xf5ef_f103,0x68d2_76c3,0xfc87_c2d0],vec![0xf5ef_f103],vec![]]);
+        Ok(())
+    }
+
+    #[cfg(feature = "runtime")]
+    #[test]
+    #[ignore="requires BCAS20097 retail installation"]
+    fn installed_museum_gate_continuation() -> Result<()> {
+        let ids = ["npc-courtyard-6","npc-courtyard-7","npc-courtyard-9"].map(sid);
+        let mut stage = museum_patrol_fixture(&ids)?;
+        let mut triggered = false;
+        for _ in 0..850 {
+            stage.step_agents(0.016);
+            triggered = std::mem::take(&mut stage.patrol_arrivals).iter()
+                .any(|(id,n)| *id == ids[0] && n.event == 0xfc87_c2d0);
+            if triggered { break; }
+        }
+        assert!(triggered);
+        // Isolated order controls from this arrival. ss-museum +1DA7C
+        // changes #6/#7 now. #9 has a separate trigger (+1DA8C); this
+        // fixture tests its order, not the timing of that trigger.
+        let mut last = ids.map(|id|stage.agents.get(id).unwrap().position);
+        let routes = [0x7c36_b50b,0xfca6_156c,0xe507_8703];
+        let mut goals = [Vec::new(),Vec::new(),Vec::new()];
+        for (i,id) in ids.into_iter().enumerate() {
+            assert!(stage.set_named_patrol(id,routes[i],-1),
+                "order {id:08x}, from {:?}, path {:?}", last[i], stage.splines[&routes[i]].cumulative);
+            let agent = stage.agents.get(id).unwrap();
+            assert_eq!(agent.position,last[i]);
+            let p = agent.entry_patrol.as_ref().unwrap();
+            assert_eq!(p.next,[1,16,4][i]);
+            goals[i].push(p.next);
+        }
+        let mut notices = [Vec::new(),Vec::new(),Vec::new()];
+        let mut stopped = 0;
+        let mut pauses = Vec::new();
+        for _ in 0..4200 {
+            stage.step_agents(0.016);
+            for (i,id) in ids.into_iter().enumerate() {
+                let agent = stage.agents.get(id).unwrap();
+                let next = agent.entry_patrol.as_ref().unwrap().next;
+                let delta = glam::Vec3::from_array(agent.position).distance(last[i].into());
+                assert!(delta <= crate::npc::Motion::Walk.speed() * 0.016 + 0.0001);
+                last[i] = agent.position;
+                if i == 2 && next == 4 && agent.speed == 0. { stopped += 1; }
+                if goals[i].last() != Some(&next) {
+                    if i == 2 && goals[i].last() == Some(&4) { pauses.push(stopped);stopped = 0; }
+                    goals[i].push(next);
+                }
+            }
+            for (id,notice) in std::mem::take(&mut stage.patrol_arrivals) {
+                assert_eq!(notice.recipient,0xe0db_d7d6);
+                notices[ids.iter().position(|&k|k==id).unwrap()].push((notice.event,notice.wait));
+            }
+            if goals[1].len() >= 21 && notices[2].len() >= 3 { break; }
+        }
+        // tools/replay_nd_museum_patrol.py --orders with these start positions:
+        // BCAS20097 23CFF0 + 23D318 + 23D9F0. Compare knot order, not speed.
+        assert_eq!(goals[0],[1,2,3]);
+        assert!(goals[1].starts_with(&[16,15,14,13,12,11,10,9,8,7,6,5,4,3,2,1,0,1,2,3,4]),
+            "goals {goals:?}, positions {last:?}");
+        assert!(goals[2].starts_with(&[4,5,6,7,8,7,6,5,4,3,2,1,0,1,2,3,4,5,6]),
+            "goals {goals:?}, positions {last:?}");
+        assert!(pauses.starts_with(&[188,188,188]),"{pauses:?}");
+        assert_eq!(notices[0],[(0x26ce_6738,1_000_000.)]);
+        assert!(notices[1].is_empty());
+        assert!(notices[2].starts_with(&[(0x0c14_972c,0.);3]));
+        Ok(())
+    }
+
+    #[cfg(feature = "runtime")]
+    #[test]
+    #[ignore="requires BCAS20097 retail installation"]
+    fn installed_museum_terminal_patrol_events() -> Result<()> {
+        let g22 = sid("npc-courtyard-22");
+        let g23 = sid("npc-courtyard-23");
+        let mut stage = museum_patrol_fixture(&[g22,g23])?;
+        for (id,route,event,wait) in [
+            (g22, 0x83ce_4d97, 0xcc65_9089, 3.),
+            (g23, 0x035e_edf0, 0x9c53_3d96, 0.)
+        ] {
+            let actor = stage.agents.get(id).context("missing guard")?;
+            let spline = &stage.splines[&route];
+            let end = spline.patrol_knots.as_ref().and_then(|k|k.last()?.notice()).context("no terminal tuple")?;
+            assert_eq!((end.recipient,end.event,end.wait),(0x16c1_3068,event,wait));
+            assert_eq!(actor.config.skills,0x1_c408_0004);
+            assert_eq!(actor.entry_patrol.as_ref().map(|p|p.route),Some(route),
+                "guard {id:08x} at {:?}; start projection {} (parent={:?})", actor.position,
+                spline.closest_distance(actor.position.into()), spline.parent);
+        }
+        // A controlled 22DBC8 command remains an order of the same skill;
+        // it mustn't replace this actor with the legacy ping-pong motion.
+        assert!(!stage.set_named_patrol(g22, 0x8e8d_6b4e, 0));
+        let mut switch = None;
+        let mut receipts = Vec::new();
+        for t in 0..2_600 {
+            if Some(t)==switch {
+                assert!(stage.set_named_patrol(g22, 0x8e8d_6b4e, -1));
+                assert!(stage.agents.get(g22).unwrap().patrol.is_none());
+            }
+            stage.step_agents(0.016);
+            for (id, notice) in std::mem::take(&mut stage.patrol_arrivals) {
+                assert_eq!(notice.recipient,0x16c1_3068);
+                if notice.event == 0xcc65_9089 {
+                    assert!(stage.agents.get(id).unwrap().entry_patrol.is_some());
+                    switch = Some(t+313); // ss-museum +1594C: five seconds at 16ms
+                }
+                receipts.push((id,notice.event));
+            }
+        }
+        receipts.sort_unstable();
+        for id in [g22,g23] {
+            let actor = stage.agents.get(id).unwrap();
+            assert!(actor.entry_patrol.is_none(),
+                "{id:08x} at {:?}, cursor={:?}, nav={}, received {receipts:?}", actor.position,
+                actor.entry_patrol,stage.navigation.meshes.len());
+        }
+        let mut expected = [(g22,0xcc65_9089),(g22,0x9892_2021),(g23,0x9c53_3d96)];
+        expected.sort_unstable();
+        assert_eq!(receipts,expected);
+        Ok(())
+    }
+
+    #[cfg(feature="runtime")]
+    #[test]
+    #[ignore="requires BCAS20097 retail installation"]
+    fn installed_museum_running_intro_keeps_live_align_and_one_clock() -> Result<()> {
+        use glam::{Mat4, Quat, Vec3};
+        let arc = installed_archive("museum-contact", "actor27.psarc")?;
+        let load = |file: &str| crate::mesh::Loaded::read(arc.open(file)?.as_ref(), PACKAGE_LIMIT);
+        let proto = load("proto.pak")?;
+        let rig = crate::skeleton::of_package(&proto)?.context("hero rig")?;
+        let pack = load("anim-fight-museum.pak")?;
+        let (leaf, off) = crate::anim::items(&proto).find(|(k, _)| *k == "move").context("run")?;
+        let info = clip_infos(&[crate::anim::decode(&proto, off, leaf, rig.animated)?]);
+        let run = &info[&sid("move")];
+        let start = 0.011443675;
+        assert!(run.ap.is_none() && run.phase_period() > start + 0.2);
+        assert!(!run.align.is_empty() && run.align.iter().all(|&(_, q)| q == Quat::IDENTITY));
+        let initial = Vec3::new(-119.68572, 10.5, 61.667286);
+        let facing = -1.8908172;
+        let origin = Mat4::from_rotation_translation(Quat::from_rotation_y(facing), initial);
+        let point = Vec3::new(-120.8059, 10.570391, 61.277782);
+        let toward = point - initial;
+        let q = Quat::from_rotation_y(toward.x.atan2(toward.z));
+        let anchor = Mat4::from_rotation_translation(q, point);
+        let options = crate::ss::Animate { locator: Some((point.to_array(), q.to_array())), ..Default::default() };
+        // Original BCAS20097 2E4318 → 2D6408. The two reachable intro
+        // rows are independent of each other and of the host row choice.
+        // replay_nd_museum_entry_motion.py --running, ticks 1, 6, 12, 13.
+        for (name, expected) in [
+            ("hero-open-fw-rnh-haymaker-enter", [
+                [-119.685654, 10.505906, 61.661], [-119.48024,10.563847,61.752483],
+                [-119.679665,10.572441,61.64849], [-119.70332,10.57237,61.650658]]),
+            ("hero-open-fw-rnh-backhand-enter", [
+                [-119.670006,10.505932,61.667515], [-119.17414,10.564346,61.877045],
+                [-119.47108,10.5725565,61.827084], [-119.46472,10.572564,61.82907]]),
+        ] {
+            let (key, at) = crate::anim::items(&pack).find(|(k, _)| *k == name).context("intro")?;
+            let c = crate::anim::decode(&pack, at, key, rig.animated)?;
+            let mut stage = Stage::default();
+            let id = sid("player");
+            assert!(stage.animate(id, sid(key), &options));
+            let a = stage.animations.get_mut(&id).unwrap();
+            a.begin_playback(0., crate::anim::duration(&pack, at)?);
+            let frame = |(t, r)| Mat4::from_rotation_translation(r, t);
+            let base = anchor * (frame(c.align[0]) * frame(c.ap_reference[0])).inverse();
+            a.root = Some((c.align, c.fps, base));
+            a.front_motion = Some(FrontMotion::Intro(origin, 0.2, Some(RetiringRun { start, sampled: 0. })));
+            let mut actor = initial.to_array();
+            let mut yaw = facing;
+            for tick in 0..=13 {
+                let now = tick as f64 * 0.016;
+                a.advance_run_intro(now, run, actor, yaw);
+                let camera = a.directed_player_root(now, actor, yaw).unwrap();
+                let (_, rotation, position) = camera.to_scale_rotation_translation();
+                if let Some(i) = [1,6,12,13].iter().position(|&t| t == tick) {
+                    assert!(position.distance(expected[i].into()) < 0.00008, "{name} {tick}: {position:?}");
+                }
+                actor = position.to_array();
+                yaw = yaw_of(rotation.to_array());
+                a.advance_run_intro(now, run, actor, yaw);
+                assert!(a.presented_root(now, now as f32).unwrap().abs_diff_eq(camera, 0.000002));
+            }
+        }
+        Ok(())
+    }
+
+    #[cfg(feature="runtime")]
+    #[test]
+    fn museum_stationary_intro_mixes_world_roots_not_locator_offsets() {
+        use glam::{Mat4, Quat, Vec3};
+        let mut stage = Stage::default();
+        let id = sid("player");
+        assert!(stage.animate(id, sid("hero-open-fw-rnh-haymaker-enter"), &Default::default()));
+        let clip = stage.animations.get_mut(&id).unwrap();
+        let idle = Mat4::from_rotation_translation(Quat::from_rotation_y(-1.6067674), Vec3::new(-106.73767, 12.5, 39.88782));
+        let located = Mat4::from_rotation_translation(Quat::from_rotation_y(-1.59), Vec3::new(-106.04501, 12.50344, 39.71411));
+        clip.root = Some((vec![(Vec3::ZERO, Quat::IDENTITY)], 30., located));
+        assert_eq!(clip.presented_root(0., 0.), Some(located));
+        clip.front_motion = Some(FrontMotion::Intro(idle, 0.2, None));
+        assert_eq!(clip.presented_root(0., 0.), Some(idle));
+        let first = clip.presented_root(0.016, 0.016).unwrap();
+        // replay_nd_museum_entry_motion.py, hero intro +16 ms.
+        assert!(first.w_axis.truncate().distance(Vec3::new(-106.68226, 12.500276, 39.873924)) < 0.00002);
+        assert!(clip.presented_root(0.2, 0.2).unwrap().abs_diff_eq(located, 1e-6));
+        let tilted = located * Mat4::from_rotation_x(0.1);
+        clip.root = Some((vec![(Vec3::ZERO, Quat::IDENTITY)], 30., tilted));
+        assert!(clip.presented_root(0.2, 0.2).unwrap().abs_diff_eq(located, 1e-6));
+        clip.front_motion = None;
+        assert_eq!(clip.presented_root(0.2, 0.2), Some(tilted));
+    }
+
+    #[cfg(feature="runtime")]
+    #[test]
+    fn museum_melee_pair_owner_and_receiver_phase() {
+        let mut s = Stage::default();
+        let [a, b] = ["npc-courtyard-4", "npc-courtyard-5"].map(sid);
+        let hero = sid("player");
+        for actor in [a, b] {
+            s.entities.insert(actor, vec![]);
+            s.npc_spawners.insert(actor);
+            s.visible.insert(actor);
+        }
+        let registered = crate::combo::Strike { hero: 0x6d53_55d4, npc: 0x7cfa_de87 };
+        let opts = crate::ss::Animate::default();
+        s.begin_combo_clips(b, 0, registered, &opts);
+        assert!(!s.npc_in_melee_with_player(b)); // no receiver bank
+        s.front_actor_bindings.insert(b, [false, true, false, false]);
+        s.begin_combo_clips(b, 0, crate::combo::Strike { npc: 0x16c9_7685, ..registered }, &opts);
+        assert!(!s.npc_in_melee_with_player(b));
+        s.begin_combo_clips(b, 1, registered, &opts);
+        assert!(s.pair_started.is_none());
+        s.begin_combo_clips(b, 0, registered, &opts);
+        assert_eq!(s.pair_started.take(), Some(b));
+        assert!(!s.npc_in_melee_with_player(a));
+        assert!(s.npc_in_melee_with_player(b));
+        s.animate(hero, registered.hero, &opts);
+        assert!(!s.npc_in_melee_with_player(b)); // same SID, different owner
+        let rear = crate::paired::Choice { actor: a, row: crate::paired::Rear::Sleeper, frame: ([0.; 3], [0., 0., 0., 1.]) };
+        assert!(s.enter_ground_rear_phase(rear, false));
+        assert_eq!(s.pair_started.take(), Some(a));
+        assert!(s.npc_in_melee_with_player(a));
+        assert!(s.enter_ground_rear_phase(rear, true));
+        assert!(s.pair_started.is_none());
+        s.animations.get_mut(&hero).unwrap().duration = Some(2.);
+        s.animations.get_mut(&a).unwrap().duration = Some(1.);
+        // NPC ratio, not the hero's ratio; strict at 0.9 (68CC04).
+        for (t, active) in [(0., true), (0.8999, true), (0.9, false), (1., false)] {
+            s.now = t;
+            assert_eq!(s.npc_in_melee_with_player(a), active);
+            assert!(!s.npc_in_melee_with_player(b));
+        }
+        s.now = 0.;
+        s.animations.get_mut(&a).unwrap().failed = true;
+        assert!(!s.npc_in_melee_with_player(a));
+    }
+
+    #[cfg(feature="runtime")]
+    #[test]
+    #[ignore="requires BCAS20097 retail installation"]
+    fn installed_museum_melee_both_roles_and_combo() -> Result<()> {
+        let arc = installed_archive("pair-roles", "actor27.psarc")?;
+        let load = |file: &str| crate::mesh::Loaded::read(arc.open(file)?.as_ref(), PACKAGE_LIMIT);
+        let hero = crate::skeleton::of_package(&load("proto.pak")?)?.context("hero")?;
+        let npc = crate::skeleton::of_package(&load("npc-normal-base.pak")?)?.context("NPC")?;
+        let pack = load("anim-fight-museum.pak")?;
+        let ready = crate::paired::front_bindings(&pack, &hero, &npc)?;
+        assert_eq!(ready, [true; 4]);
+        assert_eq!(crate::paired::front_bindings(&pack, &npc, &hero)?, [false; 4]);
+        let dc = installed_archive("pair-combos", "dc1.psarc")?;
+        let combos = crate::combo::Combo::parse(&read_all(dc.open("player-combos.bin")?.as_ref(), PACKAGE_LIMIT)?)?;
+        let ai = read_all(dc.open("ai.bin")?.as_ref(), PACKAGE_LIMIT)?;
+        let data = crate::combat::CombatData::parse(&[("ai", &ai)])?;
+        let guard = &data.archetypes[&sid("security-guard-fists")];
+        assert_eq!((guard.melee_profile, guard.health, guard.weapon_skill), (Some([0, 0]), 100, 0));
+        // Both role IDs also occur in F4F920; that MP descriptor is not
+        // selected in SP. 5C7D04 on F40E30 selects the shared intro table.
+        let strike = combos.stages[0].iter().find(|s| s.hero == 0x6d53_55d4).context("row 35")?;
+        assert_eq!(strike.npc, 0x7cfa_de87);
+        assert!(crate::paired::front_entry(ready, [strike.hero, strike.npc]));
+        assert!(!crate::paired::front_entry(ready, [strike.npc, strike.hero]));
+        assert_eq!(combos.intro_seconds, [0.2, 0.2]);
+        let link = combos.front_link.as_ref().context("SP follow-up")?;
+        assert_eq!(link.pool.len(), 10);
+        assert!(link.pool.iter().all(|row| row.strike.npc != 0x70fb_b44b && row.cost == 1));
+        let refs = crate::paired::FrontReferences::bind(&pack, &hero, &npc, link)?.context("both rigs")?;
+        assert!(crate::paired::FrontReferences::bind(&pack, &npc, &hero, link)?.is_none());
+        let mut roll = crate::combo::FrontHistory::default();
+        let hard = roll.choose(link).unwrap().strike;
+        assert_eq!([hard.hero, hard.npc], [0x55d7_a23f,0xcf2a_5ef1]);
+        let last = link.finish.as_deref().context("SP stage 3")?;
+        assert_eq!(last.from, hard);
+        assert_eq!(last.pool.len(), 5);
+        let end = roll.choose(last).unwrap();
+        assert_eq!([end.strike.hero, end.strike.npc], [0x299f_209a, 0x1841_cbe5]);
+        assert_eq!(end.marker, Some(10. / 30.));
+        assert_ne!(roll.choose(link).unwrap().strike, hard);
+        for (step, ok) in [(22,false),(23,true),(24,true),(32,true),(47,true),(48,false)] {
+            assert_eq!(last.admits((step-1) as f32*0.016, 1.), ok);
+        }
+        for (step, accepted) in [(7,false),(8,true),(12,true),(21,true),(22,true),(32,true),(33,false)] {
+            assert_eq!(link.admits((step-1) as f32*0.024, 20./30.), accepted);
+        }
+        assert!(!link.ready(0.5));
+        assert!(link.ready(0.504));
+        // The live stage exposes raw points *and* a normalized ratio.
+        // Exercise the entire eligibility check, not just the frame math.
+        let mut scene = Stage::default();
+        let target = sid("npc-courtyard-5");
+        scene.combat = Some(Arc::new(data));
+        scene.visible.insert(target);
+        scene.npc_spawners.insert(target);
+        scene.front_actor_bindings.insert(target, ready);
+        let hero_at = [-106.73767, 12.5, 39.88782];
+        let target_at = [-107.9158, 12.50001, 40.03701];
+        let mut actor = crate::npc::Agent::new(target_at, glam::Quat::from_rotation_y(1.6967578).to_array());
+        actor.archetype = sid("security-guard-fists");
+        actor.faction = Some(2);
+        actor.set_points(100.);
+        assert_eq!(actor.health, 1.);
+        scene.agents.agents.insert(target, actor);
+        let frame = scene.guard_entry_frame(target, hero_at, *strike).context("normal live entry")?;
+        assert_eq!(frame.0, target_at);
+        assert!((frame.1[1] + 0.6612).abs() < 1e-5);
+        scene.front_references.insert(target, Arc::new(refs));
+        scene.player_locator = Some((hero_at, frame.1));
+        scene.poses.insert(target, glam::Mat4::from_rotation_translation(
+            glam::Quat::from_rotation_y(1.6967578), target_at.into()));
+        // replay_nd_museum_sync.py: +0x1844/+0x18b0, one physical
+        // press each, both reaching the unique +0x10 row on tick 21.
+        scene.entities.insert(target, vec![]);
+        let id = sid("player");
+        for (&start, ids) in combos.stages[0].iter().zip([[0x0b6a_e433,0x1235_e2f3],[0x05dd_c2cf,0x1c82_c40f]]) {
+            let options = crate::ss::Animate { locator: Some(frame), ..Default::default() };
+            for replaced in [true, false] {
+                scene.agents.get_mut(target).unwrap().set_points(100.);
+                scene.now = 0.;
+                let mut state = crate::combo::ComboState { target, stage: 0, at: 0. };
+                scene.begin_combo_clips(target, 0, start, &options);
+                assert_eq!(scene.pair_started.take(), Some(target));
+                let h = scene.animations.get_mut(&id).unwrap();
+                h.front_motion = Some(FrontMotion::Intro(glam::Mat4::IDENTITY, 0.2, None));
+                h.duration = Some(10. / 30.);
+                scene.now = 0.320;
+                scene.advance_guard_sync(&combos, &mut state);
+                assert_eq!(state.stage, 0);
+                assert_eq!(scene.agents.get(target).unwrap().hit_points, 100.);
+                assert!(scene.guard_intro_owns(target));
+                if replaced { assert!(scene.animate(target, start.npc, &options)); }
+                scene.now = 0.336;
+                scene.advance_guard_sync(&combos, &mut state);
+                assert_eq!(state.stage, usize::from(!replaced));
+                assert!(!scene.guard_intro_owns(target));
+                assert_eq!(scene.pair_started, None);
+                scene.advance_guard_sync(&combos, &mut state);
+                assert_eq!(scene.agents.get(target).unwrap().hit_points, if replaced { 100. } else { 80. });
+                assert!(scene.attacks.is_empty());
+                if !replaced {
+                    assert_eq!([id,target].map(|k| scene.animations[&k].clip), ids);
+                    assert_eq!(scene.animations[&id].options.blend_in, Some(0.));
+                    assert_eq!(scene.animations[&id].options.locator, Some(frame));
+                    assert_eq!(scene.animations[&target].options.locator, Some(frame));
+                    assert!(scene.npc_in_melee_with_player(target));
+                    if ids[0] == link.from.hero {
+                        // replay_nd_museum_chain.py: +7 rejected; +12
+                        // queued before the clock, consumed on +21.
+                        for key in [id,target] { scene.animations.get_mut(&key).unwrap().duration = Some(20. / 30.); }
+                        for tick in 1..=21 {
+                            scene.now = 0.336 + tick as f64 * 0.016;
+                            if tick == 7 || tick == 12 {
+                                assert!(scene.guard_follow_button(link, &state));
+                                assert_eq!(matches!(scene.animations[&id].front_motion,
+                                    Some(FrontMotion::Sync { queued:true, .. })), tick == 12);
+                            }
+                            scene.advance_guard_follow(link, &mut state);
+                            assert_eq!(state.stage, if tick == 21 {2} else {1});
+                            assert_eq!(scene.agents.get(target).unwrap().hit_points, if tick == 21 {60.} else {80.});
+                        }
+                        assert_eq!([id,target].map(|k| scene.animations[&k].clip), [hard.hero,hard.npc]);
+                        for key in [id,target] {
+                            let a = &scene.animations[&key];
+                            let (p, r) = a.options.locator.unwrap();
+                            assert!((glam::Vec3::from_array(p) - glam::Vec3::new(-107.79477,12.50001,40.021683)).length() < 0.00002);
+                            assert!((r[1] + 0.66120017).abs() < 1e-5);
+                            let (_, t, w) = a.front_entry_node(scene.now).unwrap();
+                            assert!((t - 0.336).abs() < 1e-6 && w == 0.);
+                        }
+                        assert!(scene.pair_started.is_none() && scene.attacks.is_empty());
+                        // 5CE4A0 stage 4: +22 rejected, +24 accepted.
+                        // No immediate damage at +32; +2C pays after
+                        // another 21 steps on the matching pair only.
+                        for k in [id, target] { scene.animations.get_mut(&k).unwrap().duration = Some(1.); }
+                        for tick in 1..=32 {
+                            scene.now = 0.672 + tick as f64 * 0.016;
+                            if tick == 22 || tick == 24 {
+                                assert!(scene.guard_follow_button(link, &state));
+                                assert_eq!(matches!(scene.animations[&id].front_motion,
+                                    Some(FrontMotion::Sync { queued:true, .. })), tick == 24);
+                            }
+                            scene.advance_guard_follow(link, &mut state);
+                            assert_eq!(state.stage, if tick == 32 {3} else {2});
+                            assert_eq!(scene.agents.get(target).unwrap().hit_points, 60.);
+                        }
+                        assert_eq!([id,target].map(|k| scene.animations[&k].clip), [end.strike.hero,end.strike.npc]);
+                        for k in [id, target] { scene.animations.get_mut(&k).unwrap().duration = Some(1.); }
+                        let owner = scene.animations[&target].serial;
+                        scene.now = 1.504;
+                        scene.advance_guard_follow(link, &mut state);
+                        assert_eq!(scene.agents.get(target).unwrap().hit_points, 60.);
+                        scene.now = 1.520;
+                        scene.animations.get_mut(&target).unwrap().serial = owner.wrapping_add(1);
+                        scene.advance_guard_follow(link, &mut state);
+                        assert_eq!(scene.agents.get(target).unwrap().hit_points, 60.);
+                        scene.animations.get_mut(&target).unwrap().serial = owner;
+                        scene.advance_guard_follow(link, &mut state);
+                        scene.advance_guard_follow(link, &mut state);
+                        assert_eq!(scene.agents.get(target).unwrap().hit_points, 0.);
+                        assert_eq!(scene.rear_terminal.get(&target), Some(&owner));
+                        assert_eq!(scene.npc_death_events, [target]);
+                        assert!(scene.attacks.is_empty());
+                    }
+                }
+            }
+        }
+        scene.agents.get_mut(target).unwrap().set_points(99.);
+        assert!(scene.guard_entry_frame(target, hero_at, *strike).is_none());
+        Ok(())
+    }
+
+    #[cfg(feature="runtime")]
+    #[test]
+    #[ignore="requires BCAS20097 retail installation"]
+    fn installed_museum_paired_actor_slots() -> Result<()> {
+        let arc=installed_archive("pair-body","actor27.psarc")?;
+        for name in ["npc-normal-base.pak","flynn-base.pak"] {
+            let p=crate::mesh::Loaded::read(arc.open(name)?.as_ref(),PACKAGE_LIMIT)?;
+            let sk=crate::skeleton::of_package(&p)?.context("missing actor hierarchy")?;
+            let r=crate::collision::actor_physics(&p,&sk)?;
+            let pose=sk.inverse_bind.iter().map(|m|glam::Mat4::from_cols_array(m).inverse()).collect::<Vec<_>>();
+            let seed=r.seed(glam::Mat4::IDENTITY,&pose)?;
+            assert_eq!(seed.len(),r.bodies.len());
+            assert!(!seed.is_empty() && r.bodies.iter().all(|b|b.radius>0. && b.ends.iter().all(|e| e.is_finite())));
+            eprintln!("paired {name} {:08x} bodies={} spans={:?}",sk.hash,r.bodies.len(),r.spans);
+        }
+        Ok(())
+    }
+
+    #[cfg(feature = "runtime")]
     #[test]
     #[ignore="requires BCAS20097 retail installation"]
     fn installed_vista_soldier_dynamic_character() -> Result<()> {
@@ -16278,6 +20582,7 @@ mod tests {
         Ok(())
     }
 
+    #[cfg(feature = "runtime")]
     #[test]
     #[ignore="requires BCAS20097 retail installation"]
     fn installed_rescuer_gadgetry_preserves_main_skeleton_and_releases_secondary_joints() -> Result<()> {
@@ -16746,6 +21051,68 @@ mod tests {
             assert_eq!(layer["clip"], name);
             assert!((layer["time"].as_f64().unwrap() - 9.760).abs() < 1e-5);
         }
+        Ok(())
+    }
+
+    #[cfg(feature = "runtime")]
+    #[test]
+    #[ignore = "requires installed BCAS20097 via UNCHARTED2_ROOT"]
+    fn installed_boxcar_camera_impacts_stack_then_expire() -> Result<()> {
+        let dc = installed_archive("boxcar-event", "dc1.psarc")?;
+        let mut stage=Stage::default();
+        stage.camera_impacts=camera_impact::Event::catalog(&read_all(dc.open("explosions.bin")?.as_ref(),PACKAGE_LIMIT)?)?;
+        assert_eq!(stage.camera_impacts.len(),42);
+        let event=stage.camera_impacts[&0xcde7_5e83];
+        assert_eq!(event.group,None);
+        assert_eq!(stage.camera_impacts[&0x1646_1f92].group,Some(sid("explosion-sap")));
+        assert_eq!(stage.camera_impacts[&0x5b82_df44].group,Some(0x03c7_dde2));
+        for (distance,gain) in [(0.,1.),(8.,1.),(19.,0.525),(30.,0.05),(50.,0.05)] {
+            assert!((event.gain(distance)-gain).abs()<1e-6);
+        }
+        // ss-train-wreck +12848/+12868. The player is 19 m away in this
+        // fixture; the viewer is at the event. 366880 reads the former.
+        stage.camera_eye=Some([0.;3]);
+        stage.player_locator=Some(([0.,0.,19.],[0.,0.,0.,1.]));
+        World::spawn_explosion(&mut stage,0xcde7_5e83,[0.;3],[0.,0.,0.,1.]);
+        assert!(stage.particle_requests.is_empty() && stage.shake.is_none());
+        let mut rt=crate::ss::Runtime::new(crate::dc::Dc::default());
+        rt.call_for_test(&mut stage,"camera-shake",&[0x409c_ff29,3f32.to_bits()])?;
+        assert_eq!(stage.camera_animations.len(),2);
+        let pak=installed_archive("boxcar-camera","actor27.psarc")?;
+        let pak=crate::mesh::Loaded::read(pak.open("dummy-camera-object.pak")?.as_ref(),PACKAGE_LIMIT)?;
+        let (name,at)=crate::anim::items(&pak).find(|(n,_)|sid(n)==0x7f36_e1fe).context("missing global camera clip")?;
+        let clip=CameraClip::read(&pak,at,crate::anim::decode(&pak,at,name,1)?.fps).context("missing camera channel")?;
+        assert_eq!(clip.samples.len(),45);
+        assert!(!clip.looping && (clip.duration-44./30.).abs()<1e-6);
+        // Actual isolated 3657D0 and 365ACC outputs, identity camera,
+        // 65 degree horizontal FOV. See tools/replay_nd_camera_impact.py.
+        let aspect=SCREEN[0] as f32/SCREEN[1] as f32;
+        let initial=crate::camera_settings::vertical_fov(65.,aspect);
+        let expected=[
+            (1,-0.0133796,[0.000742,-0.000216,-0.001060,0.999999],77.87757),
+            (2,-0.0874186,[0.00485,-0.00141,-0.00693,0.99996],92.73215),
+            (5,0.0749726,[0.06442,0.01611,-0.01742,0.99764],95.05129),
+            (10,0.0163529,[0.02313,-0.03225,0.00659,0.99919],48.44439),
+            (30,0.,[0.01019,-0.01313,0.00390,0.99985],65.),
+            (91,0.,[-0.00012,0.,0.00004,1.],65.),
+        ];
+        let mut max_error=glam::Vec3::ZERO;
+        for i in 1..=91 {
+            let now=f64::from(i)*0.016;
+            let running=&mut stage.camera_animations[1];
+            let (x,w)=running.sample(now,&clip).context("early retirement")?;
+            let pulse=running.impact.as_mut().context("missing pulse")?;
+            let (pos,rot,fov)=pulse.sample(now,&clip,x,w,initial);
+            if let Some((_,y,q,h))=expected.iter().find(|(n,..)|*n==i){
+                let error=glam::Vec3::new(pos.distance(glam::Vec3::Y**y),
+                    (glam::Vec4::from_array(rot.to_array())-glam::Vec4::from_array(*q)).abs().max_element(),
+                    (fov-crate::camera_settings::vertical_fov(*h,aspect)).abs());
+                eprintln!("camera impact tick {i} error={error:?} pos={pos:?} rot={rot:?} vfov={fov}");
+                max_error=max_error.max(error);
+            }
+        }
+        assert!(stage.camera_animations.iter().all(|a|a.sample(92.*0.016,&clip).is_none()));
+        assert!(max_error.cmplt(glam::Vec3::new(0.0001,0.0001,0.001)).all(),"{max_error:?}");
         Ok(())
     }
 
@@ -17664,6 +22031,301 @@ mod tests {
     #[cfg(feature = "runtime")]
     #[test]
     #[ignore = "requires local BCAS20097 01.00 via UNCHARTED2_ROOT"]
+    fn installed_player_move_static_upper_start() -> Result<()> {
+        use glam::{Vec3, vec3};
+        let level = installed_archive("wreck-static-move", "pak22.psarc")?;
+        let pak = crate::mesh::Loaded::read(level.open("train-wreck-a.pak")?.as_ref(), PACKAGE_LIMIT)?;
+        let mut ground = Ground::default();
+        let obj = crate::collision::level_object(&pak)?;
+        ground.add_collision(&obj.triangles);
+        ground.prepare();
+        // P233 regular post-Flynn route from burning-tree. After the
+        // pull-up, the head sweep alone rejects even a retreat.
+        let foot = vec3(-13.947157, 11.213109, -67.826614);
+        let exit = -Vec3::X * 0.04;
+        assert_eq!(ground.horizontal_head_step(foot, exit)?, Vec3::ZERO);
+        let step = ground.level_wall_move(foot, exit, None)?.context("static upper contact")?;
+        let hit = step.initial.unwrap();
+        assert_eq!((hit.ball, hit.pat, hit.support, step.carrier), (1,0x11,None,None));
+        // Original SPU sphere/triangle pairs on the installed mesh ->
+        // two five-slot collectors -> original 543A58/544E18 response.
+        let delta = vec3(-0.36392403, 0., 0.05118561);
+        assert!(hit.displacement.distance(delta) < 1e-4, "{hit:?}");
+        assert!(step.swept.distance(exit) < 1e-4, "{step:?}");
+        assert!(ground.can_stand_at(step.position)?);
+        assert_eq!(ground.head_travel(step.position, Vec3::Y * 0.06)?, 1.);
+        // Rounded control roots before the hand-off and on the lower
+        // ledge have floor contacts but no upper overlap.
+        for clear in [vec3(-14.37, 11.21, -67.67),vec3(-14.51, 10.25, -66.84)] {
+            assert!(ground.level_wall_move(clear, exit, None)?.is_none());
+        }
+        assert!(ground.level_wall_move(foot, Vec3::ZERO, None)?.is_none());
+        Ok(())
+    }
+
+    #[cfg(feature = "runtime")]
+    #[test]
+    #[ignore = "requires local BCAS20097 01.00 via UNCHARTED2_ROOT"]
+    fn installed_player_move_tanker_lower_rim() -> Result<()> {
+        use glam::{Vec3, vec3};
+        let level = installed_archive("wreck-static-rim", "pak22.psarc")?;
+        let pak = crate::mesh::Loaded::read(level.open("train-wreck-a.pak")?.as_ref(), PACKAGE_LIMIT)?;
+        let mut ground = Ground::default();
+        ground.add_collision(&crate::collision::level_object(&pak)?.triangles);
+        ground.prepare();
+
+        // T11771, T11775 and T11776 on the P238 phase-aligned track.
+        // Independent inputs reconstructed from the rounded boundaries.
+        // Installed sphere pairs → original 544E18, 5432C8, 545C38.
+        let foot = vec3(-13.290, 16.758, -69.757);
+        let cmd = vec3(0.027, 0., -0.029);
+        let old = foot + cmd;
+        assert!((ground.height(old.x, old.z, old.y + 0.6).unwrap() - 16.611614).abs() < 1e-4);
+        assert!(ground.level_wall_move(foot, cmd, None)?.is_none());
+        let step = ground.level_rim_move(foot, cmd)?.context("deck #6064")?;
+        let start = step.initial.unwrap();
+        assert_eq!((start.ball, start.pat, step.carrier), (0, 0x11, None));
+        assert!(step.position.distance(vec3(-13.26521, 16.77104, -69.78687)) < 1e-4, "{step:?}");
+        assert!(ground.level_stance_at(Some(step.position), step.position)?);
+        // The first foot sensor still hits with Ny .712. At the next
+        // supplied sample its hit is too steep and the others miss.
+        let last = ground.level_rim_move(vec3(-13.212, 16.733, -69.827),
+            vec3(0.03, 0., -0.018))?.context("last supported sample")?;
+        assert!(last.position.distance(vec3(-13.18254, 16.76412, -69.85185)) < 1e-4, "{last:?}");
+        assert!(ground.level_rim_move(vec3(-13.182, 16.720, -69.845),
+            vec3(0.03, 0., -0.016))?.is_none());
+        assert!(ground.level_rim_move(foot,Vec3::ZERO)?.is_none());
+        Ok(())
+    }
+
+    #[cfg(feature = "runtime")]
+    #[test]
+    #[ignore = "requires local BCAS20097 01.00 via UNCHARTED2_ROOT"]
+    fn installed_player_move_static_support_handoff() -> Result<()> {
+        use glam::{Vec3, vec3};
+        let level = installed_archive("wreck-static-stance", "pak22.psarc")?;
+        let pak = crate::mesh::Loaded::read(level.open("train-wreck-a.pak")?.as_ref(), PACKAGE_LIMIT)?;
+        let mut ground = Ground::default();
+        let obj = crate::collision::level_object(&pak)?;
+        ground.add_collision(&obj.triangles);
+        ground.prepare();
+        // T5793, 16 ms post-Flynn sequence, rounded boundary; same
+        // forward command held. Original isolated pairs through both
+        // stationary and moving 543A58 selectors, then 544E18,
+        // 5432C8, then 545C38 with all three supports on #1907.
+        let foot = vec3(3.663, 2.525, -48.643);
+        let cmd = vec3(0.015466681, 0., 0.033067744);
+        let first = ground.level_wall_move(foot, cmd, None)?.context("level upper")?;
+        let h = first.initial.unwrap();
+        assert_eq!((h.ball, h.pat, first.carrier), (1, 14, None));
+        let p = first.position;
+        assert!(p.distance(vec3(3.700613, 2.484723, -48.866179)) < 1e-4, "{first:?}");
+        assert!(ground.height(p.x, p.z, p.y + 0.6).unwrap() < p.y - 0.21);
+        assert!(!ground.level_stance_at(None, p)?);
+        assert!(!ground.level_stance_at(Some(foot), p)?);
+        assert!(ground.level_stance_at(Some(p), p)?);
+        assert!(ground.level_wall_move(p, cmd, None)?.is_none());
+        assert!(ground.level_wall_move(p, cmd, Some(foot))?.is_none());
+        // The handoff changes to lower #4852 (NoStand), but that
+        // is a start correction, not the support. The post-Move
+        // standing probes agree on #30609. No second upper overlap.
+        let second = ground.level_wall_move(p, cmd, Some(p))?.context("continued lower")?;
+        let h = second.initial.unwrap();
+        assert_eq!((h.ball,h.pat,second.carrier), (0,0x10000093,None));
+        assert!(second.position.distance(vec3(3.567799, 2.490211, -48.938059)) < 1e-4, "{second:?}");
+        assert!(ground.level_stance_at(Some(second.position), second.position)?);
+        // Independent T5796: feed the exact P236 root and command.
+        // At fraction 0 the lower slot hit #5452 and upper hit #5387.
+        // Original selector 5442F4 accepts #5387 before lower #4852
+        // at a positive fraction. This is not a cumulative position.
+        let tied = vec3(3.5591128, 2.5003262, -48.918945);
+        let both = ground.level_wall_move(tied, cmd, Some(tied))?.context("simultaneous walls")?;
+        assert!(both.initial.is_none());
+        assert!(both.position.distance(vec3(3.576740, 2.500525, -48.911480)) < 1e-5, "{both:?}");
+        assert!(!ground.level_stance_at(Some(p + Vec3::Y * 2.), p + Vec3::Y * 2.)?);
+        Ok(())
+    }
+
+    #[cfg(feature = "runtime")]
+    #[test]
+    #[ignore = "requires local BCAS20097 01.00 via UNCHARTED2_ROOT"]
+    fn installed_player_move_carrier_and_inward_starts() -> Result<()> {
+        use glam::{Mat4, Vec3, vec3};
+        let actors = installed_archive("wreck-carrier", "actor27.psarc")?;
+        let make = |id, name: &str| -> Result<Ground> {
+            let actor = crate::mesh::Loaded::read(actors.open(name)?.as_ref(), PACKAGE_LIMIT)?;
+            let sk = crate::skeleton::of_package(&actor)?.context("foreground rig")?;
+            let prop = crate::ground::PropCollision::read(&actor, &|j| {
+                sk.inverse_bind.get(j).map(|m| Mat4::from_cols_array(m).inverse())
+            })?;
+            let mut g = Ground::default();
+            g.add_prop_collision(id, &prop, Mat4::IDENTITY.to_cols_array(), true);
+            Ok(g)
+        };
+
+        // P204 T20688: center leaves the front of the seat while
+        // the original 15 cm foot probe and registration sphere still
+        // hit its PAT 0x24 upper lip. No lower seat in this fixture.
+        let mut g = make(1322, "wrk-passenger-car-seat-a.pak")?;
+        g.move_body(1322, [
+            -0.8122838, 0.015736487, 0.5830506, 0., 0.5827965, -0.018073468, 0.81241757, 0.,
+            0.023322131, 0.99971306, 0.005509319, 0., 13.068714, -6.15147, 0.4615507, 1.,
+        ]);
+        let pre = vec3(14.147984, -6.353067, 0.76141155);
+        let post = vec3(14.180515, -6.353067, 0.75125116);
+        assert!(g.contact_at(post.x, post.z, post.y + 0.6).is_none_or(|(y, _)| y < post.y - 0.05));
+        let owner = g.registered_support(1322, pre)?.context("seat missing before step")?;
+        assert!(g.registered_body(owner));
+        assert_eq!(g.registered_support(1322, post)?, Some(owner));
+        let step = g.registered_move(owner, pre, post - pre)?.context("left seat on center miss")?;
+        assert_eq!(step.carrier, Some(owner));
+        assert!(g.registered_support(1322, post + (post - pre) * 8.)?.is_none());
+
+        // P198 T25016: the standing sphere hits the mesh. The larger
+        // registration sphere hits a convex on the same rigid prop.
+        let mut g = make(1292, "train-wreck-car-b.pak")?;
+        g.move_body(1292, [
+            0.9583308, -0.011248469, -0.28543913, 0., 0.2854397, -0.001589179, 0.95839524, 0.,
+            -0.011234134, -0.9999354, 0.0016877651, 0., 15.178709, -8.693335, 2.7677624, 1.,
+        ]);
+        let p = vec3(15.174585, 1.4949124, 4.957358);
+        let prior = g.player_registration_hit(p).unwrap().0.unwrap();
+        let (below, floor) = g.contact_at(p.x, p.z, p.y + 0.6).unwrap();
+        assert!(p.y - below > 0.05);
+        assert_eq!(floor.unwrap().entity, prior.entity);
+        assert_ne!(floor, Some(prior));
+        assert!(g.registered_body(prior));
+        assert_eq!(g.registered_support(1292, p)?, Some(prior));
+        assert_eq!(g.registered_support(1284, p)?, None);
+        // P199 T18273: #1133 and #1142 agree on both sides of the
+        // ledge, .70944 then .69263 in the installed spherecast job.
+        // A different normal here accepted the second step, then lost
+        // the same edge a tick later when only the carrier had moved.
+        g.move_body(1292, [
+            0.8043325, -0.014009088, -0.5940143, 0., 0.5936502, -0.02323699, 0.8043875, 0.,
+            -0.025071919, -0.9996317, -0.010373712, 0., 13.075855, -8.801168, -1.6452004, 1.,
+        ]);
+        let before = vec3(15.862292, -12.456989, 2.3194528);
+        let after = vec3(15.860445, -12.457645, 2.317655);
+        assert!(g.registered_support(1292, before)?.is_some());
+        assert_eq!(g.registered_support(1292, after)?, None);
+        g.move_body(1292, [
+            0.80415905, -0.0139763355, -0.59424984, 0., 0.593885, -0.02328372, 0.8042129, 0.,
+            -0.02507633, -0.99963117, -0.010423541, 0., 13.0755625, -8.801114, -1.6456395, 1.,
+        ]);
+        assert_eq!(g.registered_support(1292, vec3(15.861305, -12.457822, 2.316194))?, None);
+        // P200 T18362: idle, after letting go. In the original job
+        // the same faces give .71111 before vs .69738 after the
+        // residual 2.12 mm step. Registration alone accepts both.
+        g.move_body(1292, [
+            0.78493106, -0.010492563, -0.6194943, 0., 0.6191565, -0.023816228, 0.7849064, 0.,
+            -0.02298966, -0.9996613, -0.0121974945, 0., 13.075831, -8.800948, -1.6480678, 1.,
+        ]);
+        let pre = vec3(15.99667, -12.456675, 2.215952);
+        let post = vec3(15.995101, -12.456675, 2.2145202);
+        let owner = g.registered_support(1292, pre)?.context("idle lost the running support")?;
+        assert_eq!(g.player_registration_hit(pre).unwrap().0, Some(owner));
+        assert_eq!(g.player_registration_hit(post).unwrap().0, Some(owner));
+        assert_eq!(g.registered_support(1292, post)?, None);
+        assert!(g.registered_move(owner, pre, post - pre)?.is_none());
+        g.enable_character_collision(1292, false);
+        assert!(!g.registered_body(prior));
+        assert_eq!(g.registered_support(1292, p)?, None);
+
+        let mut g = make(1284, "train-wreck-car-a.pak")?;
+        // T26105: a touching contact on the roof is not a miss.
+        // T26112: a roundoff-sized inward dot after one valid hit is
+        // not a second wall. Feed the measured lower-slot contacts
+        // back through the original moving selector, not a synthetic
+        // final normal. The 1 mm separation is not travel along the ramp.
+        for (pre, frame, step, swept, down) in [
+            (vec3(15.652391, 4.332971, 3.7489603), [
+                0.92205286, -0.009029487, -0.38695863, 0., 0.028592141, 0.99858546, 0.04482844, 0.,
+                0.3860065, -0.05239817, 0.92100674, 0., 11.715864, 3.3046546, -5.879542, 1.,
+            ], vec3(-0.01142942, 0., -0.027296556), vec3(-0.011372566, 0.002548695, -0.027219772), -0.000898254),
+            (vec3(15.678737, 4.283537, 3.8361187), [
+                0.92208266, -0.008419868, -0.3869014, 0., 0.028069522, 0.9985851, 0.045165163, 0.,
+                0.38597372, -0.052506153, 0.9210143, 0., 11.814732, 3.2449405, -5.6153955, 1.,
+            ], vec3(-0.0114254495, 0., -0.027298218), vec3(-0.011370659, 0.002551556, -0.027220726), -0.000818624),
+        ] {
+            g.move_body(1284, frame);
+            let prior = g.player_registration_hit(pre).unwrap().0.unwrap();
+            let hit = g.registered_move(prior, pre, step)?.context("lost carrier")?;
+            assert_eq!(hit.carrier, Some(prior));
+            assert!(hit.swept.distance(swept) < 1e-5, "{hit:?}");
+            let normal = Vec3::from_slice(&frame[4..7]);
+            assert!(((hit.swept - normal * 0.001).length() - step.length()).abs() < 1e-5);
+            // The new initial separation leaves a small positive gap.
+            // These downward distances are host geometry regressions.
+            assert!(hit.down.distance(Vec3::Y * down) < 1e-5, "{hit:?}");
+        }
+        Ok(())
+    }
+
+    #[cfg(feature = "runtime")]
+    #[test]
+    #[ignore = "requires local BCAS20097 01.00 via UNCHARTED2_ROOT"]
+    fn installed_player_move_rounded_prop_starts() -> Result<()> {
+        use glam::{Mat4, Vec3};
+        let actors = installed_archive("wreck-starts", "actor27.psarc")?;
+        let actor = crate::mesh::Loaded::read(actors.open("train-wreck-car-b.pak")?.as_ref(), PACKAGE_LIMIT)?;
+        let sk = crate::skeleton::of_package(&actor)?.context("foreground rig")?;
+        let prop = crate::ground::PropCollision::read(&actor, &|j| {
+            sk.inverse_bind.get(j).map(|m| Mat4::from_cols_array(m).inverse())
+        })?;
+        let mut ground = Ground::default();
+        ground.add_prop_collision(1292, &prop, Mat4::IDENTITY.to_cols_array(), true);
+        // P197 ordinary New Game: measured feet, pose, and responses from
+        // tools/replay_nd_player_overlap.py. Unlike the two-leaf plus mesh
+        // oracle this exercises every native convex leaf and the mesh.
+        let mut failures=Vec::new();
+        for (tick, pre, m, small, standard) in [
+            (24995, [15.27413, 1.4286895, 4.8277884],
+                [0.9561408, -0.010438964, -0.2927214, 0.0, 0.29271263, -0.0023901463, 0.95619744, 0.0, -0.010681346, -0.9999426, 0.0007703304, 0.0, 15.178236, -8.688947, 2.7587523, 1.0],
+                [-0.00583649, 0.02107382, -0.00390625], [0.02919292, 0.00000000, 0.09536314]),
+            (24997, [15.220221, 1.4162831, 4.8440967],
+                [0.9563439, -0.0105122775, -0.29205444, 0.0, 0.29204667, -0.0022999048, 0.9564012, 0.0, -0.010725677, -0.99994206, 0.00087058544, 0.0, 15.178357, -8.689386, 2.7597752, 1.0],
+                [-0.00607967, 0.02101302, -0.00407076], [0.02905178, 0.00000000, 0.09513950]),
+            (24999, [15.166069, 1.4037411, 4.859888],
+                [0.956548, -0.010586262, -0.29138276, 0.0, 0.29137596, -0.0022118092, 0.95660615, 0.0, -0.010771334, -0.9999416, 0.0009689331, 0.0, 15.178467, -8.689823, 2.7607749, 1.0],
+                [0.01928139, 0.01337266, -0.00584221], [0.02905178, 0.00000000, 0.09537983]),
+            (25000, [15.1389885, 1.3974949, 4.867868],
+                [0.95665014, -0.010623366, -0.29104584, 0.0, 0.29103953, -0.0021682978, 0.9567087, 0.0, -0.010794476, -0.9999414, 0.0010175109, 0.0, 15.178517, -8.690041, 2.7612674, 1.0],
+                [0.03960133, 0.02914917, -0.01198101], [0.02902031, 0.00000000, 0.09539461]),
+            (25001, [15.111881, 1.3912282, 4.875739],
+                [0.9567538, -0.010661304, -0.29070348, 0.0, 0.29069766, -0.0021271706, 0.95681274, 0.0, -0.010819212, -0.999941, 0.0010640025, 0.0, 15.178556, -8.690255, 2.7617316, 1.0],
+                [0.05865574, 0.04616618, -0.01771784], [0.06939030, 0.08103466, -0.02090168]),
+            (25004, [15.030598, 1.3725333, 4.899543],
+                [0.957064, -0.010774896, -0.28967637, 0.0, 0.28967196, -0.0020039082, 0.9571239, 0.0, -0.01089339, -0.9999399, 0.0012032986, 0.0, 15.178668, -8.690895, 2.7631197, 1.0],
+                [0.10367584, 0.10678577, -0.03115368], [0.09223461, 0.14544320, -0.02760983]),
+            (25010, [14.8676605, 1.3351302, 4.946461],
+                [0.9576941, -0.01100871, -0.28757745, 0.0, 0.28757563, -0.0017836094, 0.95775646, 0.0, -0.011056542, -0.99993795, 0.0014576316, 0.0, 15.178759, -8.692137, 2.7655969, 1.0],
+                [0.03985119, 0.26355541, -0.01147461], [0.02430344, 0.26634169, -0.00680113]),
+        ] {
+            ground.move_body(1292, m);
+            let pos=Vec3::from_array(pre);
+            for (r, expected) in [(0.4, small), (0.5, standard)] {
+                let hit=ground.prop_start_contact(1292, pos, r)?;
+                if r==0.5 {
+                    let h=hit.context("default Move missing contact")?;
+                    assert_eq!((h.support.unwrap().entity,h.ball,h.pat),(1292,usize::from(tick<=25000),0x13));
+                }
+                let diff=hit.map_or(Vec3::ZERO, |h| h.displacement)-Vec3::from_array(expected);
+                if diff.length() > 0.0001 {
+                    failures.push(format!("{tick} {r} {hit:?} expected={expected:?} error={diff:?}"));
+                }
+            }
+            ground.enable_character_collision(1292, false);
+            assert!(ground.prop_start_contact(1292, pos, 0.5)?.is_none());
+            ground.enable_character_collision(1292, true);
+        }
+        assert!(failures.is_empty(), "{}",failures.join("\n"));
+        Ok(())
+    }
+
+    #[cfg(feature = "runtime")]
+    #[test]
+    #[ignore = "requires local BCAS20097 01.00 via UNCHARTED2_ROOT"]
     fn installed_braced_corner_sweeps_on_moving_car() -> Result<()> {
         use glam::{Mat4, Vec3};
         let actors = installed_archive("wreck-corner", "actor27.psarc")?;
@@ -17926,6 +22588,104 @@ mod tests {
         // A new streaming scheme may enable the already-resident level in place.
         stage.script_disabled_levels.remove(&b);
         assert!(stage.level_spawned(b));
+    }
+
+    #[cfg(feature="runtime")]
+    #[test]
+    #[ignore = "requires installed BCAS20097 via UNCHARTED2_ROOT"]
+    fn installed_boxcar_door_facing_gate_controls_the_retail_prompt() -> Result<()> {
+        // Actual +16F28 lambda, no synthetic HUD request. The neutral pad
+        // leaves the following kick action in the region's process untouched.
+        let data = installed_archive("boxcar-facing-dc", "dc1.psarc")?;
+        let files = installed_archive("boxcar-facing-level", "pak22.psarc")?;
+        let pack = crate::mesh::Loaded::read(
+            files.open("train-wreck-a-fg-ingame10.pak")?.as_ref(), PACKAGE_LIMIT)?;
+        let mut stage = Stage::default();
+        let id = sid("pos-flaming-boxcar-door-1");
+        for i in pack.directory.items.iter().filter(|i| i.kind == "SPAWNER_GROUP") {
+            for s in scene::spawner_records(&pack, i.payload_offset as usize)? {
+                if sid(&s.name) == id {
+                    stage.spawners.insert(id, s);
+                }
+            }
+        }
+        let at = stage.spawners.get(&id).context("door marker")?.position;
+        let mut rt = crate::ss::Runtime::new(crate::dc::Dc::default());
+        rt.dc.load(sid("script-funcs"), &read_all(data.open("script-funcs.bin")?.as_ref(), PACKAGE_LIMIT)?)?;
+        let base = rt.dc.load(sid("ss-train-wreck"), &read_all(
+            data.open("ss-train-wreck.bin")?.as_ref(), PACKAGE_LIMIT)?)?.base;
+        for (z, yaw, visible) in [(-1.,0.,true), (1.,0.,false), (0.,0.,true), (0.,180.,false)] {
+            stage.hud_active.clear();
+            let q = glam::Quat::from_rotation_y(f32::to_radians(yaw));
+            stage.player_locator = Some(([at[0], at[1] + 1., at[2] + z], q.to_array()));
+            rt.run_lambda(&mut stage, base + 0x16f28, &[])?;
+            assert_eq!(stage.hud_active.contains_key(&0x6aa81a8a), visible, "{z} {yaw}");
+        }
+        Ok(())
+    }
+
+    #[cfg(feature="runtime")]
+    #[test]
+    #[ignore = "requires installed BCAS20097 via UNCHARTED2_ROOT"]
+    fn installed_boxcar_tutorial_is_a_nonmodal_profile_gated_card() -> Result<()> {
+        let dc = installed_archive("boxcar-card-dc", "dc1.psarc")?;
+        let text = installed_archive("boxcar-card-text", "text1.psarc")?;
+        let mut stage = Stage::default();
+        stage.registered_messages.defs = crate::hud::message_defs(&read_all(
+            dc.open("message.bin")?.as_ref(), PACKAGE_LIMIT)?)?;
+        let mut state = crate::dc::Dc::default();
+        state.load(sid("script-funcs"), &read_all(dc.open("script-funcs.bin")?.as_ref(), PACKAGE_LIMIT)?)?;
+        let mut rt = crate::ss::Runtime::new(state);
+        let id = 0x96AE1001;
+        let key = 0xA5E60736;
+        for lang in ["2.common", "11.common", "16.common"] {
+            let bytes = read_all(text.open(lang)?.as_ref(), PACKAGE_LIMIT)?;
+            let table = crate::Strings::parse(&bytes)?;
+            let line = table.get(key).expect("registered tutorial localization");
+            assert!(line.contains("|L1|") && line.contains("|R1|"), "{lang}");
+        }
+        let ids: Vec<_> = stage.registered_messages.defs.keys().copied().collect();
+        let mut timed = Vec::new();
+        for candidate in ids {
+            let reg = &mut stage.registered_messages;
+            reg.clear();
+            if reg.show_overlay(candidate, 0, 0.) && reg.visible_overlay(0., false, 2).is_none()
+                && reg.visible_overlay(1199./300., true, 2).is_some()
+                && reg.visible_overlay(4., true, 2).is_none() {
+                timed.push(candidate);
+            }
+        }
+        assert_eq!(timed.len(), 22);
+        assert!(timed.contains(&id));
+        stage.registered_messages.clear();
+        stage.now = 12.;
+        // ss-train-wreck +127F8. D46D4 consumes only id, override and element.
+        rt.call_for_test(&mut stage, "spawn-message", &[id, 0, 0, 0xffff])?;
+        let reg = &mut stage.registered_messages;
+        assert_eq!(reg.visible(12.), None);
+        assert!(!reg.step(12.1, crate::pad::SQUARE | crate::pad::CIRCLE));
+        assert_eq!(reg.visible_overlay(12., true, 2), Some((key, 0)));
+        assert_eq!(reg.visible_overlay(12. + 1./300., true, 2), Some((key, 3)));
+        assert_eq!(reg.visible_overlay(12. + 37./300., true, 2), Some((key, 125)));
+        assert_eq!(reg.visible_overlay(12. + 74./300., true, 2), Some((key, 251)));
+        assert_eq!(reg.visible_overlay(12.25, true, 2), Some((key, 255)));
+        assert_eq!(reg.visible_overlay(13., true, 4), None);
+        assert_eq!(reg.visible_overlay(14., false, 2), None);
+        assert_eq!(reg.visible_overlay(12. + 1199./300., true, 2), Some((key, 255)));
+        assert_eq!(reg.visible_overlay(16., true, 2), None);
+        assert_eq!(reg.visible_overlay(16.1, true, 2), None);
+        // Newer gated row suppresses an older one until hidden/retired.
+        assert!(reg.show_overlay(0x9625748A, 0, 17.));
+        assert_eq!(reg.visible_overlay(17.25, true, 2), Some((0xC514BF32, 255)));
+        assert!(reg.show_overlay(id, 0x59396E27, 17.25));
+        assert_eq!(reg.visible_overlay(17.5, false, 2), Some((0xC514BF32, 255)));
+        assert_eq!(reg.visible_overlay(17.5, true, 2), Some((0x59396E27, 0)));
+        assert_eq!(reg.visible_overlay(17.75, true, 2), Some((0x59396E27, 255)));
+        assert_eq!(reg.visible_overlay(21.25, true, 2), Some((0xC514BF32, 255)));
+        stage.now = 22.;
+        rt.call_for_test(&mut stage, "despawn-message", &[0x9625748A])?;
+        assert_eq!(stage.registered_messages.visible_overlay(22., true, 2), None);
+        Ok(())
     }
 
     #[cfg(feature="runtime")]
@@ -18325,6 +23085,28 @@ mod tests {
     }
 
     #[test]
+    fn ground_ledge_flight_tracks_both_frames_and_strict_expiry() {
+        use glam::{Mat4, Vec3};
+        let start = Vec3::new(3., -2., 1.);
+        let target = Vec3::new(4., -1., 1.4);
+        let initial = Mat4::from_translation(Vec3::new(2., 2., -1.));
+        let flight = GroundLedgeFlight::begin(300, start, Some(initial), target);
+        assert_eq!(flight.duration, 0.25);
+        for k in [0, 5, 10, 14, 19, 24, 29, 34, 38, 43, 48, 53, 58, 62, 67, 72, 75, 77] {
+            let dx = Vec3::X * (0.025 * k as f32);
+            let end = target - Vec3::Y * (0.015 * k as f32);
+            let sample = flight.sample(300+k, Some(Mat4::from_translation(dx)*initial), end);
+            let phase = (k as f32 / 75.).min(1.);
+            assert_eq!(sample.finished, k > 75);
+            assert!((sample.phase - phase).abs() < 1e-6);
+            assert!(sample.position.distance((start+dx).lerp(end,phase)) < 1e-5);
+        }
+        for (end, duration) in [(Vec3::new(3., 0.9, 0.2), 3f32.hypot(0.2) / 8.9), (-2. * Vec3::Y, 0.4)] {
+            assert!((GroundLedgeFlight::begin(300, Vec3::ZERO, None, end).duration - duration).abs() < 1e-6);
+        }
+    }
+
+    #[test]
     fn ground_ledge_launch_needs_a_clear_authored_edge_in_the_input_cone() {
         use glam::{Mat4,Vec3,Quat};
         use crate::collision::{Edge,Triangle};
@@ -18341,8 +23123,10 @@ mod tests {
         let valid=g(edge,&[]);
         let a=query(&valid,Vec3::Z).expect("grounded, forward, 1.3m away and 2.3m above");
         assert_eq!((a.grip.body,a.grip.edge,a.state),(Some(42),0,"run-climb-ledge-grab-close"));
-        assert!(a.root(&edge,&clips).unwrap().distance(Vec3::ZERO)<1e-5);
-        let at=(GroundLedgeAction{elapsed:a.total,..a}).root(&edge,&clips).unwrap();
+        assert!(a.launch_root(&clips).unwrap().distance(Vec3::ZERO)<1e-5);
+        let start = (GroundLedgeAction { elapsed: 1., ..a }).launch_root(&clips).unwrap();
+        let flight = GroundLedgeFlight::begin(300, start, None, a.target(&edge));
+        let at = flight.sample(376, None, a.target(&edge)).position;
         assert!(at.distance(edge_frame(&edge,a.grip.s).transform_point3(-HANG_REACH))<1e-5);
         assert!(query(&valid,Vec3::NEG_Z).is_none() && query(&valid,Vec3::X).is_none());
         assert!(query(&g(Edge{flags:0,..edge},&[]),Vec3::Z).is_none());
@@ -18387,6 +23171,15 @@ mod tests {
         rt.select_task(task)?;
         let seat=sid("car-b-seat-c-1");
         stage.visible.extend([seat,sid("train-wreck-car-b-1")]);
+        let levels = installed_archive("seat-contact-clock", "pak22.psarc")?;
+        let area = crate::mesh::Loaded::read(levels.open("train-wreck-climb-fg-ingame10.pak")?.as_ref(), PACKAGE_LIMIT)?;
+        for group in area.directory.items.iter().filter(|i| i.kind == "SPAWNER_GROUP") {
+            for s in scene::spawner_records(&area, group.payload_offset as usize)? {
+                if sid(&s.name) == seat { stage.spawners.insert(seat, s); }
+            }
+        }
+        stage.entities.insert(seat, vec![1]);
+        stage.poses.insert(seat, glam::Mat4::IDENTITY);
         let proc=rt.spawn(seat,0x2ee5_1d42,Some(seat))?;
         assert!(!rt.post_hold_acquired(seat)?,"an uninitialized seat is not yet listening");
         for tick in 0..10 {stage.now=1.+f64::from(tick)/60.; rt.tick(&mut stage)?;}
@@ -18396,6 +23189,23 @@ mod tests {
         for tick in 10..18 {stage.now=1.+f64::from(tick)/60.; rt.tick(&mut stage)?;}
         assert_eq!(rt.state_name(proc),Some(0xa310_cf01));
         assert!(!rt.post_hold_acquired(seat)?,"the running one-shot does not resubscribe");
+        // +25FB8 waits 0.25 s after the acquired hold before +26000
+        // signals 12E92985. Merely entering the state is not playback.
+        for tick in 18..25 { stage.now = 1. + f64::from(tick)/60.; rt.tick(&mut stage)?; }
+        assert!(!stage.animations.contains_key(&seat));
+        for tick in 25..28 { stage.now = 1. + f64::from(tick)/60.; rt.tick(&mut stage)?; }
+        // This is the actual ss-train-wreck wait-animate at +26060, not a
+        // constructed argument list. The 11-key 10Hz seat occupies 1/1.5 s.
+        let a = stage.animations.get_mut(&seat).context("seat wait-animate")?;
+        assert_eq!(a.clip, sid("bench-c-slide"));
+        assert!(a.options.waited);
+        assert_eq!(a.speed, 1.5);
+        let start = stage.now;
+        a.begin_playback(start, 1.);
+        stage.now = start + 0.656;
+        assert!(!stage.animation_wait_complete(seat));
+        stage.now = start + 0.672;
+        assert!(stage.animation_wait_complete(seat));
         Ok(())
     }
 
@@ -18658,6 +23468,52 @@ mod tests {
     }
 
     #[test]
+    fn health_parameters_replay_authored_write_and_component_veto() -> Result<()> {
+        // tools/replay_nd_health_parameters.py: train-wreck +12838, plus
+        // distinct slot and sub-tick delay controls in the original native.
+        let mut stage = Stage {
+            player_locator: Some(([0.; 3], glam::Quat::IDENTITY.to_array())),
+            ..Default::default()
+        };
+        let who = sid("ai-propane-guy-1");
+        stage.declare_npc(who);
+        stage.visible.insert(who);
+        stage.poses.insert(who, glam::Mat4::IDENTITY);
+        stage.sync_agents();
+        let mut rt = Runtime::new(Dc::default());
+        stage.advance_time(3., 1.);
+        rt.call_for_test(&mut stage, "npc-set-can-die", &[who, 0])?;
+        let one = 1f32.to_bits();
+        assert_eq!(rt.call_for_test(&mut stage, "set-health-parameters", &[who, one, one, 15000, 15000])?, 0);
+        let a = stage.agents.get_mut(who).unwrap();
+        assert_eq!((a.hit_points, a.max_hit_points, a.can_die), (15000., 15000., false));
+        a.damage_points(15020.);
+        for (tick, hp) in [(900, 1), (1200, 1), (1499, 1), (1500, 2), (2400, 5)] {
+            stage.advance_time(tick as f64 / 300., 1.);
+            assert_eq!(stage.agents.get(who).unwrap().hit_points, hp as f32);
+            let ratio = rt.call_for_test(&mut stage, "get-object-health", &[who])?;
+            assert_eq!(f32::from_bits(ratio), hp as f32 / 15000.);
+        }
+        rt.call_for_test(&mut stage, "set-health-parameters", &[who, 0.126f32.to_bits(), 5f32.to_bits(), 100, 30])?;
+        assert_eq!(stage.agents.get(who).unwrap().hit_points, 30.);
+        let neg = (-1f32).to_bits();
+        rt.call_for_test(&mut stage, "set-health-parameters", &[who, neg, neg, 1000, 10000])?;
+        assert_eq!(f32::from_bits(rt.call_for_test(&mut stage, "get-object-health", &[who])?), 10.);
+        rt.call_for_test(&mut stage, "npc-set-can-die", &[who, 1])?;
+        let a = stage.agents.get_mut(who).unwrap();
+        a.damage_points(10001.);
+        assert_eq!(a.hit_points, 0.);
+        // ss-ice-cave +16AE4: the recipient is player, not an NPC.
+        let hero = sid("player");
+        rt.call_for_test(&mut stage, "set-health-parameters", &[hero, 0, 100f32.to_bits(), 100, 30])?;
+        assert_eq!(rt.call_for_test(&mut stage, "get-player-health", &[])?, 30);
+        stage.advance_time(8.5, 1.);
+        assert_eq!(rt.call_for_test(&mut stage, "get-player-health", &[])?, 80);
+        assert_eq!(stage.agents.get(who).unwrap().hit_points, 0.);
+        Ok(())
+    }
+
+    #[test]
     fn player_health_natives_share_live_points_and_report_distinct_units() -> Result<()> {
         let mut stage = Stage::default();
         let mut rt = Runtime::new(Dc::default());
@@ -18906,6 +23762,70 @@ mod tests {
             assert!(turn.predicted.frame(&g).unwrap().abs_diff_eq(owner * prediction, 1e-6));
             assert!(turn.receiver.frame(&g).unwrap().abs_diff_eq(owner * f, 1e-6));
             assert_eq!(turn.source.frame(&g), Some(Mat4::IDENTITY));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn linked_inside_corner_does_not_bridge_unlinked_edges_or_clear_obstacles() -> Result<()> {
+        use crate::{collision::{Edge, Triangle, EDGE_CAN_HANG}, player::LedgeSupport::*};
+        use glam::Vec3;
+        let mut ground = Ground::default();
+        let lip = |p0, p1, n1, prev, next| Edge { p0, p1, n0: Vec3::Y, n1, prev, next, flags: EDGE_CAN_HANG };
+        let heel = Vec3::new(-0.26, 0., 0.26);
+        let a = lip(Vec3::ZERO, Vec3::X, Vec3::Z, Some(1), None);
+        let b = lip(heel + Vec3::Z, heel, Vec3::X, None, Some(0));
+        let g = Grip { body: None, edge: 0, s: 0.101664856 };
+        let turn = |ground: &Ground, g| linked_inside_corner(ground, g, -1., Some(Hanging));
+        ground.add_edges(&[a, b]);
+        let (to, id) = turn(&ground, g)?.unwrap();
+        assert_eq!((to.edge, id), (1, 0x021d_142b));
+        assert!((to.s - 0.7).abs() < 1e-5);
+        assert!(turn(&ground, Grip { s: 0.5, ..g })?.is_none());
+        assert!(linked_inside_corner(&ground, g, -1., Some(Ladder))?.is_none());
+        for other in [Edge { next: None, ..b }, Edge { flags: 0, ..b },
+            Edge { p0: b.p0 - Vec3::X, p1: b.p1 - Vec3::X, ..b }] {
+            let mut separate = Ground::default();
+            separate.add_edges(&[a, other]);
+            assert!(turn(&separate, g)?.is_none());
+        }
+        // Close floor in the receiving clearance cast (5A75C4).
+        ground.add_body_collision(1, &[Triangle {
+            vertices: [Vec3::new(-4., -1., -4.), Vec3::new(0., -1., 4.), Vec3::new(4., -1., -4.)], pat: 0,
+        }], &[], glam::Mat4::IDENTITY.to_cols_array(), true);
+        assert!(turn(&ground, g)?.is_none());
+        Ok(())
+    }
+
+    #[cfg(feature = "runtime")]
+    #[test]
+    #[ignore = "requires installed Uncharted 2 disc"]
+    fn installed_museum_linked_inside_corner() -> Result<()> {
+        use crate::player::LedgeSupport::*;
+        let level = installed_archive("museum-inside-corner", "pak22.psarc")?;
+        let mut ground = Ground::default();
+        for name in ["museum-courtyard-1-ingame10.pak", "museum-courtyard-1.pak"] {
+            let pack = crate::mesh::Loaded::read(level.open(name)?.as_ref(), PACKAGE_LIMIT)?;
+            let obj = crate::collision::level_object(&pack)?;
+            ground.add_feature_db(&obj.features);
+            ground.add_collision(&obj.triangles);
+        }
+        ground.prepare();
+        // 5A75EC event payloads in replay_nd_museum_corner.py.
+        for (i, next, sign) in [(922, 927, -1.), (927, 922, 1.), (926, 924, -1.), (924, 926, 1.)] {
+            let e = ground.edge(None, i).unwrap();
+            let g = Grip { body: None, edge: i, s: if sign < 0. { 0.101664856 } else { e.p0.distance(e.p1) - 0.101664856 } };
+            let support = grip_support(&ground, &e, g.s, false)?;
+            let (to, request) = linked_inside_corner(&ground, g, sign, Some(support))?
+                .ok_or_else(|| anyhow::anyhow!("blocked {i} → {next} {support:?}"))?;
+            assert_eq!(to.edge, next);
+            assert_eq!(request, if sign < 0. { 0x021d_142b } else { 0x7dd2_73cc });
+            let receiver = ground.edge(None, next).unwrap();
+            let length = receiver.p0.distance(receiver.p1);
+            let inset = if sign < 0. { length - to.s } else { to.s };
+            let expected: f32 = if support == Hanging { 0.3 } else { 0.5 };
+            assert!((inset - expected.min(length - 0.1)).abs() < 1e-5);
+            eprintln!("museum corner {i} → {next} {support:?} s={:.6}", to.s);
         }
         Ok(())
     }
@@ -19202,7 +24122,7 @@ mod tests {
         let table = crate::anim_state::parse_loaded(&graph.dc)?;
         let mut wanted = HashSet::new();
         let mut mirrored = HashSet::new();
-        for name in crate::player::STATES.iter().filter(|s| s.contains("wall-rope") || s.contains("free-rope") || s.contains("stiff-vine") || s.contains("overhead-swing") || s.starts_with("climb-out-90-") || s.starts_with("climb-up-") || s.starts_with("climb-down-") || s.starts_with("ledge-shimmy-") || s.starts_with("ledge-climb-up") || matches!(**s, "fall-land-hard-run" | "run" | "ledge-grab" | "ledge-jump-begin" | "ledge-jump-mid" | "ledge-jump-end" | "jump-in-place" | "jump-in-place-land" | "idle")) {
+        for name in crate::player::STATES.iter().filter(|s| crate::player::ground_ledge_state(s) || **s == "ledge-grab-climb" || s.contains("wall-rope") || s.contains("free-rope") || s.contains("stiff-vine") || s.contains("overhead-swing") || s.starts_with("climb-out-90-") || s.starts_with("climb-up-") || s.starts_with("climb-down-") || s.starts_with("ledge-shimmy-") || s.starts_with("ledge-climb-up") || s.starts_with("climb-onto-1-75m^") || matches!(**s, "fall-grab-edge" | "fall-land-hard-run" | "run" | "ledge-grab" | "ledge-jump-begin" | "ledge-jump-mid" | "ledge-jump-end" | "jump-in-place" | "jump-in-place-land" | "idle")) {
             let state = table.get(sid(name)).context("missing native rope state")?;
             wanted.extend(graph.clips(state.tree));
             if state.mirror != 0 {
@@ -19220,6 +24140,89 @@ mod tests {
         let clips = clip_infos(&decoded);
         let mut control = Controller::new(&table, 0.);
         let frame = Frame { seconds: 1./60., weapon: 1, ..Frame::default() };
+        // Original 2E7FC8 over loaded launch→midjump nodes. 16 ms and
+        // 60 Hz enter on the pre-tick gate; 30 Hz runs off the end first.
+        for (state, clip, target, incoming, ticks) in [
+            ("idle-climb-ledge-grab", "idle^jump-onto-1m", "climb-ledge-grab-mid-jump", "jump-onto-1m", [14, 13, 6]),
+            ("run-climb-ledge-grab", "run^jump-onto-1m", "climb-ledge-grab-mid-jump", "jump-onto-1m", [10, 9, 4]),
+            ("idle-climb-ledge-grab-close", "idle^jump-onto-1m-close", "climb-ledge-grab-mid-jump-close", "jump-onto-1m-close", [14, 13, 6]),
+            ("run-climb-ledge-grab-close", "run^jump-onto-1m-close", "climb-ledge-grab-mid-jump-close", "jump-onto-1m-close", [10, 9, 4]),
+        ] {
+            let period = clips[&sid(clip)].phase_period();
+            let incoming = format!("{incoming}{}", crate::anim::MIRROR_SUFFIX);
+            for ((seconds, pre), tick) in [(0.016, true), (1./60., true), (1./30., false)].into_iter().zip(ticks) {
+                let mut ctl = Controller::new(&table, 0.);
+                let base = Frame { seconds, movement: graph.movement_index(sid("walk-hurt")).unwrap(),
+                    grounded: true, ..Frame::default() };
+                ctl.step(&mut graph, &table, &clips, &base)?;
+                for k in 0i32..=tick + 6 {
+                    let phase = (k - tick).max(0) as f32 / 16.;
+                    let f = Frame { jump: k == 0, ground_ledge: (k == 0).then_some((state, 0.)),
+                        ground_ledge_valid: k > 0, ground_ledge_phase: (k > 0).then_some(phase),
+                        grounded: k == 0, ..base.clone() };
+                    let step = ctl.step(&mut graph, &table, &clips, &f)?;
+                    if k < tick {
+                        assert_eq!(ctl.name(&table), state, "{state} {seconds} {k}");
+                        let l = step.layers.iter().find(|l| l.clip == clip).unwrap();
+                        assert!((l.time - seconds * (k + 1) as f32).abs() < 1e-5);
+                        if k == 0 { assert!((l.weight - seconds / 0.15).abs() < 1e-5); }
+                    } else {
+                        assert_eq!(ctl.name(&table), target, "{state} {seconds} {k}");
+                        let t = ((k - tick + i32::from(pre)) as f32 * seconds / 0.1).min(1.);
+                        let expected = t * t * (3. - 2. * t);
+                        let l = step.layers.iter().find(|l| l.clip == incoming);
+                        assert!((l.map_or(0., |l| l.weight) - expected).abs() < 1e-5, "{state} {seconds} {k} {l:?}");
+                        assert!((ctl.anim.machine.time - phase * 0.2).abs() < 1e-5);
+                        if expected < 1. {
+                            let prev = step.layers.iter().find(|l| l.clip == clip).unwrap();
+                            assert!(!prev.looping && (prev.time - period).abs() < 1e-5);
+                        }
+                    }
+                }
+            }
+        }
+        // BCAS20097 6F1DF8 / 6CFC70 / 2D6408. Same nominal AP for
+        // both approaches, support-dependent first pose. The two clocks
+        // and initial positions come from replay_nd_ground_ledge_catch.
+        for state in ["climb-ledge-grab-mid-jump", "climb-ledge-grab-mid-jump-close"] {
+            use crate::player::LedgeSupport::{Braced, Hanging};
+            for (support, receive, expected) in [
+                (Hanging, "jump-up-2-75m^ledge-hang", [(-1.7510777, -0.17231897), (-1.7552159, -0.17642394)]),
+                (Braced, "jump-up-2-75m-hurt", [(-1.7486371, -0.15639997), (-1.7434033, -0.13137597)]),
+            ] {
+                let mut ctl = Controller::new(&table, 0.);
+                let air = Frame { seconds: 0.016, movement: graph.movement_index(sid("walk-hurt")).unwrap(),
+                    ground_ledge_valid: true, ..Frame::default() };
+                let mut root = Controller::ground_ledge_catch_root(&mut graph, &table, &clips, &air)?.unwrap();
+                assert!(root.distance(Vec3::new(0., -1.75, -0.17)) < 1e-5, "{root:?}");
+                ctl.anim.machine.force(sid(state), 0.);
+                for k in [0,5,10,14,19,24,29,34,38,43,48,53,58,62,67,72] {
+                    let phase = k as f32 / 75.;
+                    let f = Frame { ground_ledge_phase: Some(phase), ..air.clone() };
+                    ctl.step(&mut graph, &table, &clips, &f)?;
+                    assert!((ctl.anim.machine.time - phase * 0.2).abs() < 1e-5, "{state} {k}");
+                }
+                assert_eq!(ctl.name(&table), state);
+                let catch = Frame { ledge_support: Some(support), ground_ledge_finished: true,
+                    ground_ledge_phase: Some(1.), ..air };
+                for tick in 1..=20 {
+                    let step = ctl.step(&mut graph, &table, &clips, &catch)?;
+                    assert_eq!(step.mode, Mode::Hang);
+                    let leaf = step.layers.iter().find(|l| l.clip == receive).context("missing installed catch")?;
+                    assert!((leaf.weight - (0.016 * tick as f32 / 0.30).min(1.)).abs() < 1e-5);
+                    assert_eq!(step.layers.iter().any(|l| l.clip.starts_with("jump-onto-1m") && !l.looping), tick < 19);
+                    for previous in step.layers.iter().filter(|l| l.clip.starts_with("jump-onto-1m")) {
+                        assert!((previous.time - 0.192).abs() < 1e-5, "{state} {tick} {previous:?}");
+                    }
+                    let (target, weight) = ctl.anim.ground_catch_motion(&clips).context("targeted approach")?;
+                    assert!((weight - (0.016 * tick as f32 / 0.20).min(1.)).abs() < 1e-5);
+                    root = root.lerp(target, weight);
+                    if let Some(&(y, z)) = expected.get(tick - 1) {
+                        assert!(root.distance(Vec3::new(0., y, z)) < 1e-5, "{receive} {tick} {root:?}");
+                    }
+                }
+            }
+        }
         // The adapter drops the physical hold whenever the resulting mode
         // isn't Rope. Check also the automatic change inside Animator::present.
         let mut free = Controller::new(&table, 0.);
@@ -19301,6 +24304,33 @@ mod tests {
                     assert_eq!(r.clip, name);
                 }
                 assert_eq!(pull.name(&table), "ledge-climb-up-2");
+                // Advance normally through the last knee key. Check
+                // the original common-frame solve, not just the pose.
+                let (heading, target, samples) = if support == Hanging {
+                    (Some(0.), "climb-onto-1-75m^run",
+                        [(0.00396136, 0.15351644), (0.01372170, 0.14012624)])
+                } else {
+                    (None, "climb-onto-1-75m^idle",
+                        [(0.01209002, 0.14005473), (0.02671658, 0.11524270)])
+                };
+                let exit = Frame { heading, ..free.clone() };
+                let mut checked = 0;
+                for _ in 0..128 {
+                    let step = pull.step(&mut graph, &table, &clips, &exit)?;
+                    if pull.name(&table) == "ledge-climb-up-2" { continue; }
+                    assert_eq!(pull.name(&table), target);
+                    let machine = &pull.anim.machine;
+                    let at = crate::player::bar_grip_target(machine, &clips, &step.layers)
+                        .with_context(|| format!("knee → {target}: {:?}", step.layers))?;
+                    let (x, z) = samples[checked];
+                    assert!(at.distance(Vec3::new(x, 0., z)) < 0.00001, "{target} {checked} {at:?}");
+                    let mut unrelated = machine.clone();
+                    unrelated.previous = None;
+                    assert!(crate::player::bar_grip_target(&unrelated, &clips, &step.layers).is_none());
+                    checked += 1;
+                    if checked == samples.len() { break; }
+                }
+                assert_eq!(checked, samples.len(), "{target}");
             }
             let mut ladder = Controller::new(&table, 0.);
             ladder.hang(0.);
@@ -19642,6 +24672,41 @@ mod tests {
             assert!(!out.layers.iter().any(|l| l.clip == "ledge-grab-idle-hurt"));
             for _ in 0..13 { out = probe.step(&mut graph, &table, &clips, &stick)?; }
             assert_eq!(tail(&out), 0.);
+        }
+        // BCAS20097 +97B8 → +67FF8. The host catch receiver is
+        // supplied here, not selected by a BasicJump simulation. Retain
+        // the outgoing action frame through idle and an interruption
+        // by +68680, as in tools/replay_nd_falling_grip.py.
+        for interrupted in [false, true] {
+            let mut probe = Controller::new(&table, 0.);
+            probe.anim.machine.force(sid("fall-grab-edge"), 0.);
+            let wait = Frame { seconds: 0.016, ledge_support: Some(crate::player::LedgeSupport::Hanging), ..hurt.clone() };
+            for i in 1..=126 {
+                probe.step(&mut graph, &table, &clips, &wait)?;
+                if probe.anim.machine.state == sid("ledge-grab") {
+                    assert!((125..=126).contains(&i), "fall clock: {i}");
+                    break;
+                }
+            }
+            assert_eq!(probe.anim.machine.state, sid("ledge-grab"));
+            let mut f = wait;
+            if interrupted {
+                f.shimmy_input = Some(crate::player::ShimmyInput { axis: 1., left: 2., right: 2. });
+            }
+            for i in 1..=6 {
+                let out = probe.step(&mut graph, &table, &clips, &f)?;
+                let point = crate::player::bar_grip_target(&probe.anim.machine, &clips, &out.layers)
+                    .context("bound falling catch AP")?;
+                let expected = match (interrupted, i) {
+                    (false, 1) => (0.0426947, -1.4309171),
+                    (false, 6) => (0.0387473, -1.4624320),
+                    (true, 1) => (0.0433335, -1.4443728),
+                    (true, 6) => (0.0281595, -1.8106083),
+                    _ => continue,
+                };
+                assert!(point.distance(Vec3::new(expected.0, expected.1, -0.5)) < 1e-5,
+                    "fall exit interrupted={interrupted} tick={i}: {point:?} {:?}", out.layers);
+            }
         }
         // +2100C/211A4, 2E4318 -> 59CD5C and 2D5C80. Both
         // strengths must share one normalized clock on a free hang.
@@ -20452,6 +25517,84 @@ mod tests {
     #[cfg(feature = "runtime")]
     #[test]
     #[ignore = "requires local BCAS20097 01.00 via UNCHARTED2_ROOT"]
+    fn installed_task_activity_matches_retail_predicates_and_cross_chapter_join() -> Result<()> {
+        use crate::task::Activation;
+        let modules = installed_archive("live-task-edges", "dc1.psarc")?;
+        let mut stage = Stage::default();
+        let mut game = crate::game::Game::boot(&modules, &mut stage)?;
+        let rt = &mut game.rt;
+        let mut cases = 0;
+        for (child, parents) in [
+            ("train-wreck-bench-climb", &["train-wreck-climb", "load-tw-a-high"][..]),
+            ("movie-wrk-find-dagger", &["train-wreck-boxcar-2"]),
+            ("museum-courtyard-1-lower-balcony-ai", &["museum-courtyard-1-start-ai"]),
+            ("museum-courtyard-2-start", &["museum-courtyard-1-gate-ai", "museum-courtyard-1-gate-sentry"]),
+            ("museum-start", &["train-wreck-weather", "movie-wrk-find-dagger"]),
+        ] {
+            let lookup = |key: &str| -> Result<_> {
+                // The later return to the train has a distinct weather record.
+                // The join into museum reads the first visit, not the first hash match.
+                let chapter = if key.starts_with("museum-") { "museum" } else { "train-wreck-first" };
+                let pos = rt.inner.tasks.find_in_node(sid(chapter), sid(key)).context("missing original task")?;
+                let address = rt.inner.tasks.nodes[pos.0].subnodes[pos.1].address;
+                Ok((pos, address, rt.dc.mem.u32(address + 0x1c)?))
+            };
+            let (at, address, record) = lookup(child)?;
+            let incoming = parents.iter().map(|k| lookup(k).map(|x| x.2)).collect::<Result<Vec<_>>>()?;
+            for status in 0..=3 {
+                rt.dc.mem.write_u32(record, status)?;
+                for mask in 0..1u32 << (2 * incoming.len()) {
+                    let mut ready = true;
+                    for (i, &p) in incoming.iter().enumerate() {
+                        let value = (mask >> (2 * i)) & 3;
+                        rt.dc.mem.write_u32(p, value)?;
+                        ready &= value == 3;
+                    }
+                    let eligible = status < 2 && ready;
+                    let active = status == 2 || eligible;
+                    assert_eq!(rt.inner.tasks.activation(&rt.dc, at)? == Activation::Eligible, eligible, "{child} {status}/{mask}");
+                    assert_eq!(rt.call_for_test(&mut stage, "task-subnode-active?", &[address])?, u32::from(active), "{child} {status}/{mask}");
+                    cases += 1;
+                }
+            }
+        }
+        assert_eq!(cases, 224);
+        Ok(())
+    }
+
+    #[cfg(feature = "runtime")]
+    #[test]
+    #[ignore = "requires local BCAS20097 01.00 via UNCHARTED2_ROOT"]
+    fn installed_museum_resume_uses_end_callbacks_before_starting_eligible_arm() -> Result<()> {
+        // Original 7E15D8 including the real +3C callbacks, then 7E40B8:
+        // tools/replay_nd_museum_restore_arms.py. No active process is needed.
+        let modules = installed_archive("museum-resume-ends", "dc1.psarc")?;
+        let mut stage = Stage::default();
+        let mut game = crate::game::Game::boot(&modules, &mut stage)?;
+        let rt = &mut game.rt;
+        let prefix = "museum-courtyard-1-";
+        let find = |name: &str| rt.inner.tasks.find_in_node(sid("museum"), sid(&format!("{prefix}{name}"))).unwrap();
+        let arms = ["start-ai","lower-balcony-ai","upper-balcony-ai","gate-ai"].map(find);
+        let cases = [("start",0),("first-guard-dead",1),("lower-balcony",1),
+            ("traversal-to-upper-balcony",2),("upper-balcony",2),
+            ("pre-gate",3),("gate",3),("open-gate",4)].map(|(name,n)|(find(name),n));
+        let menu = rt.inner.tasks.find_in_node(sid("main-menu"),sid("menu")).context("menu")?;
+        for (at,n) in cases {
+            rt.select_task(menu)?;
+            rt.select_task(at)?;
+            assert_eq!(rt.active_side_arms(at), arms.get(n).copied().into_iter().collect::<Vec<_>>(), "{at:?}");
+            for (i,(node,sub)) in arms.into_iter().enumerate() {
+                let address=rt.inner.tasks.nodes[node].subnodes[sub].address;
+                let record=rt.dc.mem.u32(address+0x1c)?;
+                assert_eq!(rt.dc.mem.u32(record)?, if i<n {3} else if i==n {2} else {0}, "{at:?} arm {i}");
+            }
+        }
+        Ok(())
+    }
+
+    #[cfg(feature = "runtime")]
+    #[test]
+    #[ignore = "requires local BCAS20097 01.00 via UNCHARTED2_ROOT"]
     fn installed_museum_completed_side_task_starts_its_successor_without_restarting_the_old_arm() -> Result<()> {
         let modules = installed_archive("museum-side-chain", "dc1.psarc")?;
         let mut stage = Stage::default();
@@ -20654,7 +25797,7 @@ mod tests {
         let mut ground=Ground::default();
         ground.add_collision(&[crate::collision::Triangle { vertices:[vec3(-0.6,0.,1.8),vec3(0.6,0.,1.8),vec3(0.,3.5,1.8)],pat:0 }]);
         ground.prepare();
-        let mut p=Player { entity:None,position:[0.;3],yaw:0.,fall:0.,view_yaw:0.,view_pitch:0.,controls:true,blocked_buttons:0,anim:None,air_top:None,fall_state_seconds:0.,view_distance:4.,aiming:Some(true),aim_blend:1.,platform:None,grip:None,grip_turn:Default::default(),outside:None,settling:None,directed_grip_owner:None,swing_flight:None,ground_ledge:None,leap:None,pipe:None,regrab:0.,rope:None,wall_rope:None,transfer_from:None,wall_flight:None };
+        let mut p=Player { entity:None,position:[0.;3],yaw:0.,fall:0.,view_yaw:0.,view_pitch:0.,controls:true,blocked_buttons:0,anim:None,air_top:None,fall_state_seconds:0.,view_distance:4.,aiming:Some(true),aim_blend:1.,platform:None,level_stance:None,grip:None,grip_turn:Default::default(),outside:None,settling:None,directed_grip_owner:None,swing_flight:None,ground_ledge:None,leap:None,pipe:None,regrab:0.,rope:None,wall_rope:None,transfer_from:None,wall_flight:None };
         let config=crate::camera_settings::CameraSettings::default();
         let op=NaughtyDogVm::follow(&mut p,&ground,&config,0.016);
         let at=|k:&str|Vec3::from_array(std::array::from_fn(|i|op["camera"][k][i].as_f64().unwrap() as f32));
@@ -20724,6 +25867,106 @@ mod tests {
         rt.call_for_test(&mut stage, "kill-all-dropped-weapons", &[])?;
         assert_eq!(stage.visible, [sid("held"), sid("prop")].into_iter().collect());
         assert_eq!(rt.inner.procs.iter().filter(|p| p.dead).count(), 2);
+        Ok(())
+    }
+
+    #[test]
+    fn simple_actor_signed_rate_and_phase_transfer_match_the_original_receiver() -> Result<()> {
+        let mut rt = Runtime::new(Dc::default());
+        let mut stage = Stage::default();
+        let id = sid("train-wreck-car-b-1");
+        let shift = sid("shift-03-car-b");
+        let idle = sid("idle-04-car-b");
+        stage.entities.insert(id, vec![1]);
+        stage.spawners.insert(id, SpawnerRecord {
+            name: "train-wreck-car-b-1".into(), process_type: sid("SimpleActor"),
+            art_group: None, flags: 0, position: [0.; 3],
+            rotation: glam::Quat::IDENTITY.to_array(), parent: None, properties: vec![],
+        });
+        // BCAS20097 162BA8, 2DE078 and one 2DE550(16ms) on the two
+        // train-wreck-climb nodes, each with a ten-second key span.
+        for (initial, rate, result, done) in [
+            (0f32, -1.5f32, 0f32, true), (1., -1., 0.9984, false),
+            (0.0001, -1., 0., true), (1., 0., 1., false),
+            (0.5, 0., 0.5, false), (0.9999, 1.5, 1., true),
+        ] {
+            stage.now = 0.;
+            let args = [id, shift, 1, rate.to_bits(), 5, initial.to_bits()];
+            assert_eq!(rt.call_for_test(&mut stage, "animate", &args)?, 1);
+            let a = stage.animations.get_mut(&id).unwrap();
+            a.begin_playback(0., 10.);
+            let t = a.sample_time(a.elapsed(0.016), 10.).unwrap_or_else(|| a.end_key(10.));
+            assert!((t / 10. - result).abs() < 1e-6);
+            stage.now = 0.016;
+            assert_eq!(stage.animation_wait_complete(id), done);
+        }
+        for (previous, next, mode, expected) in [
+            (true, idle, 0, 0.16), (true, idle, 1, 0.72), (true, idle, 2, 0.28),
+            (true, shift, 2, 0.72), (false, idle, 1, 0.), (false, idle, 2, 1.),
+        ] {
+            stage.now = 0.;
+            stage.animations.clear();
+            if previous {
+                rt.call_for_test(&mut stage, "animate", &[id, shift, 5, 0.72f32.to_bits()])?;
+                let a = stage.animations.get_mut(&id).unwrap();
+                assert_eq!(a.speed, 1., "the prior request's speed must not persist");
+                a.begin_playback(0., 10.);
+            }
+            let args = [id, next, 5, 0.16f32.to_bits(), 6, mode, 2, 0.2f32.to_bits(), 1, (-1f32).to_bits()];
+            rt.call_for_test(&mut stage, "animate", &args)?;
+            let a = stage.animations.get_mut(&id).unwrap();
+            a.begin_playback(0., 10.);
+            assert!((a.base / 10. - expected).abs() < 1e-6);
+            if previous {
+                let t = a.sample_time(a.elapsed(0.016), 10.).unwrap();
+                assert!((t / 10. - (expected - 0.0016)).abs() < 1e-6);
+                assert!((a.blend(0.016, t, 10., false).0 - 0.08).abs() < 1e-6);
+            }
+        }
+        // A request for another controller must not inherit this contract.
+        stage.spawners.clear();
+        rt.call_for_test(&mut stage, "animate", &[id, idle, 1, (-1f32).to_bits(), 6, 2])?;
+        assert_eq!(stage.animations[&id].speed, 1.);
+        assert_eq!(stage.animations[&id].options.start_phase, 0.);
+        Ok(())
+    }
+
+    #[cfg(feature = "runtime")]
+    #[test]
+    #[ignore = "requires local BCAS20097 01.00 via UNCHARTED2_ROOT"]
+    fn installed_simple_actor_rates_match_four_original_ppu_samples() -> Result<()> {
+        let levels = installed_archive("simple-rate-level", "pak22.psarc")?;
+        let actors = installed_archive("simple-rate-actor", "actor27.psarc")?;
+        let mut rt = Runtime::new(Dc::default());
+        let mut stage = Stage::default();
+        // ss-train-wreck +26060/+1B20C, ss-museum +28490, ss-sham +1A73C.
+        // Controlled starting phase .5. The rates and assets are authored;
+        // normalized phase after 16ms came from the original PPU receiver.
+        for (level, name, pak, clip, rate, expected) in [
+            ("train-wreck-climb-fg", "car-b-seat-c-1", "wrk-passenger-car-seat-c", "bench-c-slide", 1.5f32, 0.524f32),
+            ("train-wreck-a-fg", "wrk-boxcar-explode-door-2", "anim-train-wreck-a", "soldier-propane-boxcar", 0.7, 0.51018184),
+            ("museum-courtyard-2", "c2-pigeon-1", "pigeon", "fly", 3., 0.66),
+            ("sham-bridge", "sham-bridge-arch-7", "sham-bridge-arch", "collapse-a", 0.75, 0.5008),
+        ] {
+            let area = crate::mesh::Loaded::read(levels.open(&format!("{level}-ingame10.pak"))?.as_ref(), PACKAGE_LIMIT)?;
+            let id = sid(name);
+            for group in area.directory.items.iter().filter(|i| i.kind == "SPAWNER_GROUP") {
+                for s in scene::spawner_records(&area, group.payload_offset as usize)? {
+                    if s.name == name { stage.spawners.insert(id, s); }
+                }
+            }
+            assert_eq!(stage.spawners[&id].process_type, sid("SimpleActor"), "{name}");
+            stage.entities.insert(id, vec![1]);
+            let bank = crate::mesh::Loaded::read(actors.open(&format!("{pak}.pak"))?.as_ref(), PACKAGE_LIMIT)?;
+            let item = bank.directory.items.iter().find(|i| i.kind == "ANIM" && i.name == clip).context("authored ANIM")?;
+            let d = crate::anim::duration(&bank, item.payload_offset as usize)?;
+            stage.now = 0.;
+            rt.call_for_test(&mut stage, "animate", &[id, sid(clip), 1, rate.to_bits(), 5, 0.5f32.to_bits()])?;
+            stage.animations.get_mut(&id).unwrap().begin_playback(0., d);
+            stage.now = 0.016;
+            let phase = stage.animation_phase(id).context("live phase")?;
+            assert!((phase - expected).abs() < 1e-6, "{name}: {phase} vs {expected}, duration {d}");
+        }
         Ok(())
     }
 

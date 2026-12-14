@@ -323,7 +323,7 @@ impl Ctx<'_> {
                     return ok(0);
                 }
                 let receiver = if a[1] == sid("self") { self.proc.map_or(0, |p| self.inner.procs[p].name) } else { a[1] };
-                self.send(a[0], receiver, a[2..n.min(MAX_ARGS)].to_vec());
+                self.dispatch_event(a[0], receiver, super::EventArgs::from_script(&a[2..n.min(MAX_ARGS)], true));
                 ok(0)
             }
             "net-kill-entity" if n > 0 => {
@@ -508,8 +508,7 @@ impl Ctx<'_> {
                 }
                 ok(1)
             }
-            // (look-at character point [blend]): head look (presentation;
-            // the point form keeps the target object's form off).
+            // 221188: (look-at character world-point [slot=1]).
             "look-at" => {
                 if n < 2 || a[0] == 0 || a[1] == 0 {
                     self.inner.error("look-at: Expected at least two arguments (character-name world-point)".into());
@@ -520,7 +519,11 @@ impl Ctx<'_> {
                     self.inner.error(format!("look-at: Unable to find character '{who:#010x}'"));
                     return ok(0);
                 }
-                self.world.look_at(who, None);
+                let slot = if n > 2 { a[2] } else { 1 };
+                if slot > 1 { return ok(0); }
+                let p = [dc.mem.f32(a[1])?, dc.mem.f32(a[1]+4)?, dc.mem.f32(a[1]+8)?];
+                if !p.iter().all(|v| v.is_finite()) { return ok(0); }
+                self.world.look_at(who, slot, Some(super::LookTarget::Point(p)));
                 ok(1)
             }
             // (cutscene-hide-actor name).

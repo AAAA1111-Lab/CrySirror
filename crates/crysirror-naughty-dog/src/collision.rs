@@ -443,17 +443,22 @@ impl<'a> Packfile<'a> {
     }
     /// Triangles of shape `at` under `m`.
     fn shape(&self, at: usize, m: Mat4, out: &mut Vec<Triangle>, depth: usize) -> Result<()> {
+        self.shape_leaves(at, m, out, depth, &mut |_| {})
+    }
+
+    fn shape_leaves(&self, at: usize, m: Mat4, out: &mut Vec<Triangle>, depth: usize,
+        convex: &mut dyn FnMut(ConvexLeaf<'_>)) -> Result<()> {
         ensure!(depth < 16, "ND Havok shape depth");
         match self.classes.get(&at).map(String::as_str) {
-            Some("hkpConvexTranslateShape") => self.shape(self.ptr(at+0x18)?,
-                m * Mat4::from_translation(self.vec3(at+0x20)?),out,depth+1)?,
+            Some("hkpConvexTranslateShape") => self.shape_leaves(self.ptr(at+0x18)?,
+                m * Mat4::from_translation(self.vec3(at+0x20)?),out,depth+1,convex)?,
             Some("hkpListShape") => {
                 let (children, n) = self.array(at + 0x18)?;
                 for i in 0..n {
-                    self.shape(self.ptr(children + 16 * i)?, m, out, depth + 1)?;
+                    self.shape_leaves(self.ptr(children + 16 * i)?, m, out, depth + 1, convex)?;
                 }
             }
-            Some("hkpMoppBvTreeShape") => self.shape(self.ptr(at + 0x34)?, m, out, depth + 1)?,
+            Some("hkpMoppBvTreeShape") => self.shape_leaves(self.ptr(at + 0x34)?, m, out, depth + 1, convex)?,
             Some("hkpConvexVerticesShape") => {
                 let (blocks, n) = self.array(at + 0x40)?;
                 let count = self.u32(at + 0x4c)? as usize;
@@ -468,8 +473,15 @@ impl<'a> Packfile<'a> {
                 let (planes, np) = self.array(at + 0x50)?;
                 let planes = (0..np).map(|k| Ok((self.vec3(planes + 16 * k)?, self.f32(planes + 16 * k + 12)?))).collect::<Result<Vec<_>>>()?;
                 let pat = self.u32(at + 8)?;
-                for t in hull(&vertices, &planes, self.f32(at + 0x10)?) {
+                let radius = self.f32(at + 0x10)?;
+                // Sweep/overlap uses the shrunken core plus its spherical
+                // margin, not the disconnected planes used by floor/ray queries.
+                let start = out.len();
+                for t in hull(&vertices, &planes, radius) {
                     out.push(Triangle { vertices: t.map(|v| m.transform_point3(v)), pat });
+                }
+                if pat & (PAT_PASS_THRU | PAT_WATER) == 0 {
+                    convex(ConvexLeaf { points: &vertices, m, radius, pat, faces: start..out.len() });
                 }
             }
             Some("hkpStorageExtendedMeshShape") => {
@@ -562,6 +574,24 @@ fn hull(vertices: &[Vec3], planes: &[(Vec3, f32)], radius: f32) -> Vec<[Vec3; 3]
 /// Prop collision objects of an art-group package in the art-group frame;
 /// `bind` gives each joint's bind-pose transform.
 pub fn prop_objects(p: &Loaded, bind: &dyn Fn(usize) -> Option<Mat4>) -> Result<Vec<Object>> {
+    prop_geometry(p, bind, &mut |_, _| {})
+}
+
+pub(crate) struct ConvexLeaf<'a> {
+    pub points: &'a [Vec3],
+    pub m: Mat4,
+    pub radius: f32,
+    pub pat: u32,
+    pub faces: std::ops::Range<usize>,
+}
+
+/// Also visit each original convex leaf with its rigid-group index.
+/// Do not change the public triangle order or duplicate the packfile walk.
+pub(crate) fn prop_geometry(
+    p: &Loaded,
+    bind: &dyn Fn(usize) -> Option<Mat4>,
+    convex: &mut dyn FnMut(usize, ConvexLeaf<'_>),
+) -> Result<Vec<Object>> {
     let mut out = Vec::new();
     for item in p.directory.items.iter().filter(|i| i.kind == "COLLISION_DATA_FOREGROUND") {
         let at = item.payload_offset as usize;
@@ -582,7 +612,8 @@ pub fn prop_objects(p: &Loaded, bind: &dyn Fn(usize) -> Option<Mat4>) -> Result<
             let col = |k: usize| havok.vec3(r + 0xf0 + 16 * k);
             let body = Mat4::from_cols(col(0)?.extend(0.), col(1)?.extend(0.), col(2)?.extend(0.), havok.vec3(r + 0x120)?.extend(1.));
             let mut triangles = Vec::new();
-            havok.shape(havok.ptr(r + 0x10)?, m * body, &mut triangles, 0)?;
+            havok.shape_leaves(havok.ptr(r + 0x10)?, m * body, &mut triangles, 0,
+                &mut |leaf| convex(out.len(), leaf))?;
             let features = match header.then(|| p.ptr(wrapper + 0x10).ok()).flatten() {
                 Some(db) => feature_db(p, db)?.transformed(m),
                 None => FeatureDb::default(),

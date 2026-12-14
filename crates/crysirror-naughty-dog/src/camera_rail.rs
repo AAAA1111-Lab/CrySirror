@@ -44,6 +44,114 @@ impl SemiFixed {
             hfov:self.fov.unwrap_or(settings.semi_fov)})
     }
 }
+
+/// 352E28 case E3B546DF. Unlike SemiFixed, the eye is captured once
+/// (363464 +304). Only the target offset is rotated by the spawner.
+pub(crate) const PIVOT: u32 = 0xe3b5_46df;
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Pivot {
+    eye: Vec3,
+    basis: Quat,
+    target_offset: Option<Vec3>,
+    fov: Option<f32>,
+}
+
+impl Pivot {
+    pub fn new(cam: &SpawnerRecord, origin: [f32; 3], rotation: [f32; 4]) -> Self {
+        // Both controllers consume the same 33E164 parameter block.
+        let common = SemiFixed::new(cam, origin, rotation);
+        Self {
+            eye: common.origin,
+            basis: common.basis,
+            target_offset: common.target_offset,
+            fov: common.fov,
+        }
+    }
+
+    pub fn sample(
+        &self,
+        focus: Vec3,
+        settings: &crate::camera_settings::CameraSettings,
+    ) -> Option<Lens> {
+        let target = focus + self.basis * self.target_offset.unwrap_or(settings.semi_target_offset);
+        // 36370C → 12350: world-up look-at, not a fixed spawner rotation.
+        let z = (target - self.eye).try_normalize()?;
+        let x = Vec3::Y.cross(z).try_normalize()?;
+        let rot = Quat::from_mat3(&glam::Mat3::from_cols(x, z.cross(x), z)).normalize();
+        Some(Lens {
+            pos: self.eye,
+            rot,
+            hfov: self.fov.unwrap_or(settings.semi_fov),
+        })
+    }
+}
+
+/// The ordinary unparented player focus branch (52A674, 5291C4).
+/// Slot 2 belongs to the player, so cutting cameras must not restart it.
+#[derive(Default)]
+pub(crate) struct PlayerFocus {
+    point: Option<Vec3>,
+    velocity: Vec3,
+    previous_fraction: Option<f32>,
+}
+
+impl PlayerFocus {
+    pub fn step(&mut self, root: Vec3, next_fraction: Option<f32>, dt: f32) -> Vec3 {
+        // 3A6F98 / 6C40FC read the last result *before* submitting
+        // the next cast. If no result is ready, the Y clamp is inactive.
+        let fraction = self.previous_fraction.unwrap_or(0.);
+        self.previous_fraction = next_fraction;
+        let target = root + Vec3::Y * (1.3 + (0.5 - 1.5 * fraction).min(0.));
+        let mut point = self.point.unwrap_or(target);
+        let distance2 = point.distance_squared(target);
+        let dy = (target.y - point.y).abs();
+        let rate = 5. + 5. * ((dy - 3.) * 0.5).clamp(0., 1.);
+        point.y = damp(&mut self.velocity.y, point.y, target.y, dt, rate);
+        // The distance check uses the pre-damping point, but a snap
+        // does not reset the integrated vertical velocity.
+        if distance2 > 36. {
+            point = target;
+        } else {
+            point.x = damp(&mut self.velocity.x, point.x, target.x, dt, 20.);
+            point.z = damp(&mut self.velocity.z, point.z, target.z, dt, 20.);
+        }
+        self.point = Some(point);
+        point
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn pivot_player_slot_uses_previous_query_and_independent_axis_rates() {
+    // replay_nd_pivot.py: the caller supplies the PREVIOUS query result.
+    let mut focus = PlayerFocus::default();
+    let origin = Vec3::new(1., 2., 3.);
+    let mut check = |root, next, expected| {
+        let p = focus.step(root, next, 0.016);
+        assert!(p.distance(expected) < 2e-6, "{p:?} != {expected:?}");
+    };
+    for _ in 0..4 {
+        check(origin, None, Vec3::new(1., 3.3, 3.));
+    }
+    for (p, q) in [
+        ([1.12, 2.4, 3.1], [1.004955, 3.3011787, 3.0041292]),
+        ([1.19, 2.7, 3.2], [1.0190778, 3.3054202, 3.0176187]),
+        ([1.22, 2.96, 3.4], [1.040571, 3.3138983, 3.046656]),
+        ([1.22, 4.96, 4.4], [1.0653505, 3.3325992, 3.1297355]),
+        ([1., 9., 5.], [1., 10.3, 5.]),
+    ] {
+        check(p.into(), None, q.into());
+    }
+
+    let mut focus = PlayerFocus::default();
+    // Submit a half-length hit now. Only the following update can read it.
+    let first = focus.step(origin, Some(0.5), 0.016);
+    assert!(first.distance(Vec3::new(1., 3.3, 3.)) < 2e-6);
+    let next = focus.step(origin + Vec3::Z * 10., None, 0.016);
+    assert!(next.distance(Vec3::new(1., 3.05, 13.)) < 2e-6);
+}
+
 const ASSOCIATION: u32 = 0x4ac9e1ee;
 const ORDINAL: u32 = 0x05c73d34;
 
@@ -97,7 +205,7 @@ pub(crate) fn key(cam:&SpawnerRecord,path:u32)->Option<Key> {
 }
 // sub_3ffec: retail damped scalar integrator, also used to filter the
 // remaining positional distance of the composed camera in 0x3688a8.
-fn damp(v:&mut f32,current:f32,target:f32,dt:f32,rate:f32)->f32{
+pub(crate) fn damp(v:&mut f32,current:f32,target:f32,dt:f32,rate:f32)->f32{
     let x=rate*dt; let decay=(1.+x+0.48*x*x+0.235*x*x*x).recip();
     let displacement=current-target;
     let a=dt*(rate*displacement+*v);

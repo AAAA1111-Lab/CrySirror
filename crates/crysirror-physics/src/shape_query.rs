@@ -8,23 +8,107 @@ use anyhow::{Result, ensure};
 use glam::Vec3;
 use rapier3d::prelude::{Isometry, Ray, SharedShape};
 
+/// Contact normal (from triangle to center) and non-negative penetration
+/// at the start of a query, including touching and separating motion.
+/// The caller supplies a nondegenerate candidate in the same frame.
+pub fn overlap_ball_triangle(
+    center: Vec3, radius: f32, vertices: [Vec3; 3],
+) -> Option<(Vec3, f32)> {
+    use rapier3d::parry::shape::Triangle;
+    if !radius.is_finite() || radius < 0. { return None; }
+    let [a, b, c] = vertices;
+    let tri = Triangle::new(point(a), point(b), point(c));
+    triangle_start(&tri, center, radius, vertices)
+        .map(|(normal, offset)| (normal, (radius - offset.length()).max(0.)))
+}
+
+fn triangle_start(
+    tri: &rapier3d::parry::shape::Triangle,
+    from: Vec3, radius: f32, [a,b,c]: [Vec3;3],
+) -> Option<(Vec3, Vec3)> {
+    use rapier3d::parry::query::PointQuery;
+    let near = vec3(tri.project_local_point(&point(from), false).point.coords);
+    let gap = from - near;
+    (gap.length_squared() <= radius * radius).then(|| {
+        let normal = gap.try_normalize().unwrap_or_else(|| (b-a).cross(c-a).normalize_or_zero());
+        (normal, gap)
+    })
+}
+
 /// Sweep a sphere over one already broad-phase-selected triangle. The return
 /// fraction is relative to `delta`, not a world distance. Unlike constructing a
 /// temporary TriMesh per candidate, both the ball and triangle are stack values.
 pub fn sweep_ball_triangle(from: Vec3, delta: Vec3, radius: f32, vertices: [Vec3; 3], max_t: f32) -> Result<Option<(f32,Vec3)>> {
-    use rapier3d::parry::{query::{cast_shapes,PointQuery,ShapeCastOptions},shape::{Ball,Triangle}};
+    use rapier3d::parry::{query::{cast_shapes,ShapeCastOptions},shape::{Ball,Triangle}};
     let [a,b,c]=vertices;
     let tri=Triangle::new(point(a),point(b),point(c));
-    let near=vec3(tri.project_local_point(&point(from),false).point.coords);
-    let gap=from-near;
-    if gap.length_squared()<=radius*radius {
-        let n=gap.try_normalize().unwrap_or_else(||(b-a).cross(c-a).normalize_or_zero());
+    if let Some((n,_))=triangle_start(&tri, from, radius, vertices) {
         return Ok((n.dot(delta)<0.).then_some((0.,n)));
     }
     let pose=Isometry::translation(from.x,from.y,from.z);
     let hit=cast_shapes(&pose,&vector(delta),&Ball::new(radius),&Isometry::identity(),&vector(Vec3::ZERO),&tri,
         ShapeCastOptions::with_max_time_of_impact(max_t)).map_err(|_|anyhow::anyhow!("unsupported ball-triangle sweep"))?;
     Ok(hit.map(|h|(h.time_of_impact,vec3(*h.normal2))))
+}
+
+/// Stopping policy for a projected sphere sweep. Distances are in the
+/// caller's coordinate system; closing is measured over the full delta.
+#[derive(Clone, Copy, Debug)]
+pub struct SweepRefinement {
+    pub contact_distance: f32,
+    pub min_closing: f32,
+    pub max_iterations: u32,
+}
+
+/// Conservative advancement on a nondegenerate triangle. Return the
+/// fraction of `delta` and the normal of the last separating plane. This
+/// allows a caller to classify an edge on that plane rather than the
+/// generic convex cast's simplex. At the initial pose a reachable gap
+/// within `contact_distance` counts as touching only for inward motion.
+pub fn sweep_ball_triangle_projected(
+    from: Vec3,
+    delta: Vec3,
+    radius: f32,
+    vertices: [Vec3; 3],
+    max_t: f32,
+    refinement: SweepRefinement,
+) -> Option<(f32, Vec3)> {
+    use rapier3d::parry::{query::PointQuery, shape::Triangle};
+    let SweepRefinement { contact_distance, min_closing, max_iterations } = refinement;
+    if !(radius >= 0. && radius.is_finite() && max_t >= 0.
+        && contact_distance >= 0. && min_closing >= 0. && max_iterations > 0)
+        || !from.is_finite() || !delta.is_finite()
+    {
+        return None;
+    }
+    let [a, b, c] = vertices;
+    let tri = Triangle::new(point(a), point(b), point(c));
+    let mut t = 0.;
+    for i in 0..=max_iterations {
+        let center = from + delta * t;
+        let nearest = vec3(tri.project_local_point(&point(center), false).point.coords);
+        let offset = center - nearest;
+        let n = offset.try_normalize().or_else(|| (b-a).cross(c-a).try_normalize())?;
+        let closing = -n.dot(delta);
+        let gap = offset.length() - radius;
+        if closing <= (if i == 0 { min_closing } else { 0. }) || gap > closing * (1. - t) {
+            return None;
+        }
+        if i == 0 && gap <= contact_distance {
+            return (gap <= closing * max_t).then_some((0., n));
+        }
+        let next = t + gap / closing;
+        if next > max_t || !next.is_finite() {
+            return None;
+        }
+        // The contact belongs to the sampled plane. The refined
+        // bound is for rejection or the next projection, not its TOI.
+        if gap <= contact_distance || i == max_iterations {
+            return Some((t, n));
+        }
+        t = next;
+    }
+    None
 }
 
 #[derive(Clone)]
@@ -187,5 +271,47 @@ impl ShapeQuery {
             normal: vec3(target.pose.rotation * *h.normal2),
             point: vec3((target.pose * h.witness2).coords),
         }))
+    }
+}
+
+#[cfg(test)]
+mod initial_contact_tests {
+    use super::*;
+
+    #[test]
+    fn projected_edge_keeps_the_normal_of_the_last_contact_plane() {
+        let triangle = [-Vec3::X, Vec3::X, -Vec3::Z * 2.];
+        let cast = |height, z, limit| sweep_ball_triangle_projected(
+            Vec3::new(0., height, z), -Vec3::Y * 0.7, 0.15, triangle, limit,
+            SweepRefinement { contact_distance: 0.01, min_closing: f32::EPSILON, max_iterations: 20 },
+        );
+        for (z, fraction, ny) in [(0.104, 0.34481183, 0.72233826),
+                                  (0.1085, 0.35094652, 0.69314504),
+                                  (0.14, 0.40932238, 0.41292918)] {
+            let (t, n) = cast(0.35, z, 1.).unwrap();
+            assert!((t - fraction).abs() < 1e-5 && (n.y - ny).abs() < 1e-5, "{z}: {t} {n:?}");
+            assert!(cast(0.35, z, fraction - 0.001).is_none());
+        }
+        assert_eq!(cast(0.159, 0., 1.), Some((0., Vec3::Y)));
+        assert_eq!(cast(0.159, 0., 0.01), None);
+        assert!((cast(0.161, 0., 1.).unwrap().0 - 0.011 / 0.7).abs() < 1e-6);
+        assert!(cast(0.9, 0., 1.).is_none());
+    }
+
+    #[test]
+    fn stationary_contact_is_not_a_zero_length_sweep() {
+        let triangle = [Vec3::ZERO, Vec3::Z * 2., Vec3::X * 2.];
+        let center = Vec3::new(0.25, 0.375, 0.25);
+        let (normal, depth) = overlap_ball_triangle(center, 0.5, triangle).unwrap();
+        assert_eq!((normal, depth), (Vec3::Y, 0.125));
+        for step in [Vec3::ZERO, Vec3::X, Vec3::Y] {
+            assert!(sweep_ball_triangle(center, step, 0.5, triangle, 1.).unwrap().is_none());
+        }
+        let hit = sweep_ball_triangle(center, -Vec3::Y, 0.5, triangle, 1.).unwrap();
+        assert_eq!(hit, Some((0., Vec3::Y)));
+        assert!(overlap_ball_triangle(center, 0.25, triangle).is_none());
+        let edge = Vec3::new(-0.3, 0.4, 0.7);
+        let (n, d) = overlap_ball_triangle(edge, 0.6, triangle).unwrap();
+        assert!(n.distance(Vec3::new(-0.6,0.8,0.)) < 1e-6 && (d-0.1).abs() < 1e-6);
     }
 }

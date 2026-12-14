@@ -1199,24 +1199,60 @@ pub(crate) fn player_globals(
 }
 
 /// A CPU view of the exact same retail layers used by the renderer, retaining
-/// only a named joint's ancestry. The immutable clip library is shared for NPCs.
-pub(crate) struct SensorRig { model: crysirror_asset::pbr::PbrModel, head: usize }
+/// only the contact joints' ancestry. The immutable clip library is shared for NPCs.
+pub(crate) struct SensorRig {
+    model: crysirror_asset::pbr::PbrModel,
+    head: usize,
+    shoulder: Option<usize>,
+    socket: Option<usize>,
+}
+#[derive(Clone, Copy)]
+pub(crate) struct SensorPose {
+    pub(crate) head: glam::Mat4,
+    pub(crate) shoulder: Option<glam::Vec3>,
+    pub(crate) socket_axis: Option<glam::Vec3>,
+}
 impl SensorRig {
     pub(crate) fn from_rig(rig: &Rig) -> Result<Option<Self>> {
+        if rig.clips.is_empty() { return Ok(None); }
         let Some(head)=rig.skeleton.names.iter().position(|s|s=="headb") else {return Ok(None)};
-        let mut keep=vec![false;rig.skeleton.names.len()]; let mut p=Some(head);
-        while let Some(i)=p { if keep[i]{anyhow::bail!("cyclic NPC eye hierarchy")} keep[i]=true; p=rig.skeleton.parents[i]; }
+        // 1B56B4 registers the animated r_shoulder as targRShoulder
+        // on npc-normal-base, cached separately from the head at +5376.
+        let shoulder = (rig.skeleton.hash == 0x6077_142a)
+            .then(||rig.skeleton.names.iter().position(|name| name == "r_shoulder")).flatten();
+        // 86E148 -> 2A204 uses the previously posed child's forward
+        // axis. Keep the full arm chain even when the head is still.
+        let socket = shoulder.and_then(|_| rig.skeleton.names.iter().position(|n| n == "r_hand_prop_attachment"));
+        let mut keep=vec![false;rig.skeleton.names.len()];
+        for joint in [Some(head), shoulder, socket].into_iter().flatten() {
+            let mut p=Some(joint);
+            let mut remaining=keep.len();
+            while let Some(i)=p {
+                anyhow::ensure!(remaining > 0 && i < keep.len(), "invalid NPC sensor hierarchy");
+                remaining -= 1;
+                keep[i]=true;
+                p=rig.skeleton.parents[i];
+            }
+        }
         let doc=tracked_animation_library(rig,Some(&keep));
         let model=crysirror_asset::pbr::load_pbr(&doc.to_glb()?, |_| anyhow::bail!("external resource in NPC eye library"))?;
-        Ok(Some(Self{model,head}))
+        Ok(Some(Self{model,head,shoulder,socket}))
     }
     pub(crate) fn sample(&self,layers:&[crate::player::Layer])->glam::Mat4{
+        self.sample_contacts(layers).head
+    }
+    pub(crate) fn sample_contacts(&self,layers:&[crate::player::Layer])->SensorPose{
         let layers:Vec<_>=layers.iter().filter_map(|l|{
             let clip=self.model.animations.iter().find(|c|c.name==l.clip)?;
             Some(crysirror_asset::anim::PoseLayer{clip,time:l.time,weight:l.weight,looping:l.looping,layer:u32::from(l.partial),additive:l.additive})
         }).collect();
         let trs=crysirror_asset::anim::local_pose_layered(&self.model,&layers);
-        crysirror_asset::anim::global_pose(&self.model,&trs)[self.head]
+        let globals = crysirror_asset::anim::global_pose(&self.model,&trs);
+        SensorPose {
+            head: globals[self.head],
+            shoulder: self.shoulder.map(|i| globals[i].w_axis.truncate()),
+            socket_axis: self.socket.and_then(|i| globals[i].z_axis.truncate().try_normalize()),
+        }
     }
 }
 

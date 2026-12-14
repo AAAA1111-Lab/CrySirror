@@ -9,11 +9,10 @@
 //! (`pak22.txt` level), a combined name, checkpoint data and at +0x28 a
 //! `continue` record whose first string names the player's continue
 //! spawner and +0x38 the companion's. The subnode's +0x38 is a start
-//! lambda and +0x40 its task-manager record ([`Manager`]). Completion is derived from the
-//! edges: only strict transitive predecessors of the current subnode
-//! (and nodes preceding its chapter) are already complete. A sibling
-//! fork can reach a later join in fewer edges than the gameplay route. The PPU tracks completion as
-//! progress state; starting from a checkpoint equals this ordering.
+//! lambda, +0x3c its end lambda, and +0x40 its task-manager record ([`Manager`]).
+//! At a checkpoint the reverse edge walk finishes strict predecessors,
+//! including prior chapters. Their end lambdas can also complete siblings
+//! before a join. Enumeration order alone cannot reconstruct these records.
 use crate::dc::{Dc, sid};
 use anyhow::{Context, Result, ensure};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -54,6 +53,23 @@ pub struct Subnode {
     pub on_start: Option<u32>,
     pub on_end: Option<u32>,
     pub address: u32,
+}
+
+impl Subnode {
+    /// TaskManagerPlayMovie::start (7EDEF8 → D93B8). The subnode's
+    /// manager+8 is not the movie options word; follow manager+12.
+    pub(crate) fn movie_options(&self, dc: &Dc) -> Result<u32> {
+        if !matches!(self.manager, Manager::PlayMovie(_)) { return Ok(0); }
+        let manager = dc.mem.u32(self.address + 0x40)?;
+        let params = dc.mem.u32(manager + 12)?;
+        if params == 0 { return Ok(0); }
+        dc.mem.u32(params + 8)
+    }
+
+    pub(crate) fn movie_flags(&self, dc: &Dc) -> Result<u32> {
+        let f = self.movie_options(dc)?;
+        Ok((f & 1) | ((f & 0x1c) >> 1) | ((f & 0x80) >> 3))
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -114,7 +130,56 @@ fn order(edges: &[(u32, u32)]) -> Vec<u32> {
     out
 }
 
+/// Live record and predecessor state, not checkpoint traversal order.
+/// 7E40B8 admits Eligible only; 140EFC → 7E4020 also accepts Running.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Activation {
+    Blocked,
+    Eligible,
+    Running,
+    Complete,
+}
+
 impl Graph {
+    fn record(dc: &Dc, sub: &Subnode) -> Result<u32> {
+        let record = dc.mem.u32(sub.address + 0x1c)?;
+        ensure!(record != 0, "missing task runtime record: {}", sub.name);
+        dc.mem.u32(record)
+    }
+
+    /// 7E15D8 (incoming) → E01590 / 7E1B78 tests current records for
+    /// equality to 3, independently for every parent. At %start,
+    /// 7E1428 → E01560 / 7E1858 continues at the previous node's %end.
+    /// Do not collapse a fork to the one arm with a player spawner.
+    pub(crate) fn activation(&self, dc: &Dc, at: (usize, usize)) -> Result<Activation> {
+        let sub = &self.nodes[at.0].subnodes[at.1];
+        match Self::record(dc, sub)? {
+            2 => return Ok(Activation::Running),
+            3 => return Ok(Activation::Complete),
+            _ => {}
+        }
+        let mut pending = vec![(at.0, sub.id)];
+        let mut visited = HashSet::new();
+        while let Some((idx, target)) = pending.pop() {
+            if !visited.insert((idx, target)) { continue; }
+            let node = &self.nodes[idx];
+            for &(parent, _) in node.edges.iter().filter(|(_, end)| *end == target) {
+                if parent == sid("%start") || parent == sid("%end") {
+                    for &(previous, _) in self.node_edges.iter().filter(|(_, end)| *end == node.id) {
+                        if let Some(j) = self.nodes.iter().position(|n| n.id == previous) {
+                            pending.push((j, sid("%end")));
+                        }
+                    }
+                } else if let Some(pred) = node.subnodes.iter().find(|p| p.id == parent)
+                    && Self::record(dc, pred)? != 3
+                {
+                    return Ok(Activation::Blocked);
+                }
+            }
+        }
+        Ok(Activation::Eligible)
+    }
+
     pub fn read(dc: &Dc) -> Result<Self> {
         let g = *dc.symbols.get(&sid("*task-graph*")).context("tasks module is not loaded")?;
         ensure!(dc.mem.type_of(g)? == sid("game-task-graph"), "*task-graph* type");
@@ -209,6 +274,76 @@ impl Graph {
             g.subnodes.iter().enumerate().filter_map(move |(j,s)|
                 (chapter || (i==node && earlier.contains(&s.id))).then_some((i,j)))
         }).collect()
+    }
+
+    /// Restore the parallel side effects of skipped task-end callbacks.
+    /// 7E5058 calls 7E15D8 with E01788 → 7E6384 → 7E6108(task,0).
+    /// The zero is *not* a veto: +3C still runs at 7E6220. The task-only
+    /// closures call script-funcs' 81A97A4C, which finds a chapter-qualified
+    /// subnode and completes it even without a running process (13F5E4).
+    /// Use the real two lambdas and the VM; collect only their record writes.
+    /// A checkpoint does not own the previous world's entities or processes.
+    /// Do not run unrelated cutscene/world end scripts in this projection.
+    pub(crate) fn restored_sides(
+        &self,
+        dc: &mut Dc,
+        here: (usize, usize),
+        completed: &HashSet<(usize, usize)>,
+    ) -> Result<HashSet<(usize, usize)>> {
+        use crate::script::{MAX_ARGS, Natives, Outcome, Status, Thread};
+        const COMPLETE_BY_NAME: u32 = 0x81a9_7a4c;
+        struct Calls<'a> {
+            graph: &'a Graph,
+            found: Option<(usize, usize)>,
+            target: Option<(usize, usize)>,
+            failed: bool,
+        }
+        impl Natives for Calls<'_> {
+            fn lookup(&self, name: u32) -> Option<u32> {
+                if name == sid("task-find") { Some(0) }
+                else if name == sid("task-subnode-complete") { Some(1) }
+                else { None }
+            }
+            fn call(&mut self, _: &mut Dc, id: u32, a: &[u32; MAX_ARGS], n: u32) -> Result<(u32, Status)> {
+                let address = |(i,j): (usize,usize)| self.graph.nodes[i].subnodes[j].address;
+                match (id,n) {
+                    (0,2) => {
+                        self.found = self.graph.find_in_node(a[0],a[1]);
+                        Ok((self.found.map_or(0,address), Status::Continue))
+                    }
+                    (1,1) => {
+                        self.target = self.found.filter(|&at| address(at)==a[0]);
+                        Ok((0, Status::Continue))
+                    }
+                    _ => Ok((0, Status::Abort)),
+                }
+            }
+            fn error(&mut self, _: String) { self.failed = true; }
+        }
+        let mut sides = HashSet::new();
+        if !dc.symbols.contains_key(&COMPLETE_BY_NAME) { return Ok(sides); }
+        let node = &self.nodes[here.0];
+        for (j,sub) in node.subnodes.iter().enumerate() {
+            if !completed.contains(&(here.0,j)) { continue; }
+            let Some(end) = sub.on_end else { continue };
+            let statics = dc.mem.u32(end+4)?;
+            if statics == 0 || dc.mem.u32(statics)? != COMPLETE_BY_NAME { continue; }
+            let mut calls = Calls { graph:self, found:None, target:None, failed:false };
+            let outcome = Thread::new(dc,end,&[sub.address,0])?.run_immediate(dc,&mut calls)?;
+            if calls.failed || !matches!(outcome,Outcome::Returned(_)) { continue; }
+            let Some((i,k)) = calls.target else { continue };
+            if i!=here.0 || k==here.1 { continue; }
+            // 7E6108 recursively walks the target's own predecessors too.
+            let id = node.subnodes[k].id;
+            let parents = Self::predecessors(&node.edges,id);
+            for (idx,side) in node.subnodes.iter().enumerate() {
+                if (side.id==id || parents.contains(&side.id)) &&
+                   idx!=here.1 && !completed.contains(&(i,idx)) {
+                    sides.insert((i,idx));
+                }
+            }
+        }
+        Ok(sides)
     }
 
     /// Whether a foreground checkpoint has already completed this task.

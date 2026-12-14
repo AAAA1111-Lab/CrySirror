@@ -17,6 +17,20 @@ fn stick_towards(stick:[f32;2],camera:[f32;3],player:[f32;3],target:[f32;3])->bo
     wish.dot(offset)>0.7
 }
 
+/// BCAS20097 678810..6788CC. Project the offset, not the actor's
+/// forward. A vertically aligned point uses world +Z, including when
+/// the player faces the opposite way. The angular boundary is exclusive.
+fn facing_position(p: [f32; 3], q: [f32; 4], target: [f32; 3], degrees: f32) -> bool {
+    let offset = glam::Vec3::new(target[0] - p[0], 0., target[2] - p[2]);
+    let direction = if offset.length_squared() > 1e-30 {
+        offset.normalize()
+    } else {
+        glam::Vec3::Z
+    };
+    let forward = glam::Quat::from_array(q).normalize() * glam::Vec3::Z;
+    forward.dot(direction).clamp(-1., 1.).acos().to_degrees() < degrees
+}
+
 /// Original fresh-game/chapter loadout (PPU 0x7e84cc). Not invoked on
 /// natural subnode or level changes; an empty saved loadout is legitimate.
 pub(super) fn reset_starting_weapons(dc: &Dc, inner: &mut super::Inner) -> Result<()> {
@@ -91,7 +105,7 @@ pub const FLAG_SETTINGS: &[(&str, u32)] = &[
     ("player-no-reload", 0x00f5_041c),
     ("player-disable-melee", 0x00f5_0534),
     ("player-force-hanging", SETTING_FORCE_HANG),
-    ("player-disable-flat-jump", 0x00f5_04e7),
+    ("player-disable-flat-jump", SETTING_DISABLE_FLAT_JUMP),
     ("journal-disable", 0x00f5_0538),
     ("disable-follow-camera-collision", 0x00f5_047b),
     ("player-disable-cover", 0x00f5_04ea),
@@ -136,6 +150,7 @@ pub const SETTING_FORCE_HANG: u32 = 0x00f5_04e2;
 pub const SETTING_DISABLE_EDGE_JUMP: u32 = 0x00f5_042d;
 /// 0x67305C -> 0x15F480: independently gates the opposed-edge query at 0x5AD27C.
 pub const SETTING_DISABLE_EDGE_180: u32 = 0x00f5_04e3;
+pub const SETTING_DISABLE_FLAT_JUMP: u32 = 0x00f5_04e7;
 pub const SETTING_DISABLE_JUMP: u32 = 0x00f5_04e4;
 pub const SETTING_DISABLE_COVER: u32 = 0x00f5_04ea;
 pub const SETTING_NO_RELOAD: u32 = 0x00f5_041c;
@@ -173,6 +188,8 @@ impl Ctx<'_> {
             // 6730D4 → DBE40C. Keep the generic setting mirror for
             // script queries, but time the actual grip override in game ticks.
             if var == SETTING_FORCE_HANG { self.world.force_hanging(); }
+            // 672124 also uses 15F480, +9 game ticks with no extension.
+            if var == SETTING_DISABLE_FLAT_JUMP { self.world.suppress_in_place_jump(); }
             self.set_setting(var, 1);
             return ok(0);
         }
@@ -180,6 +197,8 @@ impl Ctx<'_> {
             // 671FBC: script/DBE370 -> F504F0, true, priority 100,
             // no extra ticks. This setting uses the 300 Hz game clock.
             "player-disable-ledge-grab" => self.world.suppress_top_ledge_grab(),
+            // DBEC7C → DF9EF8 → 67219C, .9 in F504F4 for +9 game ticks.
+            "player-force-shorter-jumps" => self.world.force_shorter_jumps(),
             // 6731BC gives F5052F a false base and a priority-100
             // override until 15F480's clock + 9 + 300. This clock is
             // in 300 Hz game ticks, not calls to the host frame loop.
@@ -494,11 +513,7 @@ impl Ctx<'_> {
             "player-facing-position?" => {
                 let (Some((p, q)), true) = (player, n > 1 && a[0] != 0) else { return ok(0) };
                 let target = point(dc, a[0])?;
-                let fwd = glam::Quat::from_array(q).normalize() * glam::Vec3::Z;
-                let d = glam::Vec3::from_array(target) - glam::Vec3::from_array(p);
-                let (fh, dh) = (glam::Vec3::new(fwd.x, 0., fwd.z).normalize_or_zero(), glam::Vec3::new(d.x, 0., d.z).normalize_or_zero());
-                let angle = fh.dot(dh).clamp(-1., 1.).acos().to_degrees();
-                ok(u32::from(angle <= f(1, 0.)))
+                ok(u32::from(facing_position(p, q, target, f(1, 0.))))
             }
             // (player-in-npc-way? npc): within 1.5 m ahead of the NPC.
             "player-in-npc-way?" => {
@@ -619,7 +634,7 @@ impl Ctx<'_> {
             }
             // Still without a consumer: animation update rate,
             // binoculars and health regeneration.
-            "player-lerp-anim-update-rate" | "show-binoculars" | "set-health-parameters" => ok(0),
+            "player-lerp-anim-update-rate" | "show-binoculars" => ok(0),
             _ => Ok(None),
         }
     }
@@ -645,6 +660,32 @@ pub enum PlayerRequest {
 #[cfg(test)]
 mod move_tracker_tests {
     use super::{MoveTracker,stick_towards};
+
+    #[test]
+    fn facing_gate_matches_the_isolated_retail_geometry() {
+        // tools/replay_nd_player_facing.py: supplied player and valid query.
+        use super::facing_position;
+        let p = [1., 2., 3.];
+        let q = glam::Quat::IDENTITY.to_array();
+        for (v, angle) in [
+            ([0.,0.,1.], 0.), ([1.,0.,0.], 90.), ([0.,0.,-1.], 180.),
+            ([0.,5.,1.], 0.), ([1.,5.,0.], 90.), ([0.,2.,0.], 0.),
+            ([0.;3], 0.), ([1.,0.,1.], 45.),
+        ] {
+            let target = std::array::from_fn(|i| p[i] + v[i]);
+            for limit in [0., 1., 30., 45., 46., 89., 90., 91., 120., 180., 181.] {
+                assert_eq!(facing_position(p, q, target, limit), angle < limit, "{v:?} {limit}");
+            }
+        }
+        for (dx, expected) in [(1e-17, true), (1e-16, true), (1e-14, false), (1e-13, false)] {
+            assert_eq!(facing_position([0.;3], q, [dx,0.,0.], 30.), expected);
+        }
+        let yaw = glam::Quat::from_rotation_y(90f32.to_radians()).to_array();
+        let pitch = glam::Quat::from_rotation_x(-60f32.to_radians()).to_array();
+        assert_eq!([89., 91.].map(|l| facing_position(p, yaw, [1.,4.,3.], l)), [false,true]);
+        assert_eq!([30., 61.].map(|l| facing_position(p, pitch, [1.,2.,4.], l)), [false,true]);
+    }
+
     #[test]
     fn snow_cliff_wake_input_agrees_with_the_displayed_camera_and_pad_up() {
         // Real burning-tree camera, prone Drake root and leap-dest-pos-1.

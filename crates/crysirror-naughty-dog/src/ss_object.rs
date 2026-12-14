@@ -106,7 +106,7 @@ impl Ctx<'_> {
                 let index = if n > 1 { a[1] as i32 } else { 0 };
                 ok(candidates[index.rem_euclid(candidates.len() as i32) as usize])
             }
-            // (look-at-object character target attach-point [blend]).
+            // 222EF8: (look-at-object character target attach-point [slot=1]).
             "look-at-object" => {
                 if n <= 2 {
                     self.inner.error("look-at: Expected three arguments (character-name target-name attach-point-name)".into());
@@ -125,8 +125,9 @@ impl Ctx<'_> {
                     self.inner.error(format!("look-at-object: Cannot find target object {target:#010x}"));
                     return ok(0);
                 }
-                let blend = if n > 3 { a[3] } else { 1 };
-                self.world.look_at(who, Some((target, a[2], blend)));
+                let slot = if n > 3 { a[3] } else { 1 };
+                if slot > 1 { return ok(0); }
+                self.world.look_at(who, slot, Some(super::LookTarget::Object { name: target, joint: a[2] }));
                 ok(1)
             }
             "clear-look-at" => {
@@ -143,7 +144,10 @@ impl Ctx<'_> {
                     self.inner.error(format!("clear-look-at: Unable to find object {who:#010x}"));
                     return ok(0);
                 }
-                self.world.look_at(who, None);
+                // 2218FC -> 1A2BB4 clears just the requested slot.
+                let slot = if n > 1 { a[1] } else { 1 };
+                if slot > 1 { return ok(0); }
+                self.world.look_at(who, slot, None);
                 ok(1)
             }
             // (set-mesh-visible object mesh on?).

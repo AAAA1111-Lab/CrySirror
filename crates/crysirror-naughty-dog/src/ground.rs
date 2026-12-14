@@ -14,6 +14,16 @@ use crate::{mesh::Mesh, scene};
 use glam::{Mat4, Vec3};
 use std::collections::HashMap;
 
+mod stationary;
+pub(crate) use stationary::PropCollision;
+
+// Move has its own triangle solver even when no rigid prop is
+// registered. Keep the general camera/head/interaction queries separate.
+enum CastMode {
+    General,
+    Move(Option<u32>),
+}
+
 const CELL: f32 = 4.;
 /// Triangles steeper than this (normal y below) are not walkable.
 const MIN_UP: f32 = 0.5;
@@ -85,6 +95,7 @@ struct Body {
 
 /// Ranges from a single native hkpRigidBody and its own feature database.
 struct CollisionGroup {
+    hulls: std::sync::Arc<[stationary::Hull]>,
     attachments:Vec<crate::prop_motion::Attachment>,
     driven:Option<crate::prop_motion::DrivenJoint>,
     mass:Option<crate::prop_motion::MassFrame>, motion:crate::prop_motion::Motion,
@@ -271,7 +282,7 @@ impl Ground {
             }
         }
         let (stand, pat) = (vec![true; local.len()], vec![0; local.len()]);
-        let groups = vec![CollisionGroup { attachments:vec![],driven:None,solved:None,mass:None,motion:Default::default(),motion_type:None, bound_world:Mat4::IDENTITY, joint: None, triangles: 0..local.len(), edges: 0..0, skin: Mat4::IDENTITY }];
+        let groups = vec![CollisionGroup { hulls:Default::default(), attachments:vec![],driven:None,solved:None,mass:None,motion:Default::default(),motion_type:None, bound_world:Mat4::IDENTITY, joint: None, triangles: 0..local.len(), edges: 0..0, skin: Mat4::IDENTITY }];
         let mut body = Body { parenting_joint:None, freeze_nonphysical:false, local, world: Vec::new(), stand, pat, groups, edges_local: Vec::new(), edges: Vec::new(), edge_query: Vec::new(), lo: [0.; 3], hi: [0.; 3], enabled, features: true, character_collision: true, transform: [0.; 16] };
         body.place(world);
         self.bodies.insert(id, body);
@@ -303,7 +314,7 @@ impl Ground {
                 pat.push(t.pat);
             }
             collision::append_edges(&mut edges_local, edges);
-            groups.push(CollisionGroup { attachments:vec![],driven:None,solved:None,mass, motion:Default::default(),bound_world:Mat4::IDENTITY, motion_type, joint, triangles: start..local.len(), edges: edge_start..edges_local.len(), skin: Mat4::IDENTITY });
+            groups.push(CollisionGroup { hulls:Default::default(), attachments:vec![],driven:None,solved:None,mass, motion:Default::default(),bound_world:Mat4::IDENTITY, motion_type, joint, triangles: start..local.len(), edges: edge_start..edges_local.len(), skin: Mat4::IDENTITY });
         }
         let mut body = Body { parenting_joint:None, freeze_nonphysical:false, local, world: Vec::new(), stand, pat, groups, edges_local, edges: Vec::new(), edge_query: Vec::new(), lo: [0.; 3], hi: [0.; 3], enabled, features: true, character_collision: true, transform: [0.; 16] };
         body.place(world);
@@ -651,6 +662,18 @@ impl Ground {
     fn sphere_cast_owned(
         &self, from: Vec3, offset: Vec3, radius: f32, accept: impl Fn(Vec3) -> bool,
     ) -> anyhow::Result<Option<(Option<Support>, RayHit)>> {
+        self.sphere_cast_shapes(from, offset, radius, accept, CastMode::General)
+    }
+
+    // Do not feed the plane fans into a query that already includes the
+    // rounded convex they came from. Other callers retain triangle behavior.
+    fn sphere_cast_shapes(
+        &self, from: Vec3, offset: Vec3, radius: f32, accept: impl Fn(Vec3) -> bool, mode: CastMode,
+    ) -> anyhow::Result<Option<(Option<Support>, RayHit)>> {
+        let (projected, rounded) = match mode {
+            CastMode::Move(owner) => (true, owner),
+            CastMode::General => (false, None),
+        };
         let length = offset.length();
         if !from.is_finite() || !length.is_finite() || length <= 0. { return Ok(None); }
         let lo = from.min(from + offset) - Vec3::splat(radius);
@@ -662,8 +685,24 @@ impl Ground {
             let [a, b, c] = points.map(Vec3::from_array);
             if !overlaps(a.min(b).min(c), a.max(b).max(c)) || (b-a).cross(c-a).length_squared() < 1e-18 { return Ok(()); }
             let limit=nearest.map_or(1.,|hit|hit.t);
-            let hit=crysirror_physics::sweep_ball_triangle(from,offset,radius,[a,b,c],limit)?;
-            if let Some((t, normal)) = hit.filter(|(t,n)| accept(*n) && nearest.is_none_or(|prev| *t < prev.t)) {
+            // Registered Move uses the world agent's iterative edge normal.
+            // 999244..9992B0 → 9918EC..991920 → Spherecast 4288..462C.
+            // Its final plane, not the generic convex simplex, decides
+            // whether the .15/.075/.0375 contact can carry the player.
+            let hit = if projected {
+                crysirror_physics::sweep_ball_triangle_projected(
+                    from, offset, radius, [a, b, c], limit,
+                    crysirror_physics::SweepRefinement {
+                        contact_distance: 0.01, min_closing: f32::EPSILON, max_iterations: 20,
+                    },
+                )
+            } else {
+                crysirror_physics::sweep_ball_triangle(from,offset,radius,[a,b,c],limit)?
+            };
+            if let Some((t, normal)) = hit.filter(|(t,n)| {
+                (!projected || *t != 0. || stationary::moving_inward(*t, n.dot(offset)))
+                    && accept(*n) && nearest.is_none_or(|prev| *t < prev.t)
+            }) {
                 nearest = Some(RayHit { t, normal: normal.to_array(), pat });
                 nearest_owner = owner;
             }
@@ -684,8 +723,21 @@ impl Ground {
         for (&entity, body) in &self.bodies {
             if !body.enabled || !body.character_collision || !overlaps(body.lo.into(), body.hi.into()) { continue; }
             for (group, part) in body.groups.iter().enumerate() {
-                for i in part.triangles.clone() {
-                    test(body.world[i], body.pat[i], Some(Support { entity, group }))?;
+                let owner = Some(Support { entity, group });
+                if rounded == Some(entity) && !part.hulls.is_empty() {
+                    for i in part.mesh_indices() { test(body.world[i], body.pat[i], owner)?; }
+                } else {
+                    for i in part.triangles.clone() { test(body.world[i], body.pat[i], owner)?; }
+                }
+            }
+        }
+        if let Some(entity) = rounded
+            && let Some(body) = self.bodies.get(&entity).filter(|b| b.enabled && b.character_collision) {
+            for (group, part) in body.groups.iter().enumerate().filter(|(_, g)| !g.hulls.is_empty()) {
+                if let Some(hit) = part.cast_hulls(from, offset, radius, &accept, nearest.map_or(1., |h| h.t))?
+                    && nearest.is_none_or(|h| hit.t < h.t) {
+                    nearest_owner = Some(Support { entity, group });
+                    nearest = Some(hit);
                 }
             }
         }
