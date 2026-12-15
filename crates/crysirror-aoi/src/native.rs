@@ -28,16 +28,20 @@
 //! segment dispatches the hit entry's action; only `GameStart` and
 //! `_AgsexSystemEnd` have a host meaning here, the other three fail by name.
 
+use std::sync::Arc;
+
 use anyhow::{Context, Result, bail, ensure};
 use crysirror_core::path::{Mount as Capability, VfsPath};
-use crysirror_core::service::{HostServices, SIMPLE_TEXT_LAYOUT};
+use crysirror_core::service::{
+    AssetReader, HostServices, MediaPhase, MediaRequest, MediaSourceOptions, SIMPLE_TEXT_LAYOUT,
+};
 use crysirror_core::state::{
     AudioVoice, ClientId, Color, Command, Rect, Sprite, TextRun, Visual, VisualNode,
 };
 
 use crate::archive::Mount;
 use crate::ui::{Ground, MenuAction, UiPanel};
-use crate::vm::{InputState, WAIT_TRG_MASK};
+use crate::vm::{InputState, WAIT_CNT_MASK, WAIT_TRG_MASK};
 
 /// Title-task entries, in literal-pool order (`0x469b4`–`0x46b44`).
 pub const TITLE_ENTRIES: [&str; 29] = [
@@ -101,6 +105,12 @@ pub const TITLE_BUTTONS: [(&str, MenuAction); 5] = [
     ("tit_a04.iph", MenuAction::SystemEnd),
     ("tit_a05.iph", MenuAction::OmkMain),
 ];
+
+/// The BGM track the `Title` init frame starts.
+///
+/// `0x409d92` calls `_AgsSoundBgmPlay(2)`; [`crate::media::bgm_entry`] maps it
+/// to the `bgm02.ogg` entry `wav.vfs` carries.
+pub const TITLE_BGM_TRACK: u32 = 2;
 
 /// AGS bit rows the port reads on the title on top of the engine's own poll.
 ///
@@ -284,23 +294,48 @@ pub struct TitleTask {
 impl TitleTask {
     /// `0x409d92`: BGM, territory, paint, transition and panel init, then the
     /// scroll segment is ready for its first adjustment.
+    ///
+    /// `bgm_level` is the session's `0..=0xf` BGM mixer level
+    /// (`_AgsSoundBgmVolumeGet(-1)`); the title starts from the level the
+    /// session already applied instead of resetting it.
     pub fn start(
         mount: &Mount,
         host: &mut dyn HostServices,
         client: ClientId,
         id: u32,
+        bgm_level: u8,
     ) -> Result<Self> {
         let frame = boot_title(mount, host, client, id)?;
-        // `_AgsSoundBgmPlay(2)`, `_AgsTerritoryChangeEffect(0xb,0xffff)` and
-        // `_MTaskAgsexButtonInit("se003.wav","se004a.wav",0x80000002)` are
-        // recorded; the transition runs as [`Transition`] over the scroll
-        // frames, a BGM track has no derivable asset path and which entry
-        // event plays which panel sound is not established.
+        // `0x409d92`: `_AgsSoundBgmPlay(2)` on the BGM channel (channel 0, the
+        // same channel `0x41` stops). `_AgsSoundRun` reports a missing track as
+        // `BGM(%s)[%d]` and keeps the session alive, so a copy without
+        // `bgm02.ogg` keeps the title running without music.
+        match crate::media::bgm_asset(mount, TITLE_BGM_TRACK) {
+            Ok(asset) => host.submit(
+                client,
+                &[Command::PlayAudio {
+                    channel: 0,
+                    voice: AudioVoice {
+                        asset,
+                        looping: true,
+                        gain_milli: volume_gain_milli(bgm_level),
+                    },
+                }],
+            )?,
+            Err(error) => log::warn!(
+                "aoi title: BGM track {TITLE_BGM_TRACK} does not resolve ({error:#}); the title \
+                 runs without music"
+            ),
+        }
+        // `_AgsTerritoryChangeEffect(0xb,0xffff)` runs as [`Transition`] over
+        // the scroll frames, and
+        // `_MTaskAgsexButtonInit("se003.wav","se004a.wav",0x80000002)` is
+        // recorded; which entry event plays which panel sound is not
+        // established.
         let transition = Transition::from_effect(0xb, 0xffff)
             .context("title init 0x409d92 territory change effect")?;
         log::warn!(
-            "aoi title: BGM track 2 and panel sounds se003.wav/se004a.wav are recorded \
-             without a dispatch"
+            "aoi title: panel sounds se003.wav/se004a.wav are recorded without a dispatch"
         );
         let asset = mount.asset_path(&frame.entry)?;
         Ok(Self {
@@ -518,16 +553,16 @@ impl TitleTask {
                         continue;
                     }
                     let id = *next_id;
-                    let (width, height) =
-                        submit_entry(host, mount, client, entry, 0, cursor, 2, id)?;
+                    let (x, y, width, height) =
+                        submit_button_entry(host, mount, client, entry, (0, cursor), 2, id)?;
                     *next_id += 1;
                     self.visuals.push(id);
                     self.panel.bind(
                         entry.to_string(),
                         action,
                         Rect {
-                            x: 0,
-                            y: cursor,
+                            x,
+                            y,
                             width,
                             height,
                         },
@@ -876,6 +911,8 @@ impl OfficeTask {
                 .with_context(|| format!("Office panel entry {resolved}"))?;
             let id = *next_id;
             *next_id += 1;
+            let (asset, width, height, _meta) =
+                crate::media::publish_iph_asset(host, client, id, asset, &surface, &bytes, true);
             let node = VisualNode {
                 z: 1,
                 visual: Visual::Sprite(Sprite {
@@ -883,8 +920,8 @@ impl OfficeTask {
                     bounds: Rect {
                         x: 0,
                         y: OFFICE_PANEL_OFFSET_Y,
-                        width: surface.width,
-                        height: surface.height,
+                        width,
+                        height,
                     },
                     tint: Color([255, 255, 255, 255]),
                 }),
@@ -896,8 +933,8 @@ impl OfficeTask {
                 extent: Rect {
                     x: 0,
                     y: OFFICE_PANEL_OFFSET_Y,
-                    width: surface.width,
-                    height: surface.height,
+                    width,
+                    height,
                 },
             });
         }
@@ -938,15 +975,21 @@ impl OfficeTask {
                 .with_context(|| format!("Office bar entry {resolved}"))?;
             let id = *next_id;
             *next_id += 1;
+            let (asset, width, height, meta) =
+                crate::media::publish_iph_asset(host, client, id, asset, &surface, &bytes, true);
+            let (x, y) = match meta {
+                Some(m) if m.cell_width > 0 && m.cell_height > 0 => (m.x, m.y),
+                _ => (0, cursor),
+            };
             let node = VisualNode {
                 z: 2,
                 visual: Visual::Sprite(Sprite {
                     asset,
                     bounds: Rect {
-                        x: 0,
-                        y: cursor,
-                        width: surface.width,
-                        height: surface.height,
+                        x,
+                        y,
+                        width,
+                        height,
                     },
                     tint: Color([255, 255, 255, 255]),
                 }),
@@ -956,13 +999,13 @@ impl OfficeTask {
                 key,
                 sprite: resolved,
                 extent: Rect {
-                    x: 0,
-                    y: cursor,
-                    width: surface.width,
-                    height: surface.height,
+                    x,
+                    y,
+                    width,
+                    height,
                 },
             });
-            cursor = cursor.saturating_add(surface.height as i32);
+            cursor = cursor.saturating_add(height as i32);
         }
         if !bar_missing.is_empty() {
             log::warn!(
@@ -1364,28 +1407,47 @@ impl SaveTask {
                 "{} window entry {resolved} decoded to an empty surface",
                 mode.native()
             );
-            decoded.push((resolved, asset, surface.width, surface.height, spot));
+            decoded.push((resolved, bytes, asset, surface, spot));
         }
         let mut visuals = Vec::with_capacity(decoded.len());
         let mut slots = Vec::with_capacity(crate::save::SLOT_SLOTS);
         let mut tabs = Vec::with_capacity(crate::save::SLOT_PAGES);
         let mut tab_x = 0i32;
-        for (_, asset, width, height, spot) in decoded {
+        for (_, bytes, asset, surface, spot) in decoded {
+            let id = *next_visual;
+            *next_visual += 1;
+            let slice_cell = !matches!(spot, SaveSpot::Background);
+            let (asset, width, height, meta) = crate::media::publish_iph_asset(
+                host,
+                client,
+                id,
+                asset,
+                &surface,
+                &bytes,
+                slice_cell,
+            );
+            let has_native_cell = meta.is_some_and(|m| m.cell_width > 0 && m.cell_height > 0);
             let (x, y) = match spot {
-                // The tabs stack in creation order along the top edge.
+                SaveSpot::Row(row) => (
+                    SAVE_SLOT_X,
+                    SAVE_SLOT_Y.saturating_add((row as i32).saturating_mul(SAVE_SLOT_STEP)),
+                ),
+                SaveSpot::Background => (0, 0),
+                SaveSpot::Tab(_) if has_native_cell => {
+                    let m = meta.unwrap();
+                    (m.x, m.y)
+                }
                 SaveSpot::Tab(_) => {
                     let x = tab_x;
                     tab_x = tab_x.saturating_add(width as i32);
                     (x, 0)
                 }
-                SaveSpot::Row(row) => (
-                    SAVE_SLOT_X,
-                    SAVE_SLOT_Y.saturating_add((row as i32).saturating_mul(SAVE_SLOT_STEP)),
-                ),
+                _ if has_native_cell => {
+                    let m = meta.unwrap();
+                    (m.x, m.y)
+                }
                 _ => spot.model_position(),
             };
-            let id = *next_visual;
-            *next_visual += 1;
             let node = VisualNode {
                 z: spot.z(),
                 visual: Visual::Sprite(Sprite {
@@ -1568,17 +1630,10 @@ impl SaveTask {
         let block = ground
             .to_block()
             .context("0x4228ec: serialise the 0x44450 ground block")?;
-        let file = crate::save::SlotContainer::encode(&block)
-            .context("0x408d60: encode the slot container")?;
         let storage = host.storage(client).map_err(|error| {
             anyhow::anyhow!("0x408d60 needs the client save namespace: {error}")
         })?;
-        // The native writes into `dragon.sav`; an existing directory is fine.
-        let _ = storage.create_directory(&crate::save::slot_directory()?);
-        let path = crate::save::slot_path(index)?;
-        storage
-            .write_atomic(&path, &file)
-            .with_context(|| format!("0x408d60: write slot {index} ({})", path.relative()))?;
+        crate::save::write_slot(storage.as_ref(), index, &block)?;
         self.occupancy[index] = true;
         Ok(SaveTick::Saved { slot: index as u8 })
     }
@@ -1592,24 +1647,8 @@ impl SaveTask {
         mount: &Mount,
         index: usize,
     ) -> Result<Vec<u8>> {
-        let path = crate::save::slot_path(index)?;
-        let stored = host
-            .storage(client)
-            .ok()
-            .and_then(|storage| storage.read(&path).ok());
-        let file = match stored {
-            Some(bytes) => bytes,
-            None => mount.read(path.relative()).with_context(|| {
-                format!(
-                    "0x408f3f: slot {index} ({}) is in neither the save namespace nor the \
-                     read-only mount",
-                    path.relative()
-                )
-            })?,
-        };
-        let slot = crate::save::SlotContainer::decode(&file)
-            .with_context(|| format!("0x408f3f: slot {index}"))?;
-        Ok(slot.ground().to_vec())
+        let storage = host.storage(client).ok();
+        crate::save::read_slot(storage.as_deref(), mount, index)
     }
 
     /// Teardown: the window's sprites leave the scene.
@@ -1805,6 +1844,14 @@ pub const SYSTEM_VOLUME_ITEMS: [(u32, &str, u32); 2] = [
     ),
 ];
 
+/// One `0..=0xf` mixer level as a shared gain: the linear mapping the
+/// `SystemWnd` sliders apply, reused by `0x40` so a BGM started after a slider
+/// move carries the same level. The native mixer curve is not decoded.
+pub const fn volume_gain_milli(level: u8) -> u16 {
+    let level = if level > 0x0f { 0x0f } else { level };
+    (level as u16) * 1000 / 0x0f
+}
+
 impl SystemWndTask {
     pub fn open(
         host: &mut dyn HostServices,
@@ -1869,19 +1916,21 @@ impl SystemWndTask {
                 .iter()
                 .find(|(stem, _)| **stem == *entry)
                 .map(|(_, exit)| *exit);
-            // The three c keys stack in creation order from the origin (the
-            // native rectangles are the undecoded `EntrySp` placement); the
-            // other entries keep the origin.
-            let (x, y) = match exit {
-                Some(_) => {
-                    let y = exit_y;
-                    exit_y = exit_y.saturating_add(surface.height as i32);
-                    (0, y)
-                }
-                None => (0, 0),
-            };
             let id = *next_visual;
             *next_visual += 1;
+            let (asset, width, height, meta) =
+                crate::media::publish_iph_asset(host, client, id, asset, &surface, &bytes, true);
+            let (x, y) = match meta {
+                Some(m) if m.cell_width > 0 && m.cell_height > 0 => (m.x, m.y),
+                _ => match exit {
+                    Some(_) => {
+                        let y = exit_y;
+                        exit_y = exit_y.saturating_add(height as i32);
+                        (0, y)
+                    }
+                    None => (0, 0),
+                },
+            };
             let node = VisualNode {
                 z: 31,
                 visual: Visual::Sprite(Sprite {
@@ -1889,8 +1938,8 @@ impl SystemWndTask {
                     bounds: Rect {
                         x,
                         y,
-                        width: surface.width,
-                        height: surface.height,
+                        width,
+                        height,
                     },
                     tint: Color([255, 255, 255, 255]),
                 }),
@@ -1903,8 +1952,8 @@ impl SystemWndTask {
                     Rect {
                         x,
                         y,
-                        width: surface.width,
-                        height: surface.height,
+                        width,
+                        height,
                     },
                 ));
             }
@@ -1977,7 +2026,7 @@ impl SystemWndTask {
             0 => self.bgm_volume = level,
             _ => self.se_volume = level,
         }
-        let gain_milli = u16::from(level) * 1000 / 0x0f;
+        let gain_milli = volume_gain_milli(level);
         host.submit(
             client,
             &[Command::SetAudioGain {
@@ -2715,6 +2764,102 @@ pub const TRANSITION_RATE: u8 = 2;
 pub const TRANSITION_MAX_STRENGTH: u8 = 0xf;
 
 
+// `0x405fec` sprite slots
+// ----------------------
+//
+// `0x52`/`0x53` index the ten-entry `work+0x38` sprite table. The thunk
+// clamps the slot with `_AoiMathLimit(v,-1,9)`; a negative slot runs
+// `_AgsSpriteDeleteLump(work+0x38, 0xa)` and creates nothing. `0x52` then
+// calls `_AgsSpritePossSet(sprite, x_table[slot] - rect, rect_y)`, where
+// `rect` is the decoded sprite width and the x table at `0x406009` holds
+// nine dwords (`0x14,0x5f,0xaa,0xf5,0x140,0x18b,0x1d6,0x221,0x26c`).
+// A slot of 9 is inside the table clamp but past the x table; the adapter
+// refuses it by name instead of reading the following dword.
+//
+// `_AgsTerritoryChangeEffect@8` (`0x442138`) receives the effect word and
+// `0x6342`; the title's `Transition` (`0x10011ef4`) splits the word as
+// `10 * family + digit`. Retail `0x53` uses 12 (family 0xa, digit 2);
+// digit 1 (0xb) is the measured ramp and digit 2 is its unmeasured sibling,
+// modelled with the same rate and cap.
+
+/// Rows in the `work+0x38` sprite table (`_AgsSpriteDeleteLump(work+0x38,0xa)`).
+pub const SPRITE_SLOT_COUNT: usize = 10;
+
+/// The nine-dword x table at `0x406009`: `x_table[slot] - rect` is the
+/// `_AgsSpritePossSet` x for `0x52`.
+pub const SPRITE_X_TABLE: [i32; 9] = [
+    0x14, 0x5f, 0xaa, 0xf5, 0x140, 0x18b, 0x1d6, 0x221, 0x26c,
+];
+
+/// `x_table[slot]` for a slot `0x405fec` clamped to `-1..=9`.
+///
+/// Nine entries exist; a clamped slot of 9 would read the dword after the
+/// table, so the adapter refuses it by name. A negative slot never reaches
+/// the position call (the thunk deletes the lump and returns).
+pub fn sprite_x(slot: i32) -> Result<i32> {
+    ensure!(
+        (0..SPRITE_X_TABLE.len() as i32).contains(&slot),
+        "sprite slot {slot} is outside the {}-entry x table at 0x406009; 0x405fec clamps to \
+         -1..=9 but only slots 0..=8 carry an x",
+        SPRITE_X_TABLE.len()
+    );
+    Ok(SPRITE_X_TABLE[slot as usize])
+}
+
+/// One `_AgsTerritoryChangeEffect` id, split as `0x10011ef4` does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TerritoryEffect {
+    /// The word the script passed (`0x53` operand 2, default `0xa`).
+    pub id: i32,
+    /// `id / 10`.
+    pub family: i32,
+    /// `id % 10`.
+    pub digit: i32,
+    /// Strength added per tick (`0x1001209a`); 0 when the row is unmodelled.
+    pub rate: u8,
+    /// Delay before the ramp (`0x10011ff1` row); 0 when unmeasured.
+    pub delay_ms: u32,
+}
+
+impl TerritoryEffect {
+    /// True when the adapter applies a measured or sibling-modelled ramp.
+    ///
+    /// Family `0xa` digit 1 (`0xb`, 30 ms, rate 2) is measured; digit 2
+    /// (`0xc`, the retail `0x53` id) uses the same row as a model. Other
+    /// families are recorded but not applied: `0x10011ff1` only provides the
+    /// family-`0xa` rows this adapter decoded.
+    pub fn modelled(&self) -> bool {
+        self.rate != 0
+    }
+}
+
+/// `0x10011ef4`: split the `_AgsTerritoryChangeEffect@8` word and pick the
+/// raster row. Negative ids fail by name; a family other than `0xa` is
+/// carried unmodelled (rate 0) because no row for it was decoded.
+pub fn territory_effect(id: i32) -> Result<TerritoryEffect> {
+    ensure!(
+        id >= 0,
+        "_AgsTerritoryChangeEffect id {id} is negative; 0x10011ef4 splits the word as \
+         10 * family + digit"
+    );
+    let family = id / 10;
+    let digit = id % 10;
+    let (rate, delay_ms) = match (family, digit) {
+        // `0x10011ff1` row 1: family 1 (10 * family = 0xa), digit 1 (0xb) — rate 2, delay 30 ms.
+        (1, 1) => (2, 30),
+        // The sibling row retail `0x53` uses (0xc = 12): same rate and delay model.
+        (1, 2) => (2, 30),
+        _ => (0, 0),
+    };
+    Ok(TerritoryEffect {
+        id,
+        family,
+        digit,
+        rate,
+        delay_ms,
+    })
+}
+
 /// `0x420290` (`OfficeTarget`): the `0x81` status message becomes a text
 /// sprite. AGS creates it through `_AgsSpriteCreatText` (GDI), which adopt
 /// must not port; the adapter publishes a shared-text node under one scene id
@@ -2730,6 +2875,40 @@ pub fn publish_status(
         z: 11,
         visual: Visual::Text(TextRun {
             text: text.to_string(),
+            font: face,
+            size_px: MESSAGE_FONT_SIZE,
+            bounds: Rect {
+                x: STATUS_LEFT,
+                y: STATUS_TOP,
+                width: STATUS_WIDTH,
+                height: STATUS_HEIGHT,
+            },
+            color: Color([255, 255, 255, 255]),
+            layout_profile: SIMPLE_TEXT_LAYOUT.to_string(),
+        }),
+    };
+    Ok(host.submit(client, &[Command::PutVisual { id, node }])?)
+}
+
+/// `0x41d630` (`MonsterSucceed`) publishes its five-row table as one shared
+/// text node.
+///
+/// The native task allocates a `0x3e46c`-byte work area and its entry
+/// `0x41d71e` draws the window; that drawing is not decoded, so the adapter
+/// publishes the rows it does model (name and the three record attributes)
+/// under one scene id. The text is the script's own data, never a reworded
+/// native string.
+pub fn publish_party(
+    host: &mut dyn HostServices,
+    client: ClientId,
+    rows: &[String],
+    id: u32,
+) -> Result<()> {
+    let face = resolve_message_face(host, client)?;
+    let node = VisualNode {
+        z: 10,
+        visual: Visual::Text(TextRun {
+            text: rows.join("\n"),
             font: face,
             size_px: MESSAGE_FONT_SIZE,
             bounds: Rect {
@@ -2781,7 +2960,373 @@ fn submit_entry(
     Ok((surface.width, surface.height))
 }
 
+fn submit_button_entry(
+    host: &mut dyn HostServices,
+    mount: &Mount,
+    client: ClientId,
+    entry: &str,
+    fallback_pos: (i32, i32),
+    z: i32,
+    id: u32,
+) -> Result<(i32, i32, u32, u32)> {
+    let bytes = mount
+        .read(entry)
+        .with_context(|| format!("title entry {entry}"))?;
+    let fallback_asset = mount
+        .asset_path(entry)
+        .with_context(|| format!("title asset path {entry}"))?;
+    let surface =
+        crate::media::load_image(entry, &bytes).with_context(|| format!("title entry {entry}"))?;
+    let (asset, width, height, meta) = crate::media::publish_iph_asset(
+        host,
+        client,
+        id,
+        fallback_asset,
+        &surface,
+        &bytes,
+        true,
+    );
+    let (x, y) = match meta {
+        Some(m) if m.cell_width > 0 && m.cell_height > 0 => (m.x, m.y),
+        _ => fallback_pos,
+    };
+    let node = VisualNode {
+        z,
+        visual: Visual::Sprite(Sprite {
+            asset,
+            bounds: Rect {
+                x,
+                y,
+                width,
+                height,
+            },
+            tint: Color([255, 255, 255, 255]),
+        }),
+    };
+    host.submit(client, &[Command::PutVisual { id, node }])?;
+    Ok((x, y, width, height))
+}
+
 /// Capability path from a snapshot's relative spelling (`AOIVMS2` restore).
 pub(crate) fn asset_from_relative(relative: &str) -> Result<VfsPath> {
     VfsPath::new(Capability::Asset, relative).with_context(|| format!("asset path {relative}"))
 }
+
+/// Per-client media id the movie task owns.
+///
+/// One movie task runs at a time (`0xe1` allocates a child task and the script
+/// task waits), so the id is a constant. The shared runtime maps it to its own
+/// `__surface/<slot>`; nothing else in this adapter opens media.
+pub const MOVIE_MEDIA_ID: u32 = 0;
+
+/// `_CTaskMoviePlay@16` (`0xe1`) movie, presented through the shared media
+/// service.
+///
+/// `0x40514f` calls `_CTaskMoviePlay@16(name, 0x1002, 0, 0)`: the native task
+/// opens `name` relative to the game directory and the script task waits until
+/// it ends. The two trailing arguments' meaning is not decoded (unknown); the
+/// task's own skip poll is not decoded either, so the adapter ends the task on
+/// the two key words this profile does establish — the `0x1403`
+/// left/right/Enter/Esc edge and the held `0x2000` (`WAIT_TRG_MASK`/
+/// `WAIT_CNT_MASK`) — and records that as a model, not as native geometry.
+///
+/// The retail cutscenes are Indeo 5 AVIs, which no shared decoder reads. The
+/// `pc2android` packaging step stages every loose Indeo 5 `*.avi` as an
+/// Ogg/Theora+Vorbis companion (`<stem>.ogv`) and removes the AVI, so the task
+/// resolves `<stem>.ogv` first and the operand's own spelling second. A movie
+/// that resolves but cannot be decoded reports `MediaPhase::Failed` and fails
+/// by name; a movie that resolves nowhere fails by name as well — neither
+/// ends the script silently.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MovieTask {
+    /// Script spelling of the request (`0xe1`'s string operand).
+    name: String,
+    /// Candidate that resolved (`dragon.ogv` for a `dragon.avi` request).
+    entry: String,
+    /// Capability path the reader was opened from.
+    asset: String,
+    media: u32,
+    visual: u32,
+    /// Last picture revision `media_frame` published.
+    revision: u64,
+    /// Pictures the shared service published while the task ran.
+    frames: u64,
+}
+
+/// One poll of a running movie task.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MovieTick {
+    /// A picture is still being presented; the script task waits.
+    Playing,
+    /// The stream ended, stopped, or the skip word was read.
+    Finished,
+}
+
+impl MovieTask {
+    /// Open the movie and publish its picture full screen.
+    ///
+    /// The task owns one scene id and one media id; the caller stores it in
+    /// [`crate::vm::Machine`] and polls it once per host frame.
+    pub fn start(
+        host: &mut dyn HostServices,
+        mount: &Mount,
+        client: ClientId,
+        name: &str,
+        next_visual: &mut u32,
+    ) -> Result<Self> {
+        let (entry, reader) = open_movie(host, mount, client, name)?;
+        let media = MOVIE_MEDIA_ID;
+        let surface = host
+            .media_reader(
+                client,
+                media,
+                reader,
+                MediaSourceOptions {
+                    looping: false,
+                    audio: true,
+                    gain: 1.,
+                },
+            )
+            .with_context(|| format!("movie '{name}' ({entry}): shared media service"))?;
+        ensure!(
+            surface.mount() == Capability::Asset,
+            "movie '{name}' ({entry}): the media service returned a non-asset surface"
+        );
+        let visual = *next_visual;
+        let node = VisualNode {
+            z: i32::MAX,
+            visual: Visual::Sprite(Sprite {
+                asset: surface.clone(),
+                bounds: Rect {
+                    x: 0,
+                    y: 0,
+                    width: OFFICE_WIDTH,
+                    height: OFFICE_HEIGHT,
+                },
+                tint: Color([255, 255, 255, 255]),
+            }),
+        };
+        if let Err(error) = host.submit(client, &[Command::PutVisual { id: visual, node }]) {
+            // The decoder was already admitted; a failed publish must not leave
+            // it running behind a node the scene never received.
+            let _ = host.media_request(
+                client,
+                MediaRequest::Remove {
+                    id: media,
+                },
+            );
+            return Err(anyhow::Error::from(error))
+                .with_context(|| format!("movie '{name}' ({entry}): publish the cutscene"));
+        }
+        *next_visual += 1;
+        Ok(Self {
+            name: name.to_string(),
+            entry,
+            asset: surface.relative().to_string(),
+            media,
+            visual,
+            revision: 0,
+            frames: 0,
+        })
+    }
+
+    /// Script spelling of the request.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// Candidate that resolved.
+    pub fn entry(&self) -> &str {
+        &self.entry
+    }
+
+    /// Capability path of the media surface.
+    pub fn asset(&self) -> &str {
+        &self.asset
+    }
+
+    /// Scene id of the full-screen cutscene node.
+    pub fn visual(&self) -> u32 {
+        self.visual
+    }
+
+    /// Pictures published so far.
+    pub fn frames(&self) -> u64 {
+        self.frames
+    }
+
+    /// One host frame: read the skip words, then the shared media status.
+    pub fn tick(
+        &mut self,
+        host: &mut dyn HostServices,
+        client: ClientId,
+        input: &InputState,
+    ) -> Result<MovieTick> {
+        let info = host
+            .media_info(client, self.media)
+            .with_context(|| format!("movie '{}' ({})", self.name, self.entry))?;
+        if info.phase == MediaPhase::Failed {
+            bail!(
+                "movie '{}' ({}) failed in the shared media decoder: Indeo 5 AVI is not \
+                 decodable and no picture can be produced; stage the Ogg/Theora companion \
+                 (`pc2android` `transcode_aoi_iv50_movies`)",
+                self.name,
+                self.entry
+            );
+        }
+        if matches!(info.phase, MediaPhase::Ended | MediaPhase::Stopped) {
+            return Ok(MovieTick::Finished);
+        }
+        if input.trg() & WAIT_TRG_MASK != 0 || input.cnt() & WAIT_CNT_MASK != 0 {
+            return Ok(MovieTick::Finished);
+        }
+        if let Some(frame) = host
+            .media_frame(client, self.media)
+            .with_context(|| format!("movie '{}' ({})", self.name, self.entry))?
+        {
+            self.revision = frame.revision;
+        }
+        self.frames = info.published_frames;
+        Ok(MovieTick::Playing)
+    }
+
+    /// Remove the cutscene node and release the media resource.
+    ///
+    /// Both requests are attempted even when the first fails, so a host error
+    /// on the scene does not leave a decoder running behind a dead node.
+    pub fn finish(self, host: &mut dyn HostServices, client: ClientId) -> Result<()> {
+        let scene = host.submit(client, &[Command::RemoveVisual { id: self.visual }]);
+        let media = host.media_request(
+            client,
+            MediaRequest::Remove {
+                id: self.media,
+            },
+        );
+        scene.with_context(|| format!("movie '{}': remove the cutscene node", self.name))?;
+        media.with_context(|| format!("movie '{}': release the media resource", self.name))?;
+        Ok(())
+    }
+
+    /// Last picture revision observed, for diagnostics.
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+}
+
+/// Candidate spellings the `0xe1` name resolves through, most specific first.
+///
+/// A name with an extension asks for its `.ogv` companion first: that is the
+/// file `pc2android` stages for an Indeo 5 AVI, and the retail scripts spell
+/// the AVI. The operand's own spelling follows, so a Cinepak AVI or an Ogg the
+/// scripts name directly still opens. An extension-less name tries the three
+/// extensions the profile knows before the bare spelling.
+fn movie_candidates(name: &str) -> Result<Vec<String>> {
+    let normal = name.replace('\\', "/");
+    ensure!(
+        !normal.is_empty() && normal.len() <= 260,
+        "opcode 0xe1 movie name extent"
+    );
+    ensure!(
+        !normal.starts_with('/') && !normal.contains(':') && !normal.contains('\0'),
+        "opcode 0xe1 movie name is not a relative game path"
+    );
+    let file = normal.rsplit('/').next().unwrap_or(normal.as_str());
+    let directory = &normal[..normal.len() - file.len()];
+    let stem = match file.rsplit_once('.') {
+        Some((stem, extension)) if !stem.is_empty() && !extension.is_empty() => Some(stem),
+        _ => None,
+    };
+    let mut out: Vec<String> = Vec::new();
+    let mut push = |candidate: String| {
+        if !out.contains(&candidate) {
+            out.push(candidate);
+        }
+    };
+    match stem {
+        Some(stem) => {
+            push(format!("{directory}{stem}.ogv"));
+            push(normal.clone());
+        }
+        None => {
+            for extension in ["ogv", "avi", "mpg"] {
+                push(format!("{normal}.{extension}"));
+            }
+            push(normal.clone());
+        }
+    }
+    Ok(out)
+}
+
+/// Resolve one movie name and open its bytes through the client asset
+/// capability.
+///
+/// The game's movies sit in the game directory (the AGS loader opens them
+/// relative to it), which is the client's asset root; an archive entry is the
+/// fallback for a copy that packs one. A path the storage answers `NotFound`
+/// is a miss and the next candidate is tried; any other storage error is the
+/// answer, because the file exists where its path says it does.
+fn open_movie(
+    host: &mut dyn HostServices,
+    mount: &Mount,
+    client: ClientId,
+    name: &str,
+) -> Result<(String, Arc<dyn AssetReader>)> {
+    let storage = host
+        .storage(client)
+        .with_context(|| format!("movie '{name}': the host exposes no client asset storage"))?;
+    let mut tried: Vec<String> = Vec::new();
+    let mut refused: Vec<String> = Vec::new();
+    for candidate in movie_candidates(name)? {
+        let mut paths = Vec::new();
+        if let Ok(loose) = VfsPath::new(Capability::Asset, &candidate) {
+            paths.push(loose);
+        }
+        match mount.asset_path(&candidate) {
+            Ok(archived) => {
+                if !paths.contains(&archived) {
+                    paths.push(archived);
+                }
+            }
+            Err(error) => {
+                // A plain miss is already covered by the candidate list; only a
+                // name the index does hold can explain why it has no path.
+                if mount.carries(&candidate) {
+                    refused.push(format!("{candidate}: {error:#}"));
+                }
+            }
+        }
+        for path in paths {
+            match storage.open_asset(&path) {
+                Ok(reader) => {
+                    let length = reader
+                        .len()
+                        .with_context(|| format!("movie '{name}': {}", path.relative()))?;
+                    ensure!(
+                        length > 0,
+                        "movie '{name}': {} is empty; the cutscene cannot be presented",
+                        path.relative()
+                    );
+                    return Ok((candidate, reader));
+                }
+                Err(crysirror_core::Error::NotFound) => tried.push(path.relative().to_string()),
+                Err(error) => {
+                    return Err(anyhow::Error::from(error))
+                        .with_context(|| format!("movie '{name}': open {}", path.relative()));
+                }
+            }
+        }
+    }
+    let refused = if refused.is_empty() {
+        String::new()
+    } else {
+        format!("; the mount refused {}", refused.join("; "))
+    };
+    bail!(
+        "movie '{name}' is not in the game's asset root or any mounted archive (tried {}); \
+         the native task opens it from the game directory, and an Indeo 5 AVI must be \
+         staged as its Ogg/Theora companion first (`pc2android` `transcode_aoi_iv50_movies`)\
+         {refused}",
+        tried.join(", ")
+    )
+}
+

@@ -16,9 +16,9 @@
 //!   as [`Status::Recorded`]: the request and its handler address land in
 //!   [`crate::vm::Machine::unmapped`], the instruction advances, and the
 //!   machine warns once per opcode — no effect is invented. No inventory entry
-//!   keeps the fail-by-name form today: `0xe1` degrades (the movie ends
-//!   instantly, [`crate::vm::Machine::degraded`]) and every other gap is
-//!   captured;
+//!   keeps the fail-by-name form today: `0xe1` plays through the shared media
+//!   service (a missing file or a decoder `Failed` phase fails by name) and
+//!   every other gap is captured;
 //! * [`Status::OriginalNoop`] — the retail build itself does nothing here
 //!   (debug-only output), so "no effect" is the native behaviour.
 //!
@@ -232,8 +232,10 @@ pub const INVENTORY: &[Call] = &[
         "_AgsSoundBgmPlay@4",
         0x40428f,
         "Play a BGM track by number",
-        Recorded,
-        "track number has no derivable asset path; recorded",
+        Handled,
+        "`Command::PlayAudio` channel 0, looping, with the `bgm%02d.ogg` entry \
+         `crate::media::bgm_entry` derives (`Dragon.exe` `0x46e08`); the gain is the session \
+         BGM level (`SYSTEM_VOLUME_ITEMS[0]`)",
         "0x40",
     ),
     call(
@@ -586,8 +588,10 @@ pub const INVENTORY: &[Call] = &[
         0x40514f,
         "Play a movie",
         Handled,
-        "movie-ended degradation: `vm::Machine` records the name once in `degraded()` and the \
-         script continues; Indeo 5 frames stay a decoder gap (SATD #1)",
+        "`native::MovieTask`: `0xe1` opens the `<stem>.ogv` companion (or the operand's own \
+         spelling) through `HostServices::media_reader`, publishes the media surface full \
+         screen at one scene id, and ends on `Ended`/`Stopped` or the profile's skip words; a \
+         missing file and a `Failed` decoder phase both fail by name",
         "0xe1",
     ),
     call(
@@ -701,13 +705,19 @@ pub struct DrawCall {
 impl DrawCall {
     /// Shared scene command for this draw.
     pub fn command(&self, z: i32) -> VisualNode {
+        self.command_at(0, 0, z)
+    }
+
+    /// The same node at `_AgsSpritePossSet`'s destination (`0x405fec` passes
+    /// `x_table[slot] - rect` and the sprite rect's `y`).
+    pub fn command_at(&self, x: i32, y: i32, z: i32) -> VisualNode {
         VisualNode {
             z,
             visual: Visual::Sprite(Sprite {
                 asset: self.asset_path.clone(),
                 bounds: Rect {
-                    x: 0,
-                    y: 0,
+                    x,
+                    y,
                     width: self.width,
                     height: self.height,
                 },

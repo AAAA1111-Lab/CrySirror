@@ -14,7 +14,7 @@
 //! | `0x03` / `0x04` | `0x40321b` / `0x4032a2` | push `pc + 4` + jump / pop and jump |
 //! | `0x05` | `0x403320` | `[ebp-0x18] = 0` (accumulator reset), advance |
 //! | `0x06` | `0x40332c` | `[ebp-0x34] = -1` (wait flag reset), advance |
-//! | `0x07` | `0x403338` | one value → `0x422def` → `_CTaskWait@16(value,0x1403,0x2000,2)`; a per-tick predicate, not a clock deadline |
+//! | `0x07` | `0x403338` | one value → `0x422def` → `_CTaskWait@16(value,0x1403,0x2000,2)`; the unit is engine ticks (frames), not milliseconds: `AGS.dll` increments the task's `+0x10` counter once per tick and completes at `counter >= value` |
 //! | `0x0a` | `0x403370` | conditional branch: flag equality or `0x10`-form comparison |
 //! | `0x20` | `0x4036ea` | `*op1 = *op2` |
 //! | `0x21`..`0x25` | `0x403762`..`0x403a27` | `+ - * / %`, `dest = *p2 op *p3` else `dest op= *p2` |
@@ -22,18 +22,19 @@
 //! | `0x28` | `0x403b2b` | `*op1 = _AoiRandom(*op2, *op3)` |
 //! | `0x30`..`0x33` | `0x403cf5`..`0x403ee7` | message buffer: `0x30` `<u>`+line+`</u>`, `0x32` speaker+voice, `0x33` restore address + v2/v3 (bound 10), `0x31` allocates the `MessageWnd` at `code_base+cursor-1` |
 //! | `0x38` | `0x4040dc` | `0x402334(src, name, entry, 0)`: open a script |
-//! | `0x39` | `0x4041e8` | reopen the calling script (`0x401f90` → `0x402334`) |
+//! | `0x39` | `0x4041e8` | reopen the calling script (`0x401f90` → `0x402334`); the adapter reopens the parent frame's script at pc 0 |
 //! | `0x40` `0x41` `0x42` | `0x40428f` `0x4042be` `0x4042c9` | BGM play / stop / `se%03d.wav` |
 //! | `0x4a` | `0x40422c` → `0x405589` | clone a 24-byte record into script slot `op1` (bound 30) |
-//! | `0x50` `0x51` | `0x404340` `0x4043c5` → `0x402c9f` | territory create/change (operand meaning open) |
-//! | `0x52` `0x53` | `0x404415` `0x40454e` → `0x405fec` | `0x52`: `_AgsSpriteCreatFile@16` + `_AgsSpritePossSet@12`; `0x53`: the same thunk with a 0 name, so slot + `_AgsTerritoryChangeEffect` only |
-//! | `0x60`..`0x66` | `0x404852`..`0x404c32` | text/asset calls into `0x407264`, `0x42354e`, `0x4237c8`, `0x4074b2`, `0x407a25`, `0x407a3f` |
+//! | `0x50` `0x51` | `0x404340` `0x4043c5` → `0x402c9f` | `0x50` carries the name/value pair the territory creator receives; `0x51`'s operand meaning is open |
+//! | `0x52` `0x53` | `0x404415` `0x40454e` → `0x405fec` | ten-slot table: `0x52` creates a sprite and places it at `x_table[slot] - rect` (nine-entry table at `0x406009`); `0x53` deletes the slot (or all ten at -1) and runs `_AgsTerritoryChangeEffect(effect,0x6342)` |
+//! | `0x60`..`0x66` | `0x404852`..`0x404c32` | `0x60` registers a `_AoiCardInit` row (name + four dwords), `0x61` opens it and marks the `0x3ecc0` list, `0x62` adds the product of two operands to the five-row point table (`0x423315`), `0x66` sets a flag from the visibility list; `0x63`/`0x64`/`0x65` are defined but unused by this game |
 //! | `0x70` `0x71` `0x77` | `0x404c9d` `0x404d8a` `0x404f1e` | ground record table (`0x4187c8`/`0x4188d2`/`0x41894f`) in the session work block |
-//! | `0x72`..`0x76` | `0x404de8`..`0x404eef` | menu/UI calls into `0x41d630`..`0x41ed84` (open) |
-//! | `0x80` `0x81` | `0x405090` `0x40509a` | `0x423809` table clear / `0x423a1c` 100-byte status message at `ground+0x3f588` |
+//! | `0x72`..`0x76` | `0x404de8`..`0x404eef` | `MonsterSucceed` five-row table: `0x72` allocates the task and publishes the rows, `0x73` copies a ground row in, `0x74` tests membership, `0x75` drops a row (null clears all), `0x76` deletes a ground record |
+//! | `0x78` | `0x404fe7` → `0x418a06` | accumulate every non-empty row's `+0x18`/`+0x14` and the largest `+0x14`; neither field is written in this profile, so the modelled sums are 0 |
+//! | `0x80` `0x81` | `0x405090` `0x40509a` | `0x423809` clears the UI table (adapter: active rows + card visibility) / `0x423a1c` copies the 100-byte status message to `ground+0x3f588` |
 //! | `0xe0` | `0x40513b` | `_AgsTaskFreeChildAll@4(0)` |
-//! | `0xe1` | `0x40514f` | `_CTaskMoviePlay@16(name, 0x1002, 0, 0)`: the movie task ends instantly and the name lands in [`Machine::degraded`] — the frames are Indeo 5 and no shared decoder exists (SATD #1) |
-//! | `0xe2` `0xe3` | `0x405198` `0x4051f5` | `0x413440(value, name)` / `0x4051f5` value form |
+//! | `0xe1` | `0x40514f` | `_CTaskMoviePlay@16(name, 0x1002, 0, 0)`: allocate the movie task; the cutscene is presented through [`crate::native::MovieTask`] and the shared `HostServices::media_*` service, and the script task waits until it ends |
+//! | `0xe2` `0xe3` | `0x405198` `0x4051f5` | `0x413440(value,name)` allocates `GameLanking`; `0x423a43(value)` allocates `MarrySelect`; both windows are undecoded, so the operands are carried in [`Ground`] |
 //!
 //! Operand tags are the value dispatcher at `0x40562d`:
 //!
@@ -65,9 +66,10 @@ use crysirror_core::vm::VmYield;
 
 use crate::archive::{Mount, Script};
 use crate::native::{
-    CHOICE_LIMIT, Choice, MessageTask, OfficeHit, OfficeKey, OfficePhase, OfficeTask, SYSTEM_EXITS,
-    SaveMode, SaveTask, SaveTick, SystemExit, SystemMode, SystemTick, SystemWndTask, Territory,
-    TitlePhase, TitleTask, TitleTick,
+    CHOICE_LIMIT, Choice, MessageTask, MovieTask, MovieTick, OfficeHit, OfficeKey, OfficePhase,
+    OfficeTask, SYSTEM_EXITS, SPRITE_SLOT_COUNT, SaveMode, SaveTask, SaveTick, SystemExit,
+    SystemMode, SystemTick, SystemWndTask, Territory, TerritoryEffect, TitlePhase, TitleTask,
+    TitleTick, publish_party, sprite_x, territory_effect,
 };
 use crate::syscalls::{self, DrawCall};
 use crate::ui::{Ground, MenuAction, PANEL_SLOTS, RECORD_SLOTS};
@@ -340,13 +342,12 @@ pub struct Machine {
     /// Opcodes already warned about, so an open instruction is named once in
     /// the log instead of once per execution.
     reported: BTreeSet<u8>,
-    /// Movies `0xe1` asked for and ended instantly: their frames are Indeo 5
-    /// with no shared decoder (SATD #1), so the task completes at once, the
-    /// script continues and each name is warned about once.
+    /// The `_CTaskMoviePlay@16` task `0xe1` allocated, while it runs.
     ///
-    /// Diagnostic state, not script state: deliberately outside the `AOIVMS11`
-    /// snapshot so the save format does not grow for a per-process log record.
-    degraded: BTreeSet<String>,
+    /// Session state: the native movie task is a child of the script task and
+    /// cannot be saved, so it stays outside the `AOIVMS11` snapshot like the
+    /// BGM transport.
+    movie: Option<MovieTask>,
     /// Instructions executed across every frame, for evidence prints.
     executed: u64,
     /// Scripts `0x38` opened, in order.
@@ -378,6 +379,25 @@ pub struct Machine {
     log_window: Option<crate::native::LogWnd>,
     /// Scene id of the `0x81` status node, re-published under one id.
     status_visual: Option<u32>,
+    /// Scene ids of the ten `work+0x38` sprite slots (`0x52` fills, `0x53`
+    /// clears). Session state, outside the `AOIVMS11` snapshot: the slots are
+    /// the native work block's, not a save field.
+    sprite_visuals: [Option<u32>; SPRITE_SLOT_COUNT],
+    /// Scene id of the `MonsterSucceed` five-row text node (`0x72` opens,
+    /// `0x73`/`0x75` republish, `0x80` removes). Session state, not a save
+    /// field: the native task is allocated by `0x41d630` per session.
+    party_visual: Option<u32>,
+    /// The last `_AgsTerritoryChangeEffect` id `0x53` ran, split the way
+    /// `0x10011ef4` does. Session state, not a save field.
+    territory_effect: Option<TerritoryEffect>,
+    /// The track `0x40` asked for (`_AgsSoundBgmPlay@4` stores it in
+    /// `sound+0x38`); `None` after `0x41` (`_AgsSoundBgmStop@0` stores
+    /// `0xffffffff`). Runtime state, deliberately outside the `AOIVMS11`
+    /// snapshot: a load replaces the script state, not the mixer.
+    bgm_track: Option<u32>,
+    /// The session's `0..=0xf` BGM mixer level (`_AgsSoundBgmVolumeGet(-1)`),
+    /// applied by the `SystemWnd` slider and carried into the next `0x40`.
+    bgm_level: u8,
     /// The ground work block: the record table and the scalars `GameStart`
     /// frame 1 resets (the `Title` task borrows it while it runs).
     ground: Ground,
@@ -481,6 +501,7 @@ fn handler(opcode: u8) -> u32 {
         0x75 => 0x404ead,
         0x76 => 0x404eef,
         0x77 => 0x404f1e,
+        0x78 => 0x404fe7,
         0x80 => 0x405090,
         0x81 => 0x40509a,
         0xe0 => 0x40513b,
@@ -522,7 +543,7 @@ impl Machine {
             draws: Vec::new(),
             unmapped: Vec::new(),
             reported: BTreeSet::new(),
-            degraded: BTreeSet::new(),
+            movie: None,
             executed: 0,
             opened: Vec::new(),
             stack: Vec::new(),
@@ -539,6 +560,11 @@ impl Machine {
             message: None,
             log_window: None,
             status_visual: None,
+            sprite_visuals: [None; SPRITE_SLOT_COUNT],
+            party_visual: None,
+            territory_effect: None,
+            bgm_track: None,
+            bgm_level: 0x0f,
             ground: Ground::default(),
             menu_ready: false,
             next_visual: 1,
@@ -615,6 +641,22 @@ impl Machine {
         &self.draws
     }
 
+    /// The scene id `0x52` published for `slot`, if the slot holds one.
+    pub fn sprite_visual(&self, slot: usize) -> Option<u32> {
+        self.sprite_visuals.get(slot).copied().flatten()
+    }
+
+    /// The last `_AgsTerritoryChangeEffect` id `0x53` ran.
+    pub fn territory_effect(&self) -> Option<TerritoryEffect> {
+        self.territory_effect
+    }
+
+    /// The `MonsterSucceed` text node id while `0x72` or a later roster
+    /// command keeps it published.
+    pub fn party_visual(&self) -> Option<u32> {
+        self.party_visual
+    }
+
     pub fn unmapped(&self) -> &[Unmapped] {
         &self.unmapped
     }
@@ -624,12 +666,9 @@ impl Machine {
         &self.reported
     }
 
-    /// Movie names `0xe1` degraded to an instant end, sorted and distinct.
-    ///
-    /// The gap survives in diagnostics instead of ending the run: a missing
-    /// decorative resource degrades to its completed form.
-    pub fn degraded(&self) -> &BTreeSet<String> {
-        &self.degraded
+    /// The `_CTaskMoviePlay` task `0xe1` allocated, while it runs.
+    pub fn movie(&self) -> Option<&MovieTask> {
+        self.movie.as_ref()
     }
 
     pub fn loaded(&self) -> &[String] {
@@ -697,6 +736,38 @@ impl Machine {
         &self.ground
     }
 
+    /// The BGM track `0x40` last started; `None` before the first play and
+    /// after `0x41` (`_AgsSoundBgmStop@0`).
+    pub fn bgm_track(&self) -> Option<u32> {
+        self.bgm_track
+    }
+
+    /// The `0..=0xf` BGM mixer level applied to the next `0x40`.
+    pub fn bgm_level(&self) -> u8 {
+        self.bgm_level
+    }
+
+    /// Apply `_AgsSoundBgmVolumeSet(-1, level)` (`0x42493c`): the value is
+    /// clamped to `0..=0xf` exactly like `0x42498a`, and the next `0x40`
+    /// carries it as its gain.
+    pub fn set_bgm_level(&mut self, level: u8) {
+        self.bgm_level = level.min(0x0f);
+    }
+
+    /// `0x4228af`: replace the live ground block with a staged `0x44450` one.
+    ///
+    /// The save page (`ground+0x34`) sits outside the copied block range, so
+    /// the live page survives, and `game_start_loaded` stores the
+    /// `+0x475fc`/`+0x47602` words the loaded session starts from.
+    pub fn restore_ground(&mut self, block: &[u8]) -> Result<()> {
+        let page = self.ground.save_page();
+        self.ground = crate::ui::Ground::from_block(block)
+            .context("0x4228af: the staged block is not a 0x44450 ground block")?;
+        self.ground.set_save_page(page);
+        self.ground.game_start_loaded();
+        Ok(())
+    }
+
     /// `0x409d51`: allocate the `Title` task.
     ///
     /// The native startup task chain reaches it without running a script, and
@@ -715,7 +786,7 @@ impl Machine {
             "the title task starts only when no script task owns the session"
         );
         ensure!(self.title.is_none(), "the title task already started");
-        let task = TitleTask::start(mount, host, client, self.next_visual)?;
+        let task = TitleTask::start(mount, host, client, self.next_visual, self.bgm_level)?;
         self.next_visual += 1;
         self.title = Some(task);
         Ok(())
@@ -865,6 +936,9 @@ impl Machine {
         self.voice = None;
         self.choices.clear();
         self.status_visual = None;
+        self.sprite_visuals = [None; SPRITE_SLOT_COUNT];
+        self.party_visual = None;
+        self.territory_effect = None;
         self.stack.clear();
         self.frames = vec![Frame {
             script,
@@ -1097,11 +1171,7 @@ impl Machine {
         // at `ground+0x3f5ec` (the `0x4010de`/`0x401217` base), inside the
         // `0x44450` image: the block carries it and `from_block` restores the
         // save-time lines, as `0x4228af` does natively.
-        let page = self.ground.save_page();
-        self.ground = crate::ui::Ground::from_block(&block)
-            .context("0x4228af: the staged block is not a 0x44450 ground block")?;
-        self.ground.set_save_page(page);
-        self.ground.game_start_loaded();
+        self.restore_ground(&block)?;
         let task = OfficeTask::start(
             host,
             client,
@@ -1140,6 +1210,9 @@ impl Machine {
         self.voice = None;
         self.choices.clear();
         self.status_visual = None;
+        self.sprite_visuals = [None; SPRITE_SLOT_COUNT];
+        self.party_visual = None;
+        self.territory_effect = None;
         self.frames.clear();
         self.halted = true;
         self.title = None;
@@ -1201,6 +1274,36 @@ impl Machine {
     ) -> Result<VmYield> {
         ensure!(!self.halted, "script already halted");
         self.input.pump(input);
+        if self.movie.is_some() {
+            // `0xe1` allocated the movie task; the script task waits until it
+            // ends. The skip words and the shared media status are read once
+            // per host frame, before any other task can own the frame.
+            let block = self.input;
+            let tick = {
+                let movie = self.movie.as_mut().expect("the movie was just checked");
+                movie.tick(host, client, &block)
+            };
+            match tick {
+                Ok(MovieTick::Playing) => return Ok(VmYield::WaitForInput),
+                Ok(MovieTick::Finished) => {
+                    let movie = self.movie.take().expect("the movie was just checked");
+                    movie
+                        .finish(host, client)
+                        .context("the movie task ended but its cutscene could not be removed")?;
+                    // The script task resumes on this frame, exactly as it does
+                    // when a child task ends without a key hit.
+                }
+                Err(error) => {
+                    let movie = self.movie.take().expect("the movie was just checked");
+                    if let Err(cleanup) = movie.finish(host, client) {
+                        log::warn!(
+                            "aoi movie: cleanup after the decoder failure also failed: {cleanup:#}"
+                        );
+                    }
+                    return Err(error);
+                }
+            }
+        }
         if self.log_window.is_some() {
             // `0x40191d`/`0x401b19`: the LogWnd owns the frame while it runs.
             let tick = {
@@ -1521,7 +1624,31 @@ impl Machine {
                     let name = self.operand(opcode, unit, pc)?;
                     self.call_script(opcode, unit, pc, entry, name, mount)?;
                 }
-                0x41 => host.submit(client, &[Command::StopAudio { channel: 0 }])?,
+                0x39 => {
+                    // `0x4041e8`: `0x401f90(interp, ctx)` returns the caller
+                    // script's name and `0x402334(interp, ctx, name, 0)`
+                    // reopens it as a new task. The adapter reopens the
+                    // parent frame's script at pc 0 and keeps this frame's
+                    // resume pc on the `0x03` stack.
+                    let script = match self.frames.len() {
+                        0..=1 => self.frame().script.clone(),
+                        len => self.frames[len - 2].script.clone(),
+                    };
+                    self.opened.push(script.label.clone());
+                    let resume = self.frame().pc;
+                    self.stack.push(resume);
+                    self.frames.push(Frame {
+                        script,
+                        pc: 0,
+                        unit: 0,
+                    });
+                }
+                0x41 => {
+                    // `0x4042be`: `_AgsSoundBgmStop@0` stores `0xffffffff` in
+                    // `sound+0x38`; the BGM channel is 0.
+                    self.bgm_track = None;
+                    host.submit(client, &[Command::StopAudio { channel: 0 }])?;
+                }
                 0x42 => {
                     let number = self.operand(opcode, unit, pc)?;
                     let track = match number {
@@ -1543,6 +1670,26 @@ impl Machine {
                         }],
                     )?;
                 }
+                0xe1 => {
+                    // `0x40514f`: `_CTaskMoviePlay@16(name,0x1002,0,0)` allocates
+                    // the movie task. The picture is the shared media surface
+                    // (`native::MovieTask`), and the script task waits until
+                    // the task ends or a skip word is read. The frame loop
+                    // cannot reach a second `0xe1` while a movie runs: the poll
+                    // at the top of `step` owns every frame until it ends.
+                    let name = self.operand(opcode, unit, pc)?;
+                    let name = self.text_of(name, "the movie name", opcode, unit, pc)?;
+                    let movie = crate::native::MovieTask::start(
+                        host,
+                        mount,
+                        client,
+                        &name,
+                        &mut self.next_visual,
+                    )?;
+                    self.movie = Some(movie);
+                    self.frame_mut().unit += 1;
+                    return Ok(VmYield::WaitForInput);
+                }
                 0x4a => {
                     let slot = self.operand(opcode, unit, pc)?;
                     let text = self.operand(opcode, unit, pc)?;
@@ -1560,107 +1707,186 @@ impl Machine {
                     self.slots.insert(slot as u32, name);
                 }
                 0x52 => {
+                    // `0x404415`: `<file> <slot> <unread> <effect>`, defaults
+                    // 4 / 4 / 0xa, slot clamped by `_AoiMathLimit(v,-1,9)` and
+                    // the third operand by `_AoiMathLimit(v,0,9)`. Only the
+                    // slot and the effect id are read by `0x405fec`; the
+                    // sprite is placed at `x_table[slot] - rect`.
                     let asset = self.operand(opcode, unit, pc)?;
-                    let index = asset.text("the image name", opcode, unit, pc)?;
-                    let asset =
-                        self.frame().script.text(index).with_context(|| {
-                            format!("script string {index} is outside the heap")
-                        })?;
-                    let mut args = [0i32; 3];
-                    for slot in &mut args {
-                        let value = self.operand(opcode, unit, pc)?;
-                        *slot = match value {
-                            Operand::Absent => 0,
-                            other => other.number("a draw argument", opcode, unit, pc)?.get(),
-                        };
+                    let asset = self.text_of(asset, "the image name", opcode, unit, pc)?;
+                    let slot = self.optional_number(opcode, unit, pc, "the sprite slot", 4)?;
+                    ensure!(
+                        (-1..SPRITE_SLOT_COUNT as i32).contains(&slot),
+                        "opcode 0x52 at unit {unit} (pc {pc:#06x}) uses sprite slot {slot}; \
+                         0x405fec clamps it with _AoiMathLimit(v,-1,9)"
+                    );
+                    let third = self.optional_number(opcode, unit, pc, "the third operand", 4)?;
+                    ensure!(
+                        (0..=9).contains(&third),
+                        "opcode 0x52 at unit {unit} (pc {pc:#06x}) uses {third} for its third \
+                         operand; 0x404415 clamps it with _AoiMathLimit(v,0,9)"
+                    );
+                    let effect =
+                        self.optional_number(opcode, unit, pc, "the territory effect", 0xa)?;
+                    if slot < 0 {
+                        // `0x405fec`: a negative slot runs
+                        // `_AgsSpriteDeleteLump(work+0x38, 0xa)` and the
+                        // create branch indexes before the table, so no
+                        // sprite is created.
+                        self.clear_sprite_slots(host, client)?;
+                    } else {
+                        let call = syscalls::draw_image(mount, &asset, [slot, third, effect])?;
+                        let id = self.next_visual;
+                        self.next_visual += 1;
+                        let x = sprite_x(slot)? - i32::try_from(call.width).unwrap_or(i32::MAX);
+                        let mut node = call.command_at(x, 0, 0);
+                        if let Ok(bytes) = mount.read(&asset)
+                            && crate::media::parse_iph_meta(&bytes)
+                                .and_then(|m| m.colorkey)
+                                .is_some()
+                            && let Ok(surface) = crate::media::load_image(&asset, &bytes)
+                        {
+                            let (keyed, _, _, _) = crate::media::publish_iph_asset(
+                                host,
+                                client,
+                                id,
+                                call.asset_path.clone(),
+                                &surface,
+                                &bytes,
+                                false,
+                            );
+                            if let crysirror_core::state::Visual::Sprite(sprite) = &mut node.visual {
+                                sprite.asset = keyed;
+                            }
+                        }
+                        if let Some(previous) = self.sprite_visuals[slot as usize].replace(id) {
+                            // `0x405fec` deletes the slot's old sprite first.
+                            host.submit(client, &[Command::RemoveVisual { id: previous }])?;
+                        }
+                        host.submit(client, &[Command::PutVisual { id, node }])?;
+                        self.draws.push(call);
                     }
-                    let call = syscalls::draw_image(mount, &asset, args)?;
-                    let id = self.next_visual;
-                    self.next_visual += 1;
-                    host.submit(
-                        client,
-                        &[Command::PutVisual {
-                            id,
-                            node: call.command(args[2]),
-                        }],
-                    )?;
-                    self.draws.push(call);
                 }
                 0x53 => {
-                    // `0x40454e` evaluates two numeric operands and passes 0
-                    // where `0x52` passes the string-table pointer, so
-                    // `0x405fec` skips `_AgsSpriteCreatFile` (name 0) and only
-                    // deletes the slot's sprite plus runs
-                    // `_AgsTerritoryChangeEffect`. Operand 1 is the slot
-                    // (`_AoiMathLimit(v,-1,9)`, absent -> -1, the whole
-                    // 10-entry table); operand 2 the effect id (absent ->
-                    // 0xa). No string is read, so the immediate is the sprite
-                    // slot a preceding `0x52` filled, not an image name.
+                    // `0x40454e`: two numeric operands, tag 0x10 or 0x01
+                    // only. It pushes 0 where `0x52` pushes the name, so
+                    // `0x405fec` skips `_AgsSpriteCreatFile` and only deletes
+                    // the slot's sprite (`_AgsSpriteDelete`, or the whole
+                    // 10-entry table with `_AgsSpriteDeleteLump` at -1) and
+                    // runs `_AgsTerritoryChangeEffect(effect, 0x6342)`.
                     let slot = match self.operand(opcode, unit, pc)? {
                         Operand::Absent => -1,
                         other => other.number("the sprite slot", opcode, unit, pc)?.get(),
                     };
-                    let effect = match self.operand(opcode, unit, pc)? {
-                        Operand::Absent => 0xa,
-                        other => other.number("the territory effect", opcode, unit, pc)?.get(),
-                    };
-                    let created = self
-                        .draws
-                        .iter()
-                        .rev()
-                        .find(|draw| draw.args[0] == slot)
-                        .map(|draw| draw.asset.clone());
-                    let detail = if slot < 0 {
-                        format!(
-                            "sprite table cleared; territory effect {effect} is not modelled \
-                             (0x405fec with name 0)"
-                        )
-                    } else {
-                        match created {
-                            Some(asset) => format!(
-                                "sprite slot {slot} (last 0x52: {asset}); territory effect \
-                                 {effect} is not modelled"
-                            ),
-                            None => format!(
-                                "sprite slot {slot} carries no 0x52 draw; territory effect \
-                                 {effect} is not modelled"
-                            ),
-                        }
-                    };
-                    self.record(opcode, unit, pc, detail);
+                    ensure!(
+                        (-1..SPRITE_SLOT_COUNT as i32).contains(&slot),
+                        "opcode 0x53 at unit {unit} (pc {pc:#06x}) uses sprite slot {slot}; \
+                         0x405fec clamps it with _AoiMathLimit(v,-1,9)"
+                    );
+                    let effect =
+                        self.optional_number(opcode, unit, pc, "the territory effect", 0xa)?;
+                    let catalog = territory_effect(effect).with_context(|| {
+                        format!("opcode 0x53 at unit {unit} (pc {pc:#06x}) territory effect")
+                    })?;
+                    if slot < 0 {
+                        self.clear_sprite_slots(host, client)?;
+                    } else if let Some(id) = self.sprite_visuals[slot as usize].take() {
+                        host.submit(client, &[Command::RemoveVisual { id }])?;
+                    }
+                    self.territory_effect = Some(catalog);
                 }
                 0x50 => {
-                    let first = self.operand(opcode, unit, pc)?;
-                    let second = self.operand(opcode, unit, pc)?;
-                    let name = match first {
-                        Operand::Text(index) => self
-                            .frame()
-                            .script
-                            .text(index)
-                            .unwrap_or_else(|| format!("<string {index} out of heap>")),
-                        other => other.describe(),
-                    };
-                    self.record(
-                        opcode,
-                        unit,
-                        pc,
-                        format!("territory set: name {name} value {}", second.describe()),
-                    );
+                    // `0x404340` -> `0x402c9f`: a name and one value reach
+                    // the territory creator. The native image load is not
+                    // decoded, so the pair is carried in `Ground` rather than
+                    // publishing a scene node the adapter cannot fill.
+                    let name = self.operand(opcode, unit, pc)?;
+                    let name = self.text_of(name, "the territory name", opcode, unit, pc)?;
+                    let value =
+                        self.optional_number(opcode, unit, pc, "the territory value", 0)?;
+                    self.ground_mut().set_territory(name, value);
                 }
                 0x40 => {
-                    // `_AgsSoundBgmPlay@4` takes a track number, not a name; no
-                    // asset path can be derived from it.
+                    // `0x40428f`: `0x40562d` evaluates one value and only a
+                    // `0x10` immediate reaches the call; the tagged word is
+                    // dereferenced into `_AgsSoundBgmPlay@4`, which stores the
+                    // track in `sound+0x38`.
                     let track = self.operand(opcode, unit, pc)?;
                     let track = match track {
                         Operand::Absent => 0,
-                        other => other.number("the track", opcode, unit, pc)?.get(),
+                        other => other.number("the BGM track", opcode, unit, pc)?.get(),
                     };
-                    self.record(
-                        opcode,
-                        unit,
-                        pc,
-                        format!("bgm play: track {track} (asset resolution unknown)"),
-                    );
+                    let track = u32::try_from(track).with_context(|| {
+                        format!(
+                            "opcode 0x40 at unit {unit} (pc {pc:#06x}): BGM track {track} is not \
+                             a track number"
+                        )
+                    })?;
+                    let asset = crate::media::bgm_asset(mount, track).with_context(|| {
+                        format!("opcode 0x40 at unit {unit} (pc {pc:#06x}): BGM track {track}")
+                    })?;
+                    self.bgm_track = Some(track);
+                    host.submit(
+                        client,
+                        &[Command::PlayAudio {
+                            channel: 0,
+                            voice: crysirror_core::state::AudioVoice {
+                                asset,
+                                looping: true,
+                                gain_milli: crate::native::volume_gain_milli(self.bgm_level),
+                            },
+                        }],
+                    )?;
+                }
+                0x60 => {
+                    // `0x404852` -> `0x4072d0`: a name plus four numeric
+                    // operands land in the `_AoiCardInit` row table at
+                    // `work+0x47870` (count `+0x47874`).
+                    let name = self.operand(opcode, unit, pc)?;
+                    let name = self.text_of(name, "the card name", opcode, unit, pc)?;
+                    let mut fields = [0u32; 4];
+                    for field in &mut fields {
+                        let value =
+                            self.optional_number(opcode, unit, pc, "a card field", 0)?;
+                        *field = value as u32;
+                    }
+                    self.ground_mut()
+                        .register_card(name, fields, opcode, unit, pc)?;
+                }
+                0x61 => {
+                    // `0x404959` -> `0x407264`: look the name up in the card
+                    // table; the hit goes to `0x4070fd`, which opens the
+                    // viewer and marks the `work+0x3ecc0` visibility list.
+                    let name = self.operand(opcode, unit, pc)?;
+                    if let Operand::Text(_) = name {
+                        let name = self.text_of(name, "the card name", opcode, unit, pc)?;
+                        self.ground_mut().select_card(&name);
+                    }
+                }
+                0x62 => {
+                    // `0x404994` -> `0x42354e`: `(name, a, b)`; `__allmul`
+                    // multiplies the two numbers and `0x423315` adds the
+                    // 64-bit product to the row named in the five-row table
+                    // at `work+0x3f308` (total at `+0x38`), clamped at 0.
+                    let name = self.operand(opcode, unit, pc)?;
+                    let name = self.text_of(name, "the point row", opcode, unit, pc)?;
+                    let left = self.operand(opcode, unit, pc)?;
+                    let left = left.number("the left factor", opcode, unit, pc)?.get();
+                    let right = self.operand(opcode, unit, pc)?;
+                    let right = right.number("the right factor", opcode, unit, pc)?.get();
+                    let delta = i64::from(left) * i64::from(right);
+                    self.ground_mut().add_points(&name, delta);
+                }
+                0x66 => {
+                    // `0x404c32` -> `0x407a3f`: the flag byte is set from the
+                    // `work+0x3ecc0` visibility list; the writer of that list
+                    // in this profile is the card viewer `0x61` opened.
+                    let name = self.operand(opcode, unit, pc)?;
+                    let name = self.text_of(name, "the card name", opcode, unit, pc)?;
+                    let destination = self.operand(opcode, unit, pc)?;
+                    let flag = destination.flag("the flag to set", opcode, unit, pc)?;
+                    let visible = self.ground.card_visible(&name);
+                    self.store_flag(flag, u8::from(visible));
                 }
                 0x70 => {
                     // `0x4187c8`: create a ground record (name + three
@@ -1687,6 +1913,90 @@ impl Machine {
                     let count = self.ground.count(&name);
                     self.store_number(destination, count as i32);
                 }
+                0x72 => {
+                    // `0x404de8` -> `0x41d630`: allocate the `MonsterSucceed`
+                    // task (`0x3e46c`-byte work area, entry `0x41d71e`) and
+                    // clear its UI block (`0x41d656` zeroes `0x2620` bytes at
+                    // `work+0x3f4`). The window drawing is not decoded, so
+                    // the modelled rows are published as one shared text node.
+                    self.refresh_party(host, client)?;
+                }
+                0x73 => {
+                    // `0x404df9` -> `0x41ebb2`: copy the ground row into the
+                    // five-slot table. A wrong tag (absent) passes 0 and only
+                    // the refresh runs, so it is not an error here either.
+                    let name = self.operand(opcode, unit, pc)?;
+                    if let Operand::Text(_) = name {
+                        let name = self.text_of(name, "the record name", opcode, unit, pc)?;
+                        let row = self.ground.record(&name).with_context(|| {
+                            format!(
+                                "opcode 0x73 at unit {unit} (pc {pc:#06x}) names ground \
+                                 record `{name}`, which the {RECORD_SLOTS}-row table does not hold"
+                            )
+                        })?;
+                        self.ground_mut().party_insert(row, opcode, unit, pc)?;
+                        self.refresh_party(host, client)?;
+                    }
+                }
+                0x74 => {
+                    // `0x404e3b` -> `0x41ecdf`: the destination receives 1
+                    // when the five-slot table holds the name.
+                    let destination = self.operand(opcode, unit, pc)?;
+                    let name = self.operand(opcode, unit, pc)?;
+                    let present = match name {
+                        Operand::Text(_) => {
+                            let name = self.text_of(name, "the record name", opcode, unit, pc)?;
+                            self.ground.party_contains(&name)
+                        }
+                        _ => false,
+                    };
+                    self.store_number(destination, i32::from(present));
+                }
+                0x75 => {
+                    // `0x404ead` -> `0x41ed84`: drop the named row; a null
+                    // name (`0x01`) clears all five slots.
+                    let name = self.operand(opcode, unit, pc)?;
+                    match name {
+                        Operand::Absent => self.ground_mut().party_clear(),
+                        Operand::Text(_) => {
+                            let name = self.text_of(name, "the record name", opcode, unit, pc)?;
+                            self.ground_mut().party_remove(&name);
+                        }
+                        other => bail!(
+                            "opcode 0x75 at unit {unit} (pc {pc:#06x}) uses {} where the \
+                             record name needs a string reference or the absent tag",
+                            other.describe()
+                        ),
+                    }
+                    self.refresh_party(host, client)?;
+                }
+                0x76 => {
+                    // `0x404eef` -> `0x41eaf4`: remove the first 500-row
+                    // record named here. The native also protects two names
+                    // held in `Dragon.exe` literals; retail text is not
+                    // embedded, so that guard is not reproduced (the two
+                    // literals stay outside this model).
+                    let name = self.operand(opcode, unit, pc)?;
+                    let name = self.text_of(name, "the record name", opcode, unit, pc)?;
+                    self.ground_mut().remove_record(&name);
+                }
+                0x78 => {
+                    // `0x404fe7` -> `0x418a06`: destination 1 accumulates
+                    // every row's `+0x18`, destination 2 its `+0x14`, and the
+                    // optional third destination takes the largest `+0x14`.
+                    // Those two dwords are not written by any opcode in this
+                    // profile and the ported row keeps only the name and the
+                    // three attributes, so the modelled sums are 0 rather than
+                    // a fabricated total.
+                    let first = self.operand(opcode, unit, pc)?;
+                    let second = self.operand(opcode, unit, pc)?;
+                    let third = self.operand(opcode, unit, pc)?;
+                    self.store_number(first, 0);
+                    self.store_number(second, 0);
+                    if let Operand::Number(_) = third {
+                        self.store_number(third, 0);
+                    }
+                }
                 0x77 => {
                     // `0x41894f`: read the three attributes by name; -1 when
                     // the table carries no such row.
@@ -1710,6 +2020,16 @@ impl Machine {
                         self.store_number(destination, value);
                     }
                 }
+                0x80 => {
+                    // `0x405090` -> `0x423809`: clear the `work+0x46e2c`
+                    // table. The adapter clears the five-slot active table
+                    // and the card visibility marks, then removes the text
+                    // node those rows published.
+                    self.ground_mut().clear_ui_table();
+                    if let Some(id) = self.party_visual.take() {
+                        host.submit(client, &[Command::RemoveVisual { id }])?;
+                    }
+                }
                 0x81 => {
                     // `0x40509a` -> `0x405d08`: append the text, then
                     // `0x423a1c` copies 100 bytes to `ground+0x3f588`. The
@@ -1731,6 +2051,26 @@ impl Machine {
                     };
                     crate::native::publish_status(host, client, &status, id)?;
                 }
+                0xe2 => {
+                    // `0x405198` -> `0x413440`: allocate the `GameLanking`
+                    // task with one value and one name. The task's window is
+                    // not decoded; the pair is carried in `Ground`.
+                    let value = self.operand(opcode, unit, pc)?;
+                    let value = value.number("the lanking value", opcode, unit, pc)?.get();
+                    let name = self.operand(opcode, unit, pc)?;
+                    if let Operand::Text(_) = name {
+                        let name = self.text_of(name, "the lanking name", opcode, unit, pc)?;
+                        self.ground_mut().set_lanking(value, name);
+                    }
+                }
+                0xe3 => {
+                    // `0x4051f5` -> `0x423a43`: allocate the `MarrySelect`
+                    // task with one value. Its window is not decoded; the
+                    // value is carried in `Ground`.
+                    let value = self.operand(opcode, unit, pc)?;
+                    let value = value.number("the marry value", opcode, unit, pc)?.get();
+                    self.ground_mut().set_marry(value);
+                }
                 // Opcodes whose operand layout the census fixes but whose native
                 // effect is not established: advance and record, never skip.
                 other => self.record_layout(other, unit, pc)?,
@@ -1743,24 +2083,6 @@ impl Machine {
 
     /// Decode and record one opcode whose effect stays open.
     fn record_layout(&mut self, opcode: u8, unit: u32, pc: usize) -> Result<()> {
-        // `0xe1` is `_CTaskMoviePlay@16`: the movies are decorative opening
-        // clips whose frames are Indeo 5, a shared-capability gap (SATD #1).
-        // A missing decorative resource degrades to its completed form, so the
-        // task ends instantly, the name is reported once and the script
-        // continues instead of refusing.
-        if opcode == 0xe1 {
-            let name = self.operand(opcode, unit, pc)?;
-            let name = match name {
-                Operand::Text(index) => self
-                    .frame()
-                    .script
-                    .text(index)
-                    .unwrap_or_else(|| format!("<string {index} out of heap>")),
-                other => other.describe(),
-            };
-            self.degrade_movie(&name);
-            return Ok(());
-        }
         let Some(layout) = layout(opcode) else {
             bail!(
                 "opcode {opcode:#04x} at unit {unit} (pc {pc:#06x}) is not in this profile's \
@@ -1815,17 +2137,6 @@ impl Machine {
             handler: handler(opcode),
             detail,
         });
-    }
-
-    /// Absorb one `0xe1`: the movie ends instantly and the gap is named once
-    /// per movie name, not once per execution.
-    fn degrade_movie(&mut self, name: &str) {
-        if self.degraded.insert(name.to_string()) {
-            log::warn!(
-                "aoi: movie '{name}' ends instantly: its frames are Indeo 5 and no shared \
-                 decoder exists (ADR 0105, SATD #1); the script continues"
-            );
-        }
     }
 
     /// `0x405d08`: append `<u>` + line + `</u>` to the message buffer.
@@ -1898,6 +2209,47 @@ impl Machine {
 
     fn ground_mut(&mut self) -> &mut Ground {
         &mut self.ground
+    }
+
+    /// `0x405fec` with a negative slot: `_AgsSpriteDeleteLump(work+0x38,0xa)`
+    /// removes all ten slot sprites.
+    fn clear_sprite_slots(
+        &mut self,
+        host: &mut dyn HostServices,
+        client: ClientId,
+    ) -> Result<()> {
+        for slot in &mut self.sprite_visuals {
+            if let Some(id) = slot.take() {
+                host.submit(client, &[Command::RemoveVisual { id }])?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Publish the `MonsterSucceed` rows as one shared text node, reusing the
+    /// id so a later `0x73`/`0x75` replaces the same node.
+    fn refresh_party(&mut self, host: &mut dyn HostServices, client: ClientId) -> Result<()> {
+        let rows = self
+            .ground
+            .party()
+            .iter()
+            .map(|row| {
+                format!(
+                    "{} {} {} {}",
+                    row.name, row.attributes[0], row.attributes[1], row.attributes[2]
+                )
+            })
+            .collect::<Vec<_>>();
+        let id = match self.party_visual {
+            Some(id) => id,
+            None => {
+                let id = self.next_visual;
+                self.next_visual += 1;
+                self.party_visual = Some(id);
+                id
+            }
+        };
+        publish_party(host, client, &rows, id)
     }
 
     /// `0x0a`: two established forms, one named refusal.

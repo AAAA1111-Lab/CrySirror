@@ -13,7 +13,10 @@ use crysirror_aoi::adapter::Config;
 use crysirror_aoi::archive::Script;
 use crysirror_aoi::census::{BOX8_XOR_KEY, SCRIPT_MAGIC};
 use crysirror_aoi::native::{OfficeKey, SaveMode, TitlePhase};
-use crysirror_aoi::save::{GROUND_BLOCK_LEN, SLOT_XOR_KEY, SlotContainer};
+use crysirror_aoi::save::{
+    GROUND_BLOCK_LEN, RED_MAGIC, RecordContainer, RedSave, SLOT_XOR_KEY, SessionSave, SlotContainer,
+    write_slot,
+};
 use crysirror_aoi::syscalls::{INVENTORY, Status};
 use crysirror_aoi::ui::{Ground, MenuAction};
 use crysirror_aoi::vm::Machine;
@@ -228,14 +231,15 @@ impl crysirror_runtime::runtime::VmFactory for DuplicateFactory {
     }
 }
 
-/// `0xe1` is `_CTaskMoviePlay@16`. Its movies are Indeo 5 and no shared
-/// decoder exists (SATD #1), so the task degrades to "movie ended instantly":
-/// one diagnostic per movie name and the script keeps running past it.
+/// `0xe1` is `_CTaskMoviePlay@16`. A movie that resolves nowhere fails by
+/// name and the script stays on the instruction: the opcode never pretends the
+/// cutscene ended. `crates/crysirror-aoi/tests/movie.rs` covers the playback,
+/// skip and decoder-failure paths.
 #[test]
-fn test_movie_opcode_degrades_and_the_script_continues() {
-    // `0xe1 <string 0>` twice: the same `_CTaskMoviePlay(dragon.avi)` call.
-    let code = [0xe1u8, 0x04, 0x00, 0x00, 0xe1, 0x04, 0x00, 0x00];
-    let dir = game_dir("movie", &code, &["dragon.avi"]);
+fn test_movie_with_no_asset_fails_by_name_and_does_not_advance() {
+    // `0xe1 <string 0>` over a mount that carries no movie file.
+    let code = [0xe1u8, 0x04, 0x00, 0x00];
+    let dir = game_dir("movie-missing", &code, &["dragon.avi"]);
     let config = Config {
         root: dir.display().to_string(),
         container: "t.box".to_string(),
@@ -244,35 +248,30 @@ fn test_movie_opcode_degrades_and_the_script_continues() {
     config.validate().expect("the fixture config is valid");
     let mut vm = crysirror_aoi::AoiVm::new(CLIENT, &config).expect("boot the fixture");
     let mut host = RecordingHost::new();
-    let outcome = vm
+    let error = vm
         .step(&mut host, NO_INPUT, 2)
-        .expect("a missing decorative movie degrades instead of failing");
-    fs::remove_dir_all(&dir).ok();
+        .expect_err("a missing movie must not advance the script");
 
-    assert_eq!(outcome, VmYield::BudgetExhausted, "both 0xe1 advanced");
-    assert_eq!(vm.last_error(), None, "the degradation is not an error");
-    assert_eq!(vm.machine().unit(), 2, "the script ran past both 0xe1");
-    assert_eq!(
-        vm.machine().pc(),
-        8,
-        "the cursor advanced over both instructions"
-    );
-    assert_eq!(
-        vm.machine()
-            .degraded()
-            .iter()
-            .map(String::as_str)
-            .collect::<Vec<_>>(),
-        ["dragon.avi"],
-        "one diagnostic per movie name, not one per execution"
-    );
+    let text = format!("{error}");
+    assert!(text.contains("movie 'dragon.avi'"), "{text}");
+    assert!(text.contains("dragon.ogv"), "{text}");
+    assert!(text.contains("transcode_aoi_iv50_movies"), "{text}");
+    assert_eq!(vm.machine().unit(), 0, "0xe1 did not advance");
+    assert_eq!(vm.machine().pc(), 4, "only the operand bytes were read");
+    assert!(vm.machine().movie().is_none(), "no movie task was left behind");
+    assert!(host.commands().is_empty(), "no cutscene node was published");
     let diagnostics: serde_json::Value =
         serde_json::from_slice(&vm.diagnostics()).expect("diagnostics are JSON");
     assert_eq!(
-        diagnostics["degraded"],
-        serde_json::json!(["dragon.avi"]),
-        "the decoder gap is observable in the VM diagnostics"
+        diagnostics["movie"],
+        serde_json::Value::Null,
+        "no movie task is running"
     );
+    assert!(
+        vm.last_error().is_some_and(|text| text.contains("dragon.avi")),
+        "the failure is retained for diagnostics"
+    );
+    fs::remove_dir_all(&dir).ok();
 }
 
 /// The generic invariant keeps a carrier: an opcode the profile's byte map
@@ -376,9 +375,10 @@ fn test_syscall_inventory_covers_all_profile_entries() {
         "the inventory holds {} of the 63 script-reachable AGS.dll exports",
         INVENTORY.len()
     );
-    // The fail-by-name form has no carrier any more: `0xe1` degrades (the
-    // movie ends instantly) and every other gap is captured. A call that needs
-    // the refusal form adds itself here.
+    // The fail-by-name form has no carrier any more: `0xe1` plays through the
+    // shared media service (and fails by name when its asset is missing or the
+    // decoder reports `Failed`) and every other gap is captured. A call that
+    // needs the refusal form adds itself here.
     assert_eq!(counts[2], 0, "{counts:?}");
     assert!(
         counts[0] > 0 && counts[1] > 0 && counts[3] > 0,
@@ -3603,11 +3603,12 @@ fn aoi_real_game_start_reaches_the_op_prompt() {
         VmYield::WaitForInput
     );
     drive_title_to_poll(&mut vm, &mut host);
+    let (tx, ty) = rect_center(&vm.machine().title().expect("title").panel().entries()[0].extent);
     let click = InputFrame {
         buttons_down: 0,
         buttons_pressed: buttons::ENTER,
-        pointer_x: 1,
-        pointer_y: 1,
+        pointer_x: tx,
+        pointer_y: ty,
     };
     let yielded = vm
         .step(&mut host, click, 100_000)
@@ -3710,11 +3711,12 @@ fn aoi_retail_boot_config_starts_at_the_title() {
     );
     let frames = drive_title_to_poll(&mut vm, &mut host);
 
+    let (tx, ty) = rect_center(&vm.machine().title().expect("title").panel().entries()[0].extent);
     let click = InputFrame {
         buttons_down: 0,
         buttons_pressed: buttons::ENTER,
-        pointer_x: 1,
-        pointer_y: 1,
+        pointer_x: tx,
+        pointer_y: ty,
     };
     assert_eq!(
         vm.step(&mut host, click, 100_000)
@@ -3763,6 +3765,228 @@ fn synthetic_ground() -> Vec<u8> {
                 as u8
         })
         .collect()
+}
+
+/// In-memory `ClientStorage` double. `write_atomic` swaps one file in a single
+/// step; `reject_after(n)` refuses every write after the first `n`, which is
+/// how a host-side failure mid-export is modelled.
+#[derive(Default)]
+struct SessionSaveStorage {
+    files: Mutex<BTreeMap<String, Vec<u8>>>,
+    reject_limit: Mutex<Option<usize>>,
+}
+
+impl SessionSaveStorage {
+    fn bytes(&self, relative: &str) -> Option<Vec<u8>> {
+        self.files
+            .lock()
+            .expect("test storage lock")
+            .get(relative)
+            .cloned()
+    }
+
+    fn reject_after(&self, writes: usize) {
+        *self.reject_limit.lock().expect("test storage lock") = Some(writes);
+    }
+}
+
+impl ClientStorage for SessionSaveStorage {
+    fn read(&self, path: &VfsPath) -> crysirror_core::Result<Vec<u8>> {
+        self.bytes(path.relative())
+            .ok_or(crysirror_core::Error::Unsupported("test storage read"))
+    }
+
+    fn write_atomic(&self, path: &VfsPath, data: &[u8]) -> crysirror_core::Result<()> {
+        let mut limit = self.reject_limit.lock().expect("test storage lock");
+        if let Some(remaining) = limit.as_mut() {
+            if *remaining == 0 {
+                return Err(crysirror_core::Error::ReadOnly);
+            }
+            *remaining -= 1;
+        }
+        drop(limit);
+        self.files
+            .lock()
+            .expect("test storage lock")
+            .insert(path.relative().to_owned(), data.to_vec());
+        Ok(())
+    }
+
+    fn remove(&self, path: &VfsPath) -> crysirror_core::Result<()> {
+        self.files
+            .lock()
+            .expect("test storage lock")
+            .remove(path.relative());
+        Ok(())
+    }
+
+    fn list(&self, _mount: Mount, _dir: &str) -> crysirror_core::Result<Vec<String>> {
+        Ok(Vec::new())
+    }
+}
+
+/// `dragon.dat` and the container inside `dragon.red` are the slot container
+/// without the `0x94` XOR and without the `0x44450` length: the header is the
+/// same 13 bytes, and the `ARead8\0\0` magic plus two header words precede the
+/// `dragon.red` container.
+#[test]
+fn aoi_native_record_containers_roundtrip_dragon_dat_and_red() {
+    let payload: Vec<u8> = (0..0x1234u32)
+        .map(|index| (index.wrapping_mul(31) >> 3) as u8)
+        .collect();
+    let file = RecordContainer::encode(&payload).expect("encode the synthetic payload");
+    assert_eq!(
+        &file[..4],
+        &(payload.len() as u32).to_le_bytes(),
+        "the record container is not XORed"
+    );
+    let records = RecordContainer::decode(&file).expect("decode the record container");
+    assert_eq!(records.payload(), payload.as_slice(), "byte-for-byte roundtrip");
+    assert_eq!(records.header().decoded_len as usize, payload.len());
+    assert_eq!(records.header().total_len as usize, file.len());
+    assert_eq!(records.header().block_size as usize, 0x400);
+
+    let red = RedSave::new([220, 200], records);
+    let bytes = red.encode().expect("encode dragon.red");
+    assert_eq!(&bytes[..8], RED_MAGIC.as_slice(), "ARead8 version marker");
+    let back = RedSave::decode(&bytes).expect("decode dragon.red");
+    assert_eq!(back.header, [220, 200], "the header words are preserved");
+    assert_eq!(back.records().payload(), payload.as_slice());
+
+    let session = SessionSave {
+        dat: RecordContainer::from_payload(vec![0x33; 233]).expect("dragon.dat container"),
+        red: back,
+    };
+    let round = session.round_trip().expect("the bundle round-trips");
+    assert_eq!(round.dat.payload(), session.dat.payload());
+    assert_eq!(round.red.header, session.red.header);
+}
+
+/// A corrupted or unsupported `dragon.red`/`dragon.dat` fails by name instead
+/// of yielding a payload: the magic, the container length and the block
+/// sub-codes are all checked.
+#[test]
+fn aoi_native_session_import_rejects_corruption_by_name() {
+    let bundle = RedSave::new(
+        [1, 2],
+        RecordContainer::from_payload(vec![7u8; 100]).expect("container"),
+    );
+    let mut red = bundle.encode().expect("encode");
+    red[0] = b'B';
+    let error = RedSave::decode(&red).expect_err("the magic is checked first");
+    assert!(
+        format!("{error:#}").contains("ARead8"),
+        "the failure names the version marker: {error:#}"
+    );
+
+    let truncated = &red[..10];
+    let error = RedSave::decode(truncated).expect_err("ten bytes are not a header");
+    assert!(format!("{error:#}").contains("16-byte ARead8 header"));
+
+    // A block stream that runs past the container: `total_len` must equal the
+    // file length (`0x4381c4`).
+    let mut short = Vec::new();
+    put_u32(&mut short, 0x339c);
+    put_u32(&mut short, 20);
+    put_u32(&mut short, 0x339c);
+    short.push(0);
+    short.push(0);
+    let error = RecordContainer::decode(&short).expect_err("the declared total is wrong");
+    assert!(format!("{error:#}").contains("declares 20 bytes"), "{error:#}");
+
+    // The retail `dragon.dat`/`dragon.red` blocks use sub-codes 1 and 2, whose
+    // bodies are unported; the decoder names the block and the sub-code.
+    let mut compressed = Vec::new();
+    put_u32(&mut compressed, 0x339c);
+    put_u32(&mut compressed, 13 + 5 + 4);
+    put_u32(&mut compressed, 0x339c);
+    compressed.push(0);
+    put_u32(&mut compressed, 4);
+    compressed.push(1);
+    compressed.extend_from_slice(&[0u8; 4]);
+    let error = RecordContainer::decode(&compressed).expect_err("sub-code 1 is not ported");
+    assert!(
+        format!("{error:#}").contains("sub-code 1"),
+        "the failure names the sub-code: {error:#}"
+    );
+}
+
+/// The two session files commit one artifact at a time through the host's
+/// atomic write; a rejected second write leaves the previous `dragon.dat`
+/// untouched instead of truncating it.
+#[test]
+fn aoi_native_session_export_is_atomic_per_file() {
+    let storage = SessionSaveStorage::default();
+    let first = SessionSave {
+        dat: RecordContainer::from_payload(vec![1u8; 64]).expect("dat"),
+        red: RedSave::new(
+            [220, 200],
+            RecordContainer::from_payload(vec![2u8; 96]).expect("red"),
+        ),
+    };
+    first.write(&storage).expect("first export");
+    let old_dat = storage
+        .bytes("dragon.sav/dragon.dat")
+        .expect("dragon.dat is written");
+    assert!(storage.bytes("dragon.sav/dragon.red").is_some());
+
+    storage.reject_after(1);
+    let second = SessionSave {
+        dat: RecordContainer::from_payload(vec![9u8; 64]).expect("dat"),
+        red: RedSave::new(
+            [1, 1],
+            RecordContainer::from_payload(vec![8u8; 96]).expect("red"),
+        ),
+    };
+    let error = second.write(&storage).expect_err("the dat write is rejected");
+    assert!(
+        format!("{error:#}").contains("dragon.dat"),
+        "the failure names the artifact: {error:#}"
+    );
+    assert_eq!(
+        storage.bytes("dragon.sav/dragon.dat"),
+        Some(old_dat),
+        "a rejected write never clobbers the previous file"
+    );
+    let committed = storage
+        .bytes("dragon.sav/dragon.red")
+        .expect("the red write committed first");
+    let decoded = RedSave::decode(&committed).expect("the committed red decodes");
+    assert_eq!(decoded.header, [1, 1], "red committed in the same export");
+}
+
+/// A slot export goes through the same atomic path; a ground block of the
+/// wrong length fails before any file is created.
+#[test]
+fn aoi_save_slot_export_is_atomic_and_rejects_a_bad_block() {
+    let storage = SessionSaveStorage::default();
+    let ground = synthetic_ground();
+    let path = write_slot(&storage, 4, &ground).expect("write slot 4");
+    assert_eq!(path.relative(), "dragon.sav/dragon04.dat");
+    let stored = storage
+        .bytes("dragon.sav/dragon04.dat")
+        .expect("the slot file exists");
+    assert_eq!(
+        SlotContainer::decode(&stored).expect("decode").ground(),
+        ground.as_slice()
+    );
+
+    let error = write_slot(&storage, 5, &ground[..16]).expect_err("a short block is refused");
+    assert!(
+        format!("{error:#}").contains("0x44450"),
+        "the failure names the block length: {error:#}"
+    );
+    assert!(
+        storage.bytes("dragon.sav/dragon05.dat").is_none(),
+        "nothing is written for a rejected encode"
+    );
+
+    let error =
+        SlotContainer::decode(&stored[..stored.len() - 1]).expect_err("a truncated slot");
+    assert!(
+        format!("{error:#}").contains("declares"),
+        "the failure names the length mismatch: {error:#}"
+    );
 }
 
 fn xor94(bytes: &[u8]) -> Vec<u8> {
@@ -5409,8 +5633,8 @@ fn aoi_retail_load_then_log_key_opens_the_history_window() {
     let mut host = SaveHost::new();
     vm.step(&mut host, NO_INPUT, 8).expect("the boot frame");
     drive_title_to_poll(&mut vm, &mut host);
-    // `enter`: the `tit_a01` item, device (560, 170) -> canvas (36, 76).
-    vm.step(&mut host, press(36, 76), 64)
+    let (tx, ty) = rect_center(&vm.machine().title().expect("title").panel().entries()[0].extent);
+    vm.step(&mut host, press(tx, ty), 64)
         .expect("the title poll dispatches GameStart");
     let mut frames = 0;
     while vm.machine().message().is_none() && frames < 60 {
@@ -5534,8 +5758,8 @@ fn retail_open_log_window(
 ) -> Vec<String> {
     vm.step(host, NO_INPUT, 8).expect("the boot frame");
     drive_title_to_poll(vm, host);
-    // `enter`: the `tit_a01` item, device (560, 170) -> canvas (36, 76).
-    vm.step(host, press(36, 76), 64)
+    let (tx, ty) = rect_center(&vm.machine().title().expect("title").panel().entries()[0].extent);
+    vm.step(host, press(tx, ty), 64)
         .expect("the title poll dispatches GameStart");
     let mut frames = 0;
     while vm.machine().message().is_none() && frames < 60 {

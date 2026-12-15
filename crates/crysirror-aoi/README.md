@@ -79,14 +79,24 @@ node. The frozen first line is `pro00`'s OP question on a new save (options
 
 ## Writable namespace
 
-The only native writer is the save pair `dragon.sav/dragon.dat` +
-`dragon.sav/dragon.red`. `dragon.dat` carries an `ARead8` magic in the
-`dragon.red` companion; the field layout is **not** established, so:
+The only native writer is `dragon.sav`: the slot files and the session pair
+`dragon.dat` + `dragon.red`. All three share the 13-byte container
+(`save::SlotContainer` / `save::RecordContainer`): slots XOR every byte with
+`0x94`, the session pair does not, and `dragon.red` prefixes the container with
+the `ARead8\0\0` version marker and two opaque u32 words. Writes go through
+`ClientStorage::write_atomic` (`0x408d60`), one artifact per commit, so a
+rejected export leaves the previous file intact.
 
-* no save file is written by this crate, and
-* `VmAdapter::export_original_save`/`import_original_save` stay unsupported
-  until the layout is read, rather than writing a guessed format into
-  `dragon.sav`.
+What is established and what is not:
+
+* the container, the `ARead8` marker, the block stream and the raw-copy form
+  are read and round-trip (`save::SessionSave`);
+* the retail `dragon.dat`/`dragon.red` payloads use block sub-codes 1/2, whose
+  bodies are the unported 03.15 gate, so importing them fails by name at the
+  block instead of yielding guessed bytes;
+* the payload *field* layout is still unread, so
+  `VmAdapter::export_original_save`/`import_original_save` stay unsupported:
+  they would have to synthesise those unread fields.
 
 ## Encoding policy
 
@@ -99,22 +109,27 @@ matched case-insensitively after `\` → `/` normalisation.
 
 ## Limits and remaining gaps
 
-* 31 of the 47 opcodes the retail scripts use dispatch with an established
-  effect; 16 are `Open` in their captured form — the operand layout is fixed and
-  the request lands in `Machine::unmapped()`, the instruction advances and the
-  machine warns once per opcode, with nothing invented. `0xe1`
-  (`_CTaskMoviePlay`) degrades: the movie task ends instantly, its name lands in
-  `Machine::degraded()` and the VM diagnostics, and the script continues,
-  because the frames are Indeo 5 and no shared decoder exists (SATD #1).
-  `0x70`/`0x71`/`0x77` act on the title menu's record table and fail by name
-  before that table exists. See `docs/native-api/aoi.md` and `SATD.md`.
-* `0x52 <file> <slot> <unread> <effect>` creates the sprite and publishes it
-  (the scene node uses the decoded extent and the third operand as `z`); all
-  2,717 retail occurrences are that shape. `0x53 <slot> <effect>` is the same
-  `0x405fec` thunk with a 0 name: it reads no string, addresses the slot a
-  preceding `0x52` filled and only runs the transition, so it records slot and
-  effect and advances. The transition catalogue is unmodelled, and the natives'
-  9-entry x table (`0x14,0x5f,…,0x26c`) is not applied to the node yet.
+* all 47 opcodes the retail scripts use dispatch with a mapped effect. The three
+  defined-but-unused opcodes `0x63`/`0x64`/`0x65` are adjudicated `unreachable`
+  in `open-ledger.tsv`: their operand layout is fixed and a script that reached
+  one lands in `Machine::unmapped()`, advances and is warned about once per
+  opcode, with nothing invented. `0xe1` (`_CTaskMoviePlay`) is handled:
+  `native::MovieTask` opens the `<stem>.ogv` companion staged by `pc2android`
+  `transcode_aoi_iv50_movies` (or the operand's own spelling) through
+  `HostServices::media_reader`/`media_info`/`media_frame`/`media_request`,
+  publishes the cutscene full screen until `Ended`/`Stopped` or skip input, and
+  fails by name on a missing file or a decoder `Failed`; a raw Indeo 5 AVI that
+  bypasses packaging is refused by name in the shared AVI reader (SATD retired
+  03.5). `0x70`/`0x71`/`0x77` act on the title menu's record table and fail by
+  name before that table exists. `open-ledger.tsv` is the crate's single
+  terminal-adjudication ledger; see `docs/native-api/aoi.md` and `SATD.md`.
+* `0x52 <file> <slot> <unread> <effect>` creates the sprite and publishes it at
+  `x_table[slot] - width` (the nine dwords at `0x406009`); all 2,717 retail
+  occurrences are that shape. `0x53 <slot> <effect>` is the same `0x405fec`
+  thunk with a 0 name: it reads no string, removes the node the slot holds (all
+  ten at -1) and runs `_AgsTerritoryChangeEffect`, whose word is split as
+  `10 * family + digit` (family 0xa digit 1 measured; digit 2, the retail 12,
+  modelled as its sibling).
 * `0x07` is `_CTaskWait@16(v,0x1403,0x2000,2)`: a per-tick predicate, not a
   clock deadline. `vm::Machine` yields `WaitForInput` per frame, wakes on a
   `(Trg&0x1403)||(Cnt&0x2000)||(TrgEx&2)` hit and keeps the budget, masks and
@@ -142,12 +157,14 @@ matched case-insensitively after `\` → `/` normalisation.
   documented bottom-strip model, and a confirmation continues at the `0x31`
   instruction's follower. The `0x81` OfficeTarget sprite rectangle is a model
   too.
-* `tools/native_api_inventory.py` has no `aoi` profile, so the dispatch tables in
-  `docs/native-api/aoi.md` are maintained by hand and cross-checked by
-  `tests/adapter.rs`. The generator itself fails on the upstream baseline
-  (`CMVS no-effect routes disagree with the recorded x64 dispatcher`), so its
-  `--check` is not a usable gate and the `docs/native-api/README.md` index row is
-  kept in sync by hand.
+* `tools/native_api_inventory.py` carries an `aoi` profile (`TITLES["aoi"]` and
+  `_aoi_catalogue`), so the dispatch projection at the end of
+  `docs/native-api/aoi.md` is generated from `src/syscalls.rs`/`src/vm.rs`
+  (`python3 tools/native_api_inventory.py --engine aoi --check` is clean) while
+  the hand-maintained tables above the marker stay cross-checked by
+  `tests/adapter.rs`. The repo-wide `--check` still hits the upstream CMVS
+  baseline, so the `docs/native-api/README.md` index row is kept in sync by
+  hand.
 
 ## Platform matrix
 
