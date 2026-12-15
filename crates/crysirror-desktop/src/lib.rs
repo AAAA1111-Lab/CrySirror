@@ -438,11 +438,7 @@ pub(crate) fn boot_headless_game(
         .decoders
         .register("g00", Arc::new(crysirror_siglus::SiglusImageDecoder))?;
     rt.set_audio_nonblocking(false);
-    let font = font.or_else(|| {
-        (!rt.project.fonts.contains_key("default"))
-            .then(detect::system_font)
-            .flatten()
-    });
+    let font = font.or_else(|| installed_game_font(&rt.project));
     app::load_fonts(&mut rt, font.as_deref())?;
     virtual_window::VirtualWindow::new(rt.project.canvas).publish(&mut rt);
     Ok((launch::bootstrap(rt, &plan)?, font))
@@ -474,6 +470,16 @@ fn provider_runtime(
         fs.mount_provider(id, "", dir.join(&client.asset_prefix).provider()?.context("network provider missing")?)?;
     }
     Runtime::with_disk_storage(project, dir.storage()?, fs, adapter_registry()?)
+}
+
+fn installed_game_font(project: &Project) -> Option<PathBuf> {
+    if project.fonts.contains_key("default") {
+        return None;
+    }
+    let locale = project.clients.iter().find(|client| client.adapter == "krkr")
+        .and_then(|client| client.config.get("locale"))
+        .and_then(serde_json::Value::as_str);
+    detect::system_font_for_locale(locale)
 }
 
 /// `crysirror play`: engine detection, then the ordinary scripted host with
@@ -565,6 +571,8 @@ fn play(options: PlayOptions) -> Result<()> {
                 if client.adapter == "krkr" {
                     if let Some(config) = client.config.as_object_mut() {
                         config.remove("arguments");
+                        config.remove("offline_steam_app_id");
+                        config.remove("locale");
                     }
                 }
             }
@@ -614,11 +622,7 @@ fn play(options: PlayOptions) -> Result<()> {
     rt.set_audio_nonblocking(!headless);
     // Prefer a supplied game font to the host fallback. Do not override it
     // merely because a system CJK font happens to exist.
-    let font = font.or_else(|| {
-        (!rt.project.fonts.contains_key("default"))
-            .then(detect::system_font)
-            .flatten()
-    });
+    let font = font.or_else(|| installed_game_font(&rt.project));
     app::load_fonts(&mut rt, font.as_deref())?;
     if headless {
         virtual_window::VirtualWindow::new(rt.project.canvas).publish(&mut rt);

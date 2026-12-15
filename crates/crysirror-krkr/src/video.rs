@@ -199,6 +199,7 @@ fn open(rt: &mut Rt, t: Option<ObjectHandle>, a: Vec<Variant>) -> Result<Variant
 
 fn prepare(rt: &mut Rt, t: Option<ObjectHandle>, _: Vec<Variant>) -> Result<Variant> {
     let h = this_of(rt, t, "VideoOverlay.prepare")?;
+    // krkrz Prepare returns without posting a period event once the movie is closed.
     let Some(asset) = overlay(rt, h, "VideoOverlay.prepare")?.asset.clone() else {
         return Ok(Variant::Void);
     };
