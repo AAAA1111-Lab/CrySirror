@@ -1196,3 +1196,108 @@ fn same_size_snapshots_remain_independent_after_removal_and_recreation() {
     submit(&mut rt, json!({"layers":commands}));
     assert_eq!(capture(&mut rt, &mut renderer), frame);
 }
+
+// Oversized image geometry and translucent meshes must stay inside the Fit
+// viewport, including after target recreation and a retained-frame wipe.
+#[test]
+#[ignore = "requires a real wgpu adapter; execute explicitly"]
+fn fit_clips_images_meshes_and_snapshots_at_all_four_edges() {
+    use crysirror_puppet::{FramePart, PartBlend, PuppetFrame};
+    use crysirror_scene::layer::TransitionFrame;
+    use crysirror_wgpu::RenderTarget;
+    let (_root, mut rt, mut renderer) = fixture();
+    let key = "__crysirror/overscan.png";
+    rt.assets
+        .register_generated(ClientId(1), key, png([240, 90, 35, 255]))
+        .unwrap();
+    let source = serde_json::from_value(json!({"kind":"image","asset":key})).unwrap();
+    let sprite = rectangle(1, 1, 0, [-8., -8., 32., 32.], source, None, [0, 0]);
+    let mut snapshot = snapshot_image(key);
+    snapshot.quad = sprite.quad;
+    snapshot.extent = sprite.extent;
+    snapshot.size = sprite.size;
+    let mut mesh = rectangle(
+        1,
+        2,
+        0,
+        [0., 0., 16., 16.],
+        Paint::Solid { color: [0; 4] },
+        None,
+        [1, 0],
+    );
+    mesh.puppet = Some(Arc::new(PuppetFrame {
+        stored_rgb: true,
+        coverage_masks: true,
+        size: [16.; 2],
+        textures: vec![key.into()],
+        layers: vec![],
+        parts: vec![FramePart {
+            id: "overhang".into(),
+            texture: 0,
+            visible: true,
+            blend: PartBlend::Normal,
+            positions: vec![[-8., -8.], [24., -8.], [24., 24.], [-8., 24.]],
+            uvs: vec![[0., 0.], [1., 0.], [1., 1.], [0., 1.]],
+            indices: vec![0, 1, 2, 0, 2, 3],
+            colors: vec![[1., 1., 1., 0.5]; 4],
+            masks: vec![],
+            screen: vec![],
+            invert_mask: false,
+        }],
+    }));
+    for [width, height] in [[64, 80], [80, 64], [64, 80]] {
+        let target = renderer
+            .gpu
+            .device
+            .create_texture(&wgpu::TextureDescriptor {
+                label: Some("fit test"),
+                size: wgpu::Extent3d {
+                    width,
+                    height,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8UnormSrgb,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+                view_formats: &[],
+            });
+        let view = target.create_view(&Default::default());
+        for (index, item) in [&sprite, &mesh, &snapshot, &sprite].into_iter().enumerate() {
+            renderer.set_engine_frame(vec![item.clone()]).unwrap();
+            renderer
+                .set_transition((index == 3).then_some(TransitionFrame {
+                    owner: 1,
+                    serial: 1,
+                    code: 0,
+                    options: [0; 16],
+                    progress: 0.5,
+                    mask: None,
+                    generated_mask: false,
+                }))
+                .unwrap();
+            renderer
+                .render(
+                    &rt.host.scene,
+                    &mut rt.assets,
+                    RenderTarget {
+                        view: &view,
+                        size: [width, height],
+                    },
+                    [16, 16],
+                    [0, 0, 0, 255],
+                )
+                .unwrap();
+            let pixels = renderer.read_texture(&target, width, height).unwrap();
+            let (left, top) = ((width - 64) / 2, (height - 64) / 2);
+            for (x, y, pixel) in pixels.enumerate_pixels() {
+                let inside = (left..left + 64).contains(&x) && (top..top + 64).contains(&y);
+                assert_eq!(pixel.0[..3] != [0; 3], inside, "pass {index} ({x},{y})");
+                if inside && index == 1 {
+                    assert!(pixel[0] > 0 && pixel[0] < 240);
+                }
+            }
+        }
+    }
+}
