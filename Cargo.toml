@@ -99,6 +99,7 @@ members = [
     "crates/crysirror-system4",
     "crates/crysirror-system-nnn",
     "crates/crysirror-majiro",
+    "crates/crysirror-silky",
     "crates/crysirror-qlie",
     "crates/crysirror-minori",
     "crates/crysirror-sugarpot",
@@ -209,6 +210,7 @@ crysirror-softpal = { path = "crates/crysirror-softpal" }
 crysirror-circus = { path = "crates/crysirror-circus" }
 crysirror-catsystem2 = { path = "crates/crysirror-catsystem2" }
 crysirror-majiro = { path = "crates/crysirror-majiro" }
+crysirror-silky = { path = "crates/crysirror-silky" }
 crysirror-reallive-dll = { path = "crates/crysirror-reallive-dll" }
 crysirror-avg32 = { path = "crates/crysirror-avg32" }
 crysirror-krkr = { path = "crates/crysirror-krkr" }
