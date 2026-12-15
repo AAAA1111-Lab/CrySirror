@@ -185,6 +185,8 @@ impl VfsProvider for LooseFiles {
         Ok(Arc::new(CapAssetReader {
             file: Mutex::new(file),
             len: metadata.len(),
+            // Opened with ordinary sharing, so another writer may change it.
+            immutable: false,
         }))
     }
     fn list_dir(&self, relative: &str) -> Result<Vec<String>> {
