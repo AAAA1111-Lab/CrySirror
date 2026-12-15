@@ -46,7 +46,7 @@ use anyhow::{Context, Result, bail, ensure};
 use crysirror_core::{
     Error,
     service::{HostServices, InputFrame, buttons},
-    state::ClientId,
+    state::{ClientId, Color},
     vm::{VmAdapter, VmYield},
 };
 use crysirror_runtime::{AdapterRegistry, model::ClientSpec, runtime::VmFactory};
@@ -54,16 +54,21 @@ use serde::Deserialize;
 
 use crate::{
     archive::sdts::{Store, read_data_section, read_header, read_store_run},
+    audio::{self, AudioState, MediaCall},
     crypto::{derive_data_schedule, record_material},
     draw,
     event::{
-        CommandObject, DataSection, Machine, PageList, VERSION_GATED_TAG, locate_page_list,
-        message_text,
+        CommandObject, DataSection, Effect, Machine, PageList, SoundEffect, VERSION_GATED_TAG,
+        locate_page_list, message_text,
     },
     host_api::{self, RootMember, Status, Variant},
     project::{ProjectConfig, ProjectGraphics, ProjectUi},
     scene::{self, Scene},
-    script_js::{Js, JsString, JsValue, LoadReport, RootDispatch, SRPG_STUDIO_JS, ScriptContext},
+    script_js::{
+        BacklogEntry, ChainEventEntry, Js, JsString, JsValue, LoadReport, RootDispatch,
+        SRPG_STUDIO_JS, ScriptContext,
+    },
+    sound,
 };
 
 /// Engine id of this port, as the launch plan and the registry spell it.
@@ -322,6 +327,9 @@ struct Session {
     /// The command object `root.getEventCommandObject()` answers, set while the
     /// event machine runs a command record.
     command: Option<CommandObject>,
+    /// The three cells `VICTORYMAP` (`0x579`) writes at `+0x56FA4`/`+0x56FA8`/
+    /// `+0x56FAC` (`0x40F231..0x40F245`), kept for the next-map install.
+    victory_map: Option<(u32, u32, u32)>,
     /// The end-game request `root.endGame` (`0x426F90`) records: the native
     /// handler posts a window-close message through `[0x4C5390]`, so the port
     /// answers the shared port's terminal yield ([`VmYield::Halted`]) at the
@@ -331,6 +339,18 @@ struct Session {
     /// ([`crate::script_js::title_menu`]); `None` outside the title or when the
     /// stock scene object is not addressable yet.
     title_menu: Option<crate::script_js::TitleMenu>,
+    /// Queued `changeScene` target requested by script during `Move`/`Draw`,
+    /// drained after `Move` so `ScriptCall_Enter` never re-enters `Js`.
+    pending_scene_change: Option<i32>,
+    /// Queued `resetGame` requested by script, resetting session & returning to
+    /// `TITLE_SCENE`.
+    pending_reset_game: bool,
+    /// Queued `endEventCommand` exit code to conclude active event command.
+    pending_end_event_command: Option<i32>,
+    /// Dialogue backlog entries recorded for `getBacklogCommand`/`Count`.
+    backlog: Vec<BacklogEntry>,
+    /// Chain-event entries indexed by `getChainEvent`.
+    chain_events: Vec<ChainEventEntry>,
 }
 
 impl Session {
@@ -373,9 +393,61 @@ impl Session {
             chain_slots: 0,
             scenes: Vec::new(),
             command: None,
+            victory_map: None,
             end_game: false,
             title_menu: None,
+            pending_scene_change: None,
+            pending_reset_game: false,
+            pending_end_event_command: None,
+            backlog: Vec::new(),
+            chain_events: Vec::new(),
         }
+    }
+
+    /// Whether `scene_type` is an established `SceneType` value
+    /// (`0..=6`, `EVENT_SCENE = 0x0A`, or `0x14..=0xC350`).
+    fn is_valid_scene(scene_type: i32) -> bool {
+        (0..=6).contains(&scene_type)
+            || scene_type == scene::EVENT_SCENE
+            || (crate::save::RANGE_FIRST_SCENE..=crate::save::RANGE_LAST_SCENE).contains(&scene_type)
+    }
+
+    /// Reset mutable session state and return the scene stack to `TITLE_SCENE`.
+    fn reset_game_state(&mut self) {
+        self.viewport = [0, 0];
+        self.self_switches.clear();
+        self.skip_mode = false;
+        self.installed_map = None;
+        self.exit_code = 0;
+        self.background = 0;
+        self.chain_slots = 0;
+        self.command = None;
+        self.victory_map = None;
+        self.title_menu = None;
+        self.backlog.clear();
+        self.chain_events.clear();
+        self.pending_scene_change = None;
+        self.pending_end_event_command = None;
+        self.pending_reset_game = true;
+        crate::script_js::reset_game_session_scalars();
+        scene::change_scene(&mut self.scenes, scene::TITLE_SCENE);
+    }
+
+    /// Record a message line into the session backlog if not an immediate repeat
+    /// of the currently held frame's tail entry.
+    fn push_backlog(&mut self, speaker: String, text: String, color: u32) {
+        if self
+            .backlog
+            .last()
+            .is_some_and(|entry| entry.text == text && entry.speaker == speaker)
+        {
+            return;
+        }
+        self.backlog.push(BacklogEntry {
+            speaker,
+            text,
+            color,
+        });
     }
 
     /// One value of the session stream ([`SATD_RANDOM`]).
@@ -489,6 +561,8 @@ pub struct SrpgVm {
     scene_entered: bool,
     /// The frame's draw list and the last committed visual set.
     draw: Rc<RefCell<draw::DrawState>>,
+    /// The media manager's state and queued playback calls.
+    audio: Rc<RefCell<AudioState>>,
 }
 
 impl SrpgVm {
@@ -510,6 +584,7 @@ impl SrpgVm {
             last_tick: None,
             scene_entered: false,
             draw: Rc::new(RefCell::new(draw::DrawState::new(screen))),
+            audio: Rc::new(RefCell::new(AudioState::new(client))),
         }
     }
 
@@ -559,14 +634,20 @@ impl SrpgVm {
         crate::script_js::reset_session_scalars();
         js.set_dispatch(Box::new(RootSurface {
             session: Rc::clone(&self.session),
+            client: self.client,
         }));
         for member in host_api::ROOT_MEMBERS {
             js.register_root(member.name)?;
         }
         let report = {
+            let _audio = audio::lend(Rc::clone(&self.audio));
             let mut scope = js.host(host);
             scope.load_store(&store, &mut file)?
         };
+        self.audio
+            .borrow_mut()
+            .drain(host)
+            .context("srpgstudio: load_store audio")?;
         log::info!(
             "srpgstudio: {} of {} script units of {} evaluated in definition order, {} \
              unit error(s); {} declared root members published",
@@ -662,6 +743,35 @@ impl SrpgVm {
             }
         };
         self.session.borrow_mut().project_ui = Some(project_ui);
+        // `root.querySoundHandle`'s table (project `+0x448`, class `0x2BE`).
+        // A copy without the table still boots; the member fails with the
+        // decoder's named reason.
+        match sound::decode(&section) {
+            Ok(table) => {
+                log::info!(
+                    "srpgstudio: project sound table at {:#x}: {} record(s), {} music / {} SE",
+                    table.offset,
+                    table.records().len(),
+                    table
+                        .records()
+                        .iter()
+                        .filter(|record| record.kind == sound::SoundKind::Music)
+                        .count(),
+                    table
+                        .records()
+                        .iter()
+                        .filter(|record| record.kind == sound::SoundKind::Sound)
+                        .count()
+                );
+                self.audio.borrow_mut().install_table(Ok(table));
+            }
+            Err(error) => {
+                log::warn!("srpgstudio: the project sound table is not decoded: {error:#}");
+                self.audio
+                    .borrow_mut()
+                    .install_table(Err(format!("{error:#}")));
+            }
+        }
         // The project graphics lists `root.queryUI` addresses (class 0x12E).
         // The native constructor builds fifteen empty lists per selector and
         // the section carries the selector-0 records only; a copy without the
@@ -852,26 +962,30 @@ impl SrpgVm {
             .borrow_mut()
             .set_map_chip_size(crate::map_chip::DEFAULT_CHIP_SIZE);
         match std::fs::read(self.config.game_dir.join("runtime.rts")) {
-            Ok(bytes) => match crate::map_chip::decode(&bytes) {
-                Ok(sheets) => {
-                    log::info!(
-                        "srpgstudio: map chip sheets: {} record(s) from the runtime pool's \
-                         set-A slot 0",
-                        sheets.len()
-                    );
-                    self.draw.borrow_mut().install_chip_sheets(Some(sheets));
+            Ok(bytes) => {
+                let bytes: Arc<[u8]> = Arc::from(bytes);
+                match crate::map_chip::decode(&bytes) {
+                    Ok(sheets) => {
+                        log::info!(
+                            "srpgstudio: map chip sheets: {} record(s) from the runtime pool's \
+                             set-A slot 0",
+                            sheets.len()
+                        );
+                        self.draw.borrow_mut().install_chip_sheets(Some(sheets));
+                    }
+                    Err(error) => {
+                        log::warn!(
+                            "srpgstudio: the map chip sheets are not decoded: {error:#}"
+                        );
+                        self.draw.borrow_mut().install_chip_sheets(None);
+                    }
                 }
-                Err(error) => {
-                    log::warn!(
-                        "srpgstudio: the map chip sheets are not decoded: {error:#}"
-                    );
-                    self.draw.borrow_mut().install_chip_sheets(None);
-                }
-            },
+                self.audio.borrow_mut().install_pool(Arc::clone(&bytes));
+            }
             Err(error) => {
                 log::warn!(
-                    "srpgstudio: runtime.rts is not readable, so the map chip sheets are not \
-                     decoded: {error}"
+                    "srpgstudio: runtime.rts is not readable, so the map chip sheets and the \
+                     sound pool are not decoded: {error}"
                 );
                 self.draw.borrow_mut().install_chip_sheets(None);
             }
@@ -898,6 +1012,30 @@ impl SrpgVm {
                     "srpgstudio: the unit char-chip sheets are not decoded: {error:#}"
                 );
                 self.draw.borrow_mut().install_unit_chip_sheets(None);
+            }
+        }
+        match sound::ProjectAudioLibrary::decode_from_file(
+            path.clone(),
+            &mut file,
+            &header,
+            crate::crypto::derive_record_schedule(&material),
+        ) {
+            Ok(library) => {
+                log::info!(
+                    "srpgstudio: project audio library indexed from data.dts: {} BGM (group 30), \
+                     {} SE (group 31)",
+                    library.records(sound::SoundKind::Music).len(),
+                    library.records(sound::SoundKind::Sound).len()
+                );
+                self.audio
+                    .borrow_mut()
+                    .install_project_library(Ok(library));
+            }
+            Err(error) => {
+                log::warn!("srpgstudio: project audio library not indexed: {error:#}");
+                self.audio
+                    .borrow_mut()
+                    .install_project_library(Err(format!("{error:#}")));
             }
         }
         log::info!(
@@ -1017,7 +1155,87 @@ impl SrpgVm {
     /// draw list commits at most one visual diff per boundary. A frame
     /// whose operations equal the previous frame is static, so the host gets
     /// `WaitForInput`; a frame that changes anything keeps the 16 ms cadence.
+    /// Install a record `LoadSaveManager.loadFile`/`loadInterruptionFile`
+    /// queued: map, scene stack and the two script hooks the native reader runs
+    /// (`0x4175B6` → `ScriptCall_Retry(custom)`, then `0x403660` →
+    /// `changeScene` and `ScriptCall_Enter(scene, -1)`).
+    fn apply_pending_restore(&mut self, host: &mut dyn HostServices) -> Result<()> {
+        let Some(state) = crate::save::take_pending_restore() else {
+            return Ok(());
+        };
+        let scene = i32::try_from(state.scene).with_context(|| {
+            format!(
+                "srpgstudio: the loaded save carries scene {} outside a signed scene type",
+                state.scene
+            )
+        })?;
+        crate::save::set_elapsed(state.elapsed_ms);
+        let record = if scene == crate::save::REST_SCENE as i32 {
+            None
+        } else {
+            match state.map.as_ref() {
+                Some(map) => {
+                    let record = {
+                        let session = self.session.borrow();
+                        match session.map_list.as_ref() {
+                            Some(Ok(list)) => list.record_with_index(map.id).cloned(),
+                            _ => None,
+                        }
+                    };
+                    let record = record.with_context(|| {
+                        format!(
+                            "srpgstudio: the loaded save names map {} ({:?}), but the project map \
+                             list carries no record with that +8 index; the restore cannot install \
+                             it",
+                            map.id, map.name
+                        )
+                    })?;
+                    Some(record)
+                }
+                None => None,
+            }
+        };
+        if scene != crate::save::REST_SCENE as i32 && record.is_none() {
+            bail!(
+                "srpgstudio: the loaded save enters scene {scene} without map facts; a map scene \
+                 cannot restore its map"
+            );
+        }
+        if let Some(record) = record {
+            log::info!(
+                "srpgstudio: load restores map {} (record {}, {}x{}, {:?}) at scene {scene}",
+                state.map.as_ref().map_or(0, |map| map.id),
+                record.index,
+                record.width,
+                record.height,
+                record.name
+            );
+            self.session.borrow_mut().installed_map = Some(record);
+        }
+        // The restored record replaces the running event machine and the
+        // opening-event registry; the native reader rebuilds its lists.
+        self.events = None;
+        self.page_list = None;
+        self.page_offset = None;
+        crate::script_js::reset_opening_event_state();
+        let custom = {
+            let js = self
+                .js
+                .as_mut()
+                .context("srpgstudio: the loaded save has no script host to restore into")?;
+            js.json_value(&state.custom)?
+        };
+        self.run_hook_values(host, "Retry", &[custom])?;
+        {
+            let mut session = self.session.borrow_mut();
+            scene::change_scene(&mut session.scenes, scene);
+        }
+        self.run_hook(host, "Enter", &[scene, -1])?;
+        Ok(())
+    }
+
     fn present(&mut self, host: &mut dyn HostServices) -> Result<VmYield> {
+        self.apply_pending_restore(host)?;
         if !self.scene_entered {
             self.scene_entered = true;
             self.run_hook(host, "Setup", &[])?;
@@ -1088,12 +1306,12 @@ impl SrpgVm {
         if scene_type != scene::EVENT_SCENE {
             self.run_hook(host, "Move", &[scene_type, command_type])?;
         }
-        // `SceneController.newGame` resets the stack and dispatches
-        // `0x46EF50(3, -1)` from inside `ScriptCall_Move`. A JS native cannot
-        // re-enter the hook runner, so the driver drains the request here; the
-        // draw layers then read the reset stack, which is where the natives'
-        // record read sits relative to the move (`0x404C60`).
-        self.drain_new_game(host)?;
+        // `SceneController.newGame`, `root.changeScene`, `root.resetGame`, and
+        // `EventGenerator.execute` queue scene/command transitions inside
+        // `ScriptCall_*` hooks; drain them here before the draw layers so
+        // `ScriptCall_Enter` never re-enters `Js` and the draw layers see the
+        // updated stack.
+        self.drain_scene_requests(host)?;
         let (draw_scene, draw_command) = {
             let session = self.session.borrow();
             scene::frame_target(&session.scenes)
@@ -1147,7 +1365,7 @@ impl SrpgVm {
         if !top.is_some_and(|scene| scene.scene_type == scene::EVENT_SCENE) {
             return Ok(());
         }
-        let (frame, record, drawn) = {
+        let (frame, record, drawn, effects) = {
             // The frame's select edge is `InputControl.isSelectAction`: the
             // action word's BTN1 entry (`root.isInputAction(InputType.BTN1)`),
             // which the engine sets only on the up→down transition. It is what
@@ -1165,8 +1383,12 @@ impl SrpgVm {
             let drawn = machine
                 .drawn()
                 .and_then(|record| message_text(record).map(str::to_string));
-            (frame, record, drawn)
+            let effects = machine.take_effects();
+            (frame, record, drawn, effects)
         };
+        for effect in effects {
+            self.apply_event_effect(effect)?;
+        }
         log::debug!(
             "srpgstudio: event layer frame {frame:?} ({} frame(s), {} command(s))",
             self.events.as_ref().map_or(0, Machine::frames),
@@ -1199,7 +1421,93 @@ impl SrpgVm {
             log::debug!("srpgstudio: the event layer's message window is hidden");
             return Ok(());
         }
-        self.draw.borrow_mut().draw_message_text(&text)
+        let skin = {
+            let mut session = self.session.borrow_mut();
+            let ui = session.project_ui.as_ref().and_then(|res| res.as_ref().ok());
+            let skin = draw::WindowSkinStyle::from_project_ui(ui, "text_window");
+            let Color([r, g, b, _]) = skin.text_color;
+            let color = (u32::from(r) << 16) | (u32::from(g) << 8) | u32::from(b);
+            session.push_backlog(String::new(), text.clone(), color);
+            skin
+        };
+        self.draw
+            .borrow_mut()
+            .draw_message_window(&text, Some(&skin))
+    }
+
+    /// Apply one effect a command body produced.
+    ///
+    /// The event machine evaluates each command class's enter/move contract and
+    /// hands the resulting effects here. The port carries the cells the native
+    /// session and media manager own (background, self switches, victory-map
+    /// cells, scene, BGM/SE); a message/title/choice effect is the draw layer's
+    /// input and is logged where the layer does not own a view for it.
+    fn apply_event_effect(&mut self, effect: Effect) -> Result<()> {
+        match effect {
+            Effect::EraseMessage => {
+                log::debug!("srpgstudio: event effect: the message window erases");
+            }
+            Effect::ResetSelfSwitches => {
+                self.session.borrow_mut().self_switches.clear();
+                crate::script_js::reset_self_switches();
+            }
+            Effect::SelfSwitch { index, value } => {
+                self.session.borrow_mut().self_switches.insert(index, value);
+                crate::script_js::set_self_switch(index, value);
+            }
+            Effect::Background { change, .. } => {
+                self.session.borrow_mut().background = change as i32;
+            }
+            Effect::Sound(sound) => self.queue_sound(sound)?,
+            Effect::Scene { scene } => {
+                let mut session = self.session.borrow_mut();
+                scene::change_scene(&mut session.scenes, scene as i32);
+            }
+            Effect::VictoryMap {
+                next_map_id,
+                rest_save_type,
+                map_victory_displayable,
+            } => {
+                self.session.borrow_mut().victory_map =
+                    Some((next_map_id, rest_save_type, map_victory_displayable));
+            }
+            other => {
+                log::debug!("srpgstudio: event effect {other:?}");
+            }
+        }
+        Ok(())
+    }
+
+    /// Queue the media manager call of one native audio command.
+    fn queue_sound(&mut self, sound: SoundEffect) -> Result<()> {
+        let call = match sound {
+            SoundEffect::MusicPlay {
+                first,
+                reference,
+                play_type,
+            } => MediaCall::MusicPlay {
+                first,
+                reference,
+                play_type,
+            },
+            SoundEffect::MusicStop { stop_type, speed } => MediaCall::MusicStop { stop_type, speed },
+            SoundEffect::SoundPlay {
+                slot,
+                first,
+                reference,
+            } => MediaCall::SoundPlay {
+                first,
+                reference,
+                slot,
+            },
+            SoundEffect::SoundStop { slot, all } => MediaCall::SoundStop { slot, all },
+            SoundEffect::VideoPlay { words } => {
+                log::info!("srpgstudio: VideoPlay carries {words:?}; the port has no video screen");
+                return Ok(());
+            }
+        };
+        self.audio.borrow_mut().queue(call);
+        Ok(())
     }
 
     /// `SceneController.newGame`'s start-map branch: `0x418A50`'s lookup in the
@@ -1214,7 +1522,68 @@ impl SrpgVm {
     /// `+0x228`/`+0x230` copies fill; the map object's own script interface is
     /// not decoded, so the scene's first member read names it
     /// (`src/script_js.rs` `map_info_get`).
-    fn drain_new_game(&mut self, host: &mut dyn HostServices) -> Result<()> {
+    /// Drain scene/game transitions queued during `ScriptCall_Move` before
+    /// `ScriptCall_Draw` runs: `SceneController.newGame`, `EventGenerator`,
+    /// `root.endEventCommand`, `root.resetGame`, and `root.changeScene`.
+    fn drain_scene_requests(&mut self, host: &mut dyn HostServices) -> Result<()> {
+        if let Some(bg) = crate::script_js::take_generator_background_request() {
+            self.session.borrow_mut().background = bg;
+        }
+        if let Some(scene_type) = crate::script_js::take_generator_scene_request() {
+            ensure!(
+                Session::is_valid_scene(scene_type),
+                "srpgstudio: EventGenerator.sceneChange received unknown scene type {scene_type}"
+            );
+            let mut session = self.session.borrow_mut();
+            scene::change_scene(&mut session.scenes, scene_type);
+            session.pending_scene_change = Some(scene_type);
+        }
+        let pending_exit = self.session.borrow_mut().pending_end_event_command.take();
+        if let Some(exit_code) = pending_exit {
+            let mut session = self.session.borrow_mut();
+            session.exit_code = exit_code;
+            session.command = None;
+            if session.scenes.len() > 1 && session.in_event_scene() {
+                session.scenes.pop();
+            } else if let Some(top) = session.scenes.last_mut() {
+                top.command_type = None;
+            }
+        }
+        if self.session.borrow().pending_reset_game {
+            {
+                let mut session = self.session.borrow_mut();
+                session.pending_reset_game = false;
+                session.pending_scene_change = None;
+            }
+            if let Some(page) = self
+                .page_list
+                .as_ref()
+                .and_then(|list| list.pages.first())
+                .cloned()
+            {
+                self.page_offset = Some(page.offset);
+                self.events = Some(Machine::new_page(page)?);
+            }
+            crate::script_js::reset_opening_event_state();
+            crate::save::reset();
+            self.run_hook(host, "Enter", &[scene::TITLE_SCENE, -1])?;
+        }
+        let pending_scene = self.session.borrow_mut().pending_scene_change.take();
+        if let Some(scene_type) = pending_scene {
+            if scene_type == scene::TITLE_SCENE {
+                self.session.borrow_mut().command = None;
+                if let Some(page) = self
+                    .page_list
+                    .as_ref()
+                    .and_then(|list| list.pages.first())
+                    .cloned()
+                {
+                    self.page_offset = Some(page.offset);
+                    self.events = Some(Machine::new_page(page)?);
+                }
+            }
+            self.run_hook(host, "Enter", &[scene_type, -1])?;
+        }
         if !crate::script_js::take_new_game_request() {
             return Ok(());
         }
@@ -1230,9 +1599,7 @@ impl SrpgVm {
             Some(record) => record,
             None => bail!(
                 "srpgstudio: SceneController.newGame prepares start map {start_map}, but the \
-                 project map list carries no record with that +8 index; the install cannot run \
-                 ({})",
-                crate::map_list::SATD_MAP_LIST
+                 project map list carries no record with that +8 index; the install cannot run"
             ),
         };
         log::info!(
@@ -1262,8 +1629,9 @@ impl SrpgVm {
     /// The native start is the map event checker's move
     /// (`EventChecker.moveEventChecker` → `event.startEvent()` →
     /// `0x46EF50(0x0A, command)`), and the map event records it walks are not
-    /// decoded (the map list retains their counts only,
-    /// `SATD-srpgstudio-map-list`); the opening flow that would run them sits
+    /// decoded (the map list keeps their elements; the event machine's command
+    /// classes are `SATD-srpgstudio-event-command-body`); the opening flow that
+    /// would run them sits
     /// behind the battle-setup entry. The port therefore starts the page it
     /// addressed at boot once that entry returns, which is where the native
     /// flow starts it (the entry's moves, one frame later than the port — the
@@ -1284,7 +1652,11 @@ impl SrpgVm {
         let frame = machine
             .step()
             .context("srpgstudio: the opening event's enter call")?;
+        let effects = machine.take_effects();
         let Some(record) = machine.current().cloned() else {
+            for effect in effects {
+                self.apply_event_effect(effect)?;
+            }
             return Ok(());
         };
         log::info!(
@@ -1301,6 +1673,10 @@ impl SrpgVm {
             command_type: Some(record.type_id as i32),
         });
         session.command = Some(CommandObject::from_record(&record));
+        drop(session);
+        for effect in effects {
+            self.apply_event_effect(effect)?;
+        }
         Ok(())
     }
 
@@ -1311,6 +1687,18 @@ impl SrpgVm {
     /// runs. The draw state is lent for the call, so the object graph's native
     /// methods append to this frame's draw list.
     fn run_hook(&mut self, host: &mut dyn HostServices, name: &str, args: &[i32]) -> Result<()> {
+        let values: Vec<JsValue> = args.iter().map(|value| JsValue::from(*value)).collect();
+        self.run_hook_values(host, name, &values)
+    }
+
+    /// [`Self::run_hook`] for a hook whose argument is a script value (the
+    /// loaded save's custom object).
+    fn run_hook_values(
+        &mut self,
+        host: &mut dyn HostServices,
+        name: &str,
+        values: &[JsValue],
+    ) -> Result<()> {
         let row = host_api::hook(name)
             .with_context(|| format!("srpgstudio: ScriptCall_{name} is not in HOOKS"))?;
         ensure!(
@@ -1319,18 +1707,24 @@ impl SrpgVm {
             row.satd
         );
         ensure!(
-            args.len() == row.args.len(),
+            values.len() == row.args.len(),
             "srpgstudio: ScriptCall_{name} takes {:?}, got {}",
             row.args,
-            args.len()
+            values.len()
         );
         let Some(js) = self.js.as_mut() else {
             bail!("srpgstudio: ScriptCall_{name} cannot run before the script host is built");
         };
-        let values: Vec<JsValue> = args.iter().map(|value| JsValue::from(*value)).collect();
         let _draw = draw::lend(Rc::clone(&self.draw));
-        js.host(host).call_hook(name, &values)
+        let audio = audio::lend(Rc::clone(&self.audio));
+        js.host(host)
+            .call_hook(name, values)
             .with_context(|| format!("srpgstudio: ScriptCall_{name} failed"))?;
+        drop(audio);
+        self.audio
+            .borrow_mut()
+            .drain(host)
+            .with_context(|| format!("srpgstudio: ScriptCall_{name} audio"))?;
         Ok(())
     }
 }
@@ -1619,6 +2013,9 @@ impl VmAdapter for SrpgVm {
 /// value.
 struct RootSurface {
     session: Rc<RefCell<Session>>,
+    /// The client scope the load/save manager's file members read and write
+    /// (`save%02d.sav` and `interruption.sav` on its Save mount).
+    client: ClientId,
 }
 
 impl RootSurface {
@@ -1649,29 +2046,6 @@ impl RootDispatch for RootSurface {
         member: &str,
         args: &[JsValue],
     ) -> Result<JsValue> {
-        // The draw family below hands rectangle/panel/unit objects across the
-        // host boundary — shapes the VARIANT surface cannot carry. The port
-        // has no renderer for any of them (each row stays Open), but the CALL
-        // must cross so the scene frame can proceed; the script-side
-        // custom-charchip path supplies the unit visuals. Every member takes
-        // the three arguments its typelib row declares (all shapes [3]).
-        if matches!(
-            member,
-            "drawFadeLight"
-                | "drawWavePanel"
-                | "drawCharChipSymbol"
-                | "drawCharChipHpGauge"
-                | "drawCharChipStateIcon"
-        ) {
-            if args.len() != 3 {
-                bail!(
-                    "srpgstudio: root.{member} takes 3 argument(s), got {}",
-                    args.len()
-                );
-            }
-            log::debug!("srpgstudio: root.{member} crosses as a renderer-open draw");
-            return Ok(JsValue::undefined());
-        }
         let mut arguments = Vec::with_capacity(args.len());
         for value in args {
             arguments.push(variant_of(value)?);
@@ -1687,17 +2061,12 @@ impl RootDispatch for RootSurface {
         )?)?)
     }
 
-    /// The two members whose result is an object.
-    ///
-    /// `getGraphicsManager` (`0x4265C0`) answers the manager interface; the port
-    /// builds the title's drawable subset of it ([`crate::draw`]). Its row is
-    /// `Handled`; a request to answer it otherwise fails by name here so the
-    /// object path cannot bypass the inventory.
+    /// Members whose arguments or result cross as JS objects rather than scalar VARIANTs.
     fn call_root_object(
         &mut self,
         _host: &mut dyn HostServices,
         member: &str,
-        _args: &[JsValue],
+        args: &[JsValue],
         ctx: &mut ScriptContext,
     ) -> Option<Result<JsValue>> {
         match member {
@@ -1715,11 +2084,30 @@ impl RootDispatch for RootSurface {
             "getCurrentSession" => Some(self.current_session(ctx)),
             "getMaterialManager" => Some(self.material_manager(ctx)),
             "getHpDecoration" | "getSymbolDecoration" | "getIconDecoration" => {
-                Some(self.decoration(member, _args, ctx))
+                Some(self.decoration(member, args, ctx))
             }
-            "querySoundHandle" => Some(self.sound_handle(_args, ctx)),
-            "queryUI" => Some(self.query_ui(_args, ctx)),
-            "queryTextUI" => Some(self.query_text_ui(_args, ctx)),
+            "querySoundHandle" => Some(self.sound_handle(args, ctx)),
+            "createEmptyHandle" => Some(self.empty_handle(ctx)),
+            "createResourceHandle" => Some(self.resource_handle(args, ctx)),
+            "queryUI" => Some(self.query_ui(args, ctx)),
+            "queryTextUI" => Some(self.query_text_ui(args, ctx)),
+            "drawMapAll" => Some(self.draw_map_all(args, ctx)),
+            "drawFadeLight" => Some(self.draw_fade_light(args, ctx)),
+            "drawWavePanel" => Some(self.draw_wave_panel(args, ctx)),
+            "drawCharChipHpGauge" => Some(self.draw_char_chip_hp_gauge(args, ctx)),
+            "drawCharChipStateIcon" => Some(self.draw_char_chip_state_icon(args, ctx)),
+            "drawCharChipSymbol" => Some(self.draw_char_chip_symbol(args, ctx)),
+            "duplicateItem" => Some(self.duplicate_item(args, ctx)),
+            "getDefaultMessageLayout" => Some(self.default_message_layout(args, ctx)),
+            "getEventGenerator" => Some(self.event_generator(args, ctx)),
+            "getBacklogCommand" => Some(self.backlog_command(args, ctx)),
+            "getChainEvent" => Some(self.chain_event(args, ctx)),
+            "queryGraphicsHandle" => Some(self.graphics_handle(args, ctx)),
+            "queryAnime" => Some(self.query_anime(args, ctx)),
+            "queryScreen" => Some(self.query_screen(args, ctx)),
+            "getAnimePreference" | "getRestPreference" | "getStoryPreference" => {
+                Some(self.preference(member, args, ctx))
+            }
             _ => None,
         }
     }
@@ -1756,13 +2144,13 @@ impl RootSurface {
 
     /// `root.getLoadSaveManager()`: the load/save manager object.
     ///
-    /// The manager's one script-visible member on this port's flow is
-    /// `setTemporaryInterruptionData`, which `RetryControl.register` takes at
-    /// the end of the battle-setup entry. Its gate reads the base scene record's
-    /// type (`[0x502FB4]+0x56FB8`) and the `game.ini` restart switch
-    /// (`[0x510500]+8`), so both are published with the object the way
-    /// [`Self::current_session`] publishes the installed record. The title's
-    /// `getSaveFileCount` is still 0: the port never scans the save folder.
+    /// The manager's file members read and write the client's Save mount with
+    /// the native names (`save%02d.sav`, `interruption.sav`) and the port's
+    /// record ([`crate::save`]); `setTemporaryInterruptionData`
+    /// (`RetryControl.register`'s checkpoint) keeps its scene/restart gate. The
+    /// gate publishes the base scene record's type (`[0x502FB4]+0x56FB8`), the
+    /// `game.ini` restart switch (`[0x510500]+8`) and the installed map's facts
+    /// (`[0x502FB4]+0x264`), so a saved slot names its map after a restart.
     fn load_save_manager(&self, ctx: &mut ScriptContext) -> Result<JsValue> {
         let row = host_api::root_member("getLoadSaveManager")
             .context("srpgstudio: getLoadSaveManager is not in ROOT_MEMBERS")?;
@@ -1776,9 +2164,17 @@ impl RootSurface {
             crate::script_js::SaveGate {
                 base_scene: session.base_scene(),
                 restart_on_error: session.script_error_restart,
+                map: session.installed_map.as_ref().map(|record| crate::save::SaveMap {
+                    id: record.index,
+                    name: record.name.clone(),
+                    width: record.width,
+                    height: record.height,
+                    chapter: record.chapter,
+                    map_type: record.map_type,
+                }),
             }
         };
-        crate::script_js::load_save_manager(ctx, gate)
+        crate::script_js::load_save_manager(ctx, self.client, gate)
     }
 
     /// `root.getExternalData()`: the external-data object.
@@ -1816,9 +2212,10 @@ impl RootSurface {
 
     /// `root.getMediaManager()`: the media manager object.
     ///
-    /// The title asks `setSoundVolume` while the demo entry fades; volumes are
-    /// stored, playback entry points fail by name until the media pool wiring
-    /// lands (SATD-srpgstudio-audio).
+    /// The title asks `setSoundVolume` while the demo entry fades; the setters
+    /// now update per-mille gains and re-gain the live channels. Playback entry
+    /// points queue the adapter's shared `PlayAudio`/`StopAudio` commands at
+    /// the hook boundary ([`crate::audio`]).
     fn media_manager(&self, ctx: &mut ScriptContext) -> Result<JsValue> {
         let row = host_api::root_member("getMediaManager")
             .context("srpgstudio: getMediaManager is not in ROOT_MEMBERS")?;
@@ -1931,7 +2328,7 @@ impl RootSurface {
     /// The handler copies the interface at `[0x5032B4]`. The stock Setup
     /// wrappers pre-build material images through it; the material tables are
     /// not decoded, so `createImage` answers an opaque handle and the voice
-    /// entry points fail by name (SATD-srpgstudio-audio).
+    /// entry points fail by name (SATD-srpgstudio-material-voice).
     fn material_manager(&self, ctx: &mut ScriptContext) -> Result<JsValue> {
         let row = host_api::root_member("getMaterialManager")
             .context("srpgstudio: getMaterialManager is not in ROOT_MEMBERS")?;
@@ -1998,11 +2395,12 @@ impl RootSurface {
         crate::script_js::user_extension(&config.user_extension, ctx)
     }
 
-    /// `root.querySoundHandle(key)`: a handle naming the key.
+    /// `root.querySoundHandle(key)`: the handle of a decoded sound record.
     ///
-    /// The project sound table is not decoded, so existence cannot be judged;
-    /// the handle carries the key for the media manager's log and state
-    /// (SATD-srpgstudio-audio).
+    /// The key is resolved against the project sound table (class `0x2BE`,
+    /// project `+0x448`); an unknown key fails by name with the table's
+    /// location instead of answering an opaque handle. The handle carries the
+    /// record's `+0x18`/`+0x1C` words the media manager reads back.
     fn sound_handle(&self, args: &[JsValue], ctx: &mut ScriptContext) -> Result<JsValue> {
         let row = host_api::root_member("querySoundHandle")
             .context("srpgstudio: querySoundHandle is not in ROOT_MEMBERS")?;
@@ -2020,7 +2418,40 @@ impl RootSurface {
                     .unwrap_or_default()
             })
             .unwrap_or_default();
-        crate::script_js::sound_handle(&key, ctx)
+        let (first, reference) = audio::resolve_key(&key)?;
+        crate::script_js::resource_handle(first, reference, Some(&key), ctx)
+    }
+
+    fn empty_handle(&self, ctx: &mut ScriptContext) -> Result<JsValue> {
+        let row = host_api::root_member("createEmptyHandle")
+            .context("srpgstudio: createEmptyHandle is not in ROOT_MEMBERS")?;
+        ensure!(
+            row.status == Status::Handled,
+            "srpgstudio: root.createEmptyHandle is {:?}, not Handled",
+            row.status
+        );
+        crate::script_js::create_empty_handle(ctx)
+    }
+
+    fn resource_handle(&self, args: &[JsValue], ctx: &mut ScriptContext) -> Result<JsValue> {
+        let row = host_api::root_member("createResourceHandle")
+            .context("srpgstudio: createResourceHandle is not in ROOT_MEMBERS")?;
+        ensure!(
+            row.status == Status::Handled,
+            "srpgstudio: root.createResourceHandle is {:?}, not Handled",
+            row.status
+        );
+        let is_runtime = args.first().is_some_and(JsValue::to_boolean);
+        let int_at = |i: usize, ctx: &mut ScriptContext| -> i32 {
+            args.get(i)
+                .and_then(|v| v.to_i32(ctx).ok())
+                .unwrap_or(0)
+        };
+        let id = int_at(1, ctx);
+        let color_index = int_at(2, ctx);
+        let x_src = int_at(3, ctx);
+        let y_src = int_at(4, ctx);
+        crate::script_js::create_resource_handle(is_runtime, id, color_index, x_src, y_src, ctx)
     }
 
     /// `root.queryUI(key)`: the project UI record's picture, or null.
@@ -2107,7 +2538,14 @@ impl RootSurface {
         let Some(record) = ui.text_ui_record(&key) else {
             return Ok(JsValue::null());
         };
-        draw::text_ui_object(record, ctx)
+        let picture = session
+            .project_graphics
+            .as_ref()
+            .and_then(|res| res.as_ref().ok())
+            .and_then(|graphics| {
+                graphics.record(record.image >> 16, record.option, record.image & 0xFFFF)
+            });
+        draw::text_ui_object(record, picture, ctx)
     }
 
     /// `root.getBaseData()`: the base-data object.
@@ -2131,15 +2569,367 @@ impl RootSurface {
         let class_list = session.class_list.as_ref();
         crate::script_js::base_data(&layouts.lists, map_list, class_list, ctx)
     }
+
+    fn ensure_handled(name: &str) -> Result<()> {
+        let row = host_api::root_member(name)
+            .with_context(|| format!("srpgstudio: {name} is not in ROOT_MEMBERS"))?;
+        ensure!(
+            row.status == Status::Handled,
+            "srpgstudio: root.{name} is {:?}, not Handled",
+            row.status
+        );
+        Ok(())
+    }
+
+    fn js_string_arg(args: &[JsValue], index: usize, ctx: &mut ScriptContext) -> String {
+        args.get(index)
+            .filter(|v| !v.is_null() && !v.is_undefined())
+            .and_then(|v| v.to_string(ctx).ok())
+            .map(|s| s.to_std_string_escaped())
+            .unwrap_or_default()
+    }
+
+    fn js_i32_arg(args: &[JsValue], index: usize, ctx: &mut ScriptContext) -> i32 {
+        args.get(index)
+            .and_then(|v| v.to_i32(ctx).ok())
+            .unwrap_or(0)
+    }
+
+    fn js_i32_array(value: Option<&JsValue>, ctx: &mut ScriptContext) -> Vec<i32> {
+        let Some(obj) = value.and_then(JsValue::as_object) else {
+            return Vec::new();
+        };
+        let len = obj
+            .get(JsString::from("length"), ctx)
+            .ok()
+            .and_then(|v| v.to_i32(ctx).ok())
+            .unwrap_or(0)
+            .max(0) as usize;
+        let mut out = Vec::with_capacity(len.min(4096));
+        for i in 0..len.min(4096) {
+            if let Ok(elem) = obj.get(i as u32, ctx)
+                && let Ok(n) = elem.to_i32(ctx)
+            {
+                out.push(n);
+            }
+        }
+        out
+    }
+
+    fn call_obj_i32(
+        obj: &boa_engine::JsObject,
+        method: &str,
+        args: &[JsValue],
+        ctx: &mut ScriptContext,
+    ) -> Option<i32> {
+        let prop = obj.get(JsString::from(method), ctx).ok()?;
+        let func = prop.as_callable()?;
+        let res = func.call(&JsValue::from(obj.clone()), args, ctx).ok()?;
+        res.to_i32(ctx).ok()
+    }
+
+    fn draw_map_all(&self, args: &[JsValue], ctx: &mut ScriptContext) -> Result<JsValue> {
+        Self::ensure_handled("drawMapAll")?;
+        ensure!(
+            args.len() == 1,
+            "srpgstudio: root.drawMapAll takes 1 argument(s), got {}",
+            args.len()
+        );
+        let installed = self.session.borrow().installed_map.clone();
+        if let Some(record) = installed {
+            let _ = draw::try_with_state(|state| {
+                if state.chip_sheets_installed() && state.draw_map_chips(&record).is_ok() {
+                    return Ok(());
+                }
+                state.draw_map_all_fallback(record.width, record.height)
+            })?;
+            return Ok(JsValue::undefined());
+        }
+        let map_obj = args.first().and_then(JsValue::as_object);
+        let cols = map_obj
+            .as_ref()
+            .and_then(|obj| Self::call_obj_i32(obj, "getMapWidth", &[], ctx))
+            .filter(|&w| w > 0)
+            .unwrap_or(20) as u32;
+        let rows = map_obj
+            .as_ref()
+            .and_then(|obj| Self::call_obj_i32(obj, "getMapHeight", &[], ctx))
+            .filter(|&h| h > 0)
+            .unwrap_or(15) as u32;
+        let _ = draw::try_with_state(|state| state.draw_map_all_fallback(cols, rows))?;
+        Ok(JsValue::undefined())
+    }
+
+    fn draw_fade_light(&self, args: &[JsValue], ctx: &mut ScriptContext) -> Result<JsValue> {
+        Self::ensure_handled("drawFadeLight")?;
+        ensure!(
+            args.len() == 3,
+            "srpgstudio: root.drawFadeLight takes 3 argument(s), got {}",
+            args.len()
+        );
+        let indices = Self::js_i32_array(args.first(), ctx);
+        let color = draw::map_grid_color(&args[1..3], ctx)?;
+        let map_cols = self
+            .session
+            .borrow()
+            .installed_map
+            .as_ref()
+            .map(|m| m.width)
+            .unwrap_or(20);
+        let _ = draw::try_with_state(|state| state.draw_fade_light_cells(&indices, map_cols, color))?;
+        Ok(JsValue::undefined())
+    }
+
+    fn draw_wave_panel(&self, args: &[JsValue], ctx: &mut ScriptContext) -> Result<JsValue> {
+        Self::ensure_handled("drawWavePanel")?;
+        ensure!(
+            args.len() == 3,
+            "srpgstudio: root.drawWavePanel takes 3 argument(s), got {}",
+            args.len()
+        );
+        let indices = Self::js_i32_array(args.first(), ctx);
+        let scroll_count = Self::js_i32_arg(args, 2, ctx);
+        let map_cols = self
+            .session
+            .borrow()
+            .installed_map
+            .as_ref()
+            .map(|m| m.width)
+            .unwrap_or(20);
+        let _ = draw::try_with_state(|state| {
+            state.draw_wave_panel_cells(&indices, map_cols, scroll_count)
+        })?;
+        Ok(JsValue::undefined())
+    }
+
+    fn draw_char_chip_hp_gauge(
+        &self,
+        args: &[JsValue],
+        ctx: &mut ScriptContext,
+    ) -> Result<JsValue> {
+        Self::ensure_handled("drawCharChipHpGauge")?;
+        ensure!(
+            args.len() == 3,
+            "srpgstudio: root.drawCharChipHpGauge takes 3 argument(s), got {}",
+            args.len()
+        );
+        let x = Self::js_i32_arg(args, 0, ctx);
+        let y = Self::js_i32_arg(args, 1, ctx);
+        let unit = args.get(2).and_then(JsValue::as_object);
+        let hp = unit
+            .as_ref()
+            .and_then(|u| Self::call_obj_i32(u, "getHp", &[], ctx))
+            .unwrap_or(1);
+        let mhp = unit
+            .as_ref()
+            .and_then(|u| Self::call_obj_i32(u, "getParamValue", &[JsValue::from(0)], ctx))
+            .filter(|&v| v > 0)
+            .unwrap_or_else(|| hp.max(1));
+        let _ = draw::try_with_state(|state| state.draw_char_chip_hp_gauge(x, y, hp, mhp))?;
+        Ok(JsValue::undefined())
+    }
+
+    fn draw_char_chip_state_icon(
+        &self,
+        args: &[JsValue],
+        ctx: &mut ScriptContext,
+    ) -> Result<JsValue> {
+        Self::ensure_handled("drawCharChipStateIcon")?;
+        ensure!(
+            args.len() == 3,
+            "srpgstudio: root.drawCharChipStateIcon takes 3 argument(s), got {}",
+            args.len()
+        );
+        let x = Self::js_i32_arg(args, 0, ctx);
+        let y = Self::js_i32_arg(args, 1, ctx);
+        let count = args
+            .get(2)
+            .and_then(JsValue::as_object)
+            .and_then(|u| {
+                let prop = u.get(JsString::from("getTurnStateList"), ctx).ok()?;
+                let list = prop
+                    .as_callable()?
+                    .call(&JsValue::from(u.clone()), &[], ctx)
+                    .ok()?;
+                let list_obj = list.as_object()?;
+                Self::call_obj_i32(&list_obj, "getCount", &[], ctx)
+            })
+            .unwrap_or(0)
+            .max(0) as usize;
+        let _ = draw::try_with_state(|state| state.draw_char_chip_state_icon(x, y, count))?;
+        Ok(JsValue::undefined())
+    }
+
+    fn draw_char_chip_symbol(&self, args: &[JsValue], ctx: &mut ScriptContext) -> Result<JsValue> {
+        Self::ensure_handled("drawCharChipSymbol")?;
+        ensure!(
+            args.len() == 3,
+            "srpgstudio: root.drawCharChipSymbol takes 3 argument(s), got {}",
+            args.len()
+        );
+        let x = Self::js_i32_arg(args, 0, ctx);
+        let y = Self::js_i32_arg(args, 1, ctx);
+        let unit_type = args
+            .get(2)
+            .and_then(JsValue::as_object)
+            .and_then(|u| Self::call_obj_i32(&u, "getUnitType", &[], ctx))
+            .unwrap_or(0);
+        let _ = draw::try_with_state(|state| state.draw_char_chip_symbol(x, y, unit_type))?;
+        Ok(JsValue::undefined())
+    }
+
+    fn duplicate_item(&self, args: &[JsValue], ctx: &mut ScriptContext) -> Result<JsValue> {
+        Self::ensure_handled("duplicateItem")?;
+        ensure!(
+            args.len() == 1,
+            "srpgstudio: root.duplicateItem takes 1 argument(s), got {}",
+            args.len()
+        );
+        crate::script_js::duplicate_item_object(&args[0], ctx)
+    }
+
+    fn default_message_layout(
+        &self,
+        args: &[JsValue],
+        ctx: &mut ScriptContext,
+    ) -> Result<JsValue> {
+        Self::ensure_handled("getDefaultMessageLayout")?;
+        ensure!(
+            args.len() == 1,
+            "srpgstudio: root.getDefaultMessageLayout takes 1 argument(s), got {}",
+            args.len()
+        );
+        let layout_type = Self::js_i32_arg(args, 0, ctx);
+        let session = self.session.borrow();
+        let ui = session.project_ui.as_ref().and_then(|res| res.as_ref().ok());
+        let graphics = session
+            .project_graphics
+            .as_ref()
+            .and_then(|res| res.as_ref().ok());
+        crate::script_js::default_message_layout(layout_type, ui, graphics, ctx)
+    }
+
+    fn event_generator(&self, args: &[JsValue], ctx: &mut ScriptContext) -> Result<JsValue> {
+        Self::ensure_handled("getEventGenerator")?;
+        ensure!(
+            args.is_empty(),
+            "srpgstudio: root.getEventGenerator takes 0 argument(s), got {}",
+            args.len()
+        );
+        crate::script_js::event_generator(ctx)
+    }
+
+    fn backlog_command(&self, args: &[JsValue], ctx: &mut ScriptContext) -> Result<JsValue> {
+        Self::ensure_handled("getBacklogCommand")?;
+        ensure!(
+            args.len() == 1,
+            "srpgstudio: root.getBacklogCommand takes 1 argument(s), got {}",
+            args.len()
+        );
+        let index = Self::js_i32_arg(args, 0, ctx);
+        let session = self.session.borrow();
+        let Some(entry) = usize::try_from(index)
+            .ok()
+            .and_then(|i| session.backlog.get(i))
+        else {
+            return Ok(JsValue::null());
+        };
+        let ui = session.project_ui.as_ref().and_then(|res| res.as_ref().ok());
+        crate::script_js::backlog_command_object(entry, ui, ctx)
+    }
+
+    fn chain_event(&self, args: &[JsValue], ctx: &mut ScriptContext) -> Result<JsValue> {
+        Self::ensure_handled("getChainEvent")?;
+        ensure!(
+            args.len() == 1,
+            "srpgstudio: root.getChainEvent takes 1 argument(s), got {}",
+            args.len()
+        );
+        let index = Self::js_i32_arg(args, 0, ctx);
+        let session = self.session.borrow();
+        let Some(entry) = usize::try_from(index)
+            .ok()
+            .and_then(|i| session.chain_events.get(i))
+        else {
+            return Ok(JsValue::null());
+        };
+        crate::script_js::chain_event_object(entry, ctx)
+    }
+
+    fn graphics_handle(&self, args: &[JsValue], ctx: &mut ScriptContext) -> Result<JsValue> {
+        Self::ensure_handled("queryGraphicsHandle")?;
+        ensure!(
+            args.len() <= 1,
+            "srpgstudio: root.queryGraphicsHandle takes 0 or 1 argument(s), got {}",
+            args.len()
+        );
+        let key = Self::js_string_arg(args, 0, ctx);
+        if key.is_empty() {
+            return crate::script_js::create_empty_handle(ctx);
+        }
+        let session = self.session.borrow();
+        let Some(Ok(ui)) = session.project_ui.as_ref() else {
+            return crate::script_js::create_empty_handle(ctx);
+        };
+        let Some(record) = ui.ui_record(&key) else {
+            return crate::script_js::create_empty_handle(ctx);
+        };
+        let selector = record.graphics_selector();
+        if selector > 1 {
+            return crate::script_js::create_empty_handle(ctx);
+        }
+        crate::script_js::create_resource_handle(
+            selector == 1,
+            record.graphics_index() as i32,
+            record.group as i32,
+            0,
+            0,
+            ctx,
+        )
+    }
+
+    fn query_anime(&self, args: &[JsValue], ctx: &mut ScriptContext) -> Result<JsValue> {
+        Self::ensure_handled("queryAnime")?;
+        ensure!(
+            args.len() <= 1,
+            "srpgstudio: root.queryAnime takes 0 or 1 argument(s), got {}",
+            args.len()
+        );
+        let _key = Self::js_string_arg(args, 0, ctx);
+        Ok(JsValue::null())
+    }
+
+    fn query_screen(&self, args: &[JsValue], ctx: &mut ScriptContext) -> Result<JsValue> {
+        Self::ensure_handled("queryScreen")?;
+        ensure!(
+            args.len() <= 1,
+            "srpgstudio: root.queryScreen takes 0 or 1 argument(s), got {}",
+            args.len()
+        );
+        let key = Self::js_string_arg(args, 0, ctx);
+        if key.is_empty() {
+            return Ok(JsValue::null());
+        }
+        crate::script_js::screen_object(&key, ctx)
+    }
+
+    fn preference(
+        &self,
+        member: &str,
+        args: &[JsValue],
+        ctx: &mut ScriptContext,
+    ) -> Result<JsValue> {
+        Self::ensure_handled(member)?;
+        ensure!(
+            args.is_empty(),
+            "srpgstudio: root.{member} takes 0 argument(s), got {}",
+            args.len()
+        );
+        crate::script_js::preference_object(member, ctx)
+    }
 }
 
-/// The host button one engine `InputType` id names.
-///
-/// The ids are the retail `singleton-inputcontrol.js` enum: 0..=3 are the four
-/// directions and 4/5 are BTN1/BTN2, which the port binds to Enter/Escape.
-/// BTN3..BTN8 (6..=11) have no host surface; a key the host never presses
-/// answers false, which is the query's own meaning and not a guessed answer
-/// (`SATD-srpgstudio-input-buttons`).
+/// The host button one engine `InputType` id names (`0..=11`).
 fn input_key_mask(code: i32) -> u64 {
     match code {
         0 => buttons::LEFT,
@@ -2148,6 +2938,12 @@ fn input_key_mask(code: i32) -> u64 {
         3 => buttons::DOWN,
         4 => buttons::ENTER,
         5 => buttons::ESCAPE,
+        6 => buttons::SHIFT,
+        7 => buttons::CTRL,
+        8 => buttons::PAGE_UP | buttons::KEY_Q,
+        9 => buttons::PAGE_DOWN | buttons::KEY_E,
+        10 => buttons::TAB,
+        11 => buttons::BACKSPACE,
         _ => 0,
     }
 }
@@ -2346,6 +3142,7 @@ impl Session {
                 let slot = long_arg(args, 0, member)?;
                 let value = flag_arg(args, 1, member)?;
                 self.self_switches.insert(slot as u32, value);
+                crate::script_js::set_self_switch(slot as u32, value);
                 Ok(Variant::Undefined)
             }
             // `0x426170`: FALSE unless an event command runs.
@@ -2385,6 +3182,74 @@ impl Session {
             "drawAsyncEventData" => Ok(Variant::Undefined),
             // `0x426120`: the background state against `0x64`.
             "isEventBackgroundVisible" => flag(self.background == BACKGROUND_VISIBLE),
+            "changeScene" => {
+                let scene_type = long_arg(args, 0, member)?;
+                ensure!(
+                    Self::is_valid_scene(scene_type),
+                    "srpgstudio: root.changeScene received unknown scene type {scene_type}"
+                );
+                scene::change_scene(&mut self.scenes, scene_type);
+                self.pending_scene_change = Some(scene_type);
+                Ok(Variant::Undefined)
+            }
+            "closeMap" => {
+                self.installed_map = None;
+                crate::script_js::clear_last_terrain();
+                Ok(Variant::Undefined)
+            }
+            "endEventCommand" => {
+                let code = long_arg(args, 0, member)?;
+                self.exit_code = code;
+                self.pending_end_event_command = Some(code);
+                Ok(Variant::Undefined)
+            }
+            "getBacklogCommandCount" => number(self.backlog.len() as i32),
+            "msg" => {
+                let text = match args.first() {
+                    Some(Variant::Text(text)) => text.clone(),
+                    Some(Variant::Number(n)) => n.to_string(),
+                    Some(Variant::Boolean(b)) => b.to_string(),
+                    _ => String::new(),
+                };
+                log::info!("srpgstudio msg: {text}");
+                Ok(Variant::Undefined)
+            }
+            "queryCommand" => {
+                let key = match args.first() {
+                    Some(Variant::Text(text)) => text.as_str(),
+                    _ => "",
+                };
+                let label = match key {
+                    "ok" | "decision" => "OK",
+                    "cancel" => "Cancel",
+                    "config" => "Config",
+                    "save" => "Save",
+                    "load" => "Load",
+                    "exit" => "Exit",
+                    _ => "",
+                };
+                Ok(Variant::Text(label.to_string()))
+            }
+            "resetGame" => {
+                self.reset_game_state();
+                Ok(Variant::Undefined)
+            }
+            "resetVisualEventObject" => {
+                self.background = 0;
+                Ok(Variant::Undefined)
+            }
+            "setMousePos" => {
+                let x = long_arg(args, 0, member)?;
+                let y = long_arg(args, 1, member)?;
+                self.pointer = [x, y];
+                self.pointer_moved = true;
+                self.mouse_moved = true;
+                Ok(Variant::Undefined)
+            }
+            "startBackgroundChange" => {
+                self.background = BACKGROUND_VISIBLE;
+                Ok(Variant::Undefined)
+            }
             other => bail!(
                 "srpgstudio: root.{other} is a {:?} member and this port has no service \
                  behind it yet",
@@ -2482,6 +3347,7 @@ mod tests {
         let mut js = Js::new(&SRPG_STUDIO_JS)?;
         js.set_dispatch(Box::new(RootSurface {
             session: Rc::clone(&session),
+            client: ClientId(0),
         }));
         for member in host_api::ROOT_MEMBERS {
             js.register_root(member.name)?;
@@ -2531,10 +3397,10 @@ mod tests {
         assert!(map.is_null(), "the port opens no map");
         scope.eval_code("root.getCurrentSession().drawMapSet(0, 0)")?;
         let refused = scope
-            .eval_code("root.getCurrentSession().getTurnType()")
-            .expect_err("the map-scene members are not declared");
+            .eval_code("root.getCurrentSession().noSuchSessionMember()")
+            .expect_err("undeclared session members fail by name");
         assert!(
-            refused.to_string().contains("getTurnType"),
+            refused.to_string().contains("noSuchSessionMember"),
             "the refusal names the member: {refused}"
         );
         let refused = scope
@@ -2573,6 +3439,151 @@ mod tests {
         assert_eq!(critical.as_number(), Some(105.0));
         let option = scope.eval_code("root.getUserExtension().isUserOptionOn(0)")?;
         assert_eq!(option.as_boolean(), Some(true));
+        Ok(())
+    }
+
+    #[test]
+    fn core_root_input_and_window_skin_cover_05_5() -> Result<()> {
+        for id in 0..=11 {
+            assert_ne!(input_key_mask(id), 0, "InputType {id} must map to a host button");
+        }
+        assert_eq!(input_key_mask(12), 0);
+
+        let mut host = Host { clock: 0 };
+        let session = session([10, 20]);
+        let mut js = Js::new(&SRPG_STUDIO_JS)?;
+        js.set_dispatch(Box::new(RootSurface {
+            session: Rc::clone(&session),
+            client: ClientId(0),
+        }));
+        for member in host_api::ROOT_MEMBERS {
+            js.register_root(member.name)?;
+        }
+        let draw = Rc::new(RefCell::new(crate::draw::DrawState::new([640, 480])));
+        let _draw_scope = crate::draw::lend(Rc::clone(&draw));
+        let mut scope = js.host(&mut host);
+
+        scope.eval_code("root.changeScene(1)")?;
+        assert_eq!(session.borrow().pending_scene_change, Some(1));
+        assert!(scope.eval_code("root.changeScene(-99)").is_err());
+
+        scope.eval_code("root.startBackgroundChange()")?;
+        assert_eq!(
+            scope.eval_code("root.isEventBackgroundVisible()")?.as_boolean(),
+            Some(true)
+        );
+        scope.eval_code("root.resetVisualEventObject()")?;
+        assert_eq!(
+            scope.eval_code("root.isEventBackgroundVisible()")?.as_boolean(),
+            Some(false)
+        );
+
+        let layout = scope.eval_code("root.getDefaultMessageLayout(0)")?;
+        assert!(layout.as_object().is_some());
+        assert!(scope.eval_code("root.getDefaultMessageLayout(99)").is_err());
+
+        let gfx = scope.eval_code("root.queryGraphicsHandle()")?;
+        assert!(gfx.as_object().is_some());
+        assert_eq!(
+            scope.eval_code("root.queryGraphicsHandle().isNullHandle()")?.as_boolean(),
+            Some(true)
+        );
+        assert_eq!(
+            scope.eval_code("root.queryGraphicsHandle('missing').isNullHandle()")?.as_boolean(),
+            Some(true)
+        );
+        let cfg = scope.eval_code("root.queryCommand('config')")?;
+        assert_eq!(
+            cfg.as_string().map(|s| s.to_std_string_escaped()),
+            Some("Config".to_string())
+        );
+        let screen = scope.eval_code("root.queryScreen('Config')")?;
+        assert!(screen.as_object().is_some());
+
+        scope.eval_code("root.drawMapAll(null)")?;
+        scope.eval_code("root.resetGame()")?;
+        assert!(session.borrow().pending_reset_game);
+        assert_eq!(
+            session.borrow().top().map(|s| s.scene_type),
+            Some(scene::TITLE_SCENE)
+        );
+
+        let style = crate::draw::WindowSkinStyle::default();
+        draw.borrow_mut().draw_window_frame(
+            crysirror_core::state::Rect {
+                x: 8,
+                y: 8,
+                width: 240,
+                height: 96,
+            },
+            &style,
+        )?;
+        assert!(
+            draw.borrow_mut()
+                .draw_window_frame(
+                    crysirror_core::state::Rect {
+                        x: 0,
+                        y: 0,
+                        width: 0,
+                        height: 40,
+                    },
+                    &style,
+                )
+                .is_err()
+        );
+
+        session.borrow_mut().project_ui = Some(Ok(ProjectUi {
+            ui_offset: 0,
+            ui: vec![crate::project::UiRecord {
+                id: 0,
+                image: 0,
+                graphics: 0x0001_0002,
+                group: 3,
+                display: "Cursor".to_string(),
+                key: "cursor".to_string(),
+            }],
+            text_ui_offset: 0,
+            text_ui: vec![crate::project::TextUiRecord {
+                id: 0,
+                font: 0,
+                color: 0x0011_2233,
+                image_group: 0,
+                image: 5,
+                option: 2,
+                display: "Title".to_string(),
+                key: "title_cmd".to_string(),
+            }],
+        }));
+        assert_eq!(
+            scope.eval_code("root.queryGraphicsHandle('cursor').getResourceId()")?.as_number(),
+            Some(2.0)
+        );
+        assert_eq!(
+            scope.eval_code("root.queryGraphicsHandle('cursor').getHandleType()")?.as_number(),
+            Some(1.0)
+        );
+        assert!(scope.eval_code("root.queryTextUI('title_cmd').getUIImage()")?.is_null());
+
+        let mut type0 = vec![Vec::new(); crate::project::GRAPHICS_LISTS];
+        type0[2].push(crate::project::GraphicsRecord {
+            id: 5,
+            kind: 0,
+            name: "title_skin".to_string(),
+            category: 2,
+        });
+        session.borrow_mut().project_graphics = Some(Ok(ProjectGraphics {
+            structure_offset: Some(0),
+            type0,
+            type1: vec![Vec::new(); crate::project::GRAPHICS_LISTS],
+        }));
+        assert_eq!(
+            scope
+                .eval_code("root.queryTextUI('title_cmd').getUIImage().getName()")?
+                .as_string()
+                .map(|s| s.to_std_string_escaped()),
+            Some("title_skin".to_string())
+        );
+        scope.eval_code("root.queryTextUI('title_cmd').getUIImage().drawParts(0, 0, 0, 0, 32, 32)")?;
         Ok(())
     }
 

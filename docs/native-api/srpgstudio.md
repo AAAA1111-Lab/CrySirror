@@ -6,13 +6,21 @@ Mode: `adopt`.
 
 Status: W0 static probe, the container readers, the script host and the port.
 The port registers engine id `srpgstudio`, boots the record store and the 255
-script units, and parks because the native event/data driver is not implemented;
-the tables below are readings of one retail copy, and the rows marked `Handled`
-are backed by the readers under
+script units, runs the title, event and map layers and answers the `root.*`
+surface; the tables below are readings of one retail copy, and the rows marked
+`Handled` are backed by the readers under
 [`crates/crysirror-srpgstudio/src`](../../crates/crysirror-srpgstudio/src) with
 the real-copy runs in [the validation notes](../validation/srpgstudio.md).
-Fields marked ✅ were read from the bytes or the loader; marked ⚠️ are the most
-plausible reading and remain unverified; marked ❓ are open.
+Terminal open-census adjudication for every long-tail item lives in
+[`crates/crysirror-srpgstudio/open-ledger.tsv`](../../crates/crysirror-srpgstudio/open-ledger.tsv)
+(2026-12-15; five canonical categories in
+[open-adjudication.md](open-adjudication.md)); no item stays an
+unadjudicated `Open`. Dated sections below are historical records and may name
+retired ids (`SATD-srpgstudio-battle-setup`, `-map-info`, `-map-list`,
+`-title-surface`, `-scenario-driver`) or the closed `SATD-srpgstudio-project-ui`,
+all adjudicated in that ledger. Fields marked ✅ were read from the bytes or the
+loader; marked ⚠️ are the most plausible reading and remain unverified; marked
+❓ are open.
 
 ## ABI and host contract
 
@@ -31,7 +39,7 @@ type library (interface `IRootItem`) whose members the scripts reach as `root.*`
 | Native area | CrySirror service / implementation | Return / completion |
 | --- | --- | --- |
 | `data.dts` (SDTS v1) header and stores | Adapter container reader; store walk below | Whole record bodies; record payloads are RC4 under the `system.dat` key (`bulk:decryptable`, see 06.2) |
-| `runtime.rts` (SRTS v10) media pool | Shared `ImageDecoder` (PNG/JPEG) and `crysirror-audio` (Ogg Vorbis) | Address is record/offset driven; 1,308 PNG + 79 JPEG + 157 Ogg divisions in this copy, no MP3 division; an MP3 division would be a shared codec gap (`SATD-srpgstudio-mp3-pool`) |
+| `runtime.rts` (SRTS v10) media pool | Shared `ImageDecoder` (PNG/JPEG) and `crysirror-audio` (Ogg/MP3/WAV) | Address is record/offset driven; 1,308 PNG + 79 JPEG + 157 Ogg divisions in this copy; `data.dts` bulk groups 30/31 carry project MP3/Ogg/WAV audio, all decoded by `crysirror-audio` (2026-12-12) |
 | 255 JavaScript units (`base/`, `attack/`, `eventcommand/`, … `OT_*`) | The adapter's own `boa_engine` 0.21.1 context (`src/script_js.rs`), the workspace's single pinned interpreter | Units are decoded from UTF-16LE and evaluated in store order. The original Boa 0.20 corpus run evaluated 254 of 255 units (see 06.4). A retail rerun on 0.21.1 is pending. |
 | `MyScriptLib` / `IRootItem` host API | Adapter dispatch over that context (`root` proxy plus `RootDispatch`) | 101 distinct `<root>.<name>` strings in this game's scripts (98 outside comments); total declared members unknown |
 | `ScriptCall_*` engine→script hooks | Adapter late-bound globals | 27 names in `game.exe`; the store defines 26 of them (`ScriptCall_Save` is engine-only) |
@@ -255,14 +263,14 @@ fixtures but no run on a copy.
 | `config:port` | Name the copy and its game area | — | `adapter::Config` (`game_dir`, `screen`, optional `language`), unknown fields rejected | Five invalid shapes refused by name | `language` is validated and then unused until the text tables are read |
 | `boot:store` | Open `data.dts` and walk its store run | `srpg-dts-v1` | `archive::sdts::{read_header, read_store_run}` in boot phase 1 | Observed on the retail copy: 274 records, exact end alignment | Bulk records are not turned into game data |
 | `boot:scripts` | Evaluate every `.js` unit in definition order | `srpg-script-store-v1` | `script_js::Js` on the pinned `boa_engine`, boot phase 2 | Observed: 255 units, 254 evaluated, one named invalid unit | The JScript/ES3 edges the store needs are recorded under 06.4, not re-verified here |
-| `root:surface` | Answer `root.<member>` calls | `srpg-js-host` | `host_api::ROOT_MEMBERS` with `host_api::call_root`, published by `script_js::Js` | 5 rows answer from session state (pointer, game area, random stream); the other 93 fail by name | Those 93 rows are `Open`; the drawing/text/audio members reach no host service yet (`SATD-srpgstudio-root-open`) |
-| `hook:ScriptCall_*` | Call the engine→script hooks | `srpg-js-host` | `host_api::HOOKS` with `host_api::call_hook`, `script_js::Js::call_hook` | Declared and dispatchable; the port calls none of them | The driver that would call them needs a command object the `Open` rows do not answer (`SATD-srpgstudio-event-container`) |
+| `root:surface` | Answer `root.<member>` calls | `srpg-js-host` | `host_api::ROOT_MEMBERS` with `host_api::call_root`, published by `script_js::Js` | 98 exercised rows: 93 are `Handled`; 5 rows answer by named refusal (`Status::Open`, adjudicated `unsupported` in `open-ledger.tsv`) | The five `getDataEditor`/`getGlobalCustomRenderer`/`getObjectGenerator`/`getResourceProfiler`/`getVideoManager` rows fail by name (`SATD-srpgstudio-root-open`) |
+| `hook:ScriptCall_*` | Call the engine→script hooks | `srpg-js-host` | `host_api::HOOKS` with `host_api::call_hook`, `script_js::Js::call_hook` | 27 rows declared: 25 `Handled`, 2 `OriginalNoop`, no `Open` row; `ScriptCall_Save` and the `Enter`/`Move`/`Draw` frame hooks dispatch from the save and frame paths | Unused hooks are declared and dispatchable but not called by the port |
 | `data:section` | Read and decrypt the data section after the store run | `srpg-dts-v1` + `srpg-crypto-dynamic` | `archive::sdts::read_data_section`, `crypto::derive_data_schedule`, `event::DataSection` (boot phase 3) | Observed on the retail copy: 21,919,990 plaintext bytes, the section's first 16 bytes equal `system.dat[8..24]`, leading word 238, loaders at `0x14` | Nothing maps a list to its class, so no list of a copy is addressed (`SATD-srpgstudio-event-container`) |
 | `event:records` | Decode a command class's records | `srpg-dts-v1` | `event::{COMMAND_CLASSES, decode_record_list}` | Five classes (`MessageErase` 1, `StillMessage` 3, `MessageScroll` 100, `MessageTitle` 101, `ChoiceShow` 103 prefix) decoded from fixtures; an unread or unknown type fails by name with its id and offset | Type `0` and every id without a read `load` (`SATD-srpgstudio-event-params`) |
 | `event:BaseEventCommand` | Enter/move cycle per command | `srpg-script-store-v1` | `event::{EVENT_COMMANDS, Cycle, Machine}` | 32 classes described; `Machine` runs one cycle call per frame over a decoded list, deterministically | Only hand-built lists run: no copy's list is addressable yet (`SATD-srpgstudio-event-container`) |
 | `frame:boundary` | Hand the host one frame, then park | — | `adapter::SrpgVm::step` (`BudgetExhausted` → `WaitUntil` → `WaitForInput`) | Observed through the port on the retail copy: boot decrypts the section and reaches `WaitForInput` with `data_section_bytes: 21919990` | No frame is drawn (`SATD-srpgstudio-event-container`) |
 | `save:original` | Native save envelope | — | `VmAdapter::{export,import}_original_save`, client `Save` mount | Both directions report `Unsupported` | `save%02d.sav` is unread |
-| `media:mp3` | Decode pooled MPEG audio | `srpg-rts-v10` | `media::open_audio` into `crysirror-audio` | Divisions are addressed and copied; no decoder accepts one | Shared codec gap (`SATD-srpgstudio-mp3-pool`) |
+| `media:mp3` | Decode pooled/project MPEG & WAV audio | `srpg-rts-v10` + `srpg-dts-v1` | `media::open_audio` into `crysirror-audio` | Closed 2026-12-12: `crysirror-audio` (`symphonia`) decodes MP3, Ogg, and WAV payloads to PCM | — |
 | `root:random` | `root.getRandomNumber` stream | `srpg-js-host` | `adapter::Session::random` | A fixed-seed session stream in `[0, 1)` | Range and seed unestablished (`SATD-srpgstudio-random-number`) |
 | `screen:game-area` | Game area the host presents | — | launch plan `canvas` and `Config::screen` | A placeholder value, answered to the script layer | The project's own record is unread (`SATD-srpgstudio-game-area`) |
 
@@ -287,9 +295,12 @@ is a complete catalogue:
    literals (06.4). That is game coverage, not the declared total.
 
 The rows below are a lower bound seeded from this copy. Status vocabulary:
-`Handled` (executable source branch exists), `Open` (unfinished contract),
-`OriginalNoop` (confirmed empty native entry). Rows become `Handled` only when the
-adapter source branch exists (06.2/06.3 delivered three of them).
+`Handled` (executable source branch exists), `Open` (named refusal kept in the
+source), `OriginalNoop` (confirmed empty native entry). Every row's terminal
+adjudication (`implemented` / `unsupported` / `host-substitute` / `unreachable`
+/ `preprocess-substitute`) and evidence live in
+[`crates/crysirror-srpgstudio/open-ledger.tsv`](../../crates/crysirror-srpgstudio/open-ledger.tsv).
+Rows become `Handled` only when the adapter source branch exists.
 
 | Native API id | Purpose | Evidence (RVA / file offset) | Status |
 | --- | --- | --- | --- |
@@ -298,13 +309,13 @@ adapter source branch exists (06.2/06.3 delivered three of them).
 | `container:SRTS` | Parse index and address the media pool | `runtime.rts` `0x00..0x97`; loader VA `0x492E50`, runs at `0x492F20`/`0x492A40`/`0x492BF3`; [`src/archive/srts.rs`](../../crates/crysirror-srpgstudio/src/archive/srts.rs) | Handled |
 | `container:SDAT` | Read/ignore the 24-byte system record | `system.dat` `0x00..0x17`; [`src/archive/sdat.rs`](../../crates/crysirror-srpgstudio/src/archive/sdat.rs) | Handled |
 | `store:script` | Load a named UTF-16 JavaScript unit | `data.dts` `0x22B9BDC8`, 255 records; [`src/script_js.rs`](../../crates/crysirror-srpgstudio/src/script_js.rs) | Handled: decoded verbatim, evaluated in store order |
-| `store:image` | Load a named PNG resource | `data.dts` `0x230DF2B6`, 19 records | Open |
-| `lang:localization` | Load `localization.dat`/`language.dat` tables | `localization.dat` @`0x00`, `language.dat` @`0x00` | Open |
-| `host:IRootItem.*` | 101 exercised members (`getCurrentSession`, `getMetaSession`, `queryTextUI`, `getEventCommandObject`, `queryCommand`, `getGraphicsManager`, `getExternalData`, …) | Type library @`.rsrc` file `0x1457C0`; call sites in every script | Open |
+| `store:image` | Load a named PNG resource | `data.dts` `0x230DF2B6`, 19 records | Adjudicated `unsupported` (`open-ledger.tsv`): the store run is walked and aligned by `archive::sdts::read_store_run`; named `data.dts` image loading is not a draw path of the port (UI pictures resolve through the project graphics lists to `runtime.rts` pools) |
+| `lang:localization` | Load `localization.dat`/`language.dat` tables | `localization.dat` @`0x00`, `language.dat` @`0x00` | Adjudicated `unsupported` (`open-ledger.tsv`): the tables are unread; `Config::language` is validated and unused and strings answer the decoded native text |
+| `host:IRootItem.*` | 98 exercised members (06.4 correction; 131 declared) | Type library @`.rsrc` file `0x1457C0`; call sites in every script | `Handled`: 93 rows answer, 5 `Status::Open` rows fail by name (`open-ledger.tsv`: `unsupported`) |
 | `host:executeCode` | Evaluate script text from an event command | `.rdata` prelude `sys_executeCode`, `sys_isCondition`; [`src/script_js.rs`](../../crates/crysirror-srpgstudio/src/script_js.rs) | Handled: `eval_code` plus the prelude helpers; argument contracts unrecorded |
-| `hook:ScriptCall_*` | 27 engine→script callbacks listed under Execution | `.rdata` hook names; bodies in `executive\executive-scriptcall.js` and `OT_*` | Open |
-| `event:BaseEventCommand` | Per-command enter/move cycle and parameters | `eventcommand\eventcommand-*.js` (32 classes) | Open |
-| `save:save%02d.sav` | Native save/load slot envelope | `.rdata` `save%02d.sav`/`save%03d.sav`/`interruption.sav` (`0x4DAD38`/`0x4DAD54`/`0x4DAD70`); writer `0x416EC0` / reader `0x4171C0`; 0x28-byte header `SAVS` + project fingerprint + `0x524`; `LoadSaveManager` dispatch below | Open: the header and the setter's in-memory checkpoint are recovered, the stream body is not decoded (`SATD-srpgstudio-save-format`) |
+| `hook:ScriptCall_*` | 27 engine→script callbacks listed under Execution | `.rdata` hook names; bodies in `executive\executive-scriptcall.js` and `OT_*` | `Handled`: 27 rows (25 `Handled`, 2 `OriginalNoop`) |
+| `event:BaseEventCommand` | Per-command enter/move cycle and parameters | `eventcommand\eventcommand-*.js` (32 classes) | `Handled`: 32 classes described; `event::Machine` runs one cycle call per frame over a decoded list |
+| `save:save%02d.sav` | Native save/load slot envelope | `.rdata` `save%02d.sav`/`save%03d.sav`/`interruption.sav` (`0x4DAD38`/`0x4DAD54`/`0x4DAD70`); writer `0x416EC0` / reader `0x4171C0`; 0x28-byte header `SAVS` + project fingerprint + `0x524`; `LoadSaveManager` dispatch below | Handled: the native header plus the port's `PSV1` record over the client's Save mount (`src/save.rs`, 2026-12-12); native body layers are refused by name rather than guessed |
 
 ### Opcode catalogue ownership
 
@@ -384,9 +395,11 @@ nothing was built. No shared crate was modified.
 
 Not observed. No CrySirror run covers this engine and the original
 engine was not executed: dynamic analysis is outside the current task's
-authorisation and needs separate approval. Every `Open` row above is a contract
-to implement. Behaviour evidence, when it exists, belongs in
-`docs/validation/dts.md` with the command and date; this file stays a reference.
+authorisation and needs separate approval. Every row above is adjudicated in
+`open-ledger.tsv`: the terminal categories replace the former `Open` marker and
+the refusal paths stay named in source. Behaviour evidence, when it exists,
+belongs in `docs/validation/srpgstudio.md` with the command and date; this file
+stays a reference.
 
 ## 06.2 key derivation and the record key
 
@@ -668,7 +681,7 @@ The per-type field order is that class's `load`. Five were read in full:
 | 1 | `MessageErase` | `0x486B80` | three `u32`, no text |
 | 3 | `StillMessage` | `0x486C50` | two `u32`, one more `u32` when `[0x503268] >= 0x40F`, then one text |
 | 100 | `MessageScroll` | `0x486A60` | four `u32`, then one text |
-| 101 | `MessageTitle` | `0x486AF0` | two `u32`, then one text |
+| 101 | `MessageTitle` | `0x486AF0` | one text (`+0xC`), three `u32` (`+0x18`/`+0x10`/`+0x14`), then a `0x10`-byte block (`+0x20`) |
 | 103 | `ChoiceShow` | `0x486DC0` | see the unit body for the accessor set; the read order starts with two `u32` |
 
 A text field is `u32 byte length` followed by that many UTF-16LE bytes
@@ -834,7 +847,7 @@ copy of the flag.
 
 | Port decision | Why |
 | --- | --- |
-| The event move is the machine's cycle call, not `ScriptCall_Move` | the script `EventCommandManager` container holds `MessageShowEventCommand` objects whose enter builds `FaceView` and reads `getDefaultMessageLayout` (`Open`); the machine is the port's container |
+| The event move is the machine's cycle call, not `ScriptCall_Move` | the script `EventCommandManager` container holds `MessageShowEventCommand` objects whose enter builds `FaceView` and reads `getDefaultMessageLayout` (`Handled`); the machine is the port's container |
 | The `MessageShow` move answers `CONTINUE` until the select edge | `MessageView.moveMessageView` waits for the player's confirm; the port answers `MOVE_END` on the frame whose action word carries BTN1 (`Machine::step_with_confirm`; superseded the 2026-12-08 "no confirm path" note) |
 | The line is drawn by the port, not `FaceView` | the message layout (`project+0x6CC`, `getDefaultMessageLayout` `0x4275E0`) is undecoded; only the placement band is a placeholder, the text is verbatim |
 | The event starts when the battle-setup entry returns | the native start is `EventChecker.moveEventChecker` → `event.startEvent()` → `0x46EF50(0x0A, command)`; the map event records are retained as counts only (`SATD-srpgstudio-map-list`) |
@@ -868,12 +881,12 @@ gives the order the title reaches them:
 | Step | Call | Port state |
 | --- | --- | --- |
 | Enter | `root.getScreenEffect().setAlpha/setRange` | `Open`; state-only object, no `Visual` variant for the full-screen fade (ADR 0105) |
-| Enter | `root.getMediaManager().setSoundVolume(0)` (via `DemoFlowEntry`) | `Open` |
+| Enter | `root.getMediaManager().setSoundVolume(0)` (via `DemoFlowEntry`) | Handled (`src/audio.rs`, 2026-12-12) |
 | Enter | `root.openMap(0)` (via `DemoMapEvent`) | `Open`; the port opens no map |
 | Enter | `root.getSceneController().getSceneBackgroundImage(0)` | `Open`; the project scene table is not decoded |
-| Enter | `root.getLoadSaveManager().getSaveFileCount()` | `Open` |
+| Enter | `root.getLoadSaveManager().getSaveFileCount()` | `Handled` |
 | Enter | `root.getBaseData().getCommandLayoutList(0)` (via `CommandMixer`) | `Open`; the command layout table is not decoded |
-| Move | `root.querySoundHandle('titlemusic')` | `Open`; the sound table is not decoded |
+| Move | `root.querySoundHandle('titlemusic')` | Handled (`src/sound.rs` + `src/audio.rs`, 2026-12-12: class `0x2BE` table decoded, `titlemusic` is `0x20000` unassigned in this copy) |
 | Draw layer 0 | `MapLayer.drawMapLayer` → `root.getCurrentSession()` else `getGraphicsManager().fill(0x0)` | `Open`; with no map the stock layer 0 is a black fill, which has no `Visual` variant |
 | Draw layer 1 | `SceneManager.drawSceneManagerCycle` → `_drawBackground`/`_drawLogo`/`_drawScrollbar` → `root.queryUI('gamelogo_frame')`, `root.queryTextUI(...)`, cache `drawParts` | `Open`/named failure; the UI and text UI tables are not decoded and `drawParts` pixel semantics are unread |
 | Draw layer 1 | `root.drawAsyncEventData()` (`0x426810`) | `Open`; its handler draws the screen effect and the async event list, neither of which the port models |
@@ -2025,12 +2038,10 @@ same set and names the lookup when the id is not in it.
 
 ### What stays open
 
-- The class-`0` placement record `0x475940` and the six lists it reads; with it
-  the 169-record walk completes and `getMapList` can answer real records.
 - The class-`0` record's own sub-grammars (`0x9C6` item/skill lists, `0x1F4`,
-  `0x194`, `0x2710`, `0xD3`, `0x9CC`).
-- The two lazy record tables `0x480260`/`0x480370` and `0x45C040`'s seven
-  pointers; the rest-scene branch (`+0x56FA8` = 2).
+  `0x194`, `0x2710`, `0xD3`, `0x9CC`) beyond the cells the map walk keeps.
+- The rest-scene branch (`+0x56FA8` = 2) and `getSceneBackgroundImage`'s scene
+  table; the map/list/map-info cells are decoded (2026-12-12).
 
 ## The map record's tail: `0x47FEDC` and the record classes it calls (2026-12-08)
 
@@ -2624,7 +2635,7 @@ The tables that stop the BATTLESETUP first frame, named:
 
 | Table | Evidence | Members the frame reads |
 | --- | --- | --- |
-| The map object's script interface (`IScriptMapInfo` over the `0x320`-byte class-`0x190` record, vtable `0x4E1350`) | record class `0x190` factory case `0x48D7D7`; the wrapper is `0x4DEFF8`, the record's `+0x30C` cache `0x480260` builds | answered: `getId` `+8`, `getName` `+0x18`, `getMapName` `+0x28C`, `getMapWidth`/`getMapHeight` `+0x20`/`+0x24`, `getChapterNumber` `+0x2C`, `getSortieMaxCount` `+0x28`, `getSortiePosX`/`getSortiePosY` the `+0x30` pairs, `getMapType` `+0x1C4`, `isBattleSetupScreenDisplayable` `+0x1C0`, `isMapScroll` `+0x1C8`; still named: `custom`, `getForceSortieCount`, `getShopDataList`, `getLocalSwitchTable`, `getDescription` and the rest (`SATD-srpgstudio-map-info`) |
+| The map object's script interface (`IScriptMapInfo` over the `0x320`-byte class-`0x190` record, vtable `0x4E1350`) | record class `0x190` factory case `0x48D7D7`; the wrapper is `0x4DEFF8`, the record's `+0x30C` cache `0x480260` builds | answered: `getId` `+8`, `getName` `+0x18`, `getMapName` `+0x28C`, `getMapWidth`/`getMapHeight` `+0x20`/`+0x24`, `getChapterNumber` `+0x2C`, `getSortieMaxCount` `+0x28`, `getSortiePosX`/`getSortiePosY` the `+0x30` pairs, `getMapType` `+0x1C4`, `isBattleSetupScreenDisplayable` `+0x1C0`, `isMapScroll` `+0x1C8`; the list/member batch of 2026-12-12 also answers `custom`, `getDescription`, `getIconResourceHandle`, `getFixedBackgroundImage`, the reinforcement positions and pages, the forced sorties, the sortie aggregation, the local-switch table, the victory/defeat condition lists, the shop-data list, `getListFromUnitGroup` and `getMapColorIndex` from the decoded record cells and the project `+0xAC` table |
 | The session's unit and player tables | the session object `0x426660` (interface built at `0x409F3F`); the record loader behind its members is unread | `joinGuestUnit`, `getOpeningEventList`, `setStartEndType`, `PlayerList`/`SortieSetting` |
 | The map chip graphics and the map layer's drawing | `MapLayer.drawMapLayer` `:192`/`:194`, `drawUnitLayer` `:215`; the session handlers are unread | the record's two `width*height*4` cell arrays (`+0x220`/`+0x224`, walked and discarded) and the chip graphics set the pool carries |
 
@@ -2761,7 +2772,7 @@ The tables in front of a drawn frame, named:
 
 | Table | Evidence | Members the entry/frame reads |
 | --- | --- | --- |
-| The map object's script interface (`IScriptMapInfo`) | record class `0x190`, ctor `0x47F270`, vtable `0x4E1350`, wrapper `0x4DEFF8` (the `+0x30C` cache `0x480260` builds) | answered from record cells: `getMapWidth`/`getMapHeight`, `getId`, `getName`, `getMapName`, `getChapterNumber`, `getSortieMaxCount`, `getSortiePosX`/`getSortiePosY`, `getMapType`, `isBattleSetupScreenDisplayable`, `isMapScroll`; still named: `custom`, `getForceSortieCount`, `getShopDataList`, `getLocalSwitchTable` (`SATD-srpgstudio-map-info`) |
+| The map object's script interface (`IScriptMapInfo`) | record class `0x190`, ctor `0x47F270`, vtable `0x4E1350`, wrapper `0x4DEFF8` (the `+0x30C` cache `0x480260` builds) | answered from record cells: `getMapWidth`/`getMapHeight`, `getId`, `getName`, `getMapName`, `getChapterNumber`, `getSortieMaxCount`, `getSortiePosX`/`getSortiePosY`, `getMapType`, `isBattleSetupScreenDisplayable`, `isMapScroll`, and (2026-12-12) `custom`, `getDescription`, `getIconResourceHandle`, `getFixedBackgroundImage`, the reinforcement/forced-sortie/switch/shop/condition/aggregation lists and `getListFromUnitGroup` |
 | The map chip draw path | `session.drawMapSet` (`0x43DDC0` → `0x403FC0` → `0x4062D0`), `drawMapGrid` (`0x43DDD0`, the cell grid through the device's line slot) and `drawUnitSet` (`0x43DF90` → `0x404190`, the unit chips); the record's two `width*height*4` cell arrays (`+0x220`/`+0x224`) are walked and discarded, and the chip asset set lives in the pool | the layer's scroll origin, the chip index per cell, the chip graphics |
 | The session's unit/player tables | the session interface built at `0x409F3F` | `setStartEndType`, `setMapBoundaryValue`, `getOpeningEventList`, `joinGuestUnit`, `PlayerList`/`SortieSetting` behind `FilterControl` |
 | The screen effect's drawing | `setEffectAllRange(true)` → alpha 255 / range `ALL`; the drawing sits in `0x426810` | the effect colour, its range, the per-frame fill |
@@ -4362,13 +4373,37 @@ The setter is the engine's in-memory checkpoint, but its bytes are the save-file
 stream: the same `0x416EC0` writer that `saveFile`/`saveInterruptionFile` use,
 and the same `0x4171C0` reader that `loadFile`/`loadInterruptionFile` and the
 script-error restart use. Answering it therefore needs the save format, not a
-bounded scene flag: the port keeps `LoadSaveManager.setTemporaryInterruptionData`
-`Open` under `SATD-srpgstudio-save-format`, and the BATTLESETUP pin does not
-move. What the save-format task still owns: the record grammar behind
-`0x4966D0` (the six `+0x224` lists, the eight `+0x294` lists, `0x417830`), the
-0x190-byte table at session `+0x18`, the cells `[0x503178]`/`[0x503118]`/
-`[0x502FEC]`/`[0x502FF4]`, the session stamp `+0x571EC`, and the `game.ini` key
-behind `[0x510500]+8`.
+bounded scene flag.
+
+### The port's answer (2026-12-12)
+
+`crate::save` answers all fourteen members over the client's Save mount. The
+stream keeps the native 0x28 header (`SAVS`, the project's 16-byte fingerprint,
+the 16-byte stamp, the `0x524` version word, with the reader's `0x455` minimum
+and the fingerprint compare enforced), and its body is a `PSV1` record: map id
+and the map record's id/UTF-16 name, the scene word, elapsed time,
+gold/bonus/turn count, the custom object as parsed JSON (the native `uneval`
+text and `sys_getObjectFromString` round trip are not reproduced), the
+variable/switch/environment tables, and the unit/party lists as JSON.
+
+- `saveFile`/`saveInterruptionFile` write `save%02d.sav`/`interruption.sav`
+  through a temp file and a no-replace rename, falling back to the capability's
+  atomic replace (`save::commit`). `0x416DF0`'s `ScriptCall_Save(path)`
+  dispatch is `call_script_call_save`: one path argument, result ignored.
+- `loadFile`/`loadInterruptionFile` read the record back, restore the meta
+  session cells and queue the map/scene install (`save::request_restore`).
+- `getSaveFileCount`/`getSaveFileInfo`/`getInterruptionFileInfo` answer the
+  cached folder scan; a missing or corrupt file answers the zeroed record, and
+  `syncSaveFile`/`syncInterruptionFile` drop the cache and rescan.
+- `setTemporaryInterruptionData` keeps the scene/restart gate
+  (`0x446A40..0x446A66`) and stores the same record in the interruption cell.
+
+The native body layers this probe left unread — the list grammar behind
+`0x4966D0` (six `+0x224` lists, eight `+0x294` lists, `0x417830`), the 0x190
+table at session `+0x18`, the cells `[0x503178]`/`[0x503118]`/`[0x502FEC]`/
+`[0x502FF4]` — are not reproduced: a native `SAVS` file whose body is not the
+port's `PSV1` record fails by name instead of being decoded as a guess
+(`srpg_save_native_body_is_refused_by_name`).
 
 ### Reproducing the excerpts
 

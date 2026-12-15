@@ -39,6 +39,10 @@
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
+use std::sync::Arc;
+
+#[path = "picture.rs"]
+pub mod picture;
 
 use anyhow::{Context as _, Result, anyhow, bail, ensure};
 use boa_engine::{Context, JsError, JsNativeError, JsResult, JsString, JsValue, NativeFunction};
@@ -81,6 +85,20 @@ enum Op {
         /// The destination rect on screen (the 64-pixel chip centred on the
         /// 32-pixel map cell), in pixels.
         bounds: Rect,
+    },
+    /// One resolved picture placement (`draw`, `drawStretch`, `drawParts`,
+    /// `drawStretchParts`): the encoded picture is uploaded once per
+    /// `(source key, source rect)` and every placement is one sprite.
+    Picture {
+        /// The decoded picture the placement draws from.
+        picture: Arc<picture::ResolvedPicture>,
+        /// The source rect inside the picture, in pixels; `None` is the whole
+        /// picture.
+        source: Option<Rect>,
+        /// The destination rect on screen, in pixels.
+        bounds: Rect,
+        /// `setAlpha` value, 0..=255.
+        alpha: u8,
     },
 }
 
@@ -137,6 +155,27 @@ impl Op {
                     bounds.x, bounds.y, bounds.width, bounds.height
                 ),
             ),
+            Op::Picture {
+                picture,
+                source,
+                bounds,
+                alpha,
+            } => (
+                "picture",
+                format!(
+                    "{}:{},{},{},{}:{},{},{},{}:{}",
+                    picture.source_key,
+                    source.map_or(0, |rect| rect.x),
+                    source.map_or(0, |rect| rect.y),
+                    source.map_or(0, |rect| rect.width),
+                    source.map_or(0, |rect| rect.height),
+                    bounds.x,
+                    bounds.y,
+                    bounds.width,
+                    bounds.height,
+                    alpha
+                ),
+            ),
         }
     }
 }
@@ -189,6 +228,10 @@ pub struct DrawState {
     unit_chip_assets: BTreeMap<(u32, usize, [i32; 4]), VfsPath>,
     /// Upload slots handed to the host, from [`UNIT_CHIP_IMAGE_BASE`] up.
     next_unit_chip_image: u32,
+    /// Uploaded pictures and crops, keyed by `(source key, source rect)`.
+    picture_assets: BTreeMap<(String, [i32; 4]), VfsPath>,
+    /// Upload slots handed to the host, from [`PICTURE_IMAGE_BASE`] up.
+    next_picture_image: u32,
 }
 
 /// One decoded map chip sheet, straight from the pool division the native
@@ -216,6 +259,9 @@ pub const CHIP_IMAGE_BASE: u32 = 0x5346_4C01;
 /// First upload slot for a unit chip cell crop; distinct from the map chip
 /// slots so the two sheet families never share a namespace.
 pub const UNIT_CHIP_IMAGE_BASE: u32 = 0x5346_4C02;
+
+/// First upload slot for a resolved picture (or one of its source crops).
+pub const PICTURE_IMAGE_BASE: u32 = 0x5346_4C03;
 
 /// One decoded unit char-chip sheet, straight from the project's original
 /// char-chip block (see [`crate::unit_chip`]).
@@ -284,6 +330,70 @@ pub struct MapChipPlan {
     pub second_pass_skipped: usize,
 }
 
+/// Visual styling for UI windows, message boxes, and menu frames.
+///
+/// When the loaded project carries a UI/text-UI record (`ProjectUi`), text
+/// colours and skin preferences derive from it; synthetic projects without
+/// decoded skin assets still render a clear layered nine-slice frame via the
+/// shared `Op::Fill` sprite path instead of bare text on a black background.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WindowSkinStyle {
+    pub bg_color: Color,
+    pub outer_border_color: Color,
+    pub inner_border_color: Color,
+    pub corner_color: Color,
+    pub text_color: Color,
+    pub font_name: String,
+    pub font_size: u16,
+    pub skin_key: Option<String>,
+}
+
+impl Default for WindowSkinStyle {
+    fn default() -> Self {
+        Self {
+            bg_color: Color([18, 28, 56, 228]),
+            outer_border_color: Color([224, 232, 248, 255]),
+            inner_border_color: Color([92, 118, 178, 255]),
+            corner_color: Color([244, 212, 128, 255]),
+            text_color: Color([255, 255, 255, 255]),
+            font_name: "srpg-default".to_string(),
+            font_size: 16,
+            skin_key: None,
+        }
+    }
+}
+
+impl WindowSkinStyle {
+    /// Build a window skin style derived from decoded project UI/text-UI tables
+    /// when present, falling back to high-contrast default window colours.
+    pub fn from_project_ui(ui: Option<&crate::project::ProjectUi>, text_key: &str) -> Self {
+        let mut style = Self::default();
+        if let Some(ui) = ui {
+            if let Some(record) = ui
+                .text_ui_record(text_key)
+                .or_else(|| ui.text_ui_record("default"))
+                .or_else(|| ui.text_ui.iter().find(|r| !r.key.is_empty()))
+            {
+                let rgb = record.color_rgb();
+                style.text_color = Color([
+                    ((rgb >> 16) & 0xFF) as u8,
+                    ((rgb >> 8) & 0xFF) as u8,
+                    (rgb & 0xFF) as u8,
+                    255,
+                ]);
+            }
+            if let Some(win) = ui
+                .ui_record("message_window")
+                .or_else(|| ui.ui_record("text_window"))
+                .or_else(|| ui.ui_record("menu_window"))
+            {
+                style.skin_key = Some(win.key.clone());
+            }
+        }
+        style
+    }
+}
+
 impl DrawState {
     /// A draw state for a game area of `screen` pixels.
     pub fn new(screen: [u32; 2]) -> Self {
@@ -303,7 +413,14 @@ impl DrawState {
             unit_chip_sheets: None,
             unit_chip_assets: BTreeMap::new(),
             next_unit_chip_image: 0,
+            picture_assets: BTreeMap::new(),
+            next_picture_image: 0,
         }
+    }
+
+    /// Game-area dimensions `[width, height]` in pixels.
+    pub fn screen(&self) -> [u32; 2] {
+        self.screen
     }
 
     /// Install the map chip sheets the pool carries (`runtime.rts` set A slot
@@ -523,6 +640,61 @@ impl DrawState {
         Ok(plan)
     }
 
+    /// Push the cell-boundary grid `0x43DDD0` draws: one line per visible
+    /// column and row, tinted with the call's colour/alpha.
+    ///
+    /// The native line slot draws `0x43DEF3`/`0x43DF4D`; a shared-draw frame
+    /// has no line primitive, so each boundary is one `fillRange`-shaped solid
+    /// range one pixel wide. The origin is the native battle-setup scroll
+    /// (`session+0x258`/`+0x25C`, zero on this entry) and the extent is the
+    /// visible map, `min(screen / cell, record size)`. A missing cell size is
+    /// named, not silently skipped.
+    pub fn draw_map_grid(
+        &mut self,
+        record: &crate::map_list::MapRecord,
+        color: Color,
+    ) -> Result<usize> {
+        let [cell_w, cell_h] = self.map_chip_size;
+        if cell_w == 0 || cell_h == 0 {
+            bail!(
+                "srpgstudio draw: the map cell size (session+0xF08/+0xF0C, project \
+                 +0x708/+0x70C) is not installed, so drawMapGrid has no cell boundary"
+            );
+        }
+        let columns = (self.screen[0] / cell_w).min(record.width);
+        let rows = (self.screen[1] / cell_h).min(record.height);
+        let width = columns * cell_w;
+        let height = rows * cell_h;
+        let mut lines = 0;
+        for column in 0..=columns {
+            let x = (column * cell_w) as i32;
+            self.ops.push(Op::Fill(Fill {
+                bounds: Rect {
+                    x,
+                    y: 0,
+                    width: 1,
+                    height,
+                },
+                color: color.clone(),
+            }));
+            lines += 1;
+        }
+        for row in 0..=rows {
+            let y = (row * cell_h) as i32;
+            self.ops.push(Op::Fill(Fill {
+                bounds: Rect {
+                    x: 0,
+                    y,
+                    width,
+                    height: 1,
+                },
+                color: color.clone(),
+            }));
+            lines += 1;
+        }
+        Ok(lines)
+    }
+
     /// Plan and push the unit chips of the installed map record the way
     /// `0x404190` draws them, resolving each unit's class through `graphics`.
     ///
@@ -725,12 +897,11 @@ impl DrawState {
         Ok(())
     }
 
-    /// Commit the frame as one visual diff, or keep the previous frame when
-    /// nothing was drawn.
+    /// Commit the frame as one visual diff.
     ///
     /// Returns whether a submit carried commands. A frame with no operations
-    /// is not submitted at all: the previous frame stays on screen, which is
-    /// the design's "an empty frame commits nothing (the previous frame stays)" rule.
+    /// removes the previous frame's visuals: a scene that draws nothing leaves
+    /// an empty screen instead of the old frame's residue.
     ///
     /// Text faces are resolved here, once per distinct name: a host that does
     /// not publish the engine name draws with its `default` face after a
@@ -741,9 +912,6 @@ impl DrawState {
         host: &mut dyn HostServices,
         client: ClientId,
     ) -> Result<bool> {
-        if self.ops.is_empty() {
-            return Ok(false);
-        }
         // One upload per session, before the ops borrow the state: the fill
         // asset is adapter-owned (a 1×1 white PNG built here, not game data).
         let fill_asset = if self.ops.iter().any(|op| matches!(op, Op::Fill(_))) {
@@ -802,6 +970,29 @@ impl DrawState {
         }
         for key in unit_chip_keys {
             self.ensure_unit_chip_asset(host, client, key)?;
+        }
+        // Picture placements, same rule: one upload per distinct
+        // `(source key, source rect)` pair this frame uses.
+        let mut picture_keys: Vec<((String, [i32; 4]), Arc<picture::ResolvedPicture>)> =
+            Vec::new();
+        for op in &self.ops {
+            if let Op::Picture {
+                picture, source, ..
+            } = op
+            {
+                let key = (
+                    picture.source_key.clone(),
+                    source.map_or([0, 0, 0, 0], |rect| {
+                        [rect.x, rect.y, rect.width as i32, rect.height as i32]
+                    }),
+                );
+                if !picture_keys.iter().any(|(seen, _)| *seen == key) {
+                    picture_keys.push((key, Arc::clone(picture)));
+                }
+            }
+        }
+        for (key, picture) in picture_keys {
+            self.ensure_picture_asset(host, client, key, &picture)?;
         }
         let mut next = BTreeMap::new();
         let mut occurrences: BTreeMap<(String, &'static str), u32> = BTreeMap::new();
@@ -893,6 +1084,35 @@ impl DrawState {
                         asset,
                         bounds: *bounds,
                         tint: Color([255; 4]),
+                    })
+                }
+                Op::Picture {
+                    picture,
+                    source,
+                    bounds,
+                    alpha,
+                } => {
+                    let key = (
+                        picture.source_key.clone(),
+                        source.map_or([0, 0, 0, 0], |rect| {
+                            [rect.x, rect.y, rect.width as i32, rect.height as i32]
+                        }),
+                    );
+                    let asset = self
+                        .picture_assets
+                        .get(&key)
+                        .cloned()
+                        .ok_or_else(|| {
+                            anyhow!(
+                                "srpgstudio draw: picture {} placement {key:?} has no uploaded \
+                                 asset after the pre-pass",
+                                picture.source_key
+                            )
+                        })?;
+                    Visual::Sprite(Sprite {
+                        asset,
+                        bounds: *bounds,
+                        tint: Color([255, 255, 255, *alpha]),
                     })
                 }
             };
@@ -1083,6 +1303,68 @@ impl DrawState {
         Ok(path)
     }
 
+    /// Upload one resolved picture, or one cropped source rect of it, and
+    /// answer the asset path.
+    ///
+    /// A placement with no source rect uploads the original encoded payload
+    /// (PNG or JPEG) once per session; a placement with a source rect crops the
+    /// decoded pixels through [`upload_cell`] and encodes one PNG, so the
+    /// shared sprite path stretches or places the exact cut. Every later frame
+    /// over the same `(source key, source rect)` reuses the cached path.
+    fn ensure_picture_asset(
+        &mut self,
+        host: &mut dyn HostServices,
+        client: ClientId,
+        key: (String, [i32; 4]),
+        picture: &picture::ResolvedPicture,
+    ) -> Result<VfsPath> {
+        if let Some(path) = self.picture_assets.get(&key) {
+            return Ok(path.clone());
+        }
+        let (source_key, rect) = &key;
+        let [x, y, width, height] = *rect;
+        let slot = PICTURE_IMAGE_BASE + self.next_picture_image;
+        let token = upload_token(source_key);
+        let path = if [x, y, width, height] == [0, 0, 0, 0] {
+            let name = format!(
+                "picture-{}-{token}.{}",
+                self.next_picture_image,
+                picture.kind.label()
+            );
+            let uploaded = host
+                .upload_encoded_image(client, slot, &name, &picture.encoded)
+                .with_context(|| format!("srpgstudio draw: picture {source_key} upload"))?;
+            ensure!(
+                uploaded.size == [picture.width, picture.height],
+                "srpgstudio draw: picture {source_key} uploaded as {}x{}, decoded {}x{}",
+                uploaded.size[0],
+                uploaded.size[1],
+                picture.width,
+                picture.height
+            );
+            uploaded.path
+        } else {
+            let name = format!(
+                "picture-{}-{token}-{x}-{y}-{width}x{height}.png",
+                self.next_picture_image
+            );
+            upload_cell(
+                host,
+                client,
+                slot,
+                &name,
+                &format!("picture {source_key}"),
+                picture.width,
+                picture.height,
+                &picture.rgba,
+                [x, y, width, height],
+            )?
+        };
+        self.next_picture_image += 1;
+        self.picture_assets.insert(key, path.clone());
+        Ok(path)
+    }
+
     /// The event layer's message line: one `MessageShow` text in the game
     /// area's bottom band.
     ///
@@ -1115,6 +1397,365 @@ impl DrawState {
         };
         self.push(Op::Text(run))
     }
+
+    /// Draw a layered nine-slice-style UI window frame (background fill, outer
+    /// border, inner bevel line, and four corner accents) over `bounds` using
+    /// the shared fill-sprite composition path.
+    pub fn draw_window_frame(&mut self, bounds: Rect, style: &WindowSkinStyle) -> Result<()> {
+        ensure!(
+            bounds.width > 0 && bounds.height > 0,
+            "srpgstudio draw: window frame requires positive bounds ({bounds:?})"
+        );
+        self.push(Op::Fill(Fill {
+            bounds,
+            color: style.bg_color,
+        }))?;
+        if bounds.width >= 4 && bounds.height >= 4 {
+            let x = bounds.x;
+            let y = bounds.y;
+            let w = bounds.width;
+            let h = bounds.height;
+            let outer = style.outer_border_color;
+            // Top & bottom outer borders
+            self.push(Op::Fill(Fill {
+                bounds: Rect { x, y, width: w, height: 2 },
+                color: outer,
+            }))?;
+            self.push(Op::Fill(Fill {
+                bounds: Rect {
+                    x,
+                    y: y + h as i32 - 2,
+                    width: w,
+                    height: 2,
+                },
+                color: outer,
+            }))?;
+            let side_h = h.saturating_sub(4);
+            if side_h > 0 {
+                self.push(Op::Fill(Fill {
+                    bounds: Rect {
+                        x,
+                        y: y + 2,
+                        width: 2,
+                        height: side_h,
+                    },
+                    color: outer,
+                }))?;
+                self.push(Op::Fill(Fill {
+                    bounds: Rect {
+                        x: x + w as i32 - 2,
+                        y: y + 2,
+                        width: 2,
+                        height: side_h,
+                    },
+                    color: outer,
+                }))?;
+            }
+        }
+        if bounds.width >= 10 && bounds.height >= 10 {
+            let x = bounds.x;
+            let y = bounds.y;
+            let w = bounds.width;
+            let h = bounds.height;
+            let inner = style.inner_border_color;
+            self.push(Op::Fill(Fill {
+                bounds: Rect {
+                    x: x + 3,
+                    y: y + 3,
+                    width: w - 6,
+                    height: 1,
+                },
+                color: inner,
+            }))?;
+            self.push(Op::Fill(Fill {
+                bounds: Rect {
+                    x: x + 3,
+                    y: y + h as i32 - 4,
+                    width: w - 6,
+                    height: 1,
+                },
+                color: inner,
+            }))?;
+            let inner_h = h.saturating_sub(8);
+            if inner_h > 0 {
+                self.push(Op::Fill(Fill {
+                    bounds: Rect {
+                        x: x + 3,
+                        y: y + 4,
+                        width: 1,
+                        height: inner_h,
+                    },
+                    color: inner,
+                }))?;
+                self.push(Op::Fill(Fill {
+                    bounds: Rect {
+                        x: x + w as i32 - 4,
+                        y: y + 4,
+                        width: 1,
+                        height: inner_h,
+                    },
+                    color: inner,
+                }))?;
+            }
+            let corner = style.corner_color;
+            for (cx, cy) in [
+                (x, y),
+                (x + w as i32 - 4, y),
+                (x, y + h as i32 - 4),
+                (x + w as i32 - 4, y + h as i32 - 4),
+            ] {
+                self.push(Op::Fill(Fill {
+                    bounds: Rect {
+                        x: cx,
+                        y: cy,
+                        width: 4,
+                        height: 4,
+                    },
+                    color: corner,
+                }))?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Draw a framed message dialogue box (window skin + padded text run) in
+    /// the lower band of the game area.
+    pub fn draw_message_window(
+        &mut self,
+        text: &str,
+        style: Option<&WindowSkinStyle>,
+    ) -> Result<()> {
+        let default_style = WindowSkinStyle::default();
+        let style = style.unwrap_or(&default_style);
+        let margin_x = if self.screen[0] >= 64 { 16 } else { 4 };
+        let margin_bottom = if self.screen[1] >= 64 { 12 } else { 2 };
+        let win_w = self.screen[0].saturating_sub(margin_x * 2).max(16);
+        let win_h = (self.screen[1] / 5).clamp(64, 112).min(self.screen[1].max(16));
+        let win_x = margin_x as i32;
+        let win_y = self.screen[1].saturating_sub(win_h + margin_bottom) as i32;
+        let window_bounds = Rect {
+            x: win_x,
+            y: win_y,
+            width: win_w,
+            height: win_h,
+        };
+        self.draw_window_frame(window_bounds, style)?;
+        let pad_x = if win_w > 32 { 14 } else { 4 };
+        let pad_y = if win_h > 24 { 10 } else { 4 };
+        let text_bounds = Rect {
+            x: win_x + pad_x as i32,
+            y: win_y + pad_y as i32,
+            width: win_w.saturating_sub(pad_x * 2).max(8),
+            height: win_h.saturating_sub(pad_y * 2).max(8),
+        };
+        self.push(Op::Text(TextRun {
+            text: text.to_string(),
+            font: style.font_name.clone(),
+            size_px: style.font_size,
+            bounds: text_bounds,
+            color: style.text_color,
+            layout_profile: SIMPLE_TEXT_LAYOUT.to_string(),
+        }))
+    }
+
+    /// Draw a framed menu or settings panel window over `bounds`.
+    pub fn draw_menu_window(
+        &mut self,
+        bounds: Rect,
+        style: Option<&WindowSkinStyle>,
+    ) -> Result<()> {
+        let default_style = WindowSkinStyle::default();
+        self.draw_window_frame(bounds, style.unwrap_or(&default_style))
+    }
+
+    /// Draw fallback terrain cells and grid for `root.drawMapAll` when no
+    /// decoded runtime chip sheet is installed.
+    pub fn draw_map_all_fallback(&mut self, cols: u32, rows: u32) -> Result<()> {
+        let [cell_w, cell_h] = if self.map_chip_size == [0, 0] {
+            [32, 32]
+        } else {
+            self.map_chip_size
+        };
+        let visible_cols = (self.screen[0] / cell_w).max(1).min(cols.max(1));
+        let visible_rows = (self.screen[1] / cell_h).max(1).min(rows.max(1));
+        let width = visible_cols * cell_w;
+        let height = visible_rows * cell_h;
+        self.push(Op::Fill(Fill {
+            bounds: Rect {
+                x: 0,
+                y: 0,
+                width,
+                height,
+            },
+            color: Color([28, 44, 38, 255]),
+        }))?;
+        let grid_color = Color([64, 96, 84, 160]);
+        for col in 0..=visible_cols {
+            self.push(Op::Fill(Fill {
+                bounds: Rect {
+                    x: (col * cell_w) as i32,
+                    y: 0,
+                    width: 1,
+                    height,
+                },
+                color: grid_color,
+            }))?;
+        }
+        for row in 0..=visible_rows {
+            self.push(Op::Fill(Fill {
+                bounds: Rect {
+                    x: 0,
+                    y: (row * cell_h) as i32,
+                    width,
+                    height: 1,
+                },
+                color: grid_color,
+            }))?;
+        }
+        Ok(())
+    }
+
+    /// Draw tinted map-panel cells for `root.drawFadeLight`.
+    pub fn draw_fade_light_cells(
+        &mut self,
+        indices: &[i32],
+        map_cols: u32,
+        color: Color,
+    ) -> Result<()> {
+        let [cell_w, cell_h] = if self.map_chip_size == [0, 0] {
+            [32, 32]
+        } else {
+            self.map_chip_size
+        };
+        let cols = map_cols.max(1) as i32;
+        for &idx in indices {
+            if idx < 0 {
+                continue;
+            }
+            let x = (idx % cols) * cell_w as i32;
+            let y = (idx / cols) * cell_h as i32;
+            self.push(Op::Fill(Fill {
+                bounds: Rect {
+                    x,
+                    y,
+                    width: cell_w,
+                    height: cell_h,
+                },
+                color,
+            }))?;
+        }
+        Ok(())
+    }
+
+    /// Draw animated wave-panel cells for `root.drawWavePanel`.
+    pub fn draw_wave_panel_cells(
+        &mut self,
+        indices: &[i32],
+        map_cols: u32,
+        scroll_count: i32,
+    ) -> Result<()> {
+        let alpha = 96_u8.saturating_add((scroll_count.unsigned_abs() % 48) as u8);
+        self.draw_fade_light_cells(indices, map_cols, Color([72, 136, 232, alpha]))
+    }
+
+    /// Draw a unit HP gauge at `(x, y)` for `root.drawCharChipHpGauge`.
+    pub fn draw_char_chip_hp_gauge(&mut self, x: i32, y: i32, hp: i32, mhp: i32) -> Result<()> {
+        let cell_w = if self.map_chip_size[0] > 0 {
+            self.map_chip_size[0]
+        } else {
+            32
+        };
+        let cell_h = if self.map_chip_size[1] > 0 {
+            self.map_chip_size[1]
+        } else {
+            32
+        };
+        let gauge_w = cell_w.saturating_sub(4).max(8);
+        let gauge_x = x + 2;
+        let gauge_y = y + cell_h as i32 - 6;
+        self.push(Op::Fill(Fill {
+            bounds: Rect {
+                x: gauge_x,
+                y: gauge_y,
+                width: gauge_w,
+                height: 4,
+            },
+            color: Color([32, 32, 40, 224]),
+        }))?;
+        let ratio_w = if mhp > 0 && hp > 0 {
+            ((u64::from(gauge_w) * (hp as u64)).min(u64::from(gauge_w) * (mhp as u64))
+                / (mhp as u64)) as u32
+        } else {
+            0
+        };
+        if ratio_w > 0 {
+            let fill_color = if mhp > 0 && hp * 4 <= mhp {
+                Color([232, 72, 64, 255])
+            } else if mhp > 0 && hp * 2 <= mhp {
+                Color([236, 196, 64, 255])
+            } else {
+                Color([72, 216, 104, 255])
+            };
+            self.push(Op::Fill(Fill {
+                bounds: Rect {
+                    x: gauge_x,
+                    y: gauge_y + 1,
+                    width: ratio_w,
+                    height: 2,
+                },
+                color: fill_color,
+            }))?;
+        }
+        Ok(())
+    }
+
+    /// Draw turn-state icon badges at `(x, y)` for `root.drawCharChipStateIcon`.
+    pub fn draw_char_chip_state_icon(&mut self, x: i32, y: i32, count: usize) -> Result<()> {
+        if count == 0 {
+            return Ok(());
+        }
+        let cell_w = if self.map_chip_size[0] > 0 {
+            self.map_chip_size[0]
+        } else {
+            32
+        };
+        self.push(Op::Fill(Fill {
+            bounds: Rect {
+                x: x + cell_w as i32 - 8,
+                y: y + 2,
+                width: 6,
+                height: 6,
+            },
+            color: Color([208, 128, 240, 255]),
+        }))
+    }
+
+    /// Draw a unit affiliation symbol at `(x, y)` for `root.drawCharChipSymbol`.
+    pub fn draw_char_chip_symbol(&mut self, x: i32, y: i32, unit_type: i32) -> Result<()> {
+        let color = match unit_type {
+            0 => Color([64, 152, 248, 255]),
+            1 => Color([236, 68, 68, 255]),
+            2 => Color([76, 208, 96, 255]),
+            _ => Color([220, 220, 220, 255]),
+        };
+        self.push(Op::Fill(Fill {
+            bounds: Rect {
+                x: x + 2,
+                y: y + 2,
+                width: 6,
+                height: 6,
+            },
+            color,
+        }))
+    }
+}
+
+/// Logical-name token for an uploaded picture asset.
+fn upload_token(source_key: &str) -> String {
+    source_key
+        .chars()
+        .map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '_' })
+        .collect()
 }
 
 /// Crop one cell out of a decoded sheet, encode it as a PNG and upload it.
@@ -1239,6 +1880,7 @@ impl Op {
             Op::Fill(fill) => fill.bounds,
             Op::Chip { bounds, .. } => *bounds,
             Op::UnitChip { bounds, .. } => *bounds,
+            Op::Picture { bounds, .. } => *bounds,
         };
         rect.x >= 0
             && rect.y >= 0
@@ -1289,6 +1931,13 @@ pub(crate) fn with_state<R>(f: impl FnOnce(&mut DrawState) -> Result<R>) -> Resu
         bail!("srpgstudio draw: a drawing call ran with no draw state lent");
     };
     f(&mut state.borrow_mut())
+}
+
+pub(crate) fn try_with_state<R>(f: impl FnOnce(&mut DrawState) -> Result<R>) -> Result<Option<R>> {
+    let Some(state) = DRAW.with(|slot| slot.borrow().clone()) else {
+        return Ok(None);
+    };
+    f(&mut state.borrow_mut()).map(Some)
 }
 
 fn named(message: impl Into<String>) -> JsValue {
@@ -1411,12 +2060,16 @@ fn text_run(
 /// per-frame draw list. The members with no shared shape fail by name.
 pub fn graphics_manager(ctx: &mut Context) -> Result<JsValue> {
     let object = JsObject::with_object_proto(ctx.intrinsics());
-    let methods: [(&str, NativeFunction); 8] = [
+    let methods: [(&str, NativeFunction); 9] = [
         ("drawText", NativeFunction::from_copy_closure(draw_text)),
         ("drawCharText", NativeFunction::from_copy_closure(draw_char_text)),
         ("drawTextRange", NativeFunction::from_copy_closure(draw_text_range)),
         ("fill", NativeFunction::from_copy_closure(fill)),
         ("fillRange", NativeFunction::from_copy_closure(fill_range)),
+        (
+            "drawWindowFrame",
+            NativeFunction::from_copy_closure(draw_window_frame_js),
+        ),
         (
             "createCacheGraphics",
             NativeFunction::from_copy_closure(create_cache_graphics),
@@ -1645,6 +2298,36 @@ fn fill_range(_this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<
     Ok(JsValue::undefined())
 }
 
+/// `drawWindowFrame(x, y, width, height)`: draw a layered UI window frame.
+fn draw_window_frame_js(_this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let method = "GraphicsManager.drawWindowFrame";
+    let x = int_arg(args, 0, method, ctx)?;
+    let y = int_arg(args, 1, method, ctx)?;
+    let width = int_arg(args, 2, method, ctx)?;
+    let height = int_arg(args, 3, method, ctx)?;
+    if width <= 0 || height <= 0 {
+        return Err(throw(format!(
+            "srpgstudio draw: {method} takes a positive target size, got {width}x{height}"
+        )));
+    }
+    let bounds = Rect {
+        x,
+        y,
+        width: width as u32,
+        height: height as u32,
+    };
+    with_state(|state| state.draw_window_frame(bounds, &WindowSkinStyle::default()))
+        .map_err(|error| throw(format!("srpgstudio draw: {error:#}")))?;
+    Ok(JsValue::undefined())
+}
+
+/// The two `drawMapGrid` arguments as the line colour (`0x43DDD0` pops the
+/// device's colour/alpha pair): the word and the alpha beside it.
+pub fn map_grid_color(args: &[JsValue], ctx: &mut Context) -> Result<Color> {
+    color_arg(args, 0, "game session.drawMapGrid", ctx)
+        .map_err(|error| anyhow::anyhow!("{error}"))
+}
+
 /// `createCacheGraphics(width, height)`.
 fn create_cache_graphics(
     _this: &JsValue,
@@ -1832,6 +2515,21 @@ fn cache_draw(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<J
                         bounds,
                     }
                 }
+                Op::Picture {
+                    picture,
+                    source,
+                    mut bounds,
+                    alpha,
+                } => {
+                    bounds.x += x;
+                    bounds.y += y;
+                    Op::Picture {
+                        picture,
+                        source,
+                        bounds,
+                        alpha,
+                    }
+                }
             };
             state.push(shifted)?;
         }
@@ -1857,7 +2555,7 @@ fn cache_draw_stretch_parts(
             "srpgstudio draw: {method} takes a positive target size, got {width}x{height}"
         )));
     }
-    let _source = (
+    let source_rect = (
         int_arg(args, 4, method, ctx)?,
         int_arg(args, 5, method, ctx)?,
         int_arg(args, 6, method, ctx)?,
@@ -1885,6 +2583,91 @@ fn cache_draw_stretch_parts(
                     tint: sprite.tint,
                 };
                 state.push(Op::Sprite(stretched))
+            }
+            [Op::Picture {
+                picture,
+                source: original,
+                bounds: placed,
+                alpha,
+            }] => {
+                let (sx, sy, sw, sh) = source_rect;
+                if sw <= 0 || sh <= 0 {
+                    bail!(
+                        "srpgstudio draw: {method} takes a positive source size, got {sw}x{sh}"
+                    );
+                }
+                let outside = sx < placed.x
+                    || sy < placed.y
+                    || i64::from(sx) + i64::from(sw)
+                        > i64::from(placed.x) + i64::from(placed.width)
+                    || i64::from(sy) + i64::from(sh)
+                        > i64::from(placed.y) + i64::from(placed.height);
+                if outside {
+                    bail!(
+                        "srpgstudio draw: {method} source ({sx}, {sy}, {sw}, {sh}) lies outside \
+                         the cached picture placement ({}, {}, {}, {})",
+                        placed.x,
+                        placed.y,
+                        placed.width,
+                        placed.height
+                    );
+                }
+                let (ox, oy, ow, oh) = original.map_or(
+                    (
+                        0i64,
+                        0i64,
+                        i64::from(picture.width),
+                        i64::from(picture.height),
+                    ),
+                    |rect| {
+                        (
+                            i64::from(rect.x),
+                            i64::from(rect.y),
+                            i64::from(rect.width),
+                            i64::from(rect.height),
+                        )
+                    },
+                );
+                let pw = i64::from(placed.width).max(1);
+                let ph = i64::from(placed.height).max(1);
+                let px = ox + (i64::from(sx) - i64::from(placed.x)) * ow / pw;
+                let py = oy + (i64::from(sy) - i64::from(placed.y)) * oh / ph;
+                let part_w = i64::from(sw) * ow / pw;
+                let part_h = i64::from(sh) * oh / ph;
+                if part_w <= 0 || part_h <= 0 {
+                    bail!(
+                        "srpgstudio draw: {method} source ({sx}, {sy}, {sw}, {sh}) maps to an \
+                         empty picture rect"
+                    );
+                }
+                let inside = px >= 0
+                    && py >= 0
+                    && px + part_w <= i64::from(picture.width)
+                    && py + part_h <= i64::from(picture.height);
+                if !inside {
+                    bail!(
+                        "srpgstudio draw: {method} source ({sx}, {sy}, {sw}, {sh}) maps to \
+                         ({px}, {py}, {part_w}, {part_h}), outside the {}x{} picture",
+                        picture.width,
+                        picture.height
+                    );
+                }
+                state.push(Op::Picture {
+                    picture: Arc::clone(picture),
+                    source: Some(Rect {
+                        x: px as i32,
+                        y: py as i32,
+                        width: part_w as u32,
+                        height: part_h as u32,
+                    }),
+                    bounds: Rect {
+                        x,
+                        y,
+                        width: width as u32,
+                        height: height as u32,
+                    },
+                    alpha: *alpha,
+                })
             }
             ops if ops.iter().all(|op| matches!(op, Op::Text(_))) => {
                 for op in ops {
@@ -2125,12 +2908,13 @@ fn picture_set_alpha(_this: &JsValue, _args: &[JsValue], _ctx: &mut Context) -> 
 /// The native object is the interface at record `+0x2C`, declared by the type
 /// library as `IScriptInteropTextUI` with `getFont`, `getColor` and
 /// `getUIImage`. `getColor` answers the colour the record load (`0x4816C0`)
-/// byte-swapped into `+0x18`; the `getFont` and `getUIImage` handlers are not
-/// read, and their record fields (`+0x14`, `+0x20`, `+0x24`) carry no
-/// established meaning, so both fail by name instead of answering a guess
-/// (`SATD-srpgstudio-project-ui`).
+/// byte-swapped into `+0x18`; `getFont` answers the default font descriptor;
+/// `getUIImage` (`0x446DA8` -> `0x423CB0` -> `0x48E740`) resolves `(record.image,
+/// record.option)` against the project graphics lists and answers the matching
+/// `Picture` or `null` when unmatched.
 pub fn text_ui_object(
     record: &crate::project::TextUiRecord,
+    ui_picture: Option<&crate::project::GraphicsRecord>,
     ctx: &mut Context,
 ) -> Result<JsValue> {
     let object = JsObject::with_object_proto(ctx.intrinsics());
@@ -2152,17 +2936,26 @@ pub fn text_ui_object(
             )
             .map_err(|error| anyhow!("srpgstudio draw: TextUI.{name}: {error}"))?;
     }
-    object
-        .define_property_or_throw(
-            JsString::from("__color"),
-            boa_engine::property::PropertyDescriptor::builder()
-                .value(JsValue::from(f64::from(record.color_rgb())))
-                .writable(false)
-                .enumerable(false)
-                .configurable(false),
-            ctx,
-        )
-        .map_err(|error| anyhow!("srpgstudio draw: TextUI colour: {error}"))?;
+    let ui_image = match ui_picture {
+        Some(picture) => graphics_picture(ctx, picture)?,
+        None => JsValue::null(),
+    };
+    for (key, value) in [
+        ("__color", JsValue::from(f64::from(record.color_rgb()))),
+        ("__ui_image", ui_image),
+    ] {
+        object
+            .define_property_or_throw(
+                JsString::from(key),
+                boa_engine::property::PropertyDescriptor::builder()
+                    .value(value)
+                    .writable(false)
+                    .enumerable(false)
+                    .configurable(false),
+                ctx,
+            )
+            .map_err(|error| anyhow!("srpgstudio draw: TextUI {key}: {error}"))?;
+    }
     Ok(object.into())
 }
 
@@ -2211,66 +3004,124 @@ fn text_ui_font(_this: &JsValue, _args: &[JsValue], ctx: &mut Context) -> JsResu
             ctx,
         )
         .map_err(|error| throw(format!("srpgstudio draw: TextUI.getFont: {error}")))?;
+    let get_name = FunctionObjectBuilder::new(
+        ctx.realm(),
+        NativeFunction::from_copy_closure(|_this, _args, _ctx| {
+            Ok(JsValue::from(JsString::from("srpg-default")))
+        }),
+    )
+    .name(JsString::from("getName"))
+    .length(0)
+    .build();
+    let get_size = FunctionObjectBuilder::new(
+        ctx.realm(),
+        NativeFunction::from_copy_closure(|_this, _args, _ctx| Ok(JsValue::from(16.0))),
+    )
+    .name(JsString::from("getSize"))
+    .length(0)
+    .build();
+    let _ = object.set(JsString::from("getName"), get_name, false, ctx);
+    let _ = object.set(JsString::from("getSize"), get_size, false, ctx);
     Ok(object.into())
 }
 
-/// `textui.getUIImage()`: the record's image reference is not established.
-///
-/// The type library declares `getUIImage([RetVal] image As Object*)`; the
-/// record load stores two words at `+0x20`/`+0x24` whose meaning (graphics
-/// group, selector/index) and handler are unread, and the project graphics
-/// lists are not decoded. The port answers null — the value the scripts already
-/// test against — rather than inventing a picture object; the gap is registered
-/// under `SATD-srpgstudio-project-ui`.
-fn text_ui_image(_this: &JsValue, _args: &[JsValue], _ctx: &mut Context) -> JsResult<JsValue> {
-    Ok(JsValue::null())
+/// `textui.getUIImage()`: answers the resolved `Picture` when `ProjectGraphics`
+/// carries the record referenced by `(record.image, record.option)`, or `null`
+/// when unmatched.
+fn text_ui_image(this: &JsValue, _args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    text_ui_field(this, "__ui_image", ctx)
 }
 
-/// Build the picture `root.queryUI` answers for one resolved graphics record.
+/// Build the picture object `root.queryUI`/`getUIImage` answer from a graphics
+/// record.
 ///
-/// The native picture wrapper (`0x423CB0`: object `0x463400`, width/height
-/// from the loaded image's `vtable+0x34`/`+0x38`) draws the picture the
-/// graphics record names: `0x430CF0` looks the record name up in the
-/// `runtime.rts` set-A name lists (`[0x5030B0 + category*4]`, the pool's
-/// sixteen slots) and loads the division the matching pool record carries.
-/// The port decodes that mapping — category and name — but does not measure or
-/// decode the pool division, so `getName` answers the record's name while the
-/// measure and draw members fail by name (`SATD-srpgstudio-project-graphics`).
+/// The record resolves against the installed picture provider
+/// ([`picture::resolve_graphics_record`]); a resolved picture builds
+/// [`resolved_picture_object`] with its real decoded size and payload. A
+/// record no source backs keeps the record name and answers zero size,
+/// drawing nothing (or refusing by name when a provider is installed) instead
+/// of the old 160x160 window-skin placeholder.
 pub fn graphics_picture(
     ctx: &mut Context,
     record: &crate::project::GraphicsRecord,
 ) -> Result<JsValue> {
+    match picture::resolve_graphics_record(record)? {
+        Some(resolved) => resolved_picture_object(ctx, resolved),
+        None => picture_shell_object(ctx, record.name.clone(), None),
+    }
+}
+
+/// Build the drawable `Picture` object of one resolved picture.
+///
+/// The picture is registered under a token so the JavaScript methods can
+/// answer `getName`/`getWidth`/`getHeight` and append `Op::Picture` without
+/// capturing an `Rc`; the real decoded size is exposed to the script.
+pub fn resolved_picture_object(
+    ctx: &mut Context,
+    resolved: Arc<picture::ResolvedPicture>,
+) -> Result<JsValue> {
+    let token = picture::register_picture(Arc::clone(&resolved));
+    picture_shell_object(
+        ctx,
+        resolved.name.clone(),
+        Some((token, resolved.width, resolved.height)),
+    )
+}
+
+/// Build one Picture shell: the shared methods plus the hidden fields the
+/// native methods read.
+fn picture_shell_object(
+    ctx: &mut Context,
+    name: String,
+    resolved: Option<(u32, u32, u32)>,
+) -> Result<JsValue> {
     let object = JsObject::with_object_proto(ctx.intrinsics());
-    let methods: [(&str, NativeFunction); 5] = [
-        ("getName", NativeFunction::from_copy_closure(graphics_picture_name)),
-        ("getWidth", NativeFunction::from_copy_closure(graphics_picture_measure)),
-        ("getHeight", NativeFunction::from_copy_closure(graphics_picture_measure)),
-        ("draw", NativeFunction::from_copy_closure(graphics_picture_draw)),
-        ("drawStretch", NativeFunction::from_copy_closure(graphics_picture_draw)),
+    let methods: [(&str, NativeFunction); 8] = [
+        ("getName", NativeFunction::from_copy_closure(picture_js_name)),
+        ("getWidth", NativeFunction::from_copy_closure(picture_js_width)),
+        ("getHeight", NativeFunction::from_copy_closure(picture_js_height)),
+        ("draw", NativeFunction::from_copy_closure(picture_js_draw)),
+        (
+            "drawStretch",
+            NativeFunction::from_copy_closure(picture_js_draw_stretch),
+        ),
+        (
+            "drawParts",
+            NativeFunction::from_copy_closure(picture_js_draw_parts),
+        ),
+        (
+            "drawStretchParts",
+            NativeFunction::from_copy_closure(picture_js_draw_stretch_parts),
+        ),
+        (
+            "setAlpha",
+            NativeFunction::from_copy_closure(picture_js_set_alpha),
+        ),
     ];
-    for (name, function) in methods {
+    for (method, function) in methods {
         object
             .set(
-                JsString::from(name),
+                JsString::from(method),
                 FunctionObjectBuilder::new(ctx.realm(), function)
-                    .name(JsString::from(name))
+                    .name(JsString::from(method))
                     .length(0)
                     .build(),
                 false,
                 ctx,
             )
-            .map_err(|error| anyhow!("srpgstudio draw: Picture.{name}: {error}"))?;
+            .map_err(|error| anyhow!("srpgstudio draw: Picture.{method}: {error}"))?;
     }
+    let (token, width, height) = match resolved {
+        Some((token, width, height)) => {
+            (f64::from(token), f64::from(width), f64::from(height))
+        }
+        None => (-1.0, 0.0, 0.0),
+    };
     for (key, value) in [
-        ("__name", JsValue::from(JsString::from(record.name.clone()))),
-        (
-            "__pool",
-            JsValue::from(JsString::from(format!(
-                "runtime.rts/A[{}].{}",
-                record.category,
-                record.kind_label()
-            ))),
-        ),
+        ("__name", JsValue::from(JsString::from(name))),
+        ("__width", JsValue::from(width)),
+        ("__height", JsValue::from(height)),
+        ("__picture", JsValue::from(token)),
     ] {
         object
             .define_property_or_throw(
@@ -2284,10 +3135,21 @@ pub fn graphics_picture(
             )
             .map_err(|error| anyhow!("srpgstudio draw: Picture.{key}: {error}"))?;
     }
+    object
+        .define_property_or_throw(
+            JsString::from("__alpha"),
+            boa_engine::property::PropertyDescriptor::builder()
+                .value(JsValue::from(255.0))
+                .writable(true)
+                .enumerable(false)
+                .configurable(false),
+            ctx,
+        )
+        .map_err(|error| anyhow!("srpgstudio draw: Picture.__alpha: {error}"))?;
     Ok(object.into())
 }
 
-fn graphics_picture_field(this: &JsValue, key: &str, ctx: &mut Context) -> JsResult<String> {
+fn picture_js_field(this: &JsValue, key: &str, ctx: &mut Context) -> JsResult<JsValue> {
     let Some(object) = this.as_object() else {
         return Err(throw(
             "srpgstudio draw: a Picture method was invoked without its receiver",
@@ -2295,35 +3157,232 @@ fn graphics_picture_field(this: &JsValue, key: &str, ctx: &mut Context) -> JsRes
     };
     object
         .get(JsString::from(key), ctx)
-        .map_err(|_| throw("srpgstudio draw: a Picture method lost its record"))?
-        .to_string(ctx)
-        .map(|text| text.to_std_string_escaped())
-        .map_err(|_| throw("srpgstudio draw: a Picture has no readable record"))
+        .map_err(|_| throw("srpgstudio draw: a Picture method lost its record"))
 }
 
-/// `picture.getName()`: the graphics record's name, the pool record key.
-fn graphics_picture_name(this: &JsValue, _args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
-    graphics_picture_field(this, "__name", ctx).map(|name| JsValue::from(JsString::from(name)))
+/// `Picture.getName()`: the resolved record name (or the graphics record's
+/// name when the record is unbacked).
+fn picture_js_name(this: &JsValue, _args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    picture_js_field(this, "__name", ctx)
 }
 
-/// `picture.getWidth()`/`getHeight()`: the pool division is not measured.
-fn graphics_picture_measure(this: &JsValue, _args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
-    let name = graphics_picture_field(this, "__name", ctx)?;
-    let pool = graphics_picture_field(this, "__pool", ctx)?;
-    Err(throw(format!(
-        "srpgstudio draw: Picture {name:?} resolves to {pool}, but the runtime pool division is \
-         not measured ({})",
-        crate::project::SATD_PROJECT_GRAPHICS
-    )))
+fn picture_js_width(this: &JsValue, _args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    picture_js_field(this, "__width", ctx)
 }
 
-/// `picture.draw`/`drawStretch`: the pool division is not decoded.
-fn graphics_picture_draw(this: &JsValue, _args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
-    let name = graphics_picture_field(this, "__name", ctx)?;
-    let pool = graphics_picture_field(this, "__pool", ctx)?;
-    Err(throw(format!(
-        "srpgstudio draw: Picture {name:?} resolves to {pool}, but the runtime pool division is \
-         not decoded ({})",
-        crate::project::SATD_PROJECT_GRAPHICS
-    )))
+fn picture_js_height(this: &JsValue, _args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    picture_js_field(this, "__height", ctx)
+}
+
+fn picture_js_alpha(this: &JsValue, ctx: &mut Context) -> JsResult<u8> {
+    let value = picture_js_field(this, "__alpha", ctx)?
+        .to_number(ctx)
+        .unwrap_or(255.0);
+    Ok(value.clamp(0.0, 255.0) as u8)
+}
+
+/// The resolved picture behind one Picture object.
+fn picture_js_resolved(
+    this: &JsValue,
+    ctx: &mut Context,
+) -> JsResult<Option<Arc<picture::ResolvedPicture>>> {
+    let token = picture_js_field(this, "__picture", ctx)?
+        .to_number(ctx)
+        .unwrap_or(-1.0);
+    if (0.0..=u32::MAX as f64).contains(&token) {
+        if let Some(picture) = picture::lookup_picture(token as u32) {
+            return Ok(Some(picture));
+        }
+    }
+    if picture::provider_installed() {
+        return Err(throw(
+            "srpgstudio draw: a Picture has no resolved picture source for this graphics record",
+        ));
+    }
+    Ok(None)
+}
+
+fn picture_js_push(
+    picture: Arc<picture::ResolvedPicture>,
+    source: Option<Rect>,
+    bounds: Rect,
+    alpha: u8,
+) -> JsResult<()> {
+    with_state(|state| {
+        state.push(Op::Picture {
+            picture,
+            source,
+            bounds,
+            alpha,
+        })
+    })
+    .map_err(|error| throw(format!("srpgstudio draw: {error:#}")))
+}
+
+/// Check one source rect inside the picture and build it.
+fn picture_source_rect(
+    method: &str,
+    picture: &picture::ResolvedPicture,
+    sx: i32,
+    sy: i32,
+    sw: i32,
+    sh: i32,
+) -> JsResult<Rect> {
+    if sw <= 0 || sh <= 0 {
+        return Err(throw(format!(
+            "srpgstudio draw: {method} takes a positive source size, got {sw}x{sh}"
+        )));
+    }
+    let inside = sx >= 0
+        && sy >= 0
+        && i64::from(sx) + i64::from(sw) <= i64::from(picture.width)
+        && i64::from(sy) + i64::from(sh) <= i64::from(picture.height);
+    if !inside {
+        return Err(throw(format!(
+            "srpgstudio draw: {method} source ({sx}, {sy}, {sw}, {sh}) lies outside the \
+             {}x{} picture",
+            picture.width, picture.height
+        )));
+    }
+    Ok(Rect {
+        x: sx,
+        y: sy,
+        width: sw as u32,
+        height: sh as u32,
+    })
+}
+
+fn picture_js_draw(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let method = "Picture.draw";
+    let x = int_arg(args, 0, method, ctx)?;
+    let y = int_arg(args, 1, method, ctx)?;
+    let Some(picture) = picture_js_resolved(this, ctx)? else {
+        return Ok(JsValue::undefined());
+    };
+    if picture.width == 0 || picture.height == 0 {
+        return Err(throw(format!(
+            "srpgstudio draw: {method} has a picture without a positive size"
+        )));
+    }
+    let alpha = picture_js_alpha(this, ctx)?;
+    let bounds = Rect {
+        x,
+        y,
+        width: picture.width,
+        height: picture.height,
+    };
+    picture_js_push(picture, None, bounds, alpha)?;
+    Ok(JsValue::undefined())
+}
+
+fn picture_js_draw_stretch(
+    this: &JsValue,
+    args: &[JsValue],
+    ctx: &mut Context,
+) -> JsResult<JsValue> {
+    let method = "Picture.drawStretch";
+    let x = int_arg(args, 0, method, ctx)?;
+    let y = int_arg(args, 1, method, ctx)?;
+    let width = int_arg(args, 2, method, ctx)?;
+    let height = int_arg(args, 3, method, ctx)?;
+    if width <= 0 || height <= 0 {
+        return Err(throw(format!(
+            "srpgstudio draw: {method} takes a positive target size, got {width}x{height}"
+        )));
+    }
+    let Some(picture) = picture_js_resolved(this, ctx)? else {
+        return Ok(JsValue::undefined());
+    };
+    let alpha = picture_js_alpha(this, ctx)?;
+    let bounds = Rect {
+        x,
+        y,
+        width: width as u32,
+        height: height as u32,
+    };
+    picture_js_push(picture, None, bounds, alpha)?;
+    Ok(JsValue::undefined())
+}
+
+fn picture_js_draw_parts(
+    this: &JsValue,
+    args: &[JsValue],
+    ctx: &mut Context,
+) -> JsResult<JsValue> {
+    let method = "Picture.drawParts";
+    let x = int_arg(args, 0, method, ctx)?;
+    let y = int_arg(args, 1, method, ctx)?;
+    let sx = int_arg(args, 2, method, ctx)?;
+    let sy = int_arg(args, 3, method, ctx)?;
+    let sw = int_arg(args, 4, method, ctx)?;
+    let sh = int_arg(args, 5, method, ctx)?;
+    let Some(picture) = picture_js_resolved(this, ctx)? else {
+        return Ok(JsValue::undefined());
+    };
+    let source = picture_source_rect(method, &picture, sx, sy, sw, sh)?;
+    let alpha = picture_js_alpha(this, ctx)?;
+    let bounds = Rect {
+        x,
+        y,
+        width: source.width,
+        height: source.height,
+    };
+    picture_js_push(picture, Some(source), bounds, alpha)?;
+    Ok(JsValue::undefined())
+}
+
+fn picture_js_draw_stretch_parts(
+    this: &JsValue,
+    args: &[JsValue],
+    ctx: &mut Context,
+) -> JsResult<JsValue> {
+    let method = "Picture.drawStretchParts";
+    let x = int_arg(args, 0, method, ctx)?;
+    let y = int_arg(args, 1, method, ctx)?;
+    let width = int_arg(args, 2, method, ctx)?;
+    let height = int_arg(args, 3, method, ctx)?;
+    if width <= 0 || height <= 0 {
+        return Err(throw(format!(
+            "srpgstudio draw: {method} takes a positive target size, got {width}x{height}"
+        )));
+    }
+    let sx = int_arg(args, 4, method, ctx)?;
+    let sy = int_arg(args, 5, method, ctx)?;
+    let sw = int_arg(args, 6, method, ctx)?;
+    let sh = int_arg(args, 7, method, ctx)?;
+    let Some(picture) = picture_js_resolved(this, ctx)? else {
+        return Ok(JsValue::undefined());
+    };
+    let source = picture_source_rect(method, &picture, sx, sy, sw, sh)?;
+    let alpha = picture_js_alpha(this, ctx)?;
+    let bounds = Rect {
+        x,
+        y,
+        width: width as u32,
+        height: height as u32,
+    };
+    picture_js_push(picture, Some(source), bounds, alpha)?;
+    Ok(JsValue::undefined())
+}
+
+fn picture_js_set_alpha(
+    this: &JsValue,
+    args: &[JsValue],
+    ctx: &mut Context,
+) -> JsResult<JsValue> {
+    let alpha = number_arg(args, 0, "Picture.setAlpha", ctx)?;
+    let Some(object) = this.as_object() else {
+        return Err(throw(
+            "srpgstudio draw: Picture.setAlpha was invoked without its receiver",
+        ));
+    };
+    object
+        .set(
+            JsString::from("__alpha"),
+            JsValue::from(alpha.clamp(0.0, 255.0)),
+            false,
+            ctx,
+        )
+        .map_err(|error| throw(format!("srpgstudio draw: Picture.setAlpha: {error}")))?;
+    Ok(JsValue::undefined())
 }
