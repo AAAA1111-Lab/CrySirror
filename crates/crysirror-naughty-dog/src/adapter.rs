@@ -14605,6 +14605,10 @@ fn npc_inputs() -> crate::anim_tree::Inputs {
     crate::anim_tree::Inputs { info: vec![(92, 0.5), (96, 0.5), (140, 0.5), (144, 0.5)], ..Default::default() }
 }
 
+#[cfg(all(test, feature = "runtime"))]
+#[path = "water_capture.rs"]
+mod water_capture;
+
 #[cfg(test)]
 mod tests {
     #[test]

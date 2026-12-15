@@ -46,6 +46,15 @@ pub fn modules()->Vec<Module> {
  result.push(assembled("quad_v2",&["quad_v2.wgsl"]));
  for name in ["quad","mesh","present","puppet","wipe","ordered_dither","composite","vfx_render","raytrace","ray_lite","gi_project","vsm_mark","lod_select","vfx_compute","vfx_cull","vfx_sort","rt_geometry","rt_denoise"] {result.push(assembled(name,&[&format!("{name}.wgsl")]));}
  for name in ["ssao","taa","ssr","brdf","prefilter","tonemap","dof","bloom","copy_hdr","exposure","probe"] {result.push(assembled(name,&["fullscreen.wgsl",&format!("{name}.wgsl")]));}
+ for name in ["lines","vfx_composite","vfx_heat_displacement","vfx_heat_source"] {
+  result.push(assembled(name,&[&format!("{name}.wgsl")]));
+ }
+ // Standalone shader libraries are validated even when they have no entry
+ // point. Spatial bloom shares the unpack routine with the bright pass.
+ result.push(assembled("nd_spatial_bloom",&["nd_brightpass.wgsl","nd_spatial_bloom.wgsl"]));
+ result.push(assembled("nd_post",&["nd_brightpass.wgsl","nd_bloom_upsample.wgsl","nd_post_merge.wgsl"]));
+ result.push(assembled("nd_motion_vectors",&["nd_motion_vectors.wgsl"]));
+ result.push(assembled("fog_pattern",&["fullscreen.wgsl","fog_pattern.wgsl"]));
  result.push(assembled("particle",&["pbr_common.wgsl","particle.wgsl"]));
  let sources=material_modules(wgsl::SURFACE_PRESETS);
  for (name,source) in ["pbr","prepass","shadow"].into_iter().zip(sources) {

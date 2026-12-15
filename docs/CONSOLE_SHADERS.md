@@ -240,3 +240,28 @@ This establishes compilation, not shared GXM renderer or pixel validation.
 
 These are lower-level Rust/source APIs, not additions to the reflective public
 class registry; no docs/api class-schema fingerprint change is claimed.
+
+## Switch capture and generated programs
+
+The Switch runtime Makefile captures the shared renderer's entry points and
+constant sets. `crysirror-shader-tools cook-switch CAPTURE_DIR OUT_DIR` runs
+UAM and writes the DKSH index. The separate `switch` command exports catalog
+sources. Its entry count does not measure runtime coverage.
+
+A WGSL image sampled directly through several samplers gets one combined
+texture unit per pair in the specialized GLSL entry. Reflection refers each
+unit back to the same host image and its own sampler. This preserves the
+original bind groups and counts every unit against the hardware limit.
+Indirect pairings that Naga cannot translate still fail the cook.
+
+Generated client programs can be added offline by passing one or more
+program directories after OUT_DIR. Each directory contains matching
+`NAME.vert.wgsl` and `NAME.frag.wgsl` files with `vs_main` and `fs_main`.
+The lookup uses the exact source bytes, stage, entry and constant set.
+A changed translator or a different scene can require a fresh capture.
+Runtime lookup still rejects missing programs.
+
+For a local Switch build, pass an absolute `SWITCH_PROGRAM_DIR` to make.
+This selects a separate `build/program-romfs` and `build/crysirror-local.nro`
+and forces a fresh cook. CI rejects that option. Keep generated game-specific
+sources and packages private. See the [offline verification procedure](validation/switch-shaders-2026-12-16.md).

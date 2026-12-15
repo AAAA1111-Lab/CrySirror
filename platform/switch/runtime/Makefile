@@ -7,6 +7,19 @@ DEVKITA64 ?= $(DEVKITPRO)/devkitA64
 TARGET := crysirror
 BUILD := build
 ROMFS ?= romfs
+# Personal program packages must never be carried over to a release build.
+# Use a separate RomFS and output, and re-cook when the input set changes.
+ifneq ($(strip $(SWITCH_PROGRAM_DIR)),)
+ifneq ($(CI),)
+$(error SWITCH_PROGRAM_DIR is for local builds only)
+endif
+override ROMFS := $(BUILD)/program-romfs
+override TARGET := $(BUILD)/crysirror-local
+export PROGRAM_INPUT := $(SWITCH_PROGRAM_DIR)
+PROGRAM_ARG := "$$PROGRAM_INPUT"
+.PHONY: force-local-programs
+PROGRAM_FORCE := force-local-programs
+endif
 CC := $(DEVKITA64)/bin/aarch64-none-elf-gcc
 ELF2NRO := $(DEVKITPRO)/tools/bin/elf2nro
 NACPTOOL := $(DEVKITPRO)/tools/bin/nacptool
@@ -123,18 +136,19 @@ CAPTURE_PROJECTS := examples/desktop/project.json examples/desktop/arena.json ex
 CAPTURE_SOURCES := $(wildcard $(WORKSPACE)/crates/crysirror-shaders/wgsl/*.wgsl) \
 	$(wildcard $(WORKSPACE)/crates/crysirror-wgpu/src/*.rs) \
 	$(wildcard $(WORKSPACE)/crates/crysirror-shader-tools/src/*.rs) \
+	$(WORKSPACE)/crates/crysirror-wgpu/src/program/depth_copy.wgsl \
 	$(WORKSPACE)/crates/crysirror-wgpu-deko3d/src/backend.rs \
 	$(WORKSPACE)/crates/crysirror-wgpu-deko3d/src/library.rs \
 	$(WORKSPACE)/crates/crysirror-wgpu-deko3d/examples/capture.rs \
 	$(WORKSPACE)/crates/crysirror-effekseer/src/shaders.rs \
 	$(addprefix $(WORKSPACE)/,$(CAPTURE_PROJECTS))
-$(ROMFS)/wgsl/index.json: Makefile $(CAPTURE_SOURCES) | $(ROMFS)/shaders
+$(ROMFS)/wgsl/index.json: Makefile $(PROGRAM_FORCE) $(CAPTURE_SOURCES) | $(ROMFS)/shaders
 	rm -rf $(BUILD)/capture $(ROMFS)/wgsl
 	+cd $(WORKSPACE) && for p in $(CAPTURE_PROJECTS); do \
 	  cargo run --release -q -p crysirror-wgpu-deko3d --example capture -- platform/switch/runtime/$(BUILD)/capture $$p || exit 1; done
 	+cd $(WORKSPACE) && cargo run --release -q -p crysirror-wgpu-deko3d --example capture -- platform/switch/runtime/$(BUILD)/capture --effekseer-programs
 	+cd $(WORKSPACE) && UAM=$(UAM) cargo run --release -q -p crysirror-shader-tools -- cook-switch \
-	  platform/switch/runtime/$(BUILD)/capture platform/switch/runtime/$(ROMFS)/wgsl
+	  platform/switch/runtime/$(BUILD)/capture platform/switch/runtime/$(ROMFS)/wgsl $(PROGRAM_ARG)
 
 $(BUILD)/icon.jpg: ../../../icon/crysirror.svg Makefile | $(BUILD)
 	rsvg-convert -w 256 -h 256 -b '$(ICON_BACKGROUND)' $< -o $(BUILD)/icon.png
@@ -143,7 +157,7 @@ $(BUILD)/icon.jpg: ../../../icon/crysirror.svg Makefile | $(BUILD)
 $(TARGET).elf: $(OBJECTS) rust
 	$(CC) $(LDFLAGS) $(OBJECTS) $(RUST_LIB) $(LDLIBS) -o $@
 
-$(TARGET).nacp:
+$(TARGET).nacp: | $(BUILD)
 	$(NACPTOOL) --create "CrySirror" "CrySirror" "0.2.0" $@ --titleid=0100C5A1E0000001
 
 $(TARGET).nro: $(TARGET).elf $(TARGET).nacp $(SHADERS) $(ROMFS)/wgsl/index.json $(BUILD)/icon.jpg

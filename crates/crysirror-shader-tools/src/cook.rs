@@ -14,22 +14,26 @@ fn uam() -> PathBuf {
 }
 
 pub fn run(args: Vec<String>) -> Result<()> {
-    ensure!(args.len() == 2, "usage: crysirror-shader-tools cook-switch CAPTURE_DIR OUT_DIR");
+    ensure!(args.len() >= 2, "usage: crysirror-shader-tools cook-switch CAPTURE_DIR OUT_DIR [PROGRAM_DIR ...]");
     let (capture, out) = (PathBuf::from(&args[0]), PathBuf::from(&args[1]));
     std::fs::create_dir_all(&out)?;
     let mut modules = serde_json::Map::new();
     let mut failures = Vec::new();
     let mut count = 0;
-    let mut sources: Vec<PathBuf> = std::fs::read_dir(&capture)?
-        .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| p.extension().is_some_and(|e| e == "wgsl"))
-        .collect();
-    sources.sort();
-    for path in sources {
-        let hash = path.file_stem().unwrap().to_string_lossy().into_owned();
+    let mut sources = super::programs::Sources::default();
+    for path in std::fs::read_dir(&capture)? {
+        let path = path?.path();
+        if !path.extension().is_some_and(|e| e == "wgsl") { continue; }
+        let hash = path.file_stem().unwrap().to_string_lossy();
         let source = std::fs::read_to_string(&path)?;
         ensure!(blake3::hash(source.as_bytes()).to_hex()[..32] == hash, "{hash}: captured source does not match its hash");
-        let wanted: BTreeSet<_> = std::fs::read_to_string(path.with_extension("entries"))?
+        sources.add(source, &std::fs::read_to_string(path.with_extension("entries"))?)?;
+    }
+    for dir in &args[2..] {
+        sources.add_programs(Path::new(dir))?;
+    }
+    for (hash, (source, entries)) in sources.0 {
+        let wanted: BTreeSet<_> = entries
             .lines()
             .map(|line| -> Result<_> {
                 let mut fields = line.splitn(3, ' ');
@@ -76,7 +80,6 @@ pub fn run(args: Vec<String>) -> Result<()> {
         }
         modules.insert(hash, Value::Array(entries));
     }
-    std::fs::write(out.join("index.json"), serde_json::to_vec_pretty(&json!({ "modules": modules }))?)?;
     println!("{count} entries cooked, {} failures", failures.len());
     for f in &failures {
         eprintln!("{f}");
@@ -84,6 +87,8 @@ pub fn run(args: Vec<String>) -> Result<()> {
     if !failures.is_empty() {
         bail!("cook incomplete");
     }
+    ensure!(count != 0, "no Switch shader entries to cook");
+    std::fs::write(out.join("index.json"), serde_json::to_vec_pretty(&json!({ "modules": modules }))?)?;
     Ok(())
 }
 
@@ -92,6 +97,7 @@ fn compile(out: &Path, hash: &str, module: &naga::Module, module_info: &naga::va
     let (specialized, _) = naga::back::pipeline_constants::process_overrides(module, module_info, Some((ep.stage, &ep.name)), &values)?;
     let mut single = specialized.into_owned();
     naga::compact::compact(&mut single, naga::compact::KeepUnused::No);
+    let aliases = super::combined::split(&mut single)?;
     let info = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all()).validate(&single)?;
     let mut map = glsl::BindingMap::default();
     let mut slots: BTreeMap<&str, u8> = BTreeMap::new();
@@ -144,6 +150,7 @@ fn compile(out: &Path, hash: &str, module: &naga::Module, module_info: &naga::va
             ensure!(previous == sampler, "texture ({},{}) is sampled with two samplers", tb.group, tb.binding);
             continue;
         }
+        let tb = aliases.original(tb);
         let (sg, sb) = sampler.map_or((u32::MAX, 0), |s| (s.group, s.binding));
         textures.push(json!([slot, tb.group, tb.binding, sg, sb]));
     }

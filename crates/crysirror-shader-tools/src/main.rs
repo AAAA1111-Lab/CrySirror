@@ -3,6 +3,8 @@ use anyhow::{Context,Result,ensure};
 use naga::back::glsl;
 use serde_json::{json,Value};
 use std::{path::{Path,PathBuf},collections::{BTreeMap,BTreeSet}};
+mod combined;
+mod programs;
 mod cook;
 mod cook_vita;
 mod psv;
@@ -80,7 +82,16 @@ fn lower_depth_reads(source:&str)->String {
  }
  result
 }
-fn export_switch(out:&Path,name:&str,module:&naga::Module)->Result<Value> {
+fn export_switch(out:&Path,name:&str,input:&naga::Module)->Result<Value> {
+ // The catalog exports the WGSL defaults. The production cook specializes
+ // the same module for every captured pipeline constant set.
+ let validation=naga::valid::Validator::new(naga::valid::ValidationFlags::all(),naga::valid::Capabilities::all()).validate(input)?;
+ let ep=&input.entry_points[0];
+ let (specialized,_)=naga::back::pipeline_constants::process_overrides(input,&validation,Some((ep.stage,&ep.name)),&Default::default())?;
+ let mut single=specialized.into_owned();
+ naga::compact::compact(&mut single,naga::compact::KeepUnused::No);
+ let aliases=combined::split(&mut single)?;
+ let module=&single;
  let ep=&module.entry_points[0];
  let info=naga::valid::Validator::new(naga::valid::ValidationFlags::all(),naga::valid::Capabilities::all()).validate(module)?;
  let mut map=glsl::BindingMap::default();let mut count:BTreeMap<&str,u8>=BTreeMap::new();let mut bindings=Vec::new();
@@ -91,6 +102,7 @@ fn export_switch(out:&Path,name:&str,module:&naga::Module)->Result<Value> {
    _=>match module.types[global.ty].inner {naga::TypeInner::Sampler{..}=>"sampler",naga::TypeInner::Image{class:naga::ImageClass::Storage{..},..}=>"image",_=>"texture"}
   };
   let slot=count.entry(kind).or_default();map.insert(binding,*slot);
+  let binding=aliases.original(binding);
   bindings.push(json!({"name":global.name,"group":binding.group,"binding":binding.binding,"kind":kind,"slot":*slot}));*slot+=1;
  }
  ensure!(count.get("uniform").copied().unwrap_or(0)<=16,"deko3d uniform buffer limit");
@@ -103,7 +115,7 @@ fn export_switch(out:&Path,name:&str,module:&naga::Module)->Result<Value> {
  let pipeline=glsl::PipelineOptions {shader_stage:ep.stage,entry_point:ep.name.clone(),multiview:None};
  let mut source=String::new();
  let reflection={let mut writer=glsl::Writer::new(&mut source,module,&info,&options,&pipeline,Default::default())?;writer.write()?};
- let mut textures=Vec::new();for (uniform,mapping) in reflection.texture_mapping {textures.push(json!({"uniform":uniform,"texture":module.global_variables[mapping.texture].binding.map(|b|[b.group,b.binding]),"sampler":mapping.sampler.and_then(|s|module.global_variables[s].binding).map(|b|[b.group,b.binding])}));}
+ let mut textures=Vec::new();for (uniform,mapping) in reflection.texture_mapping {textures.push(json!({"uniform":uniform,"texture":module.global_variables[mapping.texture].binding.map(|b|aliases.original(b)).map(|b|[b.group,b.binding]),"sampler":mapping.sampler.and_then(|s|module.global_variables[s].binding).map(|b|[b.group,b.binding])}));}
  let file=format!("{name}.glsl");std::fs::write(out.join(&file),source)?;
  Ok(json!({"name":name,"stage":format!("{:?}",ep.stage),"workgroup_size":ep.workgroup_size,"status":"source_translated","file":file,"bindings":bindings,"combined_samplers":textures}))
 }
