@@ -399,6 +399,7 @@ pub struct Renderer {
     /// 七人 boot, 2026-12-09).
     texture_budget: u64,
     textures: BTreeMap<String, Texture>,
+    recent_snapshots: texture_cache::RecentSnapshots,
     /// Explicit capture-only generations are bounded even in a headless host
     /// that prepares images without submitting a normal display frame.
     snapshot_readbacks: std::collections::VecDeque<String>,
@@ -910,6 +911,7 @@ impl Renderer {
             backdrop_mips: None,
             texture_budget: DEFAULT_TEXTURE_BUDGET,
             textures: BTreeMap::new(),
+            recent_snapshots: Default::default(),
             snapshot_readbacks: Default::default(),
             scene_texture_keys: Default::default(),
             capture_texture_keys: Default::default(),
@@ -1335,7 +1337,7 @@ impl Renderer {
         );
         let bytes = u64::from(width) * u64::from(height) * 4;
         ensure!(bytes == rgba.len() as u64, "invalid RGBA length");
-        let held: u64 = self.textures.values().map(|t| t.bytes).sum();
+        let held = self.trim_recent_snapshots_for(bytes);
         ensure!(
             held + bytes <= self.texture_budget,
             "GPU texture cache exceeds the budget: `{key}` adds {bytes} bytes ({}x{}) over {held} held of {} and {} textures",
@@ -1415,7 +1417,7 @@ impl Renderer {
     /// An empty sRGB texture the GPU renders into (puppet layers).
     fn render_texture(&mut self, key: String, size: [u32; 2]) -> Result<()> {
         let bytes = u64::from(size[0]) * u64::from(size[1]) * 4;
-        let held: u64 = self.textures.values().map(|t| t.bytes).sum();
+        let held = self.trim_recent_snapshots_for(bytes);
         ensure!(
             held + bytes <= 256 * 1024 * 1024,
             "GPU texture cache exceeds 256 MiB: render target `{key}` adds {bytes} bytes ({}x{}) over {held} held and {} textures",
@@ -1751,7 +1753,7 @@ impl Renderer {
             used.insert(c.clone());
         }
         self.preserve_capture_textures(&mut used);
-        self.textures.retain(|key, _| used.contains(key.as_str()));
+        self.retain_frame_textures(&used);
         self.glyph_cells.retain(|key, _| used.contains(key));
         if filter_keys.iter().any(Option::is_some) {
             if !self.textures.contains_key("solid:white") {
