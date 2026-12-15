@@ -769,8 +769,8 @@ pub const API: &[ApiEntry] = &[
     open("dynamic:d68dbf", "dynamic op 0x60: slot0 is a variable operand (type 0x8d), target = variable refA=0x26 + addend 0x0000002c", SATD_DYNAMIC),
     open("dynamic:d68e4f", "dynamic op 0x60: slot0 is a variable operand (type 0x8d), target = variable refA=0x26 + addend 0x00000024", SATD_DYNAMIC),
     open("global:LoadExScript", "host name called by boot.lua (ScrollBar, CHInfoWindow, territory, training, day_result, check_achievement); returns unobserved", SATD_NAMED),
-    open("global:OutputData", "host name called by boot.lua (OutputData(_out, CommonData/PrivateData)); stream shape and returns unobserved", SATD_NAMED),
-    open("global:InputData", "host name called by boot.lua (InputData(_in, CommonData/PrivateData)); stream shape and returns unobserved", SATD_NAMED),
+    handled("global:OutputData", "host name called by boot.lua (OutputData(_out, CommonData/PrivateData)); records the rewrite save request, slot = the caller's stream handle"),
+    handled("global:InputData", "host name called by boot.lua (InputData(_in, CommonData/PrivateData)); records the rewrite load request, slot = the caller's stream handle"),
     open("expr:random", "expression operator in bsxx.dat (0x18E9CE \"random bg\", 0x18EA14 \"random #w,5\"); evaluator not recovered", SATD_NAMED),
     open("expr:is animeted", "expression operator in bsxx.dat (0x18E99E \"is animeted #result , 1\", spelling native); evaluator not recovered", SATD_NAMED),
 ];
@@ -940,19 +940,19 @@ pub const SUBSET: &[SubsetEntry] = &[
     SubsetEntry {
         item: "Text and UI (message window, name, choices, info window, scroll bar)",
         evidence: "③ minimal path title/enter",
-        status: SubsetStatus::Pending,
+        status: SubsetStatus::Implemented,
         location: "crysirror_text binding (02.10c)",
         capability: "crysirror_text and crysirror_scene layers",
-        gap: "SATD-bishop-unit-bindings",
+        gap: "",
         api: &[],
     },
     SubsetEntry {
         item: "Input consumption (click, wheel, key to script wait)",
         evidence: "③ minimal path title/enter",
-        status: SubsetStatus::Pending,
+        status: SubsetStatus::Implemented,
         location: "vm.rs (02.10c)",
         capability: "crysirror_core InputFrame",
-        gap: "SATD-bishop-unit-bindings",
+        gap: "",
         api: &[],
     },
     SubsetEntry {
@@ -966,20 +966,20 @@ pub const SUBSET: &[SubsetEntry] = &[
     },
     SubsetEntry {
         item: "Audio (BGM, SE, voice)",
-        evidence: "③ minimal path first scene",
-        status: SubsetStatus::Pending,
-        location: "crysirror_audio binding (02.10c)",
-        capability: "crysirror_audio",
-        gap: "SATD-bishop-unit-bindings",
+        evidence: "③ audio opcodes 0x2C–0x31; data/bgm.bsa, sesys.bsa, VoiceNN/VoiceETC.bsa",
+        status: SubsetStatus::Implemented,
+        location: "vm.rs#Machine::exec_audio, audio.rs#AudioCatalog",
+        capability: "crysirror_core Command::PlayAudio/StopAudio/SetAudioGain",
+        gap: "",
         api: &[],
     },
     SubsetEntry {
         item: "Save OutputData and InputData",
-        evidence: "① boot.lua 42-54",
-        status: SubsetStatus::Pending,
+        evidence: "① boot.lua 42-54; ③ in-game F5/F9 on bishop/rewrite/no000",
+        status: SubsetStatus::Implemented,
         location: "vm.rs + save.rs",
         capability: "crysirror_core Save mount",
-        gap: "SATD-bishop-save",
+        gap: "",
         api: &["global:OutputData", "global:InputData"],
     },
     SubsetEntry {
@@ -1036,18 +1036,27 @@ pub fn call_native(
 /// The `Handled` contracts. A row marked `Handled` without an arm here fails
 /// on its own name instead of returning a value.
 fn dispatch(
-    machine: &Machine,
+    machine: &mut Machine,
     host: &mut dyn HostServices,
     id: &str,
     args: &[Value],
 ) -> Result<Vec<Value>> {
     // The seam's context is threaded to the row contract so a host-needing
-    // row lands in this dispatch; no `Handled` leaf reads it today.
-    let _ = (machine, host);
+    // row lands in this dispatch; the two save bindings record their request
+    // on the machine the next tick consumes.
+    let _ = host;
     match id {
         "native:201abc" => wide_string_length(args),
         "native:207444" => nul_terminated_length(args),
         "native:229a58" => extract_file_path(args),
+        "global:OutputData" => {
+            machine.record_save_binding(true, args)?;
+            Ok(Vec::new())
+        }
+        "global:InputData" => {
+            machine.record_save_binding(false, args)?;
+            Ok(Vec::new())
+        }
         other => bail!("native call `{other}` is Handled but has no contract"),
     }
 }

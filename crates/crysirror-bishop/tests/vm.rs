@@ -17,19 +17,24 @@
 //! tables; the 02.10d/02.10e anchors decode the bytecode program, execute its
 //! label markers and refuse every unproven opcode by name.
 
-use crysirror_bishop::adapter::BishopVm;
+use crysirror_bishop::adapter::{
+    BishopVm, IN_GAME_LOAD_KEY, IN_GAME_MENU_KEY, IN_GAME_SAVE_KEY,
+};
+use crysirror_bishop::config;
 use crysirror_bishop::entry::{EntryKind, Scene, SceneManager};
 use crysirror_bishop::image::EyecatchTimeline;
+use crysirror_bishop::layout;
 use crysirror_bishop::title_scene::{
-    BACKGROUND_ASSET, DIAGNOSTIC_VISUAL_ID, GRAPHICS_ARCHIVE, ItemStatus, MENU, MENU_VISUAL_BASE,
-    MenuAction, TitleEvent, TitleMenu,
+    BACKGROUND_ASSET, CONFIG_ANIMATION_ASSET, CONFIG_ARCHIVE, CONFIG_LAYOUT_ASSET,
+    CONFIG_VISUAL_BASE, ChannelLiveness, DIAGNOSTIC_VISUAL_ID, GRAPHICS_ARCHIVE, MENU,
+    MENU_VISUAL_BASE, MUSEUM_VISUAL_ID, MenuAction, MuseumReading, TitleEvent, TitleMenu,
 };
 use crysirror_bishop::script::{CODE_CHUNK, PROFILE, BsxEdge, BsxProgram, open_script_pack};
 use crysirror_bishop::units::{EntryStatus, UNITS, Unit};
 use crysirror_bishop::vm::{
-    BOOT_ARCHIVE, BOOT_SCRIPT, CANVAS, Config, DIALECT, DISPATCH, MESSAGE_VISUAL_ID, Machine,
-    OPCODE_CATALOG, OPCODE_RANGES, OpcodeGrade, SCRIPT_PACK, SELECT_VISUAL_ID, ScriptValue,
-    TEXT_FACE, UNDISPATCHED_GAPS,
+    AUTO_STATUS_VISUAL_ID, BACKLOG_VISUAL_ID, BOOT_ARCHIVE, BOOT_SCRIPT, CANVAS, Config, DIALECT,
+    DISPATCH, MESSAGE_VISUAL_ID, Machine, OPCODE_CATALOG, OPCODE_RANGES, OpcodeGrade, SCRIPT_PACK,
+    SELECT_VISUAL_ID, SPEAKER_VISUAL_ID, ScriptValue, TEXT_FACE, UNDISPATCHED_GAPS,
 };
 use crysirror_core::path::{Mount, VfsPath};
 use crysirror_core::image_processing::ImageResource;
@@ -38,7 +43,7 @@ use crysirror_core::service::{
     buttons,
 };
 use crysirror_core::state::{
-    ClientId, Color, Command, Limits, Rect, SceneState, TextRun, Visual, VisualNode,
+    AudioVoice, ClientId, Color, Command, Limits, Rect, SceneState, TextRun, Visual, VisualNode,
 };
 use crysirror_core::vm::{VmAdapter, VmYield};
 use crysirror_lua::{Dialect, Lua, Value};
@@ -152,66 +157,62 @@ fn build_program_with_tables(
     }
     out.extend_from_slice(&names_blob);
 
-    // Descriptor 2/3 (object names) and 6/7 (script variables): a u32 index
-    // of UTF-16 code-unit offsets into a NUL-terminated UTF-16LE blob.
-    for (index_descriptor, blob_descriptor, entries) in [
-        (2usize, 3usize, names),
-        (6usize, 7usize, variables),
-    ] {
-        let index_at = out.len() as u32;
-        let mut blob = Vec::new();
-        let mut offsets = Vec::with_capacity(entries.len());
-        for entry in entries {
-            offsets.push((blob.len() / 2) as u32);
-            for unit in entry.encode_utf16() {
-                blob.extend_from_slice(&unit.to_le_bytes());
-            }
-            blob.extend_from_slice(&[0, 0]);
-        }
-        for offset in &offsets {
-            out.extend_from_slice(&offset.to_le_bytes());
-        }
-        put(index_at, &mut out, 0x38 + index_descriptor * 8);
-        put((offsets.len() * 4) as u32, &mut out, 0x38 + index_descriptor * 8 + 4);
-        put(out.len() as u32, &mut out, 0x38 + blob_descriptor * 8);
-        put(blob.len() as u32, &mut out, 0x38 + blob_descriptor * 8 + 4);
-        out.extend_from_slice(&blob);
-    }
+    // Descriptor 2/3 (object names) and 6/7 (script variables).
+    append_name_table(&mut out, 2, 3, names);
+    append_name_table(&mut out, 6, 7, variables);
     out
+}
+
+/// Appends one `(u32 index, UTF-16LE blob)` descriptor pair to a synthetic
+/// `BSXScript 3.3` container.
+fn append_name_table(
+    out: &mut Vec<u8>,
+    index_descriptor: usize,
+    blob_descriptor: usize,
+    entries: &[&str],
+) {
+    let index_at = out.len() as u32;
+    let mut blob = Vec::new();
+    let mut offsets = Vec::with_capacity(entries.len());
+    for entry in entries {
+        offsets.push((blob.len() / 2) as u32);
+        for unit in entry.encode_utf16() {
+            blob.extend_from_slice(&unit.to_le_bytes());
+        }
+        blob.extend_from_slice(&[0, 0]);
+    }
+    for offset in &offsets {
+        out.extend_from_slice(&offset.to_le_bytes());
+    }
+    put(index_at, out, 0x38 + index_descriptor * 8);
+    put(
+        (offsets.len() * 4) as u32,
+        out,
+        0x38 + index_descriptor * 8 + 4,
+    );
+    put(out.len() as u32, out, 0x38 + blob_descriptor * 8);
+    put(blob.len() as u32, out, 0x38 + blob_descriptor * 8 + 4);
+    out.extend_from_slice(&blob);
 }
 
 // ---- bytecode fixtures (design §02.10.6) -----------------------------------
 
-/// The same container plus the descriptor 12/13 message pool: a `u32` index of
-/// UTF-16 code-unit offsets into a NUL-terminated UTF-16LE block (the layout
-/// 09.1e extracts and the `0x1d` operand indexes).
+/// The same container plus the descriptor 10/11 speaker-name table and the
+/// descriptor 12/13 message pool: each a `u32` index of UTF-16 code-unit
+/// offsets into a NUL-terminated UTF-16LE block (the layout 09.1e extracts and
+/// the `0x1d` operands index).
 fn build_program_with_messages(
     version: &[u8],
     code: &[u8],
     labels: &[(&str, u32)],
     names: &[&str],
     variables: &[&str],
+    speakers: &[&str],
     messages: &[&str],
 ) -> Vec<u8> {
     let mut out = build_program_with_tables(version, code, labels, names, variables);
-    let index_at = out.len() as u32;
-    let mut block = Vec::new();
-    let mut offsets = Vec::with_capacity(messages.len());
-    for message in messages {
-        offsets.push((block.len() / 2) as u32);
-        for unit in message.encode_utf16() {
-            block.extend_from_slice(&unit.to_le_bytes());
-        }
-        block.extend_from_slice(&[0, 0]);
-    }
-    for offset in &offsets {
-        out.extend_from_slice(&offset.to_le_bytes());
-    }
-    put(index_at, &mut out, 0x38 + 12 * 8);
-    put((offsets.len() * 4) as u32, &mut out, 0x38 + 12 * 8 + 4);
-    put(out.len() as u32, &mut out, 0x38 + 13 * 8);
-    put(block.len() as u32, &mut out, 0x38 + 13 * 8 + 4);
-    out.extend_from_slice(&block);
+    append_name_table(&mut out, 10, 11, speakers);
+    append_name_table(&mut out, 12, 13, messages);
     out
 }
 
@@ -3937,17 +3938,18 @@ fn bishop_bsx_mov_operand_misuse_fails_by_name() {
     }
 }
 
-/// The descriptor 2/3 and 6/7 tables decode into the names the `0x12` forms
-/// index; an index entry outside the blob fails by name.
+/// The descriptor 2/3, 6/7 and 10/11 tables decode into object names, script
+/// variables and speaker names; an index entry outside the blob fails by name.
 #[test]
 fn bishop_bsx_symbol_tables_decode() {
-    let pack = build_program_with_tables(
+    let mut pack = build_program_with_tables(
         b"3.3",
         &program(&[marker(0)]),
         &[("boot", 0)],
         &["black", "warning", "title"],
         &["#day", "#time"],
     );
+    append_name_table(&mut pack, 10, 11, &["？？？", "日本史教師", "\\B"]);
     let decoded = BsxProgram::open(&pack).expect("the symbol tables decode");
     assert_eq!(decoded.names(), ["black", "warning", "title"]);
     assert_eq!(decoded.name(1), Some("warning"));
@@ -3955,6 +3957,11 @@ fn bishop_bsx_symbol_tables_decode() {
     assert_eq!(decoded.variables(), ["#day", "#time"]);
     assert_eq!(decoded.variable(0), Some("#day"));
     assert_eq!(decoded.variable(2), None);
+    assert_eq!(decoded.speakers(), ["？？？", "日本史教師", "\\B"]);
+    assert_eq!(decoded.speaker(0), Some("？？？"));
+    assert_eq!(decoded.speaker(1), Some("日本史教師"));
+    assert_eq!(decoded.speaker(2), Some("\\B"));
+    assert_eq!(decoded.speaker(3), None);
 
     let mut broken = build_program_with_tables(
         b"3.3",
@@ -4362,6 +4369,7 @@ fn bishop_bsxx_title_handoff_starts_the_scene_body() {
         &code,
         &labels,
         &["title", "op"],
+        &[],
         &[],
         &["the first measured line"],
     );
@@ -4781,6 +4789,7 @@ fn bishop_bsxx_title_menu_script_surface_stops_by_name() {
         &labels,
         &["title"],
         &[],
+        &[],
         &["the title line"],
     );
     let (mut machine, mut host) = machine_with_pack(BOOT, pack);
@@ -4841,6 +4850,7 @@ fn bishop_bsxx_title_menu_script_surface_stops_by_name() {
         &labels,
         &["title"],
         &[],
+        &[],
         &["option caption"],
     );
     let (mut machine, mut host) = machine_with_pack(BOOT, pack);
@@ -4887,8 +4897,9 @@ fn bishop_bsxx_message_advance_steps_one_line_per_confirm() {
         b"3.3",
         &code,
         &labels,
-        &["title", "speaker"],
         &[],
+        &[],
+        &["unused", "speaker"],
         &["line one", "line two", "line three"],
     );
     let (mut machine, mut host) = machine_with_pack(BOOT, pack);
@@ -4936,7 +4947,7 @@ fn bishop_bsxx_message_advance_steps_one_line_per_confirm() {
             assert_eq!(
                 line.character_name.as_deref(),
                 Some("speaker"),
-                "the variant-1 line names its speaker from the descriptor 2/3 table"
+                "the variant-1 line names its speaker from the descriptor 10/11 table"
             );
         }
         assert_eq!(
@@ -5076,19 +5087,6 @@ fn bishop_title_menu_maps_readable_items_to_scenes() {
             MenuAction::Quit,
         ]
     );
-    let statuses: Vec<ItemStatus> = MENU.iter().map(|item| item.status).collect();
-    assert_eq!(
-        statuses,
-        vec![
-            ItemStatus::Implemented,
-            ItemStatus::Implemented,
-            ItemStatus::Disabled,
-            ItemStatus::Disabled,
-            ItemStatus::Disabled,
-            ItemStatus::Disabled,
-        ],
-        "开始与读取 implemented（读取 = 重写存档，§02.10.10）；余四项具名不可达"
-    );
 
     let mut host = FixtureHost::new(&[(GRAPHICS_ARCHIVE, graphics_bsa())]);
     let mut menu = TitleMenu::new();
@@ -5179,37 +5177,25 @@ fn bishop_title_menu_maps_readable_items_to_scenes() {
     assert_eq!(menu.cursor(), 5, "the cursor cycles");
 }
 
-/// Anchor (negative): each unreachable item draws a visible named diagnostic
-/// with its SATD key and no scene change; cancel resets the cursor and clears
-/// the line (`SATD-bishop-title-scene`).
+/// Anchor (07.4): all six readable title items are active. 设置 opens the
+/// adapter's settings overlay and commits its file on close, 博物馆 shows the
+/// measured counters and numbered CG slots, 开场 reports its event and 退出
+/// reports `Quit` (`SATD-bishop-title-scene`).
 #[test]
-fn bishop_title_menu_unreachable_item_is_named() {
+fn bishop_title_menu_items_are_all_reachable() {
     let mut host = FixtureHost::new(&[(GRAPHICS_ARCHIVE, graphics_bsa())]);
     let mut menu = TitleMenu::new();
+    menu.set_museum_reading(MuseumReading {
+        cg_rate: Some(3),
+        st_rate: Some(4),
+        museum_state: Some(1),
+    });
     menu.tick(CLIENT, InputFrame::default(), &mut host)
         .expect("the menu prepares");
-    // 读取 is implemented since design §02.10.10 (its named diagnostic is the
-    // store path in `bishop_rewritten_save_absent_is_named`); the four other
-    // items stay unreachable.
-    let cases = [
-        (2, MenuAction::Config, "system_config_ex.layout"),
-        (3, MenuAction::Museum, "museum"),
-        (4, MenuAction::Opening, "op.mpg"),
-        (5, MenuAction::Quit, "request_close"),
-    ];
-    // Walk off 开始 and 读取 (implemented) to the first unreachable item.
-    menu.tick(
-        CLIENT,
-        InputFrame {
-            buttons_pressed: buttons::DOWN,
-            ..Default::default()
-        },
-        &mut host,
-    )
-    .expect("down moves past 读取");
-    assert_eq!(menu.cursor(), 1);
-    for (index, action, key) in cases {
-        assert_eq!(menu.cursor(), index - 1, "the loop walks the menu downward");
+
+    // 设置 (index 2): the overlay opens, draws its rows, and ESC closes it
+    // after committing `bishop/config/settings.json`.
+    for _ in 0..2 {
         menu.tick(
             CLIENT,
             InputFrame {
@@ -5218,38 +5204,91 @@ fn bishop_title_menu_unreachable_item_is_named() {
             },
             &mut host,
         )
-        .expect("down moves the cursor");
-        assert_eq!(menu.cursor(), index);
-        assert_eq!(MENU[menu.cursor()].action, action);
-        let event = menu
-            .tick(
-                CLIENT,
-                InputFrame {
-                    buttons_pressed: buttons::ENTER,
-                    ..Default::default()
-                },
-                &mut host,
-            )
-            .expect("confirming an unreachable item is a named diagnostic");
-        assert_eq!(event, TitleEvent::Idle, "no scene change from a disabled item");
-        let diagnostic = menu.diagnostic().expect("the reason is visible").to_owned();
-        assert!(diagnostic.contains(key), "{diagnostic}");
-        assert!(diagnostic.contains("SATD-bishop-title-scene"), "{diagnostic}");
-        let drawn = host
-            .commands
-            .iter()
-            .rev()
-            .find_map(|command| match command {
-                Command::PutVisual { id, node } if *id == DIAGNOSTIC_VISUAL_ID => match &node.visual {
-                    Visual::Text(run) => Some(run.text.clone()),
-                    Visual::Sprite(_) => None,
-                },
-                _ => None,
-            })
-            .expect("the diagnostic line is drawn");
-        assert_eq!(drawn, diagnostic);
+        .expect("down moves to 设置");
     }
-    // Cancel: the cursor resets and the line is removed from the shared surface.
+    assert_eq!(menu.cursor(), 2);
+    assert_eq!(MENU[2].action, MenuAction::Config);
+    assert_eq!(
+        menu.tick(
+            CLIENT,
+            InputFrame {
+                buttons_pressed: buttons::ENTER,
+                ..Default::default()
+            },
+            &mut host,
+        )
+        .expect("设置 opens its overlay"),
+        TitleEvent::Idle
+    );
+    assert_eq!(menu.overlay_name(), "config");
+    assert_eq!(menu.config_settings(), Some(config::Settings::default()));
+    assert!(
+        host.commands.iter().any(|command| matches!(
+            command,
+            Command::PutVisual { id, .. } if *id == CONFIG_VISUAL_BASE
+        )),
+        "the settings header is drawn through the shared text surface"
+    );
+    menu.tick(
+        CLIENT,
+        InputFrame {
+            buttons_pressed: buttons::ESCAPE,
+            ..Default::default()
+        },
+        &mut host,
+    )
+    .expect("ESC closes 设置");
+    assert_eq!(menu.overlay_name(), "none");
+    assert!(
+        host.saves
+            .lock()
+            .unwrap()
+            .contains_key(config::CONFIG_PATH),
+        "the settings commit goes to the adapter's save namespace"
+    );
+
+    // 博物馆 (index 3): the panel carries the measured counters and numbered
+    // CG slots, and ESC removes it.
+    menu.tick(
+        CLIENT,
+        InputFrame {
+            buttons_pressed: buttons::DOWN,
+            ..Default::default()
+        },
+        &mut host,
+    )
+    .expect("down moves to 博物馆");
+    assert_eq!(menu.cursor(), 3);
+    assert_eq!(
+        menu.tick(
+            CLIENT,
+            InputFrame {
+                buttons_pressed: buttons::ENTER,
+                ..Default::default()
+            },
+            &mut host,
+        )
+        .expect("博物馆 opens"),
+        TitleEvent::Idle
+    );
+    assert_eq!(menu.overlay_name(), "museum");
+    let museum = host
+        .commands
+        .iter()
+        .rev()
+        .find_map(|command| match command {
+            Command::PutVisual { id, node } if *id == MUSEUM_VISUAL_ID => match &node.visual {
+                Visual::Text(run) => Some(run.text.clone()),
+                Visual::Sprite(_) => None,
+            },
+            _ => None,
+        })
+        .expect("the museum panel is drawn");
+    assert!(museum.contains("CG 解锁计数 (#museum_cg_rate): 3"), "{museum}");
+    assert!(museum.contains("剧情解锁计数 (#museum_st_rate): 4"), "{museum}");
+    assert!(museum.contains("@museum_state: 1"), "{museum}");
+    assert!(museum.contains("No.001"), "{museum}");
+    assert!(museum.contains("No.003"), "{museum}");
     let before = host.commands.len();
     menu.tick(
         CLIENT,
@@ -5259,15 +5298,290 @@ fn bishop_title_menu_unreachable_item_is_named() {
         },
         &mut host,
     )
-    .expect("cancel resets the menu");
-    assert_eq!(menu.cursor(), 0);
-    assert!(menu.diagnostic().is_none(), "cancel clears the diagnostic");
+    .expect("ESC closes 博物馆");
+    assert_eq!(menu.overlay_name(), "none");
     assert!(
         host.commands[before..].iter().any(|command| matches!(
             command,
-            Command::RemoveVisual { id } if *id == DIAGNOSTIC_VISUAL_ID
+            Command::RemoveVisual { id } if *id == MUSEUM_VISUAL_ID
         )),
-        "the cleared diagnostic is removed from the surface"
+        "the museum panel is removed from the surface"
+    );
+
+    // 开场 (index 4) reports its event; 退出 (index 5) reports Quit.
+    menu.tick(
+        CLIENT,
+        InputFrame {
+            buttons_pressed: buttons::DOWN,
+            ..Default::default()
+        },
+        &mut host,
+    )
+    .expect("down moves to 开场");
+    assert_eq!(menu.cursor(), 4);
+    assert_eq!(MENU[4].action, MenuAction::Opening);
+    assert_eq!(
+        menu.tick(
+            CLIENT,
+            InputFrame {
+                buttons_pressed: buttons::ENTER,
+                ..Default::default()
+            },
+            &mut host,
+        )
+        .expect("开场 confirms"),
+        TitleEvent::Opening
+    );
+    menu.tick(
+        CLIENT,
+        InputFrame {
+            buttons_pressed: buttons::DOWN,
+            ..Default::default()
+        },
+        &mut host,
+    )
+    .expect("down moves to 退出");
+    assert_eq!(menu.cursor(), 5);
+    assert_eq!(MENU[5].action, MenuAction::Quit);
+    assert_eq!(
+        menu.tick(
+            CLIENT,
+            InputFrame {
+                buttons_pressed: buttons::ENTER,
+                ..Default::default()
+            },
+            &mut host,
+        )
+        .expect("退出 confirms"),
+        TitleEvent::Quit
+    );
+}
+
+/// The `define.bsa` fixture: the settings layout, its base/button images, and
+/// the declared sibling playlist with one flat image per layer.
+fn define_bsa() -> Vec<u8> {
+    let layout = br#"
+    {
+        base: "panel_base"
+        buttons: [
+            { name: "config_ok", max_state: 1, pos: [20, 30], hit_region: [20, 30, 30, 10] }
+        ]
+    }
+    "#;
+    let animation = br#"<layer fps="10" begin="0" end="2" continue="false" count="0">
+        <frame no="0" layer="0"/>
+        <frame no="1" layer="1"/>
+        <frame no="2" layer="2"/>
+    </layer>"#;
+    let base_image = bsg_flat(4, 3, [0x10, 0x20, 0x30, 0xFF]);
+    let button_image = bsg_flat(30, 10, [0x40, 0x50, 0x60, 0xFF]);
+    let frame0 = bsg_flat(4, 3, [0x70, 0x80, 0x90, 0xFF]);
+    let frame1 = bsg_flat(8, 6, [0xA0, 0xB0, 0xC0, 0xFF]);
+    let frame2 = bsg_flat(2, 2, [0xD0, 0xE0, 0xF0, 0xFF]);
+    build_bsa(&[
+        (CONFIG_LAYOUT_ASSET, &layout[..]),
+        ("panel_base.bsg", &base_image[..]),
+        ("config_ok.bsg", &button_image[..]),
+        (CONFIG_ANIMATION_ASSET, &animation[..]),
+        ("system_config_ex_anim_sc_0.bsg", &frame0[..]),
+        ("system_config_ex_anim_sc_1.bsg", &frame1[..]),
+        ("system_config_ex_anim_sc_2.bsg", &frame2[..]),
+    ])
+}
+
+/// Anchor (07.4/07.5): the settings overlay publishes the parsed
+/// `system_config_ex.layout` panel and the declared playlist as shared layers;
+/// a gain row submits `SetAudioGain` on a live channel and the value persists
+/// in `bishop/config/settings.json`; advancing the owner clock advances the
+/// published animation frame; ESC removes every overlay layer.
+#[test]
+fn bishop_title_config_panel_and_animation_advance_shared_layers() {
+    let assets = vec![
+        (GRAPHICS_ARCHIVE, graphics_bsa()),
+        (CONFIG_ARCHIVE, define_bsa()),
+    ];
+    let mut host = FixtureHost::new(&assets);
+    // A live BGM voice so the shared mixer accepts the gain.
+    host.submit(
+        CLIENT,
+        &[Command::PlayAudio {
+            channel: 0,
+            voice: AudioVoice {
+                asset: VfsPath::new(Mount::Asset, "bgm01.ogg").expect("asset path"),
+                looping: true,
+                gain_milli: 1000,
+            },
+        }],
+    )
+    .expect("the live BGM voice exists");
+    let mut menu = TitleMenu::new();
+    menu.set_channel_liveness(ChannelLiveness {
+        bgm: true,
+        se: false,
+        voice: false,
+    });
+    menu.tick(CLIENT, InputFrame::default(), &mut host)
+        .expect("the menu prepares");
+    for _ in 0..2 {
+        menu.tick(
+            CLIENT,
+            InputFrame {
+                buttons_pressed: buttons::DOWN,
+                ..Default::default()
+            },
+            &mut host,
+        )
+        .expect("down moves to 设置");
+    }
+    menu.tick(
+        CLIENT,
+        InputFrame {
+            buttons_pressed: buttons::ENTER,
+            ..Default::default()
+        },
+        &mut host,
+    )
+    .expect("设置 opens");
+    assert_eq!(menu.overlay_name(), "config");
+    let panel_sprites: Vec<&crysirror_core::state::Sprite> = host
+        .commands
+        .iter()
+        .filter_map(|command| match command {
+            Command::PutVisual { id, node }
+                if (layout::PANEL_VISUAL_BASE..layout::ANIMATION_VISUAL_BASE).contains(id) =>
+            {
+                match &node.visual {
+                    Visual::Sprite(sprite) => Some(sprite),
+                    Visual::Text(_) => None,
+                }
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        panel_sprites.len(),
+        2,
+        "the panel base and its button are shared sprites"
+    );
+    assert_eq!(panel_sprites[0].bounds.width, CANVAS[0]);
+    assert_eq!(panel_sprites[0].bounds.height, CANVAS[1]);
+    assert_eq!(
+        (panel_sprites[1].bounds.x, panel_sprites[1].bounds.y),
+        (20, 30),
+        "the button sits at the layout's `pos`"
+    );
+    assert_eq!(
+        (
+            panel_sprites[1].bounds.width,
+            panel_sprites[1].bounds.height
+        ),
+        (30, 10),
+        "the button extent is measured from the mounted `.bsg`"
+    );
+
+    // The first overlay tick publishes animation frame 0; the next owner tick
+    // (100 ms at fps=10) advances to frame 1 and replaces the sprite.
+    let animation_assets = |host: &FixtureHost| -> Vec<String> {
+        host.commands
+            .iter()
+            .filter_map(|command| match command {
+                Command::PutVisual { id, node } if *id == layout::ANIMATION_VISUAL_BASE => {
+                    match &node.visual {
+                        Visual::Sprite(sprite) => Some(sprite.asset.relative().to_owned()),
+                        Visual::Text(_) => None,
+                    }
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    host.now += 100;
+    menu.tick(CLIENT, InputFrame::default(), &mut host)
+        .expect("the settings overlay ticks");
+    let first = animation_assets(&host);
+    assert_eq!(first.len(), 1, "frame 0 is published: {first:?}");
+    host.now += 100;
+    menu.tick(CLIENT, InputFrame::default(), &mut host)
+        .expect("the animation advances");
+    let frames = animation_assets(&host);
+    assert_eq!(frames.len(), 2, "frame 1 replaced frame 0: {frames:?}");
+    assert_ne!(frames[0], frames[1], "the published image handle changed");
+
+    // LEFT lowers the BGM row from 100 to 95 and applies it to live channel 0.
+    menu.tick(
+        CLIENT,
+        InputFrame {
+            buttons_pressed: buttons::LEFT,
+            ..Default::default()
+        },
+        &mut host,
+    )
+    .expect("the BGM gain steps down");
+    assert_eq!(
+        menu.config_settings().map(|settings| settings.bgm_gain),
+        Some(95)
+    );
+    assert!(
+        host.commands.iter().any(|command| matches!(
+            command,
+            Command::SetAudioGain {
+                channel: 0,
+                gain_milli: 950
+            }
+        )),
+        "the live BGM channel receives the gain"
+    );
+
+    // ESC removes the panel, the animation and the settings rows, and commits
+    // the settings file.
+    let before = host.commands.len();
+    menu.tick(
+        CLIENT,
+        InputFrame {
+            buttons_pressed: buttons::ESCAPE,
+            ..Default::default()
+        },
+        &mut host,
+    )
+    .expect("ESC closes 设置");
+    assert_eq!(menu.overlay_name(), "none");
+    for id in [
+        layout::PANEL_VISUAL_BASE,
+        layout::PANEL_VISUAL_BASE + 1,
+        layout::ANIMATION_VISUAL_BASE,
+    ] {
+        assert!(
+            host.commands[before..].iter().any(|command| matches!(
+                command,
+                Command::RemoveVisual { id: removed } if *removed == id
+            )),
+            "visual 0x{id:x} is removed"
+        );
+    }
+    let stored = host
+        .saves
+        .lock()
+        .unwrap()
+        .get(config::CONFIG_PATH)
+        .cloned()
+        .expect("the settings file is written");
+    let stored: config::Settings = serde_json::from_slice(&stored).expect("settings JSON");
+    assert_eq!(stored.bgm_gain, 95);
+
+    // Reopening loads the committed value.
+    menu.tick(
+        CLIENT,
+        InputFrame {
+            buttons_pressed: buttons::ENTER,
+            ..Default::default()
+        },
+        &mut host,
+    )
+    .expect("设置 reopens");
+    assert_eq!(
+        menu.config_settings().map(|settings| settings.bgm_gain),
+        Some(95),
+        "the overlay reads the persisted settings"
     );
 }
 
@@ -5290,9 +5604,9 @@ fn bishop_text_layers_name_the_host_face() {
             },
             &mut host,
         )
-        .expect("down then confirm draws the named diagnostic");
+        .expect("down then confirm lists the empty rewritten save store");
     }
-    assert_eq!(menu.cursor(), 1, "the unreachable 读取 item is selected");
+    assert_eq!(menu.cursor(), 1, "读取 is selected and lists no slot");
 
     // The accepted frame, not the command log: the shared scene model holds
     // what the presenter would compose.
@@ -5540,8 +5854,9 @@ fn bishop_message_line_reaches_shared_text() {
         b"3.3",
         &code,
         &labels,
-        &["title", "ナナコ"],
+        &["black", "warning"],
         &["#day", "#time"],
+        &["？？？", "ナナコ"],
         &["最初の行です。", "二番目の行です。"],
     );
     let (mut machine, mut host) = machine_with_pack(BOOT, pack);
@@ -5737,8 +6052,9 @@ fn bishop_game_scene_first_line_reaches_shared_text() {
         b"3.3",
         &code,
         &labels,
-        &["title", "ナナコ"],
+        &["title"],
         &["#day", "#time"],
+        &["？？？", "ナナコ"],
         &["最初の行です。", "二番目の行です。"],
     );
 
@@ -5921,6 +6237,7 @@ fn bishop_message_outside_pool_fails_by_name() {
         &labels,
         &[],
         &["#day"],
+        &[],
         &["唯一の行です。"],
     );
     let (mut machine, mut host) = machine_with_pack(BOOT, pack);
@@ -5939,6 +6256,115 @@ fn bishop_message_outside_pool_fails_by_name() {
         "{text}"
     );
     assert!(text.contains("bishop:bsxx.dat#msg:5"), "{text}");
+    assert!(text.contains("SATD-bishop-game-scene"), "{text}");
+}
+
+/// Positive regression: `0x1D` variant `>= 1` resolves its speaker index via
+/// descriptor 10/11 (`program.speaker(id)`) rather than descriptor 2/3
+/// (`program.name(id)`), so distinct tables never collide on `"black"` /
+/// `"warning"` instead of `"？？？"` / `"日本史教師"`.
+#[test]
+fn bishop_speaker_name_resolves_from_descriptor_10_11() {
+    let mut code = marker(0);
+    let scene = code.len();
+    code.extend(marker(1));
+    code.extend(message_line_with_speaker(0, 0));
+    code.extend(message_line_with_speaker(1, 1));
+    let labels = [("boot", 0x00), ("scene", scene as u32)];
+    let pack = build_program_with_messages(
+        b"3.3",
+        &code,
+        &labels,
+        &["black", "warning", "title"],
+        &[],
+        &["？？？", "日本史教師"],
+        &["台詞一", "台詞二"],
+    );
+    let (mut machine, mut host) = machine_with_pack(BOOT, pack);
+    machine
+        .step(&mut host, InputFrame::default(), 100_000)
+        .expect("the boot script runs");
+    machine
+        .begin_declared_game_text()
+        .expect("the declared game text starts");
+
+    let speaker_visual_text = |commands: &[Command]| -> String {
+        commands
+            .iter()
+            .rev()
+            .find_map(|command| match command {
+                Command::PutVisual { id, node } if *id == SPEAKER_VISUAL_ID => match &node.visual {
+                    Visual::Text(run) => Some(run.text.clone()),
+                    Visual::Sprite(_) => None,
+                },
+                _ => None,
+            })
+            .expect("the speaker visual layer is submitted")
+    };
+
+    // Speaker 0 resolves to descriptor 10/11[0] = "？？？", not descriptor 2/3[0] = "black".
+    let before = host.commands.len();
+    machine
+        .step(&mut host, InputFrame::default(), 100)
+        .expect("the first speaker line displays");
+    let line0 = machine.message().expect("first displayed line");
+    assert_eq!(line0.character, Some(0));
+    assert_eq!(line0.character_name.as_deref(), Some("？？？"));
+    assert_eq!(speaker_visual_text(&host.commands[before..]), "？？？");
+
+    // Speaker 1 resolves to descriptor 10/11[1] = "日本史教師", not descriptor 2/3[1] = "warning".
+    let before = host.commands.len();
+    machine
+        .step(
+            &mut host,
+            InputFrame {
+                buttons_pressed: buttons::ENTER,
+                ..Default::default()
+            },
+            100,
+        )
+        .expect("confirming advances to the second speaker line");
+    let line1 = machine.message().expect("second displayed line");
+    assert_eq!(line1.character, Some(1));
+    assert_eq!(line1.character_name.as_deref(), Some("日本史教師"));
+    assert_eq!(speaker_visual_text(&host.commands[before..]), "日本史教師");
+}
+
+/// Negative regression: a `0x1D` speaker index that is in bounds of descriptor
+/// 2/3 (3 entries) but outside descriptor 10/11 (2 entries) must fail by name
+/// citing `SATD-bishop-game-scene` and `descriptor 10/11`.
+#[test]
+fn bishop_speaker_outside_descriptor_10_11_fails_by_name() {
+    let mut code = marker(0);
+    let scene = code.len();
+    code.extend(marker(1));
+    code.extend(message_line_with_speaker(0, 2));
+    let labels = [("boot", 0x00), ("scene", scene as u32)];
+    let pack = build_program_with_messages(
+        b"3.3",
+        &code,
+        &labels,
+        &["black", "warning", "title"],
+        &[],
+        &["？？？", "日本史教師"],
+        &["唯一の台詞"],
+    );
+    let (mut machine, mut host) = machine_with_pack(BOOT, pack);
+    machine
+        .step(&mut host, InputFrame::default(), 100_000)
+        .expect("the boot script runs");
+    machine
+        .begin_declared_game_text()
+        .expect("the declared game text starts");
+    let error = machine
+        .step(&mut host, InputFrame::default(), 100)
+        .expect_err("speaker 2 is outside the two-entry descriptor 10/11 table");
+    let text = format!("{error:#}");
+    assert!(
+        text.contains("0x1d speaker name 2 is outside the 2-entry descriptor 10/11 table"),
+        "{text}"
+    );
+    assert!(text.contains("descriptor 10/11"), "{text}");
     assert!(text.contains("SATD-bishop-game-scene"), "{text}");
 }
 
@@ -6023,8 +6449,9 @@ fn execution_arc_program() -> Vec<u8> {
         b"3.3",
         &code,
         &labels,
-        &["title", "ナナコ"],
+        &["title"],
         &["#day", "#time"],
+        &["？？？", "ナナコ"],
         &["最初の行です。", "二番目の行です。"],
     )
 }
@@ -6863,9 +7290,10 @@ fn select_program() -> Vec<u8> {
     let mut pack = build_program_with_messages(
         b"3.3",
         &code,
-        &[("boot", 0), ("done", done)],
+        &[("boot", 0), ("done", done as u32)],
         &[],
         &["#day", "#time", "#result", "#select_value", "#select_type"],
+        &[],
         &["option A", "option B"],
     );
     // The header alias table: offset 0xA8 (@0x20), one entry (@0x28).
@@ -7011,6 +7439,298 @@ fn line_digest(text: &str) -> u64 {
         hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
     }
     hash
+}
+
+/// The select fixture whose program ends on a marker right after the pick, so
+/// the declared `#select_value`/`#result` write-back is observable before a
+/// story arm overwrites `#result`. The container carries the retail alias
+/// entry (`1000 → kinds 0x0103, slot 4`).
+fn select_cells_program() -> Vec<u8> {
+    let mut code = marker(0);
+    code.extend(mov18(4, 1, 0, (-2i32) as u32));
+    code.extend(mov18(4, 2, 0, 1));
+    code.extend(select_option(0, 1, 0));
+    code.extend(mov18(4, 1, 0, (-2i32) as u32));
+    code.extend(mov18(4, 2, 0, 2));
+    code.extend(select_option(1, 2, 1));
+    code.extend(select_end());
+    let done = code.len();
+    code.extend(marker(1));
+    let mut pack = build_program_with_messages(
+        b"3.3",
+        &code,
+        &[("boot", 0), ("done", done as u32)],
+        &[],
+        &["#day", "#time", "#result", "#select_value", "#select_type"],
+        &[],
+        &["選択肢A", "選択肢B"],
+    );
+    pack[0x28..0x2C].copy_from_slice(&1u32.to_le_bytes());
+    pack[0xA8..0xAA].copy_from_slice(&1000u16.to_le_bytes());
+    pack[0xAA..0xAC].copy_from_slice(&0x0103u16.to_le_bytes());
+    pack[0xAC..0xB0].copy_from_slice(&4u32.to_le_bytes());
+    pack
+}
+
+/// Anchor (07.4): the pick writes the engine's alias cell (`#select_type`,
+/// variable 4) and the declared adapter cells `#select_value` (the picked
+/// value) and `#result` (the picked row's zero-based index), all in the
+/// machine's script-variable store (`SATD-bishop-select-family`).
+#[test]
+fn bishop_select_menu_writes_select_value_and_result() {
+    let pack = select_cells_program();
+    let (mut machine, mut host) = machine_with_pack(BOOT, pack.clone());
+    machine
+        .step(&mut host, InputFrame::default(), 100_000)
+        .expect("the boot script runs");
+    machine
+        .begin_game_execution()
+        .expect("the Game-scene execution policy starts after boot");
+    machine
+        .step(&mut host, InputFrame::default(), 1_000)
+        .expect("the menu waits");
+    assert!(machine.choice_wait());
+    machine
+        .step(
+            &mut host,
+            InputFrame {
+                buttons_pressed: buttons::ENTER,
+                ..Default::default()
+            },
+            1_000,
+        )
+        .expect("the first pick executes");
+    assert_eq!(
+        machine.script_variable(3),
+        Some(ScriptValue::Integer(1)),
+        "#select_value carries the picked value"
+    );
+    assert_eq!(
+        machine.script_variable(2),
+        Some(ScriptValue::Integer(0)),
+        "#result carries the zero-based picked row"
+    );
+    assert_eq!(
+        machine.script_variable(4),
+        Some(ScriptValue::Integer(1)),
+        "#select_type keeps the engine alias path"
+    );
+    let notes = machine.execution_notes().join("\n");
+    assert!(
+        notes.contains("declared write-back #select_value = 1, #result = 0"),
+        "{notes}"
+    );
+
+    // The second row: DOWN then confirm writes value 2 and row index 1.
+    let (mut machine, mut host) = machine_with_pack(BOOT, pack);
+    machine
+        .step(&mut host, InputFrame::default(), 100_000)
+        .expect("the boot script runs");
+    machine
+        .begin_game_execution()
+        .expect("the Game-scene execution policy starts after boot");
+    machine
+        .step(&mut host, InputFrame::default(), 1_000)
+        .expect("the menu waits");
+    machine
+        .step(
+            &mut host,
+            InputFrame {
+                buttons_pressed: buttons::DOWN,
+                ..Default::default()
+            },
+            1_000,
+        )
+        .expect("the direction moves the cursor");
+    machine
+        .step(
+            &mut host,
+            InputFrame {
+                buttons_pressed: buttons::ENTER,
+                ..Default::default()
+            },
+            1_000,
+        )
+        .expect("the second pick executes");
+    assert_eq!(machine.script_variable(3), Some(ScriptValue::Integer(2)));
+    assert_eq!(machine.script_variable(2), Some(ScriptValue::Integer(1)));
+    assert_eq!(machine.script_variable(4), Some(ScriptValue::Integer(2)));
+}
+
+/// Three `0x1d` lines (the middle one with a speaker) followed by a marker:
+/// the text/UI fixture for the backlog, the auto/skip toggles and the wheel.
+fn text_ui_pack() -> Vec<u8> {
+    let mut code = marker(0);
+    code.extend(message_line(0));
+    code.extend(message_line_with_speaker(1, 0));
+    code.extend(message_line(2));
+    let done = code.len();
+    code.extend(marker(1));
+    build_program_with_messages(
+        b"3.3",
+        &code,
+        &[("boot", 0), ("done", done as u32)],
+        &[],
+        &[],
+        &["ナナ"],
+        &["一行目", "二行目", "三行目"],
+    )
+}
+
+fn press(machine: &mut Machine, host: &mut FixtureHost, button: u64) {
+    machine
+        .step(
+            host,
+            InputFrame {
+                buttons_pressed: button,
+                ..Default::default()
+            },
+            100_000,
+        )
+        .expect("the UI input tick runs");
+}
+
+/// Anchor (07.4): the six-unit text/input consumption path. The message
+/// window publishes every line and a separate speaker layer, the backlog opens
+/// on TAB/wheel and pages on PAGE_UP/DOWN, auto advances on the owner clock,
+/// skip advances on the next tick, and the status layer names the modes.
+#[test]
+fn bishop_text_ui_consumes_backlog_auto_and_skip() {
+    let (mut machine, mut host) = machine_with_pack(BOOT, text_ui_pack());
+    machine
+        .step(&mut host, InputFrame::default(), 100_000)
+        .expect("the boot script runs");
+    machine
+        .begin_game_execution()
+        .expect("the Game-scene execution policy starts after boot");
+    machine
+        .step(&mut host, InputFrame::default(), 1_000)
+        .expect("the first line displays");
+    assert!(machine.message_wait());
+    assert_eq!(machine.history().len(), 1);
+    assert!(host.commands.iter().any(|command| matches!(
+        command,
+        Command::PutVisual { id, .. } if *id == MESSAGE_VISUAL_ID
+    )));
+    assert!(
+        !host.commands.iter().any(|command| matches!(
+            command,
+            Command::PutVisual { id, .. } if *id == SPEAKER_VISUAL_ID
+        )),
+        "a speaker-less line draws no name layer"
+    );
+
+    // The second line carries a speaker name on its own layer.
+    press(&mut machine, &mut host, buttons::ENTER);
+    assert_eq!(machine.history().len(), 2);
+    let speaker = host
+        .commands
+        .iter()
+        .rev()
+        .find_map(|command| match command {
+            Command::PutVisual { id, node } if *id == SPEAKER_VISUAL_ID => match &node.visual {
+                Visual::Text(run) => Some(run.text.clone()),
+                Visual::Sprite(_) => None,
+            },
+            _ => None,
+        })
+        .expect("the speaker layer is drawn");
+    assert_eq!(speaker, "ナナ");
+
+    // TAB opens the backlog page; PAGE_UP and WHEEL_DOWN page it; ESC closes.
+    press(&mut machine, &mut host, buttons::TAB);
+    assert!(machine.backlog_open());
+    let backlog = host
+        .commands
+        .iter()
+        .rev()
+        .find_map(|command| match command {
+            Command::PutVisual { id, node } if *id == BACKLOG_VISUAL_ID => match &node.visual {
+                Visual::Text(run) => Some(run.text.clone()),
+                Visual::Sprite(_) => None,
+            },
+            _ => None,
+        })
+        .expect("the backlog page is drawn");
+    assert!(backlog.contains("一行目"), "{backlog}");
+    assert!(backlog.contains("二行目"), "{backlog}");
+    assert!(backlog.contains("ナナ：二行目"), "{backlog}");
+    press(&mut machine, &mut host, buttons::PAGE_UP);
+    assert!(machine.backlog_open(), "paging keeps the page open");
+    press(&mut machine, &mut host, buttons::WHEEL_DOWN);
+    assert!(machine.backlog_open());
+    let before = host.commands.len();
+    press(&mut machine, &mut host, buttons::ESCAPE);
+    assert!(!machine.backlog_open());
+    assert!(
+        host.commands[before..].iter().any(|command| matches!(
+            command,
+            Command::RemoveVisual { id } if *id == BACKLOG_VISUAL_ID
+        )),
+        "ESC removes the backlog layer"
+    );
+
+    // The third line has no speaker: the previous name is removed.
+    press(&mut machine, &mut host, buttons::ENTER);
+    assert_eq!(machine.history().len(), 3);
+    assert!(
+        host.commands.iter().rev().any(|command| matches!(
+            command,
+            Command::RemoveVisual { id } if *id == SPEAKER_VISUAL_ID
+        )),
+        "a speaker-less line removes the previous name"
+    );
+
+    // KEY_A toggles auto and the status layer names it; the next line advances
+    // on the owner clock after AUTO_ADVANCE_MS.
+    press(&mut machine, &mut host, buttons::KEY_A);
+    assert!(machine.auto_advance());
+    assert!(host.commands.iter().rev().any(|command| matches!(
+        command,
+        Command::PutVisual { id, .. } if *id == AUTO_STATUS_VISUAL_ID
+    )));
+    host.now += crysirror_bishop::vm::AUTO_ADVANCE_MS + 1;
+    machine
+        .step(&mut host, InputFrame::default(), 100_000)
+        .expect("auto advances the waiting line");
+    assert!(!machine.message_wait(), "auto advanced past the last line");
+
+    // Skip mode advances on the next tick without waiting for the clock.
+    let (mut machine, mut host) = machine_with_pack(BOOT, text_ui_pack());
+    machine
+        .step(&mut host, InputFrame::default(), 100_000)
+        .expect("the boot script runs");
+    machine
+        .begin_game_execution()
+        .expect("the Game-scene execution policy starts after boot");
+    machine
+        .step(&mut host, InputFrame::default(), 1_000)
+        .expect("the first line displays");
+    press(&mut machine, &mut host, buttons::CTRL);
+    assert!(machine.skip_mode());
+    assert_eq!(
+        machine.history().len(),
+        2,
+        "the skip toggle advances the waiting line on the same tick"
+    );
+    machine
+        .step(&mut host, InputFrame::default(), 100_000)
+        .expect("skip advances the waiting line");
+    assert_eq!(machine.history().len(), 3, "skip displayed the next line");
+
+    // A wheel-up with a history opens the backlog without a key press.
+    let (mut machine, mut host) = machine_with_pack(BOOT, text_ui_pack());
+    machine
+        .step(&mut host, InputFrame::default(), 100_000)
+        .expect("the boot script runs");
+    machine
+        .begin_game_execution()
+        .expect("the Game-scene execution policy starts after boot");
+    machine
+        .step(&mut host, InputFrame::default(), 1_000)
+        .expect("the first line displays");
+    press(&mut machine, &mut host, buttons::WHEEL_UP);
+    assert!(machine.backlog_open(), "wheel-up opens the backlog");
 }
 
 /// Read-only retail evidence for the 02.10.9 arc: `BISHOP_CENSUS_GAME` names
@@ -7707,8 +8427,10 @@ fn bishop_bsxx_retail_probe_title_path_reaches_the_first_message() {
 /// then two `0x12` stages and `0x2c`. Each confirm clears the wait (handler
 /// 0x44A825 → host command 3, 0x40F428) and the next instruction executes in
 /// the same tick, so exactly one new line appears per confirm; the run then
-/// crosses the recorded no-ops and the frame waits to the next line at 0x37ca4
-/// (pool entry 9) (`SATD-bishop-game-scene`).
+/// crosses the audio command (a visible miss on this fixture: no audio volume
+/// is declared, so it records and advances) and the frame waits to the next
+/// line at 0x37ca4 (pool entry 9) (`SATD-bishop-game-scene`,
+/// `SATD-bishop-audio`).
 #[test]
 fn bishop_bsxx_message_advance_walks_the_measured_run() {
     let Some(root) = retail_game_root() else {
@@ -7783,8 +8505,9 @@ fn bishop_bsxx_message_advance_walks_the_measured_run() {
         assert_eq!(drawn, 1, "one confirm publishes exactly one line");
     }
 
-    // The run leaves the message family: two `0x12` stages, the recorded `0x2c`
-    // no-op and the frame waits carry the flow to the next line at 0x37ca4.
+    // The run leaves the message family: two `0x12` stages, the `0x2c` BGM
+    // command (a recorded miss on this fixture, which declares no audio
+    // volume) and the frame waits carry the flow to the next line at 0x37ca4.
     let mut frames = 0usize;
     while machine.message().map(|line| line.pc) != Some(0x37ca4) {
         let input = if machine.message_wait() {
@@ -8380,7 +9103,6 @@ fn bishop_rewritten_save_round_trip_restores_variables_and_position() {
 /// title layers; the scene becomes Game with the saved state.
 #[test]
 fn bishop_title_load_item_lists_and_loads_the_first_slot() {
-    assert_eq!(MENU[1].status, ItemStatus::Implemented);
     let pack = save_anchor_pack();
     let saves = Arc::new(Mutex::new(BTreeMap::new()));
     let assets = save_assets(pack);
@@ -8648,4 +9370,463 @@ fn bishop_rewritten_save_script_binding_maps_to_store() {
     );
     assert!(error.contains("slot argument is table"), "{error}");
     assert!(error.contains("SATD-bishop-save"), "{error}");
+}
+
+// ---- in-game save entry and playable Game arc (07.2/07.3) ------------------
+
+/// A synthetic program whose `main` loops a timer and a frame wait, so a
+/// session left in Game has a live state a quick save can capture and a hot
+/// load can replace: `prologue` writes `#time = 0` and jumps to `main`, which
+/// steps `#time`, stages the `0x27(0, 5)` operand pair and waits.
+fn in_game_save_pack() -> Vec<u8> {
+    let mut code = marker(0);
+    code.extend(operand(0x03, 1));
+    let title = code.len();
+    code.extend(marker(1));
+    code.extend(mov18(4, 1, 1, 0));
+    code.push(0x37);
+    let prologue = code.len();
+    code.extend(marker(2));
+    code.extend(mov18(3, 1, 0, 0)); // #time = 0
+    code.extend(operand(0x03, 3)); // goto main
+    let main = code.len();
+    code.extend(marker(3));
+    code.extend(unary12(0x1B, 3, 1, 1)); // #time += 1
+    code.extend(mov18(4, 1, 0, 0)); // arg1 = 0
+    code.extend(mov18(4, 2, 0, 5)); // arg2 = 5 frames
+    code.push(0x27);
+    code.extend(operand(0x03, 3)); // goto main
+    let labels = [
+        ("boot", 0x00),
+        ("title", title as u32),
+        ("prologue", prologue as u32),
+        ("main", main as u32),
+    ];
+    build_program_with_tables(
+        b"3.3",
+        &code,
+        &labels,
+        &["title"],
+        &["#day", "#time"],
+    )
+}
+
+/// Anchor (07.2): the Game scene has an in-game save/load entry. `F5` commits
+/// slot 0 through the script's own helper and the rewritten store without
+/// advancing the script; a fresh session in Game starts from its own state and
+/// `F9` replaces it with the saved one. Neither key reaches the script.
+#[test]
+fn bishop_in_game_save_keys_round_trip_the_session() {
+    let pack = in_game_save_pack();
+    let saves = Arc::new(Mutex::new(BTreeMap::new()));
+    let assets = save_assets(pack);
+    let mut host = FixtureHost::new_with_saves(&assets, saves.clone());
+    let mut vm = BishopVm::new(CLIENT, config()).expect("the synthetic config validates");
+    boot_to_title(&mut vm, &mut host);
+    vm.step(
+        &mut host,
+        InputFrame {
+            buttons_pressed: buttons::ENTER,
+            ..Default::default()
+        },
+        100,
+    )
+    .expect("开始 enters the game");
+    vm.step(&mut host, InputFrame::default(), 100_000)
+        .expect("prologue/main reach the 0x27 wait");
+    assert_eq!(vm.scenes().scene(), &Scene::Game);
+    assert_eq!(
+        vm.machine().script_variable(1),
+        Some(ScriptValue::Integer(1)),
+        "the first main pass stepped #time"
+    );
+
+    // Three more passes: the tick keeps the timer live.
+    for _ in 0..3 {
+        host.now += 1_000;
+        vm.step(&mut host, InputFrame::default(), 100_000)
+            .expect("main keeps advancing");
+    }
+    let saved_time = vm.machine().script_variable(1);
+    assert_eq!(saved_time, Some(ScriptValue::Integer(4)));
+    let pc = vm.machine().pc();
+    vm.step(
+        &mut host,
+        InputFrame {
+            buttons_pressed: IN_GAME_SAVE_KEY,
+            ..Default::default()
+        },
+        100,
+    )
+    .expect("F5 commits the slot");
+    assert_eq!(vm.scenes().scene(), &Scene::Game);
+    assert_eq!(vm.machine().pc(), pc, "the save frame does not advance the script");
+    assert!(
+        saves.lock().unwrap().contains_key("bishop/rewrite/no000"),
+        "the in-game save wrote the adapter slot, not a native save/no### file"
+    );
+
+    // A second session enters Game from scratch and hot-loads the slot.
+    let mut host2 = FixtureHost::new_with_saves(&assets, saves.clone());
+    let mut vm2 = BishopVm::new(CLIENT, config()).expect("the synthetic config validates");
+    boot_to_title(&mut vm2, &mut host2);
+    vm2.step(
+        &mut host2,
+        InputFrame {
+            buttons_pressed: buttons::ENTER,
+            ..Default::default()
+        },
+        100,
+    )
+    .expect("开始 enters the game");
+    vm2.step(&mut host2, InputFrame::default(), 100_000)
+        .expect("prologue/main reach the 0x27 wait");
+    assert_eq!(
+        vm2.machine().script_variable(1),
+        Some(ScriptValue::Integer(1)),
+        "the fresh session starts from its own prologue"
+    );
+    vm2.step(
+        &mut host2,
+        InputFrame {
+            buttons_pressed: IN_GAME_LOAD_KEY,
+            ..Default::default()
+        },
+        100,
+    )
+    .expect("F9 loads the slot in Game");
+    assert_eq!(vm2.scenes().scene(), &Scene::Game);
+    assert_eq!(vm2.machine().script_variable(1), saved_time);
+    assert_eq!(vm2.machine().pc(), pc);
+    assert!(vm2.last_error().is_none(), "{:?}", vm2.last_error());
+
+    // A truncated/corrupt slot is refused in-game and leaves the loaded
+    // session live: the load validates the envelope before any state changes.
+    let mut truncated = saves
+        .lock()
+        .unwrap()
+        .get("bishop/rewrite/no000")
+        .cloned()
+        .expect("the slot exists");
+    truncated.truncate(10);
+    saves
+        .lock()
+        .unwrap()
+        .insert("bishop/rewrite/no000".to_owned(), truncated);
+    vm2.step(
+        &mut host2,
+        InputFrame {
+            buttons_pressed: IN_GAME_LOAD_KEY,
+            ..Default::default()
+        },
+        100,
+    )
+    .expect("a corrupt in-game load keeps the session alive");
+    assert_eq!(vm2.scenes().scene(), &Scene::Game);
+    assert_eq!(vm2.machine().script_variable(1), saved_time);
+    assert_eq!(vm2.machine().pc(), pc);
+    let error = vm2
+        .last_error()
+        .expect("the corrupt slot is a visible named diagnostic")
+        .to_owned();
+    assert!(error.contains("envelope"), "{error}");
+    assert!(error.contains("SATD-bishop-save"), "{error}");
+}
+
+/// A synthetic playable arc: `main` displays a line, steps the timer, compares
+/// it and calls `morning` on the first pass; `morning` displays two more lines
+/// and returns into the loop. Every opcode on the path is a Game-scene
+/// operator (0x1d, 0x1b, 0x11, 0x06, 0x09, 0x0a, 0x03) and no label is
+/// re-entered through a fresh entry, so a multi-scene advance must not stop.
+fn playable_arc_pack() -> Vec<u8> {
+    let mut code = marker(0);
+    code.extend(operand(0x03, 1));
+    let title = code.len();
+    code.extend(marker(1));
+    code.extend(mov18(4, 1, 1, 0));
+    code.push(0x37);
+    let prologue = code.len();
+    code.extend(marker(2));
+    code.extend(mov18(3, 0, 0, 1)); // #day = 1
+    code.extend(mov18(3, 1, 0, 0)); // #time = 0
+    code.extend(operand(0x03, 3)); // goto main
+    let main = code.len();
+    code.extend(marker(3));
+    code.extend(message_line(0));
+    code.extend(unary12(0x1B, 3, 1, 1)); // #time += 1
+    code.extend(compare18(0x11, 1, 1)); // #time == 1
+    let branch = code.len();
+    code.extend([0x06, 0, 0, 0, 0]); // false jump over the call
+    code.extend(operand(0x09, 4)); // call morning
+    let skip = code.len();
+    code.extend(operand(0x03, 3)); // goto main
+    let morning = code.len();
+    code.extend(marker(4));
+    code.extend(message_line(1));
+    code.extend(message_line_with_speaker(2, 1));
+    code.push(0x0A);
+    code[branch + 1..branch + 5].copy_from_slice(&(skip as u32).to_le_bytes());
+    let labels = [
+        ("boot", 0x00),
+        ("title", title as u32),
+        ("prologue", prologue as u32),
+        ("main", main as u32),
+        ("morning", morning as u32),
+    ];
+    build_program_with_messages(
+        b"3.3",
+        &code,
+        &labels,
+        &["title"],
+        &["#day", "#time"],
+        &["？？？", "ナナコ"],
+        &["最初の行です。", "二番目の行です。", "三番目の行です。"],
+    )
+}
+
+/// Anchor (07.3): advancing Game scenes across the playable BSXScript 3.3
+/// opcodes and the script-variable store never yields the `Blocked` stop. The
+/// flow crosses `main` -> `morning` -> `main`, the timer and the comparison
+/// run, the three lines reach the text surface, and the scene stays `Game`
+/// with no recorded failure.
+#[test]
+fn bishop_game_scenes_advance_without_a_blocked_stop() {
+    let pack = playable_arc_pack();
+    let assets = save_assets(pack);
+    let mut host = FixtureHost::new(&assets);
+    let mut vm = BishopVm::new(CLIENT, config()).expect("the synthetic config validates");
+    boot_to_title(&mut vm, &mut host);
+    vm.step(
+        &mut host,
+        InputFrame {
+            buttons_pressed: buttons::ENTER,
+            ..Default::default()
+        },
+        100,
+    )
+    .expect("开始 enters the Game scene");
+    // The declared text start sits on `main`'s first 0x1d; the tick that
+    // opens it also displays the line.
+    assert_eq!(vm.scenes().scene(), &Scene::Game);
+    let mut messages = Vec::new();
+    let mut last_pc = None;
+    let mut labels = BTreeSet::new();
+    for _ in 0..40 {
+        if vm
+            .machine()
+            .script_variable(1)
+            .is_some_and(|value| matches!(value, ScriptValue::Integer(n) if n >= 2))
+            && messages.len() >= 3
+        {
+            break;
+        }
+        let input = if vm.machine().message_wait() {
+            InputFrame {
+                buttons_pressed: buttons::ENTER,
+                ..Default::default()
+            }
+        } else {
+            InputFrame::default()
+        };
+        vm.step(&mut host, input, 100)
+            .expect("the Game tick runs; a stop would become Blocked instead");
+        host.now += 16;
+        if let Some(label) = vm.machine().current_label() {
+            labels.insert(label);
+        }
+        if let Some(line) = vm.machine().message() {
+            if last_pc != Some(line.pc) {
+                last_pc = Some(line.pc);
+                messages.push((line.index, line.text.clone()));
+            }
+        }
+        assert_eq!(
+            vm.scenes().scene(),
+            &Scene::Game,
+            "a routine playable opcode must not become a Blocked stop"
+        );
+    }
+    let program = vm.machine().program().expect("the program is loaded");
+    let main = program.label_named("main").expect("main").id;
+    let morning = program.label_named("morning").expect("morning").id;
+    assert!(
+        labels.contains(&main) && labels.contains(&morning),
+        "the flow crossed both labels: {labels:?}"
+    );
+    assert!(
+        messages.iter().any(|(index, _)| *index == 0)
+            && messages.iter().any(|(index, _)| *index == 1)
+            && messages.iter().any(|(index, _)| *index == 2),
+        "the three playable lines reached the text surface: {messages:?}"
+    );
+    let notes = vm.machine().execution_notes();
+    assert!(
+        notes.iter().any(|note| note.contains("timer advance")),
+        "the 0x1b step ran under the Game policy: {notes:?}"
+    );
+    assert!(
+        notes.iter().any(|note| note.contains("comparison 0x11")),
+        "the comparison ran under the Game policy: {notes:?}"
+    );
+    assert!(vm.last_error().is_none(), "{:?}", vm.last_error());
+}
+
+/// Anchor (07.4): the Game→Title route. A right-click in the Game scene clears
+/// the game text layers, re-enters the script's own `title` body to its
+/// measured handoff and restores the interactive menu; 开始 then starts the
+/// game again from the new handoff.
+#[test]
+fn bishop_game_returns_to_title_and_restarts() {
+    let pack = save_anchor_pack();
+    let assets = save_assets(pack);
+    let mut host = FixtureHost::new(&assets);
+    let mut vm = BishopVm::new(CLIENT, config()).expect("the synthetic config validates");
+    boot_to_title(&mut vm, &mut host);
+    start_game_to_wait(&mut vm, &mut host);
+
+    let yielded = vm
+        .step(
+            &mut host,
+            InputFrame {
+                buttons_pressed: IN_GAME_MENU_KEY,
+                ..Default::default()
+            },
+            100,
+        )
+        .expect("the in-game menu returns to Title");
+    assert_eq!(yielded, VmYield::WaitUntil(host.now + 16));
+    assert_eq!(vm.scenes().scene(), &Scene::Title);
+    assert!(
+        vm.machine().suspended(),
+        "the title body reached its own 0x37 handoff"
+    );
+    assert!(
+        vm.scenes()
+            .diagnostics()
+            .iter()
+            .any(|note| note.contains("returned to Title")),
+        "{:?}",
+        vm.scenes().diagnostics()
+    );
+
+    // The menu is interactive again: its own tick re-prepares the layers and
+    // 开始 starts the game from the new handoff.
+    vm.step(&mut host, InputFrame::default(), 100)
+        .expect("the title menu prepares");
+    vm.step(
+        &mut host,
+        InputFrame {
+            buttons_pressed: buttons::ENTER,
+            ..Default::default()
+        },
+        100,
+    )
+    .expect("开始 starts the game again");
+    assert_eq!(vm.scenes().scene(), &Scene::Game);
+    vm.step(&mut host, InputFrame::default(), 100_000)
+        .expect("the game flow resumes");
+    assert_eq!(vm.scenes().scene(), &Scene::Game);
+    assert!(vm.last_error().is_none(), "{:?}", vm.last_error());
+}
+
+/// Anchor (07.4): 开场 enters the script's own `opening` label instead of a
+/// named dead item; the entry handoff's `op` movie skip stays the movie's
+/// named absence.
+#[test]
+fn bishop_title_opening_enters_the_opening_label() {
+    let labels = [
+        ("boot", 0x00),
+        ("title", 0x0a),
+        ("opening", 0x22),
+        ("prologue", 0x3f),
+        ("staffroll", 0x44),
+        ("map_main", 0x5c),
+        ("eyecatch_l00", 0x8b),
+    ];
+    let names = ["title", "op", "staffroll", "custom map", "is animeted #result , 1"];
+    let pack = build_program_with_tables(b"3.3", &entry_bodies_program(), &labels, &names, &[]);
+    let assets = vec![
+        (
+            BOOT_ARCHIVE,
+            build_bsa(&[(BOOT_SCRIPT, BOOT.as_bytes())]),
+        ),
+        (SCRIPT_PACK, pack),
+        (GRAPHICS_ARCHIVE, graphics_bsa()),
+    ];
+    let mut host = FixtureHost::new(&assets);
+    let mut vm = BishopVm::new(CLIENT, config()).expect("the synthetic config validates");
+    boot_to_title(&mut vm, &mut host);
+    for _ in 0..4 {
+        vm.step(
+            &mut host,
+            InputFrame {
+                buttons_pressed: buttons::DOWN,
+                ..Default::default()
+            },
+            100,
+        )
+        .expect("down moves to 开场");
+    }
+    assert_eq!(vm.scenes().menu().cursor(), 4);
+    vm.step(
+        &mut host,
+        InputFrame {
+            buttons_pressed: buttons::ENTER,
+            ..Default::default()
+        },
+        100,
+    )
+    .expect("开场 enters the opening label");
+    assert_eq!(vm.scenes().scene(), &Scene::Game);
+    assert_eq!(vm.machine().pc(), 0x22, "the opening label's marker");
+    assert!(vm.machine().game_execution());
+    assert!(
+        vm.scenes()
+            .diagnostics()
+            .iter()
+            .any(|note| note.contains("开场") && note.contains("opening")),
+        "{:?}",
+        vm.scenes().diagnostics()
+    );
+}
+
+/// Anchor (07.4): 退出 halts the session cleanly — the scene manager moves to
+/// `Quit`, the adapter reports `Halted` and every later step stays halted.
+#[test]
+fn bishop_title_quit_halts_the_session() {
+    let pack = save_anchor_pack();
+    let assets = save_assets(pack);
+    let mut host = FixtureHost::new(&assets);
+    let mut vm = BishopVm::new(CLIENT, config()).expect("the synthetic config validates");
+    boot_to_title(&mut vm, &mut host);
+    for _ in 0..5 {
+        vm.step(
+            &mut host,
+            InputFrame {
+                buttons_pressed: buttons::DOWN,
+                ..Default::default()
+            },
+            100,
+        )
+        .expect("down moves to 退出");
+    }
+    assert_eq!(vm.scenes().menu().cursor(), 5);
+    assert_eq!(
+        vm.step(
+            &mut host,
+            InputFrame {
+                buttons_pressed: buttons::ENTER,
+                ..Default::default()
+            },
+            100,
+        )
+        .expect("退出 confirms"),
+        VmYield::Halted
+    );
+    assert_eq!(vm.scenes().scene(), &Scene::Quit);
+    assert_eq!(
+        vm.step(&mut host, InputFrame::default(), 100)
+            .expect("a quit session stays halted"),
+        VmYield::Halted
+    );
 }

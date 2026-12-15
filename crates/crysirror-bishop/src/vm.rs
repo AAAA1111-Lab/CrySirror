@@ -170,11 +170,11 @@
 //! label and the `title`/`opening` entries by their exact names through
 //! [`Machine::entry`]/[`Machine::enter`].
 //!
-//! ## Compact command mapping (`0x1E`/`0x27`/`0x35`, declared)
+//! ## Compact command mapping (`0x1E`/`0x27`/`0x35`/`0x2C`–`0x31`, declared)
 //!
 //! The command table is recovered only at the opcode→vtable level
 //! (dispatch 0x40F4E0 with the byte index 0x40F570, design §02.10.9.6), so the
-//! three wired commands run under a **declared mapping** — an adapter decision
+//! wired commands run under a **declared mapping** — an adapter decision
 //! labelled as such, pinned by tests, never presented as an observed engine
 //! effect. What the sample does fix:
 //!
@@ -199,6 +199,51 @@
 //! screen — the machine exposes the per-frame samples ([`EyecatchPlayback`]),
 //! and no `Command` visual is fabricated (the shared `Visual` enum has no
 //! solid/alpha rectangle). All of it stays under `SATD-bishop-bsx-semantics`.
+//!
+//! ### Game-scene background (`0x1E` `bg*` objects, executed)
+//!
+//! `bsxx.cfg` carries the background rows `bg signature = bg0[0-3][0-9]{3}a[a-z]`
+//! and `sfx bg = (bg[0-9]{5})a([a-z]),$1b$2`; the retail sample measures 65
+//! `bg*` names staged by `0x1e` (`bg04001ab` in `L07_001`, `bg01001ab` and
+//! `bg01001bb` in `L02_000`, …), all of shape `bg<5 digits><a|b><letter>`,
+//! and the `Graphics.bsa` index carries 98 `bg/bg*.bsg` entries covering all
+//! 65. Under the Game-scene policy a `bg*` object's `bg/<name>.bsg` entry
+//! (or the `sfx bg` substitute) is decoded from the volume's capability
+//! stream with [`crate::image::decode_background`] (flat `BSS-Graphics` or
+//! `BSS-Composition` layers) and drawn through
+//! `HostServices::publish_image_resource` + the shared `Visual::Sprite`
+//! surface at z [`BACKGROUND_Z`], below every text layer. Before the script
+//! stages its first `bg*` object the Game scene draws the copy's own first
+//! `bg/*.bsg` entry (else `system/title/title_base.bsg`) so a play frame is
+//! never black text on an empty canvas; the swap rule is the config's own
+//! signature, a declared reading of `SATD-bishop-game-scene`.
+//!
+//! ### Audio family (`0x2C`–`0x31`, executed)
+//!
+//! The six audio opcodes are executed in both policies through the shared
+//! audio commands ([`crate::audio`], 07.1). The argument layout is measured on
+//! every site; the handler shape fixes the family and its fade argument:
+//!
+//! | Opcode | Sites | Staged argument | Handler evidence |
+//! | --- | ---: | --- | --- |
+//! | `0x2C` BGM play | 452 | `arg2` = BGM name (all sites `bgmNN`), `arg1` = 5 | 0x40ED6F resolves the name (0x403EA0), logs the UTF-16 `BGM : %s` at 0x5749AC, stores the name id at `scene+0x6C74` and scales `arg1` by 0.1 (0x57E9A8) |
+//! | `0x2D` BGM stop | 213 | `arg1` = 5 (212) or 10 (1) | 0x40EE04 sets `scene+0x6C74 = -1` and scales `arg1` by 0.1 (0x57E9A8) |
+//! | `0x2E` SE play | 811 | `arg1` = SE name (all `seNNNNN`) | 0x40EE4B resolves the name and plays the entry |
+//! | `0x2F` SE stop | 474 | `arg1` = -1 at every site | 0x40EF0A takes the negative path for the whole family |
+//! | `0x30` voice play | 1,432 | `arg1` = voice name (`NN_NNNNN_NNN`) | 0x40EFCE resolves the name and stores the current voice at `scene+0x6C94` |
+//! | `0x31` voice stop | 1,220 | `arg1` = -1 (1,172) or a voice name (48) | 0x40F0A9 takes the negative path for the whole family |
+//!
+//! The declared reading: BGM loops (the native flag is a constant 1) and SE and
+//! voice are one-shot; the channels are BGM 0 / SE 1 / voice 2 (a port
+//! convention, not a native measurement). The native fade ramps have no shared
+//! timed ramp: a BGM stop submits the fade target as one `SetAudioGain 0`
+//! before `StopAudio` only when the channel is live, and every note records the
+//! native fade in tenths. A name that does not resolve to a mounted audio
+//! entry is a visible recorded miss and the flow continues (the shipped
+//! `sesys.bsa` carries four system sounds, while the script's `seNNNNN` names
+//! are not in the copy). `0x32` (a name plus an integer 0) stays a recorded
+//! no-op: its extra argument is not assigned. Everything else stays under
+//! `SATD-bishop-audio`.
 //!
 //! ## Enigma record VM (design §02.10.6; record form from §02.10.5)
 //!
@@ -316,21 +361,30 @@
 //! `SATD-bishop-unit-entries`/`-parameters`/`-input` the rewrite's provisional
 //! entry surface.
 
+use crate::archive::BsaArchive;
+use crate::audio::{
+    AUDIO_CHANNELS, AudioAction, AudioCatalog, AudioRole, audio_command,
+};
 use crate::entry::{EntryHandoff, EntryKind};
-use crate::image::EyecatchTimeline;
+use crate::image::{
+    EyecatchTimeline, background_asset, background_fallback_asset, decode_background,
+    is_background_object,
+};
 use crate::save::{MachineSession, SavedMessage};
 use crate::script::{BsxInstruction, BsxLabel, BsxProgram, MARKER};
 use crate::units::{UNITS, Unit, Units};
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use crysirror_core::{
+    image_processing::RgbaImage,
     path::{Mount, VfsPath},
     service::{
         AssetReader, HostServices, InputFrame, MemoryAssetReader, SIMPLE_TEXT_LAYOUT, buttons,
     },
-    state::{ClientId, Color, Command, Rect, TextRun, Visual, VisualNode},
+    state::{ClientId, Color, Command, Rect, Sprite, TextRun, Visual, VisualNode},
     vm::VmYield,
 };
 use crysirror_lua::{Dialect, Lua, TableRef, Value};
+use crysirror_image::ImageSurface;
 use crysirror_resource::{DecodeContext, FormatRegistry, read_all};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -722,6 +776,29 @@ pub const MESSAGE_VISUAL_ID: u32 = 0x7100;
 /// The shared visual id of the select menu this batch declares (option rows
 /// with a cursor; see [`Machine::exec_select_end`]).
 pub const SELECT_VISUAL_ID: u32 = 0x7101;
+/// The shared visual id of the current line's speaker name (a variant `>= 1`
+/// `0x1d` line carries one).
+pub const SPEAKER_VISUAL_ID: u32 = 0x7102;
+/// The shared visual id of the backlog (message-history) page.
+pub const BACKLOG_VISUAL_ID: u32 = 0x7103;
+/// The shared visual id of the auto/skip mode indicator.
+pub const AUTO_STATUS_VISUAL_ID: u32 = 0x7104;
+/// The shared visual id base of the Game-scene background layers. Layer 0
+/// sits at z [`BACKGROUND_Z`], below the message text (z 0x2000), the speaker
+/// (z 0x2100) and the select menu.
+pub const BACKGROUND_VISUAL_BASE: u32 = 0x7000;
+/// How many sprite layers one Game-scene background may publish.
+pub const BACKGROUND_LAYER_LIMIT: usize = 16;
+/// The image-resource id base the Game-scene background layers publish under.
+const BACKGROUND_IMAGE_ID: u32 = 0x71000;
+/// The background z: below every text layer of the Game scene.
+pub const BACKGROUND_Z: i32 = 0x0100;
+/// Lines one backlog page shows.
+pub const BACKLOG_PAGE_LINES: usize = 8;
+/// Message-history lines the machine keeps (oldest dropped first).
+pub const HISTORY_LIMIT: usize = 512;
+/// How long auto mode leaves one line on screen before advancing it.
+pub const AUTO_ADVANCE_MS: u64 = 1_500;
 /// `0x33 <slot> <value> <message>`: one option of the pending select menu.
 /// The handler (0x44A680) stages the current `arg1`/`arg2` beside the three
 /// operands into a 24-byte record (`0xFFFF 0xFFFF slot arg1 arg2 value
@@ -751,7 +828,7 @@ const RETURN_STACK_LIMIT: usize = 65_536;
 /// `index` is the message-table operand and [`MessageLine::translation_key`] is
 /// the localization key the 09.1e extractor produces
 /// (`bishop:bsxx.dat#msg:<index>`); `character` is the variant `>= 1` speaker
-/// index into the descriptor 2/3 name table. `text` is the decoded UTF-16LE
+/// index into the descriptor 10/11 speaker table. `text` is the decoded UTF-16LE
 /// body of the message pool — the script's own string, never an adapter
 /// caption.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -905,6 +982,27 @@ pub struct Machine {
     /// next instruction, and the machine executes nothing until a confirm,
     /// direction or cancel key arrives (`SATD-bishop-game-scene`).
     message_wait: bool,
+    /// The displayed message history (backlog), oldest first. Bounded by
+    /// [`HISTORY_LIMIT`]; it is adapter UI state, not script state, so a
+    /// schema-1 save does not carry it.
+    history: Vec<MessageLine>,
+    /// True while the backlog page is drawn.
+    backlog_open: bool,
+    /// Lines scrolled back from the newest history entry.
+    backlog_scroll: usize,
+    /// The (end, length) page the backlog layer last drew, for redraw dedupe.
+    backlog_drawn: Option<(usize, usize)>,
+    /// Auto-advance mode (KEY_A): a waiting line advances after
+    /// [`AUTO_ADVANCE_MS`].
+    auto_advance: bool,
+    /// Skip mode (CTRL): a waiting line advances on the next tick.
+    skip: bool,
+    /// Owner time the displayed line reached the screen (auto-advance base).
+    message_shown_ms: u64,
+    /// The auto/skip indicator text the status layer last drew.
+    status_drawn: Option<String>,
+    /// Whether the current line's speaker layer is on screen.
+    speaker_drawn: bool,
     /// The options the `0x33` sites registered for the pending `0x34` menu.
     choices: Vec<ChoiceOption>,
     /// The highlighted option row while [`Machine::choice_wait`] holds.
@@ -938,6 +1036,25 @@ pub struct Machine {
     /// boundary; a request recorded before the session booted is refused there
     /// instead of writing an empty session.
     save_requests: Vec<SaveRequest>,
+    /// The BGM/SE/voice entry index of the mounted audio volumes and its
+    /// visible miss log (07.1, `SATD-bishop-audio`). Empty until the boot tick
+    /// mounts the configured `*.bsa` audio volumes.
+    audio: AudioCatalog,
+    /// Which shared mixer channels the machine last started, in
+    /// [`AudioRole::channel`] order. The guard exists so a native fade-to-stop
+    /// can submit `SetAudioGain` only on a live channel (the shared model
+    /// refuses a gain on an absent voice).
+    audio_live: [bool; AUDIO_CHANNELS],
+    /// The lazily opened `data/Graphics.bsa` capability stream the Game-scene
+    /// background objects (`0x1e` `bg*`) read through. `None` until the first
+    /// background lookup; `graphics_missing` records a host without the volume
+    /// so the lookup is not repeated.
+    graphics: Option<Arc<BsaArchive>>,
+    graphics_missing: bool,
+    /// The Game-scene background object the last `0x1e` staged (`bg04001ab`,
+    /// …) and the number of shared sprite layers it currently draws.
+    background_object: Option<String>,
+    background_layers: usize,
 }
 
 impl Machine {
@@ -978,6 +1095,15 @@ impl Machine {
             suspended: false,
             message: None,
             message_wait: false,
+            history: Vec::new(),
+            backlog_open: false,
+            backlog_scroll: 0,
+            backlog_drawn: None,
+            auto_advance: false,
+            skip: false,
+            message_shown_ms: 0,
+            status_drawn: None,
+            speaker_drawn: false,
             choices: Vec::new(),
             choice_focus: 0,
             choice_wait: false,
@@ -987,6 +1113,12 @@ impl Machine {
             execution_notes: Vec::new(),
             noted_sites: BTreeSet::new(),
             save_requests: Vec::new(),
+            audio: AudioCatalog::default(),
+            audio_live: [false; AUDIO_CHANNELS],
+            graphics: None,
+            graphics_missing: false,
+            background_object: None,
+            background_layers: 0,
         })
     }
 
@@ -1046,6 +1178,18 @@ impl Machine {
     /// until the program writes it.
     pub fn script_variable(&self, id: u32) -> Option<ScriptValue> {
         self.script.variables.get(id as usize).copied().flatten()
+    }
+
+    /// One descriptor 6/7 script variable resolved by its name (`#day`,
+    /// `#museum_cg_rate`, `@museum_state`, …). The table is the loaded
+    /// program's own; an absent name returns `None`.
+    pub fn script_variable_named(&self, name: &str) -> Option<ScriptValue> {
+        let program = self.program.as_deref()?;
+        let id = program
+            .variables()
+            .iter()
+            .position(|entry| entry == name)? as u32;
+        self.script_variable(id)
     }
 
     /// One `0x12` destination argument register (id 1..=4), or `None` until
@@ -1219,6 +1363,18 @@ impl Machine {
         self.text_started = session.text_started;
         self.message = session.message.as_ref().map(SavedMessage::to_line);
         self.message_wait = session.message_wait;
+        // The backlog and the auto/skip modes are adapter UI state the schema
+        // does not carry: the restored line is the history, the modes start
+        // off, and the speaker layer is not on screen until a line redraws it.
+        self.history = self.message.clone().into_iter().collect();
+        self.backlog_open = false;
+        self.backlog_scroll = 0;
+        self.backlog_drawn = None;
+        self.auto_advance = false;
+        self.skip = false;
+        self.status_drawn = None;
+        self.speaker_drawn = false;
+        self.message_shown_ms = 0;
         // A restored session starts at the saved instruction, not at a
         // handoff site or a mid-record continuation the schema does not carry.
         self.halted = false;
@@ -1321,6 +1477,31 @@ impl Machine {
         Some(self.save_requests.remove(0))
     }
 
+    /// Records one `OutputData`/`InputData` call made through the native-call
+    /// seam ([`crate::system::call_native`]).
+    ///
+    /// The same slot contract the live binding applies (`save_slot_argument`):
+    /// the helper's caller-supplied stream handle is the slot, an integer or
+    /// decimal string `0..=26`, and the second argument (the script's data
+    /// table, recorded and not interpreted) must be present. A request recorded
+    /// before the session boots is refused by the adapter at the tick boundary,
+    /// exactly like one recorded by the script (`SATD-bishop-save`).
+    pub fn record_save_binding(&mut self, output: bool, args: &[Value]) -> Result<()> {
+        let name = if output { "OutputData" } else { "InputData" };
+        let slot = save_slot_argument(args.first())?;
+        ensure!(
+            args.get(1).is_some(),
+            "Bishop {name} expects the script's data table as its second argument; the rewritten \
+             save records the call and does not interpret the table (SATD-bishop-save)"
+        );
+        self.save_requests.push(if output {
+            SaveRequest::Output { slot }
+        } else {
+            SaveRequest::Input { slot }
+        });
+        Ok(())
+    }
+
     /// Installs one decoded `eyecatch_<object>.txt` timeline under its object
     /// name (`black`, `warning`, …), the key the `0x1E` name argument carries.
     ///
@@ -1352,6 +1533,26 @@ impl Machine {
     /// Whether the displayed line is waiting for the player.
     pub fn message_wait(&self) -> bool {
         self.message_wait
+    }
+
+    /// The displayed message history (backlog), oldest first.
+    pub fn history(&self) -> &[MessageLine] {
+        &self.history
+    }
+
+    /// Whether the backlog page is open.
+    pub fn backlog_open(&self) -> bool {
+        self.backlog_open
+    }
+
+    /// Whether auto-advance mode is on.
+    pub fn auto_advance(&self) -> bool {
+        self.auto_advance
+    }
+
+    /// Whether skip mode is on.
+    pub fn skip_mode(&self) -> bool {
+        self.skip
     }
 
     /// The options the `0x33` sites registered for the pending menu.
@@ -1400,6 +1601,315 @@ impl Machine {
     /// The declared-semantics notes, one per site, in execution order.
     pub fn execution_notes(&self) -> &[String] {
         &self.execution_notes
+    }
+
+    /// The mounted audio entry index and its miss log (07.1).
+    pub fn audio(&self) -> &AudioCatalog {
+        &self.audio
+    }
+
+    /// Whether the shared mixer channel was last started by an audio command.
+    pub fn audio_channel_live(&self, channel: u32) -> bool {
+        usize::try_from(channel)
+            .ok()
+            .and_then(|index| self.audio_live.get(index))
+            .copied()
+            .unwrap_or(false)
+    }
+
+    /// Stops all three audio families as one shared batch.
+    ///
+    /// The adapter calls this when a scene handoff leaves the script audio
+    /// behind (Title) and when a rewritten save replaces the session, so a
+    /// channel started by the previous scene does not keep playing over the
+    /// next one. The scene service accepts a stop on an empty channel.
+    pub fn stop_all_audio(&mut self, host: &mut dyn HostServices) -> Result<()> {
+        let commands: Vec<Command> = AudioRole::ALL
+            .iter()
+            .map(|role| AudioCatalog::stop_command(*role))
+            .collect();
+        host.submit(self.client, &commands)
+            .context("Bishop audio channel reset")?;
+        self.audio_live = [false; AUDIO_CHANNELS];
+        Ok(())
+    }
+
+    /// The Game-scene background object the script staged, if any.
+    pub fn background(&self) -> Option<&str> {
+        self.background_object.as_deref()
+    }
+
+    /// How many shared sprite layers the Game-scene background draws.
+    pub fn background_layers(&self) -> usize {
+        self.background_layers
+    }
+
+    /// Opens `data/Graphics.bsa` once as a capability stream.
+    ///
+    /// The streaming `ClientStorage::open_read` path is preferred (the retail
+    /// volume is 231 MB, so entries are range-read through the host file and
+    /// the volume is never materialised); an in-memory host without it falls
+    /// back to `host.read`. A copy without the volume is `None` and is not
+    /// retried.
+    fn graphics_archive(
+        &mut self,
+        host: &mut dyn HostServices,
+    ) -> Result<Option<Arc<BsaArchive>>> {
+        if let Some(archive) = &self.graphics {
+            return Ok(Some(archive.clone()));
+        }
+        if self.graphics_missing {
+            return Ok(None);
+        }
+        let name = crate::title_scene::GRAPHICS_ARCHIVE;
+        let path = VfsPath::new(Mount::Asset, name)?;
+        let stream = host
+            .storage(self.client)
+            .and_then(|storage| storage.open_read(&path));
+        let reader: Arc<dyn AssetReader> = match stream {
+            Ok(reader) => reader,
+            Err(crysirror_core::Error::Unsupported(_)) => match host.read(self.client, &path) {
+                Ok(bytes) => Arc::new(MemoryAssetReader(Arc::from(bytes))),
+                Err(crysirror_core::Error::NotFound) => {
+                    self.graphics_missing = true;
+                    return Ok(None);
+                }
+                Err(error) => {
+                    return Err(error).with_context(|| format!("Bishop asset `{name}`"));
+                }
+            },
+            Err(crysirror_core::Error::NotFound) => {
+                self.graphics_missing = true;
+                return Ok(None);
+            }
+            Err(error) => return Err(error).with_context(|| format!("Bishop asset `{name}`")),
+        };
+        let context = DecodeContext::new(self.client);
+        let archive = BsaArchive::open(reader, &context)
+            .with_context(|| format!("Bishop `{name}` index"))?;
+        let archive = Arc::new(archive);
+        self.graphics = Some(archive.clone());
+        Ok(Some(archive))
+    }
+
+    /// Records a decorative background diagnostic once per site.
+    fn note_background(&mut self, instruction: &BsxInstruction, note: String) {
+        self.note_once_keyed(instruction, "SATD-bishop-game-scene", note);
+    }
+
+    /// Publishes decoded background layers as shared `Visual::Sprite` nodes
+    /// (after `HostServices::publish_image_resource`), replacing the previous
+    /// background's layers.
+    fn publish_background(
+        &mut self,
+        host: &mut dyn HostServices,
+        object: &str,
+        asset: &str,
+        surfaces: Vec<ImageSurface>,
+    ) -> Result<()> {
+        ensure!(
+            !surfaces.is_empty(),
+            "Bishop background `{object}` (`{asset}`) decoded no layers (SATD-bishop-game-scene)"
+        );
+        ensure!(
+            surfaces.len() <= BACKGROUND_LAYER_LIMIT,
+            "Bishop background `{object}` (`{asset}`) carries {} layers, beyond the \
+             {BACKGROUND_LAYER_LIMIT}-layer publication limit (SATD-bishop-game-scene)",
+            surfaces.len()
+        );
+        let canvas = Rect {
+            x: 0,
+            y: 0,
+            width: CANVAS[0],
+            height: CANVAS[1],
+        };
+        let count = surfaces.len();
+        let mut commands = Vec::with_capacity(count + self.background_layers);
+        for (layer, surface) in surfaces.into_iter().enumerate() {
+            let image = RgbaImage::new(
+                self.client,
+                [surface.width, surface.height],
+                Arc::from(surface.rgba),
+            )?;
+            let published = host
+                .publish_image_resource(
+                    self.client,
+                    BACKGROUND_IMAGE_ID + layer as u32,
+                    Arc::new(image),
+                )
+                .with_context(|| {
+                    format!("Bishop background `{object}` (`{asset}`) layer {layer} publication")
+                })?;
+            commands.push(Command::PutVisual {
+                id: BACKGROUND_VISUAL_BASE + layer as u32,
+                node: VisualNode {
+                    z: BACKGROUND_Z + layer as i32,
+                    visual: Visual::Sprite(Sprite {
+                        asset: published.path,
+                        bounds: canvas,
+                        tint: Color([0xFF, 0xFF, 0xFF, 0xFF]),
+                    }),
+                },
+            });
+        }
+        for layer in count..self.background_layers {
+            commands.push(Command::RemoveVisual {
+                id: BACKGROUND_VISUAL_BASE + layer as u32,
+            });
+        }
+        host.submit(self.client, &commands)
+            .with_context(|| format!("Bishop background `{object}` (`{asset}`) draw"))?;
+        self.background_object = Some(object.to_owned());
+        self.background_layers = count;
+        Ok(())
+    }
+
+    /// `0x1e(name, mode)` with a Game-scene background object (the measured
+    /// `bg<5 digits><a|b><letter>` shape; `bsxx.cfg`'s `bg signature`/`sfx bg`
+    /// rows): reads the object's `Graphics.bsa` `bg/<name>.bsg` entry (or the
+    /// config's `sfx bg` substitute) and draws it as shared sprites. A volume
+    /// or entry the copy does not carry is a recorded decorative note: the
+    /// previous background stays on screen and the session continues.
+    fn show_background(
+        &mut self,
+        host: &mut dyn HostServices,
+        instruction: &BsxInstruction,
+        object: &str,
+    ) -> Result<()> {
+        if self.background_object.as_deref() == Some(object) {
+            return Ok(());
+        }
+        let archive = match self.graphics_archive(host) {
+            Ok(Some(archive)) => archive,
+            Ok(None) => {
+                self.note_background(
+                    instruction,
+                    format!(
+                        "background `{object}`: `{}` is not mounted, so the Game scene keeps its \
+                         current backdrop (SATD-bishop-game-scene)",
+                        crate::title_scene::GRAPHICS_ARCHIVE
+                    ),
+                );
+                return Ok(());
+            }
+            Err(error) => {
+                self.note_background(
+                    instruction,
+                    format!(
+                        "background `{object}`: `{}` cannot be opened ({error:#}); the Game scene \
+                         keeps its current backdrop (SATD-bishop-game-scene)",
+                        crate::title_scene::GRAPHICS_ARCHIVE
+                    ),
+                );
+                return Ok(());
+            }
+        };
+        let mut candidates = vec![background_asset(object)];
+        if let Some(fallback) = background_fallback_asset(object) {
+            candidates.push(fallback);
+        }
+        let asset = candidates
+            .into_iter()
+            .find(|path| archive.entry(path).is_some());
+        let Some(asset) = asset else {
+            self.note_background(
+                instruction,
+                format!(
+                    "background `{object}`: `{}` is not in the `{}` index (nor the bsxx.cfg \
+                     `sfx bg` substitute); the Game scene keeps its current backdrop \
+                     (SATD-bishop-game-scene)",
+                    background_asset(object),
+                    crate::title_scene::GRAPHICS_ARCHIVE
+                ),
+            );
+            return Ok(());
+        };
+        match archive
+            .read(&asset)
+            .and_then(|bytes| decode_background(&bytes))
+        {
+            Ok(surfaces) => self.publish_background(host, object, &asset, surfaces),
+            Err(error) => {
+                self.note_background(
+                    instruction,
+                    format!(
+                        "background `{object}` (`{asset}`) cannot be decoded ({error:#}); the \
+                         Game scene keeps its current backdrop (SATD-bishop-game-scene)"
+                    ),
+                );
+                Ok(())
+            }
+        }
+    }
+
+    /// Draws a real background when the Game scene shows a line before the
+    /// script stages its first `0x1e` `bg*` object (the first lines of
+    /// `L07_001`, or a session restored straight into Game text).
+    ///
+    /// The fallback is the first `bg/*.bsg` entry of the copy's `Graphics.bsa`
+    /// index (else the title backdrop `system/title/title_base.bsg`): both are
+    /// the copy's own images, never a black canvas, and the note records that
+    /// the script has not chosen this background yet.
+    fn ensure_background(&mut self, host: &mut dyn HostServices) -> Result<()> {
+        if self.background_layers > 0 {
+            return Ok(());
+        }
+        let archive = match self.graphics_archive(host) {
+            Ok(Some(archive)) => archive,
+            _ => return Ok(()),
+        };
+        let asset = archive
+            .index()
+            .entries
+            .iter()
+            .find(|entry| entry.path.starts_with("bg/") && entry.path.ends_with(".bsg"))
+            .map(|entry| entry.path.clone())
+            .or_else(|| {
+                archive
+                    .entry(crate::title_scene::BACKGROUND_ASSET)
+                    .map(|entry| entry.path.clone())
+            });
+        let Some(asset) = asset else {
+            return Ok(());
+        };
+        let object = asset
+            .strip_prefix("bg/")
+            .and_then(|path| path.strip_suffix(".bsg"))
+            .unwrap_or(asset.as_str())
+            .to_owned();
+        match archive
+            .read(&asset)
+            .and_then(|bytes| decode_background(&bytes))
+        {
+            Ok(surfaces) => {
+                self.publish_background(host, &object, &asset, surfaces)?;
+                if !self
+                    .execution_notes
+                    .iter()
+                    .any(|note| note.contains("fallback background"))
+                {
+                    self.execution_notes.push(format!(
+                        "fallback background `{object}` (`{asset}`): the script has not staged a \
+                         `0x1e` bg object yet, so the Game scene draws the copy's own backdrop \
+                         instead of a black canvas (SATD-bishop-game-scene)"
+                    ));
+                }
+                Ok(())
+            }
+            Err(error) => {
+                if !self
+                    .execution_notes
+                    .iter()
+                    .any(|note| note.contains("fallback background"))
+                {
+                    self.execution_notes.push(format!(
+                        "fallback background `{object}` (`{asset}`) cannot be decoded ({error:#}); \
+                         the Game scene keeps its current backdrop (SATD-bishop-game-scene)"
+                    ));
+                }
+                Ok(())
+            }
+        }
     }
 
     /// Starts the declared game text at the program's first display-message
@@ -1591,24 +2101,49 @@ impl Machine {
         if self.suspended {
             return Ok(VmYield::WaitUntil(host.now_ms() + FRAME_MS));
         }
+        let now = host.now_ms();
+        // The text/UI surface consumes this frame first: the backlog page, the
+        // auto/skip toggles and the wheel, all driven by the shared
+        // `InputFrame` (07.4).
+        if self.tick_ui(host, input)? {
+            return Ok(VmYield::WaitUntil(now + FRAME_MS));
+        }
         // A displayed line waits for the player: confirm, a direction or cancel
-        // advances it, anything else keeps the frame (`SATD-bishop-game-scene`).
+        // advances it, auto mode advances after [`AUTO_ADVANCE_MS`] and skip
+        // mode on the next tick (`SATD-bishop-game-scene`).
         if self.message_wait {
-            if !message_advance(input) {
-                return Ok(VmYield::WaitUntil(host.now_ms() + FRAME_MS));
+            let manual = message_advance(input);
+            let automatic = self.skip
+                || (self.auto_advance
+                    && now >= self.message_shown_ms.saturating_add(AUTO_ADVANCE_MS));
+            if !manual && !automatic {
+                return Ok(VmYield::WaitUntil(now + FRAME_MS));
+            }
+            if manual {
+                self.auto_advance = false;
+                self.skip = false;
+                self.draw_status(host)?;
             }
             self.message_wait = false;
         }
         // A select menu waits for the player: directions move the highlighted
         // row, a confirm writes the selection cell (`SATD-bishop-select-family`).
         if self.choice_wait && !self.advance_choice(host, input)? {
-            return Ok(VmYield::WaitUntil(host.now_ms() + FRAME_MS));
+            return Ok(VmYield::WaitUntil(now + FRAME_MS));
         }
         // The rewritten units consume the owner tick: timed window expiry
         // first, then pointer input into a scroll-offset event. Before boot no
         // unit is loaded, so the call is a no-op.
-        let now = host.now_ms();
         self.units.tick(self.client, input, now, host)?;
+        // The message window consumes a scroll-bar offset as its backlog
+        // position; the unit keeps the last event for diagnostics when no
+        // history exists yet.
+        if !self.history.is_empty() {
+            if let Some(offset) = self.units.take_scroll_event() {
+                self.open_backlog_at(offset, host)?;
+                return Ok(VmYield::WaitUntil(now + FRAME_MS));
+            }
+        }
         // The `0x1E` playback samples its track against the same owner tick.
         self.advance_eyecatch(now);
         let budget = u64::from(budget);
@@ -1646,6 +2181,330 @@ impl Machine {
         let frame = track.begin.saturating_add(advanced);
         playback.frame = frame.min(track.end);
         playback.finished = frame >= track.end;
+    }
+
+    /// The text/UI input surface (07.4): auto/skip toggles, the backlog page
+    /// and the wheel. Returns true when the frame is consumed by the backlog
+    /// (the machine then executes nothing this tick).
+    ///
+    /// Mapping (declared; the native key table is unreadable): `KEY_A` toggles
+    /// auto, `CTRL` toggles skip, `TAB` opens/closes the backlog, `PAGE_UP`/
+    /// `WHEEL_UP` scroll one page back, `PAGE_DOWN`/`WHEEL_DOWN` one page
+    /// forward, `ESCAPE`/`ENTER` close it. Wheel-up with a history closes and
+    /// opens the backlog at the newest page.
+    fn tick_ui(&mut self, host: &mut dyn HostServices, input: InputFrame) -> Result<bool> {
+        let pressed = input.buttons_pressed;
+        let mut toggled = false;
+        if pressed & buttons::KEY_A != 0 {
+            self.auto_advance = !self.auto_advance;
+            toggled = true;
+        }
+        if pressed & buttons::CTRL != 0 {
+            self.skip = !self.skip;
+            toggled = true;
+        }
+        if toggled {
+            self.draw_status(host)?;
+        }
+        if self.backlog_open {
+            if pressed & (buttons::ESCAPE | buttons::ENTER | buttons::TAB) != 0 {
+                self.close_backlog(host)?;
+                return Ok(true);
+            }
+            let max = self.history.len().saturating_sub(1);
+            let mut moved = false;
+            if pressed & (buttons::PAGE_UP | buttons::WHEEL_UP) != 0 {
+                self.backlog_scroll = (self.backlog_scroll + BACKLOG_PAGE_LINES).min(max);
+                moved = true;
+            }
+            if pressed & (buttons::PAGE_DOWN | buttons::WHEEL_DOWN) != 0 {
+                self.backlog_scroll = self.backlog_scroll.saturating_sub(BACKLOG_PAGE_LINES);
+                moved = true;
+            }
+            if moved {
+                self.draw_backlog(host)?;
+            }
+            return Ok(true);
+        }
+        if pressed & buttons::TAB != 0 {
+            if !self.history.is_empty() {
+                self.open_backlog(host)?;
+            }
+            return Ok(true);
+        }
+        if pressed & buttons::WHEEL_UP != 0 && !self.history.is_empty() {
+            self.open_backlog(host)?;
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    /// Opens the backlog at the newest page.
+    fn open_backlog(&mut self, host: &mut dyn HostServices) -> Result<()> {
+        self.backlog_open = true;
+        self.backlog_drawn = None;
+        self.draw_backlog(host)
+    }
+
+    /// Opens the backlog at the scroll-bar offset the message window received.
+    fn open_backlog_at(&mut self, offset: i64, host: &mut dyn HostServices) -> Result<()> {
+        let max = self.history.len().saturating_sub(1);
+        let scroll = usize::try_from(offset.max(0)).unwrap_or(0).min(max);
+        self.backlog_scroll = scroll;
+        self.backlog_open = true;
+        self.backlog_drawn = None;
+        self.draw_backlog(host)
+    }
+
+    /// Closes the backlog and removes its layer.
+    fn close_backlog(&mut self, host: &mut dyn HostServices) -> Result<()> {
+        if self.backlog_open {
+            host.submit(
+                self.client,
+                &[Command::RemoveVisual {
+                    id: BACKLOG_VISUAL_ID,
+                }],
+            )
+            .context("Bishop backlog hides its page")?;
+        }
+        self.backlog_open = false;
+        self.backlog_drawn = None;
+        Ok(())
+    }
+
+    /// Draws the visible backlog page (the newest `BACKLOG_PAGE_LINES` lines
+    /// ending at the scroll position).
+    fn draw_backlog(&mut self, host: &mut dyn HostServices) -> Result<()> {
+        let end = self.history.len().saturating_sub(self.backlog_scroll);
+        let start = end.saturating_sub(BACKLOG_PAGE_LINES);
+        if end == 0 {
+            return Ok(());
+        }
+        let key = (end, end - start);
+        if self.backlog_drawn == Some(key) {
+            return Ok(());
+        }
+        let mut text = format!(
+            "记录 (backlog)  第 {}-{} 行 / 共 {} 行\n\n",
+            start + 1,
+            end,
+            self.history.len()
+        );
+        for line in &self.history[start..end] {
+            if let Some(speaker) = &line.character_name {
+                text.push_str(speaker);
+                text.push_str("：");
+            }
+            text.push_str(&line.text);
+            text.push('\n');
+        }
+        text.push_str("\nPAGE_UP/PAGE_DOWN · WHEEL · ESC 关闭");
+        host.submit(
+            self.client,
+            &[Command::PutVisual {
+                id: BACKLOG_VISUAL_ID,
+                node: VisualNode {
+                    z: 0x2F00,
+                    visual: Visual::Text(TextRun {
+                        text,
+                        font: TEXT_FACE.to_owned(),
+                        size_px: 24,
+                        bounds: Rect {
+                            x: 64,
+                            y: 48,
+                            width: 896,
+                            height: 660,
+                        },
+                        color: Color([0xFF, 0xFF, 0xFF, 0xFF]),
+                        layout_profile: SIMPLE_TEXT_LAYOUT.to_owned(),
+                    }),
+                },
+            }],
+        )
+        .context("Bishop backlog page")?;
+        self.backlog_drawn = Some(key);
+        Ok(())
+    }
+
+    /// The auto/skip indicator text currently in force.
+    fn status_text(&self) -> Option<&'static str> {
+        match (self.auto_advance, self.skip) {
+            (false, false) => None,
+            (true, false) => Some("AUTO"),
+            (false, true) => Some("SKIP"),
+            (true, true) => Some("AUTO  SKIP"),
+        }
+    }
+
+    /// Publishes or removes the auto/skip indicator layer.
+    fn draw_status(&mut self, host: &mut dyn HostServices) -> Result<()> {
+        let text = self.status_text();
+        if self.status_drawn.as_deref() == text {
+            return Ok(());
+        }
+        let command = match text {
+            Some(text) => Command::PutVisual {
+                id: AUTO_STATUS_VISUAL_ID,
+                node: VisualNode {
+                    z: 0x3100,
+                    visual: Visual::Text(TextRun {
+                        text: text.to_owned(),
+                        font: TEXT_FACE.to_owned(),
+                        size_px: 24,
+                        bounds: Rect {
+                            x: 760,
+                            y: 16,
+                            width: 240,
+                            height: 40,
+                        },
+                        color: Color([0xFF, 0xE0, 0x60, 0xFF]),
+                        layout_profile: SIMPLE_TEXT_LAYOUT.to_owned(),
+                    }),
+                },
+            },
+            None => Command::RemoveVisual {
+                id: AUTO_STATUS_VISUAL_ID,
+            },
+        };
+        host.submit(self.client, &[command])
+            .context("Bishop auto/skip indicator")?;
+        self.status_drawn = text.map(str::to_owned);
+        Ok(())
+    }
+
+    /// Removes every game-scene text layer and resets the adapter UI state.
+    ///
+    /// The adapter calls this when the Game scene ends (a return to Title), so
+    /// a message, its speaker, a select menu, the backlog or the auto/skip
+    /// indicator do not survive into the next scene. Audio is a separate reset
+    /// ([`Machine::stop_all_audio`]) because the channels belong to the scene
+    /// that started them.
+    pub fn clear_game_visuals(&mut self, host: &mut dyn HostServices) -> Result<()> {
+        self.message = None;
+        self.message_wait = false;
+        self.choices.clear();
+        self.choice_focus = 0;
+        self.choice_wait = false;
+        self.history.clear();
+        self.remove_text_layers(host)?;
+        self.remove_background(host)
+    }
+
+    /// Removes the Game-scene background layers (the return-to-title route
+    /// and the scene reset); the next Game scene draws its own.
+    fn remove_background(&mut self, host: &mut dyn HostServices) -> Result<()> {
+        if self.background_layers > 0 {
+            let commands: Vec<Command> = (0..self.background_layers)
+                .map(|layer| Command::RemoveVisual {
+                    id: BACKGROUND_VISUAL_BASE + layer as u32,
+                })
+                .collect();
+            host.submit(self.client, &commands)
+                .context("Bishop game background reset")?;
+        }
+        self.background_object = None;
+        self.background_layers = 0;
+        Ok(())
+    }
+
+    /// Removes the text layers but keeps the script's displayed line and
+    /// pending select menu, then redraws them.
+    ///
+    /// A rewritten-save load uses this before replacing the session: a refused
+    /// slot leaves the live scene visually coherent (the same line and menu are
+    /// republished), while a successful load republishes its own saved line
+    /// through [`Machine::redraw_message`].
+    pub fn clear_scene_layers(&mut self, host: &mut dyn HostServices) -> Result<()> {
+        self.remove_text_layers(host)?;
+        self.redraw_message(host)?;
+        if self.choice_wait {
+            self.submit_choice_menu(host)?;
+        }
+        Ok(())
+    }
+
+    /// Republishes the current displayed line and its speaker after a layer
+    /// reset (a restored save carries the line, not the layer).
+    pub fn redraw_message(&mut self, host: &mut dyn HostServices) -> Result<()> {
+        if self.game_execution {
+            self.ensure_background(host)?;
+        }
+        let Some(line) = self.message.clone() else {
+            return Ok(());
+        };
+        let mut commands = vec![Command::PutVisual {
+            id: MESSAGE_VISUAL_ID,
+            node: VisualNode {
+                z: 0x2000,
+                visual: Visual::Text(TextRun {
+                    text: line.text.clone(),
+                    font: TEXT_FACE.to_owned(),
+                    size_px: 28,
+                    bounds: Rect {
+                        x: 64,
+                        y: 560,
+                        width: 896,
+                        height: 140,
+                    },
+                    color: Color([0xFF, 0xFF, 0xFF, 0xFF]),
+                    layout_profile: SIMPLE_TEXT_LAYOUT.to_owned(),
+                }),
+            },
+        }];
+        if let Some(speaker) = &line.character_name {
+            commands.push(Command::PutVisual {
+                id: SPEAKER_VISUAL_ID,
+                node: VisualNode {
+                    z: 0x2100,
+                    visual: Visual::Text(TextRun {
+                        text: speaker.clone(),
+                        font: TEXT_FACE.to_owned(),
+                        size_px: 28,
+                        bounds: Rect {
+                            x: 64,
+                            y: 500,
+                            width: 400,
+                            height: 48,
+                        },
+                        color: Color([0xFF, 0xE0, 0x60, 0xFF]),
+                        layout_profile: SIMPLE_TEXT_LAYOUT.to_owned(),
+                    }),
+                },
+            });
+            self.speaker_drawn = true;
+        } else {
+            self.speaker_drawn = false;
+        }
+        host.submit(self.client, &commands)
+            .context("Bishop message redraw")?;
+        Ok(())
+    }
+
+    /// The layer-only half of the resets: removes the five text layers, the
+    /// units' layers and the transient backlog/auto/skip state.
+    fn remove_text_layers(&mut self, host: &mut dyn HostServices) -> Result<()> {
+        let commands: Vec<Command> = [
+            MESSAGE_VISUAL_ID,
+            SPEAKER_VISUAL_ID,
+            SELECT_VISUAL_ID,
+            BACKLOG_VISUAL_ID,
+            AUTO_STATUS_VISUAL_ID,
+        ]
+        .into_iter()
+        .map(|id| Command::RemoveVisual { id })
+        .collect();
+        host.submit(self.client, &commands)
+            .context("Bishop game text layers reset")?;
+        self.units.clear_visuals(self.client, host)?;
+        self.backlog_open = false;
+        self.backlog_scroll = 0;
+        self.backlog_drawn = None;
+        self.auto_advance = false;
+        self.skip = false;
+        self.status_drawn = None;
+        self.speaker_drawn = false;
+        self.message_shown_ms = 0;
+        Ok(())
     }
 
     /// Advances the Enigma record stream (the [`Machine::with_record_program`]
@@ -1707,10 +2566,12 @@ impl Machine {
     /// halts on the strict face; see [`Machine::exec_script_end`]), the
     /// transfers `0x03`/`0x09`/`0x0A`/`0x04` (goto/call/return/jump), the
     /// compact commands `0x1E` (start the named object's animation track) and
-    /// `0x27`/`0x35` (frame waits) under the module's declared mapping,
-    /// `0x1D` (display message — its operands and its text source are both
-    /// measured, so the line reaches the shared text surface and waits for
-    /// input), and
+    /// `0x27`/`0x35` (frame waits) under the module's declared mapping, the
+    /// audio family `0x2C`–`0x31` (BGM/SE/voice play and stop through the
+    /// shared `PlayAudio`/`StopAudio`/`SetAudioGain` commands, see
+    /// [`Machine::exec_audio`]), `0x1D` (display message — its operands and
+    /// its text source are both measured, so the line reaches the shared text
+    /// surface and waits for input), and
     /// `0x37` inside the four engine-entry bodies as a recorded handoff that
     /// suspends the machine and records the scene name and its continuation
     /// (`crate::entry`, `SATD-bishop-entry-rewrite`).
@@ -1797,14 +2658,17 @@ impl Machine {
                     self.exec_jump(program, instruction)?;
                 }
                 0x1E => {
-                    self.exec_eyecatch_start(program, instruction, now)?;
+                    self.exec_eyecatch_start(program, host, instruction, now)?;
                 }
                 0x27 | 0x35 => {
                     return self.exec_frame_wait(program, instruction, now);
                 }
                 SCRIPT_MESSAGE => {
-                    self.exec_message(program, host, instruction)?;
+                    self.exec_message(program, host, instruction, now)?;
                     return Ok(VmYield::WaitUntil(now + FRAME_MS));
+                }
+                op if audio_command(op).is_some() => {
+                    self.exec_audio(program, host, instruction)?;
                 }
                 SCRIPT_SELECT_OPTION if self.game_execution => {
                     self.exec_select_option(program, instruction)?;
@@ -2181,6 +3045,241 @@ impl Machine {
         Ok(())
     }
 
+    /// `0x2C`–`0x31`: the BGM/SE/voice play/stop family, wired to the shared
+    /// `Command::{PlayAudio, StopAudio, SetAudioGain}` surface (07.1).
+    ///
+    /// Measured over the whole sample: `0x2C` carries a BGM name in `arg2`
+    /// (452 sites, `bgm04`…) and a constant `arg1 = 5`; its handler
+    /// 0x40ED6F resolves the name through 0x403EA0, logs `BGM : %s` (the
+    /// UTF-16 constant 0x5749AC), stores the name id at `scene+0x6C74` and
+    /// scales `arg1` by 0.1 (0x57E9A8) before the selector call, so the
+    /// integer is a fade-in in tenths of a second. `0x2D` clears the stored
+    /// BGM id and scales its own argument the same way (213 sites, 5 or 10).
+    /// `0x2E` names an SE (811 sites), `0x2F` stops the family with `-1`
+    /// (474/474); `0x30` names a voice (1,432 sites, `03_03999_008`) and
+    /// `0x31` stops it with `-1` (1,172 of 1,220; the other 48 stage a name).
+    ///
+    /// The declared parts (whole mapping evidence in the module § "Compact
+    /// command mapping"): the native fade ramps have no shared timed ramp, so
+    /// a BGM stop applies the fade target as one `SetAudioGain 0` before
+    /// `StopAudio` only when the channel is live; a name that does not resolve
+    /// to a mounted audio entry is a visible recorded miss, not a session stop
+    /// (the shipped `sesys.bsa` carries only four system sounds while the
+    /// script names `seNNNNN` entries that are not in the copy). The command
+    /// advances in both execution policies: it is a resource operation, not a
+    /// flow operator (`SATD-bishop-audio`).
+    fn exec_audio(
+        &mut self,
+        program: &BsxProgram,
+        host: &mut dyn HostServices,
+        instruction: &BsxInstruction,
+    ) -> Result<()> {
+        let at = instruction.offset as usize;
+        let Some((role, action)) = audio_command(instruction.op) else {
+            bail!(
+                "Bishop BSXScript pc 0x{at:x}: opcode 0x{:02x} is not an audio command \
+                 (SATD-bishop-audio)",
+                instruction.op
+            );
+        };
+        match action {
+            AudioAction::Play => self.exec_audio_play(program, host, instruction, role)?,
+            AudioAction::Stop => self.exec_audio_stop(program, host, instruction, role)?,
+        }
+        self.pc += instruction.length as usize;
+        Ok(())
+    }
+
+    /// One audio play (`0x2C`/`0x2E`/`0x30`): resolve the staged name and
+    /// submit its `PlayAudio` on the family channel.
+    fn exec_audio_play(
+        &mut self,
+        program: &BsxProgram,
+        host: &mut dyn HostServices,
+        instruction: &BsxInstruction,
+        role: AudioRole,
+    ) -> Result<()> {
+        let at = instruction.offset as usize;
+        let name = self.audio_name_argument(program, instruction, role)?;
+        let fade_tenths = if role == AudioRole::Bgm {
+            self.audio_integer_argument(1)
+        } else {
+            None
+        };
+        match self.audio.play_command(role, &name) {
+            Ok(command) => {
+                let asset = match &command {
+                    Command::PlayAudio { voice, .. } => voice.asset.relative().to_owned(),
+                    _ => String::new(),
+                };
+                host.submit(self.client, &[command]).with_context(|| {
+                    format!(
+                        "Bishop {} play `{name}` at pc 0x{at:x}",
+                        role.label()
+                    )
+                })?;
+                self.mark_audio_live(role.channel(), true);
+                let fade = fade_tenths.map_or_else(
+                    || "none staged".to_string(),
+                    |tenths| {
+                        format!(
+                            "native fade-in {tenths}/10 s (handler 0x40ed6f scales arg1 by 0.1 at \
+                             0x57e9a8)"
+                        )
+                    },
+                );
+                self.note_once_keyed(
+                    instruction,
+                    "SATD-bishop-audio",
+                    format!(
+                        "{} `{name}` plays as `{asset}` on shared channel {} ({}; {fade}; the \
+                         shared PlayAudio carries no timed ramp)",
+                        role.label(),
+                        role.channel(),
+                        if role.looping() {
+                            "looping, the native 0x2c loop flag"
+                        } else {
+                            "one shot"
+                        },
+                    ),
+                );
+            }
+            Err(error) => {
+                // A missing entry is a visible miss: the flow keeps running and
+                // the miss is recorded once per site and in the catalog.
+                self.note_once_keyed(
+                    instruction,
+                    "SATD-bishop-audio",
+                    format!(
+                        "{} `{name}` does not play: {error:#}",
+                        role.label()
+                    ),
+                );
+            }
+        }
+        Ok(())
+    }
+
+    /// One audio stop (`0x2D`/`0x2F`/`0x31`): submit the family's
+    /// `StopAudio`; a live BGM channel with a measured fade first receives the
+    /// fade target as `SetAudioGain 0` (the shared surface has no timed ramp).
+    fn exec_audio_stop(
+        &mut self,
+        program: &BsxProgram,
+        host: &mut dyn HostServices,
+        instruction: &BsxInstruction,
+        role: AudioRole,
+    ) -> Result<()> {
+        let at = instruction.offset as usize;
+        let argument = self.audio_argument_text(program, 1);
+        let fade_tenths = if role == AudioRole::Bgm {
+            self.audio_integer_argument(1).unwrap_or(0).max(0)
+        } else {
+            0
+        };
+        let mut commands = Vec::new();
+        let mut fade_note = String::new();
+        if fade_tenths > 0 && self.audio_channel_live(role.channel()) {
+            commands.push(AudioCatalog::gain_command(role, 0)?);
+            fade_note = format!(
+                "; the native fade is {fade_tenths}/10 s (handler 0x40ee04 scales the argument by \
+                 0.1 at 0x57e9a8), so the fade target is one SetAudioGain 0 before the stop"
+            );
+        }
+        commands.push(AudioCatalog::stop_command(role));
+        host.submit(self.client, &commands).with_context(|| {
+            format!(
+                "Bishop {} stop at pc 0x{at:x}",
+                role.label()
+            )
+        })?;
+        self.mark_audio_live(role.channel(), false);
+        self.note_once_keyed(
+            instruction,
+            "SATD-bishop-audio",
+            format!(
+                "{} stop on shared channel {} (native 0x{:02x} argument {argument}{fade_note})",
+                role.label(),
+                role.channel(),
+                instruction.op
+            ),
+        );
+        Ok(())
+    }
+
+    /// The descriptor 2/3 name one audio play stages: `arg2` for BGM
+    /// (`0x2C`), `arg1` for SE and voice.
+    fn audio_name_argument(
+        &self,
+        program: &BsxProgram,
+        instruction: &BsxInstruction,
+        role: AudioRole,
+    ) -> Result<String> {
+        let at = instruction.offset as usize;
+        let slot = if role == AudioRole::Bgm { 2usize } else { 1 };
+        let Some(value) = self.script.registers[slot - 1] else {
+            bail!(
+                "Bishop BSXScript pc 0x{at:x}: {} play command 0x{:02x} stages no argument \
+                 register {slot}; every sample site writes it with a 0x12 mov first \
+                 (SATD-bishop-audio)",
+                role.label(),
+                instruction.op
+            );
+        };
+        match value {
+            ScriptValue::Name(id) => program
+                .name(id)
+                .map(str::to_owned)
+                .with_context(|| {
+                    format!(
+                        "Bishop BSXScript pc 0x{at:x}: {} play command 0x{:02x} names object {id}, \
+                         outside the {}-entry descriptor 2/3 table (SATD-bishop-audio)",
+                        role.label(),
+                        instruction.op,
+                        program.names().len()
+                    )
+                }),
+            ScriptValue::Integer(integer) => bail!(
+                "Bishop BSXScript pc 0x{at:x}: {} play command 0x{:02x} carries integer \
+                 {integer} in argument register {slot}, not a descriptor 2/3 name \
+                 (SATD-bishop-audio)",
+                role.label(),
+                instruction.op
+            ),
+        }
+    }
+
+    /// One staged argument as diagnostic text (integer, resolved name or
+    /// unset).
+    fn audio_argument_text(&self, program: &BsxProgram, slot: usize) -> String {
+        match self.script.registers.get(slot - 1).copied().flatten() {
+            Some(ScriptValue::Integer(integer)) => integer.to_string(),
+            Some(ScriptValue::Name(id)) => program
+                .name(id)
+                .map(|name| format!("name `{name}`"))
+                .unwrap_or_else(|| format!("name[{id}]")),
+            None => "<unset>".to_owned(),
+        }
+    }
+
+    /// The integer staged in one argument register, when it holds one.
+    fn audio_integer_argument(&self, slot: usize) -> Option<i32> {
+        match self.script.registers.get(slot.checked_sub(1)?).copied().flatten() {
+            Some(ScriptValue::Integer(integer)) => Some(integer),
+            _ => None,
+        }
+    }
+
+    /// Records whether a family channel was last started, for the fade guard.
+    fn mark_audio_live(&mut self, channel: u32, live: bool) {
+        if let Some(slot) = usize::try_from(channel)
+            .ok()
+            .and_then(|index| self.audio_live.get_mut(index))
+        {
+            *slot = live;
+        }
+    }
+
     /// An unread compact command under the Game-scene execution policy:
     /// record it once and advance, changing nothing.
     ///
@@ -2325,6 +3424,15 @@ impl Machine {
         self.choice_wait = false;
         self.message = None;
         self.message_wait = false;
+        self.history.clear();
+        self.backlog_open = false;
+        self.backlog_scroll = 0;
+        self.backlog_drawn = None;
+        self.auto_advance = false;
+        self.skip = false;
+        self.status_drawn = None;
+        self.speaker_drawn = false;
+        self.message_shown_ms = 0;
         self.rep_pending = false;
         self.suspended = false;
         self.halted = false;
@@ -2413,19 +3521,20 @@ impl Machine {
         program: &BsxProgram,
         host: &mut dyn HostServices,
         instruction: &BsxInstruction,
+        now: u64,
     ) -> Result<()> {
         let operands = program.message_operands(instruction)?;
         let text = program.message(operands.message)?;
         let character_name = match operands.character {
             Some(id) => Some(
                 program
-                    .name(id)
+                    .speaker(id)
                     .map(str::to_owned)
                     .with_context(|| {
                         format!(
-                            "Bishop BSXScript pc 0x{:x}: 0x1d speaker name {id} is outside the {}-entry descriptor 2/3 table (SATD-bishop-game-scene)",
+                            "Bishop BSXScript pc 0x{:x}: 0x1d speaker name {id} is outside the {}-entry descriptor 10/11 table (SATD-bishop-game-scene)",
                             instruction.offset,
-                            program.names().len()
+                            program.speakers().len()
                         )
                     })?,
             ),
@@ -2439,6 +3548,13 @@ impl Machine {
             text,
             pc: instruction.offset,
         };
+        // The play scene draws the copy's own backdrop under the line even
+        // before the script stages its first `0x1e` `bg*` object
+        // (`Machine::ensure_background`), so a scene frame is never black
+        // text on an empty canvas.
+        if self.game_execution {
+            self.ensure_background(host)?;
+        }
         let node = VisualNode {
             z: 0x2000,
             visual: Visual::Text(TextRun {
@@ -2455,15 +3571,55 @@ impl Machine {
                 layout_profile: SIMPLE_TEXT_LAYOUT.to_owned(),
             }),
         };
-        let command = Command::PutVisual {
+        let mut commands = vec![Command::PutVisual {
             id: MESSAGE_VISUAL_ID,
             node,
-        };
-        host.submit(self.client, &[command])
+        }];
+        // The speaker name is its own shared text layer (the retail window has
+        // a name box; the adapter owns its geometry). A line without a speaker
+        // removes the previous name instead of leaving it over the new line.
+        match &line.character_name {
+            Some(speaker) => {
+                commands.push(Command::PutVisual {
+                    id: SPEAKER_VISUAL_ID,
+                    node: VisualNode {
+                        z: 0x2100,
+                        visual: Visual::Text(TextRun {
+                            text: speaker.clone(),
+                            font: TEXT_FACE.to_owned(),
+                            size_px: 28,
+                            bounds: Rect {
+                                x: 64,
+                                y: 500,
+                                width: 400,
+                                height: 48,
+                            },
+                            color: Color([0xFF, 0xE0, 0x60, 0xFF]),
+                            layout_profile: SIMPLE_TEXT_LAYOUT.to_owned(),
+                        }),
+                    },
+                });
+                self.speaker_drawn = true;
+            }
+            None if self.speaker_drawn => {
+                commands.push(Command::RemoveVisual {
+                    id: SPEAKER_VISUAL_ID,
+                });
+                self.speaker_drawn = false;
+            }
+            None => {}
+        }
+        host.submit(self.client, &commands)
             .with_context(|| format!("Bishop message line {}", line.translation_key()))?;
         self.pc = instruction.offset as usize + instruction.length as usize;
+        self.history.push(line.clone());
+        if self.history.len() > HISTORY_LIMIT {
+            let drop = self.history.len() - HISTORY_LIMIT;
+            self.history.drain(..drop);
+        }
         self.message = Some(line);
         self.message_wait = true;
+        self.message_shown_ms = now;
         Ok(())
     }
 
@@ -2594,7 +3750,9 @@ impl Machine {
             return Ok(false);
         }
         let pick = self.choices[self.choice_focus].clone();
+        let index = self.choice_focus;
         self.write_selection(pick.value)?;
+        self.write_selection_cells(&pick, index)?;
         host.submit(self.client, &[Command::RemoveVisual { id: SELECT_VISUAL_ID }])?;
         self.choices.clear();
         self.choice_focus = 0;
@@ -2634,6 +3792,39 @@ impl Machine {
         self.execution_notes.push(format!(
             "select: pick value {value} -> script variable {slot} `{name}` (container alias id {SELECTION_RESULT_ID}; write path 0x44b2f0) (SATD-bishop-select-family)"
         ));
+        Ok(())
+    }
+
+    /// Writes the pick into the descriptor 6/7 cells the script names
+    /// `#select_value` and `#result` (07.4).
+    ///
+    /// The native handler writes only the container alias (id 1000 →
+    /// `#select_type`). The two cells are a **declared adapter write-back**:
+    /// `#select_value` receives the picked option's `value` operand and
+    /// `#result` the picked row's zero-based index, both resolved by name in
+    /// the loaded table — a copy without those names records the absence
+    /// instead of inventing a cell. The caller's own `#select_type`
+    /// comparison is unaffected (`SATD-bishop-select-family`).
+    fn write_selection_cells(&mut self, pick: &ChoiceOption, index: usize) -> Result<()> {
+        let program = self
+            .program
+            .as_deref()
+            .context("Bishop select menu waited without an open program")?;
+        let mut written: Vec<String> = Vec::new();
+        for (name, value) in [("#select_value", pick.value as i32), ("#result", index as i32)] {
+            if let Some(id) = program.variables().iter().position(|entry| entry == name) {
+                self.script.variables[id] = Some(ScriptValue::Integer(value));
+                written.push(format!("{name} = {value}"));
+            }
+        }
+        self.execution_notes.push(if written.is_empty() {
+            "select: the descriptor 6/7 table names neither `#select_value` nor `#result`; the declared write-back skipped both (SATD-bishop-select-family)".to_owned()
+        } else {
+            format!(
+                "select: declared write-back {} (the native handler writes alias id {SELECTION_RESULT_ID} only) (SATD-bishop-select-family)",
+                written.join(", ")
+            )
+        });
         Ok(())
     }
 
@@ -2684,11 +3875,21 @@ impl Machine {
     /// `eyecatch_<name>.txt` track becomes the active playback, starting on
     /// its first frame at the current owner tick. An object without a mounted
     /// track plays no keyframes (`track()` stays `None`); that is a measured
-    /// state of the corpus (18,209 names, 15 timelines), not an error. The
-    /// effects beyond the sampling stay under `SATD-bishop-bsx-semantics`.
+    /// state of the corpus (18,209 names, 15 timelines), not an error.
+    ///
+    /// Under the Game-scene execution policy a `bg*` name that matches the
+    /// measured background shape (`bg<5 digits><a|b><letter>`, the config's
+    /// `bg signature`/`sfx bg` rows) is the scene's background switch: the
+    /// object's `Graphics.bsa` `bg/<name>.bsg` entry is decoded
+    /// ([`decode_background`]) and drawn as shared sprites
+    /// ([`Machine::show_background`]). A missing or undecodable asset stays a
+    /// recorded decorative note, never a silent black frame or a session
+    /// stop. The effects beyond the sampling stay under
+    /// `SATD-bishop-bsx-semantics`.
     fn exec_eyecatch_start(
         &mut self,
         program: &BsxProgram,
+        host: &mut dyn HostServices,
         instruction: &BsxInstruction,
         now: u64,
     ) -> Result<()> {
@@ -2725,6 +3926,9 @@ impl Machine {
             finished: false,
         });
         self.pc += instruction.length as usize;
+        if self.game_execution && is_background_object(object) {
+            self.show_background(host, instruction, object)?;
+        }
         Ok(())
     }
 
@@ -3201,6 +4405,10 @@ impl Machine {
             }
             return Err(error.context(format!("Bishop boot script `{name}`")));
         }
+        // The audio volumes are declared beside the boot volume. Mounting is
+        // the boot tick's job because the script audio commands resolve
+        // against the mounted entries (07.1, `SATD-bishop-audio`).
+        self.audio = AudioCatalog::mount(self.client, host, &self.config.archives)?;
         if self.record_program.is_some() {
             self.pc = 0;
         } else {
@@ -3325,10 +4533,11 @@ fn game_binary_operator(op: u8) -> bool {
 ///
 /// The runtime command table is recovered only at the opcode→vtable level
 /// (design §02.10.9.6), so these forms still record one note and change
-/// nothing. The forms outside this set keep their named refusal (control
-/// bytes, payloads, the unmeasured `0x39`).
+/// nothing. The audio family (`0x2C`–`0x31`) is no longer in this set: it runs
+/// through [`Machine::exec_audio`] in both policies. The forms outside this set
+/// keep their named refusal (control bytes, payloads, the unmeasured `0x39`).
 fn game_recorded_command(op: u8) -> bool {
-    matches!(op, 0x1F..=0x26 | 0x28..=0x32 | 0x3F..=0x41)
+    matches!(op, 0x1F..=0x26 | 0x28..=0x2B | 0x32 | 0x3F..=0x41)
 }
 
 /// The `temp[destTemp]` slot one operator writes (`u32` at +2), checked

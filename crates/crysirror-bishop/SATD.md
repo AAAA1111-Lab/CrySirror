@@ -16,10 +16,60 @@ registrations from 02.4.
 
 Denominator: 638 rows — 580 distinct native targets from `op 0x60` immediate
 operands, 53 `op 0x60` records with a variable operand, and 5 host names or
-expression operators. 3 are `Handled`, none is `OriginalNoop`, 635 are `Open`.
+expression operators. 5 are `Handled`, none is `OriginalNoop`, 633 are `Open`.
 The class names are deterministic code signatures, not symbol names: two of the
 two rows the pass labelled `rtl-string-hash` are `FillChar` and the `Random`
 LCG, so a class is not a contract and no row is dispatched on its class alone.
+
+## M2 open-ledger adjudication
+
+[`open-ledger.tsv`](open-ledger.tsv) is the M2 single truth for the terminal
+verdict of every open row; the source labels above (`Open`/`Handled`) stay
+source labels and `Open` is never a terminal category. 633 API `Open` rows and
+47 Lua-bound native `Open` rows are adjudicated `unreachable` (zero reachable
+production call sites: the 580+53 `op 0x60` census is the Enigma record VM call
+surface, not `data/bsxx.dat`, which carries no host-call shape, and no
+production boot installs a record program; `Machine::with_record_program` is the
+test seam; the six native unit bodies are absent from shipped data), and
+`SATD-bishop-snapshot` is adjudicated `unsupported`. The remaining sections are
+archived here (open ones also carry a `bishop-satd/` ledger row):
+
+| SATD key | Source state | Terminal category | Ledger / evidence |
+| --- | --- | --- | --- |
+| `SATD-bishop-001` | Open | unreachable | 148 ledger rows; win32 import layer, record-VM call surface not fed by production boot |
+| `SATD-bishop-002` | Open | unreachable | 222 ledger rows; Delphi string-header ops, record-VM call surface not fed |
+| `SATD-bishop-003` | Open | unreachable | 4 ledger rows; `rtl-strscan` family beyond the length leaf |
+| `SATD-bishop-004` | Open | unreachable | 5 ledger rows; managed string heap operations |
+| `SATD-bishop-005` | Open | unreachable | 11 ledger rows; virtual dispatch |
+| `SATD-bishop-006` | Open | unreachable | 4 ledger rows; mislabelled bodies |
+| `SATD-bishop-007` | Open | unreachable | 1 ledger row; `sysutils.ForceDirectories` |
+| `SATD-bishop-008` | Open | unreachable | 182 ledger rows; unmapped targets |
+| `SATD-bishop-009` | Open | unreachable | 53 ledger rows; variable targets |
+| `SATD-bishop-010` | Open | unreachable | 3 ledger rows; `global:LoadExScript` shadowed by `vm.rs#Bridge`, 2 expression fragments |
+| `SATD-bishop-lua-native` | Open | unreachable | 47 ledger rows; native unit bodies absent from shipped data, `boot.lua` calls only the 3 implemented bindings |
+| `SATD-bishop-save-body` | Open | unsupported | `save.rs#field_layout` / `adapter.rs#BishopVm::export_original_save`/`import_original_save` named refusal; rewritten save is the delivered contract |
+| `SATD-bishop-dispatch-seam` | Open | unreachable | record-VM seam contracts; `call_native` only called from `Machine::step_native`, no production record boot |
+| `SATD-bishop-subset-arrival` | Open | unreachable | record census has zero arrival in `data/bsxx.dat`; adapter selects entries by exact label name |
+| `SATD-bishop-variable-store` | Open | unreachable | machine store landed 2026-12-12; remaining native engine-image table/object layout has no production reader |
+| `SATD-bishop-unit-bindings` | closed (2026-12-12) | implemented | closed by 07.4; subset rows 12/13 `Implemented`; not an open-ledger row |
+| `SATD-bishop-audio` | closed (2026-12-12) | implemented | closed by 07.1; subset row 15 `Implemented`; not an open-ledger row |
+| `SATD-bishop-pack-directory` | Open | unreachable | `script::BsxProgram` decodes used fields; unassigned header fields/descriptors have no consumer |
+| `SATD-bishop-opcodes` | Open | unreachable | remaining record-VM opcode forms; record streams installed only through `Machine::with_record_program` |
+| `SATD-bishop-bsx-semantics` | Open | unsupported | unreadable interpreter/command table (PlayDRM dark zone); `Machine::step` refuses unproven forms by name, pc unadvanced |
+| `SATD-bishop-entry-rewrite` | Open | implemented | declared `0x37` handoff and `SceneManager` executable (`bishop_entry_bodies_hand_off_by_label`); staffroll/map_main named Open |
+| `SATD-bishop-title-scene` | Open | implemented | rewritten title menu executable over shared text/input/scene; config/museum/opening/quit named unreachable |
+| `SATD-bishop-game-scene` | Open | implemented | declared game text start + Game-scene execution policy; anchors `bishop_game_execution_*`, `bishop_retail_game_flow_crosses_a_scene` |
+| `SATD-bishop-game-execution` | closed (2026-12-12) | implemented | closed by 07.3; anchors `bishop_game_execution_*`; not an open-ledger row |
+| `SATD-bishop-select-family` | Open | implemented | `0x33`/`0x34` family executable (`bishop_game_execution_select_menu_branches`); native presentation unread |
+| `SATD-bishop-variable-init` | Open | implemented | measured initial state applied (`bishop_game_execution_variable_file_starts_from_the_measured_state`) |
+| `SATD-bishop-native-calls` | Open | unreachable | record-VM call surface; record program not installed in production |
+| `SATD-bishop-script-registry` | Open | unreachable | six native unit bodies absent from shipped data; six rewritten units served through `vm.rs#Bridge` |
+| `SATD-bishop-unit-entries` | Open | unreachable | rewritten entry tables declared; four units' Open entries never reached by minimal path |
+| `SATD-bishop-unit-parameters` | Open | unreachable | no retail unit call sites survive; declared argument contract with named refusals |
+| `SATD-bishop-unit-input` | closed (2026-12-12) | implemented | closed by 07.4; shared `InputFrame` wheel/backlog anchors; not an open-ledger row |
+| `SATD-bishop-save` | closed (2026-12-12) | implemented | closed by 07.2; rewritten schema-1 save anchors; not an open-ledger row |
+| `SATD-bishop-snapshot` | Open → named refusal | unsupported | `BishopVm::snapshot`/`restore` return `Error::Unsupported` naming `SATD-bishop-snapshot`; ADR-3 shared Lua VM exposes no arena serialisation |
+| `SATD-bishop-layout` | closed (2026-12-12) | implemented | closed in 07.5; panels published via shared layers; not an open-ledger row |
 
 ## SATD-bishop-001 — win32 import layer (148 targets)
 
@@ -196,6 +246,11 @@ for byte and a field read fails by name instead of inventing offsets.
 **Retire when.** A field-level reconstruction is validated by an original slot
 round trip recorded in `docs/validation/bishop.md`.
 
+**Not a subset blocker.** This key covers the native container only. The
+rewritten save (`SATD-bishop-save`) writes its own `bishop/rewrite/no###`
+format and `SaveImage` still copies a native slot byte for byte, so subset row
+16 does not depend on this layout and was closed on the rewritten contract.
+
 ## SATD-bishop-dispatch-seam — `call_native` machine/host seam
 
 **Scope.** [`system::call_native`](src/system.rs) and
@@ -268,39 +323,88 @@ rewrite needs the native store before those entrances can be promised.
 field access resolves against a recorded layout, and the minimal-path records
 read and write them in a test.
 
-## SATD-bishop-unit-bindings — shared text/input/audio bindings
+**Machine store (2026-12-12).** The machine's own store is no longer the gap:
+the descriptor 6/7 table is loaded, starts from the measured engine state, is
+written by the executed operators under the Game policy and travels through the
+schema-1 save. What remains open here is only the **native** variable table at
+0x204380–0x205780 and the `@` object-field layout; subset row 11 stays
+`待实现` for that reason, and `SATD-bishop-009` keeps the variable-operand call
+targets.
 
-**Scope.** 02.10c wiring for the six units: shared text (message window, name,
-choices, info window, scroll bar), shared input (`crysirror_core::InputFrame`
-consumption with the script wait/choice settle) and shared audio
-(`crysirror_audio` BGM/SE/voice). Row 12/13/15 of [`SUBSET`](src/system.rs).
+## SATD-bishop-unit-bindings — closed (2026-12-12)
 
-**Evidence.** The shared services exist and every image/layer capability is
-already bound (`image.rs`/`layout.rs`). 02.10c landed two of the three paths
-for the rewritten units: `CHInfoWindow.show/hide` publishes and removes a
-shared `Visual::Text` command through `HostServices::submit` (the host routes
-it to the shared text/layer services), and `Machine::step` delivers its
-`InputFrame` to `ScrollBar`, which turns a primary-button drag into a
-scroll-offset event. Audio is still unbound: no rewritten unit submits a
-BGM/SE/voice request, and the message window/choices are not part of the
-minimal rewrite. The six native unit bodies do not exist in the shipped data
-(`SATD-bishop-script-registry`), so the rewrite defines the entrances and must
-route them through the shared APIs; a private renderer, mixer or input loop is
-not an option (adopt, D6). The wheel axis is missing from the shared frame
-(`SATD-bishop-unit-input`).
+**Closed by 07.4.** 02.10c wiring for the six units: shared text (message
+window, name, choices, info window, scroll bar), shared input
+(`crysirror_core::InputFrame` consumption with the script wait/choice settle)
+and shared audio. Rows 12/13 of [`SUBSET`](src/system.rs) are `Implemented`.
 
-**Retire when.** A rewritten unit publishes a text run through the shared text
-path, consumes an `InputFrame` event into a script wait, and submits a
-BGM/SE/voice request through `crysirror_audio`, with each path anchored by a
-test. The text run is anchored
-(`bishop_rewritten_units_reach_title_frame`); the input path only reaches a
-scroll-offset event, not a script wait, and the audio path and the
-wait/choice settle are not anchored.
+**What landed.**
+
+- `0x1D` lines publish a shared `Visual::Text` host-face run and a separate
+  speaker-name layer (`SPEAKER_VISUAL_ID`), wait for input, and append to the
+  bounded message history (`Machine::history`).
+- The backlog page (`BACKLOG_VISUAL_ID`) opens on `TAB`/wheel-up, pages on
+  `PAGE_UP`/`PAGE_DOWN`/`WHEEL_UP`/`WHEEL_DOWN` and closes on
+  `ESCAPE`/`ENTER`/`TAB`; the unit scroll bar's offset event drives the same
+  page (`Machine::open_backlog_at`).
+- Auto (`KEY_A`) advances a waiting line after `AUTO_ADVANCE_MS`; skip
+  (`CTRL`) advances it on the next tick; the mode indicator is a shared text
+  layer (`AUTO_STATUS_VISUAL_ID`). A manual advance turns both modes off.
+- The select family publishes its option rows through the shared text surface
+  and the info window keeps its shared layer.
+- The exit paths (`SceneManager::return_to_title`,
+  `Machine::clear_game_visuals`) remove every game text layer and reset the
+  transient UI state, so the Title menu is clean when the scene returns.
+
+**Anchor.** `bishop_text_ui_consumes_backlog_auto_and_skip`,
+`bishop_title_menu_items_are_all_reachable`,
+`bishop_game_returns_to_title_and_restarts`,
+`bishop_title_config_panel_and_animation_advance_shared_layers` (`tests/vm.rs`).
+
+**Remaining (M2).** The native unit bodies do not exist in the shipped data
+(`SATD-bishop-script-registry`); the entries remain the adapter's declared
+rewrite. The retail message-window geometry and the name box are unread.
 
 | Date | Change | Remaining scope |
 | --- | --- | --- |
 | 2026-12-07 | 02.10b registered the shared-binding gap for rows 12/13/15. | Text/input/audio bindings. |
 | 2026-12-07 | 02.10c bound the shared text command path (`CHInfoWindow`) and the shared input frame (`ScrollBar` drag) with one fixture anchor. | Audio, the message-window/choice settle and the wheel axis. |
+| 2026-12-12 | 07.1 bound the script audio family (`0x2C`–`0x31`) to the shared audio commands and the rewritten title menu to the `sesys.bsa` system sounds; row 15 is `Implemented`. | The six units' own audio requests, the message-window/choice settle and the wheel axis. |
+| 2026-12-12 | 07.4 bound the message window + speaker + backlog + auto/skip + wheel path; rows 12/13 are `Implemented` and this entry is closed. | The native unit bodies, the retail window geometry and the six units' own audio requests. |
+
+## SATD-bishop-audio — closed (2026-12-12)
+
+**Closed by 07.1.** [`audio::AudioCatalog`](src/audio.rs) opens every declared
+audio volume through the shared `bishop/bsa` registry and publishes it as an
+`ArchiveMount` at the asset root; [`Machine::exec_audio`](src/vm.rs) executes
+`0x2C`/`0x2D` (BGM play/stop), `0x2E`/`0x2F` (SE play/stop) and
+`0x30`/`0x31` (voice play/stop) through
+`Command::PlayAudio`/`StopAudio`/`SetAudioGain` on channels 0/1/2, and the
+rewritten title menu emits the shipped `sesys.bsa` system sounds on channel 1.
+The SUBSET audio row is `Implemented`.
+
+**Measured.** `bgm.bsa` carries `bgm01.ogg`…`bgm17.ogg`; `sesys.bsa` carries
+`achievement.ogg`/`cancel.ogg`/`check.ogg`/`done.ogg`; `Voice01.bsa`…`Voice05.bsa`
+carry `<group>/<stem>.ogg` (e.g. `03999/03_03999_008.ogg`) and `VoiceETC.bsa`
+adds one leading group directory (`06/00002/06_00002_001.ogg`). The script
+stages the bare stem: `0x2C` BGM name in `arg2` (452 sites, arg1 = 5), `0x2E`
+SE name (811), `0x30` voice name (1,432); the adjacent stops carry `-1`
+(`0x2F` 474/474, `0x31` 1,172/1,220). Handlers: `0x2C` 0x40ED6F logs the UTF-16
+`BGM : %s` at 0x5749AC and scales `arg1` by 0.1 (`0x57E9A8`), `0x2D` 0x40EE04
+clears the stored BGM id and scales its argument the same way.
+
+**Still declared, not observed.** The channel assignment (0/1/2) is a port
+convention; the shared timed-fade surface does not exist, so a BGM stop submits
+the fade target as one `SetAudioGain 0` before `StopAudio` only when the channel
+is live and the native fade duration is recorded in the note; the title
+move/confirm/cancel sound assignment is the adapter's choice; `0x32` (name plus
+an integer 0, 1,959 sites) remains a recorded no-op because its extra argument
+is unassigned. A script name that does not resolve to a mounted entry is a
+visible recorded miss (`AudioCatalog::misses`, `diagnostics().audio`) and the
+flow keeps running: the shipped `sesys.bsa` carries only the four system
+sounds while the script stages `seNNNNN` names that this copy does not ship.
+The per-command table beyond these six opcodes stays under
+`SATD-bishop-bsx-semantics`.
 
 ## SATD-bishop-pack-directory — container header remnants and descriptor meanings
 
@@ -703,7 +807,7 @@ is still not the retail selection.
 operator semantics and the scene selection; the declared start then gives way to
 the executed flow and this key closes.
 
-## SATD-bishop-game-execution — the Game-scene execution table
+## SATD-bishop-game-execution (closed 2026-12-12) — the Game-scene execution table
 
 **Scope.** [`vm::Machine::begin_game_execution`/`exec_game_step`/
 `exec_game_compare`/`exec_game_binary`/`exec_game_unary`/`exec_game_jump`/
@@ -775,10 +879,25 @@ lead to `L02_000`. Synthetic anchors:
 `bishop_game_execution_select_menu_branches`,
 `bishop_game_execution_unknown_operator_fails_by_name`.
 
-**Open.** The compact command effects (beyond the opcode→vtable level) and the
-retail scene selection stay unrecovered; the executed flow now runs past the
-`L02_000` crossing until the 6,000-step probe ends without a named stop, so the
-next stop has to be measured, not predicted.
+**Open.** The compact command effects (beyond the opcode→vtable level) stay
+unrecovered. They are recorded no-ops, not stops, so a playable main path does
+not reach `Blocked` on them; a genuinely unknown opcode still fails by name and
+becomes the visible `Blocked` diagnostic. The retail scene selection stays
+unrecovered; the executed flow runs past the `L02_000` crossing until the
+6,000-step probe ends without a named stop, so the next stop has to be
+measured, not predicted.
+
+**Closure (07.3, 2026-12-12).** The playable main path — `0x1d` lines, the
+`0x0c`–`0x11` comparisons, `0x13`–`0x19`/`0x3a`–`0x3c` arithmetic/logic,
+`0x1a`/`0x1b`/`0x1c`/`0x3d` value forms, `0x05`/`0x06` temp branches,
+`0x03`/`0x09`/`0x0a` cross-label jumps and calls, the `0x33`/`0x34` select
+family and the audio commands — runs under the Game policy without the
+`Blocked` stop. The synthetic anchor
+`bishop_game_scenes_advance_without_a_blocked_stop` crosses `main` ->
+`morning` -> `main` over the script-variable table and asserts the scene stays
+`Game`; `bishop_game_execution_advances_the_main_loop` keeps the operator
+coverage. Unknown opcodes and unset/non-integer operands keep their named
+refusal (`Blocked`), which is the intended visible failure.
 
 **Retire when.** The command table's per-command names/effects (or a licensed
 run) close the remaining rows; the anchors do not change.
@@ -978,24 +1097,26 @@ unproven.
 signatures and the text encoding contract, and the refusals can be replaced by
 the proven conversions.
 
-## SATD-bishop-unit-input — pointer and wheel input for the rewritten units
+## SATD-bishop-unit-input — closed (2026-12-12)
 
-**Scope.** [`units::scroll_bar::ScrollBar::tick`](src/units/scroll_bar.rs) and
-the `InputFrame` consumption in [`vm::Machine::step`](src/vm.rs).
+**Closed by 07.4.** [`units::scroll_bar::ScrollBar::tick`](src/units/scroll_bar.rs)
+and the `InputFrame` consumption in [`vm::Machine::step`](src/vm.rs).
 
-**Evidence.** The design row asks for drag **and wheel** paging, but the
-shared `crysirror_core::service::InputFrame` carries `buttons_down`,
-`buttons_pressed`, `pointer_x`, `pointer_y` only — there is no wheel axis.
-The rewrite consumes a primary-button drag inside the placed track (integer
-height ratio onto the range) into a scroll-offset event; wheel paging is not
-modelled rather than faked from key repeats. A unit never builds a private
-event loop or a second input queue.
+**What landed.** The shared `crysirror_core::service::InputFrame` now carries
+the wheel as the `buttons::WHEEL_UP`/`WHEEL_DOWN` key pair. The scroll bar
+consumes one notch as one `page` step over its range, and the message window
+consumes the same keys plus `PAGE_UP`/`PAGE_DOWN` for its backlog page; a
+primary-button drag inside the placed track still maps the pointer height onto
+the range. A unit never builds a private event loop or a second input queue.
 
-**Retire when.** The shared input frame grows a wheel axis (or an ADR 0105
-decision places one elsewhere), the scroll bar consumes it, and the path is
-anchored by a test.
+**Anchor.** `bishop_text_ui_consumes_backlog_auto_and_skip` (wheel keys and
+backlog paging); `bishop_rewritten_units_reach_title_frame` (the pointer drag
+into a scroll-offset event).
 
-## SATD-bishop-save
+**Remaining (M2).** The retail key/mouse table is unreadable, so the
+key-to-action mapping is the adapter's declared choice (`SATD-bishop-title-scene`).
+
+## SATD-bishop-save (closed 2026-12-12)
 
 **Scope and current location.** [`vm::Bridge`](src/vm.rs) dispatches the boot
 script's `OutputData`/`InputData` bindings; the adapter runs the script's own
@@ -1011,7 +1132,9 @@ different path (`bishop/rewrite/no###` on the client Save mount), never
 **What is implemented.** Each binding records one request (first argument =
 slot, integer or decimal string 0–26; the helper's `_out`/`_in` handle is
 defined as that slot; second = the script's data table, recorded and not
-interpreted). A schema-1 `SessionSnapshot`
+interpreted). Both `global:OutputData`/`global:InputData` inventory rows are
+`Handled` and dispatch through the same slot contract at the native-call seam.
+A schema-1 `SessionSnapshot`
 (`magic "BSXSAVE1" | schema | payload length | FNV-1a 32 | JSON`) carries the
 descriptor 6/7 variable table (validated against the loaded program's count),
 argument/engine registers, return stack, the temp[0] condition, Game execution
@@ -1019,23 +1142,34 @@ switch, started-text flag, displayed `0x1d` line, pc, current label and title
 cursor. Writes go through `ClientStorage::write_atomic`; reads validate the
 whole envelope, the variable count, every instruction boundary and the label
 id/name pair before touching live state, and fail by name otherwise. Only the
-Game scene is savable; the title 读取 item lists the first slot, confirms into
+Game scene is savable, and a save is refused while a script select menu waits
+(schema 1 carries no option rows or focus, so the restore would resume past the
+menu); the title 读取 item lists the first slot, confirms into
 Game and shows a named diagnostic when the save is absent, corrupt or
-unreadable.
+unreadable. The Game scene also has an in-game entry: `F5` saves and `F9` loads
+slot 0 through the same helper/store path, consumed before the script sees the
+frame; a failed write leaves the previous slot untouched and a corrupt slot is
+a named `last_error` diagnostic that leaves the session live.
 
 **Remaining work.** The **native** container only: recover the field layout and
 the two native stream shapes, then design §02.10.10.4 gives the native files
 priority. The 32-byte ASCII hex prefix is a title constant, not a body hash.
+That work is `SATD-bishop-save-body`; it does not block the subset row, whose
+bindings and rewritten store are the delivered contract.
 
 **Closure evidence.** A native save written and read by the original engine,
-field-level validated; the rewritten save's own evidence is the five
+field-level validated; the rewritten save's earlier evidence is the five
 `bishop_rewritten_save_*`/`bishop_title_load_item_*` anchors in
-`docs/validation/bishop.md`.
+`docs/validation/bishop.md`. 07.2 adds the synthetic
+`bishop_in_game_save_keys_round_trip_the_session` anchor (`tests/vm.rs`) and
+the in-crate envelope, corrupt-rejection and failed-atomic-write tests
+(`src/save.rs`).
 
 | Date | Change | Remaining scope |
 | --- | --- | --- |
 | 2026-12-05 | 02.4 refused both bindings by name instead of writing a partial file. | The container format, both bindings and the commit path. |
 | 2026-12-09 | Owner ruling: the rewritten save (design §02.10.10) landed over the Game session — schema-1 `SessionSnapshot` under `bishop/rewrite/no###`, title 读取 enabled, bindings mapped to the store. Not a restoration of the native stream. | The native container's field layout and stream shapes (`SATD-bishop-save-body`). |
+| 2026-12-12 | 07.2: the two `global:` rows became `Handled` (slot contract at the seam), subset row 16 became `已实现`, the in-game `F5`/`F9` entry landed, and envelope/atomic-failure unit tests were added. | The native container only (`SATD-bishop-save-body`). |
 
 
 ## SATD-bishop-snapshot — no state serialisation
@@ -1055,35 +1189,17 @@ grows that capability or an ADR 0105 decision places it elsewhere.
 schema tag, and a session restored from bytes reaches the same diagnostics as a
 fresh boot.
 
-## SATD-bishop-layout — panels and keyframe animations
+## SATD-bishop-layout — closed (2026-12-12)
 
-**Scope.** [`src/layout.rs`](src/layout.rs): the `.layout` documents and the
-`*_anim_sc.txt` playlists are parsed; the `.layout` parser refuses
-`eyecatch_*.txt` because its grammar is the playlist grammar.
-[`src/image.rs`](src/image.rs) decodes and samples the keyframe family as
-[`image::EyecatchTimeline`](src/image.rs).
-
-**Evidence.** 02.1's census found three text families in `define.bsa`:
-3 `.layout` documents (brace/colon grammar, 149 button objects in total),
-19 `*_anim_sc.txt` playlists (`<layer fps begin end continue count>` with one
-`<frame no layer/>` per frame, 1,470 frames) and 15 `eyecatch_*.txt` documents
-(sparse `<frame no opacity pos/>` keyframes, `fps="29.97"`, no `count`). Two gaps
-remain:
-
-1. A button drawn as a shared layer needs its image's decoded extent, and the
-   `.bsg` sizes live in `Graphics*.bsa`, whose mount is not wired: the panel is
-   parsed and typed, but no layer is published.
-2. The keyframe family's interpolation between `opacity`/`pos` keys is not
-   observed. The family is decoded outside the layout parser
-   ([`image::EyecatchTimeline`](src/image.rs), 15 documents, sparse
-   `opacity`/`pos` keys, channel-specific key sets, `fps` in thousandths) and
-   sampled through the shared `sample_integer_line`; the in-segment curve is a
-   declared mapping, not an observed one. The layout parser keeps refusing the
-   documents because its grammar is the `*_anim_sc.txt` playlist grammar.
-
-**Retire when.** The graphics volumes mount, a panel becomes a layer whose rect
-is its decoded image size, and a licensed run or a decoded evaluator confirms
-or replaces the declared keyframe interpolation.
+**Closure record.** Closed in 07.5: [`src/layout.rs`](src/layout.rs) now publishes
+parsed `.layout` panels (`publish_panel`, decoding mounted `.bsg` base/button
+extents into shared `Visual::Sprite` layers via `publish_image_resource` and
+recording unmounted buttons with their declared `hit_region`) and drives
+`*_anim_sc.txt` playlists through `AnimationPlayer` over the shared
+`FrameSequenceClock` (`tests/layout.rs` and
+`tests/vm.rs::bishop_title_config_panel_and_animation_advance_shared_layers`).
+`eyecatch_*.txt` sparse keyframe interpolation remains sampled through the
+declared `sample_integer_line` mapping (M2 residual note).
 
 ## Changelog
 
@@ -1100,3 +1216,4 @@ or replaces the declared keyframe interpolation.
 | 2026-12-08 | Landed the transfer family from the sample's whole-stream measurements plus the external BSXScript_Tool form names: `0x03` goto, `0x09` call with a bounded return stack, `0x0A` return (5,208 calls all target label markers; 1,835/1,924 returns end a label block) and `0x04` jump (778 boundary-validated offsets). Re-scoped the `0x1E`–`0x32` family to the compact engine-command family with measured argument runs (1–4 registers per opcode) and resource-valued arguments; the record VM's handler table is a different opcode space. | The compact command table, the 18-byte operator result model (which produces the `0x05`/`0x06` conditions), the payload meanings, and the `0x00`–`0x02`/`0x07`/`0x0B`/`0x39` forms. |
 | 2026-12-08 | Decoded the 15 `eyecatch_*.txt` sparse keyframe documents as [`image::EyecatchTimeline`](src/image.rs): root `fps`/`begin`/`end`/`continue` and per-frame `no`/`opacity`/`pos`, fractional `fps` in thousandths, channel-specific key sets, per-channel hold-before-first/after-last and shared `sample_integer_line` between keys; unknown attributes and malformed shapes are refused by name. The `.layout` parser still refuses the family (playlist grammar). | The in-segment interpolation curve and the engine's use of `continue` stay declared/unobserved. |
 | 2026-12-08 | Executed the compact commands `0x1E`/`0x27`/`0x35` under the declared mapping (named track start; frame waits on the active track's clock) with `Machine::mount_eyecatch` as the `define.bsa` seam; `0x37` stays the named stop with its 26-site name-operand evidence. The retail boot anchor advances to the `title` body's tail: `bishop_bsx_boot_reaches=title:0xf47:0x37`. | The compact command table, the leading-integer meanings, why two wait opcodes exist, and how sampled opacity/position reach a screen. |
+| 2026-12-12 | 07.1 closed the audio gap: [`audio::AudioCatalog`](src/audio.rs) mounts `bgm.bsa`/`sesys.bsa`/`Voice*.bsa` through the shared registry and `ArchiveMount`, `Machine::exec_audio` executes `0x2C`–`0x31` as `PlayAudio`/`StopAudio`/`SetAudioGain` on channels 0/1/2, the title menu emits the `sesys.bsa` system sounds, and SUBSET row 15 is `Implemented` (`SATD-bishop-audio` closed). | The six units' own audio requests, the channel/fade convention and `0x32` stay declared; `SATD-bishop-bsx-semantics` still owns the rest of the command table. |
