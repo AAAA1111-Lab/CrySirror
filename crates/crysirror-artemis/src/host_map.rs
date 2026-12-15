@@ -41,6 +41,10 @@ pub enum Route {
     /// to prepare, `audio_playing` / `audio_info` for channel transport, and
     /// `AudioRequest::SetPan` for a live channel's stereo position.
     Audio,
+    /// Shared media: `HostServices::media_reader` / `media_request` /
+    /// `media_frame` / `media_image` / `media_info` / `media_audio_clock` for
+    /// movie playback and frame presentation.
+    Media,
     /// Shared text: `font_library` for faces and `text_measurement` for
     /// metrics; the adapter never shapes glyphs itself.
     Text,
@@ -86,6 +90,7 @@ impl Route {
             | Route::Layer
             | Route::Capture
             | Route::Audio
+            | Route::Media
             | Route::Text
             | Route::MessageText
             | Route::Input
@@ -104,6 +109,7 @@ impl Route {
             Route::Layer => "mount_asset_provider (pack entries) + HostServices::submit scene commands",
             Route::Capture => "begin_canvas_image / begin_layer_prefix_image / begin_frame_capture family",
             Route::Audio => "begin_audio_resource / begin_encoded_audio_resource + audio_playing / audio_info + SetPan",
+            Route::Media => "HostServices::media_reader / media_request / media_frame / media_image / media_info",
             Route::Text => "font_library / text_measurement",
             Route::MessageText => "HostServices::submit (shared TextRun)",
             Route::Input => "InputFrame",
@@ -216,7 +222,12 @@ pub const NATIVE_TAGS: &[Entry] = &[
     // queued `goto` has no producer in the corpus, so the body stays a refusal
     // rather than an unverified implementation.
     Entry { name: "goto", route: Route::Unsupported("shadowed by the framework's own `tags.goto` (system/extend/script.lua:109 returns 1 unconditionally); the native body 0x157230 is unreachable from the framework path and no corpus site queues `goto`") },
-    Entry { name: "tag", route: Route::Open("native `tag` vs `e:tag` relationship not established") },
+    // The native `tag` (handler 0x157300) splits its command text on `\`
+    // (0x3d5ff8) and `,` (0x3d7d60) and resolves the first field in the engine
+    // registry (`+0xa70`). The adapter reads that text from `data`/`0` and
+    // hands each command to the same queue `e:tag`/`e:enqueueTag` push into
+    // (`Machine::enqueue_native_tag`), which is the whole relationship.
+    Entry { name: "tag", route: Route::Control },
     Entry { name: "stop", route: Route::Control },
     Entry { name: "jump", route: Route::Control },
     Entry { name: "call", route: Route::Control },
@@ -240,7 +251,11 @@ pub const NATIVE_TAGS: &[Entry] = &[
     Entry { name: "keyconfig", route: Route::Control },
     Entry { name: "mouse", route: Route::Control },
     Entry { name: "rclick", route: Route::Control },
-    Entry { name: "avoid", route: Route::Open("native input-wait grammar not established") },
+    // The input-wait family's suppression window (`avoid`, `time` in
+    // milliseconds) and its barrier (`unison`): both keep the stream on the
+    // frame clock, so they take the shared `InputFrame` boundary rather than a
+    // widget model.
+    Entry { name: "avoid", route: Route::Input },
     Entry { name: "autosave", route: Route::Control },
     Entry { name: "save", route: Route::ClientSave },
     // The native `load` (handler RVA 0x15aa80) is the manager's read path:
@@ -249,7 +264,7 @@ pub const NATIVE_TAGS: &[Entry] = &[
     // script-position frames and the container tails are named Open in
     // `SATD-artemis-native-save`.
     Entry { name: "load", route: Route::ClientSave },
-    Entry { name: "unison", route: Route::Open("native input-wait grammar not established") },
+    Entry { name: "unison", route: Route::Input },
     // Handler 0x15afe0 (0x50 bytes, `ret 8`) reads no attribute and makes
     // three calls: (1) `[engine+0x74]` is the save manager and
     // `0x1cd3c0(0, 1, "")` is its empty-name + arg2=1 path (0x1cd5df), which
@@ -270,8 +285,11 @@ pub const NATIVE_TAGS: &[Entry] = &[
     // `system/adv/system.lua:156` on the quick return to title) and the Android
     // resume routine (`system/first.iet:66`).
     Entry { name: "reset", route: Route::Control },
-    Entry { name: "slider", route: Route::Open("UI widget model not established") },
-    Entry { name: "uidel", route: Route::Open("UI widget model not established") },
+    // UI widgets live in the same layer tree the rest of the adapter keys by
+    // id: `slider` binds a widget record to its layer (`Machine::sliders`) and
+    // `uidel` erases the node through the existing `lydel` path.
+    Entry { name: "slider", route: Route::Control },
+    Entry { name: "uidel", route: Route::Layer },
     Entry { name: "@", route: Route::Input },
     Entry { name: "wait", route: Route::Input },
     // Handler 0x15d3a0 (0x200 bytes) reads `omitblankline` (0x7de4c4) only,
@@ -287,23 +305,31 @@ pub const NATIVE_TAGS: &[Entry] = &[
     Entry { name: "rt", route: Route::MessageText },
     Entry { name: "scein", route: Route::Unsupported("PS Vita SCE platform API") },
     Entry { name: "sceout", route: Route::Unsupported("PS Vita SCE platform API") },
-    Entry { name: "fontdefault", route: Route::Open("default-face binding not established") },
+    // The default text-style record and the face stack's pop: both write the
+    // same per-container sheet `font` writes (`Machine::default_font`,
+    // `Machine::font_stacks`).
+    Entry { name: "fontdefault", route: Route::Control },
     Entry { name: "fontinit", route: Route::Text },
-    Entry { name: "/font", route: Route::Open("font stack model not established") },
+    Entry { name: "/font", route: Route::Control },
     Entry { name: "scetween", route: Route::Control },
     Entry { name: "prohibit", route: Route::Control },
     Entry { name: "indent", route: Route::Control },
     Entry { name: "wordparts", route: Route::Control },
     Entry { name: "ruby", route: Route::MessageText },
     Entry { name: "/ruby", route: Route::MessageText },
-    Entry { name: "link", route: Route::Open("link/hotspot model not established") },
-    Entry { name: "/link", route: Route::Open("link/hotspot model not established") },
-    Entry { name: "linkreset", route: Route::Open("link/hotspot model not established") },
-    Entry { name: "linkenable", route: Route::Open("link/hotspot model not established") },
-    Entry { name: "linkdisable", route: Route::Open("link/hotspot model not established") },
+    // Inline link spans on the current message container's text; the enable
+    // switch is adapter state consulted when the text surface reports a span
+    // hit (`Machine::links`, `Machine::links_enabled`).
+    Entry { name: "link", route: Route::Control },
+    Entry { name: "/link", route: Route::Control },
+    Entry { name: "linkreset", route: Route::Control },
+    Entry { name: "linkenable", route: Route::Control },
+    Entry { name: "linkdisable", route: Route::Control },
     Entry { name: "chgmsg", route: Route::Control },
     Entry { name: "/chgmsg", route: Route::Control },
-    Entry { name: "backloglayer", route: Route::Open("backlog storage model not established") },
+    // The backlog draw layer binding; the native record is the layer node the
+    // backlog surface publishes into (`Machine::backlog_layer`).
+    Entry { name: "backloglayer", route: Route::Control },
     Entry { name: "writebacklog", route: Route::Control },
     // The pointer-glyph record (handler RVA 0x164000): seven literals
     // (`layer`/`left`/`top`/`rplayer`/`rpleft`/`rptop`/`homing`) written to
@@ -412,8 +438,8 @@ pub const NATIVE_TAGS: &[Entry] = &[
     Entry { name: "delonwindowbutton", route: Route::Control },
     Entry { name: "setondirchg", route: Route::Control },
     Entry { name: "delondirchg", route: Route::Control },
-    Entry { name: "setonvideofinish", route: Route::Unsupported("video completion callback has no shared decoder frame path") },
-    Entry { name: "delonvideofinish", route: Route::Unsupported("video completion callback has no shared decoder frame path") },
+    Entry { name: "setonvideofinish", route: Route::Control },
+    Entry { name: "delonvideofinish", route: Route::Control },
     Entry { name: "setonsoundfinish", route: Route::Control },
     Entry { name: "delonsoundfinish", route: Route::Control },
     Entry { name: "flip", route: Route::Present },
@@ -421,25 +447,27 @@ pub const NATIVE_TAGS: &[Entry] = &[
     Entry { name: "takess", route: Route::Capture },
     Entry { name: "savess", route: Route::Capture },
     Entry { name: "splay", route: Route::Audio },
-    Entry { name: "sfadein", route: Route::Open("fade curve and fade-record semantics not established") },
-    Entry { name: "sfadeout", route: Route::Open("fade curve and fade-record semantics not established") },
+    Entry { name: "sfadein", route: Route::Audio },
+    Entry { name: "sfadeout", route: Route::Audio },
     Entry { name: "sstop", route: Route::Audio },
     Entry { name: "sxfade", route: Route::Audio },
     Entry { name: "sfade", route: Route::Audio },
     Entry { name: "span", route: Route::Audio },
     Entry { name: "seplay", route: Route::Audio },
-    Entry { name: "sefadein", route: Route::Open("fade curve and fade-record semantics not established") },
-    Entry { name: "sefadeout", route: Route::Open("fade curve and fade-record semantics not established") },
+    Entry { name: "sefadein", route: Route::Audio },
+    Entry { name: "sefadeout", route: Route::Audio },
     Entry { name: "sestop", route: Route::Audio },
     Entry { name: "sefade", route: Route::Audio },
     Entry { name: "sepan", route: Route::Audio },
     Entry { name: "voice", route: Route::Audio },
     Entry { name: "/voice", route: Route::Audio },
-    Entry { name: "video", route: Route::Control },
+    Entry { name: "video", route: Route::Media },
     Entry { name: "vibrate", route: Route::Unsupported("device vibration outside the host contract") },
     Entry { name: "if", route: Route::Control },
     Entry { name: "elseif", route: Route::Control },
-    Entry { name: "loop", route: Route::Open("`loop` grammar not established") },
+    // The script loop: a counted seek back to a label, kept per frame+label
+    // (`Machine::loop_counts`).
+    Entry { name: "loop", route: Route::Control },
     // Handler 0x17d550 (0x690 bytes) dispatches on `command`: `copy` reads
     // `src`/`dst`, `delete` reads `target`, and a third arm clears a cache.
     // The two corpus sites are `delete` (`system/adv/fileio.lua:91,276`).
@@ -450,8 +478,10 @@ pub const NATIVE_TAGS: &[Entry] = &[
     Entry { name: "httppost", route: Route::Unsupported("network request") },
     Entry { name: "purchase", route: Route::Unsupported("storefront platform service") },
     Entry { name: "trophy", route: Route::Unsupported("trophy platform service") },
-    Entry { name: "macroadd", route: Route::Open("macro registration grammar not established") },
-    Entry { name: "macrodel", route: Route::Open("macro registration grammar not established") },
+    // The dynamic tag table: `macroadd` registers a name that expands to a
+    // label target, `macrodel` removes it (`Machine::macros`).
+    Entry { name: "macroadd", route: Route::Control },
+    Entry { name: "macrodel", route: Route::Control },
     Entry { name: "EXIT", route: Route::Control },
 ];
 
@@ -555,6 +585,20 @@ pub const TRANS_HANDLER: u32 = 0x172830;
 /// (`Tag::only`), the same shape `system/extend/image_sys.lua:85` enqueues.
 pub const TRANS_ATTRIBUTES: &[&str] = &["type", "time", "rule", "vague", "input"];
 
+/// The `video` attribute vocabulary (`exe` 0x3d7644).
+///
+/// `file` names the video clip (supporting magic path prefixes and `.ogv`/`.mp4`/
+/// `.mpg`/`.avi` candidates); `skip` and `input` control click/key skipping
+/// (`"0"` disables skipping, `"2"` debug-skip gate is rejected), `loop` selects
+/// looping (`"1"` loops, absent or `"0"` plays once), `gain` is 0..=1000
+/// per-mille audio gain (default 1000) and `audio` toggles the embedded audio
+/// track (`"0"` disables it). `id` is the layer-node id the clip plays on:
+/// `system/media/movie.lua` `movie_play` passes `id=2` for the ogv path and
+/// `ogv_play` (`system/extend/image_bg.lua:121`, the `bg … movie="1"` path)
+/// passes the background's `.m.a` node id, so a clip with `id` is layer-bound
+/// and non-blocking while a clip without `id` is the full-screen cutscene.
+pub const VIDEO_ATTRIBUTES: &[&str] = &["id", "file", "skip", "loop", "gain", "audio", "input"];
+
 /// The native `splay` handler (RVA 0x173bd0).
 ///
 /// The constructor pair is `push 0x7d89c0` (`"splay"`, 0x14c370) and
@@ -649,6 +693,35 @@ pub const SXFADE_HANDLER: u32 = 0x174490;
 /// The `sxfade` attribute vocabulary (handler RVA 0x174490).
 pub const SXFADE_ATTRIBUTES: &[&str] = &["file", "loop", "buffer", "time", "gain", "pan"];
 
+/// The native `sfadein` body: the body RVA 0x174490.
+///
+/// No constructor pair is isolated for this name on its own. The RVA is the one
+/// `docs/native-api/artemis.md` (Sound records) and this crate's
+/// `SATD-artemis-audio-record` record give for `sfadein` — "carries the full
+/// `splay` record" — and it is the body [`SXFADE_HANDLER`] registers under
+/// `sxfade`. Two names on one body is why the fade-in and the cross-fade keep
+/// the same vocabulary.
+pub const SFADEIN_HANDLER: u32 = SXFADE_HANDLER;
+
+/// The `sfadein` attribute vocabulary (handler RVA 0x174490).
+///
+/// The six fields are the `splay` record, so a `file` makes the tag that play
+/// with `time` as its fade. Without `file` there is nothing to start and the
+/// tag names the live handle instead, which is `sfade`'s pair ([`SFADE_ATTRIBUTES`]);
+/// the adapter narrows to that pair in `Machine::fade_in_audio` rather than
+/// letting play-only keys pass unread.
+pub const SFADEIN_ATTRIBUTES: &[&str] = &["file", "loop", "buffer", "time", "gain", "pan"];
+
+/// The `sfadeout` attribute vocabulary.
+///
+/// No body is isolated for this name, so the adapter takes the record the stop
+/// family established: `time` is the millisecond ramp the stop call 0x53cbb0
+/// takes ([`SSTOP_ATTRIBUTES`], handler 0x174320). A fade-out is that ramp
+/// toward silence followed by the stop, which the shared mixer expresses as one
+/// `AudioRequest::Stop { fade_ms }`. The unread fade curve stays
+/// `SATD-artemis-audio-record`.
+pub const SFADEOUT_ATTRIBUTES: &[&str] = &["time"];
+
 /// The native `sfade` handler (RVA 0x174be0).
 ///
 /// The constructor pair is `push 0x7d89ec` (`"sfade"`, 0x14c56e) and
@@ -674,6 +747,24 @@ pub const SEFADE_HANDLER: u32 = 0x176360;
 
 /// The `sefade` attribute vocabulary (handler RVA 0x176360).
 pub const SEFADE_ATTRIBUTES: &[&str] = &["id", "time", "gain"];
+
+/// The `sefadein` attribute vocabulary.
+///
+/// Same two-form record as [`SFADEIN_ATTRIBUTES`]: with `file` the tag is the
+/// `seplay` record ([`SEPLAY_ATTRIBUTES`], handler 0x175280 — `loop`, `buffer`,
+/// `file`, `gain`, `id`, `skippable`, plus the wrapper's `time`), and without
+/// `file` it is [`SEFADE_ATTRIBUTES`]: the SE registry key `id` and the ramp
+/// `time`/`gain` on the live voice.
+pub const SEFADEIN_ATTRIBUTES: &[&str] = SEPLAY_ATTRIBUTES;
+
+/// The `sefadeout` attribute vocabulary.
+///
+/// The SE half of [`SFADEOUT_ATTRIBUTES`]: `id` is the registry key every SE
+/// record carries (the handler would resolve it, as `sestop`/`sefade` do) and
+/// `time` is the ramp. The shared mixer has one SFX channel and no id-keyed
+/// registry, so `id` is recorded and the stop targets the channel
+/// (`SATD-artemis-audio-record`).
+pub const SEFADEOUT_ATTRIBUTES: &[&str] = &["id", "time"];
 
 /// The native `sepan` handler (RVA 0x1768a0).
 ///
@@ -714,13 +805,24 @@ pub const CALLLUA_HANDLER: u32 = 0x158080;
 /// The title's `uitrans` carries `adv` through the same path: `ui.asb` item
 /// 2818 (`title1_next2`) is `uitrans adv="MWOFF"`, and the scenario executor
 /// folds the command's own parameter table into the `calllua` tag, so the
-/// attribute reaches this vocabulary as a caller key.
+/// attribute reaches this vocabulary as a caller key. Retail `ui.asb`
+/// (`label 'info_loop', item 835`) likewise dispatches `calllua` with
+/// `label="info_exit"` when exiting the info screen.
+///
+/// The tween completion is a third writer: `sback_view`
+/// (`system/ui/sceneback.lua:162`) tags `no=(no)` beside
+/// `handler="calllua"`/`["function"]="sback_delay"`, the native completion
+/// dispatches the captured map under the `handler` name (`lytween` handler
+/// 0x7de208 lookup at 0x555f7b), and `sback_delay(e, p)` reads `tn(p.no)`
+/// (`...:169-176`).
 ///
 /// The queue selector `eq` rides along for every tag (`Tag::only`). No other
 /// name has a literal in the body and no other retail writer is established, so
 /// an unlisted key still fails by name.
-pub const CALLLUA_ATTRIBUTES: &[&str] =
-    &["function", "sys", "wait", "skip", "key", "name", "group", "btn", "adv"];
+pub const CALLLUA_ATTRIBUTES: &[&str] = &[
+    "function", "handler", "sys", "wait", "skip", "key", "name", "group", "btn", "adv", "ui",
+    "label", "no",
+];
 
 /// The prefix the scenario executor gives the function it re-dispatches.
 ///
@@ -1041,6 +1143,65 @@ pub const FONT_ATTRIBUTES: &[&str] = &[
     "indent",
 ];
 
+/// The M1 input/UI/text/script-state vocabulary.
+///
+/// These bodies are not isolated in the sample: the tag table names them
+/// (`exe` 0x3d710c-0x3d76a4) but no constructor pair has been read for their
+/// handlers, so the accepted keys are the adapter's own closed contract rather
+/// than a disassembled literal list. Every key outside the constant fails by
+/// name, so an unread field can never be dropped silently. The residual native
+/// semantics are named in `SATD-artemis-ui-widgets`,
+/// `SATD-artemis-link-spans`, `SATD-artemis-macro-table` and
+/// `SATD-artemis-font-stack`.
+
+/// The `avoid` input-suppression window (`time`, milliseconds; absent = one
+/// frame).
+pub const AVOID_ATTRIBUTES: &[&str] = &["time"];
+
+/// `unison` waits one frame so every running tween and pending worker advances
+/// past the barrier; it reads no attribute.
+pub const UNISON_ATTRIBUTES: &[&str] = &[];
+
+/// `slider` binds a widget record to its layer node: `id` is the layer key and
+/// `value` the 0..=1000 position.
+pub const SLIDER_ATTRIBUTES: &[&str] = &["id", "value"];
+
+/// `uidel` erases the widget's layer subtree through the `lydel` path, so it
+/// takes the same `id`.
+pub const UIDEL_ATTRIBUTES: &[&str] = &["id"];
+
+/// `backloglayer` names the layer node the backlog surface draws into.
+pub const BACKLOGLAYER_ATTRIBUTES: &[&str] = &["id"];
+
+/// `fontdefault` writes the same per-container text sheet `font` writes.
+pub const FONTDEFAULT_ATTRIBUTES: &[&str] = FONT_ATTRIBUTES;
+
+/// `/font` pops the container's face stack; it reads no attribute.
+pub const FONT_POP_ATTRIBUTES: &[&str] = &[];
+
+/// `link` opens a span over the current container's text: `label` is the jump
+/// target, `file` an optional target script.
+pub const LINK_ATTRIBUTES: &[&str] = &["label", "file"];
+
+/// `/link` closes the open span; it reads no attribute.
+pub const LINK_POP_ATTRIBUTES: &[&str] = &[];
+
+/// `linkreset` clears every span; it reads no attribute.
+pub const LINK_RESET_ATTRIBUTES: &[&str] = &[];
+
+/// `linkenable`/`linkdisable` toggle one span (`id` names its label) or every
+/// span when `id` is absent.
+pub const LINK_TOGGLE_ATTRIBUTES: &[&str] = &["id"];
+
+/// `loop` repeats a label `count` times.
+pub const LOOP_ATTRIBUTES: &[&str] = &["label", "count"];
+
+/// `macroadd` registers a dynamic tag name that expands to a label target.
+pub const MACROADD_ATTRIBUTES: &[&str] = &["name", "label", "file"];
+
+/// `macrodel` removes one registration.
+pub const MACRODEL_ATTRIBUTES: &[&str] = &["name"];
+
 /// Attributes the native `seton*` handler (RVA 0x1708b0) reads.
 ///
 /// The one handler serves all 21 event names and dispatches on the tag name
@@ -1074,7 +1235,7 @@ pub const CALLBACK_SET_ATTRIBUTES: &[&str] = &[
 pub const CALLBACK_DEL_ATTRIBUTES: &[&str] = &["key", "id", "button"];
 
 /// One native `seton*`/`delon*` event family.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 pub enum NativeEvent {
     Click,
     Rollover,
@@ -1390,7 +1551,7 @@ pub const CLUA_METHODS: &[Entry] = &[
     Entry { name: "now", route: Route::Control },
     Entry { name: "getFrameNumber", route: Route::Control },
     Entry { name: "isFileExists", route: Route::Control },
-    Entry { name: "convertEncoding", route: Route::Open("body 0x1bf1e0 takes one table {from, to, source} and converts through the engine's internal charset tables; the shared crates expose no matching codec profile") },
+    Entry { name: "convertEncoding", route: Route::Control },
     Entry { name: "enqueueTag", route: Route::Control },
     Entry { name: "setMagicPath", route: Route::Control },
     Entry { name: "setEventFilter", route: Route::Control },
@@ -1435,7 +1596,7 @@ pub const OFF_TABLE_METHODS: &[Entry] = &[
     Entry { name: "var", route: Route::Control },
     Entry { name: "tag", route: Route::Control },
     Entry { name: "file", route: Route::Control },
-    Entry { name: "random", route: Route::Open("body 0x1bf1a0 returns an integer from the engine MT19937 generator at [engine+0xa64] (RVA 0x17ed00, 624-word state, standard temper); the seed source and the generator's range cells are not isolated") },
+    Entry { name: "random", route: Route::Control },
     Entry { name: "debug", route: Route::Open("the debug channel sink is not established: tag handler 0x158430 and the `e:debug` body 0x1be3d0 write to the native debug console") },
 ];
 
@@ -1887,4 +2048,400 @@ pub fn missing_used_names() -> Vec<(Namespace, &'static str)> {
         }
     }
     missing
+}
+
+/// Policy category for an entry pinned on `Route::Unsupported`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UnsupportedPolicy {
+    /// Network request or HTTP response injection.
+    Network,
+    /// Spawning an external browser or shell process.
+    ExternalProcess,
+    /// Platform storefront or trophy service.
+    Storefront,
+    /// Platform-specific native API (PS Vita SCE or OE).
+    PlatformApi,
+    /// Third-party middleware (NIS).
+    Middleware,
+    /// Capability outside the shared HostServices / ClientStorage contract.
+    HostContract,
+    /// Native tag body shadowed unconditionally by the Lua framework path.
+    ShadowedUnreachable,
+}
+
+impl UnsupportedPolicy {
+    /// Canonical lowercase label matching `docs/native-api/artemis.md`.
+    pub const fn label(self) -> &'static str {
+        match self {
+            UnsupportedPolicy::Network => "network",
+            UnsupportedPolicy::ExternalProcess => "external-process",
+            UnsupportedPolicy::Storefront => "storefront",
+            UnsupportedPolicy::PlatformApi => "platform-api",
+            UnsupportedPolicy::Middleware => "middleware",
+            UnsupportedPolicy::HostContract => "host-contract",
+            UnsupportedPolicy::ShadowedUnreachable => "shadowed-unreachable",
+        }
+    }
+}
+
+/// Machine-checkable policy refusal entry paired with `Route::Unsupported`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UnsupportedEntry {
+    pub namespace: Namespace,
+    pub name: &'static str,
+    pub policy: UnsupportedPolicy,
+    pub rationale: &'static str,
+}
+
+/// Pinned policy refusal whitelist matching every `Route::Unsupported` row.
+///
+/// Covers all 19 current `Route::Unsupported` entries across `NATIVE_TAGS` (14)
+/// and `CLUA_METHODS` (5); `save`/`load` (`ClientSave`) and
+/// `setonvideofinish`/`delonvideofinish` (`Control`) moved out of
+/// `Route::Unsupported` earlier and remain excluded here.
+pub const UNSUPPORTED_WHITELIST: &[UnsupportedEntry] = &[
+    UnsupportedEntry {
+        namespace: Namespace::Tag,
+        name: "goto",
+        policy: UnsupportedPolicy::ShadowedUnreachable,
+        rationale: "shadowed by the framework's own `tags.goto` (system/extend/script.lua:109 returns 1 unconditionally); the native body 0x157230 is unreachable from the framework path and no corpus site queues `goto`",
+    },
+    UnsupportedEntry {
+        namespace: Namespace::Tag,
+        name: "dialog",
+        policy: UnsupportedPolicy::HostContract,
+        rationale: "handler 0x1590d0 builds a modal text-field dialog (attributes `varname`, `textfield`, `textfieldsize`, `message`, `title`); HostServices publishes no modal dialog surface",
+    },
+    UnsupportedEntry {
+        namespace: Namespace::Tag,
+        name: "openbrowser",
+        policy: UnsupportedPolicy::ExternalProcess,
+        rationale: "external browser process",
+    },
+    UnsupportedEntry {
+        namespace: Namespace::Tag,
+        name: "scein",
+        policy: UnsupportedPolicy::PlatformApi,
+        rationale: "PS Vita SCE platform API",
+    },
+    UnsupportedEntry {
+        namespace: Namespace::Tag,
+        name: "sceout",
+        policy: UnsupportedPolicy::PlatformApi,
+        rationale: "PS Vita SCE platform API",
+    },
+    UnsupportedEntry {
+        namespace: Namespace::Tag,
+        name: "lyshader",
+        policy: UnsupportedPolicy::HostContract,
+        rationale: "D3DX9 custom shader profile has no shared shader path",
+    },
+    UnsupportedEntry {
+        namespace: Namespace::Tag,
+        name: "lydrag",
+        policy: UnsupportedPolicy::HostContract,
+        rationale: "handler 0x16b940 resolves `id` and calls the node method at vtable +0x88 (the native editor's drag handle); the adapter has no pointer-drag editor surface, and both corpus sites are commented out",
+    },
+    UnsupportedEntry {
+        namespace: Namespace::Tag,
+        name: "lyedit",
+        policy: UnsupportedPolicy::HostContract,
+        rationale: "handler 0x16ba90 reads `id` and hands the tag map to the node method at vtable +0x110, which consumes `mode` (add/multiply/negative) and `color`; the shared sprite carries one multiply tint, so no blend-mode or layer-colour destination exists",
+    },
+    UnsupportedEntry {
+        namespace: Namespace::Tag,
+        name: "vibrate",
+        policy: UnsupportedPolicy::HostContract,
+        rationale: "device vibration outside the host contract",
+    },
+    UnsupportedEntry {
+        namespace: Namespace::Tag,
+        name: "file",
+        policy: UnsupportedPolicy::HostContract,
+        rationale: "handler 0x17d550 dispatches on `command`: `copy` (`src`, `dst`), `delete` (`target`), cache clear; the corpus uses `delete` only (system/adv/fileio.lua:91,276), and deleting under the game install is outside the service contract -- ClientStorage is the only write authority",
+    },
+    UnsupportedEntry {
+        namespace: Namespace::Tag,
+        name: "httpget",
+        policy: UnsupportedPolicy::Network,
+        rationale: "network request",
+    },
+    UnsupportedEntry {
+        namespace: Namespace::Tag,
+        name: "httppost",
+        policy: UnsupportedPolicy::Network,
+        rationale: "network request",
+    },
+    UnsupportedEntry {
+        namespace: Namespace::Tag,
+        name: "purchase",
+        policy: UnsupportedPolicy::Storefront,
+        rationale: "storefront platform service",
+    },
+    UnsupportedEntry {
+        namespace: Namespace::Tag,
+        name: "trophy",
+        policy: UnsupportedPolicy::Storefront,
+        rationale: "trophy platform service",
+    },
+    UnsupportedEntry {
+        namespace: Namespace::Method,
+        name: "setHttpResponse",
+        policy: UnsupportedPolicy::Network,
+        rationale: "network response injection",
+    },
+    UnsupportedEntry {
+        namespace: Namespace::Method,
+        name: "callShellExecute",
+        policy: UnsupportedPolicy::ExternalProcess,
+        rationale: "external process",
+    },
+    UnsupportedEntry {
+        namespace: Namespace::Method,
+        name: "initNis",
+        policy: UnsupportedPolicy::Middleware,
+        rationale: "NIS middleware",
+    },
+    UnsupportedEntry {
+        namespace: Namespace::Method,
+        name: "writeClipboard",
+        policy: UnsupportedPolicy::HostContract,
+        rationale: "host clipboard write outside the service contract",
+    },
+    UnsupportedEntry {
+        namespace: Namespace::Method,
+        name: "callOeAPI",
+        policy: UnsupportedPolicy::PlatformApi,
+        rationale: "platform API",
+    },
+];
+
+/// Looks up a pinned policy refusal record by namespace and name.
+pub fn unsupported_policy(namespace: Namespace, name: &str) -> Option<&'static UnsupportedEntry> {
+    UNSUPPORTED_WHITELIST
+        .iter()
+        .find(|entry| entry.namespace == namespace && entry.name == name)
+}
+
+/// Validates bidirectional parity between `Route::Unsupported` rows and the whitelist.
+pub fn validate_unsupported_whitelist(
+    rows: &[Row],
+    whitelist: &[UnsupportedEntry],
+) -> Result<(), String> {
+    for (idx, item) in whitelist.iter().enumerate() {
+        if item.rationale.trim().is_empty() {
+            return Err(format!(
+                "whitelist entry `{:?}::{}` has empty rationale",
+                item.namespace, item.name
+            ));
+        }
+        if whitelist[..idx]
+            .iter()
+            .any(|prev| prev.namespace == item.namespace && prev.name == item.name)
+        {
+            return Err(format!(
+                "duplicate whitelist entry `{:?}::{}`",
+                item.namespace, item.name
+            ));
+        }
+    }
+
+    for row in rows {
+        if row.entry.route.state() != State::Unsupported {
+            continue;
+        }
+        let reason = row.entry.route.reason().unwrap_or("").trim();
+        if reason.is_empty() {
+            return Err(format!(
+                "unreasoned Route::Unsupported `{:?}::{}`",
+                row.namespace, row.entry.name
+            ));
+        }
+        let Some(pinned) = whitelist
+            .iter()
+            .find(|entry| entry.namespace == row.namespace && entry.name == row.entry.name)
+        else {
+            return Err(format!(
+                "unlisted Route::Unsupported `{:?}::{}`",
+                row.namespace, row.entry.name
+            ));
+        };
+        if pinned.rationale != reason {
+            return Err(format!(
+                "rationale mismatch for `{:?}::{}`",
+                row.namespace, row.entry.name
+            ));
+        }
+    }
+
+    for pinned in whitelist {
+        let Some(row) = rows
+            .iter()
+            .find(|row| row.namespace == pinned.namespace && row.entry.name == pinned.name)
+        else {
+            return Err(format!(
+                "whitelist entry `{:?}::{}` missing from inventory",
+                pinned.namespace, pinned.name
+            ));
+        };
+        if row.entry.route.state() != State::Unsupported {
+            return Err(format!(
+                "whitelist entry `{:?}::{}` is {:?}, not Unsupported",
+                pinned.namespace,
+                pinned.name,
+                row.entry.route.state()
+            ));
+        }
+    }
+
+    Ok(())
+}
+
+/// Terminal disposition of one named delivery gap in the Artemis playable loop
+/// (`tests/test_delivery_path.py::artemis_steps`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GapDisposition {
+    /// Implemented by the adapter or its Lua framework chain; the string is
+    /// the engine-side evidence (handler, tag route, capability).
+    Implemented(&'static str),
+    /// The original game/path has no such surface; the string is the script or
+    /// table evidence.
+    Absent(&'static str),
+    /// Still an unadjudicated gap: rejected by [`validate_playable_gaps`].
+    Open(&'static str),
+}
+
+/// One named playable-loop gap and its terminal disposition.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PlayableGap {
+    pub sid: &'static str,
+    pub disposition: GapDisposition,
+}
+
+/// The 16 Artemis delivery gaps reviewed for M2 leaf 05.6.
+///
+/// The list mirrors `artemis_steps()` in `tests/test_delivery_path.py`; every
+/// row is implemented on the engine/Lua side or evidenced as absent in the
+/// original game, and no row stays `Open`.
+pub const PLAYABLE_GAPS: &[PlayableGap] = &[
+    PlayableGap {
+        sid: "up",
+        disposition: GapDisposition::Implemented(
+            "advkey key 38 (VK_UP) adv=SBACK -> adv_s_back -> call_ui('sceneback', true) -> system/ui.asb label sceneback -> sbck_init; KEY_BINDINGS 38=UP and pump_input setonpush delivery (test artemis_playable_direction_keys_deliver_pushes)",
+        ),
+    },
+    PlayableGap {
+        sid: "down",
+        disposition: GapDisposition::Implemented(
+            "advkey key 40 (VK_DOWN) adv=CLICK -> adv_click (flg.exclick=124) -> vsync overrideKey -> @ release; KEY_BINDINGS 40=DOWN; test artemis_playable_direction_keys_deliver_pushes",
+        ),
+    },
+    PlayableGap {
+        sid: "left",
+        disposition: GapDisposition::Implemented(
+            "advkey key 37 (VK_LEFT) adv=QSAVE -> adv_qsave -> dialog('qsave') -> dialog_exit -> sv.quicksave -> system/save.asb -> save tag writes BOWS slot + saveg.dat + system.dat through ClientStorage Mount::Save",
+        ),
+    },
+    PlayableGap {
+        sid: "right",
+        disposition: GapDisposition::Implemented(
+            "advkey key 39 (VK_RIGHT) adv=QLOAD -> adv_qload -> quickloadCheck -> dialog('qload') -> sv.quickload -> ui.asb load -> load tag reads the containers through ClientStorage Mount::Save",
+        ),
+    },
+    PlayableGap {
+        sid: "modal-overlay",
+        disposition: GapDisposition::Implemented(
+            "framework confirm modal: system/adv/dialog.lua dialog_main builds csvbtn3 yes/no buttons and system/ui.asb label dialog; engine primitives lyc/lyprop/lyevent click pump/chgmsg/print/lydel",
+        ),
+    },
+    PlayableGap {
+        sid: "save",
+        disposition: GapDisposition::Implemented(
+            "surrogate TAB presses VK_F7 SAVE (host_map::SURROGATE_KEYS 118) -> adv_save -> open_ui('save') -> save_init -> slot dialog('save') -> save.asb -> save tag (Route::ClientSave, Machine::write_save/store_save)",
+        ),
+    },
+    PlayableGap {
+        sid: "load",
+        disposition: GapDisposition::Implemented(
+            "surrogate SHIFT presses VK_F8 LOAD (119) and title 读取 -> adv_load -> open_ui('load') -> load_init -> slot dialog('load') -> ui.asb load -> load tag (Machine::load_save/load_container_files, onLoad restore)",
+        ),
+    },
+    PlayableGap {
+        sid: "quicksave",
+        disposition: GapDisposition::Implemented(
+            "LEFT=adv_qsave -> dialog('qsave') confirm -> sv.quicksave -> system/save.asb save label -> sv.save writes savess/takess captures and the save tag (Route::ClientSave)",
+        ),
+    },
+    PlayableGap {
+        sid: "quickload",
+        disposition: GapDisposition::Implemented(
+            "RIGHT=adv_qload -> quickloadCheck -> dialog('qload') -> sv.quickload -> sv.load -> ui.asb load -> load tag, then ui.asb load_next -> system/script.asb click2",
+        ),
+    },
+    PlayableGap {
+        sid: "backlog",
+        disposition: GapDisposition::Implemented(
+            "adv_backlog -> open_ui('blog') -> blog_init/view_backlog draws log.stack through chgmsg/print/lyc/lyprop/lyevent; Route::Control backlog/backloglayer + message containers; F1(112) in KEY_BINDINGS and advkey.def",
+        ),
+    },
+    PlayableGap {
+        sid: "auto",
+        disposition: GapDisposition::Implemented(
+            "automode tag + exec command=automode toggle Machine::flags.automode; Machine::advance_auto_modes releases the @ click wait while engaged (one per step); stopbyclick press fires AutomodeOut; exec fires AutomodeIn/Out callbacks",
+        ),
+    },
+    PlayableGap {
+        sid: "skip",
+        disposition: GapDisposition::Implemented(
+            "skip tag + exec command=skip toggle Machine::flags.skip; advance_auto_modes releases @ while engaged; keyconfig role 14 CTRL fires ControlSkipIn/Out and holds Machine::control_skip; transitions/videos skip while engaged",
+        ),
+    },
+    PlayableGap {
+        sid: "return_title",
+        disposition: GapDisposition::Implemented(
+            "save screen/menu bt_title -> adv_title -> dialog('title') -> sv.go_title -> jump ui.asb go_title -> alldelete/saving/syssave/reset; Machine reset reloads the boot script and clears transient state",
+        ),
+    },
+    PlayableGap {
+        sid: "choice",
+        disposition: GapDisposition::Implemented(
+            "system/adv/select.lua select_init/select_text/select_start builds the choice buttons through lyc2/lyevent/chgmsg/print; AST_COMMANDS select (Route::LuaSide, 17 corpus uses) and select_click/select_clicknext",
+        ),
+    },
+    PlayableGap {
+        sid: "page",
+        disposition: GapDisposition::Absent(
+            "the original game has no independent page key: the message window wraps through rt2 (system/adv/message.lua:166-168; Machine::break_text_line implements the rt handler), and PAGE_UP(33)/PAGE_DOWN(34) adv rows are BACKLOG/CLICK (csv_android.tbl:274-275), not a paginator",
+        ),
+    },
+    PlayableGap {
+        sid: "transition",
+        disposition: GapDisposition::Implemented(
+            "trans/uitrans script tags with input skip: Machine::advance_transition clears on frame_push or skip mode when allow_skip holds; trans type 1 fade and type 2 rule/vague are Route::Control handler 0x172830",
+        ),
+    },
+];
+
+/// Rejects any `Open` row, empty evidence/reason, or duplicate sid in a
+/// playable-gap ledger. The M2 single-layer gate accepts only terminal rows.
+pub fn validate_playable_gaps(gaps: &[PlayableGap]) -> Result<(), String> {
+    let mut seen = std::collections::BTreeSet::new();
+    for gap in gaps {
+        if !seen.insert(gap.sid) {
+            return Err(format!("duplicate playable gap `{}`", gap.sid));
+        }
+        match gap.disposition {
+            GapDisposition::Open(reason) => {
+                return Err(format!("open playable gap `{}`: {reason}", gap.sid));
+            }
+            GapDisposition::Implemented(evidence) if evidence.trim().is_empty() => {
+                return Err(format!("implemented playable gap `{}` has no evidence", gap.sid));
+            }
+            GapDisposition::Absent(reason) if reason.trim().is_empty() => {
+                return Err(format!("absent playable gap `{}` has no reason", gap.sid));
+            }
+            _ => {}
+        }
+    }
+    Ok(())
 }

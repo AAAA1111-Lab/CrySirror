@@ -49,10 +49,12 @@ use crate::host_map;
 use crate::pfs::Pack;
 use crate::script;
 use anyhow::{bail, ensure, Context, Result};
-use crysirror_core::service::{buttons, InputFrame};
+use crysirror_core::path::{Mount, VfsPath};
+use crysirror_core::service::{buttons, ClientStorage, InputFrame};
 use crysirror_lua::value::{FuncRef, TableRef};
 use crysirror_lua::{Host, Lua, Value};
 use crysirror_resource::Archive;
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 
@@ -97,7 +99,7 @@ impl ScriptSource for Pack {
 }
 
 /// One queued native tag (`e:tag` / `e:enqueueTag`).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QueuedTag {
     /// Tag name, the first element of the Lua table the framework passes.
     pub name: String,
@@ -142,9 +144,10 @@ pub enum MagicPath {
 /// (`[CLua+0x20]+0x3970`..`+0x3a00`) from eight literal keys; `onClickWait`
 /// and `onClickWaitIn` both name `+0x3988`, so they share one slot.
 /// Registration performs no I/O, checks no function and calls nothing: each
-/// face looks its slot up when its own native trigger fires and clears it only
-/// after a successful call (one-shot).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+/// face looks its slot up when its own native trigger fires and keeps the
+/// registration active across subsequent fires (the native `test al, al; je
+/// <skip_clear>` skips clearing when `0x1bc7a0` returns `al = 0` on success).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum EventSlot {
     /// `onEnterFrame`, `+0x3970`; fired by the frame tick (`0x14f68c`).
     EnterFrame,
@@ -283,6 +286,60 @@ pub struct Bindings {
     /// `e:debugSkip` request `(index, label)`; the machine resolves the
     /// target against its own frames and fires `onDebugSkipOut`.
     pending_debug_skip: Option<(Option<i64>, Option<String>)>,
+    /// The native random generator (`[engine+0xa64]`, body 0x17ed00).
+    rng: Mt19937,
+    /// Optional client storage capability for `e:isFileExists` probes against
+    /// `Mount::Save` when a path is absent from the asset pack.
+    save_storage: Option<Arc<dyn ClientStorage>>,
+}
+
+/// The engine's random generator: standard MT19937 (624-word state, 32-bit
+/// words, the standard temper).
+///
+/// The body at RVA 0x17ed00 is the generator's step; the seed source is not
+/// isolated, so the adapter seeds with MT19937's published default (5489).
+/// That keeps `e:random` deterministic across runs of the same script, which
+/// is what a replay needs; the seed source stays named in
+/// `SATD-artemis-native-denominator`'s method rows.
+struct Mt19937 {
+    state: [u32; 624],
+    index: usize,
+}
+
+impl Mt19937 {
+    fn seeded(seed: u32) -> Self {
+        let mut state = [0u32; 624];
+        state[0] = seed;
+        for index in 1..624 {
+            state[index] = 1_812_433_253u32
+                .wrapping_mul(state[index - 1] ^ (state[index - 1] >> 30))
+                .wrapping_add(index as u32);
+        }
+        Self { state, index: 624 }
+    }
+
+    fn next_u32(&mut self) -> u32 {
+        if self.index >= 624 {
+            for index in 0..624 {
+                let next = (index + 1) % 624;
+                let after = (index + 397) % 624;
+                let value = (self.state[index] & 0x8000_0000)
+                    | (self.state[next] & 0x7fff_ffff);
+                self.state[index] = self.state[after] ^ (value >> 1);
+                if value & 1 != 0 {
+                    self.state[index] ^= 0x9908_b0df;
+                }
+            }
+            self.index = 0;
+        }
+        let mut value = self.state[self.index];
+        self.index += 1;
+        value ^= value >> 11;
+        value ^= (value << 7) & 0x9d2c_5680;
+        value ^= (value << 15) & 0xefc6_0000;
+        value ^= value >> 18;
+        value
+    }
 }
 
 impl Bindings {
@@ -345,7 +402,15 @@ impl Bindings {
             script_stack: Vec::new(),
             pending_stack_set: None,
             pending_debug_skip: None,
+            rng: Mt19937::seeded(5489),
+            save_storage: None,
         }
+    }
+
+    /// Wires the client storage capability so `e:isFileExists` can probe
+    /// persisted files under `Mount::Save`.
+    pub fn set_save_storage(&mut self, storage: Arc<dyn ClientStorage>) {
+        self.save_storage = Some(storage);
     }
 
     /// Sets the stage extent read by `e:var("game.width"/"game.height")`.
@@ -373,6 +438,12 @@ impl Bindings {
         self.key_overrides.clear();
     }
 
+    /// The shared button bits whose release edge this step observes
+    /// (`released = previous.buttons_down & !current.buttons_down`).
+    pub fn released_mask(&self) -> u64 {
+        self.released
+    }
+
     /// Whether this frame's override words carry a synthesised **push**.
     ///
     /// `e:overrideKey{status=…}` writes `(status & 0x3e) | 1` and the three
@@ -388,6 +459,21 @@ impl Bindings {
     /// (`SATD-artemis-input-keys`).
     pub fn override_push(&self) -> bool {
         self.key_overrides.values().any(|word| word & 0x20 != 0)
+    }
+
+    /// Whether `e:overrideKey` synthesizes a push for `code` this frame.
+    pub fn override_key_push(&self, code: i64) -> bool {
+        self.key_overrides
+            .get(&code)
+            .is_some_and(|word| word & 0x20 != 0)
+    }
+
+    /// Whether `e:overrideKey` suppresses physical down-edge input for `code`.
+    pub fn key_suppressed(&self, code: i64) -> bool {
+        self.key_overrides
+            .range(..=code)
+            .next_back()
+            .is_some_and(|(_, word)| *word != 0 && (*word & 0x8) == 0)
     }
 
     /// The script status cell (`[engine+0xb60]`).
@@ -473,6 +559,12 @@ impl Bindings {
         self.queue.is_empty()
     }
 
+    /// Drops every pending queued tag, used when `[reset]` discards the current
+    /// scene and reloads `boot.script`.
+    pub fn clear_queue(&mut self) {
+        self.queue.clear();
+    }
+
     pub fn take_tag(&mut self) -> Option<QueuedTag> {
         self.queue.pop_front()
     }
@@ -486,6 +578,16 @@ impl Bindings {
     /// deque, so the arrival index is what separates the two populations.
     pub fn take_queued_from(&mut self, pending: usize) -> Vec<QueuedTag> {
         self.queue.split_off(pending.min(self.queue.len())).into()
+    }
+
+    /// Takes the next queued entry at or after arrival index `pending`, leaving
+    /// any later entries in the queue so a yielding tag does not drop them.
+    pub fn take_one_queued_from(&mut self, pending: usize) -> Option<QueuedTag> {
+        if pending < self.queue.len() {
+            self.queue.remove(pending)
+        } else {
+            None
+        }
     }
 
     /// Installs the tag handler table, the state `e:setTagFilter` keeps.
@@ -636,10 +738,9 @@ impl Bindings {
 
     /// Takes the handler out of `slot`.
     ///
-    /// The native trigger clears its slot only after a successful call
-    /// (`0x14f6d8` for `onEnterFrame`), so one registration fires at most
-    /// once; a failed call keeps the registration (native「指定された
-    /// functionが見つかりません」, `0x1bc9a6`, skips the clear).
+    /// Normal native event triggers keep the slot registered across successful
+    /// fires (`test al, al; je <skip_clear>` skips clearing when `0x1bc7a0`
+    /// returns `al = 0`); this helper explicitly removes and returns the entry.
     pub fn take_event_handler(&mut self, slot: EventSlot) -> Option<String> {
         self.event_handlers.remove(&slot)
     }
@@ -740,6 +841,34 @@ impl Bindings {
             }
         }
         None
+    }
+
+    fn save_file_exists(&self, plain: &str) -> bool {
+        let Some(storage) = self.save_storage.as_ref() else {
+            return false;
+        };
+        let normalized = plain.replace('\\', "/");
+        let mut trimmed = normalized.as_str();
+        loop {
+            if let Some(rest) = trimmed.strip_prefix("./") {
+                trimmed = rest;
+            } else if let Some(rest) = trimmed.strip_prefix('/') {
+                trimmed = rest;
+            } else {
+                break;
+            }
+        }
+        if trimmed.is_empty() {
+            return false;
+        }
+        let Ok(vfs) = VfsPath::new(Mount::Save, trimmed) else {
+            return false;
+        };
+        match storage.metadata(Mount::Save, vfs.relative()) {
+            Ok(meta) => meta.is_some(),
+            Err(crysirror_core::Error::Unsupported(_)) => storage.exists(&vfs),
+            Err(_) => false,
+        }
     }
 
     /// Drops the `e` receiver a colon call passes as the first argument.
@@ -851,6 +980,124 @@ impl Bindings {
         self.queue.push_back(QueuedTag { name, attrs });
         Ok(())
     }
+
+    /// Queues one command the adapter built itself.
+    ///
+    /// The native `tag` (handler 0x157300) reads its command out of its own
+    /// attribute map and hands the record to the dispatcher; `e:tag` reaches
+    /// the same queue through `enqueue`. Both therefore land here.
+    pub fn enqueue_named(&mut self, name: String, attrs: Vec<(String, Option<Vec<u8>>)>) {
+        self.queue.push_back(QueuedTag { name, attrs });
+    }
+
+    /// The binding state a session snapshot carries.
+    ///
+    /// The Lua heap stays out of it: the tag-filter table, the event/log filter
+    /// functions and the `e` userdata are references into the running VM, and a
+    /// restore keeps that VM. Host facts (the step's `InputFrame`, the previous
+    /// button mask, the sampled clock) are not state: the next step supplies
+    /// them.
+    pub fn save_state(&self) -> BindingsSave {
+        BindingsSave {
+            variables: self
+                .variables
+                .iter()
+                .map(|(name, value)| (name.clone(), value.clone()))
+                .collect(),
+            magic_paths: self.magic_paths.clone(),
+            surfaces: self.surfaces.iter().cloned().collect(),
+            event_handlers: self
+                .event_handlers
+                .iter()
+                .map(|(slot, name)| (*slot, name.clone()))
+                .collect(),
+            key_overrides: self
+                .key_overrides
+                .iter()
+                .map(|(key, word)| (*key, *word))
+                .collect(),
+            script_status: self.script_status,
+            script_status_previous: self.script_status_previous,
+            multi_touch: self.multi_touch,
+            flick_sensitivity: self.flick_sensitivity,
+            touch_hold: self.touch_hold,
+            global_capture: self.global_capture,
+            queue: self.queue.iter().cloned().collect(),
+            rng_state: self.rng.state.to_vec(),
+            rng_index: self.rng.index as u64,
+        }
+    }
+
+    /// Validates and commits one snapshot state.
+    ///
+    /// Validation happens before the first assignment, so a malformed state
+    /// leaves the binding store untouched.
+    pub fn restore_state(&mut self, save: BindingsSave) -> Result<()> {
+        ensure!(
+            save.rng_state.len() == self.rng.state.len(),
+            "binding snapshot carries {} MT19937 words, the generator has {}",
+            save.rng_state.len(),
+            self.rng.state.len()
+        );
+        ensure!(
+            (save.rng_index as usize) <= self.rng.state.len(),
+            "binding snapshot MT19937 index {} is outside 0..={}",
+            save.rng_index,
+            self.rng.state.len()
+        );
+        let mut rng = Mt19937 {
+            state: [0u32; 624],
+            index: save.rng_index as usize,
+        };
+        rng.state.copy_from_slice(&save.rng_state);
+        self.variables = save.variables.into_iter().collect();
+        self.magic_paths = save.magic_paths;
+        self.surfaces = save.surfaces.into_iter().collect();
+        self.event_handlers = save.event_handlers.into_iter().collect();
+        self.key_overrides = save.key_overrides.into_iter().collect();
+        self.script_status = save.script_status;
+        self.script_status_previous = save.script_status_previous;
+        self.multi_touch = save.multi_touch;
+        self.flick_sensitivity = save.flick_sensitivity;
+        self.touch_hold = save.touch_hold;
+        self.global_capture = save.global_capture;
+        self.queue = save.queue.into();
+        self.rng = rng;
+        Ok(())
+    }
+
+    /// Whether a host request the machine has not applied is still waiting.
+    ///
+    /// `e:setScriptStack` and `e:debugSkip` select machine cells and are
+    /// drained inside the same step; a snapshot taken between the Lua call and
+    /// the drain would have to name a request it cannot carry.
+    pub fn has_pending_host_request(&self) -> bool {
+        self.pending_stack_set.is_some() || self.pending_debug_skip.is_some()
+    }
+}
+
+/// The serializable part of [`Bindings`], one field per durable cell.
+///
+/// `released` (the previous step's button mask), `input`, `now`, `frame` and
+/// `canvas` are not here: the first three are host facts of one step, and the
+/// canvas is part of the validated start-up contract the session carries.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BindingsSave {
+    pub variables: Vec<(String, Vec<u8>)>,
+    pub magic_paths: BTreeMap<String, String>,
+    pub surfaces: Vec<String>,
+    pub event_handlers: Vec<(EventSlot, String)>,
+    pub key_overrides: Vec<(i64, i32)>,
+    pub script_status: i64,
+    pub script_status_previous: i64,
+    pub multi_touch: bool,
+    pub flick_sensitivity: u32,
+    pub touch_hold: bool,
+    pub global_capture: bool,
+    pub queue: Vec<QueuedTag>,
+    pub rng_state: Vec<u32>,
+    pub rng_index: u64,
 }
 
 impl Host for Bindings {
@@ -931,11 +1178,57 @@ impl Host for Bindings {
                 // answers false when the name is unbound (`0x1aad2c` miss ->
                 // `sete` inverted); only a plain path keeps the candidate walk.
                 let exists = match self.resolve_magic_path(&path) {
-                    MagicPath::Plain(plain) => self.resolve(&plain).is_some(),
+                    MagicPath::Plain(plain) => {
+                        self.resolve(&plain).is_some() || self.save_file_exists(&plain)
+                    }
                     MagicPath::Resolved(resolved) => self.source.has_script(&resolved),
                     MagicPath::Unknown { .. } => false,
                 };
                 Ok(vec![Value::Bool(exists)])
+            }
+            "convertEncoding" => {
+                let table = match args.first() {
+                    Some(Value::Table(table)) => *table,
+                    Some(other) => bail!(
+                        "e:convertEncoding takes a table {{from, to, source}}, not a {} value",
+                        other.type_name()
+                    ),
+                    None => bail!(
+                        "e:convertEncoding takes a table {{from, to, source}} as its first argument"
+                    ),
+                };
+                let read_str = |key: &str| -> Result<Vec<u8>> {
+                    match lua.table(table)?.get_str(key) {
+                        Value::Str(bytes) => Ok(bytes.to_vec()),
+                        Value::Nil => Ok(Vec::new()),
+                        other => bail!(
+                            "e:convertEncoding: `{key}` is {}, not a string",
+                            other.type_name()
+                        ),
+                    }
+                };
+                let from = String::from_utf8_lossy(&read_str("from")?).to_ascii_lowercase();
+                let to = String::from_utf8_lossy(&read_str("to")?).to_ascii_lowercase();
+                let source = read_str("source")?;
+                let resolve_enc = |label: &str| -> &'static encoding_rs::Encoding {
+                    match label {
+                        "sjis" | "shift_jis" | "shift-jis" | "cp932" | "ms932" => {
+                            encoding_rs::SHIFT_JIS
+                        }
+                        "gbk" | "gb2312" | "cp936" | "gb18030" => encoding_rs::GBK,
+                        "utf16" | "utf-16" | "utf-16le" | "utf16le" => encoding_rs::UTF_16LE,
+                        "utf16be" | "utf-16be" => encoding_rs::UTF_16BE,
+                        _ => encoding_rs::UTF_8,
+                    }
+                };
+                let (decoded, _, _) = resolve_enc(&from).decode(&source);
+                let out = if to == "utf8" || to == "utf-8" || to.is_empty() {
+                    decoded.as_bytes().to_vec()
+                } else {
+                    let (encoded, _, _) = resolve_enc(&to).encode(&decoded);
+                    encoded.into_owned()
+                };
+                Ok(vec![Value::bytes(&out)])
             }
             "setMagicPath" => {
                 let table = match args.first() {
@@ -1248,6 +1541,18 @@ impl Host for Bindings {
                 }
                 self.pending_stack_set = Some((file, index));
                 Ok(Vec::new())
+            }
+            "random" => {
+                // Body 0x1bf1a0: one draw from the engine generator and no
+                // argument read. The seed source is not isolated, so the
+                // adapter's generator starts from MT19937's default seed and a
+                // replay of the same script draws the same sequence.
+                ensure!(
+                    args.is_empty(),
+                    "e:random takes no argument (native body 0x1bf1a0 reads none), got {}",
+                    args.len()
+                );
+                Ok(vec![Value::Int(i64::from(self.rng.next_u32()))])
             }
             "debugSkip" => {
                 // Body 0x1bea40: one table (type 5) holding `index` or

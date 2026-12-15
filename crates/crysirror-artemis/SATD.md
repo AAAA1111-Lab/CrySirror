@@ -8,6 +8,13 @@ the reason below), so an unimplemented contract can never look like success.
 
 Entered 2026-12-05 with leaf 07.5.
 
+**M2 terminal adjudication (2026-12-15).** `open-ledger.tsv` in this crate is
+the single terminal adjudication ledger for every non-handled contract row and
+for all 39 sections below, using the five canonical categories of
+`docs/native-api/open-adjudication.md`. `Open` in this file and in
+`src/host_map.rs` stays the source-level route label; the terminal verdict
+lives in the ledger.
+
 ## SATD-artemis-native-denominator
 
 **Scope and current location.** `src/host_map.rs` `NATIVE_TAGS` (146 static
@@ -41,21 +48,27 @@ names only: that is the denominator error this record exists to prevent.
 
 ## SATD-artemis-control-labels
 
-**Scope and current location.** `src/vm.rs` `run_native`; rows `goto`, `tag`,
-`loop`, `file`, `callnative`, `macroadd`, `macrodel`, `debug`, `debugprint`,
-`debugreload`.
+**Scope and current location.** `src/vm.rs` `run_native`; rows `goto`, `file`,
+`callnative`, `debug`, `debugprint`, `debugreload`.
 
 **Detail.** `jump`/`call`/`return`/`stop`/`exit`/`EXIT`/`calllua` are
 implemented as label-addressed control flow, and `if`/`elseif` are linked and
 dispatched since batch 5 (`SATD-artemis-estimate-expression` records the one
-open piece of that language). The rest are not: the `goto` vs `jump`
-distinction, the `loop` grammar, the macro registration form, the native `tag`
-vs `e:tag` relationship and the native function registry `callnative` resolves
-against all lack static evidence. `file` (script switching by a native tag) and
-the debug channel are unestablished.
+open piece of that language). Leaf 06.2 closed the script-state trio: `loop` is
+a counted seek (`Machine::run_loop`), the native `tag` splits its text on `\`
+and `,` and queues each command through the `e:tag` seam
+(`Machine::enqueue_native_tag`), and `macroadd`/`macrodel` maintain the dynamic
+name table `Machine::macros` (`SATD-artemis-macro-table` records the form's
+residual uncertainty). `goto` and `file` are pinned `Route::Unsupported` in
+`UNSUPPORTED_WHITELIST` (`goto` is shadowed by `tags.goto`; `file` would delete
+under the game install). The remaining `Route::Open` rows `callnative`,
+`debug`, `debugprint` and `debugreload` have zero corpus call sites (census
+`native_tags_used=20`, `docs/validation/artemis.md` 07.7) and are adjudicated
+`unreachable` in `open-ledger.tsv`; each fails visibly by name.
 
-**Remaining work.** Read the native dispatcher for each name. Until then, a
-script that reaches one fails visibly; the boot chain of the sample does not.
+**Remaining work.** Read the native dispatcher for each remaining name. Until
+then, a script that reaches one fails visibly; the boot chain of the sample
+does not.
 
 **Closure evidence.** A per-tag attribute grammar with a source offset, plus a
 synthetic and a retail execution that reach the tag.
@@ -384,9 +397,11 @@ handles, integer ids keep their `atoi` bits), which the container ids
 (`1.80.mw.adv`) require. What stays Open: the native fitting call (window
 vtable `+0xc8`/`+0xd0`) and its one-line/overflow branches (messages
 0x7de448/0x7de48c, including the `s.overflowed` write and the queued `@`/
-`rp`), the ruby draw, the link/hotspot model, the backlog reader, the
+`rp`), the ruby draw, the link span's click routing
+(`SATD-artemis-link-spans`), the backlog reader, the
 default container record `[this+0x347c]` (a text tag without a face fails by
-name), and `dialog`/`ime`/`fontdefault`//`font` stay Open; `glyph` left this
+name), and `dialog`/`ime` stay Open; `fontdefault`//`font` moved to
+`SATD-artemis-font-stack`; `glyph` left this
 record (it is the pointer-glyph state, not a font cache — see
 `SATD-artemis-pointer-glyph-tick`). Erratum:
 the batch-3 row's `Machine::message_fonts` is the same record now kept on the
@@ -513,17 +528,19 @@ the dispatcher.
 
 ## SATD-artemis-audio-volume-units
 
-**Scope and current location.** `src/vm.rs` `play_audio`/`stop_audio`; rows
-`sfadein`, `sfadeout`, `sxfade`, `sfade`, `span`, `sefadein`, `sefadeout`,
-`sefade`, `sepan`, `setonsoundfinish`, `delonsoundfinish`.
+**Scope and current location.** `src/vm.rs` `play_audio`/`fade_in_audio`/
+`fade_audio`/`fade_out_audio`/`stop_audio`; rows `sfadein`, `sfadeout`,
+`sxfade`, `sfade`, `span`, `sefadein`, `sefadeout`, `sefade`, `sepan`,
+`setonsoundfinish`, `delonsoundfinish`.
 
 **Detail.** `splay`/`seplay`/`voice` prepare an encoded resource with
 `begin_encoded_audio_resource`, poll `audio_resource_preparation`, publish with
 `AudioRequest::PlayResource` and stop through `audio_playing` +
 `AudioRequest::Stop`. Volume is accepted only as a percentage (`vol` 0..=100)
 because the native unit is not established; a value above 100 fails visibly
-rather than being rescaled. Fades, cross-fades, pan and the sound-finish event
-need the native unit and curve.
+rather than being rescaled. The fade family's record is mapped (batch 13, see
+`SATD-artemis-audio-record`); what it needs here is the native unit and the
+native envelope of the per-mille gain, the pan and the fade.
 
 **Remaining work.** Establish the native volume/pan unit and the fade curve,
 then map them onto `set_audio_gain_envelope` and `AudioParameters::pan` (the
@@ -585,8 +602,11 @@ neither of the others.
 **Scope and current location.** `src/bindings.rs` (`isDown`/`isDownEdge`/
 `isUpEdge`/`overrideKey` in `Host::call`, the `released`/`key_overrides`
 state), `src/host_map.rs` `KEY_BINDINGS`/`key_button`, and the `wait`/`@`
-branch of `src/vm.rs`. The still-open rows are `avoid`, `unison`, `uidel` and
-`slider` (`rt` moved out with the message batch, `reset` with the tail batch).
+branch of `src/vm.rs`. The last input-family rows closed with leaf 06.2:
+`avoid`/`unison` are the suppression window and the frame barrier
+(`SATD-artemis-ui-widgets`), and `slider`/`uidel` are the widget family in the
+same record (`rt` moved out with the message batch, `reset` with the tail
+batch).
 
 **Detail.** The key state (`in.isDown` RVA 0x143680; bodies
 0x1c4110/0x1c4190/0x1c4210 through input-object vtable +0x10/+0x14/+0x18) is
@@ -608,10 +628,11 @@ them — a recorded boundary, not an established native lifetime. `@`/`wait`
 enter status 1 through the status writer and fire the click-wait events (see
 `SATD-artemis-event-callbacks`).
 
-**Remaining work.** Establish the `avoid`/`unison` input-wait grammar and the
-UI widget modes; isolate the native input-poll writer to replace the per-step
-override lifetime; add a shared multi-touch/flick source for the synthesised
-codes. The text-entry path stays unmodelled on purpose: the `ime` row
+**Remaining work.** Isolate the native input-poll writer to replace the
+per-step override lifetime; add a shared multi-touch/flick source for the
+synthesised codes; replace the adapter's `avoid`/`unison`/widget contracts with
+the native handler bodies once they are isolated (`SATD-artemis-ui-widgets`).
+The text-entry path stays unmodelled on purpose: the `ime` row
 (`SATD-artemis-message-text`) has zero corpus calls, and the title's
 `click2:141` stop is `VmYield::WaitForInput` from the `@` handler (0x15c320) —
 a pointer click wait, not a text box — so there is no retail input box to
@@ -636,18 +657,37 @@ on TAB and `"load"` on SHIFT (`advkey.def` rows 118/119,
 `artemis_param_key_unregistered_press_delivers_no_key`,
 `artemis_param_key_presses_the_save_action_on_the_retail_adv`.
 
+**Update 2026-12-12 (UI routes).** The reachable UI actions are keyed end to
+end: `KEY_BINDINGS` binds the VK codes the game's table registers,
+`SURROGATE_KEYS` adds only the two host-forwarded bits the table leaves unbound
+(`TAB`→`F7` SAVE, `SHIFT`→`F8` LOAD), and `key_press_mask` feeds both the
+`setonpush` pump (`src/vm.rs`) and `e:isDown`/`isDownEdge` (`src/bindings.rs`).
+Nothing else moves into adapter code: `open_ui`/`call_ui`/`adv_*` are framework
+Lua that `jump` into `ui.asb` labels, so a menu whose label the container does
+not record fails visibly in `Machine::seek` with "`<label>` names no label in
+`<container>`", and `go_title`'s label, which does exist (`ui.asb:133`), has no
+row in the shipped key table that reaches it. An adapter-invented key for
+`qsave`/`qload`/`blog`/`go_title` would fabricate input semantics the retail
+table does not carry, so those stay data-side gaps rather than adapter routes.
+The `load` tag's own path is complete (`load_save` + the manager's wrapper);
+what the save/load menus still lack is the native save container, which is
+`SATD-artemis-native-save` and stays a separate change.
+
 **Closure evidence.** A key-by-key table with an input frame driving each
 mapped code (ENTER is exercised by
 `artemis_key_queries_read_the_shared_input_frame`), the wait grammars
 exercised, and an override observed over consecutive native frames.
+
 
 ## SATD-artemis-script-status
 
 **Scope and current location.** `Host::call` in `src/bindings.rs` and the
 machine seam in `src/vm.rs`; rows `e:getScriptStatus`, `e:setScriptStatus`,
 `e:getScriptWaitReason`, `e:setScriptStack`, `e:getScriptStack`, `e:debugSkip`
-(handled), `e:convertEncoding` and `e:getScriptBlock` (Open), and
-`e:setEventFilter`/`e:setLogFilter` (registration only).
+(handled), `e:convertEncoding` (handled, `Route::Control`: `encoding_rs`
+conversion in `Host::call`) and `e:getScriptBlock` (Open; adjudicated
+`unreachable` in `open-ledger.tsv`), and `e:setEventFilter`/`e:setLogFilter`
+(registration only).
 
 **Detail.** The status pair is the two cells `[engine+0xb60]`/`[engine+0xb64]`
 (bodies 0x1c1700/0x1c17e0); a transition into or out of 1 fires the click-wait
@@ -672,13 +712,13 @@ consume the slots are not modelled.
 **Remaining work.** `e:getScriptBlock` (body 0x5c2830) returns
 `{command, line, parameter}` from the engine block map at `+0xa74` by
 file+index; the adapter item stream keeps no native command ordinal map, so
-the row stays Open. `e:convertEncoding` needs the shipped charset conversion
-matrix. The filter consumers need the native event/log dispatch sites, and the
+the row stays Open (census `clua_used=28` excludes it; ledger `unreachable`).
+The filter consumers need the native event/log dispatch sites, and the
 wait-reason fields need the tween/sound/video waits before they can be driven.
 
 **Closure evidence.** A block read back byte-comparable for a file+index pair,
-a conversion round trip from the shipped tables, a cited filter dispatch site
-(or an observed invocation), and each wait reason observed from its wait path.
+a cited filter dispatch site (or an observed invocation), and each wait reason
+observed from its wait path.
 
 ## SATD-artemis-wait-predicates
 
@@ -708,16 +748,26 @@ host clock (`VmYield::WaitUntil`); the `@` click wait is unchanged.
 **Update 2026-12-10 (batch 4).** Moved the `wait` tag family to Dispatched:
 the clock wait (deadline + status 1/4), `video` and `scenario=1/2` engage
 their cells with a dispatch-moment deadline and complete at the first tick
-because their substrates are Open here (the `video` tag is Unsupported, the
-message text draws statically with no tween path). The real boot passes the
+because their substrates were not connected at batch 4 (the `video` tag is now
+`Route::Media` with `SATD-artemis-video` resolved 2026-12-12; the message text
+draws statically with no tween path). The real boot passes the
 framework's `eqwait()` queue (`game_start:20`) and advances to the `if` tag
 (`game_start:25`, `estimate=`).
 
-**Remaining work.** (1) The `se` wait needs the engine SE table
-`[engine+0x3968]` keyed by the `seplay` id; the adapter's play path records
-neither `id` nor a playing set, so `wait se=` fails by name and the
-registered-SE branch (flag + name + baseline count, completion when the play
-state reaches 0) is not implemented. (2) The `input=2` branch gates on engine
+**Update 2026-12-15 (delivery path).** The `se` wait is now modelled: `seplay`
+(and the `voice` tag through the same vocabulary) records its `id` on the
+shared channel in `Machine::se_ids`, `wait{se=…}` engages `SeWait`, and the
+step holds while that id is the channel's pending preparation or a live play
+(`HostServices::audio_playing`; a `sestop`/`/voice`/new play on the channel
+clears or replaces the id, so the wait completes at the next tick). Unit test
+`artemis_wait_se_holds_until_a_channel_is_free_of_the_id`. The
+`getScriptWaitReason` sound cell stays unpublished and the remaining items
+below stay Open.
+
+**Remaining work.** (1) The native SE table `[engine+0x3968]` keeps a record
+per id plus the baseline count `[engine+0xaec]`; the adapter has one shared
+channel per kind, so two concurrently live SE ids cannot both be tracked (the
+shared mixer replaces the channel). (2) The `input=2` branch gates on engine
 bytes `[engine+0x24..0x26]` and the debug-skip cell `[engine+0x33d0]`; the
 adapter keeps neither cell. The same gate is reached from the `trans` handler's
 `input="2"` tail (0x1434f0 at 0x173278), so that value is refused there too.
@@ -877,16 +927,19 @@ looping fields `handler` 0x3de208, `file` 0x3d8a68, `label` 0x7de200,
 `lyprop` with the end value (literal at 0x16e969), which is why an animation
 publishes through `apply_layer_properties` instead of a private write.
 Batch 9 models `id`/`param`/`from`/`to`/`time`/`msec`/`delay`/`ease` plus the
-framework's `sys`/`event` transport and publishes through the `lyprop` sheet;
-the ten loop/callback fields fail by name.
+framework's `sys`/`event` transport and publishes through the `lyprop` sheet.
+The completion command (`handler`/`file`/`label`/`function`) is captured and
+dispatched under the `handler` name with its caller key `no`
+(`sback_delay`, `system/ui/sceneback.lua:162,169-176`; the native command
+copies the tag's whole map at 0x5510c0); the loop family
+`loop`/`repeat`/`yoyo`/`loopdelay`/`sync` and `delete` fail by name.
 
 **Remaining work.** The thirty curve names sit at 0x3de59c..0x3de76c
 (`easein_quad` … `easeinout_bounce`) behind an index the body compares one by
 one; only the unshaped curve and `easeout_quad` are modelled, and
 `easeout_quad` is written as the standard `1-(1-t)^2` because its formula was
 not byte-compared — no reference frame exists to settle it. Also open: the
-loop family (`loop`/`repeat`/`yoyo`/`loopdelay`), `sync`, and the completion
-callback (`handler` with `file`/`label`) and `delete`.
+loop family (`loop`/`repeat`/`yoyo`/`loopdelay`), `sync` and `delete`.
 
 **Closure evidence.** A tick-by-tick value table for each of the thirty curves
 read out of the handler's own arithmetic, plus a loop/repeat example whose
@@ -943,40 +996,56 @@ this row's open part.
 
 ## SATD-artemis-explicit-unsupported
 
-**Scope and current location.** Rows marked `Unsupported` in `src/host_map.rs`.
+**Scope and current location.** Rows marked `Unsupported` in `src/host_map.rs`
+(pinned by `UNSUPPORTED_WHITELIST` and `validate_unsupported_whitelist`).
 
-**Detail.** `video`, `setonvideofinish`, `delonvideofinish` need a shared
-decoder frame path; `lyshader` needs a shared D3DX9 shader profile; `httpget`,
-`httppost`, `e:setHttpResponse` are network requests; `openbrowser`,
-`e:callShellExecute` would start an external process; `purchase`, `trophy` are
-storefront platform services; `scein`/`sceout` are PS Vita SCE APIs; `vibrate`
-is a device effect outside the host contract; `e:initNis` is middleware;
-`e:writeClipboard` writes host state the service contract does not own;
-`e:callOeAPI` is a platform API. Every one fails visibly and opens no socket
-and no process. `exec` left this record in batch 2: its handler (0x166870)
-never starts a process — it toggles `automode`/`skip` and refuses the window
-commands by name, which is a dispatcher contract, not a platform refusal.
+**Detail.** The whitelist carries 19 policy refusals: `lyshader` needs a
+shared D3DX9 shader profile; `httpget`, `httppost`, `e:setHttpResponse` are
+network requests; `openbrowser`, `e:callShellExecute` would start an external
+process; `purchase`, `trophy` are storefront platform services;
+`scein`/`sceout` are PS Vita SCE APIs; `vibrate` is a device effect outside
+the host contract; `dialog`/`lydrag`/`lyedit`/`file`/`e:writeClipboard` are
+host-contract boundaries; `e:initNis` is middleware; `e:callOeAPI` is a
+platform API; `goto` is shadowed and unreachable from the framework path.
+Every one fails visibly and opens no socket and no process. `video`,
+`setonvideofinish` and `delonvideofinish` left this record: `video` is
+`Route::Media` and the two device callbacks are `Route::Control`
+(`SATD-artemis-video`, resolved 2026-12-12). `exec` left this record in batch
+2: its handler (0x166870) never starts a process — it toggles
+`automode`/`skip` and refuses the window commands by name, which is a
+dispatcher contract, not a platform refusal.
 
 **Remaining work.** Each needs a shared capability and an ADR before the route
-can change; the network/process refusals are policy, not a gap.
+can change; the network/process/platform/host-contract refusals are policy,
+not a gap.
 
 **Closure evidence.** A shared capability with a scoped contract, exercised
 through the adapter, for every row except the policy refusals.
 
 ## SATD-artemis-native-save
 
-**Scope and current location.** Rows `save`, `load`; adapter
-`export_original_save`/`import_original_save` (default `Unsupported`).
+**Scope and current location.** Rows `save`, `load` (`Route::ClientSave`); the
+container layer in `src/save.rs` and `src/vm.rs` (`write_save`/`store_save`,
+`load_save`/`load_container_files`); adapter `export_original_save`/
+`import_original_save` (transactional, `Unsupported` only before boot).
 `autosave` left this record in batch 2: its handler (0x15a5d0) is the
 mode-flag setter for `[engine+0xbb4]` (`allow=0/1/2`), not a save operation.
 
-**Detail.** The containers are `BOWG`/`BOWX` + zlib + a Pluto-persisted
-length-prefixed variable stream (`s.engineversion = "3083"`,
-`s.savedataversion = "1003"`); the field order is not established. The routes
-are deliberately `Unsupported` so a save request cannot silently write.
+**Detail (current).** `save` writes the named `BOWS` slot plus `saveg.dat`
+(`BOWG`) and `system.dat` (`BOWX`) under `SAVEPATH` on the client Save mount
+(`ClientStorage`); variables split by the `g.`/`s.`/`t.` prefixes and temp
+variables are never persisted. `load` reads the same containers through the
+client Save capability, parses every container before installing any record
+(one corrupt payload leaves live state untouched), and fires `onLoad`;
+`export_original_save`/`import_original_save` import/export the `BOWS` slot
+transactionally. The established payload is the record section (`u32 count`
+records `name`/`value`); two parts of the retail layout stay unestablished:
+the `saveg.dat` script-position section (per frame a name and eight `u32`
+words the adapter keeps verbatim while its own writer emits zero frames) and
+unrecognized container tails (read and reported verbatim, never guessed).
 
-**Remaining work.** Establish the field order and the Pluto payload schema,
-then implement a versioned native import/export that validates before commit.
+**Remaining work.** Establish the eight frame words and the container tails so
+the writer can emit a retail-compatible slot with the script cursor series.
 
 **Closure evidence.** A retail save imported and exported byte-comparably, and
 a corrupt payload rejected without touching live state.
@@ -1150,41 +1219,36 @@ circuit), and the `tests/vm.rs` anchor runs green without its `#[ignore]`. The s
 fix is a capability of its own and landed as its own commit, separate from this
 adapter's record.
 
-## SATD-artemis-screen-transition
+## SATD-artemis-screen-transition (resolved 2026-12-12)
 
-**Scope and current location.** `src/vm.rs` `Machine::begin_transition`, the
-`Transition`/`TransitionKind` record and the `trans` row in `src/host_map.rs`
-(`TRANS_HANDLER`, `TRANS_ATTRIBUTES`).
+**Scope and current location.** `src/vm.rs` `Machine::begin_transition`,
+`Machine::advance_transition`, `Machine::present_transition_frame`,
+`Transition`/`TransitionKind`/`ActiveTransition`, `src/snapshot.rs`
+`Session::active_transition`, and `src/host_map.rs` `TRANS_HANDLER`/`TRANS_ATTRIBUTES`.
 
-**Detail.** The native handler (RVA 0x172830) does two things the adapter splits:
-it writes the request's script status and it builds a 0x90-byte transition object
-that it stores at `[engine+0x3604]` and registers with the transition list
-(0x17fad0) — the fade form carries `atoi(time)` (0x172a5e) and the rule form
-carries the resolved rule sheet and `vague`. The per-frame tick advances that
-object and the renderer composites the alpha ramp or the rule mask over the
-presented frame. Only the instant form arms the clock cell `[engine+0xacc]`
-(0x17295c); the timed forms arm no deadline, so the script does not wait for the
-fade natively — the retail framework queues its own `wait` for the visible
-duration (`system/extend/image_sys.lua:90`). The workspace has no shared
-transition surface: `HostServices` publishes retained visuals and frames, not a
-cross-fade between two presented states, and the rule-mask path needs a shared
-image-mask composite. The adapter therefore records the request and writes the same
-status (4 for the instant form, 2 for the timed forms); since batch 7 it also
-follows the cell: only the instant form arms the zero-length deadline and
-yields, the timed forms return to the stream with no VM wait, as the handler
-does (the framework's queued `eqwait` at `system/extend/image_sys.lua:90`
-carries the visible duration). It draws no transition; the layer switch happens
-at the dispatch frame instead of after `time` milliseconds.
+**Resolution.** `begin_transition` retains `Transition` metadata and script-status
+behaviour (status 4 for instant/`input="0"`, status 2 for timed forms, zero-length
+clock wait for `type="0"`, and non-blocking stream return for `type="1"`/`type="2"`),
+while starting `ActiveTransition` for timed transitions (`time > 0`). On start, the
+adapter freezes the outgoing frame via `HostServices::begin_frame_capture` (falling
+back to a black frame when capture is unsupported) and decodes `rule` sheets via
+`ImageMetadata::begin_encoded` for `type="2"`:
 
-**Remaining work.** Add the shared transition capability (an alpha fade between
-the current and next composed frame, plus a rule-sheet mask composite), then
-have `begin_transition` submit it and drive its completion from the transition
-object. The pacing yield is gone (batch 7): the timed forms already follow the
-native no-wait shape, so what remains is the composite itself.
+- `type="1"` (`fade`): publishes the captured frame as an overlay sprite at
+  `z = i32::MAX - 1` and updates `Sprite::tint` alpha monotonically along
+  `1.0 - elapsed_ms / duration_ms` each `step()`.
+- `type="2"` (`rule` + `vague`): evaluates per-pixel feather masking against the
+  decoded rule sheet luminance with feather width `vague` (`0..=255`), publishes the
+  composited RGBA frame through `HostServices::publish_image_resource` (or `upload_rgba`),
+  and removes/releases transient overlay resources on completion or skip input
+  (`input != "0"`).
 
-**Closure evidence.** A retail `brand_logo` where the background switch is
-visually late by `time`, and a rule transition whose mask is loaded from the
-named sheet, both observed through the host's composed frames.
+`ActiveTransition` is serialized in `Session::active_transition` and runtime worker
+state stays transient in `Machine`.
+
+**Verification.** Covered by unit tests in `crates/crysirror-artemis/tests/vm.rs`
+for fade progress ramps, rule+vague compositing, skip input completion, snapshot
+round-trip, and negative parameter checks.
 
 ## SATD-artemis-audio-record
 
@@ -1192,9 +1256,11 @@ named sheet, both observed through the host's composed frames.
 `pan_audio`, and the audio rows of `src/host_map.rs`. Resolved in this batch:
 `splay` (`Route::Audio`, native vocabulary `["file", "loop", "gain", "pan",
 "buffer", "time"]`) and `span` (`Route::Audio`, `AudioRequest::SetPan`).
-Still open here: `sfadein`/`sfadeout`/`sxfade`/`sfade`/`sefadein`/`sefadeout`/
-`sefade`/`sepan` (`Route::Open("fade curve and fade-record semantics not
-established")`), `splay`'s `buffer`, and `seplay`/`voice`'s `id`/`skippable`.
+Batch 13 moved the whole fade family off `Route::Open`: `sxfade` and `sfadein`
+play through `play_audio`, `sfade`/`sefade`/`sefadein` ramp the live channel
+through `ramp_gain`, and `sfadeout`/`sefadeout` submit the stop record's
+`time` ramp (`fade_out_audio` → `stop_audio`). Still open here: `splay`'s
+`buffer`, and `seplay`/`voice`'s `id`/`skippable`.
 Batch 12 added the stop records to this scope: `sstop` (`Route::Audio`,
 vocabulary `["time"]`, handler 0x174320), `sestop` (`["id", "time"]`, handler
 0x175fb0) and `/voice` (empty vocabulary, handler 0x176ec0).
@@ -1228,11 +1294,17 @@ with no presence test, so an absent key would be `atoi("") = 0`, hard left.
 
 **Remaining work.**
 
-- `sfade`/`sfadein`/`sfadeout`/`sxfade`/`sefade*`: the record (`gain` per-mille,
-  `time` ms, `id` for the SE forms) is shared with `splay`, but the handlers'
-  fade curves and their transport form are not isolated; the rows stay Open
-  with the corrected reason. `sfadein` (0x174490) carries the same six fields
-  as `splay`.
+- The fade family's **record** is mapped (batch 13): `sfadein` (0x174490, the
+  `splay` six fields) and `sxfade` play through `play_audio` with `time` as
+  `AudioParameters::fade_ms`; `sfade` (0x174be0, `time`/`gain`), `sefade`
+  (0x176360, `id`/`time`/`gain`) and `sefadein` without `file` ramp the live
+  channel through `AudioRequest::FadeGain` (`ramp_gain`); `sfadeout`/
+  `sefadeout` have no isolated body, so they take the stop record's `time` ramp
+  (`stop_audio` → `AudioRequest::Stop { fade_ms }`) and record the SE `id`.
+  What is still missing is the **curve**: the shared `FadeGain`/`Stop` ramp is
+  linear, and neither `sfade`'s 0x174ca5 call site nor the fade-out bodies are
+  isolated far enough to say the native envelope is linear. A/B against a retail
+  fade is the closure evidence.
 - `sepan` (0x174fd0 family is `span`; the SE pan row is its own handler) needs
   an id-keyed SE registry before it can target a voice; the shared pan targets
   a channel.
@@ -1264,6 +1336,19 @@ moved from `title_windows:36` (splay vocabulary refusal) to
 `title1_next2:90:halted`. The audible half (a `gain="500"` source at half
 amplitude, a `span pan="l100"` moving the voice left) still needs a listening
 check against the shared output.
+
+**Fade family (batch 13).** Pinned by `tests/vm.rs`
+`test_vm_audio_fade_in_and_fade_out_records` (the `sfadein file=` play with
+`fade=400`, the live-voice ramps `FadeGain.0.gain=1.000.fade=250` and
+`FadeGain.1.gain=0.400.fade=150`, and the stop records
+`Stop.0.fade=350`/`Stop.1.fade=220`) and
+`test_vm_audio_fade_in_and_fade_out_reject_out_of_range_records` (the
+`0..=1000` gain range, a negative `time`, and the play-only keys refused by
+name in the live-voice form). The route states moved with the same change:
+`tests/vm.rs` `test_vm_inventory_covers_used_surface_with_open_rows` pins all
+four as `Handled` with the audio capability, and the Open-contract probe in
+`test_vm_open_contract_fails_visibly` uses the M2 row `debugprint` (leaf 06.2
+moved `macroadd` off Open), so no test still claims a fade row is Open.
 
 ## SATD-artemis-tag-boolean-attribute
 
@@ -1366,20 +1451,26 @@ boot passes `game_start:27` (item 511, the `calllua` `eq` refusal) and
 
 ## SATD-artemis-adapter-snapshot
 
-**Scope and current location.** `src/adapter.rs` `ArtemisVm::snapshot` and
-`ArtemisVm::restore`; both return `Error::Unsupported`.
+**Scope and current location.** `src/adapter.rs` `ArtemisVm::snapshot`/
+`restore`/`restore_resources`, `src/snapshot.rs` (`encode`/`decode`,
+`ARTMSNAP` schema 1) and `Machine::snapshot_bytes`/`restore_bytes`.
 
-**Detail.** No native snapshot strategy is established. The original save path
-is `BOWG`/`BOWX` plus a zlib-inflated Pluto payload, which is neither a raw VM
-serialization nor a documented intermediate state; `snapshot_schema` is 1 so a
-future format is versioned. `restore_resources` is not implemented because a
-restore cannot succeed yet, and the host's native save import/export stays at
-its default refusal (see `SATD-artemis-native-save`).
+**Detail (current).** The snapshot serialises the adapter-owned non-Lua
+session state — script stack (source and cursor per frame), native variable
+store, declarative layer tree and tag/flag records — through a validated
+`ARTMSNAP` envelope and never carries the Lua heap, raw device handles or host
+facts (`restore_resources` is a no-op because the pack is re-published at
+mount). `snapshot`/`restore` fail visibly with `Error::Unsupported` only
+before boot (the volumes mount on the first step) or outside a safepoint (a
+live audio/font/image worker ticket or an unapplied host request); `restore`
+validates the whole payload before one commit, so a corrupt or foreign
+snapshot leaves the running session untouched. `tests/adapter.rs`
+`test_factory_create_is_repeatable` pins the schema and the pre-boot refusal;
+`tests/vm.rs` round-trips snapshots during a transition and on a queued `@`.
 
-**Remaining work.** Establish the Pluto payload's field order (variables,
-layers, queue position) and a resource-rebuild path after restore. Until then
-snapshot/restore fail visibly instead of writing a partial state that would
-look like a save.
+**Remaining work.** None for the current non-Lua session model; carrying
+Lua-side state would need an ADR (shared `crysirror-lua` exposes no arena
+serialisation).
 
 **Closure evidence.** A snapshot/restore round trip that reaches the same first
 wait as a fresh boot, with generated images rebuilt and no raw device handle in
@@ -1443,43 +1534,26 @@ read back by the original program, or a disassembly walk of the reference path
 that pins the wire form; then the corresponding failing branch becomes a
 handled one and this record shrinks.
 
-## SATD-artemis-animation-timeline
+## SATD-artemis-animation-timeline (resolved 2026-12-12)
 
-**Scope and current location.** `src/vm.rs` `Animation`,
-`AnimationFrame`, `record_animation` and `delete_animation`; the `anime` and
+**Scope and current location.** `src/vm.rs` `Animation`, `AnimationFrame`,
+`record_animation`, `advance_animations`, `delete_animation`, and the `anime` /
 `animedel` rows of `src/host_map.rs`.
 
-**Detail.** The native `anime` handler (RVA 0x16f560) is a texture-and-frame
-builder. The adapter keeps what the body states as state: one timeline per `id`
-with the `init` file, the `loop` count, the frames (`file`, `mask`, `time` in
-milliseconds) and the `end` length. `init` contributes its frame at 0 ms
-because the body reads `time` only after the `add`/`end` lookup
-(0x17030b); `mask` belongs to the frame because the shared file block reads it
-(0x16f7f2/0x16f85d) and hands it to the texture builder. What stays open:
+**Resolution.** `Machine::step` and `"anime"` execution now drive `advance_animations`,
+sampling each timeline at `self.now - start_ms` across `init`/`add`/`end` and `loop`
+counts (`-1` wraps indefinitely modulo `finish_ms`, `0` plays once and holds the final
+frame, `N > 0` plays `N + 1` iterations). Each frame resolves `file` and optional `mask`
+through magic path expansion and pack lookup, validates and parses `clip="x,y,w,h"`,
+crops and modulates RGBA pixels via `ImageMetadata::begin_encoded` +
+`publish_image_resource`/`upload_rgba` (cached per `(file, clip, mask)`), and submits
+`Command::PutVisual` on the bound layer handle or an adapter-allocated handle (inheriting
+`left`/`top`/`alpha` and visibility when a matching layer node exists). `animedel`
+clears both timeline state and visual nodes.
 
-- the per-frame sampler and draw path that would read a timeline and publish a
-  frame. The body draws nothing, and no call site that samples a timeline by id
-  is located, so no shared visual is submitted for an animation;
-- the texture the handler builds from each frame's `file`. The adapter records
-  the name only; it does not open the entry or publish a sheet, because the
-  consumer above it does not exist yet;
-- the `clip` rect the wrapper computes (`system/extend/adv_mw.lua:188-190`).
-  No `clip` literal is in the body, so the value is accepted as transport and
-  never applied.
-
-`animedel` is registered on `0x567e80`, the body `lydel` uses, so the adapter
-runs the layer deleter; dropping the timeline under the same id is the
-adapter's model of a node that owns its record, not a separately observed
-field.
-
-**Remaining work.** Locate the sampler/draw path and publish the frame through
-the shared visual capabilities (a `PutVisual` per frame naming the pack
-entry), with the `clip` rect applied as the layer's sheet. That also decides
-whether the timeline really belongs to the layer node.
-
-**Closure evidence.** A retail frame where a timeline id advances and the drawn
-sheet changes with it — screenshot parity for two `time` values — plus the
-disassembly of the sampling path that reads the map the handler fills.
+**Verification.** Covered by timeline sampling, multi-timestamp frame switching,
+loop wrap, `clip` crop / `mask` modulation, and negative `clip`/`time` tests in
+`crates/crysirror-artemis/tests/vm.rs`.
 
 ## SATD-artemis-capture-consumer
 
@@ -1495,14 +1569,124 @@ once a boot called it repeatedly (2026-12-09 device run).
 transition reusing the frozen frame) mapped onto a shared image handle, with a
 screenshot-parity run showing the same pixels are drawn.
 
-## SATD-artemis-video
+## SATD-artemis-video (resolved 2026-12-12)
 
-`video` tags name clips the reference engine presents through its own movie
-pipeline; the shared port has no video decoder. The tag degrades to the
-native's completed state — one diagnostic per file in `Machine::degraded()` and
-the diagnostics, then the script continues (the same ruling as the Aoi
-`_CTaskMoviePlay` degradation, 2026-12-09).
+**Scope and current location.** `src/video.rs` (`VideoTask`, `VideoTick`,
+`video_candidates`), `src/pfs.rs` (`Pack::open_reader`), `src/provider.rs`
+(`PackProvider::open`), `src/host_map.rs` (`Route::Media`, `VIDEO_ATTRIBUTES`,
+`setonvideofinish`/`delonvideofinish`), and `src/vm.rs` (`begin_video`,
+`advance_video`, `fire_video_finish`).
 
-**Closure evidence.** A shared video decoder (or a frame-sequence pipeline)
-that presents these clips, with screenshot parity against the reference
-playback and the degrade entries removed.
+**Resolution.** Removed `Machine::degraded` and its instant-skip stub. `"video"` now
+parses `file`, `skip`, `input`, `loop`, `gain`, and `audio`, opens a random-access
+decrypted stream from the mounted `pf8` pack (`Pack::open_reader`, 1 GiB media cap)
+or client `Asset` storage, and attaches it via `HostServices::media_reader` while
+publishing a fullscreen sprite (`z = i32::MAX`) via `PutVisual`. Each `step()` polls
+`media_info`, `media_frame`, `media_image`, and `media_audio_clock` and yields
+`WaitUntil(self.now)` until `MediaPhase::Ended`/`Stopped` or an allowed skip input,
+then removes the visual node, releases the media slot via `MediaRequest::Remove`, and
+triggers any registered `setonvideofinish` callback before resuming the script stream.
+
+**Verification.** Covered by playback frame polling, skip/no-skip, `setonvideofinish`/
+`delonvideofinish` callback dispatch, and missing-clip/invalid-parameter error tests in
+`crates/crysirror-artemis/tests/vm.rs`.
+
+## SATD-artemis-ui-widgets (M1 close, 2026-12-12)
+
+**Scope and current location.** `src/vm.rs` `begin_avoid`/`begin_unison`/
+`record_slider`/`delete_ui`/`bind_backlog_layer` and the `pump_input` slider
+sample; `src/host_map.rs` `AVOID_ATTRIBUTES`, `UNISON_ATTRIBUTES`,
+`SLIDER_ATTRIBUTES`, `UIDEL_ATTRIBUTES`, `BACKLOGLAYER_ATTRIBUTES`.
+
+**Detail.** Leaf 06.2 moved `avoid`, `unison`, `slider`, `uidel` and
+`backloglayer` off `Route::Open`. The handler bodies are not isolated in the
+sample: the name table fixes the tags (`exe` 0x3d710c/0x3d7130/0x3d7140/
+0x3d7148/0x3d7210) but no constructor pair was read, so the adapter defines a
+closed contract: `avoid` is an input-suppression window on the frame clock
+(`time`, one frame when absent), `unison` is a barrier at the last running
+tween's end (one frame when only workers are pending), `slider` is a
+`{id, value 0..=1000}` widget bound to its layer rectangle (a press maps the
+pointer x across it), `uidel` erases the widget subtree through the `lydel`
+path, and `backloglayer` binds the node the backlog surface would draw into.
+Every key outside the constants fails by name.
+
+**Remaining work.** Read the five handler bodies and replace the adapter
+contract with the native one; publish the widget value through a shared scene
+surface when one exists (the shared scene has no widget style/value command, so
+the value is VM state today); the backlog surface itself stays with
+`SATD-artemis-message-text`.
+
+**Closure evidence.** Per-handler disassembly with the accepted literals, a
+retail UI script (slider/backlog layer) reaching each tag, and a screenshot or
+host observation of the widget value and backlog draw.
+
+## SATD-artemis-link-spans (M1 close, 2026-12-12)
+
+**Scope and current location.** `src/vm.rs` `open_link`/`close_link`/
+`toggle_links`, `Machine::links`/`open_link`/`links_enabled`; `src/host_map.rs`
+`LINK_ATTRIBUTES`/`LINK_POP_ATTRIBUTES`/`LINK_RESET_ATTRIBUTES`/
+`LINK_TOGGLE_ATTRIBUTES`.
+
+**Detail.** Leaf 06.2 closed `link`, `/link`, `linkreset`, `linkenable` and
+`linkdisable`. The span model is real: a `link label=` (optional `file=`) opens
+at the container text's character length, `/link` closes it there, the pair
+records `{container, label, file, start, end, enabled}`, an unmatched `/link`
+logs and records nothing (the `ruby` pair's shape), and enable/disable toggles
+one span by `id`=label or all spans. What is not connected is the click: pixel
+hit-testing a span needs the shared text layout's per-character advances, and
+the adapter publishes the text through `simple-horizontal-v1` only. The native
+handler bodies are also not isolated.
+
+**Remaining work.** Route a press on the container through the shared text
+layout's span geometry and dispatch the span's `jump`; read the five handler
+bodies for their accepted literals.
+
+**Closure evidence.** A retail link page clicked at a span's glyphs jumping to
+its label, with the span geometry sourced from the shared layout.
+
+## SATD-artemis-macro-table (M1 close, 2026-12-12)
+
+**Scope and current location.** `src/vm.rs` `add_macro`/`delete_macro`/
+`run_loop`/`enqueue_native_tag` and the dispatcher's macro arm; `src/host_map.rs`
+`MACROADD_ATTRIBUTES`/`MACRODEL_ATTRIBUTES`/`LOOP_ATTRIBUTES`.
+
+**Detail.** Leaf 06.2 closed `loop`, `macroadd`, `macrodel` and the native
+`tag`. `loop` is a counted seek (`label`, `count`; the counter is keyed by frame
+source and label and clears on the last pass), `macroadd` registers
+`{name, label, file}` and the dispatcher expands the name to that label jump,
+`macrodel` removes one registration (an unknown name fails by name), and `tag`
+splits its `data`/`0` text on `\` (0x3d5ff8) and `,` (0x3d7d60), resolves the
+first field in the catalog and queues each command through the `e:tag` seam.
+The registration *form* the native handler accepts is still not isolated, so
+`{name, label, file}` is the adapter's closed contract; the native table can
+also be extended by mechanisms the static table does not show
+(`SATD-artemis-native-denominator`).
+
+**Remaining work.** Read the macro handler's argument conversion and the
+registry insertion point (`+0xa70`); confirm whether a registration can carry a
+full tag table rather than a label target.
+
+**Closure evidence.** A retail script using a registered macro name, plus the
+handler disassembly naming its field literals.
+
+## SATD-artemis-font-stack (M1 close, 2026-12-12)
+
+**Scope and current location.** `src/vm.rs` `set_default_font`/`pop_font`/
+`set_message_font`, `Machine::default_font`/`font_stacks`;
+`src/host_map.rs` `FONTDEFAULT_ATTRIBUTES`/`FONT_POP_ATTRIBUTES`.
+
+**Detail.** Leaf 06.2 closed `fontdefault` and `/font`. `fontdefault` accepts
+the `font` record vocabulary, applies it to the selected container and becomes
+the stack's bottom; `font` pushes the sheet it replaces and `/font` restores it
+(or the default sheet). An unmatched `/font` logs and leaves the sheet
+unchanged. The native face-stack form and the default-face/cache binding are
+not isolated; the cache rows (`restoreFontCache`) stay Open, and the native
+glyph style/draw path stays with `SATD-artemis-message-text`.
+
+**Remaining work.** Read the `fontdefault`/`/font` bodies and map the face
+stack onto the shared `font_library` so the stack is visible in the shaped run
+instead of only in the container sheet.
+
+**Closure evidence.** A retail nested `font` block whose inner style ends at
+`/font`, with the shaped output showing the restored face/size.
+
