@@ -3948,7 +3948,6 @@ mod mask_operation_tests {
         }
     }
 }
-}
 
 #[cfg(test)]
 mod glyph_control_tests {
