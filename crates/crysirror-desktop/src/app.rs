@@ -221,6 +221,28 @@ struct WindowState {
     applied_fullscreen_request: Option<(u32, bool)>,
     fps_sample: (Instant, u32),
 }
+impl WindowState {
+    fn configure_size(&mut self, size: PhysicalSize<u32>) -> Result<()> {
+        let limit = self.renderer.gpu.device.limits().max_texture_dimension_2d;
+        ensure!(
+            size.width <= limit && size.height <= limit,
+            "window exceeds GPU target dimensions"
+        );
+        self.config.width = size.width;
+        self.config.height = size.height;
+        self.surface
+            .configure(&self.renderer.gpu.device, &self.config);
+        self.repaint = true;
+        log::info!(
+            "window resized: {}x{} scale {}",
+            size.width,
+            size.height,
+            self.window.scale_factor()
+        );
+        Ok(())
+    }
+}
+
 pub struct App {
     core: Core,
     options: RunOptions,
@@ -847,6 +869,10 @@ impl App {
                 log::debug!("applied game fullscreen request {enabled}");
             }
         }
+        #[cfg(target_os = "windows")]
+        if let Some(menu) = &mut self.native_menu {
+            menu.sync_fullscreen(window_is_fullscreen(&w.window))?;
+        }
         if let Some((_, policy)) = self.core.rt().host.engine.ui.window_policy {
             let decorated = window_decorations(
                 policy.decorated,
@@ -895,6 +921,19 @@ impl App {
         }
         if let Some((_, title)) = &self.core.rt().host.engine.ui.title {
             w.window.set_title(title);
+        }
+        // On Windows, changing styles, the menu or fullscreen can resize the
+        // client synchronously. The queued Resized event arrives only after
+        // this redraw. Do not present the old swapchain stretched for one frame.
+        #[cfg(target_os = "windows")]
+        {
+            let size = w.window.inner_size();
+            if size.width == 0 || size.height == 0 {
+                return Ok(());
+            }
+            if (size.width, size.height) != (w.config.width, w.config.height) {
+                w.configure_size(size)?;
+            }
         }
         let rt = self.core.rt();
         if w.snapshot_store != rt.assets.store_id() || w.snapshot_restored != rt.restored {
@@ -1034,6 +1073,13 @@ impl App {
             WindowEvent::Resized(size) => {
                 let now = Instant::now();
                 if let Some(w) = self.window.as_mut() {
+                    // Several intermediate non-client sizes may already be
+                    // queued behind the synchronous fullscreen change.
+                    #[cfg(target_os = "windows")]
+                    if size.width != 0 && size.height != 0 && size != w.window.inner_size() {
+                        return Ok(());
+                    }
+                    let restoring = w.minimized;
                     if w.minimized {
                         self.frame_clock.reanchor(now);
                     } else {
@@ -1041,22 +1087,12 @@ impl App {
                             .finish_active_interval(now, self.audio.device_opening_interval(now));
                     }
                     w.minimized = size.width == 0 || size.height == 0;
-                    if !w.minimized {
-                        ensure!(
-                            size.width <= w.renderer.gpu.device.limits().max_texture_dimension_2d
-                                && size.height
-                                    <= w.renderer.gpu.device.limits().max_texture_dimension_2d,
-                            "window exceeds GPU target dimensions"
-                        );
-                        w.config.width = size.width;
-                        w.config.height = size.height;
-                        w.surface.configure(&w.renderer.gpu.device, &w.config);
-                        log::info!(
-                            "window resized: {}x{} scale {}",
-                            size.width,
-                            size.height,
-                            w.window.scale_factor()
-                        );
+                    if !w.minimized
+                        && (!cfg!(target_os = "windows")
+                            || restoring
+                            || (size.width, size.height) != (w.config.width, w.config.height))
+                    {
+                        w.configure_size(size)?;
                     }
                 }
             }
@@ -1437,6 +1473,22 @@ mod audio_frame_tests {
         service::{AudioParameters, AudioRequest, HostServices, PcmAudio},
         state::ClientId,
     };
+    #[test]
+    fn fit_pointer_keeps_button_centers_and_rejects_letterbox_edges() {
+        let canvas = [1280, 720];
+        for size in [[1280, 720], [1920, 1080], [2048, 1280], [2560, 1600], [1473, 971]] {
+            let viewport = Viewport::fit(canvas, size);
+            let scale = f64::from(size[0]) / 1280.;
+            let top = (f64::from(size[1]) - 720. * scale) / 2.;
+            for [x, y] in [[0, 0], [1279, 719], [1013, 332], [488, 202], [455, 549]] {
+                let physical = [(f64::from(x) + 0.5) * scale, top + (f64::from(y) + 0.5) * scale];
+                assert_eq!(viewport.pointer(physical[0], physical[1], canvas), [x, y]);
+            }
+            for outside in [top - 0.5, top + 720. * scale + 0.5] {
+                assert_eq!(viewport.pointer(500., outside, canvas), [-1, -1]);
+            }
+        }
+    }
     #[test]
     fn desktop_title_bar_policy_preserves_fullscreen_and_explicit_opt_out() {
         assert!(window_decorations(false, false, false));

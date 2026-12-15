@@ -42,6 +42,8 @@ mod imp {
         hwnd: isize,
         #[cfg(target_os = "windows")]
         attached: bool,
+        #[cfg(target_os = "windows")]
+        hidden: bool,
     }
 
     fn id(owner: u32, bar: u32, item: u32) -> String {
@@ -191,7 +193,31 @@ mod imp {
                 hwnd: hwnd(window)?,
                 #[cfg(target_os = "windows")]
                 attached: false,
+                #[cfg(target_os = "windows")]
+                hidden: false,
             })
+        }
+
+        /// A Windows menu consumes non-client space even in borderless
+        /// fullscreen. Keep guest commands accessible; hide just the host-only
+        /// bar. Retain its HWND registration and accelerator throughout.
+        #[cfg(target_os = "windows")]
+        #[allow(unsafe_code)]
+        pub fn sync_fullscreen(&mut self, fullscreen: bool) -> Result<()> {
+            let hide = fullscreen && self.shown.as_ref().is_some_and(Vec::is_empty);
+            if self.attached && self.hidden != hide {
+                // SAFETY: sync runs on the window thread with the live HWND
+                // for which this menu was initialized.
+                unsafe {
+                    if hide {
+                        self.menu.hide_for_hwnd(self.hwnd)?;
+                    } else {
+                        self.menu.show_for_hwnd(self.hwnd)?;
+                    }
+                }
+                self.hidden = hide;
+            }
+            Ok(())
         }
 
         /// Mirror the engine's visible bars when they changed.
@@ -380,12 +406,14 @@ mod imp {
                     std::ptr::null_mut(), std::ptr::null());
                 assert!(!hwnd.is_null());
                 let mut menu = NativeMenu { menu: Menu::new(), shown: None, pending:Vec::new(),
-                    hwnd: hwnd as isize, attached: false };
+                    hwnd: hwnd as isize, attached: false, hidden: false };
                 let mut ui = UiSystem::default();
                 ui.menus.put(1, bar()).unwrap();
                 menu.sync(&mut ui).unwrap();
                 let original = GetMenu(hwnd);
                 assert!(!original.is_null());
+                menu.sync_fullscreen(true).unwrap();
+                assert_eq!(GetMenu(hwnd), original);
                 let mut before: RECT = std::mem::zeroed();
                 assert_ne!(GetClientRect(hwnd, &mut before), 0);
                 let mut changed = bar();
@@ -402,6 +430,16 @@ mod imp {
                 menu.sync(&mut ui).unwrap();
                 assert!(!GetMenu(hwnd).is_null());
                 assert_eq!(menu.menu.items()[0].as_submenu().unwrap().text(), "CrySirror");
+                let host_bar = GetMenu(hwnd);
+                menu.sync_fullscreen(true).unwrap();
+                menu.sync_fullscreen(true).unwrap();
+                assert!(GetMenu(hwnd).is_null());
+                assert_ne!(GetClientRect(hwnd, &mut after), 0);
+                assert!(after.bottom > before.bottom);
+                menu.sync_fullscreen(false).unwrap();
+                assert_eq!(GetMenu(hwnd), host_bar);
+                assert_ne!(GetClientRect(hwnd, &mut after), 0);
+                assert_eq!(after.bottom, before.bottom);
                 drop(menu);
                 DestroyWindow(hwnd);
             }
