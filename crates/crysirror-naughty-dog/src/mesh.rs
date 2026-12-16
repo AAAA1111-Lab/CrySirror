@@ -168,6 +168,7 @@ pub struct Material {
     pub directional_probe_blinn:bool,
     pub screen_local_diffuse:bool,
     pub local_normal:Option<[u32;2]>,
+    pub(crate) actor_bc1_rg_normal: Option<u32>,
     pub foreground_diffuse: Option<usize>,
     pub baked_transmission:bool,
     pub angular_snow:bool,
@@ -622,7 +623,16 @@ pub fn material(p: &Loaded, m: usize) -> Result<Material> {
                     && div.sources[0].operand == (crate::rsx::Operand::Temp { half: true, index: tex.dst })
                     && div.sources[1].operand == crate::rsx::Operand::Const && div.sources[1].swizzle == [0; 4]
                     && compare.op == 0x0a && kill.op == 0x12 => {
-                        div.constant.map(|v| v[0]).filter(|v| v.is_finite() && *v > 0.).map(|v| (passes[2][0], v))
+                        let blend = p.ptr(p.ptr(list + 4)? + 0x10)?;
+                        // FP default .5 is not the translucent/occluder
+                        // divisor for actual Drake, Chloe or Elena cards.
+                        // Only replace that legacy value when both passes'
+                        // exact DIV source has the same verified positive
+                        // material override. Zero/unmatched cases retain
+                        // their existing path pending independent evidence.
+                        let bound = crate::rsx::hair_bound_alpha_divisor(p, data, blend).ok().flatten();
+                        bound.or_else(|| div.constant.map(|v| v[0]))
+                            .filter(|v| v.is_finite() && *v > 0.).map(|v| (passes[2][0], v))
                     }
                 _ => None,
             }
@@ -697,7 +707,16 @@ pub fn material(p: &Loaded, m: usize) -> Result<Material> {
         for j in 0..passes.len() {if let Some(bindings)=crate::rsx::local_normal_producer(p,p.ptr(list+4*j)?)? {local_normal=Some(bindings);break}}
     }
     let baked_cube_blinn=crate::rsx::baked_cube_blinn_slots(p,p.ptr(first+16)?)?;
-    Ok(Material { name, samplers, screen_local_diffuse, local_normal, angular_snow, baked_cube_blinn, foreground_diffuse, baked_transmission, directional_probe_blinn, window_glass, paint_mix, planar_water:false, actor_frost_slots, player_wet_diffuse,uses_actor_light_buffers, solid_actor_depth, passes, layers, blinn_masks, parameters, state, hair_coverage, depth_cutout })
+    let mut actor_bc1_rg_normal=None;
+    if uses_actor_light_buffers {
+        for j in 0..passes.len() {
+            if let Ok(Some(id))=crate::rsx::actor_bc1_rg_normal(p,p.ptr(list+4*j)?) {
+                actor_bc1_rg_normal=Some(id);
+                break;
+            }
+        }
+    }
+    Ok(Material { name, samplers, screen_local_diffuse, local_normal, actor_bc1_rg_normal, angular_snow, baked_cube_blinn, foreground_diffuse, baked_transmission, directional_probe_blinn, window_glass, paint_mix, planar_water:false, actor_frost_slots, player_wet_diffuse,uses_actor_light_buffers, solid_actor_depth, passes, layers, blinn_masks, parameters, state, hair_coverage, depth_cutout })
 }
 
 /// First word of the collision-mesh collections in actor packages (the

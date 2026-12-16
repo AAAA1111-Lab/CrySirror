@@ -48,12 +48,20 @@ use glam::{Quat, Vec3};
 use std::collections::HashMap;
 use std::f32::consts::{FRAC_PI_4, PI};
 
+mod evade;
+mod knee;
+mod wall_shimmy;
+pub use wall_shimmy::Target as WallShimmyTarget;
+pub use knee::KneeTarget;
 mod vault;
 pub use vault::VaultTarget;
 
 /// States the controller drives; their trees' clips are the player rig's.
 pub const STATES: &[&str] = &[
-    "idle^vault", "run^vault", "edge^vault", "vault^idle", "vault^run", "vault^fall",
+    wall_shimmy::STATES[0], wall_shimmy::STATES[1], wall_shimmy::STATES[2], wall_shimmy::STATES[3],
+    wall_shimmy::STATES[4], wall_shimmy::STATES[5], wall_shimmy::STATES[6], wall_shimmy::STATES[7],
+    knee::STATES[0], knee::STATES[1], knee::STATES[2], knee::STATES[3], knee::STATES[4], knee::STATES[5],
+    "idle^vault", "run^vault", "edge^vault", "vault^idle", "vault^run", "vault^fall", "vault^edge",
     // These native traversal actions select original anim-player trees. Register
     // their leaves on the player rig as well as selecting their states. With
     // no base clip, the transition's clock never starts and cannot reach rest.
@@ -61,6 +69,10 @@ pub const STATES: &[&str] = &[
     "edge-cover-left-enter-far", "edge-cover-right-enter-far",
     "edge-cover-left-enter-steep", "edge-cover-right-enter-steep",
     "edge-cover-left", "edge-cover-right",
+    "edge-push-left", "edge-push-right",
+    "edge-cover-left^evade-fwd-climb", "edge-cover-right^evade-fwd-climb",
+    "edge-cover-left^evade-fwd-climb^idle", "edge-cover-right^evade-fwd-climb^idle",
+    "edge-cover-left^evade-fwd-climb^run", "edge-cover-right^evade-fwd-climb^run",
     "edge-cover-left^evade-side-fwd","edge-cover-left^evade-side-fwd-exit",
     "edge-cover-right^evade-side-fwd","edge-cover-right^evade-side-fwd-exit",
     "edge-move-left","edge-move-right","edge-move-left-2","edge-move-right-2",
@@ -76,6 +88,7 @@ pub const STATES: &[&str] = &[
     "off-balance-enter","off-balance",
     "perch", "perch-point",
     "idle",
+    "idle^evade", "run^evade", "evade", "evade^idle", "evade^run",
     "idle-run-f",
     "idle-run-fr",
     "idle-run-fl",
@@ -115,7 +128,7 @@ pub const STATES: &[&str] = &[
     "fall-land-medium-run",
     "fall-land-hard-idle",
     "fall-land-hard-run",
-    "ledge-grab",
+    "ledge-grab", "edge-aim", "edge-aim-m", "hang-aim", "hang-aim-m",
     "ledge-grab-climb",
     "ledge-shimmy-left",
     "ledge-shimmy-right",
@@ -171,6 +184,7 @@ pub const STATES: &[&str] = &[
     "ledge-overhead-swing",
     "ledge-overhead-swing-jump", "ledge-overhead-swing-jump-mid", "ledge-overhead-swing-jump-long", "ledge-overhead-swing-jump^fall", "swing-bars-land",
     "ledge-overhead-forward",
+    "ledge-overhead-forward-b",
     "ledge-grab^stiff-vine-lt", "ledge-grab^stiff-vine-lt^idle",
     "ledge-grab^stiff-vine-rt", "ledge-grab^stiff-vine-rt^idle",
     "stiff-vine-idle", "stiff-vine-idle^climb", "stiff-vine-climb", "stiff-vine-slide",
@@ -224,8 +238,8 @@ const AIM: &[&str] = &["aim-idle", "aim-run-forward", "aim-run-backward"];
 
 pub(crate) fn top_drop_state(n:&str)->bool { matches!(n,"run-ledge-drop"|"run-ledge-hang-drop") }
 pub(crate) fn top_drop_clip(n:&str)->bool { matches!(n.trim_end_matches("@mirror"),"run^drop^ledge-grab"|"run^drop^ledge-hang") }
-const HANG: &[&str] = &["run-ledge-drop", "run-ledge-hang-drop", "ledge-grab-climb", "wall-rope-jump-ledge-end", "ledge-grab", "ledge-shimmy-left", "ledge-shimmy-right", "fall-grab-edge", "ledge-overhead-swing-enter", "ledge-overhead-swing", "swing-bars-land"];
-const LEAP: &[&str] = &["ledge-corner-begin", "ledge-corner-mid", "ledge-corner-end", "ledge-jump-begin", "ledge-jump-mid", "ledge-jump-end", "climb-up-lh", "climb-up-rh", "climb-down-lh", "climb-down-rh", "ledge-overhead-forward"];
+const HANG: &[&str] = &["run-ledge-drop", "run-ledge-hang-drop", "ledge-grab-climb", "wall-rope-jump-ledge-end", "ledge-grab", "edge-aim", "edge-aim-m", "hang-aim", "hang-aim-m", "ledge-shimmy-left", "ledge-shimmy-right", "fall-grab-edge", "ledge-overhead-swing-enter", "ledge-overhead-swing", "swing-bars-land"];
+const LEAP: &[&str] = &["ledge-corner-begin", "ledge-corner-mid", "ledge-corner-end", "ledge-jump-begin", "ledge-jump-mid", "ledge-jump-end", "climb-up-lh", "climb-up-rh", "climb-down-lh", "climb-down-rh", "ledge-overhead-forward", "ledge-overhead-forward-b"];
 const CLIMB: &[&str] = &["ledge-climb-up", "ledge-climb-up-2", "climb-onto-1-75m^idle", "climb-onto-1-75m^run"];
 
 /// How the adapter places the player for the current state.
@@ -374,6 +388,11 @@ impl ClipInfo {
         if self.looping && period > 0. { time.rem_euclid(period) } else { time }
     }
 
+    pub(crate) fn grip_goal_at(&self, seconds: f32) -> Option<(Vec3, Quat)> {
+        let frame = self.grip_time(seconds) * self.fps;
+        coupled_ap_goal(&self.align, &self.grip_reference, frame)
+    }
+
     pub(crate) fn grip_reference_at(&self, time: f32) -> Option<(Vec3, Quat)> {
         let last = self.grip_reference.len().checked_sub(1)?;
         let frame = (time * self.fps).clamp(0., last as f32);
@@ -457,6 +476,54 @@ impl ClipInfo {
         let (i, f) = (x.floor() as usize, x.fract());
         let (a, b) = (self.align.get(i).copied().unwrap_or(first), self.align.get(i + 1).copied().unwrap_or(self.align[self.align.len() - 1]));
         (a.0.lerp(b.0, f), a.1.slerp(b.1, f))
+    }
+}
+
+/// Original 2EB898 → 2EB0F8/2EAE04. Compose each reference key
+/// with its own Align; interpolate the two resulting tracks through
+/// 2EB048, then return inverse(apReference) as used by 2D5C80.
+/// Directly interpolating the bare reference translates a turning actor
+/// off its target even if the sampled rotation is correct.
+pub(crate) fn coupled_ap_goal(align: &[(Vec3, Quat)], reference: &[(Vec3, Quat)], frame: f32) -> Option<(Vec3, Quat)> {
+    let last = reference.len().checked_sub(1)?;
+    let at = frame.clamp(0., last as f32);
+    let (i, j, t) = (at as usize, (at as usize + 1).min(last), at.fract());
+    let key = |index: usize| {
+        let &(a, r) = align.get(index)?;
+        let (v, q) = reference[index];
+        Some((a, r, a + r*v, r*q))
+    };
+    let (a, r, p, q) = key(i)?;
+    let (b, s, v, u) = key(j)?;
+    let inv = q.slerp(u, t).inverse();
+    Some((inv * (a.lerp(b, t) - p.lerp(v, t)), inv * r.slerp(s, t)))
+}
+
+pub(crate) fn overhead_forward(id: u32) -> bool {
+    id == sid("ledge-overhead-forward") || id == sid("ledge-overhead-forward-b")
+}
+
+// 5A8EB4 initializes info +120 = .5 and +116/+120 = (0,10).
+// 5AB5A8 measures the consecutive AP distance, clamps to [.5, 1],
+// then 9244A0 smooths it into the short/long blend for both hands.
+#[derive(Clone, Copy, Debug)]
+struct OverheadBlend {
+    value: f32,
+    speed: f32,
+}
+
+impl OverheadBlend {
+    fn advance(&mut self, distance: f32, dt: f32) -> f32 {
+        let step = dt * 0.1;
+        for _ in 0..10 {
+            let delta = distance.clamp(0.5, 1.) - self.value;
+            let old = self.speed;
+            self.speed = step.mul_add((-10_f32).mul_add(old + old, delta * 100.), old);
+            let travel = (step * 0.5) * (old + self.speed);
+            self.value += travel.abs().min(delta.abs()).copysign(travel);
+            if travel.abs() > delta.abs() { self.speed = 0.; }
+        }
+        self.value
     }
 }
 
@@ -802,20 +869,24 @@ pub(crate) fn pipe_joint_delta(layers: &[Layer], i: usize) -> bool {
 /// spline by that vector's length. 2D6408 separately places the body
 /// using the inverse of the live apReference in that grip frame.
 ///
-/// Only the audited injured ascent uses these translation-only channels,
-/// including the idle crossfade over an unmarked breathing base. Do not
-/// infer slide, exit, or different skeleton motion from this case.
-pub(crate) fn injured_pipe_step(
+/// The installed injured and ordinary ascents both use translation-only
+/// channels on these resolved leaves, including their idle-to-climb
+/// crossfade. Other stages, a mixed stance, slide and exit are not covered.
+pub(crate) fn fixed_pipe_step(
     clips: &HashMap<u32, ClipInfo>, layers: &[Layer], seconds: f32,
 ) -> Option<(f32, Vec3)> {
     let mut delta = Vec3::ZERO;
     let mut reference = Vec3::ZERO;
     let mut weight = 0.;
+    let mut injured = None;
     for l in layers.iter().filter(|l| l.weight > 0.) {
         if l.clip == "idle-base-noarms" { continue; }
-        if !matches!(l.clip.as_str(),
-            "hurt-wall-pipe-idle" | "hurt-wall-pipe-idle^climb" | "hurt-wall-pipe-climb"
-        ) { return None; }
+        let hurt = match l.clip.as_str() {
+            "hurt-wall-pipe-idle" | "hurt-wall-pipe-idle^climb" | "hurt-wall-pipe-climb" => true,
+            "wall-pipe-idle" | "wall-pipe-idle^climb" | "wall-pipe-climb" => false,
+            _ => return None,
+        };
+        if injured.replace(hurt).is_some_and(|previous| previous != hurt) { return None; }
         let c = clips.get(&sid(&l.clip))?;
         let at = c.grip_time(l.time);
         let (ap, rot) = c.grip_reference_at(at)?;
@@ -837,6 +908,41 @@ pub(crate) fn injured_pipe_step(
     (weight > 0.).then(|| (delta.length() / weight, reference / weight))
 }
 
+/// PPU 2E4318 -> 2EDBA0. Both installed push leaves have translation-only
+/// align tracks and a constant half-turn apReference. The two channel
+/// changes are local to their own start rotations. Adding the two world
+/// translations would discard the side-to-side component of move-cover-m.
+/// Each auto successor starts a fresh cycle, never count the phase reset.
+pub(crate) fn push_motion(
+    clips: &HashMap<u32, ClipInfo>,
+    layers: &[Layer],
+    advance: f32,
+) -> Option<f32> {
+    let l = layers
+        .iter()
+        .find(|l| matches!(l.clip.as_str(), "move-cover" | "move-cover-m"))?;
+    ap_motion(clips.get(&sid(&l.clip))?, l, advance)
+}
+
+fn ap_motion(c: &ClipInfo, l: &Layer, advance: f32) -> Option<f32> {
+    let period = c.phase_period();
+    if period <= 0. || advance <= 0. || advance > period {
+        return None;
+    }
+    let changes = |from: f32, to: f32| -> Option<Vec3> {
+        let (a, r) = c.align_at(from);
+        let (b, _) = c.align_at(to);
+        let (s, q) = c.grip_reference_at(from)?;
+        let (t, _) = c.grip_reference_at(to)?;
+        Some(r.inverse() * (b - a) + q.inverse() * (t - s))
+    };
+    let from = l.time - advance;
+    let mut delta = changes(from.max(0.), l.time)?;
+    if from < 0. {
+        delta += changes(period + from, period)?;
+    }
+    Some(delta.length() * l.weight)
+}
 /// Lateral-only fallback for the remaining fixed-pipe states.
 pub(crate) fn presented_pipe_plane(clips:&HashMap<u32,ClipInfo>, layers:&[Layer])->Option<glam::Vec2> {
     let mut plane=glam::Vec2::ZERO;
@@ -987,6 +1093,10 @@ pub struct Frame {
     /// Ordinary on-foot Vault. Separate from a climbable ledge and from
     /// the armed/parented variants of the skill.
     pub vault: Option<VaultTarget>,
+    /// F71400 rear knee transfer, independent of vault and ground jump.
+    pub knee: Option<KneeTarget>,
+    /// Ground acquisition of a lateral walk constrained to an action spline.
+    pub wall_shimmy: Option<WallShimmyTarget>,
     /// 700188: short landing probe for an active vault^fall.
     pub vault_floor_contact: bool,
     /// A native ground-targeted ledge launch. It is not the air catch.
@@ -995,6 +1105,9 @@ pub struct Frame {
     /// 6CA3A0 → 6EFD80, driven by D81108, independent of ANIM duration.
     pub ground_ledge_phase: Option<f32>,
     pub top_ledge_drop: Option<&'static str>,
+    /// Unconsumed grounded Circle after other retail actions.
+    pub ground_evade: bool,
+    pub ground_evade_allowed: bool,
     pub ground_ledge_valid:bool,
     /// Desired world heading (radians, as `yaw`) while the stick is held.
     pub heading: Option<f32>,
@@ -1047,6 +1160,10 @@ pub struct Frame {
     pub low_cover_stick: Option<f32>,
     /// 55F844 → 55EC7C → EdgeExitForward action, not generic cover release.
     pub low_cover_forward: Option<u32>,
+    /// 558168 and 553C70 are both true on the selected moving feature.
+    pub edge_push: bool,
+    /// Projected edge height and whether AP +Z is still held.
+    pub edge_climb: Option<(f32, bool)>,
     pub uncover: bool,
     /// While hanging: step to the hand hold above (+1) or below (−1)
     /// (wall and ladder climbing, `climb-up-lh/rh`, `climb-down-lh/rh`).
@@ -1062,6 +1179,8 @@ pub struct Frame {
     /// strike, a hit taken (side: −1 left, 0 front, 1 right) and death
     /// (the death state to play).
     pub aim: Option<f32>,
+    /// Actual presented view when the braced side-aim branch is admitted.
+    pub edge_aim_view: Option<Vec3>,
     pub throw: bool,
     pub melee: bool,
     pub hurt: Option<i8>,
@@ -1077,6 +1196,8 @@ pub struct Frame {
     pub rope_phase: Option<f32>,
     /// The held edge is a free-standing bar (no wall under it).
     pub bar: bool,
+    /// A verified overhead receiver, not a general-purpose ledge jump.
+    pub bar_stride: Option<f32>,
     /// Current ledge support, independent of overhead-swing clearance.
     pub ledge_support: Option<LedgeSupport>,
     /// A wall right ahead during a long jump.
@@ -1087,6 +1208,8 @@ pub struct Frame {
     /// bottom is reached.
     pub wall_rope_grab: Option<bool>,
     pub wall_rope_climb: i8,
+    /// Holding up at a locked top is not a neutral stick (6A04B4).
+    pub wall_rope_up_blocked: bool,
     pub wall_rope_top: bool,
     pub wall_rope_bottom: bool,
     /// The sideways swing rate on a wall rope (rad/s, + toward the
@@ -1133,12 +1256,52 @@ struct GroundLanding {
     jump_time: Option<f32>,
 }
 
+/// Measured endpoints of a single settled ordinary AnimSet leaf
+/// within one actual Animator tick. It does not grant a motion write.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct OrdinaryAlignStep {
+    pub(crate) seconds: f32,
+    pub(crate) before: f32,
+    pub(crate) after: f32,
+    pub(crate) local: Vec3,
+}
+
+/// Weak identity of the Actor, drawable and exact Stage lifetime that
+/// owns a verified ordinary NPC base Animator. It is not a state SID.
+pub(crate) type NpcBaseLife = (u32, u32, u64);
+
+/// 2D50E8 -> 2E67C0 -> 2E3610: the installed zero-blend initial
+/// base job. These are controller fields, before any pose layers are
+/// made. Only the birth sample is represented; transitions need a
+/// separate +220/+224 motion accumulator and cannot borrow this sample.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct InitialNpcJob {
+    pub(crate) life: NpcBaseLife,
+    pub(crate) state: u32,
+    pub(crate) primary: u32,
+    pub(crate) rate: f32,
+    pub(crate) motion: f32,
+    pub(crate) phase: f32,
+}
+
+impl InitialNpcJob {
+    pub(crate) fn releases_birth(self) -> bool {
+        if self.state == 0x34a9_9977 { self.phase > 0.899_999_976_158_142_1_f32 }
+        else { self.motion >= 0.999_899_983_406_066_9_f32 }
+    }
+}
+
 /// Presents an `anim-actor` state machine: the current state's tree
 /// evaluated each frame, its clips phase-locked to the heaviest one (whose
 /// length times the state for `auto`), and the previous state's clips
 /// faded out over the transition's fade time. Shared by the player and
 /// the NPCs; `map` turns tree leaves into clips (an NPC's anim set).
 pub struct Animator {
+    /// EdgePush action +24, and the current action channel +248.
+    push_channel: Option<(i64, f32)>,
+    npc_birth_life: Option<NpcBaseLife>,
+    initial_npc_job: Option<InitialNpcJob>,
+    npc_birth_released: bool,
     pub machine: Machine,
     current: Vec<Layer>,
     previous: Vec<Layer>,
@@ -1150,6 +1313,9 @@ pub struct Animator {
     /// The heaviest non-additive clip and its time.
     main: Option<(u32, f32)>,
     requested_entry_phase: Option<(u32,f32)>,
+    ordinary_slot_blend: Option<(u32, crate::anim_state::Transition, bool)>,
+    ordinary_align: Option<OrdinaryAlignStep>,
+    guard_ordinary_pose: Option<NpcBaseLife>,
     bar_contact: bool,
     landing: Option<GroundLanding>,
     grip_tail: Option<GripTail>,
@@ -1162,15 +1328,176 @@ pub enum BarLanding {
     FreeHang,
 }
 
+pub(crate) fn scripted_ap_entry_weight(elapsed: f32) -> f32 {
+    // 230518 → 2E7C38 curve 2; both +216 and +228 use .3 s, but
+    // they are independently calculated. Neither is a normalized clip phase.
+    let t = (elapsed / 0.3).clamp(0., 1.);
+    t * t * (3. - 2. * t)
+}
+
 impl Animator {
     pub fn new(machine: Machine) -> Self {
-        Self { machine, current: Vec::new(), previous: Vec::new(), fade_time: 0., duration: 0., primary: None, main: None, requested_entry_phase: None, bar_contact: false, landing: None, grip_tail: None, shimmy_dx: None }
+        Self { machine, push_channel: None, npc_birth_life: None, initial_npc_job: None, npc_birth_released: false, current: Vec::new(), previous: Vec::new(), fade_time: 0., duration: 0., primary: None, main: None, requested_entry_phase: None, ordinary_slot_blend: None, ordinary_align: None, guard_ordinary_pose: None, bar_contact: false, landing: None, grip_tail: None, shimmy_dx: None }
+    }
+
+    /// The cold constructor is observed once per weak Actor, including
+    /// rejected or unavailable sources; later idle cannot impersonate a
+    /// successful earlier birth. Unsupported actors retain their old pose.
+    pub(crate) fn observe_npc_birth(&mut self, life: NpcBaseLife) -> bool {
+        if self.npc_birth_life == Some(life) { return false; }
+        self.npc_birth_life = Some(life);
+        self.initial_npc_job = None;
+        self.npc_birth_released = false;
+        true
+    }
+
+    pub(crate) fn bind_initial_npc_base(&mut self, life: NpcBaseLife, state: u32,
+        primary: u32, clip: &ClipInfo) -> bool {
+        let rate = clip.fps * clip.phase_per_frame;
+        if self.npc_birth_life != Some(life) || self.initial_npc_job.is_some()
+            || self.npc_birth_released || !matches!(state, 0x1804_c26f | 0x9edc_41ef)
+            || sid(&clip.name) != primary || !(clip.phase_period() > 0.)
+            || !rate.is_finite() || rate <= 0.
+        { return false; }
+        *self = Self::new(Machine { state, time: 0., previous: None, fade: 0. });
+        self.npc_birth_life = Some(life);
+        self.initial_npc_job = Some(InitialNpcJob { life, state, primary, rate, motion: 1., phase: 0. });
+        true
+    }
+
+    /// 1CE988 only observes the live head. Do not use `self.current`,
+    /// `fade_time` or the normalized weight of a displayed leaf.
+    pub(crate) fn release_initial_npc_birth(&mut self, life: NpcBaseLife) -> Option<InitialNpcJob> {
+        let head = self.initial_npc_job?;
+        if self.npc_birth_released || self.npc_birth_life != Some(life) || head.life != life
+            || self.machine.state != head.state || self.machine.previous.is_some() || self.machine.time != 0.
+            || !head.releases_birth()
+        { return None; }
+        self.npc_birth_released = true;
+        Some(head)
+    }
+
+    /// Exact prepared ordinary base. An overlapping transition or a
+    /// matching state SID without a bound/sampled leaf is not free slot0.
+    pub(crate) fn ordinary_slot_sample(&self, clip_id: u32, clip: &ClipInfo) -> Option<f32> {
+        let (bound, time) = self.main?;
+        let layer = self.single_motion_layer()?;
+        let phase = time / clip.phase_period();
+        (self.ordinary_slot_blend.as_ref().is_none_or(|(_, edge, pending)| !pending && self.fade_time >= edge.fade) && self.previous.is_empty() && self.grip_tail.is_none()
+            && bound == clip_id && layer.clip == clip.name
+            && (0. ..=1.).contains(&phase)).then_some(phase)
+    }
+
+    pub(crate) fn owns_ordinary_slot_graph(&self, from: u32, edge: &crate::anim_state::Transition) -> bool {
+        self.machine.state == edge.target && self.machine.fade == edge.fade
+            && self.machine.previous.is_some_and(|(state,_)| state == from)
+            && self.ordinary_slot_blend.as_ref().is_some_and(|(owner, bound, _)| *owner == from && bound == edge)
+    }
+
+    pub(crate) fn release_ordinary_slot_graph(&mut self) {
+        self.ordinary_align = None;
+        if let Some((_, _, pending_pose)) = self.ordinary_slot_blend.take() && pending_pose {
+            self.requested_entry_phase = None;
+        }
+    }
+
+    pub(crate) fn observed_ordinary_align(&self) -> Option<OrdinaryAlignStep> {
+        let sample = self.ordinary_align?;
+        (self.ordinary_slot_blend.is_some() && self.main == Some((sid("res-sprint-no-gun"), sample.after)))
+            .then_some(sample)
+    }
+
+    /// The prior normalized phase is an independent source sample,
+    /// not the row's entry field. Retaining the same node must not
+    /// call force, touch the fade, or create an animation owner.
+    pub(crate) fn dispatch_ordinary_slot_graph(
+        &mut self, from: u32, selection: &crate::anim_state::OrdinarySprintEdge,
+        clip_id:u32, clip:&ClipInfo, expected_phase:f32,
+    ) -> bool {
+        use crate::anim_state::OrdinarySprintEdge::{Bind,Retain};
+        if self.machine.state!=from || self.ordinary_slot_sample(clip_id,clip)!=Some(expected_phase) {
+            return false;
+        }
+        match selection {
+            Retain(edge) => edge.target==from,
+            Bind { edge, inherit_phase } => {
+                self.machine.force(edge.target, edge.fade);
+                self.ordinary_align = None;
+                self.requested_entry_phase = Some((edge.target, if *inherit_phase { expected_phase } else { edge.entry }));
+                self.ordinary_slot_blend = Some((from, edge.clone(), true));
+                true
+            }
+        }
+    }
+
+    pub(crate) fn scripted_ap_sprint_sample(&self) -> Option<f32> {
+        if self.machine.state != sid("s_ambient-sprint") || !self.previous.is_empty() { return None; }
+        let layer = self.single_motion_layer()?;
+        (layer.clip == "res-sprint-no-gun" && layer.weight == 1. && layer.time.is_finite())
+            .then_some(layer.time)
+    }
+
+    pub(crate) fn scripted_ap_outgoing(&self) -> Option<&Layer> {
+        let (state, _) = self.machine.previous?;
+        if state != sid("s_ambient-sprint") || self.machine.state != sid("s_scripted-ap-enter")
+            || !self.previous.is_empty() || self.grip_tail.is_some() {
+            return None;
+        }
+        let l = self.single_motion_layer()?;
+        (l.clip == "res-sprint-no-gun" && l.weight == 1. && l.time.is_finite()).then_some(l)
+    }
+
+    pub(crate) fn scripted_ap_entry_clock(&self, clip: u32) -> Option<(f32, f32)> {
+        let (id, t) = self.main?;
+        (id == clip && self.machine.state == sid("s_scripted-ap-enter")
+            && self.machine.previous.is_some_and(|(old, _)| old == sid("s_ambient-sprint"))
+            && self.machine.fade == 0.3 && self.fade_time.is_finite()
+            && self.fade_time >= 0. && t.is_finite()).then_some((self.fade_time, t))
+    }
+
+    pub(crate) fn scripted_ap_exit_phase(&self, clip: u32, data: &ClipInfo) -> Option<f32> {
+        let (current, _) = self.main?;
+        let period = data.phase_period();
+        (self.machine.state == sid("s_scripted-ap-exit") && current == clip
+            && period > 0. && period == self.duration && self.machine.time.is_finite())
+            .then(|| (self.machine.time / period).clamp(0., 1.))
+    }
+
+    pub(crate) fn scripted_ap_return_sample(&self) -> Option<f32> {
+        let (id, time) = self.main?;
+        (self.machine.state == sid("s_ambient-sprint")
+            && id == sid("res-sprint-no-gun") && time.is_finite()).then_some(time)
     }
 
     fn single_motion_layer(&self) -> Option<&Layer> {
         let mut layers = self.current.iter().filter(|l| !l.additive && !l.partial && l.weight > 0.);
         let layer = layers.next()?;
         layers.next().is_none().then_some(layer)
+    }
+
+    pub(crate) fn observe_guard_ordinary_pose(&mut self, owner: Option<NpcBaseLife>) {
+        self.guard_ordinary_pose = owner.filter(|_| self.machine.state == sid("s_ambient-idle")
+            && self.single_motion_layer().is_some());
+    }
+
+    /// Install only a genuine previous ordinary idle. Returning the
+    /// prior state lets present retain its sampled pose on this tick.
+    pub(crate) fn enter_unarmed_awareness(
+        &mut self, owner:NpcBaseLife, edge: &Transition, old: &ClipInfo,
+    ) -> Option<u32> {
+        let from = sid("s_ambient-idle");
+        if self.guard_ordinary_pose != Some(owner) || self.machine.state != from || edge.target != sid("s_aware-idle")
+            || edge.request != sid("aware") || edge.entry != 0.
+            || self.current.len() >= crysirror_scene::components::MAX_ANIMATION_LAYERS
+            || self.single_motion_layer()?.weight != 1.
+            // Ambient's two real logical aliases resolve to null-add.
+            // Keep their separate samples; never evict a real pose to fit.
+            || self.current.iter().any(|l| l.additive && l.clip != "null-add" || l.partial)
+            || self.ordinary_slot_sample(sid(&old.name), old).is_none()
+        { return None; }
+        self.guard_ordinary_pose = None;
+        self.machine.force(edge.target, edge.fade);
+        Some(from)
     }
 
     fn begin_ground_landing(&mut self, target: u32) {
@@ -1283,10 +1610,39 @@ impl Animator {
     /// Returns the layers and the blended root speed.
     #[allow(clippy::too_many_arguments)]
     pub fn present(&mut self, graph: &mut Graph, table: &StateTable, clips: &HashMap<u32, ClipInfo>, map: &dyn Fn(u32) -> u32, mut inputs: Inputs, before: u32, seconds: f32) -> Result<(Vec<Layer>, f32)> {
+        self.ordinary_align = None;
+        let ordinary_clip = sid("res-sprint-no-gun");
+        let ordinary_start = (self.ordinary_slot_blend.is_some() && self.machine.state == before)
+            .then(|| {
+                let clip = clips.get(&ordinary_clip)?;
+                self.ordinary_slot_sample(ordinary_clip, clip)?;
+                self.main.map(|(_, time)| time)
+            }).flatten();
         let swing = sid("ledge-overhead-swing");
         let jump = sid("ledge-overhead-swing-jump-long");
         let jump_fall = sid("ledge-overhead-swing-jump^fall");
         let starts_jump = before == swing && self.machine.state == jump;
+        if self.ordinary_slot_blend.as_ref().is_some_and(|(from, edge, _)|
+            self.machine.state != edge.target || self.machine.fade != edge.fade
+                || !self.machine.previous.is_some_and(|(s,_)| s == *from))
+        { self.ordinary_slot_blend = None; }
+        let ordinary_rebind = self.ordinary_slot_blend.as_mut()
+            .is_some_and(|(_, _, pending)| std::mem::take(pending));
+        // Slot 19 provides the exact installed entry clip. The phase
+        // callback is uncoupled from the incoming .3 s motion/pose fade.
+        let ap_entry = graph.module == sid("anim-npc") && self.machine.state == sid("s_scripted-ap-enter")
+            && self.machine.previous.is_some_and(|(old, _)| old == sid("s_ambient-sprint"))
+            && self.machine.fade == 0.3
+            && inputs.info.iter().any(|(k, v)| *k == 356 && clips.contains_key(&v.to_bits()));
+        let owned_ap_exit_clip = graph.module == sid("anim-npc")
+            && inputs.info.iter().any(|(k, v)| *k == 392 && clips.contains_key(&v.to_bits()));
+        let ap_departure = owned_ap_exit_clip && table.scripted_ap_exit.as_ref().and_then(|(exit, resume)| {
+            let from = self.machine.previous?.0;
+            if from == sid("s_scripted-ap-wait") && self.machine.state == exit.target { Some(exit) }
+            else if from == exit.target && self.machine.state == resume.target { Some(resume) }
+            else { None }
+        }).is_some();
+        let ap_exit_clock = owned_ap_exit_clip && self.machine.state == sid("s_scripted-ap-exit");
         let mut duration = self.duration;
         // 5AC10C reads the outgoing normalized clock before the weight
         // and phase tick. 2E67C0 calls +B5460 before 2E4318 advances
@@ -1301,7 +1657,9 @@ impl Animator {
             duration = clip.phase_period();
             self.machine.time = duration * graph.state_phase(state, true, clips, 0., duration.recip(), seconds)?;
         }
-        let mut advance = seconds;
+        // 561998 only changes the action's playback rate. Fade, input,
+        // actor control and secondary layers remain on controller time.
+        let mut advance = seconds * self.push_channel.map_or(1., |(_, rate)| rate);
         // 2E2BB4 stores a normalized clock. The +88 channel already
         // includes the state rate; never scale by the dominant leaf.
         // Apply the entry tick too (2E7FC8 updates explicit requests).
@@ -1326,9 +1684,17 @@ impl Animator {
                 .and_then(Transition::phase_start).is_some_and(|lo| self.machine.time / duration >= lo)
             && self.machine.request(table, sid("auto"));
         // +A8434/+A8664/+A8BAC: pre-tick normalized phase .90.
-        let short_exit = short_climb_exit(before) && self.machine.state == before && duration > 0.
+        let short_exit = (short_climb_exit(before) || knee::phase_exit(before)) && self.machine.state == before && duration > 0.
             && table.get(before).and_then(|s| s.auto()).and_then(Transition::phase_start)
                 .is_some_and(|lo| self.machine.time / duration >= lo)
+            && self.machine.request(table, sid("auto"));
+        // BCAS20097 2E7FC8 → 2E6C58. +8FD8 → +5F0C8 is a
+        // normalized phase test, not end-of-clip. Read the old clock
+        // before advancing either pose and bind run on the same tick.
+        let reverse_exit = graph.module == sid("anim-player") && before == sid("idle-run-b")
+            && self.machine.state == before && duration > 0.
+            && table.get(before).and_then(|s| s.auto()).filter(|e| e.target == sid("run"))
+                .and_then(Transition::phase_start).is_some_and(|lo| self.machine.time / duration >= lo)
             && self.machine.request(table, sid("auto"));
         // Installed +A6C74/+A6E8C. Test the pre-tick normalized
         // phase (+DBBF8/+DBCBC); the first successor tick receives dt.
@@ -1361,7 +1727,10 @@ impl Animator {
         let is_hand = |id| id == sid("1-hand-grab-hang") || id == sid("2-hand-grab") || id == sid("2-hand-grab-2");
         if before == jump_fall && is_hand(self.machine.state) { self.bar_contact = true; }
         if !is_hand(self.machine.state) && self.machine.state != sid("ledge-grab") { self.bar_contact = false; }
-        let end_time = if mid_exit || launch_exit || short_exit || basic_exit || (basic && before != self.machine.state) { 0. } else if self.bar_contact && is_hand(before) && self.machine.state == before {
+        let end_time = if ap_exit_clock {
+            inputs.info.iter().find(|(k, _)| *k == 392)
+                .and_then(|(_, v)| clips.get(&v.to_bits())).map_or(duration, ClipInfo::phase_period)
+        } else if mid_exit || launch_exit || short_exit || reverse_exit || basic_exit || (basic && before != self.machine.state) { 0. } else if self.bar_contact && is_hand(before) && self.machine.state == before {
             duration * table.get(before).and_then(|s| s.auto()).and_then(|e| e.phase_start()).unwrap_or(1.)
         } else { duration };
         let automatic = self.machine.advance(table, advance, end_time);
@@ -1378,7 +1747,8 @@ impl Animator {
         // writes .7 to info+132 for the following swing's entry lambda.
         // Direct swing requests take a supplied phase instead and never
         // visit swing-enter. A self-loop must not re-apply the entry.
-        let bar_clock = self.machine.state == sid("ledge-overhead-swing-enter")
+        let bar_clock = overhead_forward(self.machine.state)
+            || self.machine.state == sid("ledge-overhead-swing-enter")
             || self.machine.state == swing || self.machine.state == jump || self.machine.state == jump_fall;
         let from_bar_entry = before == sid("ledge-overhead-swing-enter");
         let starts_swing = from_bar_entry && self.machine.state == sid("ledge-overhead-swing");
@@ -1407,7 +1777,7 @@ impl Animator {
             && self.machine.previous.is_some_and(|(id, _)| id == fall_grip)
             && self.machine.unique_edge(table).is_some()
             && outgoing.iter().any(|l| l.clip == "falling-ledge-grab");
-        let native_clock = vault_clock || pipe_clock || bar_clock || self.bar_contact || corner_clock || vertical_exit
+        let native_clock = climb_edge(self.machine.state) || self.push_channel.is_some() || vault_clock || knee::owns(self.machine.state) || wall_shimmy::owns(self.machine.state) || pipe_clock || bar_clock || self.bar_contact || corner_clock || vertical_exit
             || self.machine.state == fall_grip || catch_exit
             || upward || launch || ground_flight || short_climb_exit(self.machine.state) || basic
             || (self.machine.state == sid("jump-long") && self.machine.previous.is_some_and(|(id, _)| basic_preparation(id)));
@@ -1423,7 +1793,7 @@ impl Animator {
         // a second synthetic transition from the two-key jump.
         let in_place = self.machine.state == jump_fall && self.machine.fade == 0.
             && self.machine.previous.is_some_and(|(from, _)| from == jump);
-        let changed = self.machine.state != before && (!in_place || starts_jump);
+        let changed = ordinary_rebind || self.machine.state != before && (!in_place || starts_jump);
         if changed {
             if before != sid("ledge-grab") { self.grip_tail = None; }
             self.previous = std::mem::take(&mut self.current).into_iter().filter(|l| l.weight > 1e-3).collect();
@@ -1491,7 +1861,9 @@ impl Animator {
         let air_clock = if ground_flight { table.get(self.machine.state).filter(|s| s.update_phase != 0) } else { None };
         if !self.ground_landing_active() { self.landing = None; }
         let landing_clock = self.landing.is_some();
-        let period = |i: &ClipInfo| if native_clock || landing_clock || shimmy_clock || primary_period.is_some() { i.phase_period() } else { i.duration };
+        let period = |i: &ClipInfo| if ap_entry || ap_exit_clock || ap_departure || native_clock || landing_clock
+            || shimmy_clock || primary_period.is_some() || self.ordinary_slot_blend.is_some()
+        { i.phase_period() } else { i.duration };
         // 2E4318 + +21D7C/+21DE4. Both rates and all four
         // selector IDs are fixed for this action. Express the clock as
         // one period so overshoot into the next node stays in seconds.
@@ -1512,7 +1884,9 @@ impl Animator {
         }
         if let Some((target,phase))=self.requested_entry_phase.take()
             && self.machine.state==target && main>0. {
-            self.machine.time=phase*main;
+            // 2E7FC8 advances the fresh ordinary node after queue
+            // dispatch. Only this newly proved explicit event uses it.
+            self.machine.time=phase*main + if ordinary_rebind { seconds } else { 0. };
         }
         if let Some(state) = air_clock && main > 0. {
             // The graph still owns the clock. An automatic transition
@@ -1530,8 +1904,8 @@ impl Animator {
                 // +9BF0 reaches its last key before the request.
                 // 2E4318 keeps the predecessor at phase 1 while the
                 // rise blends in, even as the host layer time advances.
-                looping: i.looping || (!native_clock && !landing_clock && !matches!(i.name.trim_end_matches(crate::anim::MIRROR_SUFFIX),
-                    "ledge-grab-chest^ledge-grab-knee-hurt" | "jump-onto-1m" | "jump-onto-1m-close" | "climb-onto-1m")),
+                looping: !ap_entry && !ap_exit_clock && (i.looping || (!native_clock && !landing_clock && !matches!(i.name.trim_end_matches(crate::anim::MIRROR_SUFFIX),
+                    "ledge-grab-chest^ledge-grab-knee-hurt" | "jump-onto-1m" | "jump-onto-1m-close" | "climb-onto-1m"))),
                 weight: if l.additive || l.partial || base <= 1e-4 { l.weight } else { l.weight / base },
                 additive: l.additive, partial:l.partial,
             })
@@ -1557,7 +1931,12 @@ impl Animator {
         let stopping = self.machine.state == grab && self.machine.previous.is_some_and(|(id, _)| shimmy(id))
             && self.previous.iter().any(shimmy_layer);
         let shuffling = shimmy(self.machine.state) && self.current.iter().any(shimmy_layer);
-        let edge = if supported_exit && self.machine.state == sid("ledge-shimmy-left") {
+        let guard_aware_edge = (graph.module == sid("anim-npc"))
+            .then(|| table.unarmed_idle_aware.as_ref()).flatten()
+            .filter(|edge| self.machine.state == edge.target && self.machine.fade == edge.fade
+                && self.machine.previous.is_some_and(|(id, _)| id == sid("s_ambient-idle")));
+        let edge = if guard_aware_edge.is_some() { guard_aware_edge }
+        else if supported_exit && self.machine.state == sid("ledge-shimmy-left") {
             // +6CED8 and +6CEFC have different request IDs but the
             // same target, flags and fade. unique_edge cannot select one.
             table.get(sid("ledge-corner-end")).and_then(|s| s.transition(self.machine.state))
@@ -1576,6 +1955,15 @@ impl Animator {
         }
         if !automatic || in_place || edge.is_none() { self.fade_time += seconds; }
         let t = match edge {
+            // 230518 sends mode 2 (2E29BC/2EBCE0). The actual
+            // Stage producer for this verified edge supplies both clocks.
+            _ if ap_entry => scripted_ap_entry_weight(self.fade_time),
+            _ if ap_departure => {
+                let (exit, resume) = table.scripted_ap_exit.as_ref().expect("checked AP edge");
+                if self.machine.state == exit.target { exit } else { resume }.blend_weight(self.fade_time)
+            }
+            _ if self.ordinary_slot_blend.is_some() => self.ordinary_slot_blend.as_ref()
+                .expect("verified pending ordinary edge").1.blend_weight(self.fade_time),
             Some(edge) => edge.blend_weight(self.fade_time),
             None => (self.fade_time / self.machine.fade.max(0.05)).min(1.),
         };
@@ -1603,6 +1991,16 @@ impl Animator {
                     if landing_clock { l.looping = c.looping; }
                 }
             }
+        } else if ap_departure && self.machine.state == sid("s_ambient-sprint") {
+            // The +205EC request predicts the end, then continues
+            // sampling the original outgoing EXIT during the type-4
+            // fade. Do not wrap it past its actual final key.
+            for l in &mut self.previous {
+                if let Some(c) = clips.get(&sid(&l.clip)) {
+                    l.time = (l.time + seconds).min(c.phase_period());
+                    l.looping = false;
+                }
+            }
         } else if !held && !turn_exit && !vertical_exit && !catch_exit && !completed_mid && !outside_settle(self.machine.state)
             && !((self.machine.state == sid("ledge-grab-climb") || short_climb_exit(self.machine.state)) && self.machine.previous.is_some_and(|(id, _)| ground_ledge_air(id))) {
             for l in &mut self.previous {
@@ -1628,6 +2026,28 @@ impl Animator {
         layers.retain(|l| l.weight > 1e-4);
         let by_name = |n: &str| clips.values().find(|i| i.name == n);
         let speed = layers.iter().filter(|l| !l.additive && !l.partial).map(|l| l.weight * by_name(&l.clip).map_or(0., |i| i.speed)).sum::<f32>();
+        if let Some(start) = ordinary_start
+            && let Some(clip) = clips.get(&ordinary_clip)
+            && self.ordinary_slot_blend.is_some()
+            && self.machine.state == before
+            && self.ordinary_slot_sample(ordinary_clip, clip).is_some()
+            && let Some((_, end)) = self.main
+            && clip.align.len() >= 2 && seconds > 0.
+            && end > start && ((end - start) - seconds).abs() <= 1e-6
+            && layers.len() == 1 && layers[0].weight == 1.
+        {
+            let (a, qa) = clip.align_at(start);
+            let (b, qb) = clip.align_at(end);
+            // The proved installed clip has a translation-only Align
+            // interval. Do not substitute a root speed, a wrapped clock,
+            // a second additive leaf, or a rotating root here.
+            if qa.is_normalized() && qb.is_normalized() && qa.dot(qb).abs() >= 1.-1e-6 {
+                let local = qa.conjugate() * (b - a);
+                if local.is_finite() {
+                    self.ordinary_align = Some(OrdinaryAlignStep { before: start, after: end, seconds, local });
+                }
+            }
+        }
         Ok((layers, speed))
     }
 }
@@ -1774,9 +2194,12 @@ pub struct Controller {
     /// normal run-jump-long preparation (rope and bar have their own tasks).
     jump_drive: Option<bool>,
     basic_jump: Option<BasicJump>,
+    ground_evade: Option<evade::Action>,
     /// 6CFB50 snapshots actor instance+300 on entry to climb-short-run.
     short_run_rate: f32,
     vault: Option<vault::Action>,
+    wall_shimmy: Option<wall_shimmy::Action>,
+    knee: Option<knee::Action>,
     upward_jump: Option<UpwardJump>,
     /// 5A524C resolves the clips once, not again for every display frame.
     supported_corner: Option<([u32; 3], u32)>,
@@ -1787,6 +2210,7 @@ pub struct Controller {
     shimmy_blend: Option<LedgeBlend>,
     pending_bar_release: bool,
     bar_sweep: Option<BarSweep>,
+    bar_blend: Option<OverheadBlend>,
     /// Original shot type 1 has exactly one independently ticking layer.
     run_shot:Option<RunShotLayer>,
     // Goal command lasts until reached. Once it reaches the walk goal the
@@ -1794,6 +2218,10 @@ pub struct Controller {
     cover_goal:Option<(u32,bool)>,cover_side:Option<bool>,
     shot_interval:f32,
     shot_rng:u32,
+}
+
+pub(crate) fn climb_edge(id: u32) -> bool {
+    matches!(id, 0xc1e4_f5d4 | 0x04f6_7644 | 0xb88a_eb73 | 0xedc1_fa67 | 0x51ad_950d | 0x4d81_c35c)
 }
 
 pub(crate) fn low_edge_travel_state(s:&str)->bool {
@@ -1833,7 +2261,7 @@ fn wrap(a: f32) -> f32 {
 
 impl Controller {
     pub fn new(table: &StateTable, yaw: f32) -> Self {
-        Self { anim: Animator::new(Machine::new(table)), yaw, rest_time: 0., yaw_rate: 0., ambient: 0, hand: false, jump_parts: None, jump_drive: None, basic_jump: None, short_run_rate: 1., vault: None, upward_jump: None, supported_corner: None, pending_bar_release:false,bar_sweep:None,balance_motion:[0.;2],ledge_blend:None,pullup_support:None,shimmy_blend:None,run_shot:None,cover_goal:None,cover_side:None,shot_interval:0.,shot_rng:0x91a8_d375 }
+        Self { anim: Animator::new(Machine::new(table)), yaw, rest_time: 0., yaw_rate: 0., ambient: 0, hand: false, jump_parts: None, jump_drive: None, basic_jump: None, ground_evade: None, short_run_rate: 1., vault: None, knee: None, wall_shimmy: None, upward_jump: None, supported_corner: None, pending_bar_release:false,bar_sweep:None,bar_blend:None,balance_motion:[0.;2],ledge_blend:None,pullup_support:None,shimmy_blend:None,run_shot:None,cover_goal:None,cover_side:None,shot_interval:0.,shot_rng:0x91a8_d375 }
     }
 
     fn shot_random(&mut self)->u32 {
@@ -1911,6 +2339,15 @@ impl Controller {
         table.get(self.anim.machine.state).map(|s| s.name.clone()).unwrap_or_default()
     }
 
+    // 6EEAD4 -> 6FFA7C, 6EEDB0 -> 6FFB0C publish the selected
+    // feature and AP before the Edge state samples the next pose.
+    pub(crate) fn vault_receiver(&self) -> Option<(usize, f32, LedgeSupport)> {
+        let task = self.vault.as_ref()?;
+        let phase = self.anim.machine.time / self.anim.duration.max(f32::EPSILON);
+        (self.anim.machine.state == sid("vault^edge") && !task.owns_exit(phase, false))
+            .then(|| task.receiver()).flatten()
+    }
+
     pub(crate) fn vault_floor_contact(&self, ground: &crate::ground::Ground, foot: Vec3) -> anyhow::Result<bool> {
         if self.vault.is_none() || self.anim.machine.state != sid("vault^fall") {
             return Ok(false);
@@ -1923,6 +2360,15 @@ impl Controller {
         let (p, q) = self.vault?.pose(&self.anim, clips, at, self.yaw, dt)?;
         let fwd = q * Vec3::Z;
         Some((p, fwd.x.atan2(fwd.z)))
+    }
+
+    pub(crate) fn wall_shimmy_pose(&mut self, clips: &HashMap<u32, ClipInfo>,
+        layers: &[Layer], root: Vec3, dt: f32) -> Option<(Vec3, f32)> {
+        self.wall_shimmy.as_mut()?.pose(&self.anim, clips, layers, root, self.yaw, dt)
+    }
+
+    pub(crate) fn knee_pose(&mut self, clips: &HashMap<u32, ClipInfo>, frame: &Frame) -> Option<(Vec3, f32)> {
+        self.knee.as_mut()?.pose(&self.anim, clips, self.yaw, frame)
     }
 
     /// Take transition `request`, else enter `fallback` directly.
@@ -1957,11 +2403,15 @@ impl Controller {
             Mode::WallRope
         } else if state.starts_with("swim-") {
             Mode::Swim
-        } else if state.starts_with("edge-cover-") || state.starts_with("corner-cover-") || state.starts_with("edge-move-") {
+        } else if state.starts_with("edge-cover-") || state.starts_with("corner-cover-") || state.starts_with("edge-move-") || state.starts_with("edge-push-") {
             Mode::Cover
         } else {
             Mode::Ground
         }
+    }
+
+    pub(crate) fn ground_evade_active(&self) -> bool {
+        self.ground_evade.is_some() && evade::owned_state(self.anim.machine.state)
     }
 
     /// Predicted displacement in the current rail's reference frame.
@@ -1982,15 +2432,27 @@ impl Controller {
         clips: &HashMap<u32, ClipInfo>, (movement, weapon): (u32,u32), state: u32,
     ) -> Result<()> {
         self.anim = Animator::new(Machine::new(table));
+        self.ground_evade = None;
         self.ledge_blend = None;
         self.pullup_support = None;
         self.shimmy_blend = None;
         self.bar_sweep = None;
+        self.bar_blend = None;
         self.pending_bar_release = false;
         self.anim.machine.force(state, 0.);
         let inputs = Inputs { instance: vec![(48, movement), (52, weapon)], ..Default::default() };
         self.anim.present(graph, table, clips, &|id| id, inputs, state, 0.)?;
         Ok(())
+    }
+
+    pub(crate) fn edge_climb_root(&self, clips: &HashMap<u32, ClipInfo>) -> Option<(Vec3, Quat)> {
+        if !climb_edge(self.anim.machine.state) { return None; }
+        let (id, time) = self.anim.main?;
+        clips.get(&id)?.grip_goal_at(time)
+    }
+
+    pub(crate) fn edge_push_rate(&self) -> Option<f32> {
+        self.anim.push_channel.map(|(_, rate)| rate)
     }
 
     pub fn step(&mut self, graph: &mut Graph, table: &StateTable, clips: &HashMap<u32, ClipInfo>, f: &Frame) -> Result<Step> {
@@ -2020,6 +2482,40 @@ impl Controller {
         let mode = self.mode(table);
         self.tick_shot_input(f,&state,mode);
         if f.shimmy_input.is_none() { self.shimmy_blend = None; }
+        if let Some(action) = &mut self.ground_evade {
+            if let Some(moving) = action.tick(&mut self.anim, table, f) {
+                let mut out = self.finish(graph, table, clips, f, before, None, 0.)?;
+                // 5B1380 -> 5430A4 supplies velocity independently of
+                // visual root keys. Use the ordinary standing sweep.
+                if moving { out.speed = evade::ORDINARY_SPEED; }
+                return Ok(out);
+            }
+            self.ground_evade = None;
+        }
+        if let Some(action) = self.wall_shimmy.as_mut() {
+            if action.tick(&mut self.anim, table, f) {
+                return self.finish(graph, table, clips, f, before, None, 0.);
+            }
+            self.wall_shimmy = None;
+        }
+        if f.death.is_none() && self.knee.is_none() && self.vault.is_none()
+            && let Some(target) = &f.wall_shimmy
+            && let Some(action) = wall_shimmy::Action::start(target, &mut self.anim, table, clips) {
+            self.wall_shimmy = Some(action);
+            return self.finish(graph, table, clips, f, before, None, 0.);
+        }
+        if let Some(action) = self.knee.as_mut() {
+            if action.tick(&mut self.anim, table, f) {
+                return self.finish(graph, table, clips, f, before, None, 0.);
+            }
+            self.knee = None;
+        }
+        if before == sid("ledge-grab") && f.jump && f.death.is_none()
+            && let Some(action) = f.knee.and_then(|t| knee::Action::new(t, clips, table)) {
+            self.knee = Some(action);
+            self.anim.machine.force(sid("from-edge-medium-back"), 0.2);
+            return self.finish(graph, table, clips, f, before, None, 0.);
+        }
         // D836F8 +0 (6FFBB0) reads the existing normalized phase
         // before advancing this frame. +188 is the jump stick sample,
         // not sequence time or the original press's drive direction.
@@ -2038,8 +2534,23 @@ impl Controller {
             if f.death.is_none() && vault::exit(before) && task.owns_exit(phase, f.vault_floor_contact) {
                 return self.finish(graph, table, clips, f, before, None, 0.);
             }
+            if f.death.is_none() && self.vault_receiver().is_some() {
+                // 590090 -> 58C554 -> 58C5A8: Edge, not free fall.
+                self.vault = None;
+                self.hang(0.2);
+                return self.finish(graph, table, clips, f, before, None, 0.);
+            }
             // 6EE594(1) → 6EFE10 / 6EFEC0 releases the action.
             self.vault = None;
+        }
+        if f.death.is_none() && f.ground_evade && mode == Mode::Ground
+            && ground_action_class(&state) == Some("Move")
+            && let Some(action) = evade::Action::start(&mut self.anim, &mut self.yaw, table, f)
+        {
+            self.ground_evade = Some(action);
+            let mut out = self.finish(graph, table, clips, f, before, None, 0.)?;
+            out.speed = evade::ORDINARY_SPEED;
+            return Ok(out);
         }
         // 62bbf8 selects a distinct rooted entry on a real top-edge Evade.
         // anim-player's auto request returns either motion to ledge-grab.
@@ -2137,6 +2648,18 @@ impl Controller {
             Mode::WallRope => {
                 let busy = matches!(state.as_str(), "wall-rope-enter-bottom-grab" | "wall-rope-enter-bottom-settle" | "wall-rope-idle^climb-up" | "jump^wall-rope-idle" | "wall-rope-climb-up" | "wall-rope-climb-down" | "wall-rope-idle^swing" | "wall-rope-swing^idle") && !finished;
                 let swinging = f.wall_rope_swing.abs() > WALL_ROPE_SWING;
+                // 6A336C → 69F90C(4): release replaces either live climb
+                // with wall-rope-idle. These two loops auto-transition to
+                // themselves, so "finished" never opens the ordinary gate.
+                // Take the direct idle rows (+72188 / +726E0) only; the
+                // entrance, swing and one-shot actions retain their owners.
+                if !f.jump && !f.drop && !swinging && !f.wall_rope_turn
+                    && f.wall_rope_climb == 0 && !f.wall_rope_up_blocked
+                    && matches!(state.as_str(), "wall-rope-climb-up" | "wall-rope-climb-down")
+                    && self.anim.machine.request(table, sid("idle"))
+                {
+                    return self.finish(graph, table, clips, f, before, None, 0.);
+                }
                 if f.jump && (state != "wall-rope-swing-180" || f.wall_rope_target) {
                     // Away from the wall, or sideways with a swing.
                     self.yaw = if swinging { wrap(self.yaw - f.wall_rope_swing.signum() * PI / 2.) } else { wrap(self.yaw + PI) };
@@ -2204,6 +2727,12 @@ impl Controller {
                 }
                 return self.finish(graph, table, clips, f, before, None, 0.);
             }
+            Mode::Hang if f.bar && f.bar_stride.is_some() && state == "ledge-grab" => {
+                // 5A0748 request 2 → 5A1A0C → 5A8B10 → 5A8EB4.
+                // 5A9394 below is request 3, not a prerequisite for 2.
+                self.anim.machine.force(sid("ledge-overhead-forward"), 0.2);
+                return self.finish(graph, table, clips, f, before, None, 0.);
+            }
             Mode::Hang if f.bar && state == "ledge-grab" => {
                 // 5A9394 → 4FD6CC → 4FCF84: type 1, 0.20 s both ways.
                 self.anim.machine.force(sid("ledge-overhead-swing-enter"), 0.2);
@@ -2239,6 +2768,36 @@ impl Controller {
             Mode::Hang => {
                 if f.drop {
                     self.anim.machine.force(sid("fall"), 0.2);
+                } else if matches!(state.as_str(), "edge-aim" | "edge-aim-m" | "hang-aim" | "hang-aim-m") {
+                    // Keep the chosen side; the graph owns the return fade.
+                    if f.aim.is_none() {
+                        // +708 and +E98 both target ledge-grab. The
+                        // hanging tables (+8230C/+82710) key the fade by
+                        // hang-aim-exit instead of the target's name.
+                        let request = if matches!(state.as_str(), "hang-aim" | "hang-aim-m") {
+                            sid("hang-aim-exit")
+                        } else { sid("ledge-grab") };
+                        self.anim.machine.request(table, request);
+                    }
+                } else if state == "ledge-grab" && f.aim.is_some()
+                    && let Some(view) = f.edge_aim_view
+                    && let Some(record_id) = (match f.ledge_support {
+                        Some(LedgeSupport::Braced) => Some(0x9f13_f8bd),
+                        Some(LedgeSupport::Hanging) => Some(0x1dc9_65fd),
+                        _ => None,
+                    })
+                    && let Some(&record) = graph.dc.symbols.get(&record_id)
+                    && graph.dc.mem.type_of(record)? == 0x01eb_57c6
+                {
+                    // 660864 selects by foot support. 660D50–660EA4
+                    // compares the actual camera forward (352B84), not
+                    // the manual yaw. Equality selects the +14 mirror.
+                    let actor = Quat::from_rotation_y(self.yaw) * Vec3::Z;
+                    let left = view.cross(actor).y > 0.;
+                    let next = graph.dc.mem.u32(record + if left { 0x10 } else { 0x14 })?;
+                    if table.get(next).is_some() {
+                        self.anim.machine.force(next, 0.2);
+                    }
                 } else if state == "swing-bars-land" {
                     if f.lateral.abs()>0.5 { self.anim.machine.request(table, if f.lateral>0. {0x87098f83} else {0x64e03790}); }
                 } else if state == "wall-rope-jump-ledge-end" || state == "ledge-grab-climb" {
@@ -2318,8 +2877,10 @@ impl Controller {
                     } else {
                         self.anim.machine.force(sid("ledge-grab"), 0.15);
                     }
-                } else if state == "ledge-overhead-forward" && finished {
-                    self.anim.machine.force(sid("ledge-overhead-swing"), 0.15);
+                } else if overhead_forward(before) && f.bar_stride.is_none() {
+                    // 5AB5A8 → 2E7F08 / 2E5110. The normal A/B changes
+                    // are automatic (+B4BFC/+B4D50), not ground exits.
+                    self.anim.machine.request(table, sid("ledge-grab"));
                 }
                 return self.finish(graph, table, clips, f, before, None, 0.);
             }
@@ -2363,6 +2924,40 @@ impl Controller {
                         self.anim.machine.force(id,0.2);
                         self.anim.requested_entry_phase=Some((id,phase));
                         self.cover_goal=None;self.cover_side=None;
+                    }
+                } else if climb_edge(before) {
+                    // 56A608 requests a *goal* above .8, but the phase
+                    // predicate on the first transition is [1,1].
+                    if matches!(before, 0xc1e4_f5d4 | 0x04f6_7644) {
+                        let phase = self.anim.machine.time / self.anim.duration.max(f32::EPSILON);
+                        if phase > 0.8 {
+                            let run = f.edge_climb.is_some_and(|(_, held)| held);
+                            self.anim.machine.edge_climb_goal(table, run, phase.min(1.));
+                        }
+                    }
+                } else if f.edge_climb.is_some() && matches!(state.as_str(), "edge-cover-left" | "edge-cover-right") {
+                    // 56AF84 case 0 posts a direct 4FD72C (fade .1, entry 0).
+                    let id = if side == "l" { 0xc1e4_f5d4 } else { 0x04f6_7644 };
+                    self.anim.machine.force(id, 0.1);
+                    self.cover_goal = None;
+                    self.cover_side = None;
+                } else if matches!(state.as_str(), "edge-push-left" | "edge-push-right") {
+                    // EdgePush::update (561A7C) releases to its own side,
+                    // or leaves via the installed exit transition.
+                    if f.uncover || !f.edge_push {
+                        let target = match (f.uncover, f.heading.is_some()) {
+                            (true, true) => format!("edge-cover-run-exit-{side}"),
+                            (true, false) => format!("edge-cover-idle-exit-{side}"),
+                            _ => state.replace("edge-push-", "edge-cover-"),
+                        };
+                        self.anim.machine.request(table, sid(&target));
+                    }
+                } else if f.edge_push && !f.uncover && matches!(state.as_str(), "edge-cover-left" | "edge-cover-right") {
+                    // 55F844 -> 561FD4. Request the actual graph edge,
+                    // including the authored blend, not an unconditional cut.
+                    let id = sid(if side == "l" { "edge-push-left" } else { "edge-push-right" });
+                    if self.anim.machine.request(table, id) {
+                        self.cover_goal = None;
                     }
                 } else if let Some(id)=f.low_cover_forward {
                     // 561D30 posts 4FD72C (direct state, 0.2/0.2 fade, t=0).
@@ -2686,7 +3281,7 @@ impl Controller {
             self.ledge_blend = None;
             if let Some(support) = self.pullup_support {
                 inputs.instance.push((36, support as u32));
-            } else if state == sid("edge^vault")
+            } else if (state == sid("edge^vault") || state == sid("vault^edge"))
                 && let Some(support) = self.vault.as_ref().and_then(vault::Action::support)
             {
                 inputs.instance.push((36, support as u32));
@@ -2717,6 +3312,12 @@ impl Controller {
             let rate = self.short_run_rate;
             inputs.instance.extend([(296, 1f32.to_bits()), (300, rate.to_bits())]);
         }
+        if overhead_forward(state) && let Some(length) = f.bar_stride {
+            let blend = self.bar_blend.get_or_insert(OverheadBlend { value: 0.5, speed: 0. });
+            inputs.info.push((120, blend.advance(length, f.seconds)));
+        } else {
+            self.bar_blend = None;
+        }
         if let Some(phase) = f.ground_ledge_phase {
             inputs.info.push((352, phase));
         }
@@ -2744,6 +3345,18 @@ impl Controller {
         }
         let parts = self.jump_parts;
         let map = |id| parts.and_then(|p| JUMP_LEAVES.iter().position(|&leaf| leaf == id).map(|i| p[i])).unwrap_or(id);
+        // 561FD4 timestamps the request, 561998 samples the 300 Hz
+        // world clock, including the entry tick. A loop is not re-entry.
+        let id = self.anim.machine.state;
+        if climb_edge(id) && let Some((height, _)) = f.edge_climb {
+            // 55F844 -> 2D2BC0 +68. anim-player +107E0C selects the tall leaf.
+            inputs.instance.push((68, u32::from(height > 1.2)));
+        }
+        self.anim.push_channel = if id == sid("edge-push-left") || id == sid("edge-push-right") {
+            let start = self.anim.push_channel.filter(|_| id == before).map_or(f.jump_tick, |(start, _)| start);
+            let t = ((f.jump_tick - start) as f32 * (1. / 300.) / 2.5).clamp(0., 1.);
+            Some((start, t + (1. - t) * 0.1))
+        } else { None };
         let (mut layers, speed) = self.anim.present(graph, table, clips, &map, inputs.clone(), before, f.seconds)?;
         // Native 0x679e30 -> 0x2d9484 -> 0x2e7c38: separate layer, a
         // 0.2 s blend-in and clip phase. Never use its align or duration

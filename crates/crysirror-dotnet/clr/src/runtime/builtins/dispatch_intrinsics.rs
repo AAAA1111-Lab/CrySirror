@@ -164,7 +164,7 @@ pub(super) fn call(
             vm.write_byref(&r, args[1].clone()).map(|_| None).map_err(Into::into)
         };
     }
-    if let Some(result) = super::super::binary_io::call(vm, e, args) {
+    if let Some(result) = super::super::binary_io::call(vm, e, args, &key) {
         return result;
     }
     if key.type_name == "System.Array"

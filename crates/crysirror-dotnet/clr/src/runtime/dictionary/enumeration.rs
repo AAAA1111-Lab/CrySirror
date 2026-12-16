@@ -36,7 +36,7 @@ impl Runtime {
             Kind::Keys => KEYS_NAME,
             Kind::Values => VALUES_NAME,
         };
-        let iterator = self.dict_type(&(name.to_owned() + "+Enumerator"), &ty.generic_args);
+        let iterator = self.dict_related_type(&(name.to_owned() + "+Enumerator"), ty);
         let Some(Value::Struct(mut record)) = self.dictionary_default_value(&iterator)? else {
             return Err(invalid("Dictionary default enumerator").into());
         };

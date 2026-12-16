@@ -47,7 +47,7 @@ and whole-game compatibility require separate validation.
 The 2026-11-02 release entry records 13 passing authored tests and one ignored
 owner-media test. Earlier 2026-10-30 owner Tsukihime runs reached the title and
 hospital opening dialogue through shared services; they predate the command
-expansion and do not validate it. See [STATUS.md](../../STATUS.md) for dated
+expansion and do not validate it. See [archived validation log](https://github.com/xmoezzz/CrySirror/blob/f838310b3951eebe49a072a7fe4813c2a8dcacec/STATUS.md) for dated
 commands, failures and actual scope. Tests read owner fonts/game data at runtime;
 none are distributed. A command count or factory registration is not full engine
 or game acceptance.

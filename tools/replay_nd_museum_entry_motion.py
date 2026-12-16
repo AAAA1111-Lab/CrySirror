@@ -18,12 +18,29 @@ The old leaf is move (phase +232), not a stationary rest pose. Also execute
 2E4318 and carry each mixed world root into the next 2D6408 invocation.
 Three old-node align delta components replace distance in the output. Only
 the selected leaf pair is isolated, not a complete outgoing blend tree.
+
+With --stairs, use the #6 sample at 137.728. Seed both phases once, then
+let the original 2E7FC8 layer advance them until 2E81C0 (before the game
+callback/update of the head). Append old normalized phase +232, previous phase +236,
+excess +240 and still linked behind the active head. No manual old-node wrap.
 """
 import sys, math, json, shutil
 from pathlib import Path
 from struct import pack, unpack, unpack_from
 from replay_nd_bar_hand_landing import original_channels
-from replay_nd_museum_ground_frame import HERO, FIVE, YAW, RUNNER, RUN_YAW, NINE, MOVE_SECONDS
+from replay_nd_museum_ground_frame import (
+    HERO,
+    FIVE,
+    YAW,
+    RUNNER,
+    RUN_YAW,
+    NINE,
+    MOVE_SECONDS,
+    STAIR_RUNNER,
+    STAIR_YAW,
+    SIX,
+    STAIR_SECONDS,
+)
 from replay_nd_message_button import run
 from audit_nd_particle_post import PAK
 from audit_nd_campaign_tasks import sid
@@ -48,6 +65,9 @@ def probe(g, u, execute):
     ident = tr((0, 0, 0), 0)
     running = len(sys.argv) == 7
     initial, yaw, target = (RUNNER, RUN_YAW, NINE) if running else (HERO, YAW, FIVE)
+    stairs = running and sys.argv[6] == "--stairs"
+    if stairs:
+        initial, yaw, target = STAIR_RUNNER, STAIR_YAW, SIX
     hero = tr(initial, yaw)
     anchor = tr(target, math.atan2(target[0] - initial[0], target[2] - initial[2]))
     g.write(u(u(0xE10258) - 32764) + 27, bytes(1))
@@ -66,9 +86,13 @@ def probe(g, u, execute):
     g.write(code, pack(">II", 0xC0290000, 0x48000000 | ((0x2E2A5C - code - 4) & 0x3FFFFFC)))
     move_code = code + 64
     if running:
+        driver = 0x2E7FC8 if stairs else 0x2E4318
+        if stairs:
+            g.ok("Z0,2e81c0,4")
+            g.word(layer + 780, 648)
         g.write(
             move_code,
-            pack(">II", 0xC0290000, 0x48000000 | ((0x2E4318 - move_code - 4) & 0x3FFFFFC)),
+            pack(">II", 0xC0290000, 0x48000000 | ((driver - move_code - 4) & 0x3FFFFFC)),
         )
     old_leaf, old_state, old_name = (
         ("move", 0x9188, "run") if running else ("move^idle2", 0x90B0, "run-idle")
@@ -130,31 +154,45 @@ def probe(g, u, execute):
             g.write(node + 96, pack(">3I", keys, 0x2346000 + i * 0x400, 2))
         rows[action] = []
         for tick in range(16):
-            retiring = MOVE_SECONDS + max(0, tick - 1) * 0.016 if running else 1.76 + tick * 0.016
-            for node, name in zip(active, (old_leaf, action)):
-                phase = (
-                    min(1.0, tick * 0.016 / periods[name])
-                    if node == new
-                    else retiring % periods[name] / periods[name]
+            if stairs:
+                if tick:
+                    g.ok(f"P9={tmp:016x}")
+                    execute(move_code, layer, 0, 0, stop_at=0x2E81C0)
+                else:
+                    setf(old + 232, STAIR_SECONDS / periods[old_leaf])
+                    setf(new + 232, 0.0)
+                    for node in active:
+                        execute(0x2E27D0, node)
+            else:
+                retiring = (
+                    MOVE_SECONDS + max(0, tick - 1) * 0.016 if running else 1.76 + tick * 0.016
                 )
-                setf(node + 232, phase)
-                execute(0x2E27D0, node)
-                if running and tick and node == old:
-                    g.ok(f"P9={tmp:016x}")
-                    execute(move_code, node, 0, 0, 0)
-            if tick:
-                hold = 0
-                for node in reversed(active):
-                    g.ok(f"P9={tmp:016x}")
-                    execute(code, node, 0, hold, 0)
-                    hold = int(g.cmd("p3"), 16)
-                execute(0x2E5010, layer)
+                for node, name in zip(active, (old_leaf, action)):
+                    phase = (
+                        min(1.0, tick * 0.016 / periods[name])
+                        if node == new
+                        else retiring % periods[name] / periods[name]
+                    )
+                    setf(node + 232, phase)
+                    execute(0x2E27D0, node)
+                    if running and tick and node == old:
+                        g.ok(f"P9={tmp:016x}")
+                        execute(move_code, node, 0, 0, 0)
+                if tick:
+                    hold = 0
+                    for node in reversed(active):
+                        g.ok(f"P9={tmp:016x}")
+                        execute(code, node, 0, hold, 0)
+                        hold = int(g.cmd("p3"), 16)
+                    execute(0x2E5010, layer)
             execute(0x2D6408, layer, layer, tmp + 512, tmp + 544, 0)
             vals = unpack(">8f", g.read(tmp + 544, 32))
             weight = unpack(">f", g.read(new + 228, 4))[0]
             if running:
                 g.write(tmp + 512, pack(">8f", *vals))
                 extra = unpack(">3f", g.read(u(old + 100), 12))
+                if stairs:
+                    extra += unpack(">3f", g.read(old + 232, 12)) + (float(u(head + 4) == old),)
             else:
                 extra = (math.dist(initial, vals[:3]),)
             rows[action].append([tick, weight, *vals[:3], *vals[4:], *extra])
@@ -162,7 +200,7 @@ def probe(g, u, execute):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 6 and not (len(sys.argv) == 7 and sys.argv[6] == "--running"):
+    if len(sys.argv) != 6 and not (len(sys.argv) == 7 and sys.argv[6] in ("--running", "--stairs")):
         raise SystemExit(__doc__)
     qemu = shutil.which("qemu-system-ppc64")
     if not qemu:

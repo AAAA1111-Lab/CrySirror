@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //! BCAS20097 F6EE70 / D80EB8 and F6F120 / D81148: short climbs
-//! *onto* static lips. These are distinct from jumping into a ledge hang.
+//! *onto* a lip. These are distinct from jumping into a ledge hang.
 use super::{Grip, Ground, GroundLedgeAction, ledge_projection_in_cone, sid};
 use crate::player::ClipInfo;
 use glam::Vec3;
@@ -8,6 +8,43 @@ use std::collections::HashMap;
 
 pub(super) fn acquire(
     ground: &Ground,
+    foot: Vec3,
+    stick: Vec3,
+    speed: f32,
+    clips: &HashMap<u32, ClipInfo>,
+) -> anyhow::Result<Option<GroundLedgeAction>> {
+    acquire_for(ground, None, foot, stick, speed, clips)
+}
+
+/// 6CB9AC stores the source support at +176; 6CFE44 records the
+/// destination separately at +112. Being carried is not a blanket
+/// veto. This is the verified subset: two surfaces of a live pushable
+/// SimpleActor, not a moving train mount or an unrelated destination.
+pub(super) fn on_body(
+    stage: &super::Stage,
+    source: crate::ground::Support,
+    foot: Vec3,
+    stick: Vec3,
+    speed: f32,
+    clips: &HashMap<u32, ClipInfo>,
+) -> anyhow::Result<Option<GroundLedgeAction>> {
+    use crate::ss::{Property, World};
+    if stage.ground.support_transform(source).is_none()
+        || !stage.entities.iter().any(|(&owner, ids)| {
+            ids.contains(&source.entity)
+                && stage.object_spawned(owner)
+                && stage.spawners.get(&owner).is_some_and(|s| s.process_type == sid("SimpleActor"))
+                && matches!(stage.property(owner, 0x0198_61c9), Some(Property::Int(v)) if v != 0)
+        })
+    {
+        return Ok(None);
+    }
+    acquire_for(&stage.ground, Some(source.entity), foot, stick, speed, clips)
+}
+
+fn acquire_for(
+    ground: &Ground,
+    body_filter: Option<u32>,
     foot: Vec3,
     stick: Vec3,
     speed: f32,
@@ -44,7 +81,7 @@ pub(super) fn acquire(
     // The query sphere encloses the whole cylinder. 6D5D60 and
     // 6D64CC/6D5FE8, not the world broadphase, own admission.
     for (i, e, body) in ground.feature_edges_near(foot, 2.5f32.hypot(1.3), |e| e.flags & 2 != 0) {
-        if body.is_some()
+        if body != body_filter
             || !ground.query_edge(body, i, &e)
             || e.flags & 0x24 != 0
             || e.n1.dot(aim) > -0.1
@@ -76,11 +113,23 @@ pub(super) fn acquire(
             .sphere_cast(start, at - aim * 0.4 - Vec3::Y * 0.1 - start, 0.2)?
             .is_none()
         {
-            // Only the observed level, fixed, ordinary top. An entity
-            // tagged for the alternative 6C5CD0 route is not assumed.
+            // 378B7C: a bound feature still needs a walkable top.
+            // 4F6BD8 and 6EFFA0 cast along the horizontal normal,
+            // even when the entire supporting object is tilted.
+            let outward = if body.is_some() {
+                if e.flags & 0x2000 == 0 || e.n0.y < std::f32::consts::FRAC_1_SQRT_2
+                    || span.y.abs() > 1e-3
+                {
+                    continue;
+                }
+                flat(e.n1).normalize_or_zero()
+            } else {
+                if e.n0 != Vec3::Y || e.n1.y != 0. {
+                    continue;
+                }
+                e.n1
+            };
             if !close
-                || e.n0 != Vec3::Y
-                || e.n1.y != 0.
                 || flat(delta).length() > 1.5
                 || ground.sphere_cast(back, aim * 0.6, 0.2)?.is_some()
                 || ground.sphere_cast(back, Vec3::Y * 0.5, 0.2)?.is_some()
@@ -94,12 +143,12 @@ pub(super) fn acquire(
                 continue;
             }
             let fraction = ((foot - e.p0).dot(along) / along.length_squared()).clamp(0., 1.);
-            if close_support(ground, e.p0.lerp(e.p1, fraction), e.n1)? {
+            if close_support(ground, e.p0.lerp(e.p1, fraction), outward)? {
                 candidates.push((false, score, i, e, t));
             }
             continue;
         }
-        if !regular || delta.y < 0.6 || e.n1.dot(aim) > -0.3 {
+        if body.is_some() || !regular || delta.y < 0.6 || e.n1.dot(aim) > -0.3 {
             continue;
         }
         // 6D6418 submits all three queries against the projected point,
@@ -123,16 +172,21 @@ pub(super) fn acquire(
     else {
         return Ok(None);
     };
-    // 507D7C can traverse grabbable neighbors. Only the terminal
-    // branch (no eligible link on either side) is implemented here.
-    if [e.prev, e.next]
+    let length = e.p0.distance(e.p1);
+    // 509B90 / 507D7C: the observed interior AP of a bound feature
+    // is unchanged despite its linked ends. Do not guess a continuation
+    // at either endpoint, or look up body-local links on the level.
+    if body_filter.is_some() {
+        if t * length < 0.1 || (1. - t) * length < 0.1 {
+            return Ok(None);
+        }
+    } else if [e.prev, e.next]
         .into_iter()
         .flatten()
         .any(|k| ground.edge(None, k).is_none_or(|e| e.flags & 0x24 != 0))
     {
         return Ok(None);
     }
-    let length = e.p0.distance(e.p1);
     let s = if length < 0.2 {
         length * 0.5
     } else {
@@ -146,7 +200,7 @@ pub(super) fn acquire(
     };
     Ok(Some(GroundLedgeAction {
         grip: Grip {
-            body: None,
+            body: body_filter,
             edge: i,
             s,
         },
@@ -165,9 +219,18 @@ pub(super) fn acquire(
 // 6D6A88 -> 4F6BD8, then 6EFFA0 -> 6C5CD0. A miss on the
 // exterior probe is maximum clearance; a miss on the top is failure.
 fn close_support(ground: &Ground, point: Vec3, outward: Vec3) -> anyhow::Result<bool> {
+    support_with_clearance(ground, point, outward, 0.60)
+}
+
+fn support_with_clearance(
+    ground: &Ground,
+    point: Vec3,
+    outward: Vec3,
+    clearance: f32,
+) -> anyhow::Result<bool> {
     let outside = point + 0.30 * outward;
     let down = ground.sphere_cast(outside, 2.68 * outward - 10. * Vec3::Y, 0.15)?;
-    if 0.25 + 10. * down.map_or(1., |h| h.t) < 0.60
+    if 0.25 + 10. * down.map_or(1., |h| h.t) < clearance
         || ground
             .sphere_cast(outside + Vec3::Y * 0.60, -0.65625 * outward, 0.30)?
             .is_some()
@@ -178,4 +241,83 @@ fn close_support(ground: &Ground, point: Vec3, outward: Vec3) -> anyhow::Result<
     Ok(ground
         .sphere_cast(over, -0.60 * Vec3::Y, 0.20)?
         .is_some_and(|h| (h.t >= 0. && h.pat & 0x1000 != 0) || (h.t > 0.10 && h.normal[1] > 0.50)))
+}
+
+/// 59F7F0 → 5A2B84 → 6F0D70: group 1's F71400, not the later
+/// ground-spawner jump. Handle only a single parallel, static,
+/// fully supported lower landing directly behind a braced grip.
+/// Nonparallel and competing candidates need 6E3E98's full ranking.
+pub(super) fn rear_knee(
+    ground: &Ground,
+    foot: Vec3,
+    frame: glam::Mat4,
+    stick: Vec3,
+    support: crate::player::LedgeSupport,
+) -> anyhow::Result<Option<crate::player::KneeTarget>> {
+    use crate::collision::{EDGE_CAN_HANG, EDGE_CAN_STAND};
+    let forward = frame.z_axis.truncate();
+    if support != crate::player::LedgeSupport::Braced
+        || stick.dot(forward) >= 0.
+        || stick.dot(frame.x_axis.truncate()).abs() > 0.5
+    {
+        return Ok(None);
+    }
+    let mut target = None;
+    for (i, e) in ground.level_edges().iter().enumerate() {
+        let flags = EDGE_CAN_HANG | EDGE_CAN_STAND;
+        if e.flags & (flags | 0x40) != flags || !ground.query_edge(None, i, e) {
+            continue;
+        }
+        let span = e.p1 - e.p0;
+        let flat = span.with_y(0.);
+        let normal = e.n1.with_y(0.).normalize_or_zero();
+        if flat.length_squared() <= f32::EPSILON
+            || (normal - forward).length_squared() > f32::EPSILON
+        {
+            continue;
+        }
+        // 4F6924: direct interior projections only, not a nearby end.
+        let fraction = (foot - e.p0).dot(flat) / flat.length_squared();
+        if !(0. < fraction && fraction < 1.) {
+            continue;
+        }
+        let point = e.p0 + span * fraction;
+        let delta = point - foot;
+        if delta.y >= 0.
+            || delta.dot(forward) >= 0.
+            || delta.dot(frame.x_axis.truncate()).abs() > f32::EPSILON.sqrt()
+        {
+            continue;
+        }
+        // 6E4790 → 6E2504 measures range from the actor, not the hands.
+        let r = delta.with_y(0.).length();
+        if delta.y > -0.2162 * r * r + 0.905819 * r - 0.3
+            || !support_with_clearance(ground, point, normal, 0.70)?
+        {
+            continue;
+        }
+        // 58CCB8 source pose; 6E0500 clips the upper sweep 10 cm
+        // before contact while the lower sweep goes all the way.
+        let origin = frame.transform_point3(Vec3::new(0., -1.43, -0.499));
+        let end = point + 0.30 * normal;
+        let high = origin + 1.50 * Vec3::Y;
+        let path = end - high;
+        if ground.sphere_cast(origin, end - origin, 0.20)?.is_some()
+            || ground
+                .sphere_cast(high, path - 0.1 * path.normalize_or_zero(), 0.30)?
+                .is_some()
+        {
+            continue;
+        }
+        if target.is_some() {
+            return Ok(None);
+        }
+        target = Some(crate::player::KneeTarget {
+            start: foot,
+            source: glam::Quat::from_mat4(&frame),
+            point,
+            facing: glam::Quat::from_rotation_y(super::edge_yaw(e)),
+        });
+    }
+    Ok(target)
 }

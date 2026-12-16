@@ -18,8 +18,8 @@ from pathlib import Path
 from replay_nd_museum_ground_frame import witness, run
 
 
-def probe(g, u, go):
-    info = witness(g, u, go, Path(sys.argv[2]), "guard5", None, 2, False)
+def probe(g, u, go, primary="guard5"):
+    info = witness(g, u, go, Path(sys.argv[2]), primary, None, 2, False)
     picked = int(info["descriptor"], 16)
     base = 0x7800000
     hero = 0x2120000
@@ -47,7 +47,8 @@ def probe(g, u, go):
     g.word(ctrl + 172, hero)
     g.word(u(hero + 292) + 164, cache)
     results = []
-    for n in [0, 1]:
+    # Conditional stairs probe uses the +9B0 sync, not +A1C.
+    for n in [0] if primary == "guard6" else [0, 1]:
         at = u(base + 0x400) + 108 * n
         g.word(picked + 428, at)
         g.word(picked + 352, 1)

@@ -243,6 +243,13 @@ impl Session {
             Self::Adopted(a, _) => a.button(button, down),
         }
     }
+    #[cfg(target_os = "horizon")]
+    pub(crate) fn switch_input(&mut self, connected: bool, buttons: u64, sticks: [i32; 4]) -> bool {
+        match self {
+            Self::Adopted(adopted, _) => adopted.switch_input(connected, buttons, sticks),
+            _ => false,
+        }
+    }
     pub fn touch(&mut self, phase: i32, x: f64, y: f64) {
         match self {
             Self::Launcher(l) => l.adopted.touch(phase, x, y),

@@ -58,7 +58,7 @@ complete save compatibility merely because the shared coordinator is available.
 not use a legacy engine, game data, device or private renderer. Checks cover
 pending/ready publication, unchanged state on error, read-only preparation,
 client/runtime isolation, cancellation, epoch invalidation, old-image lifetime
-and unrelated producers. Exact completed release results are in STATUS.md.
+and unrelated producers. Exact completed release results are in [archived validation log](https://github.com/xmoezzz/CrySirror/blob/f838310b3951eebe49a072a7fe4813c2a8dcacec/STATUS.md).
 
 This API is a shared Rust capability boundary, not a serialized project command
 or a new script class. Native format/layout/wait policy remains in its adapter.

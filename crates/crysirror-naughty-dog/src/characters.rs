@@ -153,12 +153,14 @@ impl Variants {
         if !soldier && !security && !posed{return None}
         let key=spawner_text(s,sid("character-variant"))?;
         let (body,parts)=self.0.get(&sid(&key))?;
-        // Each class uses its own verified foreground body. The Museum guard
-        // registers sec-body-med-01 and one selected head in sec-part-heads;
-        // it does not wear a Soldier mesh or the entire heads package.
+        // A process is not its outfit. The tower placements (e.g. +31880)
+        // run Soldier on npc-normal-base but explicitly request this uniform.
+        // Only admit the verified recipe; leave the controller class intact.
+        let uniformed_soldier = soldier && key == "security-guard-01"
+            && body == "sec-body-med-01" && s.art_group.as_deref() == Some("npc-normal-base");
         if !(soldier && matches!(body.as_str(),"sol-body-med-01"|"sol-body-med-02"|"sol-armor-body-01")
             || posed && body=="sol-body-med-01"
-            || security && body=="sec-body-med-01"){return None}
+            || uniformed_soldier || security && body=="sec-body-med-01"){return None}
         let mut sections=vec![body.clone()];sections.extend_from_slice(parts);
         // 10B858 → 10B460 registers the explicit birth parts when
         // there is no inherited live owner. No speculative RNG draws.

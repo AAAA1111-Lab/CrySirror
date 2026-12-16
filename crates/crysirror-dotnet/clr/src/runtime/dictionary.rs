@@ -79,6 +79,33 @@ impl Runtime {
         ty.generic_args = (arguments.to_vec()).into();
         ty
     }
+    // Dictionary, its views and KeyValuePair all close over the same
+    // (K, V). TypeArgs is copy-on-write. Never share the instance fields.
+    fn dict_related_type(&mut self, name: &str, owner: &TypeHandle) -> TypeHandle {
+        let mut ty = self.builtin_type(name);
+        ty.generic_args = owner.generic_args.clone();
+        ty
+    }
+
+    // Packed entries are initialized directly in their final storage.
+    // A boxed default KeyValuePair would be discarded before the first write.
+    fn dict_entry_slots(
+        &mut self, pair: &TypeHandle, len: usize, preflight: bool,
+    ) -> Result<crate::value::Elements> {
+        if len != 0 && let Some(layout) = self.dict_layout(DATA, pair) {
+            // Packed storage is only enabled without a managed payload limit.
+            if preflight {
+                self.heap.check_array_allocation_for_type(pair, len, 1, &Value::Null)?;
+            }
+            return crate::value::Elements::zeroed(layout, len);
+        }
+        let default = self.default_value(pair)?;
+        if preflight {
+            self.heap.check_array_allocation_for_type(pair, len, 1, &default)?;
+        }
+        self.dict_slots(DATA, pair, len, default)
+    }
+
     // Only private dictionary storage. A Dictionary<K,V> with managed
     // references must keep its keys and values visible to the collector.
     fn dict_layout(
@@ -201,7 +228,7 @@ impl Runtime {
     }
     fn dict_element(&mut self, ty: &TypeHandle, which: Kind) -> TypeHandle {
         match which {
-            Kind::Dictionary => self.dict_type(PAIR, &ty.generic_args),
+            Kind::Dictionary => self.dict_related_type(PAIR, ty),
             Kind::Keys => ty.generic_args[0].clone(),
             Kind::Values => ty.generic_args[1].clone(),
         }
@@ -230,7 +257,7 @@ impl Runtime {
                 .params
                 .iter()
                 .all(|sig| self.linq_signature_type_kind(e, sig, 0))
-            && e.signature.params.clone().iter().zip(params).all(|(s, t)| {
+            && e.signature.params.iter().zip(params).all(|(s, t)| {
                 // Core-library IL names its own definitions of native types.
                 self.resolve_sig(e.assembly, s, &e.owner.generic_args, &[])
                     .and_then(|ty| self.canonical_corlib_type(&ty))

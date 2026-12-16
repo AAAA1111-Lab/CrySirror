@@ -9241,3 +9241,8877 @@ host exclusions in player/vault.rs::pair:
   dialogue, 59936094 101.23, cover-5 103.68 then waits for 268B21F6
   103.90. This is expected pending #9, not proof of the stealth exit,
   normal entry from the previous chapter or full courtyard acceptance.
+
+### P289 — Museum gate: contact from the actual run leaf
+
+* Museum lower-balcony **Continue**, not a new-game acceptance.
+  P288 f1101ce3 and P289 0bd60173, temporary v3 save f00d7067,
+  museum-lower-balcony-gate-contact.json, 7,880 × 16 ms, no captures.
+  Identical 1,787 pre-contact trace boundaries. #5, Flynn/#4 and the
+  91.152 s gate event are unchanged. At 117.840 player run/move
+  contacts #9 E408DD9B. P288 accepted only idle predecessors; it
+  never formed the shared pair, ran independent commands and ended
+  with #9 alive. This is not a geometry or proximity fix.
+* BCAS20097 59F7F0 → 57F9D8 → 5DC638 → 5DC4E4 → 5DB9E0 →
+  5D4EE0 → 5CAFEC → 5D7134: replay_nd_museum_ground_frame.py
+  --running selects F40E30/D750A8, 875656B6 with the measured
+  external hit results. replay_nd_museum_entry_motion.py --running
+  supplies the outgoing run phase. 2E4318 samples +232; the retiring
+  unlocated node (2D5F04 → 2E2840, 1CF54) advances relative to the
+  previous mixed transform while the located intro (2D60F8) contributes
+  an absolute root. 2D6408 applies the .2 s transition. Only this
+  measured within-cycle move leaf was enabled. Both stationary probe
+  outputs remain byte-identical. Isolated original code, not live PS3.
+* verify_nd_museum_gate_contact.py checks the first 16 roots with
+  max position error 9.0e−6 m, quaternion distance 3.07e−6. 118.176
+  shared sync 05DDC2CF/1C82C40F (100→80); second edge at 118.368,
+  +27AC at 118.512 (80→60). 107 focused and 229 default tests pass.
+  Remaining divergence: at 118.896 P289 falls back to a generic third
+  command with no entry frame and large single-tick displacement.
+  Although #9 exits and Flynn continues on P289, this path is too
+  early; neither a full-pose nor a complete courtyard acceptance.
+
+### P290 — carry the chosen pair's receiver exclusions to the finish
+
+* On P289 at 118.512 the active hard-hit is D9F4B00C/38AF25CB
+  (+27AC), not 55D7A23F/CF2A5EF1 (+2740). combo.rs only retained
+  the latter's finish link, so the adapter never owned #9's next edge.
+  BCAS20097 5CE4A0 → 5D1E60 → 5C8A80 checks the current row's
+  +48/+4C against **receiver** IDs. The two lists of nine differ:
+  +27AC removes 57FD8DE0 too, leaving four ordered rows
+  (+2EF0, +30A0, +310C, +3178). +2EF0 and +3178 share an NPC clip
+  but not a player clip. Bind a shared pair once across the two pools;
+  select the continuation by both active roles and retain serial gates.
+  Do not infer the other eight hard-hit links from these two.
+* replay_nd_museum_finish.py ELF FIXTURES --second carries 90A920's
+  five words and paid costs from the preceding isolated #5 marker,
+  not a fresh seed. 5C903C → 5C9230 advances D547DF87, FA071DD4,
+  D7BC5E3E; +24 queues stage 3; +32 switches; 9A2F6FB8 / 1CFA949B
+  choose +30A0 (386F2B98/D934BE5F). Input boundary +22/+48 rejects,
+  +23/+24/+32/+47 accepts, both links. +2C=10 frames: +21 at 16 ms
+  visits 5F7F70, 5D77A4, 1BD550 and clears 60 points. Conditional
+  stream, supplied transforms and external dependencies, not a claim
+  about global original RNG, every branch or live retail playback.
+* Same 7,880-update Continue comparison, P289 → private release
+  a35ab8c3f45af5b9aa1ad7ecfd72dd9835aa5a91f4c731c2b37449311d7a131c.
+  verify_nd_museum_gate_finish.py OLD NEW SECOND_JSON (use NEW/run.log
+  before --second) confirms 1,853 identical boundary lines. At 118.896
+  displacement 1.137 m → .003 m (millimetre-rounded log), 119.024
+  handoff <.001 m, peak .088 m through impact. Guest frame delta
+  1.84e−6 m / 1.55e−8 quaternion. Earlier #5 ownership unchanged.
+  One #9 death at 119.360. ss-museum +1DACC sends EB3F4EEF at 119.36,
+  +1DADC twice reads +42AC4[5]=40400000 (3 s): 268B21F6 at 122.38,
+  Flynn +1CA3C → +1CA4C requests cover-6 at 122.40, #6 route 78F7A8BC
+  at 125.39. Previously 118.90/121.92/121.94/124.93, i.e. early, not
+  entirely blocked. Gate AI still active; not yet #6/#7 or next task.
+  107 focused (including selector history and wrong-role negative)
+  and 229 default tests passed. No public executable replacement.
+
+### P291 — far rail and stair approach: outgoing move at a loop boundary
+
+* Continue from the same earned lower-balcony save. The prior #9 input is
+  unchanged. Across the next rail, installed FEATURE_DB_2 approach 453
+  faces +X. The isolated 6F0D70 → 701110 → 700210 test at
+  (-123.204,10.5,62.220), heading -1.571, hits 9954/PAT1 on exit,
+  parameter 0.915187; +160=2. Actual Cross tick 7974, run^vault at
+  127.568, vault^fall 127.968, hard landing 129.392, idle 130.592
+  (-125.885,5.5,62.467); brief midair idle not resolved. Round the
+  column and walk up the stairs to #6, DC476026. Not a task jump.
+* P290: run/move at 0.573811889 s, Square 137.728 was rejected because
+  the retiring leaf would end before the 0.2 s fade. The original
+  2E7FC8 → 2E4318 → 2E2BB4 limits old +232 to 1.0; at update 6
+  +240=0.003145, align delta Z=0.051361; at 7..12 Z=0 while still
+  linked; unlinked by 13. Only the head may restart. Hold that last
+  sample in both the outgoing root and pose. Don't reject the transition.
+* Use --stairs with replay_nd_museum_ground_frame.py and
+  replay_nd_museum_entry_motion.py. Three static world sweeps clear,
+  ledge hits at 0.707113/0 (10020/10044). 5DC638 chooses F40E30 /
+  875656B6 under the supplied primary. The motion probe seeds phases
+  once at the observed tick, then runs 2E7FC8 through 2E81C0, 2D6408
+  and the two real align curves. This isn't a proof of the whole
+  broadphase, live retail RNG, controller response, bones, or AI.
+* verify_nd_museum_gate_contact.py --stairs OLD NEW GROUND_JSON MOTION_JSON,
+  tests/data/museum-lower-balcony-gate-stairs.json, 9300 × 16 ms. P290
+  a35ab8c3 → P291 a1fb0ac5: 3030 identical logged boundaries, active
+  backhand entry max root error 0.00001677 m over 16 samples (other
+  row would differ by 0.340 m), quaternion error 0.00000151. Sync
+  138.064 clips 0B6AE433/1235E2F3, 100 → 80. No new missing native or
+  script errors; 107 directed and 229 default tests pass. Still open:
+  138.256 follow-up does not link; at 141.94 Flynn's group advances
+  before its #7 receiver track finishes. The gate remains active.
+
+### P292 — independent lifetime for the two Flynn receiver tracks
+
+* Static cause: Museum `ss-flynn-kills-1` (2CEDB59F state 1558)
+  runs twice. +1577C starts Flynn, +157AC sends 67F5F95E,
+  +157BC starts the assigned receiver, +157CC waits 60 frames,
+  +157DC calls npc-die. The two tracks exchange 1997397E and C793118B.
+  Previously ss.rs kept a global set; the second activation passed
+  both waits immediately, cancelling its own 60-frame receiver track.
+* BCAS20097 PPU 7C8DA8 → 7DDEF0 → 7C81D0 creates SsTrackGroupProcess;
+  7DC930 / D84788+10 → 7DDC24 → 7DDB14. 7DD8A0 → 7D8A34 resets
+  the context. 7D6D38 → 7D4078 → 7D94F8 queues locally by default,
+  7DCC80 → 7D9E88 → 7D9D18 / 7D9BAC updates retained/recent tables,
+  7D617C → 7DA8C0 checks retained entries. 7DB738 → 7DA194 → 7DAE90
+  wakes parked waiters. replay_nd_track_signals.py ELF exercises the
+  original lower routines: queued values not seen yet, B A B leaves
+  two retained, independent and reused contexts empty, pulse and
+  forget leave recent-only visibility, next tick clears that. Not a
+  trace of the entire scheduler. Named foreign track lookup is still
+  unsupported and counted explicitly, not silently routed to self.
+* verify_nd_museum_gate_signals.py OLD NEW GUEST_JSON on the P291
+  Continue/stairs fixture, 9300 × 16 ms. P291 → P292 2a133d7b:
+  3291 identical boundary samples before activation; #4 unchanged
+  (56.94 → 58.94 → 59.55). #7 D8867D91 at 141.94 now receives
+  npc-die at 143.94, signals exchanged, go at 144.54. Task actually
+  enters museum-courtyard-1-open-gate at 143.936, Flynn 4014 →
+  4020 → 402C / wait-npc-move-to 5F09B25A. No script errors or
+  missing natives. 107 directed and 230 default tests pass.
+  Not proof of lifting the gate: #6 still uses the fallback after
+  138.256 and must be checked separately from #7.
+
+### P293 — third ground receiver: the positive filter
+
+* Separate from the blocker P292 removed. On the same stair approach,
+  Flynn's receiver #7 had already advanced the task; #6's initiated
+  backhand was going through the host fallback. Use
+  `tools/replay_nd_museum_finish.py EBOOT.elf FIXTURES --third`
+  with the locally installed packs used above. The isolated PPU probe
+  carries the mutable rows and random state through #5 and #9 before
+  feeding the #6 branch. This is a conditional original selector
+  oracle, not the retail game's live random stream.
+* 5CE4A0 → 690A10 → 5CC1E8 → 5C9738 → 5D1E60 and
+  5C8A80 → 5C903C → 5C90D8 → 5D4168/68D404:
+  opener row +9B0, 0B6AE433 / 1235E2F3; +2818 F021BF73 /
+  7F6155A5; the receiver list at +4C admits only E7365660,
+  unlike the exclusions at +48. The last pair is +3034
+  D6E8BD1F / E7365660, 1.8 s with the 45/30 s marker.
+  In the six isolated last-edge controls (22/23/24/32/47/48),
+  compare the original candidate pool, mutable rows, marker and
+  phase transfer, not just whether an actor disappeared.
+* combo.rs, paired.rs and adapter.rs expose that row family and
+  its receiver filter. No new timing constant or script override.
+  The input stream is still museum-lower-balcony-gate-stairs.json
+  through frame 9299. Matched desktop evidence is reported below.
+
+### P294 — barrier, alarm, lift and the second yard are distinct gates
+
+* BCAS20097 tasks.bin: courtyard-1-gate EF9B0492 → open-gate
+  A52E7C5F → gate-sentry 04E2026D. Parallel gate-ai 4F26BFB6
+  and sentry must both complete for courtyard-2-start 8CAF9FD0.
+  In ss-museum.bin the gate track under rgn-gate-igcs-1 (59346DD5)
+  and the alarm track under rgn-hack-alarm-2 (F1E58AD4) persist
+  independently. The combat exit signals the first track to state
+  +1C30; direct open-gate and gate-sentry resumes at +16E2C/+16E3C
+  select +1C30/+1C48 respectively. The approach of real Flynn
+  (C85D3D2F, +1CABC/+1CACC/+1CADC bind, walk to 5F09B25A, turn
+  toward 20723ADF) is not by itself the gate-opening trigger.
+* Player enters the low volume (-140.38,7.43,60.58) ..
+  (-137.03,8.13,64.43) → +16EDC/+16EEC → +1C3C. No button.
+  +16EFC..+16F2C: animated shot, Flynn F9379359 and waited hero
+  0A050A6A on ap-at-gate-1 (4912380E), 713 samples at 30 Hz,
+  release the shot over 2 s. +16F3C/+16F4C send 971E51CA to the
+  alarm and set 92FFD0BC on the Flynn controller. +16F5C waits
+  for 17C69226 from +1712C after the alternate track's voice;
+  +16F6C calls script-funcs 81A97A4C (+304/+9BC) to finish
+  open-gate. **Gate still shut**. +1C48 waits for E353B9C3.
+* Above the player: alarm volume (-139.12,13.76,58.36) ..
+  (-136.90,14.80,60.58). At +1E03C script-user-funcs F8D3B056
+  (+6C4/+2B94) displays the hint and uses script-funcs 35DF9F5C
+  (+1F4) to test pressed & 1 on pad 1. Not movement or held input.
+  Fresh Triangle → +1E04C..+1E08C: 2 s shot entry, junction box
+  15A3493D and hero 33BE936D (51 samples at 10 Hz), traversal
+  handoff mode 2 and 3 s shot release. +1E09C sends E353B9C3,
+  +1E0AC addresses the warning light. +1713C enters +1C54.
+* Back at ground level, +1714C requires player inside BC3E1CA0
+  (-140.92,7.41,60.70) .. (-138.62,7.95,64.27) AND another
+  fresh Triangle. At +1C60: +1715C..+171AC enable the shot, send
+  44CD74F9 and 0B19A641 and run three tracks at the same AP.
+  anim-museum-to-vista.pak: Flynn 3329938B +36A7A8 516@15,
+  gate 2283BA65 +36A868 292@10, hero C01B0AB8 +36A728 495@15.
+  The wait is on the hero, not the door or the longest track.
+  44CD74F9 reaches 162460/162640, changes foreground +36 bit28
+  and gates 7C2980 → 3529F0 → 3692FC camera forwarding. It is
+  not evidence to delete collision or move the AP.
+* +171BC..+171FC: shot release 3 s, start second Flynn controller
+  ADCFFE3D, wait for FE470B2B from the other track (+1726C),
+  complete gate-sentry, send 2BE33900 to E426D2B8. The second
+  courtyard's +1E64C waits a second then sequences hero/Flynn VO.
+  Task process BE976584 +1C14C requires levels-fully-spawned?
+  and player and Flynn object-spawned? before spawning 1CEEC340
+  at +1C15C. Its header (+588+8) starts CAC2A69B +17B0 patrols,
+  not the alternate +17A4.
+* Verified cross-cutting mismatch: ss.rs ignored the animated mode's
+  duration and adapter.rs discarded the transition on entry and
+  excluded directed shots from release. 14C908 default .5,
+  14C990 reads arg[2], 14CA44/14CA6C pass f1 → 356770/356938
+  → 353C48 descriptor +28. 352E28/352F98/352FC0 route animated
+  mode 9CBEA779 to 3694A0. After allocation, 354F40 ×300 →
+  354F5C → 3544C8/3551D4 → 33DFDC. 3564E0 looks up the owner,
+  3565A4 marks it retiring, 3565B0 ×300 and 353E90 supplies the
+  replacement override at 3544CC/3544E4. 355A74's 857FD497 mode
+  is not this shot. Isolated `tools/replay_nd_directed_camera.py
+  EBOOT.elf` executes the post-factory timer and owner lookup on
+  two linked controllers plus a missing name: 0/.5/2/3 seconds
+  give 0/150/600/900 ticks. Does not replay the complete live
+  camera stack. Pass the duration to the existing Stage transition
+  and include the exact directed owner on release. No new curve,
+  guessed camera poses or script-specific override.
+* Isolated dd56f1e5 + Naughty Dog delta, runtime: 231 defaults,
+  32 installed_museum_ passing. Installed control
+  installed_museum_lift_gate_tracks_and_yard_join uses real task,
+  VM, region hulls, gate collision, actor clips, wrist poses and
+  clocks, but **supplies positions and acknowledges voice requests**.
+  t6 low entry, t1490 sentry, barrier exit (-137.358,7.493,63.741);
+  1.5 m toward the gate finds dynamic edge 11. Fresh alarm input
+  t1584; the 4.512 s release selects static edge 30. Press outside
+  t1963 and held inside t1965 do not lift. Fresh t1969 starts the
+  three tracks, t4028 starts the second yard task with both role
+  endpoints on its side. The level and then absent buddy block
+  patrols until t4034. No VM errors or missing native; this proves
+  the causal script split, not ordinary climbing or cinema parity.
+
+#### Matched runtime checkpoint (P293 + P294)
+
+* Private release 4beb81eea44afffccb89b2f74ca9fb5f2093dee8f838c16a5fce3b31b5e20c13
+  (isolated dd56f1e5 plus the ND-only delta), 11,560 × 16 ms
+  from title Continue using the same lower-balcony temporary save.
+  `tools/verify_nd_museum_barrier.py --input FILE` concatenates the
+  exact gate-stairs track with the analog and Cross suffix (result
+  SHA-256 2d082358aeaa1f677c81de83fb072fc324c9cd23f13a7612c22aa15c7a441033).
+  Run with trace settings in the verifier and supply the result
+  of `replay_nd_museum_finish.py EBOOT.elf FIXTURES RUN.LOG --third`
+  to `verify_nd_museum_barrier.py P292_DIR P294_DIR MATCHED.json`.
+* The first 3,062 logged boundaries still match P292. #6 now
+  buffers 138.256/138.784 at .264/.368, advances 138.400/138.912
+  and reaches the final authored marker at 140.416 (60 → 0).
+  Isolated original +3034 conditional on that actor input:
+  0.00000344 m and 1.17e-8 quaternion error. Flynn #7 and task
+  open-gate remain at 143.936. Actual gate trigger at 153.808,
+  camera-enable (animated, 0 s, flags 12), and both 23.73 s tracks
+  on that update. Original AP +65A00 in museum-courtyard-1-ingame10
+  and sampled align/AP keys yield (-133.786, 7.493, 64.733) then
+  (-137.358, 7.493, 63.741), matching tick 9615 and 11099 positions.
+  The switch from previous free root (-137.002, 7.500, 62.849)
+  is therefore not in itself evidence of a collision failure.
+  At 177.552 camera release (2 s), cinematic handoff and gate-sentry.
+  Flynn's pending move and turn finish separately at 184.19/184.43.
+* Fresh Cross tick 11393 at (-139.040, 7.5, 63.809) starts
+  run-climb-ledge-grab-close → mid-jump → ledge-grab-climb →
+  ledge-grab. The closed gate's moving body 598 edge 11 is valid
+  for **all 139 samples** 11421..11559. No script errors or missing
+  natives. End is still a low gate hold. The alarm climb, return
+  and lift are **not** accepted as ordinary gameplay by this run.
+  No live console RNG, rendered camera parity or sound claim.
+
+### P295. Museum courtyard, transfer off the gate and reach the electric panel
+
+* First independent mismatch after P294: Cross on a braced moving
+  handhold was using the ordinary short vertical search before even
+  considering a dyno. At the measured hand (-140.34578, 9.247221,
+  61.197342) this returns gate #9, the next rung, not the post.
+* BCAS20097 59F7F0 / 4FC568 (level then foreground) → 5074B8;
+  597890 / 597ED8 / 597FC0 → 506E98 → 506538. Ordinary nonextended
+  profile (58F3A0, 618EC8, 6974A4), not the forced jump or train
+  override. 508030 narrows the supplied installed array (1962 + 16)
+  to 18 nearby; 504830 admits 9. Range .75 to 2.3 m excludes #9.
+  505364..505400 has a steep-rise test for cross-face transfers.
+  50312C returns a boolean, not a three-way score comparator; replay
+  5041F8's partition order, not a numeric descending sort. #35 and
+  #36 score higher but are **not** visited before #33. 506B34 →
+  503D80 → 503340 / 509B90: test the inset and four clearance
+  sweeps before selecting the static hand (-139.69490, 11.361377,
+  60.965637). The next diagonal Cross from #23 to #1721 agrees on
+  the rail but formerly caught at its exposed tip rather than 10 cm
+  in. The top transfer from #27 agrees on #30.
+* Separate blocker on #1721 → #46: even for individually horizontal
+  reciprocal rails, adapter.rs required exact equal height across
+  the link. The measured Y step is only 1.27 mm. 5A6F10..64 checks
+  3D distance to the next endpoint. At 0.400 m remaining, 0.66759 m
+  exceeds 0.66; at 0.388 m, 0.65634 m passes. 5A75EC emits
+  D0435D17, inside=1, left=0, hand (-137.59076,13.10459,59.34222).
+  Keep direction, support, clearance, reciprocal and reach tests.
+* Reproduce using tools/replay_nd_upward_dyno.py ELF
+  museum-courtyard-1-ingame10.pak mus-gate-big-structure.pak
+  player-traversal-settings.bin --source gate (also side, top and
+  top-live). tools/replay_nd_museum_corner.py ELF PLACEMENT SETTINGS
+  runs 28 cases. Isolated original routines on the user's files, not
+  a live console trace: posed gate, controlled allocator/pose and
+  empty physics services. Installed Rust tests separately exercise
+  the real collision. The new dyno path is deliberately bounded to
+  ordinary braced upward Cross on plain loose foreground handholds;
+  for static rails correct a bare free tip only if the selectors
+  agree. Other modes, sloped chains, alternate poses and forced
+  settings are not covered.
+* Narrow CPU control: begin on the captured P294 gate #11 pose,
+  isolated task startup, not an end-to-end acceptance. Previously
+  explicit Cross at controller tick 428 caught gate #9. P295 catches
+  the static post #33 at 513, then #22, #23, #1721 (s=0.1), #46,
+  #27, #30. The controller's actual alarm contact, V, three C drops
+  (two regrabs), ordinary ground movement, second V and the three
+  synchronized tracks handed the controller to the floor and issued
+  museum-courtyard-2-start. The temporary CPU driver assumed a player
+  on every tick and stopped on a null player during loading. It is
+  **not** judged a second-courtyard arrival. No such state injection,
+  task override, instant load or graphics bypass in native validation.
+* Production verification on isolated dd56f1e5 plus only these ND
+  changes: runtime library 232 passed, 32 installed Museum tests
+  passed. Private Release SHA-256
+  `02ff833adbed52ebe3ed518b457b03991222ca3881f0f6e46e6bb4ccd0254196`.
+  One 17,100 tick, 16 ms native Continue, matching the P294 lower
+  balcony save. All 5,980 shared boundaries match. Use
+  `python3 tools/verify_nd_museum_lift.py --input PATH` to concatenate
+  the unchanged barrier track and museum-gate-lift-suffix.json (735
+  plus 879 records), SHA-256
+  `e10a0ba472ab5afd290500f3321a5f25cd455f20b78b43f4594bc17cb38f833f`.
+  Verify with `python3 tools/verify_nd_museum_lift.py BARRIER_DIR LIFT_DIR`.
+  No game files, save or private executable included.
+* Gate #11 (11988) to static #33 (12073), #22, #23, #1721, #46,
+  #27, #30. Alarm contact 208.480; both hanging tracks start
+  210.640, camera released 215.168. Three drops with two regrabs
+  (#27/#46), lift region 226.272. V at tick 14168 starts Flynn
+  FEF33443, gate 20723ADF and player CDE4B742 tracks at 226.672.
+  Camera released and grounded handoff at 259.616, same tick task
+  change to museum-courtyard-2-start BE976584. Patrol startup
+  1CEEC340/+17B0 creates guards 1,2,5,9,10,12,13 at 260.560 to
+  260.656. W at 272.000 for 16 ticks moves the controlled actor
+  0.350 m. No missing natives or script errors in this run.
+* **Not seamless acceptance:** the player at the end of the gate
+  track (-141.95,7.50,63.15) is replaced by task placement
+  (-151.7131,7.588549,63.65585) during the same tick. Determine
+  original task/restart semantics separately. Active patrol spawn
+  does not establish patrol paths, companion continuity, dialogue
+  playback, camera parity, later tasks or full chapter acceptance.
+
+### P296. Preserve the live handoff to the second yard
+
+* Static first, retail BCAS20097. `tasks.bin` +63C0 → +6964 (next record,
+  base manager 5EE1555C, continue descriptor +19174, flags 52).
+  13F5E4 → 7E6C60 → 7E6AB0 starts the successor, distinct from
+  7E5058 restore. Vtable D849C8 +80 dispatches 7EBD6C. 7E98F8 checks
+  the player at 575744 before the +A4 continue path; 7E9B78 →
+  7E7F18 → 1DE0D0 retains the active companion by type. Use
+  `python3 tools/replay_nd_museum_resident.py EBOOT.elf tasks.bin`.
+  Six isolated PPU branches: retain valid player / companion, use
+  continue for absent or stale player, look up stale or wrong-type
+  companion. Controlled handles, not a complete retail playthrough.
+* `ss-museum.bin`: the gate owner 59346DD5 sends 83613A82 to ADCFFE3D
+  and 2BE33900 to E426D2B8 before succession. The latter waits 1s
+  (+1E64C), dispatches E6EE9C7E, D9779E9E, 1DFCBEB7 (+1E65C, +1E67C,
+  +1E69C) then joins the C46D170F continuation (+1E6BC). Cold boot
+  discarded the first three calls even though the task name was right.
+* `adapter::change_task` now retains the running session on an already
+  completed, direct same-node base-manager edge with reciprocal resident
+  caches, compatible continue roles, live player and active companions.
+  Retain resident levels under the new plan's lookup order. No forced
+  positions, task shortcuts or new fallback dialogue. Explicit reload,
+  disabled/missing destination, missing player and absent/stale/dead
+  companion controls do not take the new path. Other edge families are
+  outside this check.
+* Isolated dd56f1e5 + ND-only edits. Plain library 229 passed, 5 ignored; runtime library 232/232 and
+  installed Museum tests 33/33. Private CPU controller fixture reached
+  tick 5508 with control and no script error; the first version of the
+  fixture timed out at +2700 before its +2900 stop. The corrected
+  guard requires a live actor and control through +2900 and rejects a
+  lost actor or discontinuity. Not substituted for normal Continue.
+* One uncaptured, no-audio native Continue, 17,100 updates, same save,
+  track, 16-ms step and profile isolation as P295, private executable
+  SHA-256 `5b5233e7ff70eae28eb38a41b110e8ac001a52d2dfb7d8d75129e022c0190889`.
+  `python3 tools/verify_nd_museum_resident.py BARRIER_DIR LIFT_DIR LIVE_DIR`
+  compares the old run and this one; all 10,648 observed boundary rows
+  up to tick 16227 agree. At 259.616s, VM 15052 → 15053, same rounded
+  (-141.946,7.504,63.147) on either side, no reset or reload for the
+  final 872 rows. Old Continue displacement 9.7803 m; 4 mm vertical
+  settlement before next input now. W from tick 17000 to 17016 moved
+  0.503 m under control. Four wait-say calls at 260.64, 263.76, 266.51
+  and 268.11 rather than just C46D170F. All seven spawns observed
+  (#1,2,5,9,10,12,13). No missing native or script errors in this run.
+  Does not establish patrol action, audible speech, camera parity, all
+  possible task transitions or further chapter completion.
+
+### P297. Separate placement walks from delayed patrol commands in the lower yard
+
+The arrival in P296 showed seven spawns, **not** seven working patrols.
+`ss-museum.bin` +1C14C..1C15C activates 1CEEC340. Its state +5118
+creates #1, 2, 5, 9, 10, 12, 13 over seven ticks (+15D4C..15DAC).
+The unparented +BC placement key is 6405A12B; the start and options here
+are -1 and 0. Original 1CAB78 selects skill 31; 296610 → 23DC90 →
+23CFF0 / 23D318 projects, then walks. 23D9F0 → 23BEA4 → 820D0 posts
+the authored knot notification. This is not proof of all skill priorities.
+
+* `museum-courtyard-2-ingame10.pak` +85CB0 → +9431C (#1) and +86210 →
+  +943AC (#5) have no per-point table. CrySirror's named cursor used to
+  refuse both; use the existing short-leg from-start walk. #2 (+85F90 →
+  +9434C) has a table but no notifications; #12 (+86F80 → +944FC)
+  only two points and a final notification. Accept zero-wait one-way
+  forms for these, retaining property, parent and projection checks.
+* #13 (+87200) shares #12's route 715BB50B but already projects to its
+  end (23D790 → 23D8E4 state 8). No movement order. #9 and #10 have
+  no initial path and must await script orders. Do not auto-start them.
+* Run `python3 tools/replay_nd_museum_patrol.py ELF museum-courtyard-2-ingame10.pak ai.bin --lower`
+  with installed 01.00 inputs. Ten isolated original PPU paths: five
+  named placements with rejected / accepted navigation queries. #1 and
+  #5 produced 2 and 5 goals, #2 had 4 direct or 6 including projections.
+  Navigation replies and event recipient are isolated controls, not a
+  simulation of a PS3 frame or a capture of the retail game.
+* Set UNCHARTED2_ROOT for the ignored runtime test
+  `installed_museum_lower_yard_patrol_dispatch`. Before: #1 had None
+  instead of 05A4706D. After: at 16 ms, four walkers reach their
+  respective nav endpoints within 5 cm during 1,000 steps. The other
+  three stay put. Only #12 sends C2BDBF82 once. +5138 → +15E0C enables
+  5EA1D707; +15E1C requests npc-use-cap for D22404DC. This verifies the
+  **request** only, not CAP playback. dd56f1e5 + ND changes: 229 ordinary
+  tests (5 ignored), 232 runtime ordinary and 34 installed Museum tests
+  passed. No P297 native Continue, guard animation or new chapter claim.
+
+### P298. Actual lower-yard region and the two delayed patrols
+
+* BCAS20097 courtyard-2 +4CD40 `rs-send-9-to-patrol-1`, enter
+  +4D038, sends E72EDEF3 to 1CEEC340. `ss-museum.bin` +5198 →
+  +15E9C checks the shared integer 71477595, then issues two -1
+  orders. #9 (+86A70 → +9446C) has a three-second wait on the first
+  leg and posts 23C2027F at the end. #10 (+86D00 → +944CC) has no
+  point table, but a 4.524 m leg up the stairs. Host before: neither
+  got the skill cursor; both fell back to raw spline distance.
+* `python3 tools/replay_nd_museum_patrol.py ELF museum-courtyard-2-ingame10.pak ai.bin --lower-orders`:
+  first orders through 1CDFC0, isolated selection, route and arrival.
+  Four branches with controlled projection success/failure. #9 must
+  finish the current move, then 23D9F0 → 23D940 stays in state 2 at
+  1.5 and 3.0, resumes the next leg after that. #10 has six direct
+  goals, seven if the half-leg projection succeeds, no event.
+* Extended the ignored P297 test with the **installed callback**, not
+  a fabricated incoming message. The skill cursor was absent before
+  for 10C9CDCA. Now #9 leaves wait after 188 × 16 ms, #10 climbs,
+  both finish within 5 cm on installed navigation. The single 23C2027F
+  post has **no matching handler** at +5118..51D8 and is not 7A88E180
+  or the release of Flynn. No handler was invented. Same test counts
+  as P297. Tests do not establish that a player crossed the region.
+* Exit context: +42F90 `rgn-gunplay-rules-1` enter +43288 calls
+  81A97A4C → `script-funcs.bin` +304 (task-find / task-subnode-complete)
+  for `museum-courtyard-2-start`. The separate +1D3CC matching call
+  inside DAEA724F is not evidence that this script runs in gameplay.
+
+### P299. Second yard exit contract and the route to the eave (not the exit)
+
+* Installed `rgn-gunplay-rules-1` player enter +43288 on the wrong
+  task does nothing. On the active lower yard it requests the actual
+  next subnode, `tasks.bin` +64F0 `movie-begin-gunplay` (1872FE41,
+  PlayMovie mus-begin-gunplay), then +653C `museum-belltower`.
+  `installed_museum_second_yard_exit_requires_the_active_task_and_leads_to_film`
+  asserts those two original lambda paths. Invoking a lambda is not
+  evidence that the player reached that volume or the film played.
+* In an **isolated CPU control**, seed the known gate ledge once,
+  then apply real button edges and stick directions through the normal
+  VM. No teleport after the seed. A route through the center of a
+  guard placement is not admissible: collision z=63.25, player radius
+  0.4, stops at 62.85. No collision change. Following the passage
+  instead, the same gate/lift reaches the lower yard. The player
+  crosses rs-send-9-to-patrol-1 then rs-backdoor-1 and
+  rs-wait-for-drake-below-eave-1, reaching (-188.853,7.500,33.764)
+  near ap-to-eve-1 on controller tick 7184. At +15ECC the backdoor
+  branch sees 2EE2A804 already set by Flynn +1814C; do not fire
+  7B6D4544 again. #9 and #10 started but did not finish in that
+  control, unlike isolated unseen navigation. This is not yet proof
+  of a bug, a climb, a native Continue, or a courtyard exit.
+
+### P300. Lower yard #12: requested spawner and the movement skill
+
+* +5138 C2BDBF82 → +15E0C enable-action-pack → +15E1C npc-use-cap
+  (D22404DC,5EA1D707). 22AA40 → 1E2968 writes config +C8, returns
+  zero even on a missing actor. Not a generic parameter returning one.
+  26E210 inspects the 7DBC3381 property and spawner+72 resident. Do
+  not conflate this with resident+140 bit 31 (13A114 → 191C18).
+  1CAB78 selects skill 26 over 31 even during the final approach
+  with the new request, grant and resident present. 22DEBC → 1B106C
+  compares the active skill to the requested slot (2A10B0).
+* At +7D2D0 this is a static CinematicActionPack using 000C5D34
+  back-to-wall, the F1EE0CBE linked list in ai.bin (type 12E341B1,
+  next+3C) at +13560. 1963A0 sets local -Z 0.1; 2CBAB0 → 192614
+  adds the clearance from 2AE090(0.375) = 0.530276 m. Its world
+  target (-167.57202,4.520847,65.32728) is **not** the raw AP,
+  zero-clearance point or old patrol end. 26DB5C → 26DA44 →
+  1A6128 → 1A5E18 → 2CCBF0 sends (4,ticket,2); +96 is a
+  GoalReached mode (2C5698: Continue), not a speed.
+* `python3 tools/replay_nd_museum_patrol.py ELF museum-courtyard-2-ingame10.pak ai.bin --lower-cap`
+  checks installed records and isolated original code, with controlled
+  lookup, ticket, navigation acceptance and callback conditions.
+  State 3 stays at movement status 0; a supplied 3 enters state 4
+  and selects 813C282B from the one-entry +13608 list (zero RNG
+  control). 26E330 releases the ticket and clears +C8. These are
+  boundaries, **not** proof of live contact or animation timing.
+* Host: a marked final no-wait walk can transfer to the named AP's
+  nav goal. Limited to the verified static SecurityGuard/default
+  clearance and default definition source. Existing approximate
+  walk speed. Report only dispatched movement owners, not grant
+  masks; no synthesized occupancy, loop or success callback.
+  `installed_museum_lower_yard_patrol_dispatch` checks missing actor,
+  absent property, denied skill, owner 31 → 26 → none, destination,
+  no effect on #13 and no false entered flag. Clean dd56f1e5 plus
+  ND changes: plain 229 passed, 5 ignored; runtime 232 passed;
+  filtered installed Museum 35 passed. No new native replay yet.
+
+### P301–P310. Lower-yard guards, Flynn's traversal, and callback ownership
+
+All runtime measurements in this section are isolated CPU probes using
+the user's BCAS20097 01.00 data. Last native title Continue remains P296.
+For original probes run `python3 tools/replay_nd_<name>.py "$ELF"` with
+the local hash-checked retail ELF and qemu-system-ppc64. No live PS3
+clock, GPU frame, save or full NPC orchestration is inferred.
+
+* P301, separate gate-edge CPU fixture then physical inputs. C2 at
+  75.872 s; #12 approaches the back-to-wall point at 78.848 s within
+  3.2 cm. Player entry at ~102.03 s sends E72EDEF3. Both #9 and #10
+  move. #10 at 102.704 (19.080 m) and #9 at 104.128 (14.663 m)
+  stop with a live path immediately on promoted player contact.
+  The isolated 1D9010 → 1D60B8 central sample with unit modifier
+  accumulates before confirmation. Effective 1D8CE0 inputs in the
+  scene unknown. Do not change patrol paths to compensate.
+* P302–3. With normal movement from the gate, the CPU path stepped
+  over the eave at tick 7435 and caught static local edge 2216 by
+  tick 7793. Short holds reach bar 816. Faces 12379–80 in the installed
+  C2 level obstruct the window at z=43.952. Actor bank clip 416A10A8
+  belongs to Flynn; it is not a player transition. No passage or
+  gunplay-film acceptance from the parked bar.
+* P304–5. `move_wait` executes 29A170 and 29A2C8 on both sides of
+  six replacements. +164 / 7BF860 posts 5FF6CFA9 for the replaced
+  track; 7DD308 → 7DD180 → 7DD098 posts its @~done in the separately
+  supplied valid receiver. No transport/tick ordering claim. Keep
+  per-request host polling experimental: in this scene +1813C and
+  +156DC issue moves for the same actor in consecutive updates.
+  The next +1813C cover request immediately replaced the helper's
+  move in that candidate. Do not accept the resulting actor snap.
+* P306–8. +1813C names 59EB9582. From the recorded upper position
+  (-148.983,7.500002,56.093636) the host used a 41.829 m walk even
+  with the original +817A0 action DFA89C7C beside it. BCAS20097
+  195298 → 19D144 sets class and cost; 195BEC..195C10 honors the
+  authored -5 override of ai.bin +15CD8's +2. 2AF374..2AF428 admits
+  action edges during search (not only on no-path); 2AF584..2AF5EC
+  scores each endpoint with signed bias and zero floor. `nav_action`
+  checks six eligibility and four cost branches in isolation. The
+  host limits competition to an available one-way same-entry-poly
+  class 6 deep vault with verified animation bank. 1A49D4 / 1A49FC
+  alter the traversal mask, distinct from general skill bits.
+  In the private scheduling experiment the exact 8,676 controls
+  preserved the player path, and Flynn ran 8704F25C from 101.376 s
+  to 103.504 s. Still an 8.19 m displacement over a 0.24 s sample
+  around 104.13 s at the separate #5 encounter. Not an accepted
+  end-to-end fix and not the P310 build.
+* P309. +1813C and +156CC both send the ID of the originating
+  object. `self_id` executes 144838 → 710C58 → 7C4C74 and 1447BC
+  under two caller stacks plus stale and empty controls (8/8).
+  The host had serialized FFB75566 literally, making replies from
+  7937D04F address itself rather than 2CEDB59F (rear 643AE175,
+  front 5F9B1216). Installed +156BC/+156CC reproduction before:
+  4290205030 not 753776031. After: both sender IDs received correctly.
+  This proves addressing, not script scheduling or movement distance.
+* P310 isolates the action-link and self-ID fixes on clean dd56f1e5
+  plus the verified P300 ND-only delta, **without** the P304 polling
+  experiment. 229 ordinary tests (5 ignored), 232 ordinary runtime
+  tests, 37 installed Museum and the installed Ice Cave one-way drop
+  passed. The first mask test omitted a live NPC declaration, so
+  the registry correctly removed the synthetic actor; the fixture
+  now declares it before both genuine native calls. No game-specific
+  coordinate adjustment, public build replacement or new GPU run.
+
+### P311–P314. Across the second yard window: catch the *other* edge
+
+* Installed `museum-courtyard-2-ingame10.pak`, FEATURE_DB_2 +B3368:
+  2,547 edges. While C1 and C2 are both present add 1,962 to local
+  indices. The outer #2523 at +3E5B0 and inner #2528 at +3E6F0 have
+  flags 8004. The front at z=43.952 is solid (faces 12379/12380).
+  Flynn's `courtyard-2-to-window-end` (416A10A8 at +584F8) is not
+  a player solution. The prior host on the side, hanging on the outer
+  lip and pressing Cross inward, stayed on the same side: in
+  `player/vault.rs` **all** receivers deeper than 1.9 were excluded.
+* BCAS20097 original instructions in isolation:
+  `59F398 → 5A2848 → 6F2D24 → 700320 → D83848+9C → 701D14/701408`.
+  Supply the installed pair, no competing skills, and measured static
+  hits. The three 474-mask queries at 701930..701AA0 are miss, miss,
+  t=.916769 (depth >1.9). 701C1C..701C7C checks slot +98, braced
+  6FFAE8 vs hanging 6FFACC. 4F6BD8 → 4F69D8 at the midpoint tests
+  from (-197.16745,15.017406,48.24877) by (-2.68,-10,0), radius .15:
+  t=.5867209 yields .25+10t=6.117, above 2. Only the valid braced
+  crossing selected +160=1 and +164=#2528, not floor 0 or grounded
+  drop 2. Keep negative controls, including hanging and no button.
+  703670 turns the entry AP inward (-X); the exit at +192 faces
+  back (+X). The new Finish::Edge is deliberately limited to direct
+  static hangable braced-to-braced receivers; not ladders, moving
+  targets, missing first down-hit, inset corrections or PAT overrides.
+* 700EC0 projects and binds +36. 6FFBB0 after phase .8 requests
+  `vault^edge` (235901C2, anim-player.bin +13F10), .2 fade, leaf
+  `vault^ledge-grab` 1CA6B662; cue after .2, release after .6.
+  6F12D8 → 6EEAD4 → 6FFA7C mode 2 and 6EEDB0 → 6FFB0C publish
+  the far feature and AP before 590090 → 58C554 → 58C5A8 acquires
+  `ledge-grab`. Host transfers contact instead of falling. No synthetic
+  floor, direct position override in gameplay, or scene-name check.
+* An installed assertion exposed a separate 2.8 mm mismatch at
+  update 13 on the turning leaf. 2EB898 → 2EB0F8 composes each
+  align with its AP reference (2EAE04) **before** interpolating both
+  tracks independently (2EB048) and removing the interpolated align.
+  `ClipInfo::grip_goal_at` shares this with the existing corner solver.
+  At 13 × 16 ms (after .2 fade), installed host and isolated 2D6408
+  agree within .00004 m on local (-.263153,.369185,-.219208); handback
+  follows 27 exit ticks. The isolated leaf probe uses unrotated
+  anchors. It does not test mixing two changing world anchors.
+* Reproduce locally with `tools/replay_nd_museum_edge_vault.py` on
+  each installed yard pak (four cases each), `replay_nd_vault_drop.py`
+  (14 cases), `replay_nd_vault_motion.py` (13 cases), using the
+  matching local ELF and arguments documented in each script.
+  These use supplied contexts and isolated original code, **not**
+  live console frames. Tests on isolated dd56f1e5 + ND-only delta:
+  229 ordinary (5 ignored), 232 ordinary runtime (191 ignored),
+  38 installed Museum and 7 installed vault (overlapping sets)
+  passed, including `installed_museum_edge_vault_window`.
+
+### P315. From the eave through the window, ordinary controls
+
+* CPU diagnostic only: seed the already measured gate ledge once,
+  then real controls with no subsequent injection. At 75.872 s the
+  VM changed yard. Input ticks 7184/7232 at eave, 7765 top window,
+  7976 bar 816, 8256 #820, 8333 #2217, 8406 #2062, 8483 #2060,
+  8696 outside corner #2059, 9090 #2526, 9188 #2525. Release at
+  9250 and catch #2523 at 9291, Cross 9415, entry 9416, turn 9446,
+  inside #2528 (=4490) 9473 (-197.36745,13.58735,48.283405);
+  release and land at y=9 on 9533. At 9686 the actual player
+  enters the P299 volume, dispatches task-subnode-complete 29006964,
+  and requests movie-begin-gunplay. This alone is not a native run
+  or movie playback. At 9684 Flynn was still near
+  (-172.34,5.55,38.95), not at the window. Follower continuity
+  remains open; the P304 polling experiment remains excluded.
+* **Native acceptance**, separate from the CPU seed above. On the
+  private isolated Release 2a43c6d382766ec78813298af5e510e99c267af30787c6bc1ad8eea9e9f5fc1b
+  start from the title, Continue on the *copied* P296 lower-balcony
+  profile. Headless Metal, muted, 21,376 frames, normal keys and
+  stick only. All 11,420 boundary records at 5580..16999 equal P296;
+  replace its final W probe with the new suffix. The 16 ms boundary
+  and train-route clocks are distinct: input tick 20975 is #4485
+  outside; route 335.584 s enters edge^vault, 336.064 vault^edge,
+  336.208 rs-belltower-setup-1, 336.496 ledge-grab. Input boundary
+  21033 is #4490 inside (336.528 s), 21093 on the floor (337.488 s).
+  Route 339.904 s player entry into rgn-gunplay-rules-1 triggers
+  task-subnode-complete 29006964 and movie-begin-gunplay. Last 129
+  boundaries have active movie=true. Engine reports the expected
+  movie1/mus-begin-gunplay.m2v playing, clock 2064 ms, zero script
+  errors and empty missing_natives. This verifies startup and clock
+  only, not decoded pixels, audio, completion, or the next spawn.
+* `python3 tools/verify_nd_museum_window.py --input NEW_PATH`
+  reproduced the exact 4,945-input track from JSON fixtures (SHA-256
+  b636c599e16bdd9ea5da9ca7cf513ea84c17b8d0ee8b79afbe9b6814c0ec3cfe).
+  `python3 tools/verify_nd_museum_window.py RESIDENT_RUN WINDOW_RUN`
+  passed. Run directory layout: see verify_nd_museum_lift.py. No
+  save, proprietary content, video, private binary or logs in fixtures.
+
+### P316. Bell tower transfer and the three different completion gates
+
+* Installed tasks.bin: the active `museum-courtyard-2-start` at +6964
+  leads to movie +64F0 (1872FE41), then +653C (19854180), +67E8
+  (66DF7F70), +6BC4 (CC2F0838), +6C10 (D23D8957). The last four share
+  museum-courtyard-2. Read each continue record separately (player,
+  companion +48, camera +50). No task-specific +30 entry script changes
+  hands here. The level's ss-museum.bin instance 38F69A85 receives
+  552B2D71 *before* the film. After the film the active +653C gate
+  takes F59CECA2 (+1769C..+176CC) and +177CC..+178DC spawns the group.
+* Separate installed CPU VM check on the P314/P315 runtime. Booted
+  `movie-begin-gunplay` directly, script time 16 ms, no skip, muted host
+  accepting prepare/play, no frames decoded or presented. For the local
+  1,281-picture, 30 fps asset the movie task yielded to museum-belltower
+  at tick 2669 (42.704 s). Input returned at tick 2728, with no pending
+  load. Relative to that tick, W was pressed at +144, held through +159
+  and released at +160. Player moved from (-202.1136, 9, 54.64766)
+  to (-202.12695, 9, 55.19513); Flynn and the four guards were indexed
+  in the live stage at +143 and +240. Guards 2, 3 and 4 moved; guard 1
+  and Flynn did not in that interval. No script error through +240.
+  This does not extend the *continuous* P315 native playthrough past
+  its observed two seconds of film or verify the encounter outcome.
+* Original paired completion tests +178EC..+17B9C join DF76FBB5.
+  +17C2C completes **tower**, +17C3C signals the Flynn controller,
+  and +17C6C starts the cart. The pushing predicate and rate in
+  +1B83C..+1B8BC are both zero stubs in the host at this point.
+  The cart reaching its limit (+1B85C event A099207B) is **not** the
+  cart task's completion. The Flynn controller sends 26919B57 at
+  +184BC to the caught sequence. Three success branches +1E47C,
+  +1E4CC, +1E51C call symbol 40DB1714 (function record +824, code
+  +2118): camera fade, complete **cart**, change control lock and
+  force-dyno state. The timed failure branch +1E46C must not succeed.
+  +1B4AC completes **climb** separately. This is static control flow,
+  not an assertion that the path was traversed.
+
+### P317–P321. A movable low edge is a live owner, not a speed stub
+
+- Retail PPU 6743E0 resolves the target through 575744 / 710C58;
+  D73348+F0 → 555030 checks the active action, feature type,
+  4FFA10 → 378B7C validity and 3784AC → 39D338 → 3DFD48 owner.
+  674DFC reads the current action channel (F3704 → 2D2BB8 +248),
+  **not** the magnitude of the stick. In the mounted Museum script
+  +1B7EC waits on contact flag FFD5A0F1 and region 7B3EE8C9; +1B83C
+  tests the actual actor. Attach 324C26EB and detach FB74A996 go to
+  that owner. A contact by itself is not a push.
+- 55F844 → 558168 tests AP +Z dot movement strictly greater than .7.
+  553C70 requires integer property 019861C9 and polls F7CBF005.
+  The 20 installed veto handlers found across five modules are single
+  immediate boolean replies, including Museum +1B72C, +1B76C, +1B7DC,
+  +1B97C. Do not consume a stale reply, an unrelated actor, or an
+  unsupported handler as permission. 561FD4 → 561998 records the
+  300 Hz tick; 561A7C advances speed .1 → .55 → 1 at ticks 0/375/750.
+  anim-player +116D8 / +11720 select the two push leaves; the .4 s
+  blend is a real graph transition.
+- 56B9D8 / 500640 / 500A04 place the contact using the outside floor
+  and side casts. On the mounted cart, cover edge 0 flags E016 has
+  an inclined lower normal (.96661,.25624,0); treating it as a static
+  vertical wall rejects it. The 41-key 9B7B2110 clip animates wheels,
+  not travel. 561A7C → 55D1C0 → 2EDBA0 reads movement on 7339D08C;
+  557B00 → 558E00 → 5534A8 projects the step's length along the
+  horizontal contact direction. F4B5C → 2B8F8 translates the owner.
+  The same displacement advances its clip base, visual and collision
+  transforms and the corresponding contact. Never add a task-based
+  offset or rely on the wheel clock as proof of progress.
+- Reproduce the isolated CPU calls with
+  `python3 tools/replay_nd_edge_push.py EBOOT.elf --player anim-player.bin --proto proto.pak`
+  using the local disc (dc1 and actor27). 71 isolated owner/rate/veto/
+  direction/placement/displacement controls plus 16 leaf samples. For
+  .016 s at phase 0 the left leaf travels .015973864 m; right includes
+  .003001368 lateral and -.015653826 longitudinal. The selector and
+  per-leaf clock are separate; the isolated node clamps at the end,
+  it does not run a self-transition. Host test
+  `installed_museum_edge_push_contract` covers both sides, release,
+  generation reuse, veto states and original leaf distances. Isolated
+  workspace on dd56f1e5 + ND deltas: 229 default and 232 runtime lib
+  tests; 39 installed Museum controls, no failures.
+- Mounted CPU controller only, **direct** museum-belltower-cart task,
+  16 ms steps, no movement or state injection. Input retained as
+  `tests/data/museum-belltower-cart-push.json` (crate-relative).
+  Tick 59 is first ready; stick from 560, one C/Circle at 611, forward
+  input relative to the camera, release at 1084. Two traces agreed:
+  tick 611 contact/prompt 255F487D, 649 edge-push-right / 01242431,
+  1083 (17.328 s) rs-cart-tipped-1 → A099207B → cart process done,
+  1084 right rest. Body 672 x -206.8643 → -212.62242; the player AP
+  x -205.09875 → -210.85687. First trace had a test-output path error
+  after the run; the absolute-path repeat completed its assertions.
+  This does **not** prove a finished task, a physical tip animation,
+  the player's visible pose, or a natural route from the preceding fight.
+  Flynn's loop drifts relative to the cart; the roll exit immediately
+  starts his failure clip rather than establishing a climb. Both are
+  independent of the verified owner motion.
+
+### P322. Motion under a moving child locator
+
+- The installed `ss-museum` +1A5EC calls animate on Flynn with
+  E23F5A2B, option 7, a child locator, and the player's pushing speed.
+  In the original 7C0B58 → 7C17E8 → 230A04 the AP request selects
+  C16536EE or 4FC83B90 (`anim-npc.bin` +4658/+46A0). Both node flags
+  are 0x1074. The second is the loop. 2D6408 → 2D60F8 / 2D5C80 uses
+  the sampled *current* AP in the actor basis, not the initial AP plus
+  the advancing align track. Isolated original PPU evaluation on the
+  installed `anim-museum-to-vista.pak` +36A6A8 (11 keys, 10 Hz) with
+  resource readiness supplied: local z at 0/.1/.25/.5/.7/.9/1 =
+  −.66839/−.60500/−.60523/−.79922/−.50611/−.59398/−.67003 m.
+  The distinct align track travels a whole metre. Not a console trace.
+- `ScriptAnimation::bind_moving_ap` and `world_root` now interpolate
+  then invert the AP only for a full-body, non-additive NPC loop
+  with a live locator binding and AP samples. No change to unbound clips,
+  player root motion, authored speed, or the actor's parent.
+  `installed_museum_bound_npc_loop_tracks_phase_not_extra_stride`
+  compares the seven samples under a rotating, translating parent.
+- P321 cart input on the same installed CPU task: 434 rolling updates,
+  maximum step relative to the locator 0.02686 m. Actor position and
+  evaluated root agreed throughout. Cart still reached x −212.62242 at
+  tick 1083. This tests logical motion, not rendered hands or feet.
+  232 runtime, 40 installed museum, 229 plain unit tests passed.
+- The separate dispatch failure remains here: at 17.328 s the cart
+  sent both 8C04716B and C2F3B04F to ECBFF37F. At 17.344 the receiver
+  resolved both callbacks, then +1A62C selected 255F487D, discarding
+  the untouched --all-- callback at +1A43C. The cart, not its partner
+  and not the whole task, was done.
+- Reproduce the two selector calls and seven isolated original PPU
+  samples with `python3 tools/replay_nd_edge_push.py <local-elf> --npc
+  <anim-npc.bin> --museum <anim-museum-to-vista.pak>`. Existing 16
+  player leaf samples were identical after adding this optional probe.
+
+### P323. A state-local stop must not consume the next global delivery
+
+- Original PPU 7C8B74 resolves both the current state and 29BA234B
+  (--all--) via 7C8828 → 7DDFE0 **for each message**. A go uses
+  7D4884 → 7C8DA8; 7DDE9C runs END and 7DDEF0 starts BEGIN via 7C81D0.
+  `ss-museum` +1B8CC in roll END sends 8C04716B to ECBFF37F, and
+  +1B93C in tipped BEGIN sends C2F3B04F to that same receiver. The
+  first is a roll-local go back to prompt (+1A62C); the second is
+  an independent --all-- go to done (+1A43C).
+- `ss::Runtime` queued both, then deleted both on the first go. Keep
+  an untouched --all-- event with its original sender, arguments and
+  order after starting BEGIN. Do not resurrect a handler which has
+  started, a suspended wait, or an event belonging to the old state.
+  The installed regression invokes the two sender lambdas from the
+  disc. Stop alone → prompt; tip alone → done; stop then tip → done.
+  Only the third case failed before the change; all three passed after.
+- Same CPU task and unchanged P321 input: the cart was done at tick
+  1083 as before, Flynn's controller was done at 1084. On 1085 the
+  script stopped his transitional animation (+1A63C wait one frame,
+  +1A64C stop) and started a real walk (+1A65C) to the installed
+  +793D0 reference (−210.78220, 10.02471, 61.30219). Residual fell
+  from 0.93307 m to 0.04513 m and the walk retired. No script errors.
+  The single intervening frame still had clip 31129A60; its rendered
+  blend has not been compared. The player remains in cover without
+  a further command. This does not demonstrate a climb or a task join.
+  Clean checks: 232 runtime, 41 installed museum, 229 plain unit tests.
+
+### P324–P325. EdgeExitOver after a moving low edge comes to rest
+
+- Original resting edge control (55F844) checks the push owner first.
+  After the completed cart vetoes F7CBF005, 558168 tests AP forward
+  dot stick > 0.7 and 55331C reads Cross pressed (input +204, 0x20).
+  The over action has a separate veto from ordinary exit. The virtual
+  call through D73588 +84 reaches 562A28. In an isolated PPU fixture
+  with the cart lip at local Y 1.102, this asks for a radius 0.2 cast,
+  mask 282, from (0.5, 1.532, 0.55) by (−1, 0, 0). A supplied clear
+  result (t < 0) admits it; t = 0 and 0.5 reject it. The measured
+  stage clears the lip but hits at t = 0.77708 on the next forward
+  sweep (56AF84 → 56AAF8, mask 506): selector result zero, climb.
+- 56B1E8 → 4F6924 → 29AF4 and 378CBC → 12350 → 29A1C reach the
+  upper action frame. The isolated 5551E8 → 2E4B5C call requests
+  (0, 1.102, 0.55), facing −X, not a foot-height push anchor. The
+  low right state 04F67644 (anim-player.bin +F710) plays B97DA325.
+  56A608 may request its exit goal above 0.8, but the graph waits
+  for [1,1]; neutral then selects EDC1FA67 / 45382814. Forward and
+  high contacts have separate leaves. Extend the P321 PPU probe with
+  --player and --proto to sample the six low leaves via 2E27D0 →
+  2D6408. The installed_museum_edge_over_is_a_two_part_action control
+  checks five AP translations to 0.1 mm and both recovery goals.
+- The host formerly treated Cross here as leaving cover. For resting
+  dynamic push contacts, use the proven climb case, phased goals and
+  inverse animated AP in the captured top frame. Do not keep snapping
+  the player to the ground beneath it. This is not an implementation of
+  the two-clear-casts branch, exit during active pushing, or all static
+  edge cases. Layer masks and the initial visible blend are not proved
+  identical (the first logical anchor change is about 0.38 m).
+- Installed CPU direct museum-belltower-cart, 16 ms: concatenate
+  museum-belltower-cart-push.json and museum-belltower-cart-climb-suffix.json
+  as arrays. Local tick = input frame − 59. The unchanged prefix through
+  1080 rests against the cart. On 1081 one Cross + forward enters the
+  right climb. At 1112 it reaches 0.50 s, 1113 starts idle recovery,
+  rs-cam-cart-climb-1 enters at 18.768 s, 1156 is idle. On 1156 and
+  1168–1185 the idle root matches support 672 to 1 mm; 1157–1167
+  are about 17 mm above. Position on 1185
+  (−211.10161, 11.037365, 62.92383) has Y equal to the cart contact.
+  No script errors. Not a movie-to-cart playthrough, a rendered test,
+  or proof of balcony access. Clean checks: 232 runtime, 42 installed
+  museum, 229 plain unit tests; isolated PPU output repeated identically.
+
+
+### P326–P327. Short climb between two supports of a pushable body
+
+- This is the second lift, not the P325 exit and not a balcony catch.
+  Source: lower group 0. Target: cart-local edge 10 (E012) in the
+  upper group. At rest its normal has Y = 0.262636; the flat rejection
+  for level architecture cannot be applied unchanged to the bound lip.
+- BCAS20097 isolated: live locator registrations for two groups of the
+  same SimpleActor, measured body and foot, aim −X, speed 0, supplied
+  feature set and local triangle queries. 378B7C validates the feature;
+  4F6924 projects it. 6F0D70 rejects both vault skills and accepts
+  F6EE70 / D80EB8 via 6CB9AC → 6CFE44 → 6D64CC. 6CCCA0 and both
+  6D6A04 tests clear. 4F6AC8 casts along the horizontal normal then
+  down (t=0.07245); 6C5E64 top cast t=0.85262. At +112/+116 the
+  winner keeps edge 10 and the upper locator; +176 retains a distinct
+  source. 29B6C AP: (−212.30199, 11.72982, 62.92383). Removing
+  edge 10 rejects this skill. Not a trace of the full PS3 broadphase.
+- The host had an unconditional platform veto and ignored body edges.
+  Restrict new admission to an interior close climb on the same live
+  pushable SimpleActor; preserve static and vault behavior. The installed
+  mobile_short_climb_uses_both_supports test failed on the old path and
+  now passes on actual art, clips and collision, with neutral / missing
+  body controls. 232 runtime, 43 installed Museum and 229 plain passed.
+- Continue the P325 CPU fixture (16 ms, same direct task). The fixed
+  camera 311F4992 now faces (−0.847374, +0.530997) on the ground.
+  Forward alone took a long jump and fell. Project the same −X intent
+  through that lens: at input 1245 Cross + (0.5309965, 0.8473741),
+  neutral on 1246. Local tick 1186 idle-climb-short-close, 1196 air,
+  1213 recovery, 1251 idle on group 2. Root ~18 mm high on 1252–1286,
+  within 1 mm of upper contact on 1251 and 1287–1295. Final controllable
+  (−212.52629, 11.668875, 62.929787), no script errors. This is not
+  visual acceptance, a full Continue run, or proof of the next grab.
+
+### P328. Cart top → belltower balcony → Flynn throws the rope
+
+- No runtime edit here. Original 6F0D70 → 6D0158 (F6FEB0 / D81558)
+  with the P327 endpoint and +Z aim removes the mobile parent from the
+  destination (+116=0) while retaining the takeoff locator (+176).
+  29B6C resolves (−212.52629, 14.99488, 63.966408). Suppressing
+  just that static lip rejected the skill; stop the negative there,
+  not a claim about later fallback. Same P326 isolated-query limits.
+- Continue the direct CPU fixture with museum-belltower-balcony-suffix.json.
+  Cross on 1355 aims at the lip through camera 311F4992. Local 1296
+  starts idle-climb-ledge-grab-close, 1327 catches level edge 4797,
+  1370 holds, 1371 pulls up, 1584 idle on the balcony at
+  (−212.55209, 14.99488, 64.31702). No further buttons. Hold intent
+  +Z across the idle-run-f transition, not just for the idle tick.
+- museum-courtyard-2-ingame10 +470F8 fires the balcony release events;
+  +44558 (rs-drake-at-rope-1) sets 52B3C059 on ADCFFE3D, observed
+  at 27.648 s / local 1669. ss-museum +1846C..+1848C: Flynn plays
+  A2B5DAE1 (1669–1956), then the toss controller travels to its AP.
+  +1E72C..+1E80C: 2306 first sees 83613A82 and Flynn 5D853515,
+  2359 sees the temporary rope, 2411 sees the WallRope instead and
+  454FF9E1; 2863 receives 8BE84DA3. No script error. This proves
+  state progression, not visual synchronization of the two ropes,
+  actual player attachment, the next encounter, or task completion.
+
+### P329–P331. Distinguish a wall-rope release from automatic top exit
+
+- BCAS20097 museum-belltower-ingame10 +2A870: F13A5D00 is a WallRope
+  (F9CB4287), 8 m, one upper fixed sample. 1068B8 loads separate
+  suspend (+592) and interaction (+593) bits. 103B10 handles activate
+  and 299BF93F independently. 6A0BCC → 17CBF0 → 6A0D94 checks the
+  latter. In ss-museum +1E7EC..+1E80C the toss activates and unlocks,
+  then signals the coordinator. This is not permission to climb over
+  the top: 17C118 inverts 6C4B0D04 into +757, zero here. 69FE88 refuses
+  the automatic exit and 69CCE0 compares the hold with 17B0C8.
+- 69EEF4 → 69EC50 → 540418 → 53F178 uses the climbing frame, not the
+  standing root. 53C194 rows 55/56 (8 → 1) offset the hold ±0.5
+  laterally, −0.5 vertically. 53E8B8 → 53DCC8..53DF64 requires the
+  eligible edge, facing (cos 50°), and residuals each strictly below
+  0.25 m after closest-point projection. Isolated original PPU with
+  supplied 4F69D8 clearance on actual FEATURE_DB_2: row 56 accepts
+  #582, not #583, #584, the left approach, or the body-root offset.
+  This is not a full retail simulation of pose, facing or clearance.
+- adapter/wall_rope.rs now checks interaction ownership, top exit and
+  lateral reach separately. P329 stopped 0.338 m below the fixed end
+  with no candidate. In the extended CPU route, 2862 locked → 2863
+  open, 2951 grabs, 3451 first right candidate, 3464 reaches the end.
+  Despite a valid candidate, neutral input never returned to idle in
+  over 400 ticks: the loop itself was a second, independent blocker.
+
+### P332–P334. Release the climb loop and reach Flynn's next script
+
+- Original isolated 6A336C, supplied readiness virtual +8C: on neutral
+  both type 5 and 6 go through 69F90C(4) to 69FA30; type 4/11 and
+  closed gate do not. anim-player.bin +72188/+726E0 have the direct
+  idle rows to 9BE0E2FC, whereas +721AC/+72704 repeat the climb.
+  player.rs was waiting for a non-looping end. Request the idle row
+  on release of a running climb, not while continuing to hold up at a
+  blocked top. No change to entry or forced transition owners. The
+  installed wall-rope regression failed before and passes after, with
+  both directions and a held-at-top control. This does not settle every
+  analogue threshold, animation-phase gate or swing mode.
+- Add museum-belltower-wall-rope-suffix.json after P328. Direct
+  museum-belltower-cart, same 16 ms CPU path (local = input frame −59).
+  Idle 3465; right transition 3490 (#5091 global = #582 local);
+  ledge-grab 3590, shimmy 3591. At 3679 the player reached
+  (−215.446, 22.515, 69.673), inside rs-hint-hang-aim-shoot-1
+  (+456C0); +459B8 sent 8DDE373B. +184AC..+184BC then started
+  ss-flynn-caught-igc-1 state 08235153. This is an actual script
+  transition from ordinary input, not proof of encounter resolution.
+- P333 clean crate checks: 235 runtime tests, 43 installed Museum
+  tests, 232 default-feature tests (overlap). CPU fixture uses an
+  instrumented host, no rendering, sound, public build or user saves.
+
+### P335–P336. Filter script control presets by channel
+
+- ss-museum +1E0FC calls player-disable-controls(1), then +1E10C
+  requests fixed camera 57339916. BCAS20097 sub_673FC8 selects the
+  preset event; CB229967 goes through 5B4538 → 5B8ECC → 92750. The
+  host treated selectors 0–4 as a total lock. Use per-channel filters
+  instead, independently of the explicit-mask opcode.
+- Isolated PPU: no second owner, use real event handler up to common
+  exit +5B4688; use real slot-1 filter 93720..937E4 on stick pairs
+  (0.75,0.5), (−0.25,−1) and all four digital words +148..+160 set
+  to 0x1FFFFF. Preset 0 zeros all, 1 zeros only left, 2 retains only
+  right, 3 retains right and 0x3050, 4 zeros only digital, 5 restores
+  all. 137B28 individually maps those four retained bits to Triangle,
+  Square, Start and Select. The host test covers its 16 exposed bits;
+  not a test of pressure values, concurrent owners or OS menu controls.
+- scripted_control_presets_preserve_retail_pad_channels fails before
+  and passes after. Clean checks: 236 runtime, 43 installed Museum,
+  233 default, overlapping. P336 replays P334 exactly to frame 3838.
+  At 3738 all three sources bind: NPC 668F38FB → 16E623E5, Flynn →
+  A69CE30A and doors → 1CC66811. At 3739 the player receives preset
+  1. Frames 3839..3858: same two stick pairs as above plus logical L1.
+  Left becomes zero, right and L1 survive, aim state enters then
+  releases at 3859; root and edge #5091 remain held. At 4095 the
+  script takes E84FBECD, flag 73A10C22 still clear, no script error.
+- The shown fixed camera did not turn during that test. This is
+  evidence about filtering and animation, not verification of how
+  aiming is presented, encounter success, or the natural loadout:
+  the direct task did not run +176BC on the previous subnode.
+
+### P337. The scripted fixed lens also owns a release clock
+
+- ss-museum +1E10C uses mode BE348D4D and camera 57339916
+  (museum-courtyard-2-ingame10 +77790). 14C908 → 356770 → 353C48
+  records this mode +16, 352E28 selects 343870. The success helper
+  40DB1714 (+2118) requests a 3-second fade on this exact lens.
+  13B210 → 3564E0 tests +12 (owner) and +36 (retiring), **not**
+  +16. It passes the override to 353E90 for the active owner only.
+  The adapter was cutting instantly for fixed and pivot/semifixed.
+- In the local replay_nd_directed_camera fixture substitute owner
+  57339916 and linked-list mode BE348D4D instead of 9CBEA779. Active
+  release requested 0/150/600/900 ticks for 0/0.5/2/3 s; inactive
+  and missing owners did not start a blend. Same on 3224C57A,
+  E3B546DF, AB040CDB, EC5E3B7F, 9B26584E and 9CBEA779. Supplied list
+  and post-factory tail as in P294, not an in-game camera-stack trace.
+- fixed_camera_release_uses_the_replacement_clock failed before,
+  now passes (timer, first presented transform, expiry, other owner,
+  instant release). Runtime 237, installed Museum 43, default 234
+  (overlap). This verifies a release primitive; it does not establish
+  that ordinary controls have reached that success branch or how a
+  temporary player-owned lens overrides the fixed one.
+
+### P338–P340. Braced, obstructed side pose at the belltower
+
+- BCAS20097 PPU 59F7F0 tests the player-region tag 840093C9
+  (115A94, no-edge-aim), held input +930 bit 100, and 65F5D0 →
+  65E3D0. First sphere: live grip − 0.4 inward + 0.6 up,
+  0.7 inward, radius 0.3. Hit leads to +240 at 5A1DDC, **65D9E0**,
+  not the older +23C action. D7ECC8 +4 → 660688; 660864 chooses
+  9F13F8BD for supported feet (anim-player.bin +E98, type 01EB57C6)
+  or 1DC965FD for dangling feet (+708). 660C04 / 660D50–660EA4
+  use the camera from 352B84; horizontal view × actor forward,
+  Y strictly positive reads record +10, otherwise +14. Original
+  instruction windows under QEMU with supplied AP flag, orientation
+  and camera matched all 48 record/side samples. This isolates selection,
+  not the full retail dispatcher, actor collision or the rendered pose.
+- CrySirror previously accepted L1 but omitted these two states from
+  player::STATES and the Hang controller. Only the tested class-0,
+  settled braced grip with an obstructed first sweep is connected here.
+  The DC state graph supplies the two poses, mirror and +28 return
+  to ledge-grab (groups 2DFC0/2E140). No clear/peek-over, unsupported,
+  simultaneous special-action, reload or cross-side transition claim.
+- installed_museum_braced_edge_aim failed immediately before (aligned
+  view expected C178E30E; got 2113723F). It now checks a no-entry
+  control, both sides and equality, the actual fixed view, 20-tick
+  primary/mirrored clip identities and time, plus release. Runtime 237,
+  installed Museum 44, default 234, overlapping.
+- Same installed CPU path as P336, direct belltower-cart start, 16 ms,
+  i=j+59. #5091, no parsed no-edge-aim region, t=0.21990842 PAT 1,
+  actual view (-.06514,-.86955,-.48954), avatar yaw -1.5707963.
+  Identical input: i3839..3858 L1, sticks (.75,.5)/(-.25,-1).
+  Before: no edge poses loaded, ledge-grab throughout. Now i3839
+  edge-aim / 1p-1h-ledge-grab-aim-r at 0.08, i3858 at weight 1,
+  time 0.32; i3859 back to ledge-grab. Grip stayed #5091, root
+  (-215.446,22.515,69.673). This is action evaluation only; the fixed
+  scripted lens still wins presentation and 73A10C22 is still zero.
+  This direct start also lacks the earlier ordinary-route grant.
+
+### P341–P343. Temporary camera over the belltower's fixed owner
+
+- PPU 660688 / 65FEA0 request mode 9 via 3564D8 → 353E90. Unlike
+  a script camera release, the fixed owner 57339916 stays registered.
+  With that owner at priorities 18, 12 and 0, isolated PPU dispatch
+  reached the zoom initializer, 33DFDC with 75 ticks, and 354504.
+  Exit 59FB4C → 3566F8(17) selected CameraControlFixed again. These
+  probes supply the director records and stub object creation,
+  actor/parameter resolution and the virtual initialization callbacks;
+  they are not live retail captures. 354F40 reads the owner's own
+  delay at +28 (1 s here), not the later script-disable duration.
+- 529B3C..529B74 register targChest on spined at slot 3. 65F9F8
+  reads that moving attachment, animation side (65DB58 → 6A9FB4),
+  AP and *presented* view, not the unused follow orbit. 65FD48 tests
+  a 0.2 m sphere over 1.5 × shift (positive hit; no-hit sentinel
+  DC8BE0−32632 is −1). 36C3B8, 36EC28 and 36FFE8 compose mode 8;
+  camera.bin CF42CF2B +8 = .25 s, 71E276F5 +4 = −1.75 m and
+  +4C/+50 = 90° horizontal. Isolated clear case, chest (4,11,17),
+  AP and view +Z, primary: pivot (3.37,9.7,17); arm −2 +1.75
+  along view and +1.3 Y. Positive cast gives pivot (4,9.5,17).
+  Fixture checks the composed eye, not just the profile.
+- Adapter previously left the scripted lens in place through the whole
+  graph action. adapter/edge_zoom.rs now layers this fixed-owner,
+  static-AP braced case using the active pose and existing transition
+  clock. No global camera release or writes to the actor transform.
+  Unit results in a private clean test tree: 238 runtime, 45 installed
+  museum, 235 default (overlapping). Matched direct cart CPU input from
+  P340: i3838 fixed (−213.7881,28.56605,73.61097), vertical FOV
+  46.6921. i3839 mode enter weight 0. i3858 temporary lens at
+  (−214.6371,23.46193,69.61768), direction (−.24217,−.46025,−.85412),
+  vertical FOV 58.7155. i3859 return starts at that same eye; i3922
+  identical fixed eye/axes/FOV, no active transition. 57339916 and
+  static grip #5091 stayed registered. i4095 unanswered stage E84FBECD,
+  flag 73A10C22 = 0 as in the control. No response input in this test.
+- Scope: CPU view commands only; no pixels or end-to-end encounter.
+  Host stick response, limits, and collision filtering remain approximations.
+  Secondary near-wall correction, moving-AP transport, mode 9 offsets,
+  interruptions of an incoming blend, and retail frame timings remain
+  unverified. Separate ordinary movie transfer in P316 did dispatch
+  +176BC at 43.66 s, unlike this later direct cart checkpoint.
+
+### P344–346 — Belltower contacts and the distinction between registration and selection
+
+- Retail BCAS20097: in museum-courtyard-2-ingame10, +82970 is the
+  continue spawner 77E19363 (party role C85D3D2F), type CB383C80.
+  Class registration 1F5498 → 916088, factory 1F4EC0 →
+  vtable D669F8. Executing slot +10 (1F562C) up to 1F5678 in the PPU
+  harness showed F36C4 wrote faction **8** before 1CF7A8. The
+  later native 228868, not party registration, writes **1**.
+  A direct call to 86020 recovered the complete 12×12 default table;
+  both 8→2 and 1→2 are 2, so that correction alone does not
+  explain a stalled encounter. Director relation overrides not included.
+- 227D88 maps 0/1/2 to 1/2/3. In isolated 1D6748 calls with valid
+  handle cells and supplied focusable lookup, stubbing ancillary position
+  and alert callbacks, absent status 1 returned -1. Status 2 allocated;
+  then 3→1 updated the same record. Allies and target flag 4000
+  rejected; 0080 did not. The self and faction checks precede slot
+  lookup. Implemented in npc::Agents, script bridge and Stage, with
+  role resolution, player ignore and registered defeated-owner coverage.
+  Unresolved factions retain prior fallback. Slot-pressure replacement
+  and full perception are not represented by these admission rules.
+- Selection is separate: 1D9728→250C90→250950/24FE60→250188.
+  With two supplied scores, 0.25 s and the original 300 Hz clock, the
+  first tied handle won at tick 500; the new higher score won only at
+  575. A separate isolated 24E930 tail used 225318→24DD04's process
+  ID and added profile+6C only for a match (0.25 + 1.5 = 1.75,
+  0.25 − 0.5 = −0.25). This does not recover all score terms,
+  target choice in play or any subsequent autonomous action.
+- Private dd56f1e5 + ND changes: 238 runtime, 46 installed Museum
+  (including installed_museum_belltower_role_contact_admission),
+  235 default passed, overlapping. Same P316 CPU fixture from
+  movie-begin-gunplay, 16 ms, no transition skip: natural switch
+  42.704 s, ready i2728, W j144..159. At j240 ss-museum AA5BDE7A,
+  Flynn faction 8 ignored as a target, contacts 34F3CB71 and
+  39B0EDA8 both 3, no preferred target, third/fourth guard ignored.
+  No guards defeated in this test, no claim of live movie→cart
+  continuity or graphical confirmation.
+
+### P347–350 — Belltower instance overrides, direct sections and the first pair
+
+- Spawn record 77E19363 (+82970 in museum-courtyard-2-ingame10.pak)
+  uses the role C85D3D2F. Retail 1E34B0→1E33E8→15365C resolves its
+  +20 override 9D46A1CC using ai.bin pool 5BFCA00E, first table
+  +2DD0, while the role default +8E58/+50 is zero. This is not the
+  separate scheduled action. 1CF7A8 stores it at actor+6220;
+  1D09E8→1B1400 consumes that record. Isolated PPU execution with
+  supplied actor/registry dependencies passed +2DD0 to 23FD40;
+  absent/invalid overrides on this role yielded none.
+- Section B578F2B2 is not among the 48 registered looks. The
+  isolated F57C0 lookup with the original table and supplied resident
+  foreground record (+D270) returned 0C963B62, matching the section's
+  hierarchy bank; removing the resident entry returned zero. See
+  F6778 for the direct-section construction. The host previously
+  required a registered look and excluded this role. Restrict direct
+  resolution to supported, validated sections, never superseding
+  registered looks; still require the matching palette and live owner.
+- On the original run animation with the original Flynn rig, the
+  carried socket/child matrix check had max absolute error 6.26e-7
+  (one skin, three textured primitives). 238 runtime, 46 installed
+  Museum and 235 default unit tests passed, overlapping. Private P349
+  CPU fixture: same direct movie-begin-gunplay prefix as P346, then
+  L1 j241–288 only. At 43.664 s owner 77E19363 submitted section
+  B578F2B2 on leader 268; at 47.504 s CDE4B742 submitted the same
+  section on 276. This verifies submission, not pixels or autonomy.
+- Added installed_museum_belltower_first_pair, separately passed
+  with both script-unit exit orders. The registered first exit at
+  ss-museum +178EC/+178FC enters DFBD370C or D2FE11D5; Flynn changes
+  to faction 1 and combat knowledge, unbinds and prefers the other
+  actor. A further tick without its exit must not reach FBDE5664.
+  Both exits are supplied by the unit test, not playthrough proof.
+
+### P351–355 — Scripted climb between the belltower cover points
+
+- At ss-museum +17A6C/+17A7C/+17A8C, wait for Flynn's bind, move
+  to belltower-cover-2, then use cover near belltower-cover-1. Before
+  this change the first move from [-204.86519,9.006,54.840115] to
+  [-206.2081,10.02447,60.68877] had nav polygons (5,2) and (0,17)
+  but no connecting walk. The later cover order could then move
+  directly across the difference in elevation.
+- museum-courtyard-2-ingame10.pak +80910/+809E0: directed links
+  3754/D38835F0 and 3755/D7492847. ai.bin +132EC supplies class 4,
+  cost 0 and F54EF362 (run-jump-up-1m). Isolated BCAS20097 PPU
+  2AF374–2AF428 admitted the enabled link, but not class-excluded,
+  disabled, absent-entry, absent-exit or visited variants. 2AF584
+  gave 1.80633 with no bias. This is not proof of the original winning
+  path. On the host the linked distances were 9.844 and 11.156 m.
+- Accept that clip and class in the existing disconnected path only
+  for an actor with the verified anim-flynn bank and zero bias. Do
+  not replace a valid walk. The installed regression exercises both
+  enabled and masked actors/links and the anim-flynn.pak +1F29E8
+  alignment data. The 11 samples showed 0.342 and 0.120 m endpoint
+  discrepancies; no fixed position offset was added.
+- Private CPU VM from movie-begin-gunplay, audio mocked, 16 ms steps,
+  with supplied first-pair exits after live steps 320 and 340:
+  D38835F0 entered at 51.904 s and landed at 52.928 s at
+  [-207.74805,10.045569,56.06326]. The walk resumed and reached
+  [-206.21713,10.024637,60.664738] before a connected cover path
+  to [-208.35986,10,60.01598]. This proves the continuation after
+  the fixture, not autonomous progression or original timing.
+
+### P356–358 — Guard shuttles with waits on the return endpoint
+
+- Same package +84700/+84CA0, guards 3 and 4. Route E1259AE2
+  (+9389C) has AAF39867 delays [5,5] at +B4438; order 751390BC
+  (+942EC) has [4,0,0,3] at +B3A40. The script repeats E1259AE2
+  but changes the fourth guard from 71D28D0B to 751390BC. The
+  host rejected both column sets on account of the first delay;
+  this put the actors on the continuous fallback, with no waits.
+- Original 296610/1CDFC0 → 23D318 → 23B068 → 23D9F0/23D940.
+  Isolated PPU, supplied arrival and 1 s increments, with/without
+  nav ready: #3 from spawn visits 1(5),0(5),1(5); #4 from the
+  supplied previous order endpoint visits 2,1,0(4),1,2,3(3),2.
+  Parentheses are seconds at the knot. Equality still waits.
+  No script notices. Neither route waits at knot zero at spawn.
+- Allow a positive first wait only for the checked mode-2, two-
+  endpoint, no-message form; keep starts with messages, interior
+  waits in this form, and one-way variants out. Installed regression
+  installed_museum_belltower_reverse_waits uses both actors and
+  routes, verifies skill 31, the goals and stationary waits, and
+  rejects the one-way control. Private dd56f1e5 + ND changes:
+  238 runtime, 49 installed Museum and 235 default passed, overlapping.
+- In the same private CPU VM test (as above), with controller forward
+  at live j=144..159, L1 at j=241..288, j=0 at update 2728, samples
+  every 3 updates show #3 stationary j=549..861 and j=981..1293;
+  #4 stationary j=582..831 then j=948..1134. Both retain skill 31,
+  not the previous continuous-distance fallback. The partner still
+  takes D38835F0 and lands at 52.928 s. With additional **fixture**
+  exits after j=1500 and 1520, C53B7ABE first preferred #4, then
+  museum-belltower-cart became controllable at 67.984 s (step 4249),
+  still ready at step 5376. This checks the downstream script gate
+  after supplied exits, not a natural defeat of any of the four,
+  autonomous acquisition, or a new native Continue acceptance.
+
+### P359 — Reproduce both endpoint-delay probes
+
+- Use the matching owner-supplied files; the driver checks the two
+  data SHA-256 values and runs the original routines under QEMU:
+  `python3 tools/replay_nd_museum_patrol.py "$ELF" "$COURTYARD2" "$AI" --belltower`,
+  where COURTYARD2 is museum-courtyard-2-ingame10.pak and AI is ai.bin.
+  All four controls passed (5 / 5 and 9 / 9 ordered goals). #4's
+  supplied position is its measured handoff, not the exact +942BC
+  final knot, 4.6 cm away. Also reran existing --lower-orders (4 / 4,
+  6 / 7) and courtyard-1 --orders (3 / 3, 21 / 21, 19 / 19).
+
+### P360–P361 — Inspect both sides of the tower tutorial
+
+- In installed museum-courtyard-2-ingame10.pak, rs-hint-aim-shoot-1
+  (2912FC2B at +432F0) binds process 04B77242. ss-museum's
+  +14C9C responds to FD1C5374 (inside) by posting message 96AE1001
+  (overlay key A5E60736). +14CBC invokes script-funcs 35DF9F5C with
+  script masks 16 and 128; +14CCC waits 5 s. +14CEC despawns the
+  card. The actual 4 s message lifetime is distinct from this wait.
+- Installed script control, hints on and difficulty 2: pressing L1 or
+  R1 on tick 45 dismisses the overlay at once. Cross and neutral do
+  not. At tick 260 the card has expired, but the non-dismissed script
+  is still waiting; by tick 344 it has transitioned. This checks the
+  message contract, not glyph drawing or an assertion that the user's
+  setup has tutorials enabled.
+- rs-force-contact-1 (BD0C2909 at +4B7D0) is separate. Its **enter**
+  tag 1157C38C at +4BAB0 reaches the +4BAC8 lambda sending 856531F3
+  to 38F69A85. See ss-museum +1790C/+1791C/+1792C and following
+  calls. Its volume starts at y=9.707415, z=56.475716. A player at
+  y=9, z=55.2044 did not trigger this region. No artificial contact,
+  scripted defeat or relaxed entry threshold was added.
+
+### P362–P363 — First contact vs retained contact in the original executable
+
+- BCAS20097 577210..577238 passes 0 and 0.01 to 1180F0 for the
+  player. CameraManager 35C788..35C7DC uses 1185E8 with 0. In the
+  tested path, 114D60 checks the threshold, 115690 dispatches a new
+  contact, 1155CC a retained contact, 115500 departure. Previously
+  the host sent both enter **and** inside on the first update, then
+  discarded player contacts as soon as they left the exact volume.
+- Reproduce with `python3 tools/replay_nd_region_cache.py "$ELF" "$COURTYARD2"`.
+  Original 110CD0 prepares the six faces from +4B800. The isolated
+  PPU probe supplies a one-entry grid, level lifetime, allocator,
+  category and callback journals instead of full scene execution.
+  With x=-202, z=57, and successive y=[9,9.71,10,9.702,9.696,9.702,
+  9.71,9.72,9], the tag and event journals give player
+  `-EIIX-EIX` vs camera `-EIX--EIX` (enter/inside/exit/none).
+  Camera uses an assigned control category, not a claim this region
+  belongs to the camera. A point at 9.702 retains a player contact
+  only after prior entry. It cannot initiate one.
+- trigger::cache_event dispatches one event per update per region
+  to the tag and bound script. Stage::object_region_contact applies
+  the extra 0.01 m only to cached player occupancy. Direct queries,
+  particle checks and camera margins are unchanged. Swept quads
+  and relative ordering between different regions remain separate.
+
+### P364 — Paired CPU controller regression after the cache repair
+
+- Isolated dd56f1e5 plus the ND changes, 16 ms updates from
+  movie-begin-gunplay, no graphics backend, test audio. The real
+  movie-to-task state change occurs at 42.704 s. No overlay on
+  step 2729 (83613A82); on 2730 A06D20CB has A5E60736 alpha 17,
+  reaching 255. Input on step 2969 clears it (A3461A2A).
+  D38835F0 still runs 51.904 to 52.928 s, returning control.
+  The same P358 **supplied** four NPC exits hand over to
+  museum-belltower-cart at 67.984 s, still ready at step 5376.
+  This is not an autonomous encounter or a native Continue test.
+- Library tests 235 default / 238 runtime, 51 installed Museum tests
+  and 35 other installed tests passed (sets overlap). The additional
+  fixture driver and its injected exits are not in the shipping code.
+
+### P365–P369. Cart push rate versus Flynn's next controller
+
+* Followed ss-museum +1846C → +1847C → +1848C after the cart.
+  A matched CPU probe intending to observe the later unanswered prompt
+  first failed **before** that branch. The new region inside timing from
+  P363 exposes a final zero-speed write: ss-museum +1A5EC starts
+  E23F5A2B with option 1 from player-pushing-speed, +1A60C updates
+  that controller with selector 6 at 17.344 s. At 27.648 s +1847C
+  starts A2B5DAE1 (4.6 s) without option 1. On the pre-fix host,
+  the first clip was already gone at 25.904 s, but its object-level
+  rate survived. The new clip's elapsed time was still **0** at
+  47.984 s. This was not a failed asset resolution or a missing trigger.
+* BCAS20097 2DBD50 sends AF4A581F, default selector 6. NPC 1C8C4C
+  calls 7C1330 with D66388: 1B1040 describes slots 24–28, 7BFB78
+  selects the range, 1B63A8 → 2066F0 gets the live controller.
+  D68C48+0C → 2309E0 / 230848 picks script-info. The setter changes
+  only the rate at +4. 2DA900 initializes a request via 7C0FB8.
+  7C1FF8 → 230E40 → 7C4338 → 7C19B0 loads the replacement's +8
+  into that rate at 7C1AC0. The player receiver likewise calls 7C1330,
+  whereas 162544 → 2DC164 writes the SimpleActor's live node +7C.
+* Run `python3 tools/replay_nd_npc_set_speed.py EBOOT.elf` on the owner
+  copy. Isolated original NPC controller/accessors, synthetic live slots,
+  name/log calls stubbed and breakpoint after initialization, not a PS3
+  gameplay capture: selectors 0/2/6 gave [.5,1] → [.5,.25] → [0,0],
+  then a replacement primary without option 1 gave **[1,0]**.
+* Preserve time continuity on a live speed change but remove the
+  cross-request cache. Forward the native's selector. Apply request
+  option 1 to player/NPC tracks; do not generalize the SimpleActor phase
+  transfer to them. The host still represents only one script clip per
+  object, so concurrent accessory scheduling is not accepted here.
+* After the fix: 239 runtime, 236 default and 51 installed Museum
+  checks passed (overlap). The same P343 cart checkpoint CPU prefix
+  and input through 3859, followed by neutral input (not native
+  Continue, no video or actual sound): at j=1800 Flynn was at
+  (−214.0311,12.6711,63.8610), elapsed 2.096 / 4.6. At j=1957,
+  32.256 s, the controller finished at (−213.6955,14.9884,64.2380).
+  Bundle at 37.840 s, rope at 39.520 s, player grab at 48.160 s.
+  P343 trio bound at update 3738, j=3679. L1/right-stick filtering
+  and later release remained available. No supplied exit events.
+
+### P365, P369 · Unanswered branch: original checkpoint failure and retirement
+
+- ss-museum +184AC / +184BC notify the E8C20DF4 process. Its
+  +1E0EC..+1E16C path enables 57339916, holds the player in dyno
+  and waits for the paired performance. +1E0CC accepts 80618D78
+  only for the recorded actor. Responses at +1E1EC, +1E2CC and
+  +1E36C do not apply when that flag remains zero; the timeout
+  17EE2AC8 branch (+1E3BC..+1E46C) blocks 128, waits two seconds,
+  and calls `task-failed!()`. This should not complete the cart.
+- BCAS20097 D9AC9C → DDE838 → 13F388 sends 17EE2AC8 via 825F0.
+  The task manager's D84CE8+68 handler 7E9530 requests Fail
+  (709014). 7E78EC → D84988+0C / 7EB578 → 7E17B8 checks the
+  checkpoint. 7E53C8 → 7E5058 → 7E4E28 → 7E27A8 clears the
+  active task record except for a persistent 1000h flag. See
+  86020 / 576428 for further world and player reset paths.
+- `python3 tools/replay_nd_task_failure.py EBOOT.elf tasks.bin`
+  uses the owner's decoded data and executable. Probe the event
+  emission, handler, record eligibility and reset separately. Event
+  dispatch, scheduler and world side effects are not emulated. The
+  real task 66DF7F70 (+67E8, flags 108h, resume flags 42h) is
+  eligible and went 2 → 0, versus 2 → 2 for the supplied persistent
+  control. This is not a captured PS3 checkpoint restart.
+- P369, same CPU trajectory. No-response state 17EE2AC8 blocked
+  0100 then the same task reloaded at 84.160 s (i5260). The suspected
+  fast-path leak **did not occur in this trace**. The old streamed
+  plan had nine levels, the entry plan four, so the ordinary cold
+  path in change_task ran. i5264 had no player and 42 pending loads.
+  At i5319: actor back at (−202.4680,10.0000,61.8404), idle,
+  controls on, block 0, no grip, no script camera owner, original
+  waiting state 8E93AC28 with zero flag, no script error. Do not
+  change the resident-level optimization on this evidence. The last
+  cached view at that first re-entry sample was still the prior lens;
+  no presented frame was tested. Equal-level restarts, the success
+  branch and the next playable task remain unverified.
+
+### P370. Separate the tower success branch from reaching the next rope
+
+- Controlled CPU run only. Same 16 ms direct cart prefix as P369,
+  with a **supplied** Stage NPC exit at i3859 after checking owner
+  668F38FB and live 16E623E5. Not an ordinary player response, title
+  continuation, or proof that the natural encounter works.
+- ss-museum +1E0CC handles 80618D78. At i3860 73A10C22 became true,
+  i4095 (65.520 s) entered museum-belltower-climb with the old #5091
+  hold. At i4096 the prior filter cleared. At i4564 11DEA5BD had
+  finished and D293D912 was true. +184DC's request 2B5FA6F5 did
+  not resolve at 73.040 s. By i4566 Flynn was in 0F4F6FE5.
+- +184FC is a real wait on 7FD39F9A, **not** a wait on that clip.
+  museum-courtyard-2-ingame10.pak +445C0 rs-rope-post-igc-1,
+  +448A0 tag 1157C38C, +448C8 sets that boolean and sends AF0C6D9E
+  to the rafters process (+1ADCC). Its planes are centered around
+  (−213.25,22.88,58.68). The stationary grip at (−215.45,22.52,69.67)
+  is outside. No motion to this volume was supplied, so no bug in
+  the ensuing +1853C locator move or +1855C action is implied.
+
+### P371. An incompatible clip is not a substitute for a one-shot request
+
+- 2B5FA6F5 was indexed in anim-rescuer.pak +144D20, bank 597C8551,
+  hierarchy F29826CF, not in Flynn's AC559032 / 1D20D07E. The
+  installed ELF's 7C0620 → 2D3C88 → 2EAC18 → 2E95C8 first constrains
+  the bank, then verifies the hierarchy. With synthetic no-graph,
+  no-alias dictionaries keyed by the two installed pairs, the same
+  rescuer key returns status 1 for Flynn vs 0 for the matching rig.
+  7C4338 does not copy a failed request. This does not prove that a
+  live original graph/alias could not resolve it. No substitute clip.
+- Separate proven omission: 2DA900 options 11 and 12 set request
+  bits 29 and 28. 7C0620 sets byte +182 from ANIM flags, then gives
+  force-loop priority over force-once. 230A04 selects AP state
+  4FC83B90 vs C16536EE (loop vs once) or EFBD0734 vs 75354064
+  without AP. Run the isolated original lookup/selector with
+  `python3 tools/replay_nd_npc_loop.py EBOOT.elf`. No live playback.
+- ss-museum +1A4DC/+1A52C/+1A53C send 12=FFFF for 31129A60 and
+  6734F2E0. Both have loop bit 1 in anim-museum-to-vista.pak
+  (+36A528/+36A5E8; 2.2/4.0 s). The host formerly wrapped both.
+  ss.rs now keeps option 12 and adapter::ScriptAnimation applies
+  it when loading an NPC request. Non-NPC paths stay unchanged.
+  The installed test checks both actual clips and terminal samples.
+  The selector is an isolated control, not live pose verification.
+  P371 isolated Cargo: runtime 240, installed Museum 52, default 237
+  passed (overlapping). No native window or campaign rerun.
+
+### P372–373. Forced upward transfer is a distinct query, not an extended reach
+
+- On the **supplied-exit** branch above, ss-museum +1E47C enters +824;
+  that helper releases the filter, changes task and requests
+  player-force-dyno-jump-up. DBE2C8 → F504E0 (F503FC + 228 decimal);
+  670B1C → 15F480/15ECB0 grants the override through +9 game ticks at
+  300 Hz, not nine input updates. 59F7F0:5A0AB8 selects 58E1F0 rather
+  than 597890, and 5A0C7C suppresses 58E038. This is query routing,
+  not evidence of an automatic jump.
+- The isolated PPU probe now accepts --source forced-tower, forced-side
+  or forced-top-live. Pass the ELF, respective tower or first courtyard
+  placement PAK and player-traversal-settings.bin, omitting the gate.
+  One static ledge action: D74738+2C → 598E40 resolves the supplied hand
+  at F40730. 5074B8 → 58E1F0 → 506E98 uses world up and the unextended
+  DC59D8D3 reach (2.3 m). Tower feature 582 (session 5091) filters four
+  nearby entries to zero before sweep. The old host fallback returned
+  feature 269 beyond reach. With empty sweep answers, courtyard 23→1721
+  and 27→30 return the same hands as the new Rust controls (<0.03 mm).
+  Ordinary gate, side, top, top-live still pass the isolated original probe.
+- ss_player.rs now forwards that setting to the Stage game clock. For
+  a plain static braced source without conflicting overrides, adapter.rs
+  uses the vertical query and 60° cone, with no longer stick retry.
+  Installed controls test isolated feature sets, not the entire loaded
+  world; secondary projected filters, other grips, actual input timing
+  and onward progress are not verified. Isolated Cargo: runtime 241,
+  installed Museum 53, default 238 passed (overlap). No GPU run.
+
+### P374–P376. Fresh hanging checkpoints, not a running grip handoff
+
+- Reproduced before editing. CPU-only direct museum-belltower-climb
+  startup, 16 ms, 300 neutral updates after first ready. Original title
+  menu, storage I/O, graphics and audio presentation not tested.
+  No substituted input, NPC event or start pose. At update 59 the
+  checkpoint marker was (-215.51120, 23.50434, 68.99155), ground
+  below 15.00143. The former unconditional 30 cm lookup missed;
+  player idle without a grip throughout. This differs from the live
+  cart→climb handoff in P370, where a pre-existing grip survives.
+- BCAS20097 7E98F8 → 7EBC30 → 579578 post-spawn dispatch at
+  579790: continue flags +68h bit 3 issues 791956B2, payload kind
+  3, alternate locator SID +0Ch or player SID +4. tasks.bin+67E8
+  (cart) has 42h and did not issue the request. +6BC4 (climb) has
+  4Ah and sent FB8007C0. +B480 (gompa-tower-climb-tower-1) sent
+  E96442BE, not player 86091588. Slot +8 is not an extra ally.
+- Isolated original fixture:
+  `python3 tools/replay_nd_continue_grip.py EBOOT.elf tasks.bin museum-courtyard-2-ingame10.pak museum-belltower-ingame10.pak`.
+  Supplies player handle, event relay, locator services, allocator and
+  one linear feature group, not an entire game or moving prop. At
+  5B53EC → 5B7334 → 50C4A8 → 6C415C → 4FC568, locator +83710,
+  no facing filter, radius 0.5. Of 1143 tower features at +2ADB8,
+  one hit: 584. Distance 0.447437 m. 50C748 hand target
+  (-215.95700, 23.467558, 69.001984). 4F6924 → 4F6848 uses
+  B125B0 (1,0,1,1) for horizontal projection, then interpolates
+  XYZ. A full 3D fraction missed the hand by 0.46 mm on this slope.
+- task.rs separates the locator from the player and party; adapter.rs
+  now uses the request, the handhold mask 0x24, per-group query
+  eligibility, strict radius and 509B90 free-end inset on fresh spawn.
+  Installed Rust control agrees within 0.03 mm. Isolated library tests
+  runtime 242, installed Museum 54, default 239 passed (overlap).
+- P376: same direct cold startup produced ledge-grab and session
+  edge 5093 at update 59. At 60 the root settled at
+  (-215.4571, 22.0375, 68.9903). Grip and hand target stayed within
+  the fixture limits through 359 (4.8 seconds), controls available,
+  no script error. No claim about hand skinning, continuous cart
+  gameplay, advancement to the rafters or other chapters' cold boots.
+
+### P377–385. Belltower handle chain and lower catch: diagnostic, not rafters acceptance
+
+- Independent installed CPU fixture: direct cold museum-belltower-climb,
+  16 ms, no position changes, injected events, graphics or audio. On the
+  P376 source, pulse Cross for one update at 341, 435, 523 and 615
+  with left axes (0.973045,0.230616), (0.968215,0.250120),
+  (0.378399,0.925642), (0.618481,0.785799). Otherwise idle between
+  jumps. Braced grip 584 → 586 → 588 → 590 → 593 (session offset
+  +4509). Neutral Cross at 709 gets the high beam 271 (ΔY 2.2931 m);
+  settled at 793. Hold the projected direction to its far endpoint
+  from 794. Circle at 1682, steering toward XZ (-215.25,56.75)
+  while Y > 22.8. Player enters rs-rope-post-igc-1 at 1700; Flynn
+  Y 15.00 → 22.723 by 2100. Catch 132 at 1731, then stable
+  ledge-grab, root (-215.3239,21.5907,57.5110) through 2104.
+- P382: isolated original E1BE0 → 57A9AC → 5074B8 → 597890
+  with these stick samples, feature group size 1143, supplied camera
+  without roll/compensation, both responses on +6624 virtual +3C.
+  Before obstruction, 506AF4..506B34 order [586,584],
+  [590,588,586], [590], [593,590], [271]. The second list does
+  NOT prove 588 as original first choice. No console frame trace.
+- P383–385: two foreground feature sets and *both* paired background
+  collision packages matter here. For host fall update 1730 supplied
+  to original 5C0368 defaults → 5C2270 → 6C415C → 4FC568 → 5C1C58,
+  four broad hits; 132 alone reaches 4F6BD8. At 6C5258 returns
+  4F6AC8 and 5C2184 (radii 0.15/0.2 m), feeding the measured
+  host static t=0.7864034 and miss still selects 132, hand target
+  (-215.82387,23.02080,57.51098). Original live settings, moving
+  bodies and console contacts unmeasured. This is not evidence to
+  arbitrarily disable the small 0.0167 m ledge.
+- 132 has no links. Both directions, both stances: original
+  5A5A78 returns no neighbour, as do hosted linked and proximity
+  selectors on the supplied edge. The near end of 285 is separated
+  by ~0.57 m and a quarter turn; reaching the lower catch is not
+  proof of traversal to 285, rs-drake-on-rafters-1 or ladder.
+
+### P386–394. Static ledge drop: follow the airborne controller, not the outgoing shimmy
+
+- P386 negative: #132 is not a valid shortcut to #131 in the
+  supplied vault case. The 509B90-inset point has Z 57.427685,
+  not the nearby endpoint at 57.51098. With measured static
+  forward/reverse fractions 0.19397454 / 0.07993365 and a down
+  miss, isolated 59F398 → 5A2848 → 6F2D24 → 6F2A78 → 700EC0
+  rejected this. Replacing the hits with misses is not evidence.
+- P387–388: at beam #271 s=6.6526613 (hand Z=57.347332),
+  59F7F0 Circle → 5A2064 → 5430A4 clears all velocity, even for
+  supplied (1,-2,3). No sideways carry from fading shimmy. With
+  the ordinary-release branch and level DB supplied, 5A2FE0
+  → 506E98 → 5074B8 returned no immediate receiver, with either
+  neutral or right stick. At Z=62.2 the same query returned #593.
+  This is not a claim that *all* releases are free falls.
+- P389–392: fall owner 80D3CABD (D74F08) → 5BF260 → 5BE6C0
+  → 5BE9A0: actor+576 velocity Y loses 10 × dt before 5464D4
+  → 5462C8 → 544E18. With identical supplied contacts and the
+  moving projection flag off, changing only Move → Fall switches
+  the signed start X correction from +0.22223 m to zero. A moving
+  ball contact still matters: 5456DC..5457E0 preserves remaining
+  distance on the tangent even for a steep positive normal, plus
+  1 mm normal separation. Repro: tools/replay_nd_player_body.py
+  with local EBOOT.elf; both signed controls plus normals with
+  Y=0.35849 and 0.89. 545C38's initially airborne standing query
+  and its -0.25 retry were negative across the supplied contact
+  window, on both trajectories; the retry is not another move.
+- When vertical velocity is below -2, 5BFFB4 loads actor+0x19E4
+  (57CFC4; **not** +0x1904) → 5C23F8 → 5C2270 → 6C415C →
+  4FC568 → 5C1C58. Use the lower receivers admissible for both
+  release-ceiling signs, their horizontal facing/distance, outside
+  height and clearance sweeps, and closest horizontal projection.
+  This is the static voluntary hang-release subset only; no changes
+  to moving grip owners, forced drops, bar flight, ordinary jump
+  or Move's grounded projection. Level and mixed-body fallbacks
+  outside it do not claim parity.
+- P393: same P381 CPU cold checkpoint, action buttons, 16 ms
+  and feedback steering. Recorded axes match through 1682; after
+  release the feedback samples differ as the root changes. Starting
+  at (-215.50000,24.81977,57.39308), after 46 fall steps at 1727
+  the host matches isolated original motion with the installed
+  static contact replies: (-215.30685,22.22064,57.63223). No grab
+  one update before; #285 (session 4794) on 1728, ledge-grab at
+  1852, stable through 2104. With the old 46 mm X bias supplied,
+  the same solver instead reaches (-215.32048,22.24990,57.61771)
+  and takes #132. No arbitrary disabling of #132 or #285 hint.
+- P394: adapter::tests::installed_museum_belltower_fall_uses_swept_lower_catch
+  checks both histories on the four installed DB/collision packages
+  and the P381 point. CPU-only clean dd56f1e5 plus ND changes:
+  runtime 242, installed Museum 55, default 239 passed (overlap).
+  This is not a console playthrough, live PS3 collision timing,
+  title/Continue, native presentation or acceptance of the rafters.
+
+### P395–401. Static unflagged pull-up is local to the held point
+
+- P395–396: checkpoint `museum-belltower-climb`, at #285 s=.11811882
+  (session 4794), first rightward screen-axis input at update 2111
+  [0.9986849,−0.0512690] instead requested ledge-climb-up, then
+  climb-onto-1-75m^run 2193, run 2217. The legacy test accepted
+  standing collision at this X and a *different* reachable edge,
+  even though #285 flags 8004 has no previous link and its only
+  exit #286 flags 8016 lies 3.61 m farther along. The dip in the
+  camera-relative and orbit input agreement is separate.
+- P397: feed all 1,143 FEATURE_DB_2 records from the installed
+  museum-belltower-ingame10.pak +2ADB8 to isolated BCAS20097
+  587D08. Supply host static collision fractions/normals/material
+  flags from the four P394 packages in place of the world backend.
+  6C3478 unavailable: 6C5F50 ±.25 m sweeps both miss from the
+  free end. At s=3.64 the positive hit t=.859278 projects to
+  #286 at X=−211.54979, then 6C5CD0 passes. Queue-ready control:
+  587B1C → 6C653C produces center and ±.25 m APs with six
+  requests. Supply their hits before job dispatch and present job
+  ready to 6C56B0: free end again fails, s=3.64 succeeds with
+  #286 at X=−211.53497. Both accept the #286 center s=.4749.
+  This is isolated original decision logic with supplied contacts
+  and service state, not proof of console contacts, job scheduling
+  or a universal choice of branch.
+- Both paths submit to 59AA48. An in-segment projection returns
+  this feature, not a neighbor. Leaving it requires the selected
+  +38/+3A link via 5072E4. The synchronous offset is
+  .20+.25×(1−t) m, queued at most .25 m. P398 adds the necessary
+  .45 m reach bound before the existing chain test for static
+  unflagged grips only. No moving owners or standing-source
+  changes. This is not yet the complete near-seam probe solver.
+  Runtime 243 / installed Museum 55 / default 240 passed, including
+  the installed lower catch and a two-direction free-end control.
+- P399: CPU cold checkpoint, 16 ms. All 933 recorded nonneutral
+  samples through 2104 identical to P381 at the original seven
+  decimals. Same input 2111 now ledge-shimmy-right, #286 at 2657,
+  inward command at 2745 from s=.49089834, ledge-climb-up →
+  ledge-climb-up-2 → climb-onto-1-75m^idle 2852. P401 both
+  original paths on this precise AP accept X=−211.204468.
+  The diagnostic's NO-STAND at 2935 was an early observation
+  limit: proto.pak +7CFA10 AF3F98CD ledge-grab-knee^idle has
+  21 frames at 10 Hz, not the four frames of A037599E ^run.
+- P400: repeat once with the actual launcher's InputTrack parsing
+  `tests/data/museum-belltower-lower-catch.json` (logical port 1,
+  updates 0–2983 inclusive at 16 ms, checkpoint above; 1365 events,
+  neutral from 2746, no debug commands). All 175 sampled state
+  records through the previous stop, including the reported player
+  and companion coordinates, match. Idle, controllable, no grip at
+  2983 (−211.17867,22.93800,56.76209). Follow-up stick steering
+  to beam X=−208.0 then toward +Z: axis at 3106 then inside
+  rs-drake-on-rafters-1 at 3253 (−207.88347,22.63424,60.12535).
+  Installed museum-courtyard-2-ingame10 +44940/+44C70 set
+  2DA9B307 on ADCFFE3D. Runtime went from ss-museum +1857C
+  wait-boolean to +1858C wait-animate 34FA6F4C. Flynn Z=69.692
+  at 2983 and 63.391 at 3500; still moving, not yet proof of
+  completion, ladder arrival or tower exit. Native graphics, saves
+  and title/Continue are out of this CPU-only cold-checkpoint test.
+
+### P402–403. First belltower post and the gap across the rafters
+
+- Static route: the beam at X=−208 is not open in +Z. Ground-only
+  projections obscure a vertical solid near Z=60.6..61.2. Small
+  horizontal sphere queries on installed level collision still hit it
+  at heights 22.75, 23.55, 24.35 and 24.85. The west-side lip
+  #5297 → #5298 → #5321 → #5322 → #5317 → #5318 links through
+  the post, with hanging but not standing on the intermediate spans.
+  Apply the same Circle and ledge traversal contracts audited above
+  (62C300 → 62AB18 / 62BBF8; 5A5F14). This is one supported
+  route, not proof the game forces that exact side or approach.
+- Separate, prospective original-program check for the next crossing:
+  standing at (−207.965,22.63424,62.905), +X heading and facing,
+  53 supplied tower features within 7 m, each projected by 4F6924.
+  The isolated 6F0D70 scan rejects Vault and the higher-priority
+  ground ledge actions. It chooses F6EA30 (D80BA8 +8, 6C86C8 →
+  6C84E8 → 6FEB08); +97=1, +260=0, +272=(−202.52840,22.63396,
+  62.905), the second rafter #770 (#5279). Static host sphere
+  contacts supplied; no claim of original broad phase or subsequent
+  6FF790 receiver outcome. The host's BasicJump plus ordinary
+  airborne catch test is not a port of all directed receivers.
+- CPU-only, same checkpoint/rate as P400. Replay P400 controller
+  data including the beam approach with InputTrack, neutral through
+  3514. All 210 status rows match. Move toward −X until the facing
+  lip is offered. Circle at 3526: run-ledge-hang-drop on #5297,
+  ledge-grab at 3607. Screen-relative shimmy starts at 3618,
+  through #5298 at 3626, #5321 at 3689, #5322 at 3831, #5317
+  at 3832 and #5318 at 3833. The first observation cap (3881)
+  was while still traversing #5318, not a failure.
+- Extend just the observation horizon, not the policy. All 238
+  previous rows match. +X pull-up from #5318 after update 4026,
+  back on the beam at 4266; Flynn reaches pos-belltower-rafters-1
+  (−205.611,22.570,55.694) by 4180. +X Cross at 4292 gives
+  run-jump-long → jump-long (4306) → fall-grab-edge (4359) →
+  ledge-grab (4483), on #5279. Pull up to idle on the second
+  beam at 4723. No checkpoint changes between the landings.
+
+### P404–405. Second rafter, partner crossing, and sloped west lip
+
+- Re-check both actual launch points against the isolated original
+  selector, using the measured pre-press yaw rather than facing the
+  input. At (−208.11609,22.60339,62.97522), yaw 1.5637362,
+  52 local candidates: F6EA30 → (−202.52840,22.63396,62.97522),
+  #770. At (−202.14354,22.63396,62.99637), yaw 1.5707963, 63
+  local candidates: same action → (−197.18600,22.55601,62.99637),
+  #756. Same original entry points and test limitations as P402.
+- Replay the first crossing with the launcher's input parser. All
+  293 observed rows match P403. Second Cross at 4749. Enter
+  rs-drake-at-ladder-1 at 4809 **in flight**, not standing:
+  (−197.73877,21.98505,62.94571). museum-courtyard-2-ingame10
+  +44CA0/+44FD0 → D2E05638 releases ss-museum +185CC; +185DC
+  clears look-at, +185EC plays Flynn 5DC3309B (7.50 s) starting
+  at 76.944 s. By 5680 he is at (−194.673,26.342,55.597),
+  near pos-post-rafter-traversal-1. Player catches #5265 at 4818,
+  reaches ledge-grab at 4942. Immediate inward stick does not
+  climb. A successful partner trigger is not a player traversal.
+- Despite the trigger name, no EdgeLadder bit in the 1,143 tower
+  records. Installed #4692..4698 describe an inclined stair edge,
+  X=−196.64 from Y=22.68 at Z=64.36 to Y=26.08 at Z=57.55.
+  At #756 s=.34252426, replaying 587D08 with the same static
+  contacts as P397 gives **different** results by path. 6C5CD0's
+  forward sweep hits stairs PAT 0x100E (t=.8286118, no supplied
+  moving owner); synchronous path rejects. Queue ready 6C56B0
+  explicitly treats PAT bit 12 separately for both requests and
+  accepts the center. This does not establish which branch ran on
+  console. At linked #757 s=.77775, Z=64.79994, both accept; use
+  that ground-level end for the next climb rather than changing
+  the clearance check. No gameplay change for these probes.
+
+### P406. Belltower climb through second-tower sighting
+
+- Original route boundary: museum-courtyard-2-ingame10 +45000,
+  +45330 (exit/F1561E46), then +47500, rs-second-tower-sighting-igc-1.
+  ss-museum A33DA66E +1B47C..+1B4AC enables the authored camera,
+  waits on the player clip C89A9AC4, fades and completes the climb.
+  In anim-museum-to-vista.pak +36A768 this is 73 samples at 10 Hz.
+  Distinguish +1B4FC (Flynn idle) and +1B51C (BF5588D3 event):
+  the latter reaches Flynn's controller +1868C using 0DCA8A08.
+  That clip at +36A828 is a **single** sample. Logging 0.00 s there
+  by itself is not evidence the movement was skipped.
+- Continue the P404 input through 4942 (307/307 prior records
+  matched). Instead of pulling directly into the sloping obstacle,
+  shimmy to #5266 at 5134 and pull up at 5243. Idle at 5481,
+  (−196.82095,22.55252,64.83172). Walk onto the stair axis and
+  up the slope: (−195.25499,26.31541,56.30799) at 5798. Exit
+  at 5918; enter second-tower sighting at 6048. No input from
+  6049. Runtime plays spotting-tower-drake-2 from 96.784 s for
+  7.20 s; spotting-tower-flynn-2 at 102.816 s. At 104.000 s
+  the task becomes museum-courtyard-2-rooftops with player idle,
+  no grip, control enabled at (−182.83525,25.02032,56.55359).
+  This is the end of one cold belltower checkpoint, not completion
+  of the rooftop task or of Chapter 2.
+
+### P407. Frozen controller replay, including post-sighting movement
+
+- On dd56f1e5 plus the ND-only local delta, independently restart
+  museum-belltower-climb and consume the two JSON arrays via
+  crysirror-launch's InputTrack parser. Join in order, **no tick
+  offset**: tests/data/museum-belltower-lower-catch.json then
+  tests/data/museum-belltower-rafters-suffix.json. 1,365 + 1,462
+  entries, logical port 1 only. Suffix SHA-256
+  4040b2c111217ed9819d01516a156579e0fe90696adff7da6b440bd3ba49dd61.
+  Run updates 0..6600 inclusive, 16 ms per step. No feedback
+  steering, debug events, state injection, or task jumps during
+  this verification. The entire suffix uses just three button
+  edges (Circle 3526, Cross 4292, Cross 4749) plus the left stick.
+- Isolated CPU VM: all six specific edge/animation assertions and
+  four region assertions passed. 404/404 sampled status records
+  through update 6500 matched P406, including animation state,
+  grip, control, script state and reported player/Flynn positions.
+  Camera 034FF537 releases at 104.000 s and the task changes.
+  Left-stick forward .47 for updates 6510..6524 elicits idle-run-f,
+  then run-idle on release. At 6600 player X has advanced 1.11040 m
+  including deceleration (−181.72485,25.00000,56.54606), controls
+  on; Flynn moved to (−185.49007,25.00522,66.05502). No script
+  error observed. No native presentation, audio or persistent
+  storage is exercised. Do not extrapolate to a New Game or
+  previous-task Continue run.
+- Next boundary, **static only**: installed museum-courtyard-2
+  +43BD0/+43EB0 rgn-save-igc-1, script 0895505A. ss-museum
+  +14FFC/+1500C..+1508C includes the shot at ap-flynn-saves-drake-1,
+  both partner clips, the gutter and npc-courtyard-18. Original
+  anim-museum-to-vista +369F28/+369FE8: 66D51E15/95E78726,
+  462 samples each at 30 Hz. +36A0A8/+36A168: ED814CC3/1D5894FC,
+  155 samples each at 10 Hz. +151CC/+151DC signals the rooftops
+  companion controller before +151EC completes the rooftop task.
+  Neither those callbacks nor the playable approach to them
+  are established by the climb replay.
+
+### P408–P410. The first parapet after the tower (ordinary controls, CPU)
+
+* The approach precedes the partner save. BCAS20097 ss-museum
+  +186AC..187BC moves the companion through pos-c2-catwalk-exit-1
+  (−185.49, 25.005, 66.055), D2FA34CC, pos-eave-pre-shimmy-1,
+  E290FD90 and ap-roof-jump-2, then waits on 0A3D5684 before
+  645C3C33 and pos-save-start-1. These are **not** player warps.
+* Append tests/data/museum-belltower-outer-lip-suffix.json (544 events,
+  SHA-256 1e73e21673a3c7bbb7c840f19555e88d748d892711beaea6e3df038ea0f616ff)
+  to P407 without shifting ticks. Use the same cold belltower entry,
+  16 ms, ticks 0..7180 inclusive. At 6935 run-idle, root
+  (−185.61115,24.999998,66.037), yaw −1.7181149, aim +Z. Cross at
+  6936 originally produced run-jump-long, blocked at Z 67.05118.
+* Isolated 6F0D70 with 19 nearby museum-courtyard-2-ingame10 features
+  (4F6924), ground actor, no external veto, static host cast replies.
+  701110 (D836F8) selected F75750. 702C98/702D00/702D88 missed
+  (474/474/282). 6C3CA0 miss −1, flags 8014 and 70307C/7030C8
+  take 703124..7031C0: mode +160=1, +164=2305, +48/+192 APs at
+  Z 67.38378 / 67.86840, Y 26. 6FFBB0 sends 235901C2. This is an
+  original selector result with supplied collision, not PS3 footage.
+* player/vault.rs pair discarded this final miss. Preserve both APs
+  and use the existing vault^edge finish for supported normal-width,
+  static, braced hangable faces only. No new wide/ladder/unbraced
+  branch. Installed test installed_museum_ground_vault_over_void
+  checks both directions, exact receiver and 27 exit updates.
+  243 runtime-feature library tests and 56 installed Museum tests passed.
+* Same fixed replay: all 434 sampled ENTRY rows before 6936 identical;
+  idle^vault 6936, vault^edge 6961, ledge-grab 6988 on slot 2305.
+  At 7160 the player is still attached and F50548 = F0C8FC37, i.e.
+  the +48EF0 jump-spawner region activated. All ten P407 edge/region
+  checks passed. The temporary harness incorrectly asserted slot
+  4267 (offline merged index); that assertion failed. Checking the
+  unchanged raw 6988/7160 grip records against the original local
+  slot **2305** passes. No jump across the gap, rescue or next-task
+  acceptance implied. CPU only, no presentation or audio checks.
+
+### P411–P416. Rear knee transfer from the outer parapet; dome remains open
+
+* P411 installed BCAS20097 isolated ELF probe, **not** a recording
+  or live retail actor. Supplied T7180 braced hang, view, +Z intent,
+  current settings, 37 local feature rows, active actor/channel
+  responses and host static casts; unrelated external vetoes off.
+  59F398 → 6EF8E4 → 6EF5A8 → 6F0A78 admits both rear candidates.
+  59F7F0 / 5A2B84 → 6F2D68 → 6F2A78 → 6F0D70 chooses group 1
+  (F71400, D82058+8 → 6E5578), not the group 4 reverse vault.
+  +384 points to local #991; +396 = (-185.12581,22.789358,73.79384).
+  This is **not** the +7BA70 jump-spawner point. Host Hang only had
+  a nearby vertical/lateral search and the vault in this case.
+* 6E4790 → 6E2504 range test from actor, 6EFFA0 / 6C5CD0, 4F6BD8
+  clearance ≥.70 and 6E0500 sweeps from 58CCB8. 6DB8AC → 6DC784
+  requests C39F861F / .20. 6E0C98 → 6E09B0 tests pre-tick phase
+  strictly above .9, then 6E02F4 → 6E0024 → 6DB514 requests
+  F670051B with zero fade. 6F1DF8 + installed proto.pak +7D4E50
+  ledge-land-knee-contact (AP Y=-.24444444, Z=.9921844) yield
+  (-185.12581,23.033802,72.801651). 6DFA84 → 6F2064 → 6F39DC
+  duration .85805261 s. 6F06AC clamps the vertical time only and
+  6DB470 → 54317C applies the step before 6DB060 switches to
+  89FEB41E / .20. Relative Y,Z at ticks 5,90,257,258 are locked
+  in installed_arc_clock_and_horizontal_overrun. 6DB2C0 releases
+  via 6EE594(1) above phase .9. anim-player +B23E8, +ADC3C/60,
+  +ADED4 and +AE208 supply flight and exit edges.
+* Scoped host change: short_climb::rear_knee + player/knee.rs,
+  only an unambiguous parallel lower static lip behind an enabled,
+  braced grip in the audited jump-spawner setting. Other sectors,
+  competing receiver score, moving surfaces, full controller/input
+  parity, D497E8BA near-contact request, live turn and blended
+  limb alignment are unverified. P414 found ordinary Hang release
+  also primed gravity after absolute movement, dropping .002508 m
+  per submitted pose at 16 ms. P415 prevents that on this owner only.
+* CPU, isolated dd56f1e5 plus local ND delta. Append the two pad
+  entries in tests/data/museum-belltower-knee-suffix.json (SHA-256
+  8ab061e407b558f26d74a9179aecdf488f74dd4249ef0e6f4cb1f67c5548f82d)
+  to P410, same start and 16 ms tick, through 7390. Reusing 6936
+  axes at 7181 was a negative control: Hang's input orbit changed
+  to 6.2592783, world direction (-.983,-.182), vault back onto
+  the departure side. The suffix maps +Z at 7181, releases at 7182.
+  P416 reproduces all 453 logged state rows through 7180, including
+  ten P407 checks. 7193 launch, 7210 second flight, 7229 active
+  E290FD90 on Flynn (rs-drake-on-eave-1 +45D50 sets DBBF8E2D),
+  7247 knee-grab Y=23.033802, 7293 knee-grab-idle; by 7390 idle,
+  unheld and controlled at (-185.14272,22.900688,74.16847).
+  244 nonignored runtime-feature lib + 57 installed Museum tests
+  passed, including installed_museum_rear_knee. No GPU or full-game claim.
+* The **extended** P416 diagnostic failed the next milestone. Ordinary
+  pad reached the dome approach at 7523. At 7672 the actor was still
+  running against the wall at (-180.30963,22.880337,73.357735).
+  museum-courtyard-2-ingame10 +9371C has spline E9FBDFB3, +B3730
+  type EDF79E36, 11 points from +B1EA0; 6A9668 calls 3ADE0 for
+  this exact type. Host lacks the wall-shimmy states. Still to verify:
+  activation, pose and exit, rs-drake-at-end-of-dome-1 +495E0 →
+  0A3D5684 for Flynn +1879C, gutter jump, rescue and next task.
+
+### P417–P423. Open wall walks on the second courtyard dome
+* The P416 stop was not evidence for a wider walkable floor. The retail
+  D7FF98 handler registered by 57D2C4 queries active wall-shimmy splines.
+  museum-courtyard-2-ingame10.pak +9371C / +B3730 supplies E9FBDFB3,
+  type 25666A68:4:EDF79E36; eleven keys at +B1EA0 and distance tables
+  at +A8A30 / +B39D0. The host did not select this controller at all.
+* PPU 6A9B20 → 6A9668 → 3ADE0 (nearby chord strictly inside .75 m),
+  2A71E4 / 340C0 → 35DB8 (four tangent refinements), 37224 (arc)
+  and 6A981C (horizontal intent dot >.4); 6A7C8C → 501CC8 uses
+  opposing radius-.1 casts to determine the AP frame, then 6A81D4
+  chooses the shoulder. 6A9188 requests idle or side walk; 6A8734
+  and 6A84EC update the action point in the tangent frame via
+  35A20 / 6A7F14. 6A8B28 checks both proximity and outward direction.
+  Do not read the request hashes as the IDs of the resulting states.
+* Isolated EBOOT CPU calls used relocated retail spline data, controlled
+  actor and manager inputs and substituted host contact hits. The
+  counterpart in player/wall_shimmy.rs is restricted to static open
+  unparented paths without point overrides or special options, driven
+  by the authored ledge-walk clips plus their mirrors. The installed
+  fixture checks projections on both sides, reverse-intent rejection,
+  AP advances, directional exit and live clip graph with real collision.
+  Not a live PS3 input trace. Remain unverified: the complete action
+  priority graph, interrupted/sign-changing blends, transformed paths,
+  moving APs and full skeletal alignment.
+* Direct forward from P416 immediately catches the left shoulder.
+  The same direction toward the next launch after its exit can lead
+  to another attachment, also accepted by the isolated original handler.
+  No retry cooldown or forced side added. The second route rounds the
+  near shoulder first, then supplies inward intent. At its T7567 input
+  the original did not select; T7568 selected 011E0E0C, arc 1.28230 m.
+  In the six 1 m rightward AP control at .84752655 m the original
+  returned (-175.49268,22.87860,70.25903).
+
+### P424–P427. Belltower to the gutter rescue and next rooftop handoff
+* P424 exposed a second integration: the T7568 approach has an old
+  air_top. On attachment the D7FFC8 +8 callback 6A7B1C → 4FDCF0
+  (+4 clear) resolves the AP root directly via 54660C. The host sampled
+  that root but still considered the player in flight, taking another
+  9.8 × .016² m out of Y and creating air_top again. P426 excludes
+  the absolute pose owner from that second step. No floor expansion,
+  guessed support, teleports, per-level branches or trigger overrides.
+* Retail ss-museum +1879C waits for 0A3D5684 from the end-of-dome
+  region (+492B0, +495E0), then +187AC/+187BC dispatch 645C3C33 and
+  move Flynn to pos-save-start-1. rs-set-player-jump-spawner-2
+  (+4A4B0) names pos-player-jump-gutter-1 (+7C5B0); rgn-save-igc-1
+  (+43BD0) covers X -162.474..-161.396, entity C013A7CD +43EB0.
+  0895505A +14FBC..+1508C gates the two performers at
+  ap-flynn-saves-drake-1, camera, gutter, and npc-courtyard-18.
+  +151BC..+151EC settle the gutter, send 3A2575CD / AC185866 to
+  ss-rooftops-flynn-controller-1, then complete courtyard-2-rooftops.
+  The task swap does not mean that the next quest is already complete.
+* CPU P427, same 16 ms fixed controller from museum-belltower-climb
+  (not a direct launch into the roof task). Concatenate the P407
+  lower-catch + rafters-suffix files and outer-lip-suffix, knee-suffix,
+  wall-shimmy-suffix, all named museum-belltower-*.json, in that order.
+  Keep the absolute ticks unchanged and run through 9730. The last
+  suffix has 1270 rows spanning 7391..8709, SHA-256
+  29e66e70f0347a0ef49d877cd4e9e501b1f2693e1e819a31287ff62877c0bdbc.
+  P424/P425 used measured control directions to obtain that suffix;
+  P427 reads only the frozen pad data and clock.
+* All ten earlier route witnesses hold. Courtyard-2-rooftops T6500;
+  T7569 right entry, T7619 idle, T7620 move, T8235 Flynn starts
+  645C3C33, T8453 exit, T8503 idle (-171.37859,23.005733,74.65346).
+  No residual air_top / fall while attached. T8655 jump setting D7874904,
+  T8656 Cross, T8707 X -162.53812 just short of the rescue volume.
+  At T8708 all four installed tracks resolve successfully together:
+  anim-museum-to-vista.pak +369F28/+369FE8 for 66D51E15/95E78726
+  (15.366668 s), +36A0A8/+36A168 for ED814CC3/1D5894FC (15.400001 s).
+  T9669 (154.704 s) museum-courtyard-1-rooftops, normal player control,
+  T9670 receiver in 3A2575CD; T9730 idle at (-157.92862,22.41901,
+  75.097115). The same milestones held before the gravity correction
+  in P425; T8503 Y there was 23.003225 with a spurious air_top.
+* CPU verification uses a temporary host with synthetic audio readiness
+  and model registration. No claim about PS3 visuals, real audio, the
+  whole chapter or the next rope throw / vista route.
+* In the isolated dd56f1e5 + ND delta, 244 runtime-feature default
+  tests and 58 installed Museum tests passed, including installed_museum_wall_shimmy.
+
+### P428–P433: from the rescue to the end balcony
+
+* Installed BCAS20097 ss-museum.bin +151CC/+151DC/+151EC sends
+  3A2575CD / AC185866 and completes the rooftop rescue. Flynn's C1
+  controller 83C7D297 +1CC2C..+1CC8C waits .5 s, approaches
+  ap-roof-vault-1, plays 63390FE1, moves to the end balcony mark, then
+  waits for 14826EC5 from rs-drake-at-c2-end-balcony-1 (courtyard-1
+  region +3BEF0 and command +3C220). T9765 Flynn took that clip;
+  T10040 he stood at (-156.320,24.501,81.480), by +6B220.
+* P429 ordinary approach with a single Cross attached the player to
+  #300 at T9803. By T10040 he was holding the rim (s=1.592926,
+  foot -157.87367,24.08185,78.50121). No directional pull-up is
+  expected: the floor behind the lip is 1.01 m lower. This alone is
+  not an error. The second Cross from that grip is the discriminator.
+* museum-courtyard-2-ingame10.pak FEATURE_DB_2 +B3368:
+  #300 +1B9F0 = 8016 (hang and stand), opposite #298 +1B970 = 8012.
+  On the supplied geometry (three host sphere casts, clear / clear /
+  floor fraction .20169042), isolated EBOOT 59F398 / 5A2848 →
+  6F2D24 → 700320 → 701408 with the #298..301 records chooses
+  F75990 braced, F75870 hanging. No press and collapse veto reject.
+  This tests the original selector with controlled query inputs,
+  not original physics or a whole PS3 frame. Run
+  tools/replay_nd_museum_edge_vault.py EBOOT.elf museum-courtyard-2-ingame10.pak
+  --roof-balcony. The separate courtyard-1 --stand-control changes
+  the stand bit on its earlier grip only. The original selector still
+  accepts. Both unchanged historical selector cases were also checked.
+* player/vault.rs had an unsupported EDGE_CAN_STAND veto. Removed
+  only that veto, keeping ladder, hang, opposite rim and clearance
+  checks. Adapter tests failed on both positives before the change;
+  all three edge-vault tests passed after it. P432 the same frozen
+  approach plus Cross at T10041 entered edge^vault; the region fired
+  at T10050 (160.800 s). This was not yet a clean landing.
+
+### P434–P438: live task succession versus a checkpoint restore
+
+* P432 revealed the separate handoff failure. At 160.800 s the live
+  pair started throw-rope-bundle-2 and flynn-throw-rope-bundle-2, then
+  change_task rebuilt the scene. The player was still vaulting at
+  T10049; when seen again at T10138 the player was at the continue
+  mark (-151.3482,20.5,83.40361), skipping the live action. An
+  already-enabled rope after a reload is not a successful throw.
+* Retest the six controlled PPU branches with
+  tools/replay_nd_museum_resident.py EBOOT.elf tasks.bin --roof.
+  +6750 → +6834 has a +18C3C continue record with +68 = 42 hex.
+  7EBD6C checks flags & 6, dispatches D849C8 +78 → 7E98F8.
+  575744 retains the active player; 7E7F18 retains active Flynn by
+  type. Absent/stale player and stale/wrong-type companion fall back
+  to the separate continue paths. BA494 → C1FC8 and BF890 evaluate
+  load requests separately. PPU cases use controlled handles, not a
+  claim of complete cache or script equivalence.
+* pak22.txt 2801..2808 vs 2842..2848: both courtyard bases and the
+  bell tower are already present. The new base adds museum-sewer-storage
+  to its cache list; its absence rejected the live edge in the old
+  resident_successor even with both owners valid. A direct installed
+  two-edge test reproduced that rejection and retained the earlier
+  gate-sentry case. Preserve live owners under the same completed-task,
+  base-manager, world, cast and mutual-base checks, and use the normal
+  streaming queue only for additional nonresident packages. This is
+  the host's preload policy, not a measured PS3 I/O schedule.
+* P437 cold CPU verification uses the P427 five controller files plus
+  museum-belltower-end-balcony-suffix.json (312 records at T9731..10042,
+  SHA-256 a999666ef20af27c1a875b9964cf8101bbd34d6f2cafbbad5631746e7e4ecaad).
+  Keep the absolute frame indices; 16 ms input, neutral from T10042,
+  through T10800. Start museum-belltower-climb, not a rooftop restore.
+  Earlier ten witnesses and T8708 rescue still pass. T10050 the same
+  player is mid edge^vault, entering museum-rooftops-vista. Two new
+  packages queued while Flynn's entity 5DA01AAF persists. T10091
+  vault^idle, T10222 idle with control at Y24.50. At T10800 the player
+  remains at (-157.65579,24.5,79.83596), not the lower continue mark.
+* ss-museum +1544C completes the task BEFORE the rope is ready.
+  T10050 50C613CC / CE4020B8 (1.667 s each), T10155 480CDF38 /
+  5194CE05 (7.333 / 7.067 s) resolved to real actor tracks in
+  anim-museum-courtyard-1.pak +1CBDA0/+1CBE60/+1CBCE0/+1CBE20.
+  T10598 the rope is visible and unlocked (971E51CA → 299BF93F,
+  PPU 103B10); T10752 Flynn's controller is in C67FE3AD. These are
+  controller and track witnesses, not a rendered rope-climb pass.
+* Scope: 244 default runtime-feature and 59 ignored installed Museum
+  tests passed in the isolated tree. This does NOT close all asymmetric
+  cache transitions across the game. Flynn's position still jumps to
+  the rope AP in the same tick as the balcony event, before the
+  scripted move +1CC9C has been physically traversed. That is separate
+  from the restored live task and requires an independent path audit.
+
+### P439–P443: Flynn's move to the first rooftop rope
+
+* P437 isolated the actor-specific defect from the player's task
+  handoff. At tick 10049 Flynn was at (-156.320,24.501,81.480).
+  At 10050 controller C36674A3 had already advanced from ss-museum
+  +1CC8C through +1CC9C (wait-npc-move-to, pos-apref-c1-rope-toss-1)
+  to +1CCAC (send start). He was at (-149.035,20.514,84.691) without
+  an approach. No authored teleport is present in this script.
+* Static witness: museum-courtyard-2-ingame10.pak +79AA0
+  traversal-action-pack-4289, +79B44 property CEC340DB → DC2665D3.
+  ai.bin +12C98: class 3, zero nominal bias, entry (0,0,-.57), exit
+  (0,-4,1), clip run-drop-down-4m. anim-flynn.pak +1F2028 has the
+  matching 181-joint clip, 13 samples at 10 Hz. 195298 → 19D144
+  constructs the traversal AP. Reproduce isolated 2AF374..2AF428
+  and 2AF584..2AF5EC via tools/replay_nd_nav_action.py EBOOT.elf
+  --flynn-drop ai.bin. Only the active link was admitted: excluded
+  class, disabled, missing entry/exit and visited all rejected. Also
+  checked the earlier vault default and --flynn-climb control. This
+  tests the native gate on controlled nodes, not retail winning-path
+  selection or a captured PS3 character.
+* ss_npc::order_move continues on a missing walk AND missing link.
+  Both floors have valid walk legs, but no direct walk. The host
+  filtered out DC2665D3 before path selection. Admit only for scripted
+  travel, the verified Flynn rig, no walking route, zero bias and
+  class 3; retain direction, mask, disabled and reservation checks.
+  Do not add it to generic buddy-follow. In installed_museum_rooftop_flynn_drop
+  the old code failed the link assertion; the repaired selector chose
+  #4289. Preserve the decoded end (-153.1825,20.59089,81.61584),
+  0.36763 m horizontally from the authored link exit, on the same
+  lower mesh with a walk to the target. No forced alignment correction.
+* P441: 244 ordinary runtime library tests, 60 installed Museum
+  tests (the focused link test is included in the latter). P442:
+  identical cold belltower 16 ms CPU input through the end-balcony
+  suffix, no task skip, no extra controller edges. At T10050 the
+  vista task is active and Flynn accepts #4289 without changing
+  position. T10071 starts the resolved 1.2 s run-drop-down-4m;
+  T10147 lands at the decoded endpoint and resumes walking the
+  lower mesh. T10232 reaches the toss mark and starts 50C613CC and
+  CE4020B8. T10337 starts 480CDF38 and 5194CE05. At T10780 the
+  rope DD5E95BD is exposed and unlocked, T10934 the 83C7D297
+  controller reaches C67FE3AD with player control retained.
+  This replaces premature dispatch by 182 ticks of actual travel.
+  Maximum sampled Flynn root step during approach through toss
+  was still 0.908 m at clip registration; no assertion of subframe
+  continuity, retail path choice, or visual parity. No climbing past
+  this rope, whole-chapter or graphics acceptance implied.
+
+### P444–P450: the post-toss grip, swing plane and top gate
+
+* Original ss-museum +1C01C..1C04C cues the pendulum swing. +1CCBC..
+  1CDBC makes Flynn wait on the player's D8DE4FC1, BD0A49AF, DEEDE3CE
+  and D39499CB region events. His separate pendulum-rope-traversal
+  F27B4BDC (+1CBBE0, 111 samples at 10 Hz) crosses toward +Z, then
+  404D499A and 7A031A51 hold and climb. Not a player motion track.
+  tasks.bin links museum-rooftops-vista to museum-courtyard-1-descent
+  via the actual completion region (C1 +40DF0 / +41120), not a rope
+  grab or a timer.
+* 17C118 and 1068B8 initialize this 6 m wall rope. +716 is the
+  fixed sample count, +757 is eligibility, +593 is the separate
+  lock. 103B10 -> 1045B4 takes over after the scripted 5194CE05
+  throw, then 299BF93F unlocks. 17B0C8 selects the upper fixed
+  sample, not the last dangling visual joint. 6A0938 -> 17B494 /
+  2BE1C uses the opposite of the rope frame's Z. The two supplied
+  approach points yielded identical heading under the same rotation:
+  1.570796 rad in the initial frame and 1.507026 in the tilted
+  released frame. 6FA978/6FB3C8 also call 17B4E0 for airborne entry.
+  Do not carry this over to a ledge transfer with its own align clip.
+* tools/replay_nd_wall_rope_grip.py EBOOT.elf museum-courtyard-2-ingame10.pak
+  runs isolated original PPU on controlled rope and locator inputs.
+  69FE88 checks +757, 69CCE0 requires reaching the fixed sample,
+  69F6F8 -> 50C4A8 -> 4FC568 uses 0.25 m. All 2,547 C2 features:
+  zero hits at (-147.37715,27.602133,87.0627), one at 24 cm from
+  local #109 and none at 26 cm. Only one static group, not a PS3
+  scene replay. Share the existing Continue query, not its 0.5 m
+  radius. Remove early automatic exit with 0.35 m left. Success-side
+  placement and the swing integrator are still hosted approximations.
+* P447 held stick at #4365 stopped safely above the 4 m drop. P448
+  continued naturally with Cross T11048, landed T11138, jumped T11201
+  and grabbed DD5E95BD T11221. The old radial facing at this very
+  point was 0.588178 rad, a 52.65 degree discrepancy. P449 (isolated)
+  passed 245 ordinary runtime, 60 installed Museum and two installed
+  wall-rope tests.
+* P450/P451 start at the cold museum-belltower-climb task, no save
+  injected after construction. Append museum-belltower-wall-swing-suffix.json
+  unshifted to the P443 route (16 ms ticks). Under identical input
+  through T11221, corrected entry faces 1.507025 rad. The lateral
+  stick starts T11298 and Cross T11384, returning neutral T11385.
+  T11416 wall-rope-jump-ledge-end catches loaded C2 #2199; T11516
+  ledge-grab holds at (-147.73752,22.83007,93.47110). No assertion
+  of the native release velocity, perfect hand contact, or a full
+  campaign run. CPU input and gameplay state only.
+
+### P452: approach-to-drop discontinuity, still open
+
+* 2364A0 -> 2EE054 -> 2EDF28 and 2359BC use the authored start
+  reference. Run 2EE054 in isolation on the supplied DC2665D3 clip
+  (actor27 anim-flynn.pak +1F2028) with only the 2EAC18 asset lookup
+  substituted. At AP #4289 the PPU returns start
+  (-154.775497,24.590891,82.303406); the local reference at zero
+  is (+0.845463,0,+0.261006). That world point matches P442 T10071.
+  This excludes an incorrect first root sample as the explanation
+  for the 0.908 m step. It does not establish where the native
+  approach finishes or how the transition blends. No position edit.
+
+### P453–P457: Museum stacks and Flynn's queued rooftop climb
+
+* Append `museum-belltower-stacks-suffix.json` unshifted to P451
+  (553 pad rows, fixed through T13437 inclusive). Cold
+  `museum-belltower-climb`, CPU host, 16 ms; no save or script
+  skips. Player activates rs-drake-at-stacks-1 at T12512,
+  rs-drake-on-stacks-1 at T12659, rs-drake-up-again-1 at T12717.
+  T13116 and T13260 are Cross edges. T13287 catches #2472;
+  T13437 resumes running at (-130.12328,32.91334,105.35564).
+* In ss-museum +1CD5C, `animate` launches the located, nonblocking
+  pendulum-rope-traversal-climb. +1CD6C's flag is already set,
+  so +1CD7C's wait-npc-move-to runs in that same tick (T13233).
+  P453: at (-147.48885,27.30425,98.51326) there is no nav polygon
+  under the actor. The old host treated that as an invalid *target*
+  and advanced straight to +1CD9C. On landing at T13433 Flynn
+  remained at (-146.74051,28.83888,98.54829).
+* Original 226DF8 -> 1A66D8 -> 1A6588 validates the destination.
+  226E44 calls 29A2C8 before suspending. Run
+  `python3 tools/replay_nd_move_submit.py EBOOT.elf` with local BCAS20097
+  and qemu-system-ppc64. Isolated 29A2C8 copies 80 bytes, arms the
+  receiver and stores command 3/pending 2 without reaching 1A61B4;
+  299170 subsequently passes the stored destination to 1A61B4.
+  Debug printing, wakeup and clock stubbed; destination admission
+  assumed in the probe. Not a trace of the original scheduler.
+* Scripted movement retains a valid waiting goal when this verified
+  companion is off-mesh on the same script's nonblocking one-shot
+  primary AP. Resolve once after release, without warping the actor.
+  Invalid destinations and unrelated producers are negative controls;
+  a replacement does not resurrect the old order. This models admission
+  separately from dispatch; the precise retail release tick is unknown.
+* P456 same pad through T13437: at T13233 the scheduler queries
+  (-147.48870,27.30396,98.51411) before the new pose is sampled.
+  Goal valid, start invalid. T13434 routes from the released pose,
+  T13574 enters C1 #4057 (C742AAD7, run-jump-up-1m), T13638
+  resumes walking after the authored landing. T13759 reaches +1CD9C,
+  now correctly waiting for D39499CB. Measured T13764 position
+  (-132.70695,31.34507,103.16484) is 4.52 mm from the goal; previously
+  14.99 m. Player's next Cross T13454 catches C1 #40 T13481.
+  P457 runtime library 245/245, installed Museum 61/61 including
+  installed_museum_airborne_climb_accepts_following_goal.
+* No proof of the next task or live PS3 timing. P452 remains open:
+  the approach can select the original clip start via 2CB370, but
+  2AFAA8 and the live 128x128 occupancy mask (2B4EB8 -> 2B4328)
+  gate that branch. Polygon membership alone is insufficient.
+
+### P458–461 · Across the C2 overhead rail to the scripted interruption
+
+* BCAS20097 5AD9B0 → 5AD4B4 → 5AB238 → 50BFBC/50A898:
+  replay_nd_overhead_request.py EBOOT.elf --courtyard museum-courtyard-2-ingame10.pak
+  uses the installed FEATURE_DB_2 at +B3368 (2547 static edges).
+  The original instruction probe supplies an aligned forward input,
+  static spatial query, free clearance, no floor and no other action.
+  These are *not* captured retail frames or a full physics replay.
+  2272→2274→2291→2277→2279→2281→2283→2289→2285→2287
+  gave class 5, request 2 on all nine transfers. Only the last
+  receiver then gave class 4, request 3 (swing). The #2289 target
+  is s=.376172, not closest-point projection s=.045894.
+* 5A0748→5A1A0C→5A8B10→5A8EB4 enters D821FD06.
+  anim-player.bin +15AE8 and +15B30 alternate both hands
+  (+B4BFC/+B4D50), then +B4C1C/+B4D74 return to grip.
+  5AB5A8 observes the state transition, publishes the prior grip
+  through 59C078 and selects the next; 9244A0 smooths AP distance.
+  Only the verified aligned, unlinked static level transfer is
+  implemented. No general off-axis or moving apparatus claim.
+* Before: T14087 entered swing on bar one, the alternate hand was
+  classified as ground, then T14203 fell. After: T14086 holds #2272,
+  T14087 starts hand A, T14132 starts B on #2274. Installed
+  installed_museum_overhead checks nine selections, contact parameter
+  differences <.1mm, no-input and terminal controls. 245 regular
+  runtime / 62 installed Museum tests passed (not total coverage).
+* Append museum-belltower-overhead-suffix.json after the stacks
+  suffix (474 more changes from T13438 to T14403, 6273 total,
+  last pad held through T14408). Fresh museum-belltower-climb,
+  16ms CPU only, no save import, video or audio acceptance. Matched
+  T14400 rs-ss-monkeybar-shoot-1, T14401 authored lens, T14402
+  explicit input mask 40009E7F, T14407 commits #2289 and T14408
+  settles on ledge-grab. The earlier P452 .9079383m step remains.
+* Follow-up from that same run (not a verified forward suffix):
+  ss-museum +1AC6C/+1AC7C wait on npc-rooftops-hint-1. T14447
+  pad 80 and T14479 pad 180 reached the adapter but it never left
+  ledge-grab. Still locked at T14530. Stock in this cold start was
+  FA98D21C and not the earlier +176BC grant. No automatic bypass,
+  no last two live handovers or next task verified here.
+
+### P462–463 · Unsupported rail pose and lens at the rooftop tutorial
+
+* BCAS20097 59F7F0/5A1CAC → 5A27E8, 5A1CDC..5A1DEC: for
+  overhead type 4/5, unsupported grip selects the +240 route to
+  65D9E0 even with clearance above. The braced route is +218.
+  660864, 660D50..660EA4 select anim-player.bin 1DC965FD (+708),
+  primary +10 for positive horizontal camera/actor cross or +14
+  mirror otherwise. Both records target ledge-grab, but the
+  unsupported release key is hang-aim-exit (+8230C/+82710).
+  36C2CC → 36DE78 selects camera.bin 06DE4014 (+5D4), mode 9,
+  not mode 8. See edge_zoom.rs for 65FB28 side threshold and
+  65FD70..65FE5C fractional pivot correction on a nonzero hit.
+* replay_nd_rail_hold.py EBOOT.elf anim-player.bin camera.bin
+  checks 12 decisions, both records/side selection and 24 pivots.
+  Original instruction windows with supplied controller inputs;
+  not a captured PS3 run. 246 regular runtime and 63 installed
+  Museum tests passed. No claim about weapon, FOV interpolation
+  or general unsupported-edge parity outside the sampled paths.
+* Negative control: append museum-belltower-rail-pose-control.json
+  after the P461 overhead suffix with no offset (no right stick).
+  Same cold CPU trajectory, T14447 ledge-grab → hang-aim-m, T14465
+  fixed transition clears for the mode 9 lens, T14479 mirror layer
+  at full weight, T14510 release returns to ledge-grab. Remains
+  on #2289 with mask 40009E7F through T14570. The script waits for
+  an NPC condition, not just the side animation. This is a regression
+  control only, not a suffix for onward play. P452 step unchanged.
+
+### P464–465 · Tutorial release, last two handovers and the live descent task
+
+* Original museum-courtyard-1-ingame10 REGION_TREE +3E590 starts
+  8E8D5A41. ss-museum +1AC6C/+1AC7C runs the tutorial gate, +1AC8C
+  clears its message, +1AC9C restores the controls. Right stick
+  input remains enabled. +3A640 (enter lambda +3A938) then sets
+  D39499CB on ss-rooftops-flynn-controller-1; ss-museum +1CD9C
+  waits for it. +1CDAC waits for 8A85F3ED, +1CDBC changes state,
+  +1CE4C goes to +6AE50 and +1CE6C waits for descent (7E81358F).
+  Separately, +40DF0 (lambda +410E8) invokes 81A97A4C. This is
+  task-find / task-subnode-complete (143358 / 13F5E4), corresponding
+  to ss.rs finish_task and task_change, not an end-of-clip shortcut.
+* After the P461 overhead suffix, append
+  museum-belltower-rail-to-descent-suffix.json (461 rows, unshifted,
+  SHA-256 6df3ee48bf055cd6974e846a5589dda505c08dbda156a2db8c6f383951845e29).
+  Do NOT prepend the alternate P463 control. P464 collected gamepad
+  input; an out-of-bounds projected Y (1.0000001 at T14828) was
+  rejected at import, saturated to 1.0 in the fixture, and the
+  resulting 6,734-row route was verified independently via InputTrack,
+  no pilot in P465. Neither host input validation nor the game changed.
+* 16 ms CPU, cold museum-belltower-climb, no save injection. T14570
+  gate clears; T14571 ledge-grab. T14638 #2285, T14684 #2287, swing
+  T14754, jump T14823, cross event T14870, land T14901. T15043
+  museum-courtyard-1-descent, controlled at (-121.775024,32.913704,
+  84.96483), not the save locator (-121.207,32.914,82.24).
+  To check the companion independently, neutral from T15044 through
+  T16560. T15895 (+16.40 s) 8A85F3ED finishes, A91816C9 takes over.
+  At T16560 Flynn's order has ended, distance to pos-flynn-catwalk-1
+  0.01378 m, player controlled and no pending packages. P452's
+  .9079383 m clip-start delta is unchanged. No native GPU, audio,
+  title-to-tower continuity or descent completion claimed.
+
+### P466–P468: C1 first roof drop, patrol and companion
+
+* BCAS20097, museum-courtyard-1-ingame10.pak. At P467 T15085
+  (-121.77497,32.913704,82.23887), facing -Z, original 6F0D70
+  through 700210/7004F8, 701110 (D836F8) with 35 nearby original
+  features and static C1/C2 sweep replies supplied at the collision
+  calls: +160=2 (Drop), receiver #937, computed APs
+  (-121.775017,33.913704,80.919601) and
+  (-121.775032,33.913704,80.419991). The host vault acquisition
+  agrees within .00002 m and rejects opposite input. This is an
+  isolated original selector probe, not a full PS3 trace.
+* After P465 append museum-belltower-c1-descent-suffix.json,
+  unshifted T15044..15438 (395 rows, SHA256
+  bb2b5af61c22aa194bf65279bc5746bc2ec81d39b121f949abc68e65dddaf553).
+  Keep neutral after that last row. P467 captured pad decisions,
+  P468 used the immutable 7,129-row InputTrack only, 16 ms CPU,
+  cold museum-belltower-climb. One Cross edge T15086: run^vault.
+  T15093 rs-patrol-entrance-1 (+40758, F4CAFD28, ss-museum
+  +1915C/16C) spawns npc-rooftops-2. T15114 / T15177 C1 cameras
+  jump-3 / jump-4 (4D962D6B +18ABC..+18B0C). The vault^fall
+  leaf's .60 s clock and +13F58 -> +AD844 auto idle predicate
+  +DD818 -> +FAF4C (phase 1) are distinct from skill handback
+  above .70. Do not infer a new action from T15148 idle alone.
+  T15189 and T15351 enter the two receiver volumes (+3D878,
+  +3DE98), setting 7E81358F and 8FC00018 around the T15202
+  landing at Y27.567032. T15437 on foot on the next eave,
+  (-110.86398,27.914976,72.00363).
+* ss-museum +1CE6C..+1CEFC: Flynn must finish his overhead action,
+  walk to the catwalk, visit ap-ref-rooftop-small-drop-2, drop,
+  bind, walk via pos-flynn-on-c1-eave-1 to the next action point
+  and signal 8745EDC7. actor27 anim-museum-courtyard-1.pak
+  +1CBF20 / +1CBC20. Isolated original 2EE054 with only the
+  clip resolver substituted gives the world starts
+  (-121.488075,32.920624,81.542725) and
+  (-110.825897,27.945990,71.016632); host T16112 / T16527
+  match within .00001 m. B7178B9A ends T16287 (2.80 s).
+  41CB102A has a 7.20 s authored duration. The sampled original
+  end reference at ap-rooftop-roof-to-roof-1 predicts
+  (-116.48009,21.41830,51.58717). T16978 controller 08881C4A
+  begins a move from that location. At T17213 the order ends near
+  pos-eave-end-1. T17450 player idle with control and no pending
+  packages. NPC arrival is not player passage. The two subsequent
+  gaps, tower approach (E4808BDA +1DB7C/8C) and next task are
+  separate checks. No render, audio, or P452 handoff fix here.
+
+### P469: two independent action references, no runtime adjustment
+
+* At the earlier #4289 handoff, isolate PPU 2CB370 (inside 2CAD00)
+  after supplying the successful action query, not a game session.
+  2B7200 initializes a 128 x 128 map with .25 m cells. Center with
+  2B0498 at the authored entry (-155.08450,24.59089,81.45795)
+  as controlled input, not an observation of the live grid origin.
+  Put the P452 resolved start in owner+544. 2AFAA8 selects cell
+  8639. Its mask at grid+2048+(8639 >> 3), bit 0x01, determines
+  whether the start is copied into owner+416 with +580=1 and the
+  high bit of +584 set (clear cell, stop 2CB404), or the old goal
+  survives this branch (set cell, stop 2CAF80). Tested set / clear /
+  set with all other inputs fixed. The actual 2B6E28 -> 2B4EB8 ->
+  2B4328 cell producer needs live obstacle data. Eight static surface
+  hits across that segment, all within .0001 m of Y24.5, do not
+  supply it. This is evidence against unconditionally replacing
+  the approach with the clip start. The .908 m step stays open.
+* On C1, sample the other clip (+1CBC20) independently: Flynn
+  crosses from (-112.90,27.59,66.52) near 2.2 s to
+  (-116.92,24.13,62.65) near 3.4 s and then from
+  (-116.47,23.75,57.55) near 5.2 s to (-116.41,21.46,51.65)
+  near 6.4 s. This identifies the route across #812 -> #781
+  and #775 -> #703 (C1 feature IDs). It does not supply a jump
+  or a position for the player. For player-controlled travel use
+  the P246 measured preparation and trajectory, not the NPC clip.
+
+### P470–471: the two player roof gaps and the C1 eaves
+
+* P470 collected controller inputs. Running diagonally without a jump
+  stopped at X -130.50249. Static C1/C2 sweeps across the low wall are
+  blocked at Y 21.95 and 22.35 near Z 46.5, but clear at Y 22.92.
+  This is not a wall-collision defect. Before a new input, use T18059
+  (-130.50249,21.488468,46.509426), yaw -2.0345256, intent
+  (-.8966819,0,-.44267544). The same isolated BCAS20097 selector as
+  P466, with 73 installed features and supplied static collision answers,
+  yields destination 0 / Floor, #450 opposite #452. Its entry/exit are
+  (-130.628036,22.506985,46.450893) and (-130.930298,22.506985,46.309944).
+  player/vault.rs VaultTarget::acquire agrees within .00002 m. Only
+  ordinary input changed, not the runtime or the earlier .908 m issue.
+* Keep the entire 7,129-row P468 track. Append
+  museum-belltower-c1-eaves-suffix.json (612 unshifted rows at
+  T17451..18115, SHA-256
+  f71b7ee4caa0deaf9b87e744d29ce1661b21be1d08c4ef9bcdec80abff4f70aa).
+  Only the left stick and three single-frame Cross presses. Keep
+  neutral from T18115. The 7,741-row InputTrack is replayed at 16 ms
+  from cold museum-belltower-climb, with no pilot or state injection.
+* P471 passed all earlier checkpoints. Presses T17540 and T17698
+  yielded run-jump-long, landing with jump-long-land-run-hard at
+  T17626 (-116.3842,23.9648,62.7478) and T17777
+  (-116.4527,21.3978,51.5576). Cross T18060 yielded idle^vault,
+  then vault^run T18085. At T18092 Flynn moved from state 08881C4A to
+  27F1D19D with a movement order, not a task completion. In
+  museum-courtyard-1-ingame10.pak, rs-drake-eave-end-1 +3DF10
+  enter +3E208 sets E3DCC7A0 for 83C7D297. Compare set/wait-boolean
+  (7D7940/7D7450, ss.rs) and ss-museum +1CF5C..+1CFBC, bind and
+  approach the tower. T18095 sampled inside this volume. By T18230
+  the player is controllable at (-132.63087,21.5,45.774864) with
+  zero pending levels; Flynn moved from X -129.783 to -131.990.
+* Different gate: rs-tower-approach-igc-1 +3E270 (E4808BDA)
+  did not fire in this trial. npc-rooftops-2 remained present and
+  unignored. ss-museum +1DB7C/+1DB8C tests npc-killed? (22A900,
+  ss.rs); +1DB9C separately overrides contact status. Only the
+  killed branch sends 871772DE to Flynn and starts animating.
+  +1DBDC/+1DBEC are the paired approach, +1DC3C waits 30 frames,
+  +1DC4C completes museum-courtyard-1-descent. No claim of this
+  handover, museum-tower-lights, native presentation or full chapter.
+
+### P472–474: C1 tower trigger, Flynn's arrival and the placed patrol
+
+* Append museum-belltower-c1-tower-approach-suffix.json to P471
+  without shifting its ticks. The two rows aim the left stick using
+  the last view and the center of rs-tower-approach-igc-1, then
+  release it at T18306. No extra action button. Cold CPU replay from
+  museum-belltower-climb, 16 ms through T18632, 7,743 input rows.
+* Static gates are separate. In museum-courtyard-1-ingame10.pak
+  rs-patrol-entrance-1 +40758 drives ss-museum +1915C..+1918C;
+  +1CEEC sends 8745EDC7 to release ignore at +1919C. The eaves
+  flag from P471 advances Flynn to two wait-npc-move-to targets
+  (+1CF5C..+1CFBC). rs-final-guard-1 +44A10 is not the tower
+  trigger. The actual +3E270 volume (E4808BDA) sends enter 26919B57
+  (1180F0 → 115424, trigger.rs and adapter/level_scripts.rs).
+  The alive branch at +1DB9C (227D88 → 1D6748) requests contact
+  status, not a kill or task completion. Contact can predate entry.
+* P472: npc-rooftops-2 (6660414E) stayed at its spawn in all
+  49 position samples despite a named path. Placement +72A70
+  property 6405A12B → +72C84 names npc-rooftops-2-patrol-2.
+  Its unparented mode-2 Walk spline +8695C (C7733FBF) has three
+  knots, delays [2,0,0] at +97E28 and no messages. ss-whistler
+  +1A28C..+1A33C does not issue a patrol order.
+* tools/replay_nd_museum_patrol.py --rooftop: PPU 1CAB78 → 296610
+  → 23DC90/23CFF0 → 23D318 → 23B068 → 23D9F0/23D940, using
+  the placement and ai.bin security-guard-fists +7980. Both isolated
+  navigation controls select skill 31 and targets 1,2,1,0,1,2,1.
+  Wait two seconds on return to zero only, still waiting at equality.
+  This supplies arrivals and excludes higher-priority requests; it
+  does not measure retail physical travel times or combat.
+* P473: Stage::sync_agents → EntryPatrol::named previously rejected
+  this path because a wait at zero also required a far-end wait.
+  Reuse the ordered short-shuttle cursor for such placements at
+  zero projection, preserving the existing leg limit and exclusions
+  for interior waits and notifications. installed_museum_rooftop_shuttle
+  failed before (missing route) and passed after. Runtime unit tests
+  246 passed; installed_museum 64 passed, including this regression.
+  The probe's --belltower, --gate and --orders controls were unchanged.
+* P474 repeated the exact P472 input. Route C7733FBF now bound at
+  T15093; ignore T15094 then release T16527. Target sequence
+  (1,2,1,0) x 8 then 1, maximum displacement 3.2453 m from spawn.
+  Contact status 3 first appeared at T18235 (P472: T17664), before
+  tower entry in both. The agent subsequently yielded patrol to
+  combat. This measures route decisions and movement, not final poses.
+* Both replays: T18092 Flynn follows; T18306 player crosses the tower
+  volume at (-132.07777,21.50000,43.73841), B2BEF232 → 779330C2.
+  T18346 Flynn finishes his second approach at (-134.6516,21.5074,
+  43.2445). T18632 player controllable, zero pending levels, guard
+  alive. The +1DB7C/+1DB8C npc-killed? gate correctly remained
+  false on this movement-only extension. No proof of guard defeat,
+  the paired scene, museum-tower-lights or native presentation.
+
+### P475–479: tower encounter, reverse start and the separate scene gate
+
+* CPU cold start from museum-belltower-climb at 16 ms. Append
+  museum-belltower-c1-tower-contact-suffix.json to P474 as-is:
+  135 additional rows, 7,878 total. Ground corridor sampled between
+  player and the placed patrol at T18632. The pilot used normal
+  controller observations to steer with the left stick and reused
+  the earlier museum contact spacing. Both measured runs replayed
+  only the same fixed InputTrack, including the neutral release and
+  West at T18762, T18795 and T18828. No checkpoint jump, direct
+  requests or changes to the script gate or health.
+* P476: T18762 5D7134's shared front frame was available for
+  npc-rooftops-2 (6660414E), but the host still had idle-run-b.
+  adapter.rs could not bind that predecessor for the registered
+  pair. The independent fallback left HP 0.0000076293945;
+  +1DB8C remained in 779330C2 through T18993. Not a reason to
+  round health or synthesize npc-killed.
+* BCAS20097 anim-player.bin +8FD8 → +5F0C8 (80, target run,
+  .2 s fade) +C9410 → +E5CC0 (mask 2, phase >= .8). Run the
+  original 2E3A50 selector and 2E7FC8 prefix up to 2E6EB8
+  (before binding) or 2E8080 (miss), transplanting the real row,
+  group and predicate into the isolated node, as for basic jump.
+  Each of the eight idle-run direction rows missed at 0/.799/
+  .79999995 and selected +9188 at .8/.80434984/.8455847/1.
+  Supplied clocks, not a game/console trace. Here the measured
+  head was specifically +8FD8 (one use in this track). Only its
+  phase gate is enabled: anim_state.rs retains the bounds,
+  player.rs checks the outgoing phase before advancing. No change
+  to other directions, pairing, AI, camera, detection or task rules.
+* P478: independent replay of the 129 sampled graph inputs from
+  T18633; .799767 at T18751 and .80434984 at T18752. The incoming
+  run/move is bound on the next tick, T18753, not on the crossing.
+  P479 installed_reverse_start_checks_outgoing_phase_before_run
+  covers both sides and equality with installed clips.
+* P479: all 1,350 sampled ENTRY rows through T18752 and 93 PATROL
+  observations matched P476. First different ENTRY T18753 is run;
+  T18762 now has the registered predecessor. Receiver 100→80→60;
+  the actual finish marker 10/30 fires at T18857, 60→0. In this
+  same update npc-killed? passes, 779330C2 → 3F494411 and the two
+  +1DBDC/+1DBEC tracks bind (0FC5B33F and FCF72A0C, 322 keys at
+  30 Hz in anim-museum-courtyard-1.pak +1CBEE0 and +1CBFE0).
+  All 669 paired ticks had AFF28F43 as directed camera. Parallel
+  +1DC3C/+1DC4C changes to museum-tower-lights at T18920 after
+  30 frames, while both tracks are still active.
+* T19526 clears directed camera and scripted player track. The
+  controls flag was true throughout; no fresh movement after the
+  scene was requested. T19542 +1DD8C..+1DDBC starts shutter,
+  Flynn and rope (89B081D7, BD308BBC, C1691FBD, 710 keys each).
+  T20300: DAD3A345, no pending loads, player standing at
+  (-131.83719,21,35.55607), Flynn phase .51317. This does not yet
+  exercise +1DE2C's distinct player region and second scene. No
+  assertion about the visual cut to the shared locator, camera
+  framing, dialogue output, Continue, native presentation or whole
+  chapter. Private runtime tests: 249 passed; installed_museum_ and
+  installed_reverse_start_ combined: 65 passed.
+  Source without the extra input harness: 246 runtime tests passed
+  (the harness adds 3 input tests), plus the installed reverse-start
+  boundary test. No build installed or pushed.
+
+### P480–484: museum tower entrance, route to the second scene
+
+* CPU, cold museum-belltower-climb, 16 ms. Preserve P479 through
+  T20300. Append museum-belltower-c1-tower-rope-suffix.json
+  (813 controller changes, indices unchanged) to the 7,878 rows.
+  Left stick, one Cross edge T20995, neutral from T21268. P481
+  used stick direction relative to the live camera. Three f32
+  projections reached 1.0000001. InputTrack rejected that file,
+  so the saved physical axes use exactly 1 there (20928, 20952,
+  20969). Both P484 runs read this identical fixed file with
+  no feedback controller. SHA-256 of compact JSON rows inside
+  a newline-delimited array: f625fdc2f3f195f9fb6842eacd3d67bb024efe43a4a8d749359a1c1422632d5a.
+* The 0.25 s after +1DC2C belongs to +1DD5C, not navigation.
+  +1DD6C unbinds Flynn. +1DD7C (code +435B0) issues the blocking
+  move to pos-tower-entrance-2 (+67970), motion 2. The earlier
+  T19542 shutter/rope start was on the **same tick** as the
+  request, not evidence of a legitimate approach. Nav islands 20
+  and 31 have no walking connection. With no registered crossing,
+  ss_npc::order_move returned Continue instead of a waiter.
+* C1 ingame10 +67640 traversal-action-pack-4090, CEC340DB →
+  B394B743, ai.bin +13508 class 4, cost 0, run-jump-up-2-5m.
+  anim-flynn.pak +1F2AA8 has 17 samples at 10 Hz. Entry
+  (-132.51729,21.00159,21.11225) reached on the lower mesh.
+  Upper exit (-132.73729,23.50159,19.61225) and authored last
+  alignment (-132.35403,23.50159,19.61290) differ by 0.383 m;
+  both have a route to the entrance. Do not pin to the AP exit.
+  As for the belltower, original 195298 → 19D144, 2AF374..2AF428
+  and 2AF584..2AF5EC. Reproduce the controlled PPU blocks via
+  tools/replay_nd_nav_action.py EBOOT.elf --flynn-tower ai.bin.
+  Active admitted, disabled, masked, missing either endpoint and
+  visited blocked. Controlled inputs, not an observed PS3 route.
+* Old installed fixture: registration false, selection None. Add
+  the audited clip to BuddyTraversal registration and to scripted
+  Flynn movement only when class 4, zero bias and no walk. Both
+  legs, occupancy and mask gates unchanged. No buddy-follow
+  change. installed_museum_flynn_tower_approach checks both legs,
+  the real endpoints, non-Flynn, walking, disabled and mask controls.
+* Control 502a5b42 vs candidate 7c9e3faa, private CPU harness:
+  1,396 shared ENTRY observations through T19541 match. The change
+  is T19542, after the earlier guard, 669-tick scene and T19526
+  camera/owner release. Flynn now follows the approach, plays
+  B394B743 T19727–19826, lands (-132.35403,23.50159,19.61290)
+  then continues on the upper mesh T19828–19914. The shutter and
+  rope tracks start T19915 instead of T19542. Largest Flynn step
+  during this span is 0.571 m into BD308BBC at the handover;
+  this is not proof of visually seamless alignment.
+* Both runs: player moves >20 cm by T20307, crosses x=-133.5 by
+  T20351. Cross T20995 catches grip 4255 T21022, climbs and
+  releases at (-134.03336,23.5,19.38668) T21172. Player in the
+  tower trigger T21267 on both. In the control, state A70029A4
+  was already active from T21020; second scene T21267, task
+  changes T21938, movie dispatched T21939. Candidate first scene
+  still owns Flynn on player entry; state A70029A4 T21393, then
+  second scene T21394 without fresh input. Both runs show 671
+  ticks of all three tracks and AFF28F43 camera, all four say
+  opcodes and both completion call sites. Candidate changes task
+  T22065, starts the 202.667 s movie T22066 (no pending loads).
+  Player position changes ~0.96 m at T21393→21394 on takeover;
+  retail smoothness unknown. 246 runtime and 66 installed museum
+  / reverse-start tests passed without the temporary route harness.
+* Next waits: +1DD8C..+1DDBC shutters / spawn rope / Flynn /
+  wait-animate rope at pos-tower-entrance-1 (+67710), +1DDCC
+  bind Flynn, +1DDDC/+1DDEC kill window blockers if present,
+  +1DDFC → A70029A4. +1DE2C is a point query for the player
+  (F7D94, ss.rs → in_region), not a requirement to touch Flynn.
+  C1 ingame10 +3A010 rs-task-complete-tower-lights-1 DF83F939:
+  six planes, bounds roughly [-134.9,23.4,9.1]..[-131.9,28.3,13.5].
+  In C3D8A38E, +1DE3C/4C hands the camera to the trigger,
+  +1DE5C/6C/7C starts Flynn / rope / blocking player tracks
+  00DF508E / C0989F8D / 4D1E007A (anim-museum-courtyard-1.pak
+  +1CBAE0 / +1CBC60 / +1CC0A0, 323 samples at 30 Hz). The
+  parallel dialogue track waits for frames 8, 41, 109, 250.
+  +1DE8C/9C releases camera and completes the lights subnode via
+  script-funcs.bin +304 (81A97A4C, code +9BC), +1DEAC goes to
+  done, whose +1DF3C/4C repeats the release/completion.
+* tasks.bin +6374 (0464A134) → +6C5C (EDBCCF76,
+  movie-mus-flynn-doublecross) → +6A48 (AC2409C5, museum-tower)
+  → +6588 (museum-sewer-end-1). Later objective is separate,
+  static only: museum-tower-ingame10.pak +9B00
+  rs-task-complete-museum-tower-1, ACCA85CC +1B59C, +1B5AC
+  requires spawned level and active task. Inside +1B5CC calls
+  F8D3B056(6AA81A8A,1,0) → 35DF9F5C, a Triangle rising edge.
+  +1B60C/61C pair manhole-3 / player (anim-museum-tower.pak
+  +D018 / +CFD8) at pos-manhole-escape-igc-1, +1B63C/64C fades
+  and completes tower. No claim that the movie has finished,
+  the next map is playable, audio/video is presented or a normal
+  Continue or whole chapter has been verified.
+
+### P485–486: unskipped double-cross film and the tower load
+
+* Static first. tasks.bin +6C5C → +19D30 manager
+  (TaskManagerPlayMovie, 195341CF), manager+8=1, +C=+35BD8,
+  options at params+8=0. Original PPU descriptor E01B08 →
+  7EDEF8: subnode+40 → manager, +C → params, options +8,
+  7EE018 → D93B8. Movie object E9BDF0 becomes active at
+  D95D4 (+1C). The same vtable has 7EEAB8 testing that byte;
+  on clear it tests the separate manager+8 bit 1 for the two
+  completion branches. D9D88 checks movie+68 and state 2
+  clears +1C at D9F60. This identifies the native state gate,
+  not a live decoder callback trace or exact audio end policy.
+* CrySirror task.rs reads options and manager; adapter.rs
+  start_movie counts MPEG pictures, sets a time deadline and
+  sends set_video to the host. End consumes the request, removes
+  MOVIE_LAYER, stops the audio channel, calls finish_task and
+  next. This timer is not an observation of the decoder actually
+  presenting its final frame.
+* P484's entire 8,691-row track, unchanged through the last release,
+  cold museum-belltower-climb CPU input at 16 ms. P485 diagnostic
+  (e16b7c2c): T22065 movie task, T22066 set_video playing=true at
+  0 ms on movie1/mus-flynn-doublecross.m2v, request for the matching
+  English XVAG on channel 48. No skip: Some(0) and neutral pad.
+  Deadline 555.706667, still active at 555.696 after 12,666 updates.
+  T34732 at 555.712 set_video null / layer removal and museum-tower
+  12:24 loading. T34759 fresh player at (-133.107,18.750,0.449),
+  zero pending, ordinary camera owner. The +9B00 process goes from
+  167D4E25 to waiting B2BEF232 at T34760. This proves unskipped
+  dispatch and a task handoff, **not recovery of playable control**.
+* Independent actual-asset P486 CPU decode, not output: same host
+  MPEG decoder, all 269,435,990 bytes, 1280x720 30 fps, 6,080 frames
+  monotonically 0..202633 ms. English XVAG 48 kHz, 6 source channels,
+  10,298,120 decoded sample frames (214.544167 s); its stereo output
+  is not silent immediately past picture end (RMS .0597 in the last
+  third of second 202, .0540 / .0554 / .0107 in seconds 203–205).
+  soundtrack.rs::stop_movie → Voice::stop submits zero fade at the
+  video timeout. A possible tail mismatch; **not** proof that the
+  PS3 played the tail or that a fade/timer edit is correct. The route
+  host acknowledges preparation, does not play media. No pixels,
+  speakers, synchronization, or live hardware timing accepted.
+
+### P487: the first tower return fails before the input sample
+
+* A displacement-only probe would misclassify this. At T34763 controls
+  are off with hero-multi-death-front already active. By T34778 the
+  player has moved 0.207 m **before** any test input. A +Y stick
+  at T34779..34806 and neutral T34807 cannot prove recovery.
+  At T34887 the same task reloads. No manhole interaction or sewer.
+* Static: ss-museum +1AECC checks level and task. +1AEDC invokes
+  7E17C5A5 → 097A4570 to spawn npc-tower-5, set demeanor 2 and
+  override the player contact (argument 2). +1AEEC grants slot 9;
+  +1AEFC/1AF0C set position-2336 and the 2 m zone. +1AF1C/2C
+  open gates 2/4. +1AF3C sends setup to a different controller
+  (2936251A) for actors 1, 2, 3 at +169BC/+169FC/+16A3C. Its +1685C
+  through +1699C are **event handlers**, not unconditional setup.
+* museum-tower-ingame10.pak +31880 (D195FAE8), FD77D45D →
+  06B8356F ai.bin +598 → +4450. Mask +20 1E4040004, OR bit 9 →
+  1E4040204. Original 1CE5EC → 1CAB78 checks granted slots in
+  order via 2A10B0 and vtable+C. 2A1874/1884 constructs slot 9
+  (297314, D69D98+C → 297134), which requires a matching action
+  point from 1B52A8. Adapted isolated PPU selector using the
+  replay_nd_entry_patrol.py inputs except this mask, no action
+  point or patrol, +15C false / +130 true: no primary → slot 32
+  (knowledge 0..3), 29 (4); a valid primary → 18 (4,3,0), also
+  with bit 9 withheld. This is not live skill timing. The start
+  and update paths are distinct (1CE89C → D69CF8+0x14 → 29311C,
+  1CE8FC → 1CA67C → D69CF8+0x1C → 295BB0).
+* Same executable and P484 input with ND_TRACE_COMBAT and
+  ND_TRACE_CONTACTS: the event is from npc-tower-5 at 556.19 s
+  (T34762, i.e. three ticks after player creation); no scripted
+  clip reported. A separate neutral starting-task control instead
+  sees that actor's event at 4.288 s (+240 ticks after start),
+  consuming 1000 points against HP 100. This alone does not isolate
+  whether the differing random stream or any earlier state matters.
+  **Not** a claim the cold start proves this traversal works.
+* The point amount is present in retail data: placement +31880 is
+  Soldier FD2C9C09, +4450 class light, +50 B46B5641 → ai.bin
+  +494 → +3040 (+8 = 1000, +10 = 1, hexadecimal offsets). Do
+  not reduce it. Host adapter.rs::step_combat can take a direct
+  visibility / generic RNG branch (combat.rs::hit_chance explicitly
+  is not decoded). The animation-only upper.rs::supported check
+  excludes earlier slot 9 instead; enabling that by itself would
+  not repair this event. The original actor's live AP, skill phase,
+  aim and impact timing here have not been isolated. No guessed
+  delay, HP, probabilities, pause or other runtime edits.
+
+### P488: tower action prerequisites, not a passage claim
+
+* Original PPU 1D0090 initializes actor+6240 to 0. Isolated EBOOT
+  1CE474 using the P487 actor test, vslot +244 true, no active
+  entry: actor+512 or movement state 8 returns early, scheduler
+  values 0/1/2 reach 1CE288, 1CE100, 1CAB78 respectively. The
+  first probe stops at preparation, not a selection. With an empty
+  list only, it writes the test clock to config+152, sets +6240=1
+  and leaves actor+9936 null. This does not execute the live actor's
+  whole list of candidate callbacks or prove a fixed delay.
+* For a selected slot 18, 293248 calls 1B2F18 with mode 2. In
+  a separate 1B3030 probe (requested bit 41, no second request,
+  synthetic controller readings), current 0 and 1 defer, 2 clears
+  the pending bit and reaches vslot +2C / 295718. A 1CE8A8
+  deferral returns to 1CE6A8 rather than the immediate update.
+  No live trace of this actor's AP, scheduler value, mode response
+  or outgoing transition. Neither these branches nor 293174's
+  literal establish a delay in seconds.
+* CrySirror reference before outfit repair: a cold tower VM dispatch
+  of #5 at +2 ticks has no contact and mask 1E4040004. At +3
+  ticks it has contact 3, mask 1E4040204, no AP, the scripted zone,
+  and immediately dispatches an event without those mode checks.
+  At +4 knowledge is 4. The cold first event **missed**; P487's
+  +240 is the first lethal event there, not the first dispatch.
+  The long run was already lethal at +3. No probability, time,
+  health, action order or script change on this evidence.
+* Independent exit contract only: loaded museum-tower-ingame10
+  region tree +9B00, script ACCA85CC, current task and two real
+  entity bindings. Supplied the outside and inside points, not a
+  gameplay walk. At +1B5CC a press outside, continuing to hold
+  on entry and Cross inside do not activate the prompt. A fresh
+  Triangle inside at fixture tick 10 starts the paired non-looping
+  +CFD8/+D018 tracks of anim-museum-tower (62 samples, 10 Hz,
+  6.1 s), focus and camera C690A615. Voice B810379F resolves at
+  fixture tick 31 to mus-drk-n-kick-manhole-001. By tick 392
+  +1B62C..+1B65C restore focus/camera and request (12,8)
+  museum-sewer-end-1 with no script errors. CPU, no actual audio
+  or picture output, no approach AI, no evidence of surviving
+  the film return or entering the sewer.
+
+### P489: a Soldier process can wear the authored museum uniform
+
+* In museum-tower-ingame10, #1..13 / #17..18 are Soldier, not
+  SecurityGuard, and request the security-guard-01 variant on
+  npc-normal-base. For #5 (+31880), character-variants.bin +C4
+  selects sec-body-med-01; explicit head-security-guard-02 resolves
+  at +614 to sec-head-02. #9 instead uses the default group +60;
+  its specific random result on hardware isn't known. Both
+  spawn-character.bin +164/+178 register the same body, head
+  package, npc-normal-base, anim-soldier and anim-security-guard.
+* Pre-fix, Variants::soldier rejected 15/15, even though the same
+  placements with **only** process class changed in an isolated
+  parser control resolved 15/15. The cold VM actually submitted
+  npc-normal-base alone for #5, rig=None, images=0, no matching
+  animation controller. The new check only admits the verified
+  variant/body/rig combo. It does not change the process, AI
+  profile, animation set priority or state selection.
+* Installed test installed_museum_tower_soldiers_keep_their_process_and_uniform:
+  all 15 bindings, original Soldier stack and compatible joint tracks,
+  plus the wrong-rig negative. Three neighboring installed tests
+  (unarmed guard, snow Soldier, posed props) passed. Private CPU
+  d1a09f1d: 249 regular tests passed including 3 harness input tests.
+  No GPU, audio playback or capture. P484 input plus P485's same
+  relative stick sample, from cold bell-tower-climb, not New Game.
+* Post-film VM submitted the two distinct sections with a skin
+  each, 6 and 4 embedded images respectively, using the same
+  [1047EECA,4C13B402,95FEBF6D] lookup order. No claim that this
+  proves final pixels. In the first restored lifetime the head
+  and body submissions match on all 128 sampled ticks. At T34769
+  and T34770 they present FD496248. T34771..34895 show 9EDC41EF
+  with identical samples from 0.016 to 2 seconds on the base and
+  lowered overlay. No raised sweep on that first event: no active
+  upper controller was reported. The script grants slot 9; the
+  host's upper::supported does not claim it, independently of the
+  birth selector below. No attempt to grant or ignore an AI slot.
+* Remaining distinction: controllers already tick during preload
+  at T10269 (164.304s) with no SoldierBirth guard. P218's PPU
+  spawn probe, rerun with explicit posture + active skill, selects
+  1804C26F, not FD496248. Correction to the earlier cyclic-list
+  caveat: for this stack the +7E8 idle tree +520C has **no**
+  rotating leaf; FFC770EC is in the +878 walk tree +5294. The
+  three direct physical clips of idle +320 and +7E8 are identical
+  (D2C1D39E, CEB5C43E, EDFCD07E). This observation does not prove
+  equivalent activation or blending, a live retail phase, or that
+  changing an idle ID alone would correct the event above.
+* Compared with P485, all 11,514 CONTACT rows match from position
+  through grip data. Five have a different idle label at T10847..51;
+  the roof preload has five additional pending groups. All 294 C1
+  samples match. Movie dispatch T22066, 12,666 request ticks and
+  task switch T34732 remain unchanged. The tower load queue now
+  peaks at 30 rather than 21; player creation shifts T34759 →
+  T34768. First lethal actor event remains +3 ticks (T34771),
+  death controller +4 (T34772), before the relative +20 input.
+  T34896 is the restart; T34932 recreates the same tower player.
+  The harness completing its route checks does **not** mean
+  the player recovered control, reached the manhole or passed
+  the encounter. No threshold, script or health edits.
+
+### P490: bind the uniformed Soldier on birth, not during preload
+
+* 1CFC0C → 1EDA78 → 1B5EF0 and the P218 guest branch, with
+  the tower's explicit posture and active skill, choose 1804C26F.
+  Extend SoldierBirth only to that ambient armed uniform, matching
+  process, rig, variant and animation stack. Preserve explicit intro
+  and override owners. Start each generation at zero; never restart
+  the ambient idle over later script/contact/locomotion owners.
+* P490 private CPU ede54d80: 249 regular tests including three
+  harness tests and five installed tests. The tower test includes
+  all 15 births and on-disc clips, wrong rig, intro and override
+  negatives, kill/respawn and state handoff. Same P484 + P485
+  input as P489, 11,514 CONTACT, 1,545 ENTRY and 294 C1 samples
+  identical. Movie T22066, return T34732 and player T34768 match.
+  For #5, pre-return pose submissions 23,594 → 0; first T34770
+  with 1804C26F at 0.016 rather than a pre-ticked FD496248. Both
+  sections agree for 127/127 submitted ticks in this lifetime.
+* The event still lands at T34771 (+3), even though at dispatch
+  the host has contact 3, knowledge 0 and no prior saved sight
+  point or upper controller. A new observation is available to
+  report, not yet saved. Death T34772; the displacement at T34787
+  belongs to death, before the +20 input. Restart T34896, player
+  recreated T34932. No passage, rendering or audio claim.
+* Separate original authority evidence: Soldier D67A48 +18C →
+  200E38 installs the 21A228 / D68878 controller at slot zero.
+  Replayed its type-0 capability table and 1A3EE4 request (via
+  227118 in script). 219B04 writes +84=2, not current +20. With
+  P488's pending slot 18 and the actual D68878 vslots, isolated
+  21D840..21D880 with injected post-update ticket +224 values
+  0/1/3 leaves current 0 and 1B3030 defers. Value 2 sets current 2
+  and 1B3030 reaches 295718. This does not establish the live
+  ticket time, who won the native AP search, or a damage delay.
+  Slot 9 (297004/297134) tests a prepared search, not the same
+  condition as an unoccupied host AP. No slot, event or damage
+  changes. T34771 still cuts directly to 9EDC41EF; the standing
+  transition and the upper controller are independent of birth.
+
+### P491: preserve the outgoing armed idle, not an authority change
+
+* BCAS20097 anim-npc.bin, state 1804C26F (+7E8), group
+  F11095F5. Original 21CDB8 requests 465123BF. Isolated 2E3A50
+  selects +213D8 at phases 0, .016, .5, .875 and 1: flags 80,
+  one unbounded predicate, 0.2 s, entry 0. 2E6C58 installs
+  9EDC41EF (+1A30), curve 2. 2E291C gives .018176, .470016,
+  .995328 and 1 at 16 ms updates 1, 6, 12 and 13.
+* The old adapter forced the target before presenting either
+  tree, losing the outgoing pose. Retain its advancing animator
+  for this unambiguous request only. The installed full/partial
+  pair C7198589/8FF5345F shares the same 15 frames at 5 Hz.
+  Merge only fully weighted keyed joints on that clock so the old
+  pose and both identical gaze layers also fit the four slots.
+  A different owner, another graph, or a nonuniform layer takes
+  the unchanged path. No scripted animation or AI state override.
+* Private CPU 921ec28c: 249 regular tests, 5 installed controls.
+  All 15 bindings checked; at each partial update the packed
+  destination agrees with the original expanded host layers on
+  every joint to 1e-5. The blended sensor head/shoulder agree
+  with the full host rig and the palm differs from the prior cut.
+  This is an isolated weight and host-pose check, not a retail
+  frame trace or comparison of rendered pixels.
+* P484 pad-full.json (f625fdc2) from museum-belltower-climb,
+  POST_MOVE=1, no debug skip. P490 vs P491: 11,514 contact,
+  1,545 entry and 294 C1 rows identical. Same 12,666 movie ticks,
+  free T34768, spawn T34770. Body 1009 and head 1025 agree for
+  127/127 updates, zero pre-spawn submissions. Each section
+  matches the 12 intermediate weights within 1e-6, then drops
+  the old pose at T34783. Both traced authority/event rows
+  unchanged: T34771 landed without an upper controller, death
+  T34772, restart T34896, actor restored T34932. This is still a
+  failed ordinary return, not arrival at the next task.
+
+### P492: requested demeanor, consumed ticket and visual weight are separate
+
+* BCAS20097, isolated original PPU. ss-museum +1AEDC requests the
+  change; +1AEEC adds slot 9. 1CA164 sets config+32 to 1E4040204
+  but does not advance actor+6240 from 0. Soldier D67A48/+244
+  (1B0E20) returns true; 1CE474 then reaches preparation 1CE288
+  with no script and move state 0. The AP search result is not
+  established by an empty host reservation.
+* Conditional selector probe, not a live winner: with a seeded
+  valid primary and empty search, D67A48/+130 → 1B672C →
+  23EE68/23FC50 requires an active type-1 record with a matching
+  generation. A stale handle gives slot 32 at knowledge 0/3 and
+  29 at 4, while the matching handle gives 18 at all three.
+* With that candidate pending, actual 21C154 submits 465123BF.
+  21D798 before consumption leaves requested/current 2/0 and
+  ticket 1, so 1B3030 defers. 2E6C58 installs the incoming state.
+  After a second 21D798 the current value is 2, the ticket resets
+  and 1B3030 reaches 295718 with *zero* fade updates. Unlike P490
+  no post-update ticket status was injected. The callback was
+  entered, not run to an action outcome. The actor, live primary,
+  pending candidate, empty query and callback order are controlled
+  fixtures, not observations of the retail game scheduler.
+* This rules out waiting for the full crossfade as an authority
+  fix. Actual AP choice, ownership on the first host update and
+  first applicable original upper-body query remain unresolved.
+  No AI, action delay, damage, player input or script changes.
+
+### P493: the query is not empty, but having the skill is not running it
+
+* Tower, BCAS20097. The five unparented perch-action-pack locators
+  126/133/134/135/136 have type 8E0D77D7. The 7EA50/7EB4C →
+  195298 → 195610 → 19AE74 branch constructs AC710204, no
+  translation offset. The isolated probe used the five real transforms,
+  the original constructor up to 19257C, D65D78 and empty occupancy.
+  It relocated the four neighborhood nav meshes at +43890, +436C0,
+  +41D70 and +43A20 from museum-tower-ingame10. Original 2B8FC0
+  located all five, 188E4C registered them with new per-mesh scratch.
+  1CE474 → 1CE288 → 297004 → 1826E0 searched 11 real polygons,
+  not an injected result set. 18BBA8 returned only #135 (+2DD00,
+  D2CD8243) for position-2336 and +1AF0C's 2 m zone. 1804C0 and
+  1816A4 admitted it; the chosen point was (-124.830,20.258,-36.060).
+  These are controlled CPU conditions, not live world occupancy.
+* With the primary supplied and grants in place before preparation,
+  1CAB78 selected 9, then 1B3030 entered 29760C on acknowledgment.
+  With a spawn-only preparation before grant/zone/primary, the next
+  pass selected 18 and entered 295718 instead. Both used the original
+  ticket consumer from P492. This excludes treating the mask as
+  ownership. It does not identify the live winning phase; neither
+  callback was executed to an action outcome. No runtime changes.
+
+### P494: retain the same-update script contact sample
+
+* ss-museum +1AEDC → 7E17C5A5 → 097A4570 → 99BFBE5F.
+  The successful, waiting spawn yields a frame before setting
+  demeanor and reporting the player. 227D88 status argument 2
+  invokes 1D6748 with status 3. New (1D6B68/1D6B84) and existing
+  (1D6CDC..1D6D08) reports call 2519D0 and 23A97C. The PPU probe
+  exercised the ordinary player cache and factions 2→1 with live
+  handle cells. Four changing slot-zero poses with status 3,3,1,2
+  were returned exactly by 23A808. The primary key at +4920
+  remained FFFFFFFF; +4928 cleared after the status-3 script call.
+* Previously Agents::override_contact always erased player_sight_point.
+  World/Stage exposes an optional current ordinary-player sample; the
+  script bridge passes it through the existing admission gates, sharing
+  the posed spine computation with perception. Unsupported poses stay
+  unknown. No new primary, skill, event timer or damage changes.
+* Private CPU test binary 7556a51f, 250 regular + 8 installed checks.
+  Same P484 pad-full.json f625fdc2 with POST_MOVE=1, cold belltower
+  checkpoint, 12,666 movie ticks, no skip. Compared with P491:
+  identical 11,514 CONTACT, 1,545 ENTRY, 294 C1, 254 head/body layers,
+  GOAL2/3 and 82 AFTER3 rows. Guard #5 had no sample T34770;
+  T34771 now stores (-133.04335,20.14625,0.34905258) before the
+  ordinary sight update rather than None. First event still lands
+  T34771, death T34772 before the movement input T34788, restart
+  T34896 and recreation T34932. This is not passage or a render.
+
+### P495: a reported contact invalidates the provisional winner
+
+* BCAS20097 tower #5. Correction to the **isolated selector** in
+  P493: 1CE474 is not the outer dispatch. Exercise 1CE988 with the
+  ordinary actor, initially empty occupancy and primary FFFFFFFF,
+  faction and posed player point from P494. 1D4ECC initialized
+  knowledge to 2. In the admitted non-combat branch the status-3
+  report calls 1C27E8 and reaches 1C2958, setting 00020000 in the
+  high word at actor+6232. The primary is still absent. 1D9728 →
+  1D9010 → 1D60B8 → 250C90/... publishes the live record; 1BB940
+  returns it and 1BBC54 gives the P494 point. No primary injection.
+* The controlled cases vary whether a prepare phase preceded the
+  script grants and whether the actual P492 ticket consumer and
+  acknowledgment preceded the first post-report dispatch. With a
+  prior prepare, 18 is provisionally selected. Before acknowledgment
+  it never starts. After acknowledgment, 1B3030 calls both 295718
+  and 2953D0 in the same dispatch. 2914E8 submitted the segment,
+  292424 returned zero on that pending query; substate 5 retained
+  a disabled upper controller. In **both** cases 1CF01C → 1CA7E0
+  clears actor+9936 via 1CA6DC before dispatch returns. Without an
+  earlier prepare there is no slot 18 winner in this first phase.
+  No assertion about the live order or shoulder pixels.
+* All four schedules next entered 29760C for slot 9 with #135.
+  297550 → 1B52A8 → 193300 retains ticket 00030001. 1A6128 →
+  1A5E18 → 2CCBF0 submitted (type 4, ticket, mode 2). 2CCDA0
+  sets movement+268 to 1. 1B30C0 returned from the real 2985A8 →
+  298074: substate 0, upper controller+141 off. The five separate
+  **supplied** movement-status controls at this boundary, 0..4,
+  yielded substates 0,0,0,1,3 and enables 0,0,0,1,0 in this
+  fixture. Only 3 takes 298154 → 29818C → 238208. Status 0/2
+  can enter 296CE4; this is not a universal ban on other actions.
+  24 checks (four schedules × natural submit plus five controls).
+* Frame boundaries: 21D90 calls 212B0 for six process groups;
+  213A8 → 8C8A0 dispatches descriptor DDB018 via 8A7C8. 8C780
+  can step the animation at 8C7C0 (2D4E58 → D6A348+10/2E7FC8
+  → 2E6C58) before the live actor callback at 8C88C (D67A48+80
+  → 1BB6D4 → 1B0150 → 206438 → 21D798). Later 2270C →
+  21668 → 21878 → 1E0D88 → 1DF050 calls 1CE988. These call
+  sites do not prove which process group ran this script or whether
+  every animation callback was enabled in a particular retail frame.
+* CrySirror's ordinary perception branch in step_combat can dispatch
+  directly on sight, and upper::supported declines slot 9. Neither
+  models this autonomous reservation; Agent::ap is a different
+  scripted operation. The source of a retail action event, real
+  movement completion, and live occupancy are unproven. No new
+  runtime change, synthetic delay, event gating, or passage claim.
+
+### P496: native reservation response and upper-body handoff
+
+* Continue P495's four priority/acknowledgment schedules for tower #5.
+  Same empty occupancy, five authored action points, four navigation
+  chunks, fixed clock and P494 player point. This time do **not**
+  supply a response at movement+268. Isolated PPU driver
+  p496/authority.py (SHA-256 ae5eb5cdefd1c888…), check.zsh, 12/12
+  cases passed in test2.log. Each case has six movement
+  callbacks, not six elapsed frames of play.
+* Movement setup: 1A460C → 2C46A4 and 1A4818 → 2C440C. The
+  1ABB24/34/50 sequence calls 2C3CE4, 1A68F8 and 2CC708. Step
+  navigation via 2AE400 → 2C6BC4 → 2ACD78 before the next
+  1CE988. 2CC628 consumes the type-4 submission and writes response
+  2. 2CBAB0 → 192614 obtains the offset approach at movement+400
+  (-124.82968,20.25774,-36.06012), 0.178 m away horizontally.
+  2CAD00 → 2CB1A8 → 2C9A40, controller 12's 22EC6C and the
+  2CB394 → 2AFAA8 navigation check succeed. 2CB3F0 updates +416
+  from +544 to the actual #135 marker (-124.87590,20.25774,
+  -35.53186), 0.477 m from spawn. The approach at +400 stays put.
+* Root-position controls before the fifth callback: unchanged spawn
+  and supplied approach both take 2C89E0 → 2C8C08, states
+  1,2,2,4,4,4; response 2, skill 9 substate 0, upper flag off.
+  Supplying +416 instead reaches 2C8F64 → 2C4528 and 2C9164,
+  then 2C9488 → 2C9620 → 193320 resolves the reserved point.
+  2C9698 writes response 3, states 1,2,2,4,5,9. 2985A8 →
+  298154 → 238208 enables controller 5, substate 1. The next
+  297AE0 → 296CE4 → 296E9C reaches 1BBC54, 1A7980 and
+  1A9184 with the same P494 point. All four schedules agree.
+* Stage::first_sight_cover is gated by slot 16 (absent from
+  1E4040204), not this slot-9 reservation. Neither force-enabling
+  upper::supported nor promoting the approach to the stand point
+  reproduces the native dispatch. These supplied positions do not
+  prove natural arrival, live callback cadence, or which callback
+  authorizes the first gameplay event. No production change or
+  replay. P494's death before normal movement remains unresolved.
+
+### P497: real motion before the #135 stance receipt
+
+* Scope is the original BCAS20097 tower #5, the confirmed contact,
+  grants 1E4040204, and the static position-2336 zone set by
+  ss-museum +1AEFC/+1AF0C. It is not a catch-all PerchSkill selector.
+  adapter/ordinary_ap.rs maps the proven +400 and +416 stages
+  separately: use 192614's local −Z clearance for the approach,
+  query the actual stance through the resident navigation, advance
+  the live root with the ordinary path mover, and recheck the
+  point/root before the stance receipt. No scripted `Agent::ap`
+  is assigned. A different owner, missing navigation, disabled
+  point or revoked contact cancels instead of reporting success.
+* During the actual move the in-game actor's slot 9 owns navigation
+  and heading, so the old generic direct-sight behavior is not a
+  concurrent owner. After receipt the existing gameplay behavior
+  is unchanged. No time gate, hit/chance/health parameter change
+  or new upper animation/feedback consumer. Host walking is not
+  a measured replica of the retail root-motion curve.
+* Private CPU cbb5fcb7; 250 ordinary and 9 installed tests passed.
+  The new installed test uses the real tower mesh and APs to
+  exercise bounded movement plus eight negative conditions.
+  Same tracked run as P494: 11,514 CONTACT, 294 C1 and 1,545 ENTRY
+  rows identical before the movie; 12,666 unskipped movie ticks and
+  same T34732 return and T34768 control. T34771 reserve, T34772
+  adjustment, T34793 actual stand, T34794 receipt (0.477 m XZ).
+  +Y began T34788; normal player position moved 0.224 m by T34793
+  and 1.270 m by T34816, before death. P494's apparent 0.207 m
+  happened before that input and belongs to its T34772 death clip.
+  P497 still enters death at T34845 (~1.57 m from the entry);
+  no task progression demonstrated, native cause of the later
+  damaging event and upper-layer fidelity remain unestablished.
+  This is real fixed player input with CPU state only, not an
+  audio/video capture, render, or full-campaign acceptance.
+
+### P498: crossing the first post-movie zone with ordinary input
+
+* Static route: tasks.bin +6A48 loads museum-tower and
+  continue-player-tower-1 (+301B0). Its forward XZ is on
+  museum-tower-ingame10 +3C070 polygon 55 through the first 4.8 m;
+  authored rs-gun-shot-out-2 (+DE80) is initially inside. Farther
+  events are separate: guard exit region +10AF0, gate +F7A0/+FB00,
+  approaching/inside stairwell +12870/+12170, courtyard +124D0,
+  then +9B00 (press Triangle to start paired manhole action).
+* P497 CPU build and original 8,691 input rows unchanged. The
+  same ordinary +Y at T34788 continues at T34816 instead of
+  releasing. The 274.24 s replay matches P497's 11,514 movement,
+  1,545 ENTRY, 294 C1, all 12,666 movie ticks and all four #135
+  phases. At T34840 the player has run 2.366 m XZ and the actual
+  recorded point (-133.0071,18.7500,-1.9164) is outside the
+  original +DE80 planes; the baseline's -1.1026 sample was
+  still inside. Controls on and in locomotion, not death drift.
+* At 557.50 s the same P497 runtime logs the lethal ordinary
+  gameplay event from npc-tower-5, not a located script
+  animation, and T34845 enters death. Movement had reached
+  (-132.9980,18.7500,-2.1394), ~2.59 m XZ from entry. No gate,
+  stairs, manhole or next task reached. No changes to output,
+  event timings, points or the engine. Test track SHA-256
+  5b3e3928334e1c8c…; exact traces in p498/forward.log and
+  comparison.log. No capture or rendering.
+
+### P499: the received stance drives the original separate upper layer
+
+* P498/stance.py (5498341c…) extends P496's original PPU slice.
+  298154 → D69148+40/238208 owns the command. The independently
+  supplied 16 ms controller clock and animation-info buffer take
+  2387DC → 9244A0 → 206178 → F3704 → 2D2BB8; resulting +80 equals
+  current controller weight on every step. Across four schedules,
+  all eight spawn/approach controls stay zero for 16 steps; four
+  actual stance receipts yield 0.0316479, 0.1059669 and step 15
+  0.9153158. 297AE0/296CE4 uses the stored contact and enters
+  1A7980/1A9184; only slot 18 has the separate 291458/292424
+  query for its enable. No original fixture weight or enable
+  manually forced past the receipt.
+* The host connects this proven scope to its existing slot-five
+  spring and anim-npc graph, only for the real #135 receipt still
+  owned by tower #5. Do not enable it during approach/confirmation
+  or insert a new movement or combat timer. The new installed
+  assertions reject early pose ownership. No damage/accuracy
+  logic changed. The original damaging-event producer is separate
+  from posture and remains unestablished.
+* Private CPU c10af653: 250 ordinary and nine installed tests.
+  Cold tower control: receipt 1.008, first pose 1.024, three actual
+  aim additives and same weight on head and body. Separate full
+  P498 extended track: 281.36 s, identical 11,514 pre-film movement
+  rows, 12,666 movie ticks, 46 after-restore state samples,
+  four stance phases and the same lethal event. T34794 receipt,
+  T34795 (556.720) weight 0.0316479, T34809 0.9153158 and T34844
+  0.9999782. 124 matched body/head ticks after enable. Player
+  still leaves first area by T34840 and dies at T34845, before
+  gates or next task. CPU handoff, not a rendered or audible
+  fidelity claim. No Git staging or publication.
+
+### P500: the museum-tower hint requires an actual ground evade
+
+* BCAS20097 `ss-museum +1AF6C` requests message 931DFD3F.
+  `dc1/message.bin +D38` / common text 98D26BB8 instructs Circle
+  to evade laser targeting. Actor initializer 57CD14 → 5B09AC →
+  5B07E4 constructs the ordinary evade owner at actor +6632.
+  D74CA8+28/5B0D5C chooses C299CEB3 at velocity magnitude <=0.5
+  and 0A77DB8D above, confirmed by seven isolated original PPU
+  inputs. 5B1004/5B109C prepares/queues the state. Authored
+  anim-player +10C28/+10C70 both lead to `evade` (0.10 s blend),
+  with explicitly requested exit states at +10CB8. Its live
+  controller D74CA8+20/5B15F8 updates actual movement via
+  5B0510/5430A4; the animation alone does not prove displacement.
+* 5B0BE0 separately reads F503FC+260 before posting F7E9D965
+  (evade-laser-count); 24D4E0 is a producer after actual actor/
+  targeting state checks. The number 300 belongs to this counter,
+  not an established immunity period or damage gate. Which exact
+  original conditions permit the first damaging event remains open.
+* Same private P499 executable c10af653, same post-movie prefix,
+  adding ordinary East/Circle at T34841 and release T34842
+  (`circle.json`, f499cc51…). `compare.py` verified all 11,514
+  contact, 1,545 ENTRY, 294 C1 and 18 observed movie boundary rows,
+  the unchanged 12,666 unskipped movie ticks and unchanged
+  player samples after return. Despite Circle, no grounded
+  evade state is requested; the host maps it to cover/edge/rope
+  actions but lacks a separate ordinary ground owner. The
+  same event at 557.50 and death T34845 remain.
+* Independent held left-stick route (`shelter.json`, 416cb53b…)
+  actually exits +DE80 from another direction, in live
+  `idle-run-r` at T34840 (-134.5164,18.7500,0.1940), before
+  dying after moving 1.54 m from entry. It never reaches the
+  collision-verified shadow at 2.10 m. Both failures are beyond
+  first region exit, not a blocked region, and neither proves
+  passage or retail damage equivalence. `p500/original-audit.md`
+  keeps the original dispatch, data, and exact proof boundaries.
+  No host behavior, damage, timing, capture, or Git state changed.
+
+### P501: first ordinary grounded Circle action, not a tower clear
+
+* 5339C8..5341A8 reaches the evade controller at actor +6632
+  after competing skills; ordinary Move's 64BC30..64BC3C checks
+  the F504E9 roll inhibit. In the native PPU fixture, 5B17B0 →
+  5B1380 → 5430A4 writes actual desired velocities (+Z, −X,
+  and a 3–4–5 diagonal) at collision controller +64, magnitude
+  4.0 m/s. No clip displacement used for entry movement.
+  Original 5B19D8→D72C0→D7F30 selects run at positive movement
+  amplitude, idle at zero, and no new state when its own record
+  has result −1/1/3 or is absent. Collision integration,
+  repeat-press threshold and exact retail receive-frame timing
+  were not supplied by this isolated guest slice.
+* Supported scope: museum-tower ordinary floor, after other
+  accepted Circle owners; no floor/controls, script owner, cover,
+  prohibited roll or death do not launch it. Load the real five
+  states/leaves, keep the original 0.20 s forced-entry fade,
+  authored AUTO and exit edges, and use the existing standing
+  movement/collision. The ordinary AUTO handoff is the host
+  completion witness; no corresponding retail live task-receipt
+  time or special steering and motion cases proved. No
+  damage/accuracy, damage timing, shield or camera change.
+* Private CPU 5bdbf413: **251 normal tests**. With real local
+  animation assets, standing and run-release both move through
+  `evade^idle` to idle, and a held run moves through `evade^run`
+  to run. Five negative conditions do not acquire roll ownership.
+  Two *live* tower checkpoint controls reach the respective
+  authored exits with 4.000 m/s at entry and 1.288/2.812 m from
+  spawn. Both were killed before regaining ordinary locomotion;
+  those diagnostic acceptance tests correctly fail on survival.
+* Exact P500 Circle track: 11,514 CONTACT, 1,545 ENTRY, 294 C1,
+  18 film boundary rows, 2 movie handoffs, 12,666 movie ticks
+  and all four #5 stance phases identical. T34841 real 0x0800
+  changes old `idle-run-f` (2.850 m/s) to `run^evade`
+  (3.999987 m/s). At T34844 host #5 still decrements HP to zero
+  during the roll's entry, same ordinary event; T34845 releases
+  evade for death. No living gate, staircase or new task.
+  Original laser-target/hit authority awaits separate evidence.
+  Executable and full traces private; no media, Git publication
+  or public executable changes.
+
+### P502: the first Tower evade interrupts the authored aim owner
+
+* BCAS20097 `ss-museum +1AEDC..+1AF0C` spawns #5, gives him
+  the authored contact/skill #9 and a 2 m zone. The actor's
+  `museum-tower-ingame10.pak +31880` row selects `ai.bin`
+  archetype 06B8356F; +0x38 selects laser 762A7E18 (+16C),
+  while +0x50 selects the separate weapon skill B46B5641
+  (+3040), with authored 1000-point event and signed recovery
+  values −1/−1. Script +1AF6C/+1AF7C/+1AF8C shows message
+  931DFD3F and waits 10 s before removing it. This does not
+  provide a damage grace period.
+* Original player D72488+0x10 57C400→52C3F4→3F6A0 runs
+  ordinary initialization; 57C5D4→708C1C sets the later
+  owner bit 0x1000. Without that bit the isolated contact
+  predicate 249E90 rejects the fixture, but with the actual
+  bit D692D8+4→24D070→24AC70→24AAF0 enables mode 1.
+  Script contact 1D6748 separately writes +16; it alone
+  does not pass 247C88. The actual original report
+  252B74→1D6FE0 writes central sight +20 from a successful
+  sensor callback. The probe supplies that world ray result
+  and held-pose inputs, not a full PS3 gameplay frame.
+* Native 3D554 publishes ordinary evade state 4 and onset
+  tick; 247BB0 tests its 300 Hz age up to 150 ticks inclusive.
+  PPU probes run the real D692D8 owner: 24BDF8 (Acquire),
+  24C750 (Charge), 24CE30 (Track), and 24BBF4 (Ready)
+  transition to Lost. Native modes 4 and 5 require strictly
+  more than 300 and 900 ticks respectively; 24C438 only
+  requests a shot in aligned mode 6. Lost cannot reacquire
+  until affirmed sight and actual recent evade exit.
+  Neither script contact nor elapsed message time is enough.
+* Host's former code could directly enter generic gun firing
+  with no original staged authorization after #135 stance.
+  The new controller is only wired for this acknowledged
+  ordinary perch of #5 and verified profile. It feeds the
+  existing host live sight and posed focus, separately from
+  script contact, and publishes actual roll onset before
+  combat; unchanged hit selection, damage, other actors,
+  script waits and message lifetime. Mode transition math
+  is checked separately by 18 original permission controls,
+  ten elapsed-boundary inputs and original roll/no-roll paths;
+  the original optical scheduler, predicted point, shot
+  hit-history parity, visible beam and all later perches
+  are not validated. No invulnerability or ad hoc delay.
+* Private CPU d9bcef43, same pinned P500 Circle track. All
+  11,514 CONTACT, 1,545 ENTRY, 294 C1, 18 film boundary and
+  two movie-video dispatch rows are identical; 12,666
+  unskipped movie ticks, control T34768, all four #135
+  phases and ground/animation samples through T34843.
+  T34841 / 557.456: actual pressed 0x0800 and 4.000 m/s
+  coexist with Acquire→Lost. T34844 / 557.504: old 100→0,
+  new 100→100 with no weapon request from #5. 557.968
+  begins a fresh acquisition after the recent-evade window;
+  T34880 releases roll ownership. Input ceases at T34880;
+  T34918 is still controllable at (−132.9101, 18.7500,
+  −4.3048), 4.7578 m from restore, 100 HP. 254 regular
+  passes (includes three focused state/angle tests), one
+  installed profile/skill fixture and one matched replay
+  passed. This tests gameplay/script ownership only, not
+  rendered or audible parity, the next corridor or task.
+  No public executable, media, commit or push.
+* Next geometry, not a traversal claim: installed NAV_MESH_1
+  +3C070 takes the corridor from polygon 55 via 77, 58, 70
+  and 66. mus-tower-gate-4 is at (−126.4576,17.8650,
+  −16.4411), before the +10AF0 blocking-guards region and
+  the staircase/courtyard regions. The original 10 s message
+  track is independent of the next state: +12870 entry
+  callback +12B68 in the ingame package sends C0AC81AC to
+  ss-tower-ai-controller-1, which accepts it via +1AF9C.
+  State C0AC81AC then reassigns #5 to position-2337
+  (+1B01C). +F7A0 sends 5A018CCD for the conditional gate
+  receiver, +12170 sends 147736C1, and the courtyard +124D0
+  sends D15D46FB; see raw callbacks and payloads in
+  p502/region-events.log. Do not assume the just-proven
+  #135 branch or accessibility extends to the later owner.
+
+### P503: keep the live Tower aim owner across the authored zone change
+
+* Original museum-tower starts gates 2 and 4 in idle-open
+  BCECF1F1. Approach region +12870 sends C0AC81AC via +12B68,
+  which +1AF9C consumes; +1B01C moves #5's search marker to
+  position-2337. Entering +F7A0 sends the separate 5A018CCD
+  gate-close event; +12170 sends 147736C1. The original hint
+  lifetime does not open these paths.
+* A genuine second Circle rising edge (cold task relative T442)
+  allowed ordinary movement into the approach. Old host dropped
+  #135's real receipt as the search zone changed (12.736 s),
+  then fired through generic authority and killed at 13.088 s.
+  Its real Track had just begun 10.768 s; that shot bypassed the
+  required original Track interval.
+* Original 22CF24→1B2DA0: the world-space marker setter updates
+  the primary search center, not the old occupied skill, pose
+  acknowledgement or current aim job. The same held/posed/central
+  inputs to the original isolated PPU update before and after
+  preserve mode 5, onset, occupation and Ready callback 353.
+  New selector 18BBA8 can pick #134 in the new zone on new
+  selection; it does not prove the marker instantly moves an
+  occupied actor. Later reservation and movement remain separate.
+* Host only retains already occupied, still supported #135
+  under the known follow-on marker. No new allocation of #135
+  from the new zone. No damage, movement clock, scripted wait
+  or unrelated actor change. 254 usual plus three installed
+  controls passed, including disabled/lost/no fresh allocation.
+  Same-input checkpoint probe had 57 equal pre-divergence rows.
+  The player keeps 100 HP at the former 13.088 s death point;
+  the authored wound presentation at 15.216 s hands control
+  back at 17.024 s. Then actual stairs and both slopes.
+* Fixed CPU 12336a96, tape f7c77223, appended only after T34918.
+  Same authored 12,666 requested movie ticks and unskipped
+  handoff. Stairwell entry 573.392 s, tower state 147736C1;
+  T36176 (−110.1534,10.5000,−20.2089), 100 HP and controls
+  through T36188. No courtyard/manhole/next task in this run.
+  CPU gameplay only, not render, audio or full chapter parity.
+  No recording, staging, commit or push.
+
+#### P503 follow-on: original window traversal into the Tower courtyard
+
+Installed opposite hang edges #112/#111 have no standable sill. The
+original 59F398 → 5A2848 → 6F2D24 → 701AA0 isolated PPU window action
+accepted real installed edge and collision query data, returned #111,
+and rejected no-Cross and nonbraced controls. CPU a76b1914 with
+unchanged P503 source used normal gamepad Cross to catch #112,
+second Cross at relative T1460 to swing over, and Circle when
+#111 attached at T1518. It entered the authored courtyard region
+at T1548 and landed with 100 HP. The second tested input advanced
+to (−93.6102, 7.2866, −17.3278) without the original test's
+unintended curb turnaround; an ordinary #18 combat hit at 30.608 s
+still stopped it short of the manhole. This is real game logic
+at a CPU checkpoint, not full original or audiovisual parity.
+
+The original script +1B1CC/+1B1DC explicitly spawns #18 four seconds
+after courtyard dispatch and +1B1EC assigns zone-marker-487. It
+does not grant #18 the prior #5 perch. A matching installed
+profile fixture with supplied known target and empty AP stayed in
+laser mode 0; normal disabled-laser 245398 path is separate.
+Native 1BB350 sector admitted measured target points, but the
+actual held muzzle, hit history and retail frame-level outcome
+were not verified. No #18 damage, duration or artificial immunity
+change was made. Manhole needs a real 6AA81A8A contextual Triangle
+edge, the partnered animations and normal task handoff.
+
+The original weapon-loss branch (+1A6FC/+1A70C, or forced branch
++1A77C/+1A78C) plays Drake's shot-out animation and explicitly strips
+weapons, so a courtyard gun workaround is not supported. An installed
+collision route using the obscured side stayed at 100 HP beyond
+30.608 s, but #18's ordinary shot at 31.504 s killed at
+(−92.9135, 7.2866, −15.3585), still before the manhole and its HUD.
+Only normal pad steering changed; inputs match the prior test through
+relative T1556. No full-section accept or parity claim. A live native
+#18 ordinary fire/contact and hit-history sample is still needed
+to distinguish a lawful retail miss/hit from the port's abbreviated
+generic shot policy. Both negative controls and earlier pass are kept.
+
+### P506: authentic Tower courtyard dispatch and playable sewer handoff
+
+* Retail Player spawn 57C5D4→708C1C sets +44 bit 12. Under the
+  exact #18 holder's installed profile 762A7E18 and acknowledged
+  combat stance, 249E90 recognizes that selected target after
+  slot5 readiness, independently of upper-body visibility.
+  Original one-actor probe with boundary reports selects the
+  tracking branch 135/136 updates (first unready update stays
+  ordinary); class-flag negative selects ordinary 136/136.
+  Report publication/collision at this boundary is not an original
+  end-to-end playthrough. No broad Soldier behavior inferred.
+* 294860→2932F8's +300 ticks are reevaluation, not firing.
+  294078's verified settled substate uses current occupied zone
+  via 1B5594→2550C8 (0.5m vertical allowance, unchanged
+  horizontal radius), slot5 and 24C438. The separately supplied
+  confirmed-report/in-zone control reaches tracking driver mode6
+  then 24C3D8→1C5D00, distinguishing an actual permitted original
+  dispatch from aim, movement or a cached point. Other native
+  substates can use different paths. No measured original
+  hit probability claimed; harm and trigger constants unchanged.
+* Local fix in adapter/ordinary_fire.rs plus narrow adapter and
+  legacy tracking interfaces: distinguish bound graph ticket,
+  report generation, actual observed target and ready tracking
+  drawer for this authored #18 in this stationary scope. Cache
+  alone was rejected at P505 because it advanced the lethal shot
+  from t31.632 to t30.432 with otherwise same input. No I/O
+  diagnostics, shoulder-ray test-only fields or unrelated game
+  changes in the integrated candidate.
+* Clean CPU 2fc0d622, 254 ordinary tests and installed profile
+  check passed. P504 prefix 1,782/1,782 input records match and
+  new full fixed gamepad run reached the former fatal position
+  t31.632 with 100 HP and #18 still seven rounds. Real authored
+  manhole region t31.680, HUD t31.696, actual rising Triangle
+  t31.712 and two 6.10s paired animations; native gameplay
+  camera release and task switch to museum-sewer-end-1 t37.824.
+  Normal post-load input moved 1.0589m and entered
+  rs-cops-at-end-1 t38.928. Full checkpoint-route assertion
+  exits zero, no jump/save mutation, no render/audio acceptance.
+  Separate next original objective is region AD2565A7 +52330,
+  whose +5264C actual region callback completes sewer-end-1.
+  Continued full chapter or this next objective not yet accepted.
+* Reproducible isolated evidence uses p505/audit.md and
+  p506/audit.md, clean-through.log and exact fixed-input capture
+  of button/stick state (no media). Three runtime source files
+  updated locally only; public app/build, Git index and remote
+  untouched.
+* Continued from an actual museum-belltower-climb checkpoint in
+  one fixed raw-input CPU run (P506 runtime, 52885084). The
+  original two roof cinematics and all 12,666 movie request ticks
+  were traversed, control returned at T34768, then the real
+  courtyard region admitted Triangle 0x0400 at T36713, launching
+  both authored manhole tracks. Natural sewer task T37095;
+  playable T37146; T37164 entered the police dialogue zone after
+  1.0589m normal movement, still 100 HP. The long Rust test
+  exits nonzero because its new acceptance probe mistakenly
+  required the player to remain in the pre-input region *after*
+  advancing that very input, when the paired clip has already
+  aligned its root outside it. It did not fail gameplay along
+  this prefix. Same raw input, paired-animation, transition and
+  movement receipts verify against the saved log in
+  p506/check-observed.py; the independent short fixed-input run
+  observed the region and HUD on the previous tick and exits
+  zero. No claim that the long assertion itself passed.
+* Separate P506 native Apple M4 Max Metal private run 073955d2
+  used the exact local raw pad track on ordinary museum-tower
+  control (checkpoint only: not the full clock-tower route).
+  Dual runs 31.712s, sewer handoff 37.824s and actual police
+  region 38.928s reproduced. Two 1280×720 stills in
+  p506/native-stills.6L5FzV from this one run: camera tick 2072
+  shows Drake lifting the authored manhole cover, terminal tick
+  2433 shows restored movement in the sewer. No window/audio,
+  visual parity, original audio, later sewer or whole chapter
+  acceptance.
+
+### P508: common original laser tracking ownership and dispatch
+
+* Installed both guarded receivers use original archetype 06B8356F
+  and tracking settings 762A7E18, despite separate Perch and ground
+  selection constraints. In the executable, 24D070 enables an
+  actor-local driver, 1BBCBC resolves a selected target with matching
+  generation, and 24C3D8 issues its owner's fire call before 24C328.
+  The shared CrySirror authority validates actor and target
+  identity and generation, and consumes only the current successful
+  candidate's one-shot permit. It does not choose all guards by
+  archetype, replace the different slot/AP policies, or change aim,
+  timing, ray, damage or hit-history rules.
+* P508 private CPU 1a1e1f9b vs P506 same hand input: 4 perch
+  occupancy, 13 perch aim, 4 ground-owner/graph, 140 ground aim,
+  78 physical snapshots and 65 gameplay log events match. Both
+  ordinary roll losses, real Triangle, both manhole clips and
+  natural sewer control followed by 1.0589m movement still occur
+  at the baseline times. 259 routine and 3 installed checks pass.
+  In addition to independent owner and target retirement, tests
+  reject an obsolete same-tick report. No public runtime/media
+  rebuild or Git push. See locally saved p508 comparison.
+
+### P509: retire the actual combat target across actor reset
+
+* Retail removal chain 576428→7095F0→7094B8 zeros the old
+  object's +56; 1BB940/1BBCBC compare the selected record to
+  that live object. Isolated installed ELF positive/negative
+  controls accept the matching handle, reject a destroyed
+  generation and a reused pointer with stale generation,
+  require a newly matching record, and reject absent handles
+  and stale selected slots. The probe supplies record/handle
+  fields at their documented native boundaries; not a retail
+  game session.
+* The actual installed tasks.bin +162B8 reset-actors lambda
+  destroyed the player in the old host while still retaining
+  confirmed contact, posed point and ready dispatch (all true,
+  generation 12 and onset Some(11) in the fixture). The common
+  retirement boundary now serves runtime NPC removal and
+  script-driven primary reset: weak target releases, graph and
+  sight receipts and aim drivers cannot survive the replaced
+  object. Independent contacts, pending permits for other
+  targets, authored target-role preference and non-death
+  behavior are retained. Same installed test now observes
+  false/false/false, generation 13 and no old evade onset;
+  the replacer needs a fresh ordinary report. No change to
+  damage, sight geometry, aim phase times, or script callbacks.
+* 260 normal tests and both installed reset/weather fixtures
+  pass. P509 4d63abd5 P508-matched short run gives all the
+  same 161 AI ownership/aim observations, 78 sampled physical
+  states and 65 gameplay events, preserving both roll controls,
+  real Triangle and after-sewer normal motion. Comparer checks
+  the new diagnostic receipt's actor and target IDs before
+  comparing the remaining numeric timeline. Local only; no
+  public rebuild or push.
+
+### P510: ordinary grounded roll is no longer tower-only
+
+* Installed original controller entry 5339C8..5341A8 and ordinary
+  receiver 64BC30..64BC3C test competing action owners and original
+  inhibit F504E9, not a map or task name. The P501 native PPU
+  controller still commands 4.0m/s. Original foreground and installed
+  clip/graph controls are unchanged; the CrySirror ordinary path no
+  longer requires museum-tower. No new cover fallback, underwater,
+  ledge, vehicle, forced-input, damage or collision behavior.
+* Original museum-sewer-end-1 anchor, hero-heist, same real Circle
+  at promoted frame 56: old remains idle; P510 df48d8b6 enters
+  idle^evade, evade, evade^idle then idle at 110 with 100 HP and
+  1.331169m total, 1.26717m after the first integrated entry tick.
+  Exact desired 4.0 is observed as 4.000187 due to subtracting
+  rounded f32 world coordinates; the final run passes a computed
+  coordinate-ULP bound (the initial 1e-4 diagnostic was too strict).
+  The same physical input with the actual player-disable-roll
+  native active remains idle. 260 routine and installed full roll
+  graph tests pass. Previous same-input tower running rolls are
+  retained; no forced route or damage bypass.
+* Separate real Burning Tree hero-dirty-beatup checkpoint is
+  explicitly **not** accepted. That attempt's first nonzero stick
+  produces the same 1.579m displacement independent of the two
+  tested (orthogonal) raw inputs and then almost zero movement
+  at the Circle edge, with neither run entering roll. Static
+  train-wreck-a floor alone does not explain the active owner or
+  obstacle (props and scripts are not represented by that floor
+  grid); neither arbitrary route remaps nor a bypass were applied.
+  No new render, media, public build or git push.
+
+### P511 — Reversible SimpleActor playback and independent pair handoffs
+
+* Chapter 2 tower exit: ss-museum +1B60C issues ordinary animation on
+  manhole-3, +1B61C waits on the player's separate clip. The camera
+  and next task release occur in the authored script. The Flynn
+  rooftop +1DBDC/+1DBEC pair is distinct: +1DC3C/+1DC4C advance
+  the task after 30 frames while both clips are still playing.
+  No global two-track barrier or camera override. Original
+  rejected wait-animate registers a 1 s scheduler timer but sets
+  only a local marker (caller marker remains 0); a blanket host
+  coroutine sleep is not established.
+* Original AF4A581F follows 2DBD50 → 160064/EA5FC → 162544 →
+  2DD280/2DC164. The active SimpleActor reads the signed +7C rate
+  in 2DCD40. Isolated installed ELF and four real ANIM packages:
+  +/-1 clips progress symmetrically per 16 ms; zero holds. Old
+  host max(0) converted −1 to pause. New Stage receiver preserves
+  signed rate only for a directed SimpleActor primary with an
+  already independent entry envelope. No level/actor IDs in the
+  implementation, no change to NPC/hero camera, script ownership,
+  damage or timing. Other tracks stay outside this fix.
+* Installed host A/B: previous actual car-b-seat-c-1 stopped
+  (0 instead of −.016000003). Candidate matches normalized reverse
+  −.016000003 seat, −.053333342 museum pigeon, −.001066655
+  Shambhala arch. Same serial, zero and +1 resume, unrelated
+  track and fresh request controls passed. Authored game scenes
+  not asserted to issue −1 naturally; the fourth boxcar-door
+  reverse case was original PPU only. 260 ordinary tests pass.
+* Private CPU 1a24f46c: installed manhole fixture, first train
+  shift dual-completion and Flynn loop case pass. Natural fixed
+  pad from tower through sewer: 2,396 samples byte-identical;
+  65 VM events, 140 courtyard reports, 74 snapshots unchanged.
+  Both manhole actions and original camera at 31.712 s, release
+  and task change 37.824, player moved 1.059 m past transition
+  into original police region at 38.928. A prior intentionally
+  bounded 2,140-tick test reached both clips but lacked the
+  tail; the final supervised run crossed and returned success.
+* Stop blend is independent evidence, not included. Player and
+  NPC both call 7C0CA0; the original 0.3 s 2D9618 / 2D953C curve
+  1 → .75 → .5 → .25 → 0 is confirmed. Duplicate did not restart
+  the layer and unrelated controller stayed intact. Located root
+  and completion lifetime during retirement need validation
+  before changing host presentation. No native captures, sound
+  acceptance, public binary or push. P507 remains at safe pause.
+
+### P512 — Wait for the dispatched animation instance
+
+* Original ss-museum +1D25C / 4006C and +1D8AC / 41C68 issue
+  two different Flynn wait-animate requests: AD2A710D at
+  ap-boost-flynn-1 (3 s, rate 1) and E527336B at ap-flynn-after-gas-1
+  (7.2 authored seconds, rate 1.2). In the installed PS3 executable,
+  2DA900 resolves the actor once and passes that object to 820D0.
+  Completion is addressed separately to the registered script waiter,
+  by the weak reference/generation registered at 7BEF70, activated
+  at 7BF128, and checked by 7BF5D8 → 7BF338. Isolated original
+  routines confirmed unchanged dispatch after alias reassignment,
+  and notification only to the live owner, not a null/reused slot.
+  The task process release route 70A3D0 → 7093D8 invalidates +56;
+  a late completion is dropped when this real release path is used.
+* CrySirror captured the role and serial but polled by re-resolving
+  the role. With both installed instances resident, swapping the
+  role woke the old script at just 16.67% phase. The shared VM now
+  captures the concrete actor with the accepted request serial, and
+  the Stage completion check uses that instance rather than looking
+  up the role again. Existing phase, first-pass loop, same-instance
+  replacement and task retirement conditions are unchanged; no
+  special level, character, timer, or stop-fade rule.
+* The two actual script lambdas and ANIM records pass with controlled
+  role rebind; normal wait resumed only at the original request end.
+  The same scheduler fixture verified retired task owner stays dead
+  when the old request later completes and the unrelated actor
+  remains pending. This injects the alias rebind and scopes the
+  waiter to a task for the lifecycle control, not a naturally played
+  museum rebind. Installed manhole and first train dual-completion
+  controls, original signed playback, Flynn loop and task ownership
+  controls pass, along with all 260 ordinary tests (seven focused
+  installed runs). No rendered/audio or whole-chapter claim, no
+  public build, recording, Git commit or push. P507 remains paused;
+  explicit stop fade and moving-root retirement remain separate.
+
+### P513 — Stop removes script control before the captured wait receipt
+
+* BCAS20097 `ss-museum +1D88C / PC 41B8C` stops Flynn's unlocated
+  `flynn-steam-warn-idle` and proceeds to a real NPC move order.
+  `ss-train-wreck +12A28 / PC 1B810` stops the located
+  `cattle-car-entrance-drake` only with the authored Boolean and stick
+  direction. Both explicitly select primary track 0 and 0.3 s. Their
+  incoming actions use different controller modes. Neither original
+  outgoing call itself uses `wait-animate`.
+* The original stop message clears busy at `7C0958 → 7C0A30` but
+  dispatches no receipt. Independent `7C35F0(mode=0)` sends the
+  old generation-checked receipt via `7C3AFC → 7BFFEC → 7BF5D8`.
+  `7C35F0(mode=1)` queues the inner animation work and does not
+  send that receipt at this call. Both original isolated controller
+  fixtures confirm this for 0 and 0.3 s, with either update order;
+  an additional close after the poll does not redeliver.
+* CrySirror removed the only entry, so an attached waiter completed
+  during stop dispatch. For a loaded, selected primary player/NPC
+  request, Stage now retires control immediately but retains the
+  concrete actor and serial until the next script scheduling pass.
+  Receipt processing is not a fade timer and cannot complete a
+  replacement on the same actor. Actor types outside these matched
+  controller families, natural playback completion, task retirement
+  and nonselected tracks keep their prior paths.
+* The new installed CPU fixture executes both real start/stop
+  lambdas and uses the original ANIM/spawner records. It adds a test
+  waiter so these otherwise non-waiting calls can exercise receipt
+  ordering. The old build fails Flynn's immediate-receipt assertion;
+  the updated one passes both scenes, 0 s and 0.3 s, wrong-slot
+  negative, and train Boolean/neutral-stick negatives. P512, manhole,
+  earlier train dual completion and other focused tests pass:
+  260 regular plus eight installed cases. No full journey, audio
+  or rendering was tested; no public build, media or Git push.
+* Physical and visual retirement are still open. Original mode-1
+  `2E7C38` supplies matching pose/root clocks, but the two root paths
+  differ: train mixes current absolute AP targets, including ~13.37 cm
+  outgoing motion over 288 ms; Flynn mixes each tick's root deltas
+  before grounding. Both original `2E5010` controls retain the old node
+  through 288 ms and retire it by the next 16 ms sample. The host
+  still ignores the third stop argument for presentation; do not add
+  a pose fade after NPC arrival or claim that motion is repaired.
+  Original isolated probes, host contrast and run logs are indexed in
+  the private P513 validation notes. Individual original-game
+  rendered transition timing remains unmeasured. P507 remains paused.
+
+### P514 — Keep the outgoing located player node after an explicit stop
+
+* Original Chapter 1 cattle-car `ss-train-wreck +12A28`: mode-0
+  `66F364 → 2E7C38` queues phase-zero idle with the specified 0.3 s
+  root and pose fade (omitted argument defaults to 0). In `2D6408`,
+  the outgoing `anim-player +BC90` flags 0x1074 take the absolute
+  `2D60F8` branch, while the actual `+8BA0` idle flags *zero* take
+  `2D5F04`, an ordinary step composed onto the live actor state.
+  Both targets are then mixed by `E5A28`. The ordinary incoming
+  state is not a second fixed AP.
+* The original cattle clip has dynamic Align and apReference channels,
+  whose composed reference is constant over its 43 keys. Sampling
+  both via original `2EB898 → 2D5C80` proves the hosted fixed-reference
+  formula reproduces its variable outgoing target. The supported
+  primary release retains a separate retiring node, seeds idle,
+  blends actual pose weight/clock and supplies the root proposal once
+  to the common movement queries. No new owner for control, receipt,
+  camera, or cues. Bound/unknown referenced states or competing root
+  owners do not acquire this behavior.
+* The installed cattle-car CPU fixture runs the actual original input
+  guard and stop lambda and compares 21 ticks to the equivalent
+  original isolated input, checking 8 target samples (<0.03 mm).
+  Both pose weights/clock, neutral-stick negative, zero fade, and the
+  P513 completion-order regression pass. 260 ordinary + nine installed
+  CPU cases pass. This validates requested root and pose composition
+  with controlled incoming input, not an uninterrupted rendered scene.
+* Flynn's original `1AC150 → E5A28 → 1AA760` instead mixes local
+  per-tick deltas **before** grounding; the local-difference candidate
+  matches the five original root controls. In the installed CPU
+  fixture, loading both scene pairs and authored traversal data makes
+  the real +1D89C move request choose hosted Traverse A1809433 from
+  the warning AP, rather than an ordinary direct path. The separate
+  start-near-goal control on the authored floor moves 3.197 mm on
+  its first faded tick without completing, versus 60.000 mm and
+  immediate arrival at duration zero. The successor waits for actual
+  arrival in both. The full traverse
+  is not validated, so NPC retirement/arrival is not landed. Do not
+  substitute a synthetic crossing or post-completion root offset.
+  P507 remains paused.
+
+### P515 — Score admitted navigation actions with both original AP node costs
+
+* The steam-room ss-museum +1D89C waits for an ordinary move to
+  41DC0FC4 after the valve releases +1D88C; it does not name a
+  traversal. Only after the move does +1D8AC request E527336B.
+  The real class-6 links #1611/1612 (before the boost) and #1841
+  (A1809433, after the valve) reference ai.bin +157E4 with authored
+  cost −1.0. In BCAS20097 19CED8 connects both action nodes to the
+  AP; 2AF584..2AF5E8 applies its cost at both, flooring each
+  cumulative update at zero. No clip-ID condition in that code.
+* The hosted one-link free-path scorer now uses that rule for every
+  already admitted action, instead of only the deep vault. Admission
+  policy, occupancy, actors, scripted prerequisites, movement and
+  receipts are unchanged. No location-specific override. With the
+  two real pre-boost links, the original PPU's isolated neighborhood
+  scores 9.325302 vs 9.617494 with supplied path lengths. A +0.25
+  test-only AP offset reverses the winner, and the same fixture
+  switches only after the host change. The real post-valve link
+  has score 3.962777 vs 5.962777 at zero bias; its decoded valid
+  landing and blocked reverse/disabled controls are separate checks.
+* 257 ordinary and 12 installed CPU tests passed, including the
+  earlier boost, independent rooftop/drop/climb and ice-cave fixtures,
+  P514 train fade, animation receipts, and manhole. These tests do not
+  establish the original live pathfinder's winning ID, occupancy, or
+  seamless root handoff. Flynn's retirement change remains held.
+  P507 unchanged; no new media or push.
+* Same hashed P263 input and genuinely earned well save, one bounded
+  CPU-only title Continue: #1611 entry 35.248, actual landing and
+  resumed path 36.976, paired boost 38.576. All three valve actions
+  occur, natural task switch to steam-vault at 118.112. The game
+  submits A1809433 at 118.144, reaches its vault at 118.848, lands
+  on the receiving mesh at (-147.37837,10.01009,98.37566) at
+  120.576 and resumes the walk. The successor E527336B starts only
+  after actual arrival (-145.99225,9.99838,98.11787) at 120.976.
+  Player control is present. This verifies the complete hosted
+  move → traverse → move → successor chain in this route, not the
+  original live pathfinder's winner, renders, audio, or a chapter.
+* Independent follow-up, not changed: script +1D89C's fourth
+  positional move argument 2 reaches retail skill +144, then
+  299170→1A61B4→1A5ED8 movement request +96 and 2CCD90 copies it
+  to the live controller. The host ignores the fourth positional
+  argument. Exact mode-2 terminal behavior must be proved from the
+  original consumer, not inferred from the spawner-move enum.
+
+### P516 — Positional mode 2 reports arrival without requesting a stop
+
+* Installed ss-museum +1D83C moves Flynn to ap-warn-3 with mode 0;
+  after the valve, +1D89C requests mode 2 to ap-flynn-after-gas-1
+  and waits before +1D8AC. BCAS20097 226E38 → 29A3DC → 1A5ED8 →
+  2CCD90 / 2CBB88 preserves that argument into nav +576. The old
+  positional wait in CrySirror discarded it.
+* Original 2C89E0/2C8DC0 uses the 3 cm projected remainder without
+  the stop-controller allowance for mode 2. On the measured
+  straight final-leg controls .031 m remains pending; .029 m yields
+  state 10, Blind Moving, with gait, position and orientation intact
+  and nav result 2→3. 29B390/29B0E0 read the result on a separate
+  poll and notify the waiting instance through 7BF5D8. Mode 0 still
+  enters state 7, Playing Stop Animation (result 2), and 2C7238 only
+  marks 3 after the controller reports its stop animation no longer
+  busy. The latter isolated predicate was controlled, not a live
+  capture of the exact terminal Flynn animation.
+* Preserve the new terminal mode across admitted routes, deferred
+  root release and the normal post-traversal route. On host ordered
+  final segments, the distance equals projected travel; wait for a
+  new observed root within 3 cm, then keep gait and release without
+  resetting translation or yaw. No new indefinite mover, clock,
+  mode-0 or mode-1 change, no P515 rescoring or new traversal. This
+  is the modeled terminal handoff on already-routed straight legs,
+  not a reimplementation of every original nav controller state.
+* The two original lambdas and their actual next-track entry were
+  tested on the installed floor; mode 2 waits at 3.1 cm and can only
+  start its successor on a scheduler poll after reaching 2.9 cm.
+  The earlier mode-0 track keeps its existing behavior. At the
+  true #1841 entry the new goal stays with the movement order and
+  the script cannot run ahead of the crossing. 260 ordinary plus
+  13 installed CPU tests passed, including P515, P514, P512 and
+  the museum manhole.
+* Same hashed P515 title Continue input/save passes both vaults.
+  Earlier vault and landing stay 35.248/36.976; the paired lift
+  stays 38.576. Natural steam-vault transition 118.112, #1841 starts
+  118.848, landing releases back to walking 120.576. E527336B
+  starts at 120.992, one 16 ms tick after P515, at the same authored
+  successor position and player control. This is ordinary hosted
+  progression, not a live PS3 timing match or audio/render verdict.
+  P507 remains paused. Local only; no recording, commit or push.
+
+### P517: separate ordinary NPC stop from navigation completion
+
+* BCAS20097 `D669F8+18C → 1F4F30 → 21A228` installs Flynn's
+  ordinary controller, shared with the SecurityGuard path. A
+  mode-0 stop at `2C89E0 → 219AD4` latches the request and clears
+  commanded gait; it is not a finished move. `21C3C0 → 21A380`
+  selects `idle` (41C84248) and `21C8E0 → 2CF4C0` queues the
+  ordinary animation ticket (+164). Actual `2E6C58` consumes the
+  request but does not itself acknowledge the ticket; `21D798 →
+  2CEFA8` observes it. Then `2C7238 → 29B390 → 7BF5D8` makes
+  the result available to the waiting script. Isolated retail
+  ambient/aware walk and run cases agree: the result is pending
+  on submit and after consumption, ready once observed at
+  destination phase zero, not after the .8s pose fade.
+* The separate 21AFE0 +260 ticket's one-third normalized-phase
+  shortcut is not this request. Do not delay all waits, treat it
+  as seconds, or apply it to the ordinary `idle` ticket.
+* The host now carries an explicit unresolved stop order only
+  for a proven ordinary mode-0 move whose actual bound lower
+  graph can accept its installed unconditional idle edge.
+  Geometric completion no longer drops that order before the
+  graph consumes it. Reading a wrong ticket or replacing the
+  order does not settle the replacement. The observed controller
+  entry is consumed by navigation before the script can advance;
+  presentation fade may still be underway. Unbound graphs,
+  alternate controllers, and unsupported modes keep their
+  prior path. No change to the geometric approach, locomotion
+  speed/ground model, the existing guard look-ahead pose trigger,
+  original AP scoring, or the P516 mode-2 handoff.
+* Installed CPU module checks invoked the real Museum +1D83C
+  Flynn warning movement (the following 075193FC remains blocked
+  until controller observation and navigation poll) and separately
+  the +1D9EC courtyard guard step (nonwaiting script; movement
+  ownership remains until its own installed idle acknowledgement).
+  Tests use actual character rigs, navigation and graph rows at
+  a controlled terminal leg, with unbound, different receipt and
+  replacement negatives. P516 mode2, manhole and train controls
+  also passed. Original probes and local proof are in p517.
+* Per user specifically no gameplay playback or chapter progress
+  acceptance. Native final stopping root, P514's Flynn fade
+  across traversal, and general waiter rebinding still require
+  separate original evidence. P507 remains paused. Local-only
+  source; no media, git stage/commit/push, or Unity changes.
+
+### P518: original movement waiter belongs to its issued request
+
+* BCAS20097 `29A170/29A2C8` call `7BF860 → 7BF5D8` on
+  scripted-skill +164 before `7BF898` installs the new waiter.
+  Slot +8/+12 identifies the real receiving process/generation,
+  +16 its track. In the isolated two-group original probe,
+  repeating even the same actor, arguments and destination retires
+  group42/track2 with 5FF6CFA9, then binds group91/track0.
+  The recycled-group negative sends nothing. With the original
+  `7DD308 → 7DD180 → 7DD098 → 7D94F8` receiver and
+  `7D9E88` consume, one indexed @~done reaches only the old
+  group's queue. Namespace/formatting and fixed sample time
+  are supplied; this is not a full native scheduler timing trace.
+* Host baseline `ss.rs::run_track / Wait::Npc(name)` repolls
+  the role's *current* order. Both errors were reproduced before
+  the source change with exact installed Museum lambdas:
+  replacing the order left its predecessor parked; rebinding
+  the role made the parked lambda resume on the wrong lifetime.
+* Now `ss_npc.rs::Ctx::order_move` captures the resolved actor and
+  a unique `npc.rs::MoveTicket` for each accepted waiting move.
+  `ss.rs::deliver_npc_move_receipts` materializes only that
+  track's retirement at its receiving group's dispatch pass, not
+  as a global event or a destination-equality check. A fresh
+  order/actor cannot consume the old receipt. Repath, traversal,
+  the final turn and P517 stop remain phases of one order.
+  `wait-for-npc-not-busy` and other legacy waiter families are
+  intentionally still separate. No new movement, coordinate,
+  animation or camera logic.
+* Offline installed regression independently submits +1D83C
+  (follow-up 075193FC) and +1D89C (E527336B) in controlled
+  separate groups. Both proved failures in the P517 baseline
+  are fixed: the old track receives its own callback while the
+  replacement remains pending, and rebinding an alias does not
+  release the old actor's pending request. This is not a claim
+  that the normal steam scene races these two tracks. Additional
+  same-actor reissue, repath/turn, unrelated actor, cover and
+  recycled-object controls passed; P517, P516, manhole/train
+  controls unchanged. P304's later partnered root placement
+  remains a distinct issue; no new gameplay run or visual claim.
+* Source and regressions only, local. P507 paused, no capture,
+  Unity changes, staging, commit or push.
+
+### P519: bind facing waits to the admitted ScriptSkill order
+
+* Retail 228F40 (waiting) and 2291D8 (ordinary) call 299E34.
+  The latter retires old +164 via 7BF860 before arming the
+  new receiver. Isolated original ELF cases cover same-actor,
+  same-target turn→turn, turn→move, move→turn, and a nonwaiting
+  turn which cancels old without installing a new waiter.
+  No-ready, just-issued and active controller callbacks all keep
+  the new receipt pending; 29B208 → 29B0E0 posts it once inactive.
+  The sampled idle-controller booleans are controlled inputs,
+  not timing or pose data.
+* Host ss_npc.rs::Ctx::npc_native binds an accepted nondegenerate
+  turn to npc.rs::Agents::issue_script_order. The former move-only
+  ticket now covers both original +164 producers. The script group
+  receives only its concrete actor/order instance's retirement in
+  ss.rs::deliver_npc_order_receipts. Facing calculation, turn rate,
+  action point placement, animation pose/blend and the current
+  degenerate target branch are unchanged.
+* Museum ss-museum +185AC looks toward pos-belltower-ladder-1;
+  Ice Cave ss-ice-cave +20504 uses the real rescuer/player call.
+  In isolated original script tracks the previous host waits
+  through Flynn's replacement and prematurely releases a Tenzin
+  track when the dynamic role points to a different idle NPC.
+  With the fix, the old Flynn receiver alone advances on replacement;
+  his new receiver advances only on its own finish. Tenzin's old
+  track stays pending on an unrelated rebind, then receives its
+  own finish. Offline module controls, not stock scene timing.
+* Separate: wait-for-npc-not-busy is a new +164 command and state 7,
+  not a poll of the incumbent order. Its original 29B194 reads
+  live NPC vtable +198, including active animation/control through
+  1B68A0 on the sampled class. ss-warzone +41CBC has an
+  installed use. Cover and AP also use +164 with their own
+  consumers; AP exit +188 and bind +212 are distinct. None were
+  broadened here. The P304/P308 located-animation root discontinuity
+  is separate and remains open. No game, playback, graphics, Unity,
+  recording, staging or push.
+  261 regular + 16 explicit installed module checks passed (P518,
+  ordinary stop, traversal, manhole and train regressions included).
+  Offline fixture binary before 62fb4e120306 and after 126dfab21bd1.
+
+### P520: ordinary NPC root to an authored, located primary
+
+* Historical P308 places the 8.186m / .240s Flynn discontinuity
+  around the separate 104.13s paired animation entry. Museum
+  +1577C and +157BC request BEA68126 and 779B8674, both with
+  0.5s entry using the guard's locator. Only Flynn requests
+  0.5s out. The moves being retired just before it do not provide
+  the incoming position.
+* Original wait-animate 2DB0C4→2DA900→7C1118 queues matching
+  pose and root envelopes with the absent motion override.
+  Located one-shot state C16536EE is anim-npc.bin +4658, flags
+  1074. Under original 1AC150, 2D5F04 evaluates the ordinary
+  controller's current proposal and 2D60F8/2D5C80 the authored AP
+  target. 2E2728 and E5A28 blend before publication. Isolated
+  2EB898 decoded both installed anim-museum-generic.pak tracks.
+  Actual motion/pose weights: zero at entry, .032 on the next
+  16ms tick, old state retired when full. Explicit 0s uses its
+  target immediately. Bounded old controller, anchor and
+  no-collision inputs, not timing measured on a console.
+* adapter.rs Stage::animate captures that the previous primary
+  is ordinary. ScriptAnimation::presentation_frame uses the
+  already available current ordinary root and loaded fixed AP,
+  returning the common weight to script_animations for pose and
+  root publication. The old path applied the raw AP in full
+  even when the new pose owned zero weight. Restrict to a
+  bound live ordinary pose, supported fixed AP channels, unit
+  nonlooping full-body entry with disjoint entry/exit windows,
+  no attached/mobile support and no prior scripted owner.
+  No change to assets, input, offsets, movement step, exit
+  semantics or other actors' branch conditions.
+* Authored offsets, real installed clips and original numeric
+  fixture cases (moving/idle/0s for each role) are tested by
+  installed_museum_npc_located_entry_mixes_live_root_and_pose_together.
+  Before, Flynn acted at the 9.08m-away raw target in the controlled
+  first sample; after, both actors keep the ordinary first sample,
+  share the positive phase weights with pose, and reach their AP
+  normally at full weight in the comparison. No reporting of
+  actual skin output, a solved live scene, or whole-game parity.
+  Offline only; no gameplay, rendering, Unity, commit or push.
+  261 regular and 12 explicit installed-data module checks passed,
+  including move/turn receipts, prior AP stops, and manhole controls.
+  Offline comparison build before bd24e806ed39, after 73a5a7f28e0e.
+
+### P521: NPC state-7 not-busy waiter owns its receipt independently of old orders (offline)
+
+* BCAS20097 `ss-warzone` +41CBC / +41CC0 is the actual `wait-for-npc-not-busy(chloe)` call.
+  The preceding +41C98 queues the separate cover animation, and +41CE0 waits for 5928354F.
+  `228CB0 → 29987C` retires old +164 through 7BF860 before binding new group/track, queues
+  state 7, and `29D030 → 29B194` observes actor vtable +198 before `29B0E0 → 7BF860`.
+  Shared 1B68A0 reads three separate sources, not the preceding navigation request.
+* Original isolated PPU tests in `p521/retail-not-busy.{py,json}`: 96 combinations of
+  lower-controller, object, qualified animator activity and the exclusions. Actual Base
+  34A99977 or +19C excludes only the animation term. Actual 32C998 permits object activity
+  on an exact weak generation and rejects stale/empty links. Actual D68878/21AFE0
+  preserves busy during the ordinary idle command and clears it while the node is still
+  resident after controller observation. Reissue wakes only old group/track; false reader
+  sends the new receipt once.
+* `ss_npc.rs::Ctx::npc_native2` uses the existing actor/serial ticket instead of passive
+  `Wait::Npc(role)`. `npc.rs::Agents::{issue_wait_not_busy,observe_wait_not_busy}` reserves
+  the same primary slot without replacing its already separate lower motion, polls the
+  identified P517 idle acknowledgement independently of the still-resident motion record,
+  and retires only the current mode-7 ticket. `ss.rs::Runtime::tick` services it once before
+  waking groups. `adapter.rs::Stage` keeps autonomous lower motion and its completion
+  separate, no movement/path animation tuning.
+* Red/green on exact authored wait and successor, two installed Warzone Chloe spawners
+  in a role-rebind control, two separate script receivers and the supported controller
+  acknowledgement. Old binary `c76b40b15410` retained old motion ticket (red).
+  Candidate `ba5e65229e40` passed `installed_warzone_not_busy_replaces_waiter_but_observes_real_controller_stop`
+  and all 12 focused installed regressions; 261 standard tests pass.
+* Scope limit: unmapped lower states keep the previous hold policy. The original +54 and
+  animator branch evidence does not automatically supply their missing host bindings.
+  The preceding Chloe cover-animation producer (22B118 → 208A08) is still not mapped;
+  this is not proof it plays or supplies the wait in a live scene. Only module tests,
+  no game route, rendering, recording, public build, or commit.
+
+### P522: NotBusy observes an admitted ordinary-to-located Base graph transition (offline)
+
+* Verified independent animator term of `1B68A0`: Base type 2 installs vtable D6A348
+  through `2D3E2C → 2E7218`. Its real +08 (2E6560) qualifies a nonempty logical
+  graph list and +04 (2E5AF8) requires more than one node. It is **not** the total
+  animation duration, weight or visible draw-leaf count. 34A99977 is exact
+  `s_spawn-state` in installed anim-npc and anim-sla +2D8; its live Base node
+  suppresses **only** this animator term. Full actor +19C producer lifetime remains
+  unported; no name/weight guess outside audited ordinary controller contexts.
+* Verified actual Museum Flynn `ss-museum +13F38/+1D25C`, AD2A710D boost entry at
+  `ap-boost-flynn-1` (3.0s); Ice Cave Tenzin `ss-ice-cave +108D8/+197F4`, A0EE3D13
+  instrument approach at `tracking-ap-1` (3.6s). Both follow a normal scripted
+  movement request and the located script requests a 0.5s entry. Real Base and
+  actor virtuals with installed ANIMs: two nodes are busy at zero weight and still
+  at 0.496s; after true 2E5010 tail retirement at 0.512s, the lone incoming node
+  does not hold the receipt. Zero blend stays inactive. Spawn-row control ties
+  two busy nodes to an actor false, without changing or skipping the animation.
+* `adapter.rs::{ScriptAnimation::npc_base_transition_busy, Stage::observe_npc_base_entry}`
+  records the positive P520 compositor admission for a single old ordinary Base
+  state and the same live concrete actor generation; prior layer is not a paused
+  frame or a guessed start, current clock is P520's existing shared clock. Scope
+  excludes spawn state, bound actors and unknown transition controllers, combat and nested entries.
+  `npc.rs::Agents::observe_wait_not_busy` unions the observed Base term with the
+  existing P521 supported lower controller; do not substitute for wait-animate.
+* Old binary `975193a238e5` woke at zero weight (red); candidate `af55461c1f71`
+  passed both authentic asset phases and controls (missing lower pose, zero entry,
+  actual spawn state, generation reuse, and separate ongoing wait-animate).
+  All 14 focused installed offline module checks plus 261 standard checks pass.
+  Traces and asset tables: `p522/static.md`, `retail-base.json`, `verify.log`.
+* Independent carry/owner interpretation was ruled out for original +54: the traced
+  `330320 → 31C594 → 708268` branch registers the weak **VoxProcess** (06981CDD)
+  identity, +4/+8, not an arbitrary actor/AP binding. Live voice ownership and
+  original cancellation still need their own module mapping; do not substitute
+  current hosted speak timer or missing audio fallback. No Chloe action edits.
+  No game playback, capture, generated build publication or Git operation.
+
+### P523 (offline, shared NPC voice process) — NotBusy observes the voice object
+
+* Original Flynn noncombat wait-say `ss-museum +1526C/+203F0` (vox 24017E79,
+  30,408 frames), and Tenzin say `ss-ice-cave +19844/+32C24` (vox 5EEE56F9,
+  68,796 frames), both real 32 kHz English assets. `31C594` initializes a
+  VoxProcess (`06981CDD`) with the concrete speaker's weak identity.
+  `330320` writes the admitted voice's separate slot/generation into the
+  actor controller. `1B68A0→32C998` is true before the mixer stream exists.
+  For the measured ordinary state, `31DD68→2F03B4→7095F0/7094B8` invalidates
+  only the retired stream's voice generation. `ss-ice-cave +19AC4/+33698`
+  sends `6F437411` through `1A4FC0/+1A54E0→32D2F4`, clearing that voice
+  immediately. Wrong-generation cancellation and allocation failure are
+  negative controls, and do not cause another object to become active.
+* `adapter/npc_vox.rs::VoiceProcesses`, `adapter.rs::{Stage::npc_voice_owner,
+  Stage::service_npc_order_receipts, NaughtyDogVm::serve_speech,
+  NaughtyDogVm::poll_speech}` bind before roles can reassign, observe accepted
+  transport and real source EOF, and discard stale tickets without affecting
+  a new binding. Paused input remains live. `ss.rs::Ctx::dispatch_event`
+  handles this proven, targeted native NPC stop synchronously when no SSC
+  receiver exists. No changes to wait-say's historical fallback, is-speaking
+  timing, original arbitration policy or other NPC/Base activity filters.
+* Matching red control `5ef628e1fa78` (only the new NotBusy term disabled)
+  released both installed voices prematurely; green `c8854475f692`
+  passes admission, independent EOF, pause, real event stop, rejection,
+  and replacement/actor-generation negatives with CPU-only in-memory
+  ChannelAudio. All 15 targeted installed module checks and 261 standard
+  tests pass. `p523/static.md`, `retail-vox.json`, `verify.log`; no game
+  run, audio output, render, recording, publication, staging or Git push.
+
+### P524 (offline, shared wait-say) — receipt belongs to the requesting script track
+
+* BCAS20097 `14EBD8→14E790` forwards the exact wait track token, then
+  suspends that track at `153618`. The separate original no-admission/no
+  wait-token path calls `7D6B34` with exactly 1.0 s; absent script context
+  returns 0 without waiting. Isolated native boundary checks used Flynn
+  `24017E79` (Museum +1526C/+203F0), and Tenzin `1119AAA2`
+  (Ice Cave +19904/+32F5C), and verified both original fallback branches.
+* `331628→7BF898` reserves the pending waiter at controller +144 and
+  `333240` promotes it to active +44. Natural EOF via `31DD68` and
+  explicit `6F437411→32D2F4` both reach actual VoxProcess destructor
+  `D6A848+5C / 334428→32FA74→7BF860`. Its `825F0` payload identifies
+  the particular requesting SSC slot, generation and track. Verified
+  Flynn EOF→group generation 14/track 2; same-controller Tenzin reissue
+  →old generation 22/track 1; stopping new line→generation 22/track 3.
+  A destroyed then recycled SSC recipient (real `70A3D0`) gets no stale
+  notification. This is not a poll of the speaker's P523 NotBusy.
+* `ss_sound.rs::Ctx::sound_native`, `ss.rs::Runtime::run_track`,
+  `vox.rs::{SpeechReceipt,SpeechDelivery}` and
+  `adapter/npc_vox.rs::VoiceProcesses`: one moving receipt per played
+  request, with separate queued and published ownership. The old active
+  waiter survives new preparation and releases only at authentic
+  replacement/EOF/stop, independent of wall/display time. A definite
+  rejected start follows the original deadline rather than media duration.
+  Immediate rejection returns 0; eventual async refusal cannot alter a
+  value already returned. `is-speaking`, non-NPC legacy and original
+  prioritization/mix policy were not ported in this change.
+* Matching red `07e127f5514e` woke an installed wait track just because the
+  speaker timer expired. Green `29f0e01b49a5` used both original tracks
+  plus a second Flynn line, real CPU ChannelAudio, stale/replaced
+  receipts, original stop, failed preparation, and actual installed
+  task-record retirement followed by reusing the SSC process name.
+  16 installed offline regressions and 261 standard tests passed.
+  `p524/{scope.md,native-wait-entry.json,retail-wait.json,verify.log}`.
+  No active game/route, device audio, render, recording or Git push.
+
+### P525: the original NPC is-speaking query observes a current voice object
+
+* Two installed non-combat readers: Village state script D509FEB8,
+  ss-village-pre.bin lambda +7A14/+109FC queries civ-child-c-1
+  (284E9E9D) before the F4EF8997 laugh; Gompa tunnel state script
+  6FE58878, ss-gompa-tunnel.bin +A348/+13868 queries Flynn before
+  the authored frame wait/loop. Both exact SSC lambdas ran in isolation
+  (actual assets F4EF8997/BE0BF2C6/52F93F9B, silent CPU ChannelAudio).
+* Isolated retail 1408C4→820D0→actor event EC6D8062
+  (D669F8+1C→1F5BD8→1C7DC0/1C8E78)→voice controller vslot +54→32C998
+  proves the reader tests the current VoxProcess weak identity (+4/+8,
+  voice generation +56), not an SSC waiting receipt or a stream duration.
+  Pending SSC receipt alone is false; allocated voice before mixing and
+  after real pause flags true; failed admission does not create a voice;
+  a refused reissue leaves the existing object; verified stop, fresh
+  reissue, old generation invalidation and natural EOF retire only the
+  correct identity. Mixer inactive before actual voice destruction is
+  still true. Lookup/allocator boundaries use controlled actor slots;
+  the native dispatch, producer, virtual reader and actual destructor ran.
+* ss_sound.rs::Ctx::sound_native now calls the separate
+  ss.rs::World::script_is_speaking and adapter.rs::Stage implementation
+  resolves the current concrete NPC and P523/P524 VoiceProcesses.
+  Unadmitted host requests and stale timers cannot decide its query.
+  Legacy non-NPC wait/query, SSC receipt mechanics and priority are
+  unchanged. Retail can synchronously allocate within a native call;
+  host allocation still happens at service admission and exact
+  cross-track same-advance say→query order remains open.
+* The old timer reader failed the actual branch tuple (queued reported
+  speaking, child duplicated laugh, Flynn wait fell through).
+  Red c81923fa0b68; green 6682533ad4db and suite 261 standard + 17
+  explicitly selected installed offline tests. The in-memory EOF
+  advancement was split into valid <=2 s buffers after the red test
+  (its failing pre-audio assertion was unchanged). Evidence
+  p525/{scope.md,owners.log,actors.log,native.json,red.log,verify.log}.
+  No game/route, graphics, audio-device playback, recording or push.
+
+### P526: NPC bind retires the previous primary receipt, not the lower controller
+
+* Speech boundary left unchanged. Seven installed SSC modules, 33
+  static is-speaking sites: zero resolved same-group distinct-track
+  same-NPC say→query pairs. Actual near cases: Dig BEGIN +35198 and
+  UPDATE +35294 have distinct native schedulers (7DD5F8→7DCC80 versus
+  7C88B0→7DDF44→7C81D0); Village +108C0 and event +10A80 have a
+  preceding +109D8 0.4s wait. Neither supplies a confirmed retail
+  same-advance ordering. No priority or timer changes.
+* Original 2275E8→299FAC retires old binding +212, then the primary
+  ScriptSkill +164 through 7BF860→7BF5D8→825F0, before registering
+  the new bind. Isolated ELF saw correct old movement and NotBusy
+  receivers, ordering and stale-receiver rejection; the distinct new
+  +212 is immediate only in the sampled already-active branch, not
+  the fresh-wake branch. Sound and rendering not involved.
+* Installed Museum Flynn +1850C/+2C464 and Ice Cave Tenzin
+  +204B4/+50F6C compare exact bind natives and the old authored turn
+  receiver's follow-up. Baseline 818d9cbe0616 left both old wait
+  tracks parked; candidate fdb8dc4bd7a0 releases only each actor's
+  incumbent receipt on its next visit, exactly once. Actor position,
+  lower order, unrelated and subsequent tickets are preserved.
+  ss_npc.rs::Ctx::npc_native2 delegates to
+  npc.rs::Agent::bind_script_owner; existing per-track delivery is
+  unchanged. The independent +212 binding acknowledgement, actual
+  wait scheduling and npc-unbind behavior are not ported in P526.
+* 261 standard and 18 selected installed offline tests passed.
+  p526/{scope.md,calls.log,bind-assets.log,native-bind.json,red.log,verify.log}.
+  No game/route playback, graphics, recording, Unity or Git operation.
+
+### P527: a fresh NPC bind waits for its own real ScriptSkill selection
+
+* Original BCAS20097 `2275E8→2A10B0→299FAC` keeps the new +212 bind
+  receiver separate from the previous +164 primary receipt. It
+  acknowledges a currently selected ScriptSkill immediately; otherwise
+  `1B116C` queues actual NPC arbitration. `1CE474→1CAB78→298F04`
+  must select slot 2 before `299C88→7BF860→825F0` notifies that SSC
+  group generation/track. The original PPU probe blocked actor
+  suspension, disabled body-controller state and different chosen
+  skill; Flynn's earlier slot 1 uses the real player death flag at
+  `264768`, absent from the Rescuer mask. Unbind while pending sends
+  nothing but leaves +212 until selection. Reissue wakes only the
+  previous +212. Actual stale SSC generation and dormant native
+  container destruction do not post; rebuilt storage completes only
+  its new ticket. Only individual original routines were executed.
+* Real installed BEGIN tracks: Museum Flynn `+1850C/+2C464` followed
+  by Boolean `+2C4C4` (first initialized with original `+2B3FC`);
+  Ice Cave Tenzin `+20854/+51D20` followed by turn `+51D84`. Their
+  foreground character records and `ai.bin +8E58/+97B0` masks are
+  loaded from installed assets. Legacy `09bc614890f7` wrongly
+  reached both successors immediately; candidate `8a572a8e1b7a`
+  parks them until their own correct receipts. Also verified zero clock,
+  earlier competing skill, replacement without acknowledging the new
+  track, role rebind, pending unbind and actor incarnation negatives.
+* `npc.rs::{Agent::request_script_bind,Agent::dispatch_script_bind}`,
+  `adapter.rs::Stage::advance_npc_dispatch`,
+  `ss_npc.rs::Ctx::npc_native2` and `ss.rs::deliver_npc_order_receipts`.
+  One per-request identity, delivered on the existing common NPC
+  dispatch schedule. New scheduling is bounded to the audited ordinary
+  Flynn/Rescuer masks and BEGIN tracks. It does not claim other classes,
+  all controller competition, all script group ordering, or whole-game
+  parity; original runtime and scope details in `p527/scope.md`.
+* 262 standard and 19 selected installed offline tests passed.
+  `p527/{scope.md,slots.log,masks.log,native.json,corrected-red.log,verify.log}`.
+  No game/route playback, graphics, device audio, recording, Unity,
+  staging, commit or push.
+
+### P528: leaving a scripted AP retires the previous primary receiver first
+
+* Two original non-combat AP actions in the installed Village War
+  scripts: Tenzin `res-waits-17` (`+20610/+407F0`, then authored
+  send-event `+40820`) and `res-waits-1` (`+20E70/+43690`, then
+  `+436DC` state change). Actual AP schema and two different original
+  exits were loaded: 890B8D5D (hub ANIM +44138, 9 frames/10 Hz)
+  and 4CE7F279 (village-war ANIM +1F2680, 54 frames/15 Hz).
+* BCAS20097 `22ABA0→29BA40→29B0E0` retires ScriptSkill +164 before
+  replacing/arming the separate +188 exit receiver and submitting a
+  stop through `1A5F90→2CCBF0`. An inactive ScriptSkill posts the
+  new +188 after submission. Active case and reissue were tested
+  separately; `29D154→299058` observes the ordinary idle and optional
+  AP controllers, and `29D690→7BF860→825F0` posts only when both are
+  released. The real idle predicate ran; the optional AP vslot input
+  was controlled, not a reproduction of a running AP exit animation.
+* `ss_npc.rs::Ctx::npc_native` calls `npc.rs::Agent::leave_scripted_ap`
+  to retire the exact old primary waiter when the skill is granted,
+  without claiming that the lower movement command has completed.
+  Other actor/current tickets and actor position remain unchanged.
+  Legacy next-frame fallback for the **new** exit wait is explicitly
+  not a port of +188 and was not altered. AP admission remains open:
+  original `22ACE8/22AF10→7E430` requires the `action-pack` schema
+  key and +72 live object, not process type; simply accepting these
+  assets into the current geometric walk would be another mismatch.
+* Exact installed fixture red 25d0c31e79f4, green 4bf7d6c4933b:
+  old +164 stayed incorrectly parked for both original calls, now
+  retires in both before new-wait processing. 262 standard and 21 selected installed offline tests passed.
+  See `p528/{scope.md,assets.log,records.log,clips.log,native.json,red-live.log,verify.log}`.
+  No game/route, rendering, capture, recording, Unity or Git update.
+
+### P529: original AP exit completes on observed graph return, not clip time
+
+* BCAS20097 `1F5258/1F526C→230318→2061FC(slot 19)` constructs
+  D68BF8 at actor controller table +76; `+18→22FC5C` reads its
+  +72 waiting state. `19B5CC→AP+148→23046C→anim actor+392`
+  carries the original D3E984EC exit clip into the installed
+  `s_scripted-ap-exit` leaf `+9720/+14AA8`. Two actual Tenzin AP
+  definitions drive different originals (890B8D5D, 0.8 s, and
+  4CE7F279, 3.533333 s). The original raw Align channels were sampled,
+  not treated as world-space motion of a live character.
+* `2CB80C→2300A8` queues `0F17AEA1`, then the sampled ordinary
+  return request `84A0A932`. On both actual installed graphs,
+  exit phase 1 without updating the graph does not release +188.
+  `2E6C58` must consume the return into 5A40C6C2; then
+  `22FA64→2CEFA8` changes slot +72 from 1 to 2 and
+  `29D154/29D690→7BF860` emits the correct +188. Verified first
+  active completion, old-receiver-only reissue, stale SSC generation
+  and inactive `22ABA0`: normal stop then immediate receipt, before
+  the wrapper still invokes `153618` (not same-visit SSC continuation).
+  Only original modules and controlled registry/outer services used.
+* Hosted `ss_npc.rs::Ctx::request_scripted_ap` now reports acceptance
+  of *this* call to its waiting/non-waiting forms. The old version
+  incorrectly suspended a declined request if an unrelated turn was
+  still current. It now returns zero on no modeled live AP controller,
+  preserves the prior order/ticket, and does not turn the installed
+  asset declaration into a compatibility straight walk. The already
+  admitted legacy locator positive still suspends. Full AP reservation,
+  graph data, lower exit state and +188 port remain unimplemented;
+  do not treat the legacy next-frame exit as the original.
+* Installed Elena Gompa `+28E54/+3EB4C` and Tenzin pre-Village
+  `+7444/+F0A0` show matching absence and declaration-only negatives.
+  Red 700b128a841c produced four unrelated suspensions; green 35736b047f31
+  returns all four without disturbing the old ticket. 262 standard and 22 selected installed offline tests passed.
+  `p529/{scope.md,native-ap.jsonl,red.log,verify.log}`. No gameplay,
+  route playback, rendering, recording, Unity or Git update.
+
+### P530: resident ScriptedActionPack identity is distinct from graph ownership
+
+- BCAS20097: spawner init `7E94C → 7EA50/7EB4C` resolves the
+  schema, owner and factory kind. Scoped original factory
+  `195298 → 195598 → 19BDE0 → 1924D0/194428` installs the
+  ScriptedActionPack at spawner +72 only after creating a registered
+  instance. `193300/193320` encode/read the object's slot and
+  generation. Tests with the two installed Tenzin spawners observed
+  registration with no activity, explicit original registry activation
+  `193A90` (the lower call in `192000`), and retirement through
+  `19B438 → 19232C → 193AFC`. Even when the allocator returned
+  the same address in the same slot, the old generation did not
+  resolve. The current generation did. Zero factory kind and missing
+  owner remain independent negatives. Heap, ancillary spatial
+  registration and full package bootstrap are outside the probe.
+- In a separate isolated original module, each real registered object
+  resolved via `193320`. The original optional slot 19 (+76) was
+  installed via `230318/2061FC` and selected via `206560`.
+  Its vslot +28 (`230380`) copied entry/hold/exit to graph payload
+  +356/+360/+392 and actually queued `25CF9906` through
+  `2CF338 → 2E7C38`, not a synthetic animation launch.
+  `2E6C58 → 2CFA38` installed the original enter node; at
+  phase .999 it was still entering. Terminal sampling without a
+  graph observation also held the enter node. The next original
+  graph update selected `8EBA66B0` through `2E67C0`, measured
+  at its selected-destination interface before the unmodeled
+  low-level pose bind. No presented/full-body result is claimed.
+  The fixtures are `res-waits-17` (clips 4938CA0B/42DFC97F/890B8D5D)
+  and `res-waits-1` (EF0815F9/8733B65B/4CE7F279).
+- CrySirror previously stored only `Stage.spawners`, which was also
+  used for locators without any ActionPack instance lifetime. The
+  normal package installation path now calls `Stage::install_spawner`;
+  new `adapter/scripted_ap.rs::Registry` separately retains authored
+  mode, entry, hold and exit clip SIDs on a generation-bound handle.
+  Replacing a spawner retires the previous handle, and
+  `Stage::clear_spawners` retires the stage's handles without resetting
+  its generation. Script admission diagnoses either a missing resident
+  object or a missing active NPC controller. Neither lets the script
+  walk directly to a locator or await an unrelated locomotion order.
+- Boundary: original spatial readiness, actor slot-19 ownership and
+  the independent +188 graph-completion receiver are **not** connected
+  in the host yet. Source registry installation deliberately does not
+  activate the object or define behavior on an actor. P529 exit
+  evidence remains the reference and is not implied by seeing the
+  stored exit SID or reaching the end of an ANIM.
+- CPU-only validation: reference 68e7e64698ec fails at the missing resident handle; patched ff87bf23001d passes both installed asset cases, 23 targeted installed regressions including P529/P528/P527 and 262 regular tests. No chapter run, replay, rendered capture, recording, Unity change, staging, commit or push.
+
+### P531: resident AP placement is separate from ownership
+
+- BCAS20097 `19B990 → 2EBBE4` queries the receiver's registered entry
+  ANIM (zero entry SID alone permits hold) and samples its phase-zero
+  `apReference` EB87513F. `1D928/191C80` invert that channel and
+  compose under the placed frame, not the distinct `Align` channel.
+  `B603C → 2BB7C0 → 2B8F9C → 2B8494` tests original nav and uses
+  the shorter 3-D diagonal for an interior quad. The existing host's
+  hard vertex-zero fan would put the two Village hub points 3.64 and
+  4.44 cm too high. `2BBBB0` performs paired opposite 0.25 m horizontal
+  checks. Here both retain the starting polygon and the boundary-hit
+  flag stays zero. Virtual +28 (`19BD4C → 192000/2B7318/193A90`)
+  attaches it to that poly and enables handle lookup; the resident
+  instance alone does neither.
+- Native isolated original probes use real animations and relocated
+  meshes: `res-waits-17` enters 4938CA0B or uses zero-entry hold
+  42DFC97F on mesh 87E3AC62 poly 21; `res-waits-1` enters EF0815F9
+  or uses 8733B65B on mesh 486BADC9 poly 4 or 11 respectively.
+  No nav, no exact explicit entry and wrong hierarchy do not attach.
+  `193024/193A08` removes readiness without reissuing the generation;
+  `19B438/193AFC` rejects the old handle on same-address reuse.
+- `adapter/scripted_ap.rs::Registry::prepare` stores this proven
+  unparented, interior static-wait result by generation; `prepare_stage`
+  supplies resident Rescuer animation providers at package reconciliation.
+  `adapter.rs::Stage::scripted_ap_placed` and
+  `ss_npc.rs::Ctx::request_scripted_ap` distinguish resident-only,
+  nav-placed and live-controller (still refused) without a walk
+  substitute. The existing global floor solver was not edited.
+  Independent moving/cross-face, edge, overlapping-mesh arbitration,
+  live actor acquisition/+76, pose and exit/+188 remain unported.
+- Offline fixture
+  `installed_scripted_wait_ap_requires_reference_nav_and_its_own_handle`
+  checks all four original positions within 20 μm, missing nav,
+  mismatched hierarchy, explicit-missing entry, ambiguous multiple
+  meshes, same-generation deactivation/rebind and retired handles.
+  Evidence `p531/{scope.md,native-ready.jsonl,red.log,verify.log}`;
+  no game/route, render, capture, recording, Unity change, or Git write.
+
+### P532: scripted AP hands off an already-arrived actor to the bound graph
+
+- BCAS20097 `2C89E0 → 2C8A64/193320` resolves the precise active
+  AP handle; the navigation terminal is checked at 2C8AE8 before
+  `2C4528` and the mux `2C9030/206560`. Class AC710205 selects actor
+  slot 19 (+76); vslot +40 at 2C9084 calls 230380. This is not the
+  AP object's spatial vslot +28 from P531. `230380` binds entry/hold/exit
+  into actor-info +356/+360/+392, then `230518 → 2CF338 → 2E7C38`
+  queues 25CF9906 from phase 0 with .3/.3 blend settings.
+- Both original Rescuer wait assets are loaded and their P531 positions
+  used as the already-arrived probe precondition. For each, the original
+  navigation function queues ENTER only when ready, not with a 2m
+  shortfall on the approach vector or an old generation after same-slot
+  reuse. The optional diagnostic flag does not gate the transfer.
+  Sampling .999 and 1 while polling 22FA64 leaves ENTER active; the
+  original graph's subsequent 2E6C58 evaluation selects HOLD 8EBA66B0
+  at 2E67C0. No gameplay approach or final rendered solve was run.
+- New `adapter/scripted_ap.rs::Registry::queue_enter` separates a
+  matched normal-navigation receipt from placement, and
+  `Slot19::{update_graph,sample}` binds the exact installed
+  `anim-npc.bin` base leaf and exact AP+actor generations. Terminal
+  sampling and graph ownership remain distinct; missing entry/hold
+  clips cannot overwrite the current hosted head. The fixture validates
+  both actual entry/hold leaves and the old actor/AP generations.
+- Still module-only: no producer yet connects live NPC navigation to
+  the already-arrived receipt. Existing script refusal remains; no
+  straight-line substitute, automatic success, approach implementation,
+  pose/root side effects, SSC +164 or exit +188 are claimed.
+  `installed_scripted_ap_graph_waits_for_its_live_arrival_and_graph_tick`:
+  reference 40a1ef4de5d3 refuses queue, candidate 4ed3b5255bee passes both,
+  plus 25 selected installed and 262 regular offline tests. Evidence
+  `p532/{scope.md,native-entry.jsonl,red.log,verify.log}`. No game, route,
+  capture/render, recording, Unity change or Git writes.
+
+### P533: an instance-bound scripted AP navigation approach
+
+- BCAS20097 22ACE8 gates admission on a real spawner +72. The
+  29A43C → 299994 receiver releases the prior +164 waiter before
+  19B990 tests placement for this actor and 193300 packs the current
+  AP handle. 29D030 → 29D898 → 29BB6C resolves it again before
+  1A6128 → 1A5E18 → 2CCBF0 dispatches NavControl packet [4, live
+  AP handle, 2]. The genuine approach-motion property 666C8BFA gives
+  Rescuer mode 5 in both installed Tenzin assets. No live speed is inferred.
+- Real original-function fixtures on res-waits-17 and res-waits-1
+  observe admission, old waiter cancellation, new owned dispatch,
+  non-admission with no factory, and same-address AP recycle without
+  a wrong NavControl packet. Original 29C8E8 consumes lower +268
+  status 3 for the caller's +164 exactly once, not 1 or 2. Independently
+  2C9488/22FC5C leaves status 2 when controller slot 19 is busy and
+  writes 3 at 2C9698 only after release. The probe selects HOLD but
+  does not prove the underlying release producer; phase 1 is not a receipt.
+- Hosted adapter/scripted_ap.rs::Approaches binds the NPC instance,
+  AP generation and a per-order serial. It produces an Arrival only
+  after moving along a genuine Navigation::path corridor through the
+  shared npc::follow_with_radius integrator and hands this receipt
+  once to the P532 ENTER graph. Both shipped nav meshes tested from
+  a true adjacent polygon with bounded increments, not a position
+  assignment to the target; wrong actor, recycled/overwritten AP,
+  offmesh, zero movement, absent slot and duplicate consume are
+  rejected. This is an offline module only, NOT the live script entry,
+  pose/root integration, +164 delivery, or +188 exit.
+- installed_scripted_ap_approach_walks_nav_and_transfers_only_its_own_ticket
+  collected red 065b3b4b13cb (no nav issue) → green b4dba3f5312e,
+  26 isolated installed regressions and 262 ordinary CPU tests.
+  Evidence p533/{scope.md,native-issue.jsonl,native-terminal.jsonl,
+  red.log,verify.log}. No game/route/render/audio, Unity, commit or push.
+
+### P534: bound HOLD releases AP navigation and the matching script wait
+
+- The BCAS20097 +76 animation controller updates two separate tickets
+  at 22FA64. Its +44 sub-ticket from 2CF338 sees pending request code 8
+  versus published request record 16 through 2E5C18. Even then, the
+  mode-1 observation 2CEC48 → 2E77F4 reads **the currently installed**
+  graph head at +808: ENTER sets state+12 bit1, while HOLD clears it.
+  22FC5C treats only exact +72==1 as busy. On accepted HOLD, 22FA64
+  changes +72 from 1 to 2, then 2C9488/2C9698 changes NAV+268 from
+  2 to 3. Original 29C8E8 → 29940C transitions ScriptSkill to 9,
+  delivers one +164 callback and keeps the hold rather than issuing exit.
+- PPU 2E00F8 → 2DFD50 and exact anim-npc.bin ENTER auto row 0x11E3B022
+  use phase projected through fade, not phase==1. Both real Rescuer
+  ENTER ANIMs run at normalized rate 1.25; the 0.3s transition
+  selects HOLD around .625. Positive/negative around ±.0001, phase 1
+  without graph update, and HOLD selected without authoritative graph
+  publication have different results. Actual original 2E3610 binds and
+  links the installed HOLD ANIM for both. The offline guest suppresses
+  only the final leaf phase service lacking the runtime native binding,
+  not the state, asset lookup, publication, nav or script observers.
+- For each original AP, a synthetic but genuine weak SSC sink consumes
+  the exact same original NAV object produced by that binder. Confirmed
+  [3, state9, own event], then [3, state9, none]. If HOLD was only
+  selected, both polls return [2, state8, none]. No synthetic success
+  written to the controller or consulted within the receipt path.
+- Hosted adapter/scripted_ap.rs::Slot19 projects the authored blend
+  threshold from the actual ENTER condition/clip and records release
+  permission only when it installs the correct HOLD state and clip.
+  Approaches::poll_released consumes this exact actor/AP/order serial
+  once without giving up the ongoing HOLD. Test extends
+  installed_scripted_ap_approach_walks_nav_and_transfers_only_its_own_ticket
+  to a real module navigation/graph/receipt chain and rejects raw phase,
+  missing clip, different same-instance graph ticket, stale generations,
+  and duplicate consumption. Red 4dc8d194c4ae → green 71d8bac13475;
+  26 installed fixtures and 262 ordinary tests pass.
+- This validates the shared module path only. The main script AP
+  entry remains fail-closed: no certified live approach locomotion
+  budget, visible/root ownership, or SSC transport integration yet.
+  Independent +188 unchanged. Evidence p534/{scope.md,native-bound.py,
+  terminal-ssc.jsonl,red.log,verify.log}. No gameplay, capture,
+  rendering/audio, Unity or Git writes.
+
+### P535: real Stage model presentation is distinct from the AP motion target
+
+- BCAS20097 230380→2E4B5C queues the exact AP+32 locator.
+  2E67C0→2E49A8 consumes it at binding; 29B6C decodes the same
+  authored rigid frame for both ENTER and HOLD. 2D5C80→2D60F8
+  produces anchor * inverse(apReference) for both original ANIM
+  pairs at phase zero, matching all four original targets within
+  1.7 μm. Isolated leaf-phase service as before; no assertion about
+  dynamic phases, blends, or collisions. Compared to the valid NAV
+  floor, ENTER is elevated 0.107/0.157m and HOLD's single-node
+  target is displaced ~0.974m on each. It must not be published as
+  an instantaneous continuation rooted at NAV arrival.
+- The ordinary movement/turn mode is not a linear speed. 1A0E6C
+  sets actor+5340; 1AFA1C uses it to address the +5984 term in a
+  graph-conditioned heading/quaternion branch. Active NPC 1AEC80
+  calls 1AC150: AP/absolute and ordinary/relative motion take
+  2D60F8 vs 2D5F04 and are weighted separately. No audited live
+  locomotion budget yet, no use of the host Sprint speed constant.
+  P534's actual preblend condition is phase >= 1 - 1.25*0.3 = .625
+  on the two tested ENTER clips, not a product or receipt itself.
+- adapter/scripted_ap.rs::offer_bound_pose/pose_inputs connect an
+  exact bound HOLD to the real Npc animator while its same Stage
+  agent remains at the proven nav terminal and no other owner has
+  taken over. adapter.rs::Stage::publish_npc_animation submits
+  the ordinary single animation vector to the exact model source;
+  observe_model_pose consumes one actor/AP/order-bound local
+  publication receipt only for the matching HOLD clip. No synthetic
+  root changes or waiting on presentation pixels. Unimplemented live
+  script input, weighted AP root, SSC delivery, independent +188
+  stay disabled or unchanged.
+- Both original Rescuer cases validate with real Stage declaration,
+  agent travel along actual installed connected nav faces watched in
+  bounded module steps, original graph/clip and scene animation
+  command. Tests reject empty layers, another entity, no loaded
+  model source, duplicate, off-terminal and stale AP. Red
+  a3dd34e79c63 → green dc95c122afd4; 26 selected installed and
+  262 ordinary offline tests pass. Evidence p535/{scope.md,
+  native-root.py,root-frames.jsonl,root-math.jsonl,red.log,verify.log}.
+  No game startup, controller replay, capture, rendering/audio,
+  Unity, or Git writes.
+
+### P536 — static scripted NPC/AP entry root: ordinary Align plus anchored ENTER
+
+- BCAS20097 `230518 → 2E2A5C → 2E291C/2E29BC`: actual dual .3s
+  pose and motion curve 2. Six same-state tests at
+  0/.03/.09/.15/.225/.3s gave weights 0/.028/.216/.5/.84375/1,
+  independent of the ENTER leaf clock (both clips 1.25 normalized/s).
+- Original `2E4318 → 2D5F04` reads the selected installed Rescuer
+  sprint Align differences; `2D60F8 → 2D5C80` resolves the AP root
+  at that frame. At moving subframes, `2EB0F8/2EAE04/2EB048`
+  composes and blends Align and apReference before transposing
+  out interpolated Align; interpolating the bare reference missed
+  0.89713mm in the .03s hosted red control. `1AC150` blends ordinary
+  and AP translation/quaternion via `E5A28/92AE58`, then
+  `1ACBFC/1ACC30` returns local motion to `1AEC80`.
+- `scripted_ap::observe_entry_root` and `Stage::publish_npc_controller`
+  now offer the matching Stage actor an exact same-pose-frame local
+  root proposal, not a floor/HOLD placement. The new installed
+  fixture checks two original Rescuer marks in nominally identical
+  original and host isolated calls; 12 positions within 2.60μm and
+  quaternion differences within 0.51μrad. Both endpoints and the
+  middle checked: zero weight does not use AP, full weight uses
+  ENTER phase .375, not HOLD. Wrong old layer/entity/actor and AP
+  generation, missing library, wrong tick, and replayed sample
+  cannot emit a proposal. 27 installed checks plus 262 normal
+  module tests passed; no playing any game, capture, or rendering.
+- Physical acceptance, normal SSC entry, live travel budget, and
+  +188 remain gated. `1AF118 → 1AF614 → 2EC578` (flag32 *motion* weight; see P537's mode dispatch) and `1AF688 → 1A9E30` contact correction precede the
+  consumer; the new proposal does not move the Stage agent.
+
+### P537 — AP root contact substep and native Nav feedback
+
+- Original installed ENTER 0x40036 tests 0x20 in 1AF118. In both
+  Tenzin module frames the zero actor+5876 policy skips this one
+  local grid correction, leaves the sampled root alone and does
+  not write Nav+436. It does not certify world contact.
+- Confirmed the mode dispatch: 2EC578(2) follows 2EC6F8 → 2E2728
+  and reads motion +228. 2E40B4's min(pose,motion) is mode 0,
+  2E2730's pose alone is mode 1. Controlled pose .25/.75 and
+  identical motion .5 gave respective [ .25, .25, .50 ] and
+  [ .50, .75, .50 ] original results; only mode 2 governs this mix.
+- Same retail Rescuer/AP pose and clocks feed 1AF614, 1AF688 →
+  1A9E30 and 1AF6F8. Native contact object/decoder, explicitly
+  controlled bitplanes. Original .150s contacts adjust the two
+  candidates by .27235/.29150m in the byte=1 control, half as much
+  in the independent alternate-head .5-weight control. Sealed
+  cache reached 180708 before the probe stopped, so feedback was
+  not yet written. P538 proves this is a debug-only primitive and
+  completes the actual correction return and feedback write. Nav
+  mode 8 chooses 1AFBF0, outside this consumer.
+- The Stage now consumes a same-frame result only against its own
+  actor/AP/model/order and validated mode. It writes the live
+  approach's Nav+436 equivalent and records the corrected pose
+  candidate once; absent/retired/foreign/unsupported contact
+  leaves both untouched. Two installed exact frame controls, 27
+  installed module regressions and 263 ordinary tests passed.
+  Live producer, final transform, movement budget and SSC remain
+  gated. P538 distinguishes debug 1AD368 → 2ACA80 → 2B6340
+  from the actual grid producer.
+
+
+### P538 — Original-produced NPC contact map, no runtime change
+
+- 1AD368 → 2ACA80 → 2B6340 is inspection, not production.
+  2B6534/654C/6564 read bitplanes and emit colored quads;
+  2B6590 emits grid lines. 180708/180800 are debug sphere/point
+  wrappers, including in 1A9E30. With debug primitive sinks
+  disabled, both full cache byte ranges stay unchanged.
+- Actual PPU branch: 1B064C → 2ACD78 → 2B6E28 → 2B4EB8 →
+  2B4328. 2ACED4 is a synchronous module wrapper. Two real
+  village NAV meshes 87E3AC62/486BADC9 produce the masks with
+  no injected cells; mode-0 occupies 13,446 / 15,384 cells.
+  Missing resident mesh skips production. Dynamic actors and
+  the alternate SPU branch were not tested.
+- 1A9E30 tests current v2, not desired v3. Both fixtures
+  pass all six genuine sampled root vectors unchanged; one
+  outbound axis on each clips (.385777m / .284399m). Blocked
+  current finds a nearby cell for the capped step or returns
+  current if none match. Real caller still writes Nav+436 and
+  blends its candidate by the chosen fraction. 42 original
+  consumer cases plus 16 weighted caller checks on selected
+  rows, no game or rendering.
+- Keep the guarded P537 request/receipt until a same-owner host
+  producer matches static raster and dynamic inputs, and treat
+  actual transform/SSC as independent. 27 prior installed
+  module regressions and 263 ordinary tests pass.
+
+
+### P539 — Original static NPC occupancy construction in the host
+
+- 2B0498 snaps the local grid around the pre-step root with
+  truncation after half-cell bias, including negative coordinates.
+  2B4C0C–2B4DC0 traverses current-poly neighbors via edges within
+  16 m horizontally of grid center. 2B3B60/2B35A0 clear half-cell
+  scanline spans; 2AFC98 mode 0 copies the raw mask, 2B4080
+  closes the perimeter and corner triangles, and 2B3360 selects
+  the connected component. Actual polygon visit order matches
+  35/35 and 15/15; the independent comparison found zero
+  differences across the two plane pairs (65,536 bits).
+- nav/local_contact.rs now generates these masks from the loaded
+  mesh. adapter/scripted_ap.rs lends the temporary static map
+  only within the exact actor, drawable, route and graph/frame
+  request, and prevents it from becoming a move or SSC receipt.
+  Both installed Rust contexts match all four native full-plane
+  hashes and clear/blocked/outside controls. Missing NAV, stock
+  bypass policy, actor generation and AP replacement cannot
+  reuse the request.
+- No official controller entry, actor transform or Nav feedback
+  write is enabled by this slice. Dilation modes >0, nearest-seed
+  placement, dynamic inputs, SPU, movement sweep, and final world
+  transform are outside this change. 27 installed module checks
+  and 264 ordinary tests passed, no scene, replay or media.
+
+
+### P540 — First static sweep through the original NPC grid
+
+- Scoped 2B0C10 → 2B0784 uses the effective static mask +2048.
+  Truncates the starting XZ indices, rejects absent/outside
+  origins distinctly from blocked in-map origins, then walks
+  crossed cells. A tie chooses Z then X; a crossing at t=1 is
+  included. First occupied cell reports blocked/previous index,
+  signed face normal and the unpadded 3-D intersection. The
+  selected bordered static maps need no open-extent-only code 3.
+- 46 original sweeps per installed village NAV fixture,
+  including a clear destination beyond an intermediate block
+  (.125/.375 m), exact face and nearby grazing/corner inputs,
+  blocked starting cells and bounds. Host Rust matches all
+  92 original output positions exactly (0.000000000 m max)
+  and all codes, normals and both cell fields. No input-run,
+  virtual game/level or rendering involved.
+- Implemented in nav/local_contact.rs StaticGrid::sweep, with
+  adapter/scripted_ap.rs inspect_static_entry_sweep confined
+  to the P539 live actor/route/graph-frame borrow. Invalid or
+  missing/stale owner and stock bypass have no static answer.
+  This result isn't a ContactAnswer: no 1A9E30 inset, slide
+  or nearest recovery, no dynamic/SPU/world admission, no
+  actor position write, formal AP entry, Nav+436 update or
+  SSC. 28 installed module checks and 264 ordinary tests.
+
+
+### P541 — Conditional inset and second local NPC grid sweep
+
+- Original 1A9E30 mode 0 conditionally nudges a first endpoint
+  toward the previous valid cell center when its raw or selected
+  bit is blocked: 1AA3BC → 1A14A4, then ×8×.005 (4% of the
+  center vector, not a fixed distance). 1AA41C uses that inset
+  origin for the remaining vector, removes the first face-normal
+  component, and calls a second sweep at 1AA548. A second impact
+  clips again and can get the same conditional inset. No third
+  retry added. No free center after real 1…7 m search returns
+  the pre-step position; a found center uses the original clock
+  budget, supplied independently in the offline control.
+- Two original-produced NAV maps; 102 module cases, of which
+  27 proceed along the second leg after the first collision and
+  6 clip on the second collision. Also 37 clear, 20 explicit
+  nearest-clock controls and 12 with no legal point. Exact-face
+  and ± corner cases verify both intermediate and returned XYZ.
+- nav/local_contact.rs StaticGrid::correct matches PPU at the
+  local math boundary. adapter/scripted_ap.rs borrows the same
+  in-frame map under the existing owner, provides no invented
+  recovery clock, and does not turn this into a checked
+  ContactAnswer. No map/retired owner/stock bypass stay closed.
+  No Nav+436, physical world position, formal AP entry or SSC
+  enabled. Dynamic obstacles/SPU are separate. 29 installed
+  module checks and 264 ordinary tests, no game, replay or media.
+
+
+### P542 — Same-frame static contact request and feedback
+
+- The existing adapter/scripted_ap.rs record_entry_contact consumer
+  now builds/borrows the resident static NAV cache, applies local
+  first/second-sweep correction, and feeds the original blend and
+  copied contact feedback. The input is the same actor/AP/ticket/
+  drawable/frame's obstacle evidence and actor scalar, not an injected
+  endpoint. Undetermined or nonempty obstacle lists, stale clocks/
+  owners, missing maps, retired generations, repeat replies, and
+  optional-lane bypass cannot write this candidate.
+- Two installed Tenzin points at .150 and .225 s match isolated
+  1AF688→1A9E30, 1AF6BC and 1AF6F8 within 4 μm and exact f32
+  feedback. Stock 2AC618 registers a controlled same-mesh obstacle in
+  both native tests; original effective bits change and the same
+  candidate loses .382/.481 m of Z. Empty table and other-mesh body
+  controls leave masks and result unchanged. This only validates the
+  reject-boundary for dynamics, not their host port.
+- Original Nav+436 non-debug reader: 2CCACC→2C89E0 +2C8A98.
+  Short-age branch adds Nav+432, Nav+436, the original .03 constant
+  and branch-selected f12 before comparing the projected displacement.
+  Same .45 projection flips the branch when only feedback changes
+  from +.12345 to −.28125. 2CB048 in a separate controller lane also
+  reads the two Nav fields; 2C5E78 is display/debug. None was wired
+  into actual world/character admission.
+- Four scoped Stage positives, actual named negative cases, 29
+  installed module checks and 264 ordinary tests; P540/P541 raw
+  collision comparisons preserved. No real movement, live dynamic
+  or actor-feedback producer, formal script/AP entry, SSC, game
+  execution, replay or media.
+
+
+### P543 — The real pre-ENTER navigation gate reads retained contact feedback
+
+- 2CC708's table proves mode 4 → 2C89E0 before this AP's
+  original ENTER and mode 5 → 2C9488 on the independent lower
+  continuation/retirement. Mode 2 owns 2CAD00 and the +436 read
+  at 2CB048, not the AP short-range check. 1A5CDC→1A5E18 creates
+  packet +80=0, mode4 request with authored AP handle, +96=2;
+  2CC628→2CBAB0 installs +432 without overwriting the same Nav
+  instance's +436. Original new controller 2C46A4 starts at zero.
+- Same installed Tenzin AP and original ENTER graph used in 14
+  small original module controls. At native age 1500, +.075m
+  forward projection with +.12345 contact feedback queues one
+  25CF9906, while the same input with −.28125 or fresh zero is
+  rejected. The exact edge is inclusive, pure lateral is not
+  forward error, signed clock wrap is handled, and age 1501
+  selects original alternate 2C8CCC, not an inferred permanent
+  reject or grant.
+- adapter/scripted_ap.rs Approaches::take_graph now uses this
+  scoped original gate before its existing arrived/ticket handoff.
+  P542's record_entry_contact also writes feedback on the actor
+  Nav lifetime, independently of its originating contact receipt;
+  only later commands on that same lifetime can observe it. In
+  both installed host controls, actual P542 negative feedback
+  persists across ticket replacement and blocks ENTER even with
+  genuine corridor arrival; a distinct fresh controller still
+  enters under original zero-feedback semantics.
+- No early automatic arrival, no synthetic timer, no late
+  branch/mode 2/5 behavior, no actual physical actor write,
+  SSC, formal AP entry, gameplay, rendering or media. 29
+  installed module checks and 265 ordinary tests pass.
+
+
+### P544 — Installed rectangular dynamic NAV producer and retirement
+
+- Reversed original 102DAC → 2BE310 / 2AC618 → 2AB878, F3A18,
+  and 102B58 → 2AB6A0; actual two DADF1043 rectangle spawners use
+  properties 1745A49F/1EC79FF1. Museum tower nav-blocker-rect-1138
+  resolves original mesh 01698817/poly55; village co-op
+  nav-blocker-rect-1587 resolves DC73C6AB/poly30. The story
+  exploding-gate rectangle did not resolve a mesh in this fixture;
+  loaded properties alone never count as coverage.
+- Original 2AC618 copies the object owner pair and 2AC9B8 clears it
+  with the row's active flag. The unchanged buffer +136 value of 256
+  is a slot scan bound, not an active record count. Same-mesh original
+  footprint changes raw/selected bits 19/19 and 71/1768; the same
+  swept endpoints stop 0.699m and 0.595m sooner. Empty live table,
+  another mesh and released row all restore exact original empty
+  bitplanes. Reissued original producer with changed owner generation
+  reuses the slot and restores the occupied result.
+- nav/local_contact.rs RectangularContacts now constructs this
+  installed footprint, binds it to an explicit resident mesh instance,
+  and feeds the existing mode-0 local sweep through the dynamic
+  occupied raster before the reachability flood. Exact native/host
+  whole-plane hashes and XYZ results on both assets. Old query and
+  old destructor are rejected when a slot or mesh is recycled.
+- 30 installed and 265 ordinary tests pass, including P542's distinct
+  controlled dynamic-reject cases. No claim of a complete scene obstacle
+  census, nonrectangular/actor-linked dynamic production, live script
+  entry/SSC, final world/Agent transform, game, replay or media.
+
+## P545 — Original resident rectangle census reaches the common collision feedback seam
+
+- Read-only original reference: installed BCAS20097 ELF and the same two
+  original NavBlockerRect process records proven in P544: Museum Tower
+  `nav-blocker-rect-1138` (NAV `01698817`, input face 55) and Village co-op
+  `nav-blocker-rect-1587` (NAV `DC73C6AB`, ordinary input face 15).
+  Offline PPC constructor/registration, exact +16 resident mesh filtering,
+  rectangle raster and selected component, actual `1AF670/1AF688` call to
+  `1A9E30`, `1AF6BC` (copy actor+5924 to the same Nav+436), and `1AF6F8`
+  (weighted correction) were exercised. The frame harness supplies known
+  root/desired vectors, an independent finite actor scalar and known grid
+  correction fraction; it does not claim the original live scene was
+  active. It stops at `1AF158` before subsequent world/actor logic.
+- Whole original outputs: from X −129.1985931396 to intended X
+  −130.1985931396 in Museum, the rectangle changes the final candidate
+  to −129.5 (0.6985931396m short at weight 1, 0.3492889404m at half).
+  For Village, desired Z −33.8446884155 becomes −33.25 (0.5946884155m short
+  at weight 1, 0.2973442078m at half). Other axes unchanged. Nav+436 is
+  exactly the supplied float `+0.1234500036` or `−0.28125`, not the
+  geometric penetration/blocked distance. A foreign +16 or absent table
+  reaches the original goal and still writes +436. Real `2AC9B8` release
+  clears obstruction; original constructor slot reuse restores it. The
+  full original JSONL is reproducible byte-for-byte in `p545/native-all*`
+  with the read-only installed ELF checks. Compact control fixture:
+  `crates/crysirror-naughty-dog/tests/data/nd-dynamic-rectangle-feedback.json`.
+- Previous host `adapter/scripted_ap.rs::record_entry_contact` could only
+  take an explicitly observed zero-row static input. It now consumes the
+  same `nav/local_contact.rs::solve_feedback` static and registered-table
+  implementation. Registered census requires the originating table epoch,
+  exact current NAV residency and face, every live scoped record matching
+  a live registered ticket exactly once, and no unknown/mixed entry;
+  unknown counts, malformed requests, and stale/foreign coverage cannot
+  turn into a static fallback. `Navigation::add/clear/clone` distinguish
+  pointer-like residency from SID. Registry slot signatures distinguish
+  reactivation and independent tables. The consumer updates the same
+  Nav controller then publishes one owned contact candidate; position
+  and SSC are not altered. The existing AP Stage test exercises record/take
+  with an explicitly empty registered census and checks that owner changes
+  or unknown rows produce neither candidate nor feedback. The two original
+  nonempty blockers exercise the same feedback solver for real PAK geometry
+  and check full/half, absent, foreign residence, release, stale epoch,
+  unknown/mixed, omitted/duplicate rows, table identity and re-register.
+- Scope remains module-only. There is no authoritative live scene-wide
+  registry/census producer for mixed/dynamic kinds, formal scripted AP
+  entry is not activated, and later `1AF158→1AF1E8/1AF4EC` world fields and
+  `F4B04/F4AD8` writes/SSC are not enabled by this result. No game boot,
+  route playback, audio, renderer, public binary, Unity or Git writes.
+- Module verification: 31 installed-data tests and 265 ordinary tests passed.
+  Private test executable SHA-256: 034a033f9f10da13c8ed2a9d7021ae3bf2df9cbd8ba88069f07a2bb00b4ede61.
+
+## P546 — Publish only the owned unparented authored ENTER transform
+
+> Scope corrected by P549: the positions below are original
+> prepared-tail supplies/writes, not complete 1AEC80 mode-0
+> movement. The original tail's stores, independent collision
+> branches and isolated Nav+436 checks still stand; the actual
+> upstream unowned-motion gate at 1AEF68 prevents displacement.
+
+- Original after `1AF158`: `1B01AC/1B0560` admits the ordinary actor
+  update (actor clock > 0, no external actor context, NAV +584 bit
+  **0x10** clear). The isolated original selection check includes
+  step 0/negative, byte 0x01 and 0x08 (do not block), and 0x10/0xF0
+  (block). `1B0578→1AEC80` builds the candidate.
+  `1AF118` tests 0x20 independently of `1AF1E8` testing 0x10; actor
+  +5876 clear and the verified lower ENTER head bypass both optional
+  correction layers. `1AF278→F4B04→296FC` writes +192 position and
+  +208 rotation in the same GameObject's +144 pose object.
+  `1AF294→1A67A0` tests current node flags and projects the authored
+  unparented orientation to yaw; `1AF2E4→F4AD8/294BC` stores its
+  normalized quaternion. Later mode-specific/SSC work is outside
+  this boundary; no Nav+436 load decides this write.
+- Original native comparison used the two installed Tenzin wait APs
+  `res-waits-17` and `res-waits-1`, original bound entry clip and real
+  retained sprint clip data. The same verified mode-0 unparented slice
+  was sampled at six independent clocks each and then through five
+  consecutive ENTER samples each (the actual previous committed
+  position and rotation start the next original mixer sample).
+  Both trails skip 1AF688/1AA760 and leave +436 canary unchanged;
+  final samples at 0.300s are (58.065289,6.171471,−41.567883)
+  and (−32.706032,−9.382957,18.323343). No claim is made about
+  gameplay actor scheduling or using mode 0 as an AP mode-5 substitute.
+- Original forced-grid discrimination uses the two P545 real registered
+  rectangles. With mode 0 and the explicit empty support/controller
+  control, `1AA760` returns the grid candidate, which `F4B04` submits
+  0.698593m/0.594688m short; absent table does not clip. Changing only
+  the separate original actor +440 state routes the real lower-world
+  update differently, changing the final positions by 0.301418m and
+  0.405320m respectively; the same +436 bits survive. This is a
+  controlled original field variation, not evidence that the live
+  host can already produce or ignore all world/support inputs.
+- Previous hosted `adapter/scripted_ap.rs::observe_entry_root`
+  generated a disposable root delta; it could not apply even the
+  proved authored branch. The new `commit_entry_authored_root`
+  checks the exact current graph/order/model/NAV and request, normal
+  scheduler admission and absence of parent/carrier/external owner,
+  and the authored head bits. It publishes its own one-shot sampled
+  root/yaw onto `Agent`, reuses `Stage::publish_agent_root` for the
+  same script locator and all bound drawables, and continues the
+  next ENTER sample only from its own published starting transform.
+  Negative tests cover a second owned drawable attempting to take
+  the graph, stale or duplicate requests, zero or invalid clock,
+  external or paused owner, replacement NAV, external displacement,
+  existing grid results, and no SSC release. The standard P545
+  dynamic registry/feedback tests remain in the acceptance set.
+- The `nd-ap-authored-world-root.json` compact fixture is from
+  `p546/ap-sequential.jsonl`; originals are measured offline in
+  `p546/native-ap.py`, `native-rect.py`, `native-schedule.py`.
+  This does not enable a live issuer, final world/physics writes on
+  the Grid lane, mode-5 authority, HOLD/SSC or live scene census.
+  No game boot, route playback, renderer, media, Unity or Git writes.
+- Acceptance: all 10 isolated Stage CPU submissions agree with the
+  original within 3.82 micrometers and 0.44 microradians; 31 installed and
+  265 ordinary tests passed. Tested private executable SHA-256: 6c12d0e2af0390787c006997b17d722502d55278b9cfc46435a514810ce7773c.
+
+## P547 — Authored AP module request-to-HOLD and actual SSC continuation
+
+> Spatial scope corrected by P549: direct 2D60F8→F4B04 below
+> demonstrates raw target/owner storage, not actual ENTER
+> world motion. The full caller preserves position/yaw in the
+> checked modes. P547's four measured approach steps and the
+> request/HOLD/+164 ordering remain supported.
+
+- Two installed original `ss-village-war.bin` instructions were
+  evaluated in isolated SSC (not a level or Game boot):
+  `res-waits-17` at +40794 is `22AF10` / npc-use-scripted-ap,
+  original 299994 admission without a track receiver;
+  `res-waits-1` at +43598 is `22ACE8→29A43C` /
+  wait-npc-use-scripted-ap, which parks its own +164 receiver before
+  original +435C0. The tested process/track slots are EA5CFEAE
+  +17C90/+205F0 and EE9DE319 +18184/+20E10, respectively.
+- P547 original isolated PPU probe retains the actual pending anchor
+  (`2E4B5C`, not its old stub), restores real `2E01E8` while
+  sampling the actual two installed ENTER clips at phase .625, and
+  stores `2D60F8` through original `F4B04`. The exact committed
+  positions are (58.31595612,6.16230726,−41.39336014) and
+  (−32.68950272,−9.39127254,18.61378479), i.e. 0.952m / 0.948m
+  away from the initial NAV floor. Both real original positions
+  still leave the controlled receiver in Nav=2 / Skill=8 if HOLD
+  is only selected; genuine linked HOLD yields Nav=3 / Skill=9
+  and one `5FF6CFA9`, then none on repoll. The synthetic weak sink
+  separates module callbacks; only the original +43598 owns a
+  waiting SSC track in the authored script. Exact results:
+  `p547/native-anchored.jsonl`, compact checked
+  `nd-ap-ssc-owned-hold.json`.
+- Host changes: a narrow Stage capability is offered only for an
+  unparented, installed, same-resident-NAV Rescuer with its actual
+  ordinary sprint leaf and separately observed zero dynamic rows.
+  Offers are tied to one actor/model/frame/initial position, and
+  ordinary undispatched requests remain refused. The authored
+  request resolves through `ss_npc.rs` and the Stage course's own
+  `Approaches::issue/dispatch`. Four actual nonzero original sprint
+  Align intervals (2E4318 / 2D5F04 provenance) provide the measured
+  distance to the existing real NAV route and same named transform;
+  no guessed Sprint speed, no arrival snap from a test, no phase
+  wrap or unknown/dynamic occupancy fallback. This is scope-limited
+  locomotion input, not stock steering equivalence.
+- P546's committed lower sample now retains its witnessed normalized
+  phase. At the next graph dispatch `prepare_owned_hold` uses the
+  original projected threshold `2DFD50`, and retains the actual
+  already-published actor transform instead of forcing old NAV
+  floor as a precondition. The actual installed HOLD animation
+  publication can release its one matching Stage +164-style receipt
+  into `ss.rs::deliver_npc_order_receipts`; value/expiry stays bound
+  to its precise track, not an NPC name or general ScriptSkill busy
+  state. Non-wait ordinary AP never creates an SSC waiter. A missing
+  library, another drawable, selected-only HOLD, stale/same-frame
+  contact or unknown dynamics does not produce success.
+- Both fixtures exercise a four-step NAV course, ten real ENTER
+  transform commits and exact installed HOLD. For `res-waits-1`,
+  the genuine paused installed track runs its original successor
+  +435C0 once and only after actual publication, while `res-waits-17`
+  produces the existing one-shot Stage completion without inventing
+  an SSC wait. P546 root/collision controls remain regression-tested.
+- No live session offers the lane: ordinary world collision and its
+  dynamic census, live actor/Nav scheduler budgets and mode-5/other
+  paths remain separately unproved, as does +188 EXIT. Neither the
+  test nor the original probes ran a game/level/route, renderer,
+  media, Unity or Git write.
+- Verification: 32 installed-data tests and 265 ordinary tests passed;
+  original anchored PPU result reproduced byte-for-byte. Private test
+  executable SHA-256: 3d48629016e963ea9fca2ab494a7eee180fbec4028a31773b90c994184f07efe.
+
+## P548 — Original slot-19 EXIT, actual ordinary rebind, individual SSC +188
+
+> P549 independently verified the entire scoped world setter:
+> nonzero raw EXIT target is not accepted motion under the
+> tested mode-6 owner. The graph/phase/+188 proof below is
+> unchanged.
+
+- **Evidence before change.** Original `ss-village-war.bin` leave
+  instructions +407F0 (EA5CFEAE / res-waits-17) and +43690
+  (EE9DE319 / res-waits-1) invoke 22ABA0 -> 29BA40. This emits
+  stop and allocates independent +188, rather than treating the old
+  +164 primary or the approach's already-finished receiver as exit.
+  Their exact first later instructions are +40820 event
+  E8D51517 / target 165AD109 and +436B8 print. Earlier P547
+  non-waiting vs waiting **entry** is unchanged.
+- Original installed ANIM/graph probe `p548/native-after-hold.py`
+  extends the physically written P547 HOLD samples. 2CB80C calls
+  2300A8 -> 2CF4C0, which actually queues 0F17AEA1 then
+  84A0A932. The first uses `anim-npc.bin` +14814, .3 s /
+  curve 2, EXIT D7236305 and each actual installed +392 clip:
+  890B8D5D and 4CE7F279. The ordinary request follows
+  2DF508's shared group C754D5DD to +205EC, flags 0x220,
+  .5 s visual/motion fade, curve 4; state 5A40C6C2. The real
+  Rescuer `anim-sets.bin` +5E08 maps 7F1D6D7C to
+  res-sprint-no-gun 3D7586B0. The isolated registry marshaled
+  this installed alias; original bank binder validated the
+  sprint header/rate rather than accepting a missing clip.
+- **Corrected P529 phase interpretation.** A clip sample at 1
+  while the graph is not reevaluated never releases. With the
+  actual exit ANIM bound, 2E6C58 uses the projected phase,
+  clamp(fma(.5, fps * phase_per_frame, observed_phase)) >= 1.
+  Original inclusive boundary is 0.375000000 / 0.858490586
+  (the former P529 phase-1 branch lacked this resolved clock).
+  A sample just below stays in EXIT; exact boundary takes
+  ordinary state. 22FA64 -> 2CEFA8 then clears Slot19 wait,
+  but original 29D154 -> 299058 still checks ordinary idle
+  independently. Its real 21AFE0 object can veto after the
+  AP has returned. Reissue emits only the old +188 until the
+  lower controllers clear; one current 5FF6CFA9 then no repeat;
+  reusing the original callback destination's generation
+  receives no event. Native outputs `p548/native.jsonl` and
+  `native-stale.jsonl`; ordinary rows repeated byte-identically.
+- **Hosted difference fixed.** `ss_npc.rs` no longer invents
+  next-frame success for an admitted P547 Slot19. The independent
+  `Wait::NpcScriptedApExit` waits for its own admitted sender.
+  `adapter/scripted_ap.rs::begin_script_exit` retains the live
+  HOLD owner and replaces only its exit waiter. In the real
+  NPC presentation code `prepare_owned_exit` validates the
+  original two graph rows from `anim_state.rs`, owns the visible
+  actor/object/AP/clock, and chooses the graph using a previous
+  actual model sample, not elapsed script time. `observe_departure_pose`
+  consumes the current ordinary sample only if the same actor,
+  same drawable, actual library, real ordinary controller/clip,
+  and no separate still-pending ordinary stop match. Old layer
+  data, just-selecting an ordinary state, phase-only, wrong model,
+  stale generation, missing library, unrelated stop, and repeated
+  publication cannot finish this current waiter. For the known
+  inactive live Rescuer scope, immediate receipt still yields via
+  the native SSC ABI, and unsupported legacy motion is unchanged.
+- **Module validation.** Both installed scenes exercise real
+  P547 measured NAV/ENTER and HOLD first, then their actual original
+  SSC leave lambdas through the Stage presentation module. Both
+  projected-phase and last-key-only controls retain the current
+  wait until the successor really submits, with the independent
+  stop gate, and the exact +40820 or +436B8 then runs once for
+  that receiver. Newest local regression results are below.
+- **Boundary.** No capability is offered in the live game loop;
+  unknown medium/parent/mode/occupancy/controller paths remain
+  closed. This does not implement EXIT root blending/world motion.
+  Separate raw original `2D5C80 -> 2D60F8` samples from actually
+  bound EXIT vary with phase (see `p548/exit-root-audit.jsonl`),
+  the longer clip at its predicted boundary is 5.494450 m from HOLD in the raw target.
+  It is not a final collided world coordinate. No actor position
+  was written by this depart/receipt change; ordinary release
+  beyond the one scoped lower path, world movement and full
+  live play remain unverified. No game/level, replay, renderer,
+  capture/media, Unity or Git write was used.
+- Private candidate SHA-256 `addf494c12f88559f0cd2179fcd0564b69f88b316a7b7a68603546be96a6b406`;
+  33 explicitly scoped installed-data/offline checks and 265
+  ordinary tests pass. The local files match the verified changes.
+  Public executable unchanged.
+
+## P549 — Full original actor owner vetoes unowned ENTER/EXIT displacement
+
+- **Correction to P546/P547.** 2D60F8 and 1AC150 really do
+  produce the reported animation pose/root candidates. The P546
+  prepared-tail controls really write a supplied transform through
+  1AF278→F4B04/296FC and 1AF2E4→F4AD8/294BC. The direct
+  P547 F4B04 sample is another writer control. The forced-grid
+  controls are valid evidence for the prepared contact/candidate
+  consumer. None of those measurements exercised the upstream
+  **motion permission**. In the complete stock 1AEC80, the
+  no-independent-motion-owner branch at 1AEF68 (1AEF70) clears
+  v25; it preserves the owning unparented position/yaw despite
+  successful raw animation decode. The unforced 0x20/0x10 local
+  and world correction bypasses are independent of that decision.
+  Do not count the older raw P546/P547 targets as original ordinary
+  mode-0 world displacement.
+- **Original controller/call order.** Bound installed Tenzin
+  res-waits-17 and res-waits-1 through the actual NAV handler
+  2C89E0 and same resident AP request at +308/+440. Its later
+  path 2C9164→2C6708(5) writes the actual Nav+240 mode 5.
+  Separate Nav+268 completion remains P547's 3, not mode 3.
+  2CB6C4→2CB80C→2300A8 queues original EXIT then ordinary
+  requests, and 2CB81C→2C6708(6) stores actual Nav+240 mode 6.
+  The isolated probe stops at 2CB820 after that write instead of
+  claiming unrelated scene/AP-resource teardown. 2C8600 waits on
+  the AP vslot and resets ordinary controller intent at the later
+  return; 1A9108 writes intent at actor +5312 and clears +5680,
+  not a final position. Retain independent P548 +188/Idle checks.
+- **Full original actor check, not prepared-register replay.**
+  p549/verified-owner.py runs the full 1B01AC gate and
+  1AEC80 to the actual authored final position/rotation setter
+  in ENTER under modes 0 and 5, then full 1AEC80 for the true
+  EXIT graph with NAV mode 6. Actor +5876 is clear, no parent/
+  alternate motion controller and optional world policy clear.
+  Setting Nav+584 0x10 discards the ENTER submission at 1B01DC;
+  setting +5876 instead enters the real forced-grid branch at
+  1AF688 and is not this authored lane. Actual mode-0/5 controls
+  also discard the same two mode-6 EXIT candidate deltas.
+  2E7FC8 advances the actual native graph at .016 s and stock
+  2E2A5C/2E4318 calculate pose/motion state. Authentic
+  lerp-scale/minmax OPDs from original D9AE68/D9AE58
+  resolve through the original expression VM; ordinary object
+  and prior-pose services are controlled. The real native mix
+  was numerically nonzero and the terminal world position/yaw
+  nevertheless stayed unchanged in every frame. At final EXIT
+  the rejected raw target is 0.962657m / 6.014591m from the
+  **correct stationary** baseline, not a movement measurement.
+  The original AP positions ([57.719891,6.137160,-42.135777] and
+  [-32.470600,-9.466948,17.694027]) stay unchanged over 19 / 190
+  EXIT frames; ordinary graph changes on frame 20 / 191. Nav+436
+  remained 99-canary, positive writes used F4B04/F4AD8, and
+  parent/external/corrected physics remains outside scope.
+- **Hosted discrepancy corrected.** The only prior nonzero
+  commit_entry_authored_root callers were the isolated tests;
+  Stage::publish_npc_controller only builds diagnostic raw
+  candidates in normal code. Keep P536 mixer and P537–P545
+  local contact behavior; in the existing P546 mode-0 and
+  audited bound P549 mode-5 no-world-motion lane the actor's
+  existing transform is now published unchanged. A real phase
+  is still witnessed from the current pose/request, so the
+  authenticated +164 and subsequent +188 remain usable. Mode
+  5 is accepted only for the proved no-grid branch. Stale
+  ticket, old actor/NAV instance, pending ordinary/other
+  motion, pause, changed parent, or forced grid cannot grant
+  this same-pose authority. No new EXIT coordinate writer was
+  added; its module preserves root through the real graph transition.
+- PPU evidence p549/verified-owner.jsonl repeated byte-identically;
+  tracked compact numeric fixture nd-ap-stock-root-ownership.json.
+  Historical nd-ap-authored-world-root.json is still usable for
+  the prepared-tail transformer, and nd-ap-ssc-owned-hold.json
+  for the lower ENTER target and hold callback ownership, not the
+  normal final XYZ. P548's 5.494450 m was a raw clip-reference
+  sample using its then-controlled prior root; the SSC phase,
+  graph, priority, and callback conclusions still hold. Ordinary
+  locomotion outside this selector, Nav4 movement, alternative
+  actor/global controllers, dynamic/parented support and the
+  post-EXIT active world correction were not enabled or claimed.
+  No game boot, level replay, render, media, Unity or Git write.
+- Prior hosted P548 outputs differed from the full stock caller by
+  0.952422518m and 0.948472446m; corrected local values match these two
+  original roots exactly. At 16ms the largest tested original-vs-host
+  normalized EXIT phase difference at the last sample is 1.91e-6;
+  both ordinary requests apply on the same step. 34 scoped installed
+  module regressions and 265 ordinary tests pass. Private executable
+  SHA-256 df048c854fd4603833e2568f7979708a4f9353500581f22e9985f85099fa48ad.
+  The local sources/fixture exactly match the verified files; public
+  executable unchanged.
+
+## P550 — Make the installed AP pose source available to the real Stage controller
+
+- Static gap: adapter.rs::load_art/npc_rig built its base clips only
+  from the ordinary graph and character bank; scripted_ap::prepare_stage
+  looked up only the AP's placement leaf. Even with a valid placed AP,
+  the normal NPC animator lacked the three resident ENTER/HOLD/EXIT ANIMs.
+  The P547/P549 isolated fixtures had injected those clips and a
+  placeholder presentation-library string, so they did not close that
+  Stage resource dependency.
+- Original BCAS20097: 230380 copies AP +144/+156/+148 to anim-npc
+  supplemental +356/+360/+392; 2300A8 checks +392 for EXIT.
+  2EAC18 applies actor aliases, then 2E95C8 searches by bank backwards;
+  1CD48 finds the requested ANIM by SID. A matching newest row with the
+  wrong CD hierarchy returns null; a different bank never shadows.
+  The native-bank.py isolated original functions used the six actual
+  installed ANIM rows for res-waits-17 (4938CA0B/42DFC97F/890B8D5D,
+  anim-village-war-02-hub.pak +43D78/+43E38/+44138) and res-waits-1
+  (EF0815F9/8733B65B/4CE7F279, anim-village-war.pak
+  +1F2640/+1F2B00/+1F2680). Expected Rescuer bank 597C8551 and
+  hierarchy F29826CF; all six actual outputs and controlled newest,
+  foreign-bank, bad-hierarchy and absent-row cases reproduced. The
+  duplicate controls marshal original providers; they are not a claim
+  about original zone-load order. Probe repeated byte-for-byte.
+- Host P550: adapter.rs::load_next records actual completed scene
+  packages and invokes scripted_ap::prepare_stage after the load drain,
+  before starting eligible SSC. An archive directory alone does not
+  confer residency. RuntimeBanks::prepare_rig decodes only the
+  registered unparented static wait, same Rescuer bank, literal
+  single-provider scope and pairs real controller ClipInfos with the
+  full original skeleton animation library (ordinary + AP leaves).
+  Nothing replaces the ordinary cached rig. Distinct providers of the
+  same bank/SID are refused in this scope until actual native provider
+  order is proved. One later task cannot inherit the prior AP bank.
+  A matching AP instance, NPC generation, resident NAV and exact
+  drawable are required before adapter.rs::play selects the paired
+  ClipInfos and source for its existing npc.animator.present call.
+  The scoped asset is released at the task reset, former per-task
+  libraries remaining valid until the old world retires.
+- Offline verification: both real manifest/foreground/ANIM contexts
+  passed the actual RuntimeBanks loader and exported clip names in its
+  resulting CPU GLB; upload result was captured by a controlled module
+  sink, not rendered. Wrong hierarchy, foreign bank, absent package,
+  duplicate and AP replacement tested. RuntimeBanks source was used
+  end-to-end by the existing controlled exact +164/+188 fixtures; the
+  P549 root/yaw stay unchanged (0m discrepancy). No game, replay, render,
+  media, Unity, public executable replacement or Git write.
+- **What remains to safely enable script dispatch.**
+  1. **Original assets / slot identities:** P550 production Stage
+     supplier now wired; exact requests and independent receipt
+     identities proved P547/P548. No runtime AP activation authority is
+     obtained just by registering those assets.
+  2. **Real active controller step and ownership, first hard gate:**
+     native 1BB6D4→1B0150→46938 reads clock returned by
+     708AA0+[+0x50]+0x14; it separately checks actor 3E188 and Nav+584
+     bit 0x10 before 1AEC80. Native graph callback 2E7FC8 receives f1
+     and forwards to both fade (2E2A5C) and phase (2E4318). Matching
+     their actual production phase/paused actor snapshot and competing
+     occupancy ownership to the hosted Stage live scheduler is still
+     unproved. Current play uses host frame seconds plus separate
+     stage clock_rate/advance_time; their equality in a 16ms fixture
+     is not identity. No fixed Sprint::speed or boolean empty-world
+     assertion may supply this gate.
+  3. **Native navigation offer and transfer:** after gate 2, feed the
+     actual same-actor AP step through 29BB6C→1A6128 and
+     2C89E0; generate Mode4 witness/+436 and transfer ENTER only from
+     an owned request on the current graph frame. P533/P542/P543 tests
+     cover corridor, contact and gate separately, but their runtime
+     producer still is not connected for this AP; blockers and other
+     owners must decline without moving or invoking missing SSC.
+  4. **Graph order and true SSC readiness:** after gate 3, consume the
+     actual actor clock and exact prior source receipt for staged
+     ENTER→HOLD; let 2C9488/29C8E8-equivalent release that request's +164.
+     For EXIT retain independent slot-5 readiness and exact +188 on
+     return, not last key/clip time. In the proven unparented scope
+     author actual mode 5/6 and retain current root per P549. P547–549
+     close this sequence in offline controlled modules only. No need to
+     expand forced-grid, alternate ownership, dynamic types or other
+     AP graph profiles in order to implement the minimal known lane.
+- Results: 34 scoped installed tests and 262 ordinary tests pass on
+  the exact canonical-source candidate, SHA256
+  163ac83acf0d6046e5e4bc97f0f2476dec3b61f6c4697818d83b38d63eef353f.
+  Counts exclude earlier temporary-harness-only tests; separate historic
+  P511 manhole clip/replay was not run. Original probe output SHA256
+  71641d81f7a6295479cdd24fca346e5c44e68f6585b47c9a8d06a5a8d9dcb883.
+
+## P551 — Separate the scheduled NPC pose clock from wall time and root authority
+
+- Original producer: 21FAC calls 93448 before simulation. 93544
+  selects/caps the master frame input, and 935D0 invokes 46A98 on
+  the second clock object (E60270). That update writes the float
+  delta at +0x14 and separately accumulates/truncates 300 Hz ticks
+  (increments +0x18, current +0x0C, remainder +0x20). Master cap
+  and per-clock multiplier/cap are distinct. A nonzero pause count
+  at clock +0x1C returns zero; the separate debug/step gate at
+  46B18 also stops this ordinary clock.
+- Actual object source, not elapsed clip time: 708268 discovers its
+  parent and normally selects E60270; for the signed inheritance
+  case 708934 retains the parent's +0x50 clock. At 708458 the
+  loader writes the selection to the new owner +0x50.
+  708AA0 resolves the current owner context; 46938 reads its
+  clock delta. In 1BB6D4→1B0150, 1B01AC uses this float, not
+  graph phase: non-positive steps skip; 3E188's accepting type-3
+  object-controller and Nav+584 bit 0x10 veto actor root consumption
+  at 1B01DC. An unrelated 0x08 bit does not. This is not an AP
+  receipt or the owner selector EC3730+220 after 1AC150.
+  The graph has the separate 2E7FC8(f1) fade/phase calls.
+- Original isolated native-frame.py ran 93448's clock prefix and
+  real 46A98→46938 regression, 708268 default/inherited choice,
+  and actual 1B01AC gate; 13 raw/multiplier/limit/pause inputs
+  include .016→.016/.008, .021→.020 at 50 Hz, pause → 0, and
+  accumulation. No hardware loop: the profiling scope entry was
+  stubbed; a controlled positive vslot was marshaled for 3E188
+  to exercise its real refusal, not claimed as active scenario
+  ownership. nd-ap-stock-clock1.json holds numeric raw results.
+- Hosted old path: adapter.rs::play used the host-capped frame
+  and Stage::advance_time independently. A visual payload alone
+  could reach the pose receipt. A pause preserving Stage::now,
+  mismatched step, competing owner or previous-frame ticket
+  should not count. Stage::advance_play_time now feeds
+  scripted_ap::FrameClock with the actual host inputs already
+  used. The ordinary wall/simulation cursors and NPC speed are
+  unchanged. Keep the common in-range, unit-rate branch up to
+  20ms tested against original 30/50 profiles. Long, unknown and
+  scaled policies are refused, not clamped/ported. A serial
+  distinguishes the sample from Stage time. Pauses and full
+  task resets invalidate the witness.
+- observed_stage_frame binds that pose budget to the loaded
+  actor generation/drawable and consults actual hosted owners
+  for parenting, platform space, boarding, passenger fall,
+  located/paired/competing actions and binding controls. play
+  advances the AP lower graph only for the admitted source;
+  publish_stage_npc_controller checks the same proof before
+  publishing model observations. Normal visuals still use the
+  old clock and cannot acknowledge an AP. No owner lookup was
+  invented for unknown PS3 overrides; static mode5/6 root
+  publication is a different consumer. Do not infer no dynamics
+  from an unparented actor or the Stage clock token.
+- Both installed Tenzin APs exercise the actual Stage publisher
+  in the P547 offline module test. A valid current model pose
+  may fulfill the preexisting exact offline +164. Old frame,
+  pause preserving stage time, altered pose step and a conflicting
+  platform writer reject. Existing +188 tests remain isolated.
+  No offer_script_entry connected to gameplay, no live nav/actor
+  transform, contact-grid population, SSC admission or movement
+  permission was enabled. Next boundary is a real production
+  clock-matched nav/Mode4 candidate and certified same-frame
+  owner/collision request. Don't substitute a guessed empty list.
+  No game, replay, render, recording, Unity, public build or Git write.
+- Exact canonical-source private verification: 34 installed module
+  checks and 263 ordinary tests pass. Candidate SHA256
+  feb69e63cd2639226c3f7a6404717e53046a8d64ffd931e0b65ef59f34b9cc66.
+  Native probe repeated byte-identically, evidence SHA256
+  e3753aa10c0beef2204ba542b6d5aee0f3cdc85407ef8b5e519bd58d439b0c83.
+
+## P552 — The NPC dispatch owns the deferred ActionPoint navigation mailbox
+
+- Original SSC `22ACE8 / 29A43C / 299994` installs ScriptSkill's
+  pending +20=8 and the weak AP handle. It does not write the lower
+  navigation packet. The manager runs later through
+  `2270C→21668→21878→1E0D88→1DF050→1CE988→1CE474`.
+  Actor +9936 points at the selected skill, and
+  `1B3030@1B30BC` calls vtable `D69E38+0x18→29D030`.
+  `29D898/29BB6C→1A6128→1A5E18→2CCBF0` finally writes NAV
+  [+84,+88,+96,+224,+268,+280]=[4, weak AP, 2, 1, 1, actor tick].
+  `29D404` clears the pending +20. There is no saved world origin
+  in this typed packet and no actor-coordinate write in the call
+  performed. The current actor's Clock1 tick is read here, not the
+  prior script issue time.
+- Original installed `continue-ally-start-position-57` in
+  village-2-hub-2a-ingame10.pak +0x19100 and
+  `continue-ally-start-position-7` in village-3-a-1-ingame10.pak
+  +0x44A00 use archetype `rescuer` (A438B526), ai.bin +0x85B8
+  with 0x6C00005004. These are not the Ice Cave bind-only
+  full-mask control. The genuine `1CAB78→298F04` selects slot 2
+  before the later installed skills; neither earlier slot 0/1
+  is granted. The private native probe uses those exact rows,
+  APs and compiled script cases, real selector/vtable, and a
+  controlled ordinary idle mux and Clock1 1000→1005 (not a full
+  NPC simulation). Positive keeps the supplied current world
+  origin at dispatch. The real +512 suspend gate leaves +20=8
+  and no packet; stale recreated AP publishes no packet and
+  retires its exact former +164 only; absent factory never
+  enqueues. 29C8E8 on status 1 or 2 sends no SSC message; status
+  3 sends the exact +164 once. +188 remains independent.
+- Hosted former `adapter/scripted_ap.rs::begin_script_entry`
+  created a route synchronously inside SSC. It now only issues
+  an owned ticket. `adapter.rs::step_combat` sends its
+  `Stage::advance_npc_dispatch` snapshot to
+  `scripted_ap::dispatch_stage_requests` before the combat
+  data/player early returns. Only an already pending owned
+  request on the exact live actor/drawable/AP and resident rig
+  can publish the typed `NavMailbox`, using the P551 actual
+  scheduled frame proof and the installed no-higher-priority
+  mask for this narrow lane. No path, speed, world root, NAV
+  movement, or positive SSC receipt is produced here. A stale
+  AP retires only its exact order; missing bank/frame or a
+  competing owner cannot stand in. Names in the current
+  scheduler snapshot are not themselves proof of stock active
+  collision or of every original arbitration case.
+- `step_script_entry_approach` is a test-only consumer of the
+  mailbox. It builds a corridor using the current actor position,
+  only with a separate certified empty occupancy fixture
+  and measured sprint sample; unknown collision is still rejected
+  even with a true packet. Both real assets exercise the actual
+  Stage dispatcher and stale replacement. Existing HOLD/EXIT
+  receipt logic is unchanged. No production producer calls
+  `offer_script_entry`; no dynamic census, real approach
+  movement, final world-position writes or unrestricted SSC
+  route were enabled. The next unresolved junction is the
+  original lower packet dequeue/current origin and exact
+  occupancy census on these same meshes, before any live movement
+  or formal script admission.
+
+- Verification: 35 installed-input CPU modules, 263 ordinary tests;
+  six isolated PS3 rows exactly repeat. No gameplay, capture, or distribution.
+
+## P553 — Separate lower NAV activation, current planner inputs, and collision census
+
+- Retail NPC `1AB490` evaluates path reception before
+  `2CC708→2CC628→2CBAB0`. In the initial mode-0 kind-4 lane
+  on both installed Tenzin APs, the pending weak handle and
+  request-mode 2 become active, `+240=1, +268=2, +580=5`,
+  the public packet is cleared by `1A5CDC`, and the actor
+  clock stamp is changed at +284 (1005 issue; controlled 1010
+  dequeue). Actor XYZ is unchanged and no path query or
+  collision computation ran at this step. Failed weak
+  resolutions go to `2CA60C`, not the successful active setup.
+- A different actor phase `1BB6D4→1B0150` evaluates physical
+  root first and then calls `2AE400→2C6BC4→2ACD78`. The path
+  call inside `2C6BC4@2C6D1C` passes the *then-current* Actor
+  +192 vector to `2AEF88`. Its first two real `2BB6C0`
+  calls resolve the input and target polygons. Measured at
+  a separate controlled tick 1015, neither sample reused the
+  issue/dequeue origin: mesh 87E3AC62 face 21, mesh 486BADC9
+  face 4. The stock `192614→2C3F70` destination for the
+  freshly initialized NAV query (radius lane +124 zero) is
+  the original **unprojected** AP reference: 6.243785 and
+  -9.309726m Y, not the floor at 6.137160/-9.466948.
+  Nonzero original query/body offset remains separate. The
+  original probe stops after both real polygon lookups; it
+  did not run the remaining path search, publish a path,
+  animate an actor, or boot a scene.
+- In the same original context `2ACD78→2B6E28→2B4EB8→2B4328`
+  pairs that current root and resident mesh with the global
+  dynamic-table pointer. The consumer enumerates +136 records
+  (256-slot capacity), tests exact current/effective mesh
+  pointers and owner exclusion, then the row selector, shape
+  and bounds. That includes more than rectangle-only rows,
+  alternate mesh references, and type-specific filters.
+  `2AC870` created an independently complete, known empty
+  table for the two module controls (checked all 256 shape
+  records and all 256 matching weak-owner records). A fresh
+  real table and a deliberately absent pointer produced the
+  same static bytes at these two points, yet native query
+  headers had different provenance (nonnull table vs null).
+  This does not establish that a null/unknown hosted table
+  is empty in a loaded scene. Neither exact AP PAK contains
+  a named type-3 rectangle, but ordinary actors and scripted
+  entities can allocate other row types; an asset listing,
+  the P544 rectangles registered to different meshes, or
+  hosted `nav_block`'s static polygon toggle is not an
+  exhaustive dynamic producer.
+- Hosted former P552 fixture used its emitted packet directly
+  to build a test corridor. The real `adapter.rs::play`
+  frame now calls `scripted_ap::dequeue_stage_navigation`
+  before its ordinary actor step and
+  `observe_stage_navigation` afterwards. The lower lane
+  may claim only the exact mailbox in a later eligible frame,
+  preserving generation and matching same live drawable,
+  rig, AP and current controller. The read-only intake
+  records current Agent XYZ, reference and the two matching
+  unique interior polygons. Unknown/off-mesh/world override
+  refuses the intake, and older AP generations cannot use it.
+  The existing corridor routine remains an explicitly
+  test-only lower consumer with independent empty census,
+  not connected as a production fallback. No AP root change,
+  path-ready bit, +164/+188 success, broad code path or dynamic
+  registration was added. A real full current census keyed by
+  clock/actor/mesh, path search output and route/position
+  authorization are still required. No gameplay, replay,
+  rendering, audio, Unity or publication.
+
+- Verification: 36 installed CPU modules, 263 ordinary tests. Both
+  native planner-prefix cases and four actual-asset table controls
+  were reproduced byte-for-byte.
+
+## P554 — Same-owner Rescuer contact births and retirement are not an empty census
+
+- `25590+FB8 → 2AC870` is global NAV registration setup.
+  Both NPC and raster paths resolve the same BSS directory
+  (EC8114): the 16,544-byte header/64-byte-row allocation
+  plus 256 separate 8-byte weak owner entries. Allocation
+  `2AC618` takes the first unoccupied row; copies the
+  object's +48 weak slot and +56 incarnation to the parallel
+  table; `2AB878` sets shape/type and resident mesh; then marks
+  the slot active. Capacity +136 is not active count.
+- Installed NPC constructor source: real village Rescuer
+  vtable D672F8+16 → 1FB5E8 sets faction 1 at 1FB634 then
+  calls 1CF7A8. The common code at 1D0648 registers type 1
+  and binds it via F3A18 (actor +276), then at 1D0684
+  registers type 4 (actor +9944). Rescuer's 1FB460 vslot
+  accepts the optional branch. With stock 86020's table,
+  85A58(1,1)=1, so 1D12B4 also registers type 2 (+9948).
+  We verified both installed NPCs and their companion
+  alternatives in the two AP PAKs, all with actual Rescuer
+  type/archetype. A controlled relation=0 suppresses only
+  the optional branch in the original. 2AE400 binds type 1
+  to the current resident mesh, 1BBFD0 updates its actor
+  position then propagates the verified idle type2 binding;
+  idle type4 retains no mesh. This is not proof that every
+  spawn in the real encounter is active or which reservation
+  shape any other controller will produce.
+- Retirement is distinct from visual state or lethal state.
+  `1B6104@1B6164/1B618C` drops type4/type2; the base
+  `1A8B40→3DB70→F8E38@F8F48` drops type1. Actual
+  `2AC9B8` clears the mesh, active marker and both weak
+  words; reuse of the same slots can belong to a younger
+  actor incarnation. The earlier mask probe did not pass its
+  requester in the correct GPR; see the P556 erratum for the
+  corrected native self/foreign masks. Both meshes confirmed
+  that weak generation 601 (not stale 501) owns a reused
+  slot after the old object retires. Do not infer emptiness
+  by looking only for named obstacles.
+  The module probe used the real constructor/destructor
+  slices, real grid stage, controlled roots/idle mux and
+  a controlled body-radius float; it did not load a level
+  session or assert scene-wide positions/obstacles.
+- Former host `npc.rs::spawn_faction` didn't supply the
+  Rescuer's faction before common spawn unless a separate
+  party registration happened. It now sets the verified
+  default. Real `adapter.rs::Stage::sync_agents` records
+  the exact installed Rescuer registration source, deduplicated
+  by concrete actor/incarnation, while
+  `retire_combat_incarnation` and `reset_npc_instances`
+  drop it on process/scene destruction, not death/hiding.
+  `adapter/scripted_ap.rs::observe_nav_input` carries the
+  partial source evidence from that same Stage actor through
+  the verified P553 query. The book records constructor
+  provenance only, never allocates fake native row slots,
+  invents shape data, or asserts other same-mesh entries are
+  absent. It has no conversion to ContactOccupancy.
+- Remaining: the real Stage needs exhaustive shape producers
+  and complete same-frame row/weak table coverage, including
+  non-Rescuer actors, scripted resizes, native object blockers
+  and active reservation geometry. A known APC actor source
+  neither qualifies the rest of the table nor yields a path.
+  No generic A* fallback, final motion, SSC admission, audio,
+  graphics, gameplay or public executable was invoked.
+- Independent next-stage offline proof: the raw NAV PAK's
+  search scratch pointer +56 is zero. The actual `2BC120`
+  allocation and per-face initialization loop
+  (2BC1E0–2BC284, 48B per face) must run before
+  `2AEF88`, otherwise a bare PAK probe does not reproduce a
+  valid planner. With only allocator/storage/diagnostic-name
+  setup and the original initializer, both installed same-face
+  paths complete: `2C6BC4` writes two records at +672+16,
+  [current actor XYZ, unprojected AP reference], and result
+  front byte D0 at +592. Controlled no-body-offset target.
+  Host `Navigation::path(start,goal)` can produce two generic
+  points in one polygon, but the old isolated AP caller
+  passes `place.floor`, and does not preserve the original
+  NAV result readiness or clock. Do not equate those outputs.
+  This round did not connect path-result acceptance or any
+  movement, nor claim local collision solved by search.
+- Verification: 37 installed-input CPU modules, 263 ordinary
+  tests, 12 repeatable original roster cases and 2 repeatable
+  original static same-face path cases.
+
+## P555 — A same-face AP plan is not local steering readiness
+
+- Original compiled BCAS20097 `1B0150@1B0624/1B0640`: after the
+  current root sample, `2AEF88→2C6BC4` publishes the route at
+  NavControl +672, then passes that buffer to `2ACD78`.
+  The synchronous CPU worker `2B6E28→2B4EB8→2B1460→2B1B60`
+  builds its own local route. Later `1A68F8→2ACD48→2B57C8`
+  reads the local work area's node count +8556 and nodes +8288,
+  not NavControl +672. It needs more than one local node; samples
+  the *current* actor root; publishes the normalized XZ direction
+  at +272, metric at +288 and readiness at +292. A zero horizontal
+  vector clears +292 even with two nodes.
+- Both resident assets (`res-waits-17`, NAV 87E3AC62 face 21;
+  `res-waits-1`, NAV 486BADC9 face 4) were run offline through both
+  native consumers. Global D0 plus two nodes by themselves had
+  local count=0 and ready=0. With the initialized **independent
+  empty** obstacle table and zero-clearance query profile, actual
+  local planning returned the same two XYZ positions (the raw AP
+  reference Y is not the floor) and metrics 0.111763008/0.075975873
+  m. In both, original `2CC708→2C8128→2CB570→2CA760` sent the
+  direction through the controller mux's vslot +0x48 before mode
+  1→2; active AP status +268 stayed 2. Missing global success or
+  zero direction sent no direction and reached a controlled
+  original failure status, not arrival or +164 completion. Mux
+  target is an isolated call-recording sink; no actor was moved by
+  this probe. The original ELF and both installed assets are used;
+  no game boot or visual replay.
+- Host now keeps coarse route and local-path/steering readiness
+  separate in `adapter/scripted_ap.rs::observe_stage_navigation`,
+  `resolve_static_nav_path`, and `read_nav_direction`.
+  `nav/local_contact.rs::same_ordinary_face` requires a unique
+  resident unparented ordinary face and both points strictly
+  inside it. Local controls support only adjacent clear cells
+  with independently complete zero occupancy, not an inferred
+  empty roster or downstream physical steering. The real
+  before/after Stage hooks keep same-request, NAV and actor
+  generation and only read the earlier result on the next host
+  frame. Wrong/expired frame, replaced binding or changed
+  mesh, other external owner, no local result, cross-face,
+  unavailable/nonzero census or zero direction does not become
+  ready. The historical isolated fixture that moves along a
+  floored corridor remains separate; it is not a fallback for
+  this path.
+- **Next gate:** supply the actual completed same-frame/same-
+  resident occupancy result from the real Stage, with the
+  actor's owned shape rows. P554's open registration census is
+  not that result. Until this boundary is proven, don't publish a
+  steering command or enable the formal SSC path. No transform,
+  +164/+188, game, graphics, audio, or public-build changes.
+- Installation validation: `installed_scripted_ap_path_queries_the_post_dequeue_actor_root`
+  exercises real Stage scheduling plus both installed grounded
+  cases/negative evidence. 37 targeted installed modules and
+  263 ordinary CPU tests; native probe repeated byte-identically.
+
+## P556 — An authenticated requester does not block its own NAV
+
+- **P554 probe correction:** the old isolated dynamic-mask caller
+  passed the actor in GPR r8, the route buffer, instead of r7.
+  Its registration and retirement observations remain valid; its
+  inference that self-only rows dirty the grid does not. At
+  `1B063C/1B0640` the real caller puts its actor in r7 and the
+  NavControl +672 route in r8. `2B6E28` copies actor +56 to the
+  work packet +108, and `2B4328@2B45D0` compares it with each
+  held row +20. Matching primary circle (flag 0x40) provides the
+  self center at `2B45F0`; it does not take the foreign-row raster
+  branch. Non-self eligible rows can use the center, so this is
+  not a blanket license to erase or ignore geometry.
+- Native `2AC870` zeroes the actual capacity-256 pool, including
+  its separate weak-object slot/incarnation table. The two installed
+  story PAKs supply both authored Rescuer records for each query.
+  Actual creation/update binds the own body and second circle to
+  the resident NAV plus its idle detached reservation; actual
+  destruction clears geometry residency and weak identity.
+  With the raw prior P555 two-node result supplied at r8, both
+  native cases produced the same four plane hashes and two local
+  nodes for initialized-empty, owner-only, peer-retired, and
+  foreign-mesh peer (village NAV A423990B/7E066523).
+  The same-mesh peer changes the selected/secondary planes and
+  yields zero local nodes; rebirth repeats that result. Relation
+  removal skips the optional layer, not primary blocking.
+  With r7 absent the same own shape is treated as external
+  (+108=FFFFFFFF, zero nodes). A missing header happens to match
+  empty pixels in these controls, but provides no pool coverage.
+  These were fixed, offline native module probes, not actor
+  activation or movement claims about the full scenes.
+- `adapter/scripted_ap.rs::NpcContactSources` now versions births,
+  frees and same-name replacements independent of cardinality.
+  `resolve_own_contact_nav_path` feeds P555's real local path module
+  **only** from an independently complete, same-plan/frame 256-slot
+  view: all known actor incarnations accounted for, no duplicate/
+  unsupported slots, stock Rescuer cohort and idle reservation,
+  own rows on the resident NAV and other verified rows wholly on
+  another resident NAV. The check uses the current concrete actor
+  root for foreign residency, not just a resource SID. Missing
+  current evidence cancels a pending local result; a stale old
+  completion cannot overwrite a younger plan. Corrected original
+  fixture `nd-rescuer-contact-roster.json` records both pairs and
+  all nine controls per pair. No runtime empty certificate added.
+- **Remaining live owner boundary:** the installed story PAKs
+  contain 3/9 Soldier sources as well as the two Rescuers each.
+  The native shared `2AC618` has 14 direct call sites, including
+  `1CF7A8` primary/optional/active reservation and object-owned
+  0/3 shapes at `102DAC`, `F9040`, and `FB3C8`. The actual
+  Stage still lacks an exhaustive scan of active same-residence
+  primary and secondary shapes (including other actor classes
+  and active guided type-4), plus the other native shape writers.
+  These affect `2B4328`’s selected/secondary planes before
+  `2B1B60`. Live AP motion and SSC must remain closed; this is
+  specifically an owned, provably empty-after-filtering module,
+  not arbitrary dynamic occupancy or pathfinding.
+- Verification: 18 repeatable original function/asset controls and
+  37 installed plus 263 ordinary CPU tests, including source
+  replacement with identical count, unsupported/absent/duplicate
+  slots, real wrong- and same-resident actors, no old readiness,
+  and exact P555 local direction without actor/mux/SSC writes.
+  No game, replay, display, audio, Unity or Git writes.
+
+## P557 — Authoritative Soldier contact registrations are not Rescuer rows
+
+- Two installed story PAK inventories, using the shipped
+  `2BB6C0` finder and exactly the `2AE400@2AE544` 2m
+  vertical input: NAV 87E3AC62 has the original three Soldiers
+  `npc-soldier-rooftops-climb-up-1/-2` (faces 38/0) and
+  `npc-soldier-tunnel-ambush-1` (face 15); NAV 486BADC9 has
+  `mercenary-497/-498` (both face 16). The other seven Soldiers
+  in the second story PAK resolve to other resident meshes at
+  their authored roots. This is a spawn-placement fact, not
+  a claim that those NPCs are simultaneously alive or still
+  at their spawn locations later in the episode.
+- The original Soldier vtable D67A48 +16 enters `202488`,
+  which calls `F36C4(2)` before the common `1CF7A8` entry.
+  Native `1D0648 / 1D0684` register primary type 1 and
+  reservation type 4. Soldier +178 is `3D38C`, constant
+  false; the optional type-2 allocation is not reached,
+  including the separately controlled friendly-relation
+  case. Each actual installed archetype was resolved from
+  ai.bin and followed through `200A88→2025AC`; the light
+  and medium defaults gave .375m in actor +5924. Actual
+  `2AE400→1BBFD0` produces the same-resident primary with
+  faction 2, that radius/center, and the idle detached reserve.
+  Both addresses and the independent weak pairs clear through
+  `1B6104` and the `F8F30→F8E38/2AC9B8` destruction edge.
+- Corrected P556 ABI retained (requester r7, P555 raw route r8).
+  Each of the five original placements left the four native
+  layers and the same two local nodes unchanged under this
+  isolated idle-reserve query. Moving a real source near the
+  controlled requester in each map changed only the selected
+  mask and yielded zero local nodes; retirement restores the
+  exact baseline. The original type-1 candidate pass uses
+  `2B4534/2B4538` (64 cells = 16m), then radius +16m vs XZ
+  distance. Host only reduces a primary proved beyond that
+  radial limit by a whole original grid cell; it doesn't
+  reinterpret the marginal ring or attempt the circle raster.
+  Four placed controls clear that conservative condition.
+  Rooftops -1 at 15.744m does not, even though that particular
+  native final mask is unchanged; no unsolved filter guessed.
+- Hosted `Stage::sync_agents` now supplies real Soldier
+  birth/retirement identity to `NpcContactSources` and the
+  revisioned census sample. The body profile is marked
+  verified only for installed unparented light/medium defaults.
+  `owner_contact_grid_is_empty` requires every live Soldier
+  in an authoritative 256-slot sample to be accounted for by
+  distinct exact-incarnation body and idle-reserve rows, and
+  checks body/mesh against the real current Agent. Unknown
+  body shape/reserve, omitted Soldier, stale generation and
+  an eligible same-mesh circle are rejected. Death isn't
+  deregistration and must not look like an empty scene.
+- **Remaining live blocker:** the actual circle raster
+  `2B4328→2B3828` and any movement-enabled type-4 geometry.
+  Both named groups genuinely own type-4 slots, but the
+  scoped controls only exercised the idle row. A live active
+  reserve requires the concrete mux +20 vslot +0x64 result
+  at `1BC0A8/1BC0BC`, the +0x52 gate at `1BC0C8`, then
+  `1BC1EC→1BBD98/1A1288→2AB6A0`; there was no captured
+  corresponding activated state for either asset. Neither
+  installed PAK carries a matching NavBlockerRect spawner
+  in this inventory. Generic runtime object 0/3 registration
+  via `102DAC`, `F9040`, `FB3C8` remains unknown, not
+  presumed absent across other resident objects or streamed
+  packages. The live complete-pool producer and AP movement
+  / SSC still stay closed.
+- Nine native cases, byte-identical repeat, and installed
+  module regression on the five real Soldier rows, actual
+  near/remote ownership, death vs removal, no motion.
+  37 installed and 263 ordinary CPU tests. No level run,
+  replay, graphics/audio/media, Unity or Git writes.
+
+## P558 — Default actor circles feed the owned local NAV result
+
+**Why P557 refused a valid installed source.** P557 used a conservative
+`>16.625m` proof to discard Soldier bodies and rejected every same-resident
+foreign Rescuer. In the installed BCAS20097 ELF, `2B4328@2B4A04–2B4A20`
+first submits type-1 rows within the horizontal `16m + radius` broad phase;
+that is not their admitted hit radius. Its second pass
+`2B46DC–2B4788` evaluates X/Y/Z distance and the normalized direction
+against the independent `2AB818(row+32)` references (subtracting the
+requester's reference selected by the actual `row+20 == request+108`).
+With both references exactly zero in this probe, the directional exception
+cannot be taken. The strict ordinary check is `distance < 1.25m + radius`,
+with the 1.25 scalar at TOC-relative `-32384`. On the real 15.744m
+rooftops-climb-up-1 origin the primary body never invokes `2B3828`.
+The other four installed Soldier placements also retain the two points and
+all planes; five static asset placements are not five live activations.
+
+**Independent products.** Near .375m Soldier primaries and .5m Rescuer
+primaries go through `2B487C→2B3828→2B35A0`, changing local route
+plane +2048. The .5m body is distinct from the same Rescuer's optional
+1.5m row, which goes through `2B4E98` to +4096 in the verified ordinary
+preset query. The origin uses measured 0.25m/4.0 cell conversion; the disk
+scan samples row centres with inclusive lower/exclusive upper spans and
+clips to a 128×128 plane. `2B1460` reads +2048 for this adjacent pair;
+the +4096 product cannot be merged into the route mask. All five unshifted
+Soldier source roots, two probe roots offset +0.0375m diagonally, friendly
+Soldier controls, a near but off-route circle (two nodes), a circle on the
+destination (no nodes), and an off-route Rescuer companion circle (only
++4096 changes, two nodes) are independently positive/negative. Missing
+requester identity gives both self rows as foreign, and zero nodes. Retiring
+then reusing the same native slots changes generation and restores/reapplies
+only the new source. The displaced poses are explicit open-loop module
+controls using the installed actor profiles, not scene events.
+
+**Local integration.** `adapter/scripted_ap.rs::resolve_own_contact_nav_path`
+consumes `owner_contact_raster` through the exact same request/frame/owner
+publication as P555. `nav/local_contact.rs::ActorContactRaster` attaches
+the known circles to an already certified resident mask; stores the route
+and separation planes independently; only returns the previously supported
+unique-face adjacent unredirected pair after reachability. An unprovided
+view, changed actor generation/centre, different mesh, duplicate/omitted
+source, active reservation, shifted +32, nonstandard radius or unknown
+query mode is not made a static success. Another correctly accounted
+resident does not contribute. The recipe remains unsupported at
+numerically ambiguous span/cull boundaries, on redirected recovery, or
+outside the matched ordinary profile. P556's r7 requester ABI and
+same-frame previous-local-buffer boundary are unchanged.
+
+**Evidence and boundary.** Repeated 17 original-function controls yielded
+the same SHA256 `66beca557d8fd355e7be8df78707c91fca4d466fd662dd7cd5e03aa74adacec2`.
+`nd-actor-circles.json` preserves whole-plane pre-flood hashes, final
+route hashes for valid pairs, and event/slot lifecycle controls. The
+requester and peer spawner record identities are orthogonal to the explicitly
+controlled runtime positions (`native-circle-asset-crossref.json` in the
+local validation directory). The original trial res-waits-1 off-route
+peer relied on a retained NAV owner outside every hosted polygon; that
+fixture was rejected, not supported by weakening ownership. Both final
+off-route positive controls use explicit offsets of (-0.25m, +2m) onto
+actually contained resident polygons, and were matched again against the
+original. No gameplay, renderer, media, commit or push participated. **Still not enabled:** the live all-producer
+snapshot and its active type-4 dispatch still lack proof; its mesh/weak
+owner registration does not alone establish the actual +0x52/vslot
+condition. Also no generalized object type 0/3, dynamic swept physical
+collision, or final actor coordinate/SSC write follows from
+this module result.
+
+Validation: 37 selected installed-asset checks and 263 ordinary CPU
+module tests pass. Isolated Rust test image SHA256
+`57d590edc342be16d75b44b3c46f584ef0907572f2b1130575d799e12c119c38`.
+The two off-route Rescuer controls set 115 bits each in the separate
+layer and zero route bits. The close Soldier controls set eight route
+bits each; tangent controls set seven/six respectively and still keep
+two original points. Retired and correctly recycled content matches the
+before/after lifecycle hashes in both residents.
+
+## P559 — Registration, mesh participation and requester ownership are distinct
+
+**Original producer inventory.** Direct BCAS20097 ELF branch scan and
+TOC resolution distinguish the structural `102DAC@102FD0/1030FC`
+type3/type0, GameObject `F9040@F91BC` and `FB3C8@FB420` type3,
+and NPC `1CF7A8@1D0648/1D0684/1D12B4` type1/4/2 sources on the
+same pool. Other direct callers (2ABD4, 2DB28, 464220, 52C3F4,
+834280 and 887568) allocate type1/2; their live selection is not
+exhausted by this inventory. The main initializer `26548→2AC870` allocates the pool and
+parallel weak objects, `2AC618/2AB878` claims a slot, and
+`F8B84/F8CE4/F8E38` and NPC `1B6104` destruction paths use
+`2AC9B8` for owned rows, regardless of mesh participation. The native
+`+136` count remains capacity, not the occupied subset. The signed/unsigned
+bits for `2B4328` come from executable bytecode, not from the type name.
+
+**Actual two AP requests.** Installed `ss-village-war.bin` +40794 and
++43598 are the existing res-waits-17/1 uses (meshes 87E3AC62/486BADC9).
+`1BC09C` reads fixed NPC mux slot 5, constructed for the Rescuer by
+`1FC78C→238360→23828C` (`D69148`), not the scripted-AP slot 19
+(`D68BF8`). Its +64 receiver `238200` reads slot5+141. The actual
+`238208` writer sets that byte, `238EC4` clears it, and the separate
+global +0x52 policy determines whether `1BC1EC` attaches the active
+reservation. `225D80` (npc-aim-at) and `225C40` (npc-lower-weapon)
+reach the respective virtual entries; other indirect selection exists.
+No direct `npc-aim-at` was found in the scanned installed village-war
+lambdas. That does **not** prove inactive foreign controllers in the
+live scene. Isolated controls on both real AP NAV inputs construct the
+proper slot 5 and slot 19, assert initial and policy-disabled states,
+and execute the original `1BC318→2AB6A0` geometry with an explicit
+test aim vector and no separate combat target. The same `row+20 =
+request+108` excludes the resulting *actually attached* requester type4
+at `2B45D0–2B45E4`; all four planes and two raw path nodes equal the
+unraised case. Omitting requester identity instead gives no nodes
+(other own circles are then foreign as well; this negative cannot
+isolate how much the reservation alone contributed).
+
+**Structural rows.** Neither exact AP metadata PAK has a literal
+DADF1043 record. The three checked nearby story sources have 10, 13
+and 6 literal rectangles, all with positive registered width and depth
+(1745A49F/1EC79FF1). Type0 would require a nonpositive/missing dimension
+and positive 7A26D6DC radius. This does not close the independent
+`F9040/FB3C8` publication or cross-streaming question. Two real story
+assets (village-2-a `nav-blocker-rect-71`, `-72`) resolve owner meshes
+0D8F8875/face9 and A9A53581/face2, not the AP meshes, in explicit
+multi-package PPU modules. With original rectangle construction
+retained, their own rasters change, and both AP rasters are identical
+whether the real foreign rectangle is registered or detached. The
+geometry comes from installed records and original producers; weak
+owner values and simultaneous residency are explicit local controls,
+not an observation of the original streaming order. Original
+`F44D0(0)` clears only +16 and the requested flag, leaving corners,
+allocation and weak instance; `F44D0(1)` sets intent and
+`102B58` refreshes geometry, neither reattaches the stationary
+rectangle. Retirement and the actual constructor reusing its slot
+with a new generation restore exactly the participating raster.
+
+**Host contract.** `nav/local_contact.rs::RectangularContacts`
+models intent, attached shape and live lease separately; its existing
+local grid consumer counts detached registered members but rasterizes
+only attached ones. `adapter/scripted_ap.rs::owner_contact_raster`
+accepts exact same-generation self active4 in this ordinary query, and
+a complete separate rectangle registry only if each accounted record
+is detached or attached to a different confirmed resident. Missing,
+stale, duplicate, omitted, unloaded and current same-mesh shape
+branches do not masquerade as empty. Every foreign active4 or unknown
+row remains unsupported. This does not open real Stage/AP/SSC, apply
+a final character transform, or touch the generic game-script blocker
+handler (`ss_object.rs` still maps both native families to a single
+polygon call, a separately scoped difference). No gameplay, replay,
+media, Unity edits, commit or push.
+
+Validation: original outputs repeat exactly for both active reservation
+controls (SHA256
+`43df9d1aa50a5262775cdaf0bad18107fdcd08ccd41d188a9497f90b5dbd5fc1`)
+and both rectangle lifetimes (SHA256
+`87977685f0e3d3b63055c6d8a40d8b784166bad947773f7b7981b4321ceebeb7`).
+37 selected installed modules and 263 ordinary CPU tests pass.
+Private test binary SHA256
+`f01d092817574c91fd57f04746cbb93db5bee8754b8fd8130b5b6c4229530f22`.
+
+
+## P560 — Ordinary GameObject rows are possible on both AP residents
+
+This is a stock binary and installed-data audit, not a runtime change.
+Both AP meshes have real non-NavBlockerRect candidates. The original
+F45C0 gate was called through the class's D64D58+50→F36F4 accessor.
+Native 2BE310 used the .5/2 values from F7F60@F8018, the authored
+spawner position and no group filter (−1). Results reproduced when
+checking the owning package alone and the explicit combined-residency
+control. These are source-position results, not a sampled live shape,
+same-frame occupancy, or an observation of actual streaming.
+
+| Installed spawner | Installed art collision | Native query |
+| --- | --- | --- |
+| village-2-hub-2a-ingame10 +19560, vil3-door-a-3 AC34F29D | vil3-door-a.pak +13BA0, 2 bodies, joints 3/4 | 87E3AC62 face 12 |
+| village-3-a-1-ingame10 +46DD0, vil3-door-a-1 A5B6C9F3 | Same art, independent owner | 486BADC9 face 14 |
+| village-3-a-1-ingame10 +44D40, collapse-blocker-1 88C46EEB | vil-blocker-a.pak +1880, 1 root body | 486BADC9 face 14 |
+| village-3-a-1-ingame10 +451B0, vil-collapse-wall-a-1 DCD2B0AB | vil-collapse-wall-a.pak +1F760, 1 body, joint 20 | 486BADC9 face 12 |
+
+All four are parentless SimpleActor 516A073B, with no opt-out or named
+collision piece. Their art groups' foreground and collision relocations
+point to the corresponding installed headers. The doors are
+default-birth; the blocker and wall are explicitly non-autobirth.
+In ss-village-war, +22A3C checks door 3 and +22C44 animates it.
+ss-vil3-door-a state 048187F6 track 0 spawns the blocker +2EF64 and
+wall +2EF88; ss-tank-village-war-3 has additional +35138/+35230 births.
+ss-rescuer-village-war-3 uses door 1 in state 4A22D70D (+42F60 et seq.);
+a separate state 083F7997 owns AP +43598. These are real sources, not
+proof of simultaneous attachment in the relevant AP update.
++2870C/+28748 use self (FFB75566), not a missing named object.
++2D85C disables vil-break-corner-b-1, which does not match either AP
+mesh in this source test. +3A868→+3A88C explicitly spawns then disables
+vil-break-gwy-shrine-blocks-1, whose source root hits F94F03A3 face 84.
+vil-flag-long-a-31 passes the property gate but has no foreground
+collision; vil-bridge-a-1 has six bodies but fails the original opt-out.
+
+**Ordinary original producer and operation boundaries.**
+D64D58+10→160F58, after F8568 and a successful collision receipt
+(+132), checks F45C0→1EC78→7E280. 16157C..1615C8 reads SID
+188F087A and calls 917F0 for a named collision piece or uses 255.
+FB3C8→2AC618/2AB878 registers type 3 *detached*, with exact weak
+owner and generation. The Breakable variant 386F40@387720 also uses
+this allocator, with additionally required +400 breakable data.
+Default selection enters FB298 immediately; a named selected piece
+uses the joint source and a subsequent FB518 refresh. FB298 consumes
+pending intent; FB028 clears old mesh participation and collects
+eligible collision pieces through 3E2BA0 (cooked physics body +64
+and its shape's +1C virtual bounds). F7F60→2BE310→2AB6A0 is the
+publisher of the current mesh and oriented corner offsets. The
+original no-collision branch allocates nothing, and an uncooked
+receipt remains registered without any mesh. The positive module
+probe enters the actual post-F8568 call with real art/joint/spawner
+records and an explicit, uncooked collision receipt. It does not
+fabricate a live AABB or boot physics. F44D0 shape leave/request
+and F4348 polygon ownership use different state, shown against a
+controlled already-owned polygon. Destruction uses F8B84/F8CE4/
+F8E38→2AC9B8; the module checks exact lease retirement and immediate
+same-slot use by a new generation.
+
+**Other type 3.** F9040@F91BC has one direct caller 899988@89A234,
+Turret vtable D874E8+10. It requires an auxiliary controller from
+source spawner +48 (not its +44 schema); 292F4→1926A0→19E224
+precedes the .75/.25 rectangle. Installed browning30cal-64 in
+village-2-ingame10 +2C210 has raw +48 zero and source position
+18895A3F face 2; neither AP mesh is hit. The four inspected tank
+placements are a different registered type 9F81473C. Raw assets do
+not disprove runtime controller injection or changed mesh attachment.
+
+**Host gap.** P559 owner_contact_raster understands the verified actor
+and literal-rectangle leases, not a complete snapshot of ordinary
+GameObject rows. ss_object.rs::object_native demonstrably routes
+both F44D0 and F4348 through Stage::nav_block, which toggles a locator
+polygon. P560 does not substitute a no-op for the missing producer or
+pretend an authored root/AABB is its current registered rectangle.
+The next exact observation is the same-context cooked collision
+piece's +64/shape +1C receipt and FB028→F7F60 publish
+(owner, generation, NAV +16 and actual corners), using these real
+door and scripted prop sources. A complete same-frame registry must
+still account for late birth, retirement, streaming and any injected
+turret controller. AP/SSC stays closed for unknown rows.
+
+Repeated original samples were byte-identical: locator result
+8568e771a7b539a20e769bf8dbdf09678ca7478c9defa677e362548361d3375f,
+ordinary birth/control
+9f1a45ff65c9ac2f2372c3784df55478d2a1fbde0afc83c2e8ad226203fb033a.
+The unmodified P559 installed same-route NAV module test and all 263
+ordinary CPU tests still pass. No game, rendering, recording, Unity,
+runtime edit, commit, push or executable promotion.
+
+
+## P561 — Split object shape intent from the polygon lease
+
+The four actual BCAS20097 script entries were checked: 13A4F0 and
+13A5C8 dispatch F44D0(0/1), while 13A6A0 and 13A778 dispatch
+F4348(0/1). Both groups require a resolved live GameObject, not a
+locator. F44D0 can detach or request a shape refresh without changing
+the rigid body or the F4348 polygon. F4348 always clears its previous
++280 mark before looking for a replacement (+268/B603C); unmarking
+after a move does not query the new location. Death/destruction
+F8B84/F8CE4/F8E38 clears the polygon and retires the distinct weak
+shape lease. Controlled PPU calls through all four entries with the
+installed P560 object records reproduced the separation, no arguments,
+unresolved owner, and clear-before-missing-replacement behavior. This
+module explicitly supplied the owner lookup and pre-owned polygon;
+it was not a live B603C placement, collision-cook, or level trace.
+
+The engine's ss_object.rs::object_native previously toggled the
+locator's polygon for all four names. It now calls two distinct
+World methods. adapter/nav_object.rs owns the last F44D0 request and
+the F4348 mark independently for an actual Stage birth. Birth is
+registered at normal or deferred model activation and at explicit
+spawn; visual hiding is not death. Kill, replaced entity binding,
+and level teardown discard that owner and clear only the recorded
+polygon on the same resident instance. A replacement mark first
+clears the old face, including when the new lookup fails. The
+existing geometric polygon search stays unchanged; it is not a claim
+that the original B603C level-context query is fully ported. Unknown
+ordinary shape commands do not alter world rigid-body collision,
+publish guessed corners, change the AP census, or enable Stage/SSC.
+The supported outcome here is correct script routing/ownership, not
+dynamic shape generation or a closed runtime snapshot.
+
+Validation executes installed ss-village-war +1A260/+1A280 lambdas
+through an isolated self binding and all four natives through the Stage
+module, with the actual door pair, collapse blocker and wall in both
+AP map packages. It checks stock face 12 or 14, real foreground collision
+registration remains unaffected by shape commands, both orders of
+request/mark, incumbent mark release after movement and failed
+replacement, inactive receiver, hide versus destruction and rebirth.
+The independent resident test proves a stale lease cannot clear a
+marked face on a new instance of the same mesh SID. All 264 regular,
+37 earlier selected installed regressions, the installed four-prop
+dispatcher fixture and the installed Museum rigid-node control pass.
+
+Original wrapper output repeats exactly (SHA256
+7fe39ab24755d2f801da295a0acbc6af3cfed90fb1ff01c6c699029778e37176).
+Private CPU test binary SHA256
+e369840aab3006fb96f33fdbc376e7f37ccaab6a35093508c045625bf6d0692e.
+Stage/Navigation already compile independently of runtime registration;
+the sibling local_contact module now has the same scope. The installed
+fixture stays gated. cargo check --no-default-features passes. No game/
+level run, rendering, recording, Unity, commit, push or public binary change.
+
+### P562 — ordinary fixed ConvexVertices NAV refresh now has an owned body candidate
+
+- Reference: installed BCAS20097, decrypted retail ELF
+  `dc31f822fc68e31f1afc2b99f77b389faacbdb5c7066fa203373cb877d43c8dd`.
+  This is a compiled original/offline module probe, not original vendor
+  source, a game session, a full physics scene or a proof of complete occupancy.
+  `p562/native-shape.py` loaded the real foreground Havok data and relocations
+  for both `vil3-door-a` instances, `collapse-blocker-1` and
+  `vil-collapse-wall-a-1`; all six parts are direct type-6 rigid bodies with
+  `hkpConvexVerticesShape`. The test supplies the +64 cooked-body handoff
+  and current A7DC4 joint pose buffer explicitly, uses the stock weak-owner
+  constructor/retirement, and executes original `A0DF8C` class finish,
+  `3E5BF8 → 3E68D0` actual pose producer, `3E2BA0` real virtual bounds
+  call `shape+1C → A0D5C4`, and full object `FB028 → F7F60 → 2BE310 → 2AB6A0` with the installed NAV assets. The
+  original cooked-body allocator/clone `3E4708` is not exercised. The original
+  physics-on predicate is live in the isolated VM, with an explicitly
+  controlled outer physics lock and allocator; no box or polygon result is
+  stubbed. Both final native runs are byte-identical:
+  `606b716fc5ebe23ceb29111df4f264196b3e14c2d369714ece862c835e778a31`.
+- Exact geometry: `A0D5C4` takes shape-local stored half extents +20 and
+  centre +30, plus +10 convex radius and caller extra tolerance (zero here).
+  Project core half extents using the absolute rotated columns, then add the
+  radius once per output axis. No tessellated triangle union, vertices-as-box,
+  or pre-inflated core. `FB028@FB248..FB290` replaces the reference with the
+  only piece's **current world pose** for a one-piece container; multiple
+  pieces union in the object's reference frame. Under the same tilted first
+  joint, the single-part block/wall preserve their local boxes and move their
+  reference; the double-part doors preserve the reference and change their
+  local union. At F7F60 the four stock publications choose
+  `87E3AC62/12` and `486BADC9/14,12,14`. Native F44D0 disable
+  detaches immediately, enable schedules a refresh without replacing the
+  incumbent, no body or no eligible hit detaches on attempted recompute, and
+  `2AC9B8` retires the weak row. FB298 temporarily hides and restores
+  only its own +280 mark: other owners' marked original faces choose
+  16 or 9 in the same fixtures, not the incumbent.
+- Host change: `collision.rs::prop_geometry` now carries the narrow
+  original Havok box through actual `PropCollision::read` →
+  `Ground::add_prop_collision` and `Ground::object_nav_bounds`.
+  Body-frame sampling uses current collision-group poses through the same
+  Ground binding (not a separate art transform) and applies FB028's
+  single-piece/reference rule. `adapter/nav_object.rs` creates this
+  candidate only on actual ordinary object birth, clears it on disable and
+  retires it with the binding. Explicit enable is sampled after current
+  poses through `Stage::sync_prop_activity` rather than at script dispatch
+  or by changing the polygon. F45C0 opt-outs, named piece, attached source,
+  ambiguous part ownership, packed body non-identity, incomplete pieces,
+  unsupported shape type and externally solved pieces remain unadmitted.
+  The permit is independent of renderer visibility.
+- End boundary: an owned FB028 geometry candidate **is not** a registered
+  occupancy row in the host. `F7F60` chooses the mesh/face through
+  `2BB7C0 → 2B8FC0 → 8D3BE0` on the actual NAV +3C cell data, with
+  filtering, vertical/radial scoring, live mark handling, and link ordering.
+  `nav.find` is a different query. No rectangle was published in host,
+  no real runtime census was inferred and no actor/SSC was opened. The
+  next concrete scope is the proprietary NAV cell candidate/selection used
+  by F7F60 for the same four fixtures, with their own versus foreign
+  polygon marks and empty/too-far queries.
+- Verification: 264 ordinary CPU tests, 40 selected installed-data CPU
+  tests (including the new four-prop bounds/moved-reference test, P561
+  script independence and Museum rigid node), and no-default-features
+  check passed. Private module-test binary SHA256
+  `30c7ce0f4fcac17b6e45db40a5aafe0d34486c82b5ec5ecec683cca334e042ae`.
+  Tested source matched the files applied to the local worktree. No
+  level/game execution, replay, render, recording, Unity, Git mutation or
+  public binary update.
+
+### P563 — retain original NAV+3C and implement independent ordinary-object face query
+
+- Retail evidence: BCAS20097 ELF
+  `dc31f822fc68e31f1afc2b99f77b389faacbdb5c7066fa203373cb877d43c8dd`,
+  P562's four actual door/blocker/wall spawn origins, and the original
+  `NAV_MESH_1+3C` cell data in `village-2-hub-2a-ingame10.pak` (SID
+  87E3AC62, 8×1×5) and `village-3-a-1-ingame10.pak` (SID 486BADC9,
+  3×1×6). P563's `selector.py` executes retail
+  `2BE310 → 2BB7C0 → 2B8FC0 → 8D3BE0` with the full relocated original
+  NAV records, and captures the raw mask at 2B906C and selected candidate
+  before threshold at 2BB984. The 118 original samples (107 traced masks)
+  include real origins, the two same-scene resident cohorts, native tag
+  mismatch, original blocked-bit inputs, control positions on both sides
+  of actual seams, actual 3D edge projections, far/empty and the
+  one-original-mask expansion case. Results are byte-identical across
+  two runs:
+  `5eab07c9e97048548b2b5dcda75b33b729dabce8bbbfaf97989a1e21c5cb702b`.
+  These are local PPC function/module invocations, not execution of a game.
+- Rule: mesh parent must equal the query filter (0 here), broad phase
+  expands by 2 m, and 8D3BE0 uses a 0.5 m lookup cube OR of MSB-first
+  cells (X then Z then Y). Allocation tail bytes are not cells: 87E3AC62
+  stores 246 bytes, of which 240 are addressed, with a zero tail. An
+  empty cell mask expands by one cell per
+  direction until the first non-empty mask. Already blocked candidates
+  do not cause expansion. 2B8FC0 walks the mask, skips marked polygons
+  and ranks by horizontal distance plus absolute height separation.
+  2B8CE8 uses 3D projection onto violated XZ boundary edges, or 2B8494
+  projects inside using the shorter diagonal for a quad. The single
+  selected face then has separate `XZ² ≤ 0.25+0.001` and
+  `|ΔY| ≤ 2+0.001` admission, not refilter-and-search. Competing
+  resident candidates use `64×XZ²+ΔY²` (connected-link variants are
+  deliberately not supported by the host here).
+- Ownership: P562 showed FB298 clears/restores only its own +280 mark.
+  The isolated host selector checks the same weak resident generation
+  without mutating flags. Marks owned by any other process stay blocked;
+  the own mark keeps the original faces 12/14/12/14, while foreign marks
+  select 16/9/9/9. Recreating or cloning the same SID does not revive an
+  old owner. Controlled positions 1 mm to either side of the shared edges
+  pick the expected opposite polygons. On an exact seam, some original
+  VMX rounding gave different winners for mathematically tied points;
+  host near-ties remain unsupported rather than claim an arbitrary
+  winner. The measured out-of-band controls are preserved.
+- Host: `nav/object_face.rs::ObjectFaceGrid` and
+  `Navigation::ordinary_object_face` implement the narrow standalone
+  selector. `Navigation::add_package` now retains the actual NAV+3C
+  asset beside its resident generation during normal package loading
+  (`adapter.rs` live asset-registration site, no game executed here).
+  Ordinary nav.find/path and P562 geometry receipt are unchanged. Data
+  gaps, bad/unknown grid formats or basis, nonzero query filter,
+  connected-link choice, and ambiguous score remain unsupported; missing
+  metadata is not a miss. No rectangle or actual occupancy row is
+  published, no full live NAV census inferred, and no AP/SSC opened.
+- Verification: new 118-case installed offline module test, P562 shape
+  generation/lifecycle, P561 split command test and the selected historical
+  control suite passed (41 installed tests total, plus 264 ordinary);
+  no-default-features cargo check passed. Private module-test binary SHA256
+  `485ebcd31e215b751ec25d1ee6fecb927a445f2f7f15793dc77697e9965991d0`.
+  No game run/replay, render/media, Unity or Git write. Keep actual
+  F7F60 world-frame footprint selection and registered row effects
+  separate from this face-only receipt.
+
+### P564 — ordinary convex objects publish their own scoped NAV row
+
+- Stock BCAS20097 SimpleActor creation `160F58→FB3C8→2AC618` allocates a
+  type-3 row, detached until the default-part (255) `FB298→FB028→F7F60`
+  succeeds. `80E00` passes raw spawner+0x40 to request+44;
+  `F9898` leaves +272 zero when that pointer is null. All four original
+  controls have raw +0x40 zero (doors `+19560/+46DD0`, blocker `+44D40`,
+  wall `+451B0`). The four installed rigs have 5/1/21/5 joints in
+  the fixture order; host uses the default anchor only with a single
+  authored hierarchy of 1–255 joints, because an actual joint 255
+  would take the other FB298 path. Runtime attachments and alternate
+  constructors are not part of this evidence.
+- The default row anchor is the current object root, **not** the
+  current collision piece reference or the selected NAV floor. Even
+  without a refresh request, FB298 updates row+0, leaving +16 and +28
+  alone. On refresh FB028 first clears +16, then reads the real latest
+  collision piece(s), and publishes only a successful selector and
+  footprint. The F7F60 AABB center is `lo + (hi-lo)/2`; it applies a
+  0.251 m minimum **full** extent, chooses the +Y face for the verified
+  upright case (AFF490 indices 2,6,7,3), and passes four transformed
+  corners minus row+0 to `2AB6A0`. That stores only X/Z at +28.
+  `2B4328` reads +16 for the exact resident and +28 relative to +0;
+  post-mark handling and pre-link are not ordinary row semantics.
+- New installed-ELF offline probe `p564/native.py` reuses the same
+  authored SimpleActor art, real Havok AABB implementation and raw
+  NAV grids (`87E3AC62`, `486BADC9`). It calls actual
+  `2ACED4→2B4328` on the same shape row. The four rows change the
+  original raw mask by **7/37/136/8 cells** in the fixture order
+  door-hub / collapse-blocker / collapse-wall / door-village3; complete
+  occupied and reachable masks match. In each case no-dirty anchor
+  motion retains the original relative shape; a requested 100 m
+  vertical miss detaches the old row and produces the empty control;
+  restoring a valid refresh reattaches; destroying via `2AC9B8`
+  returns the original empty-control masks. Repeat SHA256
+  `29e1f7d21347fcd804d33aa977246a68d90b255ffbd25bec26a5ac07fb777e65`.
+- Host: `adapter/nav_object.rs::Objects::{initialise_shape,refresh_shapes,
+  request_shape,retire}` now uses the real birth/physics post-pose/kill
+  hooks to hand the P562 current box and P563 raw NAV selector to
+  `nav/object_face.rs::Navigation::ordinary_object_footprint` and
+  `nav/local_contact.rs::RectangularContacts::{register_ordinary,step_ordinary}`.
+  The registered row goes through the existing
+  `build_local_grid → StaticGrid::raster_mesh` path in the bounded module.
+  Module tests exercise real spawn, dirty/no-dirty, same-body mark
+  exemption, another's mark, four ordered corners (original within
+  0.02 mm), late old lease/non-adoption of replacement residency,
+  queued enable canceled by disable, and roster retirement. A
+  missing basis/grid, seam tie, pre-link/connected face, real box
+  pitch/roll, stale ownership, or otherwise unknown data does not
+  attach or prove an empty census.
+- This closes ordinary, parentless upright fixed-convex GameObject
+  publication in the proven module. It does not reconstruct every
+  live NAV table producer, claim AP/SSC/controller or gameplay
+  parity, open the full occupancy gate, or substitute for physical
+  collision. Validation is offline module-only; no gameplay/replay,
+  rendering/media, Unity or Git write.
+- Verified: 264 ordinary tests, 42 selected installed controls, and
+  the no-default-features check passed. Private CPU test SHA256
+  `45b28c253e26d3b156ef617c4445183dc959e33a3753ef57a45d21d520e18994`. No public executable replaced.
+
+### P565 — actor-local NAV composes real ordinary object rows and the published relation gate
+
+- **Original admission and cutoff.** The two installed `ss-village-war`
+  AP requests are `res-waits-17` and `res-waits-1` (original
+  `+40794/+43598` uses; NAV `87E3AC62` face 21 and `486BADC9` face 4).
+  The actor's `1B0150@1B05FC–1B064C` samples its root, updates residency
+  with `2AE400`, gets `2C6BC4`'s two-node route, and passes requester
+  to r7, route to r8, no local extra list (r9/r10 zero). `2ACD78` and
+  `2B6E28` package the exact resident `+28`, optional pre-link
+  resident `+32`, registered table pointer `+88`, faction `+104` and
+  requester generation `+108`. The PPU branch at `2B6E28→2B4EB8→2B4328`
+  resets its **local** planes, not the global list, reads that pointer
+  synchronously and completes with cache `+8703=0`. When the global
+  pointer is missing, numerically identical planes are possible, but
+  no table is attested. The optional extra-input vector path, pre-link
+  neighbor, and `2B5954` SPU path (`+8703=1`, DMA list includes the
+  same raw table and size from `table+132`, reader polls
+  `2B5700→2B57C8`) do not inherit this synchronous closure.
+- **Publication ordering.** `2AC870` creates a persistent 256-slot
+  store; `2AC618` reserves a free slot and writes its weak pair.
+  The ordinary object hooks `FB518→FB298` and actor hook
+  `1C50C0→1BBFD0` publish real row fields separately. No blanket
+  per-frame clear of the roster is in this synchronous chain.
+  `17E258→1DEA90` compacts the NPC manager's weak list, dispatches
+  `1DE3B0→1CA208` for its actors, then invokes
+  `2B5920→2AC794→85BA0`: this rebuilds only the first 18 bytes of the
+  12×12 hostile-relation mask (relation value 2), not geometry, weak
+  owners, or the slot count. `2B4328` indexes it with
+  `12 * requesterFaction + rowFaction`; ordinary request `+24` bit 0
+  clear excludes hostile rows. This qualifies the previously useful
+  but unrefreshed/unfiltered P558 circle controls. Observing mutable
+  faction settings before the header publishes is not equivalent.
+  `F44D0(0)` detaches; `2AC9B8` detaches, clears the active slot bit,
+  and clears both weak fields. Unchanged slot index/equal counts after
+  occupation do not identify the same owner. A finished `2ACD48`
+  receipt still gives the earlier two points after a later detach;
+  only the next request recomputes the underlying masks.
+- **Original module probes.** `p565/combined.py` loads actual AP,
+  Native SimpleActor door/wall art and actual Soldier classes
+  `npc-soldier-rooftops-climb-up-1` / `mercenary-497` from the
+  installed game. Selected shapes use the P564 original Havok and
+  row producers and actor rows are produced by original native
+  constructor/write/retire functions, not mapped in by hand.
+  The initial table has six active registered slots, including idle
+  detached reservations. At fixed 16 ms input, the detached/queued/
+  republished shape changes the raw local obstacle mask, retaining
+  two nodes. Updating only actor pose does not update the registered
+  row. With an actually published hostile relation, the nearby
+  Soldier does not participate; changing the source without
+  `2B5920` remains unchanged. After publication of the controlled
+  non-hostile relation, it changes only the route layer: close to
+  the requester gives zero nodes; off the route changes the mask but
+  retains two. Object retire leaves the NPC result independent.
+  After both retire only the requester slots remain, and recycling
+  only the object restores the initial ground/route result under
+  the original relation. These are controlled joint-owner and
+  deliberate side-pose/relationship transitions, not scene events.
+  Repeat SHA256 `e3bae8b641ab7d0f068cd278fc75d0d0b9daca873b1fdf3b1790b6cafa5324af`.
+- **Host repair.** `nav/local_contact.rs::RectangularContacts::actor_ordinary_footprints`
+  now supplies the P564 generation-bound ordinary shape on its actual
+  mesh to `ActorContactRaster::build` before the independent circle
+  layers. An attached same-resident shape is not an empty witness
+  and is no longer an unconditional rejection when this exact row
+  type/provenance is supported. The checked subset still rejects
+  unknown or omitted tickets, unresolved geometry, old/recycled
+  leases, and non-admitted producers/bases. `ActorNavRelations` reads
+  only a separately published, supplied header; the matching
+  `adapter/scripted_ap.rs::owner_contact_raster` applies actual
+  faction admission in the ordinary Rescuer query. The real installed
+  script-track test uses Stage births/retirement and known registration
+  sources to build the deliberately isolated mixture instead of
+  asserting that assigned slot values certify retail scene occupancy.
+  The pair retains original blocked vs two-node outcomes and the
+  supported full ground, route and separate-layer hashes.
+- **Precise remaining admission gap:** the host Stage does not yet
+  own the actual mixed table cut at `2B6E28+88`: it cannot prove that
+  every in-flight producer for this resident (including other
+  object/source types or foreign active reservation rows) has either
+  published its `+16/+20/+24/+28` fields or actually retired at that
+  cut. It also does not yet publish the contemporaneous relationship
+  header out of its actual mutation/actor-update order. An isolated
+  initializer, a known subset, the installed inventory, a fresh
+  rectangle epoch, or numerical equivalence to empty does not
+  resolve those two observations. No formal AP/SSC motion, gameplay,
+  asynchronous SPU acceptance, Unity, media or Git write.
+- Verified: 264 ordinary tests, 42 selected installed offline modules,
+  and a no-default-features check. Private CPU test SHA256
+  `ddf2bf393689d1987d8254e0f68ed43bd73df69e42a96ec3791c0b96c374ea0b`. Public executable unchanged.
+
+### P566 — Stage NAV intake rejects an unproved or substituted synchronous census
+
+- Scope: synchronous PPU only. Along the two original
+  `ss-village-war.bin` action-point requests (`res-waits-17`,
+  `res-waits-1`), the actual `2B6E28→2B4328` work packet contains
+  the current main pool pointer at +88, actor instance +108,
+  published header, and the selected resident mesh. Native repeated
+  `p566/native-cut.py` probes read the actual registered rows on
+  both installed NAVs, created by the existing stock constructors.
+  Native capacity 256 is unchanged throughout. The known active
+  ordinary object has a nonzero weak generation even with row+20
+  **zero**; NPC rows' +20 equals their real weak generation in this
+  scope. An idle NPC reservation is registered with +16 zero;
+  F44D0(0) and a queued enable likewise keep the object's lease
+  and stored shape bytes with +16 zero. Only FB298's successful
+  refresh restores mesh participation. 2AC9B8 clears the exact
+  weak pair and attachment, and rebirth reuses the index with a new
+  generation. `2B5920` changes the 18-byte published relation mask
+  separately; no actor/object slot changes identity because the
+  relation changes. Same-process original probes reproduced
+  SHA256 `de7051ab2e0fb2084fc31e7df7fce57d09597c656456d9533be71dc679664990`.
+- Confirmed hosted gap: `observe_stage_navigation` follows the
+  primary `step_agents` call; `sync_prop_activity` runs later
+  at the end of Stage's frame, after other transform producers.
+  A pose currently visible to the host is therefore not evidence
+  that the shape has passed its **current** publication hook.
+  The P565 local resolver once accepted an independent fixture
+  with `rectangles: None` and no shape slots while the real Stage
+  already owned a registered ordinary blocker. Its static-zero path
+  could likewise ignore that registration. Both could mislabel
+  a missing portion of the physical registry as empty. The live
+  host NPC book remains creation/retirement identity only, not the
+  real per-frame +16/+20/+24/+28 geometry (particularly reservation
+  and offsets); there's no hosted relation-header publication hook
+  or exhaustively witnessed mixed registry at this consumer.
+- `adapter/scripted_ap.rs::OpenSynchronousContactCut` now samples
+  the **actual Stage** shape registry observation and contact
+  identities as part of the same original-style plan intake. The
+  `adapter/nav_object.rs::Objects::contact_cut` distinguishes known
+  registered rows from missing/unsupported/changed geometry, host
+  transform advanced before a row update, a current versus not-yet
+  observed shape pass, and other object producers
+  (NavBlockerRect/Turret/Breakable). Unclassified NPC sources and the
+  three missing live publications are explicit in the open cut. A
+  current shape pass never promotes those fields. Register, detach,
+  retire and reuse keep generation/epoch distinct. The synchronous
+  fixture consumer rechecks exact clock, real Stage observation and
+  table epoch: absence, a substitute empty table, stale anchor or
+  ticket, wrong source or unsupported asset refuse admission.
+  The static-zero fixture verifier fires only with independently
+  empty evidence and no contrary known source. It does not resample
+  or rewrite an already completed local receipt.
+- The installed Stage/script regressions verify both original
+  door/wall and NPC combinations, the same original body missing
+  its actual cooked foreground, loaded `nav-blocker-rect-71/-72`
+  with no proven Stage producer, a current physics anchor not yet
+  published, missing and substituted registries, detached-but-
+  registered rows, and actual retirement/reuse. These are scoped
+  module controls; no fake complete Stage census is created.
+  **Remaining minimum requirement:** a real combined publication
+  at the PPU cut that supplies the complete live row geometry and
+  lifetimes (including unsupported/foreign producer classes) and
+  the separately published relation header of that request. Do
+  not infer it from one known producer pass/frame number, an
+  installed cohort, a vacant slot count, or NPC presence. Formal
+  AP/SSC and the actual gameplay admission remain closed;
+  no game/replay/render/media, Unity or Git write.
+- Verified: 264 ordinary tests, 42 selected installed offline modules,
+  and no-default-features compile check. Private CPU test SHA256
+  `56f5fb1d4ee91ae6b84b0ef3376260698e3e46d349f162e2a2904e83575b6d23`. No public executable replaced.
+
+### P567 — Synchronous Stage faction source and contact-header publication
+
+- Original BCAS20097 PPU only: `86020` writes the initial 12×12
+  matrix as 32-bit words. `85A88` writes both symmetric source
+  cells but does not update the copy. `2AC870→2AC794→85BA0` creates
+  the first 18-byte copy in the pool; `17E258→1DEA90` compacts actor
+  handles, runs its eligible update (`1DE3B0`), then
+  `2B5920→2AC794→85BA0` republishes even if the actor loop was
+  skipped. Row-major bit i is `lhs*12+rhs`, LSB first, set only for
+  full word 2. `2B6E28+88→2B4328` reads the published copy, never
+  the source table. Membership, form/geometry, faction byte and
+  relationship are separate. The stock copy is
+  `00c040fa6fff0cc4400cc4400cc440fecb40`.
+- Native `p567/native-relations.py` repeats existing isolated real
+  BCAS20097 village-hub/warzones Rescuer and Soldier construction
+  with the two resident AP NAVs. Both full 144 words and 18-byte
+  masks agree. Changing (2,1) from 2 to 1 leaves the old header intact until
+  publication; neither write changes actor geometry. After publication,
+  both directional bits clear (`008040f86fff0cc4400cc4400cc440fecb40`).
+  Original `1F327C` mode 3 mutates (6,1) independently; its ordinary
+  read sees that pair before publication. Value 0x102 is not 2.
+  Native `86020` source reset does not itself overwrite the old
+  mask; another `2B5920` restores stock. Native table bytes +18
+  onward and all weak references are unchanged by publication.
+  Repeated original outputs SHA256
+  `671706b64d48c13dad11bad599aa00290ce65a75f2aa7106f1fe10c749a6fbf2`.
+- Hosted gap: `npc.rs::default_relation` was only a lookup into
+  default AI values; `ss_npc.rs::set-object-faction` changes an
+  individual NPC byte, not the relation matrix; the Stage cut
+  never actually generated the independent header.
+  `nav/local_contact.rs::ContactRelationPublisher` now owns the
+  hosted relation source and immutable header observations.
+  `adapter.rs::Stage::step_agents` publishes after its NPC
+  update. `adapter/scripted_ap.rs::OpenSynchronousContactCut` sees
+  the snapshot produced this frame (missing/stale is not empty).
+  `advance_time` and actor reset invalidate the hosted observation,
+  even at equal timestamps, without recoupling the relation source
+  to NPC birth/death. Production source is verified stock defaults;
+  `replace_pair` expresses the native controlled source mutation
+  used by this test, not a new game-side event hook or proof all
+  original override dispatchers have been connected. Existing live
+  AI queries and experimental AP admission/SSC remain unchanged.
+- NPC row publisher not fabricated: `1C50C0→1BBFD0` writes
+  `GameObject+0xC0` plus faction +0x100 and effective radius
+  +0x1724 to primary lease `F36DC→actor+0x114`. It does not
+  choose its attached mesh; `1B0150→2AE400` writes that row+16
+  and a per-face bit from the held Nav/face/link result. The real
+  radius override additionally reads `actor+0x14D4` controller
+  fields +240/+268/+276/+580 and its clock via
+  `1A408C/1A2F3C→2C3C6C/1A2FA4→2C3BFC`. Active reservation
+  `actor+0x26D8` additionally reads capability vslot +0x64 on
+  `*(actor+0x14E8)+0x14`, an original global gate and two
+  references built by `1BBD98/1A1288`; the +0x26DC secondary
+  is separate. A host `Agent.position`, spawn faction, or mesh
+  point lookup supplies neither the same-owner Nav attachment nor
+  those dynamic changes. Do not promote the identity book to
+  authoritative rows. Remaining concrete runtime requirement:
+  that same-generation active Nav attachment and contour producer,
+  plus the original relation override dispatchers and mixed-pool
+  coverage. This is independent of SPU.
+- Offline test `installed_nav_relation_source_publishes_only_after_npc_step`
+  loads the installed Rescuer and Soldier records plus ai.bin
+  in the two scopes, exercises the actual Stage producer without
+  booting a game, and tests untouched births/retirement, write before
+  publish, same-time invalidation, distinct bit indices, exact 32-bit
+  comparison, rejection of faction 12, and subsequent publication.
+  P566 receipt/census and other existing module tests retained.
+  No gameplay, replay, rendering, media, Unity or Git writes.
+- Verified: 264 ordinary tests, 43 selected installed CPU-only modules,
+  and no-default-features compile check. Private CPU test SHA256
+  `babe69727a0403a15130724b98dde8d11a6a1647975aaaf4c9e4a5639c272255`. No public executable replaced.
+
+### P568 — Keep the native NPC mesh binding separate from its current face
+
+- **Producer and order.** BCAS20097 `1CF7A8@+51C→1A43A8`
+  builds the real Actor+0x14AC query and seeds its private state
+  via `2AD9A4→2ACA1C(0)→2AE400` **before** allocating the
+  primary registration. The constructor then stores
+  `Nav+24=127`; do not use the generic `2AD9A4` flags word
+  `0xffffffff` as the actor's steady-state mode. Only later does
+  `1D0648→2AC618(...,1,0)→F3A18` allocate and bind the
+  initially detached primary lease. `1BBFD0` updates its frame
+  vector, radius and faction but not its primary mesh.
+  Actor phase `1BB6D4→1B0150` samples the post-physics
+  Actor+0xC0, after valid frame time, class vslot +128
+  (both Rescuer/Soldier → `3D308`, delegates to the
+  receiver pointed to by actor+348), and byte `actor+512` via
+  `240CF4`. At `1B0614`, `2AE400` is the primary row+16
+  writer, before `2C6BC4/2ACD78`. The separate
+  `1A42D0→2ACA1C(0)→2AE400` explicitly resets/reselects
+  that live query and has other callers, so poses alone do not
+  prove when the query was reset.
+- **Consumer semantics and native discriminators.** A genuine acquisition
+  uses `299E4(Actor+144)→1CF10` on the frame reference, then
+  `2C0334→2BB7C0` (0.5m horizontal, 2m vertical,
+  Nav+20 parent filter). The held Nav+0 resident and its
+  current Nav+4 face are different; on the held resident
+  `2BB6C0→2B8748→8D3570` looks for a face at the physical
+  input, and a link can switch owners via `2B740C`. If
+  there is no face, `2AE570` still stores Nav+0 into
+  row+16 and does not update the per-face policy bit.
+  A null resident writes zero while the weak registration
+  remains; actual destruction `2AC9B8` clears both the
+  attachment and weak lease. On both real installed
+  scopes (Rescuer and the actual Soldier profiles
+  `npc-soldier-rooftops-climb-up-1` and `mercenary-497`),
+  we measured initial faces 21/38 and 4/16 and showed
+  three distinct states: known mesh with no face, no mesh
+  with no face, and both mesh and face. After same-incarnation
+  controlled translation, a stock held mesh remains when the
+  current face is absent; a cold miss writes zero; a frame-reference
+  hit with a physical-face miss can also still attach.
+  The original `1B05E0` tail with byte +512 set skips,
+  leaving an otherwise identical detached row untouched;
+  when clear it calls the real writer and attaches.
+  Uses original functions with isolated supplied phase and
+  coordinates, not a complete native actor tick. Repeat
+  SHA256 `b649b9050e2267e195331b5200b78221f709c596fede8597459fc9b4e541d935`
+  (`p568/native-attachment.py`).
+- **Hosted blocker, no placeholder landed.** `Stage::sync_agents`
+  supplies an incarnation and start position, `Stage::step_agents`
+  advances the host motion, and `observe_nav_input` proves a
+  narrow point for AP's *new planner input*. Neither owns the
+  original privately seeded query, effective +24 policy and
+  reset/linked-transition history, nor the exact +348/+512
+  controller gates. `Navigation::find` and prior path points
+  are stateless geometry. They cannot tell apart the three
+  genuinely distinct original outcomes above or attest a
+  same-generation row at the earlier synchronous cut.
+  Minimal next evidence if this is reopened is the actual
+  same-incarnation controller seed/reset publication and the
+  `1B0150` physical update/skip result, independently of
+  radius, type2 and reservation shape. Do not resample the
+  birth/nearest coordinates as a live contact.
+- **Independent relation override negative.** `1F327C` has
+  an OPD reference in debug item D9F818
+  (`Elena Attacks Player`), not an authored script call.
+  `7E9084@7E92A0` consumes continue +0x68 bit
+  `0x2000` and changes Soldier/Sullivan source pair via
+  `85A88(2,5,0)`, not an agent's own faction.
+  Installed BCAS20097 `dc1/tasks.bin` has 494 subnodes,
+  369 non-null continues, and **zero** authored occurrences
+  of this bit. The original PPU left both directions at 2
+  for two real Dig continuations with Sullivan and the
+  Shambhala/ice-cave controls (including distinct flags
+  `0xc004` and `0x20002`). Adding only `0x2000` to copies
+  sets both to 0, which proves the function but is not
+  retail story-data proof. No actual runtime writer of that
+  bit identified in this scope. Repeat SHA256
+  `dae24b692ac41b39cfb47a8d069203ffc694f331f481a7254e98903eba91181b`
+  (`p568/native-continue-relations.py`).
+- P568 is a bounded evidence-only result; the last hosted
+  implementation and its tests are still P567. Neither a
+  new NPC contact admission nor a story/debug faction hook
+  is enabled. No game, rendering/replay, media, Unity or
+  Git write.
+
+### P569 — Private NPC PathFindPs controller lifetime and reset receipt
+
+- Original base: BCAS20097 `1CF7A8→1A43A8→2AD9A4` initializes the
+  private object at Actor+0x14AC, independent of Actor+0x14D4
+  NavControl. Following the clear and first native query
+  (`2ACA1C(0)→2AE400`), `1A43A8` stores `+24=127`.
+  The representative constructor payload at +08/+0C/+10/+14/
+  +18/+1C/+20/+7C is `40000000/40400000/0/ffffffff/7f/c8000000/0/0`.
+  This is the initialization configuration, not a claim that an
+  authored skill or property has not changed it later.
+- Native two-scope Rescuer/Soldier control: the first pass computed
+  a private mesh and face before the primary row could receive them.
+  A registered row was still detached after `1BBFD0` until the
+  actual `2AE400` call. `2ACA1C` on the held same-owner query
+  changes its private +0/+4 only; it leaves the public +16 row and
+  owner untouched. Calling full original `1A42D0` then reacquires
+  on the installed valid root, and produces a real empty resident
+  for the independent no-mesh control. These operations preserve
+  the observed initialization words and same NPC/row incarnation;
+  actual NPC withdrawal was covered separately by P568/P566.
+  Original `p569/native-controller.py` dual repeated result SHA256
+  `f2c72be4d9a32c2da1c7f216e12eb6f118400bfb524b38e922d56eab90fff895`.
+  This is isolated executable/asset evidence, not a live scene trace.
+- Hosted implementation: `adapter/npc_nav_controller.rs::NpcNavControllers`
+  owns the private query initialization for actual admitted Stage
+  Rescuer/Soldier births. Producer `Stage::sync_agents` creates
+  the independent path-query owner immediately before its contact
+  source note. The owner is concrete actor + binding generation
+  + unique private controller identity, not an alias, visible
+  drawable, NAV mesh or local path. Respawn with a reused name
+  cannot accept any prior result. Death while the object still
+  exists does not retire it. `retire_combat_incarnation` and
+  `reset_npc_instances` end the allocation, rather than filling a
+  zero slot. The module's exact same-owner `reset_query` invalidates
+  only its previous private selection ticket, not its constructor
+  values or the contact registry. No additional original
+  locomotion-trigger entry is wired by inference.
+- The existing closed `scripted_ap.rs` mailbox, lower activation,
+  resampled intake and next-frame direction reject stale controller
+  tickets. An actor and pending script action may look identical
+  before/after reset, yet cannot carry over the previous NAV result.
+  No positive mesh, current face, root, movement, AP admission
+  or SSC acknowledgement follows from this private controller.
+  `installed_npc_private_nav_lifetime_survives_rebinding` loads
+  actual two pairs of actors/ai.bin, checks the original words,
+  same-generation reset and script alias change, defeat without
+  destruction, rebirth, delayed old lifetime and whole-scope clear.
+  The existing authored offline planner verifies a same-frame
+  controller reset rejects the earlier local direction while
+  retaining the independent positive route control.
+- **Remaining dependencies, by module:** (1) physical animation/
+  movement ownership must supply same-tick Actor+0xC0, +144/lower
+  gate evidence and actual NAV reselection events; (2) the privately
+  acquired mesh/face, held and transferred lifecycle must feed
+  primary row +16, not nearest-point fallback; (3) per-frame
+  primary radius/secondary/reservation shape and full mixed roster
+  are separate publishers; (4) current stock relationship publisher
+  is verified, no unsupported story/debug overrides were added;
+  (5) full local/correction/controller acceptance and actual SSC
+  still require those independent proofs and stay gated. No game,
+  rendering/replay, media, Unity or Git writes.
+- Verified: 264 ordinary tests, 44 selected installed CPU-only modules,
+  and no-default-features compile check. Private CPU test SHA256
+  `e34c3b602543bb23911c208d0f7154cdf3056015431b355077a6eaa27cde9312`. No public executable replaced.
+
+### P570 — Ordinary NPC NAV must consume this frame's owned Stage actor step
+
+- Retail BCAS20097: 1BB6D4 invokes 1B0150. The latter first updates
+  its mux (206438), samples 46938 and gates positive step time,
+  optionally runs actor physics (1AEC80 after 3E188/NavControl+248),
+  runs present controller hooks, and checks actor vslot +128 and the
+  independent scripted owner byte at actor+512 (240CF4). Only then
+  does it load actor+192 at 1B05FC..1B0614 and call 2AE400,
+  2C6BC4 and 2ACD78 in that order. Animation/physics bypass does
+  not by itself skip NAV; the class and script predicates do.
+- Repeatable isolated original probe p570/native-phase.py retains that
+  PPU scheduler/clock/predicates/query, real Rescuer class and actual
+  installed NAV of the two res-waits-17/-1 scopes. It substitutes a
+  controlled final physics root and outside process progress callbacks;
+  it stops at the real planner entry or the real scheduler skip, not
+  a simulation of the whole actor. With the post-physics root the
+  original selector attached on 87E3AC62 face 21 / 486BADC9 face 4.
+  A zero step performs no physics or query; class/+512 exclusion stops
+  after physics; the NavControl+248 physics bypass still reaches
+  the planner but cannot select from the controlled off-mesh root.
+  Repeated native output SHA256
+  84ac8317970f4a6d3964aa29cacc02c04a35a60ad82fe4a8622d760ec3335cc5.
+- Host mismatch: adapter/scripted_ap.rs observe_nav_input had only an
+  open FrameClock and a plausible mutable Agent.position, and could
+  publish on an early call without any actor step. Now Stage::step_agents
+  publishes the owned result via finish_agent_steps after actual Agent
+  processing; NpcNavControllers carries it on the same actor lifetime,
+  exact private-query ticket and clock epoch. Only the already audited
+  unparented ordinary Rescuer lane produces this witness. NAV verifies
+  the current root still equals the step output. The existing late
+  pose, external-motion guards and direction's prior-frame reader keep
+  their independent roles. Query reset revokes the step output as well;
+  a positive result does not certify a face/row binding or move an actor.
+- The existing installed_scripted_ap_path_queries_the_post_dequeue_actor_root
+  regression failed on the first same-position early poll without the
+  fix. It now passes both real scopes, also rejecting zero-step, external
+  owner removal without a new step, post-step root mutation on the same
+  face, private query reset and stale next-frame readiness, while the
+  independent same-frame local planning positive remains. This is
+  root-production evidence, not live level/AP/SSC acceptance.
+- Separate reselect producer remains unbound. D68BF8 (+80) 230C28
+  does call 1A42D0 through slot 19's actor, but 7E34E72D dispatch is
+  mux slot 2 (D68628 +80 -> 211BFC, an animation predicate), not
+  that reset call. Actor late-pass 1CE988 has its own pending-bit and
+  graph-phase path; 240DB0 is the release of the actual +512 owner,
+  not blanket script animation completion. Neither active production
+  path was demonstrated on these hosted scopes. No AP/SSC admission,
+  free movement/teleport, world physics replacement, gameplay run,
+  render/recording, Unity change or Git write.
+- Verified: 264 ordinary tests, 44 selected installed CPU-only modules,
+  and no-default-features compile check. Private CPU test SHA256
+  `40f8101b3c6309dbbc8bee0b5c83cf9182df298395405f0439c3574a1030a861`. No public executable replaced.
+
+### P571 — Produce ordinary NPC primary body fields from an owned Stage step
+
+- Do not substitute the existing P570 post-Step root for the new
+  private mesh seed. Original 2AE400 takes both Actor+192 (physical)
+  and 299E4(Actor+144) → 1CF10 (resolved reference, not the same
+  value or lifetime). 2971C resolves and copies the weak transform
+  pair only when valid. The host still lacks the real +348 controller
+  receiver, +512 script owner transition/reselection, and reference
+  source for that path. No approximate nearest mesh/face or fake
+  zero/default reference enters it. Held mesh without face and null
+  mesh remain the distinct P568 native results.
+- Independent primary-field correction: original Rescuer writer
+  D672F8+14 (same inherited +14 for D67A48) enters 1B7854. Its
+  +44 prefix converts zero actor+1724 to 0.375m and leaves nonzero
+  values intact. The real light/medium Soldier profile executes
+  202488's late class-specific producer before that inherited
+  default. Original 1BBFD0 writes centre, faction and radius to
+  primary +0/+24/+28, not its independent +16 mesh. Early controls
+  with 0.5m Rescuer circles are forced geometry inputs; do not
+  read their radius as the stock constructor default.
+- p571/native-body.py used two installed village PAKs and their two
+  actual Rescuers and two actual light/medium Soldiers. It executed
+  the original +14 prefix and 1BBFD0 on the real registered weak
+  primary, with controlled physical roots and no unrelated
+  reservation/secondary producer. Native stock .375m, native faction
+  1/2 and unchanged weak incarnation reproduce in the attached and
+  registered-but-detached controls. Separate raw original NAV
+  controls switch radius to zero only with phase 3, mode 1/2 and age
+  above 1500 in the tested lane. Age 1500, phase 2, and other mode
+  retain the base. The native clock/phase producer for that
+  specialization was not mapped to hosted NPCs, so it is not
+  simulated by a host timer. Native body fixture twice identical.
+- Host: Stage::step_agents → scripted_ap.rs::finish_agent_steps
+  now publishes a current centre/faction/radius in NpcContactSources
+  from its actual owned stock ordinary idle Rescuer/Soldier output,
+  not loading-time geometry. Public reads check exact incarnation,
+  frame, live centre and authority; changing roots, outside
+  ownership or retirement cannot borrow the old fields. Private
+  query reset does not withdraw public fields. The synchronous
+  open cut can observe these partial body publications without
+  claiming the full contact row, residency, or mixed pool.
+  Formal AP/SSC, selection, unknown timed profiles and stale poses
+  remain excluded. No gameplay, rendering/replay, media, Unity or
+  Git write.
+- Verified: 264 ordinary tests, 45 installed CPU-only modules,
+  and no-default-features compile check. Original probe SHA256
+  `dc89929be7909a085c25676f00f24e50a62eb8045e35b7f0d2cf54454b4f13be`; private CPU test SHA256
+  `56cb1c3ed2256bc842e9e212e53a067020cf8c8bd0a3f6f4ed3610c55609193b`. No public executable replaced.
+
+### P572 — Own the ordinary NPC query's actual reference source
+
+- Original BCAS20097: 3DF30→F5640 constructs Actor+144 with a zero
+  origin, identity rotation, and no weak frame. F4BB4→29940 sets
+  actor pose relative to that frame, not a new reference. The
+  PAK SPAWNER+40 authored parent propagates via 80E00/708268
+  to request+44. F9898 takes its branch only when the request has
+  a parent, resolves 7EC80 and calls parent vslot +C8 for the
+  real binding. A missing parent process or missing native binding
+  is not an identity fallback. F47F8→2978C rewrites the weak
+  reference without moving the actor's world pose; 299E4→2971C
+  →39D338 requires the same live slot and generation before
+  refreshing the cached frame.
+- native-reference.py uses original F5640, F4BB4, 2978C, 299E4,
+  1CF10 (via original 1CF54), and verifies world composition
+  at 29B6C. Real unparented village Rescuers
+  continue-ally-start-position-57/-7 preserve identity both at
+  placement and after a distinct controlled physical root.
+  Installed parent cases: continue-rescuer-ice-cave-temple-cp-15
+  (0x81D70, ict-plate-switch-rising-a-1) and npc-sham-vista-7
+  (0x5ED30, sham-plat-1). Their authored local point is mapped by
+  the controlled registered rigid's actual current pose. Changing
+  its generation keeps the last cache, not the replacement rig
+  or identity. Explicit 2978C detach clears the weak pair and
+  makes the basis identity while keeping the cached world pose.
+  Exact installed metadata is used; rigid registration and time/
+  motion are independent probe inputs, not a level trace.
+- The host P570 intake previously had only the physical root.
+  adapter/npc_nav_controller.rs now owns an independent reference
+  for the concrete Stage NPC life: verified world birth, unresolved
+  authored parent, or a mutation without native handoff evidence.
+  Only the proved world birth and a genuine same-frame ordinary
+  Agent step supply both physical and reference points to the
+  existing same-face planner in scripted_ap.rs::observe_nav_input.
+  The numbers happen to coincide in this case. Parent/replaced
+  placement/detach, stale query and reused actors cannot inherit
+  the no-parent input. Refusing a host detach is conservative,
+  not a complete native F47F8 port; no mesh/face, +16, runtime
+  AP/mux admission, position write or SSC was enabled.
+- **Remaining module boundaries:** (i) current source/clock now
+  cover the verified ordinary world frame. Actual parented
+  reference still needs owned rigid binding lifetime, root space
+  and cache/detach, not just a parent name. (ii) +348 is no longer
+  an unidentified controller: 1A43A8→3F6A0→A23EC/A2374 allocates
+  D62DE8 health. 3D308→+0C A22C8→A2468 tests effective health
+  at or below zero, not platform status. The ordinary-profile
+  live gate and optional recovery can be proved separately.
+  (iii) +512 remains the distinct script-acquire/release and
+  slot-24 owner (1A3E14→240CFC, 1A3D6C→240DB0). Bind the
+  genuine original producer before allowing a real private
+  reselection. (iv) held/initial mesh, face, transfer and
+  retirement are distinct from body geometry already produced.
+  (v) secondary/reservation shape and complete mixed census
+  are still independent, required before formal admission.
+  No game/replay, rendering/recording, Unity or Git writes.
+- Verified: 264 ordinary tests, 46 installed CPU-only modules,
+  and no-default-features compile check. Original probe SHA256
+  `fc9d976d549dd9c95adf581a8bed97beb4b0606c42b8238a8d30500324d78025`; private CPU test SHA256
+  `f32d6b68b3ac6ebd2e689a3c6716d5b5031e1e1aa72978e13f15ebcab040c6e9`. No public executable replaced.
+
+### P573 — Original stock health receiver birth, publication and retirement
+
+- Retail BCAS20097 `3F6A0→A23EC/A2374` attaches the concrete
+  `D62DE8` receiver at actor `+348` (also exposed as `+15C`).
+  `1CF7A8@1D045C..1D04D8` reads the installed archetype
+  `+3C/+40/+44/+48` and calls its first virtual method `A2594`.
+  Normal construction passes mode zero. In that mode `A2594` sets
+  a **1 s** recovery delay even if the authored `+48` differs;
+  `+44` is the per-second rate. Its reset clock at `+64` is not
+  the damage/recovery anchor at `+32`. `A297C` updates the latter;
+  `A2468` samples effective integer points, clamped at remaining
+  maximum. `3D308→A22C8→A2468` checks points `<= 0`; loss of life
+  does not in itself prove the receiver pointer/object disappeared.
+- The same installed-data vectors were exercised twice through original
+  constructor, controlled point change, effective read and death
+  predicate: Rescuer `continue-ally-start-position-57/-7` (25 pt/s),
+  Soldiers `npc-soldier-rooftops-climb-up-1` and `mercenary-497`
+  (0 pt/s), and Elena `continue-elena-sham-23` (250 pt/s, raw delay
+  10, reset delay 1). The two Rescuers first regain one point at clock
+  1212 for a controlled point write at clock 900; effective zero remains
+  zero while the receiver is still present, and a new component starts
+  at its stock max. The final explicit withdrawal of the pointer in
+  the probe is a null-owner control, not execution of a full destructor.
+- Old host `combat.rs::CombatData::parse` only captured maximum points;
+  `adapter.rs::Stage::sync_agents` published maximum directly.
+  `npc.rs::Agent` did not own a current health receiver until a script
+  first wrote parameters. This lost stock recovery and its inherited
+  parameters. Same-pass actual world kill/rebirth additionally carried
+  previous incarnation's point/max/veto state forward, because the
+  Agent was pruned only by a later sync.
+- `combat.rs::Archetype` now keeps authored `+44`; `Health::ordinary_npc`
+  initializes the existing clocked receiver.
+  `npc.rs::Agent::initialize_archetype_health` and
+  `adapter.rs::Stage::sync_agents` publish through that receiver from
+  birth. The successful script-world kill implementation in
+  `adapter.rs` also removes the old Agent as it retires its identity;
+  repeated spawn without destruction keeps the existing owner. Kept
+  `npc_die`, defeat/contact knowledge, damage and the existing
+  `narrow_nav_owner` point veto unchanged. Feature-less builds need
+  no retail fixture.
+- Offline installed regressions are
+  `installed_stock_npc_recovery_precedes_any_script_health_write`
+  (previous host missed the first native point) and
+  `installed_same_tick_npc_birth_does_not_reuse_destroyed_health`
+  (previous host carried 9/33 and a false death-permission bit into a
+  fresh spawn). Also reran existing Museum defeat/registered contact
+  retention as the separate non-destruction control.
+- Remaining closure, in order: (1) health producer/liveness distinction
+  now closed for ordinary audited spawn/reset; (2) independently find
+  an installed producer that actually dispatches slot 19 `+6C/+70`
+  to `230E10/230DE0→240CFC/240DB0` (sets/releases actor `+512`
+  and navigation ownership); ordinary animation stop and the animation
+  query `7E34E72D` are not that lifecycle. Then confirm the remaining
+  private Nav selection/attachment producer against its real owner and
+  reference. No unconditional owner attach, formal AP/SSC, or claim
+  about complete live same-grid census was added.
+- Verified: 264 ordinary tests, 49 installed CPU-only modules,
+  and no-default-features compile check. Original probe SHA256
+  `4c29fff054f230f41856222a6413261451c6cf735c491894fc41cef8762ced0f`; private CPU test SHA256
+  `9add03747bb57ed486b4cb2c5874db11e387a03bf384911bfaace6fa518c3bac`. No public executable replaced.
+
+### P574 — Native script-animation movement ownership is a two-phase release
+
+- **Correct descriptor boundary:** `230318` constructs slot 19 at
+  `D68BF8` (Script AP). `230F5C` separately constructs the primary
+  ScriptController at `D68C48`; e.g. `1F4F30` inserts its secondary
+  interface at mux 24, owner `base+244`. The apparent
+  `D68BF8+6C/+70` indices cross into the neighboring table. The
+  actual virtual slots are **`D68C48+1C/+20`**, leading to
+  `230E10/230DE0→1A3E14/1A3D6C→240CFC/240DB0`. No AP callback or
+  ordinary stop dispatch was relabeled as a takeover/release.
+- `2DA900` builds script event `09A3F435`; the NPC's primary
+  recipient follows `1C7DC0→7C1FF8`, `1B1040` slot selection and
+  `230E40→7C4338`.
+  `7C19B0` first submits the actual graph request via slot +24,
+  `7C1118→2E7C38`. Only an accepted initial request enters
+  +1C. It sets actor `+512`, clears the old lower bind and clears
+  the private mesh/face. Replacing an already held request preserves
+  that actor's ownership and does not clear the query again.
+- `7C0958` records stop but does not clear +512. `7C35F0(mode=1)`
+  without the earlier receipt does not clear it either. Mode 0
+  recognizes completion, posts its own wait receipt and asks for
+  refresh through `230C28→1A42D0`; +512 stays set. The following
+  mode 1 calls +28 (ordinary return graph) then +20; its
+  `240DB0→1A42D0` refreshes the private query again and clears +512.
+  An actually accepted replacement which is busy at that point still
+  owns the navigation gate. This is not a 0.3 s timer, a further wait
+  callback, or proof the actual NAV surface was selected.
+- Isolated BCAS20097 module evidence uses Flynn's actual
+  `ss-museum +1D85C / +1D88C`, primary unlocated C4598A8D
+  11 s stock loop, and Tenzin's `ss-ice-cave +197F4`, primary
+  located A0EE3D13 3.6 s one-shot with installed `tracking-ap-1`
+  at (32,11,-80), 0.5 s body fades. Script and PAK headers/channels
+  are installed. In private original memory we supply actor, graph
+  pool and lower idle state, run exact original lookup, job submission
+  and ownership/retirement code, and count (do not simulate) world
+  mesh-selection calls. Failed lookup (including a refused replacement), later phase without receipt,
+  duplicate release and a real accepted replacement interrupting a
+  previously armed receipt were tested for both. Tenzin native
+  `7C0A30` is still active at phase .85, inactive at .875; the
+  following mode 1 releases even while an outgoing presentation job
+  remains. The native stop timing control for Tenzin is not an assertion
+  that the installed track makes an explicit stop call.
+- Host `adapter.rs`: previously the animation map was its only
+  script ownership guard. `Stage::admit_loaded_npc_script_navigation`
+  now holds concrete actor generation and admitted serial, not a
+  role alias or queued script. `poll_npc_script_navigation` follows
+  receipt service; `finish_npc_script_navigation_motion` is the
+  later adapter animation phase, after replacement admission. Both
+  use the private controller's real selection reset, and the latter
+  releases once. `adapter/scripted_ap.rs::ordinary_unbound_actor` no
+  longer allows a vanished animation entry to impersonate a released
+  lower-owner before that phase. Existing reference/physical-root
+  guards remain in force after release.
+- Only original ordinary installed Flynn and ice-cave Rescuer profiles;
+  `1F562C / 1FB5E8→1CF7A8→1A43A8` authorizes constructing those
+  **private** query scopes on actual birth. The usual village Rescuer
+  and Soldier contact registries are unchanged; no generalized 512
+  profile admission, new relation rows, synthetic mesh selection,
+  collision/motion override or formal AP/SSC path. Dead-but-retained
+  actor damage policy, full PPU frame ordering and dynamic world
+  ownership stay out of this slice. No gameplay, media or public
+  executable.
+- Verified: 264 ordinary tests, 50 installed CPU-only modules and a no-runtime
+  Cargo check (runtime test excludes the unrelated untracked water capture module).
+  Original probe SHA256 `bff8b25c099356a4d6efcfec424beb1cd4fd99ca3af2ed104d200c2ee8c632b5`;
+  private CPU test SHA256 `027c5cf28880d1aeba81f3fd87ef391766dd9629e9869ceea68fc42762b2c6f6`. No public executable replaced.
+
+### P575 — Ordinary NPC private NAV attachment is independent of its current face
+
+- **Original lifecycle and call order.** The no-parent ordinary Rescuer
+  construction uses `1CF7A8→1A43A8→2AD9A4/2ACA1C` to seed the
+  private query before `1D0648` creates its primary row. On a
+  permitted positive motion step, after the ordinary physical root,
+  `1B0150@1B0614→2AE400` selects private mesh +0 / face +4;
+  `2AE598` copies mesh +0 to the distinct weak row +16, and only copies
+  polygon bit 14 into row bit 41 if +4 is present. Then
+  `1B0624→2C6BC4` consumes the same query. The original actor's
+  304-byte +5336 area is allocated and zeroed in
+  `1AB490@1AB68C..1AB6B0`; with no route and NavControl mode 0,
+  +672 stays zero through that latter call. This is a real ordinary
+  attachment, not path success/position output. Zero delta and the
+  controlled script-ownership and class/health rejection cases exit
+  by `1B0270`, before this publication.
+- **Original selection, not nearest-face fallback.** Cold resident
+  acquisition `2C0334→2BB7C0` uses the identity no-parent reference,
+  0.5 m horizontal / 2 m vertical, and +20 wildcard. Once retained,
+  stock private +24=127 and +1C bit 26 clear may keep a resident
+  despite no physical face. `2BB6C0→2B8748→8D3570→8D32BC/8D2C88`
+  tests one clamped point cell from installed NAV+3C, XZ containment,
+  mark bit 9, and distance strictly less than 2 m from the whole
+  polygon vertex Y span. Its face is independent of the cold
+  nearest resident search. No generic `Navigation::find`, nearest
+  face fallback, or use of a lost/stale resident.
+- **Installed CPU controls.** `continue-ally-start-position-57`
+  (village-2-hub-2a) seeds 87E3AC62/face 3 at real authored birth;
+  `continue-ally-start-position-7` (village-3-a-1) seeds
+  7E066523/face 31. Neither writes a row at birth. The first
+  controlled later post-step root retains 87E3AC62/face 21; the
+  second retains **7E066523 with no face** and row still on that
+  mesh. A cold/reselected control on those same two later points
+  yields 87E3AC62/21 and 486BADC9/4. Isolated original calls also
+  show resident-but-no-face after marking the face or leaving it,
+  near-boundary cold resident without face, and true cold miss
+  with a live registered row whose +16 is now null. Actor and
+  resident replacement/invalidation, stale clock/reset and
+  dead-retained versus destructor controls never borrow old receipts.
+- **Host delta.** The prior Stage emitted the ordinary body/radius
+  but never wrote an owned mesh attachment into the registration.
+  `adapter.rs::sync_agents` now seeds the actual born controller
+  before the row is registered. `adapter/npc_nav_controller.rs::
+  select_after_agent_step` uses the same lifetime, exact current
+  Agent phase/root, and private reset revision.
+  `nav/object_face.rs::ordinary_npc_attachment` selects mesh and
+  face independently from installed data. `adapter/scripted_ap.rs::
+  finish_agent_steps` publishes the independent +16 projection to
+  the existing row; `OpenSynchronousContactCut::observe` reads it
+  only for live exact owner/phase/resident. A missing birth
+  selection, unproved parent/refresh/linked transfer or stale
+  resident cannot be read as a demonstrated detached row.
+- **Scope.** Stock ordinary unparented idle Rescuer only. This
+  closes its demonstrated +0/+4→row +16 lane, not original
+  `2ACD78`, full mixed-pool body/contact-row producer, dynamic
+  relation/census completeness, active/other classes, or a path
+  and final pose/motion owner. AP/SSC entry remains disabled.
+  Verification is offline modules, not a running level or audio/video.
+- Verified: 264 ordinary CPU tests, 51 installed offline module tests,
+  no-runtime Cargo check and two byte-identical isolated retail
+  PPU runs. Native output SHA256
+  `61b91c82914f02c699becf839583b72804882b7a71767ae685ce35f5f4aae104`,
+  private test SHA256
+  `0c99995387932e2c7be875e923b450109c0826cc07cb5b7c87d56b837175d909`.
+  Private test compile excludes the unrelated local water-capture
+  module; no public executable changed or Git write.
+
+### P576 — The real ordinary primary row feeds the synchronous local NAV layer
+
+- **Write versus read.** `1B0630→2ACD78→2B6E28→2B4EB8→2B4328`
+  packages and reads the current local-contact inputs; it does not
+  construct or update an NPC row. `2AC618→2AB878` initializes the
+  weak registration, type-1 flag and initial zero +32/+36. Actual
+  `1AEC80@1AF390..1AF42C` stores the solved physical X/Z
+  delta divided by max(frame time, 0.033333335); `1C50C0→1BBFD0` publishes actor +192 root to row +0,
+  faction +24 and radius +28; `2AE598` writes the independent
+  attachment +16, preserving the face bit when no face is selected.
+  The installed ordinary inherited `1B7854@+44` radius is **0.375 m**,
+  not the earlier 0.5 m forced geometry control. `2B4328`
+  compares the native requester +108 to row +20, compares resident
+  pointers and reads the published faction filter. The foreign
+  same-resident circle only affects route +2048 in this slice
+  (`2B487C→2B3828`); a primary row neither implies nor draws a
+  type-2/4 row. No near-geometry fallback or extra damage behavior.
+- **Actual original two-input controls.** `res-waits-17`, installed
+  ordinary `continue-ally-start-position-57`, original shape
+  `vil3-door-a-3` and resident 87E3AC62/#21; `res-waits-1`,
+  `continue-ally-start-position-7`, `vil-collapse-wall-a-1` and
+  486BADC9/#4. The original ELF runs the real convex registration,
+  private NAV selection, primary default/body publication,
+  `2ACD78` synchronous query and retirement. The deliberate
+  positive circle position is the same controlled +0.0375 m XZ
+  offset on the two real routes, with genuine cold reselection:
+  not evidence the character moves there during a running chapter.
+  Independent native secondary/reserve and unrelated requester
+  rows are retired explicitly to isolate the primary (not assumed
+  vacant in a fully running scene). A change only to Actor root
+  or only to the row's mesh does not update the old body centre.
+  Running the original motion tail with equal roots writes (0,0);
+  the controlled +0.125/-0.0625 m at 16 ms writes (3.75,-1.875)
+  m/s, which 1BBFD0 then preserves; this is not full actor physics.
+- Whole original ground/route/separation masks sampled at
+  `2B4080` entry, after the circle writers but **before** native
+  perimeter closure/flood. With the shape unchanged,
+  adding the verified primary changes only route, and original
+  result goes from two route nodes to zero; an attached no-face
+  row gives the same masks (restore the temporary face mark
+  before measuring), same-incarnation request, confirmed cold
+  detach, or actual retirement give the shape-only result.
+  Removing the shape independently retains the main-circle
+  route rejection, and removing both restores the unblocked
+  original baseline. Host matches the original whole layers plus
+  available reachability in both installed scopes; wrong 0.5 m
+  primary changes the route bits. Host same-clock/current-owner
+  requirement rejects stale snapshots, not a claim the original
+  globally clears older body rows before each request.
+- **Hosted integration.** `adapter/scripted_ap.rs::
+  observed_ordinary_primary` joins the current actual Stage
+  producer/body and the same-controller +16 receipt. `Stage::step_agents`
+  supplies actual pre-physics and post-Agent X/Z for the stationary
+  lead case; a missing sample or moved root supplies no circle,
+  even if the underlying body and attachment are both present. Its
+  `visit_ordinary_primaries` is read by the real
+  `OpenSynchronousContactCut` and the already guarded
+  `owner_contact_raster`. It distinguishes attached same/other
+  resident, explicitly detached and unobserved. The guarded
+  raster verifies real owner/root/radius/mesh when a current
+  row exists, instead of forcing 0.5 m / projecting positions to
+  a NAV face. `nav/local_contact.rs::ActorContactRaster::build`
+  now accepts primary and separation contributions independently;
+  the legacy forced .5/1.5 fixture remains an explicit witness,
+  not the stock live row. No whole-census token can be minted
+  from these fields. `installed_ordinary_primary_rows_feed_local_contact_without_requiring_face`
+  uses actual spawn, Stage motion/post-pose cut, native raw mask
+  digests, same-generation lifetime, unknown and true-null
+  distinction, actual replacement/retirement and primary/shape
+  independence; no game boot.
+- **Remaining for these two APs, in three modules rather than
+  per-branch milestones:** (1) authoritative mixed PPU cut
+  completeness (actual secondary/reservation actors,
+  unsupported/object weak registrations as needed, and the real
+  relation and frame cutoff). Current `adapter.rs` captures the
+  AP cut immediately after `step_agents` at :13208–13209 and
+  runs the final `sync_prop_activity` at :13447; this module's
+  explicit post-pose cut does not attest those live phases or
+  authorize a speculative reorder. (2) Owned local plan/contact
+  feedback and motion commit in the live controller, including
+  proven parentless/static/ordinary modes and explicit rejection
+  of unsupported active shapes/owners; (3) actual AP graph/SSC
+  dispatch-to-entry/exit receipts from that owned Stage lane.
+  The existing isolated controllers/solver/receipts are reusable
+  but do not establish these full producer chains. AP/SSC
+  remains disabled; no global occupancy claim, gameplay,
+  replay, media, Unity or Git write.
+- Verified: 264 ordinary CPU tests, 52 installed offline module tests,
+  no-runtime Cargo check and two byte-identical native runs. Original
+  SHA256 `ec5749c8d65ff2344c02b9a0a47406a2622e750b838ea50a0eac3e08a95f8d85`,
+  private test SHA256 `77c5c4433c4b3a94f06d27006762f562dbbb2be08825a7889389c659f021a92b`. Private test builds exclude
+  unrelated local water-capture; public executable not touched.
+
+### P577 — Separate post-Agent NAV planning from the known post-prop contact cut
+
+- **Original ordering actually proved.** `1B0614→2AE400` takes
+  the current Actor root after physics; `1B0624→2C6BC4` produces
+  the route packet, then `1B0630→2ACD78→2B6E28` constructs the
+  synchronous request. At work +88 is a pointer to the persistent
+  currently published rows, read by `2B4EB8→2B4328`; these functions
+  do not invoke object producers or update the rows. Object
+  `FB518@FB6DC` calls `FB298` after that object's pose/body hooks
+  when its registered row exists; `FB298` publishes its current
+  anchor and only dirty state recomputes corners (`FB028`).
+  NPC body/faction publication is separately `1C50C0→1BBFD0`;
+  `2AE598` supplies the independent attachment. The manager
+  `17E258→1DEA90→2B5920` publishes a separate relation mask.
+  This is not evidence of a native blanket order that refreshes
+  every object and actor before every NPC read.
+- **Original control with actual installed assets.** Real
+  `res-waits-17` + `vil3-door-a-3` (87E3AC62/21) and
+  `res-waits-1` + `vil-collapse-wall-a-1` (486BADC9/4).
+  The offline original PPU probes run `FB518`'s registered-row
+  suffix at FB6DC with supplied post-body state, actual `FB298`,
+  `F44D0`, and the exact synchronous consumer; no scene scheduler
+  was run. In both, at the same fixed 16 ms source time, re-enable
+  does not attach any shape until the original object publication.
+  Moving only the object root +1 m X does not change a fresh read
+  of the still-old row; the subsequent real object update changes
+  raw ground/route without any clock advance. Completed requester
+  `2ACD48` output does not retroactively change when the object
+  updates; the next query reads the new state. Two byte-identical
+  original executions.
+- **Host correction with no global reorder.** Historically
+  `adapter.rs` copied mixed inputs immediately after `step_agents`,
+  even though scripts, actor/prop animation and rigid motion can run
+  before the existing late `sync_prop_activity` producer. It now calls
+  `scripted_ap.rs::capture_stage_navigation_prefix` at :13210 to
+  retain the current owner/geometry/two-node packet **without a
+  contact cut**, and `finish_stage_navigation_after_props` at
+  :13449 to retain the existing physical producer and only then
+  sample rows. It checks exact actor incarnation, drawable, private
+  control revision, active request, clock, same NAV resident,
+  unchanged root/plan and roster. Mismatched/absent prefixes are
+  consumed without a cut. The known object subset also requires the
+  current pose pass, current anchors and no queued compatible shape
+  refresh, plus a real relation publication. A new request or motion
+  cannot borrow the discarded prefix. Older independent calibrated
+  fixtures remain explicitly test-only.
+- **Evidence of the shared Stage wiring.** The two actual authored
+  AP module cases use the production capture and finalize functions,
+  actual shape spawn/dirty motion/anchors and the known real shape
+  reader. No slot or rectangle is synthesized to certify this cut.
+  A full three-plane comparison of the bounded structural subset
+  matches the original after publication and after anchor-only
+  motion, with no path or SSC completion. Tests refuse an early cut,
+  same-clock rearm/old anchor, changed current root, reusing a cleared
+  prefix, and old controller after same-actor reset. This is not
+  a physical assertion about every type-1/2/4 or unknown GameObject.
+- **Limits.** Unknown secondary and active reservation rows, unseen
+  producer/owner types and live mixed-table completeness remain
+  explicit. No old-frame substitute or implied zero table; no
+  local movement result, final position, or AP/SSC enablement.
+  No gameplay, replay, media, Unity or Git write.
+- Verified: 264 ordinary CPU tests, 52 installed offline module tests,
+  no-runtime Cargo check and two byte-identical native runs. Original
+  SHA256 `5e91b50bf0ce6595ce8df16f6be6c82b3124504c663ed614370af5eb4c8313ba`,
+  private test SHA256 `66fe979c212e64c3df162929668b5f0912853f628ac8d45c2d5712e52a5ed4fa`. Private test builds exclude
+  unrelated local water-capture; public executable not touched.
+
+### P578 — Publish the weak-owned ordinary Rescuer separation row
+
+- **Original:** Rescuer vslot +178 permits registration; 1D1280
+  calls 85A58(faction,1) and creates the independent type-2 row in
+  actor +26DC only for word value 1. Not just a non-hostile header
+  bit, not slot24's type-4 reservation, and not a private NAV face.
+  1BBFD0@1BC0E0–1BC16C separately writes actor+192, faction, radius
+  and its sampled primary +16; the DE65C4DD virtual skill branch
+  writes a detached secondary even with primary still attached.
+  1B6104 retires both owned leases separately before base-layer
+  primary teardown.
+- **Original authored data:** continue-ally-start-position-57
+  (village-2-hub-2a-ingame10.pak) supplies ambient, 1.5m; -7
+  (village-3-a-1-ingame10.pak) supplies combat, 5.0m. The original
+  Rescuer slot0 constructor and 1CFC0C selector/219B0C producer
+  initialize effective +14; 1A3EE4 only writes requested +54.
+  The real 1BC14C override, 7E6DE8, reads the task graph's native
+  full key 9350B84B (tasks.bin +7510) and effective running or
+  eligible records, including the original predecessor's 3 state
+  (7E15D8→7E1B78); evaluated blocked / eligible / active /
+  complete / blocked = 0 / 1 / 1 / 0 / 0. Combat mode stays 2
+  when that gate changes its separation radius from 5.0m to 1.5m.
+  This named gate is not a guessed time or global scene switch.
+- **Host:** adapter.rs::sync_agents creates the conditional second
+  registration with weak owner and stock birth mode; ss_npc.rs
+  routes demeanor requests through an independent revision.
+  task.rs::Graph::named_subnode_open reads the original +18 task
+  key and current native-record semantics at both Stage cutoffs.
+  adapter/scripted_ap.rs::finish_agent_steps and the same-clock
+  contact reader publish actual ordinary/no-selected-skill body
+  data and sample the native registration mesh only where the
+  independent primary writer is stable through the step. A
+  newly changed primary attachment is unobserved, not false-null;
+  no-face but attached is supported. A requested demeanor with
+  no slot0 effective-animation receipt is unknown. Same actor,
+  task-cut mismatch, stale generations and unsupported active
+  skill/root owners never borrow a fabricated geometry row.
+  The independent secondary contributes to the real lower
+  contact raster, only its separation plane; live Stage still
+  cannot certify or consume a full mixed-table plan.
+- **Scope:** installed source/NAV and two real authored spawners,
+  with controlled near/detach/reread positions and task records.
+  No render, replay or game boot. Unknown active type-4, other
+  overlay sources and relative callback order across actual
+  attachment changes remain explicit. No new AP/SSC, path motion
+  or character coordinate authority. No Unity, media or Git writes.
+- Verified: 264 ordinary CPU tests, 53 installed offline module tests,
+  no-runtime Cargo check and two byte-identical native runs. Original
+  SHA256 `a7de878c28705833764a5f874dd8fdb3d45f364425d738b4a0feb7936c5bf35c`,
+  private test SHA256 `0be78418ea0812c1ba09bfd99d8803b874d1ab11aa1891844361f48e78f4b357`. Private test builds exclude
+  unrelated local water-capture; public executable not touched.
+
+### P579 — Audit the two APs' foreign active type-4 boundary (no runtime change)
+
+- **Authored sources.** In actual ss-village-war, 40760 / 43540
+  invoke 222EF8 (look-at-object) before AP 40794 / 43598. This
+  writes a separate target (2230B8→1A2C88→1A1BCC), not NPC
+  mux slot5 +141 (225D80 / 238208). Static inspection included
+  ss-village-war / ss-village-pre / tasks and 59 embedded
+  callbacks in five relevant village PAKs. It found no statically
+  resolved npc-aim-at, npc-lower-weapon or faction overwrite
+  (set-object-faction, npc-set-to-player-faction) in these
+  sources. The seven explicit skill-mask commands in
+  ss-village-war use 9 or 16, not 18. This does not rule out
+  an indirect AI producer. All five ordinary Soldier records
+  on the two original NAV meshes have slot18 in ai.bin
+  (mask 1E405D0F4 or 1E405C0F4). The four studied Rescuer
+  records share archetype ai.bin +85B8, mask 6C00005004:
+  no grant for 18 in 1CAB78's normal arbitration, but the
+  Rescuer constructor still initializes slot18's +83 separately
+  in 1FB5E8. Do not infer all other friendly slot5 sources absent.
+- **Original PPU differential.** Using the actual installed
+  npc-soldier-rooftops-climb-up-1 and mercenary-497 archetypes
+  and same residents 87E3AC62 / 486BADC9, initial and controlled
+  near sample on each, the genuine 295458→238208 AI branch
+  accepts a supplied completed query and sets slot5+141. 1BBFD0
+  leaves row+16 null with untouched isolated policy byte
+  EC3782=0. This image/fixture default is not a proven value
+  in a fully initialized scene. With explicit policy=1 and
+  supplied ordinary pose references, 1BC1EC→2AB6A0 really
+  publishes the active foreign type4, row+26=88, on that mesh.
+  Both ordinary AP packets have requester faction 1 and +24
+  bit0 clear. Against the original Soldier faction 2 and
+  already-published hostile bit they branch 2B4928 and never
+  read the corners; the held or detached row gives byte-equal
+  planes and nodes. Changing the source table alone does not
+  change that. Publishing a controlled non-hostile relation
+  reaches 2B493C→2AB748 (four relative corners)→2B49E0:
+  a near reservation changes the separate +4096 mask, not
+  +0/+2048, and one near control changes 2→3 resulting nodes.
+  Turning off the policy detaches while retaining the lease;
+  1B6104 retires the active weak pair without prematurely
+  retiring the primary row. Authored scene timing, full global
+  policy initialization, and actual gameplay activation are
+  not demonstrated by this probe.
+- **Current boundary and next independent module.** Existing
+  Stage can name the known owners and distinguish same-clock
+  ordinary object publication, primary/body and Rescuer's
+  stable separate row plus the published relation cutoff. For
+  identified live *hostile* Soldier rows, original consumption
+  is now bounded without knowing the contour. This says
+  nothing about a non-hostile foreign row or changed faction.
+  Keep the unknowns explicit: ordinary Rescuer can have other
+  skill owners; live policy writes and a complete same-mesh
+  current census have not been evidenced. No new conditional
+  acceptance, rectangle code, movement or AP/SSC was landed.
+  Prefer closing the independent ordinary Soldier same-owner
+  primary attachment next: P576 publishes its primary body
+  but the isolated 1190 owner_contact_raster lookup still
+  falls back to geometry instead of a real 2AE400 +16 receipt
+  for that producer. Keep retargeting/active dynamic owners
+  outside that scope. No run of game, replay, media, Unity or
+  Git operation. Two identical PPU runs of four controls.
+  Original differential SHA256 c31f9f2adf77f2f16f50a4cb057cb5378dd25315a8c640d1bdbd925097d80d5c.
+
+### P580 — Ordinary Soldier primary contact uses its owned private NAV publication
+
+- **Original producer and timing:** Soldier `202488@2024D4/2024EC`
+  sets faction 2 then invokes shared `1CF7A8→1A43A8`. Its
+  `1A4624..1A4654` constructor tail clears/seeds the private
+  PathFindPs and stores policy 127. At this point the primary
+  row does not yet have a mesh. `1B0150` receives a positive
+  original frame/physics phase, checks the native `+128→3D308`
+  and `240CF4` script-owner predicates, then passes the published
+  Actor+192 to `2AE400@1B0614`. `2AE598` publishes row+16
+  independently of the face. By the subsequent
+  `2C6BC4@1B0624` boundary the row is already published; a
+  function which only sees the latest world position is not equivalent.
+- **Actual installed controls:** `npc-soldier-rooftops-climb-up-1`
+  (`village-2-hub-2a-ingame10.pak`, 87E3AC62/#38) and
+  `mercenary-497` (`village-3-a-1-ingame10.pak`, 486BADC9/#16).
+  The isolated PPU runs the actual tail on each real installed
+  pose and mesh; the `1B0150` controls distinguish old and
+  post-physics roots, zero dt, separate script/class stops
+  and an external physics owner. The controlled root outside
+  every face demonstrates that private +4 can clear while
+  row+16 retains the resident; cold re-selection at that
+  same root really detaches. A private reset does not itself
+  erase the native row. Installed archetype HP through
+  `A2374→1D045C/virtual A2594→A297C(0 HP)` and the actual
+  `+128` stop prevents a new mesh update without retiring
+  the last contact. Actor destruction follows shared
+  `1B6104→1A8B40→3DB70→F8E38→2AC9B8` for the primary,
+  separate from the independent +26D8 reserve retired by 1B6104.
+  The probe executes the actual 2AC9B8 pool removal.
+  The held/off-mesh root is a deliberate module control, not
+  a claim of in-game movement there.
+- **Independent cold-selector defect found by the second control.**
+  At the unchanged authored mercenary point, the hosted local
+  nearest returns an ambiguous tie on foreign NAV 7E066523
+  and aborts the whole private query. The actual original
+  `2BB984` boundary returns its face #22, but 1.679052 m
+  horizontal offset fails the original 0.5 m aperture at
+  `2BB9C8–2BB9D4`; the next original candidate publishes
+  486BADC9, and private point containment resolves #16.
+  The refined `nav/object_face.rs::ObjectFaceGrid::nearest`
+  only lets the NPC constructor/selector discard ambiguous
+  local results when every candidate is clearly outside the
+  existing aperture. It never selects an approximate winner
+  or removes the guard when any ambiguous candidate is
+  eligible. Ordinary GameObject probing is unchanged.
+- **Host correction:** `adapter.rs::Stage::sync_agents` now
+  seeds the same-life private query only for the verified
+  unparented normal light/medium Soldier at its real birth.
+  `adapter/scripted_ap.rs::finish_agent_steps` publishes
+  that stock idle Soldier's live same-epoch attachment using
+  the common controller and exactly the post-Agent root.
+  `observed_ordinary_primary` joins owned body and attachment;
+  `visit_ordinary_primaries` now includes Soldier registrations.
+  `owner_contact_raster` verifies its supplied Soldier primary
+  against that exact attested row rather than projecting the
+  current position via `nav.find`. An explicitly detached
+  row is not a missing producer. This cut neither substitutes an earlier
+  frame nor claims previous native bytes physically vanish. A dead/stopped actor may
+  retain its lease but never supplies a fresh current row;
+  actual destruction and actor or controller replacement
+  invalidate the old row. Older original solver-only
+  fixture inputs remain explicitly separate and test-only.
+- Coverage is still ordinary focus, unparented, stationary,
+  default body radius, live matched generation/clock and
+  known resident set. Nothing here authorizes a foreign
+  active type-4 reservation, a faction/script transition,
+  a complete live mixed census, AP/SSC or motion writes.
+  No level run, replay, rendering/media, Unity or Git write.
+- Verified: `installed_ordinary_soldier_primary_uses_owned_attachment_not_projection`
+  red on unchanged archived host plus new control (no birth seed;
+  the position-only comparator already gave a spurious positive), then
+  green with the same installed data. Independent unrefined candidate
+  proved the first Soldier lifecycle, but stopped at the second
+  Soldier's already existing conservative cold NAV resolver. The final
+  build removes only that exact proven early rejection.
+  The same case exhibits the reverse polarity:
+  old same-point projection has no owner, original and hosted new +16
+  remain attached with no face. Normal test set: 264, and 54 installed
+  offline module tests, plus no-runtime Cargo check. Original isolated PPU
+  repeated identical SHA256 `adc28d83d9aa824396d5723f49fe173ecda3ee12237b671a97363027835b2155`. Private red
+  `b2f771c3fc1d41a6af3bf730662a002a1eddfa33c0321fe064001ee8095eeb13`, green `473f529e4d2edee7f05b87821436f164fa15af76cb0b64980b530707787d9843`.
+  Private tests exclude unrelated local water-capture; public executable untouched.
+
+### P581 — Separate ordinary slot0 steering intent from collision/transform ownership
+
+- **Original call chain.** `1AB490@1ABB24..1ABB64` first reads the
+  independently produced local path (`1A68F8`), then runs
+  `2CC708→2C8128→2CB570→2CA760` (mode 1). An accepted original
+  path goes through `2C49B4`: this writes NavControl +944 (world
+  direction), reads the **reference** quaternion at Actor+144
+  through `299E4` (not visible actor quaternion +208), and
+  dispatches the transformed direction to actual ordinary
+  slot0 `D68878+9C→21BFBC`, which normalizes it into slot+96.
+  The original Rescuer class constructor `1FC78C→21A228→2061FC`
+  installs this slot. `+48→219A80→219B28` copies the installed
+  request's motion code 5 to +80 and sets +144/+145, and only
+  then `2C6708(2)` writes Nav mode 2. Actual active AP status
+  +268 stays 2; the previously active locomotion key at slot+16
+  does not change at this boundary. An exactly zero direction
+  with a certified previous local result, or the measured
+  missing native global-success flag, reaches
+  `2CA60C→D68878+4C→219AD4`: request zero, sets pending +145
+  but does not write a new heading; initial mode-1 test ends
+  mode 0 and status 4. This is not AP arrival or script completion.
+- **Boundary against physical submission.** In ordinary input
+  `1AAC50` mode 2 follows the NAV command and uses +944 and the
+  current actor/target to update its smoothed orientation intent
+  at Actor+5312 (including the head's independent 0x100 gate).
+  `2063B8` then calls the actual slot0 +10 (`21C3C0`).
+  The pending slot does not become a current locomotion graph
+  without `21A380/2E4878/2E5280` and the successful real graph
+  pose/root selection (`2E4B5C/2CF4C0`); that is where slot+16
+  can become current, not the steering call. Later positive
+  `1B01AC/1B0578→1AEC80` samples the actual graph at
+  `1AC150`, resolves the additional native selector at
+  `1AEF04` (global state +220), Nav mode and graph flags.
+  With that selector zero, mode 2 and head 0x200 clear reach
+  `1B0040→1B0054`: orientation handling can still be admitted,
+  but raw displacement v25 is cleared. Collision/placement
+  phases remain distinct: 0x20 or forced-contact admits
+  `1AF118→1AF614→2EC578→1A9E30`; world/owner correction
+  has its own `1AF1E8→1AF4EC` path, and actual writes are
+  `1AF278→F4B04/296FC`, `1AF2E4→F4AD8/294BC`.
+  A valid local heading, even with actual mode 2, is not
+  permission to bypass these gates or to publish a step distance.
+- **Installed original controls, no game process.** The two same
+  original Tenzin/AP assets `res-waits-17` (87E3AC62/#21) and
+  `res-waits-1` (486BADC9/#4) run the real slot0 callbacks on
+  the validated independent path only. Changing only controlled
+  body yaw leaves +96 unchanged; rotating only the reference
+  changes it, e.g. the first path's XZ from -0.537818/0.843061
+  to -0.067795/0.997699. Both native rejection controls leave
+  heading untouched, show the real stop callback, and preserve
+  world root. The second isolated probe supplies those measured
+  +944 values and mode 2 to the already bound original ENTER
+  graph with no independent motion authority. Both assets pass
+  the original `1B0040/1B0054` branch and final setters without
+  moving the root. It is a prepared **rejection** control,
+  not a successful end-to-end normal locomotion/collision test.
+- **Host scoped fix.** In `adapter/scripted_ap.rs::dequeue_stage_navigation`
+  the old lower receiver stopped at a read-only direction.
+  `read_nav_sample` now distinguishes a genuine zero vector from
+  unknown/missing path, and `prepare_ordinary_steering` consumes
+  only the exactly bound, current, independently completed
+  local product with the proven same-life world reference
+  (`adapter/npc_nav_controller.rs::has_world_reference`).
+  The real Stage hook holds one pending intention for this
+  lower request; it will not deliver a second mode-1 start
+  from duplicate/stale proofs. Original stock motion 5,
+  pending/enabled states and exact zero-direction stop match.
+  No inferred stop from missing census/global proof, no
+  unsupported local yaw transform, no slot0-to-Animator graph
+  binding, no final transform write and no AP/SSC permission.
+- **Remaining within the physical block:** connect a proven
+  ordinary slot0 graph/phase acceptance to its actual
+  authored-motion selector and exact collision/world
+  receipts; explicit no-owner/old-clock/unknown-shape cases
+  must still not submit. This is independent of all remaining
+  census types, and does not bypass the live mixed cutoff.
+  No game/replay, media, public executable, Unity or Git write.
+- Verified with same-real-assets Stage test
+  `installed_scripted_ap_path_queries_the_post_dequeue_actor_root`
+  including first intentional no-issue, exact known stop, repeated issue
+  refusal, invalidated reference, same owner/clock and preserved position,
+  order and script wait. 264 regular and 54 installed offline tests plus
+  no-runtime check. Original repeated native PPU hashes:
+  real slot0 `0c94ed4250733960f6257d77e4bad370e077bff386d3c8e90dd68c3220e2ae9e`, no-owner mode 2 `46587ec5baa3fa6c7da212e245f2bd253a8557e079f171f57e5d816f05a4c3f3`.
+  Exact private test executable `8fd7f0114e2fe0084ff66f113c0dbf69239a16e4ad38df78d00ba12ab7ae6d50`; excludes unrelated local
+  water-capture build module. No public executable replacement.
+
+### P582 — Authored ordinary Animator queue and world-motion selector are separate
+
+- The BCAS20097 Rescuer constructor at 1FC78C calls the genuine
+  2198D8 capability-table setup with (0,0,0,43,1) and
+  (2,0,0,43,1), then submits it on slot0+44. In the previously
+  verified raw NAV requests for res-waits-17 (87E3AC62 #21) and
+  res-waits-1 (486BADC9 #4), leaving out this constructor tail made
+  21A380 return 0 despite requested motion 5/pending. The real
+  constructor tail returned 6A9F2CCD for both. 41C84248 stop is
+  separate and is not implemented by this change.
+- Original 1AB490 schedules 2063B8 after the lower NAV step.
+  Real slot0+10 at 21C3C0 first updates Animator inputs via 21E4C8,
+  resolves Actor+292's 7339D08C graph, then refuses a non-empty
+  machine+772 (2E4878) or unsupported edge (2E5280). Both leave
+  slot+145 pending. With installed ambient idle FD496248,
+  2CF4C0/2E5110 place a type-2 event 6A9F2CCD in machine+384/+404.
+  Slot current+16 becomes 5/pending+145 clears, but machine+808
+  remains FD496248. Independent 2E6C58 -> 2E3A50 -> 2DFD50 ->
+  2E6B20 actually binds 5A40C6C2 (sprint): anim-npc.bin +20398,
+  fade .8 s, phase 0, curve 2. AnimSets *rescuer-anim-set* +5F08
+  maps 99076BDC to the original idle CD, +5E08 maps 7F1D6D7C to
+  res-sprint-no-gun. Same real assets, directions and program
+  calls, with one controlled starting Animator/pose per probe,
+  not two live console playthroughs.
+- Do not reuse that transition for a sprint already active:
+  +ABF4 tests graph-info +4 via 2DFD50 (kind 8, [-5,+5] degrees).
+  Changing only the actor body's facing to align with the same
+  path yields angle 0 and picks +ABF4 without replacing the
+  active node. The 32.5352/179.5485 degree controls choose
+  +1DACC, install a new .4 s node and retain previous .125 phase.
+  This facing integration is audited but not ported, and neither
+  are alternate gunout/aware/overlapping branches.
+- The +220 consumed at 1AEF04 is NOT an actor's locomotion token.
+  1EA7D8@1EBFAC passes global EC3730+220/EC380C to debug enum
+  constructor 634B4 and registers it via 5FEE0. 1EBBB0..1EBBE4
+  defines None (0), Animation (1), Procedural Direction (2).
+  Adjacent +224 is separate Use Directional Move. Isolated
+  2E2A5C gives .001184 pose weight after the first 16 ms. The
+  accepted graph is separately matured then sampled on a matched
+  16 ms Align interval (phase .125 -> .139117643, raw XYZ delta
+  .006313,0,.088138 m). With identical graph, heading, transform,
+  clock and NAV mode 2, None reaches 1B0054 and supplies zero XYZ
+  to F4B04; controlled Animation reaches 1AFE4C and F4B04 moves
+  XYZ .006313,0,.088139 m. This is original positive control, not
+  proof of default live settings, dynamic collision or support.
+- Host previously used only Agent speed/default state here rather
+  than P581's owned NAV steering result. The actual post-NAV
+  update calls adapter/scripted_ap.rs queue_ordinary_graph and
+  bind_ordinary_graph, with matching clock, original asset aliases
+  and a single sampled predecessor, exact actor/drawable/private
+  reference and route. Missing clip, another owner, old reference,
+  unbound/different graph or duplicate submission do not own pose.
+  The ownership read cannot revive a retired Animator with the
+  same target state SID. anim_state.rs resolves only the proved
+  ambient-idle edge from the installed group; player.rs updates
+  its curve and ordinary bind phase only on the actual receipt.
+  Queueing is not pose publication, and neither is world movement.
+  No generic retry at a later tick, wider slot queue, new external
+  controller authority, formal AP/SSC ingress, coordinate write,
+  full mixed/unknown contact bypass or game run.
+- Same-real-assets host regression
+  installed_scripted_ap_path_queries_the_post_dequeue_actor_root:
+  request vs. wrong alias/drawable, pending vs. first published
+  pose and exact original fade, duplicate request, stale
+  reference and retired Animator. Position, Agent order and
+  script wait unchanged. 264 regular + 54 installed offline
+  tests, no-runtime check. Repeatable original controls 87e42f57091a6327ef4ab032fc06a8bd46f6ad3414de54e5a1f46f81fdc7174e;
+  scoped compiled test artifact 7d216ffe2d54c03b67b7705a9d1a63439062e165c4c5a030ea54bc3e16209ad2. No replaced public binary
+  or Git write.
+
+### P583 — Movement Mode is a boot/configuration value, not a locomotion receipt
+
+- BCAS20097 ELF's second file-backed LOAD ends at E1C388, so
+  EC380C (EC3730 +220) begins in BSS as 0. One original boot
+  path at 25590 calls 56818 and 4E9B8 under its startup gate;
+  4E9B8 calls 1EA7D8. The actual enum table initializer
+  1EBB9C–1EBBEC emits None=0, Animation=1, Procedural Direction=2.
+  634B4 registers EC380C as the enum's +44 backing address
+  and 5ABF8 as its +80 callback. 5FEE0 registers it under the
+  Navigating Character menu, without setting the backing value.
+  The actor's lifetime is separate: Actor+5876 and NAV+240 do
+  not initialize or authorize this global setting.
+- The runtime menu frame callback 697B8 -> 62AC0 may reach
+  49950 on the reload countdown. 49950 invokes 57CC8 for
+  cfg/devmenu.cfg; it also handles separate quick/shortcut
+  input. The native missing-open branch at 57E68 returned
+  8CF10000 and did not invoke 927C48 or modify either 0 or
+  an independently loaded value. The path root and formatter/
+  FS leaf were controlled, not observed PS3 startup. No .cfg/
+  .ini/developer-menu filename in the installed retail tree or
+  in the four audited main PSARC directory indexes (dc1,
+  actor27, pak22, text1). This negative inventory is not proof
+  about a user-writable external configuration, every archive,
+  any opaque product, or every indirect startup writer.
+- Real 58084 lookup 5A528 then 617D0 op5 -> 61934 -> 5ABF8
+  checks 927BEC and obtains the current parsed number at
+  927BB8. Unrelated name and nonnumeric value did not write.
+  Deliberately delivered typed records 1, 2 and 0 wrote in
+  that order and cleared the borrowed record pointer on
+  return. Missing-file reload after 2 preserved 2. Operation
+  3 can write by explicit menu input; registration and op0
+  are not setters. No game files or host policy were changed.
+- Same two original installed Tenzin resources/NAV faces, at
+  res-waits-17 #21 and res-waits-1 #4, advanced the already
+  proved bound sprint Align curve from .125 by a 16 ms
+  interval on the offline original module. In all four
+  configuration controls with actual NAV+240=2 and zeroed
+  +5876/global +224, the genuine pre-selector caller
+  1AC5DC -> 1A9E30 -> 1AA314 -> 2B0784 first swept the same
+  raw (+.006313,0,+.088139)m. 1AEF04 then chose the mode.
+  At AND after None/missing (1B0040/1B0054), the second
+  1AF614 -> 1AF688 -> 1A9E30 -> 2B0784 swept zero; the
+  1AF510 world helper and F4B04 still ran and committed an
+  unchanged XYZ. Thus a nonzero first contact, a pose, or
+  an observed position-store call does not prove movement.
+  The explicit Animation record took 1AFE4C and passed the
+  same raw delta to the second sweep and XYZ commit. The
+  explicit Procedural Direction record took 1AEFB8 and wrote
+  (-.047523,0,+.074497)m and (-.000698,0,-.088362)m respectively
+  from the real two local path directions. NAV+436 stayed 0
+  in all cases. These are isolated genuine module controls
+  on original static data and controlled owner context, not
+  full scene physics/final support or two PS3 game sessions.
+- 1AEF44 also has a distinct NAV mode-4 diversion regardless
+  of the global selection. Do not force that mode or presume
+  the installed AP sequence reaches it. The subsequent
+  unknown is the actual normal control/mode producer if any
+  giving nonzero world delta without the debug override;
+  getting sprint pose and the above clock/sweeps is insufficient.
+  Current host adapter/scripted_ap.rs::bind_ordinary_graph
+  stays presentation-only; no observed config imports,
+  mixed-contact authority, default-1 selector, coordinates,
+  or formal AP/SSC activation were added. No source delta.
+- Separate audited direction boundary, not ported: actual
+  slot D68878 +B8 descriptor DE32F0 is 21B868; +BC is
+  21E4C8. 21E4C8 invokes the +B8 first, uses the live actor
+  F39A8 orientation and two slot vectors +32/+48 before
+  publishing graph-info. P582's yaw-only control does not
+  justify computing the predicate from Agent yaw/path alone.
+- Repeatable native outputs, config
+  b112e53d30a4c1e9a88845396dc1bc31ecc40b07ea96767e0668d7ee32cbc3d1
+  and two-sweep same-owner
+  416af2a2c73622dd9443fe7d1804daf50e57499604b0de87062f1575b13f2146
+  (p583/native-config.py and p583/native-motion-final.py).
+  No game/campaign run, rendering, media or Git write.
+
+### P584 — Ordinary sprint reselect keeps or rebinds the actual Animator node
+
+- Static original: Rescuer slot0 vtable D68878 +BC calls 21E4C8,
+  which first invokes the real +B8 implementation 21B868. Only
+  its inactive slot+16 branch copies +96/+112 directly to
+  +32/+48. The active branch filters both previously published
+  directions on the actual 46938 object clock, via 90BB38 and
+  92AE58, rather than reading only the latest route vector.
+  F39A8 -> 29B6C combines the body/root orientation with its live
+  reference. The identity-reference planar audit holds reference
+  and NAV fixed, changing only actual body orientation. Hosted
+  Agent yaw is not a substitute for either of the two axes.
+- Original instance info at 21E6E8..21E6F0: +0 is the
+  current primary angle, +8 the secondary, +4 the shortest
+  signed angular difference from the previous +0. Original
+  graph at anim-npc.bin +ABF4 is first for ambient sprint
+  5A40C6C2 / request 6A9F2CCD. Predicate +163DC kind 8
+  (bound +22234 kind 3) reads +4 inclusive [-5,+5], retains
+  the same node. In the shared transition group, +1DACC
+  (predicate +29E58, type 1/unconditional) rebinds the same
+  state with flag 2, .4 s linear fade and inherited phase,
+  not with entry phase 0. The .8 s first idle transition
+  +20398 with flag 0x80 still uses explicit entry and smooth fade.
+- Actual BCAS20097 two installed Rescuer/AP controls:
+  res-waits-17 mesh 87E3AC62 face 21 and res-waits-1 mesh
+  486BADC9 face 4, original CD/bank/nav/call order. Both retain
+  at +/-4.99 degrees and at exactly +/-5.0 (produced in
+  original 21E4C8 after sourcing +0 in the controlled
+  existing Animator); both rebind at +/-5.01. 4 degrees with
+  previous -2 gives about +6 and rebinds; 6 with previous +2
+  gives about +4 and retains. Wrap from -178 to +178 gives
+  about -4 and retains, not +356. The converse also holds;
+  +/-8 after wrapping rebind. Newly bound node retains
+  .125 phase; first 16 ms pose weight is .0400000066.
+- Actual Rescuer vtable D672F8 +16 -> 1FB5E8 tail overwrites
+  the generic 1A43A8 pair of 4.5 rates. It sets Actor+6032
+  and +6036 to 7.0. An independent active-slot control executes
+  the original tail and real filter on a prepared 16 ms
+  owner clock: first axes [-.063556,0,.997978] and
+  [-.343814,0,.939038] from initial +Z, with different true
+  routed directions. This is not proof of a hosted active
+  slot's intervening frame history, or of a retail session.
+- anim_state.rs::ordinary_sprint validates and selects the
+  installed ordered edge pair; OrdinaryFacing::from_pose_axes
+  models the supported horizontal graph-info writer and
+  expects actual prior +0 and actual +32/+48.
+  player.rs::Animator::dispatch_ordinary_slot_graph preserves
+  or binds the node against the exact settled source clip and
+  phase. adapter/scripted_ap.rs::bind_ordinary_graph now also
+  validates that the sampled source phase still matches when
+  its existing real idle request is consumed. The new branch
+  uses this common graph API in module tests, but is not
+  enabled in Stage: queue_ordinary_graph supplies no invented
+  old facing receipt. Real same-actor prior +0 and filtered
+  axes publication remain needed. Formal world movement
+  authority (P583) remains unproven and independent; no debug
+  override, mode4 assumption, position or AP/SSC write.
+- Installed offline host test
+  installed_scripted_ap_path_queries_the_post_dequeue_actor_root
+  exercises both installed cuts, polarity and wrap, prior
+  sample differences, blank input, mismatched clip, stale
+  sample, preservation and exact first fade weight and time.
+  Same actor position, Agent order and script wait unchanged.
+  264 regular + 54 installed offline tests, no-runtime check.
+  Original paired outputs a565687d30bfbeebe8c174ed11427c81f21c8dfb3e2afc56fa7e8b4fb47cf746
+  (p584/native-facing-bound.py); isolated host artifact 6e50636e2e74f13a6dc8f82027585315c70262df1138dfd8ceb00f596d46968c.
+  No campaign/replay, render/media, public binary or Git write.
+
+### P585 — Independent steering producers and a non-menu ordinary movement authority
+
+This is a source/installed-asset audit, not another Stage patch. P584's
+keep/rebind code is unchanged. The evidence below uses function-level PPU
+calls and measured owner inputs; it does not start the game or alter the
+current player/session. The two controls use actual packed Rescuer spawn
+rotations (village-2-hub-2a-ingame10.pak +19100 and
+village-3-a-1-ingame10.pak +44A00), their installed NAV/AP, and installed
+ordinary state/animation bank; controller placement, graph context and
+16 ms clock are prepared offline. Unrelated missing upper/rig services
+are cut at named boundaries, not treated as passing full original ticks.
+
+- Primary request direction: original NavControl 2C49B4 stores world
+  +3B0/+944, resolves the Actor+144 reference through 299E4/1B144, and
+  calls real slot0 +9C=21BFBC. 21C05C loads **filtered +32**, not the
+  other requested +112, as the comparator; 21C110 publishes +96.
+  Input XYZ is flattened/normalized. A +32 of exactly +Z keeps the
+  existing +96 when given +Z even if +112 differs. An altered target
+  equal to +112 but different from +32 does write +96. An unset
+  NavControl+228 leaves its own world direction writable but updates
+  neither slot; this is not a live graph receipt.
+- Secondary request direction: mode2 in 1AAC50 runs the genuine
+  3FF20 damped-vector function with original 46938 frame seconds,
+  omega=30, previous Actor+5312 and Nav+944, and persistent
+  Actor+5680 derivative; the other decoded pose/point branch
+  (Actor+5632 and flag-check at 1AAE74) is independent. Native verified
+  norm of damped vector is published to +5312 before 1AAF68 reference
+  conversion and slot0 +98=21BB18; that setter flattens and normalizes
+  +112. Independent recomputation for both native cases matched
+  spring/XYZ to less than 0.000002 absolute. +112 was
+  [0.999951,0,-0.009883] and [0.939756,0,-0.341847], visibly unlike
+  the matching primary route axes. Do not drive the secondary from an
+  Agent yaw, copy its route heading, or assume the initial +5632 seed
+  survives current script/AI writes. The birth aim is sourced by
+  1A43A8 @1A4580..1A45DC, actual Actor+208 pose and forward*100; it is
+  not sufficient to recreate a live persistent aim lane by itself.
+- Correct lifetime: bare 21A118 initializes both pairs to +X; the
+  actor-attached prepared controller uses +Z before the owned path.
+  219C08 clears movement state and copies +32/+48 into +96/+112,
+  not zero and not fresh construction. In each same-controller trace
+  NavControl progresses 2→4→4 after the first steering evaluation;
+  original 2CC708→2CAD00 calls the primary producer before setting
+  mode4. On the next evaluable portion 1AAC50 chooses 1A9184 instead
+  of invoking +98 and retains the last secondary; 2063B8/21B868
+  consumes shared frame state at the original Rescuer rates 7 / 7.
+  The derived primary info delta is near zero on both next frames,
+  not the previous absolute angles (~127.5353/-75.4516 degrees).
+- Independent movement result: two native selectors attain mode4
+  through the real previous route; the global Movement Mode remains
+  zero throughout. On those same bound controller/clip contexts,
+  sample original fully weighted ramp and .125 phase, run 1AEF44
+  →1AEFB8→2EC578; the two original collision sweeps are still
+  present. Stop **before** 1AF278 (no original actor-position write).
+  Original proposed position differs from current by 0.08836469 m
+  and 0.08836259 m along the distinct valid routes. In the explicit
+  mode2 control (same graph, pose, clock and global zero, altering
+  only the NAV selector word), 1B0054 resets the second sweep input
+  to zero; the proposed position equals the original root in both.
+  Thus the P583 mode2/no-config negative does not describe mode4.
+  This does not demonstrate real-time host movement, AP ownership,
+  full dynamic census or permission to write the Actor position.
+- Host boundary: adapter/scripted_ap.rs::dequeue_stage_navigation /
+  prepare_ordinary_steering currently produces the narrow initial
+  mode1→2 receipt; no live persistent secondary producer or
+  same-owner following Navigation mode transition. queue_ordinary_graph
+  deliberately has no original +0/+32/+48 history to supply to
+  anim_state.rs::OrdinaryFacing::from_pose_axes. Retained this
+  refusal rather than adding a wrapper or inventing a live aim.
+  Next independent bounded target: the original 2CAD00 mode4
+  admission's true 2ADFE4 final-path test and Body+288 metric
+  (ordinary path margin zero; threshold max(0.5, slot0+54) and
+  actual 219BE0 returns .25). Prove the criteria from the owner-
+  sampled published path and controller before any host write.
+- Evidence: p585/native-producer.py plus producer-insertion.txt
+  (producer-final.jsonl SHA256
+  3bd20e0b4a8d4246b5ab63c0737905b71330d4b5020990e1044383d7811b7f3c);
+  p585/native-movement-authority.py plus motion-authorization-insertion.txt
+  (two identical runs, authority-final.jsonl SHA256
+  a2c740113cf55318eaf7aaf6768ff99807fbef5b7732bc6521e5a599e5a7e286).
+  No Rust/runtime setting changes, no actual character position,
+  AP/SSC, gameplay, capture, Unity or Git write.
+
+### P586 — Real lower Navigator mode 2→4 consumes the local endpoint and current metric
+
+- PS3 installed PPU (BCAS20097): 2CC708 case2 enters 2CAD00 after
+  2C8128 has bound the current Body read. 2CAD00 first refuses a
+  missing Body+292 result or lost request. After the ordinary
+  reference-direction dispatch, 2CADDC..2CADF0 calls 2ADFE4 with
+  NavControl+416 (its already latched request target, equal to the
+  installed AP request/Nav+640 in both original controls), not
+  Actor+192. Body+0 selects its last point (Body+32 on the two-node
+  result). Horizontal distance is strictly less than the original
+  PathFindPs+8368 *.sqrt(2), with zero margin on this ordinary lane.
+  2AD9A4 -> 2B7200 -> 2AFA00 provides the .25 m cell width of this
+  solver. If the first gate passes, 2CAFC4..2CB028 uses Body+288
+  <= max(slot0 vtable +54, .5); matching D68878+54→219BE0 returns
+  .25 independently of actor capsule or neighborhood-obstacle radius.
+- On both installed Rescuer bodies/graphs/AP NAV views, the original
+  solver inputs are genuinely ready with distance .1117630/.0759759
+  and the stock target exactly its last waypoint, resulting in mode4.
+  Isolated comparison inputs at 2CADE4 (after unrelated target
+  relatching): .25 m separation passes; exact .3535533845 float and
+  .375 m fail the strict first gate. Original local metric read at
+  .5 passes; .5000000596 fails inclusive second gate. Removing the
+  published local path leaves mode2 despite an old metric; retiring
+  the actual AP weak handle precedes comparison and stops at mode0.
+  The exact bound, root/collision proposal (~.08836 m) at global 0
+  was independently verified in P585, without an actor write.
+- Host: nav/local_contact.rs now returns one verified adjacent-path
+  product with its actual endpoint and metric, instead of a naked
+  distance. adapter/scripted_ap.rs::dequeue_stage_navigation now
+  advances the active lower selector once from Run/mode2 to
+  DirectionOnly/mode4 via accept_ordinary_direction_mode, with a
+  current resolved path and current accepted packet/actor/mesh
+  controller, installed-bank bound ordinary slot0, native terminal
+  comparisons, and strictly later lower evaluation. The owner is
+  the same controller revision and graph, not a body pose, previous
+  clock or inferred speed. has_current_direction_mode cannot
+  lend an old phase observation to another frame. The already
+  existing P581/P582 graph start continues to use its actual bound
+  normal slot, not a synthetic mode switch. Missing and expired
+  evidence authorizes neither motion nor script completion.
+- Installed regression extends
+  installed_scripted_ap_path_queries_the_post_dequeue_actor_root.
+  Both installed paths use the existing complete independent module
+  roster as an input and the actual lower Stage consumer, after a
+  genuine local solve, rather than an empty or faked same-frame
+  gameplay census. It checks real graph ownership, no same-frame or
+  stale late admission, foreign bank/drawable and new actor/private
+  controller versions, current-frame success and expiry. Numeric
+  controlled original output for exact and offset terminals is in
+  tests/data/nd-ap-mode4-admission.json. These controls are not claims
+  of arbitrary redirected path support. No global Motion Mode change,
+  Stage actor-position writes, SSC/AP entry permission, game startup,
+  replay, media, Unity or Git write.
+- 264 regular and 54 installed module tests passed. No-runtime cargo
+  check passed. Repeat original controls byte-identical:
+  e1cea468c62dd36824e5c1aedef191547229b1fab0192d93885c29c6c44cf2a6 (p586/native-mode4.py).
+  Isolated host test executable a64bdc4df8ec44568f0a430b77e83a34628434eeaed6e13aa645309995db718b.
+
+### P587 — Ordinary same-frame root and two-collision proposal, without Actor publication
+
+- Retail BCAS20097: the installed Rescuer's settled ordinary head
+  (pose/motion weight 1, raw flags 0x50000) supplies Align through
+  2E4318 from .125 to .1391176432 in one 0.016s sample.
+  1AC150 → 1AC5DC calls the first 1A9E30 in the actor frame (actual
+  return 1AC5E0). At 1AEF04 the two independent raw/corrected Align
+  vectors remain in SP+416 versus SP+288. In the verified mode4,
+  zero-override, no-special-root lane, 1AEF44→1AEFB8 preserves the
+  raw length and changes heading to current Nav+944. Even when the
+  first sweep clips the authored root, this heading change is not
+  based on the clipped vector. 1AF688, with the same start and
+  real grid, then clips or slides the independently directed target.
+  The original mode2/no-override control executes 1B0054; its
+  second target is zero displacement despite the earlier Align.
+- On both installed Rescuer assets/NAV views, original mode4 comes
+  from the real 2CAD00 transition before this prepared motion
+  comparison. Before the original 1AF278 world/Actor store, the
+  original positive proposals measure 0.088364694 / 0.088362590 m
+  and the explicit mode2 controls propose 0. Both originally
+  produced NAV cache boundaries were also probed with a separately
+  positioned module root, not a new NAV route. One controlled case
+  per NAV clips the first sweep yet the next directs the original
+  full length. In the independent second-obstruction controls,
+  contact on a genuine installed wall removes the normal part, and
+  only 0.082309328 / 0.035006771 m remains after the slide. No grid
+  mask bits, collision endpoint, fake speed or commit output were
+  supplied by a stub. The native test ends before F4B04, not after
+  mutating the original actor or booting a game.
+- player.rs::Animator now publishes an observed ordinary Align
+  step from its two actual settled presentations, not an estimated
+  speed or extrapolated time. Pending/multileaf, wrapping,
+  unmeasured or rotated intervals stay excluded. Stage's existing
+  publish_stage_npc_controller stamps the matching actual physical
+  transform; observe_ordinary_actor_align rejects a missing
+  body/old controller and doesn't read Agent yaw.
+  adapter/scripted_ap.rs::propose_ordinary_direction_contact
+  consumes the actual P586 mode4 receipt and current physical
+  pose/clip clock with an explicitly complete same-generation
+  CompleteActorNavCensus for this frame and exact mesh. Earlier
+  nav plan, stale or unknown occupancy, different pose or body,
+  actors, references or ended frames cannot be used. The
+  nav/local_contact.rs local two-stage function returns only a
+  proposal, never writes a transform, AP/SSC, or a Nav+436
+  effect. The live whole-world census remains unavailable.
+- Remaining independent movement boundary: the genuine
+  post-local world/support resolver and final write ownership
+  (1AF158/1AA760 through F4B04), not another animation
+  rate or extra sweep. The validated ordinary module has no
+  license to assume these later results for a nontrivial body.
+- Offline regression: both real installed paths and actor/graph
+  state are used through the same Stage and Animator producer
+  boundaries, with original clip data and a properly complete
+  independent same-frame roster. The movement-only control uses
+  the same composed solver with original raw mask and no actor
+  write; real NAV obstruction controls remain explicitly isolated.
+  No game/replay, render/media, Unity or Git writes.
+- 264 regular and 54 installed module tests passed. No-runtime cargo
+  check passed. Repeat original controls byte-identical:
+  06184c62c77a43fe667c3b625762886640b2a6a3527fcb5fd4de28c5691b9ded (p587/native-root-contact.py).
+  Isolated host test executable e72e7c667c4dfb67401717e0c36f9d35a0c9dd69adc6547a0a3e9fc905132298.
+
+### P588 — Offline ordinary Actor publication after independent world authority
+
+- BCAS20097's two installed Rescuer ordinary mode-4 samples from
+  P587 now run through the original position and second rotation
+  setter, not just the coordinate proposal. Native
+  1B01AC / 1B0560 admits a positive clock without a 3E188 owner or
+  NAV+584 bit 0x10. Bit 0x08 alone does not veto. The mode-2 control
+  still reaches the setter at the original position; paused and
+  zero-step controls take 1B01DC / 1B0270 before that writer.
+- Actor+5352's alternate slot and the authored world bypass are
+  independent of the local sweep. 1AF510 calls 1AA760 on the
+  already-resolved two-sweep candidate; it is *not* another ground
+  cast. 1B9418/1D1E8C extracts support information into Actor
+  +464/+480 (+464 is a nonzero contact tag, not a NAV handle);
+  1B9678 and the separate 1B11DC setter can set the +441 correction
+  latch or +440 airborne state. In P588's measured no-parent,
+  no-alternate, no-support, no-air lane the second candidate is
+  unchanged. 1AF278→F4B04/296FC targets the same GameObject +144
+  transform, storing position and initial orientation at +192/+208.
+  1AF294→1A67A0 projects heading to yaw on the real ordinary
+  graph; 1AF2E4→F4AD8 completes normalized rotation. The probe
+  stops on return to 1B057C. It does not infer an AP or script
+  notification there.
+- For res-waits-17 and res-waits-1, respectively, actual
+  writer displacement is 0.088364694 m and 0.088362590 m.
+  Known installed walls reduce committed translation to
+  0.082309328 m and 0.035006771 m under independent static sweep
+  obstruction controls. With the same assets, same obstruction
+  input and the real 1AA760 body consumer, separate prepared
+  support/fall controls distinguish local/published results: a
+  support +441 reconciliation raises Y 0.250 m and consumes +441;
+  prepared no-support airborne instead keeps original XZ and lowers
+  Y 0.0345602 m. These are isolated original field controls,
+  not stock live observations or evidence of a hosted producer.
+  The no-support branch's scalar/fall side effects, active support,
+  another motion owner or carrier are not inferred or enabled.
+- Before P588 the Stage ordinary chain stopped at a read-only
+  local candidate. In adapter/scripted_ap.rs,
+  OrdinaryWorldCut binds independent contact-side observations to
+  the actual Actor, private controller, ticket, drawable and clock.
+  publish_ordinary_direction_root revalidates the proven graph,
+  current P587 proposal and explicit complete occupancy; None does
+  not mean an empty world or clear support. It publishes only
+  the verified upright unparented mode-4, no-world-correction
+  transform to Agent and Stage::publish_agent_root, i.e. the
+  same locator and all of this actor's bound pieces. A same-frame
+  write stamp emits the ordinary root receipt only after publication
+  and cannot be reused. Another drawable/actor or aliased handles,
+  old generation/controller/frame/plan, missing or unsupported
+  occupancy, another owner/unknown support, or late physical pose
+  cannot write. This is not scheduled by live Stage and emits no
+  AP/SSC receipt or final nav-arrival event.
+- This closes the ordinary motion publication module (group 2) only
+  in the verified lane. Group 1 remains a production-complete
+  synchronous mixed occupancy census: missing/unknown live rows
+  are not treated as absent. Group 3 remains integration of the
+  actual ordered Stage motion/world-support producer and formal
+  AP/SSC arbitration/receipts; isolated hold/exit validation is not
+  a live AP authorization. No general supported/airborne writer or
+  game/level execution, replay, render, media, Unity or Git write.
+- 264 regular and 54 installed module tests passed. No-runtime cargo
+  check passed. Repeat original controls byte-identical:
+  8d80b059a54b8716a364fe4f5e3498a0bc1b42a1450e58208804f4aefdf3ffa4 (p588/native-world-commit.py).
+  Isolated host test executable ced8cadb2264ba5ef02abe23d3f95fa1f516c687e9aab01103ef4edf65d4e6c1.
+
+### P589 — Original short-range AP handoff from a committed actor, then independent SSC
+
+- The actually published P588 poses enter the installed
+  res-waits-17/res-waits-1 scripts' AP on original BCAS20097
+  without standing exactly on the NAV floor locator. The same
+  original 2CC708 mode-4 controller, live weak AP, actual +416
+  authored reference (not projected floor), +944 direction and
+  unchanged zero +436 see a 0.111763/0.075976m gap before the
+  published step. 2C89E0→2C8C08 rejects both. From the written
+  position the same projection is 0.023398/−0.012387m and
+  2C8D28→230380→2CF338 queues ENTER 25CF9906 exactly once.
+  The original 2C9164→2C6708 changes mode 4→5; Nav+268 remains 2
+  and the actual head remains 5A40C6C2 (sprint) at return.
+  The native 2C67A0 entry clock is 1025, the next isolated actor
+  clock 1035, and a separately supplied age-1501 control diverts
+  to 2C8CCC without queueing. Neither short-age sample is a
+  script-completion or visual playback result.
+- The positional and graph/SSC probes are separate reproducible
+  original module controls: native-ap-handoff.py uses the written
+  P588 root through the original AP queue, not an imposed floor.
+  native-after-ordinary.py repeats the full original Actor writer
+  and real installed ENTER/HOLD/EXIT from that same measured
+  root (phase/controller reconstructed as in P549, not a claim
+  of a continuously emulated level). Normal no-independent-motion
+  ENTER mode 5 and EXIT mode 6 preserve that XYZ through the
+  ordinary graph's return, on sample 20/191 in the two assets,
+  respectively. No natively active carrier is assumed or scoped in.
+- In adapter/scripted_ap.rs, the prior exact-floor-only
+  Registry::queue_enter remains the old controlled path. The
+  new queue_entry_after_ordinary_commit requires a *different*
+  subsequent same-actor same-controller frame, the P588 actual
+  publication (not its proposal), current AP bank/loaded NAV
+  and explicit no-override world observation plus the native
+  clock pair. It uses the proved short original projected predicate
+  and retains the written root, not the floor. The pending request
+  owns just the queued Slot19; bind_queued_ordinary_entry separately
+  binds the original graph and returns no SSC receipt. Entry,
+  HOLD and EXIT keep the same lower controller generation and
+  NAV residence. No old positive-contact result can be consumed on
+  its own frame, under a different drawable/old generation, after
+  scene replacement, or without the independent original clock.
+- The two installed SSC tracks exercise actual 22AF10/22ACE8,
+  ordinary position publication, slot enqueue, bank-backed ENTER
+  dispatch, and live HOLD submit in that order. Only +43598
+  originally waits for +164, and only its owned HOLD releases
+  +435C0. A removed AP prior to ENTER bind retires the original
+  pending receiver by the original wait ABI without producing a
+  HOLD/success event; no new waiter is unlocked by that stale
+  slot. P548's actual +407F0/+43690 exit clauses, replacement
+  +188 and independent ordinary-stop gate continue to use their
+  distinct receipts; a selected head, phase sample, obsolete
+  model or previous +164 still cannot complete the new +188.
+- Group 3's narrowly scoped script/animation orchestration is now
+  stitched offline. This does not schedule the original clock,
+  support/collision owners or real AP/SSC admission live. Group 1's
+  complete live mixed occupancy is still a separate precondition.
+  No game/level, replay, renderer, media, Unity or Git writes.
+  The linked hosted module submits 32 actual 16ms ENTER samples on
+  each path; max observed original-vs-host XYZ error at HOLD and
+  subsequent exit is 0.000001907m. Both named installed tests pass.
+- 264 regular and 56 installed module tests passed. No-runtime cargo
+  check passed. Repeat original controls byte-identical:
+  eb83eb99c2b088aaa6633f425c301fdee3243917f62424a9273daf0ac789d6fd (p589/native-ap-handoff.py).
+  a9cd6ded2ba2a8fd8fab73a9fc71c8418117cfbbfc540fdeef5a09e77776bbb8 (p589/native-after-ordinary.py).
+  Isolated host test executable 54afc8d44b33abf4f04bd2146578a5edb7b120bb07662185c2e7e47ba530e3e3.
+
+### P590 — Player census is not NPC census; rebind the current support-ray geometry
+
+- Two installed stock single-player script points really reference the
+  player, not an absent background NPC: `ss-village-war.bin` +40760 and
+  +43540 call look-at-object on SID CDE4B742 (`player`) immediately
+  before +40794 use AP `res-waits-17`, and +43598 wait-use AP
+  `res-waits-1`. Their NAV meshes are the real 87E3AC62 face 21 and
+  486BADC9 face 4. This establishes a relevant producer, not the
+  player's spatial attachment on the query frame.
+- PPU `D72488[+10]→57C400→52C3F4` registers two independent rows:
+  +52C910 type1, radius 0.300000012m, faction 1, then `F3A18`
+  publishes GameObject+276; +52C954 type2 publishes Actor+6448.
+  Both are initially detached, not retired. `57EB28→5294F4` uses
+  `FB518→FB298` for the primary update and `F36DC→529740` copies
+  its mesh to the auxiliary row when native gates permit. Gate
+  closure stores zero mesh, not a deletion. `52D2D4→2AC9B8`
+  releases the auxiliary row separately. Both constructor slices,
+  copy and null gates, and auxiliary destruction executed as isolated
+  original code against the two loaded NAV records. The primary mesh,
+  feature gate and instance generation are explicit controlled
+  inputs, not a claim that a live Drake is attached to either mesh.
+  Allocator not initialized and initialized with no weak rows are
+  different; a matching mesh and active bit alone do not imply a
+  current generation. The actual release clears the weak pair and a
+  recycled numeric row acquires the new generation. Both primary and
+  auxiliary retired/recycled controls were checked.
+- Visible registration signal for each native producer is the
+  `2AC618` callsite, weak (slot, generation) plus active bit, and
+  actual row+16 at the request. `2AC870` instantiates the persistent
+  256-row table, not a census of the current NPC list. `2AC9B8`
+  retires, `2B6E28:+88` captures the table, and `2B4328` consumes
+  it. NPC type1 (+276) and ordinary Rescuer type2 (+9948) currently
+  publish real Stage data in their admitted cases. The idle +9944
+  type4 registration exists; slot5+141 at `295458→238208` is an
+  actual activation signal but its foreign real shapes and lifetime
+  at these two stages remain unobserved. P564 ordinary convex
+  objects (`FB420`) are admitted with actual shape and resident
+  lease; turret `F91BC` and NavBlockerRect `102FD0/1030FC` have
+  exact register/detach signals but no verified same-resident
+  publication in these two script states. The remaining native
+  constructor sites `2ACF4,2E2FC,46425C,83463C,887654` likewise have
+  the common generation and row+16 signals, not proved active or
+  absent at this script cut. `1DEA90@1DEB7C→2B5920` publishes the
+  separate 18-byte relation header after the actor callback; the
+  stock default is known, a relationship change merely absent
+  from a scanned literal is not proved absent on the calling frame.
+- The missing source is a **real producer census at the actual
+  request**, including the player's primary/auxiliary attachment,
+  feature mode and retirement, foreign reservations, the actual
+  object registry, and the published relation header, not another
+  check that a vector is empty. CrySirror's
+  `adapter/scripted_ap.rs::OpenSynchronousContactCut::observe` spans
+  declared NPCs and known structural objects; the actual
+  `Session::player` is separate and no certified player row is
+  produced. Nothing changes there: live completeness remains
+  unavailable, even though controlled native numerics for empty
+  and no table can happen to match.
+- The independent support sensor is not that NAV table. Original
+  `1CF89C→1B826C` allocates its owner, `1D1E8C(0)` returns
+  +3600, and `1DEA90→1DE3B0→1CA208→1B9418` consumes and queues
+  it. +48/0x80 unset leaves old Actor+464 untouched (even if
+  hit bit 0x40 is set); complete miss clears it; complete hit
+  with zero object tag publishes nonzero 256. Real tagged original
+  control retains 0x014F. Height is derived from the preceding
+  segment and distance in metres, not from AP/NAV height, and
+  +440/+441 remain independent. `1B9514–1B957C` queues the
+  next solid ray from +0.75m to −1m in reference-space up.
+- `ground.rs::Ground::npc_support_ray` implements that shared
+  geometry query and is now used in the existing moving-passenger
+  phase without changing passenger root/attachment policy.
+  `adapter/scripted_ap.rs::ordinary_queued_support_geometry`
+  reads actual unparented Rescuer world root, matching current
+  drawable/pose and loaded static palette. The nongame replay
+  fixtures instantiate the same Stage module from the real
+  village collisions. Native/host geometry pairs give
+  +6.10833168m (7408 triangles, PAT 0x1D) and
+  −9.51441288m (25616 triangles, PAT 0x01). That exact measured
+  distance/normal, fed as the independently prepared previous
+  result, reproduces both heights and normals in native
+  `1B9418`, and both static hits retain tag 256 without a
+  movable owner. Absent and unbuilt static data are not a
+  completed miss; a completed host ray outside the loaded palette
+  is only a local miss. Stale body, foreign drawable and retired
+  owner cannot provide a Stage observation.
+- `OrdinaryWorldCut` now holds the *current geometry observation*
+  and revalidates it at the private root/short-range AP consumers.
+  This does not substitute the newly queued query for the prior
+  112-byte sensor receipt, change +440/+441, infer fully loaded
+  collision data, write Actor coordinates, or open live AP/SSC.
+  The next original boundary is pinned statically: 1E2590→1DAC90
+  submits only pending ray records, owns result index +96, then
+  3A7980 executes the batch. 1E0B70→1DA9C0 reads that same index
+  and actual provider vtable+50/+58/+5C/+68/+6C before writing
+  +48/+52/+50/+64 and support handle. 1DA9C0 clears "complete"
+  on no dirty request or a negative index; it does not fabricate
+  a completed miss. Stage still lacks that real submitted/ready
+  callback and instance-bound handoff; this is not a free
+  conversion of Geometry to Actor+464. Only module tools
+  ran; no game/level/replay, GPU/media, Unity, or Git writes.
+- 264 ordinary and 57 installed module tests passed; no-runtime
+  cargo check passed. Byte-identical native isolated repeat files:
+  d2f8450ef2a16ea7df359c9dc6967dd9b52d2c23a1f02c221788c261ed1b5291 (p590/native-player-census.py).
+  118016d0aac61e7a64a20b6bb31eb19870661ab4c79b3572c9a76c0d1ddfc37e (p590/native-support.py, ND_P590_GEOMETRY=p590/geometry.json).
+  Isolated hosted test executable 0541674339558730f70899a6c06b94eb8aeb444ac4734d59ed7d0aaab0ce3e80.
+
+### P591 — The real Player publishes a body row; its camera row is independent
+
+- In BCAS20097 Drake vtable D72488 the +0x10 constructor dispatches
+  57C400→52C3F4 to acquire the two weak-owner rows previously
+  distinguished in P590. The ordinary body is type 1: +276,
+  faction 1, radius 0.300000012m. +0x80 is 57E118, which calls
+  F39E0→2C0334→2BB7C0 with the actor's actual world root, parent
+  filter −1, horizontal limit 0.5m, vertical limit 2m and native
+  apertures. 57E500 writes primary row+16 **only on a nonnull
+  new resident**: null on an unbound body leaves it detached; a
+  later null on an attached body retains the resident. The
+  independent +0x88 update 57EB28→5294F4→FB518→FB298 uses the same
+  body's +192 world root on the no-joint 0xFF ordinary shape.
+  It does not publish the NAV face point as the player centre.
+- The actual four installed `hero-parka` continue locators gave
+  original 87E3AC62/face 10 and 19 (-86/-174), 7E066523/face 32
+  (-35), and 486BADC9/face 11 (-36). Same-mesh scoped inputs also
+  reach 87E3AC62/21 and 486BADC9/4. The 500m-elevated controls
+  prove both initially detached and retained-after-null cases,
+  not actual play. Original F4BB4 is used for these poses, and the
+  original selector's incoming XYZ/W are asserted bit-exact.
+  An initial rejected test fixture had swapped the two local
+  reference-vector roles, which corrupted the native input before
+  nav selection. Its apparent authored-point misses are not used.
+- Auxiliary +6448 is an independent ordinary **camera** circle in
+  the proven type-2 state (faction 0, 0.449999988m); the gate uses
+  EDF300+496, EC3730+356, and actual state-type classifiers
+  708EF0(FA711F68/4F875693). Copying primary resident at 529740
+  does not copy the body centre. The actual Boolean is DevMenu
+  Enable Camera Hazard: 1E7338@1E9CDC/1E9CF8 supplies EC3894
+  to 63568 as the toggle's +44 backing address. Registration
+  stores that address, not a gameplay default. 191C48 transforms the current
+  camera eye from 35C740@35CB60→3432D8's EDF300 publication by
+  NAV +50/+60 before 5298D8. Both installed NAV references are
+  identity, which is **not** the nonzero NAV polygon-coordinate
+  origin. Original enable/disable/camera suppression and alternate
+  type-1 controls were executed. An unbound or disabled lease is
+  not destroyed; original 52D2D4 separately retires +6448 while
+  +276 can remain, as verified in P590.
+- `adapter/scripted_ap/player_contact.rs::PlayerContactRoster` now
+  has a separate Player lifetime; `adapter.rs` registers at
+  actual non-menu creation, samples at the current ordinary
+  physical/controller pose from the loaded state table, and
+  retires at real player teardown/task reset. The affected
+  non-ordinary/unknown intervals do not claim a known result.
+  Unknown or unloaded/replaced resident ownership, old time/
+  generation, another drawable, and a late root change cannot
+  lend an earlier centred body. `nav/object_face.rs::
+  Navigation::ordinary_player_nav_face` uses the original shared
+  static resident selector, not generic `nav.find`, NPC face
+  arbitration, or birth locator proximity. Attached bodies publish
+  to `OpenSynchronousContactCut` independently of NPC rows.
+- The ordinary auxiliary recipe is verified only with independently
+  supplied original camera gates in offline tests. The live
+  Stage has no verified producer yet for EC3730+356 and the
+  camera suppression/state family. It observes the auxiliary
+  shape as unknown when its primary resident is present; it does
+  not fabricate a camera shape, zero clearance, a complete mixed
+  census, an AP/SSC receipt, or an Actor position change. Actual
+  dynamic object/reservation and relationship validity are still
+  independent completeness preconditions. No game/level, media,
+  Unity, Git staging, commits or push.
+- 264 ordinary and 58 installed module tests passed. No-runtime
+  cargo check passed. Repeated exact native controls:
+  4dc7ae958c25b4762d8678c9e08241eff569046c138b13e9ce19fc4f041c8b06 (p591/native-player-contact.py).
+  Isolated host module test executable: 7ebd96eb744988a0d0cccb1e360663912934c76d19a8a851c66f6ee7f3a9764f.
+
+### P592 — Preserve the camera gate; return only the actual preceding ordinary support batch
+
+- The original camera flag is a byte at EC3894, outside both file-backed
+  ELF LOADs. 1E7338@1E9CF8 passes this address as 63568's backing
+  +44, with descriptor DDA268 for the exact 59628 handler. 63568 does not
+  write it. The real 58084 lookup calls 58A20→59628(5): an unrelated
+  setting or a nonnumeric record leaves 0 unchanged; explicit numeric
+  1/0 writes 1/0. Operation 3 toggles, and operation 2 does not write.
+  Earlier P583 audited the four main archive directory indexes. The real
+  57CC8 cold read of cfg/devmenu.cfg in a controlled installed-disc
+  file namespace returned 8CF10000 (missing); an absent reload leaves
+  both initial 0 and an already applied 1 unchanged. These are actual
+  PPU/config branch tests, not all startup writers or the setting
+  during these two live script calls. No host default is inferred.
+- The second gate comes from the prepared camera, independently of
+  free-camera input. 35C740 walks the camera manager's +88 mix list and
+  validates item weak reference/generation. An effective source SID
+  90870002 with sufficient remaining weight sets the boolean carried
+  into 34322C at 35C8F0 (the callsite instruction is recorded in
+  camera-suppress.asm). The destination is the manager +100 publication
+  (EDF300 in the consumer). Later 35CB60→3432D8 writes the same
+  publication's eye. 5294F4 reads both that suppression and EC3894
+  before borrowing the primary NAV; the final hosted camera JSON is not
+  evidence for either gate, its contributing recipe, or the same native
+  camera generation. Both actual AP cut states therefore retain
+  CameraAdmission::NotObserved; no auxiliary circle or proof of
+  globally disabled occupancy was synthesized.
+- Native support staging is separate from camera and NAV. Original
+  1DE640+296 constructs D6D508 via 3A6F3C; 1E2590→1DAC90 indexes
+  the dirty slots and writes the actual ray via +18 (3A8E48) and
+  query flags via +24 (3A8A48). 1E0D88→1E0B70 calls the next
+  ready batch's 1DA9C0, using D6D508's real +50/+58/+5C/+68/+6C
+  (3A8BC8/3A9548/3A9EA4/3A96E8/3A9A10). Only later does
+  1B9418 publish the actor support tag. The two actual village mesh
+  support rays used in P590 ran through the real submit and read
+  functions, with distance/normal from the installed collision and
+  controlled only at the physics-result memory boundary (not a run
+  of the original solver or SPU batch). Index 2 was assigned from a
+  nonzero starting index and the next clean slot got −1. Original
+  reader recovered 0.76666820m / 0.76441288m with the corresponding
+  normals. Known-done no-hit returns flag 0x80, dirty without a result
+  index or clean with an old result clears 0x80 without writing Actor
+  state. Native controlled tagless static input returns 0xC0 and
+  Actor+464 stays 0x1234 until 1B9418, which makes it 256 at Y
+  +6.10833168 / −9.51441288. +441 is a further native controller write;
+  there is no equivalent host input inferred from the PAT word.
+- Before this change, adapter/scripted_ap.rs::
+  ordinary_queued_support_geometry recalculated a current ray but no
+  ordinary Stage path stored or retrieved the earlier result.
+  adapter/scripted_ap/ordinary_support.rs now submits each unambiguous
+  admitted unparented Rescuer's real Stage ray after the existing
+  post-prop collision publication. At the next early Stage clock before
+  gameplay consumers, read_previous_support retrieves that exact
+  actor/weak lifetime/drawable/private controller and palette. In the
+  existing private OrdinaryWorldCut this receipt is checked
+  independently of a newly queued ray. An unsupported or stale actor,
+  missing/unprepared/expanded palette, unavailable provider, local miss,
+  dynamic hit or clock gap cannot manufacture a native completed miss.
+  The acknowledged host product for these two actual static hits is
+  carried only as raw geometry. Not a Havok material tag, weak
+  support ownership, Actor +440/+441/+464 state, complete mixed
+  census, SSC/AP enablement, movement or an Actor position change.
+- Installed Stage controls exercise the actual early return and
+  post-prop submission hooks (not a level loop), same-frame refusal,
+  actual old geometry across a shifted root, local miss, foreign
+  drawable/old generation and clock gap. No full game, gameplay
+  replay, GPU/media, Unity, Git staging, commits or push.
+- 264 ordinary and 58 installed-module regressions including the actual
+  current/previous Stage controls passed, along with no-runtime cargo
+  check. Byte-identical original PPU repeats:
+  2070f390aeb336a385f827f69bb8c0b79b5b20c61664dfd15798835ed45626e5 (p592/native-support-batch.py)
+  and bd62032f14957612da1b23c6d3443d2965d71bcc78a6f379c921fbadb29411e1 (p592/native-camera-config.py).
+  Isolated test executable: ff5ef281136b9b7db62e1c81bd74d33d0cbb882c187dee015990b211cf083e10.
+
+### P593 — Decode the native background support slot without guessing a tied layer
+
+- BCAS20097 3B6EE0@3B702C constructs the type-14 background
+  extended mesh. The real 3B70B8–3B7160 loop installs byte
+  material indexes and the 8-byte materials on its actual subparts;
+  3B58B0 writes the filter to material+0, not material+4. The
+  original shape's +2C/A069C8 copies the authored subparts.
+  A097FC wraps the type-14 mesh in the original type-10 MOPP
+  object, whose +8 user word starts at zero. In that shape's
+  actual 3A9EA4→3C4850→3C5074→A05534 path, the MOPP leaf key
+  is hit row+36 (depth 1), with the high key bits selecting
+  the subpart and the remaining bits selecting the triangle.
+  The selected complete material +4 goes to the provider; only
+  its low 16 bits reach sensor +50. No cast word with an
+  arbitrary owner or uniform fixed 256 supplies this value.
+- At village-2-hub-2a.pak, res-waits-17, the matching ordinary
+  BG chunk +3FF620, subpart 67/triangle 303, material index 1,
+  key 0430012F, resolves 0x001D. A separate installed snow BG
+  chunk +5686B0, subpart 0/triangle 139, key 0000008B,
+  has bit-identical vertices at that hit distance and resolves
+  0x00020000: sensor tag is zero and completed Actor tag becomes
+  256. Both candidates are genuine installed, as distinct
+  scopes. Which one the original SPU filter/broadphase submits for
+  the scripted ray has not been proven: no host tie break,
+  guessed layer exclusion, or first-hit PAT is promoted. At
+  village-3-a-1.pak, res-waits-1, the unique nearest original
+  BG +42C8B0 subpart 380/triangle 43, key 17C0002B, yields
+  material index 0, tag 0x0001. Triangle 122 on the same
+  subpart is 0.8064m lower, not tied.
+- The installed source arrays were run through original background
+  material initialization, type-14/MOPP and rigid-body constructor
+  modules, with an isolated memory allocator. The 3A9A10 actual
+  collidable path emitted no valid weak actor, independent of
+  the material. The original provider/callback
+  1DAC90→D6D508→1DA9C0 and original controller 1B9418
+  consumed those prepared real collidables and keys at the
+  physics-result memory boundary; these probes do not run the
+  solver/SPU or a whole level and do not claim a retail collision
+  winner for the overlap. On completion, the real consumer writes
+  tag 29, 256 or 1 and updates the same floor/normal. A completed
+  miss writes zero; absent completion preserves the previous
+  0x1234. The native latch initially clear sets +441 on both hit
+  and miss when the protected predicates permit. If +6232 bit 35
+  is already set, or the actual +512 read at 1A13A0→240CF4 proves
+  script ownership, the verified equivalent hit writes the same
+  material tag without setting +441. Native +441 is therefore
+  not a synonym for material, hit, or missing weak owner.
+  The larger controller 1CA208 has the same guarded producer.
+  1AA760 reads +441 for world reconciliation, and 1AEC80
+  consumes/clears it while capturing the world correction;
+  1A43A8/1A59C4 initialize it separately. None is advanced here.
+- CrySirror collision.rs::level_object_with_support now carries
+  the verified ordinary background source separately from legacy
+  PAT/triangle data into Ground::add_observed_collision. Its
+  word stays paired with the triangle through the existing BVH
+  permutation. Generic/fallback triangles and foreground objects
+  cannot produce this certificate. Ground::npc_support_ray
+  withholds the additional authority at coincident geometry
+  (including ties with foreground); the geometry winner and
+  original hosted raw/raycast behavior are unchanged. In the
+  actual P592 same-generation/previous-batch reader,
+  ordinary_support.rs::OrdinarySupportBatch::read_previous
+  adds the original slot tag, resolved nonzero Actor tag and
+  measured static height to the uniquely sourced result.
+  OrdinaryWorldCut::unmodified refuses that positive receipt
+  in its private no-support lane. It does not drive the grounded
+  state, move an Actor, clear/set +441, certify full physics,
+  supply dynamic support or enable AP/SSC. The coincident case
+  returns only the previously proven raw geometry; unsupported
+  provider, prepared-only, local miss and retired/rebound
+  controls remain without a usable tag.
+- The installed Stage test verifies the real previous-batch
+  receipt for res-waits-1 and its refusal for the exact res-waits-17
+  overlap. It also simulates losing the loader provenance: the
+  same native geometry/ownerless PAT still hits but cannot publish
+  a tag. Same-frame, unmatched IDs, retirement, unprepared
+  collision and changed clock are rejected as in P592. Already
+  audited camera feature gates unchanged. No game/level/replay,
+  GPU/media, Unity, Git writes or release promotion.
+- 264 regular plus 58 installed isolated regressions, including
+  complete/unready/miss, confirmed exact background source on the
+  unique hit, and unchanged legacy geometry at both sites; no-runtime
+  cargo check passed. Repeated original controls were byte-identical:
+  1ccb6d595d918ff2bb9a4890ab6a41430f2dab1df8977c7735fb022302aa7fc9 (p593/native-batch-material.py).
+  Isolated test executable: 6bef105f19330edb3535f59a711d1ef41f4f9436ab9e461b62957239bb553811.
+
+### P594 — Bind the ordinary support filter before interpreting the snow overlap
+
+- Corrects the P592/P593 open point, not the underlying ray geometry. The
+  earlier bare constructor intentionally produced an unbound sensor and
+  therefore sent `80000000`; it is not the retail ordinary query. Original
+  actor setup `1CF7A8@1D0030 → 1D4ECC` binds the ordinary Rescuer sensor.
+  Slot 0 is `sensor+3600`, its mask is `+32=0x1A`, and the auxiliary
+  word `+36 (u16)=0` at the end of binding. Execute the original bind
+  on both installed actors, queue via `1B9418`, then actual provider
+  `1DAC90 → D6D508[+24] → 3A8A48`: query `8000001A` at row+36 in
+  both cases. This measures the bound row, not the configuration of
+  every optional sensor or in-game scripted overwrite.
+- Retail `3B1B70 → A00450` initializes the group filter with type
+  `filter+32=2`, then original `A00130/A001D8/A00190` configure it
+  and `9946B0` publishes it at `world+112`; that setter publishes its
+  filter subinterface through `[world+108]+48`. `3C6B38` provides the
+  actual `world+108`/broadphase `world+84` to the WWS ray descriptor's
+  +16/+32. Confirmed the ELF's registry `DD1C3C → C7DC80`, size
+  `DD20`, SHA256 d5c6f028b67b0724f38466a7d0a3eedce5fe9a554a65019e2258d12ca355563e.
+  The existing same-named scratch binary was actually Spherecast and
+  is not evidence. Original WWS `1B04` publishes the filter type for
+  its `2420`/collection `2470` wrappers; `2420→8CB0→8F00` tests
+  the `0x1A` mask against the candidate collision word. PPU equivalent
+  `9FFFD0` with the actual initialized filter yielded the same results.
+- With the two retail collision structures, `3B7040–3B705C/3B739C`
+  assigns body groups 1 and 14; installed leaf filter words from
+  `3B58B0` are separately 1 and 14, distinct from the material words
+  `0x1D` and `0x20000`. Native extended-mesh `A05F10` extracted
+  each genuine triangle by installed shape key and its ray virtual
+  A0FFA4 evaluated the two bound endpoint pairs. Same-distance
+  `res-waits-17` leaves returned fraction x1.75 = 0.76666860 m;
+  at `res-waits-1` the closest fraction x1.75 = 0.76441299 m and
+  the next same-group face is deeper. Unchanged hosted geometry agrees
+  within 0.5 μm.
+- Executed the original WWS filter wrapper and 80-byte result collector
+  `2638→2764/27BC` in a bounded CPU SPU interpreter, supplying the
+  original extracted filter and triangle-test outputs at its data
+  boundary, not running a level or claiming a native full world/DMA
+  simulation. Both orders choose `0430012F` (tag 29) with real
+  mask `8000001A`; `0000008B` (would have material low word zero /
+  tag 256) is rejected before the tie. With both groups deliberately
+  enabled (`8000401A`), swapping the two equal candidates swaps the
+  result: a full collector replaces only on a strictly nearer fraction.
+  With only snow admitted (`80004000`), either order selects
+  `0000008B`; bare/unbound `80000000` rejects both. The mode-1
+  wrapper is a separate pass-through control, not the actual world
+  group filter. At `res-waits-1` both admissible candidates are group
+  1 and either ordering selects nearer `17C0002B` (tag 1).
+- Host `collision.rs::BackgroundSupportWord` retains the authored
+  layer and enough material filter provenance to distinguish group-1
+  leaves from flagged group 13/14. `ground.rs::ordinary_background_support`
+  uses the proven raw layer-2 exclusion only for the ordinary NPC
+  support receipt, and only when the surviving, independently unique
+  authored face is the **same triangle and distance** as legacy geometry.
+  It does not change generic BVH arbitration, PAT, nearest hit, movement
+  or new support owners. Unsupported/two admitted ties, unknown provenance,
+  closer other geometry, dynamic owners, misses and stale packets still
+  cannot manufacture a native receipt. `scripted_ap.rs` loader and
+  previous-frame tests now verify actual positives at **both** areas.
+- `p594/native-bound.py`, `build-ray-probe.py`, `spu-inner.py` and
+  `ray-inner.cpp` are reproducible local module probes against the
+  original ELF/installed assets. The independent whole-MOPP PPU path
+  requires normal retail Havok initialization (the isolated launch
+  does not have it); that check was not bypassed and is not claimed.
+  Full original-world inventory, live camera and foreign shape/owner
+  evidence remain separate. No `Actor+441`, committed actor position,
+  full live movement, AP or SSC enabled.
+- 265 regular plus 58 installed isolated regressions passed, including
+  unchanged geometry, known and unknown coincident faces, snow-only
+  and displaced snow, owner/clock/generation controls; no-runtime
+  cargo check passed. All three paired native outputs were byte-identical.
+  WWS controls SHA256: b97d09c2f6bb2c89c9c97d881b8910100923aafac94a5c2bad3b0310a0eb0ec5.
+  Isolated test executable: 486dacd0d8b6f6285305071ac41d3c769b891f497568697ee039d31e3978b3d1.
+
+### P595 — First returned foot support is not the one-shot root-reconciliation event
+
+- Original weak roster resolves before the per-Actor stage:
+  `17E258 → 1DEA90 → 1DE3B0 → 1DDD08 → 1CA208`. In both installed
+  Rescuer module setups, the same pointer with generation 79 reached
+  `1CA208` only from generation 79, while an empty generation 0 and an
+  old generation 78 returned without entering it. `1E0D88 → 1E0B70 →
+  1DA9C0` publishes previous batch rows; active final Actor processing
+  in that stage also invokes `1DF050 → 1CE988`. This locates the
+  original modules, not the measured first production tick of these two
+  Actors in a complete original scene.
+- The base Actor constructor `1BA578@1BA784` writes
+  `0x3200000000000000` at +6232: bit 61 (intro not released) set.
+  `1CF7A8@1D09C0–1D09E0` clears only bit 35 (first completed support
+  result already seen). Actual Rescuer vtable `D672F8[+0x19C] →
+  1B0DD4` returns that **bit 61**, not constant false. P593's +441
+  positives were deliberately ready-to-read isolated states in which
+  bit 61 happened to be clear, not evidence about fresh Actor birth.
+- `1CE988@1CEB84 → 1CF03C → F3704 → 2D4600 → 2E47E8` reads the
+  currently active base machine SID `7339D08C` and actual head job;
+  absent/inactive/empty does not release. `2E2798/2E2728` read job SID
+  and its own motion weight +228. A normal head passes at
+  **>= 0.9998999834060669**. Exact SID `34A99977` instead reads
+  normalized progress +232 via `2E2718` and requires
+  **> 0.8999999761581421**. Both thresholds use the actual float constants;
+  one-float-ULP controls, missing active machine and empty job were
+  repeated with both installed rigs. The special job is an ABI control,
+  not an assertion that these two spawners choose that job. Only the
+  matching branch `1CF09C–1CF0A8` clears bit 61; neither a named
+  current state, a visible pose, nor reaching a wall-clock time is proof.
+- In `1B9418@1B94DC–1B9678` a completed hit replaces +464 and its
+  normal/floor; a completed miss sets tag 0; an unfinished row leaves
+  existing state untouched. The first complete row, **hit OR miss**,
+  sets +6232 bit 35 irrespective of either gate. +441 is set only on
+  that first row if both script-ownership +512 (`1A13A0 → 240CF4`)
+  and the class virtual are clear at read. A first hit on installed
+  ground 29/1 or first miss under the birth block leaves +441 clear;
+  releasing the block later does not recreate the event, despite the
+  next hit reporting 29/1. An unfinished row followed by release
+  permits the next genuinely complete row to generate +441. An
+  explicitly occupied actor control likewise consumes bit 35 on its
+  first completed result and does not rearm after unclaim. These are
+  bounded original order controls using the native registered result,
+  not evidence for the first live animation/physics scheduling order
+  in the scene.
+- `1AEC80@1AF510–1AF528` calls the actual `1AA760` root-policy
+  handler and clears +441 without resetting bit 35 on the branch
+  that consumes it. The isolated consuming tail was tested without
+  changing its root; P588 independently demonstrates the actual
+  correction/rejection handler. Neither +464=29/1 nor the initial
+  tag seed 1 authorizes this branch by itself.
+- **No runtime patch.** Host `adapter/scripted_ap/ordinary_support.rs ::
+  read_previous_support` already retains same-generation/next-frame
+  installed geometry and proven positive static tags; it intentionally
+  does not expose a native completed miss. `ordinary_support_source`
+  excludes script-bound actors before the raw return is made available;
+  it cannot model "consume first result while owned." The exact missing
+  producer is the same-Actor-generation accepted base Animator **head
+  job state, motion weight and normalized progress** from the clocked
+  dispatch/commit corresponding to `1CE988` (not the later render
+  pose layers from `player.rs::Animator::present`). The authentic
+  village +512 producer/retirement is also not proven by
+  `adapter.rs::Stage::npc_script_nav_actor`, which presently accepts
+  the Flynn/ice-cave profile, not these ordinary village Rescuers.
+  Without those sources and a native-completion equivalent, do not
+  invent +441 from tag, geometry hit, no visible override, or 16 ms
+  elapsed. No integration or public change to AP, SSC, coordinate
+  write, camera, roster, gameplay, graphics, or Unity.
+- `p595/run.sh` runs just these original offline PPU calls using local
+  data. Results at `p595/paired-latch-a/b.jsonl` are identical,
+  SHA256 `2edd9aeea827cb5efe8e664d754aae10882e320cf0e6865b6cfc8acd21b8372c`.
+  Pinned P594 host installed regression
+  `installed_ordinary_rescuer_support_ray_uses_current_stage_geometry`
+  passed again (both genuine grounds, local miss, duplicate read,
+  absent drawable, wrong generation and frame gap).
+
+### P596 — Cold Rescuer base job publishes its own birth release
+
+- Original 1B97A8@1B97DC–1B98AC takes the explicit spawn demeanor
+  and then checks Actor+6220 for a real current weapon skill before using
+  the gunout field. Its actual class D672F8[+0x1E8]→1B5EF0
+  writes Actor+6152 through 1ED170 when there is no authored intro.
+  Both original spawners omit the intro and weapon-skill override.
+  They are not identical: continue-ally-start-position-57
+  (village-2-hub-2a +19100) has ambient and gunout; -7
+  (village-3-a-1 +44A00) has combat and gunout. The original relocated
+  AI map ai.bin +134/+85B8, passed to 1E33E8→25EC44→15365C,
+  selects skill 8DE42026 at +28F0 (weapon F7DBF4C5).
+  Selected base idle SIDs are 1804C26F and 9EDC41EF, respectively.
+  With the skill removed as a control the original instead selects
+  FD496248/8C0B3817, despite unchanged authored gunout.
+- 1FB8D4@1FB9C0–1FB9C4 → 2D50E8 → 2CFA38/2D3830 selects
+  that actual base state and machine SID 7339D08C, not an already
+  ticking generic idle. The real binding tail 2D5198–2D51C8 →
+  2E67C0 → 2E3610 creates and links a new job from the installed
+  anim-npc.bin rows +7E8/+1A30 with zero initial phase, zero
+  pose blend duration and zero independent motion blend duration.
+  The primary AnimSet aliases are idle (rate 0.1086956561)
+  and res-gunout-poses-idle (rate 0.1530612260). That second primary
+  comes from anim-rescuer.pak +144820; spawn-character.bin +74
+  records the full package as well as anim-rescuer-lite.
+  Both original fresh jobs have +216=1, +228=1, +232=0. These
+  independently initialized fields are not recovered by reading a
+  normalized rendered layer. Subsequent real jobs update +228 via
+  D6A344[+0x14]→2E7FC8→2E2A5C→2E29BC and +232 via 2E4318;
+  the cold fix does not claim those later transitions.
+- Executed the stock 1CF03C→1CF09C predicate against the actual
+  actor-owned active job: null/empty or inactive machine retains
+  bit61; each accepted ordinary cold job clears it even before phase
+  advances. On the same original 2E7E08 rebind the old allocated job
+  still has motion weight 1 but is no longer linked and it cannot
+  release a newly blocked birth. This is a bounded original PPU call
+  chain using installed spawner, AI map, graph, clips and isolated
+  resource registration, not an original whole-frame or scene trace.
+- Host adapter.rs::npc_controller_clips now requests the required
+  Rescuer birth leaf/primary sets. adapter/npc_birth.rs::step runs in
+  the existing ordinary NPC Animator update; player.rs::Animator
+  binds the cold base independently from pose presentation, retires
+  old birth evidence on weak-ID change and issues one-shot readiness
+  only for the matched accepted head. First sampled pose in that
+  supported birth no longer starts from forced generic ambient.
+  Missing primary, unsupported profile/active override and early or
+  duplicate reads do not produce a receipt. Old same SID is not an
+  ownership ticket. The module does not change general NPC motion,
+  defaults for unsupported spawners, later graph/motion blends,
+  scripted +512 or original physics batch completion/reconciliation.
+  No support +441, camera, complete roster, SSC, formal AP movement,
+  Actor position, gameplay, media or Git integration enabled.
+- 265 regular and 59 scoped installed module tests passed; no-runtime
+  cargo check passed. Original offline PPU paired results match byte for
+  byte, SHA256 9748a764cec6b341a876d829059873e992704352abe2ca247606e0e21dad642a. Isolated test binary SHA256 b93b2954ba513f1746a239778183ca74000f614d9fc90c7f32670b6617392bff.
+
+### P597 — Village Rescuer uses the real primary-script navigation owner
+
+- **Retail evidence.** In original BCAS20097, Actor's constructor initializes
+  +512 through `1A59C4→240CE8`; ordinary Rescuer registers the actual
+  ScriptController's secondary interface in mux slot 24 via
+  `1FC78C@1FC9B0→230F5C`. This is the same D68C48 table, not the
+  authored AP slot 19. `230E40→7C4338→7C19B0→7C1118→2E7C38` admits
+  the primary graph first; its +1C (`230E10→1A3E14→240CFC`) then
+  claims +512. It clears/reselects the private mesh once, does not
+  double-acquire on valid replacement, and refuses a missing bank.
+  `7C35F0` mode 0 can report done (including after stopping) while
+  +512 is still set; mode 1 +20 (`230DE0→1A3D6C→240DB0`) clears it
+  only after a real ordinary return. Old receipts, failed replacements,
+  and mode 1 without an armed mode 0 do not release this owner.
+- **Two installed caller/asset pairs.** `ss-village-war` lambda +18CB0,
+  call +22CDC, A4438571 `rescuer-opens-door-vil-02`, original ANIM
+  +43EB8 in `anim-village-war-02-hub.pak`, duration 5.8 s, unparented
+  `vil3-door-a-3`, entry/exit fades 0.5 / 0.5 s. Lambda +20D10,
+  call +43254, 0A65B987 `rescuer-opens-door-end`, ANIM +1F1AC0 in
+  `anim-village-war.pak`, duration 1.933333 s, unparented
+  `rescuer-run-to-7-apref-1`, fades 0.1 / 0.4 s; corresponding
+  AP call is later at +43598. Both run on their area's original Rescuer
+  spawner data in isolated modules. The input assembles the real
+  primary record and located clip, not a claim about a live checkpoint's
+  exact owner history or input timeline. The original A/B straddles
+  `1-blend_out/duration` by ±0.005 normalized phase on both.
+- **What changed.** `adapter.rs::Stage::npc_script_nav_actor` had
+  admitted Flynn and ice-cave Rescuer only, despite the ordinary
+  Rescuer class using this controller. Route the ordinary unparented
+  same-generation Rescuer through the existing loaded primary
+  admission, lower-path query invalidation, mode-0 consume and
+  post-animation-phase release. The real actor must be enabled,
+  have its drawable and registered private controller, and satisfy the
+  existing request/profile filters. No new task/scene/clip IDs drive
+  host behavior. Identity/serial, failed request, wrong track, early
+  phase, duplicate release and actor replacement remain independent.
+- **Support boundary, not fabricated +441.** The paired original
+  probe consumes controlled pending (0x40) and completed-miss (0x80)
+  flags at `1B94DC` on those same exact owners, after birth release
+  as proved in P596. Pending leaves bit35 and +441 unchanged. The
+  first complete while actually acquired sets bit35 but not +441;
+  after real slot-24 release a second complete cannot issue it. A
+  fresh free first complete can set +441. P595 already traced both
+  actual installed positive static hit materials (29 / 1) and +441
+  consumption at `1AF514–1AF528`. Current
+  `adapter/scripted_ap/ordinary_support.rs::read_previous` publishes
+  positive geometry only and validates the current NAV query epoch
+  through `ordinary_support_source→ordinary_unbound_actor`, excluding
+  a live script owner *before* it can observe a completed return.
+  Need same-Actor-generation completion, including a native-equivalent
+  completed miss distinct from a pending, dropped, or unproven world
+  result, before applying +441/bit35. Positive static tags, absence
+  of bytecode and a discarded local ray cannot substitute. No change
+  to support policy, live AP/SSC or position commits; no gameplay,
+  renderer, media, Unity or public binary.
+- The same installed test fails before the source fix and passes after, with
+  both village fixtures plus the existing Flynn and ice-cave probes.
+  265 regular and 59 scoped installed tests passed offline; no-runtime
+  check passed. Two original runs match exactly (SHA256 bd8019ccbf1766dbb9bb44b624f0d18deaf74c3589ec321265f6241dcd88331e).
+  The two installed support geometry probes reproduce P595 exactly. Private
+  test binary SHA256 57e9efd96e46185d5efe0cb4ddbc57b684aaf726bbff4d07303c844f527d6e71.
+
+### P598 — Preserve the previous support response independently of NAV ownership
+
+- **Original contract.** BCAS20097 `1DAC90` submits each dirty
+  112-byte sensor slot and stores the signed batch index at +96.
+  `1DA9C0@1DAC2C–54` resolves the sensor's weak Actor and checks Actor
+  +56; it notifies using the index of that submission, not the
+  current NAV face, lower owner, or later root. `1DABC0–EC` tests the
+  dirty request and index; no usable request clears completion only
+  (0x40 may remain), it is not a miss. `1DAA6C–AC` marks
+  complete independently from the hit bit. The real previous-world
+  completion (`1E0B70→1DE3B0→1CA208→1B9418`) checks +512 only
+  *after* examining completion and consuming the first-return bit,
+  as verified in P595/P597. A NAV reset does not create a new sensor.
+- **Two installed original samples.** In each P597 Rescuer door
+  instance, leave the real original slot-24 primary admitted
+  (+512=1), then run `1DAC90→D6D508→1DA9C0` with controlled
+  provider returns using P590's installed AP distances and normals.
+  They are output-side controls, not first-birth raycasts (see P599).
+  The actual sensor returns index -1 / 0x40 when not
+  submitted; a hit supplied *only* to index 2 leaves the requested
+  index 1 a 0x80 miss; its own index 2 yields 0xC0 hit at
+  0.766668 m and 0.764413 m on the two disk samples. The fixture
+  controls the original provider inputs; it does not run Havok/SPU
+  world traversal or establish complete live collision coverage.
+  The admitted slot-24, completion-while-held and release behavior
+  are real original functions on the same Actor as in P597.
+- **Hosted divergence and fix.** `ordinary_support.rs::read_previous`
+  discarded the whole row whenever current movement authorization or
+  NAV epoch no longer matched. It also discarded an executed local miss
+  just like a pending or stale result. The real post-prop queue and
+  next early read now preserve an indexed hosted Hit/Miss or explicit
+  Pending/unindexed and Discarded states; the receipt is bound to
+  concrete Actor generation, drawable, the sensor slot and the
+  submitted clock/index. A currently admitted ordinary unparented
+  Rescuer in slot 24 can still publish a raw return; acquiring/resetting
+  NAV does not break the raw key. The old, stricter movement consumer
+  still needs its own unchanged NAV authorization and motion stamp, a
+  same-frame positive static hit, and the usual policy guards in
+  `scripted_ap.rs::OrdinaryWorldCut`. Release cannot reread an old
+  completion as a new movement receipt. True retire/rebirth, wrong
+  drawable, palette invalidation and frame gaps remain distinct;
+  an unavailable provider does not synthesize a result index.
+- **What remains blocked.** A completed hosted query does not attest
+  all the retail collidables or a complete native miss. A missing
+  or dropped earlier result also cannot prove this is the Actor's
+  first-ever complete support. Therefore this change does not set or
+  consume the native one-shot +441 state in Stage, certify a complete
+  census, open AP/SSC or write an Actor position. The two original
+  asset-driven Stage controls check NAV reset on an actual admitted
+  request, same-phase and late reads, read during hold, release and
+  genuine retirement, host miss and provider Pending independently.
+  No gameplay, graphics, media, public executable, Unity or Git writes.
+- 265 regular and 59 scoped installed CPU tests passed; no-runtime
+  check passed. Paired original batch output SHA256 5b60106448676c50009f5a641e59c1a6acc930945b6d42cedc89099031226996.
+  Private installed-test executable SHA256 d643a8d7b3045626fa8a6b4d99a5e725a1a53e7d7f1b987cdf22ac5a16d39e9c.
+
+### P599 — Verify the cold support request; no proof of complete birth-to-return coverage
+
+- **Actually cold, not the later AP.** `tasks.bin` names
+  `village-war/village-2-battle-rooftops-climb-up` (+0x38 ally
+  `continue-ally-start-position-57`, root
+  (63.59464, 7.86515, -49.19777)) and `village-war/village-3-start`
+  (ally `continue-ally-start-position-7`, root
+  (-65.59871, -15.27222, -2.39677)). The earlier AP ray origins
+  are 9.241 / 39.211 m away. Those P590/P594 tags 29 / 1 did not
+  establish the first support after birth. P598's proven indexed
+  readback used controlled AP-derived returned distances/normals, not
+  a traversal of the birth ray.
+- **Cold owner and provider cut.** The retail birth function
+  `1CF7A8` creates the 5296-byte sensor (`1B826C`, Actor+9828)
+  then calls `1D4ECC`. The latter copies weak and Actor+56 identity
+  at `1D4F48–60`, sets mask +32=0x1A, and leaves +96=-1,
+  flags=0. On those two installed references the real, independently
+  executed `1B9418` generates the first dirty (+36=0x8000) ray
+  from the Actor reference (no injected endpoints), with bit 35
+  still clear. Real `1DAC90` then actually submits it at idx=1 in
+  the controlled batch, query 0x8000001A. This is a cold constructor
+  and submit-module control, not a played trace.
+- **Static provider coverage across the authored base bundle.** Parsed
+  the corresponding `pak22.txt` local, direct-cache and
+  `world-village-war` records and their exact installed/uniquely
+  numbered packages. At each request's actual endpoints all static
+  intersections are in the primary level's BG; direct caches are
+  genuinely populated (including distinct native layers), but do
+  not intersect *these rays*. Exact original BV/body leaf filters
+  admit group 1 and reject group 14, and the two constructed stock
+  triangle leaves return group-1 keys 04300199 and 068008D8,
+  tag **10** each, at 0.972105 and 0.855101 m. The rejected snow
+  keys are 000000A9 and 00000A2D. This is independent original
+  construction, filtering, and triangle intersection for bounded
+  raw BG candidates, not a certificate of all streaming/foreground
+  collidables registered on the actual first world batch.
+- **Hosted control and proof limit.** The private original-data Stage
+  test creates each actual Actor birth and calls P598's published
+  post-prop queue and early return. Real direct caches alone can have
+  a nonempty prepared BVH and return an indexed hosted **Miss**;
+  adding the actual missing local BG invalidates the intervening
+  return and yields a new indexed static hit with the original
+  tag/endpoints/normal/distance. A controlled >20 ms initial Stage
+  frame can omit the sensor sample entirely, instead of returning a
+  witnessed no-request flag. These are module negative controls, not
+  claims that these checkpoint packages failed to load in-game.
+- **Why no runtime change.** `NaughtyDogVm::load_next` (adapter.rs)
+  has no published collision-provider roster tying the local, streamed,
+  cache and actual live bodies to the original WWS result fence; package
+  decoder failure and render-only fallback are separate paths;
+  `Ground::prepared_npc_support_palette` only attests host static
+  triangle count, while eligible foreground bodies change independently.
+  On the actual result side retail `21668→1E0D88→1E0B70` consults
+  `3A7238`, finalizes the submitted batch via `3A7780`, and only
+  then imports indexed `1DA9C0` rows. Current Stage's exact same-life
+  "previous observed hosted batch" is not a transcript of that
+  fence since birth. Even a correct static hit today cannot disprove
+  an earlier original hit/miss (including one consumed during the
+  birth or script gate). A usable next step would need the real
+  runtime collision registration coverage and a continuous same-Actor
+  decoded completion history, or another independently proved narrow
+  equivalent; don't infer either from cache presence, camera proximity,
+  a fabricated empty roster, or a hosted miss. +441, actual pose
+  writes and formal AP/SSC stay shut. No source change, game, rendering,
+  media, Unity or Git write.
+- Two original repeats and the static package inventories match;
+  cold queue SHA256 05b7aa2e15c68fab6031a79940d25cb63d45afb9d59ee2e868c96fb244e193b9,
+  native leaf/filter SHA256 3af32e944aa98eb2f4dacd83c8a49e78db6689eeee15ed4329eb08ff6509408b,
+  package census SHA256 53692f868e418cabe7a057fc518cb31927ae3749818863c10a5477efef59c40f.
+  The private two-birth Stage control and the original two-AP P598
+  installed regression passed; private test SHA256 f67011973cb5f708f1033ec62e002a732d6b3c6517cacff05dce8a8392402b4d.
+
+### P600 — Retail WWS completion fence, the two first camera schemes, and the missing world evidence
+
+- **Two independent registries.** The original Rescuer
+  1CF7A8@1D0820→1DE91C inserts a deduplicated weak pair (Actor+48 and
+  generation +56) into the NPC manager's count and eight-byte rows
+  from +16 (cap 32). 1DDD08 rejects null, zero generation and
+  mismatched Actor+56. 1CA9E4 / 1B6C78→1DDBE8 removes the recipient;
+  a reused address is not the old sensor. 1E2590 counts dirty
+  requests, opens the common batch at manager+296 via
+  3AA4A8→1DAC90→3A7980→3C6B38, and 1E0B70 imports it for eligible
+  live Actors in this list. Both use virtual +128 or Actor+5876;
+  the actual Rescuer +128 virtual is 3D308=false. This is the
+  *recipient* registry. Native BG loading
+  3B6EE0@3B7398–3B755C creates the body/filter and inserts through
+  98B328 when the level's physical-active bit is set. The original
+  job sees the actual physics world (global +0x1BF8), its +0x54
+  spatial structures and the descriptors at +0xA0/+0xAC/+0xB8/+0xC4.
+  Neither a recipient list nor the NAV census describes that world.
+- **Ready is not complete.** 3A7238 verifies the world exists and
+  batch+8 bit7, and checks 3940D0's physics-frame window if the
+  batch was finalized (bit6). 3C6B38 publishes the asynchronous
+  job count at batch+32, allocates and zeroes the completion
+  words at +36, and passes the corresponding status pointer to
+  each worker descriptor. Its PPU fence 3A7780→3C61F8@3C6220–7C
+  checks the low bits of all these words for a valid-frame
+  dispatched batch. After it finalizes, 1E0B70 transfers the
+  indexed sensor rows via 1DA9C0 and calls 3A75BC to release
+  the batch. The same recipient's first eligible imported
+  completion is then consumed by 1DE3B0→1CA208→1B9418, not
+  by a ready flag, package count, index, or positive geometry.
+- **The two authored initial viewpoints.** The real continue
+  cameras -90 and -35 are in world-village-war camera regions
+  regionshape-7340 (+5170, lambda +59C8) and regionshape-3542
+  (+15D0, lambda +20D8). Both call script-funcs F1360136 ->
+  task-find -> task-defines EBEE8318, which checks
+  that the subnode runtime record at +0x1C is completed (3). In the actual task graph's cold
+  checkpoint predecessor projection this selects scheme 3
+  (main-courtyard-post-combat complete but rooftop-climb not)
+  and 2 (village-2-battle-end complete but village-3-start
+  not), respectively. Their displayed and no-display lists
+  overlap (e.g. village-2-a and village-3-a-2 respectively).
+  These are level-list outputs, not observed runtime bodies.
+  The additional named installed BG packages have no extra
+  intersections with the two fixed birth/AP rays; the known
+  tag-10 cold candidates do not change. This does not exclude
+  runtime foreground collidables.
+- **Paired controls.** Original PPU small modules exercise both
+  installed cold Actors and real prior-batch indices, with only
+  worker acknowledgement/output memory supplied at the exact
+  boundary. 3A7238 is true when one of two workers is done;
+  1E0B70 actually parks at 3C624C and the sensor's complete
+  bit remains unset. The second worker's low bit releases the
+  fence and only the matching live generation reads the
+  prepared miss (0x80). Missing physics world, stale Actor+56,
+  and expired finalized batch all reject. The miss is a
+  controlled result row, not a claim about either birth ray.
+  The unrelated combat query reader is stubbed, not the
+  actual fence or sensor readback. P599's installed host
+  control reproduces an indexed local miss while real caches
+  are prepared, with the actual local BG missing; appending
+  it discards the old return and only the new batch is a hit.
+- **Decision.** P597 proved actual primary script ownership,
+  P598 separated independent return identity and status,
+  P599/P600 bounded the original birth request, load-region
+  selection and native completion fence. Earlier AP graph,
+  SSC and world-position commits remain separately proven
+  offline, not enabled in the real Stage. The current host
+  prepared-palette count is not an authoritative collision
+  world roster. Package fallback/omissions, live bodies and
+  the AP proof clock can all leave unobserved scope or gaps.
+  With current data no runtime source change is justified:
+  don't open first-return +441, formal AP/SSC or actor writes,
+  and don't widen NAV or assert missing objects are absent.
+- **Minimal non-game evidence to unblock.** Reuse an available
+  authoritative snapshot if one exists; otherwise a bounded
+  collision-service module fixture, never a level replay.
+  For each of these two recipients, retain only the real
+  generation/registration and submitted index, the original
+  world and physics epoch, the actual spatial object IDs,
+  shape/group and transforms intersecting the ray envelope,
+  and the batch's worker count and low bits plus the imported
+  status for every submission through first completion. An
+  explicitly reconstructed isolated world of verified objects
+  can test this contract but cannot certify the live Stage
+  without a complete source/lineage. If those inputs aren't
+  available, stop this lane rather than add another heuristic.
+  No game, media, Unity or Git write.
+- Paired original and authored outputs are reproducible:
+  fence SHA256 dca1d583c2f20997cabe50acd03c354e11459721a65e1e07eb6bac3c1e23e924,
+  views SHA256 156c8ac36dc5213449ed019594a8ab3c2c7ab1a2739845fc170de7259ba0f7de,
+  activation SHA256 9c0e59a05dcaff7e09df658eb7d8292bf4993e76bc467e90c681d13d719d5800.
+  P599 host cache/cold-birth and P598 prior-receipt installed
+  tests also pass on their existing original-data CPU artifacts.
+
+### P601 · SSC call inventory; split player-owned readiness from level residency
+
+* [Auditable sample matrix](uncharted2-ssc-module-audit-2026-12-16.md) separates missing dispatch, present-but-incomplete consumers, and verified offline modules for UI/tutorial, cutscene/movie/loading and animation/interaction. The conservative direct-Call scanner sees 177 `dc1.psarc` modules, 52,401 lambdas and 60,033 direct native calls (60,028 resolve; 580 unique names), not execution, coverage percentage, or a “21” project scope. Local metadata `p601/{ssc-sites,ssc-symbols,packed-ssc-sites}.csv`; the bounded PAK sample is not a second census. The movie manager descriptor is outside that Call denominator.
+* Retail 140E50→575744 checks the primary weak handle and exact Actor generation against +56; 708D98 independently requires the active object from Actor+64's holder. 70A740→7096F4 binds the first component from the prepared holder, not simply the weak player or the early locator. 1384C8 omits that precondition but resolves a nonempty level list through BF7B0→B6A30: state 7, display bit and existing group eligibility/completion. Zero/absent levels and missing/old actor differ from valid actor + no-display.
+* Offline actual authored level names and pairs: `ss-ice-cave +1C9A4` vs `+1D414` (ice-cave-temple) and `ss-war-escape +15BC8` vs `+181B8` (war-escape-trainyard). Native `p601/retail-level-ready.json` has 44 rows from unmodified runtime predicates and actual original registry layout; only diagnostic SID/string logging is bypassed. Controlled cases are not real world loading or actor timing. Private old optimized host fails the actual Ice Cave lambda before any player registration (posts normal `go` instead of retaining its branch).
+* `ss.rs::Ctx::call` now distinguishes the two natives and invalid/empty lists. `Stage::publish_level_spawn_player` accepts the real constructed `Player` and its registered actor entity from regular `start_task`; `Stage::level_spawn_player_ready` resolves primary, concrete entity and both incarnation counters. Stage entry/reset/true retirement revoke; render hiding, lack of input or camera do not revoke. Actual Stage/SSC controls use installed continue markers, no synthetic room/actor state passed as a successful production receipt. Raw `World::level_spawned` stays the level-only query so existing activation/side-arm callers do not implicitly require a player. Per-spawner batch completeness remains separate and unproven; no change to P600 / world position / AP admission.
+* High-priority retained gap: `scenes.bin` has 34 authored scene-info rows with 734 direct `cutscene-hide-actor` sites (624 are related teaser variants). 8BBA58→8B99D0 resolves and calls the cutscene recipient; 8B8BF4→8B8CC0 resolves the distinct live game actor and posts the event. Current host directly toggles visibility, with no mapped scene-info scheduler or recipient handoff. Separately, script `play-movie` logs but has no direct caller in the bounded scope; normal movie start is `TaskManagerPlayMovie`. Keep authored scene callbacks, original video terminal results, and loaded-resource availability separately verified.
+* Verified the final optimized host from the byte-identical isolated Naughty Dog sources (local test executable SHA-256 `e3d6064191a124b7897cb1d3d8e6812a3f891237c246fc59b4ef2681c1bae5af`): new installed two-module gate fixture, 265 regular plus 76 focused installed module regressions, and release `script_run` check with runtime feature off. Six existing isolated script fixtures had used coordinates/cached art without publishing the original player prerequisite; their input now goes through the same producer with actual installed Museum, train or Shambhala actor declarations. This changes fixture setup, not original chapter conditions. No game executable, route replay, rendering/media, Unity or Git write.
+
+### P602 · Realtime scene-info rows and cast/actor event ownership, not movie playback
+
+* Compared installed `cs-war-cornered-12` (+A48/+2704) and `cs-teaser-cliffhanger` (+BEC/+2F64) at original `8BDDD8→8C17B0→158288`. Raw entry, time-span, skip, epsilon and explicit exit-call behavior come from the original receiver; a row active at frame 0 differs from the (0,0) entry-only marker. Ordinary timing and past-to-current samples are not Stage seconds and are not driven by movie descriptors.
+* `ss_misc.rs` no longer routes the original hide native to generic object visibility. `cutscene.rs::Director` and the synchronous `ss.rs::Runtime::{prepare,enter,advance,exit}_scene_info` API keep typed scene and game receivers, exact lifetime, authored row order and explicit bound-actor restore separate. Original `8BBA58` could really send scene→game→game for a shared name; `8BB954` is explicit game-only show. `8BB2AC/8B9B58` copies the selected weak game pair, and `8BBFF8` restores only that still-current binding, not its same-name replacement or every actor mentioned by a hide callback. Rebinding the same name to a different slot does not erase an alive old receiver; reusing the original slot at a changed generation does.
+* Two data traces in `tests/data/bcas20097-scene-info-*.json` are reproducible with `tools/replay_nd_scene_info.py`: 30 original timed row argument observations and 36 original weak actor receiver controls. Original movie task evidence is separate from the two scene-info samples; realtime cast creation/admission and model layer/actor component rendering remain unverified. No video, audio, game/route, render, Unity, AP/SSC reopening or Git writes. See the [SSC matrix](uncharted2-ssc-module-audit-2026-12-16.md#p602-source-to-evidence-detail).
+* Final same-source private CPU build `b008f88ba71a27539e571bb818abf5f8ec72fa55c01fa9ebd77a19ffc085a187`: all 3 new installed scene-info tests (both actual row programs and 30 + 36 original controls), 266 ordinary tests, 76 existing selected installed module tests, and feature-off optimized `script_run` compile passed. Asset digests and observer scope in the linked audit; no player or A/V execution.
+
+### P603 · TaskManagerPlayMovie ownership isolated from movie clocks and cleanup
+
+* Original installed `movie-intro-cliffhanger` and `movie-wrk-find-dagger` (+7168/+71B4) use the actual `7EDEF8→D93B8` M2V manager, not SSC `play-movie`/P602 scene-info. `7EEAB8` does not take the owning task's +68/+6C continuation while the original movie +28 is true. The live presentation +AC branch and 300 native tick holder check are independent. Original clock/progress controls were observed on the original executable's functions, not on a played PS3 film.
+* `D9D88@DA1F0→2F03B4`: with decoded pictures and a buffered ordinary M2V state, the matching still-live audio handle does not request end; when the handle expires, the pump requests terminal teardown without instantly clearing +28. `D9D60→D9838` stops at opening-stage 0, defers at 1–4 and at 5 starts cleanup +104=1; original follow-up pumps reach 2 then 3, clearing active only on the latter. A missing registered name (installed kiosk M2V absent), underlying open failure despite a registered name, initial decoder error, skip, and drained playback are not equivalent. 31 isolated controls plus exact local asset metadata are saved under P603; reproduce with `tools/replay_nd_movie_terminal.py`.
+* Installed English XVAG metadata and legacy M2V header/marker estimate differ on the two originals: intro 81.538s vs 69.567s; dagger 184.581s vs 180.033s. Both M2Vs and companion streams are present; no repeat-field or sequence rate extension accounting for the difference was observed in these packets. These are static durations, not full gameplay measurement, and must not be used as timers in a purported native terminal implementation.
+* Independent host correction: `adapter/movie_task.rs::Orders` pins early admission, task entry and completion to the actual task address and unique playback ID; whichever task is merely foreground cannot take an old completion, and an explicit task change retires the movie even across a carried map. `adapter.rs::{start_movie,enter_task,play,change_task}` and `movie_pause.rs::movie_menu` use these handles. Host NotFound, budget limit, authorized skip and its pre-existing legacy deadline remain visibly separate. No fake decoder EOF/known-complete state. Real world-video/companion-tail drain beyond this remains unimplemented; the default-off shared producer proposal exists only as private review hunks and was not applied. No game, video, renderer, audio, Unity, Git writes, or P600 restart.
+* Verified isolated same-source optimized ND build SHA-256 `34d8661a565a23c1ae7e28b00b72b4c892f801202703ae2d36672a6d9d400fb2`: 31 original controls, the new installed intro+dagger task-owner fixture, 267 ordinary tests, 7 selected previous installed fixtures (caption, kiosk end, task eligibility, 3 realtime scene callbacks, previous player readiness), and feature-off example compile passed. The public executable and shared runtime remain unchanged by this phase.
+
+
+**P604 (2026-12-16, local module only):** original `7EEAB8/D9D88/D9838` active/retirement contract versus host `movie_seconds` completion. Replaced the entered ND story movie's timer with a unique decoder publication/EOF, retained matching mixer source endpoint and dual retirement, then its own task receipt. Late skip, cancel/replacement, missing media and failure stay distinct. Checked original intro and dagger task subnodes and XVAG headers; same release source on/off preserves actual picture ordinals and captions, and unaffected default RGBA/restore tests passed. Targeted binaries rerun after byte-identical local integration. No chapter, film/audio playback, media output, Unity code, staging/commit/push, or frozen P600 entry touched. Does not accept the reported visible startup or menu text.
+
+
+**P605 (2026-12-16, local module only):** original `PAGE_NEWGAME +1E4/+2DB4` Very Easy row's secondary provider `4330C8→401FFC→40C5A8/41AF5C→40082C` emits localized key `3862FCB0`. Host previously kept only the primary label. Menu row and font commands now preserve the secondary run inline, after the measured primary plus the original spacing, without adding a focus item. Original and hosted English/Japanese/Traditional Chinese positives, Normal/blank negatives and unchanged title/subtitle/P604 controls passed offline. No output device, render, game route, Unity or frozen P600 change; no stage/commit/push. No conclusion about all missing menu/HUD text or whether the intro actually plays.
+
+**P606 inline menu and registered-card follow-up; no campaign run.** The original New Game and movie-pause headings are in plain page +0x0C, not the independent +0x14 copyright/secondary lane. The host had omitted both; the active EN/JA/Traditional Chinese common catalog now provides them. Only proven menu and registered-message text uses the catalog pool's first string on miss; no-query rows, raw caption misses and other HUD/film ownership remain separate. Another original inline producer is the saved Continue subtitle (41FE48), still not implemented. Original module probe 84 rows; 271 release module tests, 7 installed regressions, feature-off compile. No render, live playback, scene, Unity or Git write. See uncharted2-ssc-module-audit-2026-12-16.md for the exact producer and limits.
+
+**P607 saved Continue/Play inline chapter, offline only.** The second text channel now follows the chosen valid typed save. Original BCAS20097 reverse graph selection matches all 494 task identities and raw localized lookup or its exact name fallback. No active-task or common-pool fallback, action or render placement change. EN, JA and Traditional Chinese module evidence, 273 regular and seven installed release checks, feature-off compile. No live menu, film playback, media, Unity or Git write.
+
+
+**P608 original loading phurba, audit only.** The asset is the real
+`boot1/coin.dds` 32-frame dagger strip. Already-implemented boot uses
+`25590/27C80`; independent ordinary preparation uses `7DF94C→C62E8`,
+`7DFE08→87C24`, `15ECB0` and `C6170→7301A0`. Original train and museum
+preparation were proven with real task nodes; no icon before the native
+five-second gate or without sufficiently black *published* settings.
+Fast completion suppresses it. Found exact host gap: early preparation
+has no corresponding task-owned blackout/quad; its pending packages,
+kiosk/black underlay and movie state are not interchangeable. Durable
+[oracle and producer/consumer boundary](uncharted2-ssc-module-audit-2026-12-16.md#p608-in-task-loading-phurba-separate-preparation-blackout-and-quad).
+No runtime patch without a matched completed setting. No gameplay,
+audio/video, renderer, Unity or Git write.
+
+
+**P609 foreground loading ownership, offline only.** The actual
+`begin` reset submission issues a new session/task preparation
+receipt; final-package and no-package startup-world submissions
+retire only that receipt. Resident/camera streaming, a foreign or
+stale task, archive completion and movies do not substitute.
+Installed train and Museum positive/negative cases and the original
+logical quad/timing oracle passed. Corrected compositor audit:
+the opaque backdrop is early *2D after 3D*, not below the main
+3D pass; it is still not the original same-generation blackout
+settings receipt. Therefore no live quad, extra black overlay,
+load hold, game, A/V, rendering, Unity or Git write. 274 regular and
+7 installed checks, plus feature-off compile; working tree only.
+
+
+**P610 real loading phurba over an accepted ordinary opaque cover,
+module-verified.** Only a current original-eligible foreground
+preparation and a naturally submitted, same-generation exact black
+matte can authorize the `C6170` atlas draw, from actual retained 2D
+order not from package count. Film, kiosk layers, fade/UI over the
+corner, old generation, no offered batch, and unknown composition block
+it. Original train/Museum data and exact host quad/UV/strength commands
+pass, fast loads still skip, no artificial black/fade, no forced wait.
+`275` ordinary plus `8` installed and feature-off pass. See the
+[P610 audit](uncharted2-ssc-module-audit-2026-12-16.md#p610-conservative-in-task-phurba-output-over-an-actually-committed-matte).
+No game/audio/video/display execution, Unity change or Git writes;
+unsupported 152 fade conditions and pixel acceptance remain separate.
+
+
+**P611 first-cliff tutorial owner lifecycle, module-verified.** Original
+Chapter 1 Move/Jump/Climb (`train-wreck-first`, not the film or Chapter 15)
+have real inline stick/Cross symbols and distinct cue conditions. The
+Jump/Climb Reset now withdraws only the source's row before re-arming;
+world retirement clears those actual Hint rows/activation, not other
+authors' cards. Native PPU ownership and actual installed SSC and text
+red/green regressions are in the
+[P611 audit](uncharted2-ssc-module-audit-2026-12-16.md#p611-first-cliff-hint-ownership-reset-and-spawner-retirement).
+276 regular, 11 installed, feature-off pass. No game, pixels, A/V, Unity
+or Git writes; exact observed screen and broader native timing not accepted.
+
+
+**P612 dedicated regional Hint ownership and actual Off, module-verified.**
+First-cliff Climb and Museum sewer Climb share a text key, not a region.
+The host now uses the authored binding; ordinary exit goes to Initial,
+while an accepted TurnOff or separately authored off-region goes to Off.
+The latter withdraws only the owned row and is not rearmed by entering
+the source again. Actual Museum overlap, native SSC sends, and cold
+same-name/other-owner regressions are covered. No new priority or duration.
+276 regular, 13 installed, feature-off pass; see
+[P612 audit](uncharted2-ssc-module-audit-2026-12-16.md#p612-native-regional-hint-initialonoff-ownership).
+No game, display/media, AP/SSC reopening, Unity or Git writes.
+
+
+**P613 Museum Hint off-task from an exact live completion record.** The
+original chapter/sub-task property pair formats to the registered
+`24F8FCF0` key; only its current record's literal 3 retires the Hint
+during the ordinary update. No inference from activity, other same-name
+records, an off-region, a sibling's completion or a prior VM. Explicit
+native TurnOn can still request On before the next task check. Both
+unchanged-source reds and fixed regressions verified. See
+[P613 audit](uncharted2-ssc-module-audit-2026-12-16.md#p613-hint-off-task-uses-the-currently-registered-completed-subnode).
+276 regular, 18 installed, feature-off pass; no game/media, frozen AP/SSC,
+Unity or Git writes. Other unproven Hint behavior preserved.
+
+
+**P614 scripted Fail versus Player death, module-verified.** Actual
+Museum timeout and train-wreck Fail natives no longer share ordinary task
+advance/completion in the supported current-checkpoint case. The same
+active manager/record gets one reason-0 restart receipt; same-resident
+stage uses the existing cold-entry path, without progression autosave.
+An actual authored `kill-player` remains a distinct Player request, not
+a manager receipt. Native exact current/old/missing receiver, duplicate,
+continue and persistent behavior, and host module red/green are in the
+[P614 audit](uncharted2-ssc-module-audit-2026-12-16.md#p614-scripted-fail-targets-the-current-checkpoint-without-completing-it).
+276 ordinary, 20 installed and feature-off checks pass. No gameplay or
+A/V; ordinary death timing, predecessor fallback, and actual disk-save
+sequencing not changed or established. No Unity or Git writes.
+
+
+**P615 original Drake death receiver and primary lifetime.** The native
+Player accepts ordinary Death in `5822D4` and notifies its already
+bound manager with `8BF1E45D`, not the separate NPC-family
+`1BD7C0→17EE2AC8`. The real receiver's Active/absent and manager
+asset flag gate was verified on original Museum/Train records; the
+retail terminal clock starts at Fail phase entry and was isolated
+at 1200 ticks default/1575 controlled extended. CrySirror's actual
+Kill admission now belongs to one Player incarnation instead of a
+locator. Old death presentation cannot kick off a restart for a new
+actor or checkpoint generation. The ordinary hosted two-second timer
+and its recovery/save behavior are **not** presented as retail
+parity; the live original Fail phase/clock still need a shared
+consumer. See the
+[P615 audit](uncharted2-ssc-module-audit-2026-12-16.md#p615-primary-player-death-has-its-own-receiver-and-report).
+276 ordinary, 23 installed and feature-off check pass. No game,
+media, Unity/Git writes, or frozen AP/SSC entry.
+
+**P616 ordinary death binding and Fail admission, module-verified.**
+BCAS20097 Museum cart and later train battle-end show the real early
+and late `FF9959E6` weak rebind and current Player-to-manager death
+gate. The Stage now publishes the manager to the actual live player
+incarnation at task entry and distinguishes the one accepted ordinary
+report from raw Kill, stale identity and independent scripted Fail.
+Original Fail stamps its independent Clock1 before phase entry; the
+1200, 1275 and 1575 thresholds were verified in controlled original
+flag states. The host's accepted ordinary recovery remains legacy;
+a live matching clock/flags, native cold ordinary retry and failure
+presentation were **not** claimed. See the
+[P616 audit](uncharted2-ssc-module-audit-2026-12-16.md#p616-live-ordinary-player-manager-binding-and-death-admission).
+No game, rendering, media, Unity/Git writes, or frozen AP/SSC entry.
+276 ordinary, 25 installed and feature-off checks pass.
+
+**P617 ordinary death self-checkpoint terminal, module-verified.**
+The actual native ordinary Fail block selects the installed Museum
+cart and train battle-end themselves and requests reason 0. The
+supported current hosted death receipt now uses the separate
+cold-reset request at the unchanged legacy presentation endpoint,
+so that retry does not call ordinary task progression or enqueue
+its synthetic autosave. A replaced actor/manager or independently
+owned task transition cannot submit it. The separate native clock,
+its pause/ref-count and retained fraction were verified offline;
+the hosted timing and complete death-state inputs remain
+**non-equivalent**, and no live presentation/level was tested.
+[P617 audit](uncharted2-ssc-module-audit-2026-12-16.md#p617-ordinary-fail-can-request-a-reason-0-self-checkpoint-without-progression).
+276 ordinary, 27 installed and feature-off checks pass.
+
+**P618 explicit script autosave, module-verified.**
+The installed ending call `tasks.bin +D6A8` uses the permission
+and active save slot of the original service, not a Player or
+task-manager. The local native now uses a separate profile-bound
+receipt. An unselected or replaced hosted profile cannot save
+through that script request, and a current, explicitly validated
+selection accepts one request. Normal transition and death-retry
+policy, save format and file path are unchanged. The original
+reason-1/reason-3 queue, mode veto and selection replacement were
+observed in isolated retail instruction slices, not actual disk
+saves. [P618 audit](uncharted2-ssc-module-audit-2026-12-16.md#p618-explicit-script-autosave-uses-a-selected-destination).
+276 ordinary, 29 installed and feature-off checks pass.
+
+**P619 ordinary progression hard gate, module-verified.**
+The real BCAS20097 task entry sets record 2 before requesting
+reason 1, and only eligible continuation rows with the correct
+authored flags and current selected profile can do so natively.
+The old host “non-boot story equals checkpoint” rule now rejects
+authored non-checkpoints and stale/same-task/retry alternatives.
+The Museum pair and the two identically named burning-tree rows
+are tested separately. The original initial profile selection is
+a distinct title state-10 service; existing legacy first-file
+authorization and normal save timing were **not** replaced or
+claimed equivalent. Explicit script autosave and reason-0 retry
+remain separate. [P619 audit](uncharted2-ssc-module-audit-2026-12-16.md#p619-ordinary-progression-only-considers-authored-eligible-checkpoints).
+No game, rendering, media, real save I/O, Unity/Git writes, or P600 entry.
+276 ordinary, 31 installed and feature-off checks pass.
+
+#### P620: Explicit New Game destination receipt (isolated module)
+
+Original menu data and isolated PPU identify the actual order:
+difficulty first, then the platform destination selector, then
+start. A successful service alone publishes the destination.
+Cancel/error warns and requires an independent “Yes” to start
+without autosaving. Option 3 changes the chapter seed, not the
+destination slot. `menu/new_game.rs::Selection` now implements
+the narrow busy/current-receipt/unsaved decision, with temporary
+in-memory profile controls and real installed menu/locales.
+The default title path is unchanged until an explicit desktop
+selector and commit provider are available. No actual user
+profiles, level, film, rendering, Unity, or Git writes.
+[P620 audit](uncharted2-ssc-module-audit-2026-12-16.md#p620-original-new-game-uses-a-distinct-explicit-destination-transaction).
+
+#### P621: Healthy pipe climb: grip motion and actor placement are separate
+
+Static-first follow-up to the reported awkward opening climb and
+later pipe departure. The prologue's hurt rail and the museum's
+ordinary fixed pipe are different assets sharing StiffVine. The
+healthy clip family was omitted from the already-verified shared
+align/AP solver. Added those three proved clips only: in one
+16 ms original sample, grip advance is 20.925 mm, not align
+alone's 18.457 mm, and body offset follows its live 1.541 m
+reference rather than retaining the entry height. The injured
+path, slide/release and script-driven transfers are unchanged.
+This is an offline module correction, not proof of the exact
+reported detachment or the complete rendered prologue.
+[P621 audit](uncharted2-ssc-module-audit-2026-12-16.md#p621-ordinary-fixed-pipe-ascent-uses-both-authored-grip-channels).
+
+#### P622: Fixed-pipe hold survives a candidate activation toggle
+
+The installed PS3 script's “disable this rail” blocks new grabs,
+not the grip already holding that object. CrySirror had immediately
+swapped that grip to a nearby rail or dropped. The verified common
+module now preserves the bound instance and follows its old parent
+until an explicit release or the authored replacement, while
+rejecting actual replacement/retirement of that instance. Prologue
+old/new rails and the separate normal museum pipe were checked
+against original functions offline with live parent transform
+controls. The precise user-reported museum detachment was not
+reproduced; the museum toggle here is a negative-control input,
+not an original museum action. No game, render, media or push.
+[P622 audit](uncharted2-ssc-module-audit-2026-12-16.md#p622-disabling-new-pipe-grabs-no-longer-removes-the-existing-hold).
+
+### P623 · First opening-train pipe handoff, offline closure
+
+The installed first break has two separate .30 s motion and pose fades,
+not an immediate grab when the old spline stops admitting candidates.
+Original functions on a 16 ms schedule dispatch mode 4 at 1.040 s
+(1.024 s still scripted); each outgoing node still contributes 4% at
+288 ms and retires by 304 ms. With real clip/path data and supplied
+moving parent frames, the native receiver writes the new active
+registration. The existing hosted P622 separation passes these module
+controls, including the case with no new candidate and the separate
+genuine release/retirement cases. No further runtime edits or gameplay
+acceptance. Details and reproducibility are in
+[the SSC module audit](uncharted2-ssc-module-audit-2026-12-16.md#p623-the-first-train-rail-handoffs-two-fades-and-receiver).

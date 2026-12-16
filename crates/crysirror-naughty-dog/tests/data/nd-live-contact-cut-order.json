@@ -1,0 +1,68 @@
+[
+  {
+    "mark": "res-waits-17",
+    "phase_order": {
+      "before_prop_publication": {
+        "raw": [
+          "1db51bb9f2edbd89",
+          "1db51bb9f2edbd89",
+          "28c31cf8df2ec325"
+        ]
+      },
+      "after_prop_publication": {
+        "raw": [
+          "b048bd3cf48bace9",
+          "b048bd3cf48bace9",
+          "28c31cf8df2ec325"
+        ]
+      },
+      "root_changed_without_publication": {
+        "raw": [
+          "b048bd3cf48bace9",
+          "b048bd3cf48bace9",
+          "28c31cf8df2ec325"
+        ]
+      },
+      "root_changed_after_publication": {
+        "raw": [
+          "f193d5b632eec5e9",
+          "f193d5b632eec5e9",
+          "28c31cf8df2ec325"
+        ]
+      }
+    }
+  },
+  {
+    "mark": "res-waits-1",
+    "phase_order": {
+      "before_prop_publication": {
+        "raw": [
+          "95404577e8ed23d4",
+          "95404577e8ed23d4",
+          "28c31cf8df2ec325"
+        ]
+      },
+      "after_prop_publication": {
+        "raw": [
+          "797a3feec12ed616",
+          "797a3feec12ed616",
+          "28c31cf8df2ec325"
+        ]
+      },
+      "root_changed_without_publication": {
+        "raw": [
+          "797a3feec12ed616",
+          "797a3feec12ed616",
+          "28c31cf8df2ec325"
+        ]
+      },
+      "root_changed_after_publication": {
+        "raw": [
+          "56de277e5f0478ca",
+          "56de277e5f0478ca",
+          "28c31cf8df2ec325"
+        ]
+      }
+    }
+  }
+]

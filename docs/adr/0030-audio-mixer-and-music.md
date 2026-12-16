@@ -126,7 +126,7 @@ gain behavior; pooled `playSfx` supplies the full stereo/occlusion path.
 
 The audio crate and the engine API tests compiled on macOS arm64. The optional
 rodio-output profile compiled without opening a device. Workspace, desktop and
-no-default compilation results are recorded separately in STATUS.md; they are
+no-default compilation results are recorded separately in [archived validation log](https://github.com/xmoezzz/CrySirror/blob/f838310b3951eebe49a072a7fe4813c2a8dcacec/STATUS.md); they are
 not inferred from the crate unit tests.
 
 ## Behavior validation

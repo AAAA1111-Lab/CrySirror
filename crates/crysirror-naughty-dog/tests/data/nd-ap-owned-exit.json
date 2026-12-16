@@ -1,0 +1,30 @@
+[
+  {
+    "mark": "res-waits-17",
+    "exit_clip": 2299235677,
+    "phase": 0.375,
+    "rate": 1.25,
+    "enter": 3609420549,
+    "ordinary": 1514194626,
+    "requests": [
+      253210273,
+      2225121586
+    ],
+    "exit_flags": 262198,
+    "ordinary_flags": 327680
+  },
+  {
+    "mark": "res-waits-1",
+    "exit_clip": 1290269305,
+    "phase": 0.8584905862808228,
+    "rate": 0.28301888704299927,
+    "enter": 3609420549,
+    "ordinary": 1514194626,
+    "requests": [
+      253210273,
+      2225121586
+    ],
+    "exit_flags": 262198,
+    "ordinary_flags": 327680
+  }
+]

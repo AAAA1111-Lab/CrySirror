@@ -1,0 +1,497 @@
+[
+  {
+    "area": "village-2-hub-2a-ingame10.pak",
+    "name": "continue-ally-start-position-57",
+    "archetype": "rescuer",
+    "at": 34232,
+    "health": 100000,
+    "authored_delay": 1.0,
+    "rate": 25.0,
+    "allocated": {
+      "base": 0,
+      "max": 100,
+      "delay": 0.0,
+      "heal": 0.0,
+      "tick": 0,
+      "tag": -1,
+      "reinit_clock": 0,
+      "effective": 0,
+      "dead": true
+    },
+    "born": {
+      "base": 100000,
+      "max": 100000,
+      "delay": 1.0,
+      "heal": 25.0,
+      "tick": 0,
+      "tag": -1,
+      "reinit_clock": 900,
+      "effective": 100000,
+      "dead": false
+    },
+    "timeline": [
+      [
+        900,
+        99950
+      ],
+      [
+        1199,
+        99950
+      ],
+      [
+        1200,
+        99950
+      ],
+      [
+        1201,
+        99950
+      ],
+      [
+        1211,
+        99950
+      ],
+      [
+        1212,
+        99951
+      ],
+      [
+        1259,
+        99954
+      ],
+      [
+        1260,
+        99955
+      ],
+      [
+        1500,
+        99975
+      ],
+      [
+        1900,
+        100000
+      ],
+      [
+        3000,
+        100000
+      ]
+    ],
+    "dead": {
+      "base": 0,
+      "max": 100000,
+      "delay": 1.0,
+      "heal": 25.0,
+      "tick": 3000,
+      "tag": -1,
+      "reinit_clock": 900,
+      "effective": 0,
+      "dead": true
+    },
+    "reborn": {
+      "base": 100000,
+      "max": 100000,
+      "delay": 1.0,
+      "heal": 25.0,
+      "tick": 0,
+      "tag": -1,
+      "reinit_clock": 33100,
+      "effective": 100000,
+      "dead": false
+    }
+  },
+  {
+    "area": "village-2-hub-2a-ingame10.pak",
+    "name": "npc-soldier-rooftops-climb-up-1",
+    "archetype": "medium-pistol-shotgun",
+    "at": 30000,
+    "health": 100,
+    "authored_delay": 0.0,
+    "rate": 0.0,
+    "allocated": {
+      "base": 0,
+      "max": 100,
+      "delay": 0.0,
+      "heal": 0.0,
+      "tick": 0,
+      "tag": -1,
+      "reinit_clock": 0,
+      "effective": 0,
+      "dead": true
+    },
+    "born": {
+      "base": 100,
+      "max": 100,
+      "delay": 1.0,
+      "heal": 0.0,
+      "tick": 0,
+      "tag": -1,
+      "reinit_clock": 900,
+      "effective": 100,
+      "dead": false
+    },
+    "timeline": [
+      [
+        900,
+        50
+      ],
+      [
+        1199,
+        50
+      ],
+      [
+        1200,
+        50
+      ],
+      [
+        1201,
+        50
+      ],
+      [
+        1211,
+        50
+      ],
+      [
+        1212,
+        50
+      ],
+      [
+        1259,
+        50
+      ],
+      [
+        1260,
+        50
+      ],
+      [
+        1500,
+        50
+      ],
+      [
+        1900,
+        50
+      ],
+      [
+        3000,
+        50
+      ]
+    ],
+    "dead": {
+      "base": 0,
+      "max": 100,
+      "delay": 1.0,
+      "heal": 0.0,
+      "tick": 3000,
+      "tag": -1,
+      "reinit_clock": 900,
+      "effective": 0,
+      "dead": true
+    },
+    "reborn": {
+      "base": 100,
+      "max": 100,
+      "delay": 1.0,
+      "heal": 0.0,
+      "tick": 0,
+      "tag": -1,
+      "reinit_clock": 33100,
+      "effective": 100,
+      "dead": false
+    }
+  },
+  {
+    "area": "village-3-a-1-ingame10.pak",
+    "name": "continue-ally-start-position-7",
+    "archetype": "rescuer",
+    "at": 34232,
+    "health": 100000,
+    "authored_delay": 1.0,
+    "rate": 25.0,
+    "allocated": {
+      "base": 0,
+      "max": 100,
+      "delay": 0.0,
+      "heal": 0.0,
+      "tick": 0,
+      "tag": -1,
+      "reinit_clock": 0,
+      "effective": 0,
+      "dead": true
+    },
+    "born": {
+      "base": 100000,
+      "max": 100000,
+      "delay": 1.0,
+      "heal": 25.0,
+      "tick": 0,
+      "tag": -1,
+      "reinit_clock": 900,
+      "effective": 100000,
+      "dead": false
+    },
+    "timeline": [
+      [
+        900,
+        99950
+      ],
+      [
+        1199,
+        99950
+      ],
+      [
+        1200,
+        99950
+      ],
+      [
+        1201,
+        99950
+      ],
+      [
+        1211,
+        99950
+      ],
+      [
+        1212,
+        99951
+      ],
+      [
+        1259,
+        99954
+      ],
+      [
+        1260,
+        99955
+      ],
+      [
+        1500,
+        99975
+      ],
+      [
+        1900,
+        100000
+      ],
+      [
+        3000,
+        100000
+      ]
+    ],
+    "dead": {
+      "base": 0,
+      "max": 100000,
+      "delay": 1.0,
+      "heal": 25.0,
+      "tick": 3000,
+      "tag": -1,
+      "reinit_clock": 900,
+      "effective": 0,
+      "dead": true
+    },
+    "reborn": {
+      "base": 100000,
+      "max": 100000,
+      "delay": 1.0,
+      "heal": 25.0,
+      "tick": 0,
+      "tag": -1,
+      "reinit_clock": 33100,
+      "effective": 100000,
+      "dead": false
+    }
+  },
+  {
+    "area": "village-3-a-1-ingame10.pak",
+    "name": "mercenary-497",
+    "archetype": "medium-pistol-auto",
+    "at": 22640,
+    "health": 100,
+    "authored_delay": 0.0,
+    "rate": 0.0,
+    "allocated": {
+      "base": 0,
+      "max": 100,
+      "delay": 0.0,
+      "heal": 0.0,
+      "tick": 0,
+      "tag": -1,
+      "reinit_clock": 0,
+      "effective": 0,
+      "dead": true
+    },
+    "born": {
+      "base": 100,
+      "max": 100,
+      "delay": 1.0,
+      "heal": 0.0,
+      "tick": 0,
+      "tag": -1,
+      "reinit_clock": 900,
+      "effective": 100,
+      "dead": false
+    },
+    "timeline": [
+      [
+        900,
+        50
+      ],
+      [
+        1199,
+        50
+      ],
+      [
+        1200,
+        50
+      ],
+      [
+        1201,
+        50
+      ],
+      [
+        1211,
+        50
+      ],
+      [
+        1212,
+        50
+      ],
+      [
+        1259,
+        50
+      ],
+      [
+        1260,
+        50
+      ],
+      [
+        1500,
+        50
+      ],
+      [
+        1900,
+        50
+      ],
+      [
+        3000,
+        50
+      ]
+    ],
+    "dead": {
+      "base": 0,
+      "max": 100,
+      "delay": 1.0,
+      "heal": 0.0,
+      "tick": 3000,
+      "tag": -1,
+      "reinit_clock": 900,
+      "effective": 0,
+      "dead": true
+    },
+    "reborn": {
+      "base": 100,
+      "max": 100,
+      "delay": 1.0,
+      "heal": 0.0,
+      "tick": 0,
+      "tag": -1,
+      "reinit_clock": 33100,
+      "effective": 100,
+      "dead": false
+    }
+  },
+  {
+    "area": "sham-vista-ingame10.pak",
+    "name": "continue-elena-sham-23",
+    "archetype": "elena-no-weapon",
+    "at": 38464,
+    "health": 100000,
+    "authored_delay": 10.0,
+    "rate": 250.0,
+    "allocated": {
+      "base": 0,
+      "max": 100,
+      "delay": 0.0,
+      "heal": 0.0,
+      "tick": 0,
+      "tag": -1,
+      "reinit_clock": 0,
+      "effective": 0,
+      "dead": true
+    },
+    "born": {
+      "base": 100000,
+      "max": 100000,
+      "delay": 1.0,
+      "heal": 250.0,
+      "tick": 0,
+      "tag": -1,
+      "reinit_clock": 900,
+      "effective": 100000,
+      "dead": false
+    },
+    "timeline": [
+      [
+        900,
+        99950
+      ],
+      [
+        1199,
+        99950
+      ],
+      [
+        1200,
+        99950
+      ],
+      [
+        1201,
+        99950
+      ],
+      [
+        1211,
+        99959
+      ],
+      [
+        1212,
+        99960
+      ],
+      [
+        1259,
+        99999
+      ],
+      [
+        1260,
+        100000
+      ],
+      [
+        1500,
+        100000
+      ],
+      [
+        1900,
+        100000
+      ],
+      [
+        3000,
+        100000
+      ]
+    ],
+    "dead": {
+      "base": 0,
+      "max": 100000,
+      "delay": 1.0,
+      "heal": 250.0,
+      "tick": 3000,
+      "tag": -1,
+      "reinit_clock": 900,
+      "effective": 0,
+      "dead": true
+    },
+    "reborn": {
+      "base": 100000,
+      "max": 100000,
+      "delay": 1.0,
+      "heal": 250.0,
+      "tick": 0,
+      "tag": -1,
+      "reinit_clock": 33100,
+      "effective": 100000,
+      "dead": false
+    }
+  }
+]

@@ -9,7 +9,7 @@ asset prefixes. They share one 3D scene and one compositor.
 - `audio.json`: first advance also plays a short self-generated WAV tone.
 
 No fixture executes RFVP HCB or Siglus bytecode. The offscreen GPU test and TS
-arena capture were executed on macOS/Metal; see STATUS.md for evidence.
+arena capture were executed on macOS/Metal; see [archived validation log](https://github.com/xmoezzz/CrySirror/blob/f838310b3951eebe49a072a7fe4813c2a8dcacec/STATUS.md) for evidence.
 
 ## Optional TypeScript arena
 

@@ -8,6 +8,7 @@ checks the decision and 16ms filter, not masks or live console timing.
 """
 import argparse
 import json
+import math
 import shutil
 from pathlib import Path
 from struct import pack, unpack
@@ -15,7 +16,7 @@ from struct import pack, unpack
 from replay_nd_message_button import run
 
 
-def probe(g, u, execute):
+def probe(g, u, execute, courtyard=None):
     ctl, frame, ref, refs, edge = 0x2340000, 0x2341000, 0x2342000, 0x2343000, 0x2344000
     actor, pad, out, rays = 0x2351000, 0x2352000, 0x2360000, 0x2390100
     blr = 0x4E800020
@@ -104,6 +105,90 @@ def probe(g, u, execute):
     g.write(force, b"\x00")
     code(0x6C5258, 0x3D200234, 0xC0291080, blr)
 
+    if courtyard:
+        # Supply installed, static C2 feature records in the current grip's
+        # +Z frame. Replace the 4FC568 broad phase only; the ELF decides
+        # eligibility, class, request, next edge and exact receiver point.
+        from audit_nd_particle_post import PAK
+
+        pak = PAK(courtyard)
+        (h,) = pak.items["FEATURE_DB_2"]
+        off, count = pak.u32(h), pak.u32(h + 4)
+        assert (h, count, off) == (0xB3368, 2547, 0x16EF0)
+        edges = []
+        for i in range(count):
+            row = unpack(">12f8x4H", pak.b[off + 64 * i: off + 64 * (i + 1)])
+            edges.append((row[:3], row[3:6], row[6:9], row[9:12], *row[12:15]))
+
+        def query(pc, *args):
+            hook = 0x4FC568
+            g.ok(f"Z0,{hook:x},4")
+            try:
+                execute(pc, *args, stop_at=hook)
+                x, y, z, radius = unpack(">4f", g.read(reg(3), 16))
+                assert max(abs(x), abs(y), abs(z), abs(radius - 1.1)) < 1e-5
+                found = 0
+                for i, (a, b, up, normal, prev, nxt, flags) in enumerate(edges):
+                    if not flags & 4:
+                        continue
+                    p, q = local(a, True), local(b, True)
+                    v = [b - a for a, b in zip(p, q)]
+                    w = -sum(a * b for a, b in zip(p, v)) / max(1e-8, sum(j * j for j in v))
+                    point = [a + min(1., max(0., w)) * b for a, b in zip(p, v)]
+                    if math.hypot(*point) > radius:
+                        continue
+                    ptr = edge + 64 * i
+                    g.write(ptr, pack(">12f8x4H", *p, *q, *local(up), *local(normal),
+                                      prev, nxt, flags, i))
+                    g.write(refs + found * 24, pack(">3I3f", ptr, 0, 0, *point))
+                    found += 1
+                assert 0 < found < 128
+                code(reg(4), found, 512, refs)
+                g.ok(f"P40={reg(67):016x}")
+                g.cmd("c")
+                assert reg(64) == 0x2000100
+            finally:
+                g.ok(f"z0,{hook:x},4")
+
+        transfer = 0x23A0000
+        g.word(actor + 6656, ctl)
+        g.word(transfer + 4, actor)
+        g.write(actor + 7816, pack(">f", 1.))
+        g.write(actor + 7844, pack(">3f", 0, 0, 1))
+        g.write(frame + 256, bytes(256))
+        ident = u(u(0xE105B8) - 32764)
+        at = 2272
+        anchor = edges[at][0]
+        trace = []
+        for _ in range(12):
+            nx, _, nz = edges[at][3]
+            n = math.hypot(nx, nz)
+
+            def local(v, point=False):
+                x, y, z = [a - b for a, b in zip(v, anchor)] if point else v
+                return ((-nz * x + nx * z) / n, y, (-nx * x - nz * z) / n)
+
+            g.write(ident, pack(">3I", edge + at * 64, 0, 0))
+            g.write(out, bytes(128))
+            query(0x5AD9B0, ctl, 1)
+            query(0x5AD4B4, out, ctl, pad, 0)
+            query(0x5AB238, transfer)
+            ok = reg(3) & 255
+            receiver = (u(transfer + 96) - edge) // 64
+            x, y, z = unpack(">3f", g.read(transfer + 64, 12))
+            anchor = (anchor[0] + (-nz * x - nx * z) / n, anchor[1] + y,
+                      anchor[2] + (nx * x - nz * z) / n)
+            a, b = edges[receiver][:2]
+            s = sum((p - i) * (j - i) for p, i, j in zip(anchor, a, b)) / math.dist(a, b)
+            trace.append([at, u(ctl + 520), u(out), ok, receiver, s])
+            if not ok:
+                break
+            at = receiver
+        assert [r[:4] for r in trace] == [
+            [k, 5, 2, 1] for k in (2272, 2274, 2291, 2277, 2279, 2281, 2283, 2289, 2285)
+        ] + [[2287, 4, 3, 0]]
+        return {"5AD9B0_5AD4B4_5AB238": trace}
+
     rows = []
     for count, hit, expected in [(2, 0, (0, 2, 0)), (2, None, (1, 4, 3)),
                                  (1, None, (1, 1, 0))]:
@@ -150,7 +235,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("elf", type=Path)
     parser.add_argument("--qemu", default=shutil.which("qemu-system-ppc64"))
+    parser.add_argument("--courtyard", type=Path, help="local museum-courtyard-2-ingame10.pak; aligned input, free space")
     args = parser.parse_args()
     if not args.qemu:
         parser.error("qemu-system-ppc64 required")
-    print(json.dumps(run(args.elf, args.qemu, probe), indent=2))
+    print(json.dumps(run(args.elf, args.qemu, lambda *env: probe(*env, args.courtyard)), indent=2))

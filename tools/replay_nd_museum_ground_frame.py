@@ -17,6 +17,11 @@ museum-lower-balcony-gate-contact.json. Nearer actors #4 and #5 are gone.
 The secondary actor is a distant placeholder; no #6 interaction is asserted.
 The neutral stick was released on the press, but the previous run is active.
 For its independent motion clock see replay_nd_museum_entry_motion.py --running.
+
+--stairs selects the 137.728 s #6 sample from museum-lower-balcony-gate-stairs.json.
+Again the primary hit and a distant secondary are supplied. Static sphere casts:
+three clear world probes, paired ledge probes both hit triangles 10020/10044.
+This is a conditional check, not a reproduction of actor broadphase or RNG.
 """
 import argparse
 import struct
@@ -40,6 +45,11 @@ RUN_YAW = -1.8908171653747559
 NINE = (-120.80590057373047, 10.570390701293945, 61.27778244018555)
 NINE_YAW = 1.236158013343811
 MOVE_SECONDS = 0.011443674564361572
+STAIR_RUNNER = (-130.84078979492188, 6.5, 55.284427642822266)
+STAIR_YAW = -0.486008882522583
+SIX = (-131.3852081298828, 6.610969543457031, 56.34087371826172)
+SIX_YAW = 2.6657564640045166
+STAIR_SECONDS = 0.5738118886947632
 
 
 def module(g, path, base):
@@ -167,9 +177,14 @@ def witness(g, u, go, d, primary, profile, difficulty, invert):
         g.write(tr + 16, pack(">8f", 0, 0, 0, 1, 0, 0, 0, 1))
         g.write(tr + 48, pack(">8f", *pos, 1, 0, math.sin(yaw / 2), 0, math.cos(yaw / 2)))
 
-    running = primary == "guard9"
+    stairs = primary == "guard6"
+    running = primary == "guard9" or stairs
     pp, np, ph, nh = (
-        (RUNNER, NINE, RUN_YAW, NINE_YAW) if running else (HERO, FIVE, YAW, 1.6967577934265137)
+        (STAIR_RUNNER, SIX, STAIR_YAW, SIX_YAW)
+        if stairs
+        else (RUNNER, NINE, RUN_YAW, NINE_YAW)
+        if running
+        else (HERO, FIVE, YAW, 1.6967577934265137)
     )
     g.word(0xEB8CD0, 0x2D60000)
     g.word(0xEB8CDC, 1)
@@ -261,7 +276,7 @@ def witness(g, u, go, d, primary, profile, difficulty, invert):
     four, four_cell, four_focus = 0x2E00000, 0x2E04000, 0x2E05000
     for offset in range(0, 0x2800, 0x200):
         g.write(four + offset, g.read(other + offset, 0x200))
-    coord = (-131.73, 7.58, 61.49) if running else FOUR
+    coord = (-127.93, 6.96, 74.72) if stairs else (-131.73, 7.58, 61.49) if running else FOUR
     pose(four + 144, coord, 3.088886022567749)
     g.word(four + 48, four_cell)
     g.word(four + 56, 21)
@@ -317,9 +332,13 @@ def witness(g, u, go, d, primary, profile, difficulty, invert):
                 g.write(scratch, pack(">f", -1.0 if which == "miss" else 0.2))
                 g.word(
                     gid + 0x34,
-                    {"miss": 0, "guard5": five_cell, "guard9": five_cell, "guard4": four_cell}[
-                        which
-                    ],
+                    {
+                        "miss": 0,
+                        "guard5": five_cell,
+                        "guard9": five_cell,
+                        "guard6": five_cell,
+                        "guard4": four_cell,
+                    }[which],
                 )
                 g.ok(f"P3={scratch:016x}")
                 g.ok(f"P40={scratch+16:016x}")
@@ -334,7 +353,7 @@ def witness(g, u, go, d, primary, profile, difficulty, invert):
                 frame = struct.unpack(">8f", g.read(chosen + 272, 32))
                 report.update(
                     descriptor=hex(chosen),
-                    victim=(9 if running else 5) if cell == five_cell else 4,
+                    victim=(6 if stairs else 9 if running else 5) if cell == five_cell else 4,
                     world_position=frame[:3],
                     world_rotation=frame[4:],
                 )
@@ -389,9 +408,12 @@ def witness(g, u, go, d, primary, profile, difficulty, invert):
                 # overlapping 13596/13597/18667. All three world casts clear.
                 target = coord if primary == "guard4" else np
                 assert max(abs(rows[0][d] - target[d] - int(d == 1)) for d in range(3)) < 1e-5
-                hits = {FIVE: (-1.0, 0.363959), FOUR: (0.659372, -1.0), NINE: (0.680073, 0.0)}[
-                    target
-                ]
+                hits = {
+                    FIVE: (-1.0, 0.363959),
+                    FOUR: (0.659372, -1.0),
+                    NINE: (0.680073, 0.0),
+                    SIX: (0.707113, 0.0),
+                }[target]
                 for j, hit in enumerate(hits):
                     g.write(ptr + 144 * j + 132, pack(">f", hit))
                 report["ledge_sweeps"] = [rows, hits]
@@ -408,7 +430,9 @@ def witness(g, u, go, d, primary, profile, difficulty, invert):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--running", action="store_true")
+    group = p.add_mutually_exclusive_group()
+    group.add_argument("--running", action="store_true")
+    group.add_argument("--stairs", action="store_true")
     p.add_argument("elf", type=Path)
     p.add_argument("assets", type=Path)
     p.add_argument("--qemu", default=shutil.which("qemu-system-ppc64"))
@@ -417,7 +441,9 @@ def main():
         p.error("qemu-system-ppc64 required")
     results = []
     for row in (
-        [("guard9", None, 2, False)]
+        [("guard6", None, 2, False)]
+        if args.stairs
+        else [("guard9", None, 2, False)]
         if args.running
         else [
             ("guard5", None, 2, False),

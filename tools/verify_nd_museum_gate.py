@@ -48,7 +48,7 @@ def original(path, which):
     return {r: table[r, True] for r in expect}
 
 
-def stage(events, native):
+def stage(events, native, end_task=GATE):
     t = 0.0
     order = [
         "task change to menu",
@@ -66,7 +66,7 @@ def stage(events, native):
     for prefix in order:
         t = after(events, t, prefix)
         times.append(t)
-    require(native["task"] == GATE, "different end task")
+    require(native["task"] == end_task, "different end task")
     require(
         not native["missing_natives"]
         and not native["script_errors"]

@@ -15,7 +15,7 @@ use glam::{Mat4, Vec3};
 use std::collections::HashMap;
 
 mod stationary;
-pub(crate) use stationary::PropCollision;
+pub(crate) use stationary::{ObjectNavBounds, PropCollision};
 
 // Move has its own triangle solver even when no rigid prop is
 // registered. Keep the general camera/head/interaction queries separate.
@@ -39,6 +39,7 @@ pub struct Ground {
     /// The PAT word of each solid triangle (0, `void`, for render
     /// triangles).
     solid_pat: Vec<u32>,
+    solid_support_material: Vec<collision::BackgroundSupportWord>,
     pub(crate) has_snow_receiver: bool,
     nodes: Vec<Node>,
     /// Level climb edges (world space).
@@ -66,6 +67,19 @@ pub struct RayHit {
     pub t: f32,
     pub pat: u32,
     pub normal: [f32; 3],
+}
+
+/// Geometry for the freshly queued NPC support ray. This is not the
+/// previous native sensor-slot result consumed by 1B9418.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct NpcSupportRay {
+    pub from: Vec3,
+    pub to: Vec3,
+    pub hit: Option<(Option<u32>, RayHit)>,
+    /// The static palette has a built ray hierarchy. Even then, a local
+    /// miss is not proof that all of the original physics scene is loaded.
+    pub static_prepared: bool,
+    pub native_ordinary_tag: Option<u16>,
 }
 
 /// A movable set of triangles (an entity's meshes).
@@ -96,6 +110,7 @@ struct Body {
 /// Ranges from a single native hkpRigidBody and its own feature database.
 struct CollisionGroup {
     hulls: std::sync::Arc<[stationary::Hull]>,
+    nav_box: Option<collision::NavConvexBox>,
     attachments:Vec<crate::prop_motion::Attachment>,
     driven:Option<crate::prop_motion::DrivenJoint>,
     mass:Option<crate::prop_motion::MassFrame>, motion:crate::prop_motion::Motion,
@@ -194,7 +209,7 @@ impl Ground {
                             let p = m.placed_poses.vector(m.placed_poses.id(i), f, usize::from(v), f.positions[usize::from(v)], false);
                             std::array::from_fn(|c| p[0] * t[c] + p[1] * t[4 + c] + p[2] * t[8 + c] + t[12 + c])
                         });
-                        self.add_triangle(p, true, 0);
+                        self.add_triangle(p, true, 0, Default::default());
                     }
                 }
             }
@@ -204,14 +219,24 @@ impl Ground {
     /// Add native collision triangles (level space). `PassThru` and water
     /// surfaces do not block; `NoStand` ones block but cannot be stood on.
     pub fn add_collision(&mut self, triangles: &[Triangle]) {
-        for t in triangles {
+        self.add_observed_collision(triangles, &[]);
+    }
+
+    /// Only the installed BG decoder supplies source words. The legacy
+    /// geometry-only path and graphics fallbacks cannot make them.
+    pub(crate) fn add_observed_collision(&mut self, triangles: &[Triangle],
+        source: &[collision::BackgroundSupportWord],
+    ) {
+        let provenance = (source.len() == triangles.len()).then_some(source).unwrap_or(&[]);
+        for (i, t) in triangles.iter().enumerate() {
             if self.tris.len() >= MAX_TRIANGLES {
                 return;
             }
             if t.pat & (collision::PAT_PASS_THRU | collision::PAT_WATER) != 0 {
                 continue;
             }
-            self.add_triangle(t.vertices.map(|v| v.to_array()), t.pat & collision::PAT_NO_STAND == 0, t.pat);
+            self.add_triangle(t.vertices.map(|v| v.to_array()), t.pat & collision::PAT_NO_STAND == 0, t.pat,
+                provenance.get(i).copied().unwrap_or_default());
         }
     }
 
@@ -234,8 +259,10 @@ impl Ground {
     }
 
 
-    fn add_triangle(&mut self, p: [[f32; 3]; 3], stand: bool, pat: u32) {
-        self.add_solid(p, pat);
+    fn add_triangle(&mut self, p: [[f32; 3]; 3], stand: bool, pat: u32,
+        source: collision::BackgroundSupportWord,
+    ) {
+        self.add_solid_with_source(p, pat, source);
         if !stand || !walkable(&p) {
             return;
         }
@@ -253,10 +280,16 @@ impl Ground {
         }
     }
 
+    #[cfg(test)]
     fn add_solid(&mut self, p: [[f32; 3]; 3], pat: u32) {
+        self.add_solid_with_source(p, pat, Default::default());
+    }
+
+    fn add_solid_with_source(&mut self, p: [[f32; 3]; 3], pat: u32, material: collision::BackgroundSupportWord) {
         if self.solid.len() < MAX_SOLID {
             self.solid.push(p);
             self.solid_pat.push(pat);
+            self.solid_support_material.push(material);
             self.has_snow_receiver |= pat & collision::PAT_SNOW != 0;
             self.nodes.clear();
         }
@@ -282,7 +315,7 @@ impl Ground {
             }
         }
         let (stand, pat) = (vec![true; local.len()], vec![0; local.len()]);
-        let groups = vec![CollisionGroup { hulls:Default::default(), attachments:vec![],driven:None,solved:None,mass:None,motion:Default::default(),motion_type:None, bound_world:Mat4::IDENTITY, joint: None, triangles: 0..local.len(), edges: 0..0, skin: Mat4::IDENTITY }];
+        let groups = vec![CollisionGroup { hulls:Default::default(), nav_box:None, attachments:vec![],driven:None,solved:None,mass:None,motion:Default::default(),motion_type:None, bound_world:Mat4::IDENTITY, joint: None, triangles: 0..local.len(), edges: 0..0, skin: Mat4::IDENTITY }];
         let mut body = Body { parenting_joint:None, freeze_nonphysical:false, local, world: Vec::new(), stand, pat, groups, edges_local: Vec::new(), edges: Vec::new(), edge_query: Vec::new(), lo: [0.; 3], hi: [0.; 3], enabled, features: true, character_collision: true, transform: [0.; 16] };
         body.place(world);
         self.bodies.insert(id, body);
@@ -314,7 +347,7 @@ impl Ground {
                 pat.push(t.pat);
             }
             collision::append_edges(&mut edges_local, edges);
-            groups.push(CollisionGroup { hulls:Default::default(), attachments:vec![],driven:None,solved:None,mass, motion:Default::default(),bound_world:Mat4::IDENTITY, motion_type, joint, triangles: start..local.len(), edges: edge_start..edges_local.len(), skin: Mat4::IDENTITY });
+            groups.push(CollisionGroup { hulls:Default::default(), nav_box:None, attachments:vec![],driven:None,solved:None,mass, motion:Default::default(),bound_world:Mat4::IDENTITY, motion_type, joint, triangles: start..local.len(), edges: edge_start..edges_local.len(), skin: Mat4::IDENTITY });
         }
         let mut body = Body { parenting_joint:None, freeze_nonphysical:false, local, world: Vec::new(), stand, pat, groups, edges_local, edges: Vec::new(), edge_query: Vec::new(), lo: [0.; 3], hi: [0.; 3], enabled, features: true, character_collision: true, transform: [0.; 16] };
         body.place(world);
@@ -572,6 +605,7 @@ impl Ground {
         }
         self.solid = items.iter().map(|(i, _)| self.solid[*i as usize]).collect();
         self.solid_pat = items.iter().map(|(i, _)| self.solid_pat[*i as usize]).collect();
+        self.solid_support_material = items.iter().map(|(i, _)| self.solid_support_material[*i as usize]).collect();
         self.nodes = nodes;
     }
 
@@ -597,6 +631,25 @@ impl Ground {
     /// static level (no live rigid owner). Only the latter unregisters it.
     pub(crate) fn character_ray_owned(&self, from: [f32; 3], to: [f32; 3]) -> Option<(Option<u32>, RayHit)> {
         self.raycast_filtered(from, to, true)
+    }
+
+    /// Static triangles only append between Ground lifetimes. An append
+    /// invalidates its BVH and a complete Ground teardown clears the batch.
+    pub(crate) fn prepared_npc_support_palette(&self) -> Option<usize> {
+        (!self.nodes.is_empty()).then_some(self.solid.len())
+    }
+
+    /// BCAS20097 1B9514–1B957C: sample from root + 0.75 m to
+    /// root - 1 m on the *reference space* up axis. Collect current
+    /// geometry; do not convert an unavailable collision query or an
+    /// ownerless static hit into a cleared Actor+464 support tag.
+    pub(crate) fn npc_support_ray(&self, root: Vec3, space_up: Vec3) -> NpcSupportRay {
+        let from = root + 0.75 * space_up;
+        let to = root - space_up;
+        let result = self.raycast_with_background(from.to_array(), to.to_array(), true, true);
+        NpcSupportRay { from, to, hit: result.map(|(owner, hit, _)| (owner, hit)),
+            static_prepared: !self.nodes.is_empty(),
+            native_ordinary_tag: result.and_then(|(_, _, native)| native) }
     }
 
     pub(crate) fn character_ray(&self, from: [f32; 3], to: [f32; 3]) -> Option<RayHit> {
@@ -745,6 +798,15 @@ impl Ground {
     }
 
     fn raycast_filtered(&self, from: [f32; 3], to: [f32; 3], character: bool) -> Option<(Option<u32>,RayHit)> {
+        self.raycast_with_background(from, to, character, false).map(|(owner, hit, _)| (owner, hit))
+    }
+
+    fn raycast_with_background(&self, from: [f32; 3], to: [f32; 3], character: bool, background: bool)
+        -> Option<(Option<u32>, RayHit, Option<u16>)>
+    {
+        // Used only to withhold evidence at numerical/coincident ties,
+        // never to widen the original ray or modify the chosen geometry.
+        const UNRESOLVED_TIE: f32 = 8. * f32::EPSILON;
         let d = sub(to, from);
         let mut nearest: Option<(f32, [[f32; 3]; 3], u32, Option<u32>)> = None;
         for (&owner,b) in self.bodies.iter().filter(|(_,b)| b.enabled && (!character || b.character_collision)) {
@@ -766,24 +828,59 @@ impl Ground {
                 }
             }
         }
-        if let Some(fixed) = self.raycast_static(from, to) {
-            if nearest.is_none_or(|n| fixed.0 <= n.0) {
-                nearest = Some((fixed.0,fixed.1,fixed.2,None));
+        let mut static_tag = None;
+        if let Some((t, index, ambiguous)) = self.raycast_static(
+            from, to, if background { UNRESOLVED_TIE } else { 0. }, false
+        ) {
+            if nearest.is_none_or(|n| t <= n.0) {
+                if background && nearest.is_none_or(|n| n.0 - t > UNRESOLVED_TIE) {
+                    static_tag = self.ordinary_background_support(
+                        from, to, t, index, ambiguous, UNRESOLVED_TIE,
+                    );
+                }
+                nearest = Some((t,self.solid[index],self.solid_pat[index],None));
             }
         }
         let (t, [a, b, c], pat, owner) = nearest?;
         let n = Vec3::from_array(sub(b, a)).cross(Vec3::from_array(sub(c, a))).normalize_or_zero();
         let n = if n.dot(Vec3::from_array(d)) > 0. { -n } else { n };
-        Some((owner,RayHit { t, pat, normal: n.to_array() }))
+        Some((owner, RayHit { t, pat, normal: n.to_array() }, static_tag))
     }
 
-    fn raycast_static(&self, from: [f32; 3], to: [f32; 3]) -> Option<(f32, [[f32; 3]; 3], u32)> {
+    fn ordinary_background_support(
+        &self, from: [f32; 3], to: [f32; 3], t: f32, index: usize,
+        ambiguous: bool, tie: f32,
+    ) -> Option<u16> {
+        let source = self.solid_support_material[index];
+        if !ambiguous {
+            return source.ordinary_static_tag();
+        }
+        // Do not reorder general collision or choose between two admitted
+        // faces: the stock one-slot WWS collector keeps its first on exact
+        // ties. Only resolve the verified overlay case: authored group 14
+        // is rejected by the real bound query and the remaining group 1
+        // hit is unique and exactly the same triangle. A missing source,
+        // dynamic owner or a different / merely close surface stays unknown.
+        if !(source.excluded_snow_for_ordinary_support() || source.ordinary_static_tag().is_some()) {
+            return None;
+        }
+        let (other_t, other, other_tie) = self.raycast_static(from, to, tie, true)?;
+        if other_tie || other_t != t || self.solid[other] != self.solid[index] {
+            return None;
+        }
+        self.solid_support_material[other].ordinary_static_tag()
+    }
+
+    fn raycast_static(
+        &self, from: [f32; 3], to: [f32; 3], tie: f32, reject_stock_snow: bool,
+    ) -> Option<(f32, usize, bool)> {
         if self.nodes.is_empty() {
             return None;
         }
         let d = sub(to, from);
         let inv: [f32; 3] = std::array::from_fn(|k| 1. / d[k]);
         let mut best = 1f32;
+        let mut second = f32::INFINITY;
         let mut hit = None;
         let mut stack = vec![0u32];
         while let Some(n) = stack.pop() {
@@ -803,16 +900,22 @@ impl Ground {
                 continue;
             }
             let range = node.start as usize..(node.start + node.count) as usize;
-            for (t, pat) in self.solid[range.clone()].iter().zip(&self.solid_pat[range]) {
-                if let Some(h) = ray_triangle(from, d, *t) {
+            for index in range {
+                if reject_stock_snow && self.solid_support_material[index].excluded_snow_for_ordinary_support() {
+                    continue;
+                }
+                if let Some(h) = ray_triangle(from, d, self.solid[index]) {
                     if h <= best {
+                        if hit.is_some() { second = best; }
                         best = h;
-                        hit = Some((h, *t, *pat));
+                        hit = Some(index);
+                    } else if h <= 1. && tie > 0. {
+                        second = second.min(h);
                     }
                 }
             }
         }
-        hit
+        hit.map(|index| (best, index, tie > 0. && second - best <= tie))
     }
 
     /// Space available to an upright player above a prospective floor. A

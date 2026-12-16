@@ -114,6 +114,8 @@ pub struct RenderSettings {
     pub sky_fog:[f32;9],
     pub tonemap: Tonemap,
     pub post_tint: PostTint,
+    /// Retail BrightPass bank source, for the exact unblended menu region only.
+    pub title_glow: Option<crate::title_glow::Author>,
     /// Authored fraction of scene luminance mixed in before per-channel levels (native +0x598).
     pub post_desaturation: f32,
     pub dof: crysirror_scene::view::DepthOfField,
@@ -194,6 +196,7 @@ pub fn read(dc: &Dc, name: u32) -> Result<Option<RenderSettings>> {
             noise_near_range: [f(0x200)?,f(0x204)?,f(0x208)?],
             noise_near_speed: [f(0x20c)?,f(0x210)?,f(0x214)?],
         },
+        title_glow: crate::title_glow::read_record(m, at, name)?,
         post_desaturation: f(0x598)?,
         post_tint: {
             let rgb = |o| -> Result<[f32;3]> { Ok([f(o)?, f(o+4)?, f(o+8)?]) };
@@ -277,6 +280,9 @@ impl RenderSettings {
             snow_rim_irgb: std::array::from_fn(|i|m(self.snow_rim_irgb[i],other.snow_rim_irgb[i])),
             snow_scatter_irgb: std::array::from_fn(|i|m(self.snow_scatter_irgb[i],other.snow_scatter_irgb[i])),
             snow_angles: std::array::from_fn(|i|m(self.snow_angles[i],other.snow_angles[i])),
+            // We know the ordinary fixed title owner; do not imply coverage
+            // of arbitrary scripted interpolation of the nine parameters.
+            title_glow: if t <= 0. { self.title_glow } else if t >= 1. { other.title_glow } else { None },
             post_desaturation: self.post_desaturation+(other.post_desaturation-self.post_desaturation)*t,
             post_tint: PostTint { fields: std::array::from_fn(|i|
                 mix3(self.post_tint.fields[i],other.post_tint.fields[i],t)) },

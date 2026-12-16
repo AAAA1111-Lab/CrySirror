@@ -1,6 +1,6 @@
 # ADR 0072: worker-prepared media PCM and bounded decoder lifetimes
 
-Date: 2026-10-27. Status: implemented bounded profile; validation in STATUS.md.
+Date: 2026-10-27. Status: implemented bounded profile; validation in [archived validation log](https://github.com/xmoezzz/CrySirror/blob/f838310b3951eebe49a072a7fe4813c2a8dcacec/STATUS.md).
 Follows ADR 0050 and 0069–0071.
 
 ## Follow-up implementation (updated 2026-11-03)

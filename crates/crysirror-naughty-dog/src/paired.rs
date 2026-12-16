@@ -113,8 +113,23 @@ impl FrontReferences {
         -> anyhow::Result<Option<Self>>
     {
         let mut refs = Self::default();
-        for candidate in link.pool.iter().chain(link.finish.iter().flat_map(|last| &last.pool)) {
-            let row = candidate.strike;
+        // Each stage's links select overlapping subsets of the same
+        // next-stage rows. Bind a shared pair once, but reject duplicates
+        // within a pool and conflicting receiver IDs across pools.
+        let mut seen = std::collections::HashMap::new();
+        for (pool, group) in link.syncs.iter().chain(&link.finishes).enumerate() {
+            for item in &group.pool {
+                let row = item.strike;
+                if let Some((previous, npc)) = seen.insert(row.hero, (pool, row.npc))
+                    && (previous == pool || npc != row.npc
+                        || (previous < link.syncs.len()) != (pool < link.syncs.len()))
+                {
+                    return Ok(None);
+                }
+            }
+        }
+        for (hero_id, (_, npc_id)) in seen {
+            let row = crate::combo::Strike { hero: hero_id, npc: npc_id };
             let mut z = None;
             let mut receiver = false;
             for (name, at) in crate::anim::items(pack) {

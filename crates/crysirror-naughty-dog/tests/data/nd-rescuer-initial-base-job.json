@@ -1,0 +1,16 @@
+{
+  "res-waits-1": {
+    "clip": "res-gunout-poses-idle",
+    "motion": 1.0,
+    "phase": 0.0,
+    "rate": 0.15306122601032257,
+    "state": 2665234927
+  },
+  "res-waits-17": {
+    "clip": "idle",
+    "motion": 1.0,
+    "phase": 0.0,
+    "rate": 0.10869565606117249,
+    "state": 402965103
+  }
+}

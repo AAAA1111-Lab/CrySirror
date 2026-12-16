@@ -116,4 +116,4 @@ Independent shared cursor cases, public engine/JS API cases, authored original
 Scene.pck cases and existing native audio/PCMCH/save regressions are kept separate
 from compilation checks. They inspect actual shared scheduler identities and PCM,
 including resource-capacity backpressure with elapsed host time and snapshot
-replay. Actual commands/counts/failures are recorded in STATUS.md.
+replay. Actual commands/counts/failures are recorded in [archived validation log](https://github.com/xmoezzz/CrySirror/blob/f838310b3951eebe49a072a7fe4813c2a8dcacec/STATUS.md).

@@ -21,6 +21,7 @@ mod journal;
 pub mod combo;
 mod paired;
 pub mod dc;
+pub mod cutscene;
 pub mod follow;
 pub mod game;
 pub mod ground;
@@ -43,6 +44,8 @@ pub mod player;
 pub mod probes;
 pub mod region;
 pub mod render_settings;
+pub mod title_glow;
+
 pub mod rsx;
 pub mod save;
 pub mod scene;
@@ -134,7 +137,10 @@ pub fn levels(text: &str) -> Result<BTreeMap<String, Level>> {
 
 /// Big-endian ID → UTF-8 string dictionary in text1.psarc. Offsets are
 /// relative to the first string byte following the sorted eight-byte records.
-pub struct Strings<'a>(Vec<(u32, &'a str)>);
+pub struct Strings<'a> {
+    entries: Vec<(u32, &'a str)>,
+    first: &'a str,
+}
 
 impl<'a> Strings<'a> {
     pub fn parse(bytes: &'a [u8]) -> Result<Self> {
@@ -175,16 +181,26 @@ impl<'a> Strings<'a> {
             };
             entries.push((key, text));
         }
-        Ok(Self(entries))
+        let first = pool.split_once('\0').context("unterminated ND pool head")?.0;
+        Ok(Self {
+            entries,
+            first,
+        })
     }
     pub fn entries(&self) -> &[(u32, &'a str)] {
-        &self.0
+        &self.entries
     }
     pub fn get(&self, id: u32) -> Option<&'a str> {
-        self.0
+        self.entries
             .binary_search_by_key(&id, |entry| entry.0)
             .ok()
-            .map(|i| self.0[i].1)
+            .map(|i| self.entries[i].1)
+    }
+
+    /// Common catalog accessor 92949C. Callers decide whether a key
+    /// should query at all; the raw accessor 9293B0 has no pool fallback.
+    pub(crate) fn ui_string(&self, id: u32) -> &'a str {
+        self.get(id).unwrap_or(self.first)
     }
 }
 

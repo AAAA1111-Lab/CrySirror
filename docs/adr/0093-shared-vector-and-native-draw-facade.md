@@ -52,7 +52,7 @@ No second pixel layer or private native image buffer is introduced.
 ## Validation boundary
 
 Implementation is recorded above. Compilation and the three shared geometry/
-pixel tests plus three native bridge tests are recorded separately in STATUS.md
+pixel tests plus three native bridge tests are recorded separately in [archived validation log](https://github.com/xmoezzz/CrySirror/blob/f838310b3951eebe49a072a7fe4813c2a8dcacec/STATUS.md)
 with the unified release results. Tests that have merely been authored are not
 counted as passing. No GPU, fonts, native DLL or game data is needed for these
 fixtures. This phase leaves the shared image-worker API and ADR 0090 publication

@@ -1,7 +1,7 @@
 # 0051: Hardware ray queries with capability-based backend selection
 
 Date: 2026-10-26. Status: accepted; implementation, compilation and physical
-hardware behavior must be recorded separately in STATUS.md. This decision
+hardware behavior must be recorded separately in [archived validation log](https://github.com/xmoezzz/CrySirror/blob/f838310b3951eebe49a072a7fe4813c2a8dcacec/STATUS.md). This decision
 introduces an initial hardware ray-query path, not a completed path tracer or
 blanket compatibility with every PBR material/geometry variant.
 

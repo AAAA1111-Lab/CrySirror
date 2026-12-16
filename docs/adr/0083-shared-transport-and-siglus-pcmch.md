@@ -2,7 +2,7 @@
 
 Date: 2026-10-27
 
-Status: bounded implementation; actual validation is recorded in STATUS.md.
+Status: bounded implementation; actual validation is recorded in [archived validation log](https://github.com/xmoezzz/CrySirror/blob/f838310b3951eebe49a072a7fe4813c2a8dcacec/STATUS.md).
 
 ## Context and source
 
@@ -134,7 +134,7 @@ short-source stop completion, scope and worker publication. Authored original
 Scene.pck cases test resource admission, slot independence, named sources, waits,
 error boundaries, PCM output and both save paths. The standalone transport_timeline
 example exports a sample-asserted WAVE without any VM or device. No game/font or
-proprietary SDK files are included. See STATUS.md for measured results.
+proprietary SDK files are included. See [archived validation log](https://github.com/xmoezzz/CrySirror/blob/f838310b3951eebe49a072a7fe4813c2a8dcacec/STATUS.md) for measured results.
 
 PCMEVENT, native discovery/append directories, full routing/MWND/character voice
 semantics and whole Siglus games remain open. This does not establish acoustic

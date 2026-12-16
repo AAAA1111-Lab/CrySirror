@@ -1,0 +1,270 @@
+[
+  {
+    "zone": "village-2-hub-2a-ingame10.pak",
+    "actors": [
+      "continue-ally-start-position-57",
+      "continue-ally-start-position-126"
+    ],
+    "kinds": [
+      1,
+      4,
+      2
+    ],
+    "own_empty": "64106cabe63459e57d9d0f1885df74453978c80199acdb0666d8052e80f701b2",
+    "own_live": "64106cabe63459e57d9d0f1885df74453978c80199acdb0666d8052e80f701b2",
+    "peer_live": "ad7569537035752adefd505010b51d834f0f7bd754de85af205d347d1ec04479",
+    "peer_removed": "64106cabe63459e57d9d0f1885df74453978c80199acdb0666d8052e80f701b2",
+    "peer_reused": "ad7569537035752adefd505010b51d834f0f7bd754de85af205d347d1ec04479",
+    "mark": "res-waits-17",
+    "controls": {
+      "owner-empty": {
+        "owner": 500,
+        "table_present": true,
+        "received_plan": 2,
+        "local_count": 2,
+        "planes": [
+          "4349eb18efaef9fbc12ae4ae23affa1bc1b7467555e4744dd526eb1bf2bd970f",
+          "d5591dd731912ec3df55d3060259fccb3fdf042de9d0b31a550b302d5ea9239b",
+          "e5a00aa9991ac8a5ee3109844d84a55583bd20572ad3ffcd42792f3c36b183ad",
+          "e5a00aa9991ac8a5ee3109844d84a55583bd20572ad3ffcd42792f3c36b183ad"
+        ]
+      },
+      "only-self": {
+        "owner": 500,
+        "table_present": true,
+        "received_plan": 2,
+        "local_count": 2,
+        "planes": [
+          "4349eb18efaef9fbc12ae4ae23affa1bc1b7467555e4744dd526eb1bf2bd970f",
+          "d5591dd731912ec3df55d3060259fccb3fdf042de9d0b31a550b302d5ea9239b",
+          "e5a00aa9991ac8a5ee3109844d84a55583bd20572ad3ffcd42792f3c36b183ad",
+          "e5a00aa9991ac8a5ee3109844d84a55583bd20572ad3ffcd42792f3c36b183ad"
+        ]
+      },
+      "peer": {
+        "owner": 500,
+        "table_present": true,
+        "received_plan": 2,
+        "local_count": 0,
+        "planes": [
+          "4349eb18efaef9fbc12ae4ae23affa1bc1b7467555e4744dd526eb1bf2bd970f",
+          "fbdd85648234c459c045f8d228c2da8eeee0dadfab98cc40273ba54c5ea8ca6e",
+          "b783f7d099319e099933faf0ea11c9bd0ecdf1a7bc691baaa3cf7ead2ba29d32",
+          "e5a00aa9991ac8a5ee3109844d84a55583bd20572ad3ffcd42792f3c36b183ad"
+        ]
+      },
+      "no-relation": {
+        "owner": 500,
+        "table_present": true,
+        "received_plan": 2,
+        "local_count": 0,
+        "planes": [
+          "4349eb18efaef9fbc12ae4ae23affa1bc1b7467555e4744dd526eb1bf2bd970f",
+          "fbdd85648234c459c045f8d228c2da8eeee0dadfab98cc40273ba54c5ea8ca6e",
+          "e5a00aa9991ac8a5ee3109844d84a55583bd20572ad3ffcd42792f3c36b183ad",
+          "e5a00aa9991ac8a5ee3109844d84a55583bd20572ad3ffcd42792f3c36b183ad"
+        ]
+      },
+      "retired-peer": {
+        "owner": 500,
+        "table_present": true,
+        "received_plan": 2,
+        "local_count": 2,
+        "planes": [
+          "4349eb18efaef9fbc12ae4ae23affa1bc1b7467555e4744dd526eb1bf2bd970f",
+          "d5591dd731912ec3df55d3060259fccb3fdf042de9d0b31a550b302d5ea9239b",
+          "e5a00aa9991ac8a5ee3109844d84a55583bd20572ad3ffcd42792f3c36b183ad",
+          "e5a00aa9991ac8a5ee3109844d84a55583bd20572ad3ffcd42792f3c36b183ad"
+        ]
+      },
+      "recycled-peer": {
+        "owner": 500,
+        "table_present": true,
+        "received_plan": 2,
+        "local_count": 0,
+        "planes": [
+          "4349eb18efaef9fbc12ae4ae23affa1bc1b7467555e4744dd526eb1bf2bd970f",
+          "fbdd85648234c459c045f8d228c2da8eeee0dadfab98cc40273ba54c5ea8ca6e",
+          "b783f7d099319e099933faf0ea11c9bd0ecdf1a7bc691baaa3cf7ead2ba29d32",
+          "e5a00aa9991ac8a5ee3109844d84a55583bd20572ad3ffcd42792f3c36b183ad"
+        ]
+      },
+      "ptr-absent": {
+        "owner": 500,
+        "table_present": false,
+        "received_plan": 2,
+        "local_count": 2,
+        "planes": [
+          "4349eb18efaef9fbc12ae4ae23affa1bc1b7467555e4744dd526eb1bf2bd970f",
+          "d5591dd731912ec3df55d3060259fccb3fdf042de9d0b31a550b302d5ea9239b",
+          "e5a00aa9991ac8a5ee3109844d84a55583bd20572ad3ffcd42792f3c36b183ad",
+          "e5a00aa9991ac8a5ee3109844d84a55583bd20572ad3ffcd42792f3c36b183ad"
+        ]
+      },
+      "no-requester": {
+        "owner": 4294967295,
+        "table_present": true,
+        "received_plan": 2,
+        "local_count": 0,
+        "planes": [
+          "4349eb18efaef9fbc12ae4ae23affa1bc1b7467555e4744dd526eb1bf2bd970f",
+          "fbdd85648234c459c045f8d228c2da8eeee0dadfab98cc40273ba54c5ea8ca6e",
+          "c191aae45fcb0596d701c9410bc4c2e728a034c9d58799c09b28ee9aebac2e49",
+          "e5a00aa9991ac8a5ee3109844d84a55583bd20572ad3ffcd42792f3c36b183ad"
+        ]
+      },
+      "other-mesh": {
+        "owner": 500,
+        "table_present": true,
+        "received_plan": 2,
+        "local_count": 2,
+        "planes": [
+          "4349eb18efaef9fbc12ae4ae23affa1bc1b7467555e4744dd526eb1bf2bd970f",
+          "d5591dd731912ec3df55d3060259fccb3fdf042de9d0b31a550b302d5ea9239b",
+          "e5a00aa9991ac8a5ee3109844d84a55583bd20572ad3ffcd42792f3c36b183ad",
+          "e5a00aa9991ac8a5ee3109844d84a55583bd20572ad3ffcd42792f3c36b183ad"
+        ]
+      }
+    },
+    "foreign_position": [
+      70.09369468688965,
+      13.22280740737915,
+      -44.56460475921631
+    ],
+    "foreign_mesh": 2753796363
+  },
+  {
+    "zone": "village-3-a-1-ingame10.pak",
+    "actors": [
+      "continue-ally-start-position-7",
+      "continue-ally-start-position-9"
+    ],
+    "kinds": [
+      1,
+      4,
+      2
+    ],
+    "own_empty": "83398f66981cfc58e3b40053fad5dba68da8842b5422a1c482715520e825787a",
+    "own_live": "83398f66981cfc58e3b40053fad5dba68da8842b5422a1c482715520e825787a",
+    "peer_live": "b9650742b13f284765208c6e9eb59f3ac88d966ba066fe184cffd02277704aaa",
+    "peer_removed": "83398f66981cfc58e3b40053fad5dba68da8842b5422a1c482715520e825787a",
+    "peer_reused": "b9650742b13f284765208c6e9eb59f3ac88d966ba066fe184cffd02277704aaa",
+    "mark": "res-waits-1",
+    "controls": {
+      "owner-empty": {
+        "owner": 500,
+        "table_present": true,
+        "received_plan": 2,
+        "local_count": 2,
+        "planes": [
+          "f488695f86f500be46ea379c7a4548549235d2459735400f13b53fb8a1755027",
+          "f720fbf818e06cd97231d852713075465a62b8cea6230a5c4167e38d828e6e15",
+          "e5a00aa9991ac8a5ee3109844d84a55583bd20572ad3ffcd42792f3c36b183ad",
+          "e5a00aa9991ac8a5ee3109844d84a55583bd20572ad3ffcd42792f3c36b183ad"
+        ]
+      },
+      "only-self": {
+        "owner": 500,
+        "table_present": true,
+        "received_plan": 2,
+        "local_count": 2,
+        "planes": [
+          "f488695f86f500be46ea379c7a4548549235d2459735400f13b53fb8a1755027",
+          "f720fbf818e06cd97231d852713075465a62b8cea6230a5c4167e38d828e6e15",
+          "e5a00aa9991ac8a5ee3109844d84a55583bd20572ad3ffcd42792f3c36b183ad",
+          "e5a00aa9991ac8a5ee3109844d84a55583bd20572ad3ffcd42792f3c36b183ad"
+        ]
+      },
+      "peer": {
+        "owner": 500,
+        "table_present": true,
+        "received_plan": 2,
+        "local_count": 0,
+        "planes": [
+          "f488695f86f500be46ea379c7a4548549235d2459735400f13b53fb8a1755027",
+          "184654fdf489c3f69cf3b3d47953e320e6fc4ac091d0bc1c9bc6c9f02b4868b4",
+          "c2fda4a4ade1815e41690224cefc067f659272d8d4045cde5aa8da7690274db8",
+          "e5a00aa9991ac8a5ee3109844d84a55583bd20572ad3ffcd42792f3c36b183ad"
+        ]
+      },
+      "no-relation": {
+        "owner": 500,
+        "table_present": true,
+        "received_plan": 2,
+        "local_count": 0,
+        "planes": [
+          "f488695f86f500be46ea379c7a4548549235d2459735400f13b53fb8a1755027",
+          "184654fdf489c3f69cf3b3d47953e320e6fc4ac091d0bc1c9bc6c9f02b4868b4",
+          "e5a00aa9991ac8a5ee3109844d84a55583bd20572ad3ffcd42792f3c36b183ad",
+          "e5a00aa9991ac8a5ee3109844d84a55583bd20572ad3ffcd42792f3c36b183ad"
+        ]
+      },
+      "retired-peer": {
+        "owner": 500,
+        "table_present": true,
+        "received_plan": 2,
+        "local_count": 2,
+        "planes": [
+          "f488695f86f500be46ea379c7a4548549235d2459735400f13b53fb8a1755027",
+          "f720fbf818e06cd97231d852713075465a62b8cea6230a5c4167e38d828e6e15",
+          "e5a00aa9991ac8a5ee3109844d84a55583bd20572ad3ffcd42792f3c36b183ad",
+          "e5a00aa9991ac8a5ee3109844d84a55583bd20572ad3ffcd42792f3c36b183ad"
+        ]
+      },
+      "recycled-peer": {
+        "owner": 500,
+        "table_present": true,
+        "received_plan": 2,
+        "local_count": 0,
+        "planes": [
+          "f488695f86f500be46ea379c7a4548549235d2459735400f13b53fb8a1755027",
+          "184654fdf489c3f69cf3b3d47953e320e6fc4ac091d0bc1c9bc6c9f02b4868b4",
+          "c2fda4a4ade1815e41690224cefc067f659272d8d4045cde5aa8da7690274db8",
+          "e5a00aa9991ac8a5ee3109844d84a55583bd20572ad3ffcd42792f3c36b183ad"
+        ]
+      },
+      "ptr-absent": {
+        "owner": 500,
+        "table_present": false,
+        "received_plan": 2,
+        "local_count": 2,
+        "planes": [
+          "f488695f86f500be46ea379c7a4548549235d2459735400f13b53fb8a1755027",
+          "f720fbf818e06cd97231d852713075465a62b8cea6230a5c4167e38d828e6e15",
+          "e5a00aa9991ac8a5ee3109844d84a55583bd20572ad3ffcd42792f3c36b183ad",
+          "e5a00aa9991ac8a5ee3109844d84a55583bd20572ad3ffcd42792f3c36b183ad"
+        ]
+      },
+      "no-requester": {
+        "owner": 4294967295,
+        "table_present": true,
+        "received_plan": 2,
+        "local_count": 0,
+        "planes": [
+          "f488695f86f500be46ea379c7a4548549235d2459735400f13b53fb8a1755027",
+          "184654fdf489c3f69cf3b3d47953e320e6fc4ac091d0bc1c9bc6c9f02b4868b4",
+          "6256db765ef92dbd9da5875174118ff7450648b750e3d9f1cbc5c891252404a0",
+          "e5a00aa9991ac8a5ee3109844d84a55583bd20572ad3ffcd42792f3c36b183ad"
+        ]
+      },
+      "other-mesh": {
+        "owner": 500,
+        "table_present": true,
+        "received_plan": 2,
+        "local_count": 2,
+        "planes": [
+          "f488695f86f500be46ea379c7a4548549235d2459735400f13b53fb8a1755027",
+          "f720fbf818e06cd97231d852713075465a62b8cea6230a5c4167e38d828e6e15",
+          "e5a00aa9991ac8a5ee3109844d84a55583bd20572ad3ffcd42792f3c36b183ad",
+          "e5a00aa9991ac8a5ee3109844d84a55583bd20572ad3ffcd42792f3c36b183ad"
+        ]
+      }
+    },
+    "foreign_position": [
+      -23.5556001663208,
+      -10.196921586990356,
+      -16.406558752059937
+    ],
+    "foreign_mesh": 2114348323
+  }
+]

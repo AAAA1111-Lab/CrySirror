@@ -1,0 +1,378 @@
+[
+  {
+    "scene": "cs-war-cornered-12",
+    "test": "same_name",
+    "case_sid": "D94B6C47",
+    "calls": [
+      [
+        "scene",
+        "F57BA7FF"
+      ],
+      [
+        "game",
+        "F57BA7FF"
+      ],
+      [
+        "game",
+        "F57BA7FF"
+      ]
+    ]
+  },
+  {
+    "scene": "cs-war-cornered-12",
+    "test": "no_scene_actor",
+    "case_sid": "D94B6C47",
+    "calls": [
+      [
+        "game",
+        "F57BA7FF"
+      ],
+      [
+        "game",
+        "F57BA7FF"
+      ]
+    ]
+  },
+  {
+    "scene": "cs-war-cornered-12",
+    "test": "stale_scene_weak",
+    "case_sid": "D94B6C47",
+    "calls": [
+      [
+        "game",
+        "F57BA7FF"
+      ],
+      [
+        "game",
+        "F57BA7FF"
+      ]
+    ]
+  },
+  {
+    "scene": "cs-war-cornered-12",
+    "test": "retired_scene_actor",
+    "case_sid": "D94B6C47",
+    "calls": [
+      [
+        "game",
+        "F57BA7FF"
+      ],
+      [
+        "game",
+        "F57BA7FF"
+      ]
+    ]
+  },
+  {
+    "scene": "cs-war-cornered-12",
+    "test": "stale_game_weak",
+    "case_sid": "D94B6C47",
+    "calls": [
+      [
+        "scene",
+        "F57BA7FF"
+      ]
+    ]
+  },
+  {
+    "scene": "cs-war-cornered-12",
+    "test": "retired_game_actor",
+    "case_sid": "D94B6C47",
+    "calls": [
+      [
+        "scene",
+        "F57BA7FF"
+      ]
+    ]
+  },
+  {
+    "scene": "cs-war-cornered-12",
+    "test": "no_manager",
+    "case_sid": "D94B6C47",
+    "calls": [
+      [
+        "game",
+        "F57BA7FF"
+      ]
+    ]
+  },
+  {
+    "scene": "cs-war-cornered-12",
+    "test": "no_game_actor",
+    "case_sid": "D94B6C47",
+    "calls": [
+      [
+        "scene",
+        "F57BA7FF"
+      ]
+    ]
+  },
+  {
+    "scene": "cs-war-cornered-12",
+    "test": "explicit_show_same_name",
+    "case_sid": "D94B6C47",
+    "calls": [
+      [
+        "game",
+        "271AF020"
+      ]
+    ]
+  },
+  {
+    "scene": "cs-war-cornered-12",
+    "test": "explicit_show_has_only_scene_actor",
+    "case_sid": "D94B6C47",
+    "calls": []
+  },
+  {
+    "scene": "cs-war-cornered-12",
+    "test": "bind_distinct_sids",
+    "case_sid": "D94B6C47",
+    "calls": []
+  },
+  {
+    "scene": "cs-war-cornered-12",
+    "test": "entry_bound_game",
+    "case_sid": "D94B6C47",
+    "calls": [
+      [
+        "game",
+        "F57BA7FF"
+      ]
+    ]
+  },
+  {
+    "scene": "cs-war-cornered-12",
+    "test": "exit_bound_game",
+    "case_sid": "D94B6C47",
+    "calls": [
+      [
+        "game",
+        "271AF020"
+      ]
+    ]
+  },
+  {
+    "scene": "cs-war-cornered-12",
+    "test": "exit_still_live_old_binding_after_name_reuse",
+    "case_sid": "D94B6C47",
+    "calls": [
+      [
+        "game",
+        "271AF020"
+      ]
+    ]
+  },
+  {
+    "scene": "cs-war-cornered-12",
+    "test": "exit_stale_bound_game_with_replacement",
+    "case_sid": "D94B6C47",
+    "calls": []
+  },
+  {
+    "scene": "cs-war-cornered-12",
+    "test": "bind_stale_scene",
+    "case_sid": "D94B6C47",
+    "calls": []
+  },
+  {
+    "scene": "cs-war-cornered-12",
+    "test": "bind_absent_game_clears_binding",
+    "case_sid": "D94B6C47",
+    "calls": []
+  },
+  {
+    "scene": "cs-war-cornered-12",
+    "test": "no_bound_game_to_restore",
+    "case_sid": "D94B6C47",
+    "calls": []
+  },
+  {
+    "scene": "cs-teaser-cliffhanger",
+    "test": "same_name",
+    "case_sid": "1A4C5F4A",
+    "calls": [
+      [
+        "scene",
+        "F57BA7FF"
+      ],
+      [
+        "game",
+        "F57BA7FF"
+      ],
+      [
+        "game",
+        "F57BA7FF"
+      ]
+    ]
+  },
+  {
+    "scene": "cs-teaser-cliffhanger",
+    "test": "no_scene_actor",
+    "case_sid": "1A4C5F4A",
+    "calls": [
+      [
+        "game",
+        "F57BA7FF"
+      ],
+      [
+        "game",
+        "F57BA7FF"
+      ]
+    ]
+  },
+  {
+    "scene": "cs-teaser-cliffhanger",
+    "test": "stale_scene_weak",
+    "case_sid": "1A4C5F4A",
+    "calls": [
+      [
+        "game",
+        "F57BA7FF"
+      ],
+      [
+        "game",
+        "F57BA7FF"
+      ]
+    ]
+  },
+  {
+    "scene": "cs-teaser-cliffhanger",
+    "test": "retired_scene_actor",
+    "case_sid": "1A4C5F4A",
+    "calls": [
+      [
+        "game",
+        "F57BA7FF"
+      ],
+      [
+        "game",
+        "F57BA7FF"
+      ]
+    ]
+  },
+  {
+    "scene": "cs-teaser-cliffhanger",
+    "test": "stale_game_weak",
+    "case_sid": "1A4C5F4A",
+    "calls": [
+      [
+        "scene",
+        "F57BA7FF"
+      ]
+    ]
+  },
+  {
+    "scene": "cs-teaser-cliffhanger",
+    "test": "retired_game_actor",
+    "case_sid": "1A4C5F4A",
+    "calls": [
+      [
+        "scene",
+        "F57BA7FF"
+      ]
+    ]
+  },
+  {
+    "scene": "cs-teaser-cliffhanger",
+    "test": "no_manager",
+    "case_sid": "1A4C5F4A",
+    "calls": [
+      [
+        "game",
+        "F57BA7FF"
+      ]
+    ]
+  },
+  {
+    "scene": "cs-teaser-cliffhanger",
+    "test": "no_game_actor",
+    "case_sid": "1A4C5F4A",
+    "calls": [
+      [
+        "scene",
+        "F57BA7FF"
+      ]
+    ]
+  },
+  {
+    "scene": "cs-teaser-cliffhanger",
+    "test": "explicit_show_same_name",
+    "case_sid": "1A4C5F4A",
+    "calls": [
+      [
+        "game",
+        "271AF020"
+      ]
+    ]
+  },
+  {
+    "scene": "cs-teaser-cliffhanger",
+    "test": "explicit_show_has_only_scene_actor",
+    "case_sid": "1A4C5F4A",
+    "calls": []
+  },
+  {
+    "scene": "cs-teaser-cliffhanger",
+    "test": "bind_distinct_sids",
+    "case_sid": "1A4C5F4A",
+    "calls": []
+  },
+  {
+    "scene": "cs-teaser-cliffhanger",
+    "test": "entry_bound_game",
+    "case_sid": "1A4C5F4A",
+    "calls": [
+      [
+        "game",
+        "F57BA7FF"
+      ]
+    ]
+  },
+  {
+    "scene": "cs-teaser-cliffhanger",
+    "test": "exit_bound_game",
+    "case_sid": "1A4C5F4A",
+    "calls": [
+      [
+        "game",
+        "271AF020"
+      ]
+    ]
+  },
+  {
+    "scene": "cs-teaser-cliffhanger",
+    "test": "exit_still_live_old_binding_after_name_reuse",
+    "case_sid": "1A4C5F4A",
+    "calls": [
+      [
+        "game",
+        "271AF020"
+      ]
+    ]
+  },
+  {
+    "scene": "cs-teaser-cliffhanger",
+    "test": "exit_stale_bound_game_with_replacement",
+    "case_sid": "1A4C5F4A",
+    "calls": []
+  },
+  {
+    "scene": "cs-teaser-cliffhanger",
+    "test": "bind_stale_scene",
+    "case_sid": "1A4C5F4A",
+    "calls": []
+  },
+  {
+    "scene": "cs-teaser-cliffhanger",
+    "test": "bind_absent_game_clears_binding",
+    "case_sid": "1A4C5F4A",
+    "calls": []
+  },
+  {
+    "scene": "cs-teaser-cliffhanger",
+    "test": "no_bound_game_to_restore",
+    "case_sid": "1A4C5F4A",
+    "calls": []
+  }
+]

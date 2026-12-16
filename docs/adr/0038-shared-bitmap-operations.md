@@ -47,7 +47,7 @@ by client and slot; paths never grant access to another client's surface.
 
 ## Compilation and behavior acceptance
 
-Record actual results in STATUS.md and bitmap-capabilities-results.json.
+Record actual results in [archived validation log](https://github.com/xmoezzz/CrySirror/blob/f838310b3951eebe49a072a7fe4813c2a8dcacec/STATUS.md) and bitmap-capabilities-results.json.
 Acceptance includes comparison with the pinned original implementations,
 pixel assertions for clipping/masks/rounding/scaling, client isolation,
 provider-aware loading, overlap handling, failure rollback, actual JS/TS calls,

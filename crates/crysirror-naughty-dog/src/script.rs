@@ -270,6 +270,43 @@ pub fn lambda_code(dc: &Dc, lambda: u32) -> Result<(u32, Vec<u32>)> {
     Ok((statics, (0..n).map(|i| dc.mem.u32(code + 4 * i)).collect::<Result<_>>()?))
 }
 
+/// Certify a compiler-produced, unconditional literal native call.
+/// Never evaluates script writes, waits, branches, or other calls. A caller
+/// must still execute the original lambda and own its scheduling/authority.
+pub(crate) fn literal_native(dc: &Dc, lambda: u32) -> Option<(u32, Vec<u32>)> {
+    if dc.mem.type_of(lambda).ok()? != TYPE_SCRIPT_LAMBDA { return None; }
+    let code = dc.mem.u32(lambda).ok()?;
+    let statics = dc.mem.u32(lambda.checked_add(4)?).ok()?;
+    let bytes = statics.checked_sub(code.checked_add(4)?)?;
+    if bytes == 0 || bytes > 32 * 4 || bytes % 4 != 0 { return None; }
+    let mut reg = [None; 256];
+    let mut symbol = None;
+    let mut call = None;
+    for at in (0..bytes).step_by(4) {
+        let [op,a,b,c] = dc.mem.u32(code + at).ok()?.to_be_bytes().map(usize::from);
+        if call.is_some() && !(op == 0 && at + 4 == bytes) { return None; }
+        match op {
+            0 if at + 4 == bytes => return call,
+            0x13..=0x15 if symbol.is_none() => {
+                symbol = Some((a, dc.mem.u32(statics.checked_add(4 * b as u32)?).ok()?));
+            }
+            0x0c | 0x16..=0x18 | 0x3f..=0x41 if symbol.is_none_or(|(r,_)|r != a) =>
+                reg[a] = match op {
+                    0x0c => Some(((c << 8) | b) as u32),
+                    0x16..=0x18 => reg[b],
+                    _ => Some(dc.mem.u32(statics.checked_add(4 * b as u32)?).ok()?),
+                },
+            0x1c if c <= MAX_ARGS => {
+                let (r, sid) = symbol?;
+                if b != r { return None; }
+                call = Some((sid, reg[ARG_BASE..ARG_BASE+c].iter().copied().collect::<Option<Vec<u32>>>()?));
+            }
+            _ => return None,
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

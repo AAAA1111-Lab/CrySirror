@@ -1,0 +1,388 @@
+[
+  {
+    "area": "village-2-hub-2a-ingame10.pak",
+    "mark": "res-waits-17",
+    "mesh": 2279844962,
+    "face": 21,
+    "shape": "vil3-door-a-3",
+    "actor": "continue-ally-start-position-57",
+    "authored": [
+      63.59463882446289,
+      7.865149021148682,
+      -49.19776916503906,
+      1.0
+    ],
+    "near": [
+      57.81749725341797,
+      6.125,
+      -42.192501068115234,
+      1.0
+    ],
+    "far": [
+      10057.7802734375,
+      6.125,
+      -42.22999954223633,
+      1.0
+    ],
+    "nodes": [
+      [
+        57.779998779296875,
+        6.125,
+        -42.22999954223633
+      ],
+      [
+        57.71989059448242,
+        6.243785381317139,
+        -42.13577651977539
+      ]
+    ],
+    "live": {
+      "owned": 501,
+      "weak": 501,
+      "pos": [
+        57.81749725341797,
+        6.125,
+        -42.192501068115234
+      ],
+      "mesh": 2279844962,
+      "radius": 0.375,
+      "lead": [
+        0.0,
+        0.0
+      ],
+      "f": 1,
+      "flags": 208,
+      "face": 21
+    },
+    "no_face": {
+      "owned": 501,
+      "weak": 501,
+      "pos": [
+        57.81749725341797,
+        6.125,
+        -42.192501068115234
+      ],
+      "mesh": 2279844962,
+      "radius": 0.375,
+      "lead": [
+        0.0,
+        0.0
+      ],
+      "f": 1,
+      "flags": 208,
+      "face": null
+    },
+    "detached": {
+      "owned": 501,
+      "weak": 501,
+      "pos": [
+        10057.7802734375,
+        6.125,
+        -42.22999954223633
+      ],
+      "mesh": null,
+      "radius": 0.375,
+      "lead": [
+        0.0,
+        0.0
+      ],
+      "f": 1,
+      "flags": 208,
+      "face": null
+    },
+    "lead_controls": {
+      "parked": [
+        0.0,
+        0.0
+      ],
+      "moving": [
+        3.749999761581421,
+        -1.8749998807907104
+      ],
+      "min_dt": 0.03333333507180214
+    },
+    "states": {
+      "object_only": {
+        "raw": [
+          "b048bd3cf48bace9",
+          "b048bd3cf48bace9",
+          "28c31cf8df2ec325"
+        ],
+        "count": 2
+      },
+      "authored_pose": {
+        "raw": [
+          "b048bd3cf48bace9",
+          "b048bd3cf48bace9",
+          "28c31cf8df2ec325"
+        ],
+        "count": 2
+      },
+      "new_pose_not_yet_published": {
+        "raw": [
+          "b048bd3cf48bace9",
+          "b048bd3cf48bace9",
+          "28c31cf8df2ec325"
+        ],
+        "count": 2
+      },
+      "mesh_only": {
+        "raw": [
+          "b048bd3cf48bace9",
+          "b048bd3cf48bace9",
+          "28c31cf8df2ec325"
+        ],
+        "count": 2
+      },
+      "primary_and_object": {
+        "raw": [
+          "b048bd3cf48bace9",
+          "95f3824c052a8b1e",
+          "28c31cf8df2ec325"
+        ],
+        "count": 0
+      },
+      "attached_no_face": {
+        "raw": [
+          "b048bd3cf48bace9",
+          "95f3824c052a8b1e",
+          "28c31cf8df2ec325"
+        ],
+        "count": 0
+      },
+      "self_excluded": {
+        "raw": [
+          "b048bd3cf48bace9",
+          "b048bd3cf48bace9",
+          "28c31cf8df2ec325"
+        ],
+        "count": 2
+      },
+      "primary_only": {
+        "raw": [
+          "1db51bb9f2edbd89",
+          "5cd37379067e73be",
+          "28c31cf8df2ec325"
+        ],
+        "count": 0
+      },
+      "detached_live": {
+        "raw": [
+          "b048bd3cf48bace9",
+          "b048bd3cf48bace9",
+          "28c31cf8df2ec325"
+        ],
+        "count": 2
+      },
+      "retired_primary": {
+        "raw": [
+          "b048bd3cf48bace9",
+          "b048bd3cf48bace9",
+          "28c31cf8df2ec325"
+        ],
+        "count": 2
+      },
+      "neither": {
+        "raw": [
+          "1db51bb9f2edbd89",
+          "1db51bb9f2edbd89",
+          "28c31cf8df2ec325"
+        ],
+        "count": 2
+      }
+    }
+  },
+  {
+    "area": "village-3-a-1-ingame10.pak",
+    "mark": "res-waits-1",
+    "mesh": 1215016393,
+    "face": 4,
+    "shape": "vil-collapse-wall-a-1",
+    "actor": "continue-ally-start-position-7",
+    "authored": [
+      -65.59870910644531,
+      -15.27221965789795,
+      -2.3967740535736084,
+      1.0
+    ],
+    "near": [
+      -32.43250274658203,
+      -9.5,
+      17.8075008392334,
+      1.0
+    ],
+    "far": [
+      9967.5302734375,
+      -9.5,
+      17.770000457763672,
+      1.0
+    ],
+    "nodes": [
+      [
+        -32.470001220703125,
+        -9.5,
+        17.770000457763672
+      ],
+      [
+        -32.47060012817383,
+        -9.309725761413574,
+        17.694026947021484
+      ]
+    ],
+    "live": {
+      "owned": 501,
+      "weak": 501,
+      "pos": [
+        -32.43250274658203,
+        -9.5,
+        17.8075008392334
+      ],
+      "mesh": 1215016393,
+      "radius": 0.375,
+      "lead": [
+        0.0,
+        0.0
+      ],
+      "f": 1,
+      "flags": 208,
+      "face": 4
+    },
+    "no_face": {
+      "owned": 501,
+      "weak": 501,
+      "pos": [
+        -32.43250274658203,
+        -9.5,
+        17.8075008392334
+      ],
+      "mesh": 1215016393,
+      "radius": 0.375,
+      "lead": [
+        0.0,
+        0.0
+      ],
+      "f": 1,
+      "flags": 208,
+      "face": null
+    },
+    "detached": {
+      "owned": 501,
+      "weak": 501,
+      "pos": [
+        9967.5302734375,
+        -9.5,
+        17.770000457763672
+      ],
+      "mesh": null,
+      "radius": 0.375,
+      "lead": [
+        0.0,
+        0.0
+      ],
+      "f": 1,
+      "flags": 208,
+      "face": null
+    },
+    "lead_controls": {
+      "parked": [
+        0.0,
+        0.0
+      ],
+      "moving": [
+        3.749999761581421,
+        -1.8749998807907104
+      ],
+      "min_dt": 0.03333333507180214
+    },
+    "states": {
+      "object_only": {
+        "raw": [
+          "797a3feec12ed616",
+          "797a3feec12ed616",
+          "28c31cf8df2ec325"
+        ],
+        "count": 2
+      },
+      "authored_pose": {
+        "raw": [
+          "797a3feec12ed616",
+          "797a3feec12ed616",
+          "28c31cf8df2ec325"
+        ],
+        "count": 2
+      },
+      "new_pose_not_yet_published": {
+        "raw": [
+          "797a3feec12ed616",
+          "797a3feec12ed616",
+          "28c31cf8df2ec325"
+        ],
+        "count": 2
+      },
+      "mesh_only": {
+        "raw": [
+          "797a3feec12ed616",
+          "797a3feec12ed616",
+          "28c31cf8df2ec325"
+        ],
+        "count": 2
+      },
+      "primary_and_object": {
+        "raw": [
+          "797a3feec12ed616",
+          "45154a705e3589bb",
+          "28c31cf8df2ec325"
+        ],
+        "count": 0
+      },
+      "attached_no_face": {
+        "raw": [
+          "797a3feec12ed616",
+          "45154a705e3589bb",
+          "28c31cf8df2ec325"
+        ],
+        "count": 0
+      },
+      "self_excluded": {
+        "raw": [
+          "797a3feec12ed616",
+          "797a3feec12ed616",
+          "28c31cf8df2ec325"
+        ],
+        "count": 2
+      },
+      "primary_only": {
+        "raw": [
+          "95404577e8ed23d4",
+          "c603a43bb845b6e5",
+          "28c31cf8df2ec325"
+        ],
+        "count": 0
+      },
+      "detached_live": {
+        "raw": [
+          "797a3feec12ed616",
+          "797a3feec12ed616",
+          "28c31cf8df2ec325"
+        ],
+        "count": 2
+      },
+      "retired_primary": {
+        "raw": [
+          "797a3feec12ed616",
+          "797a3feec12ed616",
+          "28c31cf8df2ec325"
+        ],
+        "count": 2
+      },
+      "neither": {
+        "raw": [
+          "95404577e8ed23d4",
+          "95404577e8ed23d4",
+          "28c31cf8df2ec325"
+        ],
+        "count": 2
+      }
+    }
+  }
+]

@@ -1,0 +1,164 @@
+{
+  "source": {
+    "default": "0xe60270",
+    "inherited": "0x2231000"
+  },
+  "rows": [
+    {
+      "raw": 0.016,
+      "multiplier": 1.0,
+      "frame_limit_hz": 15.0,
+      "clock_limit_hz": 15.0,
+      "refs": 0,
+      "external_pause": false,
+      "master": 0.01600000075995922,
+      "dt": 0.01600000075995922,
+      "dt_bits": 1015222895,
+      "root_ticks": 4
+    },
+    {
+      "raw": 0.016,
+      "multiplier": 0.5,
+      "frame_limit_hz": 15.0,
+      "clock_limit_hz": 15.0,
+      "refs": 0,
+      "external_pause": false,
+      "master": 0.01600000075995922,
+      "dt": 0.00800000037997961,
+      "dt_bits": 1006834287,
+      "root_ticks": 2
+    },
+    {
+      "raw": 0.024,
+      "multiplier": 1.0,
+      "frame_limit_hz": 15.0,
+      "clock_limit_hz": 15.0,
+      "refs": 0,
+      "external_pause": false,
+      "master": 0.024000000208616257,
+      "dt": 0.024000000208616257,
+      "dt_bits": 1019517862,
+      "root_ticks": 7
+    },
+    {
+      "raw": 0.024,
+      "multiplier": 1.25,
+      "frame_limit_hz": 15.0,
+      "clock_limit_hz": 15.0,
+      "refs": 0,
+      "external_pause": false,
+      "master": 0.024000000208616257,
+      "dt": 0.030000001192092896,
+      "dt_bits": 1022739088,
+      "root_ticks": 9
+    },
+    {
+      "raw": 0.019,
+      "multiplier": 1.0,
+      "frame_limit_hz": 50.0,
+      "clock_limit_hz": 50.0,
+      "refs": 0,
+      "external_pause": false,
+      "master": 0.01899999938905239,
+      "dt": 0.01899999938905239,
+      "dt_bits": 1016833507,
+      "root_ticks": 5
+    },
+    {
+      "raw": 0.02,
+      "multiplier": 1.0,
+      "frame_limit_hz": 50.0,
+      "clock_limit_hz": 50.0,
+      "refs": 0,
+      "external_pause": false,
+      "master": 0.019999999552965164,
+      "dt": 0.019999999552965164,
+      "dt_bits": 1017370378,
+      "root_ticks": 6
+    },
+    {
+      "raw": 0.021,
+      "multiplier": 1.0,
+      "frame_limit_hz": 50.0,
+      "clock_limit_hz": 50.0,
+      "refs": 0,
+      "external_pause": false,
+      "master": 0.019999999552965164,
+      "dt": 0.019999999552965164,
+      "dt_bits": 1017370378,
+      "root_ticks": 6
+    },
+    {
+      "raw": 0.033,
+      "multiplier": 1.0,
+      "frame_limit_hz": 30.0,
+      "clock_limit_hz": 30.0,
+      "refs": 0,
+      "external_pause": false,
+      "master": 0.032999999821186066,
+      "dt": 0.032999999821186066,
+      "dt_bits": 1023879938,
+      "root_ticks": 9
+    },
+    {
+      "raw": 0.4,
+      "multiplier": 2.0,
+      "frame_limit_hz": 10.0,
+      "clock_limit_hz": 30.0,
+      "refs": 0,
+      "external_pause": false,
+      "master": 0.10000000149011612,
+      "dt": 0.03333333507180214,
+      "dt_bits": 1023969417,
+      "root_ticks": 10
+    },
+    {
+      "raw": 0.22,
+      "multiplier": 0.5,
+      "frame_limit_hz": 10.0,
+      "clock_limit_hz": 30.0,
+      "refs": 0,
+      "external_pause": false,
+      "master": 0.10000000149011612,
+      "dt": 0.03333333507180214,
+      "dt_bits": 1023969417,
+      "root_ticks": 10
+    },
+    {
+      "raw": 0.016,
+      "multiplier": 1.0,
+      "frame_limit_hz": 15.0,
+      "clock_limit_hz": 15.0,
+      "refs": 2,
+      "external_pause": false,
+      "master": 0.01600000075995922,
+      "dt": 0.0,
+      "dt_bits": 0,
+      "root_ticks": 0
+    },
+    {
+      "raw": 0.0,
+      "multiplier": 1.0,
+      "frame_limit_hz": 15.0,
+      "clock_limit_hz": 15.0,
+      "refs": 0,
+      "external_pause": false,
+      "master": 0.0,
+      "dt": 0.0,
+      "dt_bits": 0,
+      "root_ticks": 0
+    },
+    {
+      "raw": 0.016,
+      "multiplier": 1.0,
+      "frame_limit_hz": 15.0,
+      "clock_limit_hz": 15.0,
+      "refs": 0,
+      "external_pause": true,
+      "master": 0.01600000075995922,
+      "dt": 0.0,
+      "dt_bits": 0,
+      "root_ticks": 0
+    }
+  ]
+}

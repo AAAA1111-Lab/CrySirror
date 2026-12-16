@@ -235,20 +235,24 @@ impl Ctx<'_> {
                     return ok(0);
                 }
                 let who = self.object(a[0]);
-                if !self.world.set_animation_speed(who, f32::from_bits(a[1])) {
+                let selector = if n > 2 { a[2] } else { 6 };
+                if !self.world.set_track_animation_speed(who, f32::from_bits(a[1]), selector) {
                     self.inner.error(format!("set-animation-speed: Unable to find object {who:#010x}."));
                 }
                 ok(0)
             }
             // (stop-animating object [layer 6] [blend]): event 0xD9CB0C6D
-            // ends the object's script animation.
+            // ends script ownership; the receiver may retain a retiring node.
             "stop-animating" => {
                 if n == 0 || a[0] == 0 {
                     self.inner.error("stop-animating: NULL or empty object name.".into());
                     return ok(0);
                 }
                 let who = self.object(a[0]);
-                self.world.stop_animation(who, if n>1 {a[1]} else {6});
+                // 2DB36C..2DB38C: all tracks and zero fade if omitted.
+                let selector = if n > 1 { a[1] } else { 6 };
+                let fade = if n > 2 { f32::from_bits(a[2]) } else { 0. };
+                self.world.stop_animation(who, selector, fade);
                 ok(0)
             }
             // (spline-activate spline on?): bit 61 of the spline's flags
@@ -264,15 +268,26 @@ impl Ctx<'_> {
                 }
                 ok(1)
             }
-            // Nav blockers (`sub_F44D0`) and the polygon under an object
-            // (`sub_F4348`).
-            "enable-nav-blocker-object" | "disable-nav-blocker-object" | "block-nav-poly-under-object" | "unblock-nav-poly-under-object" => {
+            // 13A4F0/13A5C8 → F44D0. A live owner's raised request
+            // requires the independent collision-piece refresh (FB298).
+            "enable-nav-blocker-object" | "disable-nav-blocker-object" => {
                 if n == 0 {
                     return ok(0);
                 }
                 let who = self.object(a[0]);
-                let block = matches!(name, "enable-nav-blocker-object" | "block-nav-poly-under-object");
-                if !self.world.nav_block(who, block) {
+                if !self.world.request_nav_blocker_shape(who, name == "enable-nav-blocker-object") {
+                    self.inner.error(format!("{name}: Object {who:#010x} was not found"));
+                }
+                ok(0)
+            }
+            // 13A6A0/13A778 → F4348. The object holds a separate
+            // polygon pointer, not its collision shape row.
+            "block-nav-poly-under-object" | "unblock-nav-poly-under-object" => {
+                if n == 0 {
+                    return ok(0);
+                }
+                let who = self.object(a[0]);
+                if !self.world.mark_nav_polygon_under_object(who, name == "block-nav-poly-under-object") {
                     self.inner.error(format!("{name}: Object {who:#010x} was not found"));
                 }
                 ok(0)

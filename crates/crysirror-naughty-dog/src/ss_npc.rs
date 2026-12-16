@@ -13,8 +13,9 @@ use anyhow::Result;
 /// `npc-move-to-spawner` for the arrival radius); names not recovered.
 const TAG_ZONE_RADIUS: u32 = 0xa28a_0aec;
 const TAG_ZONE_Y_THRESHOLD: u32 = 0xac43_d55d;
-/// The object type `npc-use-scripted-ap` requires of its spawner.
-const TYPE_ACTION_PACK: u32 = 0x7dbc_3381;
+/// Historical placed locator type in CrySirror, not the retail
+/// schema check (spawner +68) or live AP controller object (+72).
+const LEGACY_AP_LOCATOR_TYPE: u32 = 0x7dbc_3381;
 /// Scripted skill index (`sub_2A10B0(npc+0x1864, 2)`).
 const SKILL_SCRIPT: u32 = 2;
 
@@ -49,6 +50,21 @@ impl Ctx<'_> {
         self.inner.error(format!("{native}: Unable to find npc {name:#010x}"));
         Some((0, Status::Continue))
     }
+    /// Separate old host compatibility projection, not original AP.
+    fn request_legacy_ap(&mut self, who: u32, ap: u32) -> bool {
+        let is_legacy = self.world.object_type(ap) == Some(LEGACY_AP_LOCATOR_TYPE);
+        let Some((target, _)) = self.world.locator(ap).filter(|_| is_legacy) else {
+            self.inner.error(format!("npc-use-scripted-ap: Can't find scripted ap: {ap:#010x}"));
+            return false;
+        };
+        let from = self.world.agents_ref().and_then(|x| x.get(who)).map(|x| x.position).unwrap_or(target);
+        let path = self.world.nav_path(from, target).unwrap_or_else(|| vec![target]);
+        let Some(agent) = self.agent(who) else { return false; };
+        agent.replace_order(Some(Order::Move { path, motion: Motion::Walk, goal: Goal::Stop, face: None, radius: 0. }));
+        agent.ap = Some(ap);
+        true
+    }
+
     /// Start a move order (`sub_29A170`/`sub_29A2C8`); suspends the
     /// caller for the `wait-` forms. 1 when the target is on the nav mesh.
     fn order_move(&mut self, native: &str, who: u32, target: [f32; 3], motion: Motion, goal: Goal, face: Option<f32>, radius: f32, wait: bool) -> Reply {
@@ -57,23 +73,30 @@ impl Ctx<'_> {
             self.inner.error("wait-npc-move-to: Npc doesn't have the scripted skill!!".into());
             return Some((0, Status::Continue));
         }
-        let order = if let Some(path) = self.world.scripted_nav_path(from, target) {
-            Order::Move { path, motion, goal, face, radius }
-        } else if let Some((approach, action)) = self.world.scripted_nav_crossing(from, target) {
+        let walk = self.world.scripted_nav_path(from, target);
+        let order = if let Some((approach, action)) = self.world.scripted_nav_crossing(who, from, target, walk.as_deref()) {
             Order::Traverse { approach, action, request: None, target, motion, goal, face, radius }
+        } else if let Some(path) = walk {
+            Order::Move { path, motion, goal, face, radius }
+        } else if let Some(request) = self.proc
+            .filter(|_| wait && native == "wait-npc-move-to")
+            .and_then(|p| self.world.pending_scripted_move(who, target, self.inner.procs[p].name))
+        {
+            // 226AD8 -> 1A66D8 tests the destination, not a route from
+            // the actor's transient position. Keep the original waiter.
+            Order::AwaitRoot { request, target, motion, goal }
         } else {
             self.inner.error(format!("{native}: Npc {who:#010x} told to move off the nav mesh/map! ({target:?})"));
             return Some((0, Status::Continue));
         };
-        if let Some(agent) = self.agent(who) {
-            agent.ap = None;
-            agent.order = Some(order);
-        }
+        let Some(ticket)=self.world.agents().and_then(|a|a.issue_move(who,order)) else {
+            return self.missing_npc(native,who);
+        };
         if wait {
             if self.proc.is_none() {
                 self.inner.error(format!("{native}: Called outside script context -- will not wait"));
             } else {
-                return Some(self.suspend(Wait::Npc(who)));
+                return Some(self.suspend(Wait::NpcScriptOrder(ticket)));
             }
         }
         Some((1, Status::Continue))
@@ -191,9 +214,15 @@ impl Ctx<'_> {
                     self.inner.error(format!("{name}: Can't find contact process: {contact:#010x}"));
                     return ok(0);
                 }
+                if contact == sid("player") && self.world.player_focus_ignored() {
+                    return ok(0);
+                }
                 if let Some(status) = npc::contact_status(if n > 2 { a[2] } else { 0 }) {
+                    // 1D6B68 samples the target at the script call, before the
+                    // next perception/skill pass. This is not a primary selection.
+                    let point = if contact == sid("player") { self.world.player_contact_point() } else { None };
                     if let Some(agents) = self.world.agents() {
-                        agents.override_contact(who, contact, status);
+                        agents.override_contact(who, contact, status, point);
                     }
                 }
                 ok(0)
@@ -209,7 +238,7 @@ impl Ctx<'_> {
                 };
                 match self.agent(who) {
                     Some(agent) => {
-                        agent.demeanor = demeanor;
+                        agent.request_demeanor(demeanor);
                         ok(0)
                     }
                     None => Ok(self.missing_npc(name, who)),
@@ -234,6 +263,20 @@ impl Ctx<'_> {
             "npc-in-combat?" => {
                 let who = self.arg_or_self(a, n, 0);
                 ok(u32::from(self.world.agents_ref().and_then(|x| x.get(who)).is_some_and(Agent::in_combat)))
+            }
+            // 22DCFC/22DDDC -> 1A49D4/1A49FC. These are action
+            // classes, not NPC skill slot indices. Both return zero.
+            "npc-add-traversal-skill" | "npc-remove-traversal-skill" => {
+                let who = self.arg_or_self(a, n, 0);
+                let index = if n > 1 { a[1] as u8 } else { 0 };
+                if let Some(agent) = self.agent(who) {
+                    if name == "npc-remove-traversal-skill" {
+                        agent.traversal_mask &= !1u32.rotate_left(index.into());
+                    } else if index & 32 == 0 {
+                        agent.traversal_mask |= 1 << (index & 31);
+                    }
+                }
+                ok(0)
             }
             // Configuration +0x20 skill bits.
             "npc-add-skill" | "npc-remove-skill" => {
@@ -433,7 +476,7 @@ impl Ctx<'_> {
                 let forward = glam::Quat::from_array(rotation).normalize() * glam::Vec3::Z;
                 Ok(self.order_move(name, who, target, motion, goal, Some(forward.x.atan2(forward.z)), radius, name.starts_with("wait-")))
             }
-            // (npc-move-to npc position [motion]): run by default.
+            // (npc-move-to npc position [motion [arrival-mode]]): run by default.
             "npc-move-to" | "wait-npc-move-to" => {
                 let who = self.arg_or_self(a, n, 0);
                 if !self.has_agent(who) {
@@ -445,7 +488,15 @@ impl Ctx<'_> {
                 }
                 let target = Self::vec3(dc, a[1])?;
                 let motion = if n > 2 { Motion::from_arg(a[2]) } else { Motion::Run };
-                Ok(self.order_move(name, who, target, motion, Goal::Stop, None, 0., name.starts_with("wait-")))
+                // 226E38 → 29A3DC → 1A5ED8 carries mode 2 to the
+                // final controller. Keep this narrow: positional waiting
+                // moves only, no guessed reclassification of mode 1.
+                let goal = match (name, if n > 3 { a[3] } else { 0 }) {
+                    ("wait-npc-move-to", 2) => Goal::PositionalPassThrough,
+                    ("wait-npc-move-to", 0) => Goal::PositionalStop,
+                    _ => Goal::Stop,
+                };
+                Ok(self.order_move(name, who, target, motion, goal, None, 0., name.starts_with("wait-")))
             }
             // (npc-turn-to npc position) / wait form (`sub_299E34`).
             "npc-turn-to" | "wait-npc-turn-to" => {
@@ -467,22 +518,29 @@ impl Ctx<'_> {
                 if !self.has_script_skill(who) {
                     return ok(0);
                 }
-                if let Some(agent) = self.agent(who) {
-                    if dx * dx + dz * dz > 1e-8 {
-                        agent.order = Some(Order::Turn { yaw: dx.atan2(dz) });
-                    }
-                }
+                let request = if dx * dx + dz * dz > 1e-8 {
+                    // 299E34 replaces the same +164 request as an ordinary
+                    // move, not a role-level observation of the next order.
+                    self.world.agents().and_then(|a|a.issue_script_order(who,Order::Turn {yaw:dx.atan2(dz)}))
+                } else {
+                    None
+                };
                 if name == "wait-npc-turn-to" {
                     if self.proc.is_none() {
                         self.inner.error(format!("{name}: Called outside script context -- will not wait"));
                         return ok(0);
                     }
+                    if let Some(ticket)=request {
+                        return Ok(Some(self.suspend(Wait::NpcScriptOrder(ticket))));
+                    }
+                    // Preserve existing degenerate-aim behavior until
+                    // the original idle-controller branch is matched.
                     return Ok(Some(self.suspend(Wait::Npc(who))));
                 }
                 ok(0)
             }
-            // (wait-npc-bind npc): the scripted skill takes the NPC for the
-            // calling process (`sub_299FAC`); binding is immediate here.
+            // 2275E8 → 299FAC. The primary +164 retirement is distinct
+            // from the new +212 binding receipt (299C88 on selection).
             "wait-npc-bind" => {
                 let who = self.arg_or_self(a, n, 0);
                 if !self.has_agent(who) {
@@ -494,8 +552,10 @@ impl Ctx<'_> {
                     return ok(0);
                 }
                 let me = self.self_name();
-                if let Some(agent) = self.agent(who) {
-                    agent.bound = Some(me);
+                let waits = self.track.is_some() && self.group_kind == Some(super::KIND_BEGIN);
+                if let Some(receipt) = self.world.request_npc_script_bind(who, me, waits) {
+                    let _ = self.suspend(Wait::NpcBind(receipt));
+                    return Ok(Some((0, Status::Suspend)));
                 }
                 ok(0)
             }
@@ -505,43 +565,63 @@ impl Ctx<'_> {
                 match self.agent(who) {
                     Some(agent) => {
                         agent.bound = None;
-                        agent.order = None;
+                        agent.replace_order(None);
                         agent.ap = None;
                     }
                     None => self.inner.error(format!("{name}: Unable to find NPC {who:#010x}")),
                 }
                 ok(0)
             }
-            // (npc-use-scripted-ap npc spawner): the spawner must hold an
-            // `action-pack` object; the NPC walks there and occupies it.
-            "npc-use-scripted-ap" => {
+            "npc-use-scripted-ap" | "wait-npc-use-scripted-ap" => {
                 let who = self.arg_or_self(a, n, 0);
                 let ap = self.arg_or_self(a, n, 1);
-                if !self.has_agent(who) || !self.has_script_skill(who) {
-                    return ok(0);
-                }
-                let is_ap = self.world.object_type(ap) == Some(TYPE_ACTION_PACK);
-                let Some((target, _)) = self.world.locator(ap).filter(|_| is_ap) else {
-                    self.inner.error(format!("{name}: Can't find scripted ap: {ap:#010x}"));
-                    return ok(0);
-                };
-                let from = self.world.agents_ref().and_then(|x| x.get(who)).map(|x| x.position).unwrap_or(target);
-                let path = self.world.nav_path(from, target).unwrap_or_else(|| vec![target]);
-                if let Some(agent) = self.agent(who) {
-                    agent.order = Some(Order::Move { path, motion: Motion::Walk, goal: Goal::Stop, face: None, radius: 0. });
-                    agent.ap = Some(ap);
+                if !self.has_agent(who) || !self.has_script_skill(who) { return ok(0); }
+                let waits = name == "wait-npc-use-scripted-ap" && self.proc.is_some();
+                if matches!(self.world.property(ap, sid("action-pack")),
+                    Some(super::Property::Sid(kind)) if kind == sid("ScriptedActionPack"))
+                {
+                    let (waiter, sender) = if waits {
+                        let (a, b) = super::ScriptedApReceipt::pair();
+                        (Some(a), Some(b))
+                    } else { (None, None) };
+                    if self.world.begin_scripted_ap(who, ap, sender) {
+                        return match waiter {
+                            Some(receipt) => Ok(Some(self.suspend(Wait::NpcScriptedAp(receipt)))),
+                            None => ok(0),
+                        };
+                    }
+                    let missing = if self.world.scripted_ap_placed(ap) {
+                        "ScriptedActionPack placed, but no active actor controller"
+                    } else if self.world.scripted_ap_registered(ap) {
+                        "ScriptedActionPack resident, but no verified entry placement"
+                    } else {
+                        "no resident ScriptedActionPack instance"
+                    };
+                    self.inner.error(format!("npc-use-scripted-ap: {missing} for {ap:#010x}"));
+                } else if self.request_legacy_ap(who, ap) && waits {
+                    return Ok(Some(self.suspend(Wait::Npc(who))));
                 }
                 ok(0)
             }
-            // (wait-npc-leave-scripted-ap npc): `sub_29BA40` exits the AP;
-            // the exit clip is not played, so it ends with the next frame.
+            // 22ABA0 → 29BA40 retires the prior +164 before its own
+            // independent +188. Even the inactive original publishes a
+            // receipt before calling 153618; it is still a real SSC wait.
             "wait-npc-leave-scripted-ap" => {
+                use super::ScriptedApExitAdmission;
                 let who = self.arg_or_self(a, n, 0);
-                if let Some(agent) = self.agent(who) {
-                    agent.ap = None;
-                    if matches!(agent.order, Some(Order::UseAp { .. })) {
-                        agent.order = None;
+                if self.proc.is_some() && self.has_agent(who) && self.has_script_skill(who) {
+                    let (receipt, sender) = super::ScriptedApReceipt::pair();
+                    match self.world.begin_scripted_ap_exit(who, sender) {
+                        ScriptedApExitAdmission::Receipt => return Ok(Some(self.suspend(Wait::NpcScriptedApExit(receipt)))),
+                        ScriptedApExitAdmission::Refused => {
+                            self.inner.error(format!("wait-npc-leave-scripted-ap: no current owned exit for {who:#010x}"));
+                            return ok(0);
+                        }
+                        ScriptedApExitAdmission::Legacy => {}
                     }
+                }
+                if let Some(agent) = self.agent(who) {
+                    agent.leave_scripted_ap();
                     let frame = self.inner.frame + 1;
                     return Ok(Some(self.suspend(Wait::Frame(frame))));
                 }
@@ -570,7 +650,7 @@ impl Ctx<'_> {
                 let Some(cover) = self.world.scripted_npc_cover(who, near, threat) else { return ok(0) };
                 let path = self.world.nav_path(from, cover).unwrap_or_else(|| vec![cover]);
                 if let Some(agent) = self.agent(who) {
-                    agent.order = Some(Order::Cover { path });
+                    agent.replace_order(Some(Order::Cover { path }));
                 }
                 ok(1)
             }
@@ -595,7 +675,7 @@ impl Ctx<'_> {
                 let who = self.arg_or_self(a, n, 0);
                 match self.agent(who) {
                     Some(agent) => {
-                        agent.order = None;
+                        agent.replace_order(None);
                         agent.entry_patrol = None;
                         agent.patrol = None;
                         ok(1)
@@ -623,6 +703,13 @@ impl Ctx<'_> {
         let who = self.arg_or_self(a, n, 0);
         let arg = |i: usize| if n > i { a[i] } else { 0 };
         match name {
+            // 22AA40 writes the requested spawner to config +C8 even
+            // before the AP is available. Both lookup paths return zero.
+            "npc-use-cap" => {
+                let ap = self.arg_or_self(a, n, 1);
+                if let Some(agent) = self.agent(who) { agent.config.cine_ap = ap; }
+                ok(0)
+            }
             // PPU 22B278: the second argument is a required BoundFrame,
             // not a threat ID or the NPC's own position. 29A538 and the
             // non-waiting 299C14 both use 299B24, which copies these 80
@@ -648,30 +735,26 @@ impl Ctx<'_> {
                     eprintln!("scripted-cover actor={who:08x} from={from:?} frame={near:?} threat={threat:?} chosen={cover:?} corridor={}",path.is_some());
                 }
                 let path=path.unwrap_or_else(||vec![cover]);
-                if let Some(agent) = self.agent(who) {agent.order = Some(Order::Cover { path });}
+                if let Some(agent) = self.agent(who) {agent.replace_order(Some(Order::Cover { path }));}
                 if self.proc.is_some() {return Ok(Some(self.suspend(Wait::Npc(who))))}
                 ok(1)
             }
-            // (wait-npc-use-scripted-ap npc ap): as `npc-use-scripted-ap`,
-            // waiting until the NPC arrives.
-            "wait-npc-use-scripted-ap" => {
-                let reply = self.npc_native(dc, "npc-use-scripted-ap", a, n)?;
-                if self.proc.is_some() && self.world.agents_ref().and_then(|x| x.get(who)).is_some_and(|x| x.order.is_some()) {
-                    return Ok(Some(self.suspend(Wait::Npc(who))));
-                }
-                Ok(reply)
-            }
-            // (wait-for-npc-not-busy npc): until its scripted order ends.
+            // 228CB0 → 29987C: state 7 displaces the previous +164
+            // waiter. Its receipt belongs to this process/group/track.
             "wait-for-npc-not-busy" => {
                 if !self.has_agent(who) {
                     self.inner.error(format!("wait-for-npc-not-busy: Can't find npc: {who:#010x}"));
                     return ok(0);
                 }
+                let ticket=self.world.agents().and_then(|a|a.issue_wait_not_busy(who));
                 if self.proc.is_none() {
                     self.inner.error("wait-for-npc-not-busy: Called outside script context -- will not wait".into());
                     return ok(0);
                 }
-                Ok(Some(self.suspend(Wait::Npc(who))))
+                if let Some(ticket)=ticket {
+                    return Ok(Some(self.suspend(Wait::NpcScriptOrder(ticket))));
+                }
+                ok(0)
             }
             // (npc-update-move-dest npc point): re-path a move order.
             "npc-update-move-dest" => {
@@ -778,9 +861,10 @@ impl Ctx<'_> {
                 let exists = target == 0 || self.world.object_spawned(target) || self.inner.process(target).is_some();
                 ok(u32::from(exists && npc::confirmed(contacts, object)))
             }
-            // (npc-using-skill? npc skill): only the scripted skill runs
-            // orders here.
-            "npc-using-skill?" => ok(u32::from(self.world.agents_ref().and_then(|x| x.get(who)).is_some_and(|x| x.order.is_some()))),
+            // 22DEBC → 1B106C, 2A10B0: an outstanding order in a
+            // different slot does not answer this particular query.
+            "npc-using-skill?" => ok(u32::from(self.world.agents_ref()
+                .and_then(|x| x.get(who)).and_then(Agent::movement_skill) == Some(arg(1)))),
             "npc-entered-action-pack?" => ok(u32::from(self.world.agents_ref().and_then(|x| x.get(who)).is_some_and(|x| x.ap.is_some() && x.order.is_none()))),
             "npc-is-in-scripted-anim?" | "npc-playing-scripted-animation?" => ok(u32::from(self.world.animation_phase(who).is_some())),
             "npc-in-melee-with-player?" => ok(u32::from(self.world.npc_in_melee_with_player(who))),
@@ -817,18 +901,33 @@ impl Ctx<'_> {
                 self.world.scripted_shot(who, crate::vehicle::Target::Object(target));
                 ok(1)
             }
-            // Grenades: (throw-grenade source destination …) between two
-            // points; NPCs throw at the player.
+            // 223960: two BoundFrames, then an optional profile SID.
+            // The host effect service has no profile input; never treat
+            // that literal as a frame and abort the calling SSC track.
             "throw-grenade" => {
-                if n < 3 || a[1] == 0 || a[2] == 0 {
+                if n == 0 || a[0] == 0 {
+                    self.inner.error("throw-grenade: no source position specified".into());
+                    return ok(0);
+                }
+                if n < 2 || a[1] == 0 {
                     self.inner.error("throw-grenade: no destination position specified".into());
                     return ok(0);
                 }
-                let (from, to) = (Self::vec3(dc, a[1])?, Self::vec3(dc, a[2])?);
+                let (from, to) = (Self::vec3(dc, a[0])?, Self::vec3(dc, a[1])?);
                 self.world.throw_grenade(from, to);
-                ok(1)
+                ok(0)
             }
-            "npc-throw-grenade-at-player" | "npc-cover-throw-grenade-anim" | "throw-sla-grenade" => {
+            // 22B118 -> 1A5858 -> 208A08: a Base graph request with
+            // the same actor's registered cover frame, not a world effect.
+            // Order::Cover does not publish the required live cover owner.
+            "npc-cover-throw-grenade-anim" => {
+                if !self.has_agent(who) {
+                    return Ok(self.missing_npc(name, who));
+                }
+                *self.inner.missing.entry("npc-cover-throw-grenade-anim").or_default() += 1;
+                ok(0)
+            }
+            "npc-throw-grenade-at-player" | "throw-sla-grenade" => {
                 let (Some((from, _)), Some((to, _))) = (self.world.locator(who), self.world.locator(sid("player"))) else { return ok(0) };
                 self.world.throw_grenade([from[0], from[1] + 1.6, from[2]], to);
                 ok(1)
@@ -880,9 +979,9 @@ impl Ctx<'_> {
                 ok(0)
             }
             // Recorded without a consumer.
-            "npc-laz-set-param" | "npc-change-vision-settings" | "npc-sniper-set-watch-area" | "npc-set-guard-radio-delay" | "npc-use-cap" | "npc-attach-to-battle-manager"
+            "npc-laz-set-param" | "npc-change-vision-settings" | "npc-sniper-set-watch-area" | "npc-set-guard-radio-delay" | "npc-attach-to-battle-manager"
             | "npc-change-sniper-params" | "npc-enable-hit-reactions" | "npc-set-buddy-sniper-hide-time" | "npc-show-hit-effects" | "npc-set-cover-advance-spline"
-            | "npc-remove-traversal-skill" | "npc-set-comm-group-id" | "npc-set-lead-drake-spline" | "npc-take-weapon" => Ok(self.npc_param(name, who, arg(1))),
+            | "npc-set-comm-group-id" | "npc-set-lead-drake-spline" | "npc-take-weapon" => Ok(self.npc_param(name, who, arg(1))),
             "npc-disable-deal-no-damage-when-offscreen" => ok(0),
             _ => Ok(None),
         }

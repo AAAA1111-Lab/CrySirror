@@ -56,6 +56,8 @@ def probe(g, u, go, p, settings):
     off = p.u32(h)
     assert (h, p.u32(h + 4), off + 922 * 64) == (0x97270, 1962, 0x23DD0)
     g.write(base, p.b[off + 920 * 64:off + 930 * 64])
+    for i in (1721, 46):
+        g.write(edge(i), p.b[off + i * 64:off + (i + 1) * 64])
     ident = pack(">8f", 0, 0, 0, 0, 0, 0, 0, 1)
     g.write(0xF40700, bytes(16) + ident * 2)
     # Carry the selected point into v27, restore the all-bits mask
@@ -138,6 +140,11 @@ def probe(g, u, go, p, settings):
                             (926, 924, 0.3519641, 0.3439641)):
         cases.append(case(a, 0, b, False, "reach", prev))
         cases.append(case(a, 0, b, False, None, hit))
+    # Reciprocal horizontal lips, but the receiving one is 1.27 mm higher.
+    cases.append(case(1721, 1, 46, False, "reach", 0.40))
+    cases.append(case(1721, 1, 46, False, None, 0.388))
+    cases.append(case(1721, 1, 46, True, None, 0.30))
+    cases.append(case(46, 0, 1721, False, None, 0.30))
     return cases
 
 

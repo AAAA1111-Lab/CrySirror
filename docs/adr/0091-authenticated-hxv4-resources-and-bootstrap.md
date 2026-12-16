@@ -7,7 +7,7 @@ Status: implemented bounded HXV4/bootstrap profile; other protection families re
 
 The validated native HXV4 bootstrap now proceeds beyond the initial linkZ
 frontier; see [native API reference](../native-api/krkr.md) and dated
-[STATUS.md](../../STATUS.md) entries. This does not complete arbitrary protection
+[archived validation log](https://github.com/xmoezzz/CrySirror/blob/f838310b3951eebe49a072a7fe4813c2a8dcacec/STATUS.md) entries. This does not complete arbitrary protection
 callbacks; the interpreted/lifted approach in ADR 0097 remains proposed.
 
 ## Source and ownership
@@ -124,5 +124,5 @@ aliased to Plugins.link or replaced by a success stub. See
 resource authentication nor a rendered sentinel is a completed native boot.
 
 Compilation, unit/contract behavior, external 32-sample validation and actual
-native startup outcomes are recorded separately in STATUS.md. No game data,
+native startup outcomes are recorded separately in [archived validation log](https://github.com/xmoezzz/CrySirror/blob/f838310b3951eebe49a072a7fe4813c2a8dcacec/STATUS.md). No game data,
 executables, DLLs, keys, fonts or generated captures enter tracked assets.

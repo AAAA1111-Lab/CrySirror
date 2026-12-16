@@ -89,6 +89,7 @@ impl Runtime {
             ))
         }
     }
+    #[inline]
     pub(crate) fn base_type_name(&self, ty: &TypeHandle) -> Result<crate::value::TypeName> {
         // An intrinsic (builtin) generic parameter identity is registered in
         // `builtin_names` under its parameter name, so only metadata generic

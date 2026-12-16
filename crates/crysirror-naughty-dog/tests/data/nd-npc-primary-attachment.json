@@ -1,0 +1,136 @@
+[
+  {
+    "area": "village-2-hub-2a-ingame10.pak",
+    "actor": "continue-ally-start-position-57",
+    "mesh": 2279844962,
+    "face": 21,
+    "root": [
+      57.779998779296875,
+      6.125,
+      -42.22999954223633
+    ],
+    "off_mesh": [
+      10057.779998779297,
+      6.125,
+      -42.22999954223633
+    ],
+    "near_edge": [
+      76.70554351293386,
+      7.722232341766357,
+      -44.427746391723325
+    ],
+    "born": {
+      "p": [
+        63.59463882446289,
+        7.865149021148682,
+        -49.19776916503906,
+        1.0
+      ],
+      "actor": "continue-ally-start-position-57",
+      "initial": {
+        "mesh": 2279844962,
+        "face": 3,
+        "row_mesh": null
+      },
+      "after_moving": {
+        "mesh": 2279844962,
+        "face": 21,
+        "row_mesh": 2279844962
+      }
+    },
+    "owned_case": [
+      {
+        "label": "post-physics",
+        "stop": "1b0628",
+        "navctrl_packet_result": 0
+      },
+      {
+        "label": "zero-delta",
+        "stop": "1b0270",
+        "navctrl_packet_result": 0
+      },
+      {
+        "label": "script-owned",
+        "stop": "1b0270",
+        "navctrl_packet_result": 0
+      },
+      {
+        "label": "class-owned",
+        "stop": "1b0270",
+        "navctrl_packet_result": 0
+      },
+      {
+        "label": "physics-owned",
+        "stop": "1b0628",
+        "navctrl_packet_result": 0
+      }
+    ]
+  },
+  {
+    "area": "village-3-a-1-ingame10.pak",
+    "actor": "continue-ally-start-position-7",
+    "mesh": 1215016393,
+    "face": 4,
+    "root": [
+      -32.470001220703125,
+      -9.5,
+      17.770000457763672
+    ],
+    "off_mesh": [
+      9967.529998779297,
+      -9.5,
+      17.770000457763672
+    ],
+    "near_edge": [
+      -28.473741167678185,
+      -11.006989002227783,
+      6.3423052399380095
+    ],
+    "born": {
+      "p": [
+        -65.59870910644531,
+        -15.27221965789795,
+        -2.3967740535736084,
+        1.0
+      ],
+      "actor": "continue-ally-start-position-7",
+      "initial": {
+        "mesh": 2114348323,
+        "face": 31,
+        "row_mesh": null
+      },
+      "after_moving": {
+        "mesh": 2114348323,
+        "face": null,
+        "row_mesh": 2114348323
+      }
+    },
+    "owned_case": [
+      {
+        "label": "post-physics",
+        "stop": "1b0628",
+        "navctrl_packet_result": 0
+      },
+      {
+        "label": "zero-delta",
+        "stop": "1b0270",
+        "navctrl_packet_result": 0
+      },
+      {
+        "label": "script-owned",
+        "stop": "1b0270",
+        "navctrl_packet_result": 0
+      },
+      {
+        "label": "class-owned",
+        "stop": "1b0270",
+        "navctrl_packet_result": 0
+      },
+      {
+        "label": "physics-owned",
+        "stop": "1b0628",
+        "navctrl_packet_result": 0
+      }
+    ]
+  }
+]

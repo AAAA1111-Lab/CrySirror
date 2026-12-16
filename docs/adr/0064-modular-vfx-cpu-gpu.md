@@ -139,7 +139,7 @@ This limitation must remain visible rather than claiming an exact checkpoint.
 ## Validation
 
 Implementation, compilation, CPU/API tests, actual GPU tests, integrated demo
-captures and performance measurements are recorded separately in STATUS.md.
+captures and performance measurements are recorded separately in [archived validation log](https://github.com/xmoezzz/CrySirror/blob/f838310b3951eebe49a072a7fe4813c2a8dcacec/STATUS.md).
 Ignored device tests do not count as passing hardware validation. The public
 DamagedHelmet/HDR showcase and our procedural texture are reproducible through
 `examples/aaa-vfx/README.md`; downloaded/copied assets remain ignored.

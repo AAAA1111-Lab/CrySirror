@@ -64,7 +64,7 @@ Upstream's fixed `0x55555555/0xaaaaaaaa` pair fails on such modules.
   TJS2 pool, an end-to-end self-authored PE + XP3 for the generic path and the
   Special naming path, fail-visible cases). No game bytes are fixtures.
 - Opt-in real data: `tests/cxdec.rs` (ignored; `CRYSIRROR_CXDEC_GAME`,
-  `CRYSIRROR_CXDEC_MODULES`). Results are recorded in STATUS.md only from
+  `CRYSIRROR_CXDEC_MODULES`). Results are recorded in [archived validation log](https://github.com/xmoezzz/CrySirror/blob/f838310b3951eebe49a072a7fe4813c2a8dcacec/STATUS.md) only from
   actual runs.
 - Boot behaviour is a separate KiriKiri-adapter question; decrypting archives
   does not establish game compatibility.

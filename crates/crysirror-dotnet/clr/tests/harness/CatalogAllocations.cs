@@ -292,7 +292,29 @@ public static class CatalogAllocations {
         for (int i = 0; i < 8; i++) if (!a.Check(i) || !b.Check(-i)) return 1;
         return 0;
     }
+    public static int CapacityAndCopy() {
+        try { new Dictionary<int, float>(-1); return 1; }
+        catch (ArgumentOutOfRangeException ex) {
+            if (ex.ParamName != "capacity") return 2;
+        }
+        foreach (int capacity in new[] { 0, 1, 7 }) {
+            var original = new Dictionary<int, float>(capacity);
+            for (int k = -3; k < 7; k++) original.Add(k, k * 0.5f);
+            var copy = new Dictionary<int, float>(original);
+            copy[-3] = 8.5f;
+            original.Remove(5);
+            if (original[-3] != -1.5f || copy[-3] != 8.5f || copy[5] != 2.5f) return 3;
+            if (original.Count != 9 || copy.Count != 10) return 4;
+        }
+        var nested = new Dictionary<int, Dictionary<int, int>>(1);
+        nested[1] = new Dictionary<int, int>(1);
+        nested[1][1] = 9;
+        var shallow = new Dictionary<int, Dictionary<int, int>>(nested);
+        shallow[1][1]++;
+        return nested[1][1] == 10 ? 0 : 5;
+    }
     public static int Main() {
+        if (CapacityAndCopy() != 0) return 91;
         if (RectangularAccess() != 0) return 70;
         int n = Fields();
         if (n != 0) return n + 10;

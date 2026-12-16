@@ -139,6 +139,16 @@ pub unsafe extern "C" fn crysirror_console_button(player: *mut Player, button: u
     }
 }
 
+/// Run after padUpdate; returns true when the adopted title owns the
+/// native Start/analog inputs instead of their keyboard aliases.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn crysirror_console_switch_input(
+    player: *mut Player, connected: bool, buttons: u64, lx: i32, ly: i32, rx: i32, ry: i32,
+) -> bool {
+    let Some(Player(s)) = (unsafe { player.as_mut() }) else { return false };
+    s.opened.session.switch_input(connected, buttons, [lx, ly, rx, ry])
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn crysirror_console_move_pointer(player: *mut Player, x: i32, y: i32, seconds: f64) {
     if let Some(Player(s)) = unsafe { player.as_mut() }

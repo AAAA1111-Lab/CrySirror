@@ -13,7 +13,7 @@ implemented ADR remains useful design documentation.
 The 2026-11-03 review reconciles old missing-feature claims with follow-up ADRs.
 It does not establish fresh builds, game compatibility or hardware results.
 Implementation, compilation and observed behavior remain separately recorded in
-[STATUS.md](../../STATUS.md). Current interfaces are indexed in
+[archived validation log](https://github.com/xmoezzz/CrySirror/blob/f838310b3951eebe49a072a7fe4813c2a8dcacec/STATUS.md). Current interfaces are indexed in
 [the documentation guide](../README.md); [ADR 0041](0041-engine-capability-roadmap.md)
 tracks remaining engine capabilities.
 

@@ -59,7 +59,12 @@ pub(super) fn call(
         return dispatch_intrinsics::unbound_game_method(vm, e, args, key);
     }
     vm.validate_intrinsic_modifiers(e)?;
-    if sig.has_this && matches!(vm.deref(&args[0])?, Value::Null) {
+    // A by-value struct cannot be null. Do not deep-clone its fields to
+    // check the receiver. Preserve validation of indirect receivers.
+    if sig.has_this && match &args[0] {
+        Value::ByRef(r) => vm.read_byref(r)?.is_null(),
+        value => value.is_null(),
+    } {
         return Err(managed("System.NullReferenceException", "null method receiver").into());
     }
     // The host binding, modifier and null checks have already run. Route

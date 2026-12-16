@@ -1,7 +1,7 @@
 # ADR 0079: exclusive worker DSP frames and owner publication
 
 Date: 2026-10-27. Status: implemented bounded profile.
-Follows ADR 0050 and 0069–0078. Actual validation is recorded in STATUS.md.
+Follows ADR 0050 and 0069–0078. Actual validation is recorded in [archived validation log](https://github.com/xmoezzz/CrySirror/blob/f838310b3951eebe49a072a7fe4813c2a8dcacec/STATUS.md).
 
 ## Research and scope
 

@@ -123,7 +123,7 @@ semantic fixtures and an ignored external-source/font KAG3 test that must be run
 explicitly. The latter executes unmodified pinned stock system scripts with a
 self-authored scenario and generated correctly sized wait-glyph sheets, testing
 text, line/page waits and input. Actual compilation, behavior and GPU results are
-recorded separately in STATUS.md; ignored tests alone are not passes. No commercial
+recorded separately in [archived validation log](https://github.com/xmoezzz/CrySirror/blob/f838310b3951eebe49a072a7fe4813c2a8dcacec/STATUS.md); ignored tests alone are not passes. No commercial
 game or complete KAG3/KiriKiri compatibility follows from this bounded profile.
 
 The external stock-script acceptance can be reproduced without committing fonts

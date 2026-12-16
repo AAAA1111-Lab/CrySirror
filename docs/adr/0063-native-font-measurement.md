@@ -1,6 +1,6 @@
 # 0063: Native font callbacks use engine text measurement
 
-Date: 2026-10-26. Status: implemented; validation recorded separately in STATUS.md.
+Date: 2026-10-26. Status: implemented; validation recorded separately in [archived validation log](https://github.com/xmoezzz/CrySirror/blob/f838310b3951eebe49a072a7fe4813c2a8dcacec/STATUS.md).
 
 ## Decision
 

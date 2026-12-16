@@ -1,7 +1,7 @@
 # ADR 0080: asynchronous output worker and bounded PCM transfer
 
 Date: 2026-10-27. Status: implemented bounded profile.
-Follows ADR 0050 and 0079; actual results are recorded in STATUS.md.
+Follows ADR 0050 and 0079; actual results are recorded in [archived validation log](https://github.com/xmoezzz/CrySirror/blob/f838310b3951eebe49a072a7fe4813c2a8dcacec/STATUS.md).
 
 ## Research and dependency choice
 

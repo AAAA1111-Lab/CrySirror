@@ -2,7 +2,7 @@
 
 Date: 2026-10-27
 
-Status: implemented profile; local validation is recorded separately in STATUS.md.
+Status: implemented profile; local validation is recorded separately in [archived validation log](https://github.com/xmoezzz/CrySirror/blob/f838310b3951eebe49a072a7fe4813c2a8dcacec/STATUS.md).
 
 ## Context and reference
 
@@ -116,7 +116,7 @@ worker gates, coalescing, parent/visibility/despawn, cancellation/unbind/restore
 client object ownership, actual PCM occlusion and tracked echo changes. Slow-work
 tests require completed older geometry snapshots to publish and then converge.
 Real JS Promise/Entity paths and an authored moving-door WAV example use the
-same shared APIs. Exact results are in STATUS.md; ignored tests are excluded.
+same shared APIs. Exact results are in [archived validation log](https://github.com/xmoezzz/CrySirror/blob/f838310b3951eebe49a072a7fe4813c2a8dcacec/STATUS.md); ignored tests are excluded.
 
 Remaining work includes vertex deformation/skinning, sharing a prototype among
 different mesh IDs, top-level refit/quality maintenance, model/collider acoustic

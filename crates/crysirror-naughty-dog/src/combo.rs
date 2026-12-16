@@ -49,23 +49,33 @@ pub(crate) struct FrontChoice {
 /// Other profiles and rows can select a different number of stages.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct FrontLink {
+    pub syncs: Vec<FrontPool>,
+    pub finishes: Vec<FrontPool>,
+}
+
+impl FrontLink {
+    // The active pair selects the outgoing +48 / +4C references.
+    // Stage and hero clip alone do not identify the receiver.
+    pub fn active(&self, stage: usize, from: Strike) -> Option<&FrontPool> {
+        let groups = match stage {
+            1 => &self.syncs,
+            2 => &self.finishes,
+            _ => return None,
+        };
+        groups.iter().find(|next| next.from == from)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct FrontPool {
     pub from: Strike,
     pub pool: Vec<FrontChoice>,
-    pub finish: Option<Box<FrontLink>>,
     commit_after: f32,
     cutoff: f32,
     buffer_seconds: f32,
 }
 
-impl FrontLink {
-    pub fn for_stage(&self, stage: usize) -> Option<&Self> {
-        match stage {
-            1 => Some(self),
-            2 => self.finish.as_deref(),
-            _ => None,
-        }
-    }
-
+impl FrontPool {
     /// 5CA984 invokes 5CE4A0 before 690A10. 5C7174: reject if
     /// 5C6F9C (too early) or 5C70C8 (closed, equality included).
     pub fn admits(&self, previous: f32, duration: f32) -> bool {
@@ -101,7 +111,7 @@ impl Default for FrontHistory {
 impl FrontHistory {
     /// 5C903C..5C90EC: step once before considering a row, retain
     /// the first strict minimum and charge one or two to +30.
-    pub fn choose(&mut self, link: &FrontLink) -> Option<FrontChoice> {
+    pub fn choose(&mut self, link: &FrontPool) -> Option<FrontChoice> {
         let n = link.pool.len();
         if n == 0 { return None; }
         let first = crate::characters::actor_variant_random(&mut self.seed) as usize % n;
@@ -134,12 +144,12 @@ impl Combo {
         let mut intro_seconds = Vec::new();
         let mut allowed = Vec::new();
         let mut sync = Vec::new();
-        let mut front_link = None;
-        let mut exclude = None;
-        let mut denied = Vec::new();
-        let read_link = |row: u32, from| -> Result<FrontLink> {
-            Ok(FrontLink {
-                from, pool: Vec::new(), finish: None,
+        let mut link = FrontLink { syncs: Vec::new(), finishes: Vec::new() };
+        let mut starts = Vec::new();
+        let mut endings = Vec::new();
+        let read_link = |row: u32, from| -> Result<FrontPool> {
+            Ok(FrontPool {
+                from, pool: Vec::new(),
                 commit_after: dc.mem.f32(row + 0x20)?,
                 cutoff: dc.mem.f32(row + 0x34)?,
                 buffer_seconds: dc.mem.f32(row + 0x38)?,
@@ -176,56 +186,86 @@ impl Combo {
                     let row = items + ENTRY * k as u32;
                     if dc.mem.u32(row + 0x14)? == 0 && dc.mem.u32(row + 0x5c)? == 0 {
                         sync.push(strike);
-                        // 5C92DC → 5C8A80. Restrict the first release
-                        // to the confirmed +A1C outgoing SP pair.
+                        // +9B0 and +A1C have distinct receiver exclusion lists.
                         let list = dc.mem.u32(row + 0x48)?;
-                        if strike.hero == sid("hero-open-fw-rnh-haymaker")
-                            && strike.npc == sid("npc-open-fw-rnh-haymaker")
+                        let backhand = strike.hero == sid("hero-open-fw-rnh-backhand")
+                            && strike.npc == sid("npc-open-fw-rnh-backhand");
+                        let haymaker = strike.hero == sid("hero-open-fw-rnh-haymaker")
+                            && strike.npc == sid("npc-open-fw-rnh-haymaker");
+                        if (backhand || haymaker)
                             && list != 0 && dc.mem.u32(list)? == 1
                             && dc.mem.u32(row + 0x4c)? == 0
                         {
-                            exclude = Some(dc.mem.u32(dc.mem.u32(list + 4)?)?);
-                            front_link = Some(read_link(row, strike)?);
+                            starts.push((read_link(row, strike)?, dc.mem.u32(dc.mem.u32(list + 4)?)?));
                         }
                     }
                 }
-            } else if field == 0x14 && let Some(link) = &mut front_link {
-                for (i, &strike) in strikes.iter().enumerate() {
-                    if Some(strike.npc) == exclude { continue; }
-                    let row = items + ENTRY * i as u32;
-                    if dc.mem.u32(row + 0x14)? != 0 || dc.mem.u32(row + 0x1c)? == 0
-                        || dc.mem.u32(row + 0x5c)? != 0
-                    {
-                        link.pool.clear();
-                        break;
+            } else if field == 0x14 && !starts.is_empty() {
+                for (mut group, exclude) in starts.drain(..) {
+                    for (i, &strike) in strikes.iter().enumerate() {
+                        if strike.npc == exclude { continue; }
+                        let row = items + ENTRY * i as u32;
+                        if dc.mem.u32(row + 0x14)? != 0 || dc.mem.u32(row + 0x1c)? == 0
+                            || dc.mem.u32(row + 0x5c)? != 0
+                        {
+                            group.pool.clear();
+                            break;
+                        }
+                        group.pool.push(choice(row, strike)?);
                     }
-                    link.pool.push(choice(row, strike)?);
-                    // D750A8, +420=3 from 5CDD48. On the audited
-                    // +2740 row, 5CE4A0 queues 3 when +464==2.
-                    if strike.hero == sid("hero-open-fw-idhs-bent-punch-head")
+                    if group.pool.len() == 10 { link.syncs.push(group); }
+                }
+                for (i, &strike) in strikes.iter().enumerate() {
+                    let row = items + ENTRY * i as u32;
+                    // D750A8, +420=3 from 5CDD48. Only rows with isolated
+                    // 5CE4A0 / 5D1E60 → 5C8A80 witnesses.
+                    if strike.hero == sid("hero-open-fw-idh-haymaker-spin")
+                        && strike.npc == sid("npc-open-fw-idh-haymaker-spin")
+                    {
+                        // +2818 uses the inverse filter (+4C, not +48).
+                        let list = dc.mem.u32(row + 0x4c)?;
+                        if dc.mem.u32(row + 0x48)? == 0 && list != 0 && dc.mem.u32(list)? == 1 {
+                            let only = dc.mem.u32(dc.mem.u32(list + 4)?)?;
+                            endings.push((read_link(row, strike)?, vec![only], true, 1));
+                        }
+                        continue;
+                    }
+                    let expected = if strike.hero == sid("hero-open-fw-idhs-bent-punch-head")
                         && strike.npc == sid("npc-open-fw-idhs-bent-punch-head")
-                        && dc.mem.u32(row + 0x4c)? == 0
                     {
-                        let list = dc.mem.u32(row + 0x48)?;
-                        if list != 0 && dc.mem.u32(list)? == 9 {
-                            let refs = dc.mem.u32(list + 4)?;
-                            for j in 0..9 { denied.push(dc.mem.u32(refs + j * 4)?); }
-                            link.finish = Some(Box::new(read_link(row, strike)?));
+                        5 // +2740
+                    } else if strike.hero == sid("hero-open-fw-idhs-hay-duck-up-p1")
+                        && strike.npc == sid("npc-open-fw-idhs-hay-duck-up-p1")
+                    {
+                        4 // +27AC additionally eliminates receiver 57FD8DE0
+                    } else { continue };
+                    let list = dc.mem.u32(row + 0x48)?;
+                    if dc.mem.u32(row + 0x4c)? == 0 && list != 0 && dc.mem.u32(list)? == 9 {
+                        let refs = dc.mem.u32(list + 4)?;
+                        let mut denied = vec![0; 9];
+                        for (j, id) in denied.iter_mut().enumerate() {
+                            *id = dc.mem.u32(refs + j as u32 * 4)?;
                         }
+                        endings.push((read_link(row, strike)?, denied, false, expected));
                     }
                 }
-            } else if field == 0x18 && let Some(last) = front_link.as_mut().and_then(|l| l.finish.as_mut()) {
-                for (i, &strike) in strikes.iter().enumerate() {
-                    if denied.contains(&strike.npc) { continue; }
-                    let row = items + ENTRY * i as u32;
-                    let item = choice(row, strike)?;
-                    if dc.mem.u32(row + 0x14)? != 0 || dc.mem.u32(row + 0x1c)? == 0
-                        || dc.mem.u32(row + 0x5c)? != 0 || item.marker.is_none()
-                    {
-                        last.pool.clear();
-                        break;
+            } else if field == 0x18 && !link.syncs.is_empty() {
+                for (mut last, receivers, allow, expected) in endings.drain(..) {
+                    // Compare receiver IDs, retaining array order. Two
+                    // distinct rows can legitimately use the same NPC clip.
+                    for (i, &strike) in strikes.iter().enumerate() {
+                        if receivers.contains(&strike.npc) != allow { continue; }
+                        let row = items + ENTRY * i as u32;
+                        let item = choice(row, strike)?;
+                        if dc.mem.u32(row + 0x14)? != 0 || dc.mem.u32(row + 0x1c)? == 0
+                            || dc.mem.u32(row + 0x5c)? != 0 || item.marker.is_none()
+                        {
+                            last.pool.clear();
+                            break;
+                        }
+                        last.pool.push(item);
                     }
-                    last.pool.push(item);
+                    if last.pool.len() == expected { link.finishes.push(last); }
                 }
             }
             if !strikes.is_empty() {
@@ -239,10 +279,7 @@ impl Combo {
             let pick = *choices.next()?;
             choices.next().is_none().then_some(pick)
         }).collect();
-        let mut front_link = front_link.filter(|link| link.pool.len() == 10);
-        if let Some(link) = &mut front_link {
-            link.finish = link.finish.take().filter(|last| last.pool.len() == 5);
-        }
+        let front_link = (!link.syncs.is_empty()).then_some(link);
         Ok(Self { stages, intro_seconds, intro_sync, front_link })
     }
 

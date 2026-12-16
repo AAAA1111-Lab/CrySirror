@@ -119,6 +119,21 @@ pub(crate) fn message_defs(bytes: &[u8]) -> Result<HashMap<u32, MessageDef>> {
     }
     Ok(defs)
 }
+/// D0448@D07A8 suppresses an authored zero / SID("none") unless
+/// the live +24 override is nonzero. An explicit "none" override is
+/// itself still a catalog query, and a missing nonzero override never
+/// falls back to the definition's key. Zero here means no text lane;
+/// it does not retire or unblock the modal owner.
+fn message_text_key(authored: u32, override_key: u32) -> u32 {
+    if override_key != 0 {
+        override_key
+    } else if authored == 0xf114_b39d {
+        0
+    } else {
+        authored
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Overlay {
     id: u32,
@@ -142,7 +157,7 @@ pub(crate) struct RegisteredMessages {
 impl RegisteredMessages {
     pub fn show(&mut self,id:u32,text:u32,now:f64)->bool {
         let Some(&def)=self.defs.get(&id).filter(|d|d.modal_button().is_some()) else{return false};
-        self.active=Some((id,if text!=0{text}else{def.text},now,false));
+        self.active=Some((id,message_text_key(def.text,text),now,false));
         true
     }
     pub fn show_overlay(&mut self, id: u32, text: u32, game: f64) -> bool {
@@ -166,7 +181,7 @@ impl RegisteredMessages {
         self.overlays.rotate_right(1);
         self.overlay_starts.rotate_right(1);
         self.overlays[0] = Some(Overlay {
-            id, alpha, overridden: text != 0, text: if text == 0 { def.text } else { text },
+            id, alpha, overridden: text != 0, text: message_text_key(def.text,text),
         });
         self.overlay_starts[0] = now;
         true
@@ -237,6 +252,25 @@ mod overlay_tests {
             text: 1, flags: 4, duration: 4., delay: 0., period: 0., repetitions: -1,
             style: 0x22, min_display: -1., unconditional: true, literal_triple: true,
         }
+    }
+
+    #[test]
+    fn authored_no_text_not_the_same_as_an_explicit_override() {
+        for base in [0, crate::dc::sid("none")] {
+            assert_eq!(message_text_key(base, 0), 0);
+            assert_eq!(message_text_key(base, 123), 123);
+            assert_eq!(message_text_key(base, crate::dc::sid("none")), 0xf114_b39d);
+        }
+        assert_eq!(message_text_key(543, 0), 543);
+        // The text lane being absent must not dismiss a modal prompt.
+        let mut rows = RegisteredMessages::default();
+        rows.defs.insert(1, MessageDef { text: crate::dc::sid("none"),
+            flags: 0x800201, duration: -1., min_display: 0., ..hint() });
+        assert!(rows.show(1, 0, 8.));
+        assert_eq!(rows.visible(8.5), Some((0,255)));
+        assert!(rows.step(8.5, 0) && rows.visible(8.5).is_some());
+        assert!(rows.step(8.5, crate::pad::SQUARE));
+        assert!(rows.visible(8.5).is_none());
     }
 
     #[test]
@@ -397,13 +431,50 @@ pub(crate) struct AmmoPanel {
     normal: [f32; 3],
     chamber: [f32; 4],
     bullet_color: [f32; 4],
+    number: AmmoNumberStyle,
 }
+#[derive(Clone, Copy, Debug)]
+pub(super) struct AmmoNumberStyle {
+    pub origin: [f32; 2],
+    pub scale: f32,
+    normal: [u8; 4],
+}
+impl AmmoNumberStyle {
+    /// 51A4D0 publishes one total and one eligibility bit for the same
+    /// weapon. 8A27B4 keeps that total separate from loaded and slot count.
+    pub(super) fn state(
+        self,
+        loaded: u32,
+        capacity: u32,
+        total: i32,
+        limit: i32,
+    ) -> Option<(u32, [u8; 4])> {
+        let total = u32::try_from(total).ok()?;
+        // Only the ordinary, unscaled branch; larger-count and special
+        // dual/secondary branches use a different native slot policy.
+        if !(1..=50).contains(&capacity)
+            || total < loaded || loaded > capacity
+            || loaded > i16::MAX as u32 || total - loaded > i16::MAX as u32
+        {
+            return None;
+        }
+        let threshold = u32::try_from(limit).ok().filter(|&n| n != 0).unwrap_or(capacity);
+        // 8B83F8 -> 8B82AC@8B83AC initializes this red vector; it is zero
+        // in a cold PPU probe that omits the initializer.
+        Some((total, if total < threshold { [255, 0, 0, 255] } else { self.normal }))
+    }
+}
+
 pub(crate) struct AmmoQuad<'a> {
     pub(crate) material: &'a str,
     pub(crate) rect: [i32;4],
     pub(crate) color: [u8;4],
 }
 impl AmmoPanel {
+    pub(super) fn number_style(&self) -> AmmoNumberStyle {
+        self.number
+    }
+
     pub(crate) fn quads(&self, loaded:u32, capacity:u32)->Vec<AmmoQuad<'_>> {
         let quad=|material,rect:[f32;4],color:[f32;4],f:f32| AmmoQuad {material,
             rect:rect.map(|n|n.round() as i32),color:color.map(|k|(255. * k.clamp(0.,1.) * f).round() as u8)};
@@ -427,6 +498,15 @@ pub(crate) fn ammo_panels(bytes:&[u8])->Result<HashMap<u32,AmmoPanel>> {
     let x=m.f32(s)?;let y=m.f32(s+4)?+m.f32(s+8)?;
     let color=|p:u32|->Result<[f32;4]>{Ok([m.f32(p)?,m.f32(p+4)?,m.f32(p+8)?,m.f32(p+12)?])};
     let path=|p:u32|->Result<String>{let a=m.u32(p)?;Ok(if a!=0{m.cstr(a)?.to_ascii_lowercase()}else{String::new()})};
+    // 8B6D88@8B7990: panel-wide number placement and full tint are
+    // independent of the individual weapon icon's position or colours.
+    let number = AmmoNumberStyle {
+        origin: [x + m.f32(s + 44)?, y + (m.f32(s + 20)? + m.f32(s + 48)?)],
+        scale: m.f32(s + 24)?,
+        normal: color(s + 28)?.map(|v| (v.clamp(0., 1.) * 255.) as u8),
+    };
+    ensure!(number.scale.is_finite() && number.scale > 0. && number.origin.iter().all(|v| v.is_finite()),
+        "invalid HUD number placement");
     let mut seen=std::collections::HashSet::new();let mut p=m.u32(s+68)?;
     while p!=0{
         ensure!(seen.len()<256 && seen.insert(p),"cyclic hud-ammo weapon list");
@@ -436,7 +516,7 @@ pub(crate) fn ammo_panels(bytes:&[u8])->Result<HashMap<u32,AmmoPanel>> {
             bg_rect:[x+f(20)?,y+f(24)?,f(12)?,f(16)?],bg_color,
             gun_rect:[x+m.f32(s+52)?+f(156)?,y+f(160)?,f(148)?,f(152)?],gun_color,
             bullet_origin:[x+m.f32(s+56)?,m.f32(s+4)?+m.f32(s+12)?+m.f32(s+60)?],
-            normal:[f(164)?,f(168)?,f(172)?],chamber:[f(176)?,f(180)?,f(184)?,f(188)?],bullet_color:color(p+76)?,
+            normal:[f(164)?,f(168)?,f(172)?],chamber:[f(176)?,f(180)?,f(184)?,f(188)?],bullet_color:color(p+76)?,number,
         });
         p=m.u32(p+192)?;
     }

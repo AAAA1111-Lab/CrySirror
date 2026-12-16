@@ -1,6 +1,6 @@
 # ADR 0071: Canonical SceneState audio worker bridge
 
-Date: 2026-10-27. Status: implemented profile; validation is in STATUS.md.
+Date: 2026-10-27. Status: implemented profile; validation is in [archived validation log](https://github.com/xmoezzz/CrySirror/blob/f838310b3951eebe49a072a7fe4813c2a8dcacec/STATUS.md).
 
 ## Follow-up implementation (updated 2026-11-03)
 

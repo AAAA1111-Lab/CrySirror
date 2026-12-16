@@ -17,28 +17,6 @@ fn scripted_root(s: &SpawnerRecord) -> bool {
         && !s.name.is_empty()
 }
 
-// In an art package, directory offsets address payloads. The part's +28
-// and +30 refer to the 32-byte *headers*, not to independently selected
-// render/physics meshes. Do not pool shapes from other art parts.
-fn single_foreground(p: &Loaded) -> bool {
-    let one = |kind: &str| {
-        let mut items = p.directory.items.iter().filter(|i| i.kind == kind);
-        let offset = items.next()?.payload_offset as usize;
-        items.next().is_none().then_some(offset)
-    };
-    let Some(group) = one("ARTGROUP_DATA") else {
-        return false;
-    };
-    let owns = |field, kind| {
-        p.ptr(group + field).is_ok_and(|header| {
-            header
-                .checked_add(32)
-                .is_some_and(|offset| one(kind) == Some(offset))
-        })
-    };
-    owns(0x28, "FOREGROUND_SECTION") && owns(0x30, "COLLISION_DATA_FOREGROUND")
-}
-
 impl Stage {
     /// Called only in a task, after determining there are no render triangles.
     pub(super) fn load_rigid_nodes(
@@ -49,7 +27,7 @@ impl Stage {
         next: &mut u32,
         world: &mut Vec<Value>,
     ) -> Result<()> {
-        if !spawners.iter().any(scripted_root) || !single_foreground(loaded) {
+        if !spawners.iter().any(scripted_root) || !crate::collision::single_foreground(loaded) {
             return Ok(());
         }
         let rig = crate::skeleton::of_package(loaded)?;
@@ -100,6 +78,7 @@ impl Stage {
                 self.ground.enable_features(*id, features);
             }
         }
+        self.object_navigation.refresh_shapes(&self.ground, &self.navigation, self.now);
     }
 }
 
@@ -142,7 +121,7 @@ mod tests {
         let art = s.art_group.as_deref().context("blocker art")?;
         assert_eq!(art, "mus-steam-blocker");
         let loaded = Loaded::read(actors.open(&format!("{art}.pak"))?.as_ref(), PACKAGE_LIMIT)?;
-        assert!(single_foreground(&loaded));
+        assert!(crate::collision::single_foreground(&loaded));
         let meshes = crate::scene::meshes_of(&loaded, &loaded.directory)?;
         assert!(
             meshes

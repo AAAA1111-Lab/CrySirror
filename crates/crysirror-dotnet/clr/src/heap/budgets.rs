@@ -51,6 +51,24 @@ fn add(total: &mut usize, count: usize, width: usize) -> Result<()> {
     Ok(())
 }
 
+// Account for the first level in place. For List<T>, Dictionary<K,V>
+// and their synthetic fields with leaf arguments there is no work stack
+// to allocate. Nested metadata is still walked iteratively, and each
+// occurrence is charged independently even if its TypeArgs is shared.
+fn charge_type<'a>(
+    total: &mut usize,
+    pending: &mut Vec<Part<'a>>,
+    ty: &'a TypeHandle,
+) -> Result<()> {
+    if !ty.generic_args.is_empty() {
+        add(total, ty.generic_args.len(), size_of::<TypeHandle>())?;
+        for argument in &ty.generic_args {
+            push(pending, Part::Type(argument))?;
+        }
+    }
+    Ok(())
+}
+
 fn fields<'a>(
     total: &mut usize,
     pending: &mut Vec<Part<'a>>,
@@ -62,7 +80,7 @@ fn fields<'a>(
         size_of::<FieldHandle>() + size_of::<Value>(),
     )?;
     for (field, value) in values {
-        push(pending, Part::Field(field))?;
+        charge_type(total, pending, &field.owner)?;
         push(pending, Part::Value(value))?;
     }
     Ok(())
@@ -71,13 +89,8 @@ fn fields<'a>(
 fn owned_values(mut total: usize, mut pending: Vec<Part<'_>>) -> Result<usize> {
     while let Some(part) = pending.pop() {
         match part {
-            Part::Type(ty) => {
-                add(&mut total, ty.generic_args.len(), size_of::<TypeHandle>())?;
-                for argument in &ty.generic_args {
-                    push(&mut pending, Part::Type(argument))?;
-                }
-            }
-            Part::Field(field) => push(&mut pending, Part::Type(&field.owner))?,
+            Part::Type(ty) => charge_type(&mut total, &mut pending, ty)?,
+            Part::Field(field) => charge_type(&mut total, &mut pending, &field.owner)?,
             Part::Method(method) => {
                 add(&mut total, method.type_args.len(), size_of::<TypeHandle>())?;
                 add(
@@ -149,8 +162,9 @@ pub(crate) fn value_payload_bytes(value: &Value) -> Result<usize> {
 
 fn type_owned_bytes(ty: &TypeHandle) -> Result<usize> {
     let mut pending = Vec::new();
-    push(&mut pending, Part::Type(ty))?;
-    owned_values(0, pending)
+    let mut total = 0;
+    charge_type(&mut total, &mut pending, ty)?;
+    owned_values(total, pending)
 }
 
 pub(crate) fn object_payload_bytes(data: &ObjectData) -> Result<usize> {
@@ -158,7 +172,7 @@ pub(crate) fn object_payload_bytes(data: &ObjectData) -> Result<usize> {
     let mut pending = Vec::new();
     match data {
         ObjectData::Instance { ty, fields: values } => {
-            push(&mut pending, Part::Type(ty))?;
+            charge_type(&mut total, &mut pending, ty)?;
             fields(&mut total, &mut pending, values)?;
         }
         ObjectData::String(text) => add(&mut total, text.len(), size_of::<u16>())?,
@@ -168,7 +182,7 @@ pub(crate) fn object_payload_bytes(data: &ObjectData) -> Result<usize> {
             lower_bounds,
             elements,
         } => {
-            push(&mut pending, Part::Type(element_type))?;
+            charge_type(&mut total, &mut pending, element_type)?;
             add(&mut total, lengths.len(), size_of::<usize>())?;
             add(&mut total, lower_bounds.len(), size_of::<isize>())?;
             total = checked_add(total, elements.payload_bytes(), "array entries")?;
@@ -180,11 +194,11 @@ pub(crate) fn object_payload_bytes(data: &ObjectData) -> Result<usize> {
             }
         }
         ObjectData::Boxed { ty, value } => {
-            push(&mut pending, Part::Type(ty))?;
+            charge_type(&mut total, &mut pending, ty)?;
             push(&mut pending, Part::Value(value))?;
         }
         ObjectData::Delegate { ty, invocations } => {
-            push(&mut pending, Part::Type(ty))?;
+            charge_type(&mut total, &mut pending, ty)?;
             add(&mut total, invocations.len(), size_of::<DelegateTarget>())?;
             for invocation in invocations {
                 push(&mut pending, Part::Method(&invocation.method))?;
@@ -197,7 +211,7 @@ pub(crate) fn object_payload_bytes(data: &ObjectData) -> Result<usize> {
             stack_trace,
             ..
         } => {
-            push(&mut pending, Part::Type(ty))?;
+            charge_type(&mut total, &mut pending, ty)?;
             add(&mut total, message.len(), 1)?;
             add(&mut total, stack_trace.len(), size_of::<String>())?;
             for line in stack_trace {
@@ -205,9 +219,9 @@ pub(crate) fn object_payload_bytes(data: &ObjectData) -> Result<usize> {
             }
         }
         ObjectData::Reflection { ty, target } => {
-            push(&mut pending, Part::Type(ty))?;
+            charge_type(&mut total, &mut pending, ty)?;
             match target {
-                RuntimeToken::Type(ty) => push(&mut pending, Part::Type(ty))?,
+                RuntimeToken::Type(ty) => charge_type(&mut total, &mut pending, ty)?,
                 RuntimeToken::Method(method) => push(&mut pending, Part::Method(method))?,
                 RuntimeToken::Field(field) => push(&mut pending, Part::Field(field))?,
             }
@@ -508,7 +522,12 @@ impl Heap {
         let index = self.index(object)?;
         self.validate_shape(&data)?;
         Self::check_object_dimensions(&self.resource_limits, &data)?;
-        self.check_payload_admission(object_payload_bytes(&data)?, Some(object))?;
+        // As for initial allocation, only walk the nested logical payload
+        // when a byte ceiling is active. Shape, pins, dimensions and every
+        // outgoing reference still need validation on an unlimited heap.
+        if self.payload_limited() {
+            self.check_payload_admission(object_payload_bytes(&data)?, Some(object))?;
+        }
         let mut invalid = None;
         data.visit_object_refs(|child| {
             if invalid.is_none() {

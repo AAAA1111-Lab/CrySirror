@@ -62,6 +62,7 @@ def fixture(g, u, execute, b, bank, hurt):
     g.write(u(u(0xE10574) - 31992), bytes(1))
     ordinary = ["idle^vault", "run^vault", "vault^run", "vault^idle", "vault^fall"]
     ordinary += ["ledge-grab^vault", "ledge-hang^vault", "ledge-grab-base", "ledge-hang-idle-base"]
+    ordinary += ["vault^ledge-grab", "vault^ledge-hang"]
     injured = ["walk-hurt", "idle^vault-hurt", "vault^idle-hurt"]
     periods, sample, _ = original_channels(g, execute, bank, ordinary, base=0x3600000)
     hp, hurt_sample, _ = original_channels(g, execute, hurt, injured, base=0x2500000)
@@ -82,6 +83,7 @@ def fixture(g, u, execute, b, bank, hurt):
         "vault^run": 0x13EC8,
         "vault^idle": 0x13E80,
         "vault^fall": 0x13F58,
+        "vault^edge": 0x13F10,
     }
     for name, address in states.items():
         assert w(address + 4) == sid(name)
@@ -165,6 +167,8 @@ def fixture(g, u, execute, b, bank, hurt):
         ("idle^vault", "vault^idle", "idle^vault-hurt", "vault^idle-hurt"),
         ("ledge-grab", "edge^vault", "ledge-grab-base", "ledge-grab^vault"),
         ("ledge-grab", "edge^vault", "ledge-hang-idle-base", "ledge-hang^vault"),
+        ("edge^vault", "vault^edge", "ledge-grab^vault", "vault^ledge-grab"),
+        ("edge^vault", "vault^edge", "ledge-grab^vault", "vault^ledge-hang"),
         ("edge^vault", "vault^run", "ledge-grab^vault", "vault^run"),
         ("edge^vault", "vault^idle", "ledge-hang^vault", "vault^idle"),
     ]:
@@ -192,7 +196,8 @@ def fixture(g, u, execute, b, bank, hurt):
         # The last high-drop frame before 6FFBB0 observes phase > .7.
         ticks = 27 if incoming == "vault^fall" else 26
         if from_edge or edge_exit:
-            ticks = int(periods[incoming] * (0.8 if from_edge else 0.3) / dt) + 1
+            threshold = 0.8 if from_edge else 0.6 if in_state == "vault^edge" else 0.3
+            ticks = int(periods[incoming] * threshold / dt) + 1
         for t in range(1, ticks + 1):
             setf(tmp + 512, *prev, 0.0, 0.0, 0.0, 0.0, 1.0)
             g.ok(f"P9={tmp:016x}")

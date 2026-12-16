@@ -87,7 +87,7 @@ fn accepted(hit: Option<f32>) -> bool {
 // F6D80 -> 172890 selects it as slot zero. 171F98 stores the posed
 // world point. Only model the ordinary ground branch of 2519D0 here.
 // This point belongs to the *report*, not the frame a skill reads it.
-fn ordinary_player(session: &Session) -> bool {
+pub(super) fn ordinary_player(session: &Session) -> bool {
     session.death.is_none()
         && session.player.as_ref().is_some_and(|p| {
             p.controls
@@ -107,8 +107,12 @@ pub(super) fn sighted_player(session: &Session) -> Option<[f32; 3]> {
     if !ordinary_player(session) {
         return None;
     }
-    let (pos, rot) = session.stage.player_locator?;
-    let pose = session.stage.foot_pose.as_ref()?;
+    posed_player(&session.stage)
+}
+
+pub(super) fn posed_player(stage: &Stage) -> Option<[f32; 3]> {
+    let (pos, rot) = stage.player_locator?;
+    let pose = stage.foot_pose.as_ref()?;
     if pose.layers.is_empty() {
         return None;
     }
@@ -143,6 +147,7 @@ pub(super) fn step(session: &mut Session, dt: f32) {
         let Some(a) = stage.agents.get(name) else {
             continue;
         };
+        let perch_stance = ordinary_ap::owns_stance(stage, name, a);
         if a.defunct
             || a.health <= 0.
             || a.grappled
@@ -154,7 +159,7 @@ pub(super) fn step(session: &mut Session, dt: f32) {
             || a.anim_gunout == Some(false)
             || !a.weapon_visible
             || a.weapon_lowered
-            || !supported(a.config.skills)
+            || !(perch_stance || supported(a.config.skills))
         {
             continue;
         }
@@ -185,14 +190,25 @@ pub(super) fn step(session: &mut Session, dt: f32) {
         // No report means unknown, not a clear line, and we never
         // resample a now-occluded player's pose between reports.
         let target = a.player_sight_point.filter(|_| eligible && ordinary);
-        let hit = target
-            .filter(|_| from.is_finite())
-            .map(|end| stage.ground.raycast(from.to_array(), end));
-        let enabled = hit.is_some_and(accepted);
+        // 297AE0 -> 296CE4 publishes the stored report after
+        // movement completion. It reaches the same slot-five spring
+        // without first taking 291458/292424 (the slot-18 query).
+        let hit = if perch_stance {
+            None
+        } else {
+            target
+                .filter(|_| from.is_finite())
+                .map(|end| stage.ground.raycast(from.to_array(), end))
+        };
+        let enabled = if perch_stance {
+            target.is_some()
+        } else {
+            hit.is_some_and(accepted)
+        };
         if !enabled && !state.contains_key(&name) {
             if trace_npc_visual(name) && a.in_combat() {
                 eprintln!(
-                    "nd-posture-check t={:.3} actor={name:08x} eligible={eligible} mode={:?} confirmed={} preferred={:?} point={target:.3?} fraction={hit:.3?}",
+                    "nd-posture-check t={:.3} actor={name:08x} eligible={eligible} mode={:?} confirmed={} preferred={:?} point={target:.3?} fraction={hit:.3?} perch={perch_stance}",
                     stage.now,
                     session
                         .player
@@ -250,7 +266,7 @@ pub(super) fn step(session: &mut Session, dt: f32) {
         ctl.advance(enabled, dt);
         if trace_npc_visual(name) {
             eprintln!(
-                "nd-posture t={:.3} actor={name:08x} active={enabled} weight={:.7} shoulder={from:.3?} point={target:.3?} fraction={hit:.3?}",
+                "nd-posture t={:.3} actor={name:08x} active={enabled} weight={:.7} shoulder={from:.3?} point={target:.3?} fraction={hit:.3?} perch={perch_stance}",
                 stage.now, ctl.value
             );
         }

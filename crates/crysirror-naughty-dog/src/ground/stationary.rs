@@ -13,6 +13,7 @@ use std::sync::Arc;
 pub(crate) struct PropCollision {
     pub objects: Vec<collision::Object>,
     hulls: Vec<Arc<[Hull]>>,
+    nav_boxes: Vec<Option<collision::NavConvexBox>>,
 }
 
 pub(super) struct Hull {
@@ -27,6 +28,7 @@ pub(super) struct Hull {
 impl PropCollision {
     pub(crate) fn read(p: &Loaded, bind: &dyn Fn(usize) -> Option<Mat4>) -> Result<Self> {
         let mut groups: Vec<Vec<Hull>> = Vec::new();
+        let mut nav_boxes = Vec::new();
         let objects = collision::prop_geometry(p, bind, &mut |group, leaf| {
             let collision::ConvexLeaf {
                 points,
@@ -63,7 +65,24 @@ impl PropCollision {
                 radius,
                 pat,
             });
+        }, &mut |i, nav_box| {
+            nav_boxes.resize(i + 1, None);
+            nav_boxes[i] = Some(nav_box);
         })?;
+        // FB298 uses the fallback object root only if the rig does
+        // not contain joint 255. Validate this from the installed
+        // hierarchy rather than interpreting 255 as always special.
+        let mut hierarchies = p.directory.items.iter().filter(|item| item.kind == "JOINT_HIERARCHY");
+        let fallback_anchor = hierarchies.next().is_some_and(|item| {
+            p.ptr(item.payload_offset as usize + 8)
+                .and_then(|at| p.u16(at + 0xc))
+                .is_ok_and(|count| (1..=255).contains(&count))
+        }) && hierarchies.next().is_none();
+        if fallback_anchor && collision::single_foreground(p) {
+            nav_boxes.resize(objects.len(), None);
+        } else {
+            nav_boxes.clear();
+        }
         // add_groups drops pass-through and water triangles. Map face
         // indices once so a rounded hull is not also tested as flat fans.
         for (object, group) in objects.iter().zip(&mut groups) {
@@ -79,8 +98,15 @@ impl PropCollision {
             }
         }
         let hulls = groups.into_iter().map(Arc::from).collect();
-        Ok(Self { objects, hulls })
+        Ok(Self { objects, hulls, nav_boxes })
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct ObjectNavBounds {
+    pub(crate) reference: Mat4,
+    pub(crate) lo: Vec3,
+    pub(crate) hi: Vec3,
 }
 
 #[derive(Debug, Copy, Clone)]
@@ -145,7 +171,53 @@ impl Ground {
             for (g, hulls) in body.groups.iter_mut().zip(&prop.hulls) {
                 g.hulls = hulls.clone();
             }
+            for (g, nav_box) in body.groups.iter_mut().zip(&prop.nav_boxes) {
+                g.nav_box = *nav_box;
+            }
         }
+    }
+
+    /// FB298's default part 255 anchor is the object root, not the
+    /// single collision piece's reference frame used by FB028.
+    pub(crate) fn object_nav_anchor(&self, id: u32) -> Option<Vec3> {
+        let body = self.bodies.get(&id)?;
+        if body.groups.is_empty() { return None; }
+        let anchor = Mat4::from_cols_array(&body.transform).w_axis.truncate();
+        anchor.is_finite().then_some(anchor)
+    }
+
+    /// The FB028 shape candidate in the current object's own frame.
+    /// Read installed body parts in their current pose, after pose/move
+    /// updates. Render visibility is not an allocation or shape lease.
+    pub(crate) fn object_nav_bounds(&self, id: u32) -> Option<ObjectNavBounds> {
+        let body = self.bodies.get(&id)?;
+        let mut reference = Mat4::from_cols_array(&body.transform);
+        let mut union: Option<(Vec3, Vec3)> = None;
+        let count = body.groups.len();
+        if count == 0 { return None; }
+        for group in &body.groups {
+            // Unknown world solver ownership or partial geometry is not
+            // authority to publish an incomplete or synthetic obstacle.
+            if group.solved.is_some() || group.motion_type != Some(6) { return None; }
+            let shape = group.nav_box?;
+            let pose = group.bound_world * shape.bind;
+            // FB028 replaces the object reference with the piece's
+            // current pose for a one-piece container. Accumulate in
+            // that frame; F7F60 receives the moving reference as well.
+            let local = if count == 1 {
+                reference = pose;
+                // Validate the live pose even though its relative
+                // transform is algebraically the identity.
+                shape.in_frame(pose)?;
+                Mat4::IDENTITY
+            } else {
+                reference.inverse() * pose
+            };
+            let (lo, hi) = shape.in_frame(local)?;
+            union = Some(union.map_or((lo, hi), |(a, b)| (a.min(lo), b.max(hi))));
+        }
+        let (lo, hi) = union?;
+        Some(ObjectNavBounds { reference, lo, hi })
     }
 
     /// Query an existing moving body, testing the actual convex boundaries
@@ -589,15 +661,30 @@ impl Ground {
         self.body_move(None, foot, command, initial)
     }
 
-    fn body_move(
-        &self,
-        entity: Option<u32>,
-        foot: Vec3,
-        command: Vec3,
-        initial: Option<StartContact>,
-    ) -> Result<Option<BodyMove>> {
+    /// BCAS20097 5BE9A0 -> 5464D4 -> 5462C8. A level-only descending
+    /// Fall does *not* apply Move's signed start offset (543A58, owner
+    /// 80D3CABD) or 5432C8 step-down. Only own the proven airborne case.
+    /// Landing/prop contacts remain with the caller's existing resolver.
+    pub(crate) fn descending_level_fall(&self, foot: Vec3, dy: f32) -> Result<Option<Vec3>> {
+        if !foot.is_finite() || !dy.is_finite() || dy >= -MIN_MOVE {
+            return Ok(None);
+        }
+        let Some(at) = self.sweep_controller(None, foot, Vec3::Y * dy, true)? else {
+            return Ok(None);
+        };
+        // 545C38, prior standing=false, +218 enabled: 540C44 first.
+        // On a miss the -.25 sweep is *only* a test, not another move.
+        if self.sphere_cast(at + Vec3::Y * 0.35, -Vec3::Y * 0.4, 0.1)?.is_some() {
+            return Ok(None);
+        }
+        let Some(test) = self.sweep_controller(None, at, -Vec3::Y * 0.25, true)? else {
+            return Ok(None);
+        };
+        Ok((test.distance(at) >= 0.16).then_some(at))
+    }
+
+    fn sweep_controller(&self, entity: Option<u32>, start: Vec3, command: Vec3, falling: bool) -> Result<Option<Vec3>> {
         let r = MOVE_RADIUS;
-        let start = foot + initial.map_or(Vec3::ZERO, |c| c.displacement);
         let mut at = start;
         let mut left = command;
         let direction = command.normalize();
@@ -607,13 +694,8 @@ impl Ground {
             }
             let mut first = None;
             for h in [r, crate::combat::CHARACTER_HEIGHT - r] {
-                let hit = self.sphere_cast_shapes(
-                    at + Vec3::Y * h,
-                    left,
-                    r,
-                    |n| n.dot(left) < 0.,
-                    CastMode::Move(entity),
-                )?;
+                let hit =
+                    self.sphere_cast_shapes(at + Vec3::Y * h, left, r, |n| n.dot(left) < 0., CastMode::Move(entity))?;
                 if let Some((owner, hit)) = hit
                     // 5442E4..544310: select the lower slot only for
                     // a strictly earlier hit. Equal fractions go to slot 1.
@@ -640,9 +722,36 @@ impl Ground {
             } else {
                 contact
             } - Vec3::Y * r;
-            left = slide(left * (1. - hit.t), hit);
+            let remaining = left * (1. - hit.t);
+            left = if falling {
+                // 5456D0..545708: no grounded projection while descending.
+                // On an ordinary surface the slide keeps the residual length,
+                // including a steep positive wall. Other flags are separate.
+                if hit.pat & (collision::PAT_NO_STAND | STAIRS) != 0 || remaining.y > 0. {
+                    return Ok(None);
+                }
+                let n = Vec3::from_array(hit.normal);
+                (remaining - n * remaining.dot(n)).normalize_or_zero() * remaining.length()
+            } else {
+                slide(remaining, hit)
+            };
             left -= direction * left.dot(direction).min(0.);
         }
+        Ok(Some(at))
+    }
+
+    fn body_move(
+        &self,
+        entity: Option<u32>,
+        foot: Vec3,
+        command: Vec3,
+        initial: Option<StartContact>,
+    ) -> Result<Option<BodyMove>> {
+        let r = MOVE_RADIUS;
+        let start = foot + initial.map_or(Vec3::ZERO, |c| c.displacement);
+        let Some(mut at) = self.sweep_controller(entity, start, command, false)? else {
+            return Ok(None);
+        };
         let swept = at - start;
         let down = self.move_down(entity, at, r)?;
         at += down;

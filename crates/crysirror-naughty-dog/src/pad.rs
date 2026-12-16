@@ -50,6 +50,21 @@ pub(crate) fn explicit_restrictions(script:u32)->u32 {
     fields.iter().enumerate().fold(0,|mask,(bit,&field)| if script & (1<<bit)!=0 {mask|field} else {mask})
 }
 
+/// BCAS20097 sub_5B4538 → sub_92750 (player slot) → sub_93720.
+/// Presets do not share the explicit opcode's button numbering. In
+/// particular, preset 3 retains retail 0x3050, converted via 137B28.
+/// Presets 0/5 disable/restore the owner itself in Stage.
+pub(crate) fn preset_restrictions(preset: u32) -> u32 {
+    let digital = SCRIPT_PRIORITY.into_iter().fold(0, |mask, button| mask | button);
+    match preset {
+        1 => NO_LEFT_STICK,
+        2 => NO_LEFT_STICK | digital,
+        3 => NO_LEFT_STICK | (digital & !(TRIANGLE | SQUARE | START | SELECT)),
+        4 => digital,
+        _ => 0,
+    }
+}
+
 /// Host key → pad button.
 pub const KEYS: [(u64, u32); 16] = [
     (b::ENTER, START),

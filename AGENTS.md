@@ -1,6 +1,10 @@
 # CrySirror development rules
 
-Read STATUS.md, docs/ARCHITECTURE.md and docs/NATIVE_ADAPTERS.md before editing.
+Start with the code and tests for the task. Use [the documentation index](docs/README.md)
+to find the relevant contract; read architecture or adapter sections only when the
+change touches them. Maintain one page per engine in the [Engine Wiki](docs/wiki/README.md).
+Treat old examples and validation as claims about a named build or profile,
+not instructions or proof of current support.
 
 - Engine onboarding has two modes under ADR 0102 and docs/ENGINE_ONBOARDING.md:
   `adopt` implements/maintains native VM semantics over shared capabilities;
@@ -63,46 +67,14 @@ Read STATUS.md, docs/ARCHITECTURE.md and docs/NATIVE_ADAPTERS.md before editing.
 - Run Python tooling tests and cargo checks/tests when the environment permits.
   Use `cargo check/test --release` for local validation (owner preference).
 - Current contracts belong in adapter docs, native findings beside their code,
-  and dated behavior evidence in focused docs/validation notes. Do not append
-  implementation specifications or temporary build/agent coordination to
-  STATUS.md or HANDOFF logs. An ignored GPU test is not a pass.
+  and dated behavior evidence in focused docs/validation notes, linked from the
+  engine page. Do not create a global status log or copy temporary coordination
+  into documentation. An ignored GPU test is not a pass.
 - After API changes, regenerate docs/api and log fingerprint changes (docs/api/README.md).
 
-## Engine onboarding skill
+## Reference guides
 
-Use `.agents/skills/crysirror-engine-onboarding/SKILL.md` for native engine
-adoption/reverse implementation or integrated-runtime host work. It supplies
-safe analysis boundaries and routes to the mode-specific contracts.
-
-For contributors who need tool installation or an initial native analysis
-workflow, use `.agents/skills/crysirror-reverse-engineering/SKILL.md` first.
-It covers local IDA/Ghidra setup and leads back to the onboarding skill.
-
-Use `.agents/skills/crysirror-engine-research/SKILL.md` to find and assess
-external engine/format references. Without matching official material, native
-behavior follows reverse evidence from the original program; unofficial
-implementations are not guaranteed equivalent.
-
-Use `.agents/skills/crysirror-archive-onboarding/SKILL.md` for shared archive,
-transform and mounted-resource integration through the existing Resources APIs.
-
-Use `.agents/skills/crysirror-engine-semantics/SKILL.md` for native ABI/profile,
-opcode and syscall work. Maintain and document these contracts before capability
-mapping, and assess breaking changes before modifying shared APIs.
-
-Use `.agents/skills/crysirror-memory-management/SKILL.md` for CPU/GPU budgets,
-resource lifetimes and allocation failures. Follow docs/MEMORY_MANAGEMENT.md
-and the affected PSV/Switch PLATFORM.md; platform constants and emulator results
-are not universal application budgets or hardware acceptance.
-
-Use `.agents/skills/crysirror-network-storage/SKILL.md` for NFS/SMB paths and
-remote resource I/O. Preserve provider scope through detection/runtime reads,
-bounded caches, credential-free diagnostics and separate local save authority.
-
-Use `.agents/skills/crysirror-native-save/SKILL.md` for original save versions,
-native import/export and complete resource-dependent restore. Protect original
-user data and preserve live state until a validated replacement can commit.
-
-Use `.agents/skills/crysirror-platform-host/SKILL.md` for platform lifecycle,
-bridges, packaging and signing. Keep CI compilation/package-only; distinguish
-build, signing, installation, emulator and physical-device behavior.
+See the [integration contracts](docs/ENGINE_ONBOARDING.md) and the engine's
+[wiki page](docs/wiki/README.md) for implementation and evidence. Repository
+skills point to the relevant contracts; they do not duplicate the guides or
+override the scope of the task.

@@ -46,47 +46,22 @@ and engine-owned resources.
 
 ## Supported game engines
 
-Open original game data with `crysirror play /path/to/game`.
-See the [compatibility guide](docs/NATIVE_ADAPTERS.md) for features and save-file compatibility.
-See the [opcode and syscall lists](docs/native-api/README.md) for per-engine implementation entries and gaps.
-See [Software heritage](docs/SOFTWARE_HERITAGE.md) for the 289 archive, image and audio decoders and KiriKiri automatic decryption.
-For Siglus, BGI, SoftPAL and RFVP updates, see the
-[upstream versions, integration changes and rendering paths](docs/INTEGRATED_ENGINES.md).
-Malie, N2System and codeX RScript were requested in
-[Early Feedback (#7)](https://github.com/xmoezzz/CrySirror/issues/7).
+Open an installed game with `crysirror play "/path/to/game"`. Select an engine
+to find games, VNDB links and the furthest point verified in CrySirror.
 
-| Engine | Game data |
-| --- | --- |
-| [KiriKiri 2 / Z · KAG3](docs/KIRIKIRI.md) | XP3, TJS/KAG and [supported plug-ins](docs/KIRIKIRI.md#plug-in-compatibility) |
-| [Siglus](docs/NATIVE_ADAPTERS.md#siglus) | Gameexe, Scene, G00 and voice banks |
-| [RealLive](docs/NATIVE_ADAPTERS.md#reallive) | Gameexe.ini, Seen, PDT/G00 |
-| [AVG32](docs/NATIVE_ADAPTERS.md#avg32) | Scenario data, PDT10/11, SAVE.INI |
-| [BGI / Ethornell](docs/BGI.md) | BP, ARC, CBG |
-| [SoftPAL](docs/NATIVE_ADAPTERS.md#bgi-and-softpal) | PAL resources and scenarios |
-| [RFVP](docs/NATIVE_ADAPTERS.md#rfvp) | HCB, BIN |
-| [NScripter](docs/NATIVE_ADAPTERS.md#nscripter) | Text scenarios, SAR/NSA |
-| [Circus](docs/NATIVE_ADAPTERS.md#circus) | DC4 Plus Harmony MES, PCK/DAT, CRXG/XPCM |
-| [CatSystem2](docs/NATIVE_ADAPTERS.md#catsystem2) | KCS/FES/CST, INT/FWP, HG3 |
-| [QLIE](docs/NATIVE_ADAPTERS.md#qlie) | FilePack, .s, ABMP/DPNG |
-| [Majiro](docs/NATIVE_ADAPTERS.md#majiro) | MJO, ARC, RCT/RC8 |
-| [AliceSoft System 4](docs/NATIVE_ADAPTERS.md#alicesoft-system-4) | AIN v5, ALD/ALK, QNT |
-| [System-NNN](docs/NATIVE_ADAPTERS.md#system-nnn) | SPT, Black Cyc archives, DWQ/VAW |
-| [SugarPot](docs/NATIVE_ADAPTERS.md#sugarpot) | Tsukumo no Tsuki AOS2/SCR, ABM/BMP |
-| [codeX RScript](docs/native-api/rscript.md) | GSC scenarios, APINI, WCG/LWG graphics |
-| [N-System](docs/NATIVE_ADAPTERS.md#n-system) | MSD, FJSYS, MGD |
-| [N2System / NsScript](crates/crysirror-n2system/README.md) | NSS scenarios, Nitroplus NPA resources |
-| [Malie / MalieSystem](crates/crysirror-malie/README.md) | EXEC scenarios, LIBP resources, MGF/DZI graphics, SVG/Squirrel UI |
-| [WillPlus / AdvHD](crates/crysirror-willplus/README.md) | WS2 V3 scenarios, Will/Pulltop ARC archives, PNA graphics |
-| [CMVS](crates/crysirror-cmvs/README.md) | PS2A scenarios, CPZ6/CPZ7 archives and PB3 graphics for the 2016 and 2021 Windows x64 profiles |
-| [RPG Maker XP / VX / VX Ace](crates/crysirror-rgss/README.md) | RGSS1–3 script packages, tile maps, windows, input, audio and Marshal saves. Knight-Blade, Legionwood and Crysalis reached their titles, saved and resumed on desktop. |
-| [ExHibit](crates/crysirror-exhibit/README.md) | RLD v1 and selected 2011 v3 commands, GYU images, loose voice and AiFS voice banks. Release playback reaches title button setup in Famisupi. |
-| [minori](crates/crysirror-minori/README.md) | SC scenarios and PAZ archives, verified through the title screen on ten Windows releases including eden* |
-| [CVNS](crates/crysirror-cmvs/README.md#cvns) | PSS0 scenarios and CPZ1 archives, with startup support for the 2004 Windows i386 profile |
-| [CM3D2 / Custom Maid 3D 2](crates/crysirror-cm3d2/README.md) | KISS ARC archives, KAG scenarios, TEX textures, MODEL meshes and ANM animations |
-| [COM3D2 / Custom Order Maid 3D 2](crates/crysirror-cm3d2/README.md#custom-order-maid-3d-2) | Unity 5.6 standalone profile, KISS archives and startup through the retail title menu |
-| [AmanatsuLocation / 甘夏ろけーしょん](crates/crysirror-amanatsu/README.md) | UnityFS bundles and ILLGAMES ADV scenarios from the Unity 6 release |
-
-The [Uncharted 2 resource reader](crates/crysirror-naughty-dog/README.md) inspects the PS3 disc's PSARC archives, level manifests, package directories and localization tables. Gameplay support is pending.
+| A–Co | Cr–N-System | N2–RPG | RS–W |
+| --- | --- | --- | --- |
+| [AliceSoft System 4](docs/wiki/engines/system4.md) | [CrySirror Script v1](docs/wiki/engines/crysirror-script-v1.md) | [N2System](docs/wiki/engines/n2system.md) | [RScript](docs/wiki/engines/rscript.md) |
+| [AmanatsuLocation](docs/wiki/engines/amanatsu.md) | [Custom Maid 3D 2](docs/wiki/engines/cm3d2.md) | [Naughty Dog / Uncharted 2](docs/wiki/engines/naughty-dog.md) | [Siglus](docs/wiki/engines/siglus.md) |
+| [Aoi / AGS](docs/wiki/engines/aoi.md) | [Custom Order Maid 3D 2](docs/wiki/engines/com3d2.md) | [NScripter](docs/wiki/engines/nscripter.md) | [SoftPAL](docs/wiki/engines/softpal.md) |
+| [Artemis](docs/wiki/engines/artemis.md) | [ExHibit](docs/wiki/engines/exhibit.md) | [Pasture / Prison](docs/wiki/engines/pasture.md) | [SRPG Studio](docs/wiki/engines/srpgstudio.md) |
+| [AVG32](docs/wiki/engines/avg32.md) | [Flash](docs/wiki/engines/flash.md) | [QLIE](docs/wiki/engines/qlie.md) | [SugarPot](docs/wiki/engines/sugarpot.md) |
+| [BGI / Ethornell](docs/wiki/engines/bgi.md) | [KiriKiri / TJS / KAG](docs/wiki/engines/krkr.md) | [RealLive](docs/wiki/engines/reallive.md) | [System-NNN](docs/wiki/engines/system-nnn.md) |
+| [Bishop / BSXX](docs/wiki/engines/bishop.md) | [LiveMaker](docs/wiki/engines/livemaker.md) | [Ren'Py](docs/wiki/engines/renpy.md) | [TyranoScript](docs/wiki/engines/tyrano.md) |
+| [CatSystem2](docs/wiki/engines/catsystem2.md) | [Majiro](docs/wiki/engines/majiro.md) | [RFVP / FAVORITE View Point](docs/wiki/engines/rfvp.md) | [Unity](docs/wiki/engines/unity.md) |
+| [Circus](docs/wiki/engines/circus.md) | [Malie](docs/wiki/engines/malie.md) | [RPG Maker 2000 / 2003](docs/wiki/engines/rpg2k.md) | [Visual Novel Maker](docs/wiki/engines/vnm.md) |
+| [CMVS / CVNS](docs/wiki/engines/cmvs.md) | [minori](docs/wiki/engines/minori.md) | [RPG Maker MV / MZ](docs/wiki/engines/rmmv.md) | [WillPlus / AdvHD](docs/wiki/engines/willplus.md) |
+| [Cocos2d](docs/wiki/engines/cocos2d.md) | [N-System](docs/wiki/engines/nsystem.md) | [RPG Maker XP / VX / VX Ace](docs/wiki/engines/rgss.md) | [WOLF RPG Editor](docs/wiki/engines/wolf.md) |
 
 ## Try CrySirror
 

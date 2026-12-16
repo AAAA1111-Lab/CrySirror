@@ -101,7 +101,7 @@ restore and frozen observations under real final-DSP capacity backpressure.
 A JS Promise case resolves an emitted cue through shared resource/voice preparation.
 An authored PCM demo checks the sample positions of two actual cues and exports
 sync/worker output for independent decoding. Actual results are recorded separately
-in STATUS.md; this ADR is not a test-pass claim.
+in [archived validation log](https://github.com/xmoezzz/CrySirror/blob/f838310b3951eebe49a072a7fe4813c2a8dcacec/STATUS.md); this ADR is not a test-pass claim.
 
 This phase does **not** map Siglus PCMEVENT dispatch, native channel/source/routing
 policy, native script-global RNG reconciliation, WAIT/CHECK/WAIT_KEY or original/

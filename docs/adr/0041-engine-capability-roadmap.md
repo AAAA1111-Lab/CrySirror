@@ -1,7 +1,7 @@
 # 0041: Engine capability roadmap (what a complete engine still needs)
 
 Date: 2026-10-25. Status: accepted; living list. Update a row only from
-actual results, as STATUS.md requires. This matrix is not a whole-engine test
+actual results, as [archived validation log](https://github.com/xmoezzz/CrySirror/blob/f838310b3951eebe49a072a7fe4813c2a8dcacec/STATUS.md) requires. This matrix is not a whole-engine test
 report. The 2026-11-03 documentation pass corrects superseded missing-feature
 claims using their owning ADRs and existing recorded evidence; it adds no new
 hardware or full-game acceptance.

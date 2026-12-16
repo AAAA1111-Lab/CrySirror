@@ -370,7 +370,7 @@ Sequential audio, client reverb history, World/Media producers, classic scene
 audio and remaining external motion producers stay explicit unsupported
 boundaries. No native load is acknowledged from a parsed file or ready helper
 alone. See [ADR 0099](adr/0099-staged-original-save-restore.md)
-and actual behavior receipts in STATUS.md.
+and the [dated validation reports](validation/) for actual behavior.
 
 
 ## Bounded native continuation quanta

@@ -36,6 +36,8 @@ extern void* crysirror_console_open(const char* root, uint32_t width, uint32_t h
 extern bool crysirror_console_step(void* player, uint32_t dt_ms);
 extern void crysirror_console_move_pointer(void* player, int32_t x, int32_t y, double seconds);
 extern void crysirror_console_button(void* player, uint8_t button, bool down);
+extern bool crysirror_console_switch_input(void* player, bool connected, uint64_t buttons,
+                                           int32_t lx, int32_t ly, int32_t rx, int32_t ry);
 extern void crysirror_console_touch(void* player, int32_t phase, double x, double y);
 extern void crysirror_console_render_pcm(void* player, int16_t* dst, size_t frames);
 extern void crysirror_console_close(void* player);
@@ -244,7 +246,14 @@ int main(void) {
     append_log("crysirror: main loop\n");
     while (appletMainLoop()) {
         padUpdate(&pad);
-        const uint64_t down = padGetButtonsDown(&pad), up = padGetButtonsUp(&pad);
+        const HidAnalogStickState left = padGetStickPos(&pad, 0), right = padGetStickPos(&pad, 1);
+        const bool owns_native_sticks = crysirror_console_switch_input(
+            player, padIsConnected(&pad), padGetButtons(&pad), left.x, left.y, right.x, right.y);
+        const uint64_t aliases = HidNpadButton_Plus | HidNpadButton_StickLLeft | HidNpadButton_StickLRight |
+            HidNpadButton_StickLUp | HidNpadButton_StickLDown | HidNpadButton_StickRLeft |
+            HidNpadButton_StickRRight | HidNpadButton_StickRUp | HidNpadButton_StickRDown;
+        const uint64_t translated = owns_native_sticks ? ~aliases : UINT64_MAX;
+        const uint64_t down = padGetButtonsDown(&pad) & translated, up = padGetButtonsUp(&pad) & translated;
         HidTouchScreenState touch_state;
         const bool has_touch = hidGetTouchScreenStates(&touch_state, 1) != 0 && touch_state.count > 0;
         if (has_touch) {

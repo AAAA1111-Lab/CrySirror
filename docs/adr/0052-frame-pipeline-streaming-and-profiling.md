@@ -1,7 +1,7 @@
 # 0052: Frame extraction graph, profiling, streamed cells and mesh RT instances
 
 Date: 2026-10-26. Status: implemented slice of ADR 0050; validation is recorded
-separately in STATUS.md. This does not complete engine-wide asynchronous execution.
+separately in [archived validation log](https://github.com/xmoezzz/CrySirror/blob/f838310b3951eebe49a072a7fe4813c2a8dcacec/STATUS.md). This does not complete engine-wide asynchronous execution.
 
 ## Dependencies and ownership
 

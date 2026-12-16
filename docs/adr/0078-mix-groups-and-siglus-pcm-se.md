@@ -1,7 +1,7 @@
 # ADR 0078: shared gain groups, playback age and Siglus PCM/SE
 
 Date: 2026-10-27. Status: implemented bounded profile.
-Follows ADR 0050 and 0067–0077. Actual validation is recorded in STATUS.md.
+Follows ADR 0050 and 0067–0077. Actual validation is recorded in [archived validation log](https://github.com/xmoezzz/CrySirror/blob/f838310b3951eebe49a072a7fe4813c2a8dcacec/STATUS.md).
 
 ## Follow-up implementation (updated 2026-11-03)
 

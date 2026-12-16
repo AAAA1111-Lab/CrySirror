@@ -672,10 +672,12 @@ pub fn document_lit(name: &str, meshes: &[Mesh], source: &dyn AssetReader, direc
                 engine.metallic_factor = 0.;
             }
             let dual_blinn = matches!(engine.effect, Some(crysirror_scene::effect::ShaderEffect::LayeredBlinn { .. }));
-            let normal = if dual_blinn { group.material.passes[3].first().copied() } else { normal };
+            let actor_rg = group.material.actor_bc1_rg_normal.filter(|id| mesh.skinned
+                && textures.get(id).is_some_and(|d|d.format==crate::texture::Format::Dxt1 && d.faces==1));
+            let normal = if dual_blinn { group.material.passes[3].first().copied() } else { actor_rg.or(normal) };
             if let Some(id) = normal {
                 use crysirror_scene::material::NormalEncoding;
-                engine.normal_encoding = if dual_blinn {
+                engine.normal_encoding = if dual_blinn || actor_rg == Some(id) {
                     NormalEncoding::Rg
                 } else if textures.get(&id).is_some_and(|d| d.format == crate::texture::Format::Dxt5) {
                     NormalEncoding::Ag

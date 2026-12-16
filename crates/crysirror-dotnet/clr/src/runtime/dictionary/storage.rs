@@ -153,21 +153,21 @@ impl Runtime {
             *fields = image;
             return Ok(());
         }
-        let pair = self.dict_type(PAIR, &ty.generic_args);
-        let default = self.default_value(&pair)?;
-        let mut replacements = Vec::with_capacity(13);
-        for (token, element, value) in [
-            (DATA, pair, default),
-            (HASHES, TypeHandle::builtin(8), Value::I32(0)),
-            (NEXT, TypeHandle::builtin(8), Value::I32(-2)),
-            (BUCKETS, TypeHandle::builtin(8), Value::I32(-1)),
-        ] {
-            self.heap
-                .check_array_allocation_for_type(&element, capacity, 1, &value)?;
+        let pair = self.dict_related_type(PAIR, ty);
+        let data = self.dict_entry_slots(&pair, capacity, true)?;
+        let data = self.dict_allocate(pair, data)?;
+        let mut indices = |token, initial| -> Result<Value> {
+            let element = TypeHandle::builtin(8);
+            let value = Value::I32(initial);
+            self.heap.check_array_allocation_for_type(&element, capacity, 1, &value)?;
             let elements = self.dict_slots(token, &element, capacity, value)?;
-            replacements.push((token, Value::Object(self.dict_allocate(element, elements)?)));
-        }
-        replacements.extend([
+            Ok(Value::Object(self.dict_allocate(element, elements)?))
+        };
+        let replacements = [
+            (DATA, Value::Object(data)),
+            (HASHES, indices(HASHES, 0)?),
+            (NEXT, indices(NEXT, -2)?),
+            (BUCKETS, indices(BUCKETS, -1)?),
             (COUNT, Value::I32(0)),
             (USED, Value::I32(0)),
             (FREE, Value::I32(-1)),
@@ -177,7 +177,7 @@ impl Runtime {
             (COMPARER, comparer),
             (KEYS, Value::Null),
             (VALUES, Value::Null),
-        ]);
+        ];
         if let ObjectData::Instance { ty, fields } = self.heap.get_mut(object)?
             && fields.is_empty()
         {
@@ -274,10 +274,9 @@ impl Runtime {
             return Ok(oldcapacity as i32);
         }
         let used = self.dict_number(object, USED)? as usize;
-        let pair = self.dict_type(PAIR, &ty.generic_args);
-        let default = self.default_value(&pair)?;
+        let pair = self.dict_related_type(PAIR, ty);
         let int = TypeHandle::builtin(8);
-        let mut data = self.dict_slots(DATA, &pair, capacity, default)?;
+        let mut data = self.dict_entry_slots(&pair, capacity, false)?;
         let mut hashes = self.dict_slots(HASHES, &int, capacity, Value::I32(0))?;
         let mut next = self.dict_slots(NEXT, &int, capacity, Value::I32(-2))?;
         let mut buckets = self.dict_slots(BUCKETS, &int, capacity, Value::I32(-1))?;
@@ -410,7 +409,7 @@ impl Runtime {
             .into_iter()
             .map(|object| self.heap.root(object))
             .collect::<Result<Vec<_>>>()?;
-        let pair = self.dict_type(PAIR, &ty.generic_args);
+        let pair = self.dict_related_type(PAIR, ty);
         'restart: loop {
             self.dict_tick()?;
             let hash = self.linq_hash(&ty.generic_args[0], key, &comparer)?;
@@ -511,7 +510,7 @@ impl Runtime {
             record[4..].copy_from_slice(&bits);
             return Ok(());
         }
-        let pair = self.dict_type(PAIR, &ty.generic_args);
+        let pair = self.dict_related_type(PAIR, ty);
         let key = match key {
             Some(k) => k.clone(),
             None => self.ordered_pair_parts(&self.dict_at(data, at)?, &pair)?.0,
@@ -603,7 +602,7 @@ impl Runtime {
     ) -> VmResult<Option<Value>> {
         let search = self.dict_find(object, ty, key)?;
         if let Some(at) = search.index {
-            let pair = self.dict_type(PAIR, &ty.generic_args);
+            let pair = self.dict_related_type(PAIR, ty);
             let (_, value) =
                 self.ordered_pair_parts(&self.dict_at(self.dict_array(object, DATA)?, at)?, &pair)?;
             Ok(Some(value))
@@ -621,7 +620,7 @@ impl Runtime {
         let Some(at) = search.index else {
             return Ok(None);
         };
-        let pair = self.dict_type(PAIR, &ty.generic_args);
+        let pair = self.dict_related_type(PAIR, ty);
         let data = self.dict_array(object, DATA)?;
         let next = self.dict_array(object, NEXT)?;
         let buckets = self.dict_array(object, BUCKETS)?;
@@ -646,7 +645,7 @@ impl Runtime {
         if self.dict_number(object, USED)? == 0 {
             return Ok(());
         }
-        let pair = self.dict_type(PAIR, &ty.generic_args);
+        let pair = self.dict_related_type(PAIR, ty);
         let default = self.default_value(&pair)?;
         let used = self.dict_number(object, USED)? as usize;
         let capacity = self.dict_number(object, CAPACITY)? as usize;

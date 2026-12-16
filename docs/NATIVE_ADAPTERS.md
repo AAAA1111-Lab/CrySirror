@@ -1,4 +1,4 @@
-# Supported game engines
+# Installed games and adapter notes
 
 CrySirror opens original game directories and reads their scripts and resources
 in place. Game detection, archive mounting and startup are automatic.
@@ -29,37 +29,14 @@ Use `--font /path/to/font.ttc` to choose a font, `--no-audio` to mute playback,
 and `--data-dir /path/to/user-data` to choose where saves and settings are stored.
 The [desktop guide](DESKTOP_API.md) lists the available launch options.
 
-## Engine support
+## Find an engine
 
-| Engine | Game data and features |
-| --- | --- |
-| [KiriKiri 2 / KiriKiri Z · KAG3](KIRIKIRI.md) | XP3 archives, TJS/KAG scenarios, layers, text, choices, transitions, audio, movies and the [plug-ins listed here](KIRIKIRI.md#plug-in-compatibility). |
-| [Siglus](#siglus) | Gameexe/Scene data, G00 graphics, message windows, character graphics, animation, effects, audio, movies and game saves. |
-| [RealLive](#reallive) | Gameexe.ini/Seen scenarios, PDT/G00 graphics, text windows, choices, menus, backlog, music, sound, voice and movies. |
-| [AVG32](#avg32) | Scenario data, PDT10/11 graphics, text, choices, menus, backlog, music, voice, Cinepak AVI and SAVE.INI slots. |
-| [BGI / Ethornell](#bgi-and-softpal) | BP scenarios, ARC resources, CBG graphics, character composition, text, effects, audio and game saves. |
-| [SoftPAL](#bgi-and-softpal) | PAL resources and scripts, sprites, text, choices, animation, audio, movies and game saves. |
-| [RFVP / FAVORITE View Point](#rfvp) | HCB scenarios, BIN archives and loose resources, graphics, text, effects, audio, movies, custom cursors and game saves. |
-| [CMVS / CVNS](#cmvs--cvns) | PS2/PS3/PSS scenarios, CPZ1–CPZ7 archives, PB2/PB3/JBP1/JBPD/MSK graphics, text, effects, Ogg/WAV audio, MGV/CMV movies, custom cursors and native game saves across 26+ Purple Software build profiles. |
-| [minori](../crates/crysirror-minori/README.md) | Adopted ef first tale AA scenario VM and shared minori PAZ archive profiles. |
-| [NScripter](#nscripter) | Text scenarios, SAR/NSA archives, sprites, animation, ruby, choices, menus, backlog, skip/auto, audio and movies. |
-| [Circus](#circus) | Native ADV_TXT/MES profiles, PCK/DAT resources, CRXG graphics, XPCM audio, dialogue, menus, screen effects and native save slots. |
-| [CatSystem2](#catsystem2) | INT/FWP resources, HG3 graphics, KCS/FES/CST scenarios, dialogue, image effects, E-mote and menus. |
-| [QLIE](#qlie) | FilePack archives, .s scenarios, ABMP animation, DPNG graphics, text/ruby, buttons, transitions, audio, movies and saves. |
-| [Silky](../crates/crysirror-silky/README.md) | Silky MES for the reviewed Kimagure Temptation patch. Title, opening, settings, slots, portrait viewer, CG gallery and authored scene recall. |
-| [Majiro](#majiro) | MJO scenarios, ARC resources, RCT/RC8 graphics, text, choices, sprite animation, music, voice, backlog and saves. |
-| [AliceSoft System 4](#alicesoft-system-4) | System40.ini, AIN v5 scenarios, ALD/ALK resources and QNT graphics. |
-| [System-NNN](#system-nnn) | SPT scenarios, Black Cyc archives, DWQ graphics, VAW audio, text, choices and picture effects. |
-| [SugarPot](#sugarpot) | The Tsukumo no Tsuki format: AOS2/SCR resources, ABM/BMP graphics, sprites, text, choices, audio, movies and the H-scene gallery. |
-| [N-System](#n-system) | MSD scenarios, FJSYS banks, MGD graphics, text, choices, transitions, title/option/extras screens, original saves. |
-| [RPG Maker XP / VX / VX Ace](../crates/crysirror-rgss/README.md) | RGSS1–3 script packages, tile maps, windows, input, audio and Marshal saves. Knight-Blade, Legionwood and Crysalis reached their titles, saved and resumed on desktop. |
-| [Malie / MalieSystem](../crates/crysirror-malie/README.md) | EXEC scenarios, LIBP resources, MGF/DZI graphics, SVG/Squirrel UI, dialogue, choices, audio, movies and portable saves. Original-save and platform limits are recorded in the adapter reference. |
-| [WillPlus / AdvHD](native-api/willplus.md) | WS2 V3 scenarios, ARC/PNA resources, Lua system scripts, layers, text, audio and movies. |
-| [Aoi / AGS](native-api/aoi.md) | VFS archives, BOX8 containers, `AOIEV8` event scripts, the shared `aoi/iph`/`aoi/aog` media path, the native `GameStart`/`Title` tasks and the script-reachable `AGS.dll` syscall inventory. 24 of 47 used opcodes dispatch, 22 are recorded, 1 is open ([crate](../crates/crysirror-aoi/README.md)). |
-| [Artemis / pf8](../crates/crysirror-artemis/README.md) | `pf8` volumes with `SHA-1(index)` payload pads, Artemis Script `.iet`/`.asb` tag streams, the Lua 5.1 framework and `CLua` surface, layers, text, audio and native save containers. |
-| [Bishop / BSXX](#bishop) | BSA archives, BSG/GSA images, `BSXScript 3.3` containers on the shared Lua VM, `.layout` panels and `*_anim_sc.txt` playlists over the shared frame clock, the 638-row native denominator (3 `Handled`) and the native save envelope. The retail boot stalls at `LoadExScript` ([crate](../crates/crysirror-bishop/README.md)). |
-| [Pasture (Prison / cabi)](#pasture) | The private engine's format layer (`.tad` picture containers, the exe-embedded text pool, the 261-slot `system.dat`, the `save.dat` record layout) and a native-logic port of its first title archive: the day, economy, trust and outcome rules. |
-| [LiveMaker](native-api/livemaker.md) | VF archives (executable-appended, `.dat`/`.ext`, split parts), GAL/GALX graphics, LSB charts (LiveMaker 2/3), components, message boxes and sounds. Built from published format research without a test title; many commands are not yet available ([crate](../crates/crysirror-livemaker/README.md)). |
+Use the [Engine Wiki](wiki/README.md) for individual adapter pages. The notes
+below are technical background, not a current game-coverage matrix.
+
+[Silky](../crates/crysirror-silky/README.md) supports the reviewed Kimagure Temptation patch through the opening,
+including settings, save slots, the portrait viewer, CG gallery and scene recall.
+The first room investigation is not yet playable.
 
 ## KiriKiri
 

@@ -7,7 +7,7 @@ Status: implemented bounded CPU-resource/effect profile; complete native plugin 
 
 The initial CPU-resource decision did not implement general composed-frame capture.
 Runtime/presenter frame-capture work was subsequently added; see the 2026-11-02
-entry in [STATUS.md](../../STATUS.md). That is a separate capability and does not
+entry in [archived validation log](https://github.com/xmoezzz/CrySirror/blob/f838310b3951eebe49a072a7fe4813c2a8dcacec/STATUS.md). That is a separate capability and does not
 complete every native plugin or callback/composition profile.
 
 ## Decision
@@ -74,6 +74,6 @@ Independent image pixel tests and public API tests require no native VM. Native
 bridge tests exercise a busy shared pool, retained TJS continuation, gamma/gray/
 flip output and actual Plugins.link/copyRaster execution. The self-authored
 examples/shared-effects scene uses public asynchronous APIs and ordinary layers.
-Release compilation and actual Metal capture results are recorded in STATUS.md,
+Release compilation and actual Metal capture results are recorded in [archived validation log](https://github.com/xmoezzz/CrySirror/blob/f838310b3951eebe49a072a7fe4813c2a8dcacec/STATUS.md),
 separately from implementation. No game data, fonts, ROMs or rendered assets enter
 the repository.

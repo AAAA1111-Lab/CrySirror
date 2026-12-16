@@ -77,7 +77,7 @@ while the original format slot is always released. No private printf kernel
 or font/layout implementation is kept in the VM.
 
 Actual release validation and owner bootstrap evidence are recorded separately
-in STATUS.md and ignored `target/verification/system4-*` logs. Owner game files,
+in [archived validation log](https://github.com/xmoezzz/CrySirror/blob/f838310b3951eebe49a072a7fe4813c2a8dcacec/STATUS.md) and ignored `target/verification/system4-*` logs. Owner game files,
 DLLs and fonts are never included. The native executor remains partial: later
 opcodes, complete HLL lifecycle/settings, rendering, UI, text, audio, saves still need their original semantics and shared API mappings.
 

@@ -39,7 +39,7 @@ these shared source resources.
 ## Verification
 
 Implementation, release compilation and behavior evidence are recorded separately
-in STATUS.md. Independent tests exercise register timing, partition invariance,
+in [archived validation log](https://github.com/xmoezzz/CrySirror/blob/f838310b3951eebe49a072a7fe4813c2a8dcacec/STATUS.md). Independent tests exercise register timing, partition invariance,
 seek replay, PMD output/end, malformed streams and shared Audio resource ownership.
 The self-authored `crysirror-audio/examples/chiptune.rs` writes a register score and
 renders 96000 stereo frames through the existing worker mix path to WAV; its input

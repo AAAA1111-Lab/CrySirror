@@ -1,7 +1,7 @@
 # 0053: KiriKiri (TJS2) adapter over engine Layer/Canvas services
 
 Date: 2026-10-26. Status: implemented (first slice). Implementation,
-compilation and behaviour evidence are recorded separately in STATUS.md.
+compilation and behaviour evidence are recorded separately in [archived validation log](https://github.com/xmoezzz/CrySirror/blob/f838310b3951eebe49a072a7fe4813c2a8dcacec/STATUS.md).
 
 ## Context
 
@@ -61,7 +61,7 @@ Shared XP3 mounts/protection are covered by ADRs 0091/0096, engine font metrics 
 and worker effects by 0090/0093, and isolated subtree transitions by 0094.
 These retire the original five-item bootstrap checklist. Complete plugin/native
 save profiles, compatibility errors and game regressions remain tracked in
-NATIVE_ADAPTERS.md and dated STATUS.md entries. A successful boot is not full
+NATIVE_ADAPTERS.md and dated [archived validation log](https://github.com/xmoezzz/CrySirror/blob/f838310b3951eebe49a072a7fe4813c2a8dcacec/STATUS.md) entries. A successful boot is not full
 capability extraction or all-game acceptance.
 
 ## Acceptance evidence (this slice)
@@ -74,5 +74,5 @@ capability extraction or all-game acceptance.
 - `examples/krkr-demo` (self-authored script, generated images) renders
   through the desktop renderer; the current build needs no engine-specific flag.
 - This initial slice did not run a commercial KiriKiri title. Later KAG3 and
-  installed-game evidence is recorded separately in STATUS.md; it does not turn
+  installed-game evidence is recorded separately in [archived validation log](https://github.com/xmoezzz/CrySirror/blob/f838310b3951eebe49a072a7fe4813c2a8dcacec/STATUS.md); it does not turn
   the original slice's tests into complete game acceptance.

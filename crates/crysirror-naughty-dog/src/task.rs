@@ -17,6 +17,8 @@ use crate::dc::{Dc, sid};
 use anyhow::{Context, Result, ensure};
 use std::collections::{HashMap, HashSet, VecDeque};
 
+mod profile_label;
+
 /// What a subnode presents (+0x40 record `{?, type, flag, params, name
 /// string, name}`).
 #[derive(Clone, Debug, PartialEq)]
@@ -35,12 +37,20 @@ pub enum Manager {
 pub struct Subnode {
     pub name: String,
     pub id: u32,
+    /// 7E4518 inserts this original +18 word into the named subnode map.
+    full_id: u32,
+    /// 41FE48 uses this raw selected-row title key (subnode+0x0c).
+    profile_title: u32,
+    /// 7E5FE0 / 7E3620 test bit 0x40 (subnode+0x24).
+    profile_flags: u32,
     /// `pak22.txt` level of the subnode.
     pub level: String,
     /// Continuation spawners (subnode +0x28: `{string, StringId}` slots):
     /// the player's at +0, allies' (`continue-flynn-…`, `continue-ally-…`,
-    /// `continue-rescuer-…`) at +0x08…+0x48 and the camera's at +0x50.
+    /// `continue-rescuer-…`) at +0x10…+0x48 and the camera's at +0x50.
     pub continue_player: Option<String>,
+    /// Optional ledge locator in the post-spawn hanging request (not a party member).
+    pub continue_grip: Option<u32>,
     pub continue_allies: Vec<String>,
     /// Named actors backed by checkpoint-specific continue spawners. The
     /// canonical role comes from the slot, not the spawner's display name.
@@ -147,6 +157,57 @@ impl Graph {
         dc.mem.u32(record)
     }
 
+    /// Authored hard gates at 7E6488..7E66BC, after 7E63F0 has
+    /// published a running task. This is not selection/permission to
+    /// write a profile, nor the explicit script auto-save-game gate.
+    pub(crate) fn progression_checkpoint_allows_autosave(&self, dc: &Dc, at: (usize, usize)) -> Result<bool> {
+        let Some(sub) = self.nodes.get(at.0).and_then(|node| node.subnodes.get(at.1)) else {
+            return Ok(false);
+        };
+        let cp = dc.mem.u32(sub.address + 0x28)?;
+        if cp == 0 || dc.mem.u32(cp + 0x68)? & 6 == 0 || dc.mem.u32(sub.address + 0x24)? & 1 != 0 {
+            return Ok(false);
+        }
+        let record = dc.mem.u32(sub.address + 0x1c)?;
+        Ok(record != 0 && dc.mem.u32(record)? == 2)
+    }
+
+    /// 7EB9D8 / 7EBC30: published ordinary manager and a real +28
+    /// continuation. The +8 death-admission bit belongs to the later
+    /// 7E9708 receipt, not to the FF9959E6 binding.
+    pub(crate) fn primary_death_manager(&self, dc: &Dc, at: (usize, usize)) -> Result<Option<u32>> {
+        let Some(sub) = self.nodes.get(at.0).and_then(|node| node.subnodes.get(at.1)) else {
+            return Ok(None);
+        };
+        if sub.manager != Manager::Other(sid("TaskManager")) || sub.continue_player.is_none() {
+            return Ok(None);
+        }
+        let cp = dc.mem.u32(sub.address + 0x28)?;
+        if cp == 0 || dc.mem.u32(cp + 0x68)? & 6 == 0 || Self::record(dc, sub)? != 2 {
+            return Ok(None);
+        }
+        let manager = dc.mem.u32(sub.address + 0x40)?;
+        Ok((manager != 0).then_some(manager))
+    }
+
+    /// Direct self-retry only: 7E17B8 tests the authored continue flags
+    /// before 7E53C8 can clear the running record with reason 0. Earlier
+    /// checkpoint search and persistent/special task managers are separate.
+    pub(crate) fn current_retry_record(&self, dc: &Dc, at: (usize, usize)) -> Result<Option<u32>> {
+        let Some(sub) = self.nodes.get(at.0).and_then(|node| node.subnodes.get(at.1)) else {
+            return Ok(None);
+        };
+        if sub.manager != Manager::Other(sid("TaskManager"))
+            || sub.profile_flags & 0x1001 != 0 || sub.continue_player.is_none()
+        {
+            return Ok(None);
+        }
+        let cp = dc.mem.u32(sub.address + 0x28)?;
+        if cp == 0 || dc.mem.u32(cp + 0x68)? & 6 == 0 { return Ok(None); }
+        let record = dc.mem.u32(sub.address + 0x1c)?;
+        Ok((record != 0 && dc.mem.u32(record)? == 2).then_some(record))
+    }
+
     /// 7E15D8 (incoming) → E01590 / 7E1B78 tests current records for
     /// equality to 3, independently for every parent. At %start,
     /// 7E1428 → E01560 / 7E1858 continues at the previous node's %end.
@@ -180,6 +241,30 @@ impl Graph {
         Ok(Activation::Eligible)
     }
 
+    fn named_subnode(&self, full: u32) -> Result<Option<(usize, usize)>> {
+        ensure!(!self.nodes.is_empty(), "no registered task graph");
+        let mut matches = self.nodes.iter().enumerate().flat_map(|(i,n)|
+            n.subnodes.iter().enumerate().filter_map(move |(j,s)| (s.full_id == full).then_some((i,j))));
+        let at = matches.next();
+        ensure!(matches.next().is_none(), "ambiguous named subnode");
+        Ok(at)
+    }
+
+    /// 7E6DE8: a running task is true, a completed one false; a
+    /// not-yet-running task reads every immediate prerequisite.
+    /// No initialized graph is unknown, not a proven negative.
+    pub(crate) fn named_subnode_open(&self, dc: &Dc, full: u32) -> Result<bool> {
+        let Some(at) = self.named_subnode(full)? else { return Ok(false); };
+        Ok(matches!(self.activation(dc, at)?, Activation::Running | Activation::Eligible))
+    }
+
+    /// 7E6D70 -> 7E0C28: one registered full key, one live record. Only
+    /// status 3 is complete; there is deliberately no prerequisite check.
+    pub(crate) fn named_subnode_complete(&self, dc: &Dc, full: u32) -> Result<bool> {
+        let Some((node, subnode)) = self.named_subnode(full)? else { return Ok(false); };
+        Ok(Self::record(dc, &self.nodes[node].subnodes[subnode])? == 3)
+    }
+
     pub fn read(dc: &Dc) -> Result<Self> {
         let g = *dc.symbols.get(&sid("*task-graph*")).context("tasks module is not loaded")?;
         ensure!(dc.mem.type_of(g)? == sid("game-task-graph"), "*task-graph* type");
@@ -205,6 +290,14 @@ impl Graph {
                     ensure!(dc.mem.type_of(lambda)? == crate::dc::TYPE_SCRIPT_LAMBDA, "invalid task callback at +{offset:#x}");
                     Ok(Some(lambda))
                 };
+                // 579790..579808: after player creation, bit 3 requests
+                // 791956B2 with the alternate locator SID (+0x0c), or the
+                // player locator SID (+4) when that slot is empty.
+                let continue_grip = if cont != 0 && dc.mem.u32(cont + 0x68)? & 8 != 0 {
+                    let alternate = dc.mem.u32(cont + 0x0c)?;
+                    Some(if alternate != 0 { alternate } else { dc.mem.u32(cont + 4)? })
+                        .filter(|&id| id != 0)
+                } else { None };
                 let mut continue_roles = Vec::new();
                 // In tasks.bin the +0x20 slot holds Elena and +0x28 Chloe.
                 // Both also contain generically named "continue-ally" spawners.
@@ -213,7 +306,7 @@ impl Graph {
                 for (offset, role) in [(0x20, "elena"), (0x28, "chloe"), (0x38, "rescuer"), (0x48, "flynn")] {
                     if let Some(spawner) = opt(offset)? { continue_roles.push((sid(role), spawner)); }
                 }
-                subnodes.push(Subnode { name: string(dc, s)?, id: sid_, level: string(dc, s + 0x10)?, continue_player: opt(0)?, continue_allies: (0x08..=0x48).step_by(8).map(opt).collect::<Result<Vec<_>>>()?.into_iter().flatten().collect(), continue_roles, continue_camera: opt(0x50)?, state_script: Some(dc.mem.u32(s + 0x30)?).filter(|v| *v != 0), manager, on_start: callback(0x38)?, on_end: callback(0x3c)?, address: s });
+                subnodes.push(Subnode { name: string(dc, s)?, id: sid_, full_id: dc.mem.u32(s + 0x18)?, profile_title: dc.mem.u32(s + 0x0c)?, profile_flags: dc.mem.u32(s + 0x24)?, level: string(dc, s + 0x10)?, continue_player: opt(0)?, continue_grip, continue_allies: (0x10..=0x48).step_by(8).map(opt).collect::<Result<Vec<_>>>()?.into_iter().flatten().collect(), continue_roles, continue_camera: opt(0x50)?, state_script: Some(dc.mem.u32(s + 0x30)?).filter(|v| *v != 0), manager, on_start: callback(0x38)?, on_end: callback(0x3c)?, address: s });
             }
             let edges = map(dc, dc.mem.u32(n + 0x1c)?)?;
             nodes.push(Node { name: string(dc, n)?, id, world: string(dc, n + 8)?, ss_module: string(dc, n + 0x10)?, subnodes, order: order(&edges), edges, address: n });

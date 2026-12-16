@@ -1,7 +1,7 @@
 # 0049: Bounded engine workers and asynchronous resources
 
 Date: 2026-10-26. Status: implemented **stage one only**; compilation/behavior
-evidence is recorded separately in STATUS.md. [ADR 0050](0050-engine-wide-async-execution.md)
+evidence is recorded separately in [archived validation log](https://github.com/xmoezzz/CrySirror/blob/f838310b3951eebe49a072a7fe4813c2a8dcacec/STATUS.md). [ADR 0050](0050-engine-wide-async-execution.md)
 requires asynchronous/multithreaded support across the entire engine. This
 worker/asset/pose implementation does not complete that requirement.
 

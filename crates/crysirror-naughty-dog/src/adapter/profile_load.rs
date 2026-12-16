@@ -16,6 +16,51 @@ pub(super) fn read(host: &mut dyn HostServices, client: ClientId, game: &Game) -
     Some(progress)
 }
 
+/// 7E0CE0 uses the current authorized profile, not Player or task identity.
+/// The host has one save destination. Bind it only after a real profile
+/// selection or after the already-existing New Game writer commits its
+/// first valid progress record. Same-path replacement is a new binding.
+#[derive(Default)]
+pub(super) struct ScriptAutosave {
+    generation: u64,
+    selected: Option<u64>,
+    requested: Option<u64>,
+    awaiting_new_destination: bool,
+}
+
+impl ScriptAutosave {
+    pub(super) fn publish_selected(&mut self) {
+        self.generation = self.generation.checked_add(1).expect("profile incarnation");
+        self.selected = Some(self.generation);
+        self.requested = None;
+        self.awaiting_new_destination = false;
+    }
+
+    pub(super) fn prepare_new_game(&mut self) {
+        self.selected = None;
+        self.requested = None;
+        self.awaiting_new_destination = true;
+    }
+
+    /// Analogous to actual destination publication from a completed job,
+    /// never just clicking New Game or finding a displayed Resume row.
+    pub(super) fn publish_new_destination_after_commit(&mut self) {
+        if self.awaiting_new_destination {
+            self.publish_selected();
+        }
+    }
+
+    pub(super) fn request(&mut self) {
+        if let Some(generation) = self.selected {
+            self.requested = Some(generation);
+        }
+    }
+
+    pub(super) fn take_current(&mut self) -> bool {
+        self.requested.take().is_some_and(|request| self.selected == Some(request))
+    }
+}
+
 pub(super) struct Picker {
     /// A snapshot of the presented entry. Only a confirmed selection
     /// replaces the active profile; cancel must retain the old selection.

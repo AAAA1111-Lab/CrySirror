@@ -105,7 +105,7 @@ Public engine/real JS cases exercise client/epoch isolation, exact high mask bit
 restore, binding independence and atomic multi-client ingress. Native Scene.pck
 fixtures hold real worker capacity, deliver clicks during ordinary audio and event
 passes, and snapshot/replay that backlog against original WAIT_KEY behavior.
-Actual results and failed attempts are recorded separately in STATUS.md.
+Actual results and failed attempts are recorded separately in [archived validation log](https://github.com/xmoezzz/CrySirror/blob/f838310b3951eebe49a072a7fe4813c2a8dcacec/STATUS.md).
 
 This is a framed digital/pointer journal. Raw OS/text/IME, wheel and analog-pad
 events, multiple sub-frame transitions lost before InputFrame, historical world

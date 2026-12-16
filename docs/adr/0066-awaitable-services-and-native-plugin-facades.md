@@ -73,7 +73,7 @@ Independent engine menu tests, native TJS tests and blocked-worker service tests
 separate shared capability acceptance from native registration. System-font and
 external-source tests require explicit runtime paths and are ignored by default.
 Implementation, compilation and actual behavior results are recorded separately
-in STATUS.md; a diagnostic failure or ignored test is never counted as a pass.
+in [archived validation log](https://github.com/xmoezzz/CrySirror/blob/f838310b3951eebe49a072a7fe4813c2a8dcacec/STATUS.md); a diagnostic failure or ignored test is never counted as a pass.
 
 ## Local build footprint
 

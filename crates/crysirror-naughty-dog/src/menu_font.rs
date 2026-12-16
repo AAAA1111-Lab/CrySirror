@@ -166,6 +166,42 @@ impl MenuFont {
         Ok(Self(faces))
     }
 
+    /// Ordinary retail HUD number (8A2CA8→73EE28→73CB88). Face 1 is
+    /// reloaded from main.fnt in the normal boot at 25590; 20CE8 alone
+    /// loads game3.fnt, which has no page in this retail package. Keep
+    /// menu centering, kerning and symbol fallback out of this primitive.
+    pub(super) fn ammo_number(
+        &self,
+        id: u32,
+        screen: [u32; 2],
+        total: u32,
+        style: crate::hud::AmmoNumberStyle,
+        tint: [u8; 4],
+    ) -> Option<Value> {
+        let face = self.0.iter().find(|f| !f.symbols && f.metrics.page == "main_00.tga")?;
+        let [w, h] = face.metrics.dimensions.map(|v| v as f32);
+        let [mut x, y] = style.origin;
+        let k = style.scale;
+        let mut glyphs = Vec::new();
+        for ch in format!("{total:>3}").chars() {
+            let g = face.metrics.glyph(ch)?;
+            let [sx, sy, sw, sh] = g.texel.map(|v| v as f32);
+            if ch != ' ' {
+                let v = sy + g.plane as f32 * h;
+                let rect = [x + k * g.offset[0] as f32, y + k * g.offset[1] as f32, k * sw, k * sh];
+                let uv = [sx / w, v / (4. * h), (sx + sw) / w, (v + sh) / (4. * h)];
+                glyphs.push(json!({"character":ch,"baseline":[rect[0],y+k*face.metrics.base as f32],
+                    "image":{"asset":face.atlas,"rect":rect,"uv":uv,"tint":tint}}));
+            }
+            // The retail FNT parser adds two to xadvance for this raw
+            // renderer (7326C8); 73CB88 narrows digit '1' by 0.95.
+            let advance = k * (g.advance + 2) as f32;
+            x += if ch == '1' { advance * 0.95 } else { advance };
+        }
+        Some(json!({"op":"put","layer":{"id":id,"rect":[0,0,screen[0],screen[1]],
+            "paint":{"kind":"glyph_run","font":"default","size":face.metrics.size as f32*k,"glyphs":glyphs}}}))
+    }
+
     /// 171688: measure, then centre in a width-minus-500 box about
     /// height-minus-100. 73E7C8 wraps by word (or wide character) and
     /// recognizes a literal backslash. This uses the installed packed face
@@ -214,12 +250,67 @@ impl MenuFont {
         style: LabelStyle,
         center: bool,
     ) -> Option<Value> {
+        self.layer_with_advance(id, rect, text, color, style, center, 1., [0.; 2])
+            .map(|(layer, _)| layer)
+    }
+
+    /// The secondary provider uses the measure of the same primary label
+    /// already placed in this row (original 40082C), not a fixed column.
+    /// Both labels remain one layer, so leaving the page clears the suffix.
+    pub(super) fn menu_label(
+        &self,
+        id: u32,
+        rect: [i32; 4],
+        text: &str,
+        color: [u8; 4],
+        style: LabelStyle,
+        center: bool,
+        secondary: Option<&str>,
+    ) -> Option<Value> {
+        let (mut primary, advance) =
+            self.layer_with_advance(id, rect, text, color, style, center, 1., [0.; 2])?;
+        if let Some(help) = secondary.filter(|s| !s.is_empty())
+            && let LabelStyle::Menu(size) = style
+        {
+            // 40082C places the suffix 25 units after the measured run.
+            // 400564 applies 0.70 text scale, 0xff785a28 tint, and
+            // vertical centering relative to the primary's line.
+            let scale = 0.7f32;
+            let metrics = &self.0.first()?.metrics;
+            let left = if center { (rect[2] as f32 - advance) * 0.5 } else { 0. };
+            let dx = left + advance + 25.;
+            let dy = ((1. - scale) * f32::from(size) * metrics.line_height as f32
+                / metrics.size as f32) * 0.5;
+            if let Some((mut label, _)) = self.layer_with_advance(
+                id, rect, help, [120, 90, 40, color[3]], style, false, scale, [dx, dy],
+            )
+                && let Some(glyphs) = label["layer"]["paint"]["glyphs"].as_array_mut()
+                && let Some(run) = primary["layer"]["paint"]["glyphs"].as_array_mut()
+            {
+                run.append(glyphs);
+            }
+        }
+        Some(primary)
+    }
+
+    fn layer_with_advance(
+        &self,
+        id: u32,
+        rect: [i32; 4],
+        text: &str,
+        color: [u8; 4],
+        style: LabelStyle,
+        center: bool,
+        label_scale: f32,
+        origin: [f32; 2],
+    ) -> Option<(Value, f32)> {
         let primary = self.0.first()?;
-        let size = f32::from(style.height());
+        let size = f32::from(style.height()) * label_scale;
         let baseline = size * primary.metrics.base as f32 / primary.metrics.size as f32;
         let line_height = size * primary.metrics.line_height as f32 / primary.metrics.size as f32;
         let mut glyphs = Vec::new();
         let mut shadows = Vec::new();
+        let mut advance = 0f32;
         for (line, text) in text.lines().enumerate() {
             let mut x = 0.;
             let y = line as f32 * line_height;
@@ -238,7 +329,7 @@ impl MenuFont {
                     .find_map(|(i, f)| f.metrics.glyph(ch).map(|g| (i, g)))?;
                 let face = &self.0[idx];
                 let scale = stretch * size / face.metrics.size as f32;
-                let x_scale = stretch * style.width() / face.metrics.size as f32;
+                let x_scale = stretch * style.width() * label_scale / face.metrics.size as f32;
                 if previous.is_some() {
                     x += style.tracking();
                 }
@@ -269,14 +360,16 @@ impl MenuFont {
                 x += glyph.advance as f32 * x_scale;
                 previous = Some((idx, ch));
             }
+            advance = advance.max(x);
             let left = if center {
                 (rect[2] as f32 - x) * 0.5
             } else {
                 0.
             };
             for (ch, face, mut dst, uv) in placed {
-                dst[0] += left;
-                let positioned = |rect: [f32; 4], tint: [u8; 4]| json!({"character":ch,"baseline":[rect[0],y+baseline],"image":{"asset":face.atlas,"rect":rect,"uv":uv,"tint":tint}});
+                dst[0] += left + origin[0];
+                dst[1] += origin[1];
+                let positioned = |rect: [f32; 4], tint: [u8; 4]| json!({"character":ch,"baseline":[rect[0],y+baseline+origin[1]],"image":{"asset":face.atlas,"rect":rect,"uv":uv,"tint":tint}});
                 if let Some((offset, alpha)) = style.shadow() {
                     let mut shadow_rect = dst;
                     shadow_rect[1] += offset;
@@ -289,9 +382,10 @@ impl MenuFont {
             shadows.append(&mut glyphs);
             glyphs = shadows;
         }
-        Some(
+        Some((
             json!({"op":"put","layer":{"id":id,"rect":rect,"paint":{"kind":"glyph_run","font":"default","size":size,"glyphs":glyphs}}}),
-        )
+            advance,
+        ))
     }
 }
 
@@ -350,6 +444,87 @@ mod tests {
             font.layer(1, [0, 0, 1, 1], "X", [255; 4], LabelStyle::Menu(20), false)
                 .is_none()
         );
+        Ok(())
+    }
+
+    #[cfg(feature = "runtime")]
+    #[test]
+    #[ignore = "requires BCAS20097 01.00 via UNCHARTED2_ROOT"]
+    fn installed_hud_ammo_total_matches_retail_font_commands() -> Result<()> {
+        use crysirror_core::service::MemoryAssetReader;
+        use crate::{adapter::tests::installed_archive, combat::CombatData};
+        use crysirror_core::vfs::VfsProvider;
+        let root = std::path::PathBuf::from(
+            std::env::var_os("UNCHARTED2_ROOT").context("UNCHARTED2_ROOT")?,
+        );
+        let assets = root.join(MAIN);
+        let data = std::fs::read_to_string(root.join("PS3_GAME/USRDIR/data/fonts/main.fnt"))?;
+        let metrics = PackedFont::parse(&data)?;
+        let reader = MemoryAssetReader(std::fs::read(assets.join("misc1/debugrenderingf.pak"))?.into());
+        let dir = Directory::read(&reader)?;
+        let desc = dir.items.iter().filter(|i| i.kind == "VRAM_DESC")
+            .map(|i| VramDesc::read(&reader, i.payload_offset))
+            .collect::<Result<Vec<_>>>()?.into_iter()
+            .find(|t| t.id == 0x3142_27d8).context("native main.fnt atlas")?;
+        assert!(desc.name.contains("/font/main_00.tga/"));
+        let rgba = desc.decode(&reader, dir.texture_base)?;
+        let planes = metrics.coverage_atlas(&rgba.rgba, [3, 0, 1, 2], true)?;
+        let [w, h] = metrics.dimensions;
+        for ch in '0'..='9' {
+            let g = metrics.glyph(ch).unwrap();
+            let [x,y,gw,gh] = g.texel;
+            let alpha = |x,y| planes[((g.plane as u32 * h + y)*w+x) as usize*4+3];
+            assert!((0..gh).any(|r| (0..gw).any(|c| alpha(x+c,y+r) != 0)), "{ch}");
+            assert!((0..gw).all(|c| alpha(x+c,y) == 0), "{ch}: atlas V orientation");
+        }
+        let font = MenuFont(vec![Face { metrics, atlas: "disc_main_00".into(), symbols: false }]);
+        let dc = installed_archive("hud-ammo-total", "dc1.psarc")?;
+        let settings = read_all(dc.open("hud-settings.bin")?.as_ref(),1<<20)?;
+        let definitions = read_all(dc.open("weapons.bin")?.as_ref(),1<<20)?;
+        let combat = CombatData::parse(&[("weapons",&definitions)])?;
+        let panels = crate::hud::ammo_panels(&settings)?;
+        let rgba = [221,211,181,255];
+        let red = [255,0,0,255];
+        // Actual PPU captures from 8A27B4→8B6D88→73CB88. First
+        // column is before final viewport transform; V is remapped to
+        // the physically reversed row in our packed coverage atlas.
+        for (key, clip, total, returned, color, x0, x1, uv0, uv1) in [
+            (0xfa98_d21c,8,8,"8",rgba,120.0,None,[0.,0.],None),
+            (0xfa98_d21c,8,0,"0",red,119.25,None,[49.,96.],None),
+            (0xf7db_f4c5,15,24,"24",rgba,111.0,Some(127.5),[142.,93.],Some([186.,93.])),
+            (0xf7db_f4c5,15,14,"14",red,114.0,Some(126.63749694824219),[162.,31.],Some([186.,93.])),
+        ] {
+            let style = panels[&key].number_style();
+            assert_eq!(style.origin,[102.,74.]);
+            assert_eq!(style.scale,0.75);
+            assert_eq!(combat.weapons[&key].clip,clip);
+            let limit = combat.hud_ammo_limits[&key];
+            assert_eq!(limit,-1);
+            let (value,tint) = style.state(4.min(total as u32),clip,total,limit).unwrap();
+            assert_eq!((value,tint),(total as u32,color));
+            let command = font.ammo_number(1,[1280,720],value,style,tint).unwrap();
+            let paint: crysirror_scene::layer::Paint = serde_json::from_value(command["layer"]["paint"].clone())?;
+            let crysirror_scene::layer::Paint::GlyphRun { glyphs, .. } = paint else {
+                panic!("not a retained original asset glyph run")
+            };
+            assert_eq!(glyphs.len(),returned.len());
+            for ((glyph, ch), (x, min)) in glyphs.iter().zip(returned.chars()).zip(
+                std::iter::once((x0,uv0)).chain(x1.zip(uv1))
+            ) {
+                let image = glyph.image.as_ref().unwrap();
+                let f = font.0[0].metrics.glyph(ch).unwrap();
+                assert_eq!(image.asset,"disc_main_00");
+                assert_eq!(image.rect,[x,77.75,f.texel[2] as f32*0.75,23.25]);
+                assert_eq!(image.tint,color);
+                assert_eq!(image.uv,[min[0]/256.,(min[1]+f.plane as f32*128.)/512.,
+                    (min[0]+f.texel[2] as f32)/256.,(min[1]+f.plane as f32*128.+31.)/512.]);
+            }
+            assert_eq!(style.state(0,0,0,limit),None);
+            assert_eq!(style.state(0,clip,-1,limit),None);
+            assert_eq!(style.state(4,clip,3,limit),None);
+            assert_eq!(style.state(0,51,24,limit),None);
+        }
+        assert!(MenuFont::default().ammo_number(1,[1280,720],8,panels[&0xfa98_d21c].number_style(),rgba).is_none());
         Ok(())
     }
 

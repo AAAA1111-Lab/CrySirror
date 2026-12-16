@@ -61,7 +61,7 @@ content.
 
 ## Validation and limits
 
-Implementation, compilation and behavior are recorded separately in STATUS.md
+Implementation, compilation and behavior are recorded separately in [archived validation log](https://github.com/xmoezzz/CrySirror/blob/f838310b3951eebe49a072a7fe4813c2a8dcacec/STATUS.md)
 and the per-format ledgers. Self-authored fixtures test layouts, real cipher
 payloads, malformed inputs, limits and ownership. External pinned fixtures are
 read only at test runtime, require explicit ignored-test execution and are not

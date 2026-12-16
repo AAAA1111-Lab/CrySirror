@@ -112,7 +112,9 @@ impl NaughtyDogVm {
             match control(options, pad) {
                 Control::Ignore => return Ok(false),
                 Control::Skip => {
-                    session.movie = Some(session.stage.real_seconds);
+                    if let Some(id) = session.movie_orders.current() {
+                        session.movie_orders.request_skip(id);
+                    }
                     return Ok(false);
                 }
                 Control::Pause => {}
@@ -151,7 +153,9 @@ impl NaughtyDogVm {
                 if choice == Choice::Skip {
                     // 4362B8 calls D9D60; resume joins the exit path without
                     // it. Only the normal movie-end handler completes the task.
-                    session.movie = Some(session.stage.real_seconds);
+                    if let Some(id) = session.movie_orders.current() {
+                        session.movie_orders.request_skip(id);
+                    }
                 }
             }
             Action::Redraw => {}
@@ -166,11 +170,7 @@ impl NaughtyDogVm {
             );
         }
         let layers = Self::ui_layers(session);
-        host.submit_engine(
-            self.client,
-            1,
-            &serde_json::to_vec(&json!({"layers":layers,"world":world}))?,
-        )?;
+        self.submit_screen(host, session, layers, world, false)?;
         Ok(true)
     }
 }
@@ -218,6 +218,7 @@ mod tests {
         let page = Page {
             name: PAGE.into(),
             flags: 0,
+            heading: None,
             title: None,
             buttons: vec![
                 make("BUTTON_MOVIEPAUSE_RESUME", 2, 0, 0),

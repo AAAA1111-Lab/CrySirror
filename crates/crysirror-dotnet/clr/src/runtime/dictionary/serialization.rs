@@ -113,7 +113,7 @@ impl Runtime {
         let size = self.box_for_type(Value::I32(capacity), &integer)?;
         self.serialization_info_add(info, "HashSize", size, integer)?;
         if capacity != 0 {
-            let pair = self.dict_type(PAIR, &ty.generic_args);
+            let pair = self.dict_related_type(PAIR, ty);
             let mut values = Vec::new();
             values
                 .try_reserve_exact(self.dict_number(object, COUNT)? as usize)
@@ -148,7 +148,7 @@ impl Runtime {
             );
         }
         let capacity = storage::prime(requested as usize)?;
-        let pair = self.dict_type(PAIR, &ty.generic_args);
+        let pair = self.dict_related_type(PAIR, ty);
         let default = self.default_value(&pair)?;
         let mut replacements = Vec::new();
         for (token, element, default) in [
@@ -206,7 +206,7 @@ impl Runtime {
             self.dict_put(object, COMPARER, comparer)?;
             if capacity != 0 {
                 self.dict_deserialization_initialize(object, ty, capacity)?;
-                let pair = self.dict_type(PAIR, &ty.generic_args);
+                let pair = self.dict_related_type(PAIR, ty);
                 let array_type = self.compound_type(pair.clone(), CompoundTypeKind::Vector)?;
                 let array =
                     self.serialization_info_get(info, "KeyValuePairs", &array_type, false)?;

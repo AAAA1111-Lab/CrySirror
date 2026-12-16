@@ -39,7 +39,7 @@ identified as such; unfinished functionality cannot be counted as a no-op.
   assuming a local OS path. Encodings remain engine-specific policies.
 - Current boundaries belong in the crate README, provenance in SOURCE.json and
   licence notices, operation findings beside corresponding code, and dated
-  behavior evidence separately. STATUS.md and HANDOFF logs are not the
+  behavior evidence separately. [archived validation log](https://github.com/xmoezzz/CrySirror/blob/f838310b3951eebe49a072a7fe4813c2a8dcacec/STATUS.md) and HANDOFF logs are not the
   implementation specification. Do not persist temporary agent ownership,
   build freezes or queue instructions as project rules.
 - Declare desktop, iOS, Android, browser, Vita and Switch capabilities

@@ -239,7 +239,12 @@ fn int(v: &M) -> i64 {
 /// after the callback returns, CLR's Immediate path pushes the value onto
 /// the managed caller stack before the next GC/thread safepoint.
 #[derive(Default)]
-struct ReadRoots(Vec<RootedObject>);
+struct ReadRoots {
+    held: Vec<RootedObject>,
+    // A nested record consumes just its suffix before its parent resumes.
+    // Keep one buffer per Deserialize, never across callbacks or VM calls.
+    members: Vec<(usize, Value)>,
+}
 
 impl ReadRoots {
     fn keep(&mut self, vm: &Runtime, value: &Value) -> R<()> {
@@ -247,11 +252,19 @@ impl ReadRoots {
         value.visit_object_refs(|object| {
             // Nested objects were protected before their constructor ran.
             // Avoid registering that same handle a second time on return.
-            if result.is_ok() && self.0.last().is_none_or(|r| r.object() != object) {
-                result = vm.root(object).map(|root| self.0.push(root));
+            if result.is_ok() && self.held.last().is_none_or(|r| r.object() != object) {
+                result = vm.root(object).map(|root| self.held.push(root));
             }
         });
         result
+    }
+}
+
+fn read_string(vm: &mut Runtime, v: &M) -> R<Value> {
+    match v {
+        M::Str(s) => Ok(Value::Object(vm.string(s)?)),
+        M::Nil => Ok(Value::Null),
+        other => Err(err(format!("expected string, got {other:?}"))),
     }
 }
 
@@ -271,6 +284,11 @@ fn read(e: &Engine, vm: &mut Runtime, v: &M, ty: &TypeHandle, depth: usize, root
             _ => {}
         }
     }
+    // CLI ELEMENT_TYPE_STRING. Do not allocate a second host string for
+    // the type name for each text field in the document.
+    if *ty == TypeHandle::builtin(14) {
+        return read_string(vm, v);
+    }
     // A known record already passed enum and special formatter dispatch.
     // Drop the cache lock before invoking any reentrant constructor or setter.
     if !ty.is_builtin() && !matches!(v, M::Nil) {
@@ -283,11 +301,7 @@ fn read(e: &Engine, vm: &mut Runtime, v: &M, ty: &TypeHandle, depth: usize, root
     if ty.is_builtin() {
         let base = name.split('`').next().unwrap_or(&name);
         let out = match base {
-            "System.String" => match v {
-                M::Str(s) => Value::Object(vm.string(s)?),
-                M::Nil => Value::Null,
-                other => return Err(err(format!("expected string, got {other:?}"))),
-            },
+            "System.String" => read_string(vm, v)?,
             "System.Decimal" => vm.default_value(ty)?,
             // VersionFormatter: the Version.ToString() text.
             "System.Version" => match v {
@@ -429,7 +443,7 @@ fn read_components(e: &Engine, vm: &mut Runtime, layout: &str, items: &[M]) -> R
 
 fn read_object(e: &Engine, vm: &mut Runtime, v: &M, i: &ObjInfo, depth: usize, roots: &mut ReadRoots) -> R<Value> {
     let ty = &i.ty;
-    let mut values: Vec<(usize, Value)> = Vec::with_capacity(i.members.len());
+    let mark = roots.members.len();
     match v {
         M::Array(items) if i.int_keys => {
             for (mi, m) in i.members.iter().enumerate() {
@@ -437,7 +451,7 @@ fn read_object(e: &Engine, vm: &mut Runtime, v: &M, i: &ObjInfo, depth: usize, r
                 if let Some(x) = items.get(k as usize) {
                     let val = read(e, vm, x, &m.ty, depth + 1, roots)?;
                     roots.keep(vm, &val)?;
-                    values.push((mi, val));
+                    roots.members.push((mi, val));
                 }
             }
         }
@@ -454,7 +468,7 @@ fn read_object(e: &Engine, vm: &mut Runtime, v: &M, i: &ObjInfo, depth: usize, r
                 let Some(mi) = index else { continue };
                 let val = read(e, vm, x, &i.members[mi].ty, depth + 1, roots)?;
                 roots.keep(vm, &val)?;
-                values.push((mi, val));
+                roots.members.push((mi, val));
             }
         }
         other => return Err(err(format!("{} expects {}, got {other:?}", vm.type_name(ty).unwrap_or_default(), if i.int_keys { "an array" } else { "a map" }))),
@@ -464,7 +478,7 @@ fn read_object(e: &Engine, vm: &mut Runtime, v: &M, i: &ObjInfo, depth: usize, r
             Value::Struct(s) => s,
             _ => Box::new(StructValue::new(ty.clone())),
         };
-        for (mi, val) in values {
+        for (mi, val) in roots.members.drain(mark..) {
             if let Some(f) = &i.members[mi].field {
                 s.fields.insert(f.clone(), val);
             }
@@ -476,7 +490,7 @@ fn read_object(e: &Engine, vm: &mut Runtime, v: &M, i: &ObjInfo, depth: usize, r
     if let Some(c) = &i.ctor {
         vm.invoke(c.clone(), &[Value::Object(obj)])?;
     }
-    for (mi, val) in values {
+    for (mi, val) in roots.members.drain(mark..) {
         let m = &i.members[mi];
         if let Some(f) = &m.field {
             vm.write_byref(&ManagedByRef::Field { object: obj, field: f.clone() }, val)?;

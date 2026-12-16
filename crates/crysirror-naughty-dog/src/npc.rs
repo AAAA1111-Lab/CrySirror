@@ -56,8 +56,13 @@ impl Motion {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Goal {
     Stop,
+    /// Original positional mode 0, independently of the spawner ABI.
+    PositionalStop,
     StopAndFace,
     Continue,
+    /// Positional script mode 2. 2C89E0 → 2C9094 reports an arrived
+    /// route without requesting the stop animation or snapping the actor.
+    PositionalPassThrough,
 }
 
 impl Goal {
@@ -77,26 +82,42 @@ pub const KNOWLEDGE_COMBAT: u32 = 4;
 
 /// BCAS20097 Faction values (85AD4: Object=0, Player=1, Soldier=2).
 /// 86020 builds the single-player default relation table; 85A58 reads
-/// [lhs][rhs]. These are the original Player column before director overrides.
-/// An unknown/missing faction is not an affirmative hostile relation.
+/// [lhs][rhs] before director overrides. Preserve the distinct neutral
+/// diagonals 10→10 and 11→11. Unknown classes do not prove a relation.
 pub const PLAYER_FACTION: u32 = 1;
-const PLAYER_RELATIONS: [u8;12] = [0,1,2,2,1,1,1,1,1,1,2,1];
-pub fn default_relation_to_player(faction:Option<u32>) -> Option<u8> {
-    PLAYER_RELATIONS.get(faction? as usize).copied()
+const FRIEND_ROW: [u8; 12] = [0,1,2,2,1,1,1,1,1,1,2,1];
+pub(crate) const DEFAULT_RELATIONS: [[u8; 12]; 12] = [
+    [0; 12],
+    FRIEND_ROW,
+    [0,2,1,2,2,2,2,2,2,2,2,2],
+    [0,2,2,1,2,2,2,2,2,2,2,2],
+    FRIEND_ROW, FRIEND_ROW, FRIEND_ROW, FRIEND_ROW, FRIEND_ROW, FRIEND_ROW,
+    [0,2,2,2,2,2,2,2,2,2,0,2],
+    [0,1,2,2,1,1,1,1,1,1,2,0],
+];
+
+fn default_relation(lhs: Option<u32>, rhs: Option<u32>) -> Option<u8> {
+    DEFAULT_RELATIONS.get(lhs? as usize)?.get(rhs? as usize).copied()
 }
-/// The three NPC classes currently recognized by the stage. Their native
-/// class constructors call F36C4 *before* common AI setup. Do not infer a
-/// new class's faction from its display name, team slot or art package.
+pub fn default_relation_to_player(faction:Option<u32>) -> Option<u8> {
+    default_relation(faction, Some(PLAYER_FACTION))
+}
+/// Native class constructors call F36C4 *before* common AI setup.
+/// In particular Flynn (1F562C) starts at 8, not 1. A subsequent
+/// npc-set-to-player-faction (228868) is a distinct director action.
 pub fn spawn_faction(kind:u32)->Option<u32> {
     use crate::dc::sid;
     if kind==sid("SecurityGuard") || kind==sid("Soldier") {Some(2)}
-    else if kind==sid("SlaBeast") {Some(3)} else {None}
+    else if kind==sid("SlaBeast") {Some(3)}
+    else if kind==sid("Flynn") {Some(8)}
+    else if kind==sid("Rescuer") {Some(1)} // 1FB5E8@1FB634, before common AI spawn
+    else {None}
 }
 
 /// Contact status codes of `npc-override-contact-status` (argument 0, 1,
 /// 2 → `sub_1D6748` status 1, 2, 3).
 pub fn contact_status(arg: u32) -> Option<u32> {
-    (arg <= 2).then_some(arg + 1)
+    (arg <= 2).then(|| arg + 1)
 }
 
 /// `m_pConfiguration` fields scripts set.
@@ -106,6 +127,8 @@ pub struct Configuration {
     pub flinch: bool,
     /// +0x20: bit mask of granted skills (`npc-add-skill`/`-remove-skill`).
     pub skills: u64,
+    /// +C8: requested cinematic action-pack spawner. Not occupancy.
+    pub cine_ap: u32,
     /// +0x30 bit 29: shooting disabled (`npc-enable-shooting`).
     pub shooting_disabled: bool,
     /// +0x38: damage dealt by this NPC's shots.
@@ -120,7 +143,7 @@ pub struct Configuration {
 
 impl Default for Configuration {
     fn default() -> Self {
-        Self { flinch: true, skills: 0, shooting_disabled: false, shot_damage_multiplier: 1., zone_update_method: 0, zone_marker: None, zone_marker_binding: None }
+        Self { flinch: true, skills: 0, cine_ap: 0, shooting_disabled: false, shot_damage_multiplier: 1., zone_update_method: 0, zone_marker: None, zone_marker_binding: None }
     }
 }
 
@@ -154,6 +177,12 @@ pub struct BuddyPath {
 }
 
 mod patrol;
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct CineWalk {
+    pub(crate) spawner: u32,
+    path: Vec<[f32; 3]>,
+}
 
 /// Autonomous skill 31; not a script order and must not block wait-npc.
 /// An initial unparented walk or its script-selected patrol continuation.
@@ -196,12 +225,45 @@ impl EntryPatrol {
     }
 }
 
+/// The ordinary action-point reservation is not a ScriptSkill order.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum PerchPhase {
+    Approach,
+    Stand,
+    Confirm,
+    Occupied,
+}
+
+/// The original unconditional idle edge exposed by the active lower
+/// controller. It acknowledges nav's ordinary stop independently of
+/// render weight. Not an animation lifetime or a timer.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MoveStop {
+    pub(crate) from: u32,
+    pub(crate) to: u32,
+    pub(crate) fade: f32,
+}
+
+/// The concrete actor and instance of an admitted ScriptSkill primary
+/// (+164) request, independent of subsequent script-role lookup.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ScriptOrderTicket { actor:u32, serial:u64 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ScriptOrderKind {
+    Motion,
+    WaitNotBusy,
+}
+
 /// An order of the scripted skill.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Order {
     /// `sub_29A170`/`sub_29A2C8`: follow `path` (nav corners ending at
     /// the target) at `motion`'s speed, then `goal` (with the facing).
     Move { path: Vec<[f32; 3]>, motion: Motion, goal: Goal, face: Option<f32>, radius: f32 },
+    /// 29A2C8 admits a goal before 299170 submits movement. A preceding
+    /// one-shot AP may still own the root, with no walkable start yet.
+    AwaitRoot { request: u64, target: [f32; 3], motion: Motion, goal: Goal },
     /// Scripted movement across a separately authored, animated navigation
     /// link. Walking stops at its entry. The host starts the native clip
     /// there and only routes from the observed landing, not a projected warp.
@@ -209,6 +271,10 @@ pub enum Order {
         approach: Vec<[f32; 3]>, action: u32, request: Option<u64>,
         target: [f32; 3], motion: Motion, goal: Goal, face: Option<f32>, radius: f32,
     },
+    /// 2C8C34 → 21C8E0 requests idle; 2C7238 does not release
+    /// until a separate controller observation. Replacement of this
+    /// order drops the old ticket rather than completing the new move.
+    AwaitStop { edge: MoveStop, consumed: bool },
     /// `sub_299E34`: turn in place to face a yaw (radians).
     Turn { yaw: f32 },
     /// `sub_299994`: occupy scripted action pack `spawner`.
@@ -230,17 +296,24 @@ pub struct Agent {
     /// Npc +0x26E4 (`npc-set-accuracy-multiplier`, default 1).
     pub accuracy_multiplier: f32,
     pub config: Configuration,
+    /// PathFindPs +24, independent of the NPC skill set. 2AD9A4
+    /// initially admits all classes; scripts can remove or restore one.
+    pub traversal_mask: u32,
     /// Knowledge +0x1450.
     pub knowledge: u32,
     /// Contact statuses by process name (`npc-override-contact-status`).
     pub contacts: HashMap<u32, u32>,
-    /// Last ordinary player observation (contact +64). A script status
-    /// alone has no observed point. This does not grant perception.
+    /// Posed point of the last ordinary player report (contact +64),
+    /// from perception or script. A report does not select a primary.
     pub player_sight_point: Option<[f32; 3]>,
     /// Knowledge +0x1190 preferred target (`npc-prefer-target`).
     pub prefer_target: Option<u32>,
     /// Requested demeanour 0–2 (`sub_1A3EE4`).
     pub demeanor: u8,
+    contact_demeanor_revision: u64,
+    /// The only effective stance currently resolved is the original
+    /// standard unarmed guard's ambient-to-aware slot-zero request.
+    guard_stance: Option<GuardStance>,
     /// Native animation controller posture, independent of contact knowledge.
     /// None means its actor class has not supplied the native value yet.
     pub anim_gunout: Option<bool>,
@@ -269,15 +342,20 @@ pub struct Agent {
     /// Script process the scripted skill is bound to (`wait-npc-bind`).
     pub bound: Option<u32>,
     pub order: Option<Order>,
+    script_order: Option<(u64, ScriptOrderKind)>,
+    bind_slot: BindSlot,
     pub buddy: Option<BuddyPath>,
     /// Scripted action pack occupied after `UseAp` arrives.
     pub ap: Option<u32>,
+    pub(crate) ordinary_ap: Option<PerchPhase>,
     /// Current ground speed (presentation).
     pub speed: f32,
     /// Original class service +0x54, set only for the verified locomotion
     /// controller; unrelated movers retain their existing behavior.
     pub(crate) guard_stop_allowance: Option<f32>,
     pub(crate) guard_stop_command: bool,
+    /// One-tick offer from a compatible, available live lower graph.
+    pub(crate) move_stop_offer: Option<MoveStop>,
     /// Health fraction (`get-object-health`: health component vtable
     /// +0x3C).
     pub health: f32,
@@ -286,12 +364,18 @@ pub struct Agent {
     pub hit_points: f32,
     pub max_hit_points: f32,
     /// Lazily allocated only after an explicit set-health-parameters.
-    script_health: Option<Box<crate::combat::Health>>,
+    point_health: Option<Box<crate::combat::Health>>,
     pub gun: crate::combat::Gun,
     /// Patrol route (a spline) and the arc distance and direction walked
     /// (`npc-set-patrol-route`, `sub_1CDFC0`).
     pub patrol: Option<(u32, f32, f32)>,
     pub(crate) entry_patrol: Option<EntryPatrol>,
+    /// Skill 26 navigation only. Not a skill-2 script order or a
+    /// completed action. Occupancy needs an animation-owner callback.
+    pub(crate) cine_walk: Option<CineWalk>,
+    /// Navigation skill actually dispatched this tick. Not the mask of
+    /// grants, nor every skill with a pending request.
+    nav_owner: Option<u32>,
     /// Combat cover was sought.
     pub took_cover: bool,
     /// `npc-set-perfect-aim`: every shot hits.
@@ -306,6 +390,46 @@ pub struct Agent {
     pub params: std::collections::BTreeMap<u32, u32>,
 }
 
+/// Exact +212 receiver. It survives with the issued script track, not an
+/// actor name, and is independent of the +164 primary-order receipt.
+#[derive(Clone, Debug)]
+pub struct BindReceipt(std::sync::Arc<std::sync::atomic::AtomicBool>);
+
+impl PartialEq for BindReceipt {
+    fn eq(&self, other: &Self) -> bool { std::sync::Arc::ptr_eq(&self.0, &other.0) }
+}
+
+impl BindReceipt {
+    fn new() -> Self { Self(std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false))) }
+    fn deliver(self) { self.0.store(true, std::sync::atomic::Ordering::Relaxed); }
+    pub(crate) fn received(&self) -> bool { self.0.load(std::sync::atomic::Ordering::Relaxed) }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct BindRequest {
+    receiver: Option<BindReceipt>,
+    wake: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+struct BindSlot {
+    pending: Option<BindRequest>,
+    selected: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct GuardStance {
+    generation: u64,
+    request_floor: u64,
+    effective: u8,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct GuardAwarenessTicket {
+    pub(crate) generation: u64,
+    revision: u64,
+}
+
 impl Agent {
     pub fn new(position: [f32; 3], rotation: [f32; 4]) -> Self {
         let forward = glam::Quat::from_array(rotation).normalize() * Vec3::Z;
@@ -314,11 +438,14 @@ impl Agent {
             yaw: forward.x.atan2(forward.z),
             accuracy_multiplier: 1.,
             config: Configuration::default(),
+            traversal_mask: u32::MAX,
             knowledge: KNOWLEDGE_UNAWARE,
             contacts: HashMap::new(),
             player_sight_point: None,
             prefer_target: None,
             demeanor: 0,
+            contact_demeanor_revision: 0,
+            guard_stance: None,
             anim_gunout: None,
             combat_behavior: 0,
             combat_behavior_since: 0,
@@ -333,18 +460,21 @@ impl Agent {
             weapon_visible: true,
             facial: None,
             bound: None,
-            order: None,
+            order: None, script_order:None, bind_slot: BindSlot::default(),
             buddy: None,
             ap: None,
-            speed: 0., guard_stop_allowance:None, guard_stop_command:false,
+            ordinary_ap: None,
+            speed: 0., guard_stop_allowance:None, guard_stop_command:false, move_stop_offer:None,
             health: 1.,
             archetype: 0,
             hit_points: 100.,
             max_hit_points: 100.,
-            script_health: None,
+            point_health: None,
             gun: crate::combat::Gun { ammo: 30, ..Default::default() },
             patrol: None,
             entry_patrol: None,
+            cine_walk: None,
+            nav_owner: None,
             took_cover: false,
             perfect_aim: false,
             weapon_lowered: false,
@@ -353,26 +483,34 @@ impl Agent {
         }
     }
 
+    pub(crate) fn initialize_archetype_health(&mut self, now: f64, maximum: u32, rate: f32) {
+        self.max_hit_points = maximum.max(1) as f32;
+        if rate.is_finite() {
+            self.point_health = Some(Box::new(crate::combat::Health::ordinary_npc(now, self.max_hit_points, rate)));
+        }
+        self.publish_points(self.max_hit_points);
+    }
+
     fn publish_points(&mut self, value: f32) {
         self.hit_points = value;
         // A265C: nonnegative numerator, but no upper clamp.
         self.health = if self.max_hit_points > 0. { value.max(0.) / self.max_hit_points } else { 0. };
     }
     pub(crate) fn set_points(&mut self, value: f32) {
-        if let Some(component) = self.script_health.as_mut() {
+        if let Some(component) = self.point_health.as_mut() {
             component.set_points(value);
         }
         self.publish_points(value);
     }
     pub(crate) fn set_health_parameters(&mut self, now: f64, delay: f32, rate: f32, max: i32, current: i32) {
-        let component = self.script_health.get_or_insert_with(Default::default);
+        let component = self.point_health.get_or_insert_with(Default::default);
         component.advance_to(now);
         component.apply_script(delay, rate, max, current);
         self.max_hit_points = component.maximum();
         self.publish_points(current as f32);
     }
     pub(crate) fn advance_health(&mut self, now: f64) {
-        if let Some(component) = self.script_health.as_mut() {
+        if let Some(component) = self.point_health.as_mut() {
             component.advance_to(now);
             let value = component.value;
             self.publish_points(value);
@@ -460,6 +598,58 @@ impl Agent {
         None
     }
 
+    pub(crate) fn request_demeanor(&mut self, requested: u8) {
+        // 1A3EE4 compares the requested selector first. A same-state
+        // request in the audited lane does not replace the pending ticket.
+        if self.guard_stance.is_some_and(|g| self.effective_guard_demeanor(g.generation).is_some())
+            && self.demeanor == requested { return; }
+        // A request writes +54, not the effective +14. In particular it
+        // does not let contact publication borrow the effective birth value.
+        self.contact_demeanor_revision = self.contact_demeanor_revision.checked_add(1)
+            .expect("NPC demeanor receipt revision");
+        self.demeanor = requested;
+    }
+
+    pub(crate) fn contact_demeanor_revision(&self) -> u64 { self.contact_demeanor_revision }
+
+    /// 1CF7A8 -> 219B0C writes both fields on a genuine birth.
+    pub(crate) fn initialize_unarmed_guard_stance(&mut self, generation: u64) {
+        if self.guard_stance.is_none_or(|o| o.generation != generation) {
+            self.demeanor = 0;
+            self.guard_stance = Some(GuardStance {
+                generation, request_floor: self.contact_demeanor_revision, effective: 0,
+            });
+        }
+    }
+
+    pub(crate) fn effective_guard_demeanor(&self, generation: u64) -> Option<u8> {
+        let guard = self.guard_stance?;
+        // Only birth and its first stable 0 -> 1 are audited. A different
+        // request sequence (including 1 -> 2 -> 1) must remain on the
+        // prior host path instead of reusing an unproven durable state.
+        let birth = self.demeanor == 0 && self.contact_demeanor_revision == guard.request_floor;
+        let first = self.demeanor == 1 && Some(self.contact_demeanor_revision) == guard.request_floor.checked_add(1);
+        (guard.generation == generation && (birth || first)).then_some(guard.effective)
+    }
+
+    pub(crate) fn guard_awareness_ticket(&self, generation: u64) -> Option<GuardAwarenessTicket> {
+        let guard = self.guard_stance?;
+        (self.effective_guard_demeanor(generation) == Some(0) && self.demeanor == 1
+            && self.contact_demeanor_revision > guard.request_floor).then_some(GuardAwarenessTicket {
+                generation, revision: self.contact_demeanor_revision,
+            })
+    }
+
+    /// 21D798@21D8E0 consumes the graph acceptance, not elapsed visual
+    /// blend. Only the proven stable request is handled; a different
+    /// value submitted while a real retail ticket is in flight has a
+    /// separate replacement contract.
+    pub(crate) fn accept_guard_awareness(&mut self, ticket: GuardAwarenessTicket) -> bool {
+        if self.guard_awareness_ticket(ticket.generation) != Some(ticket) { return false; }
+        self.guard_stance.as_mut().expect("matched guard stance").effective = 1;
+        true
+    }
+
     /// 0x1cf650 does not restart a valid behavior when asked for the same
     /// name again. An unresolved explicit change selects the distinct native
     /// fallback (0x23a730) and stamps the clock even if already there.
@@ -514,9 +704,11 @@ impl Agent {
             cursor.path.clear();
             return None;
         };
+        self.nav_owner = Some(31);
         if cursor.named.is_some() {
             let (notice, retired) = cursor.step_named(dt, spline, nav,
                 &mut self.position, &mut self.yaw, &mut self.speed);
+            if !cursor.assigned_skill() { self.nav_owner = None; }
             if retired { self.entry_patrol = None; }
             return notice;
         }
@@ -553,17 +745,217 @@ impl Agent {
         None
     }
 
+    /// 22DEBC compares the requested slot with the current owner.
+    /// Report only the movement owners that this host actually runs.
+    pub(crate) fn movement_skill(&self) -> Option<u32> {
+        if self.order.is_some() { Some(2) } else { self.nav_owner }
+    }
+
+    /// On a marked final walk, 23D9F0 can issue the arrival callback
+    /// *before* locomotion stops. 1CAB78 selects the valid 26E210
+    /// request ahead of skill 31 even while the route key remains set.
+    /// Keep the current walking motion: 1A5E18 +96 = 2 means
+    /// GoalReached::Continue (2C5698), **not** a speed override.
+    pub(crate) fn step_cine_walk(
+        &mut self, dt: f32, free: bool, nav: &crate::nav::Navigation, goal: Option<Vec3>,
+    ) {
+        if self.cine_walk.as_ref().is_some_and(|w| w.spawner != self.config.cine_ap) {
+            self.cine_walk = None;
+        }
+        if !free || self.config.skills & (1 << 26) == 0 || self.order.is_some()
+            || self.bound.is_some() || self.ap.is_some() || self.patrol.is_some()
+            || self.defunct || self.grappled || self.in_combat() || self.health <= 0.
+            || self.hit_points <= 0.
+        {
+            return;
+        }
+        if self.cine_walk.is_none() {
+            let Some(goal) = goal else { return };
+            let Some(path) = nav.path(self.position.into(), goal) else { return };
+            self.cine_walk = Some(CineWalk {
+                spawner: self.config.cine_ap,
+                path: path.into_iter().map(|p| p.to_array()).collect(),
+            });
+            self.entry_patrol = None;
+        }
+        let Some(walk) = &mut self.cine_walk else { return };
+        if walk.path.is_empty() { return; }
+        self.nav_owner = Some(26);
+        self.speed = Motion::Walk.speed();
+        follow(&mut self.position, &mut self.yaw, &mut walk.path, self.speed * dt, 0.);
+        // Reaching the nav goal is not a synthetic +10C = 3. Do not
+        // start the loop or report npc-entered-action-pack? here.
+    }
+
+    pub(crate) fn step_ordinary_ap(&mut self, dt: f32, path: Vec<Vec3>) -> bool {
+        let mut path = path.into_iter().map(|p| p.to_array()).collect();
+        self.nav_owner = Some(9);
+        let speed = Motion::Walk.speed();
+        let done = follow_with_radius(&mut self.position, &mut self.yaw,
+            &mut path, speed * dt.clamp(0., 0.25), 0.);
+        self.speed = if done { 0. } else { speed };
+        done
+    }
+
+    pub(crate) fn would_finish_ordinary_stop(&self, dt:f32) -> bool {
+        let Some(Order::Move { path,motion,goal,face,radius }) = self.order.as_ref() else { return false; };
+        if !(*goal==Goal::PositionalStop || (*goal==Goal::Stop && face.is_some())) { return false; }
+        // The host planner may include the actor's exact current point
+        // as its first zero-cost corner. The walker consumes it without
+        // motion; it is not a separate approach or traversal.
+        let mut legs=path.iter().skip_while(|p| **p==self.position);
+        let Some(last)=legs.next() else {return false;};
+        if legs.next().is_some() {return false;}
+        Vec3::from_array(self.position).distance((*last).into())
+            <= radius.max(0.05).max(motion.speed()*dt.clamp(0.,0.25))
+    }
+
+    pub(crate) fn stop_ticket(&self) -> Option<MoveStop> {
+        match self.order {
+            Some(Order::AwaitStop { edge, consumed:false }) => Some(edge),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn observe_stop(&mut self, edge: MoveStop) {
+        if let Some(Order::AwaitStop { edge: issued, consumed }) = self.order.as_mut()
+            && *issued == edge
+        {
+            *consumed = true;
+        }
+    }
+
+    /// A new primary action (or real retirement), not a phase change
+    /// of the same navigation request.
+    pub(crate) fn replace_order(&mut self, order:Option<Order>) {
+        self.script_order=None;
+        self.order=order;
+    }
+
+    /// 299FAC retires the previous +164 request when ScriptSkill accepts
+    /// a bind. This is the receipt, not a simulated lower-controller stop.
+    pub(crate) fn bind_script_owner(&mut self, owner: u32) {
+        if let Some(receiver) = self.bind_slot.pending.take().and_then(|b| b.receiver) {
+            receiver.deliver();
+        }
+        self.retire_script_primary();
+        self.bound = Some(owner);
+    }
+
+    /// The +164 receiver can be retired while its lower controller is
+    /// still animating or accepting a separate stop command.
+    fn retire_script_primary(&mut self) {
+        self.script_order = None;
+    }
+
+    /// 29BA40 → 29B0E0 retires the existing primary order waiter
+    /// before the independent +188 leave response can be registered.
+    /// This is not the controller's exit completion.
+    pub(crate) fn leave_scripted_ap(&mut self) {
+        if self.config.skills & (1 << 2) != 0 {
+            self.retire_script_primary();
+        }
+        self.ap = None;
+        if matches!(self.order, Some(Order::UseAp { .. })) {
+            self.replace_order(None);
+        }
+    }
+
+    pub(crate) fn request_script_bind(&mut self, owner: u32, wait: bool) -> Option<BindReceipt> {
+        self.bind_script_owner(owner);
+        let receipt = wait.then(BindReceipt::new);
+        if self.bind_slot.selected {
+            if let Some(receiver) = receipt.clone() { receiver.deliver(); }
+        } else {
+            // 1B116C asks the real NPC dispatch to arbitrate the
+            // ScriptSkill; storing the request is not its activation.
+            self.bind_slot.pending = Some(BindRequest { receiver: receipt.clone(), wake: true });
+        }
+        receipt
+    }
+
+    /// Called on the same live actor's NPC dispatch, not while polling SSC.
+    /// For the audited classes, low mask slot 0 is absent; slot 1 is the
+    /// genuine BuddyDrakeDiedSkill and precedes ScriptSkill (slot 2).
+    pub(crate) fn dispatch_script_bind(&mut self, drake_dead: bool) {
+        if self.defunct || self.grappled || self.hit_points <= 0. || !self.uncontested_script_bind() { return; }
+        if self.bound.is_none() { self.bind_slot.selected = false; }
+        let Some(request) = self.bind_slot.pending.as_mut().filter(|r| r.wake) else { return; };
+        request.wake = false;
+        let skills = self.config.skills;
+        if skills & 4 == 0 || skills & 1 != 0 || (skills & 2 != 0 && drake_dead) { return; }
+        self.bind_slot.selected = true;
+        if let Some(receiver) = self.bind_slot.pending.take().and_then(|b| b.receiver) {
+            receiver.deliver();
+        }
+    }
+
+    pub(crate) fn uncontested_script_bind(&self) -> bool {
+        self.bind_slot.selected || (self.order.is_none() && self.ordinary_ap.is_none()
+            && self.ap.is_none() && self.buddy.is_none() && self.nav_owner.is_none())
+    }
+
+    pub(crate) fn retire_script_bind_incarnation(&mut self) {
+        self.bind_slot = BindSlot::default();
+    }
+
+    /// Lower-controller retirement or autonomous handoff is independent of
+    /// the state-7 ScriptSkill registration (29B194 observes its result).
+    pub(crate) fn replace_lower_order(&mut self, order: Option<Order>) {
+        if matches!(self.script_order, Some((_, ScriptOrderKind::Motion))) {
+            self.script_order=None;
+        }
+        self.order=order;
+    }
+
+    fn controller_busy_for_script_wait(&self) -> bool {
+        match &self.order {
+            // P517 models the actual idle-controller acknowledgment, not
+            // merely the surviving navigation record or its visual fade.
+            Some(Order::AwaitStop { consumed, .. }) => !*consumed,
+            // No new controller classification for still-unmapped paths.
+            // Preserve their previous wait policy until porting the actual
+            // +198 sources for that action, e.g. Warzone's cover animation.
+            other => other.is_some(),
+        }
+    }
+
     /// Advance the current order by `dt` seconds; true when it completed
     /// this step.
     pub fn step(&mut self, dt: f32) -> bool {
         let dt = dt.clamp(0., 0.25);
+        self.nav_owner = None;
         let was_walking=self.speed>0.;
         self.guard_stop_command=false;
+        let stop_offer = self.move_stop_offer.take();
         self.speed = 0.;
         let Some(order) = self.order.as_mut() else { return false };
         match order {
             Order::Move { path, motion, goal, face, radius } => {
                 let speed = motion.speed();
+                if *goal == Goal::PositionalPassThrough {
+                    // At the original final adjusting state, mode 2
+                    // compares 3 cm of signed travel along the final
+                    // tangent, without the stop-controller allowance.
+                    // Hosted movement stays on its ordered segments,
+                    // where the remaining length equals that projection.
+                    let Some(end) = path.last().copied() else { self.replace_lower_order(None); return true };
+                    if path.len() == 1 && Vec3::from_array(self.position).distance(end.into()) <= 0.03 {
+                        self.speed = speed;
+                        self.replace_lower_order(None);
+                        return true;
+                    }
+                    // Do not report completion on the player's script
+                    // scheduler while this tick is still producing a
+                    // movement sample. Evaluate the observed final
+                    // segment next time, without stopping or imposing
+                    // a position/facing on the arrival event itself.
+                    if follow_with_radius(&mut self.position, &mut self.yaw, path, speed * dt, 0.) {
+                        path.push(end);
+                    }
+                    self.speed = speed;
+                    return false;
+                }
                 if let (Some(allowance),Motion::Walk,Goal::Stop,Some(_),[last])=
                     (self.guard_stop_allowance,*motion,*goal,*face,path.as_slice()) && was_walking {
                     // 2C89E0: signed projected remaining distance on the final straight
@@ -583,11 +975,26 @@ impl Agent {
                         self.order = Some(Order::Turn { yaw: f });
                         return false;
                     }
-                    self.order = None;
+                    // Route endpoints/root motion policy stay unchanged:
+                    // only separate arrival from acknowledgement when
+                    // there is a real, supported stop edge to issue.
+                    if (*goal == Goal::PositionalStop || (*goal == Goal::Stop && face.is_some()))
+                        && let Some(edge) = stop_offer
+                    {
+                        self.order = Some(Order::AwaitStop { edge, consumed:false });
+                        return false;
+                    }
+                    self.replace_lower_order(None);
                     return true;
                 }
                 false
             }
+            Order::AwaitStop { consumed, .. } => {
+                if !*consumed { return false; }
+                self.replace_lower_order(None);
+                true
+            }
+            Order::AwaitRoot { .. } => false,
             Order::Traverse { approach, request, motion, .. } => {
                 if request.is_none() && !approach.is_empty() {
                     let v = motion.speed();
@@ -602,7 +1009,7 @@ impl Agent {
                 let done = follow(&mut self.position, &mut self.yaw, path, Motion::Run.speed() * dt, 0.);
                 self.speed = if done { 0. } else { Motion::Run.speed() };
                 if done {
-                    self.order = None;
+                    self.replace_lower_order(None);
                 }
                 done
             }
@@ -611,7 +1018,7 @@ impl Agent {
                 let step = TURN_RATE * dt;
                 if delta.abs() <= step.max(TURN_DONE) {
                     self.yaw = *yaw;
-                    self.order = None;
+                    self.replace_lower_order(None);
                     return true;
                 }
                 self.yaw = wrap(self.yaw + step.copysign(delta));
@@ -620,7 +1027,7 @@ impl Agent {
             // The AP's entry animation is not played: the NPC occupies it.
             Order::UseAp { spawner } => {
                 self.ap = Some(*spawner);
-                self.order = None;
+                self.replace_lower_order(None);
                 true
             }
         }
@@ -634,14 +1041,20 @@ fn wrap(a: f32) -> f32 {
 
 /// Move `position` up to `distance` along `path` (consumed corner by
 /// corner), facing the motion; true once within `radius` of the end.
-fn follow(position: &mut [f32; 3], yaw: &mut f32, path: &mut Vec<[f32; 3]>, mut distance: f32, radius: f32) -> bool {
+fn follow(position: &mut [f32; 3], yaw: &mut f32, path: &mut Vec<[f32; 3]>, distance: f32, radius: f32) -> bool {
+    follow_with_radius(position, yaw, path, distance, radius.max(0.05))
+}
+
+// The ordinary perch checks the stance after navigation, not the
+// scripted move's existing 5 cm 'close enough' completion.
+pub(crate) fn follow_with_radius(position: &mut [f32; 3], yaw: &mut f32, path: &mut Vec<[f32; 3]>, mut distance: f32, radius: f32) -> bool {
     let mut p = Vec3::from_array(*position);
     while let Some(&next) = path.first() {
         let target = Vec3::from_array(next);
         let d = target - p;
         let length = d.length();
         let last = path.len() == 1;
-        if last && length <= radius.max(0.05) {
+        if last && length <= radius {
             path.clear();
             break;
         }
@@ -718,6 +1131,9 @@ pub(crate) fn confirmed(contacts: &HashMap<u32, u32>, object: u32) -> bool {
 #[derive(Clone, Debug, Default)]
 pub struct Agents {
     pub agents: HashMap<u32, Agent>,
+    // Registry-wide lifetime: recycled concrete actor names must not
+    // collide with requests bound to an earlier actor.
+    next_script_order_serial: u64,
     /// Death (+128) is not process removal (+58/+5C → 1DDBE8).
     /// Only keep the +2664 contacts of registered, defeated owners,
     /// not their AI, navigation orders or animation controllers.
@@ -738,6 +1154,54 @@ impl Agents {
         let name = self.object_name(name);
         self.agents.get_mut(&name)
     }
+    pub(crate) fn issue_move(&mut self, name:u32, order:Order) -> Option<ScriptOrderTicket> {
+        let ticket=self.issue_script_order(name,order)?;
+        self.agents.get_mut(&ticket.actor).expect("just issued").ap=None;
+        Some(ticket)
+    }
+
+    /// 29A170/29A2C8/299E34 retire +164 before assigning its new
+    /// request. Reissuing an identical destination is a new instance.
+    pub(crate) fn issue_script_order(&mut self, name:u32, order:Order) -> Option<ScriptOrderTicket> {
+        let ticket=self.issue_primary(name, ScriptOrderKind::Motion)?;
+        self.agents.get_mut(&ticket.actor).expect("just issued").order=Some(order);
+        Some(ticket)
+    }
+
+    /// 29987C reserves the same +164 as motion, but it queues state 7
+    /// rather than asking the old ticket whether it has completed.
+    pub(crate) fn issue_wait_not_busy(&mut self, name:u32) -> Option<ScriptOrderTicket> {
+        self.issue_primary(name, ScriptOrderKind::WaitNotBusy)
+    }
+
+    fn issue_primary(&mut self, name:u32, kind:ScriptOrderKind) -> Option<ScriptOrderTicket> {
+        let actor=self.object_name(name);
+        let agent=self.agents.get_mut(&actor)?;
+        self.next_script_order_serial=self.next_script_order_serial.checked_add(1).expect("NPC ScriptSkill ticket overflow");
+        let serial=self.next_script_order_serial;
+        agent.script_order=Some((serial,kind));
+        Some(ScriptOrderTicket{actor,serial})
+    }
+
+    /// The state-7 observer consumes its own record once before script
+    /// dispatch. The retained lower-controller command is not a waiter.
+    pub(crate) fn observe_wait_not_busy(&mut self, additional: impl Fn(u32,&Agent)->bool) {
+        for (&actor,agent) in &mut self.agents {
+            if matches!(agent.script_order, Some((_,ScriptOrderKind::WaitNotBusy)))
+                && !agent.controller_busy_for_script_wait() && !additional(actor,agent)
+            {
+                agent.script_order=None;
+            }
+        }
+    }
+
+    pub(crate) fn script_order_pending(&self, ticket:ScriptOrderTicket) -> bool {
+        // Do not use get(): it resolves the *current* party role.
+        self.agents.get(&ticket.actor).is_some_and(|a|
+            a.script_order.is_some_and(|(id,kind)|id==ticket.serial
+                && (kind==ScriptOrderKind::WaitNotBusy || a.order.is_some())))
+    }
+
     pub(crate) fn on_defeat(&mut self, name: u32) {
         if let Some(a) = self.agents.get_mut(&name) {
             self.defeated_contacts.insert(name, std::mem::take(&mut a.contacts));
@@ -758,15 +1222,40 @@ impl Agents {
         self.defeated_contacts.get(&name).or_else(|| self.agents.get(&name).map(|a| &a.contacts))
     }
 
-    pub(crate) fn override_contact(&mut self, who: u32, contact: u32, status: u32) {
+    pub(crate) fn override_contact(&mut self, who: u32, contact: u32, status: u32, player_point: Option<[f32; 3]>) {
         let name = self.object_name(who);
         let contact = self.object_name(contact);
+        // 1D6748 checks identity, faction and the *target* focusable
+        // (+38 & 4000) before looking up an existing knowledge slot. An
+        // ignored observer may still learn about another actor; +80
+        // (grappled) is a separate flag. Keep legacy admission for an
+        // unresolved faction (e.g. a defeated, still registered owner).
+        if name == contact { return; }
+        let observer = self.agents.get(&name).and_then(|a| a.faction);
+        let target = self.agents.get(&contact);
+        let faction = if contact == crate::dc::sid("player") {
+            Some(PLAYER_FACTION)
+        } else {
+            target.and_then(|a| a.faction)
+        };
+        if target.is_some_and(|a| a.ignored)
+            || default_relation(observer, faction).is_some_and(|r| r != 2) {
+            return;
+        }
+        // Only statuses 2/3 can allocate (+1D1F50); 1 updates an
+        // existing slot without creating an otherwise absent contact.
+        if status == 1 && !self.contacts(who).is_some_and(|c| c.contains_key(&contact)) {
+            return;
+        }
         if let Some(table) = self.defeated_contacts.get_mut(&name) {
             table.insert(contact, status);
         } else if let Some(agent) = self.agents.get_mut(&name) {
             agent.contacts.insert(contact, status);
             if contact == crate::dc::sid("player") {
-                agent.player_sight_point = None;
+                // 1D6B60..1D6B94 and 1D6CDC..1D6D08 use 23A97C for
+                // both a new and an existing contact, even at equal status.
+                // Never substitute the player's origin or reuse a stale pose.
+                agent.player_sight_point = player_point;
             }
         }
     }
@@ -880,6 +1369,13 @@ mod tests {
             assert_eq!(spawn_faction(sid(name)),Some(id));
             assert_eq!(default_relation_to_player(Some(id)),Some(2));
         }
+        assert_eq!(spawn_faction(sid("Flynn")),Some(8));
+        assert_eq!(default_relation(Some(8),Some(2)), Some(2));
+        assert_eq!(default_relation(Some(2),Some(8)), Some(2));
+        assert_eq!(default_relation(Some(8),Some(1)), Some(1));
+        assert_eq!(default_relation(Some(10),Some(10)), Some(0));
+        assert_eq!(default_relation(Some(11),Some(11)), Some(0));
+        assert_eq!(default_relation(Some(2),Some(12)), None);
         assert_eq!(spawn_faction(sid("Locator")),None);
         assert_eq!(default_relation_to_player(None),None);
         assert_eq!(default_relation_to_player(Some(12)),None);
@@ -905,6 +1401,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn npc_bind_dispatch_does_not_complete_a_destroyed_incarnation() {
+        let mut a = Agent::new([0.; 3], [0., 0., 0., 1.]);
+        a.config.skills = 4;
+        let retired = a.request_script_bind(77,true).unwrap();
+        assert!(!retired.received());
+        a.retire_script_bind_incarnation(); // reused actor storage, no old callback
+        let current = a.request_script_bind(77,true).unwrap();
+        assert_ne!(retired,current);
+        a.dispatch_script_bind(false);
+        assert!(current.received());
+        assert!(!retired.received());
+        assert!(a.request_script_bind(91,true).unwrap().received(),
+            "currently selected ScriptSkill acknowledges its independent rebind");
+    }
+
+    #[test]
     fn motion_and_goal_codes_follow_the_native_argument_decoding() {
         assert_eq!(Motion::from_arg(0), Motion::Walk);
         assert_eq!(Motion::from_arg(1), Motion::Run);
@@ -915,6 +1427,7 @@ mod tests {
         assert_eq!(Goal::from_arg(0), Goal::Stop);
         assert_eq!(contact_status(2), Some(3));
         assert_eq!(contact_status(3), None);
+        assert_eq!(contact_status(u32::MAX), None);
     }
 
     #[test]
@@ -956,6 +1469,40 @@ mod tests {
         assert!(approach.is_empty()); *request = Some(27);
         assert!(!a.step(0.1));
         assert!((a.position[2] - 0.25).abs() < 1e-5);
+    }
+
+    #[test]
+    fn movement_ticket_follows_phases_but_not_new_owner_or_recycled_actor() {
+        let mut roster=Agents::default();
+        let actor=10;
+        let role=1;
+        let make=||Agent::new([0.;3],glam::Quat::IDENTITY.to_array());
+        let create=||Order::Move {path:vec![[0.,0.,0.015]],motion:Motion::Walk,
+            goal:Goal::StopAndFace,face:Some(1.0),radius:0.};
+        roster.agents.insert(actor,make());
+        roster.party_roles.insert(role,actor);
+        let original=roster.issue_move(role,create()).unwrap();
+        let next=roster.issue_move(actor,create()).unwrap();
+        assert!(!roster.script_order_pending(original));
+        assert!(roster.script_order_pending(next));
+        roster.agents.insert(11,make());
+        roster.party_roles.insert(role,11);
+        let unrelated=roster.issue_move(role,create()).unwrap();
+        let a=roster.agents.get_mut(&actor).unwrap();
+        if let Some(Order::Move{path,..})=&mut a.order {path[0][2]=0.04;}
+        assert!(!a.step(0.016));
+        assert!(matches!(a.order,Some(Order::Turn{..})));
+        assert!(roster.script_order_pending(next));
+        assert!(roster.script_order_pending(unrelated));
+        // An ownership change within one route retains its ticket;
+        // a new scripted action or reused object identifier does not.
+        roster.agents.get_mut(&actor).unwrap().replace_order(Some(Order::Cover{path:vec![[0.,0.,1.]]}));
+        assert!(!roster.script_order_pending(next));
+        let old=roster.issue_move(actor,create()).unwrap();
+        roster.agents.insert(actor,make());
+        let recycled=roster.issue_move(actor,create()).unwrap();
+        assert!(!roster.script_order_pending(old));
+        assert!(roster.script_order_pending(recycled));
     }
 
     #[test]
@@ -1008,6 +1555,35 @@ mod tests {
             assert_eq!(a.zones[1].center,Some([8.;3]));
             assert_eq!(a.position,[2.,3.,4.]);
         }
+    }
+
+    #[test]
+    fn contact_override_refreshes_the_report_not_the_primary() {
+        let mut agents = Agents::default();
+        let player = crate::dc::sid("player");
+        let mut guard = Agent::new([0.; 3], [0., 0., 0., 1.]);
+        guard.faction = Some(2);
+        let original = (guard.knowledge, guard.prefer_target, guard.demeanor);
+        agents.agents.insert(7, guard);
+        let point = |a: &Agents| a.get(7).unwrap().player_sight_point;
+        agents.override_contact(7, player, 1, Some([1.; 3]));
+        assert!(agents.contacts(7).unwrap().is_empty());
+        assert_eq!(point(&agents), None);
+        for (status, sample) in [
+            (3, [2., 5., 7.]), (3, [3., 2., 4.]), (1, [4., 7., 12.]), (2, [6., 2., 9.]),
+        ] {
+            agents.override_contact(7, player, status, Some(sample));
+            assert_eq!(point(&agents), Some(sample));
+            assert_eq!(agents.contacts(7).unwrap()[&player], status);
+        }
+        let guard = agents.get_mut(7).unwrap();
+        assert_eq!((guard.knowledge, guard.prefer_target, guard.demeanor), original);
+        guard.faction = Some(PLAYER_FACTION);
+        agents.override_contact(7, player, 3, None);
+        assert_eq!(point(&agents), Some([6., 2., 9.]));
+        agents.get_mut(7).unwrap().faction = Some(2);
+        agents.override_contact(7, player, 3, None);
+        assert_eq!(point(&agents), None);
     }
 
     #[test]

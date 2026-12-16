@@ -21,6 +21,10 @@ pub struct Adopted {
     window: VirtualWindow,
     canvas: [u32; 2],
     held: u64,
+    #[cfg(target_os = "horizon")]
+    switch_pad: Option<crysirror_core::service::ControllerInputSample>,
+    #[cfg(target_os = "horizon")]
+    switch_nd: bool,
     touch: Option<[f64; 2]>,
     touch_down: bool,
     pub engine: String,
@@ -69,6 +73,19 @@ impl Adopted {
         let window = VirtualWindow::new(rt.project.canvas);
         window.publish(&mut rt);
         player::load_fonts(&mut rt, font.as_deref())?;
+        // Detected disc games never pass through open_project's launcher-font
+        // setup. Uncharted's autosave message is the first layer requesting
+        // this alias; install the already registered Switch font on both
+        // the layout and frame-resource sides before starting the adapter.
+        #[cfg(target_os = "horizon")]
+        if font.is_none()
+            && !rt.project.fonts.contains_key("default")
+            && rt.project.clients.iter().any(|client| client.adapter == "naughty-dog")
+            && let Some(bytes) = crate::session::system_font()
+        {
+            rt.host.text.add_font("default", bytes.to_vec())?;
+            rt.assets.text.add_font("default", bytes.to_vec())?;
+        }
         if let Some(path) = font.as_deref() {
             let size = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
             let covered = rt.host.text.measure_simple("default", 16.0, "\u{203b}").is_ok();
@@ -155,7 +172,19 @@ impl Adopted {
         player::settle_vm_preparations(core.rt())?;
         crate::log("adopted: ready");
         let window = VirtualWindow::new(canvas);
-        Ok(Self { core, renderer, gpu, window, canvas, held: 0, touch: None, touch_down: false, engine, dump: None, tier: if cfg!(target_os = "vita") { crysirror_render_tier::Tier::Vita } else { crysirror_render_tier::Tier::SwitchHandheld }, tier_report: Vec::new() })
+        #[cfg(target_os = "horizon")]
+        let switch_nd = core.rt().project.clients.iter().any(|client| client.adapter == "naughty-dog");
+        Ok(Self { core, renderer, gpu, window, canvas, held: 0,
+            #[cfg(target_os = "horizon")] switch_pad: None,
+            #[cfg(target_os = "horizon")] switch_nd,
+            touch: None, touch_down: false, engine, dump: None, tier: if cfg!(target_os = "vita") { crysirror_render_tier::Tier::Vita } else { crysirror_render_tier::Tier::SwitchHandheld }, tier_report: Vec::new() })
+    }
+
+    fn is_switch_nd(&self) -> bool {
+        #[cfg(target_os = "horizon")]
+        { self.switch_nd }
+        #[cfg(not(target_os = "horizon"))]
+        { false }
     }
 
     pub fn button(&mut self, button: u8, down: bool) {
@@ -165,6 +194,17 @@ impl Adopted {
         } else {
             self.held &= !bit;
         }
+    }
+
+    /// Publish the actual selected libnx pad before the legacy navigation
+    /// mapping. Only ND consumes its two analog sticks and physical Start.
+    #[cfg(target_os = "horizon")]
+    pub(crate) fn switch_input(&mut self, connected: bool, buttons: u64, sticks: [i32; 4]) -> bool {
+        if !self.switch_nd {
+            return false;
+        }
+        self.switch_pad = crate::switch_pad::sample(connected, buttons, sticks);
+        true
     }
 
     /// Display-pixel touch, mapped through the renderer's letterbox.
@@ -191,6 +231,13 @@ impl Adopted {
         let input = self.input(*previous);
         *previous = input.buttons_down;
         let canvas = self.canvas;
+        let sources = InputSourcesFrame { keyboard_pointer: input, ..Default::default() };
+        #[cfg(target_os = "horizon")]
+        let sources = if self.switch_nd {
+            InputSourcesFrame { controller_backend: true, controllers: self.switch_pad.iter().cloned().collect(), ..sources }
+        } else {
+            sources
+        };
         let rt = self.core.rt();
         self.window.begin_tick(rt);
         if rt.host.pointer_activity.is_none() || rt.host.pointer_observation.position != Some([input.pointer_x, input.pointer_y]) {
@@ -200,7 +247,7 @@ impl Adopted {
             position: Some([input.pointer_x, input.pointer_y]),
             inside: Some(input.pointer_x >= 0 && input.pointer_y >= 0 && input.pointer_x < canvas[0] as i32 && input.pointer_y < canvas[1] as i32),
         };
-        rt.host.publish_input_sources(InputSourcesFrame { keyboard_pointer: input, controller_backend: false, controllers: Vec::new(), extended_keys: 0 })?;
+        rt.host.publish_input_sources(sources)?;
         match &mut self.core {
             player::Core::Plain(rt) => rt.tick(u64::from(dt_ms), input)?,
             player::Core::Scripted(engine) => engine.frame(u64::from(dt_ms), input)?,
@@ -211,6 +258,7 @@ impl Adopted {
     }
 
     fn present(&mut self) -> Result<()> {
+        let switch_raster_budget = cfg!(target_os = "horizon") && self.is_switch_nd() && self.tier.is_switch();
         let rt = self.core.rt();
         let snapshot = rt.schedule_render_snapshot()?.wait(rt)?;
         let display = self.gpu.display();
@@ -226,7 +274,17 @@ impl Adopted {
             if reduced.decisions != self.tier_report {
                 self.tier_report = reduced.decisions.clone();
             }
-            reduced.scene
+            let mut scene = reduced.scene;
+            // The profile marks a narrower raster budget, but the shared
+            // renderer only sees Environment::raster_quality. Publish the
+            // Switch ND limits before its real render targets are allocated.
+            if switch_raster_budget {
+                let mut quality = scene.environment.raster_quality.unwrap_or_default();
+                quality.samples = quality.samples.min(reduced.budget.msaa);
+                quality.shadow_map_size = quality.shadow_map_size.min(reduced.budget.shadow_map);
+                scene.environment.raster_quality = Some(quality);
+            }
+            scene
         });
         r.set_pbr_scene(pbr)?;
         r.set_engine_frame(snapshot.layers)?;

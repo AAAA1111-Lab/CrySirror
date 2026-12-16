@@ -34,7 +34,7 @@ impl Runtime {
             let object = self.deref(args.first().ok_or_else(|| unsupported(e))?)?.as_object()?;
             return self.dict_constructor(e, args, object, ty);
         }
-        let pair = self.dict_type(PAIR, &ty.generic_args);
+        let pair = self.dict_related_type(PAIR, ty);
         let element = if which == Kind::Dictionary { pair.clone() } else { self.dict_element(ty, which) };
         let gc = owner == "System.Collections.Generic.ICollection`1"
             && e.owner.generic_args == [element.clone()];
@@ -77,7 +77,7 @@ impl Runtime {
                 return Err(unsupported(e));
             }
             if which != Kind::Dictionary {
-                let dictionary = self.dict_type(DICT, &ty.generic_args);
+                let dictionary = self.dict_related_type(DICT, ty);
                 if !self.dict_signature(e, args, &[dictionary], &void) {
                     return Err(unsupported(e));
                 }
@@ -94,7 +94,11 @@ impl Runtime {
         } else {
             self.dict_get(object, OWNER)?.as_object()?
         };
-        let dictionary_type = self.dict_type(DICT, &ty.generic_args);
+        let dictionary_type = if which == Kind::Dictionary {
+            ty.clone()
+        } else {
+            self.dict_related_type(DICT, ty)
+        };
         match e.name.as_str() {
             "get_Count" if own || gc || rc || gd || rd || ng || nc => {
                 if !self.dict_signature(e, args, &[], &int) {
@@ -139,7 +143,7 @@ impl Runtime {
             "get_Keys" | "get_Values" if which == Kind::Dictionary && (own || gd || rd || ng) => {
                 let keys = e.name == "get_Keys";
                 let view =
-                    self.dict_type(if keys { KEYS_NAME } else { VALUES_NAME }, &ty.generic_args);
+                    self.dict_related_type(if keys { KEYS_NAME } else { VALUES_NAME }, ty);
                 let part = ty.generic_args[usize::from(!keys)].clone();
                 let result = if own {
                     view.clone()
@@ -375,15 +379,26 @@ impl Runtime {
             self.dict_initialize(object, ty, 0, Value::Null)?;
             return Ok(None);
         }
+        // A capacity is not a collection. Check the exact signature before
+        // bypassing the comparer / IEnumerable overload resolution.
+        if let [_, Value::I32(capacity)] = args
+            && self.dict_signature(e, args, &[TypeHandle::builtin(8)], &void)
+        {
+            if *capacity < 0 {
+                return Err(self.completion_parameter_error("System.ArgumentOutOfRangeException", "capacity"));
+            }
+            self.dict_initialize(object, ty, *capacity as usize, Value::Null)?;
+            return Ok(None);
+        }
         // The closed IDictionary<K,V> overload needs neither an
         // IEnumerable nor a comparer type. Keep Count before initialization
         // and preserve the ordinary null, callback and comparer paths.
         if let [_, source @ Value::Object(other)] = args
             && matches!(self.heap.get(*other)?, ObjectData::Instance { ty: actual, .. } if actual == ty)
         {
-            let source_ty = self.dict_type("System.Collections.Generic.IDictionary`2", &ty.generic_args);
+            let source_ty = self.dict_related_type("System.Collections.Generic.IDictionary`2", ty);
             if self.dict_signature(e, args, &[source_ty], &void) {
-                let pair = self.dict_type(PAIR, &ty.generic_args);
+                let pair = self.dict_related_type(PAIR, ty);
                 let capacity = self.dict_source_capacity(source, &pair, true)?;
                 if capacity < 0 {
                     return Err(self.completion_parameter_error("System.ArgumentOutOfRangeException", "capacity"));
@@ -399,8 +414,8 @@ impl Runtime {
             &ty.generic_args[..1],
         );
         let dictionary =
-            self.dict_type("System.Collections.Generic.IDictionary`2", &ty.generic_args);
-        let pair = self.dict_type(PAIR, &ty.generic_args);
+            self.dict_related_type("System.Collections.Generic.IDictionary`2", ty);
+        let pair = self.dict_related_type(PAIR, ty);
         let sequence = self.dict_type(
             "System.Collections.Generic.IEnumerable`1",
             std::slice::from_ref(&pair),
@@ -644,7 +659,7 @@ impl Runtime {
             let next = self.dict_array(object, NEXT)?;
             let _data_root = self.heap.root(data)?;
             let _next_root = self.heap.root(next)?;
-            let pair = self.dict_type(PAIR, &ty.generic_args);
+            let pair = self.dict_related_type(PAIR, ty);
             let used = self.dict_number(object, USED)? as usize;
             for at in 0..used {
                 self.dict_tick()?;

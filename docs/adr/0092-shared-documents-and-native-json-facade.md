@@ -63,7 +63,7 @@ Implementation, release compilation and behavior results remain separate.
 Release `cargo check -p crysirror-runtime -p crysirror-krkr --tests` passed during
 implementation. Release shared-kernel tests: **2 passed**. Release native fixture
 tests: **2 passed**. Local logs are target/verification/krkr-json-{shared,native}-tests.log.
-The integrating owner records these separately in STATUS.md. They cover dialect
+The integrating owner records these separately in [archived validation log](https://github.com/xmoezzz/CrySirror/blob/f838310b3951eebe49a072a7fe4813c2a8dcacec/STATUS.md). They cover dialect
 quirks, independent round trips, shape/error
 budgets, actual plugin registration, original TJS waits, UTF-8 atomic save/load,
 cycles and rejection of an oversized stream. No game files or fonts are shipped.

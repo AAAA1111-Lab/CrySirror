@@ -3,7 +3,8 @@
 """Isolated BCAS20097 fixed-vine advancement and actor-reference checks.
 
 Supply the original EBOOT.elf, dc1.psarc anim-player.bin and actor27.psarc
-anim-proto-hurt.pak. No game bytes are included. This runs in offline PPU
+anim-proto-hurt.pak (or actor27 proto.pak with --healthy).
+No game bytes are included. This runs in offline PPU
 memory with controlled phases, resolved AP leaves, an identity grip frame
 and supplied projected distance and length. It is not a retail frame trace.
 """
@@ -20,9 +21,10 @@ from replay_nd_message_button import run
 from replay_nd_shimmy_stop import checked
 
 
-def probe(g, u, execute, player, package, entry):
-    idle = "hurt-wall-pipe-idle"
-    name = "hurt-wall-pipe-idle^climb" if entry else "hurt-wall-pipe-climb"
+def probe(g, u, execute, player, package, entry, healthy=False):
+    prefix = "" if healthy else "hurt-"
+    idle = prefix + "wall-pipe-idle"
+    name = prefix + ("wall-pipe-idle^climb" if entry else "wall-pipe-climb")
     pages = [package.u32(44 + 12 * i) for i in range(package.u32(16))]
     items = {package.text(max(x for x in pages if x <= pos) + package.u32(pos - 28)): pos
              for pos in package.items["ANIM"]}
@@ -151,10 +153,12 @@ if __name__ == "__main__":
     ap.add_argument("elf", type=Path)
     ap.add_argument("player", type=Path)
     ap.add_argument("package", type=Path)
+    ap.add_argument("--healthy", action="store_true", help="sample the installed uninjured proto.pak leaves")
     ap.add_argument("--qemu", default=shutil.which("qemu-system-ppc64"))
     args = ap.parse_args()
     player = checked(args.player, "24514d37563501a028f3e2d74d31a8d2317b8e101934231646b7ee00e771bb1d")
-    checked(args.package, "8ca7f0e6cfde96509551b74eb204c120cffa699278f8f776f45968967baeca2d")
+    checked(args.package, "d3cbb55449bbd9a6557139bb853f386c2de33e6b65379392321634903578acfe" if args.healthy else
+            "8ca7f0e6cfde96509551b74eb204c120cffa699278f8f776f45968967baeca2d")
     package = PAK(args.package)
     print(json.dumps([run(args.elf, args.qemu, lambda g, u, e:
-                          probe(g, u, e, player, package, entry)) for entry in (True, False)], indent=2))
+                          probe(g, u, e, player, package, entry, args.healthy)) for entry in (True, False)], indent=2))

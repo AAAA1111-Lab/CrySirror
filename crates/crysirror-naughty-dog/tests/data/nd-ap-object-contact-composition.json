@@ -1,0 +1,364 @@
+[
+  {
+    "mark": "res-waits-17",
+    "seed": 21,
+    "soldier": "npc-soldier-rooftops-climb-up-1",
+    "stock": [
+      73.06693267822266,
+      7.645343780517578,
+      -45.994449615478516,
+      1.0
+    ],
+    "near": [
+      57.817498779296876,
+      6.125,
+      -42.19249954223633,
+      1.0
+    ],
+    "side": [
+      58.25999877929687,
+      6.125,
+      -41.849999542236326,
+      1.0
+    ],
+    "nodes": [
+      [
+        57.779998779296875,
+        6.125,
+        -42.22999954223633
+      ],
+      [
+        57.71989059448242,
+        6.243785381317139,
+        -42.13577651977539
+      ]
+    ],
+    "hostile_header": [
+      0,
+      192,
+      64,
+      250,
+      111,
+      255,
+      12,
+      196,
+      64,
+      12,
+      196,
+      64,
+      12,
+      196,
+      64,
+      254,
+      203,
+      64
+    ],
+    "friendly_header": [
+      0,
+      128,
+      64,
+      248,
+      111,
+      255,
+      12,
+      196,
+      64,
+      12,
+      196,
+      64,
+      12,
+      196,
+      64,
+      254,
+      203,
+      64
+    ],
+    "shape": "vil3-door-a-3",
+    "mesh": 2279844962,
+    "slots": [
+      6,
+      5,
+      3,
+      4
+    ],
+    "states": {
+      "all_spawned": {
+        "masks": [
+          "b048bd3cf48bace9",
+          "f80b3996cf62a9b8",
+          "28c31cf8df2ec325"
+        ],
+        "count": 2
+      },
+      "shape_detached": {
+        "masks": [
+          "1db51bb9f2edbd89",
+          "c0b0663da1912a29",
+          "28c31cf8df2ec325"
+        ],
+        "count": 2
+      },
+      "shape_requested": {
+        "masks": [
+          "1db51bb9f2edbd89",
+          "c0b0663da1912a29",
+          "28c31cf8df2ec325"
+        ],
+        "count": 2
+      },
+      "shape_published": {
+        "masks": [
+          "b048bd3cf48bace9",
+          "f80b3996cf62a9b8",
+          "28c31cf8df2ec325"
+        ],
+        "count": 2
+      },
+      "npc_pose_only": {
+        "masks": [
+          "b048bd3cf48bace9",
+          "f80b3996cf62a9b8",
+          "28c31cf8df2ec325"
+        ],
+        "count": 2
+      },
+      "npc_published": {
+        "masks": [
+          "b048bd3cf48bace9",
+          "f80b3996cf62a9b8",
+          "28c31cf8df2ec325"
+        ],
+        "count": 2
+      },
+      "relationship_not_published": {
+        "masks": [
+          "b048bd3cf48bace9",
+          "f80b3996cf62a9b8",
+          "28c31cf8df2ec325"
+        ],
+        "count": 2
+      },
+      "relationship_published": {
+        "masks": [
+          "b048bd3cf48bace9",
+          "c1aa593c2c47a273",
+          "28c31cf8df2ec325"
+        ],
+        "count": 0
+      },
+      "friendly_side": {
+        "masks": [
+          "b048bd3cf48bace9",
+          "12fa6acba6f0a028",
+          "28c31cf8df2ec325"
+        ],
+        "count": 2
+      },
+      "object_retired": {
+        "masks": [
+          "1db51bb9f2edbd89",
+          "b33c360628c071fe",
+          "28c31cf8df2ec325"
+        ],
+        "count": 0
+      },
+      "both_retired": {
+        "masks": [
+          "1db51bb9f2edbd89",
+          "c0b0663da1912a29",
+          "28c31cf8df2ec325"
+        ],
+        "count": 2
+      },
+      "shape_recycled": {
+        "masks": [
+          "b048bd3cf48bace9",
+          "f80b3996cf62a9b8",
+          "28c31cf8df2ec325"
+        ],
+        "count": 2
+      }
+    }
+  },
+  {
+    "mark": "res-waits-1",
+    "seed": 4,
+    "soldier": "mercenary-497",
+    "stock": [
+      -26.64887046813965,
+      -11.386329650878906,
+      0.9393815994262695,
+      1.0
+    ],
+    "near": [
+      -32.432501220703124,
+      -9.5,
+      17.807500457763673,
+      1.0
+    ],
+    "side": [
+      -31.990001220703125,
+      -9.5,
+      18.15000045776367,
+      1.0
+    ],
+    "nodes": [
+      [
+        -32.470001220703125,
+        -9.5,
+        17.770000457763672
+      ],
+      [
+        -32.47060012817383,
+        -9.309725761413574,
+        17.694026947021484
+      ]
+    ],
+    "hostile_header": [
+      0,
+      192,
+      64,
+      250,
+      111,
+      255,
+      12,
+      196,
+      64,
+      12,
+      196,
+      64,
+      12,
+      196,
+      64,
+      254,
+      203,
+      64
+    ],
+    "friendly_header": [
+      0,
+      128,
+      64,
+      248,
+      111,
+      255,
+      12,
+      196,
+      64,
+      12,
+      196,
+      64,
+      12,
+      196,
+      64,
+      254,
+      203,
+      64
+    ],
+    "shape": "vil-collapse-wall-a-1",
+    "mesh": 1215016393,
+    "slots": [
+      6,
+      5,
+      3,
+      4
+    ],
+    "states": {
+      "all_spawned": {
+        "masks": [
+          "797a3feec12ed616",
+          "2d0d656355b87cd3",
+          "28c31cf8df2ec325"
+        ],
+        "count": 2
+      },
+      "shape_detached": {
+        "masks": [
+          "95404577e8ed23d4",
+          "d7750ba6da5f48db",
+          "28c31cf8df2ec325"
+        ],
+        "count": 2
+      },
+      "shape_requested": {
+        "masks": [
+          "95404577e8ed23d4",
+          "d7750ba6da5f48db",
+          "28c31cf8df2ec325"
+        ],
+        "count": 2
+      },
+      "shape_published": {
+        "masks": [
+          "797a3feec12ed616",
+          "2d0d656355b87cd3",
+          "28c31cf8df2ec325"
+        ],
+        "count": 2
+      },
+      "npc_pose_only": {
+        "masks": [
+          "797a3feec12ed616",
+          "2d0d656355b87cd3",
+          "28c31cf8df2ec325"
+        ],
+        "count": 2
+      },
+      "npc_published": {
+        "masks": [
+          "797a3feec12ed616",
+          "2d0d656355b87cd3",
+          "28c31cf8df2ec325"
+        ],
+        "count": 2
+      },
+      "relationship_not_published": {
+        "masks": [
+          "797a3feec12ed616",
+          "2d0d656355b87cd3",
+          "28c31cf8df2ec325"
+        ],
+        "count": 2
+      },
+      "relationship_published": {
+        "masks": [
+          "797a3feec12ed616",
+          "3622452fbe88dc4e",
+          "28c31cf8df2ec325"
+        ],
+        "count": 0
+      },
+      "friendly_side": {
+        "masks": [
+          "797a3feec12ed616",
+          "8e5b98d40b5c6493",
+          "28c31cf8df2ec325"
+        ],
+        "count": 2
+      },
+      "object_retired": {
+        "masks": [
+          "95404577e8ed23d4",
+          "9c76c3c43344c336",
+          "28c31cf8df2ec325"
+        ],
+        "count": 0
+      },
+      "both_retired": {
+        "masks": [
+          "95404577e8ed23d4",
+          "d7750ba6da5f48db",
+          "28c31cf8df2ec325"
+        ],
+        "count": 2
+      },
+      "shape_recycled": {
+        "masks": [
+          "797a3feec12ed616",
+          "2d0d656355b87cd3",
+          "28c31cf8df2ec325"
+        ],
+        "count": 2
+      }
+    }
+  }
+]

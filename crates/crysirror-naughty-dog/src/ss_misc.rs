@@ -402,9 +402,10 @@ impl Ctx<'_> {
                 self.world.display_hud(None);
                 ok(0)
             }
-            // (auto-save-game): write a checkpoint.
+            // 13C84C has its own destination/permission gate before
+            // submitting reason 1 and the separate native follow-on request.
             "auto-save-game" => {
-                self.inner.save_requested = true;
+                self.world.request_script_autosave();
                 ok(0)
             }
             // (is-difficulty-very-easy?): the profile's very-easy level
@@ -526,10 +527,20 @@ impl Ctx<'_> {
                 self.world.look_at(who, slot, Some(super::LookTarget::Point(p)));
                 ok(1)
             }
-            // (cutscene-hide-actor name).
+            // 8BBA58 / 8BB954 / 8BB2AC. The symbol-default OPD
+            // (8D22C0 with null input) returns zero, never SSC 'self'.
             "cutscene-hide-actor" => {
-                let who = object(self, 0);
-                self.world.set_visible(who, false);
+                self.inner.cutscene.hide(self.world, if n > 0 { a[0] } else { 0 });
+                ok(0)
+            }
+            "cutscene-show-actor" => {
+                self.inner.cutscene.show(self.world, if n > 0 { a[0] } else { 0 });
+                ok(0)
+            }
+            "cutscene-bind-actor" => {
+                self.inner.cutscene.bind(
+                    self.world, if n > 0 { a[0] } else { 0 }, if n > 1 { a[1] } else { 0 },
+                );
                 ok(0)
             }
             // (shut-up object [seconds]): stop speaking, muted that long.
@@ -986,9 +997,23 @@ impl Ctx<'_> {
                 self.world.message(arg(0));
                 ok(0)
             }
-            // (task-failed!): the task restarts from its checkpoint.
+            // 13F388 sends Fail to the current manager for the installed
+            // zero-argument call. It never completes/advances the subnode.
             "task-failed!" => {
-                self.inner.task_change = self.inner.task;
+                if n != 0 {
+                    self.inner.error("task-failed!: named manager binding not implemented".into());
+                    return ok(0);
+                }
+                if let Some(task) = self.inner.task {
+                    if let Some(record) = self.inner.tasks.current_retry_record(dc, task)? {
+                        // 7E9530/709014 refuses a duplicate pending Fail.
+                        self.inner.task_retry.get_or_insert(super::TaskRetry {
+                            task, generation: self.inner.task_generation, record,
+                        });
+                    } else {
+                        self.inner.error("task-failed!: no supported current checkpoint; original fallback not implemented".into());
+                    }
+                }
                 ok(0)
             }
             // BCAS20097 sub_14555C installs the player's destination and

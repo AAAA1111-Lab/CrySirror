@@ -138,6 +138,23 @@ pub(crate) fn shimmy_travel(edges: &[Edge], start: usize, s: f32, travel: Vec3) 
     FULL_SHIMMY_TRAVEL
 }
 
+/// Necessary reach bound for a static grip, not a replacement for the
+/// collision probes. 587D08 -> 6C5F50 projects the AP along +/- tangent
+/// by .20 + .25 * (1 - hit_fraction) on a successful side sweep. The
+/// queued 6C653C -> 6C56B0 tests center and +/- .25 instead. Both feed
+/// 59AA48: a projection inside the source returns that *same* feature;
+/// it cannot borrow the standing bit from a distant member of the chain.
+/// Keep the chain test at a reachable seam; the bound alone cannot tell
+/// us which projection cleared collision or which path the job used.
+pub(crate) fn level_pullup_has_linked_stand(edges: &[Edge], start: usize, s: f32) -> bool {
+    const MAX_REACH: f32 = 0.20 + 0.25;
+    let Some(e) = edges.get(start) else { return false };
+    if e.flags & EDGE_CAN_STAND != 0 { return true; }
+    let reaches_prev = e.prev.is_some() && s <= MAX_REACH;
+    let reaches_next = e.next.is_some() && e.p0.distance(e.p1) - s <= MAX_REACH;
+    (reaches_prev || reaches_next) && chain_has_standing_edge(edges, start)
+}
+
 /// A necessary condition for the retail 0x587d08 pull-up off an unflagged
 /// grip. 0x6c5f50 (and the alternate 0x6c56b0) submit that same grip to
 /// 0x59aa48: candidate projection follows the original feature links
@@ -571,10 +588,60 @@ fn hull(vertices: &[Vec3], planes: &[(Vec3, f32)], radius: f32) -> Vec<[Vec3; 3]
     out
 }
 
+/// Runtime ARTGROUP+28/+30 link to their section headers, not independent
+/// same-named directory records. Narrow one-art/one-collision admission.
+pub(crate) fn single_foreground(p: &Loaded) -> bool {
+    let one = |kind: &str| {
+        let mut items = p.directory.items.iter().filter(|i| i.kind == kind);
+        let offset = items.next()?.payload_offset as usize;
+        items.next().is_none().then_some(offset)
+    };
+    let Some(group) = one("ARTGROUP_DATA") else { return false; };
+    let owns = |field, kind| p.ptr(group + field).is_ok_and(|header| {
+        header.checked_add(32).is_some_and(|offset| one(kind) == Some(offset))
+    });
+    owns(0x28, "FOREGROUND_SECTION") && owns(0x30, "COLLISION_DATA_FOREGROUND")
+}
+
 /// Prop collision objects of an art-group package in the art-group frame;
 /// `bind` gives each joint's bind-pose transform.
 pub fn prop_objects(p: &Loaded, bind: &dyn Fn(usize) -> Option<Mat4>) -> Result<Vec<Object>> {
-    prop_geometry(p, bind, &mut |_, _| {})
+    prop_geometry(p, bind, &mut |_, _| {}, &mut |_, _| {})
+}
+
+/// The cached centre, core half extents and spherical margin of a
+/// direct hkpConvexVerticesShape (original shape+1C → A0D5C4).
+/// This is deliberately not a box around the tessellated triangles.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct NavConvexBox {
+    centre: Vec3,
+    half_core: Vec3,
+    radius: f32,
+    pub(crate) bind: Mat4,
+}
+
+impl NavConvexBox {
+    /// 3E2BA0 passes a zero extra tolerance. The radius is added once
+    /// *after* projecting the three half extents onto each output axis.
+    pub(crate) fn in_frame(self, pose: Mat4) -> Option<(Vec3, Vec3)> {
+        if !pose.is_finite() { return None; }
+        let x = pose.x_axis.truncate();
+        let y = pose.y_axis.truncate();
+        let z = pose.z_axis.truncate();
+        // Havok receives a rigid quaternion, not a scale/shear matrix.
+        // Tolerance admits only floating-point composition error.
+        if (x.length_squared() - 1.).abs() > 1e-5 || (y.length_squared() - 1.).abs() > 1e-5
+            || (z.length_squared() - 1.).abs() > 1e-5 || x.dot(y).abs() > 1e-5
+            || x.dot(z).abs() > 1e-5 || y.dot(z).abs() > 1e-5 || x.cross(y).dot(z) <= 0.
+            || pose.x_axis.w != 0. || pose.y_axis.w != 0. || pose.z_axis.w != 0.
+            || pose.w_axis.w != 1.
+        { return None; }
+        let centre = pose.transform_point3(self.centre);
+        let half = (x * self.half_core.x).abs() + (y * self.half_core.y).abs()
+            + (z * self.half_core.z).abs() + Vec3::splat(self.radius);
+        let bounds = (centre - half, centre + half);
+        (bounds.0.is_finite() && bounds.1.is_finite()).then_some(bounds)
+    }
 }
 
 pub(crate) struct ConvexLeaf<'a> {
@@ -591,6 +658,7 @@ pub(crate) fn prop_geometry(
     p: &Loaded,
     bind: &dyn Fn(usize) -> Option<Mat4>,
     convex: &mut dyn FnMut(usize, ConvexLeaf<'_>),
+    nav_box: &mut dyn FnMut(usize, NavConvexBox),
 ) -> Result<Vec<Object>> {
     let mut out = Vec::new();
     for item in p.directory.items.iter().filter(|i| i.kind == "COLLISION_DATA_FOREGROUND") {
@@ -602,7 +670,8 @@ pub(crate) fn prop_geometry(
         for i in 0..n as usize {
             let e = p.ptr(entries + 4 * i)?;
             let joint = usize::try_from(p.u32(e + 0x20)? as i32).ok();
-            let m = joint.and_then(bind).unwrap_or(Mat4::IDENTITY);
+            let joint_bind = joint.and_then(bind);
+            let m = joint_bind.unwrap_or(Mat4::IDENTITY);
             let wrapper = p.ptr(e + 0x28)?;
             let header = p.u32(wrapper + 4)? != 0;
             let havok = Packfile::read(&p.data, wrapper + if header { 0x20 } else { 0x10 })?;
@@ -612,8 +681,25 @@ pub(crate) fn prop_geometry(
             let col = |k: usize| havok.vec3(r + 0xf0 + 16 * k);
             let body = Mat4::from_cols(col(0)?.extend(0.), col(1)?.extend(0.), col(2)?.extend(0.), havok.vec3(r + 0x120)?.extend(1.));
             let mut triangles = Vec::new();
-            havok.shape_leaves(havok.ptr(r + 0x10)?, m * body, &mut triangles, 0,
+            let shape = havok.ptr(r + 0x10)?;
+            havok.shape_leaves(shape, m * body, &mut triangles, 0,
                 &mut |leaf| convex(out.len(), leaf))?;
+            // 3E76F4 selects the foreground descriptor and A7DC4's live
+            // joint. The installed narrow case has fixed, direct convex
+            // bodies and no additional cooked-body local transform.
+            if let Some(bind) = joint_bind
+                && body == Mat4::IDENTITY && havok.b.get(r + 0xe8) == Some(&6)
+                && havok.classes.get(&shape).is_some_and(|c| c == "hkpConvexVerticesShape")
+            {
+                let centre = havok.vec3(shape + 0x30)?;
+                let half_core = havok.vec3(shape + 0x20)?;
+                let radius = havok.f32(shape + 0x10)?;
+                if centre.is_finite() && half_core.is_finite() && half_core.min_element() > 0.
+                    && radius.is_finite() && radius >= 0.
+                {
+                    nav_box(out.len(), NavConvexBox { centre, half_core, radius, bind });
+                }
+            }
             let features = match header.then(|| p.ptr(wrapper + 0x10).ok()).flatten() {
                 Some(db) => feature_db(p, db)?.transformed(m),
                 None => FeatureDb::default(),
@@ -644,12 +730,51 @@ pub(crate) fn prop_geometry(
 /// Level collision triangles (`COLLISION_DATA_HAVOK_BG`) and the level's
 /// feature database (`FEATURE_DB_2`), in level space.
 pub fn level_object(p: &Loaded) -> Result<Object> {
+    level_object_visit(p, &mut |_| {})
+}
+
+/// The 3B6EE0 v3 background shape's selected material in the A05534
+/// table. Kept separate from the generic PAT of a render/prop triangle.
+/// Zero is no native source; a legitimate zero tag still has provenance.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct BackgroundSupportWord(u32);
+
+impl BackgroundSupportWord {
+    fn authored(layer: u8, low_word: u32) -> Self {
+        let material_snow = (low_word & 0x20000) != 0;
+        Self(0x8000_0000 | u32::from(layer) << 16 |
+            u32::from(material_snow) << 18 | u32::from(low_word as u16))
+    }
+
+    pub(crate) fn ordinary_static_tag(self) -> Option<u16> {
+        // 3B58B0 can change even a group-1 body's leaf to group 13 or
+        // 14. Neither group is in the bound Rescuer slot-0 query 0x1A.
+        let material = self.0 as u16;
+        ((self.0 >> 16 == 0x8000)
+            && material & (1 << 10) == 0).then_some(material)
+    }
+
+    pub(crate) fn excluded_snow_for_ordinary_support(self) -> bool {
+        // 3B7040–3B705C, 3B739C: raw BG layer 2 publishes collidable
+        // group 14 regardless of the exact material on a leaf. Original
+        // Raycast 2420 -> 8CB0 rejects it for 0x8000001A before casting.
+        self.0 & 0x8003_0000 == 0x8002_0000
+    }
+}
+
+pub(crate) fn level_object_with_support(p: &Loaded) -> Result<(Object, Vec<BackgroundSupportWord>)> {
+    let mut source = Vec::new();
+    let object = level_object_visit(p, &mut |word| source.push(word))?;
+    Ok((object, source))
+}
+
+fn level_object_visit(p: &Loaded, source: &mut impl FnMut(BackgroundSupportWord)) -> Result<Object> {
     let mut triangles = Vec::new();
     for item in p.directory.items.iter().filter(|i| i.kind == "COLLISION_DATA_HAVOK_BG") {
         let at = item.payload_offset as usize;
-        if p.u32(at)? <= 1 {
-            continue;
-        }
+        let version = p.u32(at)?;
+        if version <= 1 { continue; }
+        let raw_layer = p.data.get(at + 33).copied();
         let (records, subparts, n) = (p.ptr(at + 4)?, p.ptr(at + 8)?, p.u32(at + 0xc)? as usize);
         ensure!(n <= 4096, "ND level collision subparts");
         for i in 0..n {
@@ -673,6 +798,16 @@ pub fn level_object(p: &Loaded) -> Result<Object> {
                     None => 0,
                 };
                 triangles.push(Triangle { vertices: [vertex(a)?, vertex(b)?, vertex(c)?], pat: pats.get(k).copied().unwrap_or(0) });
+                // A05534 requires the table's index base and only reads
+                // the byte index when the descriptor has >1 material.
+                // Keep the old triangle/PAT decoder above independent.
+                let word = if version == 3 && index_of.is_some() {
+                    let material = (if count == 1 { pats.first() } else { pats.get(k) }).copied();
+                    raw_layer.filter(|layer| *layer <= 2).zip(material)
+                        .map_or_else(BackgroundSupportWord::default, |(layer, material)|
+                            BackgroundSupportWord::authored(layer, material))
+                } else { BackgroundSupportWord::default() };
+                source(word);
             }
         }
     }
@@ -689,6 +824,40 @@ pub fn level_object(p: &Loaded) -> Result<Object> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ordinary_support_filters_only_proven_coincident_snow() {
+        let base = Triangle {
+            vertices: [[-1., 0., -1.], [1., 0., 1.], [1., 0., -1.]].map(Vec3::from_array),
+            pat: 29,
+        };
+        let floor = BackgroundSupportWord::authored(0, 29);
+        let snow = BackgroundSupportWord::authored(2, 0x20000);
+        let unknown = BackgroundSupportWord::default();
+        let snow_leaf = BackgroundSupportWord::authored(0, 0x20000);
+        let no_stand_leaf = BackgroundSupportWord::authored(0, 0x400);
+        let mut overlay = Triangle { pat: 0x20000, ..base };
+        let cast = |triangles: &[Triangle], source: &[BackgroundSupportWord]| {
+            let mut world = crate::ground::Ground::default();
+            world.add_observed_collision(triangles, source);
+            world.prepare();
+            let root = Vec3::new(0.3, 0.2, 0.);
+            let sample = world.npc_support_ray(root, Vec3::Y);
+            assert_eq!(sample.hit, world.character_ray_owned(sample.from.to_array(), sample.to.to_array()));
+            assert!(sample.hit.is_some());
+            sample.native_ordinary_tag
+        };
+        assert_eq!(cast(&[base, overlay], &[floor, snow]), Some(29));
+        assert_eq!(cast(&[overlay, base], &[snow, floor]), Some(29));
+        assert_eq!(cast(&[base, overlay], &[floor, unknown]), None);
+        assert_eq!(cast(&[base, overlay], &[floor, floor]), None);
+        assert_eq!(cast(std::slice::from_ref(&overlay), &[snow]), None);
+        assert_eq!(cast(std::slice::from_ref(&overlay), &[snow_leaf]), None);
+        assert_eq!(cast(std::slice::from_ref(&overlay), &[no_stand_leaf]), None);
+        for v in &mut overlay.vertices { v.y += 0.001; }
+        assert_eq!(cast(&[overlay, base], &[snow, floor]), None,
+            "do not retrofit a different floor or change the legacy ray geometry");
+    }
 
     #[test]
     fn shimmy_room_uses_the_requested_chain_and_original_comparison() {
@@ -715,6 +884,22 @@ mod tests {
         let straight = [edge(0.5, None, None)];
         assert!(!has_shimmy_room(&straight, 0, f32::from_bits(0x3dd7_0a3d), -Vec3::X));
         assert!(has_shimmy_room(&straight, 0, f32::from_bits(0x3dd7_0a3e), -Vec3::X));
+    }
+
+    #[test]
+    fn static_pullup_cannot_use_a_distant_seam_even_next_to_a_free_end() {
+        let e = |prev, next, flags| Edge { p0: Vec3::ZERO, p1: Vec3::X * 2.,
+            n0: Vec3::Y, n1: Vec3::Z, prev, next, flags };
+        let mut db = [e(None, Some(1), EDGE_CAN_HANG), e(Some(0), None, EDGE_CAN_STAND)];
+        assert!(chain_has_standing_edge(&db, 0));
+        assert!(!level_pullup_has_linked_stand(&db, 0, 0.1));
+        assert!(!level_pullup_has_linked_stand(&db, 0, 1.54));
+        assert!(level_pullup_has_linked_stand(&db, 0, 1.56));
+        db[0] = e(Some(1), None, EDGE_CAN_HANG);
+        assert!(!level_pullup_has_linked_stand(&db, 0, 1.9));
+        assert!(!level_pullup_has_linked_stand(&db, 0, 0.46));
+        assert!(level_pullup_has_linked_stand(&db, 0, 0.44));
+        assert!(!level_pullup_has_linked_stand(&db, 2, 0.));
     }
 
     #[test]

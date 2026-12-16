@@ -1,6 +1,6 @@
 # ADR 0073: shared worker-prepared late-reverb buses
 
-Date: 2026-10-27. Status: implemented parametric profile; results in STATUS.md.
+Date: 2026-10-27. Status: implemented parametric profile; results in [archived validation log](https://github.com/xmoezzz/CrySirror/blob/f838310b3951eebe49a072a7fe4813c2a8dcacec/STATUS.md).
 Follows ADR 0030, 0050, 0067–0072.
 
 ## Follow-up implementation (updated 2026-11-03)
@@ -97,4 +97,4 @@ restore. JS/TS tests execute the Promise helper and receipt release.
 The room_reverb example produces authored dry/room/hall clicks without game data
 or devices, and prints offline mix time, peak and post-source tail energy. This
 is a reproducible single-effect CPU sample, not an audio-device latency or
-full-engine performance benchmark. Actual commands/results are in STATUS.md.
+full-engine performance benchmark. Actual commands/results are in [archived validation log](https://github.com/xmoezzz/CrySirror/blob/f838310b3951eebe49a072a7fe4813c2a8dcacec/STATUS.md).

@@ -10,8 +10,8 @@ unless explicitly migrated. See [the onboarding contracts](ENGINE_ONBOARDING.md)
 for documentation, output, lifecycle and platform requirements.
 
 Dated source/validation sections below describe their recorded profiles. Consult
-[the documentation index](README.md), current adapter crate docs and dated
-[STATUS.md](../STATUS.md) entries when reviewing later implementation changes.
+[the documentation index](README.md), [Engine Wiki](wiki/README.md) and dated
+[validation reports](validation/) when reviewing later implementation changes.
 
 ## Modules
 
@@ -50,7 +50,7 @@ Dated source/validation sections below describe their recorded profiles. Consult
 | crysirror-softpal | Complete SoftPAL implementation in one workspace crate; original asset/script/VM modules and native saves, session worker with frame/PCM output |
 | crysirror-bgi-vm / crysirror-bgi | Preserved capability-extraction implementation; not registered by the default desktop player |
 | crysirror-nscripter | GPL-2.0-or-later native text-script interpreter, linked by the desktop; shared Layer/GlyphRun/UI, resource workers, audio and cyclic XOR; no ONScripter runtime or renderer linked |
-| crysirror-circus | First-class bounded DC4PH MES native interpreter and semantic/resource/wait adapter for ABI0xabb6; shared Image/Layer/UI/Audio/VFX own presentation. Bounded original save/checkpoint/restore paths exist; ABI0xaab6 remains parse-only and complete-game compatibility remains unverified |
+| crysirror-circus | First-class bounded DC4PH MES native interpreter and semantic/resource/wait adapter for ABI0xabb6; shared Image/Layer/UI/Audio/VFX own presentation. Bounded original save/checkpoint/restore paths exist; the `0xAAB6` profile has parser/dispatch coverage, not full-game verification |
 | crysirror-catsystem2 | First-class original KCS v2 and FES semantic/resource/wait policy; shared scoped INT/HG3/Image/Canvas/Layer/Input/Audio workers, real KCS pose/root completion and reviewed module/resource guards. Remaining native classes, complete CST/dialogue/input and original saves remain incomplete |
 | crysirror-qlie | First-class native `.s` interpreter and FilePack/ABMP resource policy over shared image, text, UI, audio and media services; remaining profiles are documented in the adapter crate |
 | crysirror-siglus-integrated | Complete maintained Siglus VM/assets/renderer/runtime modules; a session worker publishes opaque frames and native mixed PCM through CrySirror. The player registers this as `siglus` |
@@ -215,7 +215,8 @@ Raster/compute remain independent selections and need no experimental RT opt-in.
 Selection is explicit in CLI/host state; a VM/save never stores device-specific
 handles. Native API eligibility, enabled device features, encoded commands and
 physically verified pixels are separate evidence. See ADR 0003 for the bounded
-compute prototype, ADR 0051 for native RT limits, and STATUS.md for actual GPUs.
+compute prototype and ADR 0051 for native RT limits. Confirm device-specific
+results against the matching [validation report](validation/).
 
 The legacy service text contract accepts simple-horizontal-v1 and an explicit
 unwrapped variant; synchronous immutable font measurement handles share those

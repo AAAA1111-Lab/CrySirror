@@ -98,7 +98,12 @@ pub struct Archetype {
     pub vision: f32,
     pub damage_class: u32,
     pub health: u32,
+    /// ai-archetype +44: points per second in 1CF7A8 → A2594.
+    pub health_recovery_rate: f32,
     pub weapon_skill: u32,
+    /// Optional native laser controller profile (ai-archetype +0x38).
+    /// It is not the turret skill at +0x58, nor a general shooting delay.
+    pub laser_aim: Option<LaserAimProfile>,
     /// 234504 copies both words from the archetype's +A0 record into
     /// the melee controller. This is NOT contact knowledge (actor +2664).
     pub melee_profile: Option<[u32; 2]>,
@@ -108,14 +113,50 @@ pub struct Archetype {
     pub granted_skills: u64,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LaserAimProfile {
+    pub id: u32,
+    /// Stock 24C680, 24CCB0 and 24B2A0 use the first three intervals.
+    /// Keep the other authored values without assigning them a meaning.
+    pub parameters: [f32; 7],
+}
+
+impl LaserAimProfile {
+    fn read(dc: &Dc, id: u32) -> Option<Self> {
+        // 240B98 -> 1E2FD0: resolve the named record before installing
+        // it at actor+6224. A missing one does not activate LaserAim.
+        let &p = dc.symbols.get(&id)?;
+        if dc.mem.type_of(p).ok()? != 0x5862_167c {
+            return None;
+        }
+        let mut parameters = [0.; 7];
+        for (i, value) in parameters.iter_mut().enumerate() {
+            *value = dc.mem.f32(p + 4 * i as u32).ok()?;
+        }
+        parameters.iter().all(|x| x.is_finite() && *x >= 0.)
+            .then_some(Self { id, parameters })
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct WeaponSkill {
     pub weapon: u32,
     pub burst_pause: [f32; 2],
     pub burst_shots: [u32; 2],
+    /// Pair read by 24C3A4 → 1EDAEC. Negative values are legal.
+    pub laser_shot_hold: Option<[f32; 2]>,
     /// 1C59D0, skill +8, only for the single-event branch (+16 <= 1).
     /// Some(0) is an authored zero, not a missing value.
     pub single_event_points: Option<u32>,
+}
+
+impl WeaponSkill {
+    pub(crate) fn fixed_laser_shot_hold(&self)->Option<f32> {
+        // This shoulder/perch path has the authored [-1,-1] pair; do
+        // not invent an RNG value for the distinct non-constant branch.
+        let [a,b]=self.laser_shot_hold?;
+        (a.is_finite() && a==b).then_some(a)
+    }
 }
 
 /// BCAS20097 57598 without a per-player progression sample (E12CA0).
@@ -215,6 +256,8 @@ const AIM_HEIGHT: f32 = 0.75;
 /// Authored TraversalActionPack definition from the ai.bin linked list.
 #[derive(Clone, Copy, Debug)]
 pub struct TraversalDef {
+    pub class: u32,
+    pub cost: f32,
     pub entry: glam::Vec3,
     pub exit: glam::Vec3,
     pub clip: u32,
@@ -229,8 +272,14 @@ pub struct CombatBehaviorDef {
 #[derive(Clone, Debug, Default)]
 pub struct CombatData {
     pub weapons: HashMap<u32, WeaponDef>,
+    /// HUD eligibility threshold (retail weapon-def +F0) for the ordinary
+    /// primary firearm. A nonpositive value selects the displayed capacity.
+    pub(crate) hud_ammo_limits: HashMap<u32, i32>,
     /// Definition -> drawn prop art key, not the pickup-to-inventory table.
     pub(crate) carried_art: HashMap<u32, u32>,
+    /// Preserve the definition's section name for F57C0's direct lookup
+    /// when that key has no explicit looks.bin entry.
+    pub(crate) carried_sections: HashMap<u32, String>,
     /// Subset with an empty visual alias selector and identity
     /// local rotation (872FC0); other rigs need their own offsets.
     pub(crate) carried_root_axis: std::collections::HashSet<u32>,
@@ -240,6 +289,8 @@ pub struct CombatData {
     pub pickup_amounts: HashMap<u32,[i32;2]>,
     pub bullets: HashMap<u32, BulletDef>,
     pub traversal: HashMap<u32, TraversalDef>,
+    /// 195298: AI cinematic-action-pack definitions, not traversal links.
+    pub(crate) cine_aps: std::collections::HashSet<u32>,
     /// Original 0x240c9c: the behaviour dictionary is settings+8, not the
     /// archetype/weapon-skill maps. Keep both the +0xa8 distance input to
     /// SlaChargeSkill::CanActivate and the +0xac SlaStalkSkill branch flag.
@@ -304,6 +355,18 @@ impl CombatData {
                 });
             }
         }
+        // 195298 → 158180. +04 is the type SID queried by 6E5CA26B;
+        // +3C (not +30 as on traversal packs) links the next definition.
+        if let Some(&var) = dc.symbols.get(&0xf1ee_0cbe) {
+            let mut p = dc.mem.u32(var)?;
+            let mut seen = std::collections::HashSet::new();
+            while p != 0 {
+                ensure!(seen.len() < 4096 && seen.insert(p) && dc.mem.type_of(p)? == 0x12e3_41b1,
+                    "invalid cinematic action pack list");
+                data.cine_aps.insert(dc.mem.u32(p + 4)?);
+                p = dc.mem.u32(p + 0x3c)?;
+            }
+        }
         // 0x195298 -> 0x158180, 0x19d144: the symbol is a pointer
         // variable. Each typed record links to the next at +0x30.
         if let Some(&var) = dc.symbols.get(&0x80d51242) {
@@ -313,7 +376,7 @@ impl CombatData {
                 ensure!(seen.len() < 4096 && seen.insert(p) && dc.mem.type_of(p)? == 0x4c645d9e,
                     "invalid traversal definition list");
                 let triple = |a| -> Result<glam::Vec3> {Ok(glam::Vec3::new(dc.mem.f32(a)?,dc.mem.f32(a+4)?,dc.mem.f32(a+8)?))};
-                let def = TraversalDef { entry:triple(p+0x10)?, exit:triple(p+0x1c)?, clip:dc.mem.u32(p+0x28)? };
+                let def = TraversalDef { class:dc.mem.u32(p+8)?, cost:dc.mem.f32(p+12)?, entry:triple(p+0x10)?, exit:triple(p+0x1c)?, clip:dc.mem.u32(p+0x28)? };
                 if def.entry.is_finite() && def.exit.is_finite() && def.clip!=0 {
                     data.traversal.insert(dc.mem.u32(p+4)?,def);
                 }
@@ -361,6 +424,10 @@ impl CombatData {
                             let art = name(0x34);
                             if art != 0 {
                                 data.carried_art.insert(key, art);
+                                let section = dc.mem.cstr(w(0x34)?)?;
+                                if section.len() <= 256 && section.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_')) {
+                                    data.carried_sections.insert(art, section.to_owned());
+                                }
                                 // F83E8: empty selector misses, falling back to
                                 // joint zero. A null/malformed string is unknown.
                                 if w(0x88).is_ok_and(|p| p != 0 && dc.mem.cstr(p).is_ok_and(|s| s.is_empty()))
@@ -370,6 +437,13 @@ impl CombatData {
                                     data.carried_root_axis.remove(&key);
                                 }
                             }
+                        }
+                        if w(0x0c)? == 0 {
+                            if let Ok(limit) = w(0xf0) {
+                                data.hud_ammo_limits.insert(key, limit as i32);
+                            }
+                        } else {
+                            data.hud_ammo_limits.remove(&key);
                         }
                         data.weapons.insert(key, WeaponDef {
                             automatic: w(0x8)? != 0,
@@ -390,7 +464,7 @@ impl CombatData {
                         let melee_profile = w(0xa0).ok().filter(|&p| p != 0).and_then(|p| {
                             Some([dc.mem.u32(p).ok()?, dc.mem.u32(p.checked_add(4)?).ok()?])
                         });
-                        data.archetypes.insert(key, Archetype { melee_profile, class: w(0x14)?, vision: f(0x10)?, damage_class: w(0x18)?, health: w(0x3c)?, weapon_skill: w(0x50)?, grenade_skill: w(0xac)?, granted_skills: ((w(0x20)? as u64) << 32) | w(0x24)? as u64 });
+                        data.archetypes.insert(key, Archetype { melee_profile, laser_aim: w(0x38).ok().filter(|&id| id != 0).and_then(|id| LaserAimProfile::read(&dc, id)), class: w(0x14)?, vision: f(0x10)?, damage_class: w(0x18)?, health: w(0x3c)?, health_recovery_rate: f(0x44)?, weapon_skill: w(0x50)?, grenade_skill: w(0xac)?, granted_skills: ((w(0x20)? as u64) << 32) | w(0x24)? as u64 });
                     } else if kind == skill {
                         // 25EC44: archetype +50 selects the primary skill at
                         // actor +2118. The animation selectors are in that
@@ -398,6 +472,7 @@ impl CombatData {
                         soldier_skills.insert(key, (w(4)?, w(0x10)? as i32, w(0x44)? as i32, w(0x8c)? != 0));
                         data.skills.insert(key, WeaponSkill {
                             weapon: w(0)?, burst_pause: [f(0x28)?, f(0x2c)?], burst_shots: [w(0x30)?, w(0x34)?],
+                            laser_shot_hold: f(0x4c).ok().zip(f(0x50).ok()).map(|(a,b)|[a,b]),
                             single_event_points: (w(0x10)? as i32 <= 1).then_some(w(8)?),
                         });
                     }
@@ -593,6 +668,19 @@ impl Health {
         Self { value: profile.maximum, since_damage: f32::INFINITY, dead: false,
             profile, script_recovery: None, now: 0., recovering_from: None }
     }
+    /// Stock NPC 1CF7A8 calls A2594 in mode 0. Its initial
+    /// delay is one second even when the archetype's +48 value
+    /// differs. Reuse A2468's timestamped sampling, not a
+    /// separate per-frame NPC regeneration shortcut.
+    pub(crate) fn ordinary_npc(now: f64, maximum: f32, rate: f32) -> Self {
+        let mut health = Self::new(PlayerRecovery { maximum, delay: 1., rate });
+        health.now = now;
+        // A2374 sets the initial +32 anchor to zero. A2594 starts
+        // at full points, and A297C sets the real damage anchor.
+        health.recovering_from = Some((0, maximum));
+        health
+    }
+
     /// Shared +15C component, single-player script native 221410. The
     /// +14 setter writes maximum, +10 current (not the other way round).
     /// The latter is not capped at maximum: ss-dig +14650 sets 1000/10000.
@@ -818,7 +906,7 @@ mod tests {
     #[test]
     fn gun_fires_bursts_then_reloads() {
         let w = WeaponDef { automatic: true, class: 1, interval: 0.1, clip: 4, pellets: 1, ..Default::default() };
-        let s = WeaponSkill { weapon: 0, burst_pause: [0.5, 0.5], burst_shots: [2, 2], single_event_points: None };
+        let s = WeaponSkill { weapon: 0, burst_pause: [0.5, 0.5], burst_shots: [2, 2], laser_shot_hold: None, single_event_points: None };
         let mut g = Gun { ammo: 4, ..Default::default() };
         let mut r = || 0.;
         let shots: Vec<bool> = (0..40).map(|_| g.step(0.05, Some(&w), Some(&s), &mut r)).collect();

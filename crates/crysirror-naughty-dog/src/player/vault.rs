@@ -1,11 +1,20 @@
 // SPDX-License-Identifier: MPL-2.0
 //! BCAS20097 D836F8 / D838F8 and the D83798 / D83848 edge starts.
-//! Static direct crossings only; no moving receivers or exit hand catch.
+//! Static direct crossings only; no moving receivers or out-of-range inset corrections.
 
 use super::{Animator, ClipInfo, LedgeSupport, sid};
 use crate::{collision::Edge, ground::Ground};
 use glam::{Quat, Vec3};
 use std::collections::HashMap;
+
+// 7004F8 copies +160 on the winning candidate. A deep landing from
+// a grounded start (2) is *not* the opposite-edge transfer (1).
+#[derive(Clone, Copy, Debug)]
+enum Finish {
+    Floor,
+    Edge { index: usize, s: f32, support: LedgeSupport },
+    Drop,
+}
 
 #[derive(Clone, Copy, Debug)]
 pub struct VaultTarget {
@@ -13,8 +22,7 @@ pub struct VaultTarget {
     pub(crate) exit: Vec3,
     // 703380 saves a second entry AP in +288 only for the wider skill.
     wide_end: Option<Vec3>,
-    // 7004F8 copies the selected candidate's +160. No grab destinations here.
-    high_drop: bool,
+    finish: Finish,
     // 44998 selects the edge entry leaf by the grip's +36. The
     // incoming action still needs this after releasing the grip.
     pub(super) from_edge: Option<LedgeSupport>,
@@ -55,7 +63,7 @@ impl VaultTarget {
     /// 59F398 → 5A2848 → 6F2D24, group 4. This is NOT a small
     /// grounded vault: 7037D8 measures from the actual hand AP,
     /// constructs a synthetic foot and checks the opposite face.
-    /// Only direct, parallel static lips with an ordinary floor exit.
+    /// Only direct, parallel static lips with a floor exit or a braced catch.
     pub(crate) fn from_grip(
         ground: &Ground,
         edge: &Edge,
@@ -63,9 +71,12 @@ impl VaultTarget {
         input: Vec3,
         support: LedgeSupport,
     ) -> anyhow::Result<Option<Self>> {
-        use crate::collision::{EDGE_CAN_HANG, EDGE_CAN_STAND, EDGE_LADDER};
+        use crate::collision::{EDGE_CAN_HANG, EDGE_LADDER};
         if support == LedgeSupport::Ladder
-            || edge.flags & (EDGE_CAN_HANG | EDGE_CAN_STAND | EDGE_LADDER) != EDGE_CAN_HANG
+            // 59F398 tests the ladder bit (378544 & 0x20), not
+            // standability. The caller already gave a clear pull-up
+            // precedence. A thin standable rail can still be vaulted.
+            || edge.flags & (EDGE_CAN_HANG | EDGE_LADDER) != EDGE_CAN_HANG
             || input.dot(edge.n1) >= 0.05
         {
             return Ok(None);
@@ -119,9 +130,38 @@ impl VaultTarget {
             else {
                 continue;
             };
-            if hit.pat & 0x40 != 0 || !(0.9..=1.9).contains(&(hit.t * 7.)) || hit.normal[1] < 0.8 {
+            let depth = hit.t * 7.;
+            if hit.pat & 0x40 != 0 || !depth.is_finite() || depth < 0.9 {
                 continue;
             }
+            let finish = if depth <= 1.9 {
+                if hit.normal[1] < 0.8 {
+                    continue;
+                }
+                Finish::Floor
+            } else {
+                // 701C1C..701C7C: slot +98 (6FFAE8 vs 6FFACC) excludes
+                // a hanging launch. Limit this path to tested static
+                // hangable receivers; no ladder, void or PAT override.
+                if support != LedgeSupport::Braced
+                    || body.is_some()
+                    || e.flags & (EDGE_CAN_HANG | EDGE_LADDER) != EDGE_CAN_HANG
+                {
+                    continue;
+                }
+                // 4F6BD8 -> 4F69D8. The trace uses the horizontal AP
+                // normal, not the sloped n1 or the previous sweep.
+                let down = ground.sphere_cast(exit + 0.30 * n, 2.68 * n - 10. * Vec3::Y, 0.15)?;
+                if 0.25 + 10. * down.map_or(1., |h| h.t) < 2. {
+                    continue;
+                }
+                let s = exit.distance(e.p0);
+                let support = crate::adapter::grip_support(ground, &e, s, false)?;
+                if support != LedgeSupport::Braced {
+                    continue;
+                }
+                Finish::Edge { index, s, support }
+            };
             distance = exit.distance_squared(at);
             // 703AD4 projects the exit back onto the current grip
             // plane. 703670 turns the entry AP inward on update.
@@ -130,7 +170,7 @@ impl VaultTarget {
                 exit,
                 facing: Quat::from_rotation_y(n.x.atan2(n.z)),
                 from_edge: Some(support),
-                high_drop: false,
+                finish,
                 wide_end: None,
             });
         }
@@ -170,13 +210,13 @@ impl VaultTarget {
                 }
                 let q = closest(e, foot);
                 let n = flat(e.n1).try_normalize().unwrap_or(Vec3::Z);
-                Some((e, *body, q, n))
+                Some((e, *body, q, n, *i))
             })
         };
         // 7020D0: first select the nearest admissible face, not
         // the nearest pair for which a later clearance test succeeds.
-        let Some((a, body, near, axis)) = edges()
-            .filter(|(_, _, p, n)| {
+        let Some((a, body, near, axis, index)) = edges()
+            .filter(|(_, _, p, n, _)| {
                 let d = flat(*p - foot);
                 (0.7..=1.6).contains(&(p.y - foot.y))
                     && d.normalize_or_zero().dot(aim) >= 0.7
@@ -216,7 +256,7 @@ impl VaultTarget {
         let mut closest_distance = f32::INFINITY;
         // 7023A8: the second selector ranks in 3D. Both world APs
         // come from the first edge. The other face determines width.
-        for (b, other, p, n) in edges() {
+        for (b, other, p, n, _) in edges() {
             let distance = p.distance_squared(foot);
             let d = flat(p - foot);
             let width = flat(p - near).dot(n).abs();
@@ -238,7 +278,7 @@ impl VaultTarget {
             best = other.is_none().then(|| Self {
                 entry: if wide { anchor - travel * 0.5 } else { anchor },
                 from_edge: None,
-                high_drop: false,
+                finish: Finish::Floor,
                 wide_end: wide.then_some(anchor + Vec3::Y * 0.1),
                 exit,
                 facing: Quat::from_rotation_y(travel.x.atan2(travel.z)),
@@ -266,7 +306,22 @@ impl VaultTarget {
             0.1,
         )?
         else {
-            return Ok(None);
+            // 6C3CA0 returns -1 on a miss. For a static, hangable far lip,
+            // 70307C and 7030C8 take 703124 instead of rejecting the pair:
+            // +160 = 1, +164 = the first face. Preserve the entry AP and
+            // let the regular vault^edge controller turn back to this lip.
+            // Wide, ladder and unbraced handoffs are not verified here.
+            use crate::collision::{EDGE_CAN_HANG, EDGE_LADDER};
+            if wide || a.flags & (EDGE_CAN_HANG | EDGE_LADDER) != EDGE_CAN_HANG {
+                return Ok(None);
+            }
+            let s = exit.distance(a.p0);
+            let support = crate::adapter::grip_support(ground, a, s, false)?;
+            if support != LedgeSupport::Braced {
+                return Ok(None);
+            }
+            best.finish = Finish::Edge { index, s, support };
+            return Ok(Some(best));
         };
         // Ordinary single-player settings only: 70307C..3120 tests
         // 0x24 to enter a second decision, not to reject vaulting.
@@ -283,7 +338,7 @@ impl VaultTarget {
         if hit.pat & 0x40 != 0 || !depth.is_finite() || depth < 0.9 {
             return Ok(None);
         }
-        best.high_drop = depth > 1.9;
+        if depth > 1.9 { best.finish = Finish::Drop; }
         Ok(Some(best))
     }
 }
@@ -292,7 +347,7 @@ pub(super) fn entry(id: u32) -> bool {
     id == sid("idle^vault") || id == sid("run^vault") || id == sid("edge^vault")
 }
 pub(super) fn exit(id: u32) -> bool {
-    id == sid("vault^idle") || id == sid("vault^run") || id == sid("vault^fall")
+    id == sid("vault^idle") || id == sid("vault^run") || id == sid("vault^fall") || id == sid("vault^edge")
 }
 
 // 6FFBB0 / 700028..7001C0. Query only while the result can still
@@ -315,7 +370,13 @@ pub(super) struct Action {
 
 impl Action {
     pub(super) fn support(&self) -> Option<LedgeSupport> {
-        self.target.from_edge
+        self.receiver().map(|(_, _, support)| support).or(self.target.from_edge)
+    }
+    pub(super) fn receiver(&self) -> Option<(usize, f32, LedgeSupport)> {
+        match self.target.finish {
+            Finish::Edge { index, s, support } => Some((index, s, support)),
+            _ => None,
+        }
     }
 
     pub(super) fn new(target: VaultTarget, anim: &Animator) -> Self {
@@ -333,20 +394,19 @@ impl Action {
     }
     pub(super) fn switch(&mut self, anim: &Animator, moving: bool) -> u32 {
         self.outgoing = anim.main;
-        sid(if self.target.high_drop {
-            "vault^fall"
-        } else if moving {
-            "vault^run"
-        } else {
-            "vault^idle"
+        sid(match self.target.finish {
+            Finish::Edge { .. } => "vault^edge",
+            Finish::Drop => "vault^fall",
+            Finish::Floor if moving => "vault^run",
+            Finish::Floor => "vault^idle",
         })
     }
 
     pub(super) fn owns_exit(&self, phase: f32, floor_contact: bool) -> bool {
-        if self.target.high_drop {
-            phase <= 0.7 && !(phase > 0.5 && floor_contact)
-        } else {
-            phase <= 0.3
+        match self.target.finish {
+            Finish::Edge { .. } => phase <= 0.6,
+            Finish::Drop => phase <= 0.7 && !(phase > 0.5 && floor_contact),
+            Finish::Floor => phase <= 0.3,
         }
     }
 
@@ -364,11 +424,10 @@ impl Action {
         if !is_entry && !exit(anim.machine.state) {
             return None;
         }
-        let goal = |key, t, anchor| {
+        let goal = |key, t, anchor, facing: Quat| {
             let clip: &ClipInfo = clips.get(&key)?;
-            let (v, q) = clip.grip_reference_at(t)?;
-            let rotation = self.target.facing * q.inverse();
-            Some((anchor - rotation * v, rotation))
+            let (local, rotation) = clip.grip_goal_at(t)?;
+            Some((anchor + facing * local, facing * rotation))
         };
         let (key, t) = anim.main?;
         let (p, r) = goal(
@@ -378,6 +437,13 @@ impl Action {
                 self.bound_entry
             } else {
                 self.target.exit
+            },
+            // 703670 turns only the entry inward. The opposite AP at
+            // +192 faces back towards the wall for vault^edge.
+            if !is_entry && self.receiver().is_some() {
+                self.target.facing * Quat::from_rotation_y(std::f32::consts::PI)
+            } else {
+                self.target.facing
             },
         )?;
         // 700EC0 requests both fades at .2 s. The .4 motion
@@ -389,10 +455,10 @@ impl Action {
         }
         let q = Quat::from_rotation_y(yaw);
         let (a, b) = match self.outgoing {
-            Some((prev, start)) if !is_entry => goal(prev, start + t, self.bound_entry)?,
+            Some((prev, start)) if !is_entry => goal(prev, start + t, self.bound_entry, self.target.facing)?,
             Some((prev, start)) if !ground_entry => {
                 let c = clips.get(&prev)?;
-                goal(prev, c.grip_time(start + t), self.bound_entry).unwrap_or((at, q))
+                goal(prev, c.grip_time(start + t), self.bound_entry, self.target.facing).unwrap_or((at, q))
             }
             Some((prev, start)) => {
                 let c = clips.get(&prev)?;

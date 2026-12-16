@@ -1,0 +1,24 @@
+[
+  {
+    "mark": "res-waits-17",
+    "initial": {"tag": 4660, "flags": 0, "current_floor": [0.0, 0.0, 0.0, 0.0], "current_normal": [0.0, 0.0, 0.0, 0.0], "root": [57.779998779296875, 6.125, -42.22999954223633, 1.0], "queued": [[57.779998779296875, 6.875, -42.22999954223633, 1.0], [57.779998779296875, 5.125, -42.22999954223633, 1.0]]},
+    "probe": {
+      "hit-bit-without-complete": {"tag": 4660, "flags": 64, "current_floor": [0.0, 0.0, 0.0, 0.0], "current_normal": [0.0, 0.0, 0.0, 0.0]},
+      "complete-miss": {"tag": 0, "flags": 128, "current_floor": [0.0, 0.0, 0.0, 0.0], "current_normal": [0.0, 0.0, 0.0, 0.0]},
+      "complete-static-hit": {"tag": 256, "flags": 192, "current_floor": [57.779998779296875, 6.125, -42.22999954223633, 1.0], "current_normal": [0.0, 1.0, 0.0, 0.0]},
+      "complete-tagged-hit": {"tag": 335, "flags": 192, "current_floor": [57.779998779296875, 5.875, -42.22999954223633, 1.0], "current_normal": [0.0, 1.0, 0.0, 0.0]}
+    },
+    "matched_geometry": {"tag": 256, "flags": 192, "current_floor": [57.779998779296875, 6.108331680297852, -42.22999954223633, 1.0], "current_normal": [0.07076013088226318, 0.99701327085495, 0.030944807454943657, 0.0]}
+  },
+  {
+    "mark": "res-waits-1",
+    "initial": {"tag": 4660, "flags": 0, "current_floor": [0.0, 0.0, 0.0, 0.0], "current_normal": [0.0, 0.0, 0.0, 0.0], "root": [-32.470001220703125, -9.5, 17.770000457763672, 1.0], "queued": [[-32.470001220703125, -8.75, 17.770000457763672, 1.0], [-32.470001220703125, -10.5, 17.770000457763672, 1.0]]},
+    "probe": {
+      "hit-bit-without-complete": {"tag": 4660, "flags": 64, "current_floor": [0.0, 0.0, 0.0, 0.0], "current_normal": [0.0, 0.0, 0.0, 0.0]},
+      "complete-miss": {"tag": 0, "flags": 128, "current_floor": [0.0, 0.0, 0.0, 0.0], "current_normal": [0.0, 0.0, 0.0, 0.0]},
+      "complete-static-hit": {"tag": 256, "flags": 192, "current_floor": [-32.470001220703125, -9.5, 17.770000457763672, 1.0], "current_normal": [0.0, 1.0, 0.0, 0.0]},
+      "complete-tagged-hit": {"tag": 335, "flags": 192, "current_floor": [-32.470001220703125, -9.75, 17.770000457763672, 1.0], "current_normal": [0.0, 1.0, 0.0, 0.0]}
+    },
+    "matched_geometry": {"tag": 256, "flags": 192, "current_floor": [-32.470001220703125, -9.514412879943848, 17.770000457763672, 1.0], "current_normal": [0.0, 1.0, 0.0, 0.0]}
+  }
+]

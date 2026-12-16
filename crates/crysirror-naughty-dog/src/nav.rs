@@ -34,6 +34,11 @@ use anyhow::{Context, Result, ensure};
 use glam::Vec3;
 use std::collections::{BinaryHeap, HashMap};
 
+// Stage and Navigation also compile without the runtime registration feature.
+pub(crate) mod local_contact;
+mod object_face;
+pub(crate) use object_face::{ObjectFaceProbe, ObjectFootprintProbe, OrdinaryNpcAttachment};
+
 const POLY_BLOCKED: u8 = 0x02;
 const POLY_LINK: u8 = 0x20;
 /// `FindPoly`'s vertical tolerance (all.c:464017).
@@ -153,12 +158,36 @@ impl NavMesh {
 /// A polygon of a [`Navigation`]: mesh and polygon index.
 pub type PolyRef = (usize, usize);
 
+/// Weak polygon pointer held by one object (F4348). A reloaded resident
+/// mesh with the same SID and slot must not inherit the previous mark.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ObjectPolygonMark {
+    mesh_index: usize,
+    mesh: local_contact::ResidentContactMesh,
+    polygon: usize,
+}
+
 /// The registered nav meshes of the loaded levels with their links.
-#[derive(Clone, Debug, Default)]
+#[derive(Debug, Default)]
 pub struct Navigation {
     pub meshes: Vec<NavMesh>,
     /// `(mesh, link)` → the partner's pre-link polygon.
     partners: HashMap<(usize, usize), PolyRef>,
+    contact_residents: Vec<local_contact::ResidentContactMesh>,
+    object_face_grids: HashMap<local_contact::ResidentContactMesh, object_face::ObjectFaceGrid>,
+}
+
+impl Clone for Navigation {
+    fn clone(&self) -> Self {
+        // A copy of a level is a different resident NAV instance even
+        // when all mesh SIDs and floor polygons are identical.
+        let contact_residents: Vec<_> = self.meshes.iter()
+            .map(|mesh| local_contact::ResidentContactMesh::fresh(mesh.id)).collect();
+        let object_face_grids = self.contact_residents.iter().zip(&contact_residents)
+            .filter_map(|(old, new)| Some((*new, self.object_face_grids.get(old)?.clone())))
+            .collect();
+        Self { meshes: self.meshes.clone(), partners: self.partners.clone(), contact_residents, object_face_grids }
+    }
 }
 
 #[derive(PartialEq)]
@@ -183,8 +212,37 @@ fn closest_on_segment(a: Vec3, b: Vec3, p: Vec3) -> Vec3 {
 
 impl Navigation {
     pub fn add(&mut self, mesh: NavMesh) {
+        self.contact_residents.push(local_contact::ResidentContactMesh::fresh(mesh.id));
         self.meshes.push(mesh);
         self.link();
+    }
+
+    /// Preserve the original NAV+3C cells when loading retail assets.
+    /// Decode all ordinary host meshes before changing resident state,
+    /// as the previous nav_meshes→add caller did. Unknown lookup
+    /// formats do not stop the existing mesh/path consumers.
+    pub(crate) fn add_package(&mut self, p: &Loaded, directory: &crate::package::Directory) -> Result<()> {
+        let meshes = directory.items.iter().filter(|i| i.kind == "NAV_MESH_1")
+            .map(|item| {
+                let offset = item.payload_offset as usize;
+                let mesh = NavMesh::read(p, offset)?;
+                let grid = object_face::ObjectFaceGrid::read(p, offset, &mesh);
+                Ok((mesh, grid))
+            }).collect::<Result<Vec<_>>>()?;
+        for (mesh, grid) in meshes {
+            self.add(mesh);
+            if let (Some(grid), Some(&resident)) = (grid, self.contact_residents.last()) {
+                self.object_face_grids.insert(resident, grid);
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn contact_resident(&self, index: usize) -> Option<local_contact::ResidentContactMesh> {
+        let mesh = self.meshes.get(index)?;
+        let resident = *self.contact_residents.get(index)?;
+        (self.meshes.len() == self.contact_residents.len() && resident.mesh == mesh.id)
+            .then_some(resident)
     }
 
     pub fn clear(&mut self) {
@@ -241,13 +299,35 @@ impl Navigation {
         None
     }
 
-    /// Block or unblock the polygon under `point` (`sub_F4348`, the nav
-    /// blockers of `sub_F44D0`); false when no polygon holds it.
+    /// Set a polygon flag by coordinate, without taking an object lease.
+    /// Scripted objects use the ownership-aware F4348 subset below.
     pub fn set_blocked(&mut self, point: Vec3, blocked: bool) -> bool {
         let Some((m, q)) = self.meshes.iter().enumerate().find_map(|(m, mesh)| mesh.find_any(point, true).map(|q| (m, q))) else { return false };
         let flags = &mut self.meshes[m].polys[q].flags;
         if blocked { *flags |= POLY_BLOCKED } else { *flags &= !POLY_BLOCKED }
         true
+    }
+
+    /// Keep the existing host polygon lookup for the explicit polygon
+    /// operation. The separate F4348 level-context B603C selection is not
+    /// replaced by this lease; it must not be used for F44D0 shapes.
+    pub(crate) fn mark_polygon_for_object(&mut self, point: Vec3) -> Option<ObjectPolygonMark> {
+        let (mesh_index, polygon) = self.meshes.iter().enumerate()
+            .find_map(|(i, mesh)| mesh.find_any(point, true).map(|p| (i, p)))?;
+        let mesh = self.contact_resident(mesh_index)?;
+        self.meshes[mesh_index].polys[polygon].flags |= POLY_BLOCKED;
+        Some(ObjectPolygonMark { mesh_index, mesh, polygon })
+    }
+
+    pub(crate) fn clear_object_polygon_mark(&mut self, mark: ObjectPolygonMark) {
+        if self.contact_resident(mark.mesh_index) != Some(mark.mesh) {
+            return;
+        }
+        if let Some(poly) = self.meshes[mark.mesh_index].polys.get_mut(mark.polygon) {
+            // F4348 clears the pointed-to bit directly. It is not a
+            // refcount, even when multiple objects pointed to that face.
+            poly.flags &= !POLY_BLOCKED;
+        }
     }
 
     /// A link polygon stands for the partner's pre-link polygon.
@@ -390,13 +470,18 @@ impl PatrolKnot {
     }
 
     fn read(p: &Loaded, at: usize, count: usize) -> Option<Vec<Self>> {
-        // 33A8C / 33B9C. Reject unknown or duplicate columns, effects at
-        // knot zero, unnamed recipients and APs.
+        // 33A8C / 33B9C. Reject unknown or duplicate columns,
+        // messages at knot zero, unnamed recipients and APs. A proven
+        // alternate-event column has no runtime effect only if all
+        // points are zero (23BBE4). A lone
+        // delay column can address knot zero on the return leg;
+        // walk_mode validates that route before starting it.
         if count < 2 || p.u32(at).ok()? as usize != count { return None; }
         let fields = p.u32(at + 4).ok()?;
-        if !(1..=3).contains(&fields) { return None; }
+        if !(1..=4).contains(&fields) { return None; }
         let props = p.ptr(at + 8).ok()?;
         let (mut events, mut recipients, mut delays) = (None, None, None);
+        let mut absent_alternate_event=false;
         for i in 0..fields as usize {
             let column = props + 12 * i;
             let values = p.ptr(column + 8).ok()?;
@@ -404,6 +489,12 @@ impl PatrolKnot {
                 (0x0f49_8ff3, 3) if events.is_none() => events = Some(values),
                 (0x6f68_8f0e, 3) if recipients.is_none() => recipients = Some(values),
                 (0xaaf3_9867, 2) if delays.is_none() => delays = Some(values),
+                (0x1cdd_fc91, 3) if !absent_alternate_event => {
+                    for point in 0..count {
+                        if p.u32(values+4*point).ok()? != 0 { return None; }
+                    }
+                    absent_alternate_event=true;
+                }
                 _ => return None,
             }
         }
@@ -415,7 +506,7 @@ impl PatrolKnot {
                 Some(offset) => p.u32(offset + 4*k).ok(),
             };
             let (event, recipient, wait) = (read(events)?, read(recipients)?, f32::from_bits(read(delays)?));
-            if !wait.is_finite() || wait < 0. || (k == 0 && wait != 0.) { return None; }
+            if !wait.is_finite() || wait < 0. || (k == 0 && wait != 0. && events.is_some()) { return None; }
             let message = match (event, recipient) {
                 (0, 0) => None,
                 (0, _) | (_, 0 | 0xffb7_5566) => return None,
@@ -484,7 +575,7 @@ impl Spline {
     }
 
     /// Arc length of segment `i` over `[0, u]` (`sub_90A3D0`).
-    fn arc_length(&self, i: usize, u: f32) -> f32 {
+    pub(crate) fn arc_length(&self, i: usize, u: f32) -> f32 {
         if self.linear() {
             let c = self.controls(i);
             return c[1].distance(c[2]) * u;

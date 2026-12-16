@@ -20,13 +20,15 @@ from pathlib import Path
 from replay_nd_museum_sync import probe as setup, run
 
 
-def probe(g, u, go, edge, continuation=None):
-    setup(g, u, go)
+def probe(g, u, go, edge, continuation=None, previous=None):
+    third = previous is not None and len(previous[1]) == 4
+    second = previous is not None and not third
+    setup(g, u, go, "guard6" if third else "guard9" if second else "guard5")
     picked = 0xF40E30
     hero, ctrl, pad = 0x2120000, 0x2452000, 0x2450000
     body = u(u(picked + 304))
     action = u(picked + 428)
-    assert action == 0x7800A1C and u(picked + 352) == 2
+    assert action == (0x78009B0 if third else 0x7800A1C) and u(picked + 352) == 2
 
     def f(at):
         return struct.unpack(">f", g.read(at, 4))[0]
@@ -58,6 +60,13 @@ def probe(g, u, go, edge, continuation=None):
         -369497596,
         -2068589997,
     )
+    if previous is not None:
+        # Replay the next *conditional* encounter. The previous isolated
+        # execution contributes all five RNG words and mutable row costs.
+        saved, costs = previous
+        g.write(rng, saved)
+        for row, cost in costs.items():
+            g.word(row + 48, cost)
     timing, code = 0x2440000, 0x2008000
     result = dict(
         edge=edge, thresholds=[f(action + k) for k in [32, 52, 56]], queued=None, advance=None
@@ -83,13 +92,18 @@ def probe(g, u, go, edge, continuation=None):
             stop(0x5D1E60, 0x5C903C, picked, hero, ctrl, pad)
             n = int(g.cmd("p15"), 16)
             base = int(g.cmd("p1"), 16) + 112
-            # 5C8A80: +48 denies the +23E0 receiver, ten remain.
+            # 5C8A80: +48 denies the +23E0 or +2524 receiver; ten remain.
             assert n == 10 and u(u(action + 72)) == 1
-            assert u(u(u(action + 72) + 4)) == 0x70FBB44B
+            assert u(u(u(action + 72) + 4)) == (0x7E4C92B7 if third else 0x70FBB44B)
             pool = [u(base + 4 * j) for j in range(n)]
-            assert pool == [0x780244C + 108 * j for j in range(n)]
-            assert all(u(p + 48) == 1 and u(p + 92) == 0 for p in pool)
-            assert u(rng) == 0xFFFFFFFF
+            rows = [0x78023E0 + 108 * j for j in range(11)]
+            rows.remove(0x7802524 if third else 0x78023E0)
+            assert pool == rows
+            assert all(
+                u(p + 48) == (previous[1].get(p, 1) if previous else 1) and u(p + 92) == 0
+                for p in pool
+            )
+            assert u(rng) == (0x1CFA949B if third else 0x4C7243C8 if second else 0xFFFFFFFF)
 
             def until(pc):
                 g.ok("Z0,%x,4" % pc)
@@ -100,18 +114,27 @@ def probe(g, u, go, edge, continuation=None):
                     g.ok("z0,%x,4" % pc)
 
             until(0x5C9044)
-            assert u(rng) == 0x0D90A068 and (u(rng) % 10 + 1) % 10 == 7
+            index = 9 if third else 8 if second else 7
+            assert u(rng) == (0x144782F2 if third else 0xD547DF87 if second else 0x0D90A068)
+            assert (u(rng) % 10 + 1) % 10 == index
             until(0x5C90D8)
-            assert u(rng) == 0x8F58C6FB
+            assert u(rng) == (0xF93DF9C7 if third else 0xFA071DD4 if second else 0x8F58C6FB)
             until(0x5D4168)
             if len(sys.argv) == 4:
+                match = (
+                    r"138\.400 target=dc476026 phase=0\.504000 clips=f021bf73/7f6155a5"
+                    if third
+                    else r"118\.512 target=e408dd9b phase=0\.504000 clips=d9f4b00c/38af25cb"
+                    if second
+                    else r"56\.496 target=d10446ff phase=[\d.]+ clips=55d7a23f/cf2a5ef1"
+                )
                 with Path(sys.argv[3]).open() as log:
                     matches = [
                         m
                         for line in log
                         if (
                             m := re.fullmatch(
-                                r"nd-open-follow t=56\.496 target=d10446ff phase=[\d.]+ clips=55d7a23f/cf2a5ef1 actors=(.*) frame=(.*)\n?",
+                                rf"nd-open-follow t={match} actors=(.*) frame=(.*)\n?",
                                 line,
                             )
                         )
@@ -124,7 +147,7 @@ def probe(g, u, go, edge, continuation=None):
                 g.write(body + 144 + 48, struct.pack(">8f", *np, 1, *nq))
             assert int(g.cmd("p43"), 16) == 0x5D2F50
             assert u(picked + 352) == 4 and g.read(picked + 456, 1) == bytes([1])
-            assert u(picked + 428) == pool[7] and u(pool[7] + 48) == 3
+            assert u(picked + 428) == pool[index] and u(pool[index] + 48) == (2 if second else 3)
             until(0x5D4460)
             assert int(g.cmd("p3"), 16) & 255
             sp = int(g.cmd("p1"), 16)

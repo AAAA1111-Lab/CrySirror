@@ -4,6 +4,7 @@
 use super::{Ctx, Wait};
 use crate::dc::{Dc, sid};
 use crate::script::{MAX_ARGS, Status};
+use crate::vox::SpeechStart;
 use anyhow::Result;
 
 type Reply = Option<(u32, Status)>;
@@ -26,38 +27,48 @@ impl Ctx<'_> {
                 if wait && self.proc.is_none() {
                     return ok(0);
                 }
-                let played = if n <= 1 {
+                let start = if n <= 1 {
                     self.inner.error("say: Expected at least two arguments (object-name vox-name).".into());
-                    false
+                    SpeechStart::Unavailable
                 } else if a[0] == 0 {
                     self.inner.error("say: NULL or empty object name.".into());
-                    false
+                    SpeechStart::Unavailable
                 } else if a[1] == 0 {
                     self.inner.error("say: NULL or empty vox name.".into());
-                    false
+                    SpeechStart::Unavailable
                 } else {
                     let who = self.speaker(a[0]);
                     if self.world.locator(who).is_none() {
                         self.inner.error(format!("say: Could not find object {who:#010x}."));
-                        false
+                        SpeechStart::Unavailable
                     } else if self.inner.game.muted.iter().any(|(o, until)| *o == who && *until > self.world.now()) {
                         // Muted by `shut-up`.
-                        false
+                        SpeechStart::Unavailable
                     } else {
-                        self.world.say(who, a[1])
+                        if wait {
+                            self.world.start_wait_speech(who, a[1])
+                        } else if self.world.say(who, a[1]) {
+                            SpeechStart::Legacy
+                        } else {
+                            SpeechStart::Unavailable
+                        }
                     }
                 };
                 if !wait {
-                    return ok(u32::from(played));
+                    return ok(u32::from(!matches!(start, SpeechStart::Unavailable)));
                 }
-                if !played {
-                    self.inner.error(format!("WARNING: Vox {:#010x} did not play -- waiting one second to simulate time passing...", if n > 1 { a[1] } else { 0 }));
-                    let until = self.world.now() + 1.;
-                    return Ok(Some(self.suspend(Wait::Until(until))));
-                }
-                let who = self.speaker(a[0]);
-                let (_, status) = self.suspend(Wait::Speech(who));
-                Ok(Some((1, status)))
+                let deadline = self.world.now() + 1.;
+                let did_submit = !matches!(start, SpeechStart::Unavailable);
+                let w = match start {
+                    SpeechStart::Unavailable => {
+                        self.inner.error(format!("WARNING: Vox {:#010x} did not play -- waiting one second to simulate time passing...", if n > 1 { a[1] } else { 0 }));
+                        Wait::Until(deadline)
+                    }
+                    SpeechStart::Legacy => Wait::Speech(self.speaker(a[0])),
+                    SpeechStart::Receipt(receipt) => Wait::SpeechReceipt(receipt, deadline),
+                };
+                let (_, status) = self.suspend(w);
+                Ok(Some((u32::from(did_submit), status)))
             }
             "stop-speaking" | "is-speaking" => {
                 if n == 0 {
@@ -74,7 +85,7 @@ impl Ctx<'_> {
                     return ok(0);
                 }
                 if name == "is-speaking" {
-                    return ok(u32::from(self.world.speaking(who)));
+                    return ok(u32::from(self.world.script_is_speaking(who)));
                 }
                 self.world.stop_speaking(who);
                 ok(1)

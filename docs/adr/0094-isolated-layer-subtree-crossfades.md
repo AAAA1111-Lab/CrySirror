@@ -47,7 +47,7 @@ adapter, not a hosted copy of the upstream renderer.
 
 Independent scene-state, native completion and explicit GPU pixel tests accompany
 this change. Execution results and the actual game-kr progression are recorded
-separately in STATUS.md and the local verification handoff; authored tests and
+separately in [archived validation log](https://github.com/xmoezzz/CrySirror/blob/f838310b3951eebe49a072a7fe4813c2a8dcacec/STATUS.md) and the local verification handoff; authored tests and
 successful compilation alone do not establish rendered or whole-game support.
 
 ## Frozen retained snapshots

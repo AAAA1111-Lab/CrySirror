@@ -91,6 +91,39 @@ def test(g, u, execute):
                 and math.dist(row["delta"], (0, -0.1, 0)) < 1e-6
             ), row
         rows.append(row)
+    # A braced handhold with a selected opposite edge (vtable D83848).
+    # Check both the state request and release; no clock is advanced here.
+    g.word(obj, 0xD83848)
+    g.word(owner + 184, obj)
+    for kind, mode in [(0, 0), (1, 2), (2, 1)]:
+        g.word(obj + 160, kind)
+        execute(0x6EEAD4, owner)
+        assert int(g.cmd("p3"), 16) == mode
+    g.word(obj + 160, 1)
+    ret(0x3564D8, 0)
+    g.write(obj + 273, b"\0")
+    for st, p, request, cue, release in [
+        (0x8D95336F, 0.8, None, 0, 0),
+        (0x8D95336F, 0.8000001, 0x235901C2, 0, 0),
+        (0x235901C2, 0.2, None, 0, 0),
+        (0x235901C2, 0.2000001, None, 1, 0),
+        (0x235901C2, 0.6, None, 1, 0),
+        (0x235901C2, 0.6000001, None, 1, 1),
+    ]:
+        f(actor, p)
+        g.word(actor + 4, st)
+        g.write(retout, b"\0")
+        g.write(called, b"\0")
+        queued = None
+        try:
+            execute(0x6FFBB0, obj, owner)
+        except RuntimeError:
+            if int(g.cmd("p40"),16) != 0x4FD72C:
+                raise
+            queued = int(g.cmd("p4"), 16) & 0xFFFFFFFF
+        flags = [g.read(a, 1)[0] for a in (retout, called, obj + 273)]
+        assert (queued, flags) == (request, [release, release, cue]), (p, queued, flags)
+        rows.append(dict(state=hex(st), phase=p, request=queued, flags=flags))
     return rows
 
 

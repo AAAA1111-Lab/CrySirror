@@ -2,7 +2,7 @@
 
 Date: 2026-10-25. Status: implemented synthetic-rig profile. At that checkpoint,
 the eluna bridge had no real-file acceptance. Later native motion-player and
-CatSystem2 character work uses real E-mote data; see dated STATUS.md entries.
+CatSystem2 character work uses real E-mote data; see dated [archived validation log](https://github.com/xmoezzz/CrySirror/blob/f838310b3951eebe49a072a7fe4813c2a8dcacec/STATUS.md) entries.
 Those later runs do not establish full E-mote masks/actions/physics parity.
 
 ## Context

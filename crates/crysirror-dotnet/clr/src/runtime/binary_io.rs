@@ -174,25 +174,31 @@ fn array_bytes(vm: &Runtime, v: &Value) -> Result<Vec<u8>> {
     Ok(elements.iter().map(|x| x.as_i32().unwrap_or(0) as u8).collect())
 }
 
-pub(crate) fn call(vm: &mut Runtime, e: &ExternalMethod, args: &[Value]) -> Option<VmResult<Option<Value>>> {
+pub(crate) fn call(
+    vm: &mut Runtime, e: &ExternalMethod, args: &[Value], key: &MethodKey,
+) -> Option<VmResult<Option<Value>>> {
     if !e.owner.is_builtin() || !e.signature.has_this {
         return None;
     }
-    let mut owner_name = vm.base_type_name(&e.owner).ok()?;
-    if owner_name == "System.IDisposable" && e.name == "Dispose" {
+    // The dispatcher already resolved this exact signature. Only an
+    // interface Dispose needs the runtime receiver type.
+    let receiver;
+    let owner_name = if key.type_name == "System.IDisposable" && e.name == "Dispose" {
         let actual = vm.value_type(args.first()?).ok()?;
         if !actual.is_builtin() {
             return None;
         }
-        owner_name = vm.base_type_name(&actual).ok()?;
-    }
-    let reader = match owner_name.as_str() {
+        receiver = vm.base_type_name(&actual).ok()?;
+        receiver.as_str()
+    } else {
+        key.type_name.as_str()
+    };
+    let reader = match owner_name {
         "System.IO.BinaryReader" => true,
         "System.IO.BinaryWriter" => false,
         _ => return None,
     };
-    let key = vm.external_key(e).ok()?;
-    let params: Vec<String> = key.parameter_types.clone();
+    let params = key.parameter_types.as_slice();
     Some((|| -> VmResult<Option<Value>> {
         let this = args[0].as_object()?;
         if e.name == ".ctor" {
@@ -230,7 +236,7 @@ pub(crate) fn call(vm: &mut Runtime, e: &ExternalMethod, args: &[Value]) -> Opti
         if reader {
             let enc = get(vm, this, true, ENCODING)?;
             let fixed = |vm: &mut Runtime, n: usize| exact(vm, &stream, n);
-            let v = match (e.name.as_str(), params.as_slice()) {
+            let v = match (e.name.as_str(), params) {
                 ("ReadBoolean", []) => Value::I32(i32::from(fixed(vm, 1)?[0] != 0)),
                 ("ReadByte", []) => Value::I32(i32::from(fixed(vm, 1)?[0])),
                 ("ReadSByte", []) => Value::I32(i32::from(fixed(vm, 1)?[0] as i8)),

@@ -93,13 +93,108 @@ pub struct StateTable {
     // transitions live in named shared groups (0x400). Values below are
     // restricted to unconditional walk → idle rows, not arbitrary predicates.
     guard_stop: std::collections::HashMap<(u32, u32), f32>,
+    /// 2CF4C0/2CEFA8 admitted unconditional ordinary stop edges.
+    move_stop: std::collections::HashMap<u32, crate::npc::MoveStop>,
+    /// 21CDB8 requests "combat" via 21C154. Not a completed action ticket.
+    pub(crate) armed_idle_combat: Option<Transition>,
+    /// Verified slot-zero unarmed "aware" request, not contact authority.
+    pub(crate) unarmed_idle_aware: Option<Transition>,
+    /// The explicitly queued stock Slot19 leave pair, not auto-at-end.
+    pub(crate) scripted_ap_exit: Option<(Transition, Transition)>,
+    // Slot0's now verified ambient base-graph edges, after selecting
+    // the real request 6A9F2CCD. These are not direct clip requests.
+    ordinary_sprint: Option<Transition>,
+    ordinary_sprint_reselect: Option<SprintReselect>,
+    // 527EB8: live state +40, or the original 3534AA56 default row.
+    player_hand_targets: std::collections::HashMap<u32, u32>,
+
+}
+
+/// 21E4C8 owns these three values *after* 21B868 has published the
+/// two slot directions. Earlier NAV direction alone, and Agent yaw
+/// in place of F39A8's actual body basis, are not valid producers.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct OrdinaryFacing {
+    primary_degrees: f32,
+    change_degrees: f32,
+    secondary_degrees: f32,
+}
+
+impl OrdinaryFacing {
+    /// The verified horizontal lane. The two arguments are sampled
+    /// slot+32/+48, already filtered by +B8. In the inactive 21B868
+    /// case those come from +96/+112; active-slot smoothing is not
+    /// reconstructed by this function. Prior angle is graph-info +0
+    /// for the same Animator, before writing any of these values.
+    #[allow(dead_code)] // the host active-slot and previous-instance producers are still separate
+    pub(crate) fn from_pose_axes(body_forward: glam::Vec3, slot32: glam::Vec3,
+        slot48: glam::Vec3, previous_primary: f32) -> Option<Self> {
+        let planar_unit = |v: glam::Vec3|
+            v.is_finite() && v.y == 0. && (v.length_squared()-1.).abs() < 2e-6;
+        if !planar_unit(body_forward) || !planar_unit(slot32) || !planar_unit(slot48)
+            || !(-180. ..=180.).contains(&previous_primary)
+        { return None; }
+        let right = glam::Vec3::Y.cross(body_forward);
+        let angle = |dir: glam::Vec3| {
+            let magnitude = body_forward.dot(dir).clamp(-1., 1.).acos().to_degrees();
+            if right.dot(dir) >= 0. { -magnitude } else { magnitude }
+        };
+        let primary_degrees = angle(slot32);
+        let r = (primary_degrees - previous_primary) % 360.;
+        let change_degrees = if r < -180. { r + 360. } else if r > 180. { r - 360. } else { r };
+        Some(Self { primary_degrees, change_degrees, secondary_degrees:angle(slot48) })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn info_words(self) -> [f32;3] {
+        [self.primary_degrees,self.change_degrees,self.secondary_degrees]
+    }
+}
+
+#[derive(Clone, Debug)]
+struct SprintReselect {
+    within_degrees: (f32, f32),
+    retain: Transition,
+    restart: Transition,
+}
+
+/// Flag 1 acknowledges this graph event while retaining the existing
+/// node; flag 2 builds another node and inherits the outgoing phase.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum OrdinarySprintEdge {
+    Retain(Transition),
+    Bind { edge: Transition, inherit_phase: bool },
 }
 
 impl StateTable {
+    pub(crate) fn player_hand_target(&self, state: u32) -> Option<u32> {
+        self.player_hand_targets.get(&state).copied()
+    }
+
     pub(crate) fn guard_stop_fade(&self, from:u32, to:u32)->Option<f32> {
         self.guard_stop.get(&(from,to)).copied()
     }
 
+    pub(crate) fn move_stop(&self, from:u32) -> Option<crate::npc::MoveStop> {
+        self.move_stop.get(&from).copied()
+    }
+    pub(crate) fn ordinary_sprint(&self, source: u32, facing: Option<OrdinaryFacing>) -> Option<OrdinarySprintEdge> {
+        match source {
+            0xfd49_6248 => Some(OrdinarySprintEdge::Bind {
+                edge:self.ordinary_sprint.as_ref()?.clone(), inherit_phase:false,
+            }),
+            0x5a40_c6c2 => {
+                let native = self.ordinary_sprint_reselect.as_ref()?;
+                let angle = facing?.change_degrees;
+                if (native.within_degrees.0 ..= native.within_degrees.1).contains(&angle) {
+                    Some(OrdinarySprintEdge::Retain(native.retain.clone()))
+                } else {
+                    Some(OrdinarySprintEdge::Bind { edge:native.restart.clone(), inherit_phase:true })
+                }
+            }
+            _ => None,
+        }
+    }
     pub fn get(&self, id: u32) -> Option<&State> {
         self.states.iter().find(|s| s.id == id)
     }
@@ -143,7 +238,8 @@ pub fn parse_module(dc: &Dc, name: u32) -> Result<StateTable> {
                 let goal_phase=if name.starts_with("edge-")
                     || (module.name == sid("anim-player") && (crate::player::ground_ledge_launch(m.u32(s + 4)?)
                         || crate::player::short_climb_exit(m.u32(s + 4)?)
-                        || matches!(name.as_str(), "run-jump-long" | "idle-jump-long")))
+                        || matches!(name.as_str(), "run-jump-long" | "idle-jump-long"
+                            | "idle-run-b" | "from-edge-jump-medium-back" | "knee-grab" | "knee-grab-idle" | "knee-grab-run")))
                     || matches!(name.as_str(),
                     "stiff-vine-idle" | "ledge-overhead-swing" | "ledge-jump-mid" | "1-hand-grab-hang" | "2-hand-grab" | "2-hand-grab-2") {
                     // Only supported predicates are a normalized phase interval.
@@ -254,6 +350,12 @@ pub fn parse_module(dc: &Dc, name: u32) -> Result<StateTable> {
         states.push(State { address: s, entry_phase, update_phase, phase_clips, name, id: m.u32(s + 4)?, animation: m.u32(s + 0x14)?, tree: m.u32(s + 0x10)?, transitions, mirror });
     }
     let mut guard_stop=std::collections::HashMap::new();
+    let mut move_stop=std::collections::HashMap::new();
+    let mut armed_idle_combat = None;
+    let mut unarmed_idle_aware = None;
+    let mut scripted_ap_exit = None;
+    let mut ordinary_sprint = None;
+    let mut ordinary_sprint_reselect = None;
     if module.name==sid("anim-npc") {
         // Actor +0x3c maps the group ID stored in an include to its
         // transition group. The PS3 fixes entry+0x14 and 2DF508 follows it.
@@ -263,7 +365,105 @@ pub fn parse_module(dc: &Dc, name: u32) -> Result<StateTable> {
             let rows=m.u32(registry+4)?;
             let mut groups=std::collections::HashMap::new();
             for i in 0..n {groups.insert(m.u32(rows+8*i)?,m.u32(rows+8*i+4)?);}
-            for s in states.iter().filter(|s|s.name.ends_with("-walk")) {
+            // 2300A8 -> 2CF4C0 queues both requests. The second
+            // enters through 2DF508's named group, not state.auto().
+            let stock_edge = |from, request, target, flags, bound_kind, motion: f32,
+                              expected_fade: f32| -> Result<Option<Transition>> {
+                let Some(src) = states.iter().find(|s| s.id == from) else { return Ok(None); };
+                let mut todo = vec![m.u32(src.address+48)?];
+                let mut seen = std::collections::HashSet::new();
+                let mut found = None;
+                while let Some(g) = todo.pop() {
+                    if g == 0 || !seen.insert(g) { continue; }
+                    let count = m.u32(g)?;
+                    ensure!(count <= 256, "NPC AP transition entries");
+                    let rows = m.u32(g+4)?;
+                    for i in 0..count {
+                        let e = rows+36*i;
+                        let id = m.u32(e)?;
+                        let row_flags = m.u32(e+4)?;
+                        if row_flags & 0x400 != 0 {
+                            if let Some(&child) = groups.get(&id) { todo.push(child); }
+                        } else if id == request {
+                            let p = m.u32(e+8)?;
+                            if found.is_some() || row_flags != flags || m.u32(e+12)? != target ||
+                                p == 0 || m.u32(p+4)? != 1 || m.u32(p+8)? != 0 ||
+                                m.f32(e+28)? != motion || m.f32(e+32)? != 0.
+                            { return Ok(None); }
+                            let b = m.u32(p)?;
+                            if b == 0 || m.u32(b)? != bound_kind { return Ok(None); }
+                            let lo = if bound_kind == 0 { 0. } else { m.f32(b+4)? };
+                            let fade = m.f32(e+24)?;
+                            if lo != if bound_kind == 0 { 0. } else { 1. }
+                                || fade != expected_fade
+                            { return Ok(None); }
+                            found = Some(Transition { request, target, fade, entry: 0.,
+                                goal_flags: flags, goal_phase: Some((lo, 1.)) });
+                        }
+                    }
+                }
+                Ok(found)
+            };
+            scripted_ap_exit = stock_edge(0x8eba_66b0, 0x0f17_aea1, 0xd723_6305, 0x80, 0, -1., 0.3)?
+                .zip(stock_edge(0xd723_6305, 0x84a0_a932, 0x5a40_c6c2, 0x220, 2, 0.5, 0.5)?);
+            // 21C3C0@21CDA4 -> 21C154. The actor's named group
+            // selects +1CDF8, not the armed +213B4 or the same-state
+            // acknowledgement. Only accept the audited predicate/curve.
+            unarmed_idle_aware = stock_edge(
+                sid("s_ambient-idle"), sid("aware"), sid("s_aware-idle"), 0x80, 0, -1., 0.5)?;
+            ordinary_sprint = stock_edge(0xfd49_6248, 0x6a9f_2ccd, 0x5a40_c6c2, 0x80, 0, -1., 0.8)?;
+            // 2DFD50 walks the original order, including named group
+            // links. First match is the kind-8 graph angle, then the
+            // unconditional fallback found through that native link.
+            if let Some(sprint) = states.iter().find(|s|s.id == 0x5a40_c6c2) {
+                let mut work = vec![(m.u32(sprint.address+48)?,false)];
+                let mut visited=std::collections::HashSet::new();
+                let mut selected=Vec::new();
+                while let Some((p,entry))=work.pop() {
+                    if p==0 { continue; }
+                    if !entry {
+                        if !visited.insert(p) { continue; }
+                        let count=m.u32(p)?;
+                        ensure!(count<=256,"NPC sprint transition count");
+                        let array=m.u32(p+4)?;
+                        work.extend((0..count).rev().map(|i|(array+36*i,true)));
+                        continue;
+                    }
+                    let id=m.u32(p)?;
+                    let flags=m.u32(p+4)?;
+                    if flags&0x400!=0 {
+                        if let Some(&g)=groups.get(&id) { work.push((g,false)); }
+                    } else if id==0x6a9f_2ccd {
+                        selected.push(p);
+                    }
+                }
+                if let [retain,restart] = selected[..] {
+                    let parsed = |r, flags, fade| -> Result<Option<(Transition,u32,u32)>> {
+                        let p=m.u32(r+8)?;
+                        if p==0 || m.u32(r+4)?!=flags || m.u32(r+12)?!=sprint.id
+                            || m.f32(r+24)?!=fade || m.f32(r+28)? != -1. || m.f32(r+32)?!=0.
+                            || m.u32(p+8)?!=0
+                        { return Ok(None); }
+                        let bound=m.u32(p)?;
+                        Ok((bound!=0).then_some((Transition { request:0x6a9f_2ccd,target:sprint.id,
+                            fade, entry:0., goal_flags:flags, goal_phase:None },m.u32(p+4)?,bound)))
+                    };
+                    if let (Some((retain,8,angle)),Some((restart,1,any))) =
+                        (parsed(retain,1,0.)?,parsed(restart,2,0.4)?)
+                        && m.u32(angle)?==3 && m.u32(any)?==0
+                    {
+                        let lo=m.f32(angle+4)?;
+                        let hi=m.f32(angle+8)?;
+                        if (lo,hi)==(-5.,5.) {
+                            ordinary_sprint_reselect=Some(SprintReselect {within_degrees:(lo,hi),retain,restart});
+                        }
+                    }
+                }
+            }
+            for s in states.iter().filter(|s|s.name.ends_with("-walk") || s.name.ends_with("-run")
+                || s.id == sid("s_ambient-gunout-idle")) {
+                let armed = s.id == sid("s_ambient-gunout-idle");
+                let request = sid(if armed { "combat" } else { "idle" });
                 let mut todo=vec![m.u32(s.address+0x30)?];let mut seen=std::collections::HashSet::new();
                 let mut matches=Vec::new();
                 while let Some(g)=todo.pop(){
@@ -274,23 +474,62 @@ pub fn parse_module(dc: &Dc, name: u32) -> Result<StateTable> {
                         let e=rows+36*i;let id=m.u32(e)?;let flags=m.u32(e+4)?;
                         if flags&0x400!=0 {
                             if let Some(&child)=groups.get(&id){todo.push(child)}
-                        } else if id==sid("idle") {
+                        } else if id == request {
                             let pred=m.u32(e+8)?;
                             // Single phase predicate, empty bound flags, no expressions,
                             // no linked sequel. Conditional/ambiguous rows stay unsupported.
                             let plain=flags==0x80 && pred!=0 && m.u32(pred+4)?==1 && m.u32(pred+8)?==0
                                 && m.u32(pred)?!=0 && m.u32(m.u32(pred)?)?==0;
-                            matches.push((plain,m.u32(e+12)?,m.f32(e+24)?));
+                            matches.push((plain,m.u32(e+12)?,m.f32(e+24)?,e));
                         }
                     }
                 }
-                if let [(true,target,fade)]=matches[..] && fade.is_finite() && fade>=0. {
-                    guard_stop.insert((s.id,target),fade);
+                if let [(true,target,fade,e)]=matches[..] && fade.is_finite() && fade>=0. {
+                    if !armed {
+                        if s.name.ends_with("-walk") { guard_stop.insert((s.id,target),fade); }
+                        // Only the verified plain idle destination:
+                        // shared motion fade, entry phase zero and no
+                        // flag forcing the separate mode-1 end-phase check.
+                        if m.f32(e+28)? == -1. && m.f32(e+32)? == 0.
+                            && let Some(t) = states.iter().find(|t| t.id == target)
+                            && t.name.ends_with("-idle") && m.u32(t.address+12)? & 2 == 0
+                        {
+                            move_stop.insert(s.id, crate::npc::MoveStop { from:s.id, to:target, fade });
+                        }
+                    } else if target == sid("s_combat-gunout-idle")
+                        && m.f32(e+28)? == -1. && m.f32(e+32)? == 0. {
+                        // 2E3A50 (+7E8, 465123BF) follows the named include
+                        // to +213D8. 2E6C58 installs +1A30 with curve 2.
+                        armed_idle_combat = Some(Transition {
+                            request, target, fade, entry: m.f32(e+32)?, goal_flags: m.u32(e+4)?,
+                            goal_phase: Some((0.,1.)),
+                        });
+                    }
                 }
             }
         }
     }
-    Ok(StateTable { states, initial, guard_stop })
+    let mut player_hand_targets = std::collections::HashMap::new();
+    if module.name == sid("anim-player") {
+        let default = module.entries.iter().find(|(key, _)| *key == 0x3534_aa56).map(|(_, at)| *at);
+        let admitted: Vec<_> = [(sid("idle-hands"), sid("idle-hands")),
+            (0xfec2_db76, sid("idle-hands")), (sid("ledge-grab-hands"), sid("ledge-grab-hands"))]
+            .into_iter().filter_map(|(hand, clip)| {
+                let s = states.iter().find(|s| s.id == hand)?;
+                (m.type_of(s.tree).ok()? == crate::anim_tree::TYPE_ANIMATION
+                    && m.u32(s.tree).ok()? == clip && m.u32(s.tree + 0x0c).ok()? == 0
+                    && m.u32(s.tree + 0x14).ok()? == 0).then_some(hand)
+            }).collect();
+        for state in &states {
+            let Some(row) = m.u32(state.address + 0x40).ok().filter(|&p| p != 0).or(default) else { continue };
+            if m.type_of(row).ok() == Some(0x5f32_c12e)
+                && let Some(hand) = m.u32(row + 0x0c).ok().filter(|v| admitted.contains(v))
+            {
+                player_hand_targets.insert(state.id, hand);
+            }
+        }
+    }
+    Ok(StateTable { states, initial, guard_stop, move_stop, armed_idle_combat, unarmed_idle_aware, scripted_ap_exit, ordinary_sprint, ordinary_sprint_reselect, player_hand_targets })
 }
 
 /// A running instance: the current state, the time in it and the state
@@ -366,6 +605,11 @@ impl Machine {
             }
         }
         false
+    }
+
+    pub(crate) fn edge_climb_goal(&mut self, table: &StateTable, run: bool, phase: f32) -> bool {
+        self.phased_goal(table, sid(if run { "run" } else { "idle" }), phase,
+            |name| crate::player::climb_edge(sid(name)))
     }
 
     pub(crate) fn cover_goal(&mut self, table:&StateTable, target:u32, phase:f32)->bool {

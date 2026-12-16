@@ -85,7 +85,7 @@ def check(old, new, frames, roots, sync=None):
                     (float(m[1]), m[2], [int(x, 16) for x in m.group(3, 4)], ast.literal_eval(m[5]))
                 )
             if m := re.match(
-                r"nd-open-frame t=55\.824 target=d10446ff stage=0 entry=Some\((.+?)\) idle=Some\(",
+                r"nd-open-frame t=55\.824 target=d10446ff stage=0 entry=Some\((.+?)\) (?:idle|predecessor)=Some\(",
                 line,
             ):
                 entries.append(ast.literal_eval(m[1]))

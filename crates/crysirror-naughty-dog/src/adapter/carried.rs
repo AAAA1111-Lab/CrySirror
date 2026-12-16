@@ -57,7 +57,9 @@ impl Props {
     // takes the rig at +C. F6778 => 2EEBE8 resolves the sections from +10.
     // 16810 registers the +14 packages. The two one-section/one-package
     // records do not require a policy for multipart or alternate costumes.
-    pub(super) fn catalogue(&mut self, bytes: &[u8]) -> Result<()> {
+    pub(super) fn catalogue(
+        &mut self, bytes: &[u8], data: Option<&crate::combat::CombatData>, actors: &ArchiveMount,
+    ) -> Result<()> {
         let mut dc = Dc::default();
         let module = dc.load(sid("looks"), bytes)?;
         let root = module
@@ -92,11 +94,13 @@ impl Props {
             name(m.u32(row.checked_add(4).context("ND look list offset")?)?).map(Some)
         };
         let mut looks = HashMap::new();
+        let mut registered = HashSet::new();
         for i in 0..count {
             let row = table
                 .checked_add(i * 24)
                 .filter(|p| *p <= u32::MAX - 24)
                 .context("ND look row offset")?;
+            registered.insert(m.u32(row + 4)?);
             // Restrict to the verified controller and attachment domain;
             // don't reinterpret multi-part equipment as this process.
             if m.u32(row + 12)? != 0xfa45_dfc0 {
@@ -110,6 +114,20 @@ impl Props {
                     package,
                     section,
                 });
+            }
+        }
+        // F6778 constructs a one-section list with the requested name
+        // when C6408 found no catalogue row. F57C0 then reads the bank
+        // from the registered foreground record (+40, payload +8).
+        // Here that record is in an identically named actor package.
+        // Only admit the existing one-rig domain: model() checks exact
+        // section and nonzero palette identity before anything is uploaded.
+        // An explicitly registered but unsupported look must not fall back.
+        if let (Some(data), Some(rig)) = (data, looks.values().find(|l| l.rig == "pistol-base").map(|l| l.rig.clone())) {
+            for (&key, name) in &data.carried_sections {
+                if !registered.contains(&key) && actors.exists(&format!("{name}.pak")) {
+                    looks.insert(key, Look { rig: rig.clone(), package: name.clone(), section: name.clone() });
+                }
             }
         }
         self.looks = looks;
@@ -201,12 +219,39 @@ fn frame_at(t: [f32; 3], r: [f32; 3]) -> Value {
 // BCAS20097 6C0430 and 1B1400 -> 23FD40 supply rightHand -> root in
 // the drawn state. Do not infer other states from the existence of ammo.
 // Stowed/left-hand and scripted overrides have different owners.
+/// 1E34B0 places property E3DB0E62 at +20 in the birth data.
+/// 1E33E8 resolves it before trying the archetype. 1CF7A8 keeps
+/// the result at +6220, separately from the class skill at +8472.
+/// Only 1B1400's carried visual is consumed here; no AI/shot changes.
+pub(super) fn visual_item(
+    data: &crate::combat::CombatData, spawn: &scene::SpawnerRecord,
+    archetype: u32, has_soldier_birth: bool,
+) -> Option<u32> {
+    if spawn.properties.iter().any(|(k, _)| *k == 0x5c51_4121) {
+        return None;
+    }
+    // Keep the existing birth gate for other classes. Flynn's initialized
+    // +1D0 stance is explicitly overridden by the spawner's gunout record,
+    // checked by carriers(), and 1F5A0C calls 1B56B4 for the same socket.
+    if !has_soldier_birth && spawn.process_type != sid("Flynn") {
+        return None;
+    }
+    let declared = spawn.properties.iter().find_map(|(key, value)| match (*key, value) {
+        (0xe3db_0e62, Property::Sid(v)) => Some(*v),
+        (0xe3db_0e62, Property::Str(v)) => Some(sid(v)),
+        _ => None,
+    });
+    let selected = declared.filter(|id| *id != 0).and_then(|id| data.skills.get(&id))
+        .or_else(|| data.npc_weapon(archetype)?.1)?;
+    (selected.weapon != 0 && data.weapons.contains_key(&selected.weapon)).then_some(selected.weapon)
+}
+
 fn carriers<'a>(s: &'a Session, ops: &[Value]) -> Vec<Carrier<'a>> {
     let mut out = Vec::new();
     let Some(data) = s.stage.combat.as_ref() else {
         return out;
     };
-    if s.movie.is_some() || s.ui.is_some() {
+    if s.movie_orders.video().is_some() || s.ui.is_some() {
         return out;
     }
     let controlled = |k| {
@@ -238,7 +283,6 @@ fn carriers<'a>(s: &'a Session, ops: &[Value]) -> Vec<Carrier<'a>> {
     let mut seen = HashSet::new();
     for n in &s.npcs {
         if !n.gunout
-            || n.birth.is_none()
             || !s.stage.visible.contains(&n.name)
             || s.stage.npc(n.name) != Some(false)
             || !controlled(n.name)
@@ -260,20 +304,9 @@ fn carriers<'a>(s: &'a Session, ops: &[Value]) -> Vec<Carrier<'a>> {
         {
             continue;
         }
-        // 1B1400 explicitly branches around creation for this flag.
-        if s.stage
-            .spawners
-            .get(&n.name)
-            .is_some_and(|r| r.properties.iter().any(|(k, _)| *k == 0x5c51_4121))
-        {
-            continue;
-        }
-        let Some((_, Some(skill), Some(_))) = data.npc_weapon(agent.archetype) else {
-            continue;
-        };
-        let Some(&look) = data.carried_art.get(&skill.weapon) else {
-            continue;
-        };
+        let Some(spawn) = s.stage.spawners.get(&n.name) else { continue };
+        let Some(item) = visual_item(data, spawn, agent.archetype, n.birth.is_some()) else { continue };
+        let Some(&look) = data.carried_art.get(&item) else { continue };
         let Some(Some((rig, _))) = s.npc_rigs.get(&n.rig) else {
             continue;
         };
@@ -374,7 +407,7 @@ pub(super) fn check_installed(data: &ArchiveMount, actors: &ArchiveMount) -> Res
     let dc = |k: &str| read_all(data.open(k)?.as_ref(), PACKAGE_LIMIT);
     let combat = crate::combat::CombatData::parse(&[("weapons", &dc("weapons.bin")?), ("ai", &dc("ai.bin")?)])?;
     let mut props = Props::default();
-    props.catalogue(&dc("looks.bin")?)?;
+    props.catalogue(&dc("looks.bin")?, Some(&combat), actors)?;
     assert!(!combat.carried_art.contains_key(&0x7819_5970));
     let load = |base: &str| mesh::Loaded::read(actors.open(&format!("{base}.pak"))?.as_ref(), PACKAGE_LIMIT);
     let convert = |doc: &Document| load_geometry(&doc.to_glb()?, |_| anyhow::bail!("external path"));
@@ -395,6 +428,14 @@ pub(super) fn check_installed(data: &ArchiveMount, actors: &ArchiveMount) -> Res
             "anim-soldier",
             "sol-run-combat-p-a",
             0.592,
+        ),
+        (
+            0x931b_163f,
+            0xb578_f2b2,
+            "flynn-base",
+            "anim-flynn",
+            "fln-gunout-run-fw",
+            0.176,
         ),
     ] {
         assert_eq!(combat.carried_art.get(&item), Some(&art));

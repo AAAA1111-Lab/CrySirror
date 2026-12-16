@@ -1,11 +1,15 @@
 # CrySirror documentation
 
+Start with the [Engine Wiki](wiki/README.md) for a specific engine. Each page
+points to the source and dated validation instead of repeating a project-wide
+coverage table. A registered adapter or bound API is not a tested game.
+
 ## Play games
 
 | Topic | Guide |
 | --- | --- |
 | Start a game, choose fonts and save locations, or use network storage | [Desktop player](DESKTOP_API.md) |
-| Supported engines, resource formats and save-file compatibility | [Engine compatibility](NATIVE_ADAPTERS.md) |
+| Find an adapter, launch guide or native reference | [Engine Wiki](wiki/README.md) |
 | Archive formats and KiriKiri automatic decryption | [Software heritage](SOFTWARE_HERITAGE.md) |
 | KAG scenarios, graphics extensions, movies and supported DLL interfaces | [KiriKiri plug-ins](KIRIKIRI.md#plug-in-compatibility) |
 | BGI installed-game and installation-media directories | [BGI / Ethornell](BGI.md) |
@@ -34,12 +38,12 @@
 - [Memory budgets and resource ownership](MEMORY_MANAGEMENT.md)
 - [NFS/SMB storage, readers and cache ownership](NETWORK_STORAGE.md)
 - [PS Vita characteristics](../platform/psv/PLATFORM.md) / [Switch characteristics](../platform/switch/PLATFORM.md)
-- [Engine onboarding and research/archive skills](ENGINE_ONBOARDING.md)
+- [Engine integration contracts](ENGINE_ONBOARDING.md)
 - [Native opcode and syscall implementation lists](native-api/README.md)
 - [Integrated engines: upstream versions, local changes and rendering](INTEGRATED_ENGINES.md)
 - [Framework saves](SAVE_FORMAT.md)
-- [Original save versions and restoration workflow](../.agents/skills/crysirror-native-save/SKILL.md)
-- [Platform lifecycle, packaging and release workflow](../.agents/skills/crysirror-platform-host/SKILL.md)
+- [Original save restoration contract](adr/0099-staged-original-save-restore.md)
+- [Platform lifecycle and packaging](NATIVE_PACKAGING.md)
 - [Game child-window visual and interaction design](design/IN_GAME_WINDOWS.md)
 - [RealLive adapter APIs](native-api/reallive.md)
 - [API reference generation](api/README.md)

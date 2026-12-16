@@ -30,5 +30,5 @@
     "CST/FES execution, task spawning, presentation and original saves are not established by native209 construction.",
     "Native1 consecutive literal-percent runs are explicitly unsupported because the reviewed formatter can produce an incomplete printf run; no undefined native printf behavior is invented."
   ],
-  "validation": "See STATUS.md for actual completed commands and behavior; source audit alone is not a build or game pass."
+  "validation": "See the archived validation log at https://github.com/xmoezzz/CrySirror/blob/f838310b3951eebe49a072a7fe4813c2a8dcacec/STATUS.md for actual completed commands and behavior; source audit alone is not a build or game pass."
 }

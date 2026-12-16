@@ -83,6 +83,7 @@ impl Pending {
             }
             for ActorBirth { name, entity, idle } in batch.actors.drain(..) {
                 if !stage.visible.contains(&name) && stage.set_visible(name, true) {
+                    stage.note_game_object_birth(name);
                     stage
                         .ground
                         .enable_body(entity, !stage.inert.contains(&name));

@@ -56,4 +56,4 @@ world, caught engine errors, a sloppy-mode read-only write rejected, an
 uncaught error faulting the App, a bounded runaway loop, TS parse errors, and
 a TS script importing a Blender-exported GLB. The desktop
 `render --script examples/engine/game.ts` run executed on Apple M5/Metal
-(see STATUS.md).
+(see [archived validation log](https://github.com/xmoezzz/CrySirror/blob/f838310b3951eebe49a072a7fe4813c2a8dcacec/STATUS.md)).

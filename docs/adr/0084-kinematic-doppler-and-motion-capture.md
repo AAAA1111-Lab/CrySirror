@@ -2,7 +2,7 @@
 
 Date: 2026-10-27
 
-Status: implemented bounded direct model; actual validation is in STATUS.md.
+Status: implemented bounded direct model; actual validation is in [archived validation log](https://github.com/xmoezzz/CrySirror/blob/f838310b3951eebe49a072a7fe4813c2a8dcacec/STATUS.md).
 
 ## Context and inspected sources
 
@@ -117,7 +117,7 @@ capture, restore and worker backpressure have independent release tests. Real
 JS/TS Promise calls exercise parsing/publication and inspections. The authored
 Doppler pass-by demo exports a moving 440 Hz oscillator with independent crossing
 frequency assertions, synchronously and through final DSP workers. Exact commands
-and measured results are recorded in STATUS.md; no game/font/HRIR bytes are added.
+and measured results are recorded in [archived validation log](https://github.com/xmoezzz/CrySirror/blob/f838310b3951eebe49a072a7fe4813c2a8dcacec/STATUS.md); no game/font/HRIR bytes are added.
 
 Direct arrival delay/retarded-time propagation, per-path reflected Doppler,
 wind/moving media, diffraction, supersonic acoustics, predictive motion, independent

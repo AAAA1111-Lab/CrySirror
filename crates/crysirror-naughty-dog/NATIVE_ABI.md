@@ -44,11 +44,11 @@ Every value is preceded by its type `StringId` (CRC-32, polynomial 0x04C11DB7, M
 | 0x3b–0x3e | IAddImm ISubImm IMulImm IDivImm | immediate `c`; IDivImm divides the sign-extended value as unsigned 64-bit |
 | 0x3f–0x41 | LoadStatic…Imm | `r[a] = s[b]` |
 
-Other opcodes report "Unknown opcode". After a native call the interpreter reads the status word before the argument block: 1 suspends the lambda, keeping the frame chain, and resumes at the next instruction; 2 abandons it. `sub_153618` sets 1 (waits) and `sub_15362C` sets 2 (`go`). A census of the 177 modules finds 52,401 lambdas and 582 distinct natives called through `Call`.
+Other opcodes report "Unknown opcode". After a native call the interpreter reads the status word before the argument block: 1 suspends the lambda, keeping the frame chain, and resumes at the next instruction; 2 abandons it. `sub_153618` sets 1 (waits) and `sub_15362C` sets 2 (`go`). The P601 conservative `dc1.psarc` census of 177 modules finds 52,401 relocated lambda records. 60,028 of 60,033 direct native `Call` sites resolve to 580 known names in the current registry. These counts exclude task-manager records, PAK scripts and dynamic dispatch; see [the sampled module audit](../../docs/validation/uncharted2-ssc-module-audit-2026-12-16.md).
 
 ## Natives
 
-`src/native_names.rs` lists 833 natives: the 782 records `{opd, object, "DcName", "script-name"}` of the ELF with their entry points, plus names that only appear as `Call` targets. Implemented semantics in `src/ss.rs` follow these entry points:
+`src/native_names.rs` currently lists 838 names (P602 adds two original dynamic cutscene registrations). It includes the ELF static records `{opd, object, "DcName", "script-name"}`, dynamic registrations and names that only appear as `Call` targets. A name alone is not evidence of a host handler or original consumer. Implemented semantics in `src/ss.rs` follow these entry points:
 
 | Native | PPU | Behaviour |
 | --- | --- | --- |
@@ -62,6 +62,9 @@ Other opcodes report "Unknown opcode". After a native call the interpreter reads
 | `spawn-entity` / `kill-entity` / `object-spawned?` | 0x150674 / 0x140484 / 0x14032c | |
 | `get-spawner-locator` | 0x14bf58 | heap locator |
 | `task-find`, `task-subnode-active?`, `task-subnode-complete`, `task-subnode-play` | 0x143358, 0x140efc, 0x13f5e4, 0x141e50 | lookup first selects the chapter node, then its subnode (0x7e4c50). Subnode names repeat across chapters. |
+| `cutscene-bind-actor` | 0x8bb2ac → 0x8b9b58 | game SID, scene SID; replace the cast Actor +356/+360 weak pair; no immediate show/hide. |
+| `cutscene-hide-actor` | 0x8bba58 → 0x8b99d0 / 0x8b8cc0 | exact SID. While a manager exists, scene weak target then separate game weak target, then outer game call; missing scene target does not skip the two game lookups. Event `0xf57ba7ff`; no generic collision object visibility shortcut. |
+| `cutscene-show-actor` | 0x8bb954 → 0x8b8da8 | exact gameplay weak target only; event `0x271af020`. Cast termination instead follows the explicitly bound weak slot and generation via 0x8bbff8, independent of later spawner name reuse. |
 | `fade-to-black` / `fade-to-white` | 0x13d3f4 / 0x13d3ac | `(alpha, seconds)` screen fade |
 | `set-black-fade` / `set-white-fade` | 0x13d344 / 0x14aee4 | `(seconds, on)` |
 | `player-disable-controls` | 0x673fc8 | preset 0 installs the control override and 5 clears it. Presets 1–4 still use coarse filtering. The separate explicit native takes a mask. In the prologue, the region scripts request mask 2 for Circle and mask 4 for Cross. These selectively block those actions while leaving stick input available. |
@@ -79,6 +82,7 @@ Other opcodes report "Unknown opcode". After a native call the interpreter reads
 | `update-dynamic-light` | 0x143778 | `(name, locator, radius, [cone-degrees])`. Edits an existing record, detaches its joint and restores white, preserving the light type and gain. |
 | `set-dynamic-light-color` / `remove-dynamic-light` | 0x143678 / 0x13ceec | `(name, r, g, b, [gain])` with default gain 1. The colour call returns existence. Removal returns zero. |
 | `set-shader-instance-param` / `set-single-shader-instance-param` | 0x145bb8 / 0x13dbd8 | Write a vector or one component in the drawable's four vectors of `g_optionalInstanceParameters`. CrySirror retains script writes in object state. The translated materials do not consume the block yet. |
+| `levels-fully-spawned?` / `levels-fully-spawned-ignore-player?` | 0x140e50 / 0x1384c8 | Both check a nonempty list of nonzero level SIDs. Only the ordinary form first resolves the primary player's current weak generation (0x575744) and bound active component (0x708d98). Resident level state 7 and display bit are necessary, not proof that every eligible level actor is ready (0xb6a30 → 0x7f838). |
 
 `camera-fade-out` (0x13b210) fades a named camera object, not the screen.
 

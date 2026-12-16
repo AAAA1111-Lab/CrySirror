@@ -1,7 +1,7 @@
 # 0054: FBX, PMX and VRM model import through the glTF pipeline
 
 Date: 2026-10-26. Status: implemented bounded converters, including the morph-target extension
-below. Remaining format losses and validation scope are recorded in STATUS.md.
+below. Remaining format losses and validation scope are recorded in [archived validation log](https://github.com/xmoezzz/CrySirror/blob/f838310b3951eebe49a072a7fe4813c2a8dcacec/STATUS.md).
 
 ## Context
 

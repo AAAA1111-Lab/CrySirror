@@ -117,7 +117,7 @@ pub const FLAG_SETTINGS: &[(&str, u32)] = &[
     ("player-disable-jump", 0x00f5_04e4),
     ("player-disable-jump-from-edge", SETTING_DISABLE_EDGE_JUMP),
     ("player-disable-edge-180", SETTING_DISABLE_EDGE_180),
-    ("player-force-dyno-jump-up", 0x00f5_04e0),
+    ("player-force-dyno-jump-up", SETTING_FORCE_DYNO_UP),
     ("player-train-wreck-dyno-jump-hack", SETTING_DYNO_TRAIN_SLOPE_BYPASS),
     ("player-force-medium-combo-tutorial", 0x00f4_0e1b),
     ("player-force-stealth", 0x00f5_047c),
@@ -129,7 +129,7 @@ pub const FLAG_SETTINGS: &[(&str, u32)] = &[
     // owner `blindfire-only-right`
     ("player-blindfire-only-right", 0x00f6_3538),
     ("player-disable-cover-switch", 0x00f5_0550),
-    ("player-disable-roll", 0x00f5_04e9),
+    ("player-disable-roll", SETTING_DISABLE_ROLL),
     ("rail-enable-truck-jump", 0x00f6_e74c),
     ("set-player-carry-npc-slow-walk", 0x00f5_1298),
     ("sla-force-tackle", 0x00ec_6294),
@@ -146,12 +146,14 @@ pub const SETTING_TARGET_SPAWNER_ANGLE: u32=0x00f5_0524;
 /// this scalar times PI/180, not cos(degrees).
 pub const DEFAULT_TARGET_SPAWNER_ANGLE: f32=f32::from_bits(0x42206d9d);
 pub const SETTING_DYNO_AIM_ANGLE: u32 = 0x00f5_04d0;
+pub const SETTING_FORCE_DYNO_UP: u32 = 0x00f5_04e0;
 pub const SETTING_FORCE_HANG: u32 = 0x00f5_04e2;
 pub const SETTING_DISABLE_EDGE_JUMP: u32 = 0x00f5_042d;
 /// 0x67305C -> 0x15F480: independently gates the opposed-edge query at 0x5AD27C.
 pub const SETTING_DISABLE_EDGE_180: u32 = 0x00f5_04e3;
 pub const SETTING_DISABLE_FLAT_JUMP: u32 = 0x00f5_04e7;
 pub const SETTING_DISABLE_JUMP: u32 = 0x00f5_04e4;
+pub const SETTING_DISABLE_ROLL: u32 = 0x00f5_04e9;
 pub const SETTING_DISABLE_COVER: u32 = 0x00f5_04ea;
 pub const SETTING_NO_RELOAD: u32 = 0x00f5_041c;
 pub const SETTING_HIDE_WEAPONS: u32 = 0x00f5_0536;
@@ -188,6 +190,8 @@ impl Ctx<'_> {
             // 6730D4 → DBE40C. Keep the generic setting mirror for
             // script queries, but time the actual grip override in game ticks.
             if var == SETTING_FORCE_HANG { self.world.force_hanging(); }
+            // 670B1C → 15F480, no extension; not nine controller updates.
+            if var == SETTING_FORCE_DYNO_UP { self.world.force_dyno_jump_up(); }
             // 672124 also uses 15F480, +9 game ticks with no extension.
             if var == SETTING_DISABLE_FLAT_JUMP { self.world.suppress_in_place_jump(); }
             self.set_setting(var, 1);
@@ -363,14 +367,9 @@ impl Ctx<'_> {
         let player = self.world.locator(sid("player"));
         let point = |dc: &Dc, at: u32| -> Result<[f32; 3]> { Ok([dc.mem.f32(at)?, dc.mem.f32(at + 4)?, dc.mem.f32(at + 8)?]) };
         match name {
-            // (kill-player): event 0xC888CE24 to the player (`sub_673B28`).
-            "kill-player" => {
-                if player.is_none() {
-                    return ok(0);
-                }
-                self.world.player_request(PlayerRequest::Kill { fall: false });
-                ok(1)
-            }
+            // (kill-player): 673B28 sends C8887624 to a live primary
+            // Player. This is admission, not a Death or retry receipt.
+            "kill-player" => ok(u32::from(self.world.request_primary_kill())),
             // (fall-to-death flag value): event 0x9C13A939 to the player.
             "fall-to-death" => {
                 self.world.player_request(PlayerRequest::Kill { fall: true });
@@ -466,10 +465,15 @@ impl Ctx<'_> {
             "player-pushing?" => {
                 if n == 0 {
                     self.inner.error("player-pushing? - expects one argument 'name' of string type".into());
+                    return ok(0);
                 }
-                ok(0)
+                // 6743E0 -> 710C58 compares the explicit receiver, including
+                // self, to the current feature actor (not player support).
+                let target = self.object(a[0]);
+                ok(u32::from(self.world.player_edge_push().is_some_and(|(owner, _)| owner == target)))
             }
-            "player-pushing-speed" | "player-push-forward-speed" => okf(0.),
+            "player-pushing-speed" => okf(self.world.player_edge_push().map_or(0., |(_, speed)| speed)),
+            "player-push-forward-speed" => okf(0.),
             "player-initiate-melee" => {self.world.initiate_melee();ok(0)},
             // Hurt within the last half second.
             "player-check-for-got-hit" => ok(u32::from(self.world.player_hit_age() < 0.5)),

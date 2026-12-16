@@ -1,7 +1,7 @@
 # ADR 0074: captured geometric early reflections
 
 Date: 2026-10-27. Status: implemented point-source, single-specular-bounce profile.
-Follows ADR 0050, 0067–0073. Actual validation is recorded in STATUS.md.
+Follows ADR 0050, 0067–0073. Actual validation is recorded in [archived validation log](https://github.com/xmoezzz/CrySirror/blob/f838310b3951eebe49a072a7fe4813c2a8dcacec/STATUS.md).
 
 ## Follow-up implementation (updated 2026-11-03)
 
@@ -134,7 +134,7 @@ fractional delays, pan, seek/reset, initial clock holds, EOF tails, native sourc
 completion and HRTF bridge alignment. Engine/JS/native fixtures and authored
 sound demos exercise publication, scopes, invalidation and actual PCM output.
 The dense-grid benchmark checks the analytic mirror oracle near the scene limit;
-it is not a cross-hardware ranking. See STATUS.md for measured results.
+it is not a cross-hardware ranking. See [archived validation log](https://github.com/xmoezzz/CrySirror/blob/f838310b3951eebe49a072a7fe4813c2a8dcacec/STATUS.md) for measured results.
 
 Pose refresh and tap crossfades followed in ADR 0075, instance snapshots in
 0082, direct Doppler in 0084 and final DSP/output workers in 0079/0080. Deformation/

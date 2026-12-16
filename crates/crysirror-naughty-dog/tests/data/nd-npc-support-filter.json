@@ -1,0 +1,54 @@
+{
+  "res-waits-1": {
+    "actor_tag": 1,
+    "body_groups": [
+      1,
+      1
+    ],
+    "both_admitted": [
+      "17c0002b",
+      "17c0002b"
+    ],
+    "fraction": 0.43680742383003235,
+    "leaf_groups": [
+      1,
+      1
+    ],
+    "query": 2147483674,
+    "snow_only": [
+      "ffffffff",
+      "ffffffff"
+    ],
+    "stock_winners": [
+      "17c0002b",
+      "17c0002b"
+    ],
+    "world_group_filter_type": 2
+  },
+  "res-waits-17": {
+    "actor_tag": 29,
+    "body_groups": [
+      1,
+      14
+    ],
+    "both_admitted": [
+      "0430012f",
+      "0000008b"
+    ],
+    "fraction": 0.4380963444709778,
+    "leaf_groups": [
+      1,
+      14
+    ],
+    "query": 2147483674,
+    "snow_only": [
+      "0000008b",
+      "0000008b"
+    ],
+    "stock_winners": [
+      "0430012f",
+      "0430012f"
+    ],
+    "world_group_filter_type": 2
+  }
+}

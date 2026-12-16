@@ -4,42 +4,30 @@
 accepted modes. This guide describes the required implementation and evidence;
 it does not assert that existing adapters already meet every item.
 
-## Starting with an unfamiliar engine
+## Find the relevant contract
 
-| Need | Skill |
+Start with the [Engine Wiki](wiki/README.md) for an existing adapter. For an
+unfamiliar game, identify the edition and build from the installation.
+The [local tool setup](../.agents/skills/crysirror-reverse-engineering/references/tool-setup.md)
+and [first analysis guide](../.agents/skills/crysirror-reverse-engineering/references/first-analysis.md)
+are optional starting points; existing tools and evidence are fine.
+
+| Changing | Read |
 | --- | --- |
-| Find existing online engine/format material and assess its evidence | [Engine research](../.agents/skills/crysirror-engine-research/SKILL.md) |
-| Install local tools and begin original-program analysis | [Reverse engineering](../.agents/skills/crysirror-reverse-engineering/SKILL.md) |
-| Maintain ABI profiles, opcode/syscall contracts and API compatibility | [Engine semantics](../.agents/skills/crysirror-engine-semantics/SKILL.md) |
-| Maintain CPU/GPU budgets, lifetimes and target allocation behavior | [Memory management](../.agents/skills/crysirror-memory-management/SKILL.md) |
-| Connect NFS/SMB paths, scoped readers, caches and local saves | [Network storage](../.agents/skills/crysirror-network-storage/SKILL.md) |
-| Maintain original save versions and transactional reconstruction | [Native saves](../.agents/skills/crysirror-native-save/SKILL.md) |
-| Maintain platform lifecycle, packaging, signing and build-only CI | [Platform hosts](../.agents/skills/crysirror-platform-host/SKILL.md) |
-| Add a shared archive parser, transforms and VFS mounts | [Archive onboarding](../.agents/skills/crysirror-archive-onboarding/SKILL.md) |
-| Connect a VM or complete runtime to the unified player/host | [Engine onboarding](../.agents/skills/crysirror-engine-onboarding/SKILL.md) |
+| Native calls, opcodes or profiles | [Native API references](native-api/README.md) |
+| Shared API declarations | [API compatibility and regeneration](api/README.md) |
+| Archive formats or asset transforms | [Resources](RESOURCES.md) |
+| Remote game sources | [Network storage](NETWORK_STORAGE.md) |
+| Memory or resource lifetime | [Memory management](MEMORY_MANAGEMENT.md) |
+| Original save and restore lifecycle | [Staged restore](adr/0099-staged-original-save-restore.md) |
+| Platform packaging and build boundaries | [Native packaging](NATIVE_PACKAGING.md) |
 
-Use matching official material where available. Otherwise, original-program
-reverse evidence is the basis for native behavior. Unofficial implementations
-and articles, including our own, are useful references but not guaranteed parity.
-Record disagreements and intentional compatibility extensions explicitly.
-
-If you have a game directory but do not know the engine or reverse-engineering
-tools, start with the
-[reverse-engineering skill](../.agents/skills/crysirror-reverse-engineering/SKILL.md).
-It guides the agent through identifying files, reusing or installing a local
-IDA/Ghidra setup, tracing an initial native operation and producing an API map.
-You do not need to identify functions or understand assembly before starting.
-
-For example: "Use $crysirror-reverse-engineering to investigate the engine in
-this game directory and help add CrySirror support. Start with local static
-analysis." Include the directory, desired feature and any known upstream
-repository. The agent should inspect available evidence and tools before asking
-for more information. Details are in the
-[tool setup](../.agents/skills/crysirror-reverse-engineering/references/tool-setup.md)
-and [first analysis](../.agents/skills/crysirror-reverse-engineering/references/first-analysis.md)
-references. Original-program execution and validation follow the session's
-actual permission scope. Continue with the mode-specific contracts below when
-implementing support.
+Use matching official material where it exists, then the shipped program and
+data for undocumented behavior. Old notes and unofficial ports are leads.
+Record the exact disagreement and distinguish an intentional compatibility
+extension from behavior of the original. Static inspection does not authorize
+running native code. Keep original assets and private analysis data out of
+the repository.
 
 ## Choose and record the boundary
 
@@ -204,10 +192,10 @@ uploading a CPU-composed screen as GPU composition.
 | `docs/validation/<topic>.md` | Dated commands, exact binary/profile/environment, implementation versus compilation versus behavior, failures and unexercised boundaries. Private data and large raw traces stay ignored. |
 | Shared API reference / ADR / guide | Public contracts, architectural decisions and user-facing operation. Regenerate docs/api and its fingerprint log when the public API changes. |
 
-Do not append implementation specifications to STATUS.md, duplicate them in
-giant HANDOFF logs, or save temporary agent/build coordination as project rules.
-Update the owner document, remove contradicted current claims and repair links
-when retiring a document. Preserve provenance and licence notices.
+Use the [Engine Wiki](wiki/README.md) to route readers to the owning crate,
+native reference and dated evidence. Keep each fact in its owning document
+rather than restating it in a global log. Remove contradicted current claims,
+repair links when retiring a document, and preserve provenance and licences.
 
 ## Validation and completion
 

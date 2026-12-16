@@ -52,7 +52,7 @@ impl Runtime {
         let _next = self.heap.root(next)?;
         let _hashes = self.heap.root(hashes)?;
         if !same_comparer {
-            let pair = self.dict_type(PAIR, &ty.generic_args);
+            let pair = self.dict_related_type(PAIR, ty);
             for index in 0..length {
                 self.dict_tick()?;
                 if self.dict_at(next, index)?.as_i32()? >= -1 {
@@ -124,7 +124,7 @@ impl Runtime {
         ty: &TypeHandle,
         source: Value,
     ) -> VmResult<()> {
-        let pair = self.dict_type(PAIR, &ty.generic_args);
+        let pair = self.dict_related_type(PAIR, ty);
         let actual = self.value_type(&source)?;
         if actual == *ty {
             let other = source.as_object()?;

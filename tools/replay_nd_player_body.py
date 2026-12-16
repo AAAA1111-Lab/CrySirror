@@ -68,14 +68,14 @@ def check(g, u, execute, controls=()):
     g.write(origin, pack(">8f", *foot, 1.0, *step, 0.0))
     assert g.read(u(u(0xE10590) - 32768) + 164, 1) == b"\0"
 
-    def start(radius):
+    def start(radius, walking=True):
         g.write(controller, bytes(288))
         g.write(controller + 176, pack(">II", handle, 42))
         g.write(controller + 228, pack(">3f", radius, 0.0, 0.0))
-        g.write(controller + 256, b"\1")
+        g.write(controller + 256, bytes([walking]))
         put(11, origin)
         put(12, origin + 16)
-        execute(trampoline, controller, 0, 0, 0, 0, 0, 1, 0, stop_at=0x543A58)
+        execute(trampoline, controller, 0, 0, 0, 0, 0, int(walking), 0, stop_at=0x543A58)
         assert reg(67) == 0x545164
 
     def close(a, b):
@@ -232,9 +232,9 @@ def check(g, u, execute, controls=()):
     for pc in (*query, *hooks):
         g.ok(f"Z0,{pc:x},4")
 
-    def invoke(radius, pairs, moving=None):
+    def invoke(radius, pairs, moving=None, *, walking=True):
         supplied = False
-        start(radius)
+        start(radius, walking=walking)
         log = []
         initial = unpack(">3f", g.read(origin, 12))
         g.ok("z0,543a58,4")
@@ -340,6 +340,28 @@ def check(g, u, execute, controls=()):
             expected[2] = step[2] * hi + 0.001
         close(actual, expected)
         dual.append(dict(lower=lo, upper=hi, winner=slot, displacement=actual))
+    # 5462C8 does not request Move's horizontal projection. Keep
+    # identical start records for Move/Fall, varying only owner SID.
+    velocity = (0., -.1079, 0.)
+    g.write(origin, pack(">8f", *foot, 1., *velocity, 0.))
+    signed = ([(1., 0., 0., -.22223)], [])
+    air = {}
+    for sid, key, dx in [(0xE1939F43, "move", .22223), (0x80D3CABD, "fall", 0.)]:
+        g.word(st + 0x20C, sid)
+        actual = invoke(.5, signed, walking=False)
+        close(actual, (dx, velocity[1], 0.))
+        air[key] = actual
+    # With the Fall owner, a moving hit still affects the result.
+    # Keep the same length on the tangent even below the .4 threshold.
+    for ny in (.35849, .89):
+        nz = math.sqrt(1. - ny * ny)
+        moving = ([(0., ny, nz, .3)], [])
+        actual = invoke(.5, signed, moving, walking=False)
+        left = -velocity[1] * .7
+        close(actual, (0., velocity[1]*.3 + .001*ny - left*nz, .001*nz + left*ny))
+        air[str(ny)] = actual
+    g.word(st + 0x20C, 0xE1939F43)
+    g.write(origin, pack(">8f", *foot, 1., *step, 0.))
     # Finally stop at 5432C8's downward cast. This is not a
     # raycast or another stationary correction. Supply a notional
     # first contact (then a miss) and inspect both the requested
@@ -404,6 +426,7 @@ def check(g, u, execute, controls=()):
             ground.append(dict(radius=r, hit=test, casts=casts, delta=delta))
     return dict(
         dual_moving_slots=dual,
+        fall_controller=air,
         downward=ground,
         scope="isolated 544E18; supplied casts, not retail world",
         requests=requests,

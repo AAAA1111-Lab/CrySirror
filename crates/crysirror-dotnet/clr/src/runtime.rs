@@ -6,6 +6,7 @@ use crate::{Assembly, Error, Result};
 use crate::fast_hash::{HashMap, HashSet};
 use std::sync::Arc;
 mod app_context;
+mod builtin_names;
 mod initializers;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod leaf_jit;
@@ -459,7 +460,7 @@ pub struct RuntimeDomain {
     span_covariant_elements: HashSet<(TypeHandle, TypeHandle)>,
     binding_frozen: bool,
     pub(crate) builtins: HashMap<String, u32>,
-    builtin_names: HashMap<u32, crate::value::TypeName>,
+    builtin_names: builtin_names::BuiltinNames,
     next_builtin: u32,
     pub(crate) statics: HashMap<FieldHandle, Value>,
     pub(crate) type_init: HashMap<TypeHandle, TypeInit>,
@@ -642,7 +643,7 @@ impl Runtime {
                 span_covariant_elements: HashSet::default(),
                 binding_frozen: false,
                 builtins: HashMap::default(),
-                builtin_names: HashMap::default(),
+                builtin_names: Default::default(),
                 next_builtin: 0x100,
                 statics: HashMap::default(),
                 type_init: HashMap::default(),

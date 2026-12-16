@@ -1,0 +1,542 @@
+[
+  {
+    "area": "village-2-hub-2a-ingame10.pak",
+    "mark": "res-waits-17",
+    "mesh": 2279844962,
+    "face": 21,
+    "shape": "vil3-door-a-3",
+    "actor": "continue-ally-start-position-57",
+    "authored": [
+      63.59463882446289,
+      7.865149021148682,
+      -49.19776916503906,
+      1.0
+    ],
+    "authored_demeanor": "ambient",
+    "near": [
+      57.81749725341797,
+      6.125,
+      -42.192501068115234,
+      1.0
+    ],
+    "far": [
+      10057.7802734375,
+      6.125,
+      -42.22999954223633,
+      1.0
+    ],
+    "nodes": [
+      [
+        57.779998779296875,
+        6.125,
+        -42.22999954223633
+      ],
+      [
+        57.71989059448242,
+        6.243785381317139,
+        -42.13577651977539
+      ]
+    ],
+    "controls": {
+      "original_pose_has_only_primary_attachment": {
+        "owned": 501,
+        "weak": 501,
+        "pos": [
+          63.59463882446289,
+          7.865149021148682,
+          -49.19776916503906
+        ],
+        "mesh": null,
+        "radius": 1.5,
+        "f": 1,
+        "flags": 200,
+        "effective": 0,
+        "requested": 0,
+        "primary": 2279844962,
+        "face": true
+      },
+      "original_pose_published": {
+        "owned": 501,
+        "weak": 501,
+        "pos": [
+          63.59463882446289,
+          7.865149021148682,
+          -49.19776916503906
+        ],
+        "mesh": 2279844962,
+        "radius": 1.5,
+        "f": 1,
+        "flags": 200,
+        "effective": 0,
+        "requested": 0,
+        "primary": 2279844962,
+        "face": true
+      },
+      "reselected_before_publisher": {
+        "owned": 501,
+        "weak": 501,
+        "pos": [
+          63.59463882446289,
+          7.865149021148682,
+          -49.19776916503906
+        ],
+        "mesh": 2279844962,
+        "radius": 1.5,
+        "f": 1,
+        "flags": 200,
+        "effective": 0,
+        "requested": 0,
+        "primary": 2279844962,
+        "face": true
+      },
+      "live": {
+        "owned": 501,
+        "weak": 501,
+        "pos": [
+          57.81749725341797,
+          6.125,
+          -42.192501068115234
+        ],
+        "mesh": 2279844962,
+        "radius": 1.5,
+        "f": 1,
+        "flags": 200,
+        "effective": 0,
+        "requested": 0,
+        "primary": 2279844962,
+        "face": true
+      },
+      "request_only": {
+        "owned": 501,
+        "weak": 501,
+        "pos": [
+          57.81749725341797,
+          6.125,
+          -42.192501068115234
+        ],
+        "mesh": 2279844962,
+        "radius": 1.5,
+        "f": 1,
+        "flags": 200,
+        "effective": 0,
+        "requested": 2,
+        "primary": 2279844962,
+        "face": true
+      },
+      "effective_alternate_control": {
+        "owned": 501,
+        "weak": 501,
+        "pos": [
+          57.81749725341797,
+          6.125,
+          -42.192501068115234
+        ],
+        "mesh": 2279844962,
+        "radius": 5.0,
+        "f": 1,
+        "flags": 200,
+        "effective": 2,
+        "requested": 2,
+        "primary": 2279844962,
+        "face": true
+      },
+      "overlay_control": {
+        "owned": 501,
+        "weak": 501,
+        "pos": [
+          57.81749725341797,
+          6.125,
+          -42.192501068115234
+        ],
+        "mesh": null,
+        "radius": 1.5,
+        "f": 1,
+        "flags": 200,
+        "effective": 0,
+        "requested": 0,
+        "primary": 2279844962,
+        "face": true
+      },
+      "no_face": {
+        "owned": 501,
+        "weak": 501,
+        "pos": [
+          57.81749725341797,
+          6.125,
+          -42.192501068115234
+        ],
+        "mesh": 2279844962,
+        "radius": 1.5,
+        "f": 1,
+        "flags": 200,
+        "effective": 0,
+        "requested": 0,
+        "primary": 2279844962,
+        "face": false
+      },
+      "detach_primary_only": {
+        "owned": 501,
+        "weak": 501,
+        "pos": [
+          57.81749725341797,
+          6.125,
+          -42.192501068115234
+        ],
+        "mesh": 2279844962,
+        "radius": 1.5,
+        "f": 1,
+        "flags": 200,
+        "effective": 0,
+        "requested": 0,
+        "primary": null,
+        "face": false
+      },
+      "detached": {
+        "owned": 501,
+        "weak": 501,
+        "pos": [
+          10057.7802734375,
+          6.125,
+          -42.22999954223633
+        ],
+        "mesh": null,
+        "radius": 1.5,
+        "f": 1,
+        "flags": 200,
+        "effective": 0,
+        "requested": 0,
+        "primary": null,
+        "face": false
+      }
+    },
+    "planes": {
+      "live": [
+        "b048bd3cf48bace9",
+        "95f3824c052a8b1e",
+        "7d8c31584921c601"
+      ],
+      "effective_alternate_control": [
+        "b048bd3cf48bace9",
+        "95f3824c052a8b1e",
+        "7427ef0974250c7e"
+      ],
+      "overlay_control": [
+        "b048bd3cf48bace9",
+        "95f3824c052a8b1e",
+        "28c31cf8df2ec325"
+      ],
+      "no_face": [
+        "b048bd3cf48bace9",
+        "95f3824c052a8b1e",
+        "7d8c31584921c601"
+      ],
+      "self_excluded": [
+        "b048bd3cf48bace9",
+        "b048bd3cf48bace9",
+        "28c31cf8df2ec325"
+      ],
+      "detached": [
+        "b048bd3cf48bace9",
+        "b048bd3cf48bace9",
+        "28c31cf8df2ec325"
+      ],
+      "retired_second": [
+        "b048bd3cf48bace9",
+        "95f3824c052a8b1e",
+        "28c31cf8df2ec325"
+      ]
+    },
+    "named_task": {
+      "full": 2471540811,
+      "predecessor": 255538766,
+      "results": [
+        0,
+        1,
+        1,
+        0,
+        0
+      ]
+    }
+  },
+  {
+    "area": "village-3-a-1-ingame10.pak",
+    "mark": "res-waits-1",
+    "mesh": 1215016393,
+    "face": 4,
+    "shape": "vil-collapse-wall-a-1",
+    "actor": "continue-ally-start-position-7",
+    "authored": [
+      -65.59870910644531,
+      -15.27221965789795,
+      -2.3967740535736084,
+      1.0
+    ],
+    "authored_demeanor": "combat",
+    "near": [
+      -32.43250274658203,
+      -9.5,
+      17.8075008392334,
+      1.0
+    ],
+    "far": [
+      9967.5302734375,
+      -9.5,
+      17.770000457763672,
+      1.0
+    ],
+    "nodes": [
+      [
+        -32.470001220703125,
+        -9.5,
+        17.770000457763672
+      ],
+      [
+        -32.47060012817383,
+        -9.309725761413574,
+        17.694026947021484
+      ]
+    ],
+    "controls": {
+      "original_pose_has_only_primary_attachment": {
+        "owned": 501,
+        "weak": 501,
+        "pos": [
+          -65.59870910644531,
+          -15.27221965789795,
+          -2.3967740535736084
+        ],
+        "mesh": null,
+        "radius": 5.0,
+        "f": 1,
+        "flags": 200,
+        "effective": 2,
+        "requested": 2,
+        "primary": 2114348323,
+        "face": true
+      },
+      "original_pose_published": {
+        "owned": 501,
+        "weak": 501,
+        "pos": [
+          -65.59870910644531,
+          -15.27221965789795,
+          -2.3967740535736084
+        ],
+        "mesh": 2114348323,
+        "radius": 5.0,
+        "f": 1,
+        "flags": 200,
+        "effective": 2,
+        "requested": 2,
+        "primary": 2114348323,
+        "face": true
+      },
+      "reselected_before_publisher": {
+        "owned": 501,
+        "weak": 501,
+        "pos": [
+          -65.59870910644531,
+          -15.27221965789795,
+          -2.3967740535736084
+        ],
+        "mesh": 2114348323,
+        "radius": 5.0,
+        "f": 1,
+        "flags": 200,
+        "effective": 2,
+        "requested": 2,
+        "primary": 1215016393,
+        "face": true
+      },
+      "live": {
+        "owned": 501,
+        "weak": 501,
+        "pos": [
+          -32.43250274658203,
+          -9.5,
+          17.8075008392334
+        ],
+        "mesh": 1215016393,
+        "radius": 5.0,
+        "f": 1,
+        "flags": 200,
+        "effective": 2,
+        "requested": 2,
+        "primary": 1215016393,
+        "face": true
+      },
+      "request_only": {
+        "owned": 501,
+        "weak": 501,
+        "pos": [
+          -32.43250274658203,
+          -9.5,
+          17.8075008392334
+        ],
+        "mesh": 1215016393,
+        "radius": 5.0,
+        "f": 1,
+        "flags": 200,
+        "effective": 2,
+        "requested": 0,
+        "primary": 1215016393,
+        "face": true
+      },
+      "effective_alternate_control": {
+        "owned": 501,
+        "weak": 501,
+        "pos": [
+          -32.43250274658203,
+          -9.5,
+          17.8075008392334
+        ],
+        "mesh": 1215016393,
+        "radius": 1.5,
+        "f": 1,
+        "flags": 200,
+        "effective": 0,
+        "requested": 0,
+        "primary": 1215016393,
+        "face": true
+      },
+      "named_task_override": {
+        "owned": 501,
+        "weak": 501,
+        "pos": [
+          -32.43250274658203,
+          -9.5,
+          17.8075008392334
+        ],
+        "mesh": 1215016393,
+        "radius": 1.5,
+        "f": 1,
+        "flags": 200,
+        "effective": 2,
+        "requested": 2,
+        "primary": 1215016393,
+        "face": true
+      },
+      "overlay_control": {
+        "owned": 501,
+        "weak": 501,
+        "pos": [
+          -32.43250274658203,
+          -9.5,
+          17.8075008392334
+        ],
+        "mesh": null,
+        "radius": 5.0,
+        "f": 1,
+        "flags": 200,
+        "effective": 2,
+        "requested": 2,
+        "primary": 1215016393,
+        "face": true
+      },
+      "no_face": {
+        "owned": 501,
+        "weak": 501,
+        "pos": [
+          -32.43250274658203,
+          -9.5,
+          17.8075008392334
+        ],
+        "mesh": 1215016393,
+        "radius": 5.0,
+        "f": 1,
+        "flags": 200,
+        "effective": 2,
+        "requested": 2,
+        "primary": 1215016393,
+        "face": false
+      },
+      "detach_primary_only": {
+        "owned": 501,
+        "weak": 501,
+        "pos": [
+          -32.43250274658203,
+          -9.5,
+          17.8075008392334
+        ],
+        "mesh": 1215016393,
+        "radius": 5.0,
+        "f": 1,
+        "flags": 200,
+        "effective": 2,
+        "requested": 2,
+        "primary": null,
+        "face": false
+      },
+      "detached": {
+        "owned": 501,
+        "weak": 501,
+        "pos": [
+          9967.5302734375,
+          -9.5,
+          17.770000457763672
+        ],
+        "mesh": null,
+        "radius": 5.0,
+        "f": 1,
+        "flags": 200,
+        "effective": 2,
+        "requested": 2,
+        "primary": null,
+        "face": false
+      }
+    },
+    "planes": {
+      "live": [
+        "797a3feec12ed616",
+        "45154a705e3589bb",
+        "b747dfb7ca0e0e06"
+      ],
+      "effective_alternate_control": [
+        "797a3feec12ed616",
+        "45154a705e3589bb",
+        "0f1f0786636b798d"
+      ],
+      "named_task_override": [
+        "797a3feec12ed616",
+        "45154a705e3589bb",
+        "0f1f0786636b798d"
+      ],
+      "overlay_control": [
+        "797a3feec12ed616",
+        "45154a705e3589bb",
+        "28c31cf8df2ec325"
+      ],
+      "no_face": [
+        "797a3feec12ed616",
+        "45154a705e3589bb",
+        "b747dfb7ca0e0e06"
+      ],
+      "self_excluded": [
+        "797a3feec12ed616",
+        "797a3feec12ed616",
+        "28c31cf8df2ec325"
+      ],
+      "detached": [
+        "797a3feec12ed616",
+        "797a3feec12ed616",
+        "28c31cf8df2ec325"
+      ],
+      "retired_second": [
+        "797a3feec12ed616",
+        "45154a705e3589bb",
+        "28c31cf8df2ec325"
+      ]
+    },
+    "named_task": {
+      "full": 2471540811,
+      "predecessor": 255538766,
+      "results": [
+        0,
+        1,
+        1,
+        0,
+        0
+      ]
+    }
+  }
+]

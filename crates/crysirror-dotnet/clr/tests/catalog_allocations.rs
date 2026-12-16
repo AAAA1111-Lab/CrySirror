@@ -202,3 +202,19 @@ fn boolean_text_statics_keep_distinct_identity_across_collection() -> unity_clr:
 fn linked_accessors_keep_struct_copy_and_reference_semantics() -> unity_clr::Result<()> {
     run("Accessors")
 }
+
+#[test]
+#[ignore = "compile harness/CatalogAllocations.cs with mcs and set CATALOG_ALLOCATIONS_DLL"]
+fn capacity_errors_resize_and_shallow_copy() -> unity_clr::Result<()> {
+    run("CapacityAndCopy")
+}
+
+#[test]
+fn domain_keeps_builtin_token_holes_and_rejects_out_of_range_tokens() {
+    use unity_clr::value::TypeHandle;
+    let vm = Runtime::with_game_config(Default::default());
+    assert_eq!(vm.type_name(&TypeHandle::builtin(8)).unwrap(), "System.Int32");
+    for token in [15, u32::MAX] {
+        assert!(vm.type_name(&TypeHandle::builtin(token)).is_err());
+    }
+}

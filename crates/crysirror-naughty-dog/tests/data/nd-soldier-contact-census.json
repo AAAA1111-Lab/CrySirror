@@ -1,0 +1,758 @@
+[
+  {
+    "mark": "res-waits-17",
+    "area": "village-2-hub-2a-ingame10.pak",
+    "mesh": 2279844962,
+    "mode": "placed",
+    "name": "npc-soldier-rooftops-climb-up-1",
+    "at": 101104,
+    "archetype": "medium-pistol-shotgun",
+    "class_mode": 1,
+    "position": [
+      73.06693267822266,
+      7.645343780517578,
+      -45.994449615478516
+    ],
+    "rows": [
+      {
+        "slot": 3,
+        "flags": "02ffd0003ec00000",
+        "mesh": true,
+        "identity": 501,
+        "radius": 0.375
+      },
+      {
+        "slot": 4,
+        "flags": "00ff880000000000",
+        "mesh": false,
+        "identity": 501,
+        "radius": 0.0
+      }
+    ],
+    "own": [
+      {
+        "slot": 0,
+        "flags": "01ffd0003f000000",
+        "mesh": true,
+        "identity": 500,
+        "radius": 0.5
+      },
+      {
+        "slot": 1,
+        "flags": "00ff880000000000",
+        "mesh": false,
+        "identity": 500,
+        "radius": 0.0
+      },
+      {
+        "slot": 2,
+        "flags": "01ffc8003fc00000",
+        "mesh": true,
+        "identity": 500,
+        "radius": 1.5
+      }
+    ],
+    "base": {
+      "planes": [
+        "4349eb18efaef9fbc12ae4ae23affa1bc1b7467555e4744dd526eb1bf2bd970f",
+        "d5591dd731912ec3df55d3060259fccb3fdf042de9d0b31a550b302d5ea9239b",
+        "e5a00aa9991ac8a5ee3109844d84a55583bd20572ad3ffcd42792f3c36b183ad",
+        "e5a00aa9991ac8a5ee3109844d84a55583bd20572ad3ffcd42792f3c36b183ad"
+      ],
+      "count": 2
+    },
+    "active": {
+      "planes": [
+        "4349eb18efaef9fbc12ae4ae23affa1bc1b7467555e4744dd526eb1bf2bd970f",
+        "d5591dd731912ec3df55d3060259fccb3fdf042de9d0b31a550b302d5ea9239b",
+        "e5a00aa9991ac8a5ee3109844d84a55583bd20572ad3ffcd42792f3c36b183ad",
+        "e5a00aa9991ac8a5ee3109844d84a55583bd20572ad3ffcd42792f3c36b183ad"
+      ],
+      "count": 2
+    },
+    "retired": {
+      "planes": [
+        "4349eb18efaef9fbc12ae4ae23affa1bc1b7467555e4744dd526eb1bf2bd970f",
+        "d5591dd731912ec3df55d3060259fccb3fdf042de9d0b31a550b302d5ea9239b",
+        "e5a00aa9991ac8a5ee3109844d84a55583bd20572ad3ffcd42792f3c36b183ad",
+        "e5a00aa9991ac8a5ee3109844d84a55583bd20572ad3ffcd42792f3c36b183ad"
+      ],
+      "count": 2
+    },
+    "poly": 38,
+    "d": 15.743615607097986,
+    "outside_native_submission": false
+  },
+  {
+    "mark": "res-waits-17",
+    "area": "village-2-hub-2a-ingame10.pak",
+    "mesh": 2279844962,
+    "mode": "placed",
+    "name": "npc-soldier-rooftops-climb-up-2",
+    "at": 101600,
+    "archetype": "medium-mg",
+    "class_mode": 1,
+    "position": [
+      74.93213653564453,
+      7.645343780517578,
+      -43.9009895324707
+    ],
+    "rows": [
+      {
+        "slot": 3,
+        "flags": "02ffd0003ec00000",
+        "mesh": true,
+        "identity": 501,
+        "radius": 0.375
+      },
+      {
+        "slot": 4,
+        "flags": "00ff880000000000",
+        "mesh": false,
+        "identity": 501,
+        "radius": 0.0
+      }
+    ],
+    "own": [
+      {
+        "slot": 0,
+        "flags": "01ffd0003f000000",
+        "mesh": true,
+        "identity": 500,
+        "radius": 0.5
+      },
+      {
+        "slot": 1,
+        "flags": "00ff880000000000",
+        "mesh": false,
+        "identity": 500,
+        "radius": 0.0
+      },
+      {
+        "slot": 2,
+        "flags": "01ffc8003fc00000",
+        "mesh": true,
+        "identity": 500,
+        "radius": 1.5
+      }
+    ],
+    "base": {
+      "planes": [
+        "4349eb18efaef9fbc12ae4ae23affa1bc1b7467555e4744dd526eb1bf2bd970f",
+        "d5591dd731912ec3df55d3060259fccb3fdf042de9d0b31a550b302d5ea9239b",
+        "e5a00aa9991ac8a5ee3109844d84a55583bd20572ad3ffcd42792f3c36b183ad",
+        "e5a00aa9991ac8a5ee3109844d84a55583bd20572ad3ffcd42792f3c36b183ad"
+      ],
+      "count": 2
+    },
+    "active": {
+      "planes": [
+        "4349eb18efaef9fbc12ae4ae23affa1bc1b7467555e4744dd526eb1bf2bd970f",
+        "d5591dd731912ec3df55d3060259fccb3fdf042de9d0b31a550b302d5ea9239b",
+        "e5a00aa9991ac8a5ee3109844d84a55583bd20572ad3ffcd42792f3c36b183ad",
+        "e5a00aa9991ac8a5ee3109844d84a55583bd20572ad3ffcd42792f3c36b183ad"
+      ],
+      "count": 2
+    },
+    "retired": {
+      "planes": [
+        "4349eb18efaef9fbc12ae4ae23affa1bc1b7467555e4744dd526eb1bf2bd970f",
+        "d5591dd731912ec3df55d3060259fccb3fdf042de9d0b31a550b302d5ea9239b",
+        "e5a00aa9991ac8a5ee3109844d84a55583bd20572ad3ffcd42792f3c36b183ad",
+        "e5a00aa9991ac8a5ee3109844d84a55583bd20572ad3ffcd42792f3c36b183ad"
+      ],
+      "count": 2
+    },
+    "poly": 0,
+    "d": 17.2333408589336,
+    "outside_native_submission": true
+  },
+  {
+    "mark": "res-waits-17",
+    "area": "village-2-hub-2a-ingame10.pak",
+    "mesh": 2279844962,
+    "mode": "placed",
+    "name": "npc-soldier-tunnel-ambush-1",
+    "at": 102160,
+    "archetype": "light-pistol-upgrade",
+    "class_mode": 0,
+    "position": [
+      39.369869232177734,
+      5.058238983154297,
+      -31.334550857543945
+    ],
+    "rows": [
+      {
+        "slot": 3,
+        "flags": "02ffd0003ec00000",
+        "mesh": true,
+        "identity": 501,
+        "radius": 0.375
+      },
+      {
+        "slot": 4,
+        "flags": "00ff880000000000",
+        "mesh": false,
+        "identity": 501,
+        "radius": 0.0
+      }
+    ],
+    "own": [
+      {
+        "slot": 0,
+        "flags": "01ffd0003f000000",
+        "mesh": true,
+        "identity": 500,
+        "radius": 0.5
+      },
+      {
+        "slot": 1,
+        "flags": "00ff880000000000",
+        "mesh": false,
+        "identity": 500,
+        "radius": 0.0
+      },
+      {
+        "slot": 2,
+        "flags": "01ffc8003fc00000",
+        "mesh": true,
+        "identity": 500,
+        "radius": 1.5
+      }
+    ],
+    "base": {
+      "planes": [
+        "4349eb18efaef9fbc12ae4ae23affa1bc1b7467555e4744dd526eb1bf2bd970f",
+        "d5591dd731912ec3df55d3060259fccb3fdf042de9d0b31a550b302d5ea9239b",
+        "e5a00aa9991ac8a5ee3109844d84a55583bd20572ad3ffcd42792f3c36b183ad",
+        "e5a00aa9991ac8a5ee3109844d84a55583bd20572ad3ffcd42792f3c36b183ad"
+      ],
+      "count": 2
+    },
+    "active": {
+      "planes": [
+        "4349eb18efaef9fbc12ae4ae23affa1bc1b7467555e4744dd526eb1bf2bd970f",
+        "d5591dd731912ec3df55d3060259fccb3fdf042de9d0b31a550b302d5ea9239b",
+        "e5a00aa9991ac8a5ee3109844d84a55583bd20572ad3ffcd42792f3c36b183ad",
+        "e5a00aa9991ac8a5ee3109844d84a55583bd20572ad3ffcd42792f3c36b183ad"
+      ],
+      "count": 2
+    },
+    "retired": {
+      "planes": [
+        "4349eb18efaef9fbc12ae4ae23affa1bc1b7467555e4744dd526eb1bf2bd970f",
+        "d5591dd731912ec3df55d3060259fccb3fdf042de9d0b31a550b302d5ea9239b",
+        "e5a00aa9991ac8a5ee3109844d84a55583bd20572ad3ffcd42792f3c36b183ad",
+        "e5a00aa9991ac8a5ee3109844d84a55583bd20572ad3ffcd42792f3c36b183ad"
+      ],
+      "count": 2
+    },
+    "poly": 15,
+    "d": 21.392607881753786,
+    "outside_native_submission": true
+  },
+  {
+    "mark": "res-waits-17",
+    "area": "village-2-hub-2a-ingame10.pak",
+    "mesh": 2279844962,
+    "mode": "close",
+    "name": "npc-soldier-rooftops-climb-up-1",
+    "at": 101104,
+    "archetype": "medium-pistol-shotgun",
+    "class_mode": 1,
+    "position": [
+      57.817498779296876,
+      6.125,
+      -42.19249954223633
+    ],
+    "rows": [
+      {
+        "slot": 3,
+        "flags": "02ffd0003ec00000",
+        "mesh": true,
+        "identity": 501,
+        "radius": 0.375
+      },
+      {
+        "slot": 4,
+        "flags": "00ff880000000000",
+        "mesh": false,
+        "identity": 501,
+        "radius": 0.0
+      }
+    ],
+    "own": [
+      {
+        "slot": 0,
+        "flags": "01ffd0003f000000",
+        "mesh": true,
+        "identity": 500,
+        "radius": 0.5
+      },
+      {
+        "slot": 1,
+        "flags": "00ff880000000000",
+        "mesh": false,
+        "identity": 500,
+        "radius": 0.0
+      },
+      {
+        "slot": 2,
+        "flags": "01ffc8003fc00000",
+        "mesh": true,
+        "identity": 500,
+        "radius": 1.5
+      }
+    ],
+    "base": {
+      "planes": [
+        "4349eb18efaef9fbc12ae4ae23affa1bc1b7467555e4744dd526eb1bf2bd970f",
+        "d5591dd731912ec3df55d3060259fccb3fdf042de9d0b31a550b302d5ea9239b",
+        "e5a00aa9991ac8a5ee3109844d84a55583bd20572ad3ffcd42792f3c36b183ad",
+        "e5a00aa9991ac8a5ee3109844d84a55583bd20572ad3ffcd42792f3c36b183ad"
+      ],
+      "count": 2
+    },
+    "active": {
+      "planes": [
+        "4349eb18efaef9fbc12ae4ae23affa1bc1b7467555e4744dd526eb1bf2bd970f",
+        "d71946376aa05851915892b9b211d7ffe292fb771f7bd9996a14fa0b75aa68cd",
+        "e5a00aa9991ac8a5ee3109844d84a55583bd20572ad3ffcd42792f3c36b183ad",
+        "e5a00aa9991ac8a5ee3109844d84a55583bd20572ad3ffcd42792f3c36b183ad"
+      ],
+      "count": 0
+    },
+    "retired": {
+      "planes": [
+        "4349eb18efaef9fbc12ae4ae23affa1bc1b7467555e4744dd526eb1bf2bd970f",
+        "d5591dd731912ec3df55d3060259fccb3fdf042de9d0b31a550b302d5ea9239b",
+        "e5a00aa9991ac8a5ee3109844d84a55583bd20572ad3ffcd42792f3c36b183ad",
+        "e5a00aa9991ac8a5ee3109844d84a55583bd20572ad3ffcd42792f3c36b183ad"
+      ],
+      "count": 2
+    },
+    "poly": 38,
+    "d": 0.053033008588993076,
+    "outside_native_submission": false
+  },
+  {
+    "mark": "res-waits-17",
+    "area": "village-2-hub-2a-ingame10.pak",
+    "mesh": 2279844962,
+    "mode": "friendly",
+    "name": "npc-soldier-rooftops-climb-up-1",
+    "at": 101104,
+    "archetype": "medium-pistol-shotgun",
+    "class_mode": 1,
+    "position": [
+      57.817498779296876,
+      6.125,
+      -42.19249954223633
+    ],
+    "rows": [
+      {
+        "slot": 3,
+        "flags": "02ffd0003ec00000",
+        "mesh": true,
+        "identity": 501,
+        "radius": 0.375
+      },
+      {
+        "slot": 4,
+        "flags": "00ff880000000000",
+        "mesh": false,
+        "identity": 501,
+        "radius": 0.0
+      }
+    ],
+    "own": [
+      {
+        "slot": 0,
+        "flags": "01ffd0003f000000",
+        "mesh": true,
+        "identity": 500,
+        "radius": 0.5
+      },
+      {
+        "slot": 1,
+        "flags": "00ff880000000000",
+        "mesh": false,
+        "identity": 500,
+        "radius": 0.0
+      },
+      {
+        "slot": 2,
+        "flags": "01ffc8003fc00000",
+        "mesh": true,
+        "identity": 500,
+        "radius": 1.5
+      }
+    ],
+    "base": {
+      "planes": [
+        "4349eb18efaef9fbc12ae4ae23affa1bc1b7467555e4744dd526eb1bf2bd970f",
+        "d5591dd731912ec3df55d3060259fccb3fdf042de9d0b31a550b302d5ea9239b",
+        "e5a00aa9991ac8a5ee3109844d84a55583bd20572ad3ffcd42792f3c36b183ad",
+        "e5a00aa9991ac8a5ee3109844d84a55583bd20572ad3ffcd42792f3c36b183ad"
+      ],
+      "count": 2
+    },
+    "active": {
+      "planes": [
+        "4349eb18efaef9fbc12ae4ae23affa1bc1b7467555e4744dd526eb1bf2bd970f",
+        "d71946376aa05851915892b9b211d7ffe292fb771f7bd9996a14fa0b75aa68cd",
+        "e5a00aa9991ac8a5ee3109844d84a55583bd20572ad3ffcd42792f3c36b183ad",
+        "e5a00aa9991ac8a5ee3109844d84a55583bd20572ad3ffcd42792f3c36b183ad"
+      ],
+      "count": 0
+    },
+    "retired": {
+      "planes": [
+        "4349eb18efaef9fbc12ae4ae23affa1bc1b7467555e4744dd526eb1bf2bd970f",
+        "d5591dd731912ec3df55d3060259fccb3fdf042de9d0b31a550b302d5ea9239b",
+        "e5a00aa9991ac8a5ee3109844d84a55583bd20572ad3ffcd42792f3c36b183ad",
+        "e5a00aa9991ac8a5ee3109844d84a55583bd20572ad3ffcd42792f3c36b183ad"
+      ],
+      "count": 2
+    },
+    "poly": 38,
+    "d": 0.053033008588993076,
+    "outside_native_submission": false
+  },
+  {
+    "mark": "res-waits-1",
+    "area": "village-3-a-1-ingame10.pak",
+    "mesh": 1215016393,
+    "mode": "placed",
+    "name": "mercenary-497",
+    "at": 272128,
+    "archetype": "medium-pistol-auto",
+    "class_mode": 1,
+    "position": [
+      -26.64887046813965,
+      -11.386329650878906,
+      0.9393815994262695
+    ],
+    "rows": [
+      {
+        "slot": 3,
+        "flags": "02ffd0003ec00000",
+        "mesh": true,
+        "identity": 501,
+        "radius": 0.375
+      },
+      {
+        "slot": 4,
+        "flags": "00ff880000000000",
+        "mesh": false,
+        "identity": 501,
+        "radius": 0.0
+      }
+    ],
+    "own": [
+      {
+        "slot": 0,
+        "flags": "01ffd0003f000000",
+        "mesh": true,
+        "identity": 500,
+        "radius": 0.5
+      },
+      {
+        "slot": 1,
+        "flags": "00ff880000000000",
+        "mesh": false,
+        "identity": 500,
+        "radius": 0.0
+      },
+      {
+        "slot": 2,
+        "flags": "01ffc8003fc00000",
+        "mesh": true,
+        "identity": 500,
+        "radius": 1.5
+      }
+    ],
+    "base": {
+      "planes": [
+        "f488695f86f500be46ea379c7a4548549235d2459735400f13b53fb8a1755027",
+        "f720fbf818e06cd97231d852713075465a62b8cea6230a5c4167e38d828e6e15",
+        "e5a00aa9991ac8a5ee3109844d84a55583bd20572ad3ffcd42792f3c36b183ad",
+        "e5a00aa9991ac8a5ee3109844d84a55583bd20572ad3ffcd42792f3c36b183ad"
+      ],
+      "count": 2
+    },
+    "active": {
+      "planes": [
+        "f488695f86f500be46ea379c7a4548549235d2459735400f13b53fb8a1755027",
+        "f720fbf818e06cd97231d852713075465a62b8cea6230a5c4167e38d828e6e15",
+        "e5a00aa9991ac8a5ee3109844d84a55583bd20572ad3ffcd42792f3c36b183ad",
+        "e5a00aa9991ac8a5ee3109844d84a55583bd20572ad3ffcd42792f3c36b183ad"
+      ],
+      "count": 2
+    },
+    "retired": {
+      "planes": [
+        "f488695f86f500be46ea379c7a4548549235d2459735400f13b53fb8a1755027",
+        "f720fbf818e06cd97231d852713075465a62b8cea6230a5c4167e38d828e6e15",
+        "e5a00aa9991ac8a5ee3109844d84a55583bd20572ad3ffcd42792f3c36b183ad",
+        "e5a00aa9991ac8a5ee3109844d84a55583bd20572ad3ffcd42792f3c36b183ad"
+      ],
+      "count": 2
+    },
+    "poly": 16,
+    "d": 17.80885438182543,
+    "outside_native_submission": true
+  },
+  {
+    "mark": "res-waits-1",
+    "area": "village-3-a-1-ingame10.pak",
+    "mesh": 1215016393,
+    "mode": "placed",
+    "name": "mercenary-498",
+    "at": 272752,
+    "archetype": "medium-pistol-upgrade",
+    "class_mode": 1,
+    "position": [
+      -25.699270248413086,
+      -11.47113037109375,
+      1.8621309995651245
+    ],
+    "rows": [
+      {
+        "slot": 3,
+        "flags": "02ffd0003ec00000",
+        "mesh": true,
+        "identity": 501,
+        "radius": 0.375
+      },
+      {
+        "slot": 4,
+        "flags": "00ff880000000000",
+        "mesh": false,
+        "identity": 501,
+        "radius": 0.0
+      }
+    ],
+    "own": [
+      {
+        "slot": 0,
+        "flags": "01ffd0003f000000",
+        "mesh": true,
+        "identity": 500,
+        "radius": 0.5
+      },
+      {
+        "slot": 1,
+        "flags": "00ff880000000000",
+        "mesh": false,
+        "identity": 500,
+        "radius": 0.0
+      },
+      {
+        "slot": 2,
+        "flags": "01ffc8003fc00000",
+        "mesh": true,
+        "identity": 500,
+        "radius": 1.5
+      }
+    ],
+    "base": {
+      "planes": [
+        "f488695f86f500be46ea379c7a4548549235d2459735400f13b53fb8a1755027",
+        "f720fbf818e06cd97231d852713075465a62b8cea6230a5c4167e38d828e6e15",
+        "e5a00aa9991ac8a5ee3109844d84a55583bd20572ad3ffcd42792f3c36b183ad",
+        "e5a00aa9991ac8a5ee3109844d84a55583bd20572ad3ffcd42792f3c36b183ad"
+      ],
+      "count": 2
+    },
+    "active": {
+      "planes": [
+        "f488695f86f500be46ea379c7a4548549235d2459735400f13b53fb8a1755027",
+        "f720fbf818e06cd97231d852713075465a62b8cea6230a5c4167e38d828e6e15",
+        "e5a00aa9991ac8a5ee3109844d84a55583bd20572ad3ffcd42792f3c36b183ad",
+        "e5a00aa9991ac8a5ee3109844d84a55583bd20572ad3ffcd42792f3c36b183ad"
+      ],
+      "count": 2
+    },
+    "retired": {
+      "planes": [
+        "f488695f86f500be46ea379c7a4548549235d2459735400f13b53fb8a1755027",
+        "f720fbf818e06cd97231d852713075465a62b8cea6230a5c4167e38d828e6e15",
+        "e5a00aa9991ac8a5ee3109844d84a55583bd20572ad3ffcd42792f3c36b183ad",
+        "e5a00aa9991ac8a5ee3109844d84a55583bd20572ad3ffcd42792f3c36b183ad"
+      ],
+      "count": 2
+    },
+    "poly": 16,
+    "d": 17.28881455155945,
+    "outside_native_submission": true
+  },
+  {
+    "mark": "res-waits-1",
+    "area": "village-3-a-1-ingame10.pak",
+    "mesh": 1215016393,
+    "mode": "close",
+    "name": "mercenary-497",
+    "at": 272128,
+    "archetype": "medium-pistol-auto",
+    "class_mode": 1,
+    "position": [
+      -32.432501220703124,
+      -9.5,
+      17.807500457763673
+    ],
+    "rows": [
+      {
+        "slot": 3,
+        "flags": "02ffd0003ec00000",
+        "mesh": true,
+        "identity": 501,
+        "radius": 0.375
+      },
+      {
+        "slot": 4,
+        "flags": "00ff880000000000",
+        "mesh": false,
+        "identity": 501,
+        "radius": 0.0
+      }
+    ],
+    "own": [
+      {
+        "slot": 0,
+        "flags": "01ffd0003f000000",
+        "mesh": true,
+        "identity": 500,
+        "radius": 0.5
+      },
+      {
+        "slot": 1,
+        "flags": "00ff880000000000",
+        "mesh": false,
+        "identity": 500,
+        "radius": 0.0
+      },
+      {
+        "slot": 2,
+        "flags": "01ffc8003fc00000",
+        "mesh": true,
+        "identity": 500,
+        "radius": 1.5
+      }
+    ],
+    "base": {
+      "planes": [
+        "f488695f86f500be46ea379c7a4548549235d2459735400f13b53fb8a1755027",
+        "f720fbf818e06cd97231d852713075465a62b8cea6230a5c4167e38d828e6e15",
+        "e5a00aa9991ac8a5ee3109844d84a55583bd20572ad3ffcd42792f3c36b183ad",
+        "e5a00aa9991ac8a5ee3109844d84a55583bd20572ad3ffcd42792f3c36b183ad"
+      ],
+      "count": 2
+    },
+    "active": {
+      "planes": [
+        "f488695f86f500be46ea379c7a4548549235d2459735400f13b53fb8a1755027",
+        "51036fb494354176ed537fbb66b93cf55519bcb1cc4ad9cd9cd398f79015e065",
+        "e5a00aa9991ac8a5ee3109844d84a55583bd20572ad3ffcd42792f3c36b183ad",
+        "e5a00aa9991ac8a5ee3109844d84a55583bd20572ad3ffcd42792f3c36b183ad"
+      ],
+      "count": 0
+    },
+    "retired": {
+      "planes": [
+        "f488695f86f500be46ea379c7a4548549235d2459735400f13b53fb8a1755027",
+        "f720fbf818e06cd97231d852713075465a62b8cea6230a5c4167e38d828e6e15",
+        "e5a00aa9991ac8a5ee3109844d84a55583bd20572ad3ffcd42792f3c36b183ad",
+        "e5a00aa9991ac8a5ee3109844d84a55583bd20572ad3ffcd42792f3c36b183ad"
+      ],
+      "count": 2
+    },
+    "poly": 16,
+    "d": 0.053033008588993076,
+    "outside_native_submission": false
+  },
+  {
+    "mark": "res-waits-1",
+    "area": "village-3-a-1-ingame10.pak",
+    "mesh": 1215016393,
+    "mode": "friendly",
+    "name": "mercenary-497",
+    "at": 272128,
+    "archetype": "medium-pistol-auto",
+    "class_mode": 1,
+    "position": [
+      -32.432501220703124,
+      -9.5,
+      17.807500457763673
+    ],
+    "rows": [
+      {
+        "slot": 3,
+        "flags": "02ffd0003ec00000",
+        "mesh": true,
+        "identity": 501,
+        "radius": 0.375
+      },
+      {
+        "slot": 4,
+        "flags": "00ff880000000000",
+        "mesh": false,
+        "identity": 501,
+        "radius": 0.0
+      }
+    ],
+    "own": [
+      {
+        "slot": 0,
+        "flags": "01ffd0003f000000",
+        "mesh": true,
+        "identity": 500,
+        "radius": 0.5
+      },
+      {
+        "slot": 1,
+        "flags": "00ff880000000000",
+        "mesh": false,
+        "identity": 500,
+        "radius": 0.0
+      },
+      {
+        "slot": 2,
+        "flags": "01ffc8003fc00000",
+        "mesh": true,
+        "identity": 500,
+        "radius": 1.5
+      }
+    ],
+    "base": {
+      "planes": [
+        "f488695f86f500be46ea379c7a4548549235d2459735400f13b53fb8a1755027",
+        "f720fbf818e06cd97231d852713075465a62b8cea6230a5c4167e38d828e6e15",
+        "e5a00aa9991ac8a5ee3109844d84a55583bd20572ad3ffcd42792f3c36b183ad",
+        "e5a00aa9991ac8a5ee3109844d84a55583bd20572ad3ffcd42792f3c36b183ad"
+      ],
+      "count": 2
+    },
+    "active": {
+      "planes": [
+        "f488695f86f500be46ea379c7a4548549235d2459735400f13b53fb8a1755027",
+        "51036fb494354176ed537fbb66b93cf55519bcb1cc4ad9cd9cd398f79015e065",
+        "e5a00aa9991ac8a5ee3109844d84a55583bd20572ad3ffcd42792f3c36b183ad",
+        "e5a00aa9991ac8a5ee3109844d84a55583bd20572ad3ffcd42792f3c36b183ad"
+      ],
+      "count": 0
+    },
+    "retired": {
+      "planes": [
+        "f488695f86f500be46ea379c7a4548549235d2459735400f13b53fb8a1755027",
+        "f720fbf818e06cd97231d852713075465a62b8cea6230a5c4167e38d828e6e15",
+        "e5a00aa9991ac8a5ee3109844d84a55583bd20572ad3ffcd42792f3c36b183ad",
+        "e5a00aa9991ac8a5ee3109844d84a55583bd20572ad3ffcd42792f3c36b183ad"
+      ],
+      "count": 2
+    },
+    "poly": 16,
+    "d": 0.053033008588993076,
+    "outside_native_submission": false
+  }
+]

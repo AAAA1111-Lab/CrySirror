@@ -2,7 +2,7 @@
 
 Date: 2026-10-27
 
-Status: bounded implementation; validation results are recorded in STATUS.md.
+Status: bounded implementation; validation results are recorded in [archived validation log](https://github.com/xmoezzz/CrySirror/blob/f838310b3951eebe49a072a7fe4813c2a8dcacec/STATUS.md).
 
 ## Context
 
@@ -116,7 +116,7 @@ results. It caught an exclusive search-window mismatch before the final pass.
 Native tests execute authored original Scene.pck bytes and inspect shared sound,
 PCM, waits, metadata, retry and both save paths. No game/font data is bundled.
 The release `voice_compression` example exports authored original/compressed
-WAVE without a VM or device. Exact commands/results are in STATUS.md.
+WAVE without a VM or device. Exact commands/results are in [archived validation log](https://github.com/xmoezzz/CrySirror/blob/f838310b3951eebe49a072a7fe4813c2a8dcacec/STATUS.md).
 
 Native archive/path/append-directory discovery, MWND/KOE_ST, backlog/menu replay,
 mouth-volume tables/emote mapping and full per-character/system/BGM duck routing

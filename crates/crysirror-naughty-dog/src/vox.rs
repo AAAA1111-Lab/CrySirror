@@ -90,6 +90,59 @@ impl VoxTable {
     }
 }
 
+/// Result of a script wait-say submission. Non-NPC actors retain their
+/// existing path until their own original voice controller is audited.
+pub enum SpeechStart {
+    Unavailable,
+    Legacy,
+    Receipt(SpeechReceipt),
+}
+
+/// One authored script track waits on one accepted delivery, not whichever
+/// dialogue the role currently names. No ID registry survives the track.
+#[derive(Clone, Debug)]
+pub struct SpeechReceipt(std::sync::Arc<std::sync::atomic::AtomicU8>);
+
+impl PartialEq for SpeechReceipt {
+    fn eq(&self, other: &Self) -> bool { std::sync::Arc::ptr_eq(&self.0, &other.0) }
+}
+
+/// Owned only by the queue or actual transport. Dropping it retires the
+/// original receipt (stop/replacement/EOF), never a newly issued wait.
+pub(crate) struct SpeechDelivery(SpeechReceipt);
+
+impl SpeechReceipt {
+    const PENDING: u8 = 0;
+    const RETIRED: u8 = 1;
+    const NOT_ADMITTED: u8 = 2;
+    pub(crate) fn pair() -> (Self, SpeechDelivery) {
+        let receipt = Self(std::sync::Arc::new(std::sync::atomic::AtomicU8::new(Self::PENDING)));
+        (receipt.clone(), SpeechDelivery(receipt))
+    }
+    pub(crate) fn done(&self, now: f64, not_played_until: f64) -> bool {
+        use std::sync::atomic::Ordering::Relaxed;
+        match self.0.load(Relaxed) {
+            Self::RETIRED => true,
+            Self::NOT_ADMITTED => now >= not_played_until,
+            _ => false,
+        }
+    }
+}
+
+impl SpeechDelivery {
+    pub(crate) fn not_admitted(&self) {
+        use std::sync::atomic::Ordering::Relaxed;
+        self.0.0.store(SpeechReceipt::NOT_ADMITTED, Relaxed);
+    }
+}
+
+impl Drop for SpeechDelivery {
+    fn drop(&mut self) {
+        use std::sync::atomic::Ordering::Relaxed;
+        let _ = self.0.0.compare_exchange(SpeechReceipt::PENDING, SpeechReceipt::RETIRED, Relaxed, Relaxed);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

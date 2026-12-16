@@ -229,6 +229,47 @@ pub(crate) fn screen_local_diffuse(p:&Loaded,data:usize)->Result<bool>{
     }
     Ok(seen==7)
 }
+/// BCAS20097 soldier body/head normal producer: TEX0 writes H0.xy,
+/// the packed BC1 R/G provide X/Y, and the program reconstructs +Z before
+/// the tangent-frame transform. Match the actual full microcode and
+/// material T0 binding, not the compression, package name or pass ordinal.
+pub(crate) fn actor_bc1_rg_normal(p: &Loaded, pass: usize) -> Result<Option<u32>> {
+    if p.u32(pass + 8)? != 3 { return Ok(None); }
+    let data = p.ptr(pass + 16)?;
+    if p.u16(data + 32)? != 0xf980 { return Ok(None); }
+    let table = p.directory.items.iter().find(|i| i.kind == "MATERIAL_TABLE_1")
+        .context("material table")?.payload_offset as usize;
+    let index = usize::from(p.u16(data)?);
+    if index >= p.u32(table + 8)? as usize { return Ok(None); }
+    let fp = p.ptr(p.ptr(table + 28)? + 16 * index + 12)?;
+    if p.u32(fp)? != 0x170 || p.u32(fp + 20)? != 0 { return Ok(None); }
+    let at = fp + p.u32(fp + 16)? as usize;
+    let code = p.data.get(at..at + 0x170).context("truncated actor normal program")?;
+    if code.iter().fold(0xcbf29ce484222325u64, |s, &x| (s ^ u64::from(x)).wrapping_mul(0x100000001b3))
+        != 0x0940fe3d43f7d16b { return Ok(None); }
+    let (n, slots) = (usize::from(p.u16(data + 10)?), usize::from(p.u16(data + 12)?));
+    // Two varying records and one T0 binding; +12 is the relocated sampler
+    // index in the parameter record, not the reserved word at +8.
+    if n != 3 || !(1..=16).contains(&slots) { return Ok(None); }
+    let params = p.ptr(data + 20)?;
+    let mut slot = None;
+    for i in 0..n {
+        let param = params + i * 16;
+        match p.u16(param + 6)? {
+            0 => (),
+            0x202 if slot.is_none() && p.u16(param)? == 0 => {
+                let value = p.u32(param + 12)? as usize;
+                if value >= slots { return Ok(None); }
+                slot = Some(value);
+            }
+            _ => return Ok(None),
+        }
+    }
+    let Some(slot) = slot else { return Ok(None) };
+    let samplers = p.ptr(data + 24)?;
+    Ok(Some(p.u32(p.ptr(samplers + 16 * slot)?)?))
+}
+
 /// This particular packed-normal producer outputs a three-column TBN and
 /// gloss exponent 8. Fingerprint *both* programs, not per-package shader
 /// indices or texture names. Other encountered programs take the old path.
@@ -363,10 +404,14 @@ pub(crate) fn baked_transmission_program(p:&Loaded,data:usize)->Result<bool>{
     } Ok(seen==3)
 }
 
-pub(crate) fn shader_program(p: &Loaded, shader: usize) -> Result<Vec<Instruction>> {
+fn shader_fragment(p: &Loaded, shader: usize) -> Result<usize> {
     let table = p.directory.items.iter().find(|i| i.kind == "MATERIAL_TABLE_1").context("ND material table")?.payload_offset as usize;
     ensure!(shader < p.u32(table + 8)? as usize, "ND shader index");
-    let fp = p.ptr(p.ptr(table + 0x1c)? + 16 * shader + 12)?;
+    p.ptr(p.ptr(table + 0x1c)? + 16 * shader + 12)
+}
+
+pub(crate) fn shader_program(p: &Loaded, shader: usize) -> Result<Vec<Instruction>> {
+    let fp = shader_fragment(p, shader)?;
     let (size, code) = (p.u32(fp)? as usize, p.u32(fp + 0x10)? as usize);
     ensure!(size > 0 && size <= 1 << 16 && code <= 1 << 16, "ND fragment program size");
     // +0 is the byte count starting at +code, not the end of this
@@ -375,6 +420,91 @@ pub(crate) fn shader_program(p: &Loaded, shader: usize) -> Result<Vec<Instructio
     let start = fp.checked_add(code).context("ND fragment program offset")?;
     let end = start.checked_add(size).context("ND fragment program end")?;
     Ok(decode(p.data.get(start..end).context("ND fragment program outside package")?))
+}
+
+const HAIR_ALPHA_BINDING: &str = "g_fAlphaTransValue_fAmbientScale_fNoiseRepeat_fHairShift1";
+
+/// Read the value that actually patches this immediate lane, rather than
+/// the template bytes in the fragment record. The PPU material binder
+/// indexes relocation lists by the high-half register in each 0x0102 row.
+fn bound_fragment_constant(
+    p: &Loaded, pass: usize, code_offset: usize, expected: &str,
+) -> Result<Option<[f32; 4]>> {
+    let fp = shader_fragment(p, usize::from(p.u16(pass)?))?;
+    let patches = p.u32(fp + 20)? as usize;
+    let rows = usize::from(p.u16(pass + 10)?);
+    ensure!(patches <= 256 && rows <= 256, "ND fragment binding count");
+    let table = p.ptr(pass + 0x14)?;
+    let names = binding_names(p, pass)?;
+    let mut found = None;
+    for (i, name) in names.iter().enumerate() {
+        let row = table + i * 16;
+        if p.u16(row + 6)? != 0x0102 || name != expected {
+            continue;
+        }
+        let slot = usize::from(p.u16(row)?);
+        if slot >= patches {
+            continue;
+        }
+        let list = fp + p.u32(fp + 24 + 4 * slot)? as usize;
+        let count = usize::from(p.u16(list)?);
+        ensure!(count <= 1024, "ND fragment relocation count");
+        let mut contains = false;
+        for j in 0..count {
+            contains |= usize::from(p.u16(list + 2 + j * 2)?) * 16 == code_offset;
+        }
+        if contains {
+            // Reject ambiguous writes rather than resolving by file order.
+            ensure!(found.is_none(), "ambiguous fragment material binding");
+            let value = p.ptr(pass + 0x1c)? + p.u32(row + 8)? as usize;
+            found = Some([p.f32(value)?, p.f32(value + 4)?, p.f32(value + 8)?, p.f32(value + 12)?]);
+        }
+    }
+    Ok(found)
+}
+
+/// The caller already identified the depth's TEX0.g -> DIV_SAT -> SLT/KIL
+/// shape. Its alpha divisor is the immediate *at 0x20*, patched by the same
+/// artist field as on the separate blended RGBA pass. Verify both uses so a
+/// random similarly named parameter cannot authorize a change to a material.
+pub(crate) fn hair_bound_alpha_divisor(
+    p: &Loaded, depth: usize, blend: usize,
+) -> Result<Option<f32>> {
+    let Some(a) = bound_fragment_constant(p, depth, 0x20, HAIR_ALPHA_BINDING)? else {
+        return Ok(None);
+    };
+    if !a[0].is_finite() || a[0] <= 0. {
+        return Ok(None);
+    }
+    let code = pass_program(p, blend)?;
+    let mut pc = 0;
+    for (i, ins) in code.iter().enumerate() {
+        let at = pc;
+        pc += 16 + usize::from(ins.constant.is_some()) * 16;
+        let src = ins.sources[0];
+        if ins.op != DIV || !ins.saturate || !ins.half || ins.mask != [false,false,false,true]
+            || src.swizzle != [1;4] || src.negate || ins.sources[1].operand != Operand::Const
+            || ins.sources[1].swizzle != [0;4] || ins.sources[1].negate {
+            continue;
+        }
+        let Operand::Temp { half: true, index } = src.operand else { continue };
+        let from_mask = code[..i].iter().rev().find(|prior| prior.half && prior.dst == index && prior.mask[1]);
+        if !from_mask.is_some_and(|tex| tex.op == TEX && tex.texture == 0 && tex.sources[0].operand == Operand::Input(4)) {
+            continue;
+        }
+        let alpha = Operand::Temp { half: true, index: ins.dst };
+        if !code[i+1..].iter().take(3).any(|compare| compare.op == 0x0b && compare.mask[3]
+            && compare.sources[0].operand == alpha && compare.sources[0].swizzle[3] == 3
+            && compare.constant.is_some_and(|v|v[0] == 0.990234375)) {
+            continue;
+        }
+        if let Some(b) = bound_fragment_constant(p, blend, at + 16, HAIR_ALPHA_BINDING)?
+            && a[0].to_bits() == b[0].to_bits()
+        {
+            return Ok(Some(a[0]));
+        }
+    }
+    Ok(None)
 }
 
 /// Material texture indices for the two specular masks of the recovered
