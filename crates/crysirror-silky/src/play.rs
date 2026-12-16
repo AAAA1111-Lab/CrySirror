@@ -14,6 +14,9 @@ use crysirror_tasks::{Task, TaskPool};
 
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
+mod room_history;
+mod room_input;
+mod room_standing;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Screen {
@@ -32,6 +35,7 @@ pub enum Screen {
     QuickList,
     Backlog,
     Investigation,
+    Notebook,
 }
 #[derive(Default, PartialEq, Eq, Copy, Clone, Debug)]
 pub enum Forward {
@@ -94,12 +98,18 @@ pub fn initial(storage: &dyn crysirror_core::service::ClientStorage) -> Result<L
     })
 }
 enum Completion {
+    RoomRule(u8, std::sync::Arc<crysirror_core::image_processing::RgbaImage>),
+    RoomModule(crate::mes::Module),
+    RoomVoice(crate::room::VoiceTrack),
+    RoomMouth(Vec<f32>),
+    RoomHistory(usize, Box<crate::room::Room>),
     RecallMenu(crate::dynamic_cg::Menu),
     RecallPages(crate::dynamic_cg::Segment),
     GalleryOpened(crate::gallery::Seen),
     GalleryReleased(crate::gallery::Seen),
-    Saved(usize, usize),
+    Saved(usize, Slot),
     Loaded(usize, Slot),
+    LoadedRoom(usize, Box<crate::room::Room>),
     SettingsStored(Screen),
     SettingsAction(SystemAction),
     QuickSaved(Vec<usize>),
@@ -112,8 +122,15 @@ pub enum SystemAction {
     Title,
     Exit,
     Jump(usize),
+    JumpRoom(usize),
 }
 pub struct Play {
+    pub(crate) room: Option<crate::room::Room>,
+    pub(crate) room_highlight: Option<crate::room::ActiveHighlight>,
+    pub(crate) room_rule: Option<(u8, String)>,
+    pub(crate) notebook: crate::room::notebook::Notebook,
+    pub(crate) notebook_hint_step: u8,
+    pub(crate) room_notices: Vec<crate::room::notebook::Notice>,
     pub(crate) recall_menu: Option<crate::dynamic_cg::Menu>,
     pub(crate) recall_pages: Vec<super::story::Page>,
     recall_choices: BTreeMap<usize, String>,
@@ -124,6 +141,7 @@ pub struct Play {
     pub(crate) recall_ramp: Option<crate::dynamic_cg::OpacityRamp>,
     pub(crate) previous_portrait: super::portrait::Portrait,
     previous_recall_page: Option<usize>,
+    room_pair_pc: Option<usize>,
     pub(crate) remember_recall_exit: bool,
     pub screen: Screen,
     pub sound: super::sound::Sound,
@@ -142,6 +160,7 @@ pub struct Play {
     pub forward: Forward,
     pub quick: Vec<usize>,
     pub history: Vec<usize>,
+    room_history: room_history::RoomHistory,
     pub log_end: usize,
     pub collapsed: bool,
     pub voice_repeat: bool,
@@ -165,6 +184,12 @@ pub struct Play {
 impl Default for Play {
     fn default() -> Self {
         Self {
+            room: None,
+            room_highlight: None,
+            room_rule: None,
+            notebook: Default::default(),
+            notebook_hint_step: 0,
+            room_notices: Vec::new(),
             recall_menu: None,
             recall_pages: Vec::new(),
             recall_choices: BTreeMap::new(),
@@ -174,6 +199,7 @@ impl Default for Play {
             recall_dismissals: BTreeMap::new(),
             recall_ramp: None,
             previous_portrait: super::portrait::Portrait::alternate_plane(),
+            room_pair_pc: None,
             previous_recall_page: None,
             remember_recall_exit: false,
             screen: Screen::Title,
@@ -193,6 +219,7 @@ impl Default for Play {
             forward: Forward::Manual,
             quick: Vec::new(),
             history: Vec::new(),
+            room_history: Default::default(),
             log_end: 0,
             collapsed: false,
             voice_repeat: false,
@@ -216,8 +243,13 @@ impl Default for Play {
     }
 }
 impl Play {
-    pub fn in_story_menu(&self) -> bool {
-        self.parent == Screen::Story
+    pub(crate) fn settings_footer_enabled(&self, id: usize) -> bool {
+        match id {
+            2..=5 if self.parent == Screen::Investigation => self.room_panel(0xf00 + id as u32).is_some(),
+            2 | 3 | 5 => self.parent == Screen::Story,
+            4 => self.has_save(),
+            _ => true,
+        }
     }
     pub(crate) fn enter_recall(&mut self, segment: crate::dynamic_cg::Segment, message: usize, now: u64) {
         self.recall_pages = segment.pages;
@@ -335,6 +367,7 @@ impl Play {
             SystemAction::Title => self.goto(Screen::Title, now),
             SystemAction::Exit => self.exit = true,
             SystemAction::Jump(page) => self.restore_quick(page, now),
+            SystemAction::JumpRoom(index) => self.restore_log_line(index, host, client, pool)?,
         }
         Ok(())
     }
@@ -359,9 +392,12 @@ impl Play {
         }
     }
     pub fn has_save(&self) -> bool {
-        !self.quick.is_empty() || self.slots.iter().any(|s| matches!(s, Slot::At(_)))
+        !self.quick.is_empty() || self.slots.iter().any(|s| matches!(s, Slot::At(_) | Slot::Room(_)))
     }
     fn goto(&mut self, s: Screen, now: u64) {
+        if self.screen == Screen::Investigation && let Some(room) = &mut self.room {
+            room.suspend_voice_clock();
+        }
         if self.screen == Screen::Recall && s != Screen::Recall {
             self.recall_ramp = None;
             self.recall_dismissals.clear();
@@ -382,8 +418,11 @@ impl Play {
         self.dirty = true;
     }
     pub fn start(&mut self, now: u64) {
+        self.room = None;
+        self.room_notices.clear();
         self.forward = Forward::Manual;
         self.history.clear();
+        self.room_history.truncate(0);
         self.page = 0;
         self.visible = 0;
         self.goto(Screen::Card(0), now);
@@ -441,12 +480,32 @@ impl Play {
         &mut self,
         now: u64,
         result: Result<Completion>,
+        title: &Title,
         host: &mut dyn HostServices,
         client: ClientId,
         pool: &TaskPool,
     ) -> Result<()> {
         self.dirty = true;
         match result {
+            Ok(Completion::RoomRule(rule, image)) => {
+                ensure!(self.room.as_ref().and_then(|room| room.surface_tween())
+                    .is_some_and(|(_, tween)| tween.rule == rule) && self.room_rule.is_none(),
+                    "lost room surface task");
+                let uploaded = host.publish_image_resource(client, 0x534b0001, image)?;
+                self.room_rule = Some((rule, uploaded.path.relative().to_owned()));
+            }
+            Ok(Completion::RoomModule(module)) => {
+                self.room.as_mut().context("lost scenario transfer")?.module_loaded(&title.opening.script, &title.library, module)?;
+                self.room_presentation(host, client, pool, now)?;
+            }
+            Ok(Completion::RoomVoice(track)) => {
+                self.room.as_mut().context("lost room VO request")?.voice_loaded(&title.opening.script, &title.library, track)?;
+                self.room_presentation(host, client, pool, now)?;
+            }
+            Ok(Completion::RoomMouth(samples))=>{
+                let page=self.room.as_mut().and_then(|r|r.page.as_mut()).context("lost room voice preparation")?;
+                page.mouth=samples; self.new_speech=Some(false);
+            }
             Ok(Completion::RecallMenu(menu)) => {
                 self.recall_menu = Some(menu);
                 self.goto(Screen::RecallMenu, now);
@@ -462,13 +521,30 @@ impl Play {
                 self.goto(Screen::Gallery, now);
             }
             Ok(Completion::GalleryReleased(seen)) => self.gallery.seen = seen,
-            Ok(Completion::Saved(id, page)) => {
-                self.slots[id] = Slot::At(page);
+            Ok(Completion::Saved(id, slot)) => {
+                self.slots[id] = slot;
                 self.note = format!("Saved {:03}", id + 1);
+            }
+            Ok(Completion::LoadedRoom(id, room)) => {
+                if let Err(error) = room.validate(&title.opening.script, &title.library) {
+                    self.note = format!("Storage: {error:#}");
+                    return Ok(());
+                }
+                self.install_room_slot(id, *room, now);
+            }
+            Ok(Completion::RoomHistory(index, room)) => {
+                if let Err(error) = room.validate(&title.opening.script, &title.library) {
+                    self.note = format!("History: {error:#}");
+                    return Ok(());
+                }
+                self.room_history.truncate(index);
+                self.restore_room(*room, now);
             }
             Ok(Completion::Loaded(id, state)) => {
                 self.slots[id] = state;
                 if let Slot::At(page) = state {
+                    self.room_history.truncate(0);
+                    self.room=None;
                     self.forward = Forward::Manual;
                     self.message(page, now);
                     self.new_speech = Some(true);
@@ -489,12 +565,29 @@ impl Play {
                 self.quick = pages;
                 self.note = "クイックセーブしました".into();
             }
+            Err(e) if self.screen == Screen::Investigation => return Err(e),
             Err(e) => self.note = format!("Storage: {e:#}"),
         }
         Ok(())
     }
     pub fn is_read(&self, page: usize) -> bool {
         self.read[page / 8] & (1 << (page % 8)) != 0
+    }
+
+    pub(crate) fn install_room_slot(&mut self, id: usize, room: crate::room::Room, now: u64) {
+        self.slots[id] = Slot::Room(room.label().expect("validated room checkpoint") as u32);
+        self.history.clear();
+        self.room_history.truncate(0);
+        self.restore_room(room, now);
+    }
+
+    fn restore_room(&mut self, room: crate::room::Room, now: u64) {
+        self.goto(Screen::Investigation, now);
+        self.visible = room.page.as_ref().map_or(0, |page| page.text.chars().count());
+        self.new_speech = room.page.as_ref().map(|_| true);
+        self.voice_repeat = false;
+        self.room_notices.clear();
+        self.room = Some(room);
     }
     fn persist_read(
         &mut self,
@@ -552,16 +645,24 @@ impl Play {
         let storage = host.storage(client)?;
         let save = self.screen == Screen::Save;
         let page = self.page;
+        let room_data = if save && self.parent == Screen::Investigation {
+            Some(self.room.as_ref().context("missing investigation state")?.checkpoint()?)
+        } else { None };
         self.io = Some(pool.spawn(move |cancel| {
             cancel.check()?;
             if save {
-                slots::save(storage.as_ref(), id, page)?;
-                Ok(Completion::Saved(id, page))
+                let slot = if let Some(data) = room_data {
+                    slots::save_room(storage.as_ref(), id, &data)?
+                } else {
+                    slots::save(storage.as_ref(), id, page)?;
+                    Slot::At(page)
+                };
+                Ok(Completion::Saved(id, slot))
             } else {
-                Ok(Completion::Loaded(
-                    id,
-                    slots::inspect(storage.as_ref(), id)?,
-                ))
+                match slots::inspect(storage.as_ref(), id)? {
+                    Slot::Room(_) => Ok(Completion::LoadedRoom(id,Box::new(slots::load_room(storage.as_ref(),id)?))),
+                    slot => Ok(Completion::Loaded(id,slot)),
+                }
             }
         })?);
         self.confirm = None;
@@ -579,6 +680,9 @@ impl Play {
         input: InputFrame,
     ) -> Result<()> {
         let now = host.now_ms();
+        let notices = self.room_notices.len();
+        self.room_notices.retain(|notice| notice.until > now);
+        self.dirty |= self.room_notices.len() != notices;
         let skip_cg = input.buttons_down & buttons::CTRL != 0 && !self.settings.read_only_skip
             || self.forward == Forward::All;
         self.persist_read(host, client, pool)?;
@@ -592,8 +696,12 @@ impl Play {
                 Err(e) => Err(e),
             };
             self.io = None;
-            self.storage_complete(now, result, host, client, pool)?;
+            self.storage_complete(now, result, title, host, client, pool)?;
         } else if self.new_speech.is_none() {
+            if self.screen == Screen::Investigation && let Some(room) = &mut self.room
+                && room.page.is_some() && room.tick_voice_track(now)? {
+                self.dirty = true;
+            }
             if self.confirmed_action.is_none() {
                 self.input(title, host, client, pool, input, now)?;
             }
@@ -611,9 +719,16 @@ impl Play {
         }
         match self.screen {
             Screen::Card(_) => self.sound.bgm(host, client, Some(13))?,
-            Screen::Investigation if last_screen != self.screen => {
-                self.sound.silence_speech(host, client)?;
-                self.sound.bgm(host, client, Some(1))?;
+            Screen::Investigation => {
+                if self.room.is_none() {
+                    self.room = Some(crate::room::Room::enter(&title.opening.script,&title.library,&title.opening.pages[self.page].scene)?);
+                    self.dirty=true;
+                }
+                let room=self.room.as_ref().unwrap();
+                if room.page.is_none() && (last_screen != self.screen || self.dirty) {
+                    self.sound.voice(host, client, None, false)?;
+                }
+                self.sound.bgm(host,client,room.scene.music)?;
             }
             Screen::Title if last_screen != self.screen => {
                 self.sound.silence_speech(host, client)?;
@@ -625,11 +740,14 @@ impl Play {
             self.sound.voice(host, client, None, false)?;
             self.voice_repeat = false;
         }
+        self.prepare_room_standing(host, client, pool)?;
         let model = if self.screen == Screen::Recall {
             self.recall_pages.get(self.recall_at)
                 .filter(|p| p.scene.cg_load_pc.is_none() || self.settings.cg_animation)
         } else if self.screen == Screen::Story {
             Some(&title.opening.pages[self.page])
+        } else if self.screen == Screen::Investigation {
+            self.room.as_ref().and_then(|room| room.page.as_ref())
         } else {
             None
         };
@@ -652,6 +770,7 @@ impl Play {
             pool,
             model
                 .map(|p| &p.scene)
+                .or_else(|| self.room.as_ref().filter(|_| self.room_pair_pc.is_some()).map(|room| &room.scene))
                 .or_else(|| (self.screen == Screen::Viewer).then_some(&self.viewer.scene)),
             model,
             (self.screen == Screen::Viewer).then_some(&self.viewer),
@@ -659,7 +778,9 @@ impl Play {
             prefetch,
             self.new_speech.is_none(),
         )?;
-        if model.is_some_and(|p| p.scene.portrait.as_deref() != self.portrait.active()) {
+        let waiting_for_main = model.is_some_and(|p| p.scene.portrait.as_deref() != self.portrait.active());
+        let ready = self.present_room_standing(host, client, pool, skip_cg)?;
+        if waiting_for_main || !ready {
             self.entered = now;
             self.next_skip = now.saturating_add(220 - 2 * u64::from(self.settings.skip_speed));
             return Ok(());
@@ -683,10 +804,16 @@ impl Play {
             self.sound.speech(
                 host,
                 client,
-                if self.screen == Screen::Recall { &self.recall_pages[self.recall_at] } else { &title.opening.pages[self.page] },
+                if self.screen == Screen::Recall { &self.recall_pages[self.recall_at] }
+                else if self.screen == Screen::Investigation { self.room.as_ref().and_then(|room|room.page.as_ref()).context("missing investigation dialogue")? }
+                else { &title.opening.pages[self.page] },
                 restored,
                 &self.settings,
             )?;
+            if self.screen == Screen::Investigation && let Some(room) = &mut self.room {
+                self.room_history.publish(room)?;
+                self.dirty |= room.tick_voice_track(now)?;
+            }
         } else if self.screen == Screen::Recall && self.voice_repeat && self.settings.audible[3]
             && !self.sound.voice_busy(host, client)?
             && let Some(path) = self.recall_pages[self.recall_at].voice.as_deref()
@@ -697,6 +824,8 @@ impl Play {
         }
 
         if self.dirty {
+            title.room_maps.sync_highlight(&mut self.room_highlight,
+                self.room.as_ref().filter(|_|self.screen==Screen::Investigation),host,client)?;
             let next = ui::draw(self, title);
             let mut ops = Vec::new();
             for id in self.drawn.keys().filter(|id| !next.contains_key(id)) {
@@ -711,6 +840,10 @@ impl Play {
                 host.submit_engine(client, 1, &serde_json::to_vec(&json!({"layers":ops}))?)?;
             }
             self.drawn = next;
+            if self.room.as_ref().and_then(|r| r.surface_tween()).is_none()
+                && let Some((_, path)) = self.room_rule.take() {
+                host.release_image_resource(client, &path)?;
+            }
             self.dirty = false;
         }
         Ok(())
@@ -831,7 +964,7 @@ impl Play {
                         self.toolbar(button, title, host, client, pool, now)?;
                     }
                 } else if input.buttons_pressed & buttons::WHEEL_UP != 0 {
-                    self.log_end = self.history.len();
+                    self.log_end = self.log_len();
                     self.menu(Screen::Backlog, now);
                 } else if back || input.buttons_pressed & buttons::F2 != 0 {
                     self.menu(Screen::Settings, now);
@@ -872,26 +1005,26 @@ impl Play {
                     self.log_end = self
                         .log_end
                         .saturating_sub(1)
-                        .max(ui::LOG_ROWS.min(self.history.len()));
+                        .max(ui::LOG_ROWS.min(self.log_len()));
                     self.dirty = true;
                 } else if input.buttons_pressed & (buttons::WHEEL_DOWN | buttons::DOWN) != 0
                     || click && (190..330).contains(&x) && y >= 666
                 {
-                    self.log_end = (self.log_end + 1).min(self.history.len());
+                    self.log_end = (self.log_end + 1).min(self.log_len());
                     self.dirty = true;
                 } else if click && (65..1205).contains(&x) && (84..654).contains(&y) {
                     let start = self.log_end.saturating_sub(ui::LOG_ROWS);
-                    if let Some(&page) = self.history
-                        [self.log_end.saturating_sub(ui::LOG_ROWS)..self.log_end]
-                        .get(((y - 84) / 114) as usize)
-                        && x > 1080
-                    {
-                        self.request(SystemAction::Jump(page), 8);
-                    } else if let Some(&page) =
-                        self.history[start..self.log_end].get(((y - 84) / 114) as usize)
-                        && let Some(path) = &title.opening.pages[page].voice
-                    {
-                        self.sound.voice(host, client, Some(path), false)?;
+                    let index = start + ((y - 84) / 114) as usize;
+                    if index < self.log_end {
+                        if x > 1080 {
+                            let action = match self.history.get(index) {
+                                Some(&page) => SystemAction::Jump(page),
+                                None => SystemAction::JumpRoom(index - self.history.len()),
+                            };
+                            self.request(action, 8);
+                        } else if let Some(path) = self.log_line(title, index).and_then(|(_, _, voice)| voice).map(str::to_owned) {
+                            self.sound.voice(host, client, Some(&path), false)?;
+                        }
                     }
                 }
             }
@@ -1143,18 +1276,24 @@ impl Play {
                         match a.id & 255 {
                             0 => self.sound_tab = false,
                             1 => self.sound_tab = true,
-                            2 if self.in_story_menu() => {
-                                self.log_end = self.history.len();
+                            2 if self.settings_footer_enabled(2) => {
+                                self.log_end = self.log_len();
                                 self.store_settings(host, client, pool, Screen::Backlog)?;
                             }
-                            3 if self.in_story_menu() => {
+                            3 if self.settings_footer_enabled(3) => {
                                 self.store_settings(host, client, pool, Screen::Save)?
                             }
                             4 if self.has_save() => {
                                 self.store_settings(host, client, pool, Screen::Load)?
                             }
-                            5 if self.in_story_menu() => {
-                                self.store_settings(host, client, pool, Screen::Story)?
+                            5 if self.settings_footer_enabled(5) => {
+                                let destination = if self.parent == Screen::Investigation {
+                                    self.notebook = Default::default();
+                                    Screen::Notebook
+                                } else {
+                                    Screen::Story
+                                };
+                                self.store_settings(host, client, pool, destination)?
                             }
                             6 => self.settings.reset_tab(self.sound_tab),
                             8 if self.parent != Screen::Title => {
@@ -1200,40 +1339,35 @@ impl Play {
                     }
                 }
             }
-            Screen::Investigation => {
-                if back {
-                    self.goto(Screen::Title, now);
-                } else if input.buttons_pressed & buttons::F6 != 0 {
-                    self.menu(Screen::Save, now);
-                } else if input.buttons_pressed & buttons::F8 != 0 && self.has_save() {
-                    self.menu(Screen::Load, now);
-                } else if click || enter {
-                    self.note = "部屋の調査は次の対応範囲です。Esc でタイトルへ".into();
-                    self.dirty = true;
-                }
-            }
+            Screen::Investigation => self.room_input(title, host, client, pool, input, now)?,
+            Screen::Notebook => self.notebook_input(title, input, now)?,
             Screen::Title => {}
             Screen::ExitPrompt => self.goto(Screen::Title, now),
         }
         Ok(())
     }
     fn manual_message_input(&mut self, total: usize, enter: bool, press: bool, held: bool, now: u64) {
+        if self.message_acknowledged(total,enter,press,held) {
+            self.advance(now);
+        }
+    }
+    fn message_acknowledged(&mut self, total: usize, enter: bool, press: bool, held: bool) -> bool {
         if self.visible < total {
             if enter || press {
                 self.visible = total;
                 self.dirty = true;
             }
-            return;
+            return false;
         }
         // The native message wait returns on mouse-up. Revealing unfinished
         // text consumes its click, so that release cannot also start a voice.
         self.message_press_pending |= press;
-        if enter || (self.message_press_pending && !held) {
-            self.advance(now);
-        }
+        enter || (self.message_press_pending && !held)
     }
 
     fn restore_quick(&mut self, page: usize, now: u64) {
+        self.room_history.truncate(0);
+        self.room=None;
         self.forward = Forward::Manual;
         self.message(page, now);
         self.new_speech = Some(true);
@@ -1274,7 +1408,10 @@ impl Play {
                 self.forward = Forward::Manual;
                 self.voice_repeat = !self.voice_repeat;
                 if self.screen != Screen::Recall {
-                    let path = self.voice_repeat.then_some(title.opening.pages[self.page].voice.as_deref()).flatten();
+                    let page = if self.screen == Screen::Investigation {
+                        self.room.as_ref().and_then(|r|r.page.as_ref())
+                    } else {title.opening.pages.get(self.page)};
+                    let path = page.filter(|_|self.voice_repeat).and_then(|p|p.voice.as_deref());
                     self.sound.voice(host, client, path, self.voice_repeat)?;
                 }
             }
@@ -1292,7 +1429,7 @@ impl Play {
                 self.message(dest, now);
             }
             Button::Log => {
-                self.log_end = self.history.len();
+                self.log_end = self.log_len();
                 self.menu(Screen::Backlog, now);
             }
             Button::Auto | Button::Read | Button::All => {
@@ -1313,7 +1450,7 @@ impl Play {
                 self.next_skip = now.saturating_add(220 - 2 * u64::from(self.settings.skip_speed));
             }
             Button::Fold => self.collapsed = !self.collapsed,
-            Button::Notebook => {}
+            Button::Notebook => self.open_notebook(now),
         }
         Ok(())
     }

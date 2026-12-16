@@ -8,7 +8,7 @@ Unsupported revisions fail visibly. No installed game is included.
 
 ## Implemented profile
 
-Title, opening, settings, slots, portrait viewer, CG gallery and authored scene recall.
+Opening, MES execution, first investigation, notebook, room saves and transfer to the café.
 
 ## Native contract
 
@@ -31,3 +31,5 @@ distinct layouts. Use an isolated data directory for compatibility testing.
 Run `cargo test --release --locked -p crysirror-silky --lib` for synthetic
 regressions. The ignored integration cases need local, revision-matched inputs.
 See [scope and limitations](SATD.md).
+
+The [MES contract](ROOM_MES.md) documents operands, waits and the initial investigation.

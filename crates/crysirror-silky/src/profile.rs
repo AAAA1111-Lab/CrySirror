@@ -66,7 +66,12 @@ pub(crate) fn member(code: &[u8], pc: usize, scope: &str, suffix: &str) -> Resul
         .take(128)
         .position(|&b| b == 0)
         .context("unterminated Silky MES resource")?;
-    let name = std::str::from_utf8(&operand[..end])?.to_ascii_uppercase();
+    resource_name(&operand[..end], scope, suffix)
+}
+
+pub(crate) fn resource_name(raw: &[u8], scope: &str, suffix: &str) -> Result<String> {
+    ensure!(raw.len() < 128, "oversized Silky resource name");
+    let name = std::str::from_utf8(raw)?.to_ascii_uppercase();
     ensure!(
         name.ends_with(suffix)
             && name
@@ -75,6 +80,12 @@ pub(crate) fn member(code: &[u8], pc: usize, scope: &str, suffix: &str) -> Resul
         "invalid Silky title resource name"
     );
     Ok(format!("silky/{scope}/{name}"))
+}
+
+pub(crate) fn check_asset(path: &str, scope: &str, suffix: &str) -> Result<()> {
+    let member = path.rsplit('/').next().context("missing saved asset name")?;
+    ensure!(resource_name(member.as_bytes(), scope, suffix)? == path, "invalid saved Silky asset");
+    Ok(())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -190,6 +201,8 @@ pub(crate) fn areas(storage: &dyn ClientStorage, name: &str, digest: &str) -> Re
     Ok(result)
 }
 pub struct Title {
+    pub(crate) room_maps: crate::room::Maps,
+    pub(crate) library: crate::mes::machine::Library,
     pub recall_flag_ids: [u32; 8],
     pub gallery: crate::gallery::Catalogue,
     pub gallery_controls: Vec<Area>,
@@ -245,6 +258,8 @@ impl Title {
             atlas_size,
         )?;
         Ok(Self {
+            room_maps: crate::room::Maps::load(storage)?,
+            library: crate::mes::machine::Library::load(crate::mes::Module::parse("LIBLARY.LIB", library)?)?,
             gallery: crate::gallery::Catalogue::load(&pe)?,
             gallery_controls: areas(
                 storage,

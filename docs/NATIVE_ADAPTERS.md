@@ -46,7 +46,7 @@ The [desktop guide](DESKTOP_API.md) lists the available launch options.
 | [Circus](#circus) | Native ADV_TXT/MES profiles, PCK/DAT resources, CRXG graphics, XPCM audio, dialogue, menus, screen effects and native save slots. |
 | [CatSystem2](#catsystem2) | INT/FWP resources, HG3 graphics, KCS/FES/CST scenarios, dialogue, image effects, E-mote and menus. |
 | [QLIE](#qlie) | FilePack archives, .s scenarios, ABMP animation, DPNG graphics, text/ruby, buttons, transitions, audio, movies and saves. |
-| [Silky](../crates/crysirror-silky/README.md) | Silky MES for the reviewed Kimagure Temptation patch. Title, opening, settings, slots, portrait viewer, CG gallery and authored scene recall. |
+| [Silky](../crates/crysirror-silky/README.md) | Silky MES for the reviewed Kimagure Temptation patch. Opening, MES execution, first investigation, notebook, room saves and transfer to the café. |
 | [Majiro](#majiro) | MJO scenarios, ARC resources, RCT/RC8 graphics, text, choices, sprite animation, music, voice, backlog and saves. |
 | [AliceSoft System 4](#alicesoft-system-4) | System40.ini, AIN v5 scenarios, ALD/ALK resources and QNT graphics. |
 | [System-NNN](#system-nnn) | SPT scenarios, Black Cyc archives, DWQ graphics, VAW audio, text, choices and picture effects. |

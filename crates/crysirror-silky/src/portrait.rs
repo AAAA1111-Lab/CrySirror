@@ -68,6 +68,8 @@ pub struct Portrait {
     texture_slot: u32,
     cg_generation: Option<usize>,
     cg_face_pc: Option<usize>,
+    player_gain: Option<u8>,
+    applied_gain: Option<u8>,
 }
 impl Portrait {
     pub(crate) fn alternate_plane() -> Self {
@@ -90,6 +92,16 @@ impl Portrait {
     }
     pub fn active(&self) -> Option<&str> {
         self.shown.as_deref()
+    }
+    pub(crate) fn set_player_gain(&mut self, gain: u8) {
+        self.player_gain = (gain != 128).then_some(gain);
+    }
+    pub(crate) fn set_composition(&self, host: &mut dyn HostServices, client: ClientId, depth: i32, opacity: u8) -> Result<()> {
+        host.submit_engine(client, 1, &serde_json::to_vec(&json!({"layers":[
+            {"op":"set_order","id":self.layer(),"order":[20,depth]},
+            {"op":"set_opacity","id":self.layer(),"opacity":opacity}
+        ]}))?)?;
+        Ok(())
     }
     pub fn sync(
         &mut self,
@@ -221,7 +233,7 @@ impl Portrait {
             super::dynamic_cg::initial_placement(&model.puppet)?
         } else {
             let origin_y = viewer.map_or_else(|| scene.model_origin_y(), |v| v.model_origin_y());
-            [0., origin_y - height as f32 * 0.5]
+            [scene.standing_x(), origin_y - height as f32 * 0.5]
         };
         let moved = model.puppet.set_placement(coord, scale)?;
         let view_changed = view != self.last_view;
@@ -236,7 +248,7 @@ impl Portrait {
             || self.applied_overlays != scene.overlays
             || self.applied_idle != idle
             || view_changed
-            || animate != self.animation;
+            || animate != self.animation || self.player_gain != self.applied_gain;
         let mouth_changed = self.last_mouth != mouth;
         if changed {
             model.puppet.stop_sdk_timeline("")?;
@@ -298,6 +310,8 @@ impl Portrait {
             model.puppet.set_sdk_variable("face_talk", mouth)?;
             self.last_mouth = mouth;
         }
+        model.puppet.set_windows_player_rgb([self.player_gain.unwrap_or(128); 3]);
+        self.applied_gain = self.player_gain;
         advance_pose(&mut model.puppet, elapsed, &mut self.action_label, &mut self.pending_idle)?;
         let mut frame = model.puppet.frame_on_canvas([width as f32, height as f32])?;
         frame.stored_rgb = true;
