@@ -37,7 +37,7 @@ impl View {
             if group == 15 {
                 // Atlas order after reset is title, return, exit; AREA orders return before title.
                 let src = [0, 52, 104, 156, 208, 260, 312, 416, 364, 468][i];
-                let active = matches!(i, 0 | 1 | 6 | 7 | 8 | 9) || p.in_story_menu();
+                let active = p.settings_footer_enabled(i);
                 self.atlas(
                     id,
                     atlas,

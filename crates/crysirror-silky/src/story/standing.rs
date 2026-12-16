@@ -4,7 +4,8 @@ use super::{Instruction, Scene};
 use crate::profile::member;
 use anyhow::{Context, Result, ensure};
 
-struct StandingModels {
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(crate) struct StandingModels {
     banks: [String; 2],
     face: usize,
     arm: Option<usize>,
@@ -12,7 +13,31 @@ struct StandingModels {
 }
 
 impl StandingModels {
-    fn publish(&self, scene: &mut Scene) {
+    pub(crate) fn uses(&self, banks: &[String; 2]) -> bool { self.banks == *banks }
+    pub(crate) fn cue_expression(&mut self, face: i32, blush: i32) -> Result<()> {
+        if self.face != usize::try_from(face)? { self.expression(face, blush.max(0))?; }
+        Ok(())
+    }
+    pub(crate) fn validate(&self) -> Result<()> {
+        ensure!(self.face < 14 && self.blush <= 1 && self.arm.is_none_or(|a| a < 3), "invalid saved standing expression");
+        for bank in &self.banks {
+            crate::profile::check_asset(bank, "data", ".PSB")?;
+        }
+        Ok(())
+    }
+    pub(crate) fn new(banks: [String;2]) -> Self {
+        Self {banks,face:0,arm:None,blush:0}
+    }
+    pub(crate) fn expression(&mut self, face:i32, blush:i32)->Result<()> {
+        ensure!((0..14).contains(&face) && (0..=1).contains(&blush), "unsupported standing face or blush");
+        self.face=face as usize;self.blush=blush as usize;
+        Ok(())
+    }
+    pub(crate) fn arm(&mut self, arm:i32)->Result<()> {
+        ensure!((0..3).contains(&arm),"unsupported standing arm");
+        self.arm=Some(arm as usize);Ok(())
+    }
+    pub(crate) fn publish(&self, scene: &mut Scene) {
         let second = self.face >= 8;
         scene.portrait = Some(self.banks[usize::from(second)].clone());
         scene.face = Some(if second { self.face - 7 } else { self.face });
@@ -217,12 +242,7 @@ impl StandingPlane {
             scene.idle = None;
             scene.pose_pc = None;
             scene.idle_pc = None;
-            let model = StandingModels {
-                banks,
-                face: 0,
-                arm: None,
-                blush: 0,
-            };
+            let model = StandingModels::new(banks);
             model.publish(scene);
             self.0 = Some(model);
         } else if ins.op == 0x17 && (call.int(38) || call.int(39) || fades_out(previous, ins.pc)) {

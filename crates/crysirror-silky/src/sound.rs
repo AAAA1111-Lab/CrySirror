@@ -8,9 +8,9 @@ use crysirror_core::{
 
 #[derive(Default)]
 pub struct Sound {
-    pending: [Option<(u64, String)>; 3],
+    pending: [Option<(u64, String)>; 7],
     pub music: Option<u8>,
-    gain: [Option<f32>; 3],
+    gain: [Option<f32>; 7],
     actor: usize,
     pub prepared: [u64; 3],
 }
@@ -129,7 +129,39 @@ impl Sound {
     }
     pub fn silence_speech(&mut self, host: &mut dyn HostServices, client: ClientId) -> Result<()> {
         self.stop(host, client, 1)?;
-        self.stop(host, client, 2)
+        for channel in 2..self.pending.len() {
+            self.stop(host, client, channel)?;
+        }
+        Ok(())
+    }
+    pub(super) fn room_effect(
+        &mut self,
+        host: &mut dyn HostServices,
+        client: ClientId,
+        lane: u8,
+        path: &str,
+    ) -> Result<()> {
+        self.start(host, client, 2 + usize::from(lane), path, false)
+    }
+    pub(super) fn stop_room_effect(
+        &mut self,
+        host: &mut dyn HostServices,
+        client: ClientId,
+        lane: u8,
+        steps: u32,
+    ) -> Result<()> {
+        let channel = 2 + usize::from(lane);
+        self.retire(host, client, channel)?;
+        // The original effect channel's DirectSound fade worker divides its
+        // gain delta by the script count and polls it every 15 milliseconds.
+        host.submit_audio(
+            client,
+            AudioRequest::Stop {
+                channel: channel as u32,
+                fade_ms: steps as f32 * 15.,
+            },
+        )?;
+        Ok(())
     }
     pub fn voice(
         &mut self,
@@ -157,7 +189,7 @@ impl Sound {
         client: ClientId,
         settings: &super::settings::Settings,
     ) -> Result<()> {
-        for channel in 0..3 {
+        for channel in 0..self.gain.len() {
             let gain = settings.gain(channel, self.actor);
             if self.gain[channel] != Some(gain) && self.pending[channel].is_none() {
                 host.submit_audio(
@@ -187,7 +219,7 @@ impl Sound {
                     bail!("Silky audio {path}: {}", receipt.error.unwrap_or_default())
                 }
                 AudioPreparePhase::Ready => {
-                    self.prepared[channel] += 1;
+                    self.prepared[channel.min(2)] += 1;
                     self.retire(host, client, channel)?;
                 }
             }

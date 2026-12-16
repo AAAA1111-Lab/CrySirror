@@ -41,6 +41,7 @@ pub fn quick_save(storage: &dyn ClientStorage, page: usize) -> Result<Vec<usize>
 pub enum Slot {
     Empty,
     At(usize),
+    Room(u32),
     Unsupported,
 }
 
@@ -114,15 +115,32 @@ pub fn inspect(storage: &dyn ClientStorage, id: usize) -> Result<Slot> {
     let Some(meta) = storage.metadata(Mount::Save, path.relative())? else {
         return native_slot(storage, id);
     };
-    if meta.is_directory || meta.size.is_some_and(|s| s != 8) {
+    if meta.is_directory || meta.size.is_some_and(|s| s > crate::room::CHECKPOINT_LIMIT as u64) {
         return Ok(Slot::Unsupported);
     }
-    let bytes = read_all(storage.open_read(&path)?.as_ref(), 8)?;
+    let bytes = read_all(storage.open_read(&path)?.as_ref(), crate::room::CHECKPOINT_LIMIT as u64)?;
+    if bytes.starts_with(b"SK02") {
+        return Ok(crate::room::Room::checkpoint_label(&bytes).map_or(Slot::Unsupported, Slot::Room));
+    }
     let slot = bytes
         .get(4..8)
         .and_then(|n| Some(u32::from_le_bytes(n.try_into().ok()?) as usize))
         .filter(|n| cursor_record(*n).is_ok_and(|v| v.as_slice() == bytes));
     Ok(slot.map_or(Slot::Unsupported, Slot::At))
+}
+
+pub(crate) fn load_room(storage: &dyn ClientStorage, id: usize) -> Result<crate::room::Room> {
+    let data = read_all(storage.open_read(&checkpoint(id)?)?.as_ref(), crate::room::CHECKPOINT_LIMIT as u64)?;
+    let mut room = crate::room::Room::decode_checkpoint(&data)?;
+    room.restore_assets(storage)?;
+    Ok(room)
+}
+
+pub(crate) fn save_room(storage: &dyn ClientStorage, id: usize, data: &[u8]) -> Result<Slot> {
+    ensure!(inspect(storage,id)? != Slot::Unsupported, "unsupported existing Silky slot");
+    let label = crate::room::Room::checkpoint_label(data)?;
+    storage.write_atomic(&checkpoint(id)?,data)?;
+    Ok(Slot::Room(label))
 }
 pub fn catalogue(storage: &dyn ClientStorage) -> Result<[Slot; COUNT]> {
     let mut slots = [Slot::Empty; COUNT];

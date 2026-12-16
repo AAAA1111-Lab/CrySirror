@@ -1,6 +1,6 @@
 //! Native MES library 29, group 48. Static call sites include untaken branches.
 //! Playback consumers dispatch commands only after the script reaches their PC.
-use crate::story::{Instruction, instruction};
+use crate::mes::{Instruction, instruction};
 use anyhow::{Context, Result, ensure};
 use crysirror_puppet_eluna::ElunaPuppet;
 use serde::Serialize;

@@ -5,6 +5,49 @@ use crysirror_puppet::PuppetSource;
 use crysirror_puppet_eluna::{ElunaPuppet, emote_key_from_header};
 use std::path::Path;
 
+#[test]
+#[ignore = "needs the original room standing models"]
+fn standing_player_gain_matches_native_diffuse_and_preserves_masks_and_multiply() -> Result<()> {
+    use crysirror_puppet::PartBlend;
+    let root = std::env::var_os("KIMATEN_PORTRAIT_MODELS").context("local room standing models")?;
+    for member in ["TB00_H0007.PSB", "TB01_H0007.PSB"] {
+        let bytes = std::fs::read(Path::new(&root).join(member))?;
+        let mut puppet = ElunaPuppet::from_psb(&[&bytes], emote_key_from_header(&bytes))?;
+        puppet.crossfade_indexed_action(None, 168, 0., 0.)?;
+        for index in [0,10,8] { puppet.play_indexed_overlay(index)?; }
+        puppet.advance_windows_sdk_ms(500)?;
+        let frame = puppet.frame_on_canvas([1280.,720.])?;
+        let saved = puppet.checkpoint();
+        puppet.set_windows_player_rgb([160; 3]);
+        assert_eq!(puppet.frame_on_canvas([1280.,720.])?, frame);
+        puppet.advance_windows_sdk_ms(0)?;
+        let colored = puppet.frame_on_canvas([1280.,720.])?;
+        puppet.restore_checkpoint(&saved);
+        puppet.advance_windows_sdk_ms(0)?;
+        let neutral = puppet.frame_on_canvas([1280.,720.])?;
+        assert_eq!(colored.parts.len(), neutral.parts.len());
+        let mut responsive = 0;
+        let mut multiply = 0;
+        for (a,b) in neutral.parts.iter().zip(&colored.parts) {
+            assert_eq!((&a.id, &a.positions, &a.masks), (&b.id, &b.positions, &b.masks));
+            if a.visible && matches!(a.blend, PartBlend::Normal | PartBlend::Darken) {
+                for (old,new) in a.colors.iter().zip(&b.colors) {
+                    assert_eq!(old[3], new[3]);
+                    if (old[0] * 127.5 - 128.).abs() < 0.001 {
+                        assert!((new[0] * 127.5 - 200.).abs() < 0.001);
+                        responsive += 1;
+                    }
+                }
+            } else {
+                assert_eq!(a.colors, b.colors);
+                multiply += usize::from(a.visible && a.blend == PartBlend::Multiply);
+            }
+        }
+        assert!(responsive > 200 && multiply > 0, "{member} did not exercise both draw paths");
+    }
+    Ok(())
+}
+
 fn sample_model(root: &Path, suit: usize, side: u8, bank: usize) -> Result<()> {
     let mut viewer = Viewer {
         suit,

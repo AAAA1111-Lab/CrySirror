@@ -2,9 +2,11 @@
 #![forbid(unsafe_code)]
 mod gallery;
 pub mod dynamic_cg;
+mod mes;
 mod motion;
 mod play;
 mod portrait;
+mod room;
 mod settings;
 mod slots;
 mod sound;
@@ -254,19 +256,26 @@ impl VmAdapter for TitleController {
         Err(Error::Unsupported("Silky title restore"))
     }
     fn diagnostics(&self) -> Vec<u8> {
+        let room = self.play.room.as_ref().filter(|_| matches!(self.play.screen, Screen::Investigation | Screen::Notebook));
         let recall = self.play.screen == Screen::Recall;
         let page_index = if recall { self.play.recall_at } else { self.play.page };
-        let page = if recall { self.play.recall_pages.get(page_index) }
+        let page = if let Some(room) = room { room.page.as_ref() }
+            else if recall { self.play.recall_pages.get(page_index) }
             else { self.title.as_ref().and_then(|title| title.opening.pages.get(page_index)) };
         json!({"profile":"kimaten-patch-title","phase":if self.title.is_none(){"preparing".into()}else{format!("{:?}",self.play.screen).to_lowercase()},
-            "message":page_index,"message_pc":page.map(|p|p.pc),
+            "message":if let Some(room)=room {room.page.as_ref().and_then(|_|room.label())}else{Some(page_index as i32)},"message_pc":page.map(|p|p.pc),
+            "room":room.zip(self.title.as_ref()).map(|(r,t)|r.diagnostics(&t.opening.script,&t.library)),
+            "notebook":(self.play.screen==Screen::Notebook).then(||json!({
+                "first":self.play.notebook.first,"selected":self.play.notebook.selected,
+                "scroll":self.play.notebook.scroll,"hover":self.play.notebook.hover
+            })),
             "recall_opacity_ramp":self.play.recall_ramp,
             "recall_previous_portrait":self.play.previous_portrait.active(),
             "recall_choice":self.play.recall_choice(),
             "recall":recall.then(||page.map(|p|json!({"model":p.scene.portrait,"main":p.scene.pose,"difference":p.scene.face,"load_pc":p.scene.cg_load_pc}))),
-            "background":page.map(|p|&p.scene.background),"bgm":self.play.sound.music,"audio_prepared":self.play.sound.prepared,"portrait":self.play.portrait.active(),"visible_chars":self.play.visible,"text_speed":self.play.settings.speed,"read_only_skip":self.play.settings.read_only_skip,
+            "background":room.map(|r|&r.scene.background).or_else(||page.map(|p|&p.scene.background)),"bgm":self.play.sound.music,"audio_prepared":self.play.sound.prepared,"portrait":self.play.portrait.active(),"visible_chars":self.play.visible,"text_speed":self.play.settings.speed,"read_only_skip":self.play.settings.read_only_skip,
             "slots":self.play.slots.map(|s|format!("{s:?}")),"storage_status":self.play.note,
-            "quick_pages":self.play.quick,"history_count":self.play.history.len(),"toolbar_folded":self.play.collapsed,
+            "quick_pages":self.play.quick,"history_count":self.play.log_len(),"toolbar_folded":self.play.collapsed,
             "voice_repeat":self.play.voice_repeat,"forward_mode":format!("{:?}",self.play.forward),"message_hidden":self.play.message_hidden,
             "settings":self.play.settings,"settings_tab_sound":self.play.sound_tab,"viewer":if self.play.screen==Screen::Viewer{Some(serde_json::json!({"suit":self.play.viewer.suit,"stance":self.play.viewer.stance,"face":self.play.viewer.face,"blush":self.play.viewer.blush,"action":self.play.viewer.action,"zoom":(self.play.viewer.zoom * 100.).round() as u8,"hidden":self.play.viewer.hidden,"scroll":self.play.viewer.scroll,"unlock":self.play.viewer.unlock}))}else{None},
             "gallery":(self.play.screen==Screen::Gallery).then(||json!({"page":self.play.gallery.page+1,"stage":self.play.gallery.stage,"seen":self.play.gallery.seen.count(0..self.title.as_ref().unwrap().gallery.images.len())})),

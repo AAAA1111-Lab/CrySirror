@@ -54,6 +54,17 @@ pub fn button_at(x: i32, y: i32, collapsed: bool) -> Option<Button> {
 }
 impl Button {
     pub fn enabled(self, p: &Play, title: &Title) -> bool {
+        if p.screen == Screen::Investigation {
+            return match self {
+                Self::Save | Self::Settings | Self::Auto | Self::All | Self::Fold => true,
+                Self::Load => p.has_save(),
+                Self::Log => p.log_len() > 0,
+                Self::Voice => p.room.as_ref().and_then(|r|r.page.as_ref()).is_some_and(|p|p.voice.is_some()),
+                Self::Read => p.room.as_ref().is_some_and(|r|r.current_line_read()),
+                Self::Notebook => p.room.as_ref().is_some_and(|r|r.notebook_acquired()),
+                _ => false,
+            };
+        }
         if p.screen == Screen::Recall {
             return match self {
                 Self::Auto | Self::All | Self::Fold => true,
@@ -86,6 +97,12 @@ pub const LOG_ROWS: usize = 5;
 mod tests {
     use super::*;
     #[test]
+    fn hotspot_tint_blends_in_the_stored_background_space() {
+        let mut view = View(BTreeMap::new());
+        view.room_highlight([3, 5, 9, 11], "mask");
+        assert_eq!(view.0[&21]["layer"]["blend"], json!({"stored_byte":{"mode":"alpha_over255"}}));
+    }
+    #[test]
     fn toolbar_hits_visible_cells_and_preserves_gaps() {
         for (i, &button) in BUTTONS.iter().enumerate() {
             let x = 591 + 48 * i as i32;
@@ -110,6 +127,10 @@ impl View {
     }
     fn pic(&mut self, id: u32, r: Rect, asset: &str) {
         self.layer(id, r, json!({"kind":"image","asset":asset}), None);
+    }
+    fn room_highlight(&mut self, r: Rect, asset: &str) {
+        let op = self.layer(21, r, json!({"kind":"image","asset":asset}), None);
+        op["layer"]["blend"] = json!({"stored_byte":{"mode":"alpha_over255"}});
     }
     fn atlas(
         &mut self,
@@ -188,6 +209,7 @@ impl View {
                         &title.opening.pages[n].text,
                     );
                 }
+                Slot::Room(label) => self.text(id + 3, [x + 221, y + 45, 331, 76], 18, INK, &format!("調査　{:03}", label)),
                 Slot::Unsupported => {
                     self.text(id + 3, [x + 221, y + 45, 331, 76], 18, INK, "対応範囲外")
                 }
@@ -248,12 +270,16 @@ pub(crate) fn recall_choice_hit(x: i32, y: i32) -> bool {
 
 pub fn draw(p: &Play, title: &Title) -> BTreeMap<u32, Value> {
     let mut v = View(BTreeMap::new());
+    if p.screen == Screen::Investigation {
+        v.notices(p);
+    }
     let opening = &title.opening;
-    match p.screen {
+    let room_page = p.room.as_ref().filter(|_|p.screen==Screen::Investigation).and_then(|r|r.page.as_ref());
+    match if room_page.is_some() { Screen::Story } else {p.screen} {
         Screen::Title | Screen::ExitPrompt => {}
         Screen::Card(i) => v.pic(20, FULL, &opening.cards[i]),
         Screen::Story | Screen::Recall => {
-            let page = if p.screen == Screen::Recall { &p.recall_pages[p.recall_at] } else { &opening.pages[p.page] };
+            let page = if let Some(page)=room_page {page} else if p.screen == Screen::Recall { &p.recall_pages[p.recall_at] } else { &opening.pages[p.page] };
             v.pic(20, FULL, &page.scene.background);
             if p.message_hidden || p.recall_ramp.as_ref().is_some_and(|r| r.to == 255) {
                 return v.0;
@@ -345,6 +371,7 @@ pub fn draw(p: &Play, title: &Title) -> BTreeMap<u32, Value> {
         }
         Screen::Gallery => v.gallery(p, title),
         Screen::Viewer => v.viewer(p, title),
+        Screen::Notebook => v.notebook(p, title),
         Screen::Save | Screen::Load => {
             v.slots(p, title);
             if p.screen == Screen::Load && p.confirm.is_none() && !p.quick.is_empty() {
@@ -354,7 +381,8 @@ pub fn draw(p: &Play, title: &Title) -> BTreeMap<u32, Value> {
         }
         Screen::QuickList | Screen::Backlog => {
             let log = p.screen == Screen::Backlog;
-            v.pic(20, FULL, &opening.pages[p.page].scene.background);
+            let background = p.room.as_ref().map_or(&opening.pages[p.page].scene.background, |room| &room.scene.background);
+            v.pic(20, FULL, background);
             v.panel(21, FULL, [42, 19, 43, 232]);
             v.text(
                 22,
@@ -367,31 +395,19 @@ pub fn draw(p: &Play, title: &Title) -> BTreeMap<u32, Value> {
                     "クイックロード"
                 },
             );
-            let pages = if log {
-                &p.history[p.log_end.saturating_sub(LOG_ROWS)..p.log_end]
-            } else {
-                &p.quick[..]
-            };
-            for (row, &page) in pages.iter().enumerate() {
-                let line = &opening.pages[page];
+            let start = p.log_end.saturating_sub(LOG_ROWS);
+            let rows = if log { p.log_end - start } else { p.quick.len() };
+            for row in 0..rows {
                 let h = if log { 114 } else { 56 };
                 let y = 84 + h * row as u32;
                 let id = 30 + row as u32 * 2;
                 v.panel(id, [65, y, 1140, h - 4], [84, 47, 75, 255]);
-                let prefix = if log {
-                    line.speaker.clone().unwrap_or_default()
-                } else {
-                    format!("Q.{:02}", row + 1)
-                };
                 let text = if log {
-                    format!(
-                        "{}　{}{}",
-                        prefix,
-                        if line.voice.is_some() { "♪　" } else { "" },
-                        line.text
-                    )
+                    let Some((speaker, text, voice)) = p.log_line(title, start + row) else {continue};
+                    format!("{}　{}{}", speaker, if voice.is_some() { "♪　" } else { "" }, text)
                 } else {
-                    format!("{}　{}", prefix, line.text.lines().next().unwrap_or(""))
+                    let line = &opening.pages[p.quick[row]];
+                    format!("Q.{:02}　{}", row + 1, line.text.lines().next().unwrap_or(""))
                 };
                 v.text(
                     id + 1,
@@ -423,12 +439,45 @@ pub fn draw(p: &Play, title: &Title) -> BTreeMap<u32, Value> {
             v.text(64, [1070, 672, 140, 38], 22, WHITE, "戻る");
         }
         Screen::Investigation => {
-            v.pic(20, FULL, &opening.pages[p.page].scene.background);
+            let Some(room)=p.room.as_ref() else {return v.0;};
+            v.pic(20, FULL, &room.scene.background);
+            if let Some((background, tween)) = room.surface_tween() {
+                if let Some((_, path)) = &p.room_rule {
+                    let op = v.layer(21, FULL, json!({"kind":"image","asset":background}), None);
+                    op["layer"]["filter"] = json!({"mask":{"asset":path,"channel":"red","scale":-1.0,"offset":tween.offset()}});
+                    op["layer"]["blend"] = json!({"stored_byte":{"mode":"alpha_over255"}});
+                }
+                return v.0;
+            }
+            if let Some(color) = room.cover_color() {
+                let op = v.layer(85, FULL, json!({"kind":"solid","color":color}), None);
+                op["layer"]["blend"] = json!({"stored_byte":{"mode":"alpha_over255"}});
+                return v.0;
+            }
+            if !matches!(room.wait, crate::room::Wait::Action(_) | crate::room::Wait::Hotspot { .. }) {
+                if room.wait == crate::room::Wait::NotebookHint {
+                    v.atlas(36, "MESSAGE_P", [1480,920], [591 + 48*11,682,44,36],
+                        [682 + 44*11, if p.notebook_hint_step % 2 == 0 {512} else {440}]);
+                }
+                return v.0;
+            }
             let atlas = [1600, 1200];
-            // First room: only ACTSELECT.AREA entry 0 is enabled.
-            v.atlas(21, "MOVE_P", atlas, [201, 211, 380, 134], [0, 152]);
-            v.atlas(22, "MOVE_P", atlas, [985, 61, 295, 68], [1268, 786]);
-            v.panel(23, [0, 687, 541, 30], [172, 47, 90, 255]);
+            if let crate::room::Wait::Action(enabled)=&room.wait {
+                v.atlas(22, "MOVE_P", atlas, [985, 61, 295, 68], [1268, 786]);
+                for area in &title.room_maps.actions {
+                    if enabled.get(area.id as usize)==Some(&true) {
+                        let hovered=room.hover==Some(area.id as i32+1);
+                        v.atlas(41+area.id,"MOVE_P",atlas,area.rect,[380*area.id,152+134*u32::from(hovered)]);
+                    }
+                }
+            } else if matches!(room.wait,crate::room::Wait::Hotspot{..}) {
+                if let Some(h)=&p.room_highlight {v.room_highlight(h.rect,&h.path);}
+                v.atlas(22, "MOVE_P", atlas, [860, 29, 419, 100], [1143, 654]);
+                if let Some(area)=title.room_maps.hotspot_controls.iter().find(|a|a.id==256){
+                    v.atlas(41,"MOVE_P",atlas,area.rect,[1143,854+57*u32::from(room.hover==Some(100))]);
+                }
+            }
+            v.atlas(23, "MOVE_P", atlas, [0, 687, 545, 30], [548, 30]);
             v.atlas(24, "MOVE_P", atlas, [602, 687, 513, 30], [548, 0]);
             for i in 0..8 {
                 v.atlas(
@@ -436,7 +485,7 @@ pub fn draw(p: &Play, title: &Title) -> BTreeMap<u32, Value> {
                     "MOVE_P",
                     atlas,
                     [40 + 60 * i, 679, 52, 38],
-                    [80 + 52 * i, if i < 6 { 0 } else { 114 }],
+                    [80 + 52 * i, if p.room_panel(0xf00 + i).is_some() { 0 } else { 114 }],
                 );
             }
             if !p.note.is_empty() {
@@ -469,7 +518,7 @@ pub fn draw(p: &Play, title: &Title) -> BTreeMap<u32, Value> {
                 SystemAction::ReleaseGallery => "すべてのCGを解放しますか？",
                 SystemAction::Title => "タイトルへ戻りますか？",
                 SystemAction::Exit => "ゲームを終了しますか？",
-                SystemAction::Jump(_) => "このメッセージに戻りますか？",
+                SystemAction::Jump(_) | SystemAction::JumpRoom(_) => "このメッセージに戻りますか？",
             },
         );
         v.text(
@@ -486,3 +535,5 @@ pub fn draw(p: &Play, title: &Title) -> BTreeMap<u32, Value> {
 mod controls;
 #[path = "ui_gallery.rs"]
 mod gallery;
+#[path = "ui_notebook.rs"]
+mod notebook;

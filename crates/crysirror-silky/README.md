@@ -9,6 +9,10 @@ Unsupported revisions fail visibly. No installed game is included.
 ## Implemented profile
 
 Title, opening, settings, slots, portrait viewer, CG gallery and authored scene recall.
+After the opening, the bounded MES interpreter runs the first investigation,
+the move to the café and acquisition of the investigation notebook. The
+action menu, hotspot map and dialogue each support saving and resuming
+their pending input in a CrySirror `SK02` sidecar.
 
 ## Native contract
 
@@ -30,4 +34,10 @@ distinct layouts. Use an isolated data directory for compatibility testing.
 
 Run `cargo test --release --locked -p crysirror-silky --lib` for synthetic
 regressions. The ignored integration cases need local, revision-matched inputs.
+Set `KIMATEN_SCENE_SCRIPTS` to the reviewed MES/LIB directory and
+`KIMATEN_ROOM_CUES` to its matching VO directory for the room checks.
+The full installed suite also needs `KIMATEN_PORTRAIT_MODELS` and
+`KIMATEN_CG_MODELS`. Run it with `-- --include-ignored --test-threads=1`.
 See [scope and limitations](SATD.md).
+
+The [MES contract](ROOM_MES.md) documents operands, waits and the initial investigation.

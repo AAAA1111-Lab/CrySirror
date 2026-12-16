@@ -36,7 +36,9 @@ below are technical background, not a current game-coverage matrix.
 
 [Silky](../crates/crysirror-silky/README.md) supports the reviewed Kimagure Temptation patch through the opening,
 including settings, save slots, the portrait viewer, CG gallery and scene recall.
-The first room investigation is not yet playable.
+After the opening, the bounded MES interpreter runs the first room investigation,
+the move to the café and acquisition of the notebook. Room checkpoints preserve
+pending menu, hotspot and dialogue input.
 
 ## KiriKiri
 
