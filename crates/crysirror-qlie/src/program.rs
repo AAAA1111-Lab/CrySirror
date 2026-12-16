@@ -108,30 +108,7 @@ pub fn decode_text(bytes: &[u8]) -> Result<String> {
             }
         }
         (None, None) => {
-            if !has_binary_control_bytes(bytes) {
-                let (s_text, _) = encoding_rs::SHIFT_JIS.decode_without_bom_handling(bytes);
-                let (g_text, _) = encoding_rs::GB18030.decode_without_bom_handling(bytes);
-                let count_stats = |t: &str| {
-                    let repl = t.chars().filter(|&c| c == '\u{FFFD}').count();
-                    let non_ascii = t.chars().filter(|&c| !c.is_ascii() && c != '\u{FFFD}').count();
-                    (repl, non_ascii)
-                };
-                let (s_repl, s_non_ascii) = count_stats(&s_text);
-                let (g_repl, g_non_ascii) = count_stats(&g_text);
-                let use_gbk = g_repl < s_repl
-                    || (g_repl == s_repl && score_gbk_bytes(bytes) > score_sjis_bytes(bytes));
-                let (enc, text, repl, non_ascii) = if use_gbk {
-                    ("GBK", g_text, g_repl, g_non_ascii)
-                } else {
-                    ("CP932", s_text, s_repl, s_non_ascii)
-                };
-                if non_ascii >= 16 && repl.saturating_mul(100) <= non_ascii {
-                    log::warn!(
-                        "QLIE decode_text: lossy {enc} fallback ({repl} replacement chars in {non_ascii} non-ASCII chars)"
-                    );
-                    return Ok(text.into_owned());
-                }
-            }
+            // Never replace undecodable bytes in executable script or resource names.
             anyhow::bail!("QLIE text source is neither UTF-16, UTF-8, CP932, nor GBK")
         }
     }
@@ -753,12 +730,12 @@ mod tests {
             assert_eq!(decode_text(&bytes).unwrap(), zh, "failed on GBK {zh}");
         }
 
-        // Long GBK text with a single stray invalid byte falls back cleanly via lossy decoder
+        // Even a single bad byte in long script text must fail closed.
         let long_zh = "中文测试".repeat(30);
         let (raw_long, _, _) = encoding_rs::GB18030.encode(&long_zh);
         let mut raw_with_err = raw_long.into_owned();
         raw_with_err.push(0xff);
-        assert!(decode_text(&raw_with_err).unwrap().starts_with(&long_zh));
+        assert!(decode_text(&raw_with_err).is_err());
 
         // Short / binary bytes are rejected
         assert!(decode_text(&[0xff, 0xff, 0x01, 0x02]).is_err());

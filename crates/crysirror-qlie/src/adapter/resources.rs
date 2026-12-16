@@ -32,7 +32,9 @@ pub(super) fn prepare(
         // Older installed profiles use .dat for these same text catalogs.
         // Keep the allowlist explicit: image/movie .dat payloads are binary.
         let native_text_catalog = matches!(logical.as_str(),
-            "system/etc/game.dat" | "system/voice/voicedata.dat" | "system/font/fontdata.dat");
+            "system/etc/game.dat" | "system/voice/voicedata.dat" | "system/font/fontdata.dat"
+            | "system/etc/game.txt" | "system/voice/voicedata.txt" | "system/font/fontdata.txt"
+            | "system/config.txt") || logical.ends_with("/system/config.txt");
         if !logical.ends_with(".s") && !logical.ends_with(".txt")
             && !native_text_catalog {
             continue;
