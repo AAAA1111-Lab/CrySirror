@@ -6,7 +6,11 @@ use crate::{Assembly, Error, Result};
 use crate::fast_hash::{HashMap, HashSet};
 use std::sync::Arc;
 mod app_context;
+mod initializers;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+mod leaf_jit;
+#[cfg(all(all(any(target_arch = "aarch64", target_arch = "x86_64"), any(target_os = "macos", target_os = "windows", target_os = "linux", target_os = "android")), not(all(target_os = "macos", target_arch = "aarch64"))))]
+#[path = "runtime/leaf_jit/native.rs"]
 mod leaf_jit;
 mod method_profile;
 mod arrays;
@@ -44,8 +48,10 @@ mod game_callbacks;
 mod net_primitives;
 mod memory_views;
 mod native_memory;
+pub use native_memory::NativeBufferBorrow;
 mod unsafe_memory;
 mod typed_references;
+mod varargs;
 mod type_initialization;
 mod symbols;
 pub use symbols::{DiagnosticError, ManagedExceptionRecord, ManagedStackFrame, SymbolLimits};
@@ -219,6 +225,16 @@ impl From<Error> for Trap {
 }
 pub(crate) type VmResult<T> = std::result::Result<T, Trap>;
 pub(crate) type ResolveKey = (usize, u32, Vec<TypeHandle>, Vec<TypeHandle>);
+/// Verified instruction offsets and decoded opcodes depend only on the
+/// module and MethodDef. Closed generic calls share them, never their locals,
+/// resolved types, dispatch caches, or initialization state.
+#[derive(Clone)]
+pub(crate) struct DecodedBody {
+    body: Arc<MethodBody>,
+    boundaries: Arc<HashSet<usize>>,
+    fast: Arc<[interpreter::fast::FastOp]>,
+}
+
 pub(crate) struct PreparedMethod {
     /// The method, shared by its frames.
     handle: Arc<MethodHandle>,
@@ -229,10 +245,13 @@ pub(crate) struct PreparedMethod {
     boundaries: Arc<HashSet<usize>>,
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     leaf: Option<Arc<leaf_jit::Kernel>>,
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    regions: Option<Arc<leaf_jit::Regions>>,
     fast: Arc<[interpreter::fast::FastOp]>,
     locals: Vec<Value>,
     /// Bodies short enough to run at the call site without a frame.
     trivial: Option<Trivial>,
+    initializer: std::sync::OnceLock<Option<initializers::Plan>>,
 }
 /// Frameless method bodies: `ret`, a constant, `this.field` and
 /// `this.field = arg1`. Each has no locals or handlers, so running it
@@ -373,6 +392,7 @@ pub(crate) struct Frame {
     pc: usize,
     last_pc: usize,
     args: Vec<Value>,
+    optional_types: Box<[TypeHandle]>,
     locals: Vec<Value>,
     stack: Vec<Value>,
     exception: Option<ObjectRef>,
@@ -380,6 +400,8 @@ pub(crate) struct Frame {
     boundaries: Arc<HashSet<usize>>,
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     leaf: Option<Arc<leaf_jit::Kernel>>,
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    regions: Option<Arc<leaf_jit::Regions>>,
     fast: Arc<[interpreter::fast::FastOp]>,
     continuation: Option<CallContinuation>,
     profile: Option<method_profile::FrameMark>,
@@ -416,7 +438,7 @@ pub struct RuntimeDomain {
     game_links: Option<Vec<game_network::Link>>,
     pub config: RuntimeConfig,
     pub heap: Heap,
-    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    #[cfg(all(any(target_arch = "aarch64", target_arch = "x86_64"), any(target_os = "macos", target_os = "windows", target_os = "linux", target_os = "android")))]
     leaf_jit: Option<leaf_jit::Cache>,
     pub(crate) method_profile: Option<Box<method_profile::MethodProfile>>,
     resources: resource_limits::ResourceState,
@@ -430,6 +452,7 @@ pub struct RuntimeDomain {
     app_context_host: app_context::HostState,
     time_zone_state: time::zone::State,
     memory_view_layouts: HashMap<TypeHandle, Arc<memory_views::MemoryViewLayout>>,
+    cil_layouts: HashMap<TypeHandle, Arc<crate::heap::NativeValueLayout>>,
     native_memory: native_memory::NativeMemoryState,
     native_import_paths: HashMap<String, String>,
     symbols: symbols::SymbolState,
@@ -451,7 +474,7 @@ pub struct RuntimeDomain {
     generic_constraints: generic_constraints::GenericConstraintState,
     regex_cache: regex::EngineCache,
     pub(crate) output: String,
-    pub(crate) bodies: HashMap<(usize, u32), Arc<MethodBody>>,
+    pub(crate) bodies: HashMap<(usize, u32), DecodedBody>,
     /// Successful token resolutions in one generic context. Loaded images are
     /// immutable and binding policy is frozen before execution, so a resolved
     /// token keeps its identity for the domain lifetime.
@@ -474,6 +497,13 @@ pub struct RuntimeDomain {
     pub(crate) assignable_cache: HashMap<(TypeHandle, TypeHandle), bool>,
     /// Reference-free default values by exact type.
     pub(crate) default_values: HashMap<TypeHandle, Value>,
+    // Private to Dictionary<int,int> backing storage, never used for guest arrays.
+    numeric_entries: [Option<std::sync::Arc<crate::value::PackedLayout>>; 2],
+    // Weak storage images. Only the actual dictionaries trace their arrays.
+    empty_dictionary_templates: HashMap<TypeHandle, crate::value::FieldMap>,
+    /// Validated field layouts of small ordinary classes without a finalizer.
+    /// All field values are reference-free defaults. Cleared on context retirement.
+    pub(crate) direct_zero_templates: HashMap<TypeHandle, crate::value::FieldMap>,
     /// Intrinsic types classified as delegates through the installed corlib.
     pub(crate) builtin_delegates: HashMap<u32, bool>,
     /// Declared types of Reflection.Emit FieldBuilder fields.
@@ -559,6 +589,17 @@ impl Default for Runtime {
         Self::new()
     }
 }
+// ECMA-335 I.12.1.3: the evaluation stack carries F. A generic collection
+// intrinsic bypasses the managed argument store, so round to the declared
+// storage type here. IDictionary object casts must still check boxed identity.
+fn typed_collection_argument(value: &Value, ty: &TypeHandle) -> Value {
+    match value {
+        Value::F64(n) if *ty == TypeHandle::builtin(12) => Value::F32(*n as f32),
+        Value::F32(n) if *ty == TypeHandle::builtin(13) => Value::F64(f64::from(*n)),
+        _ => value.clone(),
+    }
+}
+
 impl Runtime {
     pub fn new() -> Self {
         Self::with_config(RuntimeConfig::default())
@@ -580,7 +621,7 @@ impl Runtime {
                 game_links: None,
                 config,
                 heap: Heap::new(),
-                #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+                #[cfg(all(any(target_arch = "aarch64", target_arch = "x86_64"), any(target_os = "macos", target_os = "windows", target_os = "linux", target_os = "android")))]
                 leaf_jit: leaf_jit::Cache::from_env(game_host),
                 method_profile: method_profile::MethodProfile::from_env(),
                 resources: resource_limits::ResourceState::default(),
@@ -594,6 +635,7 @@ impl Runtime {
                 app_context_host: app_context::HostState::default(),
                 time_zone_state: time::zone::State::default(),
                 memory_view_layouts: HashMap::default(),
+                cil_layouts: HashMap::default(),
                 native_memory: native_memory::NativeMemoryState::default(),
                 native_import_paths: HashMap::default(),
                 symbols: symbols::SymbolState::default(),
@@ -629,6 +671,9 @@ impl Runtime {
                 virtual_sites: HashMap::default(),
                 assignable_cache: HashMap::default(),
                 default_values: HashMap::default(),
+                numeric_entries: [None, None],
+                empty_dictionary_templates: HashMap::default(),
+                direct_zero_templates: HashMap::default(),
                 builtin_delegates: HashMap::default(),
                 emit_field_types: HashMap::default(),
                 corlib_reflection: Default::default(),
@@ -723,9 +768,9 @@ impl Runtime {
             .map_err(|error| Error::ResourceLimit(error.to_string()))?;
         self.reserve_metadata_admission()?;
         self.assembly_identities.insert(identity, id);
+        #[cfg(all(any(target_arch = "aarch64", target_arch = "x86_64"), any(target_os = "macos", target_os = "windows", target_os = "linux", target_os = "android")))]
+        if let Some(cache) = &mut self.leaf_jit { cache.assembly(id, bytes, &a); }
         self.assemblies.push(Arc::new(a));
-        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-        if let Some(cache) = &mut self.leaf_jit { cache.assembly(id, bytes); }
         self.commit_metadata_admission(bytes.len());
         Ok(id)
     }
@@ -930,7 +975,11 @@ impl Runtime {
         if top {
             self.reset_step_budget();
         }
-        let result = self.invoke_managed(method, args.to_vec());
+        // Reentrant serializer callbacks repeatedly pass the receiver and one
+        // field. Use the same bounded storage pool as managed call sites.
+        let mut arguments = if args.is_empty() { Vec::new() } else { self.pooled_values() };
+        arguments.extend_from_slice(args);
+        let result = self.invoke_managed(method, arguments);
         let result = result.map_err(|e| boundary(self, e));
         if top {
             self.pending_exception = None;
@@ -1041,6 +1090,19 @@ impl Runtime {
             return Ok(());
         }
         let trace = self.capture_exception_frames(object, reset)?;
+        // Reactive subscribers can consume failures without sending them
+        // to a host log. Opt-in, bounded, type and stack only: never dump
+        // exception messages, file contents, arguments or object fields.
+        static TRACE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        if *TRACE.get_or_init(|| std::env::var_os("CRYSIRROR_CLR_TRACE_THROWS").is_some()) {
+            static COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+            if COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 512
+                && let Ok((ty, ..)) = self.exception_details(object)
+            {
+                eprintln!("CLR throw {} {:?}", self.type_name(&ty).unwrap_or_default(),
+                    &trace[..trace.len().min(12)]);
+            }
+        }
         self.replace_exception_trace(object, Vec::new())?;
         for line in trace {
             self.append_exception_trace(object, line)?;
@@ -1179,7 +1241,7 @@ impl Runtime {
         trivial: &Trivial,
         serial: u64,
         method: &MethodHandle,
-        args: &[Value],
+        args: &mut [Value],
     ) -> VmResult<Option<Option<Value>>> {
         let count = |n: u64, vm: &mut Self| -> VmResult<()> {
             vm.steps = vm.steps.saturating_add(n);
@@ -1212,7 +1274,9 @@ impl Runtime {
                 }
                 count(4, self)?;
                 let address = self.field_address_value(&args[0], field)?;
-                self.write_byref(&address, args[1].clone())?;
+                // No fallback or subsequent read after resolving the field.
+                // Transfer the owned value, including nested struct fields.
+                self.write_byref(&address, std::mem::replace(&mut args[1], Value::Null))?;
                 None
             }
             Trivial::SetMany(stores, instructions) => {
@@ -1242,6 +1306,14 @@ impl Runtime {
         method: MethodHandle,
         args: Vec<Value>,
     ) -> VmResult<ManagedStart> {
+        self.begin_managed_site(method, args, Box::default())
+    }
+    fn begin_managed_site(
+        &mut self,
+        method: MethodHandle,
+        mut args: Vec<Value>,
+        optional_types: Box<[TypeHandle]>,
+    ) -> VmResult<ManagedStart> {
         if method.assembly == scalar_il::ASSEMBLY && !args.iter().all(|v| matches!(v, Value::I32(_))) {
             return Err(invalid("scalar IL requires Int32 arguments").into());
         }
@@ -1251,7 +1323,7 @@ impl Runtime {
         if let Some(prepared) = self.prepared.get(&method).cloned() {
             let expected = prepared.definition.signature.params.len()
                 + usize::from(prepared.definition.signature.has_this);
-            if args.len() != expected {
+            if args.len() != expected + optional_types.len() {
                 return Err(Error::InvalidProgram(format!(
                     "{} needs {expected} arguments, received {}",
                     prepared.definition.name,
@@ -1259,7 +1331,7 @@ impl Runtime {
                 ))
                 .into());
             }
-            if !self.type_initialized(&prepared.owner) {
+            if !self.method_init_satisfied(&prepared.owner) {
                 let mark = self.transient_roots.len();
                 self.transient_roots.extend(args.iter().cloned());
                 let init = self.ensure_method_initialized(&prepared.owner, &prepared.definition);
@@ -1267,10 +1339,23 @@ impl Runtime {
                 init?;
             }
             if let Some(trivial) = &prepared.trivial
-                && let Some(value) = self.run_trivial(trivial, prepared.serial, &method, &args)?
+                && let Some(value) = self.run_trivial(trivial, prepared.serial, &method, &mut args)?
             {
                 self.recycle_values(args);
                 return Ok(ManagedStart::Immediate(value));
+            }
+            if self.game_host && args.len() == 1 && !self.config.gc_stress
+                && self.method_profile.is_none() && prepared.trivial.is_none()
+                && let Some(plan) = prepared.initializer.get_or_init(|| {
+                    if std::env::var_os("CRYSIRROR_CLR_INITIALIZERS").is_some_and(|v| v == "0") {
+                        return None;
+                    }
+                    initializers::Plan::compile(self, &prepared)
+                })
+                && plan.apply(self, &args[0], &prepared.owner)?
+            {
+                self.recycle_values(args);
+                return Ok(ManagedStart::Immediate(None));
             }
             #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
             if let Some(leaf_jit::Kernel::Llvm(leaf)) = prepared.leaf.as_deref()
@@ -1301,6 +1386,7 @@ impl Runtime {
                 pc: 0,
                 last_pc: 0,
                 args,
+                optional_types,
                 locals,
                 stack,
                 exception: None,
@@ -1308,6 +1394,8 @@ impl Runtime {
                 boundaries: prepared.boundaries.clone(),
                 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
                 leaf: prepared.leaf.clone(),
+                #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+                regions: prepared.regions.clone(),
                 fast: prepared.fast.clone(),
                 continuation: None,
                 profile: self.profile_mark(),
@@ -1317,7 +1405,7 @@ impl Runtime {
         if let Some(prepared) = self.prepared_calls.get(&method).cloned() {
             let expected = prepared.definition.signature.params.len()
                 + usize::from(prepared.definition.signature.has_this);
-            if args.len() != expected {
+            if args.len() != expected + optional_types.len() {
                 return Err(Error::InvalidProgram(format!(
                     "{} needs {expected} arguments, received {}",
                     prepared.definition.name,
@@ -1330,7 +1418,7 @@ impl Runtime {
             let mark = self.transient_roots.len();
             self.transient_roots.push(Value::MethodPtr(method.clone()));
             self.transient_roots.extend(args.iter().cloned());
-            let result = if self.type_initialized(&prepared.owner) {
+            let result = if self.method_init_satisfied(&prepared.owner) {
                 Ok(())
             } else {
                 self.ensure_method_initialized(&prepared.owner, &prepared.definition)
@@ -1344,10 +1432,8 @@ impl Runtime {
         self.transient_roots.push(Value::MethodPtr(method.clone()));
         self.transient_roots.extend(args.iter().cloned());
         let result = (|| {
-        let definition = self
-            .assembly(method.assembly)?
-            .method(method.token)?
-            .clone();
+        let image = self.assembly_arc(method.assembly)?;
+        let definition = image.method(method.token)?;
         self.validate_method_constraints(&method)?;
         let owner = TypeHandle {
             assembly: method.assembly,
@@ -1360,7 +1446,7 @@ impl Runtime {
         }
         let expected =
             definition.signature.params.len() + usize::from(definition.signature.has_this);
-        if args.len() != expected {
+        if args.len() != expected + optional_types.len() {
             return Err(Error::InvalidProgram(format!(
                 "{} needs {expected} arguments, received {}",
                 definition.name,
@@ -1368,7 +1454,6 @@ impl Runtime {
             ))
             .into());
         }
-        let image = self.assembly(method.assembly)?;
         if image.has_custom_attribute(
             0x2000_0001,
             "System.Runtime.CompilerServices.ReferenceAssemblyAttribute",
@@ -1402,7 +1487,7 @@ impl Runtime {
                 token: definition.owner,
                 generic_args: (method.type_args.clone()).into(),
             };
-            self.ensure_method_initialized(&owner, &definition)?;
+            self.ensure_method_initialized(&owner, definition)?;
             let ext = ExternalMethod {
                 owner: owner.clone(),
                 name: definition.name.clone(),
@@ -1443,33 +1528,27 @@ impl Runtime {
                 let call = prepare(self, PreparedAction::Host(callback));
                 return self.run_prepared_call(&call, &method, &args);
             }
-            // A valid vararg MethodDef is metadata, not an executable fixed-
-            // arity method. Optional argument lists require their own ABI.
-            // Explicit host bindings above may implement an embedding policy.
-            if definition.signature.calling_convention == 5
-                || definition.signature.sentinel.is_some()
-            {
-                return Err(Error::Unsupported(
-                    "managed vararg invocation requires an explicit host binding".into(),
-                )
-                .into());
+            if definition.signature.sentinel.is_some()
+                || (definition.signature.calling_convention != 5 && !optional_types.is_empty()) {
+                return Err(invalid("invalid vararg method definition").into());
+            }
+            if definition.signature.calling_convention == 5 && definition.body.is_none() {
+                return Err(Error::Unsupported("native vararg invocation requires a host binding".into()).into());
             }
             if definition.body.is_none() {
                 let call = prepare(self, PreparedAction::External(ext));
                 return self.run_prepared_call(&call, &method, &args);
             }
-            let body = if let Some(b) = self.bodies.get(&(method.assembly, method.token)) {
-                b.clone()
+            let key = (method.assembly, method.token);
+            let DecodedBody { body, boundaries, fast } = if let Some(decoded) = self.bodies.get(&key) {
+                decoded.clone()
             } else {
-                let b = Arc::new(
-                    definition
-                        .body
-                        .clone()
-                        .ok_or_else(|| Error::MissingMethod(definition.name.clone()))?,
-                );
-                self.bodies
-                    .insert((method.assembly, method.token), b.clone());
-                b
+                let body = Arc::new(definition.body.clone().ok_or_else(|| Error::MissingMethod(definition.name.clone()))?);
+                let boundaries = Arc::new(interpreter::validate_code(&body)?);
+                let fast = interpreter::fast::decode(&body.code, &boundaries);
+                let decoded = DecodedBody { body, boundaries, fast };
+                self.bodies.insert(key, decoded.clone());
+                decoded
             };
             let mut locals = Vec::with_capacity(body.locals.len());
             for sig in &body.locals {
@@ -1493,10 +1572,14 @@ impl Runtime {
                     serial
                 }
             };
-            let boundaries = Arc::new(interpreter::validate_code(&body)?);
-            let fast = interpreter::fast::decode(&body.code, &boundaries);
             #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
             let leaf = self.leaf_jit.as_mut().and_then(|cache| cache.prepare(&method, &definition.signature, &body, &boundaries));
+            #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+            let regions = if self.config.gc_stress || self.method_profile.is_some() {
+                None
+            } else {
+                self.leaf_jit.as_ref().and_then(|cache| cache.regions(&method))
+            };
             // Locals of reference-free defaults can be reused as a template.
             if locals.iter().all(|v| !matches!(v, Value::Object(_) | Value::ByRef(_))) {
                 self.prepared.insert(
@@ -1504,15 +1587,28 @@ impl Runtime {
                     Arc::new(PreparedMethod {
                         handle: Arc::new(method.clone()),
                         serial,
-                        definition: definition.clone(),
+                        // Initialization and arity checks only need metadata.
+                        // The IL is already held by the shared decoded body.
+                        definition: MethodDef {
+                            token: definition.token,
+                            owner: definition.owner,
+                            flags: definition.flags,
+                            impl_flags: definition.impl_flags,
+                            name: definition.name.clone(),
+                            signature: definition.signature.clone(),
+                            body: None,
+                        },
                         owner: owner.clone(),
                         body: body.clone(),
                         boundaries: boundaries.clone(),
                         #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
                         leaf: leaf.clone(),
+                        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+                        regions: regions.clone(),
                         fast: fast.clone(),
                         locals: locals.clone(),
-                        trivial: Trivial::detect(&definition, &body),
+                        trivial: Trivial::detect(definition, &body),
+                        initializer: Default::default(),
                     }),
                 );
             }
@@ -1524,6 +1620,7 @@ impl Runtime {
                 pc: 0,
                 last_pc: 0,
                 args,
+                optional_types,
                 locals,
                 stack: Vec::new(),
                 exception: None,
@@ -1531,6 +1628,8 @@ impl Runtime {
                 boundaries,
                 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
                 leaf,
+                #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+                regions,
                 fast,
                 continuation: None,
                 profile: self.profile_mark(),

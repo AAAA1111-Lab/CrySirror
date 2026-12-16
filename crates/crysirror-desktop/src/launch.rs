@@ -110,6 +110,12 @@ pub fn offscreen(
     let mut pcm_out:Vec<[f32;2]>=Vec::new();
     let mut profile_view=None;
     let mut profile_frames=Vec::new();
+    // There is no swapchain pacing in the continuous offscreen profile.
+    // Count completed draws, not elapsed CPU frames: command buffers can
+    // retain every transient texture until the GPU catches up.
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    const MAX_PENDING_DRAWS: usize = 3;
+    let pending_draws = Arc::new(AtomicUsize::new(0));
     for frame in 0..frames {
         let cpu_start=profile_range.filter(|(a,b)|(*a..=*b).contains(&frame)).map(|_|std::time::Instant::now());
         let dt = if frame == 0 { 0 } else { 16 };
@@ -205,13 +211,29 @@ pub fn offscreen(
                 profile_view=Some(target.create_view(&Default::default()));
             }
             let render_begin=std::time::Instant::now();
+            let mut gpu_wait_ms = 0.;
+            if pending_draws.load(Ordering::Acquire) >= MAX_PENDING_DRAWS {
+                gpu.device.poll(wgpu::PollType::Poll)?;
+                if pending_draws.load(Ordering::Acquire) >= MAX_PENDING_DRAWS {
+                    gpu.device.poll(wgpu::PollType::Wait {
+                        submission_index: None,
+                        timeout: Some(std::time::Duration::from_secs(20)),
+                    }).context("waiting for offscreen GPU work")?;
+                    gpu_wait_ms = render_begin.elapsed().as_secs_f64() * 1e3;
+                }
+            }
             let snapshot=rt.schedule_render_snapshot()?.wait(rt)?;
             materializer.set_profiler(rt.profiler.clone(),snapshot.frame);
             materializer.set_scene3d(snapshot.simple.as_ref())?;materializer.set_pbr_scene(snapshot.pbr)?;
             materializer.set_engine_frame(snapshot.layers)?;materializer.set_transition(snapshot.transition)?;
             rt.assets.with_frame_surfaces(snapshot.surfaces,|assets|materializer.render(&snapshot.scene,assets,
                 crysirror_wgpu::RenderTarget{view:profile_view.as_ref().unwrap(),size},size,rt.project.background))?;
-            profile_frames.push(serde_json::json!({"tick":frame,"profile_frame":snapshot.frame,"submit_ms":render_begin.elapsed().as_secs_f64()*1e3,"tick_and_submit_ms":begin.elapsed().as_secs_f64()*1e3}));
+            let pending = pending_draws.clone();
+            let submitted = pending.fetch_add(1, Ordering::AcqRel) + 1;
+            gpu.queue.on_submitted_work_done(move || {
+                pending.fetch_sub(1, Ordering::Release);
+            });
+            profile_frames.push(serde_json::json!({"tick":frame,"pending_draws":submitted,"gpu_wait_ms":gpu_wait_ms,"profile_frame":snapshot.frame,"submit_ms":render_begin.elapsed().as_secs_f64()*1e3,"tick_and_submit_ms":begin.elapsed().as_secs_f64()*1e3}));
         }
         if capture_at.contains(&frame) || capture_every.is_some_and(|n| frame > 0 && frame % n == 0) {
             if let app::Core::Scripted(engine) = &mut core {
@@ -241,7 +263,7 @@ pub fn offscreen(
         // Drain pending GPU timestamps once, outside every measured frame.
         let report=materializer.profile_report_offline()?;
         let path=output.with_extension("offscreen-timing.json");
-        std::fs::write(&path,serde_json::to_vec(&serde_json::json!({"mode":"one draw per tick, offscreen, no present/readback during sample, uncapped","samples":profile_frames,"gpu_frame_us":rt.profiler.gpu_frame_samples(profile_frames.first().and_then(|v|v["profile_frame"].as_u64()).unwrap_or(0),profile_frames.last().and_then(|v|v["profile_frame"].as_u64()).unwrap_or(0)),"profile":report}))?)?;
+        std::fs::write(&path,serde_json::to_vec(&serde_json::json!({"mode":"one draw per tick, offscreen, no present/readback during sample, at most three pending draws","samples":profile_frames,"gpu_frame_us":rt.profiler.gpu_frame_samples(profile_frames.first().and_then(|v|v["profile_frame"].as_u64()).unwrap_or(0),profile_frames.last().and_then(|v|v["profile_frame"].as_u64()).unwrap_or(0)),"profile":report}))?)?;
     }
     if let (Some(path),Some((first,last)))=(&pcm_path,pcm_range) {
         ensure!(pcm_out.len()==(last-first+1) as usize*768,"game ended before all requested PCM intervals were captured");

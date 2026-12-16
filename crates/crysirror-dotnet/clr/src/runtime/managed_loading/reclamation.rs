@@ -167,9 +167,16 @@ impl Runtime {
         for fields in domain.thread_statics.values_mut() { fields.retain(|field, _| !dead_field(field)); }
         domain.thread_static_defaults.retain(|field, _| !dead_field(field));
         domain.type_init.retain(|ty, _| !dead_type(ty));
+        // Nested reference-free value field types can come from another context.
+        // Rebuild these bounded templates after any context is reclaimed.
+        domain.direct_zero_templates.clear();
+        domain.empty_dictionary_templates.clear();
         domain.reflection_types.retain(|ty, _| !dead_type(ty));
         domain.memory_view_layouts.retain(|ty, _| !dead_type(ty));
+        domain.cil_layouts.retain(|ty, _| !dead_type(ty));
         domain.span_covariant_elements.retain(|(a, b)| !dead_type(a) && !dead_type(b));
+        #[cfg(all(any(target_arch = "aarch64", target_arch = "x86_64"), any(target_os = "macos", target_os = "windows", target_os = "linux", target_os = "android")))]
+        if let Some(cache) = &mut domain.leaf_jit { cache.retire(&retired); }
         domain.bodies.retain(|(assembly, _), _| !retired.contains(assembly));
         let synthetic: Vec<_> = graph.aliases.keys().filter(|ty| dead_type(ty)).cloned().collect();
         for ty in &synthetic { domain.builtin_names.remove(&ty.token); }

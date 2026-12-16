@@ -39,6 +39,16 @@ impl Runtime {
         })
     }
 
+    /// The method or constructor a `System.Reflection.MethodBase` object
+    /// reflects.
+    pub fn method_of_object(&self, value: &Value) -> Result<Option<MethodHandle>> {
+        let Value::Object(object) = value else { return Ok(None) };
+        Ok(match self.heap.get(*object)? {
+            ObjectData::Reflection { target: RuntimeToken::Method(m), .. } => Some(m.clone()),
+            _ => None,
+        })
+    }
+
     /// Byte offset of `field` in the native layout of its reference-free
     /// declaring type (`None` when that type holds references).
     pub fn field_native_offset(&mut self, field: &FieldHandle) -> Result<Option<usize>> {
@@ -48,6 +58,23 @@ impl Runtime {
         let layout = self.reference_free_value_layout(&field.owner)?;
         let crate::heap::NativeValueKind::Fields(fields) = &layout.kind else { return Ok(None) };
         Ok(fields.iter().find(|(f, _, _)| f.assembly == field.assembly && f.token == field.token).map(|(_, offset, _)| *offset))
+    }
+
+    /// Native image (CIL layout bytes) of a reference-free value of `ty`,
+    /// including fixed-size buffers between its declared fields.
+    pub fn native_value_image(&mut self, ty: &TypeHandle, value: &Value) -> Result<Vec<u8>> {
+        let layout = self.reference_free_value_layout(ty)?;
+        let mut bytes = vec![0; layout.size];
+        crate::heap::encode_native_value(&layout, value, &mut bytes)?;
+        Ok(bytes)
+    }
+
+    /// The reference-free value of `ty` whose native image is `bytes`.
+    pub fn native_value_from_image(&mut self, ty: &TypeHandle, bytes: &[u8]) -> Result<Value> {
+        let layout = self.reference_free_value_layout(ty)?;
+        let mut value = self.default_value(ty)?;
+        crate::heap::decode_native_value(&layout, bytes, &mut value)?;
+        Ok(value)
     }
 
     /// Bind every overload of `type_name::name` with `arity` parameters that
@@ -274,8 +301,15 @@ impl Runtime {
         };
         let object = self.dictionary_new(ty, entries.len() as i32, Value::Null).map_err(lower)?.as_object()?;
         let root = self.root(object)?;
-        for (k, v) in entries {
-            self.dict_insert(object, ty, k, v, 1).map_err(lower)?;
+        if self.game_host && !self.heap.payload_limited() && !entries.is_empty()
+            && ty.generic_args.as_slice() == [TypeHandle::builtin(8), TypeHandle::builtin(8)]
+            && entries.iter().all(|pair| matches!(pair, (Value::I32(_), Value::I32(_))))
+        {
+            self.populate_integer_table(object, &entries).map_err(lower)?;
+        } else {
+            for (k, v) in entries {
+                self.dict_insert(object, ty, k, v, 1).map_err(lower)?;
+            }
         }
         drop(root);
         Ok(object)

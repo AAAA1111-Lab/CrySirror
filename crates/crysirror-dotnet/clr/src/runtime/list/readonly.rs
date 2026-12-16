@@ -45,7 +45,8 @@ impl Runtime {
         let gc = typed && owner == "System.Collections.Generic.ICollection`1";
         let rl = typed && owner == "System.Collections.Generic.IReadOnlyList`1";
         let rc = typed && owner == "System.Collections.Generic.IReadOnlyCollection`1";
-        let ge = typed && owner == "System.Collections.Generic.IEnumerable`1";
+        let ge = owner == "System.Collections.Generic.IEnumerable`1"
+            && self.list_enumeration_view(ty, &e.owner)?;
         let nl = owner == "System.Collections.IList" && e.owner.generic_args.is_empty();
         let nc = owner == "System.Collections.ICollection" && e.owner.generic_args.is_empty();
         let ne = owner == "System.Collections.IEnumerable" && e.owner.generic_args.is_empty();
@@ -227,7 +228,7 @@ impl Runtime {
                 } else {
                     self.list_type(
                         "System.Collections.Generic.IEnumerator`1",
-                        std::slice::from_ref(element),
+                        if ge { &e.owner.generic_args } else { &ty.generic_args },
                     )
                 };
                 let internal = e.assembly == usize::MAX

@@ -133,7 +133,7 @@ fn assembly_name(vm: &mut Runtime, receiver: &Value) -> VmResult<Value> {
         return Ok(name);
     }
     let id = vm.reflected_resource_assembly(receiver)?;
-    let image = vm.assembly(id)?.clone();
+    let image = vm.assembly_arc(id)?;
     from_image(vm, &image, false)
 }
 pub(crate) fn call(

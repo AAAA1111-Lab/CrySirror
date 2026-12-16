@@ -15,7 +15,26 @@ enum Part<'a> {
     ByRef(&'a ManagedByRef),
 }
 
+#[inline]
 fn push<'a>(pending: &mut Vec<Part<'a>>, part: Part<'a>) -> Result<()> {
+    // The containing slot was already charged. Scalar values and reference
+    // identities own no child payload. Avoid growing the traversal stack for
+    // these leaves, especially for arrays and fresh class layouts.
+    match &part {
+        Part::Value(
+            Value::I32(_)
+            | Value::I64(_)
+            | Value::F32(_)
+            | Value::F64(_)
+            | Value::NativeInt(_)
+            | Value::Null
+            | Value::Object(_),
+        ) => return Ok(()),
+        Part::Type(ty) if ty.generic_args.is_empty() => return Ok(()),
+        Part::Field(f) if f.owner.generic_args.is_empty() => return Ok(()),
+        Part::Method(m) if m.type_args.is_empty() && m.method_args.is_empty() => return Ok(()),
+        _ => {}
+    }
     pending
         .try_reserve(1)
         .map_err(|error| Error::ResourceLimit(error.to_string()))?;

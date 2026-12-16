@@ -98,6 +98,20 @@ impl Runtime {
         }
         Ok(ty)
     }
+    // Only called for IEnumerable<T> and IEnumerator<T>. Validate variance
+    // on the closed interface, not on invariant List<T> or its element alone.
+    // The actual enumerator retains the source T for versioning and storage.
+    fn list_enumeration_view(&mut self, source: &TypeHandle, view: &TypeHandle) -> Result<bool> {
+        if !view.is_builtin() || view.generic_args.len() != 1 {
+            return Ok(false);
+        }
+        if source.generic_args == view.generic_args {
+            return Ok(true);
+        }
+        let mut actual = view.clone();
+        actual.generic_args = source.generic_args.clone();
+        self.type_assignable(&actual, view)
+    }
     fn list_type(&mut self, name: &str, args: &[TypeHandle]) -> TypeHandle {
         let mut ty = self.builtin_type(name);
         ty.generic_args = (args.to_vec()).into();

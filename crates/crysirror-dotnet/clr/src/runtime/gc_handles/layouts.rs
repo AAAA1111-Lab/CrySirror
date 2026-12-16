@@ -14,6 +14,20 @@ fn align_up(value: usize, align: usize) -> Result<usize> {
 }
 
 impl Runtime {
+    // sizeof, ldobj and stobj share the reference-free layout of a
+    // closed type. Never cache an address, a field value or a failed check.
+    // The pinning and packed-storage rules use different layout policies.
+    pub(crate) fn cil_layout(&mut self, ty: &TypeHandle) -> Result<Arc<NativeValueLayout>> {
+        if let Some(layout) = self.cil_layouts.get(ty) {
+            return Ok(layout.clone());
+        }
+        let layout = Arc::new(self.reference_free_value_layout(ty)?);
+        if self.cil_layouts.len() < 256 && layout.size <= 4096 {
+            self.cil_layouts.insert(ty.clone(), layout.clone());
+        }
+        Ok(layout)
+    }
+
     pub(crate) fn reference_free_value_layout(&mut self, ty: &TypeHandle) -> Result<NativeValueLayout> {
         if matches!(self.compound_elements.get(ty),Some((_,CompoundTypeKind::Pointer))) {
             return Ok(NativeScalar::NativeInt.layout());
@@ -22,11 +36,16 @@ impl Runtime {
     }
 
     /// The packed array-element layout of a reference-free value type: its
-    /// sequential native layout with each field's type, so packed bytes are
-    /// the CLI element image. `None` for references, explicit layouts,
-    /// padded/fixed-size layouts and builtin non-primitive value types.
+    /// native layout with each field's type. The game host also uses the
+    /// MemoryMarshal layout for explicit overlays nested in sequential records.
+    /// write_struct_field already synchronizes overlapping fields. This does
+    /// not widen the GCHandle pin policy or permit managed references.
     pub(crate) fn packed_value_layout(&mut self, ty: &TypeHandle) -> Result<Option<std::sync::Arc<PackedLayout>>> {
-        let native = match self.native_value_layout(ty, &mut HashSet::default(), false, false) {
+        let mut layout = self.native_value_layout(ty, &mut HashSet::default(), false, false);
+        if self.game_host && !ty.is_builtin() && matches!(&layout, Err(Error::Unsupported(_))) {
+            layout = self.reference_free_value_layout(ty);
+        }
+        let native = match layout {
             Ok(layout) => layout,
             Err(Error::Managed { .. } | Error::Unsupported(_) | Error::TypeLoad(_)) => return Ok(None),
             Err(error) => return Err(error),

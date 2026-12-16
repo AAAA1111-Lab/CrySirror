@@ -274,6 +274,43 @@ pub enum ManagedByRef {
     },
 }
 
+type FieldPairs = Vec<(FieldHandle, Value)>;
+#[derive(Clone, Debug)]
+enum FieldEntries {
+    Owned(FieldPairs),
+    Frozen(std::sync::Arc<FieldPairs>),
+}
+impl Default for FieldEntries {
+    fn default() -> Self {
+        Self::Owned(Vec::new())
+    }
+}
+impl FieldEntries {
+    fn into_vec(self) -> FieldPairs {
+        match self {
+            Self::Owned(v) => v,
+            Self::Frozen(v) => std::sync::Arc::unwrap_or_clone(v),
+        }
+    }
+}
+impl std::ops::Deref for FieldEntries {
+    type Target = FieldPairs;
+    fn deref(&self) -> &FieldPairs {
+        match self {
+            Self::Owned(v) => v,
+            Self::Frozen(v) => v,
+        }
+    }
+}
+impl std::ops::DerefMut for FieldEntries {
+    fn deref_mut(&mut self) -> &mut FieldPairs {
+        if let Self::Frozen(v) = self {
+            *self = Self::Owned(v.as_ref().clone());
+        }
+        let Self::Owned(v) = self else { unreachable!() };
+        v
+    }
+}
 
 /// Instance and value-type field storage. A type has few fields and their
 /// handles share an owner, so a token-first linear scan replaces hashing the
@@ -281,28 +318,73 @@ pub enum ManagedByRef {
 /// Iteration is in insertion order; equality ignores order.
 #[derive(Clone, Debug, Default)]
 pub struct FieldMap {
-    entries: Vec<(FieldHandle, Value)>,
+    entries: FieldEntries,
 }
 
 impl PartialEq for FieldMap {
     fn eq(&self, other: &Self) -> bool {
         self.len() == other.len()
-            && self.iter().all(|(k, v)| other.get(k).is_some_and(|w| w == v))
+            && self
+                .iter()
+                .all(|(k, v)| other.get(k).is_some_and(|w| w == v))
     }
 }
 
 impl FieldMap {
+    // Freeze only validated immutable templates. A mutable borrow, including
+    // an interior managed byref, always thaws a private copy first.
+    pub(crate) fn freeze(&mut self) {
+        if self.is_empty() || matches!(self.entries, FieldEntries::Frozen(_)) {
+            return;
+        }
+        for (_, v) in self.entries.iter_mut() {
+            if let Value::Struct(s) = v {
+                s.fields.freeze();
+            }
+        }
+        self.entries = FieldEntries::Frozen(std::sync::Arc::new(
+            std::mem::take(&mut self.entries).into_vec(),
+        ));
+    }
+    pub(crate) fn shares_template(&self, template: &Self) -> bool {
+        matches!((&self.entries,&template.entries),(FieldEntries::Frozen(a),FieldEntries::Frozen(b)) if std::sync::Arc::ptr_eq(a,b))
+    }
+
     pub fn new() -> Self {
         Self::default()
     }
     pub fn with_capacity(capacity: usize) -> Self {
-        Self { entries: Vec::with_capacity(capacity) }
+        Self {
+            entries: FieldEntries::Owned(Vec::with_capacity(capacity)),
+        }
     }
     #[inline]
     fn position(&self, key: &FieldHandle) -> Option<usize> {
-        self.entries.iter().position(|(f, _)| {
-            f.token == key.token && f.assembly == key.assembly && f.owner == key.owner
-        })
+        self.position_parts(key.assembly, key.token, &key.owner)
+    }
+    #[inline]
+    fn position_parts(&self, assembly: AssemblyId, token: u32, owner: &TypeHandle) -> Option<usize> {
+        // Synthetic dictionary fields and many managed layouts are dense.
+        // Check the entire identity, even at the predicted offset.
+        let matches = |f: &FieldHandle| f.token == token && f.assembly == assembly && &f.owner == owner;
+        let first = &self.entries.first()?.0;
+        let pos = token.wrapping_sub(first.token) as usize;
+        if self.entries.get(pos).is_some_and(|(f, _)| matches(f)) {
+            return Some(pos);
+        }
+        self.entries.iter().position(|(f, _)| matches(f))
+    }
+    #[inline]
+    pub(crate) fn synthetic(&self, owner: &TypeHandle, token: u32) -> Option<&Value> {
+        self.position_parts(usize::MAX, token, owner).map(|i| &self.entries[i].1)
+    }
+    #[inline]
+    pub(crate) fn set_synthetic(&mut self, owner: &TypeHandle, token: u32, value: Value) {
+        if let Some(i) = self.position_parts(usize::MAX, token, owner) {
+            self.entries[i].1 = value;
+        } else {
+            self.entries.push((FieldHandle::new(usize::MAX, token, owner.clone()), value));
+        }
     }
     #[inline]
     pub fn get(&self, key: &FieldHandle) -> Option<&Value> {
@@ -386,7 +468,7 @@ impl IntoIterator for FieldMap {
     type Item = (FieldHandle, Value);
     type IntoIter = std::vec::IntoIter<(FieldHandle, Value)>;
     fn into_iter(self) -> Self::IntoIter {
-        self.entries.into_iter()
+        self.entries.into_vec().into_iter()
     }
 }
 
@@ -432,7 +514,9 @@ impl From<HashMap<FieldHandle, Value>> for FieldMap {
     fn from(map: HashMap<FieldHandle, Value>) -> Self {
         // The source is already unique. Its exact length avoids reserving
         // spare (handle, Value) slots on every instance of the managed type.
-        Self { entries: map.into_iter().collect() }
+        let mut entries: Vec<_> = map.into_iter().collect();
+        entries.sort_unstable_by_key(|(field, _)| (field.assembly, field.token));
+        Self { entries: FieldEntries::Owned(entries) }
     }
 }
 

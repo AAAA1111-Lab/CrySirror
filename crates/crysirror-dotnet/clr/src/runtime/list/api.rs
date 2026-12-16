@@ -15,7 +15,8 @@ impl Runtime {
         let gc = typed && owner == "System.Collections.Generic.ICollection`1";
         let rl = typed && owner == "System.Collections.Generic.IReadOnlyList`1";
         let rc = typed && owner == "System.Collections.Generic.IReadOnlyCollection`1";
-        let ge = typed && owner == "System.Collections.Generic.IEnumerable`1";
+        let ge = owner == "System.Collections.Generic.IEnumerable`1"
+            && self.list_enumeration_view(ty, &e.owner)?;
         let nl = owner == "System.Collections.IList" && e.owner.generic_args.is_empty();
         let nc = owner == "System.Collections.ICollection" && e.owner.generic_args.is_empty();
         let ne = owner == "System.Collections.IEnumerable" && e.owner.generic_args.is_empty();
@@ -161,7 +162,7 @@ impl Runtime {
                         value
                     }));
                 }
-                let value = converted.unwrap_or_else(|| args[2].clone());
+                let value = converted.unwrap_or_else(|| typed_collection_argument(&args[2], &element));
                 if !self.value_fits(&value, &element)? {
                     return Err(argument("List element type").into());
                 }
@@ -182,7 +183,7 @@ impl Runtime {
                 let value = if nl {
                     self.list_object_value(&args[1], &element, true)?.unwrap()
                 } else {
-                    args[1].clone()
+                    typed_collection_argument(&args[1], &element)
                 };
                 let index = self.list_storage(object)?.1;
                 self.list_insert_one(object, ty, index, value)?;
@@ -204,7 +205,7 @@ impl Runtime {
                 let value = if nl {
                     self.list_object_value(&args[2], &element, true)?.unwrap()
                 } else {
-                    args[2].clone()
+                    typed_collection_argument(&args[2], &element)
                 };
                 let index = args[1].as_i32()?;
                 if index < 0 {
@@ -287,7 +288,7 @@ impl Runtime {
                 let value = if nl {
                     self.list_object_value(&args[1], &element, false)?
                 } else {
-                    Some(args[1].clone())
+                    Some(typed_collection_argument(&args[1], &element))
                 };
                 let found = if let Some(value) = value {
                     let (data, size) = self.list_storage(object)?;
@@ -442,7 +443,7 @@ impl Runtime {
                 } else if ge {
                     self.list_type(
                         "System.Collections.Generic.IEnumerator`1",
-                        std::slice::from_ref(&element),
+                        &e.owner.generic_args,
                     )
                 } else {
                     self.builtin_type("System.Collections.IEnumerator")

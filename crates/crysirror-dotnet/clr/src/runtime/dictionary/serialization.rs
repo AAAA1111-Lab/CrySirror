@@ -37,8 +37,13 @@ impl Runtime {
         ty: &TypeHandle,
         own: bool,
     ) -> Option<VmResult<Option<Value>>> {
-        let owner = self.base_type_name(&e.owner).ok()?;
         let name = e.name.as_str();
+        if !matches!(name, "GetObjectData" | "OnDeserialization")
+            && !(name == ".ctor" && e.signature.params.len() == 2)
+        {
+            return None;
+        }
+        let owner = self.base_type_name(&e.owner).ok()?;
         let info = self.builtin_type(INFO);
         let context = self.builtin_type(CONTEXT);
         if name == ".ctor" {
@@ -53,8 +58,6 @@ impl Runtime {
             if params != [info.clone(), context.clone()] {
                 return None;
             }
-        } else if !matches!(name, "GetObjectData" | "OnDeserialization") {
-            return None;
         }
         Some((|| {
             let allowed = match name {
@@ -154,15 +157,8 @@ impl Runtime {
             (NEXT, TypeHandle::builtin(8), Value::I32(0)),
             (BUCKETS, TypeHandle::builtin(8), Value::I32(-1)),
         ] {
-            let mut data = Vec::new();
-            data.try_reserve_exact(capacity).map_err(|_| {
-                managed(
-                    "System.OutOfMemoryException",
-                    "deserialized dictionary capacity",
-                )
-            })?;
-            data.resize(capacity, default);
-            replacements.push((token, Value::Object(self.make_array(element, data)?)));
+            let data = self.dict_slots(token, &element, capacity, default)?;
+            replacements.push((token, Value::Object(self.dict_allocate(element, data)?)));
         }
         // CoreCLR Initialize replaces arrays and the free-list head, but does
         // not reset count/freeCount/version. This matters after a failed callback.

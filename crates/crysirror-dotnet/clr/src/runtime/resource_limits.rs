@@ -52,6 +52,11 @@ impl Runtime {
             usage.guest_threads,
         )?;
         check_limit(
+            "running guest threads",
+            limits.max_running_guest_threads,
+            self.running_guest_threads(),
+        )?;
+        check_limit(
             "queued pool work",
             limits.max_queued_pool_work,
             usage.queued_pool_work,

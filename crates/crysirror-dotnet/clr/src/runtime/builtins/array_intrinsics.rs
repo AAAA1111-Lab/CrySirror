@@ -3,6 +3,20 @@
 //! overflow in unoptimized builds; the checked linker enforces the object limit.
 use super::*;
 
+// Keep packed arrays packed for metadata and element access. Borrow only
+// through index calculation. Any conversion, boxing or mutation which can
+// re-enter the VM sees owned arguments and no borrow into the managed heap.
+fn view<'a>(vm: &'a Runtime, value: &Value)
+    -> Result<(&'a TypeHandle, &'a [usize], &'a [isize], &'a crate::value::Elements)>
+{
+    if matches!(value, Value::Null) { return Err(null_argument("array")); }
+    match vm.heap.get(value.as_object()?)? {
+        ObjectData::Array { element_type, lengths, lower_bounds, elements } =>
+            Ok((element_type, lengths, lower_bounds, elements)),
+        _ => Err(argument("object is not an array")),
+    }
+}
+
 pub(super) fn call(
     vm: &mut Runtime,
     e: &ExternalMethod,
@@ -93,8 +107,8 @@ pub(super) fn call(
             ),
             _ => return Err(unsupported(e)),
         };
-        let (st, sl, sb, source_values) = vm.array_shape(source)?;
-        let (dt, dl, db, destination_values) = vm.array_shape(destination)?;
+        let (st, sl, sb, source_values) = view(vm, source)?;
+        let (dt, dl, db, destination_values) = view(vm, destination)?;
         if sl.len() != dl.len() {
             return Err(managed(
                 "System.RankException",
@@ -129,9 +143,13 @@ pub(super) fn call(
         di.checked_add(count)
             .filter(|n| *n <= destination_values.len())
             .ok_or_else(|| argument("destination range exceeds array"))?;
-        let mut values = Vec::with_capacity(count);
-        for value in &source_values[si..end] {
-            values.push(vm.array_convert(value.clone(), &st, &dt)?);
+        // Snapshot only the transferred range. Conversions must complete
+        // before publication, including overlapping copies.
+        let (st, dt) = (st.clone(), dt.clone());
+        let mut values = source_values.get_range(si..end)
+            .ok_or_else(|| argument("source range exceeds array"))?;
+        for value in &mut values {
+            *value = vm.array_convert(std::mem::replace(value, Value::Null), &st, &dt)?;
         }
         if let ObjectData::Array { elements, .. } = vm.heap.get_mut(destination.as_object()?)? {
             for (offset, value) in values.into_iter().enumerate() {
@@ -141,7 +159,7 @@ pub(super) fn call(
         return Ok(None);
     }
     if e.name == "Clear" && !e.signature.has_this && args.len() == 3 {
-        let (element, _, lower, values) = vm.array_shape(&args[0])?;
+        let (element, _, lower, values) = view(vm, &args[0])?;
         let start = native_signed(&args[1])?
             .checked_sub(lower[0])
             .and_then(|i| usize::try_from(i).ok())
@@ -150,7 +168,7 @@ pub(super) fn call(
             .checked_add(native_count(&args[2])?)
             .filter(|n| *n <= values.len())
             .ok_or_else(|| argument("range exceeds array"))?;
-        let default = vm.default_value(&element)?;
+        let default = vm.default_value(&element.clone())?;
         if let ObjectData::Array { elements, .. } = vm.heap.get_mut(args[0].as_object()?)? {
             elements.fill(start, end - start, &default)?;
         }
@@ -160,7 +178,7 @@ pub(super) fn call(
         return Err(unsupported(e));
     }
     let object = args[0].as_object()?;
-    let (element, lengths, lower_bounds, values) = vm.array_shape(&args[0])?;
+    let (element, lengths, lower_bounds, values) = view(vm, &args[0])?;
     match e.name.as_str() {
         "get_Length" if args.len() == 1 => Ok(Some(Value::I32(count_i32(values.len())?))),
         "get_LongLength" if args.len() == 1 => Ok(Some(Value::I64(values.len() as i64))),
@@ -197,13 +215,16 @@ pub(super) fn call(
             } else {
                 (&args[1..], None)
             };
+            let owned;
             let indices = if indices.len() == 1 && matches!(indices[0], Value::Object(_)) {
-                vm.array_elements(&indices[0])?
+                owned = vm.array_elements(&indices[0])?;
+                owned.as_slice()
             } else {
-                indices.to_vec()
+                indices
             };
-            let at = flat_index(&lengths, &lower_bounds, &indices)?;
+            let at = flat_index(lengths, lower_bounds, indices)?;
             if set {
+                let element = element.clone();
                 let mut value = value.ok_or_else(|| invalid("array setter missing value"))?;
                 if e.name == "SetValue" {
                     value = vm.unbox_for_type(value, &element)?;
@@ -224,19 +245,23 @@ pub(super) fn call(
                     array: object,
                     index: at,
                 })))
-            } else if e.name == "GetValue" {
-                Ok(Some(vm.box_for_type(values[at].clone(), &element)?))
             } else {
-                Ok(Some(values[at].clone()))
+                let value = values.get(at).ok_or_else(|| invalid("array index beyond storage"))?;
+                if e.name == "GetValue" {
+                    Ok(Some(vm.box_for_type(value, &element.clone())?))
+                } else {
+                    Ok(Some(value))
+                }
             }
         }
         "Clone" if args.len() == 1 => {
-            let copy = vm.heap.allocate(ObjectData::Array {
-                element_type: element,
-                lengths,
-                lower_bounds,
-                elements: values.into(),
-            })?;
+            let data = ObjectData::Array {
+                element_type: element.clone(),
+                lengths: lengths.to_vec(),
+                lower_bounds: lower_bounds.to_vec(),
+                elements: values.clone(),
+            };
+            let copy = vm.heap.allocate(data)?;
             Ok(Some(Value::Object(copy)))
         }
         "GetEnumerator" if args.len() == 1 => vm.new_enumerator(e, object, false),

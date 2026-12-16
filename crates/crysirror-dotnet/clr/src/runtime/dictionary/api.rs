@@ -7,11 +7,35 @@ impl Runtime {
         args: &[Value],
         ty: &TypeHandle,
         which: Kind,
+        owner: &str,
     ) -> VmResult<Option<Value>> {
-        let owner = self.base_type_name(&e.owner)?;
         let own = e.owner == *ty;
+        // For the exact two-variable indexer/insert signature the closed
+        // owner already supplies both types. Avoid manufacturing pair and
+        // interface types on every insertion. dict_insert still validates
+        // the arguments and owns all comparer, version and exception logic.
+        if which == Kind::Dictionary && own && ty.is_builtin()
+            && ty.generic_args.len() == 2 && e.signature.has_this
+            && !e.signature.explicit_this && e.signature.calling_convention == 0
+            && e.signature.generic_arity == 0 && e.method_args.is_empty()
+            && e.signature.sentinel.is_none()
+            && matches!(e.signature.params.as_slice(), [TypeSig::Var(0), TypeSig::Var(1)])
+            && e.signature.return_type == TypeSig::Void
+            && matches!(e.name.as_str(), "set_Item" | "Add")
+            && let [Value::Object(object), key, value] = args
+        {
+            self.dict_insert(*object, ty, typed_collection_argument(key, &ty.generic_args[0]),
+                typed_collection_argument(value, &ty.generic_args[1]), i32::from(e.name == "set_Item"))?;
+            return Ok(None);
+        }
+        // Two-argument constructors may be the serialization overload
+        // handled below. Other constructors need no interface matching.
+        if own && which == Kind::Dictionary && e.name == ".ctor" && e.signature.params.len() < 2 {
+            let object = self.deref(args.first().ok_or_else(|| unsupported(e))?)?.as_object()?;
+            return self.dict_constructor(e, args, object, ty);
+        }
         let pair = self.dict_type(PAIR, &ty.generic_args);
-        let element = self.dict_element(ty, which);
+        let element = if which == Kind::Dictionary { pair.clone() } else { self.dict_element(ty, which) };
         let gc = owner == "System.Collections.Generic.ICollection`1"
             && e.owner.generic_args == [element.clone()];
         let rc = owner == "System.Collections.Generic.IReadOnlyCollection`1"
@@ -29,7 +53,7 @@ impl Runtime {
         let ne = owner == "System.Collections.IEnumerable";
         let serialization = which == Kind::Dictionary
             && matches!(
-                owner.as_str(),
+                owner,
                 "System.Runtime.Serialization.ISerializable"
                     | "System.Runtime.Serialization.IDeserializationCallback"
             );
@@ -347,6 +371,28 @@ impl Runtime {
         ty: &TypeHandle,
     ) -> VmResult<Option<Value>> {
         let void = TypeHandle::builtin(1);
+        if e.signature.params.is_empty() && self.dict_signature(e, args, &[], &void) {
+            self.dict_initialize(object, ty, 0, Value::Null)?;
+            return Ok(None);
+        }
+        // The closed IDictionary<K,V> overload needs neither an
+        // IEnumerable nor a comparer type. Keep Count before initialization
+        // and preserve the ordinary null, callback and comparer paths.
+        if let [_, source @ Value::Object(other)] = args
+            && matches!(self.heap.get(*other)?, ObjectData::Instance { ty: actual, .. } if actual == ty)
+        {
+            let source_ty = self.dict_type("System.Collections.Generic.IDictionary`2", &ty.generic_args);
+            if self.dict_signature(e, args, &[source_ty], &void) {
+                let pair = self.dict_type(PAIR, &ty.generic_args);
+                let capacity = self.dict_source_capacity(source, &pair, true)?;
+                if capacity < 0 {
+                    return Err(self.completion_parameter_error("System.ArgumentOutOfRangeException", "capacity"));
+                }
+                self.dict_initialize(object, ty, capacity as usize, Value::Null)?;
+                self.dict_construct_from_source(object, ty, source.clone())?;
+                return Ok(None);
+            }
+        }
         let int = TypeHandle::builtin(8);
         let comparer_type = self.dict_type(
             "System.Collections.Generic.IEqualityComparer`1",
@@ -399,9 +445,6 @@ impl Runtime {
                 }
             }
             _ => return Err(unsupported(e)),
-        }
-        if !self.dict_signature(e, args, &parameters, &void) {
-            return Err(unsupported(e));
         }
         if let Some(source) = &source {
             capacity = self.dict_source_capacity(source, &pair, source_name == "dictionary")?;
@@ -483,7 +526,8 @@ impl Runtime {
             return Err(unsupported(e));
         }
         if e.name == "ContainsValue" {
-            return self.dict_contains_value(object, ty, &args[1]).map(boolean);
+            let value = typed_collection_argument(&args[1], &ty.generic_args[1]);
+            return self.dict_contains_value(object, ty, &value).map(boolean);
         }
         // IDictionary rejects a null key first, then a null non-nullable value,
         // before attempting either object-to-generic cast.
@@ -512,7 +556,7 @@ impl Runtime {
                 }
             }
         } else {
-            args[1].clone()
+            typed_collection_argument(&args[1], &ty.generic_args[0])
         };
         if matches!(e.name.as_str(), "Add" | "set_Item" | "TryAdd") {
             let value = if ng {
@@ -529,7 +573,7 @@ impl Runtime {
                     return Err(self.completion_parameter_error("System.ArgumentException", "value"));
                 }
             } else {
-                args[2].clone()
+                typed_collection_argument(&args[2], &ty.generic_args[1])
             };
             let added = self.dict_insert(
                 object,

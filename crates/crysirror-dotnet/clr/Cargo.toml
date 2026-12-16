@@ -22,8 +22,9 @@ test = false
 portable-atomic-fallback = []
 single-threaded = []
 
-[target.'cfg(all(target_os = "macos", target_arch = "aarch64"))'.dependencies]
+[target.'cfg(all(any(target_arch = "aarch64", target_arch = "x86_64"), any(target_os = "macos", target_os = "windows", target_os = "linux", target_os = "android")))'.dependencies]
 memmap2 = "0.9.12"
+[target.'cfg(all(target_os = "macos", target_arch = "aarch64"))'.dependencies]
 sha2 = "0.10.9"
 blake3.workspace = true
 object = { version = "0.39.1", default-features = false, features = ["read_core","macho","unaligned"] }

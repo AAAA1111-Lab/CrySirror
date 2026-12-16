@@ -82,7 +82,7 @@ impl Runtime {
         let own = e.owner == *ty;
         let element = &ty.generic_args[0];
         let generic = owner == "System.Collections.Generic.IEnumerator`1"
-            && e.owner.generic_args == [element.clone()];
+            && self.list_enumeration_view(ty, &e.owner)?;
         let nongeneric =
             owner == "System.Collections.IEnumerator" && e.owner.generic_args.is_empty();
         let disposable = owner == "System.IDisposable" && e.owner.generic_args.is_empty();
@@ -97,7 +97,13 @@ impl Runtime {
                 e,
                 args,
                 &[],
-                if nongeneric { &object_type } else { element },
+                if nongeneric {
+                    &object_type
+                } else if generic {
+                    &e.owner.generic_args[0]
+                } else {
+                    element
+                },
                 0,
             ),
             _ => false,

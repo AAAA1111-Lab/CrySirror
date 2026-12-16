@@ -65,6 +65,60 @@ impl Runtime {
         self.transient_roots.truncate(mark);
         result.map(|()| Value::Object(object))
     }
+    /// A new, rooted int/int table created by the host decoder. No guest
+    /// can observe it until publication. Preserve bucket order, replacement
+    /// semantics, version, collision ticks and scheduling boundaries.
+    pub(in crate::runtime) fn populate_integer_table(
+        &mut self,
+        object: ObjectRef,
+        entries: &[(Value, Value)],
+    ) -> VmResult<()> {
+        let capacity = self.dict_number(object, CAPACITY)? as usize;
+        let data = self.dict_array(object, DATA)?;
+        let hashes = self.dict_array(object, HASHES)?;
+        let next = self.dict_array(object, NEXT)?;
+        let buckets = self.dict_array(object, BUCKETS)?;
+        let mut used = 0i32;
+        for (key, value) in entries {
+            self.dict_tick()?;
+            let (key, value) = (key.as_i32()?, value.as_i32()?);
+            // Int32.GetHashCode is the identity. Equal hashes are equal keys.
+            let bucket = key as u32 as usize % capacity;
+            let head = self.dict_at(buckets, bucket)?.as_i32()?;
+            let mut at = head;
+            while at >= 0 {
+                self.dict_tick()?;
+                if self.dict_at(hashes, at as usize)?.as_i32()? == key {
+                    break;
+                }
+                at = self.dict_at(next, at as usize)?.as_i32()?;
+            }
+            if at < 0 {
+                at = used;
+                used += 1;
+                self.dict_set(hashes, at as usize, Value::I32(key))?;
+                self.dict_set(next, at as usize, Value::I32(head))?;
+                self.dict_set(buckets, bucket, Value::I32(at))?;
+            }
+            // The private entry layout is defined by numeric_entry_layout.
+            // Reborrow after each possible safepoint, never pin a heap slice.
+            let ObjectData::Array { elements, .. } = self.heap.get_mut(data)? else {
+                return Err(invalid("Dictionary data array").into());
+            };
+            let record = elements.packed_mut()
+                .filter(|p| p.stride() == 8)
+                .and_then(|p| p.bytes_mut().get_mut(at as usize * 8..at as usize * 8 + 8))
+                .ok_or_else(|| invalid("Dictionary integer entry layout"))?;
+            record[..4].copy_from_slice(&key.to_ne_bytes());
+            record[4..].copy_from_slice(&value.to_ne_bytes());
+        }
+        self.dict_put(object, USED, Value::I32(used))?;
+        self.dict_put(object, COUNT, Value::I32(used))?;
+        self.dict_put(object, VERSION, Value::I32(used))?;
+        self.dict_put(object, EPOCH, Value::I64(entries.len() as i64))?;
+        Ok(())
+    }
+
     pub(super) fn dict_initialize(
         &mut self,
         object: ObjectRef,
@@ -73,9 +127,35 @@ impl Runtime {
         comparer: Value,
     ) -> VmResult<()> {
         let capacity = if capacity == 0 { 0 } else { prime(capacity)? };
+        // A zero-capacity table has no writable element. The first insertion
+        // replaces all four arrays before writing, and any other mutation
+        // (including Keys/Values creation) detaches the instance field map.
+        // The cache is not a GC root. Check heap, slot and generation for
+        // every array before publishing a snapshot after a collection.
+        let share = capacity == 0
+            && matches!(comparer, Value::Null)
+            && self.game_host
+            && !self.config.gc_stress
+            && !self.heap.payload_limited()
+            && matches!(self.heap.get(object)?, ObjectData::Instance {ty: actual, fields}
+                if ty == actual && fields.is_empty());
+        if share
+            && let Some(image) = self.empty_dictionary_templates.get(ty)
+            && image.iter().all(|(_, value)| match value {
+                Value::Object(id) => self.heap.get(*id).is_ok(),
+                _ => true,
+            })
+        {
+            let image = image.clone();
+            let ObjectData::Instance { fields, .. } = self.heap.get_mut(object)? else {
+                unreachable!()
+            };
+            *fields = image;
+            return Ok(());
+        }
         let pair = self.dict_type(PAIR, &ty.generic_args);
         let default = self.default_value(&pair)?;
-        let mut replacements = vec![];
+        let mut replacements = Vec::with_capacity(13);
         for (token, element, value) in [
             (DATA, pair, default),
             (HASHES, TypeHandle::builtin(8), Value::I32(0)),
@@ -84,12 +164,8 @@ impl Runtime {
         ] {
             self.heap
                 .check_array_allocation_for_type(&element, capacity, 1, &value)?;
-            let mut values = vec![];
-            values
-                .try_reserve_exact(capacity)
-                .map_err(|_| managed("System.OutOfMemoryException", "dictionary initialize"))?;
-            values.resize(capacity, value);
-            replacements.push((token, Value::Object(self.make_array(element, values)?)));
+            let elements = self.dict_slots(token, &element, capacity, value)?;
+            replacements.push((token, Value::Object(self.dict_allocate(element, elements)?)));
         }
         replacements.extend([
             (COUNT, Value::I32(0)),
@@ -102,6 +178,25 @@ impl Runtime {
             (KEYS, Value::Null),
             (VALUES, Value::Null),
         ]);
+        if let ObjectData::Instance { ty, fields } = self.heap.get_mut(object)?
+            && fields.is_empty()
+        {
+            fields
+                .try_reserve(replacements.len())
+                .map_err(|_| managed("System.OutOfMemoryException", "dictionary fields"))?;
+            for (token, value) in replacements {
+                fields.insert(field(ty, token), value);
+            }
+            if share {
+                fields.freeze();
+                let (key, image) = (ty.clone(), fields.clone());
+                let cache = &mut self.empty_dictionary_templates;
+                if cache.len() < 128 || cache.contains_key(&key) {
+                    cache.insert(key, image);
+                }
+            }
+            return Ok(());
+        }
         for (token, value) in replacements {
             self.dict_put(object, token, value)?;
         }
@@ -181,18 +276,11 @@ impl Runtime {
         let used = self.dict_number(object, USED)? as usize;
         let pair = self.dict_type(PAIR, &ty.generic_args);
         let default = self.default_value(&pair)?;
-        let mut data = vec![];
-        let mut hashes = vec![];
-        let mut next = vec![];
-        let mut buckets = vec![];
-        for v in [&mut data, &mut hashes, &mut next, &mut buckets] {
-            v.try_reserve_exact(capacity)
-                .map_err(|_| managed("System.OutOfMemoryException", "dictionary resize"))?;
-        }
-        data.resize(capacity, default);
-        hashes.resize(capacity, Value::I32(0));
-        next.resize(capacity, Value::I32(-2));
-        buckets.resize(capacity, Value::I32(-1));
+        let int = TypeHandle::builtin(8);
+        let mut data = self.dict_slots(DATA, &pair, capacity, default)?;
+        let mut hashes = self.dict_slots(HASHES, &int, capacity, Value::I32(0))?;
+        let mut next = self.dict_slots(NEXT, &int, capacity, Value::I32(-2))?;
+        let mut buckets = self.dict_slots(BUCKETS, &int, capacity, Value::I32(-1))?;
         let olddata = self.dict_array(object, DATA)?;
         let oldhash = self.dict_array(object, HASHES)?;
         let oldnext = self.dict_array(object, NEXT)?;
@@ -213,22 +301,35 @@ impl Runtime {
             if occupied {
                 let hash = self.dict_at(oldhash, at)?.as_i32()?;
                 let bucket = hash as u32 as usize % capacity;
-                data[to] = self.dict_at(olddata, at)?;
-                hashes[to] = Value::I32(hash);
-                next[to] = buckets[bucket].clone();
-                buckets[bucket] = Value::I32(count(to)?);
+                // Both arrays have the same closed pair type. Copy only
+                // occupied slots, keeping free entries at their CLR default.
+                let ObjectData::Array { elements, .. } = self.heap.get(olddata)? else {
+                    return Err(invalid("Dictionary data array").into());
+                };
+                if let (Some(src), Some(dst)) = (elements.packed(), data.packed_mut()) {
+                    let record = src.bytes().get(at * 8..at * 8 + 8)
+                        .ok_or_else(|| invalid("Dictionary source slot"))?;
+                    dst.bytes_mut().chunks_exact_mut(8).nth(to)
+                        .ok_or_else(|| invalid("Dictionary destination slot"))?
+                        .copy_from_slice(record);
+                } else {
+                    data.set(to, self.dict_at(olddata, at)?)?;
+                }
+                hashes.set(to, Value::I32(hash))?;
+                next.set(to, buckets.get(bucket).ok_or_else(|| invalid("Dictionary bucket"))?)?;
+                buckets.set(bucket, Value::I32(count(to)?))?;
             } else {
-                next[to] = Value::I32(link);
+                next.set(to, Value::I32(link))?;
             }
         }
-        let mut replacements = vec![];
-        for (token, element, values) in [
+        let mut replacements = Vec::with_capacity(4);
+        for (token, element, elements) in [
             (DATA, pair, data),
-            (HASHES, TypeHandle::builtin(8), hashes),
-            (NEXT, TypeHandle::builtin(8), next),
-            (BUCKETS, TypeHandle::builtin(8), buckets),
+            (HASHES, int.clone(), hashes),
+            (NEXT, int.clone(), next),
+            (BUCKETS, int, buckets),
         ] {
-            replacements.push((token, self.make_array(element, values)?));
+            replacements.push((token, self.dict_allocate(element, elements)?));
         }
         for (token, array) in replacements {
             self.dict_put(object, token, Value::Object(array))?;
@@ -240,6 +341,37 @@ impl Runtime {
         }
         Ok(capacity as i32)
     }
+    fn dict_find_int(&mut self, object: ObjectRef, hash: i32) -> VmResult<Option<Search>> {
+        let capacity = self.dict_number(object, CAPACITY)? as usize;
+        let bucket = hash as u32 as usize % capacity;
+        let buckets = self.dict_array(object, BUCKETS)?;
+        let mut at = self.dict_at(buckets, bucket)?.as_i32()?;
+        let mut previous = None;
+        let mut ticks = 1u16;
+        if at >= 0 {
+            let hashes = self.dict_array(object, HASHES)?;
+            let next = self.dict_array(object, NEXT)?;
+            while at >= 0 {
+                if ticks > 16 || at as usize >= capacity || usize::from(ticks) > capacity {
+                    return Ok(None);
+                }
+                ticks += 1;
+                if self.dict_at(hashes, at as usize)?.as_i32()? == hash { break; }
+                previous = Some(at as usize);
+                at = self.dict_at(next, at as usize)?.as_i32()?;
+            }
+        }
+        if self.thread_quantum + ticks >= 128
+            || self.steps.checked_add(u64::from(ticks)).is_none_or(|s|
+                self.config.max_steps.is_some_and(|max| s > max))
+        {
+            return Ok(None);
+        }
+        self.steps += u64::from(ticks);
+        self.thread_quantum += ticks;
+        Ok(Some(Search { hash, bucket, previous, index: (at >= 0).then_some(at as usize) }))
+    }
+
     fn dict_find(&mut self, object: ObjectRef, ty: &TypeHandle, key: &Value) -> VmResult<Search> {
         if matches!(key, Value::Null)
             || self.nullable_inner(&ty.generic_args[0])?.is_some() && !self.nullable_parts(key)?.0
@@ -257,6 +389,18 @@ impl Runtime {
             });
         }
         let comparer = self.dict_comparer(object, ty, true)?;
+        // Int32.GetHashCode is injective. A matching full hash is
+        // sufficient with the default comparer. Avoid materializing a
+        // KeyValuePair (and rooting four arrays) in the common case.
+        // Bound the traversal to this thread quantum. A potential handoff
+        // uses the general restart/epoch algorithm without charging twice.
+        if matches!(comparer, Value::Null)
+            && ty.generic_args[0] == TypeHandle::builtin(8)
+            && let Value::I32(hash) = key
+            && let Some(found) = self.dict_find_int(object, *hash)?
+        {
+            return Ok(found);
+        }
         // OnDeserialization is allowed to replace the comparer from a managed
         // callback. Keep this search's captured comparer alive independently of
         // the mutable dictionary field, including across a later safepoint.
@@ -281,17 +425,22 @@ impl Runtime {
                 });
             }
             let bucket = hash as u32 as usize % capacity;
+            let buckets = self.dict_array(object, BUCKETS)?;
+            let mut at = self.dict_at(buckets, bucket)?.as_i32()?;
+            // No comparer call or safepoint remains for an empty bucket.
+            if at < 0 {
+                return Ok(Search { hash, index: None, previous: None, bucket });
+            }
             let arrays = [
                 self.dict_array(object, DATA)?,
                 self.dict_array(object, HASHES)?,
                 self.dict_array(object, NEXT)?,
-                self.dict_array(object, BUCKETS)?,
+                buckets,
             ];
             let _roots = arrays
                 .iter()
                 .map(|a| self.heap.root(*a))
                 .collect::<Result<Vec<_>>>()?;
-            let mut at = self.dict_at(arrays[3], bucket)?.as_i32()?;
             let mut previous = None;
             let mut seen = 0usize;
             while at >= 0 {
@@ -340,6 +489,36 @@ impl Runtime {
         let ty = self.object_type_data(self.heap.get(object)?);
         self.dict_insert(object, &ty, key, value, 0).map(|_| ())
     }
+    // Numeric DATA stores two native-endian 32-bit fields. A replacement
+    // retains the stored key even when a custom comparer equates different keys.
+    fn dict_write_pair(
+        &mut self, data: ObjectRef, at: usize, ty: &TypeHandle,
+        key: Option<&Value>, value: &Value,
+    ) -> Result<()> {
+        if let ObjectData::Array { elements, .. } = self.heap.get_mut(data)?
+            && let Some(packed) = elements.packed_mut()
+            && let Some(bits) = match value {
+                Value::I32(i) if ty.generic_args[1] == TypeHandle::builtin(8) => Some(i.to_ne_bytes()),
+                Value::F32(f) if ty.generic_args[1] == TypeHandle::builtin(12) => Some(f.to_ne_bytes()),
+                _ => None,
+            }
+        {
+            let record = packed.bytes_mut().chunks_exact_mut(8).nth(at)
+                .ok_or_else(|| invalid("Dictionary numeric entry index"))?;
+            if let Some(k) = key {
+                record[..4].copy_from_slice(&k.as_i32()?.to_ne_bytes());
+            }
+            record[4..].copy_from_slice(&bits);
+            return Ok(());
+        }
+        let pair = self.dict_type(PAIR, &ty.generic_args);
+        let key = match key {
+            Some(k) => k.clone(),
+            None => self.ordered_pair_parts(&self.dict_at(data, at)?, &pair)?.0,
+        };
+        self.dict_set(data, at, self.ordered_pair(&pair, key, value.clone()))
+    }
+
     pub(crate) fn dict_insert(
         &mut self,
         object: ObjectRef,
@@ -365,7 +544,6 @@ impl Runtime {
         self.transient_roots.extend([key.clone(), value.clone()]);
         let result = (|| {
             let search = self.dict_find(object, ty, &key)?;
-            let pair = self.dict_type(PAIR, &ty.generic_args);
             if let Some(at) = search.index {
                 if mode == 2 {
                     return Ok(false);
@@ -376,8 +554,7 @@ impl Runtime {
                     );
                 }
                 let data = self.dict_array(object, DATA)?;
-                let (oldkey, _) = self.ordered_pair_parts(&self.dict_at(data, at)?, &pair)?;
-                self.dict_set(data, at, self.ordered_pair(&pair, oldkey, value.clone()))?;
+                self.dict_write_pair(data, at, ty, None, &value)?;
                 self.dict_bump(object, false)?;
                 return Ok(true);
             }
@@ -402,11 +579,7 @@ impl Runtime {
                 self.dict_put(object, USED, Value::I32(count(used + 1)?))?;
                 used
             };
-            self.dict_set(
-                data,
-                at,
-                self.ordered_pair(&pair, key.clone(), value.clone()),
-            )?;
+            self.dict_write_pair(data, at, ty, Some(&key), &value)?;
             self.dict_set(hashes, at, Value::I32(search.hash))?;
             let head = self.dict_at(buckets, bucket)?;
             self.dict_set(next, at, head)?;

@@ -62,6 +62,30 @@ pub(super) fn call(
     if sig.has_this && matches!(vm.deref(&args[0])?, Value::Null) {
         return Err(managed("System.NullReferenceException", "null method receiver").into());
     }
+    // The host binding, modifier and null checks have already run. Route
+    // exact, ordinary core types directly to their existing overload checks.
+    // Keep interfaces, subclasses and all OS-facing operations on the chain.
+    if sig.generic_arity == 0 && e.method_args.is_empty() {
+        // Rectangular arrays expose CLI-synthesized methods. They cannot
+        // implement user overloads. Keep the same bounds, rank, element and
+        // byref checks as the full intrinsic dispatcher.
+        if sig.has_this && matches!(e.name.as_str(), "Address" | "Get" | "Set" | ".ctor")
+            && vm.array_types.contains_key(&e.owner)
+        {
+            return vm.array_call(e, args);
+        }
+        let direct = match key.type_name.as_str() {
+            "System.Collections.Generic.Dictionary`2" => vm.dictionary_runtime_call(e, args),
+            "System.Collections.Generic.List`1" => vm.list_runtime_call(e, args),
+            "System.IO.MemoryStream" => memory_stream::call(vm, e, args, key),
+            "System.Version" => core_identity::call(vm, e, args),
+            "System.Object" if e.name == ".ctor" && sig.has_this
+                && sig.params.is_empty() && sig.return_type.is_void() =>
+                return vm.object_call(e, args),
+            _ => None,
+        };
+        if let Some(result) = direct { return result; }
+    }
     if let Some(result) = dispatch_intrinsics::managed_foundation(vm, e, args) {
         return result;
     }

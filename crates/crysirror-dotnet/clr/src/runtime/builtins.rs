@@ -2566,7 +2566,7 @@ impl Runtime {
             | "System.UInt64" | "System.IntPtr" | "System.UIntPtr" | "System.Single"
             | "System.Double" | "System.Void" => "System.ValueType",
             _ => {
-                if let Some(base) = self.corlib_reflection_base(ty) {
+                if let Some(base) = self.intrinsic_declared_base(ty) {
                     return base;
                 }
                 return Err(Error::Unsupported(format!(

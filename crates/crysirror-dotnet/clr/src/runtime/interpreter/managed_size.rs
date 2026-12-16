@@ -25,7 +25,7 @@ pub(crate) fn of(vm: &mut Runtime, ty: &TypeHandle) -> Result<i32> {
     if !vm.is_value_type(ty)? {
         return Ok(std::mem::size_of::<usize>() as i32);
     }
-    i32::try_from(vm.reference_free_value_layout(ty)?.size)
+    i32::try_from(vm.cil_layout(ty)?.size)
         .map_err(|_| Error::ResourceLimit("managed sizeof exceeds Int32".into()))
 }
 
@@ -66,6 +66,11 @@ mod tests {
         // CoreCLR and the original dev33 CLI measure 4; see the independently
         // recorded validation/dev34/managed-size-unit-migration evidence.
         assert_eq!(of(&mut vm, &point).unwrap(), 4);
+        let cached = vm.cil_layouts[&point].clone();
+        assert!(Arc::ptr_eq(&cached, &vm.cil_layout(&point).unwrap()));
+        let reference = TypeHandle::builtin(14);
+        assert!(vm.cil_layout(&reference).is_err());
+        assert!(!vm.cil_layouts.contains_key(&reference));
         let pair = vm.find_type(module, "JsonGraphFixtures.ImmutablePoint").unwrap();
         assert_eq!(of(&mut vm, &pair).unwrap(), 8);
         let enumeration = vm.find_type(module, "JsonGraphFixtures.Small").unwrap();

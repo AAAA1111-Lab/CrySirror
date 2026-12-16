@@ -79,10 +79,59 @@ impl Runtime {
         ty.generic_args = (arguments.to_vec()).into();
         ty
     }
+    // Only private dictionary storage. A Dictionary<K,V> with managed
+    // references must keep its keys and values visible to the collector.
+    fn dict_layout(
+        &mut self, slot: u32, element: &TypeHandle,
+    ) -> Option<std::sync::Arc<crate::value::PackedLayout>> {
+        use crate::value::{PackedLayout, PackedScalar};
+        if !self.game_host || self.heap.payload_limited() {
+            return None;
+        }
+        match slot {
+            DATA => self.numeric_entry_layout(element),
+            HASHES | NEXT | BUCKETS if *element == TypeHandle::builtin(8) => {
+                static INT: std::sync::OnceLock<std::sync::Arc<PackedLayout>> = std::sync::OnceLock::new();
+                Some(INT.get_or_init(|| std::sync::Arc::new(
+                    PackedLayout::scalar(TypeHandle::builtin(8), PackedScalar::I32)
+                )).clone())
+            }
+            _ => None,
+        }
+    }
+
+    fn dict_slots(
+        &mut self, slot: u32, element: &TypeHandle, len: usize, default: Value,
+    ) -> Result<crate::value::Elements> {
+        if len != 0 && let Some(layout) = self.dict_layout(slot, element) {
+            // DATA is a default pair of two numeric zeroes. NEXT and BUCKETS
+            // use negative sentinels, including the free-list encoding.
+            let mut elements = crate::value::Elements::zeroed(layout, len)?;
+            if matches!(slot, NEXT | BUCKETS) {
+                elements.fill(0, len, &default)?;
+            }
+            return Ok(elements);
+        }
+        let mut values = Vec::new();
+        values.try_reserve_exact(len)
+            .map_err(|_| managed("System.OutOfMemoryException", "dictionary slots"))?;
+        values.resize(len, default);
+        Ok(values.into())
+    }
+
+    fn dict_allocate(&mut self, element: TypeHandle, elements: crate::value::Elements) -> Result<ObjectRef> {
+        self.note_array_elements(&element)?;
+        self.heap.allocate(ObjectData::Array {
+            element_type: element,
+            lengths: vec![elements.len()],
+            lower_bounds: vec![0],
+            elements,
+        })
+    }
     fn dict_get(&self, object: ObjectRef, token: u32) -> Result<Value> {
         match self.heap.get(object)? {
             ObjectData::Instance { ty, fields } => fields
-                .get(&field(ty, token))
+                .synthetic(ty, token)
                 .cloned()
                 .ok_or_else(|| invalid("Dictionary storage is uninitialized")),
             _ => Err(invalid("Dictionary requires an instance")),
@@ -91,7 +140,7 @@ impl Runtime {
     fn dict_put(&mut self, object: ObjectRef, token: u32, value: Value) -> Result<()> {
         match self.heap.get_mut(object)? {
             ObjectData::Instance { ty, fields } => {
-                fields.insert(field(ty, token), value);
+                fields.set_synthetic(ty, token, value);
                 Ok(())
             }
             _ => Err(invalid("Dictionary requires an instance")),
@@ -209,6 +258,18 @@ impl Runtime {
         if own == "System.Object" {
             return None;
         }
+        // An exact closed receiver needs no base walk or interface search.
+        // Still use the ordinary overload, comparer and exception checks.
+        if own == DICT && e.owner.is_builtin() && e.owner.generic_args.len() == 2
+            && let Some(Value::Object(object)) = args.first()
+            && matches!(self.heap.get(*object), Ok(ObjectData::Instance { ty, .. }) if *ty == e.owner)
+        {
+            let mark = self.transient_roots.len();
+            self.transient_roots.extend_from_slice(args);
+            let result = self.dict_api(e, args, &e.owner, Kind::Dictionary, own.as_str());
+            self.transient_roots.truncate(mark);
+            return Some(result);
+        }
         let declared = kind(&own).is_some() || is_dictionary_value_type(&own);
         let interface = matches!(
             own.as_str(),
@@ -289,7 +350,7 @@ impl Runtime {
             let result = if let Some(which) = name.strip_suffix("+Enumerator").and_then(kind) {
                 self.dict_enumerator_call(e, args, ty, which)
             } else if let Some(which) = kind(name) {
-                self.dict_api(e, args, ty, which)
+                self.dict_api(e, args, ty, which, own.as_str())
             } else {
                 Err(unsupported(e))
             };

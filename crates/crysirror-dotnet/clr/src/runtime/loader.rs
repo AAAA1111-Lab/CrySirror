@@ -503,6 +503,10 @@ impl Runtime {
                 }
                 let owner = self.resolve_type(a, member.parent, ta, ma)?;
                 if !owner.is_builtin() {
+                    let mut sig = sig;
+                    if sig.calling_convention == 5 && let Some(first) = sig.sentinel.take() {
+                        sig.params.truncate(first);
+                    }
                     // MemberRef overload selection uses the declaration's open
                     // signature. Closing I<T> with T=int must not merge the
                     // distinct Pick(!0) and Pick(int32) metadata slots.
@@ -523,6 +527,7 @@ impl Runtime {
                         for mt in def.methods {
                             let candidate = self.assembly(t.assembly)?.method(mt)?.clone();
                             if candidate.name == member.name
+                                && candidate.signature.calling_convention == sig.calling_convention
                                 && candidate.signature.params.len() == sig.params.len()
                                 && candidate.signature.generic_arity == sig.generic_arity
                                 && candidate.signature.has_this == sig.has_this
@@ -890,13 +895,16 @@ impl Runtime {
             // Keeping one handle also makes ldsflda reads and string
             // interning consistent across assemblies and collections.
             let owner_name = self.base_type_name(&owner)?;
-            let expected = match (owner_name.as_str(), m.name.as_str()) {
-                ("System.String", "Empty") => Some(TypeHandle::builtin(14)),
-                ("System.IntPtr", "Zero") => Some(TypeHandle::builtin(24)),
-                ("System.UIntPtr", "Zero") => Some(TypeHandle::builtin(25)),
+            let core_static = match (owner_name.as_str(), m.name.as_str()) {
+                ("System.String", "Empty") => Some((14, 1, "")),
+                ("System.Boolean", "FalseString") => Some((14, 1, "False")),
+                ("System.Boolean", "TrueString") => Some((14, 2, "True")),
+                ("System.IntPtr", "Zero") => Some((24, 1, "")),
+                ("System.UIntPtr", "Zero") => Some((25, 1, "")),
                 _ => None,
             };
-            if let Some(expected) = expected {
+            if let Some((element, slot, text)) = core_static {
+                let expected = TypeHandle::builtin(element);
                 let signature = match &m.signature {
                     MemberRefSig::Field(signature) => signature,
                     _ => unreachable!(),
@@ -907,18 +915,19 @@ impl Runtime {
                         m.name
                     )));
                 }
-                let key = FieldHandle::new(usize::MAX, 0xfe00_0001, owner);
+                let key = FieldHandle::new(usize::MAX, 0xfe00_0000 | slot, owner);
                 if !self.statics.contains_key(&key) {
-                    let value = if expected.token == 14 {
-                        let empty = match self.interned.get(&Vec::<u16>::new()) {
+                    let value = if element == 14 {
+                        let units: Vec<_> = text.encode_utf16().collect();
+                        let string = match self.interned.get(&units) {
                             Some(object) => *object,
                             None => {
-                                let object = self.string_utf16(vec![])?;
-                                self.interned.insert(vec![], object);
+                                let object = self.string_utf16(units.clone())?;
+                                self.interned.insert(units, object);
                                 object
                             }
                         };
-                        Value::Object(empty)
+                        Value::Object(string)
                     } else {
                         Value::NativeInt(0)
                     };
@@ -1919,7 +1928,7 @@ impl Runtime {
             if let Some(value_type) = self.reflection_supplemental_value_type(ty) {
                 return Ok(value_type);
             }
-            if matches!(self.base_type_name(ty)?.as_str(), "System.TypedReference" | "System.RuntimeTypeHandle") {return Ok(true);}
+            if matches!(self.base_type_name(ty)?.as_str(), "System.TypedReference" | "System.RuntimeTypeHandle" | "System.ArgIterator" | "System.RuntimeArgumentHandle") {return Ok(true);}
             return Ok(matches!(ty.token, 2..=13 | 24 | 25)
                 || self.corlib_value_type(ty)
                 || self.modern_value_type(ty)?
@@ -2132,11 +2141,17 @@ impl Runtime {
         if let Some(template) = self.default_values.get(ty) {
             return Ok(template.clone());
         }
-        let value = self.default_value_uncached(ty)?;
+        let mut value = self.default_value_uncached(ty)?;
         // Only reference-free defaults are shareable templates.
         let mut shared = true;
         value.visit_object_refs(|_| shared = false);
         if shared && self.binding_frozen {
+            // Arrays can contain thousands of identical nested zero values.
+            // Share immutable field tables until the first store (including
+            // writes through ldelema/ldflda). Keep exact budget accounting.
+            if !self.heap.payload_limited() && let Value::Struct(s) = &mut value {
+                s.fields.freeze();
+            }
             self.default_values.insert(ty.clone(), value.clone());
         }
         Ok(value)
@@ -2173,7 +2188,7 @@ impl Runtime {
             if let Some(value) = self.reflection_completion_default_value(ty) {
                 return value;
             }
-            if matches!(self.base_type_name(ty)?.as_str(), "System.TypedReference" | "System.RuntimeTypeHandle") {return Ok(Value::Struct(Box::new(StructValue::new(ty.clone()))));}
+            if matches!(self.base_type_name(ty)?.as_str(), "System.TypedReference" | "System.RuntimeTypeHandle" | "System.ArgIterator" | "System.RuntimeArgumentHandle") {return Ok(Value::Struct(Box::new(StructValue::new(ty.clone()))));}
             if let Some(value) = self.text_primitives_default_value(ty)? {
                 return Ok(value);
             }
@@ -2336,6 +2351,14 @@ impl Runtime {
         result
     }
     fn new_object_rooted(&mut self, ty: &TypeHandle) -> Result<ObjectRef> {
+        // Only a successful allocation can publish a layout. An exact TypeDef
+        // has immutable metadata until its context retires. Clone the fields
+        // (including nested structs), never a constructed object or a handle.
+        if !ty.is_builtin() && ty.generic_args.is_empty()
+            && let Some(fields) = self.direct_zero_templates.get(ty).cloned()
+        {
+            return self.allocate_instance(ty, fields, false, false);
+        }
         self.validate_runtime_instantiation(ty)?;
         self.binding_frozen = true;
         if self.is_mono_list(ty)? {
@@ -2370,6 +2393,7 @@ impl Runtime {
         let mut fields = HashMap::default();
         let mut task = false;
         let mut thread = false;
+        let mut direct_object = false;
         let mut current = Some(ty.clone());
         let mut seen = HashSet::default();
         while let Some(t) = current {
@@ -2380,6 +2404,7 @@ impl Runtime {
                     "System.Threading.Tasks.Task" | "System.Threading.Tasks.Task`1"
                 );
                 thread = name == "System.Threading.Thread";
+                direct_object = name == "System.Object" && seen.len() == 1;
                 break;
             }
             if !seen.insert(t.clone()) {
@@ -2398,15 +2423,51 @@ impl Runtime {
                 None => None,
             };
         }
-        self.reserve_object_admission(task, thread)?;
-        let object = self.heap.allocate(ObjectData::Instance {
-            ty: ty.clone(),
-            fields: fields.into(),
-        })?;
-        self.commit_object_admission(object, task, thread);
+        let fields: crate::value::FieldMap = fields.into();
+        let cached = (direct_object
+            && ty.token >> 24 == 2
+            && ty.generic_args.is_empty()
+            && ty.assembly != scalar_il::ASSEMBLY
+            && !fields.is_empty() && fields.len() <= 32
+            && {
+                let mut remaining = 128usize;
+                fields.values().all(|v| Self::small_zero_field(v, &mut remaining, 0))
+            }).then(|| fields.clone());
+        let object = self.allocate_instance(ty, fields, task, thread)?;
         self.register_allocated_finalizer(object, ty)?;
+        if let Some(defaults) = cached && !self.has_registered_finalizer(object) {
+            let cache = &mut self.direct_zero_templates;
+            if cache.len() >= 256 && let Some(old) = cache.keys().next().cloned() {
+                cache.remove(&old);
+            }
+            let mut defaults = defaults;
+            defaults.freeze();
+            cache.insert(ty.clone(), defaults);
+        }
         Ok(object)
     }
+
+    fn allocate_instance(
+        &mut self, ty: &TypeHandle, fields: crate::value::FieldMap, task: bool, thread: bool,
+    ) -> Result<ObjectRef> {
+        self.reserve_object_admission(task, thread)?;
+        let object = self.heap.allocate(ObjectData::Instance { ty: ty.clone(), fields })?;
+        self.commit_object_admission(object, task, thread);
+        Ok(object)
+    }
+
+    fn small_zero_field(value: &Value, remaining: &mut usize, depth: usize) -> bool {
+        if *remaining == 0 || depth > 12 { return false; }
+        *remaining -= 1;
+        match value {
+            Value::Null | Value::I32(0) | Value::I64(0) | Value::NativeInt(0) => true,
+            Value::F32(v) => v.to_bits() == 0,
+            Value::F64(v) => v.to_bits() == 0,
+            Value::Struct(s) => s.fields.values().all(|v| Self::small_zero_field(v, remaining, depth + 1)),
+            _ => false,
+        }
+    }
+
     /// Resolves an instance field from the most-derived declaration. A
     /// `Namespace.DeclaringType::Field` selector can address a hidden base field.
     /// Metadata order, rather than randomized HashMap order, determines lookup.
@@ -3794,6 +3855,14 @@ impl Runtime {
         // ValueType as a supertype even when it needs no bespoke interface arm.
         if self.is_value_type(ty)? && !parents.iter().any(|(name, _)| *name == "System.ValueType") {
             parents.push(("System.ValueType", vec![]));
+        }
+        // A class with no special CLR dispatch rules still inherits its
+        // declared base. Do not infer attribute identity from a name suffix.
+        if parents.is_empty() && args.is_empty() && !name.contains('`')
+            && let Some(base) = self.intrinsic_declared_base(ty)
+            && let Some(parent) = base?
+        {
+            return Ok(vec![parent]);
         }
         let mut result = Vec::with_capacity(parents.len());
         for (name, args) in parents {

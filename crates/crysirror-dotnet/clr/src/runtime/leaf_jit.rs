@@ -1,7 +1,11 @@
 //! Opt-in Darwin arm64 experiment for CIL comparison-and-select leaves.
-//! Game domains also tier hot pure integer expressions through LLVM by default.
+//! Game domains also precompile supported DLL methods with LLVM by default.
+pub(super) mod baseline;
 mod llvm;
 mod lower;
+mod regions;
+mod typed;
+pub(super) use regions::Regions;
 mod store;
 use super::*;
 use crate::metadata::TypeSig;
@@ -182,6 +186,7 @@ impl SelectKernel {
 }
 
 pub(super) struct Cache {
+    baseline: Option<baseline::Tier>,
     select: bool,
     llvm: Option<llvm::Tier>,
     kernels: Vec<Arc<Kernel>>,
@@ -193,18 +198,45 @@ impl Cache {
         let select = std::env::var_os("CRYSIRROR_CLR_LEAF_JIT").as_deref()
             == Some(std::ffi::OsStr::new("1"));
         let llvm = llvm::Tier::open(game_host);
-        (select || llvm.is_some()).then_some(Self {
+        // The baseline compiler does not need clang, its worker, or disk.
+        let baseline = baseline::Tier::open(game_host);
+        (select || llvm.is_some() || baseline.is_some()).then_some(Self {
+            baseline,
             select,
             llvm,
             kernels: Vec::new(),
             unavailable: false,
         })
     }
-    pub(super) fn assembly(&mut self, id: usize, image: &[u8]) {
+    pub(super) fn native_tier(&mut self) -> Option<&mut baseline::Tier> {
+        self.baseline.as_mut()
+    }
+
+    pub(super) fn assembly(&mut self, id: usize, image: &[u8], module: &Assembly) {
         if let Some(tier) = &mut self.llvm {
-            tier.assembly(id, image);
+            tier.assembly(id, image, module);
+        }
+        if let Some(tier) = &mut self.baseline {
+            tier.assembly(id, image, module);
         }
     }
+    pub(super) fn regions(&self, method: &MethodHandle) -> Option<Arc<Regions>> {
+        self.llvm
+            .as_ref()?
+            .regions
+            .get(&(method.assembly, method.token))
+            .cloned()
+    }
+
+    pub(super) fn retire(&mut self, retired: &HashSet<usize>) {
+        if let Some(tier) = self.llvm.as_mut() {
+            tier.retire(retired);
+        }
+        if let Some(tier) = &mut self.baseline {
+            tier.retire(retired);
+        }
+    }
+
     pub(super) fn prepare(
         &mut self,
         handle: &MethodHandle,
@@ -278,7 +310,7 @@ impl Runtime {
         }
     }
 
-    /// A verified straight-line integer leaf needs no interpreter stack.
+    /// A verified scalar leaf needs no interpreter stack.
     /// Arity, initialization and call depth have already been checked.
     /// Keep the ordinary frame path for scheduling, profiling and traps.
     #[inline]
@@ -301,15 +333,16 @@ impl Runtime {
         {
             return Ok(None);
         }
-        let Some((n, _)) = leaf.run(args) else {
+        let Some((n, _, actual)) = leaf.run(args) else {
             return Ok(None);
         };
         // Neither arguments nor the result contain GC references. There
         // are no allocations, branches, exceptions or calls in this tier.
         self.gc_safepoint()?;
+        let count = actual + 1;
         self.thread_quantum += count;
         self.steps += u64::from(count);
-        Ok(Some(Value::I32(n)))
+        Ok(Some(n))
     }
 
     pub(super) fn try_leaf_jit(&mut self, id: u64) -> VmResult<()> {
@@ -348,7 +381,7 @@ impl Runtime {
                 let Some(value) = l.run(&f.args) else {
                     return Ok(());
                 };
-                (Value::I32(value.0), bound, value.1, false)
+                (value.0, value.2, value.1, false)
             }
         };
         // Both kernels are pure. Commit only after the normal GC safepoint,

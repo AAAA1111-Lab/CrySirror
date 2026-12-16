@@ -379,6 +379,11 @@ impl Runtime {
     pub(crate) fn linq_equal(
         &mut self, element: &TypeHandle, left: &Value, right: &Value, comparer: &Value,
     ) -> VmResult<bool> {
+        if matches!(comparer, Value::Null) && *element == TypeHandle::builtin(8)
+            && let (Value::I32(a), Value::I32(b)) = (left, right)
+        {
+            return Ok(a == b);
+        }
         let mark = self.transient_roots.len();
         self.transient_roots.extend([left.clone(), right.clone(), comparer.clone()]);
         let result = (|| {
@@ -427,6 +432,9 @@ impl Runtime {
             return Ok(0);
         }
         if matches!(comparer, Value::Null) {
+            if *element == TypeHandle::builtin(8) && let Value::I32(key) = value {
+                return Ok(*key);
+            }
             return self.modern_hash(value, element);
         }
         Ok(self

@@ -163,7 +163,7 @@ pub(crate) fn decode(code: &[u8], boundaries: &HashSet<usize>) -> Arc<[FastOp]> 
 
 /// Scalars copy without the out-of-line derived `Clone`.
 #[inline(always)]
-fn copy(v: &Value) -> Value {
+pub(in crate::runtime) fn copy(v: &Value) -> Value {
     match v {
         Value::I32(x) => Value::I32(*x),
         Value::I64(x) => Value::I64(*x),
@@ -441,6 +441,12 @@ impl Runtime {
         let max = usize::from(f.body.max_stack);
         let result = (|| -> VmResult<()> {
             while done < limit {
+                #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+                if let Some(steps) = crate::runtime::leaf_jit::Regions::execute(f, limit - done)
+                {
+                    done += steps;
+                    continue;
+                }
                 let pc = f.pc;
                 let Some(&op) = f.fast.get(pc) else { return Ok(()) };
                 macro_rules! pop {

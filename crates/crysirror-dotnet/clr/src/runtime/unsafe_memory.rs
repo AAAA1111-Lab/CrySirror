@@ -57,6 +57,10 @@ impl Runtime {
                 let position = index
                     .checked_sub(usize::from(definition.signature.has_this))
                     .ok_or_else(|| invalid("argument address index"))?;
+                if let Some(optional) = position.checked_sub(definition.signature.params.len()) {
+                    return self.frame(*frame)?.optional_types.get(optional).cloned()
+                        .ok_or_else(|| invalid("optional argument address index"));
+                }
                 let signature = definition
                     .signature
                     .params

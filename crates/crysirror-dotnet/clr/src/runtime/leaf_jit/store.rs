@@ -9,6 +9,7 @@ use std::io::{self, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::Arc;
 
 const MAX_CODE: usize = 512;
 const ABI: &[u8] = b"CrySirror/llvm-leaf/v1/arm64-apple-macos11/i32x4/O2";
@@ -18,6 +19,7 @@ pub(super) struct Store {
     root: PathBuf,
     secret: Hash,
     compiler: Hash,
+    available: Option<u64>,
 }
 
 fn compiler() -> Command {
@@ -62,6 +64,16 @@ impl Store {
         {
             return Err(io::Error::other("no active developer tools"));
         }
+        let mut store = Self::private_cache(root)?;
+        let version = compiler().arg("--version").output()?;
+        if !version.status.success() || version.stdout.is_empty() {
+            return Err(io::Error::other("clang unavailable"));
+        }
+        store.compiler = Sha256::digest(version.stdout).into();
+        Ok(store)
+    }
+
+    pub(super) fn private_cache(root: PathBuf) -> io::Result<Self> {
         fs::DirBuilder::new()
             .recursive(true)
             .mode(0o700)
@@ -85,26 +97,53 @@ impl Store {
             }
             Err(e) => return Err(e),
         }
-        let version = compiler().arg("--version").output()?;
-        if !version.status.success() || version.stdout.is_empty() {
-            return Err(io::Error::other("clang unavailable"));
-        }
         Ok(Self {
             root,
             secret,
-            compiler: Sha256::digest(version.stdout).into(),
+            compiler: [0; 32],
+            available: None,
         })
     }
 
-    fn read(&self, path: &Path, key: &Hash) -> Option<Vec<u8>> {
+    fn module_path(&self, key: &Hash) -> PathBuf {
+        self.root.join(format!(
+            "arm-{:016x}.bin",
+            u64::from_le_bytes(key[..8].try_into().unwrap())
+        ))
+    }
+    pub(super) fn module(&self, key: &Hash, limit: usize) -> Option<Vec<u8>> {
+        self.read(&self.module_path(key), key, limit)
+    }
+    pub(super) fn save_module(&mut self, key: &Hash, data: &[u8]) -> io::Result<()> {
+        // Admission is per host cache. Do not evict files another domain uses.
+        if self.available.is_none() {
+            let mut left = 512u64 << 20;
+            for entry in fs::read_dir(&self.root)? {
+                let entry = entry?;
+                if entry.file_name().to_string_lossy().starts_with("arm-") {
+                    left = left.saturating_sub(entry.metadata()?.len());
+                }
+            }
+            self.available = Some(left);
+        }
+        let size = data.len() as u64 + 64;
+        let Some(remaining) = self.available.and_then(|a| a.checked_sub(size)) else {
+            return Ok(());
+        };
+        self.publish(&self.module_path(key), key, data)?;
+        self.available = Some(remaining);
+        Ok(())
+    }
+
+    fn read(&self, path: &Path, key: &Hash, limit: usize) -> Option<Vec<u8>> {
         private(path, false).ok()?;
         let mut buf = Vec::new();
         File::open(path)
             .ok()?
-            .take((MAX_CODE + 65) as u64)
+            .take((limit + 65) as u64)
             .read_to_end(&mut buf)
             .ok()?;
-        if buf.len() < 68 || buf.len() > MAX_CODE + 64 || &buf[32..64] != key {
+        if buf.len() < 68 || buf.len() > limit + 64 || &buf[32..64] != key {
             return None;
         }
         // The content address is public. A separate host-only MAC authenticates
@@ -126,10 +165,13 @@ impl Store {
             .create_new(true)
             .write(true)
             .open(&tmp)?;
-        let payload = [key.as_slice(), code].concat();
+        let mut mac = blake3::Hasher::new_keyed(&self.secret);
+        mac.update(key);
+        mac.update(code);
         let result = f
-            .write_all(blake3::keyed_hash(&self.secret, &payload).as_bytes())
-            .and_then(|_| f.write_all(&payload))
+            .write_all(mac.finalize().as_bytes())
+            .and_then(|_| f.write_all(key))
+            .and_then(|_| f.write_all(code))
             .and_then(|_| fs::rename(&tmp, path));
         if result.is_err() {
             let _ = fs::remove_file(tmp);
@@ -138,7 +180,7 @@ impl Store {
     }
 
     // Keep each cache key independent of batch order, neighbours and size.
-    pub(super) fn build(&self, requests: &[([u8; 32], &str)]) -> Vec<Option<(Mmap, bool)>> {
+    pub(super) fn build(&self, requests: &[([u8; 32], &str)]) -> Vec<Option<(Entry, bool)>> {
         let mut results: Vec<_> = (0..requests.len()).map(|_| None).collect();
         let mut pending = Vec::new();
         let mut source = String::new();
@@ -157,8 +199,11 @@ impl Store {
             let mut selected = None;
             for way in 0..4 {
                 let path = self.root.join(format!("{:03x}.leaf", slot ^ way));
-                if let Some(map) = self.read(&path, &key).and_then(|code| executable(&code)) {
-                    results[index] = Some((map, true));
+                if let Some(code) = self
+                    .read(&path, &key, MAX_CODE)
+                    .filter(|code| permitted_body(code))
+                {
+                    results[index] = Some((code, true));
                     break;
                 }
                 if selected.is_none()
@@ -182,16 +227,16 @@ impl Store {
                 let Some(code) = code else {
                     continue;
                 };
-                let Some(map) = executable(&code) else {
+                if !permitted_body(&code) {
                     continue;
                 };
                 if let Err(e) = self.publish(&path, &key, &code) {
                     eprintln!("CLR LLVM cache write failed: {e}");
                 }
-                results[index] = Some((map, false));
+                results[index] = Some((code, false));
             }
         }
-        results
+        executable_batch(results)
     }
 }
 
@@ -222,7 +267,6 @@ fn compile(ir: &str, count: usize) -> Option<Vec<Option<Vec<u8>>>> {
     let text = file.section_by_name("__text")?;
     if file.architecture() != object::Architecture::Aarch64
         || !file.is_little_endian()
-        || text.relocations().next().is_some()
         || text.size() > ((MAX_CODE + 16) * count) as u64
     {
         return None;
@@ -252,6 +296,14 @@ fn compile(ir: &str, count: usize) -> Option<Vec<Option<Vec<u8>>>> {
                     .filter(|&off| off > start)
                     .min()
                     .unwrap_or(bytes.len());
+                // A single literal-pool reference must not poison unrelated
+                // functions in the same object. Never map relocated code.
+                if text
+                    .relocations()
+                    .any(|(off, _)| (start..end).contains(&(off as usize)))
+                {
+                    return None;
+                }
                 let region = bytes.get(start..end)?;
                 let last = region
                     .chunks_exact(4)
@@ -263,12 +315,42 @@ fn compile(ir: &str, count: usize) -> Option<Vec<Option<Vec<u8>>>> {
     )
 }
 
-// Defense in depth on both paths. Only W-register integer arithmetic,
+// Defense in depth on both paths. Only scalar integer and FP arithmetic,
 // caller-saved destinations, no SP changes, memory, calls or control flow.
 fn permitted(w: u32) -> bool {
     let dst = w & 31;
+    // AAPCS64 preserves d8-d15. Never write those registers. Scalar moves,
+    // conversions, comparisons and arithmetic only (no FP control changes).
+    let fp_dst = !(8..=15).contains(&dst);
+    match w & 0xffff_fc00 {
+        0x1e27_0000 | 0x1e22_c000 | 0x1e62_4000 | 0x1e21_4000 | 0x1e61_4000 => return fp_dst,
+        0x1e26_0000 | 0x9e66_0000 => return dst <= 17,
+        _ => {}
+    }
+    if matches!(
+        w & 0xffa0_fc00,
+        0x1e20_0800 | 0x1e20_1800 | 0x1e20_2800 | 0x1e20_3800
+    ) || w & 0xffa0_1fe0 == 0x1e20_1000
+        || w & 0xffa0_0c00 == 0x1e20_0c00
+    {
+        return fp_dst;
+    }
+    if w & 0xffa0_fc1f == 0x1e20_2000 || w & 0xffbf_fc1f == 0x1e20_2008 {
+        return true;
+    }
     if dst > 17 && dst != 31 {
         return false;
+    }
+    // CSEL family, CMP immediate and packing the path length in X0[63:32].
+    if w & 0x3fe0_0800 == 0x1a80_0000
+        || (w & 0x7f80_001f == 0x7100_001f && (w >> 5) & 31 != 31)
+        || matches!(
+            w & 0xff80_0000,
+            0xd280_0000 | 0xf280_0000 | 0xb300_0000 | 0xd300_0000 | 0xaa00_0000 | 0xaa80_0000
+        )
+        || (w & 0xff80_0000 == 0xb200_0000 && dst != 31)
+    {
+        return true;
     }
     match w & 0x9f80_0000 {
         0x1100_0000 | 0x1200_0000 => dst != 31 && (w >> 5) & 31 != 31,
@@ -280,21 +362,70 @@ fn permitted(w: u32) -> bool {
     }
 }
 
-fn executable(code: &[u8]) -> Option<Mmap> {
-    let body = code.strip_suffix(&0xd65f03c0u32.to_le_bytes())?;
-    if !body.len().is_multiple_of(4)
-        || code.len() > MAX_CODE
-        || !body
+fn permitted_body(code: &[u8]) -> bool {
+    let Some(body) = code.strip_suffix(&0xd65f03c0u32.to_le_bytes()) else {
+        return false;
+    };
+    body.len().is_multiple_of(4)
+        && code.len() <= MAX_CODE
+        && body
             .chunks_exact(4)
             .all(|b| permitted(u32::from_le_bytes(b.try_into().unwrap())))
-    {
-        return None;
+}
+
+#[derive(Debug)]
+pub(super) struct Entry {
+    pub(super) page: Arc<Mmap>,
+    offset: usize,
+}
+
+impl Entry {
+    pub(super) fn as_ptr(&self) -> *const u8 {
+        self.page.as_ptr().wrapping_add(self.offset)
     }
-    // SAFETY: getpagesize has no arguments. One private page per resident leaf.
-    let mut writable = MmapMut::map_anon(unsafe { super::getpagesize() } as usize).ok()?;
-    writable.get_mut(..code.len())?.copy_from_slice(code);
-    let map = writable.make_exec().ok()?;
-    // SAFETY: immutable RX mapping, the entire range has just been written.
-    unsafe { super::sys_icache_invalidate(map.as_ptr().cast(), code.len()) };
-    Some(map)
+}
+
+// The compiler queue bounds the batch. Every accepted function is position
+// independent and ends in RET. Seal once and never patch an executable page.
+fn executable_batch(rows: Vec<Option<(Vec<u8>, bool)>>) -> Vec<Option<(Entry, bool)>> {
+    let rejected = || (0..rows.len()).map(|_| None).collect();
+    let bytes: usize = rows.iter().flatten().map(|(code, _)| code.len()).sum();
+    if bytes == 0 {
+        return rejected();
+    }
+    // SAFETY: getpagesize takes no arguments and returns the host page size.
+    let page_size = unsafe { super::getpagesize() } as usize;
+    let Ok(mut writable) = MmapMut::map_anon(bytes.next_multiple_of(page_size)) else {
+        return rejected();
+    };
+    let mut offset = 0;
+    let mut entries = Vec::with_capacity(rows.len());
+    for row in &rows {
+        entries.push(row.as_ref().map(|(code, hit)| {
+            let start = offset;
+            offset += code.len();
+            writable[start..offset].copy_from_slice(code);
+            (start, *hit)
+        }));
+    }
+    let Ok(page) = writable.make_exec() else {
+        return rejected();
+    };
+    // SAFETY: the code occupies this exact prefix of the now immutable mapping.
+    unsafe { super::sys_icache_invalidate(page.as_ptr().cast(), bytes) };
+    let page = Arc::new(page);
+    entries
+        .into_iter()
+        .map(|row| {
+            row.map(|(offset, hit)| {
+                (
+                    Entry {
+                        page: page.clone(),
+                        offset,
+                    },
+                    hit,
+                )
+            })
+        })
+        .collect()
 }

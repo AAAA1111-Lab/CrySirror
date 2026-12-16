@@ -4,17 +4,14 @@
 use crate::metadata::{MethodBody, MethodSig, TypeSig};
 use std::fmt::Write;
 
+#[derive(Debug, Clone)]
 pub(super) struct Plan {
     pub ir: String,
     pub count: u16,
     pub last_pc: usize,
 }
 
-pub(super) fn eligible(
-    sig: &MethodSig,
-    body: &MethodBody,
-    boundaries: &super::HashSet<usize>,
-) -> bool {
+pub(super) fn candidate(sig: &MethodSig, body: &MethodBody) -> bool {
     !(sig.has_this
         || sig.explicit_this
         || sig.generic_arity != 0
@@ -33,17 +30,34 @@ pub(super) fn eligible(
             .all(|ty| matches!(ty, TypeSig::I4 | TypeSig::U4))
         || !body.exception_clauses.is_empty()
         || !(4..=320).contains(&body.code.len())
-        || body.code.last() != Some(&0x2a)
-        // The CLR already validated instruction starts. Exclude calls,
-        // jumps, memory and checked arithmetic before allocating a job.
-        // Operand bytes may coincidentally contain any of these opcodes.
-        || !(4..=65).contains(&boundaries.len())
-        || boundaries.iter().any(|&pc| match body.code[pc] {
-            0x00 | 0x02..=0x0e | 0x11 | 0x13 | 0x15..=0x20 |
-            0x25 | 0x26 | 0x58..=0x5a | 0x5f..=0x66 => false,
-            0x2a => pc+1 != body.code.len(),
-            _ => true,
-        }))
+        || body.code.last() != Some(&0x2a))
+}
+
+pub(super) fn eligible(
+    sig: &MethodSig,
+    body: &MethodBody,
+    boundaries: &super::HashSet<usize>,
+) -> bool {
+    candidate(sig, body)
+        && !(
+            // The CLR already validated instruction starts. Exclude calls,
+            // jumps, memory and checked arithmetic before allocating a job.
+            // Operand bytes may coincidentally contain any of these opcodes.
+            !(4..=65).contains(&boundaries.len())
+                || boundaries.iter().any(|&pc| match body.code[pc] {
+                    0x00
+                    | 0x02..=0x0e
+                    | 0x11
+                    | 0x13
+                    | 0x15..=0x20
+                    | 0x25
+                    | 0x26
+                    | 0x58..=0x5a
+                    | 0x5f..=0x66 => false,
+                    0x2a => pc + 1 != body.code.len(),
+                    _ => true,
+                })
+        )
 }
 
 pub(super) fn lower(arity: usize, body: &MethodBody) -> Option<Plan> {

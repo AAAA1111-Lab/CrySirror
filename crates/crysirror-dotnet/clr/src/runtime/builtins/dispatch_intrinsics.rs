@@ -70,6 +70,9 @@ pub(super) fn call(
         return result;
     }
     let key = vm.external_key(e)?;
+    if e.owner.is_builtin() && key.type_name == "System.ArgIterator" {
+        return vm.arg_iterator(e, args);
+    }
     if e.owner.is_builtin() && key.type_name == "System.Environment" && matches!(e.name.as_str(), "get_TickCount" | "get_TickCount64") {
         static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
         let ms = START.get_or_init(std::time::Instant::now).elapsed().as_millis() as i64 + 1_000_000;
@@ -738,9 +741,84 @@ fn change_type(vm: &mut Runtime, value: &Value, target: &Value) -> VmResult<Valu
     change_to(vm, value, &ty)
 }
 
+/// Convert.ToInt32(String, Int32) accepts a signed decimal or an unsigned
+/// two's-complement bit pattern for the other three bases.
+fn convert_radix_i32(vm: &Runtime, text: &Value, radix: i32) -> VmResult<i32> {
+    if !matches!(radix, 2 | 8 | 10 | 16) {
+        return Err(managed("System.ArgumentException", "Invalid Base.").into());
+    }
+    if text.is_null() {
+        return Ok(0);
+    }
+    let s = vm.string_value(text)?;
+    let negative = s.first() == Some(&45);
+    if negative && radix != 10 {
+        return Err(managed("System.ArgumentException", "String cannot contain a minus sign if the base is not 10.").into());
+    }
+    let mut digits = if matches!(s.first(), Some(43 | 45)) { &s[1..] } else { &s[..] };
+    if radix == 16 && matches!(digits, [48, 88 | 120, ..]) {
+        digits = &digits[2..];
+    }
+    if digits.is_empty() {
+        return Err(managed("System.FormatException", "Could not find any recognizable digits.").into());
+    }
+    let limit = if radix == 10 { i32::MAX as u32 + u32::from(negative) } else { u32::MAX };
+    let mut value = 0u32;
+    for &unit in digits {
+        let digit = char::from_u32(u32::from(unit)).and_then(|c| c.to_digit(radix as u32))
+            .ok_or_else(|| managed("System.FormatException", "Invalid digit."))?;
+        value = value.checked_mul(radix as u32).and_then(|v| v.checked_add(digit))
+            .filter(|&v| v <= limit)
+            .ok_or_else(|| managed("System.OverflowException", "Value was either too large or too small for an Int32."))?;
+    }
+    Ok(if negative { value.wrapping_neg() as i32 } else { value as i32 })
+}
+
 /// `Convert.ToXxx(object[, IFormatProvider])`: null converts to the target's
 /// zero value, anything else as `IConvertible.ToXxx` (ChangeType semantics).
 fn convert_object(vm: &mut Runtime, e: &ExternalMethod, args: &[Value], key: &MethodKey) -> Option<VmResult<Option<Value>>> {
+    if !e.signature.has_this && !e.signature.explicit_this && e.signature.generic_arity == 0
+        && e.owner.generic_args.is_empty() && args.len() == e.signature.params.len()
+    {
+        match (e.name.as_str(), &e.signature.return_type, e.signature.params.as_slice()) {
+            ("ToInt32", TypeSig::I4, [TypeSig::String, TypeSig::I4]) => {
+                return Some((|| Ok(Some(Value::I32(convert_radix_i32(vm, &args[0], args[1].as_i32()?)?))))());
+            }
+            ("ToInt32", TypeSig::I4, [TypeSig::Char]) => {
+                return Some(args[0].as_i32().map(|v| Some(Value::I32(v & 0xffff))).map_err(Into::into));
+            }
+            ("ToChar", TypeSig::Char, [param, ..])
+                if (args.len() == 1 && *param != TypeSig::Object) || (args.len() == 2 && *param == TypeSig::String
+                    && key.parameter_types.get(1).is_some_and(|n| n == "System.IFormatProvider")) =>
+            {
+                // A CLR Char is a single UTF-16 code unit, including lone surrogates.
+                let n = match param {
+                    TypeSig::I1 | TypeSig::U1 | TypeSig::I2 | TypeSig::U2
+                    | TypeSig::Char | TypeSig::I4 | TypeSig::U4 => args[0].as_i32().map(i64::from),
+                    TypeSig::I8 | TypeSig::U8 => args[0].as_i64(),
+                    TypeSig::String => return Some((|| {
+                        if args[0].is_null() {
+                            return Err(managed("System.ArgumentNullException", "value").into());
+                        }
+                        let text = vm.string_value(&args[0])?;
+                        let [unit] = text.as_slice() else {
+                            return Err(managed("System.FormatException", "String must be exactly one character long.").into());
+                        };
+                        Ok(Some(Value::I32(i32::from(*unit))))
+                    })()),
+                    TypeSig::Bool | TypeSig::R4 | TypeSig::R8 => return Some(Err(
+                        managed("System.InvalidCastException", "Invalid cast to Char.").into())),
+                    _ => return None,
+                };
+                return Some((|| {
+                    let unit = u16::try_from(n?).map_err(|_| managed("System.OverflowException",
+                        "Value was either too large or too small for a character."))?;
+                    Ok(Some(Value::I32(i32::from(unit))))
+                })());
+            }
+            _ => {}
+        }
+    }
     if e.signature.has_this
         || key.parameter_types.first().is_none_or(|p| p != "System.Object")
         || !(args.len() == 1 || args.len() == 2 && key.parameter_types[1] == "System.IFormatProvider")

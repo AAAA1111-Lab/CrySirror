@@ -101,6 +101,22 @@ impl Runtime {
             .ok_or_else(|| Error::Unsupported(format!("type metadata catalogue for {name}")))
     }
 
+    // A runtime-owned type can still have a real TypeDef in the selected
+    // Mono core library. Use the same extends chain for BaseType and generic
+    // constraints. Without corlib, require an assembly-qualified catalog row.
+    pub(crate) fn intrinsic_declared_base(&mut self, ty: &TypeHandle) -> Option<Result<Option<TypeHandle>>> {
+        if let Some(base) = self.corlib_reflection_base(ty) {
+            return Some(base);
+        }
+        let name = self.base_type_name(ty).ok()?;
+        let row = catalog::get(&name, self.intrinsic_type_assembly_name(&name)?)?;
+        match row.base {
+            Some(Descriptor::Named(parent)) => Some(Ok(Some(self.builtin_type(parent)))),
+            None => Some(Ok(None)),
+            _ => None,
+        }
+    }
+
     pub(crate) fn reflection_supplemental_value_type(&self, ty: &TypeHandle) -> Option<bool> {
         if !ty.is_builtin() {
             return None;

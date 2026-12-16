@@ -11,7 +11,12 @@ use std::sync::{
 
 type Hash = [u8; 32];
 const HOT: u64 = 64;
-const LIMIT: usize = 128;
+// Preserve hot-method capacity for lifted IL and late calls even when the
+// eager DLL budget is exhausted. One compiler batch shares one RX mapping.
+const HOT_LIMIT: usize = 128;
+const EAGER_LIMIT: usize = 2048;
+const SHAPES: usize = 512;
+const SITES: usize = 32768;
 const BATCH: usize = 32;
 const CANDIDATES: usize = 8192;
 
@@ -29,7 +34,9 @@ struct Job {
     origin: Hash,
     arity: usize,
     body: Arc<MethodBody>,
-    result: OnceLock<Option<(Mmap, bool, u16, usize)>>,
+    typed: Option<typed::Method>,
+    signature: Option<MethodSig>,
+    result: OnceLock<Option<(store::Entry, bool, u16, usize)>>,
 }
 
 impl Leaf {
@@ -56,10 +63,20 @@ impl Leaf {
         None
     }
 
-    pub fn run(&self, args: &[Value]) -> Option<(i32, usize)> {
-        let (code, _, _, last_pc) = self.job.result.get()?.as_ref()?;
+    pub fn run(&self, args: &[Value]) -> Option<(Value, usize, u16)> {
         if args.len() != self.job.arity {
             return None;
+        }
+        if let Some(method) = &self.job.typed {
+            let a = method.words(args)?;
+            let (code, _, _, pc) = self.job.result.get()?.as_ref()?;
+            // SAFETY: Typed IR has the four-word input and i64 output ABI.
+            // The authenticated entry owns a sealed, validated mapping.
+            let f: unsafe extern "C" fn(i32, i32, i32, i32) -> u64 =
+                unsafe { std::mem::transmute(code.as_ptr()) };
+            let (v, cost) = method.decode(unsafe { f(a[0], a[1], a[2], a[3]) })?;
+            self.calls.fetch_add(1, Ordering::Relaxed);
+            return Some((v, *pc, cost));
         }
         let mut a = [0; 4];
         for (dst, arg) in a.iter_mut().zip(args) {
@@ -68,6 +85,15 @@ impl Leaf {
             };
             *dst = *x;
         }
+        let (v, pc) = self.run_words(a)?;
+        Some((Value::I32(v), pc, self.ready_steps()?))
+    }
+
+    pub(super) fn run_words(&self, a: [i32; 4]) -> Option<(i32, usize)> {
+        if self.job.typed.is_some() {
+            return None;
+        }
+        let (code, _, _, last_pc) = self.job.result.get()?.as_ref()?;
         // SAFETY: Store accepts only authenticated host-compiled, reloc-free
         // integer leaves of this exact C ABI. The mapping lives through the call.
         let f: unsafe extern "C" fn(i32, i32, i32, i32) -> i32 =
@@ -81,6 +107,12 @@ pub(super) struct Tier {
     tx: SyncSender<Arc<Job>>,
     alive: Arc<AtomicBool>,
     modules: HashMap<usize, Hash>,
+    eager: bool,
+    compile_regions: bool,
+    pub(super) regions: HashMap<(usize, u32), Arc<Regions>>,
+    shapes: HashMap<Vec<u8>, Arc<Leaf>>,
+    sites: usize,
+    precompiled: HashMap<(usize, u32), Arc<Kernel>>,
     native: Option<Hash>,
     origins: HashMap<u32, Hash>,
     leaves: Vec<Arc<Kernel>>,
@@ -99,14 +131,18 @@ impl Tier {
         if !root.is_absolute() {
             return None;
         }
-        let (tx, rx) = sync_channel::<Arc<Job>>(LIMIT);
+        let eager = game_host
+            && std::env::var_os("CRYSIRROR_CLR_LLVM_EAGER").as_deref()
+                != Some(std::ffi::OsStr::new("0"));
+        let limit = HOT_LIMIT + if eager { EAGER_LIMIT + SHAPES } else { 0 };
+        let (tx, rx) = sync_channel::<Arc<Job>>(limit);
         let alive = Arc::new(AtomicBool::new(true));
         let running = alive.clone();
         std::thread::Builder::new()
             .name("clr-llvm".into())
             .spawn(move || {
                 let mut store = None;
-                let mut available = LIMIT;
+                let mut available = limit;
                 while let Ok(first) = rx.recv() {
                     if !running.load(Ordering::Acquire) {
                         break;
@@ -114,7 +150,12 @@ impl Tier {
                     let mut plans = Vec::new();
                     let mut job = Some(first);
                     while let Some(next) = job {
-                        if let Some(plan) = lower::lower(next.arity, &next.body) {
+                        if let Some(plan) = next
+                            .typed
+                            .as_ref()
+                            .map(|t| t.plan.clone())
+                            .or_else(|| lower::lower(next.arity, &next.body))
+                        {
                             plans.push((next, plan));
                         } else {
                             let _ = next.result.set(None);
@@ -168,14 +209,132 @@ impl Tier {
             tx,
             alive,
             modules: Default::default(),
+            eager,
+            compile_regions: std::env::var_os("CRYSIRROR_CLR_LLVM_REGIONS").as_deref()
+                != Some(std::ffi::OsStr::new("0")),
+            regions: Default::default(),
+            shapes: Default::default(),
+            sites: 0,
+            precompiled: Default::default(),
             native: None,
             origins: Default::default(),
             leaves: Vec::new(),
         })
     }
 
-    pub fn assembly(&mut self, id: usize, image: &[u8]) {
+    pub fn assembly(&mut self, id: usize, image: &[u8], module: &Assembly) {
         self.modules.insert(id, Sha256::digest(image).into());
+        if !self.eager {
+            return;
+        }
+        // Only inspect the admitted image. Do not resolve references, run
+        // type initializers or retain the assembly on the compiler thread.
+        let generic: HashSet<_> = module.generic_params.iter().map(|p| p.owner).collect();
+        let mut eligible = 0;
+        let mut queued = 0;
+        for method in &module.methods {
+            let Some(body) = &method.body else { continue };
+            if method.flags & 0x10 == 0
+                || generic.contains(&method.owner)
+                || generic.contains(&method.token)
+                || !(lower::candidate(&method.signature, body)
+                    || typed::candidate(&method.signature, body))
+            {
+                continue;
+            }
+            let Ok(starts) = interpreter::validate_code(body) else {
+                continue;
+            };
+            if self.precompiled.len() >= EAGER_LIMIT || self.leaves.len() >= CANDIDATES {
+                continue;
+            }
+            let handle = MethodHandle::new(id, method.token);
+            let Some(k) =
+                self.prepare(&handle, &method.signature, &Arc::new(body.clone()), &starts)
+            else {
+                continue;
+            };
+            eligible += 1;
+            if let Kernel::Llvm(leaf) = k.as_ref() {
+                if self.tx.try_send(leaf.job.clone()).is_ok() {
+                    leaf.queued.store(true, Ordering::Relaxed);
+                    queued += 1;
+                }
+                self.precompiled.insert((id, method.token), k);
+            }
+        }
+        let mut partial = 0;
+        let initial = self.sites;
+        for method in &module.methods {
+            let Some(body) = &method.body else { continue };
+            if !self.compile_regions || self.sites >= SITES {
+                break;
+            }
+            if self.precompiled.contains_key(&(id, method.token)) {
+                continue;
+            }
+            if let Some(regions) = regions::compile(body, SITES - self.sites, |code, arity| {
+                self.shape(code, arity)
+            }) {
+                self.sites += regions.len();
+                partial += 1;
+                self.regions.insert((id, method.token), Arc::new(regions));
+            }
+        }
+        if std::env::var_os("CRYSIRROR_CLR_LLVM_REPORT").as_deref()
+            == Some(std::ffi::OsStr::new("1"))
+        {
+            eprintln!(
+                "CLR LLVM module={:?} methods={} eligible={eligible} queued={queued} mixed_candidates={partial} sites={} no_native_candidate={}",
+                module.name,
+                module.methods.len(),
+                self.sites - initial,
+                module.methods.len() - queued - partial
+            );
+        }
+    }
+
+    pub(super) fn retire(&mut self, retired: &HashSet<usize>) {
+        self.regions.retain(|(id, _), _| !retired.contains(id));
+        self.sites = self.regions.values().map(|r| r.len()).sum();
+        self.modules.retain(|id, _| !retired.contains(id));
+    }
+
+    fn shape(&mut self, code: &[u8], arity: usize) -> Option<Arc<Leaf>> {
+        if let Some(found) = self.shapes.get(code) {
+            return Some(found.clone());
+        }
+        if self.shapes.len() >= SHAPES {
+            return None;
+        }
+        // Only normalized input positions and arithmetic opcodes go to the
+        // compiler. Literal values, field references and IL offsets stay in
+        // the admitted module's region map and never enter shared code.
+        let body = MethodBody {
+            max_stack: 4,
+            init_locals: false,
+            locals: vec![],
+            code: code.to_vec(),
+            exception_clauses: vec![],
+        };
+        let job = Arc::new(Job {
+            origin: Sha256::digest(b"crysirror/cil/region/i32/v1").into(),
+            body: Arc::new(body),
+            typed: None,
+            signature: None,
+            arity,
+            result: OnceLock::new(),
+        });
+        self.tx.try_send(job.clone()).ok()?;
+        let leaf = Arc::new(Leaf {
+            seen: AtomicU64::new(0),
+            queued: AtomicBool::new(true),
+            calls: AtomicU64::new(0),
+            tx: self.tx.clone(),
+            job,
+        });
+        self.shapes.insert(code.to_vec(), leaf.clone());
+        Some(leaf)
     }
 
     pub fn native(&mut self, image: &[u8], metadata: &[u8]) {
@@ -213,13 +372,33 @@ impl Tier {
         body: &Arc<MethodBody>,
         boundaries: &HashSet<usize>,
     ) -> Option<Arc<Kernel>> {
-        if self.leaves.len() >= CANDIDATES
-            || !lower::eligible(sig, body, boundaries)
-            || !handle.type_args.is_empty()
-            || !handle.method_args.is_empty()
-        {
+        if !handle.type_args.is_empty() || !handle.method_args.is_empty() {
             return None;
         }
+        if let Some(k) = self.precompiled.get(&(handle.assembly, handle.token)) {
+            // The same MethodDef may be prepared again after a cache flush.
+            // Use the admitted code only if the current body still matches.
+            if let Kernel::Llvm(leaf) = k.as_ref()
+                && leaf.job.signature.as_ref() == Some(sig)
+                && body.exception_clauses.is_empty()
+                && leaf.job.arity == sig.params.len()
+                && leaf.job.body.code == body.code
+                && leaf.job.body.init_locals == body.init_locals
+                && leaf.job.body.locals == body.locals
+                && leaf.job.body.max_stack == body.max_stack
+            {
+                return Some(k.clone());
+            }
+            return None;
+        }
+        if self.leaves.len() >= CANDIDATES {
+            return None;
+        }
+        let typed = if lower::eligible(sig, body, boundaries) {
+            None
+        } else {
+            Some(typed::compile(sig, body, boundaries)?)
+        };
         let origin = if handle.assembly == scalar_il::ASSEMBLY {
             *self.origins.get(&handle.token)?
         } else {
@@ -238,6 +417,8 @@ impl Tier {
             job: Arc::new(Job {
                 origin,
                 body: body.clone(),
+                typed,
+                signature: Some(sig.clone()),
                 arity: sig.params.len(),
                 result: OnceLock::new(),
             }),
@@ -250,6 +431,7 @@ impl Tier {
 impl Tier {
     pub fn stats(&self) -> (usize, usize, usize, u64, usize) {
         let (mut compiled, mut hits, mut bytes, mut calls, mut rejected) = (0, 0, 0, 0, 0);
+        let mut pages = HashSet::default();
         for k in &self.leaves {
             if let Kernel::Llvm(l) = k.as_ref() {
                 match l.job.result.get() {
@@ -259,7 +441,9 @@ impl Tier {
                         } else {
                             compiled += 1;
                         }
-                        bytes += map.len();
+                        if pages.insert(Arc::as_ptr(&map.page)) {
+                            bytes += map.page.len();
+                        }
                         calls += l.calls.load(Ordering::Relaxed);
                     }
                     Some(None) => rejected += 1,
@@ -279,6 +463,50 @@ impl Drop for Tier {
         {
             return;
         }
+        // Leaf and region functions can share an executable page.
+        let mut pages = HashSet::default();
+        let mut rx_total = 0;
+        for l in self
+            .shapes
+            .values()
+            .map(Arc::as_ref)
+            .chain(self.leaves.iter().filter_map(|k| match k.as_ref() {
+                Kernel::Llvm(l) => Some(l),
+                _ => None,
+            }))
+        {
+            if let Some(Some((map, _, _, _))) = l.job.result.get()
+                && pages.insert(Arc::as_ptr(&map.page))
+            {
+                rx_total += map.page.len();
+            }
+        }
+        let mut installed = 0;
+        let mut mixed = 0;
+        for method in self.regions.values() {
+            let n = method.installed();
+            installed += n;
+            mixed += usize::from(n > 0);
+        }
+        let region_calls: u64 = self
+            .shapes
+            .values()
+            .map(|l| l.calls.load(Ordering::Relaxed))
+            .sum();
+        let ready = self
+            .shapes
+            .values()
+            .filter(|l| l.ready_steps().is_some())
+            .count();
+        let hits = self
+            .shapes
+            .values()
+            .filter(|l| matches!(l.job.result.get(), Some(Some((_, true, _, _)))))
+            .count();
+        eprintln!(
+            "CLR LLVM regions: shapes={} ready={ready} hits={hits} mixed_methods={mixed} sites={installed} calls={region_calls} rx_total_bytes={rx_total}",
+            self.shapes.len()
+        );
         let (compiled, hits, bytes, calls, rejected) = self.stats();
         eprintln!(
             "CLR LLVM: compiled={compiled} hits={hits} rejected={rejected} rx_bytes={bytes} calls={calls}"

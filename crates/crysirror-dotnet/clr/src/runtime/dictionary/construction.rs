@@ -84,8 +84,27 @@ impl Runtime {
             }
             let bucket = hash as u32 as usize % capacity;
             let head = self.dict_at(target_buckets, bucket)?;
-            let entry = self.dict_at(data, index)?;
-            self.dict_set(target_data, destination, entry)?;
+            // Internal packed numeric pairs contain no GC references.
+            // Copy the exact eight bytes (including signed zero / NaN bits)
+            // without allocating a temporary managed KeyValuePair. Reborrow
+            // after dict_tick: it can switch managed threads.
+            let raw = match self.heap.get(data)? {
+                ObjectData::Array { elements, .. } => elements.packed()
+                    .filter(|p| p.stride() == 8)
+                    .and_then(|p| p.bytes().chunks_exact(8).nth(index))
+                    .and_then(|bytes| <[u8; 8]>::try_from(bytes).ok()),
+                _ => None,
+            };
+            if let Some(raw) = raw
+                && let ObjectData::Array { elements, .. } = self.heap.get_mut(target_data)?
+                && let Some(slot) = elements.packed_mut().filter(|p| p.stride() == 8)
+                    .and_then(|p| p.bytes_mut().chunks_exact_mut(8).nth(destination))
+            {
+                slot.copy_from_slice(&raw);
+            } else {
+                let entry = self.dict_at(data, index)?;
+                self.dict_set(target_data, destination, entry)?;
+            }
             self.dict_set(target_hashes, destination, Value::I32(hash))?;
             self.dict_set(target_next, destination, head)?;
             self.dict_set(target_buckets, bucket, Value::I32(count(destination)?))?;

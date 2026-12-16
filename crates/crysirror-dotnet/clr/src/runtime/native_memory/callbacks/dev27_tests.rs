@@ -27,6 +27,53 @@ fn callback_lease_has_bounds_and_expires_without_freeing_native_storage() {
 }
 
 #[test]
+fn owned_range_for_engine_bindings_excludes_live_callback_lease() {
+    let mut vm = Runtime::new();
+    let mut bytes = [1_u8, 2, 3, 4];
+    let address = bytes.as_mut_ptr() as usize;
+    let lease = vm.begin_native_callback_lease().unwrap();
+    unsafe {
+        vm.borrow_native_callback_region(&lease, address, bytes.len()).unwrap();
+    }
+    assert!(vm.check_guest_range(address, 4).is_ok());
+    assert!(vm.check_owned_guest_range(address, 4).is_err());
+    let guest = vm.allocate_domain_storage(8, 4).unwrap();
+    assert!(vm.check_owned_guest_range(guest + 4, 4).is_ok());
+    assert!(vm.check_owned_guest_range(guest + 4, 5).is_err());
+    vm.release_domain_storage(guest).unwrap();
+    assert!(vm.check_owned_guest_range(guest, 8).is_err());
+    vm.end_native_callback_lease(lease);
+}
+
+#[test]
+fn deferred_native_borrow_rejects_reused_allocation_identity() {
+    let mut vm = Runtime::new();
+    let data = vm.allocate_domain_storage(8, 8).unwrap();
+    vm.write_native(data, &[1, 2, 3, 4, 5, 6, 7, 8]).unwrap();
+    let old = vm.borrow_native_buffer(data + 2, 4).unwrap();
+    assert_eq!(vm.read_native_buffer_borrow(old).unwrap(), [3, 4, 5, 6]);
+    let foreign = Runtime::new();
+    assert!(foreign.read_native_buffer_borrow(old).is_err());
+
+    // Model exact-address reuse deterministically (without relying on the OS
+    // malloc reuse schedule) by substituting a different generation.
+    vm.native_memory.allocations.get_mut(&data).unwrap().generation += 1;
+    assert!(vm.check_owned_guest_range(data + 2, 4).is_ok());
+    assert!(vm.read_native_buffer_borrow(old).is_err());
+    let fresh = vm.borrow_native_buffer(data + 2, 4).unwrap();
+    assert_eq!(vm.read_native_buffer_borrow(fresh).unwrap(), [3, 4, 5, 6]);
+    vm.release_domain_storage(data).unwrap();
+    assert!(vm.read_native_buffer_borrow(fresh).is_err());
+    let mut host = [0u8; 4];
+    let addr = host.as_mut_ptr() as usize;
+    let lease = vm.begin_native_callback_lease().unwrap();
+    unsafe { vm.borrow_native_callback_region(&lease, addr, host.len()).unwrap(); }
+    assert!(vm.check_guest_range(addr, 4).is_ok());
+    assert!(vm.borrow_native_buffer(addr, 4).is_err());
+    vm.end_native_callback_lease(lease);
+}
+
+#[test]
 fn callback_lease_retirement_is_per_invocation_even_out_of_order() {
     let mut vm = Runtime::new();
     let mut bytes = [1_u8, 2, 3, 4];

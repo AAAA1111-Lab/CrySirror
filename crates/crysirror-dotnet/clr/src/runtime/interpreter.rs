@@ -4,7 +4,7 @@ pub(crate) mod managed_size;
 pub(crate) mod fast;
 use std::sync::atomic::{fence, Ordering};
 #[derive(Debug)]
-enum Step {
+pub(super) enum Step {
     Continue,
     Return(Option<Value>),
     Leave(usize),
@@ -12,6 +12,7 @@ enum Step {
     EndFilter(bool),
     Invoke {
         target: CallTarget,
+        optional_types: Box<[TypeHandle]>,
         args: Vec<Value>,
         continuation: CallContinuation,
     },
@@ -20,6 +21,10 @@ enum Step {
 /// Decode instruction boundaries before execution, including branch operands.
 /// A decoded instruction may still be unsupported; execution reports it explicitly.
 pub(super) fn validate_code(body: &MethodBody) -> Result<HashSet<usize>> {
+    scan_code(body, |_, _, _| {})
+}
+
+pub(super) fn scan_code(body: &MethodBody, mut emit: impl FnMut(usize, u16, &[u8])) -> Result<HashSet<usize>> {
     let code = &body.code;
     let mut pc = 0usize;
     let mut starts = HashSet::default();
@@ -141,6 +146,7 @@ pub(super) fn validate_code(body: &MethodBody) -> Result<HashSet<usize>> {
             .checked_add(len)
             .filter(|x| *x <= code.len())
             .ok_or_else(|| invalid("truncated instruction operand"))?;
+        emit(start, op, &code[pc - len..pc]);
     }
     for (target, from) in targets {
         if target < 0 || !starts.contains(&(target as usize)) {
@@ -230,7 +236,7 @@ impl Runtime {
                 .last()
                 .ok_or_else(|| invalid("empty interpreter call stack"))?
                 .id;
-            let outcome: VmResult<()> = match self.run_fast(id).and_then(|()| self.step(id)) {
+            let outcome: VmResult<()> = match self.next_step(id, true) {
                 Ok(Step::Continue) => continue,
                 Ok(Step::Return(value)) => {
                     let result = self.finish_frame(id, Ok(value));
@@ -246,11 +252,12 @@ impl Runtime {
                 }
                 Ok(Step::Invoke {
                     target,
+                    optional_types,
                     args,
                     continuation,
                 }) => {
                     self.frame_mut(id)?.continuation = Some(continuation);
-                    match self.begin_target(target, args) {
+                    match self.begin_call_site(target, args, optional_types) {
                         Ok(ManagedStart::Frame(_)) => continue,
                         Ok(ManagedStart::Immediate(value)) => {
                             self.complete_invocation(id, Ok(value))
@@ -417,13 +424,14 @@ impl Runtime {
             f.prefixes = Prefixes::default();
         }
         let result = loop {
-            let step = match self.step(id) {
+            let step = match self.next_step(id, false) {
                 Ok(Step::Invoke {
                     target,
+                    optional_types,
                     args,
                     continuation,
                 }) => self
-                    .run_invocation(id, target, args, continuation)
+                    .run_invocation(id, target, optional_types, args, continuation)
                     .map(|()| Step::Continue),
                 other => other,
             };
@@ -570,13 +578,14 @@ impl Runtime {
             f.prefixes = Prefixes::default();
         }
         let result = loop {
-            let step = match self.step(id) {
+            let step = match self.next_step(id, false) {
                 Ok(Step::Invoke {
                     target,
+                    optional_types,
                     args,
                     continuation,
                 }) => self
-                    .run_invocation(id, target, args, continuation)
+                    .run_invocation(id, target, optional_types, args, continuation)
                     .map(|()| Step::Continue),
                 other => other,
             };
@@ -654,10 +663,15 @@ impl Runtime {
         &mut self,
         id: u64,
         target: CallTarget,
+        optional_types: Box<[TypeHandle]>,
         args: Vec<Value>,
         continuation: CallContinuation,
     ) -> VmResult<()> {
-        let outcome = self.invoke_target(target, args);
+        let outcome = match self.begin_call_site(target, args, optional_types) {
+            Ok(ManagedStart::Immediate(value)) => Ok(value),
+            Ok(ManagedStart::Frame(child)) => self.execute_frame(child),
+            Err(err) => Err(err),
+        };
         self.apply_continuation(id, continuation, outcome)
     }
     fn apply_continuation(
@@ -695,7 +709,70 @@ impl Runtime {
         }
         Ok(())
     }
-    fn step(&mut self, id: u64) -> VmResult<Step> {
+    fn next_step(&mut self, id: u64, fast: bool) -> VmResult<Step> {
+        #[cfg(all(any(target_arch = "aarch64", target_arch = "x86_64"), any(target_os = "macos", target_os = "windows", target_os = "linux", target_os = "android")))]
+        if let Some(entry) = self.baseline_entry(id)? {
+            #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+            if fast && self.frame(id)?.pc == 0 && self.frame(id)?.leaf.is_some() {
+                self.try_leaf_jit(id)?;
+            }
+            return entry.run(self, id);
+        } else {
+            self.note_interpreter_entry();
+        }
+        if fast { self.run_fast(id)?; }
+        self.instruction::<0xffff>(id, 0, 0, 0, &[])
+    }
+
+    // A direct MethodDef call to an already-linked auto-property has the
+    // same stack effect as ldfld/stfld. Keep the receiver on the evaluation
+    // stack instead of returning through the call scheduler with an argument
+    // vector. Never speculate on virtual targets, a pending type initializer,
+    // a value-type receiver or a user-provided method binding.
+    fn try_direct_accessor(&mut self, id: u64, serial: u64, token: u32) -> VmResult<bool> {
+        let Some(SiteEntry::Method(CallTarget::Managed(handle))) =
+            self.site_cache.get(&(serial, token)) else { return Ok(false) };
+        let Some(p) = self.prepared.get(handle) else { return Ok(false) };
+        let (field_token, argc, cost) = match p.trivial {
+            Some(Trivial::Get(t)) => (t, 1, 3),
+            Some(Trivial::Set(t)) => (t, 2, 4),
+            _ => return Ok(false),
+        };
+        if self.frames.len() >= self.config.max_frames || !self.method_init_satisfied(&p.owner)
+            || self.config.max_steps.is_some_and(|limit| limit.saturating_sub(self.steps) < cost)
+        {
+            return Ok(false);
+        }
+        let Some(SiteEntry::Field(field)) = self.site_cache.get(&(p.serial, field_token))
+            else { return Ok(false) };
+        if field.owner.is_builtin() || field.owner != p.owner { return Ok(false); }
+        let stack = &self.frame(id)?.stack;
+        let Some(at) = stack.len().checked_sub(argc) else { return Ok(false) };
+        let Value::Object(object) = stack[at] else { return Ok(false) };
+        let ObjectData::Instance { ty, fields } = self.heap.get(object)? else { return Ok(false) };
+        if ty != &p.owner { return Ok(false); }
+        let Some(value) = fields.get(field) else { return Ok(false) };
+        if argc == 1 {
+            let result = value.clone();
+            self.frame_mut(id)?.stack[at] = result;
+        } else {
+            let addr = ManagedByRef::Field { object, field: field.clone() };
+            let arg = self.pop(id)?;
+            self.pop(id)?;
+            self.steps = self.steps.saturating_add(cost);
+            self.write_byref(&addr, arg)?;
+            return Ok(true);
+        }
+        self.steps = self.steps.saturating_add(cost);
+        Ok(true)
+    }
+
+    // The interpreter decodes a dynamic opcode. Each native helper is specialized
+    // to ONE operation family and takes predecoded operands, including switches.
+    #[inline(never)]
+    pub(super) fn instruction<const FAMILY: u16>(
+        &mut self, id: u64, actual: u16, next: usize, bits: u64, cases: &[i32],
+    ) -> VmResult<Step> {
         // Only hand off before decoding/popping an instruction's operands.
         // This also covers reentrant filter/finally execution through step().
         self.thread_safepoint()?;
@@ -711,14 +788,36 @@ impl Runtime {
             return Err(Error::ResourceLimit("instruction budget exhausted".into()).into());
         }
         self.gc_safepoint()?;
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        if leaf_jit::baseline::scalar_start(FAMILY)
+            && self.frame(id)?.regions.is_some()
+        {
+            let remaining = self.config.max_steps.unwrap_or(u64::MAX)
+                .saturating_sub(self.steps).min(127u64.saturating_sub(u64::from(self.thread_quantum)));
+            let f = self.frame_mut(id)?;
+            let p = &f.prefixes;
+            if p.constrained.is_none() && !p.volatile && !p.readonly && !p.tail
+                && let Some(count) = leaf_jit::Regions::execute(f, remaining + 1)
+            {
+                self.steps += count - 1;
+                self.thread_quantum += (count - 1) as u16;
+                return Ok(Step::Continue);
+            }
+        }
         let pc = self.frame(id)?.pc;
         self.frame_mut(id)?.last_pc = pc;
-        let first = self.u8(id)?;
-        let op = if first == 0xfe {
-            0xfe00 | u16::from(self.u8(id)?)
+        let op = if FAMILY == 0xffff {
+            let first = self.u8(id)?;
+            if first == 0xfe { 0xfe00 | u16::from(self.u8(id)?) } else { u16::from(first) }
         } else {
-            u16::from(first)
+            self.frame_mut(id)?.pc = next;
+            actual
         };
+        macro_rules! operand {
+            ($reader:ident, $ty:ty) => {
+                if FAMILY == 0xffff { self.$reader(id)? } else { bits as $ty }
+            };
+        }
         let (method, serial) = {
             let f = self.frame(id)?;
             (f.method.clone(), f.serial)
@@ -736,7 +835,7 @@ impl Runtime {
         if prefix.volatile {
             fence(Ordering::SeqCst);
         }
-        match op {
+        match if FAMILY == 0xffff { op } else { FAMILY } {
             0x00 | 0x01 => {}
             0x02..=0x05 => {
                 let v = self
@@ -767,9 +866,9 @@ impl Runtime {
             }
             0x0e..=0x13 | 0xfe09..=0xfe0e => {
                 let index = if op >= 0xfe00 {
-                    usize::from(self.u16(id)?)
+                    usize::from(operand!(u16, u16))
                 } else {
-                    usize::from(self.u8(id)?)
+                    usize::from(operand!(u8, u8))
                 };
                 let mode = if op >= 0xfe00 { op - 0xfe09 } else { op - 0x0e };
                 match mode {
@@ -828,23 +927,23 @@ impl Runtime {
             0x14 => self.push(id, Value::Null)?,
             0x15..=0x1e => self.push(id, Value::I32(op as i32 - 0x16))?,
             0x1f => {
-                let v = self.u8(id)? as i8;
+                let v = operand!(u8, u8) as i8;
                 self.push(id, Value::I32(v as i32))?;
             }
             0x20 => {
-                let v = self.u32(id)? as i32;
+                let v = operand!(u32, u32) as i32;
                 self.push(id, Value::I32(v))?;
             }
             0x21 => {
-                let v = i64::from_le_bytes(self.read(id)?);
+                let v = if FAMILY == 0xffff { i64::from_le_bytes(self.read(id)?) } else { bits as i64 };
                 self.push(id, Value::I64(v))?;
             }
             0x22 => {
-                let v = f32::from_le_bytes(self.read(id)?);
+                let v = if FAMILY == 0xffff { f32::from_le_bytes(self.read(id)?) } else { f32::from_bits(bits as u32) };
                 self.push(id, Value::F32(v))?;
             }
             0x23 => {
-                let v = f64::from_le_bytes(self.read(id)?);
+                let v = if FAMILY == 0xffff { f64::from_le_bytes(self.read(id)?) } else { f64::from_bits(bits) };
                 self.push(id, Value::F64(v))?;
             }
             0x25 => {
@@ -860,11 +959,18 @@ impl Runtime {
                 self.pop(id)?;
             }
             0x28 | 0x6f => {
-                let token = self.u32(id)?;
+                let token = operand!(u32, u32);
+                if op == 0x28 && prefix.constrained.is_none() && !prefix.tail
+                    && !prefix.volatile && !prefix.readonly && token >> 24 == 6
+                    && self.try_direct_accessor(id, serial, token)?
+                {
+                    return Ok(Step::Continue);
+                }
                 let mut target =
                     self.site_method(serial, &method, token)?;
                 let (param_count, has_this, returns) = self.target_shape(&target)?;
-                let n = param_count + usize::from(has_this);
+                let optional_types = self.optional_argument_types(&method, token, &target)?;
+                let n = param_count + usize::from(has_this) + optional_types.len();
                 let mut args = if n == 0 {
                     Vec::new()
                 } else {
@@ -941,13 +1047,14 @@ impl Runtime {
                     }
                 }
                 return Ok(Step::Invoke {
+                    optional_types,
                     target,
                     args,
                     continuation: CallContinuation::ReturnValue(returns),
                 });
             }
             0x29 => {
-                let token = self.u32(id)?;
+                let token = operand!(u32, u32);
                 let sig = match self
                     .assembly(a)?
                     .standalone_signatures
@@ -974,6 +1081,7 @@ impl Runtime {
                     }
                 };
                 return Ok(Step::Invoke {
+                    optional_types: Box::default(),
                     target,
                     args,
                     continuation: CallContinuation::ReturnValue(!sig.return_type.is_void()),
@@ -994,9 +1102,9 @@ impl Runtime {
             0x2b..=0x44 => {
                 let short = op <= 0x37;
                 let relative = if short {
-                    self.u8(id)? as i8 as i32
+                    operand!(u8, u8) as i8 as i32
                 } else {
-                    self.u32(id)? as i32
+                    operand!(u32, u32) as i32
                 };
                 let kind = if short { op - 0x2b } else { op - 0x38 };
                 let take = match kind {
@@ -1039,15 +1147,18 @@ impl Runtime {
                 }
             }
             0x45 => {
-                let count = self.u32(id)? as usize;
-                let index = self.pop(id)?.as_i32()? as u32 as usize;
-                let mut selected = None;
-                for i in 0..count {
-                    let off = self.u32(id)? as i32;
-                    if i == index {
-                        selected = Some(off);
+                let selected = if FAMILY == 0xffff {
+                    let count = operand!(u32, u32) as usize;
+                    let index = self.pop(id)?.as_i32()? as u32 as usize;
+                    let mut selected = None;
+                    for i in 0..count {
+                        let off = operand!(u32, u32) as i32;
+                        if i == index { selected = Some(off); }
                     }
-                }
+                    selected
+                } else {
+                    cases.get(self.pop(id)?.as_i32()? as u32 as usize).copied()
+                };
                 if let Some(off) = selected {
                     let to = self.branch_target(id, off)?;
                     self.jump(id, to)?;
@@ -1170,7 +1281,7 @@ impl Runtime {
                 self.push(id,value)?;
             }
             0x70 => {
-                let token = self.u32(id)?;
+                let token = operand!(u32, u32);
                 let ty = self.site_type(serial, &method, token)?;
                 let src = self.pop(id)?;
                 let dst = self.pop(id)?;
@@ -1184,7 +1295,7 @@ impl Runtime {
                 }
             }
             0x71 => {
-                let token = self.u32(id)?;
+                let token = operand!(u32, u32);
                 let ty = self.site_type(serial, &method, token)?;
                 let address = self.pop(id)?;
                 let v = match address {
@@ -1194,7 +1305,7 @@ impl Runtime {
                 self.push(id, v)?;
             }
             0x72 => {
-                let token = self.u32(id)?;
+                let token = operand!(u32, u32);
                 let text = self.assembly(a)?.user_string(token)?;
                 let object = if let Some(o) = self.interned.get(&text) {
                     *o
@@ -1206,17 +1317,25 @@ impl Runtime {
                 self.push(id, Value::Object(object))?;
             }
             0x73 => {
-                let token = self.u32(id)?;
+                let token = operand!(u32, u32);
                 let target =
                     self.site_method(serial, &method, token)?;
                 let (param_count, _, _) = self.target_shape(&target)?;
                 let owner = self.target_owner(&target)?;
-                let mut args = Vec::with_capacity(param_count + 1);
-                for _ in 0..param_count {
-                    args.push(self.pop(id)?);
+                // Reserve this up front. The driver returns the argument
+                // buffer to its bounded pool on both frame and immediate calls.
+                let mut args = self.pooled_values();
+                args.reserve(param_count + 1);
+                args.push(Value::Null);
+                if param_count != 0 {
+                    let stack = &mut self.frame_mut(id)?.stack;
+                    let first = stack.len().checked_sub(param_count)
+                        .ok_or_else(|| invalid("evaluation stack underflow"))?;
+                    args.extend(stack.drain(first..));
                 }
-                args.reverse();
-                if let CallTarget::Managed(constructor) = &target {
+                if let CallTarget::Managed(constructor) = &target
+                    && !self.method_init_satisfied(&owner)
+                {
                     let definition = self.assembly(constructor.assembly)?.method(constructor.token)?.clone();
                     let mark = self.transient_roots.len();
                     self.transient_roots.extend(args.iter().cloned());
@@ -1229,16 +1348,18 @@ impl Runtime {
                     let value = self.default_value(&owner)?;
                     let index = self.frame(id)?.locals.len();
                     self.frame_mut(id)?.locals.push(value);
-                    args.insert(0, Value::ByRef(ManagedByRef::Local { frame: id, index }));
+                    args[0] = Value::ByRef(ManagedByRef::Local { frame: id, index });
                     return Ok(Step::Invoke {
+                        optional_types: Box::default(),
                         target,
                         args,
                         continuation: CallContinuation::ConstructValue(index),
                     });
                 } else {
                     let object = self.new_object(&owner)?;
-                    args.insert(0, Value::Object(object));
+                    args[0] = Value::Object(object);
                     return Ok(Step::Invoke {
+                        optional_types: Box::default(),
                         target,
                         args,
                         continuation: CallContinuation::ConstructReference(object),
@@ -1246,7 +1367,7 @@ impl Runtime {
                 }
             }
             0x74 | 0x75 => {
-                let token = self.u32(id)?;
+                let token = operand!(u32, u32);
                 let ty = self.site_type(serial, &method, token)?;
                 let value = self.pop(id)?;
                 if matches!(value, Value::Null) || self.assignable(&value, &ty)? {
@@ -1262,7 +1383,7 @@ impl Runtime {
                 }
             }
             0x79 | 0xa5 => {
-                let token = self.u32(id)?;
+                let token = operand!(u32, u32);
                 let ty = self.site_type(serial, &method, token)?;
                 let v = self.pop(id)?;
                 if self.nullable_inner(&ty)?.is_some() {
@@ -1324,7 +1445,7 @@ impl Runtime {
                 return Err(Trap::Exception(object));
             }
             0x7b..=0x80 => {
-                let token = self.u32(id)?;
+                let token = operand!(u32, u32);
                 let field = self.site_field(serial, &method, token)?;
                 if field.owner.is_builtin() {
                     let is_static = self.statics.contains_key(&field);
@@ -1341,18 +1462,18 @@ impl Runtime {
                 match op {
                     0x7b => {
                         let receiver = self.pop(id)?;
-                        let v = self.read_instance_field(&receiver, &field)?;
+                        let v = self.read_instance_field_value(&receiver, &field)?;
                         self.push(id, v)?;
                     }
                     0x7c => {
                         let receiver = self.pop(id)?;
-                        let address = self.field_address(&receiver, field)?;
+                        let address = self.field_address_value(&receiver, field)?;
                         self.push(id, Value::ByRef(address))?;
                     }
                     0x7d => {
                         let value = self.pop(id)?;
                         let receiver = self.pop(id)?;
-                        let address = self.field_address(&receiver, field)?;
+                        let address = self.field_address_value(&receiver, field)?;
                         self.write_byref(&address, value)?;
                     }
                     0x7e => {
@@ -1371,7 +1492,7 @@ impl Runtime {
                 }
             }
             0x81 => {
-                let token = self.u32(id)?;
+                let token = operand!(u32, u32);
                 let ty = self.site_type(serial, &method, token)?;
                 let value = self.pop(id)?;
                 let address = self.pop(id)?;
@@ -1381,14 +1502,14 @@ impl Runtime {
                 }
             }
             0x8c => {
-                let token = self.u32(id)?;
+                let token = operand!(u32, u32);
                 let ty = self.site_type(serial, &method, token)?;
                 let value = self.pop(id)?;
                 let value = self.box_for_type(value, &ty)?;
                 self.push(id, value)?;
             }
             0x8d => {
-                let token = self.u32(id)?;
+                let token = operand!(u32, u32);
                 let ty = self.site_type(serial, &method, token)?;
                 let len = as_length(self.pop(id)?)?;
                 self.note_array_elements(&ty)?;
@@ -1426,7 +1547,7 @@ impl Runtime {
                 self.push(id, Value::NativeInt(n as isize))?;
             }
             0x8f => {
-                let token = self.u32(id)?;
+                let token = operand!(u32, u32);
                 let ty = self.site_type(serial, &method, token)?;
                 let index = as_index(self.pop(id)?)?;
                 let array = self.pop(id)?.as_object()?;
@@ -1439,7 +1560,7 @@ impl Runtime {
             }
             0x90..=0x9a | 0xa3 => {
                 let requested = if op == 0xa3 {
-                    let token = self.u32(id)?;
+                    let token = operand!(u32, u32);
                     Some(self.site_type(serial, &method, token)?)
                 } else {
                     None
@@ -1472,7 +1593,7 @@ impl Runtime {
             }
             0x9b..=0xa2 | 0xa4 => {
                 let requested = if op == 0xa4 {
-                    let token = self.u32(id)?;
+                    let token = operand!(u32, u32);
                     Some(self.site_type(serial, &method, token)?)
                 } else {
                     None
@@ -1512,7 +1633,7 @@ impl Runtime {
                 self.write_byref(&ManagedByRef::ArrayElement { array, index }, v)?;
             }
             0xc2 => {
-                let token=self.u32(id)?;
+                let token=operand!(u32, u32);
                 let expected=self.site_type(serial, &method, token)?;
                 let value=self.pop(id)?;
                 let (address,actual)=self.typed_reference_parts(&value)?;
@@ -1520,7 +1641,7 @@ impl Runtime {
                 self.push(id,Value::ByRef(address))?;
             }
             0xc6 => {
-                let token=self.u32(id)?;
+                let token=operand!(u32, u32);
                 let element=self.site_type(serial, &method, token)?;
                 let address=as_byref(self.pop(id)?)?;
                 let value=self.make_typed_reference(address,element)?;
@@ -1540,7 +1661,7 @@ impl Runtime {
                 self.push(id, v)?;
             }
             0xd0 => {
-                let token = self.u32(id)?;
+                let token = operand!(u32, u32);
                 let value = match token >> 24 {
                     1 | 2 | 27 => RuntimeToken::Type(self.resolve_type(
                         a,
@@ -1591,13 +1712,17 @@ impl Runtime {
             0xdc => return Ok(Step::EndFinally),
             0xdd | 0xde => {
                 let off = if op == 0xde {
-                    self.u8(id)? as i8 as i32
+                    operand!(u8, u8) as i8 as i32
                 } else {
-                    self.u32(id)? as i32
+                    operand!(u32, u32) as i32
                 };
                 let to = self.branch_target(id, off)?;
                 self.frame_mut(id)?.stack.clear();
                 return Ok(Step::Leave(to));
+            }
+            0xfe00 => {
+                let handle = self.argument_handle(id)?;
+                self.push(id, handle)?;
             }
             0xfe01..=0xfe05 => {
                 let b = self.pop(id)?;
@@ -1605,7 +1730,7 @@ impl Runtime {
                 self.push(id, Value::I32(i32::from(numeric::compare(op, &x, &b)?)))?;
             }
             0xfe06 | 0xfe07 => {
-                let token = self.u32(id)?;
+                let token = operand!(u32, u32);
                 let mut target =
                     self.site_method(serial, &method, token)?;
                 if op == 0xfe07 {
@@ -1644,7 +1769,7 @@ impl Runtime {
             }
             0xfe11 => return Ok(Step::EndFilter(self.pop(id)?.as_i32()? != 0)),
             0xfe12 => {
-                let n = self.u8(id)?;
+                let n = operand!(u8, u8);
                 if ![1, 2, 4].contains(&n) {
                     return Err(invalid("invalid unaligned prefix").into());
                 }
@@ -1652,7 +1777,7 @@ impl Runtime {
             0xfe13 => self.frame_mut(id)?.prefixes.volatile = true,
             0xfe14 => self.frame_mut(id)?.prefixes.tail = true,
             0xfe15 => {
-                let token = self.u32(id)?;
+                let token = operand!(u32, u32);
                 let ty = self.site_type(serial, &method, token)?;
                 let address = self.pop(id)?;
                 let v = self.default_value(&ty)?;
@@ -1662,7 +1787,7 @@ impl Runtime {
                 }
             }
             0xfe16 => {
-                let t = self.u32(id)?;
+                let t = operand!(u32, u32);
                 self.frame_mut(id)?.prefixes.constrained = Some(t);
             }
             0xfe17 | 0xfe18 => {
@@ -1692,7 +1817,7 @@ impl Runtime {
                 return Err(Trap::Exception(o));
             }
             0xfe1c => {
-                let token = self.u32(id)?;
+                let token = operand!(u32, u32);
                 let ty = self.site_type(serial, &method, token)?;
                 let size = managed_size::of(self, &ty)?;
                 self.push(id, Value::I32(size))?;
@@ -1722,10 +1847,51 @@ impl Runtime {
             _ => Err(invalid("array instruction on non-array")),
         }
     }
-    pub(crate) fn read_instance_field_value(&self, receiver: &Value, field: &FieldHandle) -> Result<Value> {
+    pub(crate) fn read_instance_field_value(&mut self, receiver: &Value, field: &FieldHandle) -> Result<Value> {
+        if let Value::NativeInt(address) = receiver {
+            if *address == 0 {
+                return Err(managed("System.NullReferenceException", "null native field receiver"));
+            }
+            if !self.is_value_type(&field.owner)? {
+                return Err(invalid("native field receiver requires a reference-free value type"));
+            }
+            // Unmanaged value-type field loads use the same validated
+            // VM-owned storage and reference-free layout as ldobj. Never
+            // treat a guest integer as an unchecked host pointer.
+            let value = self.native_typed_read(*address as usize, &field.owner)?;
+            return self.read_instance_field(&value, field);
+        }
         self.read_instance_field(receiver, field)
     }
-    pub(crate) fn field_address_value(&self, receiver: &Value, field: FieldHandle) -> Result<ManagedByRef> {
+    pub(crate) fn field_address_value(&mut self, receiver: &Value, field: FieldHandle) -> Result<ManagedByRef> {
+        if let Value::NativeInt(base) = *receiver {
+            if base == 0 {
+                return Err(managed("System.NullReferenceException", "null native field receiver"));
+            }
+            // The same validated CLI value layout governs native ldfld.
+            // In particular, packed/explicit layouts may be unaligned, but
+            // no reference field or unmanaged host address may escape here.
+            let layout = self.reference_free_value_layout(&field.owner)?;
+            let crate::heap::NativeValueKind::Fields(fields) = layout.kind else {
+                return Err(invalid("native field receiver must have value-type fields"));
+            };
+            let (_, offset, shape) = fields.iter().find(|(candidate, ..)| candidate == &field)
+                .ok_or_else(|| invalid("field does not belong to the native value layout"))?;
+            if offset.checked_add(shape.size).is_none_or(|end| end > layout.size) {
+                return Err(invalid("native field outside owning value"));
+            }
+            let base = base as usize;
+            self.validate_guest_field_range(base, layout.size)?;
+            let address = base.checked_add(*offset)
+                .ok_or_else(|| invalid("native field address overflow"))?;
+            let element = self.field_type(&field)?;
+            // An ldflda result may be read before any write prepares its
+            // typed view, so cache the same validated layout at creation.
+            if self.memory_view_size(&element)? != shape.size {
+                return Err(invalid("native field type does not match its declared storage"));
+            }
+            return Ok(ManagedByRef::Native { address, element, read_only: false });
+        }
         self.field_address(receiver, field)
     }
     fn read_instance_field(&self, receiver: &Value, field: &FieldHandle) -> Result<Value> {

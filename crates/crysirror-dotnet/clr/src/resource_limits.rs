@@ -44,6 +44,9 @@ pub struct ResourceLimits {
     pub max_live_tasks: Option<usize>,
     /// Admitted guest Thread objects, including unstarted objects until GC.
     pub max_guest_threads: Option<usize>,
+    /// Concurrent Thread.Start workers. Retained stopped Thread instances
+    /// consume only the object quota. Pool and host workers have separate owners.
+    pub max_running_guest_threads: Option<usize>,
     pub max_queued_pool_work: Option<usize>,
     /// Domain-owned NativeMemory/Marshal buffers, live localloc storage and
     /// actual native headroom retained by an admitted no-GC region.

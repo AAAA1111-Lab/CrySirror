@@ -321,6 +321,36 @@ impl Runtime {
         self.transient_roots.truncate(mark);
         Some(result)
     }
+    // These are synthetic fields owned by this runtime. No assumption about
+    // the ABI or private field names of a managed assembly is involved.
+    pub(super) fn numeric_entry_layout(
+        &mut self, pair: &TypeHandle,
+    ) -> Option<std::sync::Arc<crate::value::PackedLayout>> {
+        use crate::value::{PackedKind, PackedLayout, PackedScalar};
+        use std::sync::Arc;
+        let [key, value] = pair.generic_args.as_slice() else { return None };
+        if *key != TypeHandle::builtin(8) {
+            return None;
+        }
+        let (slot, kind) = if *value == TypeHandle::builtin(8) {
+            (0, PackedScalar::I32)
+        } else if *value == TypeHandle::builtin(12) {
+            (1, PackedScalar::F32)
+        } else {
+            return None;
+        };
+        let layout = self.numeric_entries[slot].get_or_insert_with(|| {
+            Arc::new(PackedLayout {
+                ty: pair.clone(),
+                size: 8,
+                kind: PackedKind::Fields(vec![
+                    (field(pair, KEY), 0, Arc::new(PackedLayout::scalar(key.clone(), PackedScalar::I32))),
+                    (field(pair, VALUE), 4, Arc::new(PackedLayout::scalar(value.clone(), kind))),
+                ]),
+            })
+        });
+        (layout.ty == *pair).then(|| layout.clone())
+    }
     pub(crate) fn ordered_pair(&self, ty: &TypeHandle, key: Value, value: Value) -> Value {
         Value::Struct(Box::new(StructValue {
             ty: ty.clone(),
@@ -359,7 +389,14 @@ impl Runtime {
         value: &Value,
         ty: &TypeHandle,
     ) -> Result<(Value, Value)> {
-        let record = self.ordered_record(value)?;
+        let owned;
+        let record = match value {
+            Value::Struct(record) => record.as_ref(),
+            _ => {
+                owned = self.ordered_record(value)?;
+                &owned
+            }
+        };
         if record.ty != *ty {
             return Err(argument("key/value pair type mismatch"));
         }

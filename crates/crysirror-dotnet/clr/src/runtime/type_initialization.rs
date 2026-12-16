@@ -138,6 +138,17 @@ impl Runtime {
         Some((parameter.2, Some(parameter.0), 0))
     }
 
+    /// A beforefieldinit method never triggers the type initializer, but
+    /// still requires module initialization. This shortcut is for calls only:
+    /// static field accesses must keep using the ordinary initialization path.
+    pub(crate) fn method_init_satisfied(&self, owner: &TypeHandle) -> bool {
+        self.type_initialized(owner)
+            || (owner.token != 0x0200_0001
+                && self.assembly(owner.assembly).and_then(|a| a.type_def(owner.token))
+                    .is_ok_and(|def| def.flags & 0x0010_0000 != 0)
+                && self.type_initialized(&TypeHandle::new(owner.assembly, 0x0200_0001)))
+    }
+
     pub(crate) fn ensure_method_initialized(
         &mut self,
         owner: &TypeHandle,

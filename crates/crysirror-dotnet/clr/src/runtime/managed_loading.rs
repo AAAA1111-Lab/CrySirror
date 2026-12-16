@@ -475,9 +475,9 @@ fn install_with_symbols(
     if let Some(origin) = origin {
         vm.app_context_host.locations.insert(id, origin);
     }
+    #[cfg(all(any(target_arch = "aarch64", target_arch = "x86_64"), any(target_os = "macos", target_os = "windows", target_os = "linux", target_os = "android")))]
+    if let Some(cache) = &mut vm.leaf_jit { cache.assembly(id, data, &image); }
     vm.assemblies.push(Arc::new(image));
-    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-    if let Some(cache) = &mut vm.leaf_jit { cache.assembly(id, data); }
     vm.commit_metadata_admission(data.len());
     vm.statics.insert(assembly_cache, assembly_value);
     if let Some(owner) = prepared_owner { vm.managed_loading.loader_owners.insert(context, owner); }
@@ -1237,7 +1237,7 @@ fn assembly_call(
         return Ok(Some(Value::I32(0)));
     }
     if e.name == "GetReferencedAssemblies" && p.is_empty() && r == "System.Reflection.AssemblyName[]" {
-        let image = vm.assembly(id)?.clone();
+        let image = vm.assembly_arc(id)?;
         let mut names = Vec::with_capacity(image.references.len());
         for reference in &image.references {
             let name = core_identity::loading_name_from_reference(vm, reference)?;

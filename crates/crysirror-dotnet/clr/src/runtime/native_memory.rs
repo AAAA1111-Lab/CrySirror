@@ -26,8 +26,20 @@ pub(super) enum AllocationKind {
     Mirror(u64),
 }
 
+/// A non-owning address in one live engine-owned native allocation. It neither
+/// keeps the allocation alive nor permits a reused address to satisfy a read.
+#[derive(Clone, Copy, Debug)]
+pub struct NativeBufferBorrow {
+    heap: u64,
+    generation: u64,
+    allocation: usize,
+    offset: usize,
+    length: usize,
+}
+
 struct Allocation {
     pointer: NonNull<u8>,
+    generation: u64,
     layout: Layout,
     length: usize,
     kind: AllocationKind,
@@ -42,13 +54,14 @@ impl Allocation {
         Ok(if kind == AllocationKind::DomainStorage { layout.pad_to_align() } else { layout })
     }
 
-    fn new(length: usize, layout: Layout, kind: AllocationKind) -> Result<Self> {
+    fn new(length: usize, layout: Layout, kind: AllocationKind, generation: u64) -> Result<Self> {
         // Initialized bytes avoid exposing uninitialized Rust memory. The
         // Alloc/localloc contracts leave their initial contents unspecified.
         let pointer = NonNull::new(unsafe { alloc_zeroed(layout) })
             .ok_or_else(|| managed("System.OutOfMemoryException", "native allocation failed"))?;
         Ok(Self {
             pointer,
+            generation,
             layout,
             length,
             kind,
@@ -92,6 +105,7 @@ pub(super) struct NativeMemoryState {
     frame_pins: Vec<references::FramePin>,
     callback_regions: Vec<callbacks::Region>,
     next_callback_lease: u64,
+    next_allocation_generation: u64,
 }
 
 impl NativeMemoryState {
@@ -285,6 +299,41 @@ impl Runtime {
         Ok(())
     }
 
+    /// Track a bounded native allocation view for a deferred adapter read.
+    /// Stack, pin mirrors and externally borrowed callback storage are excluded.
+    pub fn borrow_native_buffer(&self, address: usize, length: usize) -> Result<NativeBufferBorrow> {
+        if length == 0 {
+            return Err(invalid("empty native buffer borrow"));
+        }
+        let (base, offset) = self.native_memory.locate(address, length)
+            .ok_or_else(|| invalid("expected a live owned native buffer"))?;
+        let allocation = &self.native_memory.allocations[&base];
+        if matches!(allocation.kind, AllocationKind::Stack(_) | AllocationKind::Mirror(_)) {
+            return Err(invalid("frame-scoped storage cannot be borrowed"));
+        }
+        Ok(NativeBufferBorrow {
+            heap: self.heap.id(), generation: allocation.generation, allocation: base, offset, length,
+        })
+    }
+
+    /// Read the same allocation generation without falling back to callback
+    /// memory or length checks on a new allocation at the same address.
+    pub fn read_native_buffer_borrow(&self, borrow: NativeBufferBorrow) -> Result<Vec<u8>> {
+        if borrow.heap != self.heap.id() {
+            return Err(invalid("native buffer borrow belongs to another domain"));
+        }
+        let allocation = self.native_memory.allocations.get(&borrow.allocation)
+            .filter(|a| a.generation == borrow.generation)
+            .ok_or_else(|| invalid("expired native buffer borrow"))?;
+        let end = borrow.offset.checked_add(borrow.length)
+            .ok_or_else(|| invalid("native buffer borrow range overflow"))?;
+        let bytes = allocation.bytes().get(borrow.offset..end)
+            .ok_or_else(|| invalid("native buffer borrow range changed"))?;
+        let mut out = buffer(borrow.length)?;
+        out.copy_from_slice(bytes);
+        Ok(out)
+    }
+
     /// Decode a blittable value from an adapter-owned buffer, under the same
     /// range and layout checks as the CIL ldobj instruction.
     pub fn read_domain_storage_value(&mut self, address: usize, ty: &TypeHandle) -> Result<Value> {
@@ -339,7 +388,10 @@ impl Runtime {
             .allocations
             .try_reserve(1)
             .map_err(|e| Error::ResourceLimit(e.to_string()))?;
-        let allocation = Allocation::new(length, layout, kind)?;
+        let generation = self.native_memory.next_allocation_generation.checked_add(1)
+            .ok_or_else(|| invalid("native allocation generation exhausted"))?;
+        let allocation = Allocation::new(length, layout, kind, generation)?;
+        self.native_memory.next_allocation_generation = generation;
         let address = allocation.pointer.as_ptr() as usize;
         self.native_memory.live_bytes += charged;
         if matches!(kind, AllocationKind::Stack(_)) {
@@ -401,6 +453,25 @@ impl Runtime {
         }
         self.free_native_memory(address, kind)?;
         Ok(result)
+    }
+
+    /// CIL field address formation is limited to owned domain storage or
+    /// a VM pin. A foreign callback's temporary native range does not
+    /// grant permission to manufacture a field byref into host memory.
+    pub(super) fn validate_guest_field_range(&self, address: usize, count: usize) -> Result<()> {
+        if self.native_memory.locate(address, count).is_some() {
+            return Ok(());
+        }
+        self.heap.validate_native_range(address, count)
+    }
+
+    /// Check VM allocations and pinned managed storage only. Do not grant
+    /// access to memory temporarily exposed by a native interop callback.
+    pub fn check_owned_guest_range(&self, address: usize, length: usize) -> Result<()> {
+        if length == 0 || self.native_memory.locate(address, length).is_some() {
+            return Ok(());
+        }
+        self.heap.validate_native_range(address, length)
     }
 
     pub(crate) fn native_memory_validate(&self, address: usize, count: usize) -> Result<()> {
@@ -547,7 +618,7 @@ impl Runtime {
     /// Read a reference-free CIL value at a validated live domain address,
     /// including a pointer to a pinned managed local or an array element.
     pub fn native_typed_read(&mut self, address: usize, ty: &TypeHandle) -> Result<Value> {
-        let layout = self.reference_free_value_layout(ty)?;
+        let layout = self.cil_layout(ty)?;
         let bytes = self.native_memory_read(address, layout.size)?;
         let mut value = self.default_value(ty)?;
         decode_native_value(&layout, &bytes, &mut value)?;
@@ -561,7 +632,7 @@ impl Runtime {
         ty: &TypeHandle,
         value: &Value,
     ) -> Result<()> {
-        let layout = self.reference_free_value_layout(ty)?;
+        let layout = self.cil_layout(ty)?;
         let mut bytes = buffer(layout.size)?;
         encode_native_value(&layout, value, &mut bytes)?;
         self.native_memory_write(address, &bytes)

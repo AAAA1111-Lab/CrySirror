@@ -409,6 +409,13 @@ impl Runtime {
     pub fn managed_thread_id(&self) -> u64 {
         self.thread_id
     }
+    /// Whether a separately bridged AOT boot call is running with no CLR
+    /// execution-flow or synchronization override. This does not install one.
+    pub fn has_unset_ambient_contexts(&self) -> bool {
+        matches!(self.execution_context, Value::Null)
+            && matches!(self.synchronization_context, Value::Null)
+    }
+
     pub(crate) fn is_thread_pool_thread(&self) -> bool {
         self.thread_pool_worker
     }
@@ -552,6 +559,13 @@ impl Runtime {
         self.sync_native_after_handoff()?;
         self.thread_status_check()
     }
+    pub(super) fn running_guest_threads(&self) -> usize {
+        self.threading.threads.iter().filter(|(id, info)| {
+            !info.host && !info.pool && info.status == ThreadStatus::Running
+                && !self.is_background_finalizer_thread(**id)
+        }).count()
+    }
+
     pub(crate) fn has_thread_work(&self) -> bool {
         self.has_background_finalizer_work()
             || !self.threading.pool_jobs.is_empty()
@@ -1105,6 +1119,15 @@ impl Runtime {
                                 "thread does not accept a parameter",
                             )
                             .into());
+                        }
+                        // Check before rooting the delegate/context or publishing Running.
+                        // The domain gate serializes this reservation with other starts.
+                        if let Some(limit) = self.resource_limits().max_running_guest_threads {
+                            crate::resource_limits::check_limit(
+                                "running guest threads",
+                                Some(limit),
+                                self.running_guest_threads().saturating_add(1),
+                            )?;
                         }
                         let (object, parameterized, name, stack) = (
                             info.object,

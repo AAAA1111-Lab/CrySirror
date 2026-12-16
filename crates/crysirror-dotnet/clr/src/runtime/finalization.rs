@@ -113,6 +113,10 @@ impl Runtime {
         Ok(None)
     }
 
+    pub(super) fn has_registered_finalizer(&self, object: ObjectRef) -> bool {
+        self.finalization.registered.contains_key(&object)
+    }
+
     pub(crate) fn register_allocated_finalizer(
         &mut self,
         object: ObjectRef,

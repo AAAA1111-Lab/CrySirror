@@ -121,12 +121,16 @@ impl Runtime {
     }
 
     #[inline(always)]
-    pub(crate) fn gc_safepoint(&mut self) -> Result<()> {
-        if self.config.gc_stress || self.heap.memory_pressure_collection_due()
+    pub(super) fn gc_due(&self) -> bool {
+        self.config.gc_stress || self.heap.memory_pressure_collection_due()
             || (self.config.gc_threshold > 0
                 && (self.heap.young_object_count() >= self.config.gc_threshold.max(YOUNG_COLLECTION_OBJECTS)
                     || self.heap.allocation_collection_due()))
-        {
+    }
+
+    #[inline(always)]
+    pub(crate) fn gc_safepoint(&mut self) -> Result<()> {
+        if self.gc_due() {
             self.collect_garbage_automatic()?;
         }
         Ok(())

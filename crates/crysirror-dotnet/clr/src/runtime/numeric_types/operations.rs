@@ -43,18 +43,19 @@ pub(super) fn source(vm: &Runtime, input: &Value, name: &str) -> Result<Source> 
             };
             Source::Unsigned(*n as usize as u128)
         }
-        "System.Single" => {
-            let Value::F32(n) = input else {
-                return Err(invalid("Single conversion payload"));
-            };
-            Source::Float(f64::from(*n))
-        }
-        "System.Double" => {
-            let Value::F64(n) = input else {
-                return Err(invalid("Double conversion payload"));
-            };
-            Source::Float(*n)
-        }
+        // The evaluation stack can retain a widened F even for an R4
+        // local. Apply the declared width before formatting or converting.
+        // Boxed receiver identity is checked by the calling intrinsic.
+        "System.Single" => Source::Float(match input {
+            Value::F32(n) => f64::from(*n),
+            Value::F64(n) => f64::from(*n as f32),
+            _ => return Err(invalid("Single conversion payload")),
+        }),
+        "System.Double" => Source::Float(match input {
+            Value::F64(n) => *n,
+            Value::F32(n) => f64::from(*n),
+            _ => return Err(invalid("Double conversion payload")),
+        }),
         "System.Decimal" => {
             let (w, negative) = decimal::integer_words(vm, input)?;
             let magnitude = u128::from(w[0]) | (u128::from(w[1]) << 32) | (u128::from(w[2]) << 64);
