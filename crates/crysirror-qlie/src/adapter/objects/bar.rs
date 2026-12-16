@@ -43,10 +43,19 @@ impl QlieVm {
                 );
             }
             "l" | "l2" => {
+                // Native TImoScrollBar reads missing/empty trailing arguments
+                // (e.g. `\l,"","",` for an invisible counter scrollbar) as "" / 0.
+                let dir_index = if op == "l2" { 3 } else { 2 };
                 ensure!(
-                    a.len() == if op == "l2" { 4 } else { 3 },
+                    (1..=dir_index + 1).contains(&a.len()),
                     "QLIE scrollbar load ABI"
                 );
+                let vertical = a
+                    .get(dir_index)
+                    .filter(|v| !v.text().is_empty())
+                    .map(Value::integer)
+                    .transpose()?
+                    .unwrap_or(0);
                 let signature = format!("{op}:{a:?}");
                 let files: Vec<Value> = a.iter().filter(|v| matches!(v, Value::Text(_))).cloned().collect();
                 if !self.objects[id]
@@ -72,10 +81,8 @@ impl QlieVm {
                         .insert("bar/max".into(), vec![Value::Int(100)]);
                     root.properties
                         .insert("bar/value".into(), vec![Value::Int(0)]);
-                    root.properties.insert(
-                        "bar/vertical".into(),
-                        vec![Value::Int(n(if op == "l2" { 3 } else { 2 })?)],
-                    );
+                    root.properties
+                        .insert("bar/vertical".into(), vec![Value::Int(vertical)]);
                     for (index, part) in ["thumb", "track", "fill"].into_iter().enumerate() {
                         let name = if index == 2 && op == "l" {
                             String::new()
@@ -195,7 +202,15 @@ impl QlieVm {
                 }
                 if o.ui_registered {
                     let layer = o.layer;
-                    self.submit(h,json!({"ui":[{"op":"set_value","id":layer,"value":if max==0 {0.} else {value as f32/max as f32}}]}))?;
+                    let norm = if max == 0 {
+                        0.
+                    } else {
+                        value as f32 / max as f32
+                    };
+                    if o.ui_bar_value != Some(norm.to_bits()) {
+                        o.ui_bar_value = Some(norm.to_bits());
+                        self.submit(h, json!({"ui":[{"op":"set_value","id":layer,"value":norm}]}))?;
+                    }
                 }
             }
             "?v" | "?vi" | "?mv" | "?vt" => {
@@ -354,11 +369,17 @@ impl QlieVm {
                 } else {
                     a.to_vec()
                 };
-                self.objects
-                    .get_mut(id)
-                    .unwrap()
-                    .properties
-                    .insert(op.into(), values.clone());
+                let thread = self.objects[id].thread;
+                let thread_mask = self.output_mask_for(thread);
+                let host_now = h.now_ms();
+                let clock_now = self.visual_time(thread, self.objects[id].started, host_now);
+                let o = self.objects.get_mut(id).unwrap();
+                let was = o.visible && Self::output_mask_allows_with(o, thread_mask);
+                o.properties.insert(op.into(), values.clone());
+                if op == "out" {
+                    let now_vis = o.visible && Self::output_mask_allows_with(o, thread_mask);
+                    Self::transition_object_clock_visibility(o, was, now_vis, clock_now);
+                }
                 for part in ["thumb", "track", "fill"] {
                     if let Some(child) = self.objects[id]
                         .properties
@@ -366,12 +387,20 @@ impl QlieVm {
                         .and_then(|v| v.first())
                         .map(Value::text)
                     {
-                        self.objects
-                            .get_mut(&child)
-                            .unwrap()
-                            .properties
-                            .insert(op.into(), values.clone());
+                        let child_now =
+                            self.visual_time(thread, self.objects[&child].started, host_now);
+                        let co = self.objects.get_mut(&child).unwrap();
+                        let cwas = co.visible && Self::output_mask_allows_with(co, thread_mask);
+                        co.properties.insert(op.into(), values.clone());
+                        if op == "out" {
+                            let cnow =
+                                co.visible && Self::output_mask_allows_with(co, thread_mask);
+                            Self::transition_object_clock_visibility(co, cwas, cnow, child_now);
+                        }
                     }
+                }
+                if matches!(op, "in" | "out") && self.objects[id].created {
+                    self.put_parent(h, id)?;
                 }
             }
             "?in" | "?out" | "?mi" | "?vtn" => {

@@ -439,6 +439,35 @@ pub(crate) fn boot_headless_game(
     virtual_window::VirtualWindow::new(rt.project.canvas).publish(&mut rt);
     Ok((launch::bootstrap(rt, &plan)?, font))
 }
+fn provider_runtime(
+    dir: &source_path::SourcePath,
+    mut project: Project,
+    state_dir: &std::path::Path,
+    font: Option<&std::path::Path>,
+) -> Result<Runtime> {
+    let asset_root = {
+        integrated_roots::bind_network(&mut project, state_dir, font, &dir.to_string())?;
+        // Only empty capability roots are local. Game bytes are never staged
+        // here: every client is overlaid with its scoped network provider.
+        let root = state_dir.join("network-assets");
+        std::fs::create_dir_all(&root)?;
+        for client in &project.clients {
+            if !client.asset_prefix.is_empty() {
+                crysirror_core::path::VfsPath::new(crysirror_core::path::Mount::Asset, &client.asset_prefix)?;
+                std::fs::create_dir_all(root.join(&client.asset_prefix))?;
+            }
+        }
+        root
+    };
+    let mut fs = crysirror_runtime::vfs::DiskVfs::new(&asset_root, state_dir)?;
+    for (index, client) in project.clients.iter().enumerate() {
+        let id = crysirror_core::state::ClientId((index+1) as u32);
+        fs.register_with_assets(id, &client.adapter, &client.game, &client.asset_prefix)?;
+        fs.mount_provider(id, "", dir.join(&client.asset_prefix).provider()?.context("network provider missing")?)?;
+    }
+    Runtime::with_disk_storage(project, dir.storage()?, fs, adapter_registry()?)
+}
+
 /// `crysirror play`: engine detection, then the ordinary scripted host with
 /// the game folder as the explicit asset root.
 fn play(options: PlayOptions) -> Result<()> {
@@ -535,33 +564,11 @@ fn play(options: PlayOptions) -> Result<()> {
     nls::apply(&mut plan.project, nls.as_deref())?;
     project = serde_json::from_value(plan.project.clone())?;
     std::fs::create_dir_all(&state_dir)?;
-    let asset_root = if let Some(local) = dir.local_path() {
-        integrated_roots::bind(&mut project,local,&state_dir,font.as_deref())?;
-        local.to_path_buf()
+    let mut rt = if let Some(local) = dir.local_path() {
+        integrated_roots::bind(&mut project, local, &state_dir, font.as_deref())?;
+        Runtime::with_asset_root(project, local, &state_dir, adapter_registry()?)?
     } else {
-        integrated_roots::bind_network(&mut project, &state_dir, font.as_deref(), &dir.to_string())?;
-        // Only empty capability roots are local. Game bytes are never staged
-        // here: every client is overlaid with its scoped network provider.
-        let root = state_dir.join("network-assets");
-        std::fs::create_dir_all(&root)?;
-        for client in &project.clients {
-            if !client.asset_prefix.is_empty() {
-                crysirror_core::path::VfsPath::new(crysirror_core::path::Mount::Asset, &client.asset_prefix)?;
-                std::fs::create_dir_all(root.join(&client.asset_prefix))?;
-            }
-        }
-        root
-    };
-    let mut rt = if dir.is_remote() {
-        let mut fs = crysirror_runtime::vfs::DiskVfs::new(&asset_root, &state_dir)?;
-        for (index, client) in project.clients.iter().enumerate() {
-            let id = crysirror_core::state::ClientId((index+1) as u32);
-            fs.register_with_assets(id, &client.adapter, &client.game, &client.asset_prefix)?;
-            fs.mount_provider(id, "", dir.join(&client.asset_prefix).provider()?.context("network provider missing")?)?;
-        }
-        Runtime::with_disk_storage(project, dir.storage()?, fs, adapter_registry()?)?
-    } else {
-        Runtime::with_asset_root(project, &asset_root, &state_dir, adapter_registry()?)?
+        provider_runtime(&dir, project, &state_dir, font.as_deref())?
     };
     desktop_provider::install(&mut rt,false)?;
     for origin in &allow_http_origins {

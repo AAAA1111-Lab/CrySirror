@@ -16,6 +16,8 @@ serde_json.workspace = true
 wgpu.workspace = true
 
 [target.'cfg(target_os = "android")'.dependencies]
+crysirror-core.workspace = true
+crysirror-network.workspace = true
 jni = "0.21.1"
 ndk-sys = "0.6"
 ndk-context = "0.1.1"

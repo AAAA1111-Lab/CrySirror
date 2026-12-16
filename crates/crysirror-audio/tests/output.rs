@@ -161,7 +161,12 @@ fn stereo_overflow_clamping_pause_and_underrun_keep_whole_frame_order() {
             [s, -s]
         })
         .collect::<Vec<_>>();
-    output.submit(&data).unwrap();
+    // The two-second limit applies to each submission. Overflow the
+    // queue with two valid writes and verify the oldest eight frames drop.
+    assert!(output.submit(&data).is_err());
+    assert_eq!(output.status().queued_frames, 0);
+    output.submit(&data[..OUTPUT_CAPACITY]).unwrap();
+    output.submit(&data[OUTPUT_CAPACITY..]).unwrap();
     assert_eq!(output.status().queued_frames, OUTPUT_CAPACITY);
     assert_eq!(output.status().dropped_frames, 8);
     let mut out = vec![0.; OUTPUT_CAPACITY * 2];
@@ -359,4 +364,269 @@ fn closing_during_stream_failure_preserves_the_callback_error_after_cleanup() {
         receipt.status().error.as_deref(),
         Some("authored callback failure during close")
     );
+}
+
+#[test]
+fn explicit_sessions_report_a_lost_stream_as_their_failure() {
+    let (mut output, mut consumer, signals) = pair(48000, 2);
+    output.submit(&[[1.; 2]]).unwrap();
+    signals.lost("authored device removal");
+    assert!(output.poll().is_err());
+    let mut out = [1.; 2];
+    consumer.fill(&mut out, |s| s).unwrap();
+    assert_eq!(out, [0.; 2]);
+    let receipt = output.watch();
+    wait(|| receipt.is_closed());
+    assert_eq!(receipt.status().phase, OutputPhase::Failed);
+    assert_eq!(
+        receipt.status().error.as_deref(),
+        Some("authored device removal")
+    );
+}
+
+#[test]
+fn lost_stream_reopens_the_default_device_inside_the_same_session() {
+    let destroying = Gate::new();
+    let finish_destruction = Release(destroying.clone());
+    let reopening = Gate::new();
+    let finish_reopen = Release(reopening.clone());
+    let (tx, rx) = mpsc::channel();
+    let (sig, signals) = mpsc::channel();
+    let (report_drop, dropped_on) = mpsc::channel();
+    let opens = Arc::new(AtomicUsize::new(0));
+    let opened = opens.clone();
+    let mut output = PcmOutput::with_recovery(
+        move |consumer: OutputConsumer, signals: OutputSignals| {
+            tx.send(consumer.configure(48000, 2)?)?;
+            sig.send(signals)?;
+            // Stream destruction, then the reopen, wait until the test has
+            // submitted audio without a device.
+            if opened.fetch_add(1, Ordering::SeqCst) == 0 {
+                return OpenedOutput::new(
+                    format(48000, 2),
+                    GatedDrop {
+                        thread: thread::current().id(),
+                        gate: destroying.clone(),
+                        tx: report_drop.clone(),
+                    },
+                );
+            }
+            reopening.block();
+            OpenedOutput::new(format(48000, 2), Stream)
+        },
+        OutputRecovery::default(),
+    );
+    output.submit(&[[0.25; 2]]).unwrap();
+    let mut first = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    wait(|| output.status().phase == OutputPhase::Ready);
+    // Oboe reports one disconnection before and once more after closing.
+    let first_signals = signals.recv_timeout(Duration::from_secs(5)).unwrap();
+    first_signals.lost("authored route change");
+    first_signals.lost("authored route change");
+    // While the worker destroys the lost stream, submission keeps working and
+    // that stream's callback emits silence instead of draining the queue.
+    dropped_on.recv_timeout(Duration::from_secs(5)).unwrap();
+    output.submit(&[[0.75; 2]; 64]).unwrap();
+    let mut out = [1.; 2];
+    first.fill(&mut out, |s| s).unwrap();
+    assert_eq!(out, [0.; 2]);
+    assert_eq!(output.status().queued_frames, 65);
+    // The consumer is retired together with its stream.
+    drop(first);
+    drop(finish_destruction);
+    wait(|| output.status().phase == OutputPhase::Recovering);
+    let status = output.poll().unwrap();
+    assert_eq!(status.restarts, 1);
+    assert_eq!(status.last_error.as_deref(), Some("authored route change"));
+    assert_eq!(status.session, 1);
+    assert!(status.error.is_none());
+    assert_eq!(output.status().queued_frames, 65);
+    drop(finish_reopen);
+    wait(|| output.status().phase == OutputPhase::Ready);
+    let status = output.status();
+    assert_eq!(opens.load(Ordering::SeqCst), 2);
+    assert_eq!(status.session, 1);
+    // Nothing drained the outage. Replaying it would lag every later frame.
+    assert!(status.reset_discarded_frames >= 64);
+    assert_eq!(status.queued_frames, 0);
+    let mut second = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    second.fill(&mut out, |s| s).unwrap();
+    assert_eq!(out, [0.; 2]);
+    output.submit(&[[0.125; 2]]).unwrap();
+    second.fill(&mut out, |s| s).unwrap();
+    assert_eq!(out, [0.125; 2]);
+    // Pause belongs to the session, not to the stream that went away.
+    output.pause();
+    output.submit(&[[0.5; 2]]).unwrap();
+    second.fill(&mut out, |s| s).unwrap();
+    assert_eq!(out, [0.; 2]);
+    assert_eq!(output.status().queued_frames, 1);
+    output.resume();
+    second.fill(&mut out, |s| s).unwrap();
+    assert_eq!(out, [0.5; 2]);
+    let receipt = output.begin_close();
+    wait(|| receipt.is_closed());
+    assert_eq!(receipt.status().phase, OutputPhase::Closed);
+    assert_eq!(receipt.status().restarts, 1);
+}
+
+#[test]
+fn failed_opens_are_retried_with_backoff_instead_of_failing_the_session() {
+    let attempts = Arc::new(Mutex::new(Vec::new()));
+    let start = Instant::now();
+    let (tx, rx) = mpsc::channel();
+    let recorded = attempts.clone();
+    let mut output = PcmOutput::with_recovery(
+        move |consumer: OutputConsumer, _: OutputSignals| {
+            {
+                let mut attempts = recorded.lock().unwrap();
+                attempts.push(start.elapsed());
+                if attempts.len() < 4 {
+                    anyhow::bail!("authored missing device");
+                }
+            }
+            tx.send(consumer.configure(48000, 2)?)?;
+            OpenedOutput::new(format(48000, 2), Stream)
+        },
+        OutputRecovery::default(),
+    );
+    output.submit(&[[0.75; 2]]).unwrap();
+    let mut seen_recovering = false;
+    wait(|| {
+        let status = output.poll().unwrap();
+        seen_recovering |= status.phase == OutputPhase::Recovering;
+        status.phase == OutputPhase::Ready
+    });
+    // A missing device at startup is not a failed session.
+    assert!(seen_recovering);
+    let status = output.poll().unwrap();
+    assert_eq!(status.restarts, 3);
+    assert_eq!(
+        status.last_error.as_deref(),
+        Some("authored missing device")
+    );
+    assert_eq!(status.session, 1);
+    let times = attempts.lock().unwrap().clone();
+    assert_eq!(times.len(), 4);
+    // 100 ms, then 200 ms, then 400 ms: waiting never becomes a busy loop.
+    assert!(times[1] - times[0] >= Duration::from_millis(75));
+    assert!(times[2] - times[1] >= Duration::from_millis(150));
+    assert!(times[3] - times[2] >= Duration::from_millis(300));
+    let mut consumer = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    let mut out = [1.; 2];
+    // Audio produced before any device played is not replayed late.
+    consumer.fill(&mut out, |s| s).unwrap();
+    assert_eq!(out, [0.; 2]);
+    output.submit(&[[0.125; 2]]).unwrap();
+    consumer.fill(&mut out, |s| s).unwrap();
+    assert_eq!(out, [0.125; 2]);
+    let receipt = output.begin_close();
+    wait(|| receipt.is_closed());
+}
+
+#[test]
+fn close_during_a_reopen_wait_finishes_at_once_and_is_not_a_failure() {
+    let mut output = PcmOutput::with_recovery(
+        |_: OutputConsumer, _: OutputSignals| anyhow::bail!("authored missing device"),
+        OutputRecovery {
+            first_delay: Duration::from_secs(30),
+            max_delay: Duration::from_secs(30),
+            ..OutputRecovery::default()
+        },
+    );
+    output.submit(&[[0.25; 2]]).unwrap();
+    wait(|| output.status().phase == OutputPhase::Recovering);
+    let receipt = output.begin_close();
+    // Far inside the 30 s reopen wait: the close request unparks it, and a
+    // worker that has not parked yet honors it without any unpark at all. Its
+    // completion must not be overwritten by the requested Closing phase.
+    wait(|| receipt.is_closed());
+    let status = receipt.status();
+    assert_eq!(status.phase, OutputPhase::Closed);
+    assert!(status.error.is_none());
+    assert_eq!(status.restarts, 1);
+    assert_eq!(
+        status.last_error.as_deref(),
+        Some("authored missing device")
+    );
+}
+
+#[test]
+fn a_route_that_drops_again_keeps_backing_off_and_each_loss_reopens_once() {
+    let (tx, rx) = mpsc::channel();
+    let (sig, signals) = mpsc::channel();
+    let mut output = PcmOutput::with_recovery(
+        move |consumer: OutputConsumer, signals: OutputSignals| {
+            tx.send(consumer.configure(48000, 2)?)?;
+            sig.send(signals)?;
+            OpenedOutput::new(format(48000, 2), Stream)
+        },
+        OutputRecovery::default(),
+    );
+    output.submit(&[[0.25; 2]]).unwrap();
+    let mut gaps = Vec::new();
+    for attempt in 0..3 {
+        wait(|| output.status().phase == OutputPhase::Ready);
+        drop(rx.recv_timeout(Duration::from_secs(5)).unwrap());
+        let stream = signals.recv_timeout(Duration::from_secs(5)).unwrap();
+        let lost = Instant::now();
+        // One disconnection, reported twice, is one reopen.
+        stream.lost("authored flap");
+        stream.lost("authored flap");
+        wait(|| output.status().phase == OutputPhase::Recovering);
+        wait(|| output.status().phase == OutputPhase::Ready);
+        gaps.push(lost.elapsed());
+        assert_eq!(output.poll().unwrap().restarts, attempt as u64 + 1);
+    }
+    // 100 ms, then 200 ms, then 400 ms: the first delay only returns after
+    // a stream stayed healthy, so a flapping route cannot spin.
+    assert!(gaps[0] >= Duration::from_millis(75));
+    assert!(gaps[1] >= Duration::from_millis(150));
+    assert!(gaps[2] >= Duration::from_millis(300));
+    let receipt = output.begin_close();
+    wait(|| receipt.is_closed());
+}
+
+#[test]
+fn broken_callbacks_and_open_panics_stay_terminal_while_recovering() {
+    let opens = Arc::new(AtomicUsize::new(0));
+    let opened = opens.clone();
+    let (tx, rx) = mpsc::channel();
+    let (sig, signals) = mpsc::channel();
+    let mut output = PcmOutput::with_recovery(
+        move |consumer: OutputConsumer, signals: OutputSignals| {
+            opened.fetch_add(1, Ordering::SeqCst);
+            tx.send(consumer.configure(48000, 2)?)?;
+            sig.send(signals)?;
+            OpenedOutput::new(format(48000, 2), Stream)
+        },
+        OutputRecovery::default(),
+    );
+    output.submit(&[[0.25; 2]]).unwrap();
+    wait(|| output.status().phase == OutputPhase::Ready);
+    let mut consumer = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    // A misaligned host buffer is not a device loss: reopening repeats it.
+    signals
+        .recv_timeout(Duration::from_secs(5))
+        .unwrap()
+        .fail("authored broken callback");
+    assert!(output.poll().is_err());
+    let mut out = [1.; 2];
+    consumer.fill(&mut out, |s| s).unwrap();
+    assert_eq!(out, [0.; 2]);
+    let receipt = output.watch();
+    wait(|| receipt.is_closed());
+    assert_eq!(receipt.status().phase, OutputPhase::Failed);
+    assert_eq!(
+        receipt.status().error.as_deref(),
+        Some("authored broken callback")
+    );
+    assert_eq!(opens.load(Ordering::SeqCst), 1);
+    let mut failed = PcmOutput::with_recovery(
+        |_: OutputConsumer, _: OutputSignals| panic!("authored opening panic"),
+        OutputRecovery::default(),
+    );
+    failed.submit(&[[0.125; 2]]).unwrap();
+    wait(|| failed.watch().is_closed());
+    assert!(failed.poll().unwrap_err().to_string().contains("panicked"));
 }

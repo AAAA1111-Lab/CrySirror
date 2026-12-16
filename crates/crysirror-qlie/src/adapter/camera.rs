@@ -40,7 +40,9 @@ impl QlieVm {
         let root = self.root_layer_for(self.objects[id].thread);
         if !self.objects[id].created {
             self.submit(h,json!({"layers":[{"op":"put","layer":{"id":layer,"parent":root,"rect":[0,0,self.config.canvas[0],self.config.canvas[1]],"order":[-2000,0],"transform":{"pivot_x":self.config.canvas[0] as f32/2.,"pivot_y":self.config.canvas[1] as f32/2.},"paint":{"kind":"solid","color":[0,0,0,0]}}}]}))?;
-            self.objects.get_mut(id).unwrap().created = true;
+            let o = self.objects.get_mut(id).unwrap();
+            o.created = true;
+            o.layer_visible = Some(true);
         }
         match op {
             "i" => {

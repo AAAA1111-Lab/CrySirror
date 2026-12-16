@@ -14,6 +14,8 @@ pub(super) fn prepare(
 ) -> Result<Prepared> {
     let mut programs = BTreeMap::new();
     let mut text = BTreeMap::new();
+    let mut parsed_programs: BTreeMap<String, Arc<Program>> = BTreeMap::new();
+    let mut decoded_texts: BTreeMap<String, String> = BTreeMap::new();
     let mut used = 0usize;
     let mut pack_slots = BTreeSet::new();
     let mut container_dirs = BTreeSet::from([String::new(), "GameData".into()]);
@@ -30,9 +32,20 @@ pub(super) fn prepare(
         // Older installed profiles use .dat for these same text catalogs.
         // Keep the allowlist explicit: image/movie .dat payloads are binary.
         let native_text_catalog = matches!(logical.as_str(),
-            "system/etc/game.dat" | "system/voice/voicedata.dat" | "system/font/fontdata.dat");
+            "system/etc/game.dat" | "system/voice/voicedata.dat" | "system/font/fontdata.dat"
+            | "system/etc/game.txt" | "system/voice/voicedata.txt" | "system/font/fontdata.txt"
+            | "system/config.txt") || logical.ends_with("/system/config.txt");
         if !logical.ends_with(".s") && !logical.ends_with(".txt")
             && !native_text_catalog {
+            continue;
+        }
+        if logical.ends_with(".s") {
+            if let Some(existing) = parsed_programs.get(path) {
+                programs.insert(logical.clone(), Arc::clone(existing));
+                continue;
+            }
+        } else if let Some(existing) = decoded_texts.get(path) {
+            text.insert(logical.clone(), existing.clone());
             continue;
         }
         cancel.check()?;
@@ -44,15 +57,30 @@ pub(super) fn prepare(
             "QLIE script/text preparation budget"
         );
         if logical.ends_with(".s") {
-            programs.insert(
-                logical.clone(),
-                Arc::new(
-                    Program::parse(logical, &bytes)
-                        .with_context(|| format!("QLIE source {logical}"))?,
-                ),
+            let parsed = Arc::new(
+                Program::parse(logical, &bytes)
+                    .with_context(|| format!("QLIE source {logical}"))?,
             );
-        } else {
-            text.insert(logical.clone(), crate::program::decode_text(&bytes)?);
+            parsed_programs.insert(path.clone(), Arc::clone(&parsed));
+            programs.insert(logical.clone(), parsed);
+            continue;
+        }
+        match crate::program::decode_text(&bytes) {
+            Ok(decoded) => {
+                decoded_texts.insert(path.clone(), decoded.clone());
+                text.insert(logical.clone(), decoded);
+            }
+            // Only the catalogs the adapter actually reads are load-bearing;
+            // every other .txt/.dat here is carried for completeness. Some
+            // localized releases ship non-catalog text/license files in encodings
+            // or byte sequences rejected by strict decoding; skip only those
+            // non-catalog entries so boot is not aborted.
+            Err(error) if native_text_catalog => return Err(error),
+            Err(error) => {
+                log::warn!(
+                    "QLIE {logical}: undecodable non-catalog text skipped ({error:#})"
+                );
+            }
         }
     }
     cancel.check()?;
@@ -87,6 +115,7 @@ fn pack_slot(source: &str) -> Option<u32> {
         .ok()?;
     (slot < 32).then_some(slot)
 }
+#[derive(Clone)]
 pub(super) struct Member {
     pub name: String,
     pub bytes: Arc<[u8]>,
@@ -106,15 +135,20 @@ impl Member {
             || (self.metadata["kind"] == 4 && self.bytes.starts_with(b"IMOAVI\0\0"))
     }
 }
+#[derive(Clone)]
 pub(super) struct Bundle {
     pub id: usize,
-    pub animation: animation::Animation,
+    pub animation: Arc<animation::Animation>,
     pub images: Vec<Member>,
     pub sounds: Vec<Member>,
 }
 pub(super) enum Loaded {
     Blob(Arc<[u8]>),
     Bundle(Bundle),
+    SaveSlot {
+        slot: String,
+        outcome: Box<save_metadata::ReadOutcome>,
+    },
 }
 pub(super) struct Memory(pub Arc<[u8]>);
 impl AssetReader for Memory {
@@ -168,15 +202,14 @@ fn bundle(
     let archive = format.open(Arc::new(Memory(input)), &cx)?;
     let mut metadata = None;
     let mut wide = true;
+    let mut metadata_section = "abdata12";
     let mut images = Vec::new();
     let mut sounds = Vec::new();
     for e in archive.entries() {
         cancel.check()?;
         if e.path == "metadata.bin" || e.path == "unknown.dat" {
-            wide = matches!(
-                e.metadata["section"].as_str(),
-                Some("abdata14" | "abdata15")
-            );
+            metadata_section = e.metadata["section"].as_str().unwrap_or("abdata12");
+            wide = matches!(metadata_section, "abdata14" | "abdata15");
             metadata = Some(crysirror_resource::read_all(
                 archive.open(e.id, &cx)?.as_ref(),
                 8 * 1024 * 1024,
@@ -247,10 +280,11 @@ fn bundle(
             bail!("unsupported ABMP member {} ({})", e.path, e.metadata);
         }
     }
-    let animation = animation::Animation::parse(
+    let animation = Arc::new(animation::Animation::parse(
         &metadata.context("ABMP native animation metadata absent")?,
         wide,
-    )?;
+        metadata_section,
+    )?);
     cancel.check()?;
     Ok(Bundle {
         id,
@@ -285,5 +319,57 @@ impl Bundle {
             }
         }
         None
+    }
+    pub fn collect_slots(&self, slots: &mut Vec<usize>, bundle_ids: &mut Vec<usize>) {
+        if self.id != usize::MAX {
+            bundle_ids.push(self.id);
+        }
+        for member in &self.images {
+            slots.push(member.slot);
+            if let Some(child) = &member.nested {
+                child.collect_slots(slots, bundle_ids);
+            }
+        }
+    }
+    pub fn max_depth(&self) -> usize {
+        1 + self
+            .images
+            .iter()
+            .filter_map(|member| member.nested.as_deref())
+            .map(Self::max_depth)
+            .max()
+            .unwrap_or(0)
+    }
+    pub fn collect_decodable_images(
+        &self,
+        out: &mut std::collections::VecDeque<(usize, String, Arc<[u8]>)>,
+    ) {
+        for member in &self.images {
+            if let Some(child) = &member.nested {
+                child.collect_decodable_images(out);
+            } else if !member.is_video() && member.model.is_none() && !member.bytes.is_empty() {
+                out.push_back((member.slot, member.name.clone(), member.bytes.clone()));
+            }
+        }
+    }
+    pub fn remap_slots(
+        &mut self,
+        id: usize,
+        next_slot: &mut impl FnMut() -> Result<usize>,
+        mapping: &mut Vec<(usize, usize)>,
+    ) -> Result<()> {
+        self.id = id;
+        for member in &mut self.images {
+            let orig_slot = member.slot;
+            let assigned = next_slot()?;
+            member.slot = assigned;
+            if let Some(child) = &mut member.nested {
+                child.remap_slots(assigned, next_slot, mapping)?;
+            } else if !member.is_video() && member.model.is_none() {
+                member.bytes = Arc::from([]);
+                mapping.push((assigned, orig_slot));
+            }
+        }
+        Ok(())
     }
 }

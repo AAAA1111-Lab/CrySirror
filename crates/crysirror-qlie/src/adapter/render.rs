@@ -107,6 +107,14 @@ impl ObjectPose {
         ]
     }
 }
+type CachedLayerFrame = (
+    [f32; 4],
+    crysirror_scene::layer::SpriteTransform,
+    Option<u32>,
+);
+fn quad_bits(quad: [[f32; 2]; 4]) -> [[u32; 2]; 4] {
+    quad.map(|p| [p[0].to_bits(), p[1].to_bits()])
+}
 struct Traversal<'a> {
     host: &'a mut dyn HostServices,
     client: ClientId,
@@ -117,6 +125,10 @@ struct Traversal<'a> {
     next_layer: &'a mut u32,
     next_image: &'a mut u32,
     commands: &'a mut Vec<serde_json::Value>,
+    layer_frames: &'a mut BTreeMap<u32, CachedLayerFrame>,
+    hit_mask_planes: &'a mut BTreeMap<String, crysirror_scene::ui::WidgetHitMask>,
+    hit_mask_plane_bytes: &'a mut usize,
+    hit_mask_plane_order: &'a mut std::collections::VecDeque<String>,
     active: usize,
     canvas: [u32; 2],
     random: &'a mut animation_clock::RandomTable,
@@ -126,36 +138,76 @@ struct Traversal<'a> {
     matte: Option<crysirror_scene::layer::LayerMask>,
     collision_pending: bool,
     collision_regions: Vec<([f32;4],crysirror_scene::ui::WidgetHitMask)>,
-    collision_keys: Vec<String>,
+    collision_keys: Vec<(String, [[u32; 2]; 4])>,
     collision_sources: Vec<String>,
     direct_sample: bool,
     instance_scope: usize,
     paused: bool,
     priority:f32,
     coverage_write:bool,
+    root_aliases: &'a [(String, String)],
 }
 impl Traversal<'_> {
+    fn insert_hit_mask_plane(
+        &mut self,
+        source: String,
+        plane: crysirror_scene::ui::WidgetHitMask,
+    ) {
+        let bytes = plane.coverage.len();
+        if let Some(old) = self.hit_mask_planes.remove(&source) {
+            *self.hit_mask_plane_bytes = self
+                .hit_mask_plane_bytes
+                .saturating_sub(old.coverage.len());
+            release_hit_coverage(old.coverage.len());
+        }
+        self.hit_mask_planes.insert(source.clone(), plane);
+        *self.hit_mask_plane_bytes += bytes;
+        self.hit_mask_plane_order.retain(|existing| existing != &source);
+        self.hit_mask_plane_order.push_back(source);
+        while *self.hit_mask_plane_bytes > super::visual::HIT_MASK_CACHE_BYTES
+            && self.hit_mask_plane_order.len() > 1
+        {
+            let Some(oldest) = self.hit_mask_plane_order.pop_front() else {
+                break;
+            };
+            if let Some(old) = self.hit_mask_planes.remove(&oldest) {
+                *self.hit_mask_plane_bytes = self
+                    .hit_mask_plane_bytes
+                    .saturating_sub(old.coverage.len());
+                release_hit_coverage(old.coverage.len());
+            }
+        }
+    }
     fn collision_frame(&mut self, parent:u32) -> Result<crysirror_scene::projection::HierarchyFrame> {
         let mut nodes=Vec::new();
         let mut next=Some(parent);
         let mut seen=BTreeSet::new();
         while let Some(id)=next {
             ensure!(seen.insert(id) && seen.len()<=64, "QLIE collision ancestor hierarchy");
-            let node:serde_json::Value=if let Some(node)=self.object.published_children.iter()
-                .find(|node|node["id"].as_u64()==Some(u64::from(id))) {node.clone()}
-            else {
+            if let Some(node)=self.object.published_children.iter()
+                .find(|node|node["id"].as_u64()==Some(u64::from(id))) {
+                let rect:[f32;4]=serde_json::from_value(node["rect"].clone()).with_context(||format!("QLIE collision ancestor {id} of {:?}: {node}",self.object.asset))?;
+                let transform=if node["transform"].is_null(){Default::default()}
+                    else{serde_json::from_value::<crysirror_scene::layer::SpriteTransform>(node["transform"].clone())?};
+                nodes.push((rect,transform));
+                next=node["parent"].as_u64().map(u32::try_from).transpose()?;
+            } else if let Some((rect, transform, parent_id)) = self.layer_frames.get(&id) {
+                nodes.push((*rect, transform.clone()));
+                next = *parent_id;
+            } else {
                 //`null` is the engine's "not applied" answer. A collision
                 //ancestor that is still being created this frame is tolerated
                 //by its caller; a genuinely absent one is a named failure.
                 let queried:Option<serde_json::Value>=serde_json::from_slice(
                     &self.host.query_engine(self.client,EngineQuery::Layer(id))?)?;
-                required_layer(queried,self.object_id,self.object.asset.as_deref().unwrap_or(""))?
-            };
-            let rect:[f32;4]=serde_json::from_value(node["rect"].clone()).with_context(||format!("QLIE collision ancestor {id} of {:?}: {node}",self.object.asset))?;
-            let transform=if node["transform"].is_null(){Default::default()}
-                else{serde_json::from_value::<crysirror_scene::layer::SpriteTransform>(node["transform"].clone())?};
-            nodes.push((rect,transform));
-            next=node["parent"].as_u64().map(u32::try_from).transpose()?;
+                let node=required_layer(queried,self.object_id,self.object.asset.as_deref().unwrap_or(""))?;
+                let rect:[f32;4]=serde_json::from_value(node["rect"].clone()).with_context(||format!("QLIE collision ancestor {id} of {:?}: {node}",self.object.asset))?;
+                let transform=if node["transform"].is_null(){Default::default()}
+                    else{serde_json::from_value::<crysirror_scene::layer::SpriteTransform>(node["transform"].clone())?};
+                next=node["parent"].as_u64().map(u32::try_from).transpose()?;
+                self.layer_frames.insert(id, (rect, transform.clone(), next));
+                nodes.push((rect,transform));
+            }
         }
         let mut frame=crysirror_scene::projection::HierarchyFrame::default();
         for (rect,transform) in nodes.iter().rev(){frame.push(transform,[rect[0],rect[1]])?;}
@@ -638,6 +690,7 @@ impl Traversal<'_> {
             4 => (4, PcmBus::Ambient),
             _ => bail!("unsupported QLIE animation sound type {native_bus}"),
         };
+        let mix_group = super::objects::ensure_audio_mix_group(self.host, self.client, group)?;
         let ticket = self.host.begin_audio(
             self.client,
             AudioRequest::PlayResident {
@@ -649,7 +702,7 @@ impl Traversal<'_> {
                 intro: None,
                 parameters: AudioParameters {
                     bus,
-                    mix_group: Some(format!("qlie/{group}")),
+                    mix_group: Some(mix_group),
                     gain: gain * self.object.gain,
                     looping: value(55)? != 0,
                     ..Default::default()
@@ -669,6 +722,14 @@ impl Traversal<'_> {
         depth: usize,
     ) -> Result<()> {
         ensure!(depth < 8, "QLIE animation hierarchy depth");
+        if bundle.animation.motions.is_empty() {
+            return Ok(());
+        }
+        let motion_index = if motion_index < bundle.animation.motions.len() {
+            motion_index
+        } else {
+            0
+        };
         let mut external = bundle.animation.external;
         for (index, value) in external.iter_mut().enumerate() {
             if let Some(argument) = self
@@ -677,14 +738,15 @@ impl Traversal<'_> {
                 .get(&format!("exv/{index}"))
                 .and_then(|a| a.first())
             {
-                *value = argument
-                    .text()
-                    .parse::<f32>()
-                    .context("QLIE external animation number")?;
-                ensure!(
-                    value.is_finite(),
-                    "QLIE external animation number is not finite"
-                );
+                *value = match argument {
+                    Value::Int(n) => *n as f32,
+                    _ => animation::resolve_external(
+                        &argument.text(),
+                        &bundle.animation.external_aliases,
+                        self.root_aliases,
+                        0.,
+                    ),
+                };
             }
             *value *= bundle.animation.external_scale[index];
         }
@@ -857,7 +919,7 @@ impl Traversal<'_> {
                 if let Some((bounds,mask))=plane.projected_source(quad,[0.,0.,self.canvas[0]as f32,self.canvas[1]as f32])? {
                     ensure!(self.collision_regions.len()<256,"QLIE collision region budget");
                     self.collision_regions.push((bounds,mask));
-                    self.collision_keys.push(serde_json::to_string(&json!(["rect",quad]))?);
+                    self.collision_keys.push(("rect".to_owned(), quad_bits(quad)));
                     self.collision_sources.push("rect".into());
                 }
                 continue;
@@ -887,10 +949,10 @@ impl Traversal<'_> {
                     reference[1]*sample.anchor[1]/100.+offset[1], -offset[2],
                 ],[sample.scale[0]/100.,sample.scale[1]/100.])? else {continue};
                 let source = image.path.relative().to_owned();
-                let key = serde_json::to_string(&json!([
-                    &source, quad,
-                ]))?;
-                if !self.object.hit_mask_sources.contains_key(&source) {
+                let key = (source.clone(), quad_bits(quad));
+                if !self.hit_mask_planes.contains_key(&source)
+                    && !self.object.hit_mask_sources.contains_key(&source)
+                {
                     if self.object.hit_mask_job.is_none() {
                         let image = self.host.published_image_resource(self.client, &source)?
                             .context("QLIE collision image lease absent")?;
@@ -914,18 +976,35 @@ impl Traversal<'_> {
                         continue;
                     };
                     let (owner, _) = self.object.hit_mask_job.take().unwrap();
-                    reserve_hit_coverage(mask.coverage.len())?;
-                    self.object.hit_mask_sources.insert(owner,mask);
-                    if !self.object.hit_mask_sources.contains_key(&source) {
-                        //Finish an already admitted source before requesting
-                        //the latest image. Never publish a different image's
-                        //coverage as this draw's successful collision result.
-                        self.collision_pending = true;
-                        self.collision_placeholder(quad)?;
-                        continue;
+                    let coverage_bytes = mask.coverage.len();
+                    reserve_hit_coverage(coverage_bytes)?;
+                    if coverage_bytes > super::visual::HIT_MASK_CACHE_BYTES / 2 {
+                        self.object.hit_mask_sources.insert(owner, mask);
+                    } else {
+                        self.insert_hit_mask_plane(owner, mask);
                     }
                 }
-                let plane = &self.object.hit_mask_sources[&source];
+                let plane = if let Some(plane) = self.hit_mask_planes.get(&source) {
+                    if self
+                        .hit_mask_plane_order
+                        .back()
+                        .is_none_or(|back| back != &source)
+                    {
+                        self.hit_mask_plane_order
+                            .retain(|existing| existing != &source);
+                        self.hit_mask_plane_order.push_back(source.clone());
+                    }
+                    plane
+                } else if let Some(plane) = self.object.hit_mask_sources.get(&source) {
+                    plane
+                } else {
+                    //Finish an already admitted source before requesting
+                    //the latest image. Never publish a different image's
+                    //coverage as this draw's successful collision result.
+                    self.collision_pending = true;
+                    self.collision_placeholder(quad)?;
+                    continue;
+                };
                 let Some((bounds,mask))=plane.projected_source(quad,[0.,0.,self.canvas[0]as f32,self.canvas[1]as f32])? else {continue};
                 ensure!(self.collision_regions.len()<256,"QLIE collision region budget");
                 self.collision_regions.push((bounds,mask));
@@ -1515,6 +1594,7 @@ fn update_bars(
 ) -> Result<()> {
     let host_now = h.now_ms();
     let input_thread = vm.input_thread();
+    let output_mask = vm.output_mask_for(vm.host_thread);
     let widget_roots = [vm.root_layer_for(ThreadKind::Game), vm.root_layer_for(ThreadKind::System)];
     let bars: Vec<_> = vm
         .objects
@@ -1530,9 +1610,10 @@ fn update_bars(
         .collect();
     for id in bars {
         let bar = &vm.objects[&id];
-        if !bar.visible {
-            if bar.ui_registered {
+        if !bar.visible || !QlieVm::output_mask_allows_with(bar, output_mask) {
+            if bar.ui_registered && bar.ui_visible != Some(false) {
                 ui.push(json!({"op":"set_visible","id":bar.layer,"visible":false}));
+                vm.objects.get_mut(&id).unwrap().ui_visible = Some(false);
             }
             continue;
         }
@@ -1544,29 +1625,62 @@ fn update_bars(
                 .map(Value::text)
         };
         let thumb_id = child("thumb");
-        let track_id = child("track").context("QLIE scrollbar has no track resource")?;
+        let track_id = match child("track") {
+            Some(track) => track,
+            None => {
+                // Native scrollbars without loaded parts simply do not
+                // present; treating the state as fatal ends the whole VM.
+                log::warn!(
+                    "QLIE scrollbar {id} without loaded parts ({}); skipping presentation",
+                    bar.properties
+                        .keys()
+                        .filter(|k| k.starts_with("bar/"))
+                        .cloned()
+                        .collect::<Vec<_>>()
+                        .join(",")
+                );
+                if bar.ui_registered && bar.ui_visible != Some(false) {
+                    ui.push(json!({"op":"set_visible","id":bar.layer,"visible":false}));
+                    vm.objects.get_mut(&id).unwrap().ui_visible = Some(false);
+                }
+                continue;
+            }
+        };
         let fill_id = child("fill");
         // QLIE l2 permits an empty thumb; retain track/fill and slider input.
         let thumb = match thumb_id.as_deref() {
-            Some(id) => image_extent(
-                vm.objects
-                    .get(id)
-                    .context("QLIE scrollbar thumb object")?,
-            ),
+            Some(child_id) => match vm.objects.get(child_id) {
+                Some(object) => image_extent(object),
+                None => {
+                    if bar.ui_registered && bar.ui_visible != Some(false) {
+                        ui.push(json!({"op":"set_visible","id":bar.layer,"visible":false}));
+                        vm.objects.get_mut(&id).unwrap().ui_visible = Some(false);
+                    }
+                    log::warn!("QLIE scrollbar {id} thumb object {child_id} retired; skipping");
+                    continue;
+                }
+            },
             None => [0., 0.],
         };
-        let track = image_extent(
-            vm.objects
-                .get(&track_id)
-                .context("QLIE scrollbar track object")?,
-        );
+        let track = match vm.objects.get(&track_id) {
+            Some(object) => image_extent(object),
+            None => {
+                if bar.ui_registered && bar.ui_visible != Some(false) {
+                    ui.push(json!({"op":"set_visible","id":bar.layer,"visible":false}));
+                    vm.objects.get_mut(&id).unwrap().ui_visible = Some(false);
+                }
+                log::warn!("QLIE scrollbar {id} track object {track_id} retired; skipping");
+                continue;
+            }
+        };
         // A zero declared thumb canvas is deliberate: scroll_button.b
         //uses a centered32px image with logical0x0, so the endpoint center
         //can reach both edges of the track. Native6A4050 keeps those zeros.
         //Only the retained input rectangle needs a positive track extent.
         if track.iter().any(|v| *v <= 0.) {
-            if bar.ui_registered {
+            if bar.ui_registered && bar.ui_visible != Some(false) {
                 ui.push(json!({"op":"set_visible","id":bar.layer,"visible":false}));
+                vm.objects.get_mut(&id).unwrap().ui_visible = Some(false);
             }
             continue;
         }
@@ -1652,20 +1766,36 @@ fn update_bars(
             },
         ];
         let insets = [minimum, extent - maximum];
+        let enabled = bar.thread == input_thread && !bar.locked;
+        let value = if maximum_value == 0 {
+            0.
+        } else {
+            target as f32 / maximum_value as f32
+        };
+        let value_bits = value.to_bits();
         if bar.ui_registered {
-            ui.push(json!({"op":"set_visible","id":layer,"visible":true}));
-            ui.push(json!({"op":"set_enabled","id":layer,"enabled":bar.thread==input_thread&&!bar.locked}));
+            if bar.ui_visible != Some(true) {
+                ui.push(json!({"op":"set_visible","id":layer,"visible":true}));
+            }
+            if bar.ui_enabled != Some(enabled) {
+                ui.push(json!({"op":"set_enabled","id":layer,"enabled":enabled}));
+            }
             if bar.ui_rect != Some(rect) {
                 ui.push(json!({"op":"set_rect","id":layer,"rect":rect}));
             }
-            ui.push(json!({"op":"set_value","id":layer,"value":if maximum_value==0{0.}else{target as f32/maximum_value as f32}}));
+            if bar.ui_bar_value != Some(value_bits) {
+                ui.push(json!({"op":"set_value","id":layer,"value":value}));
+            }
         } else {
-            ui.push(json!({"op":"put","widget":{"id":layer,"parent":widget_roots[usize::from(bar.thread == ThreadKind::System)],"rect":rect,"z":bar.position[2],"kind":"slider","slider_axis":if vertical{"vertical"}else{"horizontal"},"slider_inset":insets,"visible":true,"enabled":bar.thread==input_thread&&!bar.locked,"interaction_only":true,"value":if maximum_value==0{0.}else{target as f32/maximum_value as f32}}}));
+            ui.push(json!({"op":"put","widget":{"id":layer,"parent":widget_roots[usize::from(bar.thread == ThreadKind::System)],"rect":rect,"z":bar.position[2],"kind":"slider","slider_axis":if vertical{"vertical"}else{"horizontal"},"slider_inset":insets,"visible":true,"enabled":enabled,"interaction_only":true,"value":value}}));
         }
         let bar = vm.objects.get_mut(&id).unwrap();
-        let bar_priority=bar.position[2];
+        let bar_priority = bar.position[2];
         bar.ui_registered = true;
         bar.ui_rect = Some(rect);
+        bar.ui_visible = Some(true);
+        bar.ui_enabled = Some(enabled);
+        bar.ui_bar_value = Some(value_bits);
         // Native TBar draws every part itself from one retained geometry:
         // the track, the value fill and the centered thumb all consume this
         // frame's rect, the object priority and the stored byte profile.
@@ -1918,7 +2048,12 @@ fn object_frame_inputs(
             | i64::from(o.locked) << 2
             | i64::from(o.preparing) << 3
             | i64::from(o.ui_registered) << 4
-            | i64::from(o.thread == ThreadKind::System) << 5,
+            | i64::from(o.thread == ThreadKind::System) << 5
+            | match o.layer_visible {
+                None => 0i64,
+                Some(false) => 1,
+                Some(true) => 2,
+            } << 6,
     );
     values.extend([
         i64::from(o.layer),
@@ -1946,6 +2081,10 @@ fn object_frame_inputs(
     match &o.ui_rect {
         Some(rect) => values.extend(rect.iter().map(|v| i64::from(v.to_bits()))),
         None => values.push(-1),
+    }
+    values.push(o.images.len() as i64);
+    for slot in &o.images {
+        values.push(slot.as_ref().map_or(0, |img| hash_text(img.path.relative())));
     }
     values.push(hash_properties(&o.properties));
     // `gfs`/`gfk` write the two goto tables the animation clock branches on
@@ -1983,6 +2122,14 @@ fn sample_frame_inputs(vm: &QlieVm, host_now: u64, channels: &BTreeMap<u32, u32>
         vm.input.buttons_pressed as i64,
         i64::from(vm.input.pointer_x),
         i64::from(vm.input.pointer_y),
+        i64::from(vm.output_mask_for(ThreadKind::Game)),
+        i64::from(vm.output_mask_for(ThreadKind::System)),
+        match vm.effective_display_space_pointer() {
+            Some([x, y]) => (i64::from(x) << 32) | i64::from(y as u32),
+            None => i64::MIN,
+        },
+        i64::from(vm.display_space.suppress_left_until_release),
+        i64::from(vm.pending_nested_replace.is_some()),
     ]);
     // A btn wait takes the next click instead of running that button's
     // callback, so a wait installed while the scene is otherwise idle must
@@ -2198,6 +2345,9 @@ mod tests {
                 opaque: image.opaque(),
             })
         }
+        fn release_image_resource(&mut self, _client: ClientId, _path: &str) -> CoreResult<()> {
+            Ok(())
+        }
     }
 
     fn vm() -> QlieVm {
@@ -2212,6 +2362,7 @@ mod tests {
             assets,
             parameters: Vec::new(),
             executable: None,
+            loose_overrides: Vec::new(),
         };
         let mut vm = QlieVm::new(ClientId(1), config).unwrap();
         let program = Program::parse_text(script, "").unwrap();
@@ -2341,7 +2492,7 @@ mod tests {
         let id = vm.objects[BAR_ID].properties["bar/fill_id"][0].text();
         vm.objects.get_mut(&id).unwrap().bundle = Some(resources::Bundle {
             id: 0,
-            animation: animation::Animation {
+            animation: Arc::new(animation::Animation {
                 size: [200, 20],
                 depth: 0,
                 motions: vec![animation::Motion {
@@ -2352,8 +2503,9 @@ mod tests {
                 capture_both: false,
                 external: [0.; 32],
                 external_scale: [1.; 32],
+                external_aliases: Vec::new(),
                 memo: String::new(),
-            },
+            }),
             images: Vec::new(),
             sounds: Vec::new(),
         });
@@ -2601,12 +2753,390 @@ mod tests {
         assert!(ui.is_empty());
     }
 
+    #[test]
+    fn ui_dirty_checks_suppress_unchanged_steady_state_batches() {
+        use std::cell::RefCell;
+
+        struct RecordingHost {
+            now: u64,
+            ui_batches: RefCell<Vec<serde_json::Value>>,
+        }
+        impl FileSystem for RecordingHost {
+            fn read(&mut self, _: ClientId, _: &VfsPath) -> CoreResult<Vec<u8>> {
+                Err(Error::NotFound)
+            }
+            fn write_atomic(&mut self, _: ClientId, _: &VfsPath, _: &[u8]) -> CoreResult<()> {
+                Ok(())
+            }
+        }
+        impl HostServices for RecordingHost {
+            fn now_ms(&self) -> u64 {
+                self.now
+            }
+            fn submit(&mut self, _: ClientId, _: &[crysirror_core::state::Command]) -> CoreResult<()> {
+                Ok(())
+            }
+            fn submit_engine(&mut self, _: ClientId, _: u32, data: &[u8]) -> CoreResult<()> {
+                let batch: serde_json::Value =
+                    serde_json::from_slice(data).map_err(|e| Error::Io(e.to_string()))?;
+                if let Some(ui) = batch.get("ui").and_then(|v| v.as_array()) {
+                    if !ui.is_empty() {
+                        self.ui_batches.borrow_mut().extend(ui.iter().cloned());
+                    }
+                }
+                Ok(())
+            }
+            fn query_engine(&mut self, _: ClientId, query: EngineQuery) -> CoreResult<Vec<u8>> {
+                let value = match query {
+                    EngineQuery::UiInteraction(_) => serde_json::Value::Null,
+                    EngineQuery::UiSubtreeEvents(_) => json!([]),
+                    EngineQuery::Layer(_) => json!({"rect":[0.,0.,100.,20.]}),
+                    _ => return Err(Error::Unsupported("test query")),
+                };
+                serde_json::to_vec(&value).map_err(|e| Error::Io(e.to_string()))
+            }
+        }
+
+        let mut vm = vm();
+        vm.objects.insert(
+            "menu_btn".into(),
+            Object {
+                kind: "btn".into(),
+                layer: 50,
+                thread: ThreadKind::Game,
+                created: true,
+                visible: true,
+                hit_bounds: Some([10., 10., 80., 30.]),
+                hit_mask: Some(crysirror_scene::ui::WidgetHitMask {
+                    size: [1, 1],
+                    coverage: Arc::from([255u8]),
+                    threshold: 1,
+                    strict_bounds: false,
+                    source_from_local: None,
+                    regions: Vec::new(),
+                }),
+                gain: 1.,
+                ..Default::default()
+            },
+        );
+        let mut host = RecordingHost {
+            now: 100,
+            ui_batches: RefCell::new(Vec::new()),
+        };
+
+        super::update(&mut vm, &mut host).unwrap();
+        assert!(!host.ui_batches.borrow().is_empty());
+
+        host.ui_batches.borrow_mut().clear();
+        super::update(&mut vm, &mut host).unwrap();
+        assert!(
+            host.ui_batches.borrow().is_empty(),
+            "unchanged steady-state tick emitted redundant UI batches"
+        );
+    }
+
+    #[test]
+    fn shared_hit_mask_plane_cache_reuses_coverage_across_objects() {
+        let baseline = hit_coverage_bytes();
+        let mut vm = vm();
+        let img = UploadedImage {
+            path: VfsPath::new(Mount::Asset, "__image_resource/1-1").unwrap(),
+            size: [4, 4],
+            opaque: false,
+        };
+        vm.published_image_refs
+            .insert(img.path.relative().to_owned(), 2);
+        let plane = crysirror_scene::ui::WidgetHitMask {
+            size: [4, 4],
+            coverage: Arc::from(vec![255u8; 16]),
+            threshold: 1,
+            strict_bounds: false,
+            source_from_local: None,
+            regions: Vec::new(),
+        };
+        reserve_hit_coverage(16).unwrap();
+        vm.hit_mask_plane_cache
+            .insert(img.path.relative().to_owned(), plane);
+        vm.hit_mask_plane_bytes = 16;
+        vm.hit_mask_plane_order
+            .push_back(img.path.relative().to_owned());
+
+        let mut host = Host {
+            image_lookups: 0,
+            now: 100,
+            change: None,
+            ..Default::default()
+        };
+        assert_eq!(hit_coverage_bytes(), baseline + 16);
+        vm.release_published_image(&mut host, img.path.relative())
+            .unwrap();
+        // Second owner still holds a ref: shared coverage stays resident.
+        assert_eq!(hit_coverage_bytes(), baseline + 16);
+
+        vm.release_published_image(&mut host, img.path.relative())
+            .unwrap();
+        // Final owner released: shared coverage is evicted cleanly.
+        assert_eq!(hit_coverage_bytes(), baseline);
+    }
+
+    #[test]
+    fn nested_bundle_out_of_range_motion_falls_back_to_motion_zero() {
+        let mut vm = vm();
+        vm.random = Some(animation_clock::RandomTable::new(1));
+
+        let mut nested_key = [0i32; 115];
+        nested_key[0] = 0;
+        nested_key[1] = 4; // nested bundle selector
+        nested_key[9] = 0;
+        nested_key[97] = 13; // out-of-range motion index for 1-motion child bundle
+        nested_key[36] = 100;
+        nested_key[37] = 100;
+        nested_key[38] = 100;
+        nested_key[49] = 255;
+
+        let mut leaf_key = [0i32; 115];
+        leaf_key[0] = 0;
+        leaf_key[1] = 0;
+        leaf_key[36] = 100;
+        leaf_key[37] = 100;
+        leaf_key[38] = 100;
+        leaf_key[49] = 255;
+
+        let child_one_motion = resources::Bundle {
+            id: 2,
+            animation: Arc::new(animation::Animation {
+                size: [100, 100],
+                depth: 0,
+                motions: vec![animation::Motion {
+                    name: "m0".into(),
+                    duration_ms: 1000,
+                    layers: vec![animation::Track {
+                        name: "leaf".into(),
+                        enabled: true,
+                        channel: 0,
+                        frames: vec![leaf_key],
+                    }],
+                }],
+                capture_both: false,
+                external: [0.; 32],
+                external_scale: [1.; 32],
+                external_aliases: Vec::new(),
+                memo: String::new(),
+            }),
+            images: Vec::new(),
+            sounds: Vec::new(),
+        };
+
+        let child_zero_motions = resources::Bundle {
+            id: 3,
+            animation: Arc::new(animation::Animation {
+                size: [50, 50],
+                depth: 0,
+                motions: Vec::new(),
+                capture_both: false,
+                external: [0.; 32],
+                external_scale: [1.; 32],
+                external_aliases: Vec::new(),
+                memo: String::new(),
+            }),
+            images: Vec::new(),
+            sounds: Vec::new(),
+        };
+
+        let parent_bundle = resources::Bundle {
+            id: 1,
+            animation: Arc::new(animation::Animation {
+                size: [640, 480],
+                depth: 0,
+                motions: vec![animation::Motion {
+                    name: "root".into(),
+                    duration_ms: 1000,
+                    layers: vec![animation::Track {
+                        name: "nested".into(),
+                        enabled: true,
+                        channel: 0,
+                        frames: vec![nested_key],
+                    }],
+                }],
+                capture_both: false,
+                external: [0.; 32],
+                external_scale: [1.; 32],
+                external_aliases: Vec::new(),
+                memo: String::new(),
+            }),
+            images: vec![resources::Member {
+                name: "child".into(),
+                metadata: serde_json::json!({"kind": 0}),
+                bytes: Arc::from([]),
+                slot: 0,
+                nested: Some(Box::new(child_one_motion)),
+                model: None,
+                scene_model: None,
+            }],
+            sounds: Vec::new(),
+        };
+
+        vm.objects.insert(
+            "anim_obj".into(),
+            Object {
+                kind: "img".into(),
+                layer: 30,
+                thread: ThreadKind::Game,
+                created: true,
+                visible: true,
+                gain: 1.,
+                bundle: Some(parent_bundle),
+                ..Default::default()
+            },
+        );
+        vm.objects.insert(
+            "empty_motion_obj".into(),
+            Object {
+                kind: "img".into(),
+                layer: 31,
+                thread: ThreadKind::Game,
+                created: true,
+                visible: true,
+                gain: 1.,
+                bundle: Some(child_zero_motions),
+                ..Default::default()
+            },
+        );
+
+        let mut host = Host {
+            image_lookups: 0,
+            now: 100,
+            change: None,
+            ..Default::default()
+        };
+        super::update(&mut vm, &mut host).unwrap();
+    }
+
+    #[test]
+    fn external_animation_string_uses_root_rep_aliases_and_defaults_to_zero() {
+        let mut vm = vm();
+        vm.random = Some(animation_clock::RandomTable::new(1));
+
+        let mut parent_key = [0i32; 115];
+        parent_key[1] = 4;
+        parent_key[9] = 0;
+        parent_key[36] = 100;
+        parent_key[37] = 100;
+        parent_key[38] = 100;
+        parent_key[49] = 255;
+
+        let mut child_key = [0i32; 115];
+        child_key[1] = 1; // solid/primitive rect node so position is published
+        child_key[33] = 0x10000001; // external[1]
+        child_key[36] = 100;
+        child_key[37] = 100;
+        child_key[38] = 100;
+        child_key[49] = 255;
+
+        let child = resources::Bundle {
+            id: 12,
+            animation: Arc::new(animation::Animation {
+                size: [100, 100],
+                depth: 0,
+                motions: vec![animation::Motion {
+                    name: "m0".into(),
+                    duration_ms: 1000,
+                    layers: vec![animation::Track {
+                        name: "child_track".into(),
+                        enabled: true,
+                        channel: 0,
+                        frames: vec![child_key],
+                    }],
+                }],
+                capture_both: false,
+                external: [0.; 32],
+                external_scale: [1.; 32],
+                external_aliases: Vec::new(),
+                memo: String::new(),
+            }),
+            images: Vec::new(),
+            sounds: Vec::new(),
+        };
+
+        let parent = resources::Bundle {
+            id: 11,
+            animation: Arc::new(animation::Animation {
+                size: [640, 480],
+                depth: 0,
+                motions: vec![animation::Motion {
+                    name: "root".into(),
+                    duration_ms: 1000,
+                    layers: vec![animation::Track {
+                        name: "parent_track".into(),
+                        enabled: true,
+                        channel: 0,
+                        frames: vec![parent_key],
+                    }],
+                }],
+                capture_both: false,
+                external: [0.; 32],
+                external_scale: [1.; 32],
+                external_aliases: vec![
+                    ("def".into(), "0".into()),
+                    ("route_b".into(), "42".into()),
+                ],
+                memo: String::new(),
+            }),
+            images: vec![resources::Member {
+                name: "child".into(),
+                metadata: serde_json::json!({"kind": 0}),
+                bytes: Arc::from([]),
+                slot: 0,
+                nested: Some(Box::new(child)),
+                model: None,
+                scene_model: None,
+            }],
+            sounds: Vec::new(),
+        };
+
+        let mut obj = Object {
+            kind: "img".into(),
+            layer: 40,
+            thread: ThreadKind::Game,
+            created: true,
+            visible: true,
+            gain: 1.,
+            bundle: Some(parent),
+            ..Default::default()
+        };
+        obj.properties
+            .insert("exv/1".into(), vec![Value::Text("route_b".into())]);
+        vm.objects.insert("alias_obj".into(), obj);
+
+        let mut host = Host {
+            image_lookups: 0,
+            now: 100,
+            change: None,
+            ..Default::default()
+        };
+        super::update(&mut vm, &mut host).unwrap();
+        // Child node inherits root `*rep` alias `"route_b" -> 42` without failing.
+        assert_eq!(vm.objects["alias_obj"].published_children[1]["rect"][0], 42.0);
+
+        // Empty and unknown labels fall back cleanly to 0.0 (matching Delphi StrToFloatDef).
+        for raw in ["", "unmapped_label", "$ZZZ", "NaN"] {
+            vm.objects
+                .get_mut("alias_obj")
+                .unwrap()
+                .properties
+                .insert("exv/1".into(), vec![Value::Text(raw.into())]);
+            super::update(&mut vm, &mut host).unwrap();
+            assert_eq!(vm.objects["alias_obj"].published_children[1]["rect"][0], 0.0);
+        }
+    }
+
 }
 
 pub(super) fn update(vm: &mut QlieVm, h: &mut dyn HostServices) -> Result<()> {
     vm.frame_counter = vm.frame_counter.saturating_add(1);
     vm.frame_tick = vm.frame_tick.saturating_add(1);
     let host_now = h.now_ms();
+    vm.update_slot_overrides(h)?;
     let channels: BTreeMap<u32, u32> = vm
         .objects
         .values()
@@ -2678,6 +3208,10 @@ pub(super) fn update(vm: &mut QlieVm, h: &mut dyn HostServices) -> Result<()> {
             .and_then(|v| v.integer().ok())
             .unwrap_or(0xFFFFFFF)
     });
+    let output_masks: [i32; 2] =
+        [ThreadKind::Game, ThreadKind::System].map(|thread| vm.output_mask_for(thread));
+    let ds_pointer = vm.effective_display_space_pointer();
+    let ds_suppress_widgets = vm.display_space.suppress_left_until_release;
     // 6B1E04 updates objects with pri > 0, then 0, then < 0, each in list order.
     let mut order: Vec<(u8, String)> = vm
         .objects
@@ -2693,6 +3227,7 @@ pub(super) fn update(vm: &mut QlieVm, h: &mut dyn HostServices) -> Result<()> {
         })
         .collect();
     order.sort_by_key(|(group, _)| *group);
+    let mut layer_frames: BTreeMap<u32, CachedLayerFrame> = BTreeMap::new();
     for (_, object_id) in &order {
         let o = vm.objects.get_mut(object_id).unwrap();
         if o.thread != vm.host_thread {
@@ -2717,7 +3252,35 @@ pub(super) fn update(vm: &mut QlieVm, h: &mut dyn HostServices) -> Result<()> {
             }
         }
         o.audio_tickets = pending;
-        if !o.created || !o.visible || o.preparing {
+        // Loose images bound by `\l,container,slot0,...` replace animation
+        // slots asynchronously. Keep the object off screen until every slot is
+        // installed; otherwise the first frames show the container defaults
+        // before the state is corrected.
+        let slot_overrides_pending = o
+            .asset
+            .as_deref()
+            .is_some_and(|path| path.to_ascii_lowercase().ends_with(".b"))
+            && o.properties
+                .keys()
+                .any(|key| key.starts_with("load/slot/"));
+        let effective_visible = o.visible
+            && QlieVm::output_mask_allows_with(
+                o,
+                output_masks[usize::from(o.thread == ThreadKind::System)],
+            )
+            && QlieVm::display_space_allows_with(o, ds_pointer);
+        if o.created
+            && QlieVm::has_managed_layer_visibility(o)
+            && o.layer_visible != Some(effective_visible)
+        {
+            commands.push(json!({"op":"set_visible","id":o.layer,"visible":effective_visible}));
+            o.layer_visible = Some(effective_visible);
+        }
+        if !o.created || !effective_visible || o.preparing || slot_overrides_pending {
+            if o.ui_registered && !effective_visible && o.ui_visible != Some(false) {
+                ui.push(json!({"op":"set_visible","id":o.layer,"visible":false}));
+                o.ui_visible = Some(false);
+            }
             continue;
         }
         // Bar parts are drawn by their owner in update_bars from the bar's
@@ -2760,6 +3323,11 @@ pub(super) fn update(vm: &mut QlieVm, h: &mut dyn HostServices) -> Result<()> {
                     if activated {
                         let count = property_int(o, "native/bc", 0).saturating_add(1);
                         o.properties.insert("native/bc".into(), vec![Value::Int(count)]);
+                        // Drain this button's queued subtree activation event now
+                        // that `activation_serial` has routed it, preventing stale
+                        // events from replaying on later `inp\gbc` polls or filling
+                        // the shared UI event ring buffer.
+                        let _ = h.query_engine(vm.client, EngineQuery::UiSubtreeEvents(o.layer))?;
                     }
                     // 6D474C mode 9: a btn wait takes the click (no callback).
                     let button_wait = matches!(vm.wait, Some(Wait::Button { .. }))
@@ -2896,6 +3464,10 @@ pub(super) fn update(vm: &mut QlieVm, h: &mut dyn HostServices) -> Result<()> {
                 next_layer: &mut vm.next_layer,
                 next_image: &mut vm.next_image,
                 commands: &mut commands,
+                layer_frames: &mut layer_frames,
+                hit_mask_planes: &mut vm.hit_mask_plane_cache,
+                hit_mask_plane_bytes: &mut vm.hit_mask_plane_bytes,
+                hit_mask_plane_order: &mut vm.hit_mask_plane_order,
                 active: 0,
                 canvas: vm.config.canvas,
                 random: if paused {
@@ -2920,6 +3492,7 @@ pub(super) fn update(vm: &mut QlieVm, h: &mut dyn HostServices) -> Result<()> {
                 paused,
                 priority,
                 coverage_write:false,
+                root_aliases: &bundle.animation.external_aliases,
             };
             let result = traversal.bundle(&bundle, time, parent, traversal.object.motion, 0);
             let active = traversal.active;
@@ -2963,6 +3536,10 @@ pub(super) fn update(vm: &mut QlieVm, h: &mut dyn HostServices) -> Result<()> {
                     next_layer: &mut vm.next_layer,
                     next_image: &mut vm.next_image,
                     commands: &mut commands,
+                    layer_frames: &mut layer_frames,
+                    hit_mask_planes: &mut vm.hit_mask_plane_cache,
+                    hit_mask_plane_bytes: &mut vm.hit_mask_plane_bytes,
+                    hit_mask_plane_order: &mut vm.hit_mask_plane_order,
                     active: 0,
                     canvas: vm.config.canvas,
                     random: if paused {
@@ -2987,6 +3564,7 @@ pub(super) fn update(vm: &mut QlieVm, h: &mut dyn HostServices) -> Result<()> {
                     paused,
                     priority,
                 coverage_write:false,
+                    root_aliases: &[],
                 };
                 traversal.layer(spec)?;
                 1
@@ -3010,16 +3588,14 @@ pub(super) fn update(vm: &mut QlieVm, h: &mut dyn HostServices) -> Result<()> {
                     o.hit_bounds = Some(bounds);
                     o.hit_mask = Some(mask);
                     if !collision_pending {
-                        let key = serde_json::to_string(&collision_keys)?;
-                        if o.hit_mask_key.as_deref() != Some(key.as_str()) {
-                            o.hit_mask_key = Some(key);
-                            let sources = serde_json::to_string(&collision_sources)?;
-                            let property = if o.hit_mask_plane_key.as_deref() == Some(sources.as_str()) {
+                        if o.hit_mask_key.as_ref() != Some(&collision_keys) {
+                            o.hit_mask_key = Some(collision_keys);
+                            let property = if o.hit_mask_plane_key.as_ref() == Some(&collision_sources) {
                                 "prepared_hit_geometry_changed"
                             } else {
                                 "prepared_hit_mask_changed"
                             };
-                            o.hit_mask_plane_key = Some(sources);
+                            o.hit_mask_plane_key = Some(collision_sources);
                             o.properties.insert(property.into(), vec![Value::Int(1)]);
                         }
                     }
@@ -3068,8 +3644,9 @@ pub(super) fn update(vm: &mut QlieVm, h: &mut dyn HostServices) -> Result<()> {
         }
         if matches!(o.kind.as_str(), "btn" | "sbtn") {
             let Some(rect) = o.hit_bounds else {
-                if o.ui_registered {
+                if o.ui_registered && o.ui_visible != Some(false) {
                     ui.push(json!({"op":"set_visible","id":o.layer,"visible":false}));
+                    o.ui_visible = Some(false);
                 }
                 continue;
             };
@@ -3085,15 +3662,20 @@ pub(super) fn update(vm: &mut QlieVm, h: &mut dyn HostServices) -> Result<()> {
                 .unwrap_or(255);
             let enabled = o.thread == input_thread
                 && !o.locked
+                && !(ds_suppress_widgets && QlieVm::object_display_space_rect(o).is_some())
                 && group & input_masks[usize::from(o.thread == ThreadKind::System)] != 0;
             if o.ui_registered {
-                ui.push(json!({"op":"set_visible","id":o.layer,"visible":o.visible}));
-                ui.push(json!({"op":"set_enabled","id":o.layer,"enabled":enabled}));
+                if o.ui_visible != Some(effective_visible) {
+                    ui.push(json!({"op":"set_visible","id":o.layer,"visible":effective_visible}));
+                }
+                if o.ui_enabled != Some(enabled) {
+                    ui.push(json!({"op":"set_enabled","id":o.layer,"enabled":enabled}));
+                }
                 if o.ui_rect != Some(rect) {
                     ui.push(json!({"op":"set_rect","id":o.layer,"rect":rect}));
                 }
             } else {
-                ui.push(json!({"op":"put","widget":{"id":o.layer,"parent":widget_roots[usize::from(o.thread == ThreadKind::System)],"rect":rect,"hit_mask":o.hit_mask,"z":o.position[2],"kind":"button","visible":o.visible,"enabled":enabled,"interaction_only":true}}));
+                ui.push(json!({"op":"put","widget":{"id":o.layer,"parent":widget_roots[usize::from(o.thread == ThreadKind::System)],"rect":rect,"hit_mask":o.hit_mask,"z":o.position[2],"kind":"button","visible":effective_visible,"enabled":enabled,"interaction_only":true}}));
                 o.ui_registered = true;
             }
             if o.properties.remove("prepared_hit_mask_changed").is_some() {
@@ -3105,6 +3687,8 @@ pub(super) fn update(vm: &mut QlieVm, h: &mut dyn HostServices) -> Result<()> {
                 }
             }
             o.ui_rect = Some(rect);
+            o.ui_visible = Some(effective_visible);
+            o.ui_enabled = Some(enabled);
         }
     }
     if !commands.is_empty() || !ui.is_empty() {
@@ -3346,6 +3930,7 @@ mod hardening_presentation_hit_tests {
 #[cfg(test)]
 mod hardening_animation_tests {
     use super::QlieVm;
+    use std::sync::Arc;
     use crate::adapter::{
         animation::{Animation, Motion, Track, Values},
         animation_clock::{Clock, RandomTable},
@@ -3367,7 +3952,7 @@ mod hardening_animation_tests {
     fn bundle(keys: &[[i32; 115]]) -> Bundle {
         Bundle {
             id: 0,
-            animation: Animation {
+            animation: Arc::new(Animation {
                 size: [1, 1],
                 depth: 1,
                 motions: vec![Motion {
@@ -3383,8 +3968,9 @@ mod hardening_animation_tests {
                 capture_both: false,
                 external: [0.; 32],
                 external_scale: [1.; 32],
+                external_aliases: Vec::new(),
                 memo: String::new(),
-            },
+            }),
             images: Vec::new(),
             sounds: Vec::new(),
         }
@@ -3409,6 +3995,7 @@ mod hardening_animation_tests {
             assets: BTreeMap::new(),
             parameters: Vec::new(),
             executable: None,
+            loose_overrides: Vec::new(),
         };
         let mut vm = QlieVm::new(ClientId(0), config.clone()).unwrap();
         vm.system_input_active = true;
@@ -3474,6 +4061,143 @@ mod hardening_animation_tests {
         );
         assert_eq!(frame.unwrap().tracks, coarse_frame.tracks);
     }
+
+    #[test]
+    fn coarse_step_preserves_backward_loop_before_trailing_empty_keys() {
+        let mut loop_1000 = vec![key(0, 0), key(1000, 1), key(2000, 0), key(3000, 0)];
+        loop_1000[0][1] = 4; // active image key before trailing empty keys
+        let mut loop_990 = vec![key(0, 0), key(490, 0), key(990, 1), key(1990, 0), key(2990, 0)];
+        loop_990[0][1] = 4;
+        loop_990[1][1] = 4;
+        let oneshot = vec![key(0, 8), key(1000, 0), key(2000, 0), key(3000, 0)];
+        let multi = Bundle {
+            id: 1,
+            animation: Arc::new(Animation {
+                size: [160, 90],
+                depth: 0,
+                motions: vec![Motion {
+                    name: "*Enable".into(),
+                    duration_ms: 3000,
+                    layers: vec![
+                        Track { name: "a".into(), enabled: true, channel: 0, frames: loop_1000.clone() },
+                        Track { name: "b".into(), enabled: true, channel: 0, frames: loop_990 },
+                        Track { name: "c".into(), enabled: true, channel: 0, frames: oneshot },
+                    ],
+                }],
+                capture_both: false,
+                external: [0.; 32],
+                external_scale: [1.; 32],
+                external_aliases: Vec::new(),
+                memo: String::new(),
+            }),
+            images: Vec::new(),
+            sounds: Vec::new(),
+        };
+        let (flags, targets) = ([false; 32], BTreeMap::new());
+        let mut fine_rng = RandomTable::new(3);
+        let mut coarse_rng = RandomTable::new(3);
+        let mut fine_clock = Clock::default();
+        let mut coarse_clock = Clock::default();
+        let mut fine_frame = None;
+        for input in 1..=4500 {
+            fine_frame = Some(
+                fine_clock
+                    .advance(&multi, 0, input, &values(input), &flags, &targets, &mut fine_rng, 0)
+                    .unwrap(),
+            );
+        }
+        let coarse_frame = coarse_clock
+            .advance(&multi, 0, 4500, &values(4500), &flags, &targets, &mut coarse_rng, 0)
+            .unwrap();
+        assert_eq!(coarse_frame.tracks[0].0, 500);
+        assert_eq!(coarse_frame.tracks[1].0, 4500 % 990);
+        assert_eq!(coarse_frame.tracks[2].0, 3000);
+        assert_eq!(coarse_frame.tracks, fine_frame.unwrap().tracks);
+
+        // Resuming from mid-cycle after a multi-second gap must also stay inside [0, 1000).
+        let single = bundle(&loop_1000);
+        let mut resumed = Clock::default();
+        let mut rng = RandomTable::new(5);
+        resumed
+            .advance(&single, 0, 400, &values(400), &flags, &targets, &mut rng, 0)
+            .unwrap();
+        let after_gap = resumed
+            .advance(&single, 0, 4900, &values(4900), &flags, &targets, &mut rng, 0)
+            .unwrap();
+        assert_eq!(after_gap.tracks[0].0, 900);
+
+        // Arbitrarily large periodic delta folds in O(1) without losing phase.
+        let mut huge = Clock::default();
+        let huge_t = 10_000_000_250_u64;
+        let huge_frame = huge
+            .advance(&single, 0, huge_t, &values(huge_t), &flags, &targets, &mut rng, 0)
+            .unwrap();
+        assert_eq!(huge_frame.tracks[0].0, 250);
+
+        // Self-jump key remains pinned instead of stepping into the following key.
+        let pinned = bundle(&[key(0, 1), key(1000, 0)]);
+        let mut pin_clock = Clock::default();
+        let pin_frame = pin_clock
+            .advance(&pinned, 0, 50_000, &values(50_000), &flags, &targets, &mut rng, 0)
+            .unwrap();
+        assert_eq!(pin_frame.tracks[0].0, 0);
+
+        // Non-zero fixed delay (event 6: seconds) matches fine stepping across coarse deltas.
+        let mut delay_k0 = key(0, 6);
+        delay_k0[53] = 1; // 1000 ms delay
+        let delayed = bundle(&[delay_k0, key(500, 0), key(1500, 0)]);
+        let mut d_fine = Clock::default();
+        let mut d_coarse = Clock::default();
+        let mut d_fine_frame = None;
+        for input in 1..=1200 {
+            d_fine_frame = Some(
+                d_fine
+                    .advance(&delayed, 0, input, &values(input), &flags, &targets, &mut rng, 0)
+                    .unwrap(),
+            );
+        }
+        let d_coarse_frame = d_coarse
+            .advance(&delayed, 0, 1200, &values(1200), &flags, &targets, &mut rng, 0)
+            .unwrap();
+        assert_eq!(d_coarse_frame.tracks[0].0, 200);
+        assert_eq!(d_coarse_frame.tracks, d_fine_frame.unwrap().tracks);
+
+        // Zero-duration mutual motion switch terminates cleanly.
+        let mut to_m1 = key(0, 5);
+        to_m1[53] = 1;
+        let mut to_m0 = key(0, 5);
+        to_m0[53] = 0;
+        let zero_cycle = Bundle {
+            id: 2,
+            animation: Arc::new(Animation {
+                size: [1, 1],
+                depth: 0,
+                motions: vec![
+                    Motion {
+                        name: "m0".into(),
+                        duration_ms: 0,
+                        layers: vec![Track { name: "t".into(), enabled: true, channel: 0, frames: vec![to_m1] }],
+                    },
+                    Motion {
+                        name: "m1".into(),
+                        duration_ms: 0,
+                        layers: vec![Track { name: "t".into(), enabled: true, channel: 0, frames: vec![to_m0] }],
+                    },
+                ],
+                capture_both: false,
+                external: [0.; 32],
+                external_scale: [1.; 32],
+                external_aliases: Vec::new(),
+                memo: String::new(),
+            }),
+            images: Vec::new(),
+            sounds: Vec::new(),
+        };
+        let mut z_clock = Clock::default();
+        let _ = z_clock
+            .advance(&zero_cycle, 0, 100, &values(100), &flags, &targets, &mut rng, 0)
+            .unwrap();
+    }
 }
 
 #[cfg(test)]
@@ -3501,7 +4225,7 @@ mod frame_dirty_tests {
     pub(super) fn bundle(keys: &[[i32; 115]]) -> Bundle {
         Bundle {
             id: 0,
-            animation: Animation {
+            animation: Arc::new(Animation {
                 size: [1, 1],
                 depth: 1,
                 motions: vec![Motion {
@@ -3517,8 +4241,9 @@ mod frame_dirty_tests {
                 capture_both: false,
                 external: [0.0; 32],
                 external_scale: [1.0; 32],
+                external_aliases: Vec::new(),
                 memo: String::new(),
-            },
+            }),
             images: Vec::new(),
             sounds: Vec::new(),
         }

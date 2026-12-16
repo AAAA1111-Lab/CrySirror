@@ -13,18 +13,15 @@ use crysirror_core::{
     Error,
 };
 use crysirror_tasks::{Cancellation, Task, TaskPool};
-use std::sync::Arc;
+use std::sync::{Arc, atomic::AtomicUsize};
 pub(crate) fn decode(
     input: Box<dyn AudioSource>,
     cancel: &Cancellation,
-    storage: Option<Arc<dyn Send + Sync>>,
+    budget: &Arc<AtomicUsize>,
 ) -> Result<Box<dyn AudioSource>> {
     let replay_gain = input.has_replay_gain();
     let channels = input.channel_count();
-    let mut pcm = decode_pcm(input, cancel, None)?;
-    if let Some(storage) = storage {
-        pcm.retain_storage(storage);
-    }
+    let pcm = decode_pcm(input, cancel, budget)?;
     Ok(Box::new(Resident {
         inner: decoder::open_pcm(pcm),
         replay_gain,
@@ -35,16 +32,17 @@ pub(crate) fn decode(
 fn decode_pcm(
     mut input: Box<dyn AudioSource>,
     cancel: &Cancellation,
-    capacity: Option<usize>,
+    budget: &Arc<AtomicUsize>,
 ) -> Result<PcmAudio> {
     let rate = input.sample_rate();
-    if let Some(frames) = input.frame_count() {
+    let hint = input.frame_count();
+    if let Some(frames) = hint {
         ensure!(frames <= MAX_PCM_FRAMES as u64, "resident PCM frame budget");
     }
+    // A decoder may have no duration, or only an estimate. Reserve before
+    // growing and keep the old lease until the allocation has succeeded.
+    let mut staging = None;
     let mut samples = Vec::new();
-    if let Some(frames) = capacity {
-        samples.try_reserve_exact(frames)?;
-    }
     let mut block = [[0.; 2]; 4096];
     loop {
         cancel.check()?;
@@ -53,18 +51,26 @@ fn decode_pcm(
         if count == 0 {
             break;
         }
-        ensure!(
-            samples
-                .len()
-                .checked_add(count)
-                .is_some_and(|count| count <= MAX_PCM_FRAMES),
-            "resident PCM frame budget"
-        );
-        samples.try_reserve(count)?;
+        let needed = samples.len().checked_add(count)
+            .filter(|n| *n <= MAX_PCM_FRAMES)
+            .context("resident PCM frame budget")?;
+        if needed > samples.capacity() {
+            let first = hint.unwrap_or(block.len() as u64).min(65536) as usize;
+            let capacity = needed.max(first).max(samples.capacity() * 2).min(MAX_PCM_FRAMES);
+            let next = Charge::reserve(budget.clone(), capacity * size_of::<StereoFrame>())?;
+            samples.try_reserve_exact(capacity - samples.len())?;
+            staging = Some(next);
+        }
         samples.extend_from_slice(&block[..count]);
     }
     cancel.check()?;
-    Ok(PcmAudio::new(rate, samples)?)
+    // Vec -> Arc<[StereoFrame]> briefly owns both buffers. Only the
+    // immutable payload remains charged after the last staging copy.
+    let published = Charge::reserve(budget.clone(), samples.len() * size_of::<StereoFrame>())?;
+    let mut pcm = PcmAudio::new(rate, samples)?;
+    drop(staging);
+    pcm.retain_storage(Arc::new(published));
+    Ok(pcm)
 }
 
 struct Preparation {
@@ -125,17 +131,8 @@ impl ChannelAudio {
                 frames > 0 && frames <= MAX_PCM_FRAMES as u64,
                 "resident PCM frame budget"
             );
-            // The frame vector and final shared allocation can coexist.
-            let reserved = frames as usize * 16 + 4 * 1024 * 1024;
-            let charge = Arc::new(Charge::reserve(budget, reserved)?);
-            let mut pcm = decode_pcm(
-                wrap_source(source, Some(frames), 1.)?,
-                &cancel,
-                Some(frames as usize),
-            )?;
-            charge.shrink_to(pcm.byte_len())?;
-            pcm.retain_storage(charge);
-            Ok(pcm)
+            let _workspace = Charge::reserve(budget.clone(), 4 * 1024 * 1024)?;
+            decode_pcm(wrap_source(source, Some(frames), 1.)?, &cancel, &budget)
         })?;
         Ok(Box::new(Preparation {
             client,
@@ -151,6 +148,37 @@ mod tests {
     use crysirror_core::service::{AudioParameters, AudioRequest, MemoryAssetReader};
     use std::sync::atomic::Ordering;
     use std::time::{Duration, Instant};
+
+    struct UnknownLength(usize);
+    impl AudioSource for UnknownLength {
+        fn sample_rate(&self) -> u32 { 48000 }
+        fn frame_count(&self) -> Option<u64> { None }
+        fn seek(&mut self, _: u64) -> Result<()> { anyhow::bail!("forward only") }
+        fn read(&mut self, out: &mut [StereoFrame]) -> Result<usize> {
+            let n = out.len().min(self.0);
+            self.0 -= n;
+            out[..n].fill([0.25, -0.25]);
+            Ok(n)
+        }
+    }
+
+    #[test]
+    fn unknown_length_reserves_growth_and_publication_before_allocation() {
+        use crate::channel_async::CHANNEL_BUDGET;
+        let budget = Arc::new(AtomicUsize::new(0));
+        let decode = |n| decode_pcm(Box::new(UnknownLength(n)), &Cancellation::default(), &budget);
+        let guard = Charge::reserve(budget.clone(), CHANNEL_BUDGET - 4096 * 8 * 3).unwrap();
+        // 4096 old + 8192 new fits. Publishing 8192 staging + 4097
+        // immutable frames exceeds the remaining space by a single frame.
+        assert!(decode(4097).err().unwrap().to_string().contains("reservation exceeded"));
+        assert_eq!(budget.load(Ordering::Acquire), CHANNEL_BUDGET - 4096 * 8 * 3);
+        drop(guard);
+        let pcm = decode(4097).unwrap();
+        assert_eq!(pcm.frames()[4096], [0.25, -0.25]);
+        assert_eq!(budget.load(Ordering::Acquire), 4097 * 8);
+        drop(pcm);
+        assert_eq!(budget.load(Ordering::Acquire), 0);
+    }
 
     #[test]
     fn resident_audio_preparation_shares_pcm_and_retains_its_charge_during_playback() {

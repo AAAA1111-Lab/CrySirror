@@ -21,6 +21,13 @@ use std::{
 #[serde(deny_unknown_fields)]
 pub struct Options {
     pub game: PathBuf,
+    // Only the native host may inject live capabilities.
+    #[serde(skip)]
+    pub provider: Option<Arc<dyn crysirror_network::RemoteStorage>>,
+    #[serde(skip)]
+    pub desktop: Option<Arc<dyn crysirror_core::service::DesktopProvider>>,
+    #[serde(skip)]
+    pub display_backends: Option<wgpu::Backends>,
     pub state_dir: PathBuf,
     #[serde(default)]
     pub font: Option<PathBuf>,
@@ -115,7 +122,13 @@ pub fn probe(game: &std::path::Path) -> Result<Value> {
             json!({"engine":adapter,"title":p.name,"nls_options":crate::nls::options(adapter)}),
         );
     }
-    let plan = crate::detect::detect(game)?;
+    probe_source(crate::source_path::SourcePath::local(game))
+}
+pub fn probe_provider(provider: Arc<dyn crysirror_network::RemoteStorage>) -> Result<Value> {
+    probe_source(crate::source_path::SourcePath::from_provider(provider))
+}
+fn probe_source(source: crate::source_path::SourcePath) -> Result<Value> {
+    let plan = crate::detect::detect_source(&source)?;
     let adapter = plan.project["clients"][0]["adapter"].as_str().unwrap_or("");
     Ok(
         json!({"engine":plan.engine,"title":plan.project["name"],"nls_options":crate::nls::options(adapter)}),
@@ -401,29 +414,42 @@ impl Drop for Session {
 fn prepare(options: &Options, shared: &Shared) -> Result<Core> {
     let cancelled = || shared.state.lock().unwrap().stop;
     anyhow::ensure!(!cancelled(), "native launch cancelled");
-    let game = options.game.canonicalize().context("game source")?;
     std::fs::create_dir_all(&options.state_dir)?;
     let state = options.state_dir.canonicalize()?;
-    let (mut project, root, plan) =
-        if game.is_file() && game.extension().is_some_and(|s| s == "json") {
-            let p = crate::load_project(&game)?;
-            let root = crysirror_runtime::runtime::asset_root(&game, &p)?;
-            (p, root, None)
-        } else {
-            anyhow::ensure!(game.is_dir(), "select a game folder or project JSON");
-            let plan = crate::detect::detect(&game)?;
-            (
-                serde_json::from_value::<Project>(plan.project.clone())?,
-                game,
-                Some(plan),
-            )
-        };
-    anyhow::ensure!(!cancelled(), "native launch cancelled");
-    let mut value = serde_json::to_value(&project)?;
-    crate::nls::apply(&mut value, options.nls.as_deref())?;
-    project = serde_json::from_value(value)?;
-    crate::integrated_roots::bind(&mut project, &root, &state, options.font.as_deref())?;
-    let mut rt = Runtime::with_asset_root(project, &root, &state, crate::adapter_registry()?)?;
+    let (mut rt, plan) = if let Some(provider) = &options.provider {
+        let dir = crate::source_path::SourcePath::from_provider(provider.clone());
+        let plan = crate::detect::detect_source(&dir)?;
+        anyhow::ensure!(!cancelled(), "native launch cancelled");
+        let mut value = plan.project.clone();
+        crate::nls::apply(&mut value, options.nls.as_deref())?;
+        let project = serde_json::from_value(value)?;
+        let rt = crate::provider_runtime(&dir, project, &state, options.font.as_deref())?;
+        (rt, Some(plan))
+    } else {
+        let game = options.game.canonicalize().context("game source")?;
+        let (mut project, root, plan) =
+            if game.is_file() && game.extension().is_some_and(|s| s == "json") {
+                let p = crate::load_project(&game)?;
+                let root = crysirror_runtime::runtime::asset_root(&game, &p)?;
+                (p, root, None)
+            } else {
+                anyhow::ensure!(game.is_dir(), "select a game folder or project JSON");
+                let plan = crate::detect::detect(&game)?;
+                (
+                    serde_json::from_value::<Project>(plan.project.clone())?,
+                    game,
+                    Some(plan),
+                )
+            };
+        anyhow::ensure!(!cancelled(), "native launch cancelled");
+        let mut value = serde_json::to_value(&project)?;
+        crate::nls::apply(&mut value, options.nls.as_deref())?;
+        project = serde_json::from_value(value)?;
+        crate::integrated_roots::bind(&mut project, &root, &state, options.font.as_deref())?;
+        let rt = Runtime::with_asset_root(project, &root, &state, crate::adapter_registry()?)?;
+        (rt, plan)
+    };
+    rt.host.desktop_provider = options.desktop.clone();
     // A configured override installs before any VM starts; a malformed table
     // terminates the session by name instead of silently rendering the source.
     if let Some(path) = &options.translation {
@@ -492,6 +518,33 @@ fn request_gpu(
         }
     }
 }
+/// Pick the surface format the renderer must use.
+///
+/// The renderer writes linear colour and depends on the attachment to encode
+/// it to sRGB. `get_default_config` cannot be trusted for that: GLES lists the
+/// non-sRGB `Rgba8Unorm` first, and a host that follows it presents every frame
+/// about `x^2.2` too dark — on device a QLIE title read a mean of 9/255 where
+/// the windowed host reads 62/255 for the same scene.
+fn surface_format(
+    caps: &wgpu::SurfaceCapabilities,
+    default: wgpu::TextureFormat,
+    current: Option<wgpu::TextureFormat>,
+) -> wgpu::TextureFormat {
+    if let Some(format) = current {
+        if caps.formats.contains(&format) {
+            return format;
+        }
+    }
+    if default.is_srgb() {
+        return default;
+    }
+    caps.formats
+        .iter()
+        .copied()
+        .find(|f| f.is_srgb())
+        .unwrap_or(default)
+}
+
 fn attach_surface(
     instance: &wgpu::Instance,
     factory: SurfaceFactory,
@@ -514,11 +567,21 @@ fn attach_surface(
         .get_default_config(&gpu.adapter, size[0], size[1])
         .context("native surface configuration")?;
     let caps = surface.get_capabilities(&gpu.adapter);
-    if let Some((_, format)) = renderer.as_ref() {
-        if caps.formats.contains(format) {
-            config.format = *format;
-        }
-    }
+    // `get_default_config` takes whichever format the backend lists first.
+    // GLES lists the non-sRGB `Rgba8Unorm` ahead of `Rgba8UnormSrgb`, so an
+    // Android host configured that way stores the shader's linear colour
+    // verbatim and presents every frame about `x^2.2` too dark. The renderer
+    // prefers hardware encoding. On UNORM-only displays the final presentation
+    // pass performs this conversion explicitly.
+    let previous_format = renderer.as_ref().map(|(_, format)| *format);
+    config.format = surface_format(&caps, config.format, previous_format);
+    log::info!(
+        "native surface {}x{} format {:?} (sRGB {})",
+        size[0],
+        size[1],
+        config.format,
+        config.format.is_srgb()
+    );
     if caps.alpha_modes.contains(&wgpu::CompositeAlphaMode::Opaque) {
         config.alpha_mode = wgpu::CompositeAlphaMode::Opaque;
     }
@@ -528,7 +591,7 @@ fn attach_surface(
         .as_ref()
         .is_none_or(|(_, format)| *format != config.format)
     {
-        let mut next = Renderer::new(gpu, config.format);
+        let mut next = Renderer::new_for_surface(gpu, config.format);
         // Embedded sessions target mobile GPUs (Android/iOS) where the shared
         // system memory comfortably holds a larger texture set than the
         // desktop-class 256 MiB default; the Artemis 七人 boot legitimately
@@ -574,8 +637,11 @@ fn run(options: Options, shared: &Shared) -> Result<()> {
     let mut core = prepare(&options, shared)?;
     let mut audio = Audio::new(options.muted);
     let result = (|| {
-        let instance =
-            wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+        let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle_from_env();
+        if let Some(backends) = options.display_backends {
+            descriptor.backends = backends;
+        }
+        let instance = wgpu::Instance::new(descriptor);
         let mut attached: Option<AttachedSurface> = None;
         let mut renderer: Option<(Renderer, wgpu::TextureFormat)> = None;
         let mut pending: Option<crysirror_runtime::frame::PendingFrame> = None;
@@ -920,6 +986,7 @@ fn run(options: Options, shared: &Shared) -> Result<()> {
 #[cfg(test)]
 mod lifecycle_tests {
     use super::*;
+    use crate::app::embedded::surface_format;
     use std::sync::atomic::{AtomicUsize, Ordering};
     struct Lease(Arc<AtomicUsize>);
     impl Drop for Lease {
@@ -1076,6 +1143,55 @@ mod lifecycle_tests {
         assert_eq!(m.surface_in_use, Some(5));
         assert!(m.surface_request.is_none());
         assert_eq!(m.down, 3);
+    }
+    #[test]
+    fn a_gles_style_format_list_still_presents_in_srgb() {
+        // GLES lists the non-sRGB formats first. Following that order is what
+        // dimmed every Android frame; the picker must override it.
+        let caps = wgpu::SurfaceCapabilities {
+            formats: vec![
+                wgpu::TextureFormat::Rgba8Unorm,
+                wgpu::TextureFormat::Bgra8Unorm,
+                wgpu::TextureFormat::Rgba8UnormSrgb,
+                wgpu::TextureFormat::Bgra8UnormSrgb,
+            ],
+            ..Default::default()
+        };
+        assert_eq!(
+            surface_format(&caps, wgpu::TextureFormat::Rgba8Unorm, None),
+            wgpu::TextureFormat::Rgba8UnormSrgb
+        );
+    }
+
+    #[test]
+    fn an_existing_format_wins_when_the_surface_still_offers_it() {
+        let caps = wgpu::SurfaceCapabilities {
+            formats: vec![
+                wgpu::TextureFormat::Rgba8Unorm,
+                wgpu::TextureFormat::Bgra8UnormSrgb,
+            ],
+            ..Default::default()
+        };
+        assert_eq!(
+            surface_format(
+                &caps,
+                wgpu::TextureFormat::Rgba8Unorm,
+                Some(wgpu::TextureFormat::Bgra8UnormSrgb)
+            ),
+            wgpu::TextureFormat::Bgra8UnormSrgb
+        );
+    }
+
+    #[test]
+    fn a_surface_without_srgb_keeps_its_default() {
+        let caps = wgpu::SurfaceCapabilities {
+            formats: vec![wgpu::TextureFormat::Rgba8Unorm],
+            ..Default::default()
+        };
+        assert_eq!(
+            surface_format(&caps, wgpu::TextureFormat::Rgba8Unorm, None),
+            wgpu::TextureFormat::Rgba8Unorm
+        );
     }
 }
 

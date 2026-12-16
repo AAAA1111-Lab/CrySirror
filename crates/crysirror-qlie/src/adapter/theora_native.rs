@@ -28,8 +28,22 @@ impl QlieVm {
         match op {
             "ss" | "pp" | "ost" => {
                 let count = match op { "ss" => 2, _ => 3 };
-                ensure!(a.len() == count, "QLIE movie setting ABI");
-                let mut values = a.to_vec();
+                ensure!(
+                    if op == "ost" { (1..=3).contains(&a.len()) } else { a.len() == count },
+                    "QLIE movie setting ABI"
+                );
+                let mut values = if op == "ost" {
+                    (0..3)
+                        .map(|i| {
+                            a.get(i)
+                                .map(Value::integer)
+                                .transpose()
+                                .map(|v| Value::Int(v.unwrap_or(0)))
+                        })
+                        .collect::<Result<Vec<_>>>()?
+                } else {
+                    a.to_vec()
+                };
                 if op == "ost" {
                     values[0] = Value::Int(i32::from(a[0].integer()? == 1));
                 }
@@ -76,5 +90,69 @@ impl QlieVm {
             _ => return Ok(false),
         }
         Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crysirror_core::{
+        path::VfsPath,
+        service::{FileSystem, HostServices},
+        state::Command,
+        Error,
+    };
+
+    struct Host;
+    impl FileSystem for Host {
+        fn read(&mut self, _: ClientId, _: &VfsPath) -> crysirror_core::Result<Vec<u8>> {
+            Err(Error::NotFound)
+        }
+        fn write_atomic(&mut self, _: ClientId, _: &VfsPath, _: &[u8]) -> crysirror_core::Result<()> {
+            Ok(())
+        }
+    }
+    impl HostServices for Host {
+        fn now_ms(&self) -> u64 {
+            0
+        }
+        fn submit(&mut self, _: ClientId, _: &[Command]) -> crysirror_core::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn sound_timeline_accepts_an_omitted_tail() {
+        let program = Arc::new(crate::program::Program::parse("startup.s", b"@@top\n").unwrap());
+        let mut machine = Machine::new(
+            BTreeMap::from([("startup.s".into(), program)]),
+            "startup.s",
+        )
+        .unwrap();
+        let config = Config {
+            script: "startup.s".into(),
+            canvas: [800, 600],
+            assets: BTreeMap::new(),
+            parameters: Vec::new(),
+            executable: None,
+            loose_overrides: Vec::new(),
+        };
+        let mut vm = QlieVm::new(ClientId(1), config).unwrap();
+        vm.objects.insert(
+            "movie".into(),
+            Object {
+                kind: "theora".into(),
+                ..Default::default()
+            },
+        );
+        let mut host = Host;
+        assert!(
+            vm.theora_native_method(&mut host, &mut machine, "movie", "ost", &[Value::Int(1)])
+                .unwrap()
+        );
+        assert_eq!(
+            vm.objects["movie"].properties.get("movie/ost"),
+            Some(&vec![Value::Int(1), Value::Int(0), Value::Int(0)])
+        );
     }
 }

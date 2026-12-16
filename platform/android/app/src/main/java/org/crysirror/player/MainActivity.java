@@ -300,13 +300,13 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
             getPreferences(0).getBoolean("library.reduceMotion",false),importing);
         status=home.status;
         setContentView(home);
-        if(importing) status.setText("Importing game files…");
+        if(importing) status.setText("Opening game folder…");
         else if(game!=null) probe(game,false);
     }
     void openGameFolder() {
         if(importing || playing) return;
         startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
-            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION),1);
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION),1);
     }
     String libraryTitle(String path) {
         String label=getPreferences(0).getString("label:"+path,"");
@@ -646,7 +646,7 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
     @Override protected void onActivityResult(int request,int result,Intent data) {
         super.onActivityResult(request,result,data);
         if(request!=1 || result!=RESULT_OK || data==null || data.getData()==null)return;
-        Uri tree=data.getData();importing=true;++probeGeneration;home.ready(false);home.add.setEnabled(false);status.setText("Importing game files…");
+        Uri tree=data.getData();importing=true;++probeGeneration;home.ready(false);home.add.setEnabled(false);status.setText("Opening game folder…");
         File destination=new File(getFilesDir(),"importing/"+UUID.randomUUID());
         io.execute(()-> {
             try {
@@ -654,9 +654,40 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
                 if(existing!=null && new File(existing).isDirectory() && new File(getFilesDir(),"games").equals(new File(existing).getParentFile())) {
                     main.post(()->acceptFolder(tree,existing));return;
                 }
-                String direct=directPath(tree);
-                if(direct!=null && !parse(Native.probe(direct)).has("error")) {
+                // With scoped storage the directory can look readable while
+                // non-media files (including the archive) are filtered out.
+                boolean scoped = android.os.Build.VERSION.SDK_INT >= 30
+                    && !android.os.Environment.isExternalStorageManager();
+                String direct = scoped ? null : directPath(tree);
+                if(direct!=null) {
+                    // A readable game that fails detection will fail again after a full copy.
+                    JSONObject probeResult=parse(Native.probe(direct));
+                    if(probeResult.has("error")) throw new IOException(probeResult.optString("error","Game probe failed"));
                     main.post(()->acceptFolder(tree,direct));return;
+                }
+                // A durable tree grant can be reopened after process death. Transient
+                // grants still need the app-owned import for future sessions.
+                boolean persist = (data.getFlags() & Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION) != 0;
+                if (persist) {
+                    try {
+                        getContentResolver().takePersistableUriPermission(tree, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                    } catch (SecurityException unavailable) {
+                        persist = false;
+                    }
+                }
+                if (persist) {
+                    String uri = tree.toString();
+                    JSONObject resultInfo = parse(Native.probe(uri));
+                    if (resultInfo.has("error")) {
+                        if (existing == null) {
+                            try {
+                                getContentResolver().releasePersistableUriPermission(tree, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                            } catch (SecurityException ignored) { }
+                        }
+                        throw new IOException(resultInfo.optString("error"));
+                    }
+                    main.post(() -> acceptFolder(tree, uri));
+                    return;
                 }
                 importFiles=0;importBytes=0;
                 importTree(tree,DocumentsContract.getTreeDocumentId(tree),destination,0);
@@ -708,6 +739,7 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
         return paths;
     }
     File stateDirectory(String path) {
+        if (path.startsWith("content://")) path = getPreferences(0).getString("save-source:" + path, path);
         File folder=new File(path);
         // Imported games retain the UUID used by the original host.
         String id=new File(getFilesDir(),"games").equals(folder.getParentFile())
@@ -717,8 +749,14 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
     }
     void acceptFolder(Uri tree,String path) {
         java.util.Set<String> paths=new java.util.HashSet<>(getPreferences(0).getStringSet("library",java.util.Collections.emptySet()));
+        String previous = getPreferences(0).getString("tree:" + tree, null);
+        android.content.SharedPreferences.Editor edit = getPreferences(0).edit();
+        if (path.startsWith("content://") && previous != null && new File(previous).isAbsolute()) {
+            edit.putString("save-source:" + path, previous);
+            paths.remove(previous);
+        }
         paths.add(path);
-        getPreferences(0).edit().putStringSet("library",paths).putString("tree:"+tree,path)
+        edit.putStringSet("library",paths).putString("tree:"+tree,path)
             .putString("game",path).putString("label:"+path,importedFolderName(tree)).apply();
         game=path; importing=false;
         if(!isFinishing() && !isDestroyed()) library();

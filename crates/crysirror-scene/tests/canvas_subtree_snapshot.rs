@@ -333,16 +333,19 @@ fn clipped_replace_copies_transparency_instead_of_blending_over_old_pixels() {
 }
 
 #[test]
-fn unsupported_blend_group_opacity_and_active_composite_fail_explicitly() {
-    for mode in [0, 1, 2] {
+fn capture_preserves_add_and_isolates_opacity_but_rejects_external_crossfade() {
+    for mode in [0, 1, 2, 3] {
         let mut root = solid(100, None, [0., 0., 16., 16.], [255; 4], 0);
         let mut parent = solid(101, Some(100), [0., 0., 8., 8.], [255; 4], 1);
         let child = solid(102, Some(101), [0., 0., 4., 4.], [255; 4], 2);
         if mode == 0 {
             root.blend = Blend::Add;
         }
-        if mode == 1 {
+        if mode == 1 || mode == 3 {
             parent.opacity = 128;
+        }
+        if mode == 3 {
+            parent.clip = Some([0., 0., 8., 8.]);
         }
         let sibling = solid(200, None, [0., 0., 16., 16.], [255; 4], 0);
         let mut layers = LayerSystem::default();
@@ -364,7 +367,28 @@ fn unsupported_blend_group_opacity_and_active_composite_fail_explicitly() {
                 .unwrap();
         }
         let mut c = destination(&mut layers);
-        assert!(c.apply_batch(CLIENT, &[copy(100)], &mut layers).is_err());
+        let result = c.apply_batch(CLIENT, &[copy(100)], &mut layers);
+        if mode == 1 {
+            assert!(result.unwrap_err().to_string().contains("requires bounded local clip"));
+            continue;
+        }
+        if mode == 2 {
+            assert!(result.unwrap_err().to_string().contains("active composite"));
+            continue;
+        }
+        result.unwrap();
+        let snapshot = snapshot_primitive(&layers);
+        let Paint::Snapshot { layers: frozen, .. } = &snapshot.paint else { unreachable!() };
+        if mode == 0 {
+            assert!(frozen.iter().any(|l| l.id == 100 && l.blend == Blend::Add));
+        } else {
+            let group = frozen.iter().find(|l| l.id == 101).unwrap();
+            assert_eq!(group.opacity, 128);
+            let Paint::Snapshot { layers: isolated, .. } = &group.paint else {
+                panic!("expected group opacity to be applied once");
+            };
+            assert!(isolated.iter().any(|l| l.id == 102 && l.opacity == 255));
+        }
     }
 }
 
@@ -539,4 +563,93 @@ fn capture_requires_a_completed_owner_frame_and_refuses_live_surface_dependencie
     layers.set_dynamic_puppet(1,101,std::sync::Arc::new(crysirror_puppet::PuppetFrame{size:[4.,4.],textures:vec!["__surface/42".into()],..Default::default()})).unwrap();
     assert!(canvases.apply_batch(CLIENT,&[copy(100)],&mut layers).unwrap_err().to_string().contains("live surface"));
     assert_eq!(serde_json::to_value(&canvases).unwrap(),before);
+}
+
+#[test]
+fn present_target_of_tie_order_subtree_can_be_recaptured_within_nesting_budget() {
+    let rect = [0., 0., 16., 16.];
+    let mut root = solid(100, None, rect, [0; 4], 0);
+    root.tie_order = Some(100);
+    let mut group = solid(101, Some(100), rect, [0; 4], 10);
+    group.opacity = 128;
+    group.clip = Some(rect);
+    group.tie_order = Some(101);
+    let mut leaf_a = solid(102, Some(101), rect, [10, 20, 30, 255], 11);
+    leaf_a.tie_order = Some(102);
+    let mut leaf_b = solid(103, Some(101), rect, [40, 50, 60, 255], 12);
+    leaf_b.tie_order = Some(103);
+    leaf_b.blend = Blend::StoredByte {
+        mode: crysirror_image::rgb_lut::ConstantByteBlend::Scalar256,
+        force_source_opaque: false,
+        force_output_opaque: false,
+    };
+    let mut layers = LayerSystem::default();
+    layers
+        .install(CLIENT, &[root, group, leaf_a, leaf_b])
+        .unwrap();
+
+    let mut canvases = CanvasSystem::default();
+    canvases
+        .apply_batch(
+            CLIENT,
+            &[
+                C::Create {
+                    id: 1,
+                    width: 16,
+                    height: 16,
+                },
+                C::Clear {
+                    id: 1,
+                    color: [0, 0, 0, 255],
+                },
+                C::CopySubtree {
+                    source: 100,
+                    destination: 1,
+                    rect,
+                    position: [0., 0.],
+                    clip: None,
+                },
+                C::PresentTarget {
+                    id: 1,
+                    layer: 200,
+                    order: 60000,
+                    parent: Some(100),
+                    position: [0., 0.],
+                },
+            ],
+            &mut layers,
+        )
+        .unwrap();
+
+    canvases
+        .apply_batch(
+            CLIENT,
+            &[
+                C::Create {
+                    id: 2,
+                    width: 16,
+                    height: 16,
+                },
+                C::Clear {
+                    id: 2,
+                    color: [0, 0, 0, 255],
+                },
+                C::CopySubtree {
+                    source: 100,
+                    destination: 2,
+                    rect,
+                    position: [0., 0.],
+                    clip: None,
+                },
+            ],
+            &mut layers,
+        )
+        .unwrap();
+
+    let req = canvases.capture_request(CLIENT, 2).unwrap();
+    let paint = Paint::Snapshot {
+        size: req.size,
+        layers: req.layers,
+    };
+    paint.validate().unwrap();
 }

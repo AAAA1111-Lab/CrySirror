@@ -43,34 +43,45 @@ impl QlieVm {
         }
         let owner = (m.frame.path.clone(), m.frame.pc, op.to_owned());
         if self.sdat_io.is_none() {
-            let path = VfsPath::new(Mount::Save, &crate::program::canonical(&name.replace('\\', "/"))?)?;
+            let name = crate::program::canonical(&name.replace('\\', "/"))?;
+            let path = VfsPath::new(Mount::Save, if name.eq_ignore_ascii_case(system_data::FILE) {
+                system_data::FILE
+            } else { &name })?;
             let storage = h.storage(self.client)?;
+            let key = self.save_key();
             let task = match op {
                 "s" => {
                     let bytes = self.system_data_bytes(m)?;
                     self.pool.spawn(move |cancel| {
                         cancel.check()?;
+                        system_data::check_destination(storage.as_ref(), &path)?;
                         storage.write_atomic(&path, &bytes)?;
                         Ok(SdatIo::Wrote)
                     })?
                 }
                 "l" => self.pool.spawn(move |cancel| {
                     cancel.check()?;
-                    let found = storage
-                        .metadata(path.mount(), path.relative())?
-                        .is_some_and(|i| !i.is_directory);
-                    Ok(SdatIo::Read(if found { Some(storage.read(&path)?) } else { None }))
+                    let bytes = if path.relative() == system_data::FILE {
+                        system_data::read(storage, &cancel, key)?
+                    } else {
+                        system_data::read_file(storage, path.relative(), &cancel)?
+                    };
+                    Ok(SdatIo::Read(bytes))
                 })?,
                 "d" => self.pool.spawn(move |cancel| {
                     cancel.check()?;
                     let found = storage.metadata(path.mount(), path.relative())?.is_some();
                     if found {
+                        system_data::check_destination(storage.as_ref(), &path)?;
                         storage.remove(&path)?;
                     }
                     Ok(SdatIo::Removed(found))
                 })?,
                 _ => self.pool.spawn(move |cancel| {
                     cancel.check()?;
+                    if path.relative() == system_data::FILE {
+                        return Ok(SdatIo::Exists(system_data::exists(storage.as_ref())?));
+                    }
                     Ok(SdatIo::Exists(
                         storage
                             .metadata(path.mount(), path.relative())?

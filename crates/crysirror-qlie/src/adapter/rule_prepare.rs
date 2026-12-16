@@ -24,6 +24,18 @@ pub(super) enum RuleState {
     Ready(String),
     Unavailable,
 }
+impl RulePreparation {
+    pub(super) fn is_pending(&self) -> bool {
+        self.job.is_some()
+    }
+    pub(super) fn release(&mut self, h: &mut dyn HostServices, client: ClientId) -> Result<()> {
+        self.job = None;
+        if let Some((_, image)) = self.ready.take() {
+            h.release_image_resource(client, image.path.relative())?;
+        }
+        Ok(())
+    }
+}
 impl QlieVm {
     fn rule_pose(&self, eff: &str) -> Result<[i32; 5]> {
         let mut pose = [0, 0, 100, 100, 0];

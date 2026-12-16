@@ -99,9 +99,9 @@ impl QlieVm {
             "fm" => {
                 self.submit(h, json!({"ui":[{"op":"set_window_minimized","minimized":true}]}))?;
             }
-            // 70527C empties the two resource caches (4EF768 sets their
-            // capacity to 0 and back); engine-owned caches have no VM state.
-            "cr" => {}
+            // 70527C empties resource caches (4EF768 sets capacity to zero
+            // and back). Live visual objects retain their own publications.
+            "cr" => self.clear_visual_caches(h)?,
             // ref (6B9BB4 + 567124) forces a screen redraw; the engine
             // presents every frame.
             "ref" => {}
@@ -135,14 +135,17 @@ impl QlieVm {
                 m.result(0, Value::Int(blt));
             }
             "run" => {
-                ensure!(a.len() == 1, "QLIE run speed ABI");
+                ensure!(a.len() <= 1, "QLIE run speed ABI");
                 let v = n(0)?;
                 set(self, "run", vec![Value::Int(if v < 1 { 0x10000 } else { v })]);
             }
             "?run" => m.result(0, Value::Int(self.sys_int(id, "run", 0x10000))),
             "out" => {
                 let v = if a.is_empty() { 0xFFFFFF } else { n(0)? };
+                let thread = self.objects[id].thread;
+                let previous_mask = self.output_mask_for(thread);
                 set(self, "out", vec![Value::Int(v)]);
+                self.sync_thread_output_visibility(h, thread, previous_mask)?;
             }
             "?out" => m.result(0, Value::Int(self.sys_int(id, "out", 0xFFFFFFF))),
             "?tz" => {
@@ -203,13 +206,28 @@ impl QlieVm {
                     m.result_text(0, label);
                 }
             }
-            // srr executes "\ret,<sr label>" (6E6704) on this thread.
-            "srr" => {
-                let label = self.sys_text(id, "sr");
-                ensure!(
-                    m.return_named((!label.is_empty()).then_some(label.as_str()))?,
-                    "QLIE srr outside subroutine"
-                );
+            // srr executes "\ret,<sr label>" (6E6704) on this thread; rsr is
+            // the early scene-return sibling (deferring cross-thread when \srct,1).
+            "srr" | "rsr" => {
+                let explicit = a.first().map(Value::text).unwrap_or_default();
+                let label = if !explicit.is_empty() {
+                    explicit
+                } else {
+                    self.sys_text(id, "sr")
+                };
+                if self.objects[id].thread != m.thread_kind() {
+                    set(self, "pending/rsr", vec![Value::Text(label)]);
+                } else if op == "srr" {
+                    ensure!(
+                        m.return_named((!label.is_empty()).then_some(label.as_str()))?,
+                        "QLIE srr outside subroutine"
+                    );
+                } else {
+                    let target = (!label.is_empty()).then_some(label.as_str());
+                    if !matches!(m.return_named(target), Ok(true)) && !label.is_empty() {
+                        m.jump(&label, None, None, false)?;
+                    }
+                }
             }
             // hdr/?hdr: the master output level limiter (5BFBE8 on the
             // mixer's +28 stage): min/max level, attack and release rates and
@@ -270,5 +288,69 @@ impl QlieVm {
             .filter_map(|line| line.split_once('='))
             .find(|(k, _)| k.trim().eq_ignore_ascii_case(key))
             .map(|(_, v)| v.trim().to_owned())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crysirror_core::{
+        path::VfsPath,
+        service::{FileSystem, HostServices},
+        state::Command,
+        Error,
+    };
+
+    struct Host;
+    impl FileSystem for Host {
+        fn read(&mut self, _: ClientId, _: &VfsPath) -> crysirror_core::Result<Vec<u8>> {
+            Err(Error::NotFound)
+        }
+        fn write_atomic(&mut self, _: ClientId, _: &VfsPath, _: &[u8]) -> crysirror_core::Result<()> {
+            Ok(())
+        }
+    }
+    impl HostServices for Host {
+        fn now_ms(&self) -> u64 {
+            0
+        }
+        fn submit(&mut self, _: ClientId, _: &[Command]) -> crysirror_core::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn run_speed_accepts_an_omitted_value() {
+        let program = Arc::new(crate::program::Program::parse("startup.s", b"@@top\n").unwrap());
+        let mut machine = Machine::new(
+            BTreeMap::from([("startup.s".into(), program)]),
+            "startup.s",
+        )
+        .unwrap();
+        let config = Config {
+            script: "startup.s".into(),
+            canvas: [800, 600],
+            assets: BTreeMap::new(),
+            parameters: Vec::new(),
+            executable: None,
+            loose_overrides: Vec::new(),
+        };
+        let mut vm = QlieVm::new(ClientId(1), config).unwrap();
+        vm.objects.insert(
+            "sys".into(),
+            Object {
+                kind: "sys".into(),
+                ..Default::default()
+            },
+        );
+        let mut host = Host;
+        assert!(
+            vm.sys_native_method(&mut host, &mut machine, "sys", "run", &[])
+                .unwrap()
+        );
+        assert_eq!(
+            vm.objects["sys"].properties.get("run"),
+            Some(&vec![Value::Int(0x10000)])
+        );
     }
 }

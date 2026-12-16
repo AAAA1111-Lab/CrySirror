@@ -25,3 +25,14 @@ fn fs_decode(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let c = textureLoad(src, vec2<i32>(pos.xy), 0);
     return vec4<f32>(to_linear(c.rgb), c.a);
 }
+
+// Only for a display surface without sRGB attachment conversion. Intermediate
+// render targets still carry linear values, including premultiplied blends.
+@fragment
+fn fs_encode(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    let c = textureLoad(src, vec2<i32>(pos.xy), 0);
+    let x = clamp(c.rgb, vec3<f32>(0.0), vec3<f32>(1.0));
+    let encoded = select(1.055 * pow(x, vec3<f32>(1.0 / 2.4)) - 0.055,
+                         12.92 * x, x <= vec3<f32>(0.0031308));
+    return vec4<f32>(encoded, c.a);
+}

@@ -152,6 +152,25 @@ fn layer_state(h: &mut dyn HostServices, client: ClientId, id: u32) -> Result<Op
     out.insert("order".into(), spec["order"].clone());
     Ok(Some(serde_json::Value::Object(out)))
 }
+/// Earlier builds emitted `set_clip` for `\ds`, persisting the pointer-gate
+/// rectangle inside saved `layer.clip`. Clear that legacy clip on restore so
+/// restored `\ds` objects are not clipped by their display-space rectangle.
+pub(super) fn strip_legacy_ds_clip(o: &Object, state: &mut serde_json::Value) {
+    let Some(ds) = QlieVm::object_display_space_rect(o) else {
+        return;
+    };
+    let matches_ds = state
+        .get("clip")
+        .and_then(|v| v.as_array())
+        .is_some_and(|arr| {
+            arr.len() == 4 && (0..4).all(|i| arr[i].as_f64() == Some(f64::from(ds[i])))
+        });
+    if matches_ds {
+        if let Some(map) = state.as_object_mut() {
+            map.insert("clip".into(), serde_json::Value::Null);
+        }
+    }
+}
 fn apply_layer_state(id: u32, state: &serde_json::Value, commands: &mut Vec<serde_json::Value>) {
     for (field, op) in LAYER_FIELDS {
         let value = &state[*field];
@@ -421,6 +440,7 @@ pub(super) fn parse_save_body(bytes: &[u8], key: u32) -> Result<Option<ParsedSav
     Ok(Some(ParsedSave { state }))
 }
 /// Objects whose resources and engine layers are being rebuilt after load.
+#[derive(Default)]
 pub(super) struct Rebuild {
     pending: std::collections::VecDeque<(String, Phase)>,
     /// Fields that load_image's native reset discards, reinstated after it.
@@ -505,8 +525,22 @@ impl LoadCover {
     fn remove(&mut self, vm: &mut QlieVm, h: &mut dyn HostServices) -> Result<()> {
         let mut failure = None;
         if let Some(layer) = self.layer.take() {
-            if let Err(error) = vm.submit(h, json!({"layers":[{"op":"remove","id":layer}]})) {
-                failure = Some(error);
+            // A rollback may already have torn the whole scene down, taking
+            // the cover layer with it. Removing a layer that no longer exists
+            // is a completed cleanup, not a failed load.
+            let present = match h.query_engine(
+                vm.client,
+                crysirror_core::service::EngineQuery::Layer(layer),
+            ) {
+                Ok(bytes) => serde_json::from_slice::<serde_json::Value>(&bytes)
+                    .ok()
+                    .is_none_or(|spec| !spec.is_null()),
+                Err(_) => true,
+            };
+            if present {
+                if let Err(error) = vm.submit(h, json!({"layers":[{"op":"remove","id":layer}]})) {
+                    failure = Some(error);
+                }
             }
         }
         if let Err(error) =
@@ -756,8 +790,7 @@ impl QlieVm {
                 let layer: crysirror_scene::layer::LayerSpec = serde_json::from_slice(
                     &h.query_engine(self.client, crysirror_core::service::EngineQuery::Layer(message.layer))?,
                 )?;
-                let visible = layer.paint.glyph_reveal_status().map_or(usize::MAX, |s| s.visible);
-                message.prepare_save(visible);
+                message.resume_at(&layer.paint, usize::MAX);
             }
             let mut generator = o.generator.clone();
             if let Some(group) = &mut generator {
@@ -1034,6 +1067,7 @@ impl QlieVm {
                 }
             };
         }
+        self.reset_display_space_state();
 
         // Retire the current game instance's objects and their device state.
         let current = self
@@ -1146,6 +1180,9 @@ impl QlieVm {
                 saved.offset,
                 game_now,
             );
+            if saved.kind == "sbtn" {
+                saved.properties.remove("input/pending_click");
+            }
             let o = Object {
                 thread: ThreadKind::Game,
                 kind: saved.kind,
@@ -1236,6 +1273,26 @@ impl QlieVm {
             .checked_add(1)
             .context("QLIE layer identity exhausted")?;
         Ok(layer)
+    }
+    /// Cancel an unfinished save rebuild and clear any pending preparation flags.
+    pub(super) fn cancel_rebuild(&mut self, h: &mut dyn HostServices) {
+        if let Some(mut rebuild) = self.rebuild.take() {
+            for (id, _) in rebuild.pending {
+                if let Some(o) = self.objects.get_mut(&id) {
+                    o.preparing = false;
+                }
+            }
+            self.load = None;
+            self.image_job = None;
+            self.image_batch.clear();
+            self.image_batch_cursor = 0;
+            self.image_batch_owner = None;
+            self.image_batch_started = None;
+            let _ = self.cancel_pending_nested_replace(h);
+            let _ = self.cancel_thread_image(h);
+            self.release_audio_seek(h);
+            self.release_cover(h, rebuild.cover.take());
+        }
     }
     /// Rebuild restored objects through the same resumable resource paths
     /// their native methods use. Done once every object is presented; Failed
@@ -1362,7 +1419,11 @@ impl QlieVm {
                     .context("QLIE image ID exhausted")?;
                 let layer = self.allocate_layer()?;
                 let [w, height] = self.config.canvas;
-                let root = self.root_layer_for(ThreadKind::System);
+                let root = if self.host_thread == ThreadKind::System && self.system_root {
+                    self.root_layer_for(ThreadKind::System)
+                } else {
+                    self.root_layer_for(ThreadKind::Game)
+                };
                 self.submit(h, json!({"layers":[{"op":"put","layer":{"id":layer,"parent":root,"rect":[0,0,w,height],"order":COVER_ORDER,"paint":{"kind":"image","asset":uploaded.path.relative()}}}]}))?;
                 cover.layer = Some(layer);
                 *slot = Some(cover);
@@ -1542,6 +1603,15 @@ impl QlieVm {
                     if self.objects[id].properties.contains_key(&done) {
                         continue;
                     }
+                    if self.objects[id].bundle.is_none()
+                        && (super::visual::is_movie_path(&path)
+                            || super::visual::is_bundle_path(&path))
+                    {
+                        let o = self.objects.get_mut(id).unwrap();
+                        o.properties.remove(&format!("save/replace/{slot}"));
+                        o.properties.insert(done, vec![Value::Int(1)]);
+                        continue;
+                    }
                     if !self.replace_image(h, id, slot, &path)? {
                         return Ok(None);
                     }
@@ -1607,12 +1677,13 @@ impl QlieVm {
                     }
                 }
                 if created {
-                    if let Some(state) = self
+                    if let Some(mut state) = self
                         .rebuild
                         .as_mut()
                         .and_then(|r| r.layers.remove(id))
                         .and_then(|(layer, _)| layer)
                     {
+                        strip_legacy_ds_clip(&self.objects[id], &mut state);
                         let mut commands = Vec::new();
                         apply_layer_state(self.objects[id].layer, &state, &mut commands);
                         self.submit(h, json!({"layers":commands}))?;
@@ -1631,14 +1702,25 @@ impl QlieVm {
                     .and_then(|v| v.integer().ok())
                     .unwrap_or(-1);
                 if !o.properties.contains_key("save/sound_started") {
-                    if !self.play_sound(h, id, loops)? {
+                    if o.asset.is_none() {
+                        // A sound object created but never loaded in the saved
+                        // session has no source to re-arm; native restores it
+                        // silently instead of ending the session.
+                        log::warn!("QLIE restored sound {id} without a loaded asset; skipping re-arm");
+                        self.objects
+                            .get_mut(id)
+                            .unwrap()
+                            .properties
+                            .insert("save/sound_started".into(), vec![Value::Int(1)]);
+                    } else if !self.play_sound(h, id, loops)? {
                         return Ok(None);
+                    } else {
+                        self.objects
+                            .get_mut(id)
+                            .unwrap()
+                            .properties
+                            .insert("save/sound_started".into(), vec![Value::Int(1)]);
                     }
-                    self.objects
-                        .get_mut(id)
-                        .unwrap()
-                        .properties
-                        .insert("save/sound_started".into(), vec![Value::Int(1)]);
                 }
                 let o = &self.objects[id];
                 let position = o
@@ -1751,7 +1833,8 @@ impl QlieVm {
                     .unwrap_or_default();
                 let layer = self.objects[id].layer;
                 let priority = self.objects[id].position[2];
-                let visible = self.objects[id].created && self.objects[id].visible;
+                let visible =
+                    self.objects[id].created && self.is_object_visible(&self.objects[id]);
                 let [w, height] = self.config.canvas;
                 let root = self.root_layer_for(ThreadKind::Game);
                 let mut commands = Vec::new();
@@ -1876,7 +1959,9 @@ impl QlieVm {
             commands.push(json!({"op":"put","layer":{"id":layer+0x20000000,"parent":root,"rect":[0,0,w,height],"order":overlay["order"],"opacity":overlay["opacity"],"blend":overlay["blend"],"paint":{"kind":"solid","color":[255,255,255,255]},"filter":overlay["filter"]}}));
         }
         self.submit(h, json!({"layers":commands}))?;
-        self.objects.get_mut(id).unwrap().created = true;
+        let o = self.objects.get_mut(id).unwrap();
+        o.created = true;
+        o.layer_visible = Some(true);
         Ok(())
     }
     /// Capture the visible roots (Game scene plus System overlay) below
@@ -1890,8 +1975,6 @@ impl QlieVm {
             json!({"op":"create","id":canvas,"width":self.config.canvas[0],"height":self.config.canvas[1]}),
             json!({"op":"clear","id":canvas,"color":[0,0,0,255]}),
             json!({"op":"copy_subtree","source":self.root_layer_for(ThreadKind::Game),"destination":canvas,"rect":[0,0,self.config.canvas[0],self.config.canvas[1]],"position":[0,0]}),
-            // The System root composites above the game scene, in engine order.
-            json!({"op":"copy_subtree","source":self.root_layer_for(ThreadKind::System),"destination":canvas,"rect":[0,0,self.config.canvas[0],self.config.canvas[1]],"position":[0,0]}),
         ];
         let old = self.host_thread;
         self.host_thread = ThreadKind::Game;
@@ -2044,10 +2127,10 @@ pub(super) fn restore_matrix_entry(kind: &str) -> Result<&'static [RestorePhase]
         .with_context(|| format!("QLIE restore matrix has no entry for object kind {kind}"))
 }
 
-/// Threads whose visible roots feed the save thumbnail: the Game scene plus
-/// the System overlay, composited in engine root order.
+/// Save thumbnails show the paused game progress, not the System save/load
+/// screen that invoked the save.
 pub(super) fn visible_capture_threads() -> [bool; 2] {
-    [true, true]
+    [true, false]
 }
 
 /// Snapshot depth a capture actually produced, read from the layer specs the
@@ -2241,7 +2324,7 @@ mod hardening_save_restore_tests {
         load_failure_log, EmbeddedMediaClock, SavedObjects, SavedRandom, SavedState, COVER_ORDER,
         media_restored_after_rebuild, observed_snapshot_nesting,
         restore_matrix_entry, restore_motion_timeline,
-        restore_order, restore_phase_table, visible_capture_threads, LoadFailureDisposition,
+        restore_order, visible_capture_threads, LoadFailureDisposition,
         QlieVm, RestorePhase,
     };
 
@@ -2267,7 +2350,6 @@ mod hardening_save_restore_tests {
 
     #[test]
     fn test_hardening_load_roundtrip_object_set() {
-        use super::SavedObject;
         let _ = QlieVm::begin_restore;
         // A saved document with several kinds, in allocation order (never
         // id-text order: "object/10" sorts before "object/9").
@@ -2353,6 +2435,7 @@ mod hardening_save_restore_tests {
                 assets: std::collections::BTreeMap::new(),
                 parameters: Vec::new(),
                 executable: None,
+                loose_overrides: Vec::new(),
             },
         )
         .expect("bare QLIE vm");
@@ -2401,7 +2484,7 @@ mod hardening_save_restore_tests {
     #[test]
     fn test_hardening_thumbnail_visible_root() {
         let _ = QlieVm::begin_thumbnail;
-        assert_eq!(visible_capture_threads(), [true, true]);
+        assert_eq!(visible_capture_threads(), [true, false]);
     }
 
     #[test]
@@ -2572,8 +2655,7 @@ mod hardening_save_restore_tests {
 
 #[cfg(test)]
 mod hardening_determinism_rng_tests {
-    use super::{random_state_value, restore_random_state, QlieVm, SavedRandom};
-    use super::super::animation_clock;
+    use super::{random_state_value, restore_random_state, QlieVm};
 
     #[test]
     fn test_hardening_rng_state_roundtrip() {
@@ -2603,5 +2685,65 @@ mod pacing_instrumentation_tests {
         assert_eq!(SAVE_BLOCKING_BUDGET_MS, 50, "frozen frame-thread budget");
         assert!(!pacing_budget_exceeded(SAVE_BLOCKING_BUDGET_MS));
         assert!(pacing_budget_exceeded(SAVE_BLOCKING_BUDGET_MS + 1));
+    }
+}
+
+#[cfg(test)]
+mod stale_movie_replacement_tests {
+    use super::*;
+    use crysirror_core::{
+        Error, Result as CoreResult,
+        path::VfsPath,
+        service::{FileSystem, HostServices},
+        state::Command,
+    };
+
+    #[derive(Default)]
+    struct StubHost;
+    impl FileSystem for StubHost {
+        fn read(&mut self, _: ClientId, _: &VfsPath) -> CoreResult<Vec<u8>> {
+            Err(Error::NotFound)
+        }
+        fn write_atomic(&mut self, _: ClientId, _: &VfsPath, _: &[u8]) -> CoreResult<()> {
+            Ok(())
+        }
+    }
+    impl HostServices for StubHost {
+        fn now_ms(&self) -> u64 { 0 }
+        fn submit(&mut self, _: ClientId, _: &[Command]) -> CoreResult<()> { Ok(()) }
+    }
+
+    #[test]
+    fn phase_replacements_skips_stale_movie_replacement_without_bundle() {
+        let mut vm = QlieVm::new(
+            ClientId(1),
+            Config {
+                script: "script/main.s".into(),
+                canvas: [1920, 1080],
+                assets: BTreeMap::new(),
+                parameters: Vec::new(),
+                executable: None,
+                loose_overrides: Vec::new(),
+            },
+        )
+        .unwrap();
+        let mut obj = Object {
+            kind: "img".into(),
+            layer: 10,
+            gain: 1.,
+            asset: Some("static.png".into()),
+            bundle: None,
+            ..Default::default()
+        };
+        obj.properties.insert(
+            "save/replace/0".into(),
+            vec![Value::Text("movie/op.ogv".into())],
+        );
+        vm.objects.insert("bg".into(), obj);
+
+        let mut host = StubHost;
+        let next = vm.rebuild_step(&mut host, "bg", Phase::Replacements).unwrap();
+        assert!(matches!(next, Some(None)));
+        assert!(!vm.objects["bg"].properties.contains_key("save/replace/0"));
     }
 }

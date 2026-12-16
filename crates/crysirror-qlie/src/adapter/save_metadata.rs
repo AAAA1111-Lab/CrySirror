@@ -8,16 +8,68 @@ use crysirror_core::{image_processing::ImageProcessState, service::ClientStorage
 use crysirror_resource::lane_feedback;
 
 pub(super) const LIMIT: u64 = 64 * 1024 * 1024;
+const SAVE_SLOT_CACHE_BYTES: usize = 16 * 1024 * 1024;
+const SAVE_SLOT_CACHE_MAX_ENTRIES: usize = 256;
+
 #[derive(Clone)]
 pub(super) struct Metadata {
-    date: f64,
-    strings: [String; 8],
+    pub(super) date: f64,
+    pub(super) strings: [String; 8],
+}
+#[derive(Clone)]
+pub(super) enum SlotCacheEntry {
+    Missing,
+    Invalid(String),
+    Present {
+        metadata: Metadata,
+        thumbnail: Arc<[u8]>,
+    },
+}
+impl SlotCacheEntry {
+    fn bytes(&self) -> usize {
+        match self {
+            Self::Present { thumbnail, .. } => thumbnail.len(),
+            Self::Missing | Self::Invalid(_) => 0,
+        }
+    }
+}
+pub(super) struct ReadOutcome {
+    pub(super) result: ReadResult,
+    pub(super) dir_listing: Option<(String, BTreeSet<String>)>,
 }
 pub(super) enum ReadResult {
     Missing,
     Invalid(String),
-    Ready(Metadata),
+    Ready {
+        metadata: Metadata,
+        thumbnail: Arc<[u8]>,
+    },
     Mutated(bool),
+}
+pub(super) fn split_save_dir(canonical: &str) -> (&str, &str) {
+    match canonical.rsplit_once('/') {
+        Some((dir, leaf)) => (dir, leaf),
+        None => ("", canonical),
+    }
+}
+pub(super) fn list_save_dir_filtered(
+    storage: &dyn ClientStorage,
+    dir: &str,
+    leaf_lower: &str,
+    found_file: bool,
+) -> Option<(String, BTreeSet<String>)> {
+    let entries = storage.list(Mount::Save, dir).ok()?;
+    let lower: BTreeSet<String> = entries
+        .into_iter()
+        .map(|entry| entry.to_ascii_lowercase())
+        .collect();
+    // Some unit-test stubs return an empty listing even for populated stores;
+    // never treat such a listing as authoritative when metadata found the file.
+    if !found_file || lower.contains(leaf_lower) {
+        Some((dir.to_owned(), lower))
+    } else {
+        None
+    }
 }
 
 fn take<'a>(source: &mut &'a [u8], len: usize) -> Result<&'a [u8]> {
@@ -156,9 +208,6 @@ impl Envelope {
     }
 }
 impl Metadata {
-    fn parse(bytes: &[u8], key: u32) -> Result<Self> {
-        Ok(Envelope::parse(bytes, key)?.metadata)
-    }
     fn calendar(&self) -> Result<[i32; 7]> {
         // Delphi TDateTime: signed days since1899-12-30; negative dates use
         // an absolute fractional time. Native yyyy/mm/dd/hh/nn/ss/zzz queries
@@ -188,25 +237,47 @@ pub(super) fn read(
     storage: Arc<dyn ClientStorage>,
     name: &str,
     key: u32,
+    want_dir_list: bool,
     cancel: &crysirror_tasks::Cancellation,
-) -> Result<ReadResult> {
+) -> Result<ReadOutcome> {
     cancel.check()?;
-    let Some(info) = storage.metadata(Mount::Save, name)? else {
-        return Ok(ReadResult::Missing);
+    let (dir, leaf) = split_save_dir(name);
+    let info = storage.metadata(Mount::Save, name)?;
+    let found_file = info.as_ref().is_some_and(|s| !s.is_directory);
+    let dir_listing = if want_dir_list {
+        list_save_dir_filtered(storage.as_ref(), dir, leaf, found_file)
+    } else {
+        None
+    };
+    let Some(info) = info else {
+        return Ok(ReadOutcome {
+            result: ReadResult::Missing,
+            dir_listing,
+        });
     };
     if info.is_directory {
-        return Ok(ReadResult::Missing);
+        return Ok(ReadOutcome {
+            result: ReadResult::Missing,
+            dir_listing,
+        });
     }
     if info.size.is_some_and(|size| size > LIMIT) {
-        return Ok(ReadResult::Invalid("save exceeds the read budget".into()));
+        return Ok(ReadOutcome {
+            result: ReadResult::Invalid("save exceeds the read budget".into()),
+            dir_listing,
+        });
     }
     let reader = storage.open_read(&VfsPath::new(Mount::Save, name)?)?;
     let data = crysirror_resource::read_all(reader.as_ref(), LIMIT)?;
     cancel.check()?;
-    Ok(match Metadata::parse(&data, key) {
-        Ok(meta) => ReadResult::Ready(meta),
+    let result = match Envelope::parse(&data, key) {
+        Ok(envelope) => ReadResult::Ready {
+            metadata: envelope.metadata,
+            thumbnail: Arc::from(envelope.thumbnail),
+        },
         Err(error) => ReadResult::Invalid(format!("{error:#}")),
-    })
+    };
+    Ok(ReadOutcome { result, dir_listing })
 }
 #[derive(Clone)]
 pub(super) enum Mutation {
@@ -220,10 +291,13 @@ fn mutate(
     key: u32,
     operation: Mutation,
     cancel: &crysirror_tasks::Cancellation,
-) -> Result<ReadResult> {
+) -> Result<ReadOutcome> {
     cancel.check()?;
     let Some(info) = storage.metadata(Mount::Save, name)? else {
-        return Ok(ReadResult::Mutated(false));
+        return Ok(ReadOutcome {
+            result: ReadResult::Mutated(false),
+            dir_listing: None,
+        });
     };
     ensure!(
         !info.is_directory && info.size.is_none_or(|n| n <= LIMIT),
@@ -232,7 +306,10 @@ fn mutate(
     let source = VfsPath::new(Mount::Save, name)?;
     if matches!(operation, Mutation::Delete) {
         storage.remove(&source)?;
-        return Ok(ReadResult::Mutated(true));
+        return Ok(ReadOutcome {
+            result: ReadResult::Mutated(true),
+            dir_listing: None,
+        });
     }
     let reader = storage.open_read(&source)?;
     let bytes = crysirror_resource::read_all(reader.as_ref(), LIMIT)?;
@@ -250,9 +327,88 @@ fn mutate(
     };
     cancel.check()?;
     storage.write_atomic(&destination, &bytes)?;
-    Ok(ReadResult::Mutated(true))
+    Ok(ReadOutcome {
+        result: ReadResult::Mutated(true),
+        dir_listing: None,
+    })
 }
 impl QlieVm {
+    pub(super) fn remember_save_slot(&mut self, name: &str, entry: SlotCacheEntry) {
+        let bytes = entry.bytes();
+        if bytes > SAVE_SLOT_CACHE_BYTES / 4 {
+            return;
+        }
+        if let Some(old) = self.save_slot_cache.remove(name) {
+            self.save_slot_cache_bytes = self.save_slot_cache_bytes.saturating_sub(old.bytes());
+        }
+        self.save_slot_cache.insert(name.to_owned(), entry);
+        self.save_slot_cache_bytes += bytes;
+        self.save_slot_cache_order.retain(|existing| existing != name);
+        self.save_slot_cache_order.push_back(name.to_owned());
+        while self.save_slot_cache_bytes > SAVE_SLOT_CACHE_BYTES
+            || self.save_slot_cache.len() > SAVE_SLOT_CACHE_MAX_ENTRIES
+        {
+            let Some(oldest) = self.save_slot_cache_order.pop_front() else {
+                break;
+            };
+            if let Some(old) = self.save_slot_cache.remove(&oldest) {
+                self.save_slot_cache_bytes = self.save_slot_cache_bytes.saturating_sub(old.bytes());
+            }
+        }
+    }
+    pub(super) fn store_read_outcome(&mut self, name: &str, outcome: &ReadOutcome) {
+        if let Some((dir, names)) = &outcome.dir_listing {
+            self.save_dir_cache.insert(dir.clone(), names.clone());
+        }
+        match &outcome.result {
+            ReadResult::Missing => self.remember_save_slot(name, SlotCacheEntry::Missing),
+            ReadResult::Invalid(error) => {
+                self.remember_save_slot(name, SlotCacheEntry::Invalid(error.clone()))
+            }
+            ReadResult::Ready { metadata, thumbnail } => self.remember_save_slot(
+                name,
+                SlotCacheEntry::Present {
+                    metadata: metadata.clone(),
+                    thumbnail: thumbnail.clone(),
+                },
+            ),
+            ReadResult::Mutated(_) => {}
+        }
+    }
+    pub(super) fn invalidate_save_cache(
+        &mut self,
+        h: &mut dyn HostServices,
+        name: Option<&str>,
+    ) -> Result<()> {
+        match name {
+            Some(name) => {
+                let (dir, _) = split_save_dir(name);
+                self.save_dir_cache.remove(dir);
+                if let Some(old) = self.save_slot_cache.remove(name) {
+                    self.save_slot_cache_bytes =
+                        self.save_slot_cache_bytes.saturating_sub(old.bytes());
+                    self.save_slot_cache_order.retain(|existing| existing != name);
+                }
+                self.invalidate_cached_image(h, &format!("$$$saveimage,{name}"), usize::MAX)?;
+            }
+            None => {
+                self.save_dir_cache.clear();
+                self.save_slot_cache.clear();
+                self.save_slot_cache_bytes = 0;
+                self.save_slot_cache_order.clear();
+                let save_thumbs: Vec<String> = self
+                    .image_cache
+                    .keys()
+                    .filter(|(path, slot)| *slot == usize::MAX && path.starts_with("$$$saveimage,"))
+                    .map(|(path, _)| path.clone())
+                    .collect();
+                for path in save_thumbs {
+                    self.invalidate_cached_image(h, &path, usize::MAX)?;
+                }
+            }
+        }
+        Ok(())
+    }
     fn native_save_key(&self) -> u32 {
         self.game_settings()
             .into_iter()
@@ -271,8 +427,13 @@ impl QlieVm {
         operation: Mutation,
     ) -> Result<bool> {
         let name = crate::program::canonical(name)?;
+        let invalidate_target = match &operation {
+            Mutation::Copy { destination } => destination.clone(),
+            Mutation::Delete | Mutation::SetMetadata { .. } => name.clone(),
+        };
         let completion = format!("mutation/{name}");
         if self.save_query.is_none() {
+            self.invalidate_save_cache(h, Some(&invalidate_target))?;
             let storage = h.storage(self.client)?;
             let key = self.native_save_key();
             let source = name.clone();
@@ -287,13 +448,14 @@ impl QlieVm {
             *expected == completion,
             "QLIE save mutation completion owner"
         );
-        let Some(result) = task.try_take()? else {
+        let Some(outcome) = task.try_take()? else {
             return Ok(false);
         };
         self.save_query = None;
-        let ReadResult::Mutated(success) = result else {
+        let ReadResult::Mutated(success) = outcome.result else {
             bail!("QLIE save mutation/metadata completion mismatch");
         };
+        self.invalidate_save_cache(h, Some(&invalidate_target))?;
         m.result(0, Value::Int(i32::from(success)));
         Ok(true)
     }
@@ -305,44 +467,69 @@ impl QlieVm {
         metadata: bool,
     ) -> Result<bool> {
         let name = crate::program::canonical(name)?;
+        let client = self.client;
+        let emit = |h: &mut dyn HostServices,
+                    m: &mut Machine,
+                    missing_or_meta: Option<&SlotCacheEntry>|
+         -> Result<()> {
+            for n in 0..16 {
+                m.result(n, Value::Int(0));
+                m.result_text(n, String::new());
+            }
+            match missing_or_meta {
+                None | Some(SlotCacheEntry::Missing) => {}
+                Some(SlotCacheEntry::Invalid(error)) => {
+                    h.append_log(client, &format!("QLIE save metadata {name}: {error}"))?;
+                }
+                Some(SlotCacheEntry::Present { metadata: meta, .. }) if metadata => {
+                    for (n, value) in meta.calendar()?.into_iter().enumerate() {
+                        m.result(n, Value::Int(value));
+                    }
+                    for (n, value) in meta.strings.iter().cloned().enumerate() {
+                        m.result_text(n, value);
+                    }
+                }
+                Some(SlotCacheEntry::Present { .. }) => m.result(0, Value::Int(1)),
+            }
+            Ok(())
+        };
         if self.save_query.is_none() {
+            if let Some(cached) = self.save_slot_cache.get(&name).cloned() {
+                emit(h, m, Some(&cached))?;
+                return Ok(true);
+            }
+            let (dir, leaf) = split_save_dir(&name);
+            if self
+                .save_dir_cache
+                .get(dir)
+                .is_some_and(|names| !names.contains(leaf))
+            {
+                self.remember_save_slot(&name, SlotCacheEntry::Missing);
+                emit(h, m, Some(&SlotCacheEntry::Missing))?;
+                return Ok(true);
+            }
             let storage = h.storage(self.client)?;
             let key = self.native_save_key();
             let source = name.clone();
+            let want_dir_list = !self.save_dir_cache.contains_key(dir);
             self.save_query = Some((
                 name.clone(),
                 self.pool
-                    .spawn(move |cancel| read(storage, &source, key, &cancel))?,
+                    .spawn(move |cancel| read(storage, &source, key, want_dir_list, &cancel))?,
             ));
         }
         let (expected, task) = self.save_query.as_mut().unwrap();
         ensure!(*expected == name, "QLIE save metadata completion owner");
-        let Some(result) = task.try_take()? else {
+        let Some(outcome) = task.try_take()? else {
             return Ok(false);
         };
         self.save_query = None;
-        for n in 0..16 {
-            m.result(n, Value::Int(0));
-            m.result_text(n, String::new());
+        if matches!(outcome.result, ReadResult::Mutated(_)) {
+            bail!("QLIE save metadata/mutation completion mismatch");
         }
-        match result {
-            ReadResult::Missing => (),
-            ReadResult::Mutated(_) => bail!("QLIE save metadata/mutation completion mismatch"),
-            ReadResult::Invalid(error) => {
-                // A corrupt/incompatible slot is the native failed lookup,
-                // rather than an acknowledged restore or a usable save.
-                h.append_log(self.client, &format!("QLIE save metadata {name}: {error}"))?;
-            }
-            ReadResult::Ready(meta) if metadata => {
-                for (n, value) in meta.calendar()?.into_iter().enumerate() {
-                    m.result(n, Value::Int(value));
-                }
-                for (n, value) in meta.strings.into_iter().enumerate() {
-                    m.result_text(n, value);
-                }
-            }
-            ReadResult::Ready(_) => m.result(0, Value::Int(1)),
-        }
+        self.store_read_outcome(&name, &outcome);
+        let cached = self.save_slot_cache.get(&name).cloned();
+        emit(h, m, cached.as_ref())?;
         Ok(true)
     }
 }
@@ -370,6 +557,8 @@ struct Prepare {
     date: Option<f64>,
     want_thumbnail: bool,
     thumbnail_job: Option<crysirror_core::image_processing::ImageJob>,
+    /// Wall time the capture job started, for the slow-save evidence line.
+    thumbnail_started: Option<u64>,
     thumbnail: Option<Arc<dyn crysirror_core::image_processing::ImageResource>>,
 }
 pub(super) enum SaveTarget {
@@ -439,19 +628,6 @@ fn read_save(
     let reader = storage.open_read(&VfsPath::new(Mount::Save, name)?)?;
     Ok(Some(crysirror_resource::read_all(reader.as_ref(), LIMIT)?))
 }
-/// `$$$SaveImage,<slot>.bmp`: the JPEG thumbnail stored in a save envelope.
-pub(super) fn read_thumbnail(
-    storage: Arc<dyn ClientStorage>,
-    name: &str,
-    key: u32,
-    cancel: &crysirror_tasks::Cancellation,
-) -> Result<Option<Vec<u8>>> {
-    let Some(bytes) = read_save(storage, name, cancel)? else {
-        return Ok(None);
-    };
-    let envelope = Envelope::parse(&bytes, key)?;
-    Ok((!envelope.thumbnail.is_empty()).then_some(envelope.thumbnail))
-}
 impl QlieVm {
     pub(super) fn save_key(&self) -> u32 {
         self.native_save_key()
@@ -464,11 +640,13 @@ impl QlieVm {
         if job.owner == owner {
             return Ok(true);
         }
+        let mut finished_write = false;
         match &mut job.phase {
             SavePhase::Write(task) => {
                 if task.try_take().with_context(|| format!("finish previous QLIE save {}", job.owner))?.is_none() {
                     return Ok(false);
                 }
+                finished_write = true;
             }
             SavePhase::Rebuild if self.rebuild.is_some() => {
                 if matches!(self.poll_rebuild(h, m)?, super::save_state::RebuildPoll::Pending) {
@@ -483,6 +661,9 @@ impl QlieVm {
         }
         self.save_job = None;
         self.load_rolled_back = false;
+        if finished_write {
+            self.invalidate_save_cache(h, None)?;
+        }
         Ok(true)
     }
     /// 6D5218 (dat\s, mdat\s, tdat\s). Flags: 1 embeds mdat, 4 skips the
@@ -501,13 +682,28 @@ impl QlieVm {
             return Ok(false);
         }
         if self.save_job.is_none() {
+            if let SaveTarget::File(name) = &target {
+                self.invalidate_save_cache(h, Some(name))?;
+            }
             ensure!((0..=2).contains(&mode), "unsupported QLIE save encoding mode {mode}");
+            let started = h.now_ms();
             if flags & 4 == 0 {
                 self.persist_system_data(h, m, true)?;
             }
-            let started = std::time::Instant::now();
+            let objects = self
+                .objects
+                .iter()
+                .filter(|(id, o)| Self::is_game_save_object(id, o))
+                .count();
+            let capture_started = h.now_ms();
+            let capture_instant = std::time::Instant::now();
             let body = super::save_state::capture_body(self.capture_state(h, m, flags)?)?;
-            super::save_state::log_pacing_frame("capture", started);
+            super::save_state::log_pacing_frame("capture", capture_instant);
+            log::info!(
+                target: "crysirror_qlie::load_window",
+                "qlie-save-begin at_ms={started} objects={objects} capture_ms={}",
+                h.now_ms().saturating_sub(capture_started)
+            );
             self.save_job = Some(SaveJob {
                 owner: owner.clone(),
                 phase: SavePhase::Prepare(Box::new(Prepare {
@@ -517,6 +713,7 @@ impl QlieVm {
                     date: None,
                     want_thumbnail: flags & 8 == 0,
                     thumbnail_job: None,
+                    thumbnail_started: None,
                     thumbnail: None,
                 })),
             });
@@ -555,6 +752,11 @@ impl QlieVm {
                             name: name.clone(),
                             envelope,
                         });
+                    log::info!(
+                        target: "crysirror_qlie::load_window",
+                        "qlie-save-end at_ms={} target=memory",
+                        h.now_ms()
+                    );
                     self.save_job = None;
                     m.result(0, Value::Int(1));
                     return Ok(true);
@@ -568,6 +770,14 @@ impl QlieVm {
         if task.try_take()?.is_none() {
             return Ok(false);
         }
+        if let SaveTarget::File(name) = &target {
+            self.invalidate_save_cache(h, Some(name))?;
+        }
+        log::info!(
+            target: "crysirror_qlie::load_window",
+            "qlie-save-end at_ms={} target=file",
+            h.now_ms()
+        );
         self.save_job = None;
         m.result(0, Value::Int(1));
         Ok(true)
@@ -598,6 +808,7 @@ impl QlieVm {
                     unreachable!()
                 };
                 prepare.thumbnail_job = Some(job);
+                prepare.thumbnail_started = Some(h.now_ms());
             }
             let SavePhase::Prepare(prepare) = &mut self.save_job.as_mut().unwrap().phase else {
                 unreachable!()
@@ -610,6 +821,14 @@ impl QlieVm {
                     bail!("QLIE save thumbnail capture: {error}")
                 }
                 ImageProcessState::Ready(image) => {
+                    if let Some(started) = prepare.thumbnail_started.take() {
+                        log::info!(
+                            target: "crysirror_qlie::load_window",
+                            "qlie-save-thumbnail at_ms={} capture_ms={}",
+                            h.now_ms(),
+                            h.now_ms().saturating_sub(started)
+                        );
+                    }
                     prepare.thumbnail = Some(image);
                     prepare.thumbnail_job = None;
                     self.end_thumbnail(h)?;
@@ -753,6 +972,15 @@ impl QlieVm {
             self.save_job.as_mut().unwrap().phase = SavePhase::Rebuild;
             super::save_state::log_pacing_frame("restore_begin", started);
         }
+        self.poll_load_rebuild(h, m)
+    }
+    /// Drive an installed save-load rebuild phase to completion and write the
+    /// native load status to `ResultInt[0]`.
+    pub(super) fn poll_load_rebuild(
+        &mut self,
+        h: &mut dyn HostServices,
+        m: &mut Machine,
+    ) -> Result<bool> {
         if self.rebuild.is_none() {
             // The load reached the rebuild phase without an installed rebuild
             // queue: reporting success would answer ResultInt 1 with nothing
@@ -963,12 +1191,12 @@ mod save_parse_offload_tests {
         let pool = crysirror_tasks::TaskPool::new("qlie-save-fixture", 1, 1).unwrap();
         pool.spawn(move |cancel| {
             assert!(matches!(
-                read(storage.clone(), "directory.sav", key, &cancel)?,
+                read(storage.clone(), "directory.sav", key, false, &cancel)?.result,
                 ReadResult::Missing
             ));
             assert!(matches!(
-                read(storage, slot.relative(), key, &cancel)?,
-                ReadResult::Ready(_)
+                read(storage, slot.relative(), key, false, &cancel)?.result,
+                ReadResult::Ready { .. }
             ));
             Ok(())
         })
@@ -1009,6 +1237,7 @@ mod save_parse_offload_tests {
             assets: Default::default(),
             parameters: Vec::new(),
             executable: None,
+            loose_overrides: Vec::new(),
         }).unwrap();
         let malformed = [BODY_TAG.as_slice(), b"{"].concat();
         let task = vm.spawn_save_parse(document(&malformed, vm.save_key(), 1)).unwrap();
@@ -1043,5 +1272,729 @@ mod save_parse_offload_tests {
             Some(name.as_str()),
             "the parse must not run on the calling thread"
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::SaveTarget;
+
+    /// Save and load owners are distinct per operation and target: a job that a
+    /// script abandoned must not be mistaken for the request that replaces it.
+    #[test]
+    fn owner_identifies_operation_and_target() {
+        let file = SaveTarget::File("quick.s".into());
+        assert_eq!(file.owner("s"), "file/s/quick.s");
+        assert_eq!(file.owner("l"), "file/l/quick.s");
+        assert_ne!(file.owner("s"), file.owner("l"));
+
+        let memory = SaveTarget::Memory {
+            store: "stack".into(),
+            name: "slot".into(),
+        };
+        assert_eq!(memory.owner("s"), "stack/s/slot");
+        assert_ne!(memory.owner("s"), file.owner("s"));
+    }
+
+    /// Different names in the same store stay distinct, so a superseded save
+    /// cannot silently satisfy the next request for another slot.
+    #[test]
+    fn owner_separates_names_within_one_store() {
+        let a = SaveTarget::Memory {
+            store: "stack".into(),
+            name: "a".into(),
+        };
+        let b = SaveTarget::Memory {
+            store: "stack".into(),
+            name: "b".into(),
+        };
+        assert_ne!(a.owner("s"), b.owner("s"));
+    }
+
+    #[test]
+    fn save_slot_and_dir_caches_deduplicate_reads_and_invalidate_on_mutation() {
+        use super::{Envelope, Mutation};
+        use crate::adapter::{Config, Machine, QlieVm};
+        use crate::program::Program;
+        use crysirror_core::{
+            image_processing::{ImageJob, ImageProcess, ImageProcessState, RgbaImage},
+            path::{Mount, VfsPath},
+            service::{
+                ClientStorage, FileSystem, HostServices, ImageMetadata, LogReceipt,
+                MemoryAssetReader, StorageMetadata, UploadedImage,
+            },
+            state::ClientId,
+            Error, Result as CoreResult,
+        };
+        use std::collections::BTreeMap;
+        use std::sync::{
+            atomic::{AtomicUsize, Ordering},
+            Arc, Mutex,
+        };
+
+        #[derive(Default)]
+        struct CountedStorage {
+            files: Mutex<BTreeMap<String, Vec<u8>>>,
+            meta_calls: AtomicUsize,
+            read_calls: AtomicUsize,
+            list_calls: AtomicUsize,
+        }
+        impl ClientStorage for CountedStorage {
+            fn read(&self, path: &VfsPath) -> CoreResult<Vec<u8>> {
+                self.read_calls.fetch_add(1, Ordering::Relaxed);
+                self.files
+                    .lock()
+                    .unwrap()
+                    .get(path.relative())
+                    .cloned()
+                    .ok_or(Error::NotFound)
+            }
+            fn open_read(
+                &self,
+                path: &VfsPath,
+            ) -> CoreResult<Arc<dyn crysirror_core::service::AssetReader>> {
+                Ok(Arc::new(MemoryAssetReader(self.read(path)?.into())))
+            }
+            fn write_atomic(&self, path: &VfsPath, data: &[u8]) -> CoreResult<()> {
+                self.files
+                    .lock()
+                    .unwrap()
+                    .insert(path.relative().to_owned(), data.to_vec());
+                Ok(())
+            }
+            fn remove(&self, path: &VfsPath) -> CoreResult<()> {
+                self.files
+                    .lock()
+                    .unwrap()
+                    .remove(path.relative())
+                    .map(|_| ())
+                    .ok_or(Error::NotFound)
+            }
+            fn list(&self, _mount: Mount, dir: &str) -> CoreResult<Vec<String>> {
+                self.list_calls.fetch_add(1, Ordering::Relaxed);
+                let prefix = if dir.is_empty() {
+                    String::new()
+                } else {
+                    format!("{dir}/")
+                };
+                Ok(self
+                    .files
+                    .lock()
+                    .unwrap()
+                    .keys()
+                    .filter_map(|k| k.strip_prefix(&prefix))
+                    .filter(|rest| !rest.contains('/'))
+                    .map(|s| s.to_owned())
+                    .collect())
+            }
+            fn metadata(&self, _: Mount, relative: &str) -> CoreResult<Option<StorageMetadata>> {
+                self.meta_calls.fetch_add(1, Ordering::Relaxed);
+                Ok(self.files.lock().unwrap().get(relative).map(|b| {
+                    StorageMetadata {
+                        is_directory: false,
+                        size: Some(b.len() as u64),
+                        created_ms: None,
+                        modified_ms: None,
+                        accessed_ms: None,
+                    }
+                }))
+            }
+        }
+        struct ReadyImage(ClientId);
+        impl ImageProcess for ReadyImage {
+            fn poll(&mut self) -> CoreResult<ImageProcessState> {
+                let img = RgbaImage::new(self.0, [1, 1], Arc::from([255u8; 4]))?;
+                Ok(ImageProcessState::Ready(Arc::new(img)))
+            }
+        }
+        struct StubImages(ClientId);
+        impl ImageMetadata for StubImages {
+            fn size(&self, _: &str) -> CoreResult<[u32; 2]> {
+                Ok([1, 1])
+            }
+            fn begin_encoded(&self, name: &str, _: Arc<[u8]>) -> CoreResult<ImageJob> {
+                VfsPath::new(Mount::Asset, name)?;
+                Ok(Box::new(ReadyImage(self.0)))
+            }
+        }
+        struct SaveHost {
+            storage: Arc<CountedStorage>,
+            released: Mutex<Vec<String>>,
+        }
+        impl FileSystem for SaveHost {
+            fn read(&mut self, _: ClientId, _: &VfsPath) -> CoreResult<Vec<u8>> {
+                Err(Error::NotFound)
+            }
+            fn write_atomic(&mut self, _: ClientId, _: &VfsPath, _: &[u8]) -> CoreResult<()> {
+                Ok(())
+            }
+        }
+        impl HostServices for SaveHost {
+            fn now_ms(&self) -> u64 {
+                100
+            }
+            fn submit(&mut self, _: ClientId, _: &[crysirror_core::state::Command]) -> CoreResult<()> {
+                Ok(())
+            }
+            fn storage(&mut self, _: ClientId) -> CoreResult<Arc<dyn ClientStorage>> {
+                Ok(self.storage.clone())
+            }
+            fn append_log(&mut self, client: ClientId, _: &str) -> CoreResult<LogReceipt> {
+                Ok(LogReceipt {
+                    client,
+                    sequence: 1,
+                })
+            }
+            fn image_metadata(&mut self, client: ClientId) -> CoreResult<Arc<dyn ImageMetadata>> {
+                Ok(Arc::new(StubImages(client)))
+            }
+            fn publish_image_resource(
+                &mut self,
+                _: ClientId,
+                id: u32,
+                image: Arc<dyn crysirror_core::image_processing::ImageResource>,
+            ) -> CoreResult<UploadedImage> {
+                Ok(UploadedImage {
+                    path: VfsPath::new(Mount::Asset, &format!("published/{id}.rgba"))?,
+                    size: image.size(),
+                    opaque: image.opaque(),
+                })
+            }
+            fn release_image_resource(&mut self, _: ClientId, path: &str) -> CoreResult<()> {
+                self.released.lock().unwrap().push(path.to_owned());
+                Ok(())
+            }
+        }
+
+        let program = Arc::new(Program::parse("startup.s", b"@@top\n").unwrap());
+        let mut machine =
+            Machine::new(BTreeMap::from([("startup.s".into(), program)]), "startup.s").unwrap();
+        let mut vm = QlieVm::new(
+            ClientId(1),
+            Config {
+                script: "startup.s".into(),
+                canvas: [800, 600],
+                assets: BTreeMap::from([("startup.s".into(), "startup.s".into())]),
+                parameters: Vec::new(),
+                executable: None,
+                loose_overrides: Vec::new(),
+            },
+        )
+        .unwrap();
+        vm.objects.insert(
+            "btn".into(),
+            crate::adapter::Object {
+                kind: "btn".into(),
+                layer: 10,
+                ..Default::default()
+            },
+        );
+        let strings = std::array::from_fn(|i| format!("slot-{i}"));
+        let envelope = Envelope::create(strings, 45000.0, b"JPGTHUMB".to_vec(), b"BODY", 81789, 0)
+            .unwrap()
+            .encode()
+            .unwrap();
+        let storage = Arc::new(CountedStorage::default());
+        storage
+            .files
+            .lock()
+            .unwrap()
+            .insert("save00.s".into(), envelope);
+        let mut host = SaveHost {
+            storage: storage.clone(),
+            released: Mutex::new(Vec::new()),
+        };
+
+        while !vm.query_save(&mut host, &mut machine, "save00.s", false).unwrap() {
+            std::thread::yield_now();
+        }
+        assert_eq!(machine.value("resultint[0]").unwrap().integer().unwrap(), 1);
+        let meta_after_first = storage.meta_calls.load(Ordering::Relaxed);
+        let read_after_first = storage.read_calls.load(Ordering::Relaxed);
+        assert_eq!(meta_after_first, 1);
+        assert_eq!(read_after_first, 1);
+
+        // Metadata query and thumbnail load hit the cached slot without disk I/O.
+        assert!(vm.query_save(&mut host, &mut machine, "save00.s", true).unwrap());
+        assert_eq!(machine.value("resultstr[0]").unwrap().text(), "slot-0");
+        assert!(vm
+            .replace_image(&mut host, "btn", 0, "$$$SaveImage:save00.s.bmp")
+            .unwrap());
+        assert!(vm
+            .replace_image(&mut host, "btn", 0, "$$$SaveImage,save00.s.bmp")
+            .unwrap());
+        assert_eq!(storage.meta_calls.load(Ordering::Relaxed), 1);
+        assert_eq!(storage.read_calls.load(Ordering::Relaxed), 1);
+
+        // Missing slots answer synchronously from save_dir_cache with 0 disk calls.
+        assert!(vm.query_save(&mut host, &mut machine, "save01.s", false).unwrap());
+        assert_eq!(machine.value("resultint[0]").unwrap().integer().unwrap(), 0);
+        assert!(vm
+            .replace_image(&mut host, "btn", 1, "$$$SaveImage,save02.s.bmp")
+            .unwrap());
+        assert_eq!(storage.meta_calls.load(Ordering::Relaxed), 1);
+        assert_eq!(storage.read_calls.load(Ordering::Relaxed), 1);
+
+        // Mutating the save invalidates slot metadata, directory listing, and cached thumbnail.
+        while !vm
+            .mutate_save(&mut host, &mut machine, "save00.s", Mutation::Delete)
+            .unwrap()
+        {
+            std::thread::yield_now();
+        }
+        assert!(vm.save_dir_cache.is_empty());
+        assert!(!vm.save_slot_cache.contains_key("save00.s"));
+        assert!(!vm
+            .image_cache
+            .contains_key(&("$$$saveimage,save00.s".into(), usize::MAX)));
+        while !vm.query_save(&mut host, &mut machine, "save00.s", false).unwrap() {
+            std::thread::yield_now();
+        }
+        assert_eq!(machine.value("resultint[0]").unwrap().integer().unwrap(), 0);
+    }
+
+    #[test]
+    fn game_thread_load_completes_rebuild_before_resuming_and_uses_game_cover_root() {
+        use super::Envelope;
+        use crate::adapter::{
+            animation_clock::RandomTable, Config, Machine, Object, QlieVm, ThreadKind, Value,
+        };
+        use crate::program::Program;
+        use crysirror_core::{
+            image_processing::{ImageJob, ImageProcess, ImageProcessState, RgbaImage},
+            path::{Mount, VfsPath},
+            random::Mt19937,
+            service::{
+                ClientStorage, EngineQuery, FileSystem, HostServices, ImageMetadata, InputFrame,
+                LogReceipt, MemoryAssetReader, StorageMetadata, UploadedImage,
+            },
+            state::ClientId,
+            vm::{VmAdapter, VmYield},
+            Error, Result as CoreResult,
+        };
+        use std::collections::BTreeMap;
+        use std::sync::{
+            atomic::{AtomicU64, Ordering},
+            Arc, Mutex,
+        };
+
+        #[derive(Default)]
+        struct MemStorage {
+            assets: BTreeMap<String, Vec<u8>>,
+            saves: Mutex<BTreeMap<String, Vec<u8>>>,
+        }
+        impl ClientStorage for MemStorage {
+            fn read(&self, path: &VfsPath) -> CoreResult<Vec<u8>> {
+                match path.mount() {
+                    Mount::Asset => self
+                        .assets
+                        .get(path.relative())
+                        .cloned()
+                        .ok_or(Error::NotFound),
+                    Mount::Save => self
+                        .saves
+                        .lock()
+                        .unwrap()
+                        .get(path.relative())
+                        .cloned()
+                        .ok_or(Error::NotFound),
+                    _ => Err(Error::NotFound),
+                }
+            }
+            fn open_read(
+                &self,
+                path: &VfsPath,
+            ) -> CoreResult<Arc<dyn crysirror_core::service::AssetReader>> {
+                Ok(Arc::new(MemoryAssetReader(self.read(path)?.into())))
+            }
+            fn write_atomic(&self, path: &VfsPath, data: &[u8]) -> CoreResult<()> {
+                self.saves
+                    .lock()
+                    .unwrap()
+                    .insert(path.relative().to_owned(), data.to_vec());
+                Ok(())
+            }
+            fn remove(&self, path: &VfsPath) -> CoreResult<()> {
+                self.saves
+                    .lock()
+                    .unwrap()
+                    .remove(path.relative())
+                    .map(|_| ())
+                    .ok_or(Error::NotFound)
+            }
+            fn list(&self, mount: Mount, _: &str) -> CoreResult<Vec<String>> {
+                Ok(match mount {
+                    Mount::Save => self.saves.lock().unwrap().keys().cloned().collect(),
+                    _ => Vec::new(),
+                })
+            }
+            fn metadata(&self, mount: Mount, relative: &str) -> CoreResult<Option<StorageMetadata>> {
+                let len = match mount {
+                    Mount::Asset => self.assets.get(relative).map(Vec::len),
+                    Mount::Save => self.saves.lock().unwrap().get(relative).map(Vec::len),
+                    _ => None,
+                };
+                Ok(len.map(|n| StorageMetadata {
+                    is_directory: false,
+                    size: Some(n as u64),
+                    created_ms: None,
+                    modified_ms: None,
+                    accessed_ms: None,
+                }))
+            }
+        }
+        struct DelayedImage {
+            client: ClientId,
+            remaining_pending: usize,
+        }
+        impl ImageProcess for DelayedImage {
+            fn poll(&mut self) -> CoreResult<ImageProcessState> {
+                if self.remaining_pending > 0 {
+                    self.remaining_pending -= 1;
+                    return Ok(ImageProcessState::Pending);
+                }
+                let img = RgbaImage::new(self.client, [1, 1], Arc::from([255u8; 4]))?;
+                Ok(ImageProcessState::Ready(Arc::new(img)))
+            }
+        }
+        struct DelayedImages(ClientId);
+        impl ImageMetadata for DelayedImages {
+            fn size(&self, _: &str) -> CoreResult<[u32; 2]> {
+                Ok([1, 1])
+            }
+            fn begin_encoded(&self, name: &str, _: Arc<[u8]>) -> CoreResult<ImageJob> {
+                VfsPath::new(Mount::Asset, name)?;
+                Ok(Box::new(DelayedImage {
+                    client: self.0,
+                    remaining_pending: 2,
+                }))
+            }
+        }
+        struct SceneHost {
+            now: AtomicU64,
+            storage: Arc<MemStorage>,
+            layers: BTreeMap<u32, serde_json::Value>,
+            cover_layers: Vec<(u32, u32)>,
+        }
+        impl FileSystem for SceneHost {
+            fn read(&mut self, _: ClientId, _: &VfsPath) -> CoreResult<Vec<u8>> {
+                Err(Error::NotFound)
+            }
+            fn write_atomic(&mut self, _: ClientId, _: &VfsPath, _: &[u8]) -> CoreResult<()> {
+                Ok(())
+            }
+        }
+        impl HostServices for SceneHost {
+            fn now_ms(&self) -> u64 {
+                self.now.load(Ordering::Relaxed)
+            }
+            fn submit(&mut self, _: ClientId, _: &[crysirror_core::state::Command]) -> CoreResult<()> {
+                Ok(())
+            }
+            fn submit_engine(&mut self, _: ClientId, _: u32, payload: &[u8]) -> CoreResult<()> {
+                let batch: serde_json::Value =
+                    serde_json::from_slice(payload).map_err(|e| Error::Io(e.to_string()))?;
+                if let Some(ops) = batch["layers"].as_array() {
+                    for op in ops {
+                        match op["op"].as_str() {
+                            Some("put") => {
+                                let layer = op["layer"].clone();
+                                let id = layer["id"].as_u64().unwrap() as u32;
+                                if let Some(parent) = layer["parent"].as_u64() {
+                                    let parent = parent as u32;
+                                    if !self.layers.contains_key(&parent) {
+                                        return Err(Error::Io(format!(
+                                            "layer parent missing: {parent}"
+                                        )));
+                                    }
+                                    if layer["order"] == serde_json::json!(super::super::save_state::COVER_ORDER) {
+                                        self.cover_layers.push((id, parent));
+                                    }
+                                }
+                                self.layers.insert(id, layer);
+                            }
+                            Some("remove") => {
+                                let id = op["id"].as_u64().unwrap() as u32;
+                                self.layers.remove(&id);
+                            }
+                            Some("set_visible") => {
+                                let id = op["id"].as_u64().unwrap() as u32;
+                                if let Some(l) = self.layers.get_mut(&id) {
+                                    l["visible"] = op["visible"].clone();
+                                }
+                            }
+                            Some("set_parent") => {
+                                let id = op["id"].as_u64().unwrap() as u32;
+                                let parent = op["parent"].as_u64().unwrap() as u32;
+                                if !self.layers.contains_key(&parent) {
+                                    return Err(Error::Io(format!(
+                                        "reparent missing: {parent}"
+                                    )));
+                                }
+                                if let Some(l) = self.layers.get_mut(&id) {
+                                    l["parent"] = serde_json::json!(parent);
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                Ok(())
+            }
+            fn query_engine(&mut self, _: ClientId, query: EngineQuery) -> CoreResult<Vec<u8>> {
+                let val = match query {
+                    EngineQuery::Layer(id) => self
+                        .layers
+                        .get(&id)
+                        .cloned()
+                        .unwrap_or(serde_json::Value::Null),
+                    EngineQuery::UiInteraction(_) => serde_json::Value::Null,
+                    EngineQuery::UiSubtreeEvents(_) => serde_json::json!([]),
+                    _ => serde_json::Value::Null,
+                };
+                serde_json::to_vec(&val).map_err(|e| Error::Io(e.to_string()))
+            }
+            fn storage(&mut self, _: ClientId) -> CoreResult<Arc<dyn ClientStorage>> {
+                Ok(self.storage.clone())
+            }
+            fn append_log(&mut self, client: ClientId, _: &str) -> CoreResult<LogReceipt> {
+                Ok(LogReceipt {
+                    client,
+                    sequence: 1,
+                })
+            }
+            fn image_metadata(&mut self, client: ClientId) -> CoreResult<Arc<dyn ImageMetadata>> {
+                Ok(Arc::new(DelayedImages(client)))
+            }
+            fn begin_canvas_image(&mut self, client: ClientId, _: u32) -> CoreResult<ImageJob> {
+                Ok(Box::new(DelayedImage {
+                    client,
+                    remaining_pending: 0,
+                }))
+            }
+            fn publish_image_resource(
+                &mut self,
+                _: ClientId,
+                id: u32,
+                image: Arc<dyn crysirror_core::image_processing::ImageResource>,
+            ) -> CoreResult<UploadedImage> {
+                Ok(UploadedImage {
+                    path: VfsPath::new(Mount::Asset, &format!("published/{id}.rgba"))?,
+                    size: image.size(),
+                    opaque: image.opaque(),
+                })
+            }
+            fn release_image_resource(&mut self, _: ClientId, _: &str) -> CoreResult<()> {
+                Ok(())
+            }
+            fn begin_civil_time(
+                &mut self,
+                client: ClientId,
+            ) -> CoreResult<Box<dyn crysirror_core::service::CivilTimeQuery>> {
+                struct FixedClock(ClientId);
+                impl crysirror_core::service::CivilTimeQuery for FixedClock {
+                    fn client(&self) -> ClientId {
+                        self.0
+                    }
+                    fn poll(&mut self) -> CoreResult<crysirror_core::service::CivilTimeState> {
+                        Ok(crysirror_core::service::CivilTimeState::Ready(
+                            crysirror_core::service::CivilTime {
+                                client: self.0,
+                                unix_ms: 1_700_000_000_000,
+                                utc_offset_seconds: 0,
+                                year: 2023,
+                                month: 11,
+                                day: 14,
+                                hour: 22,
+                                minute: 13,
+                                second: 20,
+                                millisecond: 0,
+                            },
+                        ))
+                    }
+                }
+                Ok(Box::new(FixedClock(client)))
+            }
+        }
+
+        let script = b"@@saved\n\t\\scp,dat\n\t\\s,\"backup.svd\",12\n\t\\s,\"auto.svd\",12\n\t\\scp,sys\n\t\\e\n@@resume\n\t\\scp,dat\n\t\\l,\"backup.svd\"\n\t\\scp,sys\n\t\\e\n";
+        let program = Arc::new(Program::parse("startup.s", script).unwrap());
+        let assets = BTreeMap::from([
+            ("startup.s".into(), "startup.s".into()),
+            ("ui/bar.png".into(), "ui/bar.png".into()),
+        ]);
+        let make_vm = || {
+            let mut vm = QlieVm::new(
+                ClientId(1),
+                Config {
+                    script: "startup.s".into(),
+                    canvas: [640, 480],
+                    assets: assets.clone(),
+                    parameters: Vec::new(),
+                    executable: None,
+                    loose_overrides: Vec::new(),
+                },
+            )
+            .unwrap();
+            vm.random = Some(RandomTable::new(1));
+            vm.math_random = Some(core::array::from_fn(|_| Mt19937::new(1)));
+            vm.system_data.loaded = true;
+            vm.initialized = true;
+            for (id, kind, layer) in [("sys", "sys", 1), ("dat", "dat", 2), ("eff", "eff", 3)] {
+                vm.objects.insert(
+                    id.into(),
+                    Object {
+                        thread: ThreadKind::Game,
+                        kind: kind.into(),
+                        layer,
+                        gain: 1.0,
+                        ..Default::default()
+                    },
+                );
+            }
+            vm.next_layer = 20;
+            vm
+        };
+
+        let storage = Arc::new(MemStorage {
+            assets: BTreeMap::from([("ui/bar.png".into(), b"\x89PNG\r\n\x1a\nstub".to_vec())]),
+            saves: Mutex::new(BTreeMap::new()),
+        });
+        let mut host = SceneHost {
+            now: AtomicU64::new(1000),
+            storage: storage.clone(),
+            layers: BTreeMap::from([(1, serde_json::json!({"id": 1, "rect": [0, 0, 640, 480], "visible": true}))]),
+            cover_layers: Vec::new(),
+        };
+
+        // Capture a GameThread backup save positioned at `dat\s,"backup.svd",12`
+        // (so resuming immediately runs `dat\s,"auto.svd",12`) with one created sbtn.
+        let mut writer_machine = Machine::new(
+            BTreeMap::from([("startup.s".into(), program.clone())]),
+            "startup.s",
+        )
+        .unwrap();
+        writer_machine.frame.pc = 1;
+        writer_machine.frame.selection = vec!["dat".into()];
+        writer_machine.scope = "dat".into();
+        writer_machine.object_types.insert("dat".into(), "dat".into());
+        writer_machine.object_types.insert("sys".into(), "sys".into());
+        writer_machine.object_types.insert("eff".into(), "eff".into());
+        writer_machine
+            .object_types
+            .insert("object/1".into(), "sbtn".into());
+        writer_machine
+            .thread_globals_mut()
+            .insert("menu_btn".into(), Value::Text("object/1".into()));
+        let mut writer_vm = make_vm();
+        writer_vm.objects.insert(
+            "object/1".into(),
+            Object {
+                thread: ThreadKind::Game,
+                kind: "sbtn".into(),
+                layer: 15,
+                created: true,
+                visible: true,
+                asset: Some("ui/bar.png".into()),
+                gain: 1.0,
+                ..Default::default()
+            },
+        );
+        host.layers.insert(
+            15,
+            serde_json::json!({"id": 15, "parent": 1, "rect": [10, 20, 640, 480], "order": [3010, 0], "opacity": 255, "blend": "normal", "transform": null, "filter": null, "clip": [0, 0, 100, 40], "visible": true}),
+        );
+        let body = super::super::save_state::capture_body(
+            writer_vm.capture_state(&mut host, &writer_machine, 0).unwrap(),
+        )
+        .unwrap();
+        let envelope = Envelope::create(
+            std::array::from_fn(|_| String::new()),
+            0.0,
+            Vec::new(),
+            &body,
+            writer_vm.save_key(),
+            0,
+        )
+        .unwrap()
+        .encode()
+        .unwrap();
+        storage.saves.lock().unwrap().insert("backup.svd".into(), envelope);
+        host.layers.remove(&15);
+
+        // Fresh boot on GameThread (no System root layer 0x7000_0000 exists yet).
+        let mut resume_machine = Machine::new(
+            BTreeMap::from([("startup.s".into(), program.clone())]),
+            "startup.s",
+        )
+        .unwrap();
+        resume_machine.object_types.insert("dat".into(), "dat".into());
+        resume_machine.object_types.insert("sys".into(), "sys".into());
+        resume_machine.object_types.insert("eff".into(), "eff".into());
+        resume_machine.jump("@@resume", None, None, false).unwrap();
+        let mut vm = make_vm();
+        vm.machine = Some(resume_machine);
+        assert!(!vm.system_root);
+
+        let mut saw_pending_rebuild = false;
+        let mut halted = false;
+        for tick in 0..200 {
+            host.now.store(1000 + tick, Ordering::Relaxed);
+            let yielded = vm.step(&mut host, InputFrame::default(), 64).unwrap();
+            if vm.rebuild.is_some() {
+                saw_pending_rebuild = true;
+                assert!(
+                    !storage.saves.lock().unwrap().contains_key("auto.svd"),
+                    "post-load autosave must not run or cancel an active GameThread rebuild"
+                );
+            }
+            if matches!(yielded, VmYield::Halted) {
+                halted = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert!(saw_pending_rebuild, "expected multi-tick async rebuild");
+        assert!(halted, "resumed script should complete auto.svd and halt");
+        assert!(vm.rebuild.is_none());
+        assert!(vm.save_job.is_none());
+        assert!(
+            !host.cover_layers.is_empty() && host.cover_layers.iter().all(|(_, parent)| *parent == 1),
+            "LoadCover on GameThread must attach to Game root 1: {:?}",
+            host.cover_layers
+        );
+        for (cover_id, _) in &host.cover_layers {
+            assert!(
+                !host.layers.contains_key(cover_id),
+                "LoadCover layer {cover_id} should be removed when rebuild finishes"
+            );
+        }
+
+        let m = vm.machine.as_ref().unwrap();
+        let btn_id = m.value("menu_btn").unwrap().text();
+        let btn = vm.objects.get(&btn_id).expect("restored sbtn present");
+        assert!(btn.created, "restored sbtn layer must be presented");
+        assert!(btn.visible, "restored sbtn visibility preserved");
+        assert!(
+            btn.images.first().and_then(Option::as_ref).is_some(),
+            "restored sbtn image must be loaded"
+        );
+        assert!(!btn.properties.contains_key("save/created"));
+
+        // auto.svd captured after rebuild must contain the rebuilt created sbtn.
+        let auto_bytes = storage
+            .saves
+            .lock()
+            .unwrap()
+            .get("auto.svd")
+            .cloned()
+            .expect("auto.svd written after rebuild");
+        let auto_env = Envelope::parse(&auto_bytes, vm.save_key()).unwrap();
+        let auto_body = auto_env.decode_body(vm.save_key()).unwrap();
+        let json_start = auto_body.iter().position(|b| *b == b'{').unwrap();
+        let auto_doc: serde_json::Value = serde_json::from_slice(&auto_body[json_start..]).unwrap();
+        let auto_btn = &auto_doc["objects"][&btn_id];
+        assert_eq!(auto_btn["created"].as_bool(), Some(true));
+        assert_eq!(auto_btn["asset"].as_str(), Some("ui/bar.png"));
     }
 }

@@ -65,10 +65,13 @@ fn build<T: cpal::SizedSample + cpal::FromSample<f32>>(
             config,
             move |out: &mut [T], _| {
                 if let Err(error) = consumer.fill(out, T::from_sample) {
+                    // A misaligned host buffer is a defect; reopening cannot fix it.
                     callback_signals.fail(error);
                 }
             },
-            move |error| signals.fail(error),
+            // The platform stream ended: its device went away or the default
+            // route moved. A recovering worker reopens the current default.
+            move |error| signals.lost(error),
             Some(Duration::from_secs(3)),
         )
         .context("build output stream")

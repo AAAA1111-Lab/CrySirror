@@ -15,6 +15,9 @@ pub(super) struct Animation {
     /// `exv`; the third field is the display scale applied by the value bank.
     pub external: [f32; 32],
     pub external_scale: [f32; 32],
+    /// `*rep[0..31]=alias,value` symbolic aliases applied before numeric `exv`
+    /// and `*value[n]` conversion (native TABMP header memo).
+    pub external_aliases: Vec<(String, String)>,
     /// Header memo (TABMPData+3C), assigned to a list by `mem`.
     pub memo: String,
 }
@@ -60,10 +63,15 @@ impl Reader<'_> {
         ensure!(n <= 32768, "ABMP string size");
         if !self.wide {
             let bytes = self.take(n)?;
-            return encoding_rs::SHIFT_JIS
+            if let Some(text) = encoding_rs::SHIFT_JIS
+                .decode_without_bom_handling_and_without_replacement(bytes)
+            {
+                return Ok(text.into_owned());
+            }
+            return encoding_rs::GB18030
                 .decode_without_bom_handling_and_without_replacement(bytes)
                 .map(|s| s.into_owned())
-                .context("ABMP CP932 string");
+                .context("ABMP string encoding");
         }
         let b = self.take(n * 2)?;
         String::from_utf16(
@@ -79,34 +87,151 @@ impl Reader<'_> {
             .into())
     }
 }
+/// Native metadata uses Delphi number text. `*value` defaults and `exv` strings
+/// may be written as hexadecimal integer literals (`$FFFFFF`); the native value
+/// bank clamps to 0xFFFFFF, so keep the literal's numeric value instead of rejecting it.
+fn parse_value(text: &str) -> Option<f32> {
+    let text = text.trim();
+    if let Ok(value) = text.parse::<f32>() {
+        return Some(value);
+    }
+    let (negative, digits) = text
+        .strip_prefix('-')
+        .map_or((false, text), |rest| (true, rest));
+    let Some(digits) = digits.strip_prefix('$') else {
+        return crate::expression::parse_integer(text).map(|n| n as f32);
+    };
+    let value = i64::from_str_radix(digits, 16).ok()?;
+    Some(if negative { -(value as f32) } else { value as f32 })
+}
+
+fn strip_ascii_prefix<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {
+    let head = text.get(..prefix.len())?;
+    head.eq_ignore_ascii_case(prefix)
+        .then(|| &text[prefix.len()..])
+}
+
+/// Parses `*rep[0..31]=alias,replacement` declarations from the ABMP header memo
+/// in slot order, matching the native 32-slot TABMP replacement table.
+fn parse_external_aliases(metadata: &str) -> Vec<(String, String)> {
+    let mut slots: [Option<(String, String)>; 32] = std::array::from_fn(|_| None);
+    for line in metadata.lines().map(str::trim) {
+        let Some(rest) = strip_ascii_prefix(line, "*rep[") else {
+            continue;
+        };
+        let Some((index, rest)) = rest.split_once(']') else {
+            continue;
+        };
+        let Some(rest) = rest.strip_prefix('=') else {
+            continue;
+        };
+        let Ok(index) = index.trim().parse::<usize>() else {
+            continue;
+        };
+        if index >= slots.len() {
+            continue;
+        }
+        let Some((alias, replacement)) = rest.split_once(',') else {
+            continue;
+        };
+        let alias = alias.trim();
+        if alias.is_empty() {
+            continue;
+        }
+        slots[index] = Some((alias.to_owned(), replacement.trim().to_owned()));
+    }
+    slots.into_iter().flatten().collect()
+}
+
+/// Resolves a TABMP external value string against `*rep` aliases (checking the
+/// current bundle first, then the owning root bundle for nested ABMPs) and
+/// parses decimal or `$` hex literals with Delphi `StrToFloatDef`/`StrToIntDef`
+/// fallback to `default` for empty, non-numeric, or non-finite inputs.
+pub(super) fn resolve_external(
+    text: &str,
+    aliases: &[(String, String)],
+    fallback_aliases: &[(String, String)],
+    default: f32,
+) -> f32 {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return default;
+    }
+    let mapped = aliases
+        .iter()
+        .chain(fallback_aliases.iter())
+        .find(|(alias, _)| alias.eq_ignore_ascii_case(trimmed))
+        .map(|(_, replacement)| replacement.as_str())
+        .filter(|replacement| !replacement.is_empty())
+        .unwrap_or(trimmed);
+    parse_value(mapped)
+        .filter(|value| value.is_finite())
+        .unwrap_or(default)
+}
+
 impl Animation {
-    pub fn parse(bytes: &[u8], wide: bool) -> Result<Self> {
+    pub fn parse(bytes: &[u8], wide: bool, section: &str) -> Result<Self> {
         let mut r = Reader {
             b: bytes,
             at: 0,
             wide,
         };
         r.text()?;
-        let version = r.int()?;
-        ensure!(version <= 2, "ABMP data version {version}");
-        let size = [r.int()?, r.int()?];
+        // Four header layouts coexist:
+        //   abdata10: width, height, count
+        //   abdata11: width, height, depth, count
+        //   abdata12: width, height, depth, version, [v1 extras], metadata, count
+        //   abdata13+: version, width, height, depth, [v1 extras], metadata, count
+        // The first integer is a size only from abdata12 onward; treating the
+        // version-first abdata13 header as width-first left every following
+        // field shifted and reported trailing animation data.
+        let (size, depth, metadata) = match section {
+            "abdata10" => {
+                let size = [r.int()?, r.int()?];
+                (size, 0, String::new())
+            }
+            "abdata11" => {
+                let size = [r.int()?, r.int()?];
+                let depth = r.int()?;
+                (size, depth, String::new())
+            }
+            "abdata12" => {
+                let size = [r.int()?, r.int()?];
+                let depth = r.int()?;
+                let version = r.int()?;
+                if version == 1 {
+                    r.int()?;
+                    r.int()?;
+                }
+                (size, depth, r.text()?)
+            }
+            _ => {
+                let version = r.int()?;
+                let size = [r.int()?, r.int()?];
+                let depth = r.int()?;
+                if version == 1 {
+                    r.int()?;
+                    r.int()?;
+                }
+                (size, depth, r.text()?)
+            }
+        };
         ensure!(size.iter().all(|n| *n <= 8192), "ABMP viewport size");
-        let depth = r.int()?;
-        ensure!(depth <= 8192, "ABMP viewport depth");
-        if version == 1 {
-            r.int()?;
-            r.int()?;
-        }
-        let metadata = r.text()?;
+        // Native TABMPData stores depth as an uncapped 3D Z-axis reference
+        // length (only used as a float divisor for nested scale_z, never for
+        // surface allocation). Shipped nested ABMPs author values like 10000;
+        // keep a generous finite sanity bound well within exact f32 integers.
+        ensure!(depth <= 1_000_000, "ABMP viewport depth");
         let capture_both = metadata
             .lines()
             .any(|line| line.trim().eq_ignore_ascii_case("*CaptureFadein=1"));
+        let external_aliases = parse_external_aliases(&metadata);
         // `*value[n]=default[,unused][,scale]` declares the initial raw value
         // written through `exv` and the scale the animation applies to it.
         let mut external = [0.; 32];
         let mut external_scale = [1.; 32];
         for line in metadata.lines().map(str::trim) {
-            let Some(rest) = line.strip_prefix("*value[") else {
+            let Some(rest) = strip_ascii_prefix(line, "*value[") else {
                 continue;
             };
             let Some((index, rest)) = rest.split_once(']') else {
@@ -122,23 +247,11 @@ impl Animation {
                 continue;
             }
             let fields = rest.split(',').map(str::trim).collect::<Vec<_>>();
-            let parse_value = |value: &str| {
-                value.parse::<f32>().ok()
-                    .or_else(|| crate::expression::parse_integer(value).map(|n| n as f32))
-            };
-            let default = parse_value(fields[0])
-                .with_context(|| format!("ABMP external default {line}"))?;
+            let default = resolve_external(fields[0], &external_aliases, &[], 0.);
             let scale = fields
                 .get(2)
                 .filter(|value| !value.is_empty())
-                .map_or(Ok(1.), |value| {
-                    parse_value(value)
-                        .with_context(|| format!("ABMP external scale {line}"))
-                })?;
-            ensure!(
-                default.is_finite() && scale.is_finite(),
-                "ABMP external value is not finite"
-            );
+                .map_or(1., |value| resolve_external(value, &external_aliases, &[], 1.));
             external[index] = default;
             external_scale[index] = scale;
         }
@@ -168,34 +281,54 @@ impl Animation {
             for _ in 0..n {
                 let tag = r.tag()?;
                 let name = r.text()?;
-                let enabled = r.byte()? != 0;
-                let count = if matches!(
+                // The oldest layer records have no enabled flag: the two
+                // bytes after the name are the key count and channel. Their
+                // key records are shorter prefixes of the 162-byte compact
+                // record (56/57/92 bytes).
+                let (enabled, count, channel, stride) = if matches!(
                     tag.as_str(),
-                    "ablayer15"
-                        | "ablayer16"
-                        | "ablayer17"
-                        | "ablayer18"
-                        | "ablayer20"
-                        | "ablayer21"
-                        | "ablayer22"
-                        | "ablayer23"
-                        | "ablayer24"
+                    "ablayer10" | "ablayer12" | "ablayer13" | "ablayer14"
                 ) {
-                    r.byte()? as usize
+                    let count = r.byte()? as usize;
+                    let channel = r.byte()?;
+                    let stride = match tag.as_str() {
+                        "ablayer10" => 56,
+                        "ablayer12" | "ablayer13" => 57,
+                        "ablayer14" => 92,
+                        _ => unreachable!(),
+                    };
+                    (true, count, channel, stride)
                 } else {
-                    r.int()? as usize
-                };
-                let channel = r.byte()?;
-                let stride = match tag.as_str() {
-                    "ablayer15" => 92,
-                    "ablayer16" => 145,
-                    "ablayer17" | "ablayer18" => 162,
-                    "ablayer20" | "ablayer21" | "ablayer22" | "ablayer23" | "ablayer24" => 440,
-                    "ablayer25" => r.int()? as usize,
-                    _ => bail!("unsupported ABMP layer layout {tag}"),
+                    let enabled = r.byte()? != 0;
+                    let count = if matches!(
+                        tag.as_str(),
+                        "ablayer15"
+                            | "ablayer16"
+                            | "ablayer17"
+                            | "ablayer18"
+                            | "ablayer20"
+                            | "ablayer21"
+                            | "ablayer22"
+                            | "ablayer23"
+                            | "ablayer24"
+                    ) {
+                        r.byte()? as usize
+                    } else {
+                        r.int()? as usize
+                    };
+                    let channel = r.byte()?;
+                    let stride = match tag.as_str() {
+                        "ablayer15" => 92,
+                        "ablayer16" => 145,
+                        "ablayer17" | "ablayer18" => 162,
+                        "ablayer20" | "ablayer21" | "ablayer22" | "ablayer23" | "ablayer24" => 440,
+                        "ablayer25" => r.int()? as usize,
+                        _ => bail!("unsupported ABMP layer layout {tag}"),
+                    };
+                    (enabled, count, channel, stride)
                 };
                 ensure!(
-                    matches!(stride, 162 | 440 | 460)
+                    matches!(stride, 56 | 57 | 92 | 162 | 440 | 460)
                         || matches!(
                             (tag.as_str(), stride),
                             ("ablayer15", 92) | ("ablayer16", 145)
@@ -208,18 +341,32 @@ impl Animation {
                 let mut frames = Vec::with_capacity(count);
                 for _ in 0..count {
                     let raw = r.take(stride)?;
-                    let mut values =
-                        if matches!(tag.as_str(), "ablayer15" | "ablayer16" | "ablayer17") {
-                            legacy::upgrade(&tag, raw)?
-                        } else if stride == 162 {
-                            compact_key(raw)?
-                        } else {
+                    let mut values = match tag.as_str() {
+                        // Oldest records are the leading bytes of the compact
+                        // 162-byte record; the untouched tail keeps its zero
+                        // defaults so compact_key can promote them.
+                        "ablayer10" | "ablayer12" | "ablayer13" => {
+                            let mut packed = [0_u8; 162];
+                            packed[..stride].copy_from_slice(raw);
+                            compact_key(&packed)?
+                        }
+                        "ablayer14" | "ablayer15" | "ablayer16" | "ablayer17" => {
+                            let legacy_tag = if tag == "ablayer14" {
+                                "ablayer15"
+                            } else {
+                                tag.as_str()
+                            };
+                            legacy::upgrade(legacy_tag, raw)?
+                        }
+                        _ if stride == 162 => compact_key(raw)?,
+                        _ => {
                             let mut values = [0; 115];
                             for (i, word) in raw.chunks_exact(4).enumerate() {
                                 values[i] = i32::from_le_bytes(word.try_into()?);
                             }
                             values
-                        };
+                        }
+                    };
                     if stride < 460
                         && !matches!(
                             tag.as_str(),
@@ -256,7 +403,12 @@ impl Animation {
                     frames.push(values);
                 }
                 if stride < 460 {
-                    legacy::finish(&tag, channel, &mut frames);
+                    let finish_tag = if tag == "ablayer14" {
+                        "ablayer15"
+                    } else {
+                        tag.as_str()
+                    };
+                    legacy::finish(finish_tag, channel, &mut frames);
                 }
                 layers.push(Track {
                     name,
@@ -288,6 +440,7 @@ impl Animation {
             capture_both,
             external,
             external_scale,
+            external_aliases,
             memo: metadata,
         })
     }
@@ -652,28 +805,179 @@ mod tests {
     fn external_value_metadata_defaults_and_scales() {
         let mut bytes = Vec::new();
         text(&mut bytes, "dump");
-        bytes.extend(2u32.to_le_bytes());
         bytes.extend(1280u32.to_le_bytes());
         bytes.extend(720u32.to_le_bytes());
         bytes.extend(0u32.to_le_bytes());
+        bytes.extend(2u32.to_le_bytes());
         text(
             &mut bytes,
             "*value[0]=6400,0,0.1\r\n*value[1]=3100,0,0.1\r\n*value[2]=1\r\n\
-             *value[8]=$FFFFFF\r\n*value[9]=-1.5,0,$10\r\n",
+             *value[3]=$FFFFFF\r\n*value[8]=$FFFFFF\r\n*value[9]=-1.5,0,$10\r\n",
         );
         bytes.push(0);
-        let animation = Animation::parse(&bytes, true).expect("metadata");
+        let animation = Animation::parse(&bytes, true, "abdata12").expect("metadata");
         assert_eq!(animation.external[0], 6400.);
         assert_eq!(animation.external_scale[0], 0.1);
         assert_eq!(animation.external[1], 3100.);
         assert_eq!(animation.external[2], 1.);
         assert_eq!(animation.external_scale[2], 1.);
-        assert_eq!(animation.external[3], 0.);
+        // Native metadata accepts Delphi hexadecimal integer literals.
+        assert_eq!(animation.external[3], 16_777_215.);
         assert_eq!(animation.external_scale[3], 1.);
         assert_eq!(animation.external[8], 16_777_215.);
         assert_eq!(animation.external_scale[8], 1.);
         assert_eq!(animation.external[9], -1.5);
         assert_eq!(animation.external_scale[9], 16.);
         assert!(animation.motions.is_empty());
+    }
+
+    #[test]
+    fn metadata_rep_aliases_and_fallback_resolve_external_values() {
+        let mut bytes = Vec::new();
+        text(&mut bytes, "dump");
+        bytes.extend(640u32.to_le_bytes());
+        bytes.extend(480u32.to_le_bytes());
+        bytes.extend(0u32.to_le_bytes());
+        bytes.extend(2u32.to_le_bytes());
+        text(
+            &mut bytes,
+            "*rep[0]=def,0\r\n*rep[1]=alpha,2\r\n*rep[2]=hexval,$10\r\n*value[0]=alpha,0,0.5\r\n*value[1]=unknown\r\n",
+        );
+        bytes.push(0);
+        let anim = Animation::parse(&bytes, true, "abdata12").expect("rep metadata");
+        assert_eq!(anim.external[0], 2.);
+        assert_eq!(anim.external_scale[0], 0.5);
+        assert_eq!(anim.external[1], 0.);
+        assert_eq!(resolve_external("DEF", &anim.external_aliases, &[], 9.), 0.);
+        assert_eq!(resolve_external("alpha", &anim.external_aliases, &[], 0.), 2.);
+        assert_eq!(resolve_external("hexval", &[], &anim.external_aliases, 0.), 16.);
+        assert_eq!(resolve_external("", &anim.external_aliases, &[], 0.), 0.);
+        assert_eq!(resolve_external("unmapped", &anim.external_aliases, &[], 0.), 0.);
+        assert_eq!(resolve_external("NaN", &anim.external_aliases, &[], 0.), 0.);
+        assert_eq!(resolve_external("inf", &anim.external_aliases, &[], 0.), 0.);
+        assert_eq!(resolve_external("-$20", &anim.external_aliases, &[], 0.), -32.);
+    }
+
+    /// `abdata12` stores width, height and depth before the version word.
+    /// Shipped payloads legitimately start with 30, 34, 250 or 800, which the
+    /// old "first integer is a version" check rejected as ABMP data versions.
+    #[test]
+    fn abdata12_header_starts_with_viewport_size() {
+        for width in [0u32, 30, 34, 250, 800] {
+            let mut bytes = Vec::new();
+            text(&mut bytes, "dump");
+            bytes.extend(width.to_le_bytes());
+            bytes.extend(600u32.to_le_bytes());
+            bytes.extend(0u32.to_le_bytes());
+            bytes.extend(0u32.to_le_bytes());
+            text(&mut bytes, "");
+            bytes.push(0);
+            let animation = Animation::parse(&bytes, true, "abdata12")
+                .unwrap_or_else(|error| panic!("width {width}: {error:#}"));
+            assert_eq!(animation.size, [width, 600]);
+            assert_eq!(animation.depth, 0);
+            assert!(animation.motions.is_empty());
+        }
+        // Version 1 is the one layout that inserts two extra integers after
+        // the version word.
+        let mut bytes = Vec::new();
+        text(&mut bytes, "dump");
+        bytes.extend(1280u32.to_le_bytes());
+        bytes.extend(720u32.to_le_bytes());
+        bytes.extend(0u32.to_le_bytes());
+        bytes.extend(1u32.to_le_bytes());
+        bytes.extend(0u32.to_le_bytes());
+        bytes.extend(0u32.to_le_bytes());
+        text(&mut bytes, "");
+        bytes.push(0);
+        let animation = Animation::parse(&bytes, true, "abdata12").expect("version 1");
+        assert_eq!(animation.size, [1280, 720]);
+        assert!(animation.motions.is_empty());
+    }
+
+    /// `abdata10` has only the viewport width/height before the count;
+    /// `abdata11` adds depth but still has no version word or metadata string.
+    #[test]
+    fn older_abdata_headers_have_no_version_or_metadata() {
+        let mut bytes = Vec::new();
+        text(&mut bytes, "dump");
+        bytes.extend(800u32.to_le_bytes());
+        bytes.extend(600u32.to_le_bytes());
+        bytes.push(0);
+        let animation = Animation::parse(&bytes, true, "abdata10").expect("abdata10");
+        assert_eq!(animation.size, [800, 600]);
+        assert_eq!(animation.depth, 0);
+        assert!(animation.motions.is_empty());
+
+        let mut bytes = Vec::new();
+        text(&mut bytes, "dump");
+        bytes.extend(800u32.to_le_bytes());
+        bytes.extend(600u32.to_le_bytes());
+        bytes.extend(500u32.to_le_bytes());
+        bytes.push(0);
+        let animation = Animation::parse(&bytes, true, "abdata11").expect("abdata11");
+        assert_eq!(animation.size, [800, 600]);
+        assert_eq!(animation.depth, 500);
+        assert!(animation.motions.is_empty());
+    }
+
+    /// `abdata13+` returns to a version-first header: version, width, height,
+    /// depth, the two version-1 extras, metadata, count. The older sample's
+    /// `library/dialog/animation.b` uses it.
+    #[test]
+    fn abdata13_header_is_version_first() {
+        let mut bytes = Vec::new();
+        text(&mut bytes, "dump");
+        bytes.extend(1u32.to_le_bytes());
+        bytes.extend(1280u32.to_le_bytes());
+        bytes.extend(720u32.to_le_bytes());
+        bytes.extend(0u32.to_le_bytes());
+        bytes.extend(0u32.to_le_bytes());
+        bytes.extend(1u32.to_le_bytes());
+        text(&mut bytes, "");
+        bytes.push(0);
+        let animation = Animation::parse(&bytes, true, "abdata13").expect("abdata13 v1");
+        assert_eq!(animation.size, [1280, 720]);
+        assert_eq!(animation.depth, 0);
+        assert!(animation.motions.is_empty());
+
+        let mut bytes = Vec::new();
+        text(&mut bytes, "dump");
+        bytes.extend(0u32.to_le_bytes());
+        bytes.extend(800u32.to_le_bytes());
+        bytes.extend(600u32.to_le_bytes());
+        bytes.extend(500u32.to_le_bytes());
+        text(&mut bytes, "");
+        bytes.push(0);
+        let animation = Animation::parse(&bytes, true, "abdata14").expect("abdata14 v0");
+        assert_eq!(animation.size, [800, 600]);
+        assert_eq!(animation.depth, 500);
+        assert!(animation.motions.is_empty());
+    }
+
+    #[test]
+    fn abmp_viewport_depth_accepts_large_reference_z_and_rejects_corrupt_values() {
+        let build = |depth: u32| {
+            let mut bytes = Vec::new();
+            text(&mut bytes, "NoName");
+            bytes.extend(1u32.to_le_bytes());
+            bytes.extend(1000u32.to_le_bytes());
+            bytes.extend(500u32.to_le_bytes());
+            bytes.extend(depth.to_le_bytes());
+            bytes.extend(0u32.to_le_bytes());
+            bytes.extend(1u32.to_le_bytes());
+            text(&mut bytes, "");
+            bytes.push(0);
+            bytes
+        };
+        let animation =
+            Animation::parse(&build(10_000), true, "abdata13").expect("depth 10000");
+        assert_eq!(animation.size, [1000, 500]);
+        assert_eq!(animation.depth, 10_000);
+
+        let err = Animation::parse(&build(u32::MAX), true, "abdata13")
+            .err()
+            .expect("corrupt depth rejected");
+        assert!(err.to_string().contains("ABMP viewport depth"), "{err:#}");
     }
 }

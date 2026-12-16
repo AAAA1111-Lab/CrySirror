@@ -4,12 +4,11 @@
 //! Native writes it before each dat save/load and on shutdown (6E1304).
 //! This host has no synchronous shutdown hook for a VM, so a changed state
 //! is also written at most every two seconds. The file holds a tagged
-//! CrySirror body; an original-engine IMOSYSDATA12 file is reported and left
-//! untouched rather than reinterpreted or overwritten.
+//! CrySirror body. Original IMOSYSDATA12 files are read only.
 use super::*;
 use crysirror_core::service::ClientStorage;
 
-const FILE: &str = "SystemData.dat";
+pub(super) const FILE: &str = "SystemData.dat";
 const TAG: &[u8; 16] = b"CrySirrorQLIEsd\0";
 const VERSION: u32 = 1;
 const LIMIT: u64 = 32 * 1024 * 1024;
@@ -41,10 +40,19 @@ pub(super) struct State {
     config_write: Option<Task<()>>,
     boot: Option<Task<Option<Vec<u8>>>>,
     pub loaded: bool,
-    foreign: bool,
+    pub(super) foreign: bool,
     write: Option<Task<()>>,
     written: Option<u64>,
     checked_at: Option<u64>,
+}
+#[cfg(test)]
+impl State {
+    pub(super) fn with_boot_tasks(
+        data: Task<Option<Vec<u8>>>,
+        config: Task<Option<Vec<u8>>>,
+    ) -> Self {
+        Self { boot: Some(data), config_boot: Some(config), ..Self::default() }
+    }
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -62,10 +70,100 @@ struct Body {
     llog: Option<Log>,
     read_lines: Vec<(String, usize)>,
 }
-fn read(storage: Arc<dyn ClientStorage>, cancel: &crysirror_tasks::Cancellation) -> Result<Option<Vec<u8>>> {
-    read_file(storage, FILE, cancel)
+fn native_body(bytes: &[u8], key: u32) -> Result<Body> {
+    let native = super::native_system_data::decode(bytes, key)?;
+    let log = |entries: Vec<(String, i32)>| {
+        let mut table = BTreeMap::new();
+        for (name, value) in entries {
+            let name = name.to_ascii_lowercase();
+            if name.contains('\\') {
+                table.insert(name.replace('\\', "/"), value.to_string());
+            }
+            table.insert(name, value.to_string());
+        }
+        Log { locked: false, lines: Vec::new(), table }
+    };
+    Ok(Body {
+        version: VERSION,
+        shared: serde_json::json!({
+            "values": native.values, "arrays": native.arrays,
+            "array_types": native.array_types, "array_shapes": native.array_shapes,
+        }),
+        flog: Some(log(native.flog)),
+        llog: Some(log(native.llog)),
+        read_lines: Vec::new(),
+    })
 }
-fn read_file(
+
+pub(super) fn read(storage: Arc<dyn ClientStorage>, cancel: &crysirror_tasks::Cancellation, key: u32) -> Result<Option<Vec<u8>>> {
+    for file in [FILE, "systemdata.dat"] {
+        if let Some(local) = read_file(storage.clone(), file, cancel)? {
+            return Ok(Some(local));
+        }
+    }
+    // Seed a new local profile once from the installed PC data. The asset
+    // capability cannot be a destination for any subsequent writes.
+    for name in ["pcsavedata/SystemData.dat", "pcsavedata/systemdata.dat"] {
+        cancel.check()?;
+        let reader = match storage.open_asset(&VfsPath::new(Mount::Asset, name)?) {
+            Ok(reader) => reader,
+            Err(Error::NotFound) => continue,
+            Err(e) => return Err(e.into()),
+        };
+        let bytes = crysirror_resource::read_all(reader.as_ref(), LIMIT)?;
+        if super::native_system_data::is_native_system_data(&bytes) {
+            cancel.check()?;
+            let mut tagged = TAG.to_vec();
+            serde_json::to_writer(&mut tagged, &native_body(&bytes, key)?)?;
+            ensure!(tagged.len() as u64 <= LIMIT, "QLIE imported SystemData byte budget");
+            return Ok(Some(tagged));
+        }
+    }
+    Ok(None)
+}
+pub(super) fn exists(storage: &dyn ClientStorage) -> Result<bool> {
+    for name in [FILE, "systemdata.dat"] {
+        if let Some(info) = storage.metadata(Mount::Save, name)? {
+            return Ok(!info.is_directory);
+        }
+    }
+    for name in ["pcsavedata/SystemData.dat", "pcsavedata/systemdata.dat"] {
+        match storage.open_asset(&VfsPath::new(Mount::Asset, name)?) {
+            Ok(reader) => {
+                let mut header = [0; 28];
+                let mut n = 0;
+                while n < header.len() {
+                    let count = reader.read_at(n as u64, &mut header[n..])?;
+                    if count == 0 { break; }
+                    n += count;
+                }
+                if super::native_system_data::is_native_system_data(&header[..n]) {
+                    return Ok(true);
+                }
+            }
+            Err(Error::NotFound) => continue,
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Ok(false)
+}
+
+/// Never replace or remove an imported PC file with a private-format body.
+pub(super) fn check_destination(storage: &dyn ClientStorage, path: &VfsPath) -> Result<()> {
+    if storage.metadata(path.mount(), path.relative())?.is_some() {
+        let reader = storage.open_read(path)?;
+        let mut prefix = [0; TAG.len()];
+        let mut n = 0;
+        while n < prefix.len() {
+            let count = reader.read_at(n as u64, &mut prefix[n..])?;
+            ensure!(count != 0, "QLIE protected SystemData destination");
+            n += count;
+        }
+        ensure!(&prefix == TAG, "QLIE protected SystemData destination");
+    }
+    Ok(())
+}
+pub(super) fn read_file(
     storage: Arc<dyn ClientStorage>,
     file: &str,
     cancel: &crysirror_tasks::Cancellation,
@@ -98,7 +196,8 @@ impl QlieVm {
         if self.system_data.boot.is_none() {
             let storage = h.storage(self.client)?;
             let config = storage.clone();
-            self.system_data.boot = Some(self.pool.spawn(move |cancel| read(storage, &cancel))?);
+            let key = self.save_key();
+            self.system_data.boot = Some(self.pool.spawn(move |cancel| read(storage, &cancel, key))?);
             self.system_data.config_boot =
                 Some(self.pool.spawn(move |cancel| read_file(config, CONFIG, &cancel))?);
         }
@@ -123,41 +222,50 @@ impl QlieVm {
             return Ok(false);
         };
         self.system_data.boot = None;
+        if let Some(bytes) = bytes {
+            self.apply_system_data(h, m, &bytes)?;
+        }
         self.system_data.loaded = true;
-        let Some(bytes) = bytes else {
-            return Ok(true);
-        };
-        self.apply_system_data(h, m, &bytes)?;
         Ok(true)
     }
     /// 6D5904 body: shared calculator bank, flog/llog and read lines.
-    /// Returns false (nothing applied) for an original-engine file.
+    /// Unrecognized data is left untouched. Decode and validate before committing.
     pub(super) fn apply_system_data(
         &mut self,
         h: &mut dyn HostServices,
         m: &mut Machine,
         bytes: &[u8],
     ) -> Result<bool> {
-        let Some(json) = bytes.strip_prefix(TAG.as_slice()) else {
+        let native = super::native_system_data::is_native_system_data(bytes);
+        let body: Body = if native {
+            native_body(bytes, self.save_key())?
+        } else if let Some(json) = bytes.strip_prefix(TAG.as_slice()) {
+            serde_json::from_slice(json).context("QLIE SystemData body")?
+        } else {
             self.system_data.foreign = true;
-            let message = "QLIE SystemData.dat is not a CrySirror reader file; original-engine IMOSYSDATA12 import is not implemented and the file is left unchanged";
+            let message = "QLIE unrecognized SystemData format, file left unchanged";
             h.append_log(self.client, message)?;
             eprintln!("CrySirror: {message}");
             return Ok(false);
         };
-        let body: Body = serde_json::from_slice(json).context("QLIE SystemData body")?;
         ensure!(body.version == VERSION, "unsupported QLIE SystemData version");
         ensure!(body.read_lines.len() <= 1_000_000, "QLIE SystemData read-line budget");
+        let mut needed = 0;
+        for (name, log) in [("flog", &body.flog), ("llog", &body.llog)] {
+            if let Some(log) = log {
+                ensure!(log.lines.len() <= 65536 && log.table.len() <= 1_000_000, "QLIE SystemData log budget");
+                needed += u32::from(!self.objects.contains_key(name));
+            }
+        }
+        self.next_layer.checked_add(needed).context("QLIE layer identity exhausted")?;
         m.restore_shared_bank(body.shared)?;
+        self.system_data.foreign |= native;
         for (name, log) in [("flog", body.flog), ("llog", body.llog)] {
             let Some(log) = log else { continue };
-            ensure!(log.lines.len() <= 65536 && log.table.len() <= 1_000_000, "QLIE SystemData log budget");
-            let layer = self.allocate_layer()?;
-            let o = self.objects.entry(name.into()).or_insert_with(|| Object {
-                kind: name.into(),
-                layer,
-                gain: 1.,
-                ..Default::default()
+            let o = self.objects.entry(name.into()).or_insert_with(|| {
+                let layer = self.next_layer;
+                self.next_layer += 1;
+                Object { kind: name.into(), layer, gain: 1., ..Default::default() }
             });
             o.locked = log.locked;
             o.lines = log.lines;
@@ -302,9 +410,60 @@ impl QlieVm {
         let storage = h.storage(self.client)?;
         self.system_data.write = Some(self.pool.spawn(move |cancel| {
             cancel.check()?;
-            storage.write_atomic(&VfsPath::new(Mount::Save, FILE)?, &bytes)?;
+            let path = VfsPath::new(Mount::Save, FILE)?;
+            check_destination(storage.as_ref(), &path)?;
+            storage.write_atomic(&path, &bytes)?;
             Ok(())
         })?);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crysirror_core::{Result as CoreResult, service::{AssetReader, MemoryAssetReader, StorageMetadata}};
+    struct Profile {
+        local: Option<Vec<u8>>,
+        pc: Vec<u8>,
+    }
+    impl ClientStorage for Profile {
+        fn read(&self, p: &VfsPath) -> CoreResult<Vec<u8>> {
+            match (p.mount(),p.relative()) {
+                (Mount::Asset,"pcsavedata/SystemData.dat") => Ok(self.pc.clone()),
+                (Mount::Save,FILE) => self.local.clone().ok_or(Error::NotFound),
+                _ => Err(Error::NotFound),
+            }
+        }
+        fn open_read(&self,p:&VfsPath) -> CoreResult<Arc<dyn AssetReader>> {
+            Ok(Arc::new(MemoryAssetReader(self.read(p)?.into())))
+        }
+        fn metadata(&self,mount:Mount,path:&str)->CoreResult<Option<StorageMetadata>> {
+            Ok(self.read(&VfsPath::new(mount,path)?).ok().map(|v|StorageMetadata{
+                is_directory:false,size:Some(v.len() as u64),created_ms:None,modified_ms:None,accessed_ms:None,
+            }))
+        }
+        fn write_atomic(&self,_:&VfsPath,_:&[u8])->CoreResult<()>{panic!("import wrote to disk")}
+        fn remove(&self,_:&VfsPath)->CoreResult<()>{panic!("import removed a file")}
+        fn list(&self,_:Mount,_:&str)->CoreResult<Vec<String>>{Ok(vec![])}
+    }
+
+    #[test]
+    fn original_data_only_seeds_empty_profile_and_is_never_a_write_target() {
+        let pc = super::super::native_system_data::build_test_unicode_envelope(
+            &[], &[("Map\\Secret", 9)], &[], 42,
+        );
+        let cancel = crysirror_tasks::Cancellation::default();
+        let source = Arc::new(Profile {local:None,pc:pc.clone()});
+        assert!(exists(source.as_ref()).unwrap());
+        let seed = read(source,&cancel,42).unwrap().unwrap();
+        let data: Body = serde_json::from_slice(seed.strip_prefix(TAG.as_slice()).unwrap()).unwrap();
+        assert_eq!(data.flog.unwrap().table["map/secret"], "9");
+        let path = VfsPath::new(Mount::Save,FILE).unwrap();
+        let existing = Arc::new(Profile {local:Some(seed.clone()),pc:vec![1,2,3]});
+        assert_eq!(read(existing.clone(), &cancel, 42).unwrap().unwrap(),seed);
+        check_destination(existing.as_ref(),&path).unwrap();
+        let protected = Profile { local:Some(pc),pc:vec![] };
+        assert!(check_destination(&protected,&path).is_err());
     }
 }

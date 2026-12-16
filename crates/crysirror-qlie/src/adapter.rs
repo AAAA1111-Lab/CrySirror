@@ -59,6 +59,7 @@ mod rule_prepare;
 mod snd_native;
 mod sound_filters;
 mod sys_native;
+mod native_system_data;
 mod system_data;
 mod theora_native;
 mod thread;
@@ -76,6 +77,9 @@ pub struct Config {
     /// The original executable in the game folder (ParamStr(0)), if found.
     #[serde(default)]
     pub executable: Option<String>,
+    /// Loose asset paths in the game folder that shadow packed archive entries.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub loose_overrides: Vec<String>,
 }
 #[derive(Default)]
 struct EmbeddedMedia {
@@ -105,6 +109,9 @@ struct Object {
     preparing: bool,
     pending_blob: Option<(String, Arc<[u8]>)>,
     motion: usize,
+    /// A button state transition found no matching motion in the bundle; the
+    /// compatibility fallback chain was reported once already.
+    motion_fallback_warned: bool,
     started: u64,
     offset: u64,
     children: Vec<u32>,
@@ -127,8 +134,8 @@ struct Object {
     hit_bounds: Option<[f32; 4]>,
     hit_mask: Option<crysirror_scene::ui::WidgetHitMask>,
     hit_mask_job: Option<(String, Task<crysirror_scene::ui::WidgetHitMask>)>,
-    hit_mask_key: Option<String>,
-    hit_mask_plane_key: Option<String>,
+    hit_mask_key: Option<Vec<(String, [[u32; 2]; 4])>>,
+    hit_mask_plane_key: Option<Vec<String>>,
     hit_mask_sources: BTreeMap<String, crysirror_scene::ui::WidgetHitMask>,
     hit_mask_bounds: Option<[f32; 4]>,
     /// Last layer spec the owning bar submitted for this part. `put` cancels
@@ -146,6 +153,10 @@ struct Object {
     draw_images: BTreeMap<(usize, usize, usize), render::DrawImage>,
     button_state: (bool, bool, u32),
     ui_registered: bool,
+    layer_visible: Option<bool>,
+    ui_visible: Option<bool>,
+    ui_enabled: Option<bool>,
+    ui_bar_value: Option<u32>,
     /// Last camera parent issued for this object's anchor proxy; a repeat
     /// frame re-issues `set_parent` only when the selection changes (C30).
     anchor_parent: Option<u32>,
@@ -210,7 +221,38 @@ pub struct QlieVm {
     next_layer: u32,
     next_image: u32,
     load: Option<(String, Task<resources::Loaded>)>,
-    image_job: Option<crysirror_core::image_processing::ImageJob>,
+    image_job: Option<(String, crysirror_core::image_processing::ImageJob)>,
+    /// Decoded ABMP templates and standalone blobs reused by later objects,
+    /// save restore and repeated scene rebuilds.
+    bundle_cache: BTreeMap<String, Arc<resources::Bundle>>,
+    bundle_cache_bytes: usize,
+    blob_cache: BTreeMap<String, Arc<[u8]>>,
+    blob_cache_bytes: usize,
+    /// Decoded image resources keyed by `(asset path, physical slot)`.
+    /// Replacements use `usize::MAX` as their slot.
+    image_cache: BTreeMap<(String, usize), visual::CachedImage>,
+    image_cache_bytes: usize,
+    image_cache_order: std::collections::VecDeque<(String, usize)>,
+    /// Reference count for shared published `UploadedImage` paths across
+    /// objects' `images`/`originals` slots and `image_cache`.
+    published_image_refs: BTreeMap<String, usize>,
+    /// Shared decoded hit-mask coverage planes keyed by published image path.
+    hit_mask_plane_cache: BTreeMap<String, crysirror_scene::ui::WidgetHitMask>,
+    hit_mask_plane_bytes: usize,
+    hit_mask_plane_order: std::collections::VecDeque<String>,
+    /// Concurrent member decodes for the object whose image is being loaded.
+    image_batch: Vec<visual::ImageBatchJob>,
+    image_batch_cursor: usize,
+    image_batch_owner: Option<String>,
+    /// Wall time the current object image load began, for the done line.
+    image_batch_started: Option<u64>,
+    /// Concurrent `\l` slot-override loads/decodes.
+    slot_override_batch: Vec<visual::SlotOverrideJob>,
+    /// In-flight nested `.b` replacement decode state for `\li,slot,"child.b"`.
+    pending_nested_replace: Option<visual::PendingNestedReplace>,
+    /// A `\l` slot binding is waiting for its animation bundle to finish; skip
+    /// the per-frame slot scan when no binding was recorded.
+    slot_overrides_dirty: bool,
     glyph_sheet: Option<glyph_pictures::SheetJob>,
     sound_scan: Option<(String, Task<f64>)>,
     /// Reader clock origins (time), game and system readers.
@@ -241,10 +283,14 @@ pub struct QlieVm {
     error: Option<String>,
     stop_poll: Option<(usize, StopWait)>,
     media_ids: BTreeSet<u32>,
-    file_query: Option<(String, Task<bool>)>,
+    file_query: Option<(String, Task<(bool, Option<(String, BTreeSet<String>)>)>)>,
     file_operation: Option<files::Pending>,
     list_io: Option<files::ListIo>,
-    save_query: Option<(String, Task<save_metadata::ReadResult>)>,
+    save_query: Option<(String, Task<save_metadata::ReadOutcome>)>,
+    save_slot_cache: BTreeMap<String, save_metadata::SlotCacheEntry>,
+    save_slot_cache_bytes: usize,
+    save_slot_cache_order: std::collections::VecDeque<String>,
+    save_dir_cache: BTreeMap<String, BTreeSet<String>>,
     skip_until: u64,
     frame_event: Option<FrameEvent>,
     last_frame_event: Option<u64>,
@@ -259,6 +305,7 @@ pub struct QlieVm {
     dialog: Option<dialogs::TextDialog>,
     choice: Option<dialogs::ChoiceDialog>,
     file_dialog: Option<dialogs::FilePending>,
+    url_request: Option<misc_native::UrlRequest>,
     color_dialog: Option<dialogs::ColorDialog>,
     unavailable: BTreeSet<String>,
     random: Option<animation_clock::RandomTable>,
@@ -291,6 +338,9 @@ pub struct QlieVm {
     /// Process-wide native strings (sys fc, form caption).
     global_strings: BTreeMap<String, String>,
     input_device: input_device::InputDevice,
+    /// Native `\ds` pointer-proximity display-space gate and touch wake/collapse
+    /// latch (see `thread::DisplaySpaceState`).
+    display_space: thread::DisplaySpaceState,
     /// Anchor object id -> proxy layer carrying only its transform (5D1644).
     anchor_proxies: BTreeMap<String, u32>,
     /// Transformed (filtered) sound preparation: ticket and owning object.
@@ -299,6 +349,26 @@ pub struct QlieVm {
     mosaic: Option<i32>,
     rule_preparation: rule_prepare::RulePreparation,
     colour_flash: bool,
+}
+fn valid_asset_catalog_mapping(logical: &str, actual: &str) -> Result<bool> {
+    let canonical_actual = crate::program::canonical(actual)?;
+    if canonical_actual == logical {
+        return Ok(true);
+    }
+    if !canonical_actual.is_ascii() {
+        for alt in [
+            crate::program::sjis_filename(&canonical_actual),
+            crate::program::gbk_filename(&canonical_actual),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if crate::program::canonical(&alt).ok().as_deref() == Some(logical) {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
 }
 impl QlieVm {
     pub fn new(client: ClientId, config: Config) -> Result<Self> {
@@ -313,7 +383,7 @@ impl QlieVm {
         VfsPath::new(Mount::Asset, &config.script)?;
         for (path, value) in &config.assets {
             ensure!(
-                crate::program::canonical(value)? == *path,
+                valid_asset_catalog_mapping(path, value)?,
                 "QLIE resource catalog key"
             );
             VfsPath::new(Mount::Asset, value)?;
@@ -331,7 +401,7 @@ impl QlieVm {
             paused_random: None,
             client,
             config,
-            pool: TaskPool::new("qlie-resource", 2, 8)?,
+            pool: TaskPool::new("qlie-resource", 4, 32)?,
             boot: None,
             machine: None,
             text: BTreeMap::new(),
@@ -340,6 +410,24 @@ impl QlieVm {
             next_image: 0,
             load: None,
             image_job: None,
+            bundle_cache: BTreeMap::new(),
+            bundle_cache_bytes: 0,
+            blob_cache: BTreeMap::new(),
+            blob_cache_bytes: 0,
+            image_cache: BTreeMap::new(),
+            image_cache_bytes: 0,
+            image_cache_order: std::collections::VecDeque::new(),
+            published_image_refs: BTreeMap::new(),
+            hit_mask_plane_cache: BTreeMap::new(),
+            hit_mask_plane_bytes: 0,
+            hit_mask_plane_order: std::collections::VecDeque::new(),
+            image_batch: Vec::new(),
+            image_batch_cursor: 0,
+            image_batch_owner: None,
+            image_batch_started: None,
+            slot_override_batch: Vec::new(),
+            pending_nested_replace: None,
+            slot_overrides_dirty: false,
             glyph_sheet: None,
             sound_scan: None,
             script_clock: [0; 2],
@@ -369,6 +457,10 @@ impl QlieVm {
             file_operation: None,
             list_io: None,
             save_query: None,
+            save_slot_cache: BTreeMap::new(),
+            save_slot_cache_bytes: 0,
+            save_slot_cache_order: std::collections::VecDeque::new(),
+            save_dir_cache: BTreeMap::new(),
             skip_until: 0,
             frame_event: None,
             last_frame_event: None,
@@ -383,6 +475,7 @@ impl QlieVm {
             dialog: None,
             choice: None,
             file_dialog: None,
+            url_request: None,
             color_dialog: None,
             unavailable: BTreeSet::new(),
             random: None,
@@ -408,6 +501,7 @@ impl QlieVm {
             id_counter: 0,
             global_strings: BTreeMap::new(),
             input_device: Default::default(),
+            display_space: Default::default(),
             anchor_proxies: BTreeMap::new(),
             audio_resource: None,
             mosaic: None,
@@ -449,15 +543,69 @@ impl QlieVm {
         }
         Ok(None)
     }
+    fn continuation_pending(&self) -> bool {
+        self.load.is_some()
+            || self.image_job.is_some()
+            || !self.image_batch.is_empty()
+            || !self.slot_override_batch.is_empty()
+            || self.pending_nested_replace.is_some()
+            || self.glyph_sheet.is_some()
+            || self.sound_scan.is_some()
+            || self.thread_image.is_some()
+            || self.file_hash.is_some()
+            || self.filter_job.is_some()
+            || self.audio_ticket.is_some()
+            || self.audio_seek.is_some()
+            || self.audio_resource.is_some()
+            || self.file_query.is_some()
+            || self.save_query.is_some()
+            || self.file_operation.is_some()
+            || self.list_io.is_some()
+            || self.misc_io.is_some()
+            || self.url_request.is_some()
+            || self.sdat_io.is_some()
+            || self.clip_io.is_some()
+            || self.rule_preparation.is_pending()
+            || self.save_job.is_some()
+            || self.rebuild.is_some()
+            || self.objects.values().any(|o| o.preparing)
+    }
+    fn wait_yield(&self, now: u64) -> Option<VmYield> {
+        self.wait.as_ref().map(|wait| match wait {
+            Wait::Clock(t) | Wait::FixedClock(t) => VmYield::WaitUntil((*t).min(now + 1)),
+            Wait::Stop(_) => VmYield::WaitUntil(now + 1),
+            Wait::Button { deadline: Some(t) } => VmYield::WaitUntil((*t).min(now + 1)),
+            Wait::Time { deadline, .. } => VmYield::WaitUntil((*deadline).min(now + 1)),
+            _ => VmYield::WaitUntil(now + 1),
+        })
+    }
     fn resolve_movie(&self, m: &Machine, name: &str) -> Result<String> {
         // Native standalone movie loaders (BIMAN 513464/517F14) search the
         // installed movie directory in addition to FilePack resources. The
         // script's path manager remains ordered; no arbitrary basename match.
-        let candidates = self.resource_candidates(m, name)?;
-        let movie_candidates = ["GameData/Movie", "Movie"].into_iter().filter_map(|directory| {
+        let mut candidates = self.resource_candidates(m, name)?;
+        candidates.extend(["GameData/Movie", "Movie"].into_iter().filter_map(|directory| {
             crate::program::canonical(&format!("{directory}/{name}")).ok()
-        });
-        for logical in candidates.into_iter().chain(movie_candidates) {
+        }));
+        // Chinese repacks transcode filenames between CP932 and GBK across
+        // scripts/archives/loose folders; after exact/resource candidates miss,
+        // try standalone movie folders under transcoded spellings too.
+        if !name.is_ascii() {
+            for transcoded in [
+                crate::program::gbk_filename(name),
+                crate::program::sjis_filename(name),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                for base in ["GameData/Movie", "Movie"] {
+                    if let Ok(logical) = crate::program::canonical(&format!("{base}/{transcoded}")) {
+                        candidates.push(logical);
+                    }
+                }
+            }
+        }
+        for logical in candidates {
             if let Some(actual) = self.config.assets.get(&logical) {
                 return Ok(actual.clone());
             }
@@ -487,6 +635,22 @@ impl QlieVm {
                     .map(Value::text)
                     .is_none_or(|file| !file.eq_ignore_ascii_case("self"))
             })
+    }
+    fn consume_engine_reset(
+        &mut self,
+        h: &mut dyn HostServices,
+        m: &mut Machine,
+    ) -> Result<bool> {
+        if !self
+            .system_request
+            .as_ref()
+            .is_some_and(|cb| cb.action == "engine_reset")
+        {
+            return Ok(false);
+        }
+        let callback = self.system_request.take().unwrap();
+        self.reset_engine(h, m, &callback.label, &callback.file)?;
+        Ok(true)
     }
     fn run(&mut self, h: &mut dyn HostServices, budget: u32) -> Result<VmYield> {
         if self.random.is_none() {
@@ -545,7 +709,9 @@ impl QlieVm {
             self.script_clock = [h.now_ms(); 2];
             self.initialized = true;
         }
-        self.update_visuals(h)?;
+        if !(self.rebuild.is_some() && self.host_thread == ThreadKind::Game) {
+            self.update_visuals(h)?;
+        }
         let mut m = self.machine.take().unwrap();
         // A scheduler quantum can end after a pure control transfer, before
         // the next syscall has refreshed the host's selected-object cache.
@@ -557,30 +723,51 @@ impl QlieVm {
             .cloned()
             .unwrap_or_default();
         let result = (|| {
+            if self.consume_engine_reset(h, &mut m)? {
+                return Ok(VmYield::WaitUntil(h.now_ms() + 1));
+            }
+            // A save load initiated on GameThread replaces `m.frame` as soon as
+            // `begin_restore` runs, so subsequent ticks can no longer retry the
+            // original `dat\l` instruction. Drive the rebuild queue here before
+            // dispatching events or executing the resumed continuation.
+            if self.rebuild.is_some() && m.thread_kind() == ThreadKind::Game {
+                if !self.poll_load_rebuild(h, &mut m)? {
+                    return Ok(VmYield::WaitUntil(h.now_ms() + 1));
+                }
+                self.update_visuals(h)?;
+                self.selection = m.frame.selection.clone();
+                m.scope = self
+                    .selection
+                    .get(self.scope_next)
+                    .or_else(|| self.selection.first())
+                    .cloned()
+                    .unwrap_or_default();
+            }
             if m.executed >= self.next_object_collection && m.object_types.len() > 256 {
                 self.collect_objects(h, &mut m)?;
                 self.next_object_collection = m.executed.saturating_add(16384);
             }
             let system_button_pending = self.pending_system_button();
-            if (self.frame_event.is_none() || system_button_pending)
+            let system_request_pending = self.system_request.is_some();
+            // A queued button callback or scripted system request must not wait
+            // behind the frame-event budget: at most one dispatch happens per
+            // millisecond, and the per-frame event is due again on every one of
+            // them, so `eve:onframe` would own every slot while it sits pending.
+            let priority_due = system_button_pending
+                || !self.button_callbacks.is_empty()
+                || system_request_pending;
+            if (self.frame_event.is_none() || system_button_pending || system_request_pending)
                 && self.cross_host.is_none()
-                && (self.last_frame_event != Some(h.now_ms()) || system_button_pending)
-                && self.load.is_none()
-                && self.image_job.is_none()
-                && self.glyph_sheet.is_none()
-                && self.sound_scan.is_none()
-                && self.thread_image.is_none()
-                && self.file_hash.is_none()
-                && self.filter_job.is_none()
-                && self.audio_ticket.is_none()
-                && self.audio_seek.is_none()
-                && self.save_query.is_none()
-                && self.file_operation.is_none()
-                && self.list_io.is_none()
-                && self.misc_io.is_none()
-                && self.sdat_io.is_none()
-                && self.clip_io.is_none()
+                && dispatch_slot_open(priority_due, self.last_frame_event == Some(h.now_ms()))
+                && !self.continuation_pending()
             {
+                // A pending button callback outranks the per-frame event. Both
+                // share the single "once per millisecond" dispatch slot below,
+                // so draining the per-frame event first starves a system button
+                // for as long as `eve:onframe` stays registered: the click only
+                // surfaced when some later input happened to consume the slot
+                // on a millisecond the frame event had already run. Serving the
+                // click first keeps `Wait::Stop` + `eve:onframe` responsive.
                 let callback = if let Some(id) = self.button_callbacks.pop_front() {
                     if let Some(o) = self.objects.get(&id) {
                         for i in 0..4 {
@@ -631,11 +818,9 @@ impl QlieVm {
                         None
                     }
                 } else if let Some(callback) = self.system_request.take() {
-                    if callback.action == "engine_reset" {
-                        self.reset_engine(h, &mut m, &callback.label, &callback.file)?;
-                    } else {
-                        self.dispatch_system_request(h, &mut m, callback)?;
-                    }
+                    self.dispatch_system_request(h, &mut m, callback)?;
+                    self.scope_next = 0;
+                    m.scope.clear();
                     None
                 } else if let Some(callback) = self.key_callback(&m)? {
                     Some(callback)
@@ -656,16 +841,39 @@ impl QlieVm {
                     self.dispatch_callback(h, &mut m, callback)?;
                 }
             }
-            if let Some(yielded) = self.poll_wait(h, &mut m)? {
-                return Ok(yielded);
+            if !self.continuation_pending() {
+                if let Some(yielded) = self.poll_wait(h, &mut m)? {
+                    return Ok(yielded);
+                }
             }
             for _ in 0..budget {
                 let Some(ins) = m.current()? else {
                     if m.return_call()? {
+                        self.apply_frame_wait(h, &mut m)?;
                         self.finish_thread_call(h, &m)?;
                         if let Some(yielded) = self.finish_frame_event(h, &mut m)? {
                             return Ok(yielded);
                         }
+                        if let Some((depth, label)) = &self.stop_poll {
+                            if m.stack.len() == *depth {
+                                self.wait = Some(Wait::Stop(label.clone()));
+                                self.stop_poll = None;
+                                return Ok(VmYield::WaitUntil(h.now_ms() + 1));
+                            }
+                        }
+                        if let Some(yielded) = self.wait_yield(h.now_ms()) {
+                            return Ok(yielded);
+                        }
+                        continue;
+                    }
+                    if self.consume_engine_reset(h, &mut m)? {
+                        return Ok(VmYield::WaitUntil(h.now_ms() + 1));
+                    }
+                    if let Some(callback) = self.system_request.take() {
+                        self.dispatch_system_request(h, &mut m, callback)?;
+                        self.selection = m.frame.selection.clone();
+                        self.scope_next = 0;
+                        m.scope = self.selection.first().cloned().unwrap_or_default();
                         continue;
                     }
                     self.reset_system_input_on_halt();
@@ -688,29 +896,31 @@ impl QlieVm {
                             return Ok(VmYield::WaitUntil(h.now_ms() + 1));
                         }
                     }
+                    if let Some(yielded) = self.wait_yield(h.now_ms()) {
+                        return Ok(yielded);
+                    }
                     continue;
                 }
                 let before = (m.frame.path.clone(), m.frame.pc);
-                if !self
+                let done = self
                     .native(h, &mut m, &ins)
-                    .with_context(|| context.clone())?
-                {
+                    .with_context(|| context.clone())?;
+                if !done {
                     return Ok(VmYield::WaitUntil(h.now_ms() + 1));
                 }
                 if m.frame.path == before.0 && m.frame.pc == before.1 {
                     m.frame.pc += 1;
                 }
                 m.executed += 1;
-                if self.wait.is_some() {
-                    return Ok(match self.wait {
-                        Some(Wait::Clock(t) | Wait::FixedClock(t)) => {
-                            VmYield::WaitUntil(t.min(h.now_ms() + 1))
-                        }
-                        Some(Wait::Stop(_)) => VmYield::WaitUntil(h.now_ms() + 1),
-                        Some(Wait::Button { deadline: Some(t) }) => VmYield::WaitUntil(t.min(h.now_ms() + 1)),
-                        Some(Wait::Time { deadline, .. }) => VmYield::WaitUntil(deadline.min(h.now_ms() + 1)),
-                        _ => VmYield::WaitUntil(h.now_ms() + 1),
-                    });
+                if self.halt_requested {
+                    self.reset_system_input_on_halt();
+                    return Ok(VmYield::Halted);
+                }
+                if self.consume_engine_reset(h, &mut m)? {
+                    return Ok(VmYield::WaitUntil(h.now_ms() + 1));
+                }
+                if let Some(yielded) = self.wait_yield(h.now_ms()) {
+                    return Ok(yielded);
                 }
             }
             Ok(VmYield::BudgetExhausted)
@@ -1020,11 +1230,27 @@ impl QlieVm {
                 self.copy_native_value_object(h, m, &destination.text(), &source.text())?;
             }
             "scp" => {
-                ensure!(!a.is_empty() && a.len() <= 16, "QLIE object selection ABI");
+                ensure!(a.len() <= 16, "QLIE object selection ABI");
+                // Native `\scp` (0x6d7884) evaluates target expressions on the
+                // active `\srct` source thread while recording the resulting
+                // selection on the executing thread's frame.
+                let use_game_source = m.thread_kind() == ThreadKind::System
+                    && m.source_thread_kind() == ThreadKind::Game;
                 let mut selection = Vec::new();
                 for name in a {
-                    let key = m.key(name)?;
-                    let id = m.value(&key)?.text();
+                    if name.trim().is_empty() {
+                        continue;
+                    }
+                    let (key, value) = if use_game_source {
+                        let key = m.game_key(name)?;
+                        let value = m.game_value(&key)?;
+                        (key, value)
+                    } else {
+                        let key = m.key(name)?;
+                        let value = m.value(&key)?;
+                        (key, value)
+                    };
+                    let id = value.text();
                     ensure!(
                         m.object_types.contains_key(&id),
                         "QLIE scope is not an object: {key}"
@@ -1044,8 +1270,15 @@ impl QlieVm {
                 self.wait = Some(Wait::FixedClock(h.now_ms().saturating_add(duration)));
             }
             "skip" => {
-                ensure!(a.len() == 1, "QLIE clock skip ABI");
-                let duration = u64::try_from(m.eval(&a[0])?.integer()?)?;
+                ensure!(a.len() <= 1, "QLIE clock skip ABI");
+                let duration = a
+                    .first()
+                    .map(|v| m.eval(v))
+                    .transpose()?
+                    .map(|v| v.integer())
+                    .transpose()?
+                    .unwrap_or(0);
+                let duration = u64::try_from(duration)?;
                 ensure!(duration <= 86_400_000, "QLIE clock skip limit");
                 self.submit(
                     h,
@@ -1071,7 +1304,8 @@ impl QlieVm {
                     .map(|v| m.eval(v)?.integer())
                     .transpose()?
                     .unwrap_or(0);
-                self.wait = Some(Wait::Clock(h.now_ms().saturating_add(n.max(0) as u64)));
+                let duration = n.max(0) as u64;
+                self.wait = Some(Wait::Clock(h.now_ms().saturating_add(duration)));
             }
             "draw" | "zero" => {
                 self.update_visuals(h)?;
@@ -1117,24 +1351,58 @@ impl QlieVm {
                 } else {
                     let path = crate::program::canonical(&name)?;
                     if self.file_query.is_none() {
+                        if let Some(cached) = self.save_slot_cache.get(&path) {
+                            let found = !matches!(cached, save_metadata::SlotCacheEntry::Missing);
+                            m.result(0, Value::Int(i32::from(found)));
+                            return Ok(true);
+                        }
+                        let (dir, leaf) = save_metadata::split_save_dir(&path);
+                        if self
+                            .save_dir_cache
+                            .get(dir)
+                            .is_some_and(|names| !names.contains(leaf))
+                        {
+                            self.remember_save_slot(&path, save_metadata::SlotCacheEntry::Missing);
+                            m.result(0, Value::Int(0));
+                            return Ok(true);
+                        }
                         let storage = h.storage(self.client)?;
                         let source = path.clone();
+                        let want_dir_list = !self.save_dir_cache.contains_key(dir);
+                        let (dir_owned, leaf_owned) = (dir.to_owned(), leaf.to_owned());
                         self.file_query = Some((
                             path.clone(),
                             self.pool.spawn(move |cancel| {
                                 cancel.check()?;
-                                Ok(storage
+                                let found = storage
                                     .metadata(Mount::Save, &source)?
-                                    .is_some_and(|s| !s.is_directory))
+                                    .is_some_and(|s| !s.is_directory);
+                                let dir_listing = if want_dir_list {
+                                    save_metadata::list_save_dir_filtered(
+                                        storage.as_ref(),
+                                        &dir_owned,
+                                        &leaf_owned,
+                                        found,
+                                    )
+                                } else {
+                                    None
+                                };
+                                Ok((found, dir_listing))
                             })?,
                         ));
                     }
                     let (expected, job) = self.file_query.as_mut().unwrap();
                     ensure!(expected == &path, "QLIE file-existence completion identity");
-                    let Some(found) = job.try_take()? else {
+                    let Some((found, dir_listing)) = job.try_take()? else {
                         return Ok(false);
                     };
                     self.file_query = None;
+                    if let Some((dir, names)) = dir_listing {
+                        self.save_dir_cache.insert(dir, names);
+                    }
+                    if !found {
+                        self.remember_save_slot(&path, save_metadata::SlotCacheEntry::Missing);
+                    }
                     m.result(0, Value::Int(i32::from(found)));
                 }
             }
@@ -1179,10 +1447,15 @@ impl QlieVm {
             }
             "bsub" => {
                 // BIMAN titles call the bundled BREGEXP.DLL BSubst form
-                // `\bsub,"s/pattern/replacement/flags",target`; the older
+                // `\bsub,"s/pattern/replacement/flags",target`; early titles also
+                // pass `{s/pattern/replacement/flags}`, and the older
                 // three-field (text, pattern, replacement) form is retained.
                 let (text, regex, replacement, global) = if a.len() == 2 {
-                    let command = m.eval(&a[0])?.text();
+                    let command = if let Some(inner) = unwrap_brace_literal(&a[0]) {
+                        inner.to_owned()
+                    } else {
+                        m.eval(&a[0])?.text()
+                    };
                     let text = m.eval(&a[1])?.text();
                     let (regex, replacement, global) =
                         crate::bregexp::substitution(&command)?;
@@ -1409,13 +1682,26 @@ impl QlieVm {
             // first match's groups; a failed match has no groups.
             "bmat" => {
                 ensure!(a.len() >= 2, "QLIE regex match ABI");
-                let text = m.eval(&a[0])?.text();
-                let pattern_value = m.eval(&a[1])?;
-                let pattern = pattern_value.text();
-                let all = crate::expression::parse_integer(&pattern) == Some(1);
-                let regex = regex::RegexBuilder::new(&pattern)
-                    .size_limit(1024 * 1024)
-                    .build()?;
+                let (text, regex, all) = if let Some(inner) = unwrap_brace_literal(&a[0]) {
+                    let (regex, global) = crate::bregexp::match_pattern(inner)?;
+                    (m.eval(&a[1])?.text(), regex, global)
+                } else {
+                    let first = m.eval(&a[0])?.text();
+                    if let Some((regex, global)) = (a.len() == 2 && first.starts_with(['m', '/']))
+                        .then(|| crate::bregexp::match_pattern(&first).ok())
+                        .flatten()
+                    {
+                        (m.eval(&a[1])?.text(), regex, global)
+                    } else {
+                        let pattern_value = m.eval(&a[1])?;
+                        let pattern = pattern_value.text();
+                        let all = crate::expression::parse_integer(&pattern) == Some(1);
+                        let regex = regex::RegexBuilder::new(&pattern)
+                            .size_limit(1024 * 1024)
+                            .build()?;
+                        (first, regex, all)
+                    }
+                };
                 let found: Vec<String> = if all {
                     regex
                         .find_iter(&text)
@@ -1436,7 +1722,7 @@ impl QlieVm {
                     m.result_text(i, s);
                 }
             }
-            "stid" => {
+            "stid" | "fint" => {
                 let s = m.eval(a.first().context("QLIE stid")?)?.text();
                 let fallback = a
                     .get(1)
@@ -1490,8 +1776,11 @@ impl VmAdapter for QlieVm {
     fn presentation_pending(&self) -> bool {
         self.load.is_some()
             || self.image_job.is_some()
+            || !self.image_batch.is_empty()
+            || !self.slot_override_batch.is_empty()
             || self.thread_image.is_some()
             || self.filter_job.is_some()
+            || self.rule_preparation.is_pending()
     }
     fn engine_id(&self) -> &'static str {
         "qlie"
@@ -1511,6 +1800,7 @@ impl VmAdapter for QlieVm {
         self.input = input;
         let new_tick = self.last_tick_ms != Some(h.now_ms());
         self.filter_input(h.now_ms(), new_tick);
+        self.update_display_space_input();
         if new_tick {
             self.tick_ms = self
                 .last_tick_ms
@@ -1562,6 +1852,21 @@ impl VmFactory for Factory {
         )?))
     }
 }
+/// Whether the single per-millisecond dispatch slot may run this pass.
+///
+/// The per-frame event is due again on every millisecond it has not just run
+/// on, so it would otherwise take the slot unconditionally and a queued button
+/// callback would never reach the front while `eve:onframe` stays registered.
+/// A pending click therefore opens the slot even when the frame event already
+/// ran within this millisecond (6A1xxx: the native dispatcher services the
+/// button before the frame callback).
+fn unwrap_brace_literal(raw: &str) -> Option<&str> {
+    raw.trim().strip_prefix('{')?.strip_suffix('}')
+}
+
+fn dispatch_slot_open(button_due: bool, frame_event_ran_this_ms: bool) -> bool {
+    button_due || !frame_event_ran_this_ms
+}
 pub fn register(registry: &mut AdapterRegistry) -> Result<()> {
     registry.register("qlie", Arc::new(Factory))
 }
@@ -1596,5 +1901,289 @@ mod hardening_determinism_tests {
     fn test_hardening_restore_clock_aligned() {
         let _ = <QlieVm as VmAdapter>::step;
         assert_eq!(restore_clock(1_000, 5_000), 1_000);
+    }
+}
+
+#[cfg(test)]
+mod dispatch_slot_tests {
+    use super::dispatch_slot_open;
+
+    /// `Wait::Stop` + `eve:onframe` used to starve system buttons: the frame
+    /// event is due on every millisecond, consumed the slot, and the queued
+    /// click only surfaced on a later pointer event. A pending button has to
+    /// open the slot even inside a millisecond the frame event already used.
+    #[test]
+    fn pending_button_outranks_a_frame_event_that_already_ran() {
+        assert!(dispatch_slot_open(true, true));
+        assert!(dispatch_slot_open(true, false));
+    }
+
+    /// With no click queued the frame event keeps its once-per-millisecond
+    /// cadence; otherwise it would spin on every scheduler pass.
+    #[test]
+    fn frame_event_keeps_its_millisecond_cadence() {
+        assert!(dispatch_slot_open(false, false));
+        assert!(!dispatch_slot_open(false, true));
+    }
+
+    #[test]
+    fn valid_asset_catalog_mapping_accepts_canonical_and_encoding_aliases_only() {
+        use super::valid_asset_catalog_mapping;
+        assert!(valid_asset_catalog_mapping("startup.s", "Startup.s").unwrap());
+        assert!(valid_asset_catalog_mapping(
+            "scenario/本編/w00_op_01.s",
+            "scenario/杮曇/w00_op_01.s"
+        )
+        .unwrap());
+        assert!(valid_asset_catalog_mapping("movie/儘僑.ogv", "Movie/ロゴ.ogv").unwrap());
+        assert!(!valid_asset_catalog_mapping("a.s", "b.s").unwrap());
+    }
+
+    fn test_vm() -> super::QlieVm {
+        super::QlieVm::new(
+            crysirror_core::state::ClientId(1),
+            super::Config {
+                script: "startup.s".into(),
+                canvas: [800, 600],
+                assets: std::collections::BTreeMap::from([("startup.s".into(), "startup.s".into())]),
+                parameters: Vec::new(),
+                executable: None,
+                loose_overrides: Vec::new(),
+            },
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn continuation_pending_covers_preparing_objects_and_rebuild() {
+        let mut vm = test_vm();
+        assert!(!vm.continuation_pending());
+
+        vm.objects.insert(
+            "eff".into(),
+            super::Object {
+                preparing: true,
+                ..Default::default()
+            },
+        );
+        assert!(vm.continuation_pending());
+        vm.objects.clear();
+        assert!(!vm.continuation_pending());
+
+        struct NoopHost;
+        impl crysirror_core::service::FileSystem for NoopHost {
+            fn read(
+                &mut self,
+                _: crysirror_core::state::ClientId,
+                _: &crysirror_core::path::VfsPath,
+            ) -> crysirror_core::Result<Vec<u8>> {
+                unreachable!()
+            }
+            fn write_atomic(
+                &mut self,
+                _: crysirror_core::state::ClientId,
+                _: &crysirror_core::path::VfsPath,
+                _: &[u8],
+            ) -> crysirror_core::Result<()> {
+                unreachable!()
+            }
+        }
+        impl crysirror_core::service::HostServices for NoopHost {
+            fn now_ms(&self) -> u64 {
+                0
+            }
+            fn submit(
+                &mut self,
+                _: crysirror_core::state::ClientId,
+                _: &[crysirror_core::state::Command],
+            ) -> crysirror_core::Result<()> {
+                Ok(())
+            }
+        }
+        let mut host = NoopHost;
+        vm.rebuild = Some(super::save_state::Rebuild::default());
+        assert!(vm.continuation_pending());
+        vm.cancel_rebuild(&mut host);
+        assert!(!vm.continuation_pending());
+    }
+
+    #[test]
+    fn wait_yield_covers_active_waits_for_return_and_control_paths() {
+        use crysirror_core::vm::VmYield;
+        let mut vm = test_vm();
+        assert!(matches!(vm.wait_yield(100), None));
+
+        vm.wait = Some(super::Wait::Clock(150));
+        assert!(matches!(vm.wait_yield(100), Some(VmYield::WaitUntil(101))));
+
+        vm.wait = Some(super::Wait::Time {
+            deadline: 105,
+            label: String::new(),
+        });
+        assert!(matches!(vm.wait_yield(100), Some(VmYield::WaitUntil(101))));
+
+        vm.wait = Some(super::Wait::Stop(super::StopWait {
+            label: "@@stop".into(),
+            deadline: None,
+        }));
+        assert!(matches!(vm.wait_yield(100), Some(VmYield::WaitUntil(101))));
+    }
+
+    #[test]
+    fn empty_scp_clears_selection_and_skips_empty_slots() {
+        use crysirror_core::{
+            path::VfsPath,
+            service::{FileSystem, HostServices},
+            state::{ClientId, Command},
+            Result as CoreResult,
+        };
+        use std::{collections::BTreeMap, sync::Arc};
+
+        struct NoopHost;
+        impl FileSystem for NoopHost {
+            fn read(&mut self, _: ClientId, _: &VfsPath) -> CoreResult<Vec<u8>> {
+                unreachable!()
+            }
+            fn write_atomic(&mut self, _: ClientId, _: &VfsPath, _: &[u8]) -> CoreResult<()> {
+                unreachable!()
+            }
+        }
+        impl HostServices for NoopHost {
+            fn now_ms(&self) -> u64 {
+                0
+            }
+            fn submit(&mut self, _: ClientId, _: &[Command]) -> CoreResult<()> {
+                Ok(())
+            }
+        }
+
+        let program = Arc::new(
+            crate::program::Program::parse("startup.s", b"@@top\n\t\\scp,,a,\n\t\\scp\n").unwrap(),
+        );
+        let mut machine =
+            super::Machine::new(BTreeMap::from([("startup.s".into(), program.clone())]), "startup.s")
+                .unwrap();
+        let obj_id = "object/game/1".to_owned();
+        machine.object_types.insert(obj_id.clone(), "list".into());
+        machine.globals.insert("a".into(), super::Value::Text(obj_id.clone()));
+
+        let mut vm = test_vm();
+        let mut host = NoopHost;
+
+        assert!(vm.native(&mut host, &mut machine, &program.code[0]).unwrap());
+        assert_eq!(machine.scope, obj_id);
+        assert_eq!(machine.frame.selection, vec![obj_id.clone()]);
+        assert_eq!(vm.selection, vec![obj_id]);
+        assert_eq!(vm.scope_next, 0);
+
+        vm.scope_next = 1;
+        assert!(vm.native(&mut host, &mut machine, &program.code[1]).unwrap());
+        assert!(machine.scope.is_empty());
+        assert!(machine.frame.selection.is_empty());
+        assert!(vm.selection.is_empty());
+        assert_eq!(vm.scope_next, 0);
+    }
+
+    #[test]
+    fn bmat_brace_match_and_fint_parse_decimal_and_hex() {
+        use crysirror_core::{
+            path::VfsPath,
+            service::{FileSystem, HostServices},
+            state::{ClientId, Command},
+            Result as CoreResult,
+        };
+        use std::{collections::BTreeMap, sync::Arc};
+
+        struct NoopHost;
+        impl FileSystem for NoopHost {
+            fn read(&mut self, _: ClientId, _: &VfsPath) -> CoreResult<Vec<u8>> {
+                unreachable!()
+            }
+            fn write_atomic(&mut self, _: ClientId, _: &VfsPath, _: &[u8]) -> CoreResult<()> {
+                unreachable!()
+            }
+        }
+        impl HostServices for NoopHost {
+            fn now_ms(&self) -> u64 {
+                0
+            }
+            fn submit(&mut self, _: ClientId, _: &[Command]) -> CoreResult<()> {
+                Ok(())
+            }
+        }
+
+        let src = b"@@top
+\t\\gvar,str,s
+\t\\cal,s=\"A1\"
+\t\\bmat,{m/[a-zA-Z]\\d/k},s
+\t\\fint,\"$FFFFFFFF\",0
+\t\\fint,\"bad\",77
+";
+        let program = Arc::new(crate::program::Program::parse("startup.s", src).unwrap());
+        let mut machine =
+            super::Machine::new(BTreeMap::from([("startup.s".into(), program.clone())]), "startup.s")
+                .unwrap();
+        let mut vm = test_vm();
+        let mut host = NoopHost;
+
+        assert!(machine.control(&program.code[0]).unwrap());
+        assert!(machine.control(&program.code[1]).unwrap());
+        assert!(vm.native(&mut host, &mut machine, &program.code[2]).unwrap());
+        assert_eq!(machine.value("ResultInt[0]").unwrap(), super::Value::Int(1));
+        assert_eq!(
+            machine.value("ResultStr[0]").unwrap(),
+            super::Value::Text("A1".into())
+        );
+
+        assert!(vm.native(&mut host, &mut machine, &program.code[3]).unwrap());
+        assert_eq!(machine.value("ResultInt[0]").unwrap(), super::Value::Int(-1));
+
+        assert!(vm.native(&mut host, &mut machine, &program.code[4]).unwrap());
+        assert_eq!(machine.value("ResultInt[0]").unwrap(), super::Value::Int(77));
+    }
+
+    #[test]
+    fn skip_and_clk_accept_an_omitted_duration() {
+        use crysirror_core::{
+            path::VfsPath,
+            service::{FileSystem, HostServices},
+            state::{ClientId, Command},
+            Result as CoreResult,
+        };
+        use std::{collections::BTreeMap, sync::Arc};
+
+        struct NoopHost;
+        impl FileSystem for NoopHost {
+            fn read(&mut self, _: ClientId, _: &VfsPath) -> CoreResult<Vec<u8>> {
+                unreachable!()
+            }
+            fn write_atomic(&mut self, _: ClientId, _: &VfsPath, _: &[u8]) -> CoreResult<()> {
+                unreachable!()
+            }
+        }
+        impl HostServices for NoopHost {
+            fn now_ms(&self) -> u64 {
+                0
+            }
+            fn submit(&mut self, _: ClientId, _: &[Command]) -> CoreResult<()> {
+                Ok(())
+            }
+            fn submit_engine(&mut self, _: ClientId, _: u32, _: &[u8]) -> CoreResult<()> {
+                Ok(())
+            }
+        }
+
+        let src = b"@@top
+\t\\skip
+\t\\clk
+";
+        let program = Arc::new(crate::program::Program::parse("startup.s", src).unwrap());
+        let mut machine =
+            super::Machine::new(BTreeMap::from([("startup.s".into(), program.clone())]), "startup.s")
+                .unwrap();
+        let mut vm = test_vm();
+        let mut host = NoopHost;
+        assert!(vm.native(&mut host, &mut machine, &program.code[0]).unwrap());
+        assert!(vm.native(&mut host, &mut machine, &program.code[1]).unwrap());
     }
 }

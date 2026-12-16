@@ -135,3 +135,77 @@ impl VfsProvider for LooseFirst {
         Ok(names.into_iter().collect())
     }
 }
+
+/// Overlay a fixed set of known loose files ahead of lower providers with zero
+/// disk probing for non-member paths.
+pub(super) struct LooseFiles {
+    asset: Dir,
+    files: std::collections::BTreeSet<String>,
+}
+impl LooseFiles {
+    pub(super) fn new(asset: Dir, files: std::collections::BTreeSet<String>) -> Self {
+        Self { asset, files }
+    }
+}
+impl VfsProvider for LooseFiles {
+    fn kind(&self) -> &'static str {
+        "loose-files"
+    }
+    fn container_source(&self) -> Option<&str> {
+        None
+    }
+    fn container_source_for(&self, _relative: &str) -> Option<&str> {
+        None
+    }
+    fn exists(&self, relative: &str) -> bool {
+        self.files.contains(relative)
+    }
+    fn read(&self, relative: &str) -> Result<Vec<u8>> {
+        if !self.files.contains(relative) {
+            return Err(Error::NotFound);
+        }
+        if relative.is_empty() || VfsPath::new(Mount::Asset, relative)?.relative() != relative {
+            return Err(Error::Invalid("loose override path must be canonical"));
+        }
+        read_limited_virtual(&self.asset, relative, false)
+    }
+    fn open(&self, relative: &str) -> Result<Arc<dyn AssetReader>> {
+        if !self.files.contains(relative) {
+            return Err(Error::NotFound);
+        }
+        if relative.is_empty() || VfsPath::new(Mount::Asset, relative)?.relative() != relative {
+            return Err(Error::Invalid("loose override path must be canonical"));
+        }
+        let file = self.asset.open(relative).map_err(io)?;
+        let metadata = file.metadata().map_err(io)?;
+        if !metadata.is_file() {
+            return Err(Error::Invalid("loose override stream must be a file"));
+        }
+        Ok(Arc::new(CapAssetReader {
+            file: Mutex::new(file),
+            len: metadata.len(),
+        }))
+    }
+    fn list_dir(&self, relative: &str) -> Result<Vec<String>> {
+        let mut names = std::collections::BTreeSet::new();
+        if relative.is_empty() {
+            for path in &self.files {
+                if let Some(child) = path.split('/').next().filter(|s| !s.is_empty()) {
+                    names.insert(child.to_owned());
+                }
+            }
+        } else {
+            for path in &self.files {
+                if let Some(rest) = path.strip_prefix(relative).and_then(|s| s.strip_prefix('/')) {
+                    if let Some(child) = rest.split('/').next().filter(|s| !s.is_empty()) {
+                        names.insert(child.to_owned());
+                    }
+                }
+            }
+            if names.is_empty() {
+                return Err(Error::NotFound);
+            }
+        }
+        Ok(names.into_iter().collect())
+    }
+}
