@@ -99,9 +99,9 @@ impl QlieVm {
             "fm" => {
                 self.submit(h, json!({"ui":[{"op":"set_window_minimized","minimized":true}]}))?;
             }
-            // 70527C empties the two resource caches (4EF768 sets their
-            // capacity to 0 and back); engine-owned caches have no VM state.
-            "cr" => {}
+            // 70527C empties resource caches (4EF768 sets capacity to zero
+            // and back). Live visual objects retain their own publications.
+            "cr" => self.clear_visual_caches(h)?,
             // ref (6B9BB4 + 567124) forces a screen redraw; the engine
             // presents every frame.
             "ref" => {}

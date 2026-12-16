@@ -273,6 +273,27 @@ impl QlieVm {
         }
         Ok(uploaded)
     }
+    pub(super) fn clear_visual_caches(&mut self, h: &mut dyn HostServices) -> Result<()> {
+        // Drop the cache's ownership only. In-flight decodes and live slots
+        // have independent owners and must survive a cache flush.
+        while let Some(key) = self.image_cache_order.front().cloned() {
+            if let Some(entry) = self.image_cache.get(&key) {
+                let uploaded = entry.uploaded.clone();
+                self.release_published_image(h, uploaded.path.relative())?;
+                let entry = self.image_cache.remove(&key).unwrap();
+                self.image_cache_bytes -= entry.bytes;
+            }
+            self.image_cache_order.pop_front();
+        }
+        self.bundle_cache.clear();
+        self.bundle_cache_bytes = 0;
+        self.blob_cache.clear();
+        self.blob_cache_bytes = 0;
+        self.hit_mask_plane_cache.clear();
+        self.hit_mask_plane_order.clear();
+        self.hit_mask_plane_bytes = 0;
+        Ok(())
+    }
     pub(super) fn invalidate_cached_image(
         &mut self,
         h: &mut dyn HostServices,
@@ -2757,6 +2778,39 @@ mod tests {
         let member = vm.objects["eff"].bundle.as_ref().unwrap().slot(0).unwrap();
         assert!(member.is_video());
         assert!(member.bytes.starts_with(b"IMOAVI"));
+    }
+
+    #[test]
+    fn system_cache_flush_retains_live_image_and_reloads_from_storage() {
+        let mut vm = test_vm();
+        let script = Arc::new(crate::program::Program::parse("startup.s", b"@@top\n\t\\end\n").unwrap());
+        let mut machine = Machine::new(BTreeMap::from([("startup.s".into(), script)]), "startup.s").unwrap();
+        let storage = MemStorage::with_files(BTreeMap::from([("btn.png".into(), b"PNG".to_vec())]));
+        let mut host = VisualTestHost::new(storage.clone());
+        for id in ["a", "b"] {
+            vm.objects.insert(id.into(), Object {
+                thread: ThreadKind::Game,
+                kind: "img".into(),
+                layer: 10,
+                ..Default::default()
+            });
+            while !vm.load_image(&mut host, id, "btn.png").unwrap() {
+                std::thread::yield_now();
+            }
+            assert!(!vm.image_cache.is_empty());
+            assert!(vm.sys_native_method(&mut host, &mut machine, "sys", "cr", &[]).unwrap());
+            assert!(vm.image_cache.is_empty() && vm.image_cache_order.is_empty());
+            assert_eq!((vm.image_cache_bytes, vm.blob_cache_bytes, vm.bundle_cache_bytes), (0, 0, 0));
+            assert!(host.released.lock().unwrap().is_empty());
+        }
+        assert_eq!(storage.reads.load(std::sync::atomic::Ordering::Relaxed), 2);
+        let a = vm.objects.remove("a").unwrap();
+        let b = vm.objects.remove("b").unwrap();
+        let paths = [a.images[0].as_ref().unwrap().path.relative(), b.images[0].as_ref().unwrap().path.relative()];
+        assert_ne!(paths[0], paths[1]);
+        vm.free_visual(&mut host, &a).unwrap();
+        vm.free_visual(&mut host, &b).unwrap();
+        assert_eq!(host.released.lock().unwrap().as_slice(), paths);
     }
 
     #[test]
