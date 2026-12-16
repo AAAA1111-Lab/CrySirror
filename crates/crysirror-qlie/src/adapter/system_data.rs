@@ -46,6 +46,15 @@ pub(super) struct State {
     written: Option<u64>,
     checked_at: Option<u64>,
 }
+#[cfg(test)]
+impl State {
+    pub(super) fn with_boot_tasks(
+        data: Task<Option<Vec<u8>>>,
+        config: Task<Option<Vec<u8>>>,
+    ) -> Self {
+        Self { boot: Some(data), config_boot: Some(config), ..Self::default() }
+    }
+}
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Log {

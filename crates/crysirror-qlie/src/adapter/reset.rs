@@ -312,6 +312,56 @@ mod tests {
         vm
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn system_data_boot_consumes_each_completion_once_in_either_order() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+        for data_first in [false, true] {
+            let mut vm = make_vm(&[("startup.s", b"@@top\n\t\\wait,1\n")], "startup.s");
+            let mut machine = vm.machine.take().unwrap();
+            let mut host = RecordingHost::new(0);
+            let line = ("startup.s".to_owned(), 17);
+            vm.read_lines.insert(line.clone());
+            let data = vm.system_data_bytes(&machine).unwrap();
+            vm.read_lines.clear();
+            let config: Vec<u8> = "\u{feff}MessageSpeed=7".encode_utf16()
+                .flat_map(u16::to_le_bytes).collect();
+
+            // A single FIFO worker guarantees that the first result is
+            // available before the second job signals it has started.
+            let pool = crysirror_tasks::TaskPool::new("qlie-boot-order", 1, 4).unwrap();
+            let (first, second) = if data_first { (data, config) } else { (config, data) };
+            let (started, ready) = mpsc::channel();
+            let (resume, paused) = mpsc::channel();
+            let timeout = Duration::from_secs(5);
+            let early = pool.spawn(move |_| Ok(Some(first))).unwrap();
+            let late = pool.spawn(move |_| {
+                started.send(())?;
+                paused.recv_timeout(timeout)?;
+                Ok(Some(second))
+            }).unwrap();
+            ready.recv_timeout(timeout).unwrap();
+            vm.system_data = if data_first {
+                super::super::system_data::State::with_boot_tasks(early, late)
+            } else {
+                super::super::system_data::State::with_boot_tasks(late, early)
+            };
+            for _ in 0..3 {
+                assert!(!vm.poll_system_data_boot(&mut host, &mut machine).unwrap());
+                assert!(!vm.system_data.loaded);
+                assert!(vm.read_lines.is_empty());
+            }
+            resume.send(()).unwrap();
+            pool.spawn(|_| Ok(())).unwrap().wait().unwrap();
+            assert!(vm.poll_system_data_boot(&mut host, &mut machine).unwrap());
+            assert_eq!(vm.system_data.config.as_deref(), Some("MessageSpeed=7"));
+            assert!(vm.read_lines.remove(&line));
+            assert!(vm.poll_system_data_boot(&mut host, &mut machine).unwrap());
+            assert!(vm.read_lines.is_empty(), "boot data applied twice");
+        }
+    }
+
     #[test]
     fn sys_reset_at_system_eof_resets_to_startup_without_halting() {
         let mut vm = make_vm(
