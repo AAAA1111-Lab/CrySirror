@@ -1,5 +1,14 @@
 # Kimaten room investigation
 
+## Reviewed scope
+
+New Game uses the existing opening controller through the first 142 messages.
+The investigation starts at label 142 in `01.MES`. The reviewed route then
+crosses into `01_02.MES`, reaches café dialogue 83–85 and unlocks the first
+six notebook entries at labels 183–184. The earlier player hashes and
+original slot numbers below identify historical comparisons. Validate a
+new build through ordinary play with an isolated data directory.
+
 ## Profile and addresses
 
 The R21 code baseline is `10d1962c`. Read the installed `01.MES`, `01_02.MES` and `LIBLARY.LIB` from the scoped script mount. The primary label entries are little-endian byte offsets from the end of both tables. Labels in these story modules identify the `0x19` instruction itself. Branch operands are big-endian offsets into the same code body. The two story modules have 492 and 761 labels respectively. The library has no labels. Its 52 registrations use an argument count, an identifier and a `0x16` registration whose operand skips the function body.
@@ -45,7 +54,24 @@ The action chooser reads `ACTSELECT.AREA`. Inside a CAREA map the lower-right re
 
 The four-byte prefix `SK02` identifies a CrySirror room record in the existing slot sidecar. It is followed by the little-endian scenario label, a SHA-256 of the payload and the UTF-8 JSON payload. The payload includes the named scenario, current instruction and return frames, operand stack, local and global variables, keyed records, pending host call, input wait and scene. Loading parses a detached record, checks instruction boundaries, banks, frames, wait operands and asset scope, then installs the state. Restoring at a choice leaves the selection pending. The eight-byte `SK01` opening cursor and the previously supported native opening record remain readable. The room sidecar does not write any native flag, selection or thumbnail files.
 
-## Desktop evidence for the first room branch
+For this profile the saved label encloses the scenario call site. A wait
+inside LIB uses the outermost caller for that check. Registered function
+IDs and host service IDs are immediate integers. The three supported
+input waits use literal arguments and, for the investigation selectors,
+the addition of two literals. Validation compares these instructions
+against the suspended call. Checking for an arbitrary system-call opcode
+would also admit unrelated commands. This constraint applies only to
+restoring the reviewed waits and leaves normal branch execution unchanged.
+
+The storage worker reopens the required scene members on the scoped
+mounts, checks the background headers and canvas size, and rebinds the
+active script and VO track when applicable. The host validates the
+detached machine and scene before replacing the live room. A missing
+member or mismatched wait leaves the load menu open with a diagnostic.
+These checks cover availability and consistency. Media decoding remains
+with the shared services. A digest does not authenticate third-party saves.
+
+## Historical desktop evidence for the first room branch
 
 A Windows Release player entered via ordinary `play` and New Game using a recorded input track and the production offscreen WGPU host. The first investigation reached label 149 after selecting the wall. A subsequent build progressed past the voiced line and returned with the bag background and Talk enabled. From that menu the normal Save UI wrote an isolated slot. A fresh player used the title Load button and returned to label 144, PC `0xa3c8`, actions [1,1,0,0] and investigation flags [0,0,0,0,0,0,1]. A third process loaded the same slot and opened the later map at label 160, PC `0xbea5`. This run used executable SHA-256 `3be9c1eb1bf8837374471399c7f9b5c1f960a358c6a03d537d0f9db43919b647`. Later source changes to hotspot highlighting, standing placement and dialogue input require their own desktop replay.
 
