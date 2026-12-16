@@ -333,7 +333,7 @@ fn clipped_replace_copies_transparency_instead_of_blending_over_old_pixels() {
 }
 
 #[test]
-fn unsupported_blend_group_opacity_and_active_composite_fail_explicitly() {
+fn capture_preserves_add_and_isolates_opacity_but_rejects_external_crossfade() {
     for mode in [0, 1, 2] {
         let mut root = solid(100, None, [0., 0., 16., 16.], [255; 4], 0);
         let mut parent = solid(101, Some(100), [0., 0., 8., 8.], [255; 4], 1);
@@ -364,7 +364,24 @@ fn unsupported_blend_group_opacity_and_active_composite_fail_explicitly() {
                 .unwrap();
         }
         let mut c = destination(&mut layers);
-        assert!(c.apply_batch(CLIENT, &[copy(100)], &mut layers).is_err());
+        let result = c.apply_batch(CLIENT, &[copy(100)], &mut layers);
+        if mode == 2 {
+            assert!(result.unwrap_err().to_string().contains("active composite"));
+            continue;
+        }
+        result.unwrap();
+        let snapshot = snapshot_primitive(&layers);
+        let Paint::Snapshot { layers: frozen, .. } = &snapshot.paint else { unreachable!() };
+        if mode == 0 {
+            assert!(frozen.iter().any(|l| l.id == 100 && l.blend == Blend::Add));
+        } else {
+            let group = frozen.iter().find(|l| l.id == 101).unwrap();
+            assert_eq!(group.opacity, 128);
+            let Paint::Snapshot { layers: isolated, .. } = &group.paint else {
+                panic!("expected group opacity to be applied once");
+            };
+            assert!(isolated.iter().any(|l| l.id == 102 && l.opacity == 255));
+        }
     }
 }
 
