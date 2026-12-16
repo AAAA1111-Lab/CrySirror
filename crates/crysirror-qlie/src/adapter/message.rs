@@ -120,6 +120,10 @@ pub(super) struct Message {
     pub(super) created: bool,
     pub(super) bound_parent: Option<u32>,
     initial: usize,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    waits: BTreeMap<usize, u64>,
+    #[serde(default)]
+    elapsed_ms: u64,
     auto_scroll: bool,
     click: u32,
     kinsoku_begin: String,
@@ -145,8 +149,53 @@ pub(super) struct Message {
 impl Message {
     /// TMLSaveData keeps the reveal position (MesPos/State): a page saved
     /// mid-reveal continues revealing from the glyphs already shown.
-    pub(super) fn prepare_save(&mut self, visible: usize) {
-        self.initial = visible.min(self.glyphs.len());
+    pub(super) fn resume_at(&mut self, paint: &crysirror_scene::layer::Paint, fallback: usize) {
+        let status = paint.glyph_reveal_status();
+        if !self.waits.is_empty()
+            && status.as_ref().is_some_and(|s| !s.complete)
+            && let crysirror_scene::layer::Paint::GlyphRun { reveal: Some(clock), .. } = paint
+        {
+            self.elapsed_ms = clock.elapsed_ms;
+            return;
+        }
+        self.waits.clear();
+        self.elapsed_ms = 0;
+        self.initial = status.map_or(fallback, |s| s.visible).min(self.glyphs.len());
+    }
+
+    // Snow Woman y01-01.s uses [w,200][spd,100]. Interpret w as a
+    // millisecond hold at the current boundary. Native timing is unverified.
+    fn reveal(&self) -> Result<serde_json::Value> {
+        let interval = self.style.interval;
+        if self.waits.is_empty() {
+            return Ok(json!({"interval_ms":interval,"initial_visible":self.initial}));
+        }
+        fn gcd(mut a: u64, mut b: u64) -> u64 {
+            while b != 0 { (a,b) = (b,a % b); }
+            a
+        }
+        let tick = self.waits.values().copied().fold(interval, gcd);
+        let total = self.glyphs.len();
+        ensure!(tick > 0 && tick <= 86_400_000 && self.initial <= total
+            && self.waits.keys().all(|i| (self.initial..=total).contains(i)), "invalid QLIE wait clock");
+        let mut steps = Vec::new();
+        let mut initial = self.initial;
+        for pos in self.initial..=total {
+            let hold = self.waits.get(&pos).copied().unwrap_or(0) / tick;
+            let advance = if pos == total { 0 } else { interval / tick };
+            let count = hold.checked_add(advance).context("QLIE wait overflow")?;
+            ensure!(count <= (65536 - steps.len()) as u64, "QLIE message clock budget");
+            steps.resize(steps.len() + count as usize, pos);
+            if pos != total {
+                if let Some(last) = steps.last_mut() {
+                    *last = pos + 1;
+                } else {
+                    initial = pos + 1;
+                }
+            }
+        }
+        Ok(json!({"interval_ms":tick,"initial_visible":initial,
+            "prefix_steps":steps,"elapsed_ms":self.elapsed_ms}))
     }
     pub(super) fn reset_for_restore(&mut self) {
         // Picture sheets are republished by the rebuild; until then their
@@ -183,6 +232,8 @@ impl Message {
             created: false,
             bound_parent: None,
             initial: 0,
+            waits: BTreeMap::new(),
+            elapsed_ms: 0,
             auto_scroll: false,
             click: 0,
             kinsoku_begin: String::new(),
@@ -531,6 +582,16 @@ fn markup(
                     char::from_u32(n(1, 95)? as u32).context("QLIE inline character code")?;
                 glyphs(h, message, &character.to_string())?;
             }
+            "w" => {
+                ensure!(args.len() == 2, "QLIE [w] expects one duration");
+                let ms = n(1, 0)?;
+                ensure!((0..=86_400_000).contains(&ms), "invalid QLIE [w] duration");
+                if ms != 0 {
+                    let hold = message.waits.entry(message.glyphs.len()).or_default();
+                    *hold = hold.checked_add(ms as u64).filter(|&v| v <= 86_400_000)
+                        .context("QLIE message wait duration")?;
+                }
+            }
             "spd" => message.style.interval = n(1, message.defaults.interval as i32)?.max(0) as u64,
             "b" => {
                 let bold = n(1, 1)? != 0;
@@ -588,7 +649,7 @@ impl QlieVm {
             (message.area[2] - x).max(1),
             (message.area[3] - y).max(1),
         ];
-        let paint = json!({"kind":"glyph_run","font":message.style.font,"size":message.style.size[1],"glyphs":message.glyphs,"reveal":{"interval_ms":message.style.interval,"initial_visible":message.initial}});
+        let paint = json!({"kind":"glyph_run","font":message.style.font,"size":message.style.size[1],"glyphs":message.glyphs,"reveal":message.reveal()?});
         let cmd = if message.created {
             json!({"op":"set_paint","id":message.layer,"paint":paint})
         } else {
@@ -646,7 +707,7 @@ impl QlieVm {
                     let message = self.objects[id].message.as_ref().unwrap();
                     (message.layer, message.created, message.initial)
                 };
-                let visible = if created {
+                let previous_paint = if created {
                     let spec: LayerSpec = serde_json::from_slice(&h.query_engine(
                         self.client,
                         crysirror_core::service::EngineQuery::Layer(layer),
@@ -654,12 +715,9 @@ impl QlieVm {
                     // A message whose engine layer is no longer a glyph run
                     // keeps its current reveal position instead of jumping
                     // back to hidden.
-                    spec.paint
-                        .glyph_reveal_status()
-                        .map(|s| s.visible)
-                        .unwrap_or(previous_initial)
+                    Some(spec.paint)
                 } else {
-                    0
+                    None
                 };
                 let mut fonts = BTreeMap::new();
                 let library = h.font_library(self.client)?;
@@ -718,7 +776,9 @@ impl QlieVm {
                     msg.style.glyph_style = Some(slot.style);
                     msg.style.bold = msg.style.bold_override.unwrap_or(slot.style.bold);
                 }
-                msg.initial = visible.min(msg.glyphs.len());
+                if let Some(paint) = previous_paint {
+                    msg.resume_at(&paint, previous_initial);
+                }
                 if msg.text.len() + text.len() <= 1 << 20 {
                     msg.text.push_str(&text);
                 }
@@ -766,6 +826,8 @@ impl QlieVm {
                 let msg = self.objects.get_mut(id).unwrap().message.as_mut().unwrap();
                 msg.defaults = msg.style.clone();
                 msg.glyphs.clear();
+                msg.waits.clear();
+                msg.elapsed_ms = 0;
                 msg.text.clear();
                 msg.cursor = CellCursor::at_start();
                 msg.initial = 0;
@@ -1028,6 +1090,40 @@ mod tests {
                 advance: 24.,
             })
         }
+    }
+
+    #[test]
+    fn waits_hold_exact_prefixes_resume_mid_pause_and_allow_skip() {
+        use crysirror_scene::layer::{Paint, GlyphReveal};
+        let mut msg = Message::new(1, [800, 600]);
+        markup(&MsgHost, &mut msg, "[w,200][spd,100]A[W,25][w,25]B[w,40]", &BTreeMap::new(), "test").unwrap();
+        let mut clock: GlyphReveal = serde_json::from_value(msg.reveal().unwrap()).unwrap();
+        clock.validate(2).unwrap();
+        for (ms, visible, complete) in [(299,0,false),(300,1,false),(449,1,false),(450,2,false),(489,2,false),(490,2,true)] {
+            clock.elapsed_ms = ms;
+            let status = clock.status(2);
+            assert_eq!((status.visible,status.complete), (visible,complete));
+        }
+        clock.elapsed_ms = 325;
+        let paint: Paint = serde_json::from_value(json!({"kind":"glyph_run","font":"default","size":24,"glyphs":msg.glyphs,"reveal":clock})).unwrap();
+        msg.resume_at(&paint, 0);
+        let restored: Message = serde_json::from_slice(&serde_json::to_vec(&msg).unwrap()).unwrap();
+        let mut resumed: GlyphReveal = serde_json::from_value(restored.reveal().unwrap()).unwrap();
+        assert_eq!(resumed, clock);
+        resumed.forced_complete = true;
+        assert!(resumed.status(2).complete);
+    }
+
+    #[test]
+    fn instant_text_still_observes_explicit_waits() {
+        let mut msg = Message::new(1, [800,600]);
+        markup(&MsgHost, &mut msg, "[spd,0]A[w,50]BC", &BTreeMap::new(), "test").unwrap();
+        let mut clock: crysirror_scene::layer::GlyphReveal = serde_json::from_value(msg.reveal().unwrap()).unwrap();
+        clock.validate(3).unwrap();
+        assert_eq!(clock.visible_count(3), 1);
+        clock.elapsed_ms = 50;
+        assert_eq!(clock.visible_count(3), 3);
+        assert!(markup(&MsgHost, &mut msg, "[w,-1]", &BTreeMap::new(), "test").is_err());
     }
 
     #[test]

@@ -837,10 +837,18 @@ impl DrawPipelines {
 impl Renderer {
     pub fn new(gpu: Arc<Gpu>, format: wgpu::TextureFormat) -> Self {
         let draw_pipelines = Arc::new(DrawPipelines::new(&gpu, format));
-        Self::with_draw_pipelines(gpu, format, draw_pipelines)
+        Self::with_draw_pipelines(gpu, format, draw_pipelines, false)
     }
 
-    fn with_draw_pipelines(gpu: Arc<Gpu>, format: wgpu::TextureFormat, draw_pipelines: Arc<DrawPipelines>) -> Self {
+    /// The destination is a display, so an 8-bit UNORM swapchain needs
+    /// explicit sRGB encoding in the final pass. Offscreen draws never opt in.
+    pub fn new_for_surface(gpu: Arc<Gpu>, format: wgpu::TextureFormat) -> Self {
+        let draw_pipelines = Arc::new(DrawPipelines::new(&gpu, format));
+        let encode = matches!(format, wgpu::TextureFormat::Rgba8Unorm | wgpu::TextureFormat::Bgra8Unorm);
+        Self::with_draw_pipelines(gpu, format, draw_pipelines, encode)
+    }
+
+    fn with_draw_pipelines(gpu: Arc<Gpu>, format: wgpu::TextureFormat, draw_pipelines: Arc<DrawPipelines>, encode: bool) -> Self {
         let d = &gpu.device;
         let camera_buffer = d.create_buffer(&wgpu::BufferDescriptor {
             label: Some("camera"),
@@ -911,7 +919,7 @@ impl Renderer {
             ray_lite: None,
             hardware_rt: None,
             pbr: None,
-            transitions: transition::Transitions::new(&gpu.device, &gpu.queue, format),
+            transitions: transition::Transitions::new(&gpu.device, &gpu.queue, format, encode),
             transition: None,
             gpu,
         }

@@ -132,7 +132,7 @@ impl Compositor {
             multiview_mask: None,
         });
         Self {
-            renderer: Box::new(Renderer::with_draw_pipelines(gpu.clone(), format, parent.draw_pipelines.clone())),
+            renderer: Box::new(Renderer::with_draw_pipelines(gpu.clone(), format, parent.draw_pipelines.clone(), false)),
             layout,
             pipeline,
             filter: None,

@@ -92,6 +92,7 @@ impl Transitions {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         format: wgpu::TextureFormat,
+        encode: bool,
     ) -> Self {
         let raw_format = format.remove_srgb_suffix();
         let present_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -129,7 +130,7 @@ impl Transitions {
                 multiview_mask: None,
             })
         };
-        let copy_pipeline = present("fs_copy");
+        let copy_pipeline = present(if encode { "fs_encode" } else { "fs_copy" });
         let decode_pipeline = present(if format.is_srgb() {
             "fs_decode"
         } else {

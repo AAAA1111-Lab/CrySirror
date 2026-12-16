@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 use super::*;
+mod documents;
 use jni::{
     objects::{JClass, JObject, JString},
     sys::{jint, jlong, jstring},
@@ -75,6 +76,9 @@ pub extern "system" fn Java_org_crysirror_player_Native_probe(
 ) -> jstring {
     let ptr = guarded(|| {
         let path: String = env.get_string(&path)?.into();
+        if path.starts_with("content://") {
+            return embedded::probe_provider(documents::Tree::new(&mut env, &path)?);
+        }
         embedded::probe(std::path::Path::new(&path))
     });
     reply(&mut env, ptr)
@@ -94,7 +98,26 @@ pub extern "system" fn Java_org_crysirror_player_Native_start(
             "Android host context is not initialized"
         );
         let request: String = env.get_string(&request)?.into();
-        let options: Options = serde_json::from_str(&request)?;
+        let mut options: Options = serde_json::from_str(&request)?;
+        let path = options.game.to_string_lossy();
+        let tree = path.starts_with("content://");
+        let services = documents::Tree::new(&mut env, if tree { &path } else { "" })?;
+        if tree {
+            options.provider = Some(services.clone());
+        }
+        options.desktop = Some(services);
+        // The emulator's ranchu Vulkan driver can crash in vkQueueSubmit,
+        // before wgpu can report a recoverable device error. Do not change
+        // hardware defaults or an explicit backend requested by the host.
+        if std::env::var_os("WGPU_BACKEND").is_none() {
+            let hardware = JString::from(
+                env.get_static_field("android/os/Build", "HARDWARE", "Ljava/lang/String;")?.l()?,
+            );
+            let hardware: String = env.get_string(&hardware)?.into();
+            if hardware == "ranchu" {
+                options.display_backends = Some(wgpu::Backends::GL);
+            }
+        }
         anyhow::ensure!(width > 0 && height > 0, "native surface size");
         insert_session(
             options,

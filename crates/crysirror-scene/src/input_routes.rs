@@ -1242,7 +1242,7 @@ mod tests {
         );
     }
     #[test]
-    fn menu_collision_leaves_ui_journal_and_clock_uncommitted() {
+    fn menu_owns_click_and_advances_clock_without_journaling_the_edge() {
         use crate::ui::UiCommand;
         use crate::{EngineSystems, ServiceBatch};
         let mut s = EngineSystems::default();
@@ -1258,21 +1258,16 @@ mod tests {
             },
         )
         .unwrap();
-        let before = serde_json::to_value(&s).unwrap();
-        assert!(
-            s.tick(
-                16,
-                InputFrame {
-                    buttons_down: buttons::MOUSE_LEFT,
-                    buttons_pressed: buttons::MOUSE_LEFT,
-                    pointer_x: 5,
-                    pointer_y: 5
-                },
-                [100, 100]
-            )
-            .is_err()
-        );
-        assert_eq!(serde_json::to_value(&s).unwrap(), before);
+        let click = InputFrame {
+            buttons_down: buttons::MOUSE_LEFT,
+            buttons_pressed: buttons::MOUSE_LEFT,
+            pointer_x: 5,
+            pointer_y: 5,
+        };
+        assert!(s.tick(16, click, [100, 100]).unwrap());
+        assert!(s.input_routes.ui_owns_input());
+        assert_eq!(s.input_routes.clock_ms, 16);
+        assert_eq!(s.input_routes.observation_frame(click).buttons_pressed, 0);
         assert_eq!(s.input_routes.stats(C).queued_samples, 0);
     }
     #[test]

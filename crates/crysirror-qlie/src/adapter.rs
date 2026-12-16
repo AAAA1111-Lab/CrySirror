@@ -59,6 +59,7 @@ mod rule_prepare;
 mod snd_native;
 mod sound_filters;
 mod sys_native;
+mod native_system_data;
 mod system_data;
 mod theora_native;
 mod thread;
@@ -304,6 +305,7 @@ pub struct QlieVm {
     dialog: Option<dialogs::TextDialog>,
     choice: Option<dialogs::ChoiceDialog>,
     file_dialog: Option<dialogs::FilePending>,
+    url_request: Option<misc_native::UrlRequest>,
     color_dialog: Option<dialogs::ColorDialog>,
     unavailable: BTreeSet<String>,
     random: Option<animation_clock::RandomTable>,
@@ -473,6 +475,7 @@ impl QlieVm {
             dialog: None,
             choice: None,
             file_dialog: None,
+            url_request: None,
             color_dialog: None,
             unavailable: BTreeSet::new(),
             random: None,
@@ -559,6 +562,7 @@ impl QlieVm {
             || self.file_operation.is_some()
             || self.list_io.is_some()
             || self.misc_io.is_some()
+            || self.url_request.is_some()
             || self.sdat_io.is_some()
             || self.clip_io.is_some()
             || self.rule_preparation.is_pending()

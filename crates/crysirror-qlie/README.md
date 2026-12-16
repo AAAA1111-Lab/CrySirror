@@ -44,10 +44,14 @@ Saves (`dat`/`mdat`/`tdat` `s`/`l`) write the native IMOSAVE110 envelope
 (signature, encrypted key tag, version, TDateTime, metadata strings, JPEG
 thumbnail at `ThumWidth`x`ThumHeight` q94, checksum) around a tagged
 CrySirror VM-state body. Restores rebuild objects, layers, cameras, image
-replacements and looping sounds through engine jobs. Original-engine save
-bodies and IMOSYSDATA12 SystemData files are reported and left untouched;
-they are not imported. `SystemData.dat` (shared calculator bank, read logs,
-read lines) and `GameData/System/Config.txt` live in the save mount.
+replacements and looping sounds through engine jobs. The original 6D5218
+story stream still requires a VM state mapping. Local `SystemData.dat` takes
+precedence. With no local profile, the read-only asset
+`pcsavedata/SystemData.dat` can seed the shared calculator bank and file
+and label log tables from ANSI or Unicode IMOSYSDATA12. The installation
+remains read-only. A native file in the save mount is protected from
+replacement. The app writes its own tagged data and
+`GameData/System/Config.txt` only in the save mount.
 
 Shared mechanisms used by this adapter: `pointer_swipe` (drag, fling and
 gesture direction), `pcm_filters` (echo, reverb, chorus, volume,

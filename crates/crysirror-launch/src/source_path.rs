@@ -45,6 +45,11 @@ impl fmt::Debug for SourcePath {
     }
 }
 impl SourcePath {
+    /// An already authorized, read-only tree. Never resolve its names on host disk.
+    pub fn from_provider(remote: Arc<dyn RemoteStorage>) -> Self {
+        Self { path: PathBuf::new(), remote: Some(remote) }
+    }
+
     pub fn local(path: impl AsRef<Path>) -> Self {
         Self {
             path: path.as_ref().into(),

@@ -3738,8 +3738,21 @@ mod mix_group_tests {
     };
     use std::collections::BTreeMap;
 
+    use crysirror_core::service::{DesktopRequest, DesktopRequestJob, DesktopRequestState, DesktopResponse};
+    struct LinkJob(bool);
+    impl DesktopRequestJob for LinkJob {
+        fn poll(&mut self) -> CoreResult<DesktopRequestState> {
+            Ok(if std::mem::replace(&mut self.0, true) {
+                DesktopRequestState::Ready(DesktopResponse::Opened)
+            } else {
+                DesktopRequestState::Pending
+            })
+        }
+    }
+
     #[derive(Default)]
     struct StubHost {
+        links: Vec<(ClientId, String)>,
         groups: BTreeMap<String, AudioMixGroupSettings>,
         submits: usize,
     }
@@ -3748,6 +3761,13 @@ mod mix_group_tests {
         fn write_atomic(&mut self, _: ClientId, _: &VfsPath, _: &[u8]) -> CoreResult<()> { Ok(()) }
     }
     impl HostServices for StubHost {
+        fn begin_desktop_request(&mut self, client: ClientId, request: DesktopRequest)
+            -> CoreResult<Box<dyn DesktopRequestJob>>
+        {
+            let DesktopRequest::OpenUrl { url } = request else { panic!("unexpected request") };
+            self.links.push((client, url));
+            Ok(Box::new(LinkJob(false)))
+        }
         fn now_ms(&self) -> u64 { 0 }
         fn submit(&mut self, _: ClientId, _: &[Command]) -> CoreResult<()> { Ok(()) }
         fn submit_engine(&mut self, _: ClientId, _: u32, _: &[u8]) -> CoreResult<()> { Ok(()) }
@@ -4246,11 +4266,22 @@ mod mix_group_tests {
         assert!(vm.object_method(&mut host, &mut machine, &program.code[11]).unwrap());
         assert_eq!(int0(&machine), Some(3));
 
-        // 4. misc \exct must not grant external URI access
+        // 4. misc \exct dispatches one request across the wait and resume
         let misc_id = QlieVm::builtin("misc", machine.source_thread_kind());
         machine.frame.selection = vec![misc_id.clone()];
         machine.scope = misc_id;
-        assert!(vm.object_method(&mut host, &mut machine, &program.code[12]).is_err());
+        assert!(!vm.object_method(&mut host, &mut machine, &program.code[12]).unwrap());
+        assert!(vm.url_request.is_some());
+        assert!(vm.object_method(&mut host, &mut machine, &program.code[12]).unwrap());
+        assert!(vm.url_request.is_none());
+        use crate::expression::Value;
+        for target in ["file:///bad", "javascript:bad", "https://u@host", "https://", "http://bad name"] {
+            assert!(vm.misc_native_method(&mut host, &mut machine, "exct", &[Value::Text(target.into())]).is_err());
+        }
+        assert!(vm.misc_native_method(&mut host, &mut machine, "exct", &[
+            Value::Text("https://example.invalid".into()), Value::Text("args".into()),
+        ]).is_err());
+        assert_eq!(host.links, vec![(ClientId(1), "http://example.invalid/".to_owned())]);
     }
 
     #[test]

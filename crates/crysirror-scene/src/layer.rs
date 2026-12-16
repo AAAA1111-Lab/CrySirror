@@ -955,7 +955,13 @@ impl GlyphReveal {
         GlyphRevealStatus {
             visible,
             total,
-            complete: visible == total,
+            // An explicit clock may hold the last prefix for additional ticks.
+            complete: visible == total && (self.forced_complete || self.prefix_steps.as_ref().is_none_or(|steps| {
+                match self.rate_per_second {
+                    Some(rate) => u128::from(self.elapsed_ms) * u128::from(rate) >= steps.len() as u128 * 1000,
+                    None => self.elapsed_ms >= self.interval_ms.saturating_mul(steps.len() as u64),
+                }
+            })),
         }
     }
     fn advance(&mut self, total: usize, delta_ms: u64) {

@@ -314,6 +314,37 @@ mod tests {
 
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
+    fn native_system_data_is_applied_atomically_and_protected() {
+        let mut vm = make_vm(&[("startup.s", b"@@top\n\t\\wait,1\n")], "startup.s");
+        let mut machine = vm.machine.take().unwrap();
+        vm.system_data = Default::default();
+        let mut host = RecordingHost::new(0);
+        let bytes = super::super::native_system_data::build_test_unicode_envelope(
+            &[("Progress", crate::expression::Value::Int(42))], &[("Event", 3)],
+            &[("Chapter", 7)], vm.save_key(),
+        );
+        let before = machine.shared_bank_state().unwrap();
+        let mut corrupt = bytes.clone();
+        corrupt[4] ^= 1;
+        assert!(vm.apply_system_data(&mut host, &mut machine, &corrupt).is_err());
+        assert_eq!(machine.shared_bank_state().unwrap(), before);
+        assert!(!vm.system_data.foreign);
+        vm.objects.remove("flog");
+        let next = vm.next_layer;
+        vm.next_layer = u32::MAX;
+        assert!(vm.apply_system_data(&mut host, &mut machine, &bytes).is_err());
+        assert_eq!(machine.shared_bank_state().unwrap(), before);
+        assert!(!vm.objects.contains_key("flog"));
+        vm.next_layer = next;
+        assert!(vm.apply_system_data(&mut host, &mut machine, &bytes).unwrap());
+        assert_eq!(machine.shared_bank_state().unwrap()["values"]["progress"],
+            serde_json::to_value(crate::expression::Value::Int(42)).unwrap());
+        assert_eq!(vm.objects["flog"].table["event"], "3");
+        assert_eq!(vm.objects["llog"].table["chapter"], "7");
+        assert!(vm.system_data.foreign);
+    }
+
+    #[test]
     fn system_data_boot_consumes_each_completion_once_in_either_order() {
         use std::sync::mpsc;
         use std::time::Duration;

@@ -790,8 +790,7 @@ impl QlieVm {
                 let layer: crysirror_scene::layer::LayerSpec = serde_json::from_slice(
                     &h.query_engine(self.client, crysirror_core::service::EngineQuery::Layer(message.layer))?,
                 )?;
-                let visible = layer.paint.glyph_reveal_status().map_or(usize::MAX, |s| s.visible);
-                message.prepare_save(visible);
+                message.resume_at(&layer.paint, usize::MAX);
             }
             let mut generator = o.generator.clone();
             if let Some(group) = &mut generator {

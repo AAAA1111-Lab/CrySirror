@@ -6,7 +6,16 @@
 //! save capability, then the asset capability (gsf maps both native roots to
 //! `./`); anything else is outside this client's authority and fails.
 use super::*;
-use crysirror_core::service::{CivilTimeQuery, CivilTimeState};
+use crysirror_core::service::{
+    CivilTimeQuery, CivilTimeState, DesktopRequest, DesktopRequestJob, DesktopRequestState,
+    DesktopResponse,
+};
+
+pub(super) struct UrlRequest {
+    owner: (String, usize),
+    url: String,
+    job: Box<dyn DesktopRequestJob>,
+}
 
 pub(super) enum MiscIo {
     Done,
@@ -293,13 +302,17 @@ impl QlieVm {
             // fkey answers only when an external key object was attached
             // (engine+324, set by the online activation path); never here.
             "fkey" => {}
-            // exec,file,params: ShellExecute "open". Only the client's own
-            // assets may be offered to the platform viewer; programs, URLs and
-            // parameters are not executed.
+            // ShellExecute "open" maps to the host viewer for scoped documents.
+            // The older exct spelling also sends web links to the URL provider.
             "exec" | "exct" => {
                 ensure!((1..=2).contains(&a.len()), "QLIE shell open ABI");
-                ensure!(s(1).is_empty(), "QLIE exec parameters are not supported: {}", s(1));
-                let path = self.capability_path(&s(0))?;
+                ensure!(s(1).is_empty(), "QLIE shell arguments are unsupported");
+                let target = s(0);
+                if op == "exct" && target.contains("://") {
+                    return self.open_web_link(h, m, target).map(Some);
+                }
+                ensure!(!target.contains(':'), "QLIE unsupported document scheme");
+                let path = self.capability_path(&target)?;
                 h.open_document(self.client, &VfsPath::new(Mount::Asset, &path)?)?;
             }
             // code,text,mode,seed,key: mode 0 encodes, otherwise decodes; a
@@ -326,6 +339,30 @@ impl QlieVm {
         }
         Ok(Some(true))
     }
+    fn open_web_link(&mut self, h: &mut dyn HostServices, m: &Machine, url: String) -> Result<bool> {
+        let owner = (m.frame.path.clone(), m.frame.pc);
+        if let Some(pending) = &self.url_request {
+            ensure!(pending.owner == owner && pending.url == url, "QLIE URL request owner");
+        } else {
+            let request = DesktopRequest::OpenUrl { url: url.clone() };
+            request.validate()?;
+            let authority = url.split_once("://").context("QLIE URL scheme")?.1
+                .split(['/', '?', '#']).next().unwrap_or_default();
+            ensure!(!authority.contains('@') && !url.contains('\\'), "QLIE URL authority");
+            let job = h.begin_desktop_request(self.client, request)?;
+            self.url_request = Some(UrlRequest { owner, url, job });
+        }
+        let mut pending = self.url_request.take().context("QLIE URL state")?;
+        match pending.job.poll()? {
+            DesktopRequestState::Pending => {
+                self.url_request = Some(pending);
+                Ok(false)
+            }
+            DesktopRequestState::Ready(DesktopResponse::Opened) => Ok(true),
+            DesktopRequestState::Ready(_) => bail!("unexpected QLIE URL response"),
+        }
+    }
+
     fn now_method(&mut self, h: &mut dyn HostServices, m: &mut Machine, op: &str) -> Result<bool> {
         let owner = (m.frame.path.clone(), m.frame.pc, op.to_owned());
         if self.misc_io.is_none() {

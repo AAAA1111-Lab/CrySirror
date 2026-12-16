@@ -18,7 +18,7 @@ positions and native object/thread state remain in the adapter.
 | ABMP/DPNG, cameras, filters and effects | Shared image-processing, Canvas and Layers | Resources and captures complete before publication. |
 | Messages, buttons and native dialogs | Shared Text/UI/Input | Native result and wait state; callback routing stays scoped. |
 | Sound filters, voice and movies | Shared Audio/Media | Native channel/cue and worker completion. |
-| Saves / thumbnails / SystemData | Scoped Storage and image capture | CrySirror state body; original saves/SystemData are not imported. |
+| Saves / thumbnails / SystemData | Scoped Storage and image capture | CrySirror reader state and native IMOSYSDATA12 shared bank and logs. Original 6D5218 story state is unsupported. |
 
 Game/patch packs are mounted in native priority order and the installed metadata
 supplies the canvas. Guest scripts cannot escape client roots. Retired Twitter
@@ -45,8 +45,12 @@ Behavior: [save/effect validation](../validation/qlie-saves-effects-2026-11-06.m
   capture. Resource rebuild precedes resumption of the saved game thread.
 - `sys\cr` releases cached visual resources. A live slot keeps its own
   published image reference until that slot is released.
-- `misc\exct` uses the same scoped document viewer as `exec`. External
-  commands, URI launches and nonempty shell arguments remain unsupported.
+- `misc\exct` uses the same scoped document viewer as `exec`. It also
+  delegates HTTP(S) links to the presenting host once per call. Other schemes,
+  embedded credentials and shell arguments are rejected.
+- Inline `[w,n]` holds the current glyph prefix for n milliseconds, including
+  at the start and end of a page. This interpretation of the observed
+  `[w,200][spd,100]` sequence still needs a native timing comparison.
 
 <!-- BEGIN GENERATED DISPATCH TABLES -->
 
@@ -57,8 +61,8 @@ Behavior: [save/effect validation](../validation/qlie-saves-effects-2026-11-06.m
 | Status | Entries |
 | --- | ---: |
 | Empty handler | 13 |
-| Handled | 683 |
-| Partial | 3 |
+| Handled | 681 |
+| Partial | 5 |
 | Unsupported | 2 |
 
 These tables cover the checked-in catalogues and explicit dispatch branches. An engine-wide upstream denominator is not inferred from these rows.
@@ -318,62 +322,62 @@ These tables cover the checked-in catalogues and explicit dispatch branches. An 
 
 | ID / API | Purpose | Status | Gap / condition | Source |
 | --- | --- | --- | --- | --- |
-| `cc` | cc | Handled | — | [message.rs:765](../../crates/crysirror-qlie/src/adapter/message.rs#L765) |
-| `?ap` | ?ap | Handled | — | [message.rs:913](../../crates/crysirror-qlie/src/adapter/message.rs#L913) |
-| `?as` | ?as | Handled | — | [message.rs:909](../../crates/crysirror-qlie/src/adapter/message.rs#L909) |
-| `?kwb` | ?kwb | Handled | — | [message.rs:926](../../crates/crysirror-qlie/src/adapter/message.rs#L926) |
-| `?kwd` | ?kwd | Handled | — | [message.rs:953](../../crates/crysirror-qlie/src/adapter/message.rs#L953) |
-| `?kwe` | ?kwe | Handled | — | [message.rs:927](../../crates/crysirror-qlie/src/adapter/message.rs#L927) |
-| `?kwl` | ?kwl | Handled | — | [message.rs:932](../../crates/crysirror-qlie/src/adapter/message.rs#L932) |
-| `?mc` | ?mc | Handled | — | [message.rs:975](../../crates/crysirror-qlie/src/adapter/message.rs#L975) |
-| `?ns` | ?ns | Handled | — | [message.rs:936](../../crates/crysirror-qlie/src/adapter/message.rs#L936) |
-| `?nsw` | ?nsw | Handled | — | [message.rs:923](../../crates/crysirror-qlie/src/adapter/message.rs#L923) |
-| `?tda` | ?tda | Handled | — | [message.rs:830](../../crates/crysirror-qlie/src/adapter/message.rs#L830) |
-| `?tlt` | ?tlt | Handled | — | [message.rs:953](../../crates/crysirror-qlie/src/adapter/message.rs#L953) |
-| `?tmg` | ?tmg | Handled | — | [message.rs:818](../../crates/crysirror-qlie/src/adapter/message.rs#L818) |
-| `?tp` | ?tp | Handled | — | [message.rs:805](../../crates/crysirror-qlie/src/adapter/message.rs#L805) |
-| `?ts` | ?ts | Handled | — | [message.rs:962](../../crates/crysirror-qlie/src/adapter/message.rs#L962) |
-| `ap` | ap | Handled | — | [message.rs:899](../../crates/crysirror-qlie/src/adapter/message.rs#L899) |
-| `as` | as | Handled | — | [message.rs:851](../../crates/crysirror-qlie/src/adapter/message.rs#L851) |
-| `kwb` | kwb | Handled | — | [message.rs:869](../../crates/crysirror-qlie/src/adapter/message.rs#L869) |
-| `kwd` | kwd,v (+3752) and tlt,v (, +3749) are kept settings | Handled | — | [message.rs:941](../../crates/crysirror-qlie/src/adapter/message.rs#L941) |
-| `kwe` | kwe | Handled | — | [message.rs:869](../../crates/crysirror-qlie/src/adapter/message.rs#L869) |
-| `kwl` | kwl | Handled | — | [message.rs:881](../../crates/crysirror-qlie/src/adapter/message.rs#L881) |
-| `mc` | mc | Handled | — | [message.rs:967](../../crates/crysirror-qlie/src/adapter/message.rs#L967) |
-| `n` | n | Handled | — | [message.rs:637](../../crates/crysirror-qlie/src/adapter/message.rs#L637) |
-| `ns` | ns | Handled | — | [message.rs:890](../../crates/crysirror-qlie/src/adapter/message.rs#L890) |
-| `nsw` | nsw | Handled | — | [message.rs:860](../../crates/crysirror-qlie/src/adapter/message.rs#L860) |
-| `o` | o | Handled | — | [message.rs:637](../../crates/crysirror-qlie/src/adapter/message.rs#L637) |
-| `sk` | sk | Handled | — | [message.rs:967](../../crates/crysirror-qlie/src/adapter/message.rs#L967) |
-| `t` | t | Handled | — | [message.rs:637](../../crates/crysirror-qlie/src/adapter/message.rs#L637) |
-| `tlt` | kwd,v (+3752) and tlt,v (, +3749) are kept settings | Handled | — | [message.rs:941](../../crates/crysirror-qlie/src/adapter/message.rs#L941) |
-| `tmg` | tmg | Handled | — | [message.rs:842](../../crates/crysirror-qlie/src/adapter/message.rs#L842) |
-| `tp` | tp | Handled | — | [message.rs:795](../../crates/crysirror-qlie/src/adapter/message.rs#L795) |
-| `ts` | ts | Handled | — | [message.rs:777](../../crates/crysirror-qlie/src/adapter/message.rs#L777) |
+| `cc` | cc | Handled | — | [message.rs:825](../../crates/crysirror-qlie/src/adapter/message.rs#L825) |
+| `?ap` | ?ap | Handled | — | [message.rs:975](../../crates/crysirror-qlie/src/adapter/message.rs#L975) |
+| `?as` | ?as | Handled | — | [message.rs:971](../../crates/crysirror-qlie/src/adapter/message.rs#L971) |
+| `?kwb` | ?kwb | Handled | — | [message.rs:988](../../crates/crysirror-qlie/src/adapter/message.rs#L988) |
+| `?kwd` | ?kwd | Handled | — | [message.rs:1015](../../crates/crysirror-qlie/src/adapter/message.rs#L1015) |
+| `?kwe` | ?kwe | Handled | — | [message.rs:989](../../crates/crysirror-qlie/src/adapter/message.rs#L989) |
+| `?kwl` | ?kwl | Handled | — | [message.rs:994](../../crates/crysirror-qlie/src/adapter/message.rs#L994) |
+| `?mc` | ?mc | Handled | — | [message.rs:1037](../../crates/crysirror-qlie/src/adapter/message.rs#L1037) |
+| `?ns` | ?ns | Handled | — | [message.rs:998](../../crates/crysirror-qlie/src/adapter/message.rs#L998) |
+| `?nsw` | ?nsw | Handled | — | [message.rs:985](../../crates/crysirror-qlie/src/adapter/message.rs#L985) |
+| `?tda` | ?tda | Handled | — | [message.rs:892](../../crates/crysirror-qlie/src/adapter/message.rs#L892) |
+| `?tlt` | ?tlt | Handled | — | [message.rs:1015](../../crates/crysirror-qlie/src/adapter/message.rs#L1015) |
+| `?tmg` | ?tmg | Handled | — | [message.rs:880](../../crates/crysirror-qlie/src/adapter/message.rs#L880) |
+| `?tp` | ?tp | Handled | — | [message.rs:867](../../crates/crysirror-qlie/src/adapter/message.rs#L867) |
+| `?ts` | ?ts | Handled | — | [message.rs:1024](../../crates/crysirror-qlie/src/adapter/message.rs#L1024) |
+| `ap` | ap | Handled | — | [message.rs:961](../../crates/crysirror-qlie/src/adapter/message.rs#L961) |
+| `as` | as | Handled | — | [message.rs:913](../../crates/crysirror-qlie/src/adapter/message.rs#L913) |
+| `kwb` | kwb | Handled | — | [message.rs:931](../../crates/crysirror-qlie/src/adapter/message.rs#L931) |
+| `kwd` | kwd,v (+3752) and tlt,v (, +3749) are kept settings | Handled | — | [message.rs:1003](../../crates/crysirror-qlie/src/adapter/message.rs#L1003) |
+| `kwe` | kwe | Handled | — | [message.rs:931](../../crates/crysirror-qlie/src/adapter/message.rs#L931) |
+| `kwl` | kwl | Handled | — | [message.rs:943](../../crates/crysirror-qlie/src/adapter/message.rs#L943) |
+| `mc` | mc | Handled | — | [message.rs:1029](../../crates/crysirror-qlie/src/adapter/message.rs#L1029) |
+| `n` | n | Handled | — | [message.rs:698](../../crates/crysirror-qlie/src/adapter/message.rs#L698) |
+| `ns` | ns | Handled | — | [message.rs:952](../../crates/crysirror-qlie/src/adapter/message.rs#L952) |
+| `nsw` | nsw | Handled | — | [message.rs:922](../../crates/crysirror-qlie/src/adapter/message.rs#L922) |
+| `o` | o | Handled | — | [message.rs:698](../../crates/crysirror-qlie/src/adapter/message.rs#L698) |
+| `sk` | sk | Handled | — | [message.rs:1029](../../crates/crysirror-qlie/src/adapter/message.rs#L1029) |
+| `t` | t | Handled | — | [message.rs:698](../../crates/crysirror-qlie/src/adapter/message.rs#L698) |
+| `tlt` | kwd,v (+3752) and tlt,v (, +3749) are kept settings | Handled | — | [message.rs:1003](../../crates/crysirror-qlie/src/adapter/message.rs#L1003) |
+| `tmg` | tmg | Handled | — | [message.rs:904](../../crates/crysirror-qlie/src/adapter/message.rs#L904) |
+| `tp` | tp | Handled | — | [message.rs:857](../../crates/crysirror-qlie/src/adapter/message.rs#L857) |
+| `ts` | ts | Handled | — | [message.rs:839](../../crates/crysirror-qlie/src/adapter/message.rs#L839) |
 
 ## Object and system methods / adapter/misc_native / misc_native_method
 
 | ID / API | Purpose | Status | Gap / condition | Source |
 | --- | --- | --- | --- | --- |
-| `cfe` | cfe | Handled | — | [misc_native.rs:249](../../crates/crysirror-qlie/src/adapter/misc_native.rs#L249) |
-| `?lng` | ?lng | Handled | — | [misc_native.rs:286](../../crates/crysirror-qlie/src/adapter/misc_native.rs#L286) |
-| `?now` | ?now | Handled | — | [misc_native.rs:323](../../crates/crysirror-qlie/src/adapter/misc_native.rs#L323) |
-| `bsno` | bsno | Handled | — | [misc_native.rs:324](../../crates/crysirror-qlie/src/adapter/misc_native.rs#L324) |
-| `code` | code,text,mode,seed,key: mode 0 encodes, otherwise decodes; a zero seed is 0xC4 () | Handled | — | [misc_native.rs:307](../../crates/crysirror-qlie/src/adapter/misc_native.rs#L307) |
-| `crc` | crc,text: over the UTF-16 bytes, IntToHex(v, 4) | Handled | — | [misc_native.rs:254](../../crates/crysirror-qlie/src/adapter/misc_native.rs#L254) |
-| `efn` | efn | Handled | — | [misc_native.rs:241](../../crates/crysirror-qlie/src/adapter/misc_native.rs#L241) |
-| `exct` | exec,file,params: ShellExecute "open". Only the client's own assets may be offered to the platform viewer; programs, UR… | Handled | — | [misc_native.rs:299](../../crates/crysirror-qlie/src/adapter/misc_native.rs#L299) |
-| `exec` | exec,file,params: ShellExecute "open". Only the client's own assets may be offered to the platform viewer; programs, UR… | Handled | — | [misc_native.rs:299](../../crates/crysirror-qlie/src/adapter/misc_native.rs#L299) |
-| `exp` | exp | Handled | — | [misc_native.rs:245](../../crates/crysirror-qlie/src/adapter/misc_native.rs#L245) |
-| `fid` | fid | Handled | — | [misc_native.rs:324](../../crates/crysirror-qlie/src/adapter/misc_native.rs#L324) |
-| `fkey` | fkey answers only when an external key object was attached (engine+324, set by the online activation path); never here | Empty handler | Original no-op status not established | [misc_native.rs:295](../../crates/crysirror-qlie/src/adapter/misc_native.rs#L295) |
-| `fsha` | fsha | Handled | — | [misc_native.rs:324](../../crates/crysirror-qlie/src/adapter/misc_native.rs#L324) |
-| `gfe` | gfe | Handled | — | [misc_native.rs:324](../../crates/crysirror-qlie/src/adapter/misc_native.rs#L324) |
-| `id` | id (): a fresh GUID mixed by , four 8-digit words | Handled | — | [misc_native.rs:270](../../crates/crysirror-qlie/src/adapter/misc_native.rs#L270) |
-| `lng` | lng | Handled | — | [misc_native.rs:286](../../crates/crysirror-qlie/src/adapter/misc_native.rs#L286) |
-| `now` | now | Handled | — | [misc_native.rs:323](../../crates/crysirror-qlie/src/adapter/misc_native.rs#L323) |
-| `ptof` | ptof | Handled | — | [misc_native.rs:322](../../crates/crysirror-qlie/src/adapter/misc_native.rs#L322) |
-| `tsha` | tsha,text () hashes as many bytes of the UTF-16 buffer as the string has characters, i.e. the first half of its code un… | Handled | — | [misc_native.rs:261](../../crates/crysirror-qlie/src/adapter/misc_native.rs#L261) |
+| `cfe` | cfe | Handled | — | [misc_native.rs:258](../../crates/crysirror-qlie/src/adapter/misc_native.rs#L258) |
+| `?lng` | ?lng | Handled | — | [misc_native.rs:295](../../crates/crysirror-qlie/src/adapter/misc_native.rs#L295) |
+| `?now` | ?now | Handled | — | [misc_native.rs:336](../../crates/crysirror-qlie/src/adapter/misc_native.rs#L336) |
+| `bsno` | bsno | Handled | — | [misc_native.rs:337](../../crates/crysirror-qlie/src/adapter/misc_native.rs#L337) |
+| `code` | code,text,mode,seed,key: mode 0 encodes, otherwise decodes; a zero seed is 0xC4 () | Handled | — | [misc_native.rs:320](../../crates/crysirror-qlie/src/adapter/misc_native.rs#L320) |
+| `crc` | crc,text: over the UTF-16 bytes, IntToHex(v, 4) | Handled | — | [misc_native.rs:263](../../crates/crysirror-qlie/src/adapter/misc_native.rs#L263) |
+| `efn` | efn | Handled | — | [misc_native.rs:250](../../crates/crysirror-qlie/src/adapter/misc_native.rs#L250) |
+| `exct` | ShellExecute "open" maps to the host viewer for scoped documents. The older exct spelling also sends web links to the U… | Partial | QLIE shell arguments are unsupported / QLIE unsupported document scheme | [misc_native.rs:307](../../crates/crysirror-qlie/src/adapter/misc_native.rs#L307) |
+| `exec` | ShellExecute "open" maps to the host viewer for scoped documents. The older exct spelling also sends web links to the U… | Partial | QLIE shell arguments are unsupported / QLIE unsupported document scheme | [misc_native.rs:307](../../crates/crysirror-qlie/src/adapter/misc_native.rs#L307) |
+| `exp` | exp | Handled | — | [misc_native.rs:254](../../crates/crysirror-qlie/src/adapter/misc_native.rs#L254) |
+| `fid` | fid | Handled | — | [misc_native.rs:337](../../crates/crysirror-qlie/src/adapter/misc_native.rs#L337) |
+| `fkey` | fkey answers only when an external key object was attached (engine+324, set by the online activation path); never here | Empty handler | Original no-op status not established | [misc_native.rs:304](../../crates/crysirror-qlie/src/adapter/misc_native.rs#L304) |
+| `fsha` | fsha | Handled | — | [misc_native.rs:337](../../crates/crysirror-qlie/src/adapter/misc_native.rs#L337) |
+| `gfe` | gfe | Handled | — | [misc_native.rs:337](../../crates/crysirror-qlie/src/adapter/misc_native.rs#L337) |
+| `id` | id (): a fresh GUID mixed by , four 8-digit words | Handled | — | [misc_native.rs:279](../../crates/crysirror-qlie/src/adapter/misc_native.rs#L279) |
+| `lng` | lng | Handled | — | [misc_native.rs:295](../../crates/crysirror-qlie/src/adapter/misc_native.rs#L295) |
+| `now` | now | Handled | — | [misc_native.rs:336](../../crates/crysirror-qlie/src/adapter/misc_native.rs#L336) |
+| `ptof` | ptof | Handled | — | [misc_native.rs:335](../../crates/crysirror-qlie/src/adapter/misc_native.rs#L335) |
+| `tsha` | tsha,text () hashes as many bytes of the UTF-16 buffer as the string has characters, i.e. the first half of its code un… | Handled | — | [misc_native.rs:270](../../crates/crysirror-qlie/src/adapter/misc_native.rs#L270) |
 
 ## Object and system methods / adapter/native_wait / wait_statement
 
@@ -757,9 +761,9 @@ These tables cover the checked-in catalogues and explicit dispatch branches. An 
 
 | ID / API | Purpose | Status | Gap / condition | Source |
 | --- | --- | --- | --- | --- |
-| `d` | d | Handled | — | [sdat.rs:64](../../crates/crysirror-qlie/src/adapter/sdat.rs#L64) |
-| `l` | l | Handled | — | [sdat.rs:57](../../crates/crysirror-qlie/src/adapter/sdat.rs#L57) |
-| `s` | s | Handled | — | [sdat.rs:49](../../crates/crysirror-qlie/src/adapter/sdat.rs#L49) |
+| `d` | d | Handled | — | [sdat.rs:71](../../crates/crysirror-qlie/src/adapter/sdat.rs#L71) |
+| `l` | l | Handled | — | [sdat.rs:62](../../crates/crysirror-qlie/src/adapter/sdat.rs#L62) |
+| `s` | s | Handled | — | [sdat.rs:53](../../crates/crysirror-qlie/src/adapter/sdat.rs#L53) |
 
 ## Object and system methods / adapter/snd_native / snd_native_method
 
@@ -896,53 +900,53 @@ These tables cover the checked-in catalogues and explicit dispatch branches. An 
 
 | ID / API | Purpose | Status | Gap / condition | Source |
 | --- | --- | --- | --- | --- |
-| `cfe` | cfe | Handled | — | [adapter.rs:1427](../../crates/crysirror-qlie/src/adapter.rs#L1427) |
-| `blank` | blank | Handled | — | [adapter.rs:1737](../../crates/crysirror-qlie/src/adapter.rs#L1737) |
-| `bmat` | bmat | Handled | — | [adapter.rs:1679](../../crates/crysirror-qlie/src/adapter.rs#L1679) |
-| `bsub` | bsub | Handled | — | [adapter.rs:1444](../../crates/crysirror-qlie/src/adapter.rs#L1444) |
-| `char` | char | Handled | — | [adapter.rs:1552](../../crates/crysirror-qlie/src/adapter.rs#L1552) |
-| `clk` | clk | Handled | — | [adapter.rs:1297](../../crates/crysirror-qlie/src/adapter.rs#L1297) |
-| `copy` | copy | Handled | — | [adapter.rs:1405](../../crates/crysirror-qlie/src/adapter.rs#L1405) |
-| `cpy` | cpy | Handled | — | [adapter.rs:1405](../../crates/crysirror-qlie/src/adapter.rs#L1405) |
-| `ddlg` | dthm and ddlg are explicit release-build no-ops | Empty handler | Original no-op status not established | [adapter.rs:1674](../../crates/crysirror-qlie/src/adapter.rs#L1674) |
-| `del` | del | Handled | — | [adapter.rs:1338](../../crates/crysirror-qlie/src/adapter.rs#L1338) |
-| `derr` | derr | Unsupported | QLIE script error: {} | [adapter.rs:1330](../../crates/crysirror-qlie/src/adapter.rs#L1330) |
-| `div` | div | Handled | — | [adapter.rs:1623](../../crates/crysirror-qlie/src/adapter.rs#L1623) |
-| `draw` | draw | Handled | — | [adapter.rs:1306](../../crates/crysirror-qlie/src/adapter.rs#L1306) |
-| `dthm` | dthm and ddlg are explicit release-build no-ops | Empty handler | Original no-op status not established | [adapter.rs:1674](../../crates/crysirror-qlie/src/adapter.rs#L1674) |
-| `ecpy` | ecpy | Handled | — | [adapter.rs:1535](../../crates/crysirror-qlie/src/adapter.rs#L1535) |
-| `efn` | efn | Handled | — | [adapter.rs:1427](../../crates/crysirror-qlie/src/adapter.rs#L1427) |
-| `elen` | elen | Handled | — | [adapter.rs:1515](../../crates/crysirror-qlie/src/adapter.rs#L1515) |
-| `epos` | epos | Handled | — | [adapter.rs:1522](../../crates/crysirror-qlie/src/adapter.rs#L1522) |
-| `exop` | exop | Handled | — | [adapter.rs:1733](../../crates/crysirror-qlie/src/adapter.rs#L1733) |
-| `fexs` | fexs | Handled | — | [adapter.rs:1339](../../crates/crysirror-qlie/src/adapter.rs#L1339) |
-| `fint` | fint | Handled | — | [adapter.rs:1721](../../crates/crysirror-qlie/src/adapter.rs#L1721) |
-| `fmt` | fmt | Handled | — | [adapter.rs:1570](../../crates/crysirror-qlie/src/adapter.rs#L1570) |
-| `fsha` | fsha | Handled | — | [adapter.rs:1218](../../crates/crysirror-qlie/src/adapter.rs#L1218) |
-| `len` | len | Handled | — | [adapter.rs:1405](../../crates/crysirror-qlie/src/adapter.rs#L1405) |
-| `lexs` | lexs | Handled | — | [adapter.rs:1547](../../crates/crysirror-qlie/src/adapter.rs#L1547) |
-| `lowc` | lowc | Handled | — | [adapter.rs:1503](../../crates/crysirror-qlie/src/adapter.rs#L1503) |
-| `max` | max | Handled | — | [adapter.rs:1477](../../crates/crysirror-qlie/src/adapter.rs#L1477) |
-| `min` | min | Handled | — | [adapter.rs:1477](../../crates/crysirror-qlie/src/adapter.rs#L1477) |
-| `play` | play | Handled | — | [adapter.rs:1324](../../crates/crysirror-qlie/src/adapter.rs#L1324) |
-| `pos` | pos | Handled | — | [adapter.rs:1490](../../crates/crysirror-qlie/src/adapter.rs#L1490) |
-| `rep` | rep | Handled | — | [adapter.rs:1623](../../crates/crysirror-qlie/src/adapter.rs#L1623) |
-| `scp` | scp | Handled | — | [adapter.rs:1228](../../crates/crysirror-qlie/src/adapter.rs#L1228) |
-| `skip` | skip | Handled | — | [adapter.rs:1268](../../crates/crysirror-qlie/src/adapter.rs#L1268) |
-| `srct` | srct | Handled | — | [adapter.rs:1217](../../crates/crysirror-qlie/src/adapter.rs#L1217) |
-| `stid` | stid | Handled | — | [adapter.rs:1721](../../crates/crysirror-qlie/src/adapter.rs#L1721) |
-| `stop` | stop | Handled | — | [adapter.rs:1310](../../crates/crysirror-qlie/src/adapter.rs#L1310) |
-| `swap` | swap | Handled | — | [adapter.rs:1563](../../crates/crysirror-qlie/src/adapter.rs#L1563) |
-| `text` | text | Handled | — | [adapter.rs:1737](../../crates/crysirror-qlie/src/adapter.rs#L1737) |
-| `thrd` | thrd | Handled | — | [adapter.rs:1217](../../crates/crysirror-qlie/src/adapter.rs#L1217) |
-| `trim` | trim | Handled | — | [adapter.rs:1559](../../crates/crysirror-qlie/src/adapter.rs#L1559) |
-| `tsub` | tsub | Handled | — | [adapter.rs:1217](../../crates/crysirror-qlie/src/adapter.rs#L1217) |
-| `upc` | upc | Handled | — | [adapter.rs:1503](../../crates/crysirror-qlie/src/adapter.rs#L1503) |
-| `vget` | vget | Handled | — | [adapter.rs:1219](../../crates/crysirror-qlie/src/adapter.rs#L1219) |
-| `vset` | vset | Handled | — | [adapter.rs:1219](../../crates/crysirror-qlie/src/adapter.rs#L1219) |
-| `wait` | wait | Handled | — | [adapter.rs:1261](../../crates/crysirror-qlie/src/adapter.rs#L1261) |
-| `zenc` | zenc | Handled | — | [adapter.rs:1423](../../crates/crysirror-qlie/src/adapter.rs#L1423) |
-| `zero` | zero | Handled | — | [adapter.rs:1306](../../crates/crysirror-qlie/src/adapter.rs#L1306) |
+| `cfe` | cfe | Handled | — | [adapter.rs:1431](../../crates/crysirror-qlie/src/adapter.rs#L1431) |
+| `blank` | blank | Handled | — | [adapter.rs:1741](../../crates/crysirror-qlie/src/adapter.rs#L1741) |
+| `bmat` | bmat | Handled | — | [adapter.rs:1683](../../crates/crysirror-qlie/src/adapter.rs#L1683) |
+| `bsub` | bsub | Handled | — | [adapter.rs:1448](../../crates/crysirror-qlie/src/adapter.rs#L1448) |
+| `char` | char | Handled | — | [adapter.rs:1556](../../crates/crysirror-qlie/src/adapter.rs#L1556) |
+| `clk` | clk | Handled | — | [adapter.rs:1301](../../crates/crysirror-qlie/src/adapter.rs#L1301) |
+| `copy` | copy | Handled | — | [adapter.rs:1409](../../crates/crysirror-qlie/src/adapter.rs#L1409) |
+| `cpy` | cpy | Handled | — | [adapter.rs:1409](../../crates/crysirror-qlie/src/adapter.rs#L1409) |
+| `ddlg` | dthm and ddlg are explicit release-build no-ops | Empty handler | Original no-op status not established | [adapter.rs:1678](../../crates/crysirror-qlie/src/adapter.rs#L1678) |
+| `del` | del | Handled | — | [adapter.rs:1342](../../crates/crysirror-qlie/src/adapter.rs#L1342) |
+| `derr` | derr | Unsupported | QLIE script error: {} | [adapter.rs:1334](../../crates/crysirror-qlie/src/adapter.rs#L1334) |
+| `div` | div | Handled | — | [adapter.rs:1627](../../crates/crysirror-qlie/src/adapter.rs#L1627) |
+| `draw` | draw | Handled | — | [adapter.rs:1310](../../crates/crysirror-qlie/src/adapter.rs#L1310) |
+| `dthm` | dthm and ddlg are explicit release-build no-ops | Empty handler | Original no-op status not established | [adapter.rs:1678](../../crates/crysirror-qlie/src/adapter.rs#L1678) |
+| `ecpy` | ecpy | Handled | — | [adapter.rs:1539](../../crates/crysirror-qlie/src/adapter.rs#L1539) |
+| `efn` | efn | Handled | — | [adapter.rs:1431](../../crates/crysirror-qlie/src/adapter.rs#L1431) |
+| `elen` | elen | Handled | — | [adapter.rs:1519](../../crates/crysirror-qlie/src/adapter.rs#L1519) |
+| `epos` | epos | Handled | — | [adapter.rs:1526](../../crates/crysirror-qlie/src/adapter.rs#L1526) |
+| `exop` | exop | Handled | — | [adapter.rs:1737](../../crates/crysirror-qlie/src/adapter.rs#L1737) |
+| `fexs` | fexs | Handled | — | [adapter.rs:1343](../../crates/crysirror-qlie/src/adapter.rs#L1343) |
+| `fint` | fint | Handled | — | [adapter.rs:1725](../../crates/crysirror-qlie/src/adapter.rs#L1725) |
+| `fmt` | fmt | Handled | — | [adapter.rs:1574](../../crates/crysirror-qlie/src/adapter.rs#L1574) |
+| `fsha` | fsha | Handled | — | [adapter.rs:1222](../../crates/crysirror-qlie/src/adapter.rs#L1222) |
+| `len` | len | Handled | — | [adapter.rs:1409](../../crates/crysirror-qlie/src/adapter.rs#L1409) |
+| `lexs` | lexs | Handled | — | [adapter.rs:1551](../../crates/crysirror-qlie/src/adapter.rs#L1551) |
+| `lowc` | lowc | Handled | — | [adapter.rs:1507](../../crates/crysirror-qlie/src/adapter.rs#L1507) |
+| `max` | max | Handled | — | [adapter.rs:1481](../../crates/crysirror-qlie/src/adapter.rs#L1481) |
+| `min` | min | Handled | — | [adapter.rs:1481](../../crates/crysirror-qlie/src/adapter.rs#L1481) |
+| `play` | play | Handled | — | [adapter.rs:1328](../../crates/crysirror-qlie/src/adapter.rs#L1328) |
+| `pos` | pos | Handled | — | [adapter.rs:1494](../../crates/crysirror-qlie/src/adapter.rs#L1494) |
+| `rep` | rep | Handled | — | [adapter.rs:1627](../../crates/crysirror-qlie/src/adapter.rs#L1627) |
+| `scp` | scp | Handled | — | [adapter.rs:1232](../../crates/crysirror-qlie/src/adapter.rs#L1232) |
+| `skip` | skip | Handled | — | [adapter.rs:1272](../../crates/crysirror-qlie/src/adapter.rs#L1272) |
+| `srct` | srct | Handled | — | [adapter.rs:1221](../../crates/crysirror-qlie/src/adapter.rs#L1221) |
+| `stid` | stid | Handled | — | [adapter.rs:1725](../../crates/crysirror-qlie/src/adapter.rs#L1725) |
+| `stop` | stop | Handled | — | [adapter.rs:1314](../../crates/crysirror-qlie/src/adapter.rs#L1314) |
+| `swap` | swap | Handled | — | [adapter.rs:1567](../../crates/crysirror-qlie/src/adapter.rs#L1567) |
+| `text` | text | Handled | — | [adapter.rs:1741](../../crates/crysirror-qlie/src/adapter.rs#L1741) |
+| `thrd` | thrd | Handled | — | [adapter.rs:1221](../../crates/crysirror-qlie/src/adapter.rs#L1221) |
+| `trim` | trim | Handled | — | [adapter.rs:1563](../../crates/crysirror-qlie/src/adapter.rs#L1563) |
+| `tsub` | tsub | Handled | — | [adapter.rs:1221](../../crates/crysirror-qlie/src/adapter.rs#L1221) |
+| `upc` | upc | Handled | — | [adapter.rs:1507](../../crates/crysirror-qlie/src/adapter.rs#L1507) |
+| `vget` | vget | Handled | — | [adapter.rs:1223](../../crates/crysirror-qlie/src/adapter.rs#L1223) |
+| `vset` | vset | Handled | — | [adapter.rs:1223](../../crates/crysirror-qlie/src/adapter.rs#L1223) |
+| `wait` | wait | Handled | — | [adapter.rs:1265](../../crates/crysirror-qlie/src/adapter.rs#L1265) |
+| `zenc` | zenc | Handled | — | [adapter.rs:1427](../../crates/crysirror-qlie/src/adapter.rs#L1427) |
+| `zero` | zero | Handled | — | [adapter.rs:1310](../../crates/crysirror-qlie/src/adapter.rs#L1310) |
 
 ## Subselectors and conditional dispatch
 
@@ -956,7 +960,7 @@ fn due_timer(&mut self, m: &Machine) -> Option<thread::Callback>
 
 | Selector / caller branch | Pattern / condition | Implementation calls | State / restriction | Source |
 | --- | --- | --- | --- | --- |
-| `condition` | `o.kind != "timer" \|\| o.thread != thread` | Local state/value operations | Handled | [1009](../../crates/crysirror-qlie/src/adapter.rs#L1009) |
+| `condition` | `o.kind != "timer" \|\| o.thread != thread` | Local state/value operations | Handled | [1013](../../crates/crysirror-qlie/src/adapter.rs#L1013) |
 
 ### adapter.rs / QlieVm::key_callback
 
@@ -966,7 +970,7 @@ fn key_callback(&self, m: &Machine) -> Result<Option<thread::Callback>>
 
 | Selector / caller branch | Pattern / condition | Implementation calls | State / restriction | Source |
 | --- | --- | --- | --- | --- |
-| `condition` | `code & 0xffff == 0x120` | Local state/value operations | Handled | [1104](../../crates/crysirror-qlie/src/adapter.rs#L1104) |
+| `condition` | `code & 0xffff == 0x120` | Local state/value operations | Handled | [1108](../../crates/crysirror-qlie/src/adapter.rs#L1108) |
 
 ### adapter.rs / QlieVm::native
 
@@ -981,16 +985,16 @@ fn native(
 
 | Selector / caller branch | Pattern / condition | Implementation calls | State / restriction | Source |
 | --- | --- | --- | --- | --- |
-| `condition; under ins.op.as_str()="vget" \| "vset"` | `ins.op == "vget"` | Local state/value operations | Handled | [1221](../../crates/crysirror-qlie/src/adapter.rs#L1221) |
-| `condition; under ins.op.as_str()="copy" \| "cpy" \| "len"` | `ins.op == "len"` | Value::Int, i32::try_from | Handled | [1408](../../crates/crysirror-qlie/src/adapter.rs#L1408) |
-| `condition; under ins.op.as_str()="efn" \| "cfe"` | `ins.op == "efn"` | Local state/value operations | Handled | [1429](../../crates/crysirror-qlie/src/adapter.rs#L1429) |
-| `condition; under ins.op.as_str()="bsub"` | `let Some(inner) = unwrap_brace_literal(&a[0])` | Local state/value operations | Handled | [1450](../../crates/crysirror-qlie/src/adapter.rs#L1450) |
-| `condition; under ins.op.as_str()="min" \| "max"` | `ins.op == "min"` | Local state/value operations | Handled | [1482](../../crates/crysirror-qlie/src/adapter.rs#L1482) |
-| `condition; under ins.op.as_str()="lowc" \| "upc"` | `ins.op == "lowc"` | Local state/value operations | Handled | [1508](../../crates/crysirror-qlie/src/adapter.rs#L1508) |
-| `condition; under ins.op.as_str()="rep" \| "div"` | `ins.op == "rep"` | Local state/value operations | Handled | [1627](../../crates/crysirror-qlie/src/adapter.rs#L1627) |
-| `condition; under ins.op.as_str()="bmat"` | `let Some(inner) = unwrap_brace_literal(&a[0])` | crate::bregexp::match_pattern | Handled | [1681](../../crates/crysirror-qlie/src/adapter.rs#L1681) |
-| `ins.op.as_str()` | `op if op.starts_with('^')` | self.expand_line | Handled | [1738](../../crates/crysirror-qlie/src/adapter.rs#L1738) |
-| `ins.op.as_str()` | `_` | self.selection.len, self.object_method, self.selection.get, self.selection.first | Handled | [1741](../../crates/crysirror-qlie/src/adapter.rs#L1741) |
+| `condition; under ins.op.as_str()="vget" \| "vset"` | `ins.op == "vget"` | Local state/value operations | Handled | [1225](../../crates/crysirror-qlie/src/adapter.rs#L1225) |
+| `condition; under ins.op.as_str()="copy" \| "cpy" \| "len"` | `ins.op == "len"` | Value::Int, i32::try_from | Handled | [1412](../../crates/crysirror-qlie/src/adapter.rs#L1412) |
+| `condition; under ins.op.as_str()="efn" \| "cfe"` | `ins.op == "efn"` | Local state/value operations | Handled | [1433](../../crates/crysirror-qlie/src/adapter.rs#L1433) |
+| `condition; under ins.op.as_str()="bsub"` | `let Some(inner) = unwrap_brace_literal(&a[0])` | Local state/value operations | Handled | [1454](../../crates/crysirror-qlie/src/adapter.rs#L1454) |
+| `condition; under ins.op.as_str()="min" \| "max"` | `ins.op == "min"` | Local state/value operations | Handled | [1486](../../crates/crysirror-qlie/src/adapter.rs#L1486) |
+| `condition; under ins.op.as_str()="lowc" \| "upc"` | `ins.op == "lowc"` | Local state/value operations | Handled | [1512](../../crates/crysirror-qlie/src/adapter.rs#L1512) |
+| `condition; under ins.op.as_str()="rep" \| "div"` | `ins.op == "rep"` | Local state/value operations | Handled | [1631](../../crates/crysirror-qlie/src/adapter.rs#L1631) |
+| `condition; under ins.op.as_str()="bmat"` | `let Some(inner) = unwrap_brace_literal(&a[0])` | crate::bregexp::match_pattern | Handled | [1685](../../crates/crysirror-qlie/src/adapter.rs#L1685) |
+| `ins.op.as_str()` | `op if op.starts_with('^')` | self.expand_line | Handled | [1742](../../crates/crysirror-qlie/src/adapter.rs#L1742) |
+| `ins.op.as_str()` | `_` | self.selection.len, self.object_method, self.selection.get, self.selection.first | Handled | [1745](../../crates/crysirror-qlie/src/adapter.rs#L1745) |
 
 ### adapter/abmp_native.rs / QlieVm::abmp_native_method
 
@@ -1737,12 +1741,12 @@ fn message_method(
 
 | Selector / caller branch | Pattern / condition | Implementation calls | State / restriction | Source |
 | --- | --- | --- | --- | --- |
-| `condition; under op="o" \| "t" \| "n"` | `op == "n"` | Local state/value operations | Handled | [638](../../crates/crysirror-qlie/src/adapter/message.rs#L638) |
-| `condition; under op="o" \| "t" \| "n"` | `op == "t"` | Local state/value operations | Handled | [640](../../crates/crysirror-qlie/src/adapter/message.rs#L640) |
-| `condition; under op="kwb" \| "kwe"` | `op == "kwb"` | Local state/value operations | Handled | [875](../../crates/crysirror-qlie/src/adapter/message.rs#L875) |
-| `op; under op="?kwb" \| "?kwe" \| "?nsw"` | `_` | Local state/value operations | Handled | [928](../../crates/crysirror-qlie/src/adapter/message.rs#L928) |
-| `condition; under op="kwd" \| "tlt"` | `op == "kwd"` | i32::from | Handled | [942](../../crates/crysirror-qlie/src/adapter/message.rs#L942) |
-| `op` | `_` | Local state/value operations | Return only: Boolean/optional result interpreted by the caller | [991](../../crates/crysirror-qlie/src/adapter/message.rs#L991) |
+| `condition; under op="o" \| "t" \| "n"` | `op == "n"` | Local state/value operations | Handled | [699](../../crates/crysirror-qlie/src/adapter/message.rs#L699) |
+| `condition; under op="o" \| "t" \| "n"` | `op == "t"` | Local state/value operations | Handled | [701](../../crates/crysirror-qlie/src/adapter/message.rs#L701) |
+| `condition; under op="kwb" \| "kwe"` | `op == "kwb"` | Local state/value operations | Handled | [937](../../crates/crysirror-qlie/src/adapter/message.rs#L937) |
+| `op; under op="?kwb" \| "?kwe" \| "?nsw"` | `_` | Local state/value operations | Handled | [990](../../crates/crysirror-qlie/src/adapter/message.rs#L990) |
+| `condition; under op="kwd" \| "tlt"` | `op == "kwd"` | i32::from | Handled | [1004](../../crates/crysirror-qlie/src/adapter/message.rs#L1004) |
+| `op` | `_` | Local state/value operations | Return only: Boolean/optional result interpreted by the caller | [1053](../../crates/crysirror-qlie/src/adapter/message.rs#L1053) |
 
 ### adapter/minor_kinds.rs / QlieVm::minor_kind_method
 
@@ -1787,8 +1791,8 @@ fn file_query(
 
 | Selector / caller branch | Pattern / condition | Implementation calls | State / restriction | Source |
 | --- | --- | --- | --- | --- |
-| `condition` | `op == "bsno" \|\| (op == "fsha" && name.eq_ignore_ascii_case("self"))` | VfsPath::new, crate::program::canonical, h.storage, self.pool.spawn, crysirror_resource::checksum::sha256 | Handled | [378](../../crates/crysirror-qlie/src/adapter/misc_native.rs#L378) |
-| `condition` | `self.misc_io.is_none() && op == "fid"` | Value::Int, self.capability_path, h.storage, self.pool.spawn, MiscIo::Exists | Handled | [396](../../crates/crysirror-qlie/src/adapter/misc_native.rs#L396) |
+| `condition` | `op == "bsno" \|\| (op == "fsha" && name.eq_ignore_ascii_case("self"))` | VfsPath::new, crate::program::canonical, h.storage, self.pool.spawn, crysirror_resource::checksum::sha256 | Handled | [415](../../crates/crysirror-qlie/src/adapter/misc_native.rs#L415) |
+| `condition` | `self.misc_io.is_none() && op == "fid"` | Value::Int, self.capability_path, h.storage, self.pool.spawn, MiscIo::Exists | Handled | [433](../../crates/crysirror-qlie/src/adapter/misc_native.rs#L433) |
 
 ### adapter/misc_native.rs / QlieVm::misc_native_method
 
@@ -1804,10 +1808,11 @@ fn misc_native_method(
 
 | Selector / caller branch | Pattern / condition | Implementation calls | State / restriction | Source |
 | --- | --- | --- | --- | --- |
-| `a[2].integer()?; under op="code"` | `0` | Local state/value operations | Handled | [311](../../crates/crysirror-qlie/src/adapter/misc_native.rs#L311) |
-| `a[2].integer()?; under op="code"` | `v` | Local state/value operations | Handled | [312](../../crates/crysirror-qlie/src/adapter/misc_native.rs#L312) |
-| `condition; under op="code"` | `mode == 0` | Local state/value operations | Handled | [315](../../crates/crysirror-qlie/src/adapter/misc_native.rs#L315) |
-| `op` | `_` | Local state/value operations | Return only: Boolean/optional result interpreted by the caller | [325](../../crates/crysirror-qlie/src/adapter/misc_native.rs#L325) |
+| `condition; under op="exec" \| "exct"` | `op == "exct" && target.contains("://")` | self.open_web_link | Handled | [311](../../crates/crysirror-qlie/src/adapter/misc_native.rs#L311) |
+| `a[2].integer()?; under op="code"` | `0` | Local state/value operations | Handled | [324](../../crates/crysirror-qlie/src/adapter/misc_native.rs#L324) |
+| `a[2].integer()?; under op="code"` | `v` | Local state/value operations | Handled | [325](../../crates/crysirror-qlie/src/adapter/misc_native.rs#L325) |
+| `condition; under op="code"` | `mode == 0` | Local state/value operations | Handled | [328](../../crates/crysirror-qlie/src/adapter/misc_native.rs#L328) |
+| `op` | `_` | Local state/value operations | Return only: Boolean/optional result interpreted by the caller | [338](../../crates/crysirror-qlie/src/adapter/misc_native.rs#L338) |
 
 ### adapter/misc_native.rs / QlieVm::resource_to_file
 
@@ -1817,7 +1822,28 @@ fn resource_to_file(&mut self, h: &mut dyn HostServices, m: &mut Machine, a: &[V
 
 | Selector / caller branch | Pattern / condition | Implementation calls | State / restriction | Source |
 | --- | --- | --- | --- | --- |
-| `condition` | `a[0].text().is_empty()` | Local state/value operations | Handled | [500](../../crates/crysirror-qlie/src/adapter/misc_native.rs#L500) |
+| `condition` | `a[0].text().is_empty()` | Local state/value operations | Handled | [537](../../crates/crysirror-qlie/src/adapter/misc_native.rs#L537) |
+
+### adapter/native_system_data.rs / parse_svar_block
+
+```rust
+fn parse_svar_block(
+    block: &[u8],
+    seed: u32,
+    is_unicode: bool,
+) -> Result<(
+    BTreeMap<String, Value>,
+    BTreeMap<String, usize>,
+    BTreeMap<String, String>,
+    BTreeMap<String, Vec<usize>>,
+)>
+```
+
+| Selector / caller branch | Pattern / condition | Implementation calls | State / restriction | Source |
+| --- | --- | --- | --- | --- |
+| `condition` | `kind == 3` | Local state/value operations | Handled | [195](../../crates/crysirror-qlie/src/adapter/native_system_data.rs#L195) |
+| `condition` | `kind == 0` | Value::Int | Handled | [206](../../crates/crysirror-qlie/src/adapter/native_system_data.rs#L206) |
+| `condition` | `kind == 0` | Local state/value operations | Handled | [217](../../crates/crysirror-qlie/src/adapter/native_system_data.rs#L217) |
 
 ### adapter/native_wait.rs / QlieVm::frame_wait_method
 
@@ -2081,15 +2107,15 @@ fn submit_engine(&mut self, _: ClientId, _: u32, payload: &[u8]) -> CoreResult<(
 
 | Selector / caller branch | Pattern / condition | Implementation calls | State / restriction | Source |
 | --- | --- | --- | --- | --- |
-| `condition; under op["op"].as_str()=Some("put")` | `let Some(v) = op["layer"]["visible"].as_bool()` | self.layer_visible.insert | Handled | [5369](../../crates/crysirror-qlie/src/adapter/objects.rs#L5369) |
-| `op["op"].as_str()` | `Some("set_clip" \| "set_viewport_clip")` | self.clip_ops.push | Handled | [5364](../../crates/crysirror-qlie/src/adapter/objects.rs#L5364) |
-| `op["op"].as_str()` | `Some("put")` | self.layer_visible.insert | Handled | [5367](../../crates/crysirror-qlie/src/adapter/objects.rs#L5367) |
-| `op["op"].as_str()` | `Some("set_visible")` | Local state/value operations | Handled | [5373](../../crates/crysirror-qlie/src/adapter/objects.rs#L5373) |
-| `op["op"].as_str()` | `_` | Local state/value operations | Empty handler: Original no-op status not established | [5378](../../crates/crysirror-qlie/src/adapter/objects.rs#L5378) |
-| `op["op"].as_str()` | `Some("put")` | Local state/value operations | Handled | [5385](../../crates/crysirror-qlie/src/adapter/objects.rs#L5385) |
-| `op["op"].as_str()` | `Some("set_visible")` | Local state/value operations | Handled | [5392](../../crates/crysirror-qlie/src/adapter/objects.rs#L5392) |
-| `op["op"].as_str()` | `Some("set_enabled")` | Local state/value operations | Handled | [5397](../../crates/crysirror-qlie/src/adapter/objects.rs#L5397) |
-| `op["op"].as_str()` | `_` | Local state/value operations | Empty handler: Original no-op status not established | [5402](../../crates/crysirror-qlie/src/adapter/objects.rs#L5402) |
+| `condition; under op["op"].as_str()=Some("put")` | `let Some(v) = op["layer"]["visible"].as_bool()` | self.layer_visible.insert | Handled | [5400](../../crates/crysirror-qlie/src/adapter/objects.rs#L5400) |
+| `op["op"].as_str()` | `Some("set_clip" \| "set_viewport_clip")` | self.clip_ops.push | Handled | [5395](../../crates/crysirror-qlie/src/adapter/objects.rs#L5395) |
+| `op["op"].as_str()` | `Some("put")` | self.layer_visible.insert | Handled | [5398](../../crates/crysirror-qlie/src/adapter/objects.rs#L5398) |
+| `op["op"].as_str()` | `Some("set_visible")` | Local state/value operations | Handled | [5404](../../crates/crysirror-qlie/src/adapter/objects.rs#L5404) |
+| `op["op"].as_str()` | `_` | Local state/value operations | Empty handler: Original no-op status not established | [5409](../../crates/crysirror-qlie/src/adapter/objects.rs#L5409) |
+| `op["op"].as_str()` | `Some("put")` | Local state/value operations | Handled | [5416](../../crates/crysirror-qlie/src/adapter/objects.rs#L5416) |
+| `op["op"].as_str()` | `Some("set_visible")` | Local state/value operations | Handled | [5423](../../crates/crysirror-qlie/src/adapter/objects.rs#L5423) |
+| `op["op"].as_str()` | `Some("set_enabled")` | Local state/value operations | Handled | [5428](../../crates/crysirror-qlie/src/adapter/objects.rs#L5428) |
+| `op["op"].as_str()` | `_` | Local state/value operations | Empty handler: Original no-op status not established | [5433](../../crates/crysirror-qlie/src/adapter/objects.rs#L5433) |
 
 ### adapter/objects.rs / RenderHost::submit_engine
 
@@ -2099,10 +2125,10 @@ fn submit_engine(&mut self, _: ClientId, _: u32, payload: &[u8]) -> CoreResult<(
 
 | Selector / caller branch | Pattern / condition | Implementation calls | State / restriction | Source |
 | --- | --- | --- | --- | --- |
-| `op["op"].as_str()` | `Some("put")` | self.layers.insert | Handled | [4488](../../crates/crysirror-qlie/src/adapter/objects.rs#L4488) |
-| `op["op"].as_str()` | `Some("set_visible")` | self.layers.get_mut | Handled | [4493](../../crates/crysirror-qlie/src/adapter/objects.rs#L4493) |
-| `op["op"].as_str()` | `Some("set_parent")` | self.layers.get_mut | Handled | [4499](../../crates/crysirror-qlie/src/adapter/objects.rs#L4499) |
-| `op["op"].as_str()` | `_` | Local state/value operations | Empty handler: Original no-op status not established | [4505](../../crates/crysirror-qlie/src/adapter/objects.rs#L4505) |
+| `op["op"].as_str()` | `Some("put")` | self.layers.insert | Handled | [4519](../../crates/crysirror-qlie/src/adapter/objects.rs#L4519) |
+| `op["op"].as_str()` | `Some("set_visible")` | self.layers.get_mut | Handled | [4524](../../crates/crysirror-qlie/src/adapter/objects.rs#L4524) |
+| `op["op"].as_str()` | `Some("set_parent")` | self.layers.get_mut | Handled | [4530](../../crates/crysirror-qlie/src/adapter/objects.rs#L4530) |
+| `op["op"].as_str()` | `_` | Local state/value operations | Empty handler: Original no-op status not established | [4536](../../crates/crysirror-qlie/src/adapter/objects.rs#L4536) |
 
 ### adapter/objects.rs / VisibilityHost::submit_engine
 
@@ -2112,7 +2138,7 @@ fn submit_engine(&mut self, _: ClientId, _: u32, payload: &[u8]) -> CoreResult<(
 
 | Selector / caller branch | Pattern / condition | Implementation calls | State / restriction | Source |
 | --- | --- | --- | --- | --- |
-| `condition` | `op["op"].as_str() == Some("set_visible")` | self.visibility_ops.push | Handled | [5006](../../crates/crysirror-qlie/src/adapter/objects.rs#L5006) |
+| `condition` | `op["op"].as_str() == Some("set_visible")` | self.visibility_ops.push | Handled | [5037](../../crates/crysirror-qlie/src/adapter/objects.rs#L5037) |
 
 ### adapter/objects/bar.rs / QlieVm::bar_method
 
@@ -2497,10 +2523,10 @@ fn begin_restore_inner(
 
 | Selector / caller branch | Pattern / condition | Implementation calls | State / restriction | Source |
 | --- | --- | --- | --- | --- |
-| `condition` | `id.starts_with("object/") && !names.contains_key(&id)` | Local state/value operations | Handled | [987](../../crates/crysirror-qlie/src/adapter/save_state.rs#L987) |
-| `condition` | `id.starts_with("object/") && !names.contains_key(id)` | Local state/value operations | Handled | [993](../../crates/crysirror-qlie/src/adapter/save_state.rs#L993) |
-| `condition; under ready=Ok(true) / h.begin_canvas_image(self.client, canvas)=Err(error)` | `let Err(error) = self.submit(h, json!({"canvases":[{"op":"destroy","id":canvas}]}))` | self.log_failure | Handled | [1058](../../crates/crysirror-qlie/src/adapter/save_state.rs#L1058) |
-| `condition` | `saved.kind == "sbtn"` | Local state/value operations | Handled | [1184](../../crates/crysirror-qlie/src/adapter/save_state.rs#L1184) |
+| `condition` | `id.starts_with("object/") && !names.contains_key(&id)` | Local state/value operations | Handled | [986](../../crates/crysirror-qlie/src/adapter/save_state.rs#L986) |
+| `condition` | `id.starts_with("object/") && !names.contains_key(id)` | Local state/value operations | Handled | [992](../../crates/crysirror-qlie/src/adapter/save_state.rs#L992) |
+| `condition; under ready=Ok(true) / h.begin_canvas_image(self.client, canvas)=Err(error)` | `let Err(error) = self.submit(h, json!({"canvases":[{"op":"destroy","id":canvas}]}))` | self.log_failure | Handled | [1057](../../crates/crysirror-qlie/src/adapter/save_state.rs#L1057) |
+| `condition` | `saved.kind == "sbtn"` | Local state/value operations | Handled | [1183](../../crates/crysirror-qlie/src/adapter/save_state.rs#L1183) |
 
 ### adapter/save_state.rs / QlieVm::capture_state
 
@@ -2516,9 +2542,9 @@ fn capture_state(
 | Selector / caller branch | Pattern / condition | Implementation calls | State / restriction | Source |
 | --- | --- | --- | --- | --- |
 | `condition` | `matches!(o.kind.as_str(), "snd" \| "dsnd") && o.channel != 0` | h.audio_info, f64::from | Handled | [769](../../crates/crysirror-qlie/src/adapter/save_state.rs#L769) |
-| `(o.kind.as_str(), o.media)` | `("theora", Some(media))` | h.media_info | Handled | [805](../../crates/crysirror-qlie/src/adapter/save_state.rs#L805) |
-| `(o.kind.as_str(), o.media)` | `_` | Local state/value operations | Handled | [809](../../crates/crysirror-qlie/src/adapter/save_state.rs#L809) |
-| `condition` | `matches!(o.kind.as_str(), "cam" \| "camex") && o.properties.contains_key("col")` | Local state/value operations | Handled | [885](../../crates/crysirror-qlie/src/adapter/save_state.rs#L885) |
+| `(o.kind.as_str(), o.media)` | `("theora", Some(media))` | h.media_info | Handled | [804](../../crates/crysirror-qlie/src/adapter/save_state.rs#L804) |
+| `(o.kind.as_str(), o.media)` | `_` | Local state/value operations | Handled | [808](../../crates/crysirror-qlie/src/adapter/save_state.rs#L808) |
+| `condition` | `matches!(o.kind.as_str(), "cam" \| "camex") && o.properties.contains_key("col")` | Local state/value operations | Handled | [884](../../crates/crysirror-qlie/src/adapter/save_state.rs#L884) |
 
 ### adapter/save_state.rs / SavedObject::restore_phases
 
@@ -2547,7 +2573,7 @@ fn sdat_method(
 | --- | --- | --- | --- | --- |
 | `condition` | `op == "i"` | Local state/value operations | Handled | [28](../../crates/crysirror-qlie/src/adapter/sdat.rs#L28) |
 | `condition` | `op == "d"` | Local state/value operations | Handled | [39](../../crates/crysirror-qlie/src/adapter/sdat.rs#L39) |
-| `op` | `_` | self.pool.spawn, SdatIo::Exists | Handled | [72](../../crates/crysirror-qlie/src/adapter/sdat.rs#L72) |
+| `op` | `_` | self.pool.spawn, SdatIo::Exists, system_data::exists | Handled | [80](../../crates/crysirror-qlie/src/adapter/sdat.rs#L80) |
 
 ### adapter/snd_native.rs / QlieVm::snd_native_method
 

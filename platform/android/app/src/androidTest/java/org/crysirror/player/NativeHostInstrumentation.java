@@ -25,10 +25,10 @@ import java.util.function.Predicate;
 public final class NativeHostInstrumentation extends Instrumentation {
     private long session;
     private Activity activity;
-    private String backend = "vulkan";
+    private String backend = "default";
     @Override public void onCreate(Bundle arguments) {
         super.onCreate(arguments);
-        if (arguments != null) backend = arguments.getString("backend", "vulkan");
+        if (arguments != null) backend = arguments.getString("backend", "default");
         start();
     }
     private void require(boolean condition, String message) {
@@ -57,6 +57,7 @@ public final class NativeHostInstrumentation extends Instrumentation {
         final SurfaceView[] view = new SurfaceView[1];
         runOnMainSync(() -> {
             view[0] = new SurfaceView(activity);
+            view[0].getHolder().setFixedSize(320, 240);
             activity.setContentView(view[0]);
         });
         long end = SystemClock.uptimeMillis() + 10000;
@@ -111,11 +112,16 @@ public final class NativeHostInstrumentation extends Instrumentation {
         event.putString("class", getClass().getName()); event.putString("test", "testNativeSurfaceLifecycle");
         event.putInt("numtests",1); event.putInt("current",1); sendStatus(1,event);
         try {
-            require("vulkan".equals(backend) || "gl".equals(backend), "Unsupported test backend: " + backend);
+            require("default".equals(backend) || "vulkan".equals(backend) || "gl".equals(backend), "Unsupported test backend: " + backend);
             // Android otherwise discards Rust panic-hook stderr before status can report it.
             FileDescriptor errorFile = Os.open(stderr.getAbsolutePath(), OsConstants.O_CREAT | OsConstants.O_WRONLY | OsConstants.O_TRUNC, 0600);
             Os.dup2(errorFile, 2); Os.close(errorFile);
-            Os.setenv("WGPU_BACKEND", backend, true);
+            if (!"default".equals(backend)) Os.setenv("WGPU_BACKEND", backend, true);
+            String tree = null;
+            if (android.os.Build.VERSION.SDK_INT >= 29) {
+                tree = new DocumentTreeTest().run(getTargetContext().getApplicationContext());
+                result.putBoolean("documentTree", true);
+            }
             activity = startActivitySync(new Intent(getTargetContext(), MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
             response(Native.initialize(getTargetContext().getApplicationContext()));
             MainActivity library = (MainActivity) activity;
@@ -138,14 +144,34 @@ public final class NativeHostInstrumentation extends Instrumentation {
             runOnMainSync(touch);
             touch.get();
             result.putBoolean("touchControls", true);
+            if (tree != null) {
+                File state = new File(cache, "document-tree-state");
+                JSONObject source = new JSONObject().put("game", tree).put("state_dir", state.getAbsolutePath()).put("muted", true);
+                session = response(Native.start(source.toString(), surface(), 320, 240)).getLong("session");
+                JSONObject opened = waitFor(v -> v.optLong("frames") >= 3);
+                result.putLong("documentFrames", opened.getLong("frames"));
+                Native.destroy(session);
+                session = 0;
+            }
             File root = fixture();
             JSONObject request = new JSONObject().put("game",new File(root,"project.json").getAbsolutePath())
                 .put("state_dir",new File(root,"state").getAbsolutePath()).put("muted",false);
-            JSONObject started = response(Native.start(request.toString(), surface(), 320, 240));
+            Surface initialSurface = surface();
+            JSONObject started = response(Native.start(request.toString(), initialSurface, 320, 240));
             session = started.getLong("session");
             long first = started.getLong("surface_generation");
             JSONObject initial = waitFor(v -> v.optLong("frames") >= 30);
             require(initial.optBoolean("attached"), initial.toString());
+            android.graphics.Bitmap pixels = android.graphics.Bitmap.createBitmap(320, 240, android.graphics.Bitmap.Config.ARGB_8888);
+            java.util.concurrent.CompletableFuture<Integer> copied = new java.util.concurrent.CompletableFuture<>();
+            android.view.PixelCopy.request(initialSurface, pixels, copied::complete, new android.os.Handler(android.os.Looper.getMainLooper()));
+            require(copied.get(5, java.util.concurrent.TimeUnit.SECONDS) == android.view.PixelCopy.SUCCESS, "Surface readback failed");
+            int bg = pixels.getPixel(160, 180);
+            pixels.recycle();
+            result.putString("background", Integer.toHexString(bg));
+            require(Math.abs(android.graphics.Color.red(bg) - 20) <= 3
+                && Math.abs(android.graphics.Color.green(bg) - 40) <= 3
+                && Math.abs(android.graphics.Color.blue(bg) - 70) <= 3, "Surface color " + Integer.toHexString(bg));
             command(new JSONObject().put("op","pause").put("paused",true));
             JSONObject paused = waitFor(v -> "paused".equals(v.optString("phase")));
             SystemClock.sleep(120);
@@ -163,7 +189,9 @@ public final class NativeHostInstrumentation extends Instrumentation {
             Native.destroy(session);
             require(new JSONObject(Native.command(session,"{\"op\":\"status\"}")).has("error"), "Destroyed session was accepted");
             session = 0;
-            result.putString("stream","Native JNI/" + backend + " lifecycle passed: " + resumed);
+            result.putString("stream", "Native JNI/" + backend + " lifecycle passed, background "
+                + result.getString("background") + ", document frames " + result.getLong("documentFrames")
+                + ", resumed " + resumed);
             result.putInt("tests",1); result.putBoolean("ok",true); sendStatus(0,event);
             resultCode = Activity.RESULT_OK;
         } catch (Throwable error) {
