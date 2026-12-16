@@ -113,6 +113,7 @@ impl QlieVm {
                 root,
                 field,
                 button,
+                cancel: None,
                 list: None,
                 font: Some(FontPicker {
                     aliases,

@@ -26,8 +26,16 @@ impl QlieVm {
         let Some(bundle) = o.bundle.as_ref() else {
             return Ok(None);
         };
+        if bundle.animation.motions.is_empty() {
+            return Ok(None);
+        }
+        let motion = if o.motion < bundle.animation.motions.len() {
+            o.motion
+        } else {
+            0
+        };
         let clock = o.animation_clocks.entry(bundle.id).or_default();
-        clock.prepare(bundle, o.motion)?;
+        clock.prepare(bundle, motion)?;
         Ok(Some(clock))
     }
     /// Returns false when `op` is not handled here.
@@ -115,16 +123,25 @@ impl QlieVm {
                 m.result(0, Value::Int(index));
             }
             "?tt" => {
-                ensure!(a.len() == 1, "QLIE motion duration query ABI");
-                let duration = self.objects[id]
+                ensure!(a.len() <= 1, "QLIE motion duration query ABI");
+                let o = &self.objects[id];
+                let duration = o
                     .bundle
                     .as_ref()
                     .filter(|b| !b.animation.motions.is_empty())
                     .map(|b| {
-                        let i = n(0).unwrap_or(0).clamp(0, b.animation.motions.len() as i32 - 1);
-                        b.animation.motions[i as usize].duration_ms
+                        let i = if a.is_empty() {
+                            let current = o
+                                .animation_clocks
+                                .get(&b.id)
+                                .map_or(o.motion, |c| c.current_motion());
+                            current.min(b.animation.motions.len() - 1)
+                        } else {
+                            n(0).unwrap_or(0).clamp(0, b.animation.motions.len() as i32 - 1) as usize
+                        };
+                        b.animation.motions[i].duration_ms
                     })
-                    .context("QLIE motion duration query without animation")?;
+                    .unwrap_or(0);
                 m.result(0, Value::Int(i32::try_from(duration)?));
             }
             "gfs" | "gfk" => {
@@ -161,10 +178,15 @@ impl QlieVm {
             "tmp" => {
                 ensure!(a.len() == 1, "QLIE animation hold ABI");
                 let hold = n(0)? == 1;
-                let now = h.now_ms();
+                let effective_visible = self.is_object_output_visible(&self.objects[id]);
+                let now = self.visual_time(
+                    self.objects[id].thread,
+                    self.objects[id].started,
+                    h.now_ms(),
+                );
                 let o = self.objects.get_mut(id).unwrap();
                 let was = o.properties.get("tmp").is_some();
-                if hold && !was {
+                if hold && !was && effective_visible {
                     let speed = o
                         .properties
                         .get("ps")
@@ -204,7 +226,7 @@ impl QlieVm {
                     .bundle
                     .as_ref()
                     .map(|b| b.animation.memo.clone())
-                    .context("QLIE mem without animation")?;
+                    .unwrap_or_default();
                 if !self.objects.contains_key(&target) {
                     let layer = self.next_layer;
                     self.next_layer = self.next_layer.checked_add(1).context("QLIE object layer identity")?;

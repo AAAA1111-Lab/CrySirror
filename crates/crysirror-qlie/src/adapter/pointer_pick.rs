@@ -60,19 +60,18 @@ impl QlieVm {
         }
         Ok(point)
     }
-    fn collision_hit(&self, h: &mut dyn HostServices, id: &str, x: i32, y: i32) -> Result<bool> {
-        let o = &self.objects[id];
+    pub(super) fn collision_hit_object(o: &Object, x: i32, y: i32) -> bool {
         if o.kind == "bar" {
-            return Ok(o.ui_rect.is_some_and(|r| {
+            return o.ui_rect.is_some_and(|r| {
                 (x as f32) >= r[0] && (y as f32) >= r[1] && (x as f32) < r[0] + r[2] && (y as f32) < r[1] + r[3]
-            }));
+            });
         }
         let Some(bounds) = o.hit_bounds else {
-            return Ok(false);
+            return false;
         };
         // Collision quads are sampled in canvas space by the draw traversal
         // itself, so the published bounds are the widget rect directly.
-        Ok(match &o.hit_mask {
+        match &o.hit_mask {
             Some(mask) => mask.hit(x, y, bounds),
             None => {
                 let (x, y) = (x as f32, y as f32);
@@ -81,7 +80,10 @@ impl QlieVm {
                     && x < bounds[0] + bounds[2]
                     && y < bounds[1] + bounds[3]
             }
-        })
+        }
+    }
+    fn collision_hit(&self, _h: &mut dyn HostServices, id: &str, x: i32, y: i32) -> Result<bool> {
+        Ok(Self::collision_hit_object(&self.objects[id], x, y))
     }
     fn query_point(&self, a: &[Value]) -> Result<[i32; 2]> {
         let given = |i: usize| a.get(i).is_some_and(|v| !v.text().is_empty());
@@ -90,6 +92,38 @@ impl QlieVm {
         } else {
             [self.input.pointer_x, self.input.pointer_y]
         })
+    }
+    /// Returns `(pending_widget_event, pointer_on_active_widget)` for `inp\sc`.
+    pub(super) fn active_widget_claims_click(
+        &self,
+        h: &mut dyn HostServices,
+    ) -> Result<(bool, bool)> {
+        let thread = self.input_thread();
+        let [x, y] = [self.input.pointer_x, self.input.pointer_y];
+        let mut pending = false;
+        let mut pointer_on = false;
+        for (id, o) in &self.objects {
+            if o.thread != thread
+                || !o.created
+                || o.locked
+                || !matches!(o.kind.as_str(), "btn" | "sbtn" | "bar")
+                || !self.is_object_visible(o)
+                || !self.input_mask_allows(o)
+            {
+                continue;
+            }
+            if (o.kind == "btn" && o.properties.contains_key("input/pending_click"))
+                || (o.kind == "bar" && o.properties.contains_key("bar/pending_change"))
+            {
+                pending = true;
+                pointer_on = true;
+                break;
+            }
+            if !pointer_on && (o.button_state.1 || self.collision_hit(h, id, x, y)?) {
+                pointer_on = true;
+            }
+        }
+        Ok((pending, pointer_on))
     }
     /// Image-family and bar `?hit`.
     pub(super) fn object_hit_query(
@@ -118,7 +152,7 @@ impl QlieVm {
         let mut candidates: Vec<(i32, u32, String)> = self
             .objects
             .iter()
-            .filter(|(_, o)| o.visible && KINDS_1_TO_9.contains(&o.kind.as_str()))
+            .filter(|(_, o)| self.is_object_visible(o) && KINDS_1_TO_9.contains(&o.kind.as_str()))
             .map(|(id, o)| (o.position[2], o.layer, id.clone()))
             .collect();
         candidates.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.cmp(&a.1)));
@@ -146,7 +180,7 @@ impl QlieVm {
         let mut ids: Vec<(u32, String)> = self
             .objects
             .iter()
-            .filter(|(_, o)| o.visible && SELECTABLE.contains(&o.kind.as_str()))
+            .filter(|(_, o)| self.is_object_visible(o) && SELECTABLE.contains(&o.kind.as_str()))
             .map(|(id, o)| (o.layer, id.clone()))
             .collect();
         ids.sort();

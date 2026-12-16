@@ -97,6 +97,13 @@ impl QlieVm {
         }
         Ok(true)
     }
+    pub(super) fn clear_gesture_guide(&mut self, h: &mut dyn HostServices) -> Result<()> {
+        for index in 0..self.gesture_guide.slots.len() {
+            self.hide_guide(h, index)?;
+        }
+        self.gesture_guide.slots.clear();
+        Ok(())
+    }
     fn hide_guide(&mut self, h: &mut dyn HostServices, index: usize) -> Result<()> {
         if let Some(slot) = self.gesture_guide.slots.get_mut(index) {
             if slot.shown {

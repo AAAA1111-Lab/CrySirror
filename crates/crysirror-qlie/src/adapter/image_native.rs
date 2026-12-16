@@ -20,7 +20,10 @@ impl QlieVm {
             // rotation degrees; p is the same call with 100/100/0.
             "p2" | "p3" => {
                 let base = if op == "p2" { 6 } else { 7 };
-                ensure!((base..=base + 1).contains(&a.len()), "QLIE image 2D pose ABI");
+                // The duration is optional in shipped scripts: without it the
+                // pose installs immediately (both n(base-1) and n(base) read
+                // zero for the omitted slots).
+                ensure!((base - 1..=base + 1).contains(&a.len()), "QLIE image 2D pose ABI");
                 let (sx, sy) = (n(3)?, n(4)?);
                 let rotation = if op == "p3" { n(5)? } else { 0 };
                 let time = n(base - 1)?.max(0) as u64;

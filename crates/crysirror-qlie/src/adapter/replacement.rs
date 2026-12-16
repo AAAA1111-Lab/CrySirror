@@ -139,3 +139,115 @@ impl QlieVm {
         Ok(true)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::adapter::{Config, Object, QlieVm, ThreadKind};
+    use crate::machine::Machine;
+    use crate::program::Program;
+    use crysirror_core::{
+        Error, Result as CoreResult,
+        path::VfsPath,
+        service::{FileSystem, HostServices},
+        state::{ClientId, Command},
+    };
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
+
+    struct NoopHost;
+    impl FileSystem for NoopHost {
+        fn read(&mut self, _: ClientId, _: &VfsPath) -> CoreResult<Vec<u8>> {
+            Err(Error::NotFound)
+        }
+        fn write_atomic(&mut self, _: ClientId, _: &VfsPath, _: &[u8]) -> CoreResult<()> {
+            Ok(())
+        }
+    }
+    impl HostServices for NoopHost {
+        fn now_ms(&self) -> u64 {
+            0
+        }
+        fn submit(&mut self, _: ClientId, _: &[Command]) -> CoreResult<()> {
+            Ok(())
+        }
+    }
+
+    fn current(machine: &Machine) -> Instruction {
+        machine.current().unwrap().expect("instruction")
+    }
+
+    /// Reads one caret macro line through a registered replacement rule and
+    /// returns the generated command's arguments and the parameter its handler
+    /// receives.
+    fn read_macro(macro_line: &str) -> (Vec<String>, String) {
+        let source = format!(
+            "@@top\n\\a,\"^step\",\"\\subp,@@!step,,0\"\n{macro_line}\n@@!step\n\\var,str,got\n\\cal,got=ParamStr[0]\n\\ret\n"
+        );
+        let program = Arc::new(Program::parse_text("startup.s", &source).unwrap());
+        let mut machine = Machine::new(
+            BTreeMap::from([("startup.s".into(), program.clone())]),
+            "startup.s",
+        )
+        .unwrap();
+        machine.object_types.insert("rep".into(), "rep".into());
+        machine.frame.selection = vec!["rep".into()];
+        machine.scope = "rep".into();
+        let mut vm = QlieVm::new(
+            ClientId(1),
+            Config {
+                script: "startup.s".into(),
+                canvas: [1280, 720],
+                assets: BTreeMap::new(),
+                parameters: Vec::new(),
+                executable: None,
+                loose_overrides: Vec::new(),
+            },
+        )
+        .unwrap();
+        vm.objects.insert(
+            "rep".into(),
+            Object {
+                kind: "rep".into(),
+                thread: ThreadKind::Game,
+                ..Default::default()
+            },
+        );
+        assert!(
+            vm.object_method(&mut NoopHost, &mut machine, &program.code[0])
+                .unwrap()
+        );
+
+        // The macro line is reader text until the rule rewrites it.
+        assert_eq!(program.code[1].op, "text");
+        assert!(vm.expand_line(&mut machine, &program.code[1]).unwrap());
+        let generated = current(&machine);
+        let args = generated.args.clone();
+        assert_eq!(generated.op, "subp");
+        assert!(machine.control(&generated).unwrap());
+        assert_eq!(machine.frame.path, "startup.s");
+        for op in ["var", "cal"] {
+            let handler = current(&machine);
+            assert_eq!(handler.op, op);
+            assert!(machine.control(&handler).unwrap());
+        }
+        let parameter = machine.value("got").unwrap().text();
+        (args, parameter)
+    }
+
+    #[test]
+    fn caret_macro_field_with_a_stray_closer_reaches_its_handler() {
+        // Bracket balance never fails a native command (6C0E28): the generated
+        // subp keeps a filename ending in a stray `)` as an argument of its own,
+        // keeps splitting after it, and passes the remainder to its handler.
+        let (args, parameter) = read_macro("^step,$LOOP,file:SE/a(b)c)");
+        assert_eq!(args, ["@@!step", "", "0", "$LOOP", "file:SE/a(b)c)"]);
+        assert_eq!(parameter, "0,$LOOP,file:SE/a(b)c)");
+        let (args, parameter) = read_macro("^step,file:SE/a(b)c),$LOOP,tail");
+        assert_eq!(
+            args,
+            ["@@!step", "", "0", "file:SE/a(b)c)", "$LOOP", "tail"]
+        );
+        assert_eq!(parameter, "0,file:SE/a(b)c),$LOOP,tail");
+    }
+}

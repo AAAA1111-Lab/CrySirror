@@ -41,7 +41,7 @@ pub(super) struct State {
     config_write: Option<Task<()>>,
     boot: Option<Task<Option<Vec<u8>>>>,
     pub loaded: bool,
-    foreign: bool,
+    pub(super) foreign: bool,
     write: Option<Task<()>>,
     written: Option<u64>,
     checked_at: Option<u64>,

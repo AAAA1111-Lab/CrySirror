@@ -118,21 +118,34 @@ impl QlieVm {
             if let Some(original) = self.objects.get_mut(id).unwrap().originals.remove(&slot) {
                 let old = self.objects.get_mut(id).unwrap().images[slot].replace(original);
                 if let Some(old) = old {
-                    h.release_image_resource(self.client, old.path.relative())?;
+                    self.release_published_image(h, old.path.relative())?;
                 }
             }
             return Ok(true);
         }
+        // Scenarios occasionally pass a bare name (or a stale variable) where
+        // a native filter command string is expected. Native filter parsing
+        // simply has no operation to run for such text; keep the decoded image
+        // instead of aborting the whole VM.
+        if !source.contains('\\') {
+            log::warn!("QLIE named filter {source:?} has no native filter commands; skipping");
+            return Ok(true);
+        }
         if self.filter_job.is_none() {
             let steps = self.filter_steps(source)?;
+            let mut retained_path = None;
             let o = self.objects.get_mut(id).unwrap();
-            let original = o
-                .originals
-                .entry(slot)
-                .or_insert_with(|| o.images[slot].as_ref().unwrap().clone());
+            let original = o.originals.entry(slot).or_insert_with(|| {
+                let cloned = o.images[slot].as_ref().unwrap().clone();
+                retained_path = Some(cloned.path.relative().to_owned());
+                cloned
+            });
             let resource = h
                 .published_image_resource(self.client, original.path.relative())?
                 .context("QLIE immutable filter input lease")?;
+            if let Some(path) = retained_path {
+                self.retain_published_image(&path);
+            }
             self.filter_job = Some(Preparation::new(id, slot, source, steps, resource));
         }
         let job = self.filter_job.as_mut().unwrap();
@@ -144,16 +157,15 @@ impl QlieVm {
             return Ok(false);
         };
         self.filter_job = None;
-        self.next_image = self
-            .next_image
-            .checked_add(1)
-            .context("QLIE filter resource id")?;
-        let published = h.publish_image_resource(self.client, self.next_image, image)?;
-        let o = self.objects.get_mut(id).unwrap();
-        let old = o.images[slot].replace(published).unwrap();
-        if old.path != o.originals[&slot].path {
-            h.release_image_resource(self.client, old.path.relative())?;
-        }
+        let published = self.publish_owned_image(h, image)?;
+        let old = self
+            .objects
+            .get_mut(id)
+            .unwrap()
+            .images[slot]
+            .replace(published)
+            .unwrap();
+        self.release_published_image(h, old.path.relative())?;
         Ok(true)
     }
     fn filter_steps(&self, source: &str) -> Result<Vec<Step>> {

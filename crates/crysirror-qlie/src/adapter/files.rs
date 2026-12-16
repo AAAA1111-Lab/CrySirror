@@ -61,10 +61,20 @@ impl QlieVm {
     /// Source reader's current directory, then root, then insertion-ordered
     /// search directories. 6CC2FC uses first success, not reverse insertion.
     pub(super) fn resource_candidates(&self, m: &Machine, name: &str) -> Result<Vec<String>> {
-        ensure!(
-            !name.is_empty() && name.len() <= 65536,
-            "QLIE resource name limit"
-        );
+        // An empty name names no resource. QLIE scripts routinely probe an
+        // optional file through a string variable that is empty on some paths
+        // (layout.s does exactly that), and the native reader answers "not
+        // found" for the caller to branch on. Returning no candidates keeps
+        // that outcome without aborting the scene.
+        if name.is_empty() {
+            log::debug!(
+                "QLIE empty resource name probed at {} pc={}",
+                m.frame.path,
+                m.frame.pc
+            );
+            return Ok(Vec::new());
+        }
+        ensure!(name.len() <= 65536, "QLIE resource name limit ({name:?})");
         // Validate the request separately: joining it to an existing directory
         // must never turn an absolute/drive path into a capability-relative one.
         ensure!(
@@ -74,22 +84,44 @@ impl QlieVm {
         // 6CC2FC order: self path + name, the bare name, then \path prefixes.
         let source = m.source_code_path();
         let directory = source.rsplit_once('/').map(|v| v.0).unwrap_or("");
-        let mut candidates = vec![format!("{directory}/{name}"), name.to_owned()];
-        if directory.is_empty() {
-            candidates.remove(0);
-        }
-        if let Some(path) = self
+        let search_paths = self
             .objects
             .get(&Self::builtin("path", m.source_thread_kind()))
-        {
-            candidates.extend(path.lines.iter().map(|prefix| format!("{prefix}{name}")));
-        }
+            .map(|p| p.lines.as_slice())
+            .unwrap_or(&[]);
         let mut seen = BTreeSet::new();
-        Ok(candidates
-            .into_iter()
-            .filter_map(|candidate| crate::program::canonical(&candidate).ok())
-            .filter(|candidate| seen.insert(candidate.clone()))
-            .collect())
+        let mut out = Vec::new();
+        let mut push_variants = |n: &str| {
+            if !directory.is_empty() {
+                if let Ok(c) = crate::program::canonical(&format!("{directory}/{n}")) {
+                    if seen.insert(c.clone()) {
+                        out.push(c);
+                    }
+                }
+            }
+            if let Ok(c) = crate::program::canonical(n) {
+                if seen.insert(c.clone()) {
+                    out.push(c);
+                }
+            }
+            for prefix in search_paths {
+                if let Ok(c) = crate::program::canonical(&format!("{prefix}{n}")) {
+                    if seen.insert(c.clone()) {
+                        out.push(c);
+                    }
+                }
+            }
+        };
+        push_variants(name);
+        if !name.is_ascii() {
+            if let Some(gbk) = crate::program::gbk_filename(name) {
+                push_variants(&gbk);
+            }
+            if let Some(sjis) = crate::program::sjis_filename(name) {
+                push_variants(&sjis);
+            }
+        }
+        Ok(out)
     }
 
     pub(super) fn file_method(
@@ -147,6 +179,20 @@ impl QlieVm {
         match op {
             "l" => {
                 let requested = argument()?.text();
+                // An empty name names no resource. QLIE scripts probe optional
+                // files through a variable that may be empty; the native reader
+                // answers "not found" and leaves the object empty instead of
+                // aborting the scene, so clear it exactly like `i` does and let
+                // the script branch on the object.
+                if requested.is_empty() {
+                    let object = self
+                        .objects
+                        .get_mut(id)
+                        .context("QLIE file object absent")?;
+                    object.lines.clear();
+                    object.asset = None;
+                    return Ok(true);
+                }
                 let owner = (
                     id.to_owned(),
                     m.frame.path.clone(),
@@ -164,6 +210,28 @@ impl QlieVm {
                             (logical, actual)
                         })
                         .collect::<Vec<_>>();
+                    for (logical, _) in &candidates {
+                        if let Some(text) = self.text.get(logical).cloned() {
+                            let mut lines = Vec::new();
+                            let mut cursor =
+                                crysirror_resource::text_stream::LineCursor::default();
+                            cursor.reset(text, LIMIT * 3)?;
+                            while let Some(line) = cursor.next_line() {
+                                ensure!(lines.len() < 262144, "QLIE text file line budget");
+                                lines.push(line.to_owned());
+                            }
+                            let object = self
+                                .objects
+                                .get_mut(id)
+                                .context("QLIE file object absent")?;
+                            object.lines = lines;
+                            object.asset = Some(logical.clone());
+                            return Ok(true);
+                        }
+                        if self.config.assets.contains_key(logical) {
+                            break;
+                        }
+                    }
                     let storage = h.storage(self.client)?;
                     self.file_operation = Some(Pending {
                         owner: owner.clone(),
@@ -180,10 +248,7 @@ impl QlieVm {
                                 let bytes =
                                     crysirror_resource::read_all(stream.as_ref(), LIMIT as u64)?;
                                 cancel.check()?;
-                                let text =
-                                    crysirror_resource::text_stream::decode_bom_or_shift_jis(
-                                        &bytes, LIMIT,
-                                    )?;
+                                let text = crate::program::decode_text(&bytes)?;
                                 let mut cursor =
                                     crysirror_resource::text_stream::LineCursor::default();
                                 cursor.reset(text, LIMIT * 3)?;
@@ -352,7 +417,7 @@ impl QlieVm {
                     let Some(bytes) = decode_list(bytes, mode, key) else {
                         return Ok(None);
                     };
-                    let text = crysirror_resource::text_stream::decode_bom_or_shift_jis(&bytes, LIMIT)?;
+                    let text = crate::program::decode_text(&bytes)?;
                     Ok(Some(vec![text]))
                 })?
             } else {
@@ -386,5 +451,103 @@ impl QlieVm {
             }
         }
         Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn file_load_uses_preloaded_text_synchronously_and_respects_asset_priority() {
+        use crysirror_core::{
+            path::VfsPath,
+            service::{ClientStorage, FileSystem, HostServices},
+            state::{ClientId, Command},
+            Result as CoreResult,
+        };
+        use std::sync::Arc;
+
+        struct NoStorageHost;
+        impl FileSystem for NoStorageHost {
+            fn read(&mut self, _: ClientId, _: &VfsPath) -> CoreResult<Vec<u8>> {
+                unreachable!()
+            }
+            fn write_atomic(&mut self, _: ClientId, _: &VfsPath, _: &[u8]) -> CoreResult<()> {
+                unreachable!()
+            }
+        }
+        impl HostServices for NoStorageHost {
+            fn now_ms(&self) -> u64 {
+                0
+            }
+            fn submit(&mut self, _: ClientId, _: &[Command]) -> CoreResult<()> {
+                Ok(())
+            }
+            fn storage(&mut self, _: ClientId) -> CoreResult<Arc<dyn ClientStorage>> {
+                unreachable!("storage must not be touched for preloaded text")
+            }
+        }
+
+        let program = Arc::new(Program::parse("script/menu.s", b"@@top\n").unwrap());
+        let mut machine =
+            Machine::new(BTreeMap::from([("script/menu.s".into(), program)]), "script/menu.s")
+                .unwrap();
+        let mut vm = QlieVm::new(
+            ClientId(1),
+            crate::adapter::Config {
+                script: "script/menu.s".into(),
+                canvas: [800, 600],
+                assets: BTreeMap::from([
+                    ("script/menu.s".into(), "script/menu.s".into()),
+                    ("system/table.txt".into(), "system/table.txt".into()),
+                    ("script/override.dat".into(), "script/override.dat".into()),
+                    ("override.dat".into(), "override.dat".into()),
+                ]),
+                parameters: Vec::new(),
+                executable: None,
+                loose_overrides: Vec::new(),
+            },
+        )
+        .unwrap();
+        vm.text
+            .insert("system/table.txt".into(), "first\r\nsecond".into());
+        vm.text
+            .insert("override.dat".into(), "should_not_shadow".into());
+        vm.objects.insert(
+            "f".into(),
+            crate::adapter::Object {
+                kind: "file".into(),
+                layer: 1,
+                ..Default::default()
+            },
+        );
+        let mut host = NoStorageHost;
+        let done = vm
+            .file_method(
+                &mut host,
+                &mut machine,
+                "f",
+                "file",
+                "l",
+                &[Value::Text("system/table.txt".into())],
+            )
+            .unwrap();
+        assert!(done);
+        assert_eq!(vm.objects["f"].asset.as_deref(), Some("system/table.txt"));
+        assert_eq!(vm.objects["f"].lines, vec!["first", "second"]);
+
+        // Higher-priority non-preloaded "script/override.dat" must not skip to "override.dat".
+        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = vm.file_method(
+                &mut host,
+                &mut machine,
+                "f",
+                "file",
+                "l",
+                &[Value::Text("override.dat".into())],
+            );
+        }));
+        assert!(caught.is_err());
     }
 }

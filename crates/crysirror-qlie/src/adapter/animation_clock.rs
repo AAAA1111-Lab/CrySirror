@@ -126,6 +126,30 @@ pub(super) struct Frame {
 /// Native TABMP keeps 256 per-track slots (+1228 time, +2252 delay, +3276
 /// enable); a motion has at most 255 tracks.
 pub(super) const TRACK_SLOTS: usize = 256;
+/// Start tracking exact clock states after this many boundary sub-steps so
+/// ordinary frames never allocate while huge jumps over periodic loops fold in O(1).
+const CYCLE_DETECT_AFTER: usize = 64;
+/// Hard ceiling on sub-steps within a single `advance()` call.
+const MAX_ADVANCE_STEPS: usize = 4096;
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct ClockCycleKey {
+    motion: usize,
+    ring1_cursor: usize,
+    tracks: Vec<(i64, i64, Option<usize>, Option<bool>)>,
+}
+
+fn motion_uses_elapsed(motion: &animation::Motion) -> bool {
+    motion.layers.iter().any(|track| {
+        track.frames.iter().any(|key| {
+            key[52] != 0
+                && key[53..=55]
+                    .iter()
+                    .any(|&selector| matches!(selector, 0x10000100 | 0x10000101))
+        })
+    })
+}
+
 impl Clock {
     /// Observe an already initialized paused reader without re-evaluating
     /// control events, audio gates or random branches on an unchanged clock.
@@ -264,8 +288,128 @@ impl Clock {
             self.requested = requested_motion;
             self.input = 0;
         }
-        let delta = input.saturating_sub(self.input).min(i64::MAX as u64) as i64;
+        let total_delta = input.saturating_sub(self.input).min(i64::MAX as u64) as i64;
         self.input = input;
+        if total_delta == 0 {
+            self.advance_once(bundle, 0, values, flags, targets, random, audio_level)?;
+            return Ok(self.frame());
+        }
+        // Native TABMP sub-steps large elapsed deltas so backward jumps, delays,
+        // and motion transitions are never skipped into trailing empty keys.
+        // Stepping to exact key boundaries keeps determinism across step sizes
+        // while cycle folding resolves arbitrarily long periodic pauses in O(1).
+        let mut remaining = total_delta;
+        let mut steps = 0usize;
+        let mut seen: Option<std::collections::HashMap<ClockCycleKey, (i64, Vec<u64>)>> = None;
+        let mut any_elapsed = false;
+        while remaining > 0 && steps < MAX_ADVANCE_STEPS {
+            let motion = &bundle.animation.motions[self.motion];
+            if !any_elapsed && motion_uses_elapsed(motion) {
+                any_elapsed = true;
+                seen = None;
+            }
+            if steps >= CYCLE_DETECT_AFTER && !any_elapsed {
+                let len = motion.layers.len();
+                let key = ClockCycleKey {
+                    motion: self.motion,
+                    ring1_cursor: random.state().1[1],
+                    tracks: self.tracks[..len]
+                        .iter()
+                        .map(|t| (t.time, t.delay, t.key, t.enabled))
+                        .collect(),
+                };
+                let visits: Vec<u64> = self.tracks[..len].iter().map(|t| t.visit).collect();
+                let map = seen.get_or_insert_with(std::collections::HashMap::new);
+                if let Some((prev_remaining, prev_visits)) = map.get(&key) {
+                    let period = prev_remaining.saturating_sub(remaining);
+                    if period == 0 {
+                        // Zero-duration control loop: stop at the settled state.
+                        break;
+                    }
+                    let cycles = (remaining / period) as u64;
+                    if cycles > 0 {
+                        remaining %= period;
+                        for (track, (&now_v, &prev_v)) in self.tracks[..len]
+                            .iter_mut()
+                            .zip(visits.iter().zip(prev_visits.iter()))
+                        {
+                            track.visit = track
+                                .visit
+                                .wrapping_add(now_v.wrapping_sub(prev_v).wrapping_mul(cycles));
+                        }
+                        map.clear();
+                        if remaining == 0 {
+                            break;
+                        }
+                    }
+                } else {
+                    map.insert(key, (remaining, visits));
+                }
+            }
+            let step = self.next_substep(motion, remaining);
+            let next_remaining = remaining - step;
+            let step_values = animation::Values {
+                elapsed: values.elapsed.saturating_sub(next_remaining as u64),
+                ..*values
+            };
+            self.advance_once(
+                bundle,
+                step,
+                &step_values,
+                flags,
+                targets,
+                random,
+                audio_level,
+            )?;
+            remaining = next_remaining;
+            steps += 1;
+        }
+        Ok(self.frame())
+    }
+    /// Largest step `<= remaining` that cannot skip an unentered current key,
+    /// the next keyframe boundary, or a continuous jump key (`1` / `4`) whose
+    /// self-jump pins the track.
+    fn next_substep(&self, motion: &animation::Motion, remaining: i64) -> i64 {
+        let mut step = remaining;
+        for (clock, track) in self.tracks.iter().zip(&motion.layers) {
+            let Some(last) = track.frames.last() else {
+                continue;
+            };
+            let local = clock.time.max(0) as u64;
+            let next_index = track.frames.partition_point(|key| key[0] as u64 <= local);
+            let cur_key = next_index.checked_sub(1);
+            if cur_key != clock.key && cur_key.is_some() {
+                return 0;
+            }
+            let end = i64::from(last[0]);
+            if clock.time >= end {
+                continue;
+            }
+            let Some(next) = track.frames.get(next_index) else {
+                continue;
+            };
+            let span = i64::from(next[0]).saturating_sub(clock.time);
+            let target_span = if cur_key.is_some_and(|i| matches!(track.frames[i][52], 1 | 4)) {
+                span.saturating_sub(1).max(1)
+            } else {
+                span
+            };
+            let dist = target_span.saturating_add(clock.delay).max(1);
+            step = step.min(dist);
+        }
+        step
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn advance_once(
+        &mut self,
+        bundle: &resources::Bundle,
+        delta: i64,
+        values: &animation::Values,
+        flags: &[bool; 32],
+        targets: &BTreeMap<u8, u8>,
+        random: &mut RandomTable,
+        audio_level: i32,
+    ) -> Result<()> {
         let motion = &bundle.animation.motions[self.motion];
         // Where every track stood before this step; a coarse step must account
         // for the keys it jumps over, not only the one it lands on.
@@ -402,7 +546,7 @@ impl Clock {
                     for clock in &mut self.tracks {
                         clock.time = over;
                     }
-                    return Ok(self.frame());
+                    return Ok(());
                 }
                 6 | 10 | 15 if entered => {
                     let scale = match key[52] {
@@ -434,7 +578,7 @@ impl Clock {
             let end = track.frames.last().map_or(0, |key| i64::from(key[0]));
             self.tracks[index].time = self.tracks[index].time.min(end);
         }
-        Ok(self.frame())
+        Ok(())
     }
     fn frame(&self) -> Frame {
         Frame {
