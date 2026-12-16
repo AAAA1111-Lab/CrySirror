@@ -10,6 +10,8 @@
 
 [PR #82](https://github.com/xmoezzz/CrySirror/pull/82) covers generated-script jumps and checkpoint tests. These checks do not establish progress in individual games.
 
+[Issue #24 integration checks](../../validation/qlie-issue-24-2026-12-17.md) cover QLIE scripts, local overrides, save callbacks, snapshots and output recovery with generated inputs.
+
 <!-- vndb:begin -->
 
 ## Unverified games (87)

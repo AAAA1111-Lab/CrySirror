@@ -2783,7 +2783,7 @@ mod tests {
     #[test]
     fn system_cache_flush_retains_live_image_and_reloads_from_storage() {
         let mut vm = test_vm();
-        let script = Arc::new(crate::program::Program::parse("startup.s", b"@@top\n\t\\end\n").unwrap());
+        let script = Arc::new(crate::program::Program::parse("startup.s", b"@@top\n\t\\wait,1\n").unwrap());
         let mut machine = Machine::new(BTreeMap::from([("startup.s".into(), script)]), "startup.s").unwrap();
         let storage = MemStorage::with_files(BTreeMap::from([("btn.png".into(), b"PNG".to_vec())]));
         let mut host = VisualTestHost::new(storage.clone());

@@ -161,7 +161,12 @@ fn stereo_overflow_clamping_pause_and_underrun_keep_whole_frame_order() {
             [s, -s]
         })
         .collect::<Vec<_>>();
-    output.submit(&data).unwrap();
+    // The two-second limit applies to each submission. Overflow the
+    // queue with two valid writes and verify the oldest eight frames drop.
+    assert!(output.submit(&data).is_err());
+    assert_eq!(output.status().queued_frames, 0);
+    output.submit(&data[..OUTPUT_CAPACITY]).unwrap();
+    output.submit(&data[OUTPUT_CAPACITY..]).unwrap();
     assert_eq!(output.status().queued_frames, OUTPUT_CAPACITY);
     assert_eq!(output.status().dropped_frames, 8);
     let mut out = vec![0.; OUTPUT_CAPACITY * 2];

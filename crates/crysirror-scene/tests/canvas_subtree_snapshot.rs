@@ -334,15 +334,18 @@ fn clipped_replace_copies_transparency_instead_of_blending_over_old_pixels() {
 
 #[test]
 fn capture_preserves_add_and_isolates_opacity_but_rejects_external_crossfade() {
-    for mode in [0, 1, 2] {
+    for mode in [0, 1, 2, 3] {
         let mut root = solid(100, None, [0., 0., 16., 16.], [255; 4], 0);
         let mut parent = solid(101, Some(100), [0., 0., 8., 8.], [255; 4], 1);
         let child = solid(102, Some(101), [0., 0., 4., 4.], [255; 4], 2);
         if mode == 0 {
             root.blend = Blend::Add;
         }
-        if mode == 1 {
+        if mode == 1 || mode == 3 {
             parent.opacity = 128;
+        }
+        if mode == 3 {
+            parent.clip = Some([0., 0., 8., 8.]);
         }
         let sibling = solid(200, None, [0., 0., 16., 16.], [255; 4], 0);
         let mut layers = LayerSystem::default();
@@ -365,6 +368,10 @@ fn capture_preserves_add_and_isolates_opacity_but_rejects_external_crossfade() {
         }
         let mut c = destination(&mut layers);
         let result = c.apply_batch(CLIENT, &[copy(100)], &mut layers);
+        if mode == 1 {
+            assert!(result.unwrap_err().to_string().contains("requires bounded local clip"));
+            continue;
+        }
         if mode == 2 {
             assert!(result.unwrap_err().to_string().contains("active composite"));
             continue;
