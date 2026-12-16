@@ -655,7 +655,10 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
                     main.post(()->acceptFolder(tree,existing));return;
                 }
                 String direct=directPath(tree);
-                if(direct!=null && !parse(Native.probe(direct)).has("error")) {
+                if(direct!=null) {
+                    // A readable game that fails detection will fail again after a full copy.
+                    JSONObject result=parse(Native.probe(direct));
+                    if(result.has("error")) throw new IOException(result.optString("error","Game probe failed"));
                     main.post(()->acceptFolder(tree,direct));return;
                 }
                 importFiles=0;importBytes=0;
