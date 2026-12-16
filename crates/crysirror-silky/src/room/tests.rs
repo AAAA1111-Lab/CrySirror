@@ -1,6 +1,137 @@
 use super::*;
 use crate::story::Scene;
 
+// Generate the opening label table and a single action wait, without game data.
+fn action_script(group: i32, service: i32) -> Result<Module> {
+    let last = crate::story::MESSAGES as u32;
+    let mut bytes = (last + 1).to_le_bytes().to_vec();
+    bytes.extend([0; 4]);
+    for i in 0..=last {
+        bytes.extend((i * 5).to_le_bytes());
+    }
+    for i in 0..=last {
+        bytes.push(0x19);
+        bytes.extend(i.to_be_bytes());
+    }
+    let mut emit = |args: &[i32], opcode| {
+        for arg in args {
+            bytes.push(0x32);
+            bytes.extend(arg.to_be_bytes());
+        }
+        bytes.push(opcode);
+    };
+    emit(&[1, 0], 0x0c); // enable the first action
+    emit(&[1, 10, group - 10], 0x34);
+    emit(&[service], 0x18);
+    bytes.push(0);
+    Module::parse("01.MES", bytes)
+}
+
+fn action_fixture() -> Result<(Module, Library, Room)> {
+    let script = action_script(42, 29)?;
+    let library = Library::load(Module::parse("LIBLARY.LIB", vec![0; 9])?)?;
+    let scene = Scene {
+        background: "silky/layer/ROOM.AKB".into(),
+        ..Scene::default()
+    };
+    let room = Room::enter(&script, &library, &scene)?;
+    Ok((script, library, room))
+}
+
+#[test]
+fn room_checkpoint_checks_the_suspended_call_before_replacing_a_live_choice() -> Result<()> {
+    let (script, library, live) = action_fixture()?;
+    let bytes = live.checkpoint()?;
+    let mut copy = Room::decode_checkpoint(&bytes)?;
+    copy.validate(&script, &library)?;
+    assert_eq!(copy.wait, Wait::Action([true, false, false, false]));
+    let mut broken = bytes.clone();
+    *broken.last_mut().unwrap() ^= 1;
+    assert!(Room::decode_checkpoint(&broken).is_err());
+    copy.scenario = "01_02.MES".into();
+    assert!(copy.validate(&script, &library).is_err());
+    copy.scenario = script.name().into();
+    copy.wait = Wait::Action([true, true, true, false]);
+    assert!(copy.validate(&script, &library).is_err());
+    assert_eq!(live.checkpoint()?, bytes);
+    Ok(())
+}
+
+#[test]
+fn room_label_must_own_the_suspended_instruction_even_with_a_valid_digest() -> Result<()> {
+    let (script, library, mut room) = action_fixture()?;
+    room.vm.label = Some(crate::story::MESSAGES as i32 - 1);
+    let saved = Room::decode_checkpoint(&room.checkpoint()?)?;
+    assert!(saved.validate(&script, &library).is_err());
+    Ok(())
+}
+
+#[test]
+fn room_wait_must_match_the_authored_service_and_selector_at_the_saved_pc() -> Result<()> {
+    let (_, library, room) = action_fixture()?;
+    for script in [action_script(42, 27)?, action_script(10, 29)?] {
+        assert_eq!(script.fetch(room.vm.pc)?.0.op, 0x18);
+        assert!(room.validate(&script, &library).is_err());
+    }
+    Ok(())
+}
+
+#[test]
+fn detached_restore_rejects_absent_scene_assets_before_installation() -> Result<()> {
+    use crysirror_core::{
+        Error,
+        path::{Mount, VfsPath},
+    };
+
+    struct Assets;
+    impl ClientStorage for Assets {
+        fn read(&self, path: &VfsPath) -> crysirror_core::Result<Vec<u8>> {
+            assert_eq!(path.mount(), Mount::Asset);
+            match path.relative() {
+                "silky/layer/ROOM.AKB" => Ok(b"AKB \0\x05\xd0\x02".to_vec()),
+                _ => Err(Error::NotFound),
+            }
+        }
+        fn write_atomic(&self, _: &VfsPath, _: &[u8]) -> crysirror_core::Result<()> {
+            panic!("restore must not write slots")
+        }
+        fn remove(&self, _: &VfsPath) -> crysirror_core::Result<()> {
+            panic!("restore must not remove slots")
+        }
+        fn list(&self, _: Mount, _: &str) -> crysirror_core::Result<Vec<String>> {
+            Err(Error::NotFound)
+        }
+    }
+
+    let (_, _, live) = action_fixture()?;
+    let bytes = live.checkpoint()?;
+    let mut copy = Room::decode_checkpoint(&bytes)?;
+    copy.restore_assets(&Assets)?;
+    copy.scene.background = "silky/layer/LOST.AKB".into();
+    assert!(copy.restore_assets(&Assets).is_err());
+    let mut copy = Room::decode_checkpoint(&bytes)?;
+    copy.scene.portrait = Some("silky/data/LOST.PSB".into());
+    assert!(copy.restore_assets(&Assets).is_err());
+    let mut copy = Room::decode_checkpoint(&bytes)?;
+    copy.scene.music = Some(3);
+    assert!(copy.restore_assets(&Assets).is_err());
+    let mut copy = Room::decode_checkpoint(&bytes)?;
+    copy.page = Some(crate::story::Page {
+        scene: copy.scene.clone(),
+        voice: Some("silky/voice/LOST.OGG".into()),
+        lip_curve: None,
+        mouth: Vec::new(),
+        effect: None,
+        stop_effect: false,
+        pc: copy.vm.pc,
+        text: "test".into(),
+        speaker: None,
+    });
+    assert!(copy.restore_assets(&Assets).is_err());
+    assert_eq!(live.checkpoint()?, bytes);
+    Ok(())
+}
+
 #[test]
 #[ignore = "requires installed Kimaten scripts"]
 fn installed_module_boundary_dispatches_the_cafe_prelude_before_label_zero() -> Result<()> {
@@ -421,6 +552,8 @@ fn installed_move_requires_the_wall_and_four_talks_then_transfers_to_the_cafe() 
                 )?;
             }
             Wait::Message => {
+                let active = room.loaded_module.as_deref().unwrap_or(&script);
+                assert_eq!(room.vm.validate_wait(active, &library)?, 22);
                 if room.scenario == "01.MES" && room.label() == Some(445) {
                     assert_eq!(answers.len(), 0);
                     saw_move_dialogue = true;

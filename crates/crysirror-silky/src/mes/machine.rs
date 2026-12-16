@@ -210,6 +210,38 @@ impl Machine {
         &self.stack[self.base()..]
     }
 
+    // SK02 can suspend only at calls whose operands in this profile are literals
+    // or a sum of two literals (e.g. 10 + 32 for group 42). Check the original
+    // instructions without replaying the script or consulting saved variables.
+    fn check_call(module: &Module, start: usize, pc: usize, id: i32, args: &[Value]) -> Result<()> {
+        let index = module
+            .starts
+            .binary_search(&u32::try_from(pc)?)
+            .ok()
+            .context("invalid saved call site")?;
+        let mut offsets = module.starts[..index].iter().rev();
+        let mut previous = || -> Result<Instruction<'_>> {
+            let offset = *offsets.next().context("missing saved call operand")? as usize;
+            ensure!(offset >= start, "saved call crosses function boundary");
+            Ok(module.fetch(offset)?.0)
+        };
+        ensure!(previous()?.int(id), "saved call identifier mismatch");
+        for arg in args.iter().rev() {
+            let ins = previous()?;
+            let matches = match (arg, ins.op) {
+                (Value::Int(n), 0x32) => *n == ins.integer,
+                (Value::Bytes(bytes), 0x33) => *bytes == ins.string,
+                (Value::Int(n), 0x34) => {
+                    let (b, a) = (previous()?, previous()?);
+                    a.op == 0x32 && b.op == 0x32 && a.integer.wrapping_add(b.integer) == *n
+                }
+                _ => false,
+            };
+            ensure!(matches, "saved call operand mismatch");
+        }
+        Ok(())
+    }
+
     /// Validate detached state before using any saved frame as a stack or library index.
     pub(crate) fn validate_wait(&self, scenario: &Module, library: &Library) -> Result<i32> {
         ensure!(
@@ -253,6 +285,7 @@ impl Machine {
                     && module.fetch(call)?.0.op == 0x17,
                 "invalid saved library caller"
             );
+            Self::check_call(module, bounds.start, call, frame.id, &[])?;
             let function = library
                 .functions
                 .get(&frame.id)
@@ -276,7 +309,18 @@ impl Machine {
             "invalid saved MES instruction or resume address"
         );
         let label = self.label.context("missing saved scenario label")?;
-        scenario.label(usize::try_from(label)?)?;
+        let label_pc = scenario.label(usize::try_from(label)?)?;
+        // The outer caller owns the scenario label while a LIB call is suspended.
+        let origin = self.frames.first().map_or(self.pc, |f| f.return_to - 1);
+        ensure!(
+            label_pc <= origin
+                && !scenario
+                    .labels
+                    .iter()
+                    .any(|&p| label_pc < p as usize && p as usize <= origin),
+            "saved label does not contain the suspended call"
+        );
+        Self::check_call(module, bounds.start, self.pc, id, self.arguments())?;
         Ok(id)
     }
 

@@ -1,6 +1,52 @@
 use super::*;
 
 #[test]
+fn nested_calls_resume_the_inner_wait_then_restore_both_callers() -> Result<()> {
+    fn register(lib: &mut Vec<u8>, id: i32, body: impl FnOnce(&mut Vec<u8>)) {
+        integer(lib, 1);
+        integer(lib, id);
+        let skip = lib.len();
+        lib.extend([0x16, 0, 0, 0, 0]);
+        body(lib);
+        lib.extend([0x01, 0, 0, 0, 0]);
+        let end = lib.len() as u32;
+        lib[skip + 1..skip + 5].copy_from_slice(&end.to_be_bytes());
+    }
+
+    let mut code = vec![];
+    register(&mut code, 7, |b| {
+        op(b, &[42, 8], 0x17);
+        op(b, &[0], 0x06);
+        op(b, &[4], 0x0c);
+    });
+    register(&mut code, 8, |b| {
+        op(b, &[3, 22], 0x18);
+        op(b, &[0], 0x06);
+        op(b, &[5], 0x0c);
+    });
+    code.push(0);
+    let library = Library::load(module(code))?;
+    let mut main = vec![0x19, 0, 0, 0, 0];
+    op(&mut main, &[99, 17, 7], 0x17);
+    main.push(0);
+    let mut bytes = vec![1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    bytes.extend(main);
+    let script = Module::parse("test", bytes)?;
+    let mut vm = Machine::new(0);
+    assert_eq!(vm.run(&script, &library, &mut 64)?, Event::System(22));
+    assert_eq!(vm.frames.len(), 2);
+    assert_eq!(vm.arguments(), [Value::Int(3)]);
+    let mut vm: Machine = serde_json::from_slice(&serde_json::to_vec(&vm)?)?;
+    assert_eq!(vm.validate_wait(&script, &library)?, 22);
+    vm.complete(1, None)?;
+    assert_eq!(vm.run(&script, &library, &mut 64)?, Event::End);
+    assert!(vm.frames.is_empty());
+    assert_eq!(vm.arguments(), [Value::Int(99)]);
+    assert_eq!((vm.vars.byte(4), vm.vars.byte(5)), (17, 42));
+    Ok(())
+}
+
+#[test]
 fn scenario_transfer_enters_the_new_code_and_preserves_global_state() {
     let mut old = Vec::new();
     op(&mut old, &[4, 104], 0x0c);
