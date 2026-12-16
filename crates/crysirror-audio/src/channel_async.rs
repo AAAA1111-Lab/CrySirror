@@ -63,32 +63,27 @@ impl ChannelJobs {
         self.intent.retain(|(client, _), _| *client != owner);
     }
 }
+pub(super) const CHANNEL_BUDGET: usize = 512 * 1024 * 1024;
 pub(super) struct Charge {
     budget: Arc<AtomicUsize>,
-    bytes: AtomicUsize,
+    bytes: usize,
 }
 impl Charge {
     pub(super) fn reserve(budget: Arc<AtomicUsize>, bytes: usize) -> Result<Self> {
         ensure!(
             budget
-                .try_update(Ordering::Relaxed, Ordering::Acquire, |n| n
+                .try_update(Ordering::AcqRel, Ordering::Acquire, |n| n
                     .checked_add(bytes)
-                    .filter(|n| *n <= 512 * 1024 * 1024))
+                    .filter(|n| *n <= CHANNEL_BUDGET))
                 .is_ok(),
             "channel audio reservation exceeded"
         );
-        Ok(Self { budget, bytes: AtomicUsize::new(bytes) })
-    }
-    pub(super) fn shrink_to(&self,bytes:usize)->Result<()> {
-        let previous=self.bytes.load(Ordering::Relaxed);
-        ensure!(bytes<=previous,"audio preparation exceeded its reservation");
-        self.bytes.store(bytes,Ordering::Relaxed);
-        self.budget.fetch_sub(previous-bytes,Ordering::AcqRel);Ok(())
+        Ok(Self { budget, bytes })
     }
 }
 impl Drop for Charge {
     fn drop(&mut self) {
-        self.budget.fetch_sub(self.bytes.load(Ordering::Relaxed), Ordering::Relaxed);
+        self.budget.fetch_sub(self.bytes, Ordering::AcqRel);
     }
 }
 fn channel(request: &AudioRequest) -> Result<u32> {
@@ -237,8 +232,10 @@ impl ChannelAudio {
                 0
             }
             _ => unreachable!(),
-        } + if matches!(&request,AudioRequest::PlayResident{..}){(128*1024*1024)*(if matches!(&request,AudioRequest::PlayResident{intro:Some(_),..}){3}else{2})}else{4*1024*1024};
-        let resident=matches!(&request,AudioRequest::PlayResident{..});
+        } + 4 * 1024 * 1024;
+        // Charge encoded inputs and decoder workspace at admission. The
+        // worker reserves actual PCM storage as it decodes each segment.
+        let resident = matches!(&request, AudioRequest::PlayResident { .. });
         let resource = if let AudioRequest::PlayResource { resource, .. } = &request {
             Some(self.resources.capture(client, *resource)?)
         } else {
@@ -270,11 +267,15 @@ impl ChannelAudio {
                     parameters: p,
                     ..
                 } | AudioRequest::PlayResident {source:encoded,intro,parameters:p,..} => {
-                    let gain=p.decode_gain;
-                    let tail=source(encoded,gain)?;
-                    let tail=if resident{crate::resident::decode(tail,&cancel,Some(charge.clone()))?}else{tail};
-                    let intro=intro.map(|v|->Result<_>{let source=source(v,gain)?;if resident{crate::resident::decode(source,&cancel,Some(charge.clone()))}else{Ok(source)}}).transpose()?;
-                    (tail,intro,p)
+                    let open = |input| {
+                        let decoded = source(input, p.decode_gain)?;
+                        if resident {
+                            crate::resident::decode(decoded, &cancel, &charge.budget)
+                        } else {
+                            Ok(decoded)
+                        }
+                    };
+                    (open(encoded)?, intro.map(open).transpose()?, p)
                 }
                 AudioRequest::PlayPlaylist { source, parameters: p, .. } => {
                     (crate::playlist::source(source, p.decode_gain, &cancel)?, None, p)
@@ -316,11 +317,6 @@ impl ChannelAudio {
             cancel.check()?;
             let mut prepared = prepare(tail, intro, p)?;
             prepared.source_meter = meter;
-            if resident {
-                let frames=prepared.source.frame_count().context("resident PCM extent unavailable")?;
-                let retained=usize::try_from(frames)?.checked_mul(8).and_then(|bytes|bytes.checked_add(4096)).context("resident reservation overflow")?;
-                charge.shrink_to(retained)?;
-            }
             if realtime && !resident && prepared.source.track_count() > 0 {
                 // Each stem gets its own worker buffer; the mixer mixes them.
                 let (loop_start, start) = (prepared.spec.loop_points.map(|p| p.start), prepared.start);

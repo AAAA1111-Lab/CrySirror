@@ -380,3 +380,35 @@ fn saturated_shared_pool_keeps_preparation_pending_and_retryable_without_io() {
     assert!(!a.is_playing(1, 1));
     assert!(a.is_playing(1, 2));
 }
+
+#[test]
+fn concurrent_resident_tickets_share_budget_before_decoder_workers_run() {
+    use crysirror_core::service::EncodedAudio;
+    let (mut audio, pool, storage) = setup();
+    let gate = Gate::block(&pool);
+    let tone = EncodedAudio {
+        bytes: wav(&[4096; 1600]).into(),
+        frame_limit: None,
+    };
+    let mut tickets = Vec::new();
+    for channel in 1..=4 {
+        let request = AudioRequest::PlayResident {
+            channel,
+            source: tone.clone(),
+            intro: (channel == 4).then(|| tone.clone()),
+            parameters: AudioParameters::default(),
+        };
+        let ticket = audio.begin_preparation(1, request, storage.clone()).unwrap();
+        assert_eq!(audio.preparation(1, ticket).unwrap().phase, AudioPreparePhase::Pending);
+        tickets.push((channel, ticket));
+    }
+    drop(gate);
+    for (channel, ticket) in tickets {
+        assert_eq!(wait(&mut audio, 1, ticket).phase, AudioPreparePhase::Ready);
+        audio.release_preparation(1, ticket).unwrap();
+        let info = audio.playback_info(1, channel).unwrap().unwrap();
+        assert_eq!(info.source_frames, Some(if channel == 4 { 3200 } else { 1600 }));
+    }
+    audio.render(1).unwrap();
+    assert!(audio.take_output().iter().all(|frame| *frame == [0.5; 2]));
+}

@@ -3,6 +3,7 @@
 //! A commit token exclusively borrows the destination until install or rollback.
 use crate::{
     buffered::{BufferedSource, StreamBufferSpec},
+    channel_async::Charge,
     channels::{ChannelAudio, PreparedChannel, asset, prepare, source},
     decoder::open_pcm,
     mixer::ClientVoiceReplacement,
@@ -12,21 +13,10 @@ use crysirror_core::service::{AudioParameters, AudioRequest, ClientStorage};
 use crysirror_tasks::{Task, TaskPool};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
-    },
+    sync::Arc,
 };
-struct Charge {
-    budget: Arc<AtomicUsize>,
-    bytes: usize,
-}
-impl Drop for Charge {
-    fn drop(&mut self) {
-        self.budget.fetch_sub(self.bytes, Ordering::AcqRel);
-    }
-}
 struct Input {
+    charge: Arc<Charge>,
     channel: u32,
     request: AudioRequest,
     resource: Option<Arc<crate::resources::PreparedSound>>,
@@ -159,7 +149,7 @@ impl ChannelAudio {
             "audio replacement client revision exhausted"
         );
         let mut channels = BTreeSet::new();
-        let mut bytes = 0usize;
+
         let mut inputs = Vec::new();
         for request in requests {
             let (channel, p) = recipe(&request)?;
@@ -191,33 +181,26 @@ impl ChannelAudio {
                 }
                 _ => 0,
             };
-            //Codec headers are opened on the worker. Reserve owner admission
-            //and encoded bytes now; resident output gets its actual bounded
-            //frame-count reservation before worker PCM allocation below.
-            bytes = bytes
-                .checked_add(input_bytes + 4 * 1024 * 1024)
-                .context("replacement reservation overflow")?;
+            // Admit every input before scheduling. If admission fails, dropping
+            // inputs rolls back all leases. A streaming sibling must not keep
+            // the encoded data allowance of a decoded resident voice alive.
+            let charge = Arc::new(Charge::reserve(
+                self.jobs.budget.clone(),
+                input_bytes + 4 * 1024 * 1024,
+            )?);
             let resource = if let AudioRequest::PlayResource { resource, .. } = &request {
                 Some(self.resources.capture(owner, *resource)?)
             } else {
                 None
             };
             inputs.push(Input {
+                charge,
                 channel,
                 request,
                 resource,
             });
         }
         let budget = self.jobs.budget.clone();
-        ensure!(
-            budget
-                .try_update(Ordering::AcqRel, Ordering::Acquire, |n| n
-                    .checked_add(bytes)
-                    .filter(|n| *n <= 512 * 1024 * 1024))
-                .is_ok(),
-            "audio replacement shared memory reservation exceeded"
-        );
-        let charge = Arc::new(Charge { budget, bytes });
         let realtime = self.jobs.nonblocking;
         let midi_bank = self.midi_banks.get(&owner).and_then(std::sync::Weak::upgrade);
         let workers = pool.clone();
@@ -225,6 +208,7 @@ impl ChannelAudio {
             let mut out = Vec::with_capacity(inputs.len());
             for input in inputs {
                 cancel.check()?;
+                let charge = input.charge;
                 let resident = matches!(&input.request, AudioRequest::PlayResident { .. });
                 let (mut tail, mut intro, p) = match input.request {
                     AudioRequest::Play {
@@ -287,50 +271,9 @@ impl ChannelAudio {
                     _ => unreachable!(),
                 };
                 if resident {
-                    let extent = |source: &dyn crate::decoder::AudioSource| -> Result<usize> {
-                        let frames = source
-                            .frame_count()
-                            .unwrap_or(crysirror_core::service::MAX_PCM_FRAMES as u64);
-                        ensure!(
-                            frames <= crysirror_core::service::MAX_PCM_FRAMES as u64,
-                            "replacement resident PCM frame limit"
-                        );
-                        usize::try_from(frames)?
-                            .checked_mul(16)
-                            .context("replacement resident PCM reservation")
-                    };
-                    //Account for the temporary Vec-to-Arc publication peak,
-                    //including both actual segments; no maximum-size phantom
-                    //intro/source reservation rejects ordinary short SFX sets.
-                    let output = extent(tail.as_ref())?
-                        .checked_add(
-                            intro
-                                .as_ref()
-                                .map(|source| extent(source.as_ref()))
-                                .transpose()?
-                                .unwrap_or(0),
-                        )
-                        .context("replacement resident PCM sum")?;
-                    let budget = charge.budget.clone();
-                    budget
-                        .try_update(Ordering::AcqRel, Ordering::Acquire, |used| {
-                            used.checked_add(output)
-                                .filter(|used| *used <= 512 * 1024 * 1024)
-                        })
-                        .map_err(|_| {
-                            anyhow::anyhow!(
-                                "audio replacement resident shared memory reservation exceeded"
-                            )
-                        })?;
-                    let resident_charge = Arc::new(Charge {
-                        budget,
-                        bytes: output,
-                    });
-                    tail = crate::resident::decode(tail, &cancel, Some(resident_charge.clone()))?;
+                    tail = crate::resident::decode(tail, &cancel, &budget)?;
                     intro = intro
-                        .map(|source| {
-                            crate::resident::decode(source, &cancel, Some(resident_charge.clone()))
-                        })
+                        .map(|source| crate::resident::decode(source, &cancel, &budget))
                         .transpose()?;
                 }
 
@@ -356,7 +299,7 @@ impl ChannelAudio {
                     )?;
                     source.retain_storage(charge.clone())?;
                     prepared.source = Box::new(source);
-                } else {
+                } else if !resident {
                     prepared.source = Box::new(ChargedSource {
                         inner: prepared.source,
                         _charge: charge.clone(),
@@ -524,6 +467,7 @@ mod tests {
         service::PcmAudio,
     };
     use std::{
+        sync::atomic::Ordering,
         thread,
         time::{Duration, Instant},
     };
@@ -573,6 +517,31 @@ mod tests {
         a.submit(2, play(7, 0.25)).unwrap();
         a
     }
+    #[test]
+    fn mixed_replacement_retains_only_the_live_payloads() {
+        use crysirror_core::service::EncodedAudio;
+        let audio = ChannelAudio::default();
+        let wave = crysirror_resource::WaveSpec {
+            sample_rate: 48_000,
+            channels: 1,
+            ..Default::default()
+        }.encode(&[0, 32].repeat(128)).unwrap();
+        let segment = EncodedAudio { bytes: wave.into(), frame_limit: None };
+        let resident = AudioRequest::PlayResident {
+            channel: 1,
+            source: segment.clone(),
+            intro: Some(segment),
+            parameters: Default::default(),
+        };
+        let ready = prepare(&audio, 1, vec![resident, play(2, 0.25)]);
+        // Resident intro and tail keep 128 frames each. Only the second
+        // (non-resident) channel retains a decoder workspace allowance.
+        let expected = (128 * 2 + 4096) * 8 + 4 * 1024 * 1024;
+        assert_eq!(audio.jobs.budget.load(Ordering::Acquire), expected);
+        drop(ready);
+        assert_eq!(audio.jobs.budget.load(Ordering::Acquire), 0);
+    }
+
     #[test]
     fn scoped_replacement_preserves_other_channels_and_rejects_extra_recipes() {
         let mut audio = setup();
