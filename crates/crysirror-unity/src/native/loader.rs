@@ -151,18 +151,38 @@ fn load_one(engine: &Engine, vm: &mut Runtime, src: Source) -> R<Option<i32>> {
     {
         return Ok(Some(id));
     }
-    let (info, fields) = {
+    let (info, mut fields, deferred_name, particle) = {
         let mut files = engine.files()?;
+        if files.unavailable_after_patch.contains(&src) {
+            return Ok(None);
+        }
         let info = files.info(src).map_err(anyhow_err)?;
-        let fields = files.decode_live(src, &info).map_err(anyhow_err)?;
-        (info, fields)
+        let deferred = if info.class_id == super::bind::mesh::CLASS_MESH && !super::assets::retain_serialized() {
+            files.mesh_name(src, &info).map_err(anyhow_err)?
+        } else {
+            None
+        };
+        let (fields, particle) = if deferred.is_some() {
+            (Fields::default(), None)
+        } else if let Some((header, source)) = files.particle_source(src, &info).map_err(anyhow_err)? {
+            (header, Some(source))
+        } else {
+            (files.decode_live(src, &info).map_err(anyhow_err)?, None)
+        };
+        (info, fields, deferred, particle)
     };
     let class = info.class_id;
-    let name = if class == super::bind::material::CLASS_SHADER {
+    let deferred = deferred_name.is_some();
+    let name = if let Some(name) = deferred_name {
+        name
+    } else if class == super::bind::material::CLASS_SHADER {
         super::bind::material::shader_field_name(&fields)
     } else {
         fields.string("m_Name").unwrap_or_default().to_owned()
     };
+    if !super::assets::retain_serialized() {
+        super::assets::release_decoded_payload(class, &mut fields);
+    }
     // Wrapper type.
     let ty = if class == world::CLASS_MONO_BEHAVIOUR {
         match script_type(engine, vm, src.file, fields.pptr("m_Script").unwrap_or_default())? {
@@ -200,7 +220,7 @@ fn load_one(engine: &Engine, vm: &mut Runtime, src: Source) -> R<Option<i32>> {
             rotation: fields
                 .components("m_LocalRotation")
                 .filter(|q| q.len() >= 4)
-                .map_or(Quat::IDENTITY, |q| Quat::from_xyzw(q[0], q[1], q[2], q[3])),
+                .map_or(Quat::IDENTITY, |q| world::unit_rotation(Quat::from_xyzw(q[0], q[1], q[2], q[3]))),
             scale: vec3(&fields, "m_LocalScale", Vec3::ONE),
             rect: (class == world::CLASS_RECT_TRANSFORM).then(|| RectData {
                 anchor_min: vec2(&fields, "m_AnchorMin", Vec2::splat(0.5)),
@@ -269,6 +289,7 @@ fn load_one(engine: &Engine, vm: &mut Runtime, src: Source) -> R<Option<i32>> {
                 }
             }
             w.membership += 1;
+            w.script_generation += 1;
             // The transform is always the first component.
             if let Some(pos) = components
                 .iter()
@@ -306,6 +327,7 @@ fn load_one(engine: &Engine, vm: &mut Runtime, src: Source) -> R<Option<i32>> {
                     s.go = go;
                 }
                 w.membership += 1;
+                w.script_generation += 1;
             }
             engine.schedule()?.pending.restores.push((id, src, fields));
         }
@@ -317,13 +339,17 @@ fn load_one(engine: &Engine, vm: &mut Runtime, src: Source) -> R<Option<i32>> {
                     k.go = go;
                 }
                 k.fields = fields;
+                w.obj_mut(id)?.particle_source = particle;
             }
         }
         _ => {
             if let Kind::Asset(a) = &mut engine.world()?.obj_mut(id)?.kind {
-                a.fields = Some(fields);
+                a.fields = (!deferred).then_some(fields);
             }
         }
+    }
+    if class == 185 || class == 186 {
+        super::bind::substance::loaded(engine, vm, id, class)?;
     }
     if class == super::bind::audio::CLASS_AUDIO_CLIP {
         super::bind::audio::loading::preload(engine, id)?;
@@ -352,7 +378,7 @@ pub(crate) fn load_scene(
             gos.push(id);
         }
     }
-    drain(engine, vm)?;
+    super::session::trace_phase(engine, vm, "scene_restore", |vm| drain(engine, vm))?;
     let mut w = engine.world()?;
     let mut roots = Vec::new();
     for &g in &gos {
@@ -365,6 +391,12 @@ pub(crate) fn load_scene(
     if let Some(r) = w.roots_mut(scene) {
         r.extend(roots.iter().copied());
     }
+    for &root in &roots {
+        w.refresh_legacy_view_hierarchy(root)?;
+    }
+    drop(w);
+    super::bind::camera::sorting_2017::refresh_objects(engine, &gos)?;
+    super::realtime_gi_2017::register(engine, file, scene)?;
     Ok(gos)
 }
 
@@ -431,12 +463,15 @@ pub(crate) fn instantiate(
                     rect: t.rect.clone(),
                     has_changed: true,
                 }),
-                Kind::Component(c) => Kind::Component(Component {
-                    go: 0,
-                    enabled: c.enabled,
-                    fields: c.fields.clone(),
-                    file: c.file,
-                }),
+                Kind::Component(c) => {
+                    let mut fields = c.fields.clone();
+                    if class == super::bind::camera::CLASS_CAMERA && super::bind::camera::sorting_2017::active(engine) {
+                        // The original Camera clone copies serialized fields, not
+                        // the current projection/view/aspect overrides.
+                        super::bind::camera::sorting_2017::strip_clone_overrides(&mut fields);
+                    }
+                    Kind::Component(Component { go: 0, enabled: c.enabled, fields, file: c.file })
+                },
                 Kind::Script(s) => Kind::Script(Script { go: Some(0), enabled: s.enabled, ..Script::default() }),
                 Kind::Asset(_) => return Err(host("cannot instantiate an asset inside a hierarchy")),
             }
@@ -445,6 +480,10 @@ pub(crate) fn instantiate(
         let id = w.allocate_id(false);
         let display = if old == root { format!("{name}(Clone)") } else { name };
         w.insert(vm, id, wrapper, class, ty, display, kind)?;
+        if class == crate::particles::PARTICLE_SYSTEM {
+            let source = w.obj(old)?.particle_source.clone();
+            w.obj_mut(id)?.particle_source = source;
+        }
         map.insert(old, id);
     }
     // Phase 2: links.
@@ -461,6 +500,7 @@ pub(crate) fn instantiate(
                     _ => {}
                 }
                 w.membership += 1;
+                w.script_generation += 1;
             }
             w.go_mut(ng)?.components = comps;
             let tr = w.transform_of(g)?;
@@ -484,11 +524,19 @@ pub(crate) fn instantiate(
     // external bones when only part of the hierarchy is instantiated.
     for &old in &members {
         let new = map[&old];
-        if engine.world()?.obj(new)?.class != super::bind::renderer::CLASS_SKINNED_MESH_RENDERER {
+        let (is_skin, is_legacy_view) = {
+            let world = engine.world()?;
+            let class = world.obj(new)?.class;
+            (
+                class == super::bind::renderer::CLASS_SKINNED_MESH_RENDERER,
+                class == world::legacy_views::CLASS && world.legacy_views.is_some(),
+            )
+        };
+        if !is_skin && !is_legacy_view {
             continue;
         }
         let (mut fields, file) = super::bind::props::component_fields(engine, new)?;
-        remap_skin_pointers(&mut fields, |p| {
+        let remap = |p: PPtr| -> R<PPtr> {
             if p.is_null() { return Ok(p); }
             let source_id = if p.file_id == super::bind::props::INSTANCE_FILE {
                 i32::try_from(p.path_id).ok()
@@ -506,8 +554,29 @@ pub(crate) fn instantiate(
                 file_id: super::bind::props::INSTANCE_FILE,
                 path_id: i64::from(id),
             }))
-        })?;
+        };
+        if is_legacy_view {
+            // Retail clones retain the transferred b/c ID words and reset the
+            // runtime prefix in a detached session; group is not transferred.
+            let mut w = engine.world()?;
+            let [_, id, kind] = w.legacy_view_id(old)?;
+            w.set_legacy_view_id(new, [0, id, kind])?;
+            drop(w);
+            fields.0.retain(|(n, _)| n != world::legacy_views::GROUP);
+            if let Some((_, managed::Value::PPtr(p))) =
+                fields.0.iter_mut().find(|(n, _)| n == "m_Observed")
+            {
+                *p = remap(*p)?;
+            }
+        } else {
+            remap_skin_pointers(&mut fields, remap)?;
+        }
         super::bind::props::update_fields(engine, new, |f| *f = fields)?;
+    }
+    engine.world()?.refresh_legacy_view_hierarchy(map[&root])?;
+    if super::bind::camera::sorting_2017::active(engine) {
+        let gos = engine.world()?.hierarchy(map[&root]);
+        super::bind::camera::sorting_2017::refresh_objects(engine, &gos)?;
     }
     // Phase 3: script fields (constructor, then a copy of serialized fields).
     for &old in &members {
@@ -538,15 +607,41 @@ fn copy_fields(
     depth: usize,
 ) -> R<()> {
     use crysirror_dotnet::clr::value::ManagedByRef;
+    let name = vm.type_name(ty)?;
+    if super::bind::values::copy_inline(engine, vm, src, dst, &name)? {
+        return Ok(());
+    }
     // Instantiate serializes the source and deserializes the copy.
-    serial::before_serialize(engine, vm, src, ty)?;
+    super::session::trace_phase(engine, vm, "before_serialize", |vm| serial::before_serialize(engine, vm, src, ty))?;
     let fields = crysirror_dotnet::clr::unity::serialized_field_handles(vm, ty)?;
     for f in fields {
         let v = vm.read_byref(&ManagedByRef::Field { object: src, field: f.clone() })?;
+        if let Value::Object(source) = &v
+            && let ObjectData::Instance { ty: actual, .. } = vm.heap.get(*source)?
+            && !actual.is_builtin()
+        {
+            let target = vm.field_type(&f)?;
+            // SerializeField does not make an interface a by-value field.
+            // In particular, cloning it would overwrite the new owner's
+            // backlink with the source, or recurse back into the component.
+            if !target.is_builtin() && target.token >> 24 == 2
+                && vm.assembly(target.assembly)?.type_def(target.token)?.flags & 0x20 != 0
+                && !vm.assembly(f.assembly)?.has_custom_attribute(f.token, "UnityEngine.SerializeReference")?
+            {
+                continue;
+            }
+            if depth < 12 && *source != src
+                && let Some(child) = serial::owned_inline(engine, vm, dst, &f, &target)?
+                && child != *source && matches!(vm.heap.get(*source)?, ObjectData::Instance { ty, .. } if ty == &target)
+            {
+                copy_fields(engine, vm, *source, child, &target, map, depth + 1)?;
+                continue;
+            }
+        }
         let v = copy_value(engine, vm, v, map, depth + 1)?;
         vm.write_byref(&ManagedByRef::Field { object: dst, field: f }, v)?;
     }
-    serial::after_deserialize(engine, vm, dst, ty)
+    super::session::trace_phase(engine, vm, "after_deserialize", |vm| serial::after_deserialize(engine, vm, dst, ty))
 }
 
 fn copy_value(
@@ -569,19 +664,24 @@ fn copy_value(
                     None => Value::Object(o),
                 });
             }
-            let data = vm.heap.get(o)?.clone();
-            match data {
-                ObjectData::String(_) => Ok(Value::Object(o)),
+            match vm.heap.get(o)? {
+                // Packed elements contain no managed references to remap.
+                // Preserve shape and independent storage without unpacking.
+                data @ ObjectData::Array { elements, .. } if elements.packed().is_some() => {
+                    let copy = data.clone();
+                    Ok(Value::Object(vm.heap.allocate(copy)?))
+                }
                 ObjectData::Array { element_type, elements, .. } => {
-                    let mut out = Vec::with_capacity(elements.len());
-                    for e in elements.iter() {
-                        let c = copy_value(engine, vm, e, map, depth + 1)?;
-                        engine.keep(vm, &c)?;
-                        out.push(c);
+                    let element_type = element_type.clone();
+                    let mut out: Vec<_> = elements.iter().collect();
+                    for e in &mut out {
+                        *e = copy_value(engine, vm, std::mem::replace(e, Value::Null), map, depth + 1)?;
+                        engine.keep(vm, e)?;
                     }
                     Ok(Value::Object(vm.new_array(element_type, out)?))
                 }
                 ObjectData::Instance { ty, .. } => {
+                    let ty = ty.clone();
                     let name = vm.type_name(&ty)?;
                     if ty.is_builtin() && name.starts_with("System.Collections.Generic.List") {
                         let items = vm.list_values(o)?;
@@ -621,6 +721,34 @@ fn copy_value(
 mod skin_clone_tests {
     use super::*;
     #[test]
+    fn prefab_restores_and_clones_packed_arrays_without_aliasing() -> R<()> {
+        let engine = super::super::session::empty_engine("2018.2.21f1", [640, 480]);
+        let _scope = engine.scope();
+        let mut vm = Runtime::new();
+        let byte = vm.builtin("System.Byte");
+        let ty = vm.sz_array_type(&byte)?;
+        let bytes: Vec<_> = (0..=255u8).cycle().take(1 << 20).collect();
+        let source = managed::Value::Struct(Fields(vec![("Array".into(), managed::Value::Bytes(bytes))]));
+        let v = serial::convert(&engine, &mut vm, &ty, &source, Context::Instances, 0)?.unwrap();
+        let copy = copy_value(&engine, &mut vm, v.clone(), &HashMap::new(), 0)?.as_object()?;
+        let original = v.as_object()?;
+        assert_ne!(original, copy);
+        let ObjectData::Array { elements, .. } = vm.heap.get_mut(copy)? else { panic!() };
+        assert_eq!(elements.packed().unwrap().bytes().len(), 1 << 20);
+        elements.set(1, Value::I32(255))?;
+        assert_eq!(vm.byte_array(original)?[1], 1);
+        assert_eq!(vm.byte_array(copy)?[1], 255);
+        let i32_ty = vm.builtin("System.Int32");
+        let array = vm.sz_array_type(&i32_ty)?;
+        let numbers = managed::Value::Array(vec![managed::Value::Int(-1), managed::Value::Int(257)]);
+        let v = serial::convert(&engine, &mut vm, &array, &numbers, Context::Instances, 0)?.unwrap();
+        assert_eq!(vm.array_values(&v)?, [Value::I32(-1), Value::I32(257)]);
+        eprintln!("serialized={} CLR={} bytes per expanded element",
+            std::mem::size_of::<managed::Value>(), std::mem::size_of::<Value>());
+        Ok(())
+    }
+
+    #[test]
     fn skinned_prefab_clones_its_bones_preserving_external_and_asset_references() {
         use managed::Value::{Array, PPtr as Ref};
         let inside = PPtr {file_id: 0, path_id: 4};
@@ -636,4 +764,198 @@ mod skin_clone_tests {
         assert_eq!(f.array("m_Bones").unwrap(), [Ref(instance), Ref(outside), Ref(PPtr::default())]);
         assert_eq!(f.pptr("m_Mesh"), Some(inside));
     }
+}
+
+#[test]
+#[ignore = "requires UNITY_MODULES_2018 and UNITY_ODIN_HARNESS"]
+fn odin_instantiates_serialized_component_through_unity() -> anyhow::Result<()> {
+    use anyhow::Context as _;
+    use crate::native::{bind, session, CORLIB_IL_TYPES};
+    let modules = std::path::PathBuf::from(
+        std::env::var_os("UNITY_MODULES_2018").context("UNITY_MODULES_2018")?,
+    );
+    let mut vm = Runtime::with_game_config(Default::default());
+    let core = vm.load_file(modules.join("mscorlib.dll"))?;
+    vm.select_core_library_types(core, CORLIB_IL_TYPES)?;
+    for name in ["System", "System.Xml"] {
+        let id = vm.load_file(modules.join(format!("{name}.dll")))?;
+        vm.select_managed_framework_assembly(id)?;
+    }
+    for name in [
+        "System.Core", "System.Configuration", "UnityEngine",
+        "UnityEngine.CoreModule", "UnityEngine.SharedInternalsModule",
+        "UnityEngine.UIModule", "UnityEngine.IMGUIModule", "UnityEngine.TextRenderingModule",
+        "UnityEngine.AnimationModule", "UnityEngine.PhysicsModule", "UnityEngine.AudioModule",
+        "UnityEngine.JSONSerializeModule", "Sirenix.Utilities", "Sirenix.Serialization.Config",
+        "Sirenix.OdinInspector.Attributes", "Sirenix.Serialization",
+    ] {
+        vm.load_file(modules.join(format!("{name}.dll")))?;
+    }
+    let probe = vm.load_file(std::path::PathBuf::from(
+        std::env::var_os("UNITY_ODIN_HARNESS").context("UNITY_ODIN_HARNESS")?,
+    ))?;
+    let engine = session::empty_engine("2018.2.21f1", [640, 480]);
+    bind::install(&mut vm, &engine);
+    let scene = engine.world()?.new_scene("UI", "UI.unity", 0);
+    engine.world()?.active_scene = scene;
+    // The script checks data on the clone, plus one callback per side.
+    let result = vm.invoke_static(probe, "OdinClone", "Check", &[]);
+    let messages = engine.log.lock().unwrap();
+    for message in messages.iter() {
+        eprintln!("{message}");
+    }
+    assert_eq!(result?, Some(Value::I32(11)));
+    assert!(!messages.iter().any(|m| m.contains("Exception")));
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires UNITY_MODULES_2018 and UNITY_BLIT_HARNESS"]
+fn installed_blit_and_mips() -> anyhow::Result<()> {
+    use anyhow::Context as _;
+    use crate::native::{bind, session};
+    let modules = std::path::PathBuf::from(
+        std::env::var_os("UNITY_MODULES_2018").context("UNITY_MODULES_2018")?,
+    );
+    let mut vm = Runtime::with_game_config(Default::default());
+    for name in ["mscorlib", "System", "System.Core", "UnityEngine",
+        "UnityEngine.CoreModule", "UnityEngine.SharedInternalsModule"] {
+        vm.load_file(modules.join(format!("{name}.dll")))?;
+    }
+    let probe = vm.load_file(std::path::PathBuf::from(
+        std::env::var_os("UNITY_BLIT_HARNESS").context("UNITY_BLIT_HARNESS")?,
+    ))?;
+    let engine = session::empty_engine("2018.2.21f1", [640, 480]);
+    bind::install(&mut vm, &engine);
+    // The original render-target harness is independent of a game session.
+    let readback = vm.load_assembly(include_bytes!("../../tests/fixtures/RenderTargetBinding.dll.bytes"))?;
+    assert_eq!(vm.invoke_static(readback, "RenderTargetBinding", "Run", &[])?, Some(Value::I32(0)));
+    for test in 0..16 {
+        engine.settings()?.quality.color_space = i32::from((10..=12).contains(&test));
+        let result = vm.invoke_static(probe, "BlitProbe", "Run", &[Value::I32(test)])?.unwrap();
+        let id = engine.world()?.id(&result)?;
+        let pixels = |m| bind::material::mips::published(&engine, id, m);
+        let base = pixels(0)?;
+        if test >= 10 {
+            let color = match test {
+                10 => [55,55,55,128], 11 => [128;4], 12 => [188,188,188,128],
+                13 => [0,0,255,255], 14 => [0,128,128,255], _ => [0,255,0,255],
+            };
+            assert_eq!(base.width, if test == 13 || test == 14 { 2 } else { 1 });
+            for pixel in base.rgba.chunks_exact(4) {
+                assert_eq!(pixel, color, "case {test}");
+            }
+            continue;
+        }
+        let expected: &[u8] = match test {
+            0 => &[255,255,0,0],
+            1 => &[255,191,64,0],
+            2 => &[0,64,191,255],
+            _ => &[0; 4],
+        };
+        let check = |p: &crate::native::gfx::Pixels, values: &[u8]| {
+            assert_eq!(p.rgba.len(), values.len()*4);
+            for (px, r) in p.rgba.chunks_exact(4).zip(values) {
+                assert_eq!(px, [*r,0,255-r,255], "case {test}, {:?}", p.rgba);
+            }
+        };
+        check(&base, expected);
+        if test >= 3 {
+            assert_eq!(bind::material::mips::count(&engine,id)?, 3);
+            check(&pixels(1)?, match test {
+                4 | 5 => &[0, 0],
+                6 => &[255, 0],
+                7 => &[223, 255],
+                _ => &[223, 32],
+            });
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "UNITY_MODULES_2018 and UNITY_OWNED_BEHAVIOR_HARNESS point to local managed assemblies"]
+fn installed_inline_behavior_keeps_its_constructor_owner_across_restore_and_clone() -> anyhow::Result<()> {
+    use crate::native::{bind, session};
+    use crysirror_dotnet::clr::{ObjectRef, value::ManagedByRef};
+    fn read(vm: &mut Runtime, obj: ObjectRef, name: &str) -> R<ObjectRef> {
+        let ObjectData::Instance { ty, .. } = vm.heap.get(obj)? else { panic!() };
+        let ty = ty.clone();
+        let field = serial::field_map(vm, &ty)?[name].clone();
+        vm.read_byref(&ManagedByRef::Field { object: obj, field })?.as_object()
+    }
+    let modules = std::path::PathBuf::from(std::env::var("UNITY_MODULES_2018")?);
+    let mut vm = Runtime::with_game_config(Default::default());
+    for name in ["mscorlib", "System", "System.Core", "UnityEngine", "UnityEngine.CoreModule",
+        "UnityEngine.SharedInternalsModule", "UnityEngine.PhysicsModule", "UnityEngine.AnimationModule",
+        "UnityEngine.IMGUIModule", "BehaviorDesigner.Runtime"] {
+        vm.load_file(modules.join(format!("{name}.dll")))?;
+    }
+    let probe = vm.load_file(std::env::var("UNITY_OWNED_BEHAVIOR_HARNESS")?)?;
+    let engine = session::empty_engine("2018.2.21f1", [640, 480]);
+    bind::install(&mut vm, &engine);
+    let _scope = engine.scope();
+    let ty = vm.find_type(probe, "OwnedBehavior")?;
+    let src = serial::construct(&engine, &mut vm, &ty)?;
+    let dst = serial::construct(&engine, &mut vm, &ty)?;
+    let before = read(&mut vm, src, "mBehaviorSource")?;
+    let other = read(&mut vm, dst, "mBehaviorSource")?;
+    assert_ne!(before, other);
+    assert_eq!(read(&mut vm, before, "mOwner")?, src);
+    let data = Fields(vec![("behaviorName".into(), managed::Value::String("Start".into()))]);
+    let fields = Fields(vec![("mBehaviorSource".into(), managed::Value::Struct(data))]);
+    serial::restore(&engine, &mut vm, src, &ty, &fields, Context::File(0), 0)?;
+    assert_eq!(read(&mut vm, src, "mBehaviorSource")?, before);
+    copy_fields(&engine, &mut vm, src, dst, &ty, &HashMap::new(), 0)?;
+    assert_eq!(read(&mut vm, dst, "mBehaviorSource")?, other);
+    for (child, parent) in [(before, src), (other, dst)] {
+        assert_eq!(read(&mut vm, child, "mOwner")?, parent);
+        let name = read(&mut vm, child, "behaviorName")?;
+        assert_eq!(vm.string_value(&Value::Object(name))?, "Start".encode_utf16().collect::<Vec<_>>());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "requires UNITY_MODULES_2018"]
+fn installed_prefab_curve_and_gradient_clone_own_their_keys() -> anyhow::Result<()> {
+    use crate::native::{bind, session};
+    use bind::values::{Curve, GradientData, Key, NativeValue};
+    let modules = std::path::PathBuf::from(std::env::var("UNITY_MODULES_2018")?);
+    let mut vm = Runtime::with_game_config(Default::default());
+    for name in ["mscorlib", "System", "System.Core", "UnityEngine", "UnityEngine.CoreModule",
+        "UnityEngine.SharedInternalsModule", "UnityEngine.AnimationModule"] {
+        vm.load_file(modules.join(format!("{name}.dll")))?;
+    }
+    let engine = session::empty_engine("2018.2.21f1", [640, 480]);
+    bind::install(&mut vm, &engine);
+    let pointer = |vm: &mut Runtime, object: &Value| -> R<_> {
+        vm.get_field(object.as_object()?, "m_Ptr")?.as_native_int()
+    };
+    for (name, payload) in [
+        ("UnityEngine.AnimationCurve", NativeValue::Curve(Curve {
+            keys: vec![Key { time: 0., value: 1.75, ..Default::default() }],
+            ..Default::default()
+        })),
+        ("UnityEngine.Gradient", NativeValue::Gradient(GradientData {
+            colors: vec![([0.25, 0.5, 0.75], 0.), ([1.; 3], 1.)],
+            ..Default::default()
+        })),
+    ] {
+        let ty = engine.managed_type(&vm, name)?;
+        let original = Value::Object(serial::construct(&engine, &mut vm, &ty)?);
+        let src = pointer(&mut vm, &original)?;
+        engine.native_set(src, payload)?;
+        let clone = copy_value(&engine, &mut vm, original, &HashMap::new(), 0)?;
+        let dst = pointer(&mut vm, &clone)?;
+        assert_ne!(src, dst);
+        engine.native_drop(src);
+        match engine.native_get(dst)? {
+            NativeValue::Curve(c) => assert_eq!(c.evaluate(0.5), 1.75),
+            NativeValue::Gradient(g) => assert_eq!(g.evaluate(0.), [0.25, 0.5, 0.75, 1.]),
+            _ => anyhow::bail!("unexpected cloned value"),
+        }
+    }
+    Ok(())
 }

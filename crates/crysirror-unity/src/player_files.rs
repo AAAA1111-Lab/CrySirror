@@ -467,7 +467,7 @@ mod tests {
 
     #[test]
     #[ignore = "set UNITY_DATA to an original standalone Mono data directory"]
-    fn original_directory_and_file_apis_use_the_guest_savedata_only() -> anyhow::Result<()> {
+    fn original_directory_and_file_apis_overlay_installed_userdata_without_mutating_it() -> anyhow::Result<()> {
         let data = PathBuf::from(
             std::env::var_os("UNITY_DATA").ok_or_else(|| anyhow::anyhow!("UNITY_DATA"))?,
         );
@@ -502,8 +502,13 @@ mod tests {
         let original = strarg(&mut vm, "C:/game/UserData/settings/player.txt")?;
         assert_eq!(
             vm.invoke_static(cor, file, "Exists", std::slice::from_ref(&original))?,
-            Some(Value::I32(0))
+            Some(Value::I32(1))
         );
+        let initial = vm
+            .invoke_static(cor, file, "ReadAllText", std::slice::from_ref(&original))?
+            .unwrap()
+            .as_object()?;
+        assert_eq!(vm.get_string(initial)?, "original-user-content");
         let d = strarg(&mut vm, "C:/game/Game_Data/../UserData/settings/")?;
         let info = vm
             .invoke_static(cor, dir, "CreateDirectory", &[d])?
@@ -620,7 +625,9 @@ mod tests {
         let read = directory_entries(&*storage, "C:/game/UserData", "*", true, false)?;
         assert!(read.iter().any(|p| p.ends_with("settings/copy.dat")));
         let game_files = directory_entries(&*storage, "C:/game", "*", true, false)?;
-        assert!(!game_files.iter().any(|p| p.ends_with("private-only.bin")));
+        for name in ["UserData/settings/private-only.bin", "UserData/settings/player.txt"] {
+            assert_eq!(game_files.iter().filter(|p| p.ends_with(name)).count(), 1);
+        }
         assert!(
             game_files
                 .iter()

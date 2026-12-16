@@ -1771,3 +1771,98 @@ fn installed_component_generic_lookup() -> Result<()> {
 
 #[path = "installed_2d.rs"]
 mod installed_2d;
+
+/// Retain more live archives than the process descriptor limit. Run this
+/// test executable under 'ulimit -n 64', after compiling it normally.
+#[test]
+#[ignore = "requires UNITY_MONO_DATA for AI 2018.2 and isolated UNITY_QA_STATE"]
+fn installed_bundle_descriptor_pressure() -> Result<()> {
+    fn lists(root: &std::path::Path, out: &mut Vec<PathBuf>) -> Result<()> {
+        for file in std::fs::read_dir(root)? {
+            let file = file?;
+            let ty = file.file_type()?;
+            if ty.is_dir() {
+                lists(&file.path(), out)?;
+            } else if ty.is_file() && file.path().extension().is_some_and(|x| x == "unity3d") {
+                out.push(file.path());
+            }
+        }
+        Ok(())
+    }
+    let (live, data) = boot("descriptor-pressure")?;
+    let root = data.parent().context("game root")?;
+    let mut paths = vec![];
+    lists(&root.join("abdata/list"), &mut paths)?;
+    let last = root.join("abdata/list/actor/animation/action/agent/05.unity3d");
+    ensure!(paths.len() > 128 && paths.contains(&last));
+    paths.sort();
+    paths.retain(|p| p != &last);
+    paths.push(last);
+    let e = &live.session.as_ref().context("Mono session")?.engine;
+    let mut vm = live.domain.lock()?;
+    let ty = e.managed_type(&vm, "UnityEngine.AssetBundle")?;
+    let load = vm.find_method(
+        ty.assembly,
+        "UnityEngine.AssetBundle",
+        "LoadFromFile_Internal",
+        3,
+    )?;
+    let mut first = None;
+    let mut existing = 0;
+    for path in &paths {
+        let rel = path
+            .strip_prefix(root)?
+            .to_str()
+            .context("bundle path")?
+            .replace('\\', "/");
+        // Startup may have loaded some lists already. Unity returns null
+        // for an attempt to load a second copy of a live archive.
+        let already = e
+            .files()?
+            .bundles
+            .iter()
+            .any(|b| !b.unloaded && b.path == rel);
+        if Some(path) == paths.last() {
+            ensure!(!already, "target must be a new load");
+        }
+        let name = Value::Object(vm.string(&rel)?);
+        let bundle = vm
+            .invoke(load.clone(), &[name, Value::I32(0), Value::I64(0)])
+            .with_context(|| format!("loading {rel}"))?
+            .context("missing bundle result")?;
+        if already {
+            ensure!(bundle.is_null(), "duplicate load succeeded: {rel}");
+            eprintln!("already loaded by startup: {rel}");
+            existing += 1;
+            continue;
+        }
+        ensure!(
+            !bundle.is_null(),
+            "null bundle {rel}, diagnostic {:?}",
+            e.log.lock().unwrap().last()
+        );
+        ensure!(
+            e.files()?
+                .bundles
+                .iter()
+                .any(|b| !b.unloaded && b.path == rel),
+            "missing loaded {rel}"
+        );
+        if first.is_none() {
+            let files = e.files()?;
+            let idx = files.bundles.last().context("bundle")?.files[0];
+            let file = files.files[idx].file.clone();
+            let info = file.objects.first().context("object")?;
+            let bytes = file.bytes(info)?;
+            ensure!(!bytes.is_empty());
+            first = Some((file, bytes));
+        }
+    }
+    let (file, bytes) = first.unwrap();
+    assert_eq!(file.bytes(&file.objects[0])?, bytes);
+    eprintln!(
+        "verified {} live bundles ({existing} from startup) and reread the first object",
+        paths.len()
+    );
+    Ok(())
+}

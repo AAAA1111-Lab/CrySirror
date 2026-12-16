@@ -252,6 +252,10 @@ impl GlbBuilder {
             let Some(indices) = mesh.indices.get(start..start + sub.index_count as usize) else { continue };
             let mut remap: HashMap<u32, u32> = HashMap::new();
             let mut p = glb::Primitive { material: Some(material), ..Default::default() };
+            let atlas = self.doc.materials[material].engine.as_ref().is_some_and(|m|
+                matches!(m.effect, Some(crysirror_asset::pbr::ShaderEffect::IrradianceAtlas { .. })));
+            ensure!(!atlas || mesh.uv[1].len() == mesh.positions.len(),
+                "irradiance atlas requires UVs on {}", mesh.name);
             let mut tri = Vec::with_capacity(indices.len());
             for &i in indices {
                 let v = (i + sub.base_vertex) as usize;
@@ -265,6 +269,10 @@ impl GlbBuilder {
                     }
                     if let Some(uv) = mesh.uv[0].get(v) {
                         p.uvs.push([uv[0], 1. - uv[1]]);
+                    }
+                    if atlas {
+                        let [u, v] = mesh.uv[1][v];
+                        p.aux.push([u, 1. - v, 0., 0.]);
                     }
                     if skinned {
                         p.joints.push(mesh.joints[v]);

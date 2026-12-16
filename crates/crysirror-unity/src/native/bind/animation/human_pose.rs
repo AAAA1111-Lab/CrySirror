@@ -9,6 +9,8 @@ use crate::{
 };
 use crysirror_dotnet::clr::value::ManagedByRef;
 use glam::{EulerRot, Quat, Vec3};
+mod builder2017;
+pub(super) mod lifetime2017;
 const POSE: &str = "UnityEngine.HumanPoseHandler";
 struct Joint {
     bone: usize,
@@ -302,11 +304,19 @@ fn build(e: &Engine, vm: &mut Runtime, a: &[Value], human: bool) -> R<Option<Val
     if !valid {
         f.0.retain(|(name, _)| name != "m_Avatar");
     }
+    // The built avatar keeps the description it was built from (35ADB0
+    // reads it back through Avatar.humanDescription).
+    if human {
+        let desc = avatar::description_fields(e, vm, &a[1])?;
+        props::set_field(&mut f, "m_HumanDescription", F::Struct(desc));
+    }
     let obj = vm.new_object(&e.managed_type(vm, "UnityEngine.Avatar")?)?;
     material::new_asset(e, vm, obj, 90, &nodes[0].1, f)?;
     Ok(Some(Value::Object(obj)))
 }
 pub(super) fn install(vm: &mut Runtime, e: &Shared) {
+    lifetime2017::install(vm, e);
+    builder2017::install(vm, e);
     on(vm, e, POSE, &["Internal_Create"], 2, true, |e, _, a| {
         let (id, root) = {
             let w = e.world()?;

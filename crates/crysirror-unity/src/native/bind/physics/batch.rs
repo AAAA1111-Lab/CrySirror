@@ -52,7 +52,108 @@ fn plan(src: &[u8], capacity: usize) -> R<usize> {
     }
     Ok(size)
 }
+/// A 2019 sweep command layout: byte size and the offsets of direction,
+/// distance and layer mask (maxHits follows the mask).
+#[derive(Clone, Copy)]
+enum Sweep {
+    Sphere,
+    Capsule,
+    Box,
+}
+impl Sweep {
+    fn layout(self) -> (&'static str, usize, usize) {
+        match self {
+            Sweep::Sphere => ("UnityEngine.SpherecastCommand", 40, 16),
+            Sweep::Capsule => ("UnityEngine.CapsulecastCommand", 52, 28),
+            Sweep::Box => ("UnityEngine.BoxcastCommand", 64, 40),
+        }
+    }
+    fn query(self, cmd: &[u8]) -> R<ShapeQuery> {
+        match self {
+            Sweep::Sphere => ShapeQuery::new(&Shape::Ball { radius: scalar(cmd, 12) }, Pose::at(vec(cmd, 0))).map_err(anyhow_err),
+            Sweep::Capsule => geometry::capsule(vec(cmd, 0), vec(cmd, 12), scalar(cmd, 24)),
+            Sweep::Box => {
+                let q = glam::Quat::from_xyzw(scalar(cmd, 24), scalar(cmd, 28), scalar(cmd, 32), scalar(cmd, 36));
+                ShapeQuery::new(&Shape::Cuboid { half_extents: vec(cmd, 12) }, Pose { translation: vec(cmd, 0), rotation: q })
+                    .map_err(anyhow_err)
+            }
+        }
+    }
+}
+/// Sphere/capsule/box cast batches (2019.4 B37B40/B27E90/B27800): each
+/// command writes up to maxHits RaycastHits nearest first; the job is
+/// complete on return like the raycast batch.
+fn sweep_batch(e: &Engine, vm: &mut Runtime, a: &[Value], kind: Sweep) -> R<Option<Value>> {
+    let (name, input, direction_at) = kind.layout();
+    let length = |v: &Value| -> R<usize> {
+        usize::try_from(v.as_i32()?).ok().filter(|&n| n <= 1_048_576).ok_or_else(|| host("invalid cast batch length"))
+    };
+    let n = length(&a[2])?;
+    let capacity = length(&a[4])?;
+    if length(&a[5])? == 0 {
+        return Err(host("minCommandsPerJob must be positive"));
+    }
+    for (ty, size) in [(name, input), (HIT, OUTPUT)] {
+        let handle = e.managed_type(vm, ty)?;
+        if vm.unmanaged_size(&handle)? != Some(size) {
+            return Err(host(format!("unsupported {ty} batch layout")));
+        }
+    }
+    jobs::complete_all(e, vm)?;
+    if n > 0 {
+        let src = vm.read_native(a[1].as_native_int()? as usize, n * input)?;
+        let mut total = 0usize;
+        for cmd in src.chunks_exact(input) {
+            let max = word(cmd, direction_at + 20);
+            if max <= 0 || !vec(cmd, direction_at).is_finite() || scalar(cmd, direction_at + 12).is_nan() {
+                return Err(host(format!("invalid {name}")));
+            }
+            total = total.checked_add(max as usize).filter(|n| *n <= capacity).ok_or_else(|| host("cast result buffer too small"))?;
+        }
+        let dest = a[3].as_native_int()? as usize;
+        vm.check_guest_range(dest, total * OUTPUT)?;
+        let mut bytes = vec![0; total * OUTPUT];
+        let include = auto::physics_flag(e, vm, "m_QueriesHitTriggers", true)?;
+        let mut base = 0;
+        for cmd in src.chunks_exact(input) {
+            let direction = vec(cmd, direction_at);
+            let distance = scalar(cmd, direction_at + 12);
+            let mask = word(cmd, direction_at + 16);
+            let max = word(cmd, direction_at + 20) as usize;
+            let mut found = vec![];
+            if distance >= 0. && direction.try_normalize().is_some() {
+                let query = kind.query(cmd)?;
+                for id in geometry::eligible(e, mask, include)? {
+                    if let Some(target) = geometry::placed(e, vm, id)?
+                        && let Some(h) = query.sweep(direction, distance, &target).map_err(anyhow_err)?
+                    {
+                        found.push((id, h));
+                    }
+                }
+            }
+            found.sort_by(|a, b| a.1.distance.total_cmp(&b.1.distance).then(a.0.cmp(&b.0)));
+            for (slot, (id, h)) in found.into_iter().take(max).enumerate() {
+                let offset = base + slot * OUTPUT;
+                hit(&mut bytes[offset..offset + OUTPUT], id, &h)
+            }
+            base += max * OUTPUT;
+        }
+        vm.write_native(dest, &bytes)?;
+    }
+    let ty = e.managed_type(vm, "Unity.Jobs.JobHandle")?;
+    let done = vm.default_value(&ty)?;
+    put(vm, &a[6], done)?;
+    Ok(None)
+}
 pub(super) fn install(vm: &mut Runtime, e: &Shared) {
+    for (name, kind) in [
+        ("UnityEngine.SpherecastCommand", Sweep::Sphere),
+        ("UnityEngine.CapsulecastCommand", Sweep::Capsule),
+        ("UnityEngine.BoxcastCommand", Sweep::Box),
+    ] {
+        let method = format!("Schedule{}castBatch_Injected", &name[12..name.len() - 11]);
+        on(vm, e, name, &[&method], 7, true, move |e, vm, a| sweep_batch(e, vm, a, kind));
+    }
     on(
         vm,
         e,

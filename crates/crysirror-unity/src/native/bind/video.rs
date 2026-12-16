@@ -427,7 +427,7 @@ fn publish(e: &Engine, vm: &mut Runtime, id: i32) -> R<()> {
     {
         let mut g = e.gfx()?;
         let revision = g.revision();
-        g.textures.insert(target, Pixels { width: frame.width, height: frame.height, rgba: std::sync::Arc::new(frame.rgba), revision });
+        g.textures.insert(target, Pixels { width: frame.width, height: frame.height, rgba: frame.rgba.into(), revision });
     }
     if mode == 3 && let Some(renderer) = props::object_id(e, vm, id, "m_TargetMaterialRenderer")? {
         let property = material_property(e, id)?;

@@ -21,7 +21,7 @@ struct Source {
 }
 #[derive(Default, Clone)]
 struct Inputs {
-    environment: Option<[f32; 27]>,
+    environment: BTreeMap<i32, [f32; 27]>,
     sources: BTreeMap<i32, Source>,
 }
 #[derive(Default)]
@@ -36,6 +36,8 @@ pub(crate) struct Indirect {
     scale: f32,
     threshold: f32,
     sync: bool,
+    async_materials: bool,
+    time_slice: i32,
     pending: Option<Inputs>,
     current: Inputs,
     cycle: Cycle,
@@ -46,6 +48,8 @@ impl Default for Indirect {
             scale: 1.,
             threshold: 0.,
             sync: false,
+            async_materials: false,
+            time_slice: 0,
             pending: None,
             current: Inputs::default(),
             cycle: Cycle::default(),
@@ -70,6 +74,20 @@ impl Indirect {
         if self.cycle.running && !self.cycle.paused {
             self.cycle.item = self.cycle.item.wrapping_add(1)
         }
+    }
+    pub(crate) fn environment(&self, scene: i32) -> Option<[f32; 27]> {
+        self.current.environment.get(&scene).copied()
+    }
+    pub(crate) fn clear_environment(&mut self, scene: i32) {
+        self.current.environment.remove(&scene);
+        if let Some(next) = &mut self.pending {
+            next.environment.remove(&scene);
+        }
+    }
+    fn set_environment(&mut self, scene: i32, sh: [f32; 27]) {
+        self.edit(|inputs| {
+            inputs.environment.insert(scene, sh);
+        });
     }
     pub(crate) fn remove(&mut self, id: i32) {
         self.current.sources.remove(&id);
@@ -104,17 +122,19 @@ impl Indirect {
         anchor: Vec3,
         scene: i32,
     ) -> [Vec4; 7] {
-        let mut coeff = self.current.environment.or(radiance).unwrap_or_else(|| {
-            let mut sh = [0.; 27];
-            for (c, v) in base.into_iter().enumerate() {
-                let i = c * 9;
-                sh[i] = v.w;
-                sh[i + 1] = v.y;
-                sh[i + 2] = v.z;
-                sh[i + 3] = v.x;
-            }
-            sh
-        });
+        let mut coeff = radiance
+            .or_else(|| self.environment(scene))
+            .unwrap_or_else(|| {
+                let mut sh = [0.; 27];
+                for (c, v) in base.into_iter().enumerate() {
+                    let i = c * 9;
+                    sh[i] = v.w;
+                    sh[i + 1] = v.y;
+                    sh[i + 2] = v.z;
+                    sh[i + 3] = v.x;
+                }
+                sh
+            });
         for src in self.current.sources.values().filter(|s| s.scene == scene) {
             let offset = src.center - anchor;
             let d2 = offset.length_squared();
@@ -239,6 +259,29 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
             Ok(None)
         },
     );
+    // 2019.4 428D30/927810/428EE0 forward to the realtime GI manager. Its
+    // material inputs (UpdateGIMaterialsForRenderer) are applied when
+    // issued, so no update is ever left scheduled; the async request is
+    // retained.
+    on(vm, e, OWNER, &["get_asyncMaterialUpdates"], 0, true, |e, _, _| Ok(boolean(e.gfx()?.indirect.async_materials)));
+    on(vm, e, OWNER, &["set_asyncMaterialUpdates"], 1, true, |e, _, a| {
+        e.gfx()?.indirect.async_materials = bool_arg(&a[0])?;
+        Ok(None)
+    });
+    on(vm, e, OWNER, &["get_scheduledMaterialUpdatesCount"], 0, true, |_, _, _| Ok(Some(Value::I32(0))));
+    // 428DB0/4293F0: a field of the scene GI runtime block. Its copy
+    // constructor (6ABAB0) leaves it zeroed and no initializer was found,
+    // so it starts at 0.
+    on(vm, e, OWNER, &["get_materialUpdateTimeSlice"], 0, true, |e, _, _| Ok(Some(Value::I32(e.gfx()?.indirect.time_slice))));
+    on(vm, e, OWNER, &["set_materialUpdateTimeSlice"], 1, true, |e, _, a| {
+        let mut v = a[0].as_i32()?;
+        if v < 0 {
+            e.warn(format!("DynamicGI.materialUpdateTimeSlice needs to be non-negative, was set to {v}, clamped to 0."));
+            v = 0;
+        }
+        e.gfx()?.indirect.time_slice = v;
+        Ok(None)
+    });
     on(vm, e, OWNER, &["get_isConverged"], 0, true, |e, _, _| {
         Ok(boolean(e.gfx()?.indirect.pending.is_none()))
     });
@@ -261,21 +304,26 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
                     return Err(host("non-finite SH coefficient"));
                 }
             }
-            e.gfx()?
-                .indirect
-                .edit(|inputs| inputs.environment = Some(sh));
+            let scene = e.world()?.active_scene;
+            e.gfx()?.indirect.set_environment(scene, sh);
             Ok(None)
         },
     );
-    on(vm, e, OWNER, &["UpdateEnvironment"], 0, true, |e, _, _| {
-        e.gfx()?.indirect.edit(|inputs| inputs.environment = None);
+    on(vm, e, OWNER, &["UpdateEnvironment"], 0, true, |e, vm, _| {
+        let scene = e.world()?.active_scene;
+        match crate::native::render::static_world::programs::sky::ambient::update(e, vm) {
+            Ok(sh) => e.gfx()?.indirect.set_environment(scene, sh),
+            Err(err) => e.warn(format!(
+                "DynamicGI.UpdateEnvironment retained previous ambient probe: {err:#}"
+            )),
+        }
         Ok(None)
     });
     on(
         vm,
         e,
         OWNER,
-        &["SetEmissive_Injected"],
+        &["SetEmissive_Injected", "INTERNAL_CALL_SetEmissive"],
         2,
         true,
         |e, vm, a| {
@@ -414,4 +462,29 @@ fn gi_threshold_publishing_and_directionality() {
     assert!((s.probe(base, Vec3::ZERO, 4)[0].w - a[0].w * 3.).abs() < 1e-5);
     s.remove(12);
     assert_eq!(s.probe(base, Vec3::ZERO, 4)[0], Vec4::ZERO);
+}
+
+#[test]
+fn environment_publishes_per_scene_without_replacing_local_probes() {
+    let mut gi = Indirect::default();
+    let mut a = [0.; 27];
+    a[0] = 0.9;
+    let mut b = [0.; 27];
+    b[0] = 0.1;
+    gi.set_environment(3, a);
+    assert!(gi.environment(3).is_none());
+    gi.step();
+    assert_eq!(gi.environment(3), Some(a));
+    assert!(gi.environment(2).is_none());
+    assert_eq!(
+        gi.probe_with_radiance([Vec4::ZERO; 3], Some(b), Vec3::ZERO, 3)[0].w,
+        0.1
+    );
+    gi.set_environment(3, b);
+    gi.clear_environment(3);
+    gi.step();
+    assert!(gi.environment(3).is_none());
+    gi.sync = true;
+    gi.set_environment(2, b);
+    assert_eq!(gi.environment(2), Some(b));
 }

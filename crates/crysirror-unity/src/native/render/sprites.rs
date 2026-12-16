@@ -51,6 +51,8 @@ enum ItemKind {
         go: i32,
         tr: i32,
     },
+    /// A SpriteRendererGroup row (index into the group).
+    Group(usize),
 }
 
 struct SortedItem {
@@ -76,6 +78,8 @@ fn new_part() -> Part {
 }
 
 pub(crate) fn emit(e: &Engine, vm: &mut Runtime, screen: Vec2, groups: &mut Vec<Group>) -> R<()> {
+    crate::native::bind::sprite_shape::refresh(e, vm)?;
+    let mut visible = std::collections::HashSet::new();
     let cameras = camera::cameras(e)?;
     for (cam_idx, cam) in cameras.into_iter().enumerate() {
         let (cam_fields, _) = props::component_fields(e, cam)?;
@@ -102,7 +106,7 @@ pub(crate) fn emit(e: &Engine, vm: &mut Runtime, screen: Vec2, groups: &mut Vec<
             for &rid in w.component_ids(CLASS_SPRITE_RENDERER).iter().chain(w.component_ids(crate::native::bind::sprite_shape::CLASS)) {
                 let Some(o) = w.objects.get(&rid) else { continue };
                 let Kind::Component(c) = &o.kind else { continue };
-                if !c.enabled || !w.active_in_hierarchy(c.go) {
+                if !c.enabled || c.fields.bool("m_ForceRenderingOff")==Some(true) || !w.active_in_hierarchy(c.go) {
                     continue;
                 }
                 let Ok(go) = w.go(c.go) else { continue };
@@ -170,6 +174,28 @@ pub(crate) fn emit(e: &Engine, vm: &mut Runtime, screen: Vec2, groups: &mut Vec<
             }
         }
 
+        let group = e.gfx()?.sprites.group.clone();
+        for (index, row) in group.iter().enumerate() {
+            if !super::static_world::layer_matches(culling_mask, row.layer) {
+                continue;
+            }
+            let depth = -(view.world_to_camera * row.matrix.w_axis).z;
+            if depth < near - 1e-3 || depth > far + 1e-3 {
+                continue;
+            }
+            let mut keys = managed::Fields::default();
+            props::set_field(&mut keys, "m_SortingLayerID", managed::Value::Int(i64::from(row.sorting_layer)));
+            props::set_field(&mut keys, "m_SortingOrder", managed::Value::Int(i64::from(row.sorting_order)));
+            let (sorting_layer, sorting_order) = misc_core::sorting_key(e, &keys);
+            items.push(SortedItem {
+                sorting_layer,
+                sorting_order,
+                depth,
+                path: vec![sorting::Key(sorting_layer, sorting_order, depth, i32::MIN + index as i32)],
+                kind: ItemKind::Group(index),
+            });
+        }
+
         if items.is_empty() {
             continue;
         }
@@ -195,7 +221,7 @@ pub(crate) fn emit(e: &Engine, vm: &mut Runtime, screen: Vec2, groups: &mut Vec<
                                     Corner{p:Vec2::new(sp.x,sp.y),uv:m.uv[0][i].truncate().truncate(),color:Vec4::ONE}
                                 }),Some(clip));
                             }
-                            if !part.indices.is_empty(){parts.push(DrawPart{texture:*texture,part,label:draw_report().is_some().then(||format!("SpriteShape {rid}"))});}
+                            if !part.indices.is_empty(){visible.insert(rid);parts.push(DrawPart{texture:*texture,part,label:draw_report().is_some().then(||format!("SpriteShape {rid}"))});}
                         }
                         continue;
                     }
@@ -239,7 +265,7 @@ pub(crate) fn emit(e: &Engine, vm: &mut Runtime, screen: Vec2, groups: &mut Vec<
                     let flip_y = props::get_num(e, rid, "m_FlipY", 0.0)? != 0.0;
                     let (u0, u1) = if flip_x { (uv.z, uv.x) } else { (uv.x, uv.z) };
                     let (v0, v1) = if flip_y { (uv.w, uv.y) } else { (uv.y, uv.w) };
-                    let matrix = e.world()?.world_matrix(tr)?;
+                    let mut matrix = e.world()?.world_matrix(tr)?;
                     let local = [
                         (Vec3::new(x0, y0, 0.0), Vec2::new(u0, v0)),
                         (Vec3::new(x1, y0, 0.0), Vec2::new(u1, v0)),
@@ -247,9 +273,13 @@ pub(crate) fn emit(e: &Engine, vm: &mut Runtime, screen: Vec2, groups: &mut Vec<
                         (Vec3::new(x0, y1, 0.0), Vec2::new(u0, v1)),
                     ];
                     let snap = e.gfx()?.sprites.snap;
+                    let retail_2019 = e.unity_version == "2019.4.9f1";
+                    if retail_2019 {
+                        crate::native::bind::sprite_data::snap_translation_2019(&mut matrix, snap);
+                    }
                     let project = |lp: Vec3, luv: Vec2, color| {
                         let mut world = matrix.transform_point3(lp);
-                        if snap > 0.0 && snap.is_finite() {
+                        if !retail_2019 && snap > 0.0 && snap.is_finite() {
                             world.x = (world.x / snap).round() * snap;
                             world.y = (world.y / snap).round() * snap;
                         }
@@ -285,11 +315,50 @@ pub(crate) fn emit(e: &Engine, vm: &mut Runtime, screen: Vec2, groups: &mut Vec<
                                 w.path(go), item.sorting_layer, item.sorting_order, item.depth, color.to_array()
                             ))
                         }).flatten();
+                        visible.insert(rid);
                         parts.push(DrawPart {
                             texture: s.texture,
                             part,
                             label,
                         });
+                    }
+                }
+                ItemKind::Group(index) => {
+                    let row = &group[index];
+                    let s = material::sprite(e, vm, row.sprite)?;
+                    if s.rect[2] <= 0.0 || s.rect[3] <= 0.0 || s.ppu <= 0.0 {
+                        continue;
+                    }
+                    let mut color = Vec4::from_array(row.color);
+                    if row.material != 0 && e.world()?.objects.contains_key(&row.material) {
+                        if let Some(tint) = material::material(e, vm, row.material)?.colors.get("_Color").copied() {
+                            color *= tint;
+                        }
+                    }
+                    if color.w <= 0.0 {
+                        continue;
+                    }
+                    let (w_full, h_full) = (s.rect[2] / s.ppu, s.rect[3] / s.ppu);
+                    let (x0, y0) = (-s.pivot.x * w_full, -s.pivot.y * h_full);
+                    let uv = material::sprite_uv(e, &s, false)?;
+                    let corners = [
+                        (Vec3::new(x0, y0, 0.0), Vec2::new(uv.x, uv.y)),
+                        (Vec3::new(x0 + w_full, y0, 0.0), Vec2::new(uv.z, uv.y)),
+                        (Vec3::new(x0 + w_full, y0 + h_full, 0.0), Vec2::new(uv.z, uv.w)),
+                        (Vec3::new(x0, y0 + h_full, 0.0), Vec2::new(uv.x, uv.w)),
+                    ]
+                    .map(|(lp, luv)| {
+                        let sp = view.world_to_screen(row.matrix.transform_point3(lp));
+                        Corner { p: Vec2::new(sp.x, sp.y), uv: luv, color }
+                    });
+                    let mut part = new_part();
+                    let mut geom = canvas_geometry::Geometry::new(&mut part, screen.y);
+                    geom.triangle([corners[0], corners[1], corners[2]], Some(clip));
+                    geom.triangle([corners[0], corners[2], corners[3]], Some(clip));
+                    if !part.indices.is_empty() {
+                        let texture = if row.texture != 0 { Some(row.texture) } else { s.texture };
+                        let label = draw_report().is_some().then(|| format!("SpriteRendererGroup {index}"));
+                        parts.push(DrawPart { texture, part, label });
                     }
                 }
                 ItemKind::TextMesh {
@@ -367,6 +436,7 @@ pub(crate) fn emit(e: &Engine, vm: &mut Runtime, screen: Vec2, groups: &mut Vec<
                                 w.path(go), item.sorting_layer, item.sorting_order, item.depth
                             ))
                         }).flatten();
+                        visible.extend(mesh_renderer);
                         parts.push(DrawPart {
                             texture: Some(tex_id),
                             part,
@@ -383,5 +453,6 @@ pub(crate) fn emit(e: &Engine, vm: &mut Runtime, screen: Vec2, groups: &mut Vec<
             });
         }
     }
+    e.gfx()?.visible_sprites = visible;
     Ok(())
 }

@@ -14,6 +14,7 @@ use std::collections::HashMap;
 mod fences;
 const CB: &str = "UnityEngine.Rendering.CommandBuffer";
 
+#[derive(Clone)]
 pub(crate) struct Command {
     pub name: String,
     pub args: Vec<Value>,
@@ -25,6 +26,10 @@ pub(crate) struct Buffers {
     fences: fences::Fences,
     lists: HashMap<isize, (String, Vec<Command>)>,
     next: isize,
+    // 2017 SRP sky events retain the native list independently of its
+    // managed wrapper; duplicate event links are distinct retained entries.
+    sky_2017: HashMap<(i32, i32), Vec<isize>>,
+    owner_count_2017: HashMap<isize, usize>,
 }
 
 impl Engine {
@@ -45,6 +50,9 @@ fn new_list(e: &Engine) -> R<isize> {
     b.next += 1;
     let p = 0x6000_0000 + b.next;
     b.lists.insert(p, (String::new(), Vec::new()));
+    if e.unity_version == "2017.4.24f1" {
+        b.owner_count_2017.insert(p,1);
+    }
     Ok(p)
 }
 
@@ -76,14 +84,125 @@ fn target_texture(vm: &mut Runtime, v: &Value) -> R<Option<i32>> {
     Ok(None)
 }
 
+impl Buffers {
+    fn retire_2017(&mut self, p: isize) {
+        if self.owner_count_2017.get(&p).copied().unwrap_or(0) == 0
+            && !self.sky_2017.values().any(|v| v.contains(&p)) {
+            self.owner_count_2017.remove(&p);
+            self.lists.remove(&p);
+            self.fences.clear(p);
+        }
+    }
+}
+
+pub(crate) fn remove_sky_camera_2017(e: &Engine, camera: i32) -> R<()> {
+    if e.unity_version != "2017.4.24f1" {
+        return Ok(());
+    }
+    remove_sky_links_2017(e, camera, None, None)
+}
+
+fn remove_sky_links_2017(e: &Engine, camera: i32, event: Option<i32>, ptr: Option<isize>) -> R<()> {
+    let mut b = e.buffers()?;
+    let mut removed=Vec::new();
+    b.sky_2017.retain(|&(id, evt), entries| {
+        if id == camera && event.is_none_or(|x| x == evt) {
+            entries.retain(|&p| {
+                let remove=ptr.is_none_or(|x| x == p);
+                if remove {removed.push(p);}
+                !remove
+            });
+        }
+        !entries.is_empty()
+    });
+    for p in removed {b.retire_2017(p);}
+    Ok(())
+}
+
+pub(super) fn sky_event_2017(e: &Engine, id: i32, event: i32) -> R<Vec<Command>> {
+    let b = e.buffers()?;
+    let mut out = Vec::new();
+    for p in b.sky_2017.get(&(id,event)).into_iter().flatten() {
+        let list = &b.lists.get(p).ok_or_else(|| host("missing retained Unity 2017 sky command buffer"))?.1;
+        out.extend(list.iter().cloned());
+    }
+    Ok(out)
+}
+
+pub(super) fn install_sky_events_2017(vm: &mut Runtime, e: &Shared) {
+    if e.unity_version != "2017.4.24f1" {return;}
+    const CAMERA:&str="UnityEngine.Camera";
+    on(vm,e,CAMERA,&["AddCommandBuffer"],2,false,|e,vm,a|{
+        let id=e.world()?.id(&a[0])?;
+        let evt=a[1].as_i32()?;
+        if !matches!(evt,14|15) {
+            return super::instrument::add(e,vm,&a[0],&a[1],&a[2]);
+        }
+        let p=ptr(vm,&a[2])?;
+        let mut b=e.buffers()?;
+        if !b.lists.contains_key(&p) {return Err(crate::native::world::null_reference());}
+        b.sky_2017.entry((id,evt)).or_default().push(p);
+        Ok(None)
+    });
+    on(vm,e,CAMERA,&["RemoveCommandBuffer"],2,false,|e,vm,a|{
+        let id=e.world()?.id(&a[0])?;
+        let event=a[1].as_i32()?;
+        if !matches!(event,14|15) {
+            return super::instrument::remove(e,&a[0],Some(event),Some(&a[2]));
+        }
+        remove_sky_links_2017(e,id,Some(event),Some(ptr(vm,&a[2])?))?;
+        Ok(None)
+    });
+    on(vm,e,CAMERA,&["RemoveCommandBuffers"],1,false,|e,_,a|{
+        let id=e.world()?.id(&a[0])?;
+        let event=a[1].as_i32()?;
+        if !matches!(event,14|15) {return super::instrument::remove(e,&a[0],Some(event),None);}
+        remove_sky_links_2017(e,id,Some(event),None)?;
+        Ok(None)
+    });
+    on(vm,e,CAMERA,&["RemoveAllCommandBuffers"],0,false,|e,_,a|{
+        let id=e.world()?.id(&a[0])?;
+        remove_sky_camera_2017(e,id)?;
+        super::instrument::remove(e,&a[0],None,None)
+    });
+    on(vm,e,CAMERA,&["get_commandBufferCount"],0,false,|e,_,a|{
+        let id=e.world()?.id(&a[0])?;
+        let n:usize=e.buffers()?.sky_2017.iter().filter(|((c,_),_)|*c==id).map(|(_,v)|v.len()).sum();
+        let other=super::instrument::count(e,&a[0])?.unwrap_or(Value::I32(0)).as_i32()?;
+        Ok(Some(Value::I32(n as i32+other)))
+    });
+    on(vm,e,CAMERA,&["GetCommandBuffers"],1,false,|e,vm,a|{
+        let id=e.world()?.id(&a[0])?;
+        let evt=a[1].as_i32()?;
+        if !matches!(evt,14|15) {return super::instrument::get(e,vm,&a[0],evt);}
+        let ids=e.buffers()?.sky_2017.get(&(id,evt)).cloned().unwrap_or_default();
+        let ty=e.managed_type(vm,CB)?;
+        let mut result=Vec::with_capacity(ids.len());
+        for p in ids {
+            let o=vm.new_object(&ty)?;
+            vm.set_field(o,"m_Ptr",Value::NativeInt(p))?;
+            *e.buffers()?.owner_count_2017.entry(p).or_insert(1)+=1;
+            result.push(Value::Object(o));
+        }
+        Ok(Some(Value::Object(vm.new_array(ty,result)?)))
+    });
+}
+
 /// Apply the state-changing commands of a buffer.
 pub(crate) fn execute(e: &Engine, vm: &mut Runtime, buffer: &Value) -> R<()> {
     let p = ptr(vm, buffer)?;
-    let commands: Vec<(String, Vec<Value>)> = match e.buffers()?.lists.get(&p) {
-        Some((_, list)) => list.iter().map(|c| (c.name.clone(), c.args.clone())).collect(),
-        None => return Ok(()),
-    };
-    for (name, args) in commands {
+    let commands = e.buffers()?.lists.get(&p).map(|(_, list)| list.clone()).unwrap_or_default();
+    execute_snapshot(e, vm, commands)
+}
+
+pub(super) fn snapshot(e: &Engine, vm: &mut Runtime, buffer: &Value) -> R<Vec<Command>> {
+    let id = ptr(vm, buffer)?;
+    e.buffers()?.lists.get(&id).map(|(_, list)| list.clone())
+        .ok_or_else(|| host("released SRP CommandBuffer"))
+}
+
+pub(super) fn execute_snapshot(e: &Engine, vm: &mut Runtime, commands: Vec<Command>) -> R<()> {
+    for Command { name, args, _roots } in commands {
         let prop = |e: &Engine, v: &Value| -> R<String> { Ok(e.gfx()?.property_name(v.as_i32()?)) };
         match name.as_str() {
             "SignalGPUFence" => e.buffers()?.fences.signal(args[0].as_native_int()?)?,
@@ -133,8 +252,13 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     on(vm, e, CB, &["ReleaseBuffer"], 0, false, |e, vm, a| {
         if let Ok(p) = ptr(vm, &a[0]) {
             let mut b=e.buffers()?;
-            b.fences.clear(p);
-            b.lists.remove(&p);
+            if e.unity_version == "2017.4.24f1" {
+                if let Some(c)=b.owner_count_2017.get_mut(&p) {*c=c.saturating_sub(1);}
+                b.retire_2017(p);
+            } else {
+                b.fences.clear(p);
+                b.lists.remove(&p);
+            }
         }
         Ok(None)
     });

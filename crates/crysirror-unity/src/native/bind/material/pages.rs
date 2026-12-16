@@ -109,8 +109,11 @@ impl State {
         self.handles.retain(|_, i| *i != id);
         Ok(())
     }
-    fn resolve(&self, id: i32) -> i32 {
+    pub(crate) fn resolve(&self, id: i32) -> i32 {
         self.aliases.get(&id).copied().unwrap_or(id)
+    }
+    pub(super) fn is_sparse(&self, id: i32) -> bool {
+        self.sparse.contains_key(&id)
     }
     fn handle(&mut self, id: i32) -> R<isize> {
         let id = self.resolve(id);
@@ -231,25 +234,39 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
             Ok(Some(Value::NativeInt(addr as isize)))
         },
     );
-    on(vm, e, SPARSE, &["Internal_Create"], 6, true, |e, vm, a| {
-        let p = Pages::new(
-            a[1].as_i32()?,
-            a[2].as_i32()?,
-            a[5].as_i32()?,
-            a[3].as_i32()?,
-        )?;
+    fn create(e: &Engine, vm: &mut Runtime, mono: &Value, size: [i32; 2], format: i32, mips: i32, linear: bool) -> R<()> {
+        let p = Pages::new(size[0], size[1], mips, format)?;
         let mut f = Fields::default();
         for (key, n) in [
             ("m_Width", p.width as i64),
             ("m_Height", p.height as i64),
             ("m_MipCount", p.levels as i64),
             ("m_TextureFormat", p.format as i64),
-            ("m_ColorSpace", i64::from(!bool_arg(&a[4])?)),
+            ("m_ColorSpace", i64::from(!linear)),
         ] {
             props::set_field(&mut f, key, managed::Value::Int(n));
         }
-        let id = new_asset(e, vm, a[0].as_object()?, 171, "", f)?;
+        let id = new_asset(e, vm, mono.as_object()?, 171, "", f)?;
         e.gfx()?.pages.sparse.insert(id, p);
+        Ok(())
+    }
+    on(vm, e, SPARSE, &["Internal_Create"], 6, true, |e, vm, a| {
+        create(e, vm, &a[0], [a[1].as_i32()?, a[2].as_i32()?], a[3].as_i32()?, a[5].as_i32()?, bool_arg(&a[4])?)?;
+        Ok(None)
+    });
+    // 2019.4 96FC20 takes a GraphicsFormat; its transfer function selects
+    // the color space of the same storage format.
+    on(vm, e, SPARSE, &["Internal_Create"], 5, true, |e, vm, a| {
+        let graphics = a[3].as_i32()?;
+        let format = super::super::graphics_format::texture_id(graphics)?;
+        let srgb = super::super::format_utility::traits(graphics).is_some_and(|t| t.srgb);
+        create(e, vm, &a[0], [a[1].as_i32()?, a[2].as_i32()?], format, a[4].as_i32()?, !srgb)?;
+        Ok(None)
+    });
+    // 2019.4 923A60: a live cubemap adopts an external handle like Texture2D.
+    on(vm, e, "UnityEngine.Cubemap", &["UpdateExternalTexture"], 1, false, |e, vm, a| {
+        let id = e.world()?.id(&a[0])?;
+        external(e, vm, id, a[1].as_native_int()?)?;
         Ok(None)
     });
     on(vm, e, SPARSE, &["get_isCreated"], 0, false, |e, _, a| {
@@ -379,11 +396,11 @@ fn writable_data_and_external_texture() -> anyhow::Result<()> {
     assert_eq!(pixels(&e, id)?.unwrap().rgba[0], 0);
     let apply = vm.find_method(core, T2, "ApplyImpl", 2)?;
     vm.invoke(apply, &[obj.clone(), Value::I32(0), Value::I32(0)])?;
-    assert_eq!(&**pixels(&e, id)?.unwrap().rgba, &[51, 102, 153, 255]);
+    assert_eq!(&*pixels(&e, id)?.unwrap().rgba, &[51, 102, 153, 255]);
     let token = handle(&e, &obj)?;
     let update = vm.find_method(core, T2, "UpdateExternalTexture", 1)?;
     vm.invoke(update, &[dest, token])?;
-    assert_eq!(&**pixels(&e, other)?.unwrap().rgba, &[51, 102, 153, 255]);
+    assert_eq!(&*pixels(&e, other)?.unwrap().rgba, &[51, 102, 153, 255]);
     assert!(external(&e, &mut vm, other, 9999).is_err());
     e.gfx()?.pages.remove(&mut vm, id)?;
     assert_eq!(resolve(&e, other)?, other);

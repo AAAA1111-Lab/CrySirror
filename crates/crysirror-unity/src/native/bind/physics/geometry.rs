@@ -69,7 +69,7 @@ pub(super) fn primitive_desc(class: i32, f: &Fields, matrix: Mat4, rotation: Qua
 pub(super) fn eligible(e: &Engine, mask: i32, triggers: bool) -> R<Vec<i32>> {
     let w = e.world()?;
     let mut ids = Vec::new();
-    for &id in &w.order {
+    for &id in w.ordered_colliders() {
         let Some(obj) = w.objects.get(&id) else {
             continue;
         };

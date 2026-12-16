@@ -5,6 +5,8 @@
 pub mod falling_atlas;
 pub mod orbit_atlas;
 mod schema;
+mod billboard;
+pub use billboard::*;
 mod motion_curve;
 pub use motion_curve::{MotionField, MotionKey, MotionRange, MotionTrack, bezier_time_parameter};
 pub mod screen;

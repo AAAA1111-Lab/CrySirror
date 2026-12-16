@@ -16,6 +16,14 @@ pub(crate) struct Allocations {
     temporary: HashSet<usize>,
 }
 
+impl Allocations {
+    /// Forget a block freed by a native owner (DSPGraph job memory).
+    pub(crate) fn forget(&mut self, address: usize) {
+        self.labels.remove(&address);
+        self.temporary.remove(&address);
+    }
+}
+
 pub(crate) fn expire_temp(e: &Engine, vm: &mut Runtime) -> R<()> {
     let mut allocations = lock(&e.collection_memory, "Unity allocations")?;
     let Allocations { labels, temporary } = &mut *allocations;

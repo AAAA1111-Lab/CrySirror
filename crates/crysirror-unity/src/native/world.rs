@@ -9,6 +9,22 @@ use glam::{Mat4, Quat, Vec2, Vec3};
 use std::collections::BTreeSet;
 use crysirror_dotnet::clr::fast_hash::HashMap;
 
+/// Transform rotations are unit quaternions. Normalizing the default
+/// all-zero managed Quaternion directly would poison the whole subtree.
+pub(crate) fn unit_rotation(q: Quat) -> Quat {
+    glam::Vec4::from_array(q.to_array()).try_normalize().map_or(Quat::IDENTITY, Quat::from_vec4)
+}
+
+#[cfg(test)]
+#[test]
+fn transform_rotation_zero_and_scaled_inputs() {
+    assert_eq!(unit_rotation(Quat::from_array([0.; 4])), Quat::IDENTITY);
+    let r = Quat::from_rotation_y(1.2);
+    let q = unit_rotation(r * 0.5);
+    assert!(q.abs_diff_eq(r, 1e-6));
+    assert!(Mat4::from_quat(q).is_finite());
+}
+
 /// Display label for a shared World entity. Unity permits anonymous objects and
 /// arbitrarily long names; script-visible names stay on the Unity object.
 pub(crate) fn entity_label(name: &str, id: i32) -> String {
@@ -25,6 +41,8 @@ fn world_labels_preserve_unity_names_within_the_service_limit() {
     assert_eq!(entity_label("主相机", 5), "主相机");
     assert_eq!(entity_label(&"树".repeat(90), 41), "树".repeat(85));
 }
+
+pub(crate) mod legacy_views;
 
 pub(crate) const CLASS_GAME_OBJECT: i32 = 1;
 pub(crate) const CLASS_TRANSFORM: i32 = 4;
@@ -121,6 +139,8 @@ pub(crate) struct Obj {
     pub name: String,
     pub hide_flags: i32,
     pub kind: Kind,
+    /// Original class 198 module storage, shared until a component property write.
+    pub particle_source: Option<std::sync::Arc<super::assets::ParticleSource>>,
     /// World revision of this object's last mutable access.
     pub rev: u64,
 }
@@ -133,6 +153,7 @@ pub(crate) struct SceneInfo {
     pub build_index: i32,
     pub loaded: bool,
     pub source_file: Option<usize>,
+    pub realtime_gi_2017: Option<Box<super::realtime_gi_2017::SceneGi>>,
     pub roots: Vec<i32>,
 }
 
@@ -141,6 +162,9 @@ pub(crate) struct World {
     pub by_wrapper: HashMap<ObjectRef, i32>,
     pub rigidbodies: BTreeSet<i32>,
     pub physics_colliders: BTreeSet<i32>,
+    // Physics queries preserve registration order, including ties between
+    // overlapping hits. The set above is ordered by instance id instead.
+    query_colliders: std::cell::OnceCell<Vec<i32>>,
     /// Animator-owned bones remain available to skinning but leave the public hierarchy.
     pub hidden_bones: std::collections::HashMap<i32,i32>,
     /// Rigidbody2D and Collider2D components.
@@ -156,6 +180,7 @@ pub(crate) struct World {
     /// Native components in registration order. Stores only IDs, one per live
     /// component; enabled state and hierarchy are read at the point of use.
     component_classes: std::cell::OnceCell<HashMap<i32, Vec<i32>>>,
+    pub(crate) legacy_views: Option<legacy_views::LegacyViews>,
     pub pending_starts: BTreeSet<i32>,
     /// Screen size in pixels (root canvases are driven from it).
     pub screen: Vec2,
@@ -163,8 +188,11 @@ pub(crate) struct World {
     revision: u64,
     derived: std::cell::RefCell<Derived>,
     /// Bumped when objects are added/removed or a script changes owner;
-    /// keys the per-message receiver lists of `lifecycle::broadcast`.
+    /// invalidates general object membership queries.
     pub membership: u64,
+    /// Script-only generation. A new texture or mesh cannot affect callback order.
+    pub script_generation: u64,
+    pub(super) callback_order: std::cell::RefCell<(u64, Vec<i32>)>,
 }
 
 /// Hierarchy results memoized between mutations of the registry.
@@ -188,6 +216,7 @@ impl World {
             by_wrapper: HashMap::default(),
             rigidbodies: Default::default(),
             physics_colliders: Default::default(),
+            query_colliders: Default::default(),
             hidden_bones: Default::default(),
             physics_2d: Default::default(),
             script_execution_order: HashMap::default(),
@@ -198,10 +227,13 @@ impl World {
             next_scene: 1,
             order: Vec::new(),
             component_classes: Default::default(),
+            legacy_views: None,
             pending_starts: Default::default(),
             screen: Vec2::new(1280.0, 720.0),
             revision: 1,
             membership: 1,
+            script_generation: 1,
+            callback_order: Default::default(),
             derived: Default::default(),
         }
     }
@@ -238,18 +270,34 @@ impl World {
         self.by_wrapper.insert(wrapper, id);
         self.revision += 1;
         self.membership += 1;
+        if matches!(&kind, Kind::Script(_)) {
+            self.script_generation += 1;
+        }
         if matches!(&kind, Kind::Component(_)) {
             self.component_classes.take();
         }
         self.objects.insert(
             id,
-            Obj { wrapper: rooted, class, ty, name, hide_flags: 0, kind, rev: self.revision },
+            Obj { wrapper: rooted, class, ty, name, hide_flags: 0, kind, particle_source: None, rev: self.revision },
         );
+        if class == legacy_views::CLASS
+            && let Some(views) = &mut self.legacy_views
+        {
+            views.count += 1;
+        }
         if class == 54 { self.rigidbodies.insert(id); }
-        if matches!(class,64|65|135|136|143|146|154) { self.physics_colliders.insert(id); }
+        if matches!(class,64|65|135|136|143|146|154) {
+            self.physics_colliders.insert(id);
+            if let Some(ids) = self.query_colliders.get_mut() { ids.push(id); }
+        }
         if crate::native::bind::physics2d::tracked_class(class) { self.physics_2d.insert(id); }
         self.order.push(id);
         Ok(id)
+    }
+
+    pub fn ordered_colliders(&self) -> &[i32] {
+        self.query_colliders.get_or_init(|| self.order.iter().copied()
+            .filter(|id| self.physics_colliders.contains(id)).collect())
     }
 
     pub fn component_ids(&self, class: i32) -> &[i32] {
@@ -372,6 +420,7 @@ impl World {
             path: path.into(),
             build_index,
             source_file: None,
+            realtime_gi_2017: None,
             loaded: false,
             roots: Vec::new(),
         });
@@ -455,6 +504,10 @@ impl World {
     }
 
     pub fn set_local_position(&mut self, tr: i32, p: Vec3) -> R<()> {
+        if !p.is_finite() {
+            log::warn!("Unity Transform {tr}: rejected non-finite local position {p:?}");
+            return Ok(());
+        }
         let reference = self.anchor_reference(tr);
         let t = self.tr_mut(tr)?;
         match (&mut t.rect, reference) {
@@ -544,7 +597,15 @@ impl World {
             Some(p) => self.world_rotation(p)?,
             None => Quat::IDENTITY,
         };
-        self.tr_mut(tr)?.rotation = (parent.inverse() * q).normalize();
+        self.set_local_rotation(tr, parent.inverse() * q)
+    }
+
+    pub fn set_local_rotation(&mut self, tr: i32, q: Quat) -> R<()> {
+        if !q.is_finite() {
+            log::warn!("Unity Transform {tr}: rejected non-finite rotation {q:?}");
+            return Ok(());
+        }
+        self.tr_mut(tr)?.rotation = unit_rotation(q);
         self.mark_changed(tr);
         Ok(())
     }
@@ -611,6 +672,7 @@ impl World {
             );
         }
         self.mark_changed(tr);
+        self.refresh_legacy_view_hierarchy(go)?;
         Ok(())
     }
 
@@ -628,6 +690,13 @@ impl World {
 
     /// GameObject and its descendants, depth first, parents first.
     pub fn hierarchy(&self, go: i32) -> Vec<i32> {
+        self.search_hierarchy(go, true)
+    }
+
+    /// Component searches visit the requested object unconditionally.
+    /// An inactive template can still resolve its locally enabled children
+    /// before activation. Only a disabled descendant prunes its subtree.
+    pub(super) fn search_hierarchy(&self, go: i32, include_inactive: bool) -> Vec<i32> {
         let mut out = Vec::new();
         let mut pending = vec![go];
         while let Some(g) = pending.pop() {
@@ -636,7 +705,9 @@ impl World {
                 && let Ok(t) = self.tr(tr)
             {
                 for &c in t.children.iter().rev() {
-                    if let Ok(child) = self.tr(c) {
+                    if let Ok(child) = self.tr(c)
+                        && (include_inactive || self.go(child.go).is_ok_and(|g| g.active_self))
+                    {
                         pending.push(child.go);
                     }
                 }
@@ -686,12 +757,25 @@ impl World {
         self.revision += 1;
         self.membership += 1;
         let Some(obj) = self.objects.remove(&id) else { return Ok(None) };
+        if matches!(&obj.kind, Kind::Script(_)) {
+            self.script_generation += 1;
+        }
         if matches!(&obj.kind, Kind::Component(_)) {
             self.component_classes.take();
         }
+        if matches!(obj.class, 23 | 137) {
+            for gi in self.scenes.iter_mut().filter_map(|s| s.realtime_gi_2017.as_mut()) {
+                gi.receivers.remove(&id);
+            }
+        }
+        if obj.class == legacy_views::CLASS
+            && let Some(views) = &mut self.legacy_views
+        {
+            views.forget(id);
+        }
         self.pending_starts.remove(&id);
         self.rigidbodies.remove(&id);
-        self.physics_colliders.remove(&id);
+        if self.physics_colliders.remove(&id) { self.query_colliders.take(); }
         self.hidden_bones.remove(&id);
         if !self.hidden_bones.is_empty() { self.hidden_bones.retain(|_,root| *root != id); }
         self.physics_2d.remove(&id);

@@ -8,7 +8,7 @@ use crate::{
     code::Architecture,
     types::RegisteredTypes,
 };
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use crysirror_resource::pe::PeData;
 
 pub(crate) fn allocation(types: &RegisteredTypes, va: u64, slot: u32) -> Result<Option<u32>> {
@@ -82,10 +82,18 @@ pub(crate) fn inline_static_barrier(
         return Ok(None);
     }
     let pe = &types.pe;
-    let body = executable(pe, rva, 0x4c)?;
-    if body[..2] != [0x83, 0x3d] || body[6..12] != [0, 0x74, 0x43, 0x48, 0x8b, 0x05] {
+    let header = executable(pe, rva, 12)?;
+    if header[..2] != [0x83, 0x3d] || header[6..8] != [0, 0x74]
+        || header[9..12] != [0x48, 0x8b, 0x05] {
         return Ok(None);
     }
+    let alignment: &[u8] = match header[8] {
+        0x43 => &[],
+        0x46 => &[0x0f, 0x1f, 0],
+        0x4c => &[0x66, 0x0f, 0x1f, 0x84, 0, 0, 0, 0, 0],
+        _ => return Ok(None),
+    };
+    let body = executable(pe, rva, 0x4c + alignment.len())?;
     let export = pe.export_rva("il2cpp_gc_wbarrier_set_field")?;
     let exported = executable(pe, export, 0x52)?;
     let target = |addr: u32, bytes: &[u8], off: usize, end: usize| -> Result<u32> {
@@ -111,10 +119,276 @@ pub(crate) fn inline_static_barrier(
         0x48, 0x0f, 0xb1, 0x0a, 0x75, 0xef,
     ];
     ensure!(
-        &body[23..] == card_update,
+        body[23..59] == card_update[..36]
+            && &body[59..59 + alignment.len()] == alignment
+            && body[59 + alignment.len()..] == card_update[36..],
         "unsupported inline static write barrier"
     );
     Ok(Some(body.len()))
+}
+
+const CARD_BIAS_V29: u32 = 0x462e0;
+
+pub(crate) fn v29_card_state(types: &RegisteredTypes) -> Result<Option<(u32, u32)>> {
+    if types.arch != Architecture::Amd64 || types.metadata.version() != 29 {
+        return Ok(None);
+    }
+    let pe = &types.pe;
+    let export = pe.export_rva("il2cpp_gc_wbarrier_set_field")?;
+    let b = executable(pe, export, 0x52)?;
+    ensure!(b[..2] == [0x83, 0x3d]
+        && b[6..15] == [0,0x4c,0x8b,0xca,0x4c,0x89,0x02,0x74,0x42]
+        && b[15..22] == [0x49,0xc1,0xe9,0x0c,0x48,0x8d,0x0d]
+        && b[0x1a..0x33] == [0x41,0x81,0xe1,0xff,0xff,0x1f,0,0x41,0x8b,0xc1,0x48,0xc1,0xe8,6,
+            0x41,0x83,0xe1,0x3f,0x48,0x8d,0x14,0xc1,0x0f,0x0d,0x0a]
+        && b[0x40..] == [0x48,0x8b,0x02,0x48,0x8b,0xc8,0x4c,0x0f,0xab,0xc9,0xf0,0x48,0x0f,
+            0xb1,0x0a,0x75,0xef,0xc3],
+        "unsupported exported v29 card table ABI");
+    // RIP for CMP r/m32,imm8 follows both the displacement and its
+    // trailing immediate. The MOV/LEA helper counts no following operand.
+    let flag=helper_target(pe,export,&[0x83,0x3d])?.checked_add(1)
+        .context("exported v29 barrier flag overflow")?;
+    Ok(Some((flag,helper_target(pe,export+0x13,&[0x48,0x8d,0x0d])?)))
+}
+
+pub(crate) fn v29_card_base(types: &RegisteredTypes, bias: u32) -> Result<bool> {
+    Ok(v29_card_state(types).ok().flatten().is_some_and(|(_, bitmap)|bias.checked_add(CARD_BIAS_V29)==Some(bitmap)))
+}
+
+/// After a traced pointer store, match the original compare, both arms
+/// and the address computation of the same field. Register RHS callers
+/// additionally prove zero EBP; immediate RHS carries zero in the PE.
+pub(crate) fn biased_static_barrier(
+    types: &RegisteredTypes, at: u32, slot: u32, offset: u32, bias: u32, base_reg: usize,
+) -> Result<Option<usize>> {
+    let Some((flag, bitmap)) = v29_card_state(types)? else {return Ok(None)};
+    let pe = &types.pe;
+    let b = executable(pe,at,9)?;
+    let (condition_len,observed_flag) = match b {
+        [0x39,0x2d,..] => (6,helper_target(pe,at,&[0x39,0x2d])?),
+        [0x83,0x3d,_,_,_,_,0,..] => (7,helper_target(pe,at,&[0x83,0x3d])?.checked_add(1).context("GC flag overflow")?),
+        _ => return Ok(None),
+    };
+    ensure!(bias.checked_add(CARD_BIAS_V29)==Some(bitmap),"wrong v29 biased card base");
+    if base_reg == 5 {
+        // PlayerLoopHelper.Init's ordinary delegate-cache stores (not the
+        // interleaved atomic Unity event subscriptions). Verify every field,
+        // flag, exact machine bytes and real join including the R9 variant.
+        const SITES:&[(u32,usize,u64)] = &[
+            (0x22e15a9,96,0x3f5a7a5ebf9afe25),
+            (0x22e176f,92,0xf6b8a1254175a843),
+            (0x22e193f,92,0x58093b0265b52a93),
+            (0x22e1b0f,92,0x0a62cd8c24121abb),
+            (0x22e1cdf,92,0xd607cc4cde884ecb),
+            (0x22e1dd2,103,0x63a8a69a189eddbd),
+            (0x22e1fa0,105,0xefde505602c6543e),
+            (0x22e2170,105,0xef974efe142269f9),
+        ];
+        let Some(index)=SITES.iter().position(|s| s.0==at) else {return Ok(None)};
+        let (_,len,expected)=SITES[index];
+        ensure!(slot==0x41403d0 && offset==8*((index as u32)+1) && observed_flag==flag
+            && helper_target(pe,0x22e1528,&[0x48,0x8d,0x2d])?==bias
+            && helper_target(pe,at+9,&[0x48,0x8b,0x05])?==slot,
+            "wrong original LitMotion PlayerLoop delegate cache card address");
+        let meta=&types.metadata;
+        let UsageIdentity::Class{type_def}=RuntimeMetadata::describe(types,slot)? else {
+            anyhow::bail!("missing v29 PlayerLoop display class")
+        };
+        let (image,_,name,_) = meta.layout_owner(type_def)?;
+        let layout=types.class_layout(type_def)?;
+        let field=layout.static_field_at(offset)?;
+        let action=meta.named_type("mscorlib","System","Action")?;
+        ensure!(image.trim_end_matches(".dll")=="LitMotion" && name=="<>c" && field.name==format!("<>9__25_{index}")
+            && field.width==Some(8) && types.class_definition(field.type_index)?==action,
+            "wrong registered v29 PlayerLoop delegate cache field");
+        let bytes=executable(pe,at,len)?;
+        let hash=bytes.iter().fold(0xcbf29ce484222325u64,|h,&b|(h^u64::from(b)).wrapping_mul(0x100000001b3));
+        ensure!(hash==expected && bytes[7]==0x74 && usize::from(bytes[8])+9==len,
+            "v29 PlayerLoop delegate-cache card bytes changed");
+        return Ok(Some(len));
+    }
+    if base_reg == 6 {
+        // The original MotionDispatcher static delegate field is +0x90 and
+        // needs an imm32 offset (imm8 there would sign-extend to -0x70).
+        let (field,len,expected)=match at {
+            0x22ec97a => (0x90,95,0x061850c1b3a7a681),
+            // The fresh typed timing array is stored before a second
+            // exact isinst and marked at the common GC join (+0x98).
+            0x22ecad2 => (0x98,88,0x578acec1943e5cb3),
+            _ => return Ok(None),
+        };
+        ensure!(slot == 0x417a1d8 && offset == field && observed_flag == flag
+            && helper_target(pe,0x22ec8b1,&[0x48,0x8d,0x35])? == bias,
+            "wrong original MotionDispatcher card field");
+        let bytes=executable(pe,at,len)?;
+        let hash=bytes.iter().fold(0xcbf29ce484222325u64,|h,&b|(h^u64::from(b)).wrapping_mul(0x100000001b3));
+        ensure!(hash == expected, "original MotionDispatcher card changed");
+        return Ok(Some(bytes.len()));
+    }
+    if let Some((field_offset,length,digest,load))=match at {
+        0x2dc9e63 => Some((0x20,0x46,0x841e553e8c5d2b30,0x2dc9e4a)),
+        0x2dc9f81 => Some((0x18,0x48,0x9c94eddb21ea1002,0x2dc9f6f)),
+        _=>None,
+    } {
+        // At these exact sites the generated card operation marks the same
+        // managed static already stored by the traced CLR backend. Both
+        // cases carry the computed field address into the card sequence.
+        ensure!(slot==0x41ab5c0 && offset==field_offset && base_reg==7
+            && observed_flag==flag
+            && helper_target(pe,0x2dc9e5c,&[0x48,0x8d,0x3d])?==bias
+            && helper_target(pe,load,&[0x48,0x8b,0x05])?==slot,
+            "wrong original UniTask static reference card address");
+        let owner=types.metadata.named_type("UniTask","Cysharp.Threading.Tasks","PlayerLoopHelper")?;
+        ensure!(RuntimeMetadata::describe(types,slot)?==(UsageIdentity::Class{type_def:owner}),
+            "wrong original UniTask card owner");
+        let layout=types.class_layout(owner)?;
+        let field=layout.static_field_at(offset)?;
+        let expected=if offset==0x20 {
+            types.metadata.named_type("mscorlib","System.Threading","SynchronizationContext")?
+        } else { types.metadata.named_type("mscorlib","System","String")? };
+        ensure!(field.width==Some(8)
+            && types.class_identity(field.type_index)?==(UsageIdentity::Class{type_def:expected}),
+            "wrong original UniTask traced reference");
+        let bytes=executable(pe,at,length)?;
+        let hash=bytes.iter().fold(0xcbf29ce484222325u64,|h,&b|(h^u64::from(b)).wrapping_mul(0x100000001b3));
+        ensure!(hash==digest && bytes[7]==0x74 && usize::from(bytes[8])+9==length,
+            "v29 UniTask static reference card bytes changed");
+        return Ok(Some(length));
+    }
+    if at == 0x2ffa856 {
+        // The perfectly aligned first XRSystem static is at offset zero:
+        // the original card loop takes the static block base directly.
+        let xr = types.metadata.named_type("Unity.RenderPipelines.Universal.Runtime",
+            "UnityEngine.Rendering.Universal", "XRSystem")?;
+        let field = types.class_layout(xr)?.static_field_at(0)?.clone();
+        ensure!(slot==0x4174740 && offset==0 && base_reg==7 && observed_flag==flag
+            && helper_target(pe,0x2ffa83e,&[0x48,0x8b,0x0d])?==slot
+            && helper_target(pe,0x2ffa845,&[0x48,0x8d,0x3d])?==bias
+            && RuntimeMetadata::describe(types,slot)?==(UsageIdentity::Class{type_def:xr})
+            && field.name=="displayList" && field.width==Some(8)
+            && types.class_identity(field.type_index)?==RuntimeMetadata::describe(types,0x41740b0)?,
+            "wrong original URP display list card address");
+        let bytes=executable(pe,at,0x53)?;
+        let hash=bytes.iter().fold(0xcbf29ce484222325u64,|h,&b|(h^u64::from(b)).wrapping_mul(0x100000001b3));
+        ensure!(hash==0x96346e3ef86446f8 && bytes[7]==0x74 && usize::from(bytes[8])+9==bytes.len(),
+            "changed original URP display list GC arm");
+        return Ok(Some(bytes.len()));
+    }
+    ensure!(matches!(offset,8 | 0x10 | 0x18),"unexpected v29 biased post-store field");
+    ensure!(observed_flag==flag,"wrong v29 GC flag");
+    Ok(Some(condition_len+biased_card_arm(pe,at+condition_len as u32,slot,offset,base_reg)?))
+}
+
+/// Here the real GC switch is loaded before the store, but the store is
+/// unconditional and the two paths converge after the same card update.
+pub(crate) fn biased_pre_static_barrier(
+    types:&RegisteredTypes, at:u32, bias:u32,
+) -> Result<Option<(usize,u32,u32)>> {
+    let Some((flag,bitmap))=v29_card_state(types)? else {return Ok(None)};
+    let pe=&types.pe;
+    if let Some((offset,length,digest,load))=match at {
+        0x2dcb514 => Some((0,0x75,0xd116c300e10884ea,0x2dcb522)),
+        0x2dcb5ae => Some((8,0x6b,0xf5cea45d11a454f3,0x2dcb5b5)),
+        _ => None,
+    } {
+        let b=executable(pe,at,length)?;
+        let expected=helper_target(pe,0x2dcb51b,&[0x48,0x8d,0x3d])?;
+        ensure!(expected==bias && bias.checked_add(CARD_BIAS_V29)==Some(bitmap)
+            && helper_target(pe,at,&[0x83,0x3d])?.checked_add(1)==Some(flag),
+            "wrong original UniTask .cctor bitmap");
+        let slot=helper_target(pe,load,&[0x48,0x8b,0x0d])?;
+        let owner=types.metadata.named_type("UniTask","Cysharp.Threading.Tasks","PlayerLoopHelper")?;
+        let name=if offset==0 {"ContinuationQueue"} else {"PlayerLoopRunner"};
+        let target=types.metadata.named_type("UniTask","Cysharp.Threading.Tasks.Internal",name)?;
+        let layout=types.class_layout(owner)?;
+        let field=layout.static_field_at(offset)?;
+        ensure!(slot==0x41ab5c0 && RuntimeMetadata::describe(types,slot)?==(UsageIdentity::Class{type_def:owner})
+            && field.name==format!("ThrowMarker{name}") && field.width==Some(8)
+            && types.class_definition(field.type_index)?==target,
+            "invalid UniTask throw-marker queue static");
+        let hash=b.iter().fold(0xcbf29ce484222325u64,|h,&b|(h^u64::from(b)).wrapping_mul(0x100000001b3));
+        ensure!(hash==digest,"changed UniTask .cctor pre-store barrier");
+        return Ok(Some((length,slot,offset)));
+    }
+    let b=executable(pe,at,25)?;
+    if !b.starts_with(&[0x83,0x3d]) || b[6..10]!=[0,0x48,0x8b,0x0d]
+        || b[14..24]!=[0x48,0x8b,0x91,0xb8,0,0,0,0x48,0x89,0x5a] {
+        return Ok(None);
+    }
+    let offset=u32::from(b[24]);
+    ensure!(matches!(offset,0x20 | 0x28 | 0x30),"unexpected v29 biased pre-store field");
+    ensure!(bias.checked_add(CARD_BIAS_V29)==Some(bitmap)
+        && helper_target(pe,at,&[0x83,0x3d])?.checked_add(1)==Some(flag),
+        "wrong v29 pre-store GC mode or card base");
+    let slot=helper_target(pe,at+7,&[0x48,0x8b,0x0d])?;
+    Ok(Some((25+biased_card_arm(pe,at+25,slot,offset,7)?,slot,offset)))
+}
+
+fn biased_card_arm(pe:&PeData,branch:u32,slot:u32,offset:u32,base_reg:usize) -> Result<usize> {
+    ensure!(matches!(base_reg,3|7),"unsupported v29 biased card address register");
+    let probe=executable(pe,branch,2)?;
+    let nops: &[u8] = match probe {
+        [0x74,0x59] => &[0x0f,0x1f,0x40,0,0x66,0x0f,0x1f,0x84,0,0,0,0,0],
+        [0x74,0x55] if base_reg==3 => &[0x66,0x0f,0x1f,0x84,0,0,0,0,0],
+        [0x74,0x54] if base_reg==3 => &[0x0f,0x1f,0x84,0,0,0,0,0],
+        [0x74,0x51] => &[0x0f,0x1f,0x44,0,0],
+        [0x74,0x4c] => &[],
+        _ => anyhow::bail!("wrong v29 biased card branch join"),
+    };
+    let len=2+usize::from(probe[1]);
+    let b=executable(pe,branch,len)?;
+    ensure!(helper_target(pe,branch+2,&[0x48,0x8b,0x05])?==slot
+        && b[9..20]==[0x4c,0x8b,0x80,0xb8,0,0,0,0x49,0x83,0xc0,offset as u8]
+        && b[20..53]==[0x49,0xc1,0xe8,0x0c,0x41,0x81,0xe0,0xff,0xff,0x1f,0,0x41,0x8b,0xc0,
+            0x48,0xc1,0xe8,6,0x41,0x83,0xe0,0x3f,0x48,0x8d,0x14,0xc0|base_reg as u8,0x0f,0x0d,0x8a,0xe0,0x62,4,0]
+        && &b[53..53+nops.len()]==nops
+        && b[53+nops.len()..]==[0x48,0x8b,0x82,0xe0,0x62,4,0,0x48,0x8b,0xc8,0x4c,0x0f,0xab,0xc1,
+            0xf0,0x48,0x0f,0xb1,0x8a,0xe0,0x62,4,0,0x75,0xe7],
+        "v29 biased incremental GC card does not refer to the traced static field");
+    Ok(len)
+}
+
+/// RuntimeType publishes a reference, then marks its address via the class
+/// already in RDX. Its first barrier saves RDI and materializes the card
+/// base even when the card arm is not taken.
+pub(crate) fn runtime_type_card(
+    types:&RegisteredTypes, at:u32, slot:u32, offset:u32, bias:Option<u32>,
+) -> Result<Option<(usize,u32)>> {
+    let Some((flag,bitmap))=v29_card_state(types)? else {return Ok(None)};
+    let pe=&types.pe;
+    let b=executable(pe,at,18)?;
+    if !b.starts_with(&[0x39,0x1d]) {return Ok(None)}
+    let owner=types.metadata.named_type("mscorlib","System","RuntimeType")?;
+    ensure!(RuntimeMetadata::describe(types,slot)?==(UsageIdentity::Class{type_def:owner})
+        && helper_target(pe,at,&[0x39,0x1d])?==flag,
+        "unrecognized v29 RuntimeType GC state or class");
+    let (prefix,base,jump,nop):(u32,u32,u8,&[u8])=match (offset,bias) {
+        (0,None) if b[6..14]==[0x48,0x89,0x7c,0x24,0x30,0x48,0x8d,0x3d] =>
+            (18,helper_target(pe,at+11,&[0x48,0x8d,0x3d])?,0x4c,&[0x66,0x66,0x66,0x0f,0x1f,0x84,0,0,0,0,0]),
+        (8 | 16 | 24 | 32,Some(base)) => (6,base,0x4d,&[0x0f,0x1f,0x84,0,0,0,0,0]),
+        (56,Some(base)) => (6,base,0x45,&[]),
+        _ => anyhow::bail!("unexpected v29 RuntimeType static card shape"),
+    };
+    ensure!(base.checked_add(CARD_BIAS_V29)==Some(bitmap),"wrong v29 RuntimeType biased card base");
+    let len=2+usize::from(jump);
+    let b=executable(pe,at+prefix,len)?;
+    ensure!(b[..9]==[0x74,jump,0x4c,0x8b,0x82,0xb8,0,0,0],
+        "unverified RuntimeType card target");
+    let mut cursor=9;
+    if offset!=0 {
+        ensure!(b[cursor..cursor+4]==[0x49,0x83,0xc0,offset as u8],"wrong RuntimeType static field");
+        cursor+=4;
+    }
+    const CARD:&[u8]=&[0x49,0xc1,0xe8,0x0c,0x41,0x81,0xe0,0xff,0xff,0x1f,0,0x41,0x8b,0xc0,
+        0x48,0xc1,0xe8,6,0x41,0x83,0xe0,0x3f,0x48,0x8d,0x14,0xc7,0x0f,0x0d,0x8a,0xe0,0x62,4,0];
+    ensure!(b[cursor..].starts_with(CARD),"unverified RuntimeType card calculation");
+    cursor+=CARD.len();
+    ensure!(b[cursor..].starts_with(nop),"unverified RuntimeType card loop alignment");
+    cursor+=nop.len();
+    ensure!(b[cursor..]==[0x48,0x8b,0x82,0xe0,0x62,4,0,0x48,0x8b,0xc8,0x4c,0x0f,0xab,0xc1,
+        0xf0,0x48,0x0f,0xb1,0x8a,0xe0,0x62,4,0,0x75,0xe7],
+        "unverified RuntimeType card update");
+    Ok(Some((prefix as usize+len,base)))
 }
 
 fn named(pe: &PeData, at: u32, prefix: &[u8], name: &[u8]) -> Result<()> {
@@ -258,6 +532,72 @@ pub(crate) fn checked_store(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    #[ignore = "requires SAMABAKE_ROOT"]
+    fn installed_v29_biased_card_matches_both_traced_static_stores() -> Result<()> {
+        let root=std::path::PathBuf::from(std::env::var("SAMABAKE_ROOT")?);
+        let mut metadata=std::fs::read(root.join("SamabakeScramble_Data/il2cpp_data/Metadata/global-metadata.dat"))?;
+        let image=std::fs::read(root.join("GameAssembly.dll"))?;
+        let directory=crate::metadata::player_directory::read(&mut metadata,&image)?
+            .context("installed v29 directory")?;
+        let types=RegisteredTypes::parse(&directory.metadata(&metadata)?,&image)?;
+        let base=0x4383200;
+        assert!(v29_card_base(&types,base)?);
+        assert!(!v29_card_base(&types,base+1)?);
+        assert!(!v29_card_base(&types,0x43c94e0)?);
+        let slot=0x417d258;
+        for (site,offset,remaining) in [(0x2e20d78,8,0x61),(0x2e20e60,0x18,0x59)] {
+            assert_eq!(biased_static_barrier(&types,site,slot,offset,base,7)?,Some(remaining));
+            assert!(biased_static_barrier(&types,site,slot+8,offset,base,7).is_err());
+            assert!(biased_static_barrier(&types,site,slot,offset+4,base,7).is_err());
+            assert!(biased_static_barrier(&types,site,slot,offset,base+1,7).is_err());
+            assert_ne!(biased_static_barrier(&types,site+1,slot,offset,base,7)?,Some(remaining));
+        }
+        for (site,offset,remaining) in [(0x26b27e7,0x10,0x62),(0x26b2884,0x18,0x55)] {
+            assert_eq!(biased_static_barrier(&types,site,0x4199620,offset,base,7)?,Some(remaining));
+            assert!(biased_static_barrier(&types,site,slot,offset,base,7).is_err());
+        }
+        for (site,offset) in [(0x26b2905,0x20),(0x26b29a5,0x28),(0x26b2a45,0x30)] {
+            assert_eq!(biased_pre_static_barrier(&types,site,base)?,Some((0x74,0x4199620,offset)));
+            assert!(biased_pre_static_barrier(&types,site,base+1).is_err());
+        }
+        // LitMotion .cctor preserves the bitmap base in RBX, not RDI.
+        // The original branches span the exact adjacent traced stores only.
+        for (site,offset,len) in [(0x22f4c6b,0x10,0x5e),(0x22f4cec,0x18,0x5d)] {
+            assert_eq!(biased_static_barrier(&types,site,0x4140c08,offset,base,3)?,Some(len));
+            assert!(biased_static_barrier(&types,site,0x4140c08,offset,base,7).is_err());
+            assert!(biased_static_barrier(&types,site,0x4140c08,offset+8,base,3).is_err());
+            assert!(biased_static_barrier(&types,site,slot,offset,base,3).is_err());
+            assert!(biased_static_barrier(&types,site,0x4140c08,offset,base+1,3).is_err());
+        }
+        // System.Reflection.Missing singleton, traced reference at offset
+        // zero. Its branch includes an extra verified three-byte NOP.
+        assert_eq!(inline_static_barrier(&types, 0x25846e2, 0x41bf870)?, Some(0x4f));
+        assert!(inline_static_barrier(&types, 0x25846e2, 0x41bf878).is_err());
+        assert_eq!(inline_static_barrier(&types, 0x25846e3, 0x41bf870)?, None);
+        for (index,(site,want)) in [
+            (0x22e15a9,96),(0x22e176f,92),(0x22e193f,92),(0x22e1b0f,92),
+            (0x22e1cdf,92),(0x22e1dd2,103),(0x22e1fa0,105),(0x22e2170,105),
+        ].into_iter().enumerate() {
+            let offset=8*(index as u32+1);
+            assert_eq!(biased_static_barrier(&types,site,0x41403d0,offset,base,5)?,Some(want));
+            assert!(biased_static_barrier(&types,site,0x41403d8,offset,base,5).is_err());
+            assert!(biased_static_barrier(&types,site,0x41403d0,offset+1,base,5).is_err());
+            assert!(biased_static_barrier(&types,site,0x41403d0,offset,base+1,5).is_err());
+            assert_ne!(biased_static_barrier(&types,site,0x41403d0,offset,base,6)?,Some(want));
+        }
+        for (site,offset,bias,len) in [(0x26e6399,0,None,0x60),(0x26e6494,8,Some(base),0x55),
+            (0x26e6584,16,Some(base),0x55),(0x26e6674,24,Some(base),0x55),(0x26e6764,32,Some(base),0x55),
+            (0x26e684c,56,Some(base),0x4d)]
+        {
+            assert_eq!(runtime_type_card(&types,site,0x417d330,offset,bias)?,Some((len,base)));
+            assert!(runtime_type_card(&types,site,0x4199620,offset,bias).is_err());
+            assert!(runtime_type_card(&types,site,0x417d330,offset+1,bias).is_err());
+            assert!(runtime_type_card(&types,site,0x417d330,offset,Some(base+1)).is_err());
+        }
+        Ok(())
+    }
+
     use super::*;
     use anyhow::Context;
     use std::{fs, path::PathBuf};
@@ -447,4 +787,29 @@ pub(crate) fn linq(
         );
     }
     Ok(Some((op, arg)))
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "requires original SAMABAKE_ROOT"]
+fn installed_v29_exception_handler_card_checks_complete_positive_field_displacement() -> Result<()> {
+    let root = std::path::PathBuf::from(std::env::var_os("SAMABAKE_ROOT").context("SAMABAKE_ROOT")?);
+    let native = std::fs::read(root.join("GameAssembly.dll"))?;
+    let mut data = std::fs::read(root.join("SamabakeScramble_Data/il2cpp_data/Metadata/global-metadata.dat"))?;
+    let directory = crate::metadata::player_directory::read(&mut data, &native)?.context("v29 directory")?;
+    let m = directory.metadata(&data)?;
+    let types = RegisteredTypes::parse(&m, &native)?;
+    let bias = helper_target(&types.pe,0x22ec8b1,&[0x48,0x8d,0x35])?;
+    assert_eq!(biased_static_barrier(&types,0x22ec97a,0x417a1d8,0x90,bias,6)?, Some(95));
+    assert_eq!(biased_static_barrier(&types,0x22ecad2,0x417a1d8,0x98,bias,6)?, Some(88));
+    for (slot,offset,base,register) in [
+        (0x417a1d8,0x90,bias,6),(0x417a1e0,0x98,bias,6),
+        (0x417a1d8,0x98,bias+1,6),(0x417a1d8,0x98,bias,7),
+    ] { assert!(biased_static_barrier(&types,0x22ecad2,slot,offset,base,register).is_err()); }
+
+    for (slot, offset, base, register) in [
+        (0x417a1d0,0x90,bias,6),(0x417a1d8,0x10,bias,6),
+        (0x417a1d8,0x90,bias+1,6),(0x417a1d8,0x90,bias,7),
+    ] { assert!(biased_static_barrier(&types,0x22ec97a,slot,offset,base,register).is_err()); }
+    Ok(())
 }

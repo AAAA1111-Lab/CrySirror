@@ -919,3 +919,41 @@ fn retail_lit2_smoke_takes_ambient_and_returns_actual_coverage() {
     }
     eprintln!("original FP151 vs Metal, {} controls: {got:?}",got.len());
 }
+
+#[test]
+#[ignore = "requires an offscreen GPU adapter"]
+fn lifetime_grid_wraps_by_cycles_on_the_cpu_sprite_path() {
+    use crysirror_vfx::{MotionTrack,MotionRange,AnimatedSprite,SpriteCoverage,SpriteSheet};
+    let g=gpu();
+    let tmp=tempfile::tempdir().unwrap();
+    let mut image=image::RgbaImage::new(8,4);
+    for (x,_,p) in image.enumerate_pixels_mut() {
+        *p=image::Rgba(if x<4 {[255,0,0,255]}else{[0,255,0,255]});
+    }
+    image.save(tmp.path().join("grid.png")).unwrap();
+    let mut assets=Assets::new(tmp.path()).unwrap();
+    assets.register(ClientId(1),"").unwrap();
+    let mut render=sprite(Some("grid.png".into()),2,2,0.,BlendMode::Alpha);
+    let constant=|x|MotionRange{first:MotionTrack::Constant(x),second:None};
+    let RenderSpec::Sprite{triplanar_coverage,..}=&mut render else {unreachable!()};
+    // The default age (0.75) would select green. Two cycles at phase
+    // 0.625 wrap back into the first tile.
+    *triplanar_coverage=Some(SpriteCoverage::Animated(Box::new(AnimatedSprite{
+        seed:5,program:None,sheet:Some(SpriteSheet{
+            phase:constant(0.625),start:constant(0.),cycles:2.,row:None,flip:[0.;2]
+        })
+    })));
+    let frame=FrameSnapshot{emitters:vec![emitter(1,render,vec![particle(1,[0.;3],[1.;4])])],..Default::default()};
+    let target=texture(&g,"color",wgpu::TextureFormat::Rgba8Unorm,wgpu::TextureUsages::RENDER_ATTACHMENT|wgpu::TextureUsages::COPY_SRC);
+    let depth=texture(&g,"depth",wgpu::TextureFormat::Depth32Float,wgpu::TextureUsages::RENDER_ATTACHMENT);
+    let opaque=texture(&g,"opaque",wgpu::TextureFormat::Depth32Float,wgpu::TextureUsages::RENDER_ATTACHMENT|wgpu::TextureUsages::TEXTURE_BINDING);
+    let mut renderer=VfxRenderer::new(&g.device,wgpu::TextureFormat::Rgba8Unorm,1).unwrap();
+    renderer.begin_frame(&frame_view(),1).unwrap();
+    renderer.prepare_cpu(&g,&frame,&mut assets,&opaque.create_view(&Default::default())).unwrap();
+    renderer.finish_frame();
+    let mut encoder=g.device.create_command_encoder(&Default::default());
+    depth_clear(&mut encoder,&opaque.create_view(&Default::default()),1.);
+    draw(&mut encoder,&renderer,&target.create_view(&Default::default()),&depth.create_view(&Default::default()));
+    let result=read(&g,encoder,&target);
+    assert_eq!(result.get_pixel(64,64).0,[255,0,0,255]);
+}

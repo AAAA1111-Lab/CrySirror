@@ -9,7 +9,7 @@ use crysirror_core::{
     path::{Mount, VfsPath},
     service::{AssetReader, ClientStorage},
 };
-use std::{collections::HashMap, sync::Arc};
+use std::{collections::HashMap, hash::{Hash, Hasher}, sync::{Arc, Weak}};
 
 /// A serialized object: the file index in [`Files`] and its path id.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -38,14 +38,71 @@ pub(crate) struct LoadedBundle {
     pub unloaded: bool,
 }
 
+/// Intern exact layouts across live CABs. A serialized class id or Unity
+/// type hash alone is insufficient: patches can carry a different layout.
+/// Weak entries do not keep retired file data or trees resident.
+#[derive(Default)]
+struct TypeTrees {
+    by_digest: HashMap<u64, Vec<Weak<TypeTree>>>,
+    reused_nodes: usize,
+}
+
+impl TypeTrees {
+    fn intern(&mut self, tree: &mut Arc<TypeTree>) {
+        let mut hash = std::collections::hash_map::DefaultHasher::new();
+        tree.nodes.hash(&mut hash);
+        let candidates = self.by_digest.entry(hash.finish()).or_default();
+        candidates.retain(|t| t.strong_count() != 0);
+        for candidate in candidates.iter().filter_map(Weak::upgrade) {
+            if candidate.nodes == tree.nodes {
+                if !Arc::ptr_eq(tree, &candidate) {
+                    self.reused_nodes += tree.nodes.len();
+                    *tree = candidate;
+                }
+                return;
+            }
+        }
+        candidates.push(Arc::downgrade(tree));
+    }
+}
+
+/// Profile-only opt-out to compare the same candidate binary with the older
+/// storage policy. Never suppress the public decode APIs.
+pub(crate) fn retain_serialized() -> bool {
+    static KEEP: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *KEEP.get_or_init(|| std::env::var_os("CRYSIRROR_UNITY_RETAIN_SERIALIZED").is_some_and(|v| v == "1"))
+}
+
+/// Caches that consume these read-only fields recover them from their original
+/// object on demand. Keep the shader's other fields: local programs read its
+/// cooked bytecode independently of the parsed ShaderLab form.
+pub(super) fn release_decoded_payload(class: i32, fields: &mut Fields) {
+    use crate::managed::Value;
+    match class {
+        super::bind::material::CLASS_SHADER => {
+            fields.0.retain(|(n, v)| n != "m_ParsedForm" || !matches!(v, Value::Struct(_)));
+        }
+        super::bind::text::CLASS_FONT => {
+            fields.0.retain(|(n, v)| n != "m_FontData" || !matches!(v, Value::Bytes(b) if b.len() >= 256 * 1024));
+        }
+        _ => {}
+    }
+}
+
+mod sources;
+mod particle_source;
+pub(crate) use particle_source::ParticleSource;
+
 pub(crate) struct Files {
-    storage: Arc<dyn ClientStorage>,
+    pub(super) sources: Arc<sources::Sources>,
     data_dir: String,
     pub files: Vec<LoadedFile>,
+    pub(super) unavailable_after_patch: std::collections::HashSet<Source>,
     by_name: HashMap<String, usize>,
     pub bundles: Vec<LoadedBundle>,
     pub registry: TreeRegistry,
     scene_instances: HashMap<usize, Vec<usize>>,
+    type_trees: TypeTrees,
     shader_catalog: Option<(usize, HashMap<String, crate::PPtr>)>,
 }
 
@@ -61,12 +118,14 @@ pub(crate) fn key(name: &str) -> String {
 impl Files {
     pub fn new(storage: Arc<dyn ClientStorage>, data_dir: &str, registry: TreeRegistry) -> Self {
         Self {
-            storage,
+            sources: Arc::new(sources::Sources::new(storage)),
             data_dir: data_dir.to_owned(),
             files: Vec::new(),
+            unavailable_after_patch: std::collections::HashSet::new(),
             by_name: HashMap::new(),
             bundles: Vec::new(),
             scene_instances: HashMap::new(),
+            type_trees: TypeTrees::default(),
             shader_catalog: None,
             registry,
         }
@@ -102,8 +161,8 @@ impl Files {
     }
 
     fn reader(&self, path: &VfsPath) -> Result<Arc<dyn AssetReader>> {
-        self.storage
-            .open_asset(path)
+        self.sources
+            .open(path)
             .with_context(|| format!("open {}", path.relative()))
     }
 
@@ -126,7 +185,7 @@ impl Files {
         for suffix in [".resS", ".resource"] {
             let stream = format!("{relative}{suffix}");
             if let Ok(p) = self.data_path(&stream)
-                && let Ok(r) = self.storage.open_asset(&p)
+                && let Ok(r) = self.sources.open(&p)
             {
                 streams.insert(key(&stream).rsplit('/').next().unwrap_or("").to_owned(), r);
             }
@@ -137,10 +196,19 @@ impl Files {
     fn push(
         &mut self,
         name: String,
-        file: SerializedFile,
+        mut file: SerializedFile,
         bundle: Option<usize>,
         streams: HashMap<String, Arc<dyn AssetReader>>,
     ) -> usize {
+        if !retain_serialized() {
+            for tree in file.types.iter_mut().filter_map(|ty| ty.tree.as_mut())
+                .chain(file.ref_types.iter_mut().map(|ty| &mut ty.tree)) {
+                self.type_trees.intern(tree);
+            }
+        }
+        if bundle.is_none() {
+            self.registry.record_player_script_hashes(&file);
+        }
         self.registry.add(&file);
         let externals = vec![None; file.externals.len()];
         let i = self.files.len();
@@ -163,6 +231,15 @@ impl Files {
 
     /// Open a UnityFS bundle at a guest asset path and register its CABs.
     pub fn open_bundle(&mut self, path: &VfsPath, bundle: Bundle) -> Result<usize> {
+        self.open_bundle_validated(path, bundle, |_, _| Ok(()))
+    }
+
+    pub(super) fn open_bundle_validated(
+        &mut self,
+        path: &VfsPath,
+        bundle: Bundle,
+        validate: impl Fn(&TreeRegistry, &SerializedFile) -> Result<()>,
+    ) -> Result<usize> {
         let index = self.bundles.len();
         let mut files = Vec::new();
         let mut streams = HashMap::new();
@@ -174,6 +251,7 @@ impl Files {
         for node in bundle.nodes.iter().filter(|n| n.flags & 4 != 0) {
             let file = SerializedFile::open(bundle.reader(node))
                 .with_context(|| format!("{} {}", path.relative(), node.path))?;
+            validate(&self.registry, &file)?;
             let name = key(&node.path);
             if let Some(&old) = self.by_name.get(&name)
                 && !self.files[old].bundle.is_some_and(|b| self.bundles[b].unloaded)
@@ -188,6 +266,21 @@ impl Files {
         }
         self.bundles.push(LoadedBundle { path: path.relative().to_owned(), files, unloaded: false });
         Ok(index)
+    }
+
+    pub(super) fn serialized_schema_report(&self) -> (usize, usize, usize, usize) {
+        let mut allocations = std::collections::HashSet::new();
+        let mut bytes = 0;
+        for f in &self.files {
+            for t in f.file.types.iter().filter_map(|ty| ty.tree.as_ref())
+                .chain(f.file.ref_types.iter().map(|ty| &ty.tree)) {
+                if allocations.insert(Arc::as_ptr(t)) {
+                    bytes += t.nodes.capacity() * size_of::<crate::typetree::TypeNode>()
+                        + t.nodes.iter().map(|n| n.name.capacity()+n.type_name.capacity()).sum::<usize>();
+                }
+            }
+        }
+        (self.files.len(), self.bundles.len(), bytes, self.type_trees.reused_nodes)
     }
 
     /// Keep old sources alive for already instantiated objects. During patch
@@ -273,12 +366,30 @@ impl Files {
         info.type_index.and_then(|i| f.types.get(i)).and_then(|t| t.script_id)
     }
 
+    /// A mesh wrapper needs its name at registration. Decode geometry
+    /// directly to the graphics cache on demand, including after Unload(false).
+    pub(super) fn mesh_name(&self, src: Source, info: &crate::ObjectInfo) -> Result<Option<String>> {
+        if info.size < 4 || !self.tree(src).is_some_and(TypeTree::has_leading_name) {
+            return Ok(None);
+        }
+        let reader = self.files[src.file].file.source.as_ref();
+        let mut header = [0; 4];
+        crate::read_exact(reader, info.offset, &mut header)?;
+        let n = u32::from_le_bytes(header) as usize;
+        if n > 4096 || n.next_multiple_of(4) > info.size as usize - 4 {
+            return Ok(None);
+        }
+        let mut buf = vec![0; n];
+        crate::read_exact(reader, info.offset.checked_add(4).context("mesh name offset")?, &mut buf)?;
+        Ok(String::from_utf8(buf).ok())
+    }
+
     /// Retain a reader into the original CAB instead of duplicating large
     /// inline images in every live texture. The usual mip and raw-data
     /// readers validate ranges against this image, never the enclosing CAB.
     pub fn decode_live(&mut self, src: Source, info: &crate::ObjectInfo) -> Result<Fields> {
         use crate::managed::Value;
-        if !matches!(info.class_id, 28 | 89 | 117) || info.size < 256 * 1024 {
+        if !matches!(info.class_id, 28 | 89 | 117 | 187) || info.size < 256 * 1024 {
             return self.decode(src);
         }
         let file = &self.files[src.file].file;
@@ -370,3 +481,131 @@ impl Files {
         Ok(out)
     }
 }
+
+
+#[cfg(test)]
+mod memory_tests {
+    use super::*;
+
+    #[test]
+    fn type_trees_intern_only_structurally_equal_layouts() {
+        use crate::typetree::TypeNode;
+        let mut pool = TypeTrees::default();
+        let node = TypeNode { type_name: "float".into(), name: "speed".into(),
+            byte_size: 4, level: 1, is_array: false, meta_flag: 0 };
+        let mut one = Arc::new(TypeTree { nodes: vec![node.clone()] });
+        let mut same = Arc::new(TypeTree { nodes: vec![node.clone()] });
+        let mut distinct = Arc::new(TypeTree { nodes: vec![TypeNode { meta_flag: 0x4000, ..node }] });
+        pool.intern(&mut one);
+        pool.intern(&mut distinct);
+        pool.intern(&mut same);
+        assert!(Arc::ptr_eq(&one, &same));
+        assert!(!Arc::ptr_eq(&one, &distinct));
+        assert_eq!(pool.reused_nodes, 1);
+        drop(same);
+        drop(one);
+        assert!(pool.by_digest.values().flatten().any(|t| t.strong_count() == 0));
+    }
+
+    #[test]
+    fn released_payload_can_be_read_from_an_unloaded_bundles_original_source() -> Result<()> {
+        use crate::{ObjectInfo, SerializedType, managed::Value, typetree::TypeNode};
+        let engine = super::super::session::empty_engine("2018.2.21f1", [640, 480]);
+        let mut files = engine.files()?;
+        let make_node = |ty: &str, name: &str, level, byte_size| TypeNode {
+            type_name: ty.into(), name: name.into(), level, byte_size,
+            is_array: false, meta_flag: 0,
+        };
+        let payload: Vec<u8> = (0..300 * 1024).map(|i| (i % 251) as u8).collect();
+        let mut encoded = 15f32.to_le_bytes().to_vec();
+        encoded.extend((payload.len() as i32).to_le_bytes());
+        encoded.extend_from_slice(&payload);
+        let object = ObjectInfo { path_id: 7, offset: 0, size: encoded.len() as u32,
+            type_id: 128, class_id: 128, type_index: Some(0) };
+        let file = SerializedFile {
+            unity_version: "2018.2.21f1".into(), platform: 0, format: 17,
+            types: vec![SerializedType { class_id: 128, script_type_index: -1, script_id: None, type_hash: [0; 16],
+                tree: Some(Arc::new(TypeTree { nodes: vec![
+                    make_node("Font", "Base", 0, -1),
+                    make_node("float", "m_FontSize", 1, 4),
+                    make_node("TypelessData", "m_FontData", 1, -1),
+                ] })) }],
+            ref_types: Vec::new(), objects: vec![object], externals: Vec::new(),
+            by_path: HashMap::from([(object.path_id, 0)]), external_guids: Vec::new(),
+            source: crysirror_resource::io::memory(encoded),
+        };
+        let file = files.push("cab-fixture".into(), file, Some(0), HashMap::new());
+        files.bundles.push(LoadedBundle { path: "font.bundle".into(), files: vec![file], unloaded: false });
+        let src = Source { file, path_id: object.path_id };
+        let mut live = files.decode_live(src, &object)?;
+        release_decoded_payload(128, &mut live);
+        assert_eq!(live.float("m_FontSize"), Some(15.));
+        assert_eq!(live.get("m_FontData"), None);
+        files.unload_bundle(0); // AssetBundle.Unload(false) retains existing instances.
+        assert_eq!(files.decode(src)?.get("m_FontData"), Some(&Value::Bytes(payload)));
+        Ok(())
+    }
+
+    #[test]
+    fn texture_array_reopens_only_its_inline_image_after_unload() -> Result<()> {
+        use crate::{ObjectInfo, SerializedType, managed::Value, typetree::TypeNode};
+        let engine = super::super::session::empty_engine("2018.2.21f1", [640, 480]);
+        let mut files = engine.files()?;
+        let node = |ty: &str, name: &str, level| TypeNode {
+            type_name: ty.into(), name: name.into(), level, byte_size: -1,
+            is_array: false, meta_flag: 0,
+        };
+        let payload: Vec<u8> = (0..300 * 1024).map(|i| (i % 251) as u8).collect();
+        let mut encoded = vec![255; 16];
+        encoded.extend((payload.len() as i32).to_le_bytes());
+        encoded.extend_from_slice(&payload);
+        encoded.extend(17i32.to_le_bytes());
+        let object = ObjectInfo { path_id: 4, offset: 16, size: encoded.len() as u32 - 16,
+            type_id: 187, class_id: 187, type_index: Some(0) };
+        let file = SerializedFile {
+            unity_version: "2018.2.21f1".into(), platform: 0, format: 17,
+            types: vec![SerializedType { class_id: 187, script_type_index: -1, script_id: None, type_hash: [0; 16],
+                tree: Some(Arc::new(TypeTree { nodes: vec![
+                    node("Texture2DArray", "Base", 0),
+                    node("TypelessData", "image data", 1),
+                    node("int", "tail", 1),
+                ] })) }],
+            ref_types: Vec::new(), objects: vec![object], externals: Vec::new(),
+            by_path: HashMap::from([(object.path_id, 0)]), external_guids: Vec::new(),
+            source: crysirror_resource::io::memory(encoded),
+        };
+        let file = files.push("cab-array".into(), file, Some(0), HashMap::new());
+        files.bundles.push(LoadedBundle { path: "array.bundle".into(), files: vec![file], unloaded: false });
+        let live = files.decode_live(Source { file, path_id: object.path_id }, &object)?;
+        assert_eq!(live.get("image data"), Some(&Value::Bytes(Vec::new())));
+        assert_eq!(live.int("tail"), Some(17));
+        let stream = live.fields("m_StreamData").context("image subrange")?;
+        let name = stream.string("path").context("image path")?;
+        files.unload_bundle(0);
+        assert_eq!(files.stream(file, name, 0, payload.len() as u64)?, payload);
+        assert!(files.stream(file, name, payload.len() as u64, 1).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn cold_payload_policy_does_not_strip_shader_binary_or_font_metadata() {
+        use crate::managed::Value;
+        let mut shader = Fields(vec![
+            ("m_ParsedForm".into(), Value::Struct(Fields::default())),
+            ("compressedBlob".into(), Value::Bytes(vec![42; 64])),
+        ]);
+        release_decoded_payload(48, &mut shader);
+        assert!(shader.fields("m_ParsedForm").is_none());
+        assert_eq!(shader.get("compressedBlob"), Some(&Value::Bytes(vec![42; 64])));
+        let mut font = Fields(vec![
+            ("m_FontSize".into(), Value::Float(15.)),
+            ("m_FontData".into(), Value::Bytes(vec![7; 300 * 1024])),
+        ]);
+        release_decoded_payload(128, &mut font);
+        assert_eq!(font.float("m_FontSize"), Some(15.));
+        assert!(font.get("m_FontData").is_none());
+    }
+}
+
+#[cfg(test)]
+mod substance;

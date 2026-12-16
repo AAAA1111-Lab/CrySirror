@@ -22247,6 +22247,24 @@
       "doc": "",
       "fields": [
         {
+          "default": null,
+          "doc": "Optional scene-linear glow. When present it replaces the legacy bloom mix.",
+          "name": "glow",
+          "rust_type": "Option<Glow>"
+        },
+        {
+          "default": null,
+          "doc": "Display RGB cube flattened to a strip of horizontal blue slices.",
+          "name": "color_lut",
+          "rust_type": "Option<ColorLut>"
+        },
+        {
+          "default": null,
+          "doc": "Scene-only edge attenuation, before the display transfer and UI.",
+          "name": "vignette",
+          "rust_type": "Option<Vignette>"
+        },
+        {
           "default": false,
           "doc": "Resolve unshadowed spherical irradiance and sun visibility into a screen attachment before opaque materials sample it. Opt in only when the client has authored screen-light receivers.",
           "name": "screen_surface_lighting",
@@ -22257,6 +22275,12 @@
           "doc": "",
           "name": "depth_of_field",
           "rust_type": "Option<DepthOfField>"
+        },
+        {
+          "default": null,
+          "doc": "Thin-lens focus distance, circle of confusion radius at infinity (pixels) and maximum radius (pixels). Mutually exclusive with depth_of_field.",
+          "name": "thin_lens",
+          "rust_type": "Option<[f32; 3]>"
         },
         {
           "default": null,
@@ -22343,6 +22367,12 @@
           "rust_type": "Option<[f32; 3]>"
         },
         {
+          "default": null,
+          "doc": "World-space, cosine-convolved, basis-weighted irradiance polynomial. RGB terms: 1, y, z, x, xy, yz, 3zz-1, xz, xx-yy. Overrides flat ambient.",
+          "name": "diffuse_sh",
+          "rust_type": "Option<[[f32; 3]; 9]>"
+        },
+        {
           "default": 1.0,
           "doc": "Scene multiplier for diffuse irradiance carried by baked vertex colours.",
           "name": "baked_vertex_scale",
@@ -22413,6 +22443,12 @@
           "doc": "Temporal anti-aliasing (jittered projection + reprojection).",
           "name": "temporal_aa",
           "rust_type": "bool"
+        },
+        {
+          "default": null,
+          "doc": "Post-tonemap SMAA 1x on the world only. 0 low, 1 medium, 2 high.",
+          "name": "smaa",
+          "rust_type": "Option<u8>"
         },
         {
           "default": null,
@@ -23605,6 +23641,12 @@
           "doc": "Directional baked diffuse radiance. The occlusion and metallic-roughness slots carry linear RGB radiance and encoded direction/normalization respectively. UV0 is mapped into the atlas independently of base UV.",
           "name": "directional_lightmap",
           "rust_type": "scale: [f32; 2], offset: [f32; 2]"
+        },
+        {
+          "default": null,
+          "doc": "Linear diffuse irradiance atlas in the occlusion slot. _AUX.xy carries the independent lightmap UV. The optional directional map replaces metallic-roughness texture inputs on a directional receiver.",
+          "name": "irradiance_atlas",
+          "rust_type": "scale: [f32; 2], offset: [f32; 2], directional: bool"
         },
         {
           "default": null,
@@ -25026,6 +25068,12 @@
           "rust_type": "VfxOverflowPolicy"
         },
         {
+          "default": null,
+          "doc": "",
+          "name": "motion",
+          "rust_type": "Option<Box<VfxEmitterMotion>>"
+        },
+        {
           "default": {
             "auto_start": true,
             "burst_looping": true,
@@ -26253,6 +26301,161 @@
       ],
       "name": "VfxMotionField",
       "used_by": "Velocity or acceleration axes in their simulation space"
+    },
+    {
+      "doc": "",
+      "fields": [
+        {
+          "default": null,
+          "doc": "Particles per world unit over the normalized emission interval.",
+          "name": "per_unit",
+          "rust_type": "Option<VfxMotionRange>"
+        },
+        {
+          "default": null,
+          "doc": "Fraction of world translation velocity inherited at birth.",
+          "name": "initial",
+          "rust_type": "Option<VfxMotionRange>"
+        },
+        {
+          "default": null,
+          "doc": "Fraction of current world velocity added to displacement over life.",
+          "name": "current",
+          "rust_type": "Option<VfxMotionRange>"
+        }
+      ],
+      "name": "VfxEmitterMotion",
+      "used_by": "CPU distance emission and world velocity inheritance"
+    },
+    {
+      "doc": "",
+      "fields": [
+        {
+          "default": null,
+          "doc": "",
+          "name": "seed",
+          "rust_type": "u32"
+        },
+        {
+          "default": null,
+          "doc": "",
+          "name": "sheet",
+          "rust_type": "Option<VfxSpriteSheet>"
+        },
+        {
+          "default": null,
+          "doc": "",
+          "name": "program",
+          "rust_type": "Option<VfxBillboardProgram>"
+        }
+      ],
+      "name": "VfxAnimatedSprite",
+      "used_by": "CPU sprite triplanar_coverage alternative for lifetime animation and program streams"
+    },
+    {
+      "doc": "",
+      "fields": [
+        {
+          "default": null,
+          "doc": "",
+          "name": "phase",
+          "rust_type": "VfxMotionRange"
+        },
+        {
+          "default": null,
+          "doc": "",
+          "name": "start",
+          "rust_type": "VfxMotionRange"
+        },
+        {
+          "default": null,
+          "doc": "",
+          "name": "cycles",
+          "rust_type": "f32"
+        },
+        {
+          "default": null,
+          "doc": "None plays all rows. A negative index selects one row per particle.",
+          "name": "row",
+          "rust_type": "Option<i32>"
+        },
+        {
+          "default": null,
+          "doc": "",
+          "name": "flip",
+          "rust_type": "[f32; 2]"
+        }
+      ],
+      "name": "VfxSpriteSheet",
+      "used_by": "Normalized particle-age grid selection and per-particle flips"
+    },
+    {
+      "doc": "",
+      "fields": [
+        {
+          "default": null,
+          "doc": "Entity with the program draw in the same client.",
+          "name": "entity",
+          "rust_type": "u32"
+        },
+        {
+          "default": null,
+          "doc": "One float4 stream per program input.",
+          "name": "channels",
+          "rust_type": "Vec<VfxBillboardChannel>"
+        },
+        {
+          "default": null,
+          "doc": "",
+          "name": "mirror_x",
+          "rust_type": "bool"
+        },
+        {
+          "default": null,
+          "doc": "Velocity cards only. Height multiplier and extra length per unit of world speed.",
+          "name": "velocity_stretch",
+          "rust_type": "Option<[f32; 2]>"
+        }
+      ],
+      "name": "VfxBillboardProgram",
+      "used_by": "Dynamic streams targeting a program entity owned by the same client"
+    },
+    {
+      "doc": "",
+      "fields": [
+        {
+          "default": null,
+          "doc": "",
+          "name": "position",
+          "rust_type": ""
+        },
+        {
+          "default": null,
+          "doc": "",
+          "name": "color",
+          "rust_type": ""
+        },
+        {
+          "default": null,
+          "doc": "",
+          "name": "normal",
+          "rust_type": ""
+        },
+        {
+          "default": null,
+          "doc": "",
+          "name": "uv",
+          "rust_type": ""
+        },
+        {
+          "default": null,
+          "doc": "",
+          "name": "next_uv_blend",
+          "rust_type": ""
+        }
+      ],
+      "name": "VfxBillboardChannel",
+      "used_by": "One float4 input per vertex stream, in package order"
     },
     {
       "doc": "Bounded curve segment interpolation; Smooth is cubic smoothstep.",
@@ -31511,7 +31714,7 @@
       "used_by": "UiEvent.widget client/local identity"
     }
   ],
-  "fingerprint": "a1e992376e7f34ef",
+  "fingerprint": "baaddcafd570b9d0",
   "generated_by": "crysirror-engine api_doc (tests/api_docs.rs)",
   "globals": [
     {

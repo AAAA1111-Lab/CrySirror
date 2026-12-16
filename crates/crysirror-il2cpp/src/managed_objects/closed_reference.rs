@@ -96,7 +96,7 @@ fn generic_member(
 // An SZARRAY field occupies one traced reference even when its elements are
 // structs. Validate the element in the *declaring* class's context. Allocating
 // the containing object does not allocate an array or lay out its elements.
-fn check_array_field(
+pub(super) fn check_array_field(
     types: &RegisteredTypes,
     index: u32,
     parameter: u32,
@@ -176,8 +176,14 @@ pub(super) fn instance_shape(
     arguments: &[u32],
     has_initializer: bool,
 ) -> Result<Shape> {
+    if let Some(layout)=super::dictionary_v29::litmotion_layout(types,owner,arguments,has_initializer)?{
+        return Ok(layout)
+    }
+    let delegate_v29 = super::action_v29::is_original_exception_action_allocation(types, owner, arguments)?;
+    let v29_display = super::list::is_original_v29_display_list(types, owner, arguments)?;
     ensure!(
-        types.metadata.version() == 27 && types.arch == code::Architecture::Amd64,
+        (types.metadata.version() == 27 || delegate_v29 || v29_display)
+            && types.arch == code::Architecture::Amd64,
         "unsupported inflated layout ABI"
     );
     let (_,multicast)=types.metadata.by_value_type_index("mscorlib","System","MulticastDelegate")?;
@@ -231,7 +237,7 @@ pub(super) fn instance_shape(
     let mut fields = base.fields;
     let mut tokens = HashSet::new();
     for (n, field) in entries.enumerate() {
-        let (_, idx, token) = types.metadata.layout_field(field)?;
+        let (name, idx, token) = types.metadata.layout_field(field)?;
         ensure!(tokens.insert(token), "duplicate inflated field token");
         let r = row(types, idx)?;
         let attrs = u16::from_le_bytes(r[8..10].try_into()?);
@@ -243,9 +249,12 @@ pub(super) fn instance_shape(
             // Separate closed static storage is bound by the initializer.
             continue;
         }
+        let v29_inline_i32 = v29_display
+            && matches!(name, "_size" | "_version")
+            && r[8..12] == [0x01, 0x00, 0x08, 0x80];
         ensure!(
-            attrs & 0x10 == 0 && r[11] == 0 && types.field_offset(owner, n)? == 0,
-            "unsupported static or pre-sized inflated field"
+            attrs & 0x10 == 0 && (r[11] == 0 || v29_inline_i32) && types.field_offset(owner, n)? == 0,
+            "unsupported static or pre-sized inflated field {name}"
         );
         let (width, reference) = match r[10] {
             0x02 | 0x04 | 0x05 => (1, None),
@@ -394,6 +403,89 @@ pub(crate) fn empty_constructor(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    #[ignore = "requires SAMABAKE_ROOT; real LitMotion v29 first generic allocation"]
+    fn inspect_installed_v29_litmotion_closed_allocations() -> anyhow::Result<()> {
+        use super::*;
+        let root=std::path::PathBuf::from(std::env::var("SAMABAKE_ROOT")?);
+        let image=std::fs::read(root.join("GameAssembly.dll"))?;
+        let mut bytes=std::fs::read(root.join("SamabakeScramble_Data/il2cpp_data/Metadata/global-metadata.dat"))?;
+        let directory=crate::metadata::player_directory::read(&mut bytes,&image)?.context("installed v29 directory")?;
+        let meta=directory.metadata(&bytes)?;
+        let types=RegisteredTypes::parse(&meta,&image)?;
+        let UsageIdentity::GenericClass{type_def,arguments}=RuntimeMetadata::describe(&types,0x4140be0)?
+            else {bail!("original LitMotion allocation is not a constructed class")};
+        let (assembly,ns,class,fields)=meta.layout_owner(type_def)?;
+        eprintln!("first original LitMotion class: {assembly}!{ns}::{class} def={type_def}; args={arguments:?} open-size={:?}, flags={:?}, parent={}",types.layout_sizes(type_def)?,meta.object_flags(type_def)?,meta.parent_type(type_def)?);
+        for argument in &arguments {
+            let arg=row(&types,*argument)?;
+            let arg_def=types.class_definition(*argument)?;
+            let (a,n,c,_)=meta.layout_owner(arg_def)?;
+            eprintln!("argument {argument}: {a}!{n}::{c}, {arg:02x?}; shape={:?}",types.class_identity(*argument));
+        }
+        for (i,field) in fields.enumerate() {
+            let (name,index,token)=meta.layout_field(field)?;
+            let r=row(&types,index)?;
+            eprintln!("field {i} / {token:#x} {name} type={index} raw={r:02x?} open-offset={:?}",types.field_offset(type_def,i));
+        }
+        for slot in [0x4140bd8,0x4140be8,0x4140c08] {
+            let u=RuntimeMetadata::describe(&types,slot)?;
+            eprintln!("next native slot {slot:#x}: {u:?}");
+            if let UsageIdentity::Method{method_def,..}=u {
+                let m=types.method_definition(method_def)?;
+                eprintln!("{}!{}::{}::{}, token {:#x}, flags {:#x}",m.image,m.namespace,m.class,m.name,m.token,m.flags);
+            }
+        }
+        let module=crate::code::module_table(&types.pe,types.arch,assembly)?;
+        let table=crate::array_empty::ContextTable::for_image(&types,module,assembly)?;
+        let native=crate::burst_delegate::generic_table(&meta,&types,module)?;
+        let native_ctor=crate::array_empty::shared_reference_class_method(&types,native,41100,&arguments)?;
+        assert_eq!(native_ctor,0x164b390);
+        let tok=meta.runtime_class_token(type_def)?;
+        eprintln!("original Dictionary TypeDef token {tok:#x}");
+        for i in 0..3{
+            let (kind,operand)=table.v29_entry(&types,tok,i)?;
+            eprintln!("original Dictionary RGCTX {i}: kind {kind} operand {operand}");
+            let (count,base)=types.registration_pair(4)?;
+            ensure!(kind==3 && u64::from(operand)<count,"invalid original dictionary MethodSpec index");
+            let rows=data(&types.pe,types.arch,base,usize::try_from(count)?.checked_mul(12).context("MethodSpec range")?)?;
+            let spec=rows.get(12*operand as usize..12*(1+operand as usize)).context("Dictionary MethodSpec row")?;
+            let method_def=u32::from_le_bytes(spec[..4].try_into()?);
+            let m=types.method_definition(method_def)?;
+            eprintln!("{}!{}::{}::{}, MethodDef {method_def}, token {:#x}",m.image,m.namespace,m.class,m.name,m.token);
+            if i==2{
+                let key=u32::try_from(meta.generic_parameter_range(type_def,false)?.start)?;
+                let verified=crate::array_empty::context_method(&types,(kind,operand),(0x13,key),false)?;
+                assert_eq!((verified.class,verified.name),("EqualityComparer`1","get_Default"));
+                let equality=crate::array_empty::shared_reference_method(&types,native,method_def,arguments[0])?;
+                eprintln!("original Dictionary key comparer native getter RVA {equality:#x}; owner TypeDef token {:#x}",
+                    meta.runtime_class_token(verified.owner)?);
+            }
+        }
+        let shape=super::super::dictionary_v29::litmotion_layout(&types,type_def,&arguments,false)?
+            .context("verified LitMotion dictionary shape")?;
+        assert!(super::super::dictionary_v29::litmotion_constructor(&types,0x4140be0,0x4140bd8)?.is_some());
+        assert_eq!((shape.payload,shape.references),(64,6));
+        let mut vm=ImageRuntime::new(Default::default());
+        let mut objects=ManagedObjects::default();
+        let identity=UsageIdentity::GenericClass{type_def,arguments};
+        let allocate=objects.allocator_for(&mut vm,&types,identity.clone(),None)?;
+        let id=vm.invoke(allocate.clone(),&[])?.context("installed v29 Dictionary allocation")?.as_i32()?;
+        let second=vm.invoke(allocate,&[])?.context("second original Dictionary allocation")?.as_i32()?;
+        let ctor=objects.bind_v29_litmotion_dictionary_constructor(&mut vm,&types,0x4140be0,0x4140bd8)?
+            .context("original v29 Dictionary default ctor")?;
+        assert!(vm.invoke(ctor.clone(),&[Value::I32(0)]).is_err());
+        for i in 0..31{
+            assert_eq!(vm.invoke(ctor.clone(),&[Value::I32(if i%2==0{id}else{second})])?,None);
+            vm.shared_runtime().lock()?.collect_garbage()?;
+        }
+        let store=lock(&objects.store)?;
+        let dict=store.instances.get(&id).context("missing allocated Dictionary")?;
+        assert!(dict.shape.assignable.contains(&identity) && dict.bytes.len()==64 && dict.bytes.iter().all(|&b|b==0));
+        assert_eq!((store.instances.len(),store.statics.len()),(3,1));
+        Ok(())
+    }
+
     use super::*;
     use std::{fs, path::PathBuf};
 

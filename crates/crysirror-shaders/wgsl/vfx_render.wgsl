@@ -96,7 +96,14 @@ fn vs_sprite(@builtin(vertex_index) vertex:u32,@builtin(instance_index) instance
     var tile=min(u32(clamp(p.position_age.w/life,0.,0.999999)*f32(frames)),frames-1u);
     if frame.animation.y>0.0 {tile=u32(max(p.position_age.w,0.)*frame.animation.y)%frames;}
     let columns=max(frame.mode.z,1u);let rows=max(frame.mode.w,1u);
-    let uv=(vec2<f32>(corner.x*0.5+0.5,0.5-corner.y*0.5)+vec2<f32>(f32(tile%columns),f32(tile/columns)))/vec2<f32>(f32(columns),f32(rows));
+    var cell_uv=vec2<f32>(corner.x*0.5+0.5,0.5-corner.y*0.5);
+    if frame.animation.y<0. {
+        tile=u32(p.size.z);
+        let flip=u32(p.size.w);
+        if (flip&1u)!=0u {cell_uv.x=1.-cell_uv.x;}
+        if (flip&2u)!=0u {cell_uv.y=1.-cell_uv.y;}
+    }
+    let uv=(cell_uv+vec2<f32>(f32(tile%columns),f32(tile/columns)))/vec2<f32>(f32(columns),f32(rows));
     var o=output_at(world,uv,p.color);
     if frame.density.z>1.5 { o.tangent=right*cs+up*sn;o.bitangent=up*cs-right*sn; }
     if frame.density.w>0.5 {
@@ -260,6 +267,11 @@ fn rgba(i:Out)->vec4<f32> {
 // Fog opacity at the fragment (0 without fog).
 fn fog_amount(i:Out)->f32 {
     if frame.fog_params.x<=0.0 {return 0.0;}
+    if frame.screen.w>3.5 {
+        let d=max(-(frame.view*vec4<f32>(i.world,1.)).z-frame.fog_params.w,0.);
+        let fade=d/max(frame.fog_params.y-frame.fog_params.w,1e-5);
+        return frame.fog_color.w*select(min(fade,1.),1.-exp(-frame.fog_params.x*d),frame.screen.w>4.5);
+    }
     if frame.screen.w>1.5 && frame.screen.w<2.5 {
         return frame.fog_color.w*smoothstep(frame.fog_params.w,frame.fog_params.y,length(i.world-frame.camera.xyz));
     }

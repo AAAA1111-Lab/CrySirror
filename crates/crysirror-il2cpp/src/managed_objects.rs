@@ -17,9 +17,14 @@ use std::{
     sync::{Arc, LazyLock, Mutex},
 };
 
+pub(crate) mod action_v29;
+mod runner_lists_v29;
+pub(crate) mod playerloop_v29;
+pub(crate) mod enum_v29;
 mod array_pool;
 mod closed_reference;
 mod delegate;
+mod dictionary_v29;
 mod hash_set;
 mod inline_values;
 mod lazy;
@@ -28,6 +33,8 @@ mod list;
 mod regex;
 pub(crate) mod reflection;
 mod stack;
+pub(crate) mod sync_context_v29;
+mod unitask_v29;
 mod type_key_table;
 pub(crate) use closed_reference::empty_constructor;
 
@@ -252,14 +259,18 @@ struct Store {
     registration: Option<Arc<()>>,
     heap_id: Option<u64>,
     instances: HashMap<i32, Instance>,
+    actions: HashMap<i32, action_v29::Binding>,
     vectors: HashMap<i32, Vector>,
     literals: HashMap<i32, literals::Literal>,
     pools: HashMap<i32, array_pool::Pool>,
     reflection_types:HashMap<u32,i32>,
+    reflection_methods:HashMap<(u32,i32),i32>,
     literal_indices: HashMap<u32, i32>,
     empty_vectors: HashMap<u32, i32>,
     tickets: HashMap<clr::ObjectRef, i32>,
     statics: HashMap<(u32, u32, Option<u32>), RootedObject>,
+    loop_update_methods: HashMap<i32, (u32, i32)>,
+    runner_lists: HashMap<(u32, u32), runner_lists_v29::InlineList>,
     pending: usize,
     bytes: usize,
 }
@@ -564,7 +575,7 @@ struct Vector {
     length: usize,
     array_bases: Arc<HashSet<UsageIdentity>>,
     element_types: Arc<HashSet<UsageIdentity>>,
-    target: Arc<FieldTarget>,
+    target: Option<Arc<FieldTarget>>,
 }
 
 pub(crate) fn ref_identity(types: &RegisteredTypes, index: u32) -> Result<UsageIdentity> {
@@ -717,6 +728,7 @@ impl FieldTarget {
             }
         } else if let Some(v) = st.vectors.get(&id) {
             if v.array_bases.contains(&self.nominal)
+                || v.element.is_some_and(|element| self.nominal == UsageIdentity::VectorClass { element })
                 || self
                     .array_element
                     .as_ref()
@@ -825,7 +837,7 @@ fn allocate_vector(
             length,
             array_bases: array_bases.clone(),
             element_types: element_types.clone(),
-            target: target.clone(),
+            target: Some(target.clone()),
         },
     );
     st.bytes += charge;
@@ -874,6 +886,8 @@ fn vector_access(
     if op == VectorOp::Length {
         return Ok(Some(Value::I32(v.length as i32)));
     }
+    let target = v.target.as_ref().ok_or_else(|| clr::Error::Unsupported(
+        "scalar vector needs typed element operations".into()))?;
     let value = if op == VectorOp::Store {
         let id = args[2].as_i32()?;
         if id != 0
@@ -884,8 +898,7 @@ fn vector_access(
         {
             return Err(clr::Error::Host("foreign vector element handle".into()));
         }
-        v.target
-            .checked(&st, id)
+        target.checked(&st, id)
             .map_err(|_| vector_error("ArrayTypeMismatchException", "incompatible array element"))?
     } else {
         None

@@ -1508,7 +1508,11 @@ fn fs_main(i: VertexOut, @builtin(front_facing) front: bool) -> @location(0) vec
         let gloss = select(1.0 - smoothstep(frame.ssr.y * 0.5, frame.ssr.y, roughness), 1.0, frame.ssr.z > 0.5);
         prefiltered = mix(prefiltered, s.rgb, clamp(s.a * gloss * frame.ssr.x, 0.0, 1.0));
     }
-    let lut = textureSampleLevel(brdf_lut, env_sampler, vec2<f32>(nv, roughness), 0.0).rg;
+    // Longitude repeats, but N.V is a bounded axis. Keep the footprint on the
+    // LUT at normal and grazing incidence without moving interior samples.
+    let brdf_edge = 0.5 / f32(textureDimensions(brdf_lut).x);
+    let brdf_u = clamp(nv, brdf_edge, 1.0 - brdf_edge);
+    let lut = textureSampleLevel(brdf_lut, env_sampler, vec2<f32>(brdf_u, roughness), 0.0).rg;
     var specular_ibl = prefiltered * (fr * lut.x + lut.y * spec_weight);
     if material.surface.y == 15.0 {
         // Original eye cubemap: +X,-X,+Y,-Y,+Z,-Z. Address the authored
@@ -1626,11 +1630,13 @@ fn fs_main(i: VertexOut, @builtin(front_facing) front: bool) -> @location(0) vec
     if material.surface.y == 6.0 {
         let st = material.effect_params[0];
         let half_texel = vec2<f32>(0.5) / vec2<f32>(textureDimensions(t_occlusion));
-        let atlas_uv = clamp(i.uv * st.xy + st.zw, half_texel, vec2<f32>(1.0) - half_texel);
+        let atlas_source = select(i.uv, i.aux.xy, material.effect_params[1].x > 0.5);
+        let atlas_uv = clamp(atlas_source * st.xy + st.zw, half_texel, vec2<f32>(1.0) - half_texel);
         let radiance = textureSample(t_occlusion, s_material, atlas_uv).rgb;
         let direction = textureSample(t_mr, s_material, atlas_uv);
         let half_lambert = dot(n, direction.rgb - vec3<f32>(0.5)) + 0.5;
-        diffuse_irr = PI * radiance * half_lambert / max(direction.a, 0.0001);
+        let weight = select(half_lambert / max(direction.a, 0.0001), 1.0, material.effect_params[1].y > 0.5);
+        diffuse_irr = PI * radiance * weight;
     }
     // Baked vertex irradiance (effect 8) from the `_AUX` stream.
     if material.surface.y == 8.0 {

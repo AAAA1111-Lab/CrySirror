@@ -32,7 +32,7 @@ fn state() -> R<std::sync::MutexGuard<'static, State>> {
     STATE.get_or_init(Default::default).lock().map_err(|_| host("shader state lock"))
 }
 
-fn tag_id(name: &str) -> R<i32> {
+pub(crate) fn tag_id(name: &str) -> R<i32> {
     let mut s = state()?;
     if s.tags.is_empty() {
         s.tags.push(String::new());
@@ -47,12 +47,30 @@ fn tag_id(name: &str) -> R<i32> {
     Ok(id)
 }
 
+pub(crate) fn render_type_tag(id: i32) -> R<String> {
+    if id == 0 { return Ok(String::new()); }
+    state()?.tags.get(id as usize).cloned().ok_or_else(|| host("invalid shader render-type tag"))
+}
+
 /// The parsed form of a Shader object (cached per object).
-pub(super) fn info(e: &Engine, shader: i32) -> R<Arc<ShaderInfo>> {
+pub(crate) fn info(e: &Engine, shader: i32) -> R<Arc<ShaderInfo>> {
     if let Some(i) = e.gfx()?.parsed_shaders.get(&shader) {
         return Ok(i.clone());
     }
-    let parsed = props::with_fields(e, shader, |f, _| ShaderInfo::decode(f))?.map_err(anyhow_err)?;
+    let (parsed, original) = {
+        let w = e.world()?;
+        let Kind::Asset(asset) = &w.obj(shader)?.kind else { return Err(host("not a shader asset")); };
+        let parsed = asset.fields.as_ref().filter(|f| f.fields("m_ParsedForm").is_some()).map(ShaderInfo::decode);
+        (parsed, asset.source)
+    };
+    let parsed = match (parsed, original) {
+        (Some(info), _) => info.map_err(anyhow_err)?,
+        (None, Some(source)) => {
+            let fields = e.files()?.decode(source).map_err(anyhow_err)?;
+            ShaderInfo::decode(&fields).map_err(anyhow_err)?
+        }
+        _ => return Err(host("Shader.m_ParsedForm")),
+    };
     let parsed = Arc::new(parsed);
     e.gfx()?.parsed_shaders.insert(shader, parsed.clone());
     Ok(parsed)
@@ -254,7 +272,10 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
     });
     on(vm, e, SH, &["GetGlobalMatrixImpl_Injected", "INTERNAL_CALL_GetGlobalMatrixImpl"], 2, true, |e, vm, a| {
         let name = global_name(e, &a[0])?;
-        let m = e.gfx()?.global_matrices.get(&name).copied().unwrap_or(Mat4::IDENTITY);
+        let default = if e.unity_version == "2017.4.24f1" && matches!(name.as_str(),
+            "unity_MatrixInvV" | "unity_CameraProjection" | "unity_CameraInvProjection"
+            | "unity_WorldToCamera" | "unity_CameraToWorld") { Mat4::ZERO } else { Mat4::IDENTITY };
+        let m = e.gfx()?.global_matrices.get(&name).copied().unwrap_or(default);
         e.layouts.put_mat4(vm, &a[1], m)?;
         Ok(None)
     });
@@ -281,7 +302,7 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
             let name = global_name(e, &a[0])?;
             let count = a[2].as_i32()?.max(0) as usize;
             let items = if a[1].is_null() { Vec::new() } else { vm.array_values(&a[1])? };
-            let mut flat = Vec::with_capacity(count * width);
+            let mut flat = Vec::with_capacity(count.min(items.len()) * width);
             for v in items.iter().take(count) {
                 if width == 1 { flat.push(f32_arg(v)?) } else { flat.extend(e.layouts.read(vm, element, v)?) }
             }
@@ -290,7 +311,7 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
             if let Some(old) = g.global_arrays.get(&name)
                 && !old.is_empty()
             {
-                flat.resize(old.len(), 0.0);
+                super::fix_array_length(&mut flat,old);
             }
             g.global_arrays.insert(name, flat);
             Ok(None)

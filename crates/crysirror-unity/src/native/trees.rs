@@ -69,6 +69,7 @@ pub(crate) fn build(
         cancel()?;
         let Ok(file) = open(&name) else { continue };
         if !builtin {
+            registry.record_player_script_hashes(&file);
             registry.add(&file);
         }
         for info in &file.objects {

@@ -71,6 +71,31 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     }
 }
 
+/// Schedule every enabled realtime probe refreshed each frame (mode and
+/// refresh mode both 1, KKS 5CA590). Reports whether any was scheduled.
+pub(crate) fn update_realtime(e: &Engine) -> crate::native::R<bool> {
+    let due = {
+        let w = e.world()?;
+        w.component_ids(215)
+            .iter()
+            .copied()
+            .filter(|&id| {
+                let Ok(obj) = w.obj(id) else { return false };
+                let Kind::Component(c) = &obj.kind else { return false };
+                c.enabled
+                    && w.active_in_hierarchy(c.go)
+                    && c.fields.int("m_Mode") == Some(1)
+                    && c.fields.int("m_RefreshMode") == Some(1)
+            })
+            .collect::<Vec<_>>()
+    };
+    let mut probes = e.probes.lock().map_err(|_| host("reflection probe lock"))?;
+    for &id in &due {
+        probes.schedule(id)?;
+    }
+    Ok(!due.is_empty())
+}
+
 pub(crate) fn present(
     e: &Engine,
     host: &mut dyn HostServices,

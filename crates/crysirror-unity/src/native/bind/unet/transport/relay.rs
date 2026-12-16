@@ -182,7 +182,11 @@ impl Switch {
                 if !(4..=128).contains(&n) {
                     return status(vm, &a[4], Err(USAGE));
                 }
-                let bytes = vm.read_native(a[1].as_native_int()? as usize, n as usize)?;
+                // 2018.2 passes a native buffer, 2019.4 a managed byte[].
+                let bytes = match &a[1] {
+                    Value::Object(_) => super::super::read(vm, &a[1], n)?,
+                    other => vm.read_native(other.as_native_int()? as usize, n as usize)?,
+                };
                 status(
                     vm,
                     &a[4],

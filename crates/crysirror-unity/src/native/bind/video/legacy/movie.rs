@@ -57,7 +57,7 @@ fn publish(g: &mut crate::native::gfx::Gfx, id: i32) {
         return;
     }
     let frame = &t.frame;
-    let (width, height, rgba) = (frame.width, frame.height, Arc::new(frame.rgba.clone()));
+    let (width, height, rgba) = (frame.width, frame.height, Arc::from(frame.rgba.as_slice()));
     t.dirty = false;
     g.texture_updated(id);
     let revision = g.revision();

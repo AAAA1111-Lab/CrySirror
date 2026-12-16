@@ -30,6 +30,30 @@ pub(crate) fn field_map(vm: &mut Runtime, ty: &TypeHandle) -> R<HashMap<String, 
     Ok(map)
 }
 
+/// An inline serializable object may be constructed with an owner that
+/// Unity never writes to the stream (e.g. a plain interface field). Restore
+/// the constructor's instance in place only when its backlink proves it
+/// belongs to this target. Do not mutate shared defaults or engine objects.
+pub(super) fn owned_inline(
+    engine: &Engine, vm: &Runtime, parent: ObjectRef, field: &FieldHandle, ty: &TypeHandle,
+) -> R<Option<ObjectRef>> {
+    if ty.is_builtin() || ty.token >> 24 != 2 {
+        return Ok(None);
+    }
+    let ObjectData::Instance { fields, .. } = vm.heap.get(parent)? else { return Ok(None) };
+    let Some(Value::Object(child)) = fields.get(field) else { return Ok(None) };
+    let ObjectData::Instance { ty: actual, fields, .. } = vm.heap.get(*child)? else { return Ok(None) };
+    if *child == parent || actual != ty
+        || !fields.values().any(|v| matches!(v, Value::Object(o) if *o == parent))
+        || vm.assembly(ty.assembly)?.type_def(ty.token)?.flags & 0x2000 == 0
+        || vm.assembly(field.assembly)?.has_custom_attribute(field.token, "UnityEngine.SerializeReference")?
+        || engine.world()?.by_wrapper.contains_key(child)
+    {
+        return Ok(None);
+    }
+    Ok(Some(*child))
+}
+
 /// Restore `fields` onto instance `obj` of `ty`. Names with no managed
 /// field (engine header fields, removed members) are ignored, as Unity does.
 pub(crate) fn restore(
@@ -48,6 +72,13 @@ pub(crate) fn restore(
     for (name, value) in &fields.0 {
         let Some(field) = map.get(name) else { continue };
         let target = vm.field_type(field)?;
+        if let managed::Value::Struct(data) = value
+            && let Some(child) = owned_inline(engine, vm, obj, field, &target)?
+        {
+            restore(engine, vm, child, &target, data, cx, depth + 1)?;
+            after_deserialize(engine, vm, child, &target)?;
+            continue;
+        }
         let v = convert(engine, vm, &target, value, cx, depth + 1)
             .map_err(|e| host(format!("field {}.{name}: {e}", vm.type_name(ty).unwrap_or_default())))?;
         if let Some(v) = v {
@@ -114,14 +145,44 @@ fn floats(v: &managed::Value) -> Option<Vec<f32>> {
     }
 }
 
-fn items(v: &managed::Value) -> R<Vec<managed::Value>> {
-    Ok(match v {
-        managed::Value::Array(a) => a.clone(),
-        managed::Value::Bytes(b) => b.iter().map(|&x| managed::Value::Int(i64::from(x))).collect(),
-        managed::Value::Floats(f) => f.iter().map(|&x| managed::Value::Float(f64::from(x))).collect(),
-        managed::Value::Struct(s) if s.0.len() == 1 => return items(&s.0[0].1),
-        other => return Err(host(format!("expected an array, got {other:?}"))),
-    })
+// Borrow the serialized tree. Expanding every byte to a managed::Value
+// before conversion used to duplicate the largest fields of a prefab.
+fn payload(mut v: &managed::Value) -> &managed::Value {
+    while let managed::Value::Struct(s) = v {
+        if s.0.len() != 1 { break }
+        v = &s.0[0].1;
+    }
+    v
+}
+
+fn convert_items(
+    engine: &Engine, vm: &mut Runtime, element: &TypeHandle,
+    v: &managed::Value, cx: Context, depth: usize,
+) -> R<Vec<Value>> {
+    let v = payload(v);
+    let len = match v {
+        managed::Value::Array(a) => a.len(),
+        managed::Value::Bytes(b) => b.len(),
+        managed::Value::Floats(f) => f.len(),
+        _ => return Err(host("expected a serialized array")),
+    };
+    let mut out = Vec::new();
+    out.try_reserve_exact(len).map_err(|_| host("serialized array allocation"))?;
+    let mut push = |item: &managed::Value| -> R<()> {
+        let value = match convert(engine, vm, element, item, cx, depth + 1)? {
+            Some(value) => value,
+            None => vm.default_value(element)?,
+        };
+        out.push(value);
+        Ok(())
+    };
+    match v {
+        managed::Value::Array(a) => for x in a { push(x)?; },
+        managed::Value::Bytes(b) => for &x in b { push(&managed::Value::Int(i64::from(x)))?; },
+        managed::Value::Floats(f) => for &x in f { push(&managed::Value::Float(f64::from(x)))?; },
+        _ => unreachable!(),
+    }
+    Ok(out)
 }
 
 /// Convert one serialized value to the managed field type `ty`. `None`
@@ -164,24 +225,20 @@ fn convert_inner(
             },
             "System.Collections.Generic.List" => {
                 let element = ty.generic_args.first().cloned().ok_or_else(|| host("List without T"))?;
-                let mut values = Vec::new();
-                for item in items(v)? {
-                    values.push(
-                        convert(engine, vm, &element, &item, cx, depth + 1)?
-                            .unwrap_or(vm.default_value(&element)?),
-                    );
-                }
+                let values = convert_items(engine, vm, &element, v, cx, depth)?;
                 Value::Object(vm.new_list(ty, values)?)
             }
             _ => {
                 if let Some(element) = vm.array_element_type(ty) {
-                    let mut values = Vec::new();
-                    for item in items(v)? {
-                        values.push(
-                            convert(engine, vm, &element, &item, cx, depth + 1)?
-                                .unwrap_or(vm.default_value(&element)?),
-                        );
+                    if let managed::Value::Bytes(bytes) = payload(v)
+                        && element == vm.builtin("System.Byte")
+                    {
+                        let mut data = Vec::new();
+                        data.try_reserve_exact(bytes.len()).map_err(|_| host("serialized byte array allocation"))?;
+                        data.extend_from_slice(bytes);
+                        return Ok(Some(Value::Object(vm.new_byte_array(data)?)));
                     }
+                    let values = convert_items(engine, vm, &element, v, cx, depth)?;
                     Value::Object(vm.new_array(element, values)?)
                 } else {
                     return Ok(None);

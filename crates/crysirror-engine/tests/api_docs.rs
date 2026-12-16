@@ -63,6 +63,11 @@ const VFX_ALIASES: &[(&str, &str)] = &[
     ("MotionTrack", "VfxMotionTrack"),
     ("MotionRange", "VfxMotionRange"),
     ("MotionField", "VfxMotionField"),
+    ("EmitterMotion", "VfxEmitterMotion"),
+    ("AnimatedSprite", "VfxAnimatedSprite"),
+    ("SpriteSheet", "VfxSpriteSheet"),
+    ("BillboardProgram", "VfxBillboardProgram"),
+    ("BillboardChannel", "VfxBillboardChannel"),
     ("SimulationTarget", "VfxSimulationTarget"),
     ("SimulationSpace", "VfxSimulationSpace"),
     ("OverflowPolicy", "VfxOverflowPolicy"),
@@ -130,7 +135,7 @@ fn vfx_type_aliases(ty: &str) -> String {
 
 fn vfx_doc_items() -> Vec<api_doc::RustItem> {
     let mut result = Vec::new();
-    for file in ["schema", "simulation", "screen", "falling_atlas", "drifting_atlas", "motion_curve"] {
+    for file in ["schema", "simulation", "screen", "falling_atlas", "drifting_atlas", "motion_curve", "billboard"] {
         let source = read(&format!("crates/crysirror-vfx/src/{file}.rs"));
         // Preserve serde's multiline tag/rename metadata for the deliberately
         // small generic parser, which normally sees single-line attributes.
@@ -192,6 +197,7 @@ fn vfx_doc_items() -> Vec<api_doc::RustItem> {
                     &member
                         .ty
                         .replace("crate::Motion", "Motion")
+                        .replace("crate::EmitterMotion", "EmitterMotion")
                         .replace("crate::SimulationSpace", "SimulationSpace")
                         .replace("std::sync::Arc<", "Arc<")
                         .replace("crate::screen::", "")
@@ -1297,6 +1303,11 @@ pub(crate) fn generate() -> api_doc::ApiDocs {
         d("VfxMotionTrack", "Constant or keyed axis", sample::<vfx::MotionTrack>(json!(1.5))),
         d("VfxMotionRange", "Per-particle sample between two optional endpoints", sample::<vfx::MotionRange>(json!({"first":-1,"second":1}))),
         d("VfxMotionField", "Velocity or acceleration axes in their simulation space", None),
+        d("VfxEmitterMotion", "CPU distance emission and world velocity inheritance", None),
+        d("VfxAnimatedSprite", "CPU sprite triplanar_coverage alternative for lifetime animation and program streams", None),
+        d("VfxSpriteSheet", "Normalized particle-age grid selection and per-particle flips", None),
+        d("VfxBillboardProgram", "Dynamic streams targeting a program entity owned by the same client", None),
+        d("VfxBillboardChannel", "One float4 input per vertex stream, in package order", None),
         d("VfxInterpolation", "Lifetime-curve interpolation", None),
         d(
             "VfxScalarKey",

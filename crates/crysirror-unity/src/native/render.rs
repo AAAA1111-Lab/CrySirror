@@ -39,6 +39,38 @@ pub(crate) fn draw_report() -> Option<&'static std::path::Path> {
 }
 
 /// A sorting group: drawn in `key` order.
+/// GL immediate-mode (and UIR) triangles of the frame as overlay parts:
+/// their model-view-projection maps to the GL viewport (the screen when
+/// unset), drawn below the screen-space canvases. Line modes are not drawn.
+fn gl_parts(e: &Engine, screen: Vec2) -> R<Vec<DrawPart>> {
+    let g = e.gfx()?;
+    let viewport = if g.gl.viewport[2] > 0. && g.gl.viewport[3] > 0. { g.gl.viewport } else { [0., 0., screen.x, screen.y] };
+    let mut parts = Vec::new();
+    for (mode, mvp, verts, texture) in &g.gl.primitives {
+        let corner = |(p, color, uv): &(glam::Vec3, glam::Vec4, glam::Vec3)| {
+            let c = *mvp * p.extend(1.0);
+            let w = if c.w.abs() < 1e-12 { 1e-12 } else { c.w };
+            let ndc = c.truncate() / w;
+            Corner { p: Vec2::new(viewport[0] + (ndc.x + 1.) * 0.5 * viewport[2], viewport[1] + (ndc.y + 1.) * 0.5 * viewport[3]), uv: uv.truncate(), color: *color }
+        };
+        let tris: Vec<[usize; 3]> = match mode {
+            4 => (0..verts.len() / 3).map(|i| [3 * i, 3 * i + 1, 3 * i + 2]).collect(),
+            5 => (2..verts.len()).map(|i| if i % 2 == 0 { [i - 2, i - 1, i] } else { [i - 1, i - 2, i] }).collect(),
+            7 => (0..verts.len() / 4).flat_map(|q| [[4 * q, 4 * q + 1, 4 * q + 2], [4 * q, 4 * q + 2, 4 * q + 3]]).collect(),
+            _ => continue,
+        };
+        let mut part = Part { program: None, depth_test: false, depth_write: false, vertices: Vec::new(), indices: Vec::new(), texture: None, blend: None, add: [0.0; 3], linear: true };
+        let mut geom = canvas_geometry::Geometry::new(&mut part, screen.y);
+        for t in tris {
+            geom.triangle(t.map(|i| corner(&verts[i])), None);
+        }
+        if !part.indices.is_empty() {
+            parts.push(DrawPart { texture: *texture, part, label: draw_report().is_some().then(|| format!("GL mode {mode}")) });
+        }
+    }
+    Ok(parts)
+}
+
 pub(crate) struct Group {
     pub key: (i32, i32, i32, usize),
     pub parts: Vec<DrawPart>,
@@ -137,6 +169,13 @@ impl Walk<'_> {
             clip = Some(intersect(clip, a));
         }
         let tint = mat.as_ref().and_then(|m| m.colors.get("_Color").copied()).unwrap_or(Vec4::ONE);
+        let additive = mat.as_ref().and_then(|m| m.shader)
+            .and_then(|id| material::shader_name(self.e, id).ok())
+            .is_some_and(|name| name == "UI/Particles/Additive");
+        let tint = if additive {
+            mat.as_ref().and_then(|m| m.colors.get("_TintColor")).copied()
+                .unwrap_or(Vec4::splat(0.5)) * 2.
+        } else { tint };
         let base = Vec4::from_array(state.color) * Vec4::new(1.0, 1.0, 1.0, state.alpha * alpha) * tint;
         let texture = state.texture.or_else(|| mat.as_ref().and_then(|m| m.textures.get("_MainTex").and_then(|t| t.texture)));
         // World positions are pixels with a bottom-left origin.
@@ -160,6 +199,9 @@ impl Walk<'_> {
             return Ok(region);
         }
         let mut part = Part { program: None, depth_test: false, depth_write: false, vertices: Vec::new(), indices: Vec::new(), texture: None, blend: None, add: [0.0; 3], linear: true };
+        if additive {
+            part.blend = Some(crysirror_scene::layer::Blend::Add);
+        }
         let mut geometry = canvas_geometry::Geometry::new(&mut part, self.screen.y);
         for sub in &mesh.submeshes {
             for tri in sub.indices.chunks_exact(3) {
@@ -172,6 +214,26 @@ impl Walk<'_> {
             }
         }
         if !part.indices.is_empty() {
+            if texture.is_some() && let Some(m) = mat.as_deref() {
+                // TMP bitmap fonts also use _MainTex. Only a distance-field
+                // material supplies the gradient scale and face parameters.
+                let sdf = float("_GradientScale").is_some_and(|v| v > 0.)
+                    && (float("_FaceDilate").is_some() || m.colors.contains_key("_FaceColor")
+                        || m.shader.and_then(|id| material::shader_name(self.e, id).ok())
+                            .is_some_and(|n| n.contains("Distance Field")));
+                if sdf {
+                    let ratio = float("_ScaleRatioA").unwrap_or(1.).max(0.);
+                    let weight = float("_WeightNormal").unwrap_or(0.) / 4.;
+                    let edge = 0.5 - 0.5 * (weight + float("_FaceDilate").unwrap_or(0.)) * ratio;
+                    crysirror_scene::projected_mesh::shade_distance_glyphs(
+                        &mut part, edge, 0.5 * float("_OutlineWidth").unwrap_or(0.).max(0.) * ratio,
+                        float("_OutlineSoftness").unwrap_or(0.).max(0.) * ratio,
+                        (1. + float("_Sharpness").unwrap_or(0.)).max(0.01),
+                        m.colors.get("_FaceColor").copied().unwrap_or(Vec4::ONE).to_array(),
+                        m.colors.get("_OutlineColor").copied().unwrap_or(Vec4::W).to_array(),
+                    );
+                }
+            }
             let label = draw_report().is_some().then(|| {
                 let w = self.e.world().ok()?;
                 let go = w.owner(renderer).ok()?;
@@ -270,6 +332,8 @@ pub(crate) fn frame(e: &Engine, vm: &mut Runtime) -> R<Frame> {
     let screen = super::bind::core::screen_size(e);
 
     super::bind::srp::run(e,vm)?;
+    // Runtime UIElements panels repaint after cameras (UIR draws).
+    super::bind::uir::repaint_overlays(e, vm)?;
     let mut clears = Vec::new();
     let mut skyboxes = Vec::new();
     for (order, cam) in camera::cameras(e)?.into_iter().enumerate() {
@@ -337,12 +401,16 @@ pub(crate) fn frame(e: &Engine, vm: &mut Runtime) -> R<Frame> {
     if !gui.is_empty() {
         groups.push(Group { key: (2, 0, 0, usize::MAX), parts: gui });
     }
+    let immediate = gl_parts(e, screen)?;
+    if !immediate.is_empty() {
+        groups.push(Group { key: (0, i32::MIN, i32::MIN, usize::MAX), parts: immediate });
+    }
     let splash = super::bind::splash::draw(e, vm, screen)?;
     if !splash.is_empty() { groups.push(Group { key: (3,0,0,usize::MAX), parts:splash }); }
     // Immediate submissions last one frame.
     {
+        // The mesh draw queue is consumed by the static world afterwards.
         let mut g = e.gfx()?;
-        g.draw_queue.clear();
         g.gl.primitives.clear();
     }
     Ok(Frame { size: screen, clears, groups, skyboxes })

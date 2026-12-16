@@ -492,3 +492,41 @@ public static class JobProbe {
     ensure!((r - 202.0).abs() < 1e-4, "{r}");
     Ok(())
 }
+
+/// Exercise the installed getter through the managed dispatch table. No
+/// serialized field exists for the result of the previous render pass.
+#[test]
+#[ignore = "requires UNITY_DATA and isolated UNITY_QA_STATE"]
+fn installed_renderer_visibility() -> Result<()> {
+    let data = PathBuf::from(std::env::var_os("UNITY_DATA").context("UNITY_DATA")?);
+    let scratch = PathBuf::from(std::env::var_os("UNITY_QA_STATE").context("UNITY_QA_STATE")?);
+    let mut vfs = crysirror_runtime::vfs::DiskVfs::new(data.parent().context("game root")?, &scratch)?;
+    let client = ClientId(1);
+    vfs.register(client, "unity", "renderer-visibility")?;
+    let config = Config { data_dir: data.file_name().and_then(|n| n.to_str()).context("data dir")?.into(), backend: Backend::Mono, canvas: None };
+    let live = Live::start(prepare(config, vfs.storage(client)?, Cancellation::default())?, 0)?;
+    let mut vm = live.domain.lock()?;
+    let e = &live.session.as_ref().context("Mono session")?.engine;
+    let go = e.managed_type(&vm, "UnityEngine.GameObject")?;
+    let holder = vm.new_object(&go)?;
+    let _root = vm.root(holder)?;
+    let ctor = vm.find_method(go.assembly, "UnityEngine.GameObject", ".ctor", 0)?;
+    vm.invoke(ctor, &[Value::Object(holder)])?;
+    let add = vm.find_method(go.assembly, "UnityEngine.GameObject", "AddComponent", 1)?;
+    let ty = e.managed_type(&vm, "UnityEngine.MeshRenderer")?;
+    let t = vm.type_object(&ty)?;
+    let obj = vm.invoke(add, &[Value::Object(holder), Value::Object(t)])?.context("renderer")?;
+    let id = e.world()?.id(&obj)?;
+    let renderer = e.managed_type(&vm, "UnityEngine.Renderer")?;
+    let getter = vm.find_method(renderer.assembly, "UnityEngine.Renderer", "get_isVisible", 0)?;
+    let mut read = || vm.invoke(getter.clone(), std::slice::from_ref(&obj));
+    assert_eq!(read()?, Some(Value::I32(0)));
+    e.gfx()?.visible_world.insert(id);
+    assert_eq!(read()?, Some(Value::I32(1)));
+    e.gfx()?.visible_world.clear();
+    e.gfx()?.visible_sprites.insert(id);
+    assert_eq!(read()?, Some(Value::I32(1)));
+    e.gfx()?.visible_sprites.clear();
+    assert_eq!(read()?, Some(Value::I32(0)));
+    Ok(())
+}

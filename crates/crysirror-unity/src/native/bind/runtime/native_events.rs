@@ -1,13 +1,17 @@
 // SPDX-License-Identifier: MPL-2.0
 //! 2018.2 InputModule. The managed callback takes (mode, count, data).
-//! Later modules pass a mutable NativeInputEventBuffer and must not use it.
+//! 2017.4 and 2019.4 have independent packet/callback ABIs.
 use super::*;
+mod legacy17;
+mod legacy19;
 const TY: &str = "UnityEngineInternal.Input.NativeInputSystem";
 const HEADER: usize = 20;
 const MAX_BYTES: usize = 4 * 1024 * 1024;
 
 #[derive(Default, Clone, Debug)]
 pub(super) struct Events {
+    legacy17: legacy17::Events,
+    legacy19: legacy19::Events,
     device: u16,
     global: Option<usize>,
     devices: std::collections::BTreeMap<i32, (String, bool)>,
@@ -64,6 +68,12 @@ impl Events {
 }
 
 pub(crate) fn controller(e: &Engine, vm: &mut Runtime, name: &str) -> R<()> {
+    if legacy17::enabled(e) {
+        return legacy17::controller(e, name);
+    }
+    if legacy19::enabled(e) {
+        return legacy19::controller(e, vm, name);
+    }
     let id = {
         let mut input = e.input()?;
         if !input.events.discover {
@@ -86,6 +96,12 @@ pub(crate) fn controller(e: &Engine, vm: &mut Runtime, name: &str) -> R<()> {
 }
 
 pub(crate) fn phase(e: &Engine, vm: &mut Runtime, mode: i32) -> R<()> {
+    if legacy17::enabled(e) {
+        return legacy17::phase(e, vm, mode);
+    }
+    if legacy19::enabled(e) {
+        return legacy19::phase(e, vm, mode);
+    }
     if !e.unity_version.starts_with("2018.2.") {
         return Ok(());
     }
@@ -103,6 +119,13 @@ pub(crate) fn phase(e: &Engine, vm: &mut Runtime, mode: i32) -> R<()> {
     let result = deliver(e, vm, mode);
     e.input()?.events.updating = false;
     result
+}
+
+pub(crate) fn legacy_end_phase(e: &Engine, vm: &mut Runtime, mode: i32) -> R<()> {
+    if legacy17::enabled(e) {
+        legacy17::phase(e, vm, mode)?;
+    }
+    Ok(())
 }
 
 fn deliver(e: &Engine, vm: &mut Runtime, mode: i32) -> R<()> {
@@ -189,6 +212,14 @@ fn deliver(e: &Engine, vm: &mut Runtime, mode: i32) -> R<()> {
 }
 
 pub(super) fn install(vm: &mut Runtime, e: &Shared) {
+    if legacy17::enabled(e) {
+        legacy17::install(vm, e);
+        return;
+    }
+    if legacy19::enabled(e) {
+        legacy19::install(vm, e);
+        return;
+    }
     if !e.unity_version.starts_with("2018.2.") {
         return;
     }

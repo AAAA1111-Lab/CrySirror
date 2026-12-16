@@ -21,7 +21,7 @@ pub(crate) struct Submission {
     pub cirrus_texture: Option<i32>,
 }
 
-fn camera_material(e: &Engine, vm: &mut Runtime, camera: i32) -> R<Option<i32>> {
+pub(crate) fn camera_material(e: &Engine, vm: &mut Runtime, camera: i32) -> R<Option<i32>> {
     let component = {
         let w = e.world()?;
         ui::component(&w, w.owner(camera)?, 45).filter(|&id| {

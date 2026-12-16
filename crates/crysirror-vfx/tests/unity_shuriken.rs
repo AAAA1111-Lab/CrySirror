@@ -224,3 +224,103 @@ fn lifetime_tint_random_modes_keep_the_same_choice_per_particle() {
         assert_ne!(colors[0],colors[1]);
     }
 }
+
+fn constant(x:f32)->MotionRange {
+    MotionRange{first:MotionTrack::Constant(x),second:None}
+}
+
+#[test]
+fn distance_uses_path_length_and_inherits_birth_velocity() {
+    let mut e=base();
+    e.spawn.rate=0.0.into();
+    e.motion=Some(Box::new(EmitterMotion{
+        per_unit:Some(constant(2.)),initial:Some(constant(0.5)),current:None
+    }));
+    let mut w=CpuWorld::default();
+    let mut s=input(e);
+    let mut step=|x,ms| {
+        s.transform=Mat4::from_translation(Vec3::X*x).to_cols_array_2d();
+        w.advance(&[s.clone()],ms).unwrap().emitters[0].particles.clone()
+    };
+    assert!(step(9.,100).is_empty());
+    assert!(step(9.25,100).is_empty());
+    let p=step(9.5,100);
+    assert_eq!(p.len(),1);
+    assert!((p[0].velocity[0]-1.25).abs()<1e-4);
+    let p=step(9.5,100);
+    assert!((p[0].velocity[0]-1.25).abs()<1e-4);
+    assert_eq!(step(10.,50).len(),1);
+    assert_eq!(step(9.5,50).len(),3);
+}
+
+#[test]
+fn current_velocity_stops_when_emitter_stops_and_local_ignores_inheritance() {
+    for (space,x) in [(SimulationSpace::World,0.5),(SimulationSpace::Local,0.)] {
+        let mut e=base();
+        e.space=space;
+        e.motion=Some(Box::new(EmitterMotion{current:Some(constant(0.5)),..Default::default()}));
+        let mut w=CpuWorld::default();
+        let mut s=input(e);
+        w.advance(&[s.clone()],100).unwrap();
+        s.transform=Mat4::from_translation(Vec3::X).to_cols_array_2d();
+        for _ in 0..2 {
+            let snap=w.advance(&[s.clone()],100).unwrap();
+            let p=&snap.emitters[0].particles[0];
+            assert!((p.position[0]-x).abs()<1e-5,"{p:?}");
+        }
+    }
+}
+
+#[test]
+fn sheet_uses_individual_age_start_frame_and_row() {
+    let mut sprite=AnimatedSprite{program:None,seed:47,sheet:Some(SpriteSheet{
+        phase:MotionRange{first:MotionTrack::Keys([0.,1.].map(|t|MotionKey{
+            time:t,value:t,incoming:Some(1.),outgoing:Some(1.),in_weight:1./3.,out_weight:1./3.
+        }).to_vec()),second:None},
+        start:constant(0.125),cycles:1.,row:None,flip:[1.,0.]
+    })};
+    let mut p=Particle{id:3,age:0.25,lifetime:1.,color:[1.;4],position:[0.;3],previous_position:[0.;3],velocity:[0.;3],rotation:0.,size:[1.;2],ribbon_id:0};
+    let a=sprite.cells(&p,4,2);
+    assert_eq!((a.first,a.next,a.flip),(3,4,[true,false]));
+    p.lifetime=2.;
+    assert_eq!(sprite.cells(&p,4,2).first,2);
+    sprite.sheet.as_mut().unwrap().row=Some(1);
+    assert_eq!(sprite.cells(&p,4,2).first,5);
+}
+
+#[test]
+fn live_grid_edits_preserve_existing_particles_and_emission_phase() {
+    let mut world = CpuWorld::default();
+    let mut input = input(base());
+    let initial = world.advance(&[input.clone()], 250).unwrap();
+    let old = &initial.emitters[0];
+    assert_eq!(old.particles.len(), 2);
+    for phase in [Some(0.25), Some(0.75), None] {
+        let RenderSpec::Sprite { texture, columns, frames, triplanar_coverage, .. } =
+            &mut input.spec.emitters[0].render else { unreachable!() };
+        *texture = Some("test.png".into());
+        *columns = 4;
+        *frames = 4;
+        *triplanar_coverage = phase.map(|value| SpriteCoverage::Animated(Box::new(AnimatedSprite {
+            seed: 9,
+            program: None,
+            sheet: Some(SpriteSheet {
+                phase: constant(value),
+                start: constant(0.),
+                cycles: 1.,
+                row: None,
+                flip: [0.; 2],
+            }),
+        })));
+        let frame = world.advance(&[input.clone()], 0).unwrap();
+        let current = &frame.emitters[0];
+        assert_eq!(current.key, old.key);
+        assert_eq!(current.particles, old.particles);
+        assert_eq!(current.render, input.spec.emitters[0].render);
+        if let RenderSpec::Sprite { triplanar_coverage: Some(SpriteCoverage::Animated(anim)), .. } = &current.render {
+            assert_eq!(anim.cells(&current.particles[0], 4, 1).first, (phase.unwrap() * 4.) as u32);
+        }
+    }
+    let next = world.advance(&[input], 50).unwrap();
+    assert_eq!(next.emitters[0].particles.len(), 3);
+}

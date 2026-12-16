@@ -11,6 +11,7 @@
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 pub mod cube;
+pub mod volume;
 
 /// Vertex attribute format of a stream.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -395,6 +396,330 @@ pub fn decode_texture(bytes: &[u8]) -> Result<&[u8]> {
     ensure!(value.get("extras").and_then(|e| e.get("crysirror_texture")).is_some(), "GLB without a program texture");
     let len = value.pointer("/buffers/0/byteLength").and_then(serde_json::Value::as_u64).context("program texture length")? as usize;
     bin.get(..len).context("program texture bytes")
+}
+
+/// Host-only transport for pixels that must be uploaded as RGBA. Lossless
+/// LZ4 avoids PNG filtering/deflate on both sides of the renderer boundary.
+pub fn encode_rgba_texture(surface: &crysirror_image::ImageSurface) -> Result<Vec<u8>> {
+    encode_rgba_texture_pixels(surface.width, surface.height, &surface.rgba)
+}
+
+/// Encode directly from an existing pixel allocation. A shared render
+/// texture or cached asset need not be copied into an owned ImageSurface.
+pub fn encode_rgba_texture_pixels(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>> {
+    let len = rgba_texture_len(width, height)?;
+    ensure!(rgba.len() == len, "program texture RGBA length");
+    let payload = lz4_flex::block::compress(rgba);
+    glb(serde_json::json!({
+        "asset": {"version": "2.0", "generator": "crysirror program texture"},
+        "buffers": [{"byteLength": payload.len()}],
+        "extras": {"crysirror_texture": {
+            "encoding": "rgba8-lz4", "width": width, "height": height,
+        }},
+    }), &payload)
+}
+
+/// Frequently rewritten, single-level render targets. The exact authored
+/// mip policy must survive transport without recompressing each frame.
+pub fn encode_rgba_base_level(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>> {
+    ensure!(rgba.len() == rgba_texture_len(width, height)?, "program texture RGBA length");
+    glb(serde_json::json!({
+        "asset": {"version": "2.0", "generator": "crysirror program texture"},
+        "buffers": [{"byteLength": rgba.len()}],
+        "extras": {"crysirror_texture": {
+            "encoding": "rgba8-base", "width": width, "height": height,
+        }},
+    }), rgba)
+}
+
+/// Keep the original bottom-up BC base level as the program texture backing.
+/// This is *not* native BC sampling: the renderer still receives the exact
+/// top-down RGBA8 surface, then applies its usual sRGB and mip rules.
+pub fn encode_bc_rgba_texture(width: u32, height: u32, format: BcFormat, blocks: &[u8]) -> Result<Vec<u8>> {
+    bc_rgba_len(width, height, format, blocks)?;
+    glb(serde_json::json!({
+        "asset": {"version": "2.0", "generator": "crysirror program texture"},
+        "buffers": [{"byteLength": blocks.len()}],
+        "extras": {"crysirror_texture": {
+            "encoding": "bc-base-to-rgba8", "format": format, "width": width, "height": height,
+        }},
+    }), blocks)
+}
+
+fn bc_rgba_len(width: u32, height: u32, format: BcFormat, blocks: &[u8]) -> Result<()> {
+    crysirror_image::rgba_len(width, height)?;
+    if width.is_multiple_of(4) && height.is_multiple_of(4) && format != BcFormat::Bc7 {
+        ensure!(width <= 8192 && height <= 8192, "DDS dimensions");
+    }
+    ensure!(blocks.len() == format.level_bytes(width, height), "program texture BC level length");
+    Ok(())
+}
+
+fn rgba_texture_len(width: u32, height: u32) -> Result<usize> {
+    ensure!(width > 0 && height > 0, "empty program texture");
+    let len = u64::from(width).checked_mul(u64::from(height))
+        .and_then(|pixels| pixels.checked_mul(4)).context("program texture extent overflow")?;
+    ensure!(len <= 256 * 1024 * 1024, "program texture exceeds 256 MiB decoded");
+    Ok(len as usize)
+}
+
+/// Decode both old PNG renders and the internal compressed RGBA transport.
+pub fn decode_texture_surface(bytes: &[u8]) -> Result<crysirror_image::ImageSurface> {
+    Ok(decode_texture_with_mips(bytes)?.0)
+}
+
+/// Return the surface and whether the consumer should generate mip levels.
+pub fn decode_texture_with_mips(bytes: &[u8]) -> Result<(crysirror_image::ImageSurface, bool)> {
+    let (value, bin) = read_glb(bytes)?;
+    let spec = value.pointer("/extras/crysirror_texture").context("GLB without a program texture")?;
+    let len = value.pointer("/buffers/0/byteLength").and_then(serde_json::Value::as_u64)
+        .and_then(|n| usize::try_from(n).ok()).context("program texture length")?;
+    let payload = bin.get(..len).context("program texture bytes")?;
+    let extent = |key| spec.get(key).and_then(serde_json::Value::as_u64)
+        .and_then(|n| u32::try_from(n).ok()).context("program texture extent");
+    let surface = match spec.get("encoding").and_then(serde_json::Value::as_str) {
+        None | Some("png") => crysirror_image::decode_standard(payload),
+        Some("bc-base-to-rgba8") => {
+            let (width, height) = (extent("width")?, extent("height")?);
+            let format = BcFormat::deserialize(spec.get("format").context("program BC texture format")?)?;
+            bc_rgba_len(width, height, format, payload)?;
+            let mut surface = format.legacy_base(width, height, payload)?;
+            surface.flip_rows()?;
+            Ok(surface)
+        }
+        Some("rgba8-base") => {
+            let width = extent("width")?;
+            let height = extent("height")?;
+            ensure!(payload.len() == rgba_texture_len(width, height)?, "program texture RGBA length");
+            return Ok((crysirror_image::ImageSurface { width, height, rgba: payload.to_vec() }, false));
+        }
+        Some("rgba8-lz4") => {
+            let width = extent("width")?;
+            let height = extent("height")?;
+            let len = rgba_texture_len(width, height)?;
+            let mut rgba = vec![0; len];
+            ensure!(lz4_flex::block::decompress_into(payload, &mut rgba)? == len, "program texture RGBA length");
+            Ok(crysirror_image::ImageSurface { width, height, rgba })
+        }
+        Some(_) => anyhow::bail!("unsupported program texture encoding"),
+    }?;
+    Ok((surface, true))
+}
+
+#[test]
+fn dynamic_base_texture_keeps_bytes_and_skips_mip_generation() -> Result<()> {
+    let raw: Vec<_> = (0..24).collect();
+    let bytes = encode_rgba_base_level(3, 2, &raw)?;
+    let (surface, generate) = decode_texture_with_mips(&bytes)?;
+    assert!(!generate);
+    assert_eq!((surface.width, surface.height, surface.rgba), (3, 2, raw.clone()));
+    assert!(decode_texture_with_mips(&encode_rgba_texture_pixels(3, 2, &raw)?)?.1);
+    assert!(encode_rgba_base_level(3, 2, &raw[..23]).is_err());
+    assert!(decode_texture_with_mips(&bytes[..bytes.len() - 4]).is_err());
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn program_rgba_transport_preserves_every_byte_and_bounds_decode() -> Result<()> {
+    let rgba: Vec<_> = (0..4 * 23 * 17).map(|i| (i * 17 + i / 19) as u8).collect();
+    let original = crysirror_image::ImageSurface { width: 23, height: 17, rgba };
+    let packed = encode_rgba_texture(&original)?;
+    assert_eq!(packed, encode_rgba_texture_pixels(original.width, original.height, &original.rgba)?);
+    assert!(encode_rgba_texture_pixels(0, original.height, &original.rgba).is_err());
+    assert!(encode_rgba_texture_pixels(original.width, original.height, &original.rgba[1..]).is_err());
+    let decoded = decode_texture_surface(&packed)?;
+    assert_eq!((decoded.width, decoded.height), (23, 17));
+    assert_eq!(decoded.rgba, original.rgba);
+    let png = crysirror_image::encode_png(&original)?;
+    assert_eq!(decode_texture_surface(&encode_texture(&png)?)?.rgba, original.rgba);
+    let bogus = glb(serde_json::json!({
+        "buffers": [{"byteLength": 1}],
+        "extras": {"crysirror_texture": {"encoding":"rgba8-lz4","width":4294967295u64,"height":4294967295u64}},
+    }), &[0])?;
+    assert!(decode_texture_surface(&bogus).is_err());
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn program_bc_rgba_transport_preserves_legacy_dxt_alpha_and_orientation() -> Result<()> {
+    // A block of four different rows: interpolated green/red, then both
+    // endpoints. DXT5 uses a non-opaque alpha endpoint and independent indices.
+    let color = [0xe0, 0x07, 0x00, 0xf8, 0, 0x55, 0xaa, 0xff];
+    let dxt5 = [vec![201, 17, 0x80, 0x5a, 0xaa, 0x89, 0xcd, 0xef], color.to_vec()].concat();
+    for (kind, format, block) in [
+        (crysirror_image::block_compressed::Block::Bc1, BcFormat::Bc1, color.as_slice()),
+        (crysirror_image::block_compressed::Block::Bc3, BcFormat::Bc3, dxt5.as_slice()),
+        (crysirror_image::block_compressed::Block::Bc7, BcFormat::Bc7, &[0x40, 0x09, 0xf3, 0x23, 0xab, 0x22, 0x0b, 0xde, 0x23, 0x46, 0x89, 0x1a, 0x01, 0xcd, 0xab, 0x62]),
+    ] {
+        for (width, height) in [(4, 8), (3, 7)] {
+            let blocks = block.repeat(2);
+            let packed = encode_bc_rgba_texture(width, height, format, &blocks)?;
+            assert!(decode_bc_texture(&packed)?.is_none(), "not a native BC route");
+            let actual = decode_texture_surface(&packed)?;
+            let rgba = if width == 4 && format != BcFormat::Bc7 {
+                crysirror_image::decode_dxt_level(kind, width, height, &blocks)?.rgba
+            } else {
+                crysirror_image::block_compressed::decode(kind, width, height, &blocks)?.rgba
+            };
+            let expected: Vec<_> = rgba.chunks_exact(width as usize * 4).rev().flatten().copied().collect();
+            assert_eq!((actual.width, actual.height), (width, height));
+            assert_eq!(actual.rgba, expected);
+            let old = encode_rgba_texture_pixels(width, height, &expected)?;
+            assert_eq!(actual, decode_texture_surface(&old)?);
+        }
+        assert!(encode_bc_rgba_texture(8, 8, format, block).is_err());
+        assert!(encode_bc_rgba_texture(0, 8, format, block).is_err());
+        assert!(encode_bc_rgba_texture(u32::MAX, 8, format, block).is_err());
+    }
+    Ok(())
+}
+
+/// Authored block compression used by ordinary Unity Texture2D color maps.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BcFormat { Bc1, Bc3, Bc7 }
+
+impl BcFormat {
+    pub fn block_bytes(self) -> u32 {
+        match self { Self::Bc1 => 8, Self::Bc3 | Self::Bc7 => 16 }
+    }
+    pub fn level_bytes(self, width: u32, height: u32) -> usize {
+        (u64::from(width.div_ceil(4)) * u64::from(height.div_ceil(4)) * u64::from(self.block_bytes())) as usize
+    }
+    pub fn decode(self, width: u32, height: u32, bytes: &[u8]) -> Result<crysirror_image::ImageSurface> {
+        use crysirror_image::block_compressed::{Block, decode};
+        decode(match self { Self::Bc1 => Block::Bc1, Self::Bc3 => Block::Bc3, Self::Bc7 => Block::Bc7 }, width, height, bytes)
+    }
+
+    fn legacy_base(self, width: u32, height: u32, bytes: &[u8]) -> Result<crysirror_image::ImageSurface> {
+        use crysirror_image::block_compressed::Block;
+        if width.is_multiple_of(4) && height.is_multiple_of(4) && self != Self::Bc7 {
+            let kind = if self == Self::Bc1 { Block::Bc1 } else { Block::Bc3 };
+            crysirror_image::decode_dxt_level(kind, width, height, bytes)
+        } else {
+            self.decode(width, height, bytes)
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct BcHeader {
+    format: BcFormat,
+    width: u32,
+    height: u32,
+    // Old low-tier GLBs and their portable decoding are unchanged.
+    #[serde(default, skip_serializing_if = "is_false")]
+    legacy_rgba_fallback: bool,
+}
+fn is_false(value: &bool) -> bool { !*value }
+
+pub struct BcTexture<'a> {
+    pub format: BcFormat,
+    /// Authored Unity storage orientation: scanlines start at the bottom.
+    pub levels: Vec<(u32, u32, &'a [u8])>,
+    legacy_rgba_fallback: bool,
+}
+impl BcTexture<'_> {
+    /// Fallback base image in authored bottom-up storage order. The renderer
+    /// uses its pre-existing software mip generator and shader sampling state.
+    pub fn rgba_fallback_base(&self) -> Result<crysirror_image::ImageSurface> {
+        let &(w, h, data) = self.levels.first().context("missing base BC level")?;
+        if self.legacy_rgba_fallback {
+            self.format.legacy_base(w, h, data)
+        } else {
+            self.format.decode(w, h, data)
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn native_bc_preserves_authored_levels_and_falls_back_to_default_rgba_base() -> Result<()> {
+    let color = [0xe0, 0x07, 0x00, 0xf8, 0, 0x55, 0xaa, 0xff];
+    let dxt5 = [vec![201, 17, 0x80, 0x5a, 0xaa, 0x89, 0xcd, 0xef], color.to_vec()].concat();
+    for (format, block) in [(BcFormat::Bc1, color.as_slice()), (BcFormat::Bc3, dxt5.as_slice())] {
+        let mut last = block.to_vec();
+        // Distinct authored alpha/color in the last mip proves the wrapper
+        // doesn't regenerate the pyramid from its base.
+        last[0] ^= 64;
+        let levels = vec![block.repeat(2), block.to_vec(), block.to_vec(), last];
+        let packed = encode_full_bc_texture(8, 4, format, levels.clone())?;
+        let compressed = decode_bc_texture(&packed)?.context("full BC chain")?;
+        assert_eq!(compressed.levels.iter().map(|x| x.2).collect::<Vec<_>>(),
+            levels.iter().map(Vec::as_slice).collect::<Vec<_>>());
+        let mut expected = decode_texture_surface(&encode_bc_rgba_texture(8, 4, format, &levels[0])?)?;
+        expected.flip_rows()?;
+        assert_eq!(compressed.rgba_fallback_base()?, expected);
+        let legacy = encode_bc_texture(8, 4, format, levels.clone())?;
+        assert_ne!(legacy, packed);
+        assert!(!decode_bc_texture(&legacy)?.unwrap().legacy_rgba_fallback);
+        assert!(encode_full_bc_texture(2048, 1024, format, levels).is_err());
+    }
+    Ok(())
+}
+
+fn bc_sizes(width: u32, height: u32) -> Result<Vec<(u32, u32)>> {
+    rgba_texture_len(width, height)?;
+    ensure!(width >= 4 && height >= 4 && width.is_power_of_two() && height.is_power_of_two(), "BC base extent");
+    Ok((0..=width.max(height).ilog2()).map(|shift| ((width >> shift).max(1), (height >> shift).max(1))).collect())
+}
+
+pub fn encode_bc_texture(width: u32, height: u32, format: BcFormat, levels: Vec<Vec<u8>>) -> Result<Vec<u8>> {
+    encode_bc_texture_impl(width, height, format, levels, false)
+}
+
+/// Full original levels for a capability-guarded native GPU upload. Readers
+/// without BC sampling reuse the legacy RGBA base decoder, not native mip data.
+pub fn encode_full_bc_texture(width: u32, height: u32, format: BcFormat, levels: Vec<Vec<u8>>) -> Result<Vec<u8>> {
+    encode_bc_texture_impl(width, height, format, levels, true)
+}
+
+fn encode_bc_texture_impl(width: u32, height: u32, format: BcFormat, levels: Vec<Vec<u8>>, legacy_rgba_fallback: bool) -> Result<Vec<u8>> {
+    let sizes = bc_sizes(width, height)?;
+    ensure!(sizes.len() == levels.len()
+        && sizes.iter().zip(&levels).all(|(&(w, h), l)| l.len() == format.level_bytes(w, h)),
+        "invalid authored BC mip chain");
+    let bytes: Vec<_> = levels.into_iter().flatten().collect();
+    glb(serde_json::json!({
+        "asset": {"version": "2.0", "generator": "crysirror program texture"},
+        "buffers": [{"byteLength": bytes.len()}],
+        "extras": {"crysirror_bc_texture": BcHeader { width, height, format, legacy_rgba_fallback }},
+    }), &bytes)
+}
+
+pub fn decode_bc_texture(bytes: &[u8]) -> Result<Option<BcTexture<'_>>> {
+    let (value, bin) = read_glb(bytes)?;
+    let Some(header) = value.pointer("/extras/crysirror_bc_texture") else { return Ok(None); };
+    let header = BcHeader::deserialize(header)?;
+    let extent = bc_sizes(header.width, header.height)?;
+    let len = value.pointer("/buffers/0/byteLength").and_then(serde_json::Value::as_u64)
+        .and_then(|n| usize::try_from(n).ok()).context("program BC texture length")?;
+    let mut data = bin.get(..len).context("program BC texture bytes")?;
+    let mut levels = Vec::with_capacity(extent.len());
+    for (w, h) in extent {
+        let n = header.format.level_bytes(w, h);
+        let (level, rest) = data.split_at_checked(n).context("truncated BC mip")?;
+        levels.push((w, h, level));
+        data = rest;
+    }
+    ensure!(data.is_empty(), "extra BC data");
+    Ok(Some(BcTexture { format: header.format, levels, legacy_rgba_fallback: header.legacy_rgba_fallback }))
+}
+
+#[cfg(test)]
+#[test]
+fn program_bc_preserves_full_mip_chain_and_color() -> Result<()> {
+    let block = [0, 248, 0, 248, 0, 0, 0, 0];
+    let encoded = encode_bc_texture(8, 4, BcFormat::Bc1,
+        vec![block.repeat(2), block.to_vec(), block.to_vec(), block.to_vec()])?;
+    let texture = decode_bc_texture(&encoded)?.unwrap();
+    assert_eq!(texture.levels.iter().map(|&(w,h,d)| (w,h,d.len())).collect::<Vec<_>>(),
+        [(8,4,16),(4,2,8),(2,1,8),(1,1,8)]);
+    assert_eq!(texture.format.decode(8, 4, texture.levels[0].2)?.rgba, [255,0,0,255].repeat(32));
+    assert!(encode_bc_texture(8, 4, BcFormat::Bc1, vec![block.to_vec()]).is_err());
+    Ok(())
 }
 
 fn glb(json: serde_json::Value, bin: &[u8]) -> Result<Vec<u8>> {

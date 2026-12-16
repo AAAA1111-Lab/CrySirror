@@ -152,6 +152,19 @@ pub struct VfxRuntime {
     error: Option<String>,
     backpressured: bool,
 }
+fn simulation_world() -> CpuWorld {
+    // Every validated system owns at least one emitter. Independent transforms
+    // should fit the same desktop emitter and particle reservations as groups.
+    // Embedded targets and explicitly configured CpuWorlds retain their limits.
+    let defaults = crysirror_vfx::WorldBudget::default();
+    let budget = if cfg!(any(target_os = "macos", target_os = "windows", target_os = "linux")) {
+        crysirror_vfx::WorldBudget { max_systems: defaults.max_emitters, ..defaults }
+    } else {
+        defaults
+    };
+    CpuWorld::new(budget).expect("valid host VFX budget")
+}
+
 impl Default for VfxRuntime {
     fn default() -> Self {
         Self {
@@ -159,7 +172,7 @@ impl Default for VfxRuntime {
             pending_screen: false,
             screen_layers: BTreeMap::new(),
             screen_frame: None,
-            world: Some(CpuWorld::default()),
+            world: Some(simulation_world()),
             pending: None,
             frame: Arc::new(FrameSnapshot::default()),
             owners: BTreeMap::new(),
@@ -469,7 +482,7 @@ impl VfxRuntime {
         if let Some(task) = self.pending.take() {
             task.cancel();
         }
-        self.world = Some(CpuWorld::default());
+        self.world = Some(simulation_world());
         self.frame = Arc::new(FrameSnapshot::default());
         self.owners.clear();
         self.visible.clear();
@@ -936,5 +949,55 @@ impl VfxRuntime {
             }
         });
         out
+    }
+}
+
+#[cfg(all(test, any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+mod desktop_admission {
+    use super::*;
+
+    #[test]
+    fn independent_emitters_keep_their_transforms_and_global_limits_after_reset() {
+        let mut runtime = VfxRuntime::default();
+        let inputs: Vec<_> = (1..=242).map(|key| {
+            let mut spec = SystemSpec::default();
+            spec.emitters[0].capacity = 150;
+            spec.emitters[0].spawn.rate = 60.0.into();
+            let mut transform = glam::Mat4::IDENTITY.to_cols_array_2d();
+            transform[3][0] = key as f32;
+            SystemInstance { key, client: 1, transform, spec }
+        }).collect();
+        for reset in [false, true] {
+            if reset {
+                runtime.reset(100);
+            }
+            let world = runtime.world.as_mut().unwrap();
+            let frame = world.advance(&inputs, 20).unwrap();
+            assert_eq!(frame.stats.systems, inputs.len());
+            assert_eq!(frame.stats.reserved_particles, 242 * 150);
+            assert_eq!(frame.emitters.len(), inputs.len());
+            for (draw, source) in frame.emitters.iter().zip(&inputs) {
+                assert_eq!(draw.system_key, source.key);
+                assert_eq!(draw.transform, source.transform);
+                assert!(!draw.particles.is_empty());
+            }
+            let mut over = inputs.clone();
+            for system in &mut over {
+                system.spec.emitters[0].capacity = 1000;
+            }
+            assert!(world.advance(&over, 20).is_err());
+            assert_eq!(world.snapshot().stats, frame.stats);
+            for system in over.iter_mut().take(15) {
+                let mut second = system.spec.emitters[0].clone();
+                second.id = "extra".into();
+                second.capacity = 10;
+                system.spec.emitters.push(second);
+            }
+            for system in &mut over {
+                system.spec.emitters[0].capacity = 10;
+            }
+            assert!(world.advance(&over, 20).is_err());
+            assert_eq!(world.snapshot().stats, frame.stats);
+        }
     }
 }

@@ -15,6 +15,7 @@ use crysirror_dotnet::clr::{Runtime, Value};
 use std::collections::HashMap;
 
 mod resources;
+mod noise_2019;
 pub(crate) mod spawner;
 const FX: &str = "UnityEngine.VFX.VisualEffect";
 const EVENT: &str = "UnityEngine.VFX.VFXEventAttribute";
@@ -333,7 +334,114 @@ fn value(
     }
 }
 
+/// VFXExpressionMesh (2019.4, 3A5F30..3A6440): float lanes of the mesh's
+/// vertex image. Offsets and strides count 4-byte lanes; offset -1 reads
+/// the player's all-ones invalid vector (GetFloat: 0).
+fn install_expression_mesh(vm: &mut Runtime, e: &Shared) {
+    const MESH: &str = "UnityEngine.VFX.VFXExpressionMesh";
+    fn image(e: &Engine, mesh: &Value) -> R<super::mesh::VertexImage> {
+        let id = e.world()?.id(mesh)?;
+        super::mesh::vertex_image(e, id)
+    }
+    fn lanes(e: &Engine, a: &[Value], n: usize) -> R<Option<Vec<f32>>> {
+        let offset = a[2].as_i32()?;
+        if offset == -1 {
+            return Ok(None);
+        }
+        let img = image(e, &a[0])?;
+        let at = (i64::from(a[3].as_i32()?) * i64::from(a[1].as_i32()?) + i64::from(offset)) * 4;
+        let bytes = usize::try_from(at)
+            .ok()
+            .and_then(|at| img.bytes.get(at..at + 4 * n))
+            .ok_or_else(|| host("VFX mesh read outside the vertex data"))?;
+        Ok(Some(bytes.chunks_exact(4).map(|c| f32::from_le_bytes(c.try_into().unwrap())).collect()))
+    }
+    let invalid = f32::from_bits(u32::MAX);
+    on(vm, e, MESH, &["GetVertexStride"], 1, true, |e, _, a| Ok(Some(Value::I32((image(e, &a[0])?.stride / 4) as i32))));
+    on(vm, e, MESH, &["GetChannelOffset"], 2, true, |e, _, a| {
+        let channel = a[1].as_i32()?;
+        let img = image(e, &a[0])?;
+        let offset = img.channels.iter().find(|c| c.0 == channel).map_or(-1, |c| (c.2 / 4) as i32);
+        Ok(Some(Value::I32(if channel == -1 { -1 } else { offset })))
+    });
+    on(vm, e, MESH, &["GetFloat"], 4, true, |e, _, a| Ok(Some(Value::F32(lanes(e, a, 1)?.map_or(0., |v| v[0])))));
+    for (name, n, ty) in [("GetFloat2_Injected", 2, "UnityEngine.Vector2"), ("GetFloat3_Injected", 3, "UnityEngine.Vector3"), ("GetFloat4_Injected", 4, "UnityEngine.Vector4")] {
+        on(vm, e, MESH, &[name], 5, true, move |e, vm, a| {
+            let v = lanes(e, a, n)?.unwrap_or_else(|| vec![invalid; n]);
+            let value = e.layouts.make(vm, ty, &v)?;
+            crate::native::math::put(vm, &a[4], value)?;
+            Ok(None)
+        });
+    }
+    // 2A4FF0 reads four UNorm8 lanes and converts gamma to linear in a
+    // linear-space project. A float color channel is read as floats.
+    on(vm, e, MESH, &["GetColor_Injected"], 5, true, move |e, vm, a| {
+        let color = if a[2].as_i32()? == -1 {
+            [invalid; 4]
+        } else {
+            let img = image(e, &a[0])?;
+            let format = img.channels.iter().find(|c| c.0 == 3).map_or(2, |c| c.1);
+            let at = usize::try_from((i64::from(a[3].as_i32()?) * i64::from(a[1].as_i32()?) + i64::from(a[2].as_i32()?)) * 4)
+                .map_err(|_| host("VFX mesh read outside the vertex data"))?;
+            let width = if format == 2 { 4 } else { 16 };
+            let b = img.bytes.get(at..at + width).ok_or_else(|| host("VFX mesh read outside the vertex data"))?;
+            let mut c = [0f32; 4];
+            for (k, lane) in c.iter_mut().enumerate() {
+                *lane = if format == 2 { f32::from(b[k]) / 255. } else { f32::from_le_bytes(b[k * 4..k * 4 + 4].try_into().unwrap()) };
+            }
+            if e.settings()?.quality.color_space == 1 {
+                for lane in &mut c[..3] {
+                    *lane = if *lane <= 0.04045 { *lane / 12.92 } else { ((*lane + 0.055) / 1.055).powf(2.4) };
+                }
+            }
+            c
+        };
+        let value = e.layouts.make(vm, "UnityEngine.Vector4", &color)?;
+        crate::native::math::put(vm, &a[4], value)?;
+        Ok(None)
+    });
+}
+
+/// VFX Graph particle systems are not simulated here (spawner callbacks
+/// are): an effect has no live particles and is never drawn, so it reports
+/// none alive (3AB450) and culled (3AB520), and cameras need no VFX buffers
+/// (VFXManager 3A7520..3A76F0).
+fn install_unsimulated_systems(vm: &mut Runtime, e: &Shared) {
+    if e.unity_version != "2019.4.9f1" {
+        return;
+    }
+    on(vm, e, FX, &["get_aliveParticleCount"], 0, false, |e, _, a| {
+        e.world()?.id(&a[0])?;
+        Ok(Some(Value::I32(0)))
+    });
+    on(vm, e, FX, &["get_culled"], 0, false, |e, _, a| {
+        e.world()?.id(&a[0])?;
+        Ok(boolean(true))
+    });
+    const MAN: &str = "UnityEngine.VFX.VFXManager";
+    fn camera(e: &Engine, v: &Value) -> R<()> {
+        if v.is_null() {
+            return Err(crysirror_dotnet::clr::Error::Managed {
+                type_name: "System.NullReferenceException".into(),
+                message: "camera".into(),
+                stack_trace: Vec::new(),
+            });
+        }
+        e.world()?.id(v).map(|_| ())
+    }
+    on(vm, e, MAN, &["IsCameraBufferNeeded"], 1, true, |e, _, a| {
+        camera(e, &a[0])?;
+        Ok(Some(Value::I32(0)))
+    });
+    on(vm, e, MAN, &["PrepareCamera"], 1, true, |e, _, a| camera(e, &a[0]).map(|_| None));
+    on(vm, e, MAN, &["ProcessCameraCommand"], 2, true, |e, _, a| camera(e, &a[0]).map(|_| None));
+    on(vm, e, MAN, &["SetCameraBuffer"], 7, true, |e, _, a| camera(e, &a[0]).map(|_| None));
+}
+
 pub(super) fn install(vm: &mut Runtime, e: &Shared) {
+    install_expression_mesh(vm, e);
+    install_unsimulated_systems(vm, e);
+    noise_2019::install(vm, e);
     if !e.unity_version.starts_with("2019.4.") {
         return;
     }
@@ -827,4 +935,43 @@ mod tests {
         )));
         Ok(())
     }
+}
+
+#[test]
+#[ignore = "requires installed KKS 2019.4.9f1 CoreModule and VFXModule"]
+fn installed_kks_2019_vfx_expression_mesh_reads_vertex_lanes() -> anyhow::Result<()> {
+    let dir = std::path::PathBuf::from(std::env::var("UNITY_MODULES_2019")?);
+    let mut vm = Runtime::with_game_config(Default::default());
+    vm.load_assembly(&std::fs::read(dir.join("mscorlib.dll"))?)?;
+    let core = vm.load_assembly(&std::fs::read(dir.join("UnityEngine.CoreModule.dll"))?)?;
+    let vfx = vm.load_assembly(&std::fs::read(dir.join("UnityEngine.VFXModule.dll"))?)?;
+    let e = crate::native::session::empty_engine("2019.4.9f1", [640, 480]);
+    crate::native::bind::install(&mut vm, &e);
+    // Built through the original managed Mesh constructor and vertices setter.
+    let mesh_ty = e.managed_type(&vm, "UnityEngine.Mesh")?;
+    let mesh = vm.new_object(&mesh_ty)?;
+    let _root = vm.root(mesh)?;
+    let ctor = vm.find_method(core, "UnityEngine.Mesh", ".ctor", 0)?;
+    vm.invoke(ctor, &[Value::Object(mesh)])?;
+    let v3 = e.layouts.get(&mut vm, "UnityEngine.Vector3")?.ty;
+    let points = [[1., 2., 3.], [4., 5., 6.]]
+        .iter()
+        .map(|p| e.layouts.make(&mut vm, "UnityEngine.Vector3", p))
+        .collect::<R<Vec<_>>>()?;
+    let array = vm.new_array(v3, points)?;
+    let set = vm.find_method(core, "UnityEngine.Mesh", "set_vertices", 1)?;
+    vm.invoke(set, &[Value::Object(mesh), Value::Object(array)])?;
+    const MESH: &str = "UnityEngine.VFX.VFXExpressionMesh";
+    let m = Value::Object(mesh);
+    assert_eq!(vm.invoke_static(vfx, MESH, "GetVertexStride", std::slice::from_ref(&m))?, Some(Value::I32(3)));
+    assert_eq!(vm.invoke_static(vfx, MESH, "GetChannelOffset", &[m.clone(), Value::I32(0)])?, Some(Value::I32(0)));
+    assert_eq!(vm.invoke_static(vfx, MESH, "GetChannelOffset", &[m.clone(), Value::I32(1)])?, Some(Value::I32(-1)));
+    let lane = vm.invoke_static(vfx, MESH, "GetFloat", &[m.clone(), Value::I32(1), Value::I32(0), Value::I32(3)])?;
+    assert_eq!(lane, Some(Value::F32(4.)));
+    let get3 = vm.find_method(vfx, MESH, "GetFloat3", 4)?;
+    let p = vm.invoke(get3.clone(), &[m.clone(), Value::I32(1), Value::I32(0), Value::I32(3)])?.unwrap();
+    assert_eq!(e.layouts.vec3(&mut vm, &p)?, glam::Vec3::new(4., 5., 6.));
+    let missing = vm.invoke(get3, &[m, Value::I32(0), Value::I32(-1), Value::I32(3)])?.unwrap();
+    assert!(e.layouts.vec3(&mut vm, &missing)?.is_nan());
+    Ok(())
 }

@@ -31,6 +31,7 @@ const CLASSES: &[&str] = &[
     "UnityEngine.Tree", "UnityEngine.OcclusionArea", "UnityEngine.OcclusionPortal", "UnityEngine.LensFlare", "UnityEngine.Flare",
     "UnityEngine.Halo", "UnityEngine.RenderSettings", "UnityEngine.QualitySettings", "UnityEngine.Physics", "UnityEngine.Physics2D",
     "UnityEngine.LightmapSettings", "UnityEngine.Rendering.GraphicsSettings", "UnityEngine.RenderTexture", "UnityEngine.Texture",
+    "UnityEngine.Tilemaps.TilemapCollider2D", "UnityEngine.U2D.SpriteShapeRenderer",
 ];
 
 /// Key of the BuildSettings object (globalgamemanagers) for `static_fields`.
@@ -56,7 +57,8 @@ fn settings_class(ty: &str) -> Option<i32> {
 /// Properties whose serialized field is not `m_` + PascalCase.
 fn alias(ty: &str, prop: &str) -> Option<&'static str> {
     Some(match (ty, prop) {
-        ("UnityEngine.Rendering.GraphicsSettings","INTERNAL_renderPipelineAsset") => "m_CustomRenderPipeline",
+        ("UnityEngine.Rendering.GraphicsSettings", "INTERNAL_renderPipelineAsset" | "INTERNAL_defaultRenderPipeline") => "m_CustomRenderPipeline",
+        ("UnityEngine.QualitySettings", "INTERNAL_renderPipeline") => "customRenderPipeline",
         ("UnityEngine.RenderSettings", "ambientLight") => "m_AmbientSkyColor",
         ("UnityEngine.Skybox", "material") => "m_CustomSkybox",
         ("UnityEngine.RenderSettings", "skybox") => "m_SkyboxMaterial",
@@ -380,26 +382,106 @@ fn note(e: &Engine, ty: &str, prop: &str) {
 /// not discard a live material, lighting or fog set by the scene scripts.
 pub(crate) fn release_scene(e: &Engine, handle: i32) -> R<()> {
     e.statics()?.settings.remove(&Some(handle));
+    e.gfx()?.indirect.clear_environment(handle);
     Ok(())
 }
 
+// Unity 2019.4.9f1 retail returns these values after Reset, while
+// preserving Behaviour.enabled and the owning GameObject/Transform.
+fn install_render_component_reset_2019(vm: &mut Runtime, e: &Shared) {
+    use managed::Value as F;
+    use crate::native::world::Kind as ObjectKind;
+    if e.unity_version != "2019.4.9f1" {
+        return;
+    }
+    for (ty, class) in [("UnityEngine.Light", 108), ("UnityEngine.ReflectionProbe", 215)] {
+        on(vm, e, ty, &["Reset"], 0, false, move |e, _, a| {
+            let props: Vec<(&str, F)> = if class == 108 {
+                vec![
+                    ("type", F::Int(2)), ("color", F::Floats(vec![1.; 4])),
+                    ("intensity", F::Float(1.)), ("bounceIntensity", F::Float(1.)),
+                    ("range", F::Float(10.)), ("spotAngle", F::Float(30.)),
+                    ("shadows", F::Int(0)), ("shadowStrength", F::Float(1.)),
+                    ("shadowBias", F::Float(0.05)), ("shadowNormalBias", F::Float(0.4)),
+                    ("shadowNearPlane", F::Float(0.2)), ("renderMode", F::Int(0)),
+                    ("useColorTemperature", F::Bool(false)), ("colorTemperature", F::Float(6570.)),
+                ]
+            } else {
+                vec![
+                    ("size", F::Floats(vec![10.; 3])), ("center", F::Floats(vec![0.; 3])),
+                    ("nearClipPlane", F::Float(0.3)), ("farClipPlane", F::Float(1000.)),
+                    ("intensity", F::Float(1.)), ("boxProjection", F::Bool(false)),
+                    ("hdr", F::Bool(true)), ("resolution", F::Int(128)), ("mode", F::Int(0)),
+                    ("refreshMode", F::Int(0)), ("timeSlicingMode", F::Int(0)),
+                    ("importance", F::Int(1)), ("blendDistance", F::Float(1.)),
+                    ("clearFlags", F::Int(1)),
+                ]
+            };
+            let mut w = e.world()?;
+            let id = w.id(&a[0])?;
+            let obj = w.obj_mut(id)?;
+            if obj.class != class {
+                return Err(host("wrong component type for Reset"));
+            }
+            let ObjectKind::Component(component) = &mut obj.kind else {
+                return Err(host("Reset requires a live component"));
+            };
+            for (property, value) in props {
+                let path = path_for(ty, property, &component.fields);
+                props::set_field(&mut component.fields, &path, value);
+            }
+            let mut path = path_for(ty, "cullingMask", &component.fields);
+            if class == 108 || matches!(props::field(&component.fields, &path), Some(F::Struct(_))) {
+                path.push_str(".m_Bits");
+            }
+            props::set_field(&mut component.fields, &path, F::Int(-1));
+            Ok(None)
+        });
+    }
+}
+
 pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
+    install_render_component_reset_2019(vm, e);
+    if e.unity_version == "2019.4.9f1" {
+        on(vm, e, "UnityEngine.Rendering.GraphicsSettings", &["GetAllConfiguredRenderPipelines"], 0, true, |e, vm, _| {
+            let (defaults, settings_file) = static_fields(e, "UnityEngine.Rendering.GraphicsSettings")?;
+            let (quality_file, quality) = e.settings()?.quality.pipelines();
+            let mut values = Vec::new();
+            let default = defaults.pptr("m_CustomRenderPipeline");
+            for (ptr, file) in std::iter::once((default, settings_file))
+                .chain(quality.into_iter().map(|ptr| (Some(ptr), quality_file)))
+            {
+                let value = props::resolve_pointer(e, vm, file, ptr)?;
+                if !value.is_null() {
+                    values.push(value);
+                }
+            }
+            let ty = e.managed_type(vm, "UnityEngine.ScriptableObject")?;
+            Ok(Some(Value::Object(vm.new_array(ty, values)?)))
+        });
+    }
     for owner in ["UnityEngine.RenderSettings", "UnityEngine.LightmapSettings"] {
         super::on(vm,e,owner,&["Reset"],0,true,move |e,_,_|{
             let scene = scope(e,owner)?;
+            if owner=="UnityEngine.RenderSettings" && let Some(id)=scene {e.gfx()?.indirect.clear_environment(id);}
             e.statics()?.settings.entry(scene).or_default().insert(owner.to_owned(),(Fields::default(),None));
             Ok(None)
         });
     }
     const RS: &str = "UnityEngine.RenderSettings";
     const EDITOR_RS: &str = "UnityEditor.Experimental.RenderSettings";
-    super::on(vm,e,EDITOR_RS,&["get_useRadianceAmbientProbe"],0,true,|e,_,_|{
-        Ok(crate::native::math::boolean(static_fields(e,RS)?.0.bool("m_UseRadianceAmbientProbe").unwrap_or(false)))
-    });
-    super::on(vm,e,EDITOR_RS,&["set_useRadianceAmbientProbe"],1,true,|e,_,a|{
-        store(e,RS,None,"m_UseRadianceAmbientProbe",managed::Value::Bool(a[0].as_i32()?!=0))?;
-        Ok(None)
-    });
+    // 2019.4 moved the same RenderSettings +340 flag (9614F0/961900).
+    for owner in [EDITOR_RS, "UnityEngine.Experimental.GlobalIllumination.RenderSettings"] {
+        super::on(vm,e,owner,&["get_useRadianceAmbientProbe"],0,true,|e,_,_|{
+            Ok(crate::native::math::boolean(static_fields(e,RS)?.0.bool("m_UseRadianceAmbientProbe").unwrap_or(false)))
+        });
+        super::on(vm,e,owner,&["set_useRadianceAmbientProbe"],1,true,|e,_,a|{
+            // Load the scene's settings first so the write is not dropped.
+            static_fields(e,RS)?;
+            store(e,RS,None,"m_UseRadianceAmbientProbe",managed::Value::Bool(a[0].as_i32()?!=0))?;
+            Ok(None)
+        });
+    }
     let mut plans = Vec::new();
     for &ty in CLASSES {
         let Ok(handle) = e.managed_type(vm, ty) else { continue };
@@ -469,4 +551,75 @@ pub(super) fn physics_vec3(e: &Engine, vm: &mut Runtime, name: &str, default: gl
 pub(super) fn physics_flag(e: &Engine, vm: &mut Runtime, name:&str, default:bool) -> R<bool> {
     let (fields, _, _) = fields_of(e, vm, "UnityEngine.Physics", None)?;
     Ok(fields.bool(name).unwrap_or(default))
+}
+
+#[test]
+#[ignore = "requires installed KKS Unity 2019 managed modules"]
+fn installed_kks_2019_light_and_probe_reset_matches_original() -> anyhow::Result<()> {
+    use crate::native::{bind::core, session, world::Kind as ObjectKind};
+    let dir = std::path::PathBuf::from(std::env::var("UNITY_MODULES_2019")?);
+    let mut vm = Runtime::with_game_config(Default::default());
+    vm.load_assembly(&std::fs::read(dir.join("mscorlib.dll"))?)?;
+    let asm = vm.load_assembly(&std::fs::read(dir.join("UnityEngine.CoreModule.dll"))?)?;
+    let e = session::empty_engine("2019.4.9f1", [640, 480]);
+    super::install(&mut vm, &e);
+    let scene = e.world()?.new_scene("Reset", "Reset.unity", 0);
+    e.world()?.active_scene = scene;
+    let go = core::create_game_object(&e, &mut vm, None, "Reset owner", false)?;
+    let transform = e.world()?.transform_of(go)?;
+    for (name, numbers, vectors) in [
+        ("UnityEngine.Light", vec![("type", 2.), ("intensity", 1.), ("bounceIntensity", 1.),
+            ("range", 10.), ("spotAngle", 30.), ("shadows", 0.), ("shadowStrength", 1.),
+            ("shadowBias", 0.05), ("shadowNormalBias", 0.4), ("shadowNearPlane", 0.2),
+            ("renderMode", 0.), ("useColorTemperature", 0.), ("colorTemperature", 6570.)],
+            vec![("color", vec![1.; 4])]),
+        ("UnityEngine.ReflectionProbe", vec![("nearClipPlane", 0.3), ("farClipPlane", 1000.),
+            ("intensity", 1.), ("boxProjection", 0.), ("hdr", 1.), ("resolution", 128.),
+            ("mode", 0.), ("refreshMode", 0.), ("timeSlicingMode", 0.),
+            ("importance", 1.), ("blendDistance", 1.), ("clearFlags", 1.)],
+            vec![("size", vec![10.; 3]), ("center", vec![0.; 3])]),
+    ] {
+        let ty = vm.find_type(asm, name)?;
+        let id = core::add_component(&e, &mut vm, go, &ty)?;
+        let wrapper = {
+            let mut w = e.world()?;
+            let ObjectKind::Component(c) = &mut w.obj_mut(id)?.kind else { panic!("not component") };
+            c.enabled = false;
+            w.wrapper(id)?
+        };
+        props::update_fields(&e, id, |f| {
+            for (property, expected) in &numbers {
+                let path = path_for(name, property, f);
+                props::set_field(f, &path, managed::Value::Float(expected + 11.));
+            }
+            for (property, expected) in &vectors {
+                let path = path_for(name, property, f);
+                props::set_field(f, &path, managed::Value::Floats(vec![42.; expected.len()]));
+            }
+        })?;
+        let reset = vm.find_method(asm, name, "Reset", 0)?;
+        for _ in 0..2 {
+            vm.invoke(reset.clone(), &[wrapper.clone()])?;
+            let w = e.world()?;
+            let ObjectKind::Component(c) = &w.obj(id)?.kind else { panic!("not component") };
+            assert!(!c.enabled);
+            assert_eq!(c.go, go);
+            assert_eq!(w.transform_of(go)?, transform);
+            for &(property, expected) in &numbers {
+                let path = path_for(name, property, &c.fields);
+                assert_eq!(props::num(props::field(&c.fields, &path)), Some(expected), "{name}.{property}");
+            }
+            for (property, expected) in &vectors {
+                let path = path_for(name, property, &c.fields);
+                assert_eq!(props::floats(props::field(&c.fields, &path), expected.len()).as_ref(), Some(expected));
+            }
+            let mask = props::field(&c.fields, "m_CullingMask");
+            let v = match mask {
+                Some(managed::Value::Struct(s)) => s.int("m_Bits").map(|b| b as f64),
+                _ => props::num(mask),
+            };
+            assert_eq!(v, Some(-1.));
+        }
+    }
+    Ok(())
 }

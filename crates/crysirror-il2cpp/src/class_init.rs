@@ -138,6 +138,25 @@ impl Cursor<'_> {
         Some(high + base)
     }
 
+    /// CMP dword [reg+0xe0],r32 with a caller-proven exact zero
+    /// in r32. Observe the operand encoding, not a fixed register name.
+    fn zero_register_cmp(&mut self, zero: usize) -> Option<usize> {
+        let mut c = Self { code: self.code, base: self.base, pos: self.pos };
+        let rex = c.rest().first().copied().filter(|b| matches!(b, 0x41 | 0x44 | 0x45)).unwrap_or(0);
+        if rex != 0 { c.pos += 1; }
+        if !c.consume(&[0x39]) { return None; }
+        let modrm = *c.rest().first()?;
+        let dst_base = usize::from(modrm & 7) + usize::from(rex & 1) * 8;
+        let src = usize::from((modrm >> 3) & 7) + usize::from(rex & 4) * 2;
+        if modrm >> 6 != 2 || dst_base & 7 == 4 || src != zero || dst_base == src {
+            return None;
+        }
+        c.pos += 1;
+        if !c.consume(&[0xe0, 0, 0, 0]) { return None; }
+        self.pos = c.pos;
+        Some(dst_base)
+    }
+
     fn branch(&mut self, short: u8) -> Result<usize> {
         let delta = if self.consume(&[short]) {
             let d = *self.rest().first().context("truncated class-init branch")?;
@@ -166,6 +185,12 @@ impl Cursor<'_> {
 /// Caller resolves the operand and links the actual once-per-class operation.
 /// This function never infers that the tested class has no constructor.
 pub(crate) fn decode(code: &[u8], pc_va: u64, helper_va: u64) -> Result<Option<Guard>> {
+    decode_guard(code, pc_va, helper_va, None)
+}
+
+pub(crate) fn decode_guard(
+    code: &[u8], pc_va: u64, helper_va: u64, zero_register: Option<usize>,
+) -> Result<Option<Guard>> {
     let mut c = Cursor {
         code,
         base: pc_va,
@@ -177,7 +202,7 @@ pub(crate) fn decode(code: &[u8], pc_va: u64, helper_va: u64) -> Result<Option<G
     } else {
         None
     };
-    let Some(reg) = c.flag(false) else {
+    let Some(reg) = c.flag(false).or_else(|| zero_register.and_then(|r| c.zero_register_cmp(r))) else {
         ensure!(test.is_none(), "missing class constructor-finished check");
         return Ok(None);
     };
@@ -190,6 +215,19 @@ pub(crate) fn decode(code: &[u8], pc_va: u64, helper_va: u64) -> Result<Option<G
         skip.is_none_or(|s| s == join),
         "class-init guards do not converge"
     );
+    // The final item of a v29 generated initializer may restore the Win64
+    // frame before tail-calling class-init. Both arms return, using the
+    // same epilogue, and RCX already names the verified class. Lower to
+    // the same once-only managed action followed by the hot epilogue.
+    const RESTORE: &[u8]=&[0x48,0x83,0xc4,0x28];
+    if reg==1 && c.consume(RESTORE) {
+        ensure!(c.consume(&[0xe9]),"class-init tail needs a relative jump");
+        let displacement=c.displacement()?;
+        ensure!(c.address(displacement)?==helper_va && c.pos==join
+            && c.rest().starts_with(&[0x48,0x83,0xc4,0x28,0xc3]),
+            "class-init tail uses a different helper or epilogue");
+        return Ok(Some(Guard{consumed:join,class_register:reg,reload:None}))
+    }
     if reg != 1 {
         let src = (reg & 7) as u8;
         let high = u8::from(reg >= 8);
@@ -205,16 +243,28 @@ pub(crate) fn decode(code: &[u8], pc_va: u64, helper_va: u64) -> Result<Option<G
         c.address(displacement)? == helper_va,
         "class-init call targets a different helper"
     );
+    let dest = (reg & 7) as u8;
     let reload = if c.pos == join {
         None
-    } else {
-        let dest = (reg & 7) as u8;
-        ensure!(
-            c.consume(&[if reg >= 8 { 0x4c } else { 0x48 }, 0x8b, 0x05 | dest << 3]),
-            "unexpected class-init continuation"
-        );
+    } else if c.consume(&[if reg >= 8 { 0x4c } else { 0x48 }, 0x8b, 0x05 | dest << 3]) {
         let displacement = c.displacement()?;
         Some((reg, c.address(displacement)?))
+    } else {
+        // Some v29 generated IntPtr writers duplicate the continuation
+        // instead of joining. Cold RCX is reloaded after class init; hot RDX
+        // retains the guarded class. Each path loads its static storage then
+        // writes RBX (all 64 bits) at +8 and returns. Only merge this proven
+        // identical pair; the caller must match the cold reload to the
+        // original slot before restoring hot RDX.
+        ensure!(reg==2 && c.consume(&[0x48,0x8b,0x0d]),"unexpected class-init continuation");
+        let displacement=c.displacement()?;
+        let slot=c.address(displacement)?;
+        const TAIL: &[u8]=&[0x48,0x89,0x5a,8,0x48,0x83,0xc4,0x20,0x5b,0xc3];
+        ensure!(c.consume(&[0x48,0x8b,0x91,0xb8,0,0,0]) && c.consume(TAIL) && c.pos==join
+            && c.rest().starts_with(&[0x48,0x8b,0x92,0xb8,0,0,0])
+            && c.rest().get(7..).is_some_and(|b|b.starts_with(TAIL)),
+            "different class-init IntPtr continuation arms");
+        Some((reg,slot))
     };
     ensure!(
         c.pos == join,
@@ -270,6 +320,57 @@ mod tests {
             );
         }
         assert!(decode(&[0x90], pc, target)?.is_none());
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires SAMABAKE_ROOT"]
+    fn installed_v29_guards_require_cleared_register_and_original_join() -> Result<()> {
+        let root = PathBuf::from(std::env::var_os("SAMABAKE_ROOT").context("SAMABAKE_ROOT")?);
+        let mut data = fs::read(root.join("SamabakeScramble_Data/il2cpp_data/Metadata/global-metadata.dat"))?;
+        let native = fs::read(root.join("GameAssembly.dll"))?;
+        let directory = crate::metadata::player_directory::read(&mut data, &native)?
+            .context("installed v29 player metadata directory")?;
+        let types = RegisteredTypes::parse(&directory.metadata(&data)?, &native)?;
+        let base = types.pe.image_base();
+        let helper = helper_va(&types)?;
+        assert_eq!(helper-base,0x39ddc0);
+        for (at,end,slot) in [(0x2e20c87,0x2e20c9e,0x41a6590),(0x2e20d06,0x2e20d1d,0x417d258)] {
+            let code = executable(&types.pe,at,(end-at) as usize)?;
+            let address=base+u64::from(at);
+            assert!(decode(code,address,helper)?.is_none());
+            assert!(decode_guard(code,address,helper,Some(3))?.is_none());
+            let guard=decode_guard(code,address,helper,Some(5))?.context("v29 original cleared EBP guard")?;
+            assert_eq!(guard.class_register,0);
+            assert_eq!(guard.consumed,(end-at) as usize);
+            assert_eq!(guard.reload,Some((0,base+slot)));
+            assert!(decode_guard(code,address,helper+1,Some(5)).is_err());
+            for changed in [0,1,2,6,7,9,12] {
+                let mut bad=code.to_vec();
+                bad[changed]^=1;
+                assert!(!matches!(decode_guard(&bad,address,helper,Some(5)),Ok(Some(_))),"changed byte {changed}");
+            }
+        }
+        let addr=0x2e28e3a;
+        let split=executable(&types.pe,addr,0x2e28e74-addr as usize)?;
+        let g=decode(split,base+u64::from(addr),helper)?.context("original split IntPtr guard")?;
+        assert_eq!(g,Guard{consumed:0x29,class_register:2,reload:Some((2,base+0x41a8e00))});
+        for change in [8,13,24,34,41,51,57] {
+            let mut bad=split.to_vec();
+            bad[change]^=1;
+            assert!(decode(&bad,base+u64::from(addr),helper).is_err(),"accepted changed split arm {change}");
+        }
+        assert!(decode(&split[..split.len()-1],base+u64::from(addr),helper).is_err());
+        let addr=0x2e351dc;
+        let tail=executable(&types.pe,addr,0x2e351f3-addr as usize)?;
+        let g=decode(tail,base+u64::from(addr),helper)?.context("original tail initializer")?;
+        assert_eq!(g,Guard{consumed:0x12,class_register:1,reload:None});
+        for change in [1,8,12,13,17,20,22] {
+            let mut bad=tail.to_vec();
+            bad[change]^=1;
+            assert!(!matches!(decode(&bad,base+u64::from(addr),helper),Ok(Some(_))),
+                "accepted changed tail arm {change}");
+        }
         Ok(())
     }
 

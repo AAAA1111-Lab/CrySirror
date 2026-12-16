@@ -171,6 +171,21 @@ fn get_reference(e: &Engine, vm: &mut Runtime, director: &Value, id: &Value, val
 
 pub(super) fn install(vm: &mut Runtime, e: &Shared) {
     play::install(vm, e);
+    // 2019.4 9343E0: a native exposed-property table resolves a name. The
+    // tables here are PlayableDirectors, named by their instance id.
+    if e.unity_version == "2019.4.9f1" {
+        on(vm, e, "UnityEngine.ExposedPropertyResolver", &["ResolveReferenceBindingsInternal_Injected"], 3, true, |e, vm, a| {
+            let id = i32::try_from(a[0].as_native_int()?).map_err(|_| host("unknown exposed property table"))?;
+            let director = {
+                let w = e.world()?;
+                if w.objects.get(&id).is_none_or(|o| o.class != 320) {
+                    return Err(host("unknown exposed property table"));
+                }
+                w.wrapper(id)?
+            };
+            get_reference(e, vm, &director, &a[1], &a[2])
+        });
+    }
     // ---- Exposed references (IExposedPropertyTable) ----
     on(vm, e, DIRECTOR, &["SetReferenceValue_Injected"], 2, false, |e, vm, a| {
         set_reference(e, vm, &a[0], &a[1], Some(&a[2]))?;

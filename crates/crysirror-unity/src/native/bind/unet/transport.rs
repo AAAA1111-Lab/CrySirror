@@ -695,6 +695,21 @@ impl Domain {
                 )
             }
             "ConnectAsNetworkHost"|"ConnectToNetworkPeer"|"DisconnectNetworkHost"|"ReceiveRelayEventFromHost"|"Internal_ConnectEndPoint"|"SetPacketStat"=>s.relay_call(vm,name,a),
+            // 2019.4 renamed the relay calls; the argument layouts are unchanged.
+            "ConnectAsNetworkHostInternal" | "ConnectToNetworkPeerInternal" | "ReceiveRelayEventFromHostInternal" => {
+                s.relay_call(vm, name.trim_end_matches("Internal"), a)
+            }
+            // 368A50 is empty: multicast locks are an Android Wi-Fi concept.
+            "SetMulticastLock" => Ok(None),
+            // C93DF0 LoadLibraryW's a game-supplied native plug-in. Native
+            // plug-ins are never executed here, so the load takes the
+            // original "Could not find supplied encryption library." path
+            // and encryption stays inactive.
+            "LoadEncryptionLibraryInternal" => number(0),
+            "UnloadEncryptionLibraryInternal" => Ok(None),
+            "IsEncryptionActiveInternal" => number(0),
+            // C92AC0: without a plug-in the safe size is the requested size.
+            "GetEncryptionSafeMaxPacketSizeInternal" => number(i32::from(arg(0)? as u16)),
             "RemoveHost" => number(s.remove(arg(0)?).is_ok() as i32),
             "Connect" | "ConnectWithSimulator" | "ConnectWithSimulatorInternal" => {
                 let sim = if a.len() == 6 {

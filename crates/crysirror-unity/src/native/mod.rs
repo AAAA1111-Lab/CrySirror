@@ -13,6 +13,7 @@ pub(crate) mod lifecycle;
 pub(crate) mod loader;
 pub(crate) mod math;
 pub(crate) mod render;
+pub(crate) mod realtime_gi_2017;
 pub(crate) mod serial;
 pub(crate) mod session;
 pub(crate) mod trees;
@@ -81,6 +82,10 @@ pub(crate) struct Engine {
     pub probes: Mutex<bind::probes::Probes>,
     pub font_engine: Mutex<bind::font_engine::FontEngineState>,
     pub services: Mutex<bind::runtime_services::Services>,
+    pub device_settings: Mutex<bind::device_settings::DeviceSettings>,
+    pub uir: Mutex<bind::uir::Uir>,
+    pub dsp: Mutex<bind::dsp::Dsp>,
+    pub legacy_peer: Mutex<Option<bind::legacy_network::peer::State>>,
     pub devices: Mutex<bind::devices::Devices>,
     pub dynamics: Mutex<Option<bind::physics::body::Dynamics>>,
     pub physics_meshes: Mutex<bind::physics::MeshCache>,
@@ -108,6 +113,7 @@ pub(crate) struct Engine {
     /// outermost operation finishes (guest constructors can collect).
     pub gfx: Mutex<gfx::Gfx>,
     pub msgpack: bind::msgpack::Cache,
+    pub catalog: Arc<crate::player_paths::prefetch::Pipeline>,
     pub audio: Mutex<bind::audio::Audio>,
     pub video: Mutex<HashMap<i32, bind::video::Playback>>,
     pub bags: Mutex<bind::imgui::Bags>,

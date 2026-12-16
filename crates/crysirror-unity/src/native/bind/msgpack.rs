@@ -13,6 +13,7 @@ use crate::msgpack::{self as mp, Value as M};
 use crate::native::{Engine, R, Shared, host, math::f32_arg};
 use crysirror_dotnet::clr::{
     MethodHandle, Runtime, TypeHandle, Value,
+    heap::RootedObject,
     runtime::MethodKey,
     value::{FieldHandle, ManagedByRef, ObjectData, StructValue},
 };
@@ -38,6 +39,9 @@ struct Member {
 pub(crate) struct ObjInfo {
     ty: TypeHandle,
     members: Vec<Member>,
+    // Retain the first inherited declaration for duplicate keys, exactly as
+    // the linear search does for small records. Never cache guest values.
+    names: Option<HashMap<String, usize>>,
     int_keys: bool,
     value_type: bool,
     before: Option<MethodHandle>,
@@ -187,7 +191,16 @@ fn info(e: &Engine, vm: &mut Runtime, ty: &TypeHandle) -> R<Arc<ObjInfo>> {
     let before = find(vm, &["OnBeforeSerialize", "MessagePack.IMessagePackSerializationCallbackReceiver.OnBeforeSerialize"])?;
     let after = find(vm, &["OnAfterDeserialize", "MessagePack.IMessagePackSerializationCallbackReceiver.OnAfterDeserialize"])?;
     let ctor = crate::player_scene::message(vm, ty, ".ctor").map_err(crate::native::anyhow_err)?;
-    let i = Arc::new(ObjInfo { ty: ty.clone(), members, int_keys, value_type, before, after, ctor });
+    let names = (!int_keys && members.len() >= 8).then(|| {
+        let mut names = HashMap::with_capacity(members.len());
+        for (index, member) in members.iter().enumerate() {
+            if let Key::Str(name) = &member.key {
+                names.entry(name.clone()).or_insert(index);
+            }
+        }
+        names
+    });
+    let i = Arc::new(ObjInfo { ty: ty.clone(), members, names, int_keys, value_type, before, after, ctor });
     e.msgpack.0.lock().map_err(|_| host("msgpack cache"))?.insert(ty.clone(), i.clone());
     Ok(i)
 }
@@ -221,22 +234,55 @@ fn int(v: &M) -> i64 {
     }
 }
 
-/// Decode `v` as the managed type `ty`.
-fn read(e: &Engine, vm: &mut Runtime, v: &M, ty: &TypeHandle, depth: usize) -> R<Value> {
+/// Host-only children must stay rooted while constructors/setters/callbacks run.
+/// Each Deserialize owns its own stack of roots, even with managed reentry:
+/// after the callback returns, CLR's Immediate path pushes the value onto
+/// the managed caller stack before the next GC/thread safepoint.
+#[derive(Default)]
+struct ReadRoots(Vec<RootedObject>);
+
+impl ReadRoots {
+    fn keep(&mut self, vm: &Runtime, value: &Value) -> R<()> {
+        let mut result = Ok(());
+        value.visit_object_refs(|object| {
+            // Nested objects were protected before their constructor ran.
+            // Avoid registering that same handle a second time on return.
+            if result.is_ok() && self.0.last().is_none_or(|r| r.object() != object) {
+                result = vm.root(object).map(|root| self.0.push(root));
+            }
+        });
+        result
+    }
+}
+
+fn read(e: &Engine, vm: &mut Runtime, v: &M, ty: &TypeHandle, depth: usize, roots: &mut ReadRoots) -> R<Value> {
     if depth > 64 {
         return Err(err("MessagePack nesting exceeds 64"));
     }
+    // Built-in handles use CLI element codes. Numeric leaves dominate
+    // nested records and need neither reflection nor an allocated type name.
+    if ty.is_primitive_scalar() {
+        match ty.token {
+            2 => return Ok(Value::I32(i32::from(matches!(v, M::Bool(true)) || int(v) != 0))),
+            3..=9 => return Ok(Value::I32(int(v) as i32)),
+            10 | 11 => return Ok(Value::I64(int(v))),
+            12 => return Ok(Value::F32(num(v) as f32)),
+            13 => return Ok(Value::F64(num(v))),
+            _ => {}
+        }
+    }
+    // A known record already passed enum and special formatter dispatch.
+    // Drop the cache lock before invoking any reentrant constructor or setter.
+    if !ty.is_builtin() && !matches!(v, M::Nil) {
+        let cached = e.msgpack.0.lock().map_err(|_| host("msgpack cache"))?.get(ty).cloned();
+        if let Some(record) = cached {
+            return read_object(e, vm, v, &record, depth, roots);
+        }
+    }
     let name = vm.type_name(ty)?;
-    let base = name.split('`').next().unwrap_or(&name).to_owned();
     if ty.is_builtin() {
-        let out = match base.as_str() {
-            "System.Boolean" => Value::I32(i32::from(matches!(v, M::Bool(true)) || int(v) != 0)),
-            "System.SByte" | "System.Byte" | "System.Int16" | "System.UInt16" | "System.Char" | "System.Int32" | "System.UInt32" => {
-                Value::I32(int(v) as i32)
-            }
-            "System.Int64" | "System.UInt64" => Value::I64(int(v)),
-            "System.Single" => Value::F32(num(v) as f32),
-            "System.Double" => Value::F64(num(v)),
+        let base = name.split('`').next().unwrap_or(&name);
+        let out = match base {
             "System.String" => match v {
                 M::Str(s) => Value::Object(vm.string(s)?),
                 M::Nil => Value::Null,
@@ -262,8 +308,8 @@ fn read(e: &Engine, vm: &mut Runtime, v: &M, ty: &TypeHandle, depth: usize) -> R
                     let elem = ty.generic_args.first().cloned().ok_or_else(|| host("collection without T"))?;
                     let mut values = Vec::with_capacity(items.len());
                     for it in items {
-                        let x = read(e, vm, it, &elem, depth + 1)?;
-                        e.keep(vm, &x)?;
+                        let x = read(e, vm, it, &elem, depth + 1, roots)?;
+                        roots.keep(vm, &x)?;
                         values.push(x);
                     }
                     Value::Object(vm.new_collection(ty, values)?.ok_or_else(|| host(format!("{name} is not a collection")))?)
@@ -274,7 +320,7 @@ fn read(e: &Engine, vm: &mut Runtime, v: &M, ty: &TypeHandle, depth: usize) -> R
                 M::Nil => Value::Null,
                 other => {
                     let inner = ty.generic_args.first().cloned().ok_or_else(|| host("Nullable without T"))?;
-                    let x = read(e, vm, other, &inner, depth + 1)?;
+                    let x = read(e, vm, other, &inner, depth + 1, roots)?;
                     vm.box_value(x, &inner)?
                 }
             },
@@ -284,8 +330,8 @@ fn read(e: &Engine, vm: &mut Runtime, v: &M, ty: &TypeHandle, depth: usize) -> R
                     let elem = ty.generic_args.first().cloned().ok_or_else(|| host("List without T"))?;
                     let mut values = Vec::with_capacity(items.len());
                     for it in items {
-                        let x = read(e, vm, it, &elem, depth + 1)?;
-                        e.keep(vm, &x)?;
+                        let x = read(e, vm, it, &elem, depth + 1, roots)?;
+                        roots.keep(vm, &x)?;
                         values.push(x);
                     }
                     Value::Object(vm.new_list(ty, values)?)
@@ -296,12 +342,12 @@ fn read(e: &Engine, vm: &mut Runtime, v: &M, ty: &TypeHandle, depth: usize) -> R
                 M::Nil => Value::Null,
                 M::Map(pairs) => {
                     let (k, val) = (ty.generic_args[0].clone(), ty.generic_args[1].clone());
-                    let mut entries = Vec::new();
+                    let mut entries = Vec::with_capacity(pairs.len());
                     for (a, b) in pairs {
-                        let ka = read(e, vm, a, &k, depth + 1)?;
-                        e.keep(vm, &ka)?;
-                        let vb = read(e, vm, b, &val, depth + 1)?;
-                        e.keep(vm, &vb)?;
+                        let ka = read(e, vm, a, &k, depth + 1, roots)?;
+                        roots.keep(vm, &ka)?;
+                        let vb = read(e, vm, b, &val, depth + 1, roots)?;
+                        roots.keep(vm, &vb)?;
                         entries.push((ka, vb));
                     }
                     let dict = vm.new_dictionary(ty, entries)?;
@@ -320,8 +366,8 @@ fn read(e: &Engine, vm: &mut Runtime, v: &M, ty: &TypeHandle, depth: usize) -> R
                             let M::Array(items) = &h[rank] else { return Err(err("multidimensional array elements expected")) };
                             let mut values = Vec::with_capacity(items.len());
                             for it in items {
-                                let x = read(e, vm, it, &elem, depth + 1)?;
-                                e.keep(vm, &x)?;
+                                let x = read(e, vm, it, &elem, depth + 1, roots)?;
+                                roots.keep(vm, &x)?;
                                 values.push(x);
                             }
                             Value::Object(vm.new_md_array(elem, &lengths, values)?)
@@ -336,8 +382,8 @@ fn read(e: &Engine, vm: &mut Runtime, v: &M, ty: &TypeHandle, depth: usize) -> R
                         M::Array(items) => {
                             let mut values = Vec::with_capacity(items.len());
                             for it in items {
-                                let x = read(e, vm, it, &elem, depth + 1)?;
-                                e.keep(vm, &x)?;
+                                let x = read(e, vm, it, &elem, depth + 1, roots)?;
+                                roots.keep(vm, &x)?;
                                 values.push(x);
                             }
                             Value::Object(vm.new_array(elem, values)?)
@@ -359,46 +405,55 @@ fn read(e: &Engine, vm: &mut Runtime, v: &M, ty: &TypeHandle, depth: usize) -> R
     }
     if let Some(&(_, layout, n)) = UNITY_FLOATS.iter().find(|(t, _, _)| *t == name) {
         let M::Array(items) = v else { return Err(err(format!("{name} expects an array, got {:.200}", format!("{v:?}")))) };
-        let f: Vec<f32> = items.iter().take(n).map(|x| num(x) as f32).collect();
-        return e.layouts.make(vm, layout, &f);
+        return read_components(e, vm, layout, &items[..items.len().min(n)]);
     }
     if name == "UnityEngine.Color32" {
         let M::Array(items) = v else { return Err(err("Color32 expects an array")) };
-        let f: Vec<f32> = items.iter().take(4).map(|x| num(x) as f32).collect();
-        return e.layouts.make(vm, "UnityEngine.Color32", &f);
+        return read_components(e, vm, "UnityEngine.Color32", &items[..items.len().min(4)]);
     }
     if matches!(v, M::Nil) {
         return if vm.value_type_handle(ty)? { vm.default_value(ty) } else { Ok(Value::Null) };
     }
     let i = info(e, vm, ty)?;
-    read_object(e, vm, v, &i, depth)
+    read_object(e, vm, v, &i, depth, roots)
 }
 
-fn read_object(e: &Engine, vm: &mut Runtime, v: &M, i: &ObjInfo, depth: usize) -> R<Value> {
+// Unity vector, quaternion and colour formatters all have at most four components.
+fn read_components(e: &Engine, vm: &mut Runtime, layout: &str, items: &[M]) -> R<Value> {
+    let mut components = [0.; 4];
+    for (dst, src) in components.iter_mut().zip(items) {
+        *dst = num(src) as f32;
+    }
+    e.layouts.make(vm, layout, &components[..items.len()])
+}
+
+fn read_object(e: &Engine, vm: &mut Runtime, v: &M, i: &ObjInfo, depth: usize, roots: &mut ReadRoots) -> R<Value> {
     let ty = &i.ty;
-    let mut values: Vec<(usize, Value)> = Vec::new();
+    let mut values: Vec<(usize, Value)> = Vec::with_capacity(i.members.len());
     match v {
         M::Array(items) if i.int_keys => {
             for (mi, m) in i.members.iter().enumerate() {
                 let Key::Int(k) = m.key else { continue };
                 if let Some(x) = items.get(k as usize) {
-                    let val = read(e, vm, x, &m.ty, depth + 1)?;
-                    e.keep(vm, &val)?;
+                    let val = read(e, vm, x, &m.ty, depth + 1, roots)?;
+                    roots.keep(vm, &val)?;
                     values.push((mi, val));
                 }
             }
         }
         M::Map(pairs) => {
             for (k, x) in pairs {
-                let Some(mi) = i.members.iter().position(|m| match (&m.key, k) {
-                    (Key::Str(s), M::Str(t)) => s == t,
-                    (Key::Int(a), other) => *a == int(other) && !matches!(other, M::Str(_)),
-                    _ => false,
-                }) else {
-                    continue;
+                let index = match (k, &i.names) {
+                    (M::Str(name), Some(names)) => names.get(name).copied(),
+                    (M::Str(name), None) => i.members.iter().position(|m| matches!(&m.key, Key::Str(s) if s == name)),
+                    _ => {
+                        let n = int(k);
+                        i.members.iter().position(|m| matches!(m.key, Key::Int(a) if a == n))
+                    }
                 };
-                let val = read(e, vm, x, &i.members[mi].ty, depth + 1)?;
-                e.keep(vm, &val)?;
+                let Some(mi) = index else { continue };
+                let val = read(e, vm, x, &i.members[mi].ty, depth + 1, roots)?;
+                roots.keep(vm, &val)?;
                 values.push((mi, val));
             }
         }
@@ -417,7 +472,7 @@ fn read_object(e: &Engine, vm: &mut Runtime, v: &M, i: &ObjInfo, depth: usize) -
         return Ok(Value::Struct(s));
     }
     let obj = vm.new_object(ty)?;
-    e.keep(vm, &Value::Object(obj))?;
+    roots.keep(vm, &Value::Object(obj))?;
     if let Some(c) = &i.ctor {
         vm.invoke(c.clone(), &[Value::Object(obj)])?;
     }
@@ -562,9 +617,9 @@ fn write(e: &Engine, vm: &mut Runtime, out: &mut Vec<u8>, v: &Value, ty: &TypeHa
         return Err(err("MessagePack nesting exceeds 64"));
     }
     let name = vm.type_name(ty)?;
-    let base = name.split('`').next().unwrap_or(&name).to_owned();
+    let base = name.split('`').next().unwrap_or(&name);
     if ty.is_builtin() {
-        match (base.as_str(), v) {
+        match (base, v) {
             (_, Value::Null) => out.push(0xc0),
             ("System.Boolean", x) => out.push(if x.as_i32()? != 0 { 0xc3 } else { 0xc2 }),
             ("System.UInt32", Value::I32(i)) => w_int(out, i64::from(*i as u32)),
@@ -750,6 +805,34 @@ fn decode_root(bytes: &[u8]) -> R<M> {
     Ok(v)
 }
 
+/// Decode a packed System.Byte[] while borrowing the heap. The decoder
+/// returns an owning tree, with no VM callbacks until the borrow is over.
+/// The exact previous coercions/errors are retained for other shapes.
+#[cfg(test)]
+fn decode_array(vm: &Runtime, input: &Value) -> R<M> {
+    decode_prepared(vm, input, None)
+}
+
+fn decode_prepared(vm: &Runtime, input: &Value, catalog: Option<&crate::player_paths::prefetch::Pipeline>) -> R<M> {
+    if let Value::Object(o) = input
+        && let ObjectData::Array { element_type, lengths, elements, .. } = vm.heap.get(*o)?
+        && *element_type == TypeHandle::builtin(5)
+        && lengths.len() == 1
+        && let Some(wire) = elements.bytes()
+    {
+        if let Some(tree) = catalog.and_then(|c| c.take(wire)) {
+            return Ok(tree);
+        }
+        return decode_root(wire);
+    }
+    decode_expanded(vm, input)
+}
+
+fn decode_expanded(vm: &Runtime, input: &Value) -> R<M> {
+    let wire: Vec<u8> = crate::native::serial::array_items(vm, input)?.iter().map(|v| v.as_i32().unwrap_or(0) as u8).collect();
+    decode_root(&wire)
+}
+
 pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     let owners: Vec<(usize, TypeHandle)> = vm
         .assemblies()
@@ -778,14 +861,13 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
                 ("Deserialize", 1 | 2, true) => {
                     let _ = vm.bind_generic_definition(&handle, move |vm, m, a| {
                         let e = &*engine;
-                        let _scope = e.scope();
+                        let mut roots = ReadRoots::default();
                         let t = m.method_args.first().cloned().ok_or_else(|| host("Deserialize<T> without T"))?;
                         if a[0].is_null() {
                             return Err(crysirror_dotnet::clr::Error::Managed { type_name: "System.ArgumentNullException".into(), message: "bytes".into(), stack_trace: Vec::new() });
                         }
-                        let bytes: Vec<u8> = crate::native::serial::array_items(vm, &a[0])?.iter().map(|v| v.as_i32().unwrap_or(0) as u8).collect();
-                        let tree = decode_root(&bytes)?;
-                        Ok(Some(read(e, vm, &tree, &t, 0)?))
+                        let tree = decode_prepared(vm, &a[0], Some(&e.catalog))?;
+                        Ok(Some(read(e, vm, &tree, &t, 0, &mut roots)?))
                     });
                 }
                 ("Serialize", 1 | 2, false) => {
@@ -823,5 +905,146 @@ mod tests {
             let body = if header[0] == 0xc7 { &out[3..] } else { &out[2..] };
             assert_eq!(timestamp_ticks(body), ticks);
         }
+    }
+    #[test]
+    #[ignore = "set CRYSIRROR_MSGPACK_BORROW_FIXTURE to the compiled MsgpackBorrowFixture.cs DLL"]
+    fn native_deserialize_packed_borrow_survives_reentry_no_aliasing() -> R<()> {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        const LOOPS: i32 = 4096;
+        const PROBE: &str = "MsgpackRootFixture.Probe";
+        {
+            let engine = crate::native::session::empty_engine("2018.2.21f1", [640, 480]);
+            let mut vm = Runtime::new();
+            let asm = vm.load_assembly(
+                &std::fs::read(
+                    std::env::var_os("CRYSIRROR_MSGPACK_BORROW_FIXTURE").expect("fixture path"),
+                )
+                .unwrap(),
+            )?;
+            install(&mut vm, &engine);
+            let collect_count = Arc::new(AtomicUsize::new(0));
+            let collect_counter = collect_count.clone();
+            let collect = vm.find_method(asm, PROBE, "Collect", 0)?;
+            vm.bind_generic_definition(&collect, move |vm, _, _| {
+                if collect_counter.fetch_add(1, Ordering::Relaxed) % 128 == 0 {
+                    vm.collect_garbage()?;
+                }
+                Ok(None)
+            })?;
+            let leaf = b"\x81\xa4Text\xa1x";
+            let packet = [
+                b"\x83\xa6Struct".as_slice(),
+                leaf,
+                b"\xa5Array\x91",
+                leaf,
+                b"\xa5Child",
+                leaf,
+            ]
+            .concat();
+            let input = vm.new_byte_array(packet)?;
+            let input_hold = vm.root(input)?;
+            let outer_scope = engine.scope();
+            let sentinel = Value::Object(vm.string("frame-sentinel")?);
+            engine.keep(&vm, &sentinel)?;
+            let r = vm.invoke_static(
+                asm,
+                PROBE,
+                "Run",
+                &[Value::Object(input), Value::I32(LOOPS)],
+            )?;
+            assert_eq!(r, Some(Value::I32(LOOPS)));
+            let before = engine.temp.lock().unwrap().1.len();
+            let malformed = Value::Object(vm.new_byte_array(vec![0x81])?);
+            assert_eq!(
+                vm.invoke_static(asm, PROBE, "Malformed", &[malformed])?,
+                Some(Value::I32(1))
+            );
+            assert!(collect_count.load(Ordering::Relaxed) >= (3 * LOOPS) as usize);
+            assert_eq!(before, 1);
+            let fault_packet = [b"\x81\xa5Child".as_slice(), leaf].concat();
+            let fault_input = Value::Object(vm.new_byte_array(fault_packet)?);
+            assert_eq!(
+                vm.invoke_static(asm, PROBE, "Fault", &[fault_input])?,
+                Some(Value::I32(1))
+            );
+            assert_eq!(engine.temp.lock().unwrap().1.len(), 1);
+            vm.collect_garbage()?;
+            assert_eq!(vm.get_string(sentinel.as_object()?)?, "frame-sentinel");
+            let live_counts = vm.heap.live_object_count();
+            assert!(
+                live_counts < 1000,
+                "temporary graph escaped after {LOOPS} calls: {live_counts}"
+            );
+            drop((input_hold, outer_scope));
+            vm.collect_garbage()?;
+            assert!(engine.temp.lock().unwrap().1.is_empty());
+            assert!(vm.get_string(sentinel.as_object()?).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn borrowed_packed_wire_preserves_legacy_decode_and_releases_heap_borrow() -> R<()> {
+        let mut vm = Runtime::new();
+        let raw = vec![0xc4, 3, 0x80, 0x00, 0xff];
+        let packet = Value::Object(vm.new_byte_array(raw.clone())?);
+        let root = vm.root(packet.as_object()?)?;
+        let legacy = decode_expanded(&vm, &packet)?;
+        let optimized = decode_array(&vm, &packet)?;
+        assert_eq!(legacy, optimized);
+        assert_eq!(optimized, M::Bin(vec![0x80, 0, 0xff]));
+        let ObjectData::Array { elements, .. } = vm.heap.get_mut(root.object())? else {
+            panic!("byte array")
+        };
+        elements.bytes_mut().unwrap()[2] = 0x21;
+        vm.collect_garbage()?;
+        assert_eq!(
+            optimized,
+            M::Bin(vec![0x80, 0, 0xff]),
+            "result owns original bytes"
+        );
+        assert_eq!(
+            decode_array(&vm, &packet)?,
+            M::Bin(vec![0x21, 0, 0xff]),
+            "reads current bytes"
+        );
+        for wire in [
+            vec![],
+            vec![0xc4],
+            vec![0xc4, 2, 0xff],
+            vec![0xc1],
+            vec![0x81],
+            vec![0xc7, 1, 99, 0xc1],
+        ] {
+            let damaged = Value::Object(vm.new_byte_array(wire)?);
+            assert_eq!(
+                decode_array(&vm, &damaged).unwrap_err().to_string(),
+                decode_expanded(&vm, &damaged).unwrap_err().to_string()
+            );
+        }
+        let mut extension = vec![u8::try_from(raw.len()).unwrap()];
+        extension.extend(lz4_flex::block::compress(&raw));
+        let mut compressed = vec![0xc7, u8::try_from(extension.len()).unwrap(), 99];
+        compressed.extend(extension);
+        let source = Value::Object(vm.new_byte_array(compressed)?);
+        assert_eq!(decode_array(&vm, &source)?, decode_expanded(&vm, &source)?);
+        assert_eq!(decode_array(&vm, &source)?, M::Bin(vec![0x80, 0, 0xff]));
+        let int_type = vm.builtin("System.Int32");
+        let coerced = Value::Object(vm.new_array(
+            int_type,
+            vec![Value::I32(-60), Value::I32(1), Value::I32(639)],
+        )?);
+        assert_eq!(
+            decode_array(&vm, &coerced)?,
+            decode_expanded(&vm, &coerced)?
+        );
+        assert_eq!(decode_array(&vm, &coerced)?, M::Bin(vec![0x7f]));
+        for invalid in [Value::I32(0), Value::Null] {
+            assert_eq!(
+                decode_array(&vm, &invalid).unwrap_err().to_string(),
+                decode_expanded(&vm, &invalid).unwrap_err().to_string()
+            );
+        }
+        Ok(())
     }
 }

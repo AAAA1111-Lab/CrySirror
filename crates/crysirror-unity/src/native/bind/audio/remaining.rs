@@ -33,6 +33,11 @@ fn config() -> R<std::sync::MutexGuard<'static, Config>> {
     C.get_or_init(Default::default).lock().map_err(|_| crate::native::host("audio configuration lock"))
 }
 
+/// The configured DSP buffer size in frames.
+pub(crate) fn dsp_buffer_size() -> R<u32> {
+    Ok(config()?.buffer.max(1) as u32)
+}
+
 fn velocity_modes() -> R<std::sync::MutexGuard<'static, HashMap<i32, i32>>> {
     static M: std::sync::OnceLock<std::sync::Mutex<HashMap<i32, i32>>> = std::sync::OnceLock::new();
     M.get_or_init(Default::default).lock().map_err(|_| crate::native::host("audio listener lock"))

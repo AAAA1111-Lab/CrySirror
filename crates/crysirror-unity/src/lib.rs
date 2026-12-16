@@ -103,6 +103,8 @@ pub struct SerializedType {
     pub class_id: i32,
     pub script_type_index: i16,
     pub script_id: Option<[u8; 16]>,
+    /// Fingerprint recorded by the Unity serialization writer.
+    pub type_hash: [u8; 16],
     pub tree: Option<std::sync::Arc<typetree::TypeTree>>,
 }
 
@@ -347,13 +349,32 @@ pub struct TreeRegistry {
     /// Other distinct trees recorded for a script id (bundles built from
     /// different revisions of the same script).
     alternates: HashMap<[u8; 16], Vec<Arc<typetree::TypeTree>>>,
+    /// Canonical script fingerprints from the player itself, not guest bundles.
+    script_hashes_2017: HashMap<[u8; 16], [u8; 16]>,
 }
 
 impl TreeRegistry {
     #[cfg(feature="player")]
     pub(crate) fn snapshot(&self)->Self{
-        Self{by_class:self.by_class.clone(),by_script:self.by_script.clone(),alternates:self.alternates.clone()}
+        Self{by_class:self.by_class.clone(),by_script:self.by_script.clone(),alternates:self.alternates.clone(),script_hashes_2017:self.script_hashes_2017.clone()}
     }
+    #[cfg(feature = "player")]
+    pub(crate) fn record_player_script_hashes(&mut self, file: &SerializedFile) {
+        if file.unity_version != "2017.4.24f1" {
+            return;
+        }
+        for t in &file.types {
+            if let Some(script) = t.script_id {
+                self.script_hashes_2017.entry(script).or_insert(t.type_hash);
+            }
+        }
+    }
+
+    #[cfg(feature = "player")]
+    pub(crate) fn player_script_hash(&self, script: &[u8; 16]) -> [u8; 16] {
+        self.script_hashes_2017.get(script).copied().unwrap_or_default()
+    }
+
     /// Record the trees of a file (the first tree of a key wins).
     pub fn add(&mut self, file: &SerializedFile) {
         for t in &file.types {
@@ -417,7 +438,7 @@ fn read_type(r: &mut Reader, type_trees: bool, format: u32) -> Result<Serialized
     let _stripped = r.u8()?;
     let script_type_index = r.i16()?;
     let script_id = if class_id == class_id::MONO_BEHAVIOUR { Some(r.take(16)?.try_into()?) } else { None };
-    let _old_type_hash = r.take(16)?;
+    let type_hash = r.take(16)?.try_into()?;
     let mut tree = None;
     if type_trees {
         tree = Some(std::sync::Arc::new(typetree::TypeTree::read_blob(r, format)?));
@@ -426,7 +447,7 @@ fn read_type(r: &mut Reader, type_trees: bool, format: u32) -> Result<Serialized
             r.take(deps * 4)?;
         }
     }
-    Ok(SerializedType { class_id, script_type_index, script_id, tree })
+    Ok(SerializedType { class_id, script_type_index, script_id, type_hash, tree })
 }
 
 /// A format-22 reference `SerializedType` with its class, namespace and
@@ -436,13 +457,13 @@ fn read_ref_type(r: &mut Reader, type_trees: bool, format: u32) -> Result<(Seria
     let _stripped = r.u8()?;
     let script_type_index = r.i16()?;
     let script_id = if script_type_index >= 0 { Some(r.take(16)?.try_into()?) } else { None };
-    let _old_type_hash = r.take(16)?;
+    let type_hash = r.take(16)?.try_into()?;
     if !type_trees {
-        return Ok((SerializedType { class_id, script_type_index, script_id, tree: None }, None));
+        return Ok((SerializedType { class_id, script_type_index, script_id, type_hash, tree: None }, None));
     }
     let tree = std::sync::Arc::new(typetree::TypeTree::read_blob(r, format)?);
     let names = (r.cstring()?, r.cstring()?, r.cstring()?);
-    Ok((SerializedType { class_id, script_type_index, script_id, tree: Some(tree) }, Some(names)))
+    Ok((SerializedType { class_id, script_type_index, script_id, type_hash, tree: Some(tree) }, Some(names)))
 }
 
 /// Unity class ids used by the readers.

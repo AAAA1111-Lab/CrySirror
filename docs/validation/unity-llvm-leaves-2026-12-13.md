@@ -20,16 +20,28 @@ Mono loads the original CIL. For supported IL2CPP methods the Rust frontend
 resolves a Windows i386 or AMD64 entry, lifts it to checked scalar CIL and
 registers its original module, token and entry RVA in the CLR. Both routes
 retain their normal method handles, metadata and IL bodies. All call resolution, GC, exception handling and guest data stay in the
-existing runtime. Only pure static straight-line i32/u32 expressions with
+existing runtime. The whole-method tier accepts pure static straight-line i32/u32 expressions with
 one to four arguments, up to 32 i32/u32 locals, no exception regions and at most 64
 pre-return instructions can enter this tier. Overflow-checking instructions,
 calls, memory operations, branches, generic instantiations, unsupported
 signatures and insufficient scheduler or step budget use normal execution.
 A failed native lift still reports its original error.
 
-The CLR tracks up to 8,192 candidates. After 64 calls a candidate may
-enter a 128-entry nonblocking queue. Only successful installations spend
-the 128 executable-page slots. The compiler worker lowers method bodies
+In addition to these whole methods, admitted Mono assemblies can contribute
+[integer expressions inside mixed methods](unity-llvm-regions-render-2026-12-13.md).
+The CLR still executes the enclosing calls, branches and handlers. Disable
+only this extra scan with `CRYSIRROR_CLR_LLVM_REGIONS=0`.
+
+The CLR tracks up to 8,192 candidates. In game domains both initial
+and dynamic DLL loads now submit eligible MethodDefs without waiting for
+first invocation. The nonblocking queue has capacity for 2,048 eager
+entries, 512 distinct expression shapes and 128 hot entries. Set `CRYSIRROR_CLR_LLVM_EAGER=0` to
+retain hot-only admission after 64 calls. The same 64-call policy applies
+to lifted IL. Rejected or unavailable entries continue through the CLR.
+The module report counts MethodDefs queued, including compiler work
+that may still fail. The shutdown counters measure installed code and
+actual native calls. See [DLL and serialization checks](unity-odin-dll-2026-12-13.md).
+The compiler worker lowers method bodies
 and batches up to 32 pending expressions per Clang invocation. Each symbol
 must have a relocation-free, independently validated arm64 body with a
 fixed C ABI. An uninitialized local read rejects the plan. A ready leaf
@@ -39,8 +51,11 @@ GC safepoint. Scheduling boundaries, small step budgets, profiling and GC
 stress retain the frame path. The
 compiler processes no guest symbols, paths, native code or raw LLVM IR.
 The runtime checks the instruction subset and installs immutable anonymous
-RX pages after writing them. Each installed function costs one host page
-(16 KiB here), at most 2 MiB of mappings per domain on this machine.
+RX pages after writing them. A batch now shares one mapping
+rounded to the host page size (16 KiB here), counted once in `rx_bytes`.
+The 32 functions per batch at 512 bytes each fit one such page. In the
+worst case of single-function batches, the eager domain cap of 2,176
+successful installs bounds RX mappings at 34 MiB on this machine.
 
 The SHA-256 key covers a schema and target ABI, Clang version, assembly
 digest and token or native image and loaded metadata digests plus the

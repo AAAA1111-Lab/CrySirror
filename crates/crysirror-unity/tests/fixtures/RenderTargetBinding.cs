@@ -29,12 +29,23 @@ public static class RenderTargetBinding
         if(!target.Create() || !target.IsCreated())return 7;
         RenderTexture.active=target;
         var resized = new Texture2D(3,5,TextureFormat.RGBA32,false);
+        // Check the original exact corner with explicit point sampling.
+        source.filterMode=FilterMode.Point;
         Graphics.Blit(source,target);
         resized.ReadPixels(new Rect(0,0,3,5),0,0,false);
         resized.Apply(false,false);
         var pixels=resized.GetPixels32(0);
+        if(pixels.Length!=15 || pixels[14].r!=220)return 8;
+        // At (5/6,9/10) bilinear repeat mixes the other three corners.
+        // Red = 220*(5/6)*0.7 + 16*(1/6)*0.3, rounded to UNorm8.
+        source.filterMode=FilterMode.Bilinear;
+        source.wrapMode=TextureWrapMode.Repeat;
+        Graphics.Blit(source,target);
+        resized.ReadPixels(new Rect(0,0,3,5),0,0,false);
+        resized.Apply(false,false);
+        pixels=resized.GetPixels32(0);
         RenderTexture.active=null;
         target.Release();
-        return pixels.Length==15 && pixels[14].r==220 ? 0 : 8;
+        return pixels.Length==15 && pixels[14].r==129 ? 0 : 9;
     }
 }

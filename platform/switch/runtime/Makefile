@@ -25,6 +25,8 @@ ELF2NRO := $(DEVKITPRO)/tools/bin/elf2nro
 NACPTOOL := $(DEVKITPRO)/tools/bin/nacptool
 UAM := $(DEVKITPRO)/tools/bin/uam
 TOOLCHAIN ?= nightly
+CONSOLE_FEATURES ?=
+CONSOLE_FEATURE_ARGS := $(if $(strip $(CONSOLE_FEATURES)),--features $(CONSOLE_FEATURES))
 WORKSPACE := ../../..
 
 CPPFLAGS := -I$(DEVKITPRO)/libnx/include
@@ -75,7 +77,7 @@ rust: $(LIBC_DIR)/.patched $(STD_LIBC_DIR)/.patched $(RUST_SRC)/.patched
 	CFLAGS_aarch64_switch="$(CFLAGS) -D__SWITCH__" CXXFLAGS_aarch64_switch="$(CFLAGS) -D__SWITCH__" \
 	__CARGO_TESTS_ONLY_SRC_ROOT=$(CURDIR)/$(RUST_SRC)/library \
 	CARGO_TARGET_DIR=target/switch RUSTFLAGS='--cfg getrandom_backend="custom"' \
-	cargo +$(TOOLCHAIN) build --release -p crysirror-console-player --lib \
+	cargo +$(TOOLCHAIN) build --release -p crysirror-console-player --lib $(CONSOLE_FEATURE_ARGS) \
 	  --target platform/switch/rust/aarch64-switch.json -Zbuild-std=std,panic_abort -Zjson-target-spec \
 	  --config 'patch.crates-io.libc.path="platform/switch/runtime/$(LIBC_DIR)"'
 

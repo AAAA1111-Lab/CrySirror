@@ -12,30 +12,12 @@ pub const ARGB32: i32 = 5;
 pub const DXT1: i32 = 10;
 pub const DXT5: i32 = 12;
 
-fn dds(width: u32, height: u32, fourcc: &[u8; 4], blocks: &[u8]) -> Vec<u8> {
-    let mut h = vec![0u8; 128];
-    let mut put = |at: usize, v: u32| h[at..at + 4].copy_from_slice(&v.to_le_bytes());
-    put(4, 124);
-    put(8, 0x1 | 0x2 | 0x4 | 0x1000 | 0x80000);
-    put(12, height);
-    put(16, width);
-    put(20, blocks.len() as u32);
-    put(28, 1);
-    put(76, 32);
-    put(80, 0x4);
-    put(108, 0x1000);
-    h[..4].copy_from_slice(b"DDS ");
-    h[84..88].copy_from_slice(fourcc);
-    h.extend_from_slice(blocks);
-    h
-}
-
 /// Level 0 as top-down RGBA8.
 pub fn decode(t: &Texture2D) -> Result<ImageSurface> {
     ensure!(t.width > 0 && t.height > 0, "empty Unity texture {}", t.name);
     let (w, h) = (t.width as usize, t.height as usize);
     let pixels = w.checked_mul(h).context("Unity texture size")?;
-    ensure!(pixels * 4 <= crysirror_image::MAX_DECODED_BYTES, "Unity texture exceeds the decode limit");
+    ensure!(pixels <= crysirror_image::MAX_DECODED_BYTES / 4, "Unity texture exceeds the decode limit");
     let take = |n: usize| t.data.get(..n).context("truncated Unity texture data");
     let mut rgba = Vec::with_capacity(pixels * 4);
     match t.format {
@@ -51,21 +33,20 @@ pub fn decode(t: &Texture2D) -> Result<ImageSurface> {
         RGBA32 => rgba.extend_from_slice(take(pixels * 4)?),
         ARGB32 => take(pixels * 4)?.chunks_exact(4).for_each(|p| rgba.extend([p[1], p[2], p[3], p[0]])),
         DXT1 | DXT5 => {
-            let block = if t.format == DXT1 { 8 } else { 16 };
-            let size = w.div_ceil(4).max(1) * h.div_ceil(4).max(1) * block;
-            let fourcc = if t.format == DXT1 { b"DXT1" } else { b"DXT5" };
-            let surface = crysirror_image::decode_standard(&dds(t.width, t.height, fourcc, take(size)?))?;
-            ensure!(surface.width == t.width && surface.height == t.height, "DXT decode size");
-            rgba = surface.rgba;
+            use crysirror_image::block_compressed::Block;
+            let kind = if t.format == DXT1 { Block::Bc1 } else { Block::Bc3 };
+            rgba = crysirror_image::decode_dxt_level(
+                kind, t.width, t.height, take(kind.level_bytes(t.width, t.height))?,
+            )?.rgba;
         }
         other => bail!("unsupported Unity texture format {other} ({})", t.name),
     }
     let row = w * 4;
-    let mut flipped = Vec::with_capacity(rgba.len());
-    for y in (0..h).rev() {
-        flipped.extend_from_slice(&rgba[y * row..(y + 1) * row]);
+    for y in 0..h / 2 {
+        let (top, bottom) = rgba.split_at_mut((h - 1 - y) * row);
+        top[y * row..][..row].swap_with_slice(&mut bottom[..row]);
     }
-    Ok(ImageSurface { width: t.width, height: t.height, rgba: flipped })
+    Ok(ImageSurface { width: t.width, height: t.height, rgba })
 }
 
 /// Unity 5.6 standalone Texture2D, including its optional sibling .resS stream.

@@ -5,6 +5,8 @@
 mod files;
 #[path = "player_host_fs.rs"]
 mod host_fs;
+#[path="player_prefetch.rs"]
+pub(crate) mod prefetch;
 #[cfg(test)]
 #[path = "player_xml_tests.rs"]
 mod xml_tests;
@@ -181,14 +183,19 @@ fn list_merged(storage: &(impl Lookup + ?Sized), mount: Mount, dir: &str) -> Res
         && let Some(installed) = installed_user_data(dir)
         && storage.metadata(Mount::Asset, &installed).map_err(io)?.is_some_and(|m| m.is_directory)
     {
-        for name in storage.list(Mount::Asset, &installed).map_err(io)? {
-            if !names.iter().any(|n| n.eq_ignore_ascii_case(&name)) {
-                names.push(name);
-            }
-        }
-        names.sort();
+        merge_installed_names(&mut names, storage.list(Mount::Asset, &installed).map_err(io)?);
     }
     Ok(names)
+}
+
+// Directory.GetFiles may merge thousands of installed files into an empty
+// overlay. Index once, keeping overlay spelling and the first installed
+// spelling for a case collision, then preserve the original lexical order.
+fn merge_installed_names(names: &mut Vec<String>, installed: Vec<String>) {
+    let mut seen = std::collections::HashSet::with_capacity(names.len() + installed.len());
+    seen.extend(names.iter().map(|s| s.to_ascii_lowercase()));
+    names.extend(installed.into_iter().filter(|s| seen.insert(s.to_ascii_lowercase())));
+    names.sort();
 }
 
 fn directory_entries(
@@ -327,11 +334,12 @@ fn filename_part<'a>(path: &'a str, method: &str) -> &'a str {
 }
 
 const DIR: &str = "System.IO.DirectoryInfo";
-pub fn install(vm: &mut Runtime, data_dir: &str, storage: Arc<dyn ClientStorage>) {
+pub fn install(vm: &mut Runtime, data_dir: &str, storage: Arc<dyn ClientStorage>) -> Arc<prefetch::Pipeline> {
     let exe = format!("{}.exe", data_dir.trim_end_matches('/').strip_suffix("_Data").unwrap_or(data_dir));
     let fs = Arc::new(host_fs::StorageFs(storage.clone(), exe, Default::default()));
     vm.set_host_file_system(fs.clone());
     files::install(vm, storage.clone());
+    let catalog = fs.2.catalog.clone();
     install_directory(vm, fs);
     for method in ["GetExtension", "GetFileName", "GetFileNameWithoutExtension"] {
         vm.bind(
@@ -428,11 +436,23 @@ pub fn install(vm: &mut Runtime, data_dir: &str, storage: Arc<dyn ClientStorage>
         let parent = vm.new_directory_info(if prefix == "C:" { "C:/" } else { prefix })?;
         Ok(Some(Value::Object(parent)))
     });
+    catalog
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn large_catalog_merge_keeps_overlay_priority_and_order() {
+        let mut local = vec!["A.PNG".to_owned(), "local.png".to_owned()];
+        let mut files: Vec<_> = (0..11_060).rev().map(|i| format!("{i:05}.png")).collect();
+        files.extend(["a.png", "B.png", "b.png", "日.PNG", "日.png"].map(String::from));
+        merge_installed_names(&mut local, files);
+        assert_eq!(local.len(), 11_064);
+        assert_eq!(local[0], "00000.png");
+        assert_eq!(&local[11_059..], ["11059.png", "A.PNG", "B.png", "local.png", "日.PNG"]);
+    }
+
     #[test]
     #[cfg(not(target_arch = "wasm32"))]
     fn scoped_file_moves_are_exclusive_and_preserve_targets_on_failure() -> anyhow::Result<()> {

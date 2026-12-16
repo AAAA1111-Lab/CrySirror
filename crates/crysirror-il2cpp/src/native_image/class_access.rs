@@ -41,6 +41,7 @@ pub(super) enum Pointer {
         element: u32,
     },
     FieldAddress(Address),
+    CardBase(u32),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -130,7 +131,7 @@ pub(crate) enum ClassRequest<'a> {
     Reference { address: Address, write: bool },
     FloatField { slot: u32, offset: u32 },
     Wide { slot: u32, offset: u32 },
-    Initialize { bytes: &'a [u8], pc: u64, slot: u32 },
+    Initialize { bytes: &'a [u8], pc: u64, slot: u32, zero_register: Option<usize> },
     Field { slot: u32, offset: u32, width: u8 },
 }
 
@@ -153,6 +154,15 @@ pub(crate) enum ClassBinding {
 }
 
 impl Decoder<'_> {
+    pub(super) fn is_proven_null(&self, reg: usize) -> bool {
+        match self.pointers[reg].and_then(Pointer::reference) {
+            Some(ReferenceValue::Null) => true,
+            Some(ReferenceValue::Local(local)) =>
+                self.null_references[usize::from(local)/64] & (1u64 << (local%64)) != 0,
+            None => false,
+        }
+    }
+
     pub(super) fn tag_pointer(&mut self, reg: usize, ptr: Pointer) -> Result<()> {
         self.write(reg, Expression::constant(0))?;
         if let Pointer::Bits64(value) = ptr {
@@ -205,6 +215,176 @@ impl Emitter<'_> {
         let bytes = &d.input[start..];
         let pc = d.native_entry + start as u64;
         let image_base = d.native_entry - u64::from(self.rva);
+        // Acyclic validated LitMotion closure-cache group, with the original
+        // runtime misses and subscription CAS retained in one semantic block.
+        if bytes.starts_with(&[0x48,0x8b,0x78,0x08,0x48,0x85,0xff,0x0f,0x85])
+            && let Some((hook,span))=self.resolver.v29_playerloop_subscribe_group(u32::try_from(pc-image_base)?)?
+        {
+            ensure!(span <= bytes.len() && d.barrier_store.is_none(), "invalid original PlayerLoop subscriptions extent");
+            self.emit_method(&hook);
+            for reg in [0,1,2,3,6,7,8,9,10,11] {
+                d.regs[reg]=None; d.pointers[reg]=None; d.low[reg]=None;
+            }
+            d.xmm_low.fill(None); d.xmm_block.fill(None);
+            d.pc+=span;
+            return Ok(true);
+        }
+        // Exact bootstrap continuation: Win64 Current icall, hidden 40-byte
+        // public value sret and the registered LitMotion reinstallation call.
+        // The resolver verifies the admitted original player and both ABI
+        // shapes; no host-address value is synthesized into any guest lane.
+        if bytes.starts_with(&[0x48,0x8b,0x05,0xce,0xd9,0x09,0x02])
+            && let Some((hook,span))=self.resolver.v29_playerloop_install(u32::try_from(pc-image_base)?)?
+        {
+            ensure!(span <= bytes.len() && d.barrier_store.is_none(), "invalid original PlayerLoop install extent");
+            self.emit_method(&hook);
+            for reg in [0,1,2,8,9,10,11] {
+                d.regs[reg]=None; d.pointers[reg]=None; d.low[reg]=None;
+            }
+            d.xmm_low.fill(None);
+            d.xmm_block.fill(None);
+            d.pc+=span;
+            return Ok(true);
+        }
+        // This MOVUPS carries a managed reference plus its list length, not
+        // four independently readable scalar dwords. Match the whole original
+        // copy, then let the resolver prove the field and following barrier.
+        if bytes.starts_with(&[0x0f,0x10,0x01,0x48,0x8b,0x88,0xb8,0,0,0,
+            0x0f,0x11,0x81,0x80,0,0,0])
+            && let Some(Pointer::StaticFields(src)) = d.pointers[1]
+            && let Some(Pointer::Class(dst)) = d.pointers[0]
+            && let Some((copy, consumed)) = self.resolver.litmotion_runner_empty_copy(
+                u32::try_from(pc-image_base)?, src, dst)?
+        {
+            ensure!(consumed >= 17 && consumed <= bytes.len() && d.barrier_store.is_none(),
+                "invalid typed runner list copy span");
+            self.emit_method(&copy);
+            for reg in [0, 1, 2, 8] {
+                d.pointers[reg] = None;
+                d.regs[reg] = None;
+                d.low[reg] = None;
+            }
+            d.xmm_low[0] = None;
+            d.xmm_block[0] = None;
+            d.rip_argument = None;
+            d.pc += consumed;
+            return Ok(true);
+        }
+        if bytes.starts_with(&[0x39,0x1d])
+            && (d.pointers[3]==Some(Pointer::Null) || d.regs[3].as_ref().is_some_and(|e|e.il==[0x20,0,0,0,0]))
+            && let Some(Pointer::Class(slot))=d.pointers[2]
+            && let Some((Address{owner:FieldOwner::ClassSlot(prior),offset,receiver:None,index:None},_))=d.barrier_store
+            && prior==slot
+        {
+            let bias=d.pointers[7].and_then(|p| if let Pointer::CardBase(rva)=p {Some(rva)} else {None});
+            if let Some((consumed,base))=self.resolver.runtime_type_card(u32::try_from(pc-image_base)?,slot,offset,bias)? {
+                if bias.is_none() {
+                    // Preserve the actual unconditional Win64 RDI save. The
+                    // common epilogue restores it on both card outcomes.
+                    d.pc=start+7;
+                    ensure!(d.stack_move(0x48)? && d.pc==start+11,"unverified RuntimeType card register save");
+                    d.tag_pointer(7,Pointer::CardBase(base))?;
+                }
+                for reg in [0,1,2,8] {
+                    d.regs[reg]=None;
+                    d.low[reg]=None;
+                    d.pointers[reg]=None;
+                }
+                d.rip_argument=None;
+                d.barrier_store=None;
+                d.pc=start+consumed;
+                return Ok(true)
+            }
+        }
+        if bytes.starts_with(&[0x48,0x8d])
+            && let Some(&form @ (0x1d|0x2d|0x35|0x3d))=bytes.get(2)
+            && match form {
+                0x2d => pc-image_base == 0x22e1528,
+                0x35 => pc-image_base == 0x22ec8b1,
+                _ => true,
+            }
+            && let Some(raw)=bytes.get(3..7)
+        {
+            let displacement=i32::from_le_bytes(raw.try_into()?);
+            if let Ok(rva)=u32::try_from(i64::try_from(pc-image_base)?+7+i64::from(displacement))
+                && self.resolver.v29_card_base(rva)?
+            {
+                d.tag_pointer(usize::from((form>>3)&7),Pointer::CardBase(rva))?;
+                d.pc+=7;
+                return Ok(true);
+            }
+        }
+        if (bytes.starts_with(&[0x39,0x2d]) && d.regs[5].as_ref().is_some_and(|e|e.il==[0x20,0,0,0,0])
+            || bytes.starts_with(&[0x83,0x3d]) && bytes.get(6)==Some(&0))
+            && let Some((reg,bias))=[7,3,6,5].into_iter().find_map(|reg| match d.pointers[reg] {
+                Some(Pointer::CardBase(rva))=>Some((reg,rva)),
+                _=>None,
+            })
+            && let Some((Address{owner:FieldOwner::ClassSlot(slot),offset,receiver:None,index:None},_))=d.barrier_store
+            && let Some(consumed)=self.resolver.biased_static_barrier(u32::try_from(pc-image_base)?,slot,offset,bias,reg)?
+        {
+            if let Some(reg)=match pc-image_base {0x2dc9e63=>Some(2),0x2dc9f81=>Some(8),_=>None} {
+                ensure!(
+                    d.pointers[reg] == Some(Pointer::FieldAddress(Address {
+                        owner:FieldOwner::ClassSlot(slot), offset, receiver:None, index:None,
+                    })),
+                    "UniTask card address differs from its traced static store"
+                );
+            }
+            // This card operation belongs to the preceding managed write.
+            // Only the portable heap's traced store is performed. Both
+            // native branches may leave different volatile values at join.
+            // The PlayerLoop RBP form for the last cell also uses R9.
+            for reg in [0,1,2,8].into_iter().chain((reg==5).then_some(9)) {
+                d.regs[reg]=None;
+                d.low[reg]=None;
+                d.pointers[reg]=None;
+            }
+            d.rip_argument=None;
+            d.barrier_store=None;
+            d.pc+=consumed;
+            return Ok(true);
+        }
+        let native_at=u32::try_from(pc-image_base)?;
+        // The first exact UniTask .cctor marker load produces RDI within
+        // the audited extent; later marker stores already have it tracked.
+        let card=d.pointers[7].or_else(|| {
+            (native_at==0x2dcb514 && d.frame_saves.iter().any(|&(_,r)|r==7)
+                && bytes.get(7..10)==Some(&[0x48,0x8d,0x3d]))
+                .then(|| bytes.get(10..14))
+                .flatten()
+                .and_then(|v| <[u8;4]>::try_from(v).ok())
+                .and_then(|v| u32::try_from(i64::from(native_at)+14+i64::from(i32::from_le_bytes(v))).ok())
+                .map(Pointer::CardBase)
+        });
+        if bytes.starts_with(&[0x83,0x3d])
+            && let Some(Pointer::CardBase(bias))=card
+            && let Some(value)=d.pointers[3].and_then(Pointer::reference)
+            && let Some((consumed,slot,offset))=self.resolver.biased_pre_static_barrier(native_at,bias)?
+        {
+            if native_at==0x2dcb514 { d.tag_pointer(7,Pointer::CardBase(bias))?; }
+
+            let address=Address{receiver:None,owner:FieldOwner::ClassSlot(slot),offset,index:None};
+            let ClassBinding::ClassLoad(check)=self.resolver.class(ClassRequest::Load(slot))?
+                else {bail!("expected a registered pre-barrier static class")};
+            let ClassBinding::Reference{method,..}=self.resolver.class(ClassRequest::Reference{address,write:true})?
+                else {bail!("expected a traced pre-barrier field store")};
+            self.emit_method(&check);
+            self.reference_value(value);
+            self.body.depth=self.body.depth.max(1);
+            self.emit_method(&method);
+            // Both original arms write the same reference before joining.
+            // The only omitted work is redundant native bitmap processing.
+            for reg in [0,1,2,8] {
+                d.regs[reg]=None;
+                d.low[reg]=None;
+                d.pointers[reg]=None;
+            }
+            d.rip_argument=None;
+            d.barrier_store=None;
+            d.pc+=consumed;
+            return Ok(true);
+        }
         if bytes.starts_with(&[0x83, 0x3d])
             && let Some((
                 Address {
@@ -376,15 +556,27 @@ impl Emitter<'_> {
                 return Ok(true);
             }
         }
-        let prefix = usize::from(bytes.first() == Some(&0x41));
-        if matches!(bytes.get(prefix), Some(0xf6 | 0x83))
-            && bytes.get(prefix + 1).is_some_and(|m| m >> 6 == 2)
+        let rex = bytes.first().copied().filter(|b| matches!(b,0x41 | 0x44 | 0x45)).unwrap_or(0);
+        let prefix = usize::from(rex != 0);
+        if let (Some(&op @ (0xf6 | 0x83 | 0x39)), Some(&mode)) =
+            (bytes.get(prefix),bytes.get(prefix+1))
+            && mode >> 6 == 2
+            && (op==0x39 || rex & 4==0)
         {
-            let reg = usize::from(bytes[prefix + 1] & 7) + 8 * prefix;
+            let reg = usize::from(mode & 7) + usize::from(rex & 1) * 8;
             if let Some(Pointer::Class(slot)) = d.pointers[reg] {
+                let zero_register = if op == 0x39 {
+                    let source = usize::from((mode >> 3) & 7) + usize::from(rex & 4) * 2;
+                    ensure!(d.is_proven_null(source)
+                        || d.regs[source].as_ref().is_some_and(|e| e.il == [0x20,0,0,0,0]),
+                        "cctor_finished comparison source is not a proven zero");
+                    Some(source)
+                } else {
+                    None
+                };
                 let ClassBinding::Initialize(guard, action) = self
                     .resolver
-                    .class(ClassRequest::Initialize { bytes, pc, slot })?
+                    .class(ClassRequest::Initialize { bytes, pc, slot, zero_register })?
                 else {
                     bail!("expected class initialization guard")
                 };
@@ -417,8 +609,8 @@ impl Emitter<'_> {
         }
 
         let word = bytes.first() == Some(&0x66);
-        // Only the 16-bit register-to-memory MOV is decoded with this prefix.
-        if word && bytes.get(1)!=Some(&0x89) {return Ok(false)}
+        // Only typed 16-bit stores are decoded with this prefix.
+        if word && !matches!(bytes.get(1),Some(0x89 | 0xc7)) {return Ok(false)}
         let mut pos = usize::from(word);
         let rex = if matches!(bytes.get(pos), Some(0x40..=0x4f)) {
             pos += 1;
@@ -446,7 +638,7 @@ impl Emitter<'_> {
         if zx {
             pos += 1;
         }
-        if !zx && !matches!(op, 0x39 | 0x8b | 0x89 | 0x80 | 0x88 | 0xc6 | 0xc7 | 0x8a | 0x8d) {
+        if !zx && !matches!(op, 0x38 | 0x3a | 0x39 | 0x8b | 0x89 | 0x80 | 0x88 | 0xc6 | 0xc7 | 0x8a | 0x8d) {
             return Ok(false);
         }
         let Some(&m) = bytes.get(pos + 1) else {
@@ -490,6 +682,9 @@ impl Emitter<'_> {
             return Ok(true);
         }
         if word && (m >> 6 == 3 || !matches!(d.pointers[base],Some(Pointer::StaticFields(_) | Pointer::Object{..}))) {return Ok(false)}
+        if word && op==0xc7 && (!matches!(d.pointers[base],Some(Pointer::StaticFields(_))) || reg!=0) {
+            return Ok(false);
+        }
         if m >> 6 == 3 {
             if rex & 8 != 0 && matches!(op, 0x8b | 0x89) {
                 let (src, dst) = if op == 0x8b { (base, reg) } else { (reg, base) };
@@ -685,6 +880,34 @@ impl Emitter<'_> {
             d.pc += pos;
             return Ok(true);
         }
+        if matches!(rex,0x40 | 0x41 | 0x44 | 0x45) && matches!(op,0x38 | 0x3a) {
+            let byte=d.low_byte(reg)?;
+            let address=ptr.address(disp.try_into()?).context("byte compare requires registered field")?;
+            ensure!(address.index.is_none(),"indexed byte field comparison");
+            self.body.depth=self.body.depth.max((1+byte.depth).max(2+u16::from(op==0x3a)));
+            if op==0x3a { self.body.code.extend(byte.il.iter().copied()); }
+            match address.owner {
+                FieldOwner::Definition(owner) => {
+                    let receiver=address.receiver.context("byte compare needs object receiver")?;
+                    let read=self.resolver.scalar_field(owner,address.offset,1,false)?;
+                    self.body.code.extend([0x11,receiver]);
+                    self.emit_method(&read);
+                }
+                FieldOwner::ClassSlot(slot) => {
+                    ensure!(address.receiver.is_none(),"unexpected static receiver");
+                    let ClassBinding::Field(token)=self.resolver.class(ClassRequest::Field{slot,offset:address.offset,width:1})?
+                        else { bail!("expected byte field for comparison") };
+                    self.body.code.push(0x7e);
+                    self.body.code.extend(token.to_le_bytes());
+                }
+                _=>bail!("unknown byte comparison owner"),
+            }
+            // Static CLR I1 reads may sign-extend; CMP uses the byte bits.
+            self.body.code.extend([0x20, 0xff, 0, 0, 0, 0x5f]);
+            if op==0x38 {self.body.code.extend(byte.il);}
+            d.pc+=pos;
+            return Ok(true);
+        }
         if rex & 8==0 && matches!(op,0x8b|0x0f|0x88)
             && let Some(Address{owner:FieldOwner::Definition(owner),receiver:Some(local),offset,index:None})=ptr.address(disp.try_into()?)
         {
@@ -802,6 +1025,12 @@ impl Emitter<'_> {
                         Expression::constant(i32::from(
                             *bytes.get(pos - 1).context("truncated byte store")?,
                         ))
+                    }
+                    0xc7 if reg == 0 && word => {
+                        pos += 2;
+                        Expression::constant(i32::from(u16::from_le_bytes(
+                            bytes.get(pos-2..pos).context("truncated static word store")?.try_into()?,
+                        )))
                     }
                     0xc7 if reg == 0 => {
                         pos += 4;

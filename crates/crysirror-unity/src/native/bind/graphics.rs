@@ -5,6 +5,7 @@
 //! Recognized cooked material passes evaluate their original pixel semantics.
 //! Other material blits currently copy the source and report the shader once.
 mod weather;
+mod copy;
 pub(crate) mod offscreen;
 pub(super) use offscreen::render_meshes_to_target;
 use super::on;
@@ -38,8 +39,13 @@ pub(crate) struct Gl {
     pub color: Vec4,
     pub uv: Vec3,
     pub vertices: Vec<(Vec3, Vec4, Vec3)>,
-    /// Completed primitives: mode, model-view-projection, vertices.
-    pub primitives: Vec<(i32, Mat4, Vec<(Vec3, Vec4, Vec3)>)>,
+    /// Completed primitives: mode, model-view-projection, vertices, the
+    /// main texture of the material pass set when they were issued.
+    pub primitives: Vec<(i32, Mat4, Vec<(Vec3, Vec4, Vec3)>, Option<i32>)>,
+    /// `_MainTex` of the material whose pass was last set (`Material.SetPass`).
+    pub pass_texture: Option<i32>,
+    /// The material whose pass was last set.
+    pub pass_material: Option<i32>,
     pub wireframe: bool,
     pub srgb_write: bool,
     pub invert_culling: bool,
@@ -57,6 +63,8 @@ impl Default for Gl {
             uv: Vec3::ZERO,
             vertices: Vec::new(),
             primitives: Vec::new(),
+            pass_texture: None,
+            pass_material: None,
             wireframe: false,
             srgb_write: false,
             invert_culling: false,
@@ -93,12 +101,38 @@ pub(crate) fn blit(e: &Engine, src: Option<i32>, dst: Option<i32>, scale: Vec2, 
             super::material::pixels(e, dst)?;
         }
     }
+    let Some((w,h)) = e.gfx()?.textures.get(&dst).map(|p| (p.width,p.height)) else {
+        return Err(crate::native::host("Blit destination unavailable"));
+    };
+    let identity = (src.width,src.height) == (w,h) && scale == Vec2::ONE && offset == Vec2::ZERO;
+    let point = super::props::get_num(e, src_id, "m_TextureSettings.m_FilterMode", 1.)? == 0.;
+    let base_only = super::material::mips::count(e, src_id)? == 1;
+    let gamma = e.settings()?.quality.color_space != 1;
+    let unbiased = super::props::get_num(e, src_id, "m_TextureSettings.m_MipBias", 0.)? <= 0.;
+    let rgba = if gamma && ((identity && unbiased)
+        || (point && base_only && src.height == h && scale == Vec2::ONE && offset == Vec2::ZERO))
+    {
+        let mut dest = Pixels { width: w, height: h, rgba: Default::default(), revision: 0 };
+        copy_pixels(&src, &mut dest, scale, offset)?;
+        dest.rgba
+    } else {
+        offscreen::resample(e, src_id, dst, w, h, scale, offset)?
+    };
+    let auto = super::rendertexture::auto_mips(e, dst)?;
     let mut g = e.gfx()?;
     let revision = g.revision();
-    if let Some(dest) = g.textures.get_mut(&dst) {
-        copy_pixels(&src, dest, scale, offset)?;
-        dest.revision = revision;
+    let mut result = Pixels {width:w,height:h,rgba,revision};
+    // The first draw can be an identity conversion even across distinct
+    // format declarations. Never rescan a dynamic target on every draw.
+    if !std::sync::Arc::ptr_eq(&src.rgba, &result.rgba)
+        && g.textures.get(&dst).is_some_and(|p| p.rgba.len() >= 1 << 20)
+        && !g.texture_updates.contains_key(&dst)
+    {
+        g.share_image(&mut result);
     }
+    g.textures.insert(dst, result);
+    if auto { g.mip_chains.remove(&dst); }
+    g.texture_updated(dst);
     Ok(())
 }
 
@@ -132,7 +166,7 @@ fn copy_pixels(src: &Pixels, dest: &mut Pixels, scale: Vec2, offset: Vec2) -> R<
         let mut buf = Vec::new();
         buf.try_reserve_exact(len).map_err(|_| crate::native::host("blit target allocation"))?;
         buf.resize(len, 0);
-        dest.rgba = Arc::new(buf);
+        dest.rgba = buf.into();
     }
     let (out, _) = Arc::get_mut(&mut dest.rgba).unwrap().as_chunks_mut::<4>();
     let mut last = None;
@@ -159,8 +193,7 @@ fn copy_pixels(src: &Pixels, dest: &mut Pixels, scale: Vec2, offset: Vec2) -> R<
 
 #[test]
 fn blit_matches_pixel_centres_and_preserves_shared_sources() {
-    use std::sync::Arc;
-    let src = Pixels { width: 7, height: 5, rgba: Arc::new((0..140).collect()), revision: 1 };
+    let src = Pixels { width: 7, height: 5, rgba: (0..140).collect(), revision: 1 };
     let mut dst = src.clone();
     for (w, h, scale, offset) in [
         (7, 5, Vec2::ONE, Vec2::ZERO),
@@ -182,7 +215,7 @@ fn blit_matches_pixel_centres_and_preserves_shared_sources() {
             }
         }
     }
-    assert_eq!(src.rgba.as_slice(), (0..140).collect::<Vec<u8>>());
+    assert_eq!(src.rgba.as_ref(), (0..140).collect::<Vec<u8>>());
 }
 
 /// Plain Graphics.Blit leaves an explicit destination selected. CopyTexture
@@ -210,27 +243,6 @@ fn id_of(e: &Engine, v: &Value) -> R<Option<i32>> {
     Ok(e.world()?.try_id(v))
 }
 
-fn region_copy(e: &Engine, src: i32, sx: i32, sy: i32, sw: i32, sh: i32, dst: i32, dx: i32, dy: i32) -> R<()> {
-    let Some(s) = super::material::pixels(e, src)? else { return Ok(()) };
-    let Some(mut d) = super::material::pixels(e, dst)? else { return Ok(()) };
-    // Coordinates are bottom-up texels.
-    for j in 0..sh {
-        for i in 0..sw {
-            let (x0, y0, x1, y1) = (sx + i, sy + j, dx + i, dy + j);
-            if x0 < 0 || y0 < 0 || x1 < 0 || y1 < 0 || x0 >= s.width as i32 || y0 >= s.height as i32 || x1 >= d.width as i32 || y1 >= d.height as i32 {
-                continue;
-            }
-            let a = (((s.height as i32 - 1 - y0) * s.width as i32 + x0) * 4) as usize;
-            let b = (((d.height as i32 - 1 - y1) * d.width as i32 + x1) * 4) as usize;
-            std::sync::Arc::make_mut(&mut d.rgba)[b..b + 4].copy_from_slice(&s.rgba[a..a + 4]);
-        }
-    }
-    let mut g = e.gfx()?;
-    d.revision = g.revision();
-    g.textures.insert(dst, d);
-    Ok(())
-}
-
 fn render_buffer_target(vm: &mut Runtime, v: &Value) -> R<Option<i32>> {
     let v = crate::native::math::deref(vm, v)?;
     let Value::Struct(s) = v else { return Ok(None) };
@@ -248,6 +260,26 @@ fn queue(e: &Engine, vm: &mut Runtime, mesh: &Value, submesh: i32, matrix: Mat4,
     let _ = vm;
     e.gfx()?.draw_queue.push(call);
     Ok(())
+}
+
+pub(super) fn gpu_projection(p: Mat4, into_texture: bool) -> Mat4 {
+    let projection = crate::native::render::static_world::programs::d3d_projection(p);
+    if into_texture {
+        Mat4::from_scale(Vec3::new(1., -1., 1.)) * projection
+    } else {
+        projection
+    }
+}
+
+#[test]
+fn gpu_projection_tracks_reversed_z_and_target_y() {
+    let p = Mat4::perspective_rh_gl(1.0, 1.5, 0.1, 100.);
+    let a = gpu_projection(p, false);
+    let b = gpu_projection(p, true);
+    let n = Vec3::new(0., 0.03, -0.1);
+    assert!((a.project_point3(n).z - 1.).abs() < 1e-5);
+    assert!(b.project_point3(Vec3::NEG_Z * 100.).z.abs() < 1e-5);
+    assert_eq!(a.project_point3(n).y, -b.project_point3(n).y);
 }
 
 pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
@@ -296,26 +328,17 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         blit(e, id_of(e, &a[0])?, id_of(e, &a[1])?, Vec2::ONE, Vec2::ZERO)?;
         Ok(None)
     });
-    on(vm, e, G, &["CopyTexture_Full", "ConvertTexture_Full"], 2, true, |e, _, a| {
+    copy::install(vm, e);
+    on(vm, e, G, &["ConvertTexture_Full"], 2, true, |e, _, a| {
         blit(e, id_of(e, &a[0])?, id_of(e, &a[1])?, Vec2::ONE, Vec2::ZERO)?;
         Ok(Some(Value::I32(1)))
     });
-    on(vm, e, G, &["CopyTexture_Slice_AllMips", "ConvertTexture_Slice"], 4, true, |e, _, a| {
+    on(vm, e, G, &["ConvertTexture_Slice"], 4, true, |e, _, a| {
         blit(e, id_of(e, &a[0])?, id_of(e, &a[2])?, Vec2::ONE, Vec2::ZERO)?;
         Ok(Some(Value::I32(1)))
     });
-    on(vm, e, G, &["CopyTexture_Slice"], 6, true, |e, _, a| {
-        blit(e, id_of(e, &a[0])?, id_of(e, &a[3])?, Vec2::ONE, Vec2::ZERO)?;
-        Ok(None)
-    });
-    on(vm, e, G, &["CopyTexture_Region"], 12, true, |e, _, a| {
-        let (Some(src), Some(dst)) = (id_of(e, &a[0])?, id_of(e, &a[7])?) else { return Ok(None) };
-        let n = |i: usize| a[i].as_i32();
-        region_copy(e, src, n(3)?, n(4)?, n(5)?, n(6)?, dst, n(10)?, n(11)?)?;
-        Ok(None)
-    });
     on(vm, e, G, &["Internal_SetNullRT"], 0, true, |e, _, _| {
-        e.gfx()?.active_render_texture = None;
+        e.gfx()?.set_active_render_texture(None);
         Ok(None)
     });
     on(vm, e, G, &["Internal_SetRTSimple", "Internal_SetRTSimple_Injected"], 5, true, |e, vm, a| {
@@ -490,11 +513,10 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         Ok(None)
     });
     on(vm, e, GL, &["GetGPUProjectionMatrix_Injected", "INTERNAL_CALL_GetGPUProjectionMatrix"], 3, true, |e, vm, a| {
-        // D3D-style clip space: z from [-1, 1] to [0, 1]; render targets flip y.
+        // Match SystemInfo.usesReversedZBuffer and the vertex constant path.
         let p = e.layouts.mat4(vm, &a[0])?;
         let flip = bool_arg(&a[1])?;
-        let fix = Mat4::from_cols(Vec4::X, Vec4::Y * if flip { -1.0 } else { 1.0 }, Vec4::new(0.0, 0.0, 0.5, 0.0), Vec4::new(0.0, 0.0, 0.5, 1.0));
-        e.layouts.put_mat4(vm, &a[2], fix * p)?;
+        e.layouts.put_mat4(vm,&a[2],gpu_projection(p,flip))?;
         Ok(None)
     });
     on(vm, e, GL, &["Viewport_Injected", "INTERNAL_CALL_Viewport"], 1, true, move |e, vm, a| {
@@ -515,7 +537,8 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
             if let Some(mode) = g.mode.take() {
                 let verts = std::mem::take(&mut g.vertices);
                 let mvp = g.projection * g.model_view;
-                g.primitives.push((mode, mvp, verts));
+                let texture = g.pass_texture;
+                g.primitives.push((mode, mvp, verts, texture));
             }
         })?;
         Ok(None)

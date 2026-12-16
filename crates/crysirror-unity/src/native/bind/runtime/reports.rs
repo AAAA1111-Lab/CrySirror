@@ -81,7 +81,87 @@ fn strings(vm: &mut Runtime, names: Vec<String>) -> R<Option<Value>> {
         .collect::<R<Vec<_>>>()?;
     Ok(Some(Value::Object(vm.new_array(ty, items)?)))
 }
+// Shipped 2019.4 wrappers use the Mono string conversion at 8c3030.
+// Short ASCII keys carry the original length. Other keys use the UTF-8 C
+// string, and value storage always takes the C string at native 341610.
+fn metadata_string(vm: &Runtime, value: &Value, carry_ascii_nul: bool) -> R<String> {
+    if value.is_null() {
+        return Ok(String::new());
+    }
+    let units = vm.string_value(value)?;
+    let fast_ascii = units.len() <= 256 && units.iter().all(|&u| u < 128);
+    let mut result = String::from_utf16(&units).unwrap_or_default();
+    if !(carry_ascii_nul && fast_ascii) && let Some(end) = result.find('\0') {
+        result.truncate(end);
+    }
+    Ok(result)
+}
+
+fn metadata_argument(message: &str) -> crysirror_dotnet::clr::Error {
+    crysirror_dotnet::clr::Error::Managed {
+        type_name: "System.ArgumentException".into(),
+        message: message.into(),
+        stack_trace: Vec::new(),
+    }
+}
+
+fn metadata_key(vm: &Runtime, value: &Value) -> R<String> {
+    let key = metadata_string(vm, value, true)?;
+    if key.len() > 255 {
+        return Err(metadata_argument("Length of 'key' must be less than or equal to 255"));
+    }
+    Ok(key)
+}
+
+fn install_metadata_2019(vm: &mut Runtime, e: &Shared) {
+    // Retail 33fbe0 / 341560: per-player state; never publish metadata
+    // to the host's crash reporting service or persist it in guest files.
+    on(vm, e, HANDLER, &["GetUserMetadata"], 1, true, |e, vm, a| {
+        let key = metadata_key(vm, &a[0])?;
+        let value = e.settings()?.report_metadata_2019.get(&key).cloned();
+        match value {
+            Some(value) => e.string(vm, &value),
+            None => Ok(Some(Value::Null)),
+        }
+    });
+    on(vm, e, HANDLER, &["SetUserMetadata"], 2, true, |e, vm, a| {
+        let key = metadata_key(vm, &a[0])?;
+        let mut settings = e.settings()?;
+        let entries = &mut settings.report_metadata_2019;
+        if entries.len() >= 64 {
+            // Native checks size before finding the key, including remove.
+            return Err(metadata_argument("Number of metadata entries may not exceed 64"));
+        }
+        if a[1].is_null() {
+            entries.remove(&key);
+        } else {
+            let value = metadata_string(vm, &a[1], false)?;
+            if value.len() > 1024 {
+                return Err(metadata_argument("Length of 'value' must be less than or equal to 1024"));
+            }
+            entries.insert(key, value);
+        }
+        Ok(None)
+    });
+    // 1803BF400 / 1803414F0: the captured-log ring capacity. Resizing
+    // clears the ring; no log lines leave the player.
+    on(vm, e, HANDLER, &["get_logBufferSize"], 0, true, |e, _, _| {
+        Ok(Some(Value::I32(e.settings()?.report_log_lines_2019 as i32)))
+    });
+    on(vm, e, HANDLER, &["set_logBufferSize"], 1, true, |e, _, a| {
+        let lines = a[0].as_i32()? as u32;
+        if lines > 50 {
+            return Err(metadata_argument("logBufferSize must be less than or equal to 50"));
+        }
+        e.settings()?.report_log_lines_2019 = lines;
+        Ok(None)
+    });
+}
+
 pub(super) fn install(vm: &mut Runtime, e: &Shared) {
+    if e.unity_version == "2019.4.9f1" {
+        install_metadata_2019(vm, e);
+    }
     on(
         vm,
         e,
@@ -175,4 +255,58 @@ mod tests {
         );
         assert!(decode(b"NaN\nerr".to_vec()).is_err());
     }
+}
+
+#[test]
+#[ignore = "requires the installed KKS 2019 CrashReportingModule"]
+fn installed_kks_2019_crash_metadata() -> anyhow::Result<()> {
+    let dir = std::path::PathBuf::from(std::env::var("UNITY_MODULES_2019")?);
+    let mut vm = Runtime::with_game_config(Default::default());
+    vm.load_assembly(&std::fs::read(dir.join("mscorlib.dll"))?)?;
+    let a = vm.load_assembly(&std::fs::read(dir.join("UnityEngine.CrashReportingModule.dll"))?)?;
+    let e = crate::native::session::empty_engine("2019.4.9f1", [640, 480]);
+    crate::native::bind::install(&mut vm, &e);
+    let get = |vm: &mut Runtime, key: Option<&str>| -> anyhow::Result<Option<String>> {
+        let v = key.map(|s| vm.string(s).map(Value::Object)).transpose()?.unwrap_or(Value::Null);
+        let result = vm.invoke_static(a, HANDLER, "GetUserMetadata", &[v])?.unwrap();
+        if result.is_null() { Ok(None) } else { Ok(Some(text(vm, &result)?)) }
+    };
+    let mut set = |key: Option<&str>, value: Option<&str>| -> anyhow::Result<()> {
+        let mut string = |s: Option<&str>| -> R<Value> {
+            Ok(s.map(|s| vm.string(s).map(Value::Object)).transpose()?.unwrap_or(Value::Null))
+        };
+        let args = [string(key)?, string(value)?];
+        vm.invoke_static(a, HANDLER, "SetUserMetadata", &args)?;
+        Ok(())
+    };
+    set(None, Some("default"))?;
+    set(Some("foo"), Some("value"))?;
+    set(Some("foo"), Some("last"))?;
+    set(Some("nul\0key"), Some("prefix\0suffix"))?;
+    set(Some("empty"), Some(""))?;
+    set(Some("gone"), Some("present"))?;
+    set(Some("gone"), None)?;
+    let key = "a".repeat(255);
+    let value = "Z".repeat(1024);
+    set(Some(&key), Some(&value))?;
+    assert!(format!("{:?}", set(Some(&"a".repeat(256)), Some("bad")).unwrap_err()).contains("255"));
+    assert!(format!("{:?}", set(Some(&"米".repeat(86)), Some("bad")).unwrap_err()).contains("255"));
+    assert!(format!("{:?}", set(Some(&key), Some(&"Z".repeat(1025))).unwrap_err()).contains("1024"));
+    for i in 5..64 {
+        set(Some(&format!("key{i}")), Some("fill"))?;
+    }
+    assert!(format!("{:?}", set(Some("foo"), None).unwrap_err()).contains("64"));
+    assert!(format!("{:?}", set(Some("foo"), Some("bad")).unwrap_err()).contains("64"));
+    assert_eq!(get(&mut vm, None)?.as_deref(), Some("default"));
+    assert_eq!(get(&mut vm, Some(""))?.as_deref(), Some("default"));
+    assert_eq!(get(&mut vm, Some("foo"))?.as_deref(), Some("last"));
+    assert_eq!(get(&mut vm, Some("nul\0key"))?.as_deref(), Some("prefix"));
+    assert_eq!(get(&mut vm, Some("nul"))?, None);
+    assert_eq!(get(&mut vm, Some("empty"))?.as_deref(), Some(""));
+    assert_eq!(get(&mut vm, Some("gone"))?, None);
+    assert_eq!(get(&mut vm, Some(&key))?.as_deref(), Some(value.as_str()));
+    let error = get(&mut vm, Some(&"a".repeat(256))).unwrap_err();
+    assert!(format!("{error:?}").contains("System.ArgumentException"));
+    assert!(format!("{error:?}").contains("255"));
+    Ok(())
 }

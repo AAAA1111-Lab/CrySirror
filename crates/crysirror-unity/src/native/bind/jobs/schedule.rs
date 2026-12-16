@@ -129,6 +129,10 @@ fn boxed_ref(vm: &mut Runtime, ty: &TypeHandle, v: Value) -> R<(RootedObject, Va
 }
 
 fn producer_invoke(vm: &mut Runtime, reflection: &Reflection) -> R<(Value, MethodHandle)> {
+    producer_invoke_arity(vm, reflection, 5)
+}
+
+fn producer_invoke_arity(vm: &mut Runtime, reflection: &Reflection, arity: usize) -> R<(Value, MethodHandle)> {
     let delegate = Value::Object(reflection.producer.object());
     let ty = vm.runtime_type(&delegate)?;
     let asm = vm.assembly(ty.assembly)?;
@@ -137,7 +141,7 @@ fn producer_invoke(vm: &mut Runtime, reflection: &Reflection) -> R<(Value, Metho
         .methods
         .iter()
         .copied()
-        .find(|&t| asm.method(t).is_ok_and(|m| m.name == "Invoke" && m.signature.params.len() == 5))
+        .find(|&t| asm.method(t).is_ok_and(|m| m.name == "Invoke" && m.signature.params.len() == arity))
         .ok_or_else(|| host("job producer lacks ExecuteJobFunction.Invoke"))?;
     let mut invoke = MethodHandle::new(ty.assembly, token);
     invoke.type_args = (ty.generic_args).into();
@@ -351,6 +355,34 @@ pub(super) fn run_producer(e: &Engine, vm: &mut Runtime, handle: isize, address:
     let Value::ByRef(r) = &data else { return result };
     let after = vm.read_byref(r)?;
     vm.native_typed_write(address, &reflection.job_ty, &after)?;
+    result
+}
+
+/// Run a two-struct producer (`ExecuteJobFunction(ref TUpdate, ref TKernel,
+/// IntPtr, IntPtr, ref JobRanges, int)`, DSPGraph kernel updates) on the
+/// job at `first` and the job of reflection `second` at `second_address`.
+pub(super) fn run_producer2(e: &Engine, vm: &mut Runtime, handle: isize, first: usize, second: isize, second_address: usize, arg0: isize, arg1: isize) -> R<()> {
+    let pick = |h: isize| -> R<Reflection> {
+        let arrays = lock(&e.transform_arrays, "transform arrays")?;
+        let i = usize::try_from(h - 1).map_err(|_| host("invalid job reflection data"))?;
+        arrays.scheduler.reflections.get(i).cloned().ok_or_else(|| host("invalid job reflection data"))
+    };
+    let (reflection, other) = (pick(handle)?, pick(second)?);
+    let range_ty = e.managed_type(vm, RANGES)?;
+    let ranges = record(e, vm, RANGES, &[("NumJobs", Value::I32(1)), ("NumPhases", Value::I32(1)), ("BatchSize", Value::I32(1)), ("TotalIterationCount", Value::I32(1))])?;
+    let (_range_root, range) = boxed_ref(vm, &range_ty, ranges)?;
+    let a = vm.native_typed_read(first, &reflection.job_ty)?;
+    let (_a_root, a_ref) = boxed_ref(vm, &reflection.job_ty, a)?;
+    let b = vm.native_typed_read(second_address, &other.job_ty)?;
+    let (_b_root, b_ref) = boxed_ref(vm, &other.job_ty, b)?;
+    let (delegate, invoke) = producer_invoke_arity(vm, &reflection, 6)?;
+    let result = vm.invoke(invoke, &[delegate, a_ref.clone(), b_ref.clone(), Value::NativeInt(arg0), Value::NativeInt(arg1), range, Value::I32(0)]).map(|_| ());
+    for (r, address, ty) in [(&a_ref, first, &reflection.job_ty), (&b_ref, second_address, &other.job_ty)] {
+        if let Value::ByRef(r) = r {
+            let after = vm.read_byref(r)?;
+            vm.native_typed_write(address, ty, &after)?;
+        }
+    }
     result
 }
 

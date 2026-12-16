@@ -132,6 +132,9 @@ impl EngineSystems {
             }
         }
         if let Some((client, environment)) = &self.world.view.environment {
+            if let Some(lut) = &environment.color_lut {
+                visitor(ClientId(*client), &lut.texture);
+            }
             if let Some(asset) = &environment.hdr {
                 visitor(ClientId(*client), asset);
             }

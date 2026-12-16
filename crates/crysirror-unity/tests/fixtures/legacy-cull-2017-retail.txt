@@ -1,0 +1,102 @@
+case baseline True
+count 4
+light dirA Directional 0 0 0 1 1 2 30 0.132868335 0.6038274 4.594794 1.4
+light dirB Directional 0 0 0 1 1 2 30 0.0331047624 0.132868335 1 0.7
+light spotA Spot 0 0.3894251 0.291154265 0.221149832 0.417691469 9 30 0.132868335 0.6038274 4.594794 1.4
+light spotB Spot 0 0.3530995 0.469980985 0.162794292 0.307473868 3 45 0.132868335 0.6038274 4.594794 1.4
+light pointA Point 0 0.55094707 0.3762821 0.145563036 0.247435838 1 30 0.132868335 0.6038274 4.594794 1.4
+light pointB Point 0 0.2915802 0.42127043 0.177851543 0.314918339 2 30 0.132868335 0.6038274 4.594794 1.4
+light wrongLayer Point 0 0.270738244 0.0669873059 0.4585235 0.8660254 1 30 0.132868335 0.6038274 4.594794 1.4
+bound 0 True Center: (0.0, 0.0, 5.0), Extents: (0.5, 0.5, 0.5)
+bound 1 True Center: (0.0, 0.0, 5.0), Extents: (0.5, 0.5, 0.5)
+bound 2 True Center: (0.0, 0.0, 5.0), Extents: (0.5, 0.5, 0.5)
+bound 3 True Center: (0.0, 0.0, 5.0), Extents: (0.5, 0.5, 0.5)
+bound 4 False Center: (0.0, 0.0, 0.0), Extents: (0.0, 0.0, 0.0)
+bound 5 False Center: (0.0, 0.0, 0.0), Extents: (0.0, 0.0, 0.0)
+bound 6 False Center: (0.0, 0.0, 0.0), Extents: (0.0, 0.0, 0.0)
+case spotBackward True
+count 3
+light dirA Directional 0 0 0 1 1 2 30 0.132868335 0.6038274 4.594794 1.4
+light dirB Directional 0 0 0 1 1 2 30 0.0331047624 0.132868335 1 0.7
+light spotA Spot 1 0.233246654 0 0.573539 1 9 30 0.132868335 0.6038274 4.594794 1.4
+light spotB Spot 0 0.3530995 0.469980985 0.162794292 0.307473868 3 45 0.132868335 0.6038274 4.594794 1.4
+light pointA Point 0 0.55094707 0.3762821 0.145563036 0.247435838 1 30 0.132868335 0.6038274 4.594794 1.4
+light pointB Point 0 0.2915802 0.42127043 0.177851543 0.314918339 2 30 0.132868335 0.6038274 4.594794 1.4
+light wrongLayer Point 0 0.270738244 0.0669873059 0.4585235 0.8660254 1 30 0.132868335 0.6038274 4.594794 1.4
+bound 0 True Center: (0.0, 0.0, 5.0), Extents: (0.5, 0.5, 0.5)
+bound 1 True Center: (0.0, 0.0, 5.0), Extents: (0.5, 0.5, 0.5)
+bound 2 False Center: (0.0, 0.0, 0.0), Extents: (0.0, 0.0, 0.0)
+bound 3 True Center: (0.0, 0.0, 5.0), Extents: (0.5, 0.5, 0.5)
+bound 4 False Center: (0.0, 0.0, 0.0), Extents: (0.0, 0.0, 0.0)
+bound 5 False Center: (0.0, 0.0, 0.0), Extents: (0.0, 0.0, 0.0)
+bound 6 False Center: (0.0, 0.0, 0.0), Extents: (0.0, 0.0, 0.0)
+case nearSphere True
+count 3
+light dirA Directional 0 0 0 1 1 2 30 0.132868335 0.6038274 4.594794 1.4
+light dirB Directional 0 0 0 1 1 2 30 0.0331047624 0.132868335 1 0.7
+light spotA Spot 1 0.233246654 0 0.573539 1 9 30 0.132868335 0.6038274 4.594794 1.4
+light spotB Spot 0 0.3530995 0.469980985 0.162794292 0.307473868 3 45 0.132868335 0.6038274 4.594794 1.4
+light pointA Point 1 0 0 1 1 1 30 0.132868335 0.6038274 4.594794 1.4
+light pointB Point 0 0.2915802 0.42127043 0.177851543 0.314918339 2 30 0.132868335 0.6038274 4.594794 1.4
+light wrongLayer Point 0 0.270738244 0.0669873059 0.4585235 0.8660254 1 30 0.132868335 0.6038274 4.594794 1.4
+bound 0 True Center: (0.0, 0.0, 5.0), Extents: (0.5, 0.5, 0.5)
+bound 1 True Center: (0.0, 0.0, 5.0), Extents: (0.5, 0.5, 0.5)
+bound 2 False Center: (0.0, 0.0, 0.0), Extents: (0.0, 0.0, 0.0)
+bound 3 True Center: (0.0, 0.0, 5.0), Extents: (0.5, 0.5, 0.5)
+bound 4 False Center: (0.0, 0.0, 0.0), Extents: (0.0, 0.0, 0.0)
+bound 5 False Center: (0.0, 0.0, 0.0), Extents: (0.0, 0.0, 0.0)
+bound 6 False Center: (0.0, 0.0, 0.0), Extents: (0.0, 0.0, 0.0)
+case farSphere True
+count 3
+light dirA Directional 0 0 0 1 1 2 30 0.132868335 0.6038274 4.594794 1.4
+light dirB Directional 0 0 0 1 1 2 30 0.0331047624 0.132868335 1 0.7
+light spotA Spot 1 0.233246982 0 0.57353884 1 9 30 0.132868335 0.6038274 4.594794 1.4
+light spotB Spot 0 0.3530995 0.469980985 0.162794292 0.307473868 3 45 0.132868335 0.6038274 4.594794 1.4
+light pointA Point 1 0 0 1 1 1 30 0.132868335 0.6038274 4.594794 1.4
+light wrongLayer Point 0 0.270738244 0.0669873059 0.4585235 0.8660254 1 30 0.132868335 0.6038274 4.594794 1.4
+bound 0 True Center: (0.0, 0.0, 5.0), Extents: (0.5, 0.5, 0.5)
+bound 1 True Center: (0.0, 0.0, 5.0), Extents: (0.5, 0.5, 0.5)
+bound 2 False Center: (0.0, 0.0, 0.0), Extents: (0.0, 0.0, 0.0)
+bound 3 True Center: (0.0, 0.0, 5.0), Extents: (0.5, 0.5, 0.5)
+bound 4 False Center: (0.0, 0.0, 0.0), Extents: (0.0, 0.0, 0.0)
+bound 5 False Center: (0.0, 0.0, 0.0), Extents: (0.0, 0.0, 0.0)
+case orthographic True
+count 3
+light dirA Directional 0 0 0 1 1 2 30 0.132868335 0.6038274 4.594794 1.4
+light dirB Directional 0 0 0 1 1 2 30 0.0331047624 0.132868335 1 0.7
+light spotA Spot 1 0.4907594 0.481152534 0.0198679641 0.03769491 9 30 0.132868335 0.6038274 4.594794 1.4
+light spotB Spot 0 0.381261736 0.475735933 0.131585062 0.248528138 3 45 0.132868335 0.6038274 4.594794 1.4
+light pointA Point 1 0.468232572 0.42 0.105891474 0.200000018 1 30 0.132868335 0.6038274 4.594794 1.4
+light wrongLayer Point 0 0.447054267 0.4 0.105891474 0.2 1 30 0.132868335 0.6038274 4.594794 1.4
+bound 0 True Center: (0.0, 0.0, 5.0), Extents: (0.5, 0.5, 0.5)
+bound 1 True Center: (0.0, 0.0, 5.0), Extents: (0.5, 0.5, 0.5)
+bound 2 False Center: (0.0, 0.0, 0.0), Extents: (0.0, 0.0, 0.0)
+bound 3 True Center: (0.0, 0.0, 5.0), Extents: (0.5, 0.5, 0.5)
+bound 4 False Center: (0.0, 0.0, 0.0), Extents: (0.0, 0.0, 0.0)
+bound 5 False Center: (0.0, 0.0, 0.0), Extents: (0.0, 0.0, 0.0)
+case map True
+count 3
+light dirA Directional 0 0 0 1 1 2 30 0.132868335 0.6038274 4.594794 1.4
+light spotA Spot 0 0.3894251 0.291154265 0.221149832 0.417691469 9 30 0.132868335 0.6038274 4.594794 1.4
+light pointA Point 0 0 0 1 1 6 30 0.132868335 0.6038274 4.594794 1.4
+bound 0 True Center: (0.0, 0.0, 5.0), Extents: (0.5, 0.5, 0.5)
+bound 1 True Center: (0.0, 0.0, 5.0), Extents: (0.5, 0.5, 0.5)
+bound 2 True Center: (0.0, 0.0, 5.0), Extents: (0.5, 0.5, 0.5)
+count remap 1
+map -1,4,-1
+case noCaster True
+count 3
+light dirA Directional 0 0 0 1 1 2 30 0.132868335 0.6038274 4.594794 1.4
+light spotA Spot 0 0.3894251 0.291154265 0.221149832 0.417691469 9 30 0.132868335 0.6038274 4.594794 1.4
+light pointA Point 0 0 0 1 1 6 30 0.132868335 0.6038274 4.594794 1.4
+bound 0 False Center: (0.0, 0.0, 0.0), Extents: (0.0, 0.0, 0.0)
+bound 1 False Center: (0.0, 0.0, 0.0), Extents: (0.0, 0.0, 0.0)
+bound 2 False Center: (0.0, 0.0, 0.0), Extents: (0.0, 0.0, 0.0)
+case outsideCaster True
+count 0
+light dirA Directional 0 0 0 1 1 2 30 0.132868335 0.6038274 4.594794 1.4
+light spotA Spot 0 0.3894251 0.291154265 0.221149832 0.417691469 9 30 0.132868335 0.6038274 4.594794 1.4
+light pointA Point 0 0 0 1 1 6 30 0.132868335 0.6038274 4.594794 1.4
+bound 0 True Center: (10.0, 0.0, 5.0), Extents: (0.5, 0.5, 0.5)
+bound 1 False Center: (0.0, 0.0, 0.0), Extents: (0.0, 0.0, 0.0)
+bound 2 False Center: (0.0, 0.0, 0.0), Extents: (0.0, 0.0, 0.0)

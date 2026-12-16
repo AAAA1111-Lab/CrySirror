@@ -24,7 +24,7 @@ impl Light {
     }
 }
 impl Cull {
-    fn caster_bounds(&self, i: usize) -> Option<(Vec3, Vec3)> {
+    pub(super) fn caster_bounds(&self, i: usize) -> Option<(Vec3, Vec3)> {
         let mut lo = Vec3::splat(f32::INFINITY);
         let mut hi = -lo;
         for o in self
@@ -89,16 +89,19 @@ fn cascade(c: &Cull, dir: Vec3, lo: f32, hi: f32, res: i32, pad: f32) -> R<(Mat4
         center.extend(radius),
     ))
 }
-fn compute(e: &Engine, vm: &mut Runtime, a: &[Value], kind: i32) -> R<Option<Value>> {
+/// Shadow view, projection and culling sphere for light `a[1]` of cull
+/// `a[0]` (`None` when the light has another type, casts onto nothing, or
+/// the split is out of range). Selects the light for the next DrawShadows.
+pub(super) fn matrices(e: &Engine, vm: &mut Runtime, a: &[Value], kind: i32) -> R<Option<(Mat4, Mat4, Vec4)>> {
     let id = a[0].as_native_int()?;
     let i = a[1].as_i32()? as usize;
     let g = e.gfx()?;
     let c = g.srp.get(id)?;
     let Some(l) = c.lights.get(i).filter(|l| l.kind == kind) else {
-        return Ok(boolean(false));
+        return Ok(None);
     };
     if c.caster_bounds(i).is_none() {
-        return Ok(boolean(false));
+        return Ok(None);
     }
     let origin = l.matrix.w_axis.truncate();
     let fwd = l.matrix.z_axis.truncate().normalize_or_zero();
@@ -106,7 +109,7 @@ fn compute(e: &Engine, vm: &mut Runtime, a: &[Value], kind: i32) -> R<Option<Val
         let split = a[2].as_i32()?;
         let count = a[3].as_i32()?;
         if !(1..=4).contains(&count) || !(0..count).contains(&split) {
-            return Ok(boolean(false));
+            return Ok(None);
         }
         let ratios = e.layouts.vec3(vm, &a[4])?;
         let lo = if split == 0 {
@@ -129,7 +132,7 @@ fn compute(e: &Engine, vm: &mut Runtime, a: &[Value], kind: i32) -> R<Option<Val
         };
         let near = l.near.max(0.001);
         if !(0.01..180.).contains(&fov) || l.range <= near {
-            return Ok(boolean(false));
+            return Ok(None);
         }
         (
             Mat4::look_to_rh(origin, d, up),
@@ -138,6 +141,13 @@ fn compute(e: &Engine, vm: &mut Runtime, a: &[Value], kind: i32) -> R<Option<Val
         )
     };
     drop(g);
+    e.gfx()?.srp.shadow = Some((id, i, proj * view, sphere));
+    Ok(Some((view, proj, sphere)))
+}
+fn compute(e: &Engine, vm: &mut Runtime, a: &[Value], kind: i32) -> R<Option<Value>> {
+    let Some((view, proj, sphere)) = matrices(e, vm, a, kind)? else {
+        return Ok(boolean(false));
+    };
     let offset = a.len() - 3;
     e.layouts.put_mat4(vm, &a[offset], view)?;
     e.layouts.put_mat4(vm, &a[offset + 1], proj)?;
@@ -147,7 +157,6 @@ fn compute(e: &Engine, vm: &mut Runtime, a: &[Value], kind: i32) -> R<Option<Val
         &a[offset + 2],
         &[("cullingSphere", v), ("cullingPlaneCount", Value::I32(6))],
     )?;
-    e.gfx()?.srp.shadow = Some((id, i, proj * view, sphere));
     Ok(boolean(true))
 }
 pub(super) fn install(vm: &mut Runtime, e: &Shared) {
@@ -201,6 +210,8 @@ fn visibility_remap_and_shadow_splits() -> anyhow::Result<()> {
         far: 20.,
         lights: vec![l, l],
         map: vec![0, 1],
+        probes: vec![],
+        probe_map: vec![],
         objects: vec![Item {
             id: 1,
             center: -Vec3::Z * 3.,
@@ -210,6 +221,7 @@ fn visibility_remap_and_shadow_splits() -> anyhow::Result<()> {
             queue: 2000,
             casts: true,
             lights: vec![0, 1],
+            probes: vec![],
         }],
     };
     let planes = frustum_planes(c.vp);

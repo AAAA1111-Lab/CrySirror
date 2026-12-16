@@ -78,6 +78,7 @@ members = [
     "crates/crysirror-vnm",
     "crates/crysirror-effekseer",
     "crates/crysirror-amanatsu",
+    "crates/crysirror-substance",
     "crates/crysirror-unity",
     "crates/crysirror-dotnet",
     "crates/crysirror-il2cpp",
@@ -230,6 +231,7 @@ crysirror-vnm = { path = "crates/crysirror-vnm" }
 crysirror-effekseer = { path = "crates/crysirror-effekseer" }
 crysirror-amanatsu = { path = "crates/crysirror-amanatsu" }
 crysirror-naughty-dog = { path = "crates/crysirror-naughty-dog" }
+crysirror-substance = { path = "crates/crysirror-substance" }
 crysirror-unity = { path = "crates/crysirror-unity" }
 crysirror-dotnet = { path = "crates/crysirror-dotnet" }
 crysirror-il2cpp = { path = "crates/crysirror-il2cpp", default-features = false }

@@ -136,6 +136,17 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
     .enumerate()
     {
         let offset = usize::from(ix == 6);
+        // 2019.4 (CBEC90..CBEF90) rewrites only a node AddTrackedDevice
+        // registered; an unknown node leaves the device list unchanged.
+        on(vm, e, MOCK, &[&format!("Update{name}_Injected")], offset + 2, true, move |e, vm, a| {
+            let n = if offset == 1 { a[0].as_i32()? } else { ix as i32 };
+            let p = e.layouts.vec3(vm, &a[offset])?;
+            let q = e.layouts.quat(vm, &a[offset + 1])?;
+            if let Some(slot) = e.input()?.tracking.nodes.get_mut(&n) {
+                *slot = (p, q);
+            }
+            Ok(None)
+        });
         on(
             vm,
             e,
@@ -479,6 +490,18 @@ fn hand(v: &Value) -> R<usize> {
     }
 }
 fn automation(vm: &mut Runtime, e: &Shared) {
+    // 2019.4 CCAF30 copies the player's all-ones invalid vector (NaN bit
+    // patterns); CCAF50 copies the identity rotation. Neither reads the
+    // simulated hand state.
+    on(vm, e, AUTO, &["GetControllerPosition_Injected"], 2, true, |e, vm, a| {
+        e.layouts.put_vec3(vm, &a[1], Vec3::splat(f32::from_bits(u32::MAX)))?;
+        Ok(None)
+    });
+    on(vm, e, AUTO, &["GetHandOrientation_Injected"], 2, true, |e, vm, a| {
+        let q = e.layouts.make(vm, "UnityEngine.Quaternion", &Quat::IDENTITY.to_array())?;
+        crate::native::math::put(vm, &a[1], q)?;
+        Ok(None)
+    });
     // WSA simulation stores degrees and absolute positions. It is independent
     // of device-space XR poses and recentering.
     on(

@@ -83,6 +83,10 @@ pub(crate) fn radiance(f:&crate::managed::Fields) -> Option<[f32;27]>{
 /// SphericalHarmonicsL2 coefficient order (L00, L1-1 = y, L10 = z, L11 = x, ...).
 pub(crate) fn ambient_sh(e: &Engine) -> R<[f32; 27]> {
     let (f, _) = super::auto::static_fields(e, "UnityEngine.RenderSettings")?;
+    let scene=e.world()?.active_scene;
+    if let Some(sh)=e.gfx()?.indirect.environment(scene){return Ok(sh);}
+    let linear=e.settings()?.quality.color_space==1;
+    if let Some(sh)=crate::native::render::static_world::volumes::ambient_coefficients(&f,linear) {return Ok(sh);}
     if let Some(coeff)=radiance(&f){return Ok(coeff)}
     let color = |name: &str, d: [f32; 3]| f.components(name).filter(|c| c.len() >= 3).map_or(d, |c| [c[0], c[1], c[2]]);
     let intensity = f.float("m_AmbientIntensity").unwrap_or(1.0) as f32;
@@ -105,22 +109,6 @@ pub(crate) fn ambient_sh(e: &Engine) -> R<[f32; 27]> {
 /// The string a PropertyName id was created from.
 pub(crate) fn property_name_text(id: i32) -> R<Option<String>> {
     Ok(state()?.property_names.iter().find_map(|(name, &i)| (i == id).then(|| name.clone())))
-}
-
-/// Unity's real SH basis (order matching SphericalHarmonicsL2 coefficients).
-fn sh_basis(d: [f32; 3]) -> [f32; 9] {
-    let [x, y, z] = d;
-    [
-        0.282_095,
-        0.488_603 * y,
-        0.488_603 * z,
-        0.488_603 * x,
-        1.092_548 * x * y,
-        1.092_548 * y * z,
-        0.315_392 * (3.0 * z * z - 1.0),
-        1.092_548 * x * z,
-        0.546_274 * (x * x - y * y),
-    ]
 }
 
 pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
@@ -297,6 +285,11 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         }
         Ok(None)
     });
+    // 2019.4 937AC0/937C90/937D50 only marshal their object arguments: the
+    // player keeps no gizmo mesh, GUI texture or exposure texture.
+    on(vm, e, GZ, &["DrawMesh_Injected"], 5, true, |_, _, _| Ok(None));
+    on(vm, e, GZ, &["DrawGUITexture_Injected"], 7, true, |_, _, _| Ok(None));
+    on(vm, e, GZ, &["set_exposure"], 1, true, |_, _, _| Ok(None));
     on(vm, e, GZ, &["set_color_Injected", "INTERNAL_set_color"], 1, true, |e, vm, a| {
         let c = e.layouts.read(vm, "UnityEngine.Color", &a[0])?;
         state()?.gizmo_color = Some(c);
@@ -339,11 +332,61 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
             Ok(None)
         });
     }
+    // 2019.4 399760/667900: create the destination's storage at once, then
+    // copy the back buffer's bottom-left overlap with it; the active target
+    // is unchanged. The back buffer is the latest presented frame, so the
+    // first grab before any present leaves the texture as created.
+    on(vm, e, "UnityEngine.ScreenCapture", &["CaptureScreenshotIntoRenderTexture"], 1, true, |e, _, a| {
+        let id = e.world()?.id(&a[0])?;
+        super::rendertexture::ensure_pixels(e, id)?;
+        let frame = {
+            let mut c = e.captures.lock().map_err(|_| host("capture lock"))?;
+            let frame = c.frame();
+            if frame.is_none() && c.first_miss() {
+                e.warn("ScreenCapture.CaptureScreenshotIntoRenderTexture: no frame has been presented yet; the texture is unchanged");
+            }
+            frame
+        };
+        let Some(([sw, sh], src)) = frame else { return Ok(None) };
+        let mut g = e.gfx()?;
+        let revision = g.revision();
+        let dst = g.textures.get_mut(&id).ok_or_else(|| host("missing render texture pixels"))?;
+        let (dw, dh) = (dst.width, dst.height);
+        let rgba = std::sync::Arc::make_mut(&mut dst.rgba);
+        for y in 0..sh.min(dh) {
+            let s = ((sh - 1 - y) * sw * 4) as usize;
+            let d = ((dh - 1 - y) * dw * 4) as usize;
+            let n = (sw.min(dw) * 4) as usize;
+            rgba[d..d + n].copy_from_slice(&src[s..s + n]);
+        }
+        dst.revision = revision;
+        drop(g);
+        e.gfx()?.texture_updated(id);
+        Ok(None)
+    });
     const SVC: &str = "UnityEngine.ShaderVariantCollection";
     // Programs compile when first drawn; warm-up has nothing left to do.
     on(vm, e, SVC, &["WarmUp"], 0, false, |e, _, a| {
         let id = e.world()?.id(&a[0])?;
         props::update_fields(e, id, |f| props::set_field(f, "crysirror:warmed", managed::Value::Bool(true)))?;
+        Ok(None)
+    });
+    // 2019.4 96B7E0/96B6D0 hand the shader (and collection) to the device's
+    // variant warm-up. Programs here compile when first drawn, so only the
+    // object arguments are resolved.
+    const WARMUP: &str = "UnityEngine.Experimental.Rendering.ShaderWarmup";
+    on(vm, e, WARMUP, &["WarmupShader_Injected"], 2, true, |e, _, a| {
+        if !a[0].is_null() {
+            e.world()?.id(&a[0])?;
+        }
+        Ok(None)
+    });
+    on(vm, e, WARMUP, &["WarmupShaderFromCollection_Injected"], 3, true, |e, _, a| {
+        for v in &a[..2] {
+            if !v.is_null() {
+                e.world()?.id(v)?;
+            }
+        }
         Ok(None)
     });
     on(vm, e, SVC, &["get_isWarmedUp"], 0, false, |e, _, a| {
@@ -356,27 +399,6 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     on(vm, e, "UnityEngine.Cubemap", &["get_format"], 0, false, |e, _, a| {
         let id = e.world()?.id(&a[0])?;
         Ok(Some(Value::I32(props::get_num(e, id, "m_TextureFormat", 4.0)? as i32)))
-    });
-    on(vm, e, "UnityEngine.Rendering.SphericalHarmonicsL2", &["EvaluateInternal"], 3, true, |e, vm, a| {
-        let sh = match &a[0] { Value::ByRef(r) => vm.read_byref(r)?, v => v.clone() };
-        let mut coeff = [[0f32; 9]; 3];
-        for (c, channel) in ["shr", "shg", "shb"].iter().enumerate() {
-            for (i, slot) in coeff[c].iter_mut().enumerate() {
-                *slot = crate::native::math::f32_arg(&get_field(vm, &sh, &format!("{channel}{i}"))?)?;
-            }
-        }
-        let directions = if a[1].is_null() { Vec::new() } else { crate::native::serial::array_items(vm, &a[1])? };
-        let color = e.managed_type(vm, "UnityEngine.Color")?;
-        let mut out = Vec::with_capacity(directions.len());
-        for d in &directions {
-            let v = e.layouts.read(vm, "UnityEngine.Vector3", d)?;
-            let basis = sh_basis([v[0], v[1], v[2]]);
-            let rgb: Vec<f32> = coeff.iter().map(|c| c.iter().zip(basis).map(|(k, b)| k * b).sum()).collect();
-            out.push(e.layouts.make(vm, "UnityEngine.Color", &[rgb[0], rgb[1], rgb[2], 1.0])?);
-        }
-        let array = vm.new_array(color, out)?;
-        put(vm, &a[2], Value::Object(array))?;
-        Ok(None)
     });
     // PropertyName ids: one id per distinct string, 0 for empty.
     on(vm, e, "UnityEngine.PropertyNameUtils", &["PropertyNameFromString_Injected"], 2, true, |_, vm, a| {

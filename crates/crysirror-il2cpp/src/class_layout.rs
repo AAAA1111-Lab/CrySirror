@@ -72,6 +72,30 @@ impl<'a> ClassLayout<'a> {
     }
 }
 
+fn exact_u16_pair(layout: &ClassLayout<'_>) -> bool {
+    if layout.instance_size != 20 {
+        return false;
+    }
+    let mut seen = [false; 2];
+    for field in &layout.fields {
+        let FieldStorage::Instance { offset } = field.storage else {
+            continue;
+        };
+        let index = match offset {
+            16 => 0,
+            18 => 1,
+            _ => return false,
+        };
+        if seen[index] || field.type_tag != 7 || field.width != Some(2)
+            || field.type_modifiers != 0
+        {
+            return false;
+        }
+        seen[index] = true;
+    }
+    seen == [true; 2]
+}
+
 impl<'m> RegisteredTypes<'m, '_> {
     pub(crate) fn layout_sizes(&self, owner: u32) -> Result<(u32, u32, u32)> {
         let (count, address) = self.registration_pair(6)?;
@@ -202,6 +226,21 @@ impl<'m> RegisteredTypes<'m, '_> {
             }
             match field.type_tag {
                 0x0a | 0x0b => return Ok(true),
+                // v29 stores generated direct-call addresses as ordinary
+                // pointer-width System.IntPtr fields. Moving their bits does
+                // not resolve or authorize an indirect native call.
+                0x18 if self.metadata.version() == 29 => {
+                    let (owner, canonical) =
+                        self.metadata.by_value_type_index("mscorlib", "System", "IntPtr")?;
+                    let (data, flags) =
+                        crate::types::type_row(&self.pe, self.table, field.type_index)?;
+                    let (registered, canonical_flags) =
+                        crate::types::type_row(&self.pe, self.table, canonical)?;
+                    return Ok(data == u64::from(owner)
+                        && registered == data
+                        && flags >> 16 == 0x8018
+                        && canonical_flags >> 16 == 0x8018);
+                }
                 0x11 => (),
                 _ => return Ok(false),
             }
@@ -231,6 +270,30 @@ impl<'m> RegisteredTypes<'m, '_> {
             }
             field = inner;
         }
+    }
+
+    /// A native dword operation may carry a v29 inline value only when
+    /// its registered layout is exactly two unsigned 16-bit fields.
+    /// This deliberately excludes padding, overlays, references and
+    /// partial accesses to an embedded field.
+    pub(crate) fn packed_u16_pair(&self, field: &FieldLayout<'_>) -> Result<bool> {
+        if self.metadata.version() != 29 || field.type_tag != 0x11
+            || field.type_modifiers != 0 || field.width != Some(4)
+        {
+            return Ok(false);
+        }
+        let address = self.table.get(field.type_index as usize)
+            .context("inline field has no registered type")?;
+        let row = data(&self.pe, self.arch, address, 16)?;
+        ensure!(row[10] == 0x11 && self.storage_modifiers(row[10], row[11]) == 0,
+            "inline field descriptor does not match its declared type");
+        let owner = u32::try_from(self.arch.word(row))?;
+        let (flags, features) = self.metadata.object_flags(owner)?;
+        if features & 1 == 0 || flags & 0x18 != 0x08 {
+            return Ok(false);
+        }
+        let layout = self.class_layout(owner)?;
+        Ok(exact_u16_pair(&layout))
     }
 
     /// V27 Windows IL2CPP preserves separate class, instance and thread
@@ -313,7 +376,115 @@ impl<'m> RegisteredTypes<'m, '_> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    #[ignore = "requires installed SAMABAKE_ROOT"]
+    fn installed_v29_burst_action_callback_names_and_native_fields() -> anyhow::Result<()> {
+        let root = std::path::PathBuf::from(std::env::var("SAMABAKE_ROOT")?);
+        let mut md = std::fs::read(root.join("SamabakeScramble_Data/il2cpp_data/Metadata/global-metadata.dat"))?;
+        let pe = std::fs::read(root.join("GameAssembly.dll"))?;
+        let directory=crate::metadata::player_directory::read(&mut md,&pe)?.context("installed v29 reader")?;
+        let meta=directory.metadata(&md)?;
+        let types=crate::types::RegisteredTypes::parse(&meta,&pe)?;
+        let options=meta.named_type("Unity.Burst.dll","Unity.Burst","BurstCompilerOptions")?;
+        let delegate=meta.named_type("mscorlib","System","Delegate")?;
+        let action=meta.named_type("mscorlib","System","Action")?;
+        let (void_type,_)=meta.by_value_type_index("mscorlib","System","Void")?;
+        for owner in [options,delegate,action] {
+            let c=types.class_layout(owner)?;
+            eprintln!("{} owner={} size={}",c.name,owner,c.instance_size);
+            for f in c.fields {
+                eprintln!("  field {} token={:#x} {:?}, ty={}, tag={:#x}, modifier={:#x}, width={:?}",
+                    f.name,f.token,f.storage,f.type_index,f.type_tag,f.type_modifiers,f.width);
+            }
+        }
+        for index in meta.owner_methods(action)? {
+            let row=types.method_definition(index as u32)?;
+            if row.name=="Invoke" {eprintln!("original Action.Invoke {:#x}, params={:?}, return={}, canonical void byval={}",row.token,row.parameters,row.return_type,void_type);}
+        }
+        let option_field = types.class_layout(options)?.fields.into_iter()
+            .find(|f|f.storage==(FieldStorage::Instance{offset:0x18})).context("missing callback field")?;
+        let target=types.class_definition(option_field.type_index)?;
+        anyhow::ensure!(target==action,"Burst Options callback type is not System.Action");
+        Ok(())
+    }
+
     use super::*;
+
+    #[test]
+    #[ignore = "requires SAMABAKE_ROOT, inspects original AllocatorManager field layout"]
+    fn installed_samabake_allocator_handle_layout() -> Result<()> {
+        let root = std::path::PathBuf::from(std::env::var_os("SAMABAKE_ROOT").context("SAMABAKE_ROOT")?);
+        let native = std::fs::read(root.join("GameAssembly.dll"))?;
+        let mut bytes = std::fs::read(root.join("SamabakeScramble_Data/il2cpp_data/Metadata/global-metadata.dat"))?;
+        let directory = crate::metadata::player_directory::read(&mut bytes, &native)?
+            .context("expected original native metadata directory")?;
+        let meta = directory.metadata(&bytes)?;
+        let types = RegisteredTypes::parse(&meta, &native)?;
+        let crate::UsageIdentity::Class { type_def } =
+            crate::RuntimeMetadata::describe(&types, 0x417a1f8)?
+        else { anyhow::bail!("expected AllocatorManager class slot") };
+        let class = types.class_layout(type_def)?;
+        assert_eq!(class.name, "AllocatorManager");
+        assert_eq!(class.cctor.context("original cctor")?.token, 0x0600003a);
+        let first = class.static_field_at(0)?;
+        assert_eq!(first.name, "Invalid");
+        let row = data(&types.pe, types.arch, types.table.get(first.type_index as usize).context("handle registered type")?, 16)?;
+        eprintln!("original handle type tag={:#x}, storage flags={:#x}", row[10], row[11]);
+        assert_eq!(row[10], 0x11);
+        assert_eq!(types.storage_modifiers(row[10], row[11]), 0);
+        let inline_owner = u32::try_from(types.arch.word(row))?;
+        let inline = types.class_layout(inline_owner)?;
+        let (flags, features) = meta.object_flags(inline_owner)?;
+        eprintln!("allocator={class:#?}");
+        eprintln!("handle={inline:#?} flags={flags:#x} features={features:#x}");
+        assert_eq!(inline.name, "AllocatorHandle");
+        assert_eq!(inline.fields.iter().map(|f| f.name).collect::<Vec<_>>(), ["Index", "Version"]);
+        assert!(exact_u16_pair(&inline));
+        assert_eq!(class.static_size, 24);
+        let mut tokens = Vec::new();
+        for offset in [0, 4, 8, 12, 16, 20] {
+            let field = class.static_field_at(offset)?;
+            assert!(types.packed_u16_pair(field)?);
+            tokens.push(field.token);
+        }
+        // Guard against treating a generic same-sized value as the packed ABI.
+        for malformed in 0..5 {
+            let mut bad = inline.clone();
+            match malformed {
+                0 => bad.instance_size = 24,
+                1 => bad.fields[1].storage = FieldStorage::Instance { offset: 16 },
+                2 => bad.fields[1].type_tag = 0x12,
+                3 => bad.fields[1].type_modifiers = 1,
+                4 => { bad.fields.pop(); },
+                _ => unreachable!(),
+            }
+            assert!(!exact_u16_pair(&bad));
+        }
+        assert_eq!(crate::code::method_rva(&native, class.image, 0x0600003a)?, 0x2e281b0);
+        // Run the complete installed CIL-lifted constructor via its class
+        // guard. Original ROS x86 disassembly/snapshot reference is 0..5.
+        let metadata = std::fs::read(root.join("SamabakeScramble_Data/il2cpp_data/Metadata/global-metadata.dat"))?;
+        let mut module = crate::LoadedModule::load(metadata, native)?;
+        let mut control = crate::LoadedModule::load(
+            std::fs::read(root.join("SamabakeScramble_Data/il2cpp_data/Metadata/global-metadata.dat"))?,
+            std::fs::read(root.join("GameAssembly.dll"))?
+        )?;
+        for guard in 0..2 {
+            module.run_class_guard(type_def)?;
+            for (expected, &token) in tokens.iter().enumerate() {
+                assert_eq!(module.static_scalar(type_def, token)?, Some(expected as i32));
+                if guard == 0 {
+                    assert_eq!(control.static_scalar(type_def, token)?, None,
+                        "initialization leaked into another domain");
+                }
+            }
+        }
+        control.run_class_guard(type_def)?;
+        for (expected, token) in tokens.into_iter().enumerate() {
+            assert_eq!(control.static_scalar(type_def, token)?, Some(expected as i32));
+        }
+        Ok(())
+    }
     use crate::Metadata;
     use std::{fs, path::PathBuf};
 

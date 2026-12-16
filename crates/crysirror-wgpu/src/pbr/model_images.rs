@@ -47,8 +47,20 @@ impl Images {
         {
             return (texture, entry.view.clone());
         }
-        let (texture, view) =
-            PbrRenderer::upload_rgba(gpu, image.width, image.height, &image.levels, image.srgb);
+        let mut w = image.width;
+        let mut h = image.height;
+        let mut base = 0;
+        if crate::low_memory_3d() {
+            // Use the existing format-aware filtered mip chain. Applies only
+            // to conventional normalized-coordinate model material maps, not
+            // guest shader textures, runtime targets or exact texel reads.
+            const MAX_EDGE: u32 = 1024;
+            while w.max(h) > MAX_EDGE && base + 1 < image.levels.len() {
+                (w, h) = ((w / 2).max(1), (h / 2).max(1));
+                base += 1;
+            }
+        }
+        let (texture, view) = PbrRenderer::upload_rgba(gpu, w, h, &image.levels[base..], image.srgb);
         let texture = Arc::new(texture);
         self.0.insert(
             key,

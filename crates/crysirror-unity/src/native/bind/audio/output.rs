@@ -50,7 +50,15 @@ pub(crate) struct Output {
     next: u32,
     channels: Vec<Channel>,
     primary: HashMap<i32, u64>,
+    /// The DSPGraph output-hook voice: channel and ring write cursor.
+    hook_ring: Option<(u32, u32)>,
+    /// Providers playing through AudioSources: provider id → (channel,
+    /// ring cursor, time consumed up to).
+    provider_rings: HashMap<i32, (u32, u32, f64)>,
 }
+
+/// Frames in the output-hook ring (one voice streams every hook's mix).
+const HOOK_RING: u32 = 16384;
 
 fn source(e: &Engine, clip: i32) -> Result<Source> {
     if let Some(pcm) = e.audio()?.runtime_clips.get(&clip) {
@@ -352,6 +360,43 @@ impl Output {
         Ok(())
     }
 
+    /// Stream each AudioSource-registered provider (clip_provider) as a
+    /// ring voice at the provider's rate, consuming its queue in real time.
+    fn sync_providers(&mut self, e: &Engine, host: &mut dyn HostServices, client: ClientId) -> Result<()> {
+        let registered: Vec<(i32, i32)> = e.audio()?.provider_sources.iter().map(|(&p, &s)| (p, s)).collect();
+        let stale: Vec<i32> = self.provider_rings.keys().copied().filter(|p| !registered.iter().any(|r| r.0 == *p)).collect();
+        for p in stale {
+            if let Some((channel, ..)) = self.provider_rings.remove(&p) {
+                host.submit_audio(client, AudioRequest::Stop { channel, fade_ms: 0. })?;
+            }
+        }
+        let now = e.clock()?.realtime;
+        for (p, source) in registered {
+            let Some((channels, rate)) = super::provider::format(e, p)? else { continue };
+            let (channel, cursor, from) = match self.provider_rings.get(&p) {
+                Some(&r) => r,
+                None => {
+                    self.next = self.next.checked_add(1).context("Unity audio channel space exhausted")?;
+                    let volume = props::get_num(e, source, "m_Volume", 1.0)? as f32;
+                    let mute = props::component_fields(e, source).map(|(f, _)| f.bool("Mute") == Some(true)).unwrap_or(false);
+                    let parameters = AudioParameters { gain: if mute { 0. } else { volume }, rate: 1., pan: 0.5, looping: true, ..Default::default() };
+                    host.submit_audio(client, AudioRequest::PlayPcmRing { channel: self.next, rate, frames: vec![[0.; 2]; HOOK_RING as usize], start_frame: 0, parameters })?;
+                    (self.next, 0, now)
+                }
+            };
+            let due = ((now - from).max(0.) * f64::from(rate)) as usize;
+            let samples = super::provider::take_samples(e, p, due.min(HOOK_RING as usize) * channels)?.unwrap_or_default();
+            let mut frames: Vec<[f32; 2]> = samples.chunks_exact(channels).map(|f| if channels == 1 { [f[0], f[0]] } else { [f[0], f[1]] }).collect();
+            // An underrun plays silence rather than stale ring frames.
+            frames.resize(due.min(HOOK_RING as usize), [0.; 2]);
+            if !frames.is_empty() {
+                host.submit_audio(client, AudioRequest::PcmRingWrite { channel, offset: cursor, frames: frames.clone() })?;
+            }
+            self.provider_rings.insert(p, (channel, (cursor + frames.len() as u32) % HOOK_RING, from + due as f64 / f64::from(rate)));
+        }
+        Ok(())
+    }
+
     pub(crate) fn sync(
         &mut self,
         e: &Engine,
@@ -359,6 +404,22 @@ impl Output {
         client: ClientId,
         pool: &TaskPool,
     ) -> Result<()> {
+        let hook_pcm = std::mem::take(&mut e.dsp.lock().map_err(|_| anyhow::anyhow!("DSPGraph lock"))?.pcm);
+        if !hook_pcm.is_empty() {
+            let (channel, cursor) = match self.hook_ring {
+                Some(r) => r,
+                None => {
+                    self.next = self.next.checked_add(1).context("Unity audio channel space exhausted")?;
+                    let parameters = AudioParameters { gain: 1., rate: 1., pan: 0.5, looping: true, ..Default::default() };
+                    host.submit_audio(client, AudioRequest::PlayPcmRing { channel: self.next, rate: 48000, frames: vec![[0.; 2]; HOOK_RING as usize], start_frame: 0, parameters })?;
+                    (self.next, 0)
+                }
+            };
+            let tail = &hook_pcm[hook_pcm.len().saturating_sub(HOOK_RING as usize)..];
+            host.submit_audio(client, AudioRequest::PcmRingWrite { channel, offset: cursor, frames: tail.to_vec() })?;
+            self.hook_ring = Some((channel, (cursor + tail.len() as u32) % HOOK_RING));
+        }
+        self.sync_providers(e, host, client)?;
         let now = e.clock()?.realtime;
         let voices: BTreeMap<i32, (Voice, Vec<(i32, f64, f32)>)> = e
             .audio()?
@@ -582,6 +643,16 @@ struct Tap {
 fn taps() -> Result<std::sync::MutexGuard<'static, HashMap<i32, Tap>>> {
     static TAPS: std::sync::OnceLock<Mutex<HashMap<i32, Tap>>> = std::sync::OnceLock::new();
     TAPS.get_or_init(Default::default).lock().map_err(|_| anyhow::anyhow!("audio tap lock"))
+}
+
+/// A decoder over a clip's imported or runtime samples (stereo frames).
+pub(crate) fn clip_decoder(e: &Engine, clip: i32) -> Result<Box<dyn crysirror_audio::decoder::AudioSource>> {
+    static SETUPS: std::sync::OnceLock<Mutex<HashMap<u32, Vec<u8>>>> = std::sync::OnceLock::new();
+    let src = source(e, clip)?;
+    Ok(match convert(src, &*e.storage, SETUPS.get_or_init(Default::default), &Default::default())? {
+        Prepared::Encoded(stream) => crysirror_audio::decoder::open_memory(stream.bytes, None)?,
+        Prepared::Pcm(pcm) => crysirror_audio::decoder::open_pcm(pcm),
+    })
 }
 
 /// `n` stereo frames of a clip ending at `seconds`, and the clip rate.

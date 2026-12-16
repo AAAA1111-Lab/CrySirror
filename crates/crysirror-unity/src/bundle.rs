@@ -17,7 +17,7 @@
 //! NUL-terminated path}`.
 use anyhow::{bail, ensure, Context, Result};
 use crysirror_core::service::AssetReader;
-use std::sync::{Arc, Mutex};
+use std::{collections::{BTreeSet, HashMap}, sync::{Arc, Mutex, OnceLock, atomic::{AtomicU64, Ordering}}};
 
 /// Bound of the decompressed block table.
 const MAX_BLOCK_INFO: u32 = 64 * 1024 * 1024;
@@ -26,6 +26,63 @@ const MAX_BLOCK: u32 = 64 * 1024 * 1024;
 const MAX_BLOCKS: usize = 1 << 20;
 /// Decompressed blocks kept per bundle.
 const CACHE_BLOCKS: usize = 8;
+
+/// Shared budget for file-block copies in the compact profile. A per-bundle
+/// limit alone grows with the number of open bundles. A read pins one Arc
+/// outside this cache so eviction never invalidates the current read.
+const COMPACT_CACHE_BYTES: usize = 96 * 1024 * 1024;
+type BlockKey = (u64, usize);
+#[derive(Default)]
+struct BlockCache {
+    bytes: usize,
+    serial: u64,
+    entries: HashMap<BlockKey, (u64, Arc<Vec<u8>>)>,
+    oldest: BTreeSet<(u64, BlockKey)>,
+}
+impl BlockCache {
+    fn get(&mut self, key: BlockKey) -> Option<Arc<Vec<u8>>> {
+        let (serial, data) = self.entries.get_mut(&key)?;
+        self.oldest.remove(&(*serial, key));
+        self.serial += 1;
+        *serial = self.serial;
+        self.oldest.insert((*serial, key));
+        Some(data.clone())
+    }
+
+    fn put(&mut self, key: BlockKey, value: Arc<Vec<u8>>, limit: usize) -> Arc<Vec<u8>> {
+        if let Some(data) = self.get(key) { return data; }
+        let bytes = value.capacity();
+        if bytes > limit { return value; }
+        while self.bytes > limit - bytes {
+            let Some((_, old)) = self.oldest.pop_first() else { break; };
+            if let Some((_, dropped)) = self.entries.remove(&old) { self.bytes -= dropped.capacity(); }
+        }
+        self.serial += 1;
+        self.entries.insert(key, (self.serial, value.clone()));
+        self.oldest.insert((self.serial, key));
+        self.bytes += bytes;
+        value
+    }
+
+    fn forget(&mut self, id: u64) {
+        self.entries.retain(|key, (serial, data)| {
+            if key.0 != id { return true; }
+            self.bytes -= data.capacity();
+            self.oldest.remove(&(*serial, *key));
+            false
+        });
+    }
+}
+
+static BUNDLE_ID: AtomicU64 = AtomicU64::new(1);
+static COMPACT_CACHE: OnceLock<Mutex<BlockCache>> = OnceLock::new();
+
+fn compact_cache() -> Option<&'static Mutex<BlockCache>> {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    ENABLED.get_or_init(|| cfg!(target_os = "horizon")
+        || std::env::var_os("CRYSIRROR_LOW_MEMORY_3D").is_some_and(|v| v == "1"))
+        .then(|| COMPACT_CACHE.get_or_init(Default::default))
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Compression {
@@ -63,6 +120,7 @@ pub struct Node {
 }
 
 struct Inner {
+    id: u64,
     source: Arc<dyn AssetReader>,
     blocks: Vec<Block>,
     cache: Mutex<Vec<(usize, Arc<Vec<u8>>)>>,
@@ -187,7 +245,7 @@ impl Bundle {
             ensure!(offset >= 0 && size >= 0 && (offset as u64).checked_add(size as u64).is_some_and(|e| e <= data_offset), "UnityFS node {path} outside the data");
             nodes.push(Node { path, offset: offset as u64, size: size as u64, flags: nflags });
         }
-        Ok(Self { player_version, engine_version, nodes, inner: Arc::new(Inner { source, blocks, cache: Mutex::new(Vec::new()) }) })
+        Ok(Self { player_version, engine_version, nodes, inner: Arc::new(Inner { id: BUNDLE_ID.fetch_add(1, Ordering::Relaxed), source, blocks, cache: Mutex::new(Vec::new()) }) })
     }
 
     /// CRC32 used by AssetBundle.LoadFromFile, over the uncompressed data blocks.
@@ -222,7 +280,12 @@ impl Bundle {
 
 impl Inner {
     fn block(&self, i: usize) -> Result<Arc<Vec<u8>>> {
-        {
+        let compact = compact_cache();
+        if let Some(global) = compact {
+            if let Some(b) = global.lock().map_err(|_| anyhow::anyhow!("UnityFS shared cache lock"))?.get((self.id, i)) {
+                return Ok(b);
+            }
+        } else {
             let cache = self.cache.lock().map_err(|_| anyhow::anyhow!("UnityFS cache lock"))?;
             if let Some((_, b)) = cache.iter().find(|(k, _)| *k == i) {
                 return Ok(b.clone());
@@ -232,6 +295,10 @@ impl Inner {
         let mut packed = vec![0u8; b.compressed as usize];
         read_exact(self.source.as_ref(), b.file_offset, &mut packed)?;
         let data = Arc::new(decompress(b.compression, &packed, b.uncompressed as usize)?);
+        if let Some(global) = compact {
+            return Ok(global.lock().map_err(|_| anyhow::anyhow!("UnityFS shared cache lock"))?
+                .put((self.id, i), data, COMPACT_CACHE_BYTES));
+        }
         let mut cache = self.cache.lock().map_err(|_| anyhow::anyhow!("UnityFS cache lock"))?;
         cache.retain(|(k, _)| *k != i);
         if cache.len() >= CACHE_BLOCKS {
@@ -256,6 +323,32 @@ impl Inner {
         out[..n].copy_from_slice(&data[start..start + n]);
         Ok(n)
     }
+}
+
+impl Drop for Inner {
+    fn drop(&mut self) {
+        if let Some(global) = COMPACT_CACHE.get()
+            && let Ok(mut cache) = global.lock() {
+            cache.forget(self.id);
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn shared_block_budget_evicts_lru_without_invalidating_pin() {
+    let mut c = BlockCache::default();
+    let pinned = c.put((1,0), Arc::new(vec![7; 8]), 16);
+    c.put((2,0), Arc::new(vec![8; 8]), 16);
+    assert_eq!(c.get((1,0)).unwrap().as_slice(), &[7;8]);
+    c.put((3,0), Arc::new(vec![9; 8]), 16);
+    assert!(c.get((2,0)).is_none());
+    assert_eq!(c.bytes, 16);
+    c.forget(1);
+    assert_eq!(c.bytes, 8);
+    assert_eq!(pinned.as_slice(), &[7;8]);
+    c.put((4,0), Arc::new(vec![10; 17]), 16);
+    assert_eq!(c.bytes, 8);
 }
 
 struct NodeReader {

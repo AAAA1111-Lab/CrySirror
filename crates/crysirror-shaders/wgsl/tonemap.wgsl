@@ -14,6 +14,11 @@ struct Post {
     curve: vec4<f32>,
     curve2: vec4<f32>,
     color_offset: vec4<f32>,
+    glow: vec4<f32>,
+    vignette: vec4<f32>,
+    edge: vec4<f32>,
+    // x: circular vignette, y: RGB cube, z: admitted native title SDR table
+    lens: vec4<f32>,
 };
 @group(0) @binding(0) var<uniform> post: Post;
 @group(0) @binding(1) var hdr: texture_2d<f32>;
@@ -97,6 +102,32 @@ fn pre_filter_desaturate(c:vec3<f32>, amount:f32) -> vec3<f32> {
     return fma(vec3<f32>(1.0-amount),c,vec3<f32>(amount*lum));
 }
 
+@group(0) @binding(5) var display_lut: texture_2d<f32>;
+
+// Bilinear RG in each of the two surrounding blue slices. Half-texel
+// centres ensure that red=1 never bleeds into red=0 of the next slice.
+fn grade_display(c:vec3<f32>) -> vec3<f32> {
+    let rgb = clamp(c,vec3<f32>(0.),vec3<f32>(1.));
+    let encoded = select(1.055*pow(rgb,vec3<f32>(1./2.4))-0.055,12.92*rgb,rgb<=vec3<f32>(0.0031308));
+    let dims = vec2<f32>(textureDimensions(display_lut));
+    let n = dims.y;
+    let p = encoded * (n-1.);
+    let uv = vec2<f32>(p.x+0.5,n-0.5-p.y);
+    let lo = floor(p.z);
+    let hi = min(lo+1.,n-1.);
+    let a = textureSampleLevel(display_lut,hdr_sampler,(uv+vec2<f32>(n*lo,0.))/dims,0.).rgb;
+    let b = textureSampleLevel(display_lut,hdr_sampler,(uv+vec2<f32>(n*hi,0.))/dims,0.).rgb;
+    return srgb_decode(mix(encoded,mix(a,b,fract(p.z)),post.lens.y));
+}
+
+// Original RT141 output transfer, applied only to the completed linear
+// filmic result. One R8 table index per channel (not an RGB colour cube).
+fn nd_title_display_channel(c: f32) -> f32 {
+    let i = u32(clamp(c, 0.0, 1.0) * 8192.0);
+    let j = min(i, 8191u);
+    return textureLoad(display_lut, vec2<i32>(i32(j & 255u), i32(j >> 8u)), 0).r;
+}
+
 @fragment
 fn fs_tonemap(i: FsOut) -> @location(0) vec4<f32> {
     let sample = textureSampleLevel(hdr, hdr_sampler, i.uv, 0.0);
@@ -104,7 +135,20 @@ fn fs_tonemap(i: FsOut) -> @location(0) vec4<f32> {
     if post.params.w > 0.5 && sample.a > 0.0 {
         c /= sample.a;
     }
-    c = mix(c, textureSampleLevel(bloom, hdr_sampler, i.uv, 0.0).rgb, post.params.z);
+    let halo = textureSampleLevel(bloom, hdr_sampler, i.uv, 0.0).rgb;
+    if post.glow.w > 0.5 {
+        c += halo * post.glow.rgb;
+    } else {
+        c = mix(c, halo, post.params.z);
+    }
+    if post.vignette.z > 0.0 {
+        let size = vec2<f32>(textureDimensions(hdr));
+        let aspect = select(1.0, size.x / size.y, post.lens.x > 0.5);
+        let delta = abs(i.uv - post.vignette.xy) * vec2<f32>(aspect, 1.0) * post.vignette.z;
+        let d = pow(delta, vec2<f32>(post.vignette.w));
+        let attenuation = pow(clamp(1.0 - dot(d,d), 0.0, 1.0), post.edge.w);
+        c *= mix(post.edge.rgb, vec3<f32>(1.0), attenuation);
+    }
     c = select(c, vec3<f32>(0.0), c != c);
     c = c * post.params.x;
     if post.adapt.x > 0.5 {
@@ -134,6 +178,12 @@ fn fs_tonemap(i: FsOut) -> @location(0) vec4<f32> {
     } else {
         o = aces_fitted(c);
     }
+    if post.lens.z > 0.5 {
+        // The destination is an 8-bit sRGB view. Decode each selected byte to
+        // prevent its attachment from applying the transfer a second time.
+        o = srgb_decode(vec3<f32>(nd_title_display_channel(o.r),
+            nd_title_display_channel(o.g), nd_title_display_channel(o.b)));
+    } else if post.lens.y > 0.0 { o = grade_display(o); }
     // The output view is sRGB: write linear values. Unencoded output
     // pre-decodes so the view's encoding restores the shaded values.
     if post.adapt.z > 0.5 {

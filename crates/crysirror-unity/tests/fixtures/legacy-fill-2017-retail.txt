@@ -1,0 +1,7 @@
+baseline initial 4 0,1,2,3
+map initial 3 0,1,2
+permute map 3 2,0,1
+permute twice 2 0,1
+keep map 2 0,2
+empty map 0 -
+two initial 5 0,1,2,0,2

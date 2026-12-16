@@ -80,6 +80,12 @@ pub(crate) fn run_producer(e: &Engine, vm: &mut Runtime, handle: isize, address:
     schedule::run_producer(e, vm, handle, address, arg0, arg1)
 }
 
+/// Run a two-struct (update, kernel) producer.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn run_producer2(e: &Engine, vm: &mut Runtime, handle: isize, first: usize, second: isize, second_address: usize, arg0: isize, arg1: isize) -> R<()> {
+    schedule::run_producer2(e, vm, handle, first, second, second_address, arg0, arg1)
+}
+
 /// Complete every scheduled job.
 pub(crate) fn complete_all(e: &Engine, vm: &mut Runtime) -> R<()> {
     schedule::flush(e, vm)

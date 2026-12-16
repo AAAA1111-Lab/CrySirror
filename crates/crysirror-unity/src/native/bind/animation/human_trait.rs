@@ -5,8 +5,8 @@
 //! wrappers convert with GetBoneIndexFromMono/ToMono. The 2017.4 player
 //! binds MuscleFromBone, BoneFromMuscle, RequiredBone and GetParentBone
 //! directly; they take `HumanBodyBones` values and convert the same way.
-//! `HasCollider(Avatar, bone)` (2017.4) depends on avatar data and is not
-//! bound.
+//! `HasCollider(Avatar, bone)` (2017.4) uses the serialized human
+//! collider table, not the live scene physics colliders.
 use super::*;
 use crate::humanoid as h;
 use crate::native::math::boolean;
@@ -27,6 +27,32 @@ fn index(v: Option<usize>) -> Option<Value> {
 }
 
 pub(super) fn install(vm: &mut Runtime, e: &Shared) {
+    if e.unity_version == "2017.4.24f1" {
+        // Retail 805960 maps Mono bone numbers through 7C4AE0 before
+        // 7C6900: non-body bones and absent/empty human skeletons are
+        // false. m_ColliderIndex then uses -1 as its no-collider sentinel.
+        on(vm, e, HT, &["HasCollider"], 2, true, |e, _, a| {
+            let id = e.world()?.id(&a[0])?;
+            let (fields, _) = props::component_fields(e, id)?;
+            let Some(bone) = mono(&a[1])?.filter(|&b| b < 25) else {
+                return Ok(boolean(false));
+            };
+            use crate::managed::Value as Data;
+            let nodes = props::field(&fields, "m_Avatar.m_Human.data.m_Skeleton.data.m_Node");
+            if !matches!(nodes, Some(Data::Array(items)) if !items.is_empty()) {
+                return Ok(boolean(false));
+            }
+            let Some(Data::Array(indices)) =
+                props::field(&fields, "m_Avatar.m_Human.data.m_ColliderIndex")
+            else {
+                return Err(host("Avatar human collider index table missing"));
+            };
+            match indices.get(bone) {
+                Some(Data::Int(index)) => Ok(boolean(*index != -1)),
+                _ => Err(host("Avatar human collider index invalid")),
+            }
+        });
+    }
     on(vm, e, HT, &["get_MuscleCount"], 0, true, |_, _, _| Ok(Some(Value::I32(h::MUSCLES as i32))));
     on(vm, e, HT, &["get_BoneCount"], 0, true, |_, _, _| Ok(Some(Value::I32(h::BONES as i32))));
     on(vm, e, HT, &["get_RequiredBoneCount"], 0, true, |_, _, _| Ok(Some(Value::I32(h::REQUIRED_BONES as i32))));
@@ -71,4 +97,96 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
             Ok(Some(Value::F32(if max { hi } else { lo })))
         });
     }
+}
+
+
+#[cfg(test)]
+#[test]
+#[ignore = "Requires retail UNITY_MODULES_2017 and UNITY_LEGACY_HUMANOID_ORACLE output"]
+fn ec2017_human_trait_has_collider_matches_retail() -> anyhow::Result<()> {
+    use crate::{
+        managed::{Fields, Value as Data},
+        native::{bind, session},
+    };
+    use anyhow::Context;
+    use std::{collections::HashMap, env, fs, path::PathBuf};
+    let dir = PathBuf::from(env::var_os("UNITY_MODULES_2017").context("UNITY_MODULES_2017")?);
+    let oracle = fs::read_to_string(
+        env::var_os("UNITY_LEGACY_HUMANOID_ORACLE").context("UNITY_LEGACY_HUMANOID_ORACLE")?,
+    )?;
+    let mut vm = Runtime::with_game_config(Default::default());
+    let module = vm.load_assembly(&fs::read(dir.join("UnityEngine.AnimationModule.dll"))?)?;
+    vm.load_assembly(&fs::read(dir.join("UnityEngine.CoreModule.dll"))?)?;
+    let e = session::empty_engine("2017.4.24f1", [640, 480]);
+    bind::install(&mut vm, &e);
+    let avatar = vm.find_type(module, "UnityEngine.Avatar")?;
+    let mut assets = HashMap::new();
+    let mut cases = 0;
+    for line in oracle.lines() {
+        let row: Vec<i32> = line
+            .split_whitespace()
+            .map(str::parse)
+            .collect::<Result<_, _>>()?;
+        let &[has_human, has_skeleton, has_nodes, x, y, z, bone, expected] = row.as_slice() else {
+            anyhow::bail!("invalid original collider test row {line}");
+        };
+        let key = (has_human, has_skeleton, has_nodes, x, y, z);
+        let object = if let Some(&object) = assets.get(&key) {
+            object
+        } else {
+            let mut f = Fields::default();
+            if has_human != 0 {
+                let mut indices = vec![Data::Int(-1); 25];
+                for (index, field) in [x, y, z].into_iter().enumerate() {
+                    if let Ok(field) = usize::try_from(field) {
+                        indices[field] = Data::Int(index as i64);
+                    }
+                }
+                if has_skeleton != 0 {
+                    let nodes = if has_nodes != 0 {
+                        vec![Data::Struct(Fields::default()); 3]
+                    } else {
+                        vec![]
+                    };
+                    props::set_field(
+                        &mut f,
+                        "m_Avatar.m_Human.data.m_Skeleton.data.m_Node",
+                        Data::Array(nodes),
+                    );
+                }
+                // Collider count is not read by the original condition.
+                props::set_field(
+                    &mut f,
+                    "m_Avatar.m_Human.data.m_ColliderArray",
+                    Data::Array(Vec::new()),
+                );
+                props::set_field(
+                    &mut f,
+                    "m_Avatar.m_Human.data.m_ColliderIndex",
+                    Data::Array(indices),
+                );
+            }
+            let object = vm.new_object(&avatar)?;
+            crate::native::bind::material::new_asset(
+                &e,
+                &mut vm,
+                object,
+                90,
+                "Collider fixture",
+                f,
+            )?;
+            assets.insert(key, object);
+            object
+        };
+        let actual = vm.invoke_static(
+            module,
+            HT,
+            "HasCollider",
+            &[Value::Object(object), Value::I32(bone)],
+        )?;
+        assert_eq!(actual, Some(Value::I32(expected)), "{line}");
+        cases += 1;
+    }
+    assert_eq!(cases, 880);
+    Ok(())
 }

@@ -26,6 +26,7 @@ pub(crate) struct Operation {
     /// Completes at the start of the next frame.
     pub deferred: bool,
     pub skip_bundle_checks: bool,
+    pub legacy_2017_bundle: Option<super::assets::request_2017::Pending>,
 }
 
 enum SceneAction {
@@ -80,6 +81,9 @@ impl Engine {
     }
     /// Mark an operation complete and raise its `completed` event.
     pub(crate) fn complete_op(&self, vm: &mut Runtime, id: isize) -> R<()> {
+        if super::assets::request_2017::active(self) {
+            super::assets::request_2017::finish(self, vm, id)?;
+        }
         let wrapper = self.with_op(id, |o| {
             o.done = true;
             o.progress = 1.0;
@@ -141,6 +145,7 @@ fn load_requested(e: &Engine, vm: &mut Runtime, source: SceneSource, additive: b
         e.world()?.active_scene = handle;
     }
     if let Err(err) = load_file_into(e, vm, file, handle, additive) {
+        crate::native::realtime_gi_2017::release_scene(e, handle)?;
         // Leave no publicly loaded empty scene when a file cannot be decoded.
         let mut w = e.world()?;
         w.scenes.retain(|s| s.handle != handle);
@@ -188,6 +193,7 @@ fn unload_scene(e: &Engine, vm: &mut Runtime, handle: i32) -> R<()> {
     for r in roots {
         lifecycle::destroy_now(e, vm, r)?;
     }
+    crate::native::realtime_gi_2017::release_scene(e, handle)?;
     // Event handlers can still inspect the just-unloaded scene's name and
     // path. Its roots have been removed and isLoaded already reports false.
     if let Some(s) = e.world()?.scene_mut(handle) { s.loaded = false; }

@@ -18,6 +18,7 @@ use std::{
 };
 
 pub(crate) struct Setup {
+    pub catalog: Arc<crate::player_paths::prefetch::Pipeline>,
     pub storage: Arc<dyn ClientStorage>,
     pub data_dir: String,
     pub registry: TreeRegistry,
@@ -154,6 +155,7 @@ impl Managers {
             temp: Mutex::new((0, Vec::new())),
             gfx: Mutex::new(Default::default()),
             msgpack: Default::default(),
+            catalog: setup.catalog,
             bags: Default::default(),
             fonts: Default::default(),
             player_loop: Default::default(),
@@ -166,6 +168,10 @@ impl Managers {
             probes: Default::default(),
             font_engine: Default::default(),
             services: Default::default(),
+            device_settings: Default::default(),
+            uir: Default::default(),
+            dsp: Default::default(),
+            legacy_peer: Default::default(),
             devices: Default::default(),
             dynamics: Default::default(),
             physics_meshes: Default::default(),
@@ -198,6 +204,7 @@ pub(crate) fn empty_engine(version: &str, canvas: [u32; 2]) -> Shared {
         }
     }
     let setup = Setup {
+        catalog: Default::default(),
         storage: Arc::new(Empty), data_dir: String::new(), registry: TreeRegistry::default(),
         build_scenes: vec![], unity_version: version.into(), canvas, log: vec![],
         identity: crate::player_settings::ApplicationInfo {
@@ -207,6 +214,24 @@ pub(crate) fn empty_engine(version: &str, canvas: [u32; 2]) -> Shared {
     };
     let files = Files::new(setup.storage.clone(), "", TreeRegistry::default());
     Managers::default().into_engine(setup, files)
+}
+
+/// Attach player assets to an empty engine for component tests without
+/// starting a game, loading build scenes or calling application entry points.
+#[cfg(test)]
+pub(crate) fn mount_test_assets(e: &Engine, modules: &std::path::Path, scope: &str) -> Result<()> {
+    let data = modules.parent().context("data directory")?;
+    let dir = data.file_name().and_then(|d| d.to_str()).context("data directory name")?;
+    let qa = std::env::temp_dir().join(format!("crysirror-unity-{scope}-{}-{}",
+        std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos()));
+    std::fs::create_dir(&qa)?;
+    let mut vfs = crysirror_runtime::vfs::DiskVfs::new(data.parent().context("game root")?, &qa)?;
+    let client = crysirror_core::state::ClientId(1);
+    vfs.register(client, "unity", scope)?;
+    let storage = vfs.storage(client)?;
+    let registry = super::trees::build(storage.as_ref(), dir, &|| Ok(()), &mut vec![])?;
+    *e.files()? = Files::new(storage, dir, registry);
+    Ok(())
 }
 
 impl Session {
@@ -266,19 +291,21 @@ impl Session {
             let realtime = now.saturating_sub(self.started).max(if c.frame == 0 { step } else { 0 });
             c.advance_frame(step, realtime);
         }
+        bind::camera::sorting_2017::frame_boundary(e)?;
         if e.clock()?.frame > 1 {
             bind::collections::expire_temp(e, vm)?;
         }
         e.input()?.update_axes(e.clock()?.unscaled_delta);
         self.previous = now;
-        bind::scenes::process_requests(e, vm)?;
-        e.complete_deferred(vm)?;
-        lifecycle::frame(e, vm)?;
+        trace_phase(e, vm, "scene_requests", |vm| bind::scenes::process_requests(e, vm))?;
+        trace_phase(e, vm, "deferred", |vm| e.complete_deferred(vm))?;
+        trace_phase(e, vm, "lifecycle", |vm| lifecycle::frame(e, vm))?;
         if let Some(path) = std::env::var_os("CRYSIRROR_CLR_HEAP_REPORT") {
             if e.clock()?.frame % 100 == 0 {
                 heap_report(vm, e, &self.static_world, std::path::Path::new(&path))?;
             }
         }
+        bind::substance::poll(e)?;
         bind::jobs::flush(e, vm)?;
         let mut input = e.input()?;
         input.pressed = [false; 3];
@@ -310,19 +337,47 @@ impl Session {
                     "Skybox input camera={} material={} triangles={} gamma={} sky_textures={:?} cirrus_texture={:?}\n",
                     sky.camera, sky.material, sky.geometry.len(), sky.gamma, sky.sky_textures, sky.cirrus_texture,
                 ));
+                if let Some(mat) = e.gfx()?.materials.get(&sky.material) {
+                    report.push_str(&format!(
+                        "Skybox parameters shader={:?} keywords={:?} floats={:?} vectors={:?} textures={:?}\n",
+                        mat.shader, mat.keywords, mat.floats, mat.colors,
+                        mat.textures.iter().map(|(k, t)| (k, t.texture)).collect::<std::collections::BTreeMap<_, _>>(),
+                    ));
+                }
             }
         }
         bind::probes::present(e, host, client)?;
         bind::capture::present(e, vm, host, client)?;
-        if let Some(view) = self.static_world.sync(e, vm, host, client, frame.size, &frame.skyboxes)? {
+        let synced = self.static_world.sync(e, vm, host, client, frame.size, &frame.skyboxes);
+        // Immediate mesh draws last one frame.
+        e.gfx()?.draw_queue.clear();
+        if let Some(view) = synced? {
             const WORLD_VIEW: u32 = 0x7100_0000;
             ids.push(WORLD_VIEW);
             ops.push(serde_json::json!({"op":"put","layer":{"id":WORLD_VIEW,
                 "order":[-10000,2 * view.order + 1],"rect":view.rect,"paint":{"kind":"world_view"}}}));
             if super::render::draw_report().is_some() {
                 report.push_str(&format!("WorldView camera={} static_mesh_renderers={} skinned_mesh_renderers={} sky_passes={}\n", view.camera, view.renderers-view.skins, view.skins, view.sky_passes));
+                report.push_str(&self.static_world.lighting_report);
+                // Distinguish a camera orbit or scripted fade from movement of
+                // its rig. Never dispatch callbacks while inspecting the world.
+                if let Ok(w) = e.world() {
+                    let mut cursor = w.owner(view.camera).and_then(|go| w.transform_of(go)).ok();
+                    for _ in 0..32 {
+                        let Some(id) = cursor else { break };
+                        let Ok(t) = w.tr(id) else { break };
+                        if let (Ok(obj), Ok(matrix)) = (w.obj(t.go), w.world_matrix(id)) {
+                            report.push_str(&format!(
+                                "CameraRig transform={id} name={:?} position={:?}\n",
+                                obj.name, matrix.w_axis.truncate().to_array()
+                            ));
+                        }
+                        cursor = t.parent;
+                    }
+                }
                 if let Some(env) = &self.static_world.environment {
                     report.push_str(&format!("WorldLighting sun={} ambient={}\n", env["sun"], env["ambient"]));
+                    report.push_str(&format!("WorldCamera camera={} environment={env}\n", view.camera));
                 }
             }
         }
@@ -350,7 +405,13 @@ impl Session {
                     report.push_str(&format!("{:?} {l}\n", group.key));
                 }
                 if let Some(tex) = dp.texture {
-                    dp.part.texture = self.texture_path(vm, host, client, tex)?;
+                    let path = self.texture_path(vm, host, client, tex)?;
+                    if let Some(program) = &mut dp.part.program {
+                        if path.is_none() { continue; }
+                        program.images.first_mut().context("canvas program missing its main sampler")?.asset = path;
+                    } else {
+                        dp.part.texture = path;
+                    }
                 }
                 parts.push(dp.part);
             }
@@ -417,7 +478,16 @@ fn serialized_fields_report(world: &World, out: &mut String) {
     }
     let mut total = 0;
     let mut groups = std::collections::BTreeMap::new();
+    let mut sources = std::collections::HashSet::new();
+    let (mut packed, mut expanded) = (0, 0);
     for obj in world.objects.values() {
+        if let Some(source) = &obj.particle_source
+            && sources.insert(std::sync::Arc::as_ptr(source))
+        {
+            let (bytes, cache) = source.resident();
+            packed += bytes;
+            expanded += cache.map_or(0, fields);
+        }
         let f = match &obj.kind {
             Kind::Asset(a) => a.fields.as_ref(),
             Kind::Component(c) => Some(&c.fields),
@@ -434,10 +504,40 @@ fn serialized_fields_report(world: &World, out: &mut String) {
     }
     let mut rows: Vec<_> = groups.into_iter().collect();
     rows.sort_by_key(|(_, bytes)| std::cmp::Reverse(*bytes));
+    total += packed + expanded;
+    out.push_str(&format!("particle_sources={} packed_bytes={packed} expanded_bytes={expanded}\n", sources.len()));
     out.push_str(&format!("serialized_field_bytes={total}\n"));
     for ((class, name), bytes) in rows.into_iter().take(16) {
         out.push_str(&format!("{bytes:>14} class={class} field={name}\n"));
     }
+}
+
+// Trace slow phases even when the tick fails before the periodic heap
+// report. No guest strings, save paths or extra collections are involved.
+pub(super) fn trace_phase<T>(
+    e: &Engine,
+    vm: &mut Runtime,
+    phase: &'static str,
+    run: impl FnOnce(&mut Runtime) -> R<T>,
+) -> R<T> {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if !*ENABLED.get_or_init(|| std::env::var_os("CRYSIRROR_UNITY_TRANSITION_REPORT").as_deref()
+        == Some(std::ffi::OsStr::new("1"))) {
+        return run(vm);
+    }
+    let live = vm.heap.live_object_count();
+    let start = std::time::Instant::now();
+    let result = run(vm);
+    let elapsed = start.elapsed();
+    let after = vm.heap.live_object_count();
+    if result.is_err() || elapsed.as_millis() >= 50 || after.abs_diff(live) >= 4096 {
+        let frame = e.clock.try_lock().ok().map(|c| c.frame);
+        let objects = e.world.try_lock().ok().map(|w| w.objects.len());
+        let textures = e.gfx.try_lock().ok().map(|g| g.textures.len());
+        eprintln!("Unity transition frame={frame:?} phase={phase} elapsed_ms={} live_before={live} live_after={after} young={} minor_gc={} objects={objects:?} textures={textures:?} failed={}",
+            elapsed.as_millis(), vm.heap.young_object_count(), vm.heap.minor_collections(), result.is_err());
+    }
+    result
 }
 
 /// Memory diagnostic: live managed objects by representation and type.
@@ -450,6 +550,8 @@ fn heap_report(vm: &Runtime, e: &Engine, models: &super::render::static_world::P
         out += &format!("{bytes:>14} {n:>9} {kind} {name}\n");
     }
     let frame = e.clock()?.frame;
+    let (serialized_files, serialized_bundles, schema_bytes, reused_nodes) = e.files()?.serialized_schema_report();
+    out += &format!("type_tree_bytes={schema_bytes} files={serialized_files} bundles={serialized_bundles} shared_nodes={reused_nodes}\n");
     let world = e.world()?;
     let active = world.scene(world.active_scene).map(|s| s.name.as_str());
     let loaded: Vec<_> = world.scenes.iter().filter(|s| s.loaded).map(|s| s.name.as_str()).collect();
@@ -458,7 +560,20 @@ fn heap_report(vm: &Runtime, e: &Engine, models: &super::render::static_world::P
     let rgba_bytes: usize = gfx.textures.values().chain(gfx.texture_edits.values())
         .chain(gfx.mip_chains.values().flat_map(|c| c.base.iter().chain(c.published.values()).chain(c.pending.values())))
         .filter(|p| unique.insert(std::sync::Arc::as_ptr(&p.rgba)))
-        .map(|p| p.rgba.capacity()).sum();
+        .map(|p| p.rgba.len()).sum();
+    let mut allocations = std::collections::HashMap::new();
+    let mut bases = std::collections::HashSet::new();
+    for (&id, p) in &gfx.textures {
+        if bases.insert(std::sync::Arc::as_ptr(&p.rgba)) {
+            let class = world.objects.get(&id).map(|obj| obj.class);
+            *allocations.entry((class, p.width, p.height)).or_insert(0usize) += p.rgba.len();
+        }
+    }
+    let mut allocations: Vec<_> = allocations.into_iter().collect();
+    allocations.sort_unstable_by_key(|&(_, bytes)| std::cmp::Reverse(bytes));
+    for ((class, width, height), bytes) in allocations.into_iter().take(12) {
+        out += &format!("texture_base class={class:?} {width}x{height} bytes={bytes}\n");
+    }
     serialized_fields_report(&world, &mut out);
     let raw_texture_bytes: usize = gfx.mip_chains.values().map(|c| c.raw_capacity()).sum();
     out += &format!("frame={frame} active={active:?} loaded={loaded:?} objects={} textures={} rgba_bytes={rgba_bytes} raw_texture_bytes={raw_texture_bytes} model_png_bytes={}\n",
@@ -530,7 +645,11 @@ pub(crate) fn texture_path(e: &Engine, host: &mut dyn crysirror_core::service::H
     // A zero-size texture has no image to draw.
     let Some(pixels) = bind::material::pixels(e, id)?.filter(|p| p.width > 0 && p.height > 0) else { return Ok(None) };
     let slot = 0x5500_0000u32 ^ (id as u32 & 0x00ff_ffff);
-    let path = host.upload_rgba(client, slot, pixels.width, pixels.height, &pixels.rgba)?.relative().to_owned();
+    let path = if std::env::var_os("CRYSIRROR_UNITY_COPY_UPLOAD_RGBA").is_some() {
+        host.upload_rgba(client, slot, pixels.width, pixels.height, &pixels.rgba)
+    } else {
+        host.upload_rgba_lease(client, slot, pixels.width, pixels.height, pixels.rgba.clone())
+    }?.relative().to_owned();
     let mut g = e.gfx()?;
     if let Some((_, old)) = g.uploads.insert(id, (pixels.revision, path.clone()))
         && old != path

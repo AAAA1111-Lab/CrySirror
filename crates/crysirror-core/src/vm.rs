@@ -3,7 +3,7 @@ use crate::{
     service::{HostServices, InputFrame},
     Result,
 };
-use alloc::vec::Vec;
+use alloc::{string::String, vec::Vec};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum VmYield {
@@ -20,6 +20,20 @@ pub enum VmYield {
 pub struct FrameSchedule {
     pub next_tick_ms: u64,
     pub redraw: bool,
+}
+
+/// A notice emitted by the world-video owner, not a task-completion decision.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WorldVideoNotice {
+    /// A picture was actually published into this resource's surface.
+    FirstPicture,
+    /// The non-looping video decoder reached the end of its picture stream.
+    /// An independent companion audio track may still be active.
+    DecoderEof,
+    /// The owner could not open or advance the video decoder.
+    DecoderFailed(String),
+    /// The resource descriptor was removed and its decoder lease dropped.
+    Retired,
 }
 
 /// A port each original VM must implement inside its own source tree.
@@ -70,6 +84,16 @@ pub trait VmAdapter {
         _name: &str,
         _frame_index: u64,
     ) -> Result<()> {
+        Ok(())
+    }
+    /// Off by default. Opting in requires an instance-unique world-video
+    /// request name, never reuse a stable label to distinguish incarnations.
+    fn observes_world_video(&self, _request_name: &str) -> bool {
+        false
+    }
+    /// Deliver a transport-only mailbox notice. Do not submit presentation
+    /// or run scripts here; the adapter can consume it on its next step.
+    fn world_video_notice(&mut self, _request_name: &str, _notice: WorldVideoNotice) -> Result<()> {
         Ok(())
     }
     /// Call only at an adapter-defined safepoint. Never serialize raw GPU handles.

@@ -2584,6 +2584,14 @@ pub trait HostServices: FileSystem {
     ) -> Result<VfsPath> {
         Err(crate::Error::Unsupported("decoded image upload"))
     }
+    /// Register an immutable RGBA8 snapshot with the same identity, lifetime
+    /// and limits as `upload_rgba`. A supporting host can share its backing
+    /// allocation; other implementations may use the borrowed upload route.
+    fn upload_rgba_lease(
+        &mut self, client: ClientId, id: u32, width: u32, height: u32, rgba: Arc<[u8]>,
+    ) -> Result<VfsPath> {
+        self.upload_rgba(client, id, width, height, &rgba)
+    }
     /// Register an adapter-built glTF binary (GLB) model under a host-minted,
     /// immutable client-scoped asset path, for world `scene`/`model` geometry.
     /// Used when a native format's scene graph is assembled by the VM (for

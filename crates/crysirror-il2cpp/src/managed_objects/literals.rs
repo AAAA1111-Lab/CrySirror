@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! IL2CPP v27 runtime metadata usage 5. The original indexes an array of
+//! IL2CPP v27/v29 runtime metadata usage 5. The original indexes an array of
 //! strong references by literal ID, builds a length-delimited UTF-8 string
 //! on first access and publishes that object to all referring slots.
 use super::*;
@@ -11,6 +11,71 @@ pub(super) struct Literal {
 }
 
 impl ManagedObjects {
+    /// A fresh non-literal managed String returned by the verified v29
+    /// UnityPlayer Application.get_dataPath icall. No metadata literal slot,
+    /// content cache, or specially fabricated host address participates.
+    pub(crate) fn original_v29_data_path_string(
+        &mut self,
+        vm: &mut ImageRuntime,
+        types: &RegisteredTypes,
+        path: Arc<str>,
+    ) -> Result<(MethodHandle, u32)> {
+        ensure!(
+            types.metadata.version() == 29 && path.len() <= 264 && path.starts_with("C:/game/"),
+            "unverified Unity guest dataPath"
+        );
+        let (owner, ty) = types
+            .metadata
+            .by_value_type_index("mscorlib", "System", "String")?;
+        let assignable = Arc::new(nominal_types(types, ty)?);
+        let store = self.store.clone();
+        let charge = path.encode_utf16().count() * 2 + std::mem::size_of::<Literal>() + 64;
+        let shared = vm.shared_runtime();
+        let mut runtime = shared.lock()?;
+        self.bind_domain(runtime.heap.id(), types)?;
+        let factory = runtime.define_scalar_factory(move |rt| {
+            let mut st = lock(&store)?;
+            if st.heap_id != Some(rt.heap.id()) {
+                return Err(clr::Error::Host(
+                    "foreign v29 Application dataPath runtime".into(),
+                ));
+            }
+            if st.tickets.len() + st.pending >= MAX_OBJECTS
+                || charge > MAX_TOTAL.saturating_sub(st.bytes)
+            {
+                return Err(limit("managed Unity dataPath budget exhausted"));
+            }
+            st.tickets.try_reserve(1).map_err(limit)?;
+            st.literals.try_reserve(1).map_err(limit)?;
+            let object = rt.string(&path)?;
+            let root = rt.root(object)?;
+            let ticket = Ticket::issue(object)?;
+            let id = ticket.0;
+            st.tickets.insert(object, id);
+            st.literals.insert(
+                id,
+                Literal {
+                    root,
+                    assignable: assignable.clone(),
+                    _ticket: ticket,
+                },
+            );
+            st.bytes += charge;
+            Ok(id)
+        })?;
+        Ok((factory, owner))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn original_v29_test_string(&self, id: i32) -> Result<clr::ObjectRef> {
+        Ok(lock(&self.store)?
+            .literals
+            .get(&id)
+            .context("no v29 typed string handle")?
+            .root
+            .object())
+    }
+
     pub(crate) fn literal(
         &mut self,
         vm: &mut ImageRuntime,
@@ -117,6 +182,90 @@ impl ManagedObjects {
 mod tests {
     use super::*;
     use std::{fs, path::PathBuf};
+    #[test]
+    #[ignore = "requires SAMABAKE_ROOT"]
+    fn installed_samabake_literal_is_checked_rooted_and_published() -> Result<()> {
+        let root = PathBuf::from(std::env::var_os("SAMABAKE_ROOT").context("SAMABAKE_ROOT")?);
+        let image = fs::read(root.join("GameAssembly.dll"))?;
+        let mut md =
+            fs::read(root.join("SamabakeScramble_Data/il2cpp_data/Metadata/global-metadata.dat"))?;
+        let directory = crate::metadata::player_directory::read(&mut md, &image)?
+            .context("expected Samabake's registered metadata reader")?;
+        let meta = directory.metadata(&md)?;
+        let types = RegisteredTypes::parse(&meta, &image)?;
+        let pe = &types.pe;
+        let entry = pe.image_base() + 0x338ee0;
+        crate::runtime_metadata::literal_resolver(&types, entry)?;
+        assert!(crate::runtime_metadata::literal_resolver(&types, entry + 1).is_err());
+        // A perturbed literal arm must fail validation even though the
+        // original Class/Type/Method switch entries are unchanged.
+        let mut changed = image.clone();
+        let dispatch = pe
+            .sections()
+            .iter()
+            .find(|s| crate::code::within_section(s, 0x339030, 4))
+            .context("literal jump table section")?;
+        let at = (dispatch.file_offset + 0x339030 - dispatch.rva) as usize;
+        changed[at..at + 4].copy_from_slice(&0x338f48u32.to_le_bytes());
+        let tampered = RegisteredTypes::parse(&meta, &changed)?;
+        assert!(crate::runtime_metadata::is_v29_initialize(&tampered, entry));
+        assert!(crate::runtime_metadata::literal_resolver(&tampered, entry).is_err());
+
+        let (slot, index) = (0x41a65d8, 3501);
+        assert_eq!(
+            crate::RuntimeMetadata::describe(&types, slot)?,
+            UsageIdentity::StringLiteral { index }
+        );
+        let source = meta.string_literal(index)?;
+        eprintln!("verified original BurstCompiler literal {index}: {source:?}");
+        assert_eq!(source, "DummyMethod");
+        let (char_def, ch) = meta.by_value_type_index("mscorlib", "System", "Char")?;
+        assert_eq!(ch, 23383);
+        let char_va = types
+            .table
+            .get(ch as usize)
+            .context("canonical Char descriptor")?;
+        let char_rva = u32::try_from(char_va - pe.image_base())?;
+        let char_section = pe
+            .sections()
+            .iter()
+            .find(|s| crate::code::within_section(s, char_rva, 16))
+            .context("Char descriptor section")?;
+        let char_off = (char_section.file_offset + char_rva - char_section.rva) as usize;
+        assert_eq!(&image[char_off + 10..char_off + 12], &[0x03, 0x80]);
+        assert_eq!(
+            u64::from_le_bytes(image[char_off..char_off + 8].try_into()?),
+            u64::from(char_def)
+        );
+        let mut modified = image.clone();
+        modified[char_off + 11] |= 0x40; // do not permit additional byref/pinned/modifier variants
+        let invalid = RegisteredTypes::parse(&meta, &modified)?;
+        let (_, string_type) = meta.by_value_type_index("mscorlib", "System", "String")?;
+        assert!(nominal_types(&invalid, string_type).is_err());
+        let mut vm = ImageRuntime::new(Default::default());
+        let mut objects = ManagedObjects::default();
+        assert!(
+            objects
+                .literal(&mut vm, &types, slot, index + 1, true)
+                .is_err()
+        );
+        let (get, _) = objects.literal(&mut vm, &types, slot, index, false)?;
+        let (init, _) = objects.literal(&mut vm, &types, slot, index, true)?;
+        assert!(vm.invoke(get.clone(), &[]).is_err());
+        let id = vm.invoke(init.clone(), &[])?.unwrap().as_i32()?;
+        assert_eq!(vm.invoke(init, &[])?.unwrap().as_i32()?, id);
+        vm.shared_runtime().lock()?.collect_garbage()?;
+        assert_eq!(vm.invoke(get, &[])?.unwrap().as_i32()?, id);
+        let object = lock(&objects.store)?.literals[&id].root.object();
+        assert_eq!(
+            vm.shared_runtime()
+                .lock()?
+                .string_value(&Value::Object(object))?,
+            source.encode_utf16().collect::<Vec<_>>()
+        );
+        Ok(())
+    }
+
     #[test]
     #[ignore = "requires ROOM_GIRL_ROOT"]
     fn original_kind_five_literals_are_checked_rooted_and_shared_per_domain() -> Result<()> {

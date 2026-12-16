@@ -2,7 +2,9 @@
 //! 2018.2 experimental scriptable pipeline. A render-loop epoch owns culls,
 //! mutable light maps, attachments and the submitted camera draw order.
 mod context;
+mod modern;
 mod shadows;
+pub(crate) mod legacy2017;
 use super::{
     auto, camera, commandbuffer, compute,
     culling::frustum_planes,
@@ -23,6 +25,7 @@ use std::collections::{BTreeMap, BTreeSet};
 const CULL: &str = "UnityEngine.Experimental.Rendering.CullResults";
 const CTX: &str = "UnityEngine.Experimental.Rendering.ScriptableRenderContext";
 const MAN: &str = "UnityEngine.Experimental.Rendering.RenderPipelineManager";
+const MAN_2019: &str = "UnityEngine.Rendering.RenderPipelineManager";
 #[derive(Default)]
 pub(crate) struct Pipeline {
     epoch: isize,
@@ -36,6 +39,11 @@ pub(crate) struct Pipeline {
     pass: Option<context::Pass>,
     stereo: Option<i32>,
     camera: Option<i32>,
+    cameras_2019: Vec<i32>,
+    legacy2017: legacy2017::Results,
+    pending_2019: Vec<context::Queued2019>,
+    /// Guest rows of 2019 culls, released when the render loop returns.
+    native_2019: Vec<usize>,
 }
 struct Cull {
     camera: i32,
@@ -45,6 +53,15 @@ struct Cull {
     lights: Vec<Light>,
     objects: Vec<Item>,
     map: Vec<i32>,
+    probes: Vec<Probe>,
+    probe_map: Vec<i32>,
+}
+/// A visible reflection probe's box and importance (per-object choice).
+#[derive(Clone, Copy)]
+struct Probe {
+    center: Vec3,
+    extents: Vec3,
+    importance: i32,
 }
 #[derive(Clone, Copy)]
 struct Light {
@@ -64,6 +81,7 @@ struct Item {
     queue: i32,
     casts: bool,
     lights: Vec<usize>,
+    probes: Vec<usize>,
 }
 impl Cull {
     fn indices(&self) -> Vec<i32> {
@@ -77,6 +95,19 @@ impl Cull {
             return Err(host("invalid SRP light index map"));
         }
         self.map = map;
+        Ok(())
+    }
+    fn probe_indices(&self) -> Vec<i32> {
+        self.objects
+            .iter()
+            .flat_map(|o| o.probes.iter().map(|&i| self.probe_map[i]).filter(|i| *i >= 0))
+            .collect()
+    }
+    fn remap_probes(&mut self, map: Vec<i32>) -> R<()> {
+        if map.len() != self.probes.len() || map.iter().any(|&n| n < -1) {
+            return Err(host("invalid SRP reflection probe index map"));
+        }
+        self.probe_map = map;
         Ok(())
     }
 }
@@ -96,7 +127,8 @@ impl Pipeline {
     }
 }
 pub(crate) fn run(e: &Engine, vm: &mut Runtime) -> R<()> {
-    if !e.unity_version.starts_with("2018.2.") {
+    let modern = e.unity_version == "2019.4.9f1";
+    if !modern && !e.unity_version.starts_with("2018.2.") {
         return Ok(());
     }
     let (f, file) = auto::static_fields(e, "UnityEngine.Rendering.GraphicsSettings")?;
@@ -114,17 +146,24 @@ pub(crate) fn run(e: &Engine, vm: &mut Runtime) -> R<()> {
     if pipe.is_null() {
         return Err(host("unresolved custom render pipeline"));
     }
-    let cameras = camera::cameras(e)?;
-    let ty = e.managed_type(vm, "UnityEngine.Camera")?;
-    let objs = {
-        let w = e.world()?;
-        cameras
-            .iter()
-            .map(|&id| w.wrapper(id))
-            .collect::<R<Vec<_>>>()?
+    invoke_pipeline(e, vm, pipe, camera::cameras(e)?, modern)
+}
+
+/// Version-specific managed call boundary: 2018 passes the camera array,
+/// 2019 lets the manager pull cameras through its context.
+fn invoke_pipeline(e: &Engine, vm: &mut Runtime, pipe: Value, cameras: Vec<i32>, modern: bool) -> R<()> {
+    let manager = if modern { MAN_2019 } else { MAN };
+    let module = e.managed_type(vm, manager)?.assembly;
+    let camera_array = if modern {
+        None
+    } else {
+        let ty = e.managed_type(vm, "UnityEngine.Camera")?;
+        let objects = {
+            let world = e.world()?;
+            cameras.iter().map(|&id| world.wrapper(id)).collect::<R<Vec<_>>>()?
+        };
+        Some(vm.new_array(ty, objects)?)
     };
-    let array = vm.new_array(ty, objs)?;
-    let module = e.managed_type(vm, MAN)?.assembly;
     let epoch = {
         let mut g = e.gfx()?;
         let p = &mut g.srp;
@@ -138,20 +177,26 @@ pub(crate) fn run(e: &Engine, vm: &mut Runtime) -> R<()> {
         p.running = true;
         p.active = true;
         p.camera = None;
+        p.cameras_2019 = if modern { cameras } else { Vec::new() };
+        p.pending_2019.clear();
         p.culls.clear();
         p.draws = Default::default();
         p.submitted = Default::default();
         p.epoch
     };
-    let result = vm.invoke_static(
-        module,
-        MAN,
-        "DoRenderLoop_Internal",
-        &[pipe, Value::Object(array), Value::NativeInt(epoch)],
-    );
+    let mut args = vec![pipe];
+    if let Some(array) = camera_array { args.push(Value::Object(array)); }
+    args.push(Value::NativeInt(epoch));
+    let result = vm.invoke_static(module, manager, "DoRenderLoop_Internal", &args);
+    let rows = std::mem::take(&mut e.gfx()?.srp.native_2019);
+    for ptr in rows {
+        vm.release_domain_storage(ptr)?;
+    }
     let mut g = e.gfx()?;
     let p = &mut g.srp;
     p.running = false;
+    p.cameras_2019.clear();
+    p.pending_2019.clear();
     p.culls.clear();
     p.stereo = None;
     let pass = p.pass.take();
@@ -306,31 +351,29 @@ fn visible(e: &Engine, class: i32, layers: u32) -> R<Vec<i32>> {
         })
         .collect())
 }
-fn cull(e: &Engine, vm: &mut Runtime, a: &[Value]) -> R<Option<Value>> {
-    let params = &a[0];
-    let out = &a[2];
-    let vp = e
-        .layouts
-        .mat4(vm, &member(vm, params, "m_CullingMatrix")?)?;
-    let origin = e.layouts.vec3(vm, &member(vm, params, "m_Position")?)?;
-    let far = f32_arg(&member(vm, params, "m_shadowDistance")?)?;
-    let layers = member(vm, params, "m_CullingMask")?.as_i32()? as u32;
-    let flags = member(vm, params, "m_CullingFlags")?.as_i32()?;
-    let planes = frustum_planes(vp);
-    let n = member(vm, params, "m_CullingPlaneCount")?.as_i32()?;
-    if !(0..=6).contains(&n) {
-        return Err(host("custom SRP frusta require explicit plane storage"));
-    }
-    let planes = &planes[..n as usize];
-    let cp = member(vm, params, "m_CameraProperties")?;
-    let view = e.layouts.mat4(vm, &member(vm, &cp, "worldToCamera")?)?;
-    let cameras = camera::cameras(e)?;
-    let camera = cameras
-        .into_iter()
-        .find(|&id| camera::view(e, id).is_ok_and(|v| v.world_to_camera.abs_diff_eq(view, 1e-5)))
-        .ok_or_else(|| host("no active camera for cull"))?;
+/// A visible light: its cull record and the values a VisibleLight carries.
+struct LightRow {
+    id: i32,
+    color: [f32; 4],
+    rect: [f32; 4],
+    light: Light,
+}
+/// A visible reflection probe and the values a VisibleReflectionProbe carries.
+struct ProbeRow {
+    id: i32,
+    texture: i32,
+    matrix: Mat4,
+    blend: f32,
+    intensity: f32,
+    box_projection: bool,
+    probe: Probe,
+}
+/// Lights, reflection probes and renderers inside `planes` for the layer
+/// mask and CullingOptions bits (4: lights, 8: probes, 32: no per-object
+/// culling). Each renderer lists the lights that reach it and at most the
+/// two most important probes containing its bounds.
+fn gather(e: &Engine, vm: &mut Runtime, planes: &[Vec4], vp: Mat4, layers: u32, flags: i32) -> R<(Vec<LightRow>, Vec<ProbeRow>, Vec<Item>)> {
     let mut lights = vec![];
-    let mut vl = vec![];
     let mut probes = vec![];
     if flags & 4 != 0 {
         for id in visible(e, 108, layers)? {
@@ -365,28 +408,18 @@ fn cull(e: &Engine, vm: &mut Runtime, a: &[Value]) -> R<Option<Value>> {
                     (c.y + r).min(1.) - (c.y - r).max(0.),
                 ]
             };
-            let fields = [
-                ("instanceId", Value::I32(id)),
-                ("lightType", Value::I32(kind)),
-                ("finalColor", e.layouts.new_color(vm, color)?),
-                ("range", Value::F32(range)),
-                ("spotAngle", Value::F32(angle)),
-                ("screenRect", e.layouts.new_rect(vm, rect)?),
-                ("localToWorld", matrix(e, vm, matrix_w)?),
-            ];
-            vl.push(named(
-                e,
-                vm,
-                "UnityEngine.Experimental.Rendering.VisibleLight",
-                &fields,
-            )?);
-            lights.push(Light {
-                kind,
-                matrix: matrix_w,
-                range,
-                angle,
-                near: f.float("m_ShadowNearPlane").unwrap_or(0.2) as f32,
-                mask: mask(&f, "m_CullingMask"),
+            lights.push(LightRow {
+                id,
+                color,
+                rect,
+                light: Light {
+                    kind,
+                    matrix: matrix_w,
+                    range,
+                    angle,
+                    near: f.float("m_ShadowNearPlane").unwrap_or(0.2) as f32,
+                    mask: mask(&f, "m_CullingMask"),
+                },
             });
         }
     }
@@ -406,42 +439,18 @@ fn cull(e: &Engine, vm: &mut Runtime, a: &[Value]) -> R<Option<Value>> {
             if !test(planes, center, ext) {
                 continue;
             }
-            let tex = props::object_id(e, vm, id, "m_CustomBakedTexture")?
+            let texture = props::object_id(e, vm, id, "m_CustomBakedTexture")?
                 .or(props::object_id(e, vm, id, "m_BakedTexture")?)
                 .unwrap_or(0);
-            let fields = [
-                ("instanceId", Value::I32(id)),
-                ("textureId", Value::I32(tex)),
-                ("center", e.layouts.new_vec3(vm, center)?),
-                ("bounds", mesh::bounds_value(e, vm, center, ext)?),
-                ("localToWorld", matrix(e, vm, m)?),
-                (
-                    "importance",
-                    Value::I32(f.int("m_Importance").unwrap_or(1) as i32),
-                ),
-                (
-                    "boxProjection",
-                    Value::I32(f.bool("m_BoxProjection").unwrap_or(false) as i32),
-                ),
-                (
-                    "blendDistance",
-                    Value::F32(f.float("m_BlendDistance").unwrap_or(1.) as f32),
-                ),
-                (
-                    "hdr",
-                    vector(
-                        e,
-                        vm,
-                        Vec4::new(f.float("m_Intensity").unwrap_or(1.) as f32, 1., 0., 0.),
-                    )?,
-                ),
-            ];
-            probes.push(named(
-                e,
-                vm,
-                "UnityEngine.Experimental.Rendering.VisibleReflectionProbe",
-                &fields,
-            )?);
+            probes.push(ProbeRow {
+                id,
+                texture,
+                matrix: m,
+                blend: f.float("m_BlendDistance").unwrap_or(1.) as f32,
+                intensity: f.float("m_Intensity").unwrap_or(1.) as f32,
+                box_projection: f.bool("m_BoxProjection").unwrap_or(false),
+                probe: Probe { center, extents: ext, importance: f.int("m_Importance").unwrap_or(1) as i32 },
+            });
         }
     }
     let mut objects = vec![];
@@ -467,9 +476,16 @@ fn cull(e: &Engine, vm: &mut Runtime, a: &[Value]) -> R<Option<Value>> {
         let selected = lights
             .iter()
             .enumerate()
-            .filter(|(_, l)| l.affects(center, extents, layer))
+            .filter(|(_, l)| l.light.affects(center, extents, layer))
             .map(|(i, _)| i)
             .collect();
+        let mut near = probes
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| ((p.probe.center - center).abs() - p.probe.extents - extents).max_element() <= 0.)
+            .map(|(i, p)| (i, p.probe.importance, (p.probe.extents * 2.).element_product()))
+            .collect::<Vec<_>>();
+        near.sort_by(|a, b| b.1.cmp(&a.1).then(a.2.total_cmp(&b.2)));
         objects.push(Item {
             id,
             center,
@@ -479,7 +495,75 @@ fn cull(e: &Engine, vm: &mut Runtime, a: &[Value]) -> R<Option<Value>> {
             queue,
             casts: f.int("m_CastShadows") != Some(0),
             lights: selected,
+            probes: near.into_iter().take(2).map(|(i, _, _)| i).collect(),
         });
+    }
+    Ok((lights, probes, objects))
+}
+/// The active camera whose world-to-camera matrix produced a cull.
+fn cull_camera(e: &Engine, view: Mat4) -> R<i32> {
+    camera::cameras(e)?
+        .into_iter()
+        .find(|&id| camera::view(e, id).is_ok_and(|v| v.world_to_camera.abs_diff_eq(view, 1e-5)))
+        .ok_or_else(|| host("no active camera for cull"))
+}
+fn cull(e: &Engine, vm: &mut Runtime, a: &[Value]) -> R<Option<Value>> {
+    let params = &a[0];
+    let out = &a[2];
+    let vp = e
+        .layouts
+        .mat4(vm, &member(vm, params, "m_CullingMatrix")?)?;
+    let origin = e.layouts.vec3(vm, &member(vm, params, "m_Position")?)?;
+    let far = f32_arg(&member(vm, params, "m_shadowDistance")?)?;
+    let layers = member(vm, params, "m_CullingMask")?.as_i32()? as u32;
+    let flags = member(vm, params, "m_CullingFlags")?.as_i32()?;
+    let planes = frustum_planes(vp);
+    let n = member(vm, params, "m_CullingPlaneCount")?.as_i32()?;
+    if !(0..=6).contains(&n) {
+        return Err(host("custom SRP frusta require explicit plane storage"));
+    }
+    let planes = &planes[..n as usize];
+    let cp = member(vm, params, "m_CameraProperties")?;
+    let view = e.layouts.mat4(vm, &member(vm, &cp, "worldToCamera")?)?;
+    let camera = cull_camera(e, view)?;
+    let (light_rows, probe_rows, objects) = gather(e, vm, planes, vp, layers, flags)?;
+    let mut vl = vec![];
+    for row in &light_rows {
+        let fields = [
+            ("instanceId", Value::I32(row.id)),
+            ("lightType", Value::I32(row.light.kind)),
+            ("finalColor", e.layouts.new_color(vm, row.color)?),
+            ("range", Value::F32(row.light.range)),
+            ("spotAngle", Value::F32(row.light.angle)),
+            ("screenRect", e.layouts.new_rect(vm, row.rect)?),
+            ("localToWorld", matrix(e, vm, row.light.matrix)?),
+        ];
+        vl.push(named(
+            e,
+            vm,
+            "UnityEngine.Experimental.Rendering.VisibleLight",
+            &fields,
+        )?);
+    }
+    let mut probes = vec![];
+    for row in &probe_rows {
+        let fields = [
+            ("instanceId", Value::I32(row.id)),
+            ("textureId", Value::I32(row.texture)),
+            ("center", e.layouts.new_vec3(vm, row.probe.center)?),
+            ("bounds", mesh::bounds_value(e, vm, row.probe.center, row.probe.extents)?),
+            ("localToWorld", matrix(e, vm, row.matrix)?),
+            ("importance", Value::I32(row.probe.importance)),
+            ("boxProjection", Value::I32(row.box_projection as i32)),
+            ("blendDistance", Value::F32(row.blend)),
+            ("hdr", vector(e, vm, Vec4::new(row.intensity, 1., 0., 0.))?),
+        ];
+        probes.push(named(
+            e,
+            vm,
+            "UnityEngine.Experimental.Rendering.VisibleReflectionProbe",
+            &fields,
+        )?);
     }
     for (name, items) in [
         ("visibleLights", vl),
@@ -489,15 +573,16 @@ fn cull(e: &Engine, vm: &mut Runtime, a: &[Value]) -> R<Option<Value>> {
         let list = member(vm, out, name)?.as_object()?;
         vm.list_assign(list, items)?;
     }
-    let map = (0..lights.len() as i32).collect();
     let ptr = e.gfx()?.srp.insert(Cull {
         camera,
         vp,
         origin,
         far,
-        lights,
+        map: (0..light_rows.len() as i32).collect(),
+        lights: light_rows.into_iter().map(|r| r.light).collect(),
+        probe_map: (0..probe_rows.len() as i32).collect(),
+        probes: probe_rows.into_iter().map(|r| r.probe).collect(),
         objects,
-        map,
     })?;
     let filter = named(
         e,
@@ -516,6 +601,13 @@ fn cull(e: &Engine, vm: &mut Runtime, a: &[Value]) -> R<Option<Value>> {
     Ok(None)
 }
 pub(super) fn install(vm: &mut Runtime, e: &Shared) {
+    if e.unity_version == "2017.4.24f1" {
+        legacy2017::install(vm, e);
+    }
+    if e.unity_version == "2019.4.9f1" {
+        context::install_2019_frontend(vm, e);
+        modern::install(vm, e);
+    }
     if !e.unity_version.starts_with("2018.2.") {
         return;
     }
@@ -580,4 +672,226 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
     });
     shadows::install(vm, e);
     context::install(vm, e);
+}
+
+#[test]
+#[ignore = "requires installed 2019 CoreModule and synthetic 2019 custom pipeline fixture"]
+fn installed_kks_2019_srp_manager_pulls_camera_snapshot_and_submits_commands() -> anyhow::Result<()> {
+    use crate::native::{bind, session};
+    let dir = std::path::PathBuf::from(std::env::var("UNITY_MODULES_2019")?);
+    let mut vm = Runtime::with_game_config(Default::default());
+    vm.load_assembly(&std::fs::read(dir.join("mscorlib.dll"))?)?;
+    vm.load_assembly(&std::fs::read(dir.join("UnityEngine.CoreModule.dll"))?)?;
+    let fixture = vm.load_assembly(&std::fs::read(std::env::var("UNITY_SRP_2019_CONTEXT_PROBE")?)?)?;
+    let e = session::empty_engine("2019.4.9f1", [640, 480]);
+    bind::install(&mut vm, &e);
+    let scene = e.world()?.new_scene("SRPProbe", "SRPProbe.unity", 0);
+    e.world()?.active_scene = scene;
+    let ty = e.managed_type(&vm, "UnityEngine.Camera")?;
+    let mut ids = Vec::new();
+    for (name, depth) in [("later", 10.), ("earlier", -2.)] {
+        let go = bind::core::create_game_object(&e, &mut vm, None, name, false)?;
+        let id = bind::core::add_component(&e, &mut vm, go, &ty)?;
+        props::update_fields(&e, id, |fields| {
+            props::set_field(fields, "m_Depth", crate::managed::Value::Float(depth));
+        })?;
+        ids.push(id);
+    }
+    let source_order = camera::cameras(&e)?;
+    assert_eq!(source_order, [ids[1], ids[0]]);
+    let asset_name = "Srp2019ContextAsset";
+    let asset = vm.new_object(&vm.find_type(fixture, asset_name)?)?;
+    let _root = vm.root(asset)?;
+    let ctor = vm.find_method(fixture, asset_name, ".ctor", 0)?;
+    vm.invoke(ctor, &[Value::Object(asset)])?;
+    invoke_pipeline(&e, &mut vm, Value::Object(asset), source_order, true)?;
+    let probe = "Srp2019ContextAsset+Probe";
+    assert_eq!(vm.invoke_static(fixture, probe, "ReadCount", &[])?, Some(Value::I32(2)));
+    assert_eq!(vm.invoke_static(fixture, probe, "ReadFirst", &[])?, Some(e.world()?.wrapper(ids[1])?));
+    assert_eq!(vm.invoke_static(fixture, probe, "ReadSecond", &[])?, Some(e.world()?.wrapper(ids[0])?));
+    {
+        let gfx = e.gfx()?;
+        assert_eq!(gfx.global_floats.get("_CrySirror2019SrpSync"), Some(&17.25));
+        assert_eq!(gfx.global_floats.get("_CrySirror2019SrpAsync"), Some(&21.5));
+        assert!(!gfx.srp.running);
+        assert!(gfx.srp.cameras_2019.is_empty());
+    }
+    let err = vm.invoke_static(fixture, probe, "ExpiredSubmit", &[]).unwrap_err();
+    assert!(err.to_string().contains("expired ScriptableRenderContext"), "{err}");
+
+    // Isolate the original managed GetCamera wrapper's active index
+    // error behavior from the expired-context check above.
+    let epoch = {
+        let mut gfx = e.gfx()?;
+        gfx.srp.epoch += 1;
+        gfx.srp.running = true;
+        gfx.srp.cameras_2019 = ids.clone();
+        gfx.srp.epoch
+    };
+    let ctx_name = "UnityEngine.Rendering.ScriptableRenderContext";
+    let ctx = named(&e, &mut vm, ctx_name, &[("m_Ptr", Value::NativeInt(epoch))])?;
+    let ctx_type = e.managed_type(&vm, ctx_name)?;
+    let ctx_obj = vm.box_value(ctx, &ctx_type)?.as_object()?;
+    let _root = vm.root(ctx_obj)?;
+    let get = vm.find_method(ctx_type.assembly, ctx_name, "GetCamera_Internal", 1)?;
+    let byref = crysirror_dotnet::clr::value::ManagedByRef::Boxed(ctx_obj);
+    for index in [-1, 2] {
+        let found = vm.invoke(get.clone(), &[Value::ByRef(byref.clone()), Value::I32(index)])?;
+        assert_eq!(found, Some(Value::Null));
+        assert!(e.log.lock().unwrap().contains(&format!("Index {index} is out of bounds")));
+    }
+    {
+        let mut gfx = e.gfx()?;
+        gfx.srp.running = false;
+        gfx.srp.cameras_2019.clear();
+    }
+    // Execute the retail public wrapper, not an artificial direct
+    // internal call: existing camera + either subset have no draw or
+    // submit effects. A null or destroyed Camera must still throw.
+    let draw_gizmos = vm.find_method(ctx_type.assembly, ctx_name, "DrawGizmos", 2)?;
+    let cam = e.world()?.wrapper(ids[0])?;
+    let _camera_root = vm.root(cam.as_object()?)?;
+    for subset in [0, 1] {
+        assert_eq!(vm.invoke(draw_gizmos.clone(), &[
+            Value::ByRef(byref.clone()), cam.clone(), Value::I32(subset),
+        ])?, None);
+    }
+    {
+        let gfx = e.gfx()?;
+        assert!(gfx.srp.draws.order.is_empty());
+        assert!(gfx.srp.draws.sky.is_empty());
+        assert!(!gfx.srp.running);
+    }
+    e.world()?.forget(&mut vm, ids[0])?;
+    for invalid in [Value::Null, cam] {
+        let err = vm.invoke(draw_gizmos.clone(), &[
+            Value::ByRef(byref.clone()), invalid, Value::I32(0),
+        ]).unwrap_err();
+        assert!(err.to_string().contains("System.NullReferenceException"), "{err}");
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires installed 2019 original CoreModule fixed culling parameter layout"]
+fn installed_kks_2019_culling_fixed_buffers_round_trip_in_original_accessors() -> anyhow::Result<()> {
+    use crysirror_dotnet::clr::value::ManagedByRef;
+    const NAME: &str = "UnityEngine.Rendering.ScriptableCullingParameters";
+    const SIZE: usize = 0x620;
+    let dir = std::path::PathBuf::from(std::env::var("UNITY_MODULES_2019")?);
+    let mut vm = Runtime::with_game_config(Default::default());
+    vm.load_assembly(&std::fs::read(dir.join("mscorlib.dll"))?)?;
+    let core = vm.load_assembly(&std::fs::read(dir.join("UnityEngine.CoreModule.dll"))?)?;
+    let e = crate::native::session::empty_engine("2019.4.9f1", [640, 480]);
+    crate::native::bind::install(&mut vm, &e);
+    let params = vm.find_type(core, NAME)?;
+    let first = vm.allocate_domain_storage(SIZE, 16)?;
+    let copy = vm.allocate_domain_storage(SIZE, 16)?;
+    let mut bytes = vec![0u8; SIZE];
+    let nums = [
+        (0xc0, 6u32.to_ne_bytes()), (0xc4, 0x8000_0181u32.to_ne_bytes()),
+        (0x20 + 5 * 16, 0.25f32.to_ne_bytes()), (0x20 + 5 * 16 + 4, 0.5f32.to_ne_bytes()),
+        (0x20 + 5 * 16 + 8, 0.75f32.to_ne_bytes()), (0x20 + 5 * 16 + 12, 2.5f32.to_ne_bytes()),
+        (0xd0 + 31 * 4, 703.5f32.to_ne_bytes()),
+        (0x61c, (-1i32).to_ne_bytes()),
+    ];
+    for (offset, word) in nums {
+        bytes[offset..offset+4].copy_from_slice(&word);
+    }
+    vm.write_native(first, &bytes)?;
+    let value = vm.native_typed_read(first, &params)?;
+    vm.native_typed_write(copy, &params, &value)?;
+    assert_eq!(vm.read_native(copy, SIZE)?, bytes, "authored fixed buffer tails lost on CIL copy");
+    let boxed = vm.box_value(value, &params)?.as_object()?;
+    let _root = vm.root(boxed)?;
+    let receiv = Value::ByRef(ManagedByRef::Boxed(boxed));
+    let read_plane = vm.find_method(core, NAME, "GetCullingPlane", 1)?;
+    let section = vm.invoke(read_plane, &[receiv.clone(), Value::I32(5)])?.unwrap();
+    let normal = member(&vm, &section, "m_Normal")?;
+    assert_eq!(e.layouts.vec3(&mut vm, &normal)?, Vec3::new(0.25, 0.5, 0.75));
+    assert_eq!(member(&vm, &section, "m_Distance")?, Value::F32(2.5));
+    let read_layer = vm.find_method(core, NAME, "GetLayerCullingDistance", 1)?;
+    assert_eq!(vm.invoke(read_layer, &[receiv, Value::I32(31)])?, Some(Value::F32(703.5)));
+    vm.release_domain_storage(first)?;
+    vm.release_domain_storage(copy)?;
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires installed 2019 original CoreModule and managed context fixture"]
+fn installed_kks_2019_culling_borrowed_native_arrays_require_live_owner() -> anyhow::Result<()> {
+    let dir = std::path::PathBuf::from(std::env::var("UNITY_MODULES_2019")?);
+    let mut vm = Runtime::with_game_config(Default::default());
+    vm.load_assembly(&std::fs::read(dir.join("mscorlib.dll"))?)?;
+    let core = vm.load_assembly(&std::fs::read(dir.join("UnityEngine.CoreModule.dll"))?)?;
+    let fixture = vm.load_assembly(&std::fs::read(std::env::var("UNITY_SRP_2019_CONTEXT_PROBE")?)?)?;
+    crate::native::bind::install(&mut vm, &crate::native::session::empty_engine("2019.4.9f1", [640, 480]));
+    let result_type = vm.find_type(core, "UnityEngine.Rendering.CullingResults")?;
+    // Exact original 64-bit Unity 2019 type sizes from the installed
+    // CoreModule: CullingResults=16, CullingAllocationInfo=40,
+    // VisibleLight=116. Supply a 2-element borrowed span with distinct rows
+    // so this tests actual typed native pointer strides, not only size.
+    let result_addr = vm.allocate_domain_storage(16, 16)?;
+    let owner = vm.allocate_domain_storage(40, 16)?;
+    let lights = vm.allocate_domain_storage(232, 16)?;
+    vm.write_native(result_addr, &23isize.to_ne_bytes())?;
+    vm.write_native(result_addr + 8, &owner.to_ne_bytes())?;
+    vm.write_native(owner, &lights.to_ne_bytes())?;
+    vm.write_native(owner + 24, &2i32.to_ne_bytes())?;
+    vm.write_native(lights + 100, &5.5f32.to_ne_bytes())?;
+    vm.write_native(lights + 116 + 100, &12.25f32.to_ne_bytes())?;
+    // Drive the real managed public Cull wrapper into a test-only shim. It
+    // lowers an initialized local through conv.u and IntPtr.op_Explicit;
+    // the native output must be visible when IL subsequently loads the local.
+    let observed = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let out_pointer = observed.clone();
+    const CTX: &str = "UnityEngine.Rendering.ScriptableRenderContext";
+    let engine = crate::native::session::empty_engine("2019.4.9f1", [640, 480]);
+    on(&mut vm, &engine, CTX, &["Internal_Cull_Injected"], 3, true, move |_, vm, args| {
+        let a = crate::native::math::deref(vm, &args[0])?;
+        assert_eq!(member(vm, &a, "m_CullingMask")?, Value::I32(0x601));
+        let c = crate::native::math::deref(vm, &args[1])?;
+        assert_eq!(member(vm, &c, "m_Ptr")?, Value::NativeInt(291));
+        let address = args[2].as_native_int()? as usize;
+        assert_eq!(vm.read_native(address, 16)?, [0; 16]);
+        let native = vm.read_native(result_addr, 16)?;
+        vm.write_native(address, &native)?;
+        out_pointer.store(address, std::sync::atomic::Ordering::Relaxed);
+        Ok(None)
+    });
+    let context_type = vm.find_type(core, CTX)?;
+    let context_value = named(&engine, &mut vm, CTX, &[("m_Ptr", Value::NativeInt(291))])?;
+    let context = vm.box_value(context_value, &context_type)?.as_object()?;
+    let _context_root = vm.root(context)?;
+    const PARAM: &str = "UnityEngine.Rendering.ScriptableCullingParameters";
+    let params_type = vm.find_type(core, PARAM)?;
+    let params_value = named(&engine, &mut vm, PARAM, &[("m_CullingMask", Value::I32(0x601))])?;
+    let params = vm.box_value(params_value, &params_type)?.as_object()?;
+    let _params_root = vm.root(params)?;
+    let method = vm.find_method(core, CTX, "Cull", 1)?;
+    use crysirror_dotnet::clr::value::ManagedByRef;
+    let result = vm.invoke(method, &[
+        Value::ByRef(ManagedByRef::Boxed(context)),
+        Value::ByRef(ManagedByRef::Boxed(params)),
+    ])?.unwrap();
+    let mirror = observed.load(std::sync::atomic::Ordering::Relaxed);
+    assert_ne!(mirror, 0);
+    assert!(vm.read_native(mirror, 16).is_err(), "Cull's managed local address escaped its frame");
+    assert_eq!(result, vm.native_typed_read(result_addr, &result_type)?);
+    let count = vm.invoke_static(fixture, "Srp2019ContextAsset", "GetVisibleLightCount", std::slice::from_ref(&result))?;
+    assert_eq!(count, Some(Value::I32(2)));
+    for (i, expected) in [(0, 5.5), (1, 12.25)] {
+        let found = vm.invoke_static(fixture, "Srp2019ContextAsset", "GetVisibleLightRange", &[result.clone(), Value::I32(i)])?;
+        assert_eq!(found, Some(Value::F32(expected)));
+    }
+    let out_of_range = vm.invoke_static(fixture, "Srp2019ContextAsset", "GetVisibleLightRange", &[result.clone(), Value::I32(2)]);
+    assert!(out_of_range.is_err());
+    vm.release_domain_storage(result_addr)?;
+    vm.release_domain_storage(lights)?;
+    vm.release_domain_storage(owner)?;
+    // The managed copy contains only two pointers. Retaining it must not
+    // extend the native allocation or make a later read legal.
+    let expired = vm.invoke_static(fixture, "Srp2019ContextAsset", "GetVisibleLightCount", &[result]);
+    assert!(expired.is_err(), "stale CullingResults unexpectedly readable");
+    Ok(())
 }

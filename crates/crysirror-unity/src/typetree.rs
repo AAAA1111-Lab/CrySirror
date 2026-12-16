@@ -20,7 +20,7 @@ const MAX_NODES: usize = 1 << 20;
 /// Bound of decoded array elements (per array).
 const MAX_ELEMENTS: usize = 1 << 28;
 
-#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct TypeNode {
     pub type_name: String,
     pub name: String,

@@ -247,15 +247,16 @@ fn sub_program(f: &Fields, names: &BTreeMap<i64, String>) -> Result<SubProgram> 
             Ok(TextureParam { name: name(int(t, "m_NameIndex"))?, slot: (int(t, "m_Index") as u32) & 0xffff, sampler: (sampler >= 0).then_some((sampler as u32) & 0xffff), dim: int(t, "m_Dim") })
         })
         .collect::<Result<_>>()?;
-    let keywords = f
-        .array("m_KeywordIndices")
-        .unwrap_or(&[])
+    // 2019 separates shader-local and global names in the variant table.
+    // Both sets use the pass's own name indices.
+    let keywords = ["m_KeywordIndices", "m_GlobalKeywordIndices", "m_LocalKeywordIndices"]
         .iter()
-        .filter_map(|k| match k {
-            Value::Int(i) => names.get(i).cloned(),
-            _ => None,
+        .flat_map(|k| f.array(k).unwrap_or(&[]))
+        .map(|k| match k {
+            Value::Int(i) => name(*i),
+            _ => bail!("invalid shader keyword index"),
         })
-        .collect();
+        .collect::<Result<_>>()?;
     let samplers = structs(f, "m_Samplers").map(|s| (int(s, "sampler") as u32, int(s, "bindPoint") as u32)).collect();
     Ok(SubProgram { blob_index: int(f, "m_BlobIndex") as u32, keywords, tier: int(f, "m_ShaderHardwareTier"), gpu_type: int(f, "m_GpuProgramType"), buffers, loose: params(f, names)?, textures, samplers })
 }
@@ -339,16 +340,73 @@ impl ShaderInfo {
 
 /// Decompressed D3D11 (platform 4) program blob of a Shader.
 pub fn d3d11_blob(fields: &Fields) -> Result<Vec<u8>> {
-    let element = |key: &str, i: usize| match fields.array(key).and_then(|a| a.get(i)) {
-        Some(Value::Int(n)) => usize::try_from(*n).ok(),
-        _ => None,
-    };
-    let index = fields.array("platforms").context("Shader.platforms")?.iter().position(|p| matches!(p, Value::Int(4))).context("shader has no D3D11 programs")?;
-    let (offset, compressed, length) = (element("offsets", index), element("compressedLengths", index), element("decompressedLengths", index));
-    let (Some(offset), Some(compressed), Some(length)) = (offset, compressed, length) else { bail!("shader blob table") };
-    ensure!(length <= 256 << 20, "shader blob size");
+    let index = fields.array("platforms").context("Shader.platforms")?.iter()
+        .position(|p| matches!(p, Value::Int(4))).context("shader has no D3D11 programs")?;
+    let table = |key: &str| fields.array(key).and_then(|a| a.get(index)).context("missing shader blob table");
+    let offsets = table("offsets")?;
+    let segmented = matches!(offsets, Value::Array(_));
+    fn entries(v: &Value, segmented: bool) -> Result<&[Value]> { match v {
+        Value::Array(items) if segmented => Ok(items.as_slice()),
+        Value::Int(_) if !segmented => Ok(std::slice::from_ref(v)),
+        _ => bail!("mixed shader blob layouts"),
+    }}
+    let offsets = entries(offsets, segmented)?;
+    let lengths = entries(table("decompressedLengths")?, segmented)?;
+    let compressed = entries(table("compressedLengths")?, segmented)?;
+    ensure!(!offsets.is_empty() && offsets.len() == lengths.len() && offsets.len() == compressed.len(), "shader segment counts");
     let Some(Value::Bytes(blob)) = fields.get("compressedBlob") else { bail!("Shader.compressedBlob") };
-    Ok(lz4_flex::block::decompress(blob.get(offset..offset + compressed).context("shader blob range")?, length)?)
+    let size = |v: &Value| match v {
+        Value::Int(n) => usize::try_from(*n).context("shader blob extent"),
+        _ => bail!("shader blob extent"),
+    };
+    let mut total = 0usize;
+    for v in lengths {
+        total = total.checked_add(size(v)?).context("shader blob size")?;
+        ensure!(total <= 256 << 20, "shader blob size");
+    }
+    let mut data = Vec::new();
+    data.try_reserve_exact(total)?;
+    data.resize(total, 0u8);
+    let mut starts = Vec::new();
+    starts.try_reserve_exact(lengths.len())?;
+    let mut base = 0;
+    for i in 0..lengths.len() {
+        let start = size(&offsets[i])?;
+        let end = start.checked_add(size(&compressed[i])?).context("shader segment extent")?;
+        let src = blob.get(start..end).context("shader blob range")?;
+        let length = size(&lengths[i])?;
+        let dst = &mut data[base..base + length];
+        ensure!(lz4_flex::block::decompress_into(src, dst)? == length, "shader segment length");
+        starts.push(base..base + length);
+        base += length;
+    }
+    if segmented {
+        flatten_segments(&mut data, &starts)?;
+    }
+    Ok(data)
+}
+
+// Since 2019.3 the first segment stores (relative offset, length, segment).
+// Rewrite the table in place to the older absolute-offset representation.
+// The 8-byte output never reaches an unread 12-byte input record.
+fn flatten_segments(data: &mut [u8], starts: &[std::ops::Range<usize>]) -> Result<()> {
+    let first = starts.first().context("missing first shader segment")?;
+    ensure!(first.len() >= 4, "short shader header");
+    let count = u32::from_le_bytes(data[..4].try_into()?) as usize;
+    ensure!(count <= (first.len() - 4) / 12, "truncated shader table");
+    for i in 0..count {
+        let rec = &data[4 + i * 12..][..12];
+        let offset = u32::from_le_bytes(rec[..4].try_into()?) as usize;
+        let length = u32::from_le_bytes(rec[4..8].try_into()?);
+        let segment = u32::from_le_bytes(rec[8..].try_into()?) as usize;
+        let region = starts.get(segment).context("invalid shader segment")?;
+        ensure!(offset <= region.len() && length as usize <= region.len() - offset, "shader crosses segment");
+        let absolute = u32::try_from(region.start + offset)?;
+        let dst = &mut data[4 + i * 8..][..8];
+        dst[..4].copy_from_slice(&absolute.to_le_bytes());
+        dst[4..].copy_from_slice(&length.to_le_bytes());
+    }
+    Ok(())
 }
 
 /// The DXBC container of program `index` in a decompressed blob.
@@ -404,6 +462,64 @@ pub fn resolve_textures<'a>(sub: &'a SubProgram, declared: &[u32]) -> Result<Vec
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_and_global_indices_select_the_same_variant_as_flat_indices() -> Result<()> {
+        let names = BTreeMap::from([(1,"SUN".into()),(2,"CLOUDS".into())]);
+        let flat = Fields(vec![("m_KeywordIndices".into(),Value::Array(vec![Value::Int(1),Value::Int(2)]))]);
+        let split = Fields(vec![
+            ("m_GlobalKeywordIndices".into(),Value::Array(vec![Value::Int(1)])),
+            ("m_LocalKeywordIndices".into(),Value::Array(vec![Value::Int(2)])),
+        ]);
+        let candidates = [variant(1,&["SUN"]),variant(2,&["SUN","CLOUDS"])];
+        for f in [flat,split] {
+            let keys=sub_program(&f,&names)?.keywords;
+            assert_eq!(select(&candidates,&keys).unwrap().blob_index,2);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn program_lookup_handles_legacy_and_segment_relative_offsets() -> Result<()> {
+        // Header-only containers exercise lookup, not bytecode translation.
+        let container=|id:u8| {
+            let mut c=vec![id;32];
+            c[..4].copy_from_slice(b"DXBC");
+            c[24..28].copy_from_slice(&32u32.to_le_bytes());
+            c
+        };
+        let fields=|blocks:&[Vec<u8>],split:bool| {
+            let mut bytes=Vec::new();
+            let mut table=[Vec::new(),Vec::new(),Vec::new()];
+            for block in blocks {
+                let compressed=lz4_flex::block::compress(block);
+                table[0].push(Value::Int(bytes.len() as i64));
+                table[1].push(Value::Int(compressed.len() as i64));
+                table[2].push(Value::Int(block.len() as i64));
+                bytes.extend(compressed);
+            }
+            let mut f=Fields(vec![("compressedBlob".into(),Value::Bytes(bytes)),("platforms".into(),Value::Array(vec![Value::Int(4)]))]);
+            for (name,mut column) in ["offsets","compressedLengths","decompressedLengths"].into_iter().zip(table) {
+                let v=if split { Value::Array(column) } else { column.remove(0) };
+                f.0.push((name.into(),Value::Array(vec![v])));
+            }
+            f
+        };
+        let words=|v:&[u32]| v.iter().flat_map(|n|n.to_le_bytes()).collect::<Vec<_>>();
+        let legacy=[words(&[2,20,32,52,32]),container(1),container(2)].concat();
+        let flat=d3d11_blob(&fields(&[legacy],false))?;
+        let second=[vec![0;7],container(2)].concat();
+        let first=[words(&[2,28,32,0,7,32,1]),container(1)].concat();
+        let split=d3d11_blob(&fields(&[first,second],true))?;
+        for i in 0..2 {
+            assert_eq!(program(&flat,i)?, container(i as u8+1));
+            assert_eq!(program(&flat,i)?, program(&split,i)?);
+        }
+        for entry in [[1,0,32,2], [1,1,32,1], [2,0,32,1]] {
+            assert!(d3d11_blob(&fields(&[words(&entry),container(1)],true)).is_err());
+        }
+        Ok(())
+    }
 
     fn variant(index: u32, keywords: &[&str]) -> SubProgram {
         SubProgram { blob_index: index, keywords: keywords.iter().map(|k| (*k).to_owned()).collect(), tier: 0, gpu_type: 0, buffers: Vec::new(), loose: Vec::new(), textures: Vec::new(), samplers: Vec::new() }

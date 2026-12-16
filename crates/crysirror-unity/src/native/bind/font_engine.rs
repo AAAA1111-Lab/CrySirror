@@ -87,13 +87,7 @@ fn file_bytes(e: &Engine, path: &str) -> R<Option<Vec<u8>>> {
 
 fn font_asset_bytes(e: &Engine, font: &Value) -> R<Vec<u8>> {
     let Some(id) = e.world()?.try_id(font) else { return Ok(Vec::new()) };
-    let w = e.world()?;
-    let crate::native::world::Kind::Asset(a) = &w.obj(id)?.kind else { return Ok(Vec::new()) };
-    Ok(match a.fields.as_ref().and_then(|f| f.get("m_FontData")) {
-        Some(crate::managed::Value::Bytes(b)) => b.clone(),
-        Some(crate::managed::Value::Array(v)) => v.iter().map(|x| match x { crate::managed::Value::Int(i) => *i as u8, _ => 0 }).collect(),
-        _ => Vec::new(),
-    })
+    super::text::font_bytes(e, id)
 }
 
 fn heuristic(v: &Value) -> R<PackHeuristic> {

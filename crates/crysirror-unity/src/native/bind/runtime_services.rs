@@ -21,6 +21,11 @@ use crate::native::{Engine, R, Shared, host, text};
 use crysirror_dotnet::clr::{Runtime, Value};
 use std::collections::BTreeMap;
 
+mod memory_2019;
+mod network_address_2019;
+mod pages_2019;
+mod registered_net_2019;
+
 /// Per-session state: GC mode, incremental slice and async read statuses.
 pub(crate) struct Services {
     gc_mode: i32,
@@ -39,7 +44,48 @@ fn lock(e: &Engine) -> R<std::sync::MutexGuard<'_, Services>> {
     e.services.lock().map_err(|_| host("runtime services lock"))
 }
 
+/// TestTools.Coverage: the player enables the Mono coverage profiler only
+/// for a `-enableCodeCoverage` command line, which it never receives here.
+/// A method that does not resolve is an ArgumentException first
+/// (921B10/921FC0/922170); otherwise every query and reset raises
+/// "Coverage is not enabled." (921DB0/9220F0).
+fn install_coverage(vm: &mut Runtime, e: &Shared) {
+    const COV: &str = "UnityEngine.TestTools.Coverage";
+    fn disabled() -> crysirror_dotnet::clr::Error {
+        crysirror_dotnet::clr::Error::Managed {
+            type_name: "System.InvalidOperationException".into(),
+            message: "Coverage is not enabled.".into(),
+            stack_trace: Vec::new(),
+        }
+    }
+    fn method(vm: &mut Runtime, v: &Value) -> R<()> {
+        if v.is_null() || vm.method_of_object(v)?.is_none() {
+            return Err(crysirror_dotnet::clr::Error::Managed {
+                type_name: "System.ArgumentException".into(),
+                message: "Invalid MethodInfo object.".into(),
+                stack_trace: Vec::new(),
+            });
+        }
+        Ok(())
+    }
+    on(vm, e, COV, &["get_enabled"], 0, true, |_, _, _| Ok(boolean(false)));
+    on(vm, e, COV, &["GetStatsForAllCoveredMethods", "ResetAll"], 0, true, |_, _, _| Err(disabled()));
+    on(vm, e, COV, &["GetSequencePointsFor_Internal", "ResetFor_Internal"], 1, true, |_, vm, a| {
+        method(vm, &a[0])?;
+        Err(disabled())
+    });
+    on(vm, e, COV, &["GetStatsFor_Internal_Injected"], 2, true, |_, vm, a| {
+        method(vm, &a[0])?;
+        Err(disabled())
+    });
+}
+
 pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
+    memory_2019::install(vm, e);
+    network_address_2019::install(vm, e);
+    pages_2019::install(vm, e);
+    registered_net_2019::install(vm, e);
+    install_coverage(vm, e);
     // ---- Samplers ----
     const S: &str = "UnityEngine.Profiling.Sampler";
     const CS: &str = "UnityEngine.Profiling.CustomSampler";

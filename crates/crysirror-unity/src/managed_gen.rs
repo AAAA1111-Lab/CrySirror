@@ -128,11 +128,13 @@ impl<'a> Generator<'a> {
                 }
                 let end = (i + 1..tree.nodes.len()).find(|&j| tree.nodes[j].level <= n.level).unwrap_or(tree.nodes.len());
                 // Containers (a single array child) are not the type itself.
-                if n.is_array || (end == i + 2 + (end - i - 2) && tree.nodes.get(i + 1).is_some_and(|c| c.is_array)) {
+                let children = &tree.nodes[i + 1..end];
+                if n.is_array || (children.first().is_some_and(|c| c.is_array)
+                    && children[1..].iter().all(|c| c.level > children[0].level)) {
                     continue;
                 }
                 // ColorRGBA names both Color (floats) and Color32 (packed uint).
-                if n.type_name == "ColorRGBA" && tree.nodes.get(i + 1).is_some_and(|c| c.name == "rgba") {
+                if n.type_name == "ColorRGBA" && children.first().is_some_and(|c| c.name == "rgba") {
                     continue;
                 }
                 // AnimationCurve also names the vector/quaternion curves of
@@ -515,4 +517,24 @@ fn gui_style_nodes(level: u8, out: &mut Vec<TypeNode>) {
     }
     out.push(leaf("bool", "m_StretchWidth", level, 1, 0));
     out.push(leaf("bool", "m_StretchHeight", level, 1, ALIGN));
+}
+
+#[test]
+fn harvest_leaf_next_to_array_and_struct_starting_with_array() -> Result<()> {
+    let node = |ty: &str, level| TypeNode {
+        type_name: ty.into(), name: ty.into(), byte_size: -1,
+        level, is_array: ty == "Array", meta_flag: 0,
+    };
+    let mut registry = TreeRegistry::default();
+    registry.by_class.insert(1, std::sync::Arc::new(TypeTree { nodes: vec![
+        node("Root", 0), node("Leaf", 1), node("Array", 1),
+        node("Container", 1), node("Array", 2), node("size", 3),
+        node("Record", 1), node("Array", 2), node("size", 3), node("Tail", 2),
+    ] }));
+    let g = Generator::new(Vec::new(), &registry)?;
+    assert_eq!(g.harvested["Leaf"].len(), 1);
+    assert!(!g.harvested.contains_key("Container"));
+    assert_eq!(g.harvested["Record"].len(), 4);
+    assert_eq!(g.harvested["Tail"].len(), 1);
+    Ok(())
 }

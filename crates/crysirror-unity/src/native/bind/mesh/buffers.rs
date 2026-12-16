@@ -173,6 +173,68 @@ pub(super) fn layout(e: &Engine, id: i32) -> R<Vec<Attr>> {
     Ok(default_layout(&m))
 }
 
+fn write_component(out: &mut Vec<u8>, format: i32, v: f32) {
+    match format {
+        0 => out.extend(v.to_le_bytes()),
+        1 => out.extend(half::f16::from_f32(v).to_le_bytes()),
+        2 => out.push((v.clamp(0.0, 1.0) * 255.0).round() as u8),
+        3 => out.push((v.clamp(-1.0, 1.0) * 127.0).round() as i8 as u8),
+        4 => out.extend(((v.clamp(0.0, 1.0) * 65535.0).round() as u16).to_le_bytes()),
+        5 => out.extend(((v.clamp(-1.0, 1.0) * 32767.0).round() as i16).to_le_bytes()),
+        6 => out.push(v as u8),
+        7 => out.push(v as i8 as u8),
+        8 => out.extend((v as u16).to_le_bytes()),
+        9 => out.extend((v as i16).to_le_bytes()),
+        10 => out.extend((v as u32).to_le_bytes()),
+        _ => out.extend((v as i32).to_le_bytes()),
+    }
+}
+
+/// A mesh's vertex data laid out as its reported attributes: each stream
+/// interleaves its attributes, streams follow one another 16-byte aligned.
+pub(crate) struct VertexImage {
+    pub bytes: Vec<u8>,
+    /// Stride of stream 0 in bytes.
+    pub stride: usize,
+    /// Per attribute: VertexAttribute, format and byte offset of vertex 0.
+    pub channels: Vec<(i32, i32, usize)>,
+}
+
+pub(crate) fn vertex_image(e: &Engine, id: i32) -> R<VertexImage> {
+    let attrs = layout(e, id)?;
+    let m = mesh(e, id)?;
+    let n = m.positions.len();
+    let mut bytes = Vec::new();
+    let mut channels = Vec::new();
+    let streams = attrs.iter().map(|a| a.stream).max().map_or(0, |s| s + 1);
+    for stream in 0..streams {
+        bytes.resize(bytes.len().next_multiple_of(16), 0);
+        let start = bytes.len();
+        let mut offset = 0;
+        for a in attrs.iter().filter(|a| a.stream == stream) {
+            channels.push((a.attr, a.format, start + offset));
+            offset += format_size(a.format)? * a.dim as usize;
+        }
+        for v in 0..n {
+            for a in attrs.iter().filter(|a| a.stream == stream) {
+                let lanes: [f32; 4] = match a.attr {
+                    0 => m.positions[v].extend(0.0).to_array(),
+                    1 => m.normals.get(v).copied().unwrap_or_default().extend(0.0).to_array(),
+                    2 => m.tangents.get(v).copied().unwrap_or(Vec4::W).to_array(),
+                    3 => m.colors.get(v).copied().unwrap_or([1.0; 4]),
+                    4..=11 => m.uv[(a.attr - 4) as usize].get(v).copied().unwrap_or_default().to_array(),
+                    12 => m.skin.as_ref().and_then(|s| s.weights.get(v).copied()).unwrap_or_default(),
+                    _ => m.skin.as_ref().and_then(|s| s.joints.get(v)).map_or([0.0; 4], |j| j.map(f32::from)),
+                };
+                for &lane in &lanes[..a.dim as usize] {
+                    write_component(&mut bytes, a.format, lane);
+                }
+            }
+        }
+    }
+    Ok(VertexImage { bytes, stride: stride(&attrs, 0)?, channels })
+}
+
 /// Decode `count` vertices of `stream` from `bytes` into channels at `first`.
 fn decode_stream(m: &mut MeshData, layout: &[Attr], stream: i32, bytes: &[u8], first: usize, count: usize) -> R<()> {
     let s = stride(layout, stream)?;

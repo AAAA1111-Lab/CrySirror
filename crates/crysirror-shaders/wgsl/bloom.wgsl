@@ -3,6 +3,7 @@
 struct BloomStep {
     // xy: source texel size, z: 1 on the first (thresholded) downsample
     params: vec4<f32>,
+    filter_params: vec4<f32>,
 };
 @group(0) @binding(0) var<uniform> bloom_step: BloomStep;
 @group(0) @binding(1) var bloom_src: texture_2d<f32>;
@@ -29,7 +30,16 @@ fn fs_bloom_down(i: FsOut) -> @location(0) vec4<f32> {
         // Karis average against fireflies on the first mip; drop non-finite input.
         c = select(c, vec3<f32>(0.0), c != c);
         c = select(c, vec3<f32>(0.0), c > vec3<f32>(60000.0));
-        c = c / (1.0 + max(c.r, max(c.g, c.b)));
+        if bloom_step.params.w > 0.5 {
+            let f = bloom_step.filter_params;
+            c = clamp(c, vec3<f32>(0.0), vec3<f32>(f.z));
+            let peak = max(c.r, max(c.g, c.b));
+            let ramp = clamp(peak - f.x + f.y, 0.0, 2.0 * f.y);
+            let soft = ramp * ramp / max(4.0 * f.y, 1e-5);
+            c *= max(soft, peak - f.x) / max(peak, 1e-5);
+        } else {
+            c = c / (1.0 + max(c.r, max(c.g, c.b)));
+        }
     }
     return vec4<f32>(c, 1.0);
 }

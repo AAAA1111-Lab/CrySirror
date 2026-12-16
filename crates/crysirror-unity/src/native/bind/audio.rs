@@ -7,7 +7,9 @@ mod mixer;
 pub(crate) mod provider;
 pub(crate) mod loading;
 pub(crate) mod output;
-mod remaining;
+pub(crate) mod remaining;
+pub(crate) mod clip_provider;
+mod lowpass_2019;
 use super::{
     on,
     props::{self, P, table},
@@ -63,6 +65,10 @@ pub(crate) struct Audio {
     imported: HashMap<i32, loading::State>,
     retired_samples: Vec<crysirror_tasks::Task<loading::Data>>,
     sample_workers: Option<crysirror_tasks::TaskPool>,
+    /// AudioClip sample providers by provider id.
+    clip_feeders: HashMap<i32, clip_provider::Feeder>,
+    /// Providers playing through an AudioSource: provider id → source.
+    pub(crate) provider_sources: HashMap<i32, i32>,
 }
 
 impl Engine {
@@ -230,6 +236,7 @@ pub(crate) fn activate_sources(e: &Engine, vm: &mut Runtime) -> R<()> {
 }
 
 pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
+    lowpass_2019::install(vm, e);
     on(vm, e, "UnityEngine.AudioExtensionManager", &["GetAudioListener"], 0, true, |e, _, _| {
         let w = e.world()?;
         Ok(Some(w.wrapper_opt(output::active_listener(&w))))
@@ -662,6 +669,7 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     });
     let _ = (CLASS_AUDIO_SOURCE, props::INSTANCE_FILE);
     remaining::install(vm, e);
+    clip_provider::install(vm, e);
 }
 
 /// Fill `samples` with output (or, with a window, spectrum) data of the

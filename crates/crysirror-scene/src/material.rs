@@ -475,6 +475,10 @@ impl<T> Material<T> {
                     self.alpha_mode != AlphaMode::Opaque,
                     "dissolve requires mask or transparency"
                 ),
+                crate::effect::ShaderEffect::IrradianceAtlas { directional, .. } => ensure!(
+                    !self.unlit && self.occlusion_texture.is_some() && (!*directional || self.metallic_roughness_texture.is_some()),
+                    "irradiance atlas requires diffuse radiance and its declared direction map"
+                ),
                 crate::effect::ShaderEffect::DirectionalLightmap { .. } => ensure!(
                     !self.unlit && self.occlusion_texture.is_some() && self.metallic_roughness_texture.is_some(),
                     "directional lightmaps require a lit material with radiance and direction textures"

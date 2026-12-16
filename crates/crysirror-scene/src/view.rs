@@ -151,6 +151,10 @@ pub enum FogModel {
     /// The Gaussian distance/height ramp, using linear camera-forward
     /// depth instead of radial distance (e.g. a console depth-buffer resolve).
     GaussianViewDepth,
+    /// Saturated linear interpolation between start and end along camera Z.
+    LinearViewDepth,
+    /// Homogeneous exponential extinction along camera Z.
+    ExponentialViewDepth,
     /// `max_opacity·smoothstep(start_distance, end_distance, depth)` with
     /// `depth` the fragment's view-space depth, ignoring `density` and
     /// height (linear fog of WebGL engines). Particles measure distance.
@@ -179,6 +183,7 @@ impl Fog {
                 && self.base_height.abs() <= 1e6
                 && (0.0..=1e6).contains(&self.start_distance)
                 && self.end_distance.is_finite()
+                && (self.model != FogModel::LinearViewDepth || self.end_distance > self.start_distance)
                 && self.end_distance.abs() <= 1e6
                 && (0.0..=1.).contains(&self.max_opacity)
                 && (0.0..=1000.).contains(&self.sun_scattering)
@@ -604,6 +609,23 @@ impl PostFogLayers {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Environment {
+    /// Optional scene-linear glow. When present it replaces the legacy bloom mix.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub glow: Option<Glow>,
+    /// Opt-in original title HDR RGB glow, separate from generic PBR bloom
+    /// and display HDR. The field is published only by the exact engine view.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nd_title_glow: Option<NdTitleGlow>,
+    /// Title-only native SDR display transfer; the exact authored camera
+    /// must match the camera in the current scene submission.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nd_title_sdr_camera: Option<Camera>,
+    /// Display RGB cube flattened to a strip of horizontal blue slices.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color_lut: Option<ColorLut>,
+    /// Scene-only edge attenuation, before the display transfer and UI.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vignette: Option<Vignette>,
     /// Resolve unshadowed spherical irradiance and sun visibility into a
     /// screen attachment before opaque materials sample it. Opt in only
     /// when the client has authored screen-light receivers.
@@ -611,6 +633,10 @@ pub struct Environment {
     pub screen_surface_lighting: bool,
     #[serde(default,skip_serializing_if="Option::is_none")]
     pub depth_of_field: Option<DepthOfField>,
+    /// Thin-lens focus distance, circle of confusion radius at infinity (pixels)
+    /// and maximum radius (pixels). Mutually exclusive with depth_of_field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thin_lens: Option<[f32; 3]>,
     /// Sparse projection of authored detail normals onto visible receiver positions.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub projected_normals: Option<std::sync::Arc<crate::surface_print::ProjectedNormals>>,
@@ -662,6 +688,10 @@ pub struct Environment {
     /// Scaled by `intensity` like the environment it replaces.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ambient: Option<[f32; 3]>,
+    /// World-space, cosine-convolved, basis-weighted irradiance polynomial.
+    /// RGB terms: 1, y, z, x, xy, yz, 3zz-1, xz, xx-yy. Overrides flat ambient.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diffuse_sh: Option<[[f32; 3]; 9]>,
     /// Scene multiplier for diffuse irradiance carried by baked vertex colours.
     #[serde(default = "one")]
     pub baked_vertex_scale: f32,
@@ -702,6 +732,9 @@ pub struct Environment {
     /// Temporal anti-aliasing (jittered projection + reprojection).
     #[serde(default = "yes")]
     pub temporal_aa: bool,
+    /// Post-tonemap SMAA 1x on the world only. 0 low, 1 medium, 2 high.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub smaa: Option<u8>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub raster_quality: Option<RasterQuality>,
     /// Maximum distance covered by the cascaded sun shadows.
@@ -741,12 +774,61 @@ fn shadow_distance() -> f32 {
 fn bloom() -> f32 {
     0.04
 }
+/// Client-owned data texture in top-down order (green increases upward).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ColorLut {
+    pub texture: String,
+    pub contribution: f32,
+}
+
+/// Additive HDR bloom with an absolute linear threshold and knee width.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Glow {
+    pub threshold: f32,
+    pub knee: f32,
+    pub clamp: f32,
+    pub gain: [f32; 3],
+}
+
+/// Source contract of the original ordinary title's HDR RGB halo.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NdTitleGlow {
+    /// Native area bright-pass/halo bank indexed in the original job order.
+    pub bank: [f32; 9],
+    /// Center tap followed by positive radii; mirrored about the center.
+    pub kernel: [f32; 9],
+}
+impl NdTitleGlow {
+    pub fn valid(self) -> bool {
+        self.bank.iter().all(|x| x.is_finite() && x.abs() <= 1000.)
+            && self.bank[5] > 0. && self.bank[8] > 0.
+            && self.kernel.iter().all(|x| (0.0..=1.0).contains(x))
+            && (self.kernel[0] + 2. * self.kernel[1..].iter().sum::<f32>() - 1.).abs() < 1e-4
+    }
+}
+
+/// Parametric falloff centered in normalized screen coordinates.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Vignette {
+    pub center: [f32; 2],
+    pub color: [f32; 3],
+    pub scale: f32,
+    pub exponent: f32,
+    pub power: f32,
+    pub circular: bool,
+}
+
 impl Default for Environment {
     fn default() -> Self {
         Self {
             projected_normals: None,
             screen_surface_lighting:false,
             depth_of_field: None,
+            thin_lens: None,
             drawable_uv_mask: None,
             planar_reflection: None,
             hdr: None,
@@ -760,13 +842,20 @@ impl Default for Environment {
             toon_light: None,
             toon_light_camera: false,
             ambient: None,
+            diffuse_sh: None,
             baked_vertex_scale: 1.,
             material_directional_radiance: None,
             snow_sheen: None,
             particle_ambient_tint: None, particle_field_lighting:None, particle_tint:None, particle_layer_distances:None, reduced_particle_edge:None, post_fog_layers:None,
+            color_lut: None,
+            glow: None,
+            nd_title_glow: None,
+            nd_title_sdr_camera: None,
+            vignette: None,
             bloom: bloom(),
             ambient_occlusion: ao(),
             temporal_aa: true,
+            smaa: None,
             raster_quality: None,
             shadow_distance: shadow_distance(),
             fog: None,
@@ -782,8 +871,14 @@ impl Default for Environment {
 }
 impl Environment {
     pub fn validate(&self) -> Result<()> {
+        ensure!(self.smaa.is_none_or(|q| q <= 2 && !self.temporal_aa), "invalid or conflicting SMAA quality");
         ensure!(self.drawable_uv_mask.as_ref().is_none_or(|p|p.len()==1024),"invalid drawable UV mask");
         if let Some(p) = &self.projected_normals { p.validate()?; }
+        if let Some([focus, coefficient, limit]) = self.thin_lens {
+            ensure!(self.depth_of_field.is_none() && focus.is_finite() && focus > 0.
+                && coefficient.is_finite() && coefficient > 0. && limit > 0. && limit <= 18.,
+                "invalid or conflicting thin-lens parameters");
+        }
         if let Some(d) = &self.depth_of_field {
             ensure!(d.distances.iter().all(|v|v.is_finite()) && d.strengths.iter().chain(&d.kernel).all(|v|v.is_finite() && *v>=0.), "invalid depth-of-field curve");
         }
@@ -794,6 +889,24 @@ impl Environment {
                     && (1..=16).contains(&quality.anisotropy),
                 "invalid raster quality"
             );
+        }
+        ensure!(self.diffuse_sh.is_none_or(|sh| sh.iter().flatten().all(|x| x.is_finite() && x.abs()<=65504.)), "invalid diffuse spherical harmonics");
+        if let Some(lut) = &self.color_lut {
+            crysirror_core::path::VfsPath::new(crysirror_core::path::Mount::Asset, &lut.texture)?;
+            ensure!((0.0..=1.).contains(&lut.contribution), "invalid LUT contribution");
+        }
+        if let Some(title) = self.nd_title_glow {
+            ensure!(self.glow.is_none() && title.valid(), "invalid or conflicting retail title glow");
+        }
+        if let Some(b) = self.glow {
+            ensure!([b.threshold, b.knee, b.clamp].iter().chain(&b.gain)
+                .all(|x| (0.0..=65504.0).contains(x)), "invalid glow");
+        }
+        if let Some(v) = self.vignette {
+            ensure!(v.center.iter().all(|x| x.is_finite())
+                && v.color.iter().all(|x| (0.0..=65504.0).contains(x))
+                && (0.0..=100.0).contains(&v.scale) && (0.001..=32.0).contains(&v.exponent)
+                && (0.001..=32.0).contains(&v.power), "invalid vignette");
         }
         if let Some(g) = &self.grading {
             let r = |x: f32, a: f32, b: f32| x.is_finite() && (a..=b).contains(&x);

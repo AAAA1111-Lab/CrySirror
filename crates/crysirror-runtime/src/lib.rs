@@ -8,6 +8,8 @@ pub mod layer_presenter;
 pub mod font_resources;
 pub mod media;
 pub mod model;
+#[cfg(target_os = "macos")]
+pub mod monotonic_time;
 pub mod physics;
 pub mod runtime;
 pub mod script;

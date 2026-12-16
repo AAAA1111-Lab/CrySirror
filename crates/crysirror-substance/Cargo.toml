@@ -1,0 +1,18 @@
+[package]
+name = "crysirror-substance"
+version = "0.1.0"
+edition.workspace = true
+license = "MIT"
+publish = false
+description = "In-memory Substance archive reader and CPU material graph evaluator"
+
+[dependencies]
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "tiff", "exr"] }
+rayon = "1.12"
+roxmltree = "0.21.2"
+crc32fast = "1.5"
+lzma-rust2 = { version = "0.25", default-features = false, features = ["std", "optimization"] }
+
+# CPU build only. Keep the evaluator's conditional acceleration sites for upstream diffs.
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("gpu"))'] }

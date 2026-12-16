@@ -22,6 +22,35 @@ corpus, reference toolchains, previous versions and compiled tools remain in
 the download. The focused workspace suite uses the author's small managed test
 assemblies and includes their C# sources.
 
+## Native compilation of managed bodies
+
+Game domains on macOS, Windows, Linux and Android target ARM64 or
+x86-64 native code by default. The baseline compiler emits a control-flow
+graph per method with calls to CLR helpers specialized by operation family.
+Generic instantiations supply their own types. The scheduler manages calls,
+returns, switches, exception handling and GC roots. Apple Silicon macOS
+also has an LLVM optimizer for selected leaves and expression regions.
+
+Each domain budgets 240 MiB for eager code and tables and 16 MiB for
+methods compiled on first use. The latter cache evicts only idle mappings.
+If neither path can compile a requested method, execution reports the
+assembly and token. The portable interpreter remains available on iOS,
+other unsupported targets and for explicit diagnostics. Native imports,
+metadata, serialization and AssetBundle reads still need runtime services.
+
+On Apple Silicon macOS the private disk cache stores code, operands and
+continuation maps under a SHA-256 identity derived from the assembly and
+code ABI. The loader authenticates the payload and checks instruction
+templates and branch destinations. Publication stops at 512 MiB. A missing
+cache or optimizer does not disable native baseline execution.
+
+Use `CRYSIRROR_CLR_LLVM_REPORT=1` for counters. Set
+`CRYSIRROR_CLR_LLVM_EAGER=0` to compile baseline methods on demand,
+`CRYSIRROR_CLR_LLVM_CACHE=0` for memory-only baseline without LLVM,
+or `CRYSIRROR_CLR_BASELINE=0` to explicitly disable baseline compilation.
+For an interpreter comparison disable both baseline and LLVM.
+See the [managed DLL checks](../../docs/validation/unity-clr-baseline-2026-12-16.md).
+
 ## Embedded delegate callbacks
 
 The game profile resolves generic and non-generic Marshal delegate conversions

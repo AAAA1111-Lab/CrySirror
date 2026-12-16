@@ -15,6 +15,8 @@ pub mod domain;
 #[cfg(feature = "runtime")]
 pub mod native_image;
 #[cfg(feature = "runtime")]
+mod native_jobs_v29;
+#[cfg(feature = "runtime")]
 mod native_component;
 #[cfg(feature = "runtime")]
 pub mod runtime_metadata;
@@ -57,3 +59,6 @@ mod vector_code;
 
 #[cfg(feature = "runtime")]
 mod time_interval;
+
+#[cfg(feature = "runtime")]
+pub mod playerloop_v29;

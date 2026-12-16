@@ -294,11 +294,32 @@ pub fn particle_system(scene: &Scene6, p: &SceneParticles<'_>, material: Option<
 /// system duration (curve start values, rate over time) are taken at the
 /// normalized system time `t`.
 pub fn convert(ps: &Fields, renderer: Option<&Fields>, world: Mat4, material: Option<&UnityMaterial>, seed: u32, t: f32) -> Result<ParticleImport> {
+    convert_pass(ps,renderer,world,material,seed,t,None)
+}
+
+pub(crate) fn convert_pass(ps:&Fields, renderer:Option<&Fields>, world:Mat4, material:Option<&UnityMaterial>, seed:u32, t:f32, program:Option<crysirror_vfx::BillboardProgram>) -> Result<ParticleImport> {
+    if material.is_none() { bail!("particle renderer without a material") }
+    convert_system(ps, renderer, world, material, seed, t, program)
+}
+
+/// Scripts can simulate particles and consume them through a CanvasRenderer
+/// even when no ParticleSystemRenderer pass or material is active.
+pub(crate) fn script_system(ps: &Fields, world: Mat4, seed: u32, t: f32) -> Result<ParticleImport> {
+    convert_system(ps, None, world, None, seed, t, None)
+}
+
+fn convert_system(ps:&Fields, renderer:Option<&Fields>, world:Mat4, material:Option<&UnityMaterial>, seed:u32, t:f32, program:Option<crysirror_vfx::BillboardProgram>) -> Result<ParticleImport> {
     let mut notes = Vec::new();
     let module = |k: &str| ps.fields(k).filter(|m| enabled(m));
     let Some(init) = ps.fields("InitialModule") else { bail!("ParticleSystem without InitialModule") };
-    let Some(material) = material else { bail!("particle renderer without a material") };
-    let Some((blend, tint, soft, note)) = shader_blend(material) else { bail!("particle shader {} is not converted", material.shader) };
+    let (blend, tint, soft, note) = if program.is_some() || material.is_none() {
+        // The original material pass consumes the unmodified vertex colour.
+        // Applying tint here would multiply it twice.
+        (BlendMode::Alpha, [1.; 4], false, None)
+    } else {
+        let material = material.expect("renderer material");
+        shader_blend(material).ok_or_else(|| anyhow::anyhow!("particle shader {} is not converted", material.shader))?
+    };
     notes.extend(note);
 
     // Transform: node world × shape offset, then the Y→Z emission turn.
@@ -422,7 +443,7 @@ pub fn convert(ps: &Fields, renderer: Option<&Fields>, world: Mat4, material: Op
         } else { None };
         update.push(Module::ScaleBirthSizeOverLife { x: x.into(), y });
     }
-    for (k, what) in [("InheritVelocityModule", "inherit velocity"), ("CollisionModule", "collision"), ("TrailModule", "trails"), ("LightsModule", "particle lights"), ("SizeBySpeedModule", "size by speed"), ("ColorBySpeedModule", "colour by speed"), ("RotationBySpeedModule", "rotation by speed"), ("ExternalForcesModule", "external forces"), ("LifetimeByEmitterSpeedModule", "lifetime by emitter speed")] {
+    for (k, what) in [("CollisionModule", "collision"), ("TrailModule", "trails"), ("LightsModule", "particle lights"), ("SizeBySpeedModule", "size by speed"), ("ColorBySpeedModule", "colour by speed"), ("RotationBySpeedModule", "rotation by speed"), ("ExternalForcesModule", "external forces"), ("LifetimeByEmitterSpeedModule", "lifetime by emitter speed")] {
         if module(k).is_some() {
             notes.push(format!("{what} not converted"));
         }
@@ -440,8 +461,19 @@ pub fn convert(ps: &Fields, renderer: Option<&Fields>, world: Mat4, material: Op
             _ => None,
         })
         .collect();
-    if emission.and_then(|e| minmax(e, "rateOverDistance")).is_some_and(|m| m.mean(0.) > 0.) {
-        notes.push("rate over distance not converted".into());
+    let world_space = ps.int("moveWithTransform").unwrap_or(0) == 1;
+    let mut movement = crysirror_vfx::EmitterMotion::default();
+    if let Some(e) = emission.filter(|e| minmax(e,"rateOverDistance").is_some_and(|m| m.state()!=0 || m.mean(0.)>0.)) {
+        movement.per_unit = Some(motion::axis(e,"rateOverDistance")?);
+    }
+    // Local particles already travel with their transform.
+    if world_space && let Some(inherit) = module("InheritVelocityModule") {
+        let factor = motion::axis(inherit, "m_Curve")?;
+        match inherit.int("m_Mode").unwrap_or(0) {
+            0 => movement.initial = Some(factor),
+            1 => movement.current = Some(factor),
+            mode => bail!("unsupported velocity inheritance mode {mode}"),
+        }
     }
     let curve_over_time = |m: Option<MinMax<'_>>| m.is_some_and(|m| matches!(m.state(), 1 | 2));
     let time_dependent = ["startLifetime", "startSpeed", "startSize", "startRotation"].iter().any(|k| curve_over_time(minmax(init, k)))
@@ -462,16 +494,44 @@ pub fn convert(ps: &Fields, renderer: Option<&Fields>, world: Mat4, material: Op
             FacingMode::Camera
         }
     };
-    let (mut columns, mut rows, mut frames, mut fps) = (1, 1, 1, 0.);
-    if let Some(uv) = module("UVModule") {
-        columns = uv.int("tilesX").unwrap_or(1).clamp(1, 64) as u32;
-        rows = uv.int("tilesY").unwrap_or(1).clamp(1, 64) as u32;
-        frames = if uv.int("animationType").unwrap_or(0) == 1 { columns } else { columns * rows };
-        let cycles = f(uv, "cycles").max(1.);
-        fps = frames as f32 * cycles / ((lifetime[0] + lifetime[1]) * 0.5).max(0.01);
-        notes.push("texture sheet animation at a fixed rate over the mean lifetime".into());
+    let mut columns=1;
+    let mut rows=1;
+    let sheet = if let Some(uv) = module("UVModule") {
+        if uv.int("mode").unwrap_or(0) != 0 {
+            notes.push("sprite-list texture animation requires individual sprite rectangles".into());
+            None
+        } else {
+            columns=uv.int("tilesX").unwrap_or(1).clamp(1,64) as u32;
+            rows=uv.int("tilesY").unwrap_or(1).clamp(1,64) as u32;
+            let row=match uv.int("animationType").unwrap_or(0) {
+                0=>None,
+                1 if uv.bool("randomRow").unwrap_or(false)=>Some(-1),
+                1=>Some(uv.int("rowIndex").unwrap_or(0).clamp(0,rows as i64-1) as i32),
+                ty=>bail!("unsupported grid animation type {ty}"),
+            };
+            Some(crysirror_vfx::SpriteSheet {
+                phase:motion::axis(uv,"frameOverTime")?,
+                start:motion::axis(uv,"startFrame")?,
+                cycles:uv.float("cycles").unwrap_or(1.).max(0.) as f32,
+                row,flip:[f(uv,"flipU"),f(uv,"flipV")],
+            })
+        }
+    } else {None};
+    let streamed = program.is_some();
+    let mut program = program;
+    if let (FacingMode::Velocity, Some(layout), Some(fields)) = (&facing, &mut program, r) {
+        // A birth size cannot encode speed: forces change the world velocity
+        // throughout the particle lifetime. Supply both factors to the draw.
+        layout.velocity_stretch = Some([
+            fields.float("m_LengthScale").unwrap_or(2.) as f32,
+            fields.float("m_VelocityScale").unwrap_or(0.) as f32,
+        ]);
+        if fields.float("m_CameraVelocityScale").unwrap_or(0.) != 0. {
+            notes.push("camera-relative billboard stretch is not converted".into());
+        }
     }
-    let render = RenderSpec::Sprite { texture: None, columns, rows, frames, fps, soft_distance: if soft { 0.5 } else { 0. }, triplanar_coverage: None, blend, facing };
+    let animated = (sheet.is_some() || program.is_some()).then(||crysirror_vfx::SpriteCoverage::Animated(Box::new(crysirror_vfx::AnimatedSprite{seed,sheet,program})));
+    let render = RenderSpec::Sprite { texture: None, columns, rows, frames:columns*rows, fps:0., soft_distance: if soft { 0.5 } else { 0. }, triplanar_coverage: animated, blend, facing };
 
     let capacity = init.int("maxNumParticles").unwrap_or(1000).clamp(1, 16_384) as u32;
     let max_life = lifetime[1].max(0.01);
@@ -479,8 +539,9 @@ pub fn convert(ps: &Fields, renderer: Option<&Fields>, world: Mat4, material: Op
     let simulation_speed = f(ps, "simulationSpeed").clamp(0., 16.);
     let emitter_spec = EmitterSpec {
         id: "unity".into(),
-        space: if ps.int("moveWithTransform").unwrap_or(0) == 1 { SimulationSpace::World } else { SimulationSpace::Local },
-        capacity: capacity.min(needed.saturating_mul(2)).max(1),
+        space: if world_space { SimulationSpace::World } else { SimulationSpace::Local },
+        capacity: if material.is_none() || movement.per_unit.is_some(){capacity}else{capacity.min(needed.saturating_mul(2)).max(1)},
+        motion: (movement!=Default::default()).then(|| Box::new(movement)),
         seed: seed.max(1),
         spawn: SpawnSpec { rate: rate.into(), bursts, duration, looping, delay, burst_looping: looping, auto_start: ps.bool("playOnAwake").unwrap_or(true) },
         initialize: InitSpec {
@@ -502,7 +563,7 @@ pub fn convert(ps: &Fields, renderer: Option<&Fields>, world: Mat4, material: Op
         ..Default::default()
     };
     let system = SystemSpec { emitters: vec![emitter_spec], warmup_seconds: if ps.bool("prewarm").unwrap_or(false) { duration.min(10.) } else { 0. }, time_scale: simulation_speed, ..Default::default() };
-    Ok(ParticleImport { system, position: emitter.w_axis.truncate().to_array(), rotation: frame.to_array(), texture: material.texture("_MainTex").map(|t| t.texture), notes, time_dependent })
+    Ok(ParticleImport { system, position: emitter.w_axis.truncate().to_array(), rotation: frame.to_array(), texture: if streamed {None} else {material.and_then(|m| m.texture("_MainTex")).map(|t| t.texture)}, notes, time_dependent })
 }
 
 #[cfg(test)]
@@ -537,6 +598,49 @@ mod tests {
     fn module(enabled: bool, mut f: Vec<(&str, Value)>) -> Value {
         f.push(("enabled", Value::Bool(enabled)));
         Value::Struct(Fields(f.into_iter().map(|(k, v)| (k.to_owned(), v)).collect()))
+    }
+
+    #[test]
+    fn particle_program_preserves_raw_color_and_publishes_motion_and_sheet() {
+        let fields = Fields(vec![
+            ("moveWithTransform".into(), Value::Int(1)),
+            ("InitialModule".into(), module(true, vec![("maxNumParticles", Value::Int(80))])),
+            ("InheritVelocityModule".into(), module(true, vec![("m_Mode", Value::Int(1)), ("m_Curve", mm(0,0.25,0.))])),
+            ("EmissionModule".into(), module(true, vec![("rateOverDistance",mm(0,5.,0.))])),
+            ("UVModule".into(), module(true, vec![("tilesX",Value::Int(3)), ("tilesY",Value::Int(2)),
+                ("cycles",Value::Float(2.)), ("frameOverTime",mm(0,0.25,0.))])),
+        ]);
+        let mut mat = UnityMaterial::default();
+        mat.colors.insert("_TintColor".into(),[0.25,0.125,0.5,0.75]);
+        let layout = crysirror_vfx::BillboardProgram {
+            entity:2, channels:vec![crysirror_vfx::BillboardChannel::Position], mirror_x:true, velocity_stretch:None
+        };
+        let import = convert_pass(&fields,None,Mat4::IDENTITY,Some(&mat),3,0.,Some(layout.clone())).unwrap();
+        assert!(import.notes.is_empty(),"{:?}",import.notes);
+        import.system.validate().unwrap();
+        let e=&import.system.emitters[0];
+        assert_eq!(e.initialize.color,[1.;4]);
+        assert_eq!(e.capacity,80);
+        let movement=e.motion.as_ref().unwrap();
+        assert_eq!(movement.per_unit.as_ref().unwrap().sample(0.,1,0,0),5.);
+        assert_eq!(movement.current.as_ref().unwrap().sample(0.,1,0,0),0.25);
+        let RenderSpec::Sprite{triplanar_coverage:Some(crysirror_vfx::SpriteCoverage::Animated(anim)),frames,..}=&e.render else {panic!("animated program")};
+        assert_eq!(*frames,6);
+        assert_eq!(anim.program.as_ref(),Some(&layout));
+        assert_eq!(anim.sheet.as_ref().unwrap().cycles,2.);
+        let renderer = Fields(vec![
+            ("m_RenderMode".into(), Value::Int(1)),
+            ("m_LengthScale".into(), Value::Float(3.)),
+            ("m_VelocityScale".into(), Value::Float(0.4)),
+        ]);
+        let ps = Fields(vec![("InitialModule".into(), module(true, vec![
+            ("startSize", mm(0, 2., 0.)), ("startLifetime", mm(0, 1., 0.)),
+        ]))]);
+        let stretched = convert_pass(&ps, Some(&renderer), Mat4::IDENTITY, Some(&mat), 3, 0., Some(layout)).unwrap();
+        let emitter = &stretched.system.emitters[0];
+        assert_eq!(emitter.initialize.size, [2., 2.]);
+        let RenderSpec::Sprite { facing: FacingMode::Velocity, triplanar_coverage: Some(crysirror_vfx::SpriteCoverage::Animated(animation)), .. } = &emitter.render else {panic!("velocity stream")};
+        assert_eq!(animation.program.as_ref().unwrap().velocity_stretch, Some([3., 0.4]));
     }
 
     #[test]

@@ -55,6 +55,7 @@ pub(super) fn geometry() -> Geometry {
     );
     Geometry {
         mesh: 14,
+        atlas: None,
         revision: 1,
         batch: None,
         materials: vec![Some(m)],
@@ -276,8 +277,8 @@ fn serialized_2017_mesh_preserves_uv0_and_color_in_their_original_slots() {
             ("m_DataSize", Field::Bytes(data)),
         ])),
     )]);
-    let m = crate::unity6::mesh_for_version(&f, &|_| None, "2017.4.24f1").unwrap();
-    assert_eq!(m.uv[0], [[0.125, 0.75]]);
+    let (m, uv) = crate::unity6::mesh_for_version(&f, &|_| None, "2017.4.24f1").unwrap();
+    assert_eq!(uv[0], [glam::Vec4::new(0.125, 0.75, 0., 0.)]);
     assert_eq!(m.colors, [[1., 0., 0., 1.]]);
     assert!(m.tangents.is_empty());
 }
@@ -319,15 +320,231 @@ fn world_sun_uses_project_color_and_quality_before_upload() {
             ("m_Strength", Field::Float(0.75)),
         ]))),
     ]);
-    let sun = DirectionalLight::read(&light, Vec3::X, 2., true, true);
+    let sun = DirectionalLight::read(1, &light, Vec3::X, 2., true, true, true);
+    let legacy = DirectionalLight::read(1, &light, Vec3::X, 2., true, true, false);
+    assert_eq!(legacy.color.x * legacy.intensity, 1.);
+    assert!((legacy.color.y * legacy.intensity - 0.214041).abs() < 1e-5);
     let value = sun.world_sun();
     assert_eq!(value["direction"], json!([-1., 0., 0.]));
     assert!((value["color"][0].as_f64().unwrap() - 0.214041).abs() < 1e-5);
     assert_eq!(value["intensity"], 2.);
     assert_eq!(value["shadows"], true);
     assert_eq!(value["shadow_strength"], 0.75);
-    let gamma = DirectionalLight::read(&light, Vec3::X, 2., false, false);
+    let gamma = DirectionalLight::read(1, &light, Vec3::X, 2., false, false, false);
     assert_eq!(gamma.world_sun()["color"], json!([0.5, 0.25, 1.]));
     assert_eq!(gamma.world_sun()["shadows"], false);
     assert_eq!(gamma.shadow, None);
+}
+
+#[test]
+fn atlas_uses_secondary_uv_and_keeps_diffuse_and_direction_separate() -> Result<()> {
+    let mut data = mesh::from_mesh6(&crate::unity6::mesh(&serialized_triangle(), &|_| None)?);
+    data.uv[0] = vec![Vec4::new(0.1,0.8,0.,0.);3];
+    data.uv[1] = vec![Vec4::new(0.75,0.25,0.,0.);3];
+    let mut g = geometry();
+    g.materials[0].as_mut().unwrap().shader = "Standard".into();
+    let mut cache = Default::default();
+    for (dir,version) in [(Some(23),1),(Some(23),2),(None,3)] {
+        g.atlas=Some(atlas::Receiver{color:22,direction:dir,st:[0.5,0.25,0.125,0.25]});
+        let rev = |id| Ok(if id==22 {version} else {1});
+        let mut images=model::ModelImages{encoded:&mut cache,revision:Some(&rev),publish:None};
+        let glb=model::build("receiver",&data,&g,None,|id| {
+            let rgba=match id {
+                21=>[200,100,25,255],22=>[version as u8,32,64,255],23=>[80,110,190,128],_=>unreachable!()
+            };
+            Ok(Some(Pixels{width:1,height:1,revision:rev(id)?,rgba:rgba.to_vec().into()}))
+        },&mut images)?.unwrap();
+        let model=crysirror_asset::pbr::load_pbr(&glb, |_|unreachable!())?;
+        let p=&model.meshes[0][0];
+        let m=&model.materials[p.material];
+        assert_eq!(p.aux.as_ref().unwrap()[0],[0.75,0.75,0.,0.]);
+        let crate::world6::ShaderEffect::IrradianceAtlas{scale,offset,directional}=m.effect.as_ref().unwrap() else {panic!("missing atlas")};
+        assert_eq!(*scale,[0.5,0.25]);
+        assert_eq!(*offset,[0.125,0.5]);
+        assert_eq!(*directional,dir.is_some());
+        assert_eq!(model.images[m.occlusion_texture.unwrap()].levels[0],[version as u8,32,64,255]);
+        if dir.is_some() {
+            assert_eq!(model.images[m.metallic_roughness_texture.unwrap()].levels[0],[80,110,65,128]);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn camera_probe_preserves_horizon_poles_and_handedness() {
+    let mut f=fields(&[("m_AmbientMode", Field::Int(1)),
+        ("m_AmbientSkyColor",Field::Floats(vec![1.,0.,0.,1.])),
+        ("m_AmbientEquatorColor",Field::Floats(vec![0.,1.,0.,1.])),
+        ("m_AmbientGroundColor",Field::Floats(vec![0.,0.,1.,1.]))]);
+    let sh=volumes::ambient_coefficients(&f,true).unwrap();
+    for (n,expected) in [(Vec3::Y,Vec3::X),(-Vec3::Y,Vec3::Z),(Vec3::X,Vec3::Y),(Vec3::Z,Vec3::Y)] {
+        let result=crate::native::bind::sh::evaluate(&sh,n);
+        assert!(Vec3::from_array(result).distance(expected)<1e-5);
+    }
+    f.0[0].1=Field::Int(0);
+    f.0.push(("m_AmbientProbe".into(),Field::Struct(Fields((0..27).map(|i|
+        (format!("sh[{i:2}]"),Field::Float(i as f64))).collect()))));
+    let terms=volumes::irradiance(&f,true).unwrap();
+    assert_eq!(terms[2][1],-11.*std::f32::consts::PI);
+    assert_eq!(terms[4][0],4.*std::f32::consts::PI);
+}
+
+#[test]
+#[ignore = "requires CRYSIRROR_UNITY_TEST_PLAYER and a working graphics device"]
+fn desktop_secondary_uv_selects_the_lightmap_texel() -> Result<()> {
+    let mut data = mesh::from_mesh6(&crate::unity6::mesh(&serialized_triangle(), &|_| None)?);
+    data.uv[0] = vec![Vec4::new(0.25, 0.5, 0., 0.); 3];
+    data.uv[1] = vec![Vec4::new(0.75, 0.5, 0., 0.); 3];
+    let mut g = geometry();
+    g.materials[0].as_mut().unwrap().shader = "Standard".into();
+    g.atlas = Some(atlas::Receiver { color: 22, direction: None, st: [1., 1., 0., 0.] });
+    let glb = model::build(
+        "receiver", &data, &g, None,
+        |id| {
+            let rgba = match id {
+                21 => vec![255; 8],
+                22 => vec![192, 0, 0, 255, 0, 192, 0, 255],
+                _ => unreachable!(),
+            };
+            Ok(Some(Pixels { width: 2, height: 1, revision: 1, rgba: rgba.into() }))
+        },
+        &mut model::ModelImages::embedded(&mut Default::default()),
+    )?.context("missing receiver")?;
+    let frame = gpu_frame(&glb, split_transform(Mat4::from_translation(Vec3::Z * 4.)).unwrap().0, None)?;
+    let [r, green, b, _] = pixel(&frame, 64, 64);
+    eprintln!("secondary UV center {r} {green} {b}");
+    assert!(green > 140 && r < 60 && b < 60);
+    assert_eq!(pixel(&frame, 2, 2), [0, 0, 255, 255]);
+    Ok(())
+}
+
+#[test]
+fn animated_world_batch_preserves_order_and_uniform_bit_patterns() -> Result<()> {
+    use crysirror_scene::program::{Compare, Cull, ProgramSpec, ProgramState, UniformData};
+    let spec = ProgramSpec {
+        package: "test.glb".into(),
+        uniforms: vec![UniformData {
+            group: 0, binding: 1,
+            words: (0..512u32).map(|i| i.wrapping_mul(0x9e3779b9)).collect(),
+        }],
+        textures: vec![], samplers: vec![], skin: None, queue: 2000,
+        state: ProgramState {
+            blend: None, write_mask: 15, depth_compare: Compare::Less, depth_write: true,
+            cull: Cull::Back, depth_bias: 0, depth_bias_slope: 0.,
+        },
+    };
+    let frame = |direct| -> Result<Vec<u8>> {
+        let mut b = WorldBatch::default();
+        let mut old = Vec::new();
+        for id in 1..=150 {
+            if id == 75 {
+                let op = json!({"op":"despawn","id":200});
+                if direct { b.push(op); } else { old.push(op); }
+            }
+            if direct { b.update(id, &spec); }
+            else { old.push(json!({"op":"set_program","id":id,"program":spec})); }
+        }
+        Ok(if direct { serde_json::to_vec(&b)? } else { serde_json::to_vec(&json!({"world":old}))? })
+    };
+    let baseline = frame(false)?;
+    let direct = frame(true)?;
+    assert_eq!(serde_json::from_slice::<Value>(&baseline)?, serde_json::from_slice::<Value>(&direct)?);
+    let _: crysirror_scene::ServiceBatch = serde_json::from_slice(&direct)?;
+    for fast in [false, true] {
+        let mut times = Vec::new();
+        for _ in 0..15 {
+            let start = std::time::Instant::now();
+            std::hint::black_box(frame(fast)?);
+            times.push(start.elapsed());
+        }
+        times.sort();
+        eprintln!("150 draws x 512 words, direct={fast}, median {:?}", times[7]);
+    }
+    Ok(())
+}
+
+#[test]
+fn published_texture_identity_expires_with_last_model_lease() -> anyhow::Result<()> {
+    use std::cell::Cell;
+    let data = mesh::from_mesh6(&crate::unity6::mesh(&serialized_triangle(), &|_| None)?);
+    let geom = geometry();
+    let mut encoded = model::EncodedImages::new();
+    let mut uris = std::collections::HashMap::new();
+    let count = Cell::new(0);
+    let mut register = |_: &[u8]| {
+        count.set(count.get() + 1);
+        Ok(format!("texture-{}.png", count.get()))
+    };
+    let mut leases = Vec::new();
+    let mut run = |revision, retire| {
+        assert!(encoded.is_empty());
+        if retire {
+            leases.clear();
+        }
+        let lookup = |_| Ok(revision);
+        let mut images = model::ModelImages {
+            encoded: &mut encoded,
+            revision: Some(&lookup),
+            publish: Some(model::Publication { uris: &mut uris, leases: &mut leases, register: &mut register }),
+        };
+        model::build("surface", &data, &geom, None, |_| {
+            Ok(Some(Pixels { width: 1, height: 1, revision, rgba: vec![255; 4].into() }))
+        }, &mut images)
+    };
+    let first = run(1, true)?.unwrap();
+    let n = count.get();
+    assert!(n > 0);
+    assert_eq!(first, run(1, false)?.unwrap());
+    assert_eq!(count.get(), n);
+    assert_ne!(first, run(2, false)?.unwrap());
+    assert_eq!(count.get(), n * 2);
+    run(2, true)?;
+    assert_eq!(count.get(), n * 3);
+    Ok(())
+}
+
+#[test]
+fn directional_masks_separate_forward_receivers_and_shadow_map() {
+    let sun = DirectionalLight {
+        id: 1, forward: Vec3::X, intensity: 1.1, color: Vec3::ONE, shadow: Some(0.8),
+    };
+    let spot = DirectionalLight { id: 2, forward: Vec3::Y, intensity: 9., ..sun };
+    for reverse in [false, true] {
+        let mut lights = Directionals::default();
+        let mask = (1 << 31) | (1 << 8);
+        if reverse {
+            lights.insert(u32::MAX, sun);
+        }
+        lights.insert(mask, spot);
+        if !reverse {
+            assert!(lights.for_layer(11).is_none());
+            lights.insert(u32::MAX, sun);
+        }
+        lights.insert(0, DirectionalLight { intensity: 20., ..spot });
+        assert_eq!(lights.scene.unwrap().id, 1);
+        assert_eq!(lights.for_layer(11).unwrap().intensity, 1.1);
+        assert_eq!(lights.for_layer(11).unwrap().shadow, Some(0.8));
+        assert_eq!(lights.for_layer(8).unwrap().forward, Vec3::Y);
+        assert_eq!(lights.for_layer(31).unwrap().shadow, None);
+        assert!(lights.for_layer(-1).is_none());
+        assert!(lights.for_layer(32).is_none());
+    }
+}
+
+#[test]
+fn directional_masks_select_shared_shadow_from_camera_receivers() {
+    let mut lights = Directionals::default();
+    let sun = DirectionalLight {
+        id: 5, forward: Vec3::X, color: Vec3::ONE, intensity: 1., shadow: Some(0.5),
+    };
+    lights.insert((1 << 6) | (1 << 7), sun);
+    lights.insert(1 << 8, DirectionalLight { id: 6, intensity: 8., ..sun });
+    let renderers = [(10, 6), (11, 7), (12, 8)];
+    lights.choose_shared(u32::MAX, &renderers);
+    assert_eq!(lights.scene.unwrap().id, 5);
+    assert_eq!(lights.for_layer(8).unwrap().shadow, None);
+    lights.choose_shared(1 << 8, &renderers);
+    assert_eq!(lights.scene.unwrap().id, 6);
+    lights.choose_shared(1 << 9, &renderers);
+    assert!(lights.scene.is_none());
 }

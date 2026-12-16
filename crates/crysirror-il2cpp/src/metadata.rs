@@ -57,6 +57,10 @@ pub struct Metadata<'a> {
     #[cfg(feature = "runtime")]
     fields: &'a [[u8; 12]],
     #[cfg(feature = "runtime")]
+    field_defaults: &'a [[u8; 12]],
+    #[cfg(feature = "runtime")]
+    field_default_bytes: &'a [u8],
+    #[cfg(feature = "runtime")]
     interfaces: &'a [[u8; 4]],
     #[cfg(feature = "runtime")]
     vtable_entries: &'a [[u8; 4]],
@@ -149,6 +153,10 @@ impl<'a> Metadata<'a> {
             #[cfg(feature = "runtime")]
             fields: rows(tables[11])?,
             #[cfg(feature = "runtime")]
+            field_defaults: rows(tables[7])?,
+            #[cfg(feature = "runtime")]
+            field_default_bytes: tables[8],
+            #[cfg(feature = "runtime")]
             interfaces: rows(tables[16])?,
             #[cfg(feature = "runtime")]
             vtable_entries: rows(tables[17])?,
@@ -164,6 +172,21 @@ impl<'a> Metadata<'a> {
             images: rows(tables[20])?,
             assemblies: rows(tables[21])?,
         })
+    }
+
+    #[cfg(feature = "runtime")]
+    pub(crate) fn field_default(&self, index: usize) -> Result<Option<(u32, &'a [u8])>> {
+        ensure!(index < self.fields.len(), "invalid metadata FieldDef index");
+        let index = u32::try_from(index)?;
+        let Ok(at) = self.field_defaults.binary_search_by_key(&index, |row| u32_at(row, 0)) else {
+            return Ok(None);
+        };
+        let row = &self.field_defaults[at];
+        let offset = u32_at(row, 8);
+        if offset == u32::MAX { return Ok(None); }
+        let tail = self.field_default_bytes.get(offset as usize..)
+            .context("metadata default value outside data blob")?;
+        Ok(Some((u32_at(row, 4), tail)))
     }
 
     pub fn version(&self) -> u32 {
@@ -213,6 +236,19 @@ impl<'a> Metadata<'a> {
             .get(owner as usize)
             .context("IL2CPP class definition index")?;
         Ok(u32_at(ty, 8))
+    }
+
+    /// Resolve the equivalent native RuntimeType.Name candidates without
+    /// performing the unrelated global field-range audit for every row.
+    #[cfg(feature = "runtime")]
+    pub(crate) fn by_value_indices_for_simple_name(&self, name: &str) -> Result<Vec<u32>> {
+        let mut matches = Vec::new();
+        for row in self.types.iter() {
+            if self.string(u32_at(row, 0))? == name {
+                matches.push(u32_at(row, 8));
+            }
+        }
+        Ok(matches)
     }
 
     #[cfg(feature = "runtime")]
@@ -301,7 +337,7 @@ impl<'a> Metadata<'a> {
 
     #[cfg(feature = "runtime")]
     pub(crate) fn virtual_method(&self, owner: u32, slot: usize) -> Result<u32> {
-        ensure!(self.version == 27, "unsupported virtual slot metadata version");
+        ensure!(matches!(self.version,27|29), "unsupported virtual slot metadata version");
         let ty = self.types.get(owner as usize).context("invalid virtual slot owner")?;
         let entries = row_range(u32_at(ty, 56), u16_at(ty,74).into(), self.vtable_entries.len())?;
         let entry = self.vtable_entries[entries].get(slot).context("virtual slot outside class vtable")?;
@@ -463,7 +499,7 @@ impl<'a> Metadata<'a> {
         })
     }
 
-    fn image_types(&self, assembly: &str) -> Result<Range<usize>> {
+    fn find_image_types(&self, assembly: &str) -> Result<Option<Range<usize>>> {
         let mut range = None;
         for (index, image) in self.images.iter().enumerate() {
             let def = self
@@ -485,7 +521,17 @@ impl<'a> Metadata<'a> {
                 )?);
             }
         }
-        range.with_context(|| format!("missing IL2CPP image {assembly}"))
+        Ok(range)
+    }
+
+    fn image_types(&self, assembly: &str) -> Result<Range<usize>> {
+        self.find_image_types(assembly)?
+            .with_context(|| format!("missing IL2CPP image {assembly}"))
+    }
+
+    #[cfg(feature = "runtime")]
+    pub(crate) fn has_image(&self, assembly: &str) -> Result<bool> {
+        Ok(self.find_image_types(assembly)?.is_some())
     }
 
     fn top_level_type(&self, image: &str, namespace: &str, class: &str) -> Result<usize> {
@@ -503,6 +549,29 @@ impl<'a> Metadata<'a> {
             }
         }
         found.with_context(|| format!("missing IL2CPP type {image}!{namespace}.{class}"))
+    }
+
+    /// Resolve a v29 direct nested definition within the same image. The
+    /// declaringTypeIndex is an Il2CppType index, not a TypeDef row.
+    #[cfg(feature = "runtime")]
+    pub(crate) fn named_nested_type_v29(
+        &self,
+        image: &str,
+        declaring_type_index: u32,
+        name: &str,
+    ) -> Result<(u32, u32)> {
+        ensure!(self.version == 29, "unsupported nested type metadata");
+        let mut found = None;
+        for idx in self.image_types(image)? {
+            let ty = &self.types[idx];
+            if u32_at(ty, 12) == declaring_type_index
+                && self.string(u32_at(ty, 0))? == name
+            {
+                ensure!(found.replace((idx as u32, u32_at(ty, 8))).is_none(),
+                    "ambiguous nested v29 type {name}");
+            }
+        }
+        found.with_context(|| format!("missing nested v29 type {image}!{name}"))
     }
 
     /// The GlobalMetadata TypeDef row and the native Il2CppType index for its

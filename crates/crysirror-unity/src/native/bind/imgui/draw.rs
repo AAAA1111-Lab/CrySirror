@@ -330,6 +330,104 @@ fn draw_texture(e: &Engine, vm: &mut Runtime, args: &Value) -> R<()> {
     Ok(())
 }
 
+// ---- 2019 UIElements ImmediateStylePainter ----
+
+/// Whether immediate painting records now (an OnGUI Repaint pass).
+fn painting(e: &Engine, what: &str) -> R<bool> {
+    let (in_gui, repaint) = {
+        let g = gui(e)?;
+        (g.in_gui, g.repaint)
+    };
+    if !in_gui {
+        warn_outside(e, what);
+    }
+    Ok(in_gui && repaint)
+}
+
+/// A solid rect, or its frame when border widths are given (left, top,
+/// right, bottom). Corner radii are not rounded.
+fn paint_rect(e: &Engine, r: [f32; 4], color: Vec4, border: Vec4) {
+    let h = screen_height(e);
+    let Ok(mut g) = gui(e) else { return };
+    let rects = if border == Vec4::ZERO {
+        vec![r]
+    } else {
+        vec![
+            [r[0], r[1], border.x, r[3]],
+            [r[0] + r[2] - border.z, r[1], border.z, r[3]],
+            [r[0], r[1], r[2], border.y],
+            [r[0], r[1] + r[3] - border.w, r[2], border.w],
+        ]
+    };
+    let polys = rects.into_iter().filter(|q| q[2] > 0. && q[3] > 0.).map(|q| quad(&g, h, q, [0., 0., 1., 1.], color)).collect();
+    record(&mut g, h, None, polys);
+}
+
+fn install_painter_2019(vm: &mut Runtime, e: &Shared) {
+    const P: &str = "UnityEngine.UIElements.ImmediateStylePainter";
+    on(vm, e, P, &["DrawRect_Injected"], 4, true, |e, vm, a| {
+        if !painting(e, "ImmediateStylePainter.DrawRect")? {
+            return Ok(None);
+        }
+        let r = e.layouts.rect(vm, &a[0])?;
+        let color = Vec4::from_array(e.layouts.color(vm, &a[1])?);
+        let border = e.layouts.vec4(vm, &a[2])?;
+        paint_rect(e, r, color, border);
+        Ok(None)
+    });
+    on(vm, e, P, &["DrawTexture_Injected"], 11, true, |e, vm, a| {
+        if !painting(e, "ImmediateStylePainter.DrawTexture")? {
+            return Ok(None);
+        }
+        let screen = e.layouts.rect(vm, &a[0])?;
+        let texture = e.world()?.try_id(&a[1]);
+        let source = e.layouts.rect(vm, &a[2])?;
+        let color = Vec4::from_array(e.layouts.color(vm, &a[3])?);
+        let border = [a[6].as_i32()?, a[8].as_i32()?, a[7].as_i32()?, a[9].as_i32()?];
+        let size = match texture { Some(t) => texture_size(e, t)?, None => (0, 0) };
+        let h = screen_height(e);
+        let mut g = gui(e)?;
+        let polys = nine_slice(&g, h, screen, source, border, size, color);
+        record(&mut g, h, texture, polys);
+        Ok(None)
+    });
+    on(vm, e, P, &["DrawText_Injected"], 11, true, |e, vm, a| {
+        if !painting(e, "ImmediateStylePainter.DrawText")? {
+            return Ok(None);
+        }
+        let area = e.layouts.rect(vm, &a[0])?;
+        let label = if a[1].is_null() { String::new() } else { crate::native::text(vm, &a[1])? };
+        let mut font = a[2].clone();
+        if e.world()?.try_id(&font).is_none() {
+            font = text::builtin_font(e, vm)?;
+        }
+        let color = Vec4::from_array(e.layouts.color(vm, &a[5])?);
+        let wrap = bool_arg(&a[7])?;
+        let extents = Vec2::new(if wrap { crate::native::math::f32_arg(&a[8])? } else { area[2] }, area[3]).max(Vec2::ZERO);
+        let Some((atlas, quads)) = text::gui_text(e, vm, &font, &label, a[3].as_i32()?, a[4].as_i32()? as u8, bool_arg(&a[9])?, wrap, a[6].as_i32()?, extents)? else {
+            return Ok(None);
+        };
+        let h = screen_height(e);
+        let mut g = gui(e)?;
+        let mut polys: Vec<Vec<Corner>> = quads
+            .into_iter()
+            .map(|q| q.iter().map(|&(pos, uv, run)| {
+                let tint = if run == [255; 4] { color } else { Vec4::new(run[0] as f32, run[1] as f32, run[2] as f32, run[3] as f32 * color.w) / 255.0 };
+                Corner { p: to_screen(&g, h, Vec2::new(area[0] + pos.x, area[1] - pos.y)), uv, color: tint }
+            }).collect())
+            .collect();
+        // TextClipping.Clip is 1.
+        if a[10].as_i32()? == 1 {
+            let lo = to_screen(&g, h, Vec2::new(area[0], area[1]));
+            let hi = to_screen(&g, h, Vec2::new(area[0] + area[2], area[1] + area[3]));
+            let c = [lo.x.min(hi.x), lo.y.min(hi.y), lo.x.max(hi.x), lo.y.max(hi.y)];
+            polys = polys.into_iter().map(|p| clip_polygon(p, c)).collect();
+        }
+        record(&mut g, h, Some(atlas), polys);
+        Ok(None)
+    });
+}
+
 // ---- GUIStyle ----
 
 fn property(e: &Engine, owner: isize, name: &str) -> R<Value> {
@@ -589,6 +687,9 @@ pub(super) fn default_skin(e: &Engine, vm: &mut Runtime) -> R<Value> {
 
 mod painter;
 pub(super) fn install(vm: &mut Runtime, e: &Shared) {
+    if e.unity_version == "2019.4.9f1" {
+        install_painter_2019(vm, e);
+    }
     painter::install(vm,e);
     on(vm, e, "UnityEngine.Graphics", &["Internal_DrawTexture"], 1, true, |e, vm, a| {
         draw_texture(e, vm, &a[0])?;

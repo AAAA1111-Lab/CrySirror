@@ -1,5 +1,20 @@
 # API change log
 
+## `baaddcafd570b9d0` (2026-12-16) — Velocity billboard stretch
+
+`VfxBillboardProgram.velocity_stretch` accepts an optional pair of finite
+numbers. For velocity-facing cards the renderer multiplies particle height
+by the first value and adds world speed times the second value. The final
+height has a lower bound of zero. Omitted values preserve the previous
+height. Add `velocity_stretch: None` to Rust struct literals. The previous
+fingerprint was `ed72013fd891f828`.
+
+## `ed72013fd891f828` (2026-12-14) — Rule masks and animated billboards
+
+Combines the optional LayerMask alpha operation from `a1e992376e7f34ef`
+with the emitter and billboard changes in `bf4dde054085641e`. The migration
+instructions for those entries apply together.
+
 ## `a1e992376e7f34ef` (2026-12-12) — Per-texel source alpha for rule masks
 
 `LayerMask.alpha_operation` accepts `"limit"` or `"subtract"` on a
@@ -9,6 +24,49 @@ from source alpha with saturation at zero. Both operations precede texture
 filtering. Omit the field to keep the existing mask behavior. Rust struct
 literals can add `alpha_operation: None`. The previous fingerprint was
 `081a2246f184bfeb`.
+
+## `bf4dde054085641e` (2026-12-14) — CPU emitter movement and animated billboards
+
+Previous fingerprint `d6013f2f1ab23bde`. The optional `VfxEmitterSpec.motion`
+provides distance-based emission and initial or current velocity inheritance.
+The new `SpriteCoverage::Animated` variant accepts a lifetime grid, a
+program on an entity in the same client, or both. These controls require
+CPU simulation. Existing JSON can omit `motion` and retain its previous
+sprite coverage. **Breaking** for Rust literals listing all fields of
+`EmitterSpec` and exhaustive matches on `SpriteCoverage`. Add `motion: None`
+and handle `Animated` when migrating.
+
+## `d6013f2f1ab23bde` (2026-12-13) — World SMAA 1x
+
+Previous fingerprint `4b475e8bf656682e`. The optional `Environment.smaa`
+field selects low (0), medium (1) or high (2) after tone mapping and before
+UI composition. Set `temporal_aa` to false when specifying it. Combining
+the modes or specifying a larger preset fails validation. Existing JSON
+can omit the field. **Breaking** for exhaustive Rust struct literals,
+which need `smaa: None` or the environment default.
+
+## `4b475e8bf656682e` (2026-12-13) — Thin-lens focus
+
+Previous fingerprint `7a3b196de7c952f0`. `Environment.thin_lens` accepts
+[focus distance, radius at infinity in pixels, maximum radius in pixels].
+The native-resolution filter limits the radius to 5% of viewport height.
+Leave this field unset for the existing `depth_of_field` curve. Supplying
+both fails validation. **Breaking** for exhaustive Rust struct literals,
+which need `thin_lens: None` or the environment default.
+
+## `7a3b196de7c952f0` (2026-12-13) — Camera lighting and display grading
+
+Previous fingerprint `081a2246f184bfeb`. `Environment` adds optional
+`glow`, `color_lut`, `vignette` and `diffuse_sh` fields. Omitted values
+preserve existing scene files. Glow replaces the bloom mix when specified.
+A color lookup uses a client-scoped N² × N image of horizontal blue slices
+and a contribution in [0, 1].
+
+**Breaking** for exhaustive Rust callers. Set the new fields to `None` or
+use the environment default. Handle `FogModel::LinearViewDepth` and
+`FogModel::ExponentialViewDepth` and the `ShaderEffect::IrradianceAtlas`
+variant, which samples a second UV set with an optional direction map.
+See [camera validation](../validation/unity-camera-render-2026-12-13.md).
 
 ## `081a2246f184bfeb` (2026-12-13) — Authored scene lighting and particle stages
 
@@ -1523,7 +1581,7 @@ fingerprint appears here. Mark breaking changes with **Breaking**.
 - `Layers.beginCrossfadeEffect(id, source, durationMs, effect)` and
   `begin_crossfade_effect` expose engine-owned isolated Blur/Dim transitions;
   `SubtreeTransitionEffect` and `RuleWipe` describe their data. Rendering and
-  validation evidence is recorded separately in STATUS.md.
+  validation evidence is recorded separately in [archived validation log](https://github.com/xmoezzz/CrySirror/blob/f838310b3951eebe49a072a7fe4813c2a8dcacec/STATUS.md).
 - `LayerSpec.sampling` uses `ImageSampling`/`TextureAddressMode` for independent
   clamp, repeat or mirrored addressing. Omitted sampling preserves clamp.
 - `GlyphBlur.kernel` defaults to weighted blur; disk outline and square face

@@ -94,27 +94,83 @@ pub(crate) fn present(e: &Engine, vm: &mut Runtime, services: &mut dyn crysirror
     }
     Ok(())
 }
-pub(super) fn install(vm:&mut Runtime, e:&crate::native::Shared){
-    super::on(vm,e,"UnityEngine.ScreenCapture",&["CaptureScreenshotAsTexture"],2,true,|e,vm,a|{
-        use crysirror_dotnet::clr::Value;
-        let k=u32::try_from(a[0].as_i32()?).ok().filter(|&n|n>0).ok_or_else(||error("superSize must be positive"))?;
-        let eye=a[1].as_i32()?;
-        if !(1..=3).contains(&eye){return Err(error("unknown stereo capture mode"))}
-        let Some((size,bytes))=e.captures.lock().map_err(|_|error("capture lock"))?.frame() else{
-            e.warn("CaptureScreenshotAsTexture waiting for first completed present");
-            return Ok(Some(Value::Null))
-        };
+fn capture_texture(
+    e: &Engine,
+    vm: &mut Runtime,
+    scale: u32,
+) -> R<Option<crysirror_dotnet::clr::Value>> {
+    use crysirror_dotnet::clr::Value;
+    let Some((size, bytes)) = e.captures.lock().map_err(|_| error("capture lock"))?.frame()
+    else {
+        e.warn("CaptureScreenshotAsTexture waiting for first completed present");
+        return Ok(Some(Value::Null));
+    };
+    let (size, rgba) = scale_up(size, &bytes, scale)?;
+    let wrapper = Value::Object(vm.new_object(&e.managed_type(vm, "UnityEngine.Texture2D")?)?);
+    let id = super::material::create_texture(e, vm, &wrapper, size[0] as i32, size[1] as i32, 4)?;
+    let mut gfx = e.gfx()?;
+    let revision = gfx.revision();
+    gfx.textures.insert(id, crate::native::gfx::Pixels {
+        width: size[0], height: size[1], rgba: rgba.into(), revision,
+    });
+    gfx.texture_updated(id);
+    Ok(Some(wrapper))
+}
+
+pub(super) fn install(vm: &mut Runtime, e: &crate::native::Shared) {
+    const TY: &str = "UnityEngine.ScreenCapture";
+    const NAME: &str = "CaptureScreenshotAsTexture";
+    if e.unity_version == "2017.4.24f1" {
+        // EC 2017.4.24f1 registers the one-argument native callback at
+        // RVA 0xb4cb80. The capture at 0x9af280 scales only when superSize > 1.
+        super::on(vm, e, TY, &[NAME], 1, true, |e, vm, a| {
+            capture_texture(e, vm, a[0].as_i32()?.max(1) as u32)
+        });
+    }
+    super::on(vm, e, TY, &[NAME], 2, true, |e, vm, a| {
+        let scale = u32::try_from(a[0].as_i32()?).ok().filter(|&n| n > 0)
+            .ok_or_else(|| error("superSize must be positive"))?;
+        let eye = a[1].as_i32()?;
+        if !(1..=3).contains(&eye) {
+            return Err(error("unknown stereo capture mode"));
+        }
         // Non-stereo player: the left and right views share a backbuffer.
-        let (size,rgba)=scale_up(size,&bytes,k)?;
-        let wrapper=Value::Object(vm.new_object(&e.managed_type(vm,"UnityEngine.Texture2D")?)?);
-        let id=super::material::create_texture(e,vm,&wrapper,size[0] as i32,size[1] as i32,4)?;
-        let mut gfx=e.gfx()?;
-        let revision=gfx.revision();
-        gfx.textures.insert(id,crate::native::gfx::Pixels{width:size[0],height:size[1],rgba:Arc::new(rgba),revision});
-        gfx.texture_updated(id);
-        Ok(Some(wrapper))
+        capture_texture(e, vm, scale)
     });
 }
+
+#[test]
+#[ignore = "requires the original EC 2017.4.24f1 modules in UNITY_MODULES_2017"]
+fn installed_ec_capture_screenshot_as_texture() -> anyhow::Result<()> {
+    use crysirror_dotnet::clr::Value;
+    let Ok(dir) = std::env::var("UNITY_MODULES_2017") else {
+        anyhow::bail!("set UNITY_MODULES_2017 to the original EC Managed folder");
+    };
+    let dir = std::path::Path::new(&dir);
+    let mut vm = Runtime::with_game_config(Default::default());
+    vm.load_assembly(&std::fs::read(dir.join("mscorlib.dll"))?)?;
+    vm.load_assembly(&std::fs::read(dir.join("UnityEngine.CoreModule.dll"))?)?;
+    let screen = vm.load_assembly(&std::fs::read(dir.join("UnityEngine.ScreenCaptureModule.dll"))?)?;
+    let e = crate::native::session::empty_engine("2017.4.24f1", [2, 1]);
+    install(&mut vm, &e);
+    let h = vm.find_method(screen, "UnityEngine.ScreenCapture", "CaptureScreenshotAsTexture", 1)?;
+    assert!(matches!(vm.invoke(h.clone(), &[Value::I32(1)])?, Some(Value::Null)));
+    assert!(e.captures.lock().unwrap().requested);
+    let px = [255, 32, 48, 255, 21, 245, 122, 84];
+    e.captures.lock().unwrap().latest = Some(([2, 1], Arc::from(px)));
+    for scale in [0, 1, 2] {
+        let texture = vm.invoke(h.clone(), &[Value::I32(scale)])?.expect("capture Texture2D");
+        let k = scale.max(1) as u32;
+        let id = e.world()?.id(&texture)?;
+        let gfx = e.gfx()?;
+        let pixels = gfx.textures.get(&id).expect("texture is readable");
+        assert_eq!([pixels.width, pixels.height], [2 * k, k]);
+        let row = if k == 1 { px.to_vec() } else { [px[..4].repeat(2), px[4..].repeat(2)].concat() };
+        assert_eq!(pixels.rgba.as_ref(), row.repeat(k as usize));
+    }
+    Ok(())
+}
+
 #[test]
 fn scaled_backbuffer() -> anyhow::Result<()>{
     let (_,p)=scale_up([2,1],&[1,2,3,4,5,6,7,8],2)?;

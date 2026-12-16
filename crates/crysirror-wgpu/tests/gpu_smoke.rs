@@ -1563,19 +1563,38 @@ fn depth_of_field_matches_sharp_and_authored_far_point() {
     let mut rt=Runtime::load(&input,&path.join("state")).unwrap();
     let mut renderer=Renderer::new(gpu,wgpu::TextureFormat::Rgba8UnormSrgb);
     let kernel=std::array::from_fn::<_,9,_>(|i|(9-i) as f32/9.);
-    for depth in [7.0,15.0,25.0] {
+    for (depth, thin) in [(7.0,false),(15.0,false),(25.0,false),
+        (7.0,true),(8.0,true),(14.0,true),(25.0,true),(70.0,true),(1.0,true)] {
+        let optics=if thin {
+            json!({"thin_lens":[7.,2.86806,10.]})
+        } else {
+            json!({"depth_of_field":{"distances":[2,4.09781,10,21],"strengths":[1,0.55],"kernel":kernel}})
+        };
         let cam_z=depth-25.0;
-        let b:crysirror_scene::ServiceBatch=serde_json::from_value(json!({"world":[
+        let mut batch=json!({"world":[
             {"op":"set_camera","camera":{"eye":[0,0,cam_z],"target":[0,0,cam_z-1.0],"up":[0,1,0],"near":0.1,"far":100,"fov_y_degrees":60,"orthographic":[-32,32,32,-32]}},
             {"op":"set_environment","environment":{"sun":null,"ambient":[0,0,0],"intensity":0,"show_sky":false,"bloom":0,
                 "ambient_occlusion":0,"raster_quality":{"samples":1},"temporal_aa":false,"tonemap":"none",
-                "depth_of_field":{"distances":[2,4.09781,10,21],"strengths":[1,0.55],"kernel":kernel}}}
-        ]})).unwrap();
+            }}
+        ]});
+        batch["world"][1]["environment"].as_object_mut().unwrap().extend(optics.as_object().unwrap().clone());
+        let b:crysirror_scene::ServiceBatch=serde_json::from_value(batch).unwrap();
         rt.host.engine.submit(rt.client_id("game").unwrap(),&b).unwrap();rt.tick(0,InputFrame::default()).unwrap();
         renderer.set_pbr_scene(Some(rt.render_pbr().unwrap().unwrap())).unwrap();
         let image=renderer.capture(&rt.host.scene,&mut rt.assets,rt.project.canvas,rt.project.background).unwrap();
         let linear=|x:u32,y:u32|{let v=image.get_pixel(x,y)[0]as f32/255.;if v<=0.04045 {v/12.92}else{((v+0.055)/1.055).powf(2.4)}};
         let mid=linear(32,32);let spread=(0..64).filter(|&x|linear(x,32)>0.0005).count();
+        if thin {
+            // At depth 70 the 2.58 px radius includes fractional coverage
+            // at +/-3. At depth 25 the 2.06 px disk blends below 8-bit precision.
+            let n=if depth==1. || depth==70. {7} else {1};
+            eprintln!("thin lens depth={depth} center={mid} footprint={spread}");
+            assert_eq!(spread,n);
+            if depth==1. {assert!(mid<0.5);}
+            else if depth==70. {assert!((0.78..0.85).contains(&mid));}
+            else {assert!(mid>0.99);}
+            continue;
+        }
         let (expected,n)=if depth<10. {(1.,1)}else if depth<20. {(0.18368,5)}else{(0.04066,9)};
         assert!((mid-expected).abs()<0.006 && spread==n,"depth={depth} center={mid} footprint={spread}, expected {expected} / {n}");
         assert!((linear(32-1,32)-linear(32+1,32)).abs()<0.004);
@@ -2679,4 +2698,110 @@ fn planar_reflection_captures_opaque_actor_over_a_receiver() {
     let red=|p:[u8;4]|p[0]>128 && i32::from(p[0])>i32::from(p[1])+75 && i32::from(p[0])>i32::from(p[2])+75;
     let n=(51..85).flat_map(|y|(25..135).map(move|x|(x,y))).filter(|(x,y)|red(on.get_pixel(*x,*y).0)&&!red(off.get_pixel(*x,*y).0)).count();
     assert!(n>15,"planar receiver has only {n} newly reflected red pixels");
+}
+
+#[test]
+#[ignore = "requires a real wgpu adapter; execute explicitly"]
+fn camera_volume_glow_vignette_and_fog_reach_pixels() {
+    use serde_json::json;
+    let gpu = Arc::new(pollster::block_on(Gpu::request(&wgpu::Instance::default(), None)).unwrap());
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    std::fs::create_dir_all(dir.join("assets")).unwrap();
+    let project = json!({"schema":2,"name":"camera","content_revision":"1","canvas":[160,90],"assets":"assets",
+        "clients":[{"name":"game","adapter":"crysirror-script-v1","game":"camera","systems":{"entities":[
+            {"id":1,"name":"wall","geometry":{"kind":"cube"},"transform":{"translation":[0,0,-10],"scale":[60,35,0.05]},"color":[0,0,0,255]}]}}]});
+    std::fs::write(dir.join("project.json"), serde_json::to_vec(&project).unwrap()).unwrap();
+    let mut rt = Runtime::load(&dir.join("project.json"), &dir.join("state")).unwrap();
+    let mut renderer = Renderer::new(gpu, wgpu::TextureFormat::Rgba8UnormSrgb);
+    // 2^3 cube: red gets blue, green is inverted, blue is fixed black.
+    let lut = image::RgbaImage::from_fn(4,2,|x,y| image::Rgba([((x/2)*255) as u8,(y*255) as u8,0,255]));
+    lut.save(dir.join("assets/table.png")).unwrap();
+    let mut shot = |model: &str, glow: serde_json::Value, vignette: serde_json::Value, mix:f32| {
+        let table=if mix>0. {json!({"texture":"table.png","contribution":mix})} else {json!(null)};
+        let batch: crysirror_scene::ServiceBatch = serde_json::from_value(json!({"world":[
+            {"op":"set_camera","camera":{"eye":[0,0,0],"target":[0,0,-1],"up":[0,1,0],"fov_y_degrees":70,"near":0.1,"far":100}},
+            {"op":"set_environment","environment":{"sun":null,"ambient":[0,0,0],"intensity":0,"bloom":0,"ambient_occlusion":0,"temporal_aa":false,"tonemap":"none",
+             "glow":glow,"vignette":vignette,"color_lut":table,"fog":{"color":[1,1,1],"density":0.12,"height_falloff":0,
+             "start_distance":0,"end_distance":20,"max_opacity":1,"model":model}}}]})).unwrap();
+        rt.host.engine.submit(rt.client_id("game").unwrap(), &batch).unwrap();
+        rt.tick(0, InputFrame::default()).unwrap();
+        renderer.set_pbr_scene(Some(rt.render_pbr().unwrap().unwrap())).unwrap();
+        let img = renderer.capture(&rt.host.scene, &mut rt.assets, rt.project.canvas, rt.project.background).unwrap();
+        [img.get_pixel(80,45).0, img.get_pixel(8,45).0]
+    };
+    let linear = "linear_view_depth";
+    let base = shot(linear, json!(null), json!(null),0.);
+    let exp = shot("exponential_view_depth", json!(null), json!(null),0.);
+    let edge = shot(linear, json!(null), json!({"center":[0.5,0.5],"scale":2,"color":[0,0,0],"exponent":1,"power":1,"circular":false}),0.);
+    let glow = |t:f32| json!({"threshold":t,"knee":0.05,"clamp":4.,"gain":[1,0,0]});
+    let dark = shot(linear, glow(0.8), json!(null),0.);
+    let lit = shot(linear, glow(0.1), json!(null),0.);
+    let graded = shot(linear, json!(null), json!(null),1.);
+    let half = shot(linear, json!(null), json!(null),0.5);
+    let off = shot(linear, json!(null), json!(null),0.);
+    eprintln!("graded={graded:?} half={half:?}");
+    assert!(graded[0][0].abs_diff(187)<3 && graded[0][1].abs_diff(68)<3 && graded[0][2]<2);
+    assert!(half[0][1].abs_diff(128)<3 && half[0][2].abs_diff(94)<3);
+    eprintln!("linear={base:?} exp={exp:?} vignette={edge:?} high={dark:?} low={lit:?} reset={off:?}");
+    assert!(base[0][0].abs_diff(187) <= 3 && exp[0][0].abs_diff(218) <= 3);
+    assert!(base[0][0].abs_diff(base[1][0]) <= 1 && exp[0][0].abs_diff(exp[1][0]) <= 1);
+    assert!(edge[0][0].abs_diff(base[0][0]) <= 1 && edge[1][0] < 100);
+    assert_eq!(dark,base);
+    assert!(lit[0][0] > base[0][0]+10 && lit[0][1] == base[0][1]);
+    assert_eq!(off,base);
+}
+
+#[test]
+#[ignore = "requires a GPU; SMAA coverage and depth discontinuities"]
+fn smaa_preserves_interiors_and_focus_occlusion() {
+    use serde_json::json;
+    let gpu = Arc::new(pollster::block_on(Gpu::request(&wgpu::Instance::default(), None)).unwrap());
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path();
+    std::fs::create_dir(path.join("assets")).unwrap();
+    let input = path.join("project.json");
+    let project = json!({"schema":2,"name":"diagonal","content_revision":"1","canvas":[96,96],"assets":"assets",
+        "clients":[{"name":"game","adapter":"crysirror-script-v1","game":"edge","systems":{"entities":[
+            {"id":1,"name":"far background","geometry":{"kind":"cube"},"transform":{"translation":[0,0,-30],"scale":[140,140,0.01]},
+             "material":{"unlit":true,"base_color_factor":[0,0,0,1]}},
+            {"id":2,"name":"focused diagonal","geometry":{"kind":"cube"},"transform":{"translation":[0,0,-7],"rotation_degrees":[0,0,23],"scale":[140,28,0.01]},
+             "material":{"unlit":true,"base_color_factor":[1,1,1,1]}}
+        ]}}]});
+    std::fs::write(&input,serde_json::to_vec(&project).unwrap()).unwrap();
+    let mut rt = Runtime::load(&input,&path.join("state")).unwrap();
+    let mut renderer = Renderer::new(gpu,wgpu::TextureFormat::Rgba8UnormSrgb);
+    let mut capture = |quality:Option<u8>,lens:bool| {
+        let batch = json!({"world":[
+            {"op":"set_camera","camera":{"eye":[0,0,0],"target":[0,0,-1],"up":[0,1,0],"near":0.1,"far":100,"fov_y_degrees":60,"orthographic":[-48,48,48,-48]}},
+            {"op":"set_environment","environment":{"sun":null,"ambient":[0,0,0],"intensity":0,"show_sky":false,"bloom":0,
+                "ambient_occlusion":0,"raster_quality":{"samples":1},"temporal_aa":false,"tonemap":"none",
+                "smaa":quality,"thin_lens":lens.then_some([7.,4.,10.])
+            }}
+        ]});
+        let b:crysirror_scene::ServiceBatch=serde_json::from_value(batch).unwrap();
+        rt.host.engine.submit(rt.client_id("game").unwrap(),&b).unwrap();
+        rt.tick(0,InputFrame::default()).unwrap();
+        renderer.set_pbr_scene(Some(rt.render_pbr().unwrap().unwrap())).unwrap();
+        renderer.capture(&rt.host.scene,&mut rt.assets,rt.project.canvas,rt.project.background).unwrap()
+    };
+    let raw = capture(None,false);
+    assert!(raw.get_pixel(48,48)[0]>250 && raw.get_pixel(48,2)[0]<3);
+    for q in 0..=2 {
+        let aa = capture(Some(q), false);
+        let altered=aa.enumerate_pixels().filter(|(x,y,p)| {
+            let value=p[0];
+            if (4..92).contains(x) && (4..92).contains(y) && value.abs_diff(raw.get_pixel(*x,*y)[0])>3 {
+                assert!((1..255).contains(&value));
+                let adjacent=[(*x-1,*y),(*x+1,*y),(*x,*y-1),(*x,*y+1)];
+                assert!(adjacent.iter().any(|&(u,v)|raw.get_pixel(u,v)[0].abs_diff(raw.get_pixel(*x,*y)[0])>200));
+                true
+            } else {false}
+        }).count();
+        eprintln!("SMAA quality={q} changed boundary pixels={altered}");
+        assert!(altered>60);
+    }
+    let focused = capture(None,true);
+    assert_eq!(raw,focused,"blur leaked across a focused foreground silhouette");
+    assert_eq!(raw,capture(None,false));
 }

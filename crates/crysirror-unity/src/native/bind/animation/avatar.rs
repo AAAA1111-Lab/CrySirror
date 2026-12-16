@@ -7,7 +7,9 @@
 //! bone indices to the Internal_* calls; 2017.4 passes HumanBodyBones.
 use super::*;
 use crate::managed;
+use super::super::physics::member;
 use glam::{Quat, Vec3};
+mod zy2017;
 
 fn ints(v: Option<&managed::Value>) -> Vec<i64> {
     match v {
@@ -42,7 +44,137 @@ fn bone(id: i32, mono: bool) -> Option<usize> {
     }
 }
 
+/// A managed HumanDescription stored under its serialized names
+/// (`m_HumanDescription`): bones with their limits, skeleton poses, the
+/// twist/stretch parameters, root motion bone and flags.
+pub(super) fn description_fields(e: &Engine, vm: &mut Runtime, desc: &Value) -> R<managed::Fields> {
+    use managed::Value as F;
+    let mut out = managed::Fields::default();
+    let s = |vm: &Runtime, v: &Value| -> R<F> { Ok(F::String(if v.is_null() { String::new() } else { crate::native::text(vm, v)? })) };
+    let mut human = Vec::new();
+    let bones = member(vm, desc, "human")?;
+    if !bones.is_null() {
+        for b in vm.array_values(&bones)? {
+            let lim = member(vm, &b, "limit")?;
+            let v3 = |vm: &mut Runtime, n: &str| -> R<F> { let v = member(vm, &lim, n)?; Ok(F::Floats(e.layouts.vec3(vm, &v)?.to_array().into())) };
+            let limit = managed::Fields(vec![
+                ("m_Min".into(), v3(vm, "m_Min")?),
+                ("m_Max".into(), v3(vm, "m_Max")?),
+                ("m_Value".into(), v3(vm, "m_Center")?),
+                ("m_Length".into(), F::Float(f64::from(crate::native::math::f32_arg(&member(vm, &lim, "m_AxisLength")?)?))),
+                ("m_Modified".into(), F::Bool(member(vm, &lim, "m_UseDefaultValues")?.as_i32()? == 0)),
+            ]);
+            human.push(F::Struct(managed::Fields(vec![
+                ("m_BoneName".into(), s(vm, &member(vm, &b, "m_BoneName")?)?),
+                ("m_HumanName".into(), s(vm, &member(vm, &b, "m_HumanName")?)?),
+                ("m_Limit".into(), F::Struct(limit)),
+            ])));
+        }
+    }
+    let mut skeleton = Vec::new();
+    let bones = member(vm, desc, "skeleton")?;
+    if !bones.is_null() {
+        for b in vm.array_values(&bones)? {
+            let v = |vm: &mut Runtime, n: &str, k: usize| -> R<F> { let x = member(vm, &b, n)?; Ok(F::Floats(e.layouts.read(vm, if k == 4 { "UnityEngine.Quaternion" } else { "UnityEngine.Vector3" }, &x)?)) };
+            skeleton.push(F::Struct(managed::Fields(vec![
+                ("m_Name".into(), s(vm, &member(vm, &b, "name")?)?),
+                ("m_ParentName".into(), s(vm, &member(vm, &b, "parentName")?)?),
+                ("m_Position".into(), v(vm, "position", 3)?),
+                ("m_Rotation".into(), v(vm, "rotation", 4)?),
+                ("m_Scale".into(), v(vm, "scale", 3)?),
+            ])));
+        }
+    }
+    props::set_field(&mut out, "m_Human", F::Array(human));
+    props::set_field(&mut out, "m_Skeleton", F::Array(skeleton));
+    for name in DESCRIPTION_FLOATS {
+        let v = crate::native::math::f32_arg(&member(vm, desc, name)?)?;
+        props::set_field(&mut out, name, F::Float(f64::from(v)));
+    }
+    props::set_field(&mut out, "m_RootMotionBoneName", s(vm, &member(vm, desc, "m_RootMotionBoneName")?)?);
+    for name in DESCRIPTION_FLAGS {
+        props::set_field(&mut out, name, F::Bool(member(vm, desc, name)?.as_i32()? != 0));
+    }
+    Ok(out)
+}
+
+const DESCRIPTION_FLOATS: [&str; 8] =
+    ["m_ArmTwist", "m_ForeArmTwist", "m_UpperLegTwist", "m_LegTwist", "m_ArmStretch", "m_LegStretch", "m_FeetSpacing", "m_GlobalScale"];
+const DESCRIPTION_FLAGS: [&str; 3] = ["m_HasTranslationDoF", "m_HasExtraRoot", "m_SkeletonHasParents"];
+
+/// `Avatar.humanDescription` (2019.4 35ADB0): copies the description held
+/// at Avatar +144. An avatar without one has the constructor's (CF8690)
+/// values: twists 0.5, stretches 0.05, global scale 1, skeleton parents.
+fn human_description(e: &Engine, vm: &mut Runtime, f: &managed::Fields) -> R<Value> {
+    use managed::Value as F;
+    let get = |name: &str| props::field(f, &format!("m_HumanDescription.{name}"));
+    let string = |vm: &mut Runtime, v: Option<&F>| -> R<Value> {
+        let s = match v { Some(F::String(s)) => s.as_str(), _ => "" };
+        Ok(e.string(vm, s)?.unwrap_or(Value::Null))
+    };
+    let v3 = |vm: &mut Runtime, v: Option<&F>, d: [f32; 3]| e.layouts.make(vm, "UnityEngine.Vector3", &props::floats(v, 3).unwrap_or(d.to_vec()));
+    let mut human = Vec::new();
+    if let Some(F::Array(items)) = get("m_Human") {
+        for item in items {
+            let F::Struct(b) = item else { continue };
+            let lim = match props::field(b, "m_Limit") { Some(F::Struct(l)) => l.clone(), _ => managed::Fields::default() };
+            let fields = [
+                ("m_Min", v3(vm, props::field(&lim, "m_Min"), [0.; 3])?),
+                ("m_Max", v3(vm, props::field(&lim, "m_Max"), [0.; 3])?),
+                ("m_Center", v3(vm, props::field(&lim, "m_Value"), [0.; 3])?),
+                ("m_AxisLength", Value::F32(props::num(props::field(&lim, "m_Length")).unwrap_or(0.) as f32)),
+                ("m_UseDefaultValues", Value::I32(i32::from(!lim.bool("m_Modified").unwrap_or(false)))),
+            ];
+            let limit = super::super::physics::named(e, vm, "UnityEngine.HumanLimit", &fields)?;
+            let fields = [
+                ("m_BoneName", string(vm, props::field(b, "m_BoneName"))?),
+                ("m_HumanName", string(vm, props::field(b, "m_HumanName"))?),
+                ("limit", limit),
+            ];
+            human.push(super::super::physics::named(e, vm, "UnityEngine.HumanBone", &fields)?);
+        }
+    }
+    let mut skeleton = Vec::new();
+    if let Some(F::Array(items)) = get("m_Skeleton") {
+        for item in items {
+            let F::Struct(b) = item else { continue };
+            let rotation = props::floats(props::field(b, "m_Rotation"), 4).unwrap_or(vec![0., 0., 0., 1.]);
+            let fields = [
+                ("name", string(vm, props::field(b, "m_Name"))?),
+                ("parentName", string(vm, props::field(b, "m_ParentName"))?),
+                ("position", v3(vm, props::field(b, "m_Position"), [0.; 3])?),
+                ("rotation", e.layouts.make(vm, "UnityEngine.Quaternion", &rotation)?),
+                ("scale", v3(vm, props::field(b, "m_Scale"), [1.; 3])?),
+            ];
+            skeleton.push(super::super::physics::named(e, vm, "UnityEngine.SkeletonBone", &fields)?);
+        }
+    }
+    let bone_ty = e.managed_type(vm, "UnityEngine.HumanBone")?;
+    let skeleton_ty = e.managed_type(vm, "UnityEngine.SkeletonBone")?;
+    let mut fields = vec![
+        ("human", Value::Object(vm.new_array(bone_ty, human)?)),
+        ("skeleton", Value::Object(vm.new_array(skeleton_ty, skeleton)?)),
+    ];
+    for (name, default) in DESCRIPTION_FLOATS.into_iter().zip([0.5, 0.5, 0.5, 0.5, 0.05, 0.05, 0., 1.]) {
+        fields.push((name, Value::F32(props::num(get(name)).unwrap_or(default) as f32)));
+    }
+    fields.push(("m_RootMotionBoneName", string(vm, get("m_RootMotionBoneName"))?));
+    for (name, default) in DESCRIPTION_FLAGS.into_iter().zip([false, false, true]) {
+        let v = match get(name) { Some(F::Bool(b)) => *b, Some(other) => props::num(Some(other)).unwrap_or(0.) != 0., None => default };
+        fields.push((name, Value::I32(i32::from(v))));
+    }
+    super::super::physics::named(e, vm, "UnityEngine.HumanDescription", &fields)
+}
+
 pub(super) fn install(vm: &mut Runtime, e: &Shared) {
+    zy2017::install(vm, e);
+    on(vm, e, "UnityEngine.Avatar", &["get_humanDescription_Injected"], 1, false, |e, vm, a| {
+        let id = e.world()?.id(&a[0])?;
+        let (f, _) = props::component_fields(e, id)?;
+        let value = human_description(e, vm, &f)?;
+        crate::native::math::put(vm, &a[1], value)?;
+        Ok(None)
+    });
     const AV: &str = "UnityEngine.Avatar";
     fn fields(e: &Engine, v: &Value) -> R<managed::Fields> {
         let id = e.world()?.id(v)?;

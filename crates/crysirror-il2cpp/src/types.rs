@@ -279,6 +279,61 @@ impl<'m, 'p> RegisteredTypes<'m, 'p> {
         }
     }
 
+    // Enums have their declared nominal type in metadata. Only the native
+    // argument register has the representation of the underlying scalar.
+    // Keep this separate from primitive(), which other callers use for type
+    // identity and must not treat an enum as System.Int32.
+    #[cfg(feature = "runtime")]
+    pub(crate) fn win64_v29_scalar_enum_argument(&self, index: u32) -> Result<Option<Primitive>> {
+        if self.arch != Architecture::Amd64 || self.metadata.version() != 29 {
+            return Ok(None);
+        }
+        let (row, bits) = type_row(&self.pe, self.table, index)?;
+        if bits >> 16 != 0x8011 { return Ok(None); }
+        let owner = u32::try_from(row)?;
+        let (flags, features) = self.metadata.object_flags(owner)?;
+        if features & 3 != 3 || flags & 0x18 == 0x10 { return Ok(None); }
+        let canonical = self.metadata.definition_byval(owner)?;
+        let (parent, _) = self.metadata.by_value_type_index("mscorlib", "System", "Enum")?;
+        let parent_index = self.metadata.parent_type(owner)?;
+        if self.class_definition(parent_index)? != parent
+            || type_row(&self.pe, self.table, canonical)? != (row, bits & 0xffff0000) {
+            return Ok(None);
+        }
+        // Do not traverse arbitrary field layouts while identifying the enum:
+        // malformed metadata can point an unrelated field back at this type.
+        let (_, _, _, fields) = self.metadata.layout_owner(owner)?;
+        let mut scalar = None;
+        for (i, field) in fields.enumerate() {
+            let (name, field_type, _) = self.metadata.layout_field(field)?;
+            let (_, raw) = type_row(&self.pe, self.table, field_type)?;
+            if raw & 0x10 != 0 { continue; }
+            if name != "value__" || raw & 0x600 != 0x600 || self.field_offset(owner, i)? != 16
+                || scalar.is_some() {
+                return Ok(None);
+            }
+            scalar = match self.primitive(field_type)? {
+                p @ (Primitive::I32 | Primitive::U32) => Some(p),
+                _ => return Ok(None),
+            };
+        }
+        if !matches!(self.layout_sizes(owner)?.0, 20 | 24) { return Ok(None); }
+        Ok(scalar)
+    }
+
+    fn static_parameter(&self, index: u32) -> Result<Primitive> {
+        match self.primitive(index) {
+            Ok(primitive) => Ok(primitive),
+            Err(error) => {
+                #[cfg(feature = "runtime")]
+                if let Some(primitive) = self.win64_v29_scalar_enum_argument(index)? {
+                    return Ok(primitive);
+                }
+                Err(error)
+            }
+        }
+    }
+
     pub fn static_signature(&self, image: &str, token: u32) -> Result<StaticSignature> {
         let (result, params) = self.metadata.static_method_type_indices(image, token)?;
         ensure!(
@@ -289,7 +344,7 @@ impl<'m, 'p> RegisteredTypes<'m, 'p> {
         let parameters = params
             .into_iter()
             .map(|idx| {
-                let value = self.primitive(idx)?;
+                let value = self.static_parameter(idx)?;
                 ensure!(value != Primitive::Void, "void IL2CPP parameter");
                 Ok(value)
             })
@@ -463,4 +518,25 @@ mod tests {
         assert!(types.static_signature("mscorlib", 0x0200_039c).is_err());
         Ok(())
     }
+}
+
+#[cfg(all(test, feature = "runtime"))]
+#[test]
+#[ignore = "requires original SAMABAKE_ROOT"]
+fn installed_v29_playerloop_timing_is_scalar_only_at_the_native_call_boundary() -> Result<()> {
+    let root = std::path::PathBuf::from(std::env::var_os("SAMABAKE_ROOT").context("SAMABAKE_ROOT")?);
+    let native = std::fs::read(root.join("GameAssembly.dll"))?;
+    let mut metadata = std::fs::read(root.join("SamabakeScramble_Data/il2cpp_data/Metadata/global-metadata.dat"))?;
+    let directory = crate::metadata::player_directory::read(&mut metadata, &native)?.context("original player directory")?;
+    let m = directory.metadata(&metadata)?;
+    let types = RegisteredTypes::parse(&m, &native)?;
+    let signature = types.static_signature("LitMotion", 0x060002b7)?;
+    assert_eq!(signature.parameters, [Primitive::I32]);
+    assert_eq!(signature.result, Primitive::Void);
+    let timing = m.definition_byval(m.named_type("LitMotion", "LitMotion", "PlayerLoopTiming")?)?;
+    assert!(types.primitive(timing).is_err(), "enum remains a separate nominal type");
+    assert_eq!(types.win64_v29_scalar_enum_argument(timing)?, Some(Primitive::I32));
+    let motion_handle = m.definition_byval(m.named_type("LitMotion", "LitMotion", "MotionHandle")?)?;
+    assert!(types.win64_v29_scalar_enum_argument(motion_handle)?.is_none(), "non-enum values are not scalar");
+    Ok(())
 }

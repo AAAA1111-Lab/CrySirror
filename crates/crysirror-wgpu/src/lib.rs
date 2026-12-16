@@ -13,6 +13,8 @@ pub mod lights;
 pub mod particles;
 pub mod pbr;
 pub mod probes;
+mod nd_title_glow;
+mod nd_title_transfer;
 mod program;
 mod profile;
 mod projected_mesh;
@@ -979,6 +981,11 @@ impl Renderer {
             .span(self.profile_frame, "renderer.scene_pipelines");
         if let Some(scene) = &scene {
             let mut quality = scene.environment.raster_quality.unwrap_or_default();
+            if low_memory_3d() {
+                quality.samples = 1;
+                quality.shadow_map_size = quality.shadow_map_size.min(1024);
+                quality.anisotropy = quality.anisotropy.min(4);
+            }
             let features = |format: wgpu::TextureFormat| {
                 if self.gpu.device.features().contains(wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES) {
                     self.gpu.adapter.get_texture_format_features(format)
@@ -1675,7 +1682,13 @@ impl Renderer {
             }
             if let Paint::ProjectedMesh { frame, .. } = &p.paint {
                 for part in &frame.parts {
-                    if let Some(asset) = &part.texture {
+                    if let Some(program) = &part.program {
+                        // Keep the exact revision bound by prepare_projected_mesh.
+                        // Program images use raw keys, not a part's sampled alias.
+                        for asset in program.images.iter().filter_map(|image| image.asset.as_deref()) {
+                            used.insert(Self::image_key(assets, p.owner, asset)?);
+                        }
+                    } else if let Some(asset) = &part.texture {
                         used.insert(Self::image_key(assets,p.owner,asset)?);
                         used.insert(Self::sampled_image_key_filter(assets,p.owner,asset,p.sampling,part.linear)?);
                     }
@@ -2345,7 +2358,7 @@ impl Renderer {
             if pbr_active {
                 let pbr = self.pbr.as_mut().unwrap();
                 pbr.photo_alpha = true;
-                let encoded = pbr.encode(assets, &mut encoder, view, canvas, [0., 0., size[0] as f32, size[1] as f32]);
+                let encoded = pbr.encode(assets, &mut encoder, view, pbr_raster_canvas(canvas), [0., 0., size[0] as f32, size[1] as f32]);
                 pbr.photo_alpha = false;
                 encoded?;
             }
@@ -2354,7 +2367,7 @@ impl Renderer {
                 assets,
                 &mut encoder,
                 frame_view,
-                canvas,
+                pbr_raster_canvas(canvas),
                 [vp.x, vp.y, vp.width, vp.height],
             )?;
         }
@@ -2751,3 +2764,40 @@ impl Renderer {
 }
 
 pub mod effect;
+
+
+/// Explicit opt-in for checking the console-style asset/target budgets on
+/// desktop. Traditional 2D composition, input and authored scene data stay
+/// unchanged. This does not override the console host's negotiated tier.
+pub(crate) fn low_memory_3d() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var_os("CRYSIRROR_LOW_MEMORY_3D").is_some_and(|v| v == "1"))
+}
+
+/// Keep the presentation viewport and UI canvas unchanged. Only the private
+/// PBR attachments use this lower extent; the final resolve scales to the
+/// original viewport. Never upscale a small source.
+fn pbr_raster_canvas(canvas: [u32; 2]) -> [u32; 2] {
+    if !low_memory_3d() { return canvas; }
+    fit_raster_canvas(canvas, [1280, 720])
+}
+
+fn fit_raster_canvas(canvas: [u32;2], limit: [u32;2]) -> [u32;2] {
+    let [w,h] = canvas.map(|n| u64::from(n.max(1)));
+    let [max_w,max_h] = limit.map(u64::from);
+    if w <= max_w && h <= max_h { return canvas; }
+    if w * max_h >= h * max_w {
+        [max_w as u32, (h * max_w / w).max(1) as u32]
+    } else {
+        [(w * max_h / h).max(1) as u32, max_h as u32]
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn low_memory_internal_raster_preserves_aspect_and_does_not_upscale() {
+    assert_eq!(fit_raster_canvas([1920,1080],[1280,720]),[1280,720]);
+    assert_eq!(fit_raster_canvas([1600,1200],[1280,720]),[960,720]);
+    assert_eq!(fit_raster_canvas([1080,1920],[1280,720]),[405,720]);
+    assert_eq!(fit_raster_canvas([640,480],[1280,720]),[640,480]);
+}

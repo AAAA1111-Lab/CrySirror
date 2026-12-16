@@ -339,7 +339,12 @@ impl Surface {
         let mut best = None;
         let mut distance = radius * radius;
         for (i, p) in self.polygons.iter().enumerate() {
-            if p.area_mask & areas == 0 { continue; }
+            if p.area_mask & areas == 0 || p.detail.is_empty() { continue; }
+            // Bounds enclose every detail triangle. Preserve the original
+            // order at shared edges: an equal-distance later hit wins.
+            if at.clamp(p.bounds.0, p.bounds.1).distance_squared(at) > distance {
+                continue;
+            }
             for &[a, b, c] in &p.detail {
                 let cross = |u: Vec3, v: Vec3| u.x * v.z - u.z * v.x;
                 let denom = cross(b - a, c - a);
@@ -410,6 +415,11 @@ impl Surface {
         let (start, a) = self.nearest(from, snap, areas)?;
         let goal = self.nearest(to, snap, areas);
         let target = goal.map_or(to, |(_, p)| p);
+        // The regular traversal stops on the first pop in this case.
+        // Avoid three surface-sized scratch arrays for a local move.
+        if goal.is_some_and(|(i, _)| i == start) {
+            return Some((funnel(a, target, &[]), true, a.distance(target) * weight(start)));
+        }
         let n = self.polygons.len();
         let mut cost = vec![f32::INFINITY; n];
         let mut via: Vec<Option<(usize, Vec3, Vec3)>> = vec![None; n];
@@ -763,6 +773,29 @@ mod tests {
             data[164 + 2 * i..166 + 2 * i].copy_from_slice(&v.to_le_bytes());
         }
         Value::Struct(Fields(vec![("m_MeshData".into(), Value::Bytes(data))]))
+    }
+
+    #[test]
+    fn nearest_keeps_radius_ties_area_filters_and_local_travel_cost() {
+        let mut surface = Surface::decode(&Fields(vec![
+            ("m_NavMeshTiles".into(), Value::Array(vec![
+                rectangle(0, 0, 1), rectangle(1, 0, 3), rectangle(30, 0, 1),
+            ])),
+            ("m_NavMeshBuildSettings".into(),
+                Value::Struct(Fields(vec![("agentClimb".into(), Value::Float(0.3))]))),
+        ])).unwrap();
+        surface.polygons[1].area_mask = 2;
+        let edge = Vec3::new(1., 0., 0.5);
+        let above = edge + Vec3::Y;
+        assert_eq!(surface.nearest(above, 1., 3), Some((1, edge)));
+        assert_eq!(surface.nearest(above, 1., 1), Some((0, edge)));
+        assert!(surface.nearest(above, 0.99, 3).is_none());
+        let a = Vec3::new(0.25, 0., 0.5);
+        let b = Vec3::new(0.75, 0., 0.5);
+        let (path, complete, cost) = surface.weighted_corners(a, b, 0.1, 1, &[3.; 32]).unwrap();
+        assert_eq!(path, vec![a, b]);
+        assert!(complete);
+        assert_eq!(cost, 1.5);
     }
 
     #[test]

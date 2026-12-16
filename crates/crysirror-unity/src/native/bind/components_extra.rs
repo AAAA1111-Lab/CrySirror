@@ -284,8 +284,8 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         let ty = e.managed_type(vm, "UnityEngine.Vector3")?;
         Ok(Some(Value::Object(vm.new_array(ty, values)?)))
     });
-    // The forced level is kept (-1 releases it); level selection itself is
-    // not applied by the renderer here.
+    // The world renderer reads the forced level before preparing geometry.
+    // -1 restores camera-relative selection.
     on(vm, e, LG, &["ForceLOD"], 1, false, |e, _, a| {
         let id = me(e, a)?;
         let level = a[1].as_i32()?;
@@ -629,8 +629,6 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     on(vm, e, BA, &["MakeMaterialProperties"], 2, false, |_, _, _| {
         Err(host("BillboardAsset.MakeMaterialProperties: billboard rendering is not implemented"))
     });
-    // Procedural (Substance) materials cannot be loaded by this player, so
-    // the 2017.4 support query reports false.
-    on(vm, e, "UnityEngine.ProceduralMaterial", &["get_isSupported"], 0, true, |_, _, _| Ok(Some(Value::I32(0))));
+    super::substance::install(vm, e);
     let _ = Vec4::ZERO;
 }

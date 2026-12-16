@@ -41,6 +41,58 @@ fn parse(json: &str) -> R<managed::Fields> {
     }
 }
 
+// Unity serializes the native payload of these inline classes. Their
+// managed field list contains only a non-serializable handle. Emitting {}
+// discards every key when scripts clone a profile via ToJson/FromJson.
+fn inline_class(name: &str) -> bool {
+    matches!(name, "UnityEngine.AnimationCurve" | "UnityEngine.Gradient" | "UnityEngine.RectOffset")
+}
+
+fn inline_json(value: super::values::NativeValue) -> R<Json> {
+    use super::values::NativeValue;
+    use serde_json::json;
+    Ok(match value {
+        NativeValue::Curve(c) => {
+            let slope = |x: f32| {
+                if x == f32::INFINITY {
+                    json!("Infinity")
+                } else if x == f32::NEG_INFINITY {
+                    json!("-Infinity")
+                } else {
+                    json!(x)
+                }
+            };
+            let keys: Vec<_> = c.keys.iter().map(|k| json!({
+                "time": k.time, "value": k.value,
+                "inSlope": slope(k.in_tangent), "outSlope": slope(k.out_tangent),
+                "weightedMode": k.mode, "inWeight": k.in_weight, "outWeight": k.out_weight,
+            })).collect();
+            json!({
+                "m_Curve": keys, "m_PreInfinity": c.pre, "m_PostInfinity": c.post,
+                "m_RotationOrder": c.rotation_order,
+            })
+        }
+        NativeValue::Gradient(g) => {
+            let mut map = Map::new();
+            for (name, v) in super::lines::gradient_fields(&g).0 {
+                let channel = match v {
+                    managed::Value::Int(i) => json!(i),
+                    managed::Value::Floats(c) if c.len() == 4 => {
+                        json!({"r": c[0], "g": c[1], "b": c[2], "a": c[3]})
+                    }
+                    _ => return Err(host("invalid gradient payload")),
+                };
+                map.insert(name, channel);
+            }
+            Json::Object(map)
+        }
+        NativeValue::Offset([left, right, top, bottom]) => json!({
+            "m_Left": left, "m_Right": right, "m_Top": top, "m_Bottom": bottom,
+        }),
+        _ => return Err(host("invalid inline JSON object")),
+    })
+}
+
 fn from_json(e: &Engine, vm: &mut Runtime, json: &str, target: Option<ObjectRef>, ty: Option<TypeHandle>) -> R<Option<Value>> {
     let fields = parse(json)?;
     let (obj, ty) = match (target, ty) {
@@ -58,7 +110,12 @@ fn from_json(e: &Engine, vm: &mut Runtime, json: &str, target: Option<ObjectRef>
     if e.derives(vm, &ty, "UnityEngine.Object")? && !e.derives(vm, &ty, "UnityEngine.MonoBehaviour")? && !e.derives(vm, &ty, "UnityEngine.ScriptableObject")? {
         return Err(host("JsonUtility supports plain classes, MonoBehaviour and ScriptableObject"));
     }
-    serial::restore(e, vm, obj, &ty, &fields, Context::Instances, 0)?;
+    let name = vm.type_name(&ty)?;
+    if inline_class(&name) {
+        super::values::restore_native(e, vm, &name, obj, &fields)?;
+    } else {
+        serial::restore(e, vm, obj, &ty, &fields, Context::Instances, 0)?;
+    }
     Ok(Some(Value::Object(obj)))
 }
 
@@ -120,6 +177,10 @@ fn json_value(e: &Engine, vm: &mut Runtime, v: &Value, ty: &TypeHandle, depth: u
 }
 
 fn object_json(e: &Engine, vm: &mut Runtime, o: ObjectRef, ty: &TypeHandle, depth: usize) -> R<Json> {
+    if inline_class(&vm.type_name(ty)?) {
+        let ptr = super::values::ptr(vm, &Value::Object(o))?;
+        return inline_json(e.native_get(ptr)?);
+    }
     let mut m = Map::new();
     for f in crysirror_dotnet::clr::unity::serialized_field_handles(vm, ty)? {
         let name = vm.assembly(f.assembly)?.field(f.token)?.name.clone();

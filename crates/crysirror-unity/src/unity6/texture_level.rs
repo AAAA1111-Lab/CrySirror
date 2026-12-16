@@ -115,6 +115,10 @@ impl TextureLevel {
         })
     }
 
+    pub(crate) fn dimensions(&self) -> (u32, u32) {
+        (self.width, self.height)
+    }
+
     pub(crate) fn decode(self, resolve: StreamResolver) -> Result<ImageSurface> {
         let (w, h, fmt) = (self.width, self.height, self.format);
         super::decode_texture_level(w, h, fmt, self.bytes(resolve)?)

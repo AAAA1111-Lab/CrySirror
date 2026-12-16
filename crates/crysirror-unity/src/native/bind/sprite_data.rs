@@ -6,12 +6,16 @@ use crate::native::{
     Engine, R, Shared, host,
     math::{boolean, f32_arg, put},
 };
-use crysirror_dotnet::clr::{Runtime, Value, heap::RootedObject};
+use crysirror_dotnet::clr::{Runtime, Value, heap::RootedObject, runtime::NativeBufferBorrow};
 use glam::{Vec2, Vec3, Vec4};
 use std::collections::HashMap;
 
+mod raw19;
+
 const DATA: &str = "UnityEngine.Experimental.U2D.SpriteDataAccessExtensions";
+const DATA_2019: &str = "UnityEngine.U2D.SpriteDataAccessExtensions";
 const RENDER: &str = "UnityEngine.Experimental.U2D.SpriteRendererDataAccessExtensions";
+const RENDER_2019: &str = "UnityEngine.U2D.SpriteRendererDataAccessExtensions";
 const SNAP: &str = "UnityEngine.Experimental.U2D.PixelPerfectRendering";
 const BONE: &str = "UnityEngine.Experimental.U2D.SpriteBone";
 const INDEX: i32 = 12;
@@ -46,16 +50,28 @@ fn count(n: i32) -> R<usize> {
 struct Slice {
     addr: usize,
     n: usize,
+    step: usize,
+    borrowed: bool,
 }
 impl Slice {
     fn read(self, vm: &mut Runtime, k: i32) -> R<Vec<u8>> {
         if self.n == 0 {
             return Ok(Vec::new());
         }
-        Ok(vm.read_native(self.addr, self.n * stride(k)?)?)
+        let width = stride(k)?;
+        if self.step == 0 || self.step == width {
+            return Ok(vm.read_native(self.addr, self.n * width)?);
+        }
+        let interleaved = vm.read_native(self.addr, (self.n - 1) * self.step + width)?;
+        let mut packed = Vec::with_capacity(self.n * width);
+        for i in 0..self.n {
+            let off = i * self.step;
+            packed.extend_from_slice(&interleaved[off..off + width]);
+        }
+        Ok(packed)
     }
     fn release(self, vm: &mut Runtime) -> R<()> {
-        if self.addr != 0 {
+        if self.addr != 0 && !self.borrowed {
             vm.release_domain_storage(self.addr)?;
         }
         Ok(())
@@ -64,12 +80,18 @@ impl Slice {
 #[derive(Default)]
 struct Channels {
     authored: bool,
+    /// Audited 2019 SpriteRenderData primary stream stride, not all channels.
+    authored_primary_stride: Option<usize>,
     views: HashMap<i32, Slice>,
+    raw19: Option<raw19::Raw>,
 }
 impl Channels {
     fn release(self, vm: &mut Runtime) -> R<()> {
         for v in self.views.into_values() {
             v.release(vm)?;
+        }
+        if let Some(raw) = self.raw19 {
+            raw.release(vm)?;
         }
         Ok(())
     }
@@ -99,19 +121,45 @@ impl Channels {
             }
             a
         };
-        if let Some(old) = self.views.insert(k, Slice { addr, n }) {
+        if let Some(old) = self.views.insert(k, Slice { addr, n, ..Slice::default() }) {
             old.release(vm)?
         }
         Ok(())
     }
     fn vertices(&self) -> usize {
-        self.views.get(&0).map_or(0, |v| v.n)
+        self.raw19.as_ref().map_or_else(|| self.views.get(&0).map_or(0, |v| v.n), raw19::Raw::count)
+    }
+    fn install_aliases(&mut self, vm: &mut Runtime) -> R<()> {
+        let Some(raw) = &self.raw19 else { return Ok(()) };
+        for k in 0..12 {
+            if let Some(view) = raw.alias(k)? {
+                if let Some(old) = self.views.insert(k as i32, view) {
+                    old.release(vm)?;
+                }
+            }
+        }
+        self.authored_primary_stride = Some(raw.primary_stride());
+        Ok(())
+    }
+    fn replace_raw(&mut self, vm: &mut Runtime, next: raw19::Raw) -> R<()> {
+        if let Some(old) = self.raw19.replace(next) {
+            old.release(vm)?;
+        }
+        self.install_aliases(vm)
     }
     fn resize(&mut self, vm: &mut Runtime, n: usize) -> R<()> {
         if n == self.vertices() {
             return Ok(());
         }
-        let mut next = Self::default();
+        if let Some(raw) = &self.raw19 {
+            let next = raw.resized(vm, n)?;
+            self.authored = true;
+            return self.replace_raw(vm, next);
+        }
+        let mut next = Self {
+            authored_primary_stride: self.authored_primary_stride,
+            ..Self::default()
+        };
         for (&k, &view) in &self.views {
             if k == INDEX || k == POSE {
                 continue;
@@ -136,6 +184,7 @@ struct Deform {
     sprite: i32,
     buffers: Channels,
     published: Option<Vec<u8>>,
+    borrowed_2019: Option<NativeBufferBorrow>,
     bounds: Option<(Vec3, Vec3)>,
 }
 #[derive(Default)]
@@ -144,6 +193,22 @@ pub(crate) struct Storage {
     bones: HashMap<i32, RootedObject>,
     deform: HashMap<i32, Deform>,
     pub snap: f32,
+    /// 2019 SpriteRendererGroup: GameObject-less sprite renderers.
+    pub group: Vec<GroupSprite>,
+}
+
+/// One SpriteIntermediateRendererInfo row (56CD30): drawn every frame by
+/// the sprite pass until the group is cleared or replaced.
+#[derive(Clone, Debug)]
+pub(crate) struct GroupSprite {
+    pub sprite: i32,
+    pub texture: i32,
+    pub material: i32,
+    pub color: [f32; 4],
+    pub matrix: glam::Mat4,
+    pub layer: i32,
+    pub sorting_layer: i32,
+    pub sorting_order: i32,
 }
 impl Storage {
     pub(super) fn invalidate(&mut self, vm: &mut Runtime, id: i32) -> R<()> {
@@ -175,9 +240,77 @@ impl Storage {
         self.deform.get(&id)?.bounds
     }
 }
+/// The unweighted 2019.4 Sprite layout verified in KKS's retail UI CAB:
+/// positions are float3 in stream 0, UV0 is float2 in stream 1, and the
+/// second stream begins on a 16-byte boundary. One UInt16 triangle
+/// submesh covers the exact index buffer. There is no conversion of
+/// authored coordinates or winding. Leave other layouts on their
+/// existing path until their packing and skin data are verified.
+fn kks_ui_channels(f: &crate::managed::Fields) -> Option<(&[u8], &[u8], &[u8])> {
+    use crate::managed::Value;
+    // Runtime OverrideGeometry takes precedence over serialized source.
+    if f.get("crysirror:geometry").is_some() { return None; }
+    let rd = f.fields("m_RD")?;
+    let vd = rd.fields("m_VertexData")?;
+    let vertices = usize::try_from(vd.int("m_VertexCount")?).ok()?;
+    if !(1..=usize::from(u16::MAX)).contains(&vertices) { return None; }
+    let descriptors = vd.array("m_Channels")?;
+    if descriptors.len() != 14 { return None; }
+    for (index, desc) in descriptors.iter().enumerate() {
+        let Value::Struct(desc) = desc else { return None };
+        match index {
+            0 | 4 => {
+                let stream = i64::from(index == 4);
+                let dim = if index == 4 { 2 } else { 3 };
+                if (desc.int("stream"), desc.int("offset"), desc.int("format"), desc.int("dimension"))
+                    != (Some(stream), Some(0), Some(0), Some(dim))
+                { return None; }
+            }
+            _ => if desc.int("dimension") != Some(0) { return None; }
+        }
+    }
+    let Value::Bytes(vertices_bytes) = vd.get("m_DataSize")? else { return None };
+    let Value::Bytes(indices) = rd.get("m_IndexBuffer")? else { return None };
+    let [Value::Struct(sub)] = rd.array("m_SubMeshes")? else { return None };
+    let positions_len = vertices.checked_mul(12)?;
+    let uv_start = positions_len.checked_add(15)? & !15;
+    let uv_end = uv_start.checked_add(vertices.checked_mul(8)?)?;
+    let triangles = usize::try_from(sub.int("indexCount")?).ok()?;
+    if uv_end != vertices_bytes.len()
+        || triangles == 0 || triangles % 3 != 0 || triangles.checked_mul(2)? != indices.len()
+        || sub.int("firstByte") != Some(0) || sub.int("topology") != Some(0)
+        || sub.int("baseVertex") != Some(0) || sub.int("firstVertex") != Some(0)
+        || sub.int("vertexCount") != Some(vertices as i64)
+        || indices.chunks_exact(2).any(|a| usize::from(u16::from_le_bytes([a[0], a[1]])) >= vertices)
+    { return None; }
+    Some((&vertices_bytes[..positions_len], &vertices_bytes[uv_start..uv_end], indices))
+}
+
 fn initial(e: &Engine, vm: &mut Runtime, id: i32) -> R<()> {
     if e.gfx()?.sprites.data.contains_key(&id) {
         return Ok(());
+    }
+    if e.unity_version == "2019.4.9f1" {
+        let cooked = props::with_fields(e, id, |f, _| {
+            let Some((_, _, idx)) = kks_ui_channels(f) else { return Ok(None) };
+            let raw = raw19::Raw::serialized(vm, f)?
+                .ok_or_else(|| host("cannot recover verified 2019 sprite stream"))?;
+            Ok::<_, crysirror_dotnet::clr::Error>(Some((raw, idx.to_vec())))
+        })??;
+        if let Some((raw, indices)) = cooked {
+            let mut channels = Channels::default();
+            channels.replace_raw(vm, raw)?;
+            if let Err(err) = channels.set(vm, INDEX, &indices) {
+                channels.release(vm)?;
+                return Err(err);
+            }
+            // Data APIs get real bytes. Presentation still needs independent
+            // atlas-transform and SpriteRenderer comparison before changing
+            // the default submission path.
+            channels.authored = false;
+            e.gfx()?.sprites.data.insert(id, channels);
+            return Ok(());
+        }
     }
     let obj = e.world()?.wrapper_opt(Some(id));
     let mut c = Channels::default();
@@ -207,21 +340,41 @@ fn initial(e: &Engine, vm: &mut Runtime, id: i32) -> R<()> {
         c.release(vm)?;
         return Err(err);
     }
+    if e.unity_version == "2019.4.9f1" {
+        // Preserve existing legacy presenter fallback for unsupported
+        // serialized layouts: do not publish a fabricated raw vertex buffer.
+        let has_serialized_data = props::with_fields(e, id, |f, _| {
+            f.get("crysirror:geometry").is_none()
+                && f.fields("m_RD").and_then(|rd| rd.fields("m_VertexData")).is_some()
+        })?;
+        if !has_serialized_data {
+            let raw = raw19::Raw::synthetic(vm, &c)?;
+            c.replace_raw(vm, raw)?;
+        }
+    }
     c.authored = false;
     e.gfx()?.sprites.data.insert(id, c);
     Ok(())
 }
 fn info(e: &Engine, vm: &mut Runtime, out: &Value, k: i32, s: Slice) -> R<()> {
-    let ty = e.managed_type(vm, "UnityEngine.Experimental.U2D.SpriteChannelInfo")?;
+    write_info(e, vm, out, s.addr, s.n, 0, stride(k)?)
+}
+fn write_info(e: &Engine, vm: &mut Runtime, out: &Value, ptr: usize, count: usize, offset: usize, step: usize) -> R<()> {
+    let owner = if e.unity_version == "2019.4.9f1" {
+        "UnityEngine.U2D.SpriteChannelInfo"
+    } else {
+        "UnityEngine.Experimental.U2D.SpriteChannelInfo"
+    };
+    let ty = e.managed_type(vm, owner)?;
     let Value::Struct(mut v) = vm.default_value(&ty)? else {
         return Err(host("SpriteChannelInfo layout"));
     };
     for f in vm.instance_fields(&ty)? {
         let value = match vm.assembly(f.assembly)?.field(f.token)?.name.as_str() {
-            "m_Buffer" => Value::NativeInt(s.addr as isize),
-            "m_Count" => Value::I32(s.n as i32),
-            "m_Stride" => Value::I32(stride(k)? as i32),
-            "m_Offset" => Value::I32(0),
+            "m_Buffer" => Value::NativeInt(ptr as isize),
+            "m_Count" => Value::I32(count as i32),
+            "m_Stride" => Value::I32(step as i32),
+            "m_Offset" => Value::I32(offset as i32),
             _ => return Err(host("unknown SpriteChannelInfo field")),
         };
         v.fields.insert(f, value);
@@ -269,6 +422,21 @@ pub(super) fn managed(e: &Engine, vm: &mut Runtime, this: &Value, what: u8) -> R
     };
     Ok(Some(Value::Object(vm.new_array(ty, items)?)))
 }
+/// Retail 56B2A0 snaps the submission matrix translation (all three
+/// coordinates), not each vertex. CVTPS2DQ uses nearest-even integer rounding.
+pub(crate) fn snap_translation_2019(matrix: &mut glam::Mat4, spacing: f32) {
+    if spacing == 0. || !spacing.is_finite() {
+        return;
+    }
+    let round = |v: f32| {
+        let x = (v / spacing).round_ties_even();
+        let n = if (-2147483648. ..2147483648.).contains(&x) { x as i32 } else { i32::MIN };
+        n as f32 * spacing
+    };
+    let w = matrix.w_axis;
+    matrix.w_axis = Vec4::new(round(w.x), round(w.y), round(w.z), w.w);
+}
+
 pub(crate) struct Geometry {
     pub vertices: Vec<(Vec3, Vec2, Vec4)>,
     pub triangles: Vec<[usize; 3]>,
@@ -278,25 +446,16 @@ pub(crate) fn geometry(e: &Engine, vm: &mut Runtime, id: i32, rid: i32) -> R<Opt
     let Some(c) = g.sprites.data.get(&id) else {
         return Ok(None);
     };
-    if !c.authored
-        && !g
-            .sprites
-            .deform
-            .get(&rid)
-            .is_some_and(|d| d.sprite == id && d.published.is_some())
-    {
+    let deform = g.sprites.deform.get(&rid).filter(|d| d.sprite == id);
+    if !c.authored && !deform.is_some_and(|d| d.published.is_some() || d.borrowed_2019.is_some()) {
         // Inspecting the original buffers must not replace atlas packing,
         // draw-mode geometry or pivots with the editable fallback quad.
         return Ok(None);
     }
     let read = |vm: &mut Runtime, k| c.views.get(&k).copied().unwrap_or_default().read(vm, k);
-    let pos = if let Some(p) = g
-        .sprites
-        .deform
-        .get(&rid)
-        .filter(|d| d.sprite == id)
-        .and_then(|d| d.published.as_ref())
-    {
+    let pos = if let Some(view) = deform.and_then(|d| d.borrowed_2019) {
+        vm.read_native_buffer_borrow(view)?
+    } else if let Some(p) = deform.and_then(|d| d.published.as_ref()) {
         p.clone()
     } else {
         read(vm, 0)?
@@ -345,11 +504,118 @@ fn renderer_sprite(e: &Engine, vm: &mut Runtime, rid: i32) -> R<i32> {
     g.sprites.deform.entry(rid).or_default().sprite = sid;
     Ok(sid)
 }
+fn install_renderer_2019(vm: &mut Runtime, e: &Shared) {
+    fn renderer(e: &Engine, value: &Value) -> R<i32> {
+        let world = e.world()?;
+        let id = world.try_id(value).ok_or_else(crate::native::world::null_reference)?;
+        if world.obj(id)?.class != 212 {
+            return Err(host("expected SpriteRenderer"));
+        }
+        Ok(id)
+    }
+    on(vm, e, RENDER_2019, &["SetDeformableBuffer"], 3, true, |e, vm, a| {
+        let rid = renderer(e, &a[0])?;
+        // RVA 7004a0 leaves any existing pointer unchanged if there is no
+        // Sprite, or a secondary-only attribute has entered stream 0.
+        if props::object_id(e, vm, rid, "m_Sprite")?.is_none() {
+            return Ok(None);
+        }
+        let sid = renderer_sprite(e, vm, rid)?;
+        let (length, vertices) = {
+            let g = e.gfx()?;
+            let channels = &g.sprites.data[&sid];
+            let raw = channels.raw19.as_ref().ok_or_else(|| host("unsupported Sprite deformation layout"))?;
+            let Some(length) = raw.deformable_positions_size()? else {
+                return Ok(None);
+            };
+            (length, channels.vertices())
+        };
+        let n = usize::try_from(a[2].as_i32()?).map_err(|_| host("negative deformation count"))?;
+        // Original public NativeArray overloads forward bytes or Vector3
+        // count, respectively. Verify this before retaining the pointer.
+        if n != length && n != vertices {
+            return Err(host("Sprite deformable stream length does not match"));
+        }
+        let address = usize::try_from(a[1].as_native_int()?).map_err(|_| host("negative Sprite deformation buffer"))?;
+        let borrow = if address == 0 || length == 0 {
+            None
+        } else {
+            Some(vm.borrow_native_buffer(address, length)?)
+        };
+        e.gfx()?.sprites.deform.get_mut(&rid).unwrap().borrowed_2019 = borrow;
+        Ok(None)
+    });
+    // These two original operations change independent state. Setting an
+    // override does not require a Sprite, and deactivation clears both.
+    on(vm, e, RENDER_2019, &["SetLocalAABB_Injected"], 2, true, |e, vm, a| {
+        let rid = renderer(e, &a[0])?;
+        let bounds = mesh::read_bounds(e, vm, &a[1])?;
+        let sprite = props::object_id(e, vm, rid, "m_Sprite")?.unwrap_or_default();
+        let mut g = e.gfx()?;
+        if g.sprites.deform.get(&rid).is_some_and(|d| d.sprite != sprite) {
+            g.sprites.clear_renderer(vm, rid)?;
+        }
+        let d = g.sprites.deform.entry(rid).or_default();
+        d.sprite = sprite;
+        d.bounds = Some(bounds);
+        Ok(None)
+    });
+    on(vm, e, RENDER_2019, &["DeactivateDeformableBuffer"], 1, true, |e, vm, a| {
+        let rid = renderer(e, &a[0])?;
+        e.gfx()?.sprites.clear_renderer(vm, rid)?;
+        Ok(None)
+    });
+}
+
+fn install_group_2019(vm: &mut Runtime, e: &Shared) {
+    const GROUP: &str = "UnityEngine.Experimental.U2D.SpriteRendererGroup";
+    // 56CD30 replaces the group with `count` renderers; 56D110 clears it.
+    on(vm, e, GROUP, &["AddRenderers"], 2, true, |e, vm, a| {
+        let count = usize::try_from(a[1].as_i32()?).map_err(|_| host("negative sprite renderer count"))?;
+        let ty = e.managed_type(vm, "UnityEngine.Experimental.U2D.SpriteIntermediateRendererInfo")?;
+        let blank = vm.default_value(&ty)?;
+        let size = vm.native_value_image(&ty, &blank)?.len();
+        let base = a[0].as_native_int()? as usize;
+        let mut rows = Vec::with_capacity(count);
+        for i in 0..count {
+            let bytes = vm.read_native(base + i * size, size)?;
+            let v = vm.native_value_from_image(&ty, &bytes)?;
+            let m = |vm: &Runtime, name: &str| super::physics::member(vm, &v, name);
+            let (color, transform) = (m(vm, "Color")?, m(vm, "Transform")?);
+            rows.push(GroupSprite {
+                sprite: m(vm, "SpriteID")?.as_i32()?,
+                texture: m(vm, "TextureID")?.as_i32()?,
+                material: m(vm, "MaterialID")?.as_i32()?,
+                color: e.layouts.color(vm, &color)?,
+                matrix: e.layouts.mat4(vm, &transform)?,
+                layer: m(vm, "Layer")?.as_i32()?,
+                sorting_layer: m(vm, "SortingLayer")?.as_i32()?,
+                // SceneCullingMask selects editor scenes; player cameras pass all.
+                sorting_order: m(vm, "SortingOrder")?.as_i32()?,
+            });
+        }
+        e.gfx()?.sprites.group = rows;
+        Ok(None)
+    });
+    on(vm, e, GROUP, &["Clear"], 0, true, |e, _, _| {
+        e.gfx()?.sprites.group.clear();
+        Ok(None)
+    });
+}
+
 pub(super) fn install(vm: &mut Runtime, e: &Shared) {
+    if e.unity_version == "2019.4.9f1" {
+        install_group_2019(vm, e);
+    }
+    let profile_2019 = e.unity_version == "2019.4.9f1";
+    if profile_2019 { install_renderer_2019(vm, e); }
+    let data_owner = if profile_2019 { DATA_2019 } else { DATA };
+    let snap_owner = if profile_2019 { "UnityEngine.U2D.PixelPerfectRendering" } else { SNAP };
+    let bone_owner = if profile_2019 { "UnityEngine.U2D.SpriteBone" } else { BONE };
     on(
         vm,
         e,
-        SNAP,
+        snap_owner,
         &["get_pixelSnapSpacing"],
         0,
         true,
@@ -358,7 +624,7 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
     on(
         vm,
         e,
-        SNAP,
+        snap_owner,
         &["set_pixelSnapSpacing"],
         1,
         true,
@@ -373,7 +639,11 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
         ("GetBindPoseInfo_Injected", 2, POSE),
         ("GetBoneWeightsInfo_Injected", 2, WEIGHT),
     ] {
-        on(vm, e, DATA, &[name], arity, true, move |e, vm, a| {
+        // 2019's new VertexAttribute enumerates separate blend channels
+        // absent from the 2018 enum. Migrate indices and poses, not generic
+        // channel methods until the raw 2019 blend-stream ABI is verified.
+        if profile_2019 && !matches!(k, INDEX | POSE) { continue; }
+        on(vm, e, data_owner, &[name], arity, true, move |e, vm, a| {
             let id = e.world()?.id(&a[0])?;
             initial(e, vm, id)?;
             let k = if k < 0 { attribute(&a[1])? } else { k };
@@ -392,7 +662,8 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
         ("SetBindPoseData", POSE),
         ("SetBoneWeightsData", WEIGHT),
     ] {
-        on(vm, e, DATA, &[name], 3, true, move |e, vm, a| {
+        if profile_2019 && !matches!(k, INDEX | POSE) { continue; }
+        on(vm, e, data_owner, &[name], 3, true, move |e, vm, a| {
             let id = e.world()?.id(&a[0])?;
             initial(e, vm, id)?;
             let vertices = e.gfx()?.sprites.data[&id].vertices();
@@ -418,14 +689,64 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
             Ok(None)
         });
     }
-    on(vm, e, DATA, &["GetVertexCount"], 1, true, |e, vm, a| {
+    if profile_2019 {
+        let key = |val: &Value| -> R<usize> {
+            let k = val.as_i32()?;
+            if !(0..14).contains(&k) { return Err(host("invalid 2019 sprite vertex attribute")); }
+            Ok(k as usize)
+        };
+        on(vm, e, DATA_2019, &["HasVertexAttribute"], 2, true, move |e, vm, a| {
+            let id = e.world()?.id(&a[0])?;
+            initial(e, vm, id)?;
+            if a[1].as_i32()? == -1 { return Ok(boolean(false)); }
+            let k = key(&a[1])?;
+            let g = e.gfx()?;
+            let raw = g.sprites.data[&id].raw19.as_ref().ok_or_else(|| host("missing 2019 sprite vertex buffer"))?;
+            Ok(boolean(raw.has(k)))
+        });
+        on(vm, e, DATA_2019, &["GetChannelInfo_Injected"], 3, true, move |e, vm, a| {
+            let id = e.world()?.id(&a[0])?;
+            initial(e, vm, id)?;
+            let k = key(&a[1])?;
+            let g = e.gfx()?;
+            let raw = g.sprites.data[&id].raw19.as_ref().ok_or_else(|| host("missing 2019 sprite vertex buffer"))?;
+            raw.info(e, vm, &a[2], k)?;
+            Ok(None)
+        });
+        on(vm, e, DATA_2019, &["SetChannelData"], 3, true, move |e, vm, a| {
+            let id = e.world()?.id(&a[0])?;
+            initial(e, vm, id)?;
+            let k = key(&a[1])?;
+            let mut g = e.gfx()?;
+            let channels = g.sprites.data.get_mut(&id).ok_or_else(|| host("missing 2019 sprite vertex channels"))?;
+            let raw = channels.raw19.as_mut().ok_or_else(|| host("missing 2019 sprite vertex buffer"))?;
+            raw.set(vm, k, a[2].as_native_int()? as usize)?;
+            channels.install_aliases(vm)?;
+            channels.authored = true;
+            Ok(None)
+        });
+        on(vm, e, data_owner, &["GetPrimaryVertexStreamSize"], 1, true, |e, vm, a| {
+            let id = e.world()?.id(&a[0])?;
+            initial(e, vm, id)?;
+            let g = e.gfx()?;
+            let c = &g.sprites.data[&id];
+            // Native KKS RVA 0x5699c0 multiplies primary stride by count.
+            let stride = c.authored_primary_stride
+                .ok_or_else(|| host("Sprite primary stream layout not supported"))?;
+            let bytes = c.vertices().checked_mul(stride)
+                .and_then(|n| i32::try_from(n).ok())
+                .ok_or_else(|| host("Sprite primary stream exceeds Int32"))?;
+            Ok(Some(Value::I32(bytes)))
+        });
+    }
+    on(vm, e, data_owner, &["GetVertexCount"], 1, true, |e, vm, a| {
         let id = e.world()?.id(&a[0])?;
         initial(e, vm, id)?;
         Ok(Some(Value::I32(
             e.gfx()?.sprites.data[&id].vertices() as i32
         )))
     });
-    on(vm, e, DATA, &["SetVertexCount"], 2, true, |e, vm, a| {
+    on(vm, e, data_owner, &["SetVertexCount"], 2, true, |e, vm, a| {
         let id = e.world()?.id(&a[0])?;
         let n = count(a[1].as_i32()?)?;
         initial(e, vm, id)?;
@@ -457,13 +778,13 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
         on(
             vm,
             e,
-            DATA,
+            data_owner,
             &[if set { "SetBoneData" } else { "GetBoneInfo" }],
             if set { 2 } else { 1 },
             true,
             move |e, vm, a| {
                 let id = e.world()?.id(&a[0])?;
-                let ty = e.managed_type(vm, BONE)?;
+                let ty = e.managed_type(vm, bone_owner)?;
                 let values = if set {
                     vm.array_values(&a[1])?
                 } else if let Some(v) = e.gfx()?.sprites.bones.get(&id) {
@@ -656,4 +977,339 @@ mod tests {
         }
         Ok(())
     }
+    #[test]
+    #[ignore = "requires original KKS 2019.4.9f1 modules in UNITY_MODULES_2019"]
+    fn installed_kks_sprite_data_tables_preserve_bytes_and_copies() -> anyhow::Result<()> {
+        let dir = std::path::PathBuf::from(std::env::var("UNITY_MODULES_2019")?);
+        let mut vm = Runtime::with_game_config(Default::default());
+        vm.load_assembly(&std::fs::read(dir.join("mscorlib.dll"))?)?;
+        let core = vm.load_assembly(&std::fs::read(dir.join("UnityEngine.CoreModule.dll"))?)?;
+        let e = crate::native::session::empty_engine("2019.4.9f1", [640, 480]);
+        crate::native::bind::install(&mut vm, &e);
+        let ty = e.managed_type(&vm, "UnityEngine.Sprite")?;
+        let obj = vm.new_object(&ty)?;
+        material::new_asset(&e, &mut vm, obj, 213, "", Default::default())?;
+        let invoke = |vm: &mut Runtime, method, args: &[Value]| -> anyhow::Result<Value> {
+            let call = vm.find_method(core, DATA_2019, method, args.len() + 1)?;
+            let mut all = vec![Value::Object(obj)];
+            all.extend_from_slice(args);
+            Ok(vm.invoke(call, &all)?.unwrap_or(Value::Null))
+        };
+        assert_eq!(invoke(&mut vm, "GetVertexCount", &[])?.as_i32()?, 4);
+        invoke(&mut vm, "SetVertexCount", &[Value::I32(3)])?;
+        assert_eq!(invoke(&mut vm, "GetVertexCount", &[])?.as_i32()?, 3);
+        let src = vm.allocate_domain_storage(64, 16)?;
+        let pointer = Value::NativeInt(src as isize);
+        for (get, set, stride, count, bytes) in [
+            ("GetIndicesInfo_Injected", "SetIndicesData", 2, 3, vec![2, 0, 1, 0, 0, 0]),
+            ("GetBindPoseInfo_Injected", "SetBindPoseData", 64, 1, (0..64).collect()),
+        ] {
+            vm.write_native(src, &bytes)?;
+            invoke(&mut vm, set, &[pointer.clone(), Value::I32(count)])?;
+            vm.write_native(src, &vec![0; bytes.len()])?;
+            let ty = vm.find_type(core, "UnityEngine.U2D.SpriteChannelInfo")?;
+            let empty = vm.default_value(&ty)?;
+            let slot = vm.box_value(empty, &ty)?.as_object()?;
+            let _root = vm.root(slot)?;
+            let address = crysirror_dotnet::clr::value::ManagedByRef::Boxed(slot);
+            invoke(&mut vm, get, &[Value::ByRef(address.clone())])?;
+            let Value::Struct(info) = vm.read_byref(&address)? else { anyhow::bail!("SpriteChannelInfo") };
+            for (key, value) in info.fields {
+                match vm.assembly(key.assembly)?.field(key.token)?.name.as_str() {
+                    "m_Count" => assert_eq!(value.as_i32()?, count),
+                    "m_Stride" => assert_eq!(value.as_i32()?, stride),
+                    "m_Offset" => assert_eq!(value.as_i32()?, 0),
+                    "m_Buffer" => assert_eq!(vm.read_native(value.as_native_int()? as usize, bytes.len())?, bytes),
+                    other => anyhow::bail!("Unexpected field {other}"),
+                }
+            }
+        }
+        let ty = vm.find_type(core, "UnityEngine.U2D.SpriteBone")?;
+        let Value::Struct(mut bone) = vm.default_value(&ty)? else { anyhow::bail!("SpriteBone") };
+        let tk = vm.instance_fields(&ty)?.into_iter().find(|k| {
+            vm.assembly(k.assembly).and_then(|a| a.field(k.token)).is_ok_and(|f| f.name == "m_Length")
+        }).expect("m_Length");
+        bone.fields.insert(tk, Value::F32(5.25));
+        let expected = Value::Struct(bone);
+        let table = Value::Object(vm.new_array(ty, vec![expected.clone()])?);
+        invoke(&mut vm, "SetBoneData", std::slice::from_ref(&table))?;
+        let result = invoke(&mut vm, "GetBoneInfo", &[])?;
+        assert_ne!(result, table);
+        assert_eq!(vm.array_values(&result)?, [expected]);
+        vm.release_domain_storage(src)?;
+        Ok(())
+    }
+
+}
+
+#[test]
+#[ignore = "requires original KKS 2019.4.9f1 Managed modules and UI bundle"]
+fn installed_kks_tight_ui_sprite_keeps_original_primary_stream() -> anyhow::Result<()> {
+    use crysirror_core::{path::{Mount, VfsPath}, state::ClientId};
+    use crysirror_dotnet::clr::value::ManagedByRef;
+    use std::path::PathBuf;
+    let dir = PathBuf::from(std::env::var("UNITY_MODULES_2019")?);
+    let root = dir.parent().and_then(std::path::Path::parent).unwrap();
+    let mut vm = Runtime::with_game_config(Default::default());
+    vm.load_assembly(&std::fs::read(dir.join("mscorlib.dll"))?)?;
+    let core = vm.load_assembly(&std::fs::read(dir.join("UnityEngine.CoreModule.dll"))?)?;
+    let e = crate::native::session::empty_engine("2019.4.9f1", [640, 480]);
+    crate::native::bind::install(&mut vm, &e);
+    let qa = std::env::temp_dir().join(format!("kks-ui-sprite-audit-{}", std::process::id()));
+    std::fs::create_dir(&qa)?;
+    let mut vfs = crysirror_runtime::vfs::DiskVfs::new(root, &qa)?;
+    let client = ClientId(1);
+    vfs.register(client, "unity", "kks-ui-sprite")?;
+    let path = VfsPath::new(Mount::Asset, "abdata/ui/00.unity3d")?;
+    let bundle = crate::bundle::Bundle::open(vfs.storage(client)?.open_asset(&path)?)?;
+    let mut found = None;
+    for node in bundle.nodes.iter().filter(|n| n.flags & 4 != 0) {
+        let file = crate::SerializedFile::open(bundle.reader(node))?;
+        if let Some(tight) = file.objects.iter().find(|o| o.path_id == -3091149200412793119) {
+            assert_eq!(tight.class_id, 213);
+            found = Some(file.decode(tight)?);
+            break;
+        }
+    }
+    let fields = found.expect("original KKS 24-vertex UI sprite");
+    assert_eq!(fields.string("m_Name"), Some("sp_commu_08_02"));
+    let rd = fields.fields("m_RD").unwrap();
+    let vd = rd.fields("m_VertexData").unwrap();
+    let crate::managed::Value::Bytes(bytes) = vd.get("m_DataSize").unwrap() else { anyhow::bail!("vertex stream") };
+    let expected_pos = bytes[..288].to_vec();
+    let expected_uv = bytes[288..480].to_vec();
+    let crate::managed::Value::Bytes(idx) = rd.get("m_IndexBuffer").unwrap() else { anyhow::bail!("index stream") };
+    let expected_idx = idx.clone();
+    // Run the same production object load used by AssetBundle calls, not
+    // just a synthetic Sprite with the serialized fields injected.
+    let file = {
+        let mut files = e.files()?;
+        let bundle = files.open_bundle(&path, bundle)?;
+        files.bundles[bundle].files.iter().copied()
+            .find(|&file| files.files[file].file.objects.iter().any(|o| o.path_id == -3091149200412793119))
+            .expect("resident CAB containing the original Sprite")
+    };
+    let id = crate::native::loader::load(&e, &mut vm, crate::native::assets::Source {
+        file, path_id: -3091149200412793119,
+    })?.expect("production Sprite wrapper");
+    let obj = e.world()?.wrapper_opt(Some(id)).as_object()?;
+    let invoke = |vm: &mut Runtime, method, args: &[Value]| -> anyhow::Result<Value> {
+        let call = vm.find_method(core, DATA_2019, method, args.len() + 1)?;
+        let mut all = vec![Value::Object(obj)];
+        all.extend_from_slice(args);
+        Ok(vm.invoke(call, &all)?.unwrap_or(Value::Null))
+    };
+    assert_eq!(invoke(&mut vm, "GetVertexCount", &[])?.as_i32()?, 24);
+    assert_eq!(invoke(&mut vm, "GetPrimaryVertexStreamSize", &[])?.as_i32()?, 288);
+    let (pos, uv) = {
+        let g = e.gfx()?;
+        let data = &g.sprites.data[&id];
+        (data.views[&0], data.views[&4])
+    };
+    assert_eq!(pos.read(&mut vm, 0)?, expected_pos);
+    assert_eq!(uv.read(&mut vm, 4)?, expected_uv);
+    let ty = vm.find_type(core, "UnityEngine.U2D.SpriteChannelInfo")?;
+    let empty = vm.default_value(&ty)?;
+    let slot = vm.box_value(empty, &ty)?.as_object()?;
+    let _root = vm.root(slot)?;
+    let address = ManagedByRef::Boxed(slot);
+    invoke(&mut vm, "GetIndicesInfo_Injected", &[Value::ByRef(address.clone())])?;
+    let Value::Struct(out) = vm.read_byref(&address)? else { anyhow::bail!("index result") };
+    for (key, val) in out.fields {
+        match vm.assembly(key.assembly)?.field(key.token)?.name.as_str() {
+            "m_Count" => assert_eq!(val.as_i32()?, 84),
+            "m_Buffer" => assert_eq!(vm.read_native(val.as_native_int()? as usize, 168)?, expected_idx),
+            _ => {}
+        }
+    }
+    let vec2_ty = e.layouts.get(&mut vm, "UnityEngine.Vector2")?.ty;
+    let points = [Vec2::new(1., 1.), Vec2::new(2., 1.), Vec2::new(1., 2.)]
+        .into_iter().map(|p| e.layouts.new_vec2(&mut vm, p)).collect::<R<Vec<_>>>()?;
+    let points = Value::Object(vm.new_array(vec2_ty, points)?);
+    let index_ty = vm.builtin("System.UInt16");
+    let order = Value::Object(vm.new_array(index_ty, vec![Value::I32(0), Value::I32(1), Value::I32(2)])?);
+    let method = vm.find_method(core, "UnityEngine.Sprite", "OverrideGeometry", 2)?;
+    vm.invoke(method, &[Value::Object(obj), points, order])?;
+    assert!(vm.read_native(pos.addr, 1).is_err(), "superseded view must be released");
+    assert_eq!(invoke(&mut vm, "GetVertexCount", &[])?.as_i32()?, 3);
+    let new_indices = e.gfx()?.sprites.data[&id].views[&INDEX].read(&mut vm, INDEX)?;
+    assert_eq!(new_indices, [0, 0, 1, 0, 2, 0]);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires original KKS 2019.4.9f1 modules and 00.unity3d UI CAB"]
+fn installed_kks_raw_sprite_channel_alias_and_repack_2019() -> anyhow::Result<()> {
+    use crysirror_core::{path::{Mount, VfsPath}, state::ClientId};
+    use crysirror_dotnet::clr::value::ManagedByRef;
+    use std::{collections::BTreeMap, path::PathBuf};
+    let dir = PathBuf::from(std::env::var("UNITY_MODULES_2019")?);
+    let root = dir.parent().and_then(std::path::Path::parent).unwrap();
+    let mut vm = Runtime::with_game_config(Default::default());
+    vm.load_assembly(&std::fs::read(dir.join("mscorlib.dll"))?)?;
+    let core = vm.load_assembly(&std::fs::read(dir.join("UnityEngine.CoreModule.dll"))?)?;
+    let e = crate::native::session::empty_engine("2019.4.9f1", [640, 480]);
+    crate::native::bind::install(&mut vm, &e);
+    let qa = std::env::temp_dir().join(format!("kks-sprite-channel-19-{}", std::process::id()));
+    std::fs::create_dir_all(&qa)?;
+    let mut vfs = crysirror_runtime::vfs::DiskVfs::new(root, &qa)?;
+    let client = ClientId(1);
+    vfs.register(client, "unity", "kks-sprite-channel-19")?;
+    let path = VfsPath::new(Mount::Asset, "abdata/ui/00.unity3d")?;
+    let bundle = crate::bundle::Bundle::open(vfs.storage(client)?.open_asset(&path)?)?;
+    let source = {
+        let mut files = e.files()?;
+        let bundle = files.open_bundle(&path, bundle)?;
+        let path_id = -3091149200412793119;
+        let file = files.bundles[bundle].files.iter().copied()
+            .find(|&file| files.files[file].file.objects.iter().any(|o| o.path_id == path_id))
+            .expect("resident CAB containing the original Sprite");
+        crate::native::assets::Source { file, path_id }
+    };
+    let id = crate::native::loader::load(&e, &mut vm, source)?.expect("wrapped original Sprite");
+    let obj = e.world()?.wrapper_opt(Some(id));
+    let expected = props::with_fields(&e, id, |f, _| kks_ui_channels(f).map(|(p, uv, _)| [p.to_vec(), uv.to_vec()]))?
+        .expect("original positions and UVs");
+    let invoke = |vm: &mut Runtime, method, args: &[Value]| -> anyhow::Result<Value> {
+        let call = vm.find_method(core, DATA_2019, method, args.len() + 1)?;
+        let mut all = vec![obj.clone()];
+        all.extend_from_slice(args);
+        Ok(vm.invoke(call, &all)?.unwrap_or(Value::Null))
+    };
+    let ty = vm.find_type(core, "UnityEngine.U2D.SpriteChannelInfo")?;
+    let empty = vm.default_value(&ty)?;
+    let slot = vm.box_value(empty, &ty)?.as_object()?;
+    let _root = vm.root(slot)?;
+    let byref = ManagedByRef::Boxed(slot);
+    let info = |vm: &mut Runtime, k| -> anyhow::Result<(usize, usize, usize, usize)> {
+        invoke(vm, "GetChannelInfo_Injected", &[Value::I32(k), Value::ByRef(byref.clone())])?;
+        let Value::Struct(info) = vm.read_byref(&byref)? else { anyhow::bail!("SpriteChannelInfo") };
+        let mut members = BTreeMap::new();
+        for (key, value) in info.fields {
+            let name = vm.assembly(key.assembly)?.field(key.token)?.name.clone();
+            members.insert(name, value);
+        }
+        Ok((members["m_Buffer"].as_native_int()? as usize, members["m_Count"].as_i32()? as usize,
+            members["m_Offset"].as_i32()? as usize, members["m_Stride"].as_i32()? as usize))
+    };
+    for (k, has) in [(-1, 0), (0, 1), (1, 0), (3, 0), (4, 1), (12, 0), (13, 0)] {
+        assert_eq!(invoke(&mut vm, "HasVertexAttribute", &[Value::I32(k)])?.as_i32()?, has);
+    }
+    let initial = info(&mut vm, 0)?;
+    assert_eq!(initial, (initial.0, 24, 0, 12));
+    assert_eq!(info(&mut vm, 4)?, (initial.0, 24, 288, 8));
+    assert_eq!(info(&mut vm, 1)?, initial, "retail builds a view with default stream when descriptor is absent");
+    assert_eq!(vm.read_native(initial.0, 288)?, expected[0]);
+    assert_eq!(vm.read_native(initial.0 + 288, 192)?, expected[1]);
+    let colors = vm.allocate_domain_storage(96, 4)?;
+    vm.write_native(colors, &[93; 96])?;
+    invoke(&mut vm, "SetChannelData", &[Value::I32(3), Value::NativeInt(colors as isize)])?;
+    let next = info(&mut vm, 0)?;
+    assert_ne!(next.0, initial.0);
+    assert!(vm.read_native(initial.0, 1).is_err());
+    assert_eq!(info(&mut vm, 3)?, (next.0, 24, 288, 12));
+    assert_eq!(info(&mut vm, 4)?, (next.0, 24, 292, 12));
+    assert_eq!(invoke(&mut vm, "HasVertexAttribute", &[Value::I32(3)])?.as_i32()?, 1);
+    assert_eq!(vm.read_native(next.0, 288)?, expected[0]);
+    let interleaved = vm.read_native(next.0 + 288, 288)?;
+    for (i, vertex) in interleaved.chunks_exact(12).enumerate() {
+        assert_eq!(vertex[..4], [93;4]);
+        assert_eq!(vertex[4..], expected[1][i*8..i*8+8]);
+    }
+    let slice = e.gfx()?.sprites.data[&id].views[&4];
+    assert_eq!(slice.read(&mut vm, 4)?, expected[1]);
+    assert!(invoke(&mut vm, "SetChannelData", &[Value::I32(4), Value::NativeInt(colors as isize)]).is_err(), "undersized guest source");
+    assert_eq!(info(&mut vm, 0)?, next);
+    // Real native property names bind to the same sprite projection state,
+    // not a parallel compatibility-only value.
+    let snap = "UnityEngine.U2D.PixelPerfectRendering";
+    vm.invoke_static(core, snap, "set_pixelSnapSpacing", &[Value::F32(0.125)])?;
+    assert_eq!(vm.invoke_static(core, snap, "get_pixelSnapSpacing", &[])?, Some(Value::F32(0.125)));
+    assert_eq!(e.gfx()?.sprites.snap, 0.125);
+    let mut model = glam::Mat4::from_translation(Vec3::new(0.0625, 0.1875, -0.1875));
+    snap_translation_2019(&mut model, e.gfx()?.sprites.snap);
+    assert_eq!(model.w_axis.truncate(), Vec3::new(0., 0.25, -0.25));
+    assert_eq!(model.transform_point3(Vec3::new(0.1, 0., 0.)), Vec3::new(0.1, 0.25, -0.25));
+    vm.release_domain_storage(colors)?;
+    e.gfx()?.sprites.remove(&mut vm, id)?;
+    assert!(vm.read_native(next.0, 1).is_err());
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires original KKS 2019 modules, UI CAB and NativeArray view fixture"]
+fn installed_kks_2019_sprite_renderer_borrows_deformable_stream() -> anyhow::Result<()> {
+    use crate::native::{bind, session};
+    use crysirror_core::{path::{Mount, VfsPath}, state::ClientId};
+    use std::{fs, path::PathBuf};
+    let dir = PathBuf::from(std::env::var("UNITY_MODULES_2019")?);
+    let game = dir.parent().and_then(std::path::Path::parent).unwrap();
+    let mut vm = Runtime::with_game_config(Default::default());
+    vm.load_assembly(&fs::read(dir.join("mscorlib.dll"))?)?;
+    let core = vm.load_assembly(&fs::read(dir.join("UnityEngine.CoreModule.dll"))?)?;
+    let fixture = vm.load_assembly(&fs::read(std::env::var("UNITY_SPRITE_DEFORM_PROBE")?)?)?;
+    let e = session::empty_engine("2019.4.9f1", [640, 480]);
+    bind::install(&mut vm, &e);
+    session::mount_test_assets(&e, &dir, "kks-renderer-deform-19")?;
+    let qa = std::env::temp_dir().join(format!("kks-renderer-deform-19-{}", std::process::id()));
+    fs::create_dir_all(&qa)?;
+    let mut vfs = crysirror_runtime::vfs::DiskVfs::new(game, &qa)?;
+    let client = ClientId(1);
+    vfs.register(client, "unity", "kks-renderer-deform19")?;
+    let path = VfsPath::new(Mount::Asset, "abdata/ui/00.unity3d")?;
+    let bundle = crate::bundle::Bundle::open(vfs.storage(client)?.open_asset(&path)?)?;
+    let source = {
+        let mut files = e.files()?;
+        let bundle = files.open_bundle(&path, bundle)?;
+        let path_id = -3091149200412793119;
+        let file = files.bundles[bundle].files.iter().copied()
+            .find(|&file| files.files[file].file.objects.iter().any(|o| o.path_id == path_id))
+            .expect("loaded original Sprite CAB");
+        crate::native::assets::Source { file, path_id }
+    };
+    let sid = crate::native::loader::load(&e, &mut vm, source)?.expect("original Sprite");
+    let sprite = e.world()?.wrapper(sid)?;
+    initial(&e, &mut vm, sid)?;
+    let scene = e.world()?.new_scene("SpriteProbe", "SpriteProbe.unity", 0);
+    e.world()?.active_scene = scene;
+    let renderer_ty = e.managed_type(&vm, "UnityEngine.SpriteRenderer")?;
+    let go = bind::core::create_game_object(&e, &mut vm, None, "slide", false)?;
+    let rid = bind::core::add_component(&e, &mut vm, go, &renderer_ty)?;
+    let renderer = e.world()?.wrapper(rid)?;
+    let set_sprite = vm.find_method(core, "UnityEngine.SpriteRenderer", "set_sprite", 1)?;
+    vm.invoke(set_sprite, &[renderer.clone(), sprite])?;
+    let source = e.gfx()?.sprites.data[&sid].views[&0].read(&mut vm, 0)?;
+    let p = vm.allocate_domain_storage(source.len(), 16)?;
+    vm.write_native(p, &source)?;
+    let class = vm.find_type(core, RENDER_2019)?;
+    let draw = |vm: &mut Runtime, style: &str, p, n| -> anyhow::Result<_> {
+        let v = vm.invoke_static(fixture, "SpriteDeformProbe", style, &[Value::NativeInt(p as isize), Value::I32(n)])?.unwrap();
+        let Value::Struct(slot) = &v else { anyhow::bail!("native array"); };
+        let method = vm.find_method_by_signature(&class, "SetDeformableBuffer", &[renderer_ty.clone(), slot.ty.clone()])?;
+        Ok(vm.invoke(method, &[renderer.clone(), v])?)
+    };
+    // Drive the exact installed managed NativeArray overload, not only its
+    // ABI leaf, and confirm shared live bytes are read on each draw.
+    let err = draw(&mut vm, "PositionView", p, 23).expect_err("wrong position count");
+    assert!(format!("{err:?}").contains("InvalidOperationException")
+        && format!("{err:?}").contains("must match the vertex count of source Sprite"),
+        "installed managed length validation did not run: {err:?}");
+    assert_eq!(draw(&mut vm, "PositionView", p, 24)?, None);
+    let original = scalar(&source[..4]);
+    let first = geometry(&e, &mut vm, sid, rid)?.unwrap();
+    assert_eq!(first.vertices.len(), 24);
+    assert_eq!(first.triangles.len(), 28);
+    assert_eq!(first.vertices[0].0.x, original);
+    vm.write_native(p, &(original + 1.5).to_le_bytes())?;
+    assert_eq!(geometry(&e, &mut vm, sid, rid)?.unwrap().vertices[0].0.x, original + 1.5);
+    let override_box = mesh::bounds_value(&e, &mut vm, Vec3::new(1., 2., 3.), Vec3::new(4., 5., 6.))?;
+    vm.invoke_static(core, RENDER_2019, "SetLocalAABB", &[renderer.clone(), override_box])?;
+    assert_eq!(e.gfx()?.sprites.bounds(rid), Some((Vec3::new(1., 2., 3.), Vec3::new(4., 5., 6.))));
+    assert_eq!(draw(&mut vm, "ByteView", p, 288)?, None);
+    vm.release_domain_storage(p)?;
+    assert!(geometry(&e, &mut vm, sid, rid).is_err(), "renderer consumed expired borrow");
+    vm.invoke_static(core, RENDER_2019, "DeactivateDeformableBuffer", &[renderer])?;
+    assert!(geometry(&e, &mut vm, sid, rid)?.is_none());
+    assert!(e.gfx()?.sprites.bounds(rid).is_none());
+    Ok(())
 }

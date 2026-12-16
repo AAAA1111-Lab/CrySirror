@@ -17,6 +17,9 @@ const ADS: &str = "UnityEngine.Advertisements.UnityAdsSettings";
 
 pub(super) fn install(vm: &mut Runtime, e: &Shared) {
     settings(vm, e);
+    if e.unity_version == "2019.4.9f1" {
+        connect_2019::install(vm, e);
+    }
     attachments(vm, e);
     buffers(vm, e);
     for (owner, member, base) in [
@@ -159,6 +162,32 @@ fn attachments(vm: &mut Runtime, e: &Shared) {
 fn buffers(vm: &mut Runtime, e: &Shared) {
     // See rendertexture::buffer. Copies alias the same surface, but depth
     // and colour actions remain independent even on one RenderTexture.
+    if e.unity_version == "2017.4.24f1" {
+        // EC UnityPlayer RVA 0x645900 resolves a surface with the active
+        // graphics device and writes its identity to an explicit out slot.
+        // CrySirror keeps that identity opaque; no host graphics pointer
+        // crosses into the managed guest.
+        on(
+            vm,
+            e,
+            "UnityEngine.RenderBufferHelper",
+            &["INTERNAL_CALL_GetNativeRenderBufferPtr"],
+            2,
+            true,
+            |e, vm, a| {
+                let ptr = a[0].as_native_int()?;
+                if ptr != 0 {
+                    let id = i32::try_from(ptr >> 1)
+                        .map_err(|_| host("invalid RenderBuffer surface"))?;
+                    if id == 0 || !super::rendertexture::is_render_texture(e.world()?.obj(id)?.class) {
+                        return Err(host("invalid RenderBuffer surface"));
+                    }
+                }
+                put(vm, &a[1], Value::NativeInt(ptr))?;
+                Ok(None)
+            },
+        );
+    }
     on(
         vm,
         e,
@@ -174,15 +203,9 @@ fn buffers(vm: &mut Runtime, e: &Shared) {
     );
     for action in ["Load", "Store"] {
         for set in [false, true] {
-            let name = format!("{}{action}Action_Injected", if set { "Set" } else { "Get" });
-            on(
-                vm,
-                e,
-                BUFFER,
-                &[&name],
-                1 + usize::from(set),
-                true,
-                move |e, vm, a| {
+            let base = format!("{}{action}Action", if set { "Set" } else { "Get" });
+            let name = format!("{base}_Injected");
+            let action_call = move |e: &crate::native::Engine, vm: &mut Runtime, a: &[Value]| {
                     let f = capture(vm, &a[0])?;
                     let id = f.int("m_RenderTextureInstanceID").unwrap_or_default() as i32;
                     let ptr = f.int("m_BufferPtr").unwrap_or_default() as isize;
@@ -199,6 +222,9 @@ fn buffers(vm: &mut Runtime, e: &Shared) {
                     );
                     if set {
                         let n = a[1].as_i32()?;
+                        // EC's original RVAs 0x645840 / 0x645880 write a
+                        // byte, and the corresponding getters zero extend.
+                        let n = if e.unity_version == "2017.4.24f1" { n as u8 as i32 } else { n };
                         props::update_fields(e, id, |f| {
                             props::set_field(f, &key, Field::Int(i64::from(n)))
                         })?;
@@ -206,8 +232,13 @@ fn buffers(vm: &mut Runtime, e: &Shared) {
                     } else {
                         Ok(Some(Value::I32(props::get_num(e, id, &key, 0.)? as i32)))
                     }
-                },
-            );
+            };
+            on(vm, e, BUFFER, &[&name], 1 + usize::from(set), true, action_call.clone());
+            if e.unity_version == "2017.4.24f1" {
+                // EC routes the same byref RenderBuffer through the separate
+                // RenderBufferHelper instead of RenderBuffer.*_Injected.
+                on(vm, e, "UnityEngine.RenderBufferHelper", &[&base], 1 + usize::from(set), true, action_call);
+            }
         }
     }
 }
@@ -215,6 +246,14 @@ fn buffers(vm: &mut Runtime, e: &Shared) {
 // These are local settings, not a connection to an ad provider. Load the
 // serialized class 310 before the first write as well as before the first read.
 fn settings(vm: &mut Runtime, e: &Shared) {
+    if e.unity_version == "2017.4.24f1" {
+        // The retail platform gate at 0x56DD00 always returns true and
+        // SetPlatformEnabled (0x8B98A0) leaves it unchanged. The separate
+        // enabled flag below controls whether the Ads service should run.
+        on(vm, e, ADS, &["IsPlatformEnabled"], 1, true, |_, _, _| {
+            Ok(Some(Value::I32(1)))
+        });
+    }
     for (owner, name, path) in [
         (CONNECT, "enabled", "m_Enabled"),
         (CONNECT, "testMode", "m_TestMode"),
@@ -305,6 +344,9 @@ fn settings(vm: &mut Runtime, e: &Shared) {
         Ok(None)
     });
 }
+
+#[path = "framework18/connect_2019.rs"]
+mod connect_2019;
 
 #[cfg(test)]
 mod tests;

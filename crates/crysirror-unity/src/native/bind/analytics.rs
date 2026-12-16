@@ -188,6 +188,41 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         on(vm, e, owner, &["ForceUpdate", "UseSafeLock", "ReleaseSafeLock"], 0, is_static, |_, _, _| Ok(None));
         on(vm, e, owner, &["GetSafeTopMap"], 0, is_static, |_, _, _| Ok(Some(Value::NativeInt(0))));
     }
+    // ---- Remote config value maps (2019.4, 3BC1A0..3BCAA0) ----
+    // GetSafeTopMap never yields a map, so only null handles exist; a null
+    // map answers each read with the caller's default or an empty value.
+    const RH: &str = "UnityEngine.RemoteConfigSettingsHelper";
+    fn null_map(a: &Value) -> R<()> {
+        match a.as_native_int()? {
+            0 => Ok(()),
+            ptr => Err(crate::native::host(format!("remote config map {ptr:#x} was never issued"))),
+        }
+    }
+    on(vm, e, RH, &["GetSafeMap", "GetSafeArray"], 2, true, |_, _, a| { null_map(&a[0])?; Ok(Some(Value::NativeInt(0))) });
+    on(vm, e, RH, &["GetSafeArrayArray", "GetSafeArrayMap"], 2, true, |_, _, a| { null_map(&a[0])?; Ok(Some(Value::NativeInt(0))) });
+    on(vm, e, RH, &["GetSafeArraySize"], 1, true, |_, _, a| { null_map(&a[0])?; Ok(Some(Value::I64(0))) });
+    on(vm, e, RH, &["GetSafeArrayType"], 2, true, |_, _, a| { null_map(&a[0])?; Ok(Some(Value::I32(0))) });
+    on(vm, e, RH, &["GetSafeNumberArray"], 2, true, |_, _, a| { null_map(&a[0])?; Ok(Some(Value::I64(0))) });
+    on(vm, e, RH, &["GetSafeArrayFloat"], 2, true, |_, _, a| { null_map(&a[0])?; Ok(Some(Value::F32(0.))) });
+    on(vm, e, RH, &["GetSafeArrayBool"], 2, true, |_, _, a| { null_map(&a[0])?; Ok(boolean(false)) });
+    on(vm, e, RH, &["GetSafeArrayStringValue"], 2, true, |_, _, a| { null_map(&a[0])?; Ok(Some(Value::Null)) });
+    on(vm, e, RH, &["GetSafeNumber", "GetSafeFloat", "GetSafeBool"], 3, true, |_, _, a| { null_map(&a[0])?; Ok(Some(a[2].clone())) });
+    // The default is converted to a UTF-8 C string and back: null becomes
+    // empty and an embedded NUL ends it.
+    on(vm, e, RH, &["GetSafeStringValue"], 3, true, |e, vm, a| {
+        null_map(&a[0])?;
+        let value = if a[2].is_null() { String::new() } else { crate::native::text(vm, &a[2])? };
+        e.string(vm, value.split('\0').next().unwrap_or_default())
+    });
+    on(vm, e, RH, &["GetSafeMapKeys"], 1, true, |_, vm, a| {
+        null_map(&a[0])?;
+        Ok(Some(crate::player_bindings::string_array(vm, std::iter::empty())?))
+    });
+    on(vm, e, RH, &["GetSafeMapTypes"], 1, true, |e, vm, a| {
+        null_map(&a[0])?;
+        let tag = e.managed_type(vm, "UnityEngine.RemoteConfigSettingsHelper+Tag")?;
+        Ok(Some(Value::Object(vm.new_array(tag, Vec::new())?)))
+    });
     const RC: &str = "UnityEngine.RemoteConfigSettings";
     on(vm, e, RC, &["Internal_Create"], 2, true, |_, _, _| Ok(Some(Value::NativeInt(alloc()?))));
     on(vm, e, RC, &["Internal_Destroy", "AddSessionTag"], 1, true, |_, _, _| Ok(None));

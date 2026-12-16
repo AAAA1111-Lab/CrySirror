@@ -330,3 +330,42 @@ pub(super) fn fill_indices(vm:&mut Runtime,buffer:&Value,indices:&[i32])->R<()>{
     for (i,v) in indices.iter().enumerate(){b.raw.insert(i,v.to_le_bytes().to_vec());}
     Ok(())
 }
+
+
+// Unity 2017 RVA 471D80 reads the first word of each cull row and
+// uploads a contiguous Int32 stream. The current CPU ComputeBuffer adapter
+// consumes real raw words with stride 4; other byte-stride overlays are not
+// exposed as supported here.
+pub(super) fn fill_indices_2017(
+    e: &Engine,
+    vm: &mut Runtime,
+    buffer: &Value,
+    indices: &[i32],
+) -> R<()> {
+    const CAPACITY: &str =
+        "FillLightIndices Compute buffer size must be big enough to hold the full light index count.";
+    if buffer.is_null() {
+        e.warn(CAPACITY);
+        return Ok(());
+    }
+    let p = vm.get_field(buffer.as_object()?, "m_Ptr")?.as_native_int()?;
+    let mut all = buffers()?;
+    let Some(b) = all.get_mut(&p) else {
+        e.warn(CAPACITY);
+        return Ok(());
+    };
+    if b.count.saturating_mul(b.stride) < indices.len().saturating_mul(4) {
+        e.warn(CAPACITY);
+        return Ok(());
+    }
+    if indices.is_empty() {
+        return Ok(());
+    }
+    if b.stride != 4 {
+        return Err(host("Unity 2017 light-index upload requires a CPU stride-4 buffer"));
+    }
+    for (i, v) in indices.iter().enumerate() {
+        b.raw.insert(i, v.to_le_bytes().to_vec());
+    }
+    Ok(())
+}

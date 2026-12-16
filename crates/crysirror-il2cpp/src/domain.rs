@@ -13,10 +13,17 @@ use crate::{
 use anyhow::{Context, Result, ensure};
 use std::collections::HashMap;
 
+mod burst_options_v29;
+mod compile_ilpp_v29;
 mod closed_statics;
 mod environment;
 mod exceptions;
+mod litmotion_startup_v29;
+mod playerloop_v29;
 mod regex_timeout;
+mod sync_context_v29;
+#[cfg(test)]
+mod urp_v29;
 
 /// Windows PE section initialization at the preferred image base. The CLR owns
 /// later mutations. Executable bytes and host pointers never become data fields.
@@ -95,6 +102,11 @@ pub struct Domain<'m, 'p> {
     unity_objects: crate::unity_objects::UnityObjects,
     burst: crate::burst_delegate::Bindings,
     direct: crate::burst_direct::DirectCalls,
+    original_loop_subscriptions: Option<MethodHandle>,
+    original_playerloop: Option<std::sync::Arc<crate::playerloop_v29::VerifiedPlayerLoopV29>>,
+    live_playerloop: Option<(MethodHandle, std::sync::Arc<crate::managed_objects::playerloop_v29::LoopBridge>)>,
+    original_sync: Option<sync_context_v29::OriginalBootSync>,
+    original_data_path: Option<std::sync::Arc<str>>,
     vm: ImageRuntime,
 }
 
@@ -293,7 +305,12 @@ impl native_image::Resolver for MethodResolver<'_, '_, '_> {
         virtual_entry: bool,
     ) -> Result<Option<(MethodHandle, Option<u32>)>> {
         let d = &mut self.domain;
-        if d.metadata.version() != 27 || d.types.arch != il2cpp_code::Architecture::Amd64 {
+        let loop_closure = d.metadata.version() == 29 && !virtual_entry && parameters.is_empty()
+            && std::env::var_os("CRYSIRROR_V29_LITMOTION_BRINGUP").is_some_and(|v| v == "1")
+            && va.checked_sub(d.types.pe.image_base() + 0x22e37c0)
+                .is_some_and(|offset| offset < 8 * 0x50 && offset % 0x50 == 0)
+            && crate::RuntimeMetadata::describe(&d.types, 0x41403d0)? == (crate::UsageIdentity::Class { type_def: owner });
+        if (d.metadata.version() != 27 && !loop_closure) || d.types.arch != il2cpp_code::Architecture::Amd64 {
             return Ok(None);
         }
         let Ok((image, token)) = d.callee_token(va) else {
@@ -364,6 +381,15 @@ impl native_image::Resolver for MethodResolver<'_, '_, '_> {
                     other => other,
                 });
             }
+            if loop_closure {
+                let i = token.checked_sub(0x06000214).filter(|&i| i < 8)
+                    .context("unexpected v29 PlayerLoopHelper closure token")?;
+                ensure!(image == "LitMotion.dll" && m.class == "<>c"
+                    && m.name == format!("<Init>b__25_{i}")
+                    && va == d.types.pe.image_base() + 0x22e37c0 + u64::from(i) * 0x50
+                    && d.types.primitive(m.return_type)? == Primitive::Void,
+                    "unexpected original PlayerLoopHelper Action closure");
+            }
             let result = match d.types.primitive(m.return_type) {
                 Ok(Primitive::Void) => None,
                 _ => match crate::managed_objects::ref_identity(&d.types, m.return_type)? {
@@ -424,6 +450,9 @@ impl native_image::Resolver for MethodResolver<'_, '_, '_> {
         let target=crate::RuntimeMetadata::describe(&d.types,slot)?;
         Ok(crate::managed_objects::nominal_types(&d.types,d.metadata.definition_byval(owner)?)?.contains(&target))
     }
+    fn runtime_type_cast(&self,slot:u32,owner:u32,throw:u32)->Result<bool>{
+        crate::managed_objects::reflection::v29_runtime_type_cast_failure(&self.domain.types,slot,owner,throw)
+    }
     fn reference_comparison(&mut self,va:u64)->Result<Option<MethodHandle>>{
         let d=&mut self.domain;
         let pe=&d.types.pe;
@@ -455,7 +484,59 @@ impl native_image::Resolver for MethodResolver<'_, '_, '_> {
         let Some(rva)=va.checked_sub(pe.image_base()).and_then(|v|u32::try_from(v).ok()) else{return Ok(false)};
         Ok(crate::burst_delegate::executable(pe,rva,7).ok()==Some(&[0x48,0x3b,0xca,0x0f,0x94,0xc0,0xc3]))
     }
-    fn descriptor_result(&mut self,va:u64,slot:u32,tail:bool)->Result<Option<(MethodHandle,u32)>>{
+    fn burst_method_lookup(&mut self,rva:u32,receiver:u32,name:u32,slot:usize) -> Result<Option<(MethodHandle,u32)>> {
+        let d=&mut self.domain;
+        let Some(plan)=crate::managed_objects::reflection::v29_burst_method_lookup(&d.types,rva,receiver,name,slot)?
+            else {return Ok(None)};
+        let result=plan.result;
+        let initializer=d.link_initializer(result,self.callers)?;
+        let lookup=d.objects.link_v29_burst_method_lookup(&mut d.vm,&d.types,plan,initializer.method)?;
+        Ok(Some((lookup,result)))
+    }
+    fn v29_boot_queue_ctor(&mut self, site:u32, target:u64, owner:u32) -> Result<Option<MethodHandle>> {
+        if site==0x2dcb5a9 {
+            self.domain.link_original_boot_runner_ctor(self.callers,site,target,owner)
+        } else {
+            self.domain.link_original_boot_queue_ctor(self.callers,site,target,owner)
+        }
+    }
+    fn v29_original_unitask_full_loop(&mut self, site:u32) -> Result<Option<(MethodHandle,usize)>> {
+        self.domain.link_original_unitask_full_loop(self.callers,site)
+    }
+    fn v29_boot_data_path(&mut self, site:u32) -> Result<Option<(MethodHandle,u32,usize)>> {
+        self.domain.link_original_boot_data_path(self.callers,site)
+    }
+    fn v29_boot_thread_id(&mut self, site:u32) -> Result<Option<(MethodHandle,usize)>> {
+        self.domain.link_original_boot_thread_id(self.callers,site)
+    }
+    fn v29_boot_current_sync(&mut self, site: u32, target: u64) -> Result<Option<(MethodHandle,u32)>> {
+        self.domain.link_original_boot_current_sync(self.callers, site, target)
+    }
+    fn v29_playerloop_subscribe_group(&mut self,site:u32) -> Result<Option<(MethodHandle,usize)>> {
+        let Some(handle)=self.link_original_playerloop_subscriptions(site)? else {return Ok(None)};
+        Ok(Some((handle,(playerloop_v29::START-playerloop_v29::GROUP) as usize)))
+    }
+    fn v29_playerloop_install(&mut self, site:u32) -> Result<Option<(MethodHandle,usize)>> {
+        let Some(handle)=self.domain.link_original_playerloop_install(site,self.callers)? else {return Ok(None)};
+        Ok(Some((handle,(playerloop_v29::END-playerloop_v29::START) as usize)))
+    }
+    fn v29_dispatcher_exact_enum_cast(&self,site:u32,target:u64,slot:u32,element:u32) -> Result<bool> {
+        if !std::env::var_os("CRYSIRROR_V29_LITMOTION_BRINGUP").is_some_and(|v| v=="1") {
+            return Ok(false);
+        }
+        crate::managed_objects::enum_v29::v29_dispatcher_exact_enum_cast(&self.domain.types,site,target,slot,element)
+    }
+    fn v29_dispatcher_enum_values(&mut self,site:u32,receiver:u32,slot:usize) -> Result<Option<(MethodHandle,u32)>> {
+        if !std::env::var_os("CRYSIRROR_V29_LITMOTION_BRINGUP").is_some_and(|v| v=="1") {
+            return Ok(None);
+        }
+        let d = &mut self.domain;
+        d.objects.link_v29_dispatcher_enum_values(&mut d.vm,&d.types,site,receiver,slot)
+    }
+    fn v29_job_mode_setter(&mut self,rva:u32) -> Result<Option<(MethodHandle,usize)>> {
+        self.domain.vm.link_v29_job_mode_setter(&self.domain.types,rva)
+    }
+    fn descriptor_result(&mut self,va:u64,slot:u32,tail:bool)->Result<Option<native_image::DescriptorResult>>{
         use crate::burst_delegate::{helper_target,executable};
         let d=&mut self.domain;
         let pe=&d.types.pe;
@@ -470,7 +551,7 @@ impl native_image::Resolver for MethodResolver<'_, '_, '_> {
             let canonical=d.metadata.definition_byval(type_def)?;
             let guard=d.link_initializer(runtime_type,self.callers)?;
             let method=d.objects.object_get_type(&mut d.vm,&d.types,guard.method,Some(canonical))?;
-            return Ok(Some((method,runtime_type)))
+            return Ok(Some(native_image::DescriptorResult{method,owner:runtime_type,nonnull:false}))
         }
         let Ok((image,token))=d.callee_token(va) else {return Ok(None)};
         let ty=d.metadata.named_type("mscorlib","System","Type")?;
@@ -478,17 +559,90 @@ impl native_image::Resolver for MethodResolver<'_, '_, '_> {
         if image!="mscorlib.dll" || !d.metadata.owner_methods(ty)?.any(|i|d.types.method_definition(i as u32).is_ok_and(|m|m.token==token && m.name=="GetTypeFromHandle" && m.parameters==[arg] && m.flags & 0x10!=0)){return Ok(None)}
         let table=il2cpp_code::module_table(&d.types.pe,d.types.arch,image)?;
         let (_,bytes)=il2cpp_code::method_body(&d.types.pe,table,image,token)?;
+        if d.metadata.version()==29 {
+            // The preceding descriptor load identifies a real, non-zero
+            // registered type. The verified original wrapper's null-return
+            // branch is outside this statically typed case.
+            let canonical=crate::managed_objects::reflection::v29_type_from_registered_handle(&d.types,rva,type_index)?;
+            let type_guard=d.link_initializer(ty,self.callers)?;
+            let runtime_guard=d.link_initializer(runtime_type,self.callers)?;
+            let lookup=d.objects.object_get_type(&mut d.vm,&d.types,runtime_guard.method,Some(canonical))?;
+            let mut cil=vec![0x28];
+            cil.extend(type_guard.method.token.to_le_bytes());
+            cil.push(0x28);
+            cil.extend(lookup.token.to_le_bytes());
+            cil.push(0x2a);
+            let method=d.vm.shared_runtime().lock()?.define_scalar_il(0,true,1,cil)?;
+            return Ok(Some(native_image::DescriptorResult{method,owner:runtime_type,nonnull:true}))
+        }
         let sig=StaticSignature{parameters:vec![Primitive::I32],result:Primitive::I32};
         let lifted=native_image::lift_typed(d.types.arch,bytes,d.types.pe.image_base(),rva,&sig,&mut MethodResolver{domain:d,callers:self.callers},&[native_image::InstanceArgument::Descriptor(slot)],Some(runtime_type))?;
         let method=d.vm.install(&sig,lifted,|r,w|module_byte(&d.types.pe,r,w))?;
         let mut cil=vec![0x16,0x28];
         cil.extend(method.token.to_le_bytes()); cil.push(0x2a);
         let bound=d.vm.shared_runtime().lock()?.define_scalar_il(0,true,1,cil)?;
-        Ok(Some((bound,runtime_type)))
+        Ok(Some(native_image::DescriptorResult{method:bound,owner:runtime_type,nonnull:false}))
+    }
+    fn v29_inline_litmotion_event(&mut self,site:u32,bias:u32,register:usize,owner:u32) -> Result<Option<(MethodHandle,usize)>> {
+        if !std::env::var_os("CRYSIRROR_V29_LITMOTION_BRINGUP").is_some_and(|v| v=="1") {
+            return Ok(None);
+        }
+        self.domain.v29_inline_litmotion_event(site,bias,register,owner)
+    }
+    fn litmotion_subscription(&mut self,va:u64,owner:Option<u32>)->Result<Option<MethodHandle>>{
+        let d=&mut self.domain;
+        if va.checked_sub(d.types.pe.image_base())!=Some(0x22e0bb0)
+            || !std::env::var_os("CRYSIRROR_V29_LITMOTION_BRINGUP").is_some_and(|v|v=="1")
+        {return Ok(None)}
+        d.litmotion_subscribe(va,owner)
+    }
+    fn v29_exception_action_ctor(&mut self,va:u64,class:u32,target:u32) -> Result<Option<MethodHandle>> {
+        if !std::env::var_os("CRYSIRROR_V29_LITMOTION_BRINGUP").is_some_and(|v| v=="1") {
+            return Ok(None);
+        }
+        let d=&mut self.domain;
+        d.objects.v29_exception_action_ctor(&mut d.vm,&d.types,d.burst.metadata(),va,class,target)
     }
     fn ordinary_delegate(&mut self,va:u64,owner:u32,slot:u32)->Result<Option<MethodHandle>>{
+        use crate::managed_objects::action_v29;
         let d=&mut self.domain;
-        d.objects.ordinary_delegate(&mut d.vm,&d.types,va,owner,slot)
+        if !action_v29::action_type(&d.types,owner)? {
+            return d.objects.ordinary_delegate(&mut d.vm,&d.types,va,owner,slot);
+        }
+        if !action_v29::is_ctor(&d.types,owner,va)? { return Ok(None); }
+        let crate::UsageIdentity::Method { method_def, class_arguments, method_arguments } =
+            crate::RuntimeMetadata::describe(&d.types,slot)? else {anyhow::bail!("invalid Action MethodInfo slot")};
+        let target=d.types.method_definition(method_def)?;
+        ensure!(class_arguments.is_empty() && method_arguments.is_empty()
+            && target.class_arity==0 && target.method_arity==0 && target.parameters.is_empty()
+            && target.flags&0x440==0 && d.types.primitive(target.return_type)?==Primitive::Void,
+            "Action requires a regular zero-argument void target");
+        let (image,token,target_owner,is_static)=(target.image,target.token,target.owner,target.flags&0x10!=0);
+        let module=il2cpp_code::module_table(&d.types.pe,d.types.arch,image)?;
+        let (entry,_) = il2cpp_code::method_body(&d.types.pe,module,image,token)?;
+        let entry=d.types.pe.image_base()+u64::from(entry);
+        let method=if is_static {
+            d.resolve_at_depth(image,token,self.callers)?.method.clone()
+        } else {
+            let (method,result)=self.instance_method(entry,target_owner,&[],false)?.context("unresolved closed Action target")?;
+            ensure!(result.is_none(),"invalid closed Action return");
+            method
+        };
+        let d=&mut self.domain;
+        Ok(Some(d.objects.bind_v29_action(&mut d.vm,&d.types,owner,target_owner,is_static,method,slot,entry)?))
+    }
+    fn litmotion_runner_empty_copy(&mut self,rva:u32,src:u32,dst:u32) -> Result<Option<(MethodHandle,usize)>> {
+        if !std::env::var_os("CRYSIRROR_V29_LITMOTION_BRINGUP").is_some_and(|v| v == "1") {
+            return Ok(None);
+        }
+        let d = &mut self.domain;
+        d.objects.copy_v29_runner_default(&mut d.vm, &d.types, rva, src, dst)
+    }
+
+    fn action_invoke(&mut self,owner:u32)->Result<Option<MethodHandle>> {
+        let d=&mut self.domain;
+        if !crate::managed_objects::action_v29::action_type(&d.types,owner)? {return Ok(None);}
+        Ok(Some(d.objects.invoke_v29_action(&mut d.vm,&d.types,owner)?))
     }
     fn virtual_delegate(&mut self,va:u64,delegate:u32,owner:u32,slot:usize)->Result<Option<MethodHandle>>{
         let d=&mut self.domain;
@@ -673,10 +827,12 @@ impl native_image::Resolver for MethodResolver<'_, '_, '_> {
     }
     fn literal_initializer(&mut self, va: u64, arg: u64) -> Result<Option<(MethodHandle, u32)>> {
         let d = &mut self.domain;
-        if d.types.arch != il2cpp_code::Architecture::Amd64
-            || d.metadata.version() != 27
-            || !crate::runtime_metadata::is_initialize_thunk(&d.types.pe, va)
-        {
+        let verified_metadata_entry = match d.metadata.version() {
+            27 => crate::runtime_metadata::is_initialize_thunk(&d.types.pe, va),
+            29 => crate::runtime_metadata::is_v29_initialize(&d.types, va),
+            _ => false,
+        };
+        if d.types.arch != il2cpp_code::Architecture::Amd64 || !verified_metadata_entry {
             return Ok(None);
         }
         let slot = u32::try_from(
@@ -720,6 +876,18 @@ impl native_image::Resolver for MethodResolver<'_, '_, '_> {
         Ok(d.call_index()?.contains(va))
     }
 
+    fn v29_card_base(&self, rva:u32) -> Result<bool> {
+        crate::vector_code::v29_card_base(&self.domain.types,rva)
+    }
+    fn biased_pre_static_barrier(&self,rva:u32,bias:u32) -> Result<Option<(usize,u32,u32)>> {
+        crate::vector_code::biased_pre_static_barrier(&self.domain.types,rva,bias)
+    }
+    fn runtime_type_card(&self,rva:u32,slot:u32,offset:u32,bias:Option<u32>) -> Result<Option<(usize,u32)>> {
+        crate::vector_code::runtime_type_card(&self.domain.types,rva,slot,offset,bias)
+    }
+    fn biased_static_barrier(&self,rva:u32,slot:u32,offset:u32,bias:u32,base_reg:usize) -> Result<Option<usize>> {
+        crate::vector_code::biased_static_barrier(&self.domain.types,rva,slot,offset,bias,base_reg)
+    }
     fn inline_static_barrier(&self, rva: u32, slot: u32) -> Result<Option<usize>> {
         crate::vector_code::inline_static_barrier(&self.domain.types, rva, slot)
     }
@@ -732,6 +900,13 @@ impl native_image::Resolver for MethodResolver<'_, '_, '_> {
         let element = crate::array_empty::element(&d.types, slot, va)?
             .context("unrecognized closed generic native call")?;
         Ok((d.objects.link_empty(&mut d.vm, &d.types, element)?, element))
+    }
+    fn disabled_ilpp_method(&mut self,va:u64,slot:u32)->Result<Option<MethodHandle>>{
+        self.domain.portable_v29_ilpp_method(va,slot,self.callers)
+    }
+    fn v29_dictionary_constructor(&mut self,class:u32,method:u32)->Result<Option<MethodHandle>>{
+        let d=&mut self.domain;
+        d.objects.bind_v29_litmotion_dictionary_constructor(&mut d.vm,&d.types,class,method)
     }
     fn class(
         &mut self,
@@ -764,6 +939,11 @@ impl<'m, 'p> Domain<'m, 'p> {
             burst,
             direct: Default::default(),
             call_targets: None,
+            original_loop_subscriptions: None,
+            original_playerloop: None,
+            live_playerloop: None,
+            original_sync: None,
+            original_data_path: None,
             vm,
         })
     }
@@ -806,6 +986,29 @@ impl<'m, 'p> Domain<'m, 'p> {
                 && let Some(compiled) = self.processor_count(image, token, rva)?
             {
                 self.methods.insert(key.clone(), compiled);
+                return Ok(&self.methods[&key]);
+            }
+            if let Some(compiled) = self.portable_burst_options(image, token, rva)? {
+                self.methods.insert(key.clone(), compiled);
+                return Ok(&self.methods[&key]);
+            }
+            // Private v29 bring-up probe for the validated original
+            // empty animator state. Non-empty behavior remains fail-closed.
+            if token==0x06000009 && rva==0x22f3e50
+                && std::env::var_os("CRYSIRROR_V29_LITMOTION_BRINGUP").is_some_and(|v|v=="1")
+                && let Some(compiled)=self.litmotion_empty_update(image,token,rva,callers)?
+            {
+                self.methods.insert(key.clone(),compiled);
+                return Ok(&self.methods[&key]);
+            }
+            if std::env::var_os("CRYSIRROR_V29_LITMOTION_BRINGUP").is_some_and(|v| v == "1")
+                && let Some(method) = self.objects.link_v29_enum_cctor(
+                    &mut self.vm, &self.types, self.burst.metadata(), image, token, rva)?
+            {
+                self.methods.insert(key.clone(), Compiled {
+                    method,
+                    signature: StaticSignature { parameters: Vec::new(), result: Primitive::Void },
+                });
                 return Ok(&self.methods[&key]);
             }
             let signature = match self.types.static_signature(image, token) {
@@ -997,6 +1200,11 @@ impl<'m, 'p> Domain<'m, 'p> {
         };
         let identity = crate::RuntimeMetadata::describe(&self.types, slot)?;
         if matches!(request, R::Load(_)) {
+            if !crate::RuntimeMetadata::is_tagged_slot(&self.types, slot) {
+                // Only a proven CLR built-in initialized by Runtime::Init
+                // can be described without a tagged PE slot.
+                self.burst.metadata().publish(&self.types.registration_id, slot, &identity)?;
+            }
             if let crate::UsageIdentity::StringLiteral { index } = identity {
                 let (method, owner) =
                     self.objects
@@ -1018,7 +1226,7 @@ impl<'m, 'p> Domain<'m, 'p> {
             crate::array_empty::verify_cache(&self.types,*type_def,arg)?;
             match request {
                 R::Wide { offset:0,..} => return Ok(B::Wide(None)),
-                R::Initialize{bytes,pc,..} => {
+                R::Initialize{bytes,pc,zero_register:None,..} => {
                     let guard=crate::class_init::decode(bytes,pc,crate::class_init::helper_va(&self.types)?)?.context("invalid EmptyArray initialization guard")?;
                     let create=self.objects.link_empty(&mut self.vm,&self.types,arg)?;
                     let action=self.vm.shared_runtime().lock()?.define_scalar_callback(0,false,std::sync::Arc::new(move |rt,_|{
@@ -1069,7 +1277,10 @@ impl<'m, 'p> Domain<'m, 'p> {
                 let field = layout.static_field_at(offset)?;
                 let token = self
                     .statics
-                    .field(&mut self.vm, field, width)
+                    .field(
+                        &mut self.vm, field, width,
+                        width == 4 && self.types.packed_u16_pair(field)?,
+                    )
                     .with_context(|| {
                         format!(
                             "{}.{} at static offset {offset:#x}",
@@ -1078,9 +1289,11 @@ impl<'m, 'p> Domain<'m, 'p> {
                     })?;
                 Ok(B::Field(token))
             }
-            R::Initialize { bytes, pc, .. } => {
+            R::Initialize { bytes, pc, zero_register, .. } => {
+                ensure!(zero_register.is_none() || self.metadata.version()==29,
+                    "unsupported register-form cctor_finished guard ABI");
                 let helper = crate::class_init::helper_va(&self.types)?;
-                let guard = crate::class_init::decode(bytes, pc, helper)?
+                let guard = crate::class_init::decode_guard(bytes, pc, helper, zero_register)?
                     .context("unsupported native class initialization guard")?;
                 let entry = self.link_initializer(owner, callers)?;
                 Ok(B::Initialize(guard, entry.method))
@@ -1308,6 +1521,59 @@ impl LoadedModule {
         Ok(Self(resident))
     }
 
+    /// Exact, private Win64/IL2CPP opt-in. Refuse unknown GameAssembly/engine
+    /// pairs rather than substituting the Mono topology.
+    pub fn bind_original_player_loop_v29(&mut self, original_unity_player:&[u8]) -> Result<()> {
+        let profile=self.verified_default_player_loop_v29(original_unity_player)?;
+        self.0.with_dependent_mut(|_,d| {
+            ensure!(playerloop_v29::motion_plan(&d.types)?.is_some(),"unsupported v29 GameAssembly PlayerLoop bridge");
+            ensure!(d.original_playerloop.is_none(),"PlayerLoop bridge already admitted");
+            d.original_playerloop=Some(std::sync::Arc::new(profile));
+            Ok(())
+        })
+    }
+
+    /// The admitted native player resolves the manifest's assembly name
+    /// with il2cpp_domain_assembly_open and skips its entries only when no
+    /// image was loaded. Existing images still require a valid callback.
+    pub fn original_v29_manifest_has_image(&self, assembly: &str) -> Result<bool> {
+        self.0.with_dependent(|_, domain| {
+            ensure!(domain.original_playerloop.is_some(), "unverified v29 callback lookup");
+            domain.metadata.has_image(assembly)
+        })
+    }
+
+    /// Wire the actual mounted v29 asset directory into its guest namespace,
+    /// identical to the standalone Windows player's C:/game mapping.
+    pub fn bind_original_v29_data_directory(&mut self, directory:&str) -> Result<()> {
+        ensure!(!directory.is_empty() && directory.len()<=256 &&
+            directory.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c,b'_'|b'-'|b' ')),
+            "invalid original v29 data directory component");
+        self.0.with_dependent_mut(|_,d| {
+            ensure!(d.original_playerloop.is_some() && d.original_data_path.is_none(),
+                "unverified or duplicate Unity data directory binding");
+            d.original_data_path=Some(std::sync::Arc::from(format!("C:/game/{directory}")));
+            Ok(())
+        })
+    }
+
+    /// Reproduce the admitted Win64 Unity player's main-thread bootstrap
+    /// registration, before invoking its RuntimeInitialize callbacks.
+    pub fn initialize_original_v29_boot_thread(&mut self) -> Result<()> {
+        self.0.with_dependent_mut(|_, d| d.initialize_original_boot_sync())
+    }
+
+    /// Materialize a typed default PlayerLoop snapshot from an exact admitted
+    /// Win64 v29 engine binary. This does not start the scheduler.
+    pub fn verified_default_player_loop_v29(
+        &self,
+        original_unity_player: &[u8],
+    ) -> Result<crate::playerloop_v29::VerifiedPlayerLoopV29> {
+        self.0.with_dependent(|_, domain| {
+            crate::playerloop_v29::VerifiedPlayerLoopV29::from_original(&domain.types, original_unity_player)
+        })
+    }
+
     #[cfg(test)]
     pub(crate) fn vector(&self, object: crate::clr::ObjectRef) -> Result<(u32, usize)> {
         self.0.with_dependent(|_, d| d.objects.vector(object))
@@ -1449,6 +1715,42 @@ impl LoadedModule {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    #[ignore = "requires installed SAMABAKE_ROOT"]
+    fn installed_v29_system_type_delimiter_keeps_immediate_word_width() -> anyhow::Result<()> {
+        let root=std::path::PathBuf::from(std::env::var("SAMABAKE_ROOT")?);
+        let mut bytes=std::fs::read(root.join("SamabakeScramble_Data/il2cpp_data/Metadata/global-metadata.dat"))?;
+        let pe=std::fs::read(root.join("GameAssembly.dll"))?;
+        let directory=crate::metadata::player_directory::read(&mut bytes,&pe)?.context("v29 metadata reader")?;
+        let metadata=directory.metadata(&bytes)?;
+        let mut d=Domain::new(&metadata,&pe)?;
+        let owner=d.metadata.named_type("mscorlib","System","Type")?;
+        let field=d.types.class_layout(owner)?.static_field_at(8)?.clone();
+        assert_eq!((field.name,field.type_tag,field.width),("Delimiter",3,Some(2)));
+        let slot=0x4199620;
+        let identity=d.burst.metadata().resolve(&d.types,slot)?.identity;
+        assert_eq!(identity,crate::UsageIdentity::Class{type_def:owner});
+        let rva=0x26b27ae;
+        let mut code=crate::burst_delegate::executable(&d.types.pe,rva,20)?.to_vec();
+        assert_eq!(&code[14..],&[0x66,0xc7,0x41,8,0x2e,0]);
+        code.push(0xc3);
+        let signature=StaticSignature{parameters:Vec::new(),result:Primitive::Void};
+        let base=d.types.pe.image_base();
+        let mut callers=Vec::new();
+        for b in [0x002e, 0x91ccu16, 0x00ff] {
+            code[18..20].copy_from_slice(&b.to_le_bytes());
+            let body=native_image::lift_typed(d.types.arch,&code,base,rva,&signature,
+                &mut MethodResolver{domain:&mut d,callers:&mut callers},&[],None)?;
+            let handle=d.vm.install(&signature,body,|a,w|module_byte(&d.types.pe,a,w))?;
+            assert_eq!(d.vm.invoke(handle,&[])?,None);
+            assert_eq!(d.statics.scalar_value(&d.vm,owner,field.token)?, Some(i32::from(b)));
+        }
+        code[17]=12; // no exact registered Char field at the changed offset
+        assert!(native_image::lift_typed(d.types.arch,&code,base,rva,&signature,
+            &mut MethodResolver{domain:&mut d,callers:&mut callers},&[],None).is_err());
+        Ok(())
+    }
+
     use super::*;
     use std::{fs, path::PathBuf};
 
@@ -2167,4 +2469,101 @@ mod inline_instance_tests {
         assert_eq!(d.statics.scalar_value(&d.vm, 2676, 0x04000246)?, Some(15));
         Ok(())
     }
+}
+#[cfg(test)]
+#[test]
+#[ignore = "requires original SAMABAKE_ROOT and records exact instance method provenance"]
+fn installed_litmotion_animator_instance_surface() -> Result<()> {
+    let root=std::path::PathBuf::from(std::env::var("SAMABAKE_ROOT")?);
+    let image=std::fs::read(root.join("GameAssembly.dll"))?;
+    let metadata=std::fs::read(root.join("SamabakeScramble_Data/il2cpp_data/Metadata/global-metadata.dat"))?;
+    let mut module=LoadedModule::load(metadata,image)?;
+    module.0.with_dependent_mut(|_,d| {
+        let image="LitMotion.Extensions.dll";
+        let table=il2cpp_code::module_table(&d.types.pe,d.types.arch,image)?;
+        let owner=d.metadata.named_type(image,"LitMotion.Extensions","TextMeshProMotionAnimator")?;
+        let layout=d.types.class_layout(owner)?;
+        for f in layout.fields {
+            eprintln!("registered LitMotion {} token {:#x} storage {:?} type {:?} modifiers={} raw-tag {:#x}",
+                f.name,f.token,f.storage,d.types.class_identity(f.type_index),f.type_modifiers,f.type_tag);
+        }
+        let argument=d.metadata.named_type("LitMotion","LitMotion","MotionHandle")?;
+        let motion_index=d.metadata.definition_byval(argument)?;
+        assert_eq!(d.types.class_definition(motion_index)?,argument);
+        assert!(matches!(crate::RuntimeMetadata::describe(&d.types,0x4140bd0)?,
+            crate::UsageIdentity::Method{method_def:106581,class_arguments,method_arguments}
+                if class_arguments==[motion_index] && method_arguments.is_empty()));
+        assert!(d.types.class_definition(48352).is_err()); // distinct bounded analysis of inline CharInfo
+        let targets:[(u32,Primitive);2]=[(0x22f3c90,Primitive::Void),(0x22f4d60,Primitive::Bool)];
+        for (rva,result) in targets {
+            let image_base=d.types.pe.image_base();
+            let (key,body)=if rva==0x22f4d60 {
+                // A local optimizer clone, not a codegen MethodDef pointer.
+                // Admit only the two original typed call sites from Update.
+                assert!(d.callee_token(image_base+u64::from(rva)).is_err());
+                for at in [0x22f3f26,0x22f3fd0] {
+                    assert_eq!(crate::burst_delegate::helper_target(&d.types.pe,at,&[0xe8])?,rva);
+                    assert_eq!(crate::burst_delegate::executable(&d.types.pe,at-5,5)?,[0x33,0xd2,0x48,0x8b,0xcf]);
+                    assert_eq!(crate::burst_delegate::executable(&d.types.pe,at+5,2)?,[0x84,0xc0]);
+                }
+                eprintln!("original optimizer-local animator update {rva:#x}: RCX original array element, null MethodInfo, AL result");
+                (0x06000009,crate::burst_delegate::executable(&d.types.pe,rva,0x750)?)
+            } else {
+                let (im,token)=d.callee_token(image_base+u64::from(rva))?;
+                assert_eq!(im,image);
+                let mut found=None;
+                for index in d.metadata.owner_methods(owner)? {
+                    let method=d.types.method_definition(index as u32)?;
+                    if method.token==token{assert!(found.replace(method).is_none());}
+                }
+                let m=found.context("LitMotion Return must be declared on original animator")?;
+                assert_eq!(d.types.primitive(m.return_type)?,result);
+                assert!(m.flags&0x410==0x10 && m.class_arity==0 && m.method_arity==0);
+                assert_eq!(m.parameters.len(),1);
+                assert_eq!(d.types.class_definition(m.parameters[0])?,owner);
+                let (entry,body)=il2cpp_code::method_body(&d.types.pe,table,image,m.token)?;
+                assert_eq!(entry,rva);
+                eprintln!("original static method {}::{} token {token:#x} RVA {rva:#x} result {result:?}",m.class,m.name);
+                (token,body)
+            };
+            let sig=StaticSignature{parameters:vec![Primitive::I32],result};
+            let mut callers=vec![(image.trim_end_matches(".dll").to_owned(),key)];
+            if let Err(e)=native_image::lift_typed(d.types.arch,body,image_base,rva,&sig,
+                &mut MethodResolver{domain:d,callers:&mut callers},
+                &[native_image::InstanceArgument::Class(owner)],None){
+                for cause in e.chain(){eprintln!("  current unsupported instance decode: {cause}");}
+            }else{
+                eprintln!("  instance body lowered, runtime verification still required");
+            }
+        }
+        let tmp=d.metadata.named_type("Unity.TextMeshPro","TMPro","TMP_Text")?;
+        let first_virtual=usize::try_from((0x7d8u32-0x138)/16)?;
+        let m=d.types.method_definition(d.metadata.virtual_method(tmp,first_virtual)?)?;
+        eprintln!("original TMP_Text dispatch slot {first_virtual} => {}::{}, token {:#x}; args {:?}, result {:?}",m.class,m.name,m.token,m.parameters,d.types.primitive(m.return_type));
+        Ok(())
+    })
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "requires installed SAMABAKE_ROOT Win64 player"]
+fn installed_v29_playerloop_current_set_roundtrip_and_sret() -> Result<()> {
+    let root = std::path::PathBuf::from(std::env::var_os("SAMABAKE_ROOT").context("SAMABAKE_ROOT")?);
+    let image = std::fs::read(root.join("GameAssembly.dll"))?;
+    let data = std::fs::read(root.join("SamabakeScramble_Data/il2cpp_data/Metadata/global-metadata.dat"))?;
+    let player = std::fs::read(root.join("UnityPlayer.dll"))?;
+    let mut module=LoadedModule::load(data,image)?;
+    let original=module.verified_default_player_loop_v29(&player)?;
+    module.0.with_dependent_mut(|_,d| {
+        let ty=d.metadata.named_type("mscorlib","System","RuntimeType")?;
+        let init=d.link_initializer(ty,&mut Vec::new())?.method;
+        let bridge=d.objects.v29_player_loop(&mut d.vm,&d.types,&original,init)?;
+        let delegate=original.update_delegate_type().definition;
+        let init=d.link_initializer(delegate,&mut Vec::new())?.method;
+        let allocate=d.objects.allocator(&mut d.vm,&d.types,delegate,init)?;
+        let reference=d.vm.invoke(allocate,&[])?.context("missing UpdateFunction object")?.as_i32()?;
+        let shared=d.vm.shared_runtime();
+        let mut rt=shared.lock()?;
+        bridge.exercise_original_value_roundtrip(&mut rt,reference)
+    })
 }

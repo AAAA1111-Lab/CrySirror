@@ -838,7 +838,58 @@ impl Assets {
         count
     }
     pub fn tasks_inspect(&self) -> serde_json::Value {
-        serde_json::json!({"budget_bytes":self.asynchronous.budget,"nonblocking":self.asynchronous.nonblocking,"resident_bytes":self.asynchronous.resident,"generated_model_bytes":self.model_bytes,"io":self.asynchronous.io.stats(),"cpu":self.asynchronous.cpu.stats(),"assets":self.asynchronous.entries.values().map(|e|&e.status).collect::<Vec<_>>()})
+        let mut report = serde_json::json!({"budget_bytes":self.asynchronous.budget,"nonblocking":self.asynchronous.nonblocking,"resident_bytes":self.asynchronous.resident,"generated_model_bytes":self.model_bytes,"io":self.asynchronous.io.stats(),"cpu":self.asynchronous.cpu.stats(),"assets":self.asynchronous.entries.values().map(|e|&e.status).collect::<Vec<_>>()});
+        // Count immutable backing allocations by transport format, without
+        // reading GPU caches or exposing any asset names. Diagnostic only.
+        if std::env::var_os("CRYSIRROR_GENERATED_ASSET_COUNTS").is_some() {
+            let mut buckets = std::collections::BTreeMap::<&str, (usize, usize, usize)>::new();
+            let mut seen = std::collections::HashSet::new();
+            let mut digests = std::collections::HashMap::<&str, Vec<&[u8]>>::new();
+            let (mut duplicate_bytes, mut duplicate_entries) = (0usize, 0usize);
+            for (key, data) in &self.models {
+                if !seen.insert(Arc::as_ptr(data)) { continue; }
+                // upload_model names include a slot id and a content digest;
+                // evaluate cross-slot sharing without changing path lifetime.
+                if let Some((_, hash)) = key.strip_suffix(".glb").and_then(|p| p.rsplit_once('-'))
+                    && hash.len() == 64 && hash.bytes().all(|c| c.is_ascii_hexdigit())
+                {
+                    let prior = digests.entry(hash).or_default();
+                    if prior.contains(&data.as_ref()) {
+                        duplicate_entries += 1;
+                        duplicate_bytes += data.len();
+                    } else {
+                        prior.push(data);
+                    }
+                }
+                let bucket = if super::is_model_image(key.splitn(3, ':').nth(2).unwrap_or(key)) {
+                    "external_image"
+                } else {
+                    let header = data.get(12..16).zip(data.get(16..20)).and_then(|(n, tag)| {
+                        if tag != b"JSON" { return None; }
+                        let n = u32::from_le_bytes(n.try_into().ok()?) as usize;
+                        std::str::from_utf8(data.get(20..20usize.checked_add(n)?)?).ok()
+                    }).unwrap_or_default();
+                    if header.contains(r#""crysirror_bc_texture""#) { "authored_bc" }
+                    else if header.contains(r#""crysirror_texture""#) {
+                        if header.contains(r#""rgba8-lz4""#) { "rgba8_lz4" }
+                        else if header.contains(r#""bc-base-to-rgba8""#) { "bc_base_to_rgba8" }
+                        else { "other_program_texture" }
+                    } else if header.contains(r#""crysirror_program""#) { "program_package" }
+                    else if header.contains(r#""crysirror_cube_lz4_lengths""#) { "program_cube_packed" }
+                    else if header.contains(r#""crysirror_cube""#) { "program_cube" }
+                    else { "other_model" }
+                };
+                let (count, bytes, largest) = buckets.entry(bucket).or_default();
+                *count += 1;
+                *bytes += data.len();
+                *largest = (*largest).max(data.len());
+            }
+            report["generated_backings"] = serde_json::to_value(buckets).unwrap_or_default();
+            report["generated_cross_slot_duplicate"] = serde_json::json!({
+                "bytes": duplicate_bytes, "entries":duplicate_entries
+            });
+        }
+        report
     }
 }
 

@@ -2,6 +2,7 @@
 //! Object, GameObject, Component, Behaviour, MonoBehaviour, ScriptableObject,
 //! Transform and RectTransform.
 mod config;
+mod hierarchy;
 mod primitive;
 mod remaining;
 use super::on;
@@ -211,6 +212,9 @@ pub(crate) fn add_component(e: &Engine, vm: &mut Runtime, go: i32, ty: &TypeHand
         };
         w.insert(vm, id, wrapper, class, ty.clone(), gname, kind)?;
         w.go_mut(go)?.components.push(id);
+        if class == world::legacy_views::CLASS {
+            w.refresh_legacy_view(id)?;
+        }
         id
     };
     if is_script {
@@ -218,6 +222,8 @@ pub(crate) fn add_component(e: &Engine, vm: &mut Runtime, go: i32, ty: &TypeHand
             vm.invoke(ctor, &[Value::Object(wrapper)])?;
         }
         lifecycle::activate(e, vm, &[id])?;
+    } else if class == super::camera::CLASS_CAMERA {
+        super::camera::sorting_2017::refresh(e, id)?;
     } else if class == 212 {
         super::renderer::init_sprite_renderer_material(e, vm, id)?;
     } else if class == 61 {
@@ -247,12 +253,9 @@ fn components_matching(
     recursive: bool,
     include_inactive: bool,
 ) -> R<Vec<i32>> {
-    let gos = if recursive { e.world()?.hierarchy(go) } else { vec![go] };
+    let gos = if recursive { e.world()?.search_hierarchy(go, include_inactive) } else { vec![go] };
     let mut out = Vec::new();
     for g in gos {
-        if recursive && g != go && !include_inactive && !e.world()?.active_in_hierarchy(g) {
-            continue;
-        }
         let comps = e.world()?.go(g)?.components.clone();
         for c in comps {
             let cty = e.world()?.obj(c)?.ty.clone();
@@ -275,8 +278,13 @@ pub(super) fn set_active(e: &Engine, vm: &mut Runtime, go: i32, active: bool) ->
     if e.world()?.go(go)?.active_self == active {
         return Ok(());
     }
-    e.world()?.go_mut(go)?.active_self = active;
+    {
+        let mut world = e.world()?;
+        world.go_mut(go)?.active_self = active;
+        world.refresh_legacy_view_hierarchy(go)?;
+    }
     let gos = e.world()?.hierarchy(go);
+    super::camera::sorting_2017::refresh_objects(e, &gos)?;
     let scripts = lifecycle::scripts_of(e, &gos)?;
     if e.world()?.go(go)?.scene != loader::ASSET_SCENE {
         lifecycle::refresh(e, vm, &scripts)?;
@@ -300,6 +308,7 @@ pub(crate) fn clone_object(e: &Engine, vm: &mut Runtime, original: &Value, paren
         let gos = e.world()?.hierarchy(new_root);
         let scripts = lifecycle::scripts_of(e, &gos)?;
         lifecycle::activate(e, vm, &scripts)?;
+        if let Some(p) = parent { hierarchy::children_changed(e,vm,p)?; }
         let w = e.world()?;
         return w.wrapper(*map.get(&oid).unwrap_or(&new_root));
     }
@@ -321,6 +330,9 @@ pub(crate) fn clone_object(e: &Engine, vm: &mut Runtime, original: &Value, paren
         w.insert(vm, id, wrapper, class, ty.clone(), format!("{name}(Clone)"), kind)?;
         id
     };
+    if class == 185 {
+        super::substance::clone_material(e, vm, oid, new_id)?;
+    }
     if class == world::CLASS_MONO_BEHAVIOUR {
         let src = e.world()?.obj(oid)?.wrapper.object();
         if let Some(ctor) = e.message(vm, &ty, ".ctor")? {
@@ -349,7 +361,7 @@ fn place(e: &Engine, vm: &mut Runtime, clone: &Value, pos: &Value, rot: &Value) 
     Ok(())
 }
 
-fn send_message(e: &Engine, vm: &mut Runtime, go: i32, method: &str, arg: &Value, broadcast: bool, require: bool) -> R<()> {
+pub(crate) fn send_message(e: &Engine, vm: &mut Runtime, go: i32, method: &str, arg: &Value, broadcast: bool, require: bool) -> R<()> {
     let gos = if broadcast { e.world()?.hierarchy(go) } else { vec![go] };
     let mut delivered = false;
     for g in gos {
@@ -490,7 +502,11 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
             return Ok(None);
         }
         let Some(target) = e.world()?.try_id(&a[0]) else { return Ok(None) };
-        let at = e.clock()?.time + f64::from(f32_arg(&a[1])?.max(0.0));
+        let delay = f32_arg(&a[1])?.max(0.0);
+        let at = e.clock()?.time + f64::from(delay);
+        if delay == 0.0 {
+            e.world()?.retire_legacy_views(target);
+        }
         e.schedule()?.destroy.push((target, at));
         Ok(None)
     });
@@ -808,6 +824,9 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
                 }
                 Kind::Component(c) => {
                     c.enabled = v;
+                    if w.obj(cid)?.class == world::legacy_views::CLASS {
+                        w.refresh_legacy_view(cid)?;
+                    }
                     false
                 }
                 _ => false,
@@ -815,6 +834,8 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         };
         if is_script {
             lifecycle::refresh(e, vm, &[cid])?;
+        } else {
+            super::camera::sorting_2017::refresh(e, cid)?;
         }
         Ok(None)
     });
@@ -1014,7 +1035,18 @@ fn generic_components(vm: &mut Runtime, e: &Shared) {
     // CastHelper<T> holds a live managed reference immediately before
     // onePointerFurtherThanT. Never serialize an ObjectRef as a native int.
     for owner in ["UnityEngine.GameObject", "UnityEngine.Component"] {
-        on(vm,e,owner,&["GetComponentFastPath"],2,false,|e,vm,a|{
+        // KKS 2019.4.9f1's GameObject Try thunk (RVA 0x9368e0) invokes the
+        // same lookup and stores the same result one pointer before the
+        // supplied field as Get (RVA 0x935b50); only the missing-result
+        // diagnostic flag differs. The managed out ref must become null.
+        let names: &[&str] = if owner == "UnityEngine.GameObject"
+            && e.unity_version == "2019.4.9f1"
+        {
+            &["GetComponentFastPath", "TryGetComponentFastPath"]
+        } else {
+            &["GetComponentFastPath"]
+        };
+        on(vm,e,owner,names,2,false,|e,vm,a|{
             use crysirror_dotnet::clr::value::ManagedByRef;
             let Value::ByRef(ManagedByRef::StructField{parent,field})=&a[2] else{
                 return Err(host("GetComponentFastPath needs a managed CastHelper field address"))
@@ -1164,6 +1196,10 @@ fn transforms(vm: &mut Runtime, e: &Shared) {
         let tr = id(e, &a[0])?;
         let s = e.layouts.vec3(vm, &a[1])?;
         let mut w = e.world()?;
+        if !s.is_finite() {
+            e.warn(format!("Transform {tr}: rejected non-finite scale {s:?}"));
+            return Ok(None);
+        }
         w.tr_mut(tr)?.scale = s;
         w.mark_changed(tr);
         Ok(None)
@@ -1192,8 +1228,7 @@ fn transforms(vm: &mut Runtime, e: &Shared) {
         let tr = id(e, &a[0])?;
         let q = e.layouts.quat(vm, &a[1])?;
         let mut w = e.world()?;
-        w.tr_mut(tr)?.rotation = q.normalize();
-        w.mark_changed(tr);
+        w.set_local_rotation(tr, q)?;
         Ok(None)
     });
     for (names, inverse) in [
@@ -1287,20 +1322,14 @@ fn transforms(vm: &mut Runtime, e: &Shared) {
         let w = e.world()?;
         Ok(Some(w.wrapper_opt(w.tr(w.id(&a[0])?)?.parent)))
     });
-    on(vm, e, T, &["set_parentInternal"], 1, false, |e, _, a| {
-        let mut w = e.world()?;
-        let tr = w.id(&a[0])?;
-        let p = if a[1].is_null() { None } else { Some(w.id(&a[1])?) };
-        w.set_parent(tr, p, true)?;
-        Ok(None)
-    });
-    on(vm, e, T, &["SetParent"], 2, false, |e, _, a| {
-        let mut w = e.world()?;
-        let tr = w.id(&a[0])?;
-        let p = if a[1].is_null() { None } else { Some(w.id(&a[1])?) };
-        w.set_parent(tr, p, bool_arg(&a[2])?)?;
-        Ok(None)
-    });
+    for (name, count) in [("set_parentInternal",1),("SetParent",2)] {
+        on(vm,e,T,&[name],count,false,move |e,vm,a| {
+            let tr=id(e,&a[0])?;
+            let parent=if a[1].is_null(){None}else{Some(id(e,&a[1])?)};
+            hierarchy::reparent(e,vm,tr,parent,count==1 || bool_arg(&a[2])?)?;
+            Ok(None)
+        });
+    }
     on(vm, e, T, &["get_root", "GetRoot"], 0, false, |e, _, a| {
         let w = e.world()?;
         let mut t = w.id(&a[0])?;
@@ -1327,11 +1356,12 @@ fn transforms(vm: &mut Runtime, e: &Shared) {
             }),
         }
     });
-    on(vm, e, T, &["DetachChildren"], 0, false, |e, _, a| {
-        let mut w = e.world()?;
-        let tr = w.id(&a[0])?;
-        for c in w.tr(tr)?.children.clone() {
-            w.set_parent(c, None, true)?;
+    on(vm, e, T, &["DetachChildren"], 0, false, |e, vm, a| {
+        let tr=id(e,&a[0])?;
+        let children=e.world()?.tr(tr)?.children.clone();
+        for c in children {
+            let still_attached=e.world()?.tr(c).is_ok_and(|t|t.parent==Some(tr));
+            if still_attached {hierarchy::reparent(e,vm,c,None,true)?;}
         }
         Ok(None)
     });
@@ -1494,4 +1524,107 @@ pub(crate) fn euler(q: Quat) -> Vec3 {
         if d < 0.0 { d + 360.0 } else { d }
     };
     Vec3::new(wrap(x), wrap(y), wrap(z))
+}
+
+#[test]
+#[ignore = "requires the original KKS 2019.4.9f1 modules in UNITY_MODULES_2019"]
+fn installed_kks_try_get_component_fast_path() -> anyhow::Result<()> {
+    use crysirror_dotnet::clr::value::ManagedByRef;
+    let dir = std::path::PathBuf::from(std::env::var("UNITY_MODULES_2019")?);
+    let mut vm = Runtime::with_game_config(Default::default());
+    vm.load_assembly(&std::fs::read(dir.join("mscorlib.dll"))?)?;
+    let core = vm.load_assembly(&std::fs::read(dir.join("UnityEngine.CoreModule.dll"))?)?;
+    let e = crate::native::session::empty_engine("2019.4.9f1", [2, 1]);
+    super::install(&mut vm, &e);
+    let scene = e.world()?.new_scene("TryGet", "TryGet.unity", 0);
+    e.world()?.active_scene = scene;
+    let go = create_game_object(&e, &mut vm, None, "TryGet target", false)?;
+    let game_object = e.world()?.wrapper(go)?;
+    let h = vm.find_method(core, "UnityEngine.GameObject", "TryGetComponentFastPath", 2)?;
+    let donor = create_game_object(&e, &mut vm, None, "unrelated donor", false)?;
+    let absent = e.managed_type(&vm, "UnityEngine.Camera")?;
+    let camera = add_component(&e, &mut vm, donor, &absent)?;
+    let (transform, unrelated) = {
+        let world = e.world()?;
+        (world.wrapper(world.transform_of(go)?)?, world.wrapper(camera)?)
+    };
+    for (type_name, seed, expected) in [
+        ("UnityEngine.Transform", Value::Null, transform),
+        ("UnityEngine.Camera", unrelated, Value::Null),
+    ] {
+        let ty = e.managed_type(&vm, type_name)?;
+        let mut helper = vm.find_type(core, "UnityEngine.CastHelper`1")?;
+        helper.generic_args = vec![ty.clone()].into();
+        let fields = vm.instance_fields(&helper)?;
+        let field = |name| -> anyhow::Result<_> {
+            fields.iter().find(|f| {
+                vm.assembly(f.assembly).and_then(|m| m.field(f.token)).is_ok_and(|f| f.name == name)
+            }).cloned().ok_or_else(|| anyhow::anyhow!("CastHelper field {name} missing"))
+        };
+        let t = field("t")?;
+        let next = field("onePointerFurtherThanT")?;
+        let empty = vm.default_value(&helper)?;
+        let slot = vm.box_value(empty, &helper)?.as_object()?;
+        let _root = vm.root(slot)?;
+        let output = ManagedByRef::StructField {
+            parent: Box::new(ManagedByRef::Boxed(slot)), field: t,
+        };
+        let next = ManagedByRef::StructField {
+            parent: Box::new(ManagedByRef::Boxed(slot)), field: next,
+        };
+        vm.write_byref(&output, seed)?;
+        let type_value = Value::Object(vm.type_object(&ty)?);
+        assert!(vm.invoke(h.clone(), &[
+            game_object.clone(), type_value, Value::ByRef(next),
+        ])?.is_none());
+        assert_eq!(vm.read_byref(&output)?, expected);
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires UNITY_MODULES_2018 from an installed Mono player"]
+fn inactive_template_component_search_is_relative_and_ordered() -> anyhow::Result<()> {
+    let dir = std::path::PathBuf::from(std::env::var("UNITY_MODULES_2018")?);
+    let mut vm = Runtime::with_game_config(Default::default());
+    vm.load_assembly(&std::fs::read(dir.join("mscorlib.dll"))?)?;
+    let core = vm.load_assembly(&std::fs::read(dir.join("UnityEngine.CoreModule.dll"))?)?;
+    let e = crate::native::session::empty_engine("2018.2.21f1", [2, 1]);
+    super::install(&mut vm, &e);
+    let scene = e.world()?.new_scene("Template", "Template.unity", 0);
+    e.world()?.active_scene = scene;
+    let root = create_game_object(&e, &mut vm, None, "Template", false)?;
+    let off = create_game_object(&e, &mut vm, None, "Off", false)?;
+    let nested = create_game_object(&e, &mut vm, None, "Nested", true)?;
+    let live = create_game_object(&e, &mut vm, None, "Live", true)?;
+    {
+        let mut w = e.world()?;
+        for (child, parent) in [(off, root), (nested, off), (live, root)] {
+            let tr = w.transform_of(child)?;
+            let target = w.transform_of(parent)?;
+            w.set_parent(tr, Some(target), false)?;
+        }
+        w.go_mut(root)?.active_self = false;
+        w.go_mut(off)?.active_self = false;
+        assert!(!w.active_in_hierarchy(live));
+    }
+    let query = vm.find_method(core, "UnityEngine.GameObject", "GetComponentInChildren", 2)?;
+    let rect = vm.find_type(core, "UnityEngine.RectTransform")?;
+    let arg = vm.type_object(&rect)?;
+    let _keep = vm.root(arg)?;
+    let get = |vm: &mut Runtime, go, include| -> anyhow::Result<Option<i32>> {
+        let obj = e.world()?.wrapper(go)?;
+        let result = vm.invoke(query.clone(), &[obj, Value::Object(arg), Value::I32(include)])?.unwrap();
+        Ok(e.world()?.try_id(&result))
+    };
+    let child = e.world()?.transform_of(live)?;
+    let grandchild = e.world()?.transform_of(nested)?;
+    assert_eq!(get(&mut vm, root, 0)?, Some(child));
+    assert_eq!(get(&mut vm, root, 1)?, Some(grandchild));
+    assert_eq!(get(&mut vm, off, 0)?, Some(grandchild));
+    e.world()?.go_mut(live)?.active_self = false;
+    assert_eq!(get(&mut vm, root, 0)?, None);
+    assert_eq!(get(&mut vm, live, 0)?, Some(child));
+    assert!(!e.world()?.active_in_hierarchy(live));
+    Ok(())
 }

@@ -82,6 +82,17 @@ impl ImageSurface {
         );
         Ok(())
     }
+
+    /// Reverse stored scanlines in place without changing channels or alpha.
+    pub fn flip_rows(&mut self) -> Result<()> {
+        self.validate()?;
+        let row = self.width as usize * 4;
+        for y in 0..self.height as usize / 2 {
+            let (first, last) = self.rgba.split_at_mut((self.height as usize - 1 - y) * row);
+            first[y * row..][..row].swap_with_slice(&mut last[..row]);
+        }
+        Ok(())
+    }
 }
 pub trait ImageDecoder: Send + Sync {
     /// Decode one ordinary top-left image. Native frame/pivot policies must be
@@ -107,6 +118,7 @@ pub mod kiss_tex;
 pub mod cursor;
 pub mod cximage;
 mod dds;
+pub use dds::decode_dxt_level;
 pub mod dual_texture;
 pub mod effects;
 pub mod nine_patch;
@@ -371,7 +383,17 @@ pub fn encode_jpeg(surface: &ImageSurface, quality: u8) -> Result<Vec<u8>> {
 
 /// Encode a checked CPU surface for the shared immutable resource store.
 pub fn encode_png(surface: &ImageSurface) -> Result<Vec<u8>> {
-    encode_png_channels(surface, PngChannels::Rgba)
+    encode_png_pixels(surface.width, surface.height, &surface.rgba)
+}
+
+/// Encode top-down RGBA8 pixels without materializing an owned image surface.
+pub fn encode_png_pixels(width: u32, height: u32, pixels: &[u8]) -> Result<Vec<u8>> {
+    use image::{ColorType, ImageEncoder};
+    ensure!(rgba_len(width, height)? == pixels.len(), "RGBA length mismatch");
+    let mut out = Vec::new();
+    image::codecs::png::PngEncoder::new(&mut out)
+        .write_image(pixels, width, height, ColorType::Rgba8)?;
+    Ok(out)
 }
 
 /// Channels to retain from a top-down RGBA surface in the PNG file.

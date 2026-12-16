@@ -1032,13 +1032,13 @@ impl VfxRenderer {
                             u.volume_params[3]=[l.fog_color[0],l.fog_color[1],l.fog_color[2],1.];
                         }
                         u.density_uv=c.uv_scale_offset;u.density=[c.warp_intensity[0],c.warp_intensity[1],1.,if c.children.is_some(){1.}else{0.}];u.density_keys=c.weights_zoom;
-                    },Some(crysirror_vfx::SpriteCoverage::HeatField(_))|None=>{}
+                    },Some(crysirror_vfx::SpriteCoverage::HeatField(_) | crysirror_vfx::SpriteCoverage::Animated(_))|None=>{}
                 }
                 u.mode[2] = *columns;
                 u.mode[3] = *rows;
                 u.animation = [
                     *frames as f32,
-                    *fps,
+                    if matches!(triplanar_coverage, Some(crysirror_vfx::SpriteCoverage::Animated(_))) { -1. } else { *fps },
                     *soft_distance,
                     if texture.is_none() { 1. } else { 0. },
                 ];
@@ -1167,6 +1167,10 @@ impl VfxRenderer {
         for e in &frame.emitters {
             // Pixel-plane emitters are already published as ordinary retained
             // mesh layers by Runtime, independently of a world-space camera.
+            if matches!(&e.render,RenderSpec::Sprite { triplanar_coverage: Some(crysirror_vfx::SpriteCoverage::Animated(a)),.. } if a.program.is_some()) {
+                // Consumed by ProgramRenderer, never draw a second sprite.
+                continue;
+            }
             if e.screen.is_some() {
                 continue;
             }
@@ -1344,6 +1348,11 @@ impl VfxRenderer {
             let per_child=e.render.density_children();let material_children=e.render.volume_material_children();
             let particles = visible.iter().map(|p|{
                 let mut g=gpu_particle(p);
+                if let RenderSpec::Sprite {columns,rows,triplanar_coverage:Some(crysirror_vfx::SpriteCoverage::Animated(a)),..}=&e.render {
+                    let cell=a.cells(p,*columns,*rows);
+                    g.size[2]=cell.first as f32;
+                    g.size[3]=(u32::from(cell.flip[0])+2*u32::from(cell.flip[1])) as f32;
+                }
                 if let Some(c)=per_child.and_then(|v|v.get(p.id as usize)){
                     let s=c.at(p.age);
                     // CPU-uploaded sprite only: ZW of size and ZW of metadata

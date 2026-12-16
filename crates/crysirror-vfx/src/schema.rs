@@ -662,10 +662,10 @@ pub struct HeatFieldSource {
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
-pub enum SpriteCoverage { Triplanar(TriplanarCoverage), Distorted(Box<DistortedCoverage>), LitVolume(Box<LitVolume>), Wispy(Box<WispyCoverage>), HeatField(Box<HeatFieldSource>) }
+pub enum SpriteCoverage { Animated(Box<crate::AnimatedSprite>), Triplanar(TriplanarCoverage), Distorted(Box<DistortedCoverage>), LitVolume(Box<LitVolume>), Wispy(Box<WispyCoverage>), HeatField(Box<HeatFieldSource>) }
 impl SpriteCoverage {
     pub fn resources(&self) -> impl Iterator<Item=&str> {
-        let paths:&[String]=match self { Self::Triplanar(t)=>std::slice::from_ref(&t.texture),
+        let paths:&[String]=match self { Self::Animated(_)=>&[], Self::Triplanar(t)=>std::slice::from_ref(&t.texture),
             Self::Distorted(t)=>&t.detail, Self::LitVolume(t)=>&t.detail, Self::Wispy(t)=>&t.detail, Self::HeatField(t)=>&t.color_and_mask };
         paths.iter().map(String::as_str)
     }
@@ -793,6 +793,8 @@ pub struct EmitterSpec {
     pub capacity: u32,
     pub seed: u32,
     pub overflow: OverflowPolicy,
+    #[serde(default, skip_serializing_if="Option::is_none")]
+    pub motion: Option<Box<crate::EmitterMotion>>,
     pub spawn: SpawnSpec,
     pub initialize: InitSpec,
     pub update: Vec<Module>,
@@ -835,6 +837,7 @@ impl Default for EmitterSpec {
             capacity: 1024,
             seed: 1,
             overflow: OverflowPolicy::DropNew,
+            motion: None,
             spawn: Default::default(),
             initialize: Default::default(),
             update: vec![],
@@ -958,7 +961,7 @@ impl RenderSpec {
                     "VFX flipbook grid/frame limits"
                 );
                 ensure!(
-                    texture.is_some() || (*columns == 1 && *rows == 1 && *frames == 1),
+                    texture.is_some() || (*columns == 1 && *rows == 1 && *frames == 1) || matches!(triplanar_coverage,Some(SpriteCoverage::Animated(a)) if a.program.is_some()),
                     "VFX flipbooks require an explicit texture asset"
                 );
                 ensure!(
@@ -971,6 +974,7 @@ impl RenderSpec {
                 if let Some(coverage) = triplanar_coverage {
                     for asset in coverage.resources(){logical_asset(asset)?;}
                     match coverage {
+                        SpriteCoverage::Animated(a)=>a.validate(*rows)?,
                         SpriteCoverage::HeatField(c)=>ensure!(c.depth_blend.is_finite() && c.depth_blend>0.,"invalid heat field depth blend"),
                         SpriteCoverage::Triplanar(c)=>{finite(&c.scroll)?;ensure!(c.scale.is_finite() && c.scale>0., "VFX triplanar coverage scale");}
                         SpriteCoverage::Wispy(c)=>{for row in c.uv.iter().chain(&c.life_keys){finite(row)?;}finite(&c.warp)?;}
@@ -1039,6 +1043,10 @@ impl RenderSpec {
 }
 impl EmitterSpec {
     pub fn validate(&self, parameters: &ParameterMap) -> Result<()> {
+        if let Some(motion) = &self.motion { motion.validate()?; }
+        if self.motion.is_some() || matches!(self.render, RenderSpec::Sprite {triplanar_coverage:Some(SpriteCoverage::Animated(_)),..}) {
+            ensure!(self.target == SimulationTarget::Cpu, "emitter motion and animated sprite streams require CPU simulation");
+        }
         if self.target == SimulationTarget::Gpu {
             validate_gpu_profile(self)?;
         }

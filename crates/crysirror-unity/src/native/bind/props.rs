@@ -89,8 +89,17 @@ pub(crate) fn floats(v: Option<&managed::Value>, n: usize) -> Option<Vec<f32>> {
 /// Component fields of a native component (and its source file).
 pub(crate) fn component_fields(e: &Engine, id: i32) -> R<(Fields, Option<usize>)> {
     let w = e.world()?;
-    match &w.obj(id)?.kind {
-        Kind::Component(c) => Ok((c.fields.clone(), c.file)),
+    let obj = w.obj(id)?;
+    match &obj.kind {
+        Kind::Component(c) => {
+            // One-shot conversions consume an owned tree. Do not keep a
+            // second expanded copy alive on a never-rendered prefab.
+            let fields = match &obj.particle_source {
+                Some(source) => source.owned_fields()?,
+                None => c.fields.clone(),
+            };
+            Ok((fields, c.file))
+        }
         Kind::Asset(a) => Ok((a.fields.clone().unwrap_or_default(), a.source.map(|s| s.file))),
         _ => Err(host("not a native component")),
     }
@@ -98,8 +107,15 @@ pub(crate) fn component_fields(e: &Engine, id: i32) -> R<(Fields, Option<usize>)
 
 pub(crate) fn update_fields(e: &Engine, id: i32, f: impl FnOnce(&mut Fields)) -> R<()> {
     let mut w = e.world()?;
-    match &mut w.obj_mut(id)?.kind {
-        Kind::Component(c) => f(&mut c.fields),
+    let obj = w.obj_mut(id)?;
+    match &mut obj.kind {
+        Kind::Component(c) => {
+            if let Some(source) = &obj.particle_source {
+                c.fields = source.owned_fields()?;
+                obj.particle_source = None;
+            }
+            f(&mut c.fields)
+        }
         Kind::Asset(a) => f(a.fields.get_or_insert_with(Fields::default)),
         _ => return Err(host("not a native component")),
     }
@@ -111,14 +127,29 @@ pub(crate) fn update_fields(e: &Engine, id: i32, f: impl FnOnce(&mut Fields)) ->
 pub(crate) fn with_fields<T>(e: &Engine, id: i32, f: impl FnOnce(&Fields, Option<usize>) -> T) -> R<T> {
     static EMPTY: Fields = Fields(Vec::new());
     let w = e.world()?;
-    match &w.obj(id)?.kind {
-        Kind::Component(c) => Ok(f(&c.fields, c.file)),
+    let obj = w.obj(id)?;
+    match &obj.kind {
+        Kind::Component(c) => {
+            let fields = match &obj.particle_source {
+                Some(source) => source.fields()?,
+                None => &c.fields,
+            };
+            Ok(f(fields, c.file))
+        }
         Kind::Asset(a) => Ok(f(a.fields.as_ref().unwrap_or(&EMPTY), a.source.map(|s| s.file))),
         _ => Err(host("not a native component")),
     }
 }
 
 pub(crate) fn get_num(e: &Engine, id: i32, path: &str, default: f64) -> R<f64> {
+    // Header reads such as playOnAwake, looping and simulationSpeed
+    // do not require any of the nested particle modules.
+    if !path.contains('.') {
+        let w = e.world()?;
+        if let Kind::Component(c) = &w.obj(id)?.kind {
+            return Ok(num(c.fields.get(path)).unwrap_or(default));
+        }
+    }
     with_fields(e, id, |f, _| num(field(f, path)).unwrap_or(default))
 }
 

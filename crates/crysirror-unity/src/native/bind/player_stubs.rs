@@ -48,6 +48,18 @@ fn version_bit(version: &str) -> u8 {
 
 pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     let bit = version_bit(&e.unity_version);
+    // 2019.4 347820/347840/347860: the string-returning JNI calls build a
+    // managed string from an empty literal rather than returning null.
+    if bit == 4 {
+        const JNI: &str = "UnityEngine.AndroidJNI";
+        for (names, arity) in [
+            (&["CallStringMethod", "CallStaticStringMethod"][..], 3),
+            (&["GetStringField", "GetStaticStringField"][..], 2),
+            (&["GetStringChars", "GetStringUTFChars"][..], 1),
+        ] {
+            on(vm, e, JNI, names, arity, true, |e, vm, _| e.string(vm, ""));
+        }
+    }
     for &(mask, ty, name, arity, is_static, stub) in rows::ROWS {
         if mask & bit == 0 || vm.has_any_binding(ty, name, usize::from(arity), is_static) {
             continue;

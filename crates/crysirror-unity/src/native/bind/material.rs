@@ -3,6 +3,8 @@
 //! ImageConversion and the presentation-only Graphics/RenderTexture calls.
 pub(crate) mod volume;
 mod introspection;
+pub(crate) use introspection::tag_id;
+pub(crate) use introspection::{info as shader_info, render_type_tag};
 mod sprite_data;
 mod sprite_shapes;
 mod pixel_data;
@@ -22,6 +24,32 @@ use crate::native::{
 };
 use crysirror_dotnet::clr::{Runtime, Value, value::ObjectData};
 use glam::{Vec2, Vec4};
+
+// Unity retains the tail of a fixed-size array when a shorter update arrives.
+pub(super) fn fix_array_length(values: &mut Vec<f32>, old: &[f32]) {
+    if !old.is_empty() {
+        values.truncate(old.len());
+        values.extend_from_slice(&old[values.len()..]);
+    }
+}
+
+#[test]
+fn property_arrays_keep_tail_and_clamp_after_first_assignment() {
+    let mut a = vec![4.];
+    fix_array_length(&mut a, &[1., 2., 3.]);
+    assert_eq!(a, [4., 2., 3.]);
+    fix_array_length(&mut a, &[1.]);
+    assert_eq!(a, [4.]);
+}
+
+pub(super) fn color_element(element: i32) -> R<()> {
+    match element {
+        0 | 3 => Ok(()),
+        _ => Err(host(format!(
+            "unsupported RenderTexture subelement {element} for sampler"
+        ))),
+    }
+}
 
 pub(crate) const CLASS_MATERIAL: i32 = 21;
 pub(crate) const CLASS_TEXTURE_2D: i32 = 28;
@@ -154,6 +182,7 @@ pub(crate) fn pixels(e: &Engine, id: i32) -> R<Option<Pixels>> {
     let Some(mut p) = serialized_pixels(e, id, 0)? else { return Ok(None) };
     let mut g = e.gfx()?;
     p.revision = g.revision();
+    g.share_image(&mut p);
     g.textures.insert(id, p.clone());
     Ok(Some(p))
 }
@@ -167,6 +196,83 @@ pub(crate) fn model_pixels(e: &Engine, id: i32) -> R<Option<Pixels>> {
     }
     if let Some(p) = pages::sparse(e,id,0)? { return Ok(Some(p)); }
     serialized_pixels(e, id, 0)
+}
+
+/// Supply untouched GPU blocks for an explicit profile, keeping the normal
+/// pixel route for mutable/non-BC textures. Full size retains every authored
+/// mip and accounts for the existing default path's RGBA staging budget.
+pub(crate) fn authored_program_bc(e: &Engine, id: i32, budget: u64, started: bool, full_size: bool)
+    -> R<Option<(u64, Option<Vec<u8>>)>> {
+    use crysirror_scene::program::{BcFormat, encode_bc_texture, encode_full_bc_texture};
+    if e.gfx()?.textures.contains_key(&id) || pages::resolve(e, id)? != id {
+        return Ok(None);
+    }
+    if full_size && e.gfx()?.pages.is_sparse(id) {
+        return Ok(None);
+    }
+    let (width, height, format, levels, file, charge) = {
+        let world = e.world()?;
+        let obj = world.obj(id)?;
+        let Kind::Asset(asset) = &obj.kind else { return Ok(None); };
+        if obj.class != CLASS_TEXTURE_2D || full_size && asset.source.is_none() { return Ok(None); }
+        let Some(fields) = &asset.fields else { return Ok(None); };
+        let format = match fields.int("m_TextureFormat") {
+            Some(10) => BcFormat::Bc1,
+            Some(12) => BcFormat::Bc3,
+            Some(25) => BcFormat::Bc7,
+            _ => return Ok(None),
+        };
+        let (Some(w), Some(h)) = (fields.int("m_Width").and_then(|n| u32::try_from(n).ok()),
+                                 fields.int("m_Height").and_then(|n| u32::try_from(n).ok())) else { return Ok(None); };
+        if w.min(h) < 4 || w.max(h) > 8192 || !w.is_power_of_two() || !h.is_power_of_two()
+            || crate::unity6::mip_count(fields) != i64::from(w.max(h).ilog2() + 1) {
+            return Ok(None);
+        }
+        let base = if full_size { 0 } else { w.max(h).ilog2().saturating_sub(10) };
+        let count = w.max(h).ilog2() + 1;
+        let size: u64 = (base..count).map(|i| format.level_bytes((w >> i).max(1), (h >> i).max(1)) as u64).sum();
+        // A skinny texture may reach a sub-block edge before the cap.
+        if (w >> base).min(h >> base) < 4 { return Ok(None); }
+        let charge = if full_size { u64::from(w) * u64::from(h) * 4 } else { size };
+        if started && charge > budget { return Ok(Some((charge, None))); }
+        let Ok(levels) = (base..count).map(|i| crate::unity6::TextureLevel::select(fields, i)).collect::<anyhow::Result<Vec<_>>>() else { return Ok(None); };
+        (w >> base, h >> base, format, levels, asset.source.map(|src| src.file), charge)
+    };
+    let files = e.files()?;
+    let Ok(levels) = levels.into_iter().map(|mip| mip.bytes(&|path| texture_stream(&files, file, path))).collect::<anyhow::Result<Vec<_>>>() else { return Ok(None); };
+    let encode = if full_size { encode_full_bc_texture } else { encode_bc_texture };
+    Ok(encode(width, height, format, levels).ok().map(|data| (charge, Some(data))))
+}
+
+/// An immutable serialized BC base level can use the existing RGBA renderer
+/// exactly once. Never substitute it for a live, aliased, or sparse texture.
+pub(crate) fn compact_program_bc_base(e: &Engine, id: i32) -> R<Option<(u64, Vec<u8>)>> {
+    use crysirror_scene::program::{BcFormat, encode_bc_rgba_texture};
+    {
+        let g = e.gfx()?;
+        if g.textures.contains_key(&id) || g.pages.resolve(id) != id || g.pages.is_sparse(id) {
+            return Ok(None);
+        }
+    }
+    let (format, level, file) = {
+        let world = e.world()?;
+        let obj = world.obj(id)?;
+        if obj.class != CLASS_TEXTURE_2D { return Ok(None); }
+        let Kind::Asset(asset) = &obj.kind else { return Ok(None); };
+        let (Some(fields), Some(src)) = (&asset.fields, asset.source) else { return Ok(None); };
+        let format = match fields.int("m_TextureFormat") {
+            Some(10) => BcFormat::Bc1,
+            Some(12) => BcFormat::Bc3,
+            Some(25) => BcFormat::Bc7,
+            _ => return Ok(None),
+        };
+        let Ok(level) = crate::unity6::TextureLevel::select(fields, 0) else { return Ok(None); };
+        (format, level, src.file)
+    };
+    let (w, h) = level.dimensions();
+    let files = e.files()?;
+    let Ok(blocks) = level.bytes(&|path| texture_stream(&files, Some(file), path)) else { return Ok(None); };
+    Ok(encode_bc_rgba_texture(w, h, format, &blocks).ok().map(|payload| (u64::from(w) * u64::from(h) * 4, payload)))
 }
 
 pub(crate) fn texture_stream(files: &crate::native::assets::Files, file: Option<usize>, path: &str) -> Option<std::sync::Arc<dyn crysirror_core::service::AssetReader>> {
@@ -191,7 +297,7 @@ fn serialized_pixels(e: &Engine, id: i32, mip: u32) -> R<Option<Pixels>> {
     };
     match surface {
         Ok(s) => Ok(Some(Pixels {
-            width: s.width, height: s.height, rgba: std::sync::Arc::new(s.rgba), revision: 0,
+            width: s.width, height: s.height, rgba: s.rgba.into(), revision: 0,
         })),
         Err(err) => {
             e.warn(format!("texture {}: {err:#}", e.world()?.obj(id)?.name));
@@ -320,7 +426,7 @@ pub(crate) fn write_block(
     Ok(())
 }
 
-fn read_block(e: &Engine, id: i32, mip: i32, x: i32, y: i32, bw: i32, bh: i32) -> R<Vec<[u8; 4]>> {
+pub(super) fn read_block(e: &Engine, id: i32, mip: i32, x: i32, y: i32, bw: i32, bh: i32) -> R<Vec<[u8; 4]>> {
     let p = mips::cpu(e, id, mip)?;
     let (w, h) = (p.width as i32, p.height as i32);
     let count = usize::try_from(bw)
@@ -349,7 +455,7 @@ fn read_block(e: &Engine, id: i32, mip: i32, x: i32, y: i32, bw: i32, bh: i32) -
     Ok(out)
 }
 
-fn color_array(e: &Engine, vm: &mut Runtime, colors: &[[u8; 4]], c32: bool) -> R<Value> {
+pub(super) fn color_array(e: &Engine, vm: &mut Runtime, colors: &[[u8; 4]], c32: bool) -> R<Value> {
     let name = if c32 { "UnityEngine.Color32" } else { "UnityEngine.Color" };
     let mut values = Vec::with_capacity(colors.len());
     for c in colors {
@@ -360,6 +466,14 @@ fn color_array(e: &Engine, vm: &mut Runtime, colors: &[[u8; 4]], c32: bool) -> R
     Ok(Value::Object(vm.new_array(ty, values)?))
 }
 
+// Converting a GraphicsFormat to TextureFormat erases the transfer function.
+// Preserve it separately, as on serialized Unity textures.
+fn set_transfer(e: &Engine, id: i32, srgb: bool) -> R<()> {
+    props::update_fields(e, id, |f| {
+        props::set_field(f, "m_ColorSpace", managed::Value::Int(i64::from(srgb)));
+    })
+}
+
 pub(crate) fn create_texture(e: &Engine, vm: &mut Runtime, wrapper: &Value, w: i32, h: i32, format: i32) -> R<i32> {
     let (width,height) = (u32::try_from(w).ok(),u32::try_from(h).ok());
     // Zero sizes are valid: scripts create `new Texture2D(0, 0)` and load
@@ -367,9 +481,7 @@ pub(crate) fn create_texture(e: &Engine, vm: &mut Runtime, wrapper: &Value, w: i
     let count = width.zip(height).filter(|(w,h)| *w <= 16384 && *h <= 16384)
         .and_then(|(w,h)| usize::try_from(u64::from(w)*u64::from(h)*4).ok())
         .ok_or_else(|| host(format!("invalid Texture2D dimensions {w}x{h}")))?;
-    let mut rgba = Vec::new();
-    rgba.try_reserve_exact(count).map_err(|_| host("Texture2D pixel allocation failed"))?;
-    rgba.resize(count,0);
+    let rgba = e.gfx()?.transparent(count)?;
     let mut f = Fields::default();
     f.0.push(("m_IsReadable".into(), managed::Value::Bool(true)));
     f.0.push(("m_Width".into(), managed::Value::Int(i64::from(w))));
@@ -378,7 +490,7 @@ pub(crate) fn create_texture(e: &Engine, vm: &mut Runtime, wrapper: &Value, w: i
     let id = new_asset(e, vm, wrapper.as_object()?, CLASS_TEXTURE_2D, "", f)?;
     let mut g = e.gfx()?;
     let revision = g.revision();
-    g.textures.insert(id, Pixels { width: w as u32, height: h as u32, rgba: rgba.into(), revision });
+    g.textures.insert(id, Pixels { width: w as u32, height: h as u32, rgba, revision });
     Ok(id)
 }
 
@@ -604,6 +716,7 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         Ok(None)
     });
     on(vm, e, MA, &["SetRenderTextureImpl"], 3, false, move |e, vm, a| {
+        color_element(a[3].as_i32()?)?;
         let id = e.world()?.id(&a[0])?;
         let n = pname(e, &a[1])?;
         let t = e.world()?.try_id(&a[2]);
@@ -691,7 +804,15 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         Ok(None)
     });
     on(vm, e, MA, &["get_passCount"], 0, false, |_, _, _| Ok(Some(Value::I32(1))));
-    on(vm, e, MA, &["SetPass"], 1, false, |_, _, _| Ok(boolean(true)));
+    // Immediate draws (GL, UIR) sample the pass material's main texture.
+    on(vm, e, MA, &["SetPass"], 1, false, |e, vm, a| {
+        let id = e.world()?.id(&a[0])?;
+        let texture = material(e, vm, id)?.textures.get("_MainTex").and_then(|t| t.texture);
+        let mut g = e.gfx()?;
+        g.gl.pass_texture = texture;
+        g.gl.pass_material = Some(id);
+        Ok(boolean(true))
+    });
     on(vm, e, MA, &["get_enableInstancing", "get_doubleSidedGI"], 0, false, |_, _, _| Ok(boolean(false)));
     on(vm, e, MA, &["set_enableInstancing", "set_doubleSidedGI", "set_globalIlluminationFlags"], 1, false, |_, _, _| Ok(None));
     on(vm, e, MA, &["GetTagImpl", "GetTag"], 3, false, |_, _, a| Ok(Some(a[3].clone())));
@@ -716,22 +837,37 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     on(vm, e, SH, &["get_maximumLOD", "get_globalMaximumLOD"], 0, false, |_, _, _| Ok(Some(Value::I32(i32::MAX))));
     on(vm, e, SH, &["set_maximumLOD"], 1, false, |_, _, _| Ok(None));
     on(vm, e, SH, &["set_globalMaximumLOD", "set_maximumLOD"], 1, true, |_, _, _| Ok(None));
-    on(vm, e, SH, &["EnableKeyword"], 1, true, |e, vm, a| {
-        let k = text(vm, &a[0])?;
+    use super::shader_variants::keywords2019;
+    let versioned_keyword = |e: &Engine, vm: &Runtime, value: &Value| {
+        if keywords2019::active(e) { keywords2019::key(vm, value) } else { text(vm, value) }
+    };
+    on(vm, e, SH, &["EnableKeyword"], 1, true, move |e, vm, a| {
+        let k = versioned_keyword(e, vm, &a[0])?;
         let mut g = e.gfx()?;
+        if keywords2019::active(e) && !g.keyword_registry_2019.reserve(&k) {
+            return Ok(None);
+        }
         if !g.global_keywords.contains(&k) {
             g.global_keywords.push(k);
         }
         Ok(None)
     });
-    on(vm, e, SH, &["DisableKeyword"], 1, true, |e, vm, a| {
-        let k = text(vm, &a[0])?;
-        e.gfx()?.global_keywords.retain(|x| *x != k);
+    on(vm, e, SH, &["DisableKeyword"], 1, true, move |e, vm, a| {
+        let k = versioned_keyword(e, vm, &a[0])?;
+        let mut g = e.gfx()?;
+        if keywords2019::active(e) && !g.keyword_registry_2019.reserve(&k) {
+            return Ok(None);
+        }
+        g.global_keywords.retain(|x| *x != k);
         Ok(None)
     });
-    on(vm, e, SH, &["IsKeywordEnabled"], 1, true, |e, vm, a| {
-        let k = text(vm, &a[0])?;
-        Ok(boolean(e.gfx()?.global_keywords.contains(&k)))
+    on(vm, e, SH, &["IsKeywordEnabled"], 1, true, move |e, vm, a| {
+        let k = versioned_keyword(e, vm, &a[0])?;
+        let mut g = e.gfx()?;
+        if keywords2019::active(e) && !g.keyword_registry_2019.reserve(&k) {
+            return Ok(boolean(false));
+        }
+        Ok(boolean(g.global_keywords.contains(&k)))
     });
     on(vm, e, SH, &["SetGlobalFloatImpl", "SetGlobalIntImpl"], 2, true, |e, _, a| {
         let mut g = e.gfx()?;
@@ -752,7 +888,8 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     };
     on(vm, e, SH, &["SetGlobalVectorImpl_Injected", "INTERNAL_CALL_SetGlobalVectorImpl"], 2, true, move |e, vm, a| set_global_vec(e, vm, &a[0], &a[1], false));
     on(vm, e, SH, &["SetGlobalColorImpl_Injected", "INTERNAL_CALL_SetGlobalColorImpl"], 2, true, move |e, vm, a| set_global_vec(e, vm, &a[0], &a[1], true));
-    on(vm, e, SH, &["SetGlobalTextureImpl", "SetGlobalRenderTextureImpl"], 2, true, |e, _, a| {
+    let set_global_texture=|e:&Engine, _: &mut Runtime, a:&[Value]|->R<Option<Value>> {
+        if let Some(element)=a.get(2) {color_element(element.as_i32()?)?;}
         let t = e.world()?.try_id(&a[1]);
         let mut g = e.gfx()?;
         let n = g.property_name(a[0].as_i32()?);
@@ -762,8 +899,9 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
             g.global_textures.remove(&n);
         }
         Ok(None)
-    });
-    on(vm, e, SH, &["SetGlobalRenderTextureImpl"], 3, true, |_, _, _| Ok(None));
+    };
+    on(vm, e, SH, &["SetGlobalTextureImpl", "SetGlobalRenderTextureImpl"], 2, true, set_global_texture);
+    on(vm, e, SH, &["SetGlobalRenderTextureImpl"], 3, true, set_global_texture);
     on(vm, e, SH, &["GetGlobalFloatImpl", "GetGlobalIntImpl"], 1, true, |e, _, a| {
         let g = e.gfx()?;
         Ok(Some(Value::F32(g.global_floats.get(&g.property_name(a[0].as_i32()?)).copied().unwrap_or(0.0))))
@@ -851,6 +989,7 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         move |vm, a| {
             let (w,h) = (a[1].as_i32()?, a[2].as_i32()?);
             let id = create_texture(&engine,vm,&a[0],w,h,a[3].as_i32()?)?;
+            set_transfer(&engine, id, !bool_arg(&a[5])?)?;
             mips::set_count(&engine,id,w,h,-1,bool_arg(&a[4])?)?;
         pages::attach(&engine,vm,id,&a[6])?;
             Ok(None)
@@ -858,12 +997,18 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     // 2018+: Internal_CreateImpl(mono, w, h, mipCount, format, flags, nativeTex).
     on(vm, e, T2, &["Internal_CreateImpl"], 7, true, |e, vm, a| {
         let id = create_texture(e, vm, &a[0], a[1].as_i32()?, a[2].as_i32()?, super::graphics_format::texture_id(a[4].as_i32()?)?)?;
+        let format = a[4].as_i32()?;
+        set_transfer(e, id, super::format_utility::traits(format)
+            .ok_or_else(|| host("unknown graphics transfer format"))?.srgb)?;
         mips::set_count(e,id,a[1].as_i32()?,a[2].as_i32()?,a[3].as_i32()?,a[5].as_i32()? & 1 != 0)?;
         pages::attach(e,vm,id,&a[6])?;
         Ok(boolean(true))
     });
     on(vm, e, T2, &["Internal_CreateImpl"], 6, true, |e, vm, a| {
         let id = create_texture(e, vm, &a[0], a[1].as_i32()?, a[2].as_i32()?, super::graphics_format::texture_id(a[3].as_i32()?)?)?;
+        let format = a[3].as_i32()?;
+        set_transfer(e, id, super::format_utility::traits(format)
+            .ok_or_else(|| host("unknown graphics transfer format"))?.srgb)?;
         mips::set_count(e,id,a[1].as_i32()?,a[2].as_i32()?,-1,a[4].as_i32()? & 1 != 0)?;
         pages::attach(e,vm,id,&a[5])?;
         Ok(boolean(true))
@@ -941,9 +1086,7 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
             let has_mips=match a.get(4) {Some(v)=>bool_arg(v)?,None=>mips::count(e,id)?>1};
             let format=a.get(3).map(Value::as_i32).transpose()?;
             let length=w as usize*h as usize*4;
-            let mut rgba=Vec::new();
-            rgba.try_reserve_exact(length).map_err(|_|host("Texture2D resize allocation failed"))?;
-            rgba.resize(length,0);
+            let rgba=e.gfx()?.transparent(length)?;
             e.gfx()?.pages.unmap(vm,id)?;
             {
                 let mut g=e.gfx()?;
@@ -951,7 +1094,7 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
                 g.texture_edits.remove(&id);
                 g.mip_chains.remove(&id);
                 if g.offscreen_mips.as_ref().is_some_and(|(key,_)| *key==id) {g.offscreen_mips=None;}
-                g.textures.insert(id,Pixels {width:w as u32,height:h as u32,rgba:rgba.into(),revision});
+                g.textures.insert(id,Pixels {width:w as u32,height:h as u32,rgba,revision});
             }
             props::update_fields(e,id,|f|{
                 f.0.retain(|(name,_)|name!="image data" && name!="m_StreamData");
@@ -1006,7 +1149,7 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
                     }
                     return Ok(None);
                 };
-                Pixels { width: size[0], height: size[1], rgba: std::sync::Arc::new(rgba.to_vec()), revision: 0 }
+                Pixels { width: size[0], height: size[1], rgba: rgba.to_vec().into(), revision: 0 }
             }
         };
         let (sw, sh) = (src.width as i32, src.height as i32);
@@ -1042,7 +1185,7 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         let id = e.world()?.id(&a[0])?;
         let p = cpu_pixels(e, id)?;
         let format = props::get_num(e, id, "m_TextureFormat", 4.)? as i32;
-        let surface = crysirror_image::ImageSurface { width: p.width, height: p.height, rgba: std::sync::Arc::unwrap_or_clone(p.rgba) };
+        let surface = crysirror_image::ImageSurface { width: p.width, height: p.height, rgba: p.rgba.to_vec() };
         let png = textures::encode_png_surface(&surface, format)?;
         Ok(Some(Value::Object(vm.new_byte_array(png)?)))
     });
@@ -1301,7 +1444,7 @@ pub(crate) fn load_image_into(e: &Engine, id: i32, bytes: &[u8], readable: bool)
     g.texture_updated(id);
     g.texture_edits.remove(&id);
     g.mip_chains.remove(&id);
-    g.textures.insert(id, Pixels { width: img.width, height: img.height, rgba: std::sync::Arc::new(img.rgba), revision });
+    g.textures.insert(id, Pixels { width: img.width, height: img.height, rgba: img.rgba.into(), revision });
     drop(g);
     props::update_fields(e, id, |f| {
         f.0.retain(|(n,_)|n!="image data" && n!="m_StreamData");

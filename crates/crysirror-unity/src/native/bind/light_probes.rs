@@ -33,7 +33,7 @@ struct Tet {
 }
 
 #[derive(Default)]
-struct Probes {
+pub(crate) struct Probes {
     positions: Vec<Vec3>,
     coefficients: Vec<[f32; 27]>,
     /// (light index, occlusion, mask channel) × 4 per probe.
@@ -279,7 +279,21 @@ fn interpolate(e: &Engine, pr: &Probes, p: Vec3, renderer: Option<i32>) -> R<([f
     Ok((sh, occlusion))
 }
 
-fn current_probes(e: &Engine, vm: &mut Runtime) -> R<Probes> {
+impl Probes {
+    pub(crate) fn sample_renderer(&self, e: &Engine, vm: &mut Runtime, id: i32) -> R<Option<[f32; 27]>> {
+        if self.tets.is_empty() || self.coefficients.is_empty()
+            || props::get_num(e, id, "m_LightProbeUsage", 1.)? as i32 != 1 {
+            return Ok(None);
+        }
+        let p = match props::object_id(e, vm, id, "m_ProbeAnchor")? {
+            Some(tr) => e.world()?.world_position(tr)?,
+            None => super::renderer::world_bounds(e, vm, id)?.0,
+        };
+        Ok(Some(interpolate(e, self, p, Some(id))?.0))
+    }
+}
+
+pub(crate) fn current_probes(e: &Engine, vm: &mut Runtime) -> R<Probes> {
     Ok(match current(e, vm)? {
         Some(id) => probes(e, id)?,
         None => Probes::default(),

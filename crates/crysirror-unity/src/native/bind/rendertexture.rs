@@ -93,7 +93,7 @@ pub(crate) fn defaults(width: i32, height: i32) -> Fields {
         ("m_Depth", 24),
         ("m_Dimension", 2),
         ("m_Format", 0),
-        ("m_Flags", 0),
+        ("m_Flags", 2),
     ] {
         f.0.push((k.into(), managed::Value::Int(i64::from(v))));
     }
@@ -110,21 +110,20 @@ pub(crate) fn ensure_pixels(e: &Engine, id: i32) -> R<()> {
         return Ok(());
     }
     let len = (w * h * 4) as usize;
-    let mut rgba = Vec::new();
-    rgba.try_reserve_exact(len).map_err(|err| host(format!("RenderTexture {w}x{h}: {err}")))?;
-    rgba.resize(len, 0);
+    let rgba = g.transparent(len)?;
     let revision = g.revision();
-    g.textures.insert(id, Pixels { width: w, height: h, rgba: rgba.into(), revision });
+    g.mip_chains.remove(&id);
+    g.textures.insert(id, Pixels { width: w, height: h, rgba, revision });
     Ok(())
 }
 
 /// A newly constructed or released target allocates its color storage on its
 /// first binding. Publish the binding only after allocation succeeds.
 pub(super) fn bind_target(e: &Engine, target: Option<i32>) -> R<()> {
-    if let Some(id) = target && !e.gfx()?.textures.contains_key(&id) {
+    if let Some(id) = target {
         ensure_pixels(e, id)?;
     }
-    e.gfx()?.active_render_texture = target;
+    e.gfx()?.set_active_render_texture(target);
     Ok(())
 }
 
@@ -219,6 +218,54 @@ fn buffer(e: &Engine, vm: &mut Runtime, id: i32, depth: bool, out: &Value) -> R<
     put(vm, out, Value::Struct(Box::new(s)))
 }
 
+// RenderTextureDescriptor._flags in the 2018.2 CoreModule. The descriptor
+// and the individual native property accessors must observe the same bits.
+const MIP: i64 = 1;
+const AUTO: i64 = 2;
+const SRGB: i64 = 4;
+
+fn set_flag(e: &Engine, id: i32, flag: i64, on: bool) -> R<()> {
+    props::update_fields(e, id, |f| {
+        let flags = f.int("m_Flags").unwrap_or(AUTO);
+        let bits = if on { flags | flag } else { flags & !flag };
+        props::set_field(f, "m_Flags", managed::Value::Int(bits));
+    })?;
+    if flag == MIP && !on {
+        e.gfx()?.mip_chains.remove(&id);
+    }
+    Ok(())
+}
+
+pub(super) fn mip_count(f: &Fields) -> i32 {
+    if f.int("m_Flags").unwrap_or(0) & MIP == 0 { return 1; }
+    let size = f.int("m_Width").unwrap_or(1).max(f.int("m_Height").unwrap_or(1));
+    let full = size.max(1).ilog2() as i32 + 1;
+    match f.int("m_MipCount") {
+        Some(n) if n > 0 => n.min(i64::from(full)) as i32,
+        _ => full,
+    }
+}
+
+pub(crate) fn auto_mips(e: &Engine, id: i32) -> R<bool> {
+    Ok(is_render_texture(e.world()?.obj(id)?.class)
+        && props::get_num(e, id, "m_Flags", 0.)? as i64 & (MIP | AUTO) == MIP | AUTO)
+}
+
+pub(super) fn generate_mips(e: &Engine, id: i32) -> R<()> {
+    if props::get_num(e,id,"m_Flags",0.)? as i64 & MIP == 0 {
+        return Err(host("RenderTexture.GenerateMips requires useMipMap"));
+    }
+    let mut gfx = e.gfx()?;
+    let base = gfx.textures.get(&id).cloned().ok_or_else(|| host("RenderTexture is not created"))?;
+    let chain = gfx.mip_chains.entry(id).or_default();
+    // The snapshot is shared until the next write. The image sampler
+    // materializes only levels actually consumed by subsequent draws.
+    chain.base = Some(base);
+    chain.published.clear();
+    gfx.texture_updated(id);
+    Ok(())
+}
+
 pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     on(vm, e, RT, &["Internal_Create", "Internal_CreateRenderTexture"], 1, true, |e, vm, a| {
         register(e, vm, &a[0])?;
@@ -256,14 +303,44 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
             Ok(None)
         });
     }
+    for (property, bit) in [("useMipMap", MIP), ("autoGenerateMips", AUTO), ("sRGB", SRGB)] {
+        on(vm, e, RT, &[&format!("get_{property}")], 0, false, move |e, _, a| {
+            let id = e.world()?.id(&a[0])?;
+            let flags = props::get_num(e, id, "m_Flags", AUTO as f64)? as i64;
+            Ok(Some(Value::I32(i32::from(flags & bit != 0))))
+        });
+        let setter = if bit == SRGB { "SetSRGBReadWrite".to_owned() } else { format!("set_{property}") };
+        on(vm, e, RT, &[&setter], 1, false, move |e, _, a| {
+            let id = e.world()?.id(&a[0])?;
+            set_flag(e, id, bit, a[1].as_i32()? != 0)?;
+            Ok(None)
+        });
+    }
+    on(vm, e, RT, &["Internal_SetSRGBReadWrite"], 2, true, |e, _, a| {
+        let id = e.world()?.id(&a[0])?;
+        set_flag(e, id, SRGB, a[1].as_i32()? != 0)?;
+        Ok(None)
+    });
+    for (name, arity, is_static) in [("GenerateMips", 0, false), ("INTERNAL_CALL_GenerateMips", 1, true)] {
+        on(vm, e, RT, &[name], arity, is_static, |e, _, a| {
+            let id = e.world()?.id(&a[0])?;
+            generate_mips(e, id)?;
+            Ok(None)
+        });
+    }
+    on(vm, e, RT, &["SetGlobalShaderProperty"], 1, false, |e, vm, a| {
+        let id = e.world()?.id(&a[0])?;
+        let name = crate::native::text(vm, &a[1])?;
+        e.gfx()?.global_textures.insert(name, id);
+        Ok(None)
+    });
     for (names, arity, is_static) in [
         (&["DiscardContents"][..], 2usize, false),
         (&["INTERNAL_CALL_DiscardContents"], 1, true),
-        (&["GenerateMips", "MarkRestoreExpected", "ResolveAA"], 0, false),
-        (&["INTERNAL_CALL_GenerateMips", "INTERNAL_CALL_MarkRestoreExpected"], 1, true),
-        (&["ResolveAATo", "SetSRGBReadWrite", "SetGlobalShaderProperty"], 1, false),
+        (&["MarkRestoreExpected", "ResolveAA"], 0, false),
+        (&["INTERNAL_CALL_MarkRestoreExpected"], 1, true),
+        (&["ResolveAATo"], 1, false),
         (&["Internal_ResolveAntiAliasedSurface"], 1, false),
-        (&["Internal_SetSRGBReadWrite"], 2, true),
         (&["ConvertToEquirect"], 2, false),
     ] {
         on(vm, e, RT, names, arity, is_static, |_, _, _| Ok(None));

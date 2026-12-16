@@ -2,6 +2,42 @@
 //! Checked 2D DDS inputs: BC1/BC2/BC3 plus explicit RGB(A)32/R8/A8.
 use crate::ImageSurface;
 use anyhow::{Result, bail, ensure};
+fn dds(width: u32, height: u32, fourcc: &[u8; 4], blocks: &[u8]) -> Vec<u8> {
+    let mut h = Vec::with_capacity(128 + blocks.len());
+    h.resize(128, 0u8);
+    let mut put = |at: usize, v: u32| h[at..at + 4].copy_from_slice(&v.to_le_bytes());
+    put(4, 124);
+    put(8, 0x1 | 0x2 | 0x4 | 0x1000 | 0x80000);
+    put(12, height);
+    put(16, width);
+    put(20, blocks.len() as u32);
+    put(28, 1);
+    put(76, 32);
+    put(80, 0x4);
+    put(108, 0x1000);
+    h[..4].copy_from_slice(b"DDS ");
+    h[84..88].copy_from_slice(fourcc);
+    h.extend_from_slice(blocks);
+    h
+}
+
+/// Decode a DXT1/5 level using the same validated DDS frontend as regular
+/// image assets. The caller owns row orientation and color space.
+pub fn decode_dxt_level(kind: crate::block_compressed::Block, width: u32, height: u32, blocks: &[u8]) -> Result<ImageSurface> {
+    use crate::block_compressed::Block;
+    let fourcc = match kind {
+        Block::Bc1 => b"DXT1",
+        Block::Bc3 => b"DXT5",
+        _ => bail!("expected DXT1 or DXT5"),
+    };
+    crate::rgba_len(width, height)?;
+    ensure!(width <= 8192 && height <= 8192 && width.is_multiple_of(4) && height.is_multiple_of(4), "DDS dimensions");
+    ensure!(blocks.len() == kind.level_bytes(width, height), "DDS block count");
+    let surface = crate::decode_standard(&dds(width, height, fourcc, blocks))?;
+    ensure!(surface.width == width && surface.height == height, "DXT decode size");
+    Ok(surface)
+}
+
 pub(crate) fn decode(bytes: &[u8]) -> Result<Option<ImageSurface>> {
     ensure!(bytes.len() >= 128, "truncated DDS header");
     let u = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());

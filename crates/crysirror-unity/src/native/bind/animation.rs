@@ -33,6 +33,7 @@ use std::sync::Arc;
 pub(crate) struct Animators {
     legacy: legacy::Registry,
     poses: HashMap<isize, Arc<human_pose::Handler>>,
+    poses_2017: HashMap<isize, human_pose::lifetime2017::Resources>,
     next_pose: isize,
     overrides: HashMap<overrides::Asset, overrides::Config>,
     instances: HashMap<i32, Instance>,

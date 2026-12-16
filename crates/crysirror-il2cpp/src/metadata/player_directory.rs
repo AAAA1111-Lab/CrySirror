@@ -77,6 +77,31 @@ fn key_from_loader(pe: &PeData<'_>, rva: u32) -> Result<[u8; 16]> {
     Ok(key)
 }
 
+/// Both original class setup paths index the same encoded MethodDef table:
+/// TypeDef.vtableStart + slot, decrypted header field, file data + 484.
+fn original_vtable_directory_field(pe:&PeData<'_>, code:&[u8], text:u32) -> Result<Option<usize>> {
+    let mut found=None;
+    let mut matches=0;
+    for (i, body) in code.windows(38).enumerate().filter(|(_,b)|b.starts_with(&[0x8b,0x50,0x38,0x48,0x8b,0x05])) {
+        if body[10..15]!=[0x03,0xd1,0x48,0x63,0x88]
+            || body[19..22]!=[0x48,0x03,0x0d]
+            || body[26..34]!=[0x8b,0x8c,0x91,0xe4,1,0,0,0xe8] {continue}
+        let at=text.checked_add(u32::try_from(i)?).context("v29 vtable code overflow")?;
+        let header=word(body,15)? as usize;
+        let globals=(relative(pe,add(at,10)?)?,relative(pe,add(at,26)?)?);
+        let decoder=relative(pe,add(at,38)?)?;
+        ensure!(header%4==0 && header<632 && globals.0!=globals.1,
+            "invalid original v29 vtable directory field");
+        pe.rva_slice(decoder,1)?;
+        let profile=(header,globals,decoder);
+        ensure!(found.is_none_or(|old|old==profile),"ambiguous original v29 vtable profiling");
+        found=Some(profile);
+        matches+=1;
+    }
+    ensure!(matches==0 || matches==2,"incomplete original v29 vtable lookup profile");
+    Ok(found.map(|p|p.0))
+}
+
 pub(crate) fn read(bytes: &mut [u8], image: &[u8]) -> Result<Option<Directory>> {
     if bytes.starts_with(&0xfab1_1bafu32.to_le_bytes()) {
         return Ok(None);
@@ -184,6 +209,53 @@ pub(crate) fn read(bytes: &mut [u8], image: &[u8]) -> Result<Option<Directory>> 
         );
         ranges[i] = start..end;
     }
+    if let Some(field)=original_vtable_directory_field(&pe,code,text.rva)? {
+        let start=base(field)?;
+        let definitions=&bytes[ranges[19].clone()];
+        ensure!(definitions.len()%88==0,"invalid v29 TypeDef stride");
+        let mut rows=0;
+        for ty in definitions.chunks_exact(88) {
+            let count=u32::from(u16::from_le_bytes(ty[74..76].try_into()?));
+            if count!=0 {
+                rows=rows.max(word(ty,56)?.checked_add(count).context("v29 vtable row bounds")?);
+            }
+        }
+        let end=start.checked_add(usize::try_from(rows)?.checked_mul(4).context("v29 vtable size")?)
+            .context("v29 vtable end overflow")?;
+        ensure!(rows!=0 && start>=ranges[16].end && end<=ranges[19].start,
+            "v29 vtable not backed by original metadata");
+        ranges[17]=start..end;
+    }
+    // The installed Enum reader binary-searches 12-byte FieldDefaultValue
+    // records, then adds the selected data index to the separate value blob.
+    // Do not infer these ranges in another customized v29 player.
+    let verified = |rva, len, expected| pe.rva_slice(rva, len).is_ok_and(|b|
+        b.iter().fold(0xcbf29ce484222325u64, |h, &v| (h ^ u64::from(v)).wrapping_mul(0x100000001b3)) == expected);
+    if verified(0x339d98,0xb1,0x0bc0898432a14c37)
+        && verified(0x3ab0c0,0xe3,0x5b132498cacf4651) {
+        let records = base(0x244)?;
+        let values = base(0x1f0)?;
+        let records_size = word(&h,0x16c)? as usize;
+        let values_size = word(&h,0x1a0)? as usize;
+        let records_end = records.checked_add(records_size).context("enum defaults range overflow")?;
+        let values_end = values.checked_add(values_size).context("enum default data range overflow")?;
+        ensure!(records >= ranges[5].end && records_size % 12 == 0
+            && records_end.checked_add(4) == Some(values) && values_end == base(0x078)?
+            && values_end <= ranges[10].start,
+            "invalid original v29 default-value directory");
+        let field_count = ranges[11].len() / 12;
+        let mut prior = None;
+        for row in bytes[records..records_end].chunks_exact(12) {
+            let field = word(row,0)?;
+            let offset = word(row,8)?;
+            ensure!((field as usize) < field_count && prior.is_none_or(|old| old < field)
+                && (offset == u32::MAX || (offset as usize) < values_size),
+                "invalid original v29 field default record");
+            prior = Some(field);
+        }
+        ranges[7] = records..records_end;
+        ranges[8] = values..values_end;
+    }
     let mut prev = 4 + size;
     for range in ranges.iter().filter(|r| !r.is_empty()) {
         ensure!(range.start >= prev, "overlapping player metadata tables");
@@ -225,6 +297,12 @@ mod tests {
             (m.image_count(), m.type_count(), m.method_count()),
             (112, 19319, 116995)
         );
+        let declared=m.named_type("mscorlib","System","Type")?;
+        let concrete=m.named_type("mscorlib","System","RuntimeType")?;
+        assert!(m.virtual_method(declared,98).is_err());
+        assert_eq!(m.virtual_method(concrete,98)?,33450);
+        assert_eq!(m.virtual_method(concrete,99)?,32431);
+        assert!(m.virtual_method(concrete,usize::MAX).is_err());
         assert!(
             m.image_names()
                 .any(|name| name.ok() == Some("Assembly-CSharp.dll"))

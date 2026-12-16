@@ -11,6 +11,7 @@
 //! Packages with a `ProgramSkin` are deformed by compute before any program
 //! draw: each instance copies its position/normal/tangent streams into one
 //! buffer, adds active blend shapes, then applies its joint palette.
+mod billboards;
 use crate::Gpu;
 use anyhow::{Context, Result, ensure};
 use crysirror_core::state::ClientId;
@@ -128,6 +129,7 @@ struct Params { count: u32, flags: u32, weight: f32, first: u32, normals: u32, t
 ";
 
 struct Instance {
+    billboards: Option<billboards::Batch>,
     spec: ProgramSpec,
     package: Arc<Package>,
     groups: [wgpu::BindGroup; 2],
@@ -164,6 +166,8 @@ pub(crate) struct ProgramRenderer {
     packages: HashMap<String, Arc<Package>>,
     pipelines: HashMap<u64, wgpu::RenderPipeline>,
     instances: HashMap<u64, Instance>,
+    views_changed: bool,
+    staged_texture_bytes: u64,
     images: HashMap<String, wgpu::TextureView>,
     cubes: HashMap<String, wgpu::TextureView>,
     fallbacks: HashMap<String, wgpu::TextureView>,
@@ -356,25 +360,198 @@ impl ProgramRenderer {
         Ok(p)
     }
 
+    fn volume(
+        &mut self,
+        gpu: &Gpu,
+        assets: &mut Assets,
+        client: u32,
+        path: &str,
+        srgb: bool,
+    ) -> Result<wgpu::TextureView> {
+        let key = format!(
+            "volume:{client}@{}:{srgb}:{path}",
+            assets.revision(ClientId(client))
+        );
+        if let Some(v) = self.images.get(&key) {
+            return Ok(v.clone());
+        }
+        let bytes = assets.read_for(ClientId(client), path)?;
+        let (desc, mut src) = program::volume::Volume::decode(&bytes)?;
+        let [width, height, depth_or_array_layers] = desc.extent;
+        let limit = gpu.device.limits().max_texture_dimension_3d;
+        ensure!(
+            desc.extent.iter().all(|&n| n <= limit),
+            "volume exceeds device limit"
+        );
+        let size = wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers,
+        };
+        let format = if srgb {
+            wgpu::TextureFormat::Rgba8UnormSrgb
+        } else {
+            wgpu::TextureFormat::Rgba8Unorm
+        };
+        let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("program volume"),
+            size,
+            mip_level_count: desc.levels,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D3,
+            format,
+            view_formats: &[],
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        });
+        for mip in 0..desc.levels {
+            let [w, h, z] = desc.extent.map(|v| (v >> mip).max(1));
+            let (level, remaining) = src.split_at(w as usize * h as usize * z as usize * 4);
+            src = remaining;
+            self.reserve_texture_staging_bytes(
+                gpu,
+                u64::from((w * 4).div_ceil(256) * 256) * u64::from(h) * u64::from(z),
+            )?;
+            gpu.queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &texture,
+                    mip_level: mip,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                level,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(w * 4),
+                    rows_per_image: Some(h),
+                },
+                wgpu::Extent3d {
+                    width: w,
+                    height: h,
+                    depth_or_array_layers: z,
+                },
+            );
+        }
+        let view = texture.create_view(&Default::default());
+        self.images.insert(key, view.clone());
+        Ok(view)
+    }
+
     fn image(&mut self, gpu: &Gpu, assets: &mut Assets, client: u32, path: &str, srgb: bool, bottom_up: bool) -> Result<wgpu::TextureView> {
         let key = format!("{client}@{}:{srgb}:{bottom_up}:{path}", assets.revision(ClientId(client)));
         if let Some(v) = self.images.get(&key) {
             return Ok(v.clone());
         }
         let bytes = assets.read_for(ClientId(client), path)?;
-        let mut surface = if path.ends_with(".glb") { crysirror_image::decode_standard(program::decode_texture(&bytes)?)? } else { crysirror_image::decode_standard(&bytes)? };
-        if bottom_up {
+        let compressed = if path.ends_with(".glb") { program::decode_bc_texture(&bytes)? } else { None };
+        if let Some(bc) = compressed.as_ref()
+            && let Some(format) = Self::authored_bc_format(gpu, bc, srgb, bottom_up)
+        {
+            let v = self.upload_authored_bc(gpu, bc, format)?;
+            self.images.insert(key, v.clone());
+            return Ok(v);
+        }
+        let (mut surface, generate) = if let Some(bc) = compressed.as_ref() {
+            (bc.rgba_fallback_base()?, true)
+        } else if path.ends_with(".glb") {
+            program::decode_texture_with_mips(&bytes)?
+        } else {
+            (crysirror_image::decode_standard(&bytes)?, true)
+        };
+        if bottom_up != compressed.is_some() {
             let row = surface.width as usize * 4;
-            let rows: Vec<&[u8]> = surface.rgba.chunks_exact(row).rev().collect();
-            surface.rgba = rows.concat();
+            for y in 0..surface.height as usize / 2 {
+                let (top, bottom) = surface.rgba.split_at_mut((surface.height as usize - 1 - y) * row);
+                top[y * row..][..row].swap_with_slice(&mut bottom[..row]);
+            }
         }
-        let levels = crysirror_asset::pbr::mip_chain(surface.width, surface.height, surface.rgba, srgb);
+        let levels = if generate {
+            crysirror_asset::pbr::mip_chain(surface.width, surface.height, surface.rgba, srgb)
+        } else {
+            vec![surface.rgba]
+        };
+        self.reserve_texture_staging(gpu, surface.width, surface.height, &levels)?;
         let (_, v) = crate::pbr::PbrRenderer::upload_rgba(gpu, surface.width, surface.height, &levels, srgb);
-        if self.images.len() > 4096 {
-            self.images.clear();
-        }
         self.images.insert(key, v.clone());
         Ok(v)
+    }
+
+    fn authored_bc_format(gpu: &Gpu, image: &program::BcTexture<'_>, srgb: bool, bottom_up: bool) -> Option<wgpu::TextureFormat> {
+        use program::BcFormat;
+        let &(w, h, _) = image.levels.first()?;
+        if !bottom_up || !gpu.device.features().contains(wgpu::Features::TEXTURE_COMPRESSION_BC)
+            || w.max(h) > gpu.device.limits().max_texture_dimension_2d {
+            return None;
+        }
+        let format = match (image.format, srgb) {
+            (BcFormat::Bc1, false) => wgpu::TextureFormat::Bc1RgbaUnorm,
+            (BcFormat::Bc1, true) => wgpu::TextureFormat::Bc1RgbaUnormSrgb,
+            (BcFormat::Bc3, false) => wgpu::TextureFormat::Bc3RgbaUnorm,
+            (BcFormat::Bc3, true) => wgpu::TextureFormat::Bc3RgbaUnormSrgb,
+            (BcFormat::Bc7, false) => wgpu::TextureFormat::Bc7RgbaUnorm,
+            (BcFormat::Bc7, true) => wgpu::TextureFormat::Bc7RgbaUnormSrgb,
+        };
+        let caps = gpu.adapter.get_texture_format_features(format);
+        (caps.allowed_usages.contains(wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST)
+            && caps.flags.contains(wgpu::TextureFormatFeatureFlags::FILTERABLE)).then_some(format)
+    }
+
+    fn upload_authored_bc(&mut self, gpu: &Gpu, image: &program::BcTexture<'_>, format: wgpu::TextureFormat) -> Result<wgpu::TextureView> {
+        let &(w, h, _) = image.levels.first().context("missing base BC level")?;
+        let bytes_per_block = image.format.block_bytes();
+        static TRACE_BC: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        if *TRACE_BC.get_or_init(|| std::env::var_os("CRYSIRROR_BC_REPORT").is_some()) {
+            eprintln!("native program BC upload {w}x{h} mips={} bytes={}",
+                image.levels.len(), image.levels.iter().map(|&(_,_,bytes)| bytes.len()).sum::<usize>());
+        }
+        self.reserve_texture_staging_bytes(gpu, image.levels.iter().map(|&(w,h,_)|
+            u64::from((w.div_ceil(4) * bytes_per_block).div_ceil(256) * 256) * u64::from(h.div_ceil(4))
+        ).sum())?;
+        let t = gpu.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("authored Unity BC texture"),
+            size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+            mip_level_count: image.levels.len() as u32,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        for (mip, &(w,h,data)) in image.levels.iter().enumerate() {
+            gpu.queue.write_texture(
+                wgpu::TexelCopyTextureInfo { texture: &t, mip_level: mip as u32, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+                data,
+                wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w.div_ceil(4) * bytes_per_block), rows_per_image: Some(h.div_ceil(4)) },
+                (wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 }).physical_size(format),
+            );
+        }
+        Ok(t.create_view(&Default::default()))
+    }
+
+    fn reserve_texture_staging(&mut self, gpu: &Gpu, width: u32, height: u32, levels: &[Vec<u8>]) -> Result<()> {
+        let (mut w, mut h) = (u64::from(width), u64::from(height));
+        let bytes = levels.iter().map(|_| {
+            let n = (w * 4).div_ceil(256) * 256 * h;
+            (w, h) = ((w / 2).max(1), (h / 2).max(1));
+            n
+        }).sum::<u64>();
+        self.reserve_texture_staging_bytes(gpu, bytes)
+    }
+
+    fn reserve_texture_staging_bytes(&mut self, gpu: &Gpu, bytes: u64) -> Result<()> {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            // Limit write_texture staging blocks without submitting a partial frame.
+            const BATCH: u64 = 128 * 1024 * 1024;
+            if self.staged_texture_bytes != 0 && self.staged_texture_bytes.saturating_add(bytes) > BATCH {
+                let submission = gpu.queue.submit([]);
+                gpu.device.poll(wgpu::PollType::Wait { submission_index: Some(submission), timeout: None })?;
+                self.staged_texture_bytes = 0;
+            }
+            self.staged_texture_bytes += bytes;
+        }
+        #[cfg(target_arch = "wasm32")]
+        let _ = (gpu, bytes);
+        Ok(())
     }
 
     fn fallback(&mut self, gpu: &Gpu, dim: TextureKind, sample: TextureSample, value: [f32; 4]) -> wgpu::TextureView {
@@ -481,21 +658,41 @@ impl ProgramRenderer {
     pub(crate) fn prepare(&mut self, gpu: &Gpu, assets: &mut Assets, scene: &crysirror_scene::view::PbrScene, samples: u32) -> Result<Vec<String>> {
         let mut errors = Vec::new();
         self.frame.clear();
+        self.staged_texture_bytes = 0;
         let mut live = std::collections::HashSet::new();
+        let mut sources = billboards::sources(scene)?;
         for inst in &scene.instances {
             let crysirror_scene::view::PbrDrawable::Program { client, spec } = &inst.drawable else { continue };
             live.insert(inst.key);
-            match self.instance(gpu, assets, *client, inst.key, spec, samples) {
-                Ok(()) => self.frame.push((spec.queue, inst.key)),
+            let source = sources.remove(&inst.key);
+            let prepared = self.instance(gpu, assets, *client, inst.key, spec, samples).and_then(|_| {
+                self.instances.get_mut(&inst.key).context("prepared program")?.stream(gpu,source.as_ref(),&scene.camera)
+            });
+            match prepared {
+                Ok(true) => self.frame.push((spec.queue, inst.key)),
+                Ok(false) => {},
                 Err(e) => errors.push(format!("program draw {}: {e:#}", inst.key)),
             }
         }
+        for key in sources.keys() { errors.push(format!("missing program draw for billboard emitter {key}")); }
+        let before = self.instances.len();
         self.instances.retain(|k, _| live.contains(k));
-        // Keep large cube chains only while a draw binds their views.
-        self.cubes.retain(|_, view| self.instances.values().any(|instance|
-            instance.views.values().any(|v| v == &*view)));
+        if self.views_changed || before != self.instances.len() {
+            self.retire_unbound_views();
+            self.views_changed = false;
+        }
         self.frame.sort_by_key(|&(q, k)| (q, k));
         Ok(errors)
+    }
+
+    // A changing render target may upload a different image every frame.
+    // Match by actual GPU view, including shared textures and old revisions.
+    // In-flight command buffers retain their own references.
+    fn retire_unbound_views(&mut self) {
+        let bound: std::collections::HashSet<_> = self.instances.values()
+            .flat_map(|i| i.views.values()).collect();
+        self.images.retain(|_, v| bound.contains(&*v));
+        self.cubes.retain(|_, v| bound.contains(&*v));
     }
 
     fn instance(&mut self, gpu: &Gpu, assets: &mut Assets, client: u32, key: u64, spec: &ProgramSpec, samples: u32) -> Result<()> {
@@ -505,15 +702,21 @@ impl ProgramRenderer {
             }
             // Same resources: write the constants in place.
             let same = i.spec.package == spec.package && i.spec.textures == spec.textures && i.spec.samplers == spec.samplers && i.spec.state == spec.state && i.spec.queue == spec.queue;
-            if same && spec.uniforms.iter().all(|u| i.buffers.iter().any(|(s, b)| *s == (u.group, u.binding) && b.size() >= (u.words.len() * 4) as u64)) {
-                for u in &spec.uniforms {
+            if same && spec.uniforms.len() == i.spec.uniforms.len()
+                && spec.uniforms.iter().zip(&i.spec.uniforms).all(|(u, old)|
+                    (u.group, u.binding, u.words.len()) == (old.group, old.binding, old.words.len()))
+                && spec.uniforms.iter().all(|u| i.buffers.iter().any(|(s, b)| *s == (u.group, u.binding) && b.size() >= (u.words.len() * 4) as u64)) {
+                for (u, old) in spec.uniforms.iter().zip(&i.spec.uniforms) {
+                    if u.words == old.words { continue; }
                     let (_, buffer) = i.buffers.iter().find(|(s, _)| *s == (u.group, u.binding)).expect("checked above");
                     gpu.queue.write_buffer(buffer, 0, bytemuck::cast_slice(&u.words));
                 }
-                i.spec = spec.clone();
+                i.spec.uniforms.clone_from(&spec.uniforms);
+                i.spec.skin.clone_from(&spec.skin);
                 return Ok(());
             }
         }
+        self.views_changed = true;
         let package = self.package(gpu, assets, client, &spec.package)?;
         ensure!(!package.surface_sun||spec.queue>2500,"surface-sun shader requires the transparent pass");
         let d = &gpu.device;
@@ -540,6 +743,7 @@ impl ProgramRenderer {
                     }
                     let view = match t.and_then(|t| t.image.as_ref().map(|i| (i, t.srgb, t.bottom_up))) {
                         Some((image, srgb, bottom_up)) if dim == TextureKind::D2 && sample == TextureSample::Float => self.image(gpu, assets, client, image, srgb, bottom_up)?,
+                        Some((image, srgb, _)) if dim == TextureKind::D3 && sample == TextureSample::Float => self.volume(gpu, assets, client, image, srgb)?,
                         Some((image, srgb, _)) if dim == TextureKind::Cube && sample == TextureSample::Float => self.cube(gpu, assets, client, image, srgb)?,
                         _ => self.fallback(gpu, dim, sample, t.map_or([0., 0., 0., 1.], |t| t.fallback)),
                     };
@@ -581,7 +785,7 @@ impl ProgramRenderer {
             Some(k) => Some(self.deform_instance(gpu, &package, k, spec.skin.as_ref().map_or(1, |p| p.palette.len().clamp(1, 4096)))?),
             None => None,
         };
-        self.instances.insert(key, Instance { spec: spec.clone(), package, groups, deform, buffers, views, samplers, scene, pipeline, depth_pipeline });
+        self.instances.insert(key, Instance { billboards: None, spec: spec.clone(), package, groups, deform, buffers, views, samplers, scene, pipeline, depth_pipeline });
         Ok(())
     }
 
@@ -597,6 +801,7 @@ impl ProgramRenderer {
         let reversed = needs_depth.then(|| self.reversed_depth(gpu, encoder, depth, size));
         for k in live {
             let i = self.instances.get_mut(&k).expect("live instance");
+            let mut changed = false;
             for &(slot, kind) in &i.scene {
                 let view = match kind {
                     SceneTexture::Color => color.clone(),
@@ -604,9 +809,14 @@ impl ProgramRenderer {
                     // Bound before the opaque stage.
                     SceneTexture::ShadowMask => continue,
                 };
-                i.views.insert(slot, view);
+                if i.views.get(&slot) != Some(&view) {
+                    i.views.insert(slot, view);
+                    changed = true;
+                }
             }
-            i.groups = groups(gpu, &i.package, &i.buffers, &i.views, &i.samplers);
+            if changed {
+                i.groups = groups(gpu, &i.package, &i.buffers, &i.views, &i.samplers);
+            }
         }
     }
 
@@ -766,14 +976,16 @@ impl ProgramRenderer {
         let live: Vec<u64> = self.frame.iter().map(|&(_, k)| k).collect();
         for k in live {
             let Some(i) = self.instances.get_mut(&k) else { continue };
-            let slots: Vec<(u32, u32)> = i.scene.iter().filter(|(_, s)| *s == SceneTexture::ShadowMask).map(|(slot, _)| *slot).collect();
-            if slots.is_empty() {
-                continue;
+            let mut changed = false;
+            for &(slot, kind) in &i.scene {
+                if kind == SceneTexture::ShadowMask && i.views.get(&slot) != Some(&target) {
+                    i.views.insert(slot, target.clone());
+                    changed = true;
+                }
             }
-            for slot in slots {
-                i.views.insert(slot, target.clone());
+            if changed {
+                i.groups = groups(gpu, &i.package, &i.buffers, &i.views, &i.samplers);
             }
-            i.groups = groups(gpu, &i.package, &i.buffers, &i.views, &i.samplers);
         }
         Ok(())
     }
@@ -863,6 +1075,15 @@ impl ProgramRenderer {
             pass.set_bind_group(0, &i.groups[0], &[]);
             pass.set_bind_group(1, &i.groups[1], &[]);
             if i.package.surface_sun {pass.set_bind_group(2,frame.expect("transparent world shadows"),&[]);}
+            if let Some(batch) = &i.billboards {
+                let size = u64::from(batch.count) * 16;
+                for slot in 0..i.package.streams.len() {
+                    let start = slot as u64 * size;
+                    pass.set_vertex_buffer(slot as u32, batch.buffer.slice(start..start+size));
+                }
+                pass.draw(0..batch.count,0..1);
+                continue;
+            }
             for (slot, (buffer, _, _)) in i.package.streams.iter().enumerate() {
                 match i.deform.as_ref().and_then(|d| d.outputs.iter().find(|(s, _)| *s == slot).map(|(_, o)| (&d.out, *o))) {
                     Some((out, offset)) => pass.set_vertex_buffer(slot as u32, out.slice(offset..offset + buffer.size())),
@@ -920,6 +1141,59 @@ fn half_bits(v: f32) -> u16 {
 mod tests {
     use super::*;
     use glam::{Mat4, Vec3, Vec4};
+
+    #[test]
+    #[ignore = "requires GPU; replace a program texture with two live consumers"]
+    fn retire_replaced_program_images() -> Result<()> {
+        let gpu = pollster::block_on(Gpu::request(&wgpu::Instance::default(), None))?;
+        let temp = tempfile::tempdir()?;
+        let mut assets = Assets::new(temp.path())?;
+        let client = ClientId(1);
+        assets.register(client, "")?;
+        let mut r = ProgramRenderer::default();
+        let package = program::ProgramPackage {
+            vertex: "@vertex fn vs_main(@location(0) p:vec4f)->@builtin(position) vec4f{return p;}".into(),
+            fragment: "@group(1) @binding(0) var img:texture_2d<f32>; @fragment fn fs_main()->@location(0) vec4f{return textureLoad(img,vec2i(0),0);}".into(),
+            streams: vec![program::VertexStream { stride:16, attributes:vec![program::Attribute {
+                location:0, format:program::AttributeFormat::Float32x4, offset:0,
+            }], bytes:[0,48] }],
+            indices:None, vertex_count:3, skin:None,
+            bindings:vec![BindingLayout::Texture { group:1,binding:0,dim:TextureKind::D2,sample:TextureSample::Float }],
+        };
+        let path = "__crysirror/test/surface.glb";
+        assets.register_generated(client, path, program::encode_package(&package,&[0;48])?)?;
+        let mut spec = ProgramSpec {
+            package:path.into(),uniforms:vec![],samplers:vec![],skin:None,queue:2000,
+            textures:vec![program::TextureData { group:1,binding:0,image:None,srgb:false,fallback:[0.;4],scene:None,bottom_up:true }],
+            state:program::ProgramState {blend:None,write_mask:15,depth_compare:Compare::LessEqual,depth_write:true,cull:Cull::None,depth_bias:0,depth_bias_slope:0.},
+        };
+        for i in 0..16 {
+            let name = format!("__crysirror/test/image{i}.glb");
+            let surface = crysirror_image::ImageSurface { width:64,height:64,rgba:vec![i;64*64*4] };
+            let bytes = if i % 2 == 0 {
+                program::encode_rgba_texture(&surface)?
+            } else {
+                program::encode_texture(&crysirror_image::encode_png(&surface)?)?
+            };
+            assets.register_generated(client,&name,bytes)?;
+            spec.textures[0].image = Some(name);
+            r.instance(&gpu,&mut assets,1,7,&spec,1)?;
+            if i == 0 {
+                r.instance(&gpu,&mut assets,1,8,&spec,1)?;
+            }
+            r.retire_unbound_views();
+            assert_eq!(r.images.len(), if i == 0 {1} else {2});
+            assert!(r.images.values().any(|v| v == &r.instances[&8].views[&(1,0)]));
+        }
+        r.instances.remove(&8);
+        r.retire_unbound_views();
+        assert_eq!(r.images.len(),1);
+        assert_eq!(r.images.values().next().unwrap(),&r.instances[&7].views[&(1,0)]);
+        r.instances.clear();
+        r.retire_unbound_views();
+        assert!(r.images.is_empty());
+        Ok(())
+    }
 
     #[test]
     #[ignore = "requires real GPU; deformed vertex readback"]

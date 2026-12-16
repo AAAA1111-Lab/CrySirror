@@ -537,6 +537,7 @@ pub(super) fn install_cube(vm: &mut Runtime, e: &Shared) {
             if let Some(v) = e.gfx()?.volumes.get_mut(&id) {
                 v.apply(bool_arg(&a[1])?, release)?;
             }
+            e.gfx()?.texture_updated(id);
             if release {
                 props::update_fields(e, id, |f| props::set_field(f, "m_IsReadable", Field::Bool(false)))?;
             }

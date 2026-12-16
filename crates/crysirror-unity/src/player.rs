@@ -134,6 +134,14 @@ fn prepare(config: Config, storage: Arc<dyn ClientStorage>, cancel: Cancellation
         )?;
         let image = read(&VfsPath::new(Mount::Asset, "GameAssembly.dll")?, 512 << 20)?;
         let mut module = LoadedModule::load(metadata, image)?;
+        if identity.unity_version=="2021.3.33f1"
+            && std::env::var_os("CRYSIRROR_V29_PLAYERLOOP_BRINGUP").is_some_and(|v| v=="1")
+        {
+            let player=read(&VfsPath::new(Mount::Asset,"UnityPlayer.dll")?,64 << 20)?;
+            module.bind_original_player_loop_v29(&player)?;
+            module.bind_original_v29_data_directory(&config.data_dir)?;
+        }
+
         if crate::graphics_settings::supports(&managers) {
             let pipeline = crate::graphics_settings::active(&managers, serialized)?;
             module.set_render_pipeline(pipeline)?;
@@ -183,7 +191,10 @@ fn prepare(config: Config, storage: Arc<dyn ClientStorage>, cancel: Cancellation
     limits.heap.max_object_payload_bytes = None;
     limits.max_native_buffer_bytes = Some(128 << 20);
     limits.max_native_allocation_bytes = Some(64 << 20);
-    limits.max_guest_threads = Some(32);
+    // Thumbnail loaders can keep a stopped Thread on every row. Bound the
+    // managed handles separately from the workers holding native stacks.
+    limits.max_guest_threads = Some(4096);
+    limits.max_running_guest_threads = Some(32);
     limits.max_queued_pool_work = Some(256);
     limits.heap.max_array_elements = Some(16 << 20);
     let (mut vm, _) = load_player_domain(
@@ -209,10 +220,11 @@ fn prepare(config: Config, storage: Arc<dyn ClientStorage>, cancel: Cancellation
     player_bindings::install_platform(&mut vm, managers.platform);
     crate::player_objects::install_legacy_constructor(&mut vm, &managers.unity_version)?;
     crate::player_prefs::install(&mut vm, storage.clone(), &identity.company_name, &identity.product_name)?;
-    crate::player_paths::install(&mut vm, &config.data_dir, storage.clone());
+    let catalog = crate::player_paths::install(&mut vm, &config.data_dir, storage.clone());
     drop(resources);
     let application = crate::player_settings::ApplicationInfo::read(&managers, &registry, &identity.product_name, &identity.company_name);
     let native = crate::native::session::Setup {
+        catalog,
         storage,
         data_dir: config.data_dir.clone(),
         registry,
@@ -301,21 +313,33 @@ impl Live {
                 identity,
                 canvas,
             } => {
-                let run = |domain: &mut LoadedModule, c: &Callback| {
-                    domain
-                        .initialize(&c.assembly, &c.namespace, &c.class, &c.method)
-                        .with_context(|| {
-                            format!(
-                                "IL2CPP startup phase {} {}!{}::{}",
-                                c.phase,
-                                c.assembly,
-                                full_type(c),
-                                c.method
-                            )
-                        })
+                let exact = identity.unity_version == "2021.3.33f1"
+                    && std::env::var_os("CRYSIRROR_V29_PLAYERLOOP_BRINGUP").is_some_and(|v| v == "1");
+                let run = |domain: &mut LoadedModule, c: &Callback| -> Result<bool> {
+                    if exact && !domain.original_v29_manifest_has_image(&c.assembly)? {
+                        #[cfg(test)]
+                        eprintln!("IL2CPP native loader has no image for phase {} {}!{}::{}",
+                            c.phase, c.assembly, full_type(c), c.method);
+                        return Ok(false);
+                    }
+                    domain.initialize(&c.assembly, &c.namespace, &c.class, &c.method)
+                        .with_context(|| format!(
+                            "IL2CPP startup phase {} {}!{}::{}",
+                            c.phase, c.assembly, full_type(c), c.method
+                        ))?;
+                    #[cfg(test)]
+                    if exact {
+                        eprintln!("IL2CPP returned phase {} {}!{}::{}",
+                            c.phase, c.assembly, full_type(c), c.method);
+                    }
+                    Ok(true)
                 };
+                if exact {
+                    domain.initialize_original_v29_boot_thread()?;
+                }
+                let mut returned = 0;
                 for c in callbacks.iter().filter(|c| c.phase != 0) {
-                    run(&mut domain, c)?;
+                    returned += usize::from(run(&mut domain, c)?);
                 }
                 if let Some(behaviour) = scene.behaviours.first() {
                     bail!(
@@ -326,7 +350,7 @@ impl Live {
                     );
                 }
                 for c in callbacks.iter().filter(|c| c.phase == 0) {
-                    run(&mut domain, c)?;
+                    returned += usize::from(run(&mut domain, c)?);
                 }
                 (
                     Prepared {
@@ -339,7 +363,7 @@ impl Live {
                         build_scenes,
                         callbacks: vec![],
                     },
-                    callbacks.len(),
+                    returned,
                     Some(domain),
                 )
             }
@@ -499,11 +523,26 @@ impl Player {
                     let output = live.update(now)?;
                     if let Some(session) = &mut live.session {
                         let mut vm = live.domain.lock()?;
+                        crate::native::bind::audio::clip_provider::feed_all(&session.engine, &mut vm)?;
+                        crate::native::bind::dsp::mix(&session.engine, &mut vm)?;
                         session.sound.sync(&session.engine, host, self.client, &self.pool)?;
                         if let Some(batch) = session.present(&mut vm, host, self.client)? {
                             // The native session presents its own camera clears.
                             live.display.batch = None;
                             drop(vm);
+                            if std::env::var_os("CRYSIRROR_BATCH_TRACE").is_some() {
+                                let head: String = String::from_utf8_lossy(&batch[..batch.len().min(0)]).into();
+                                let v: serde_json::Value = serde_json::from_slice(&batch).unwrap_or_default();
+                                let mut parts = Vec::new();
+                                if let Some(o) = v.as_object() {
+                                    for (k, x) in o {
+                                        let n = serde_json::to_vec(x).map_or(0, |b| b.len());
+                                        let kinds: std::collections::BTreeMap<String, usize> = x.as_array().map(|a| a.iter().filter_map(|i| i.as_object().and_then(|m| m.keys().next().cloned()).or_else(|| i.get("op").and_then(|t| t.as_str()).map(str::to_owned))).fold(std::collections::BTreeMap::<String, usize>::new(), |mut m, k| { *m.entry(k).or_default() += 1; m })).unwrap_or_default();
+                                        parts.push(format!("{k}={n}B {kinds:?}"));
+                                    }
+                                }
+                                eprintln!("batch {} bytes {head}{}", batch.len(), parts.join(" | "));
+                            }
                             host.submit_engine(self.client, 1, &batch)?;
                         }
                     }
@@ -623,6 +662,38 @@ mod tests {
         ensure!(failures.is_empty(), "{} layout errors: {}", failures.len(), failures.join("\n"));
         ensure!(saw_group, "missing original HorizontalLayoutGroup fixture");
         eprintln!("decoded {checked} original MonoBehaviour objects in EC settings");
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires original SAMABAKE_ROOT and isolated UNITY_QA_STATE; reports the first full IL2CPP startup error"]
+    fn installed_samabake_il2cpp_bootstrap_through_three_updates() -> Result<()> {
+        let root = PathBuf::from(std::env::var_os("SAMABAKE_ROOT").context("SAMABAKE_ROOT")?);
+        let scratch = PathBuf::from(std::env::var_os("UNITY_QA_STATE").context("UNITY_QA_STATE")?);
+        let mut vfs = crysirror_runtime::vfs::DiskVfs::new(&root, &scratch)?;
+        let client = ClientId(1);
+        vfs.register(client, "unity", "samabake-bootstrap")?;
+        let config = Config {
+            data_dir: "SamabakeScramble_Data".to_owned(),
+            backend: Backend::Il2cpp,
+            canvas: None,
+        };
+        let boot = prepare(config, vfs.storage(client)?, Cancellation::default())?;
+        let Boot::Il2cpp { identity, build_scenes, callbacks, scene, .. } = &boot else {
+            bail!("expected IL2CPP boot");
+        };
+        eprintln!("Original first scene: {}; callbacks: {}; Unity: {}", build_scenes[0], callbacks.len(), identity.unity_version);
+        eprintln!("Original Init scene has {} GameObjects, {} script components ({} enabled)",
+            scene.game_objects.len(),scene.behaviours.len(),scene.behaviours.iter().filter(|s|s.enabled).count());
+        for component in &scene.behaviours {
+            eprintln!("Original authored component {}!{} (#{} on #{}), {} serialized field bytes",
+                component.assembly,component.class_name,component.id,component.game_object,component.fields.len());
+        }
+        let mut live = Live::start(boot, 0)?;
+        for now in [0, 16, 32] {
+            eprintln!("{}", live.update(now)?);
+        }
+        assert_eq!(live.frame, 3);
         Ok(())
     }
 

@@ -2,6 +2,7 @@
 //! Runtime Mesh data (`new Mesh()`, `SetVertices`, `SetTriangles`, …) and
 //! `NoAllocHelpers`, which exposes `List<T>` storage to engine calls.
 mod buffers;
+pub(crate) use buffers::{VertexImage, vertex_image};
 mod static_batch;
 pub(crate) use buffers::Buffers;
 mod skin_channels;
@@ -33,13 +34,16 @@ pub(crate) fn mesh(e: &Engine, id: i32) -> R<std::sync::Arc<MeshData>> {
     if let Some(m) = e.gfx()?.meshes.get(&id) {
         return Ok(m.clone());
     }
-    let fields = {
+    let (mut fields, source) = {
         let w = e.world()?;
         match &w.obj(id)?.kind {
-            Kind::Asset(a) => a.fields.clone(),
-            _ => None,
+            Kind::Asset(a) => (a.fields.clone(), a.source),
+            _ => (None, None),
         }
     };
+    if fields.is_none() && let Some(src) = source {
+        fields = Some(e.files()?.decode(src).map_err(crate::native::anyhow_err)?);
+    }
     let data = match fields {
         Some(f) => {
             let files = e.files()?;
@@ -47,8 +51,9 @@ pub(crate) fn mesh(e: &Engine, id: i32) -> R<std::sync::Arc<MeshData>> {
                 files.files.iter().find_map(|lf| lf.streams.get(crate::unity6::stream_node(p)).cloned())
             };
             match crate::unity6::mesh_for_version(&f, &resolve, &e.unity_version) {
-                Ok(m) => {
+                Ok((m, uv)) => {
                     let mut data = from_mesh6(&m);
+                    data.uv = uv;
                     data.index_format = f.int("m_IndexFormat").unwrap_or(0) as i32;
                     if let Some(aabb) = f.fields("m_LocalAABB")
                         && let (Some(c),Some(x)) = (aabb.components("m_Center"),aabb.components("m_Extent"))

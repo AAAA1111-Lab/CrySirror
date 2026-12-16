@@ -1,0 +1,110 @@
+
+case baseline True
+spot 2 True 0
+view 1 0 0 0 0 1 0 0 0 0 -1 0 0 0 1 1
+proj 3.73205066 0 0 0 0 3.73205066 0 0 0 0 -1.0454545 -1 0 0 -0.4090909 0
+sphere 0 0 0 -Infinity
+spot 3 True 0
+view 1 0 0 0 0 1 0 0 0 0 -1 0 1 -1 4 1
+proj 2.41421342 0 0 0 0 2.41421342 0 0 0 0 -1.14285719 -1 0 0 -0.428571463 0
+sphere 0 0 0 -Infinity
+case spotBackward True
+spot 2 True 0
+view -0.999847651 0 -0.0174524579 0 0 1 0 0 -0.0174524579 0 0.999847651 0 0.0174524579 0 -0.999847651 1
+proj 3.73205066 0 0 0 0 3.73205066 0 0 0 0 -1.0454545 -1 0 0 -0.4090909 0
+sphere 0 0 0 -Infinity
+spot 3 True 0
+view 1 0 0 0 0 1 0 0 0 0 -1 0 1 -1 4 1
+proj 2.41421342 0 0 0 0 2.41421342 0 0 0 0 -1.14285719 -1 0 0 -0.428571463 0
+sphere 0 0 0 -Infinity
+case nearSphere True
+spot 2 True 0
+view -0.999847651 0 -0.0174524579 0 0 1 0 0 -0.0174524579 0 0.999847651 0 0.0174524579 0 -0.999847651 1
+proj 3.73205066 0 0 0 0 3.73205066 0 0 0 0 -1.0454545 -1 0 0 -0.4090909 0
+sphere 0 0 0 -Infinity
+spot 3 True 0
+view 1 0 0 0 0 1 0 0 0 0 -1 0 1 -1 4 1
+proj 2.41421342 0 0 0 0 2.41421342 0 0 0 0 -1.14285719 -1 0 0 -0.428571463 0
+sphere 0 0 0 -Infinity
+case farSphere True
+spot 2 True 0
+view -0.999847651 0 -0.0174524579 0 0 1 0 0 -0.0174524579 0 0.999847651 0 0.0174524579 0 -0.999847651 1
+proj 3.73205066 0 0 0 0 3.73205066 0 0 0 0 -1.0454545 -1 0 0 -0.4090909 0
+sphere 0 0 0 -Infinity
+spot 3 True 0
+view 1 0 0 0 0 1 0 0 0 0 -1 0 1 -1 4 1
+proj 2.41421342 0 0 0 0 2.41421342 0 0 0 0 -1.14285719 -1 0 0 -0.428571463 0
+sphere 0 0 0 -Infinity
+case orthographic True
+spot 2 True 0
+view -0.999847651 0 -0.0174524579 0 0 1 0 0 -0.0174524579 0 0.999847651 0 0.0174524579 0 -0.999847651 1
+proj 3.73205066 0 0 0 0 3.73205066 0 0 0 0 -1.0454545 -1 0 0 -0.4090909 0
+sphere 0 0 0 -Infinity
+spot 3 True 0
+view 1 0 0 0 0 1 0 0 0 0 -1 0 1 -1 4 1
+proj 2.41421342 0 0 0 0 2.41421342 0 0 0 0 -1.14285719 -1 0 0 -0.428571463 0
+sphere 0 0 0 -Infinity
+case map True
+spot 1 True 0
+view 1 0 0 0 0 1 0 0 0 0 -1 0 0 0 1 1
+proj 3.73205066 0 0 0 0 3.73205066 0 0 0 0 -1.0454545 -1 0 0 -0.4090909 0
+sphere 0 0 0 -Infinity
+case near True
+spot 1 True 0
+view 1 0 0 0 0 1 0 0 0 0 -1 0 0 0 1 1
+proj 3.73205066 0 0 0 0 3.73205066 0 0 0 0 -1.14285719 -1 0 0 -1.28571439 0
+sphere 0 0 0 -Infinity
+case rotated True
+spot 1 True 0
+view 0.8557632 -0.419887722 -0.302264273 0 0.489073873 0.8471006 0.2079117 0 -0.168748692 0.3257527 -0.930273652 0 0.535438 -1.592741 0.420097649 1
+proj 1.60033429 0 0 0 0 1.60033429 0 0 0 0 -1.14285719 -1 0 0 -1.28571439 0
+sphere 0 0 0 -Infinity
+case noShadows True
+spot 1 False 0
+view 1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1
+proj 1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1
+sphere 0 0 0 -Infinity
+case shortRange True
+case noCaster True
+spot 1 True 0
+view 1 0 0 0 0 1 0 0 0 0 -1 0 0 0 1 1
+proj 3.73205066 0 0 0 0 3.73205066 0 0 0 0 -1.14285719 -1 0 0 -1.28571439 0
+sphere 0 0 0 -Infinity
+case wrongKind True
+spot 0 False 0
+view 1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1
+proj 1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1
+sphere 0 0 0 -Infinity
+spot 1 True 0
+view 1 0 0 0 0 1 0 0 0 0 -1 0 0 0 1 1
+proj 3.73205066 0 0 0 0 3.73205066 0 0 0 0 -1.14285719 -1 0 0 -1.28571439 0
+sphere 0 0 0 -Infinity
+spot 2 False 0
+view 1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1
+proj 1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1
+sphere 0 0 0 -Infinity
+case shadowDist True
+spot 1 True 0
+view 1 0 0 0 0 1 0 0 0 0 -1 0 0 0 1 1
+proj 3.73205066 0 0 0 0 3.73205066 0 0 0 0 -1.14285719 -1 0 0 -1.28571439 0
+sphere 0 0 0 -Infinity
+case qualityOff True
+spot 1 False 0
+view 1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1
+proj 1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1
+sphere 0 0 0 -Infinity
+case nearMin True
+spot 1 True 0
+view 1 0 0 0 0 1 0 0 0 0 -1 0 0 0 1 1
+proj 3.73205066 0 0 0 0 3.73205066 0 0 0 0 -1.020202 -1 0 0 -0.181818172 0
+sphere 0 0 0 -Infinity
+case nearLong True
+spot 1 True 0
+view 1 0 0 0 0 1 0 0 0 0 -1 0 0 0 3 1
+proj 3.73205066 0 0 0 0 3.73205066 0 0 0 0 2.33333325 -1 0 0 6.66666651 0
+sphere 0 0 0 -Infinity
+case outsideCaster True
+spot 1 True 0
+view 1 0 0 0 0 1 0 0 0 0 -1 0 0 0 1 1
+proj 3.73205066 0 0 0 0 3.73205066 0 0 0 0 -1.14285719 -1 0 0 -1.28571439 0
+sphere 0 0 0 -Infinity

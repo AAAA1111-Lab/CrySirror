@@ -5,8 +5,18 @@
 use super::*;
 use crate::native::math::f32_arg;
 const PAINTER: &str = "UnityEngine.StylePainter";
+// The 2017 player allocates a stateless one-byte painter and only tests
+// m_Ptr for initialization. In the interpreter this is a VM-private tag,
+// not an address, and has no external allocation or lifetime.
+const LEGACY_PAINTER: isize = -1;
+fn legacy(e: &Engine) -> bool {
+    e.unity_version == "2017.4.24f1"
+}
 fn check(e: &Engine, vm: &mut Runtime, v: &Value) -> R<()> {
     let key = ptr(vm, v)?;
+    if legacy(e) && key == LEGACY_PAINTER {
+        return Ok(());
+    }
     if e.bags()?.painters.get(&key) != Some(&PAINTER) {
         return Err(host("disposed StylePainter"));
     }
@@ -140,6 +150,14 @@ fn shape(
     out
 }
 pub(super) fn install(vm: &mut Runtime, e: &Shared) {
+    if legacy(e) {
+        // EC Windows player RVA 0x8463b0 calls the one-byte allocator;
+        // its constructor at 0xa6a6d0 simply returns the pointer unchanged.
+        on(vm, e, PAINTER, &["Init"], 0, false, |_, vm, a| {
+            vm.set_field(a[0].as_object()?, "m_Ptr", Value::NativeInt(LEGACY_PAINTER))?;
+            Ok(None)
+        });
+    }
     for owner in [PAINTER, "UnityEngine.ObjectGUIState"] {
         on(
             vm,
@@ -179,7 +197,9 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
         .into_iter()
         .enumerate()
     {
-        on(vm, e, PAINTER, &[name], 8, false, move |e, vm, a| {
+        let ec_name = format!("{name}_Internal");
+        let names: &[&str] = if legacy(e) { &[name, &ec_name] } else { &[name] };
+        on(vm, e, PAINTER, names, 8, false, move |e, vm, a| {
             check(e, vm, &a[0])?;
             let s = label(vm, &a[1])?;
             let width = f32_arg(&a[2])?;
@@ -200,149 +220,129 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
             Ok(Some(Value::F32(measured[axis])))
         });
     }
-    on(
-        vm,
-        e,
-        PAINTER,
-        &["GetCursorPosition_Injected"],
-        10,
-        false,
-        |e, vm, a| {
-            check(e, vm, &a[0])?;
-            let s = label(vm, &a[1])?;
-            let f = font(e, vm, &a[2])?;
-            let width = f32_arg(&a[6])?;
-            let [x, y, w, h] = e.layouts.rect(vm, &a[8])?;
-            let index = a[9].as_i32()?.max(0) as usize;
-            let p = text::gui_metrics(
-                e,
-                vm,
-                &f,
-                &s,
-                a[3].as_i32()?,
-                a[4].as_i32()? as u8,
-                bool_arg(&a[7])?,
-                width > 0.,
-                a[5].as_i32()?,
-                Vec2::new(if width > 0. { width } else { w }, h),
-                Some(index),
-            )?;
-            e.layouts.put_vec2(vm, &a[10], Vec2::new(x, y) + p)?;
-            Ok(None)
-        },
-    );
-    on(
-        vm,
-        e,
-        PAINTER,
-        &["DrawRect_Injected"],
-        4,
-        false,
-        |e, vm, a| {
-            check(e, vm, &a[0])?;
-            let rect = e.layouts.rect(vm, &a[1])?;
-            let c = Vec4::from_array(e.layouts.color(vm, &a[2])?);
-            let polys = shape(
-                rect,
-                [0., 0., 1., 1.],
-                c,
-                e.layouts.vec4(vm, &a[3])?.to_array(),
-                e.layouts.vec4(vm, &a[4])?.to_array(),
-                [0; 4],
-                (1, 1),
-            );
-            submit(e, None, polys)?;
-            Ok(None)
-        },
-    );
-    on(
-        vm,
-        e,
-        PAINTER,
-        &["DrawTexture_Injected"],
-        11,
-        false,
-        |e, vm, a| {
-            check(e, vm, &a[0])?;
-            let id = e.world()?.id(&a[2])?;
-            let rect = e.layouts.rect(vm, &a[1])?;
-            let uv = e.layouts.rect(vm, &a[3])?;
-            let mut c = Vec4::from_array(e.layouts.color(vm, &a[4])?);
-            if bool_arg(&a[11])? {
-                c = Vec4::from((c.truncate() * c.w, c.w));
-            }
-            let slices = [
-                a[7].as_i32()?,
-                a[9].as_i32()?,
-                a[8].as_i32()?,
-                a[10].as_i32()?,
-            ];
-            let polys = shape(
-                rect,
-                uv,
-                c,
-                e.layouts.vec4(vm, &a[5])?.to_array(),
-                e.layouts.vec4(vm, &a[6])?.to_array(),
-                slices,
-                texture_size(e, id)?,
-            );
-            submit(e, Some(id), polys)?;
-            Ok(None)
-        },
-    );
-    on(
-        vm,
-        e,
-        PAINTER,
-        &["DrawText_Injected"],
-        11,
-        false,
-        |e, vm, a| {
-            check(e, vm, &a[0])?;
-            let [x, y, w, h] = e.layouts.rect(vm, &a[1])?;
-            let s = label(vm, &a[2])?;
-            let f = font(e, vm, &a[3])?;
-            let tint = Vec4::from_array(e.layouts.color(vm, &a[6])?);
-            let wrap = bool_arg(&a[8])?;
-            let width = f32_arg(&a[9])?;
-            let Some((atlas, glyphs)) = text::gui_text(
-                e,
-                vm,
-                &f,
-                &s,
-                a[4].as_i32()?,
-                a[5].as_i32()? as u8,
-                bool_arg(&a[10])?,
-                wrap,
-                a[7].as_i32()?,
-                Vec2::new(if wrap && width > 0. { width } else { w }, h),
-            )?
-            else {
-                return Ok(None);
-            };
-            let clipped = a[11].as_i32()? == 1;
-            let polys = glyphs
-                .into_iter()
-                .map(|quad| {
-                    let polys = quad
-                        .into_iter()
-                        .map(|(p, uv, run)| Corner {
-                            p: Vec2::new(x + p.x, y - p.y),
-                            uv,
-                            color: tint * Vec4::from_array(run.map(|c| c as f32 / 255.)),
-                        })
-                        .collect();
-                    if clipped {
-                        clip_polygon(polys, [x, y, x + w, y + h])
-                    } else {
-                        polys
-                    }
-                })
-                .collect();
-            submit(e, Some(atlas), polys)?;
-            Ok(None)
-        },
-    );
+    let cursor = |e: &Engine, vm: &mut Runtime, a: &[Value]| {
+        check(e, vm, &a[0])?;
+        let s = label(vm, &a[1])?;
+        let f = font(e, vm, &a[2])?;
+        let width = f32_arg(&a[6])?;
+        let [x, y, w, h] = e.layouts.rect(vm, &a[8])?;
+        let index = a[9].as_i32()?.max(0) as usize;
+        let p = text::gui_metrics(
+            e,
+            vm,
+            &f,
+            &s,
+            a[3].as_i32()?,
+            a[4].as_i32()? as u8,
+            bool_arg(&a[7])?,
+            width > 0.,
+            a[5].as_i32()?,
+            Vec2::new(if width > 0. { width } else { w }, h),
+            Some(index),
+        )?;
+        e.layouts.put_vec2(vm, &a[10], Vec2::new(x, y) + p)?;
+        Ok(None)
+    };
+    on(vm, e, PAINTER, &["GetCursorPosition_Injected"], 10, false, cursor);
+    if legacy(e) {
+        on(vm, e, PAINTER, &["INTERNAL_CALL_GetCursorPosition_Internal"], 11, true, cursor);
+    }
+    let rect = |e: &Engine, vm: &mut Runtime, a: &[Value]| {
+        check(e, vm, &a[0])?;
+        let rect = e.layouts.rect(vm, &a[1])?;
+        let c = Vec4::from_array(e.layouts.color(vm, &a[2])?);
+        let polys = shape(
+            rect,
+            [0., 0., 1., 1.],
+            c,
+            e.layouts.vec4(vm, &a[3])?.to_array(),
+            e.layouts.vec4(vm, &a[4])?.to_array(),
+            [0; 4],
+            (1, 1),
+        );
+        submit(e, None, polys)?;
+        Ok(None)
+    };
+    on(vm, e, PAINTER, &["DrawRect_Injected"], 4, false, rect);
+    if legacy(e) {
+        on(vm, e, PAINTER, &["INTERNAL_CALL_DrawRect_Internal"], 5, true, rect);
+    }
+    let texture = |e: &Engine, vm: &mut Runtime, a: &[Value]| {
+        check(e, vm, &a[0])?;
+        let id = e.world()?.id(&a[2])?;
+        let rect = e.layouts.rect(vm, &a[1])?;
+        let uv = e.layouts.rect(vm, &a[3])?;
+        let mut c = Vec4::from_array(e.layouts.color(vm, &a[4])?);
+        if !legacy(e) && bool_arg(&a[11])? {
+            c = Vec4::from((c.truncate() * c.w, c.w));
+        }
+        // Both managed ABIs pass L,T,R,B; nine_slice accepts L,R,T,B.
+        let slices = [a[7].as_i32()?, a[9].as_i32()?, a[8].as_i32()?, a[10].as_i32()?];
+        let polys = shape(
+            rect,
+            uv,
+            c,
+            e.layouts.vec4(vm, &a[5])?.to_array(),
+            e.layouts.vec4(vm, &a[6])?.to_array(),
+            slices,
+            texture_size(e, id)?,
+        );
+        submit(e, Some(id), polys)?;
+        Ok(None)
+    };
+    on(vm, e, PAINTER, &["DrawTexture_Injected"], 11, false, texture);
+    if legacy(e) {
+        on(vm, e, PAINTER, &["INTERNAL_CALL_DrawTexture_Internal"], 11, true, texture);
+    }
+    let text = |e: &Engine, vm: &mut Runtime, a: &[Value]| {
+        check(e, vm, &a[0])?;
+        let [x, y, w, h] = e.layouts.rect(vm, &a[1])?;
+        let s = label(vm, &a[2])?;
+        let f = font(e, vm, &a[3])?;
+        let tint = Vec4::from_array(e.layouts.color(vm, &a[6])?);
+        let wrap = bool_arg(&a[8])?;
+        let width = f32_arg(&a[9])?;
+        let Some((atlas, glyphs)) = text::gui_text(
+            e,
+            vm,
+            &f,
+            &s,
+            a[4].as_i32()?,
+            a[5].as_i32()? as u8,
+            bool_arg(&a[10])?,
+            wrap,
+            a[7].as_i32()?,
+            Vec2::new(if wrap && width > 0. { width } else { w }, h),
+        )?
+        else {
+            return Ok(None);
+        };
+        let clipped = a[11].as_i32()? == 1;
+        let polys = glyphs
+            .into_iter()
+            .map(|quad| {
+                let polys = quad
+                    .into_iter()
+                    .map(|(p, uv, run)| Corner {
+                        p: Vec2::new(x + p.x, y - p.y),
+                        uv,
+                        color: tint * Vec4::from_array(run.map(|c| c as f32 / 255.)),
+                    })
+                    .collect();
+                if clipped {
+                    clip_polygon(polys, [x, y, x + w, y + h])
+                } else {
+                    polys
+                }
+            })
+            .collect();
+        submit(e, Some(atlas), polys)?;
+        Ok(None)
+    };
+    on(vm, e, PAINTER, &["DrawText_Injected"], 11, false, text);
+    if legacy(e) {
+        on(vm, e, PAINTER, &["INTERNAL_CALL_DrawText_Internal"], 12, true, text);
+    }
 }
 #[test]
 fn rounded_border_and_slice_uvs() {
@@ -386,4 +386,107 @@ fn rounded_border_and_slice_uvs() {
             .flatten()
             .any(|v| (v.uv - Vec2::new(0.25, 0.75)).length() < 0.001)
     );
+}
+
+#[test]
+#[ignore = "requires original EC 2017.4.24f1 modules in UNITY_MODULES_2017"]
+fn installed_ec_legacy_style_painter_draws_a_colored_rectangle() -> anyhow::Result<()> {
+    let dir = std::path::PathBuf::from(std::env::var("UNITY_MODULES_2017")?);
+    let mut vm = Runtime::with_game_config(Default::default());
+    for name in ["mscorlib", "UnityEngine.CoreModule", "UnityEngine.TextRenderingModule"] {
+        vm.load_assembly(&std::fs::read(dir.join(format!("{name}.dll")))?)?;
+    }
+    let imgui = vm.load_assembly(&std::fs::read(dir.join("UnityEngine.IMGUIModule.dll"))?)?;
+    let e = crate::native::session::empty_engine("2017.4.24f1", [640, 480]);
+    crate::native::session::mount_test_assets(&e, &dir, "legacy-style-painter")?;
+    crate::native::bind::install(&mut vm, &e);
+    let obj = vm.new_object(&vm.find_type(imgui, PAINTER)?)?;
+    let _root = vm.root(obj)?;
+    let ctor = vm.find_method(imgui, PAINTER, ".ctor", 0)?;
+    vm.invoke(ctor, &[Value::Object(obj)])?;
+    assert_eq!(vm.get_field(obj, "m_Ptr")?, Value::NativeInt(LEGACY_PAINTER));
+    let draw = vm.find_method(imgui, PAINTER, "DrawRect_Internal", 4)?;
+    let rect = e.layouts.new_rect(&mut vm, [10., 15., 30., 20.])?;
+    let rgba = [0.125, 0.5, 0.75, 1.];
+    let color = e.layouts.new_color(&mut vm, rgba)?;
+    let zero4 = e.layouts.make(&mut vm, "UnityEngine.Vector4", &[0.; 4])?;
+    let before = gui(&e)?.draws.len();
+    vm.invoke(draw, &[Value::Object(obj), rect, color, zero4.clone(), zero4])?;
+    {
+        let gs = gui(&e)?;
+        assert_eq!(gs.draws.len(), before + 1);
+        let poly = &gs.draws.last().expect("draw").polys;
+        assert!(!poly.is_empty());
+        assert!(poly.iter().flatten().all(|v| v.color.to_array() == rgba));
+    }
+    let painter = Value::Object(obj);
+    let tex = vm.new_object(&e.managed_type(&vm, "UnityEngine.Texture2D")?)?;
+    let image = Value::Object(tex);
+    let id = crate::native::bind::material::create_texture(&e, &mut vm, &image, 32, 32, 4)?;
+    let rect = e.layouts.new_rect(&mut vm, [10., 15., 60., 50.])?;
+    let uv = e.layouts.new_rect(&mut vm, [0., 0., 1., 1.])?;
+    let color = e.layouts.new_color(&mut vm, rgba)?;
+    let zero4 = e.layouts.make(&mut vm, "UnityEngine.Vector4", &[0.; 4])?;
+    let paint_texture = vm.find_method(imgui, PAINTER, "DrawTexture_Internal", 10)?;
+    vm.invoke(paint_texture, &[
+        painter.clone(), rect.clone(), image, uv, color.clone(), zero4.clone(), zero4,
+        Value::I32(2), Value::I32(7), Value::I32(9), Value::I32(4),
+    ])?;
+    {
+        let gs = gui(&e)?;
+        assert_eq!(gs.draws.len(), before + 2);
+        let texture = gs.draws.last().unwrap();
+        assert_eq!(texture.texture, Some(id));
+        assert_eq!(texture.polys.len(), 9);
+        // Distinct margins ensure legacy L,T,R,B is mapped correctly.
+        assert!(texture.polys.iter().flatten().any(|v| (v.uv.x - 2./32.).abs() < 1e-4));
+        assert!(texture.polys.iter().flatten().any(|v| (v.uv.y - 7./32.).abs() < 1e-4
+            || (v.uv.y - (1.-7./32.)).abs() < 1e-4));
+    }
+    let label = Value::Object(vm.string("EC text")?);
+    let font = text::builtin_font(&e, &mut vm)?;
+    assert!(!font.is_null());
+    // Keep the built-in-font diagnostic separate. The shipping manual
+    // supplies a true face with usable glyph bytes even when the player
+    // only serializes an OS-font descriptor for its built-in Arial.
+    let id = e.world()?.id(&font)?;
+    eprintln!("EC original default font data: {} bytes", text::font_bytes(&e, id)?.len());
+    let game = dir.parent().and_then(std::path::Path::parent).expect("installed root");
+    let face = std::fs::read(game.join("manual/img/font/RoundedMplus1c-Medium.ttf"))?;
+    assert!(!face.is_empty());
+    let ft = vm.new_object(&e.managed_type(&vm, "UnityEngine.Font")?)?;
+    let fields = crate::managed::Fields(vec![
+        ("m_FontSize".into(), crate::managed::Value::Float(18.)),
+        ("m_FontData".into(), crate::managed::Value::Bytes(face)),
+    ]);
+    crate::native::bind::material::new_asset(&e, &mut vm, ft, text::CLASS_FONT, "EC shipped test font", fields)?;
+    let font = Value::Object(ft);
+    for method in ["ComputeTextWidth_Internal", "ComputeTextHeight_Internal"] {
+        let h = vm.find_method(imgui, PAINTER, method, 8)?;
+        let extent = vm.invoke(h, &[
+            painter.clone(), label.clone(), Value::F32(400.), Value::I32(0), font.clone(),
+            Value::I32(18), Value::I32(0), Value::I32(0), Value::I32(0),
+        ])?.expect("text measurement");
+        assert!(f32_arg(&extent)? > 0., "{method} reports {extent:?}");
+    }
+    let cursor = vm.find_method(imgui, PAINTER, "GetCursorPosition_Internal", 9)?;
+    let mut points = Vec::new();
+    for index in [0, 2] {
+        let point = vm.invoke(cursor.clone(), &[
+            painter.clone(), label.clone(), font.clone(), Value::I32(18), Value::I32(0),
+            Value::I32(0), Value::F32(400.), Value::I32(0), rect.clone(), Value::I32(index),
+        ])?.expect("cursor position");
+        points.push(e.layouts.vec2(&mut vm, &point)?);
+    }
+    assert!(points[1].x > points[0].x);
+    let draw_text = vm.find_method(imgui, PAINTER, "DrawText_Internal", 11)?;
+    vm.invoke(draw_text, &[
+        painter, rect, label, font, Value::I32(18), Value::I32(0), color, Value::I32(0),
+        Value::I32(0), Value::F32(400.), Value::I32(0), Value::I32(0),
+    ])?;
+    let gs = gui(&e)?;
+    assert_eq!(gs.draws.len(), before + 3);
+    let glyphs = gs.draws.last().unwrap();
+    assert!(glyphs.texture.is_some() && !glyphs.polys.is_empty());
+    Ok(())
 }

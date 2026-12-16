@@ -260,8 +260,14 @@ fn install_rest(vm: &mut Runtime, e: &Shared) {
         Ok(Some(Value::Object(go)))
     });
     // No reflection probes affect terrain here.
-    on(vm, e, T, &["GetClosestReflectionProbes"], 1, false, |_, vm, a| {
-        vm.list_assign(a[1].as_object()?, Vec::new())?;
+    props::table(vm,e,T,&[("reflectionProbeUsage","m_ReflectionProbeUsage",props::P::Int(1))]);
+    on(vm, e, T, &["GetClosestReflectionProbes"], 1, false, |e, vm, a| {
+        let id=e.world()?.id(&a[0])?;
+        if let Some(data)=terrain_data(e,vm,id)? {
+            let extent=data_size(e,data)?*0.5;
+            let origin={let w=e.world()?;w.world_position(w.transform_of(w.owner(id)?)?)?};
+            super::renderer::closest_probes(e,vm,id,(origin+extent,extent),&a[1])?;
+        } else { vm.list_assign(a[1].as_object()?,Vec::new())?; }
         Ok(None)
     });
 }

@@ -320,15 +320,201 @@ fn generate(e: &Engine, vm: &mut Runtime, a: &[Value]) -> R<Shape> {
     s.mesh.recalculate_bounds();
     Ok(s)
 }
+/// 2019.4 renderer job buffers (26F0B0/26F150/271340/271420/271500): one
+/// interleaved Float32 vertex stream (position, then normal and tangent when
+/// requested, then UV0), u16 indices, 16-byte segments and the 24-byte
+/// local bounds, all guest memory written by the shape's job.
+#[derive(Default)]
+pub(crate) struct Buffers {
+    mask: i32,
+    vertices: (usize, usize),
+    indices: (usize, usize),
+    segments: (usize, usize),
+    bounds: usize,
+    sprites: Vec<i32>,
+    fill: Option<i32>,
+}
+
+const STREAM: [(i32, usize); 4] = [(1, 12), (2, 12), (4, 16), (16, 8)];
+
+fn stride(mask: i32) -> usize {
+    STREAM.iter().filter(|(bit, _)| mask & bit != 0).map(|(_, n)| n).sum()
+}
+
+fn reformat(e: &Engine, vm: &mut Runtime, id: i32, vertices: usize, indices: usize, mask: i32) -> R<()> {
+    let mut map = e.gfx()?.shape_buffers.remove(&id).unwrap_or_default();
+    for ptr in [map.vertices.0, map.indices.0] {
+        if ptr != 0 {
+            vm.release_domain_storage(ptr)?;
+        }
+    }
+    map.mask = mask | 0x11;
+    let bytes = (vertices * stride(map.mask)).max(1);
+    map.vertices = (vm.allocate_domain_storage(bytes, 16)?, vertices);
+    map.indices = (vm.allocate_domain_storage((indices * 2).max(1), 16)?, indices);
+    if map.bounds == 0 {
+        map.bounds = vm.allocate_domain_storage(24, 16)?;
+    }
+    e.gfx()?.shape_buffers.insert(id, map);
+    Ok(())
+}
+
+fn channel_info(vm: &mut Runtime, out: &Value, buffer: usize, count: usize, offset: usize, stride: usize) -> R<()> {
+    super::extras::put_fields(vm, out, &[
+        ("m_Buffer", Value::NativeInt(buffer as isize)),
+        ("m_Count", Value::I32(count as i32)),
+        ("m_Offset", Value::I32(offset as i32)),
+        ("m_Stride", Value::I32(stride as i32)),
+    ])
+}
+
+/// Rebuild every job-written renderer shape for drawing.
+pub(crate) fn refresh(e: &Engine, vm: &mut Runtime) -> R<()> {
+    let ids: Vec<i32> = e.gfx()?.shape_buffers.keys().copied().collect();
+    if ids.is_empty() {
+        return Ok(());
+    }
+    super::jobs::complete_all(e, vm)?;
+    for id in ids {
+        let (mask, (vptr, vcount), (iptr, icount), (sptr, scount), sprites, fill) = {
+            let g = e.gfx()?;
+            let b = &g.shape_buffers[&id];
+            (b.mask, b.vertices, b.indices, b.segments, b.sprites.clone(), b.fill)
+        };
+        if vptr == 0 || sptr == 0 {
+            continue;
+        }
+        let st = stride(mask);
+        let verts = vm.read_native(vptr, vcount * st)?;
+        let idx = vm.read_native(iptr, icount * 2)?;
+        let segs = vm.read_native(sptr, scount * 16)?;
+        let f = |b: &[u8], at: usize| f32::from_le_bytes(b[at..at + 4].try_into().unwrap());
+        let mut mesh = MeshData::default();
+        let uv_at = STREAM.iter().take_while(|(bit, _)| *bit != 16).filter(|(bit, _)| mask & bit != 0).map(|(_, n)| n).sum::<usize>();
+        for v in 0..vcount {
+            let at = v * st;
+            mesh.positions.push(Vec3::new(f(&verts, at), f(&verts, at + 4), f(&verts, at + 8)));
+            mesh.uv[0].push(Vec4::new(f(&verts, at + uv_at), f(&verts, at + uv_at + 4), 0., 0.));
+        }
+        let mut textures = Vec::new();
+        let mut slots = Vec::new();
+        let mut start = 0usize;
+        for seg in segs.chunks_exact(16) {
+            let word = |at: usize| i32::from_le_bytes(seg[at..at + 4].try_into().unwrap());
+            let (count, sprite) = (word(4).max(0) as usize, word(12));
+            let end = (start + count).min(icount);
+            let indices = idx[start * 2..end * 2].chunks_exact(2).map(|c| u32::from(u16::from_le_bytes([c[0], c[1]]))).filter(|&i| (i as usize) < vcount).collect();
+            start = end;
+            if count == 0 {
+                continue;
+            }
+            let texture = match usize::try_from(sprite).ok().and_then(|i| sprites.get(i)) {
+                Some(&sid) if sid != 0 => material::sprite(e, vm, sid)?.texture,
+                _ => fill,
+            };
+            mesh.submeshes.push(SubMesh { indices, ..SubMesh::default() });
+            textures.push(texture);
+            slots.push(sprite);
+        }
+        e.gfx()?.shapes.insert(id, Arc::new(Shape { mesh, textures, slots }));
+    }
+    Ok(())
+}
+
+fn install_2019(vm: &mut Runtime, e: &Shared) {
+    const R2019: &str = "UnityEngine.U2D.SpriteShapeRenderer";
+    fn me(e: &Engine, a: &[Value]) -> R<i32> {
+        e.world()?.id(&a[0])
+    }
+    on(vm, e, R2019, &["Prepare_Injected"], 3, false, |e, vm, a| {
+        let id = me(e, a)?;
+        let params = crate::native::math::deref(vm, &a[2])?;
+        let fill = member(vm, &params, "fillTexture")?;
+        let fill = e.world()?.try_id(&fill);
+        let sprites = if a[3].is_null() { Vec::new() } else { array(vm, &a[3])?.iter().map(|v| e.world().map(|w| w.try_id(v).unwrap_or(0))).collect::<R<Vec<_>>>()? };
+        let mut g = e.gfx()?;
+        let b = g.shape_buffers.entry(id).or_default();
+        b.sprites = sprites;
+        b.fill = fill;
+        Ok(None)
+    });
+    on(vm, e, R2019, &["SetMeshDataCount"], 2, false, |e, vm, a| {
+        let id = me(e, a)?;
+        reformat(e, vm, id, a[1].as_i32()?.max(0) as usize, a[2].as_i32()?.max(0) as usize, 0)?;
+        Ok(None)
+    });
+    on(vm, e, R2019, &["SetMeshChannelInfo"], 3, false, |e, vm, a| {
+        let id = me(e, a)?;
+        reformat(e, vm, id, a[1].as_i32()?.max(0) as usize, a[2].as_i32()?.max(0) as usize, a[3].as_i32()?)?;
+        Ok(None)
+    });
+    on(vm, e, R2019, &["SetSegmentCount"], 1, false, |e, vm, a| {
+        let id = me(e, a)?;
+        let n = a[1].as_i32()?.max(0) as usize;
+        let old = e.gfx()?.shape_buffers.get(&id).map(|b| b.segments).unwrap_or_default();
+        if n > old.1 || old.0 == 0 {
+            let ptr = vm.allocate_domain_storage((n * 16).max(1), 16)?;
+            if old.0 != 0 {
+                let keep = vm.read_native(old.0, old.1 * 16)?;
+                vm.write_native(ptr, &keep)?;
+                vm.release_domain_storage(old.0)?;
+            }
+            e.gfx()?.shape_buffers.entry(id).or_default().segments = (ptr, n);
+        } else {
+            e.gfx()?.shape_buffers.entry(id).or_default().segments.1 = n;
+        }
+        Ok(None)
+    });
+    on(vm, e, R2019, &["GetDataInfo_Injected"], 2, false, |e, vm, a| {
+        let id = me(e, a)?;
+        if e.gfx()?.shape_buffers.get(&id).is_none_or(|b| b.bounds == 0) {
+            reformat(e, vm, id, 0, 0, 0)?;
+        }
+        let (indices, segments, bounds) = {
+            let g = e.gfx()?;
+            let b = &g.shape_buffers[&id];
+            (b.indices, b.segments, b.bounds)
+        };
+        match a[1].as_i32()? {
+            0 => channel_info(vm, &a[2], indices.0, indices.1, 0, 2)?,
+            1 => channel_info(vm, &a[2], segments.0, segments.1, 0, 16)?,
+            2 => channel_info(vm, &a[2], bounds, 1, 0, 24)?,
+            _ => {
+                e.warn("Debug.Error: GetDataInfo is called with an invalid arrayType");
+                channel_info(vm, &a[2], 0, 0, 0, 0)?;
+            }
+        }
+        Ok(None)
+    });
+    on(vm, e, R2019, &["GetChannelInfo_Injected"], 2, false, |e, vm, a| {
+        let id = me(e, a)?;
+        let (mask, vertices) = e.gfx()?.shape_buffers.get(&id).map(|b| (b.mask, b.vertices)).unwrap_or((0x11, (0, 0)));
+        let bit = match a[1].as_i32()? {
+            0 => 1,
+            1 => 2,
+            2 => 4,
+            4 => 16,
+            _ => 0,
+        };
+        let offset = STREAM.iter().take_while(|(b, _)| *b != bit).filter(|(b, _)| mask & b != 0).map(|(_, n)| n).sum();
+        channel_info(vm, &a[2], vertices.0, vertices.1, offset, stride(mask))?;
+        Ok(None)
+    });
+}
+
 pub(super) fn install(vm: &mut Runtime, e: &Shared) {
+    if e.unity_version == "2019.4.9f1" {
+        install_2019(vm, e);
+    }
     for (name, renderer) in [
         ("Generate_Injected", false),
         ("GenerateSpriteShape_Injected", true),
     ] {
+      for owner in ["UnityEngine.Experimental.U2D.SpriteShapeUtility", "UnityEngine.U2D.SpriteShapeUtility"] {
         on(
             vm,
             e,
-            "UnityEngine.Experimental.U2D.SpriteShapeUtility",
+            owner,
             &[name],
             7,
             true,
@@ -347,6 +533,7 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
                 }
             },
         )
+      }
     }
 }
 #[test]

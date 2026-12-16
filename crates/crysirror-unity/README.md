@@ -209,6 +209,28 @@ implementations over CrySirror capabilities (`src/native/bind`):
   logical worker): combining or batch-completing handles completes the
   inputs; deferred parallel-for takes the list length at scheduling.
   Installed test: `installed_kks_samplers_and_gc_mode`.
+- 2019.4 completion pass (contracts recovered from the KKS player's
+  registered native bodies): `srp/modern.rs` carries the 2019 scriptable
+  pipeline ABI over the 2018 CPU cull model — fixed-buffer culling
+  parameters with the original defaults, native `CullingResults` rows owned
+  by the render loop, light/probe index maps, shadow split data, and draws,
+  shadow draws, passes, stereo and OnRenderObject recorded until Submit;
+  automatic 2019 routing runs when GraphicsSettings names a pipeline.
+  `device_settings.rs` keeps the GfxDevice sync points, debug sleeps,
+  memoryless mode and paper white; `Diagnostics.Utils` asserts compile out,
+  errors/warnings log, ForceCrash ends the session. The integrated subsystem
+  registry is empty (no provider manifests ship). Baselib pages
+  (`runtime_services/pages_2019.rs`) validate like Windows (4096-byte pages)
+  but do not fault on NoAccess. Coverage reports disabled. Remote-config
+  helpers only ever see the null map. `VFXExpressionMesh` reads the mesh's
+  vertex image under its reported layout; sphere/capsule/box cast batches
+  reuse the physics sweeps. The second pass binds the rest of 2019.4:
+  DSPGraph (`bind/dsp.rs`, package 0.1.0-preview.5 ABI), clip sample
+  providers, UIR, ray tracing (no device support), BatchRendererGroup,
+  SpriteShape, TextNative, video audio tracks, bundle recompression and
+  `Collider2D.CreateMesh` (lyon non-zero tessellation in place of the
+  player's Clipper/libtess2). See the [2019 completion
+  notes](../../docs/validation/unity-mono-legacy-bindings-2026-12-15.md#2019-completion-pass).
 - `devices.rs`: absent devices behave as absent — gyroscope/compass
   disabled with identity/zero readings, location never enabled, no webcam
   devices (a WebCamTexture stays 16×16, `Play` fails visibly), `Ping`
@@ -235,11 +257,19 @@ implementations over CrySirror capabilities (`src/native/bind`):
 
 - Particles: each active ParticleSystem with an enabled renderer becomes
   an engine VFX entity (`crysirror_vfx`), converted by
-  `particles::convert` from its serialized modules plus script-assigned
+  `particles::convert_pass` from its serialized modules plus script-assigned
   module values (`bind/particles.rs effective_fields`). Playback maps to
   the system's enable/pause flags; Clear and clearing Stop restart it.
   Conversions are cached per input revision, and modules or shaders
-  without an engine equivalent are reported per system SubModule
+  without an engine equivalent are reported per system. The CPU emitter
+  accumulates distance across fixed steps, applies velocity inheritance
+  in world space and samples grid animation by each particle's lifetime.
+  Desktop camera billboards use the original forward shader when the
+  D3D11 programs and vertex inputs are supported. They stream position,
+  normal, color, grid UV and next-frame UV/blend into a client-owned
+  program draw. Transparent passes may read opaque color and reversed
+  depth. This is a single opaque snapshot, so refracting earlier
+  transparent passes is still unsupported. SubModule
   birth/collision/death children become event emitters of the parent
   system (each spawns its total burst count once per event; a birth child
   does not keep emitting over the parent's life); trigger/manual children
@@ -252,7 +282,10 @@ implementations over CrySirror capabilities (`src/native/bind`):
   (fixed-function state, keyword variants, constant buffer, texture and
   sampler tables, property default textures; tag keys are stored
   upper-case) and extracts each variant's D3D11 DXBC program for
-  `crysirror-dxbc`. A variant is the one matching the most enabled
+  `crysirror-dxbc`. The reader accepts flat and segmented D3D11 blobs and
+  merges indices for global and local keywords. ShaderLab Color and
+  Gamma-tagged material values use the project color space. Global shader
+  vectors and colors pass through unchanged. A variant matches the most enabled
   keywords, then with the fewest others, then the first listed; the pixel
   variant is chosen against the vertex variant's keywords.
 - Camera skies on the Mono world path use the enabled camera Skybox's
@@ -262,13 +295,35 @@ implementations over CrySirror capabilities (`src/native/bind`):
   submits the custom sphere's D3D11 passes through the shared program
   renderer, independently of the mesh program switch. The pass order,
   material/global constants, sampler slots and blending come from the
-  original shader. Six-sided geometry, extra shader stages and GrabPass
-  skies are outside this path. Only one screen world camera is selected.
-- Authored BC1, BC3 and BC7 cube textures carry six face-major mip chains
+  original shader. Six-sided skies use one inward-facing quad per face,
+  selected by the sampler declared by each pass. Incomplete layouts are
+  diagnosed. Extra shader stages and GrabPass skies remain unsupported.
+  Only one screen world camera is selected.
+- Authored RGBA8, RGBAHalf, BC1, BC3, unsigned BC6H and BC7 cubemaps carry
+  six face-major mip chains
   in a generated program resource. The wgpu backend uses native BC sampling
   when available, otherwise it expands one face level at a time within the
   asset limit. Program references keep the resource alive during staged
-  uploads and while bound. Unbound reflection probes still use flat ambient.
+  uploads and while bound. BC6H expansion on devices without BC support
+  clamps samples to 8 bits and reports this limitation.
+- Forward programs and closest-probe queries share the renderer's probe
+  usage, importance and bounds. Two baked/custom probes can supply distinct
+  textures, box projection uniforms, HDR intensity and an overlap weight.
+  Scene reflection is used outside local volumes or for the remaining
+  contribution of a single probe in BlendProbesAndSkybox mode. The sky's
+  source mip chain can stand in for missing generated reflection, without
+  specular convolution. Captured realtime probes cannot feed these bindings.
+- Cubemap.Apply publishes a new chain for the next program upload.
+  DynamicGI.UpdateEnvironment projects cubemap or six-sided sky radiance
+  into scene-local diffuse SH. It also handles flat, gradient and custom
+  ambient values. Arbitrary procedural sky shader output is not captured.
+- Built-in camera messages run for the selected world view and synchronous
+  camera targets. Camera.current and the previous render target are restored
+  after a nested pass. Script-controlled mirrors can use oblique clipping,
+  reversed GPU projection and GL.invertCulling. Offscreen rendering uses
+  shared CPU clipping and sampling for opaque and cutout static meshes.
+  Complex lit materials use a diagnosed base-color approximation. See the
+  [runtime checks and limitations](../../docs/validation/unity-camera-environment-2026-12-14.md).
 - PBR and translated passes share the strongest active scene directional
   light, project color conversion and quality shadow switch. The world
   receives a mirrored ray direction and separate intensity. Forward shaders
@@ -278,19 +333,28 @@ implementations over CrySirror capabilities (`src/native/bind`):
   channel and applies the script's shadow intensity to all four channels
   of the destination. Generating the cookie alone does not project it
   onto the scene or implement volumetric clouds.
-- Program draws (`render/static_world/programs.rs`, opt-in with
-  `CRYSIRROR_UNITY_PROGRAMS=1`): a MeshRenderer or SkinnedMeshRenderer
-  whose every submesh
+- Desktop Windows, Linux and macOS enable translated material draws by
+  default for Mono 2017.4, 2018.2 and 2019.4. Set `CRYSIRROR_UNITY_PROGRAMS=0` for the PBR
+  comparison path or `=1` to opt in on other profiles. The switch leaves
+  the independent sky pass alone. Cloth and lightmap atlas receivers keep
+  their existing draw paths. See the [offscreen validation and limits](../../docs/validation/unity-sky-performance-2026-12-14.md).
+  Static program textures decode into staging buffers on demand. A
+  shadow-only companion keeps the alpha source for masked materials
+  without allocating a second copy of every lighting map.
+- Program draws (`render/static_world/programs.rs`): a MeshRenderer or
+  SkinnedMeshRenderer whose every submesh
   material has a ForwardBase (else unlit) pass with a translatable
   vertex/pixel pair is drawn by those original programs as an engine
   `Geometry::Program`. The adapter fills Unity's constant buffers by name
   (object/camera matrices with Direct3D reversed-depth projection, time,
   brightest scene directional light, flat or trilight ambient as L0/L1
   SH, fog, colour-space constants, material and global properties,
+  register-strided scalar, vector and matrix arrays,
   `_ST`/`_TexelSize`), binds Texture2D pixels bottom row first as Unity's
   Direct3D textures are laid out, maps `_CameraDepthTexture`,
   `_GrabTexture`/GrabPass targets and `_CameraOpaqueTexture` to the
-  renderer's opaque depth (reversed) and colour, and converts the pass
+  renderer's opaque depth (reversed) and colour with screen-sized texel
+  uniforms and clamped addressing, and converts the pass
   state and queue. Unset textures use the property's declared default
   (`white`/`black`/`gray`/`bump`/`red`), undeclared ones gray; unbound
   reflection cubemaps fall back to the flat ambient colour. Resolved draws are cached
@@ -298,6 +362,11 @@ implementations over CrySirror capabilities (`src/native/bind`):
   per frame; uploads are bounded per frame by bytes. Shaders that cannot
   be translated or linked are reported once and drawn by the PBR
   approximation.
+  - SpeedTree reads four lanes of each serialized vertex UV channel.
+    Active WindZone components drive the per-renderer Tree asset's
+    strength curves and vertex shader constants. A zero wind quality
+    leaves the tree still. See [wind and post-processing validation](../../docs/validation/unity-wind-smaa-2026-12-13.md)
+    for the measured scope and simulation limits.
   - Skinned renderers deform before the vertex program, as Unity's
     skinning does: the package carries joints, weights and blend-shape
     frame deltas (`ProgramSkin`), each frame supplies the bone palette
@@ -465,3 +534,10 @@ and `ResourceManager` have fixed readers).
   consumer.
 - `events.rs`: `UnityEvent` persistent calls (target, method, argument mode)
   for the consumer to invoke.
+
+## Unity 2017.4 procedural materials
+
+With the player feature, SubstanceArchive, ProceduralMaterial and
+ProceduralTexture use the workspace CPU evaluator. Generated textures
+share the regular material and texture registries. See the
+[scope and validation note](../../docs/validation/unity-substance-2017-2026-12-16.md).

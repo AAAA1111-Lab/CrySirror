@@ -103,8 +103,13 @@ pub(super) fn stage_raw(e: &Engine, id: i32, mut bytes: Vec<u8>) -> R<bool> {
     Ok(true)
 }
 
-pub(super) fn count(e: &Engine, id: i32) -> R<i32> {
-    props::with_fields(e, id, |f, _| crate::unity6::mip_count(f) as i32)
+pub(crate) fn count(e: &Engine, id: i32) -> R<i32> {
+    let target = super::super::rendertexture::is_render_texture(e.world()?.obj(id)?.class);
+    props::with_fields(e, id, |f, _| if target {
+        super::super::rendertexture::mip_count(f)
+    } else {
+        crate::unity6::mip_count(f) as i32
+    })
 }
 
 pub(super) fn set_count(
@@ -151,6 +156,7 @@ pub(crate) fn published(e: &Engine, id: i32, mip: i32) -> R<Pixels> {
         return pixels(e, id)?.ok_or_else(|| host("texture has no pixel storage"));
     }
     let (w, h) = size(e, id, mip)?;
+    let auto = super::super::rendertexture::auto_mips(e, id)?;
     let (base, raw) = {
         let gfx = e.gfx()?;
         let chain = gfx.mip_chains.get(&id);
@@ -158,7 +164,7 @@ pub(crate) fn published(e: &Engine, id: i32, mip: i32) -> R<Pixels> {
             return Ok(p.clone());
         }
         (
-            chain.and_then(|c| c.base.clone()),
+            if auto { gfx.textures.get(&id).cloned() } else { chain.and_then(|c| c.base.clone()) },
             chain.and_then(|c| c.uploaded_raw.clone()),
         )
     };
@@ -265,5 +271,33 @@ pub(super) fn apply(e: &Engine, id: i32, regenerate: bool) -> R<()> {
     {
         gfx.offscreen_mips = None;
     }
+    Ok(())
+}
+
+/// Publish resolved 2D transfers together. Retain the source of untouched
+/// levels, including a snapshot taken at the previous GenerateMips.
+pub(crate) fn copy_levels(e: &Engine, id: i32, copies: Vec<(u32, Pixels)>) -> R<()> {
+    let mut gfx = e.gfx()?;
+    if gfx.mip_chains.get(&id).is_some_and(|c| c.staged_raw.is_some()) {
+        return Err(host("CopyTexture: destination has an unapplied raw upload"));
+    }
+    let revision = gfx.revision();
+    for (level, mut p) in copies {
+        p.revision = revision;
+        let c = gfx.mip_chains.entry(id).or_default();
+        c.pending.remove(&level);
+        c.encoded_levels.remove(&level);
+        if level == 0 {
+            c.edited_base = true;
+            gfx.texture_edits.remove(&id);
+            gfx.textures.insert(id, p);
+        } else {
+            c.published.insert(level, p);
+        }
+    }
+    if gfx.offscreen_mips.as_ref().is_some_and(|(tex, _)| *tex == id) {
+        gfx.offscreen_mips = None;
+    }
+    gfx.texture_updated(id);
     Ok(())
 }

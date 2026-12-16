@@ -83,7 +83,15 @@ pub(super) type EncodedImages = std::collections::HashMap<String, std::sync::Arc
 pub(super) struct ModelImages<'a> {
     pub encoded: &'a mut EncodedImages,
     pub revision: Option<&'a dyn Fn(i32) -> Result<u64>>,
-    pub publish: Option<&'a mut dyn FnMut(&[u8]) -> Result<String>>,
+    pub publish: Option<Publication<'a>>,
+}
+
+pub(super) struct Publication<'a> {
+    // A URI is valid while a successfully submitted model still names it.
+    // The weak index cannot keep a host resource alive after the last lease.
+    pub uris: &'a mut std::collections::HashMap<String, std::sync::Weak<str>>,
+    pub leases: &'a mut Vec<std::sync::Arc<str>>,
+    pub register: &'a mut dyn FnMut(&[u8]) -> Result<String>,
 }
 
 impl<'a> ModelImages<'a> {
@@ -111,12 +119,15 @@ pub(super) fn build(
             maps.push(None);
             continue;
         };
-        let (pbr, support) = world6::engine_material(m, &mut |t, usage| {
+        let mut image = |t: &TexEnv, usage: world6::TexUse| -> Result<Option<usize>> {
             let id = i32::try_from(t.texture.path_id)?;
             let key = format!("{id}:{usage:?}");
+            let source = images.revision.map(|lookup| lookup(id)).transpose()?
+                .map(|revision| format!("{key}:{revision}"));
+            let embedded = images.publish.is_none();
             let mut encode = || -> Result<std::sync::Arc<Vec<u8>>> {
-                if let Some(revision) = images.revision
-                    && let Some(png) = images.encoded.get(&format!("{key}:{}", revision(id)?))
+                if let Some(source) = &source
+                    && let Some(png) = images.encoded.get(source)
                 {
                     return Ok(png.clone());
                 }
@@ -133,19 +144,64 @@ pub(super) fn build(
                 let mut img = ImageSurface {
                     width: p.width,
                     height: p.height,
-                    rgba: std::sync::Arc::unwrap_or_clone(p.rgba),
+                    rgba: p.rgba.to_vec(),
                 };
                 world6::convert_texels(&mut img, usage);
                 let png = std::sync::Arc::new(crysirror_image::encode_png_quick(&img)?);
-                images.encoded.insert(shared, png.clone());
+                // The host owns the published PNG. Only the embedded GLB
+                // builder needs to retain a second copy for repeated use.
+                if !embedded {
+                    return Ok(png);
+                }
+                const MAX: usize = 256 << 20;
+                let used = images.encoded.values().map(|p| p.capacity()).sum::<usize>();
+                if used.saturating_add(png.capacity()) > MAX {
+                    images.encoded.clear();
+                }
+                if png.capacity() <= MAX {
+                    images.encoded.insert(shared, png.clone());
+                }
                 Ok(png)
             };
             Ok(Some(match images.publish.as_mut() {
-                Some(publish) => b.image_uri(&key, || Ok((publish(&encode()?)?, "image/png")))?,
+                Some(publish) => b.image_uri(&key, || {
+                    if let Some(uri) = source.as_ref().and_then(|k| publish.uris.get(k))
+                        .and_then(std::sync::Weak::upgrade)
+                    {
+                        let name = uri.to_string();
+                        publish.leases.push(uri);
+                        return Ok((name, "image/png"));
+                    }
+                    let uri = (publish.register)(&encode()?)?;
+                    if let Some(k) = &source {
+                        let lease: std::sync::Arc<str> = uri.as_str().into();
+                        publish.uris.insert(k.clone(), std::sync::Arc::downgrade(&lease));
+                        publish.leases.push(lease);
+                    }
+                    Ok((uri, "image/png"))
+                })?,
                 // Cache the encoded image inside this GLB by both identity and usage.
                 None => b.image(&key, || Ok((encode()?.to_vec(), "image/png")))?,
             }))
-        })?;
+        };
+        let (mut pbr, support) = world6::engine_material(m, &mut image)?;
+        if let Some(lm) = geometry.atlas
+            && !pbr.unlit && pbr.effect.is_none() && support != ShaderSupport::Skipped
+        {
+            if pbr.occlusion_texture.is_some() || (lm.direction.is_some() && pbr.metallic_roughness_texture.is_some()) {
+                b.dropped(format!("{}: occupied atlas texture slots",m.name));
+            } else {
+                use super::atlas::Receiver;
+                pbr.occlusion_texture = image(&Receiver::texture(lm.color), world6::TexUse::BakedRadiance)?;
+                if let Some(dir) = lm.direction {
+                    pbr.metallic_roughness_texture = image(&Receiver::texture(dir), world6::TexUse::BakedDirection)?;
+                }
+                let [sx,sy,ox,oy] = lm.st;
+                pbr.effect = Some(world6::ShaderEffect::IrradianceAtlas {
+                    scale:[sx,sy], offset:[ox,1.-sy-oy], directional:lm.direction.is_some()
+                });
+            }
+        }
         maps.push(match support {
             ShaderSupport::Skipped => None,
             support => {
@@ -172,6 +228,13 @@ pub(super) fn build(
         .map(|n| normal.transform_vector3(*n).normalize_or_zero().to_array())
         .collect();
     mesh.uv[0] = data.uv[0].iter().map(|v| [v.x, v.y]).collect();
+    if geometry.atlas.is_some() {
+        mesh.uv[1] = if data.uv[1].is_empty() {
+            mesh.uv[0].clone()
+        } else {
+            data.uv[1].iter().map(|v| [v.x, v.y]).collect()
+        };
+    }
     let (start, count) = geometry.batch.unwrap_or((0, data.submeshes.len()));
     let end = start
         .checked_add(count)
@@ -214,4 +277,32 @@ pub(super) fn build(
         return Ok(None);
     }
     Ok(Some(b.finish()?))
+}
+
+// Program draws own the visible material. Its depth-only companion needs
+// the same alpha test, UV transform and culling, but no lighting maps.
+pub(super) fn shadow_inputs(m: &mut UnityMaterial) -> Result<()> {
+    let (pbr, _) = world6::engine_material(m, &mut |_, _| Ok(None))?;
+    if pbr.alpha_mode == crysirror_asset::pbr::AlphaMode::Opaque {
+        m.textures.clear();
+    } else {
+        m.textures.retain(|name, _| matches!(name.as_str(),
+            "_BaseMap" | "_MainTex" | "_BaseColorMap" | "_AlbedoMap"));
+    }
+    Ok(())
+}
+
+#[test]
+fn shadow_proxy_keeps_alpha_uvs_but_not_lighting_maps() {
+    let mut m = UnityMaterial { shader: "Standard".into(), ..Default::default() };
+    let t = TexEnv { texture: PPtr { file_id: 0, path_id: 12 }, offset: [0.1, 0.3], scale: [2., 3.] };
+    m.textures.insert("_MainTex".into(), t.clone());
+    m.textures.insert("_BumpMap".into(), t.clone());
+    let mut opaque = m.clone();
+    shadow_inputs(&mut opaque).unwrap();
+    assert!(opaque.textures.is_empty());
+    m.floats.insert("_Mode".into(), 1.);
+    shadow_inputs(&mut m).unwrap();
+    assert_eq!(m.textures.len(), 1);
+    assert_eq!(m.textures["_MainTex"], t);
 }

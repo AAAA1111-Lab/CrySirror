@@ -19,6 +19,8 @@ const V: &str = "UnityEngineInternal.Video.VideoPlayback";
 
 struct Track {
     stream: Box<dyn VideoStream>,
+    /// The first audio track, when the shared decoder reads one.
+    audio: Option<Box<dyn crysirror_audio::decoder::AudioSource>>,
     frame: Frame,
     next: Option<Frame>,
     index: u64,
@@ -44,6 +46,12 @@ impl Track {
             _ => None,
         }
         .map(|n| n as f64);
+        let hint = match crysirror_video::sniff(&data)? {
+            crysirror_video::Container::WebM => Some("webm"),
+            crysirror_video::Container::Ogg => Some("ogg"),
+            _ => Some("mp4"),
+        };
+        let audio = crysirror_audio::decoder::open_reader(Box::new(Cursor::new(data.clone())), hint).ok();
         let mut stream = crysirror_video::open(data)?;
         let frame = stream
             .next_frame()?
@@ -54,6 +62,7 @@ impl Track {
             .map(|(ms, hz)| (ms * hz / 1000.).round() as u64);
         let mut t = Self {
             stream,
+            audio,
             frame,
             next,
             time: 0.,
@@ -135,6 +144,11 @@ struct Item {
     finished: bool,
     event: bool,
     last: f64,
+    /// 2019 seek-completed callback, delivered by the next manager Update.
+    seeked: Option<RootedObject>,
+    linear: bool,
+    /// 2019 software audio output: sample provider and frames delivered.
+    provider: Option<(i32, u64)>,
 }
 
 impl Item {
@@ -169,7 +183,42 @@ impl Item {
         if std::mem::take(&mut self.event) {
             return self.end.clone().map(|cb| (cb, None));
         }
-        None
+        self.seeked.take().map(|cb| (cb, None))
+    }
+    /// Reposition at the first frame whose time (ms) or index reaches
+    /// `target`, clamped to the last frame.
+    fn seek(&mut self, target: f64, by_frame: bool) -> anyhow::Result<()> {
+        let Some(t) = &mut self.track else { anyhow::bail!("video not ready") };
+        t.rewind()?;
+        while let Some(next) = &t.next {
+            let reached = if by_frame { t.index as f64 >= target } else { next.pts_ms as f64 > target };
+            if reached || !t.step()? {
+                break;
+            }
+        }
+        t.time = if by_frame { t.frame.pts_ms as f64 } else { target.max(0.) };
+        t.dirty = true;
+        self.finished = false;
+        if let (Some(audio), Some((_, delivered))) = (&mut t.audio, &mut self.provider) {
+            let at = (t.time / 1000. * f64::from(audio.sample_rate())) as u64;
+            audio.seek(at)?;
+            *delivered = at;
+        }
+        Ok(())
+    }
+    /// Decode the audio due by the video clock for the software output.
+    fn due_audio(&mut self) -> anyhow::Result<Option<(i32, Vec<[f32; 2]>)>> {
+        let (Some(t), Some((id, delivered))) = (&mut self.track, &mut self.provider) else { return Ok(None) };
+        let Some(audio) = &mut t.audio else { return Ok(None) };
+        let target = (t.time / 1000. * f64::from(audio.sample_rate())) as u64;
+        if target <= *delivered {
+            return Ok(None);
+        }
+        let mut frames = vec![[0.; 2]; (target - *delivered).min(1 << 16) as usize];
+        let n = audio.read(&mut frames)?;
+        frames.truncate(n);
+        *delivered += n as u64;
+        Ok(Some((*id, frames)))
     }
     fn advance(&mut self, ms: f64, single: bool) -> anyhow::Result<()> {
         let Some(t) = &mut self.track else {
@@ -241,6 +290,14 @@ fn callback(vm: &mut Runtime, v: &Value) -> R<Option<RootedObject>> {
 
 pub(super) fn install(vm: &mut Runtime, e: &Shared) {
     movie::install(vm,e);
+    if e.unity_version == "2019.4.9f1" {
+        // The Windows retail player queries and activates a decoder at
+        // c67a80. Query the actual decoder used in this runtime instead
+        // of guessing from the host OS or from a filename.
+        on(vm, e, V, &["PlatformSupportsH265"], 0, true, |_, _, _| {
+            Ok(boolean(crysirror_video::isobmff::hevc_decoder_available()))
+        });
+    }
     let state = Arc::new(Mutex::new(Managers::default()));
     let s = state.clone();
     on(vm, e, M, &["Internal_Create"], 0, true, move |_, _, _| {
@@ -257,15 +314,22 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
         m.items.retain(|_, v| v.owner != owner);
         Ok(None)
     });
+    // 2019 adds an explicit split-alpha flag to the registration that
+    // creates a native decoder. The shared decoder doesn't implement Unity's
+    // packed color / alpha layout; never accept true and present it as RGBA.
+    let create_arity = if e.unity_version == "2019.4.9f1" { 5 } else { 4 };
     let s = state.clone();
     on(
         vm,
         e,
         M,
         &["CreateVideoPlayback"],
-        4,
+        create_arity,
         false,
         move |e, vm, a| {
+            if create_arity == 5 && bool_arg(&a[5])? {
+                return Err(host("split-alpha VideoPlayback is not supported"));
+            }
             let owner = handle(vm, &a[0])?;
             let (id, permit) = {
                 let mut m = crate::native::lock(&s, M)?;
@@ -307,6 +371,9 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
                 finished: false,
                 event: false,
                 last: e.clock()?.unscaled_time,
+                seeked: None,
+                linear: false,
+                provider: None,
             };
             crate::native::lock(&s, M)?.items.insert(id, item);
             Ok(Some(Value::Object(obj)))
@@ -320,14 +387,16 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
         &["ReleaseVideoPlayback"],
         1,
         false,
-        move |_, vm, a| {
+        move |e, vm, a| {
             let owner = handle(vm, &a[0])?;
             let id = handle(vm, &a[1])?;
             let mut m = crate::native::lock(&s, M)?;
             if m.items.get(&id).is_none_or(|v| v.owner != owner) {
                 return Err(host("video playback owner mismatch"));
             }
-            m.items.remove(&id);
+            if let Some((provider, _)) = m.items.remove(&id).and_then(|item| item.provider) {
+                crate::native::bind::audio::provider::remove(e, provider)?;
+            }
             vm.set_field(a[1].as_object()?, "m_Ptr", Value::NativeInt(0))?;
             Ok(None)
         },
@@ -348,6 +417,16 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
                 .collect()
         };
         for id in ids {
+            let due = crate::native::lock(&s, M)?
+                .items
+                .get_mut(&id)
+                .map(|v| v.due_audio())
+                .transpose()
+                .map_err(|err| host(err.to_string()))?
+                .flatten();
+            if let Some((provider, frames)) = due {
+                crate::native::bind::audio::provider::video_frames(e, vm, provider, &frames)?;
+            }
             let event = crate::native::lock(&s, M)?
                 .items
                 .get_mut(&id)
@@ -363,6 +442,26 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
         }
         Ok(None)
     });
+    if e.unity_version == "2019.4.9f1" {
+        let s = state.clone();
+        on(vm, e, M, &["get_videoPlaybackCount"], 0, false, move |_, vm, a| {
+            let owner = handle(vm, &a[0])?;
+            let m = crate::native::lock(&s, M)?;
+            if !m.owners.contains(&owner) {
+                return Err(host("disposed VideoPlaybackMgr"));
+            }
+            Ok(Some(Value::I64(m.items.values().filter(|item| item.owner == owner).count() as i64)))
+        });
+        for (name, arity) in [("SetSkipOnDrop", 1), ("GetTexture", 2), ("GetFrameCount", 0), ("SetAdjustToLinearSpace", 1), ("SeekToFrame", 2), ("SeekToTime", 2), ("GetAudioTrackCount", 0), ("GetAudioChannelCount", 1), ("GetAudioSampleRate", 1), ("SetAudioTarget", 4), ("GetAudioSampleProviderId", 1)] {
+            let s = state.clone();
+            on(vm, e, V, &[name], arity, false, move |e, vm, a| {
+                let id = handle(vm, &a[0])?;
+                let mut m = crate::native::lock(&s, M)?;
+                let item = m.items.get_mut(&id).ok_or_else(|| host("released VideoPlayback"))?;
+                dispatch(e, vm, item, name, a)
+            });
+        }
+    }
     for name in [
         "StartPlayback",
         "PausePlayback",
@@ -483,8 +582,66 @@ fn dispatch(
             i.looping = bool_arg(&a[1])?;
             None
         }
-        "GetImage" => {
-            i.skip = bool_arg(&a[2])?;
+        "SetSkipOnDrop" => {
+            i.skip = bool_arg(&a[1])?;
+            None
+        }
+        "GetFrameCount" => Some(Value::I64(t.and_then(|t| t.count).unwrap_or_default() as i64)),
+        // Frames are uploaded as decoded; the flag is the consumer's
+        // color-space request and is retained.
+        "SetAdjustToLinearSpace" => {
+            i.linear = bool_arg(&a[1])?;
+            None
+        }
+        // Only the first audio track is decoded; others report no format.
+        "GetAudioTrackCount" => Some(Value::I32(i32::from(t.is_some_and(|t| t.audio.is_some())))),
+        "GetAudioChannelCount" | "GetAudioSampleRate" => {
+            let audio = t.and_then(|t| t.audio.as_ref()).filter(|_| a[1].as_i32() == Ok(0));
+            Some(Value::I32(audio.map_or(0, |s| if name == "GetAudioSampleRate" { s.sample_rate() as i32 } else { i32::from(s.channel_count().unwrap_or(2)) })))
+        }
+        "GetAudioSampleProviderId" => Some(Value::I32(i.provider.filter(|_| a[1].as_i32() == Ok(0)).map_or(0, |(p, _)| p))),
+        "SetAudioTarget" => {
+            let (track, enabled, software) = (a[1].as_i32()?, bool_arg(&a[2])?, bool_arg(&a[3])?);
+            if track != 0 {
+                return Ok(None);
+            }
+            if enabled && !software {
+                return Err(host("legacy VideoPlayback AudioSource output is not supported"));
+            }
+            if let Some((p, _)) = i.provider.take() {
+                crate::native::bind::audio::provider::remove(e, p)?;
+            }
+            if enabled && let Some(audio) = i.track.as_mut().and_then(|t| t.audio.as_mut()) {
+                let channels = audio.channel_count().unwrap_or(2).clamp(1, 2) as usize;
+                let provider = crate::native::bind::audio::provider::create(e, channels, audio.sample_rate())?;
+                let time = i.track.as_ref().map_or(0., |t| t.time);
+                let audio = i.track.as_mut().and_then(|t| t.audio.as_mut()).expect("audio track");
+                let at = (time / 1000. * f64::from(audio.sample_rate())) as u64;
+                audio.seek(at).map_err(|err| host(err.to_string()))?;
+                i.provider = Some((provider, at));
+            }
+            None
+        }
+        "SeekToFrame" | "SeekToTime" => {
+            let target = match name {
+                "SeekToFrame" => a[1].as_i64()? as f64,
+                _ => 1000. * match a[1] { Value::F64(v) => v, ref v => f64::from(f32_arg(v)?) },
+            };
+            i.seek(target, name == "SeekToFrame").map_err(|err| host(err.to_string()))?;
+            if !a[2].is_null() {
+                i.seeked = Some(vm.root(a[2].as_object()?)?);
+            }
+            None
+        }
+        "GetImage" | "GetTexture" => {
+            let dst_frame = if name == "GetImage" {
+                i.skip = bool_arg(&a[2])?;
+                &a[3]
+            } else {
+                // In 2019 the persistent policy is configured separately;
+                // the second explicit parameter is the output frame index.
+                &a[2]
+            };
             let Some(t) = &mut i.track else {
                 return Ok(boolean(false));
             };
@@ -499,7 +656,7 @@ fn dispatch(
             if !e.derives(vm, &ty, "UnityEngine.Texture")? {
                 return Err(host("expected a Texture"));
             }
-            put(vm, &a[3], Value::I64(t.index as i64))?;
+            put(vm, dst_frame, Value::I64(t.index as i64))?;
             let mut g = e.gfx()?;
             let revision = g.revision();
             g.textures.insert(
@@ -507,7 +664,7 @@ fn dispatch(
                 Pixels {
                     width: t.frame.width,
                     height: t.frame.height,
-                    rgba: Arc::new(t.frame.rgba.clone()),
+                    rgba: Arc::from(t.frame.rgba.as_slice()),
                     revision,
                 },
             );
@@ -529,7 +686,7 @@ mod tests {
         path::PathBuf,
         time::{Duration, Instant},
     };
-    struct Media(Vec<u8>);
+    pub(super) struct Media(pub(super) Vec<u8>);
     impl crysirror_core::service::ClientStorage for Media {
         fn read(&self, path: &VfsPath) -> crysirror_core::Result<Vec<u8>> {
             if path.mount() == Mount::Asset && path.relative() == "frames.webm" {
@@ -675,4 +832,132 @@ mod tests {
         assert_eq!(handle(&mut vm, &manager)?, 0);
         Ok(())
     }
+}
+
+#[test]
+#[ignore = "installed KKS 2019.4.9f1 assemblies and a synthetic five-frame VP8 stream"]
+fn installed_kks_2019_pull_video_keeps_texture_frame_and_owner() -> anyhow::Result<()> {
+    use crysirror_dotnet::clr::value::ManagedByRef;
+    use std::time::{Duration, Instant};
+    let dir = std::path::PathBuf::from(std::env::var_os("UNITY_MODULES_2019").unwrap());
+    let mut vm = Runtime::with_game_config(Default::default());
+    vm.load_assembly(&std::fs::read(dir.join("mscorlib.dll"))?)?;
+    vm.load_assembly(&std::fs::read(dir.join("UnityEngine.CoreModule.dll"))?)?;
+    let video = vm.load_assembly(&std::fs::read(dir.join("UnityEngine.VideoModule.dll"))?)?;
+    let mut e = crate::native::session::empty_engine("2019.4.9f1", [640, 480]);
+    let bytes = std::fs::read(std::env::var_os("UNITY_VP8_PROBE").unwrap())?;
+    let mut decoder = crysirror_video::open(bytes.clone())?;
+    let golden = (0..5).map(|_| decoder.next_frame().unwrap().unwrap().rgba).collect::<Vec<_>>();
+    assert_ne!(golden[0], golden[1]);
+    Arc::get_mut(&mut e).unwrap().storage = Arc::new(tests::Media(bytes));
+    crate::native::bind::install(&mut vm, &e);
+    let ty = e.managed_type(&vm, M)?;
+    let owner = vm.new_object(&ty)?;
+    let other = vm.new_object(&ty)?;
+    let _r1 = vm.root(owner)?;
+    let _r2 = vm.root(other)?;
+    let call = |vm: &mut Runtime, ty: &str, this: &Value, method: &str, args: &[Value]| -> anyhow::Result<Value> {
+        let h = vm.find_method(video, ty, method, args.len())?;
+        let mut values = vec![this.clone()];
+        values.extend_from_slice(args);
+        Ok(vm.invoke(h, &values)?.unwrap_or(Value::Null))
+    };
+    let mgr = |vm: &mut Runtime, method: &str, args: &[Value]| call(vm, M, &Value::Object(owner), method, args);
+    mgr(&mut vm, ".ctor", &[])?;
+    call(&mut vm, M, &Value::Object(other), ".ctor", &[])?;
+    assert_eq!(mgr(&mut vm, "get_videoPlaybackCount", &[])?, Value::I64(0));
+    let url = e.string(&mut vm, "C:/game/frames.webm")?.unwrap();
+    let mut args = [url, Value::Null, Value::Null, Value::Null, Value::I32(1)];
+    let err = mgr(&mut vm, "CreateVideoPlayback", &args).unwrap_err().to_string();
+    assert!(err.contains("split-alpha VideoPlayback"), "{err}");
+    assert_eq!(mgr(&mut vm, "get_videoPlaybackCount", &[])?, Value::I64(0));
+    args[4] = Value::I32(0);
+    let player = mgr(&mut vm, "CreateVideoPlayback", &args)?;
+    let _player = vm.root(player.as_object()?)?;
+    assert_eq!(mgr(&mut vm, "get_videoPlaybackCount", &[])?, Value::I64(1));
+    assert_eq!(call(&mut vm, M, &Value::Object(other), "get_videoPlaybackCount", &[])?, Value::I64(0));
+    let run = |vm: &mut Runtime, method: &str, args: &[Value]| call(vm, V, &player, method, args);
+    let started = Instant::now();
+    loop {
+        mgr(&mut vm, "Update", &[])?;
+        let status = run(&mut vm, "GetStatus", &[])?.as_i32()?;
+        assert_eq!(status, 0);
+        if run(&mut vm, "IsReady", &[])?.as_i32()? != 0 { break; }
+        assert!(started.elapsed() < Duration::from_secs(4));
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let tex_ty = e.managed_type(&vm, "UnityEngine.Texture2D")?;
+    let texture = vm.new_object(&tex_ty)?;
+    let id = crate::native::bind::material::new_asset(&e, &mut vm, texture, 28, "frame", Default::default())?;
+    let i64_ty = vm.runtime_type(&Value::I64(0))?;
+    let array = vm.new_array(i64_ty, vec![Value::I64(-1)])?;
+    let _out = vm.root(array)?;
+    let get = |vm: &mut Runtime, index: Option<usize>| -> anyhow::Result<()> {
+        let out = Value::ByRef(ManagedByRef::ArrayElement { array, index: 0 });
+        let actual = run(vm, "GetTexture", &[Value::Object(texture), out.clone()])?.as_i32()?;
+        assert_eq!(actual, i32::from(index.is_some()));
+        if let Some(index) = index {
+            assert_eq!(crate::native::math::deref(vm, &out)?, Value::I64(index as i64));
+            assert_eq!(*e.gfx()?.textures[&id].rgba, golden[index]);
+        }
+        Ok(())
+    };
+    run(&mut vm, "SetSkipOnDrop", &[Value::I32(0)])?;
+    get(&mut vm, Some(0))?;
+    get(&mut vm, None)?;
+    run(&mut vm, "StartPlayback", &[])?;
+    e.clock.lock().unwrap().unscaled_time = 0.65;
+    mgr(&mut vm, "Update", &[])?;
+    get(&mut vm, Some(1))?;
+    get(&mut vm, Some(2))?;
+    run(&mut vm, "SetSkipOnDrop", &[Value::I32(1)])?;
+    get(&mut vm, Some(3))?;
+    get(&mut vm, None)?;
+    // 2019 additions: frame count, then frame and time seeks reposition the
+    // pull cursor without replaying the delivered frame.
+    assert_eq!(run(&mut vm, "GetFrameCount", &[])?, Value::I64(5));
+    run(&mut vm, "SeekToFrame", &[Value::I64(1), Value::Null])?;
+    get(&mut vm, Some(1))?;
+    get(&mut vm, None)?;
+    run(&mut vm, "SeekToTime", &[Value::F64(0.65), Value::Null])?;
+    get(&mut vm, Some(3))?;
+    run(&mut vm, "SetAdjustToLinearSpace", &[Value::I32(1)])?;
+    mgr(&mut vm, "ReleaseVideoPlayback", std::slice::from_ref(&player))?;
+    assert_eq!(mgr(&mut vm, "get_videoPlaybackCount", &[])?, Value::I64(0));
+    mgr(&mut vm, "Dispose", &[])?;
+    call(&mut vm, M, &Value::Object(other), "Dispose", &[])?;
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires the installed 2019 KKS VideoModule"]
+fn installed_kks_2019_hevc_capability_decodes_frames() -> anyhow::Result<()> {
+    let dir = std::path::PathBuf::from(std::env::var("UNITY_MODULES_2019")?);
+    let mut vm = Runtime::with_game_config(Default::default());
+    vm.load_assembly(&std::fs::read(dir.join("mscorlib.dll"))?)?;
+    vm.load_assembly(&std::fs::read(dir.join("UnityEngine.CoreModule.dll"))?)?;
+    let video = vm.load_assembly(&std::fs::read(dir.join("UnityEngine.VideoModule.dll"))?)?;
+    let e = crate::native::session::empty_engine("2019.4.9f1", [640, 480]);
+    crate::native::bind::install(&mut vm, &e);
+    let supported = vm.invoke_static(video, V, "PlatformSupportsH265", &[])?.unwrap();
+    assert!(bool_arg(&supported)?);
+
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../crysirror-video/tests/fixtures");
+    for (fixture, tolerance) in [("h265", 1), ("h265_10", 4)] {
+        let mut decoder = crysirror_video::open(std::fs::read(root.join(format!("{fixture}.mp4")))?)?;
+        let reference = std::fs::read(root.join(format!("{fixture}.oracle.rgb")))?;
+        for (frame_index, pts) in [0, 200, 400, 600, 800].into_iter().enumerate() {
+            let f = decoder.next_frame()?.expect("HEVC picture");
+            assert_eq!((f.width, f.height, f.pts_ms), (64, 64, pts));
+            for i in 0..64 {
+                let pixel = (i * 1297 + 113) % 4096;
+                for c in 0..3 {
+                    let sample = reference[(frame_index * 64 + i) * 3 + c];
+                    assert!(f.rgba[pixel * 4 + c].abs_diff(sample) <= tolerance);
+                }
+            }
+        }
+        assert!(decoder.next_frame()?.is_none());
+    }
+    Ok(())
 }

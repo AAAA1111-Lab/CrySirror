@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! `SphericalHarmonicsL2` operations of the 2019.4 player.
+//! `SphericalHarmonicsL2` operations for the 2017.4, 2018.2 and 2019.4 players.
 //!
 //! Coefficients are stored per channel (r, g, b × 9) already scaled by the
 //! SH basis normalisation, so evaluation is the ShadeSH9 form:
@@ -10,8 +10,9 @@
 use super::on;
 use crate::native::bind::extras::{get_field, put_fields};
 use crate::native::math::f32_arg;
-use crate::native::{R, Shared};
-use crysirror_dotnet::clr::{Runtime, Value};
+use crate::native::{Engine, R, Shared, host};
+use crysirror_dotnet::clr::value::{ManagedByRef, ObjectData};
+use crysirror_dotnet::clr::{Error, Runtime, Value};
 use glam::Vec3;
 use std::f32::consts::PI;
 
@@ -117,24 +118,69 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         Ok(None)
     });
     on(vm, e, T, &["SetZero_Injected", "INTERNAL_CALL_ClearInternal"], 1, true, |_, vm, a| { write(vm, &a[0], &[0.0; 27])?; Ok(None) });
-    on(vm, e, T, &["Evaluate"], 2, false, |e, vm, a| {
-        let sh = read(vm, &a[0])?;
-        let dirs = vm.array_values(&a[1])?;
-        let results = a[2].as_object()?;
-        let n = dirs.len().min(vm.array_values(&a[2])?.len());
-        for (index, d) in dirs.iter().take(n).enumerate() {
-            let v = e.layouts.vec3(vm, d)?;
-            let c = evaluate(&sh, v);
-            let color = e.layouts.new_color(vm, [c[0], c[1], c[2], 1.0])?;
-            vm.write_byref(&crysirror_dotnet::clr::value::ManagedByRef::ArrayElement { array: results, index }, color)?;
+    // 2017.4 passes the receiver in slot zero. The later static icall
+    // receives ref sh there instead. Both pass ordinary array references.
+    on(vm, e, T, &["Evaluate"], 2, false, evaluate_into);
+    on(vm, e, T, &["EvaluateInternal"], 3, true, evaluate_into);
+}
+
+fn evaluate_into(e: &Engine, vm: &mut Runtime, a: &[Value]) -> R<Option<Value>> {
+    let array = |v: &Value, name: &str| {
+        if v.is_null() {
+            return Err(Error::Managed {
+                type_name: "System.ArgumentNullException".into(),
+                message: name.into(),
+                stack_trace: Vec::new(),
+            });
         }
-        Ok(None)
-    });
+        let id = v.as_object()?;
+        let ObjectData::Array { elements, .. } = vm.heap.get(id)? else {
+            return Err(host(format!("expected an array for {name}")));
+        };
+        Ok((id, elements.len()))
+    };
+    let (directions, count) = array(&a[1], "directions")?;
+    let (results, capacity) = array(&a[2], "results")?;
+    if count == 0 {
+        return Ok(None);
+    }
+    if count != capacity {
+        return Err(Error::Managed {
+            type_name: "System.ArgumentException".into(),
+            message: "Direction and result counts must match.".into(),
+            stack_trace: Vec::new(),
+        });
+    }
+    let sh = read(vm, &a[0])?;
+    for index in 0..count {
+        let d = vm.read_byref(&ManagedByRef::ArrayElement { array: directions, index })?;
+        let [r, g, b] = evaluate(&sh, e.layouts.vec3(vm, &d)?);
+        let color = e.layouts.new_color(vm, [r, g, b, 1.0])?;
+        vm.write_byref(&ManagedByRef::ArrayElement { array: results, index }, color)?;
+    }
+    Ok(None)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn managed_evaluation_fills_the_callers_color_array() -> anyhow::Result<()> {
+        let bytes = include_bytes!("../../../tests/fixtures/SphericalHarmonics.dll.bytes");
+        for version in ["2018.2.21f1", "2019.4.9f1", "2017.4.24f1"] {
+            let mut vm = Runtime::with_game_config(Default::default());
+            let asm = vm.load_assembly(bytes)?;
+            let e = crate::native::session::empty_engine(version, [32, 32]);
+            crate::native::bind::extras::install(&mut vm, &e);
+            install(&mut vm, &e);
+            let run = vm.find_method(asm, "UnityEngine.Rendering.SphericalHarmonicsL2", "Run", 1)?;
+            let legacy = Value::I32(i32::from(version.starts_with("2017.")));
+            let result = vm.invoke(run, &[legacy])?.unwrap();
+            assert_eq!(result.as_i32()?, 0, "{version}");
+        }
+        Ok(())
+    }
 
     #[test]
     fn ambient_only_evaluates_to_the_constant_term() {

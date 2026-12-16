@@ -221,6 +221,8 @@ pub(crate) fn curve_from_fields(f: &Fields) -> Curve {
     let num = |v: &crate::managed::Value| match v {
         crate::managed::Value::Float(x) => *x as f32,
         crate::managed::Value::Int(i) => *i as f32,
+        crate::managed::Value::String(s) if s == "Infinity" => f32::INFINITY,
+        crate::managed::Value::String(s) if s == "-Infinity" => f32::NEG_INFINITY,
         _ => 0.0,
     };
     let mut c = Curve { keys: Vec::new(), pre: f.int("m_PreInfinity").unwrap_or(2) as i32, post: f.int("m_PostInfinity").unwrap_or(2) as i32, rotation_order: f.int("m_RotationOrder").unwrap_or(4) as i32 };
@@ -247,7 +249,18 @@ pub(crate) fn gradient_from_fields(f: &Fields) -> GradientData {
     let na = f.int("m_NumAlphaKeys").unwrap_or(2) as usize;
     let mut g = GradientData { colors: Vec::new(), alphas: Vec::new(), mode: f.int("m_Mode").unwrap_or(0) as i32 };
     for i in 0..8 {
-        let key = f.components(&format!("key{i}")).filter(|c| c.len() >= 4).map(|c| [c[0], c[1], c[2], c[3]]).unwrap_or([1.0; 4]);
+        let name = format!("key{i}");
+        let key = if let Some(color) = f.fields(&name) {
+            // JSON members need not follow the type-tree channel order.
+            ["r", "g", "b", "a"].map(|channel| match color.get(channel) {
+                Some(crate::managed::Value::Float(x)) => *x as f32,
+                Some(crate::managed::Value::Int(i)) => *i as f32,
+                _ => 1.,
+            })
+        } else {
+            f.components(&name).filter(|c| c.len() >= 4)
+                .map(|c| [c[0], c[1], c[2], c[3]]).unwrap_or([1.0; 4])
+        };
         if i < nc {
             let t = f.int(&format!("ctime{i}")).unwrap_or(0) as f32 / 65535.0;
             g.colors.push(([key[0], key[1], key[2]], t));
@@ -258,6 +271,25 @@ pub(crate) fn gradient_from_fields(f: &Fields) -> GradientData {
         }
     }
     g
+}
+
+/// These managed objects have native state and no serializable CLR fields.
+/// Instantiate constructs a fresh owner first, then copies the actual value
+/// into that owner's handle. The two owners must never share a native slot.
+pub(crate) fn copy_inline(
+    e: &Engine, vm: &mut Runtime, src: ObjectRef, dst: ObjectRef, name: &str,
+) -> R<bool> {
+    if !matches!(name, "UnityEngine.AnimationCurve" | "UnityEngine.Gradient" | "UnityEngine.RectOffset") {
+        return Ok(false);
+    }
+    let source = ptr(vm, &Value::Object(src))?;
+    let target = ptr(vm, &Value::Object(dst))?;
+    if source == target {
+        return Err(host("inline native value aliases its source"));
+    }
+    let payload = e.native_get(source)?;
+    e.native_set(target, payload)?;
+    Ok(true)
 }
 
 /// Serialized engine payloads of inline value classes.

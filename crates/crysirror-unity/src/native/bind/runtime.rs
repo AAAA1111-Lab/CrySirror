@@ -69,6 +69,8 @@ mod reports;
 #[derive(Clone, Debug)]
 pub(crate) struct Settings {
     pub capture_exceptions: bool,
+    pub(crate) report_metadata_2019: std::collections::BTreeMap<String, String>,
+    pub(crate) report_log_lines_2019: u32,
     pub graphics_tier:i32,
     pub quality: super::quality::Quality,
     pub target_frame_rate: i32,
@@ -84,6 +86,9 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             capture_exceptions: true,
+            report_metadata_2019: Default::default(),
+            // Retail 33AEB0 sizes the captured-log ring at 10 lines.
+            report_log_lines_2019: 10,
             graphics_tier:2,
             quality: Default::default(),
             target_frame_rate: -1,
@@ -127,6 +132,9 @@ impl Engine {
     }
     pub(crate) fn input(&self) -> R<std::sync::MutexGuard<'_, InputState>> {
         self.input.lock().map_err(|_| crate::native::host("input lock"))
+    }
+    pub(crate) fn device_settings(&self) -> R<std::sync::MutexGuard<'_, super::device_settings::DeviceSettings>> {
+        self.device_settings.lock().map_err(|_| crate::native::host("device settings lock"))
     }
 }
 
@@ -332,6 +340,24 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     on(vm, e, S, &["set_sleepTimeout", "RequestOrientation", "set_orientation"], 1, true, |_, _, _| Ok(None));
 
     const D: &str = "UnityEngine.DebugLogHandler";
+    if e.unity_version == "2017.4.24f1" {
+        // EC UnityPlayer RVA 0x660600: ignore null and a lone CR; replace
+        // CRLF with LF before writing the UTF-8 string with the "%s" sink.
+        on(vm, e, "UnityEngine.UnityLogWriter", &["WriteStringToUnityLog"], 1, true, |e, vm, a| {
+            if a[0].is_null() {
+                return Ok(None);
+            }
+            let message = text(vm, &a[0])?;
+            let message = message.split('\0').next().unwrap_or_default();
+            if message != "\r" {
+                let mut log = crate::native::lock(&e.log, "UnityLogWriter")?;
+                if log.len() < 10_000 {
+                    log.push(message.replace("\r\n", "\n"));
+                }
+            }
+            Ok(None)
+        });
+    }
     on(vm, e, "UnityEngine.UnityLogWriter", &["WriteStringToUnityLogImpl"], 1, true, |e, vm, a| {
         let message = text(vm, &a[0])?;
         let mut log = crate::native::lock(&e.log, "UnityLogWriter")?;

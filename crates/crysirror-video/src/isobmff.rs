@@ -80,13 +80,30 @@ pub struct Mp4Stream {
     seek_target_ms: Option<i64>,
 }
 
+fn decoder_registry() -> RuntimeContext {
+    let mut ctx = RuntimeContext::new();
+    oxideav_h264::register(&mut ctx);
+    oxideav_h265::register(&mut ctx);
+    oxideav_av1::register(&mut ctx);
+    ctx
+}
+
+/// Can this build instantiate the same software HEVC decoder used by
+/// MP4 playback? This is not a claim that all bitstreams or profiles play.
+pub fn hevc_decoder_available() -> bool {
+    static AVAILABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *AVAILABLE.get_or_init(|| {
+        decoder_registry()
+            .codecs
+            .first_decoder(&CodecParameters::video("h265".into()))
+            .is_ok()
+    })
+}
+
 impl Mp4Stream {
     pub fn new<R: Read + Seek + Send + 'static>(mut reader: R) -> Result<Self> {
         preflight(&mut reader)?;
-        let mut ctx = RuntimeContext::new();
-        oxideav_h264::register(&mut ctx);
-        oxideav_h265::register(&mut ctx);
-        oxideav_av1::register(&mut ctx);
+        let ctx = decoder_registry();
         let demux =
             oxideav_mp4::demux::open_typed(Box::new(reader), &ctx.codecs).context("open MP4")?;
         let selected = demux

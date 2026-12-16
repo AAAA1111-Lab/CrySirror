@@ -925,6 +925,33 @@ fn property_handles(vm: &mut Runtime, e: &Shared, ns: &'static str) {
     }
 }
 
+/// Batched scene reads over native arrays of PropertySceneHandle (valid,
+/// handleIndex: 8 bytes each), resolved against the stream's scene bindings
+/// like the single-handle reads (2019.4 10C450/10C290). Unbound entries
+/// leave their buffer slot unchanged.
+fn scene_batch(vm: &mut Runtime, e: &Shared, ns: &'static str) {
+    let util: &'static str = Box::leak(format!("{ns}.AnimationSceneHandleUtility").into_boxed_str());
+    for (name, ints) in [("ReadSceneFloatsInternal", false), ("ReadSceneIntsInternal", true)] {
+        on(vm, e, util, &[name], 4, true, move |e, vm, a| {
+            let v = crate::native::math::deref(vm, &a[0])?;
+            let sid = stream_of(vm, &v)?;
+            let (handles, buffer) = (a[1].as_native_int()? as usize, a[2].as_native_int()? as usize);
+            let count = a[3].as_i32()?.max(0) as usize;
+            let raw = vm.read_native(handles, count * 8)?;
+            let animator = stream(e, sid, |s| s.animator)?;
+            let table = bindings(e, animator, |b| b.scene_props.clone())?;
+            for i in 0..count {
+                let index = i32::from_le_bytes(raw[i * 8 + 4..i * 8 + 8].try_into().unwrap_or_default());
+                let Some(b) = usize::try_from(index).ok().and_then(|k| table.get(k)) else { continue };
+                let x = scene_prop(e, vm, b)?;
+                let bytes = if ints { (x.round() as i32).to_le_bytes() } else { x.to_le_bytes() };
+                vm.write_native(buffer + i * 4, &bytes)?;
+            }
+            Ok(None)
+        });
+    }
+}
+
 fn stream_api(vm: &mut Runtime, e: &Shared, ns: &'static str) {
     let ty: &'static str = Box::leak(format!("{ns}.AnimationStream").into_boxed_str());
     fn sid(vm: &mut Runtime, a: &[Value]) -> R<isize> {
@@ -1340,6 +1367,7 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         transform_handles(vm, e, ns);
         property_handles(vm, e, ns);
         stream_api(vm, e, ns);
+        scene_batch(vm, e, ns);
         human_api(vm, e, ns);
         job_extensions(vm, e, ns);
     }

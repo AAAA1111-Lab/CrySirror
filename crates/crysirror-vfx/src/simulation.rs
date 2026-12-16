@@ -343,12 +343,12 @@ pub fn update_particle(
 ) -> Result<(bool, bool)> {
     // Direct step callers use the authored initialization. CpuWorld retains the
     // actual birth size and color even if parameters are subsequently animated.
-    update_particle_with_birth(particle, None, None, emitter, transform, dt, time)
+    update_particle_with_birth(particle, None, None, emitter, transform, dt, time, Vec3::ZERO)
 }
 
 fn update_particle_with_birth(
     particle: &mut Particle, retained_birth_size: Option<[f32; 2]>, retained_color: Option<[f32; 4]>, emitter: &CompiledEmitter,
-    transform: [[f32; 4]; 4], dt: f32, time: f32,
+    transform: [[f32; 4]; 4], dt: f32, time: f32, emitter_velocity: Vec3,
 ) -> Result<(bool, bool)> {
     ensure!(
         dt.is_finite() && (0.0..=1.).contains(&dt) && time.is_finite(),
@@ -445,6 +445,11 @@ fn update_particle_with_birth(
             }
             _ => {}
         }
+    }
+    if emitter.spec.space == SimulationSpace::World
+        && let Some(curve) = emitter.spec.motion.as_ref().and_then(|m|m.current.as_ref())
+    {
+        p += emitter_velocity * (dt * curve.sample(particle.age / particle.lifetime, emitter.spec.seed, particle.id, 49));
     }
     p += v * dt;
     let mut collision = false;
@@ -548,6 +553,11 @@ struct EmitterState {
     birth_colors: Vec<[f32; 4]>,
     next_id: u64,
     spawn_fraction: f64,
+    travel: f64,
+    displacement: Vec3,
+    velocity: Vec3,
+    distance_step: f64,
+    step_origin: Vec3,
     age: f64,
     tick: u64,
     history: VecDeque<TickSpawn>,
@@ -556,6 +566,46 @@ struct EmitterState {
     /// Client emission counter (`EmitterSpec::emitted`) already spawned.
     emitted_seen: u64,
 }
+impl EmitterState {
+    // Capacity is charged before admission. Materialize only slots needed for
+    // births, including associated streams. Keep slot order and atlas scale
+    // history across reuse. Dropping a system drops all its backing storage.
+    fn grow_pool(&mut self, len: usize) -> Result<()> {
+        fn grow<T: Clone>(v: &mut Vec<T>, len: usize, limit: usize, fill: T) -> Result<()> {
+            if v.len() < len {
+                if v.capacity() < len {
+                    let target = len.max(v.capacity().saturating_mul(2)).min(limit);
+                    v.try_reserve_exact(target - v.len()).context("VFX particle pool allocation")?;
+                }
+                v.resize(len, fill);
+            }
+            Ok(())
+        }
+        let limit = self.spec.capacity as usize;
+        ensure!(len <= limit, "VFX particle pool exceeds reservation");
+        if self.spec.initialize.color_parameter.is_some() {
+            grow(&mut self.birth_colors, len, limit, [0.; 4])?;
+        }
+        if self.spec.initialize.size_parameter.is_some() {
+            grow(&mut self.birth_sizes, len, limit, [0.; 2])?;
+        }
+        if self.drifting.is_some() {
+            grow(&mut self.drifting_states, len, limit, None)?;
+        }
+        if self.orbit.is_some() {
+            grow(&mut self.orbit_states, len, limit, None)?;
+        }
+        if self.falling.is_some() {
+            grow(&mut self.atlas_states, len, limit, None)?;
+        }
+        if self.drifting.is_some() || self.orbit.is_some() || self.falling.is_some() {
+            grow(&mut self.atlas_uvs, len, limit, None)?;
+            grow(&mut self.retained_scales, len, limit, 1.)?;
+        }
+        grow(&mut self.slots, len, limit, None)
+    }
+}
+
 #[derive(Clone, Debug)]
 struct SystemState {
     sequence_rng: Option<SequenceRng>,
@@ -736,7 +786,9 @@ impl CpuWorld {
             if let SimulationClock::External { tick, .. } = input.spec.clock {
                 state.external_tick = tick;
             }
-            state.spec = input.spec.clone();
+            if state.spec != input.spec {
+                state.spec = input.spec.clone();
+            }
             let names = input
                 .spec
                 .emitters
@@ -766,11 +818,11 @@ impl CpuWorld {
                         .next_emitter_key
                         .checked_add(1)
                         .ok_or_else(|| anyhow::anyhow!("VFX identity space exhausted"))?;
-                    let mut retained_scales = previous.as_ref().map_or_else(
-                        || vec![1.; spec.capacity as usize],
-                        |old| old.retained_scales.clone(),
-                    );
-                    retained_scales.resize(spec.capacity as usize, 1.);
+                    let mut previous = previous;
+                    let mut retained_scales = previous.as_mut()
+                        .map(|old| std::mem::take(&mut old.retained_scales))
+                        .unwrap_or_default();
+                    retained_scales.truncate(spec.capacity as usize);
                     let emitted_seen = previous.as_ref().map_or(0, |old| old.emitted_seen);
                     let (key, generation) = previous.map_or(
                         ((u64::from(input.client) << 32) | u64::from(serial), 1),
@@ -784,58 +836,36 @@ impl CpuWorld {
                                 .clone()
                                 .map(CompiledDriftingAtlas::compile)
                                 .transpose()?,
-                            drifting_states: if spec.drifting_atlas.is_some() {
-                                vec![None; spec.capacity as usize]
-                            } else {
-                                vec![]
-                            },
+                            drifting_states: Vec::new(),
                             retained_scales,
                             orbit: spec
                                 .orbit_atlas
                                 .clone()
                                 .map(CompiledOrbitAtlas::compile)
                                 .transpose()?,
-                            orbit_states: if spec.orbit_atlas.is_some() {
-                                vec![None; spec.capacity as usize]
-                            } else {
-                                vec![]
-                            },
+                            orbit_states: Vec::new(),
                             falling: spec
                                 .falling_atlas
                                 .clone()
                                 .map(CompiledFallingAtlas::compile)
                                 .transpose()?,
-                            atlas_states: if spec.falling_atlas.is_some() {
-                                vec![None; spec.capacity as usize]
-                            } else {
-                                vec![]
-                            },
-                            atlas_uvs: if spec.falling_atlas.is_some()
-                                || spec.orbit_atlas.is_some()
-                                || spec.drifting_atlas.is_some()
-                            {
-                                vec![None; spec.capacity as usize]
-                            } else {
-                                vec![]
-                            },
+                            atlas_states: Vec::new(),
+                            atlas_uvs: Vec::new(),
                             client: input.client,
                             transform: input.transform,
                             system_key: input.key,
                             key,
                             generation,
                             spec: spec.clone(),
-                            birth_colors: if spec.target == SimulationTarget::Cpu && spec.initialize.color_parameter.is_some() {
-                                vec![[0.; 4]; spec.capacity as usize]
-                            } else { Vec::new() },
-                            birth_sizes: if spec.target == SimulationTarget::Cpu && spec.initialize.size_parameter.is_some() {
-                                vec![[0.; 2]; spec.capacity as usize]
-                            } else { Vec::new() },
-                            slots: if spec.target == SimulationTarget::Cpu {
-                                vec![None; spec.capacity as usize]
-                            } else {
-                                vec![]
-                            },
+                            birth_colors: Vec::new(),
+                            birth_sizes: Vec::new(),
+                            slots: Vec::new(),
                             next_id: 0,
+                            travel: 0.,
+                            displacement: Vec3::ZERO,
+                            velocity: Vec3::ZERO,
+                            distance_step: 0.,
+                            step_origin: Vec3::ZERO,
                             spawn_fraction: 0.,
                             age: 0.,
                             tick: 0,
@@ -883,8 +913,20 @@ impl CpuWorld {
                         }
                     }
                 }
-                emitter.spec = spec.clone();
-                state.emitters.get_mut(&spec.id).unwrap().transform = input.transform;
+                if emitter.spec != *spec {
+                    emitter.spec = spec.clone();
+                }
+                if spec.motion.is_some() && !input.spec.paused && !spec.paused && input.spec.time_scale > 0. {
+                    let delta = Mat4::from_cols_array_2d(&input.transform).w_axis.truncate()
+                        - Mat4::from_cols_array_2d(&emitter.transform).w_axis.truncate();
+                    ensure!(delta.is_finite(), "nonfinite emitter translation");
+                    emitter.travel += delta.as_dvec3().length();
+                    emitter.displacement += delta;
+                } else {
+                    emitter.travel = 0.;
+                    emitter.displacement = Vec3::ZERO;
+                }
+                emitter.transform = input.transform;
             }
             let gpu_bootstrap = initialize_system(state, input, &self.budget, &mut frame)?;
             if !input.spec.paused && input.spec.time_scale > 0. {
@@ -994,6 +1036,9 @@ impl CpuWorld {
     }
 }
 fn same_template(a: &EmitterSpec, b: &EmitterSpec) -> bool {
+    if a == b {
+        return true;
+    }
     let (mut a, mut b) = (a.clone(), b.clone());
     // A lifetime field is sampled from the current specification on each tick.
     // Editing it must preserve existing particles and their random identities.
@@ -1001,6 +1046,22 @@ fn same_template(a: &EmitterSpec, b: &EmitterSpec) -> bool {
         spec.update.retain(|module| !matches!(module,
             Module::VelocityOverLife { .. } | Module::AccelerationOverLife { .. } | Module::TintOverLife { .. } | Module::RotateOverLife { .. } | Module::ScaleBirthSizeOverLife { .. }));
     }
+    // The CPU renderer reads the live grid and vertex layout from the
+    // current frame. Editing either must not reset simulation or RNG state.
+    let live_sprite = |s: &EmitterSpec| {
+        s.target == SimulationTarget::Cpu && matches!(s.render, RenderSpec::Sprite {
+            triplanar_coverage: None | Some(SpriteCoverage::Animated(_)), ..
+        })
+    };
+    if live_sprite(&a) && live_sprite(&b)
+        && [&a, &b].iter().any(|s| matches!(s.render, RenderSpec::Sprite {
+            triplanar_coverage: Some(SpriteCoverage::Animated(_)), ..
+        }))
+    {
+        a.render = b.render.clone();
+    }
+    a.motion = None;
+    b.motion = None;
     a.explicit = None;
     b.explicit = None;
     a.emitted = 0;
@@ -1187,6 +1248,12 @@ fn spawn_count(e: &mut EmitterState, spec: &SystemSpec, dt: f64) -> Result<u32> 
             (duration - age.max(0.)).max(0.).min(dt)
         };
         e.spawn_fraction += e.spec.spawn.rate.resolve(&spec.parameters)? as f64 * active;
+        if let Some(curve) = e.spec.motion.as_ref().and_then(|m|m.per_unit.as_ref()) {
+            let phase = age.max(0.) / duration;
+            let density = curve.sample(phase.fract() as f32,e.spec.seed,phase.floor() as u64,48);
+            ensure!(density.is_finite(), "nonfinite distance emission");
+            e.spawn_fraction += f64::from(density.max(0.)) * e.distance_step * (active / (end-e.age));
+        }
         count = e.spawn_fraction.floor() as u64;
         e.spawn_fraction = e.spawn_fraction.fract();
         for b in &e.spec.spawn.bursts {
@@ -1308,6 +1375,17 @@ fn tick_system(
             continue;
         }
         e.tick += 1;
+        if spec.motion.is_some() {
+            // Preserve sub-tick path length across input frames. Divide a long
+            // movement across fixed ticks, including deferred catch-up ticks.
+            let ratio = (f64::from(dt) / state.pending).min(1.);
+            e.distance_step = e.travel * ratio;
+            e.travel -= e.distance_step;
+            let delta = e.displacement * ratio as f32;
+            e.velocity = delta / dt;
+            e.step_origin = Mat4::from_cols_array_2d(&input.transform).w_axis.truncate() - e.displacement;
+            e.displacement -= delta;
+        }
         let requested = spawn_count(e, &input.spec, dt as f64)?;
         let first = e.next_id;
         e.next_id = e
@@ -1402,7 +1480,7 @@ fn tick_system(
                     (true, false)
                 } else {
                     let size = e.birth_sizes.get(slot).copied();
-                    update_particle_with_birth(&mut particle, size, e.birth_colors.get(slot).copied(), &compiled, input.transform, dt, e.age as f32)?
+                    update_particle_with_birth(&mut particle, size, e.birth_colors.get(slot).copied(), &compiled, input.transform, dt, e.age as f32, e.velocity)?
                 };
                 if collision {
                     defer(
@@ -1566,19 +1644,22 @@ fn spawn_into(
     if requested == 0 {
         return Ok(());
     }
-    let mut free = e
-        .slots
-        .iter()
-        .enumerate()
-        .filter_map(|(i, p)| p.is_none().then_some(i))
-        .collect::<VecDeque<_>>();
-    let admitted = (requested as usize).min(e.slots.len());
+    let limit = e.spec.capacity as usize;
+    let admitted = (requested as usize).min(limit);
+    let holes = e.slots.iter().filter(|slot| slot.is_none()).take(admitted).count();
+    let extra = (admitted - holes).min(limit - e.slots.len());
+    if extra > 0 {
+        e.grow_pool(e.slots.len() + extra)?;
+    }
+    // The lowest free slot wins. New births never become replacement
+    // candidates during this batch, even if the request exceeds capacity.
+    let mut cursor = 0;
     let first = if e.spec.overflow == OverflowPolicy::KillOldest {
         first + u64::from(requested) - admitted as u64
     } else {
         first
     };
-    let mut oldest = if e.spec.overflow == OverflowPolicy::KillOldest {
+    let mut oldest = if e.spec.overflow == OverflowPolicy::KillOldest && admitted > holes + extra {
         e.slots
             .iter()
             .enumerate()
@@ -1589,8 +1670,12 @@ fn spawn_into(
     };
     frame.stats.dropped_spawns += requested as u64 - admitted as u64;
     for k in 0..admitted {
-        let slot = if let Some(slot) = free.pop_front() {
-            slot
+        while cursor < e.slots.len() && e.slots[cursor].is_some() {
+            cursor += 1;
+        }
+        let slot = if cursor < e.slots.len() {
+            cursor += 1;
+            cursor - 1
         } else if e.spec.overflow == OverflowPolicy::KillOldest {
             oldest.pop_first().unwrap().1
         } else {
@@ -1603,6 +1688,19 @@ fn spawn_into(
             defer(new_events, &e.spec, &old, EventKind::Death, budget, frame);
         }
         let mut particle = spawn_particle(compiled, first + k as u64, transform)?;
+        if parent.is_none() && e.spec.space == SimulationSpace::World && let Some(motion) = &e.spec.motion {
+            if motion.per_unit.is_some() && e.distance_step > 0. {
+                let end = Mat4::from_cols_array_2d(&transform).w_axis.truncate();
+                let t = (k+1) as f32 / admitted as f32;
+                let at = e.step_origin + (end - e.displacement - e.step_origin) * t;
+                particle.position = (Vec3::from_array(particle.position) + (at-end)).to_array();
+                particle.previous_position = particle.position;
+            }
+            if let Some(curve) = &motion.initial {
+                let strength = curve.sample(0.,e.spec.seed,particle.id,50);
+                particle.velocity = (Vec3::from_array(particle.velocity)+e.velocity*strength).to_array();
+            }
+        }
         if let Some(node) = &e.falling {
             let state = node.initialize(
                 &mut particle,
@@ -1681,4 +1779,42 @@ fn spawn_into(
         frame.stats.spawned += 1;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod residency_tests {
+    use super::*;
+
+    #[test]
+    fn charge_capacity_without_backing_unused_slots_and_retire_on_removal() {
+        let mut world = CpuWorld::default();
+        let mut input = SystemInstance {
+            key: 7,
+            client: 1,
+            transform: Mat4::IDENTITY.to_cols_array_2d(),
+            spec: SystemSpec::default(),
+        };
+        let e = &mut input.spec.emitters[0];
+        e.capacity = 4096;
+        e.spawn.rate = 0.0.into();
+        e.spawn.bursts.clear();
+        e.initialize.lifetime = [1.; 2];
+        let before = world.advance(std::slice::from_ref(&input), 100).unwrap();
+        assert_eq!(before.stats.reserved_particles, 4096);
+        let emitter = world.systems[&7].emitters.values().next().unwrap();
+        assert_eq!(emitter.slots.capacity(), 0);
+        assert_eq!(emitter.retained_scales.capacity(), 0);
+        input.spec.emitters[0].emitted = 3;
+        let births = world.advance(std::slice::from_ref(&input), 20).unwrap();
+        assert_eq!(births.stats.live_particles, 3);
+        let emitter = world.systems[&7].emitters.values().next().unwrap();
+        assert_eq!(emitter.slots.len(), 3);
+        assert!(emitter.slots.capacity() < 4096);
+        eprintln!("VFX bytes: system={} emitter={} slot={} scale={}",
+            std::mem::size_of::<SystemState>(), std::mem::size_of::<EmitterState>(),
+            std::mem::size_of::<Option<Particle>>(), std::mem::size_of::<f32>());
+        world.advance(&[], 20).unwrap();
+        assert!(world.systems.is_empty());
+        assert!(world.snapshot().emitters.is_empty());
+    }
 }

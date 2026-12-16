@@ -29,7 +29,6 @@ struct State {
     motion: HashMap<i32, Motion>,
     layer_cull: HashMap<i32, Vec<f32>>,
     scene_mask: HashMap<i32, u64>,
-    current: Option<i32>,
 }
 
 fn state() -> R<std::sync::MutexGuard<'static, State>> {
@@ -279,7 +278,11 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
     });
     on(vm, e, C, &["get_velocity_Injected", "INTERNAL_get_velocity"], 1, false, |e, vm, a| {
         let id = camera_id(e, &a[0])?;
-        let (_, velocity) = motion(e, id)?;
+        let velocity = if sorting_2017::active(e) {
+            super::culling_2017::camera_velocity(e, id)?
+        } else {
+            motion(e, id)?.1
+        };
         e.layouts.put_vec3(vm, &a[1], velocity)?;
         Ok(None)
     });
@@ -306,12 +309,12 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
     // ---- Legacy (2017) forms ----
     on(vm, e, C, &["INTERNAL_CALL_ResetAspect"], 1, true, |e, _, a| {
         let id = camera_id(e, &a[0])?;
-        props::update_fields(e, id, |f| f.0.retain(|(n, _)| n != "crysirror.aspect"))?;
+        props::update_fields(e, id, |f| reset_override(f,"crysirror.aspect"))?;
         Ok(None)
     });
     on(vm, e, C, &["INTERNAL_CALL_ResetCullingMatrix"], 1, true, |e, _, a| {
         let id = camera_id(e, &a[0])?;
-        props::update_fields(e, id, |f| f.0.retain(|(n, _)| n != "crysirror.culling"))?;
+        props::update_fields(e, id, |f| reset_override(f,"crysirror.culling"))?;
         Ok(None)
     });
     on(vm, e, C, &["INTERNAL_set_cullingMatrix"], 1, false, |e, vm, a| {
@@ -359,13 +362,20 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
     // ---- Settings and state ----
     let get_cull = |e: &Engine, vm: &mut Runtime, this: &Value| -> R<Option<Value>> {
         let id = camera_id(e, this)?;
-        let values = state()?.layer_cull.get(&id).cloned().unwrap_or_else(|| vec![0.0; 32]);
+        let values = if sorting_2017::active(e) {
+            super::culling_2017::layer_values(e, id)?.to_vec()
+        } else {
+            state()?.layer_cull.get(&id).cloned().unwrap_or_else(|| vec![0.0; 32])
+        };
         let ty = vm.builtin("System.Single");
         Ok(Some(Value::Object(vm.new_array(ty, values.into_iter().map(Value::F32).collect())?)))
     };
     on(vm, e, C, &["get_layerCullDistances", "GetLayerCullDistances"], 0, false, move |e, vm, a| get_cull(e, vm, &a[0]));
     on(vm, e, C, &["set_layerCullDistances", "SetLayerCullDistances"], 1, false, |e, vm, a| {
         let id = camera_id(e, &a[0])?;
+        if sorting_2017::active(e) {
+            return super::culling_2017::set_layer_values(e, vm, id, &a[1]).map(|_| None);
+        }
         let mut values = if a[1].is_null() { Vec::new() } else { vm.array_values(&a[1])?.iter().map(f32_arg).collect::<R<Vec<_>>>()? };
         values.resize(32, 0.0);
         state()?.layer_cull.insert(id, values);
@@ -384,12 +394,13 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
     // TransparencySortMode.Default with the default axis.
     on(vm, e, C, &["ResetTransparencySortSettings"], 0, false, |e, _, a| {
         let id = camera_id(e, &a[0])?;
-        props::update_fields(e, id, |f| f.0.retain(|(n, _)| n != "crysirror.transparencySortMode" && n != "crysirror.transparencySortAxis"))?;
+        props::update_fields(e, id, |f| {reset_override(f,"crysirror.transparencySortMode");reset_override(f,"crysirror.transparencySortAxis");})?;
         Ok(None)
     });
     // Camera.current is set only while a camera renders.
     on(vm, e, C, &["SetupCurrent"], 1, true, |e, _, a| {
-        state()?.current = e.world()?.try_id(&a[0]);
+        let id=e.world()?.try_id(&a[0]);
+        e.gfx()?.cameras.current=id;
         Ok(None)
     });
     on(vm, e, C, &["get_activeTexture"], 0, false, |e, vm, a| {
@@ -459,7 +470,7 @@ fn install_misc(vm: &mut Runtime, e: &Shared) {
             ] {
                 props::set_field(f, k, v);
             }
-            f.0.retain(|(k, _)| !k.starts_with("crysirror.worldToCamera") && !k.starts_with("crysirror.projection"));
+            f.0.retain(|(k, _)| k != "crysirror" && !k.starts_with("crysirror."));
         })?;
         Ok(None)
     });
@@ -500,7 +511,5 @@ fn install_misc(vm: &mut Runtime, e: &Shared) {
     }
     // 2017.4 target-buffer forms; device buffers are not separate here.
     on(vm, e, C, &["SetTargetBuffersImpl", "SetTargetBuffersMRTImpl"], 2, false, |_, _, _| Ok(None));
-    // Scriptable render pipelines are not available.
-    on(vm, e, C, &["GetCullingParameters_Internal"], 4, true, |_, _, _| Ok(boolean(false)));
 }
 

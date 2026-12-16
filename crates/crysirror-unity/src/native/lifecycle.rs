@@ -62,12 +62,24 @@ pub(crate) fn send(engine: &Engine, vm: &mut Runtime, id: i32, name: &str) -> R<
         (o.wrapper.object(), o.ty.clone())
     };
     let Some(method) = engine.message(vm, &ty, name)? else { return Ok(None) };
-    guarded_with(
+    static TRACE_SLOW: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let began = TRACE_SLOW.get_or_init(|| std::env::var_os("CRYSIRROR_UNITY_TRANSITION_REPORT")
+        .is_some_and(|flag| flag == "1")).then(std::time::Instant::now);
+    let result = guarded_with(
         engine,
         vm,
         |vm| format!("{}.{name}", vm.type_name(&ty).unwrap_or_default()),
         |vm| vm.invoke(method, &[Value::Object(wrapper)]),
-    )
+    );
+    if let Some(began) = began {
+        let elapsed = began.elapsed();
+        if elapsed.as_millis() >= 50 {
+            let frame = engine.clock.try_lock().ok().map(|c| c.frame);
+            eprintln!("Unity callback frame={frame:?} id={id} method={}.{name} elapsed_ms={}",
+                vm.type_name(&ty).unwrap_or_default(), elapsed.as_millis());
+        }
+    }
+    result
 }
 
 pub(crate) fn guarded(
@@ -125,7 +137,7 @@ fn set_script(engine: &Engine, id: i32, f: impl FnOnce(&mut super::world::Script
 pub(crate) fn register_script_order(engine: &Engine, vm: &mut Runtime, ty: &TypeHandle, project: i32) -> R<()> {
     use crysirror_dotnet::clr::metadata::{decode_attribute_fixed, AttributeType, AttributeValueData, Constant};
     if project != 0 {
-        { let mut w = engine.world()?; w.script_execution_order.insert(ty.clone(), project); w.membership += 1; }
+        { let mut w = engine.world()?; w.script_execution_order.insert(ty.clone(), project); w.membership += 1; w.script_generation += 1; }
         return Ok(());
     }
     if engine.world()?.script_execution_order.contains_key(ty) { return Ok(()); }
@@ -146,14 +158,14 @@ pub(crate) fn register_script_order(engine: &Engine, vm: &mut Runtime, ty: &Type
         let Some(base) = asm.type_def(current.token)?.extends else { break };
         current = vm.resolve_type(current.assembly, base, &current.generic_args, &[])?;
     }
-    { let mut w = engine.world()?; w.script_execution_order.insert(ty.clone(), order); w.membership += 1; }
+    { let mut w = engine.world()?; w.script_execution_order.insert(ty.clone(), order); w.membership += 1; w.script_generation += 1; }
     Ok(())
 }
 
 fn order_callbacks(w: &super::world::World, ids: &mut [i32], awake: bool) {
     // KKS 2019.4 AwakeFromLoadQueue comparator RVA 0x9008d0 uses a signed
     // descending instance ID for ties. Update lists keep registration order.
-    ids.sort_by_key(|&id| {
+    ids.sort_by_cached_key(|&id| {
         let order = w.objects.get(&id).and_then(|o| w.script_execution_order.get(&o.ty)).copied().unwrap_or_default();
         (order, std::cmp::Reverse(if awake { id } else { 0 }))
     });
@@ -235,15 +247,22 @@ pub(crate) fn refresh(engine: &Engine, vm: &mut Runtime, ids: &[i32]) -> R<()> {
     Ok(())
 }
 
-fn all_scripts(engine: &Engine) -> R<Vec<i32>> {
-    let w = engine.world()?;
-    let mut ids: Vec<_> = w.order
-        .iter()
-        .copied()
-        .filter(|id| matches!(w.objects.get(id).map(|o| &o.kind), Some(Kind::Script(s)) if s.go.is_some()))
-        .collect();
-    order_callbacks(&w, &mut ids, false);
-    Ok(ids)
+pub(crate) fn all_scripts(engine: &Engine) -> R<Vec<i32>> {
+    Ok(ordered_scripts(&*engine.world()?))
+}
+
+fn ordered_scripts(w: &super::world::World) -> Vec<i32> {
+    let mut cache = w.callback_order.borrow_mut();
+    if cache.0 != w.script_generation {
+        let mut ids: Vec<_> = w.order.iter().copied()
+            .filter(|id| matches!(w.objects.get(id).map(|o| &o.kind), Some(Kind::Script(s)) if s.go.is_some()))
+            .collect();
+        order_callbacks(w, &mut ids, false);
+        *cache = (w.script_generation, ids);
+    }
+    // Reentrant callbacks may add or destroy components. Snapshot the IDs
+    // only, then check enablement and hierarchy at actual delivery.
+    cache.1.clone()
 }
 
 fn runnable(engine: &Engine, id: i32) -> R<bool> {
@@ -308,7 +327,7 @@ pub(crate) fn broadcast(engine: &Engine, vm: &mut Runtime, name: &str) -> R<()> 
 pub(crate) fn receivers(engine: &Engine, vm: &mut Runtime, name: &str) -> R<Vec<i32>> {
     // Only classes that declare the message take part; the per-call state
     // check (`receives`) still observes changes made by earlier receivers.
-    let membership = engine.world()?.membership;
+    let membership = engine.world()?.script_generation;
     let cached = engine
         .broadcast_cache
         .lock()
@@ -620,6 +639,7 @@ pub(crate) fn destroy_now(engine: &Engine, vm: &mut Runtime, id: i32) -> R<()> {
             _ => (vec![id], vec![]),
         }
     };
+    engine.world()?.retire_legacy_views(id);
     for &s in &scripts {
         let Some((_, _, awoken, enable_called)) = script_state(engine, s)? else { continue };
         set_script(engine, s, |x| x.destroying = true)?;
@@ -671,10 +691,16 @@ pub(crate) fn destroy_now(engine: &Engine, vm: &mut Runtime, id: i32) -> R<()> {
             engine.gfx()?.sprites.remove(vm, t)?;
             engine.gfx()?.registered_atlases.retain(|&a|a!=t);
             engine.gfx()?.pages.remove(vm, t)?;
+            engine.gfx()?.forget_asset(t, o.class);
             match o.class {
-                152 | 171 | super::bind::material::CLASS_TEXTURE_2D | super::bind::material::volume::CLASS | super::bind::rendertexture::CLASS_RENDER_TEXTURE | super::bind::rendertexture::CLASS_CUSTOM_RENDER_TEXTURE => engine.gfx()?.forget_texture(t),
+                super::bind::camera::CLASS_CAMERA if super::bind::camera::sorting_2017::active(engine) => {
+                    super::bind::commandbuffer::remove_sky_camera_2017(engine, t)?;
+                    let mut gfx = engine.gfx()?;
+                    gfx.cameras.sort_2017.remove(t);
+                    gfx.cameras.culling_2017.remove(t);
+                }
                 super::bind::sprite_shape::CLASS => {engine.gfx()?.shapes.remove(&t);}
-                super::bind::mesh::CLASS_MESH => engine.gfx()?.forget_mesh(t),
+                198 => super::bind::particles::forget(engine, t)?,
                 240 | 241 => { engine.audio()?.forget_mixer(t); }
                 super::bind::audio::CLASS_AUDIO_CLIP => { engine.audio()?.forget_clip(t); }
                 super::bind::audio::CLASS_AUDIO_SOURCE => { engine.audio()?.voices.remove(&t); }
@@ -732,13 +758,15 @@ pub(crate) fn frame(engine: &Engine, vm: &mut Runtime) -> R<()> {
         return Ok(());
     }
     run_starts(engine, vm)?;
+    super::bind::legacy_network::frame(engine, vm)?;
     super::clock::fixed_updates(engine, || {
         super::bind::runtime::native_events::phase(engine, vm, 2)?;
         broadcast(engine, vm, "FixedUpdate")?;
         super::bind::animation::fixed_frame(engine, vm)?;
         super::bind::physics::body::fixed(engine, vm)?;
         super::bind::physics2d::fixed(engine)?;
-        run_coroutines(engine, vm, CoroutinePhase::Fixed)
+        run_coroutines(engine, vm, CoroutinePhase::Fixed)?;
+        super::bind::runtime::native_events::legacy_end_phase(engine, vm, 8)
     })?;
     super::bind::runtime::native_events::phase(engine, vm, 1)?;
     broadcast(engine, vm, "Update")?;
@@ -754,6 +782,7 @@ pub(crate) fn frame(engine: &Engine, vm: &mut Runtime) -> R<()> {
     super::bind::animation::frame(engine, vm)?;
     super::bind::animation::stream::frame(engine, vm)?;
     broadcast(engine, vm, "LateUpdate")?;
+    super::bind::runtime::native_events::legacy_end_phase(engine, vm, 16)?;
     super::bind::cloth::frame(engine, vm)?;
     super::bind::runtime::native_events::phase(engine, vm, 4)?;
     will_render_canvases(engine, vm)?;
@@ -795,7 +824,35 @@ pub(crate) fn coroutine_report(engine: &Engine, vm: &mut Runtime) -> R<()> {
             let w = engine.world()?;
             w.owner(owner).ok().map(|g| w.path(g)).unwrap_or_default()
         };
-        out.push_str(&format!("#{id} {who} {ty} {wait}\n"));
+        // Read compiler-generated resume labels directly. Diagnostics must
+        // not invoke guest code, advance a wait or expose user field contents.
+        let mut label = String::new();
+        let mut current = en;
+        // IEnumerator wrappers (including Rx) often remain on the same
+        // yield while the underlying state machine advances. Follow only
+        // direct enumerator fields and bound the walk even for cycles.
+        for _ in 0..4 {
+            let Ok(crysirror_dotnet::clr::value::ObjectData::Instance { fields, .. }) =
+                vm.heap.get(current) else { break };
+            let mut nested = None;
+            for (field, value) in fields.iter() {
+                let Some(name) = vm.assembly(field.assembly).ok()
+                    .and_then(|a| a.field(field.token).ok()).map(|f| f.name.as_str())
+                else { continue };
+                match (name, value) {
+                    ("$PC" | "<>1__state", Value::I32(n)) => label.push_str(&format!(" state={n}")),
+                    ("enumerator" | "_enumerator", Value::Object(o)) => nested = Some(*o),
+                    _ => {}
+                }
+            }
+            let Some(next) = nested.filter(|&o| o != current && o != en) else { break };
+            let Ok(crysirror_dotnet::clr::value::ObjectData::Instance { ty, .. }) =
+                vm.heap.get(next) else { break };
+            let Ok(name) = vm.type_name(ty) else { break };
+            label.push_str(&format!(" inner={name}"));
+            current = next;
+        }
+        out.push_str(&format!("#{id} {who} {ty} {wait}{label}\n"));
     }
     let _ = std::fs::write(path, out);
     Ok(())
@@ -848,11 +905,26 @@ fn registered_components_and_pending_starts_follow_live_world() -> anyhow::Resul
         world.pending_starts.insert(id);
     }
     assert_eq!(pending_starts(&world), [25, -6]);
+    assert_eq!(ordered_scripts(&world), [25, -6]);
+    let generation = world.script_generation;
+    world.forget(&mut vm, -4)?;
+    assert_eq!(world.script_generation, generation);
+    assert_eq!(ordered_scripts(&world), [25, -6]);
     world.go_mut(1)?.active_self = false;
     assert!(pending_starts(&world).is_empty());
     world.go_mut(1)?.active_self = true;
     world.forget(&mut vm, 25)?;
     assert_eq!(pending_starts(&world), [-6]);
+    assert_eq!(ordered_scripts(&world), [-6]);
     assert!(!world.pending_starts.contains(&25));
+    assert!(world.ordered_colliders().is_empty());
+    for (id, class) in [(29, 65), (-10, 136), (8, 135)] {
+        add(&mut world, &mut vm, id, class, "UnityEngine.Component", Kind::Component(Component {
+            go: 1, enabled: true, file: None, fields: Default::default(),
+        }))?;
+    }
+    assert_eq!(world.ordered_colliders(), [29, -10, 8]);
+    world.forget(&mut vm, -10)?;
+    assert_eq!(world.ordered_colliders(), [29, 8]);
     Ok(())
 }

@@ -253,18 +253,22 @@ fn array(v: Option<&Value>) -> &[Value] {
 /// Decode a `Mesh` (uncompressed vertex data; `m_MeshCompression` meshes
 /// fail visibly).
 pub fn mesh(f: &Fields, resolve: StreamResolver) -> Result<Mesh6> {
-    decode_mesh(f, resolve, 6000)
+    decode_mesh(f, resolve, 6000, None)
 }
 
 /// In 2017.4, Mesh.InternalShaderChannel and the serialized channel array
 /// both order color, UV0..3, tangent after position and normal. Unity
 /// 2018.2 moved tangent to slot 2 and UV0 to slot 4.
-pub(crate) fn mesh_for_version(f: &Fields, resolve: StreamResolver, version: &str) -> Result<Mesh6> {
+pub(crate) fn mesh_for_version(f: &Fields, resolve: StreamResolver, version: &str) -> Result<(Mesh6, Texcoords)> {
     let major = version.split('.').next().context("missing mesh version")?.parse::<u32>().context("invalid mesh version")?;
-    decode_mesh(f, resolve, major)
+    let mut uv = Texcoords::default();
+    let mesh = decode_mesh(f, resolve, major, Some(&mut uv))?;
+    Ok((mesh, uv))
 }
 
-fn decode_mesh(f: &Fields, resolve: StreamResolver, major: u32) -> Result<Mesh6> {
+type Texcoords = [Vec<glam::Vec4>; 8];
+
+fn decode_mesh(f: &Fields, resolve: StreamResolver, major: u32, runtime_uv: Option<&mut Texcoords>) -> Result<Mesh6> {
     let legacy = major < 2018;
     let mut m = Mesh6 { name: f.string("m_Name").unwrap_or("").to_owned(), ..Default::default() };
     ensure!(f.int("m_MeshCompression").unwrap_or(0) == 0, "compressed mesh {}", m.name);
@@ -334,8 +338,18 @@ fn decode_mesh(f: &Fields, resolve: StreamResolver, major: u32) -> Result<Mesh6>
     m.tangents = take4(read(if legacy { 7 } else { 2 })?, 1.);
     m.colors = take4(read(if legacy { 2 } else { 3 })?, 1.);
     let first_uv = if legacy { 3 } else { 4 };
-    for i in 0..4 {
-        m.uv[i] = read(first_uv + i)?.into_iter().map(|c| [c.first().copied().unwrap_or(0.), c.get(1).copied().unwrap_or(0.)]).collect();
+    // A material shader can read all four lanes (notably SpeedTree
+    // branch weights and offsets). Only the portable Mesh6 export is 2D.
+    if let Some(uv) = runtime_uv {
+        for (i, set) in uv.iter_mut().enumerate().take(if legacy { 4 } else { 8 }) {
+            *set = read(first_uv + i)?.into_iter().map(|c| {
+                glam::Vec4::from_array(std::array::from_fn(|j| c.get(j).copied().unwrap_or(0.)))
+            }).collect();
+        }
+    } else {
+        for i in 0..4 {
+            m.uv[i] = read(first_uv + i)?.into_iter().map(|c| [c.first().copied().unwrap_or(0.), c.get(1).copied().unwrap_or(0.)]).collect();
+        }
     }
     m.weights = take4(read(12)?, 0.);
     m.joints = read(13)?.into_iter().map(|c| [0, 1, 2, 3].map(|i| c.get(i).copied().unwrap_or(0.) as u16)).collect();

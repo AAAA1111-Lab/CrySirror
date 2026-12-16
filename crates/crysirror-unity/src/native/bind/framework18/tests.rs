@@ -228,3 +228,87 @@ fn managed_render_bindings() -> anyhow::Result<()> {
     anyhow::ensure!(failures.is_empty(), "{}", failures.join("\n"));
     Ok(())
 }
+
+
+#[test]
+#[ignore = "requires the original EC 2017.4.24f1 modules in UNITY_MODULES_2017"]
+fn installed_ec_render_buffer_actions_through_managed_properties() -> anyhow::Result<()> {
+    use crysirror_dotnet::clr::value::ManagedByRef;
+    let dir = PathBuf::from(std::env::var("UNITY_MODULES_2017")?);
+    let mut vm = Runtime::with_game_config(Default::default());
+    vm.load_assembly(&fs::read(dir.join("mscorlib.dll"))?)?;
+    let core = vm.load_assembly(&fs::read(dir.join("UnityEngine.CoreModule.dll"))?)?;
+    let e = session::empty_engine("2017.4.24f1", [640, 480]);
+    bind::install(&mut vm, &e);
+    let rt = "UnityEngine.RenderTexture";
+    let obj = vm.new_object(&e.managed_type(&vm, rt)?)?;
+    let _root = vm.root(obj)?;
+    let ty = vm.find_type(core, BUFFER)?;
+    let mut make = |name| -> anyhow::Result<_> {
+        let h = vm.find_method(core, rt, name, 0)?;
+        let buffer = vm.invoke(h, &[Value::Object(obj)])?.expect("render buffer");
+        Ok(vm.box_value(buffer, &ty)?.as_object()?)
+    };
+    let color = make("get_colorBuffer")?;
+    let depth = make("get_depthBuffer")?;
+    let alias = make("get_colorBuffer")?;
+    let (_color, _depth, _alias) = (vm.root(color)?, vm.root(depth)?, vm.root(alias)?);
+    let mut action = |obj, name: &str, value: Option<i32>| -> anyhow::Result<_> {
+        let mut args = vec![Value::ByRef(ManagedByRef::Boxed(obj))];
+        if let Some(value) = value {
+            args.push(Value::I32(value));
+        }
+        let h = vm.find_method(core, BUFFER, name, usize::from(value.is_some()))?;
+        Ok(vm.invoke(h, &args)?.unwrap_or(Value::Null))
+    };
+    action(color, "set_loadAction", Some(0x102))?;
+    action(depth, "set_storeAction", Some(1))?;
+    assert_eq!(action(alias, "get_loadAction", None)?.as_i32()?, 2);
+    assert_eq!(action(depth, "get_loadAction", None)?.as_i32()?, 0);
+    assert_eq!(action(alias, "get_storeAction", None)?.as_i32()?, 0);
+    assert_eq!(action(depth, "get_storeAction", None)?.as_i32()?, 1);
+    let color_ptr = action(color, "GetNativeRenderBufferPtr", None)?.as_native_int()?;
+    assert_ne!(color_ptr, 0);
+    assert_eq!(action(alias, "GetNativeRenderBufferPtr", None)?.as_native_int()?, color_ptr);
+    assert_ne!(action(depth, "GetNativeRenderBufferPtr", None)?.as_native_int()?, color_ptr);
+    let bad_ptr = Value::NativeInt(1);
+    assert!(vm.invoke_static(core, "UnityEngine.RenderBufferHelper", "GetNativeRenderBufferPtr", &[bad_ptr]).is_err());
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires the original EC 2017.4.24f1 modules in UNITY_MODULES_2017"]
+fn installed_ec_unity_log_writer_normalizes_console_output() -> anyhow::Result<()> {
+    let dir = PathBuf::from(std::env::var("UNITY_MODULES_2017")?);
+    let mut vm = Runtime::with_game_config(Default::default());
+    vm.load_assembly(&fs::read(dir.join("mscorlib.dll"))?)?;
+    let core = vm.load_assembly(&fs::read(dir.join("UnityEngine.CoreModule.dll"))?)?;
+    let e = session::empty_engine("2017.4.24f1", [640, 480]);
+    bind::install(&mut vm, &e);
+    let owner = "UnityEngine.UnityLogWriter";
+    let method = "WriteStringToUnityLog";
+    vm.invoke_static(core, owner, method, &[Value::Null])?;
+    for specimen in ["\r", "雪\r\n第二行", "x\ry", "prefix\0not printed"] {
+        let arg = e.string(&mut vm, specimen)?.unwrap();
+        vm.invoke_static(core, owner, method, &[arg])?;
+    }
+    assert_eq!(&*e.log.lock().unwrap(), &["雪\n第二行", "x\ry", "prefix"]);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires the original EC UnityConnect framework module"]
+fn installed_ec_ads_platform_gate_is_not_the_enabled_flag() -> anyhow::Result<()> {
+    let modules = PathBuf::from(std::env::var("UNITY_MODULES_2017")?);
+    let mut vm = Runtime::with_game_config(Default::default());
+    vm.load_assembly(&fs::read(modules.join("mscorlib.dll"))?)?;
+    vm.load_assembly(&fs::read(modules.join("UnityEngine.CoreModule.dll"))?)?;
+    let connect = vm.load_assembly(&fs::read(modules.join("UnityEngine.UnityConnectModule.dll"))?)?;
+    let e = session::empty_engine("2017.4.24f1", [640, 480]);
+    bind::install(&mut vm, &e);
+    assert_eq!(vm.invoke_static(connect, ADS, "get_enabled", &[])?.unwrap().as_i32()?, 0);
+    for platform in [2, 8, 11, -1] {
+        assert_eq!(vm.invoke_static(connect, ADS, "IsPlatformEnabled", &[Value::I32(platform)])?.unwrap().as_i32()?, 1);
+    }
+    Ok(())
+}

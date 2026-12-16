@@ -163,7 +163,11 @@ fn evaluated_height_fog(world: vec3<f32>) -> vec4<f32> {
     let dist = max(len - frame.fog_params.z, 0.0);
     let falloff = frame.fog_params.x;
     var opacity = 0.0;
-    if frame.fog_sun.z > 1.5 && frame.fog_sun.z < 2.5 {
+    if frame.fog_sun.z > 3.5 {
+        let d = max(-(frame.view * vec4<f32>(world, 1.0)).z - frame.fog_params.z, 0.0);
+        let fade = d / max(frame.fog_sun.w - frame.fog_params.z, 1e-5);
+        opacity = frame.fog_params.w * select(min(fade, 1.0), 1.0 - exp(-frame.fog_color.a * d), frame.fog_sun.z > 4.5);
+    } else if frame.fog_sun.z > 1.5 && frame.fog_sun.z < 2.5 {
         let depth = -(frame.view * vec4<f32>(world, 1.0)).z;
         opacity = frame.fog_params.w * smoothstep(frame.fog_params.z, frame.fog_sun.w, depth);
     } else if frame.fog_sun.z > 0.5 {

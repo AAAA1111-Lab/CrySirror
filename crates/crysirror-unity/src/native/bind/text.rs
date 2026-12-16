@@ -105,15 +105,36 @@ fn asset_fields(e: &Engine, id: i32) -> R<(Fields, Option<usize>)> {
     }
 }
 
-fn font_bytes(f: &Fields) -> Vec<u8> {
-    match f.get("m_FontData") {
-        Some(managed::Value::Bytes(b)) => b.clone(),
-        Some(managed::Value::Array(a)) => a.iter().map(|v| match v {
+fn decode_font_bytes(field: &managed::Value) -> Vec<u8> {
+    match field {
+        managed::Value::Bytes(b) => b.clone(),
+        managed::Value::Array(a) => a.iter().map(|v| match v {
             managed::Value::Int(i) => *i as u8,
             _ => 0,
         }).collect(),
         _ => Vec::new(),
     }
+}
+
+pub(super) fn font_bytes(e: &Engine, id: i32) -> R<Vec<u8>> {
+    let source = {
+        let w = e.world()?;
+        let o = w.obj(id)?;
+        let Kind::Asset(a) = &o.kind else { return Ok(Vec::new()) };
+        if let Some(field) = a.fields.as_ref().and_then(|f| f.get("m_FontData")) {
+            return Ok(decode_font_bytes(field));
+        }
+        if o.class != CLASS_FONT { return Ok(Vec::new()); }
+        a.source
+    };
+    let Some(source) = source else { return Ok(Vec::new()) };
+    let mut fields = e.files()?.decode(source).map_err(anyhow_err)?;
+    Ok(fields.0.iter_mut().find(|(n,_)| n == "m_FontData").map_or_else(Vec::new, |(_, field)| {
+        match field {
+            managed::Value::Bytes(bytes) => std::mem::take(bytes),
+            others => decode_font_bytes(others),
+        }
+    }))
 }
 
 fn register(fonts: &mut Fonts, bytes: Vec<u8>) -> R<String> {
@@ -149,7 +170,7 @@ fn ensure_font(e: &Engine, vm: &mut Runtime, id: i32) -> R<()> {
     }
     let (f, file) = asset_fields(e, id)?;
     let mut faces = Vec::new();
-    let data = font_bytes(&f);
+    let data = font_bytes(e, id)?;
     if !data.is_empty() {
         match register(&mut *e.fonts()?, data) {
             Ok(a) => faces.push(a),
@@ -166,8 +187,7 @@ fn ensure_font(e: &Engine, vm: &mut Runtime, id: i32) -> R<()> {
         if fid == id {
             continue;
         }
-        let (ff, _) = asset_fields(e, fid)?;
-        let d = font_bytes(&ff);
+        let d = font_bytes(e, fid)?;
         if !d.is_empty()
             && let Ok(a) = register(&mut *e.fonts()?, d)
         {
@@ -228,7 +248,7 @@ fn create_atlas(e: &Engine, vm: &mut Runtime, id: i32, texture: Option<i32>) -> 
     {
         let mut g = e.gfx()?;
         let revision = g.revision();
-        g.textures.insert(tex, Pixels { width: ATLAS_START, height: ATLAS_START, rgba: std::sync::Arc::new(blank(ATLAS_START)), revision });
+        g.textures.insert(tex, Pixels { width: ATLAS_START, height: ATLAS_START, rgba: blank(ATLAS_START).into(), revision });
     }
     let material = e.fonts()?.fonts.get(&id).and_then(|f| f.material);
     if let Some(m) = material {
@@ -348,7 +368,7 @@ fn glyph(e: &Engine, id: i32, ch: char, size: u16, style: u8) -> R<Option<Glyph>
             atlas.y = 1;
             atlas.row = 0;
             let revision = gfx.revision();
-            gfx.textures.insert(atlas.texture, Pixels { width: next, height: next, rgba: std::sync::Arc::new(blank(next)), revision });
+            gfx.textures.insert(atlas.texture, Pixels { width: next, height: next, rgba: blank(next).into(), revision });
             if next == ATLAS_MAX && cells.len() > 4096 {
                 state.glyphs.clear();
             } else {
@@ -1174,7 +1194,125 @@ pub(super) fn fitting_units(e: &Engine, vm: &mut Runtime, font: &Value, size: i3
     Ok(units.len() as i32)
 }
 
+/// 2019 UIElements TextNative over the shared GUI text layout: extents,
+/// cursor positions, anchor offsets and glyph vertices of a
+/// TextNativeSettings (text, font, size, scaling, style, color, anchor,
+/// wordWrap, wordWrapWidth, richText).
+fn install_text_native_2019(vm: &mut Runtime, e: &Shared) {
+    const TN: &str = "UnityEngine.UIElements.TextNative";
+    struct Native {
+        text: String,
+        font: Value,
+        size: i32,
+        style: u8,
+        color: [u8; 4],
+        anchor: i32,
+        wrap: bool,
+        width: f32,
+        rich: bool,
+    }
+    fn settings(e: &Engine, vm: &mut Runtime, v: &Value) -> R<Native> {
+        let v = crate::native::math::deref(vm, v)?;
+        let m = |vm: &Runtime, n: &str| super::physics::member(vm, &v, n);
+        let text = m(vm, "text")?;
+        let text = if text.is_null() { String::new() } else { crate::native::text(vm, &text)? };
+        let mut font = m(vm, "font")?;
+        if e.world()?.try_id(&font).is_none() {
+            font = builtin_font(e, vm)?;
+        }
+        let color = m(vm, "color")?;
+        let color = e.layouts.color(vm, &color)?.map(|c| (c.clamp(0., 1.) * 255.).round() as u8);
+        Ok(Native {
+            text,
+            font,
+            size: m(vm, "size")?.as_i32()?,
+            style: m(vm, "style")?.as_i32()? as u8,
+            color,
+            anchor: m(vm, "anchor")?.as_i32()?,
+            wrap: m(vm, "wordWrap")?.as_i32()? != 0,
+            width: crate::native::math::f32_arg(&m(vm, "wordWrapWidth")?)?,
+            rich: m(vm, "richText")?.as_i32()? != 0,
+        })
+    }
+    fn extents(s: &Native) -> Vec2 {
+        Vec2::new(if s.wrap { s.width.max(0.) } else { f32::INFINITY }, f32::INFINITY)
+    }
+    fn size(e: &Engine, vm: &mut Runtime, s: &Native) -> R<Vec2> {
+        gui_metrics(e, vm, &s.font, &s.text, s.size, s.style, s.rich, s.wrap, 0, extents(s), None)
+    }
+    on(vm, e, TN, &["DoComputeTextWidth_Injected"], 1, true, |e, vm, a| {
+        let s = settings(e, vm, &a[0])?;
+        Ok(Some(Value::F32(size(e, vm, &s)?.x)))
+    });
+    on(vm, e, TN, &["DoComputeTextHeight_Injected"], 1, true, |e, vm, a| {
+        let s = settings(e, vm, &a[0])?;
+        Ok(Some(Value::F32(size(e, vm, &s)?.y)))
+    });
+    // The offset that places the text block in `rect` by its anchor.
+    fn offset(e: &Engine, vm: &mut Runtime, s: &Native, rect: [f32; 4]) -> R<Vec2> {
+        let laid = size(e, vm, s)?;
+        let (hx, hy) = ((s.anchor % 3) as f32 * 0.5, (s.anchor / 3) as f32 * 0.5);
+        Ok(Vec2::new(rect[0] + (rect[2] - laid.x) * hx, rect[1] + (rect[3] - laid.y) * hy))
+    }
+    on(vm, e, TN, &["DoGetOffset_Injected"], 3, true, |e, vm, a| {
+        let s = settings(e, vm, &a[0])?;
+        let rect = e.layouts.rect(vm, &a[1])?;
+        let o = offset(e, vm, &s, rect)?;
+        let v = e.layouts.make(vm, "UnityEngine.Vector2", &o.to_array())?;
+        crate::native::math::put(vm, &a[2], v)?;
+        Ok(None)
+    });
+    on(vm, e, TN, &["DoGetCursorPosition_Injected"], 4, true, |e, vm, a| {
+        let s = settings(e, vm, &a[0])?;
+        let rect = e.layouts.rect(vm, &a[1])?;
+        let cursor = usize::try_from(a[2].as_i32()?).unwrap_or(0);
+        let p = if s.text.is_empty() {
+            Vec2::ZERO
+        } else {
+            gui_metrics(e, vm, &s.font, &s.text, s.size, s.style, s.rich, s.wrap, 0, extents(&s), Some(cursor))?
+        };
+        let o = offset(e, vm, &s, rect)?;
+        let v = e.layouts.make(vm, "UnityEngine.Vector2", &(o + p).to_array())?;
+        crate::native::math::put(vm, &a[3], v)?;
+        Ok(None)
+    });
+    // TextVertex: position (12), Color32 (4), uv0 (8). A null buffer
+    // queries the vertex count; otherwise at most the given count is written.
+    on(vm, e, TN, &["GetVertices_Injected"], 4, true, |e, vm, a| {
+        let s = settings(e, vm, &a[0])?;
+        let (buffer, stride) = (a[1].as_native_int()? as usize, a[2].as_i32()?.max(24) as usize);
+        let verts = if s.text.is_empty() {
+            Vec::new()
+        } else {
+            let id = font_id(e, vm, &s.font)?;
+            let mut settings = gui_settings(s.size, s.style, s.rich, s.wrap, 0, extents(&s));
+            settings.color = s.color;
+            generate(e, id, &s.text, &settings)?.verts
+        };
+        let capacity = crate::native::math::deref(vm, &a[3])?.as_i32()?.max(0) as usize;
+        let n = if buffer == 0 { verts.len() } else { verts.len().min(capacity) };
+        if buffer != 0 {
+            let mut bytes = vec![0u8; n * stride];
+            for (i, (p, c, uv)) in verts.iter().take(n).enumerate() {
+                let at = i * stride;
+                for (k, f) in [p.x, -p.y, p.z].into_iter().enumerate() {
+                    bytes[at + k * 4..at + k * 4 + 4].copy_from_slice(&f.to_le_bytes());
+                }
+                bytes[at + 12..at + 16].copy_from_slice(c);
+                bytes[at + 16..at + 20].copy_from_slice(&uv.x.to_le_bytes());
+                bytes[at + 20..at + 24].copy_from_slice(&uv.y.to_le_bytes());
+            }
+            vm.write_native(buffer, &bytes)?;
+        }
+        crate::native::math::put(vm, &a[3], Value::I32(n as i32))?;
+        Ok(None)
+    });
+}
+
 pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
+    if e.unity_version == "2019.4.9f1" {
+        install_text_native_2019(vm, e);
+    }
     const FT: &str = "UnityEngine.Font";
     on(vm, e, FT, &["get_material"], 0, false, |e, vm, a| {
         let id = font_id(e, vm, &a[0])?;
@@ -1386,10 +1524,10 @@ pub(crate) mod test_hooks {
             let ids: Vec<i64> = e.files()?.files[file].file.objects.iter().filter(|o| o.class_id == CLASS_FONT).map(|o| o.path_id).collect();
             for path_id in ids {
                 let Ok(fields) = e.files()?.decode(crate::native::assets::Source { file, path_id }) else { continue };
-                if font_bytes(&fields).is_empty() {
-                    continue;
-                }
+                let Some(original) = fields.get("m_FontData").map(decode_font_bytes).filter(|b| !b.is_empty()) else { continue };
                 let v = loader::load_pptr(e, vm, file, crate::PPtr { file_id: 0, path_id })?;
+                let id = e.world()?.id(&v)?;
+                assert_eq!(font_bytes(e, id)?, original, "runtime font must preserve the player's serialized face bytes");
                 font_id(e, vm, &v)?;
                 return Ok(fields.string("m_Name").map(str::to_owned));
             }

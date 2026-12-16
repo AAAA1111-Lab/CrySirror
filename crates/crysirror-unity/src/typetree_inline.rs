@@ -6,6 +6,15 @@ use super::*;
 use std::ops::Range;
 
 impl TypeTree {
+    /// Only a leading serialized string can be read without walking the
+    /// remainder. Other layouts (including PropertyName) use full decoding.
+    pub(crate) fn has_leading_name(&self) -> bool {
+        self.nodes.get(1).is_some_and(|n| {
+            n.level == 1 && n.name == "m_Name" && n.type_name == "string"
+                && !n.is_array && self.children(1).iter().all(|&i| self.nodes[i].is_array)
+        })
+    }
+
     pub(crate) fn texture_fields(
         &self,
         bytes: &[u8],

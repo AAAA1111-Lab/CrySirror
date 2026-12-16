@@ -1,0 +1,112 @@
+initial 2
+camInitial
+planes -1
+_WorldSpaceCameraPos 0 0 0 0
+_ProjectionParams 0 0 0 0
+_ScreenParams 0 0 0 0
+_ZBufferParams 0 0 0 0
+unity_OrthoParams 0 0 0 0
+unity_CameraWorldClipPlanes 0 0 0 0
+unity_MatrixV 1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1
+unity_MatrixInvV 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+unity_MatrixVP 1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1
+unity_MatrixP 1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1
+unity_CameraProjection 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+unity_CameraInvProjection 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+unity_WorldToCamera 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+unity_CameraToWorld 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+camQueued
+planes -1
+_WorldSpaceCameraPos 0 0 0 0
+_ProjectionParams 0 0 0 0
+_ScreenParams 0 0 0 0
+_ZBufferParams 0 0 0 0
+unity_OrthoParams 0 0 0 0
+unity_CameraWorldClipPlanes 0 0 0 0
+unity_MatrixV 1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1
+unity_MatrixInvV 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+unity_MatrixVP 1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1
+unity_MatrixP 1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1
+unity_CameraProjection 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+unity_CameraInvProjection 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+unity_WorldToCamera 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+unity_CameraToWorld 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+camSubmitted
+planes -1
+_WorldSpaceCameraPos 1 2 3 0
+_ProjectionParams 1 0.3 1000 0.001
+_ScreenParams 1290 683 1.00077522 1.00146413
+_ZBufferParams -3332.33325 3333.33325 -3.33233333 3.33333349
+unity_OrthoParams 9.443631 5 0 0
+unity_CameraWorldClipPlanes 0.6758769 0 0.7370145 -2.88692045
+unity_MatrixV 1 0 0 0 0 1 0 0 0 0 -1 0 -1 -2 3 1
+unity_MatrixInvV 1 0 0 0 0 1 0 0 0 0 -1 0 1 2 3 1
+unity_MatrixVP 0.917047 0 0 0 0 1.73205078 0 0 0 0 1.0003 1 -0.917047 -3.46410155 -3.30099034 -3
+unity_MatrixP 1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1
+unity_CameraProjection 0.917047 0 0 0 0 1.73205078 0 0 0 0 -1.0006001 -1 0 0 -0.60018003 0
+unity_CameraInvProjection 1.0904566 0 0 0 0 0.577350259 0 0 0 0 -5.95688974E-08 -1.66616666 0 0 -1 1.66716659
+unity_WorldToCamera 1 0 0 0 0 1 0 0 0 0 1 0 -1 -2 -3 1
+unity_CameraToWorld 1 0 0 0 0 1 0 0 0 0 1 0 1 2 3 1
+camMutatedThenSubmit
+planes -1
+_WorldSpaceCameraPos 5 10 20 0
+_ProjectionParams 1 0.3 1000 0.001
+_ScreenParams 1290 683 1.00077522 1.00146413
+_ZBufferParams -3332.33325 3333.33325 -3.33233333 3.33333349
+unity_OrthoParams 9.443631 5 0 0
+unity_CameraWorldClipPlanes 0.6758769 0 0.7370145 -18.1196747
+unity_MatrixV 1 0 0 0 0 1 0 0 0 0 -1 0 -5 -10 20 1
+unity_MatrixInvV 1 0 0 0 0 1 0 0 0 0 -1 0 5 10 20 1
+unity_MatrixVP 0.917047 0 0 0 0 1.73205078 0 0 0 0 1.0003 1 -4.585235 -17.320507 -20.3060913 -20
+unity_MatrixP 1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1
+unity_CameraProjection 0.917047 0 0 0 0 1.73205078 0 0 0 0 -1.0006001 -1 0 0 -0.60018003 0
+unity_CameraInvProjection 1.0904566 0 0 0 0 0.577350259 0 0 0 0 -5.95688974E-08 -1.66616666 0 0 -1 1.66716659
+unity_WorldToCamera 1 0 0 0 0 1 0 0 0 0 1 0 -5 -10 -20 1
+unity_CameraToWorld 1 0 0 0 0 1 0 0 0 0 1 0 5 10 20 1
+camOrtho
+planes -1
+_WorldSpaceCameraPos 4.999996 10.000001 19.9999962 0
+_ProjectionParams 1 0.5 100 0.01
+_ScreenParams 774.000061 546.4 1.001292 1.00183022
+_ZBufferParams -199 200 -1.99 2
+unity_OrthoParams 10 5 0 1
+unity_CameraWorldClipPlanes 0.819152057 0 -0.5735764 17.3757668
+unity_MatrixV 0.819152057 0.1961747 -0.53898555 0 0 0.9396926 0.342020154 0 -0.5735764 0.2801665 -0.769751132 0 7.37576771 -15.9811287 14.6697483 1
+unity_MatrixInvV 0.819152057 0 -0.57357645 0 0.196174681 0.9396926 0.2801665 0 -0.5389855 0.342020154 -0.769751132 0 4.999999 9.999998 19.9999981 1
+unity_MatrixVP 0.08191521 0.03923494 0.00541694 0 0 0.187938526 -0.00343738846 0 -0.05735764 0.0560333021 0.007736192 0 0.7375768 -3.196226 -0.1524598 1
+unity_MatrixP 1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1
+unity_CameraProjection 0.1 0 0 0 0 0.2 0 0 0 0 -0.0201005023 0 0 0 -1.0100503 1
+unity_CameraInvProjection 10 0 0 0 0 5 0 0 0 0 -49.75 0 0 0 -50.2500038 1
+unity_WorldToCamera 0.819152057 0.1961747 0.53898555 0 0 0.9396926 -0.342020154 0 -0.5735764 0.2801665 0.769751132 0 7.37576771 -15.9811287 -14.6697483 1
+unity_CameraToWorld 0.819152057 0 -0.57357645 0 0.196174681 0.9396926 0.2801665 0 0.5389855 -0.342020154 0.769751132 0 4.999999 9.999998 19.9999981 1
+camRT
+planes -1
+_WorldSpaceCameraPos 4.999996 10.000001 19.9999962 0
+_ProjectionParams -1 0.5 100 0.01
+_ScreenParams 192 160 1.00520837 1.00625
+_ZBufferParams -199 200 -1.99 2
+unity_OrthoParams 10 5 0 1
+unity_CameraWorldClipPlanes 0.819152057 0 -0.5735764 17.3757668
+unity_MatrixV 0.819152057 0.1961747 -0.53898555 0 0 0.9396926 0.342020154 0 -0.5735764 0.2801665 -0.769751132 0 7.37576771 -15.9811287 14.6697483 1
+unity_MatrixInvV 0.819152057 0 -0.57357645 0 0.196174681 0.9396926 0.2801665 0 -0.5389855 0.342020154 -0.769751132 0 4.999999 9.999998 19.9999981 1
+unity_MatrixVP 0.08191521 -0.03923494 0.00541694 0 0 -0.187938526 -0.00343738846 0 -0.05735764 -0.0560333021 0.007736192 0 0.7375768 3.196226 -0.1524598 1
+unity_MatrixP 1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1
+unity_CameraProjection 0.1 0 0 0 0 0.2 0 0 0 0 -0.0201005023 0 0 0 -1.0100503 1
+unity_CameraInvProjection 10 0 0 0 0 5 0 0 0 0 -49.75 0 0 0 -50.2500038 1
+unity_WorldToCamera 0.819152057 0.1961747 0.53898555 0 0 0.9396926 -0.342020154 0 -0.5735764 0.2801665 0.769751132 0 7.37576771 -15.9811287 -14.6697483 1
+unity_CameraToWorld 0.819152057 0 -0.57357645 0 0.196174681 0.9396926 0.2801665 0 0.5389855 -0.342020154 0.769751132 0 4.999999 9.999998 19.9999981 1
+nullCamera NullReferenceException
+nullSky NullReferenceException
+nullSync ArgumentNullException
+nullAsync ArgumentNullException
+syncQueued 2
+syncSubmitted 17.25
+syncReleased 17.25
+syncReleasedSubmitted 61.5
+releasedSync NullReferenceException
+releasedAsync NullReferenceException
+asyncQueued 61.5
+asyncSubmitted 27.5
+emptySubmit 31
+unsubmitted 31
+afterRender 31

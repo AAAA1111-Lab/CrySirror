@@ -9,6 +9,10 @@ description = "CrySirror console player: game selection, engine dispatch and the
 [lib]
 crate-type = ["rlib", "staticlib"]
 
+[features]
+# Experimental adapter registration; device shader readiness is separate.
+unity-player = ["crysirror-launch/unity-player"]
+
 [dependencies]
 anyhow.workspace = true
 crysirror-console.workspace = true

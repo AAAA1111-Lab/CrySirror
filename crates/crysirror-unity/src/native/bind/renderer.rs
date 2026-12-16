@@ -95,6 +95,11 @@ pub(super) fn set_shared(e: &Engine, renderer: i32, ids: &[Option<i32>]) -> R<()
 
 /// A copy of material `src` named `<name> (Instance)`.
 fn instantiate_material(e: &Engine, vm: &mut Runtime, src: i32) -> R<i32> {
+    if e.world()?.obj(src)?.class == 185 {
+        let src = e.world()?.wrapper(src)?;
+        let cloned = super::core::clone_object(e, vm, &src, None)?;
+        return e.world()?.id(&cloned);
+    }
     let data = material::material(e, vm, src)?;
     let name = format!("{} (Instance)", e.world()?.obj(src)?.name);
     let ty = e.managed_type(vm, "UnityEngine.Material")?;
@@ -185,6 +190,12 @@ fn prop_name(e: &Engine, v: &Value) -> R<String> {
 
 pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     const RE: &str = "UnityEngine.Renderer";
+    on(vm, e, RE, &["get_isVisible"], 0, false, |e, _, a| {
+        let id = e.world()?.id(&a[0])?;
+        let gfx = e.gfx()?;
+        let visible = gfx.visible_world.contains(&id) || gfx.visible_sprites.contains(&id);
+        Ok(Some(Value::I32(i32::from(visible))))
+    });
     on(vm, e, RE, &["GetSharedMaterial"], 0, false, |e, vm, a| {
         let id = e.world()?.id(&a[0])?;
         let m = shared_materials(e, vm, id)?.first().copied().flatten();
@@ -291,12 +302,20 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     on(vm, e, RE, &["GetLightmapIndex"], 1, false, |e, _, a| {
         let id = e.world()?.id(&a[0])?;
         let path = if a[1].as_i32()? == 0 { "m_LightmapIndex" } else { "m_LightmapIndexDynamic" };
-        Ok(Some(Value::I32(props::get_num(e, id, path, 65535.0)? as i32)))
+        let index = props::get_num(e, id, path, 65535.0)? as i64;
+        let index = if path == "m_LightmapIndexDynamic" && e.unity_version == "2017.4.24f1" {
+            crate::native::realtime_gi_2017::managed_index(index)
+        } else { index as i32 };
+        Ok(Some(Value::I32(index)))
     });
     on(vm, e, RE, &["SetLightmapIndex"], 2, false, |e, _, a| {
         let id = e.world()?.id(&a[0])?;
         let path = if a[2].as_i32()? == 0 { "m_LightmapIndex" } else { "m_LightmapIndexDynamic" };
-        let v = a[1].as_i32()?;
+        let mut v = a[1].as_i32()?;
+        if path == "m_LightmapIndexDynamic" && e.unity_version == "2017.4.24f1"
+            && crate::native::realtime_gi_2017::managed_index(i64::from(v)) == -1 {
+            v = 65535;
+        }
         props::update_fields(e, id, |f| props::set_field(f, path, managed::Value::Int(i64::from(v))))?;
         Ok(None)
     });
@@ -322,10 +341,11 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     });
     on(vm, e, RE, &["SetStaticBatchInfo"], 2, false, |_, _, _| Ok(None));
     super::misc_core::bind_sorting(vm, e, RE);
-    on(vm, e, RE, &["GetClosestReflectionProbesInternal"], 1, false, |_, vm, a| {
-        if let Value::Object(l) = &a[1] {
-            vm.list_assign(*l, Vec::new())?;
-        }
+    props::table(vm,e,RE,&[("reflectionProbeUsage","m_ReflectionProbeUsage",props::P::Int(1))]);
+    on(vm, e, RE, &["GetClosestReflectionProbesInternal"], 1, false, |e, vm, a| {
+        let id=e.world()?.id(&a[0])?;
+        let bounds=world_bounds(e,vm,id)?;
+        closest_probes(e,vm,id,bounds,&a[1])?;
         Ok(None)
     });
 
@@ -534,6 +554,7 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         Ok(None)
     });
     on(vm, e, PB, &["SetRenderTextureImpl"], 3, false, |e, vm, a| {
+        material::color_element(a[3].as_i32()?)?;
         let (p, mut b) = block(e, vm, &a[0])?;
         let t = e.world()?.try_id(&a[2]);
         b.textures.insert(prop_name(e, &a[1])?, TexEnv { texture: t, scale: Vec2::ONE, offset: Vec2::ZERO });
@@ -611,6 +632,34 @@ pub(crate) fn sprite_renderer_local_bounds(
     Ok(Some((center, size * 0.5)))
 }
 
+pub(super) fn closest_probes(
+    e: &Engine,
+    vm: &mut Runtime,
+    id: i32,
+    (center, extent): (Vec3, Vec3),
+    list: &Value,
+) -> R<()> {
+    use crate::native::render::static_world::programs::reflections::Reflections;
+    let usage = props::get_num(e, id, "m_ReflectionProbeUsage", 1.)? as i64;
+    let set = Reflections::read(e, vm).map_err(crate::native::anyhow_err)?;
+    let b = set.select(usage, center, extent);
+    let mut result = Vec::new();
+    for (sample, weight) in [(b.first, b.weight), (b.second, 1. - b.weight)] {
+        let Some(probe) = sample.probe.filter(|_| weight > 0.) else {
+            continue;
+        };
+        let component = e.world()?.wrapper(probe)?;
+        result.push(super::text::make_struct(
+            e,
+            vm,
+            "UnityEngine.Rendering.ReflectionProbeBlendInfo",
+            &[("probe", component), ("weight", Value::F32(weight))],
+        )?);
+    }
+    vm.list_assign(list.as_object()?, result)?;
+    Ok(())
+}
+
 /// World-space bounds (center, extents) of a renderer's mesh, sprite, or TextMesh.
 pub(crate) fn world_bounds(e: &Engine, vm: &mut Runtime, renderer: i32) -> R<(Vec3, Vec3)> {
     let (class, text_mesh) = {
@@ -660,7 +709,7 @@ enum ArrayOwner {
 
 fn array_get(e: &Engine, vm: &mut Runtime, owner: ArrayOwner, this: &Value, name: &str) -> R<Vec<f32>> {
     let data = match owner {
-        ArrayOwner::Material => super::material::material(e, vm, e.world()?.id(this)?)?,
+        ArrayOwner::Material => { let id=e.world()?.id(this)?; super::material::material(e,vm,id)? },
         ArrayOwner::Block => std::sync::Arc::new(block(e, vm, this)?.1),
     };
     Ok(data.arrays.get(name).cloned().unwrap_or_default())
@@ -698,13 +747,13 @@ fn install_arrays(vm: &mut Runtime, e: &Shared, ty: &'static str, owner: ArrayOw
             let name = prop_name(e, &a[1])?;
             let count = a[3].as_i32()?.max(0) as usize;
             let items = if a[2].is_null() { Vec::new() } else { vm.array_values(&a[2])? };
-            let mut flat = Vec::with_capacity(count * width);
+            let mut flat = Vec::with_capacity(count.min(items.len()) * width);
             for v in items.iter().take(count) {
                 if width == 1 { flat.push(f32_arg(v)?) } else { flat.extend(e.layouts.read(vm, element, v)?) }
             }
             let old = array_get(e, vm, owner, &a[0], &name)?;
             if !old.is_empty() {
-                flat.resize(old.len(), 0.0);
+                material::fix_array_length(&mut flat,&old);
             }
             array_set(e, vm, owner, &a[0], name, flat)?;
             Ok(None)

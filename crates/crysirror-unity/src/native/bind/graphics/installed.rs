@@ -124,7 +124,7 @@ fn installed_ai_shader_find_resolves_the_original_weather_program() -> Result<()
     let pix = crate::native::bind::material::pixels(e, id)?.context("weather map pixels")?;
     assert_eq!(
         pix.rgba,
-        std::sync::Arc::new(
+        std::sync::Arc::<[u8]>::from(
             [
                 255, 0, 186, 0, 189, 0, 146, 0, 205, 0, 154, 0, 24, 0, 63, 0, 25, 0, 63, 0, 252, 0,
                 177, 0, 228, 0, 165, 0, 255, 0, 198, 0
@@ -167,7 +167,7 @@ fn installed_ai_shader_find_resolves_the_original_weather_program() -> Result<()
     )?;
     let dest_id = e.world()?.id(&dest)?;
     assert!(e.gfx()?.textures.contains_key(&fresh_id));
-    assert_eq!(e.gfx()?.textures[&dest_id].rgba.as_slice(), &[255; 32]);
+    assert_eq!(e.gfx()?.textures[&dest_id].rgba.as_ref(), &[255; 32]);
     vm.invoke(
         MethodHandle::new(gfx.assembly, blit),
         &[target, dest.clone(), cookie],
@@ -232,7 +232,7 @@ fn installed_ai_camera_render_clears_offscreen_rgba_and_preserves_depth_only_col
     let check_pixels = |expected: [u8; 4]| -> Result<u64> {
         let pix = material::pixels(e, target_id)?.context("rendered color attachment")?;
         assert_eq!((pix.width, pix.height), (4, 3));
-        assert_eq!(pix.rgba, std::sync::Arc::new(expected.repeat(12)));
+        assert_eq!(pix.rgba, std::sync::Arc::<[u8]>::from(expected.repeat(12)));
         Ok(pix.revision)
     };
     // A partial backbuffer rect must still cover every offscreen texel.
@@ -544,7 +544,7 @@ fn installed_ai_moon_shader_renders_the_original_textured_sphere() -> Result<()>
         crysirror_image::encode_png(&crysirror_image::ImageSurface {
             width: p.width,
             height: p.height,
-            rgba: std::sync::Arc::unwrap_or_clone(p.rgba),
+            rgba: p.rgba.to_vec(),
         })?,
     )?;
     let flags = vm.find_method(cam_ty.assembly, "UnityEngine.Camera", "set_clearFlags", 1)?;
@@ -670,7 +670,7 @@ fn installed_ai_sky_camera_resolves_both_original_passes_and_cube_bindings() -> 
     };
     use crysirror_scene::program::{
         Factor,
-        cube::{Compression, Cube},
+        cube::{Compression, Cube, CubePayload},
     };
     #[derive(Default)]
     struct Capture {
@@ -693,9 +693,18 @@ fn installed_ai_sky_camera_resolves_both_original_passes_and_cube_bindings() -> 
             unreachable!()
         }
         fn upload_model(&mut self, _: ClientId, id: u32, bytes: &[u8]) -> HostResult<VfsPath> {
-            if let Ok((cube, raw)) = Cube::decode(bytes) {
-                assert_eq!(raw.len(), 67_108_944);
-                self.cubes.push(cube);
+            if let Ok(payload) = CubePayload::parse(bytes) {
+                let mut raw_bytes = 0;
+                let mut checksum = crc32fast::Hasher::new();
+                payload.for_each_level(|_, _, raw| {
+                    raw_bytes += raw.len();
+                    checksum.update(raw);
+                    Ok(())
+                }).map_err(|err| HostError::Io(err.to_string()))?;
+                assert_eq!(raw_bytes, 67_108_944);
+                eprintln!("title sky cube: compressed={}, encoded_bytes={}, original_raw_crc32={:08x}",
+                    payload.raw().is_none(), bytes.len(), checksum.finalize());
+                self.cubes.push(payload.cube);
             }
             VfsPath::new(Mount::Asset, &format!("sky/{id}.glb"))
         }
@@ -869,4 +878,57 @@ fn installed_ai_title_sky_parameters() -> Result<()> {
         }
     }
     bail!("no title map sky after 1100 updates")
+}
+
+#[test]
+#[ignore = "requires original AI-Syoujyo data"]
+fn installed_ai_bc_base_transport_preserves_texture_channels_and_mip_chain() -> Result<()> {
+    use crate::native::bind::material;
+    use crysirror_scene::program::{decode_texture_surface, encode_rgba_texture_pixels};
+    let live = live_ai_graphics()?;
+    let e = &live.session.as_ref().context("Mono session")?.engine;
+    let mut vm = live.domain.lock()?;
+    let assets: Vec<_> = {
+        let files = e.files()?;
+        files.files.iter().enumerate()
+            .flat_map(|(index, file)| file.file.objects.iter().filter(|obj| obj.class_id == 28)
+                .map(move |obj| crate::native::assets::Source { file: index, path_id: obj.path_id }))
+            .collect()
+    };
+    let mut seen = std::collections::BTreeSet::new();
+    let mut largest = 0;
+    let mut matched = 0;
+    for src in assets.into_iter().take(400) {
+        let fields = e.files()?.decode(src)?;
+        let format = fields.int("m_TextureFormat").unwrap_or(0);
+        if !matches!(format, 10 | 12 | 25) { continue; }
+        let size = fields.int("m_Width").unwrap_or(0).max(fields.int("m_Height").unwrap_or(0));
+        if seen.contains(&(format, size)) { continue; }
+        let texture = crate::native::loader::load_pptr(e, &mut vm, src.file, crate::PPtr { file_id: 0, path_id: src.path_id })?;
+        let id = e.world()?.id(&texture)?;
+        let Some(old) = material::model_pixels(e, id)? else { continue; };
+        let Some((cost, compact)) = material::compact_program_bc_base(e, id)? else { continue; };
+        assert_eq!(cost as usize, old.rgba.len());
+        let old = decode_texture_surface(&encode_rgba_texture_pixels(old.width, old.height, &old.rgba)?)?;
+        let new = decode_texture_surface(&compact)?;
+        assert_eq!(new, old);
+        for srgb in [false, true] {
+            assert_eq!(
+                crysirror_asset::pbr::mip_chain(new.width, new.height, new.rgba.clone(), srgb),
+                crysirror_asset::pbr::mip_chain(old.width, old.height, old.rgba.clone(), srgb),
+            );
+        }
+        // Material reads cache an authoritative CPU surface. The producer
+        // must no longer substitute a serialized backing for that texture.
+        assert!(material::pixels(e, id)?.is_some());
+        assert!(material::compact_program_bc_base(e, id)?.is_none());
+        seen.insert((format, size));
+        largest = largest.max(size);
+        matched += 1;
+        eprintln!("installed BC texture format={format} {}x{}: {} authored bytes, {} decoded",
+            old.width, old.height, compact.len(), cost);
+        if matched >= 12 && largest >= 2048 { break; }
+    }
+    assert!(matched >= 3 && largest >= 1024, "only {matched} original textures matched: {seen:?}");
+    Ok(())
 }

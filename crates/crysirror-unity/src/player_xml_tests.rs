@@ -73,7 +73,7 @@ public static class Probe {
         Ok(vm.get_string(value.as_object()?)?)
     };
     let path = "C:/game/UserData/setup.xml";
-    assert!(run(&mut vm, path).is_err());
+    let installed = run(&mut vm, path)?;
     let src = VfsPath::new(Mount::Asset, "UserData/setup.xml")?;
     let native = store.read(&src)?;
     anyhow::ensure!(
@@ -91,6 +91,7 @@ public static class Probe {
         .and_then(|(_, s)| s.split_once("</Language>"))
         .context("retail Language element")?
         .0;
+    assert_eq!(installed, expected);
     let dest = VfsPath::new(Mount::Save, "installed/UserData/setup.xml")?;
     store.create_directory(&VfsPath::new(Mount::Save, "installed")?)?;
     store.create_directory(&VfsPath::new(Mount::Save, "installed/UserData")?)?;
@@ -110,5 +111,6 @@ public static class Probe {
         format!("{error:#}").contains("DTD parsing is not implemented"),
         "{error:#}"
     );
+    assert_eq!(store.read(&src)?, native);
     Ok(())
 }

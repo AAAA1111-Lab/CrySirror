@@ -36,9 +36,9 @@ fn replace(e: &Engine, vm: &mut Runtime, args: &[Value]) -> R<Option<Value>> {
         }
         old.push(index);
         let path = guest_asset(&text(vm, name)?)?;
-        let source = e
-            .storage
-            .open_asset(&path)
+        let sources = e.files()?.sources.clone();
+        let source = sources
+            .open(&path)
             .map_err(|err| host(format!("patch file: {err}")))?;
         prepared.push((
             path,
@@ -87,7 +87,8 @@ fn replace(e: &Engine, vm: &mut Runtime, args: &[Value]) -> R<Option<Value>> {
     Ok(None)
 }
 pub(super) fn install(vm: &mut Runtime, e: &Shared) {
-    if !e.unity_version.starts_with("2018.2.") {
+    // 2019.4 keeps the request flag (+312, 3ACFA0) and patch entry (3ADBF0).
+    if !e.unity_version.starts_with("2018.2.") && e.unity_version != "2019.4.9f1" {
         return;
     }
     on(

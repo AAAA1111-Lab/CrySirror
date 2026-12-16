@@ -145,7 +145,7 @@ pub(super) fn raw_data(e: &Engine, id: i32) -> R<Vec<u8>> {
 
 fn surface(e: &Engine, id: i32) -> R<crysirror_image::ImageSurface> {
     let p = cpu_pixels(e, id)?;
-    Ok(crysirror_image::ImageSurface { width: p.width, height: p.height, rgba: std::sync::Arc::unwrap_or_clone(p.rgba) })
+    Ok(crysirror_image::ImageSurface { width: p.width, height: p.height, rgba: p.rgba.to_vec() })
 }
 
 fn bytes_out(vm: &mut Runtime, bytes: Vec<u8>) -> R<Option<Value>> {

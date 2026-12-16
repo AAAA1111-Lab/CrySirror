@@ -191,6 +191,7 @@ impl Statics {
         vm: &mut ImageRuntime,
         field: &FieldLayout<'_>,
         width: u8,
+        packed_u16_pair: bool,
     ) -> Result<u32> {
         ensure!(
             field.width == Some(u32::from(width)) && field.type_modifiers == 0,
@@ -209,6 +210,10 @@ impl Statics {
         let token = match (field.type_tag, width) {
             (2 | 4 | 5, 1) => clr.define_image_byte(0)?,
             (3 | 6 | 7, 2) | (8 | 9, 4) => clr.define_scalar_field()?,
+            // The translator proves two adjacent reference-free UInt16s
+            // before retaining the opaque dword in a domain-owned cell.
+            // This is storage for native MOV, not a boxed CLR Int32.
+            (0x11, 4) if packed_u16_pair => clr.define_scalar_field()?,
             _ => bail!(
                 "unsupported managed static field type {:#x} (width {width})",
                 field.type_tag

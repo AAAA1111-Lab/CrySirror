@@ -57,28 +57,30 @@ fn paint(pixels: &mut Pixels, m: &crate::native::gfx::MaterialData) {
     if w == 0 {
         return;
     }
-    // Rows are independent; bands run on scoped workers where threads exist.
-    let height = pixels.rgba.len() / (w * 4);
-    let workers = if cfg!(target_family = "wasm") {
-        1
-    } else {
-        std::thread::available_parallelism()
-            .map_or(1, |n| n.get())
-            .min(16)
-    };
-    if workers <= 1 || height < 64 {
-        rows(0, std::sync::Arc::make_mut(&mut pixels.rgba).as_mut_slice());
-        return;
+    bands(std::sync::Arc::make_mut(&mut pixels.rgba), w, 4096, rows);
+}
+
+// Use disjoint bands only when there is enough work to amortize thread
+// creation. The caller processes the first band while the others run.
+fn bands(data: &mut [u8], width: usize, min_pixels: usize, rows: impl Fn(usize, &mut [u8]) + Sync) {
+    let stride = width * 4;
+    let height = data.len() / stride;
+    let limit = (data.len() / 4 / min_pixels).min(16);
+    if cfg!(target_family = "wasm") || height < 64 || limit < 2 {
+        return rows(0, data);
+    }
+    let workers = std::thread::available_parallelism().map_or(1, |n| n.get()).min(limit);
+    if workers == 1 {
+        return rows(0, data);
     }
     let band = height.div_ceil(workers);
+    let (first, rest) = data.split_at_mut(band * stride);
     std::thread::scope(|scope| {
-        for (index, lines) in std::sync::Arc::make_mut(&mut pixels.rgba)
-            .chunks_mut(band * w * 4)
-            .enumerate()
-        {
-            let rows = &rows;
-            scope.spawn(move || rows(index * band, lines));
+        let rows = &rows;
+        for (i, lines) in rest.chunks_mut(band * stride).enumerate() {
+            scope.spawn(move || rows((i + 1) * band, lines));
         }
+        rows(0, first);
     });
 }
 
@@ -95,30 +97,57 @@ fn cookie(src: &Pixels, dst: &mut Pixels, intensity: f32, point: bool) -> R<()> 
         return Err(crate::native::host("invalid shadow cookie extent"));
     }
     let rgba = std::sync::Arc::make_mut(&mut dst.rgba);
+    if intensity == 0.0 {
+        rgba.fill(255);
+        return Ok(());
+    }
     let encode = |r: f32| (255.0 - r * intensity).clamp(0., 255.).round_ties_even() as u8;
-    if (sw, sh) == (dw, dh) {
-        for (pixel, red) in rgba.chunks_exact_mut(4).zip(src.rgba.iter().step_by(4)) {
-            pixel.fill(encode(*red as f32));
+    // Point and 1:1 reads only have 256 possible inputs. Keep the exact
+    // shader rounding, including halfway values and out-of-range intensity.
+    if (sw, sh) == (dw, dh) || point {
+        let lut: [u8; 256] = std::array::from_fn(|r| encode(r as f32));
+        if (sw, sh) == (dw, dh) {
+            bands(rgba, dw, 131072, |start, lines| {
+                let input = &src.rgba[start * dw * 4..];
+                for (pixel, texel) in lines.chunks_exact_mut(4).zip(input.chunks_exact(4)) {
+                    pixel.fill(lut[texel[0] as usize]);
+                }
+            });
+        } else {
+            let nearest = |i: usize, n: usize, m: usize| {
+                (((i as f32 + 0.5) * n as f32 / m as f32) as usize).min(n - 1)
+            };
+            let columns: Vec<_> = (0..dw).map(|i| nearest(i, sw, dw) * 4).collect();
+            for (y, row) in rgba.chunks_exact_mut(dw * 4).enumerate() {
+                let start = nearest(y, sh, dh) * sw * 4;
+                for (pixel, &x) in row.chunks_exact_mut(4).zip(&columns) {
+                    pixel.fill(lut[src.rgba[start + x] as usize]);
+                }
+            }
         }
         return Ok(());
     }
-    let texel = |x: i32, y: i32| {
-        let x = x.clamp(0, sw as i32 - 1) as usize;
-        let y = y.clamp(0, sh as i32 - 1) as usize;
-        [src.rgba[(y * sw + x) * 4] as f32; 4]
+    // Reuse horizontal footprints across scanlines. Interpolate only red,
+    // in the same order as mip_sampler::bilinear_at, before quantization.
+    let axis = |i: usize, n: usize, m: usize, stride: usize| {
+        let u = (i as f32 + 0.5) * n as f32 / m as f32 - 0.5;
+        let j = u.floor();
+        let offset = |x: f32| (x as usize).min(n - 1) * stride;
+        (offset(j), offset(j + 1.), u - j)
     };
-    for (y, row) in rgba.chunks_exact_mut(dw * 4).enumerate() {
-        let v = (y as f32 + 0.5) * sh as f32 / dh as f32;
-        for (x, pixel) in row.chunks_exact_mut(4).enumerate() {
-            let u = (x as f32 + 0.5) * sw as f32 / dw as f32;
-            let red = if point {
-                texel(u as i32, v as i32)[0]
-            } else {
-                crysirror_image::mip_sampler::bilinear_at(u - 0.5, v - 0.5, texel)[0]
-            };
-            pixel.fill(encode(red));
+    let columns: Vec<_> = (0..dw).map(|i| axis(i, sw, dw, 4)).collect();
+    bands(rgba, dw, 65536, |start, lines| {
+        for (y, row) in lines.chunks_exact_mut(dw * 4).enumerate() {
+            let (a, b, t) = axis(start + y, sh, dh, sw * 4);
+            for (pixel, &(l, r, s)) in row.chunks_exact_mut(4).zip(&columns) {
+                let at = |i| src.rgba[i] as f32;
+                let horizontal = |base: usize| at(base + l) + (at(base + r) - at(base + l)) * s;
+                let top = horizontal(a);
+                let bottom = horizontal(b);
+                pixel.fill(encode(top + (bottom - top) * t));
+            }
         }
-    }
+    });
     Ok(())
 }
 
@@ -186,7 +215,31 @@ pub(super) fn try_blit(
         None
     };
     super::super::rendertexture::ensure_pixels(e, dst)?;
+    // The pass is a pure function of these inputs: repeating it over a
+    // target nobody changed since would write the same pixels.
+    let key: Vec<u32> = match &source {
+        Some((src, intensity, point)) => vec![1, src.width, src.height, (src.revision >> 32) as u32, src.revision as u32, intensity.to_bits(), u32::from(*point)],
+        None => {
+            let f = |n: &str, d: f32| m.floats.get(n).copied().unwrap_or(d).to_bits();
+            let c = |n: &str| m.colors.get(n).copied().unwrap_or_default();
+            let (wind, location) = (c("_WindDir"), c("_Location"));
+            vec![0, f("_AnimSpeedScale", 0.), f("_Tiling", 10.), f("_Coverage", 0.5), wind.x.to_bits(), wind.y.to_bits(), location.x.to_bits(), location.y.to_bits()]
+        }
+    };
+    if std::env::var_os("CRYSIRROR_WEATHER_SKIP").is_some() {
+        return Ok(true);
+    }
+    if std::env::var_os("CRYSIRROR_WEATHER_TRACE").is_some() {
+        let size = e.gfx()?.textures.get(&dst).map(|p| (p.width, p.height));
+        eprintln!("weather dst={dst} size={size:?} key={key:?}");
+    }
     let mut gfx = e.gfx()?;
+    if let (Some((last, written)), Some(px)) = (gfx.weather_inputs.get(&dst), gfx.textures.get(&dst))
+        && *last == key
+        && px.revision == *written
+    {
+        return Ok(true);
+    }
     let revision = gfx.revision();
     let px = gfx
         .textures
@@ -198,6 +251,9 @@ pub(super) fn try_blit(
         paint(px, &m);
     }
     px.revision = revision;
+    gfx.texture_updated(dst);
+    let written = gfx.textures.get(&dst).map_or(revision, |p| p.revision);
+    gfx.weather_inputs.insert(dst, (key, written));
     Ok(true)
 }
 
@@ -227,6 +283,56 @@ mod tests {
     }
 
     #[test]
+    fn cookie_scales_match_reference_filter_and_rounding() {
+        for (sw, sh, dw, dh) in [
+            (5usize, 3usize, 13usize, 9usize),
+            (127, 39, 15, 8),
+            (17, 13, 17, 13),
+            (137, 99, 513, 385),
+            (513, 515, 513, 515),
+        ] {
+            let src = Pixels {
+                width: sw as u32,
+                height: sh as u32,
+                rgba: (0..sw * sh * 4)
+                    .map(|i| (i * 103 + i / 16) as u8)
+                    .collect::<Vec<_>>()
+                    .into(),
+                revision: 0,
+            };
+            let mut dst = Pixels {
+                width: dw as u32,
+                height: dh as u32,
+                rgba: vec![0; dw * dh * 4].into(),
+                revision: 0,
+            };
+            let texel = |x: i32, y: i32| {
+                let column = x.clamp(0, sw as i32 - 1) as usize;
+                let row = y.clamp(0, sh as i32 - 1) as usize;
+                [src.rgba[(row * sw + column) * 4] as f32; 4]
+            };
+            for point in [false, true] {
+                for intensity in [0., 0.2389, 0.5, 0.91, 1.2] {
+                    cookie(&src, &mut dst, intensity, point).unwrap();
+                    for (i, pixel) in dst.rgba.chunks_exact(4).enumerate() {
+                        let u = ((i % dw) as f32 + 0.5) * sw as f32 / dw as f32;
+                        let v = ((i / dw) as f32 + 0.5) * sh as f32 / dh as f32;
+                        let red = if point {
+                            texel(u as i32, v as i32)[0]
+                        } else {
+                            crysirror_image::mip_sampler::bilinear_at(u - 0.5, v - 0.5, texel)[0]
+                        };
+                        assert_eq!(
+                            pixel,
+                            [(255. - red * intensity).clamp(0., 255.).round_ties_even() as u8; 4]
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn coverage_pixels_match_the_original_d3d11_program() {
         let mut m = MaterialData::default();
         m.floats.extend([
@@ -249,7 +355,7 @@ mod tests {
         // the eight pixel centers, including both saturated red values.
         assert_eq!(
             pixels.rgba,
-            std::sync::Arc::new(
+            std::sync::Arc::<[u8]>::from(
                 [
                     255, 0, 186, 0, 189, 0, 146, 0, 205, 0, 154, 0, 24, 0, 63, 0, 25, 0, 63, 0,
                     252, 0, 177, 0, 228, 0, 165, 0, 255, 0, 198, 0,

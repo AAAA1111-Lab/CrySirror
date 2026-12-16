@@ -351,3 +351,25 @@ mod tests {
         assert!(frame.validate().is_err());
     }
 }
+
+/// Reconstruct the edge of a signed-distance alpha atlas at fragment scale.
+/// Call before publication. Vertex and stroke colors are linear, the mesh
+/// program accepts straight sRGB. Supply the image through program.images[0].
+pub fn shade_distance_glyphs(part: &mut Part, edge: f32, half_stroke: f32, softness: f32,
+                             sharpness: f32, face: [f32;4], stroke: [f32;4]) {
+    fn gamma([r,g,b,a]:[f32;4]) -> [f32;4] {
+        let convert=|x:f32| if x<=0.0031308 {12.92*x} else {1.055*x.powf(1./2.4)-0.055};
+        [convert(r),convert(g),convert(b),a]
+    }
+    for v in &mut part.vertices {
+        v.varyings=vec![[v.uv[0], v.uv[1], 0., 0.], gamma(v.color)];
+        v.color=[1.;4];
+    }
+    let data=[[edge,half_stroke,softness,sharpness],gamma(face),gamma(stroke)];
+    part.program=Some(MeshProgram{
+        glsl:include_str!("sdf_glyph.glsl").into(),
+        varyings:vec!["glyphUv".into(),"vertexTint".into()],
+        params:data.into_iter().flatten().map(f32::to_bits).collect(),
+        images:vec![MeshImage{asset:part.texture.take(),linear:true,repeat:false}],
+    });
+}

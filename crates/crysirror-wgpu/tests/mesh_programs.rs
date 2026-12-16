@@ -62,3 +62,39 @@ fn part_programs_test_depth_only_in_the_frame() {
     );
     assert!(routed[1] > 250 && routed[0] < 5, "a render target part was depth tested: {routed:?}");
 }
+
+#[test]
+#[ignore = "requires an actual wgpu adapter; execute explicitly"]
+fn distance_glyph_reconstructs_the_edge_instead_of_blending_the_atlas() {
+    use crysirror_scene::projected_mesh::{Part, shade_distance_glyphs};
+    let dir = tempfile::tempdir().unwrap();
+    let assets = dir.path().join("assets");
+    std::fs::create_dir(&assets).unwrap();
+    let file = dir.path().join("project.json");
+    std::fs::write(&file, serde_json::to_vec(&json!({"schema":2,"name":"glyph","content_revision":"1",
+        "canvas":[16,4],"assets":"assets","clients":[{"name":"app","adapter":"crysirror-script-v1","game":"glyph"}]})).unwrap()).unwrap();
+    let atlas = image::RgbaImage::from_fn(16,4,|x,_|image::Rgba([255,255,255,(8+16*x) as u8]));
+    atlas.save(assets.join("atlas.png")).unwrap();
+    let mut rt = Runtime::load(&file, &dir.path().join("state")).unwrap();
+    rt.tick(0, Default::default()).unwrap();
+    let gpu = Arc::new(pollster::block_on(Gpu::request(&wgpu::Instance::default(), None)).unwrap());
+    let mut renderer = Renderer::new(gpu, wgpu::TextureFormat::Rgba8UnormSrgb);
+    let mut draw = |width:f32| {
+        let mut p:Part = serde_json::from_value(part(0.5,[1.;4],false)).unwrap();
+        p.texture=Some("atlas.png".to_owned());
+        for v in &mut p.vertices {
+            v.uv=[v.position[0]/16.,v.position[1]/4.];
+        }
+        shade_distance_glyphs(&mut p,0.5,width,0.,1.,[0.,1.,0.,1.],[1.,0.,0.,1.]);
+        let batch:ServiceBatch=serde_json::from_value(json!({"layers":[mesh(1,vec![serde_json::to_value(p).unwrap()])]})).unwrap();
+        rt.host.engine.submit(ClientId(1), &batch).unwrap();
+        renderer.set_engine_frame(rt.host.engine.frame([16,4]).unwrap()).unwrap();
+        renderer.capture(&rt.host.scene,&mut rt.assets,[16,4],[0,0,0,255]).unwrap()
+    };
+    let plain=draw(0.);
+    let outlined=draw(0.15);
+    eprintln!("glyph outside={:?} inside={:?} stroke={:?}",plain.get_pixel(6,2),plain.get_pixel(9,2),outlined.get_pixel(7,2));
+    assert!(plain.get_pixel(6,2)[1]<5 && plain.get_pixel(9,2)[1]>250);
+    assert!(outlined.get_pixel(7,2)[0]>250 && outlined.get_pixel(7,2)[1]<5);
+    assert!(outlined.get_pixel(12,2)[1]>250 && outlined.get_pixel(2,2)[0]<5);
+}

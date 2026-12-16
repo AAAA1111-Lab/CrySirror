@@ -78,6 +78,10 @@ pub enum ShaderEffect {
     /// slots carry linear RGB radiance and encoded direction/normalization
     /// respectively. UV0 is mapped into the atlas independently of base UV.
     DirectionalLightmap { scale: [f32; 2], offset: [f32; 2] },
+    /// Linear diffuse irradiance atlas in the occlusion slot. _AUX.xy
+    /// carries the independent lightmap UV. The optional directional map
+    /// replaces metallic-roughness texture inputs on a directional receiver.
+    IrradianceAtlas { scale: [f32; 2], offset: [f32; 2], directional: bool },
     /// Multiply the base by an RGB lightmap in the emissive slot. Secondary
     /// UVs are stored in `_AUX.xy`; the sun's shadow blends toward `shadow_color`.
     RgbLightmap {
@@ -270,7 +274,7 @@ impl ShaderEffect {
                     && range(*dither, 0., 1.) && range(*cutoff, 0., 1.),
                 "normal shell parameter range"
             ),
-            Self::DirectionalLightmap { scale, offset } => ensure!(
+            Self::DirectionalLightmap { scale, offset } | Self::IrradianceAtlas { scale, offset, .. } => ensure!(
                 scale.iter().chain(offset).all(|v| v.is_finite()), "non-finite lightmap transform"
             ),
             Self::RgbLightmap { scale, offset, shadow_color } => ensure!(
@@ -379,6 +383,11 @@ impl ShaderEffect {
                 p[0] = [*width, *distance_scale, *depth_limit, *dither];
                 p[1][0] = *cutoff;
                 5.
+            }
+            Self::IrradianceAtlas { scale, offset, directional } => {
+                p[0] = [scale[0], scale[1], offset[0], offset[1]];
+                p[1] = [1., if *directional { 0. } else { 1. }, 0., 0.];
+                6.
             }
             Self::DirectionalLightmap { scale, offset } => {
                 p[0] = [scale[0], scale[1], offset[0], offset[1]];

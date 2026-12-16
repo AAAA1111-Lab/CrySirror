@@ -599,6 +599,8 @@ pub struct CompilerState {
     pub on_compile_ilpp_method: Option<StaticDelegate>,
 }
 
+pub(crate) const PORTABLE_BURST_ARGUMENTS: &[&str] = &["--burst-disable-compilation"];
+
 impl CompilerState {
     fn from_options(arguments: &[&str], dummy_method_token: u32) -> Self {
         let force_disable_compilation = arguments.contains(&"--burst-disable-compilation");
@@ -640,7 +642,7 @@ impl Bindings {
                 "incompatible private BurstCompiler.DummyMethod"
             );
             self.compiler = Some(CompilerState::from_options(
-                &["--burst-disable-compilation"],
+                PORTABLE_BURST_ARGUMENTS,
                 dummy.token,
             ));
         }

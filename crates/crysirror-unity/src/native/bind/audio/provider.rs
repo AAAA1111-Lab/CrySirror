@@ -85,6 +85,28 @@ pub(crate) fn flush(e: &Engine, id: i32) -> R<()> {
         Ok(())
     })
 }
+/// Free frames of a live provider's queue.
+pub(crate) fn free_frames(e: &Engine, id: i32) -> R<Option<usize>> {
+    Ok(e.audio()?.providers.entries.get(&id).map(Provider::free))
+}
+/// Queue interleaved `samples` (whole frames) as a producer would,
+/// signalling availability and overflow; returns the frames accepted.
+pub(crate) fn feed(e: &Engine, vm: &mut Runtime, id: i32, samples: &[f32]) -> R<usize> {
+    let channels = with(e, id, |p| Ok(p.channels))?;
+    push(e, vm, id, samples.len() / channels, samples.iter().copied())
+}
+/// Channel count and rate of a live provider (None when the id is not one).
+pub(crate) fn format(e: &Engine, id: i32) -> R<Option<(usize, u32)>> {
+    Ok(e.audio()?.providers.entries.get(&id).map(|p| (p.channels, p.rate)))
+}
+/// Dequeue up to `samples` interleaved samples (whole frames) for a
+/// DSPGraph reader. None when the id is not a live provider.
+pub(crate) fn take_samples(e: &Engine, id: i32, samples: usize) -> R<Option<Vec<f32>>> {
+    let mut audio = e.audio()?;
+    let Some(p) = audio.providers.entries.get_mut(&id) else { return Ok(None) };
+    let n = (samples / p.channels).min(p.available()) * p.channels;
+    Ok(Some(p.samples.drain(..n).collect()))
+}
 fn with<T>(e: &Engine, id: i32, f: impl FnOnce(&mut Provider) -> R<T>) -> R<T> {
     let mut audio = e.audio()?;
     let p = audio

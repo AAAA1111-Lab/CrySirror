@@ -66,6 +66,12 @@ fn installed_skin_channels_round_trip_through_managed_mesh() -> Result<()> {
         result.context("bundle has no mesh with inverse bind matrices")?
     };
     let id = loader::load(e, &mut vm, src)?.context("mesh")?;
+    if !crate::native::assets::retain_serialized() {
+        let world = e.world()?;
+        let obj = world.obj(id)?;
+        assert_eq!(obj.name, name);
+        assert!(matches!(&obj.kind, crate::native::world::Kind::Asset(a) if a.fields.is_none() && a.source == Some(src)));
+    }
     let (w, assembly) = {
         let world = e.world()?;
         (world.wrapper(id)?, world.obj(id)?.ty.assembly)

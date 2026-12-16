@@ -12,8 +12,9 @@ pub(super) struct StorageFs(pub Arc<dyn ClientStorage>, pub String, pub EntryCac
 /// client services also write to the save mount, independently of this object.
 #[derive(Default)]
 pub(super) struct EntryCache {
+    pub(super) catalog: Arc<prefetch::Pipeline>,
     meta: std::sync::Mutex<std::collections::HashMap<String, Option<crysirror_core::service::StorageMetadata>>>,
-    lists: std::sync::Mutex<std::collections::HashMap<String, Vec<String>>>,
+    pub(super) lists: std::sync::Mutex<std::collections::HashMap<String, Vec<String>>>,
 }
 
 fn err(e: impl std::fmt::Display) -> io::Error {
@@ -123,8 +124,11 @@ impl HostFileSystem for StorageFs {
     fn open_read(&self, path: &str) -> io::Result<Option<Arc<dyn HostReader>>> {
         let (mount, relative) = self.located(path)?;
         let p = VfsPath::new(mount, &relative).map_err(err)?;
+        if mount == Mount::Asset && let Some(reader) = self.2.catalog.open(self, p.relative()) {
+            return Ok(Some(reader));
+        }
         match self.0.open_read(&p) {
-            Ok(r) => Ok(Some(Arc::new(Stream(r)))),
+            Ok(r) => Ok(Some(Arc::new(Stream::new(r, mount == Mount::Asset)))),
             Err(_) => Ok(None),
         }
     }
@@ -211,12 +215,94 @@ impl HostFileSystem for StorageFs {
     }
 }
 
-struct Stream(Arc<dyn crysirror_core::service::AssetReader>);
+const STREAM_READ_AHEAD: usize = 16 * 1024;
+
+#[derive(Default)]
+struct ReadAhead {
+    offset: u64,
+    valid: usize,
+    bytes: Vec<u8>,
+}
+
+struct Stream {
+    source: Arc<dyn crysirror_core::service::AssetReader>,
+    immutable: bool,
+    ahead: std::sync::Mutex<ReadAhead>,
+}
+impl Stream {
+    fn new(source: Arc<dyn crysirror_core::service::AssetReader>, immutable: bool) -> Self {
+        Self { source, immutable, ahead: Default::default() }
+    }
+}
 impl HostReader for Stream {
     fn len(&self) -> u64 {
-        self.0.len().unwrap_or(0)
+        self.source.len().unwrap_or(0)
     }
     fn read_at(&self, offset: u64, out: &mut [u8]) -> io::Result<usize> {
-        self.0.read_at(offset, out).map_err(err)
+        // Preserve a single direct read for large transfers and mutable saves.
+        if !self.immutable || out.len() >= STREAM_READ_AHEAD || out.is_empty() {
+            return self.source.read_at(offset, out).map_err(err);
+        }
+        let mut a = self.ahead.lock().map_err(err)?;
+        let hit = |a: &ReadAhead| {
+            offset.checked_sub(a.offset).and_then(|delta| usize::try_from(delta).ok())
+                .filter(|&delta| delta < a.valid && out.len() <= a.valid - delta)
+        };
+        if let Some(start) = hit(&a) {
+            out.copy_from_slice(&a.bytes[start..start + out.len()]);
+            return Ok(out.len());
+        }
+        a.valid = 0;
+        a.bytes.resize(STREAM_READ_AHEAD, 0);
+        let n = self.source.read_at(offset, &mut a.bytes).map_err(err)?;
+        if n > a.bytes.len() {
+            return Err(io::Error::other("reader exceeded read-ahead buffer"));
+        }
+        a.offset = offset;
+        a.valid = n;
+        let n = n.min(out.len());
+        out[..n].copy_from_slice(&a.bytes[..n]);
+        Ok(n)
+    }
+}
+
+#[cfg(test)]
+mod read_ahead_tests {
+    use super::*;
+    use crysirror_core::service::AssetReader;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct Counted(AtomicUsize);
+    impl AssetReader for Counted {
+        fn len(&self) -> crysirror_core::Result<u64> { Ok(20000) }
+        fn read_at(&self, offset: u64, dst: &mut [u8]) -> crysirror_core::Result<usize> {
+            self.0.fetch_add(1, Ordering::Relaxed);
+            let n = dst.len().min(20000u64.saturating_sub(offset) as usize);
+            for (i, byte) in dst[..n].iter_mut().enumerate() { *byte = (offset + i as u64) as u8; }
+            Ok(n)
+        }
+    }
+
+    #[test]
+    fn installed_stream_coalesces_small_reads_and_preserves_seek_eof_and_large_reads() -> io::Result<()> {
+        let counted = Arc::new(Counted(AtomicUsize::new(0)));
+        let stream = Stream::new(counted.clone(), true);
+        for offset in 0..100 {
+            let mut out = [0; 4];
+            assert_eq!(stream.read_at(offset, &mut out)?, 4);
+            assert_eq!(out, std::array::from_fn(|i| (offset as usize + i) as u8));
+        }
+        assert_eq!(counted.0.load(Ordering::Relaxed), 1);
+        let mut tail = [0; 4];
+        assert_eq!(stream.read_at(19998, &mut tail)?, 2);
+        assert_eq!(tail[..2], [19998u16 as u8, 19999u16 as u8]);
+        assert_eq!(stream.read_at(20000, &mut tail)?, 0);
+        assert_eq!(stream.read_at(0, &mut [0; STREAM_READ_AHEAD])?, STREAM_READ_AHEAD);
+        assert_eq!(counted.0.load(Ordering::Relaxed), 4);
+        let writable = Stream::new(counted.clone(), false);
+        writable.read_at(0, &mut tail)?;
+        writable.read_at(1, &mut tail)?;
+        assert_eq!(counted.0.load(Ordering::Relaxed), 6);
+        Ok(())
     }
 }

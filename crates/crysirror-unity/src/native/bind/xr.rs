@@ -15,6 +15,7 @@
 //!
 //! The 2018 input subsystem is discoverable after a test provider registers a node.
 mod subsystems;
+mod subsystems_2019;
 mod tracking;
 pub(crate) use tracking::Tracking;
 use super::on;
@@ -83,6 +84,13 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
 
     tracking::install(vm, e);
     subsystems::install(vm,e);
+    subsystems_2019::install(vm, e);
+    // CCB280: a live anchor reads its located flag, which only the
+    // holographic tracker sets; this player has none.
+    on(vm, e, "UnityEngine.XR.WSA.WorldAnchor", &["get_isLocated"], 0, false, |e, _, a| {
+        e.world()?.id(&a[0])?;
+        Ok(boolean(false))
+    });
 
 
     // ---- InputDevices: the device list is empty ----

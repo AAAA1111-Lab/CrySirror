@@ -65,6 +65,33 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
         true,
         |e, _, a| Ok(boolean(e.buffers()?.fences.passed(a[0].as_native_int()?)?)),
     );
+    // 2019.4 GraphicsFence wraps the same CreateGPUFenceImpl handles.
+    // 6893C0: a null handle has not passed; 688E00: a null handle raises
+    // the managed initialization error.
+    const GRAPHICS_FENCE: &str = "UnityEngine.Rendering.GraphicsFence";
+    on(vm, e, GRAPHICS_FENCE, &["HasFencePassed_Internal"], 1, true, |e, _, a| match a[0].as_native_int()? {
+        0 => Ok(boolean(false)),
+        key => Ok(boolean(e.buffers()?.fences.passed(key)?)),
+    });
+    on(vm, e, GRAPHICS_FENCE, &["GetVersionNumber"], 1, true, |e, _, a| match a[0].as_native_int()? {
+        0 => Err(crysirror_dotnet::clr::Error::Managed {
+            type_name: "System.InvalidOperationException".into(),
+            message: "GPUFence internals are null, fence has not been initialised correctly see CommandBuffer.CreateGPUFence() or Graphics.CreateGPUFence()".into(),
+            stack_trace: Vec::new(),
+        }),
+        key => Ok(Some(Value::I32(e.buffers()?.fences.version(key)?))),
+    });
+    // 2017.4 retail CoreModule declares both icalls as value-type
+    // instance methods. Its native wrappers consume the explicit fence
+    // handle from the second argument; Unity 2018 uses static wrappers.
+    if e.unity_version == "2017.4.24f1" {
+        on(vm, e, FENCE, &["GetVersionNumber"], 1, false, |e, _, a| {
+            Ok(Some(Value::I32(e.buffers()?.fences.version(a[1].as_native_int()?)?)))
+        });
+        on(vm, e, FENCE, &["HasFencePassed_Internal"], 1, false, |e, _, a| {
+            Ok(boolean(e.buffers()?.fences.passed(a[1].as_native_int()?)?))
+        });
+    }
     for n in [1, 2] {
         on(vm, e, G, &["CreateGPUFenceImpl"], n, true, |e, _, _| {
             Ok(Some(Value::NativeInt(e.buffers()?.fences.create(None)?)))
@@ -133,5 +160,40 @@ fn synchronous_queue_preserves_marker_order() -> anyhow::Result<()> {
     assert!(f.passed(global)?);
     assert!(f.version(global + 1).is_err());
     assert!(f.pending.is_empty());
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires installed Emotion Creators 2017.4.24f1 managed modules"]
+fn ec2017_gpu_fence_original_wrappers_use_explicit_instance_handle() -> anyhow::Result<()> {
+    use crysirror_dotnet::clr::value::ManagedByRef;
+    let dir = std::path::PathBuf::from(std::env::var("UNITY_MODULES_2017")?);
+    let mut vm = Runtime::with_game_config(Default::default());
+    vm.load_assembly(&std::fs::read(dir.join("mscorlib.dll"))?)?;
+    let core = vm.load_assembly(&std::fs::read(dir.join("UnityEngine.CoreModule.dll"))?)?;
+    let e = crate::native::session::empty_engine("2017.4.24f1", [640, 480]);
+    crate::native::bind::install(&mut vm, &e);
+    let passed = vm.find_method(core, FENCE, "get_passed", 0)?;
+    let ty = vm.find_type(core, FENCE)?;
+    let check = |vm: &mut Runtime, v: Value| -> anyhow::Result<i32> {
+        let boxed = vm.box_value(v, &ty)?.as_object()?;
+        let _root = vm.root(boxed)?;
+        let r = vm.invoke(passed.clone(), &[Value::ByRef(ManagedByRef::Boxed(boxed))])?.unwrap();
+        Ok(r.as_i32()?)
+    };
+    let gfx_create = vm.find_method(core, G, "CreateGPUFence", 0)?;
+    let immediate = vm.invoke(gfx_create, &[])?.unwrap();
+    assert_eq!(check(&mut vm, immediate)?, 1);
+    let cb_type = vm.find_type(core, CB)?;
+    let cb = vm.new_object(&cb_type)?;
+    let _root = vm.root(cb)?;
+    let ctor = vm.find_method(core, CB, ".ctor", 0)?;
+    vm.invoke(ctor, &[Value::Object(cb)])?;
+    let cb_create = vm.find_method(core, CB, "CreateGPUFence", 0)?;
+    let deferred = vm.invoke(cb_create, &[Value::Object(cb)])?.unwrap();
+    assert_eq!(check(&mut vm, deferred.clone())?, 0);
+    let execute = vm.find_method(core, G, "ExecuteCommandBuffer", 1)?;
+    vm.invoke(execute, &[Value::Object(cb)])?;
+    assert_eq!(check(&mut vm, deferred)?, 1);
     Ok(())
 }

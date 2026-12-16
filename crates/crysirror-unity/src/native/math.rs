@@ -8,7 +8,7 @@ use crysirror_dotnet::clr::{
 };
 use glam::{Mat4, Quat, Vec2, Vec3, Vec4};
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 pub(crate) type R<T> = Result<T, Error>;
 
@@ -19,7 +19,15 @@ pub(crate) struct Layout {
 }
 
 #[derive(Default)]
-pub(crate) struct Layouts(Mutex<HashMap<String, Layout>>);
+pub(crate) struct Layouts(Mutex<HashMap<String, Arc<NumericLayout>>>);
+
+struct NumericLayout {
+    layout: Layout,
+    components: Vec<Component>,
+    packed: Option<FieldHandle>,
+}
+
+enum Component { Float, Double, Long, Int }
 
 pub(crate) fn host(message: impl Into<String>) -> Error {
     Error::Host(message.into())
@@ -27,24 +35,40 @@ pub(crate) fn host(message: impl Into<String>) -> Error {
 
 impl Layouts {
     pub fn get(&self, vm: &mut Runtime, name: &str) -> R<Layout> {
+        Ok(self.shared(vm, name)?.layout.clone())
+    }
+
+    fn shared(&self, vm: &mut Runtime, name: &str) -> R<Arc<NumericLayout>> {
         if let Some(l) = self.0.lock().map_err(|_| host("layout lock"))?.get(name) {
             return Ok(l.clone());
         }
         let ty = crate::player_resources::managed_type(vm, name, None)
             .map_err(|e| host(format!("{e:#}")))?;
         let mut fields = vm.instance_fields(&ty)?;
+        let mut packed = None;
         // Color32's explicit layout overlays `rgba` on r, g, b, a.
         if name == "UnityEngine.Color32" {
             let mut named = Vec::new();
             for f in &fields {
                 named.push((vm.assembly(f.assembly)?.field(f.token)?.name.clone(), f.clone()));
             }
+            packed = named.iter().find(|(n, _)| n == "rgba").map(|(_, f)| f.clone());
             fields = ["r", "g", "b", "a"]
                 .iter()
                 .filter_map(|n| named.iter().find(|(m, _)| m == n).map(|(_, f)| f.clone()))
                 .collect();
         }
-        let layout = Layout { ty, fields };
+        let mut components = Vec::with_capacity(fields.len());
+        for f in &fields {
+            use crysirror_dotnet::clr::metadata::TypeSig;
+            components.push(match &vm.assembly(f.assembly)?.field(f.token)?.ty {
+                TypeSig::R4 => Component::Float,
+                TypeSig::R8 => Component::Double,
+                TypeSig::I8 | TypeSig::U8 => Component::Long,
+                _ => Component::Int,
+            });
+        }
+        let layout = Arc::new(NumericLayout { layout: Layout { ty, fields }, components, packed });
         self.0
             .lock()
             .map_err(|_| host("layout lock"))?
@@ -54,12 +78,17 @@ impl Layouts {
 
     /// Components of a struct value (or a byref to one), as numbers.
     pub fn read(&self, vm: &mut Runtime, name: &str, value: &Value) -> R<Vec<f32>> {
-        let layout = self.get(vm, name)?;
+        let cached = self.shared(vm, name)?;
+        let layout = &cached.layout;
+        let owned;
         let value = match value {
-            Value::ByRef(r) => vm.read_byref(r)?,
-            other => other.clone(),
+            Value::ByRef(r) => {
+                owned = vm.read_byref(r)?;
+                &owned
+            }
+            other => other,
         };
-        let s = match &value {
+        let s = match value {
             Value::Struct(s) => s,
             Value::Null => return Err(host(format!("null {name}"))),
             other => return Err(host(format!("expected {name}, got {}", other.kind()))),
@@ -80,32 +109,30 @@ impl Layouts {
 
     /// A struct value from numeric components; integer fields round.
     pub fn make(&self, vm: &mut Runtime, name: &str, values: &[f32]) -> R<Value> {
-        let layout = self.get(vm, name)?;
+        let cached = self.shared(vm, name)?;
+        let layout = &cached.layout;
         let mut s = match vm.default_value(&layout.ty)? {
-            Value::Struct(s) => *s,
-            _ => StructValue::new(layout.ty.clone()),
+            Value::Struct(s) => s,
+            _ => Box::new(StructValue::new(layout.ty.clone())),
         };
-        if name == "UnityEngine.Color32" {
+        if let Some(f) = &cached.packed {
             let packed = values.iter().take(4).enumerate().fold(0u32, |acc, (i, v)| acc | (u32::from(v.round().clamp(0.0, 255.0) as u8) << (8 * i)));
-            let all = vm.instance_fields(&layout.ty)?;
-            for f in all {
-                if vm.assembly(f.assembly)?.field(f.token)?.name == "rgba" {
-                    s.fields.insert(f, Value::I32(packed as i32));
-                }
+            s.fields.insert(f.clone(), Value::I32(packed as i32));
+        }
+        for ((f, kind), v) in layout.fields.iter().zip(&cached.components).zip(values) {
+            let value = match kind {
+                Component::Float => Value::F32(*v),
+                Component::Double => Value::F64(f64::from(*v)),
+                Component::Long => Value::I64(*v as i64),
+                Component::Int => Value::I32(v.round() as i32),
+            };
+            if let Some(slot) = s.fields.get_mut(f) {
+                *slot = value;
+            } else {
+                s.fields.insert(f.clone(), value);
             }
         }
-        for (f, v) in layout.fields.iter().zip(values) {
-            let sig = vm.assembly(f.assembly)?.field(f.token)?.ty.clone();
-            use crysirror_dotnet::clr::metadata::TypeSig;
-            let value = match sig {
-                TypeSig::R4 => Value::F32(*v),
-                TypeSig::R8 => Value::F64(f64::from(*v)),
-                TypeSig::I8 | TypeSig::U8 => Value::I64(*v as i64),
-                _ => Value::I32(v.round() as i32),
-            };
-            s.fields.insert(f.clone(), value);
-        }
-        Ok(Value::Struct(Box::new(s)))
+        Ok(Value::Struct(s))
     }
 
     pub fn write(&self, vm: &mut Runtime, name: &str, out: &Value, values: &[f32]) -> R<()> {

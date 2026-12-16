@@ -77,7 +77,7 @@ pub(super) fn capture(
                 scale: Some(tr.scale.to_array()),
             };
             node.validate()
-                .with_context(|| format!("invalid transform on bone {t}"))?;
+                .with_context(|| format!("invalid transform on bone {t}: {node:?}"))?;
             pose.nodes.insert(name(t), node);
         }
     }
@@ -401,6 +401,7 @@ mod pose_tests {
         }
         a.morphs.insert(morph_name(0, 0), 0.5);
         let g = Geometry {
+            atlas: None,
             mesh: 1,
             revision: 1,
             batch: None,

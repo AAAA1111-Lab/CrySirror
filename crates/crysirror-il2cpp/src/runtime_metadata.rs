@@ -69,6 +69,107 @@ pub struct RuntimeMethod<'a> {
     pub method_arity: usize,
 }
 
+/// Original v29 LitMotion's canonical closed value argument is a boxed
+/// 28-byte/inline 12-byte MotionHandle, not a byref or a native object handle.
+/// This proves only type identity for metadata registration. Native calls
+/// and value/array layout handling still require separate verification.
+fn original_v29_motion_handle(types:&RegisteredTypes, owner:u32)->Result<bool>{
+    if types.metadata.version()!=29 {return Ok(false)}
+    let md=&types.metadata;
+    let (image,ns,name,fields)=md.layout_owner(owner)?;
+    if (image,ns,name)!=("LitMotion.dll","LitMotion","MotionHandle"){return Ok(false)}
+    let (_,base)=md.by_value_type_index("mscorlib","System","ValueType")?;
+    ensure!(md.type_generic_arity(owner)?==0 && md.parent_type(owner)?==base
+        && md.object_flags(owner)?.1&1!=0 && types.layout_sizes(owner)?==(28,0,0)
+        && fields.len()==3,"unexpected original v29 MotionHandle layout");
+    for (i,row) in fields.enumerate(){
+        let (field,index,_)=md.layout_field(row)?;
+        ensure!(field==["StorageId","Index","Version"][i] && types.field_offset(owner,i)?==(16+4*i) as i32
+            && types.primitive(index)?==crate::types::Primitive::I32,"unrecognized original MotionHandle integer fields");
+    }
+    Ok(true)
+}
+
+// Nominal identity only; the native static block's 16-byte representation
+// (array reference plus tailIndex) still needs a traced value-layout bridge.
+fn original_v29_runner_list_open(types: &RegisteredTypes, owner: u32) -> Result<bool> {
+    if types.metadata.version() != 29 { return Ok(false); }
+    let m = &types.metadata;
+    let (image, ns, name, fields) = m.layout_owner(owner)?;
+    if (image, ns, name) != ("LitMotion.dll", "LitMotion.Collections", "FastListCore`1") {
+        return Ok(false);
+    }
+    let (_, value) = m.by_value_type_index("mscorlib", "System", "ValueType")?;
+    ensure!(m.parent_type(owner)? == value && m.type_generic_arity(owner)? == 1
+        && m.object_flags(owner)?.1 & 3 == 1 && fields.len() == 4
+        && m.class_initializer_index(owner)?.is_none(), "unrecognized original FastListCore open value type");
+    for (i, row) in fields.enumerate() {
+        let (name, ty, token) = m.layout_field(row)?;
+        ensure!(name == ["InitialCapacity", "Empty", "array", "tailIndex"][i]
+            && token == 0x04000191 + i as u32,
+            "unrecognized original FastListCore declarations");
+        let (_, raw) = crate::types::type_row(&types.pe, types.table, ty)?;
+        let expected = [0x8008_8051, 0x8015_0036, 0x001d_0001, 0x8008_0001][i];
+        ensure!(raw == expected, "changed original FastListCore field registration");
+    }
+    Ok(true)
+}
+
+/// Admit the registered by-value Unity WorkRequest as a nominal type only.
+/// Actual mixed-reference List storage is separate from the scalar lowerer.
+fn original_v29_work_request(types:&RegisteredTypes, def:u32) -> Result<bool> {
+    if types.metadata.version()!=29 || types.arch!=Architecture::Amd64 {
+        return Ok(false);
+    }
+    let m=&types.metadata;
+    let core="UnityEngine.CoreModule.dll";
+    let (im,_,name,_)=m.layout_owner(def)?;
+    if im!=core || name!="WorkRequest" {return Ok(false);}
+    let Ok((_,parent))=m.by_value_type_index(core,"UnityEngine","UnitySynchronizationContext") else {return Ok(false)};
+    let Ok((owner,index))=m.named_nested_type_v29(core,parent,"WorkRequest") else {return Ok(false)};
+    if owner!=def {return Ok(false);}
+    ensure!(crate::types::type_row(&types.pe,types.table,index)?==(u64::from(owner),0x8011_0000)
+        && m.class_initializer_index(owner)?.is_none(),"unverified v29 WorkRequest definition");
+    let fields=types.class_layout(owner)?;
+    ensure!(fields.instance_size==40 && fields.fields.len()==3,"unverified v29 WorkRequest layout");
+    for (i,(name,tag,ty)) in [("m_DelagateCallback",0x12,"SendOrPostCallback"),
+        ("m_DelagateState",0x1c,"Object"),("m_WaitHandle",0x12,"ManualResetEvent")].into_iter().enumerate() {
+        let field=&fields.fields[i];
+        let ty=m.named_type("mscorlib",if tag==0x1c {"System"}else{"System.Threading"},ty)?;
+        ensure!(field.name==name && field.type_tag==tag && field.type_modifiers==0 && field.width==Some(8)
+            && field.storage==(crate::class_layout::FieldStorage::Instance{offset:16+8*i as u32})
+            && types.class_identity(field.type_index)?==(UsageIdentity::Class{type_def:ty}),
+            "unverified v29 WorkRequest field at {i}");
+    }
+    Ok(true)
+}
+
+/// The actual Unity 2021 Win64 corlib stores a SpinLock as one unboxed Int32.
+/// This grants only the reference-free inline representation, not lock/owner
+/// operations. IL2CPP must still execute the original constructor write.
+fn original_v29_inline_spin_lock(types:&RegisteredTypes, def:u32) -> Result<bool> {
+    if types.metadata.version()!=29 || types.arch!=Architecture::Amd64 {
+        return Ok(false);
+    }
+    let m=&types.metadata;
+    let (image, ns, name, _) = m.layout_owner(def)?;
+    if (image, ns, name) != ("mscorlib.dll", "System.Threading", "SpinLock") {
+        return Ok(false);
+    }
+    use crate::class_layout::FieldStorage;
+    let (_, base)=m.by_value_type_index("mscorlib", "System", "ValueType")?;
+    let layout=types.class_layout(def)?;
+    let mut fields=layout.fields.iter().filter(|f| matches!(f.storage,FieldStorage::Instance{..}));
+    let owner=fields.next().context("v29 SpinLock missing owner field")?;
+    ensure!(m.parent_type(def)?==base && m.type_generic_arity(def)?==0
+        && m.object_flags(def)?.1&1!=0 && layout.instance_size==20
+        && owner.storage==FieldStorage::Instance{offset:16}
+        && owner.name=="m_owner"
+        && owner.type_tag==8 && owner.type_modifiers==0 && owner.width==Some(4)
+        && fields.next().is_none(), "not the v29 single-lane SpinLock layout");
+    Ok(true)
+}
+
 impl<'m> RegisteredTypes<'m, '_> {
     pub fn class_identity(&self, index: u32) -> Result<UsageIdentity> {
         ensure!(
@@ -81,7 +182,22 @@ impl<'m> RegisteredTypes<'m, '_> {
             .context("IL2CPP class type index")?;
         let row = data(&self.pe, self.arch, va, 16)?;
         let bits = u32::from_le_bytes(row[8..12].try_into()?);
-        match bits >> 16 {
+        let tag = bits >> 16;
+        let intrinsic_tag = match (self.metadata.version(), tag) {
+            // v29 TypeInfo references System.IntPtr in the generated Burst
+            // fallback. The native pointer is a value-type descriptor, not
+            // a byref. The canonical descriptor comparison below still has
+            // to match the original bit pattern and owning TypeDef.
+            (29, 0x8018) => 0x18,
+            // RuntimeType initializes s_typedRef from typeof(TypedReference),
+            // not an allocated, boxed, or dereferenced TypedReference value.
+            (29, 0x8016) => 0x16,
+            // EqualityComparer<T>.CreateComparer compares typeof(Byte).
+            // As with IntPtr, require the canonical by-value descriptor below.
+            (29, 0x8005) => 0x05,
+            (_, tag) => tag,
+        };
+        match intrinsic_tag {
             tag @ (0x01..=0x0e | 0x16 | 0x18 | 0x19 | 0x1c) => {
                 let name = match tag {
                     1=>"Void",2=>"Boolean",3=>"Char",4=>"SByte",5=>"Byte",6=>"Int16",7=>"UInt16",8=>"Int32",9=>"UInt32",10=>"Int64",11=>"UInt64",12=>"Single",13=>"Double",14=>"String",0x16=>"TypedReference",0x18=>"IntPtr",0x19=>"UIntPtr",0x1c=>"Object",_=>unreachable!(),
@@ -95,13 +211,15 @@ impl<'m> RegisteredTypes<'m, '_> {
             0x1d => Ok(UsageIdentity::VectorClass {
                 element: ClosedTypes::new(self).argument(self.arch.word(row))?,
             }),
-            0x15 => {
-                let (type_def, arguments) =
-                    ClosedTypes::new(self).generic_class(self.arch.word(row))?;
-                Ok(UsageIdentity::GenericClass {
-                    type_def,
-                    arguments,
-                })
+            0x15 | 0x8015 => {
+                let (type_def, arguments) = ClosedTypes::new(self).generic_class(self.arch.word(row))?;
+                if tag == 0x8015 {
+                    ensure!(original_v29_runner_list_open(self, type_def)?, "unsupported inflated inline class");
+                    let runner = self.metadata.named_type("LitMotion", "LitMotion", "IUpdateRunner")?;
+                    ensure!(arguments == [self.metadata.definition_byval(runner)?],
+                        "unsupported FastListCore runner instantiation");
+                }
+                Ok(UsageIdentity::GenericClass { type_def, arguments })
             }
             _ => Ok(UsageIdentity::Class {
                 type_def: self.class_definition(index)?,
@@ -132,11 +250,22 @@ impl<'m> RegisteredTypes<'m, '_> {
             let w = self.arch.width();
             let row = data(&self.pe, self.arch, va, 2 * w)?;
             let tag = u32::from_le_bytes(row[w..w + 4].try_into()?) >> 16;
+            let def = u32::try_from(self.arch.word(row))?;
+            // Type._impl in the verified v29 corlib is an inlined
+            // RuntimeTypeHandle, not a byref. Accept this exact declaration
+            // only; callers that need storage still check its full layout.
+            let inline_type = self.metadata.version()==29 && tag==0x8011
+                && (self.metadata.named_type("mscorlib","System","RuntimeTypeHandle")?==def
+                    || original_v29_motion_handle(self,def)?
+                    || original_v29_runner_list_open(self,def)?
+                    || self.win64_v29_scalar_enum_argument(index)?.is_some()
+                    || original_v29_work_request(self,def)?
+                    || original_v29_inline_spin_lock(self,def)?);
             ensure!(
-                matches!(tag, 0x11 | 0x12),
+                matches!(tag, 0x11 | 0x12) || inline_type,
                 "unsupported IL2CPP class descriptor {tag:#x} at type index {index}"
             );
-            Ok((u32::try_from(self.arch.word(row))?, tag))
+            Ok((def, tag))
         };
         let (def, tag) = get(index)?;
         let byval = self.metadata.definition_byval(def)?;
@@ -257,17 +386,14 @@ impl RuntimeMetadata {
             matches!(types.metadata.version(), 27 | 29) && types.arch == Architecture::Amd64,
             "unsupported runtime metadata initialization ABI"
         );
-        ensure!(
-            slot_rva.is_multiple_of(8)
-                && types.pe.sections().iter().any(|s| is_data(s)
-                    && s.characteristics & 0x8000_0000 != 0
-                    && within_section(s, slot_rva, 8)),
-            "metadata slot {slot_rva:#x} outside aligned writable PE data"
-        );
+        if !Self::is_tagged_slot(types, slot_rva) {
+            return v29_preinitialized_string(types, slot_rva)?
+                .with_context(|| format!("metadata slot {slot_rva:#x} outside aligned writable PE data"));
+        }
         let word = u64::from_le_bytes(types.pe.rva_slice(slot_rva, 8)?.try_into()?);
         let (kind, index) = encoded_reference(word)?;
         ensure!(
-            types.metadata.version() != 29 || matches!(kind, 1 | 2 | 3 | 6),
+            types.metadata.version() != 29 || matches!(kind, 1 | 2 | 3 | 5 | 6),
             "unsupported v29 runtime metadata usage {kind} at index {index}"
         );
         let identity = match kind {
@@ -303,6 +429,12 @@ impl RuntimeMetadata {
             _ => bail!("unsupported IL2CPP runtime metadata usage {kind} at index {index}"),
         };
         Ok(identity)
+    }
+
+    pub(crate) fn is_tagged_slot(types: &RegisteredTypes, rva: u32) -> bool {
+        rva.is_multiple_of(8) && types.pe.sections().iter().any(|section|
+            is_data(section) && section.characteristics & 0x8000_0000 != 0
+                && within_section(section, rva, 8))
     }
 
     pub(crate) fn publish(
@@ -462,6 +594,75 @@ impl RuntimeMetadata {
     }
 }
 
+/// Runtime::Init fills a BSS cell for the canonical String class before
+/// any managed startup. This is not an encoded RuntimeMetadata usage. Admit
+/// just the cell exported by mono_get_string_class, under an independently
+/// verified writer selecting System.String from the same exported corlib.
+fn v29_preinitialized_string(types: &RegisteredTypes, rva: u32) -> Result<Option<UsageIdentity>> {
+    use crate::burst_delegate::{Reader, executable, helper_target};
+    if types.metadata.version() != 29 || !rva.is_multiple_of(8) {
+        return Ok(None);
+    }
+    let pe = &types.pe;
+    let global = |symbol| -> Result<u32> {
+        let entry = pe.export_rva(symbol)?;
+        let body = executable(pe, entry, 8)?;
+        let mut reader = Reader { base: entry, bytes: body, pc: 0 };
+        let global = reader.rel(&[0x48,0x8b,0x05], &[])?;
+        reader.take(&[0xc3])?; // RET starts after the load's RIP base.
+        ensure!(pe.sections().iter().any(|section| is_data(section)
+            && section.characteristics & 0x8000_0000 != 0
+            && global.checked_sub(section.rva).is_some_and(|offset|
+                offset >= section.file_size
+                    && offset.checked_add(8).is_some_and(|end| end <= section.virtual_size))),
+            "v29 built-in class global is not in writable BSS");
+        Ok(global)
+    };
+    if global("mono_get_string_class").ok() != Some(rva) {
+        return Ok(None);
+    }
+    let corlib = global("il2cpp_get_corlib")?;
+    let class_from_name = helper_target(pe, pe.export_rva("il2cpp_class_from_name")?, &[0xe9])?;
+    let text = pe.sections().iter().find(|section|
+        section.name == *b".text\0\0\0" && section.characteristics & 0x2000_0000 != 0)
+        .context("v29 core defaults have no executable text section")?;
+    let width = crate::code::mapped_bytes(text);
+    ensure!(width <= 32 << 20, "v29 startup text exceeds profile budget");
+    let code = executable(pe, text.rva, width)?;
+    let immutable_name = |rva, expected: &[u8]| {
+        pe.sections().iter().any(|section| is_data(section)
+            && section.characteristics & 0x8000_0000 == 0
+            && within_section(section, rva, expected.len()))
+            && pe.rva_slice(rva, expected.len()).ok() == Some(expected)
+    };
+    let mut matched = false;
+    for (offset, bytes) in code.windows(33).enumerate().filter(|(_,bytes)| {
+        bytes.starts_with(&[0x4c,0x8d,0x05]) && bytes[7..10] == [0x48,0x8d,0x15]
+            && bytes[14..17] == [0x48,0x8b,0x0d] && bytes[21] == 0xe8
+            && bytes[26..29] == [0x48,0x89,0x05]
+    }) {
+        let base = text.rva.checked_add(u32::try_from(offset)?).context("v29 core default writer RVA")?;
+        let mut read = Reader { base, bytes, pc: 0 };
+        let name = read.rel(&[0x4c,0x8d,5], &[])?;
+        let namespace = read.rel(&[0x48,0x8d,0x15], &[])?;
+        let image = read.rel(&[0x48,0x8b,0x0d], &[])?;
+        let resolve = read.call()?;
+        let dest = read.rel(&[0x48,0x89,5], &[])?;
+        if dest != rva { continue; }
+        ensure!(
+            !matched && resolve == class_from_name && image == corlib
+                && immutable_name(name,b"String\0") && immutable_name(namespace,b"System\0"),
+            "v29 String default has conflicting original writer"
+        );
+        matched = true;
+    }
+    ensure!(matched, "v29 String default has no original writer");
+    let (type_def, ty) = types.metadata.by_value_type_index("mscorlib", "System", "String")?;
+    let id = types.class_identity(ty)?;
+    ensure!(id == UsageIdentity::Class { type_def }, "v29 String definition/registration mismatch");
+    Ok(Some(id))
+}
+
 /// Unity 2021.3 AMD64 emits a direct metadata resolver instead of two thunks.
 /// Check the atomic fast path, packed usage decoder, Class / Type switch
 /// destinations and conditional publication before admitting this ABI.
@@ -534,6 +735,28 @@ pub(crate) fn is_initialize_thunk(pe: &crysirror_resource::pe::PeData, va: u64) 
 pub(crate) fn literal_resolver(types: &RegisteredTypes, va: u64) -> Result<()> {
     use crate::burst_delegate::{executable, helper_target};
     let pe = &types.pe;
+    if types.metadata.version() == 29 {
+        ensure!(is_v29_initialize(types, va), "unknown v29 metadata resolver");
+        let entry = u32::try_from(va.checked_sub(pe.image_base()).context("foreign resolver")?)?;
+        let jump = executable(pe, entry + 0x53, 4)?;
+        let table = u32::from_le_bytes(jump.try_into()?);
+        let case = u32::from_le_bytes(pe.rva_slice(
+            table.checked_add(16).context("invalid metadata jump table")?, 4,
+        )?.try_into()?);
+        ensure!(
+            case == entry + 0x92
+                && executable(pe, case + 7, 15)? == [
+                    0x48, 0x8d, 0x14, 0xdd, 0, 0, 0, 0, 0x49, 0x83, 0x3c, 0xd8, 0, 0x74, 0x06,
+                ]
+                && executable(pe, case + 0x23, 7)? == [0x48, 0x63, 0x88, 0xd0, 0, 0, 0]
+                && executable(pe, case + 0x34, 8)? == [0x4c, 0x63, 0x84, 0x01, 0xe8, 0x01, 0, 0]
+                && helper_target(pe, case + 0x4d, &[0xe8])?
+                    == helper_target(pe, pe.export_rva("il2cpp_string_new_len")?, &[0xe9])?
+                && executable(pe, case + 0x5e, 6)? == [0xf0, 0x4c, 0x0f, 0xb1, 0x0c, 0xd9],
+            "unknown v29 literal cache ABI"
+        );
+        return Ok(());
+    }
     let entry = u32::try_from(
         va.checked_sub(pe.image_base())
             .context("foreign metadata initializer")?,
@@ -875,7 +1098,26 @@ impl<'r, 'm, 'p> ClosedTypes<'r, 'm, 'p> {
         let types = self.types;
         let index = types.registered_index(3, va)?;
         let row = data(&types.pe, types.arch, va, 16)?;
-        let bits = u32::from_le_bytes(row[8..12].try_into()?);
+        let raw = u32::from_le_bytes(row[8..12].try_into()?);
+        let tag = (raw >> 16) & 0xff;
+        // The 2021.3 canonical System.Char descriptor used by String's
+        // closed generic interfaces sets its value-type bit (0x8003).
+        // Only consider this storage bit on canonical v29 primitives;
+        // the owner/pointer check below still rejects alternate aliases.
+        let inline_verified = if raw == 0x8011_0000 {
+            let def = u32::try_from(types.arch.word(row))?;
+            original_v29_motion_handle(types, def)?
+                || types.win64_v29_scalar_enum_argument(index)?.is_some()
+                || original_v29_work_request(types, def)?
+                || crate::playerloop_v29::verify_public_value_layout(types, def)?
+        } else {
+            false
+        };
+        let bits = if types.metadata.version() == 29 && (matches!(tag, 0x02..=0x0d) || inline_verified) {
+            raw & !0x8000_0000
+        } else {
+            raw
+        };
         ensure!(
             bits & 0xff00_ffff == 0,
             "modified IL2CPP generic argument at index {index}"
@@ -1255,4 +1497,123 @@ mod tests {
         }
         Ok(())
     }
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "requires installed SAMABAKE_ROOT"]
+fn installed_v29_burst_direct_call_registered_identities() -> Result<()> {
+    let root = std::path::PathBuf::from(std::env::var_os("SAMABAKE_ROOT").context("SAMABAKE_ROOT")?);
+    let image = std::fs::read(root.join("GameAssembly.dll"))?;
+    let mut bytes = std::fs::read(root.join("SamabakeScramble_Data/il2cpp_data/Metadata/global-metadata.dat"))?;
+    let directory = crate::metadata::player_directory::read(&mut bytes, &image)?.context("missing v29 player directory")?;
+    let md = directory.metadata(&bytes)?;
+    let t = RegisteredTypes::parse(&md, &image)?;
+    let method_handle = |i| -> Result<RuntimeMethod<'_>> { t.method_definition(i) };
+    let string = md.by_value_type_index("mscorlib.dll", "System", "String")?.0;
+    let default_slot = 0x436a880;
+    assert!(!RuntimeMetadata::is_tagged_slot(&t, default_slot));
+    assert_eq!(
+        RuntimeMetadata::describe(&t, default_slot)?,
+        UsageIdentity::Class { type_def: string }
+    );
+    let metadata = RuntimeMetadata::default();
+    let string_handle = metadata.resolve(&t, default_slot)?;
+    assert_eq!(metadata.resolve(&t, default_slot)?.handle, string_handle.handle);
+    for unsupported in [0x436a794, 0x436aaf0, 0x436a888] {
+        assert!(RuntimeMetadata::describe(&t, unsupported).is_err());
+    }
+    let mut changed = image.clone();
+    let string_name = 0x3d6aeec; // original Runtime::Init "String" operand
+    let name_section = t.pe.sections().iter().find(|s| within_section(s, string_name, 7))
+        .context("v29 original String name")?;
+    let start = (name_section.file_offset + string_name - name_section.rva) as usize;
+    changed[start] = b'X';
+    let tampered = RegisteredTypes::parse(&md, &changed)?;
+    assert!(RuntimeMetadata::describe(&tampered, default_slot).is_err());
+    let (intptr, intptr_byval) = md.by_value_type_index("mscorlib.dll", "System", "IntPtr")?;
+    assert_eq!(intptr_byval, 29060);
+    assert_eq!(
+        RuntimeMetadata::describe(&t, 0x417d270)?,
+        UsageIdentity::Class { type_def: intptr }
+    );
+    let mut direct_owner = None;
+    for slot in [0x41a8cb0, 0x417d258, 0x41a8e00, 0x41a6610, 0x417d270, 0x41b29b8, 0x41a65f8, 0x41a6590, 0x4155238, 0x419e900, 0x41a65b0, 0x41a6580, 0x41595c0, 0x4199770, 0x41a6578, 0x41a6588, 0x41a8e30, 0x41a82a8, 0x41a82c0, 0x41a82c8, 0x4199620, 0x41a65e0] {
+        let id = match RuntimeMetadata::describe(&t, slot) {
+            Ok(id) => id,
+            Err(error) => {
+                eprintln!("slot {slot:#010x}: {error:#}");
+                continue;
+            }
+        };
+        eprintln!("slot {slot:#010x}: {id:?}");
+        match id {
+            UsageIdentity::Class { type_def } | UsageIdentity::GenericClass { type_def, .. } => {
+                let (img, ns, name, _) = md.layout_owner(type_def)?;
+                eprintln!("  {img}!{ns}::{name}");
+                if slot == 0x41a8e00 { direct_owner = Some(type_def); }
+            }
+            UsageIdentity::Method { method_def, .. } => {
+                let method = method_handle(method_def)?;
+                eprintln!("  {}!{}::{}::{}, token {:#010x}, flags {:#06x}, arity {}/{}", method.image, method.namespace, method.class, method.name, method.token, method.flags, method.class_arity, method.method_arity);
+            }
+            _ => {},
+        }
+    }
+    let direct_owner = direct_owner.context("generated owner missing")?;
+    let direct_layout = t.class_layout(direct_owner)?;
+    assert_eq!(direct_layout.name, "Try_00000A45$BurstDirectCall");
+    assert_eq!(direct_layout.static_size, 16);
+    for offset in [0, 8] {
+        let field = direct_layout.static_field_at(offset)?;
+        assert_eq!((field.type_tag, field.width), (0x18, Some(8)));
+        assert!(t.integral_qword(field)?);
+        let mut wrong = field.clone();
+        wrong.type_modifiers = 0x40;
+        assert!(!t.integral_qword(&wrong)?);
+        let mut wrong = field.clone();
+        wrong.type_index = 22648; // canonical System.Boolean instead of System.IntPtr
+        assert!(!t.integral_qword(&wrong)?);
+    }
+    for owner in [direct_owner, md.named_type("Unity.Burst.dll", "Unity.Burst", "BurstCompiler")?, md.named_type("Unity.Burst.dll", "Unity.Burst", "BurstCompilerOptions")?] {
+        let (img, ns, class, fields) = md.layout_owner(owner)?;
+        eprintln!("  {img}!{ns}::{class}");
+        ensure!(fields.len() == md.owner_fields(owner)?.count(), "owner field range mismatch");
+        for (n, (ty, token)) in md.owner_fields(owner)?.enumerate() {
+            let ptr = t.table.get(ty as usize).context("field type registration")?;
+            let field = data(&t.pe, t.arch, ptr, 16)?;
+            eprintln!("  field {token:#010x} type {ty} (bits {:#010x}) at {}", u32::from_le_bytes(field[8..12].try_into()?), t.field_offset(owner, n)?);
+        }
+        let module = crate::code::module_table(&t.pe, t.arch, img)?;
+        for i in md.owner_methods(owner)? {
+            let m = method_handle(u32::try_from(i)?)?;
+            let rva = crate::code::method_body(&t.pe, module, img, m.token).map(|(rva, _)| rva);
+            eprintln!("  {:#010x} {rva:x?} {} [{:?}] -> {} {:#06x}",m.token,m.name,m.parameters,m.return_type,m.flags);
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "requires original SAMABAKE_ROOT"]
+fn installed_v29_dispatcher_slots_preserve_runner_value_and_enum_type_identities() -> Result<()> {
+    let root = std::path::PathBuf::from(std::env::var_os("SAMABAKE_ROOT").context("SAMABAKE_ROOT")?);
+    let original = std::fs::read(root.join("GameAssembly.dll"))?;
+    let mut data = std::fs::read(root.join("SamabakeScramble_Data/il2cpp_data/Metadata/global-metadata.dat"))?;
+    let directory = crate::metadata::player_directory::read(&mut data, &original)?.context("original v29 directory")?;
+    let meta = directory.metadata(&data)?;
+    let types = RegisteredTypes::parse(&meta, &original)?;
+    let list = meta.named_type("LitMotion", "LitMotion.Collections", "FastListCore`1")?;
+    let runner = meta.named_type("LitMotion", "LitMotion", "IUpdateRunner")?;
+    let timing = meta.definition_byval(meta.named_type("LitMotion", "LitMotion", "PlayerLoopTiming")?)?;
+    let expected = UsageIdentity::GenericClass { type_def:list, arguments:vec![meta.definition_byval(runner)?] };
+    assert_eq!(RuntimeMetadata::describe(&types, 0x413fee0)?, expected);
+    let owner = meta.named_type("LitMotion", "LitMotion", "MotionDispatcher")?;
+    let layout = types.class_layout(owner)?;
+    for i in 0..=8 { assert_eq!(types.class_identity(layout.static_field_at(16 * i)?.type_index)?, expected); }
+    assert_eq!(RuntimeMetadata::describe(&types, 0x413fcd8)?, UsageIdentity::Type { type_index:timing });
+    assert_eq!(RuntimeMetadata::describe(&types, 0x413fcc0)?, UsageIdentity::VectorClass { element:timing });
+    assert!(types.class_identity(7372).is_err(), "open FastListCore<T> cannot alias the concrete runner list");
+    Ok(())
 }
