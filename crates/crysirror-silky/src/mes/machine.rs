@@ -377,7 +377,7 @@ impl Machine {
             "invalid saved MES variables"
         );
         ensure!(self.label.is_some(), "missing saved scenario label");
-        Self::validate_position(
+        let id = Self::validate_position(
             scenario,
             library,
             self.pc,
@@ -385,7 +385,9 @@ impl Machine {
             Suspension::Wait(self.pending, &self.vars),
             &self.stack,
             &self.frames,
-        )
+        )?;
+        self.validate_choices(scenario, library, id)?;
+        Ok(id)
     }
 
     fn validate_position(
@@ -397,7 +399,10 @@ impl Machine {
         stack: &[Value],
         frames: &[Frame],
     ) -> Result<i32> {
-        ensure!(frames.len() <= MAX_DEPTH && stack.len() <= MAX_STACK, "invalid saved MES execution context");
+        ensure!(
+            frames.len() <= MAX_DEPTH && stack.len() <= MAX_STACK,
+            "invalid saved MES execution context"
+        );
         let valid_value = |v: &Value| !matches!(v, Value::Bytes(s) if s.len() >= MAX_STRING);
         ensure!(stack.iter().all(valid_value), "invalid saved MES operand");
         let mut module = scenario;
@@ -430,12 +435,19 @@ impl Machine {
             bounds = function.start..function.end;
         }
         let (ins, next) = module.fetch(pc)?;
-        let ((id, resume), vars) = match suspension {
+        let args = &stack[base..];
+        let ((id, resume), args, vars) = match suspension {
             Suspension::Wait(pending, vars) => (
                 pending.context("saved MES machine has no pending host call")?,
+                args,
                 Some(vars),
             ),
-            Suspension::Caller(next) => ((21, next), None),
+            Suspension::Caller(next) => {
+                // 21/1 consumes only the last two operands. Preserve the parent's
+                // other operands across consecutive calls, even inside LIB.
+                let start = args.len().checked_sub(2).context("short scenario call")?;
+                ((21, next), &args[start..], None)
+            }
         };
         ensure!(
             bounds.contains(&pc) && bounds.contains(&next) && ins.op == 0x18 && resume == next,
@@ -445,15 +457,6 @@ impl Machine {
         // was checked in the frame walk above.
         let origin = frames.first().map_or(pc, |f| f.return_to - 1);
         Self::check_label(scenario, label, origin)?;
-        let args = &stack[base..];
-        let args = if vars.is_none() {
-            // 21/1 consumes only the last two operands. Preserve the parent's
-            // other operands across consecutive calls, even inside LIB.
-            let start = args.len().checked_sub(2).context("short scenario call")?;
-            &args[start..]
-        } else {
-            args
-        };
         Self::check_call(module, bounds.start, pc, id, args, vars)?;
         Ok(id)
     }

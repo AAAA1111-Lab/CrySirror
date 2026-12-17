@@ -1,11 +1,11 @@
 //! Executed 0x1b declarations register an option body and branch past it.
 //! Conditional options keep their authored slot even when earlier slots are absent.
-use super::{Machine, Module, Value};
+use super::{Library, Machine, Module, Value};
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct ChoiceSet {
     marker: usize,
     slots: BTreeMap<i32, usize>,
@@ -28,7 +28,13 @@ impl ChoiceSet {
         for (&id, &start) in &self.slots {
             let (declaration, mut pc) = module.fetch(start)?;
             ensure!(
-                (1..=64).contains(&id) && start > self.marker && declaration.op == 0x1b,
+                (1..=64).contains(&id)
+                    && start > self.marker
+                    && declaration.op == 0x1b
+                    && module
+                        .fetch(start.checked_sub(5).context("missing slot")?)?
+                        .0
+                        .int(id - 1),
                 "invalid choice declaration"
             );
             let end = usize::try_from(declaration.integer)?;
@@ -95,10 +101,74 @@ impl Machine {
         Ok(options)
     }
 
-    pub(crate) fn validate_choices(&self, scenario: &Module) -> Result<()> {
-        if let Some(set) = &self.choice_set {
-            set.options(scenario)?;
+    pub(super) fn validate_choices(
+        &self,
+        scenario: &Module,
+        library: &Library,
+        service: i32,
+    ) -> Result<()> {
+        use Value::Int;
+        let function = match (service, self.arguments()) {
+            (1, [Int(2)]) => 8,
+            (29, [Int(45)]) => 9,
+            _ => {
+                // A completed choice can survive in a parent or across a loop.
+                // Its original variables need no longer match the live bank.
+                if let Some(set) = &self.choice_set {
+                    set.options(scenario)?;
+                }
+                return Ok(());
+            }
+        };
+        let frame = self.frames.first().context("choice outside LIB")?;
+        let set = self
+            .choice_set
+            .as_ref()
+            .context("missing choice registration")?;
+        // validate_position has checked the outer return address and function.
+        let origin = frame.return_to - 1;
+        let end = scenario
+            .starts
+            .partition_point(|&pc| (pc as usize) < origin);
+        let marker = scenario.starts[..end]
+            .iter()
+            .rfind(|&&pc| scenario.code()[pc as usize] == 0x1a);
+        ensure!(
+            frame.id == function && marker.map(|&pc| pc as usize) == Some(set.marker),
+            "saved choice belongs to another block"
+        );
+
+        // Re-evaluate just the declarations. These blocks only read byte flags.
+        // Use the VM's branch and comparison rules on scratch state, with no
+        // stores, library execution or host dispatch. The longest reviewed
+        // registration prefix takes 51 instructions including the terminator.
+        let mut probe = Machine::new(set.marker);
+        probe.vars.bytes.clone_from(&self.vars.bytes);
+        for _ in 0..128 {
+            ensure!(probe.pc <= origin, "choice registration crosses wait");
+            let (ins, next) = scenario.fetch(probe.pc)?;
+            match ins.op {
+                0x02 | 0x14 | 0x15 | 0x19..=0x1b | 0x32 | 0x3a | 0x3f | 0x42 => {
+                    ensure!(
+                        probe.execute(ins, next, library)?.is_none(),
+                        "unexpected choice event"
+                    );
+                }
+                0x18 if probe.stack == [Int(-1), Int(0), Int(1)] => {
+                    probe.prepare_choices()?;
+                    probe.stack.clear();
+                    probe.pc = next;
+                }
+                0x17 | 0x18 => {
+                    ensure!(
+                        probe.choice_set.as_ref() == Some(set) && !set.slots.is_empty(),
+                        "saved options do not match the enabled declarations"
+                    );
+                    return Ok(());
+                }
+                _ => bail!("unsupported choice registration"),
+            }
         }
-        Ok(())
+        bail!("choice registration budget exhausted")
     }
 }

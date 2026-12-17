@@ -174,7 +174,16 @@ mod tests {
                 [quick::Entry::Opening(7), quick::Entry::Opening(1)]
             );
             let latest = quick::catalogue(store)?;
-            let restored = quick::restore(store, 0, latest[0].clone())?;
+            // Detached restore checks the mounted scene before returning a room.
+            let load = || quick::restore(store, 0, latest[0].clone());
+            assert!(load().is_err());
+            let layer = dir.join("silky/layer");
+            std::fs::create_dir_all(&layer)?;
+            let background = layer.join("ROOM.AKB");
+            std::fs::write(&background, b"AKB \x40\0\x40\0")?;
+            assert!(load().is_err());
+            std::fs::write(&background, b"AKB \0\x05\xd0\x02")?;
+            let restored = load()?;
             restored.validate(&script, &library)?;
             assert_eq!(restored.checkpoint()?, data);
             quick::save(store, quick::opening(3)?)?;

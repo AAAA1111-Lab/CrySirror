@@ -123,6 +123,16 @@ fn detached_restore_rejects_absent_scene_assets_before_installation() -> Result<
     copy.scene.music = Some(3);
     assert!(copy.restore_assets(&Assets).is_err());
     let mut copy = Room::decode_checkpoint(&bytes)?;
+    copy.retained_lip_banks = Some(["silky/data/LOST.PSB".into(), "silky/data/OTHER.PSB".into()]);
+    assert!(copy.restore_assets(&Assets).is_err());
+    let mut copy = Room::decode_checkpoint(&bytes)?;
+    copy.revealed_strips.push(("silky/layer/LOST.AKB".into(), [0, 0, 32, 32]));
+    assert!(copy.restore_assets(&Assets).is_err());
+    let mut copy = Room::decode_checkpoint(&bytes)?;
+    // A canvas header alone is insufficient for a cut-in. Its crop must be present.
+    copy.cut_in_surface = Some(copy.scene.background.clone());
+    assert!(copy.restore_assets(&Assets).is_err());
+    let mut copy = Room::decode_checkpoint(&bytes)?;
     copy.page = Some(crate::story::Page {
         scene: copy.scene.clone(),
         voice: Some("silky/voice/LOST.OGG".into()),

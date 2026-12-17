@@ -73,6 +73,14 @@ expression and a matching value in the saved bank. A suspended 21/1 checks
 the target and selector at the top of its own frame, preserving earlier
 operands for the return.
 
+At a pending choice the outer call is LIB 8 or 9. Its nearest preceding
+`0x1a` owns the declarations. The validator evaluates just the bounded
+registration prefix in scratch state, using the saved byte flags and the
+VM's own predicate and jump rules. It compares the enabled slot IDs and
+body addresses before accepting the saved captions. A past registration
+may survive a loop or a child call, so only an active choice can use the
+current flag bank for this check.
+
 The storage worker reopens the required scene members on the scoped
 mounts, checks the background headers and canvas size, and rebinds the
 active script and VO track when applicable. The host validates the

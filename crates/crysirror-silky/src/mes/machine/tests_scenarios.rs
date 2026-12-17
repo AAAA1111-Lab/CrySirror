@@ -166,3 +166,131 @@ fn scenario_called_from_library_restores_its_local_arguments() -> Result<()> {
     assert_eq!(vm.arguments(), &[Value::Int(345), Value::Int(77)]);
     Ok(())
 }
+
+#[test]
+fn suspended_parent_uses_the_executed_label_across_a_jump() -> Result<()> {
+    let lib = Library::load(Module::parse("LIB", vec![0; 9])?)?;
+    let child = scenario("LEAF", |_| {});
+    // Label 0 jumps past label 1. Label 1 itself cannot reach the call.
+    let mut bytes = vec![2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 10, 0, 0, 0];
+    bytes.extend([0x19, 0, 0, 0, 0, 0x15, 0, 0, 0, 16, 0x19, 0, 0, 0, 1, 0]);
+    call(&mut bytes, "LEAF");
+    bytes.push(0);
+    let root = Module::parse("ROOT", bytes)?;
+    let mut vm = Machine::new(0);
+    assert_eq!(vm.run(&root, &lib, &mut 32)?, Event::System(21));
+    vm.call_scenario(&root, None, &child, &lib)?;
+    let saved = serde_json::to_value(&vm)?;
+    let cold: Machine = serde_json::from_value(saved.clone())?;
+    cold.validate_callers(&root, &lib, "LEAF")?;
+    for label in [Some(1), None] {
+        let mut bad = saved.clone();
+        bad["callers"][0]["label"] = serde_json::json!(label);
+        let vm: Machine = serde_json::from_value(bad)?;
+        assert!(vm.validate_callers(&root, &lib, "LEAF").is_err());
+    }
+    // Forging both the child name and the saved argument cannot override code.
+    let mut bad = saved;
+    bad["callers"][0]["stack"][0] = serde_json::to_value(Value::Bytes(b"FAKE".to_vec()))?;
+    let vm: Machine = serde_json::from_value(bad)?;
+    assert!(vm.validate_callers(&root, &lib, "FAKE").is_err());
+    Ok(())
+}
+
+#[test]
+fn only_a_parent_may_suspend_before_the_first_label() -> Result<()> {
+    let lib = Library::load(Module::parse("LIB", vec![0; 9])?)?;
+    let mut bytes = vec![0; 8];
+    call(&mut bytes, "LEAF");
+    bytes.push(0);
+    let root = Module::parse("ROOT", bytes)?;
+    let child = scenario("LEAF", |_| {});
+    let mut vm = Machine::new(0);
+    assert_eq!(vm.run(&root, &lib, &mut 32)?, Event::System(21));
+    assert!(vm.validate_wait(&root, &lib).is_err());
+    vm.call_scenario(&root, None, &child, &lib)?;
+    vm.validate_callers(&root, &lib, "LEAF")?;
+    assert_eq!(vm.run(&child, &lib, &mut 8)?, Event::End);
+    vm.return_scenario()?;
+    assert_eq!(vm.run(&root, &lib, &mut 8)?, Event::End);
+    Ok(())
+}
+
+#[test]
+fn navigation_mode_must_match_the_exact_expression_and_byte_bank() -> Result<()> {
+    let lib = Library::load(Module::parse("LIB", vec![0; 9])?)?;
+    let navigation = |index| {
+        scenario("NAV", |code| {
+            number(code, 1);
+            number(code, index);
+            code.extend([0x02, 0x35]);
+            number(code, 10);
+            number(code, 33);
+            code.push(0x34);
+            number(code, 29);
+            code.push(0x18);
+        })
+    };
+    let script = navigation(614);
+    for byte in [0, 1] {
+        let mut vm = Machine::new(0);
+        vm.vars.set_byte(614, byte);
+        assert_eq!(vm.run(&script, &lib, &mut 32)?, Event::System(29));
+        assert_eq!(vm.validate_wait(&script, &lib)?, 29);
+        assert!(vm.validate_wait(&navigation(615), &lib).is_err());
+        vm.vars.set_byte(614, 1 - byte);
+        assert!(vm.validate_wait(&script, &lib).is_err());
+    }
+    Ok(())
+}
+
+#[test]
+fn recovered_choice_must_keep_the_authored_slot_and_condition() -> Result<()> {
+    // A conditional second slot. Its registration is followed by the wait in LIB 8.
+    let mut bytes = vec![1, 0, 0, 0, 1, 0, 0, 0, 5, 0, 0, 0, 5, 0, 0, 0];
+    bytes.extend([0x1a, 0, 0, 0, 0, 0x19, 0, 0, 0, 0]);
+    for n in [-1, 0, 1] {
+        number(&mut bytes, n);
+    }
+    bytes.push(0x18);
+    number(&mut bytes, 7);
+    bytes.push(0x02);
+    let jump = bytes.len();
+    bytes.extend([0x14, 0, 0, 0, 0]);
+    number(&mut bytes, 1);
+    let declaration = bytes.len();
+    bytes.extend([0x1b, 0, 0, 0, 0, 0x0b, b'B', 0, 0]);
+    let end = (bytes.len() - 16) as u32;
+    for pc in [jump, declaration] {
+        bytes[pc + 1..pc + 5].copy_from_slice(&end.to_be_bytes());
+    }
+    number(&mut bytes, 8);
+    bytes.extend([0x17, 0]);
+    let script = Module::parse("CHOICE", bytes)?;
+    let mut bytes = vec![0; 8];
+    number(&mut bytes, 0);
+    number(&mut bytes, 8);
+    bytes.extend([0x16, 0, 0, 0, 31]);
+    number(&mut bytes, 2);
+    number(&mut bytes, 1);
+    bytes.extend([0x18, 0x01, 0, 0, 0, 0, 0]);
+    let lib = Library::load(Module::parse("LIB", bytes)?)?;
+    let mut vm = Machine::new(0);
+    vm.vars.set_byte(7, 1);
+    assert_eq!(vm.run(&script, &lib, &mut 32)?, Event::System(1));
+    vm.prepare_choices()?;
+    vm.complete(2, None)?;
+    assert_eq!(vm.run(&script, &lib, &mut 32)?, Event::System(1));
+    let mut cold: Machine = serde_json::from_slice(&serde_json::to_vec(&vm)?)?;
+    assert_eq!(cold.validate_wait(&script, &lib)?, 1);
+    assert_eq!(cold.choice_options(&script)?, vec![(2, "B".into())]);
+    let mut forged = serde_json::to_value(&vm)?;
+    let slots = forged["choice_set"]["slots"].as_object_mut().unwrap();
+    let body = slots.remove("2").unwrap();
+    slots.insert("1".into(), body);
+    let bad: Machine = serde_json::from_value(forged)?;
+    assert!(bad.validate_wait(&script, &lib).is_err());
+    cold.vars.set_byte(7, 0);
+    assert!(cold.validate_wait(&script, &lib).is_err());
+    Ok(())
+}
