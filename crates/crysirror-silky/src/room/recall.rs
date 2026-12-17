@@ -220,7 +220,7 @@ impl Stills {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::room::tests::message_services::call;
     use crysirror_core::{
@@ -247,7 +247,7 @@ mod tests {
         }
     }
 
-    fn fixture() -> Result<(Module, Library)> {
+    pub(crate) fn fixture() -> Result<(Module, Library)> {
         let mut body = Vec::new();
         body.extend(b"\x33first.akb\0");
         call(&mut body, &[0, 12, 29]);

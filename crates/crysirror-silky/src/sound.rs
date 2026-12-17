@@ -370,15 +370,15 @@ impl Sound {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::settings::Settings;
     use crysirror_core::{Result as HostResult, service::FileSystem, state::Command};
 
     #[derive(Default)]
-    struct AudioHost {
+    pub(crate) struct AudioHost {
         starts: Vec<f32>,
-        music: Vec<AudioParameters>,
+        pub(crate) music: Vec<AudioParameters>,
         effects: Vec<String>,
         background: Vec<(u32, String, AudioParameters)>,
         stops: Vec<(u32, f32)>,

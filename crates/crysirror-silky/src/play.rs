@@ -78,6 +78,7 @@ impl Forward {
         false
     }
 }
+const COLLECTION_TRACK: u8 = 21;
 const READ_FILE: &str = "silky-kimaten-01-read-v1.bits";
 type ReadBits = [u8; MESSAGES.div_ceil(8)];
 pub struct Library {
@@ -93,6 +94,29 @@ pub use super::settings::Settings;
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn static_recall_outro_restores_collection_music_once() -> Result<()> {
+        use crate::{room::recall, sound::tests::AudioHost};
+        let (script, library) = recall::tests::fixture()?;
+        let mut play = Play::default();
+        let mut host = AudioHost::default();
+        let id = ClientId(1);
+        play.enter_recall(recall::project(&script, &library)?, 1, 0);
+
+        // The final message starts a cover. Its completion happens after input.
+        play.next_recall_message(&mut host, id, 100, true)?;
+        assert!(play.recall_outro && play.recall_stills.playing());
+        assert!(host.music.is_empty());
+        play.recall_stills.advance(&mut play.sound, &mut host, id, true)?;
+        assert!(!play.recall_stills.playing());
+        play.next_recall_message(&mut host, id, 120, true)?;
+        assert_eq!(play.screen, Screen::RecallMenu);
+        assert_eq!(play.sound.music, Some(21));
+        assert_eq!(host.music.len(), 1);
+        assert!(host.music[0].looping);
+        Ok(())
+    }
+
     #[test]
     fn restoring_a_cursor_does_not_mark_earlier_text_seen() {
         let mut play = Play::default();
@@ -378,6 +402,17 @@ impl Play {
         self.sound.update_voice(host, client, repeat, &self.settings)
     }
 
+    fn finish_recall(&mut self, host: &mut dyn HostServices, client: ClientId, now: u64) -> Result<()> {
+        self.sound.silence_speech(host, client)?;
+        self.voice_repeat = false;
+        // The final still can finish after this tick's screen-change dispatch.
+        // Restore OMAKE's Scene loop here, including on that late return.
+        self.sound.bgm(host, client, Some(COLLECTION_TRACK))?;
+        self.recall_pages.clear();
+        self.goto(Screen::RecallMenu, now);
+        Ok(())
+    }
+
     fn next_recall_message(&mut self, host: &mut dyn HostServices, client: ClientId, now: u64, skip: bool) -> Result<()> {
         if self.recall_at + 1 == self.recall_pages.len() {
             if self.recall_stills.begin(self.recall_pages.len()) {
@@ -385,10 +420,7 @@ impl Play {
                 self.dirty = true;
                 return Ok(());
             }
-            self.sound.silence_speech(host, client)?;
-            self.sound.bgm(host, client, None)?;
-            self.recall_pages.clear();
-            self.goto(Screen::RecallMenu, now);
+            self.finish_recall(host, client, now)?;
             if let Some(pc) = self.recall_boundary.take() {
                 self.note = format!("Recall playback reached an unsupported MES branch at {pc:#x}.");
             }
@@ -455,12 +487,7 @@ impl Play {
         pool: &TaskPool,
     ) -> Result<()> {
         match action {
-            SystemAction::EndRecall => {
-                self.sound.silence_speech(host, client)?;
-                self.sound.bgm(host, client, None)?;
-                self.recall_pages.clear();
-                self.goto(Screen::RecallMenu, now);
-            }
+            SystemAction::EndRecall => self.finish_recall(host, client, now)?,
             SystemAction::ReleaseGallery => {
                 let storage = host.storage(client)?;
                 self.io = Some(pool.spawn(move |cancel| {
@@ -1082,7 +1109,7 @@ impl Play {
             // OMAKE.MES restarts LIB13(21) on both image menus and on return
             // to MAIN. Sound::bgm keeps the current track across sibling tabs.
             Screen::Bonus | Screen::Gallery | Screen::RecallMenu if last_screen != self.screen => {
-                self.sound.bgm(host, client, Some(21))?;
+                self.sound.bgm(host, client, Some(COLLECTION_TRACK))?;
             }
             Screen::Title if last_screen != self.screen => {
                 self.sound.silence_speech(host, client)?;

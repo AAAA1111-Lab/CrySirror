@@ -147,6 +147,16 @@ After the 01_02 scenario transfers into 02, group 40/31 at 0x255 clears the stan
 
 The selector table in the verified executable identifies the persistent recall flags. At the end of 01_02 the script stores 1 in byte 3101 at PC 0x3f082 before loading the next module. Stable story grants are written atomically to individual client save markers. The title recall menu combines these grants with the imported native system flags. Loading an earlier slot cannot revoke a previously earned scene.
 
+### Returning from a recollection
+
+The Scene branch of OMAKE.MES loads the menu background and calls LIB 13
+with track 21 at 0x5b7. SCMODE.MES selects each of the eight scenarios via
+service 21/1. Both confirming an exit and consuming the last page return to
+the collection loop. In a static recollection a trailing cover or hold can
+outlive the last page. Its completion runs after the usual menu music update,
+so the return itself releases the scene audio and selects the menu track.
+Selecting the same track again leaves the active loop alone.
+
 ## Chapter transfers and apartment investigation
 
 The Kimaten profile admits reviewed scenario resources by canonical asset name and SHA-256. Opening play, asynchronous scenario loads and detached SK02 restoration use the same bounded read and verifier. Service 21 selector 0 transfers to the target bytecode at PC 0 after validating the suspended call. It clears the operand stack and active label. Native variables and typed records survive. The room archives the departing module's acknowledged labels and restores the destination's label set on a revisit. A self-transfer keeps the current set. Selector 1 retains a separate return context, described below.
