@@ -256,6 +256,8 @@ mod tests {
                 parameters: Vec::new(),
                 executable: None,
                 loose_overrides: Vec::new(),
+                unlock_gallery_logs: false,
+                overlay_pc_system_data: false,
             },
         )
         .unwrap();

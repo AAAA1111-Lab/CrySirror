@@ -2436,6 +2436,8 @@ mod hardening_save_restore_tests {
                 parameters: Vec::new(),
                 executable: None,
                 loose_overrides: Vec::new(),
+                unlock_gallery_logs: false,
+                overlay_pc_system_data: false,
             },
         )
         .expect("bare QLIE vm");
@@ -2724,6 +2726,8 @@ mod stale_movie_replacement_tests {
                 parameters: Vec::new(),
                 executable: None,
                 loose_overrides: Vec::new(),
+                unlock_gallery_logs: false,
+                overlay_pc_system_data: false,
             },
         )
         .unwrap();

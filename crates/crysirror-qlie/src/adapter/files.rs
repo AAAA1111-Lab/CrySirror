@@ -5,6 +5,10 @@ use super::*;
 
 const LIMIT: usize = 16 * 1024 * 1024;
 
+pub(super) fn is_dvd_media_check_list(logical: &str) -> bool {
+    logical == "dvdmediacheck/list.txt" || logical.ends_with("/dvdmediacheck/list.txt")
+}
+
 // Delphi StrToIntDef ->405044: leading U+0020 only, no trailing whitespace,
 // signed decimal or $, x/X, 0x/0X hexadecimal; hex retains all 32 bits.
 fn integer_or_zero(text: &str) -> i32 {
@@ -213,12 +217,14 @@ impl QlieVm {
                     for (logical, _) in &candidates {
                         if let Some(text) = self.text.get(logical).cloned() {
                             let mut lines = Vec::new();
-                            let mut cursor =
-                                crysirror_resource::text_stream::LineCursor::default();
-                            cursor.reset(text, LIMIT * 3)?;
-                            while let Some(line) = cursor.next_line() {
-                                ensure!(lines.len() < 262144, "QLIE text file line budget");
-                                lines.push(line.to_owned());
+                            if !is_dvd_media_check_list(logical) {
+                                let mut cursor =
+                                    crysirror_resource::text_stream::LineCursor::default();
+                                cursor.reset(text, LIMIT * 3)?;
+                                while let Some(line) = cursor.next_line() {
+                                    ensure!(lines.len() < 262144, "QLIE text file line budget");
+                                    lines.push(line.to_owned());
+                                }
                             }
                             let object = self
                                 .objects
@@ -229,6 +235,18 @@ impl QlieVm {
                             return Ok(true);
                         }
                         if self.config.assets.contains_key(logical) {
+                            if is_dvd_media_check_list(logical) {
+                                log::info!(
+                                    "QLIE: optical media check list {logical} treated as empty in sandboxed VFS"
+                                );
+                                let object = self
+                                    .objects
+                                    .get_mut(id)
+                                    .context("QLIE file object absent")?;
+                                object.lines.clear();
+                                object.asset = Some(logical.clone());
+                                return Ok(true);
+                            }
                             break;
                         }
                     }
@@ -245,6 +263,12 @@ impl QlieVm {
                                     Err(Error::NotFound) => continue,
                                     Err(error) => return Err(error.into()),
                                 };
+                                if is_dvd_media_check_list(&logical) {
+                                    log::info!(
+                                        "QLIE: optical media check list {logical} treated as empty in sandboxed VFS"
+                                    );
+                                    return Ok((logical, Vec::new()));
+                                }
                                 let bytes =
                                     crysirror_resource::read_all(stream.as_ref(), LIMIT as u64)?;
                                 cancel.check()?;
@@ -459,6 +483,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn dvd_media_check_list_matches_standard_and_nested_paths_only() {
+        assert!(is_dvd_media_check_list("script/dvdmediacheck/list.txt"));
+        assert!(is_dvd_media_check_list("dvdmediacheck/list.txt"));
+        assert!(!is_dvd_media_check_list("script/list.txt"));
+        assert!(!is_dvd_media_check_list("system/etc/game.txt"));
+        assert!(!is_dvd_media_check_list("script/dvdmediacheck/other.txt"));
+    }
+
+    #[test]
     fn file_load_uses_preloaded_text_synchronously_and_respects_asset_priority() {
         use crysirror_core::{
             path::VfsPath,
@@ -507,6 +540,8 @@ mod tests {
                 parameters: Vec::new(),
                 executable: None,
                 loose_overrides: Vec::new(),
+                unlock_gallery_logs: false,
+                overlay_pc_system_data: false,
             },
         )
         .unwrap();

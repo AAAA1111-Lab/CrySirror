@@ -85,6 +85,40 @@ impl Machine {
         self.shared_bank.array_shapes = bank.array_shapes;
         Ok(())
     }
+    /// Overlay persistent svar entries in memory without discarding existing
+    /// entries. Validates budgets and ignores session-local object references.
+    pub(crate) fn overlay_shared_bank(
+        &mut self,
+        values: BTreeMap<String, Value>,
+        arrays: BTreeMap<String, usize>,
+        array_types: BTreeMap<String, String>,
+        array_shapes: BTreeMap<String, Vec<usize>>,
+    ) -> Result<()> {
+        ensure!(
+            self.shared_bank.values.len().saturating_add(values.len()) <= 131072
+                && arrays.values().all(|n| *n <= 65536),
+            "QLIE SystemData overlay value budget"
+        );
+        for (name, shape) in &array_shapes {
+            ensure!(
+                (1..=4).contains(&shape.len())
+                    && arrays.get(name) == Some(&Self::array_element_count(shape)?),
+                "QLIE SystemData overlay array shape"
+            );
+        }
+        for (name, value) in values {
+            if let Value::Text(ref s) = value {
+                if s.starts_with("object/") {
+                    continue;
+                }
+            }
+            self.shared_bank.values.insert(name, value);
+        }
+        self.shared_bank.arrays.extend(arrays);
+        self.shared_bank.array_types.extend(array_types);
+        self.shared_bank.array_shapes.extend(array_shapes);
+        Ok(())
+    }
     pub(crate) fn game_checkpoint(&self, advance: bool) -> Result<Vec<u8>> {
         let mut game = match self.thread_kind() {
             ThreadKind::System => self

@@ -80,6 +80,12 @@ pub struct Config {
     /// Loose asset paths in the game folder that shadow packed archive entries.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub loose_overrides: Vec<String>,
+    /// In-memory bypass for `flog`/`llog` `?g`/`g` queries; never persisted to saves.
+    #[serde(default)]
+    pub unlock_gallery_logs: bool,
+    /// In-memory read-only overlay of native desktop `IMOSYSDATA12` from `pcsavedata/SystemData.dat`.
+    #[serde(default)]
+    pub overlay_pc_system_data: bool,
 }
 #[derive(Default)]
 struct EmbeddedMedia {
@@ -572,6 +578,32 @@ impl QlieVm {
             || self.rebuild.is_some()
             || self.objects.values().any(|o| o.preparing)
     }
+    fn can_poll_worker_inline(&self) -> bool {
+        let pool_pending = self.load.is_some()
+            || self.image_job.is_some()
+            || !self.image_batch.is_empty()
+            || !self.slot_override_batch.is_empty()
+            || self.pending_nested_replace.is_some()
+            || self.save_query.is_some()
+            || self.file_query.is_some()
+            || self.file_operation.is_some()
+            || self.sdat_io.is_some();
+        let host_pending = self.thread_image.is_some()
+            || self.save_job.is_some()
+            || self.filter_job.is_some()
+            || self.rule_preparation.is_pending()
+            || self.glyph_sheet.is_some()
+            || self.audio_ticket.is_some()
+            || self.audio_seek.is_some()
+            || self.audio_resource.is_some()
+            || self.url_request.is_some()
+            || self.rebuild.is_some()
+            || self
+                .objects
+                .values()
+                .any(|o| o.preparing && o.media.is_some());
+        pool_pending && !host_pending
+    }
     fn wait_yield(&self, now: u64) -> Option<VmYield> {
         self.wait.as_ref().map(|wait| match wait {
             Wait::Clock(t) | Wait::FixedClock(t) => VmYield::WaitUntil((*t).min(now + 1)),
@@ -849,6 +881,7 @@ impl QlieVm {
                     return Ok(yielded);
                 }
             }
+            let step_start = std::time::Instant::now();
             for _ in 0..budget {
                 let Some(ins) = m.current()? else {
                     if m.return_call()? {
@@ -905,9 +938,18 @@ impl QlieVm {
                     continue;
                 }
                 let before = (m.frame.path.clone(), m.frame.pc);
-                let done = self
+                let mut done = self
                     .native(h, &mut m, &ins)
                     .with_context(|| context.clone())?;
+                while !done
+                    && self.can_poll_worker_inline()
+                    && step_start.elapsed() < std::time::Duration::from_millis(6)
+                {
+                    std::thread::sleep(std::time::Duration::from_micros(250));
+                    done = self
+                        .native(h, &mut m, &ins)
+                        .with_context(|| context.clone())?;
+                }
                 if !done {
                     return Ok(VmYield::WaitUntil(h.now_ms() + 1));
                 }
@@ -1281,7 +1323,16 @@ impl QlieVm {
                     .eval(a.first().context("QLIE fixed wait duration")?)?
                     .integer()?
                     .max(0) as u64;
-                self.wait = Some(Wait::FixedClock(h.now_ms().saturating_add(duration)));
+                if (17..=500).contains(&duration) && native_wait::menu_pacing_frame(m) {
+                    log::info!(
+                        target: "crysirror_qlie::wait",
+                        "qlie-menu-wait-skip path={} pc={} ms={duration}",
+                        m.frame.path,
+                        m.frame.pc
+                    );
+                } else {
+                    self.wait = Some(Wait::FixedClock(h.now_ms().saturating_add(duration)));
+                }
             }
             "skip" => {
                 ensure!(a.len() <= 1, "QLIE clock skip ABI");
@@ -1319,7 +1370,16 @@ impl QlieVm {
                     .transpose()?
                     .unwrap_or(0);
                 let duration = n.max(0) as u64;
-                self.wait = Some(Wait::Clock(h.now_ms().saturating_add(duration)));
+                if (17..=500).contains(&duration) && native_wait::menu_pacing_frame(m) {
+                    log::info!(
+                        target: "crysirror_qlie::wait",
+                        "qlie-menu-clk-skip path={} pc={} ms={duration}",
+                        m.frame.path,
+                        m.frame.pc
+                    );
+                } else {
+                    self.wait = Some(Wait::Clock(h.now_ms().saturating_add(duration)));
+                }
             }
             "draw" | "zero" => {
                 self.update_visuals(h)?;
@@ -1965,6 +2025,8 @@ mod dispatch_slot_tests {
                 parameters: Vec::new(),
                 executable: None,
                 loose_overrides: Vec::new(),
+                unlock_gallery_logs: false,
+                overlay_pc_system_data: false,
             },
         )
         .unwrap()
@@ -2156,6 +2218,131 @@ mod dispatch_slot_tests {
 
         assert!(vm.native(&mut host, &mut machine, &program.code[4]).unwrap());
         assert_eq!(machine.value("ResultInt[0]").unwrap(), super::Value::Int(77));
+    }
+
+    #[test]
+    fn menu_wait_and_clk_collapse_only_pacing_delays_and_inline_poll_completes_fexs() {
+        use crysirror_core::{
+            path::{Mount, VfsPath},
+            service::{ClientStorage, FileSystem, HostServices, StorageMetadata},
+            state::{ClientId, Command},
+            vm::{VmAdapter, VmYield},
+            Error, Result as CoreResult,
+        };
+        use std::{collections::BTreeMap, sync::Arc};
+
+        struct EmptySaveStorage;
+        impl ClientStorage for EmptySaveStorage {
+            fn read(&self, _: &VfsPath) -> CoreResult<Vec<u8>> {
+                Err(Error::NotFound)
+            }
+            fn write_atomic(&self, _: &VfsPath, _: &[u8]) -> CoreResult<()> {
+                Err(Error::ReadOnly)
+            }
+            fn remove(&self, _: &VfsPath) -> CoreResult<()> {
+                Err(Error::ReadOnly)
+            }
+            fn list(&self, _: Mount, _: &str) -> CoreResult<Vec<String>> {
+                Ok(Vec::new())
+            }
+            fn metadata(&self, _: Mount, _: &str) -> CoreResult<Option<StorageMetadata>> {
+                Ok(None)
+            }
+        }
+        struct PollHost(Arc<EmptySaveStorage>);
+        impl FileSystem for PollHost {
+            fn read(&mut self, _: ClientId, _: &VfsPath) -> CoreResult<Vec<u8>> {
+                Err(Error::NotFound)
+            }
+            fn write_atomic(&mut self, _: ClientId, _: &VfsPath, _: &[u8]) -> CoreResult<()> {
+                Ok(())
+            }
+        }
+        impl HostServices for PollHost {
+            fn now_ms(&self) -> u64 {
+                1000
+            }
+            fn submit(&mut self, _: ClientId, _: &[Command]) -> CoreResult<()> {
+                Ok(())
+            }
+            fn submit_engine(&mut self, _: ClientId, _: u32, _: &[u8]) -> CoreResult<()> {
+                Ok(())
+            }
+            fn storage(&mut self, _: ClientId) -> CoreResult<Arc<dyn ClientStorage>> {
+                Ok(self.0.clone())
+            }
+        }
+
+        let menu_prog = Arc::new(
+            crate::program::Program::parse(
+                "system/saveload/slot.s",
+                b"@@top\n\t\\wait,100\n\t\\clk,100\n\t\\wait,10\n\t\\clk,16\n",
+            )
+            .unwrap(),
+        );
+        let story_prog = Arc::new(
+            crate::program::Program::parse("scenario/ch01.s", b"@@top\n\t\\wait,100\n").unwrap(),
+        );
+        let mut machine = super::Machine::new(
+            BTreeMap::from([
+                ("system/saveload/slot.s".into(), menu_prog.clone()),
+                ("scenario/ch01.s".into(), story_prog.clone()),
+            ]),
+            "system/saveload/slot.s",
+        )
+        .unwrap();
+        let mut vm = test_vm();
+        let mut host = PollHost(Arc::new(EmptySaveStorage));
+
+        // 100ms menu pacing waits collapse; 10ms/16ms polling yields are preserved.
+        assert!(vm.native(&mut host, &mut machine, &menu_prog.code[0]).unwrap());
+        assert!(vm.wait.is_none());
+        assert!(vm.native(&mut host, &mut machine, &menu_prog.code[1]).unwrap());
+        assert!(vm.wait.is_none());
+        assert!(vm.native(&mut host, &mut machine, &menu_prog.code[2]).unwrap());
+        assert!(vm.wait.is_some());
+        vm.wait = None;
+        assert!(vm.native(&mut host, &mut machine, &menu_prog.code[3]).unwrap());
+        assert!(vm.wait.is_some());
+        vm.wait = None;
+
+        // Story waits are unaffected.
+        machine.frame.path = "scenario/ch01.s".into();
+        machine.frame.reader_path = "scenario/ch01.s".into();
+        assert!(vm.native(&mut host, &mut machine, &story_prog.code[0]).unwrap());
+        assert!(vm.wait.is_some());
+
+        // Fast background fexs completes inside a single VmAdapter::step via inline worker polling.
+        let step_prog = Arc::new(
+            crate::program::Program::parse(
+                "startup.s",
+                b"@@top\n\t\\fexs,\"missing_slot.s\"\n",
+            )
+            .unwrap(),
+        );
+        let step_machine = super::Machine::new(
+            BTreeMap::from([("startup.s".into(), step_prog)]),
+            "startup.s",
+        )
+        .unwrap();
+        let mut step_vm = test_vm();
+        step_vm.machine = Some(step_machine);
+        step_vm.random = Some(super::animation_clock::RandomTable::new(1));
+        step_vm.system_data.loaded = true;
+        step_vm.initialized = true;
+        let yielded = step_vm.step(&mut host, Default::default(), 64).unwrap();
+        assert!(matches!(yielded, VmYield::Halted));
+        assert_eq!(
+            step_vm
+                .machine
+                .as_ref()
+                .unwrap()
+                .value("resultint[0]")
+                .unwrap()
+                .integer()
+                .unwrap(),
+            0
+        );
     }
 
     #[test]

@@ -19,6 +19,33 @@
 //!   timeout answers ResultObj0 null, ResultInt0 0 and ResultStr0 "".
 use super::*;
 
+/// Reader menu scripts stagger each element with a short `time` wait. The
+/// native engine's waits are presentation pacing, not resource ownership, so
+/// collapsing them only in the save/load and settings scripts removes seconds
+/// of menu construction latency without touching story waits.
+fn menu_pacing(path: &str) -> bool {
+    let path = path.replace('\\', "/").to_ascii_lowercase();
+    path.contains("/saveload/")
+        || path.contains("/config/")
+        || path.contains("/option/")
+        || path.ends_with("/save.s")
+        || path == "save.s"
+        || path.ends_with("/load.s")
+        || path == "load.s"
+        || path.ends_with("/config.s")
+        || path == "config.s"
+        || path.ends_with("/option.s")
+        || path == "option.s"
+        || path.ends_with("/saveload.s")
+        || path == "saveload.s"
+}
+
+/// Imported library routines keep the reader file in `reader_path`, so a
+/// menu-owned call can have `path` pointing at shared library code.
+pub(super) fn menu_pacing_frame(m: &Machine) -> bool {
+    menu_pacing(&m.frame.path) || menu_pacing(&m.frame.reader_path)
+}
+
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub(super) struct Record {
     pub mode: u8,
@@ -77,14 +104,25 @@ impl QlieVm {
                     let slot = self.clock_slot();
                     self.script_clock[slot] = now;
                 } else {
-                    let target = int(m, 0)?;
+                    let mut target = int(m, 0)?.max(0);
                     let label = label_arg(m, 1)?;
                     m.result(0, Value::Int(0));
-                    let origin = self.script_clock[self.clock_slot()];
-                    self.wait = Some(Wait::Time {
-                        deadline: origin.saturating_add(target.max(0) as u64),
-                        label,
-                    });
+                    if target > 0 && menu_pacing_frame(m) {
+                        log::info!(
+                            target: "crysirror_qlie::wait",
+                            "qlie-menu-time-skip path={} pc={} ms={target}",
+                            m.frame.path,
+                            m.frame.pc
+                        );
+                        target = 0;
+                    }
+                    if target > 0 {
+                        let origin = self.script_clock[self.clock_slot()];
+                        self.wait = Some(Wait::Time {
+                            deadline: origin.saturating_add(target as u64),
+                            label,
+                        });
+                    }
                 }
             }
             "sndt" => {
@@ -98,9 +136,40 @@ impl QlieVm {
                 let channel = int(m, 0)?.clamp(0, 63);
                 self.wait = Some(Wait::Wave { channel });
             }
-            "msg" => self.wait = Some(Wait::Message),
+            "msg" => {
+                if menu_pacing_frame(m) {
+                    // Menu labels reveal at the text interval; waiting for
+                    // every label serialises menu construction by its
+                    // typewriter duration. Complete the reveal and continue.
+                    let revealing = self.message_revealing(h)?;
+                    if !revealing.is_empty() {
+                        let commands: Vec<_> = revealing
+                            .into_iter()
+                            .map(|id| json!({"op":"complete_reveal","id":id}))
+                            .collect();
+                        self.submit(h, json!({"layers":commands}))?;
+                    }
+                    log::info!(
+                        target: "crysirror_qlie::wait",
+                        "qlie-menu-msg-skip path={} reader={} pc={}",
+                        m.frame.path,
+                        m.frame.reader_path,
+                        m.frame.pc
+                    );
+                } else {
+                    self.wait = Some(Wait::Message);
+                }
+            }
             "btn" => {
                 let ms = int(m, 0)?;
+                if ms >= 50 && menu_pacing_frame(m) {
+                    log::info!(
+                        target: "crysirror_qlie::wait",
+                        "qlie-menu-btn-wait path={} pc={} ms={ms}",
+                        m.frame.path,
+                        m.frame.pc
+                    );
+                }
                 self.wait = Some(Wait::Button {
                     deadline: (ms > 0).then(|| now.saturating_add(ms as u64)),
                 });
@@ -348,5 +417,38 @@ impl QlieVm {
             self.wait = self.wait_of(&record, h.now_ms(), m)?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::menu_pacing_frame;
+    use crate::adapter::Machine;
+    use crate::program::Program;
+    use std::{collections::BTreeMap, sync::Arc};
+
+    #[test]
+    fn menu_pacing_frame_matches_reader_menus_via_path_or_reader_path() {
+        for path in [
+            "system/saveload/slot.s",
+            "system/config/page.s",
+            "system/option/audio.s",
+            "system/save.s",
+            "system/load.s",
+            "system/config.s",
+            "system/option.s",
+            "system/saveload.s",
+        ] {
+            let prog = Arc::new(Program::parse(path, b"@@top\n").unwrap());
+            let mut m =
+                Machine::new(BTreeMap::from([(path.into(), prog)]), path).unwrap();
+            assert!(menu_pacing_frame(&m), "{path} should enable menu pacing");
+            m.frame.path = "system/lib/common.s".into();
+            assert!(menu_pacing_frame(&m), "{path} in reader_path should match");
+        }
+        let story_path = "scenario/ch01.s";
+        let story = Arc::new(Program::parse(story_path, b"@@top\n").unwrap());
+        let m = Machine::new(BTreeMap::from([(story_path.into(), story)]), story_path).unwrap();
+        assert!(!menu_pacing_frame(&m));
     }
 }

@@ -42,6 +42,10 @@ pub(super) fn prepare(
             && !native_text_catalog {
             continue;
         }
+        if super::files::is_dvd_media_check_list(logical) {
+            text.insert(logical.clone(), String::new());
+            continue;
+        }
         if logical.ends_with(".s") {
             if let Some(existing) = parsed_programs.get(path) {
                 programs.insert(logical.clone(), Arc::clone(existing));

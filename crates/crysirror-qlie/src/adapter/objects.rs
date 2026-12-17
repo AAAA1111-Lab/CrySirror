@@ -1244,6 +1244,7 @@ impl QlieVm {
             return Ok(true);
         }
         if matches!(kind.as_str(), "log" | "llog" | "flog") {
+            let unlock_gallery_logs = self.config.unlock_gallery_logs;
             let o = self.objects.get_mut(&id).unwrap();
             if kind == "log" && native_log::method(o, m, op, &a)? {
                 return Ok(true);
@@ -1338,8 +1339,13 @@ impl QlieVm {
                     let key = s(0).to_ascii_lowercase();
                     let value = o.table.get(&key).cloned().unwrap_or_default();
                     let int_value = crate::expression::parse_integer(&value).unwrap_or(0);
-                    m.result(0, Value::Int(int_value));
-                    m.result_text(0, value);
+                    if unlock_gallery_logs && !key.is_empty() && int_value == 0 {
+                        m.result(0, Value::Int(1));
+                        m.result_text(0, if value.is_empty() { "1".into() } else { value });
+                    } else {
+                        m.result(0, Value::Int(int_value));
+                        m.result_text(0, value);
+                    }
                 }
                 "s" if kind != "log" => {
                     o.table.insert(s(0).to_ascii_lowercase(), s(1));
@@ -3631,6 +3637,8 @@ pub(super) mod cfg_query_tests {
             parameters: Vec::new(),
             executable: None,
             loose_overrides: Vec::new(),
+            unlock_gallery_logs: false,
+            overlay_pc_system_data: false,
         };
         let mut vm = QlieVm::new(ClientId(1), config).unwrap();
         let program = Program::parse_text(script, "").unwrap();
@@ -4020,6 +4028,8 @@ mod mix_group_tests {
                 parameters: Vec::new(),
                 executable: None,
                 loose_overrides: Vec::new(),
+                unlock_gallery_logs: false,
+                overlay_pc_system_data: false,
             },
         )
         .unwrap();
@@ -4113,6 +4123,8 @@ mod mix_group_tests {
                 parameters: Vec::new(),
                 executable: None,
                 loose_overrides: Vec::new(),
+                unlock_gallery_logs: false,
+                overlay_pc_system_data: false,
             },
         )
         .unwrap();
@@ -4185,6 +4197,110 @@ mod mix_group_tests {
     }
 
     #[test]
+    fn unlock_gallery_logs_bypasses_flog_and_llog_queries_without_mutating_table() {
+        use super::super::{Config, Machine, Object, QlieVm, Value};
+        use crate::program::Program;
+        use std::sync::Arc;
+
+        let program = Arc::new(
+            Program::parse(
+                "script/main.s",
+                b"@@top\n\t\\?g,\"cg/unseen.png\"\n\t\\?g,\"cg/seen.png\"\n\t\\?g,\"\"\n\t\\?g,\"scenario/a.s@@scene1\"\n\t\\?k\n",
+            )
+            .unwrap(),
+        );
+        let mut programs = BTreeMap::new();
+        programs.insert("script/main.s".into(), program.clone());
+        let mut machine = Machine::new(programs, "script/main.s").unwrap();
+        let mut vm = QlieVm::new(
+            ClientId(1),
+            Config {
+                script: "script/main.s".into(),
+                canvas: [1920, 1080],
+                assets: BTreeMap::new(),
+                parameters: Vec::new(),
+                executable: None,
+                loose_overrides: Vec::new(),
+                unlock_gallery_logs: true,
+                overlay_pc_system_data: false,
+            },
+        )
+        .unwrap();
+
+        let mut flog = Object {
+            kind: "flog".into(),
+            layer: 1,
+            gain: 1.,
+            ..Default::default()
+        };
+        flog.table.insert("cg/seen.png".into(), "7".into());
+        vm.objects.insert("flog".into(), flog);
+        vm.objects.insert(
+            "llog".into(),
+            Object {
+                kind: "llog".into(),
+                layer: 2,
+                gain: 1.,
+                ..Default::default()
+            },
+        );
+        machine.object_types.insert("flog".into(), "flog".into());
+        machine.object_types.insert("llog".into(), "llog".into());
+
+        let mut host = StubHost::default();
+        let query = |vm: &mut QlieVm, machine: &mut Machine, host: &mut StubHost, target: &str, idx: usize| {
+            machine.frame.selection = vec![target.into()];
+            machine.scope = target.into();
+            assert!(vm.object_method(host, machine, &program.code[idx]).unwrap());
+            let int_val = machine
+                .thread_globals()
+                .get("resultint[0]")
+                .and_then(|v| v.integer().ok());
+            let str_val = machine
+                .thread_globals()
+                .get("resultstr[0]")
+                .map(Value::text);
+            (int_val, str_val)
+        };
+
+        assert_eq!(
+            query(&mut vm, &mut machine, &mut host, "flog", 0),
+            (Some(1), Some("1".into()))
+        );
+        assert!(!vm.objects["flog"].table.contains_key("cg/unseen.png"));
+
+        assert_eq!(
+            query(&mut vm, &mut machine, &mut host, "flog", 1),
+            (Some(7), Some("7".into()))
+        );
+
+        assert_eq!(
+            query(&mut vm, &mut machine, &mut host, "flog", 2),
+            (Some(0), Some(String::new()))
+        );
+
+        assert_eq!(
+            query(&mut vm, &mut machine, &mut host, "llog", 3),
+            (Some(1), Some("1".into()))
+        );
+        assert!(vm.objects["llog"].table.is_empty());
+
+        machine
+            .thread_globals_mut()
+            .insert("resultstr[0]".into(), Value::Text("Release".into()));
+        assert_eq!(
+            query(&mut vm, &mut machine, &mut host, "llog", 4),
+            (Some(0), Some(String::new()))
+        );
+
+        vm.config.unlock_gallery_logs = false;
+        assert_eq!(
+            query(&mut vm, &mut machine, &mut host, "flog", 0),
+            (Some(0), Some(String::new()))
+        );
+    }
+
+    #[test]
     fn list_and_table_methods_support_dd_c_aa_and_key_deletion_d() {
         use super::super::{Config, Machine, Object, QlieVm, Value};
         use crate::program::Program;
@@ -4209,6 +4325,8 @@ mod mix_group_tests {
                 parameters: Vec::new(),
                 executable: None,
                 loose_overrides: Vec::new(),
+                unlock_gallery_logs: false,
+                overlay_pc_system_data: false,
             },
         )
         .unwrap();
@@ -4313,6 +4431,8 @@ mod mix_group_tests {
                 parameters: Vec::new(),
                 executable: None,
                 loose_overrides: Vec::new(),
+                unlock_gallery_logs: false,
+                overlay_pc_system_data: false,
             },
         )
         .unwrap();
@@ -4453,6 +4573,8 @@ mod mix_group_tests {
                 parameters: Vec::new(),
                 executable: None,
                 loose_overrides: Vec::new(),
+                unlock_gallery_logs: false,
+                overlay_pc_system_data: false,
             },
         )
         .unwrap();
@@ -4544,6 +4666,8 @@ mod mix_group_tests {
                 parameters: Vec::new(),
                 executable: None,
                 loose_overrides: Vec::new(),
+                unlock_gallery_logs: false,
+                overlay_pc_system_data: false,
             },
         )
         .unwrap();
@@ -4785,6 +4909,8 @@ mod mix_group_tests {
                 parameters: Vec::new(),
                 executable: None,
                 loose_overrides: Vec::new(),
+                unlock_gallery_logs: false,
+                overlay_pc_system_data: false,
             },
         )
         .unwrap();
@@ -4904,6 +5030,8 @@ mod mix_group_tests {
                 parameters: Vec::new(),
                 executable: None,
                 loose_overrides: Vec::new(),
+                unlock_gallery_logs: false,
+                overlay_pc_system_data: false,
             },
         )
         .unwrap();
@@ -5101,6 +5229,8 @@ mod mix_group_tests {
                 parameters: Vec::new(),
                 executable: None,
                 loose_overrides: Vec::new(),
+                unlock_gallery_logs: false,
+                overlay_pc_system_data: false,
             },
         )
         .unwrap();
@@ -5214,6 +5344,8 @@ mod mix_group_tests {
                 parameters: Vec::new(),
                 executable: None,
                 loose_overrides: Vec::new(),
+                unlock_gallery_logs: false,
+                overlay_pc_system_data: false,
             },
         )
         .unwrap();
@@ -5367,6 +5499,8 @@ mod mix_group_tests {
                 parameters: Vec::new(),
                 executable: None,
                 loose_overrides: Vec::new(),
+                unlock_gallery_logs: false,
+                overlay_pc_system_data: false,
             },
         )
         .unwrap();
@@ -5623,6 +5757,8 @@ mod mix_group_tests {
                 parameters: Vec::new(),
                 executable: None,
                 loose_overrides: Vec::new(),
+                unlock_gallery_logs: false,
+                overlay_pc_system_data: false,
             },
         )
         .unwrap();
@@ -5959,6 +6095,8 @@ mod mix_group_tests {
                 parameters: Vec::new(),
                 executable: None,
                 loose_overrides: Vec::new(),
+                unlock_gallery_logs: false,
+                overlay_pc_system_data: false,
             },
         )
         .unwrap();
@@ -6056,6 +6194,8 @@ mod mix_group_tests {
                 parameters: Vec::new(),
                 executable: None,
                 loose_overrides: Vec::new(),
+                unlock_gallery_logs: false,
+                overlay_pc_system_data: false,
             },
         )
         .unwrap();
@@ -6180,6 +6320,8 @@ mod mix_group_tests {
                 parameters: Vec::new(),
                 executable: None,
                 loose_overrides: Vec::new(),
+                unlock_gallery_logs: false,
+                overlay_pc_system_data: false,
             },
         )
         .unwrap();
@@ -6285,6 +6427,8 @@ mod optional_argument_tests {
             parameters: Vec::new(),
             executable: None,
             loose_overrides: Vec::new(),
+            unlock_gallery_logs: false,
+            overlay_pc_system_data: false,
         };
         let mut vm = QlieVm::new(ClientId(1), config).unwrap();
         let mut host = Host;
@@ -6340,6 +6484,8 @@ mod optional_argument_tests {
             parameters: Vec::new(),
             executable: None,
             loose_overrides: Vec::new(),
+            unlock_gallery_logs: false,
+            overlay_pc_system_data: false,
         };
         let mut vm = QlieVm::new(ClientId(1), config).unwrap();
         let mut host = Host;
@@ -6385,6 +6531,8 @@ mod optional_argument_tests {
             parameters: Vec::new(),
             executable: None,
             loose_overrides: Vec::new(),
+            unlock_gallery_logs: false,
+            overlay_pc_system_data: false,
         };
         let mut vm = QlieVm::new(ClientId(1), config).unwrap();
         let mut host = Host;
@@ -6501,6 +6649,8 @@ mod optional_argument_tests {
             parameters: Vec::new(),
             executable: None,
             loose_overrides: Vec::new(),
+            unlock_gallery_logs: false,
+            overlay_pc_system_data: false,
         };
         let mut vm = QlieVm::new(ClientId(1), config).unwrap();
         vm.objects.insert(

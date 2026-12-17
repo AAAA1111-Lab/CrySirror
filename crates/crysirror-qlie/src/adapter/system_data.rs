@@ -35,6 +35,7 @@ pub(super) const CONFIG_KEYS: &[(&str, &str)] = &[
 #[derive(Default)]
 pub(super) struct State {
     pub config: Option<String>,
+    boot_started: bool,
     config_boot: Option<Task<Option<Vec<u8>>>>,
     shipped_config_boot: Option<Task<Option<Vec<u8>>>>,
     user_config_bytes: Option<Vec<u8>>,
@@ -42,8 +43,12 @@ pub(super) struct State {
     config_written: Option<u64>,
     config_write: Option<Task<()>>,
     boot: Option<Task<Option<Vec<u8>>>>,
+    boot_bytes: Option<Vec<u8>>,
+    overlay_boot: Option<Task<Option<(String, Vec<u8>)>>>,
+    overlay_bytes: Option<(String, Vec<u8>)>,
     pub loaded: bool,
     pub(super) foreign: bool,
+    pub(super) overlay_active: bool,
     write: Option<Task<()>>,
     written: Option<u64>,
     checked_at: Option<u64>,
@@ -54,7 +59,7 @@ impl State {
         data: Task<Option<Vec<u8>>>,
         config: Task<Option<Vec<u8>>>,
     ) -> Self {
-        Self { boot: Some(data), config_boot: Some(config), ..Self::default() }
+        Self { boot_started: true, boot: Some(data), config_boot: Some(config), ..Self::default() }
     }
 }
 #[derive(Serialize, Deserialize)]
@@ -247,6 +252,32 @@ fn read_shipped_config(
     }
     Ok(None)
 }
+fn read_native_overlay(
+    storage: Arc<dyn ClientStorage>,
+    cancel: &crysirror_tasks::Cancellation,
+) -> Result<Option<(String, Vec<u8>)>> {
+    const CANDIDATES: &[&str] = &[
+        "pcsavedata/SystemData.dat",
+        "pcsavedata/systemdata.dat",
+    ];
+    for &rel in CANDIDATES {
+        cancel.check()?;
+        let path = VfsPath::new(Mount::Asset, rel)?;
+        let reader = match storage.open_asset(&path) {
+            Ok(r) => r,
+            Err(Error::NotFound) => continue,
+            Err(e) => return Err(e.into()),
+        };
+        if reader.len()? > LIMIT {
+            continue;
+        }
+        let bytes = crysirror_resource::read_all(reader.as_ref(), LIMIT)?;
+        if super::native_system_data::is_native_system_data(&bytes) {
+            return Ok(Some((format!("Asset/{rel}"), bytes)));
+        }
+    }
+    Ok(None)
+}
 fn shipped_text(bytes: Option<&[u8]>, has_user_config: bool) -> Result<Option<String>> {
     let Some(bytes) = bytes else { return Ok(None) };
     match crate::program::decode_text(bytes) {
@@ -334,11 +365,19 @@ impl QlieVm {
         if self.system_data.loaded {
             return Ok(true);
         }
-        if self.system_data.boot.is_none() {
+        if !self.system_data.boot_started {
+            self.system_data.boot_started = true;
             let storage = h.storage(self.client)?;
             let config = storage.clone();
             let shipped_config = storage.clone();
             let key = self.save_key();
+            if self.config.overlay_pc_system_data {
+                let overlay_storage = storage.clone();
+                self.system_data.overlay_boot = Some(
+                    self.pool
+                        .spawn(move |cancel| read_native_overlay(overlay_storage, &cancel))?,
+                );
+            }
             self.system_data.boot = Some(self.pool.spawn(move |cancel| read(storage, &cancel, key))?);
             self.system_data.config_boot =
                 Some(self.pool.spawn(move |cancel| read_file(config, CONFIG, &cancel))?);
@@ -359,12 +398,25 @@ impl QlieVm {
                 self.system_data.shipped_config_bytes = bytes;
             }
         }
-        if self.system_data.config_boot.is_some() || self.system_data.shipped_config_boot.is_some() {
+        if let Some(task) = self.system_data.boot.as_mut() {
+            if let Some(bytes) = task.try_take()? {
+                self.system_data.boot = None;
+                self.system_data.boot_bytes = bytes;
+            }
+        }
+        if let Some(task) = self.system_data.overlay_boot.as_mut() {
+            if let Some(res) = task.try_take()? {
+                self.system_data.overlay_boot = None;
+                self.system_data.overlay_bytes = res;
+            }
+        }
+        if self.system_data.config_boot.is_some()
+            || self.system_data.shipped_config_boot.is_some()
+            || self.system_data.boot.is_some()
+            || self.system_data.overlay_boot.is_some()
+        {
             return Ok(false);
         }
-        let Some(bytes) = self.system_data.boot.as_mut().unwrap().try_take()? else {
-            return Ok(false);
-        };
         let user_config = if let Some(bytes) = self.system_data.user_config_bytes.take() {
             // TStrings.SaveToFile writes UTF-16LE with a byte-order mark.
             ensure!(bytes.len() % 2 == 0, "QLIE truncated user config");
@@ -403,11 +455,92 @@ impl QlieVm {
             }
             (None, None) => {}
         }
-        self.system_data.boot = None;
-        if let Some(bytes) = bytes {
+        self.system_data.loaded = true;
+        if let Some(bytes) = self.system_data.boot_bytes.take() {
             self.apply_system_data(h, m, &bytes)?;
         }
-        self.system_data.loaded = true;
+        if let Some((source, native_bytes)) = self.system_data.overlay_bytes.take() {
+            self.apply_native_system_data_overlay(h, m, &source, &native_bytes)?;
+        }
+        Ok(true)
+    }
+    /// Overlay native IMOSYSDATA12 state in memory from `pcsavedata/SystemData.dat`.
+    /// Failure logs a warning and continues without aborting.
+    pub(super) fn apply_native_system_data_overlay(
+        &mut self,
+        h: &mut dyn HostServices,
+        m: &mut Machine,
+        source: &str,
+        bytes: &[u8],
+    ) -> Result<bool> {
+        let key = self.save_key();
+        let native = match super::native_system_data::decode(bytes, key) {
+            Ok(data) => data,
+            Err(error) => {
+                let message = format!(
+                    "QLIE native SystemData overlay ignored ({source}): {error:#}"
+                );
+                h.append_log(self.client, &message)?;
+                log::warn!("{message}");
+                return Ok(false);
+            }
+        };
+        let svar_count = native.values.len();
+        let flog_count = native.flog.len();
+        let llog_count = native.llog.len();
+        m.overlay_shared_bank(
+            native.values,
+            native.arrays,
+            native.array_types,
+            native.array_shapes,
+        )?;
+        for (name, entries) in [("flog", native.flog), ("llog", native.llog)] {
+            if entries.is_empty() {
+                continue;
+            }
+            ensure!(entries.len() <= 1_000_000, "QLIE SystemData overlay log budget");
+            if !self.objects.contains_key(name) {
+                let layer = self.allocate_layer()?;
+                self.objects.insert(
+                    name.into(),
+                    Object {
+                        kind: name.into(),
+                        layer,
+                        gain: 1.,
+                        ..Default::default()
+                    },
+                );
+            }
+            let o = self.objects.get_mut(name).unwrap();
+            for (raw_key, val) in entries {
+                let v = val.to_string();
+                let lower = raw_key.to_ascii_lowercase();
+                o.table.insert(lower.clone(), v.clone());
+                if lower.contains('\\') {
+                    o.table.insert(lower.replace('\\', "/"), v.clone());
+                }
+                if !lower.is_ascii() {
+                    for alt in [
+                        crate::program::gbk_filename(&lower),
+                        crate::program::sjis_filename(&lower),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    {
+                        if alt.contains('\\') {
+                            o.table.insert(alt.replace('\\', "/"), v.clone());
+                        }
+                        o.table.insert(alt, v.clone());
+                    }
+                }
+            }
+        }
+        self.system_data.overlay_active = true;
+        let message = format!(
+            "QLIE in-memory native SystemData overlay loaded from {source} (svar={svar_count}, flog={flog_count}, llog={llog_count}; saves untouched)"
+        );
+        h.append_log(self.client, &message)?;
+        log::info!("{message}");
         Ok(true)
     }
     /// 6D5904 body: shared calculator bank, flog/llog and read lines.
@@ -545,7 +678,7 @@ impl QlieVm {
         m: &Machine,
         force: bool,
     ) -> Result<()> {
-        if !self.system_data.loaded || self.system_data.foreign {
+        if !self.system_data.loaded || self.system_data.foreign || self.system_data.overlay_active {
             return Ok(());
         }
         if let Some(task) = self.system_data.write.as_mut() {
