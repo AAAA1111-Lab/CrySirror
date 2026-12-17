@@ -2743,11 +2743,27 @@ impl Runtime {
         writable: &Path,
         registry: AdapterRegistry,
     ) -> Result<Self> {
+        Self::with_asset_root_and_save_dir(project, root, writable, None, registry)
+    }
+    /// Variant of [`Self::with_asset_root`] that redirects the primary
+    /// client's `Mount::Save` directory to `save_dir` when supplied while
+    /// keeping caches and lock leases under `writable`.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn with_asset_root_and_save_dir(
+        project: Project,
+        root: &Path,
+        writable: &Path,
+        save_dir: Option<&Path>,
+        registry: AdapterRegistry,
+    ) -> Result<Self> {
         let root = root.canonicalize().context("asset directory missing")?;
         ensure!(root.is_dir(), "asset root is not a directory");
         Self::with_stores(project, registry, |project| {
             let assets = Assets::new(&root)?;
             let mut fs = core(crate::vfs::DiskVfs::new(&root, writable))?;
+            if let Some(save_dir) = save_dir {
+                fs = core(fs.with_save_override(save_dir))?;
+            }
             for (i, spec) in project.clients.iter().enumerate() {
                 core(fs.register_with_assets(ClientId((i + 1) as u32), &spec.adapter, &spec.game, &spec.asset_prefix))?;
             }
@@ -3084,7 +3100,7 @@ impl Runtime {
         self.audio_nonblocking = Some(enabled);
         self.host
             .channel_audio
-            .configure_preparation(self.assets.io_tasks(), enabled);
+            .configure_preparation(self.assets.audio_tasks(), enabled);
     }
     /// Bind a table to the unique client whose adapter and resource fingerprint match.
     pub fn mount_translation(&mut self, table: crate::translation::Table) -> Result<()> {
@@ -3153,7 +3169,11 @@ impl Runtime {
         self.audio_frame = Some((
             self.restored,
             crysirror_audio::render_job::MixFrame::new(
-                self.assets.cpu_tasks(),
+                // The mix job decodes every active stream and sums it: give it
+                // the dedicated audio pool so asset-decode floods on the
+                // shared cpu pool cannot delay PCM production past the queue
+                // depth (the chronic underruns on phones).
+                self.assets.audio_tasks(),
                 vec![count],
                 extra,
             )?,
@@ -3302,7 +3322,7 @@ impl Runtime {
         self.host.decoders = self.assets.decoders.clone();
         self.host
             .channel_audio
-            .configure_preparation(self.assets.io_tasks(), self.audio_is_nonblocking());
+            .configure_preparation(self.assets.audio_tasks(), self.audio_is_nonblocking());
         self.host.channel_audio.poll_preparations()?;
         let vm_span = self.profiler.span(profile_frame, "vm.step");
         self.host.vfx_image_dependencies.clear();
