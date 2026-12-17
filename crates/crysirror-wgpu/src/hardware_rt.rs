@@ -106,6 +106,7 @@ impl HardwareRt {
         });
         let primary = pipeline(
             d,
+            gpu.pipeline_cache.as_ref(),
             &primary_layout,
             "hardware primary and shadow rays",
             crysirror_shaders::wgsl::HARDWARE_RT,
@@ -427,14 +428,16 @@ fn output(binding: u32) -> wgpu::BindGroupLayoutEntry {
 }
 fn pipeline(
     device: &wgpu::Device,
+    cache: Option<&wgpu::PipelineCache>,
     layout: &wgpu::BindGroupLayout,
     label: &str,
     source: &str,
 ) -> wgpu::ComputePipeline {
-    pipeline_entry(device, layout, label, source, "main")
+    pipeline_entry(device, cache, layout, label, source, "main")
 }
 fn pipeline_entry(
     device: &wgpu::Device,
+    cache: Option<&wgpu::PipelineCache>,
     layout: &wgpu::BindGroupLayout,
     label: &str,
     source: &str,
@@ -455,7 +458,7 @@ fn pipeline_entry(
         module: &shader,
         entry_point: Some(entry),
         compilation_options: Default::default(),
-        cache: None,
+        cache,
     })
 }
 fn check_canvas(gpu: &Gpu, canvas: [u32; 2]) -> Result<()> {

@@ -73,7 +73,7 @@ impl RayTracer {
             label: Some("software ray/triangle queries"),
             source: wgpu::ShaderSource::Wgsl(crysirror_shaders::wgsl::RAYTRACE.into()),
         });
-        let pipeline = d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { cache: None,
+        let pipeline = d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { cache: gpu.pipeline_cache.as_ref(),
             label: Some("compute raytrace"),
             layout: Some(&pl),
             module: &shader,

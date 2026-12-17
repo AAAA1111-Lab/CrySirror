@@ -12,6 +12,8 @@ struct FrameTex {
     render: wgpu::TextureView,
     /// Raw (non-sRGB) view: the wipe samples gamma-encoded bytes.
     raw: wgpu::TextureView,
+    present_render: wgpu::BindGroup,
+    present_raw: wgpu::BindGroup,
 }
 struct Frames {
     size: [u32; 2],
@@ -23,6 +25,10 @@ struct Frames {
 pub(super) struct TransitionPipelines {
     format: wgpu::TextureFormat,
     raw_format: wgpu::TextureFormat,
+    /// Whether `raw` really is a distinct view. GLES reuses the storage format,
+    /// so there it is another sRGB view and the wipe's gamma-suppressing read
+    /// would be wrong by one encode.
+    distinct_raw_view: bool,
     present_layout: wgpu::BindGroupLayout,
     copy_pipeline: wgpu::RenderPipeline,
     /// The copy into an 8-bit UNORM display that needs explicit sRGB encoding.
@@ -96,8 +102,10 @@ fn pixel(device: &wgpu::Device, queue: &wgpu::Queue, rgba: [u8; 4]) -> wgpu::Tex
 impl TransitionPipelines {
     pub(super) fn new(
         device: &wgpu::Device,
+        cache: Option<&wgpu::PipelineCache>,
         queue: &wgpu::Queue,
         format: wgpu::TextureFormat,
+        distinct_raw_view: bool,
     ) -> Self {
         let raw_format = format.remove_srgb_suffix();
         let present_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -114,7 +122,7 @@ impl TransitionPipelines {
             immediate_size: 0,
         });
         let present = |entry: &str| {
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor { cache: None,
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor { cache,
                 label: Some("present"),
                 layout: Some(&present_pl),
                 vertex: wgpu::VertexState {
@@ -177,7 +185,7 @@ impl TransitionPipelines {
             bind_group_layouts: &[Some(&wipe_layout)],
             immediate_size: 0,
         });
-        let wipe_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor { cache: None,
+        let wipe_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor { cache,
             label: Some("siglus wipe"),
             layout: Some(&wipe_pl),
             vertex: wgpu::VertexState {
@@ -202,7 +210,7 @@ impl TransitionPipelines {
             source: wgpu::ShaderSource::Wgsl(crysirror_shaders::wgsl::ORDERED_DITHER.into()),
         });
         let ordered_dither_pipeline =
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor { cache: None,
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor { cache,
                 label: Some("engine ordered dither"),
                 layout: Some(&wipe_pl),
                 vertex: wgpu::VertexState {
@@ -231,6 +239,7 @@ impl TransitionPipelines {
         Self {
             format,
             raw_format,
+            distinct_raw_view,
             present_layout,
             copy_pipeline,
             encode_pipeline,
@@ -244,6 +253,15 @@ impl TransitionPipelines {
         }
     }
     fn frame_tex(&self, device: &wgpu::Device, size: [u32; 2]) -> FrameTex {
+        // Where the backend cannot give a second format, `raw` must be the same
+        // view rather than a request the driver will ignore: a distinct view
+        // object over one format is fine, but callers that assume "raw means
+        // bytes" are the ones this engine has to stop trusting.
+        let view_formats: &[wgpu::TextureFormat] = if self.distinct_raw_view {
+            &[self.format]
+        } else {
+            &[]
+        };
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("composed frame"),
             size: wgpu::Extent3d {
@@ -256,20 +274,42 @@ impl TransitionPipelines {
             dimension: wgpu::TextureDimension::D2,
             format: self.raw_format,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC,
-            view_formats: &[self.format],
+            view_formats,
         });
         let render = texture.create_view(&wgpu::TextureViewDescriptor {
             format: Some(self.format),
             ..Default::default()
         });
         let raw = texture.create_view(&wgpu::TextureViewDescriptor {
-            format: Some(self.raw_format),
+            format: Some(if self.distinct_raw_view {
+                self.raw_format
+            } else {
+                self.format
+            }),
             ..Default::default()
+        });
+        let present_render = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("present render"),
+            layout: &self.present_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::TextureView(&render),
+            }],
+        });
+        let present_raw = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("present raw"),
+            layout: &self.present_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::TextureView(&raw),
+            }],
         });
         FrameTex {
             texture,
             render,
             raw,
+            present_render,
+            present_raw,
         }
     }
 }
@@ -279,8 +319,12 @@ impl Transitions {
         Self { pipelines, encode, frames: None, mask: None }
     }
 
-    /// The view this frame composes into.
-    pub(crate) fn begin(&mut self, device: &wgpu::Device, size: [u32; 2]) -> &wgpu::TextureView {
+    /// The sRGB and raw views this frame composes into.
+    pub(crate) fn begin_views(
+        &mut self,
+        device: &wgpu::Device,
+        size: [u32; 2],
+    ) -> (&wgpu::TextureView, &wgpu::TextureView) {
         if self.frames.as_ref().map_or(true, |f| f.size != size) {
             self.frames = Some(Frames {
                 size,
@@ -292,7 +336,12 @@ impl Transitions {
             });
         }
         let f = self.frames.as_ref().unwrap();
-        &f.tex[1 - f.last].render
+        let cur = 1 - f.last;
+        (&f.tex[cur].render, &f.tex[cur].raw)
+    }
+    /// The view this frame composes into.
+    pub(crate) fn begin(&mut self, device: &wgpu::Device, size: [u32; 2]) -> &wgpu::TextureView {
+        self.begin_views(device, size).0
     }
     /// The texture behind `begin`'s view, for `Paint::Backdrop`, with its formats.
     pub(crate) fn composing(&self) -> Option<(wgpu::Texture, wgpu::TextureFormat, wgpu::TextureFormat)> {
@@ -345,7 +394,7 @@ impl Transitions {
     ) {
         let f = self.frames.as_mut().expect("begin() before finish()");
         let cur = 1 - f.last;
-        let present_src;
+        let present_bind;
         let pipeline;
         match transition {
             Some(t) => {
@@ -447,11 +496,11 @@ impl Transitions {
                 pass.set_bind_group(0, &bind, &[]);
                 pass.draw(0..3, 0..1);
                 drop(pass);
-                present_src = &out.raw;
+                present_bind = &out.present_raw;
                 pipeline = &self.pipelines.decode_pipeline;
             }
             None => {
-                present_src = &f.tex[cur].render;
+                present_bind = &f.tex[cur].present_render;
                 pipeline = if self.encode {
                     &self.pipelines.encode_pipeline
                 } else {
@@ -459,14 +508,6 @@ impl Transitions {
                 };
             }
         }
-        let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("present"),
-            layout: &self.pipelines.present_layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: wgpu::BindingResource::TextureView(present_src),
-            }],
-        });
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor { multiview_mask: None,
             label: Some("present"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment { depth_slice: None,
@@ -482,7 +523,7 @@ impl Transitions {
             occlusion_query_set: None,
         });
         pass.set_pipeline(pipeline);
-        pass.set_bind_group(0, &bind, &[]);
+        pass.set_bind_group(0, present_bind, &[]);
         pass.draw(0..3, 0..1);
         drop(pass);
         // Outside a transition the frame just shown becomes the retained old scene.
@@ -502,7 +543,7 @@ mod tests {
     fn direct_presentation_does_not_allocate_a_wipe_output() {
         let gpu = pollster::block_on(crate::Gpu::request(&wgpu::Instance::default(), None)).unwrap();
         let pipelines = std::sync::Arc::new(TransitionPipelines::new(
-            &gpu.device, &gpu.queue, wgpu::TextureFormat::Rgba8UnormSrgb,
+            &gpu.device, None, &gpu.queue, wgpu::TextureFormat::Rgba8UnormSrgb, gpu.distinct_srgb_views,
         ));
         let size = [8, 8];
         let target = pipelines.frame_tex(&gpu.device, size);

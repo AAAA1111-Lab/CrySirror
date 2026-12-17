@@ -252,7 +252,7 @@ fn triplanar_mask_modulates_emission_instead_of_extinguishing_background() {
     let target = texture(&g, "masked emission", format, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC);
     let depth = texture(&g, "masked emission depth", wgpu::TextureFormat::Depth32Float, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING).create_view(&Default::default());
     let attachment = texture(&g, "masked emission z attachment", wgpu::TextureFormat::Depth32Float, wgpu::TextureUsages::RENDER_ATTACHMENT).create_view(&Default::default());
-    let mut renderer = VfxRenderer::new(&g.device, format, 1).unwrap();
+    let mut renderer = VfxRenderer::new(&g.device, None, format, 1).unwrap();
     renderer.begin_frame(&frame_view(), 1).unwrap();
     renderer.prepare_cpu(&g, &frame, &mut assets, &depth).unwrap();
     renderer.finish_frame();
@@ -288,7 +288,7 @@ fn overlapping_particles_composite_one_coverage_layer() {
     let target = texture(&g, "layer output", format, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC);
     let depth = texture(&g, "layer depth", wgpu::TextureFormat::Depth32Float, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING);
     let depth = depth.create_view(&Default::default());
-    let mut renderer = VfxRenderer::new(&g.device, format, 1).unwrap();
+    let mut renderer = VfxRenderer::new(&g.device, None, format, 1).unwrap();
     renderer.begin_frame(&frame_view(), 1).unwrap();
     renderer.prepare_cpu(&g, &frame, &mut assets, &depth).unwrap();
     renderer.finish_frame();
@@ -375,7 +375,7 @@ fn texture_flipbook_mesh_and_ribbon_are_distinct_renderers() {
         wgpu::TextureFormat::Depth32Float,
         wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
     );
-    let mut renderer = VfxRenderer::new(&g.device, wgpu::TextureFormat::Rgba8Unorm, 1).unwrap();
+    let mut renderer = VfxRenderer::new(&g.device, None, wgpu::TextureFormat::Rgba8Unorm, 1).unwrap();
     renderer.begin_frame(&frame_view(), 1).unwrap();
     renderer
         .prepare_cpu(
@@ -458,7 +458,7 @@ fn soft_particle_uses_prepass_depth_in_world_units() {
             wgpu::TextureFormat::Depth32Float,
             wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
         );
-        let mut renderer = VfxRenderer::new(&g.device, wgpu::TextureFormat::Rgba8Unorm, 1).unwrap();
+        let mut renderer = VfxRenderer::new(&g.device, None, wgpu::TextureFormat::Rgba8Unorm, 1).unwrap();
         renderer.begin_frame(&view, 1).unwrap();
         renderer
             .prepare_cpu(
@@ -559,7 +559,7 @@ fn gpu_resident_alpha_particles_sort_per_view_before_indirect_draw() {
         wgpu::TextureFormat::Depth32Float,
         wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
     );
-    let mut renderer = VfxRenderer::new(&g.device, wgpu::TextureFormat::Rgba8Unorm, 1).unwrap();
+    let mut renderer = VfxRenderer::new(&g.device, None, wgpu::TextureFormat::Rgba8Unorm, 1).unwrap();
     renderer.begin_frame(&frame_view(), 1).unwrap();
     let mut encoder = g.device.create_command_encoder(&Default::default());
     depth_clear(&mut encoder, &pre.create_view(&Default::default()), 1.);
@@ -604,7 +604,7 @@ fn authored_world_particle_layers_split_births_and_keep_foreground_last() {
     let depth=texture(&g,"depth",wgpu::TextureFormat::Depth32Float,wgpu::TextureUsages::RENDER_ATTACHMENT|wgpu::TextureUsages::TEXTURE_BINDING);
     let depth=depth.create_view(&Default::default());
     let sampled=texture(&g,"sampled prepass",wgpu::TextureFormat::Depth32Float,wgpu::TextureUsages::RENDER_ATTACHMENT|wgpu::TextureUsages::TEXTURE_BINDING).create_view(&Default::default());
-    let mut r=VfxRenderer::new(&g.device,format,1).unwrap();
+    let mut r=VfxRenderer::new(&g.device,None,format,1).unwrap();
     let nearest=particle(1,[0.,0.,1.],[0.,0.,1.,1.]);
     let middle=particle(2,[0.,0.,0.],[0.,1.,0.,1.]);
     let far=particle(3,[0.,0.,-2.],[1.,0.,0.,1.]);
@@ -877,7 +877,7 @@ fn authenticated_sibling_priority_precedes_individual_distance_in_world_bucket()
     let target=texture(&g,"sibling order",format,wgpu::TextureUsages::RENDER_ATTACHMENT|wgpu::TextureUsages::COPY_SRC);
     let depth=texture(&g,"attachment",wgpu::TextureFormat::Depth32Float,wgpu::TextureUsages::RENDER_ATTACHMENT|wgpu::TextureUsages::TEXTURE_BINDING).create_view(&Default::default());
     let pre=texture(&g,"opaque prepass",wgpu::TextureFormat::Depth32Float,wgpu::TextureUsages::RENDER_ATTACHMENT|wgpu::TextureUsages::TEXTURE_BINDING).create_view(&Default::default());
-    let mut r=VfxRenderer::new(&g.device,format,1).unwrap();let mut view=frame_view();view.particle_layer_distances=Some([10.,50.]);
+    let mut r=VfxRenderer::new(&g.device,None,format,1).unwrap();let mut view=frame_view();view.particle_layer_distances=Some([10.,50.]);
     let mut green=emitter(1,sprite(None,1,1,0.,BlendMode::Alpha),vec![particle(0,[0.,0.,1.],[0.,1.,0.,1.])]);
     let mut red=emitter(2,sprite(None,1,1,0.,BlendMode::Additive),vec![particle(0,[0.,0.,-1.],[1.,0.,0.,1.])]);
     let root=Root{root:17,position:[0.;3],priority:3,bucket:Distance};
@@ -947,7 +947,7 @@ fn lifetime_grid_wraps_by_cycles_on_the_cpu_sprite_path() {
     let target=texture(&g,"color",wgpu::TextureFormat::Rgba8Unorm,wgpu::TextureUsages::RENDER_ATTACHMENT|wgpu::TextureUsages::COPY_SRC);
     let depth=texture(&g,"depth",wgpu::TextureFormat::Depth32Float,wgpu::TextureUsages::RENDER_ATTACHMENT);
     let opaque=texture(&g,"opaque",wgpu::TextureFormat::Depth32Float,wgpu::TextureUsages::RENDER_ATTACHMENT|wgpu::TextureUsages::TEXTURE_BINDING);
-    let mut renderer=VfxRenderer::new(&g.device,wgpu::TextureFormat::Rgba8Unorm,1).unwrap();
+    let mut renderer=VfxRenderer::new(&g.device,None,wgpu::TextureFormat::Rgba8Unorm,1).unwrap();
     renderer.begin_frame(&frame_view(),1).unwrap();
     renderer.prepare_cpu(&g,&frame,&mut assets,&opaque.create_view(&Default::default())).unwrap();
     renderer.finish_frame();

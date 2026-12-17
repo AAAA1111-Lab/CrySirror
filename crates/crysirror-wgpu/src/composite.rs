@@ -55,7 +55,7 @@ pub(super) struct Compositor {
     snapshots: BTreeMap<(String, u64, [u32; 2]), Snapshot>,
 }
 impl CompositePipeline {
-    pub(super) fn new(d: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
+    pub(super) fn new(d: &wgpu::Device, cache: Option<&wgpu::PipelineCache>, format: wgpu::TextureFormat) -> Self {
         let layout = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("subtree crossfade"),
             entries: &[
@@ -114,7 +114,7 @@ impl CompositePipeline {
         let pipeline = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("subtree crossfade"),
             layout: Some(&pl),
-            cache: None,
+            cache,
             vertex: wgpu::VertexState {
                 module: &shader,
                 entry_point: Some("vs_main"),
@@ -744,13 +744,18 @@ impl Renderer {
                             },
                         ],
                     });
+                let id = self.next_tex_id();
                 products.insert(
                     key,
                     Texture {
+                        id,
                         bind,
                         view,
+                        raw_bind: None,
+                        raw_view: None,
                         texture: output,
                         bytes: pixel_count * bytes_per_pixel,
+                        opaque: false,
                     },
                 );
             }
@@ -1017,10 +1022,7 @@ impl Renderer {
             .compositor
             .take()
             .unwrap_or_else(|| Compositor::new(self));
-        let gpu = self.gpu.clone();
-        let format = self.format;
         let result = (|| {
-            let mut scratch = None::<([u32; 2], wgpu::TextureView)>;
             let mut alpha_uniform = None;
             for (owner, size, layers) in snapshots {
                 let key = Self::snapshot_key(assets, owner, size, &layers)?;
@@ -1037,9 +1039,6 @@ impl Renderer {
                     layers: layers.clone(),
                 };
                 paint.validate()?;
-                if scratch.as_ref().is_some_and(|(previous, _)| *previous != size) {
-                    scratch = None;
-                }
                 ensure!(
                     size.iter()
                         .all(|n| *n > 0 && *n <= self.gpu.device.limits().max_texture_dimension_2d),
@@ -1058,10 +1057,16 @@ impl Renderer {
                 c.renderer.retire_unused_textures(assets)?;
                 let (resident_bytes, isolated_bytes) =
                     self.trim_isolated_snapshot_caches(&mut c.renderer, work_bytes);
+                self.trim_snapshot_work_for_budget(
+                    size,
+                    (256u64 * 1024 * 1024)
+                        .saturating_sub(resident_bytes + isolated_bytes + work_bytes),
+                );
+                let cached_work_bytes = self.other_snapshot_work_bytes(size);
                 ensure!(
-                    resident_bytes + isolated_bytes + work_bytes
+                    resident_bytes + isolated_bytes + cached_work_bytes + work_bytes
                         <= 256 * 1024 * 1024,
-                    "snapshot and texture caches exceed 256 MiB (resident={resident_bytes}, isolated={isolated_bytes}, working={work_bytes})"
+                    "snapshot and texture caches exceed 256 MiB (resident={resident_bytes}, isolated={isolated_bytes}, cached_work={cached_work_bytes}, working={work_bytes})"
                 );
                 let Some(_pins) = Self::snapshot_dependencies(
                     &mut self.snapshot_plain_images,
@@ -1072,48 +1077,48 @@ impl Renderer {
                 else {
                     continue;
                 };
-                let make = |label| {
-                    gpu.device.create_texture(&wgpu::TextureDescriptor {
-                        label: Some(label),
-                        size: wgpu::Extent3d {
-                            width: size[0],
-                            height: size[1],
-                            depth_or_array_layers: 1,
-                        },
-                        mip_level_count: 1,
-                        sample_count: 1,
-                        dimension: wgpu::TextureDimension::D2,
-                        format,
-                        // COPY_SRC: compacted canvases are materialized from it.
-                        usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                            | wgpu::TextureUsages::TEXTURE_BINDING
-                            | wgpu::TextureUsages::COPY_SRC,
-                        view_formats: &[],
-                    })
-                };
-                // The conversion below is submitted before the next isolated
-                // draw. Queue order protects the reused attachment while the
-                // immutable outputs keep their own textures.
-                let (_, input) = scratch.get_or_insert_with(|| {
-                    let view = make("immutable snapshot isolated input")
-                        .create_view(&Default::default());
-                    (size, view)
-                });
+                // Render through persistent per-size work targets and copy the
+                // result into the content-keyed texture. The content-keyed
+                // texture never becomes a render attachment, so drivers that
+                // compile programs per framebuffer (Adreno) compile once per
+                // size instead of once per snapshot content.
+                let work = self.snapshot_work_targets(size, pixels * pixel_bytes * 2)?;
                 c.renderer.render(
                     &SceneState::default(),
                     assets,
-                    RenderTarget { view: input, size },
+                    RenderTarget { view: &work.input_view, size },
                     size,
                     [0; 4],
                 )?;
                 let (resident_bytes, isolated_bytes) =
                     self.trim_isolated_snapshot_caches(&mut c.renderer, work_bytes);
-                ensure!(
-                    resident_bytes + isolated_bytes + work_bytes
-                        <= 256 * 1024 * 1024,
-                    "snapshot and texture caches exceed 256 MiB (resident={resident_bytes}, isolated={isolated_bytes}, working={work_bytes})"
+                self.trim_snapshot_work_for_budget(
+                    size,
+                    (256u64 * 1024 * 1024)
+                        .saturating_sub(resident_bytes + isolated_bytes + work_bytes),
                 );
-                let output = make("immutable snapshot straight alpha");
+                let cached_work_bytes = self.other_snapshot_work_bytes(size);
+                ensure!(
+                    resident_bytes + isolated_bytes + cached_work_bytes + work_bytes
+                        <= 256 * 1024 * 1024,
+                    "snapshot and texture caches exceed 256 MiB (resident={resident_bytes}, isolated={isolated_bytes}, cached_work={cached_work_bytes}, working={work_bytes})"
+                );
+                let output = self.gpu.device.create_texture(&wgpu::TextureDescriptor {
+                    label: Some("immutable snapshot straight alpha"),
+                    size: wgpu::Extent3d {
+                        width: size[0],
+                        height: size[1],
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: self.format,
+                    usage: wgpu::TextureUsages::COPY_DST
+                        | wgpu::TextureUsages::COPY_SRC
+                        | wgpu::TextureUsages::TEXTURE_BINDING,
+                    view_formats: &[],
+                });
                 let view = output.create_view(&Default::default());
                 let uniform = alpha_uniform.get_or_insert_with(|| {
                     self.gpu.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -1124,6 +1129,8 @@ impl Renderer {
                 });
                 // Reuse the tested isolated compositor's alpha conversion with
                 // identical endpoints. There is no animation or screen capture.
+                // Binding 2 is the layout's uniform slot (not a texture): the
+                // compositor shader reads its crossfade parameters from here.
                 let bind = self
                     .gpu
                     .device
@@ -1133,11 +1140,11 @@ impl Renderer {
                         entries: &[
                             wgpu::BindGroupEntry {
                                 binding: 0,
-                                resource: wgpu::BindingResource::TextureView(input),
+                                resource: wgpu::BindingResource::TextureView(&work.input_view),
                             },
                             wgpu::BindGroupEntry {
                                 binding: 1,
-                                resource: wgpu::BindingResource::TextureView(input),
+                                resource: wgpu::BindingResource::TextureView(&work.input_view),
                             },
                             wgpu::BindGroupEntry {
                                 binding: 2,
@@ -1146,7 +1153,7 @@ impl Renderer {
                             // Rule slot unused here (params.a.z = 0).
                             wgpu::BindGroupEntry {
                                 binding: 3,
-                                resource: wgpu::BindingResource::TextureView(input),
+                                resource: wgpu::BindingResource::TextureView(&work.input_view),
                             },
                         ],
                     });
@@ -1155,7 +1162,7 @@ impl Renderer {
                     let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                         label: Some("snapshot alpha conversion"),
                         color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                            view: &view,
+                            view: &work.converted_view,
                             depth_slice: None,
                             resolve_target: None,
                             ops: wgpu::Operations {
@@ -1172,6 +1179,25 @@ impl Renderer {
                     pass.set_bind_group(0, &bind, &[]);
                     pass.draw(0..3, 0..1);
                 }
+                encoder.copy_texture_to_texture(
+                    wgpu::TexelCopyTextureInfo {
+                        texture: &work.converted_texture,
+                        mip_level: 0,
+                        origin: wgpu::Origin3d::ZERO,
+                        aspect: wgpu::TextureAspect::All,
+                    },
+                    wgpu::TexelCopyTextureInfo {
+                        texture: &output,
+                        mip_level: 0,
+                        origin: wgpu::Origin3d::ZERO,
+                        aspect: wgpu::TextureAspect::All,
+                    },
+                    wgpu::Extent3d {
+                        width: size[0],
+                        height: size[1],
+                        depth_or_array_layers: 1,
+                    },
+                );
                 self.gpu.queue.submit(Some(encoder.finish()));
                 let bind = self
                     .gpu
@@ -1190,13 +1216,18 @@ impl Renderer {
                             },
                         ],
                     });
+                let id = self.next_tex_id();
                 self.textures.insert(
                     key,
                     Texture {
+                        id,
                         bind,
                         view,
+                        raw_bind: None,
+                        raw_view: None,
                         texture: output,
                         bytes: pixels * pixel_bytes,
+                        opaque: false,
                     },
                 );
                 self.snapshot_rasterizations = self.snapshot_rasterizations.saturating_add(1);
@@ -1208,7 +1239,105 @@ impl Renderer {
     }
 }
 
+/// Persistent per-size work targets for snapshot materialization. Reusing one
+/// framebuffer per size keeps drivers that compile programs per framebuffer
+/// (Adreno) from recompiling for every snapshot content change. Bounded by
+/// count and byte budget so dynamic snapshot sizes cannot grow VRAM forever.
+const SNAPSHOT_WORK_MAX_ENTRIES: usize = 8;
+const SNAPSHOT_WORK_MAX_BYTES: u64 = 64 * 1024 * 1024;
+#[derive(Clone)]
+pub(crate) struct SnapshotWorkTargets {
+    pub input_texture: wgpu::Texture,
+    pub input_view: wgpu::TextureView,
+    pub converted_texture: wgpu::Texture,
+    pub converted_view: wgpu::TextureView,
+    pub bytes: u64,
+    pub last_use: u64,
+}
 impl Renderer {
+    fn other_snapshot_work_bytes(&self, current: [u32; 2]) -> u64 {
+        self.snapshot_work
+            .iter()
+            .filter(|(k, _)| **k != current)
+            .map(|(_, v)| v.bytes)
+            .sum()
+    }
+    fn trim_snapshot_work_for_budget(&mut self, keep: [u32; 2], max_other_bytes: u64) {
+        while self.other_snapshot_work_bytes(keep) > max_other_bytes {
+            let Some(oldest) = self
+                .snapshot_work
+                .iter()
+                .filter(|(k, _)| **k != keep)
+                .min_by_key(|(_, v)| v.last_use)
+                .map(|(k, _)| *k)
+            else {
+                break;
+            };
+            self.snapshot_work.remove(&oldest);
+        }
+    }
+    fn snapshot_work_targets(&mut self, size: [u32; 2], bytes: u64) -> Result<SnapshotWorkTargets> {
+        let stamp = self.snapshot_rasterizations.saturating_add(1);
+        if let Some(existing) = self.snapshot_work.get_mut(&size) {
+            existing.last_use = stamp;
+            return Ok(existing.clone());
+        }
+        // Evict least-recently-used cached sizes before allocating a new pair
+        // so resident work targets stay within the count and VRAM ceilings.
+        while self.snapshot_work.len() >= SNAPSHOT_WORK_MAX_ENTRIES
+            || self
+                .snapshot_work
+                .values()
+                .map(|v| v.bytes)
+                .sum::<u64>()
+                .saturating_add(bytes)
+                > SNAPSHOT_WORK_MAX_BYTES
+        {
+            let Some(oldest) = self
+                .snapshot_work
+                .iter()
+                .min_by_key(|(_, v)| v.last_use)
+                .map(|(k, _)| *k)
+            else {
+                break;
+            };
+            self.snapshot_work.remove(&oldest);
+        }
+        let input_texture = self.gpu.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("snapshot work input"),
+            size: wgpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: self.format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let input_view = input_texture.create_view(&Default::default());
+        let converted_texture = self.gpu.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("snapshot work converted"),
+            size: wgpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: self.format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let converted_view = converted_texture.create_view(&Default::default());
+        let targets = SnapshotWorkTargets {
+            input_texture,
+            input_view,
+            converted_texture,
+            converted_view,
+            bytes,
+            last_use: stamp,
+        };
+        if bytes <= SNAPSHOT_WORK_MAX_BYTES {
+            self.snapshot_work.insert(size, targets.clone());
+        }
+        Ok(targets)
+    }
     /// The straight-alpha pixels of a snapshot this renderer has rasterized
     /// (a compacted canvas), or `None` while it has not been drawn yet.
     pub fn read_snapshot(

@@ -126,7 +126,7 @@ fn prepare_vfx(
                 VfxResident {
                     generation: g.generation,
                     progress: g.progress.clone(),
-                    sim: crate::vfx_gpu::GpuSimulation::new(&gpu.device, g.emitter.spec.capacity)?,
+                    sim: crate::vfx_gpu::GpuSimulation::new(&gpu.device, gpu.pipeline_cache.as_ref(), g.emitter.spec.capacity)?,
                     pending: None,
                 },
             );
@@ -314,7 +314,7 @@ struct GiGpu {
     stats: GiStats,
 }
 impl GiGpu {
-    fn new(d: &wgpu::Device) -> Self {
+    fn new(d: &wgpu::Device, cache: Option<&wgpu::PipelineCache>) -> Self {
         let bgl = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("gi project"),
             entries: &[
@@ -360,7 +360,7 @@ impl GiGpu {
             immediate_size: 0,
         });
         let pipe = d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-            cache: None,
+            cache,
             label: Some("gi project"),
             layout: Some(&layout),
             module: &module,
@@ -419,7 +419,7 @@ struct VsmGpu {
     bounds: HashMap<u64, ShadowCasterState>,
 }
 impl VsmGpu {
-    fn new(d: &wgpu::Device) -> Self {
+    fn new(d: &wgpu::Device, cache: Option<&wgpu::PipelineCache>) -> Self {
         let bytes = 4 * crate::vsm::TABLE_ENTRIES as u64;
         let mark_bgl = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("vsm mark"),
@@ -466,7 +466,7 @@ impl VsmGpu {
             immediate_size: 0,
         });
         let mark_pipe = d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-            cache: None,
+            cache,
             label: Some("vsm mark"),
             layout: Some(&layout),
             module: &module,
@@ -489,7 +489,7 @@ impl VsmGpu {
             immediate_size: 0,
         });
         let clear_pipe = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            cache: None,
+            cache,
             label: Some("shadow page clear"),
             layout: Some(&empty),
             vertex: wgpu::VertexState {
@@ -654,7 +654,7 @@ struct LodGpu {
     args: wgpu::Buffer,
 }
 impl LodGpu {
-    fn new(d: &wgpu::Device) -> Self {
+    fn new(d: &wgpu::Device, cache: Option<&wgpu::PipelineCache>) -> Self {
         let entry = |binding, ty| wgpu::BindGroupLayoutEntry {
             binding,
             visibility: wgpu::ShaderStages::COMPUTE,
@@ -697,7 +697,7 @@ impl LodGpu {
             immediate_size: 0,
         });
         let pipe = d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-            cache: None,
+            cache,
             label: Some("lod select"),
             layout: Some(&layout),
             module: &module,
@@ -1320,6 +1320,7 @@ impl SurfacePipelines {
 
     fn shadow_pipeline(
         d: &wgpu::Device,
+        cache: Option<&wgpu::PipelineCache>,
         module: &wgpu::ShaderModule,
         layout: &wgpu::PipelineLayout,
         skinned: bool,
@@ -1329,7 +1330,7 @@ impl SurfacePipelines {
     ) -> wgpu::RenderPipeline {
         let buffers = [Some(vertex_layout()), Some(skin_layout())];
         d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            cache: None,
+            cache,
             label: Some(label),
             layout: Some(layout),
             vertex: wgpu::VertexState {
@@ -1360,11 +1361,15 @@ impl SurfacePipelines {
         })
     }
 
-    fn prepare_native_sun(&mut self, device: &wgpu::Device) -> Result<()> {
+    fn prepare_native_sun(
+        &mut self,
+        device: &wgpu::Device,
+        cache: Option<&wgpu::PipelineCache>,
+    ) -> Result<()> {
         if self.native_sun.is_none() {
             let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
             let pipelines = [false, true].map(|skin| Self::shadow_pipeline(
-                device, &self.shadow_module, &self.shadow_layout, skin,
+                device, cache, &self.shadow_module, &self.shadow_layout, skin,
                 crate::program::native_sun::DEPTH_FORMAT,
                 // Comparison bias is in the native receiver's parameter rows.
                 // Never apply the generic PBR 32-bit bias to this 16-bit atlas.
@@ -1380,6 +1385,7 @@ impl SurfacePipelines {
 
     fn build(
         gpu: &Gpu,
+        cache: Option<&wgpu::PipelineCache>,
         frame_bgl: &wgpu::BindGroupLayout,
         material_bgl: &wgpu::BindGroupLayout,
         object_bgl: &wgpu::BindGroupLayout,
@@ -1414,7 +1420,7 @@ impl SurfacePipelines {
         let outline_pipeline = |skinned: bool| {
             let buffers = [Some(vertex_layout()), Some(skin_layout())];
             d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                cache: None,
+cache,
                 label: Some("toon outline"),
                 layout: Some(&main_layout),
                 vertex: wgpu::VertexState {
@@ -1473,7 +1479,7 @@ impl SurfacePipelines {
         let prepass_pipeline = |cull: Option<wgpu::Face>, skinned: bool| {
             let buffers = [Some(vertex_layout()), Some(skin_layout())];
             d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                cache: None,
+                cache,
                 label: Some("prepass"),
                 layout: Some(&main_layout),
                 vertex: wgpu::VertexState {
@@ -1510,7 +1516,7 @@ impl SurfacePipelines {
             immediate_size: 0,
         });
         let [shadow, shadow_skin] = [false, true].map(|skin| Self::shadow_pipeline(
-            d, &shadow_sh, &shadow_layout, skin, DEPTH,
+            d, cache, &shadow_sh, &shadow_layout, skin, DEPTH,
             wgpu::DepthBiasState { constant: 2, slope_scale: 2.0, clamp: 0.0 },
             "shadow",
         ));
@@ -1861,7 +1867,7 @@ impl PbrRenderer {
             immediate_size: 0,
         });
         let sky = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            cache: None,
+            cache: gpu.pipeline_cache.as_ref(),
             label: Some("sky"),
             layout: Some(&sky_layout),
             vertex: wgpu::VertexState {
@@ -1894,7 +1900,7 @@ impl PbrRenderer {
                 immediate_size: 0,
             });
             d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                cache: None,
+                cache: gpu.pipeline_cache.as_ref(),
                 label: Some(label),
                 layout: Some(&layout),
                 vertex: wgpu::VertexState {
@@ -2118,7 +2124,7 @@ impl PbrRenderer {
         let post_buf = uniform("post", 176);
         let object_capacity = 256;
         let object_buf = uniform("pbr objects", OBJECT_STRIDE * object_capacity);
-        let particles = crate::particles::Particles::new(d, HDR, samples)?;
+let particles = crate::particles::Particles::new(d, gpu.pipeline_cache.as_ref(), HDR, samples)?;
         let palette_capacity = 1024u64;
         let palette_buf = d.create_buffer(&wgpu::BufferDescriptor {
             label: Some("joint palettes"),
@@ -2229,6 +2235,7 @@ impl PbrRenderer {
 
         let pipelines = SurfacePipelines::build(
             &gpu,
+            gpu.pipeline_cache.as_ref(),
             &frame_bgl,
             &material_bgl,
             &object_bgl,
@@ -2262,11 +2269,12 @@ impl PbrRenderer {
             },
             light_bufs: crate::lights::LightBuffers::new(d),
             lod_stats: LodStats::default(),
-            lod_gpu: LodGpu::new(d),
-            vsm: VsmGpu::new(d),
-            gi: GiGpu::new(d),
+            lod_gpu: LodGpu::new(d, gpu.pipeline_cache.as_ref()),
+            vsm: VsmGpu::new(d, gpu.pipeline_cache.as_ref()),
+            gi: GiGpu::new(d, gpu.pipeline_cache.as_ref()),
             probes: crate::probes::ProbeResources::new(
                 d,
+                gpu.pipeline_cache.as_ref(),
                 &gpu.queue,
                 HDR,
                 DEPTH,
@@ -2966,6 +2974,7 @@ impl PbrRenderer {
             let source = std::str::from_utf8(&bytes).context("custom shader UTF-8")?;
             let pipelines = SurfacePipelines::build(
                 &self.gpu,
+                self.gpu.pipeline_cache.as_ref(),
                 &self.frame_bgl,
                 &self.material_bgl,
                 &self.object_bgl,
@@ -5533,9 +5542,9 @@ impl PbrRenderer {
                 self.native_sun = crate::program::native_sun::Targets::allocate(&self.gpu);
             }
             if self.native_sun.is_some() {
-                self.pipelines.prepare_native_sun(d)?;
+                self.pipelines.prepare_native_sun(d, self.gpu.pipeline_cache.as_ref())?;
                 for family in self.custom_pipelines.values_mut() {
-                    family.prepare_native_sun(d)?;
+                    family.prepare_native_sun(d, self.gpu.pipeline_cache.as_ref())?;
                 }
             }
         }

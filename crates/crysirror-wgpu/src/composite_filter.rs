@@ -111,7 +111,7 @@ impl Filter {
                     module: &shader,
                     entry_point: Some("cs_main"),
                     compilation_options: Default::default(),
-                    cache: None,
+                    cache: gpu.pipeline_cache.as_ref(),
                 });
             (pipeline, layout)
         };

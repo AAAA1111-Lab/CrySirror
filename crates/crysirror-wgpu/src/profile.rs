@@ -4,18 +4,25 @@ use crate::Gpu;
 use crysirror_tasks::profile::Profiler;
 use std::sync::mpsc::{self, Receiver};
 pub(crate) fn features(adapter: &wgpu::Adapter) -> wgpu::Features {
-    let required = wgpu::Features::TIMESTAMP_QUERY;
-    if adapter.features().contains(required)
+    // The persisted driver pipeline cache is created on every device, so its
+    // feature must be requested whenever the adapter offers it. Without it
+    // `create_pipeline_cache` is a validation error and no cache can be saved,
+    // leaving every launch to recompile every pipeline.
+    let mut required = if adapter.features().contains(wgpu::Features::PIPELINE_CACHE) {
+        wgpu::Features::PIPELINE_CACHE
+    } else {
+        wgpu::Features::empty()
+    };
+    if adapter.features().contains(wgpu::Features::TIMESTAMP_QUERY)
         && adapter
             .get_downlevel_capabilities()
             .flags
             .contains(wgpu::DownlevelFlags::COMPUTE_SHADERS)
         && adapter.limits().max_storage_buffers_per_shader_stage >= 1
     {
-        required
-    } else {
-        wgpu::Features::empty()
+        required |= wgpu::Features::TIMESTAMP_QUERY;
     }
+    required
 }
 struct Slot {
     query: wgpu::QuerySet,
@@ -31,6 +38,7 @@ pub(crate) struct GpuTimings {
     pub dropped: u64,
     pub failures: u64,
     admitted: bool,
+    active: bool,
 }
 const MAX_TIMING_RENDERERS: usize = 4;
 static TIMING_RENDERERS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -95,7 +103,7 @@ impl GpuTimings {
                     module: &shader,
                     entry_point: Some("main"),
                     compilation_options: Default::default(),
-                    cache: None,
+                    cache: gpu.pipeline_cache.as_ref(),
                 });
             let scratch = gpu.device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("profiler marker storage"),
@@ -115,11 +123,15 @@ impl GpuTimings {
         };
         Self {
             admitted,
+            active: !slots.is_empty(),
             marker,
             slots,
             dropped: 0,
             failures: 0,
         }
+    }
+    pub fn set_active(&mut self, active: bool) {
+        self.active = active && !self.slots.is_empty();
     }
     pub fn pending(&self) -> usize {
         self.slots
@@ -128,7 +140,7 @@ impl GpuTimings {
             .count()
     }
     pub fn enabled(&self) -> bool {
-        !self.slots.is_empty()
+        self.active && !self.slots.is_empty()
     }
     /// Controlled capture/shutdown only. Live frames never call this fence.
     pub fn finish_offline(&mut self, gpu: &Gpu) -> anyhow::Result<()> {
@@ -149,6 +161,9 @@ impl GpuTimings {
         Ok(())
     }
     pub fn poll(&mut self, gpu: &Gpu) -> anyhow::Result<()> {
+        if !self.active && self.pending() == 0 {
+            return Ok(());
+        }
         gpu.device.poll(wgpu::PollType::Poll)?;
         for s in &mut self.slots {
             if let Some(receiver) = &s.completed {
@@ -224,6 +239,9 @@ impl GpuTimings {
         frame: u64,
         stage: &'static str,
     ) -> Option<usize> {
+        if !self.active {
+            return None;
+        }
         // Keep one query pair available for the compositor when a frame
         // contains several optional intermediate-stage measurements.
         let limit = self.slots.len().saturating_sub(usize::from(stage != "frame"));

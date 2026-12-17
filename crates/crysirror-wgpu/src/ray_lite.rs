@@ -105,7 +105,7 @@ impl RayLite {
             depth_stencil: None,
             multisample: Default::default(),
             multiview_mask: None,
-            cache: None,
+            cache: gpu.pipeline_cache.as_ref(),
         });
         // Oversized fullscreen triangle: clip position, then top-left UV.
         let vertices: [f32; 12] = [-1., -1., 0., 1., 3., -1., 2., 1., -1., 3., 0., -1.];

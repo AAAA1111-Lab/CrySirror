@@ -331,7 +331,15 @@ fn blend_state(blend: BlendMode) -> wgpu::BlendState {
 }
 
 impl VfxRenderer {
-    fn raster_pipelines(d:&wgpu::Device, color:wgpu::TextureFormat,samples:u32,particle_layout:&wgpu::BindGroupLayout,ribbon_layout:&wgpu::BindGroupLayout,material_layout:&wgpu::BindGroupLayout)->Vec<wgpu::RenderPipeline>{
+    fn raster_pipelines(
+        d: &wgpu::Device,
+        cache: Option<&wgpu::PipelineCache>,
+        color: wgpu::TextureFormat,
+        samples: u32,
+        particle_layout: &wgpu::BindGroupLayout,
+        ribbon_layout: &wgpu::BindGroupLayout,
+        material_layout: &wgpu::BindGroupLayout,
+    ) -> Vec<wgpu::RenderPipeline> {
         let shader = d.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("VFX shared render"),
             source: wgpu::ShaderSource::Wgsl(crysirror_shaders::wgsl::VFX_RENDER.into()),
@@ -418,7 +426,7 @@ impl VfxRenderer {
                         ..Default::default()
                     },
                     multiview_mask: None,
-                    cache: None,
+                    cache,
                 }));
             }
         }
@@ -427,11 +435,11 @@ impl VfxRenderer {
     pub(crate) fn configure_reduced(&mut self, d:&wgpu::Device,z:Option<&wgpu::TextureView>){
         self.reduced_depth=z.cloned();
         if z.is_some() && self.samples>1 && self.resolved_rasters.is_none(){
-            self.resolved_rasters=Some(Self::raster_pipelines(d,self.color_format,1,&self.particle_layout,&self.ribbon_layout,&self.material_layout));
+            self.resolved_rasters=Some(Self::raster_pipelines(d,None,self.color_format,1,&self.particle_layout,&self.ribbon_layout,&self.material_layout));
         }
     }
 
-    pub fn new(d: &wgpu::Device, color: wgpu::TextureFormat, samples: u32) -> Result<Self> {
+    pub fn new(d: &wgpu::Device, cache: Option<&wgpu::PipelineCache>, color: wgpu::TextureFormat, samples: u32) -> Result<Self> {
         ensure!(
             matches!(samples, 1 | 2 | 4 | 8),
             "invalid VFX raster sample count"
@@ -524,7 +532,7 @@ impl VfxRenderer {
                 },
             ],
         });
-        let pipelines=Self::raster_pipelines(d,color,samples,&particle_layout,&ribbon_layout,&material_layout);
+        let pipelines=Self::raster_pipelines(d,cache,color,samples,&particle_layout,&ribbon_layout,&material_layout);
         let sort_layout = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("VFX alpha sort"),
             entries: &[
@@ -551,7 +559,7 @@ impl VfxRenderer {
                 module: &sort_shader,
                 entry_point: Some(entry),
                 compilation_options: Default::default(),
-                cache: None,
+                cache,
             })
         };
         let sort_initialize = make("initialize");
@@ -582,7 +590,7 @@ impl VfxRenderer {
                 module: &cull_shader,
                 entry_point: Some(entry),
                 compilation_options: Default::default(),
-                cache: None,
+                cache,
             })
         };
         let cull_initialize = cull_pipeline("initialize");
@@ -2168,7 +2176,7 @@ mod tests {
             view_formats: &[],
         });
         let mut renderer =
-            VfxRenderer::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm, 1).unwrap();
+            VfxRenderer::new(&gpu.device, gpu.pipeline_cache.as_ref(), wgpu::TextureFormat::Rgba8Unorm, 1).unwrap();
         renderer.begin_frame(&view, 1).unwrap();
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
         renderer

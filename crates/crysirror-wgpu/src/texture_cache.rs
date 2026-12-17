@@ -13,7 +13,7 @@ pub(super) struct RecentSnapshots {
 }
 
 impl RecentSnapshots {
-    fn park(&mut self, key: String, texture: Texture) {
+    pub(super) fn park(&mut self, key: String, texture: Texture) {
         const MAX_BYTES: u64 = 2 * 1024 * 1024;
         const MAX_ENTRIES: usize = 128;
         if !key.starts_with("snapshot:") || texture.texture.width() > 96
@@ -201,6 +201,7 @@ impl Renderer {
         self.preserve_capture_textures(&mut used);
         self.retain_frame_textures(&used);
         self.target_write_revisions.retain(|key,_|used.contains(key));
+        self.pinned_textures = used;
         Ok(())
     }
 }

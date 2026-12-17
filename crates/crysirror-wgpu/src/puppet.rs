@@ -124,7 +124,7 @@ fn blend_state(b: PartBlend) -> Option<wgpu::BlendState> {
 }
 
 impl PuppetPipelines {
-    pub fn new(d: &wgpu::Device, texture_layout: &wgpu::BindGroupLayout, output: wgpu::TextureFormat, premul: wgpu::TextureFormat) -> Self {
+    pub fn new(d: &wgpu::Device, cache: Option<&wgpu::PipelineCache>, texture_layout: &wgpu::BindGroupLayout, output: wgpu::TextureFormat, premul: wgpu::TextureFormat) -> Self {
         let shader = d.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("puppet"),
             source: wgpu::ShaderSource::Wgsl(crysirror_shaders::wgsl::PUPPET.into()),
@@ -182,7 +182,7 @@ impl PuppetPipelines {
                 Some(PartBlend::Cubism { .. }) => 5.,
                 _ => 0.,
             };
-            d.create_render_pipeline(&wgpu::RenderPipelineDescriptor { cache: None,
+            d.create_render_pipeline(&wgpu::RenderPipelineDescriptor { cache,
                 label: Some(label),
                 layout: Some(layout),
                 vertex: wgpu::VertexState { module: &shader, entry_point: Some(vs), buffers, compilation_options: Default::default() },
@@ -227,7 +227,7 @@ impl PuppetPipelines {
                 blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
                 write_mask: wgpu::ColorWrites::RED,
             }, None);
-        let resolve_to = |format: wgpu::TextureFormat| [false, true].map(|stored| d.create_render_pipeline(&wgpu::RenderPipelineDescriptor { cache: None,
+        let resolve_to = |format: wgpu::TextureFormat| [false, true].map(|stored| d.create_render_pipeline(&wgpu::RenderPipelineDescriptor { cache,
             label: Some("puppet resolve"),
             layout: Some(&layout),
             vertex: wgpu::VertexState { module: &shader, entry_point: Some("vs_full"), buffers: &[], compilation_options: Default::default() },

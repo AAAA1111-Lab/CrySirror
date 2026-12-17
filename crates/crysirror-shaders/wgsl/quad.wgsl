@@ -91,9 +91,12 @@ fn to_linear(c: vec3<f32>) -> vec3<f32> {
     return select(pow((x + 0.055) / 1.055, vec3<f32>(2.4)), x / 12.92, x <= vec3<f32>(0.04045));
 }
 // Out-of-texture taps are transparent (Siglus sample_tex0_safe).
-fn encoded_load(pixel:vec2<i32>,size:vec2<i32>)->vec4<f32> {
+fn encoded_load(pixel:vec2<i32>,size:vec2<i32>,raw:bool)->vec4<f32> {
     let p=((pixel%size)+size)%size;
     let c=textureLoad(image,p,0);
+    if raw {
+        return c;
+    }
     return vec4<f32>(to_gamma(c.rgb),c.a);
 }
 fn sample_axis(pixel:i32,size:i32,repeat:bool,mirror:bool)->i32 {
@@ -104,42 +107,53 @@ fn sample_axis(pixel:i32,size:i32,repeat:bool,mirror:bool)->i32 {
     if repeat {return ((pixel%size)+size)%size;}
     return clamp(pixel,0,size-1);
 }
-fn encoded_byte_load(pixel:vec2<i32>,size:vec2<i32>,flags:u32)->vec4<i32> {
+fn encoded_byte_load(pixel:vec2<i32>,size:vec2<i32>,flags:u32,raw:bool)->vec4<i32> {
     let p=vec2<i32>(sample_axis(pixel.x,size.x,(flags&256u)!=0u,(flags&512u)!=0u),
         sample_axis(pixel.y,size.y,(flags&1024u)!=0u,(flags&2048u)!=0u));
     let c=textureLoad(image,p,0);
+    if raw {
+        return vec4<i32>(round(c*255.0));
+    }
     return vec4<i32>(round(vec4<f32>(to_gamma(c.rgb),c.a)*255.0));
 }
 fn sample_color(uv:vec2<f32>,f:LayerFilter)->vec4<f32> {
     let flags=u32(f.c.w);
+    let ext=u32(f.i.w);
+    let raw=(ext&4u)!=0u;
     if (flags&128u)!=0u {
+        if (ext&8u)!=0u {
+            return textureSampleLevel(image,image_sampler,uv,0.0);
+        }
         let size=vec2<i32>(textureDimensions(image,0));
         if (flags&64u)!=0u {
-            return vec4<f32>(encoded_byte_load(vec2<i32>(floor(uv*vec2<f32>(size))),size,flags))/255.0;
+            return vec4<f32>(encoded_byte_load(vec2<i32>(floor(uv*vec2<f32>(size))),size,flags,raw))/255.0;
         }
         let p=uv*vec2<f32>(size)-vec2<f32>(0.5);
         let base=vec2<i32>(floor(p));
         let fraction=vec2<u32>(floor(fract(p)*65536.0));
         let weight=(fraction+vec2<u32>(1u))>>vec2<u32>(9u);
-        let a=encoded_byte_load(base,size,flags);
-        let b=encoded_byte_load(base+vec2<i32>(1,0),size,flags);
-        let c=encoded_byte_load(base+vec2<i32>(0,1),size,flags);
-        let d=encoded_byte_load(base+vec2<i32>(1,1),size,flags);
+        let a=encoded_byte_load(base,size,flags,raw);
+        let b=encoded_byte_load(base+vec2<i32>(1,0),size,flags,raw);
+        let c=encoded_byte_load(base+vec2<i32>(0,1),size,flags,raw);
+        let d=encoded_byte_load(base+vec2<i32>(1,1),size,flags,raw);
         let top=a+(((b-a)*i32(weight.x))>>vec4<u32>(7u));
         let bottom=c+(((d-c)*i32(weight.x))>>vec4<u32>(7u));
         return vec4<f32>(top+(((bottom-top)*i32(weight.y))>>vec4<u32>(7u)))/255.0;
     }
-    if (u32(f.c.w)&32u)!=0u {
+    if (flags&32u)!=0u {
         let size=vec2<i32>(textureDimensions(image,0));
-        if (u32(f.c.w)&64u)!=0u {
-            return encoded_load(vec2<i32>(floor(uv*vec2<f32>(size))),size);
+        if (flags&64u)!=0u {
+            return encoded_load(vec2<i32>(floor(uv*vec2<f32>(size))),size,raw);
         }
         let p=uv*vec2<f32>(size)-vec2<f32>(0.5);
         let base=vec2<i32>(floor(p));let weight=fract(p);
-        return mix(mix(encoded_load(base,size),encoded_load(base+vec2<i32>(1,0),size),weight.x),
-                   mix(encoded_load(base+vec2<i32>(0,1),size),encoded_load(base+vec2<i32>(1,1),size),weight.x),weight.y);
+        return mix(mix(encoded_load(base,size,raw),encoded_load(base+vec2<i32>(1,0),size,raw),weight.x),
+                   mix(encoded_load(base+vec2<i32>(0,1),size,raw),encoded_load(base+vec2<i32>(1,1),size,raw),weight.x),weight.y);
     }
     let c=textureSampleLevel(image,image_sampler,uv,0.0);
+    if raw {
+        return c;
+    }
     return vec4<f32>(to_gamma(c.rgb),c.a);
 }
 fn tap(uv: vec2<f32>, f:LayerFilter) -> vec4<f32> {
@@ -272,10 +286,14 @@ fn ordered_source_alpha(alpha:f32,in:Out,f:LayerFilter)->f32 {
     let source_alpha=i32(round(clamp(alpha,0.0,1.0)*255.0));
     return f32((source_alpha*((coverage+1)>>1u))>>7u)/255.0;
 }
-fn filtered(in: Out) -> vec4<f32> {
+fn filtered_gamma(in: Out) -> vec4<f32> {
     if outside_clip(in) { discard; }
     let f = filters[in.filter_index];
-    let tint = vec4<f32>(to_gamma(in.color.rgb), select(in.color.a,1.0,flag(f,16u)));
+    var tint_rgb = in.color.rgb;
+    if !(all(tint_rgb == vec3<f32>(1.0)) || all(tint_rgb == vec3<f32>(0.0))) {
+        tint_rgb = to_gamma(tint_rgb);
+    }
+    let tint = vec4<f32>(tint_rgb, select(in.color.a,1.0,flag(f,16u)));
     var sampled = distorted(bounded_uv(in.uv, in.sample_bounds), f);
     if (u32(f.i.w)&1u)!=0u { sampled.a=1.0; }
     sampled.a=ordered_source_alpha(sampled.a,in,f);
@@ -346,7 +364,11 @@ fn filtered(in: Out) -> vec4<f32> {
         discard;
     }
     if f.f.w > 0.0 {color=vec4<f32>(color.rgb*pow(clamp(color.a,0.0,1.0),f.f.w),color.a);}
-    return vec4<f32>(to_linear(color.rgb), clamp(color.a, 0.0, 1.0));
+    return vec4<f32>(clamp(color.rgb, vec3<f32>(0.0), vec3<f32>(1.0)), clamp(color.a, 0.0, 1.0));
+}
+fn filtered(in: Out) -> vec4<f32> {
+    let c = filtered_gamma(in);
+    return vec4<f32>(to_linear(c.rgb), c.a);
 }
 @fragment fn fs_filtered(in: Out) -> @location(0) vec4<f32> {
     return filtered(in);
@@ -472,7 +494,7 @@ fn table_channel(op:i32,d:i32,s:i32,w:i32)->i32 {
 fn stored_table(f:LayerFilter,source:vec4<f32>,destination:vec4<f32>)->vec4<f32> {
     let payload=i32(round(fract(f.i.x)*32768.0));
     let op=payload&31; let opacity=(payload>>5u)&511; let alpha_channel=((payload>>14u)&1)!=0;
-    let s=vec4<i32>(vec3<i32>(round(to_gamma(source.rgb)*255.0)),i32(round(source.a*255.0)));
+    let s=vec4<i32>(vec3<i32>(round(source.rgb*255.0)),i32(round(source.a*255.0)));
     let d=vec4<i32>(vec3<i32>(round(to_gamma(destination.rgb)*255.0)),i32(round(destination.a*255.0)));
     var out=d;
     if alpha_channel {
@@ -489,14 +511,25 @@ fn stored_table(f:LayerFilter,source:vec4<f32>,destination:vec4<f32>)->vec4<f32>
     let rgb=vec3<f32>(clamp(out.rgb,vec3<i32>(0),vec3<i32>(255)))/255.0;
     return vec4<f32>(to_linear(rgb),f32(clamp(out.a,0,255))/255.0);
 }
+@fragment fn fs_stored_hw_direct(in: Out) -> @location(0) vec4<f32> {
+    return filtered_gamma(in);
+}
+@fragment fn fs_stored_hw_premul(in: Out) -> @location(0) vec4<f32> {
+    let c = filtered_gamma(in);
+    return vec4<f32>(c.rgb * c.a, c.a);
+}
+@fragment fn fs_stored_hw_white_lerp(in: Out) -> @location(0) vec4<f32> {
+    let c = filtered_gamma(in);
+    return vec4<f32>(mix(vec3<f32>(1.0), c.rgb, c.a), c.a);
+}
 @fragment fn fs_stored(in:Out)->@location(0) vec4<f32> {
     let f=filters[in.filter_index];
-    let source=filtered(in);
+    let source=filtered_gamma(in);
     let size=vec2<i32>(textureDimensions(destination_image,0));
     let at=clamp(vec2<i32>(floor(in.position.xy))-vec2<i32>(f.i.yz),vec2<i32>(0),size-vec2<i32>(1));
     let destination=textureLoad(destination_image,at,0);
     if i32(f.i.x)==22 {return stored_table(f,source,destination);}
-    let s=vec3<i32>(round(to_gamma(source.rgb)*255.0));
+    let s=vec3<i32>(round(source.rgb*255.0));
     let d=vec3<i32>(round(to_gamma(destination.rgb)*255.0));
     let alpha=i32(round(source.a*255.0));
     let mode=i32(f.i.x);

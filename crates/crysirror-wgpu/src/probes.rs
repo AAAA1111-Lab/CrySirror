@@ -61,6 +61,7 @@ pub struct ProbeResources {
 impl ProbeResources {
     pub fn new(
         d: &wgpu::Device,
+        cache: Option<&wgpu::PipelineCache>,
         q: &wgpu::Queue,
         hdr: wgpu::TextureFormat,
         depth: wgpu::TextureFormat,
@@ -139,7 +140,7 @@ impl ProbeResources {
             bind_group_layouts: &[Some(&bgl)],
             immediate_size: 0,
         });
-        let pipeline = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor { cache: None,
+        let pipeline = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor { cache,
             label: Some("probe cube to equirect"),
             layout: Some(&layout),
             vertex: wgpu::VertexState { module, entry_point: Some("vs_main"), buffers: &[], compilation_options: Default::default() },
