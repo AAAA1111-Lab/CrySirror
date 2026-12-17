@@ -3240,12 +3240,14 @@ dependencies = [
 name = "crysirror-mobile"
 version = "0.2.0"
 dependencies = [
+ "android_logger 0.14.1",
  "anyhow",
  "crysirror-core",
  "crysirror-desktop",
  "crysirror-input-settings",
  "crysirror-network",
  "jni 0.21.1",
+ "log",
  "ndk-context",
  "ndk-sys 0.6.0+11769913",
  "raw-window-handle",

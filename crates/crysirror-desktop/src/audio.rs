@@ -31,6 +31,13 @@ pub struct Audio {
     /// output device (nothing is played).
     capture: Option<Vec<[f32; 2]>>,
 }
+/// PCM output accounting snapshot, refreshed with frames by the embedded
+/// shell. Underrun growth marks the audible pops produced by producer stalls.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct AudioStatus {
+    pub queued_frames: u64,
+    pub underrun_frames: u64,
+}
 impl Audio {
     /// Mix exactly as the desktop does, but keep the 48 kHz stereo result for
     /// an offline recording instead of opening an output device.
@@ -74,6 +81,21 @@ impl Audio {
         let mut audio = Self::new(false);
         audio.mixer_output = output;
         audio
+    }
+    /// Device-side PCM accounting for the embedded status readout.
+    pub fn status(&self) -> AudioStatus {
+        #[cfg(feature = "audio")]
+        {
+            let output = self.mixer_output.status();
+            AudioStatus {
+                queued_frames: output.queued_frames as u64,
+                underrun_frames: output.underrun_frames,
+            }
+        }
+        #[cfg(not(feature = "audio"))]
+        {
+            AudioStatus::default()
+        }
     }
     /// Only the startup open holds simulation. A later device loss reopens in
     /// the background and never shows up here.

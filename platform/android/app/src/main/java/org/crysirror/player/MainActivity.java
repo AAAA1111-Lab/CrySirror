@@ -1,4 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
+// Android shell for the retained session player. Combines upstream's cover-flow
+// library, touch gamepad and play controls with full-storage in-place access,
+// legacy library/save compatibility, external SaveData/ redirection, and
+// in-memory gallery/PC SystemData options.
 package org.crysirror.player;
 import android.app.Activity;
 import android.os.*;
@@ -33,6 +37,9 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
     private long session;
     private long probeGeneration;
     private SurfaceHolder activeSurface;
+    private SurfaceView activeView;
+    /// Buffer size currently driving the render surface, in pixels.
+    private int bufferWidth, bufferHeight;
     private static final class SurfaceBinding {long session, generation;}
     private final java.util.IdentityHashMap<SurfaceHolder,SurfaceBinding> surfaces=new java.util.IdentityHashMap<>();
     private boolean resumed;
@@ -52,15 +59,31 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
     private long importBytes;
     private long down;
     private float px, py;
+    private long lastBackTap;
+    private long lastReportedUnderrun;
+    /// Render-surface long-edge ceiling. 0 disables the cap and renders at the
+    /// view's full resolution.
+    private static final int RENDER_LONG_EDGE_CAP = 0;
+    private static boolean storageAccessPrompted;
+    private void setStatus(String text) {
+        if (status == null) return;
+        status.setText(text == null ? "" : text);
+        if (playing) status.setVisibility(text == null || text.isEmpty() ? View.GONE : View.VISIBLE);
+    }
     private final Runnable poll = new Runnable() { public void run() {
         if (session != 0) {
             JSONObject r = command(object("op","status"));
             String phase = r.optString("phase");
-            if (phase.equals("failed")) status.setText(r.optString("message"));
-            else if (phase.equals("running")) status.setText("");
-            else if (phase.equals("waiting_surface")) status.setText(r.optString("message","Waiting for display…"));
-            else if (phase.equals("paused")) status.setText("Paused");
+            if (phase.equals("failed")) setStatus(r.optString("message"));
+            else if (phase.equals("running")) setStatus("");
+            else if (phase.equals("waiting_surface")) setStatus(r.optString("message","Waiting for display…"));
+            else if (phase.equals("paused")) setStatus("Paused");
             else if (phase.equals("stopped")) library();
+            long underrun = r.optLong("output_underrun", -1);
+            if (underrun >= 0 && underrun != lastReportedUnderrun) {
+                android.util.Log.i("CrySirrorPerf", "output_underrun=" + underrun + " (+" + (underrun - lastReportedUnderrun) + ") queued=" + r.optLong("output_queued", -1) + " frames=" + r.optLong("frames", -1));
+                lastReportedUnderrun = underrun;
+            }
             syncSoftKeyboard();
         }
         main.postDelayed(this,250);
@@ -262,7 +285,7 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
     }
     static JSONObject parse(String value) {try {return new JSONObject(value);} catch(JSONException e) {return object("error",e.toString());}}
     JSONObject mobileCommand(JSONObject request) {return parse(Native.command(session,request.toString()));}
-    void inputError(String error) {if(status!=null)status.setText(error);}
+    void inputError(String error) {if(status!=null)setStatus(error);}
     boolean isPlaying() {return playing;}
     boolean isTextEditing() {return inputShown;}
     void prepareInputSettings() {if(touchPad!=null)touchPad.cancelTouches();down=0;hideSoftKeyboard();}
@@ -275,8 +298,16 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
     }
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            WindowManager.LayoutParams attributes = getWindow().getAttributes();
+            attributes.layoutInDisplayCutoutMode =
+                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+            getWindow().setAttributes(attributes);
+        }
         controllers=new MobileControllers(this);
+        migrateLegacyLibraryPaths();
         game=getPreferences(0).getString("game",null);
+        requestStorageAccess();
         JSONObject init=parse(Native.initialize(getApplicationContext()));
         RetainedSession retained=(RetainedSession)getLastNonConfigurationInstance();
         if(retained==null)retained=retainedProcessSession;
@@ -284,7 +315,198 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
         if(retained!=null && retained.playing && retained.id!=0) {
             game=retained.game;selectedNls=retained.nls;session=retained.id;showPlayer();
         } else library();
-        if(init.has("error"))status.setText(init.optString("error"));main.post(poll);
+        if(init.has("error"))setStatus(init.optString("error"));main.post(poll);
+    }
+    /// Ask for whole-volume read access so a game can be played where it already
+    /// lives. Without it Android only exposes picked folders to the SAF provider,
+    /// which the native engine cannot read, and the app had to copy every game
+    /// into its own storage.
+    void requestStorageAccess() {
+        if(storageAccessPrompted)return;
+        try {
+            if(android.os.Build.VERSION.SDK_INT >= 30) {
+                if(!android.os.Environment.isExternalStorageManager()) {
+                    storageAccessPrompted=true;
+                    startActivity(new Intent(android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                        Uri.parse("package:"+getPackageName())));
+                }
+            } else if(android.os.Build.VERSION.SDK_INT >= 23) {
+                if(checkSelfPermission(android.Manifest.permission.READ_EXTERNAL_STORAGE)!=android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                    storageAccessPrompted=true;
+                    requestPermissions(new String[]{android.Manifest.permission.READ_EXTERNAL_STORAGE},2);
+                }
+            }
+        } catch(Exception ignored) {}
+    }
+    boolean isAppOwnedPath(String path) {
+        if(path==null)return false;
+        String base=getFilesDir().getAbsolutePath();
+        if(!base.endsWith(File.separator))base+=File.separator;
+        return path.startsWith(base);
+    }
+    /// Preserve in-place paths stored under the previous newline-delimited
+    /// `paths` preference by merging them into upstream's `library` set.
+    java.util.List<String> legacyRegisteredPaths() {
+        java.util.List<String> out=new java.util.ArrayList<>();
+        String stored=getPreferences(0).getString("paths","");
+        if(stored==null || stored.isEmpty())return out;
+        for(String line:stored.split("\n")) {
+            String path=line.trim();
+            if(!path.isEmpty() && !out.contains(path)) out.add(path);
+        }
+        return out;
+    }
+    void migrateLegacyLibraryPaths() {
+        java.util.List<String> legacy=legacyRegisteredPaths();
+        if(legacy.isEmpty())return;
+        java.util.Set<String> current=new java.util.HashSet<>(getPreferences(0).getStringSet("library",java.util.Collections.emptySet()));
+        if(current.addAll(legacy)) {
+            getPreferences(0).edit().putStringSet("library",current).apply();
+        }
+    }
+    void syncLegacyPath(String path,boolean add) {
+        if(path==null)return;
+        java.util.List<String> paths=legacyRegisteredPaths();
+        boolean changed;
+        if(add) {
+            changed=!paths.contains(path) && paths.add(path);
+        } else {
+            changed=paths.remove(path);
+        }
+        if(changed) {
+            getPreferences(0).edit().putString("paths",String.join("\n",paths)).apply();
+        }
+    }
+    boolean isExternalSaveRedirectEnabled() {
+        return getPreferences(0).getBoolean("external_save_redirect", false);
+    }
+    void setExternalSaveRedirectEnabled(boolean enabled) {
+        getPreferences(0).edit().putBoolean("external_save_redirect", enabled).apply();
+    }
+    boolean isUnlockGalleryLogsEnabled() {
+        return getPreferences(0).getBoolean("unlock_gallery_logs", false);
+    }
+    void setUnlockGalleryLogsEnabled(boolean enabled) {
+        getPreferences(0).edit().putBoolean("unlock_gallery_logs", enabled).apply();
+    }
+    boolean isOverlayPcSystemDataEnabled() {
+        return getPreferences(0).getBoolean("overlay_pc_system_data", false);
+    }
+    void setOverlayPcSystemDataEnabled(boolean enabled) {
+        getPreferences(0).edit().putBoolean("overlay_pc_system_data", enabled).apply();
+    }
+    File findChildCaseInsensitive(File dir, String targetName) {
+        File[] children = dir.listFiles();
+        if (children != null) {
+            for (File child : children) {
+                if (child.getName().equalsIgnoreCase(targetName)) return child;
+            }
+        }
+        return null;
+    }
+    boolean probeWritableDir(File dir) {
+        if (!dir.isDirectory() && !dir.mkdirs()) return false;
+        File probe = new File(dir, ".crysirror-write-probe-" + UUID.randomUUID());
+        try (FileOutputStream out = new FileOutputStream(probe)) {
+            out.write(0);
+            out.flush();
+            return true;
+        } catch (Exception e) {
+            return false;
+        } finally {
+            if (probe.exists()) probe.delete();
+        }
+    }
+    /// Optional external save root `<gameRoot>/SaveData/` for in-place folders.
+    /// Returns null if disabled, app-owned (SAF copy), or not writable.
+    File externalSaveDirFor(String gamePath) {
+        if (!isExternalSaveRedirectEnabled() || gamePath == null || gamePath.startsWith("content://") || isAppOwnedPath(gamePath)) {
+            return null;
+        }
+        File gameDir = new File(gamePath);
+        if (!gameDir.isDirectory()) return null;
+        File existing = findChildCaseInsensitive(gameDir, "SaveData");
+        File candidate = (existing != null) ? existing : new File(gameDir, "SaveData");
+        if (existing != null && !existing.isDirectory()) return null;
+        return probeWritableDir(candidate) ? candidate : null;
+    }
+    boolean existsCaseInsensitive(File target) {
+        if (target.exists()) return true;
+        File parent = target.getParentFile();
+        if (parent == null || !parent.isDirectory()) return false;
+        return findChildCaseInsensitive(parent, target.getName()) != null;
+    }
+    boolean copyFileAtomic(File src, File dst) {
+        File parent = dst.getParentFile();
+        if (parent != null && !parent.isDirectory() && !parent.mkdirs()) return false;
+        File tmp = new File(parent, "." + dst.getName() + ".tmp-" + UUID.randomUUID());
+        try (InputStream in = new FileInputStream(src);
+             FileOutputStream out = new FileOutputStream(tmp)) {
+            byte[] buf = new byte[65536];
+            int n;
+            while ((n = in.read(buf)) != -1) out.write(buf, 0, n);
+            out.getFD().sync();
+            out.close();
+            if (dst.exists()) return true;
+            if (!tmp.renameTo(dst)) return false;
+            return true;
+        } catch (Exception e) {
+            return false;
+        } finally {
+            if (tmp.exists()) tmp.delete();
+        }
+    }
+    int migrateDirEntries(File srcDir, String relPrefix, File dstRoot, boolean skipLowerSystemData, boolean[] hadError) {
+        int count = 0;
+        File[] children = srcDir.listFiles();
+        if (children == null) return 0;
+        for (File child : children) {
+            String name = child.getName();
+            if (name.startsWith(".")) continue;
+            if (child.isDirectory()) {
+                String nextPrefix = relPrefix.isEmpty() ? name : (relPrefix + "/" + name);
+                count += migrateDirEntries(child, nextPrefix, dstRoot, false, hadError);
+            } else if (child.isFile()) {
+                if (skipLowerSystemData && name.equals("systemdata.dat")) continue;
+                String rel = relPrefix.isEmpty() ? name : (relPrefix + "/" + name);
+                File target = new File(dstRoot, rel);
+                if (existsCaseInsensitive(target)) continue;
+                if (copyFileAtomic(child, target)) {
+                    count++;
+                } else {
+                    hadError[0] = true;
+                }
+            }
+        }
+        return count;
+    }
+    /// One-time non-destructive migration of internal saves into `<gameRoot>/SaveData/`.
+    /// Never overwrites existing files in `extSaveDir` and keeps internal copies as backup.
+    int migrateInternalSavesOnce(String gamePath, File extSaveDir) {
+        String key = "migrated_save_v1:" + gamePath;
+        if (getPreferences(0).getBoolean(key, false)) return 0;
+        File internalRoot = stateDirectory(gamePath);
+        int copied = 0;
+        boolean[] hadError = new boolean[]{false};
+        File[] engines = internalRoot.listFiles();
+        if (engines != null) {
+            for (File engDir : engines) {
+                if (!engDir.isDirectory()) continue;
+                File[] profiles = engDir.listFiles();
+                if (profiles == null) continue;
+                for (File profDir : profiles) {
+                    if (!profDir.isDirectory()) continue;
+                    File saveDir = new File(profDir, "save");
+                    if (!saveDir.isDirectory()) continue;
+                    boolean hasProperSystemData = new File(saveDir, "SystemData.dat").isFile();
+                    copied += migrateDirEntries(saveDir, "", extSaveDir, hasProperSystemData, hadError);
+                }
+            }
+        }
+        if (!hadError[0]) {
+            getPreferences(0).edit().putBoolean(key, true).apply();
+        }
+        return copied;
     }
     Button button(LinearLayout root,String title,Runnable run) {
         Button b=new Button(this);b.setText(title);b.setOnClickListener(v->run.run());root.addView(b);return b;
@@ -295,6 +517,7 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
         applySystemBars();
         ++probeGeneration;
         java.util.List<String> paths=new java.util.ArrayList<>(installedPaths());
+        if(game!=null && !paths.contains(game)) game=null;
         if(game==null && !paths.isEmpty()) game=paths.get(0);
         home=new GameLibrary(this,paths,game,io,getPreferences(0).getBoolean("library.list",false),
             getPreferences(0).getBoolean("library.reduceMotion",false),importing);
@@ -309,8 +532,46 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION),1);
     }
     String libraryTitle(String path) {
+        File dir=new File(path);
+        if(isAppOwnedPath(path)) {
+            File labelFile=new File(dir,".crysirror-label");
+            if(labelFile.isFile()) {
+                try(java.io.BufferedReader r=new java.io.BufferedReader(new java.io.FileReader(labelFile))) {
+                    String line=r.readLine();
+                    if(line!=null && !line.trim().isEmpty()) return line.trim();
+                } catch(Exception ignored) {}
+            }
+        }
         String label=getPreferences(0).getString("label:"+path,"");
-        return label==null||label.isEmpty()?new File(path).getName():label;
+        if(label!=null && !label.trim().isEmpty()) return label.trim();
+        String name=dir.getName();
+        return name.matches("[0-9a-fA-F-]{36}")?name.substring(0,8):name;
+    }
+    void rememberLabel(String path,String title) {
+        if(path==null || title==null || title.trim().isEmpty())return;
+        String trimmed=title.trim();
+        getPreferences(0).edit().putString("label:"+path,trimmed).apply();
+        if(isAppOwnedPath(path)) {
+            try(java.io.FileWriter w=new java.io.FileWriter(new File(path,".crysirror-label"))) {w.write(trimmed);} catch(Exception ignored) {}
+        }
+    }
+    /// Remove an entry from the library. App-owned copies free their bytes;
+    /// in-place folders are only forgotten, never deleted.
+    void removeLibraryGame(String path) {
+        if(path==null || importing)return;
+        if(isAppOwnedPath(path)) removeImport(new File(path));
+        syncLegacyPath(path,false);
+        java.util.Set<String> paths=new java.util.HashSet<>(getPreferences(0).getStringSet("library",java.util.Collections.emptySet()));
+        paths.remove(path);
+        android.content.SharedPreferences.Editor ed=getPreferences(0).edit()
+            .putStringSet("library",paths)
+            .remove("label:"+path);
+        if(path.equals(game)) {
+            game=null;
+            ed.remove("game");
+        }
+        ed.apply();
+        if(!playing) library();
     }
     void selectLibraryGame(String path,boolean autoplay) {
         if(importing || playing)return;
@@ -340,21 +601,49 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
             encoding.setSelection(Math.max(0,encodings.indexOf(selectedNls)));
             settings.addView(encoding);
         }
+        int minRow=Math.round(56*getResources().getDisplayMetrics().density);
         Switch list=new Switch(this);
         list.setText("Use accessible list");
-        list.setMinHeight(Math.round(56*getResources().getDisplayMetrics().density));
+        list.setMinHeight(minRow);
         list.setChecked(getPreferences(0).getBoolean("library.list",false));
         settings.addView(list);
         Switch motion=new Switch(this);
         motion.setText("Reduce cover motion");
-        motion.setMinHeight(list.getMinimumHeight());
+        motion.setMinHeight(minRow);
         motion.setChecked(getPreferences(0).getBoolean("library.reduceMotion",false));
         settings.addView(motion);
+        Switch saveRedirect=new Switch(this);
+        saveRedirect.setText("Save to game SaveData/ folder");
+        saveRedirect.setMinHeight(minRow);
+        saveRedirect.setChecked(isExternalSaveRedirectEnabled());
+        settings.addView(saveRedirect);
+        Switch galleryUnlock=new Switch(this);
+        galleryUnlock.setText("Unlock CG/Scene logs (in-memory only)");
+        galleryUnlock.setMinHeight(minRow);
+        galleryUnlock.setChecked(isUnlockGalleryLogsEnabled());
+        settings.addView(galleryUnlock);
+        Switch pcSystemDataOverlay=new Switch(this);
+        pcSystemDataOverlay.setText("Overlay pcsavedata/SystemData.dat (in-memory only)");
+        pcSystemDataOverlay.setMinHeight(minRow);
+        pcSystemDataOverlay.setChecked(isOverlayPcSystemDataEnabled());
+        settings.addView(pcSystemDataOverlay);
         button(settings,"Controllers and keyboard",()->controllers.show());
-        new android.app.AlertDialog.Builder(this).setTitle("Settings").setView(scroll)
+        android.app.AlertDialog[] dialogRef = new android.app.AlertDialog[1];
+        if(game!=null) {
+            final String target=game;
+            final boolean appOwned=isAppOwnedPath(target);
+            button(settings,appOwned?"Delete selected imported game":"Remove selected game from library",()-> {
+                if(dialogRef[0]!=null) dialogRef[0].dismiss();
+                removeLibraryGame(target);
+            });
+        }
+        dialogRef[0] = new android.app.AlertDialog.Builder(this).setTitle("Settings").setView(scroll)
             .setPositiveButton("Done",(d,w)->{
-                if(encoding.getSelectedItem()!=null)
+                if(encoding.getSelectedItem()!=null && game!=null)
                     getPreferences(0).edit().putString("encoding:"+game,encoding.getSelectedItem().toString()).apply();
+                setExternalSaveRedirectEnabled(saveRedirect.isChecked());
+                setUnlockGalleryLogsEnabled(galleryUnlock.isChecked());
+                setOverlayPcSystemDataEnabled(pcSystemDataOverlay.isChecked());
                 getPreferences(0).edit().putBoolean("library.list",list.isChecked())
                     .putBoolean("library.reduceMotion",motion.isChecked()).apply();
                 if(!playing)library();
@@ -376,7 +665,9 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
                 if(options!=null) for(int i=0;i<options.length();i++)encodings.add(options.optString(i));
                 String saved=getPreferences(0).getString("encoding:"+path,"auto");
                 if(encodings.contains(saved)) selectedNls=saved;
-                home.detected(path,info.optString("title"),info.optString("engine"));
+                String title=info.optString("title");
+                rememberLabel(path,title);
+                home.detected(path,title,info.optString("engine"));
                 if(autoplay) play();
             });
         });
@@ -387,15 +678,18 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
         showPlayer();
     }
     void showPlayer() {
-        playing=true;home=null;applySystemBars();
+        playing=true;home=null;surfaces.clear();
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        applySystemBars();
         FrameLayout stage = new FrameLayout(this);
         stage.setBackgroundColor(0xff000000);
         status=new TextView(this);
-        status.setText("Loading…");
         status.setTextColor(0xffffffff);
         status.setShadowLayer(5,0,1,0xff000000);
         status.setGravity(Gravity.CENTER);
+        setStatus("Loading…");
         SurfaceView view = new SurfaceView(this);
+        activeView=view;
         stage.addView(view);
         activeSurface=view.getHolder();
         activeSurface.addCallback(this);
@@ -443,6 +737,10 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
             if (pressed && down==0 && inputShown) flushAllInput();
             down=pressed ? 1L<<16 : 0;
             command(object("op","input","x",px,"y",py,"down",down));
+            if (!pressed && inputShown) {
+                main.removeCallbacks(syncKeyboard);
+                main.postDelayed(syncKeyboard, 40);
+            }
         });
         touchPad = pad;
         stage.addView(pad);
@@ -494,22 +792,76 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
             if(playing) main.post(syncKeyboard);
         }
     }
+    /// Stretch the SurfaceView when a render cap made its buffer smaller than the
+    /// window. With no cap the buffer already matches the view, so no transform
+    /// is applied (a stray scale would crop the picture).
+    void applyBufferScale() {
+        if(activeView==null) return;
+        activeView.setPivotX(0f);
+        activeView.setPivotY(0f);
+        if(RENDER_LONG_EDGE_CAP<=0) {
+            activeView.setScaleX(1f);
+            activeView.setScaleY(1f);
+            return;
+        }
+        android.graphics.Rect frame=new android.graphics.Rect();
+        android.view.View decor=getWindow().getDecorView();
+        decor.getWindowVisibleDisplayFrame(frame);
+        int viewW=frame.width()>0?frame.width():decor.getWidth();
+        int viewH=frame.height()>0?frame.height():decor.getHeight();
+        float scaleX=1f, scaleY=1f;
+        if(bufferWidth>0 && bufferHeight>0 && viewW>0 && viewH>0) {
+            scaleX=(float)viewW/bufferWidth;
+            scaleY=(float)viewH/bufferHeight;
+            if(Math.abs(scaleX-1f)<0.01f) scaleX=1f;
+            if(Math.abs(scaleY-1f)<0.01f) scaleY=1f;
+        }
+        activeView.setScaleX(scaleX);
+        activeView.setScaleY(scaleY);
+    }
     @Override public void surfaceCreated(SurfaceHolder holder) {if(holder==activeSurface)surfaces.put(holder,new SurfaceBinding());}
     @Override public void surfaceChanged(SurfaceHolder holder,int format,int width,int height) {
         if(!playing || holder!=activeSurface) return;
+        int max=Math.max(width,height);
+        if(RENDER_LONG_EDGE_CAP>0 && max>RENDER_LONG_EDGE_CAP) {
+            int cw=(int)Math.round(width*(double)RENDER_LONG_EDGE_CAP/max);
+            int ch=(int)Math.round(height*(double)RENDER_LONG_EDGE_CAP/max);
+            holder.setFixedSize(cw-(cw&1),ch-(ch&1));
+            bufferWidth=cw-(cw&1);bufferHeight=ch-(ch&1);
+            return;
+        }
+        bufferWidth=width;bufferHeight=height;
+        applyBufferScale();
         SurfaceBinding binding=surfaces.get(holder);
         if(binding==null) {binding=new SurfaceBinding();surfaces.put(holder,binding);}
         if(session==0) {
             String saves=stateDirectory(game).getAbsolutePath();
-            JSONObject r=parse(Native.start(object("game",game,"state_dir",saves,"nls",selectedNls).toString(),holder.getSurface(),width,height));
+            File extSave=externalSaveDirFor(game);
+            JSONObject startReq=object("game",game,"state_dir",saves,"nls",selectedNls);
+            if(extSave!=null) {
+                int migrated=migrateInternalSavesOnce(game,extSave);
+                try { startReq.put("save_dir",extSave.getAbsolutePath()); } catch(JSONException ignored) {}
+                android.util.Log.i("CrySirror","External SaveData enabled: "+extSave.getAbsolutePath()+" (migrated="+migrated+")");
+            } else if(isExternalSaveRedirectEnabled() && !isAppOwnedPath(game)) {
+                android.util.Log.w("CrySirror","External SaveData unavailable/not writable for "+game+"; falling back to internal "+saves);
+            }
+            if(isUnlockGalleryLogsEnabled()) {
+                try { startReq.put("unlock_gallery_logs",true); } catch(JSONException ignored) {}
+                android.util.Log.i("CrySirror","In-memory gallery log unlock enabled (saves untouched)");
+            }
+            if(isOverlayPcSystemDataEnabled()) {
+                try { startReq.put("overlay_pc_system_data",true); } catch(JSONException ignored) {}
+                android.util.Log.i("CrySirror","In-memory PC SystemData overlay enabled (pcsavedata/SystemData.dat; saves untouched)");
+            }
+            JSONObject r=parse(Native.start(startReq.toString(),holder.getSurface(),width,height));
             session=r.optLong("session",0);binding.session=session;binding.generation=r.optLong("surface_generation",0);
-            if(r.has("error"))status.setText(r.optString("error"));
+            if(r.has("error"))setStatus(r.optString("error"));
             command(object("op","pause","paused",!resumed));
             retainSession();
         } else if(binding.generation==0) {
             JSONObject r=parse(Native.attach(session,holder.getSurface(),width,height));
             binding.session=session;binding.generation=r.optLong("surface_generation",0);
-            if(r.has("error"))status.setText(r.optString("error"));
+            if(r.has("error"))setStatus(r.optString("error"));
         } else command(object("op","resize","width",width,"height",height));
         if (touchPad!=null) touchPad.mouse.surface(width,height);
     }
@@ -518,7 +870,7 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
         if(holder==activeSurface) {if(touchPad!=null)touchPad.cancelTouches();down=0;}
         if(binding!=null && binding.session!=0 && binding.session==session && binding.generation!=0) {
             JSONObject r=parse(Native.detach(binding.session,binding.generation));
-            if(r.has("error") && holder==activeSurface)status.setText(r.optString("error"));
+            if(r.has("error") && holder==activeSurface)setStatus(r.optString("error"));
         }
     }
     void stop() {
@@ -527,9 +879,10 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
         if(controllers!=null)controllers.request("reset");
         // Clear the Java handle first: callbacks caused by removing the view
         // cannot detach/destroy a subsequently selected game.
-        long old=session;session=0;activeSurface=null;down=0;
+        long old=session;session=0;activeSurface=null;activeView=null;bufferWidth=0;bufferHeight=0;down=0;lastReportedUnderrun=0;
         main.removeCallbacks(syncKeyboard);
-        hideSoftKeyboard();inputField=null;inputShown=false;batchEditDepth=0;
+        hideSoftKeyboard();inputField=null;inputShown=false;inputCommitted=false;batchEditDepth=0;
+        getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         surfaces.clear();
         boolean transferred=retainedProcessSession!=null && retainedProcessSession.id==old && sessionOwner.get()!=this;
         if(old!=0 && !transferred)Native.destroy(old);
@@ -627,7 +980,7 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
         return controllers!=null && controllers.motion(event) || super.dispatchGenericMotionEvent(event);
     }
     @Override protected void onPause() {if(touchPad!=null)touchPad.cancelTouches();resumed=false;down=0;if(controllers!=null)controllers.pause();command(object("op","pause","paused",true));super.onPause();}
-    @Override protected void onResume() {super.onResume();resumed=true;command(object("op","pause","paused",false));if(controllers!=null)controllers.resume();if(touchPad!=null)touchPad.mouse.sync();}
+    @Override protected void onResume() {super.onResume();resumed=true;command(object("op","pause","paused",false));applySystemBars();if(controllers!=null)controllers.resume();if(touchPad!=null)touchPad.mouse.sync();}
     @Override public Object onRetainNonConfigurationInstance() {
         retainSession();return new RetainedSession(session,game,selectedNls,playing);
     }
@@ -635,18 +988,34 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
         if(playControls!=null)playControls.dismiss();
         if(controllers!=null)controllers.destroy();
         main.removeCallbacks(poll);
+        main.removeCallbacks(syncKeyboard);
         for(SurfaceBinding binding:new java.util.ArrayList<>(surfaces.values())) {
             if(binding.session==session && binding.generation!=0)Native.detach(binding.session,binding.generation);
         }
-        surfaces.clear();activeSurface=null;
+        surfaces.clear();activeSurface=null;activeView=null;
         if(isFinishing())stop();else retainSession();
         io.shutdownNow();super.onDestroy();
     }
-    @Override public void onBackPressed() {if(playing) {command(object("op","input","x",px,"y",py,"down",1L<<17));command(object("op","input","x",px,"y",py,"down",0));}else super.onBackPressed();}
+    @Override public void onBackPressed() {
+        if(!playing) {super.onBackPressed();return;}
+        // Single back: in-game menu (native bit 17). Double back within the
+        // window returns to the library and releases the session cleanly.
+        long now=System.currentTimeMillis();
+        if(now-lastBackTap<650) {
+            lastBackTap=0;
+            library();
+            return;
+        }
+        lastBackTap=now;
+        command(object("op","input","x",px,"y",py,"down",1L<<17));
+        command(object("op","input","x",px,"y",py,"down",0));
+    }
     @Override protected void onActivityResult(int request,int result,Intent data) {
         super.onActivityResult(request,result,data);
         if(request!=1 || result!=RESULT_OK || data==null || data.getData()==null)return;
-        Uri tree=data.getData();importing=true;++probeGeneration;home.ready(false);home.add.setEnabled(false);status.setText("Opening game folder…");
+        Uri tree=data.getData();importing=true;++probeGeneration;
+        if(home!=null){home.ready(false);home.add.setEnabled(false);}
+        setStatus("Opening game folder…");
         File destination=new File(getFilesDir(),"importing/"+UUID.randomUUID());
         io.execute(()-> {
             try {
@@ -663,6 +1032,9 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
                     // A readable game that fails detection will fail again after a full copy.
                     JSONObject probeResult=parse(Native.probe(direct));
                     if(probeResult.has("error")) throw new IOException(probeResult.optString("error","Game probe failed"));
+                    try {
+                        getContentResolver().takePersistableUriPermission(tree,Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                    } catch(Exception ignored) {}
                     main.post(()->acceptFolder(tree,direct));return;
                 }
                 // A durable tree grant can be reopened after process death. Transient
@@ -689,13 +1061,14 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
                     main.post(() -> acceptFolder(tree, uri));
                     return;
                 }
+                main.post(()-> { if(importing && !isDestroyed() && !isFinishing()) setStatus("Importing game files…"); });
                 importFiles=0;importBytes=0;
                 importTree(tree,DocumentsContract.getTreeDocumentId(tree),destination,0);
                 File ready=new File(getFilesDir(),"games/"+destination.getName());
                 if(!ready.getParentFile().isDirectory() && !ready.getParentFile().mkdirs()) throw new IOException("Create library");
                 if(!destination.renameTo(ready)) throw new IOException("Publish imported game");
                 main.post(()->acceptFolder(tree,ready.getAbsolutePath()));
-            } catch(Exception e) {removeImport(destination);main.post(()-> {importing=false;if(!isDestroyed()&&!isFinishing()) {library();status.setText("Import failed: "+e.getMessage());}});}
+            } catch(Exception e) {removeImport(destination);main.post(()-> {importing=false;if(!isDestroyed()&&!isFinishing()) {library();setStatus("Import failed: "+e.getMessage());}});}
         });
     }
     String importedFolderName(Uri tree) {
@@ -733,19 +1106,43 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
     // provider, keep original bytes/names and give Rust an app-owned capability root.
     java.util.Set<String> installedPaths() {
         java.util.Set<String> paths=new java.util.TreeSet<>(getPreferences(0).getStringSet("library",java.util.Collections.emptySet()));
+        paths.addAll(legacyRegisteredPaths());
         File[] imports=new File(getFilesDir(),"games").listFiles(File::isDirectory);
         if(imports!=null) for(File dir:imports) paths.add(dir.getAbsolutePath());
         if(game!=null) paths.add(game);
         return paths;
     }
+    /// Stable per-game internal state directory. Imported games retain their
+    /// UUID; in-place folders keep the `<name>-<12-hex>` layout used by prior
+    /// builds so existing device saves stay attached (falling back to upstream's
+    /// `direct-<uuid>` if only that directory already exists).
     File stateDirectory(String path) {
         if (path.startsWith("content://")) path = getPreferences(0).getString("save-source:" + path, path);
+        if (path.startsWith("content://")) {
+            return new File(getFilesDir(), "saves/direct-" + UUID.nameUUIDFromBytes(path.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+        }
         File folder=new File(path);
-        // Imported games retain the UUID used by the original host.
-        String id=new File(getFilesDir(),"games").equals(folder.getParentFile())
-            ? folder.getName()
-            : "direct-"+UUID.nameUUIDFromBytes(path.getBytes(java.nio.charset.StandardCharsets.UTF_8));
-        return new File(getFilesDir(),"saves/"+id);
+        if(new File(getFilesDir(),"games").equals(folder.getParentFile()) || isAppOwnedPath(path)) {
+            String name=folder.getName();
+            if(name.isEmpty() || name.equals(".") || name.equals("..")) name="game";
+            return new File(getFilesDir(),"saves/"+name);
+        }
+        String name=folder.getName();
+        if(name.isEmpty() || name.equals(".") || name.equals("..")) name="game";
+        String suffix;
+        try {
+            byte[] digest=java.security.MessageDigest.getInstance("SHA-256")
+                .digest(folder.getAbsolutePath().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            StringBuilder hex=new StringBuilder(12);
+            for(int i=0;i<6;i++) hex.append(String.format(java.util.Locale.US,"%02x",digest[i]&0xff));
+            suffix=hex.toString();
+        } catch(Exception e) {
+            suffix=Integer.toHexString(folder.getAbsolutePath().hashCode());
+        }
+        File legacyDir=new File(getFilesDir(),"saves/"+name+"-"+suffix);
+        File upstreamDir=new File(getFilesDir(),"saves/direct-"+UUID.nameUUIDFromBytes(path.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+        if(!legacyDir.isDirectory() && upstreamDir.isDirectory()) return upstreamDir;
+        return legacyDir;
     }
     void acceptFolder(Uri tree,String path) {
         java.util.Set<String> paths=new java.util.HashSet<>(getPreferences(0).getStringSet("library",java.util.Collections.emptySet()));
@@ -756,8 +1153,11 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
             paths.remove(previous);
         }
         paths.add(path);
+        String label=importedFolderName(tree);
         edit.putStringSet("library",paths).putString("tree:"+tree,path)
-            .putString("game",path).putString("label:"+path,importedFolderName(tree)).apply();
+            .putString("game",path).apply();
+        if(!isAppOwnedPath(path) && !path.startsWith("content://")) syncLegacyPath(path,true);
+        rememberLabel(path,label);
         game=path; importing=false;
         if(!isFinishing() && !isDestroyed()) library();
     }

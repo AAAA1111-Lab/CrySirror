@@ -30,6 +30,8 @@ pub struct Options {
     pub display_backends: Option<wgpu::Backends>,
     pub state_dir: PathBuf,
     #[serde(default)]
+    pub save_dir: Option<PathBuf>,
+    #[serde(default)]
     pub font: Option<PathBuf>,
     #[serde(default)]
     pub nls: Option<String>,
@@ -39,18 +41,38 @@ pub struct Options {
     /// translation; no directory scan is performed.
     #[serde(default)]
     pub translation: Option<PathBuf>,
+    #[serde(default)]
+    pub unlock_gallery_logs: bool,
+    #[serde(default)]
+    pub overlay_pc_system_data: bool,
 }
 #[derive(Clone, Serialize)]
 pub struct Status {
     pub phase: &'static str,
     pub message: String,
     pub frames: u64,
-    pub text_focused: bool,
-    pub text_dropped: u64,
     pub attached: bool,
     pub surface_generation: u64,
     /// Translation override counters; absent while no table is mounted.
     pub translation: Option<crysirror_runtime::translation::Status>,
+    /// PCM output accounting, refreshed with frames; underrun growth marks
+    /// the audible pops produced by producer stalls.
+    pub output_queued: u64,
+    pub output_underrun: u64,
+    /// An engine UI text field currently owns the platform input method.
+    #[serde(default)]
+    pub text_focused: bool,
+    /// Platform input-method edits that never reached the engine (session
+    /// paused or no surface attached, or the bounded queue overflowed). Edits
+    /// the shell already removed from its own editor are unrecoverable, so this
+    /// counter is the only signal that input was lost.
+    #[serde(default)]
+    pub text_dropped: u64,
+    /// Latest VM-side diagnostics sample (JSON, truncated). Populated every
+    /// sixtieth frame so an embedded host can tell a blank picture caused by a
+    /// waiting reader from one caused by a missing resource.
+    #[serde(default)]
+    pub vm_diagnostics: String,
 }
 impl Status {
     fn finish(&mut self, result: thread::Result<Result<()>>) {
@@ -77,6 +99,8 @@ struct SurfaceRequest {
     generation: u64,
     factory: Option<SurfaceFactory>,
 }
+/// Ordered text-field edits queued from the platform input method so
+/// backspaces and committed text apply in exact arrival order within a tick.
 #[derive(Debug, PartialEq, Eq)]
 enum TextEdit {
     Insert(String),
@@ -85,8 +109,6 @@ enum TextEdit {
 mod menus;
 struct Mailbox {
     menus: menus::Menus,
-    text_edits: Vec<TextEdit>,
-    input_requested: u64,
     size: [u32; 2],
     pointer: [f64; 2],
     down: u64,
@@ -94,6 +116,11 @@ struct Mailbox {
     host_events: Vec<crysirror_engine::input_api::GamepadEvent>,
     pressed: u64,
     pointer_activity: u64,
+    /// Committed text and backspaces from the platform input method, consumed
+    /// in arrival order on the next tick.
+    text_edits: Vec<TextEdit>,
+    /// Keyboard focus request, cleared once the engine UI reports a field focus.
+    input_requested: u64,
     paused: bool,
     /// The platform's multi-window observation; absent until reported.
     fullscreen: Option<bool>,
@@ -157,9 +184,9 @@ impl Session {
                 host_sources: None,
                 host_events: Vec::new(),
                 pressed: 0,
+                pointer_activity: 0,
                 text_edits: Vec::new(),
                 input_requested: 0,
-                pointer_activity: 0,
                 paused: false,
                 fullscreen,
                 stop: false,
@@ -167,12 +194,15 @@ impl Session {
                 status: Status {
                     phase: "loading",
                     message: String::new(),
-                    text_focused: false,
-                    text_dropped: 0,
                     frames: 0,
                     attached: false,
                     surface_generation: 0,
                     translation: None,
+                    output_queued: 0,
+                    output_underrun: 0,
+                    text_focused: false,
+                    text_dropped: 0,
+                    vm_diagnostics: String::new(),
                 },
                 surface_request: Some(SurfaceRequest {
                     generation: 1,
@@ -185,6 +215,12 @@ impl Session {
             changed: Condvar::new(),
         });
         let state = shared.clone();
+        let state_dir_for_log = options.state_dir.clone();
+        // A panic on this thread is the only failure mode with no other trace on
+        // a device: stderr is not connected to logcat in the Java-hosted
+        // process. Install the global hook once per process and update its
+        // target directory instead of stacking nested closures across sessions.
+        install_panic_log_hook(&state_dir_for_log);
         let worker = thread::Builder::new()
             .name("crysirror-session".into())
             .spawn(move || {
@@ -197,7 +233,16 @@ impl Session {
                 m.surface_in_use = None;
                 m.worker_done = true;
                 m.status.attached = false;
+                let panicked = result.is_err();
                 m.status.finish(result);
+                if panicked {
+                    let reason = m
+                        .status
+                        .message
+                        .strip_prefix("Native session panicked: ")
+                        .unwrap_or(&m.status.message);
+                    diag_note(&state_dir_for_log, "PANIC", reason);
+                }
                 state.changed.notify_all();
             })?;
         Ok(Self {
@@ -253,67 +298,6 @@ impl Session {
             m = self.shared.changed.wait(m).unwrap();
         }
         Ok(())
-    }
-    pub fn text(&self, text: &str) {
-        if text.len() > 4096 {
-            let mut m = self.shared.state.lock().unwrap();
-            m.status.text_dropped = m.status.text_dropped.saturating_add(1);
-            return;
-        }
-        let text: String = text.chars().filter(|c| !c.is_control()).collect();
-        if text.is_empty() {
-            return;
-        }
-        let mut m = self.shared.state.lock().unwrap();
-        if m.paused || !m.status.attached {
-            m.status.text_dropped = m.status.text_dropped.saturating_add(1);
-            return;
-        }
-        if let Some(TextEdit::Insert(existing)) = m.text_edits.last_mut() {
-            if existing.len().saturating_add(text.len()) <= 4096 {
-                existing.push_str(&text);
-                self.shared.changed.notify_one();
-                return;
-            }
-        }
-        if m.text_edits.len() >= 128 {
-            m.text_edits.remove(0);
-            m.status.text_dropped = m.status.text_dropped.saturating_add(1);
-        }
-        m.text_edits.push(TextEdit::Insert(text));
-        self.shared.changed.notify_one();
-    }
-    /// Platform input-method backspace (one or more Unicode scalars). Queued
-    /// alongside [`Self::text`] so rapid/multi-char deletes and subsequent
-    /// commits preserve exact arrival order without bitmask coalescing.
-    pub fn backspace(&self, count: usize) {
-        let count = count.min(256);
-        if count == 0 {
-            return;
-        }
-        let mut m = self.shared.state.lock().unwrap();
-        if m.paused || !m.status.attached {
-            m.status.text_dropped = m.status.text_dropped.saturating_add(1);
-            return;
-        }
-        if let Some(TextEdit::Backspace(existing)) = m.text_edits.last_mut() {
-            *existing = existing.saturating_add(count).min(256);
-        } else {
-            if m.text_edits.len() >= 128 {
-                m.text_edits.remove(0);
-                m.status.text_dropped = m.status.text_dropped.saturating_add(1);
-            }
-            m.text_edits.push(TextEdit::Backspace(count));
-        }
-        self.shared.changed.notify_one();
-    }
-    /// Tell the platform shell whether a text field is waiting for keys, so it
-    /// can show or hide its soft keyboard.
-    pub fn text_input_state(&self) -> serde_json::Value {
-        let mut m = self.shared.state.lock().unwrap();
-        let wanted = m.input_requested > 0;
-        m.input_requested = 0;
-        serde_json::json!({"wanted": wanted, "focused": m.status.text_focused})
     }
     /// Opt in to host-rendered bars. Context menus stay with the engine.
     pub fn menu_state(&self, known: u64) -> Value {
@@ -386,6 +370,84 @@ impl Session {
         }
         self.shared.changed.notify_one();
     }
+    /// Platform input-method commit. Control characters are dropped: Enter
+    /// arrives as an InputFrame key, Backspace uses [`Self::backspace`], and
+    /// inserting control chars as text would reject the UI batch (same
+    /// boundary as the desktop IME path).
+    pub fn text(&self, text: &str) {
+        if text.len() > 4096 {
+            let mut m = self.shared.state.lock().unwrap();
+            m.status.text_dropped = m.status.text_dropped.saturating_add(1);
+            return;
+        }
+        let text: String = text.chars().filter(|c| !c.is_control()).collect();
+        if text.is_empty() {
+            return;
+        }
+        let mut m = self.shared.state.lock().unwrap();
+        if m.paused || !m.status.attached {
+            m.status.text_dropped = m.status.text_dropped.saturating_add(1);
+            return;
+        }
+        if let Some(TextEdit::Insert(existing)) = m.text_edits.last_mut() {
+            if existing.len().saturating_add(text.len()) <= 4096 {
+                existing.push_str(&text);
+                self.shared.changed.notify_one();
+                return;
+            }
+        }
+        if m.text_edits.len() >= 128 {
+            m.text_edits.remove(0);
+            m.status.text_dropped = m.status.text_dropped.saturating_add(1);
+        }
+        m.text_edits.push(TextEdit::Insert(text));
+        self.shared.changed.notify_one();
+    }
+    /// Platform input-method backspace (one or more Unicode scalars). Queued
+    /// alongside [`Self::text`] so rapid/multi-char deletes and subsequent
+    /// commits preserve exact arrival order without bitmask coalescing.
+    pub fn backspace(&self, count: usize) {
+        let count = count.min(256);
+        if count == 0 {
+            return;
+        }
+        let mut m = self.shared.state.lock().unwrap();
+        if m.paused || !m.status.attached {
+            m.status.text_dropped = m.status.text_dropped.saturating_add(1);
+            return;
+        }
+        if let Some(TextEdit::Backspace(existing)) = m.text_edits.last_mut() {
+            *existing = existing.saturating_add(count).min(256);
+        } else {
+            if m.text_edits.len() >= 128 {
+                m.text_edits.remove(0);
+                m.status.text_dropped = m.status.text_dropped.saturating_add(1);
+            }
+            m.text_edits.push(TextEdit::Backspace(count));
+        }
+        self.shared.changed.notify_one();
+    }
+    /// Tell the platform shell whether a text field is waiting for keys, so it
+    /// can show or hide its soft keyboard.
+    pub fn text_input_state(&self) -> serde_json::Value {
+        let mut m = self.shared.state.lock().unwrap();
+        let wanted = m.input_requested > 0;
+        m.input_requested = 0;
+        serde_json::json!({"wanted": wanted, "focused": m.status.text_focused})
+    }
+    /// Latest sampled VM diagnostics (see `Status::vm_diagnostics`).
+    ///
+    /// Returned as a string of the runtime `inspect()` document so an embedded
+    /// host can show/collect it without deserialising here; an empty string
+    /// means the sample has not been taken yet.
+    pub fn diagnostics(&self) -> serde_json::Value {
+        let m = self.shared.state.lock().unwrap();
+        serde_json::json!({
+            "frames": m.status.frames,
+            "phase": m.status.phase,
+            "sample": m.status.vm_diagnostics,
+        })
+    }
     pub fn request_close(&self) {
         self.shared.state.lock().unwrap().close = true;
         self.shared.changed.notify_one();
@@ -416,17 +478,50 @@ fn prepare(options: &Options, shared: &Shared) -> Result<Core> {
     anyhow::ensure!(!cancelled(), "native launch cancelled");
     std::fs::create_dir_all(&options.state_dir)?;
     let state = options.state_dir.canonicalize()?;
+    let apply_qlie_toggles = |value: &mut serde_json::Value| {
+        if !(options.unlock_gallery_logs || options.overlay_pc_system_data) {
+            return;
+        }
+        if let Some(clients) = value["clients"].as_array_mut() {
+            for client in clients {
+                if client["adapter"].as_str() == Some("qlie") {
+                    if let Some(config) = client["config"].as_object_mut() {
+                        if options.unlock_gallery_logs {
+                            config.insert(
+                                "unlock_gallery_logs".into(),
+                                serde_json::Value::Bool(true),
+                            );
+                        }
+                        if options.overlay_pc_system_data {
+                            config.insert(
+                                "overlay_pc_system_data".into(),
+                                serde_json::Value::Bool(true),
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    };
     let (mut rt, plan) = if let Some(provider) = &options.provider {
         let dir = crate::source_path::SourcePath::from_provider(provider.clone());
         let plan = crate::detect::detect_source(&dir)?;
         anyhow::ensure!(!cancelled(), "native launch cancelled");
         let mut value = plan.project.clone();
         crate::nls::apply(&mut value, options.nls.as_deref())?;
+        apply_qlie_toggles(&mut value);
         let project = serde_json::from_value(value)?;
         let rt = crate::provider_runtime(&dir, project, &state, options.font.as_deref())?;
         (rt, Some(plan))
     } else {
         let game = options.game.canonicalize().context("game source")?;
+        let save_dir = match options.save_dir.as_deref() {
+            Some(dir) => {
+                std::fs::create_dir_all(dir).context("save directory")?;
+                Some(dir.canonicalize().context("save directory")?)
+            }
+            None => None,
+        };
         let (mut project, root, plan) =
             if game.is_file() && game.extension().is_some_and(|s| s == "json") {
                 let p = crate::load_project(&game)?;
@@ -444,9 +539,22 @@ fn prepare(options: &Options, shared: &Shared) -> Result<Core> {
         anyhow::ensure!(!cancelled(), "native launch cancelled");
         let mut value = serde_json::to_value(&project)?;
         crate::nls::apply(&mut value, options.nls.as_deref())?;
+        apply_qlie_toggles(&mut value);
         project = serde_json::from_value(value)?;
-        crate::integrated_roots::bind(&mut project, &root, &state, options.font.as_deref())?;
-        let rt = Runtime::with_asset_root(project, &root, &state, crate::adapter_registry()?)?;
+        crate::integrated_roots::bind_with_save_dir(
+            &mut project,
+            &root,
+            &state,
+            save_dir.as_deref(),
+            options.font.as_deref(),
+        )?;
+        let rt = Runtime::with_asset_root_and_save_dir(
+            project,
+            &root,
+            &state,
+            save_dir.as_deref(),
+            crate::adapter_registry()?,
+        )?;
         (rt, plan)
     };
     rt.host.desktop_provider = options.desktop.clone();
@@ -463,7 +571,29 @@ fn prepare(options: &Options, shared: &Shared) -> Result<Core> {
     rt.assets
         .decoders
         .register("g00", Arc::new(crysirror_siglus::SiglusImageDecoder))?;
+    // Mobile sessions share one worker thread for VM/render/audio; inline
+    // asset decode freezes that loop for seconds on scene and menu changes
+    // (draining the audio queue into audible underruns). Async asset mode
+    // moves decode/preparation onto the cpu pool so the session keeps
+    // ticking; the app loop already polls progressive results.
+    // Audio preparation is realtime from the start. Asset preparation stays
+    // synchronous until the native bootstrap finished: its archive-indexing
+    // loop drives the resource pipeline itself and would never progress in
+    // async mode. run() switches to async assets once bootstrap returns.
     rt.set_audio_nonblocking(true);
+    // Persisted GPU pipeline cache: the Adreno driver recompiles every
+    // pipeline at creation (seconds each), so the cached driver programs are
+    // loaded before the renderer exists and saved after the first frame.
+    if let Some(path) = options
+        .state_dir
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(|p| p.join("pipeline_cache.bin"))
+    {
+        let data = std::fs::read(&path).ok();
+        crysirror_wgpu::configure_pipeline_cache(data, Some(path));
+    }
+
     let font = options.font.clone().or_else(|| {
         (!rt.project.fonts.contains_key("default"))
             .then(crate::detect::system_font)
@@ -604,6 +734,7 @@ fn attach_surface(
         // bound inside the 4 GB emulator. Console
         // hosts keep the default through the console player path.
         next.set_texture_budget(6144 * 1024 * 1024);
+        next.set_gpu_timestamps(false);
         core.rt().host.mesh_frame_history = Some(next.mesh_frame_history_provider());
         core.rt().host.program_device = Some(next.program_device_provider());
         *renderer = Some((next, config.format));
@@ -619,6 +750,127 @@ fn attach_surface(
         config,
     })
 }
+/// Append slow-stage evidence for host-side diagnosis (`run-as` readable).
+/// The file is bounded at 4 MiB: the appends that reach the cap are followed
+/// by one `perf.log capped` line, then logging stops. Without that marker an
+/// absent tail reads like "the host produced nothing" during diagnosis.
+fn perf_note(state_dir: &std::path::Path, line: &str) {
+    use std::io::Write as _;
+    const CAP: u64 = 4 * 1024 * 1024;
+    let Some(file) = state_dir.parent().map(|p| p.join("perf.log")) else {
+        return;
+    };
+    if let Ok(metadata) = file.metadata() {
+        if metadata.len() > CAP {
+            return;
+        }
+    }
+    let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&file)
+    else {
+        return;
+    };
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    // The marker makes the cap exceed itself, so the next call takes the early
+    // return above and the marker is written exactly once.
+    let _ = writeln!(f, "{stamp} {line}");
+    if f.metadata().map(|m| m.len()).unwrap_or(0) >= CAP {
+        let _ = writeln!(f, "{stamp} perf.log capped at {CAP} bytes");
+    }
+}
+
+fn slow_note(state_dir: &std::path::Path, stage: &str, elapsed: Duration) {
+    perf_note(state_dir, &format!("{stage} {}ms", elapsed.as_millis()));
+}
+/// Append a free-form crash/diagnostic line to `panic.log` (`run-as` readable).
+/// Kept separate from `perf.log` so slow-stage telemetry hitting its 4 MiB cap
+/// cannot drop real crash diagnostics.
+fn diag_note(state_dir: &std::path::Path, label: &str, detail: &str) {
+    use std::io::Write as _;
+    let Some(file) = state_dir
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(|p| p.join("panic.log"))
+    else {
+        return;
+    };
+    if let Ok(metadata) = file.metadata() {
+        if metadata.len() > 1024 * 1024 {
+            return;
+        }
+    }
+    let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&file)
+    else {
+        return;
+    };
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let _ = writeln!(f, "{stamp} {label} {detail}");
+}
+
+static PANIC_HOOK_ONCE: std::sync::Once = std::sync::Once::new();
+static PANIC_LOG_DIR: Mutex<Option<PathBuf>> = Mutex::new(None);
+
+fn install_panic_log_hook(state_dir: &std::path::Path) {
+    *PANIC_LOG_DIR.lock().unwrap_or_else(|e| e.into_inner()) = Some(state_dir.to_path_buf());
+    PANIC_HOOK_ONCE.call_once(|| {
+        let previous_hook = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            let dir = PANIC_LOG_DIR
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
+            if let Some(dir) = dir {
+                diag_note(
+                    &dir,
+                    "PANIC",
+                    &format!(
+                        "{} at {}",
+                        info.payload()
+                            .downcast_ref::<&str>()
+                            .map(|s| (*s).to_owned())
+                            .or_else(|| info.payload().downcast_ref::<String>().cloned())
+                            .unwrap_or_else(|| "non-string panic payload".into()),
+                        info.location()
+                            .map(|l| format!("{}:{}", l.file(), l.line()))
+                            .unwrap_or_else(|| "unknown location".into())
+                    ),
+                );
+            }
+            previous_hook(info);
+        }));
+    });
+}
+
+/// Advance the session audio clock by one frame period.
+///
+/// Returns the whole milliseconds to simulate and carries the sub-millisecond
+/// leftover (in microseconds) into the next call. Truncating the leftover
+/// instead (the previous behaviour) permanently discards part of every frame: a
+/// 120 Hz panel ticks every ~8.33 ms (and ~16.67 ms at 60 Hz), so dropping the
+/// fractional part every frame creates a ~4% audio production deficit that
+/// shows up as steady underruns even with no stall at all.
+/// `stall` bounds a long pause so a backgrounded app cannot demand seconds of
+/// catch-up audio in one tick; the excess is intentionally not carried.
+fn advance_audio_clock(elapsed: Duration, remainder_us: u64, stall: Duration) -> (u64, u64) {
+    let total_us = elapsed.as_micros().min(stall.as_micros()) as u64 + remainder_us;
+    (total_us / 1000, total_us % 1000)
+}
+
+/// Decide whether the platform shell should raise its soft keyboard after a
+/// tick: either focus just entered/switched to a text field, or the user
+/// clicked/tapped the already-focused text field (e.g. after manually
+/// dismissing the keyboard).
 fn should_request_text_input(
     previous_focus: Option<(u32, u32)>,
     focused_widget: Option<(u32, u32)>,
@@ -635,7 +887,26 @@ fn should_request_text_input(
 }
 
 fn run(options: Options, shared: &Shared) -> Result<()> {
-    let mut core = prepare(&options, shared)?;
+    let state_dir = options.state_dir.clone();
+    let mut core = {
+        let stage = Instant::now();
+        let core = prepare(&options, shared)?;
+        slow_note(&state_dir, "bootstrap", stage.elapsed());
+        core
+    };
+    // Asset preparation policy follows the same rule as the windowed desktop
+    // host: only projects whose every client is the script VM may poll
+    // progressive results. Native adapters (QLIE included) publish their own
+    // images through `publish_image_resource` and rely on first-use readiness,
+    // so flipping them to nonblocking here left the VM boot waiting on asset
+    // tickets nobody advanced -- the session stayed in "loading" forever.
+    let progressive = core
+        .rt()
+        .project
+        .clients
+        .iter()
+        .all(|client| client.adapter == "crysirror-script-v1");
+    core.rt().assets.set_nonblocking(progressive);
     let mut audio = Audio::new(options.muted);
     let result = (|| {
         let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle_from_env();
@@ -648,11 +919,20 @@ fn run(options: Options, shared: &Shared) -> Result<()> {
         let mut pending: Option<crysirror_runtime::frame::PendingFrame> = None;
         let mut snapshot: Option<crysirror_runtime::frame::RenderSnapshot> = None;
         let mut previous = Instant::now();
+        // Sub-millisecond carry for the audio clock: the panel period is not a
+        // whole number of milliseconds, so the leftover must accumulate instead
+        // of being dropped every frame (see `advance_audio_clock`).
+        let mut audio_remainder_us = 0u64;
         let mut paused = true;
         let mut frames = 0u64;
-        let mut audio_remainder_us = 0u64;
-        let mut text_focus_widget = None;
         let mut pointer_activity = None;
+        let mut text_focus_widget: Option<(u32, u32)> = None;
+        let mut pending_tick_press = 0u64;
+        let mut perf_window_start = Instant::now();
+        let mut perf_frames = 0u64;
+        let mut perf_render_us = 0u64;
+        let mut perf_render_max_us = 0u64;
+        let mut perf_tick_us = 0u64;
         let mut epoch = (core.rt().assets.store_id(), core.rt().restored);
         audio.pause()?;
         loop {
@@ -716,8 +996,9 @@ fn run(options: Options, shared: &Shared) -> Result<()> {
                     shared.changed.notify_all();
                 }
                 previous = Instant::now();
+                audio_remainder_us = 0;
             }
-            let (size, pointer, down, pressed, activity, suspend, close) = {
+            let (size, pointer, down, pressed, activity, suspend, close, text_edits) = {
                 let mut m = shared.state.lock().unwrap();
                 if m.stop {
                     break;
@@ -727,6 +1008,19 @@ fn run(options: Options, shared: &Shared) -> Result<()> {
                 core.rt().host.window_minimized = observation.minimized;
                 core.rt().host.window_fullscreen = observation.fullscreen;
                 m.status.translation = core.rt().translation_status();
+                // Only consume the platform-edited queue while an engine text
+                // field owns the input method. The shell deletes committed
+                // characters from its own editor immediately (MainActivity
+                // flushCommittedInput), so taking them without a focused field
+                // would destroy them with no way to replay. The queue is
+                // already bounded (<=128 entries, <=4096 chars each), so
+                // retaining it is safe; overflow is counted in
+                // `status.text_dropped` instead of vanishing.
+                let text_edits = if core.rt().host.engine.ui.focused_text_field() {
+                    std::mem::take(&mut m.text_edits)
+                } else {
+                    Vec::new()
+                };
                 let suspend = m.paused || m.size.contains(&0) || attached.is_none();
                 if suspend {
                     if !paused {
@@ -756,6 +1050,7 @@ fn run(options: Options, shared: &Shared) -> Result<()> {
                         .wait_timeout(m, Duration::from_millis(100))
                         .unwrap();
                     previous = Instant::now();
+                    audio_remainder_us = 0;
                     continue;
                 }
                 m.status.phase = "running";
@@ -777,12 +1072,14 @@ fn run(options: Options, shared: &Shared) -> Result<()> {
                     m.pointer_activity,
                     suspend,
                     std::mem::take(&mut m.close),
+                    text_edits,
                 )
             };
             if paused && !suspend {
                 audio.resume()?;
                 paused = false;
                 previous = Instant::now();
+                audio_remainder_us = 0;
             }
             if close && !core.rt().request_close() {
                 break;
@@ -815,64 +1112,109 @@ fn run(options: Options, shared: &Shared) -> Result<()> {
                 core.rt().host.note_pointer_activity()?;
                 pointer_activity = Some(activity);
             }
+            // Platform input-method edits reach the engine UI text field
+            // through the same batch the desktop IME path uses, so field
+            // admission, focus and painting stay engine-owned.
+            if !text_edits.is_empty() && core.rt().host.engine.ui.focused_text_field() {
+                if let Some(focus) = core.rt().host.engine.ui.focus {
+                    let mut ops = Vec::new();
+                    for edit in text_edits {
+                        match edit {
+                            TextEdit::Insert(text) => {
+                                ops.push(serde_json::json!({"op":"insert_text","text":text}));
+                            }
+                            TextEdit::Backspace(count) => {
+                                for _ in 0..count {
+                                    ops.push(serde_json::json!({"op":"backspace","id":focus.id}));
+                                }
+                            }
+                        }
+                    }
+                    if !ops.is_empty() {
+                        let batch = serde_json::json!({"ui": ops});
+                        crysirror_core::service::HostServices::submit_engine(
+                            &mut core.rt().host,
+                            crysirror_core::state::ClientId(focus.owner),
+                            1,
+                            &serde_json::to_vec(&batch)?,
+                        )?;
+                    }
+                }
+            }
             core.rt().host.pointer_observation = crysirror_core::service::PointerObservation {
                 position: Some([x, y]),
                 inside: Some(x >= 0 && y >= 0),
             };
+            let mat_stage = Instant::now();
             materialize_canvases(renderer, core.rt())?;
+            if mat_stage.elapsed() >= Duration::from_millis(100) {
+                slow_note(&state_dir, "materialize", mat_stage.elapsed());
+            }
             if !core.frame_pending(&audio) && !audio.device_opening() {
-                let ui = &core.rt().host.engine.ui;
-                if let Some(focus) = ui.focus.filter(|_| ui.focused_text_field()) {
-                    let edits = std::mem::take(&mut shared.state.lock().unwrap().text_edits);
-                    let mut ops = Vec::new();
-                    for edit in edits {
-                        match edit {
-                            TextEdit::Insert(text) => ops.push(json!({"op":"insert_text","text":text})),
-                            TextEdit::Backspace(count) => ops.extend((0..count).map(|_| json!({"op":"backspace","id":focus.id}))),
-                        }
-                    }
-                    if !ops.is_empty() {
-                        crysirror_core::service::HostServices::submit_engine(
-                            &mut core.rt().host, crysirror_core::state::ClientId(focus.owner), 1,
-                            &serde_json::to_vec(&json!({"ui":ops}))?,
-                        )?;
-                    }
-                }
                 let now = Instant::now();
-                let elapsed_us = (now.duration_since(previous).as_micros().min(2_000_000) as u64)
-                    .saturating_add(audio_remainder_us);
+                // Catch-up budget: after any tick stall the mixer renders the
+                // accumulated span (up to two seconds) so production tracks
+                // consumption instead of dropping the elapsed audio time.
+                //
+                // Carry the sub-millisecond remainder too. A 120 Hz panel ticks
+                // every ~11.36 ms; see `advance_audio_clock`.
+                let (ms, carried) = advance_audio_clock(
+                    now.duration_since(previous),
+                    audio_remainder_us,
+                    Duration::from_secs(2),
+                );
+                audio_remainder_us = carried;
                 previous = now;
-                let ms = elapsed_us / 1000;
-                audio_remainder_us = elapsed_us % 1000;
                 {
-                    let mut mailbox=shared.state.lock().unwrap();
+                    let mut mailbox = shared.state.lock().unwrap();
                     mailbox.menus.sync(&mut core.rt().host.engine.ui);
-                    let sources=mailbox.host_sources.clone();
-                    let events=std::mem::take(&mut mailbox.host_events);
+                    let sources = mailbox.host_sources.clone();
+                    let events = std::mem::take(&mut mailbox.host_events);
                     drop(mailbox);
-                    if let Some(mut sources)=sources {
-                        sources.keyboard_pointer.pointer_x=x;sources.keyboard_pointer.pointer_y=y;
+                    if let Some(mut sources) = sources {
+                        sources.keyboard_pointer.pointer_x = x;
+                        sources.keyboard_pointer.pointer_y = y;
                         // Pointer edges belong to the consumed tick, not the latest cached snapshot.
                         let pointer = &mut sources.keyboard_pointer;
                         pointer.buttons_pressed = (pointer.buttons_pressed & !POINTER_EDGES) | (pressed & POINTER_EDGES);
                         pointer.buttons_down = (pointer.buttons_down & !MOUSE_BUTTONS) | (down & MOUSE_BUTTONS);
-                        if let Core::Scripted(app)=&mut core {
-                            use crysirror_engine::input_api::{GamepadEvent,GamepadFamily};
-                            let state=app.context().state()?;
-                            let actions=&mut state.actions;
-                            let before=actions.controller_samples();
-                            for old in &before {if !sources.controllers.iter().any(|p|p.id==old.id){actions.inject_gamepad(GamepadEvent::Disconnected{id:old.id})?;}}
-                            for pad in &sources.controllers {if !before.iter().any(|p|p.id==pad.id){
-                                let family=events.iter().find_map(|e|match e {GamepadEvent::Connected{id,family} if *id==pad.id=>Some(*family),_=>None}).unwrap_or(GamepadFamily::Generic);
-                                actions.inject_gamepad(GamepadEvent::Connected{id:pad.id,family})?;
-                            }}
-                            for event in events {match event {
-                                GamepadEvent::Button{id,..}|GamepadEvent::Axis{id,..} if sources.controllers.iter().any(|p|p.id==id)=>actions.inject_gamepad(event)?,_=>{}
-                            }}
+                        if let Core::Scripted(app) = &mut core {
+                            use crysirror_engine::input_api::{GamepadEvent, GamepadFamily};
+                            let state = app.context().state()?;
+                            let actions = &mut state.actions;
+                            let before = actions.controller_samples();
+                            for old in &before {
+                                if !sources.controllers.iter().any(|p| p.id == old.id) {
+                                    actions.inject_gamepad(GamepadEvent::Disconnected { id: old.id })?;
+                                }
+                            }
+                            for pad in &sources.controllers {
+                                if !before.iter().any(|p| p.id == pad.id) {
+                                    let family = events
+                                        .iter()
+                                        .find_map(|e| match e {
+                                            GamepadEvent::Connected { id, family } if *id == pad.id => Some(*family),
+                                            _ => None,
+                                        })
+                                        .unwrap_or(GamepadFamily::Generic);
+                                    actions.inject_gamepad(GamepadEvent::Connected { id: pad.id, family })?;
+                                }
+                            }
+                            for event in events {
+                                match event {
+                                    GamepadEvent::Button { id, .. } | GamepadEvent::Axis { id, .. }
+                                        if sources.controllers.iter().any(|p| p.id == id) =>
+                                    {
+                                        actions.inject_gamepad(event)?;
+                                    }
+                                    _ => {}
+                                }
+                            }
                         }
                         core.rt().host.publish_input_sources(sources)?;
                     }
                 }
+                let stage = Instant::now();
                 core.begin_tick(
                     &mut audio,
                     if frames == 0 { 0 } else { ms },
@@ -883,13 +1225,32 @@ fn run(options: Options, shared: &Shared) -> Result<()> {
                         pointer_y: y,
                     },
                 )?;
+                pending_tick_press |= pressed;
+                let stage_elapsed = stage.elapsed();
+                perf_tick_us += stage_elapsed.as_micros() as u64;
+                if stage_elapsed >= Duration::from_millis(100) {
+                    slow_note(&state_dir, "begin_tick", stage_elapsed);
+                }
             }
+            let mat_stage = Instant::now();
             materialize_canvases(renderer, core.rt())?;
-            if !core.poll_tick(&mut audio)? {
+            if mat_stage.elapsed() >= Duration::from_millis(100) {
+                slow_note(&state_dir, "materialize", mat_stage.elapsed());
+            }
+            let poll_stage = Instant::now();
+            let polled = core.poll_tick(&mut audio)?;
+            if poll_stage.elapsed() >= Duration::from_millis(100) {
+                slow_note(&state_dir, "poll_tick", poll_stage.elapsed());
+            }
+            if !polled {
                 thread::sleep(Duration::from_millis(1));
                 continue;
             }
+            // Report focus transitions and pointer taps on a focused text field
+            // so the platform shell can raise, re-raise after manual keyboard
+            // dismissal, or dismiss its soft keyboard.
             {
+                let ticked_press = std::mem::take(&mut pending_tick_press);
                 let ui = &core.rt().host.engine.ui;
                 let focused_widget = ui
                     .focused_text_field()
@@ -903,7 +1264,7 @@ fn run(options: Options, shared: &Shared) -> Result<()> {
                     text_focus_widget,
                     focused_widget,
                     pointer_on_focused,
-                    pressed,
+                    ticked_press,
                 );
                 text_focus_widget = focused_widget;
                 let mut m = shared.state.lock().unwrap();
@@ -926,7 +1287,12 @@ fn run(options: Options, shared: &Shared) -> Result<()> {
                 pending = Some(rt.schedule_render_snapshot()?);
             }
             if let Some(p) = &mut pending {
-                if let Some(s) = p.poll(rt)? {
+                let snap_stage = Instant::now();
+                let polled = p.poll(rt)?;
+                if snap_stage.elapsed() >= Duration::from_millis(100) {
+                    slow_note(&state_dir, "snapshot_poll", snap_stage.elapsed());
+                }
+                if let Some(s) = polled {
                     snapshot = Some(s);
                     pending = None;
                 }
@@ -957,6 +1323,7 @@ fn run(options: Options, shared: &Shared) -> Result<()> {
                     anyhow::bail!("native surface validation failed")
                 }
             };
+            let render_stage = Instant::now();
             let view = frame.texture.create_view(&Default::default());
             renderer.set_scene3d(s.simple.as_ref())?;
             renderer.set_pbr_scene(s.pbr.clone())?;
@@ -973,8 +1340,93 @@ fn run(options: Options, shared: &Shared) -> Result<()> {
                     )
                 })?;
             renderer.gpu.queue.present(frame);
+            let render_elapsed = render_stage.elapsed();
+            let render_us = render_elapsed.as_micros() as u64;
+            perf_frames += 1;
+            perf_render_us += render_us;
+            perf_render_max_us = perf_render_max_us.max(render_us);
+            if render_elapsed >= Duration::from_millis(100) {
+                slow_note(&state_dir, "render", render_elapsed);
+            }
+            let window_elapsed = perf_window_start.elapsed();
+            if window_elapsed >= Duration::from_secs(5) && perf_frames > 0 {
+                let secs = window_elapsed.as_secs_f64();
+                let fps = perf_frames as f64 / secs;
+                let render_avg_ms = (perf_render_us as f64 / perf_frames as f64) / 1000.0;
+                let render_max_ms = perf_render_max_us as f64 / 1000.0;
+                let tick_avg_ms = (perf_tick_us as f64 / perf_frames as f64) / 1000.0;
+                perf_note(
+                    &state_dir,
+                    &format!(
+                        "perf_summary frames={perf_frames} fps={fps:.1} render_avg_ms={render_avg_ms:.2} render_max_ms={render_max_ms:.2} tick_avg_ms={tick_avg_ms:.2}"
+                    ),
+                );
+                perf_window_start = Instant::now();
+                perf_frames = 0;
+                perf_render_us = 0;
+                perf_render_max_us = 0;
+                perf_tick_us = 0;
+            }
             frames += 1;
-            shared.state.lock().unwrap().status.frames = frames;
+            // Flush after startup, once early screens settle, occasionally during
+            // play, and on session exit so menu/transition pipelines are persisted
+            // without pulling driver cache blobs on the render thread every 0.5s.
+            if frames == 1 || frames == 60 || frames % 600 == 0 {
+                crysirror_wgpu::save_pipeline_cache(&renderer.gpu);
+            }
+            {
+                let output = audio.status();
+                let mut m = shared.state.lock().unwrap();
+                m.status.frames = frames;
+                m.status.output_queued = output.queued_frames;
+                m.status.output_underrun = output.underrun_frames;
+                // Sample VM state periodically. A blank screen is otherwise
+                // indistinguishable from a reader waiting for input, and the
+                // device has no other channel to ask.
+                if frames % 60 == 0 {
+                    let inspect = core.rt().inspect();
+                    // Compact summary only: logcat truncates a single line near
+                    // 4k, and the full document is far larger. The counts below
+                    // are what tell a waiting reader from missing resources.
+                    let sessions = inspect["sessions"]
+                        .as_array()
+                        .map(|list| {
+                            list.iter()
+                                .map(|s| {
+                                    let native = &s["native"];
+                                    let visuals = native["visual_objects"]
+                                        .as_array()
+                                        .map(|v| v.len());
+                                    serde_json::json!({
+                                        "engine": s["engine"],
+                                        "yield": s["yield"],
+                                        "vm": native["vm"],
+                                        "thread": native["thread"],
+                                        "pc": native["pc"],
+                                        "line": native["line"],
+                                        "objects": native["objects"],
+                                        "visual_objects": visuals,
+                                        "error": native["error"],
+                                        "unavailable": native["unavailable_capabilities"],
+                                    })
+                                })
+                                .collect::<Vec<_>>()
+                        })
+                        .unwrap_or_default();
+                    let sample = serde_json::json!({
+                        "frame": frames,
+                        "sessions": sessions,
+                    })
+                    .to_string();
+                    if frames % 600 == 0 {
+                        log::info!("vm diagnostics {sample}");
+                    }
+                    m.status.vm_diagnostics = sample;
+                }
+            }
+        }
+        if let Some((r, _)) = &renderer {
+            crysirror_wgpu::save_pipeline_cache(&r.gpu);
         }
         // Surface drops before its retained factory, before the renderer/device.
         drop(attached);
@@ -1029,9 +1481,9 @@ mod lifecycle_tests {
                     host_sources: None,
                     host_events: Vec::new(),
                     pressed: 0,
+                    pointer_activity: 0,
                     text_edits: Vec::new(),
                     input_requested: 0,
-                    pointer_activity: 0,
                     paused: false,
                     fullscreen: None,
                     stop: false,
@@ -1039,12 +1491,15 @@ mod lifecycle_tests {
                     status: Status {
                         phase: "loading",
                         message: String::new(),
-                        text_focused: false,
-                        text_dropped: 0,
                         frames: 73,
                         attached: false,
                         surface_generation: 0,
                         translation: None,
+                        output_queued: 0,
+                        output_underrun: 0,
+                        text_focused: false,
+                        text_dropped: 0,
+                        vm_diagnostics: String::new(),
                     },
                     surface_request: Some(SurfaceRequest {
                         generation: 1,
@@ -1146,6 +1601,104 @@ mod lifecycle_tests {
         assert_eq!(m.down, 3);
     }
     #[test]
+    fn text_input_state_returns_boolean_wanted_and_consumes_request() {
+        let drops = Arc::new(AtomicUsize::new(0));
+        let session = loading(&drops);
+        {
+            let mut m = session.shared.state.lock().unwrap();
+            m.status.text_focused = true;
+            m.input_requested = 2;
+        }
+        assert_eq!(
+            session.text_input_state(),
+            serde_json::json!({"wanted": true, "focused": true})
+        );
+        assert_eq!(
+            session.text_input_state(),
+            serde_json::json!({"wanted": false, "focused": true})
+        );
+    }
+    #[test]
+    fn text_input_re_requests_when_tapping_already_focused_field() {
+        let mouse = crysirror_core::service::buttons::MOUSE_LEFT;
+        let field_a = Some((1, 10));
+        let field_b = Some((1, 11));
+        // Entering focus requests the keyboard.
+        assert!(should_request_text_input(None, field_a, false, 0));
+        // Staying focused without a tap does not keep forcing the keyboard open.
+        assert!(!should_request_text_input(field_a, field_a, true, 0));
+        // Tapping outside the focused field does not force it open either.
+        assert!(!should_request_text_input(field_a, field_a, false, mouse));
+        // Tapping the focused field re-requests the keyboard after dismissal.
+        assert!(should_request_text_input(field_a, field_a, true, mouse));
+        // Switching to another text field also requests the keyboard.
+        assert!(should_request_text_input(field_a, field_b, true, 0));
+        // No focused text field never requests the keyboard.
+        assert!(!should_request_text_input(field_a, None, false, mouse));
+    }
+    #[test]
+    fn text_and_backspace_preserve_arrival_order_and_coalesce_adjacent_ops() {
+        let drops = Arc::new(AtomicUsize::new(0));
+        let session = loading(&drops);
+        {
+            let mut m = session.shared.state.lock().unwrap();
+            m.status.attached = true;
+        }
+        session.text("ni\n");
+        session.text("hao");
+        session.backspace(1);
+        session.backspace(2);
+        session.text("你好");
+        session.backspace(0);
+        let edits = std::mem::take(&mut session.shared.state.lock().unwrap().text_edits);
+        assert_eq!(
+            edits,
+            vec![
+                TextEdit::Insert("nihao".into()),
+                TextEdit::Backspace(3),
+                TextEdit::Insert("你好".into()),
+            ]
+        );
+    }
+    /// Text that cannot be queued must not disappear silently: the shell has
+    /// already removed the characters from its own editor before the native
+    /// call, so the drop counter is the only evidence left.
+    #[test]
+    fn input_that_cannot_be_queued_is_counted_as_dropped() {
+        let drops = Arc::new(AtomicUsize::new(0));
+        let session = loading(&drops);
+        session.text("lost");
+        session.backspace(2);
+        assert_eq!(session.status().text_dropped, 2);
+        assert!(session.shared.state.lock().unwrap().text_edits.is_empty());
+        {
+            let mut m = session.shared.state.lock().unwrap();
+            m.status.attached = true;
+            m.paused = true;
+        }
+        session.text("paused");
+        assert_eq!(session.status().text_dropped, 3);
+        assert!(session.shared.state.lock().unwrap().text_edits.is_empty());
+    }
+    /// Overflowing the bounded queue drops the oldest edit first, and says so.
+    #[test]
+    fn queue_overflow_drops_the_oldest_edit_and_counts_it() {
+        let drops = Arc::new(AtomicUsize::new(0));
+        let session = loading(&drops);
+        session.shared.state.lock().unwrap().status.attached = true;
+        // Adjacent inserts coalesce, so alternate the two edit kinds to fill
+        // the queue: 130 * 2 = 260 edits against a 128-entry bound.
+        for _ in 0..130 {
+            session.backspace(1);
+            session.text("x");
+        }
+        let edits = std::mem::take(&mut session.shared.state.lock().unwrap().text_edits);
+        assert_eq!(edits.len(), 128);
+        assert_eq!(edits[0], TextEdit::Backspace(1));
+        assert_eq!(session.status().text_dropped, 132);
+    }
+
+    #[test]
     fn a_gles_style_format_list_still_presents_in_srgb() {
         // GLES lists the non-sRGB formats first. Following that order is what
         // dimmed every Android frame; the picker must override it.
@@ -1228,9 +1781,9 @@ mod window_observation_tests {
             host_sources: None,
             host_events: Vec::new(),
             pressed: 0,
+            pointer_activity: 0,
             text_edits: Vec::new(),
             input_requested: 0,
-            pointer_activity: 0,
             paused,
             fullscreen,
             stop: false,
@@ -1238,12 +1791,15 @@ mod window_observation_tests {
             status: Status {
                 phase: "running",
                 message: String::new(),
-                text_focused: false,
-                text_dropped: 0,
                 frames: 0,
                 attached: true,
                 surface_generation: 1,
                 translation: None,
+                output_queued: 0,
+                output_underrun: 0,
+                text_focused: false,
+                text_dropped: 0,
+                vm_diagnostics: String::new(),
             },
             surface_request: None,
             surface_revision: 1,
@@ -1280,5 +1836,72 @@ mod window_observation_tests {
         assert_eq!(first.fullscreen, Some(false));
         assert_eq!(first.focused, Some(false));
         assert_eq!(first.minimized, Some(true));
+    }
+}
+
+#[cfg(test)]
+mod audio_clock_tests {
+    use super::advance_audio_clock;
+    use std::time::Duration;
+
+    const STALL: Duration = Duration::from_secs(2);
+
+    /// The real device case: a 120 Hz panel, so each frame is ~11.36 ms.
+    /// Truncating that to 11 ms per frame loses ~3% of audio production.
+    #[test]
+    fn a_non_integral_frame_period_does_not_lose_audio() {
+        let period = Duration::from_micros(11_360);
+        let frames = 1000u64;
+        let mut remainder_us = 0u64;
+        let mut produced = 0u64;
+        for _ in 0..frames {
+            let (ms, carried) = advance_audio_clock(period, remainder_us, STALL);
+            remainder_us = carried;
+            produced += ms;
+        }
+        let truth = frames * 11_360 / 1000;
+        // Carrying in microseconds keeps the total equal to the true elapsed
+        // time instead of drifting by ~3% (which was 11360 - 11000 ms).
+        assert_eq!(
+            produced, truth,
+            "produced {produced}ms for {truth}ms of elapsed time"
+        );
+    }
+
+    /// The bug being fixed: without the carry, production falls behind the
+    /// audio the device consumes. Show the old behaviour is materially wrong so
+    /// this test cannot silently pass by doing nothing.
+    #[test]
+    fn truncating_without_carry_loses_multiple_percent() {
+        let period = Duration::from_micros(11_360);
+        let frames = 1000u64;
+        let truncated = frames * (period.as_millis() as u64);
+        let truth = frames * 11_360 / 1000;
+        let loss_percent = (truth - truncated) * 100 / truth;
+        assert!(
+            loss_percent >= 3,
+            "expected the truncation bug to cost >=3%, measured {loss_percent}%"
+        );
+    }
+
+    #[test]
+    fn a_long_stall_is_bounded_and_does_not_carry_seconds_of_audio() {
+        let (ms, carried) = advance_audio_clock(Duration::from_secs(30), 0, STALL);
+        assert_eq!(ms, 2000, "stall budget must bound one tick");
+        assert_eq!(carried, 0);
+    }
+
+    #[test]
+    fn the_carry_accumulates_across_calls() {
+        let mut remainder_us = 0u64;
+        let mut total = 0u64;
+        for _ in 0..3 {
+            let (ms, carried) =
+                advance_audio_clock(Duration::from_micros(400), remainder_us, STALL);
+            remainder_us = carried;
+            total += ms;
+        }
+        // 3 x 0.4 ms = 1.2 ms: exactly one whole millisecond is due.
+        assert_eq!(total, 1);
     }
 }
