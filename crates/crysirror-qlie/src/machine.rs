@@ -291,22 +291,23 @@ impl Machine {
             "selffilename" | "selffilepath" => {
                 // Generated ET/NT commands execute in their lexical reader;
                 // their temporary module names are not native script files.
-                let frame = if self.frame.inline {
+                let reader = if self.transient.contains(self.reader_path()) {
                     self.stack
                         .iter()
                         .rev()
-                        .find(|f| !f.inline)
-                        .unwrap_or(&self.frame)
+                        .map(Self::frame_reader_path)
+                        .find(|path| !self.transient.contains(*path))
+                        .unwrap_or_else(|| self.reader_path())
                 } else {
-                    &self.frame
+                    self.reader_path()
                 };
                 Ok(Value::Text(if name == "selffilepath" {
-                    Self::frame_reader_path(frame)
+                    reader
                         .rsplit_once('/')
                         .map(|(path, _)| format!("{path}/"))
                         .unwrap_or_default()
                 } else {
-                    Self::frame_reader_path(frame).to_owned()
+                    reader.to_owned()
                 }))
             }
             "selfthreadname" => Ok(Value::Text(self.thread_kind().native_name().into())),
@@ -900,7 +901,14 @@ impl Machine {
             self.scope.clear();
         } else {
             if clear {
-                self.stack.clear();
+                for frame in self.stack.drain(..) {
+                    if frame.path != path && self.transient.remove(&frame.path) {
+                        self.programs.remove(&frame.path);
+                    }
+                }
+                if self.frame.path != path && self.transient.remove(&self.frame.path) {
+                    self.programs.remove(&self.frame.path);
+                }
                 self.frame.locals.clear();
                 self.frame.arrays.clear();
                 self.frame.array_types.clear();
@@ -911,11 +919,29 @@ impl Machine {
                 self.frame.return_scope = None;
                 self.frame.selection.clear();
                 self.scope.clear();
-            } else if self.frame.path != path {
-                // Reader-local block addresses cannot survive a non-call
-                // transfer to another script's instruction array.
-                self.frame.loops.clear();
-                self.frame.cases.clear();
+            } else {
+                // Native inline command strings (rep/exop) and textual includes
+                // do not create real call frames. A non-call jump that leaves
+                // the current inline module unwinds its synthetic frames so the
+                // enclosing routine is not stranded on the stack.
+                while self.frame.inline
+                    && (file.is_some() || self.frame.path != path)
+                    && !self.stack.is_empty()
+                {
+                    self.return_frame(false)?;
+                }
+                if self.stack.is_empty() {
+                    if self.frame.path != path && self.transient.remove(&self.frame.path) {
+                        self.programs.remove(&self.frame.path);
+                    }
+                    self.frame.inline = false;
+                }
+                if self.frame.path != path {
+                    // Reader-local block addresses cannot survive a non-call
+                    // transfer to another script's instruction array.
+                    self.frame.loops.clear();
+                    self.frame.cases.clear();
+                }
             }
             if self.frame.path != path && self.transient.remove(&self.frame.path) {
                 // A non-call transfer leaves the generated module; its code is
@@ -1921,7 +1947,11 @@ mod playable_loop_qlie_tests {
             "program table grew to {}",
             machine.programs.len()
         );
-        ensure!(machine.return_call()?, "caller frame missing");
+        ensure!(
+            !machine.frame.inline && machine.stack.is_empty(),
+            "synthetic inline frame must unwind on non-call jump"
+        );
+        ensure!(!machine.return_call()?, "stranded caller frame on stack");
         Ok(())
     }
 
@@ -2649,5 +2679,189 @@ mod init_cell_tests {
         run_until_halt(&mut m, 100);
         assert_eq!(m.value("prelude_ran").unwrap(), Value::Int(3));
         assert_eq!(m.value("body_ran").unwrap(), Value::Int(4));
+    }
+
+    #[test]
+    fn injected_jmp_unwinds_inline_frame_and_keeps_selffilename_current_across_scenes() {
+        let mut m = machine_with_modules(
+            &[
+                (
+                    "root.s",
+                    "\
+@@Top
+\\gvar,int,scene1_runs,scene2_runs,done,trigger
+\\gvar,str,seen_scene1,seen_scene2
+\\jmp,@@Top,\"scene1.s\"
+@@scene1_end
+\\jmp,@@Top,\"scene2.s\"
+@@scene2_end
+\\cal,done=1
+",
+                ),
+                (
+                    "route.s",
+                    "\
+@@!route_jump
+\\jmp,@@choice_0
+",
+                ),
+                (
+                    "scene1.s",
+                    "\
+@@@!route.s
+@@Top
+\\cal,scene1_runs=scene1_runs+1
+\\cal,seen_scene1=SelfFileName
+\\cal,trigger=1
+\\cal,scene1_runs=999
+@@choice_0
+\\jmp,@@scene1_end,\"root.s\"
+",
+                ),
+                (
+                    "scene2.s",
+                    "\
+@@Top
+\\cal,scene2_runs=scene2_runs+1
+\\cal,seen_scene2=SelfFileName
+\\if,SelfFileName==\"scene1.s\"
+\\jmp,@@scene1_end,\"root.s\"
+\\fi
+\\if,SelfFileName==\"scene2.s\"
+\\jmp,@@scene2_end,\"root.s\"
+\\fi
+",
+                ),
+            ],
+            "root.s",
+        );
+
+        let mut injected = false;
+        for _ in 0..100 {
+            match m.current().expect("current") {
+                Some(ins) => {
+                    assert!(m.control(&ins).expect("control"), "op {}", ins.op);
+                    if !injected && m.value("trigger").ok() == Some(Value::Int(1)) {
+                        injected = true;
+                        m.inject("\\jmp,@@!route_jump,self,", BTreeMap::new())
+                            .expect("inject");
+                    }
+                }
+                None => {
+                    if !m.return_call().expect("return_call") {
+                        break;
+                    }
+                }
+            }
+        }
+
+        assert_eq!(m.value("scene1_runs").unwrap(), Value::Int(1));
+        assert_eq!(m.value("scene2_runs").unwrap(), Value::Int(1));
+        assert_eq!(m.value("done").unwrap(), Value::Int(1));
+        assert_eq!(m.value("seen_scene1").unwrap(), Value::Text("scene1.s".into()));
+        assert_eq!(m.value("seen_scene2").unwrap(), Value::Text("scene2.s".into()));
+        assert!(m.stack.is_empty(), "stack should not retain inline caller");
+        assert!(m.transient.is_empty(), "transient eval module should be cleaned up");
+        assert!(!m.frame.inline);
+    }
+
+    #[test]
+    fn intra_module_jmp_inside_inline_header_still_falls_through_to_includer() {
+        let mut m = machine_with_modules(
+            &[
+                (
+                    "root.s",
+                    "\
+@@Top
+\\gvar,int,header_ran,body_ran,body_runs
+\\jmp,@@Top,\"scene.s\"
+",
+                ),
+                (
+                    "scene.s",
+                    "\
+@@@header.s
+\\cal,body_runs=body_runs+1
+\\cal,body_ran=header_ran+1
+",
+                ),
+                (
+                    "header.s",
+                    "\
+@@Top
+\\jmp,@@tail
+\\cal,header_ran=99
+@@tail
+\\cal,header_ran=7
+",
+                ),
+            ],
+            "root.s",
+        );
+
+        run_until_halt(&mut m, 100);
+        assert_eq!(m.value("header_ran").unwrap(), Value::Int(7));
+        assert_eq!(m.value("body_ran").unwrap(), Value::Int(8));
+        assert_eq!(m.value("body_runs").unwrap(), Value::Int(1));
+        assert!(m.stack.is_empty());
+        assert!(!m.frame.inline);
+    }
+
+    #[test]
+    fn selffilename_and_jmp_heal_stranded_inline_frame_from_saved_state() {
+        let mut m = machine_with_modules(
+            &[
+                (
+                    "root.s",
+                    "\
+@@Top
+\\gvar,int,done
+\\gvar,str,seen_name,seen_dir
+@@scene2_end
+\\cal,done=1
+",
+                ),
+                ("dir/scene1.s", "@@Top\n"),
+                (
+                    "dir/scene2.s",
+                    "\
+@@Top
+\\cal,seen_name=SelfFileName
+\\cal,seen_dir=SelfFilePath
+\\jmp,@@scene2_end,\"root.s\"
+",
+                ),
+            ],
+            "root.s",
+        );
+        // Declare globals in root.s before simulating a loaded save mid-scene2.
+        for _ in 0..2 {
+            let ins = m.current().unwrap().unwrap();
+            assert!(m.control(&ins).unwrap());
+        }
+        m.stack.push(Frame {
+            path: "dir/scene1.s".into(),
+            reader_path: "dir/scene1.s".into(),
+            pc: 1,
+            inline: false,
+            ..Default::default()
+        });
+        m.frame = Frame {
+            path: "dir/scene2.s".into(),
+            reader_path: "dir/scene2.s".into(),
+            pc: 0,
+            inline: true,
+            ..Default::default()
+        };
+
+        run_until_halt(&mut m, 50);
+        assert_eq!(
+            m.value("seen_name").unwrap(),
+            Value::Text("dir/scene2.s".into())
+        );
+        assert_eq!(m.value("seen_dir").unwrap(), Value::Text("dir/".into()));
+        assert_eq!(m.value("done").unwrap(), Value::Int(1));
+        assert!(m.stack.is_empty());
+        assert!(!m.frame.inline);
     }
 }
