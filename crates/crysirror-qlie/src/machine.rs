@@ -79,6 +79,10 @@ pub struct Machine {
     undeclared_arrays_warned: BTreeSet<String>,
     next_transient: u64,
     suspended_game: Option<ExecutionContext>,
+    /// Armed around a single native/object instruction so the first result-bank
+    /// write clears all three result banks (`ResultStr`/`ResultInt`/`ResultObj`)
+    /// before populating the command's outputs, matching native `ClearResult`.
+    pending_result_clear: bool,
 }
 impl Machine {
     pub fn new(programs: BTreeMap<String, Arc<Program>>, entry: &str) -> Result<Self> {
@@ -115,6 +119,7 @@ impl Machine {
             undeclared_arrays_warned: BTreeSet::new(),
             next_transient: 0,
             suspended_game: None,
+            pending_result_clear: false,
         };
         //6E460F..6E4738: general banks have16 slots, callback/subroutine
         //banks4. These extents are observable through native garr/sarr.
@@ -470,7 +475,30 @@ impl Machine {
         }
         Ok(())
     }
+    /// Native `ClearResult` resets all 16 slots of `ResultStr`, `ResultInt`,
+    /// and `ResultObj` on the active thread before a query writes its outputs.
+    pub fn clear_results(&mut self) {
+        self.pending_result_clear = false;
+        let globals = self.thread_globals_mut();
+        for index in 0..16 {
+            globals.insert(format!("resultstr[{index}]"), Value::Text(String::new()));
+            globals.insert(format!("resultint[{index}]"), Value::Int(0));
+            globals.insert(format!("resultobj[{index}]"), Value::Int(0));
+        }
+    }
+    pub fn arm_result_clear(&mut self) {
+        self.pending_result_clear = true;
+    }
+    pub fn disarm_result_clear(&mut self) {
+        self.pending_result_clear = false;
+    }
+    fn flush_result_clear(&mut self) {
+        if self.pending_result_clear {
+            self.clear_results();
+        }
+    }
     pub fn result(&mut self, n: usize, value: Value) {
+        self.flush_result_clear();
         let prefix = if matches!(value, Value::Text(_)) {
             "resultstr"
         } else {
@@ -480,8 +508,14 @@ impl Machine {
             .insert(format!("{prefix}[{n}]"), value);
     }
     pub fn result_text(&mut self, n: usize, value: impl Into<String>) {
+        self.flush_result_clear();
         self.thread_globals_mut()
             .insert(format!("resultstr[{n}]"), Value::Text(value.into()));
+    }
+    pub fn result_obj(&mut self, n: usize, value: Value) {
+        self.flush_result_clear();
+        self.thread_globals_mut()
+            .insert(format!("resultobj[{n}]"), value);
     }
     pub fn cal(&mut self, source: &str) -> Result<()> {
         for assignment in program::arguments(source)? {
@@ -1466,6 +1500,7 @@ impl Machine {
                         || self.global_array_extent(&key).is_some()
                         || self.frame.arrays.contains_key(&key)
                 };
+                self.clear_results();
                 self.result(0, Value::Int(i32::from(exists)));
             }
             "sarr" => {
@@ -1576,6 +1611,7 @@ impl Machine {
                         self.frame.pc
                     );
                 }
+                self.clear_results();
                 for index in 0..4 {
                     // Extent 0 reports "not an array" to the caller's `>0`
                     // test. A fabricated 1 would claim a one-slot array and

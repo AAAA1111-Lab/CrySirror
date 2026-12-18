@@ -1208,6 +1208,17 @@ impl QlieVm {
         m: &mut Machine,
         ins: &Instruction,
     ) -> Result<bool> {
+        m.arm_result_clear();
+        let result = self.native_inner(h, m, ins);
+        m.disarm_result_clear();
+        result
+    }
+    fn native_inner(
+        &mut self,
+        h: &mut dyn HostServices,
+        m: &mut Machine,
+        ins: &Instruction,
+    ) -> Result<bool> {
         self.selection = m.frame.selection.clone();
         m.scope = self
             .selection
@@ -1652,12 +1663,14 @@ impl QlieVm {
                         .transpose()?
                         .unwrap_or(0)
                         == 1;
+                    let default = a
+                        .get(4)
+                        .filter(|s| !s.trim().is_empty())
+                        .map(|s| m.eval(s)?.integer())
+                        .transpose()?;
                     let values = crate::program::split_native(&second, &first, strip_space, raw);
-                    for i in 0..16 {
-                        m.result_text(i, "");
-                    }
-                    if let Some(default) = a.get(4).filter(|s| !s.trim().is_empty()) {
-                        let default = m.eval(default)?.integer()?;
+                    m.clear_results();
+                    if let Some(default) = default {
                         for i in 0..16 {
                             m.result(
                                 i,

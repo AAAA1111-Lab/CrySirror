@@ -391,11 +391,27 @@ impl QlieVm {
             "show" => "theora".to_owned(),
             other => other.to_owned(),
         };
+        m.disarm_result_clear();
         let a = ins
             .args
             .iter()
             .map(|s| m.eval(s))
             .collect::<Result<Vec<_>>>()?;
+        m.arm_result_clear();
+        let result = self.dispatch_object_method(h, m, id, kind, ins, a);
+        m.disarm_result_clear();
+        result
+    }
+    fn dispatch_object_method(
+        &mut self,
+        h: &mut dyn HostServices,
+        m: &mut Machine,
+        id: String,
+        kind: String,
+        ins: &Instruction,
+        a: Vec<Value>,
+    ) -> Result<bool> {
+        let op = ins.op.as_str();
         let n = |i: usize| {
             a.get(i)
                 .map(Value::integer)
@@ -403,7 +419,6 @@ impl QlieVm {
                 .map(|n| n.unwrap_or(0))
         };
         let s = |i: usize| a.get(i).map(Value::text).unwrap_or_default();
-        let op = ins.op.as_str();
         if matches!(kind.as_str(), "file" | "path") {
             return self.file_method(h, m, &id, &kind, op, &a);
         }
@@ -1976,8 +1991,7 @@ impl QlieVm {
                 }
                 "gbc" | "gsc" => {
                     ensure!(a.is_empty(), "QLIE native input receipt ABI");
-                    m.thread_globals_mut()
-                        .insert("resultobj[0]".into(), Value::Int(0));
+                    m.result_obj(0, Value::Int(0));
                     let poll_thread = self.input_thread();
                     let selected = if op == "gbc" {
                         // Poll only ordinary `btn` subtrees: `sbtn` clicks dispatch
@@ -2031,8 +2045,7 @@ impl QlieVm {
                         } else {
                             "bar/pending_change"
                         });
-                        m.thread_globals_mut()
-                            .insert("resultobj[0]".into(), Value::Text(selected));
+                        m.result_obj(0, Value::Text(selected));
                         for index in 0..4 {
                             m.result_text(
                                 index,
@@ -3666,6 +3679,132 @@ pub(super) mod cfg_query_tests {
         let mut vm = vm();
         assert_eq!(query(&mut vm, "?zz"), 0);
         assert!(vm.unavailable.contains("cfg/zz"));
+    }
+
+    #[test]
+    fn query_commands_clear_stale_result_banks_while_preserving_inputs_and_non_queries() {
+        let script = "\
+@@top
+\\gvar,table,cfg_tbl
+\\scp,cfg_tbl
+\\v,\"flag\",\"0\"
+\\v,\"num\",\"123\"
+\\?v,\"flag\"
+\\cal,ResultInt[1]=42
+\\scp,sys
+\\?skp
+";
+        let program = Arc::new(crate::program::Program::parse("startup.s", script.as_bytes()).unwrap());
+        let mut machine = Machine::new(
+            BTreeMap::from([("startup.s".into(), program)]),
+            "startup.s",
+        )
+        .unwrap();
+        let mut vm1 = vm();
+        let mut host = Host;
+        while let Some(ins) = machine.current().unwrap() {
+            if !machine.control(&ins).unwrap() {
+                assert!(vm1.native(&mut host, &mut machine, &ins).unwrap());
+                machine.frame.pc += 1;
+            }
+        }
+        assert_eq!(machine.value("resultstr[0]").unwrap().text(), "");
+        assert_eq!(machine.value("resultint[0]").unwrap().integer().unwrap(), 0);
+        assert_eq!(machine.value("resultint[1]").unwrap().integer().unwrap(), 0);
+        assert_eq!(machine.value("resultobj[0]").unwrap().integer().unwrap(), 0);
+
+        // Table ?c clears stale ResultStr[0]; non-query \i preserves ResultStr[0];
+        // \stid reads ResultStr[0] before clearing the string bank.
+        let script2 = "\
+@@top
+\\gvar,table,tbl
+\\gvar,int,after_i_ok,stid_val
+\\scp,tbl
+\\v,\"flag\",\"0\"
+\\v,\"num\",\"123\"
+\\?v,\"flag\"
+\\?c
+\\if,ResultStr[0]==\"\" && ResultInt[0]==2\\then
+\\cal,after_i_ok=1
+\\end
+\\?v,\"num\"
+\\i
+\\if,ResultStr[0]==\"123\"\\then
+\\cal,after_i_ok=after_i_ok+10
+\\end
+\\stid,ResultStr[0],99
+\\cal,stid_val=ResultInt[0]
+";
+        let program2 = Arc::new(crate::program::Program::parse("startup.s", script2.as_bytes()).unwrap());
+        let mut machine2 = Machine::new(
+            BTreeMap::from([("startup.s".into(), program2)]),
+            "startup.s",
+        )
+        .unwrap();
+        let mut vm2 = vm();
+        while let Some(ins) = machine2.current().unwrap() {
+            if !machine2.control(&ins).unwrap() {
+                assert!(vm2.native(&mut host, &mut machine2, &ins).unwrap());
+                machine2.frame.pc += 1;
+            }
+        }
+        assert_eq!(machine2.value("after_i_ok").unwrap().integer().unwrap(), 11);
+        assert_eq!(machine2.value("stid_val").unwrap().integer().unwrap(), 123);
+        assert_eq!(machine2.value("resultstr[0]").unwrap().text(), "");
+    }
+
+    #[test]
+    fn blank_line_nt_query_clears_stale_table_string_before_if_resultstr_check() {
+        let script = "\
+@@top
+\\gvar,table,settings
+\\gvar,int,reached_after
+\\scp,settings
+\\v,\"mode\",\"0\"
+\\scp,rep
+\\nt,\"\\subp,@@!Flush\"
+\\scp,sys
+\\?sr
+
+\\if,ResultStr[0]!=\"\"\\then
+\\ret
+\\end
+\\cal,reached_after=1
+\\jmp,@@!Done
+@@!Flush
+\\scp,settings
+\\?v,\"mode\"
+\\if,ResultInt[0]==0\\then
+\\scp,sys
+\\?skp
+\\end
+\\ret
+@@!Done
+";
+        let program = Arc::new(crate::program::Program::parse("startup.s", script.as_bytes()).unwrap());
+        let mut machine = Machine::new(
+            BTreeMap::from([("startup.s".into(), program)]),
+            "startup.s",
+        )
+        .unwrap();
+        let mut vm = vm();
+        let mut host = Host;
+        for _ in 0..200 {
+            match machine.current().unwrap() {
+                Some(ins) => {
+                    if !machine.control(&ins).unwrap() {
+                        assert!(vm.native(&mut host, &mut machine, &ins).unwrap());
+                        machine.frame.pc += 1;
+                    }
+                }
+                None => {
+                    if !machine.return_call().unwrap() {
+                        break;
+                    }
+                }
+            }
+        }
+        assert_eq!(machine.value("reached_after").unwrap().integer().unwrap(), 1);
     }
 }
 
