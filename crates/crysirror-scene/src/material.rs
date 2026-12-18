@@ -487,6 +487,9 @@ impl<T> Material<T> {
                     self.emissive_texture.is_some() && !self.alpha_mode.transparent(),
                     "RGB lightmaps require a lightmap texture and an opaque or masked material"
                 ),
+                crate::effect::ShaderEffect::ProbeLitSurface { .. } => ensure!(
+                    !self.unlit && self.alpha_mode == AlphaMode::Opaque,
+                    "probe surface requires an opaque lit material"),
                 crate::effect::ShaderEffect::AuthoredEyeReflection { .. } => ensure!(
                     !self.unlit && self.alpha_mode == AlphaMode::Opaque && self.emissive_texture.is_some(),
                     "authored eye reflection needs an opaque lit surface and local reflection atlas"),

@@ -2,8 +2,8 @@
 //! Compressed triangle indices of background mesh fragments (PAK 0xa79).
 //!
 //! Layout, all big-endian, bit streams most-significant bit first:
-//! - header: index bit width, explicit reference count `E`, emission count
-//!   `T`, zero. `T − E` new vertices are numbered from zero; most fragments
+//! - header: index bit width (0 in UC3 when `E` is 0), explicit reference
+//!   count `E`, emission count `T`, zero. `T − E` new vertices are numbered from zero; most fragments
 //!   have `T = E + vertex count`, while some reach nearly every vertex
 //!   through explicit references (which may then name later vertices);
 //! - `E` explicit vertex references of `width` bits, padded to 16 bits;
@@ -43,7 +43,8 @@ pub fn decode_indices(blob: &[u8], triangles: usize, vertices: usize) -> Result<
     ensure!(blob.len() >= 8 && triangles <= 0x10000 && vertices <= 0x10000, "ND index header");
     let word = |i: usize| usize::from(u16::from_be_bytes([blob[2 * i], blob[2 * i + 1]]));
     let (width, explicit, emissions) = (word(0) as u32, word(1), word(2));
-    ensure!((1..=16).contains(&width) && emissions >= explicit && emissions - explicit <= vertices, "ND index counts");
+    // UC3 fragments without explicit references store width 0.
+    ensure!((width <= 16 && (width > 0 || explicit == 0)) && emissions >= explicit && emissions - explicit <= vertices, "ND index counts");
     let mut bits = Bits { data: blob, at: 64 };
     let refs = (0..explicit).map(|_| bits.get(width)).collect::<Result<Vec<_>>>()?;
     bits.align16();

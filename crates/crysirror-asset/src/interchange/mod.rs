@@ -9,6 +9,7 @@
 pub mod cm3d2;
 pub mod fbx;
 pub mod glb;
+mod linear_library;
 pub mod pmx;
 pub mod three;
 

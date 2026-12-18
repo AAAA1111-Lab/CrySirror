@@ -16,13 +16,16 @@ fn main() -> Result<()> {
     let loaded = mesh::Loaded::read(&source, 1 << 30)?;
     let meshes = scene::meshes_of(&loaded, &directory)?;
     let states: std::collections::HashMap<String, u16> = meshes.iter().flat_map(|m| m.groups.iter().map(|g| (g.material.name.clone(), g.material.state))).collect();
-    let doc = scene::document_lit("model", &meshes, &source, &directory, 512, None, None)?;
+    let max = std::env::var("MAX_TEXTURE").ok().and_then(|v| v.parse().ok()).unwrap_or(512);
+    let doc = scene::document_lit("model", &meshes, &source, &directory, max, None, None)?;
     for m in &doc.materials {
         let mean = m.base_color_texture.and_then(|i| doc.images.get(i)).and_then(|(png, _)| crysirror_image::decode_standard(png).ok()).map(|s| {
             let n = (s.rgba.len() as u64 / 4).max(1);
             std::array::from_fn::<u64, 4, _>(|c| s.rgba.chunks_exact(4).map(|p| u64::from(p[c])).sum::<u64>() / n)
         });
-        println!("{:70} state {:#06x} {} double-sided {} base image {:?} mean RGBA {:?}", m.name, states.get(&m.name).copied().unwrap_or(0), m.alpha_mode, m.double_sided, m.base_color_texture, mean);
+        if std::env::var_os("IMAGE_NAMES").is_some() { println!("  image {:?}", m.base_color_texture.and_then(|i| doc.images.get(i)).map(|(_, n)| n)); }
+        let effect = m.engine.as_ref().and_then(|e| e.effect.as_ref()).map(|e| format!("{e:?}").split([' ', '{', '(']).next().unwrap_or("").to_owned());
+        println!("{:70} state {:#06x} {} double-sided {} base image {:?} mean RGBA {:?} effect {effect:?} mr {:?}", m.name, states.get(&m.name).copied().unwrap_or(0), m.alpha_mode, m.double_sided, m.base_color_texture, mean, m.engine.as_ref().map(|e| (e.metallic_factor, e.roughness_factor, e.specular_factor, e.normal_texture.is_some())));
     }
     Ok(())
 }

@@ -75,7 +75,7 @@ pub(super) fn install(
             let pass=p.ptr(p.ptr(p.ptr(m+16)?)?+16)?;
             let index=p.u16(pass)? as usize;
             ensure!(index<p.u32(t+8)? as usize,"fall program index");
-            let program_header=p.ptr(t+28)?+16*index;
+            let program_header=crate::rsx::shader_record(p,t,index)?;
             let (v,f)=(p.ptr(program_header+8)?,p.ptr(program_header+12)?);
             let b=f+p.u32(f+16)?as usize;
             let h=hash(p.data.get(b..b+p.u32(f)? as usize).context("fall fingerprint bounds")?);

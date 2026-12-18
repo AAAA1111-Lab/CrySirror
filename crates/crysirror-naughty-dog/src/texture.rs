@@ -20,6 +20,8 @@ pub enum Format {
     Dxt3,
     /// `CELL_GCM_TEXTURE_COMPRESSED_DXT45`.
     Dxt5,
+    /// `CELL_GCM_TEXTURE_G8B8` (UC3), swizzled, two bytes per texel.
+    G8b8,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -28,6 +30,8 @@ pub struct VramDesc {
     /// Texture ID that material samplers refer to (descriptor word 3).
     pub id: u32,
     pub format: Format,
+    /// RSX sampler component mapping in ARGB order, descriptor +0x16.
+    pub remap: u16,
     pub width: u32,
     pub height: u32,
     pub levels: u32,
@@ -54,16 +58,19 @@ impl VramDesc {
             6 => Format::Dxt1,
             7 => Format::Dxt3,
             8 => Format::Dxt5,
+            0xb => Format::G8b8,
             f => bail!("ND texture format {f:#x}"),
         };
-        let (width, height, levels, faces) = (word(&b, 0x20), word(&b, 0x24), word(&b, 0x1c), word(&b, 0x18));
+        // +0x18 low byte is the face count; UC3 sets control bits above it
+        // (0x7701, 0x17701, 0x7706).
+        let (width, height, levels, faces) = (word(&b, 0x20), word(&b, 0x24), word(&b, 0x1c), word(&b, 0x18) & 0xff);
         ensure!(
             (1..=4096).contains(&width) && (1..=4096).contains(&height) && (1..=13).contains(&levels) && matches!(faces, 1 | 6) && word(&b, 0x28) == 1,
             "ND texture dimensions"
         );
         let end = b[0x34..avail].iter().position(|c| *c == 0).context("unterminated ND texture name")?;
         let name = std::str::from_utf8(&b[0x34..0x34 + end])?.to_owned();
-        let d = Self { name, id: word(&b, 0xc), format, width, height, levels, faces, offset: word(&b, 4).into(), size: word(&b, 8).into() };
+        let d = Self { name, id: word(&b, 0xc), format, remap: u16::from_be_bytes([b[0x16], b[0x17]]), width, height, levels, faces, offset: word(&b, 4).into(), size: word(&b, 8).into() };
         ensure!(d.total_bytes() <= d.size, "ND texture size");
         Ok(d)
     }
@@ -72,6 +79,7 @@ impl VramDesc {
         let (w, h) = ((self.width >> level).max(1) as u64, (self.height >> level).max(1) as u64);
         match self.format {
             Format::Argb8 => w * h * 4,
+            Format::G8b8 => w * h * 2,
             Format::Dxt1 => w.div_ceil(4) * h.div_ceil(4) * 8,
             Format::Dxt3 | Format::Dxt5 => w.div_ceil(4) * h.div_ceil(4) * 16,
         }
@@ -105,8 +113,9 @@ impl VramDesc {
         Ok(atlas)
     }
 
-    /// Decode the first level of the first face to RGBA8.
-    pub fn decode(&self, source: &dyn AssetReader, texture_base: u64) -> Result<crysirror_image::ImageSurface> {
+    /// Packed font masks select storage planes directly via their metrics.
+    /// Deswizzle the bytes but do not apply the colour sampler's selectors.
+    pub(crate) fn decode_storage(&self, source: &dyn AssetReader, texture_base: u64) -> Result<crysirror_image::ImageSurface> {
         let len = self.level_bytes(0) as usize;
         let mut data = vec![0; len];
         let at = texture_base.checked_add(self.offset).context("ND texture offset")?;
@@ -114,6 +123,38 @@ impl VramDesc {
         read_exact_at(source, at, &mut data)?;
         decode_level(self.format, self.width, self.height, &data)
     }
+
+    /// Decode the first level of the first face to RGBA8.
+    pub fn decode(&self, source: &dyn AssetReader, texture_base: u64) -> Result<crysirror_image::ImageSurface> {
+        let mut image = self.decode_storage(source, texture_base)?;
+        // The unpacked format is ARGB, but UC3 also stores byte-reversed
+        // color maps with 0xaa1b, e.g. the sky. BC normal maps have their
+        // own channel selection in the material binding.
+        if self.format == Format::Argb8 && self.remap != 0xaae4 {
+            remap_argb(&mut image.rgba, self.remap)?;
+        }
+        Ok(image)
+    }
+}
+
+/// Each output lane has two bits of source selection and two of control.
+/// The decoded buffer uses RGBA, whereas both sets of selectors use ARGB.
+fn remap_argb(rgba: &mut [u8], remap: u16) -> Result<()> {
+    let mut indices = [0usize; 4];
+    for (i, dst) in indices.iter_mut().enumerate() {
+        let shift = ((i + 1) % 4) * 2;
+        *dst = match (remap >> (8 + shift)) & 3 {
+            0 => 4,
+            1 => 5,
+            2 => (((remap >> shift) as usize & 3) + 3) % 4,
+            _ => bail!("reserved ND ARGB8 component control {remap:#06x}"),
+        };
+    }
+    for p in rgba.chunks_exact_mut(4) {
+        let src = [p[0], p[1], p[2], p[3], 0, 255];
+        p.copy_from_slice(&indices.map(|i| src[i]));
+    }
+    Ok(())
 }
 
 /// RSX swizzled (Morton) texel index of (x, y) in a power-of-two surface.
@@ -156,6 +197,23 @@ pub fn decode_level(format: Format, width: u32, height: u32, data: &[u8]) -> Res
             }
             Ok(crysirror_image::ImageSurface { width, height, rgba })
         }
+        // The two channels in memory order into red and green; blue 0,
+        // alpha opaque. The installed uses (UC3 `col-square`, character
+        // packages) have not been tied to a material role yet.
+        Format::G8b8 => {
+            ensure!(width.is_power_of_two() && height.is_power_of_two(), "ND swizzled texture size");
+            let n = (width * height) as usize;
+            ensure!(data.len() >= n * 2, "short ND texture");
+            let mut rgba = vec![0; n * 4];
+            for y in 0..height {
+                for x in 0..width {
+                    let s = swizzle(x, y, width, height) * 2;
+                    let d = ((y * width + x) * 4) as usize;
+                    rgba[d..d + 4].copy_from_slice(&[data[s], data[s + 1], 0, 255]);
+                }
+            }
+            Ok(crysirror_image::ImageSurface { width, height, rgba })
+        }
     }
 }
 
@@ -184,7 +242,7 @@ mod tests {
                 data[at..at + 4].copy_from_slice(&[255, (face * 20) as u8, i as u8, 0]);
             }
         }
-        let d = VramDesc { name: "test".into(), id: 0, format: Format::Argb8,
+        let d = VramDesc { name: "test".into(), id: 0, format: Format::Argb8, remap: 0xaae4,
             width: 2, height: 2, levels: 2, faces: 6, offset: 0, size: data.len() as u64 };
         let atlas = d.cube_atlas(&MemoryAssetReader(data.into()), 0)?;
         for face in 0..6 {
@@ -203,6 +261,24 @@ mod tests {
         // 8×8 DXT1 needs 32 + 8 bytes for two levels.
         assert!(VramDesc::read(&MemoryAssetReader(desc(6, 8, 2, 39).into()), 0).is_err());
         assert!(VramDesc::read(&MemoryAssetReader(desc(9, 8, 1, 64).into()), 0).is_err());
+    }
+
+    #[test]
+    fn uc3_descriptor_selects_argb_lanes_after_morton_decode() -> Result<()> {
+        for (map, expected) in [
+            (0xaa1bu16, [20, 30, 40, 10]),
+            (0xaae4, [30, 20, 10, 40]),
+            (0xa9e4, [30, 20, 10, 255]),
+        ] {
+            let mut bytes = desc(5, 1, 1, 4);
+            bytes[0x16..0x18].copy_from_slice(&map.to_be_bytes());
+            bytes.extend([40, 30, 20, 10]);
+            let file = MemoryAssetReader(bytes.into());
+            let d = VramDesc::read(&file, 0)?;
+            assert_eq!(d.decode_storage(&file, 0x30)?.rgba, [30, 20, 10, 40]);
+            assert_eq!(d.decode(&file, 0x30)?.rgba, expected);
+        }
+        Ok(())
     }
 
     #[test]

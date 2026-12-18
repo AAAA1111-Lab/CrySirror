@@ -95,16 +95,19 @@ pub(crate) fn message_defs(bytes: &[u8]) -> Result<HashMap<u32, MessageDef>> {
     dc.load(sid("message"),bytes)?;
     let p = *dc.symbols.get(&0xa8ffda9e).ok_or_else(||anyhow::anyhow!("message catalogue absent"))?;
     let m = &dc.mem;
+    // UC3 (`messages.bin`) inserts a zero word at +0x18 and pads the
+    // record to 0x40; the later fields keep their UC2 order.
+    let (size, k) = if dc.uc3 { (0x40, 4) } else { (0x34, 0) };
     let (n,base)=(m.u32(p)?,m.u32(p+4)?);
     ensure!(n <= 4096, "too many message records");
-    m.bytes(base,n as usize*0x34)?;
+    m.bytes(base,(n*size) as usize)?;
     let mut defs=HashMap::new();
     for i in 0..n {
-        let r=base+i*0x34;
+        let r=base+i*size;
         let mut unconditional=true;
-        let mut literal_triple=m.u32(r+0x28)?==0;
+        let mut literal_triple=m.u32(r+k+0x28)?==0;
         for o in [0x1c,0x20,0x24] {
-            let cb=m.u32(r+o)?;
+            let cb=m.u32(r+k+o)?;
             literal_triple &= cb!=0;
             if cb!=0 {
                 let code=m.u32(cb)?;
@@ -114,7 +117,7 @@ pub(crate) fn message_defs(bytes: &[u8]) -> Result<HashMap<u32, MessageDef>> {
         }
         defs.insert(m.u32(r)?,MessageDef{text:m.u32(r+4)?,duration:m.f32(r+8)?,
             delay:m.f32(r+12)?,period:m.f32(r+16)?,repetitions:m.u32(r+20)? as i32,
-            flags:m.u32(r+24)?,style:m.u32(r+44)?,min_display:m.f32(r+48)?,unconditional,
+            flags:m.u32(r+k+24)?,style:m.u32(r+k+44)?,min_display:m.f32(r+k+48)?,unconditional,
             literal_triple:literal_triple && unconditional});
     }
     Ok(defs)

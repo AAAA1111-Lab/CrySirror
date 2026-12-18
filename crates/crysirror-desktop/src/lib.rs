@@ -90,6 +90,10 @@ struct PlayOptions {
     /// Start at a named checkpoint in the original Naughty Dog task graph.
     #[arg(long)]
     start_task: Option<String>,
+    /// Open a Naughty Dog level (`level-name` of the disc's `pakNN.txt`)
+    /// in the level viewer.
+    #[arg(long)]
+    level: Option<String>,
     /// Print the detected engine, project and archive mount plan, then exit.
     #[arg(long)]
     detect_only: bool,
@@ -480,6 +484,7 @@ fn play(options: PlayOptions) -> Result<()> {
         font,
         detect_only,
         start_task,
+        level,
         nls,
         headless,
         frames,
@@ -523,6 +528,12 @@ fn play(options: PlayOptions) -> Result<()> {
             .and_then(|clients| clients.iter_mut().find(|c| c["adapter"] == "naughty-dog"))
             .context("--start-task requires a Naughty Dog task graph")?;
         client["config"]["task"] = task.into();
+    }
+    if let Some(level) = level {
+        let client = plan.project["clients"].as_array_mut()
+            .and_then(|clients| clients.iter_mut().find(|c| c["adapter"] == "naughty-dog"))
+            .context("--level requires a Naughty Dog level manifest")?;
+        client["config"]["level"] = level.into();
     }
     if detect_only {
         nls::apply(&mut plan.project, nls.as_deref())?;

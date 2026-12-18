@@ -183,6 +183,18 @@ pub enum ShaderEffect {
         shift: [f32;2], exponent: [f32;2],
         noise_repeat: f32, noise_scale: f32, env_scale: f32, spec_saturation: f32,
     },
+    /// Directional diffuse from the model's irradiance probe, with optional
+    /// coloured backscatter and two specular lobes. Each lobe stores
+    /// [strength, exponent at blue=0, exponent at blue=1]. Specular red
+    /// masks both lobes, occlusion green controls the indirect tint.
+    ProbeLitSurface {
+        scatter: [f32; 3],
+        occluded: [f32; 3],
+        occlusion_gain: f32,
+        primary: [f32; 3],
+        secondary: [f32; 3],
+        environment_gain: f32,
+    },
     /// Up to two direct-light Blinn lobes masked by the green channel of
     /// the specular map. Neither Fresnel nor a scene reflection is added.
     MaskedLocalGloss {
@@ -305,6 +317,13 @@ impl ShaderEffect {
             Self::ActorContactFrost { slope,snow_in,snow_out,diffuse,.. } => ensure!(
                 slope.iter().chain(snow_in).chain(snow_out).chain(diffuse).all(|x| x.is_finite())
                 && slope[0] != slope[1] && diffuse[1] != diffuse[2], "invalid contact frost gradient"),
+            Self::ProbeLitSurface { scatter, occluded, occlusion_gain, primary, secondary, environment_gain } => ensure!(
+                scatter.iter().all(|v| range(*v, 0., 1.))
+                    && occluded.iter().all(|v| range(*v, 0., 16.))
+                    && range(*occlusion_gain, 0., 64.) && range(*environment_gain, 0., 64.)
+                    && [primary, secondary].iter().all(|l| range(l[0], 0., 64.)
+                        && range(l[1], 1., 4096.) && range(l[2], 1., 4096.)),
+                "invalid probe surface or specular lobe"),
             Self::MaskedLocalGloss { tint, strength, exponent, second_strength, second_exponent } => ensure!(
                 tint.iter().all(|v| range(*v, 0., 16.)) && range(*strength, 0., 64.) && range(*second_strength, 0., 64.)
                     && range(*exponent, 1., 4096.) && range(*second_exponent, 1., 4096.), "masked local gloss range"),
@@ -410,6 +429,13 @@ impl ShaderEffect {
                 p[1] = *translucency;
                 p[2] = [*exponent, if *vertex_light { 1. } else { 0. }, 0., 0.];
                 16.
+            }
+            Self::ProbeLitSurface { scatter, occluded, occlusion_gain, primary, secondary, environment_gain } => {
+                p[0] = [scatter[0], scatter[1], scatter[2], *environment_gain];
+                p[1] = [occluded[0], occluded[1], occluded[2], *occlusion_gain];
+                p[2][..3].copy_from_slice(primary);
+                p[3][..3].copy_from_slice(secondary);
+                26.
             }
             Self::MaskedLocalGloss { tint, strength, exponent, second_strength, second_exponent } => {
                 p[0] = [tint[0], tint[1], tint[2], *strength];

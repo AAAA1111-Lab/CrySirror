@@ -65,15 +65,32 @@ pub struct Subnode {
     pub address: u32,
 }
 
+/// The StringId of a spawner named in the task graph: its name, or a UC3
+/// `#xxxxxxxx` StringId.
+pub fn spawner_id(name: &str) -> u32 {
+    name.strip_prefix('#').and_then(|h| u32::from_str_radix(h, 16).ok()).unwrap_or_else(|| sid(name))
+}
+
 impl Subnode {
     /// TaskManagerPlayMovie::start (7EDEF8 → D93B8). The subnode's
     /// manager+8 is not the movie options word; follow manager+12.
     pub(crate) fn movie_options(&self, dc: &Dc) -> Result<u32> {
         if !matches!(self.manager, Manager::PlayMovie(_)) { return Ok(0); }
-        let manager = dc.mem.u32(self.address + 0x40)?;
+        // UC3: the manager sits at +0x6c and its parameters lead with the
+        // movie name, moving the flags to +0xc.
+        let (at, flags) = if dc.uc3 { (0x6c, 0xc) } else { (0x40, 8) };
+        let manager = dc.mem.u32(self.address + at)?;
         let params = dc.mem.u32(manager + 12)?;
         if params == 0 { return Ok(0); }
-        dc.mem.u32(params + 8)
+        dc.mem.u32(params + flags)
+    }
+
+    /// UC3: the authored running time in seconds (movie parameters +0x14).
+    pub(crate) fn uc3_movie_length(&self, dc: &Dc) -> Result<Option<f32>> {
+        if !dc.uc3 || !matches!(self.manager, Manager::PlayMovie(_)) { return Ok(None); }
+        let params = dc.mem.u32(dc.mem.u32(self.address + 0x6c)? + 12)?;
+        if params == 0 { return Ok(None); }
+        Ok(Some(dc.mem.f32(params + 0x14)?))
     }
 
     pub(crate) fn movie_flags(&self, dc: &Dc) -> Result<u32> {
@@ -113,9 +130,9 @@ fn string(dc: &Dc, ptr_at: u32) -> Result<String> {
 }
 
 fn map(dc: &Dc, at: u32) -> Result<Vec<(u32, u32)>> {
-    let (n, e) = (dc.mem.u32(at)?, dc.mem.u32(at + 4)?);
-    ensure!(n < 4096, "task map size");
-    (0..n).map(|i| Ok((dc.mem.u32(e + 8 * i)?, dc.mem.u32(e + 8 * i + 4)?))).collect()
+    let entries = dc.map_entries(at)?;
+    ensure!(entries.len() < 4096, "task map size");
+    Ok(entries)
 }
 
 /// Breadth-first order of an edge list from `%start`, excluding the
@@ -268,6 +285,9 @@ impl Graph {
     pub fn read(dc: &Dc) -> Result<Self> {
         let g = *dc.symbols.get(&sid("*task-graph*")).context("tasks module is not loaded")?;
         ensure!(dc.mem.type_of(g)? == sid("game-task-graph"), "*task-graph* type");
+        if dc.uc3 {
+            return Self::read_uc3(dc, g);
+        }
         let mut nodes = Vec::new();
         for (id, n) in map(dc, dc.mem.u32(g)?)? {
             let mut subnodes = Vec::new();
@@ -313,6 +333,72 @@ impl Graph {
         }
         let edges = map(dc, dc.mem.u32(g + 4)?)?;
         Ok(Self { nodes, order: order(&edges), node_edges:edges })
+    }
+
+    /// UC3 layout. A node is `{name, StringId, world, StringId, subnode
+    /// map, subnode edges, 0}` (no state-script module). A subnode is 0x80
+    /// bytes: `{name, StringId, ?, level, StringId, ...}` with a `continue`
+    /// record at +0x54 whose first word is the player spawner's StringId
+    /// (UC2 stores names). Spawners named only by StringId are kept as
+    /// `#xxxxxxxx` ([`spawner_id`]). Start/end lambdas are at +0x64/+0x68
+    /// and the manager record at +0x6c; the lambda at +0x60 (two subnodes),
+    /// allies and camera are not mapped yet.
+    fn read_uc3(dc: &Dc, g: u32) -> Result<Self> {
+        let mut nodes = Vec::new();
+        for (id, n) in map(dc, dc.mem.u32(g)?)? {
+            let mut subnodes = Vec::new();
+            for (sid_, s) in map(dc, dc.mem.u32(n + 0x10)?)? {
+                let cont = dc.mem.u32(s + 0x54)?;
+                let has_continue = cont != 0 && dc.mem.type_of(cont)? == sid("continue");
+                let player = if has_continue { dc.mem.u32(cont)? } else { 0 };
+                // UC3 stores packed spawner StringIds. In pub-upstairs +20/+24
+                // resolve to npc-sullivan-21 and npc-cutter-1 respectively.
+                let mut continue_roles = Vec::new();
+                if has_continue {
+                    for (offset, role) in [(0x20, "sullivan"), (0x24, "cutter")] {
+                        let id = dc.mem.u32(cont + offset)?;
+                        if id != 0 { continue_roles.push((sid(role), format!("#{id:08x}"))); }
+                    }
+                }
+                // The manager record (+0x6c) keeps the UC2 type word (+4). A movie
+                // names `{name, title key, title StringId}` at +0xc; a
+                // dialog holds only its message `StringId` (+0x10).
+                let manager = match dc.mem.u32(s + 0x6c)? {
+                    0 => Manager::None,
+                    r => match dc.mem.u32(r + 4)? {
+                        t if t == sid("none") => Manager::None,
+                        t if t == sid("TaskManagerPlayMovie") => Manager::PlayMovie(match dc.mem.u32(r + 0xc)? {
+                            0 => String::new(),
+                            movie => string(dc, movie)?,
+                        }),
+                        t if t == sid("TaskManagerMessageDialog") => Manager::MessageDialog(format!("#{:08x}", dc.mem.u32(r + 0x10)?)),
+                        t if t == sid("TaskManagerMainMenu") => Manager::MainMenu,
+                        t => Manager::Other(t),
+                    },
+                };
+                // Start and end lambdas sit before the manager, as in UC2
+                // (+0x38/+0x3c before +0x40).
+                let callback = |offset| -> Result<Option<u32>> {
+                    let lambda = dc.mem.u32(s + offset)?;
+                    if lambda == 0 { return Ok(None); }
+                    ensure!(dc.mem.type_of(lambda)? == crate::dc::TYPE_SCRIPT_LAMBDA, "invalid UC3 task callback at +{offset:#x}");
+                    Ok(Some(lambda))
+                };
+                subnodes.push(Subnode {
+                    name: string(dc, s)?, id: sid_, full_id: sid_, profile_title: dc.mem.u32(s + 8)?, profile_flags: 0,
+                    level: string(dc, s + 0x0c)?, continue_player: (player != 0).then(|| format!("#{player:08x}")),
+                    continue_grip: None, continue_allies: continue_roles.iter().map(|(_, name)| name.clone()).collect(),
+                    continue_roles, continue_camera: None,
+                    state_script: None, manager, on_start: callback(0x64)?, on_end: callback(0x68)?, address: s,
+                });
+            }
+            let edges = map(dc, dc.mem.u32(n + 0x14)?)?;
+            // The node's state scripts live in `ss-NODE` (`ss-london`).
+            let name = string(dc, n)?;
+            nodes.push(Node { ss_module: format!("ss-{name}"), name, id, world: string(dc, n + 8)?, subnodes, order: order(&edges), edges, address: n });
+        }
+        let edges = map(dc, dc.mem.u32(g + 4)?)?;
+        Ok(Self { nodes, order: order(&edges), node_edges: edges })
     }
 
     pub fn node(&self, id: u32) -> Option<&Node> {

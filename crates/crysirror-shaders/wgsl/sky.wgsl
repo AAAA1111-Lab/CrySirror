@@ -24,6 +24,29 @@ fn fs_main(i: SkyOut) -> @location(0) vec4<f32> {
         // paint the background with a second generic Gaussian atmosphere.
         return vec4<f32>(c*frame.env.x,1.);
     }
+    // Without a reduced-particle resolve the far branch can be evaluated
+    // directly here. Opaque pixels are depth-tested out. Keep atmospheric
+    // scatter out of the source map used for irradiance and specular IBL.
+    let remote = frame.post_fog_bank[5];
+    if remote.w > 0. && frame.misc.w == 0. && frame.planar_mode.y < 0.5 {
+        let range = frame.post_fog_bank[4];
+        let forward = max(-(frame.view * vec4<f32>(dir,0.)).z, 1e-6);
+        let altitude = frame.camera_pos.y + 1000. * dir.y / forward;
+        let v = clamp(altitude * range.z + range.w, 0., 1.);
+        let d = max(1000. * range.x + range.y, 0.);
+        // Normalize the reciprocal response at both endpoints. Subtracting
+        // two rounded half constants makes a visible jump as v reaches zero.
+        let k = 0.6181640625;
+        let angular = (1. + k) * v / (k + v);
+        let opacity = clamp(remote.w * (1. - exp2(-d*d)) * angular, 0., 1.);
+        // Single-pass approximation outside the full HDR resolve. Match
+        // the haze to the local sky luminance so a bright scatter bank
+        // cannot become a second light source in the exposure meter.
+        let sky = c * frame.env.x;
+        let luma = vec3<f32>(0.2126, 0.7152, 0.0722);
+        let gain = min(1., dot(sky, luma) / max(dot(remote.rgb, luma), 1e-6));
+        return vec4<f32>(mix(sky, remote.rgb * gain, opacity), 1.);
+    }
     let fog = evaluated_height_fog(frame.camera_pos.xyz + normalize(dir) * frame.clusters.y);
     // Irradiance captures read alpha as hit distance; 0 marks a miss.
     return vec4<f32>(mix(c * frame.env.x, fog.rgb, fog.a), select(1.0, 0.0, frame.misc.w > 0.5));

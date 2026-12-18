@@ -324,6 +324,14 @@ pub struct Agent {
     /// Health component's invulnerability toggle (+0x15C vtable +0x4C).
     pub can_die: bool,
     pub can_be_hit: bool,
+    /// Script overrides belong to this live actor, not its spawner or team.
+    /// UC3 keeps targeting and initiating on different native objects.
+    pub(crate) ai_off: bool,
+    pub(crate) melee_blocked: bool,
+    pub(crate) melee_initiative: Option<bool>,
+    /// UC3 NPC +0x938, script-selected attack list (zero clears it).
+    pub(crate) forced_melee_list: u32,
+    pub(crate) finisher_disabled: bool,
     /// Targeting flag bit 14 (`npc-set-ignore`).
     pub ignored: bool,
     /// Focusable +0x38 bit 7. The actor is already in a grapple.
@@ -451,6 +459,11 @@ impl Agent {
             combat_behavior_since: 0,
             can_die: true,
             can_be_hit: true,
+            ai_off: false,
+            melee_blocked: false,
+            melee_initiative: None,
+            forced_melee_list: 0,
+            finisher_disabled: false,
             ignored: false,
             grappled: false,
             defunct: false,
@@ -672,6 +685,23 @@ impl Agent {
     /// actor's overall knowledge. An explicit null asks about any record.
     pub fn has_confirmed_contact(&self, object: u32) -> bool {
         confirmed(&self.contacts, object)
+    }
+
+    pub(crate) fn can_oppose_player(&self) -> bool {
+        // An unfactioned scripted encounter can still explicitly grant
+        // permission. Never acquire a known companion or neutral object.
+        default_relation_to_player(self.faction).is_none_or(|relation| relation == 2)
+    }
+
+    pub(crate) fn melee_targetable(&self) -> bool {
+        !self.melee_blocked && !self.ignored && !self.grappled && !self.defunct && self.health > 0.
+    }
+
+    /// Only an explicit permission plus an active controller is evidence of
+    /// script-authorized initiation. Targetability is a separate decision.
+    pub(crate) fn scripted_melee_allowed(&self) -> bool {
+        self.melee_initiative == Some(true) && !self.ai_off && !self.defunct
+            && !self.grappled && self.health > 0.
     }
 
     /// `npc-is-player-in-front?` (`sub_228A40`): the player is within 2 m
@@ -1222,7 +1252,7 @@ impl Agents {
         self.defeated_contacts.get(&name).or_else(|| self.agents.get(&name).map(|a| &a.contacts))
     }
 
-    pub(crate) fn override_contact(&mut self, who: u32, contact: u32, status: u32, player_point: Option<[f32; 3]>) {
+    pub(crate) fn override_contact(&mut self, who: u32, contact: u32, status: u32, player_point: Option<[f32; 3]>) -> bool {
         let name = self.object_name(who);
         let contact = self.object_name(contact);
         // 1D6748 checks identity, faction and the *target* focusable
@@ -1230,7 +1260,7 @@ impl Agents {
         // ignored observer may still learn about another actor; +80
         // (grappled) is a separate flag. Keep legacy admission for an
         // unresolved faction (e.g. a defeated, still registered owner).
-        if name == contact { return; }
+        if name == contact { return false; }
         let observer = self.agents.get(&name).and_then(|a| a.faction);
         let target = self.agents.get(&contact);
         let faction = if contact == crate::dc::sid("player") {
@@ -1240,12 +1270,12 @@ impl Agents {
         };
         if target.is_some_and(|a| a.ignored)
             || default_relation(observer, faction).is_some_and(|r| r != 2) {
-            return;
+            return false;
         }
         // Only statuses 2/3 can allocate (+1D1F50); 1 updates an
         // existing slot without creating an otherwise absent contact.
         if status == 1 && !self.contacts(who).is_some_and(|c| c.contains_key(&contact)) {
-            return;
+            return false;
         }
         if let Some(table) = self.defeated_contacts.get_mut(&name) {
             table.insert(contact, status);
@@ -1257,7 +1287,10 @@ impl Agents {
                 // Never substitute the player's origin or reuse a stale pose.
                 agent.player_sight_point = player_point;
             }
+        } else {
+            return false;
         }
+        true
     }
 
     /// Step every order; returns the agents whose order completed.

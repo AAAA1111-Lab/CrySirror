@@ -5,6 +5,24 @@ use crate::video::{Frame, PixelFormat};
 /// `out_rgba` must have length `frame.width * frame.height * 4`.
 /// The function does not allocate.
 pub fn frame_to_rgba_bt601_limited(frame: &Frame, out_rgba: &mut [u8]) {
+    convert(frame, out_rgba, yuv_to_rgb_bt601_limited)
+}
+
+pub(crate) fn frame_to_rgba_bt709_limited(frame: &Frame, out: &mut [u8]) {
+    convert(frame, out, |y, u, v| {
+        // Limited-range BT.709, Kr=0.2126 and Kb=0.0722, Q14.
+        let luma = 19077 * (y - 16) + 8192;
+        let cb = u - 128;
+        let cr = v - 128;
+        (
+            clamp_u8((luma + 29372 * cr) >> 14),
+            clamp_u8((luma - 3494 * cb - 8731 * cr) >> 14),
+            clamp_u8((luma + 34610 * cb) >> 14),
+        )
+    })
+}
+
+fn convert(frame: &Frame, out_rgba: &mut [u8], rgb: impl Fn(i32, i32, i32) -> (u8, u8, u8)) {
     debug_assert_eq!(out_rgba.len(), frame.width * frame.height * 4);
 
     match frame.format {
@@ -25,7 +43,7 @@ pub fn frame_to_rgba_bt601_limited(frame: &Frame, out_rgba: &mut [u8]) {
             let uv_x = x >> cx;
             let u = u_row[uv_x] as i32;
             let v = v_row[uv_x] as i32;
-            let (r, g, b) = yuv_to_rgb_bt601_limited(yv, u, v);
+            let (r, g, b) = rgb(yv, u, v);
             let o = (y * frame.width + x) * 4;
             out_rgba[o] = r;
             out_rgba[o + 1] = g;

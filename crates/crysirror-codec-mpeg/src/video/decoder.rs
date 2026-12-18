@@ -66,6 +66,10 @@ pub struct Decoder {
     picture_pts: Option<i64>,
     picture_ticks: f64,
     delayed_ticks: f64,
+    // Sequence display extension. A reference picture may be presented
+    // after the next sequence has already selected a different matrix.
+    matrix: Option<u8>,
+    delayed_matrix: Option<u8>,
     next_pts: Option<f64>,
 
     codec: CodecKind,
@@ -132,6 +136,8 @@ impl Default for Decoder {
             picture_pts: None,
             picture_ticks: 0.,
             delayed_ticks: 0.,
+            matrix: None,
+            delayed_matrix: None,
             next_pts: None,
             codec: CodecKind::Mpeg2,
             width: 0,
@@ -192,9 +198,13 @@ impl Decoder {
     }
 
     pub fn decode_shared(&mut self, data: &[u8], pts_90k: Option<i64>) -> Result<Vec<Arc<Frame>>> {
+        Ok(self.decode_tagged(data, pts_90k)?.into_iter().map(|(f, _)| f).collect())
+    }
+
+    pub(crate) fn decode_tagged(&mut self, data: &[u8], pts_90k: Option<i64>) -> Result<Vec<(Arc<Frame>, Option<u8>)>> {
         let mut incoming = pts_90k;
         self.es_buf.extend_from_slice(data);
-        let mut out: Vec<Arc<Frame>> = Vec::new();
+        let mut out = Vec::new();
 
         loop {
             let Some((unit_start, code)) = find_next_start_code(&self.es_buf, 0) else {
@@ -238,11 +248,15 @@ impl Decoder {
     }
 
     pub fn flush_shared(&mut self) -> Result<Vec<Arc<Frame>>> {
+        Ok(self.flush_tagged()?.into_iter().map(|(f, _)| f).collect())
+    }
+
+    pub(crate) fn flush_tagged(&mut self) -> Result<Vec<(Arc<Frame>, Option<u8>)>> {
         let mut out = Vec::new();
         self.finish_picture(&mut out)?;
         if !self.low_delay {
             if let Some(r) = self.ref_cur.take() {
-                out.push(self.present(r, self.delayed_ticks));
+                out.push((self.present(r, self.delayed_ticks), self.delayed_matrix));
             }
             self.ref_prev = None;
         } else {
@@ -276,7 +290,7 @@ impl Decoder {
         code: u8,
         payload: &[u8],
         pts_90k: Option<i64>,
-        out: &mut Vec<Arc<Frame>>,
+        out: &mut Vec<(Arc<Frame>, Option<u8>)>,
     ) -> Result<()> {
         match code {
             0x00 => {
@@ -286,6 +300,7 @@ impl Decoder {
             0xB3 => {
                 self.finish_picture(out)?;
                 self.decode_sequence_header(payload)?;
+                self.matrix = None;
             }
             0xB5 => {
                 self.decode_extension(payload)?;
@@ -345,7 +360,7 @@ impl Decoder {
         frame
     }
 
-    fn finish_picture(&mut self, out: &mut Vec<Arc<Frame>>) -> Result<()> {
+    fn finish_picture(&mut self, out: &mut Vec<(Arc<Frame>, Option<u8>)>) -> Result<()> {
         let Some(pic) = self.pic.take() else {
             self.cur = None;
             return Ok(());
@@ -356,24 +371,25 @@ impl Decoder {
 
         let cur_arc = Arc::new(cur);
         match pic.pict_type {
-            PICT_TYPE_B => out.push(self.present(cur_arc, self.picture_ticks)),
+            PICT_TYPE_B => out.push((self.present(cur_arc, self.picture_ticks), self.matrix)),
             PICT_TYPE_I | PICT_TYPE_P => {
                 if self.low_delay {
                     let cur_arc = self.present(cur_arc, self.picture_ticks);
-                    out.push(cur_arc.clone());
+                    out.push((cur_arc.clone(), self.matrix));
                     self.ref_cur = Some(cur_arc);
                     self.ref_prev = None;
                 } else {
                     if let Some(prev) = self.ref_cur.take() {
                         let prev = self.present(prev, self.delayed_ticks);
                         self.ref_prev = Some(prev.clone());
-                        out.push(prev);
+                        out.push((prev, self.delayed_matrix));
                     }
                     self.ref_cur = Some(cur_arc);
                     self.delayed_ticks = self.picture_ticks;
+                    self.delayed_matrix = self.matrix;
                 }
             }
-            _ => out.push(self.present(cur_arc, self.picture_ticks)),
+            _ => out.push((self.present(cur_arc, self.picture_ticks), self.matrix)),
         }
         Ok(())
     }
@@ -495,6 +511,15 @@ impl Decoder {
         }
         match gb.get_bits(4) {
             1 => self.decode_sequence_extension(&mut gb)?,
+            2 => {
+                // video_format (3), colour_description (1), then three
+                // bytes for primaries, transfer and matrix coefficients.
+                self.matrix = if payload[0] & 1 != 0 {
+                    payload.get(3).copied()
+                } else {
+                    None
+                };
+            }
             3 => self.decode_quant_matrix_extension(&mut gb)?,
             8 => self.decode_picture_coding_extension(&mut gb)?,
             _ => {}

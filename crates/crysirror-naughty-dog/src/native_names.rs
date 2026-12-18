@@ -845,3 +845,44 @@ pub const NATIVES: &[(&str, u32)] = &[
     ("weapon-set-reset", 0x670ebc),
     ("xspawn-npc-at", 0x172ac4),
 ];
+
+/// Natives Uncharted 3 scripts call that the BCAS20097 table above does
+/// not register. Their ids follow [`NATIVES`] (see [`native_name`]); the
+/// UC3 EBOOT addresses are not recorded.
+pub const UC3_NATIVES: &[&str] = &[
+    "is-mp-beta?",
+    "begin-foreach-in-group",
+    "end-foreach-in-group",
+    "alloc-vector",
+    "alloc-vector3",
+    "alloc-point",
+    "alloc-quat",
+    "get-locator-position",
+    "get-locator-rotation",
+    "set-locator-position",
+    "vector-magnitude",
+    "get-locator-distance-xz",
+    "npc-set-ai-mode-off",
+    "npc-set-ai-mode-default",
+    "npc-set-can-initiate-melee",
+    "npc-set-meleeable-state",
+    "npc-add-combat-contact",
+    "character-in-melee?",
+    "melee-force-npc-attack-list",
+    "melee-force-player-attack-list",
+    "get-facing-angle",
+    "get-character-health",
+    "disable-melee-finisher",
+    "get-object-anim",
+];
+
+/// The script name of a native id: [`NATIVES`], then [`UC3_NATIVES`].
+pub fn native_name(id: u32) -> Option<&'static str> {
+    let id = id as usize;
+    NATIVES.get(id).map(|r| r.0).or_else(|| UC3_NATIVES.get(id.checked_sub(NATIVES.len())?).copied())
+}
+
+/// Every native name with its id.
+pub fn all_natives() -> impl Iterator<Item = (u32, &'static str)> {
+    NATIVES.iter().map(|r| r.0).chain(UC3_NATIVES.iter().copied()).enumerate().map(|(i, n)| (i as u32, n))
+}

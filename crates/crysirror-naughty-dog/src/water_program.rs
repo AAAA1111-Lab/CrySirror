@@ -646,7 +646,7 @@ impl State {
             let pass = p.ptr(p.ptr(p.ptr(m + 16)?)? + 16)?;
             let index = p.u16(pass)? as usize;
             ensure!(index < p.u32(t + 8)? as usize, "water program table index");
-            let shader = p.ptr(t + 28)? + 16 * index;
+            let shader = crate::rsx::shader_record(p, t, index)?;
             let (v, f) = (p.ptr(shader + 8)?, p.ptr(shader + 12)?);
             let bytes = f + p.u32(f + 16)? as usize;
             let n = p.u32(f)? as usize;

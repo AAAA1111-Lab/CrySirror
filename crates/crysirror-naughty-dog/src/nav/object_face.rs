@@ -43,7 +43,8 @@ pub(crate) struct ObjectFaceHit {
 
 impl ObjectFaceGrid {
     pub(super) fn read(package: &Loaded, offset: usize, mesh: &NavMesh) -> Option<Self> {
-        if mesh.parent.is_some() || mesh.polys.is_empty() || mesh.polys.len() > 255 {
+        // The UC3 header (`super::NAV_MAGIC`) places no grid at these offsets.
+        if mesh.parent.is_some() || mesh.polys.is_empty() || mesh.polys.len() > 255 || package.u32(offset).ok()? == super::NAV_MAGIC {
             return None;
         }
         let vec3 = |o| {

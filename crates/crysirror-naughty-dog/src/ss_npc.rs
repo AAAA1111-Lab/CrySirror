@@ -27,7 +27,7 @@ impl Ctx<'_> {
     }
     /// Argument `i`, or the caller when absent (the natives' fallback to
     /// the current process).
-    fn arg_or_self(&self, a: &[u32; MAX_ARGS], n: usize, i: usize) -> u32 {
+    pub(super) fn arg_or_self(&self, a: &[u32; MAX_ARGS], n: usize, i: usize) -> u32 {
         if n > i { a[i] } else { self.self_name() }
     }
     fn agent(&mut self, name: u32) -> Option<&mut Agent> {

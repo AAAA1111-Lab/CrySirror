@@ -442,7 +442,7 @@ pub(super) fn prepare_stage(
         return Ok(());
     };
     session.scripted_ap_banks.prepare_rig(key, &mut session.stage, rig, requests, sources,
-        &session.anim_sets, chain, &session.actors, &session.anim_packages,
+        &session.anim_sets, chain, session.actors.as_ref(), &session.anim_packages,
         |data| upload(&mut session.next_model, data))
 }
 

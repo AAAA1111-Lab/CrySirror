@@ -19,6 +19,56 @@ pub struct Character {
     pub models: Vec<String>,
 }
 
+/// UC3 looks.bin. A fixed look names exact foreground sections, often
+/// distributed over several shared packages. The rig belongs to the look.
+#[derive(Clone, Debug)]
+pub(crate) struct FixedLook {
+    pub base: String,
+    pub packages: Vec<String>,
+    pub parts: Vec<u32>,
+}
+
+pub(crate) fn fixed_looks(bytes: &[u8]) -> Result<std::collections::HashMap<u32, FixedLook>> {
+    let mut dc = Dc::default();
+    dc.uc3 = true;
+    let module = dc.load(sid("looks"), bytes)?.clone();
+    let m = &dc.mem;
+    let mut out = std::collections::HashMap::new();
+    'look: for (_, row) in module.entries {
+        if row == 0 || m.type_of(row)? != sid("look") { continue; }
+        let key = m.u32(row)?;
+        let rig = m.u32(row + 4)?;
+        let list = m.u32(row + 0xc)?;
+        let packs = m.u32(row + 0x10)?;
+        let count = m.u32(row + 0x14)? >> 24;
+        if count == 0 || list == 0 || packs == 0 || rig == sid("proto") { continue; }
+        let mut parts = Vec::new();
+        for i in 0..count {
+            let part = m.u32(list + 4 * i)?;
+            // Do not treat alternative/conditional selections as fixed parts.
+            if part == 0 || m.type_of(part)? != 0xa9a1_0760 || m.u32(part)? != 0
+                || m.bytes(part + 8, 20)?.iter().any(|&v| v != 0) {
+                continue 'look;
+            }
+            parts.push(m.u32(part + 4)?);
+        }
+        let n = m.u32(packs)?;
+        ensure!(n <= 1024, "ND look package count");
+        let array = m.u32(packs + 4)?;
+        let mut packages = Vec::new();
+        for i in 0..n {
+            let entry = array + 8 * i;
+            let name = m.cstr(m.u32(entry)?)?;
+            if sid(&name) != m.u32(entry + 4)? { continue 'look; }
+            packages.push(name);
+        }
+        if let Some(base) = packages.iter().find(|name| sid(name) == rig) {
+            out.insert(key, FixedLook { base: base.clone(), packages, parts });
+        }
+    }
+    Ok(out)
+}
+
 pub fn parse(bytes: &[u8]) -> Result<Vec<Character>> {
     let mut dc = Dc::default();
     let module = dc.load(sid("spawn-character"), bytes)?.clone();

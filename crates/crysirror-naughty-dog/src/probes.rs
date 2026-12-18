@@ -12,7 +12,7 @@
 //! cosine lobe; this interpretation and the resulting brightness are not
 //! calibrated against the original renderer (SATD-nd-retail-runtime).
 use crate::mesh::Loaded;
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use std::collections::HashMap;
 
 const STRIDE: usize = 240;
@@ -31,6 +31,7 @@ pub struct Probe {
 #[derive(Clone, Copy)]
 struct ProbeNode { code: u32, split: f32 }
 
+#[derive(Clone)]
 struct ForegroundTree(Vec<ProbeNode>);
 
 impl ForegroundTree {
@@ -111,21 +112,52 @@ impl ForegroundTree {
     }
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct ProbeField {
     probes: Vec<Probe>,
     foreground: Option<ForegroundTree>,
     cells: HashMap<(i32, i32, i32), Vec<u32>>,
     /// Mean coefficients, for points away from every probe.
     mean: [[f32; 3]; 9],
+    /// Some table used the UC3 layout ([`read_uc3`]).
+    uc3: bool,
 }
 
 fn cell(p: [f32; 3]) -> (i32, i32, i32) {
     ((p[0] / CELL).floor() as i32, (p[1] / CELL).floor() as i32, (p[2] / CELL).floor() as i32)
 }
 
+/// UC3 `LIGHT_TABLE_1`: the probe count at +0x1c, positions (`vec3`) at
+/// +0x4c and 32-byte records at +0x50: an `f32` scale, then nine RGB
+/// coefficients as interleaved `s8` (value / 127 × scale; the first,
+/// constant, term is always 127) and a flag byte. One set, read in the
+/// same basis as UC2's two. Inferred from `ldn-pub-office` (547 probes:
+/// warm terms under its lamps); not calibrated against the original.
+fn read_uc3(p: &Loaded, payload: usize) -> Result<Option<Vec<Probe>>> {
+    // UC2 tables hold floats at +0x4c/+0x50 (`war-temple-1-antechamber`).
+    let (Ok(positions), Ok(records)) = (p.ptr(payload + 0x4c), p.ptr(payload + 0x50)) else { return Ok(None) };
+    let count = p.u32(payload + 0x1c)? as usize;
+    ensure!(count <= 1 << 16 && records >= positions + 12 * count, "ND UC3 probe table");
+    p.data.get(records..records + 32 * count).context("ND UC3 probe records")?;
+    let mut out = Vec::with_capacity(count);
+    for i in 0..count {
+        let at = positions + 12 * i;
+        let position = [p.f32(at)?, p.f32(at + 4)?, p.f32(at + 8)?];
+        let r = records + 32 * i;
+        let scale = p.f32(r)?;
+        let sh: [[f32; 3]; 9] = std::array::from_fn(|k| std::array::from_fn(|ch| f32::from(p.data[r + 4 + 3 * k + ch] as i8) / 127. * scale));
+        if position.iter().chain(sh.iter().flatten()).all(|v| v.is_finite()) {
+            out.push(Probe { position, sh });
+        }
+    }
+    Ok(Some(out))
+}
+
 /// The probes of a `LIGHT_TABLE_1` payload.
 pub fn read(p: &Loaded, payload: usize) -> Result<Vec<Probe>> {
+    if let Some(probes) = read_uc3(p, payload)? {
+        return Ok(probes);
+    }
     let count = p.u32(payload + 0x18)? as usize;
     ensure!(count <= 1 << 16, "ND probe count");
     let Ok(array) = p.ptr(payload + 0x30) else { return Ok(Vec::new()) };
@@ -165,11 +197,12 @@ impl ProbeField {
     }
 
     pub fn add_table(&mut self, p: &Loaded, payload: usize, origin: [f32;3]) -> Result<()> {
+        self.uc3 |= read_uc3(p, payload)?.is_some();
         let rows = read(p,payload)?;
         if rows.is_empty() { return Ok(()); }
         // In a streamed multi-level area the native work list includes per-table
         // translations. Keep the old general path until that mapping is available.
-        let tree = if self.probes.is_empty() && origin == [0.;3] && rows.len() == p.u32(payload+0x18)? as usize {
+        let tree = if !self.uc3 && self.probes.is_empty() && origin == [0.;3] && rows.len() == p.u32(payload+0x18)? as usize {
             ForegroundTree::read(p,payload,rows.len())
         } else { None };
         self.add(rows);
@@ -255,8 +288,11 @@ impl ProbeField {
             let theta = PI * (y as f32 + 0.5) / height as f32;
             for x in 0..width {
                 let phi = TAU * ((x as f32 + 0.5) / width as f32 - 0.5);
-                let weights = basis([theta.sin() * phi.cos(), theta.cos(), theta.sin() * phi.sin()]);
-                rgb.push(project(&sh, &weights));
+                let dir = [theta.sin() * phi.cos(), theta.cos(), theta.sin() * phi.sin()];
+                // UC3 terms are large in the second band: radiance clamped
+                // per channel leaves lobes of a single channel. Use the
+                // uniform radiance of the cosine-convolved irradiance.
+                rgb.push(if self.uc3 { evaluate(&sh, dir).map(|v| v / PI) } else { project(&sh, &basis(dir)) });
             }
         }
         Some(crysirror_asset::pbr::HdrImage { width, height, rgb })

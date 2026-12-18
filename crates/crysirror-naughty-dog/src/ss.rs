@@ -42,6 +42,8 @@ pub use camera_natives::{AnimatedCameraRequest, CameraRequester, CameraSuccessor
 use camera_natives::{Applied as CameraApplied, Handoff as CameraHandoff, Requests as CameraRequests};
 #[path = "ss_rail.rs"]
 pub mod rail_natives;
+#[path = "ss_uc3.rs"]
+mod uc3_natives;
 
 /// A script setting override (`sub_15F480`): its value and the frame it
 /// expires after.
@@ -63,6 +65,9 @@ pub const KIND_UPDATE: u32 = 3;
 /// `wait-frames` converts frames at 1/30 s (`*(toc-0x7cb4)` = 0.0333).
 const FRAME_SECONDS: f32 = 1. / 30.;
 const MAX_ERRORS: usize = 256;
+/// Type of UC3 entity groups (`{count, names}`, e.g. `npc-upstairs` in
+/// `ss-london`); its type name is not among the recovered strings.
+const UC3_ENTITY_GROUP: u32 = 0x0372_cf7e;
 /// State changes applied per process and frame.
 const MAX_TRANSITIONS: usize = 8;
 
@@ -253,6 +258,7 @@ pub trait World {
     }
     /// Identity of the request currently occupying a SimpleAnimator.
     fn animation_token(&self,_object:u32)->u64 {0}
+    fn foreground_animation(&self, _object: u32) -> Option<u32> { None }
     /// Capture the dispatched instance and request before the script yields.
     fn animation_wait_receipt(&self, object: u32) -> (u32, u64) {
         (object, self.animation_token(object))
@@ -298,6 +304,9 @@ pub trait World {
     }
     /// NPC predicate 2296A8. Requires an owned player pair, not any
     /// attack, animation, generic contact, or KO.
+    fn character_in_melee(&self, name: u32) -> bool {
+        self.npc_in_melee_with_player(name)
+    }
     fn npc_in_melee_with_player(&self, _name: u32) -> bool {
         false
     }
@@ -941,6 +950,7 @@ struct TaskRetry {
 
 /// Runtime state outside the DC memory (so natives can borrow both).
 pub struct Inner {
+    pub(crate) player_attack_list: u32,
     pub procs: Vec<Process>,
     /// Handles allocated by task entry, distinct from region/spawner processes.
     task_processes: HashMap<(usize, usize), usize>,
@@ -1114,10 +1124,11 @@ fn group(dc: &Dc, kind: u32, event: u32, args: EventArgs, g: u32) -> Result<Grou
 impl Runtime {
     pub fn new(dc: Dc) -> Self {
         static NEXT_CAMERA_VM: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-        let native_ids = NATIVES.iter().enumerate().map(|(i, (n, _))| (sid(n), i as u32)).collect();
+        let native_ids = crate::native_names::all_natives().map(|(i, n)| (sid(n), i)).collect();
         Self {
             dc,
             inner: Inner {
+                player_attack_list: 0,
                 task_processes: HashMap::new(), side_completed:HashSet::new(), side_needs_scan:false,
                 bound_frames: HashMap::new(),
                 procs: Vec::new(),
@@ -1141,7 +1152,7 @@ impl Runtime {
                 move_tracker: None,
                 rng: 0x2545_f491,
                 stats: HashMap::new(),
-                names: NATIVES.iter().map(|(n, _)| (sid(n), (*n).to_owned())).collect(),
+                names: crate::native_names::all_natives().map(|(_, n)| (sid(n), n.to_owned())).collect(),
                 settings: HashMap::new(),
                 weapons: BTreeMap::new(),
                 prone: None,
@@ -1787,7 +1798,7 @@ impl Runtime {
         let camera_ack = self.inner.procs[i].pending_camera_ack.take();
         let script = self.inner.procs[i].script;
         let Some(target) = state_by_name(&self.dc, script, next)? else {
-            self.inner.error(format!("process {:#010x}: go to unknown state {next:#010x}", self.inner.procs[i].name));
+            self.inner.error(format!("process {:#010x}: script {script:#010x} has no state {next:#010x}", self.inner.procs[i].name));
             return Ok(());
         };
         // 7C8B74 → 7C8828 / 7DDFE0 resolves --all-- independently for
@@ -2187,12 +2198,15 @@ impl Ctx<'_> {
 
     fn group_members(dc: &Dc, name: u32) -> Result<Vec<u32>> {
         let Some(&group) = dc.symbols.get(&name) else { return Ok(Vec::new()) };
-        if dc.mem.type_of(group).ok() != Some(sid("entity-group")) {
+        let kind = dc.mem.type_of(group).ok();
+        if kind != Some(sid("entity-group")) && kind != Some(UC3_ENTITY_GROUP) {
             return Ok(Vec::new());
         }
         let (count, array) = (dc.mem.u32(group)?, dc.mem.u32(group + 4)?);
         ensure!(count <= 4096, "entity-group size");
-        (0..count).map(|i| dc.mem.u32(array + 8 * i + 4)).collect()
+        // UC2 pairs each member with a word; UC3 lists the names alone.
+        let stride = if kind == Some(UC3_ENTITY_GROUP) { 4 } else { 8 };
+        (0..count).map(|i| dc.mem.u32(array + stride * i + stride - 4)).collect()
     }
 
     /// Call a native (by its script value) or a script lambda with `args`;
@@ -2250,7 +2264,7 @@ impl Natives for Ctx<'_> {
         self.inner.error(message);
     }
     fn call(&mut self, dc: &mut Dc, id: u32, a: &[u32; MAX_ARGS], argc: u32) -> Result<(u32, Status)> {
-        let name = NATIVES.get(id as usize).context("native id")?.0;
+        let name = crate::native_names::native_name(id).context("native id")?;
         let n = argc as usize;
         let ok = |v: u32| Ok((v, Status::Continue));
         let b = |v: bool| Ok((u32::from(v), Status::Continue));
@@ -2296,6 +2310,9 @@ impl Natives for Ctx<'_> {
             return Ok(reply);
         }
         if let Some(reply) = self.rail_native(dc, name, a, n)? {
+            return Ok(reply);
+        }
+        if let Some(reply) = self.uc3_native(dc, name, a, n)? {
             return Ok(reply);
         }
         match name {
@@ -3148,7 +3165,7 @@ impl Natives for Ctx<'_> {
                         return ok(count as u32);
                     }
                 }
-                let known = dc.symbols.get(&group).is_some_and(|g| dc.mem.type_of(*g).ok() == Some(sid("entity-group")));
+                let known = dc.symbols.get(&group).is_some_and(|g| matches!(dc.mem.type_of(*g).ok(), Some(t) if t == sid("entity-group") || t == UC3_ENTITY_GROUP));
                 if !known {
                     self.inner.error(format!("group-count: Unknown group {group:#010x}"));
                     return ok(0);
@@ -3171,6 +3188,8 @@ impl Natives for Ctx<'_> {
             // e.g. `e3`); unset on the retail disc.
             "is-japan?" => b(self.world.is_japan()),
             "disc?" => b(n > 0 && self.inner.disc.is_some_and(|d| d == a[0])),
+            // UC3: the multiplayer beta build; never the retail disc.
+            "is-mp-beta?" => b(false),
             // (is-fma): the game state's flag byte +0x1DC5.
             "is-fma" => b(self.inner.fma),
             // (game-task-graph-login graph): `sub_7E4518` logs a task graph

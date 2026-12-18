@@ -6,7 +6,7 @@ Generated from the class registry, the command table, serde defaults and Rust do
 `CRYSIRROR_BLESS=1 cargo test --release -p crysirror-engine --test api_docs`.
 Policy and change log: [README](README.md), [CHANGES](CHANGES.md).
 
-API fingerprint: `baaddcafd570b9d0`
+API fingerprint: `eabed56830f43989`
 
 The same classes are exposed to Rust (`EngineContext` calls), to JavaScript/TypeScript (bindings generated from the registry, [crysirror.d.ts](crysirror.d.ts)) and to inspection tools.
 
@@ -6021,6 +6021,8 @@ Used by: `World.setEnvironment`, `world.set_environment`.
 | Field | Rust type | Default | Description |
 |---|---|---|---|
 | `glow` | `Option<Glow>` | — | Optional scene-linear glow. When present it replaces the legacy bloom mix. |
+| `nd_title_glow` | `Option<NdTitleGlow>` | — | Opt-in original title HDR RGB glow, separate from generic PBR bloom and display HDR. The field is published only by the exact engine view. |
+| `nd_title_sdr_camera` | `Option<Camera>` | — | Title-only native SDR display transfer; the exact authored camera must match the camera in the current scene submission. |
 | `color_lut` | `Option<ColorLut>` | — | Display RGB cube flattened to a strip of horizontal blue slices. |
 | `vignette` | `Option<Vignette>` | — | Scene-only edge attenuation, before the display transfer and UI. |
 | `screen_surface_lighting` | `bool` | `false` | Resolve unshadowed spherical irradiance and sun visibility into a screen attachment before opaque materials sample it. Opt in only when the client has authored screen-light receivers. |
@@ -6346,6 +6348,7 @@ Variants are tagged by `"kind"`.
 | `window_glass` | `env: f32, gloss: [f32;2], exponent: f32, clamp: [f32;2], incidence: [f32;2], sun: bool` | Translucent late-pass glass with authored local cubemap and opacity mask. |
 | `leaf_blinn` | `specular_color: [f32; 3], strength: f32, exponent: f32, translucency: [f32; 4], vertex_light: bool` | Two-sided foliage with a masked, tinted Blinn highlight, not a reflection from the global scene environment. |
 | `hair_strands` | `lobe1: [f32;4], lobe2: [f32;4], shift: [f32;2], exponent: [f32;2], noise_repeat: f32, noise_scale: f32, env_scale: f32, spec_saturation: f32` | Shifted strand lobes; optional material-local reflection cube (packed in the emissive atlas) is lit and tinted by the hair albedo, not emissive. |
+| `probe_lit_surface` | `scatter: [f32; 3], occluded: [f32; 3], occlusion_gain: f32, primary: [f32; 3], secondary: [f32; 3], environment_gain: f32` | Directional diffuse from the model's irradiance probe, with optional coloured backscatter and two specular lobes. Each lobe stores [strength, exponent at blue=0, exponent at blue=1]. Specular red masks both lobes, occlusion green controls the indirect tint. |
 | `masked_local_gloss` | `tint: [f32; 3], strength: f32, exponent: f32, second_strength: f32, second_exponent: f32` | Up to two direct-light Blinn lobes masked by the green channel of the specular map. Neither Fresnel nor a scene reflection is added. |
 | `actor_contact_frost` | `slope: [f32;4], snow_in: [f32;3], snow_out: [f32;3], diffuse: [f32;3]` | A material-local second UV connects the actor contact atlas to its original slope map, bump and the two diffuse snow colors. Other lighting remains in the host forward pass (not a full RSX shader emulation). |
 | `planar_water` | `brightness: f32, exponent: f32, clamp: [f32;2], incidence: [f32;2]` | Original projective water reflection lobe. The primary scene behind the transparent receiver remains available as transmitted light. |

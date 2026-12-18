@@ -208,6 +208,17 @@ pub fn start_camera(p: &mesh::Loaded, payload: usize) -> Result<Option<StartCame
 /// the other outfits sharing its package. The shared pointer is the prototype
 /// table, identical to the FOREGROUND_SECTION/PM pair used for distance LOD.
 pub fn section_meshes(loaded:&mesh::Loaded,directory:&Directory,name:&str)->Result<Vec<Mesh>>{
+    // UC3 sections point directly at one prototype, not the collection.
+    // Other entries can be LODs or pieces of entirely different actors.
+    if let Some(sec) = directory.items.iter().find(|i| i.kind == "FOREGROUND_SECTION_2" && i.name == name) {
+        let handle = loaded.ptr(sec.payload_offset as usize)?;
+        let mut out = Vec::new();
+        for row in directory.items.iter().filter(|i| i.kind == "PM_FG_PROTOTYPES") {
+            out.extend(mesh::fg_section(loaded, row.payload_offset as usize, handle)?);
+        }
+        anyhow::ensure!(!out.is_empty(), "ND unbound foreground section {name}");
+        return Ok(out);
+    }
     let sec=directory.items.iter().find(|i|i.kind=="FOREGROUND_SECTION" && i.name==name).context("ND missing foreground variant section")?;
     let handle=loaded.ptr(sec.payload_offset as usize)?;
     let mut out=Vec::new();
@@ -245,11 +256,15 @@ pub fn meshes_of(loaded: &mesh::Loaded, directory: &Directory) -> Result<Vec<Mes
         }
         meshes.extend(found);
     }
+    // UC3 actors: FOREGROUND_SECTION_2 + PM_FG_PROTOTYPES.
+    for item in directory.items.iter().filter(|i|i.kind=="PM_FG_PROTOTYPES") {
+        meshes.extend(mesh::fg_prototype_meshes(loaded,item.payload_offset as usize)?);
+    }
     Ok(meshes)
 }
 
 pub fn package_meshes(source: &dyn AssetReader, directory: &Directory, limit: u64) -> Result<Vec<Mesh>> {
-    let collections: Vec<_> = directory.items.iter().filter(|i| i.kind == "PM_COLLECTION_2").collect();
+    let collections: Vec<_> = directory.items.iter().filter(|i| matches!(i.kind.as_str(), "PM_COLLECTION_2" | "PM_FG_PROTOTYPES")).collect();
     if collections.is_empty() {
         return Ok(Vec::new());
     }
@@ -381,18 +396,71 @@ fn texture_file(name: &str) -> String {
 
 /// Texture role from the source file name stored in `VRAM_DESC`
 /// (`…/name-color.tga/….ndb`): 2 colour, 0 not a colour map (normal, mask,
-/// blend, specular, reflection, translucency, lightmap, missing texture),
+/// blend, specular, reflection, translucency, lightmap, hair shift, missing texture),
 /// 1 unknown.
 fn texture_role(name: &str) -> u8 {
     let file = texture_file(name);
     let stem = file.split('.').next().unwrap_or("");
-    if name.contains("missingtexture") || name.contains("indirect") || ["normal", "mask", "blend", "spec", "reflection", "trans", "lightmap", "gloss", "bump"].iter().any(|r| stem.contains(r)) {
+    if name.contains("missingtexture") || name.contains("indirect") || ["normal", "mask", "blend", "spec", "reflection", "trans", "lightmap", "gloss", "bump", "shift", "height"].iter().any(|r| stem.contains(r)) {
         0
     } else if ["color", "diffuse", "albedo"].iter().any(|r| stem.contains(r)) {
         2
     } else {
         1
     }
+}
+
+/// UC3's eye film and lashes bind their opacity map again as the only
+/// sampler in the coverage pass. The colour pass alone (0x7280) lacks
+/// STATE_BLEND. Lashes bind two different maps with the same basename.
+fn eye_coverage(m: &crate::mesh::Material, textures: &HashMap<u32, VramDesc>) -> Option<u32> {
+    m.parameter("g_transparencyScale")?;
+    let &[id] = m.passes.get(2)?.as_slice() else { return None };
+    if !m.samplers.contains(&id) { return None; }
+    let file = texture_file(&textures.get(&id)?.name);
+    (file.contains("eyeoverlay-trans") || file.contains("eyelashes-trans")).then_some(id)
+}
+
+/// UC2 packs the direct glint settings together. UC3 splits them and
+/// changes the names of all three other inputs. Keep the profiles atomic.
+fn eye_effect(m: &crate::mesh::Material) -> Option<crysirror_scene::effect::ShaderEffect> {
+    let (pupil_size, diffuse_scale, env_scale, highlight_scale, highlight_exponent) =
+        if let Some(pupil) = m.parameter("g_fPupilSize") {
+            let gloss = m.parameter("g_fSpecularScale_fSpecularExponentMax_fMetalness")?;
+            (pupil[0], m.parameter("g_fDiffuseScale")?[0],
+                m.parameter("g_fSpecularScaleEnvMap")?[0], gloss[0], gloss[1])
+        } else {
+            (m.parameter("g_pupilSize")?[0], m.parameter("g_colorBrightness1")?[0],
+                m.parameter("g_specularEnvironmentStrength")?[0],
+                m.parameter("g_specularBrightness")?[0], m.parameter("g_specularExponentMax")?[0])
+        };
+    Some(crysirror_scene::effect::ShaderEffect::AuthoredEyeReflection {
+        pupil_size, diffuse_scale, env_scale, highlight_scale, highlight_exponent,
+    })
+}
+
+/// The split-lobe actor programs use the specular map's red channel
+/// for strength and blue for exponent interpolation. The head program
+/// samples the base AO on unit 0.g separately from wrinkle AO on 3.g.
+fn actor_probe_surface(m: &mesh::Material) -> Option<crysirror_scene::effect::ShaderEffect> {
+    let scalar = |name: &str| m.parameter(name).map(|v| v[0]);
+    let rgb = |v: [f32; 4]| [v[0], v[1], v[2]];
+    let skin = m.parameter("g_cCheapSss");
+    if skin.is_none() && m.parameter("g_clothLightRimExp").is_none() { return None; }
+    let lobe = |strength, low, high| {
+        let hi = scalar(high)?.max(1.);
+        Some([scalar(strength)?, scalar(low).unwrap_or(hi).max(1.), hi])
+    };
+    let effect = crysirror_scene::effect::ShaderEffect::ProbeLitSurface {
+        scatter: skin.map_or([0.; 3], rgb),
+        occluded: m.parameter("g_ambientOcclusionTint").map_or([1.; 3], rgb),
+        occlusion_gain: scalar("g_ambientOcclusionBrightness").unwrap_or(1.),
+        primary: lobe("g_specularBrightness", "g_specularExponentMin", "g_specularExponentMax")?,
+        secondary: lobe("g_specularSecondLobeBrightness", "g_specularSecondLobeExponentMin",
+                        "g_specularSecondLobeExponent").unwrap_or([0., 1., 1.]),
+        environment_gain: scalar("g_specularEnvironmentStrength").unwrap_or(0.),
+    };
+    Some(effect)
 }
 
 /// Albedo of the snow the `cliffwall-snow` fragment programs compute:
@@ -403,9 +471,20 @@ const COMPUTED_SNOW: f32 = 0.55;
 /// [`document`] with the level's baked probes: meshes placed once get
 /// per-vertex irradiance in `_AUX` and the `baked_vertex_irradiance` effect.
 pub fn document_lit(name: &str, meshes: &[Mesh], source: &dyn AssetReader, directory: &Directory, max_texture: u32, probes: Option<&crate::probes::ProbeField>, rig: Option<&Rig>) -> Result<Document> {
+    document_layers(name, (meshes, source, directory), None, max_texture, probes, rig)
+}
+
+type Layer<'a> = (&'a [Mesh], &'a dyn AssetReader, &'a Directory);
+
+pub(crate) fn document_layers(name: &str, main: Layer<'_>, cloth: Option<Layer<'_>>, max_texture: u32,
+    probes: Option<&crate::probes::ProbeField>, rig: Option<&Rig>) -> Result<Document> {
     let mut skinned_nodes = Vec::new();
     let mut palettes = HashMap::new();
     let mut doc = Document { generator: "CrySirror Naughty Dog background importer".into(), ..Default::default() };
+    // Each package owns its texture offsets. Both batches share a single
+    // hierarchy, animation controller and visibility state.
+    let mut first = 0;
+    for (meshes, source, directory) in std::iter::once(main).chain(cloth) {
     let mut textures = HashMap::new();
     for item in directory.items.iter().filter(|i| i.kind == "VRAM_DESC") {
         let desc = VramDesc::read(source, item.payload_offset)?;
@@ -417,6 +496,7 @@ pub fn document_lit(name: &str, meshes: &[Mesh], source: &dyn AssetReader, direc
     let uniform: std::cell::RefCell<HashMap<u32, bool>> = Default::default();
     let mut cube_atlases = HashMap::new();
     for (index, mesh) in meshes.iter().enumerate() {
+        let index = first + index;
         let mut primitives = Vec::new();
         let mut drawn_fragments = Vec::new();
         let mut drawn_light_indices = Vec::new();
@@ -467,9 +547,10 @@ pub fn document_lit(name: &str, meshes: &[Mesh], source: &dyn AssetReader, direc
             // one-pass surface needs that coverage, not a solid tint card.
             let lashes = group.material.passes.iter().flatten().filter_map(|id| textures.get(id))
                 .any(|d| texture_file(&d.name).contains("eyelash-trans"));
-            let blended = state & crate::mesh::STATE_BLEND != 0 || hair.is_some() || lashes;
+            let eye_mask = eye_coverage(&group.material, &textures);
+            let blended = state & crate::mesh::STATE_BLEND != 0 || hair.is_some() || lashes || eye_mask.is_some();
             let cutout = group.material.depth_cutout.filter(|(id, _)| textures.contains_key(id));
-            let trans = cutout.map(|(id, _)| id).or_else(|| hair.map(|(id, _)| id)).or_else(|| blended
+            let trans = cutout.map(|(id, _)| id).or_else(|| hair.map(|(id, _)| id)).or(eye_mask).or_else(|| blended
                 .then(|| {
                     group.material.passes.iter().flatten().copied().find(|id| {
                         textures.get(id).is_some_and(|d: &VramDesc| {
@@ -507,8 +588,35 @@ pub fn document_lit(name: &str, meshes: &[Mesh], source: &dyn AssetReader, direc
                 let plane = crysirror_image::associated::CoveragePlane { width: mask.width, height: mask.height, bytes: mask.rgba.chunks_exact(4).map(|p| p[1]).collect() };
                 let plane = plane.resize_nearest([surface.width, surface.height])?;
                 let divisor = hair.map_or(1., |(_, divisor)| divisor);
-                let coverage = std::array::from_fn(|v| (v as f32 / divisor).round().min(255.) as u8);
+                // The coverage pass computes MUL_SAT(mask.g, scale). Sullivan
+                // uses 1.4 and 1.6, so saturate per texel, not on the scale.
+                let scale = eye_mask.filter(|id| *id == desc.id)
+                    .and_then(|_| group.material.parameter("g_transparencyScale"))
+                    .map_or(1., |t| t[0]);
+                let coverage = std::array::from_fn(|v| {
+                    (v as f32 * scale / divisor).round().clamp(0., 255.) as u8
+                });
                 crysirror_image::associated::map_coverage_alpha(&mut surface.rgba, &plane.bytes, &coverage)?;
+                while surface.width > max_texture.max(1) || surface.height > max_texture.max(1) {
+                    surface = halve(&surface);
+                }
+                doc.images.push((crysirror_image::encode_png(&surface)?, "image/png"));
+                composed = Some(doc.images.len() - 1);
+            }
+            // The slope-blend program reads the base layer on unit 3.
+            // Several groups share the same albedo but use different gains.
+            // Bake into a private copy because normalized material factors
+            // cannot represent gains above one. This excludes the sand coat.
+            if composed.is_none()
+                && let Some(desc) = chosen.and_then(|id| textures.get(&id))
+                && group.material.samplers.get(3).copied() == chosen
+                && group.material.parameter("g_slopeParamIn_slopeParamOut").is_some()
+                && group.material.parameter("g_colorBrightness2").is_some()
+                && let Some(t) = group.material.parameter("g_colorTint1")
+                && let Some(b) = group.material.parameter("g_colorBrightness1")
+            {
+                let mut surface = desc.decode(source, directory.texture_base)?;
+                apply_layer_gain(&mut surface.rgba, std::array::from_fn(|i| t[i] * b[i]));
                 while surface.width > max_texture.max(1) || surface.height > max_texture.max(1) {
                     surface = halve(&surface);
                 }
@@ -710,6 +818,14 @@ pub fn document_lit(name: &str, meshes: &[Mesh], source: &dyn AssetReader, direc
                 material.double_sided = true;
                 engine.double_sided = true;
             }
+            if eye_mask.is_some() && trans == eye_mask {
+                if let Some(strength) = group.material.parameter("g_normalStrength1") {
+                    engine.normal_scale = strength[0];
+                    if normal.and_then(|id| textures.get(&id)).is_some_and(|d| d.format == crate::texture::Format::Dxt1) {
+                        engine.normal_encoding = crysirror_scene::material::NormalEncoding::Rg;
+                    }
+                }
+            }
             if lashes {
                 // Chloe authors an RGB diffuse multiplier instead of the
                 // scalar on the two other lash programs. This is not alpha.
@@ -717,6 +833,35 @@ pub fn document_lit(name: &str, meshes: &[Mesh], source: &dyn AssetReader, direc
                 if let Some(t) = tint {
                     engine.base_color_factor[..3].copy_from_slice(&t[..3]);
                     material.base_color[..3].copy_from_slice(&t[..3]);
+                }
+            }
+            // Height and specular inputs (units 3..5) are not albedo.
+            // The dune program modulates the tint by the sum of vertex
+            // irradiance and sun. Use the shared diffuse resolve: otherwise
+            // the generic sky reflection washes blue over the sand.
+            // The height blend and secondary specular lobes remain separate.
+            if chosen.is_none()
+                && group.material.parameter("g_blendSoftness_blendOffset_linearBlendOffset").is_some()
+                && group.material.parameter("g_colorTint4").is_some()
+                && group.material.parameter("g_colorTint5").is_some()
+                && let Some(crysirror_scene::effect::ShaderEffect::BakedVertexIrradiance {
+                    resolved_diffuse, intensity, ..
+                }) = &mut engine.effect
+            {
+                *resolved_diffuse = true;
+                // The diagnostic level gain multiplies stored RGB directly.
+                // Undo the irradiance importer's pi for this diffuse program.
+                if has_placed_light && std::env::var_os("ND_DIAG_NATIVE_PARTICLE_COMPOSITE").is_some() {
+                    *intensity = std::f32::consts::FRAC_1_PI;
+                }
+            }
+            // UC3 eye cards apply layer 1 even to textured surfaces (the
+            // lash colour is a bright constant with a 0.01 brightness).
+            if (chosen.is_none() || eye_mask.is_some()) && let Some(t) = group.material.parameter("g_colorTint1") {
+                let b = group.material.parameter("g_colorBrightness1").unwrap_or([1.; 4]);
+                for k in 0..3 {
+                    engine.base_color_factor[k] = t[k] * b[k];
+                    material.base_color[k] = t[k] * b[k];
                 }
             }
             // A diffuse-only actor pass can multiply the diffuse-light buffer
@@ -731,6 +876,27 @@ pub fn document_lit(name: &str, meshes: &[Mesh], source: &dyn AssetReader, direc
                 engine.base_color_factor=[0.,0.,0.,1.];
                 engine.specular_factor=0.; engine.metallic_factor=0.;
                 material.base_color=[0.,0.,0.,1.];
+            }
+            if mesh.skinned && !blended && cutout.is_none() && engine.effect.is_none()
+                && let Some(surface) = actor_probe_surface(&group.material)
+            {
+                let authored_map = |suffix: &str| group.material.samplers.iter().copied().find(|id| {
+                    textures.get(id).is_some_and(|d| texture_file(&d.name)
+                        .split('.').next().is_some_and(|stem| stem.ends_with(suffix)))
+                });
+                engine.occlusion_texture = image_of(authored_map("-ao"))?;
+                engine.specular_texture = image_of(authored_map("-spec-mask"))?;
+                engine.metallic_factor = 0.;
+                engine.specular_factor = 0.;
+                if let (Some(t), Some(gain)) = (group.material.parameter("g_colorTint1"),
+                    group.material.parameter("g_colorBrightness1"))
+                {
+                    for k in 0..3 {
+                        engine.base_color_factor[k] = (t[k] * gain[k]).clamp(0., 1.);
+                        material.base_color[k] = engine.base_color_factor[k];
+                    }
+                }
+                engine.effect = Some(surface);
             }
             // Cast skin/cloth uses a green mask on finite light highlights.
             // A real material or global reflection binding excludes the draw,
@@ -877,10 +1043,8 @@ pub fn document_lit(name: &str, meshes: &[Mesh], source: &dyn AssetReader, direc
                     env_scale,spec_saturation:group.material.parameter("g_fHairSpecularDiffuseSaturation").map_or(1.,|v|v[0]),
                 });
             }
-            if let Some(pupil) = group.material.parameter("g_fPupilSize")
+            if let Some(effect) = eye_effect(&group.material)
                 && let Some(cube) = named("env-reflection").and_then(|id| textures.get(&id)).filter(|d| d.faces == 6)
-                && let (Some(diffuse), Some(env), Some(gloss)) = (group.material.parameter("g_fDiffuseScale"),
-                    group.material.parameter("g_fSpecularScaleEnvMap"), specular)
             {
                 let atlas = if let Some(&image) = cube_atlases.get(&cube.id) { image } else {
                     let src = cube.cube_atlas(source, directory.texture_base)?;
@@ -890,9 +1054,7 @@ pub fn document_lit(name: &str, meshes: &[Mesh], source: &dyn AssetReader, direc
                     image
                 };
                 engine.emissive_texture = Some(atlas);
-                engine.effect = Some(crysirror_scene::effect::ShaderEffect::AuthoredEyeReflection {
-                    env_scale: env[0], pupil_size: pupil[0], diffuse_scale: diffuse[0], highlight_scale: gloss[0], highlight_exponent: gloss[1],
-                });
+                engine.effect = Some(effect);
                 // The RSX eye program samples this authored cube. The shared
                 // sky/reflection probes, SSR and GGX lobe are not eye inputs.
                 // The effect adds the local reflection and a separate glint.
@@ -956,7 +1118,13 @@ pub fn document_lit(name: &str, meshes: &[Mesh], source: &dyn AssetReader, direc
                 // The 0x7880 pass word describes the proxy's sidedness, not
                 // a licence to submit it as an opaque colour receiver.
                 "general/ik-only/shadowblocker" | "general/shadowblocker/shadowblocker" |
-                "general/shadowblocker-double/shadowblocker");
+                "general/shadowblocker-double/shadowblocker")
+                // UC3 moved the proxies to the utilities library: position
+                // and normal only (no UV), enveloping characters and sealing
+                // windows. Every use is a shadow caster.
+                || matches!(group.material.name.as_str(),
+                    "library/utilities/lib-shadowblocker/shadowblocker" |
+                    "library/utilities/lib-shadowblocker-double/shadowblocker");
             engine.uv_mask_diffuse=group.material.player_wet_diffuse;
             if group.material.name.contains("trnwrk-snow-boulder-med") && std::env::var_os("ND_DIAG_BOULDER_DRAW").is_some() {
                 // Diagnostic ID colour only: fixed geometry/depth/camera and no texture lookup.
@@ -1126,6 +1294,8 @@ pub fn document_lit(name: &str, meshes: &[Mesh], source: &dyn AssetReader, direc
             doc.roots.push(doc.nodes.len());
             doc.nodes.push(placed);
         }
+    }
+        first += meshes.len();
     }
     if let Some(rig) = rig.filter(|_| !skinned_nodes.is_empty()) {
         add_rig(&mut doc, rig, &skinned_nodes, None, &palettes);
@@ -1383,14 +1553,69 @@ fn add_rig(doc: &mut Document, rig: &Rig, skinned: &[usize], tracked: Option<&[b
 /// (units 1–4, not reproduced). `None` when the package holds no such
 /// image (the mesh is then drawn as geometry).
 pub fn sky_texture(meshes: &[Mesh], source: &dyn AssetReader, directory: &Directory) -> Result<Option<crysirror_image::ImageSurface>> {
+    read_sky_texture(meshes, source, directory, false)
+}
+
+fn read_sky_texture(meshes: &[Mesh], source: &dyn AssetReader, directory: &Directory, square: bool) -> Result<Option<crysirror_image::ImageSurface>> {
     let Some(id) = meshes.first().and_then(|m| m.groups.first()).and_then(|g| g.material.samplers.first().copied()) else { return Ok(None) };
     for item in directory.items.iter().filter(|i| i.kind == "VRAM_DESC") {
         let desc = VramDesc::read(source, item.payload_offset)?;
         if desc.id == id {
-            return Ok((desc.width == 2 * desc.height).then(|| desc.decode(source, directory.texture_base)).transpose()?);
+            let hemisphere = desc.width == 2 * desc.height || (square && desc.width == desc.height);
+            return Ok(hemisphere.then(|| desc.decode(source, directory.texture_base)).transpose()?);
         }
     }
     Ok(None)
+}
+
+/// The single-map sky program also uses hemisphere UVs with a square
+/// texture. Pass 0 multiplies the sample by g_fSkyStrength (FP 54)
+/// and the RGB g_fIntensityInGame (59). The extra sun term is separate.
+pub(crate) fn sky_environment(
+    meshes: &[Mesh], source: &dyn AssetReader, directory: &Directory,
+    lighting: Option<crate::render_settings::LevelLighting>,
+) -> Result<Option<crysirror_asset::pbr::HdrImage>> {
+    let profile = lighting.and_then(|light| {
+        let m = &meshes.first()?.groups.first()?.material;
+        m.parameter("g_fSunIntensity")?;
+        let strength = m.parameter("g_fSkyStrength")?[0];
+        (m.samplers.len() == 1).then_some((light, strength))
+    });
+    let Some(image) = read_sky_texture(meshes, source, directory, profile.is_some())? else {
+        return Ok(None);
+    };
+    let (u_offset, scale) = profile.map_or((0., 1.), |(l, s)| (l.sky_rotation_degrees / 360., s));
+    let mut hdr = crysirror_asset::sky::ImageSky {
+        width: image.width, height: image.height, rgba: &image.rgba,
+        u_offset, zenith_span: std::f32::consts::FRAC_PI_2, scale,
+    }.render(2048, 1024)?;
+    if let Some((light, _)) = profile {
+        for rgb in &mut hdr.rgb {
+            for (c, gain) in rgb.iter_mut().zip(light.sky_radiance) {
+                *c = (*c * gain).max(0.0001);
+            }
+        }
+    }
+    Ok(Some(hdr))
+}
+
+fn apply_layer_gain(rgba: &mut [u8], gain: [f32; 3]) {
+    let srgb = crysirror_image::color::srgb8_transfer();
+    let tables: [[u8; 256]; 3] = gain.map(|k| {
+        std::array::from_fn(|i| srgb.encode(srgb.decode(i as u8) * k))
+    });
+    for px in rgba.chunks_exact_mut(4) {
+        for i in 0..3 {
+            px[i] = tables[i][px[i] as usize];
+        }
+    }
+}
+
+#[test]
+fn layer_gain_is_linear_and_preserves_mask() {
+    let mut px = [128, 128, 128, 39, 255, 0, 255, 0];
+    apply_layer_gain(&mut px, [2., 1., 0.5]);
+    assert_eq!(px, [176, 128, 92, 39, 255, 0, 188, 0]);
 }
 
 fn halve(s: &crysirror_image::ImageSurface) -> crysirror_image::ImageSurface {
@@ -1409,6 +1634,48 @@ fn halve(s: &crysirror_image::ImageSurface) -> crysirror_image::ImageSurface {
         }
     }
     crysirror_image::ImageSurface { width: w, height: h, rgba }
+}
+
+#[cfg(test)]
+mod eye_tests {
+    use super::*;
+
+    #[test]
+    fn actor_lobes_require_a_skin_or_cloth_program() {
+        let mut m = mesh::Material::default();
+        m.parameters.push(("g_specularBrightness".into(), [0.25; 4]));
+        m.parameters.push(("g_specularExponentMax".into(), [64.; 4]));
+        assert!(actor_probe_surface(&m).is_none());
+        m.parameters.push(("g_cCheapSss".into(), [0.25, 0.1, 0.05, 0.]));
+        let effect = actor_probe_surface(&m).unwrap();
+        effect.validate().unwrap();
+        let (kind, p) = effect.uniforms();
+        assert_eq!(kind, 26.);
+        assert_eq!(p[0], [0.25, 0.1, 0.05, 0.]);
+        assert_eq!(p[2], [0.25, 64., 64., 0.]);
+        assert_eq!(p[3], [0., 1., 1., 0.]);
+        m.parameters[0].1[0] = f32::NAN;
+        assert!(actor_probe_surface(&m).unwrap().validate().is_err());
+    }
+
+    #[test]
+    fn eye_program_requires_a_complete_parameter_family() {
+        let mut m = mesh::Material::default();
+        for (key, value) in [
+            ("g_pupilSize", 0.27),
+            ("g_colorBrightness1", 0.8),
+            ("g_specularEnvironmentStrength", 2.),
+            ("g_specularBrightness", 5.),
+            ("g_fSpecularScale_fSpecularExponentMax_fMetalness", 1.),
+        ] {
+            m.parameters.push((key.to_owned(), [value; 4]));
+        }
+        assert!(eye_effect(&m).is_none());
+        m.parameters.push(("g_specularExponentMax".into(), [800.; 4]));
+        assert!(matches!(eye_effect(&m), Some(crysirror_scene::effect::ShaderEffect::AuthoredEyeReflection {
+            pupil_size: 0.27, highlight_scale: 5., highlight_exponent: 800., ..
+        })));
+    }
 }
 
 #[cfg(test)]
@@ -1449,5 +1716,26 @@ mod palette_tests {
         let skin = &doc.skins[doc.nodes[0].skin.unwrap()];
         assert_eq!(doc.nodes[skin.joints[0]].name, "joint299");
         assert_eq!(skin.inverse_bind[0], skeleton.inverse_bind[299]);
+    }
+}
+
+
+/// Convert a static package to the opposite handedness without mirroring
+/// texture coordinates, reversing front faces or changing tangent space.
+pub(crate) fn reflect_static_x(doc: &mut Document) {
+    for (_, primitives) in &mut doc.meshes {
+        for p in primitives {
+            for v in p.positions.iter_mut().chain(&mut p.normals) { v[0] *= -1.; }
+            for t in &mut p.tangents {
+                t[0] *= -1.;
+                t[3] *= -1.;
+            }
+            for tri in p.indices.chunks_exact_mut(3) { tri.swap(1, 2); }
+        }
+    }
+    for n in &mut doc.nodes {
+        n.translation[0] *= -1.;
+        n.rotation[1] *= -1.;
+        n.rotation[2] *= -1.;
     }
 }

@@ -229,6 +229,11 @@ impl Writer {
 }
 
 impl Document {
+    /// Opt-in compact serialization for a meshless, linear animation source.
+    pub fn to_linear_animation_library_glb(&self) -> Result<Vec<u8>> {
+        super::linear_library::encode(self)
+    }
+
     pub fn to_glb(&self) -> Result<Vec<u8>> {
         let mut w = Writer {
             bin: Vec::new(),
@@ -486,29 +491,31 @@ impl Document {
             }
             doc["extras"] = Value::Object(extras);
         }
-        let mut json = serde_json::to_vec(&doc)?;
-        while json.len() % 4 != 0 {
-            json.push(b' ');
-        }
-        let mut bin = w.bin;
-        while bin.len() % 4 != 0 {
-            bin.push(0);
-        }
-        let total = 12 + 8 + json.len() + 8 + bin.len();
-        ensure!(
-            total <= crate::MAX_IMPORT_BYTES,
-            "converted model exceeds the import limit"
-        );
-        let mut out = Vec::with_capacity(total);
-        out.extend_from_slice(b"glTF");
-        out.extend_from_slice(&2u32.to_le_bytes());
-        out.extend_from_slice(&(total as u32).to_le_bytes());
-        out.extend_from_slice(&(json.len() as u32).to_le_bytes());
-        out.extend_from_slice(b"JSON");
-        out.extend_from_slice(&json);
-        out.extend_from_slice(&(bin.len() as u32).to_le_bytes());
-        out.extend_from_slice(b"BIN\0");
-        out.extend_from_slice(&bin);
-        Ok(out)
+        finish(serde_json::to_vec(&doc)?, w.bin)
     }
+}
+
+pub(super) fn finish(mut json: Vec<u8>, mut bin: Vec<u8>) -> Result<Vec<u8>> {
+    while json.len() % 4 != 0 {
+        json.push(b' ');
+    }
+    while bin.len() % 4 != 0 {
+        bin.push(0);
+    }
+    let total = 12 + 8 + json.len() + 8 + bin.len();
+    ensure!(
+        total <= crate::MAX_IMPORT_BYTES,
+        "converted model exceeds the import limit"
+    );
+    let mut out = Vec::with_capacity(total);
+    out.extend_from_slice(b"glTF");
+    out.extend_from_slice(&2u32.to_le_bytes());
+    out.extend_from_slice(&(total as u32).to_le_bytes());
+    out.extend_from_slice(&(json.len() as u32).to_le_bytes());
+    out.extend_from_slice(b"JSON");
+    out.extend_from_slice(&json);
+    out.extend_from_slice(&(bin.len() as u32).to_le_bytes());
+    out.extend_from_slice(b"BIN\0");
+    out.extend_from_slice(&bin);
+    Ok(out)
 }

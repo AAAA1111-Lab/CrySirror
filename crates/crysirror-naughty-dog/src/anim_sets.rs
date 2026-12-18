@@ -52,7 +52,13 @@ impl AnimSets {
     /// specific first (`flynn-heist` overrides 4 of `flynn`'s 276).
     pub fn sets_for<'a>(&self, names: impl IntoIterator<Item = &'a str>) -> Vec<u32> {
         let mut out: Vec<u32> = Vec::new();
-        for s in names.into_iter().map(|n| sid(&format!("*{n}-anim-set*"))) {
+        // UC3 has no `*NAME-anim-set*`; it names a base set and one per
+        // stance (`*sullivan-base-anim-set*`, `*sullivan-ambient-anim-set*`).
+        // Only the ambient stance is chosen here; which stance set the
+        // native selects for an NPC is not recovered.
+        let names: Vec<&str> = names.into_iter().collect();
+        let candidates = names.iter().flat_map(|n| ["", "-ambient", "-base"].map(|s| format!("*{n}{s}-anim-set*")));
+        for s in candidates.map(|n| sid(&n)) {
             if self.sets.contains_key(&s) && !out.contains(&s) {
                 out.push(s);
             }

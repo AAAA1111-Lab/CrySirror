@@ -121,6 +121,10 @@ pub(super) fn start(session: &mut Session, visibility_only: bool) -> Result<usiz
     if visibility_only && ready.spawners.is_empty() && ready.regions.is_empty() {
         return Ok(0);
     }
+    // UC3 levels name their script modules with `symbol` directives.
+    let symbols: Vec<String> = session.plan.iter().flat_map(|p| p.levels.iter())
+        .filter_map(|l| session.all_levels.get(l)).flat_map(|l| l.symbols.iter().cloned()).collect();
+    game.load_symbols(modules, &mut session.stage, &symbols)?;
     let n = game.start(modules, &mut session.stage, &ready.spawners)?;
     start_regions(game, &session.stage, ready.regions)?;
     Ok(n)

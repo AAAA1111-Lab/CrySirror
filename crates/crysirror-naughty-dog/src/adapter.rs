@@ -43,7 +43,10 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 mod carried;
+mod garment;
+mod melee_actions;
 mod npc_vox;
+mod front_end;
 mod npc_nav_controller;
 mod npc_birth;
 mod player_hands;
@@ -61,6 +64,7 @@ mod scripted_ap;
 mod ordinary_fire;
 mod laser_aim;
 mod locale;
+mod movie_load;
 mod movie_pause;
 mod movie_task;
 mod loading_hud;
@@ -91,6 +95,8 @@ const BACKDROP_LAYER: u32 = 0x4e44_0003;
 const MENU_EDGE_LAYER: u32 = 0x4e44_000f;
 const UI_LAYER: u32 = 0x4e44_0010;
 const MENU_LEVEL: &str = "menu-temple";
+/// UC3's main-menu world (with the `sky-desert-teaser` sky level).
+const MENU_LEVEL_UC3: &str = "title-screen";
 /// Front-end layers: logo, title and up to ten buttons.
 const UI_LAYERS: u32 = 12;
 /// HUD layers: damage tint, ammo, then an image and a text per element.
@@ -99,10 +105,19 @@ const HUD_ELEMENTS: u32 = 8;
 /// The world assigns the first video the first video surface slot.
 const MOVIE_SURFACE: &str = "__surface/1000";
 /// World videos are read whole (`crysirror_runtime::vfs::MAX_FILE`).
-const MAX_WORLD_VIDEO: u64 = crysirror_core::limits::LARGE_ASSET_BYTES;
+// On Horizon this adapter's owned M2V descriptor uses seekable MPEG
+// input with a 1 GiB encoded-length limit and bounded chunk reads. Other
+// assets/platforms keep the original whole-resource budget.
+const MAX_WORLD_VIDEO: u64 = if cfg!(target_os = "horizon") {
+    1 << 30
+} else {
+    crysirror_core::limits::LARGE_ASSET_BYTES
+};
 const MAX_LOG: usize = 64;
 /// The English dialogue lines (the only speech archive on the disc).
 const SPEECH: &str = "sound1/speech/english.psarc";
+/// UC3: single-player English dialogue and film mixes.
+const SPEECH_UC3: &str = "sound1/streams/speech/english-sp.psarc";
 const BANKS: &str = "sound1/banks.psarc";
 /// Audio channels of sound effects: a ring of `SOUND_CHANNELS`.
 const SOUND_CHANNEL: u32 = 0x200;
@@ -128,6 +143,9 @@ pub struct Config {
     /// `text1.psarc` catalog number (`N.common`); 2 is English.
     #[serde(default)]
     pub language: Option<u32>,
+    /// Disc layout (`crate::title`): `uc1`, `uc2` (default) or `uc3`.
+    #[serde(default)]
+    pub title: Option<String>,
 }
 
 fn valid_name(n: &str) -> bool {
@@ -137,14 +155,19 @@ fn valid_name(n: &str) -> bool {
 impl Config {
     pub fn validate(&self) -> Result<()> {
         ensure!(self.level.as_deref().is_none_or(valid_name), "Naughty Dog level name");
+        ensure!(self.title.as_deref().is_none_or(|t| crate::title::Title::by_id(t).is_some()), "unknown Naughty Dog title");
         ensure!(self.task.as_deref().is_none_or(|task| match task.split_once('/') {
             Some((chapter, sub)) => valid_name(chapter) && valid_name(sub),
             None => valid_name(task),
         }), "Naughty Dog task name");
         Ok(())
     }
+    fn title(&self) -> crate::title::Title {
+        self.title.as_deref().and_then(crate::title::Title::by_id).unwrap_or_default()
+    }
+    /// A title whose script system is not ported runs only the viewer.
     fn viewer(&self) -> bool {
-        self.level.is_some() && self.task.is_none()
+        !self.title().scripts || self.level.is_some() && self.task.is_none()
     }
 }
 
@@ -224,6 +247,12 @@ fn package_path(mount: &ArchiveMount, name: &str) -> Option<String> {
 enum Load {
     /// A level package of `pak22.psarc`.
     Package(String),
+    /// An independent, read-only directory scan can overlap the packages.
+    ClipIndex(movie_load::Job<movie_load::ClipIndex>),
+    /// At most one outstanding package job. Its position in the queue is the
+    /// dependency barrier for all later spawners, packages and task entry.
+    Reading(String, movie_load::Job<movie_load::Package>),
+    Encoding(String, String, movie_load::Job<movie_load::Model>),
     /// Art group, spawners, and *originating level package*. The same art
     /// may appear in both an active and a masked level.
     Actor(String, Vec<SpawnerRecord>, String),
@@ -632,6 +661,7 @@ struct Stage {
     camera_semi: Option<crate::camera_rail::SemiFixed>,
     camera_pivot: Option<crate::camera_rail::Pivot>,
     player_focus: crate::camera_rail::PlayerFocus,
+    rail_focus: Option<glam::Vec3>,
     camera_transition: Option<crate::camera_rail::Transition>,
     fixed_blend: f32,
     edge_profile: Option<edge_zoom::Profile>,
@@ -661,6 +691,8 @@ struct Stage {
     /// 23437C: the receiver owns the active descriptor. The two track
     /// serials detect interruption even by another instance of a clip.
     script_pair: Option<ScriptPair>,
+    close_sync: Option<(ScriptPair, crate::combo::Strike)>,
+    playing_action: Option<melee_actions::Playing>,
     pair_started: Option<u32>,
     rear_rig_bindings:HashMap<String,[bool;2]>,
     rear_actor_bindings:HashMap<u32,[bool;2]>,
@@ -2293,6 +2325,32 @@ impl Stage {
         self.player_state = locomotion.map(|state| if dying { sid("Death") } else { state });
     }
 
+    fn bind_task_allies(&mut self, roles: &[(u32, String)], allies: &[String]) {
+        for (role, spawner) in roles {
+            let source = crate::task::spawner_id(spawner);
+            if self.spawners.contains_key(&source) {
+                self.agents.party_roles.insert(*role, source);
+            }
+        }
+        for ally in allies {
+            let name = crate::task::spawner_id(ally);
+            let Some(record) = self.spawners.get(&name) else { continue };
+            if ally.starts_with('#') && matches!(record.process_type, k if k == sid("Sullivan") || k == sid("Cutter")) {
+                // Task-owned processes are live even if their render entity
+                // arrives later. Resolve role aliases before spawning.
+                self.declare_npc(name);
+                World::spawn(self, name);
+            } else {
+                self.party_spawners.insert(name);
+                self.set_visible(name, true);
+            }
+            if let Some(agent) = self.agents.get_mut(name) {
+                agent.faction.get_or_insert(crate::npc::PLAYER_FACTION);
+            }
+            self.log(format!("ally {ally}"));
+        }
+    }
+
     fn party_actor(&self, name: u32) -> u32 {
         self.agents.object_name(name)
     }
@@ -2340,6 +2398,11 @@ impl Stage {
     }
 
     fn publish_lights(&mut self) {
+        if std::env::var_os("ND_LOG").is_some() && !self.lights.is_empty() {
+            for (name, l) in &self.lights {
+                if l.published.is_none() { eprintln!("nd dynamic light {name:08x} color {:?} gain {} radius {} spot {} cone {}", l.color, l.gain, l.radius, l.spot, l.cone); }
+            }
+        }
         let mut lights = std::mem::take(&mut self.lights);
         for (&name, light) in &mut lights {
             let Some((position, rotation)) = self.light_frame(light.locator)
@@ -2513,7 +2576,7 @@ impl Stage {
             paired_contact::first(self,presented,actors,hero,forward)?
         } else { first };
         let agent = self.agents.get(id)?;
-        if agent.ignored||agent.grappled
+        if !agent.melee_targetable()
             || crate::npc::default_relation_to_player(agent.faction)!=Some(2){return None}
         let target=glam::Vec3::from_array(agent.position);let d=target-hero;
         if d.with_y(0.).length_squared()>4.{return None}
@@ -2541,7 +2604,7 @@ impl Stage {
         -> Option<([f32; 3], [f32; 4])>
     {
         let npc = self.agents.get(target)?;
-        if self.npc(target) != Some(false) || npc.defunct || npc.ignored || npc.grappled
+        if self.npc(target) != Some(false) || !npc.melee_targetable()
             || self.player_low_edge.is_some() || npc.order.is_some()
             || npc.archetype != sid("security-guard-fists")
             || crate::npc::default_relation_to_player(npc.faction) != Some(2) { return None; }
@@ -2614,6 +2677,28 @@ impl Stage {
         if std::env::var_os("ND_TRACE_GROUND_PAIR").is_some() {
             eprintln!("nd-open-sync t={:.3} target={target:08x} clips={:08x}/{:08x} frame={:?}",
                 self.now, next.hero, next.npc, hero.locator);
+        }
+    }
+
+    fn advance_close_sync(&mut self, state: &mut crate::combo::ComboState) {
+        let Some((pair, next)) = self.close_sync.take() else { return };
+        let player = sid("player");
+        if state.target != pair.target || state.stage != 0
+            || pair.serial != [self.animation_token(player), self.animation_token(pair.target)]
+            || self.npc(pair.target) != Some(false) { return; }
+        let (Some(h), Some(n)) = (self.animations.get(&player), self.animations.get(&pair.target)) else { return };
+        if h.failed || n.failed || h.options.locator.is_none() || h.options.locator != n.options.locator { return; }
+        if !h.duration.is_some_and(|d| d > 0. && h.elapsed(self.now) >= d) {
+            self.close_sync = Some((pair, next));
+            return;
+        }
+        let mut opts = h.options.clone();
+        opts.blend_in = Some(0.);
+        if self.animate(player, next.hero, &opts) && self.animate(pair.target, next.npc, &opts) {
+            self.own_player_pair(pair.target, true);
+            state.stage = 1;
+            state.at = self.now;
+            self.log(format!("close sync {:08x}: {:08x}/{:08x}", pair.target, next.hero, next.npc));
         }
     }
 
@@ -3159,7 +3244,9 @@ impl Stage {
                 pos: pos.into(), rot: glam::Quat::from_array(rot).normalize(), hfov: key.hfov,
             })
         })?;
-        Some(rail.framed(lens, player, dt, locked))
+        // Project the feet onto the path, but frame the same upper-body
+        // focus as the follow camera, including during a rail crossfade.
+        Some(rail.framed(lens, self.rail_focus.unwrap_or(player), dt, locked))
     }
 
     fn apply_camera_transition(&mut self,view:&mut serde_json::Value,player:[f32;3],dt:f32,locked:bool){
@@ -3830,7 +3917,7 @@ impl Stage {
         // spline back and forth at walking speed.
         let walk = crate::npc::Motion::Walk.speed() * seconds.clamp(0., 0.25);
         let patrols: Vec<(u32, u32, f32, f32)> = self.agents.agents.iter()
-            .filter(|(_, a)| a.order.is_none() && a.bound.is_none() && !a.in_combat())
+            .filter(|(_, a)| !a.ai_off && a.order.is_none() && a.bound.is_none() && !a.in_combat())
             .filter_map(|(n, a)| a.patrol.map(|(r, d, dir)| (*n, r, d, dir)))
             .collect();
         for (name, route, distance, dir) in patrols {
@@ -3988,6 +4075,9 @@ impl Stage {
         }
         static TRACE_FX:std::sync::OnceLock<bool>=std::sync::OnceLock::new();
         if *TRACE_FX.get_or_init(||std::env::var_os("ND_TRACE_PARTICLE_LOAD").is_some()) && line.contains("particle"){eprintln!("particle-log {line}");}
+        // Diagnostic: every log line on stderr (porting other titles).
+        static ALL:std::sync::OnceLock<bool>=std::sync::OnceLock::new();
+        if *ALL.get_or_init(||std::env::var_os("ND_LOG").is_some()) {eprintln!("nd {:.3} {line}",self.now);}
         if self.log.len() >= MAX_LOG {
             self.log.remove(0);
         }
@@ -4006,6 +4096,12 @@ impl Stage {
 }
 
 impl Stage {
+    fn install_level_spawner(&mut self, record: SpawnerRecord) {
+        let npc = is_native_npc_process(record.process_type).then(|| sid(&record.name));
+        self.install_spawner(record);
+        if let Some(id) = npc { self.declare_npc(id); }
+    }
+
     fn install_spawner(&mut self, record: SpawnerRecord) {
         let name = sid(&record.name);
         self.scripted_aps.replace(name, &record);
@@ -4161,6 +4257,15 @@ impl World for Stage {
     fn npc(&self, name: u32) -> Option<bool> {
         let name = self.party_actor(name);
         (self.npc_spawners.contains(&name) && (self.script_npcs.contains(&name) || self.visible.contains(&name))).then(|| self.npc_dead.contains(&name))
+    }
+    fn character_in_melee(&self, name: u32) -> bool {
+        let Some(pair) = self.script_pair else { return false };
+        let id = self.party_actor(name);
+        if id != sid("player") && id != pair.target { return false; }
+        [sid("player"), pair.target].into_iter().zip(pair.serial).all(|(actor, serial)| {
+            self.animations.get(&actor).is_some_and(|a| a.serial == serial && !a.failed
+                && a.duration.is_some() && self.animation_phase(actor).is_some())
+        })
     }
     fn npc_in_melee_with_player(&self, name: u32) -> bool {
         let Some(pair) = self.script_pair else { return false };
@@ -5485,6 +5590,10 @@ impl World for Stage {
         self.animations.insert(object, ScriptAnimation { outgoing_ap, outgoing_simple, simple_bank: None, front_motion: None, outgoing_front: None, pipe_entry: None, jump_entry: None, controller_entry: None, shimmy_entry: None, npc_ordinary_entry, npc_base_entry:None, additive:false, serial:self.animation_serial, clip, options, simple_fade_start, start: self.now, duration: None, looping: false, source: None, collision_clip: None, support_base: None, supported_motion: None, edge_pose: None, traversal_release: None, root: None, clip_reference: glam::Mat4::IDENTITY, static_primary_ap_reference: false, moving_npc_ap: false, directed_clip: None, failed: false, speed, base: 0. });
         true
     }
+    fn foreground_animation(&self, object: u32) -> Option<u32> {
+        self.animations.get(&self.party_actor(object))
+            .filter(|track| !track.failed && !track.additive_reaction()).map(|track| track.clip)
+    }
     fn animation_token(&self, object:u32)->u64{
         self.animations.get(&self.party_actor(object)).map_or(0,|a|a.serial)
     }
@@ -5836,7 +5945,8 @@ struct Session {
     /// bounds generated model bytes per tick).
     pending: std::collections::VecDeque<Load>,
     /// `actor27.psarc`, for spawned art groups.
-    actors: ArchiveMount,
+    actors: Arc<ArchiveMount>,
+    clip_index: movie_load::ClipIndex,
     bounds: Option<([f32; 3], [f32; 3])>,
     start: Option<scene::StartCamera>,
     /// Whether a level light table has set the environment.
@@ -5879,13 +5989,14 @@ struct Session {
     probe_environment: Option<VfsPath>,
     /// Only actors whose material actually samples a directional ambient cube.
     /// Last sample anchor and field size, reused across animation-only frames.
-    drawable_probes: HashMap<u32,([f32;3],usize)>,
+    drawable_probes: HashMap<u32,([f32;3],usize,bool)>,
     /// Front-end pages of `menu.bin` and the title logo (`menu.pak`
     /// `logo2` with its `logo2-alpha` mask) as an uploaded image.
     menu_pages: Vec<crate::menu::Page>,
     menu_font: crate::menu_font::MenuFont,
     logo: Option<(VfsPath, u32, u32)>,
     menu_edge: Option<VfsPath>,
+    front_end: Option<front_end::Panels>,
     /// The player rig (`actor27.psarc/proto.pak` skeleton and the clips the
     /// player uses), loaded with the first skinned model that has no
     /// skeleton of its own; `Some(None)` when unavailable.
@@ -5903,6 +6014,7 @@ struct Session {
     /// replace an actor with the entire package of mutually exclusive heads.
     soldier_section_index: HashMap<String, HashSet<String>>,
     soldier_parts: HashMap<String,(String,String)>,
+    fixed_looks: HashMap<u32, crate::characters::FixedLook>,
     soldier_birth_rng: [u32;5],
     /// `sound1/speech/<language>.psarc`, the dialogue lines.
     speech: Option<ArchiveMount>,
@@ -5997,6 +6109,7 @@ struct Session {
     particle_roles: HashMap<u32, String>,
     /// `particle.pak` materials, read on first use.
     particle_materials: Option<HashMap<u32, crate::particle::ParticleMaterial>>,
+    particle_materials_complete: bool,
     snow_trench: Option<crate::snow_surface::Trench>,
     snow_submitted: u64,
     /// Uploaded particle textures by texture ID: path and atlas columns.
@@ -6379,6 +6492,25 @@ const FOLLOW_DISTANCE: f32 = 4.;
 /// Base movement, injured movement, wall ropes and hit reactions on the player rig.
 const PLAYER_CLIP_PACKAGES: &[&str] = &["proto.pak", "anim-proto-wall-shimmy.pak", "anim-proto-hurt.pak", "anim-proto-mo.pak", "anim-proto-ropes.pak", "anim-sla-base.pak", "anim-warzone-rooftops-office.pak"];
 
+/// The packages the player's clips are read from. UC3 states name
+/// mode-specific clips (`idle-run-f` plays `relaxed-idle^run-r`, `run`
+/// plays `relaxed-run`) kept in one `anim-proto-<mode>.pak` bank per mode;
+/// all such banks are consulted, and the wanted set selects the clips.
+/// The shield, multiplayer and carry banks stay primary-clock only.
+fn player_clip_packages(actors: &ArchiveMount) -> Vec<String> {
+    use crysirror_core::vfs::VfsProvider;
+    let mut out: Vec<String> = PLAYER_CLIP_PACKAGES.iter().map(|p| p.to_string()).collect();
+    if actors.exists("anim-proto-relaxed.pak") {
+        let mut banks: Vec<String> = actors.list().unwrap_or_default().into_iter()
+            .filter(|p| p.starts_with("anim-proto-") && p.ends_with(".pak") && !out.contains(p)
+                && !matches!(p.as_str(), "anim-proto-shield.pak" | "anim-proto-multiplayer.pak" | "anim-proto-carry-guy.pak"))
+            .collect();
+        banks.sort();
+        out.extend(banks);
+    }
+    out
+}
+
 /// The world environment: the level's directional light and ambient term
 /// when known. Native intensities (0.9–19 on the installed levels) are
 /// clamped to the renderer's sun range; the mapping is not calibrated
@@ -6391,6 +6523,9 @@ fn environment(light: Option<&scene::LevelLight>, sky: Option<&VfsPath>) -> serd
             json!({"op": "set_environment", "environment": {"show_sky": true, "intensity": 1.0, "ambient": ambient, "sun": {"direction": l.direction, "color": l.color.map(|c| c.clamp(0., 4.)), "intensity": l.intensity.clamp(0.2, 4.0), "shadow_strength": 0.6}}})
         }
     };
+    if std::env::var_os("ND_LOG").is_some() {
+        eprintln!("nd environment {}", env["environment"]);
+    }
     if let Some(sky) = sky {
         env["environment"]["hdr"] = json!(sky.relative());
     }
@@ -6501,6 +6636,10 @@ struct MenuRow<'a> {
 /// boolean "hide unless zero". Only implement the providers used by the
 /// supported front end. Other pages must not create blank focus targets.
 fn menu_rows(page: &crate::menu::Page, checkpoint: Option<MenuCheckpoint>) -> impl Iterator<Item = MenuRow<'_>> {
+    menu_rows_for(page, checkpoint, false)
+}
+
+fn menu_rows_for(page: &crate::menu::Page, checkpoint: Option<MenuCheckpoint>, uc3: bool) -> impl Iterator<Item = MenuRow<'_>> {
     page.buttons.iter().filter_map(move |button| {
         if page.name == movie_pause::PAGE {
             use movie_pause::Choice;
@@ -6517,7 +6656,15 @@ fn menu_rows(page: &crate::menu::Page, checkpoint: Option<MenuCheckpoint>) -> im
             return None;
         }
         let mut action = menu_action(&button.name, checkpoint.is_some());
-        let text = match button.condition {
+        // The UC3 module moved the provider IDs for these specific
+        // button records. Never reinterpret an unrelated provider by number.
+        let provider = match (uc3, button.name.as_str(), button.condition) {
+            (true, "BUTTON_CONTINUE", 14) => 0x0f,
+            (true, "BUTTON_LOADGAME" | "BUTTON_NEWGAME_ULTRAHARD", 18) => 0x13,
+            (true, "BUTTON_NEWGAME_ULTRAEASY", 25) => 0x1d,
+            _ => button.condition,
+        };
+        let text = match provider {
             0 => button.text.as_str(),
             // Provider +0x10 -> 0x41fc38. The button itself has no key.
             0x0f => if checkpoint?.entry { "MENU_PLAY" } else { "MENU_CONTINUE" },
@@ -6537,7 +6684,7 @@ fn menu_rows(page: &crate::menu::Page, checkpoint: Option<MenuCheckpoint>) -> im
         // 4330C8 case 29 stores the argument at provider +44.
         // Type 2's 40C5A8 queries selector 1 after its primary label;
         // 41AF5C returns that localized string, not another focus row.
-        let secondary = match (button.condition, action) {
+        let secondary = match (provider, action) {
             (0x1d, _) => Some(MenuSecondary::Common(button.argument)),
             (0x0f, MenuAction::Continue) => checkpoint.map(MenuSecondary::Saved),
             _ => None,
@@ -6646,6 +6793,10 @@ impl Session {
     /// A text catalog entry by key (its `StringId`), or the key itself.
     /// Catalog text marks line breaks with `\`.
     fn text(&self, key: &str) -> String {
+        // UC3 task dialogs carry only the key's StringId (`#xxxxxxxx`).
+        if let Some(id) = key.strip_prefix('#').and_then(|h| u32::from_str_radix(h, 16).ok()) {
+            return self.text_id(id);
+        }
         self.catalog.as_deref().and_then(|b| crate::Strings::parse(b).ok()).and_then(|s| s.get(sid(key)).map(|t| t.replace('\\', "\n"))).unwrap_or_else(|| key.to_owned())
     }
     /// The catalog text of a string id (empty when missing).
@@ -6753,8 +6904,13 @@ impl NaughtyDogVm {
                 });
         },
 6=> {
-            if let Err(e) = Self::load_menu_art(host, self.client, session) {
+            if let Err(e) = Self::load_menu_art(host, self.client, session, self.config.language.unwrap_or(2)) {
                 session.stage.log(format!("menu.pak artwork: {e:#}"));
+            }
+            if self.config.title().id == "uc3" && session.menu_pages.iter().any(front_end::chooser) {
+                let mut panels = front_end::Panels::default();
+                panels.load(host, self.client, |warning| session.stage.log(warning));
+                session.front_end = Some(panels);
             }
         },
             _=>anyhow::bail!("invalid resident boot stage {part}"),
@@ -6764,7 +6920,9 @@ impl NaughtyDogVm {
     fn boot(&mut self, host: &mut dyn HostServices) -> Result<Session> {
         let storage = host.storage(self.client)?;
         let open = |p: &str| -> Result<Arc<dyn AssetReader>> { Ok(storage.open_asset(&VfsPath::new(Mount::Asset, &format!("{MAIN}/{p}"))?)?) };
-        let manifest = read_all(open("pak22.txt")?.as_ref(), 4 << 20)?;
+        let title = self.config.title();
+        ensure!(title.packages, "{}: level packages without the UC1/UC2 item directory are not supported yet", title.name);
+        let manifest = read_all(open(&title.manifest())?.as_ref(), 4 << 20)?;
         let text = std::str::from_utf8(&manifest)?;
         let all = levels(text)?;
         // Native order: the order of `level-name` directives.
@@ -6790,9 +6948,9 @@ impl NaughtyDogVm {
         crysirror_formats_arc::register(&mut registry)?;
         let mut context = DecodeContext::new(self.client);
         context.limits.max_entry_size = PACKAGE_LIMIT;
-        let (_, archive) = registry.open(open("pak22.psarc")?, Some("sony/psarc"), &context)?;
+        let (_, archive) = registry.open(open(&title.package_archive())?, Some("sony/psarc"), &context)?;
         let mount = ArchiveMount::new(archive, context.clone())?;
-        let (_, actor_archive) = registry.open(open("actor27.psarc")?, Some("sony/psarc"), &context)?;
+        let (_, actor_archive) = registry.open(open(title.actors)?, Some("sony/psarc"), &context)?;
         let actors = ArchiveMount::new(actor_archive, context.clone())?;
         let camera = Camera { eye: [0.; 3], yaw: 0., pitch: 0., speed: 5. };
         let now = host.now_ms();
@@ -6815,7 +6973,8 @@ impl NaughtyDogVm {
             entities: Vec::new(),
             next_model: 0,
             pending: Default::default(),
-            actors,
+            actors: Arc::new(actors),
+            clip_index: Default::default(),
             bounds: None,
             start: None,
             lit: false,
@@ -6832,7 +6991,7 @@ impl NaughtyDogVm {
                     self.config.language.unwrap_or(2),
                 ),
                 rain_curve: storage.open_asset(&VfsPath::new(Mount::Asset,"PS3_GAME/USRDIR/EBOOT.elf")?)
-                .ok().and_then(|r|crate::water::RainCurve::from_elf(r.as_ref()).ok()), ..Stage::default() },
+                .ok().filter(|_|title.uc2_eboot).and_then(|r|crate::water::RainCurve::from_elf(r.as_ref()).ok()), ..Stage::default() },
             level_scripts: Default::default(),
             player: None,
             started: false,
@@ -6859,13 +7018,14 @@ impl NaughtyDogVm {
             menu_font: Default::default(),
             logo: None,
             menu_edge: None,
+            front_end: None,
             player_rig: None,
             player_hand_rig: None,
             anim_table: None,
             anim_graph: None,
             characters: Vec::new(),
             variants: Default::default(),
-            soldier_section_index:Default::default(),soldier_parts:Default::default(),
+            soldier_section_index:Default::default(),soldier_parts:Default::default(),fixed_looks:Default::default(),
             soldier_birth_rng:[0x2545_f491,0x7310_aa37,0x8662_6203,0x0898_64b6,0],
             speech: None,
             menu_checkpoint: None,
@@ -6925,6 +7085,7 @@ impl NaughtyDogVm {
             untextured: HashSet::new(),
             particle_roles: HashMap::new(),
             particle_materials: None,
+            particle_materials_complete: false,
             snow_trench: None,river_draw:Default::default(),rain_draw:Default::default(),textured_fog:None,
             snow_submitted: 0,
             particle_textures: HashMap::new(),
@@ -6957,10 +7118,14 @@ impl NaughtyDogVm {
             match fog {Ok(texture)=>session.textured_fog=texture,Err(e)=>session.stage.log(format!("post fog texture: {e:#}"))}
         }
         if self.config.viewer() {
-            let level = self.config.level.as_deref().unwrap_or("menu-temple");
+            if !title.scripts {
+                session.stage.log(format!("{}: script system not ported; level viewer only", title.name));
+            }
+            let first = session.levels.first().map(|(n, _)| n.as_str()).unwrap_or_default();
+            let level = self.config.level.as_deref().unwrap_or(if title.scripts { "menu-temple" } else { first });
             session.current = session.levels.iter().position(|(n, _)| n == level).with_context(|| format!("unknown Naughty Dog level {level}"))?;
         } else {
-            let (_, text) = registry.open(open("text1.psarc")?, Some("sony/psarc"), &context)?;
+            let (_, text) = registry.open(open(title.text)?, Some("sony/psarc"), &context)?;
             let text = ArchiveMount::new(text, context.clone())?;
             let catalog = format!("{}.common", self.config.language.unwrap_or(2));
             session.catalog = text.open(&catalog).ok().map(|r| read_all(r.as_ref(), 16 << 20)).transpose()?;
@@ -6977,9 +7142,16 @@ impl NaughtyDogVm {
                     Err(e) => session.stage.log(format!("movie subtitles: {e:#}")),
                 }
             }
-            let (_, dc) = registry.open(open("dc1.psarc")?, Some("sony/psarc"), &context)?;
+            let (_, dc) = registry.open(open(title.modules)?, Some("sony/psarc"), &context)?;
             let modules = ArchiveMount::new(dc, context.clone())?;
             let mut game = Game::boot(&modules, &mut session.stage)?;
+            if game.rt.dc.uc3 && modules.exists("melee.bin") {
+                for module in ["script-user-funcs", "melee-script-funcs", "melee"] {
+                    if modules.exists(&format!("{module}.bin")) {
+                        game.load(&modules, &mut session.stage, module)?;
+                    }
+                }
+            }
             if self.config.task.is_some() {
                 game.rt.reset_starting_weapons()?; // original chapter-select path
             }
@@ -7009,7 +7181,12 @@ impl NaughtyDogVm {
                 Err(e) => session.stage.log(format!("combat tables: {e:#}")),
             }
             if let Err(e) = crate::game::ModuleSource::read(&modules, "looks")
-                .and_then(|b| session.carried.catalogue(&b, session.stage.combat.as_deref(), &session.actors))
+                .and_then(|b| {
+                    if game.rt.dc.uc3 {
+                        session.fixed_looks = crate::characters::fixed_looks(&b)?;
+                    }
+                    session.carried.catalogue(&b, session.stage.combat.as_deref(), &session.actors)
+                })
             {
                 session.stage.log(format!("looks.bin: {e:#}"));
             }
@@ -7025,7 +7202,8 @@ impl NaughtyDogVm {
                 Ok(c) => session.combo = Some(c),
                 Err(e) => session.stage.log(format!("player-combos.bin: {e:#}")),
             }
-            match crate::game::ModuleSource::read(&modules,"message").and_then(|b|crate::hud::message_defs(&b)){
+            // UC3 names the module file messages.bin.
+            match crate::game::ModuleSource::read(&modules,"message").or_else(|_|crate::game::ModuleSource::read(&modules,"messages")).and_then(|b|crate::hud::message_defs(&b)){
                 Ok(defs)=>session.stage.registered_messages.defs=defs,
                 Err(e)=>session.stage.log(format!("message.bin: {e:#}")),
             }
@@ -7043,12 +7221,18 @@ impl NaughtyDogVm {
                 Ok(t) => session.stage.sounds = Some(Arc::new(t)),
                 Err(e) => session.stage.log(format!("audio.bin: {e:#}")),
             }
-            let mesh_audio = crate::game::ModuleSource::read(&modules, "mesh-audio-config")?;
-            session.motion_profiles = crate::motion_sound::mesh_profiles(&mesh_audio)?;
+            match crate::game::ModuleSource::read(&modules, "mesh-audio-config").and_then(|b| crate::motion_sound::mesh_profiles(&b)) {
+                Ok(p) => session.motion_profiles = p,
+                Err(e) => session.stage.log(format!("mesh-audio-config.bin: {e:#}")),
+            }
             if session.actors.exists("proto-eff.pak") {
-                let source = session.actors.open("proto-eff.pak")?;
-                let package = crate::mesh::Loaded::read(source.as_ref(), PACKAGE_LIMIT)?;
-                session.motion_tracks = crate::motion_sound::Tracks::read(&package)?;
+                let tracks = session.actors.open("proto-eff.pak").map_err(anyhow::Error::from)
+                    .and_then(|source| crate::mesh::Loaded::read(source.as_ref(), PACKAGE_LIMIT))
+                    .and_then(|package| crate::motion_sound::Tracks::read(&package));
+                match tracks {
+                    Ok(t) => session.motion_tracks = t,
+                    Err(e) => session.stage.log(format!("proto-eff.pak motion tracks: {e:#}")),
+                }
             }
             match open(BANKS).and_then(|r| Ok(registry.open(r, Some("sony/psarc"), &context)?)).and_then(|(_, a)| ArchiveMount::new(a, context.clone())) {
                 Ok(mount) => {
@@ -7061,7 +7245,8 @@ impl NaughtyDogVm {
                 }
                 Err(e) => session.stage.log(format!("banks: {e:#}")),
             }
-            match open(SPEECH).and_then(|r| Ok(registry.open(r, Some("sony/psarc"), &context)?)) {
+            let speech = if self.config.title().id == "uc3" { SPEECH_UC3 } else { SPEECH };
+            match open(speech).and_then(|r| Ok(registry.open(r, Some("sony/psarc"), &context)?)) {
                 Ok((_, a)) => session.speech = ArchiveMount::new(a, context.clone()).ok(),
                 Err(e) => session.stage.log(format!("speech: {e:#}")),
             }
@@ -7105,8 +7290,14 @@ impl NaughtyDogVm {
         // `CameraControlFixed`); the subnode's own level `menu` only holds
         // the localized logo board drawn as 2D art. `menu-temple`'s `cache`
         // list preloads the first story level and is not displayed.
+        // UC3: the main-menu manager loads `title-screen` and
+        // `sky-desert-teaser` (EBOOT 0x44c10/0x44efc); `menu` holds only
+        // the 2D boards read by `load_menu_art`.
         if matches!(s.manager, crate::task::Manager::MainMenu) {
-            return Ok(TaskPlan { name, level: MENU_LEVEL.into(), continue_player: None, continue_grip: None, continue_allies: Vec::new(), continue_roles: Vec::new(), continue_camera: None, levels: vec![MENU_LEVEL.into()], regions: Vec::new(), menu: true });
+            let (level, levels) = if game.rt.dc.uc3 {
+                (MENU_LEVEL_UC3.into(), vec![MENU_LEVEL_UC3.into(), "sky-desert-teaser".into()])
+            } else { (MENU_LEVEL.into(), vec![MENU_LEVEL.into()]) };
+            return Ok(TaskPlan { name, level, continue_player: None, continue_grip: None, continue_allies: Vec::new(), continue_roles: Vec::new(), continue_camera: None, levels, regions: Vec::new(), menu: true });
         }
         let mut levels = vec![s.level.clone()];
         for c in session.all_levels.get(&s.level).map(|l| l.caches.as_slice()).unwrap_or_default() {
@@ -7240,6 +7431,9 @@ impl NaughtyDogVm {
         session.stage.front_actor_bindings.clear();
         session.stage.front_references.clear();
         session.stage.script_pair = None;
+        session.stage.close_sync = None;
+        session.stage.playing_action = None;
+        if let Some(g) = &mut session.game { g.rt.inner.player_attack_list = 0; }
         session.stage.pair_started = None;
         session.stage.rear_actor_bindings.clear();session.stage.rear_choice=None;
         session.stage.rear_pending=false;session.stage.rear_playing=None;session.stage.rear_terminal.clear();
@@ -7294,6 +7488,14 @@ impl NaughtyDogVm {
                 }
             }
             let plan = Self::plan(session)?;
+            // Sky conversion needs the level constants before package upload.
+            if plan.menu {
+                if let (Some(game), Some(modules), Some(level)) = (
+                    session.game.as_mut(), &session.modules, session.all_levels.get(&plan.level),
+                ) {
+                    game.load_level_data(modules, &mut session.stage, &plan.level, &level.symbols)?;
+                }
+            }
             let mut packages = Vec::new();
             for l in &plan.levels {
                 for p in session.all_levels.get(l).map(|l| l.packages.as_slice()).unwrap_or_default() {
@@ -7354,7 +7556,31 @@ impl NaughtyDogVm {
     fn load_next(&self, host: &mut dyn HostServices, session: &mut Session) -> Result<()> {
         let Some(step) = session.pending.pop_front() else { return Ok(()) };
         let started = std::time::Instant::now();
+        let mut prepared = None;
+        let step = match step {
+            Load::Package(name) if movie_load::enabled(session) => {
+                if let Some(path) = package_path(&session.mount, &name) {
+                    let reader = session.mount.open(&path)?;
+                    let job = movie_load::Job::start(move || movie_load::read(reader))?;
+                    session.pending.push_front(Load::Reading(name, job));
+                    return Ok(());
+                }
+                Load::Package(name)
+            }
+            Load::Reading(name, job) => {
+                let Some(data) = job.poll(session.movie_video)? else {
+                    session.pending.push_front(Load::Reading(name, job));
+                    return Ok(());
+                };
+                prepared = Some(data);
+                Load::Package(name)
+            }
+            other => other,
+        };
         let what = match &step {
+            Load::Reading(..) => unreachable!(),
+            Load::ClipIndex(_) => "animation directory index".into(),
+            Load::Encoding(n, _, _) => format!("publish {n}"),
             Load::Package(n) => format!("package {n}"),
             Load::Actor(a, _, _) => format!("actor {a}"),
             Load::Particles(s) => format!("particles ×{}", s.len()),
@@ -7362,7 +7588,27 @@ impl NaughtyDogVm {
         };
         let mut world = Vec::new();
         let package_name = match step {
+            Load::Reading(..) => unreachable!(),
+            Load::Encoding(name, path, job) => {
+                let Some(model) = job.poll(session.movie_video)? else {
+                    session.pending.push_front(Load::Encoding(name, path, job));
+                    return Ok(());
+                };
+                match model {
+                    movie_load::Model::Ready(glb) => self.publish_static(host, session, &name, &glb, &mut world)?,
+                    movie_load::Model::Split(meshes) => Self::split_static(session, &name, &path, meshes)?,
+                }
+                String::new()
+            }
             Load::Package(name) => name,
+            Load::ClipIndex(job) => {
+                let Some(index) = job.poll(session.movie_video)? else {
+                    session.pending.push_front(Load::ClipIndex(job));
+                    return Ok(());
+                };
+                session.clip_index = index;
+                String::new()
+            }
             Load::Actor(art, spawners, origin) => {
                 // Different soldiers can share a head or uniform but not the
                 // animation-set stack. Preserve the package queue (and original
@@ -7392,17 +7638,17 @@ impl NaughtyDogVm {
         if let Some(path) = (!package_name.is_empty()).then(|| package_path(&session.mount, &package_name)).flatten() {
             // Read and relocate the package once; every item below parses
             // the same copy.
-            let package: Arc<dyn AssetReader> = Arc::new(crysirror_core::service::MemoryAssetReader(read_all(session.mount.open(&path)?.as_ref(), PACKAGE_LIMIT)?.into()));
-            let read_ms = started.elapsed().as_millis();
-            let directory = Directory::read(package.as_ref())?;
-            let loaded = crate::mesh::Loaded::read(package.as_ref(), PACKAGE_LIMIT)?;
+            let movie_load::Package { package, loaded, mut meshes, read_ms, decode_ms } = match prepared {
+                Some(p) => p,
+                None => movie_load::read(session.mount.open(&path)?)?,
+            };
+            let directory = &loaded.directory;
             let package_origin=crate::region::package_origin(&loaded)?;
             if loaded.directory.items.iter().any(|i|i.kind=="LEVEL_OFFSET_1") &&
                 session.plan.as_ref().and_then(|p|session.all_levels.get(&p.level)).is_some_and(|l|l.packages.contains(&package_name)){
                 session.task_origin=package_origin;
             }
-            let mut meshes = scene::meshes_of(&loaded, &directory)?;
-            session.stage.log(format!("load timing {package_name}: read {read_ms} ms, decoded {} ms", started.elapsed().as_millis()));
+            session.stage.log(format!("load timing {package_name}: read {read_ms} ms, decoded {decode_ms} ms"));
             if session.game.is_some() {
                 if let Some(item) = directory.items.iter().find(|i| i.kind == "LIGHT_TABLE_1") {
                     session.probes.add_table(&loaded, item.payload_offset as usize, package_origin.to_array())?;
@@ -7428,10 +7674,7 @@ impl NaughtyDogVm {
                     if let Some(t)=session.stage.combat.as_deref().and_then(|d|BuddyTraversal::from_spawner(&s,d)){
                         session.stage.traversal_aps.insert(sid(&s.name),t);
                     }
-                    session.stage.install_spawner(s.clone());
-                    if is_native_npc_process(s.process_type) {
-                        session.stage.declare_npc(sid(&s.name));
-                    }
+                    session.stage.install_level_spawner(s.clone());
                     if let Some(parts)=Self::soldier_sections(session,&s)? {
                         for section in parts {groups.entry((section,security_guard_anim_set(&s))).or_default().push(s.clone());}
                     } else if let Some((body,parts))=session.variants.guardian(&s) {
@@ -7440,7 +7683,9 @@ impl NaughtyDogVm {
                     } else if let Some(art) = s.art_group.clone() {
                         groups.entry((art,security_guard_anim_set(&s))).or_default().push(s.clone());
                     }
-                    if s.process_type == sid("PartSpawner") {
+                    if s.process_type == sid("PartSpawner")
+                        || (s.process_type == sid("ParticleSpawner") && Self::uc3_front_end(session))
+                    {
                         emitters.push(s.clone());
                     }
                     if s.properties.iter().any(|(key, _)| *key == crate::game::PROP_STATE_SCRIPT) {
@@ -7474,7 +7719,7 @@ impl NaughtyDogVm {
                     Default::default()
                 });
                 if native.triangles.is_empty() {
-                    if Self::graphics_collision_fallback(&directory,session.display_alternates.contains(&package_name)) {
+                    if Self::graphics_collision_fallback(directory,session.display_alternates.contains(&package_name)) {
                         session.stage.ground.add(&meshes);
                     }
                 } else {
@@ -7482,20 +7727,25 @@ impl NaughtyDogVm {
                 }
                 session.stage.ground.add_feature_db(&native.features);
                 session.stage.cover.extend(native.features.corners.iter().filter_map(crate::nav::cover));
-                if let Err(e) = session.stage.navigation.add_package(&loaded, &directory) {
+                if let Err(e) = session.stage.navigation.add_package(&loaded, directory) {
                     session.stage.log(format!("{package_name}: nav meshes: {e:#}"));
                 }
-                match crate::water::bodies(&loaded, &directory) {
+                match crate::water::bodies(&loaded, directory) {
                     Ok(w) => session.stage.water.extend(w),
                     Err(e) => session.stage.log(format!("{package_name}: water: {e:#}")),
                 }
-                match crate::nav::splines(&loaded, &directory) {
+                match crate::nav::splines(&loaded, directory) {
                     Ok(splines) => session.stage.install_splines(splines),
                     Err(e) => session.stage.log(format!("{package_name}: splines: {e:#}")),
                 }
                 for item in directory.items.iter().filter(|i| i.kind == "REGION_TREE") {
                     match crate::trigger::regions(&loaded, item.payload_offset as usize) {
                         Ok(regions) => {
+                            if let (Some(game), Some(modules)) = (&mut session.game, &session.modules) {
+                                for symbol in regions.iter().filter_map(|r| r.render_settings) {
+                                    game.load_region_lighting(modules, &mut session.stage, symbol)?;
+                                }
+                            }
                             // Their enter/exit lambdas run in the script VM
                             // with the package mapped.
                             let base = match session.game.as_mut() {
@@ -7562,16 +7812,23 @@ impl NaughtyDogVm {
                 Err(e)=>{eprintln!("original cascading water {package_name}: {e:#}");session.stage.log(format!("original cascading water {package_name}: {e:#}"));},
                 _=>(),
             }
-            match crate::water::reflection_receivers(&loaded,&directory) {
+            match crate::water::reflection_receivers(&loaded,directory) {
                 Ok(receivers)=>meshes.extend(receivers),
                 Err(e)=>session.stage.log(format!("{package_name}: water receivers: {e:#}")),
             }
             session.level_scripts.register(&package_name, &session.all_levels, scripts);
-            let sky = if package_name.starts_with("sky-") { scene::sky_texture(&meshes, package.as_ref(), &directory)? } else { None };
-            if let Some(image) = sky {
-                // The sky is drawn behind everything at infinity, as the
-                // environment image, not as a 50 m mesh around the origin.
-                let rendered = crysirror_asset::sky::ImageSky { width: image.width, height: image.height, rgba: &image.rgba, u_offset: 0., zenith_span: std::f32::consts::FRAC_PI_2, scale: 1. }.render(2048, 1024)?;
+            let sky = if package_name.starts_with("sky-") {
+                scene::sky_environment(&meshes, package.as_ref(), directory, Self::menu_lighting(session))?
+            } else { None };
+            if let Some(mut rendered) = sky {
+                if Self::uc3_front_end(session) {
+                    // Reflect longitude about the YZ plane, keeping the seam at -X.
+                    for row in rendered.rgb.chunks_exact_mut(rendered.width as usize) {
+                        let (a, b) = row.split_at_mut(row.len()/2);
+                        a.reverse();
+                        b.reverse();
+                    }
+                }
                 session.next_model += 1;
                 let path = host.upload_hdr(self.client, 0x4e44_0000 + session.next_model, rendered.width, rendered.height, &rendered.rgb)?;
                 if let Some(old) = session.sky.replace(path) {
@@ -7587,7 +7844,15 @@ impl NaughtyDogVm {
                 });
                 session.triangles += meshes.iter().flat_map(|m| &m.fragments).map(|f| f.triangles.len()).sum::<usize>();
                 session.packages.push(package_name.clone());
-                self.upload_meshes(host, session, &package_name, &path, meshes, package.as_ref(), &directory, &mut world)?;
+                if movie_load::enabled(session) {
+                    let probes = session.probes.clone();
+                    let name = package_name.clone();
+                    let job = movie_load::Job::start(move ||
+                        movie_load::encode(&name, meshes, package.as_ref(), &loaded.directory, &probes))?;
+                    session.pending.push_front(Load::Encoding(package_name.clone(), path, job));
+                } else {
+                    self.upload_meshes(host, session, &package_name, &path, meshes, package.as_ref(), directory, &mut world)?;
+                }
             }
             if session.game.is_some() {
                 session.scripted_ap_banks.note_package(&package_name);
@@ -7656,27 +7921,68 @@ impl NaughtyDogVm {
         !display_alternate || directory.items.iter().any(|i|i.kind=="COLLISION_DATA_HAVOK_BG")
     }
 
+    /// Use the ordinary generated-image handoff for Switch story drawables.
+    /// Encoded pixels, decode policy and glTF texture slots stay identical.
+    /// The renderer can then retire its prepared CPU pixels after GPU upload.
+    #[cfg(target_os = "horizon")]
+    fn switch_render_image_sources(
+        &self,
+        host: &mut dyn HostServices,
+        mut doc: crysirror_asset::interchange::glb::Document,
+        embedded: Vec<u8>,
+    ) -> Result<Vec<u8>> {
+        if doc.images.is_empty() || !doc.image_uris.is_empty()
+            || doc.images.iter().any(|(bytes, mime)|
+                bytes.is_empty() || !matches!(*mime, "image/png" | "image/jpeg"))
+        {
+            return Ok(embedded);
+        }
+        drop(embedded);
+        for (i, (bytes, mime)) in doc.images.iter_mut().enumerate() {
+            let ext = if *mime == "image/png" { "png" } else { "jpg" };
+            let asset = host.upload_model_image(self.client, bytes, ext)?;
+            let uri = asset.relative().strip_prefix("__crysirror/")
+                .filter(|s| !s.is_empty() && !s.contains('/'))
+                .context("generated image relative to its owning GLB")?;
+            doc.image_uris.insert(i, uri.to_owned());
+            *bytes = Vec::new();
+        }
+        doc.to_glb()
+    }
+
     /// Upload a package's meshes as one model and spawn it; a model over
     /// the host limit is split into two halves queued as separate steps.
     #[allow(clippy::too_many_arguments)]
-    fn upload_meshes(&self, host: &mut dyn HostServices, session: &mut Session, name: &str, path: &str, mut meshes: Vec<crate::mesh::Mesh>, package: &dyn AssetReader, directory: &Directory, world: &mut Vec<serde_json::Value>) -> Result<()> {
+    fn upload_meshes(&self, host: &mut dyn HostServices, session: &mut Session, name: &str, path: &str, meshes: Vec<crate::mesh::Mesh>, package: &dyn AssetReader, directory: &Directory, world: &mut Vec<serde_json::Value>) -> Result<()> {
         // `to_glb` refuses a model over the import limit; split on either.
         let probes = (!session.probes.is_empty()).then_some(&session.probes);
-        let encoded=scene::document_lit(name, &meshes, package, directory, MAX_TEXTURE, probes, None)?.to_glb();
-        let glb=match encoded {
-            Ok(glb) if glb.len()<=MODEL_LIMIT=>Some(glb),
-            Err(e) if meshes.len()<=1=>return Err(e).with_context(|| format!("{name}: single mesh export")),
-            _=>None,
+        let mut doc = scene::document_lit(name, &meshes, package, directory, MAX_TEXTURE, probes, None)?;
+        if Self::uc3_front_end(session) {
+            scene::reflect_static_x(&mut doc);
+        }
+        let Some(glb) = movie_load::export(name, &doc, meshes.len())? else {
+            return Self::split_static(session, name, path, meshes);
         };
-        let Some(glb) = glb else {
-            ensure!(meshes.len() > 1, "{name}: one mesh exceeds the model limit");
-            let second = meshes.split_off(meshes.len() / 2);
-            session.pending.push_front(Load::Part(name.to_owned(), path.to_owned(), second));
-            session.pending.push_front(Load::Part(name.to_owned(), path.to_owned(), meshes));
-            return Ok(());
-        };
+        // Keep the existing embedded-size split decisions intact.
+        #[cfg(target_os = "horizon")]
+        let glb = if session.plan.as_ref().is_some_and(|p| !p.menu) {
+            self.switch_render_image_sources(host, doc, glb)?
+        } else { glb };
+        self.publish_static(host, session, name, &glb, world)
+    }
+
+    fn split_static(session: &mut Session, name: &str, path: &str, mut meshes: Vec<crate::mesh::Mesh>) -> Result<()> {
+        ensure!(meshes.len() > 1, "{name}: one mesh exceeds the model limit");
+        let second = meshes.split_off(meshes.len() / 2);
+        session.pending.push_front(Load::Part(name.to_owned(), path.to_owned(), second));
+        session.pending.push_front(Load::Part(name.to_owned(), path.to_owned(), meshes));
+        Ok(())
+    }
+
+    fn publish_static(&self, host: &mut dyn HostServices, session: &mut Session, name: &str,
+        glb: &[u8], world: &mut Vec<serde_json::Value>) -> Result<()> {
         session.next_model += 1;
-        let asset = host.upload_model(self.client, 0x4e44_0000 + session.next_model, &glb)?;
+        let asset = host.upload_model(self.client, 0x4e44_0000 + session.next_model, glb)?;
         let id = 0x100 + session.next_model;
         world.push(json!({"op": "spawn", "entity": {"id": id, "name": name, "geometry": {"kind": "scene", "asset": asset.relative()}}}));
         if session.game.is_some() {
@@ -7732,6 +8038,14 @@ impl NaughtyDogVm {
         settings
     }
 
+    fn gameplay_lighting(session: &Session) -> Option<crate::render_settings::LevelLighting> {
+        let game = session.game.as_ref()?;
+        if !game.rt.dc.uc3 || Self::uc3_front_end(session) { return None; }
+        let symbol = session.stage.render_override.map(|(id, _)| id)
+            .or_else(|| Self::camera_region_settings(&session.stage))?;
+        crate::render_settings::region_lighting(&game.rt.dc, symbol)
+    }
+
     fn refresh_drawable_probes(session: &mut Session, world: &mut Vec<serde_json::Value>) {
         if session.drawable_probes.is_empty() { return; }
         let count = session.probes.len();
@@ -7745,10 +8059,19 @@ impl NaughtyDogVm {
                 moved.insert(id,p);
             }
         }
-        for (&id,(old,prev_count)) in &mut session.drawable_probes {
+        // A camera crossing can change the gain on a stationary actor.
+        let relight = world[..initial].iter().any(|op| op["op"] == "set_environment");
+        let lighting = Self::gameplay_lighting(session);
+        for (&id,(old,prev_count,actor)) in &mut session.drawable_probes {
             let p = moved.get(&id).copied().unwrap_or(*old);
-            if count == *prev_count && glam::Vec3::from_array(p).distance_squared(glam::Vec3::from_array(*old)) < 0.01 { continue; }
-            if let Some(probe) = session.probes.drawable_irradiance(p) {
+            if !(relight && *actor) && count == *prev_count && glam::Vec3::from_array(p).distance_squared(glam::Vec3::from_array(*old)) < 0.01 { continue; }
+            if let Some(mut probe) = session.probes.drawable_irradiance(p) {
+                if *actor && let Some(light) = lighting {
+                    probe = light.character_probe(probe);
+                }
+                if std::env::var_os("ND_TRACE_BOUND_MODEL_AMBIENT").is_some() {
+                    eprintln!("nd model ambient update id={id} at={p:?} sh0={:?}", probe[0]);
+                }
                 world.push(json!({"op":"set_diffuse_probe","id":id,"probe":probe}));
             }
             (*old,*prev_count)=(p,count);
@@ -7775,25 +8098,56 @@ impl NaughtyDogVm {
         {
             return None;
         }
-        // Same pose submission as menu_camera(), not the earlier boot eye.
+        // Same pose submission as menu_camera_from(), not the earlier boot eye.
         Self::spawner_camera(stage.spawners.get(&sid("menu-camera-1"))?).get("camera").cloned()
     }
 
+    fn uc3_front_end(session: &Session) -> bool {
+        session.plan.as_ref().is_some_and(|p| p.menu)
+            && session.game.as_ref().is_some_and(|game| game.rt.dc.uc3)
+    }
+
+    fn menu_lighting(session: &Session) -> Option<crate::render_settings::LevelLighting> {
+        let p = session.plan.as_ref().filter(|p| p.menu)?;
+        let level = session.all_levels.get(&p.level)?;
+        crate::render_settings::level_lighting(&session.game.as_ref()?.rt.dc, &p.level, &level.symbols)
+    }
+
     fn level_environment(session: &Session) -> Option<serde_json::Value> {
+        let env = Self::level_environment_op(session)?;
+        if std::env::var_os("ND_LOG").is_some() { eprintln!("nd level environment {}", env["environment"]); }
+        Some(env)
+    }
+
+    fn level_environment_op(session: &Session) -> Option<serde_json::Value> {
         if session.probes.is_empty() {
             return None;
         }
         let settings = Self::render_settings(session);
         let e = session.probes.mean_irradiance();
         let lum = 0.2126 * e[0] + 0.7152 * e[1] + 0.0722 * e[2];
-        let area_sun = settings.and_then(|s| glam::Vec3::from_array(s.sun_direction).try_normalize().map(|dir| (dir.to_array(), s.sun_colour, s.sun_intensity)));
+        let lighting = if settings.is_some() {
+            None
+        } else if Self::uc3_front_end(session) {
+            Self::menu_lighting(session)
+        } else {
+            Self::gameplay_lighting(session)
+        };
+        let area_sun = settings.map(|s| (s.sun_direction, s.sun_colour, s.sun_intensity))
+            .or_else(|| lighting.map(|s| (s.direction, s.colour, s.intensity)))
+            .and_then(|(dir, rgb, power)| glam::Vec3::from_array(dir).try_normalize().map(|v| (v.to_array(), rgb, power)));
+        let shadow_distance = settings.map(|s| s.sun_shadow_distance).or_else(|| lighting.map(|s| s.shadow_distance));
         let package_sun = session.light.as_ref().map(|l| (l.direction, l.color, l.intensity));
-        let sun = area_sun.or(package_sun).map_or(json!(null), |(direction, colour, intensity)| {
+        let sun = area_sun.or(package_sun).map_or(json!(null), |(mut direction, colour, intensity)| {
+            if Self::uc3_front_end(session) { direction[0] *= -1.; }
             let color = colour.map(|c| c.clamp(0., 16.));
-            json!({"direction": direction, "color": color, "intensity": intensity, "shadows": settings.is_none_or(|s| s.sun_shadow_distance > 0.), "shadow_strength": 1.0})
+            json!({"direction": direction, "color": color, "intensity": intensity, "shadows": shadow_distance.is_none_or(|d| d > 0.), "shadow_strength": 1.0})
         });
-        let ambient_scale = settings.map_or(1., |s| s.ambient_scale) * UNBAKED_AMBIENT;
+        let ambient_scale = settings.map(|s| s.ambient_scale).or_else(|| lighting.map(|s| s.ambient)).unwrap_or(1.) * UNBAKED_AMBIENT;
         let mut env = json!({"op": "set_environment", "environment": {"screen_surface_lighting":std::env::var_os("ND_DIAG_INLINE_SURFACE_LIGHT").is_none(),"show_sky": session.sky.is_some(), "intensity": if session.sky.is_some() || session.probe_environment.is_some() { 1. } else { (lum * 4.).clamp(0.02, 1.) }, "ambient": e.map(|v| (v * ambient_scale).clamp(0., 16.)), "sun": sun, "tonemap": "filmic"}});
+        if let Some(s) = lighting.filter(|s| s.shadow_distance > 0.) {
+            env["environment"]["shadow_distance"] = json!(s.shadow_distance);
+        }
         // 0xc29d8 updates the primary level light from the area; 0xc32f8
         // converts its colour for the material LightDatabase, whereas
         // 0xc38c0 returns the unconverted colour for a separate consumer.
@@ -7899,7 +8253,31 @@ impl NaughtyDogVm {
                 }
             }
             None => {
-                env["environment"]["auto_exposure"] = json!({"min_log2": -6.0, "max_log2": 2.0, "speed_up": 3.0, "speed_down": 1.0, "compensation": 0.5});
+                // The sky pass can resolve the remote bank on background
+                // pixels alone. Never bake it into the HDR lighting probe.
+                if let Some(light) = lighting && let Some((fog, edge)) = light.fog_resolve {
+                    let reduced = std::env::var_os("ND_DIAG_NATIVE_PARTICLE_COMPOSITE").is_some();
+                    if reduced || Self::uc3_front_end(session) {
+                        env["environment"]["post_fog_layers"] = json!(fog);
+                    }
+                    // The complete particle resolve needs the original packed depth
+                    // to distinguish distant opaque geometry from the sky.
+                    if reduced {
+                        env["environment"]["baked_vertex_scale"] = json!(light.baked_vertex_scale.max(0.));
+                        env["environment"]["reduced_particle_edge"] = json!(edge);
+                    }
+                }
+                if let Some(light) = lighting.filter(|_| !Self::uc3_front_end(session)) {
+                    env["environment"]["baked_vertex_scale"] = json!(light.baked_vertex_scale.max(0.));
+                }
+                if let Some(curve) = lighting.and_then(|s| s.filmic) {
+                    env["environment"]["filmic_curve"] = json!(curve);
+                }
+                env["environment"]["auto_exposure"] = if let Some(meter) = lighting.and_then(|s| s.auto_exposure()) {
+                    json!(meter)
+                } else {
+                    json!({"min_log2": -6.0, "max_log2": 2.0, "speed_up": 3.0, "speed_down": 1.0, "compensation": 0.5})
+                };
             }
         }
         if let Some(image) = session.sky.as_ref().or(session.probe_environment.as_ref()) {
@@ -7910,12 +8288,22 @@ impl NaughtyDogVm {
 
     /// Once available, use the live menu camera as one unit. The package-table
     /// camera is for boot and sits ~14 cm away with a different orientation.
-    fn menu_camera(session: &Session) -> serde_json::Value {
-        Self::menu_camera_from(session.start.as_ref(), session.stage.spawners.get(&sid("menu-camera-1")))
+    fn menu_spawner(stage: &Stage, uc3: bool) -> Option<&SpawnerRecord> {
+        // UC3's title-screen uses menu-camera-3, even with cached levels present.
+        stage.spawners.get(&sid(if uc3 { "menu-camera-3" } else { "menu-camera-1" }))
     }
 
-    fn menu_camera_from(start: Option<&scene::StartCamera>, live: Option<&SpawnerRecord>) -> serde_json::Value {
+    fn menu_camera_from(start: Option<&scene::StartCamera>, live: Option<&SpawnerRecord>, uc3: bool) -> serde_json::Value {
         if let Some(live) = live {
+            if uc3 {
+                // The menu camera uses local +X for screen right and +Z
+                // for forward. Convert only at the renderer boundary.
+                let mut cam = live.clone();
+                cam.position[0] *= -1.;
+                cam.rotation[1] *= -1.;
+                cam.rotation[2] *= -1.;
+                return Self::spawner_camera(&cam);
+            }
             return Self::spawner_camera(live);
         }
         let (eye, forward, up) = start.map_or(([0.; 3], [0., 0., 1.], [0., 1., 0.]), |c| (c.position, c.forward, c.up));
@@ -8060,8 +8448,9 @@ impl NaughtyDogVm {
         }
         let plan = session.plan.as_ref().context("task plan")?;
         if plan.menu {
-            let camera = Self::menu_camera(session);
-            session.stage.camera_eye = session.start.as_ref().map(|c| c.position);
+            let live = Self::menu_spawner(&session.stage, plan.level == MENU_LEVEL_UC3);
+            let camera = Self::menu_camera_from(session.start.as_ref(), live, Self::uc3_front_end(session));
+            session.stage.camera_eye = live.map(|c| c.position).or_else(|| session.start.as_ref().map(|c| c.position));
             world.push(camera);
             // Effects placed before the camera was known wake now.
             let line = format!("task {} level {}: menu camera", plan.name, plan.level);
@@ -8074,7 +8463,7 @@ impl NaughtyDogVm {
             session.started = true;
             return Ok(());
         }
-        let spawner = plan.continue_player.as_deref().and_then(|n| session.stage.spawners.get(&sid(n))).cloned();
+        let spawner = plan.continue_player.as_deref().and_then(|n| session.stage.spawners.get(&crate::task::spawner_id(n))).cloned();
         let (position, yaw) = match &spawner {
             Some(s) => (s.position, yaw_of(s.rotation)),
             None => (session.start.as_ref().map_or([0.; 3], |c| c.position), session.camera.yaw),
@@ -8083,29 +8472,13 @@ impl NaughtyDogVm {
         if let Some(s) = &spawner {
             session.stage.set_visible(sid(&s.name), true);
         }
-        // The task's allies (Flynn in the museum) appear at their continue
-        // spawners.
-        for (role, spawner) in &plan.continue_roles {
-            let source = sid(spawner);
-            if session.stage.spawners.contains_key(&source) {
-                session.stage.agents.party_roles.insert(*role, source);
-            }
-        }
-        for ally in &plan.continue_allies {
-            if session.stage.spawners.contains_key(&sid(ally)) {
-                let name = sid(ally);
-                session.stage.party_spawners.insert(name);
-                if let Some(agent) = session.stage.agents.get_mut(name) {
-                    agent.faction.get_or_insert(crate::npc::PLAYER_FACTION);
-                }
-                session.stage.set_visible(name, true);
-                session.stage.log(format!("ally {ally}"));
-            }
-        }
+        session.stage.bind_task_allies(&plan.continue_roles, &plan.continue_allies);
         let camera = plan.continue_camera.as_deref().and_then(|n| session.stage.spawners.get(&sid(n))).map(|c| c.position);
         session.motion_clock = Default::default();
         session.motion_mesh = spawner.as_ref().and_then(|s| s.art_group.as_deref()).map(sid);
         let anim = session.anim_table.as_ref().filter(|_| entity.is_some()).map(|t| crate::player::Controller::new(t, yaw));
+        session.stage.log(format!("player entity {entity:?} spawner {:?} art {:?} controller {}",
+            spawner.as_ref().map(|s| s.name.as_str()), spawner.as_ref().and_then(|s| s.art_group.as_deref()), anim.is_some()));
         // The camera starts behind the player (eye offset `(-sin, cos)` of
         // the view yaw opposite the facing `(sin, cos)` of the yaw).
         let mut player = Player::continued(entity, position, yaw, anim);
@@ -8212,7 +8585,12 @@ impl NaughtyDogVm {
                 .with_context(|| format!("open movie {name}.m2v"))?;
             let bytes = reader.len()?;
             ensure!(bytes <= MAX_WORLD_VIDEO, "movie {name}.m2v exceeds {} MiB host read budget", MAX_WORLD_VIDEO >> 20);
-            let companion = session.soundtrack.start_movie(host, self.client, name)?;
+            // UC3 stores the film mixes (and the logo stream) in the
+            // speech archive rather than as loose files.
+            let archived = session.speech.as_ref().filter(|_| self.config.title().id == "uc3")
+                .map(|a| -> Result<Vec<u8>> { Ok(read_all(a.open(&format!("{name}.xvag"))?.as_ref(), 256 << 20)?) })
+                .transpose()?;
+            let companion = session.soundtrack.start_movie(host, self.client, name, archived)?;
             let picture_ms = session.soundtrack.picture_time(host, self.client)?;
             Ok((companion, picture_ms))
         })();
@@ -8240,6 +8618,18 @@ impl NaughtyDogVm {
             }
             sub.movie_flags(&game.rt.dc)?
         } else { 0 };
+        if early && movie_load::enabled(session) {
+            let paths: std::collections::BTreeSet<_> = session.plan.iter()
+                .flat_map(|p| &p.levels).filter_map(|l| session.all_levels.get(l))
+                .flat_map(|l| &l.actors).map(|a| format!("{a}.pak"))
+                .filter(|p| session.actors.exists(p) && !session.anim_packages.contains_key(p))
+                .collect();
+            if !paths.is_empty() {
+                let actors = session.actors.clone();
+                let job = movie_load::Job::start(move || Ok(movie_load::clip_index(&actors, paths)))?;
+                session.pending.push_back(Load::ClipIndex(job));
+            }
+        }
         session.movie_captions.start(name, flags);
         session.stage.log(format!("movie {name}.m2v admission {video_name}"));
         let video = json!({"op": "set_video", "name": video_name, "video": {"asset": path, "playing": picture_ms >= 0, "time_ms": picture_ms.max(0)}});
@@ -8280,6 +8670,16 @@ impl NaughtyDogVm {
         let mut layers = Vec::new();
         let mut world = Vec::new();
         match &sub.manager {
+            // UC3's `game-start` subnode names `fma-placeholder`, a movie of
+            // authored length 0 that the disc does not ship. That one
+            // completes at once (logged); any other absent movie still fails.
+            Manager::PlayMovie(name) if sub.uc3_movie_length(&game.rt.dc)? == Some(0.)
+                && host.storage(self.client)?.open_asset(&VfsPath::new(Mount::Asset, &format!("{MAIN}/movie1/{name}.m2v"))?).is_err() => {
+                session.stage.log(format!("movie {name}.m2v: not on disc and authored length 0; task completed"));
+                game.rt.finish_task(&mut session.stage, at, true)?;
+                game.rt.inner.task_change = game.rt.inner.task_change.or(game.rt.inner.tasks.next(at));
+                return Ok(());
+            }
             Manager::PlayMovie(name) => {
                 let owner = movie_task::Task::get(&game.rt.inner.tasks, at, Some(name))
                     .context("movie task changed during entry")?;
@@ -8322,6 +8722,12 @@ impl NaughtyDogVm {
         session.game.is_some() && !menu && (matches!(session.ui, Some(Ui::Message(_))) || !session.pending.is_empty() || session.player.is_none())
     }
 
+    fn draws_menu_edge(page: &crate::menu::Page, uc3_front_end: bool) -> bool {
+        // UC2 sub_431E18 uses flag 2 to suppress slot 1. UC3 has a different
+        // flag layout. Its Start prompt leaves the desert visible to the edges.
+        page.flags & 2 == 0 && !(uc3_front_end && page.name == "PAGE_ROOT_MAIN")
+    }
+
     /// Message dialog or main-menu layers (text from the disc catalog).
     fn ui_layers(session: &Session) -> Vec<serde_json::Value> {
         let text = |id: u32, rect: [i32; 4], line: &str, color: [u8; 4], size: u16| {
@@ -8330,11 +8736,10 @@ impl NaughtyDogVm {
         // A fixed set of layers always exists; unused ones are transparent.
         let mut out: Vec<serde_json::Value> = (0..UI_LAYERS).map(|i| json!({"op": "put", "layer": {"id": UI_LAYER + i, "rect": [0, 0, 1, 1], "paint": {"kind": "solid", "color": [0, 0, 0, 0]}}})).collect();
         let catalog = session.catalog.as_deref().and_then(|b| crate::Strings::parse(b).ok());
-        // sub_431E18 draws slot 1 underneath the page widgets when flag 2 is clear.
         let paused = session.movie_pause.as_ref().map(|p| Ui::Menu {stack: vec![p.page], selected:p.selected});
         let ui = paused.as_ref().or(session.ui.as_ref());
         let edge = match ui {
-            Some(Ui::Menu { stack, .. }) if stack.last().and_then(|i| session.menu_pages.get(*i)).is_some_and(|page| page.flags & 2 == 0) => session.menu_edge.as_ref(),
+            Some(Ui::Menu { stack, .. }) if stack.last().and_then(|i| session.menu_pages.get(*i)).is_some_and(|page| Self::draws_menu_edge(page, Self::uc3_front_end(session))) => session.menu_edge.as_ref(),
             _ => None,
         };
         out.push(match edge {
@@ -8348,9 +8753,17 @@ impl NaughtyDogVm {
                 let Some(page) = stack.last().and_then(|i| session.menu_pages.get(*i)) else { return out };
                 use crate::menu_font::LabelStyle;
                 let root = page.name == "PAGE_ROOT_MAIN";
-                if page.name != movie_pause::PAGE && let Some((asset, w, h)) = &session.logo {
+                if page.name == movie_pause::PAGE {
+                    // Keep the movie visible, with enough contrast over bright
+                    // captions. Layer 0 is otherwise reserved for the logo.
+                    out[0] = json!({"op":"put","layer":{"id":UI_LAYER,"rect":[0,0,SCREEN[0],SCREEN[1]],
+                        "paint":{"kind":"solid","color":[0,0,0,165]}}});
+                } else if let Some((asset, w, h)) = &session.logo {
                     let (w, h) = (*w as i32, *h as i32);
-                    let rect = if root {
+                    let rect = if root && Self::uc3_front_end(session) {
+                        // UC3 reserves the right edge for the foreground prop.
+                        [SCREEN[0] as i32 / 64, -(SCREEN[1] as i32) / 10, w, h]
+                    } else if root {
                         [(SCREEN[0] as i32 - w) / 2, 80, w, h]
                     } else {
                         [96, 64, w / 2, h / 2]
@@ -8386,7 +8799,19 @@ impl NaughtyDogVm {
                     let label = common_ui_text(catalog.as_ref(), Some(sid(t))).unwrap_or_else(|| session.text(t));
                     out[1] = make_label(UI_LAYER + 1, [0, 598, SCREEN[0] as i32, 48], &label, [168, 168, 160, 232], LabelStyle::Legal, true);
                 }
-                let visible = menu_rows(page, session.menu_checkpoint);
+                if front_end::chooser(page) && let Some(panels) = &session.front_end {
+                    panels.draw(&mut out, *selected, |id, rect, mode, color| {
+                        let label = match mode {
+                            0 => session.text("MENU_CAMPAIGN_TITLE"),
+                            1 => session.text("MENU_MULTIPLAYER"),
+                            _ => "Co-op".to_owned(),
+                        };
+                        let label = if mode == 0 { label } else { format!("{label}  (unavailable)") };
+                        make_label(id, rect, &label, color, LabelStyle::Menu(26), true)
+                    });
+                    return out;
+                }
+                let visible = menu_rows_for(page, session.menu_checkpoint, session.front_end.is_some());
                 for (i, row) in visible.take(UI_LAYERS as usize - 2).enumerate() {
                     let on = i == *selected;
                     let enabled = !matches!(row.action, MenuAction::None);
@@ -8434,8 +8859,19 @@ impl NaughtyDogVm {
     /// regions name (`part-module`), then spawn one shared VFX entity per
     /// emitter of each spawner's `particle-group` (see `crate::particle`).
     fn load_particles(&self, host: &mut dyn HostServices, session: &mut Session, spawners: &[SpawnerRecord], world: &mut Vec<serde_json::Value>) -> Result<()> {
-        let globals = GLOBAL_PART_MODULES.iter().map(|n| sid(n)).filter(|_| session.game.is_some());
-        let wanted: Vec<u32> = session.stage.regions.iter().filter_map(|(r, _)| r.part_module).chain(globals).filter(|m| !session.part_modules.contains(m)).collect();
+        let front_end = Self::uc3_front_end(session);
+        let globals = GLOBAL_PART_MODULES.iter().map(|n| sid(n))
+            .filter(|_| session.game.is_some() && !front_end);
+        let exports = spawners.iter().filter(|s| s.process_type == sid("ParticleSpawner"))
+            .filter_map(|s| {
+                let (_, crate::ss::Property::Str(group)) = s.properties.iter()
+                    .find(|(id, _)| *id == sid("particle-group"))? else { return None };
+                session.game.as_ref()?.particle_owner(group)
+            });
+        let mut wanted: Vec<u32> = session.stage.regions.iter().filter_map(|(r, _)| r.part_module)
+            .chain(globals).chain(exports).filter(|m| !session.part_modules.contains(m)).collect();
+        let mut seen = HashSet::new();
+        wanted.retain(|id| seen.insert(*id));
         if let Some(modules) = &session.modules {
             for module in wanted {
                 session.part_modules.insert(module);
@@ -8452,7 +8888,10 @@ impl NaughtyDogVm {
                 }
             }
         }
-        if session.particle_materials.is_none() {
+        // Keep the shared material cache incremental. A front-end package
+        // only needs the subset referenced by its installed particle groups.
+        let requested: HashSet<_> = session.particles.effects.values().map(|e| e.material).collect();
+        if !session.particle_materials_complete && (!front_end || session.particle_materials.as_ref().is_none_or(|m| requested.iter().any(|k| !m.contains_key(k)))) {
             let materials = package_path(&session.mount, "particle").map(|path| -> Result<_> {
                 let reader = crysirror_core::service::MemoryAssetReader(read_all(session.mount.open(&path)?.as_ref(), PACKAGE_LIMIT)?.into());
                 let directory = Directory::read(&reader)?;
@@ -8486,6 +8925,8 @@ impl NaughtyDogVm {
                     let mut mask_uploads=HashMap::<u32,String>::new();
                     let mut volume_uploads=HashMap::<u32,String>::new();
                     for (key, mut m) in materials {
+                        if front_end && !requested.contains(&key) { continue; }
+                        if session.particle_materials.as_ref().is_some_and(|old| old.contains_key(&key)) { continue; }
                         if let Some(source)=&m.billow_source {
                             // Retain the untouched native images as well as the ordinary sprite
                             // fallback. Only the placement knows whether this is a field draw.
@@ -8581,7 +9022,15 @@ impl NaughtyDogVm {
                             resolved.insert(key, m);
                             continue;
                         }
-                        let id = colour.map_or(0, |d| d.id).rotate_left(7) ^ opacity.map_or(0, |d| d.id);
+                        // The UC3 swirl programs multiply two red coverages
+                        // before premultiplying RGB. Do not alias that product
+                        // with the first sampler in the texture cache.
+                        let secondary = if front_end && crate::particle::swirl_pass(&m.name) {
+                            found.iter().copied().find(|d| file(d).contains("-trans")
+                                && opacity.is_some_and(|first| first.id != d.id))
+                        } else { None };
+                        let id = colour.map_or(0, |d| d.id).rotate_left(7) ^ opacity.map_or(0, |d| d.id)
+                            ^ secondary.map_or(0, |d| d.id).rotate_left(17);
                         if !session.particle_textures.contains_key(&id) {
                             let image = (|| -> Result<crysirror_image::ImageSurface> {
                                 let mask = opacity.map(|d| d.decode(&reader, directory.texture_base)).transpose()?;
@@ -8593,8 +9042,20 @@ impl NaughtyDogVm {
                                     }
                                 };
                                 if let Some(mask) = mask {
-                                    let plane = crysirror_image::associated::CoveragePlane { width: mask.width, height: mask.height, bytes: mask.rgba.chunks_exact(4).map(|p| p[1]).collect() };
-                                    let plane = plane.resize_nearest([image.width, image.height])?;
+                                    let plane = crysirror_image::associated::CoveragePlane { width: mask.width, height: mask.height, bytes: mask.rgba.chunks_exact(4).map(|p| p[usize::from(secondary.is_none())]).collect() };
+                                    let mut plane = plane.resize_nearest([image.width, image.height])?;
+                                    if let Some(desc) = secondary {
+                                        let cloud = desc.decode(&reader, directory.texture_base)?;
+                                        let detail = crysirror_image::associated::CoveragePlane {
+                                            width: cloud.width, height: cloud.height,
+                                            bytes: cloud.rgba.chunks_exact(4).map(|p| p[0]).collect(),
+                                        }.resize_nearest([image.width, image.height])?;
+                                        // Static UV approximation. Native FP also warps
+                                        // the second lookup with a scrolling normal map.
+                                        for (coverage, other) in plane.bytes.iter_mut().zip(detail.bytes) {
+                                            *coverage = ((u16::from(*coverage) * u16::from(other) + 127) / 255) as u8;
+                                        }
+                                    }
                                     let identity: [u8; 256] = std::array::from_fn(|v| v as u8);
                                     crysirror_image::associated::map_coverage_alpha(&mut image.rgba, &plane.bytes, &identity)?;
                                 }
@@ -8617,13 +9078,14 @@ impl NaughtyDogVm {
                         m.samplers = if session.particle_textures.get(&id).is_some_and(Option::is_some) { vec![id] } else { Vec::new() };
                         resolved.insert(key, m);
                     }
-                    session.particle_materials = Some(resolved);
+                    session.particle_materials.get_or_insert_with(HashMap::new).extend(resolved);
+                    session.particle_materials_complete = !front_end;
                 }
                 Some(Err(e)) => {
                     session.stage.log(format!("particle.pak: {e:#}"));
-                    session.particle_materials = Some(HashMap::new());
+                    session.particle_materials.get_or_insert_with(HashMap::new);
                 }
-                None => session.particle_materials = Some(HashMap::new()),
+                None => { session.particle_materials.get_or_insert_with(HashMap::new); }
             }
         }
         let mut presented = 0;
@@ -8711,8 +9173,9 @@ impl NaughtyDogVm {
                 }
                 continue;
             }
+            let front_end = Self::uc3_front_end(session);
             let blend = material.map_or(crysirror_vfx::BlendMode::Additive, |m| {
-                if m.premultiplied_coverage && m.blend==(1,0x303) {
+                if (m.premultiplied_coverage || front_end) && m.blend == (1, 0x303) {
                     // This emitter writes live opacity; the native destination
                     // is attenuated by 1-opacity, not just brightened.
                     crysirror_vfx::BlendMode::Premultiplied
@@ -8727,7 +9190,15 @@ impl NaughtyDogVm {
                 }
             });
             let soft = material.and_then(|m| m.depth_blend).unwrap_or(0.);
-            let (mut spec, frame) = crate::particle::emitter(effect, &effect.name, placement, texture, blend, soft, owner ^ k as u32);
+            let mut source = *placement;
+            if front_end {
+                // v14 outputs unbounded linear RGB (5..25 in the menu).
+                // Approximate the native tint upload in the meter's buffer
+                // units. Coverage, dimensions and lifetime stay independent.
+                let gain = (-crate::render_settings::METER_OFFSET_EV).exp2();
+                source.color = source.color.map(|c| c * gain);
+            }
+            let (mut spec, mut frame) = crate::particle::emitter(effect, &effect.name, &source, texture, blend, soft, owner ^ k as u32);
             // Retail 767DD0/ParticleSort: within the shared world-particle
             // bins, use the placement (NOT child centre) and its priority.
             // Heat, foreground/background and independent renderers retain
@@ -8761,8 +9232,21 @@ impl NaughtyDogVm {
                     })));
                 }
             }
+            if front_end {
+                crate::particle::apply_volume_wind(effect, &mut spec);
+                if let Some(m) = material {
+                    crate::particle::orient_wind(&m.name, &mut spec, &mut frame);
+                }
+                if let Some(root) = &mut spec.root_priority { root.position[0] *= -1.; }
+            }
             let system = crysirror_vfx::SystemSpec { emitters: vec![spec], ..Default::default() };
-            let (scale, rotation, translation) = frame.to_scale_rotation_translation();
+            let (scale, mut rotation, mut translation) = frame.to_scale_rotation_translation();
+            let at = translation;
+            if front_end {
+                translation.x *= -1.;
+                rotation.y *= -1.;
+                rotation.z *= -1.;
+            }
             let (x, y, z) = rotation.to_euler(glam::EulerRot::XYZ);
             session.next_model += 1;
             let id = 0x100 + session.next_model;
@@ -8772,7 +9256,7 @@ impl NaughtyDogVm {
                     child_lifespan:effect.stationary_child_lifespan(seed),since:0.,last:None}});
             let mut entity=entity;
             if light.is_some(){entity.as_object_mut().unwrap().remove("vfx");}
-            session.effects.push(Effect { light, id, spawner: owner, spatial, at: translation, entity, live: false });
+            session.effects.push(Effect { light, id, spawner: owner, spatial, at, entity, live: false });
             placed += 1;
         }
         placed
@@ -8910,7 +9394,8 @@ impl NaughtyDogVm {
         // bits 62, 61, 60, 58 and 54 for ordinary births. Non-null parents
         // also require a native process permission check (0x7ecf0); don't
         // presume that permission for attached particles.
-        s.process_type==sid("PartSpawner") && s.flags&0x7440_0000==0 && s.parent.is_none()
+        (s.process_type == sid("PartSpawner") || s.process_type == sid("ParticleSpawner"))
+            && s.flags & 0x7440_0000 == 0 && s.parent.is_none()
     }
 
     fn particle_region_owners(r:&crate::trigger::Region)->Vec<u32>{
@@ -8921,8 +9406,11 @@ impl NaughtyDogVm {
     fn update_effects(session: &mut Session, world: &mut Vec<serde_json::Value>) {
         let Some(eye) = session.stage.camera_eye.map(glam::Vec3::from_array).or_else(|| session.start.as_ref().map(|c| glam::Vec3::from_array(c.position))) else { return };
         let spatial=session.stage.active_particle_spawners(eye);
+        // Fixed menu compositions include distant ridge and projected dust
+        // past the roaming gameplay radius. Keep the shared live-system cap.
+        let fixed_view = Self::uc3_front_end(session);
         let mut order: Vec<(f32, usize)> = session.effects.iter().enumerate().filter(|(_, e)| session.stage.visible.contains(&e.spawner)
-            && (!e.spatial || session.game.is_none() || session.stage.script_part_spawners.contains(&e.spawner) || spatial.contains(&e.spawner))).map(|(i, e)| (e.at.distance(eye), i)).filter(|(d, _)| *d <= EFFECT_RANGE).collect();
+            && (!e.spatial || session.game.is_none() || session.stage.script_part_spawners.contains(&e.spawner) || spatial.contains(&e.spawner))).map(|(i, e)| (e.at.distance(eye), i)).filter(|(d, _)| fixed_view || *d <= EFFECT_RANGE).collect();
         order.sort_by(|a, b| a.0.total_cmp(&b.0));
         // Diagnostic render isolation only. Keep ordinary culling/selection and
         // the script-visible owners intact; don't backfill masked effects
@@ -8983,6 +9471,12 @@ impl NaughtyDogVm {
                 continue;
             }
             let loaded = read(&package)?;
+            if std::env::var_os("ND_LOG").is_some() {
+                let items: Vec<_> = crate::anim::items(&loaded).collect();
+                let hit = items.iter().filter(|(n, _)| wanted.contains(&sid(n))).count();
+                let bind = items.iter().filter(|(n, at)| wanted.contains(&sid(n)) && crate::anim::controller_clip_binds(&loaded, *at, &skeleton).unwrap_or(false)).count();
+                eprintln!("nd npc rig {base}: {package} {} clips, {hit} wanted, {bind} bind (wanted {})", items.len(), wanted.len());
+            }
             for (n, at) in crate::anim::items(&loaded).filter(|(n, _)| *n == "idle" || wanted.contains(&sid(n))) {
                 if clips.iter().any(|c: &crate::anim::Clip| c.name == n) {
                     continue;
@@ -9031,6 +9525,7 @@ impl NaughtyDogVm {
             if let Some(link) = &combo.front_link {
                 session.stage.advance_guard_follow(link, state);
             }
+            session.stage.advance_close_sync(state);
             session.stage.advance_guard_sync(combo, state);
         }
         // The simulation clock drives the manager, not the availability of a
@@ -9094,6 +9589,9 @@ impl NaughtyDogVm {
         let mut damage = 0.;
         for name in names {
             let Some(mut agent) = session.stage.agents.get(name).cloned() else { continue };
+            // AI mode does not cancel scripted movement, explicit shots,
+            // received damage or script-owned combat contacts.
+            if agent.ai_off { continue; }
             // A full-body, locator-bound scripted performance owns this NPC.
             // Do not overlay autonomous aim, cover and weapon fire. Explicit
             // script shots below still run; ordinary combat resumes afterwards.
@@ -10957,7 +11455,7 @@ impl NaughtyDogVm {
             return found.clone().context("clip not found earlier");
         }
         let mut packages: Vec<String> = match rig {
-            RigRef::Player => PLAYER_CLIP_PACKAGES.iter().map(|p| p.to_string()).collect(),
+            RigRef::Player => player_clip_packages(&session.actors),
             RigRef::Npc(k) => session.npc_packages.get(k).cloned().unwrap_or_default(),
             RigRef::Own(art) => vec![format!("{art}.pak")],
         };
@@ -10974,7 +11472,10 @@ impl NaughtyDogVm {
         }
         let mut result = None;
         for package in &packages {
-            if !session.actors.exists(package) {
+            // A negative lookup is safe only for a completely read directory.
+            // Keep the authored order for all candidates, including collisions.
+            if session.clip_index.get(package).is_some_and(|ids| !ids.contains(&clip))
+                || !session.actors.exists(package) {
                 continue;
             }
             if !session.anim_packages.contains_key(package) {
@@ -11070,6 +11571,7 @@ impl NaughtyDogVm {
         };
         let Some(skeleton) = crate::skeleton::of_package(&read("proto.pak")?)? else { return Ok(None) };
         let mut clips = Vec::new();
+        let mut skipped = Vec::new();
         // Only consult the additional player banks for explicitly
         // requested primary clocks. They must not shadow common rig
         // actions (and, e.g., anim-shield has a different hierarchy).
@@ -11078,7 +11580,8 @@ impl NaughtyDogVm {
             ("anim-proto-multiplayer.pak", &[sid("heavy-gun-idle")]),
             ("anim-proto-carry-guy.pak", &[sid("hero-carry-guy-idle")]),
         ];
-        for (package, clocks) in PLAYER_CLIP_PACKAGES.iter().map(|&p| (p, None))
+        let packages = player_clip_packages(actors);
+        for (package, clocks) in packages.iter().map(|p| (p.as_str(), None))
             .chain(clock_banks.into_iter().map(|(p, ids)| (p, Some(ids))))
         {
             if clocks.is_some_and(|ids| !ids.iter().any(|id| wanted.contains(id))) || !actors.exists(package) {
@@ -11091,18 +11594,27 @@ impl NaughtyDogVm {
                     continue;
                 }
                 if !crate::anim::controller_clip_binds(&loaded, at, &skeleton)? {continue;}
-                let clip = crate::anim::decode(&loaded, at, n, skeleton.animated)?;
+                // UC3 streams some clips (header only; data in
+                // animstream4.psarc), not decoded yet: skip them.
+                let clip = match crate::anim::decode(&loaded, at, n, skeleton.animated) {
+                    Ok(c) => c,
+                    Err(e) if crate::anim::streamed(&loaded, at) => { skipped.push(format!("{n}: {e:#}")); continue }
+                    Err(e) => return Err(e.context(format!("{package} clip {n}"))),
+                };
                 if mirrored.contains(&sid(n)) {
                     clips.push(crate::anim::mirror(&clip, &skeleton));
                 }
                 clips.push(clip);
             }
         }
+        if !skipped.is_empty() && std::env::var_os("ND_LOG").is_some() {
+            eprintln!("nd player rig: {} streamed clips not decoded: {}", skipped.len(), skipped.join(", "));
+        }
         Ok(Some((skeleton, clips)))
     }
 
     /// sub_428558 loads two menu boards, the logo and the full-viewport edge shadow.
-    fn load_menu_art(host: &mut dyn HostServices, client: ClientId, session: &mut Session) -> Result<()> {
+    fn load_menu_art(host: &mut dyn HostServices, client: ClientId, session: &mut Session, language: u32) -> Result<()> {
         let Some(path) = package_path(&session.mount, "menu") else { return Ok(()) };
         let package = crysirror_core::service::MemoryAssetReader(read_all(session.mount.open(&path)?.as_ref(), PACKAGE_LIMIT)?.into());
         let directory = Directory::read(&package)?;
@@ -11115,7 +11627,26 @@ impl NaughtyDogVm {
         };
         session.logo = upload("logo2", 0x4e44_4c00)?;
         session.menu_edge = upload("edge-shadow", 0x4e44_4c01)?.map(|(path, _, _)| path);
+        if session.logo.is_none() {
+            session.logo = Self::uc3_logo(host, client, language)?;
+        }
         Ok(())
+    }
+
+    /// UC3 has no `logo2` board: the EBOOT names loose
+    /// `vtex1/logo/Uncharted3-[xx-]logo-small-color.dds` pages (stored
+    /// bottom-up). Languages whose id is not mapped here use the English
+    /// page.
+    fn uc3_logo(host: &mut dyn HostServices, client: ClientId, language: u32) -> Result<Option<(VfsPath, u32, u32)>> {
+        let variant = match language { 3 => "gr-", 11 => "jp-", 12 => "kr-", 17 => "ru-", _ => "" };
+        let storage = host.storage(client)?;
+        let Ok(reader) = storage.open_asset(&VfsPath::new(Mount::Asset, &format!("{MAIN}/vtex1/logo/Uncharted3-{variant}logo-small-color.dds"))?) else {
+            return Ok(None);
+        };
+        let mut image = crysirror_image::decode_standard(&read_all(reader.as_ref(), 16 << 20)?)?;
+        image.flip_rows()?;
+        let path = host.upload_rgba(client, 0x4e44_4c02, image.width, image.height, &image.rgba)?;
+        Ok(Some((path, image.width, image.height)))
     }
 
     fn menu_board(package: &dyn crysirror_core::service::AssetReader, texture_base: u64, descriptors: &[crate::texture::VramDesc], stem: &str) -> Result<Option<crysirror_image::ImageSurface>> {
@@ -11494,6 +12025,12 @@ impl NaughtyDogVm {
             if hide != session.player_hidden {
                 session.player_hidden = hide;
                 World::set_visible(&mut session.stage, sid("player"), !hide);
+            }
+            static TRACE_PLAYER: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+            if *TRACE_PLAYER.get_or_init(|| std::env::var_os("ND_LOG").is_some()) && (session.stage.now * 0.5).fract() < f64::from(seconds) * 0.5 {
+                let state = p.anim.as_ref().zip(session.anim_table.as_ref()).map(|(a, t)| a.name(t));
+                let clock = p.anim.as_ref().map(|a| (a.anim.machine.time, a.anim.clock_duration()));
+                eprintln!("nd {:.3} player pos {:?} state {state:?} clock {clock:?} controls {}", session.stage.now, p.position, p.controls);
             }
             // The PS3 pad (`crate::pad`): the right stick turns the
             // camera, the left stick moves relative to it.
@@ -11971,12 +12508,15 @@ impl NaughtyDogVm {
             let owned = pad.hit(pb::SQUARE) && p.controls && !session.stage.player_grappled
                 && session.combo.as_ref().and_then(|c| c.front_link.as_ref()).zip(session.combo_state.as_ref())
                     .is_some_and(|(link, state)| session.stage.guard_follow_button(link, state));
-            let melee_target = (!owned && pad.hit(pb::SQUARE) && p.controls && !session.stage.player_grappled && session.stage.rear_playing.is_none() && !session.stage.rear_pending).then(|| {
+            let uc3 = session.game.as_ref().is_some_and(|g| g.rt.dc.uc3);
+            let attack_press = pad.hit(pb::SQUARE) && !(uc3 && melee_actions::blocks_press(&session.stage));
+            let melee_target = (!owned && attack_press && p.controls && !session.stage.player_grappled && session.stage.rear_playing.is_none() && !session.stage.rear_pending).then(|| {
                 let here = glam::Vec3::from_array(p.position);
                 let ahead = glam::Quat::from_rotation_y(p.yaw) * glam::Vec3::Z;
                 session.stage.agents.agents.iter().filter(|(_, a)| {
                     let d = glam::Vec3::from_array(a.position) - here;
-                    !a.ignored && !a.grappled && d.length() < 1.6 && d.dot(ahead) > 0.
+                    a.melee_targetable() && (!uc3 || a.can_oppose_player())
+                        && d.length() < 1.6 && d.dot(ahead) > 0.
                 }).min_by(|a, b| glam::Vec3::from_array(a.1.position).distance(here).total_cmp(&glam::Vec3::from_array(b.1.position).distance(here))).map(|(n, _)| *n)
             }).flatten();
             if pad.hit(pb::SQUARE)
@@ -12012,6 +12552,7 @@ impl NaughtyDogVm {
                     (d.with_y(0.).length_squared() <= 16.).then(|| (id, json!({
                         "id":format!("{id:08x}"),"p":npc.position,"yaw":npc.yaw,"npc":session.stage.npc(id),
                         "faction":npc.faction,"defunct":npc.defunct,"ignored":npc.ignored,"grappled":npc.grappled,
+                        "ai_off":npc.ai_off,"melee_targetable":npc.melee_targetable(),"scripted_melee_allowed":npc.scripted_melee_allowed(),
                         "knowledge":npc.knowledge,"bindings":session.stage.rear_actor_bindings.get(&id),
                         "contact":npc.contacts.get(&sid("player")),"demeanor":npc.demeanor,
                         "front":session.stage.front_actor_bindings.get(&id),
@@ -12022,10 +12563,45 @@ impl NaughtyDogVm {
                 eprintln!("ND_COVER_ROSTER {}",json!({"t":session.stage.now,"actors":roster,"history":session.stage.rear_history}));
                 eprintln!("ND_COVER_PAIR {}",json!({"t":session.stage.now,"hero":p.position,"yaw":p.yaw,"locator":session.stage.player_locator,"clip":clip,"state":state,"edge":session.stage.player_low_edge,"peer":peer}));
             }
-            let melee = pad.hit(pb::SQUARE) && p.controls && session.stage.rear_playing.is_none() && !session.stage.rear_pending;
+            let accepted = if let (Some(target), Some(game)) = (melee_target, session.game.as_mut()) {
+                melee_actions::press(&mut game.rt, &mut session.stage, &session.clip_index, target, p.position, p.yaw)?
+            } else { false };
+            let melee = attack_press && p.controls && session.stage.rear_playing.is_none()
+                && !session.stage.rear_pending && !accepted && session.stage.playing_action.is_none();
             // The press and target policy is still the host approximation.
             // For supported SP intros both roles share the receiver's frame.
             session.melee_target = match (melee_target, session.combo.as_ref()) {
+                _ if accepted || session.stage.playing_action.is_some() => None,
+                (Some(target), Some(combo)) if !combo.close.is_empty()
+                    && session.game.as_ref().is_some_and(|g| g.rt.dc.uc3)
+                    && combo.close.iter().any(|(a, b)| session.clip_index.values().any(|bank|
+                        [a.hero, a.npc, b.hero, b.npc].iter().all(|id| bank.contains(id))))
+                    && !combo.stages[0].iter().any(|a| session.clip_index.values().any(|bank|
+                        bank.contains(&a.hero) && bank.contains(&a.npc))) => {
+                    // UC3 ships incomplete legacy open-ground banks. A valid
+                    // entry requires both participants and the linked follow-up.
+                    let player = sid("player");
+                    let busy = session.stage.character_in_melee(player) || session.stage.close_sync.is_some();
+                    if !busy && let Some(actor) = session.stage.agents.get(target) {
+                        let delta = glam::Vec3::from_array(actor.position) - glam::Vec3::from_array(p.position);
+                        let present = |s: crate::combo::Strike| session.clip_index.values()
+                            .any(|bank| bank.contains(&s.hero) && bank.contains(&s.npc));
+                        let close = combo.close.iter().copied().find(|&(open, sync)| present(open) && present(sync));
+                        if let Some((open, sync)) = close {
+                            p.yaw = delta.x.atan2(delta.z);
+                            let opts = crate::ss::Animate { blend_in: Some(0.1), blend_out: Some(0.2),
+                                locator: Some((p.position, glam::Quat::from_rotation_y(p.yaw).to_array())), ..Default::default() };
+                            if session.stage.entities.contains_key(&target)
+                                && session.stage.animate(player, open.hero, &opts)
+                                && session.stage.animate(target, open.npc, &opts) {
+                                session.stage.own_player_pair(target, false);
+                                session.stage.close_sync = session.stage.script_pair.map(|pair| (pair, sync));
+                                session.combo_state = Some(crate::combo::ComboState { target, stage: 0, at: session.stage.now });
+                            }
+                        }
+                    }
+                    None
+                }
                 (Some(target), Some(combo)) => {
                     let now = session.stage.now;
                     combo.next_stage(session.combo_state.as_ref(), target, now).map(|stage| {
@@ -12033,7 +12609,7 @@ impl NaughtyDogVm {
                         let row = (now * 13.) as usize % strikes.len();
                         let strike = strikes[row];
                         let prior_yaw = p.yaw;
-                        let finish = combo.is_finish(stage);
+                        let finish = combo.is_finish(stage) && !session.stage.agents.get(target).is_some_and(|n| n.finisher_disabled);
                         session.combo_state = Some(crate::combo::ComboState { target, stage, at: now });
                         if let Some(a) = session.stage.agents.get(target) {
                             let d = glam::Vec3::from_array(a.position) - glam::Vec3::from_array(p.position);
@@ -13591,6 +14167,8 @@ impl NaughtyDogVm {
                 && !session.stage.animations.get(&sid("player")).is_some_and(|clip|
                     !clip.failed && !clip.additive_reaction() && clip.options.track == 0
                     && clip.duration.is_none_or(|d| clip.sample_time(clip.elapsed(session.stage.now), d).is_some()));
+            let torso = session.game.as_ref().is_some_and(|g| g.rt.dc.uc3);
+            session.stage.rail_focus = None;
             let pivot = if ordinary {
                 // 5291C4 → 6C4620. Same measured origin, delta and
                 // radius; the host uses its character collision layers.
@@ -13599,13 +14177,18 @@ impl NaughtyDogVm {
                     root + glam::Vec3::Y * 0.7, -glam::Vec3::Y * 1.5, 0.2,
                 )?;
                 let focus = session.stage.player_focus.step(root, hit.map(|h| h.t), seconds);
+                session.stage.rail_focus = torso.then_some(focus);
                 let lens = session.stage.camera_pivot.and_then(|cam| cam.sample(focus, &session.camera_settings));
                 if let Some(l) = lens && std::env::var_os("ND_TRACE_CAMERA_PIVOT").is_some() {
                     eprintln!("nd-pivot t={:.3} root={root:?} focus={focus:?} eye={:?} f={:?} h={}", session.stage.now, l.pos, l.rot * glam::Vec3::Z, l.hfov);
                 }
                 lens
             } else {
-                session.stage.player_focus = Default::default();
+                if torso && session.stage.camera_rail.is_some() {
+                    session.stage.rail_focus = Some(session.stage.player_focus.step(p.position.into(), None, seconds));
+                } else {
+                    session.stage.player_focus = Default::default();
+                }
                 None
             };
             if let Some(l) = pivot.or_else(|| session.stage.camera_semi.and_then(|s|s.sample(p.position.into(),&session.camera_settings))) {
@@ -13623,6 +14206,11 @@ impl NaughtyDogVm {
             if let Some((shot,request)) = session.stage.scripted_camera_sample() {
                 camera=shot;
                 view_request=request;
+            }
+            if std::env::var_os("ND_LOG").is_some() && (session.stage.now * 0.5).fract() < f64::from(seconds) * 0.5 {
+                eprintln!("nd {:.3} camera spawner {:?} named {:?} pivot {} semi {} rail {} scripted-shot {}", session.stage.now,
+                    session.stage.camera.map(|c| format!("{c:08x}")), session.stage.named_follow.is_some(), pivot.is_some(),
+                    session.stage.camera_semi.is_some(), session.stage.camera_rail.is_some(), view_request.is_some());
             }
             let edge_action = p.grip.filter(|_| scripted.is_some()).and_then(|g| {
                 use crate::player::LedgeSupport;
@@ -13663,7 +14251,8 @@ impl NaughtyDogVm {
                 let head = glam::Vec3::from_array(position) + glam::Vec3::Y * height;
                 let turn = std::env::var("ND_FACE_CAMERA").ok().and_then(|v| v.parse::<f32>().ok()).unwrap_or(0.6);
                 let ahead = glam::Quat::from_rotation_y(yaw + turn) * glam::Vec3::Z;
-                let eye = head + ahead * 1.0;
+                let distance = std::env::var("ND_FACE_DISTANCE").ok().and_then(|v| v.parse::<f32>().ok()).unwrap_or(1.0);
+                let eye = head + ahead * distance;
                 camera = json!({"op": "set_camera", "camera": {"eye": eye.to_array(), "target": head.to_array(), "up": [0.0, 1.0, 0.0], "fov_y_degrees": 40.0, "near": 0.05, "far": 20000.0}});
             }
             let eye = camera["camera"]["eye"].as_array().map(|a| [0, 1, 2].map(|k| a.get(k).and_then(|v| v.as_f64()).unwrap_or(0.) as f32));
@@ -13909,6 +14498,8 @@ impl NaughtyDogVm {
                             guard_restore=Some(old);
                         }
                     }
+                    // UC3 stance-less controller states (`StateTable::canonical`).
+                    let target = table.canonical(target);
                     if npc.animator.machine.state != target && table.get(target).is_some() {
                         if let Some(birth) = &mut npc.birth {
                             birth.fade = if stop_from.is_none() && !session.stage.animations.contains_key(&npc.name) {
@@ -14102,6 +14693,9 @@ impl NaughtyDogVm {
             World::set_visible(&mut session.stage, n, false);
         }
         ordinary_fire::publish_report(&mut session.stage);
+        if let Some(game) = &mut session.game {
+            melee_actions::advance(&mut game.rt, &mut session.stage)?;
+        }
         self.step_combat(session, seconds as f32);
         session.stage.publish_player_action(player_action, session.death.is_some());
         session.stage.ordinary_player_pose = upper::ordinary_player(session);
@@ -14307,7 +14901,10 @@ impl NaughtyDogVm {
         self.serve_speech(host, session);
         if let Some(game) = &mut session.game {
             if let Some((name, offset)) = game.rt.inner.game.movie_sound.take() {
-                session.soundtrack.preroll(host, self.client, &name, offset)?;
+                let archived = session.speech.as_ref().filter(|_| self.config.title().id == "uc3")
+                    .map(|a| -> Result<Vec<u8>> { Ok(read_all(a.open(&format!("{name}.xvag"))?.as_ref(), 256 << 20)?) })
+                    .transpose()?;
+                session.soundtrack.preroll(host, self.client, &name, offset, archived)?;
             }
             for id in std::mem::take(&mut game.rt.inner.game.stingers) {
                 if let Err(e) = session.soundtrack.stinger(host, self.client, &game.rt.dc, id) {
@@ -14325,7 +14922,11 @@ impl NaughtyDogVm {
         scripted_ap::finish_stage_navigation_after_props(&mut session.stage, &session.npcs, seconds as f32);
         world.append(&mut session.stage.ops);
         use crate::pad as pb;
-        let pad = session.stage.pad;
+        let pad = if matches!(session.ui, Some(Ui::Menu { .. })) {
+            session.stage.pad.menu_input(input, physical.as_ref().map(|s| &s.sources), true)
+        } else {
+            session.stage.pad
+        };
         if session.movie_video && pad.hit(pb::SQUARE) {
             session.movie_captions.square_pressed();
         }
@@ -14337,7 +14938,15 @@ impl NaughtyDogVm {
         // Up/Down and New Game starts the story.
         let pressed = |m: u32| pad.hit(m);
         let mut ui_changed = false;
+        let routed = match &mut session.ui {
+            Some(Ui::Menu { stack, selected }) if session.front_end.is_some()
+                && session.profile_picker.is_none()
+                && pressed(pb::LEFT | pb::RIGHT | pb::UP | pb::DOWN | pb::CROSS | pb::CIRCLE | pb::START) =>
+                front_end::route(&session.menu_pages, stack, selected, session.menu_checkpoint.is_some(), &pad),
+            _ => false,
+        };
         match &mut session.ui {
+            _ if routed => ui_changed = true,
             Some(Ui::Message(_)) if pressed(pb::START | pb::CROSS) => {
                 session.ui = None;
                 ui_changed = true;
@@ -14376,7 +14985,7 @@ impl NaughtyDogVm {
             }
             Some(Ui::Menu { stack, selected }) => {
                 let page = stack.last().and_then(|i| session.menu_pages.get(*i));
-                let visible = page.into_iter().flat_map(|p| menu_rows(p, session.menu_checkpoint))
+                let visible = page.into_iter().flat_map(|p| menu_rows_for(p, session.menu_checkpoint, session.front_end.is_some()))
                     .take(UI_LAYERS as usize - 2).collect::<Vec<_>>();
                 let n = visible.len().max(1);
                 if pressed(pb::DOWN) {
@@ -14391,14 +15000,13 @@ impl NaughtyDogVm {
                     stack.pop();
                     *selected = 0;
                     ui_changed = true;
-                }
-                if pressed(pb::START | pb::CROSS) {
+                } else if pressed(pb::START | pb::CROSS) {
                     match visible.get(*selected).map(|row| row.action) {
                         Some(MenuAction::Page(target)) => {
                             if let Some(i) = session.menu_pages.iter().position(|p| p.name == target) {
                                 stack.push(i);
                                 // The difficulty page opens on Normal.
-                                *selected = menu_rows(&session.menu_pages[i], session.menu_checkpoint)
+                                *selected = menu_rows_for(&session.menu_pages[i], session.menu_checkpoint, session.front_end.is_some())
                                     .position(|r| matches!(r.action, MenuAction::NewGame(2))).unwrap_or(0);
                                 ui_changed = true;
                             }
@@ -14851,6 +15459,45 @@ impl NaughtyDogVm {
     }
 
     fn load_actor(&self, host: &mut dyn HostServices, session: &mut Session, art: &str, spawners: &[SpawnerRecord], origin: &str, world: &mut Vec<serde_json::Value>) -> Result<()> {
+        if !session.actors.exists(&format!("{art}.pak"))
+            && let Some(look) = session.fixed_looks.get(&sid(art)).cloned()
+        {
+            let mut found = HashMap::new();
+            for pack in &look.packages {
+                if pack == &look.base || pack.starts_with("anim-") { continue; }
+                let path = format!("{pack}.pak");
+                if !session.actors.exists(&path) { continue; }
+                if !session.soldier_section_index.contains_key(pack) {
+                    let reader = session.actors.open(&path)?;
+                    let dir = Directory::read(reader.as_ref())?;
+                    let names = dir.items.into_iter().filter(|i| i.kind == "FOREGROUND_SECTION_2")
+                        .map(|i| i.name).collect();
+                    session.soldier_section_index.insert(pack.clone(), names);
+                }
+                for name in &session.soldier_section_index[pack] {
+                    let id = sid(name);
+                    if look.parts.contains(&id) {
+                        anyhow::ensure!(found.insert(id, (name.clone(), pack)).is_none(), "ambiguous section {name} for {art}");
+                    }
+                }
+            }
+            // Direct task loads do not run the movie's name-index worker.
+            let missing = look.packages.iter().filter(|name| name.starts_with("anim-"))
+                .map(|name| format!("{name}.pak"))
+                .filter(|path| !session.clip_index.contains_key(path)).collect();
+            session.clip_index.extend(movie_load::clip_index(&session.actors, missing));
+            for id in &look.parts {
+                let (name, pack) = found.get(id).with_context(|| format!("ND missing section {id:08x} for {art}"))?;
+                self.load_actor_part(host, session, name, spawners, origin, world, Some((art, pack, &look)))?;
+            }
+            return Ok(());
+        }
+        self.load_actor_part(host, session, art, spawners, origin, world, None)
+    }
+
+    fn load_actor_part(&self, host: &mut dyn HostServices, session: &mut Session, art: &str,
+        spawners: &[SpawnerRecord], origin: &str, world: &mut Vec<serde_json::Value>,
+        part: Option<(&str, &str, &crate::characters::FixedLook)>) -> Result<()> {
         // 0x10b460: body and variant pieces each register against the same actor.
         // The seven sets are different FOREGROUND_SECTIONs of one package;
         // never render the other guardians' outfits on top of this one.
@@ -14860,15 +15507,15 @@ impl NaughtyDogVm {
         let soldier = (posed.is_some() || spawners.iter().all(|s| s.process_type == sid("Soldier") || s.process_type == sid("SecurityGuard")))
             .then(|| session.soldier_parts.get(art).cloned()).flatten();
         let posed = posed.filter(|_| soldier.is_some());
-        let model_art=if let Some((_,v))=&soldier{v.as_str()}else if armor{"sla"}else{art};
-        let path = if let Some((p,_))=&soldier{format!("{p}.pak")}else if armor{"sla-parts.pak".to_string()}else{format!("{art}.pak")};
+        let model_art=if let Some((name,_,_))=part{name}else if let Some((_,v))=&soldier{v.as_str()}else if armor{"sla"}else{art};
+        let path = if let Some((_,pack,_))=part{format!("{pack}.pak")}else if let Some((p,_))=&soldier{format!("{p}.pak")}else if armor{"sla-parts.pak".to_string()}else{format!("{art}.pak")};
         if !session.actors.exists(&path) {
             return Ok(());
         }
         let package: Arc<dyn AssetReader> = Arc::new(crysirror_core::service::MemoryAssetReader(read_all(session.actors.open(&path)?.as_ref(), PACKAGE_LIMIT)?.into()));
         let directory = Directory::read(package.as_ref())?;
         let loaded = crate::mesh::Loaded::read(package.as_ref(), PACKAGE_LIMIT)?;
-        let mut meshes=if armor || soldier.is_some() {
+        let mut meshes=if part.is_some() || armor || soldier.is_some() {
             scene::section_meshes(&loaded,&directory,art)?
         }else{scene::meshes_of(&loaded,&directory)?};
         if meshes.iter().all(|m| m.fragments.iter().all(|f| f.triangles.is_empty())) {
@@ -14885,8 +15532,20 @@ impl NaughtyDogVm {
         // models to the `proto.pak` rig, NPCs to their `*-base` package.
         let skinned = meshes.iter().any(|m| m.skinned);
         let own = crate::skeleton::of_package(&loaded)?;
-        let mut binding = if skinned && own.is_none() { crate::characters::rig_of(&session.characters, model_art) } else { None };
-        if posed.is_some() && let Some((Some(_), packages)) = &mut binding {
+        let mut binding = if skinned && own.is_none() {
+            if let Some((_, _, look)) = part {
+                Some((Some(look.base.clone()), look.packages.iter().filter(|n| n.starts_with("anim-")).cloned().collect()))
+            } else { crate::characters::rig_of(&session.characters, model_art) }
+        } else { None };
+        if std::env::var_os("ND_LOG").is_some() && skinned && own.is_none() {
+            let c = crate::characters::character_of(&session.characters, model_art);
+            eprintln!("nd character of {model_art}: {:?} packages {:?}", c.map(|c| &c.name), c.map(|c| &c.packages));
+        }
+        // UC3's character list is a development table (Cutter names
+        // `anim-sullivan`); the level manifest lists the NPC banks
+        // (`anim-cutter`), filtered below by the wanted clips and skeleton.
+        let level_banks = posed.is_some() || self.config.title().id == "uc3";
+        if level_banks && let Some((Some(_), packages)) = &mut binding {
             // 10889C looks up the requested clip in the registered model
             // bank. pak22.txt lists the level-side ANIM providers.
             for level in session.plan.iter().flat_map(|p| &p.levels) {
@@ -14936,8 +15595,9 @@ impl NaughtyDogVm {
         // An NPC's clips are its anim set's mapping of the NPC states'
         // tree leaves (`*NAME-anim-set*` by art group, its dash prefixes, then
         // character: `flynn-heist`, `flynn`).
-        let character = crate::characters::character_of(&session.characters, art).map(|c| c.name.clone());
-        let prefixes: Vec<&str> = art.match_indices('-').map(|(i, _)| &art[..i]).rev().collect();
+        let controller_art = part.map_or(art, |(name, _, _)| name);
+        let character = crate::characters::character_of(&session.characters, controller_art).map(|c| c.name.clone());
+        let prefixes: Vec<&str> = controller_art.match_indices('-').map(|(i, _)| &controller_art[..i]).rev().collect();
         let npc_sets = if posed.is_some() { Vec::new() }
         else if guardian{session.anim_sets.sets_for(["sla-guardian"])}
         else if let Some(set)=spawners.first().and_then(security_guard_anim_set) {
@@ -14950,7 +15610,7 @@ impl NaughtyDogVm {
                 Some([base, extra, _, overlay]) => [overlay, extra, base].into_iter().filter(|&k| k != 0).collect(),
                 None => session.anim_sets.sets_for(["npc-normal-base","npc-normal","npc"]),
             }
-        }else{session.anim_sets.sets_for([art].into_iter().chain(prefixes).chain(character.as_deref()))};
+        }else{session.anim_sets.sets_for([controller_art].into_iter().chain(prefixes).chain(character.as_deref()))};
         // On the same base rig, the Museum guard also loads anim-security-guard.
         // Shared meshes may reuse a library only when its registered clips match.
         let npc_key = binding.as_ref().and_then(|(base, clips)|base.as_ref().map(|b| {
@@ -15016,7 +15676,12 @@ impl NaughtyDogVm {
             (Some(r), Some(rr)) if !r.clips.is_empty() => {
                 let key = format!("{rr:?}");
                 if !session.rig_libraries.contains_key(&key) {
-                    let glb = scene::animation_library(r).to_glb()?;
+                    let doc = scene::animation_library(r);
+                    let glb = if cfg!(target_os = "horizon") && matches!(rr, RigRef::Player) {
+                        doc.to_linear_animation_library_glb()?
+                    } else {
+                        doc.to_glb()?
+                    };
                     session.next_model += 1;
                     let asset = host.upload_model(self.client, 0x4e44_0000 + session.next_model, &glb)?;
                     session.stage.log(format!("rig library {key}: {} clips, {} KiB", r.clips.len(), glb.len() / 1024));
@@ -15078,14 +15743,37 @@ impl NaughtyDogVm {
         // Only the drawable omits clips. The animated target/eye
         // registration below must still see the full shared library.
         let (skin, placed_pose) = actor_mesh_and_pose(rig.as_ref(), posed);
-        let glb = {
-            let doc = scene::document_lit(art, &meshes, package.as_ref(), &directory, MAX_TEXTURE, None, skin.as_ref())?;
+        let (glb, probe_surface) = {
+            let garment = if self.config.title().id == "uc3" && part.is_none() && let Some(r) = &skin {
+                garment::load(session, art, &meshes, r.skeleton)?
+            } else { None };
+            let layer = garment.as_ref().map(|g| (g.meshes.as_slice(), g.reader.as_ref(), &g.directory));
+            let doc = scene::document_layers(art, (&meshes, package.as_ref(), &directory), layer, MAX_TEXTURE, None, skin.as_ref())?;
+            if std::env::var_os("ND_TRACE_ART_MATERIALS").is_some_and(|v| art.contains(v.to_str().unwrap_or("\0"))) {
+                for m in &doc.materials {
+                    let e = m.engine.as_ref();
+                    eprintln!("nd-art-material art={art} {} base={:?} normal={:?} effect={:?}", m.name, m.base_color_texture,
+                        e.and_then(|e| e.normal_texture), e.and_then(|e| e.effect.as_ref()).map(|x| format!("{x:?}").chars().take(40).collect::<String>()));
+                }
+            }
             for s in spawners.iter().filter(|s| trace_npc_visual(sid(&s.name))) {
                 let materials: Vec<_> = doc.materials.iter().map(|m| (m.name.as_str(), m.base_color_texture)).collect();
                 eprintln!("nd-npc-visual actor={} section={art} package={path} rig={npc_key:?} skins={} materials={materials:?} images={}",
                     s.name, doc.skins.len(), doc.images.len());
             }
-            doc.to_glb()?
+            let probe_surface = doc.materials.iter().any(|m| matches!(
+                m.engine.as_ref().and_then(|e| e.effect.as_ref()),
+                Some(crysirror_scene::effect::ShaderEffect::ProbeLitSurface { .. })
+            ));
+            let glb = doc.to_glb()?;
+            if let Some(dir) = std::env::var_os("ND_DUMP_ART_GLB") {
+                let _ = std::fs::write(std::path::Path::new(&dir).join(format!("{art}.glb")), &glb);
+            }
+            #[cfg(target_os = "horizon")]
+            let glb = if session.plan.as_ref().is_some_and(|p| !p.menu) {
+                self.switch_render_image_sources(host, doc, glb)?
+            } else { glb };
+            (glb, probe_surface)
         };
         session.next_model += 1;
         let asset = host.upload_model(self.client, 0x4e44_0000 + session.next_model, &glb)?;
@@ -15106,7 +15794,7 @@ impl NaughtyDogVm {
         };
         let parenting_joint=own.as_ref().and_then(|skeleton|scene::parenting_joint(&loaded,skeleton));
         let has_collision = collision.objects.iter().any(|o| !o.triangles.is_empty() || !o.features.edges.is_empty());
-        let directional = meshes.iter().any(|m|m.groups.iter().any(|g|g.material.directional_probe_blinn || g.material.foreground_diffuse.is_some()
+        let directional = probe_surface || meshes.iter().any(|m|m.groups.iter().any(|g|g.material.directional_probe_blinn || g.material.foreground_diffuse.is_some()
             || (g.material.actor_frost_slots.is_some_and(|a|a.uv==crate::rsx::FrostUv::Diffuse) && std::env::var_os("ND_DIAG_INLINE_ACTOR_AMBIENT").is_none())));
         for s in spawners {
             session.next_model += 1;
@@ -15127,10 +15815,15 @@ impl NaughtyDogVm {
                 if session.stage.frozen_nonphysical_bindings.contains(&sid(&s.name)) {session.stage.ground.freeze_nonphysical_binding(id,true);}
             }
             let diffuse_probe = if directional {
-                session.drawable_probes.insert(id,(s.position,session.probes.len()));
-                let value=session.probes.drawable_irradiance(s.position);
+                session.drawable_probes.insert(id,(s.position,session.probes.len(),probe_surface));
+                let value = session.probes.drawable_irradiance(s.position).map(|probe| {
+                    if probe_surface && let Some(light) = Self::gameplay_lighting(session) {
+                        return light.character_probe(probe);
+                    }
+                    probe
+                });
                 if std::env::var_os("ND_TRACE_BOUND_MODEL_AMBIENT").is_some(){
-                    eprintln!("UC2 model ambient art={art} id={id} spawn={} at={:?} sh0={:?}",s.name,s.position,value.as_ref().map(|v|v[0]));
+                    eprintln!("nd model ambient art={art} id={id} spawn={} at={:?} sh0={:?}",s.name,s.position,value.as_ref().map(|v|v[0]));
                 }
                 value
             } else { None };
@@ -15152,7 +15845,9 @@ impl NaughtyDogVm {
                     session.stage.log(format!("ragdoll {}: no bound pose {clip:08x}", s.name));
                 }
             } else if let Some(key) = driven {
-                let machine = crate::anim_state::Machine { state: sid(if guardian{"s_combat-idle"}else{NPC_INITIAL_STATE}), time: 0., previous: None, fade: 0. };
+                let initial = sid(if guardian{"s_combat-idle"}else{NPC_INITIAL_STATE});
+                let initial = session.npc_anim.as_ref().map_or(initial, |(_, table)| table.canonical(initial));
+                let machine = crate::anim_state::Machine { state: initial, time: 0., previous: None, fade: 0. };
                 let gunout=s.properties.iter().any(|(k,v)|*k==0x7c87ff22 && matches!(v,crate::ss::Property::Str(n) if n=="gunout"));
                 // 5D7960 queries the same registered package separately for the
                 // hero and NPC banks. A wearable or shared skeleton is not proof
@@ -15262,6 +15957,9 @@ impl VmAdapter for NaughtyDogVm {
     }
     fn observes_world_video(&self, name: &str) -> bool {
         self.state.as_ref().is_some_and(|s| s.movie_orders.video() == Some(name))
+    }
+    fn streams_world_mpeg(&self, name: &str) -> bool {
+        cfg!(target_os = "horizon") && self.observes_world_video(name)
     }
     fn world_video_notice(&mut self, name: &str, notice: crysirror_core::vm::WorldVideoNotice) -> crysirror_core::Result<()> {
         if let Some(session) = self.state.as_mut() {
@@ -15375,6 +16073,13 @@ impl VmAdapter for NaughtyDogVm {
                 return Ok(VmYield::WaitUntil(host.now_ms() + FRAME_MS));
             }
         }
+        if let Some((id, voice)) = session.movie_orders.close_skipped_preload() {
+            session.soundtrack.stop_companion(host, self.client, voice).map_err(fail)?;
+            session.movie_orders.companion_retired(id, voice);
+            let (mut world, mut layers) = (Vec::new(), Vec::new());
+            self.remove_task_movie_presentation(host, &mut session, &mut world, &mut layers).map_err(fail)?;
+            self.submit_screen(host, &mut session, layers, world, false)?;
+        }
         session.soundtrack.update(host, self.client).map_err(fail)?;
         if session.movie_waiting_for_sound.is_some() {
             let time_ms = session.soundtrack.picture_time(host, self.client).map_err(fail)?;
@@ -15402,7 +16107,8 @@ impl VmAdapter for NaughtyDogVm {
         }
         if !session.pending.is_empty() {
             let resource = match session.pending.front() {
-                Some(Load::Package(n) | Load::Part(n,_,_) | Load::Actor(n,_,_)) => n.clone(),
+                Some(Load::Package(n) | Load::Reading(n, _) | Load::Encoding(n, _, _) | Load::Part(n,_,_) | Load::Actor(n,_,_)) => n.clone(),
+                Some(Load::ClipIndex(_)) => "animation directory index".into(),
                 Some(Load::Particles(_)) => "resident particle resources".into(),
                 None => String::new(),
             };
@@ -16634,7 +17340,10 @@ fn security_guard_spawn_stance(s:&SpawnerRecord)->Option<(u8,bool)> {
 /// was resolved. The Museum first-guard task spawns a retail SecurityGuard
 /// then counts it through an entity-group; its mesh is not the NPC manager.
 fn is_native_npc_process(kind: u32) -> bool {
+    // UC3 0x8903c8c5. Props and ambient extras can share EuroThug
+    // art groups, so classify the process, never the mesh or name.
     kind == sid("Soldier") || kind == sid("SlaBeast") || kind == sid("SecurityGuard")
+        || kind == sid("EuroThug")
 }
 
 /// 5990F4 -> 59257C/5923B4. Compare stick with the apparent tangent
@@ -17522,6 +18231,517 @@ mod water_capture;
 
 #[cfg(test)]
 pub(crate) mod tests {
+    #[cfg(feature = "runtime")]
+    #[test]
+    #[ignore = "requires UC3 bin and pak23 archives"]
+    fn uc3_disc_menu_lighting_and_sky_channels() -> Result<()> {
+        let base = std::path::PathBuf::from(std::env::var("ND_UC3_MAIN")?);
+        let modules = installed_archive_at(&base, "uc3-modules", "bin.psarc")?;
+        let mut stage = Stage::default();
+        let mut game = crate::game::Game::boot(&modules, &mut stage)?;
+        let symbols = ["*title-screen-title-screen*".to_string()];
+        game.load_level_data(&modules, &mut stage, "title-screen", &symbols)?;
+        let light = crate::render_settings::level_lighting(&game.rt.dc, "title-screen", &symbols)
+            .context("missing title lighting")?;
+        let pages = crate::menu::pages(&crate::game::ModuleSource::read(&modules, "menu")?)?;
+        let root = pages.iter().find(|page| page.name == "PAGE_ROOT_MAIN").context("missing Start page")?;
+        assert_eq!(root.flags, 0x50802001);
+        assert!(!NaughtyDogVm::draws_menu_edge(root, true));
+        let mut legacy = root.clone();
+        legacy.flags = 0x5001;
+        assert!(NaughtyDogVm::draws_menu_edge(&legacy, false));
+        legacy.flags |= 2;
+        assert!(!NaughtyDogVm::draws_menu_edge(&legacy, false));
+        assert_eq!((light.ambient, light.shadow_distance), (4., 120.));
+        assert!((light.baked_vertex_scale - 7.00043).abs() < 0.0001);
+        let (fog, edge) = light.fog_resolve.context("missing fog resolve")?;
+        assert!((edge - 0.1).abs() < 0.0001);
+        assert_eq!(fog.color, [9., 6., 4.]);
+        assert!((fog.density[0] - 0.05).abs() < 0.0001);
+        assert!((fog.remote_density - 4.16086).abs() < 0.0001);
+        assert!(fog.remote_color[0] > fog.remote_color[1] && fog.remote_color[2] == 0.);
+        let [a, b, c, h] = fog.remote_range;
+        assert!((-400. * a + b).abs() < 0.0001);
+        // Horizon receives warm scatter. A high ray must retain the open sky.
+        assert!(h > 0. && h < 0.04 && 200. * c + h < 0.);
+        let meter = light.auto_exposure().context("mode 1 meter")?;
+        let ev = |log_luma: f32| 0.18_f32.log2() + meter.compensation
+            - log_luma.clamp(meter.min_log2, meter.max_log2);
+        for (log_luma, expected) in [(-4., 2.25), (0., 1.), (4., 0.5)] {
+            assert!((ev(log_luma) - expected).abs() < 0.0001);
+        }
+        let curve = light.filmic.context("title curve")?;
+        assert_eq!((curve.white, curve.shoulder, curve.exposure_bias), (11.2, 3., -2.400002));
+        // The level stores the actual slider values, without UI rounding.
+        assert_eq!(light.sky_radiance, [1_f32, 1.035, 1.6].map(|c| c * 14.99984));
+        assert_eq!(light.sky_rotation_degrees, 80.);
+        assert!((light.intensity - 4.7).abs() < 0.001);
+        assert!(light.colour[0] > light.colour[2] && light.direction[1] < 0.);
+        assert!(crate::render_settings::level_lighting(&game.rt.dc, "title-screen", &[]).is_none());
+
+        let levels = installed_archive_at(&base, "uc3-title", "pak23.psarc")?;
+        let reader = levels.open("sky-desert-teaser.pak")?;
+        let dir = Directory::read(reader.as_ref())?;
+        let mean = |id| -> Result<[f64; 3]> {
+            let d = dir.items.iter().filter(|i| i.kind == "VRAM_DESC")
+                .filter_map(|i| crate::texture::VramDesc::read(reader.as_ref(), i.payload_offset).ok())
+                .find(|d| d.id == id).context("missing sky map")?;
+            let img = d.decode(reader.as_ref(), dir.texture_base)?;
+            Ok(std::array::from_fn(|c| {
+                let sum: u64 = img.rgba.chunks_exact(4).map(|p| u64::from(p[c])).sum();
+                sum as f64 / f64::from(img.width * img.height)
+            }))
+        };
+        let loaded = crate::mesh::Loaded::read(reader.as_ref(), PACKAGE_LIMIT)?;
+        let meshes = scene::meshes_of(&loaded, &dir)?;
+        assert!(scene::sky_environment(&meshes, reader.as_ref(), &dir, None)?.is_none());
+        let hdr = scene::sky_environment(&meshes, reader.as_ref(), &dir, Some(light))?
+            .context("square sky was treated as geometry")?;
+        let pixel = hdr.rgb.iter().max_by(|a, b| a[2].total_cmp(&b[2])).unwrap();
+        assert!(pixel[2] > 1. && pixel[2] > pixel[0], "{pixel:?}");
+        let (sky, reflection) = (mean(0x131f7b75)?, mean(0x5e7f4929)?);
+        assert!(sky[2] > sky[1] && sky[1] > sky[0]);
+        for i in 0..3 {
+            assert!((sky[i] - reflection[i]).abs() < 3., "{sky:?} vs {reflection:?}");
+        }
+
+        let source = levels.open("title-screen.pak")?;
+        let package = crate::mesh::Loaded::read(source.as_ref(), PACKAGE_LIMIT)?;
+        let meshes = scene::meshes_of(&package, &package.directory)?;
+        let mut doc = scene::document_lit("title", &meshes, source.as_ref(),
+            &package.directory, MAX_TEXTURE, None, None)?;
+        let dune = doc.materials.iter().find(|m| m.name.ends_with("/des-tsr-background-sand/default"))
+            .context("dune surface")?;
+        // This program has height and specular maps, no diffuse map.
+        // Its tint resides in the material rather than a texture.
+        assert!(dune.base_color_texture.is_none());
+        assert!(matches!(dune.engine.as_ref().and_then(|m| m.effect.as_ref()),
+            Some(crysirror_scene::effect::ShaderEffect::BakedVertexIrradiance { resolved_diffuse: true, .. })));
+        for (actual, expected) in dune.base_color.iter().zip([0.28036144, 0.1361567, 0.04133798]) {
+            assert!((*actual - expected).abs() < 1e-5);
+        }
+        let first = &doc.meshes[0].1[0];
+        let x = first.positions[0][0];
+        let (a,b,c) = (first.indices[0], first.indices[1], first.indices[2]);
+        scene::reflect_static_x(&mut doc);
+        let first = &doc.meshes[0].1[0];
+        assert_eq!(first.positions[0][0], -x);
+        assert_eq!(first.indices[..3], [a,c,b]);
+        Ok(())
+    }
+
+    #[cfg(feature = "runtime")]
+    #[test]
+    #[ignore = "requires UC3 bin and pak23 archives"]
+    fn uc3_disc_menu_wind() -> Result<()> {
+        use crate::particle::{Library, Placement, apply_volume_wind, emitter};
+        let base = std::path::PathBuf::from(std::env::var("ND_UC3_MAIN")?);
+        let modules = installed_archive_at(&base, "uc3-modules", "bin.psarc")?;
+        let game = crate::game::Game::boot(&modules, &mut Stage::default())?;
+        let name = "part-menu-screen";
+        let bytes = crate::game::ModuleSource::read(&modules, name)?;
+        let lib = Library::parse(name, &bytes)?;
+        assert_eq!((lib.groups.len(), lib.effects.len()), (5, 8));
+        let levels = installed_archive_at(&base, "uc3-title", "pak23.psarc")?;
+        let path = package_path(&levels, "title-screen-ingame").context("title-screen-ingame")?;
+        let level = crate::mesh::Loaded::read(levels.open(&path)?.as_ref(), PACKAGE_LIMIT)?;
+        let mut count = 0;
+        for item in level.directory.items.iter().filter(|i| i.kind == "SPAWNER_GROUP") {
+            for s in scene::spawner_records(&level, item.payload_offset as usize)? {
+                if s.process_type != sid("ParticleSpawner") { continue; }
+                assert!(NaughtyDogVm::automatic_particle_root(&s));
+                let group = s.properties.iter().find_map(|(k, v)| match v {
+                    crate::ss::Property::Str(g) if *k == sid("particle-group") => Some(g),
+                    _ => None,
+                }).context("group name")?;
+                assert_eq!(game.particle_owner(group), Some(sid(name)));
+                let ids = &lib.groups[&sid(group)];
+                assert!(!ids.is_empty() && ids.iter().all(|id| lib.effects.contains_key(id)));
+                count += 1;
+            }
+        }
+        assert_eq!(count, 37);
+        let e = &lib.effects[&sid("menu-ledge-gust/dustVel_emitter")];
+        assert!((e.param(e.emission, 0.) - 0.83193).abs() < 0.001);
+        assert!((e.param(e.emission, 2.26667) - 0.24889).abs() < 0.001);
+        let placement = Placement {
+            position: glam::Vec3::ZERO, rotation: glam::Quat::IDENTITY,
+            color: [1.; 3], alpha: 1., sprite_scale: 1., effect_scale: glam::Vec3::ONE,
+        };
+        let (mut spec, _) = emitter(e, &e.name, &placement, None, crysirror_vfx::BlendMode::Additive, 0., 1);
+        apply_volume_wind(e, &mut spec);
+        assert!(spec.initialize.speed[0] > 0.);
+        assert!(spec.spawn.looping && spec.spawn.burst_looping);
+        assert!(spec.spawn.bursts.len() > 8);
+        assert!(spec.spawn.bursts.windows(2).all(|b| b[0].time < b[1].time));
+        let alpha = spec.update.iter().find_map(|module| match module {
+            crysirror_vfx::Module::ColorOverLife { curve } => Some(curve),
+            _ => None,
+        }).context("gust colour envelope")?;
+        assert_eq!(alpha.sample(0.)[3], 0.);
+        assert!(alpha.sample(0.2)[3] > 0.1);
+        let instance = crysirror_vfx::SystemInstance {
+            key: 1, client: 1, transform: glam::Mat4::IDENTITY.to_cols_array_2d(),
+            spec: crysirror_vfx::SystemSpec { emitters: vec![spec], ..Default::default() },
+        };
+        let mut world = crysirror_vfx::CpuWorld::default();
+        let mut moving = false;
+        for _ in 0..240 {
+            let frame = world.advance_seconds(std::slice::from_ref(&instance), 1. / 60.)?;
+            moving |= frame.emitters.iter().flat_map(|s| s.particles.iter()).any(|p|
+                p.color[3] > 0.01 && p.position[2] > p.previous_position[2]);
+        }
+        assert!(moving, "the gust must produce moving, visible particles");
+
+        let particle = levels.open("particle.pak")?;
+        let pak = crate::mesh::Loaded::read(particle.as_ref(), PACKAGE_LIMIT)?;
+        let table = pak.directory.items.iter().find(|i| i.kind == "MATERIAL_TABLE_1")
+            .context("material table")?;
+        let materials = crate::particle::materials(&pak, table.payload_offset as usize)?;
+        for (key, projected) in [("menu-weapon-gust/dustVel_emitter", false),
+                                 ("menu-wind-proj/dustSwirl_emitter", true)] {
+            use crysirror_vfx::{BlendMode, FacingMode, RenderSpec};
+            let wind = &lib.effects[&sid(key)];
+            let mat = &materials[&wind.material];
+            assert!(crate::particle::swirl_pass(&mat.name));
+            assert_eq!(mat.blend, (1, 0x303));
+            let (mut spec, mut frame) = emitter(wind, key, &placement, None, BlendMode::Premultiplied, 0., 1);
+            apply_volume_wind(wind, &mut spec);
+            crate::particle::orient_wind(&mat.name, &mut spec, &mut frame);
+            let RenderSpec::Sprite { facing, .. } = &spec.render else { panic!("wind sprite") };
+            if projected {
+                assert_eq!(*facing, FacingMode::Local);
+                assert!(frame.transform_vector3(glam::Vec3::Y).distance(glam::Vec3::Z) < 1e-5);
+            } else {
+                assert_eq!(*facing, FacingMode::Velocity);
+                assert!((spec.initialize.speed[0] - 0.2).abs() < 0.001);
+            }
+            crysirror_vfx::SystemSpec { emitters: vec![spec], ..Default::default() }.compile()?;
+        }
+        Ok(())
+    }
+
+    #[cfg(feature = "runtime")]
+    #[test]
+    #[ignore = "requires UC3 title-screen package, no level boot"]
+    fn uc3_disc_title_camera() -> Result<()> {
+        let base = std::path::PathBuf::from(std::env::var("ND_UC3_MAIN")?);
+        let levels = installed_archive_at(&base, "uc3-title", "pak23.psarc")?;
+        let path = package_path(&levels, "title-screen-ingame").context("title-screen-ingame")?;
+        let p = crate::mesh::Loaded::read(levels.open(&path)?.as_ref(), PACKAGE_LIMIT)?;
+        let mut stage = Stage::default();
+        for item in p.directory.items.iter().filter(|i| i.kind == "SPAWNER_GROUP") {
+            for s in scene::spawner_records(&p, item.payload_offset as usize)? {
+                stage.install_level_spawner(s);
+            }
+        }
+        let cam = stage.spawners.get(&sid("menu-camera-3")).context("UC3 camera")?.clone();
+        let mut other = cam.clone();
+        other.name = "menu-camera-1".into();
+        other.position[0] += 5.;
+        stage.install_level_spawner(other.clone());
+        let live = NaughtyDogVm::menu_spawner(&stage, true);
+        let [x, y, z] = cam.position;
+        assert_eq!(NaughtyDogVm::menu_camera_from(None, live, true)["camera"]["eye"], json!([-x, y, z]));
+        assert_eq!(NaughtyDogVm::menu_spawner(&stage, false).unwrap().position, other.position);
+        Ok(())
+    }
+
+    #[cfg(feature = "runtime")]
+    #[test]
+    #[ignore = "requires UC3 scripts and office spawners, no player or renderer"]
+    fn uc3_disc_party_and_script_exports() -> Result<()> {
+        let base = std::path::PathBuf::from(std::env::var("ND_UC3_MAIN")?);
+        let modules = installed_archive_at(&base, "uc3-modules", "bin.psarc")?;
+        let levels = installed_archive_at(&base, "uc3-office", "pak23.psarc")?;
+        let mut stage = Stage::default();
+        let mut game = crate::game::Game::boot(&modules, &mut stage)?;
+        let (i, j) = game.select("pub-upstairs")?;
+        let node = &game.rt.inner.tasks.nodes[i].subnodes[j];
+        let package = levels.open("ldn-pub-office-ingame12.pak")?;
+        let p = crate::mesh::Loaded::read(package.as_ref(), PACKAGE_LIMIT)?;
+        for item in p.directory.items.iter().filter(|i| i.kind == "SPAWNER_GROUP") {
+            for s in scene::spawner_records(&p, item.payload_offset as usize)? {
+                stage.install_level_spawner(s);
+            }
+        }
+        stage.bind_task_allies(&node.continue_roles, &node.continue_allies);
+        let cutter = sid("npc-cutter-1");
+        assert_eq!(stage.party_actor(sid("cutter")), cutter);
+        assert_eq!(stage.party_actor(sid("sullivan")), sid("npc-sullivan-21"));
+        assert_eq!(stage.npc(cutter), Some(false));
+        assert_eq!(stage.npc(sid("npc-cutter-62")), None);
+        game.rt.call_for_test(&mut stage, "set-health-parameters", &[sid("cutter"), 0, 0, 200, 100])?;
+        let a = stage.agents.get(cutter).unwrap();
+        assert_eq!((a.max_hit_points, a.health), (200., 0.5));
+        let symbol = "ss-yemen-civilian-simple";
+        game.load_symbols(&modules, &mut stage, &[symbol.into(), symbol.into()])?;
+        assert_eq!(game.loaded.iter().filter(|n| n.as_str() == "ss-yemen-civilian").count(), 1);
+        let actor = sid("npc-civ-f-mus-2");
+        game.rt.spawn(actor, sid(symbol), Some(actor))?;
+        assert!(game.rt.process_by_name(actor).is_some());
+        Ok(())
+    }
+
+    #[cfg(feature = "runtime")]
+    #[test]
+    #[ignore = "requires UC3 actor33.psarc"]
+    fn uc3_disc_camera_stride_and_variable_focal_length() -> Result<()> {
+        let base = std::path::PathBuf::from(std::env::var("ND_UC3_MAIN")?);
+        let actors = installed_archive_at(&base, "uc3-camera-keys", "actor33.psarc")?;
+        let src = actors.open("anim-london-pub-upstairs.pak")?;
+        let p = crate::mesh::Loaded::read(src.as_ref(), PACKAGE_LIMIT)?;
+        let read = |name| -> Result<CameraClip> {
+            let (_, at) = crate::anim::items(&p).find(|(n, _)| *n == name).context("clip")?;
+            CameraClip::read(&p, at, 30.).context("camera")
+        };
+        let first = read("pub-upstairs-tutorial-t1-finisher-hero")?;
+        assert_eq!(first.samples.len(), 127);
+        assert!(first.samples.iter().all(|(f,q,t)| (0.96..1.13).contains(&t.y)
+            && q.is_normalized() && f.is_some_and(|v| (49.9..56.).contains(&v))));
+        assert_eq!(first.samples[126].0, Some(55.875));
+        let next = read("pub-upstairs-t3-to-bearhug-hero")?;
+        assert_eq!(next.samples.len(), 136);
+        let (f, _, t) = next.samples[135];
+        assert!((f.unwrap() - 23.457).abs() < 0.0001);
+        assert!((t.y - 1.35552).abs() < 0.0001);
+        let fixed = read("pub-upstairs-alley-oop-cutter")?;
+        assert!(fixed.samples.iter().all(|v| v.0 == Some(50.)));
+        assert!((fixed.samples[105].2.x - 4.57422).abs() < 0.0001);
+        Ok(())
+    }
+
+    #[cfg(feature = "runtime")]
+    #[test]
+    #[ignore = "requires UC3 pub level"]
+    fn uc3_disc_fight_camera_tracks_torso_without_sliding_rail() -> Result<()> {
+        let base = std::path::PathBuf::from(std::env::var("ND_UC3_MAIN")?);
+        let levels = installed_archive_at(&base, "uc3-rail", "pak23.psarc")?;
+        let p = crate::mesh::Loaded::read(levels.open("ldn-pub-office-ingame12.pak")?.as_ref(), PACKAGE_LIMIT)?;
+        let mut stage = Stage::default();
+        for item in p.directory.items.iter().filter(|i| i.kind == "SPAWNER_GROUP") {
+            for s in scene::spawner_records(&p, item.payload_offset as usize)? {
+                stage.install_level_spawner(s);
+            }
+        }
+        stage.install_splines(crate::nav::splines(&p, &p.directory)?);
+        stage.camera_rail(0x1a67_ddfa, crate::camera_rail::DAMPED, 1.5, 0.5, 0.);
+        let mut active = stage.camera_rail.take().context("fight rail")?;
+        assert_eq!(active.keys.len(), 2);
+        let mut locked = active.clone();
+        let dt = 0.016;
+        for i in 0..180 {
+            let root = glam::Vec3::new(11.425, 3.997, -22.193)
+                + glam::Vec3::new(1.47, 0., 3.19) * ((i as f32 - 60.) / 60.).clamp(0., 1.);
+            let torso = stage.player_focus.step(root, None, dt);
+            stage.rail_focus = Some(torso);
+            let lens = stage.sample_rail(&mut active, root.into(), dt, false).context("rail pose")?;
+            let path = stage.sample_rail(&mut locked, root.into(), dt, true).context("locked pose")?;
+            assert!(lens.pos.distance(path.pos) < 0.0001);
+            let local = lens.rot.conjugate() * (torso - lens.pos);
+            assert!(local.z > 0. && local.y.abs() < local.z * (lens.hfov.to_radians() / 2.).tan() * 9. / 16.);
+        }
+        Ok(())
+    }
+
+    #[cfg(feature = "runtime")]
+    #[test]
+    #[ignore = "requires UC3 bin, pak23 and actor33 archives"]
+    fn uc3_disc_actor_lighting_follows_camera_region_and_probe() -> Result<()> {
+        let base = std::path::PathBuf::from(std::env::var("ND_UC3_MAIN")?);
+        let modules = installed_archive_at(&base, "uc3-light-settings", "bin.psarc")?;
+        let levels = installed_archive_at(&base, "uc3-light-level", "pak23.psarc")?;
+        let mut stage = Stage::default();
+        let mut game = crate::game::Game::boot(&modules, &mut stage)?;
+        let src = levels.open("ldn-pub-office-ingame12.pak")?;
+        let pkg = crate::mesh::Loaded::read(src.as_ref(), PACKAGE_LIMIT)?;
+        let tree = pkg.directory.items.iter().find(|i| i.kind == "REGION_TREE").context("office regions")?;
+        let camera = glam::vec3(12.44081, 5.518896, -17.55707);
+        let symbol = crate::trigger::regions(&pkg, tree.payload_offset as usize)?
+            .iter().filter(|r| r.contains_local(camera)).find_map(|r| r.render_settings)
+            .context("camera exposure region")?;
+        assert_eq!(symbol, sid("*ldn-pub-office*"));
+        game.load_region_lighting(&modules, &mut stage, symbol)?;
+        let light = crate::render_settings::region_lighting(&game.rt.dc, symbol).context("office lighting")?;
+        assert!((light.intensity - 0.00049).abs() < 0.00001);
+        assert_eq!(light.ambient, 2.);
+        assert_eq!(light.baked_vertex_scale, 2.);
+        let meter = light.auto_exposure().context("office exposure")?;
+        assert_eq!((meter.min_log2, meter.max_log2), (-3.5, -2.));
+        assert!((light.filmic.context("office curve")?.exposure_bias + 3.).abs() < 0.0001);
+        assert!(crate::render_settings::region_lighting(&game.rt.dc, sid("top-level")).is_none());
+
+        let src = levels.open("ldn-pub-office.pak")?;
+        let pkg = crate::mesh::Loaded::read(src.as_ref(), PACKAGE_LIMIT)?;
+        let table = pkg.directory.items.iter().find(|i| i.kind == "LIGHT_TABLE_1").context("office probes")?;
+        let mut field = crate::probes::ProbeField::default();
+        field.add_table(&pkg, table.payload_offset as usize, [0.; 3])?;
+        assert_eq!(field.len(), 547);
+        let pos = [13.176, 5.604, -19.117];
+        let sh = field.drawable_irradiance(pos).context("actor irradiance")?;
+        let at = |y: f32| (sh[0][0] + y * sh[1][0] - sh[6][0] - sh[8][0]).max(0.);
+        assert!(at(1.) > at(-1.));
+        let actor = light.character_probe(sh);
+        assert_eq!(actor[0], sh[0].map(|v| v * 2.));
+        assert_eq!(actor[1..], sh[1..]); // 2 x 0.5 on the directional bands
+        assert_ne!(field.drawable_irradiance([12.428, 5.539, -19.889]), Some(sh));
+
+        let actors = installed_archive_at(&base, "uc3-lit-skin", "actor33.psarc")?;
+        let src = actors.open("hero-london.pak")?;
+        let pkg = crate::mesh::Loaded::read(src.as_ref(), PACKAGE_LIMIT)?;
+        let meshes = scene::meshes_of(&pkg, &pkg.directory)?;
+        let doc = scene::document("actor", &meshes, src.as_ref(), &pkg.directory, 1024)?;
+        let head = doc.materials.iter().find(|m| m.name.ends_with("/head/default"))
+            .and_then(|m| m.engine.as_ref()).context("head material")?;
+        head.validate()?;
+        assert!(head.occlusion_texture.is_some() && head.specular_texture.is_some());
+        let (kind, p) = head.effect.as_ref().context("probe skin")?.uniforms();
+        assert_eq!(kind, 26.);
+        assert!(p[0][0] > 0.2 && p[0][2] < 0.03);
+        assert_eq!(p[2], [0.25, 1., 220., 0.]);
+        assert_eq!(p[3], [0.2, 1., 25., 0.]);
+        Ok(())
+    }
+
+    #[cfg(feature = "runtime")]
+    #[test]
+    #[ignore = "requires UC3 actor33.psarc"]
+    fn uc3_disc_eye_layers_preserve_coverage_and_local_reflections() -> Result<()> {
+        use crysirror_scene::effect::ShaderEffect;
+        let base = std::path::PathBuf::from(std::env::var("ND_UC3_MAIN")?);
+        let actors = installed_archive_at(&base, "uc3-eye-layers", "actor33.psarc")?;
+        let src = actors.open("hero-london.pak")?;
+        let package = crate::mesh::Loaded::read(src.as_ref(), PACKAGE_LIMIT)?;
+        let meshes = scene::meshes_of(&package, &package.directory)?;
+        let doc = scene::document("hero", &meshes, src.as_ref(), &package.directory, 1024)?;
+        let layer = |suffix: &str| doc.materials.iter().find(|m| m.name.ends_with(suffix))
+            .with_context(|| format!("missing eye layer {suffix}"));
+        for (suffix, size, brightness, max, clear) in [
+            ("/eyeoverlay/default", [256, 128], 1., 255, 17431),
+            ("/eyelashes/default", [256, 64], 0.01, 119, 9581),
+        ] {
+            let card = layer(suffix)?;
+            assert_eq!(card.alpha_mode, "BLEND");
+            let surface = card.engine.as_ref().context("eye card material")?;
+            surface.validate()?;
+            assert_eq!(surface.alpha_mode, crysirror_asset::pbr::AlphaMode::Blend);
+            assert_eq!(surface.base_color_factor, [brightness, brightness, brightness, 1.]);
+            let at = surface.base_color_texture.context("eye coverage")?;
+            let img = crysirror_image::decode_standard(&doc.images[at].0)?;
+            assert_eq!([img.width, img.height], size);
+            // The other lash texture has the same name and dimensions but
+            // peaks at 138 before scaling and has only 8809 clear texels.
+            // The bound map peaks at 142, scaled by 0.84 to 119.
+            let pixels = img.rgba.chunks_exact(4);
+            assert_eq!(pixels.clone().map(|p| p[3]).max(), Some(max));
+            assert_eq!(pixels.filter(|p| p[3] == 0).count(), clear);
+        }
+        let eyes = layer("/eyes/default")?;
+        assert_eq!(eyes.alpha_mode, "OPAQUE");
+        let eye = eyes.engine.as_ref().context("eye material")?;
+        eye.validate()?;
+        assert!(matches!(eye.effect, Some(ShaderEffect::AuthoredEyeReflection {
+            pupil_size: 0.27, diffuse_scale: 0.8, env_scale: 2.,
+            highlight_scale: 5., highlight_exponent: 800.,
+        })));
+        assert_eq!(eye.specular_factor, 0.);
+        let at = eye.emissive_texture.context("eye cube atlas")?;
+        let atlas = crysirror_image::decode_standard(&doc.images[at].0)?;
+        assert_eq!([atlas.width, atlas.height], [192, 128]);
+
+        // Same lash map with a gain above one. Clipping the authored gain
+        // would cap the strongest texel at 142 instead of 199.
+        let src = actors.open("sullivan-london.pak")?;
+        let package = crate::mesh::Loaded::read(src.as_ref(), PACKAGE_LIMIT)?;
+        let meshes = scene::meshes_of(&package, &package.directory)?;
+        let doc = scene::document("sullivan", &meshes, src.as_ref(), &package.directory, 1024)?;
+        let lash = doc.materials.iter().find(|m| m.name.ends_with("/sullivan/eyelashes/default"))
+            .and_then(|m| m.engine.as_ref()).context("Sullivan lashes")?;
+        lash.validate()?;
+        let at = lash.base_color_texture.context("Sullivan coverage")?;
+        let img = crysirror_image::decode_standard(&doc.images[at].0)?;
+        assert_eq!(img.rgba.chunks_exact(4).map(|p| p[3]).max(), Some(199));
+        Ok(())
+    }
+
+    #[cfg(feature = "runtime")]
+    #[test]
+    #[ignore = "requires UC3 bin.psarc and actor33.psarc"]
+    fn uc3_disc_fixed_look_selects_only_owned_prototypes() -> Result<()> {
+        let base = std::path::PathBuf::from(std::env::var("ND_UC3_MAIN")?);
+        let modules = installed_archive_at(&base, "uc3-looks", "bin.psarc")?;
+        let actors = installed_archive_at(&base, "uc3-parts", "actor33.psarc")?;
+        let looks = crate::characters::fixed_looks(&crate::game::ModuleSource::read(&modules, "looks")?)?;
+        let first = looks.get(&sid("eurothug-bar-01")).context("missing fixed outfit")?;
+        assert_eq!(first.base, "npc-normal-base");
+        assert!(first.packages.iter().any(|name| name == "anim-eurothug"));
+        assert_eq!(first.parts, ["eurothug-body-f", "eurothug-head-a", "eurothug-hat-a"].map(sid));
+        assert_eq!(looks[&sid("eurothug-bar-02")].parts, ["eurothug-body-c", "eurothug-head-d"].map(sid));
+        for pack in ["eurothug-body-full-all", "eurothug-heads-all"] {
+            let file = actors.open(&format!("{pack}.pak"))?;
+            let loaded = crate::mesh::Loaded::read(file.as_ref(), PACKAGE_LIMIT)?;
+            let mut count = 0;
+            for section in loaded.directory.items.iter().filter(|s| s.kind == "FOREGROUND_SECTION_2"
+                && first.parts.contains(&sid(&s.name))) {
+                let models = scene::section_meshes(&loaded, &loaded.directory, &section.name)?;
+                assert_eq!(models.len(), 1, "unexpected alternate variant in {}", section.name);
+                assert!(models[0].fragments.iter().any(|f| !f.triangles.is_empty()));
+                count += 1;
+            }
+            assert_eq!(count, if pack.ends_with("heads-all") { 2 } else { 1 });
+        }
+        Ok(())
+    }
+
+    #[cfg(feature = "runtime")]
+    #[test]
+    #[ignore = "requires UC3 pak23.psarc, no level boot"]
+    fn uc3_pub_actor_lifetime_and_script_orders() -> Result<()> {
+        use crate::npc::{Goal, Motion, Order};
+        let base = std::path::PathBuf::from(std::env::var("ND_UC3_MAIN")?);
+        let levels = installed_archive_at(&base, "uc3-pub", "pak23.psarc")?;
+        let package = levels.open("ldn-pub-ingame12.pak")?;
+        let p = crate::mesh::Loaded::read(package.as_ref(), PACKAGE_LIMIT)?;
+        let mut stage = Stage::default();
+        for item in p.directory.items.iter().filter(|i| i.kind == "SPAWNER_GROUP") {
+            for s in scene::spawner_records(&p, item.payload_offset as usize)? {
+                stage.install_level_spawner(s);
+            }
+        }
+        let actor = sid("npc-pub-bar-4");
+        let extra = sid("fake-bar-thug-4");
+        assert_eq!(stage.spawners[&actor].process_type, 0x8903_c8c5);
+        assert_eq!(stage.spawners[&actor].art_group, stage.spawners[&extra].art_group);
+        assert_eq!(stage.npc(actor), None);
+        assert!(stage.spawn(extra) && stage.spawn(actor));
+        assert_eq!(stage.npc(extra), None);
+        assert_eq!(stage.npc(actor), Some(false));
+        let mut dc = Dc::default();
+        dc.uc3 = true;
+        let mut rt = Runtime::new(dc);
+        stage.player_locator = Some(([0.; 3], [0., 0., 0., 1.]));
+        rt.call_for_test(&mut stage, "npc-add-combat-contact", &[actor, sid("player")])?;
+        assert_eq!(rt.call_for_test(&mut stage, "npc-in-combat?", &[actor])?, 1);
+        rt.call_for_test(&mut stage, "npc-set-meleeable-state", &[actor, 0])?;
+        rt.call_for_test(&mut stage, "npc-set-ai-mode-off", &[actor])?;
+        let a = stage.agents.get_mut(actor).unwrap();
+        assert!(a.ai_off && !a.melee_targetable());
+        let from = a.position;
+        let mut to = from;
+        to[2] += 2.;
+        a.replace_order(Some(Order::Move {
+            path: vec![to], motion: Motion::Walk, goal: Goal::StopAndFace, face: None, radius: 0.,
+        }));
+        stage.step_agents(0.1);
+        let z = stage.agents.get(actor).unwrap().position[2];
+        assert!(from[2] < z && z < to[2]);
+        assert!(stage.kill(actor) && stage.spawn(actor));
+        stage.sync_agents();
+        let next = stage.agents.get(actor).unwrap();
+        assert!(!next.ai_off && next.melee_targetable() && next.contacts.is_empty());
+        Ok(())
+    }
+
     #[test]
     fn retail_startup_dagger_is_phase_sampled_not_a_level_loading_timeout() {
         let mut startup=StartupDagger{since:3000,release:None,part:0};
@@ -23072,9 +24292,13 @@ pub(crate) mod tests {
     #[cfg(feature = "runtime")]
     pub(crate) fn installed_archive(name: &str, archive: &str) -> Result<ArchiveMount> {
         let root = std::env::var_os("UNCHARTED2_ROOT").context("UNCHARTED2_ROOT")?;
-        let dir = std::path::Path::new(&root).join("PS3_GAME/USRDIR/build/main");
+        installed_archive_at(&std::path::Path::new(&root).join("PS3_GAME/USRDIR/build/main"), name, archive)
+    }
+
+    #[cfg(feature = "runtime")]
+    pub(super) fn installed_archive_at(dir: &std::path::Path, name: &str, archive: &str) -> Result<ArchiveMount> {
         let writable = std::env::temp_dir().join(format!("crysirror-actor-{name}-{}", std::process::id()));
-        let mut vfs = crysirror_runtime::vfs::DiskVfs::new(&dir, &writable)?;
+        let mut vfs = crysirror_runtime::vfs::DiskVfs::new(dir, &writable)?;
         vfs.register(CLIENT, "naughty-dog", name)?;
         let mut ctx = DecodeContext::new(CLIENT);
         ctx.limits.max_entry_size = PACKAGE_LIMIT;
@@ -37132,7 +38356,7 @@ pub(crate) mod tests {
             }
         }
         let live = live.context("authored live title camera")?;
-        let command = NaughtyDogVm::menu_camera_from(Some(&boot), Some(&live));
+        let command = NaughtyDogVm::menu_camera_from(Some(&boot), Some(&live), false);
         assert_eq!(command, NaughtyDogVm::spawner_camera(&live));
         assert!((glam::Vec3::from_array(boot.position)-glam::Vec3::from_array(live.position)).length()>0.13);
         assert!((command["camera"]["fov_y_degrees"].as_f64().unwrap()-46.69).abs()<0.1);

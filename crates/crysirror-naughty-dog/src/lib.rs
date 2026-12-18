@@ -57,6 +57,7 @@ pub mod texture;
 pub mod trigger;
 pub mod vehicle;
 mod vision;
+pub mod title;
 pub mod vox;
 pub mod water;
 mod water_program;
@@ -78,9 +79,13 @@ pub struct Level {
     pub actors: Vec<String>,
     pub sound_banks: Vec<String>,
     pub caches: Vec<String>,
+    /// UC3: particle DC modules the level loads.
+    pub particle_modules: Vec<String>,
+    /// UC3: DC modules (script symbols) the level loads.
+    pub symbols: Vec<String>,
 }
 
-/// Read pak22.txt. Preserve the order and multiplicity of each resource list.
+/// Read a level manifest (`pak19.txt`, `pak22.txt`, `pak23.txt`). Preserve the order and multiplicity of each resource list.
 /// IDs identify levels independently of display names or paths in a host filesystem.
 pub fn levels(text: &str) -> Result<BTreeMap<String, Level>> {
     ensure!(text.len() <= 4 * 1024 * 1024, "ND level manifest size");
@@ -89,14 +94,22 @@ pub fn levels(text: &str) -> Result<BTreeMap<String, Level>> {
     let mut current = None;
     for line in text.lines() {
         ensure!(line.len() <= 1024, "ND level directive length");
+        // UC3 separates some arguments with more than one space.
         let (directive, value) = line
             .split_once(' ')
+            .map(|(d, v)| (d, v.trim_start_matches(' ')))
             .context("missing level directive argument")?;
+        // UC3 has one `cache` line without a level.
+        if directive == "cache" && value.is_empty() {
+            continue;
+        }
+        // UC3 `symbol`s are DC names (`*air-rs-sunrise*`), never paths.
+        let extra: &[u8] = if directive == "symbol" { b"-_.*" } else { b"-_." };
         ensure!(
             !value.is_empty()
                 && value
                     .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+                    .all(|b| b.is_ascii_alphanumeric() || extra.contains(&b))
                 && value != "."
                 && value != "..",
             "invalid level resource name"
@@ -125,6 +138,8 @@ pub fn levels(text: &str) -> Result<BTreeMap<String, Level>> {
             "sound-bank" => level.sound_banks.push(value.into()),
             "actor" => level.actors.push(value.into()),
             "cache" => level.caches.push(value.into()),
+            "particle-module" => level.particle_modules.push(value.into()),
+            "symbol" => level.symbols.push(value.into()),
             _ => bail!("unknown ND level directive {directive}"),
         }
     }

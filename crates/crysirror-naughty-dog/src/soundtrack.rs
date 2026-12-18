@@ -4,7 +4,7 @@ use crate::dc::Dc;
 use anyhow::{Context, Result, ensure};
 use crysirror_core::{
     path::{Mount, VfsPath},
-    service::{AudioAsset, AudioParameters, AudioPlaybackInfo, AudioPreparePhase, AudioRequest, HostServices, PcmBus},
+    service::{AudioAsset, AudioParameters, EncodedAudio, AudioPlaybackInfo, AudioPreparePhase, AudioRequest, HostServices, PcmBus},
     state::ClientId,
 };
 
@@ -98,6 +98,29 @@ impl Voice {
             ticket: Some(ticket),
             peak: 0.,
         })
+    }
+
+    /// A voice from bytes already read out of an archive (UC3 keeps the
+    /// film mixes inside `speech/english-sp.psarc`). `path` only names it.
+    fn start_bytes(
+        host: &mut dyn HostServices,
+        client: ClientId,
+        channel: u32,
+        path: VfsPath,
+        bytes: Vec<u8>,
+        bus: PcmBus,
+        gain: f32,
+    ) -> Result<Self> {
+        let ticket = host.begin_audio(
+            client,
+            AudioRequest::Play {
+                channel,
+                source: EncodedAudio { bytes: bytes.into(), frame_limit: None },
+                intro: None,
+                parameters: AudioParameters { bus, gain, retain_on_finish: channel == MOVIE, ..Default::default() },
+            },
+        )?;
+        Ok(Self { channel, path, ticket: Some(ticket), peak: 0. })
     }
 
     fn stop(mut self, host: &mut dyn HostServices, client: ClientId) -> Result<()> {
@@ -244,6 +267,7 @@ impl Soundtrack {
         host: &mut dyn HostServices,
         client: ClientId,
         name: &str,
+        archived: Option<Vec<u8>>,
     ) -> Result<CompanionId> {
         // The logo is an unlocalized stream. Story film mixes live beside the
         // dialogue of the active speech language (English on this disc).
@@ -258,7 +282,10 @@ impl Soundtrack {
         }
         self.stop_movie(host, client)?;
         let serial = self.companion_serial.checked_add(1).context("movie voice identity")?;
-        let voice = Voice::start(host, client, MOVIE, path, PcmBus::Sfx, 1.)?;
+        let voice = match archived {
+            Some(bytes) => Voice::start_bytes(host, client, MOVIE, path, bytes, PcmBus::Sfx, 1.)?,
+            None => Voice::start(host, client, MOVIE, path, PcmBus::Sfx, 1.)?,
+        };
         let id = CompanionId(serial);
         self.companion_serial = serial;
         self.movie = Some(MovieVoice { id, voice, failure: None });
@@ -325,10 +352,11 @@ impl Soundtrack {
         client: ClientId,
         name: &str,
         offset: i32,
+        archived: Option<Vec<u8>>,
     ) -> Result<()> {
         // Native D919C ignores a start while the movie channel is occupied.
         if self.movie.is_none() {
-            self.start_movie(host, client, name)?;
+            self.start_movie(host, client, name, archived)?;
             self.preroll_seconds = offset;
         }
         Ok(())
@@ -582,8 +610,8 @@ mod tests {
             released: vec![], stopped: 0, info: None,
         };
         let mut soundtrack = Soundtrack::default();
-        soundtrack.preroll(&mut host, CLIENT, "intro-cliffhanger", 0)?;
-        let intro = soundtrack.start_movie(&mut host, CLIENT, "intro-cliffhanger")?;
+        soundtrack.preroll(&mut host, CLIENT, "intro-cliffhanger", 0, None)?;
+        let intro = soundtrack.start_movie(&mut host, CLIENT, "intro-cliffhanger", None)?;
         assert_eq!(host.begun, ["PS3_GAME/USRDIR/build/main/sound1/speech/english/intro-cliffhanger.xvag"]);
         assert_eq!(soundtrack.companion(&mut host, CLIENT, intro)?, Companion::Pending);
         assert!(!soundtrack.pause_movie(&mut host, CLIENT, true)?);
@@ -609,7 +637,7 @@ mod tests {
         soundtrack.stop_companion(&mut host, CLIENT, intro)?;
         assert_eq!(host.stopped, 1);
 
-        let next = soundtrack.start_movie(&mut host, CLIENT, "intro-cliffhanger")?;
+        let next = soundtrack.start_movie(&mut host, CLIENT, "intro-cliffhanger", None)?;
         assert_ne!(next, intro);
         assert_eq!(host.begun.len(), 2);
         assert!(matches!(soundtrack.companion(&mut host, CLIENT, intro)?, Companion::Failed(_)));
@@ -619,12 +647,12 @@ mod tests {
         assert!(matches!(soundtrack.companion(&mut host, CLIENT, next)?, Companion::Failed(_)), "Ready with an absent voice is not EOF");
         soundtrack.stop_companion(&mut host, CLIENT, next)?;
 
-        let dagger = soundtrack.start_movie(&mut host, CLIENT, "wrk-find-dagger")?;
+        let dagger = soundtrack.start_movie(&mut host, CLIENT, "wrk-find-dagger", None)?;
         host.phase = AudioPreparePhase::Failed;
         assert!(matches!(soundtrack.companion(&mut host, CLIENT, dagger)?,
             Companion::Failed(reason) if reason.contains("disabled decoder")));
         soundtrack.stop_companion(&mut host, CLIENT, dagger)?;
-        let pending = soundtrack.start_movie(&mut host, CLIENT, "wrk-find-dagger")?;
+        let pending = soundtrack.start_movie(&mut host, CLIENT, "wrk-find-dagger", None)?;
         assert_eq!(soundtrack.companion(&mut host, CLIENT, pending)?, Companion::Pending);
         soundtrack.stop_companion(&mut host, CLIENT, pending)?;
         assert_eq!(host.released, [11, 12, 13, 14]);

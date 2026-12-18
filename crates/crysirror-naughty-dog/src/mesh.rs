@@ -147,7 +147,7 @@ pub struct Fragment {
     pub skin: Vec<Vec<(u16, f32)>>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct Material {
     pub name: String,
     /// Texture IDs of pass 0's samplers (`VRAM_DESC` word 3).
@@ -257,7 +257,9 @@ pub(crate) struct PlacedPoses {
 
 impl PlacedPoses {
     fn read(p: &Loaded, record: usize, joints: usize, placed: usize, fragments: &[Fragment]) -> Result<Self> {
-        if placed == 0 || !fragments.iter().any(|f| !f.skin.is_empty()) {
+        // Some UC1 background prototypes carry skin streams with a zero
+        // joint count in the header: no placed poses (bind pose).
+        if placed == 0 || joints == 0 || !fragments.iter().any(|f| !f.skin.is_empty()) {
             return Ok(Self::default());
         }
         let list = p.ptr(record + 4)?;
@@ -346,10 +348,12 @@ fn unpack(data: &[u8], at: usize, count: usize, depths: &[u8]) -> Result<Vec<[u3
 /// Rows of the fragment's attribute descriptor (byte +0x20). Byte +0x2f
 /// counts all vertex streams: skinned fragments add five streams of joint
 /// data after the described attributes (the hero's 6 described of 11), and
-/// the descriptor's parameter floats follow its rows.
+/// the descriptor's parameter floats follow its rows. Three UC1 background
+/// fragments describe 10 attributes over 9 streams; an attribute without a
+/// stream pointer fails only where it is read.
 fn described(p: &Loaded, f: usize) -> Result<usize> {
-    let (rows, streams) = (p.data[f + 0x20] as usize, p.data[f + 0x2f] as usize);
-    ensure!((1..=32).contains(&rows) && rows <= streams, "ND fragment attribute count");
+    let rows = p.data[f + 0x20] as usize;
+    ensure!((1..=32).contains(&rows), "ND fragment attribute count");
     Ok(rows)
 }
 
@@ -552,6 +556,38 @@ fn cstring(p: &Loaded, at: usize) -> Result<String> {
     Ok(String::from_utf8_lossy(&bytes[..end]).into_owned())
 }
 
+/// UC1 pass records `{0, index, data count, 0x12345, data list, ...}` reach
+/// their pass data through a list (`*(*(pass + 0x10))`); UC2/UC3 point at
+/// it directly from +0x10. None for the direct layout.
+fn uc1_pass_data(p: &Loaded, pass: usize) -> Result<Option<usize>> {
+    if p.u32(pass + 0xc)? != 0x12345 || p.u32(pass + 8)? == 0 {
+        return Ok(None);
+    }
+    Ok(Some(p.ptr(p.ptr(pass + 0x10)?)?))
+}
+
+/// UC1 pass data holds its binding count at +0x10 and the bindings inline
+/// at +0x40 (`{u16 unit, u16, u32 class, u32 value, u32 record}`). Class
+/// 0x0202 binds a material sampler: its record (0x48 bytes) starts with a
+/// pointer to the texture ID in the material table's ID array. Class
+/// 0x0201 names a runtime buffer (screen light, reflection) and is skipped.
+/// Samplers keep the order of their records.
+fn uc1_samplers(p: &Loaded, data: usize) -> Result<Vec<u32>> {
+    let n = p.u32(data + 0x10)? as usize;
+    ensure!(n <= 256, "ND UC1 binding count");
+    let mut records = Vec::new();
+    for r in 0..n {
+        let row = data + 0x40 + 16 * r;
+        if p.u32(row + 4)? & 0xffff == 0x0202 {
+            records.push(p.ptr(row + 12)?);
+        }
+    }
+    records.sort_unstable();
+    records.dedup();
+    ensure!(records.len() <= 16, "ND sampler count");
+    records.into_iter().map(|r| p.u32(p.ptr(r)?)).collect()
+}
+
 /// The material record at `m` (name, passes, samplers, layer blend and
 /// constants).
 pub fn material(p: &Loaded, m: usize) -> Result<Material> {
@@ -559,6 +595,9 @@ pub fn material(p: &Loaded, m: usize) -> Result<Material> {
     let passes = p.u32(m + 0xc)?;
     ensure!((1..=64).contains(&passes), "ND material pass count");
     let pass_samplers = |pass: usize| -> Result<Vec<u32>> {
+        if let Some(data) = uc1_pass_data(p, pass)? {
+            return uc1_samplers(p, data);
+        }
         let data = p.ptr(pass + 0x10)?;
         let count = usize::from(p.u16(data + 0xc)?);
         ensure!(count <= 16, "ND sampler count");
@@ -570,6 +609,13 @@ pub fn material(p: &Loaded, m: usize) -> Result<Material> {
     };
     let list = p.ptr(m + 0x10)?;
     let samplers = pass_samplers(p.ptr(list)?)?;
+    // UC1 pass data has its own layout; the UC2 program recognisers below
+    // read UC2 pass data, so a UC1 material keeps the generic path: its
+    // samplers and the render state word (+0x20, as in UC2).
+    if let Some(data) = uc1_pass_data(p, p.ptr(list)?)? {
+        let passes = (0..passes as usize).map(|i| p.ptr(list + 4 * i).and_then(pass_samplers)).collect::<Result<Vec<_>>>()?;
+        return Ok(Material { name, samplers, passes, state: p.u16(data + 0x20)?, ..Default::default() });
+    }
     let first=p.ptr(list)?;
     let paint_column=crate::rsx::paint_column_layers(p,p.ptr(first+16)?)?;
     let layers = paint_column.or_else(|| p
@@ -580,6 +626,19 @@ pub fn material(p: &Loaded, m: usize) -> Result<Material> {
     let passes = (0..passes as usize).map(|i| p.ptr(list + 4 * i).and_then(pass_samplers)).collect::<Result<Vec<_>>>().unwrap_or_else(|_| vec![samplers.clone()]);
     let parameters = p.ptr(p.ptr(list)? + 0x10).and_then(|data| crate::rsx::pass_parameters(p, data)).unwrap_or_default();
     let state = p.ptr(p.ptr(list)? + 0x10).and_then(|data| p.u16(data + 0x20)).unwrap_or(0);
+    // `ND_TRACE_PROGRAM=substring`: each pass's bindings, sampler units,
+    // constants and fragment program for matching materials (diagnostic).
+    if std::env::var("ND_TRACE_PROGRAM").is_ok_and(|f| name.contains(&f)) {
+        for i in 0..passes.len() {
+            let Ok(data) = p.ptr(list + 4 * i).and_then(|pass| p.ptr(pass + 0x10)) else { continue };
+            eprintln!("program {name} pass {i} bindings {:?} units {:?} samplers {:x?}", crate::rsx::binding_names(p, data).unwrap_or_default(),
+                crate::rsx::sampler_units(p, data).unwrap_or_default(), pass_samplers(p.ptr(list + 4 * i)?).unwrap_or_default());
+            eprintln!("  parameters {:?}", crate::rsx::pass_parameters(p, data).unwrap_or_default());
+            for (k, ins) in crate::rsx::pass_program(p, data).unwrap_or_default().iter().enumerate() {
+                eprintln!("  {k:3} {ins:?}");
+            }
+        }
+    }
     let blinn_masks = if passes.len() > 3 {
         let data = p.ptr(p.ptr(list)? + 0x10)?;
         let normal_pass = p.ptr(p.ptr(list + 12)? + 0x10)?;
@@ -728,6 +787,21 @@ pub const COLLISION_COLLECTION: usize = 0x1001;
 /// installed `post-56` package) decode as empty fragments so group ranges
 /// keep their native indices.
 pub fn prototype_meshes(p: &Loaded, payload: usize) -> Result<Vec<Mesh>> {
+    collection_meshes(p, payload, false, None)
+}
+
+/// Every mesh of a UC3 `PM_FG_PROTOTYPES` payload `{count, [prototype]}`:
+/// the prototypes are the mesh headers a `PM_COLLECTION_2` record points
+/// at, without placements.
+pub fn fg_prototype_meshes(p: &Loaded, payload: usize) -> Result<Vec<Mesh>> {
+    collection_meshes(p, payload, true, None)
+}
+
+pub(crate) fn fg_section(p: &Loaded, payload: usize, handle: usize) -> Result<Vec<Mesh>> {
+    collection_meshes(p, payload, true, Some(handle))
+}
+
+fn collection_meshes(p: &Loaded, payload: usize, bare: bool, section: Option<usize>) -> Result<Vec<Mesh>> {
     let count = p.u32(payload)? as usize;
     if count == COLLISION_COLLECTION {
         return Ok(Vec::new());
@@ -736,8 +810,8 @@ pub fn prototype_meshes(p: &Loaded, payload: usize) -> Result<Vec<Mesh>> {
     let mut meshes = Vec::with_capacity(count);
     for e in 0..count {
         let record = p.ptr(payload + 4 + 4 * e)?;
-        let header = p.ptr(record)?;
-        let placed = p.u32(record + 8)? as usize;
+        if section.is_some_and(|wanted| wanted != record) { continue; }
+        let (header, placed) = if bare { (record, 0) } else { (p.ptr(record)?, p.u32(record + 8)? as usize) };
         ensure!(placed <= 65536, "ND instance count");
         let (mut instances, mut spheres) = (Vec::with_capacity(placed), Vec::with_capacity(placed));
         let mut lighting_table = None;
@@ -770,7 +844,9 @@ pub fn prototype_meshes(p: &Loaded, payload: usize) -> Result<Vec<Mesh>> {
             // One installed prop (`ice-t-prayer-wheel-gears`) stores
             // coordinates in format 0xb8, not yet decoded: it keeps no UVs.
             let uvs = attribute::<2>(p, f, ATTR_UV, vertices).ok().flatten().unwrap_or_default();
-            let secondary_uvs = attribute::<2>(p, f, ATTR_UV2, vertices).ok().flatten().unwrap_or_default();
+            let mut secondary_uvs = attribute::<2>(p, f, ATTR_UV2, vertices).ok().flatten().unwrap_or_default();
+            // UC3 hair fragments carry only the second set (0x12).
+            let uvs = if uvs.is_empty() { std::mem::take(&mut secondary_uvs) } else { uvs };
             let normals = attribute::<3>(p, f, ATTR_NORMAL, vertices).ok().flatten().unwrap_or_default();
             let tangents = attribute::<4>(p, f, ATTR_TANGENT, vertices).ok().flatten().unwrap_or_default();
             let masks = attribute::<3>(p, f, ATTR_LAYER_MASK, vertices).ok().flatten().map(|m| m.into_iter().map(|v| v.map(|x| (x + 1.) * 0.5)).collect()).unwrap_or_default();

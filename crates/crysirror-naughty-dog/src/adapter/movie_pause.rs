@@ -101,15 +101,22 @@ impl NaughtyDogVm {
             input,
             sources.as_ref().map(|s| &s.sources),
         );
+        // Skip-only clips have no menu to open. Keep their original START
+        // binding without turning a request to pause (Escape) into an abort.
+        let ui_pad = if session.movie_pause.is_none() && options & 2 != 0 {
+            pad
+        } else {
+            pad.menu_input(input, sources.as_ref().map(|s| &s.sources), session.movie_pause.is_some())
+        };
         let now = host.now_ms();
         let mut world = Vec::new();
         let action = if let Some(pause) = &mut session.movie_pause {
             if !pause.audio_paused {
                 pause.audio_paused = session.soundtrack.pause_movie(host, self.client, true)?;
             }
-            pause.input(&session.menu_pages[pause.page], pad)
+            pause.input(&session.menu_pages[pause.page], ui_pad)
         } else {
-            match control(options, pad) {
+            match control(options, ui_pad) {
                 Control::Ignore => return Ok(false),
                 Control::Skip => {
                     if let Some(id) = session.movie_orders.current() {
@@ -246,6 +253,16 @@ mod tests {
             p.input(&page, press(pad::CROSS)),
             Action::Exit(Choice::Skip)
         );
+        use crysirror_core::service::buttons;
+        let keyboard = |key, open| {
+            let input = InputFrame { buttons_pressed: key, ..Default::default() };
+            Pad::read(&Pad::default(), &input).menu_input(&input, None, open)
+        };
+        assert_eq!(control(0, keyboard(buttons::ENTER, false)), Control::Pause);
+        assert_eq!(control(0, keyboard(buttons::ESCAPE, false)), Control::Pause);
+        assert_eq!(p.input(&page, keyboard(buttons::ENTER, true)), Action::Exit(Choice::Skip));
+        assert_eq!(p.input(&page, keyboard(buttons::ESCAPE, true)), Action::Exit(Choice::Resume));
+        assert_eq!(p.input(&page, keyboard(buttons::ENTER | buttons::ESCAPE, true)), Action::Exit(Choice::Resume));
         assert_eq!(
             p.input(&page, press(pad::START)),
             Action::Exit(Choice::Resume)

@@ -1,5 +1,16 @@
 # API change log
 
+## `eabed56830f43989` (2026-12-18) — Probe-lit materials
+
+`probe_lit_surface` selects directional diffuse, coloured scattering, ambient
+occlusion tint and two masked specular lobes for opaque materials. A missing
+object probe falls back to scene irradiance. Existing materials keep their
+lighting. Exhaustive Rust matches on `ShaderEffect` need the new variant.
+
+Regeneration also includes the existing optional `nd_title_glow` and
+`nd_title_sdr_camera` environment fields. Omit both for ordinary scenes.
+The previous fingerprint was `baaddcafd570b9d0`.
+
 ## `baaddcafd570b9d0` (2026-12-16) — Velocity billboard stretch
 
 `VfxBillboardProgram.velocity_stretch` accepts an optional pair of finite

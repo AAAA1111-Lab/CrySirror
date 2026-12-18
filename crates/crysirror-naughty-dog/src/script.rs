@@ -84,8 +84,17 @@ pub enum Outcome {
     Aborted,
 }
 
+/// Third word of every lambda record: `'function`.
+pub const LAMBDA_FUNCTION: u32 = crate::dc::sid("function");
+
+/// A `script-lambda` value: typed in modules, untyped (`{code, statics,
+/// 'function}`) when a UC3 package tag stores it.
+pub fn is_lambda(dc: &Dc, lambda: u32) -> Result<bool> {
+    Ok(dc.mem.type_of(lambda)? == TYPE_SCRIPT_LAMBDA || dc.mem.u32(lambda + 8)? == LAMBDA_FUNCTION)
+}
+
 fn frame(dc: &Dc, lambda: u32, argc: u32, ret: u8) -> Result<Frame> {
-    ensure!(dc.mem.type_of(lambda)? == TYPE_SCRIPT_LAMBDA, "call target {lambda:#x} is not a script-lambda");
+    ensure!(is_lambda(dc, lambda)?, "call target {lambda:#x} is not a script-lambda");
     Ok(Frame { pc: 0, code: dc.mem.u32(lambda)?, statics: dc.mem.u32(lambda + 4)?, argc, ret, regs: Box::new([0; 256]) })
 }
 
@@ -256,6 +265,16 @@ impl Thread {
                 0x3d => r[a] = r[b].wrapping_mul(c as u32),
                 0x3e => r[a] = if c == 0 { 0 } else { ((r[b] as i32 as i64 as u64) / c as u64) as u32 },
                 0x3f..=0x41 => r[a] = dc.mem.u32(f.statics + 4 * b as u32)?,
+                // UC3 additions (disassembler names `IASH` and
+                // `DC::kScriptCodeMove`). 0x43 copies a register (320k uses,
+                // e.g. `43 18 01 00` loads an argument register). 0x42 is
+                // not used by the installed modules; it shifts left by a
+                // positive and arithmetically right by a negative count.
+                0x42 => {
+                    let n = r[c] as i32;
+                    r[a] = if n >= 0 { r[b].wrapping_shl(n as u32) } else { ((r[b] as i32) >> (-n).min(31)) as u32 };
+                }
+                0x43 => r[a] = r[b],
                 _ => bail!("Eval: Unknown opcode '{op:#x}' encountered"),
             }
         }

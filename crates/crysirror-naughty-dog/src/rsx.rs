@@ -113,7 +113,7 @@ pub(crate) fn paint_mix_program(p:&Loaded,data:usize)->Result<bool>{
     let t=p.directory.items.iter().find(|i|i.kind=="MATERIAL_TABLE_1").context("material table")?.payload_offset as usize;
     let ix=(p.u32(data)?>>16)as usize;
     if ix>=p.u32(t+8)? as usize{return Ok(false)}
-    let f=p.ptr(p.ptr(t+28)?+ix*16+12)?;
+    let f=p.ptr(shader_record(p,t,ix)?+12)?;
     if p.u32(f)?!=0x400||p.u32(f+20)?!=10{return Ok(false)}
     let code=f+p.u32(f+16)? as usize;
     for (at,w) in [(0x50,0x3a001006),(0xa0,0x02000600),(0xf0,0x17000480),
@@ -132,7 +132,7 @@ pub(crate) fn paint_mix_program(p:&Loaded,data:usize)->Result<bool>{
 pub(crate) fn paint_column_layers(p:&Loaded,data:usize)->Result<Option<LayerBlend>>{
     let t=p.directory.items.iter().find(|i|i.kind=="MATERIAL_TABLE_1").context("material table")?.payload_offset as usize;
     let ix=(p.u32(data)?>>16)as usize;if ix>=p.u32(t+8)? as usize{return Ok(None)}
-    let f=p.ptr(p.ptr(t+28)?+ix*16+12)?;
+    let f=p.ptr(shader_record(p,t,ix)?+12)?;
     if p.u32(f)?!=0x420||p.u32(f+20)?!=10{return Ok(None)}
     let code=f+p.u32(f+16)? as usize;
     for (at,w) in [(0x110,0x1700048c),(0x230,0x17068e82),(0x240,0x02400e82),
@@ -161,7 +161,7 @@ pub(crate) fn window_glass_slots(p:&Loaded,data:usize)->Result<Option<([usize;4]
     // GCM FUNC_ADD, SRC_ALPHA and ONE_MINUS_SRC_ALPHA in both lanes.
     if p.u16(data+0x20)?!=0x7380 || p.u32(data+0x2c)?!=0x80068006 ||
         p.u32(data+0x30)?!=0x03020303 || p.u32(data+0x34)?!=0x03020303{return Ok(None)}
-    let f=p.ptr(p.ptr(t+28)?+ix*16+12)?;let k=f+p.u32(f+16)? as usize;
+    let f=p.ptr(shader_record(p,t,ix)?+12)?;let k=f+p.u32(f+16)? as usize;
     let (key,mask,add,sat)=match(p.u32(f)?,p.u32(f+20)?){
         (0x4a0,10)=>(false,0x1f0,0x460,0x470),(0x7a0,22)=>(true,0x730,0x750,0x790),_=>return Ok(None)};
     let op=|at:usize|->Result<u32>{Ok(p.u32(k+at)?.rotate_left(16))};
@@ -212,7 +212,7 @@ pub(crate) fn screen_local_diffuse(p:&Loaded,data:usize)->Result<bool>{
     if p.u16(data+32)?!=0x7980{return Ok(false)}
     let t=p.directory.items.iter().find(|i|i.kind=="MATERIAL_TABLE_1").context("material table")?.payload_offset as usize;
     let ix=(p.u32(data)?>>16)as usize;if ix>=p.u32(t+8)?as usize{return Ok(false)}
-    let f=p.ptr(p.ptr(t+28)?+16*ix+12)?;
+    let f=p.ptr(shader_record(p,t,ix)?+12)?;
     if p.u32(f)?!=0x4a0 || p.u32(f+20)?!=8{return Ok(false)}
     let pc=f+p.u32(f+16)? as usize;
     for (o,v) in [(0x0150,0x171c0e06),(0x0190,0x171a1e06),
@@ -304,7 +304,7 @@ pub(crate) fn angular_local_diffuse(p:&Loaded,data:usize)->Result<bool>{
     if p.u16(data+32)?!=0x7980{return Ok(false)}
     let t=p.directory.items.iter().find(|i|i.kind=="MATERIAL_TABLE_1").context("material table")?.payload_offset as usize;
     let ix=(p.u32(data)?>>16)as usize;if ix>=p.u32(t+8)?as usize{return Ok(false)}
-    let f=p.ptr(p.ptr(t+28)?+ix*16+12)?;
+    let f=p.ptr(shader_record(p,t,ix)?+12)?;
     if p.u32(f)?!=0x560||p.u32(f+20)?!=13{return Ok(false)}
     let pc=f+p.u32(f+16)? as usize;
     for(o,v)in[(0x0180,0x171a1e00),(0x0430,0x17028e84),(0x04a0,0x03400e84),
@@ -325,7 +325,7 @@ pub(crate) fn angular_local_diffuse(p:&Loaded,data:usize)->Result<bool>{
 pub(crate) fn directional_probe_blinn(p:&Loaded,data:usize)->Result<bool>{
     let t=p.directory.items.iter().find(|i|i.kind=="MATERIAL_TABLE_1").context("material table")?.payload_offset as usize;
     let ix=(p.u32(data)?>>16)as usize;if ix>=p.u32(t+8)? as usize{return Ok(false)}
-    let f=p.ptr(p.ptr(t+28)?+ix*16+12)?;
+    let f=p.ptr(shader_record(p,t,ix)?+12)?;
     if p.u32(f)?!=0x430||p.u32(f+20)?!=8{return Ok(false)}
     let code=f+p.u32(f+16)? as usize;
     for(at,w)in [(0x1e0,0x17040e82),(0x1f0,0x02000e82),(0x2c0,0x04400e88),
@@ -348,7 +348,7 @@ pub(crate) fn foreground_diffuse(p: &Loaded, data: usize) -> Result<Option<usize
     let t = t.payload_offset as usize;
     let ix = (p.u32(data)? >> 16) as usize;
     if ix >= p.u32(t+8)? as usize { return Ok(None) }
-    let record = p.ptr(t+28)? + 16*ix;
+    let record = shader_record(p, t, ix)?;
     let f = p.ptr(record+12)?;
     let vp = p.ptr(record+8)?;
     if p.u32(f)? != 0x2d0 || p.u32(f+20)? != 8 || p.u16(vp)? != 40 { return Ok(None) }
@@ -390,7 +390,7 @@ pub(crate) fn baked_transmission_program(p:&Loaded,data:usize)->Result<bool>{
     let Some(t)=p.directory.items.iter().find(|i|i.kind=="MATERIAL_TABLE_1") else{return Ok(false)};
     let t=t.payload_offset as usize;
     let ix=(p.u32(data)?>>16)as usize;if ix>=p.u32(t+8)? as usize{return Ok(false)}
-    let f=p.ptr(p.ptr(t+28)?+ix*16+12)?;if p.u32(f)?!=0x270 || p.u32(f+20)?!=7{return Ok(false)}
+    let f=p.ptr(shader_record(p,t,ix)?+12)?;if p.u32(f)?!=0x270 || p.u32(f+20)?!=7{return Ok(false)}
     let c=f+p.u32(f+16)? as usize;
     for (at,w) in [(0xb0,0x85400484),(0x140,0x17028e86),(0x180,0x8101d000),(0x184,0x1c9e0001),(0x190,0x04400e8a),(0x1a0,0x02000e80),(0x1c0,0x02400e88),(0x1d0,0x04000e80),(0x1e0,0x02400e80)] {
         if p.u32(c+at)?.rotate_left(16)!=w {return Ok(false)}
@@ -404,10 +404,20 @@ pub(crate) fn baked_transmission_program(p:&Loaded,data:usize)->Result<bool>{
     } Ok(seen==3)
 }
 
+/// Record `ix` of a MATERIAL_TABLE_1 shader array (`t` = table payload),
+/// addressed so that +8 is the vertex and +12 the fragment program: UC2/UC3
+/// records are `{0, 0, vp, fp}` (16 bytes), UC1 records `{0, 0, 0, 0, vp,
+/// fp}` (24 bytes). The second record's vertex program sits at +24 only in
+/// the 16-byte layout.
+pub(crate) fn shader_record(p: &Loaded, t: usize, ix: usize) -> Result<usize> {
+    let base = p.ptr(t + 0x1c)?;
+    Ok(if p.u32(t + 8)? < 2 || p.ptr(base + 24).is_ok() { base + 16 * ix } else { base + 24 * ix + 8 })
+}
+
 fn shader_fragment(p: &Loaded, shader: usize) -> Result<usize> {
     let table = p.directory.items.iter().find(|i| i.kind == "MATERIAL_TABLE_1").context("ND material table")?.payload_offset as usize;
     ensure!(shader < p.u32(table + 8)? as usize, "ND shader index");
-    p.ptr(p.ptr(table + 0x1c)? + 16 * shader + 12)
+    p.ptr(shader_record(p, table, shader)? + 12)
 }
 
 pub(crate) fn shader_program(p: &Loaded, shader: usize) -> Result<Vec<Instruction>> {
@@ -515,7 +525,7 @@ pub(crate) fn blinn_mask_slots(p: &Loaded, data: usize, normal_pass: usize) -> R
     let table = p.directory.items.iter().find(|i| i.kind == "MATERIAL_TABLE_1").context("ND material table")?.payload_offset as usize;
     let shader = usize::from(p.u16(data)?);
     ensure!(shader < p.u32(table + 8)? as usize, "ND shader index");
-    let row = p.ptr(table + 0x1c)? + shader * 16;
+    let row = shader_record(p, table, shader)?;
     let vp = p.ptr(row + 8)?;
     let fp = p.ptr(row + 12)?;
     let vp_len = usize::from(p.u16(vp)?) * 16;
@@ -538,7 +548,7 @@ pub(crate) fn blinn_mask_slots(p: &Loaded, data: usize, normal_pass: usize) -> R
     if normal_shader >= p.u32(table + 8)? as usize || p.u16(normal_pass + 0xc)? != 1 {
         return Ok(None);
     }
-    let normal_fp = p.ptr(p.ptr(table + 0x1c)? + normal_shader * 16 + 12)?;
+    let normal_fp = p.ptr(shader_record(p, table, normal_shader)? + 12)?;
     let offset = p.u32(normal_fp + 0x10)? as usize;
     if (p.u32(normal_fp)? as usize).checked_sub(offset) != Some(384)
         || fingerprint(normal_fp, offset, 384) != Some(0xcaa6_8acd_d135_bc06)

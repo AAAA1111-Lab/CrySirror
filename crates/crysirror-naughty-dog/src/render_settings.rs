@@ -246,21 +246,13 @@ impl RenderSettings {
     /// bank. The normal preset gates regular density on *exactly* one at
     /// +0x1bc; remote density uses >=1 at +0x3dc and its own debug veto.
     pub fn post_fog(&self)->Option<crysirror_scene::view::PostFogLayers>{
-        let f=self.fog;
-        let [r,g,b,enabled,start,range,height,height_range,remote_density]=self.sky_fog;
-        if [f.distance_range,f.height_range,f.noise_floor_range,range,height_range].iter().any(|x| !x.is_finite()||*x==0.){return None}
-        let a=f32::from_bits(0x3f99be61)/f.distance_range;
-        let s=f32::from_bits(0x3f99be61)/range;
-        let density=if f.multiplier==1.{f.density}else{0.};
-        let floor=(density*self.floor_density_scale).min(1.);
-        let data=crysirror_scene::view::PostFogLayers{
-            range:[a,-f.distance_start*a,-1./f.height_range,1.+f.height_start/f.height_range],
-            floor_height:[-1./f.noise_floor_range,1.+f.noise_floor_start/f.noise_floor_range],
-            density:[density,1.-density,floor,1.-floor],color:f.colour,
-            remote_range:[s,-start*s,-1./height_range,1.+height/height_range],
-            remote_density:if enabled>=1.{remote_density}else{0.},remote_color:[r,g,b],
-        };
-        data.finite().then_some(data)
+        let f = self.fog;
+        post_fog_layers(
+            [f.colour[0], f.colour[1], f.colour[2], f.multiplier, f.distance_start,
+             f.distance_range, f.height_start, f.height_range, f.density],
+            [f.noise_floor_start, f.noise_floor_range, self.floor_density_scale],
+            self.sky_fog,
+        )
     }
 
     /// Field-wise blend toward `other` (`set-render-settings a b t`,
@@ -336,4 +328,150 @@ impl RenderSettings {
             },
         }
     }
+}
+
+
+// UC2 0x77c374 and UC3 0x730500..0x730958 pack the same resolve bank.
+// The remote distance start is signed. Its density is a shader coefficient
+// (it can exceed 1), not the final opacity.
+fn post_fog_layers(
+    near: [f32; 9], floor: [f32; 3], remote: [f32; 9],
+) -> Option<crysirror_scene::view::PostFogLayers> {
+    let [r, g, b, multiplier, start, range, height, height_range, density] = near;
+    let [floor_start, floor_range, floor_scale] = floor;
+    let [sr, sg, sb, enabled, ss, sd, sh, shr, sky_density] = remote;
+    if [range, height_range, floor_range, sd, shr].iter().any(|x| !x.is_finite() || *x == 0.) {
+        return None;
+    }
+    let scale = f32::from_bits(0x3f99be61);
+    let a = scale / range;
+    let s = scale / sd;
+    let d = if multiplier == 1. { density } else { 0. };
+    let floor = (d * floor_scale).min(1.);
+    let data = crysirror_scene::view::PostFogLayers {
+        range: [a, -start * a, -1. / height_range, 1. + height / height_range],
+        floor_height: [-1. / floor_range, 1. + floor_start / floor_range],
+        density: [d, 1. - d, floor, 1. - floor],
+        color: [r, g, b],
+        remote_range: [s, -ss * s, -1. / shr, 1. + sh / shr],
+        remote_density: if enabled >= 1. { sky_density } else { 0. },
+        remote_color: [sr, sg, sb],
+    };
+    data.finite().then_some(data)
+}
+
+/// UC3's per-level `render-settings` uses a different layout from
+/// `render-settings-2`. The installed render-settings menu describes
+/// lighting at +0, sky at +0x2e0 and tone mapping at +0x6f0.
+#[derive(Clone, Copy)]
+pub(crate) struct LevelLighting {
+    metering: Option<[f32; 4]>,
+    pub baked_vertex_scale: f32,
+    pub fog_resolve: Option<(crysirror_scene::view::PostFogLayers, f32)>,
+    pub filmic: Option<crysirror_scene::view::FilmicCurve>,
+    pub sky_radiance: [f32; 3],
+    pub sky_rotation_degrees: f32,
+    pub direction: [f32; 3],
+    pub colour: [f32; 3],
+    pub intensity: f32,
+    pub ambient: f32,
+    character_directionality: f32,
+    character_scale: f32,
+    pub shadow_distance: f32,
+}
+
+// The adaptation pass recovers six stops from the scene buffer.
+pub(crate) const METER_OFFSET_EV: f32 = 6.;
+
+impl LevelLighting {
+    /// Lighting group +cc/+d0/+d4: ambient-scale, ambient-character-directionality,
+    /// ambient-character-scale. Approximate directionality by interpolating the
+    /// convolved field toward its spherical mean, preserving total diffuse energy.
+    pub(crate) fn character_probe(self, mut sh: [[f32; 3]; 9]) -> [[f32; 3]; 9] {
+        let gain = self.ambient * self.character_scale;
+        for (band, rgb) in sh.iter_mut().enumerate() {
+            let weight = if band == 0 { gain } else { gain * self.character_directionality };
+            *rgb = rgb.map(|v| v * weight);
+        }
+        sh
+    }
+
+    /// PPU 0x77af1c measures log2(luminance) + 6. Mode 1 (0x77aff8)
+    /// approaches set_point minus that value, clamps in EV and takes
+    /// 2^EV (0x77b0c0). The host clamps the meter instead of the gain
+    /// and includes 0.18 in its multiplier. Invert both conventions.
+    /// Shared adaptation uses an exponential step, not the PPU Euler step.
+    pub(crate) fn auto_exposure(self) -> Option<crysirror_scene::view::AutoExposure> {
+        let [low, high, seconds, set_point] = self.metering?;
+        let target = set_point - METER_OFFSET_EV;
+        let speed = 1. / seconds.max(0.0001);
+        let meter = crysirror_scene::view::AutoExposure {
+            min_log2: target - high, max_log2: target - low,
+            compensation: target - 0.18_f32.log2(),
+            speed_up: speed, speed_down: speed,
+        };
+        meter.validate().ok().map(|_| meter)
+    }
+}
+
+pub(crate) fn level_lighting(dc: &Dc, level: &str, symbols: &[String]) -> Option<LevelLighting> {
+    use crate::dc::sid;
+    if !dc.uc3 { return None; }
+    let module = dc.module(sid(level))?;
+    let (_, at) = module.entries.iter().find(|(name, at)| {
+        dc.mem.type_of(*at).ok() == Some(sid("render-settings"))
+            && symbols.iter().any(|s| sid(s) == *name)
+    })?;
+    read_lighting(dc, *at)
+}
+
+pub(crate) fn region_lighting(dc: &Dc, symbol: u32) -> Option<LevelLighting> {
+    if !dc.uc3 { return None; }
+    let at = *dc.symbols.get(&symbol)?;
+    if dc.mem.type_of(at).ok()? != crate::dc::sid("render-settings") { return None; }
+    read_lighting(dc, at)
+}
+
+fn read_lighting(dc: &Dc, at: u32) -> Option<LevelLighting> {
+    let f = |offset: u32| dc.mem.f32(at.checked_add(offset)?).ok().filter(|x| x.is_finite());
+    // Curve type 1, standard rational curve. The improved variant has
+    // separate black/white points and cannot use these coefficients.
+    let filmic = if dc.mem.u32(at.checked_add(0x70c)?).ok()? == 1
+        && dc.mem.u32(at.checked_add(0x730)?).ok()? == 0 {
+        Some(crysirror_scene::view::FilmicCurve {
+            white: f(0x710)?, shoulder: f(0x714)?, linear: f(0x718)?, angle: f(0x71c)?,
+            toe: f(0x720)?, toe_numerator: f(0x724)?, toe_denominator: f(0x728)?,
+            exposure_bias: f(0x72c)?,
+        })
+    } else { None };
+    let intensity = f(0x2ec)?;
+    // UC3 0x73049c aliases the same settings record for both groups.
+    // 0x730788 selects +0x4a0, 0x7307e0 reads the particle edge scalar.
+    let bank = |i| Some([f(i)?, f(i+4)?, f(i+8)?, f(i+12)?, f(i+16)?,
+                         f(i+20)?, f(i+24)?, f(i+28)?, f(i+32)?]);
+    let surface_fog = bank(0x230)?;
+    let fog_resolve = (|| {
+        let fog = post_fog_layers(surface_fog, [f(0x274)?, f(0x278)?, f(0x298)?], bank(0x4a0)?)?;
+        let edge = f(0xbd8)?;
+        (edge >= 0.).then_some((fog, edge))
+    })();
+    Some(LevelLighting {
+        // Misc +4, published alongside the three light intensities and
+        // ambient scale by 0x26c2f0..0x26c30c (g_basis3InGameScalar).
+        baked_vertex_scale: f(0xb64)?,
+        fog_resolve,
+        metering: if dc.mem.u32(at.checked_add(0x6f0)?).ok()? == 1 {
+            Some([f(0x6f4)?, f(0x6f8)?, f(0x704)?, f(0x708)?])
+        } else { None },
+        filmic,
+        sky_radiance: [f(0x2e0)?, f(0x2e4)?, f(0x2e8)?].map(|x| x * intensity),
+        sky_rotation_degrees: f(0x2f0)?,
+        direction: [f(0x20)?, f(0x24)?, f(0x28)?],
+        colour: [f(0)?, f(4)?, f(8)?],
+        intensity: f(0xc)?,
+        ambient: f(0xcc)?,
+        character_directionality: f(0xd0)?,
+        character_scale: f(0xd4)?,
+        shadow_distance: f(0xc0)?,
+    })
 }

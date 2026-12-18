@@ -2,7 +2,7 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 
 use crate::audio::{Ac3AudioChunk, Ac3AudioDecoder, MpaAudioChunk, MpaAudioDecoder, MpaFrameProbe};
-use crate::convert::frame_to_rgba_bt601_limited;
+use crate::convert::{frame_to_rgba_bt601_limited, frame_to_rgba_bt709_limited};
 use crate::demux::{Demuxer, Packet, StreamType};
 use crate::error::Result;
 use crate::video::{Decoder as VideoDecoder, Frame};
@@ -322,8 +322,8 @@ impl MpegAvPipeline {
         F: FnMut(MpegAvEvent),
     {
         // Video: flush delayed frames.
-        for f in self.vdec.flush_shared()? {
-            self.emit_video_frame(f, &mut on_event)?;
+        for (f, matrix) in self.vdec.flush_tagged()? {
+            self.emit_video_frame(f, matrix, &mut on_event)?;
         }
         Ok(())
     }
@@ -341,21 +341,24 @@ impl MpegAvPipeline {
     where
         F: FnMut(MpegAvEvent),
     {
-        let decoded: Vec<Arc<Frame>> = self.vdec.decode_shared(&pkt.data, pkt.pts_90k)?;
-        for f in decoded {
-            self.emit_video_frame(f, on_event)?;
+        for (f, matrix) in self.vdec.decode_tagged(&pkt.data, pkt.pts_90k)? {
+            self.emit_video_frame(f, matrix, on_event)?;
         }
         Ok(())
     }
 
-    fn emit_video_frame<F>(&mut self, f: Arc<Frame>, on_event: &mut F) -> Result<()>
+    fn emit_video_frame<F>(&mut self, f: Arc<Frame>, matrix: Option<u8>, on_event: &mut F) -> Result<()>
     where
         F: FnMut(MpegAvEvent),
     {
         let w = f.width as u32;
         let h = f.height as u32;
         let mut rgba = vec![0u8; (w as usize) * (h as usize) * 4];
-        frame_to_rgba_bt601_limited(&f, &mut rgba);
+        if matrix == Some(1) {
+            frame_to_rgba_bt709_limited(&f, &mut rgba);
+        } else {
+            frame_to_rgba_bt601_limited(&f, &mut rgba);
+        }
 
         let pts_ms = pts90k_opt_to_ms(f.pts_90k);
         on_event(MpegAvEvent::Video(MpegRgbaFrame {

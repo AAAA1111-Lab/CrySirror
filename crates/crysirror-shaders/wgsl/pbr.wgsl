@@ -369,6 +369,22 @@ fn strand_highlights(h:vec3<f32>) -> vec3<f32> {
     return strand_albedo * (p[0].rgb*p[0].w*strand_lobe(strand_one,h,p[2].z) +
         p[1].rgb*p[1].w*strand_lobe(strand_two,h,p[2].w));
 }
+// The same mask and exponents apply to the directional and tiled lights.
+var<private> probe_mask: vec2<f32>;
+fn probe_gloss(nh: f32) -> f32 {
+    let a = material.effect_params[2];
+    let b = material.effect_params[3];
+    let e = mix(vec2<f32>(a.y,b.y), vec2<f32>(a.z,b.z), probe_mask.y);
+    let cosine = clamp(nh, 0.0, 1.0);
+    return probe_mask.x * (a.x * pow(cosine, e.x) + b.x * pow(cosine, e.y));
+}
+fn probe_brdf(n:vec3<f32>, v:vec3<f32>, l:vec3<f32>, base:vec3<f32>) -> vec3<f32> {
+    let nl = dot(n,l);
+    let wrap = material.effect_params[0].rgb;
+    let diffuse = max((vec3<f32>(nl) + wrap) / (vec3<f32>(1.0) + wrap), vec3<f32>(0.0));
+    let nh = dot(n, v+l) / max(length(v+l), 1e-6);
+    return base * diffuse / PI + vec3<f32>(probe_gloss(nh) * max(nl,0.0));
+}
 var<private> local_gloss_mask: f32;
 fn masked_local_gloss(nh: f32) -> vec3<f32> {
     let p = material.effect_params;
@@ -376,6 +392,9 @@ fn masked_local_gloss(nh: f32) -> vec3<f32> {
 }
 
 fn brdf(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, base: vec3<f32>, metallic: f32, f0: vec3<f32>, a: f32, nv: f32) -> vec3<f32> {
+    if material.surface.y == 26.0 {
+        return probe_brdf(n, v, l, base);
+    }
     if material.surface.y == 14.0 {
         return base * (1.0 - metallic) / PI * toon_step(dot(n, l));
     }
@@ -1472,6 +1491,9 @@ fn fs_main(i: VertexOut, @builtin(front_facing) front: bool) -> @location(0) vec
     if frame.sun_color.w > 0.0 && nl > 0.0 {
         visibility = mix(1.0, sun_shadow(i.world, max(dot(ng, l), 0.0),i.clip.xy), frame.sun_color.w);
     }
+    if material.surface.y == 26.0 {
+        probe_mask = toon_hi.rb;
+    }
     let model_ambient=material.surface.y==19. && material.effect_params[3].y>0.5;
     if model_ambient && has_screen_light() && frame.sun_color.w>0. {
         // FP60 +3c0 only reads the shadow lane, not T13.rgb.
@@ -1484,6 +1506,9 @@ fn fs_main(i: VertexOut, @builtin(front_facing) front: bool) -> @location(0) vec
         visibility=baked_sun_resolve(i.world,i.baked_sun,visibility);
     }
     var direct = (kd * base.rgb / PI + spec) * frame.sun_color.rgb * frame.sun_dir.w * nl * visibility;
+    if material.surface.y == 26.0 {
+        direct = probe_brdf(n, v, l, base.rgb) * frame.sun_color.rgb * frame.sun_dir.w * visibility;
+    }
     if material.surface.y == 18.0 {
         direct=(base.rgb/PI + strand_highlights(h)) * frame.sun_color.rgb * frame.sun_dir.w * nl * visibility;
     }
@@ -1521,7 +1546,7 @@ fn fs_main(i: VertexOut, @builtin(front_facing) front: bool) -> @location(0) vec
         specular_ibl = material_cube(r) * eye.x;
         direct += frame.sun_color.rgb * frame.sun_dir.w * visibility * nl * eye.y * pow(nh, eye.z) * eye_gate;
     }
-    var occlusion = mix(1.0, occ_tex, material.params.w);
+    var occlusion = select(mix(1.0, occ_tex, material.params.w), 1.0, material.surface.y == 26.0);
     if frame.misc.x > 0.0 && material.alpha.x<2.0 {
         let ssao = textureLoad(ao_texture, vec2<i32>(i.clip.xy), 0).r;
         occlusion = occlusion * mix(1.0, ssao, min(frame.misc.x, 1.0));
@@ -1679,6 +1704,17 @@ fn fs_main(i: VertexOut, @builtin(front_facing) front: bool) -> @location(0) vec
         specular_ibl *= incident * eye_gate;
     }
     var base_ambient=kd_ibl*base.rgb*diffuse_irr/PI;
+    if material.surface.y == 26.0 {
+        // A low-frequency approximation of subsurface transport. Incoming
+        // light is already convolved, so do not apply Lambert a second time.
+        let p = material.effect_params;
+        let incident = instance_diffuse_light(n, diffuse_irr);
+        let back = instance_diffuse_light(-n, diffuse_irr);
+        let tint = mix(p[1].rgb, vec3<f32>(1.0), clamp(occ_sample.g * p[1].w, 0.0, 1.0));
+        base_ambient = base.rgb * tint * mix(incident, back, p[0].rgb);
+        let ha = (v + ng) / max(length(v + ng), 1e-6);
+        specular_ibl = instance_diffuse_light(r, diffuse_irr) * p[0].w * probe_gloss(dot(n,ha));
+    }
     if model_ambient && object.skin.w!=0u {
         // T6 at +6d0 is per-model cosine-convolved ambience; +700/+750
         // keep that diffuse separate from the authored specular tint (and AO).

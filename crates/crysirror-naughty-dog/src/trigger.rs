@@ -172,7 +172,7 @@ pub fn regions(p: &Loaded, payload: usize) -> Result<Vec<Region>> {
         ensure!(tags <= 256, "ND region tag count");
         let tag = |key: u32| -> Option<usize> {
             let at = p.ptr(a + 0x20).ok()?;
-            (0..tags).find(|k| p.u32(at + 8 * k).ok() == Some(key)).and_then(|k| p.ptr(p.ptr(at + 8 * k + 4).ok()?).ok())
+            (0..tags).find(|k| p.u32(at + 8 * k).ok() == Some(key)).and_then(|k| crate::region::tag_lambda(p, at + 8 * k + 4).ok())
         };
         // Entries `{key, type, value}` (+0x24, count `u16` +0x1c); type 4
         // holds a `StringId`.

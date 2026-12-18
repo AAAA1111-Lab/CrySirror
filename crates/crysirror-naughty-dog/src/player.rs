@@ -1336,6 +1336,11 @@ pub(crate) fn scripted_ap_entry_weight(elapsed: f32) -> f32 {
 }
 
 impl Animator {
+    /// The length of the bound state clip (0 before the first pose).
+    pub fn clock_duration(&self) -> f32 {
+        self.duration
+    }
+
     pub fn new(machine: Machine) -> Self {
         Self { machine, push_channel: None, npc_birth_life: None, initial_npc_job: None, npc_birth_released: false, current: Vec::new(), previous: Vec::new(), fade_time: 0., duration: 0., primary: None, main: None, requested_entry_phase: None, ordinary_slot_blend: None, ordinary_align: None, guard_ordinary_pose: None, bar_contact: false, landing: None, grip_tail: None, shimmy_dx: None }
     }

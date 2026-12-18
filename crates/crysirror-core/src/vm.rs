@@ -91,6 +91,11 @@ pub trait VmAdapter {
     fn observes_world_video(&self, _request_name: &str) -> bool {
         false
     }
+    /// This request owns a seekable MPEG input, not a whole-asset buffer.
+    /// Only adapters with a known container and retained source opt in.
+    fn streams_world_mpeg(&self, _request_name: &str) -> bool {
+        false
+    }
     /// Deliver a transport-only mailbox notice. Do not submit presentation
     /// or run scripts here; the adapter can consume it on its next step.
     fn world_video_notice(&mut self, _request_name: &str, _notice: WorldVideoNotice) -> Result<()> {

@@ -32,6 +32,7 @@ pub struct Combo {
     /// distinct from subsequent rows and the interval between presses.
     pub(crate) intro_seconds: Vec<f32>,
     intro_sync: Vec<Option<Strike>>,
+    pub(crate) close: Vec<(Strike, Strike)>,
     pub(crate) front_link: Option<FrontLink>,
 }
 
@@ -280,7 +281,26 @@ impl Combo {
             choices.next().is_none().then_some(pick)
         }).collect();
         let front_link = (!link.syncs.is_empty()).then_some(link);
-        Ok(Self { stages, intro_seconds, intro_sync, front_link })
+        // +4 selects the close open-ground introductions. Resolve the
+        // singleton receiver list against +10, never by parallel row index.
+        let mut close = Vec::new();
+        if dc.uc3 && let Some(array) = entry(dc.mem.u32(record + 4)?) {
+            let count = dc.mem.u32(array)?;
+            ensure!(count < 64, "close combo stage size");
+            let items = dc.mem.u32(array + 4)?;
+            for i in 0..count {
+                let row = items + ENTRY * i;
+                let list = dc.mem.u32(row + 0x4c)?;
+                if list == 0 || dc.mem.u32(row + 0x48)? != 0 || dc.mem.u32(row + 0x5c)? != 0
+                    || dc.mem.u32(list)? != 1 { continue; }
+                let target = dc.mem.u32(dc.mem.u32(list + 4)?)?;
+                let mut matches = sync.iter().filter(|s| s.npc == target);
+                if let Some(&next) = matches.next() && matches.next().is_none() {
+                    close.push((Strike { hero: dc.mem.u32(row)?, npc: dc.mem.u32(row + 12)? }, next));
+                }
+            }
+        }
+        Ok(Self { stages, intro_seconds, intro_sync, front_link, close })
     }
 
     pub(crate) fn following_intro(&self, intro: Strike) -> Option<Strike> {

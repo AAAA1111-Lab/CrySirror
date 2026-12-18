@@ -72,7 +72,7 @@ pub fn load_regions(p: &Loaded, payload: usize) -> Result<Vec<LoadRegion>> {
         if let Ok(t) = p.ptr(r + 0x20) {
             for k in 0..tags {
                 if p.u32(t + 8 * k)? == TAG_SCHEME {
-                    scheme = p.ptr(t + 8 * k + 4).and_then(|holder| p.ptr(holder)).ok();
+                    scheme = tag_lambda(p, t + 8 * k + 4).ok();
                 }
             }
         }
@@ -91,6 +91,14 @@ pub fn load_regions(p: &Loaded, payload: usize) -> Result<Vec<LoadRegion>> {
         if entries.iter().any(|(k,_)|level_key(*k)){out.push(LoadRegion { name, scheme, entries });}
     }
     Ok(out)
+}
+
+/// The script lambda of a region tag value at `at`. UC2 points at a holder
+/// of a pointer to a typed lambda; UC3 points at an untyped lambda record
+/// `{code, statics, 'function, ...}` ([`crate::script::is_lambda`]).
+pub(crate) fn tag_lambda(p: &crate::mesh::Loaded, at: usize) -> Result<usize> {
+    let holder = p.ptr(at)?;
+    if p.u32(holder + 8)? == crate::script::LAMBDA_FUNCTION { Ok(holder) } else { p.ptr(holder) }
 }
 
 /// Levels of scheme `n`: `(displayed, loaded without display)`.

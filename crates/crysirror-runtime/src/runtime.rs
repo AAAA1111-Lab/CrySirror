@@ -2833,7 +2833,9 @@ impl Runtime {
         }
         for (client, name, spec) in specs {
             let key = (client, name.clone());
-            let observed = self.world_video_subscriber(client, &name).is_some();
+            let subscriber = self.world_video_subscriber(client, &name);
+            let mpeg_reader = subscriber.as_ref().is_some_and(|s| s.vm.streams_world_mpeg(&name));
+            let observed = subscriber.is_some();
             if observed {
                 if self.world_video_notices.entry(key.clone()).or_insert_with(|| WorldVideoProgress {
                     slot: spec.slot, ..Default::default()
@@ -2856,9 +2858,15 @@ impl Runtime {
                 // Videos are decoded by one playback and can exceed the
                 // asset cache budget (Uncharted 2's 352 MB movies).
                 let opening = (|| -> Result<_> {
-                    let bytes = self.assets.read_uncached_for(ClientId(client), &spec.asset)?;
-                    let stream = crysirror_video::open(bytes.to_vec())
-                        .with_context(|| format!("video {name}: {}", spec.asset))?;
+                    let stream = if mpeg_reader {
+                        let path = VfsPath::new(crysirror_core::path::Mount::Asset, &spec.asset).map_err(|e| anyhow::anyhow!("{e}"))?;
+                        let storage = core(self.host.fs.storage(ClientId(client)))?;
+                        let source = core(storage.open_asset(&path))?;
+                        crysirror_video::open_mpeg_seekable(crysirror_resource::AssetIo::new(source)?)
+                    } else {
+                        let bytes = self.assets.read_uncached_for(ClientId(client), &spec.asset)?;
+                        crysirror_video::open(bytes.to_vec())
+                    }.with_context(|| format!("video {name}: {}", spec.asset))?;
                     crysirror_video::Player::new(stream, spec.looping)
                 })();
                 let player = match opening {
@@ -3960,6 +3968,87 @@ mod tests {
             r.sync_videos()?;
             assert_eq!(events.borrow().contains(&Event::Status(Notice::Retired)), enabled);
         }
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires an explicitly authorized local retail M2V"]
+    fn subscribed_world_mpeg_uses_scoped_reader_not_whole_asset_and_retires() -> Result<()> {
+        use crysirror_core::{Error, service::AssetReader, vfs::VfsProvider, vm::{VmAdapter, WorldVideoNotice as Notice}};
+        use std::{cell::RefCell, io::{Read, Seek, SeekFrom}, rc::Rc, sync::{Mutex, atomic::{AtomicUsize, Ordering}}};
+
+        struct Reader { file: Mutex<std::fs::File>, size: u64, largest: AtomicUsize }
+        impl AssetReader for Reader {
+            fn len(&self) -> crysirror_core::Result<u64> { Ok(self.size) }
+            fn read_at(&self, offset: u64, bytes: &mut [u8]) -> crysirror_core::Result<usize> {
+                if bytes.len() > 1 << 20 { return Err(Error::Limit("decoder requested whole movie")); }
+                self.largest.fetch_max(bytes.len(), Ordering::Relaxed);
+                let mut f = self.file.lock().unwrap();
+                f.seek(SeekFrom::Start(offset)).and_then(|_| f.read(bytes)).map_err(|e| Error::Io(e.to_string()))
+            }
+        }
+        struct Source(Arc<Reader>);
+        impl VfsProvider for Source {
+            fn kind(&self) -> &'static str { "installed-mpeg-fixture" }
+            fn read(&self, _: &str) -> crysirror_core::Result<Vec<u8>> { Err(Error::Limit("whole reads disabled by fixture")) }
+            fn open(&self, relative: &str) -> crysirror_core::Result<Arc<dyn AssetReader>> {
+                if relative == "intro.m2v" { Ok(self.0.clone()) } else { Err(Error::NotFound) }
+            }
+            fn exists(&self, relative: &str) -> bool { relative == "intro.m2v" }
+        }
+        #[derive(Debug, PartialEq, Eq)]
+        enum Event { Frame(u64), Status(Notice) }
+        struct Observer(Rc<RefCell<Vec<Event>>>);
+        impl VmAdapter for Observer {
+            fn engine_id(&self) -> &'static str { "world-video-reader-test" }
+            fn snapshot_schema(&self) -> u32 { 1 }
+            fn step(&mut self, _: &mut dyn HostServices, _: InputFrame, _: u32) -> crysirror_core::Result<VmYield> {
+                unreachable!("module test does not run a game")
+            }
+            fn snapshot(&self) -> crysirror_core::Result<Vec<u8>> { Ok(Vec::new()) }
+            fn restore(&mut self, _: &[u8]) -> crysirror_core::Result<()> { Ok(()) }
+            fn video_frame_published(&mut self, _: &mut dyn HostServices, _: &str, i: u64) -> crysirror_core::Result<()> {
+                self.0.borrow_mut().push(Event::Frame(i)); Ok(())
+            }
+            fn observes_world_video(&self, _: &str) -> bool { true }
+            fn streams_world_mpeg(&self, name: &str) -> bool { name == "stream-unique" }
+            fn world_video_notice(&mut self, _: &str, notice: Notice) -> crysirror_core::Result<()> {
+                self.0.borrow_mut().push(Event::Status(notice)); Ok(())
+            }
+        }
+
+        let file = std::fs::File::open(std::env::var_os("CRYSIRROR_SWITCH_M2V").context("explicit installed movie path")?)?;
+        let size = file.metadata()?.len();
+        ensure!(size > 64 << 20);
+        let reader = Arc::new(Reader { file: Mutex::new(file), size, largest: AtomicUsize::new(0) });
+        let (_profile, mut runtime) = runtime();
+        let client = ClientId(1);
+        runtime.mount_provider(client, "source", Arc::new(Source(reader.clone())))?;
+        let events = Rc::new(RefCell::new(Vec::new()));
+        runtime.sessions[0].vm = Box::new(Observer(events.clone()));
+        runtime.sessions[0].yielded = VmYield::WaitForInput;
+        let submit = |r: &mut Runtime, name: &str, asset: Option<&str>| -> Result<()> {
+            let video = asset.map(|path| serde_json::json!({"asset": path, "time_ms": 0, "playing": false}));
+            core(r.host.submit_engine(client, 1, &serde_json::to_vec(
+                &serde_json::json!({"world": [{"op": "set_video", "name": name, "video": video}]})
+            )?))?;
+            r.sync_videos()
+        };
+        submit(&mut runtime, "unchanged-buffered", Some("source/intro.m2v"))?;
+        assert!(matches!(&events.borrow()[..], [Event::Status(Notice::DecoderFailed(s))] if s.contains("whole reads disabled")));
+        submit(&mut runtime, "unchanged-buffered", None)?;
+        events.borrow_mut().clear();
+
+        submit(&mut runtime, "stream-unique", Some("source/intro.m2v"))?;
+        runtime.sync_videos()?;
+        assert_eq!(&*events.borrow(), &[Event::Frame(0), Event::Status(Notice::FirstPicture)]);
+        assert_eq!(reader.largest.load(Ordering::Relaxed), 1 << 20);
+        assert!(runtime.assets.surface(client, "__surface/1000").is_some());
+        assert_eq!(runtime.video_status(client, "stream-unique").map(|s| (s.width, s.height)), Some((1280,720)));
+        submit(&mut runtime, "stream-unique", None)?;
+        assert_eq!(events.borrow().last(), Some(&Event::Status(Notice::Retired)));
+        assert!(runtime.assets.surface(client, "__surface/1000").is_none());
+        assert!(!events.borrow().contains(&Event::Status(Notice::DecoderEof)));
         Ok(())
     }
 

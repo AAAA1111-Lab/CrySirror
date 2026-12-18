@@ -1,4 +1,4 @@
-//! Plain PSARC 1.3, 64 KiB zlib profile. All multi-byte fields are big-endian.
+//! Plain PSARC 1.2/1.3, 64 KiB zlib profile. All multi-byte fields are big-endian.
 //! The first record is the file-name manifest. Its names identify subsequent
 //! records in table order; their MD5s are over the original UTF-8 path bytes.
 use anyhow::{Context, Result, ensure};
@@ -128,7 +128,10 @@ impl ArchiveFormat for Psarc {
         let mut h = [0; HEADER];
         read_exact_at(source, 0, &mut h)?;
         Ok(
-            if &h[..12] == b"PSAR\0\x01\0\x03zlib"
+            // 1.2 (Uncharted) and 1.3 (Uncharted 2/3) share this layout.
+            if &h[..4] == b"PSAR"
+                && matches!(word(&h[4..]), 0x0001_0002 | 0x0001_0003)
+                && &h[8..12] == b"zlib"
                 && word(&h[16..]) == STRIDE as u32
                 && word(&h[24..]) == BLOCK as u32
                 && word(&h[28..]) == 0

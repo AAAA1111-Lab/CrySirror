@@ -210,6 +210,12 @@ pub fn controller_clip_binds(p: &Loaded, payload: usize, receiver: &crate::skele
     Ok(p.u32(payload+0x14)? == receiver.animation_bank && hierarchy(p, payload)? == receiver.hash)
 }
 
+/// A UC3 streamed clip: the CD block is only its 0x30-byte header; the
+/// frame data is in `animstream4.psarc`.
+pub fn streamed(p: &Loaded, payload: usize) -> bool {
+    p.ptr(payload + 8).ok().filter(|cd| p.u32(*cd).ok() == Some(MAGIC)).and_then(|cd| p.u32(cd + 8).ok()) == Some(0x30)
+}
+
 /// Decode the clip of an `ANIM` payload for a skeleton with `animated`
 /// animated joints.
 pub fn decode(p: &Loaded, payload: usize, name: &str, animated: usize) -> Result<Clip> {
@@ -477,6 +483,11 @@ fn decode_joint_program(data: &[u8], animated: usize, frames: usize, base: usize
 /// turns 180°, `jump-long` drops 3.25 m over 6.98 m.
 pub(crate) fn raw_transforms(p: &Loaded, payload: usize, name: u32) -> Option<Vec<(Vec3, Quat, Vec3)>> {
     let raw = p.ptr(payload + 0xc).ok()?;
+    if let (Ok(names), Ok(datas)) = (p.ptr(raw + 4), p.ptr(raw + 8)) {
+        let count = (p.u32(raw).ok()? as usize).min(64);
+        let i = (0..count).find(|i| p.u32(names + 4 * i).ok() == Some(name))?;
+        return uc3_raw_transforms(p, p.ptr(datas + 4 * i).ok()?);
+    }
     let count = p.u32(raw).ok()? as usize;
     if count > 64 {
         return None;
@@ -521,6 +532,78 @@ pub(crate) fn raw_transforms(p: &Loaded, payload: usize, name: u32) -> Option<Ve
             .collect();
     }
     None
+}
+
+/// A UC3 raw channel: `{u16 frames, u16 flags, samples*}`. The samples
+/// hold frame 0 `{rotation, tx, ty, tz, sx, sy, sz}` and then, for each
+/// later frame, only the varying components in that order. Flag bit 0
+/// stores the rotation as one angle about Y (heading π/2 − angle; the
+/// 90° left start runs 1.57 → 0) instead of a quaternion; a clear bit 3
+/// varies the rotation, bit 2 `tx`/`tz`, bit 4 `ty`. Clear bits 5..7
+/// store independent scale components. In the UC3 camera bank, 0xc0
+/// adds the focal length and 0x40 also adds a binary channel. Bit 8
+/// selects big-endian floats in place of halves, including the prefix.
+fn uc3_raw_transforms(p: &Loaded, data: usize) -> Option<Vec<(Vec3, Quat, Vec3)>> {
+    let head = p.u32(data).ok()?;
+    let (frames, flags) = ((head >> 16) as usize, head & 0xffff);
+    if frames == 0 || frames > 1 << 14 || flags & 0xfe00 != 0 {
+        return None;
+    }
+    let at = p.ptr(data + 4).ok()?;
+    let angle = flags & 1 != 0;
+    let rotation_width = if angle { 1 } else { 4 };
+    let stride = if flags & 0x100 != 0 { 4 } else { 2 };
+    let (vary_r, vary_xz, vary_y) = (flags & 8 == 0, flags & 4 == 0, flags & 0x10 == 0);
+    let vary_scale = [0x20, 0x40, 0x80].map(|bit| flags & bit == 0);
+    let per_frame = usize::from(vary_r) * rotation_width + usize::from(vary_xz) * 2
+        + usize::from(vary_y) + vary_scale.iter().filter(|&&v| v).count();
+    let prefix = rotation_width + 6;
+    p.data.get(at..at + stride * (prefix + per_frame * (frames - 1)))?;
+    let h = |k: usize| {
+        let value = if stride == 4 { p.f32(at + 4 * k).ok()? } else { half(p.u16(at + 2 * k).ok()?) };
+        value.is_finite().then_some(value)
+    };
+    let rotation = |k: usize| -> Option<Quat> {
+        if angle {
+            return Some(Quat::from_rotation_y(std::f32::consts::FRAC_PI_2 - h(k)?));
+        }
+        let q = Quat::from_xyzw(h(k)?, h(k + 1)?, h(k + 2)?, h(k + 3)?);
+        (q.is_finite() && q.length_squared() > 1e-4).then(|| q.normalize())
+    };
+    let first_r = rotation(0)?;
+    let first_t = Vec3::new(h(rotation_width)?, h(rotation_width + 1)?, h(rotation_width + 2)?);
+    let scale = Vec3::new(h(rotation_width + 3)?, h(rotation_width + 4)?, h(rotation_width + 5)?);
+    let mut out = vec![(first_t, first_r, scale)];
+    for f in 1..frames {
+        let mut k = prefix + per_frame * (f - 1);
+        let (mut t, mut r) = (first_t, first_r);
+        if vary_r {
+            r = rotation(k)?;
+            k += rotation_width;
+        }
+        if vary_xz {
+            t.x = h(k)?;
+            k += 1;
+        }
+        if vary_y {
+            t.y = h(k)?;
+            k += 1;
+        }
+        if vary_xz {
+            t.z = h(k)?;
+            k += 1;
+        }
+        let mut s = scale;
+        for (axis, varies) in vary_scale.iter().enumerate() {
+            if *varies {
+                s[axis] = h(k)?;
+                k += 1;
+            }
+        }
+        debug_assert_eq!(k, prefix + per_frame * f);
+        out.push((t, r, s));
+    }
+    Some(out)
 }
 
 fn raw_channel(p: &Loaded, payload: usize, name: u32) -> Option<Vec<(Vec3, Quat)>> {

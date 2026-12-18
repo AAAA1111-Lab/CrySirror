@@ -22254,6 +22254,18 @@
         },
         {
           "default": null,
+          "doc": "Opt-in original title HDR RGB glow, separate from generic PBR bloom and display HDR. The field is published only by the exact engine view.",
+          "name": "nd_title_glow",
+          "rust_type": "Option<NdTitleGlow>"
+        },
+        {
+          "default": null,
+          "doc": "Title-only native SDR display transfer; the exact authored camera must match the camera in the current scene submission.",
+          "name": "nd_title_sdr_camera",
+          "rust_type": "Option<Camera>"
+        },
+        {
+          "default": null,
           "doc": "Display RGB cube flattened to a strip of horizontal blue slices.",
           "name": "color_lut",
           "rust_type": "Option<ColorLut>"
@@ -23731,6 +23743,12 @@
           "doc": "Shifted strand lobes; optional material-local reflection cube (packed in the emissive atlas) is lit and tinted by the hair albedo, not emissive.",
           "name": "hair_strands",
           "rust_type": "lobe1: [f32;4], lobe2: [f32;4], shift: [f32;2], exponent: [f32;2], noise_repeat: f32, noise_scale: f32, env_scale: f32, spec_saturation: f32"
+        },
+        {
+          "default": null,
+          "doc": "Directional diffuse from the model's irradiance probe, with optional coloured backscatter and two specular lobes. Each lobe stores [strength, exponent at blue=0, exponent at blue=1]. Specular red masks both lobes, occlusion green controls the indirect tint.",
+          "name": "probe_lit_surface",
+          "rust_type": "scatter: [f32; 3], occluded: [f32; 3], occlusion_gain: f32, primary: [f32; 3], secondary: [f32; 3], environment_gain: f32"
         },
         {
           "default": null,
@@ -31714,7 +31732,7 @@
       "used_by": "UiEvent.widget client/local identity"
     }
   ],
-  "fingerprint": "baaddcafd570b9d0",
+  "fingerprint": "eabed56830f43989",
   "generated_by": "crysirror-engine api_doc (tests/api_docs.rs)",
   "globals": [
     {

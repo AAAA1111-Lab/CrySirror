@@ -35,10 +35,10 @@ fn file(dir: &Dir, path: &str) -> Result<Arc<dyn AssetReader>> {
 struct Modules(ArchiveMount);
 impl ModuleSource for Modules {
     fn names(&self) -> Vec<String> {
-        self.0.list().unwrap_or_default().into_iter().filter_map(|p| p.strip_suffix(".bin").map(str::to_owned)).collect()
+        ModuleSource::names(&self.0)
     }
     fn read(&self, name: &str) -> Result<Vec<u8>> {
-        Ok(read_all(self.0.open(&format!("{name}.bin"))?.as_ref(), 32 << 20)?)
+        ModuleSource::read(&self.0, name)
     }
 }
 
@@ -155,7 +155,7 @@ fn task_spawners(paks: &ArchiveMount, all: &std::collections::BTreeMap<String, c
 
 /// `--all`: every task subnode in task order for `FRAMES` frames each;
 /// prints per-task process counts and errors and the game-wide missing
-/// natives.
+/// natives. `ND_ALL_ERRORS=1` also prints every task's error messages.
 fn all_tasks(modules: &Modules, paks: &ArchiveMount, all: &std::collections::BTreeMap<String, crysirror_naughty_dog::Level>, frames: u32) -> Result<()> {
     let mut world = Stub::default();
     let names: Vec<String> = {
@@ -197,6 +197,11 @@ fn all_tasks(modules: &Modules, paks: &ArchiveMount, all: &std::collections::BTr
             *missing.entry(n).or_default() += c;
         }
         println!("{task:48} level {level:28} ingame {packages:2} procs {started:4} errors {:4} vm {vm_errors:3}{}", game.rt.inner.errors.len(), fault.map(|f| format!(" FAULT {f}")).unwrap_or_default());
+        if std::env::var_os("ND_ALL_ERRORS").is_some() {
+            for e in &game.rt.inner.errors {
+                println!("  ! {task}: {e}");
+            }
+        }
     }
     let mut missing: Vec<_> = missing.into_iter().collect();
     missing.sort_by(|a, b| b.1.cmp(&a.1));
@@ -221,11 +226,15 @@ fn main() -> Result<()> {
         let (_, a) = registry.open(file(&disc, &format!("{main}/{name}"))?, Some("sony/psarc"), &context)?;
         Ok(ArchiveMount::new(a, context.clone())?)
     };
-    let modules = Modules(open("dc1.psarc")?);
+    let title = crysirror_naughty_dog::title::TITLES.into_iter()
+        .find(|t| disc.exists(format!("{main}/{}", t.manifest())) && disc.exists(format!("{main}/{}", t.package_archive())))
+        .context("no Uncharted level manifest")?;
+    println!("title {}", title.name);
+    let modules = Modules(open(title.modules)?);
     if args.get(1).is_some_and(|a| a == "--all") {
-        let manifest = read_all(file(&disc, &format!("{main}/pak22.txt"))?.as_ref(), 4 << 20)?;
+        let manifest = read_all(file(&disc, &format!("{main}/{}", title.manifest()))?.as_ref(), 4 << 20)?;
         let all = levels(std::str::from_utf8(&manifest)?)?;
-        return all_tasks(&modules, &open("pak22.psarc")?, &all, frames);
+        return all_tasks(&modules, &open(&title.package_archive())?, &all, frames);
     }
     let mut world = Stub::default();
     let mut game = Game::boot(&modules, &mut world)?;
@@ -235,7 +244,7 @@ fn main() -> Result<()> {
         for node in graph.order.iter().filter_map(|id| graph.node(*id)) {
             for id in &node.order {
                 if let Some(sub) = node.subnodes.iter().find(|s| s.id == *id) {
-                    println!("{}\t{}\t{}\t{}\t{}", node.name, sub.name, sub.level, sub.continue_player.as_deref().unwrap_or(""), node.ss_module);
+                    println!("{}\t{}\t{}\t{}\t{}\t{:?}", node.name, sub.name, sub.level, sub.continue_player.as_deref().unwrap_or(""), node.ss_module, sub.manager);
                 }
             }
         }
@@ -247,17 +256,19 @@ fn main() -> Result<()> {
     let s = &n.subnodes[sub];
     println!("task {} (node {}, world {}, module {}) level {} continue {:?}", s.name, n.name, n.world, n.ss_module, s.level, s.continue_player);
     // Level packages: the subnode's level, its caches and the world level.
-    let manifest = read_all(file(&disc, &format!("{main}/pak22.txt"))?.as_ref(), 4 << 20)?;
+    let manifest = read_all(file(&disc, &format!("{main}/{}", title.manifest()))?.as_ref(), 4 << 20)?;
     let all = levels(std::str::from_utf8(&manifest)?)?;
     let mut packages = Vec::new();
+    let mut symbols = Vec::new();
     for l in std::iter::once(&s.level).chain(all.get(&s.level).map(|l| &l.caches).into_iter().flatten()).chain(std::iter::once(&n.world)) {
+        symbols.extend(all.get(l).map(|l| l.symbols.clone()).unwrap_or_default());
         for p in all.get(l).map(|l| l.packages.as_slice()).unwrap_or_default() {
             if !packages.contains(p) {
                 packages.push(p.clone());
             }
         }
     }
-    let paks = open("pak22.psarc")?;
+    let paks = open(&title.package_archive())?;
     let mut records = Vec::new();
     for p in &packages {
         let exact = format!("{p}.pak");
@@ -280,6 +291,7 @@ fn main() -> Result<()> {
             world.spawned.insert(sid(&r.name));
         }
     }
+    game.load_symbols(&modules, &mut world, &symbols)?;
     let started = game.start(&modules, &mut world, &records)?;
     println!("packages {} spawners {} processes {started}; modules now {}", packages.len(), records.len(), game.loaded.len());
     for f in 0..frames {

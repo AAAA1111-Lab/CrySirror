@@ -2,11 +2,14 @@
 //! Particle effects of the `part-*.bin` DC modules and their presentation
 //! through the shared VFX service.
 //!
-//! An `effect-group-desc` (+0xc emitter count, +0x14 emitter `StringId`s)
+//! An `effect-group-desc` (+0xc count, +0x14 emitter IDs or +0x18 in UC3)
 //! names `particle-effect-desc`s. Trigger regions name the module to load
 //! (`part-module` entry; `menu-temple-ingame10`'s `part-menu`), and
 //! `PartSpawner` spawners place a group (`particle-group` string) with
 //! `color`, `alpha`, `sprite-scale` and `effect-scale` tags (`sub_7616E8`).
+//!
+//! UC3 ParticleSpawner groups resolve through module exports. The v14
+//! reader covers continuous front-end volumes, not all gameplay effects.
 //!
 //! Descriptor (version 8, magic 0xde5c; offsets from the object):
 //! curves (+0x24 count, +0x30 `{u16 count, u16 first}` headers, +0x34
@@ -420,10 +423,10 @@ impl Library {
             if kind == Some(sid("effect-group-desc")) {
                 let count = m.u32(a + 0xc)?;
                 ensure!(count <= 256, "ND effect group size");
-                let array = m.u32(a + 0x14)?;
+                let array = m.u32(a + if dc.uc3 { 0x18 } else { 0x14 })?;
                 out.groups.insert(*n, (0..count).map(|i| m.u32(array + 4 * i)).collect::<Result<_>>()?);
             } else if kind == Some(sid("particle-effect-desc")) {
-                if let Some(e) = effect(&dc, *a)? {
+                if let Some(e) = effect(&dc, *a, *n)? {
                     out.effects.insert(*n, e);
                 }
             }
@@ -450,16 +453,24 @@ fn vec3(dc: &Dc, at: u32) -> Result<Vec3> {
     Ok(Vec3::new(dc.mem.f32(at)?, dc.mem.f32(at + 4)?, dc.mem.f32(at + 8)?))
 }
 
-/// A version-8 descriptor; `None` for other versions.
-fn effect(dc: &Dc, p: u32) -> Result<Option<Effect>> {
+/// UC3's bitmap modules store a descriptor with a 12-byte prefix.
+/// v14 moves the array counts to +120 and the relocated arrays to +134.
+/// The arrays themselves retain the v8 cubic, ramp, map and VM encodings.
+fn effect(dc: &Dc, p: u32, symbol: u32) -> Result<Option<Effect>> {
     let m = &dc.mem;
-    ensure!(u16_at(dc, p)? == MAGIC, "ND particle descriptor magic");
-    if u16_at(dc, p + 2)? != VERSION {
+    let v14 = dc.uc3;
+    let at = |old, new| p + if v14 { new } else { old };
+    let header = at(0, 0xc);
+    ensure!(u16_at(dc, header)? == MAGIC, "ND particle descriptor magic");
+    let version = u16_at(dc, header + 2)?;
+    if v14 {
+        ensure!(version == 14 && m.u32(p + 0x14)? == symbol, "unsupported particle descriptor {symbol:08x} version {version}");
+    } else if version != VERSION {
         return Ok(None);
     }
     let curves = {
-        let (heads, bodies) = (m.u32(p + 0x30)?, m.u32(p + 0x34)?);
-        (0..u32::from(u16_at(dc, p + 0x24)?))
+        let (heads, bodies) = (m.u32(at(0x30, 0x134))?, m.u32(at(0x34, 0x138))?);
+        (0..u32::from(u16_at(dc, at(0x24, 0x120))?))
             .map(|i| {
                 let (n, first) = (u32::from(u16_at(dc, heads + 4 * i)?), u32::from(u16_at(dc, heads + 4 * i + 2)?));
                 ensure!(n <= 64, "ND particle curve size");
@@ -478,8 +489,8 @@ fn effect(dc: &Dc, p: u32) -> Result<Option<Effect>> {
             .collect::<Result<Vec<_>>>()?
     };
     let ramps = {
-        let (heads, keys) = (m.u32(p + 0x38)?, m.u32(p + 0x3c)?);
-        (0..u32::from(u16_at(dc, p + 0x28)?))
+        let (heads, keys) = (m.u32(at(0x38, 0x13c))?, m.u32(at(0x3c, 0x140))?);
+        (0..u32::from(u16_at(dc, at(0x28, 0x124))?))
             .map(|i| {
                 let (input, n, h) = (u8_at(dc, heads + 4 * i)?, u32::from(u8_at(dc, heads + 4 * i + 1)?), u16_at(dc, heads + 4 * i + 2)?);
                 let first = u32::from(h & 0x1fff);
@@ -488,9 +499,9 @@ fn effect(dc: &Dc, p: u32) -> Result<Option<Effect>> {
             })
             .collect::<Result<Vec<_>>>()?
     };
-    let table = m.u32(p + 0xa4)?;
+    let table = m.u32(at(0xa4, 0x150))?;
     let mut slots = HashMap::new();
-    for i in 0..u32::from(u8_at(dc, p + 0x9b)?) {
+    for i in 0..u32::from(u8_at(dc, at(0x9b, 0x12c))?) {
         let slot = m.u32(table + 8 * i + 4)? as i32;
         if (0..256).contains(&slot) {
             slots.insert(m.u32(table + 8 * i)?, slot as usize);
@@ -509,10 +520,10 @@ fn effect(dc: &Dc, p: u32) -> Result<Option<Effect>> {
     let mut color_sources = [None; 4];
     let mut shader_sources = [None; 4];
     let mut light_map=None;
-    let headers = m.u32(p + 0x58)?;
-    let parameters = m.u32(p + 0x5c)?;
-    let count = u32::from(u16_at(dc, p + 0x4e)?);
-    for i in 0..u32::from(u8_at(dc, p + 0x4d)?) {
+    let headers = m.u32(at(0x58, 0x148))?;
+    let parameters = m.u32(at(0x5c, 0x14c))?;
+    let count = u32::from(u16_at(dc, at(0x4e, 0x12a))?);
+    for i in 0..u32::from(u8_at(dc, at(0x4d, 0x128))?) {
         let header = m.bytes(headers + 4 * i, 4)?;
         if header[0]==8 && header[1]==8 {
             // The cull job at 0x14588 tests type 8 before 0x9ba8 verifies
@@ -559,10 +570,10 @@ fn effect(dc: &Dc, p: u32) -> Result<Option<Effect>> {
         }
     }
     let constants = {
-        let base = m.u32(p + 0xb0)?;
-        (0..u32::from(u8_at(dc, p + 0x9e)?)).map(|i| m.f32(base + 4 * i)).collect::<Result<Vec<_>>>()?
+        let base = m.u32(at(0xb0, 0x15c))?;
+        (0..u32::from(u8_at(dc, at(0x9e, 0x12f))?)).map(|i| m.f32(base + 4 * i)).collect::<Result<Vec<_>>>()?
     };
-    let sh = m.u32(p + 0xec)?;
+    let sh = m.u32(at(0xec, 0x160))?;
     let shape = if m.u32(sh)? == 0 {
         let life = match u8_at(dc, sh + 5)? {
             0 => Life::Infinite,
@@ -591,36 +602,44 @@ fn effect(dc: &Dc, p: u32) -> Result<Option<Effect>> {
         }
     };
     let mut fields = Vec::new();
-    for k in 0..u32::from(u8_at(dc, p + 0x9f)?).min(7) {
-        let q = m.u32(p + 0xf0 + 4 * k)?;
-        if q == 0 {
-            continue;
+    // v14 stores field data separately. Do not walk it as v8 pointers.
+    if !v14 {
+        for k in 0..u32::from(u8_at(dc, p + 0x9f)?).min(7) {
+            let q = m.u32(p + 0xf0 + 4 * k)?;
+            if q == 0 {
+                continue;
+            }
+            let magnitude = m.f32(q + 8)?;
+            fields.push(match m.u32(q)? {
+                2 => Field::Drag(magnitude),
+                3 => Field::Gravity { magnitude, direction: vec3(dc, q + 0x50)? },
+                8 => Field::Turbulence { magnitude, frequency: m.f32(q + 0x50)? },
+                5 => Field::Radial { magnitude, position: vec3(dc, q + 0x20)?, max_distance: m.f32(q + 0x10)? },
+                other => Field::Other(other),
+            });
         }
-        let magnitude = m.f32(q + 8)?;
-        fields.push(match m.u32(q)? {
-            2 => Field::Drag(magnitude),
-            3 => Field::Gravity { magnitude, direction: vec3(dc, q + 0x50)? },
-            8 => Field::Turbulence { magnitude, frequency: m.f32(q + 0x50)? },
-            5 => Field::Radial { magnitude, position: vec3(dc, q + 0x20)?, max_distance: m.f32(q + 0x10)? },
-            other => Field::Other(other),
-        });
     }
+    let emission = m.f32(at(0xc8, 0x44))?;
     Ok(Some(Effect {
         launch,
         fields,
-        name: m.cstr(m.u32(p + 0x10)?).unwrap_or_default(),
-        flags: m.u32(p + 0x44)?,
-        orientation: u8_at(dc, p + 0x4c)?,
-        pass_bucket: u8_at(dc, p + 0x48)? & 15,sort_priority:(u16_at(dc,p+0x4a)?&127)as u8,
-        material: m.u32(p + 0x60)?,
+        name: if v14 { format!("particle-{symbol:08x}") } else { m.cstr(m.u32(p + 0x10)?).unwrap_or_default() },
+        // Only map the looping rate envelope for continuous v14 roots.
+        flags: if v14 {
+            if emission >= 2f32.powi(64) && m.u32(p + 0x28)? & 2 != 0 { FLAG_REPEAT_EMISSION } else { 0 }
+        } else { m.u32(p + 0x44)? },
+        orientation: if v14 { 0 } else { u8_at(dc, p + 0x4c)? },
+        pass_bucket: if v14 { 3 } else { u8_at(dc, p + 0x48)? & 15 },
+        sort_priority: if v14 { 0 } else { (u16_at(dc,p+0x4a)?&127)as u8 },
+        material: m.u32(at(0x60, 0x34))?,
         slots,
         color_sources, shader_sources, light_map,
         constants,
         curves,
         ramps,
-        spawn: program(u32::from(u8_at(dc, p + 0x9c)?), p + 0xa8)?,
-        update: program(u32::from(u8_at(dc, p + 0x9d)?), p + 0xac)?,
-        emission: m.f32(p + 0xc8)?,
+        spawn: program(u32::from(u8_at(dc, at(0x9c, 0x12d))?), at(0xa8, 0x154))?,
+        update: program(u32::from(u8_at(dc, at(0x9d, 0x12e))?), at(0xac, 0x158))?,
+        emission,
         shape,
     }))
 }
@@ -1377,5 +1396,69 @@ mod tests {
         assert!((curve.sample(0.5)[3] - 0.6).abs() < 1e-5);
         assert_eq!(curve.sample(1.)[3], 0.);
         Ok(())
+    }
+}
+
+
+/// Translate the continuous box emitters in v14 front-end packages.
+/// Like the earlier volume callback, +58 scales the local direction
+/// independently of the +50 speed term. The placement supplies the rotation.
+pub(crate) fn apply_volume_wind(effect: &Effect, spec: &mut crysirror_vfx::EmitterSpec) {
+    if !matches!(effect.shape, Shape::Volume { kind: 0, .. }) { return; }
+    let l = &effect.launch;
+    let mut velocity = l.direction * effect.param(l.away_from_center, 0.);
+    // The parent frame is reflected by the adapter.
+    velocity.x *= -1.;
+    if let Some(axis) = velocity.try_normalize() {
+        spec.initialize.direction = axis.to_array().into();
+        spec.initialize.speed = [velocity.length(); 2];
+        spec.initialize.spread_degrees = 0.;
+    }
+    // A mean rate loses the quiet intervals between gusts. Integrate
+    // the looping envelope at 60 Hz into the shared birth schedule.
+    let (period, looping) = effect.emission_span();
+    if !looping || effect.emission < 2f32.powi(64) || !(0.0..=60.).contains(&period) || period == 0. { return; }
+    let steps = (period * 60.).ceil() as usize;
+    let dt = period / steps as f32;
+    let mut remainder = 0.;
+    let mut bursts = Vec::new();
+    for i in 0..steps {
+        let time = i as f32 * dt;
+        remainder += effect.param(effect.emission, time + dt * 0.5).clamp(0., 1000.) * dt;
+        let count = remainder.floor() as u32;
+        if count != 0 {
+            bursts.push(crysirror_vfx::Burst { time, count });
+            remainder -= count as f32;
+        }
+    }
+    if !bursts.is_empty() {
+        spec.spawn.rate = 0f32.into();
+        spec.spawn.bursts = bursts;
+        spec.spawn.burst_looping = true;
+    }
+}
+
+pub(crate) fn swirl_pass(name: &str) -> bool {
+    name.ends_with("/dust-swirl-no-ztest/default") || name.ends_with("/dust-swirl-ss/default")
+}
+
+/// The long dimension of directed dust follows the emitter's wind.
+/// The screen-space material reconstructs a surface from the depth buffer.
+/// Approximate that footprint on the placement's tangent plane. A vertical
+/// camera billboard incorrectly projects the dust onto the sky.
+pub(crate) fn orient_wind(name: &str, spec: &mut crysirror_vfx::EmitterSpec, frame: &mut Mat4) {
+    use crysirror_vfx::{FacingMode, RenderSpec, SpawnShape};
+    let RenderSpec::Sprite { facing, .. } = &mut spec.render else { return };
+    if !swirl_pass(name) { return; }
+    if name.ends_with("/dust-swirl-ss/default") {
+        if let SpawnShape::Box { half_extent } = &mut spec.initialize.shape {
+            half_extent.swap(1, 2);
+        }
+        // The +Z launch direction is +Y in this XZ sprite basis.
+        spec.initialize.direction = Vec3::Y.to_array().into();
+        *frame *= Mat4::from_rotation_x(std::f32::consts::FRAC_PI_2);
+        *facing = FacingMode::Local;
+    } else if spec.initialize.speed[1] > 0. {
+        *facing = FacingMode::Velocity;
     }
 }

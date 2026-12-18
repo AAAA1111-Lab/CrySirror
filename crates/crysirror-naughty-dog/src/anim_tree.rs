@@ -65,6 +65,15 @@ pub struct Graph {
     pub module: u32,
     info: u32,
     instance: u32,
+    /// UC3 tree and state lambdas take holders, not the blocks: leaves
+    /// and blends `(info holder, instance holder[, phase])`, state
+    /// lambdas `(state, info holder, ...)`, each reading `*(holder + 8)`.
+    /// That native object nests pointers (+0x14, +0x44) the runtime has
+    /// not reconstructed; it is zero here, so lambdas that follow them
+    /// fault and the node keeps its authored default (see `uc3_faults`).
+    uc3: Option<(u32, u32)>,
+    /// UC3 lambda calls that faulted and fell back to the stored value.
+    pub uc3_faults: u64,
     /// Movement-type `StringId` by index.
     pub movement_types: Vec<u32>,
     /// 63F2EC → 644E54; +80 gates the directed turn out of run.
@@ -157,7 +166,8 @@ impl Graph {
     /// Load the player's `anim-player.bin`.
     pub fn new(bytes: &[u8]) -> Result<Self> {
         let graph = Self::load("anim-player", bytes)?;
-        ensure!(!graph.movement_types.is_empty(), "anim-player.bin without its movement-type table");
+        // UC3's anim-player has no movement-type table (#b35a5e92).
+        ensure!(graph.dc.uc3 || !graph.movement_types.is_empty(), "anim-player.bin without its movement-type table");
         Ok(graph)
     }
 
@@ -165,7 +175,11 @@ impl Graph {
     /// `anim-player` defines the movement-type table.
     pub fn load(name: &str, bytes: &[u8]) -> Result<Self> {
         let mut dc = Dc::default();
-        let module = dc.load(sid(name), bytes)?.clone();
+        dc.load(sid(name), bytes)?;
+        if dc.uc3 {
+            uc3_anim_actor(&mut dc, sid(name))?;
+        }
+        let module = dc.module(sid(name)).context("animation module")?.clone();
         let entry = |name: u32| module.entries.iter().find(|(n, _)| *n == name).map(|(_, a)| *a);
         let m = &dc.mem;
         let mut movement_types = Vec::new();
@@ -197,7 +211,13 @@ impl Graph {
         }
         let info = dc.mem.alloc(INFO_BYTES)?;
         let instance = dc.mem.alloc(INSTANCE_BYTES)?;
-        Ok(Self { dc, module: sid(name), info, instance, movement_types, movement_turns, short_climb_rates, weapons, foot_pose: None })
+        let uc3 = if dc.uc3 {
+            let holders = dc.mem.alloc(0x18)?;
+            dc.mem.write_u32(holders + 8, info)?;
+            dc.mem.write_u32(holders + 0x14, instance)?;
+            Some((holders, holders + 0xc))
+        } else { None };
+        Ok(Self { dc, module: sid(name), info, instance, uc3, uc3_faults: 0, movement_types, movement_turns, short_climb_rates, weapons, foot_pose: None })
     }
 
     pub fn movement_index(&self, name: u32) -> Option<u32> {
@@ -284,7 +304,8 @@ impl Graph {
     }
 
     pub fn mirrored(&mut self, lambda: u32) -> bool {
-        lambda != 0 && self.call(lambda, &[0, self.info, self.instance]).is_ok_and(|v| v != 0)
+        let args = match self.uc3 { Some((info, instance)) => [0, info, instance], None => [0, self.info, self.instance] };
+        lambda != 0 && self.call(lambda, &args).is_ok_and(|v| v != 0)
     }
 
     fn call(&mut self, lambda: u32, args: &[u32]) -> Result<u32> {
@@ -297,15 +318,38 @@ impl Graph {
     pub(crate) fn primary_clip(&mut self, state: &crate::anim_state::State) -> Result<u32> {
         let script = self.dc.mem.u32(state.address + 0x44)?;
         if script == 0 { return Ok(state.animation); }
+        if let Some((info, instance)) = self.uc3 {
+            return Ok(self.uc3_call(script, &[state.address, info, instance]).unwrap_or(state.animation));
+        }
         self.call(script, &[state.address, self.info, self.instance])
     }
 
     pub(crate) fn state_phase(&mut self, s: &crate::anim_state::State, enter: bool, clips: &std::collections::HashMap<u32, crate::player::ClipInfo>, phase: f32, rate: f32, dt: f32) -> Result<f32> {
         let feet = if enter { self.foot_pose.as_ref().and_then(|p| p.sample()) } else { None };
         let mut natives = TreeNatives { errors: Vec::new(), motion: Some(clips), feet };
+        if let Some((info, instance)) = self.uc3 {
+            // UC3 update-phase lambdas take six arguments with the info
+            // holder second; without its native object, advance linearly.
+            let lambda = if enter { s.entry_phase } else { s.update_phase };
+            let args = [s.address, info, phase.to_bits(), rate.to_bits(), dt.to_bits(), instance];
+            return Ok(match self.call_with(lambda, &args, &mut natives) {
+                Ok(v) if f32::from_bits(v).is_finite() => f32::from_bits(v),
+                _ => {
+                    self.uc3_faults += 1;
+                    if enter { 0. } else { phase + rate * dt }
+                }
+            });
+        }
         let args = [s.address, self.info, self.instance, phase.to_bits(), rate.to_bits(), dt.to_bits()];
         let (lambda, args) = if enter { (s.entry_phase, &args[..4]) } else { (s.update_phase, &args[..]) };
         Ok(f32::from_bits(self.call_with(lambda, args, &mut natives)?))
+    }
+
+    /// A UC3 lambda, counting a fault instead of failing the evaluation.
+    fn uc3_call(&mut self, lambda: u32, args: &[u32]) -> Option<u32> {
+        let v = self.call(lambda, args).ok();
+        if v.is_none() { self.uc3_faults += 1; }
+        v
     }
 
     fn call_with(&mut self, lambda: u32, args: &[u32], natives: &mut TreeNatives<'_>) -> Result<u32> {
@@ -391,7 +435,10 @@ impl Graph {
         match m.type_of(node)? {
             TYPE_BLEND => {
                 let (left, right, lambda) = (m.u32(node)?, m.u32(node + 4)?, m.u32(node + 0xc)?);
-                let w = if lambda == 0 { m.f32(node + 0x10)? } else { f32::from_bits(self.call(lambda, &[node, self.info, phase.to_bits(), self.instance])?) };
+                let stored = m.f32(node + 0x10)?;
+                let w = if lambda == 0 { stored }
+                    else if let Some((info, instance)) = self.uc3 { self.uc3_call(lambda, &[info, instance, phase.to_bits()]).map_or(stored, f32::from_bits) }
+                    else { f32::from_bits(self.call(lambda, &[node, self.info, phase.to_bits(), self.instance])?) };
                 let w = if w.is_finite() { w.clamp(0., 1.) } else { 0. };
                 let mut right_leaves = Vec::new();
                 self.node(right, 1., phase, additive, partial, span, depth + 1, &mut right_leaves)?;
@@ -408,13 +455,20 @@ impl Graph {
             }
             TYPE_SELECT => {
                 let (default, lambda) = (m.u32(node)?, m.u32(node + 0xc)?);
-                let target = if lambda == 0 { default } else { self.call(lambda, &[node, self.info, self.instance])? };
+                let target = if lambda == 0 { default }
+                    else if let Some((info, instance)) = self.uc3 { self.uc3_call(lambda, &[info, instance]).unwrap_or(default) }
+                    else { self.call(lambda, &[node, self.info, self.instance])? };
                 self.node(if target == 0 { default } else { target }, weight, phase, additive, partial, span, depth + 1, out)?;
             }
             TYPE_ANIMATION => {
                 let (stored, phase_lambda, clip_lambda) = (m.u32(node)?, m.u32(node + 0xc)?, m.u32(node + 0x14)?);
-                let clip = if clip_lambda == 0 { stored } else { Some(self.call(clip_lambda, &[node, self.info, self.instance])?).filter(|c| *c != 0).unwrap_or(stored) };
-                let phase = if phase_lambda == 0 { None } else {
+                let clip = if clip_lambda == 0 { stored }
+                    else if let Some((info, instance)) = self.uc3 { self.uc3_call(clip_lambda, &[info, instance]).filter(|c| *c != 0).unwrap_or(stored) }
+                    else { Some(self.call(clip_lambda, &[node, self.info, self.instance])?).filter(|c| *c != 0).unwrap_or(stored) };
+                let phase = if phase_lambda == 0 { None } else if let Some((info, instance)) = self.uc3 {
+                    self.uc3_call(phase_lambda, &[info, instance, phase.to_bits()]).map(f32::from_bits)
+                        .filter(|p| p.is_finite()).map(|p| p.clamp(0., 1.))
+                } else {
                     // 2E03BC..2E03FC → 2DF794: fifth argument is a float.
                     let args = [node, self.info, self.instance, phase.to_bits(), span(clip).to_bits()];
                     let sample = f32::from_bits(self.call(phase_lambda, &args)?);
@@ -482,4 +536,125 @@ mod tests {
         assert_eq!(n.lookup(sid("lerp-scale")), Some(LERP_SCALE));
         assert_eq!(n.lookup(sid("set-walk-type")), None);
     }
+}
+
+const ANIM_NODE_TYPES: [u32; 3] = [TYPE_BLEND, TYPE_SELECT, TYPE_ANIMATION];
+
+/// Copy a UC3 `anim-actor` into the UC2 layout [`crate::anim_state`] and
+/// this module read, on the module's script heap, and point the module
+/// entry at the copy.
+///
+/// The UC3 actor has a seventh name pair (`anim-player-top-info`) and one
+/// more pointer: state count +0x44, states +0x48, initial state +0x4c
+/// (UC2 +0x30/+0x34/+0x38). A UC3 state is 0x3c bytes; UC2's is 0x48 with
+/// transitions at +0x30, callbacks at +0x34/+0x38, mirror at +0x3c, the row
+/// at +0x40 and the selector at +0x44, which UC3 keeps at +0x24…+0x38.
+/// UC3 transitions are 0x30 bytes `{request, flags, blend, 1, target, 0, 0,
+/// fade, motion fade, entry, 0, 0}`; UC2's are 0x24 bytes without the
+/// fourth word and the two trailing ones. UC3 tree references (state +0x10,
+/// blend and select children) address a node's type word; UC2 references
+/// address the value after it, so each becomes +4.
+pub(crate) fn uc3_anim_actor(dc: &mut Dc, module: u32) -> Result<()> {
+    let m = dc.module(module).context("animation module")?.clone();
+    // UC3 values carry no type word; the root entry `{name, type, value}`
+    // at module +0x18 holds it.
+    let Some(index) = (0..m.entries.len() as u32).position(|i| dc.mem.u32(m.base + 0x1c + 12 * i).ok() == Some(sid("anim-actor"))) else { return Ok(()) };
+    let actor3 = m.entries[index].1;
+    let (count, states3, initial) = (dc.mem.u32(actor3 + 0x44)?, dc.mem.u32(actor3 + 0x48)?, dc.mem.u32(actor3 + 0x4c)?);
+    ensure!(count <= 4096, "UC3 anim state count");
+    let base = dc.mem.alloc(4 + 0x48)?;
+    let actor2 = base + 4;
+    dc.mem.write_u32(base, sid("anim-actor"))?;
+    for k in 0..10 {
+        let w = dc.mem.u32(actor3 + 4 * k)?;
+        dc.mem.write_u32(actor2 + 4 * k, w)?;
+    }
+    let (p0, p1) = (dc.mem.u32(actor3 + 0x38)?, dc.mem.u32(actor3 + 0x3c)?);
+    let states2 = dc.mem.alloc(0x48 * count as usize)?;
+    for (at, w) in [(0x28, p0), (0x2c, p1), (0x30, count), (0x34, states2), (0x38, initial)] {
+        dc.mem.write_u32(actor2 + at, w)?;
+    }
+    for i in 0..count {
+        let (s3, s2) = (states3 + 0x3c * i, states2 + 0x48 * i);
+        let tree = uc3_node(dc, dc.mem.u32(s3 + 0x10)?)?;
+        let group3 = dc.mem.u32(s3 + 0x24)?;
+        let group2 = if group3 == 0 { 0 } else {
+            let (n, list) = (dc.mem.u32(group3)?, dc.mem.u32(group3 + 4)?);
+            ensure!(n <= 256, "UC3 anim transition count");
+            let g = dc.mem.alloc(8 + 0x24 * n as usize)?;
+            dc.mem.write_u32(g, n)?;
+            dc.mem.write_u32(g + 4, g + 8)?;
+            for k in 0..n {
+                let (t3, t2) = (list + 0x30 * k, g + 8 + 0x24 * k);
+                for (to, from) in [(0, 0), (4, 4), (8, 8), (0xc, 0x10), (0x18, 0x1c), (0x1c, 0x20), (0x20, 0x24)] {
+                    let w = dc.mem.u32(t3 + from)?;
+                    dc.mem.write_u32(t2 + to, w)?;
+                }
+            }
+            g
+        };
+        let word = |dc: &Dc, at: u32| dc.mem.u32(s3 + at);
+        let fields = [
+            (0, word(dc, 0)?), (4, word(dc, 4)?), (8, word(dc, 8)?), (0xc, word(dc, 0xc)?), (0x10, tree), (0x14, word(dc, 0x14)?),
+            (0x20, 1f32.to_bits()), (0x30, group2), (0x34, word(dc, 0x28)?), (0x38, word(dc, 0x2c)?), (0x3c, word(dc, 0x30)?),
+            (0x40, word(dc, 0x34)?), (0x44, word(dc, 0x38)?),
+        ];
+        for (at, w) in fields {
+            dc.mem.write_u32(s2 + at, w)?;
+        }
+    }
+    let module = dc.modules.iter_mut().find(|x| x.name == module).context("animation module")?;
+    let name = module.entries[index].0;
+    module.entries[index].1 = actor2;
+    dc.symbols.insert(name, actor2);
+    Ok(())
+}
+
+/// The UC2 reference of the UC3 node at `p` (its type word), rewriting
+/// its children in place; a reference that already addresses a value is
+/// kept.
+fn uc3_node(dc: &mut Dc, p: u32) -> Result<u32> {
+    if p == 0 || !dc.mem.u32(p).is_ok_and(|t| ANIM_NODE_TYPES.contains(&t)) {
+        return Ok(p);
+    }
+    let value = p + 4;
+    match dc.mem.u32(p)? {
+        TYPE_BLEND => {
+            for at in [value, value + 4] {
+                let child = uc3_node(dc, dc.mem.u32(at)?)?;
+                dc.mem.write_u32(at, child)?;
+            }
+        }
+        TYPE_SELECT => {
+            let default = uc3_node(dc, dc.mem.u32(value)?)?;
+            dc.mem.write_u32(value, default)?;
+            let array = dc.mem.u32(value + 4)?;
+            if array != 0 {
+                for i in 0..64 {
+                    let Ok(child) = dc.mem.u32(array + 4 * i) else { break };
+                    if !dc.mem.u32(child).is_ok_and(|t| ANIM_NODE_TYPES.contains(&t)) {
+                        break;
+                    }
+                    let child = uc3_node(dc, child)?;
+                    dc.mem.write_u32(array + 4 * i, child)?;
+                }
+            }
+        }
+        // UC3 leaves are `{clip, phase lambda, clip lambda}`; UC2 keeps
+        // the lambdas at +0xc and +0x14. The phase lambdas take
+        // (node, info, instance) and return a constant 0/1 or a clamped
+        // info field; the clip lambdas index clip name tables by an info
+        // field. Copy the leaf into a UC2-sized node.
+        TYPE_ANIMATION => {
+            let leaf = dc.mem.alloc(4 + 0x18)?;
+            dc.mem.write_u32(leaf, TYPE_ANIMATION)?;
+            for (to, from) in [(4, 0), (0x10, 4), (0x18, 8)] {
+                let w = dc.mem.u32(value + from)?;
+                dc.mem.write_u32(leaf + to, w)?;
+            }
+            return Ok(leaf + 4);
+        }
+        _ => {}
+    }
+    Ok(value)
 }

@@ -107,7 +107,15 @@ pub struct StateTable {
     ordinary_sprint_reselect: Option<SprintReselect>,
     // 527EB8: live state +40, or the original 3534AA56 default row.
     player_hand_targets: std::collections::HashMap<u32, u32>,
-
+    /// UC3 `default-player-transition-set`: 18 role slots naming states
+    /// (+0x20 run, +0x24 the run stop, +0x2c idle). UC3 locomotion states
+    /// have no `auto` rows; the hand-over at the end of a start or stop
+    /// clip goes to these roles (see `Machine::advance`).
+    pub(crate) roles: Option<[u32; 18]>,
+    /// UC3 `anim-npc` names its controller states without the stance
+    /// (`s_idle`, `s_walk`); the stance is the NPC's anim set. The UC2
+    /// names (`s_ambient-idle`, `s_combat-gunout-run`) resolve to them.
+    aliases: std::collections::HashMap<u32, u32>,
 }
 
 /// 21E4C8 owns these three values *after* 21B868 has published the
@@ -167,6 +175,17 @@ pub(crate) enum OrdinarySprintEdge {
 }
 
 impl StateTable {
+    /// UC3: the role a finished locomotion clip hands over to. A start
+    /// (`idle-run-*`) continues into the run role, the run stop into idle.
+    /// The 8 leading slots and the stop/idle variants of the other sets
+    /// (`player-transition-set-desert`, ...) are not consulted yet.
+    fn role_successor(&self, state: u32) -> Option<u32> {
+        let roles = self.roles?;
+        let name = &self.get(state)?.name;
+        let next = if name.starts_with("idle-run-") { roles[8] } else if state == roles[9] { roles[11] } else { return None };
+        self.get(next).map(|s| s.id)
+    }
+
     pub(crate) fn player_hand_target(&self, state: u32) -> Option<u32> {
         self.player_hand_targets.get(&state).copied()
     }
@@ -196,7 +215,13 @@ impl StateTable {
         }
     }
     pub fn get(&self, id: u32) -> Option<&State> {
+        let id = self.canonical(id);
         self.states.iter().find(|s| s.id == id)
+    }
+
+    /// The state an alias names (see `aliases`), else `id`.
+    pub fn canonical(&self, id: u32) -> u32 {
+        self.aliases.get(&id).copied().unwrap_or(id)
     }
 }
 
@@ -204,6 +229,9 @@ impl StateTable {
 pub fn parse(bytes: &[u8]) -> Result<StateTable> {
     let mut dc = Dc::default();
     dc.load(sid("anim-player"), bytes)?;
+    if dc.uc3 {
+        crate::anim_tree::uc3_anim_actor(&mut dc, sid("anim-player"))?;
+    }
     parse_loaded(&dc)
 }
 
@@ -529,7 +557,26 @@ pub fn parse_module(dc: &Dc, name: u32) -> Result<StateTable> {
             }
         }
     }
-    Ok(StateTable { states, initial, guard_stop, move_stop, armed_idle_combat, unarmed_idle_aware, scripted_ap_exit, ordinary_sprint, ordinary_sprint_reselect, player_hand_targets })
+    let roles = module.entries.iter().find(|(n, _)| *n == sid("default-player-transition-set"))
+        .map(|&(_, at)| -> Result<[u32; 18]> {
+            let mut r = [0; 18];
+            for (i, w) in r.iter_mut().enumerate() {
+                *w = m.u32(at + 4 * i as u32)?;
+            }
+            Ok(r)
+        }).transpose()?;
+    let mut aliases = std::collections::HashMap::new();
+    if dc.uc3 && module.name == sid("anim-npc") {
+        for stance in ["ambient", "aware", "combat", "ambient-gunout", "aware-gunout", "combat-gunout"] {
+            for motion in ["idle", "walk", "run", "sprint"] {
+                let (from, to) = (sid(&format!("s_{stance}-{motion}")), sid(&format!("s_{motion}")));
+                if states.iter().any(|s| s.id == to) && !states.iter().any(|s| s.id == from) {
+                    aliases.insert(from, to);
+                }
+            }
+        }
+    }
+    Ok(StateTable { states, initial, guard_stop, move_stop, armed_idle_combat, unarmed_idle_aware, scripted_ap_exit, ordinary_sprint, ordinary_sprint_reselect, player_hand_targets, roles, aliases })
 }
 
 /// A running instance: the current state, the time in it and the state
@@ -655,6 +702,10 @@ impl Machine {
             }
             Some(t) if table.get(t.target).is_some() => {
                 self.enter(t.target, t.fade);
+                true
+            }
+            None if let Some(next) = table.role_successor(self.state) => {
+                self.enter(next, 0.2);
                 true
             }
             _ => {

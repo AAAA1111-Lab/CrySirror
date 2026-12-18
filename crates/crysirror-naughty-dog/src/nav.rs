@@ -22,6 +22,14 @@
 //! pair meshes by `StringId`; a link polygon is a copy of the partner's
 //! pre-link polygon, so the search steps onto that polygon.
 //!
+//! UC3 meshes start with `"NavM"`, version 3 and a 0xd0-byte header:
+//! name (+0xc), `StringId` (+0x10), parent spawner (+0x14, zero in the
+//! surveyed levels), polygons (+0x20), samples (+0x24, count +0x2c), `u16`
+//! polygon count (+0x28), `u16` link count (+0x2a), origin (+0x30) and half
+//! extent (+0x40). The header grows by the links, which follow it inline
+//! (+0xd0) in the UC2 16-byte layout; polygons keep the 80-byte layout
+//! (surveyed over the 764 retail `*-ingame12.pak` levels).
+//!
 //! Spline record (48 bytes): name `StringId` (+0), parent spawner (+4),
 //! flags (+0xc: 1 closed, 2 linear), properties (+0x10 count, +0x14
 //! `{key, type, value}`), points (+0x18 count, +0x1c vec4), arc tables
@@ -40,6 +48,8 @@ mod object_face;
 pub(crate) use object_face::{ObjectFaceProbe, ObjectFootprintProbe, OrdinaryNpcAttachment};
 
 const POLY_BLOCKED: u8 = 0x02;
+/// `"NavM"`: the UC3 mesh header.
+pub(crate) const NAV_MAGIC: u32 = 0x4e61_764d;
 const POLY_LINK: u8 = 0x20;
 /// `FindPoly`'s vertical tolerance (all.c:464017).
 const FIND_TOLERANCE: f32 = 2.;
@@ -95,10 +105,14 @@ impl NavMesh {
     pub fn read(p: &Loaded, at: usize) -> Result<Self> {
         let v = |o: usize| -> Result<Vec3> { Ok(Vec3::new(p.f32(o)?, p.f32(o + 4)?, p.f32(o + 8)?)) };
         let byte = |o: usize| -> Result<u8> { p.data.get(o).copied().ok_or_else(|| anyhow::anyhow!("ND nav mesh outside package")) };
-        let count = usize::from(p.u16(at + 0x30)?);
-        let links = usize::from(byte(at + 0x32)?);
+        let uc3 = p.u32(at)? == NAV_MAGIC;
+        if uc3 {
+            ensure!(p.u32(at + 4)? == 3 && p.u32(at + 8)? == 0xd0 + 16 * u32::from(p.u16(at + 0x2a)?), "ND nav mesh version");
+        }
+        let count = usize::from(p.u16(at + if uc3 { 0x28 } else { 0x30 })?);
+        let links = if uc3 { usize::from(p.u16(at + 0x2a)?) } else { usize::from(byte(at + 0x32)?) };
         ensure!(count <= 255, "ND nav polygon count");
-        let base = p.ptr(at + 0x34)?;
+        let base = p.ptr(at + if uc3 { 0x20 } else { 0x34 })?;
         let polys = (0..count)
             .map(|i| {
                 let a = base + 80 * i;
@@ -115,8 +129,18 @@ impl NavMesh {
                 })
             })
             .collect::<Result<Vec<_>>>()?;
+        let read_links = |base: usize| (0..links).map(|k| Ok(Link { id: p.u32(base + 16 * k)?, poly: byte(base + 16 * k + 12)?, pre_link: byte(base + 16 * k + 13)? })).collect::<Result<Vec<_>>>();
+        if uc3 {
+            let name = p.ptr(at + 0xc).ok().and_then(|n| {
+                let b = p.data.get(n..)?;
+                let e = b.iter().take(256).position(|c| *c == 0)?;
+                Some(String::from_utf8_lossy(&b[..e]).into_owned())
+            });
+            let parent = p.u32(at + 0x14)?;
+            return Ok(Self { name: name.unwrap_or_default(), id: p.u32(at + 0x10)?, parent: (parent != 0).then_some(parent), origin: v(at + 0x30)?, polys, links: read_links(at + 0xd0)? });
+        }
         let links = match p.ptr(at + 0x40) {
-            Ok(base) => (0..links).map(|k| Ok(Link { id: p.u32(base + 16 * k)?, poly: byte(base + 16 * k + 12)?, pre_link: byte(base + 16 * k + 13)? })).collect::<Result<Vec<_>>>()?,
+            Ok(base) => read_links(base)?,
             Err(_) => Vec::new(),
         };
         let name = p.ptr(at + 0x1c).ok().and_then(|n| {

@@ -774,6 +774,10 @@ fn level_object_visit(p: &Loaded, source: &mut impl FnMut(BackgroundSupportWord)
         let at = item.payload_offset as usize;
         let version = p.u32(at)?;
         if version <= 1 { continue; }
+        if version >= 5 {
+            uc3_background(p, at, &mut triangles, source)?;
+            continue;
+        }
         let raw_layer = p.data.get(at + 33).copied();
         let (records, subparts, n) = (p.ptr(at + 4)?, p.ptr(at + 8)?, p.u32(at + 0xc)? as usize);
         ensure!(n <= 4096, "ND level collision subparts");
@@ -819,6 +823,62 @@ fn level_object_visit(p: &Loaded, source: &mut impl FnMut(BackgroundSupportWord)
         features.query.extend(db.query);
     }
     Ok(Object { attachments:vec![],render_joint:None,mass_frame:None, motion_type:None, joint: None, triangles, features })
+}
+
+/// UC3 background collision (COLLISION_DATA_HAVOK_BG version 6, EBOOT
+/// `sub_8CF088` → `sub_8CED88` → shape `sub_8CE4E8`, queries `sub_B3D890`).
+///
+/// Item +0x40 points at a shape record: AABB (6 floats), +0x18 leaf count,
+/// +0x1c the same rounded up to four (box arrays), +0x20 section count, +0x24 surface count, then
+/// sections `{first leaf, count}` (+0x28), section AABBs (+0x2c), leaf
+/// AABBs (+0x30 and +0x38, 24 bytes `{min, max}`), leaf records (+0x34,
+/// 16 bytes `{data, ?, u16 index count, u16 vertex count}`) and surfaces
+/// (+0x3c, 12 bytes `{0, 0x3f80, PAT}`). A leaf's data holds 6-bit vertex
+/// indices, 21 per 16-byte block, MSB first (`sub_B3AAB8`), padded to 16
+/// bytes; then `u16 x, y, z` per vertex, interpolated across the +0x38 leaf
+/// box by `q / 65535` (`sub_B3A588`), padded to 16 bytes; then a `u16` per
+/// triangle (`sub_B3BB94` key).
+fn uc3_background(p: &Loaded, at: usize, triangles: &mut Vec<Triangle>, source: &mut impl FnMut(BackgroundSupportWord)) -> Result<()> {
+    let Ok(shape) = p.ptr(at + 0x40) else { return Ok(()) };
+    let (leaves, surfaces_n) = (p.u32(shape + 0x18)? as usize, p.u32(shape + 0x24)? as usize);
+    ensure!(leaves <= 1 << 16 && surfaces_n <= 4096, "UC3 collision counts");
+    let (records, boxes) = (p.ptr(shape + 0x34)?, p.ptr(shape + 0x38)?);
+    let surfaces = p.ptr(shape + 0x3c).ok();
+    let f = |a: usize| p.f32(a);
+    for leaf in 0..leaves {
+        let r = records + 16 * leaf;
+        let data = p.ptr(r)?;
+        let (indices_n, vertices_n) = (usize::from(p.u16(r + 8)?), usize::from(p.u16(r + 10)?));
+        ensure!(indices_n % 3 == 0 && vertices_n <= 64, "UC3 collision leaf counts");
+        let tris = indices_n / 3;
+        let b = boxes + 24 * leaf;
+        let (min, max) = (Vec3::new(f(b)?, f(b + 4)?, f(b + 8)?), Vec3::new(f(b + 12)?, f(b + 16)?, f(b + 20)?));
+        let index_bytes = (((818_089_009u64 * (indices_n as u64 + 20)) >> 32) * 4) as usize & 0x1fff0;
+        let vertex_bytes = (6 * vertices_n + 15) & !15;
+        let block = p.data.get(data..data + index_bytes.max(16 * indices_n.div_ceil(21))).context("UC3 collision index block")?;
+        let index = |k: usize| -> usize {
+            let (blk, bit) = (k / 21, (k % 21) * 6);
+            let word = u128::from_be_bytes(block[16 * blk..16 * blk + 16].try_into().expect("16-byte block"));
+            ((word >> (122 - bit)) & 63) as usize
+        };
+        let vertex = |k: usize| -> Result<Vec3> {
+            ensure!(k < vertices_n, "UC3 collision index beyond the leaf");
+            let v = data + index_bytes + 6 * k;
+            let q = Vec3::new(f32::from(p.u16(v)?), f32::from(p.u16(v + 2)?), f32::from(p.u16(v + 4)?)) / 65535.;
+            Ok(min + (max - min) * q)
+        };
+        let keys = data + index_bytes + vertex_bytes;
+        for t in 0..tris {
+            let key = p.u16(keys + 2 * t)?;
+            let pat = surfaces.and_then(|s| {
+                let i = usize::from(key & 0x3f);
+                (i < surfaces_n).then(|| p.u32(s + 12 * i + 8).ok()).flatten()
+            }).unwrap_or(0);
+            triangles.push(Triangle { vertices: [vertex(index(3 * t))?, vertex(index(3 * t + 1))?, vertex(index(3 * t + 2))?], pat });
+            source(BackgroundSupportWord::default());
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

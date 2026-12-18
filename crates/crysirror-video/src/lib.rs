@@ -18,7 +18,7 @@ pub mod asf;
 pub mod theora;
 pub mod webm;
 use anyhow::{Context, Result, bail, ensure};
-use std::io::Cursor;
+use std::io::{Cursor, Read, Seek, SeekFrom};
 
 /// Upper bound on accepted encoded input (whole-file decoding).
 pub const MAX_VIDEO_BYTES: usize = 1 << 30;
@@ -314,13 +314,61 @@ impl VideoStream for TheoraStream {
     }
 }
 
-/// MPEG-1/2 program or elementary streams, decoded on demand: the stream
-/// is pushed through the pipeline in chunks until a frame is available,
-/// so memory holds a few decoded frames rather than the whole movie.
-/// Frames are timed by index at the sequence header's rate.
+/// Open a seekable MPEG input without allocating a whole-file copy. Uses
+/// the same decode pipeline, timing and EOF behavior as the in-memory path.
+pub fn open_mpeg_seekable<R: Read + Seek + Send + 'static>(mut input: R) -> Result<Box<dyn VideoStream>> {
+    let len = input.seek(SeekFrom::End(0)).context("MPEG encoded length")?;
+    ensure!((4..=MAX_VIDEO_BYTES as u64).contains(&len), "MPEG encoded stream size");
+    input.rewind().context("MPEG start")?;
+    let mut header = vec![0; (1 << 20).min(len) as usize];
+    input.read_exact(&mut header).context("MPEG sequence header")?;
+    ensure!(sniff(&header)? == Container::Mpeg, "not an MPEG stream");
+    let fps = MpegStream::frame_rate(&header);
+    input.rewind().context("MPEG rewind after header")?;
+    let source = MpegInput::Reader { source: Box::new(input), len: len as usize, chunk: vec![0; MPEG_CHUNK] };
+    Ok(Box::new(MpegStream::from_input(source, fps)?))
+}
+
+trait ReadSeekSend: Read + Seek + Send {}
+impl<T: Read + Seek + Send> ReadSeekSend for T {}
+enum MpegInput {
+    Bytes(Vec<u8>),
+    Reader { source: Box<dyn ReadSeekSend>, len: usize, chunk: Vec<u8> },
+}
+impl MpegInput {
+    fn len(&self) -> usize {
+        match self { Self::Bytes(bytes) => bytes.len(), Self::Reader { len, .. } => *len }
+    }
+    /// Sequential access only. Keep full-size storage reads even when a
+    /// low bitrate stream packs dozens of pictures into a single read.
+    fn remaining_chunk(&mut self, pos: usize) -> Result<&[u8]> {
+        let offset = pos % MPEG_CHUNK;
+        let base = pos - offset;
+        let len = (self.len() - base).min(MPEG_CHUNK);
+        match self {
+            Self::Bytes(bytes) => Ok(&bytes[pos..base + len]),
+            Self::Reader { source, chunk, .. } => {
+                if offset == 0 {
+                    source.read_exact(&mut chunk[..len]).context("MPEG encoded chunk")?;
+                }
+                Ok(&chunk[offset..len])
+            }
+        }
+    }
+    fn rewind(&mut self) -> Result<()> {
+        if let Self::Reader { source, .. } = self {
+            source.rewind().context("MPEG playback rewind")?;
+        }
+        Ok(())
+    }
+}
+
+/// MPEG-1/2 program or elementary streams, decoded on demand. Frames are
+/// timed by index at the sequence header's rate.
 struct MpegStream {
-    bytes: Vec<u8>,
+    input: MpegInput,
     pos: usize,
+    picture_prefix: Option<u32>,
     flushed: bool,
     pipe: na_mpeg2_decoder::av::MpegAvPipeline,
     queue: std::collections::VecDeque<na_mpeg2_decoder::av::MpegRgbaFrame>,
@@ -329,15 +377,37 @@ struct MpegStream {
     info: VideoInfo,
 }
 const MPEG_CHUNK: usize = 256 << 10;
+
+/// Include the delimiter. The decoder keeps the header until its payload
+/// arrives. Carry the prefix across reads, including a split 00 00 01 00.
+fn picture_packet(bytes: &[u8], prefix: &mut u32) -> usize {
+    let mut word = *prefix;
+    for (i, &byte) in bytes.iter().enumerate() {
+        word = (word << 8) | u32::from(byte);
+        if word == 0x0000_0100 {
+            *prefix = word;
+            return i + 1;
+        }
+    }
+    *prefix = word;
+    bytes.len()
+}
+
 impl MpegStream {
-    fn new(bytes: Vec<u8>) -> Result<Self> {
-        let header = crate::mpeg_probe::find_sequence_header(&bytes[..bytes.len().min(1 << 20)]);
-        let fps = header
+    fn frame_rate(header: &[u8]) -> Option<f64> {
+        crate::mpeg_probe::find_sequence_header(header)
             .and_then(|h| crate::mpeg_probe::fps_from_frame_rate_code(h.frame_rate_code))
-            .map(f64::from);
+            .map(f64::from)
+    }
+    fn new(bytes: Vec<u8>) -> Result<Self> {
+        let fps = Self::frame_rate(&bytes[..bytes.len().min(1 << 20)]);
+        Self::from_input(MpegInput::Bytes(bytes), fps)
+    }
+    fn from_input(input: MpegInput, fps: Option<f64>) -> Result<Self> {
         let mut s = Self {
-            bytes,
+            input,
             pos: 0,
+            picture_prefix: None,
             flushed: false,
             pipe: na_mpeg2_decoder::av::MpegAvPipeline::new(),
             queue: Default::default(),
@@ -364,12 +434,21 @@ impl MpegStream {
                     queue.push_back(f);
                 }
             };
-            if self.pos < self.bytes.len() {
-                let end = (self.pos + MPEG_CHUNK).min(self.bytes.len());
+            if self.pos < self.input.len() {
+                let bytes = self.input.remaining_chunk(self.pos)?;
+                // Only elementary video has unframed picture start codes.
+                // Leave program/transport packets and their timestamps intact.
+                if self.pos == 0 {
+                    self.picture_prefix = bytes.starts_with(&[0, 0, 1, 0xb3]).then_some(u32::MAX);
+                }
+                let size = match &mut self.picture_prefix {
+                    Some(prefix) => picture_packet(bytes, prefix),
+                    None => bytes.len(),
+                };
                 self.pipe
-                    .push_with(&self.bytes[self.pos..end], None, &mut collect)
+                    .push_with(&bytes[..size], None, &mut collect)
                     .map_err(|e| anyhow::anyhow!("MPEG decode: {e}"))?;
-                self.pos = end;
+                self.pos += size;
             } else if !self.flushed {
                 self.pipe.flush_with(&mut collect).map_err(|e| anyhow::anyhow!("MPEG flush: {e}"))?;
                 self.flushed = true;
@@ -394,7 +473,16 @@ impl VideoStream for MpegStream {
         Ok(Some(Frame { pts_ms, width: f.width, height: f.height, rgba: f.rgba }))
     }
     fn rewind(&mut self) -> Result<()> {
-        *self = Self::new(std::mem::take(&mut self.bytes))?;
+        self.input.rewind()?;
+        self.pos = 0;
+        self.flushed = false;
+        self.pipe = na_mpeg2_decoder::av::MpegAvPipeline::new();
+        self.queue.clear();
+        self.index = 0;
+        // Preserve the old first-frame availability/dimension check.
+        ensure!(self.fill()?, "MPEG stream has no video frames");
+        let first = self.queue.front().expect("filled");
+        ensure!((first.width, first.height) == (self.info.width, self.info.height), "MPEG dimensions changed on rewind");
         Ok(())
     }
 }
@@ -593,5 +681,142 @@ impl Player {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod streaming_mpeg_tests {
+    use super::*;
+    use std::io;
+    use std::sync::{Arc, Mutex};
+
+    #[test]
+    fn seekable_mpeg_refuses_wrong_container_or_size_before_decode() {
+        assert!(open_mpeg_seekable(Cursor::new(b"OggSnot-mpeg")).is_err());
+        assert!(open_mpeg_seekable(Cursor::new([])).is_err());
+        struct Oversize;
+        impl Read for Oversize {
+            fn read(&mut self, _: &mut [u8]) -> io::Result<usize> { panic!("oversize source was read") }
+        }
+        impl Seek for Oversize {
+            fn seek(&mut self, _: SeekFrom) -> io::Result<u64> { Ok(MAX_VIDEO_BYTES as u64 + 1) }
+        }
+        assert!(open_mpeg_seekable(Oversize).is_err());
+    }
+
+    #[test]
+    fn mpeg_matrix_follows_the_picture_across_sequence_changes() -> Result<()> {
+        // Synthetic 16x16 DC-only MPEG-2 picture, YCbCr (62, 102, 239).
+        // The first I picture is held until the second sequence arrives.
+        let picture = [
+            0,0,1,0xb3,1,0,0x10,0x13,0xff,0xff,0xe0,0x18,
+            0,0,1,0xb5,0x14,0x8a,0,1,0,0,
+            0,0,1,0xb5,0x2b,2,2,1,0,0x42,0,0x80,
+            0,0,1,0xb8,0,8,0,0x40,0,0,1,0,0,0x0f,0xff,0xf8,
+            0,0,1,0xb5,0x8f,0xff,0xf3,0x41,0x80,
+            0,0,1,1,0x13,0xf9,0xed,0x29,0x4b,0xc5,0xbf,0x6f,0x80,
+        ];
+        let mut bytes = picture.to_vec();
+        bytes.extend_from_slice(&picture[..22]);
+        bytes.extend_from_slice(&picture[34..]); // no colour description
+        let mut explicit_601 = picture;
+        explicit_601[29] = 6;
+        bytes.extend_from_slice(&explicit_601);
+        bytes.extend_from_slice(&[0, 0, 1, 0xb7]);
+        let mut stream = MpegStream::new(bytes)?;
+        let first = stream.next_frame()?.context("709")?;
+        let second = stream.next_frame()?.context("unspecified")?;
+        let third = stream.next_frame()?.context("601")?;
+        assert_eq!(&first.rgba[..4], &[253, 0, 0, 255]);
+        assert_eq!(&second.rgba[..4], &[231, 0, 1, 255]);
+        assert_eq!(second.rgba, third.rgba);
+        stream.rewind()?;
+        assert_eq!(stream.next_frame()?, Some(first));
+        Ok(())
+    }
+
+    #[test]
+    fn picture_boundaries_survive_all_read_splits() {
+        let bytes = [0, 0, 1, 0xb3, 7, 0, 0, 1, 0, 5, 0, 0, 1, 1, 42, 0, 0, 1, 0, 9];
+        for split in 1..bytes.len() {
+            let mut prefix = u32::MAX;
+            let mut ends = vec![];
+            let mut pos = 0;
+            for mut block in bytes.chunks(split) {
+                while !block.is_empty() {
+                    let n = picture_packet(block, &mut prefix);
+                    pos += n;
+                    if prefix == 0x100 { ends.push(pos); }
+                    block = &block[n..];
+                }
+            }
+            assert_eq!(ends, [9, 19]);
+        }
+    }
+
+    #[test]
+    #[ignore = "requires a short local MPEG elementary stream"]
+    fn elementary_picture_pacing_matches_bulk_decode() -> Result<()> {
+        let path = std::env::var("CRYSIRROR_SHORT_M2V")?;
+        let bytes = std::fs::read(path)?;
+        let mut bulk = na_mpeg2_decoder::av::MpegAvPipeline::new();
+        let mut streamed = MpegStream::new(bytes.clone())?;
+        let mut count = 0;
+        let mut check = |event| {
+            if let na_mpeg2_decoder::av::MpegAvEvent::Video(expected) = event {
+                let f = streamed.next_frame().unwrap().unwrap();
+                assert_eq!(f.pts_ms, (count as f64 * streamed.frame_ms).round() as u64);
+                assert_eq!((f.width, f.height), (expected.width, expected.height));
+                assert!(f.rgba == expected.rgba, "different pixels at frame {count}");
+                assert!(streamed.queue.len() <= 2);
+                count += 1;
+            }
+        };
+        for chunk in bytes.chunks(MPEG_CHUNK) {
+            bulk.push_with(chunk, None, &mut check).map_err(|e| anyhow::anyhow!("{e}"))?;
+        }
+        bulk.flush_with(&mut check).map_err(|e| anyhow::anyhow!("{e}"))?;
+        assert!(streamed.next_frame()?.is_none());
+        assert!(count > 1);
+        eprintln!("matched {count} pictures");
+        Ok(())
+    }
+
+    struct Counted<R>(R, Arc<Mutex<(usize, usize)>>);
+    impl<R: Read> Read for Counted<R> {
+        fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
+            let n = self.0.read(into)?;
+            let mut counter = self.1.lock().unwrap();
+            counter.0 += n;
+            counter.1 = counter.1.max(into.len());
+            Ok(n)
+        }
+    }
+    impl<R: Seek> Seek for Counted<R> {
+        fn seek(&mut self, to: SeekFrom) -> io::Result<u64> { self.0.seek(to) }
+    }
+
+    #[test]
+    #[ignore = "requires an explicitly authorized local retail fixture"]
+    fn installed_large_story_movie_matches_first_frames_timing_and_rewind() -> Result<()> {
+        let path = std::env::var_os("CRYSIRROR_SWITCH_M2V").context("owner-provided M2V path")?;
+        let file = std::fs::File::open(&path)?;
+        let len = file.metadata()?.len();
+        ensure!(len > 64 << 20 && len < MAX_VIDEO_BYTES as u64, "expected console oversized story M2V");
+        let counter = Arc::new(Mutex::new((0, 0)));
+        let mut streamed = open_mpeg_seekable(Counted(file, counter.clone()))?;
+        let mut old_memory = open(std::fs::read(path)?)?;
+        assert_eq!(streamed.info(), old_memory.info());
+        let initial = old_memory.next_frame()?.context("first picture")?;
+        assert_eq!(streamed.next_frame()?.context("streamed first picture")?, initial);
+        for _ in 1..12 {
+            assert_eq!(streamed.next_frame()?, old_memory.next_frame()?);
+        }
+        streamed.rewind()?;
+        assert_eq!(streamed.next_frame()?.context("rewound first picture")?, initial);
+        let (bytes, biggest) = *counter.lock().unwrap();
+        assert!(bytes < 8 << 20 && biggest == 1 << 20, "{bytes} cumulative, {biggest} largest read");
+        eprintln!("installed M2V: {len} encoded bytes, frames 0–11 exact, rewind exact, {bytes} bytes read total, {biggest}-byte largest read, {}x{}", initial.width, initial.height);
+        Ok(())
     }
 }

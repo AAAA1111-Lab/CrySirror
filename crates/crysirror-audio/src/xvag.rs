@@ -2,13 +2,19 @@
 //! Sony `XVAG` (PlayStation 3) streaming playback and WAVE export. The container is a header
 //! of tagged chunks (`fmat` gives channels, codec, frames and rate) followed
 //! by the payload at the header size. Codec 6 is PS-ADPCM: 16-byte frames of
-//! 28 samples, channels interleaved frame by frame. Other codecs (MPEG,
-//! ATRAC9) are rejected.
+//! 28 samples, channels interleaved frame by frame. Codec 8 is MPEG-1
+//! Layer III (Uncharted 3): an `mpin` chunk gives the fixed CBR frame size
+//! (+0x1c) and the encoder delay (+0x20); the data interleaves streams of
+//! `mpin`+0x14 channels in blocks of frame size × `fmat` factor (+0x10).
+//! `fmat`+0x20 counts subsongs (alternate music layers) sharing that
+//! interleave; only the first subsong is played. Layout per vgmstream
+//! `meta/xvag.c` (MPEG_XVAG). Other codecs (ATRAC9) are rejected.
 use crate::decoder::{AudioSource, MediaSource, StereoFrame};
 use anyhow::{Context, Result, bail, ensure};
 use std::io::{BufReader, Read, Seek, SeekFrom};
 
 pub const CODEC_PS_ADPCM: u32 = 6;
+pub const CODEC_MPEG: u32 = 8;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Header {
@@ -19,6 +25,10 @@ pub struct Header {
     pub frames: u64,
     /// Byte range of the payload.
     pub data: std::ops::Range<usize>,
+    /// Interleave multiplier (`fmat`+0x10).
+    pub factor: u32,
+    /// Subsongs sharing the interleave (`fmat`+0x20; 1 when absent).
+    pub subsongs: u32,
 }
 
 fn u32be(b: &[u8], o: usize) -> Result<u32> {
@@ -59,7 +69,10 @@ impl Header {
                     (1..=16).contains(&channels) && (1..=192_000).contains(&rate),
                     "XVAG format"
                 );
-                ensure!(layers == 1, "XVAG layered streams");
+                ensure!(layers == 1 || codec == CODEC_MPEG, "XVAG layered streams");
+                // Only the MPEG streams are known to use +0x20 this way.
+                let subsongs = if codec == CODEC_MPEG && size >= 0x24 { u32be(b, f + 0x20)?.max(1) } else { 1 };
+                ensure!(subsongs <= channels, "XVAG subsong count");
                 let end = start
                     .checked_add(size)
                     .filter(|&e| e as u64 <= file_len)
@@ -70,6 +83,8 @@ impl Header {
                     rate,
                     frames: frames.into(),
                     data: start..end,
+                    factor: layers,
+                    subsongs,
                 });
             }
             at = end;
@@ -152,6 +167,11 @@ fn stereo_weights(header: &[u8], channels: usize) -> Result<Vec<StereoFrame>> {
                         0x80000008 => [0., 0.], // omit the dedicated LFE in stereo
                         0x80000010 | 0x80000200 => [side, 0.],
                         0x80000020 | 0x80000400 => [0., side],
+                        // Uncharted 3 six-channel films list these after
+                        // FL, FR, C, LFE: the left/right surrounds
+                        // (inferred from that order).
+                        0x80040000 => [side, 0.],
+                        0x80080000 => [0., side],
                         role => bail!("XVAG speaker assignment {role:#x}"),
                     })
                 })
@@ -187,6 +207,10 @@ pub(crate) fn open(mut reader: Box<dyn MediaSource>) -> Result<Box<dyn AudioSour
     prefix[..8].copy_from_slice(&first);
     reader.read_exact(&mut prefix[8..])?;
     let header = Header::from_prefix(&prefix, reader.byte_len().context("XVAG source length")?)?;
+    if header.codec == CODEC_MPEG {
+        return mpeg::open(reader, &prefix, header);
+    }
+    ensure!(header.factor == 1, "XVAG layered streams");
     ensure!(
         header.codec == CODEC_PS_ADPCM,
         "XVAG codec {}",
@@ -288,8 +312,22 @@ pub fn decode(b: &[u8], h: &Header) -> Result<Vec<i16>> {
 /// A complete WAVE (PCM16) stream for the shared decoders.
 pub fn to_wave(b: &[u8]) -> Result<Vec<u8>> {
     let h = Header::parse(b)?;
-    let pcm = decode(b, &h)?;
-    let channels = u32::from(h.channels);
+    let (pcm, channels) = if h.codec == CODEC_MPEG {
+        // Stereo projection of the decoded streams.
+        let mut source = open(Box::new(std::io::Cursor::new(b.to_vec())))?;
+        let mut frames = vec![[0f32; 2]; usize::try_from(h.frames).context("XVAG frame count")?];
+        let mut done = 0;
+        while done < frames.len() {
+            match source.read(&mut frames[done..])? {
+                0 => break,
+                n => done += n,
+            }
+        }
+        frames.truncate(done);
+        (frames.iter().flatten().map(|v| (v.clamp(-1., 1.) * 32767.) as i16).collect(), 2)
+    } else {
+        (decode(b, &h)?, u32::from(h.channels))
+    };
     let bytes = u32::try_from(pcm.len() * 2).context("XVAG WAVE size")?;
     let mut w = Vec::with_capacity(44 + bytes as usize);
     w.extend_from_slice(b"RIFF");
@@ -308,6 +346,215 @@ pub fn to_wave(b: &[u8]) -> Result<Vec<u8>> {
         w.extend_from_slice(&s.to_le_bytes());
     }
     Ok(w)
+}
+
+mod mpeg {
+    use super::*;
+    use std::collections::VecDeque;
+    use symphonia::core::{
+        audio::SampleBuffer,
+        codecs::{Decoder, DecoderOptions},
+        formats::{FormatOptions, FormatReader},
+        io::MediaSourceStream,
+        meta::MetadataOptions,
+        probe::Hint,
+    };
+
+    struct Part {
+        format: Box<dyn FormatReader>,
+        decoder: Box<dyn Decoder>,
+        channels: usize,
+        /// Decoded samples, interleaved by `channels`.
+        queue: VecDeque<f32>,
+        ended: bool,
+    }
+
+    impl Part {
+        fn new(bytes: Vec<u8>) -> Result<Self> {
+            let stream = MediaSourceStream::new(Box::new(std::io::Cursor::new(bytes)), Default::default());
+            let mut hint = Hint::new();
+            hint.with_extension("mp3");
+            let probed = symphonia::default::get_probe()
+                .format(&hint, stream, &FormatOptions::default(), &MetadataOptions::default())
+                .context("XVAG MPEG stream")?;
+            let format = probed.format;
+            let track = format.default_track().context("XVAG MPEG track")?;
+            let channels = track.codec_params.channels.map_or(2, |c| c.count());
+            let decoder = symphonia::default::get_codecs().make(&track.codec_params, &DecoderOptions::default())?;
+            Ok(Self { format, decoder, channels, queue: VecDeque::new(), ended: false })
+        }
+
+        /// Decode packets until at least one frame is queued (or the end).
+        fn fill(&mut self) -> Result<()> {
+            while self.queue.len() < self.channels && !self.ended {
+                let packet = match self.format.next_packet() {
+                    Ok(p) => p,
+                    Err(symphonia::core::errors::Error::IoError(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => {
+                        self.ended = true;
+                        break;
+                    }
+                    Err(e) => return Err(e.into()),
+                };
+                let decoded = match self.decoder.decode(&packet) {
+                    Ok(d) => d,
+                    // A damaged frame decodes as nothing, as in the codec.
+                    Err(symphonia::core::errors::Error::DecodeError(_)) => continue,
+                    Err(e) => return Err(e.into()),
+                };
+                let mut buffer = SampleBuffer::<f32>::new(decoded.capacity() as u64, *decoded.spec());
+                buffer.copy_interleaved_ref(decoded);
+                ensure!(decoded_channels(&buffer, self.channels), "XVAG MPEG channel count");
+                self.queue.extend(buffer.samples());
+            }
+            Ok(())
+        }
+    }
+
+    fn decoded_channels(buffer: &SampleBuffer<f32>, channels: usize) -> bool {
+        buffer.samples().len() % channels == 0
+    }
+
+    /// Samples per MPEG-1 Layer III frame.
+    const MPEG_SAMPLES: u64 = 1152;
+
+    pub(super) struct Mpeg {
+        data: Vec<u8>,
+        header: Header,
+        frame: usize,
+        per_stream: usize,
+        streams: usize,
+        delay: u64,
+        weights: Vec<StereoFrame>,
+        parts: Vec<Part>,
+        position: u64,
+    }
+
+    pub(super) fn open(mut reader: Box<dyn MediaSource>, prefix: &[u8], header: Header) -> Result<Box<dyn AudioSource>> {
+        let mut at = 0x20;
+        let mut mpin = None;
+        while at + 8 <= prefix.len() {
+            let size = u32be(prefix, at + 4)? as usize;
+            let end = (at + 8).checked_add(size).filter(|&e| e <= prefix.len()).context("XVAG chunk bounds")?;
+            if &prefix[at..at + 4] == b"mpin" {
+                mpin = Some(at + 8);
+            }
+            at = end;
+        }
+        let m = mpin.context("XVAG MPEG without mpin chunk")?;
+        let per_stream = u32be(prefix, m + 0x14)? as usize;
+        let frame = u32be(prefix, m + 0x1c)? as usize;
+        let delay = u64::from(u32be(prefix, m + 0x20)?);
+        let channels = usize::from(header.channels);
+        ensure!((1..=2).contains(&per_stream), "XVAG MPEG channels per stream");
+        ensure!((0x60..=0x1000).contains(&frame) && header.factor >= 1 && header.factor <= 64, "XVAG MPEG frame size");
+        ensure!(delay < 1 << 16, "XVAG MPEG encoder delay");
+        // The payload, not `fmat`'s channel count, decides the streams: a
+        // six-channel film carries one stereo stream of its full length.
+        let per = (header.frames + delay).div_ceil(MPEG_SAMPLES) as usize;
+        ensure!(per > 0, "XVAG MPEG sample count");
+        let all = ((header.data.len() / frame) as f64 / per as f64).round() as usize;
+        let subsongs = header.subsongs as usize;
+        ensure!(all >= 1 && all % subsongs == 0 && all * per_stream <= channels.max(per_stream), "XVAG MPEG stream layout");
+        let streams = all / subsongs;
+        let played = streams * per_stream;
+        let weights = if subsongs == 1 && played == channels { stereo_weights(prefix, channels)? } else {
+            // The first subsong (or the downmix) leads the cpan table.
+            ensure!(played <= 2, "XVAG MPEG multichannel subsongs");
+            if played == 1 { vec![[1., 1.]] } else { vec![[1., 0.], [0., 1.]] }
+        };
+        reader.seek(SeekFrom::Start(header.data.start as u64))?;
+        let mut data = vec![0; header.data.len()];
+        reader.read_exact(&mut data)?;
+        let mut mpeg = Mpeg { data, header, frame, per_stream, streams, delay, weights, parts: Vec::new(), position: 0 };
+        mpeg.restart()?;
+        Ok(Box::new(mpeg))
+    }
+
+    impl Mpeg {
+        /// Rebuild the decoders at the start of the payload and drop the
+        /// encoder delay.
+        fn restart(&mut self) -> Result<()> {
+            let block = self.frame * self.header.factor as usize;
+            let all = self.streams * self.header.subsongs as usize;
+            let mut bytes = vec![Vec::new(); self.streams];
+            for (i, chunk) in self.data.chunks(block).enumerate() {
+                if let Some(b) = bytes.get_mut(i % all) {
+                    b.extend_from_slice(chunk);
+                }
+            }
+            self.parts = bytes.into_iter().map(Part::new).collect::<Result<_>>()?;
+            for part in &self.parts {
+                ensure!(part.channels == self.per_stream, "XVAG MPEG stream channels");
+            }
+            self.position = 0;
+            let mut skip = self.delay;
+            let mut discard = [[0.; 2]; 512];
+            while skip > 0 {
+                let n = skip.min(discard.len() as u64) as usize;
+                match self.mix(&mut discard[..n])? {
+                    0 => break,
+                    k => skip -= k as u64,
+                }
+            }
+            Ok(())
+        }
+
+        fn mix(&mut self, out: &mut [StereoFrame]) -> Result<usize> {
+            let mut done = 0;
+            while done < out.len() {
+                for part in &mut self.parts {
+                    part.fill()?;
+                }
+                if self.parts.iter().any(|p| p.queue.len() < p.channels) {
+                    break;
+                }
+                let mut frame = [0.; 2];
+                for (s, part) in self.parts.iter_mut().enumerate() {
+                    for c in 0..part.channels {
+                        let v = part.queue.pop_front().unwrap_or(0.);
+                        let w = self.weights[s * self.per_stream + c];
+                        frame[0] += v * w[0];
+                        frame[1] += v * w[1];
+                    }
+                }
+                out[done] = frame;
+                done += 1;
+            }
+            Ok(done)
+        }
+    }
+
+    impl AudioSource for Mpeg {
+        fn frame_count(&self) -> Option<u64> {
+            Some(self.header.frames)
+        }
+        fn sample_rate(&self) -> u32 {
+            self.header.rate
+        }
+        fn channel_count(&self) -> Option<u16> {
+            Some((self.streams * self.per_stream) as u16)
+        }
+        fn read(&mut self, out: &mut [StereoFrame]) -> Result<usize> {
+            let wanted = out.len().min((self.header.frames - self.position) as usize);
+            let n = self.mix(&mut out[..wanted])?;
+            // The last frame may end before the stated sample count.
+            out[n..wanted].fill([0.; 2]);
+            self.position += wanted as u64;
+            Ok(wanted)
+        }
+        fn seek(&mut self, frame: u64) -> Result<()> {
+            ensure!(frame <= self.header.frames, "XVAG seek outside source");
+            if frame < self.position {
+                self.restart()?;
+            }
+            let mut discard = [[0.; 2]; 512];
+            while self.position < frame {
+                let n = (frame - self.position).min(discard.len() as u64) as usize;
+                self.read(&mut discard[..n])?;
+            }
+            Ok(())
+        }
+    }
 }
 
 #[cfg(test)]

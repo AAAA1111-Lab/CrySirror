@@ -97,6 +97,19 @@ pub struct Pad {
 }
 
 impl Pad {
+    /// Keyboard aliases are edge-only UI actions. Never turn the controller's
+    /// aggregate Enter/Escape navigation events into a second physical input.
+    pub(crate) fn menu_input(mut self, aggregate: &InputFrame, sources: Option<&InputSourcesFrame>, open: bool) -> Self {
+        let keys = sources.filter(|s| s.controller_backend)
+            .map_or(aggregate, |s| &s.keyboard_pointer).buttons_pressed;
+        if keys & b::ESCAPE != 0 {
+            self.pressed = if open { CIRCLE } else { START };
+        } else if open && keys & b::ENTER != 0 {
+            self.pressed = (self.pressed & !START) | CROSS;
+        }
+        self
+    }
+
     /// The pad for `input`, with releases against the previous frame.
     pub fn read(previous: &Pad, input: &InputFrame) -> Pad {
         let bits = |mask: u64| KEYS.iter().filter(|(k, _)| mask & k != 0).fold(0, |acc, (_, v)| acc | v);

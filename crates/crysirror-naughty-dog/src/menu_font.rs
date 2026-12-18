@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Retail menu fonts. The metrics are loose BMFont descriptors while their
-//! packed coverage textures live in misc1/debugrenderingf.pak.
+//! packed coverage textures live in misc1/debugrenderingf.pak (UC3:
+//! debugrenderingc.pak).
 use crate::{adapter::MAIN, package::Directory, texture::VramDesc};
 use anyhow::{Context, Result, ensure};
 use crysirror_core::{
@@ -90,10 +91,13 @@ impl MenuFont {
         storage: &dyn ClientStorage,
         language: u32,
     ) -> Result<Self> {
-        let root = storage.open_asset(&VfsPath::new(
-            Mount::Asset,
-            &format!("{MAIN}/misc1/debugrenderingf.pak"),
-        )?)?;
+        // UC2 ships the font pages in debugrenderingf.pak, UC3 in
+        // debugrenderingc.pak (the same names under /font/).
+        // UC3's pages are stored top-down (main.fnt `Y` at 0,0 is the top
+        // left of the red plane); UC2's are bottom-up.
+        let (root, bottom_up) = [("f", true), ("c", false)].into_iter()
+            .find_map(|(k, flip)| Some((storage.open_asset(&VfsPath::new(Mount::Asset, &format!("{MAIN}/misc1/debugrendering{k}.pak")).ok()?).ok()?, flip)))
+            .context("misc1/debugrendering{f,c}.pak")?;
         let dir = Directory::read(root.as_ref())?;
         let textures = dir
             .items
@@ -128,11 +132,11 @@ impl MenuFont {
                 texture.width == w && texture.height == h,
                 "font page dimensions differ"
             );
-            let rgba = texture.decode(root.as_ref(), dir.texture_base)?;
-            // This RSX atlas is stored bottom up; mask bits 1/2/4/8 select
+            let rgba = texture.decode_storage(root.as_ref(), dir.texture_base)?;
+            // UC2 stores this RSX atlas bottom up; mask bits 1/2/4/8 select
             // A/R/G/B of VramDesc's RGBA output. The two-pixel blank border
             // in all 204 main.fnt glyph rectangles confirms the mapping.
-            let planes = metrics.coverage_atlas(&rgba.rgba, [3, 0, 1, 2], true)?;
+            let planes = metrics.coverage_atlas(&rgba.rgba, [3, 0, 1, 2], bottom_up)?;
             let atlas = host
                 .upload_rgba(client, 0x4e44_4600 + i as u32, w, h * 4, &planes)?
                 .relative()
@@ -467,7 +471,7 @@ mod tests {
             .collect::<Result<Vec<_>>>()?.into_iter()
             .find(|t| t.id == 0x3142_27d8).context("native main.fnt atlas")?;
         assert!(desc.name.contains("/font/main_00.tga/"));
-        let rgba = desc.decode(&reader, dir.texture_base)?;
+        let rgba = desc.decode_storage(&reader, dir.texture_base)?;
         let planes = metrics.coverage_atlas(&rgba.rgba, [3, 0, 1, 2], true)?;
         let [w, h] = metrics.dimensions;
         for ch in '0'..='9' {
@@ -551,7 +555,7 @@ mod tests {
             .into_iter()
             .find(|d| d.name.contains(&page))
             .context("retail atlas")?;
-        let surface = desc.decode(&reader, dir.texture_base)?;
+        let surface = desc.decode_storage(&reader, dir.texture_base)?;
         let image = font.coverage_atlas(&surface.rgba, [3, 0, 1, 2], true)?;
         let [w, h] = font.dimensions;
         assert_eq!((font.size, font.base, w, h), (42, 34, 256, 128));

@@ -219,6 +219,15 @@ impl Orders {
         true
     }
 
+    /// A loading movie can be skipped before its script task enters.
+    /// Retire playback now, but keep the receipt for the original owner.
+    pub(super) fn close_skipped_preload(&mut self) -> Option<(Playback, CompanionId)> {
+        let owner = self.active.as_mut().filter(|a| a.early && a.failure.is_none())?;
+        let media = owner.media.as_mut().filter(|m| m.skipped && m.closing.is_none())?;
+        media.closing = Some(Ok(Terminal::Skipped));
+        Some((owner.id, media.companion))
+    }
+
     pub(super) fn companion_retired(&mut self, id: Playback, companion: CompanionId) {
         if let Some(media) = self
             .active
@@ -307,6 +316,26 @@ mod tests {
             at: (1, branch),
             address: 0x1234 + branch as u32,
         }
+    }
+
+    #[test]
+    fn uc3_preload_skip_retires_media_without_completing_an_unentered_task() {
+        let mut orders = Orders::default();
+        let task = task(3);
+        let id = orders.admit(task, true).unwrap();
+        let voice = CompanionId(6);
+        let name = orders.register(id, voice).unwrap().to_owned();
+        orders.notice(&name, WorldVideoNotice::FirstPicture);
+        assert_eq!(orders.close_skipped_preload(), None);
+        assert!(orders.request_skip(id));
+        assert_eq!(orders.close_skipped_preload(), Some((id, voice)));
+        assert_eq!(orders.close_skipped_preload(), None);
+        orders.companion_retired(id, voice);
+        orders.notice(&name, WorldVideoNotice::Retired);
+        assert_eq!(orders.poll(id, Some(task), false, None), MoviePoll::Wait);
+        assert!(orders.enter_early(task));
+        assert_eq!(orders.poll(id, Some(task), false, None), MoviePoll::Done(task, Terminal::Skipped));
+        assert_eq!(orders.poll(id, Some(task), false, None), MoviePoll::Wait);
     }
 
     #[test]
