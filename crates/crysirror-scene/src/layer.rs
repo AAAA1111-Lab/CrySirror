@@ -1000,6 +1000,12 @@ pub enum Paint {
         /// the source reveal phase, including ticks spent on earlier glyphs.
         #[serde(default, skip_serializing_if="Option::is_none")]
         range:Option<[usize;2]>,
+        /// Optional rasterized surface size in view-local pixels. When set,
+        /// extraction freezes the currently visible glyphs into an engine
+        /// `Paint::Snapshot` of this size so spatial filters, rule masks, UV
+        /// crops and distortions operate over one complete bitmap.
+        #[serde(default, skip_serializing_if="Option::is_none")]
+        raster_size:Option<[u32;2]>,
     },
 
     /// Transform/opacity carrier with no raster payload.
@@ -1123,7 +1129,12 @@ impl Paint {
                 paint.validate()?;
             },
             Self::CoverageReset{..}=>{},
-            Self::GlyphView{offset,range,..}=>ensure!(offset.iter().all(|v|v.is_finite()&&v.abs()<=1_000_000.) && range.is_none_or(|[start,end]|start<=end&&end<=65536),"glyph view offset/range bounds"),
+            Self::GlyphView{offset,range,raster_size,..}=>ensure!(
+                offset.iter().all(|v|v.is_finite()&&v.abs()<=1_000_000.)
+                    && range.is_none_or(|[start,end]|start<=end&&end<=65536)
+                    && raster_size.is_none_or(|size|size.iter().all(|v|(1..=8192).contains(v))),
+                "glyph view offset/range/raster bounds"
+            ),
             Self::Group {add,..} => ensure!(add.iter().all(|v|v.is_finite()&&v.abs()<=1.),"group additive color bounds"),
             Self::OrderedState { command } => command.validate()?,
             Self::Backdrop { mip_canvas, .. } => ensure!(
@@ -1266,6 +1277,10 @@ pub fn snapshot_nesting(layers: &[LayerSpec]) -> usize {
         .iter()
         .filter_map(|l| match &l.paint {
             Paint::Snapshot { layers, .. } => Some(1 + snapshot_nesting(layers)),
+            Paint::CoverageWrite { paint } => match paint.as_ref() {
+                Paint::Snapshot { layers, .. } => Some(1 + snapshot_nesting(layers)),
+                _ => None,
+            },
             _ => None,
         })
         .max()
@@ -1280,7 +1295,12 @@ fn validate_immutable_snapshot(size: [u32; 2], layers: &Arc<Vec<LayerSpec>>) -> 
         static VALID: std::cell::RefCell<ValidatedPages> = std::cell::RefCell::new(BTreeMap::new());
     }
     let key = Arc::as_ptr(layers) as usize;
-    if VALID.with(|cache| cache.borrow().get(&key).is_some_and(|(checked, _)| *checked == size)) {
+    if VALID.with(|cache| {
+        cache
+            .borrow()
+            .get(&key)
+            .is_some_and(|(checked, weak)| *checked == size && weak.strong_count() != 0)
+    }) {
         return Ok(());
     }
     validate_snapshot(size, layers)?;

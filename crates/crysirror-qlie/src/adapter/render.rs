@@ -1104,6 +1104,7 @@ impl Traversal<'_> {
             let mut virtual_depth=0.;
             let mut virtual_size = None;
             let mut text_surface = false;
+            let mut raster_text_surface = false;
             let mut snapshot_view = false;
             let mut view_uv = serde_json::Value::Null;
             let mut direct_view_uv=false;
@@ -1222,14 +1223,31 @@ impl Traversal<'_> {
                         (json!({"kind":"image","asset":image.path.relative(),"tint":tint}),extent)
                     }else{
                         //Imported text remains one engine-owned reveal source.
-                        //Nonlinear bitmap operations need a raster view of the
-                        //complete source, not independently filtered glyphs.
+                        //Dual-texture blending still reads two decoded bitmaps
+                        //on the image worker; spatial rule masks, mattes and
+                        //mosaic distortion request an engine raster view of the
+                        //complete glyph surface via GlyphView::raster_size.
                         ensure!(!matches!(sample.kind,9|11|24)||amount==0,"QLIE glyph-surface dual drawing requires an engine raster view (kind {})",sample.kind);
-                        ensure!(sample.kind!=10||sample.mask_progress<=0.||sample.mask_progress>=255.||sample.mask_power==0.,"QLIE glyph-surface spatial rule mask requires an engine raster view");
-                        //The native minimum mosaic cell is2, including Value1=0.
-                        ensure!(sample.kind!=22||extent.iter().all(|v|*v<=1.),"QLIE glyph-surface mosaic requires an engine raster view");
+                        let needs_raster = (sample.kind == 10
+                            && sample.mask_progress > 0.
+                            && sample.mask_progress < 255.)
+                            || (sample.kind == 22 && extent.iter().any(|v| *v > 1.))
+                            || self.matte.is_some();
                         text_surface = true;
-                        (json!({"kind":"glyph_view","source":message.layer,"offset":[0.,0.]}),extent)
+                        if needs_raster {
+                            let raster = [
+                                extent[0].ceil().max(1.) as u32,
+                                extent[1].ceil().max(1.) as u32,
+                            ];
+                            ensure!(
+                                raster.iter().all(|v| (1..=8192).contains(v)),
+                                "QLIE glyph-surface raster extent {raster:?}"
+                            );
+                            raster_text_surface = true;
+                            (json!({"kind":"glyph_view","source":message.layer,"offset":[0.,0.],"raster_size":raster}),extent)
+                        } else {
+                            (json!({"kind":"glyph_view","source":message.layer,"offset":[0.,0.]}),extent)
+                        }
                     }
                 } else if let Some(child) = &member.nested {
                     nested = Some(child.as_ref());
@@ -1368,7 +1386,7 @@ impl Traversal<'_> {
                 } else {
                     serde_json::from_value(view_uv.clone())?
                 };
-                if text_surface {paint["offset"]=json!([-crop[0],-crop[1]]);} else if !direct_view_uv {
+                if text_surface && !raster_text_surface {paint["offset"]=json!([-crop[0],-crop[1]]);} else if !direct_view_uv {
                 view_uv = json!([
                     base_uv[0] + (base_uv[2] - base_uv[0]) * crop[0] / reference[0],
                     base_uv[1] + (base_uv[3] - base_uv[1]) * crop[1] / reference[1],
@@ -1434,8 +1452,9 @@ impl Traversal<'_> {
                     (0.0..=256.0).contains(&sample.mask_power),
                     "QLIE rule mask power"
                 );
+                let progress = sample.mask_progress.clamp(0.0, 255.0);
                 filter["mask"] = json!({"asset":mask.path.relative(),"channel":"red",
-                    "offset":sample.mask_progress*(sample.mask_power+1.0),
+                    "offset":progress*(sample.mask_power+1.0),
                     "scale":-sample.mask_power,"preserve_source_alpha":true});
             }
             // A nested ABMP can declare a zero logical canvas. It still
@@ -1456,7 +1475,7 @@ impl Traversal<'_> {
             //that operation for live and frozen composition alike.
             let previous_coverage=self.coverage_write;
             self.coverage_write|=sample.kind==13;
-            let node=self.layer(json!({"parent":draw_parent,"rect":[sample.position[0]-pivot[0],sample.position[1]-pivot[1],node_size[0],node_size[1]],"order":[sample.order,0],"opacity":if snapshot_view||text_surface||nested.is_some() {tint[3]}else{255},"paint":paint,"uv":view_uv,"sampling":{"profile":"stored_byte128","linear":matches!(self.sampling(&sample),2|3)},"filter":if nested.is_some() {serde_json::Value::Null}else{filter.clone()},"source_crop":if text_surface{json!([0.,0.,size[0],size[1]])}else{serde_json::Value::Null},"transform":{"geometry_order":geometry_order(&sample,text_surface),"z":sample.z-pivot_z,"scale_x":scale[0],"scale_y":scale[1],"scale_z":scale_z,"pivot_x":pivot[0],"pivot_y":pivot[1],"pivot_z":pivot_z,"rotate":sample.rotation.to_radians(),"rotate_x":-sample.rotation_xy[0].to_radians(),"rotate_y":-sample.rotation_xy[1].to_radians(),"inherit_parent_basis":sample.kind!=23},"blend":sample.blend}))?;
+            let node=self.layer(json!({"parent":draw_parent,"rect":[sample.position[0]-pivot[0],sample.position[1]-pivot[1],node_size[0],node_size[1]],"order":[sample.order,0],"opacity":if snapshot_view||text_surface||nested.is_some() {tint[3]}else{255},"paint":paint,"uv":view_uv,"sampling":{"profile":"stored_byte128","linear":matches!(self.sampling(&sample),2|3)},"filter":if nested.is_some() {serde_json::Value::Null}else{filter.clone()},"source_crop":if text_surface && !raster_text_surface{json!([0.,0.,size[0],size[1]])}else{serde_json::Value::Null},"transform":{"geometry_order":geometry_order(&sample,text_surface),"z":sample.z-pivot_z,"scale_x":scale[0],"scale_y":scale[1],"scale_z":scale_z,"pivot_x":pivot[0],"pivot_y":pivot[1],"pivot_z":pivot_z,"rotate":sample.rotation.to_radians(),"rotate_x":-sample.rotation_xy[0].to_radians(),"rotate_y":-sample.rotation_xy[1].to_radians(),"inherit_parent_basis":sample.kind!=23},"blend":sample.blend}))?;
             if let Some(child) = nested {
                 let previous_priority=self.priority;
                 self.priority+=sample.order;
@@ -2473,6 +2492,135 @@ mod tests {
         // Entering the animation traversal again would require its random state.
         vm.random = None;
         update(&mut vm, &mut host).unwrap();
+    }
+
+    #[test]
+    fn glyph_surface_rule_mask_and_mosaic_request_engine_raster_view() {
+        let mut vm = vm();
+        vm.objects.clear();
+        vm.random = Some(animation_clock::RandomTable::new(1));
+        let mut message = message::Message::new(42, [320, 80]);
+        message.created = true;
+
+        let make_key = |kind: i32, progress: i32, power: i32, crop: [i32; 4]| {
+            let mut key = [0; 115];
+            key[1] = kind;
+            key[9] = 0; // *MesSurface slot
+            key[10] = 1; // rule mask slot
+            key[20] = crop[0];
+            key[21] = crop[1];
+            key[22] = crop[2];
+            key[23] = crop[3];
+            key[36..39].fill(100);
+            key[48] = 0xffffff;
+            key[49] = 255;
+            key[50] = progress;
+            key[51] = power;
+            key
+        };
+        let motions = [
+            make_key(10, 128, 4, [80, 20, 160, 40]),
+            make_key(10, 255, 4, [0, 0, 0, 0]),
+            make_key(22, 64, 0, [0, 0, 0, 0]),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(i, key)| animation::Motion {
+            name: format!("m{i}"),
+            duration_ms: 1_000,
+            layers: vec![animation::Track {
+                name: "t".into(),
+                enabled: true,
+                channel: 0,
+                frames: vec![key],
+            }],
+        })
+        .collect();
+        let bundle = resources::Bundle {
+            id: 1,
+            animation: Arc::new(animation::Animation {
+                size: [320, 80],
+                depth: 1,
+                motions,
+                capture_both: false,
+                external: [0.; 32],
+                external_scale: [1.; 32],
+                external_aliases: Vec::new(),
+                memo: String::new(),
+            }),
+            images: vec![
+                resources::Member {
+                    name: "surface.png".into(),
+                    slot: 0,
+                    metadata: json!({"native_name": "*MesSurface"}),
+                    bytes: Arc::from([]),
+                    nested: None,
+                    model: None,
+                    scene_model: None,
+                },
+                resources::Member {
+                    name: "rule.png".into(),
+                    slot: 1,
+                    metadata: json!({}),
+                    bytes: Arc::from([]),
+                    nested: None,
+                    model: None,
+                    scene_model: None,
+                },
+            ],
+            sounds: Vec::new(),
+        };
+
+        let object = Object {
+            kind: "msg".into(),
+            layer: 7,
+            created: true,
+            visible: true,
+            message: Some(message),
+            bundle: Some(bundle),
+            images: vec![
+                None,
+                Some(UploadedImage {
+                    path: VfsPath::new(Mount::Asset, "rule.png").unwrap(),
+                    size: [64, 64],
+                    opaque: true,
+                }),
+            ],
+            ..Default::default()
+        };
+        // Spatial rule mask with an active sub-rect crop uses a raster GlyphView
+        // and maps primary_rect through UV instead of shifting glyph_view offset.
+        vm.objects.insert("msg".into(), object);
+        let mut host = Host::default();
+        update(&mut vm, &mut host).unwrap();
+        let layer = &vm.objects["msg"].published_children[0];
+        assert_eq!(layer["paint"]["kind"], "glyph_view");
+        assert_eq!(layer["paint"]["source"], 42);
+        assert_eq!(layer["paint"]["offset"], json!([0.0, 0.0]));
+        assert_eq!(layer["paint"]["raster_size"], json!([320, 80]));
+        assert!(layer["source_crop"].is_null());
+        assert_eq!(layer["uv"], json!([0.25, 0.25, 0.75, 0.75]));
+        assert_eq!(layer["filter"]["mask"]["asset"], "rule.png");
+        assert_eq!(layer["filter"]["mask"]["offset"], json!(640.0));
+        assert_eq!(layer["filter"]["mask"]["scale"], json!(-4.0));
+        assert_eq!(layer["filter"]["mask"]["preserve_source_alpha"], json!(true));
+
+        // At the fully visible endpoint (mask_progress == 255), stay on the
+        // lightweight non-raster GlyphView path.
+        vm.objects.get_mut("msg").unwrap().motion = 1;
+        update(&mut vm, &mut host).unwrap();
+        let layer = &vm.objects["msg"].published_children[0];
+        assert_eq!(layer["paint"]["kind"], "glyph_view");
+        assert!(layer["paint"]["raster_size"].is_null());
+        assert_eq!(layer["source_crop"], json!([0.0, 0.0, 320.0, 80.0]));
+
+        // Mosaic distortion (kind 22) on a glyph surface also uses raster_size.
+        vm.objects.get_mut("msg").unwrap().motion = 2;
+        update(&mut vm, &mut host).unwrap();
+        let layer = &vm.objects["msg"].published_children[0];
+        assert_eq!(layer["paint"]["kind"], "glyph_view");
+        assert_eq!(layer["paint"]["raster_size"], json!([320, 80]));
+        assert_eq!(layer["filter"]["distortion"]["kind"], "quantized");
     }
 
     fn set_value(vm: &mut QlieVm, host: &mut Host, value: i32, duration: i32) {

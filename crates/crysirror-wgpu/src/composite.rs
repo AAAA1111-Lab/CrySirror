@@ -794,6 +794,7 @@ impl Renderer {
                         text.font_digest(font)?;
                         for glyph in glyphs {
                             if let Some(font) = &glyph.font { text.font_digest(font)?; }
+                            if let Some(image) = &glyph.image { names.insert(image.asset.as_str()); }
                         }
                     }
                     Paint::Snapshot { .. } => {}
