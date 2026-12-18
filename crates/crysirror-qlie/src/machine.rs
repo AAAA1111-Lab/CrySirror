@@ -772,33 +772,58 @@ impl Machine {
             self.reader_path().to_owned()
         };
         let label = if label.is_empty() { "@@top" } else { label };
+        let key = label.to_ascii_lowercase();
         let mut seen = BTreeSet::new();
-        // `@@@file` is textual inclusion: a label declared inside an inline
-        // module is a position in the including reader. Entering it resumes
-        // the includer after that `@@@` line when the module ends, and never
-        // executes the module's preceding text (BIMAN1 header.s @@Top sits
-        // after `@@@AvgSystem.s`, whose body begins with routine labels).
+        let mut once_target = None;
+        // `@@@file` and `@@@!file` are textual inclusions: a label declared
+        // inside an included module is a position in the including reader.
+        // Entering a fallthrough module resumes the includer at that include
+        // site when the module ends, without executing preceding module text.
+        // Library routines that terminate with `\ret`/`\jmp`/`\go`/`\stop`
+        // stay flat on the call stack instead of adding inline return frames.
         let chain = if self
             .programs
             .get(&path)
             .context("QLIE jump module absent")?
             .labels
-            .contains_key(&label.to_ascii_lowercase())
+            .contains_key(&key)
         {
             None
+        } else if let Some(chain) = self.inline_label_chain(&path, label, 0)? {
+            Some(chain)
         } else {
-            self.inline_label_chain(&path, label, 0)?
+            let mut once_seen = BTreeSet::new();
+            match self.once_label_chain(&path, label, &mut once_seen, 0)? {
+                Some(chain)
+                    if chain.last().is_some_and(|(module, pc)| {
+                        self.programs
+                            .get(module)
+                            .is_some_and(|program| reaches_module_eof(program, *pc))
+                    }) =>
+                {
+                    Some(chain)
+                }
+                Some(chain) => {
+                    once_target = chain.into_iter().last();
+                    None
+                }
+                None => None,
+            }
         };
         let p = self.programs.get(&path).context("QLIE jump module absent")?;
         let mut found = if let Some(chain) = &chain {
             Some(chain[0].clone())
+        } else if let Some(target) = once_target {
+            Some(target)
+        } else if let Some(target) = self.find_label(&path, label, &mut seen)? {
+            Some(target)
         } else if p.inline_includes
             && label.eq_ignore_ascii_case("@@top")
             && !p.labels.contains_key("@@top")
         {
             Some((path.clone(), 0))
         } else {
-            self.find_label(&path, label, &mut seen)?
+            None
         };
         // Library routines imported by one script share that script's include
         // scope. A routine can call a sibling module without importing it again.
@@ -904,6 +929,76 @@ impl Machine {
             }
             if let Some(mut rest) = self.inline_label_chain(&module, label, depth + 1)? {
                 rest.insert(0, (path.into(), index + 1));
+                return Ok(Some(rest));
+            }
+        }
+        Ok(None)
+    }
+    /// Textual `@@@` / `@@@!` include chain leading from `path` to a module
+    /// declaring `label`, ordered by include site in the source file.
+    fn once_label_chain(
+        &self,
+        path: &str,
+        label: &str,
+        seen: &mut BTreeSet<String>,
+        depth: usize,
+    ) -> Result<Option<Vec<(String, usize)>>> {
+        if !seen.insert(path.into()) {
+            return Ok(None);
+        }
+        ensure!(seen.len() <= 1024, "QLIE include graph limit");
+        ensure!(depth < 32, "QLIE inline include depth limit");
+        let key = label.to_ascii_lowercase();
+        let p = self
+            .programs
+            .get(path)
+            .context("QLIE included module absent")?;
+        if !p.inline_includes {
+            for (resume_pc, file) in &p.once_include_sites {
+                let Ok(module) = self.resolve_file_from(path, file) else {
+                    continue;
+                };
+                let Some(m) = self.programs.get(&module) else {
+                    continue;
+                };
+                if let Some(pc) = m.labels.get(&key) {
+                    return Ok(Some(vec![(path.into(), *resume_pc), (module, *pc)]));
+                }
+                if let Some(mut rest) = self.once_label_chain(&module, label, seen, depth + 1)? {
+                    rest.insert(0, (path.into(), *resume_pc));
+                    return Ok(Some(rest));
+                }
+            }
+            return Ok(None);
+        }
+        let mut sites: Vec<(usize, bool, &str)> = p
+            .code
+            .iter()
+            .enumerate()
+            .filter_map(|(index, ins)| {
+                (ins.op == "include")
+                    .then(|| ins.args.first().map(|file| (index + 1, false, file.as_str())))
+                    .flatten()
+            })
+            .chain(
+                p.once_include_sites
+                    .iter()
+                    .map(|(pc, file)| (*pc, true, file.as_str())),
+            )
+            .collect();
+        sites.sort_by_key(|(resume_pc, is_once, _)| (*resume_pc, *is_once));
+        for (resume_pc, _, file) in sites {
+            let Ok(module) = self.resolve_file_from(path, file) else {
+                continue;
+            };
+            let Some(m) = self.programs.get(&module) else {
+                continue;
+            };
+            if let Some(pc) = m.labels.get(&key) {
+                return Ok(Some(vec![(path.into(), resume_pc), (module, *pc)]));
+            }
+            if let Some(mut rest) = self.once_label_chain(&module, label, seen, depth + 1)? {
+                rest.insert(0, (path.into(), resume_pc));
                 return Ok(Some(rest));
             }
         }
@@ -1516,6 +1611,99 @@ fn case_active_at(code: &[Instruction], pc: usize, end: usize) -> bool {
 /// True when an error is this crate's "variable is not declared" report.
 fn is_undefined_variable(error: &anyhow::Error) -> bool {
     error.to_string().starts_with("undefined QLIE variable ")
+}
+
+/// Returns true if execution starting at `start_pc` can fall off the end of
+/// `program` without hitting a routine/thread terminator (`\ret`, `\go`,
+/// `\stop`, or an external `\jmp`).
+fn reaches_module_eof(program: &Program, start_pc: usize) -> bool {
+    let code = &program.code;
+    let mut worklist = vec![start_pc];
+    let mut visited = BTreeSet::new();
+    while let Some(pc) = worklist.pop() {
+        if pc >= code.len() {
+            return true;
+        }
+        if !visited.insert(pc) {
+            continue;
+        }
+        let ins = &code[pc];
+        match ins.op.as_str() {
+            "ret" | "go" | "stop" | "brk" | "cnt" => {}
+            "jmp" => {
+                let same_file = ins.args.len() == 1
+                    || ins.args.get(1).is_some_and(|file| {
+                        let trimmed = file.trim().trim_matches('"');
+                        trimmed.is_empty() || trimmed.eq_ignore_ascii_case("self")
+                    });
+                if same_file {
+                    if let Some(target) = ins.args.first() {
+                        let key = target.trim().trim_matches('"').to_ascii_lowercase();
+                        if let Some(&target_pc) = program.labels.get(&key) {
+                            worklist.push(target_pc);
+                        }
+                    }
+                }
+            }
+            "if" => {
+                worklist.push(pc + 1);
+                worklist.push(ins.alternate.or(ins.end).unwrap_or(code.len()));
+            }
+            "else" => {
+                worklist.push(ins.end.unwrap_or(code.len()));
+            }
+            "for" => {
+                worklist.push(pc + 1);
+                worklist.push(ins.end.unwrap_or(code.len()));
+            }
+            "case" => {
+                let end = ins.end.unwrap_or(code.len());
+                let has_closer = code
+                    .get(end.saturating_sub(1))
+                    .is_some_and(|ins| matches!(ins.op.as_str(), "end" | "fi" | "next"));
+                let scan_end = if has_closer { end - 1 } else { end };
+                let mut depth = 0usize;
+                let mut has_else = false;
+                for child in pc + 1..scan_end {
+                    let op = code[child].op.as_str();
+                    if matches!(op, "if" | "for" | "case") {
+                        depth += 1;
+                    } else if matches!(op, "end" | "fi" | "next") {
+                        depth = depth.saturating_sub(1);
+                    } else if depth == 0 && matches!(op, "of" | "ans" | "else") {
+                        if op == "else" {
+                            has_else = true;
+                        }
+                        worklist.push(child + 1);
+                    }
+                }
+                if !has_else {
+                    worklist.push(end);
+                }
+            }
+            "of" | "ans" => {
+                // Reached only by falling through from a matched preceding
+                // branch, which exits the enclosing `case` block.
+                let mut depth = 0usize;
+                let mut exit = code.len();
+                for next_pc in pc + 1..code.len() {
+                    let op = code[next_pc].op.as_str();
+                    if matches!(op, "if" | "for" | "case") {
+                        depth += 1;
+                    } else if matches!(op, "end" | "fi" | "next") {
+                        if depth == 0 {
+                            exit = next_pc + 1;
+                            break;
+                        }
+                        depth -= 1;
+                    }
+                }
+                worklist.push(exit);
+            }
+            _ => worklist.push(pc + 1),
+        }
+    }
+    false
 }
 
 /// Assignment is a single top-level '='. Native cal also accepts ordinary
@@ -2210,5 +2398,220 @@ mod init_cell_tests {
         }
         assert_eq!(m.value("a").unwrap(), Value::Int(42));
         assert_eq!(m.value("b").unwrap(), Value::Int(100));
+    }
+
+    fn machine_with_modules(modules: &[(&str, &str)], entry: &str) -> Machine {
+        let mut programs = BTreeMap::new();
+        for (path, source) in modules {
+            let p = Program::parse_text(path, source).expect("parse program");
+            programs.insert(p.path.clone(), Arc::new(p));
+        }
+        Machine::new(programs, entry).expect("machine")
+    }
+
+    fn run_until_halt(m: &mut Machine, limit: usize) {
+        for _ in 0..limit {
+            match m.current().expect("current") {
+                Some(ins) => {
+                    assert!(
+                        m.control(&ins).expect("control"),
+                        "unexpected non-control op {}",
+                        ins.op
+                    );
+                }
+                None => {
+                    if !m.return_call().expect("return_call") {
+                        return;
+                    }
+                }
+            }
+        }
+        panic!("step limit {limit} exceeded");
+    }
+
+    #[test]
+    fn once_include_fallthrough_header_runs_before_body_even_with_inline_footer() {
+        let modules = [
+            (
+                "root.s",
+                "\
+@@Top
+\\gvar,int,header_ran,lib_ran,body_ran,footer_ran
+\\jmp,@@Top,\"scene.s\"
+",
+            ),
+            (
+                "scene.s",
+                "\
+@@@!header.s
+@@MAIN
+\\cal,body_ran=header_ran*10+1
+@@@footer.s
+",
+            ),
+            (
+                "header.s",
+                "\
+@@@!lib.s
+@@Top
+\\sub,@@!Lib_Init
+\\cal,header_ran=lib_ran+1
+",
+            ),
+            (
+                "lib.s",
+                "\
+@@!Lib_Init
+\\cal,lib_ran=1
+\\ret
+",
+            ),
+            (
+                "footer.s",
+                "\
+\\cal,footer_ran=body_ran+1
+",
+            ),
+        ];
+
+        // (a) Entered via \jmp,@@Top,"scene.s"
+        let mut m = machine_with_modules(&modules, "root.s");
+        let mut saw_lib_depth = None;
+        for _ in 0..100 {
+            match m.current().expect("current") {
+                Some(ins) => {
+                    if m.frame.path == "lib.s" {
+                        saw_lib_depth = Some(m.stack.len());
+                    }
+                    assert!(m.control(&ins).expect("control"), "op {}", ins.op);
+                }
+                None => {
+                    if !m.return_call().expect("return_call") {
+                        break;
+                    }
+                }
+            }
+        }
+        assert_eq!(m.value("lib_ran").unwrap(), Value::Int(1));
+        assert_eq!(m.value("header_ran").unwrap(), Value::Int(2));
+        assert_eq!(m.value("body_ran").unwrap(), Value::Int(21));
+        assert_eq!(m.value("footer_ran").unwrap(), Value::Int(22));
+        // Stack in lib.s is [scene.s, header.s] — no extra inline frames for lib.s.
+        assert_eq!(saw_lib_depth, Some(2));
+
+        // (b) Entered via \sub,@@Top,"scene.s"
+        let sub_modules = [
+            (
+                "root.s",
+                "\
+@@Top
+\\gvar,int,header_ran,lib_ran,body_ran,footer_ran,after_sub
+\\sub,@@Top,\"scene.s\"
+\\cal,after_sub=footer_ran+1
+",
+            ),
+            modules[1],
+            modules[2],
+            modules[3],
+            modules[4],
+        ];
+        let mut m_sub = machine_with_modules(&sub_modules, "root.s");
+        run_until_halt(&mut m_sub, 100);
+        assert_eq!(m_sub.value("footer_ran").unwrap(), Value::Int(22));
+        assert_eq!(m_sub.value("after_sub").unwrap(), Value::Int(23));
+    }
+
+    #[test]
+    fn once_include_non_fallthrough_top_runs_without_inline_frame_or_inline_fallback() {
+        let mut m = machine_with_modules(
+            &[
+                (
+                    "root.s",
+                    "\
+@@Top
+\\gvar,int,header_ran,body_ran,footer_ran
+\\jmp,@@Top,\"scene.s\"
+",
+                ),
+                (
+                    "scene.s",
+                    "\
+@@@!header_jmp.s
+\\cal,body_ran=999
+@@Start
+\\cal,body_ran=header_ran+1
+@@@footer.s
+",
+                ),
+                (
+                    "header_jmp.s",
+                    "\
+@@Top
+\\cal,header_ran=5
+\\jmp,@@Start
+",
+                ),
+                (
+                    "footer.s",
+                    "\
+\\cal,footer_ran=body_ran+1
+",
+                ),
+            ],
+            "root.s",
+        );
+        let mut saw_header_depth = None;
+        for _ in 0..100 {
+            match m.current().expect("current") {
+                Some(ins) => {
+                    if m.frame.path == "header_jmp.s" {
+                        saw_header_depth = Some(m.stack.len());
+                    }
+                    assert!(m.control(&ins).expect("control"), "op {}", ins.op);
+                }
+                None => {
+                    if !m.return_call().expect("return_call") {
+                        break;
+                    }
+                }
+            }
+        }
+        assert_eq!(saw_header_depth, Some(0));
+        assert_eq!(m.value("header_ran").unwrap(), Value::Int(5));
+        assert_eq!(m.value("body_ran").unwrap(), Value::Int(6));
+        assert_eq!(m.value("footer_ran").unwrap(), Value::Int(7));
+    }
+
+    #[test]
+    fn inline_include_prelude_without_top_still_falls_back_to_pc_zero() {
+        let mut m = machine_with_modules(
+            &[
+                (
+                    "root.s",
+                    "\
+@@Top
+\\gvar,int,prelude_ran,body_ran
+\\jmp,@@Top,\"scene.s\"
+",
+                ),
+                (
+                    "scene.s",
+                    "\
+@@@prelude.s
+\\cal,body_ran=prelude_ran+1
+",
+                ),
+                (
+                    "prelude.s",
+                    "\
+\\cal,prelude_ran=3
+",
+                ),
+            ],
+            "root.s",
+        );
+        run_until_halt(&mut m, 100);
+        assert_eq!(m.value("prelude_ran").unwrap(), Value::Int(3));
+        assert_eq!(m.value("body_ran").unwrap(), Value::Int(4));
     }
 }

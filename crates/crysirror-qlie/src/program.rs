@@ -19,6 +19,10 @@ pub struct Program {
     pub labels: BTreeMap<String, usize>,
     pub includes: Vec<String>,
     pub inline_includes: bool,
+    /// Source-order `(resume_pc, target)` sites for `@@@!` once-includes so
+    /// labels declared in fallthrough headers resume the includer after them.
+    #[serde(default)]
+    pub once_include_sites: Vec<(usize, String)>,
     ///Native label origin in its physical source file (zero based). Native
     ///saved positions are relative line plus a UTF16 command column.
     #[serde(default)]
@@ -356,6 +360,7 @@ impl Program {
             labels: BTreeMap::new(),
             includes: Vec::new(),
             inline_includes: false,
+            once_include_sites: Vec::new(),
             native_labels: BTreeMap::new(),
             native_columns: BTreeMap::new(),
         };
@@ -385,13 +390,15 @@ impl Program {
                 continue;
             }
             if let Some(include) = source.strip_prefix("@@@") {
-                p.includes
-                    .push(include.trim_start_matches('!').trim().to_owned());
-                if !include.starts_with('!') {
+                let target = include.trim_start_matches('!').trim().to_owned();
+                p.includes.push(target.clone());
+                if include.starts_with('!') {
+                    p.once_include_sites.push((p.code.len(), target));
+                } else {
                     p.inline_includes = true;
                     p.code.push(Instruction {
                         op: "include".into(),
-                        args: vec![include.trim().to_owned()],
+                        args: vec![target],
                         line: line + 1,
                         end: None,
                         alternate: None,
