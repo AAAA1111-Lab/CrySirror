@@ -1074,13 +1074,15 @@ impl Traversal<'_> {
                     //57A6B8 passes no morph target when source selects all.
                     morph_object:(sample.kind==19&&selected!=255).then_some(sample.model_morph_object as u32),
                     morph_weight:if sample.kind==19{sample.model_morph_weight}else{0.},
-                    //57A414 uses basis[1,-1,1] for the owner's platform flag1.
-                    //Ordinary ABMP geometry is Z-reflected by5A1418; the model
-                    //entry bypasses that final reflection. Convert the source
-                    //basis and the complete world pose explicitly, including
-                    //camera ancestors, before shared lighting and projection.
+                    // Both legacy (1000 - z) and v1.1 (-(z - 1000) + 1000 in
+                    // the model vertex transform) reflect Z identically to 2D
+                    // ABMP geometry. CrySirror's layer hierarchy already lives
+                    // in that post-reflection screen Z space (root z=1000,
+                    // child z=+sample.z, negated X/Y rotations), so conjugating
+                    // the native [1,-1,1] basis by Z reflection ([1,-1,-1])
+                    // lands directly in screen Z space without a second flip.
                     basis:[1.,-1.,-1.],view_origin:Some([self.canvas[0]as f32*0.5,self.canvas[1]as f32*0.5,0.]),
-                    post_transform:Some([1.,0.,0.,0.,0.,1.,0.,0.,0.,0.,-1.,0.,0.,0.,2000.,1.]),
+                    post_transform:None,
                     culling:true,
                     light_direction:Some([model.scene.light_direction[0],-model.scene.light_direction[1],-model.scene.light_direction[2]]),
                     uv_offset:[sample.primary_rect[0]/100.,sample.primary_rect[1]/100.],
@@ -3276,6 +3278,222 @@ mod tests {
             super::update(&mut vm, &mut host).unwrap();
             assert_eq!(vm.objects["alias_obj"].published_children[1]["rect"][0], 0.0);
         }
+    }
+
+    #[test]
+    fn legacy_model_shares_screen_z_space_without_double_reflection() {
+        use crysirror_scene::{
+            canvas_lens::CanvasLens,
+            layer::{Blend, SpriteTransform},
+            legacy_mesh::{self, Face, Material, Model, Object as MeshObject, Scene, Spec},
+            projection::sprite_model_matrix,
+        };
+
+        let mut vm = vm();
+        vm.config.canvas = [1280, 720];
+        vm.random = Some(animation_clock::RandomTable::new(1));
+
+        // Synthetic quad spanning X=[-100,100], Y=0, Z=[-100,100] after TQMO
+        // v1.0 legacy upgrade ([1,-1,1] basis + corner swap (1,3)).
+        let upgraded_verts = vec![
+            [-100., 0., -100.],
+            [100., 0., -100.],
+            [100., 0., 100.],
+            [-100., 0., 100.],
+        ];
+        let scene_model = Arc::new(Model {
+            scene: Scene {
+                ambient_argb: [1., 0.25, 0.25, 0.25],
+                light_direction: [0., 0., 1.],
+                specular_argb: [1.; 4],
+                fog_near: 100_000.,
+                fog_far: 100_000.,
+                fog_power: 1.,
+                fog_argb: [1., 0., 0., 0.],
+                fog_axes: [0., 0., 1.],
+                fog_origin: [0.; 3],
+            },
+            materials: vec![Material {
+                shader: 1,
+                vertex_color: false,
+                color_argb: [1.; 4],
+                diffuse: 1.,
+                ambient: 0.,
+                emission: 0.,
+                specular: 0.,
+                power: 0.,
+                blend: Blend::Normal,
+                linear: false,
+            }],
+            objects: vec![MeshObject {
+                visible: true,
+                vertices: upgraded_verts,
+                faces: vec![Face {
+                    corners: 4,
+                    material: 0,
+                    vertices: [0, 1, 2, 3],
+                    uvs: [[0., 0.], [1., 0.], [1., 1.], [0., 1.]],
+                    color_argb: [1.; 4],
+                    normal: [0., -1., 0.],
+                }],
+            }],
+        });
+
+        let mut model_key = [0i32; 115];
+        model_key[1] = 18;
+        model_key[9] = 0;
+        model_key[36] = 100;
+        model_key[37] = 100;
+        model_key[38] = 100;
+        model_key[39] = -90;
+        model_key[49] = 255;
+        model_key[97] = 255;
+
+        let child = resources::Bundle {
+            id: 22,
+            animation: Arc::new(animation::Animation {
+                size: [0, 0],
+                depth: 0,
+                motions: vec![animation::Motion {
+                    name: "m0".into(),
+                    duration_ms: 1000,
+                    layers: vec![animation::Track {
+                        name: "model_track".into(),
+                        enabled: true,
+                        channel: 0,
+                        frames: vec![model_key],
+                    }],
+                }],
+                capture_both: false,
+                external: [0.; 32],
+                external_scale: [1.; 32],
+                external_aliases: Vec::new(),
+                memo: String::new(),
+            }),
+            images: vec![resources::Member {
+                name: "quad.mqo".into(),
+                metadata: serde_json::json!({"kind": 8}),
+                bytes: Arc::from([]),
+                slot: 1,
+                nested: None,
+                model: None,
+                scene_model: Some(scene_model),
+            }],
+            sounds: Vec::new(),
+        };
+
+        let mut parent_key = [0i32; 115];
+        parent_key[1] = 4;
+        parent_key[9] = 0;
+        parent_key[33] = 640;
+        parent_key[34] = 360;
+        parent_key[35] = -600;
+        parent_key[36] = 500;
+        parent_key[37] = 600;
+        parent_key[38] = 500;
+        parent_key[49] = 255;
+
+        let parent = resources::Bundle {
+            id: 21,
+            animation: Arc::new(animation::Animation {
+                size: [1280, 720],
+                depth: 0,
+                motions: vec![animation::Motion {
+                    name: "root".into(),
+                    duration_ms: 1000,
+                    layers: vec![animation::Track {
+                        name: "nested_track".into(),
+                        enabled: true,
+                        channel: 0,
+                        frames: vec![parent_key],
+                    }],
+                }],
+                capture_both: false,
+                external: [0.; 32],
+                external_scale: [1.; 32],
+                external_aliases: Vec::new(),
+                memo: String::new(),
+            }),
+            images: vec![resources::Member {
+                name: "backdrop".into(),
+                metadata: serde_json::json!({"kind": 6}),
+                bytes: Arc::from([]),
+                slot: 0,
+                nested: Some(Box::new(child)),
+                model: None,
+                scene_model: None,
+            }],
+            sounds: Vec::new(),
+        };
+
+        vm.objects.insert(
+            "model_obj".into(),
+            Object {
+                kind: "img".into(),
+                layer: 50,
+                thread: ThreadKind::Game,
+                created: true,
+                visible: true,
+                gain: 1.,
+                bundle: Some(parent),
+                ..Default::default()
+            },
+        );
+        let mut host = Host {
+            image_lookups: 0,
+            now: 0,
+            change: None,
+            ..Default::default()
+        };
+        super::update(&mut vm, &mut host).unwrap();
+
+        let published = &vm.objects["model_obj"].published_children;
+        assert_eq!(published.len(), 2);
+        let parent_layer = &published[0];
+        let model_layer = &published[1];
+        assert_eq!(model_layer["paint"]["kind"], "legacy_mesh");
+        let spec: Spec = serde_json::from_value(model_layer["paint"]["spec"].clone()).unwrap();
+        assert!(
+            spec.post_transform.is_none(),
+            "model must stay in screen Z space without a second Z reflection"
+        );
+        let parent_tf: SpriteTransform =
+            serde_json::from_value(parent_layer["transform"].clone()).unwrap();
+        let model_tf: SpriteTransform =
+            serde_json::from_value(model_layer["transform"].clone()).unwrap();
+        let root_tf = SpriteTransform {
+            z: 1000.,
+            canvas_projection: Some(CanvasLens {
+                model_rotation_offset: [0.; 3],
+                plane: 1000.,
+                near: 50.,
+                far: 5000.,
+                near_clamp: true,
+                affine_uv: true,
+                signed_16_xy: false,
+            }),
+            ..Default::default()
+        };
+        let parent_rect: [f32; 4] = serde_json::from_value(parent_layer["rect"].clone()).unwrap();
+        let model_rect: [f32; 4] = serde_json::from_value(model_layer["rect"].clone()).unwrap();
+        let world_matrix = sprite_model_matrix(&root_tf, 0., 0.)
+            * sprite_model_matrix(&parent_tf, parent_rect[0], parent_rect[1])
+            * sprite_model_matrix(&model_tf, model_rect[0], model_rect[1]);
+
+        let frame = legacy_mesh::evaluate(&spec, world_matrix, &root_tf, vm.config.canvas).unwrap();
+        assert_eq!(frame.parts.len(), 1, "front-facing quad must not be culled");
+        let xs: Vec<f32> = frame.parts[0]
+            .vertices
+            .iter()
+            .map(|v| v.position[0])
+            .collect();
+        let min_x = xs.iter().copied().fold(f32::INFINITY, f32::min);
+        let max_x = xs.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+        // At z = 1000 + (-600) = 400 (plane=1000 -> scale 2.5), X=[-500,+500]
+        // projects to [-610, +1890], filling the 1280px canvas. A double Z flip
+        // would push z to 1600 and shrink X into [+327.5, +952.5].
+        assert!((min_x - -610.).abs() < 1e-2, "min_x={min_x}");
+        assert!((max_x - 1890.).abs() < 1e-2, "max_x={max_x}");
     }
 
 }
