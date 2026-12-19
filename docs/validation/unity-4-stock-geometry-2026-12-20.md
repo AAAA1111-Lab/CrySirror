@@ -41,11 +41,11 @@ CrySirror's regular session presentation submitted a world spawn and uploaded
 one GLB containing 24 vertices and 36 indices to the in-memory host. This
 validates native scene submission and the data sent to the renderer.
 
-The standard desktop Player also rendered the fixtures for 4.0.1f2, 4.1.5f1
-and 4.2.2f1 on Apple M4 Max Metal. Each frame-4 image was 320×240 and had
-484 pixels that differed from the blue clear. The center pixel was RGBA
-`(170, 185, 216, 255)` in every capture. Each host trace recorded the Stock
-Cube world entity, model upload and GPU frame. The desktop fixtures used the
+The standard desktop Player also rendered all seven fixtures on Apple M4 Max
+Metal. The 320×240 frame-4 PNGs were byte-identical, each with 484 pixels that
+differed from the blue clear and an RGBA center pixel of `(170, 185, 216, 255)`.
+Each host trace recorded the Stock Cube world entity, model upload and GPU
+frame. The desktop fixtures used the
 shared material on a MeshRenderer created in managed code. Built-in shaders
 and preplaced MeshRenderer objects need separate fixtures.
 
