@@ -7,6 +7,7 @@ mod static_batch;
 pub(crate) use buffers::Buffers;
 mod skin_channels;
 mod legacy3;
+pub(super) mod modern_skin_list;
 use super::on;
 use crate::native::{
     Engine, R, Shared,

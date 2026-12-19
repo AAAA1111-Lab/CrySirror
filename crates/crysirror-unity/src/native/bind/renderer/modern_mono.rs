@@ -181,7 +181,7 @@ impl Property {
 
 // Unlike a sealed Component, the declaring type is Renderer while the
 // object in the world is one of its derived concrete components.
-fn receiver(e: &Engine, vm: &mut Runtime, renderer: &TypeHandle, arg: &Value) -> R<i32> {
+pub(super) fn receiver(e: &Engine, vm: &mut Runtime, renderer: &TypeHandle, arg: &Value) -> R<i32> {
     let Value::NativeInt(raw) = arg else {
         return Err(host("Renderer expected an IntPtr receiver"));
     };

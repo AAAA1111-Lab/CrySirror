@@ -265,6 +265,36 @@ impl Runtime {
         self.list_put(object, COUNT, Value::I32((size - remove) as i32))?;
         self.list_bump(object)
     }
+    /// Clear a typed managed List, preserve sufficient capacity or reserve the
+    /// requested exact capacity, then publish its logical output size.
+    /// Equivalent to Clear, an optional Capacity setter and direct count
+    /// publication.
+    pub fn list_prepare_for_output(&mut self, object: ObjectRef, requested: usize) -> Result<()> {
+        let requested_i32 = count(requested)?;
+        let actual = self.object_type_data(self.heap.get(object)?);
+        let ty = self.collection_native_base(&actual)?;
+        if self.base_type_name(&ty)? != LIST || ty.generic_args.len() != 1 {
+            return Err(argument("expected a typed List<T> output"));
+        }
+        if requested > self.list_number(object, CAPACITY)? as usize {
+            self.list_set_capacity(object, &ty, requested)?;
+        }
+        let (data, old_length) = self.list_storage(object)?;
+        if self.list_has_references(&ty.generic_args[0])? {
+            let default = self.default_value(&ty.generic_args[0])?;
+            for at in 0..old_length {
+                self.list_set(data, at, default.clone())?;
+            }
+        }
+        self.list_put(object, COUNT, Value::I32(0))?;
+        self.list_bump(object)?;
+        if requested != 0 {
+            self.list_put(object, COUNT, Value::I32(requested_i32))?;
+            self.list_bump(object)?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn list_marshal_set_count(
         &mut self,
         object: ObjectRef,

@@ -232,6 +232,20 @@ mod tests {
     }
 }
 
+/// Object space used when the actual draw publishes a skinned palette.
+pub(super) fn draw_space(
+    e: &Engine,
+    vm: &mut Runtime,
+    id: i32,
+    has_bones: bool,
+    renderer_world: glam::Mat4,
+) -> Result<glam::Mat4> {
+    Ok(match props::object_id(e, vm, id, "m_RootBone")? {
+        Some(root) if has_bones => e.world()?.world_matrix(root)?,
+        _ => renderer_world,
+    })
+}
+
 /// The bone palette of a renderer into the space of `root` (world matrix):
 /// `root⁻¹ · bone · bindpose`, zero for a missing bone.
 pub(super) fn palette(e: &Engine, rig: &Rig, skin: &MeshSkin, root: glam::Mat4) -> Result<Vec<[f32; 16]>> {

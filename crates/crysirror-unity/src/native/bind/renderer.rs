@@ -23,6 +23,9 @@ use crysirror_dotnet::clr::{Runtime, Value};
 use glam::{Mat4, Vec2, Vec3, Vec4};
 
 mod modern_mono;
+mod modern_shared_materials;
+mod modern_skin_bones;
+mod modern_skin_root;
 mod legacy_property_block;
 
 fn instance_ref(id: i32) -> managed::Value {
@@ -199,6 +202,9 @@ fn is_visible(e: &Engine, id: i32) -> R<bool> {
 pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     const RE: &str = "UnityEngine.Renderer";
     modern_mono::install(vm, e);
+    modern_shared_materials::install(vm, e);
+    modern_skin_bones::install(vm, e);
+    modern_skin_root::install(vm, e);
     on(vm, e, RE, &["get_isVisible"], 0, false, |e, _, a| {
         let id = e.world()?.id(&a[0])?;
         Ok(Some(Value::I32(i32::from(is_visible(e, id)?))))

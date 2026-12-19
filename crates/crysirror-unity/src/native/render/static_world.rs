@@ -8,6 +8,10 @@ mod model;
 pub(crate) mod volumes;
 pub(crate) mod programs;
 mod skin;
+#[cfg(test)]
+mod renderer_shared_materials_tests;
+#[cfg(test)]
+mod skinned_root_bone_tests;
 pub(crate) use skin::bake_mesh;
 #[cfg(test)]
 mod tests;
@@ -1094,10 +1098,7 @@ impl Presentation {
                         let deformation = match (&rig, &skin_data) {
                             (Some(rig), Some(k)) => {
                                 let made = (|| -> Result<(programs::Deformation, Mat4)> {
-                                    let root = match props::object_id(e, vm, id, "m_RootBone")? {
-                                        Some(r) if !rig.bones.is_empty() => e.world()?.world_matrix(r)?,
-                                        _ => renderer_world,
-                                    };
+                                    let root = skin::draw_space(e, vm, id, !rig.bones.is_empty(), renderer_world)?;
                                     let frames = skin::frame_weights(&k.shapes, &props::floats(fields.get("m_BlendShapeWeights"), 0).unwrap_or_default())?;
                                     let palette = if rig.bones.is_empty() { Vec::new() } else { skin::palette(e, rig, k, root)? };
                                     Ok((programs::Deformation { palette, frames }, root))

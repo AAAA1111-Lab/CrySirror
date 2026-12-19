@@ -259,7 +259,10 @@ pub(crate) fn activate_sources(e: &Engine, vm: &mut Runtime) -> R<()> {
     Ok(())
 }
 
+mod owned_clip;
+
 pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
+    owned_clip::install(vm, e);
     lowpass_2019::install(vm, e);
     let original3_transport = legacy3::transport_available(vm, e);
     on(vm, e, "UnityEngine.AudioExtensionManager", &["GetAudioListener"], 0, true, |e, _, _| {
