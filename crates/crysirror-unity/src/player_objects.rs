@@ -296,12 +296,18 @@ pub(crate) fn original_unity3_engine(vm: &Runtime, version: &str) -> Option<usiz
 /// These monolithic players register MonoBehaviour::.ctor at a return-only native entry.
 /// Scene attachment supplies the native identity.
 pub(crate) fn install_legacy_constructor(vm: &mut Runtime, version: &str) -> Result<()> {
-    let module = if version.starts_with("5.6.") {
-        vm.assemblies()
-            .find(|(_, assembly)| assembly.name == "UnityEngine")
-            .map(|(id, _)| id)
-    } else {
-        original_unity3_engine(vm, version)
+    let module = match version {
+        "5.5.6f1" => vm.assemblies().find_map(|(id, assembly)| {
+            let expected = [
+                0xd2, 0xa1, 0x61, 0x50, 0xff, 0x0e, 0xa6, 0x40, 0xbe, 0x16, 0xa6, 0xc1, 0x75,
+                0x23, 0xd8, 0x09,
+            ];
+            (assembly.name == "UnityEngine" && assembly.module_version_id == expected).then_some(id)
+        }),
+        version if version.starts_with("5.6.") => vm
+            .assemblies()
+            .find_map(|(id, assembly)| (assembly.name == "UnityEngine").then_some(id)),
+        _ => original_unity3_engine(vm, version),
     };
     let Some(module) = module else {
         return Ok(());

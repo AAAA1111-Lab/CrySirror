@@ -42,7 +42,7 @@ Application.Unload remains distinct and is not interpreted as Quit.
 ## Reproduce and interpret
 
 Use the exact original Managed directory from the matching standalone Win64
-Mono build. First apply the independent two-scene lifecycle fixture patch.
+Mono build. The two-scene lifecycle fixture generator is in the workspace.
 The extra authored quit C# script is compiled against those supplied files,
 not shipped with any engine DLLs. Run on macOS in an isolated scratch root:
 
@@ -77,3 +77,10 @@ release-profile build used opt-level 0 for the Unity crate and no LTO, not
 a performance configuration. This does not assert patched desktop
 binaries, physical application close, or original Unity execution of the
 synthetic scenes.
+
+The port also passed the authored quit fixture with the original **5.5.6f1**
+Win64 assemblies. The monolithic UnityEngine profile supplies the
+MonoBehaviour constructor entry for an already attached script. The test
+recorded 14 ordered callbacks and state markers, including a normal scene
+unload, cancellation of the first quit, and destruction after the second.
+CrySirror halted at frame 5 with guest exit code 0.
