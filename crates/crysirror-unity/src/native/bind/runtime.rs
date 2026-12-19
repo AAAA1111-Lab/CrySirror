@@ -80,6 +80,8 @@ pub(crate) struct Settings {
     pub cursor_lock: i32,
     pub fullscreen: bool,
     pub quit_requested: bool,
+    pub quit_exit_code: i32,
+    pub unload_requested: bool,
     pub random: [u32; 4],
 }
 
@@ -98,6 +100,8 @@ impl Default for Settings {
             cursor_lock: 0,
             fullscreen: false,
             quit_requested: false,
+            quit_exit_code: 0,
+            unload_requested: false,
             random: seed(0x1234_5678),
         }
     }
@@ -231,15 +235,22 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     on(vm, e, A, &["get_systemLanguage"], 0, true, |_, _, _| Ok(Some(Value::I32(22)))); // Japanese
     on(vm, e, A, &["get_internetReachability"], 0, true, |_, _, _| Ok(Some(Value::I32(0))));
     on(vm, e, A, &["Quit"], 0, true, |e, _, _| {
-        e.settings()?.quit_requested = true;
+        let mut s = e.settings()?;
+        s.quit_requested = true;
+        s.quit_exit_code = 0;
         Ok(None)
     });
-    on(vm, e, A, &["Quit"], 1, true, |e, _, _| {
-        e.settings()?.quit_requested = true;
+    on(vm, e, A, &["Quit"], 1, true, |e, _, a| {
+        let code = a[0].as_i32()?;
+        let mut s = e.settings()?;
+        s.quit_requested = true;
+        s.quit_exit_code = code;
         Ok(None)
     });
     on(vm, e, A, &["CancelQuit"], 0, true, |e, _, _| {
-        e.settings()?.quit_requested = false;
+        let mut s = e.settings()?;
+        s.quit_requested = false;
+        s.quit_exit_code = 0;
         Ok(None)
     });
     on(vm, e, A, &["OpenURL"], 1, true, |e, vm, a| {

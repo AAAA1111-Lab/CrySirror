@@ -145,7 +145,7 @@ def make_scene(release, fmt, target, name, role):
     ])
 
 
-def build(root, managed, release, fmt, target, compiler, unload_by_index):
+def build(root, managed, release, fmt, target, compiler, unload_by_index, *, source=SOURCE, defines=(), compile_refs=()):
     if not re.fullmatch(r"(?:\d+\.){2}\d+[abfp]\d+", release):
         raise ValueError("use the exact original Managed release, e.g. 2019.4.9f1")
     if not (managed / "mscorlib.dll").is_file():
@@ -174,7 +174,9 @@ def build(root, managed, release, fmt, target, compiler, unload_by_index):
                     "-r:" + str(libs / "mscorlib.dll"), "-r:" + str(libs / core.name),
                     *(["-r:" + str(libs / "UnityEngine.UIModule.dll")] if core.name != "UnityEngine.dll" else []),
                     *(["-define:CRYS_LIFECYCLE_UNLOAD_BY_INDEX"] if unload_by_index else []),
-                    "-out:" + str(libs / SCRIPT), str(SOURCE)], check=True)
+                    *("-r:" + str(libs / name) for name in compile_refs),
+                    *("-define:" + name for name in defines),
+                    "-out:" + str(libs / SCRIPT), str(source)], check=True)
 
     # CrySirror's name-based standalone selector uses this sentinel; it's
     # not a native Unity executable and is never run.
@@ -206,7 +208,7 @@ def build(root, managed, release, fmt, target, compiler, unload_by_index):
         (data / f"level{i}").write_bytes(make_scene(release, fmt, target, name, i+1))
     (root / "fixture-manifest.json").write_text(json.dumps(
         dict(version=release, target=target, format=fmt, backend="mono", origin="synthetic",
-             unload_by_index=unload_by_index, framework_sha256=dll_hashes, fixture_csharp_sha256=hashlib.sha256(SOURCE.read_bytes()).hexdigest()),
+             unload_by_index=unload_by_index, framework_sha256=dll_hashes, fixture_csharp_sha256=hashlib.sha256(source.read_bytes()).hexdigest()),
         indent=2, sort_keys=True)+"\n")
 
 

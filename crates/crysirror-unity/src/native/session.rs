@@ -66,7 +66,10 @@ fn tag_manager(managers: &SerializedFile) -> (Vec<String>, Vec<String>, Vec<(Str
     (tags, layers, sorting)
 }
 
+mod quit;
+
 pub(crate) struct Session {
+    quit_profile: Option<quit::Profile>,
     pub engine: Shared,
     started: u64,
     previous: u64,
@@ -238,7 +241,9 @@ impl Session {
     pub fn start(vm: &mut Runtime, mut setup: Setup, callbacks: &[Callback], now: u64) -> Result<Self> {
         let mut files = Files::new(setup.storage.clone(), &setup.data_dir, std::mem::take(&mut setup.registry));
         let managers_index = files.player_file("globalgamemanagers")?;
-        let (tags, layers, sorting_layers) = tag_manager(&files.files[managers_index].file);
+        let managers = &files.files[managers_index].file;
+        let quit_profile = quit::Profile::for_player(&setup.unity_version, managers.platform);
+        let (tags, layers, sorting_layers) = tag_manager(managers);
         let resources = {
             let f = &files.files[managers_index].file;
             match f.objects.iter().find(|o| o.class_id == class_id::RESOURCE_MANAGER) {
@@ -279,7 +284,19 @@ impl Session {
         for c in callbacks.iter().filter(|c| c.phase == 0) {
             initialize(vm, c).with_context(|| format!("Unity startup {}!{}.{}::{}", c.assembly, c.namespace, c.class, c.method))?;
         }
-        Ok(Self { engine, started: now, previous: now, presented: Vec::new(), static_world: Default::default(), keyboard: Default::default(), sound: Default::default() })
+        Ok(Self { quit_profile, engine, started: now, previous: now, presented: Vec::new(), static_world: Default::default(), keyboard: Default::default(), sound: Default::default() })
+    }
+
+    pub(crate) fn quit_pending(&self) -> R<bool> {
+        Ok(self.quit_profile.is_some() && self.engine.settings()?.quit_requested)
+    }
+
+    pub(crate) fn finish_quit(&self, vm: &mut Runtime) -> R<Option<i32>> {
+        if let Some(profile) = self.quit_profile {
+            quit::finish(&self.engine, vm, profile)
+        } else {
+            Ok(None)
+        }
     }
 
     pub fn update(&mut self, vm: &mut Runtime, now: u64) -> R<()> {

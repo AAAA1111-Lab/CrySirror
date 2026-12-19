@@ -77,9 +77,9 @@ pub fn assembly_names(
             let scripts = r.count(12)?;
             r.take(scripts * 12)?;
             let names: Vec<_> = names(&mut r)?.into_iter().map(str::to_owned).collect();
-            // The 5.6 layout ends immediately after the names. Later players
+            // The Unity 5 layout ends immediately after the names. Later players
             // append a parallel type array, including slots whose name is empty.
-            if !(managers.format == 17 && managers.unity_version.starts_with("5.6.")) {
+            if !(managers.format == 17 && managers.unity_version.starts_with("5.")) {
                 let types = r.count(4)?;
                 ensure!(
                     types == names.len(),

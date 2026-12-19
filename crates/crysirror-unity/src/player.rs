@@ -98,7 +98,8 @@ fn prepare(config: Config, storage: Arc<dyn ClientStorage>, cancel: Cancellation
         .iter()
         .find(|i| i.class_id == class_id::BUILD_SETTINGS)
         .context("Unity BuildSettings missing")?;
-    let build_scenes = classes::build_levels(&managers.bytes(build)?)?;
+    let build_scenes = classes::build_levels(&managers.bytes(build)?)
+        .context("read Unity BuildSettings scene list")?;
     let scene_name = build_scenes
         .first()
         .context("empty Unity build scene list")?;
@@ -111,10 +112,12 @@ fn prepare(config: Config, storage: Arc<dyn ClientStorage>, cancel: Cancellation
         StartupScene::read(&level, serialized).with_context(|| format!("load {scene_name}"))?;
     let mut callbacks = player_init::load(&managers, || {
         read(&data_path("RuntimeInitializeOnLoads.json")?, 4 << 20)
-    })?;
+    })
+    .context("read Unity initialization callbacks")?;
     let shipped: BTreeSet<_> = player_init::assembly_names(&managers, || {
         read(&data_path("ScriptingAssemblies.json")?, 4 << 20)
-    })?
+    })
+    .context("read Unity scripting assemblies")?
     .into_iter()
     .collect();
     // Generated lists can retain editor callbacks from assemblies stripped from the player.
@@ -481,6 +484,7 @@ enum State {
     Preparing(Task<Boot>),
     Prepared(Boot),
     Live(Live),
+    Halted { frame: i32, requested_exit_code: i32 },
     Failed,
 }
 struct Player {
@@ -520,7 +524,7 @@ impl Player {
                         let mut vm = live.domain.lock()?;
                         crate::native::bind::web::poll(&session.engine, &mut vm, &mut |request| host.begin_http(self.client, request), &self.pool)?;
                     }
-                    let output = live.update(now)?;
+                    let mut output = live.update(now)?;
                     if let Some(session) = &mut live.session {
                         let mut vm = live.domain.lock()?;
                         crate::native::bind::audio::clip_provider::feed_all(&session.engine, &mut vm)?;
@@ -550,11 +554,35 @@ impl Player {
                         host.submit_engine(self.client, 1, batch)?;
                         live.display.batch = None;
                     }
+                    let exit = if let Some(session) = &mut live.session
+                        && session.quit_pending()?
+                    {
+                        let mut vm = live.domain.lock()?;
+                        let exit = session.finish_quit(&mut vm)?;
+                        output.push_str(&vm.take_output());
+                        for line in session.take_log() {
+                            output.push_str(&line);
+                            output.push('\n');
+                        }
+                        drop(vm);
+                        if exit.is_some() {
+                            session.sound.sync(&session.engine, host, self.client, &self.pool)?;
+                        }
+                        exit
+                    } else {
+                        None
+                    };
                     for line in output.lines() {
                         host.append_log(self.client, line)?;
                     }
+                    if let Some(requested_exit_code) = exit {
+                        let frame = live.frame;
+                        self.state = State::Halted { frame, requested_exit_code };
+                        return Ok(VmYield::Halted);
+                    }
                 }
             }
+            State::Halted { .. } => return Ok(VmYield::Halted),
             State::Failed => bail!("Unity player startup failed"),
         }
         Ok(VmYield::BudgetExhausted)
@@ -565,6 +593,12 @@ impl VmAdapter for Player {
         "unity"
     }
     fn diagnostics(&self) -> Vec<u8> {
+        if let State::Halted { frame, requested_exit_code } = self.state {
+            return serde_json::to_vec(&serde_json::json!({
+                "frame": frame,
+                "requested_exit_code": requested_exit_code,
+            })).unwrap_or_default();
+        }
         let State::Live(live) = &self.state else {
             return Vec::new();
         };
@@ -770,3 +804,7 @@ mod lifecycle_smoke_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[path = "player_scene_activation.rs"]
 mod scene_activation_tests;
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "player_quit_smoke.rs"]
+mod quit_smoke_tests;
