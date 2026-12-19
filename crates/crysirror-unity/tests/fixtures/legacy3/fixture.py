@@ -11,7 +11,10 @@ import wave
 
 UNITY_35 = "3.5.7f6"
 UNITY_40 = "4.0.1f2"
+UNITY_42 = "4.2.2f1"
+UNITY_43 = "4.3.4f1"
 UNITY_47 = "4.7.2f1"
+FORMAT_9_RELEASES = (UNITY_35, UNITY_40, UNITY_42, UNITY_43, UNITY_47)
 
 def u32(x): return struct.pack("<I", x)
 def i32(x): return struct.pack("<i", x)
@@ -24,7 +27,7 @@ def field(s):
 def pptr(path, file=0): return le([file, path])
 def strings(values): return u32(len(values)) + b"".join(map(field, values))
 def encode(rel, rows, externals=(), script_type=None):
-    format_9 = rel in (UNITY_35, UNITY_40, UNITY_47)
+    format_9 = rel in FORMAT_9_RELEASES
     body = bytearray()
     order = b"" if format_9 else b"\0"
     meta = bytearray(order + rel.encode() + b"\0" + le([19 if format_9 else 5, 0, 0, len(rows)]))
@@ -56,7 +59,7 @@ def script_fields(stage, variant):
     return tail + bytes(4) if variant == "extra-tail" else tail
 
 def scene(stage, release, audio=False, script_variant=None, audio_cursors=False):
-    format_9 = release in (UNITY_35, UNITY_40, UNITY_47)
+    format_9 = release in FORMAT_9_RELEASES
     name = "First" if stage == 0 else "Second"
     color = [0.,0.,1.,1.] if stage == 0 else [0.,1.,0.,1.]
     components = [4, 0, 2, 20, 0, 3, 114, 0, 4]
@@ -66,7 +69,7 @@ def scene(stage, release, audio=False, script_variant=None, audio_cursors=False)
         listener = pptr(1) + le([1])
         source = listener + pptr(8) + le([0]) + floats([1., 1.])
         source += le([0, 128]) + floats([1., 1., 500., 0.]) + u32(0)
-        source += b"\x00\x01\x00\x00" if release == UNITY_47 else u32(0)
+        source += b"\x00\x01\x00\x00" if release in (UNITY_42, UNITY_43, UNITY_47) else u32(0)
         if audio_cursors:
             source += le([0, 2, 2])  # rolloff
             source += u32(1) + floats([0., 0.25, 0., 0.]) + le([2, 2])  # pan level
@@ -85,7 +88,9 @@ def scene(stage, release, audio=False, script_variant=None, audio_cursors=False)
     camera = pptr(1) + b"\1\0\0\0" + u32(2) + floats(color + [0.,0.,1.,1.,.3,1000.,60.]) + bytes(4) + floats([5.,0.]) + struct.pack("<Ii", 0xffffffff,-1) + pptr(0)
     if release == UNITY_47:
         camera += u32(0) + b"\0\1\0\0" + floats([10., .022])
-    elif release in (UNITY_35, UNITY_40):
+    elif release == UNITY_43:
+        camera += b"\0\1"  # m_HDR, m_OcclusionCulling
+    elif format_9:
         camera += b"\0"  # m_HDR
     mono = pptr(1) + b"\1\0\0\0" + pptr(5) + field("")
     if script_variant:
@@ -101,7 +106,7 @@ def stock_cube():
     return [(21,1,go),(22,4,transform),(23,33,meshfilter),(24,23,renderer)]
 def main():
     arg=argparse.ArgumentParser()
-    arg.add_argument("release", choices=["3.0.0f5", "3.1.0f4", UNITY_35, UNITY_40, UNITY_47])
+    arg.add_argument("release", choices=("3.0.0f5", "3.1.0f4", *FORMAT_9_RELEASES))
     arg.add_argument("original_managed", type=Path)
     arg.add_argument("output", type=Path)
     arg.add_argument("--compare-profiles", action="store_true", help="write mismatch control in addition to both scenes")
@@ -112,7 +117,7 @@ def main():
                      choices=["valid", "invalid-bool", "invalid-string", "extra-tail", "wrong-type"],
                      help="include custom MonoBehaviour scalar fields or an invalid control")
     a=arg.parse_args()
-    format_9 = a.release in (UNITY_35, UNITY_40, UNITY_47)
+    format_9 = a.release in FORMAT_9_RELEASES
     if format_9 and (a.builtins or a.compare_profiles):
         arg.error("--builtins and --compare-profiles only apply to the format-8 fixtures")
     if a.audio and a.release != UNITY_35:
@@ -134,8 +139,10 @@ def main():
         with target.open("xb") as output:
             output.write(source.read_bytes())
     defines = ["-define:FORMAT_9"] if format_9 else []
-    if a.release in (UNITY_40, UNITY_47):
+    if a.release in (UNITY_40, UNITY_42, UNITY_43, UNITY_47):
         defines.append("-define:UNITY_4")
+    if a.release in (UNITY_43, UNITY_47):
+        defines.extend(["-define:UNITY_ROUNDED_EDGES", "-define:UNITY_PHYSICS_2D"])
     if a.release == UNITY_47:
         defines.append("-define:UNITY_47")
     if a.script_fields:
@@ -145,7 +152,7 @@ def main():
          f"-r:{managed/'mscorlib.dll'}",f"-r:{managed/'UnityEngine.dll'}",f"-out:{managed/'FixtureRoot.dll'}",
          str(Path(__file__).with_name("FixtureRoot.cs")), str(Path(__file__).with_name("TagProbe.cs"))],
         check=True)
-    flags = {UNITY_35: 10, UNITY_40: 12, UNITY_47: 15}.get(a.release, 8)
+    flags = {UNITY_35: 10, UNITY_40: 12, UNITY_42: 14, UNITY_43: 14, UNITY_47: 15}.get(a.release, 8)
     build = align(strings(["Assets/First.unity","Assets/Second.unity"]) + bytes(flags))
     build += field(a.release) + field("")
     manager=u32(1) + pptr(5) + strings(["FixtureRoot.dll"])
@@ -155,7 +162,7 @@ def main():
         build += u32(0)  # BuildSettings map
         if a.release == UNITY_47:
             settings = bytes(28) + field("Historical Test") + field("Format 9 測試") + bytes(16) + le([320,240])
-        elif a.release == UNITY_40:
+        elif a.release in (UNITY_40, UNITY_42, UNITY_43):
             settings = bytes(24) + field("Historical Test") + field("Format 9 測試") + bytes(16) + le([320,240])
         else:
             settings = bytes(24) + field("Historical Test") + field("Format 9 測試") + field("") + le([320,240])

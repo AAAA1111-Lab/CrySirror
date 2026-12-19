@@ -72,6 +72,7 @@ At least one release uses the listed engine. **Unverified** means this page has 
 - [Historical component shortcuts and parenting (2026-12-20)](../../validation/unity-historical-component-shortcuts-2026-12-20.md)
 - [Historical MonoBehaviour scalar field restoration (2026-12-20)](../../validation/unity-historical-script-fields-2026-12-20.md)
 - [Historical Camera projection and ray calls (2026-12-20)](../../validation/unity-historical-camera-coordinates-2026-12-20.md)
+- [Unity 4.2.2f1 and 4.3.4f1 Win64 standalone bootstrap (2026-12-20)](../../validation/unity-42-43-win64-bootstrap-2026-12-20.md)
 - [Unity 4.0.1f2 Win64 standalone bootstrap (2026-12-20)](../../validation/unity-40-win64-bootstrap-2026-12-20.md)
 - [Unity 4.7.2f1 Win64 development standalone bootstrap (2026-12-20)](../../validation/unity-47-win64-bootstrap-2026-12-20.md)
 - [Unity 3.5.7f6 Win64 standalone bootstrap and audio (2026-12-20)](../../validation/unity-35-win64-bootstrap-2026-12-20.md)

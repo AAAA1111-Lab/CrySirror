@@ -4,7 +4,7 @@
 use super::{
     C, CLASS_CAMERA, Engine, R, Runtime, Shared, Value, View, host, oblique, on, props, screen_size,
 };
-use crate::player::legacy3::{UNITY_35, UNITY_40, UNITY_47, original_main_data_engine};
+use crate::player::legacy3::{UNITY_43, UNITY_47, format9_player, original_main_data_engine};
 use crysirror_dotnet::clr::{
     metadata::{MethodDef, TypeSig},
     value::StructValue,
@@ -129,7 +129,7 @@ fn whole_pixel(r: [f32; 4], version: &str) -> [f32; 4] {
         } else {
             0.
         };
-        if matches!(version, UNITY_35 | UNITY_40 | UNITY_47) {
+        if format9_player(version) {
             (a - adjustment) as i32
         } else {
             (f64::from(a) - f64::from(adjustment)) as i32
@@ -137,8 +137,8 @@ fn whole_pixel(r: [f32; 4], version: &str) -> [f32; 4] {
     };
     let x = start(r[0]);
     let y = start(r[1]);
-    let (w, h) = if version == UNITY_47 {
-        // The 4.7 Win64 reader converts both edges and subtracts the origin.
+    let (w, h) = if matches!(version, UNITY_43 | UNITY_47) {
+        // These Win64 readers convert both edges and subtracts the origin.
         (
             ((r[0] + r[2] + 0.5) as i32).saturating_sub(x),
             ((r[1] + r[3] + 0.5) as i32).saturating_sub(y),

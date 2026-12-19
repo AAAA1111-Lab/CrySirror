@@ -124,6 +124,25 @@ fn original_40_boots_authored_format9_player() -> Result<()> {
 }
 
 #[test]
+#[ignore = "build a Unity 4.2.2f1 or 4.3.4f1 Win64 format-9 fixture and set UNITY_42_43_FORMAT9_BOOT"]
+fn original_42_or_43_boots_authored_format9_player() -> Result<()> {
+    let root = PathBuf::from(env::var_os("UNITY_42_43_FORMAT9_BOOT").context("UNITY_42_43_FORMAT9_BOOT")?);
+    let assets = Fixture::storage(&root);
+    let engine = assets.open_asset(&VfsPath::new(Mount::Asset, "Fixture_Data/Managed/UnityEngine.dll")?)?;
+    let main = assets.open_asset(&VfsPath::new(Mount::Asset, "Fixture_Data/mainData")?)?;
+    let release = SerializedFile::open(main.clone())?.unity_version;
+    assert!(matches!(release.as_str(), UNITY_42 | UNITY_43));
+    assert_eq!(probe_historical_standalone(engine.clone(), main.clone())?, Some([320, 240]));
+    assert_eq!(probe_unity3_standalone(engine, main)?, None);
+    let config = Config {
+        data_dir: "Fixture_Data".into(),
+        canvas: None,
+        backend: Backend::Mono,
+    };
+    verify_authored_scene_boot(root, config, Some(&release))
+}
+
+#[test]
 #[ignore = "build the format-9 fixture with the original Unity 4.7.2f1 Win64 development Mono DLLs and set UNITY_47_FORMAT9_BOOT"]
 fn original_47_boots_authored_format9_player() -> Result<()> {
     let root = PathBuf::from(env::var_os("UNITY_47_FORMAT9_BOOT").context("UNITY_47_FORMAT9_BOOT")?);

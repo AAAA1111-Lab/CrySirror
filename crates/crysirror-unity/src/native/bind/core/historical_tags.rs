@@ -6,7 +6,7 @@ use super::{
     Engine, R, Runtime, Shared, Value, bool_arg, boolean, component_array, loader, on, set_active,
     text,
 };
-use crate::player::legacy3::{UNITY_40, UNITY_47, original_main_data_engine};
+use crate::player::legacy3::{UNITY_40, UNITY_42, UNITY_43, UNITY_47, original_main_data_engine};
 use crysirror_dotnet::clr::metadata::{MethodDef, TypeSig};
 
 const GO: &str = "UnityEngine.GameObject";
@@ -183,7 +183,7 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) -> bool {
     let Ok(mut world) = e.world() else {
         return false;
     };
-    world.enable_historical_tag_search(!matches!(e.unity_version.as_str(), UNITY_40 | UNITY_47));
+    world.enable_historical_tag_search(!matches!(e.unity_version.as_str(), UNITY_40 | UNITY_42 | UNITY_43 | UNITY_47));
     drop(world);
     owner_accessors(vm, e, module);
     component_activation(vm, e, module);

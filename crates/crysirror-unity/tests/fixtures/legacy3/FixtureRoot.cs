@@ -80,7 +80,7 @@ namespace HistoricalFixture
                     return "viewport ray";
                 value.rect = new Rect(0.1015625f, 0.2021484375f, 0.501953125f, 0.4033203125f);
                 value.aspect = 2f;
-#if UNITY_47
+#if UNITY_ROUNDED_EDGES
                 Vector3 fractional = new Vector3(117.6188f, 108.0851f, 15f);
 #else
                 Vector3 fractional = new Vector3(118.1477f, 108.7006f, 15f);
@@ -145,7 +145,7 @@ namespace HistoricalFixture
             Object.DestroyImmediate(box, false);
             if (!object.ReferenceEquals(owner.collider, sphere) || !object.ReferenceEquals(component.collider, sphere))
                 return "ordered Collider descendants";
-#if UNITY_47
+#if UNITY_PHYSICS_2D
 #pragma warning disable 618
             GameObject planar = new GameObject("2D component owner");
             Rigidbody2D body2D = (Rigidbody2D) planar.AddComponent(typeof(Rigidbody2D));

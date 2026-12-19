@@ -586,7 +586,7 @@ fn original_compact3_primary_voice_query_not_shot_or_wallclock() -> Result<()> {
 }
 
 #[test]
-#[ignore = "UNITY_LEGACY_WIN64_CURSOR_BOOT: authored 3.5.7f6, 4.0.1f2 or 4.7.2f1 Win64 PCM fixture"]
+#[ignore = "UNITY_LEGACY_WIN64_CURSOR_BOOT: authored historical Win64 PCM fixture"]
 fn original_win64_audio_cursor_uses_live_channel_and_cached_preset() -> Result<()> {
     let root = PathBuf::from(
         env::var_os("UNITY_LEGACY_WIN64_CURSOR_BOOT").context("UNITY_LEGACY_WIN64_CURSOR_BOOT")?,
@@ -601,8 +601,8 @@ fn original_win64_audio_cursor_uses_live_channel_and_cached_preset() -> Result<(
     let s = live.session.as_mut().context("Win64 audio session")?;
     let mut vm = live.domain.lock()?;
     let version = s.engine.unity_version.clone();
-    let is_47 = version == UNITY_47;
-    assert!(matches!(version.as_str(), UNITY_35 | UNITY_40 | UNITY_47));
+    let dsp_transport = matches!(version.as_str(), UNITY_42 | UNITY_43 | UNITY_47);
+    assert!(format9_player(&version));
     let module = crate::player::legacy3::original_main_data_engine(&vm, &version)
         .context("original Win64 player module")?;
     let source = {
@@ -610,7 +610,7 @@ fn original_win64_audio_cursor_uses_live_channel_and_cached_preset() -> Result<(
         let &[id] = w.component_ids(audio::CLASS_AUDIO_SOURCE) else {
             anyhow::bail!("one Win64 AudioSource");
         };
-        if is_47 {
+        if dsp_transport {
             let crate::native::world::Kind::Component(c) = &w.obj(id)?.kind else {
                 anyhow::bail!("Win64 AudioSource component");
             };
@@ -702,7 +702,7 @@ fn original_win64_audio_cursor_uses_live_channel_and_cached_preset() -> Result<(
     sync(s, &mut host)?;
     assert!(!host.audio.is_playing(CLIENT.0, 2));
     assert_eq!(call("get_isPlaying", &[])?, Some(Value::I32(0)));
-    let preset = if is_47 { 13021 } else { 10037 };
+    let preset = if dsp_transport { 13021 } else { 10037 };
     assert_eq!(call("get_timeSamples", &[])?, Some(Value::I32(preset)));
     call("Play", &[])?;
     assert!(wait(s, &mut host, 3, preset as u64)?.source_playing);

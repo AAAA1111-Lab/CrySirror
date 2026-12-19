@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Windows standalone Unity 3.0.0f5, 3.1.0f4, 3.5.7f6, 4.0.1f2 and 4.7.2f1.
+//! Original Windows standalone Unity 3 and 4 mainData profiles.
 //! These use mainData and narrow PPtrs. The serialized envelope alone is
 //! insufficient to select the player layout.
 #[path = "player_legacy3/audio.rs"]
@@ -28,10 +28,12 @@ pub(crate) fn exact_release(version: &str) -> bool {
 
 pub(crate) const UNITY_35: &str = "3.5.7f6";
 pub(crate) const UNITY_40: &str = "4.0.1f2";
+pub(crate) const UNITY_42: &str = "4.2.2f1";
+pub(crate) const UNITY_43: &str = "4.3.4f1";
 pub(crate) const UNITY_47: &str = "4.7.2f1";
 
 pub(crate) fn format9_player(version: &str) -> bool {
-    matches!(version, UNITY_35 | UNITY_40 | UNITY_47)
+    matches!(version, UNITY_35 | UNITY_40 | UNITY_42 | UNITY_43 | UNITY_47)
 }
 
 pub(crate) fn original_main_data_assembly(
@@ -43,6 +45,14 @@ pub(crate) fn original_main_data_assembly(
         UNITY_40 => [
             0x26, 0x60, 0x05, 0xfe, 0x02, 0x24, 0x39, 0x49, 0x9d, 0x00, 0x00, 0xbb, 0xf5, 0xff,
             0x46, 0x4b,
+        ],
+        UNITY_42 => [
+            0x9f, 0xf6, 0x16, 0x26, 0xf7, 0xc3, 0x77, 0x4f, 0xb2, 0x2d, 0xf2, 0xba, 0xf8, 0x71,
+            0xb1, 0xf8,
+        ],
+        UNITY_43 => [
+            0x00, 0x42, 0x4f, 0x9f, 0x1e, 0x11, 0xa6, 0x41, 0x95, 0x40, 0x83, 0xe8, 0x59, 0x98,
+            0xd4, 0x6a,
         ],
         // Original Win64 development variation from the 4.7.2f1 installer.
         UNITY_47 => [
@@ -66,7 +76,7 @@ pub(crate) fn original_main_data_engine(
 pub(crate) fn matches_main_data(file: &SerializedFile, version: &str) -> bool {
     let layout = match version {
         "3.0.0f5" | "3.1.0f4" => (8, 5),
-        UNITY_35 | UNITY_40 | UNITY_47 => (9, 19),
+        release if format9_player(release) => (9, 19),
         _ => return false,
     };
     !file.big_endian && file.unity_version == version && (file.format, file.platform) == layout
@@ -132,6 +142,7 @@ fn build_scenes(main: &SerializedFile) -> Result<Vec<String>> {
         "3.1.0f4" => 8,
         UNITY_35 => 10,
         UNITY_40 => 12,
+        UNITY_42 | UNITY_43 => 14,
         UNITY_47 => 15,
         _ => 7,
     };
@@ -194,7 +205,7 @@ fn identity(
         UNITY_35 => {
             bytes(&mut r)?;
         }
-        UNITY_40 | UNITY_47 => {
+        UNITY_40 | UNITY_42 | UNITY_43 | UNITY_47 => {
             r.pptr()?; // defaultCursor
             floats::<2>(&mut r)?; // cursorHotspot
         }
@@ -255,7 +266,7 @@ fn probe(
         return Ok(None);
     }
     let main = SerializedFile::open(main)?;
-    if !matches_main_data(&main, &main.unity_version) || (!unity4 && matches!(main.unity_version.as_str(), UNITY_40 | UNITY_47)) {
+    if !matches_main_data(&main, &main.unity_version) || (!unity4 && matches!(main.unity_version.as_str(), UNITY_40 | UNITY_42 | UNITY_43 | UNITY_47)) {
         return Ok(None);
     }
     let bytes = crysirror_resource::read_all(framework.as_ref(), 8 << 20)?;
@@ -586,8 +597,10 @@ fn decode_scene_object(class: i32, data: &[u8], release: &str) -> Result<Fields>
             if format9_player(release) {
                 values.push(("m_HDR", flag(&mut r)?));
             }
-            if release == UNITY_47 {
+            if matches!(release, UNITY_43 | UNITY_47) {
                 values.push(("m_OcclusionCulling", flag(&mut r)?));
+            }
+            if release == UNITY_47 {
                 align(&mut r)?;
                 values.extend([
                     ("m_StereoConvergence", scalar(&mut r)?),

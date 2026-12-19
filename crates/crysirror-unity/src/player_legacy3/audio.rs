@@ -77,7 +77,7 @@ pub(super) fn source(r: &mut Reader<'_>, release: &str) -> Result<Vec<(&'static 
         ("rolloffMode", integer(r.i32()?)),
         ("BypassEffects", flag(r)?),
     ]);
-    if release == super::UNITY_47 {
+    if matches!(release, super::UNITY_42 | super::UNITY_43 | super::UNITY_47) {
         fields.extend([
             ("BypassListenerEffects", flag(r)?),
             ("BypassReverbZones", flag(r)?),
