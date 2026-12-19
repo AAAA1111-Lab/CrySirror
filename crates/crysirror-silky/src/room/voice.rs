@@ -1,114 +1,17 @@
-//! Standing-plane events in a Silky dialogue .VO member. All cue times are
-//! relative to the same message start, including the destinations of links.
+//! Schedule dialogue events on the message clock. Resources belong to the
+//! scoped loader; only the semantic cursor and in-flight fade enter SK02.
+mod format;
+#[cfg(test)]
+mod tests;
+
 use super::{Room, Value};
-use crate::profile::{check_asset, read, resource_name};
+use crate::profile::{check_asset, cut_in_bounds, read, resource_name};
 use anyhow::{Context, Result, ensure};
 use crysirror_core::service::ClientStorage;
+use format::{Effect, Event, PortraitCue};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-
-const LIMIT: usize = 128;
-
-#[derive(Debug)]
-struct Cue {
-    enabled: bool,
-    next: Option<usize>,
-    time: u32,
-    plane: i32,
-    scale: u8,
-    face: i32,
-    arm: i32,
-    blush: i32,
-    pose: i32,
-    idle: i32,
-    // The VM's record service preserves the original spelling of the basename.
-    banks: [Vec<u8>; 2],
-}
-
-fn integer(bytes: &mut &[u8]) -> Result<i32> {
-    let (field, tail) = bytes.split_at_checked(4).context("short VO integer")?;
-    *bytes = tail;
-    Ok(i32::from_le_bytes(field.try_into()?))
-}
-
-fn parse(mut bytes: &[u8]) -> Result<Vec<Cue>> {
-    let count = usize::try_from(integer(&mut bytes)?)?;
-    ensure!((1..=LIMIT).contains(&count), "VO event count out of range");
-    let mut events = Vec::with_capacity(count);
-    let mut linked = vec![false; count];
-    for i in 0..count {
-        let kind = integer(&mut bytes)?;
-        ensure!(kind == 3, "unsupported VO event type {kind} at record {i}");
-        let enabled = integer(&mut bytes)?;
-        ensure!(
-            enabled == i32::from(!linked[i]),
-            "unsupported VO entry state at record {i}"
-        );
-        let target = integer(&mut bytes)?;
-        let next = if target == -1 {
-            None
-        } else {
-            let index = usize::try_from(target)?;
-            ensure!(
-                index > i && index < count && !linked[index],
-                "invalid VO link {i} -> {target}"
-            );
-            linked[index] = true;
-            Some(index)
-        };
-        let time = u32::try_from(integer(&mut bytes)?)?;
-        let banks = integer(&mut bytes)?;
-        let plane = integer(&mut bytes)?;
-        let scale = u8::try_from(integer(&mut bytes)?)?;
-        let face = integer(&mut bytes)?;
-        let arm = integer(&mut bytes)?;
-        let blush = integer(&mut bytes)?;
-        let pose = integer(&mut bytes)?;
-        let idle = integer(&mut bytes)?;
-        let fade = integer(&mut bytes)?;
-        ensure!(
-            banks == 2 && fade == -1,
-            "unsupported VO bank or transition at record {i}: banks {banks}, fade {fade}"
-        );
-        ensure!(
-            (0..4).contains(&plane)
-                && (-1..14).contains(&face)
-                && (-1..3).contains(&arm)
-                && (-1..=1).contains(&blush)
-                && (-1..180).contains(&pose)
-                && (-1..180).contains(&idle),
-            "invalid VO standing fields at record {i}"
-        );
-        let mut banks = [Vec::new(), Vec::new()];
-        for name in &mut banks {
-            let (field, rest) = bytes
-                .split_at_checked(260)
-                .context("short VO bank member")?;
-            bytes = rest;
-            let end = field
-                .iter()
-                .position(|&c| c == 0)
-                .context("unterminated VO bank member")?;
-            resource_name(&field[..end], "data", ".PSB")?;
-            *name = field[..end].to_vec();
-        }
-        events.push(Cue {
-            enabled: enabled != 0,
-            next,
-            time,
-            plane,
-            scale,
-            face,
-            arm,
-            blush,
-            pose,
-            idle,
-            banks,
-        });
-    }
-    ensure!(bytes.is_empty(), "trailing VO bytes");
-    Ok(events)
-}
+use std::collections::BTreeMap;
 
 #[derive(Serialize, Deserialize)]
 pub(crate) struct VoiceTrack {
@@ -116,23 +19,45 @@ pub(crate) struct VoiceTrack {
     digest: [u8; 32],
     elapsed_ms: u64,
     applied: Vec<bool>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    fades: BTreeMap<usize, u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    message_fade: Option<VoiceFaceFade>,
     #[serde(skip)]
-    events: Vec<Cue>,
+    events: Vec<Event>,
     #[serde(skip)]
     last_tick: Option<u64>,
 }
 
+#[derive(Serialize, Deserialize)]
+struct VoiceFaceFade {
+    event: usize,
+    step: u8,
+    steps: u8,
+}
+
 impl VoiceTrack {
+    pub(super) fn has_message_crossfade(&self) -> bool {
+        self.message_fade.as_ref().is_some_and(|fade| fade.steps == 8 && (1..8).contains(&fade.step))
+    }
+
+    pub(crate) fn message_alpha(&self) -> Option<u8> {
+        let fade = self.message_fade.as_ref()?;
+        (255 * u16::from(fade.step)).checked_div(u16::from(fade.steps)).map(|alpha| alpha as u8)
+    }
     pub(super) fn member(&self) -> &str {
         &self.member
     }
+
     pub(super) fn from_bytes(member: String, bytes: &[u8]) -> Result<Self> {
-        let events = parse(bytes).with_context(|| format!("dialogue track {member}"))?;
+        let events = format::parse(bytes).with_context(|| format!("dialogue track {member}"))?;
         Ok(Self {
             member,
             digest: Sha256::digest(bytes).into(),
             elapsed_ms: 0,
             applied: vec![false; events.len()],
+            fades: BTreeMap::new(),
+            message_fade: None,
             events,
             last_tick: None,
         })
@@ -140,13 +65,38 @@ impl VoiceTrack {
 
     pub(crate) fn load(storage: &dyn ClientStorage, member: String) -> Result<Self> {
         check_asset(&member, "data", ".VO")?;
-        let bytes = read(storage, &member, 256 << 10)?;
-        Self::from_bytes(member, &bytes)
+        let bytes = read(storage, &member, format::BYTE_LIMIT as u64)?;
+        let track = Self::from_bytes(member, &bytes)?;
+        for event in &track.events {
+            if let Effect::Background { asset, .. } = &event.effect {
+                let bounds = cut_in_bounds(storage, asset)
+                    .with_context(|| format!("VO background {asset}"))?;
+                ensure!(
+                    bounds == [0, 0, 1280, 720],
+                    "unsupported partial VO background {asset}"
+                );
+            }
+        }
+        Ok(track)
     }
 
     pub(super) fn rebind(&mut self, storage: &dyn ClientStorage) -> Result<()> {
-        let source = Self::load(storage, self.member.clone())?;
-        self.bind_source(source)
+        self.bind_source(Self::load(storage, self.member.clone())?)
+    }
+
+    fn enabled(events: &[Event], applied: &[bool]) -> Vec<bool> {
+        let mut enabled: Vec<_> = events.iter().map(|e| e.enabled).collect();
+        let mut work: Vec<_> = (0..events.len()).filter(|&i| enabled[i]).collect();
+        while let Some(i) = work.pop() {
+            if applied[i]
+                && let Some(link) = events[i].next
+                && !enabled[link]
+            {
+                enabled[link] = true;
+                work.push(link);
+            }
+        }
+        enabled
     }
 
     pub(super) fn bind_source(&mut self, source: Self) -> Result<()> {
@@ -156,42 +106,148 @@ impl VoiceTrack {
                 && self.applied.len() == source.events.len(),
             "VO checkpoint source mismatch"
         );
-        let mut enabled = source.events.iter().map(|e| e.enabled).collect::<Vec<_>>();
-        for (i, cue) in source.events.iter().enumerate() {
+        let enabled = Self::enabled(&source.events, &self.applied);
+        for (i, &done) in self.applied.iter().enumerate() {
             ensure!(
-                self.applied[i] == (enabled[i] && u64::from(cue.time) <= self.elapsed_ms),
-                "invalid saved VO position"
+                !done || enabled[i] && u64::from(source.events[i].time) <= self.elapsed_ms,
+                "invalid consumed VO record {i}"
             );
-            if self.applied[i] {
-                if let Some(next) = cue.next {
-                    enabled[next] = true;
-                }
-            }
+        }
+        for (&i, &alpha) in &self.fades {
+            let event = source
+                .events
+                .get(i)
+                .context("saved VO fade index out of range")?;
+            ensure!(
+                matches!(event.effect, Effect::Background { .. })
+                    && enabled[i]
+                    && !self.applied[i]
+                    && u64::from(event.time) <= self.elapsed_ms
+                    && alpha > 0
+                    && alpha < 255
+                    && alpha % 22 == 0,
+                "invalid saved VO fade at record {i}"
+            );
+        }
+        if let Some(fade) = &self.message_fade {
+            let i = fade.event;
+            let event = source.events.get(i).context("saved VO portrait fade index out of range")?;
+            ensure!(matches!(&event.effect, Effect::Portrait(cue) if cue.message_window)
+                && enabled[i] && !self.applied[i] && u64::from(event.time) <= self.elapsed_ms
+                && matches!(fade.steps, 8 | 16) && fade.step > 0 && fade.step < fade.steps,
+                "invalid saved VO portrait fade");
         }
         self.events = source.events;
         Ok(())
     }
 
-    fn advance(&mut self, room: &mut Room, finish: bool) -> Result<bool> {
-        let mut enabled: Vec<_> = self.events.iter().map(|c| c.enabled).collect();
-        let mut changed = false;
-        for (i, cue) in self.events.iter().enumerate() {
-            if !enabled[i] {
-                continue;
+    pub(crate) fn background_layer(&self) -> Option<(&str, u8)> {
+        // Surface 6 can already bind its incoming image while still invisible.
+        let enabled = Self::enabled(&self.events, &self.applied);
+        self.events
+            .iter()
+            .enumerate()
+            .rev()
+            .find_map(|(i, event)| match &event.effect {
+                Effect::Background { asset, .. } if enabled[i] && !self.applied[i] => {
+                    Some((asset.as_str(), self.fades.get(&i).copied().unwrap_or(0)))
+                }
+                _ => None,
+            })
+    }
+
+    fn apply(&mut self, room: &mut Room, i: usize, finish: bool) -> Result<()> {
+        match &self.events[i].effect {
+            Effect::Background { asset, .. } => {
+                let alpha = self.fades.entry(i).or_default();
+                *alpha = if finish {
+                    255
+                } else {
+                    alpha.saturating_add(22)
+                };
+                if *alpha < 255 {
+                    return Ok(());
+                }
+                room.gallery_requests.push(asset.clone());
+                room.scene.background = asset.clone();
+                room.revealed_strips.clear();
+                self.fades.remove(&i);
             }
-            if !self.applied[i] && (finish || self.elapsed_ms >= u64::from(cue.time)) {
+            Effect::Portrait(cue) => {
+                if cue.message_window && room.bind_message_face(cue.model_banks()?)? {
+                    self.message_fade = Some(VoiceFaceFade {
+                        event: i, step: 0, steps: if room.outgoing_face.is_some() { 8 } else { 16 },
+                    });
+                }
                 cue.show(room)?;
-                self.applied[i] = true;
-                changed = true;
-                if cue.next.is_some() {
-                    cue.record(room)?;
+                if let Some(fade) = self.message_fade.as_mut().filter(|fade| fade.event == i) {
+                    fade.step += 1;
+                    if !finish && fade.step < fade.steps { return Ok(()); }
+                    room.outgoing_face = None;
+                    self.message_fade = None;
                 }
             }
-            if self.applied[i] {
-                if let Some(j) = cue.next {
-                    enabled[j] = true;
-                } else if finish {
-                    cue.record(room)?;
+        }
+        self.applied[i] = true;
+        Ok(())
+    }
+
+    fn record(&self, room: &mut Room, i: usize) -> Result<()> {
+        match &self.events[i].effect {
+            Effect::Background { member, .. } => {
+                room.vm.vars.clear_record_group(3);
+                room.vm.vars.clear_record_group(4);
+                room.vm
+                    .vars
+                    .replace_record(3, 0, Some(vec![Value::Bytes(member.clone())]))
+            }
+            Effect::Portrait(cue) => cue.record(room),
+        }
+    }
+
+    fn advance(&mut self, room: &mut Room, finish: bool) -> Result<bool> {
+        let mut enabled = Self::enabled(&self.events, &self.applied);
+        let mut changed = false;
+        if finish {
+            // Original exit follows each enabled chain immediately, even if the
+            // linked record precedes its source or its deadline is still ahead.
+            let mut visited = vec![false; self.events.len()];
+            for root in 0..self.events.len() {
+                if !enabled[root] {
+                    continue;
+                }
+                let mut next = Some(root);
+                while let Some(i) = next {
+                    if visited[i] {
+                        break;
+                    }
+                    visited[i] = true;
+                    let was_applied = self.applied[i];
+                    if !was_applied {
+                        self.apply(room, i, true)?;
+                        changed = true;
+                    }
+                    if !was_applied || self.events[i].next.is_none() {
+                        self.record(room, i)?;
+                    }
+                    next = self.events[i].next;
+                }
+            }
+        } else {
+            for i in 0..self.events.len() {
+                if !enabled[i]
+                    || self.applied[i]
+                    || self.elapsed_ms < u64::from(self.events[i].time)
+                {
+                    continue;
+                }
+                self.apply(room, i, false)?;
+                changed = true;
+                if self.applied[i]
+                    && let Some(link) = self.events[i].next
+                {
+                    self.record(room, i)?;
+                    enabled[link] = true;
                 }
             }
         }
@@ -202,18 +258,50 @@ impl VoiceTrack {
     }
 }
 
-impl Cue {
-    fn show(&self, room: &mut Room) -> Result<()> {
-        let banks = [
+impl PortraitCue {
+    fn model_banks(&self) -> Result<[String; 2]> {
+        Ok([
             resource_name(&self.banks[0], "data", ".PSB")?,
             resource_name(&self.banks[1], "data", ".PSB")?,
-        ];
+        ])
+    }
+
+    fn show(&self, room: &mut Room) -> Result<()> {
+        if self.message_window {
+            let face = room
+                .message_face
+                .as_mut()
+                .context("message VO without a loaded portrait")?;
+            face.visible = true;
+            if self.face >= 0 {
+                face.models.cue_expression(self.face, self.blush)?;
+            }
+            if self.arm >= 0 {
+                face.models.arm(self.arm)?;
+            }
+            face.publish_expression();
+            if let Ok(action) = usize::try_from(self.pose)
+                && face.scene.pose != Some(action)
+            {
+                face.scene.pose = Some(action);
+                face.scene.pose_pc = Some(room.vm.pc);
+                face.scene.idle = None;
+                face.scene.idle_pc = None;
+            }
+            if let Ok(idle) = usize::try_from(self.idle) {
+                face.scene.idle = Some(idle);
+                face.scene.idle_pc = Some(room.vm.pc);
+            }
+            return Ok(());
+        }
+        let banks = self.model_banks()?;
         if !room
             .model
             .as_ref()
             .is_some_and(|(p, m)| *p == self.plane && m.uses(&banks))
         {
             room.model = Some((self.plane, crate::story::StandingModels::new(banks)));
+            room.scene.standing_offset = [0, 0];
             room.scene.pose = None;
             room.scene.idle = None;
             room.scene.pose_pc = None;
@@ -251,6 +339,29 @@ impl Cue {
     fn record(&self, room: &mut Room) -> Result<()> {
         use Value::Int;
         let vars = &mut room.vm.vars;
+        if self.message_window {
+            // The native type-4 writer rebuilds keys 90..96 at slot zero.
+            for group in 90..=96 {
+                vars.replace_record(group, 0, None)?;
+            }
+            vars.replace_record(
+                90,
+                0,
+                Some(self.banks.iter().cloned().map(Value::Bytes).collect()),
+            )?;
+            for (group, value) in [
+                (91, self.face),
+                (93, self.arm),
+                (92, self.blush),
+                (94, self.pose),
+                (95, self.idle),
+            ] {
+                if value != -1 {
+                    vars.replace_record(group, 0, Some(vec![Int(value)]))?;
+                }
+            }
+            return Ok(());
+        }
         let plane = self.plane as u16;
         for group in [32, 35, 34, 36, 38, 39, 40, 37, 41] {
             vars.replace_record(group, plane, None)?;
@@ -286,21 +397,33 @@ impl Room {
             track.last_tick = None;
         }
     }
-
     pub(crate) fn tick_voice_track(&mut self, now: u64) -> Result<bool> {
         let Some(mut track) = self.voice_track.take() else {
             return Ok(false);
         };
-        if let Some(previous) = track.last_tick.replace(now) {
+        let previous = track.last_tick.replace(now);
+        // Host input and publication can visit the same frame twice. A restored
+        // partial fade also needs its first host timestamp purely as an anchor.
+        if previous.is_some_and(|t| now <= t)
+            || previous.is_none()
+                && (track.elapsed_ms > 0
+                    || !track.fades.is_empty()
+                    || track.message_fade.is_some()
+                    || track.applied.contains(&true))
+        {
+            track.last_tick = Some(previous.unwrap_or(now));
+            self.voice_track = Some(track);
+            return Ok(false);
+        }
+        if let Some(previous) = previous {
             track.elapsed_ms = track
                 .elapsed_ms
                 .saturating_add(now.saturating_sub(previous));
         }
-        let changed = track.advance(self, false)?;
+        let changed = track.advance(self, false);
         self.voice_track = Some(track);
-        Ok(changed)
+        changed
     }
-
     pub(super) fn finish_voice_track(&mut self) -> Result<()> {
         if let Some(mut track) = self.voice_track.take() {
             track.advance(self, true)?;

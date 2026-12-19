@@ -113,17 +113,39 @@ impl TitleController {
                 self.title = Some(title);
                 self.play.slots = library.slots;
                 self.play.settings = library.settings;
+                self.play.sound.music_loops = library.music_loops;
                 self.play.quick = library.quick;
                 self.play.read = library.read;
+                self.play.scenario_reads = library.scenario_reads;
+                self.play.progress = library.progress;
                 self.pending = None;
             }
             return Ok(VmYield::WaitUntil(h.now_ms().saturating_add(1)));
         }
         let title = self.title.as_ref().unwrap();
         if self.play.screen != Screen::Title {
+            let was_story = self.play.screen == Screen::Investigation;
             self.play.tick(title, h, self.client, &self.pool, input)?;
+            if was_story && self.play.screen == Screen::Title {
+                self.shown = None;
+                self.first_frame = None;
+                self.pressed = None;
+                self.last_selection = None;
+                let mut layers = Vec::new();
+                self.expressions.retire(&mut layers);
+                if self.notice {
+                    layers.extend([10, 11].map(|id| json!({"op":"remove","id":id})));
+                    self.notice = false;
+                }
+                if !layers.is_empty() {
+                    h.submit_engine(self.client, 1, &serde_json::to_vec(&json!({"layers":layers}))?)?;
+                }
+            }
             return Ok(VmYield::WaitUntil(h.now_ms().saturating_add(16)));
         }
+        self.play.sound.poll(h, self.client)?;
+        self.play.sound.update_gains(h, self.client, &self.play.settings)?;
+        self.play.sound.bgm(h, self.client, Some(21))?;
         let hover = title
             .buttons
             .iter()
@@ -231,6 +253,9 @@ impl TitleController {
 }
 
 impl VmAdapter for TitleController {
+    fn frame_schedule(&self) -> Option<crysirror_core::vm::FrameSchedule> {
+        self.play.frame_schedule()
+    }
     fn engine_id(&self) -> &'static str {
         "silky"
     }
@@ -262,13 +287,9 @@ impl VmAdapter for TitleController {
         let page = if let Some(room) = room { room.page.as_ref() }
             else if recall { self.play.recall_pages.get(page_index) }
             else { self.title.as_ref().and_then(|title| title.opening.pages.get(page_index)) };
-        json!({"profile":"kimaten-patch-title","phase":if self.title.is_none(){"preparing".into()}else{format!("{:?}",self.play.screen).to_lowercase()},
-            "message":if let Some(room)=room {room.page.as_ref().and_then(|_|room.label())}else{Some(page_index as i32)},"message_pc":page.map(|p|p.pc),
+        let mut data = json!({"profile":"kimaten-patch-title","phase":if self.title.is_none(){"preparing".into()}else{format!("{:?}",self.play.screen).to_lowercase()},
+            "message":if let Some(room)=room {room.page.as_ref().and_then(|_|room.label())}else{Some(page_index as i32)},"message_pc":page.map(|p|p.pc),"room_line_read":room.map(|_|self.play.room_line_read()),
             "room":room.zip(self.title.as_ref()).map(|(r,t)|r.diagnostics(&t.opening.script,&t.library)),
-            "notebook":(self.play.screen==Screen::Notebook).then(||json!({
-                "first":self.play.notebook.first,"selected":self.play.notebook.selected,
-                "scroll":self.play.notebook.scroll,"hover":self.play.notebook.hover
-            })),
             "recall_opacity_ramp":self.play.recall_ramp,
             "recall_previous_portrait":self.play.previous_portrait.active(),
             "recall_choice":self.play.recall_choice(),
@@ -280,6 +301,15 @@ impl VmAdapter for TitleController {
             "settings":self.play.settings,"settings_tab_sound":self.play.sound_tab,"viewer":if self.play.screen==Screen::Viewer{Some(serde_json::json!({"suit":self.play.viewer.suit,"stance":self.play.viewer.stance,"face":self.play.viewer.face,"blush":self.play.viewer.blush,"action":self.play.viewer.action,"zoom":(self.play.viewer.zoom * 100.).round() as u8,"hidden":self.play.viewer.hidden,"scroll":self.play.viewer.scroll,"unlock":self.play.viewer.unlock}))}else{None},
             "gallery":(self.play.screen==Screen::Gallery).then(||json!({"page":self.play.gallery.page+1,"stage":self.play.gallery.stage,"seen":self.play.gallery.seen.count(0..self.title.as_ref().unwrap().gallery.images.len())})),
             "button_rows":self.shown.map(|s|s.map(|(row,_)|row)),"expression":self.expressions.current,
-            "selected":self.last_selection}).to_string().into_bytes()
+            "selected":self.last_selection});
+        data["progress"] = self.play.progress.diagnostics();
+        data["music_mode"] = json!((self.play.screen == Screen::Music).then_some(&self.play.music));
+        data["action_skip"] = json!(self.play.action_skip.map(|state| format!("{state:?}")));
+        data["notebook"] = json!((self.play.screen == Screen::Notebook).then(|| json!({
+            "title": self.play.title_notebook.is_some(),
+            "first": self.play.notebook.first, "selected": self.play.notebook.selected,
+            "scroll": self.play.notebook.scroll, "hover": self.play.notebook.hover
+        })));
+        data.to_string().into_bytes()
     }
 }

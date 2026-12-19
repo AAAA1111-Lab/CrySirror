@@ -1,11 +1,14 @@
-# Kimaten room investigation
+# Kimaten investigation and scenario execution
 
 ## Reviewed scope
 
 New Game uses the existing opening controller through the first 142 messages.
 The investigation starts at label 142 in `01.MES`. The reviewed route then
 crosses into `01_02.MES`, reaches café dialogue 83–85 and unlocks the first
-six notebook entries at labels 183–184. The earlier player hashes and
+six notebook entries at labels 183–184. Later scenarios carry the same
+machine through investigations, choices and six ending routes. The
+profile admits the scripts listed in `src/profile/scenarios.rs`.
+The earlier player hashes and
 original slot numbers below identify historical comparisons. Validate a
 new build through ordinary play with an isolated data directory.
 
@@ -16,6 +19,8 @@ The R21 code baseline is `10d1962c`. Read the installed `01.MES`, `01_02.MES` an
 The reference executable for these observations has SHA-256 `5cd4c8839bf90546fa229c05e04d8b7c987c2691bcbdf454374ed7719e7bfa0f`. At preferred VA `0x4bd67c` its interpreter fetches an opcode and dispatches through the tables at `0x4bda34` and `0x4bd974`. `0x14` pops the predicate and seeks only on zero. `0x15` always seeks. `0x16` pops both registration values and seeks over the function. `0x17` pops an identifier, then as many arguments as the registration specifies. The last supplied argument occupies local index zero.
 
 The multiplication handler at `0x4a7e90` pops two values and calls the integer multiply at `0x4a7982`. The following byte is a separate opcode. In the message flag expressions, `0x36 0x3d` multiplies and then ORs the integer result with the masked previous value. The OR helper is at `0x4a7a97`. The local store at `0x4aa6e0` likewise uses stack operands. The newline handler at `0x4aafc0` does fetch a byte from the stream. Two third-party catalogues describe different instruction widths. The implemented widths above follow the installed executable. [Silky catalogue](https://github.com/TesterTesterov/mesScriptAsseAndDisassembler/blob/e7301f1b9ff1be15084594b6b4fdbf7c0f72ba41/silky_mes.py) · [AI6WIN catalogue](https://github.com/TesterTesterov/AI6WINScriptTool/blob/ab32ab1937666d401e58a6c2da423dac80fa2b3d/ai6win_mes.py)
+
+The signed comparison at opcode `0x40` pops the right operand and then the left, pushing 1 for left less than or equal to right and 0 otherwise. The dispatch at `0x4bd8e4` reaches `0x4a8770`, with `cmp` at `0x4a87bb` and `setle` at `0x4a87c5`. The six sites include both chapter transfer predicates at `05_04.MES:0x5360` and `06_1.MES:0xfe10`. Equality takes the same branch as a smaller score.
 
 ## Script and original-player observations
 
@@ -54,14 +59,27 @@ The action chooser reads `ACTSELECT.AREA`. Inside a CAREA map the lower-right re
 
 The four-byte prefix `SK02` identifies a CrySirror room record in the existing slot sidecar. It is followed by the little-endian scenario label, a SHA-256 of the payload and the UTF-8 JSON payload. The payload includes the named scenario, current instruction and return frames, operand stack, local and global variables, keyed records, pending host call, input wait and scene. Loading parses a detached record, checks instruction boundaries, banks, frames, wait operands and asset scope, then installs the state. Restoring at a choice leaves the selection pending. The eight-byte `SK01` opening cursor and the previously supported native opening record remain readable. The room sidecar does not write any native flag, selection or thumbnail files.
 
-For this profile the saved label encloses the scenario call site. A wait
-inside LIB uses the outermost caller for that check. Registered function
-IDs and host service IDs are immediate integers. The three supported
-input waits use literal arguments and, for the investigation selectors,
-the addition of two literals. Validation compares these instructions
-against the suspended call. Checking for an arbitrary system-call opcode
-would also admit unrelated commands. This constraint applies only to
-restoring the reviewed waits and leaves normal branch execution unchanged.
+The saved label must reach the scenario call site without executing another
+label. A wait inside LIB uses the outermost caller. A parent may suspend
+before its first label. Branches can skip labels, as in `04_03.MES` where
+label 35 reaches a child call at `0x6e46` beyond label 52. The bounded
+instruction walk follows both conditional edges. It checks reachability
+without claiming to reconstruct the exact prior branch history.
+
+The validator checks immediate LIB and service IDs and matches each wait's
+operands to the script. Selectors may add two literals. At `02_02.MES:0x7800`
+the navigation mode is `1 - byte[614]`. The check requires the authored
+expression and a matching value in the saved bank. A suspended 21/1 checks
+the target and selector at the top of its own frame, preserving earlier
+operands for the return.
+
+At a pending choice the outer call is LIB 8 or 9. Its nearest preceding
+`0x1a` owns the declarations. The validator evaluates just the bounded
+registration prefix in scratch state, using the saved byte flags and the
+VM's own predicate and jump rules. It compares the enabled slot IDs and
+body addresses before accepting the saved captions. A past registration
+may survive a loop or a child call, so only an active choice can use the
+current flag bank for this check.
 
 The storage worker reopens the required scene members on the scoped
 mounts, checks the background headers and canvas size, and rebinds the
@@ -81,7 +99,7 @@ The same three-process route passed on the clean `3da970cd` build, executable SH
 
 The earlier desktop build stopped at `01.MES:0x1fabc` on label 345. Service 29 extension 1007 registers a named `.VO` member from the data mount. The original loader at `0x465fc0` reads little-endian records. Type 3 describes a standing plane, expression banks, face, arm, blush, action and idle. Each record specifies whether it starts enabled, its linked record index and an absolute time from the start of the message. The original update at `0x466680` tests the clock, and the message-exit handler at `0x466550` follows pending links and publishes the terminal state. The record writer at `0x468960` updates the same per-plane variable records subsequently read by the scenario library.
 
-The installed first Talk track changes bank at 4,771 ms and returns to the first bank at 6,246 ms. The real-script regression compares natural playback and an early acknowledgement with the flags in original slot 037. It also checks that a restored mid-line clock resumes from its saved position. The save contains the member name, digest, elapsed time and applied-event flags. The loader reopens the original asset through the scoped data mount. Other VO event types and authored fade forms require their own host semantics and currently report an error.
+The installed first Talk track changes bank at 4,771 ms and returns to the first bank at 6,246 ms. The real-script regression compares natural playback and an early acknowledgement with the flags in original slot 037. It also checks that a restored mid-line clock resumes from its saved position. The save contains the member name, digest, elapsed time and applied-event flags. The loader reopens the original asset through the scoped data mount. The reviewed background event and its SK02 fade state are documented in the R24 VO validation note. Unreviewed event forms report their record index and type.
 
 The desktop build from `bfb21365`, SHA-256 `cb0551868015b79dbf43948a90fa599a8cdc5b86ec1f3dabfe5d72f7be3dbaa6`, used ordinary title Load on that New Game-derived slot. First Talk returned to label 144 at `0xa3c8` with the same action mask and seven flags as original slot 037. Three talks completed. During the fourth talk, the player reported group 40/100 at `01.MES:0x2884d`, label 405. The standing transition at native `0x43c810` schedules visibility, alpha and interpolated player colour for two objects over the script's 16 steps.
 
@@ -116,3 +134,43 @@ Group 44 collects notification text, clears the pending list, and publishes batc
 In the original window, selecting the second article exposes 640 logical pixels of text in a 523-pixel viewport. One down-arrow click moved its source offset from 0 to 10. A track click at y=400 moved it to 66, and a single wheel step then moved it to 76. The 51-pixel thumb travels within a 508-pixel track. Disabled body arrows use the fourth atlas state. All measurements used the same full-window transform to the logical canvas.
 
 The notebook, system and audio settings, save, load and message history share the suspended investigation as their return point. The original notebook's Settings and Return controls returned directly to the same story line. CrySirror's existing history view also serves investigation lines. Each published line retains its voice and a bounded interpreter checkpoint so jumping can restore variables, wait, module and scene. The history holds up to 256 investigation lines and 8 MiB of checkpoint payloads. Loading a slot starts a fresh session history. The original log window has a different three-row layout and additional controls.
+
+## Main-scenario dynamic CG
+
+The scenario interpreter dispatches service 29/group 48 from the live operand stack. Selector 0 prepares a new player without publishing it. Selectors 1 and 15 independently update its difference and main timelines. Selector 2 presents it over the previous player using the signed integer 32-update opacity ramp. Selector 3 consumes the duration on the stack and retires the outgoing player after its fade. An empty controller accepts the same library dismissal. A fresh load owns a new generation even when it names the same PSB. Recollection and scenario playback share model selection, timeline projection, image placement and opacity arithmetic.
+
+The reference dispatcher is at preferred VA 0x49c500. The dispatcher reads SceneSkip. The loader at 0x43bab0 resolves the E-mote DATA specification. Presentation at 0x43b160 reads IsEmote_CG. The scenario also queries IsEmote_CG itself and selects the corresponding AKB. The adapter retains the authored background independently of both CG layers and keeps the message portrait, standing, audio and VO controllers separate. The host prepares textures through its task pool before completing the suspended load. The two planes own independent resources and release their images when retired.
+
+SK02 retains the authored player specification, generation and track commands at stable message waits. Restore reconstructs the players against the asset mount. Pre-existing SK02 files initialize an empty controller. The running interpreter exclusively owns its suspended operand stack. Neither the standby player nor a mid-fade script call is exposed as a save-menu checkpoint. Animation phase is reconstructed from the authored tracks. The renderer and E-mote evaluator use the existing shared implementation.
+
+After the 01_02 scenario transfers into 02, group 40/31 at 0x255 clears the standing preload store. In the reference executable the branch at 0x49c265 calls the cache clear at 0x4409a0. This operation preserves live player ownership. The first stable message in 02 is label 1, PC 0x2d9. The following chapter is described below.
+
+The selector table in the verified executable identifies the persistent recall flags. At the end of 01_02 the script stores 1 in byte 3101 at PC 0x3f082 before loading the next module. Stable story grants are written atomically to individual client save markers. The title recall menu combines these grants with the imported native system flags. Loading an earlier slot cannot revoke a previously earned scene.
+
+### Returning from a recollection
+
+The Scene branch of OMAKE.MES loads the menu background and calls LIB 13
+with track 21 at 0x5b7. SCMODE.MES selects each of the eight scenarios via
+service 21/1. Both confirming an exit and consuming the last page return to
+the collection loop. In a static recollection a trailing cover or hold can
+outlive the last page. Its completion runs after the usual menu music update,
+so the return itself releases the scene audio and selects the menu track.
+Selecting the same track again leaves the active loop alone.
+
+## Chapter transfers and apartment investigation
+
+The Kimaten profile admits reviewed scenario resources by canonical asset name and SHA-256. Opening play, asynchronous scenario loads and detached SK02 restoration use the same bounded read and verifier. Service 21 selector 0 transfers to the target bytecode at PC 0 after validating the suspended call. It clears the operand stack and active label. Native variables and typed records survive. The room archives the departing module's acknowledged labels and restores the destination's label set on a revisit. A self-transfer keeps the current set. Selector 1 retains a separate return context, described below.
+
+In the installed profile, both routes present messages 1 through 265 of 02.MES. Service 21/0 at PC 0x2028d loads 02_02.MES. A new module can run initialization before offering a saveable checkpoint. Here the first interactive wait is group 42 mode 0 at label 2, PC 0x241. Script bytes 0 to 3 enable the individual actions. The native dispatcher shares its four numbered choices with mode 1. Mode 0 omits the auxiliary control. The apartment reuses the group 41 numbered hotspot map, the original dialogue interpreter, notebook and VO services. Its conversation and investigation return to the action menu. After those activities, selecting Move reaches group 43 at label 75, PC 0x7800. The reference executable opens a distinct six-door selector there. The movement selector reads MAPSELECT.AREA and returns control to the suspended script.
+
+The logical operators 0x3a and 0x3b test whether each integer operand is exactly 1. In the reference executable the corresponding handlers are at 0x4a8276 and 0x4a8366. Other integer values, including negative values and counters greater than one, must retain their distinct behavior.
+
+SK02 retains slot-owned variables, notebook entries, typed records and active presentation. Acknowledging a room message also records its module and label in the client save root. Those immutable per-line facts allow read-only skipping after an older slot is restored. Opening-page read bits, permanent recall grants and user settings keep their existing separate owners. Restoring a page alone never records a read or grants another recall. The native save-file serialization and exact disk flush schedule remain separate from this host representation.
+
+## Apartment doors and returning scenarios
+
+Service 29/group 43 uses the six MAPSELECT.AREA door IDs in file order. The visual room numbers are 101, 102, 103, 201, 202 and 203. Bytes 0–5 enable slots independently and bytes 810–815 select their marked artwork. A completed press and release on the same enabled door returns 1–6. Mode 1 additionally permits return button 0x100, right click or Escape to return 100. In mode 0 the script requires a door selection. Branch destinations and subsequent eligibility come from the MES program. Group 42 compacts enabled actions into display order while preserving their original return values.
+
+Service 21/1 saves the parent module name and digest, suspended service instruction, next PC, label, operand stack, library frames and staged choices. Script variables, notebook flags and typed records remain live across the call. End in a child resumes the parent's next instruction. A transfer through 21/0 starts a fresh chain. A detached SK02 restore reopens admitted modules, validates each digest, checks the suspended instruction, return address and child name, then publishes the restored room. Older SK02 payloads default to an empty chain. Pointer presses remain transient. Native SAVE records use a different encoding. Type 0 entries under key 65535 encode the parent and return PC, followed by a type 1 active module and label.
+
+The B apartment uses the secondary label table and executed option declarations. Script conditions govern option membership. The authored option body provides its caption. Topics can return to the enclosing investigation. Two numbered CAREA maps implement the A apartment objects and the B character inspection. Only traced surface 19/13 priority modes are admitted for the temporary background under the standing. The first verified checkpoint after both apartments is the door selection in 02_04.MES at label 2.

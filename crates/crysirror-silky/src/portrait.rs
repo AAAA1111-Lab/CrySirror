@@ -1,14 +1,28 @@
 //! The first room sequence uses one centred E-mote plane. Keep its two
 //! character views client-owned and prepare models away from the VM thread.
 use anyhow::{Context, Result};
-use crysirror_core::{service::HostServices, state::ClientId};
+use crysirror_core::{image_processing::RgbaImage, service::HostServices, state::ClientId};
 use crysirror_puppet::PuppetSource;
-use crysirror_puppet_eluna::{ElunaPuppet, emote_key_from_header};
+use crysirror_puppet_eluna::{ElunaModel, ElunaPuppet, emote_key_from_header};
 use crysirror_tasks::{Task, TaskPool};
 use serde_json::json;
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Arc};
 
 const LAYER: u32 = 90;
+
+/// The host plane number only namespaces layer IDs and uploaded textures.
+/// A message bank has a fixed window origin. CG players use their PSB bounds.
+fn coordinates(
+    fixed: Option<[f32; 2]>,
+    scene: &super::story::Scene,
+    viewer: Option<&super::viewer::Viewer>,
+    cg_origin: impl FnOnce() -> Result<[f32; 2]>,
+) -> Result<[f32; 2]> {
+    if let Some(origin) = fixed { return Ok(origin); }
+    if scene.cg_load_pc.is_some() { return cg_origin(); }
+    let y = viewer.map_or_else(|| scene.model_origin_y(), |v| v.model_origin_y());
+    Ok([scene.standing_x(), y - super::profile::CANVAS[1] as f32 * 0.5])
+}
 
 // Bound the native 1.1-tick procedural substeps in a single VM visit. A
 // continuing model retains its playback cursor and consumes the rest later.
@@ -24,10 +38,16 @@ fn playback_sample(last_ms: u64, sampled_ms: u64, continuing: bool) -> (u64, u64
 struct Model {
     puppet: ElunaPuppet,
     textures: Vec<String>,
+    images: Vec<Arc<RgbaImage>>,
 }
+pub(crate) struct ResidentModel {
+    source: ElunaModel,
+    images: Vec<Arc<RgbaImage>>,
+}
+
 struct Prepared {
     puppet: ElunaPuppet,
-    textures: Vec<(u32, u32, Vec<u8>)>,
+    textures: Vec<Arc<RgbaImage>>,
 }
 
 fn advance_pose(
@@ -49,7 +69,13 @@ fn advance_pose(
 }
 #[derive(Default)]
 pub struct Portrait {
-    alternate_plane: bool,
+    plane: u8,
+    pub(super) emote_task_due: Option<bool>,
+    pub(super) layer_changed: bool,
+    fixed_origin: Option<[f32; 2]>,
+    // Message-window banks continue evaluating while only the selected bank draws.
+    sample_only: bool,
+    layer_present: bool,
     cache: BTreeMap<String, Model>,
     pending: Option<(String, Task<Prepared>)>,
     shown: Option<String>,
@@ -65,7 +91,6 @@ pub struct Portrait {
     applied_overlays: [Option<usize>; 2],
     overlays: [Option<String>; 2],
     animation: bool,
-    texture_slot: u32,
     cg_generation: Option<usize>,
     cg_face_pc: Option<usize>,
     player_gain: Option<u8>,
@@ -73,10 +98,74 @@ pub struct Portrait {
 }
 impl Portrait {
     pub(crate) fn alternate_plane() -> Self {
-        Self { alternate_plane: true, ..Default::default() }
+        Self { plane: 1, ..Default::default() }
+    }
+    pub(crate) fn cg_plane(slot: usize) -> Self {
+        Self { plane: 6 + slot as u8, ..Default::default() }
+    }
+    pub(crate) fn message_plane(slot: u8) -> Self {
+        Self { plane: 2 + slot, fixed_origin: Some([-542., 400.]), ..Default::default() }
+    }
+    pub(crate) fn contains(&self, member: &str) -> bool {
+        self.cache.contains_key(member)
+    }
+    pub(crate) fn resident_model(&self, member: &str) -> Option<ResidentModel> {
+        let model = self.cache.get(member)?;
+        Some(ResidentModel { source: model.puppet.model(), images: model.images.clone() })
+    }
+
+    pub(crate) fn prepare_instance(&mut self, member: String, model: ResidentModel, pool: &TaskPool) -> Result<()> {
+        let worker = pool.spawn(move |cancel| {
+            cancel.check()?;
+            let puppet = model.source.instantiate()?;
+            cancel.check()?;
+            Ok(Prepared { puppet, textures: model.images })
+        })?;
+        self.pending = Some((member, worker));
+        Ok(())
+    }
+
+    pub(crate) fn release(&mut self, host: &mut dyn HostServices, client: ClientId) -> Result<()> {
+        self.pending.take();
+        self.cg_generation = None;
+        self.shown = None;
+        if self.layer_present {
+            host.submit_engine(client, 1, &serde_json::to_vec(&json!({
+                "layers":[{"op":"remove","id":self.layer()}]
+            }))?)?;
+        }
+        self.layer_present = false;
+        for model in std::mem::take(&mut self.cache).into_values() {
+            for texture in model.textures { host.release_image_resource(client, &texture)?; }
+        }
+        self.action_label = None;
+        self.face_label = None;
+        self.overlays = [None, None];
+        Ok(())
+    }
+    /// Group 40/31 drops the preload store. Live model references stay valid.
+    pub(crate) fn clear_idle(&mut self, host: &mut dyn HostServices, client: ClientId) -> Result<()> {
+        self.pending.take();
+        let retained = self.shown.as_ref().and_then(|name| self.cache.remove_entry(name));
+        for model in std::mem::take(&mut self.cache).into_values() {
+            for texture in model.textures { host.release_image_resource(client, &texture)?; }
+        }
+        self.cache.extend(retained);
+        Ok(())
+    }
+
+    pub(crate) fn set_sampling_only(&mut self, hidden: bool) {
+        self.sample_only = hidden;
+    }
+    pub(crate) fn message_composition(&self, host: &mut dyn HostServices, client: ClientId, previous: bool, alpha: u8) -> Result<()> {
+        host.submit_engine(client, 1, &serde_json::to_vec(&json!({"layers":[
+            {"op":"set_order","id":self.layer(),"order":[22,if previous {1} else {2}]},
+            {"op":"set_opacity","id":self.layer(),"opacity":alpha}
+        ]}))?)?;
+        Ok(())
     }
     fn layer(&self) -> u32 {
-        LAYER + u32::from(self.alternate_plane)
+        LAYER + u32::from(self.plane)
     }
     pub(crate) fn move_behind_incoming(&self, host: &mut dyn HostServices, client: ClientId) -> Result<()> {
         host.submit_engine(client, 1, &serde_json::to_vec(&json!({"layers":[{
@@ -103,6 +192,30 @@ impl Portrait {
         ]}))?)?;
         Ok(())
     }
+    fn publish_textures(
+        &self,
+        host: &mut dyn HostServices,
+        client: ClientId,
+        images: Vec<Arc<RgbaImage>>,
+    ) -> Result<Vec<String>> {
+        let mut paths = Vec::with_capacity(images.len());
+        // Each publication mints a generation. Two live planes can resolve
+        // their original pixels independently, including across a transition.
+        let slot = 0x5200_0000 + u32::from(self.plane);
+        for image in images {
+            match host.publish_image_resource(client, slot, image) {
+                Ok(upload) => paths.push(upload.path.relative().to_owned()),
+                Err(error) => {
+                    for path in &paths {
+                        host.release_image_resource(client, path)?;
+                    }
+                    return Err(error.into());
+                }
+            }
+        }
+        Ok(paths)
+    }
+
     pub fn sync(
         &mut self,
         host: &mut dyn HostServices,
@@ -115,18 +228,22 @@ impl Portrait {
         prefetch: Option<&str>,
         continuing_speech: bool,
     ) -> Result<()> {
+        self.layer_changed = false;
         let layer = self.layer();
         let wanted = scene.and_then(|scene| scene.portrait.as_deref());
         let cg_generation = scene.and_then(|scene| scene.cg_load_pc);
         let replacing_cg = self.cg_generation.is_some() && self.cg_generation != cg_generation;
-        if (self.shown.as_deref() != wanted || replacing_cg) && self.shown.is_some() {
+        let rebind = self.shown.as_deref() != wanted || replacing_cg;
+        if self.layer_present && (rebind || self.sample_only) {
             host.submit_engine(
                 client,
                 1,
                 &serde_json::to_vec(&json!({"layers":[{"op":"remove","id":layer}]}))?,
             )?;
-            self.shown = None;
+            self.layer_changed = true;
+            self.layer_present = false;
         }
+        if rebind { self.shown = None; }
         if replacing_cg {
             self.pending.take();
             for model in std::mem::take(&mut self.cache).into_values() {
@@ -139,26 +256,12 @@ impl Portrait {
             && let Some(prepared) = job.try_take()?
         {
             let (path, _) = self.pending.take().unwrap();
-            let mut textures = Vec::new();
-            for (w, h, pixels) in prepared.textures {
-                let slot = self.texture_slot.checked_mul(2)
-                    .and_then(|n| n.checked_add(0x5200_0000 + u32::from(self.alternate_plane)))
-                    .context("Silky portrait texture handles exhausted")?;
-                match host.upload_rgba(client, slot, w, h, &pixels) {
-                    Ok(id) => textures.push(id.relative().to_owned()),
-                    Err(e) => {
-                        for path in &textures {
-                            host.release_image_resource(client, path)?;
-                        }
-                        return Err(e.into());
-                    }
-                }
-                self.texture_slot += 1;
-            }
+            let textures = self.publish_textures(host, client, prepared.textures.clone())?;
             self.cache.insert(
                 path,
                 Model {
                     puppet: prepared.puppet,
+                    images: prepared.textures,
                     textures,
                 },
             );
@@ -190,9 +293,11 @@ impl Portrait {
                 cancel.check()?;
                 let textures = (0..puppet.texture_names().len())
                     .map(|i| {
-                        puppet
-                            .texture_rgba(i as u32)
-                            .context("Silky puppet texture unavailable")
+                        cancel.check()?;
+                        let (width, height, pixels) = puppet.texture_rgba(i as u32)
+                            .context("Silky puppet texture unavailable")?;
+                        let image = RgbaImage::new(client, [width, height], pixels.into())?;
+                        Ok(Arc::new(image))
                     })
                     .collect::<Result<Vec<_>>>()?;
                 Ok(Prepared { puppet, textures })
@@ -205,6 +310,7 @@ impl Portrait {
         };
         let scene = scene.context("portrait scene missing")?;
         let changed = self.shown.is_none();
+        let create_layer = !self.sample_only && !self.layer_present;
         let (now, elapsed) = playback_sample(
             self.last_ms,
             host.presentation_time_ms(),
@@ -229,12 +335,9 @@ impl Portrait {
         let view = viewer.map(|v| (v.revision, v.zoom));
         let [width, height] = super::profile::CANVAS;
         let scale = f32::from(scene.scale) / 100.;
-        let coord = if cg_generation.is_some() {
-            super::dynamic_cg::initial_placement(&model.puppet)?
-        } else {
-            let origin_y = viewer.map_or_else(|| scene.model_origin_y(), |v| v.model_origin_y());
-            [scene.standing_x(), origin_y - height as f32 * 0.5]
-        };
+        let coord = coordinates(self.fixed_origin, scene, viewer, || {
+            super::dynamic_cg::initial_placement(&model.puppet)
+        })?;
         let moved = model.puppet.set_placement(coord, scale)?;
         let view_changed = view != self.last_view;
         let replay = viewer.is_some() && view.map(|v| v.0) != self.last_view.map(|v| v.0);
@@ -299,11 +402,14 @@ impl Portrait {
         self.applied = expression;
         // Eye and secondary-motion controllers keep ticking between MES messages,
         // including after a non-looping expression has settled.
-        if !animate && !updated {
+        if !animate && !updated && !create_layer {
             self.last_ms = now;
             return Ok(());
         }
-        if !updated && now >= self.last_ms && elapsed < 16 {
+        if !updated && !create_layer && self.emote_task_due == Some(false) {
+            return Ok(());
+        }
+        if !updated && !create_layer && now >= self.last_ms && elapsed < 16 {
             return Ok(());
         }
         if cg_generation.is_none() && (changed || mouth_changed) {
@@ -313,21 +419,24 @@ impl Portrait {
         model.puppet.set_windows_player_rgb([self.player_gain.unwrap_or(128); 3]);
         self.applied_gain = self.player_gain;
         advance_pose(&mut model.puppet, elapsed, &mut self.action_label, &mut self.pending_idle)?;
+        self.last_ms = now;
+        self.last_view = view;
+        self.animation = animate;
+        self.shown = Some(path.to_owned());
+        if self.sample_only { return Ok(()); }
         let mut frame = model.puppet.frame_on_canvas([width as f32, height as f32])?;
         frame.stored_rgb = true;
         frame.coverage_masks = true;
         frame.textures = model.textures.clone();
-        if changed {
+        if create_layer {
             let rect = [0, 0, width, height];
             host.submit_engine(client,1,&serde_json::to_vec(&json!({"layers":[{"op":"put","layer":{
                 "id":layer,"order":[20,if cg_generation.is_some() { 2 } else { 1 }],"rect":rect,"blend":{"stored_byte":{"mode":"alpha_over255"}},
                 "paint":{"kind":"solid","color":[0,0,0,0]}}}]}))?)?;
         }
         host.present_puppet_frame(client, layer, &serde_json::to_vec(&frame)?)?;
-        self.last_ms = now;
-        self.last_view = view;
-        self.animation = animate;
-        self.shown = Some(path.to_owned());
+        self.layer_changed = true;
+        self.layer_present = true;
         Ok(())
     }
 }
@@ -335,6 +444,21 @@ impl Portrait {
 #[cfg(test)]
 mod tests {
     use super::playback_sample;
+
+    #[test]
+    fn main_and_recall_cg_planes_share_the_asset_origin_and_message_banks_keep_their_anchor() -> anyhow::Result<()> {
+        let scene = crate::story::Scene { cg_load_pc: Some(42), ..Default::default() };
+        for player in [super::Portrait::default(), super::Portrait::alternate_plane(),
+            super::Portrait::cg_plane(0), super::Portrait::cg_plane(1)] {
+            assert_eq!(super::coordinates(player.fixed_origin, &scene, None, || Ok([17., -23.]))?, [17., -23.]);
+        }
+        for slot in 0..4 {
+            let message = super::Portrait::message_plane(slot);
+            assert_eq!(super::coordinates(message.fixed_origin, &Default::default(), None,
+                || panic!("a message bank must not query CG bounds"))?, [-542., 400.]);
+        }
+        Ok(())
+    }
 
     #[test]
     #[ignore = "requires KIMATEN_PORTRAIT_MODELS with the original standing models"]
@@ -380,5 +504,97 @@ mod tests {
         assert_eq!(playback_sample(target, target, true), (target, 0));
         // A new model or restarted animation starts at the observed time.
         assert_eq!(playback_sample(cursor, target, false), (target, 0));
+    }
+}
+
+#[cfg(test)]
+mod texture_publication_tests {
+    use super::{Arc, ClientId, HostServices, Portrait, RgbaImage};
+    use crysirror_core::{
+        Error, Result,
+        image_processing::ImageResource,
+        path::VfsPath,
+        service::{FileSystem, UploadedImage},
+        state::Command,
+    };
+    use crysirror_runtime::published_images::PublishedImages;
+
+    #[derive(Default)]
+    struct TextureHost {
+        catalog: PublishedImages,
+        published: Vec<(String, Arc<[u8]>)>,
+        retired: Vec<String>,
+        fail_at: Option<usize>,
+    }
+
+    impl FileSystem for TextureHost {
+        fn read(&mut self, _: ClientId, _: &VfsPath) -> Result<Vec<u8>> {
+            unreachable!()
+        }
+        fn write_atomic(&mut self, _: ClientId, _: &VfsPath, _: &[u8]) -> Result<()> {
+            unreachable!()
+        }
+    }
+
+    impl HostServices for TextureHost {
+        fn now_ms(&self) -> u64 {
+            0
+        }
+        fn submit(&mut self, _: ClientId, _: &[Command]) -> Result<()> {
+            unreachable!()
+        }
+        fn publish_image_resource(
+            &mut self,
+            owner: ClientId,
+            id: u32,
+            image: Arc<dyn ImageResource>,
+        ) -> Result<UploadedImage> {
+            if self.fail_at == Some(self.published.len()) {
+                return Err(Error::Limit("test image budget"));
+            }
+            let pixels = image.rgba();
+            let uploaded = self.catalog.publish(owner, id, image)?;
+            self.published
+                .push((uploaded.path.relative().to_owned(), pixels));
+            Ok(uploaded)
+        }
+        fn release_image_resource(&mut self, owner: ClientId, path: &str) -> Result<()> {
+            self.catalog.release(owner, path)?;
+            self.retired.push(path.to_owned());
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn model_textures_publish_distinct_owned_generations_and_roll_back_a_partial_batch()
+    -> anyhow::Result<()> {
+        let owner = ClientId(1);
+        let pixels: Arc<[u8]> = Arc::from([12, 34, 56, 127]);
+        let image = Arc::new(RgbaImage::new(owner, [1, 1], Arc::clone(&pixels))?);
+        let plane = Portrait::cg_plane(1);
+        let mut host = TextureHost::default();
+        let paths = plane.publish_textures(
+            &mut host,
+            owner,
+            vec![Arc::clone(&image), Arc::clone(&image)],
+        )?;
+        assert_ne!(paths[0], paths[1]);
+        assert!(
+            host.published
+                .iter()
+                .all(|(_, data)| Arc::ptr_eq(data, &pixels))
+        );
+        host.fail_at = Some(3);
+        assert!(
+            plane
+                .publish_textures(&mut host, owner, vec![Arc::clone(&image), image])
+                .is_err()
+        );
+        assert_eq!(host.retired, [host.published[2].0.clone()]);
+        for path in paths {
+            host.release_image_resource(owner, &path)?;
+        }
+        assert_eq!(host.retired.len(), 3);
+        Ok(())
     }
 }

@@ -224,7 +224,8 @@ fn decode_operators_stores_and_zero_extension() {
         (0x34, 8),
         (0x35, 4),
         (0x36, 12),
-        (0x3a, 1),
+        (0x3a, 0),
+        (0x3b, 0),
         (0x3c, 2),
         (0x3d, 6),
         (0x3e, 0),
@@ -236,6 +237,40 @@ fn decode_operators_stores_and_zero_extension() {
             Value::binary(Value::Int(6), Value::Int(2), op).unwrap(),
             Value::Int(expected)
         );
+    }
+}
+
+#[test]
+fn signed_less_or_equal_consumes_two_operands_in_script_order() {
+    for (left, right, expected) in [
+        (i32::MIN, i32::MAX, 1),
+        (i32::MAX, i32::MIN, 0),
+        (-1, -1, 1),
+        (2, 2, 1),
+        (4, 3, 0),
+    ] {
+        let mut code = Vec::new();
+        op(&mut code, &[left, right], 0x40);
+        code.push(0);
+        let mut vm = Machine::new(0);
+        assert_eq!(vm.run(&module(code), &empty_lib(), &mut 10).unwrap(), Event::End);
+        assert_eq!(vm.stack, [Value::Int(expected)]);
+    }
+}
+
+#[test]
+fn native_logical_operators_use_exactly_one() {
+    for a in [-1, 0, 1, 2] {
+        for b in [-1, 0, 1, 2] {
+            for (operator, expected) in [(0x3a, a == 1 && b == 1), (0x3b, a == 1 || b == 1)] {
+                let mut code = Vec::new();
+                op(&mut code, &[a, b], operator);
+                code.push(0);
+                let mut vm = Machine::new(0);
+                assert_eq!(vm.run(&module(code), &empty_lib(), &mut 10).unwrap(), Event::End);
+                assert_eq!(vm.stack, [Value::Int(i32::from(expected))]);
+            }
+        }
     }
 }
 

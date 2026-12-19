@@ -3602,6 +3602,7 @@ dependencies = [
  "crysirror-resource",
  "crysirror-runtime",
  "crysirror-tasks",
+ "crysirror-vfx",
  "encoding_rs",
  "fastrand",
  "quick-xml 0.41.0",

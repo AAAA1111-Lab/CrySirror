@@ -49,10 +49,16 @@ impl Value {
             0x34 => a.wrapping_add(b),
             0x35 => a.wrapping_sub(b),
             0x36 => a.wrapping_mul(b),
-            0x3a => i32::from(a != 0 && b != 0),
+            0x37 => a.checked_div(b).context("invalid signed division")?,
+            0x38 => a.checked_rem(b).context("invalid signed remainder")?,
+            // Native 0x4a8276 / 0x4a8366 compare each integer to exactly one.
+            0x3a => i32::from(a == 1 && b == 1),
+            0x3b => i32::from(a == 1 || b == 1),
             0x3c => a & b,
             0x3d => a | b,
             0x3e => i32::from(a < b),
+            0x3f => i32::from(a > b),
+            0x40 => i32::from(a <= b),
             0x41 => i32::from(a >= b),
             _ => bail!("unknown arithmetic opcode {op:#04x}"),
         }))
@@ -125,6 +131,10 @@ pub(crate) struct Variables {
 }
 
 impl Variables {
+    pub(crate) fn clear_record_group(&mut self, group: u16) {
+        self.records.retain(|key, _| key >> 16 != u32::from(group));
+    }
+
     pub(crate) fn replace_record(
         &mut self,
         group: u16,
@@ -146,6 +156,14 @@ impl Variables {
     }
     pub(crate) fn byte(&self, index: usize) -> u8 {
         self.bytes.get(&index).copied().unwrap_or_default()
+    }
+
+    pub(crate) fn global_int(&self, index: usize) -> Result<i32> {
+        self.values[0].get(&index).unwrap_or(&Value::Int(0)).number()
+    }
+
+    pub(crate) fn set_global_int(&mut self, index: usize, value: i32) {
+        self.values[0].insert(index, Value::Int(value));
     }
 
     pub(crate) fn set_byte(&mut self, index: usize, value: u8) {
@@ -176,12 +194,50 @@ pub(crate) struct Machine {
     pub(crate) vars: Variables,
     stack: Vec<Value>,
     frames: Vec<Frame>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    callers: Vec<Caller>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    choice_set: Option<ChoiceSet>,
     // Keep the system call at its original PC until its host result is ready.
     pending: Option<(i32, usize)>,
     fault: Option<String>,
 }
 
+mod choices;
+use choices::ChoiceSet;
+mod scenarios;
+use scenarios::Caller;
+
+enum Suspension<'a> {
+    Wait(Option<(i32, usize)>, &'a Variables),
+    Caller(usize),
+}
+
 impl Machine {
+    /// Bound diagnostics even for an untrusted script that fills every stack slot.
+    pub(crate) fn context(&self) -> serde_json::Value {
+        use serde_json::json;
+        let brief = |v: &Value| match v {
+            Value::Int(n) => json!(n),
+            Value::Bytes(b) => json!({"bytes": b.len(), "prefix": &b[..b.len().min(32)]}),
+        };
+        let tail = self.stack.len().saturating_sub(12);
+        json!({
+            "label": self.label, "pc": self.pc, "pending": self.pending,
+            "scenarios": self.callers.iter().map(|c| (&c.name, c.return_pc)).collect::<Vec<_>>(),
+            "stack_depth": self.stack.len(), "stack_tail": self.stack[tail..].iter().map(brief).collect::<Vec<_>>(),
+            "calls": self.frames.iter().map(|f| json!({"function": f.id, "return_pc": f.return_to,
+                "base": f.base, "local_count": f.locals.len(),
+                "locals": f.locals.iter().take(8).map(brief).collect::<Vec<_>>() })).collect::<Vec<_>>(),
+            "byte_variables": self.vars.bytes.iter().take(32).collect::<Vec<_>>(),
+            "word_variables": self.vars.words.iter().take(16).collect::<Vec<_>>(),
+            "value_variables": self.vars.values.each_ref().map(|bank| bank.iter().take(8)
+                .map(|(k,v)| (*k,brief(v))).collect::<Vec<_>>()),
+            "extended_bytes": self.vars.extended_bytes.iter().take(16).collect::<Vec<_>>(),
+            "record_keys": self.vars.records.keys().take(32).collect::<Vec<_>>(),
+        })
+    }
+
     pub(crate) fn new(pc: usize) -> Self {
         Self {
             pc,
@@ -190,6 +246,8 @@ impl Machine {
             stack: Vec::new(),
             frames: Vec::new(),
             pending: None,
+            callers: Vec::new(),
+            choice_set: None,
             fault: None,
         }
     }
@@ -210,10 +268,48 @@ impl Machine {
         &self.stack[self.base()..]
     }
 
-    // SK02 can suspend only at calls whose operands in this profile are literals
-    // or a sum of two literals (e.g. 10 + 32 for group 42). Check the original
-    // instructions without replaying the script or consulting saved variables.
-    fn check_call(module: &Module, start: usize, pc: usize, id: i32, args: &[Value]) -> Result<()> {
+    // A jump may skip several label instructions (e.g. a returning scenario
+    // in 04_03). The last executed label must reach the outer call without
+    // executing another label. Follow both branch edges, each PC at most once.
+    fn check_label(scenario: &Module, label: Option<i32>, origin: usize) -> Result<()> {
+        let entry = match label {
+            Some(id) => scenario.fetch(scenario.label(usize::try_from(id)?)?)?.1,
+            None => 0, // A parent can call a child before its first label.
+        };
+        let mut pending = vec![entry];
+        let mut seen = std::collections::HashSet::new();
+        while let Some(pc) = pending.pop() {
+            if pc == origin {
+                return Ok(());
+            }
+            if pc >= scenario.code().len() || !seen.insert(pc) {
+                continue;
+            }
+            let (ins, next) = scenario.fetch(pc)?;
+            match ins.op {
+                0x00 | 0x01 | 0x16 | 0x19 => continue,
+                0x14 => pending.push(ins.integer as usize),
+                0x15 | 0x1b => {
+                    pending.push(ins.integer as usize);
+                    continue;
+                }
+                _ => {}
+            }
+            pending.push(next);
+        }
+        bail!("saved label does not contain the suspended call")
+    }
+
+    // Compare the serialized operands to the original instruction suffix.
+    // Parent calls use only literals. Their child can change the global banks.
+    fn check_call(
+        module: &Module,
+        start: usize,
+        pc: usize,
+        id: i32,
+        args: &[Value],
+        vars: Option<&Variables>,
+    ) -> Result<()> {
         let index = module
             .starts
             .binary_search(&u32::try_from(pc)?)
@@ -234,6 +330,15 @@ impl Machine {
                 (Value::Int(n), 0x34) => {
                     let (b, a) = (previous()?, previous()?);
                     a.op == 0x32 && b.op == 0x32 && a.integer.wrapping_add(b.integer) == *n
+                }
+                // 02_02 navigation computes the return mode as 1 - byte[614].
+                (Value::Int(n @ (0 | 1)), 0x35)
+                    if id == 29 && matches!(args, [Value::Int(_), Value::Int(43)]) =>
+                {
+                    previous()?.op == 0x02
+                        && previous()?.int(614)
+                        && previous()?.int(1)
+                        && vars.is_some_and(|v| *n == 1 - i32::from(v.byte(614)))
                 }
                 _ => false,
             };
@@ -271,10 +376,39 @@ impl Machine {
                     .all(|v| v.len() <= 128 && v.iter().all(valid_value)),
             "invalid saved MES variables"
         );
+        ensure!(self.label.is_some(), "missing saved scenario label");
+        let id = Self::validate_position(
+            scenario,
+            library,
+            self.pc,
+            self.label,
+            Suspension::Wait(self.pending, &self.vars),
+            &self.stack,
+            &self.frames,
+        )?;
+        self.validate_choices(scenario, library, id)?;
+        Ok(id)
+    }
+
+    fn validate_position(
+        scenario: &Module,
+        library: &Library,
+        pc: usize,
+        label: Option<i32>,
+        suspension: Suspension<'_>,
+        stack: &[Value],
+        frames: &[Frame],
+    ) -> Result<i32> {
+        ensure!(
+            frames.len() <= MAX_DEPTH && stack.len() <= MAX_STACK,
+            "invalid saved MES execution context"
+        );
+        let valid_value = |v: &Value| !matches!(v, Value::Bytes(s) if s.len() >= MAX_STRING);
+        ensure!(stack.iter().all(valid_value), "invalid saved MES operand");
         let mut module = scenario;
         let mut bounds = 0..scenario.code().len();
         let mut base = 0;
-        for frame in &self.frames {
+        for frame in frames {
             let call = frame
                 .return_to
                 .checked_sub(1)
@@ -285,13 +419,13 @@ impl Machine {
                     && module.fetch(call)?.0.op == 0x17,
                 "invalid saved library caller"
             );
-            Self::check_call(module, bounds.start, call, frame.id, &[])?;
+            Self::check_call(module, bounds.start, call, frame.id, &[], None)?;
             let function = library
                 .functions
                 .get(&frame.id)
                 .context("unknown saved library function")?;
             ensure!(
-                (base..=self.stack.len()).contains(&frame.base)
+                (base..=stack.len()).contains(&frame.base)
                     && frame.locals.len() == function.args
                     && frame.locals.iter().all(valid_value),
                 "invalid saved library frame"
@@ -300,27 +434,30 @@ impl Machine {
             module = &library.module;
             bounds = function.start..function.end;
         }
-        let (ins, next) = module.fetch(self.pc)?;
-        let (id, resume) = self
-            .pending
-            .context("saved MES machine has no pending host call")?;
+        let (ins, next) = module.fetch(pc)?;
+        let args = &stack[base..];
+        let ((id, resume), args, vars) = match suspension {
+            Suspension::Wait(pending, vars) => (
+                pending.context("saved MES machine has no pending host call")?,
+                args,
+                Some(vars),
+            ),
+            Suspension::Caller(next) => {
+                // 21/1 consumes only the last two operands. Preserve the parent's
+                // other operands across consecutive calls, even inside LIB.
+                let start = args.len().checked_sub(2).context("short scenario call")?;
+                ((21, next), &args[start..], None)
+            }
+        };
         ensure!(
-            bounds.contains(&self.pc) && bounds.contains(&next) && ins.op == 0x18 && resume == next,
+            bounds.contains(&pc) && bounds.contains(&next) && ins.op == 0x18 && resume == next,
             "invalid saved MES instruction or resume address"
         );
-        let label = self.label.context("missing saved scenario label")?;
-        let label_pc = scenario.label(usize::try_from(label)?)?;
-        // The outer caller owns the scenario label while a LIB call is suspended.
-        let origin = self.frames.first().map_or(self.pc, |f| f.return_to - 1);
-        ensure!(
-            label_pc <= origin
-                && !scenario
-                    .labels
-                    .iter()
-                    .any(|&p| label_pc < p as usize && p as usize <= origin),
-            "saved label does not contain the suspended call"
-        );
-        Self::check_call(module, bounds.start, self.pc, id, self.arguments())?;
+        // Only the first LIB call belongs to the scenario. Its return address
+        // was checked in the frame walk above.
+        let origin = frames.first().map_or(pc, |f| f.return_to - 1);
+        Self::check_label(scenario, label, origin)?;
+        Self::check_call(module, bounds.start, pc, id, args, vars)?;
         Ok(id)
     }
 
@@ -439,6 +576,8 @@ impl Machine {
         );
         next.fetch(0)?;
         self.stack.clear();
+        self.callers.clear();
+        self.choice_set = None;
         self.pc = 0;
         self.label = None;
         self.pending = None;
@@ -454,7 +593,11 @@ impl Machine {
         if let Some(error) = &self.fault {
             bail!("{error}");
         }
-        let result = self.run_until_event(scenario, library, budget);
+        let result = self.run_until_event(scenario, library, budget).map_err(|error| {
+            let detail = format!("{error} ({} MES execution state {})",
+                                 self.module_name(scenario, library), self.context());
+            error.context(detail)
+        });
         if let Err(error) = &result {
             self.fault = Some(format!("{error:#}"));
         }
@@ -495,8 +638,8 @@ impl Machine {
             }
             let frame = self.frames.last().map(|f| f.id);
             let step = self.execute(ins, next, library).with_context(|| format!(
-                "{}:{pc:#x}: opcode {:#04x}, immediate {}, label {:?}, function {frame:?}, operands {:?}",
-                module.name, ins.op, ins.integer, self.label, self.arguments()
+                "{}:{pc:#x}: opcode {:#04x}, immediate {}, label {:?}, function {frame:?}",
+                module.name, ins.op, ins.integer, self.label
             ))?;
             if let Some(event) = step {
                 return Ok(event);
@@ -614,13 +757,18 @@ impl Machine {
                 }
             }
             0x19 => self.label = Some(ins.integer),
+            0x1a => self.choice_set = Some(ChoiceSet::start(ins.pc)),
+            0x1b => {
+                self.register_choice(ins.pc)?;
+                target = usize::try_from(ins.integer)?;
+            }
             0x1c => {
                 self.pc = next;
                 return Ok(Some(Event::Newline(ins.integer)));
             }
             0x32 => self.push(Value::Int(ins.integer))?,
             0x33 => self.push(Value::Bytes(ins.string.to_vec()))?,
-            0x34..=0x36 | 0x3a | 0x3c..=0x3e | 0x41..=0x43 => {
+            0x34..=0x38 | 0x3a..=0x43 => {
                 let right = self.pop()?;
                 let left = self.pop()?;
                 self.push(Value::binary(left, right, ins.op)?)?;
@@ -634,3 +782,5 @@ impl Machine {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_scenarios;

@@ -29,8 +29,9 @@ pub(super) fn detect(
     crysirror_silky::verify_executable(&bytes)?;
 
     let mut mounts = Vec::new();
-    for stem in ["script", "layer", "data", "music", "effect", "voice"] {
+    for stem in ["script", "layer", "data", "music", "effect", "voice", "movie"] {
         let archive = format!("{stem}.arc");
+        if stem == "movie" && find(names, &archive).is_none() { continue; }
         let source =
             find(names, &archive).with_context(|| format!("Silky title requires {archive}"))?;
         ensure!(

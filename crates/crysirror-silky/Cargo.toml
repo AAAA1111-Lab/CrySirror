@@ -9,6 +9,7 @@ description = "Silky MES native title controller over shared ARC and image servi
 [dependencies]
 anyhow.workspace = true
 crysirror-core.workspace = true
+crysirror-vfx.workspace = true
 crysirror-resource.workspace = true
 crysirror-runtime.workspace = true
 crysirror-tasks.workspace = true
