@@ -126,8 +126,20 @@ fn original_47_boots_authored_format9_player() -> Result<()> {
 #[test]
 #[ignore = "generate one historical scene fixture and set UNITY_LEGACY_CAMERA_BOOT"]
 fn original_historical_cameras_use_public_projection_methods() -> Result<()> {
+    assert_eq!(historical_public_probe("UNITY_LEGACY_CAMERA_BOOT", "ProbeCamera")?, "ok");
+    Ok(())
+}
+
+#[test]
+#[ignore = "generate one historical scene fixture and set UNITY_LEGACY_SHORTCUT_BOOT"]
+fn original_historical_component_shortcuts_search_only_the_direct_owner() -> Result<()> {
+    assert_eq!(historical_public_probe("UNITY_LEGACY_SHORTCUT_BOOT", "ProbeShortcuts")?, "ok");
+    Ok(())
+}
+
+fn historical_public_probe(fixture_var: &str, probe: &str) -> Result<String> {
     use crysirror_dotnet::clr::Value;
-    let root = PathBuf::from(env::var_os("UNITY_LEGACY_CAMERA_BOOT").context("UNITY_LEGACY_CAMERA_BOOT")?);
+    let root = PathBuf::from(env::var_os(fixture_var).with_context(|| fixture_var.to_owned())?);
     let config = Config {
         data_dir: "Fixture_Data".into(),
         canvas: None,
@@ -143,10 +155,9 @@ fn original_historical_cameras_use_public_projection_methods() -> Result<()> {
             .context("fixture script")?;
         (script.ty.assembly, Value::Object(script.wrapper.object()))
     };
-    let probe = vm.find_method(module, "HistoricalFixture.First", "ProbeCamera", 0)?;
-    let result = vm.invoke(probe, &[receiver])?.context("Camera probe result")?;
-    assert_eq!(crate::native::text(&vm, &result)?, "ok", "{}", engine.unity_version);
-    Ok(())
+    let probe = vm.find_method(module, "HistoricalFixture.First", probe, 0)?;
+    let result = vm.invoke(probe, &[receiver])?.context("historical probe result")?;
+    Ok(crate::native::text(&vm, &result)?)
 }
 
 #[test]

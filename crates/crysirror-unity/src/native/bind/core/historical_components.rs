@@ -1,17 +1,51 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Original Win64 component query entrypoints before the result-list argument.
+//! Original historical component query and transform parent entrypoints.
 
 use super::{
     Runtime, Shared, bool_arg, component_array, components_in_parents, components_matching,
-    find_component, on, type_arg,
+    find_component, hierarchy, on, type_arg,
 };
 use crate::player::legacy3::{UNITY_47, format9_player, original_main_data_engine};
+use crysirror_dotnet::clr::metadata::TypeSig;
 
 const COMPONENT: &str = "UnityEngine.Component";
 const GAME_OBJECT: &str = "UnityEngine.GameObject";
 
 pub(super) fn install(vm: &mut Runtime, e: &Shared) {
-    if !format9_player(&e.unity_version) || original_main_data_engine(vm, &e.unity_version).is_none() {
+    let Some(module) = original_main_data_engine(vm, &e.unity_version) else {
+        return;
+    };
+    shortcuts(vm, e, module);
+    if e.unity_version != UNITY_47 {
+        // The 3.x public properties are the native entrypoints. The 4.7
+        // properties relay to get/set_parentInternal in managed code.
+        const TRANSFORM: &str = "UnityEngine.Transform";
+        on(vm, e, TRANSFORM, &["get_parent"], 0, false, |e, _, args| {
+            let world = e.world()?;
+            Ok(Some(
+                world.wrapper_opt(world.tr(world.id(&args[0])?)?.parent),
+            ))
+        });
+        on(
+            vm,
+            e,
+            TRANSFORM,
+            &["set_parent"],
+            1,
+            false,
+            |e, vm, args| {
+                let transform = e.world()?.id(&args[0])?;
+                let parent = if args[1].is_null() {
+                    None
+                } else {
+                    Some(e.world()?.id(&args[1])?)
+                };
+                hierarchy::reparent(e, vm, transform, parent, true)?;
+                Ok(None)
+            },
+        );
+    }
+    if !format9_player(&e.unity_version) {
         return;
     }
 
@@ -65,19 +99,51 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
             component_array(e, vm, &matches, element).map(Some)
         });
     }
+}
 
-    for (accessor, ty) in [
+/// The original shortcuts use the first native match on the direct owner.
+/// Collider and Renderer accept descendants of their native class.
+fn shortcuts(vm: &mut Runtime, e: &Shared, module: usize) {
+    for (accessor, result) in [
         ("get_camera", "UnityEngine.Camera"),
         ("get_audio", "UnityEngine.AudioSource"),
+        ("get_light", "UnityEngine.Light"),
+        ("get_renderer", "UnityEngine.Renderer"),
+        ("get_rigidbody", "UnityEngine.Rigidbody"),
+        ("get_collider", "UnityEngine.Collider"),
+        ("get_rigidbody2D", "UnityEngine.Rigidbody2D"),
+        ("get_collider2D", "UnityEngine.Collider2D"),
     ] {
-        on(vm, e, COMPONENT, &[accessor], 0, false, move |e, vm, a| {
-            let go = {
-                let world = e.world()?;
-                world.owner(world.id(&a[0])?)?
-            };
-            let ty = e.managed_type(vm, ty)?;
-            let found = find_component(e, vm, go, &ty)?;
-            Ok(Some(e.world()?.wrapper_opt(found)))
-        });
+        let Ok(ty) = vm.find_type(module, result) else {
+            continue;
+        };
+        for (owner, from_component) in [(GAME_OBJECT, false), (COMPONENT, true)] {
+            let is_native = vm
+                .find_method(module, owner, accessor, 0)
+                .ok()
+                .and_then(|method| vm.assembly(module).ok()?.method(method.token).ok())
+                .is_some_and(|method| {
+                    method.body.is_none()
+                        && method.impl_flags & 0x1003 == 0x1000
+                        && method.flags & 7 == 6
+                        && method.signature.has_this
+                        && method.signature.params.is_empty()
+                        && method.signature.generic_arity == 0
+                        && method.signature.return_type == TypeSig::Class(ty.token)
+                });
+            if !is_native {
+                continue;
+            }
+            let ty = ty.clone();
+            on(vm, e, owner, &[accessor], 0, false, move |e, vm, args| {
+                let go = {
+                    let world = e.world()?;
+                    let id = world.id(&args[0])?;
+                    if from_component { world.owner(id)? } else { id }
+                };
+                let found = find_component(e, vm, go, &ty)?;
+                Ok(Some(e.world()?.wrapper_opt(found)))
+            });
+        }
     }
 }

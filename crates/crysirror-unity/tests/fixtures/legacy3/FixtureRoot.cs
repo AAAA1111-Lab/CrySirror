@@ -107,6 +107,60 @@ namespace HistoricalFixture
                 value.rect = previous;
             }
         }
+        public string ProbeShortcuts()
+        {
+            GameObject owner = new GameObject("Component owner");
+            GameObject child = new GameObject("Component child");
+            owner.transform.position = new Vector3(10f, -4f, 2f);
+            Vector3 childPosition = new Vector3(1f, 2f, 3f);
+            child.transform.position = childPosition;
+            child.transform.parent = owner.transform;
+            if (!object.ReferenceEquals(child.transform.parent, owner.transform)
+                || !Near(child.transform.position, childPosition))
+                return "world-space parenting";
+            Transform component = owner.transform;
+            if (!object.ReferenceEquals(owner.collider, null) || !object.ReferenceEquals(component.rigidbody, null))
+                return "missing local component";
+            Rigidbody body = (Rigidbody) owner.AddComponent(typeof(Rigidbody));
+            BoxCollider box = (BoxCollider) owner.AddComponent(typeof(BoxCollider));
+            SphereCollider sphere = (SphereCollider) owner.AddComponent(typeof(SphereCollider));
+            MeshRenderer renderer = (MeshRenderer) owner.AddComponent(typeof(MeshRenderer));
+            Camera eye = (Camera) owner.AddComponent(typeof(Camera));
+            Light lamp = (Light) owner.AddComponent(typeof(Light));
+            AudioSource audio = (AudioSource) owner.AddComponent(typeof(AudioSource));
+#pragma warning disable 618
+            owner.active = false;
+#pragma warning restore 618
+            if (!object.ReferenceEquals(owner.rigidbody, body) || !object.ReferenceEquals(component.rigidbody, body)
+                || !object.ReferenceEquals(owner.collider, box) || !object.ReferenceEquals(component.collider, box))
+                return "direct physical component";
+            if (!object.ReferenceEquals(child.rigidbody, null) || !object.ReferenceEquals(child.transform.collider, null)
+                || !object.ReferenceEquals(child.transform.light, null))
+                return "ancestor excluded from direct lookup";
+            if (!object.ReferenceEquals(owner.renderer, renderer) || !object.ReferenceEquals(component.renderer, renderer)
+                || !object.ReferenceEquals(owner.camera, eye) || !object.ReferenceEquals(component.camera, eye)
+                || !object.ReferenceEquals(owner.light, lamp) || !object.ReferenceEquals(component.light, lamp)
+                || !object.ReferenceEquals(owner.audio, audio) || !object.ReferenceEquals(component.audio, audio))
+                return "direct graphics and audio component";
+            Object.DestroyImmediate(box, false);
+            if (!object.ReferenceEquals(owner.collider, sphere) || !object.ReferenceEquals(component.collider, sphere))
+                return "ordered Collider descendants";
+#if UNITY_47
+#pragma warning disable 618
+            GameObject planar = new GameObject("2D component owner");
+            Rigidbody2D body2D = (Rigidbody2D) planar.AddComponent(typeof(Rigidbody2D));
+            BoxCollider2D box2D = (BoxCollider2D) planar.AddComponent(typeof(BoxCollider2D));
+            if (!object.ReferenceEquals(planar.rigidbody2D, body2D)
+                || !object.ReferenceEquals(planar.transform.rigidbody2D, body2D)
+                || !object.ReferenceEquals(planar.collider2D, box2D)
+                || !object.ReferenceEquals(planar.transform.collider2D, box2D))
+                return "direct 2D physics component";
+            Object.DestroyImmediate(planar, false);
+#pragma warning restore 618
+#endif
+            Object.DestroyImmediate(owner, false);
+            return "ok";
+        }
         void Awake()
         {
             bool matches = (Transform) GetComponent(typeof(Transform)) == transform;
