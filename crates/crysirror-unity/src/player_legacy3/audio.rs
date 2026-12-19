@@ -15,9 +15,9 @@ fn integer(value: i32) -> Value {
     Value::Int(i64::from(value))
 }
 
-fn curve(r: &mut Reader<'_>, format9: bool) -> Result<Value> {
-    // The Win64 standalone transfer packs four floats per key.
-    let n = rows(r, if format9 { 16 } else { 20 }, "AudioSource keyframes")?;
+fn curve(r: &mut Reader<'_>, compact_keys: bool) -> Result<Value> {
+    // The Win64 mainData profiles pack four floats per key.
+    let n = rows(r, if compact_keys { 16 } else { 20 }, "AudioSource keyframes")?;
     let keys = (0..n)
         .map(|_| {
             let time = scalar(r)?;
@@ -31,7 +31,7 @@ fn curve(r: &mut Reader<'_>, format9: bool) -> Result<Value> {
                 ("inSlope".into(), Value::Float(f64::from(i))),
                 ("outSlope".into(), Value::Float(f64::from(o))),
             ];
-            if !format9 {
+            if !compact_keys {
                 key.push(("tangentMode".into(), integer(r.i32()?)));
             }
             Ok(Value::Struct(Fields(key)))
@@ -89,7 +89,7 @@ pub(super) fn source(r: &mut Reader<'_>, release: &str) -> Result<Vec<(&'static 
         "panLevelCustomCurve",
         "spreadCustomCurve",
     ] {
-        fields.push((name, curve(r, super::format9_player(release))?));
+        fields.push((name, curve(r, super::win64_release(release))?));
     }
     Ok(fields)
 }
@@ -235,24 +235,24 @@ pub(super) fn clip(r: &mut Reader<'_>) -> Result<Vec<(&'static str, Value)>> {
     decode_clip(r, false)
 }
 
-pub(super) fn clip_format9(r: &mut Reader<'_>) -> Result<Vec<(&'static str, Value)>> {
+pub(super) fn clip_with_stream_mode(r: &mut Reader<'_>) -> Result<Vec<(&'static str, Value)>> {
     decode_clip(r, true)
 }
 
-fn decode_clip(r: &mut Reader<'_>, format_9: bool) -> Result<Vec<(&'static str, Value)>> {
+fn decode_clip(r: &mut Reader<'_>, stream_first: bool) -> Result<Vec<(&'static str, Value)>> {
     let name = string(r)?;
     let format = r.i32()?;
     let kind = r.i32()?;
     let positional = flag(r)?;
     let hardware = flag(r)?;
     align(r)?;
-    let stream_mode = if format_9 {
-        // The Win64 native transfers read m_Stream here. Mode 2 reads
+    let stream_mode = if stream_first {
+        // These native transfers read m_Stream here. Mode 2 reads
         // StreamingInfo from the player resource file instead of this vector.
         let mode = r.i32()?;
         ensure!(
             matches!(mode, 0 | 1),
-            "unsupported Unity format-9 AudioClip stream mode {mode}"
+            "unsupported Unity AudioClip stream mode {mode}"
         );
         Some(integer(mode))
     } else {

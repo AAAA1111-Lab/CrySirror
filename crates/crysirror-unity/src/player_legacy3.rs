@@ -26,14 +26,15 @@ pub(crate) fn exact_release(version: &str) -> bool {
     matches!(version, "3.0.0f5" | "3.1.0f4")
 }
 
+pub(crate) const UNITY_34: &str = "3.4.2f3";
 pub(crate) const UNITY_35: &str = "3.5.7f6";
 pub(crate) const UNITY_40: &str = "4.0.1f2";
 pub(crate) const UNITY_42: &str = "4.2.2f1";
 pub(crate) const UNITY_43: &str = "4.3.4f1";
 pub(crate) const UNITY_47: &str = "4.7.2f1";
 
-pub(crate) fn format9_player(version: &str) -> bool {
-    matches!(version, UNITY_35 | UNITY_40 | UNITY_42 | UNITY_43 | UNITY_47)
+pub(crate) fn win64_release(version: &str) -> bool {
+    matches!(version, UNITY_34 | UNITY_35 | UNITY_40 | UNITY_42 | UNITY_43 | UNITY_47)
 }
 
 pub(crate) fn original_main_data_assembly(
@@ -41,6 +42,10 @@ pub(crate) fn original_main_data_assembly(
     version: &str,
 ) -> bool {
     let mvid = match version {
+        UNITY_34 => [
+            0xcb, 0x1d, 0x6e, 0xa0, 0x4b, 0x77, 0x39, 0x40, 0x92, 0xb0, 0xd6, 0x15, 0x6d, 0x9c,
+            0xb7, 0x2f,
+        ],
         // Original Win64 standalone player from the 4.0.1f2 installer.
         UNITY_40 => [
             0x26, 0x60, 0x05, 0xfe, 0x02, 0x24, 0x39, 0x49, 0x9d, 0x00, 0x00, 0xbb, 0xf5, 0xff,
@@ -74,12 +79,15 @@ pub(crate) fn original_main_data_engine(
 }
 
 pub(crate) fn matches_main_data(file: &SerializedFile, version: &str) -> bool {
-    let layout = match version {
-        "3.0.0f5" | "3.1.0f4" => (8, 5),
-        release if format9_player(release) => (9, 19),
-        _ => return false,
-    };
-    !file.big_endian && file.unity_version == version && (file.format, file.platform) == layout
+    if file.big_endian || file.unity_version != version {
+        return false;
+    }
+    match version {
+        "3.0.0f5" | "3.1.0f4" => (file.format, file.platform) == (8, 5),
+        UNITY_34 => matches!(file.format, 8 | 9) && file.platform == 19,
+        release if win64_release(release) => (file.format, file.platform) == (9, 19),
+        _ => false,
+    }
 }
 
 fn rows(r: &mut Reader<'_>, width: usize, context: &str) -> Result<usize> {
@@ -139,7 +147,7 @@ fn build_scenes(main: &SerializedFile) -> Result<Vec<String>> {
         "empty Unity legacy scene path"
     );
     let count = match main.unity_version.as_str() {
-        "3.1.0f4" => 8,
+        "3.1.0f4" | UNITY_34 => 8,
         UNITY_35 => 10,
         UNITY_40 => 12,
         UNITY_42 | UNITY_43 => 14,
@@ -153,7 +161,7 @@ fn build_scenes(main: &SerializedFile) -> Result<Vec<String>> {
     align(&mut r)?;
     let _version = string(&mut r)?;
     bytes(&mut r)?;
-    if format9_player(&main.unity_version) {
+    if win64_release(&main.unity_version) && main.unity_version != UNITY_34 {
         let count = rows(&mut r, 8, "BuildSettings map")?;
         r.take(count * 8)?;
     }
@@ -188,10 +196,14 @@ fn identity(
 ) -> Result<(super::PlayerIdentity, [u32; 2])> {
     let b = manager(main, 129)?;
     let mut r = Reader::new(&b);
-    if format9_player(&main.unity_version) {
+    if !exact_release(&main.unity_version) {
         flag(&mut r)?;
         align(&mut r)?;
-        let fields = if main.unity_version == UNITY_47 { 6 } else { 5 };
+        let fields = match main.unity_version.as_str() {
+            UNITY_34 => 4,
+            UNITY_47 => 6,
+            _ => 5,
+        };
         r.take(fields * 4)?;
     } else {
         bytes(&mut r)?;
@@ -202,7 +214,7 @@ fn identity(
     let company_name = string(&mut r)?;
     let product_name = string(&mut r)?;
     match main.unity_version.as_str() {
-        UNITY_35 => {
+        UNITY_34 | UNITY_35 => {
             bytes(&mut r)?;
         }
         UNITY_40 | UNITY_42 | UNITY_43 | UNITY_47 => {
@@ -266,7 +278,10 @@ fn probe(
         return Ok(None);
     }
     let main = SerializedFile::open(main)?;
-    if !matches_main_data(&main, &main.unity_version) || (!unity4 && matches!(main.unity_version.as_str(), UNITY_40 | UNITY_42 | UNITY_43 | UNITY_47)) {
+    if !matches_main_data(&main, &main.unity_version)
+        || (!win64 && main.platform != 5)
+        || (!unity4 && matches!(main.unity_version.as_str(), UNITY_40 | UNITY_42 | UNITY_43 | UNITY_47))
+    {
         return Ok(None);
     }
     let bytes = crysirror_resource::read_all(framework.as_ref(), 8 << 20)?;
@@ -302,7 +317,7 @@ pub(super) fn prepare(
     let main = SerializedFile::open(source).context("Unity mainData")?;
     // Early postsplit producers of format 9 can coexist with modern
     // globalgamemanagers. Only select named format-9 revisions.
-    if format == 9 && !format9_player(&main.unity_version) {
+    if format == 9 && !win64_release(&main.unity_version) {
         return Ok(None);
     }
     ensure!(
@@ -402,7 +417,7 @@ pub(crate) fn resources(main: &SerializedFile) -> Result<Vec<(String, PPtr)>> {
     let names = (0..rows(&mut r, 12, "ResourceManager.m_Container")?)
         .map(|_| Ok((string(&mut r)?.to_ascii_lowercase(), r.pptr()?)))
         .collect::<Result<_>>()?;
-    if format9_player(&main.unity_version) {
+    if win64_release(&main.unity_version) && main.unity_version != UNITY_34 {
         // The additional vector stores an object with its dependent PPtrs.
         // It needs a preload policy before a nonempty vector can be admitted.
         ensure!(
@@ -510,8 +525,7 @@ pub(crate) fn decode(class: i32, data: &[u8]) -> Result<Fields> {
     decode_scene_object(class, data, "")
 }
 
-pub(crate) fn decode_format9(class: i32, data: &[u8], release: &str) -> Result<Fields> {
-    ensure!(format9_player(release), "unsupported Unity format-9 version {release}");
+pub(crate) fn decode_main_data_layout(class: i32, data: &[u8], release: &str) -> Result<Fields> {
     ensure!(
         matches!(
             class,
@@ -594,7 +608,7 @@ fn decode_scene_object(class: i32, data: &[u8], release: &str) -> Result<Fields>
             if release == UNITY_47 {
                 values.push(("m_TargetDisplay", Value::Int(i64::from(r.i32()?))));
             }
-            if format9_player(release) {
+            if win64_release(release) && release != UNITY_34 {
                 values.push(("m_HDR", flag(&mut r)?));
             }
             if matches!(release, UNITY_43 | UNITY_47) {
@@ -611,7 +625,7 @@ fn decode_scene_object(class: i32, data: &[u8], release: &str) -> Result<Fields>
         }
         id::MONO_SCRIPT => {
             let name = string(&mut r)?;
-            let order = if format9_player(release) {
+            let order = if win64_release(release) {
                 let order = r.i32()?;
                 r.take(4)?; // properties word
                 order
@@ -630,7 +644,7 @@ fn decode_scene_object(class: i32, data: &[u8], release: &str) -> Result<Fields>
         }
         81 => audio::listener(&mut r)?,
         82 => audio::source(&mut r, release)?,
-        83 if format9_player(release) => audio::clip_format9(&mut r)?,
+        83 if win64_release(release) => audio::clip_with_stream_mode(&mut r)?,
         83 => audio::clip(&mut r)?,
         id::MESH_FILTER => vec![
             ("m_GameObject", Value::PPtr(r.pptr()?)),

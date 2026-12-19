@@ -4,7 +4,7 @@ use super::{Engine, R, Runtime, Shared, Value, boolean, cursor, f32_arg, host, m
 use crate::managed::{Fields, Value as Field};
 use crate::{
     native::world::Kind,
-    player::legacy3::{UNITY_42, UNITY_43, UNITY_47, audio, exact_release, format9_player, matches_main_data, original_main_data_engine},
+    player::legacy3::{UNITY_42, UNITY_43, UNITY_47, audio, exact_release, matches_main_data, original_main_data_engine, win64_release},
 };
 use anyhow::{Context, Result, ensure};
 use crysirror_core::service::{AssetReader, EncodedAudio};
@@ -88,7 +88,7 @@ impl Inline {
 }
 
 pub(super) fn inline(e: &Engine, id: i32) -> Result<Option<Inline>> {
-    if !exact_release(&e.unity_version) && !format9_player(&e.unity_version) {
+    if !exact_release(&e.unity_version) && !win64_release(&e.unity_version) {
         return Ok(None);
     }
     let source = {
@@ -109,10 +109,10 @@ pub(super) fn inline(e: &Engine, id: i32) -> Result<Option<Inline>> {
             .context("Unity 3.x clip file")?
             .file
             .clone();
-        let supported = if format9_player(&e.unity_version) {
-            matches_main_data(&file, &e.unity_version)
-        } else {
+        let supported = if exact_release(&e.unity_version) {
             file.format == 8
+        } else {
+            matches_main_data(&file, &e.unity_version)
         };
         if !supported {
             return Ok(None);
@@ -158,7 +158,7 @@ pub(super) fn inline(e: &Engine, id: i32) -> Result<Option<Inline>> {
 // Newer source templates continue to follow their existing length/frequency
 // or resident PCM paths.
 pub(super) fn samples(e: &Engine, id: i32) -> super::R<Option<i32>> {
-    if !exact_release(&e.unity_version) && !format9_player(&e.unity_version) {
+    if !exact_release(&e.unity_version) && !win64_release(&e.unity_version) {
         return Ok(None);
     }
     props::with_fields(e, id, |f, _| {
@@ -358,7 +358,7 @@ fn set_position(
         u64::from(preset)
     } else {
         // FMOD mode 1 truncates milliseconds before converting to PCM.
-        let ms = if format9_player(&e.unity_version) {
+        let ms = if win64_release(&e.unity_version) {
             (seconds * 1000.) as i64 as u32
         } else {
             (f64::from(seconds) * 1000.) as i64 as u32
@@ -457,7 +457,7 @@ pub(super) fn install_transport(vm: &mut Runtime, e: &Shared, bind_play: bool) {
                     v.playing = false;
                     v.cursor = 0.;
                     v.clear_legacy3_transport();
-                    if format9_player(&e.unity_version) {
+                    if win64_release(&e.unity_version) {
                         v.paused_at = None;
                         v.stop_one_shots();
                     }

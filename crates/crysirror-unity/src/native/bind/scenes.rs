@@ -128,7 +128,11 @@ impl Engine {
 }
 
 fn operation_pointer_field(e: &Engine, vm: &Runtime) -> &'static str {
-    if crate::player_objects::original_unity3_engine(vm, &e.unity_version).is_some() {
+    use crate::player::legacy3::{UNITY_34, UNITY_35, original_main_data_engine};
+    let version = e.unity_version.as_str();
+    if matches!(version, "3.0.0f5" | "3.1.0f4" | UNITY_34 | UNITY_35)
+        && original_main_data_engine(vm, version).is_some()
+    {
         "m_AsyncOperation"
     } else {
         "m_Ptr"

@@ -90,6 +90,23 @@ fn original_compact3_boots_authored_format8_player() -> Result<()> {
 }
 
 #[test]
+#[ignore = "build an original Unity 3.4.2f3 Win64 format-8 or format-9 fixture and set UNITY_34_BOOT"]
+fn original_34_boots_authored_player() -> Result<()> {
+    let root = PathBuf::from(env::var_os("UNITY_34_BOOT").context("UNITY_34_BOOT")?);
+    let assets = Fixture::storage(&root);
+    let engine = assets.open_asset(&VfsPath::new(Mount::Asset, "Fixture_Data/Managed/UnityEngine.dll")?)?;
+    let main = assets.open_asset(&VfsPath::new(Mount::Asset, "Fixture_Data/mainData")?)?;
+    assert_eq!(probe_unity3_standalone(engine.clone(), main.clone())?, Some([320, 240]));
+    assert_eq!(probe_unity3_win32(engine, main)?, None);
+    let config = Config {
+        data_dir: "Fixture_Data".into(),
+        canvas: None,
+        backend: Backend::Mono,
+    };
+    verify_authored_scene_boot(root, config, Some(UNITY_34))
+}
+
+#[test]
 #[ignore = "build the format-9 fixture with the original Unity 3.5.7f6 Win64 Mono DLLs and set UNITY_35_FORMAT9_BOOT"]
 fn original_35_boots_authored_format9_player() -> Result<()> {
     let root = PathBuf::from(env::var_os("UNITY_35_FORMAT9_BOOT").context("UNITY_35_FORMAT9_BOOT")?);

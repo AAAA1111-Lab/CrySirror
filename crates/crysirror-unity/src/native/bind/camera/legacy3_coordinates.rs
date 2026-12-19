@@ -4,7 +4,7 @@
 use super::{
     C, CLASS_CAMERA, Engine, R, Runtime, Shared, Value, View, host, oblique, on, props, screen_size,
 };
-use crate::player::legacy3::{UNITY_43, UNITY_47, format9_player, original_main_data_engine};
+use crate::player::legacy3::{UNITY_43, UNITY_47, win64_release, original_main_data_engine};
 use crysirror_dotnet::clr::{
     metadata::{MethodDef, TypeSig},
     value::StructValue,
@@ -129,7 +129,7 @@ fn whole_pixel(r: [f32; 4], version: &str) -> [f32; 4] {
         } else {
             0.
         };
-        if format9_player(version) {
+        if win64_release(version) {
             (a - adjustment) as i32
         } else {
             (f64::from(a) - f64::from(adjustment)) as i32

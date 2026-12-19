@@ -9,12 +9,13 @@ import struct
 import subprocess
 import wave
 
+UNITY_34 = "3.4.2f3"
 UNITY_35 = "3.5.7f6"
 UNITY_40 = "4.0.1f2"
 UNITY_42 = "4.2.2f1"
 UNITY_43 = "4.3.4f1"
 UNITY_47 = "4.7.2f1"
-FORMAT_9_RELEASES = (UNITY_35, UNITY_40, UNITY_42, UNITY_43, UNITY_47)
+WIN64_RELEASES = (UNITY_34, UNITY_35, UNITY_40, UNITY_42, UNITY_43, UNITY_47)
 
 def u32(x): return struct.pack("<I", x)
 def i32(x): return struct.pack("<i", x)
@@ -26,11 +27,12 @@ def field(s):
     return align(u32(len(s)) + s)
 def pptr(path, file=0): return le([file, path])
 def strings(values): return u32(len(values)) + b"".join(map(field, values))
-def encode(rel, rows, externals=(), script_type=None):
-    format_9 = rel in FORMAT_9_RELEASES
+def encode(rel, rows, externals=(), script_type=None, format8=False):
+    win64 = rel in WIN64_RELEASES
+    format_9 = win64 and not format8
     body = bytearray()
     order = b"" if format_9 else b"\0"
-    meta = bytearray(order + rel.encode() + b"\0" + le([19 if format_9 else 5, 0, 0, len(rows)]))
+    meta = bytearray(order + rel.encode() + b"\0" + le([19 if win64 else 5, 0, 0, len(rows)]))
     for key, klass, value in rows:
         offset = len(body) if format_9 else 16 + len(body)
         assert offset % 4 == 0
@@ -59,7 +61,7 @@ def script_fields(stage, variant):
     return tail + bytes(4) if variant == "extra-tail" else tail
 
 def scene(stage, release, audio=False, script_variant=None, audio_cursors=False):
-    format_9 = release in FORMAT_9_RELEASES
+    win64 = release in WIN64_RELEASES
     name = "First" if stage == 0 else "Second"
     color = [0.,0.,1.,1.] if stage == 0 else [0.,1.,0.,1.]
     components = [4, 0, 2, 20, 0, 3, 114, 0, 4]
@@ -90,12 +92,12 @@ def scene(stage, release, audio=False, script_variant=None, audio_cursors=False)
         camera += u32(0) + b"\0\1\0\0" + floats([10., .022])
     elif release == UNITY_43:
         camera += b"\0\1"  # m_HDR, m_OcclusionCulling
-    elif format_9:
+    elif win64 and release != UNITY_34:
         camera += b"\0"  # m_HDR
     mono = pptr(1) + b"\1\0\0\0" + pptr(5) + field("")
     if script_variant:
         mono += script_fields(stage, script_variant)
-    properties = bytes(8) if format_9 else b""
+    properties = bytes(8) if win64 else b""
     script = field(name) + properties + field(name) + field("HistoricalFixture") + field("FixtureRoot.dll") + b"\0"
     return [(1,1,owner),(2,4,transform),(3,20,camera),(4,114,mono),(5,115,script)] + clips
 def stock_cube():
@@ -106,10 +108,11 @@ def stock_cube():
     return [(21,1,go),(22,4,transform),(23,33,meshfilter),(24,23,renderer)]
 def main():
     arg=argparse.ArgumentParser()
-    arg.add_argument("release", choices=("3.0.0f5", "3.1.0f4", *FORMAT_9_RELEASES))
+    arg.add_argument("release", choices=("3.0.0f5", "3.1.0f4", *WIN64_RELEASES))
     arg.add_argument("original_managed", type=Path)
     arg.add_argument("output", type=Path)
     arg.add_argument("--compare-profiles", action="store_true", help="write mismatch control in addition to both scenes")
+    arg.add_argument("--format8", action="store_true", help="use the older serialized envelope for 3.4.2f3")
     arg.add_argument("--builtins", type=Path, help="stage an original local Win32 built-in Cube and Diffuse material")
     arg.add_argument("--audio", action="store_true", help="include a generated PCM clip in the 3.5 player fixture")
     arg.add_argument("--audio-cursors", action="store_true", help="include a longer cursor test clip on Win64")
@@ -117,28 +120,30 @@ def main():
                      choices=["valid", "invalid-bool", "invalid-string", "extra-tail", "wrong-type"],
                      help="include custom MonoBehaviour scalar fields or an invalid control")
     a=arg.parse_args()
-    format_9 = a.release in FORMAT_9_RELEASES
-    if format_9 and (a.builtins or a.compare_profiles):
-        arg.error("--builtins and --compare-profiles only apply to the format-8 fixtures")
+    win64 = a.release in WIN64_RELEASES
+    if a.format8 and a.release != UNITY_34:
+        arg.error("--format8 applies to the 3.4.2f3 Win64 fixture")
+    if win64 and (a.builtins or a.compare_profiles):
+        arg.error("--builtins and --compare-profiles only apply to the Win32 fixtures")
     if a.audio and a.release != UNITY_35:
         arg.error("--audio requires the 3.5.7f6 profile")
-    if a.audio_cursors and not format_9:
-        arg.error("--audio-cursors requires a Win64 format-9 profile")
+    if a.audio_cursors and not win64:
+        arg.error("--audio-cursors requires a Win64 fixture")
     out=a.output / "Fixture_Data"
     managed=out / "Managed"
     managed.mkdir(parents=True, exist_ok=True)
-    libraries = ("mscorlib.dll", "System.dll", "System.Xml.dll", "UnityEngine.dll")
-    if format_9:
-        libraries += ("System.Configuration.dll", "System.Security.dll", "Mono.Security.dll")
-    else:
-        libraries += ("System.Core.dll", "Mono.Security.dll", "Boo.Lang.dll", "UnityScript.Lang.dll")
+    libraries = ("mscorlib.dll", "System.dll", "System.Xml.dll", "UnityEngine.dll", "Mono.Security.dll")
+    if not win64:
+        libraries += ("System.Core.dll", "Boo.Lang.dll", "UnityScript.Lang.dll")
+    if win64:
+        libraries += ("System.Configuration.dll", "System.Security.dll")
     for name in libraries:
         source=(a.original_managed/name).resolve(strict=True)
         target=managed/name
         # Launcher reads must stay within the authored install directory.
         with target.open("xb") as output:
             output.write(source.read_bytes())
-    defines = ["-define:FORMAT_9"] if format_9 else []
+    defines = ["-define:FORMAT_9"] if win64 and a.release != UNITY_34 else []
     if a.release in (UNITY_40, UNITY_42, UNITY_43, UNITY_47):
         defines.append("-define:UNITY_4")
     if a.release in (UNITY_43, UNITY_47):
@@ -158,7 +163,9 @@ def main():
     manager=u32(1) + pptr(5) + strings(["FixtureRoot.dll"])
     settings=field("") + bytes(20) + field("Historical Test") + field("Format 8 測試") + le([320,240])
     resource = u32(1) + field("catalog/sentinel") + pptr(14)
-    if format_9:
+    if a.release == UNITY_34:
+        settings = bytes(20) + field("Historical Test") + field("Format 8 測試") + field("") + le([320,240])
+    elif win64:
         build += u32(0)  # BuildSettings map
         if a.release == UNITY_47:
             settings = bytes(28) + field("Historical Test") + field("Format 9 測試") + bytes(16) + le([320,240])
@@ -176,8 +183,8 @@ def main():
         shutil.copyfile(a.builtins, stock/"unity default resources")
         authored += stock_cube()
     script_type = -1 if a.script_fields and a.script_fields != "wrong-type" else None
-    (out/"mainData").write_bytes(encode(a.release, authored, ["library/unity default resources"] if a.builtins else [], script_type))
-    (out/"level0").write_bytes(encode(a.release, scene(1, a.release, script_variant=a.script_fields), script_type=script_type))
+    (out/"mainData").write_bytes(encode(a.release, authored, ["library/unity default resources"] if a.builtins else [], script_type, a.format8))
+    (out/"level0").write_bytes(encode(a.release, scene(1, a.release, script_variant=a.script_fields), script_type=script_type, format8=a.format8))
     if a.compare_profiles:
         other="3.1.0f4" if a.release=="3.0.0f5" else "3.0.0f5"
         (out/"wrongLevel").write_bytes(encode(other, scene(1, other)))

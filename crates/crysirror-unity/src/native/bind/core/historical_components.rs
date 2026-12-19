@@ -5,7 +5,7 @@ use super::{
     Runtime, Shared, bool_arg, component_array, components_in_parents, components_matching,
     find_component, hierarchy, on, type_arg,
 };
-use crate::player::legacy3::{UNITY_47, format9_player, original_main_data_engine};
+use crate::player::legacy3::{UNITY_34, UNITY_47, original_main_data_engine, win64_release};
 use crysirror_dotnet::clr::metadata::TypeSig;
 
 const COMPONENT: &str = "UnityEngine.Component";
@@ -45,7 +45,7 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
             },
         );
     }
-    if !format9_player(&e.unity_version) {
+    if !win64_release(&e.unity_version) || e.unity_version == UNITY_34 {
         return;
     }
 
