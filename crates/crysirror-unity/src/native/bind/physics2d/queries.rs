@@ -121,7 +121,7 @@ fn prims_separation(a: &[Prim], b: &[Prim]) -> Option<(f32, Vec2, Vec2, Vec2)> {
 }
 
 /// A query shape as primitives at the origin.
-fn rotated_box(centre: Vec2, size: Vec2, angle: f32) -> Prim {
+pub(super) fn rotated_box(centre: Vec2, size: Vec2, angle: f32) -> Prim {
     let (s, c) = angle.to_radians().sin_cos();
     let h = size * 0.5;
     let corners = [Vec2::new(-h.x, -h.y), Vec2::new(h.x, -h.y), Vec2::new(h.x, h.y), Vec2::new(-h.x, h.y)];
@@ -129,7 +129,7 @@ fn rotated_box(centre: Vec2, size: Vec2, angle: f32) -> Prim {
 }
 
 /// CapsuleDirection2D: Vertical 0 (radius from the width), Horizontal 1.
-fn capsule(centre: Vec2, size: Vec2, direction: i32, angle: f32) -> Prim {
+pub(super) fn capsule(centre: Vec2, size: Vec2, direction: i32, angle: f32) -> Prim {
     let (r, half, axis) = if direction == 1 { (size.y * 0.5, (size.x * 0.5 - size.y * 0.5).max(0.0), Vec2::X) } else { (size.x * 0.5, (size.y * 0.5 - size.x * 0.5).max(0.0), Vec2::Y) };
     let (s, c) = angle.to_radians().sin_cos();
     let a = Vec2::new(axis.x * c - axis.y * s, axis.x * s + axis.y * c) * half;
@@ -144,7 +144,7 @@ fn translated(p: &Prim, by: Vec2) -> Prim {
 }
 
 /// Overlapping colliders of a shape, in collider order.
-fn overlap(cols: &[Collider2], f: &Filter, shape: &Prim, skip: Option<i32>) -> Vec<i32> {
+pub(super) fn overlap(cols: &[Collider2], f: &Filter, shape: &Prim, skip: Option<i32>) -> Vec<i32> {
     cols.iter()
         .filter(|c| f.accepts(c) && Some(c.id) != skip)
         .filter(|c| prims_separation(std::slice::from_ref(shape), &c.prims).is_some_and(|s| s.0 <= 0.0))
@@ -153,7 +153,7 @@ fn overlap(cols: &[Collider2], f: &Filter, shape: &Prim, skip: Option<i32>) -> V
 }
 
 /// Conservative-advancement sweep of `shape` along `dir` up to `max`.
-fn sweep(cols: &[Collider2], f: &Filter, shape: &Prim, dir: Vec2, max: f32) -> Vec<Hit2> {
+pub(super) fn sweep(cols: &[Collider2], f: &Filter, shape: &Prim, dir: Vec2, max: f32) -> Vec<Hit2> {
     let len = dir.length();
     if len < 1e-12 {
         let mut hits: Vec<(f32, Hit2)> = cols
@@ -455,7 +455,11 @@ fn body_colliders(e: &Engine, body: i32) -> R<Vec<i32>> {
     Ok(colliders(e)?.iter().filter(|c| c.body == Some(body)).map(|c| c.id).collect())
 }
 
+#[path = "modern_space.rs"]
+mod modern_space;
+
 pub(super) fn install(vm: &mut Runtime, e: &Shared) {
+    modern_space::install(vm, e);
     const S2: &str = "UnityEngine.PhysicsScene2D";
     // (owner, name, arity, shape, overlap form, output, leading scene argument)
     let table: &[(&str, &str, usize, Shape, bool, Out, bool)] = &[
@@ -848,6 +852,32 @@ fn rotate(v: Vec2, angle: f32) -> Vec2 {
     Vec2::new(v.x * c - v.y * s, v.x * s + v.y * c)
 }
 
+fn local_point(p: Vec2, at: Vec2, angle: f32) -> Vec2 {
+    rotate(p - at, -angle)
+}
+fn world_point(p: Vec2, at: Vec2, angle: f32) -> Vec2 {
+    at + rotate(p, angle)
+}
+fn local_vector(v: Vec2, _: Vec2, angle: f32) -> Vec2 {
+    rotate(v, -angle)
+}
+fn world_vector(v: Vec2, _: Vec2, angle: f32) -> Vec2 {
+    rotate(v, angle)
+}
+
+fn point_velocity(e: &Engine, id: i32, point: Vec2, relative: bool) -> R<Vec2> {
+    with_body(e, id, |s, h| {
+        let Some(h) = h else { return Ok(Vec2::ZERO) };
+        let sample = if relative {
+            let pose = s.world.state(h).map_err(anyhow_err)?.pose;
+            world_point(point, pose.translation.truncate(), angle_of(pose.rotation))
+        } else {
+            point
+        };
+        s.world.point_velocity(h, sample.extend(0.0)).map(Vec3::truncate).map_err(anyhow_err)
+    })
+}
+
 fn collider_values(e: &Engine, ids: &[i32]) -> R<Vec<Value>> {
     let w = e.world()?;
     ids.iter().map(|&id| w.wrapper(id)).collect()
@@ -1002,13 +1032,13 @@ fn install_components(vm: &mut Runtime, e: &Shared) {
         && !matches!(e.unity_version.as_str(), "4.3.4" | "4.3.4f1");
     for (name, legacy, f) in [
         ("GetPoint_Injected", "INTERNAL_CALL_Rigidbody2D_CUSTOM_INTERNAL_GetPoint",
-            (|p: Vec2, at: Vec2, angle: f32| rotate(p - at, -angle)) as fn(Vec2, Vec2, f32) -> Vec2),
+            local_point as fn(Vec2, Vec2, f32) -> Vec2),
         ("GetRelativePoint_Injected", "INTERNAL_CALL_Rigidbody2D_CUSTOM_INTERNAL_GetRelativePoint",
-            |p, at, angle| at + rotate(p, angle)),
+            world_point),
         ("GetVector_Injected", "INTERNAL_CALL_Rigidbody2D_CUSTOM_INTERNAL_GetVector",
-            |v, _, angle| rotate(v, -angle)),
+            local_vector),
         ("GetRelativeVector_Injected", "INTERNAL_CALL_Rigidbody2D_CUSTOM_INTERNAL_GetRelativeVector",
-            |v, _, angle| rotate(v, angle)),
+            world_vector),
     ] {
         let apply = move |e: &Engine, vm: &mut Runtime, a: &[Value]| {
             let id = me(e, a)?;
@@ -1031,16 +1061,7 @@ fn install_components(vm: &mut Runtime, e: &Shared) {
         let apply = move |e: &Engine, vm: &mut Runtime, a: &[Value]| {
             let id = me(e, a)?;
             let point = e.layouts.vec2(vm, &a[1])?;
-            let velocity = with_body(e, id, |s, h| {
-                let Some(h) = h else { return Ok(Vec2::ZERO) };
-                let sample = if relative {
-                    let pose = s.world.state(h).map_err(anyhow_err)?.pose;
-                    pose.translation.truncate() + rotate(point, angle_of(pose.rotation))
-                } else {
-                    point
-                };
-                s.world.point_velocity(h, sample.extend(0.0)).map(Vec3::truncate).map_err(anyhow_err)
-            })?;
+            let velocity = point_velocity(e, id, point, relative)?;
             e.layouts.put_vec2(vm, &a[2], velocity)?;
             Ok(None)
         };

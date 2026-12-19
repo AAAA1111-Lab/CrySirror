@@ -68,3 +68,25 @@ ranking and box projection, indexed line positions and ribbon geometry,
 and audio source activation and mixer controls. The AudioSource mixer reads
 the same nested listener overrides that its managed setters update. The
 regular Unity suite passed 256 tests in this build.
+
+Repeating the original 36-profile scan after the component, transform,
+historical camera and property changes found 127,541 candidates and
+100,864 unbound declarations across the same 228,405 rows. This is a
+net gain of 1,144 candidate rows. The count includes repeated declarations
+across releases and is separate from the behavior tests above.
+
+## Physics2D overlaps, shape casts and live bodies
+
+The Win64 Mono fixtures passed ten focused cases across 4.3.4, 4.5.5,
+4.6.9, 4.7.2f1 and 5.5.6f1. They exercise overlap depth ordering, layer masks,
+oriented shapes, and circle and box casts. The 5.5.6f1 fixtures also exercise
+the original capsule queries. The nonallocating overloads preserve unused
+caller array slots.
+
+Forty focused cases passed across the two audited Linux Mono 2023 profiles
+and eight Unity 6 branches. The original CIL wrappers query live Rigidbody2D
+coordinate conversions, point velocity and center of mass. Position and
+rotation update the live body before the fixed step publishes its pose to the
+Transform. The tests also cover sleep and wake, live collider bounds and
+properties, attached-body identity and transforms. All 256 regular tests
+passed in the same Release build.

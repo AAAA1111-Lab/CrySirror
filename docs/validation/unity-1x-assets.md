@@ -69,7 +69,7 @@ The Unity 2.0.0f6 Mac Island example's `Graphics` object resolves its
 MeshFilter to the original big-endian builtin `polySurface2` mesh. All
 nine builtin rigid meshes decoded with the expected channel and index
 counts. The `polySurface2` index stream matched the independently recorded
-digest. These checks cover static assets and do not start either player.
+digest. The checks run through offline asset decoding.
 
 Set `UNITY_12_LODMESH_BOOT` to Dot's authored LodMesh witness application
 and `UNITY_20_SOURCE` to the original directory containing `reference`
