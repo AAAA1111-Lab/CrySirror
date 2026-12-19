@@ -108,6 +108,12 @@ pub(super) fn retain_vertex_layout(e: &Engine, id: i32) -> R<()> {
     Ok(())
 }
 
+pub(super) fn discard_index_staging(gfx: &mut crate::native::gfx::Gfx, id: i32) {
+    if let Some(buffer) = gfx.mesh_buffers.get_mut(&id) {
+        buffer.indices = Vec::new();
+    }
+}
+
 pub(super) fn clear_indices(e: &Engine, id: i32) -> R<()> {
     if let Some(b) = e.gfx()?.mesh_buffers.get_mut(&id) {
         b.indices = Vec::new();

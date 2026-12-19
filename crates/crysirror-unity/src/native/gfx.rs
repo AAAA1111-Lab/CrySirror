@@ -16,6 +16,8 @@ pub(crate) struct SubMesh {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct MeshData {
     pub revision: u64,
+    pub dynamic: bool,
+    pub script_access_disabled: bool,
     pub skin: Option<std::sync::Arc<MeshSkin>>,
     pub index_format: i32,
     pub index_starts: Vec<u32>,
