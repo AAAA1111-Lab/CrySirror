@@ -5,10 +5,17 @@ mod buffers;
 mod managed_buffer;
 mod modern_array;
 mod modern_index_buffer;
+mod modern_index_queries;
 mod modern_indices;
 mod modern_mono;
+mod modern_native_geometry;
+mod modern_skin_readback;
+mod modern_skin_rig;
 mod modern_submesh;
+mod modern_submesh_buffer;
 mod modern_triangle_readback;
+mod modern_vertex_layout;
+mod modern_vertex_upload;
 mod upload;
 pub(crate) use buffers::{VertexImage, vertex_image};
 mod static_batch;
@@ -84,6 +91,11 @@ pub(crate) fn mesh(e: &Engine, id: i32) -> R<std::sync::Arc<MeshData>> {
                     let mut data = from_mesh6(&m);
                     data.uv = uv;
                     data.index_format = f.int("m_IndexFormat").unwrap_or(0) as i32;
+                    if modern_vertex_layout::modern_target(e) {
+                        data.channel_source = modern_vertex_layout::serialized_layout(&f)
+                            .map(crate::native::gfx::MeshChannelSource::Serialized)
+                            .unwrap_or(crate::native::gfx::MeshChannelSource::UnverifiedSerialized);
+                    }
                     if let Some(aabb) = f.fields("m_LocalAABB")
                         && let (Some(c),Some(x)) = (aabb.components("m_Center"),aabb.components("m_Extent"))
                         && c.len()==3 && x.len()==3 {
@@ -93,7 +105,11 @@ pub(crate) fn mesh(e: &Engine, id: i32) -> R<std::sync::Arc<MeshData>> {
                 },
                 Err(err) => {
                     e.warn(format!("mesh {id}: {err:#}"));
-                    MeshData::default()
+                    let mut m = MeshData::default();
+                    if modern_vertex_layout::modern_target(e) {
+                        m.channel_source = crate::native::gfx::MeshChannelSource::UnverifiedSerialized;
+                    }
+                    m
                 }
             }
         }
@@ -138,6 +154,7 @@ fn update(e: &Engine, id: i32, f: impl FnOnce(&mut MeshData)) -> R<()> {
     let revision=gfx.revision();
     let m=std::sync::Arc::make_mut(gfx.meshes.get_mut(&id).ok_or_else(||host("mesh storage"))?);
     f(m);
+    m.channel_source.invalidate();
     m.revision=revision;
     Ok(())
 }
@@ -336,6 +353,9 @@ fn original(
 
 pub(super) fn install_tracked_uploads(vm: &mut Runtime, e: &Shared) {
     modern_index_buffer::install_tracked(vm, e);
+    modern_submesh_buffer::install_tracked(vm, e);
+    modern_vertex_layout::install_tracked(vm, e);
+    modern_vertex_upload::install_tracked(vm, e);
 }
 
 pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
@@ -346,8 +366,15 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     modern_array::install(vm, e);
     modern_indices::install(vm, e);
     modern_index_buffer::install(vm, e);
-    modern_triangle_readback::install(vm, e);
+    let array_capsule = modern_triangle_readback::install(vm, e);
+    modern_skin_readback::install(vm, e, array_capsule.as_ref());
+    modern_index_queries::install(vm, e, array_capsule.as_ref());
+    modern_native_geometry::install(vm, e);
+    modern_skin_rig::install(vm, e);
+    modern_vertex_layout::install(vm, e);
+    modern_vertex_upload::install(vm, e);
     modern_submesh::install(vm, e);
+    modern_submesh_buffer::install(vm, e);
     const M: &str = "UnityEngine.Mesh";
     on(vm, e, M, &["Internal_Create"], 1, true, |e, vm, a| {
         let obj = a[0].as_object()?;
@@ -357,9 +384,10 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         let ty = vm.runtime_type(&a[0])?;
         let mut w = e.world()?;
         let id = w.allocate_id(false);
+        let verified_procedural_lod = modern_submesh_buffer::original_constructor_has_base_lod(vm, e, &ty);
         w.insert(vm, id, obj, CLASS_MESH, ty, String::new(), Kind::Asset(world::Asset { source: None, fields: None }))?;
         drop(w);
-        e.gfx()?.store_mesh(id, MeshData::default());
+        e.gfx()?.store_mesh(id, MeshData { verified_procedural_lod, ..Default::default() });
         Ok(None)
     });
     original(vm, e, &["ClearImpl", "Clear"], 1, |e, _, a| {
@@ -375,6 +403,7 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
                 index_format: format,
                 dynamic: m.dynamic,
                 script_access_disabled: m.script_access_disabled,
+                verified_procedural_lod: m.verified_procedural_lod,
                 ..Default::default()
             };
             if keep {

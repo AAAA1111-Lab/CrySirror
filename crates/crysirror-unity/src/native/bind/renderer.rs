@@ -27,6 +27,7 @@ pub(crate) use modern_draw_matrix::{draw_matrix, static_batch_range};
 mod modern_lightmap;
 pub(crate) use modern_lightmap::baked_atlas_st;
 mod modern_mono;
+mod modern_bounds;
 mod modern_property_blocks;
 pub(crate) use modern_property_blocks::PropertyBlockOwnership;
 mod modern_sorting;
@@ -34,6 +35,7 @@ mod modern_shared_materials;
 mod modern_skin_bones;
 mod modern_skin_root;
 mod legacy_property_block;
+mod legacy_block_arrays55;
 
 fn instance_ref(id: i32) -> managed::Value {
     managed::Value::PPtr(PPtr { file_id: props::INSTANCE_FILE, path_id: i64::from(id) })
@@ -265,6 +267,7 @@ fn material_methods<'a>(
 pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     const RE: &str = "UnityEngine.Renderer";
     modern_mono::install(vm, e);
+    modern_bounds::install(vm, e);
     modern_draw_matrix::install(vm, e);
     modern_lightmap::install(vm, e);
     modern_sorting::install(vm, e);
@@ -568,6 +571,7 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
 
     const PB: &str = "UnityEngine.MaterialPropertyBlock";
     let legacy_block = legacy_property_block::verified(vm, e);
+    let typed_old_arrays = legacy_block_arrays55::verified(vm, e);
     let legacy_value_return = legacy_block && matches!(e.unity_version.as_str(),
         "5.0.4f1" | "5.1.5f1" | "5.2.5f1");
     let new_block = |e: &Engine| e.native_new(NativeValue::Block(MaterialData::default()));
@@ -603,32 +607,43 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
             Ok(None)
         });
     }
-    on(vm, e, PB, &["get_isEmpty"], 0, false, |e, vm, a| {
+    on(vm, e, PB, &["get_isEmpty"], 0, false, move |e, vm, a| {
         let (_, b) = block(e, vm, &a[0])?;
-        Ok(Some(Value::I32(i32::from(b.floats.is_empty() && b.colors.is_empty() && b.textures.is_empty() && b.matrices.is_empty()))))
+        Ok(Some(Value::I32(i32::from(b.floats.is_empty() && b.colors.is_empty() && b.textures.is_empty() && b.matrices.is_empty()
+            && (!typed_old_arrays || b.legacy_block_arrays.is_empty())))))
     });
     let float_set: &[&str] = if legacy_block { &["SetFloat"] } else { &["SetFloatImpl"] };
-    on(vm, e, PB, float_set, 2, false, |e, vm, a| {
+    on(vm, e, PB, float_set, 2, false, move |e, vm, a| {
         let (p, mut b) = block(e, vm, &a[0])?;
-        b.floats.insert(prop_name(e, &a[1])?, f32_arg(&a[2])?);
+        let name = prop_name(e, &a[1])?;
+        let value = f32_arg(&a[2])?;
+        if typed_old_arrays { legacy_block_arrays55::set_first_float(&mut b, &name, value); }
+        b.floats.insert(name, value);
         e.native_set(p, NativeValue::Block(b))
             .map(|_| None)
     });
     let float_get: &[&str] = if legacy_block { &["GetFloat"] } else { &["GetFloatImpl"] };
-    on(vm, e, PB, float_get, 1, false, |e, vm, a| {
+    on(vm, e, PB, float_get, 1, false, move |e, vm, a| {
         let (_, b) = block(e, vm, &a[0])?;
-        Ok(Some(Value::F32(b.floats.get(&prop_name(e, &a[1])?).copied().unwrap_or(0.0))))
+        let name = prop_name(e, &a[1])?;
+        let value = (if typed_old_arrays { legacy_block_arrays55::first_float(&b, &name) } else { None })
+            .or_else(|| b.floats.get(&name).copied()).unwrap_or(0.0);
+        Ok(Some(Value::F32(value)))
     });
-    let set_vec = |e: &Engine, vm: &mut Runtime, this: &Value, name: &Value, v: &Value, color: bool| -> R<Option<Value>> {
+    let set_vec = move |e: &Engine, vm: &mut Runtime, this: &Value, name: &Value, v: &Value, color: bool| -> R<Option<Value>> {
         let (p, mut b) = block(e, vm, this)?;
+        let name = prop_name(e, name)?;
         let value = if color { Vec4::from_array(e.layouts.color(vm, v)?) } else { e.layouts.vec4(vm, v)? };
-        b.colors.insert(prop_name(e, name)?, value);
+        if typed_old_arrays { legacy_block_arrays55::set_first_vector(&mut b, &name, value); }
+        b.colors.insert(name, value);
         e.native_set(p, NativeValue::Block(b))?;
         Ok(None)
     };
-    let get_vec = |e: &Engine, vm: &mut Runtime, this: &Value, name: &Value, out: &Value, color: bool| -> R<Option<Value>> {
+    let get_vec = move |e: &Engine, vm: &mut Runtime, this: &Value, name: &Value, out: &Value, color: bool| -> R<Option<Value>> {
         let (_, b) = block(e, vm, this)?;
-        let v = b.colors.get(&prop_name(e, name)?).copied().unwrap_or(Vec4::ZERO);
+        let name = prop_name(e, name)?;
+        let v = (if typed_old_arrays { legacy_block_arrays55::first_vector(&b, &name) } else { None })
+            .or_else(|| b.colors.get(&name).copied()).unwrap_or(Vec4::ZERO);
         if color { e.layouts.put_color(vm, out, v.to_array())? } else { e.layouts.put_vec4(vm, out, v)? }
         Ok(None)
     };
@@ -658,19 +673,23 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     } else if legacy_block {
         on(vm, e, PB, &["INTERNAL_CALL_GetVector"], 3, true, move |e, vm, a| get_vec(e, vm, &a[0], &a[1], &a[2], false));
     }
-    let set_mat = |e: &Engine, vm: &mut Runtime, this: &Value, name: &Value, v: &Value| -> R<Option<Value>> {
+    let set_mat = move |e: &Engine, vm: &mut Runtime, this: &Value, name: &Value, v: &Value| -> R<Option<Value>> {
         let (p, mut b) = block(e, vm, this)?;
+        let name = prop_name(e, name)?;
         let m = e.layouts.mat4(vm, v)?;
-        b.matrices.insert(prop_name(e, name)?, m);
+        if typed_old_arrays { legacy_block_arrays55::set_first_matrix(&mut b, &name, m); }
+        b.matrices.insert(name, m);
         e.native_set(p, NativeValue::Block(b))?;
         Ok(None)
     };
     on(vm, e, PB, &["SetMatrixImpl_Injected"], 2, false, move |e, vm, a| set_mat(e, vm, &a[0], &a[1], &a[2]));
     let matrix_set: &[&str] = if legacy_block { &["INTERNAL_CALL_SetMatrix"] } else { &["INTERNAL_CALL_SetMatrixImpl"] };
     on(vm, e, PB, matrix_set, 3, true, move |e, vm, a| set_mat(e, vm, &a[0], &a[1], &a[2]));
-    let get_mat = |e: &Engine, vm: &mut Runtime, this: &Value, name: &Value, out: &Value| -> R<Option<Value>> {
+    let get_mat = move |e: &Engine, vm: &mut Runtime, this: &Value, name: &Value, out: &Value| -> R<Option<Value>> {
         let (_, b) = block(e, vm, this)?;
-        let m = b.matrices.get(&prop_name(e, name)?).copied().unwrap_or(Mat4::IDENTITY);
+        let name = prop_name(e, name)?;
+        let m = (if typed_old_arrays { legacy_block_arrays55::first_matrix(&b, &name) } else { None })
+            .or_else(|| b.matrices.get(&name).copied()).unwrap_or(Mat4::IDENTITY);
         e.layouts.put_mat4(vm, out, m)?;
         Ok(None)
     };
@@ -707,7 +726,11 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         let t = b.textures.get(&prop_name(e, &a[1])?).and_then(|t| t.texture);
         Ok(Some(e.world()?.wrapper_opt(t)))
     });
-    install_arrays(vm, e, PB, ArrayOwner::Block);
+    if typed_old_arrays {
+        legacy_block_arrays55::install(vm, e);
+    } else {
+        install_arrays(vm, e, PB, ArrayOwner::Block);
+    }
     install_arrays(vm, e, "UnityEngine.Material", ArrayOwner::Material);
     on(vm, e, PB, &["SetBufferImpl"], 2, false, |_, _, _| Ok(None));
     on(vm, e, PB, &["SetConstantBufferImpl"], 4, false, |_, _, _| Ok(None));
@@ -769,7 +792,14 @@ pub(crate) fn sprite_renderer_local_bounds(
         (sz[0], sz[1])
     };
     let size = Vec3::new(w, h, 0.2);
-    let center = Vec3::new((0.5 - s.pivot.x) * size.x, (0.5 - s.pivot.y) * size.y, 0.0);
+    let mut center = Vec3::new((0.5 - s.pivot.x) * size.x, (0.5 - s.pivot.y) * size.y, 0.0);
+    if mode == 0 && super::sprite_data::modern_flip::supported(e, vm) {
+        let (flip_x, flip_y) = props::with_fields(e, renderer, |f, _| {
+            super::sprite_data::modern_flip::axes(f)
+        })?;
+        if flip_x { center.x = -center.x; }
+        if flip_y { center.y = -center.y; }
+    }
     Ok(Some((center, size * 0.5)))
 }
 
@@ -801,8 +831,35 @@ pub(super) fn closest_probes(
     Ok(())
 }
 
-/// World-space bounds (center, extents) of a renderer's mesh, sprite, or TextMesh.
-pub(crate) fn world_bounds(e: &Engine, vm: &mut Runtime, renderer: i32) -> R<(Vec3, Vec3)> {
+type BoundsPair = (Vec3, Vec3);
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct BoundsOverrides {
+    local: Option<BoundsPair>,
+    world: Option<BoundsPair>,
+}
+
+/// World override wins; local override still follows the transform.
+pub(crate) fn world_bounds_override(e: &Engine, renderer: i32) -> R<Option<BoundsPair>> {
+    let f = e.gfx()?.renderer_bounds.get(&renderer).copied().unwrap_or_default();
+    if let Some(bounds) = f.world {
+        return Ok(Some(bounds));
+    }
+    f.local.map(|bounds| transform_bounds(e, renderer, bounds)).transpose()
+}
+
+pub(crate) fn world_bounds(e: &Engine, vm: &mut Runtime, renderer: i32) -> R<BoundsPair> {
+    // Older Win64 bindings are unchanged: the map is only populated by the
+    // independently verified modern native entrypoints.
+    if let Some(bounds) = world_bounds_override(e, renderer)? {
+        return Ok(bounds);
+    }
+    let local = default_local_bounds(e, vm, renderer)?;
+    transform_bounds(e, renderer, local)
+}
+
+/// Default local-space geometry bounds used by the existing render paths.
+fn default_local_bounds(e: &Engine, vm: &mut Runtime, renderer: i32) -> R<BoundsPair> {
     let (class, text_mesh) = {
         let w = e.world()?;
         let class = w.obj(renderer)?.class;
@@ -821,7 +878,7 @@ pub(crate) fn world_bounds(e: &Engine, vm: &mut Runtime, renderer: i32) -> R<(Ve
         };
         (class, tm)
     };
-    let local = if class == 212 {
+    Ok(if class == 212 {
         sprite_renderer_local_bounds(e, vm, renderer)?.unwrap_or((Vec3::ZERO, Vec3::ZERO))
     } else if let Some(m) = renderer_mesh(e, vm, renderer)? {
         mesh::mesh(e, m)?.bounds
@@ -829,7 +886,10 @@ pub(crate) fn world_bounds(e: &Engine, vm: &mut Runtime, renderer: i32) -> R<(Ve
         super::text::text_mesh_local_bounds(e, vm, tm)?.unwrap_or((Vec3::ZERO, Vec3::ZERO))
     } else {
         (Vec3::ZERO, Vec3::ZERO)
-    };
+    })
+}
+
+fn transform_bounds(e: &Engine, renderer: i32, local: BoundsPair) -> R<BoundsPair> {
     let matrix = {
         let w = e.world()?;
         let go = w.owner(renderer)?;

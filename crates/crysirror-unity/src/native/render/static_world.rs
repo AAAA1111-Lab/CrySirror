@@ -25,6 +25,14 @@ use super::super::{
     world::Kind,
 };
 use crate::{gltf, world6::UnityMaterial};
+
+/// The draw extraction uses the renderer's override instead of the mesh
+/// AABB only when that renderer has one. The box is already in world space.
+pub(crate) fn renderer_override_outside(
+    e: &Engine, renderer_id: i32, clip: Mat4,
+) -> crate::native::R<Option<bool>> {
+    Ok(renderer::world_bounds_override(e, renderer_id)?.map(|bounds| lod::outside(clip, bounds)))
+}
 use anyhow::{Context, Result};
 use crysirror_core::{path::VfsPath, service::HostServices, state::ClientId};
 use crysirror_dotnet::clr::Runtime;
@@ -889,6 +897,9 @@ impl Presentation {
         } else { None };
         let mut uploads = Vec::new();
         self.batch_bounds.retire();
+        // Once per extraction; don't acquire the Gfx lock again for each
+        // mesh in the common case that no renderer overrides its bounds.
+        let have_bounds_overrides = !e.gfx()?.renderer_bounds.is_empty();
         self.image_uris.retain(|_, uri| uri.strong_count() != 0);
         let mut shadow_only = 0usize;
         let mut rejected_batches = 0usize;
@@ -1060,7 +1071,14 @@ impl Presentation {
                         3 => ShadowCasting::Only,
                         _ => ShadowCasting::On,
                     };
-                    let outside = if !skinned && cloth.is_none() {
+                    let override_outside = if have_bounds_overrides {
+                        renderer_override_outside(e, id, clip)?
+                    } else {
+                        None
+                    };
+                    let outside = if let Some(outside) = override_outside {
+                        outside
+                    } else if !skinned && cloth.is_none() {
                         let data = mesh::mesh(e, mid)?;
                         let bounds = match batch {
                             Some(range) => self.batch_bounds.get(mid, &data, range),

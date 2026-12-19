@@ -13,14 +13,48 @@ pub(crate) struct SubMesh {
     pub base_vertex: u32,
 }
 
+#[derive(Clone, Debug)]
+pub(crate) struct MeshChannelSite {
+    pub attribute: i32,
+    pub format: i32,
+    pub dimension: i32,
+    pub stream: i32,
+    pub offset: i32,
+}
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct MeshChannelLayout {
+    pub channels: Vec<MeshChannelSite>,
+    pub strides: [i32; 4],
+}
+
+#[derive(Clone, Debug, Default)]
+pub(crate) enum MeshChannelSource {
+    #[default]
+    RuntimeOwned,
+    Serialized(MeshChannelLayout),
+    UnverifiedSerialized,
+}
+
+impl MeshChannelSource {
+    pub fn invalidate(&mut self) {
+        if matches!(self, Self::Serialized(_)) {
+            *self = Self::UnverifiedSerialized;
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub(crate) struct MeshData {
     pub revision: u64,
     pub dynamic: bool,
     pub script_access_disabled: bool,
+    /// The original procedural constructor creates one implicit base LOD.
+    pub verified_procedural_lod: bool,
     pub skin: Option<std::sync::Arc<MeshSkin>>,
     pub index_format: i32,
     pub index_starts: Vec<u32>,
+    pub channel_source: MeshChannelSource,
     pub positions: Vec<Vec3>,
     pub normals: Vec<Vec3>,
     pub tangents: Vec<Vec4>,
@@ -96,6 +130,8 @@ pub(crate) struct MaterialData {
     pub matrices: HashMap<String, glam::Mat4>,
     /// Float/vector/matrix array properties as flat components.
     pub arrays: HashMap<String, Vec<f32>>,
+    /// Typed CPU property slots of a Unity 5.5.6f1 MaterialPropertyBlock.
+    pub legacy_block_arrays: HashMap<String, LegacyBlockArrays>,
     pub legacy_material55_transient: Option<Box<LegacyMaterial55Transient>>,
     pub keywords: Vec<String>,
     pub render_queue: i32,
@@ -216,6 +252,8 @@ pub(crate) struct Gfx {
     /// Property blocks by (renderer, material index or -1); each
     /// `SetPropertyBlock` stores a new instance.
     pub property_blocks: HashMap<(i32, i32), std::sync::Arc<MaterialData>>,
+    /// Live overrides are independent of serialized prefab bounds.
+    pub renderer_bounds: HashMap<i32, super::bind::renderer::BoundsOverrides>,
     pub property_block_owners: super::bind::renderer::PropertyBlockOwnership,
     /// Meshes created by `MeshFilter.mesh` (already instances).
     pub mesh_instances: std::collections::HashSet<i32>,
@@ -297,6 +335,7 @@ impl Gfx {
     }
     /// Object.Destroy and AssetBundle.Unload(true) retire the same backing.
     pub(crate) fn forget_asset(&mut self, id: i32, class: i32) {
+        self.renderer_bounds.remove(&id);
         self.property_block_owners.forget_renderer(&mut self.property_blocks, id);
         use super::bind::{material, mesh, rendertexture};
         match class {
@@ -360,6 +399,9 @@ impl Gfx {
         if let Some(previous) = self.meshes.get(&id) {
             next.dynamic |= previous.dynamic;
             next.script_access_disabled |= previous.script_access_disabled;
+            // Replacement geometry may have been baked or combined, so its
+            // original file offsets no longer describe the live buffer.
+            next.channel_source.invalidate();
         }
         self.meshes.insert(id, mesh);
     }

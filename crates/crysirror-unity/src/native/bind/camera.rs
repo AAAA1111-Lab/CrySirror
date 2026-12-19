@@ -18,10 +18,14 @@ pub(crate) mod pass;
 pub(crate) mod sorting_2017;
 pub(super) mod culling_2017;
 mod legacy3_coordinates;
+mod legacy_pick_55;
 pub(crate) const CLASS_CAMERA: i32 = 20;
 const C: &str = "UnityEngine.Camera";
 
+mod modern_matrices;
+mod modern_registry;
 mod modern_space;
+mod modern_surface;
 
 type Convert = fn(&View, Vec3) -> Vec3;
 struct Conversion {
@@ -152,13 +156,21 @@ pub(crate) fn render_target(e: &Engine, vm: &mut Runtime, camera: i32) -> R<()> 
 }
 
 pub(crate) fn view(e: &Engine, id: i32) -> R<View> {
-    let target = {
+    let (target, exact_surface) = {
         let gfx = e.gfx()?;
-        gfx.active_render_texture
+        let active = gfx.active_render_texture
             .filter(|_| gfx.cameras.current == Some(id))
             .and_then(|t| gfx.textures.get(&t))
-            .map(|p| (p.width, p.height))
+            .map(|p| (p.width, p.height));
+        (active, gfx.cameras.exact_surface_geometry)
     };
+    if exact_surface {
+        let extent = match target {
+            Some((w, h)) => Vec2::new(w as f32, h as f32),
+            None => modern_surface::target_extent(e, id)?,
+        };
+        return modern_surface::view_on_extent(e, id, extent);
+    }
     if let Some((w, h)) = target {
         return view_in(e, id, [0., 0., w as f32, h as f32]);
     }
@@ -187,6 +199,21 @@ pub(crate) fn view(e: &Engine, id: i32) -> R<View> {
 }
 
 pub(super) fn view_in(e: &Engine, id: i32, pixel: [f32; 4]) -> R<View> {
+    view_with_aspect(e, id, pixel, pixel[2] / pixel[3].max(1.0))
+}
+
+/// An offscreen pass still owns the entire texture; its projection takes the
+/// same calibrated aspect as the managed Camera and culling consumer.
+pub(super) fn view_on_render_texture(e: &Engine, id: i32, extent: [u32; 2]) -> R<View> {
+    let extent = Vec2::new(extent[0] as f32, extent[1] as f32);
+    if e.gfx()?.cameras.exact_surface_geometry {
+        modern_surface::view_on_extent(e, id, extent)
+    } else {
+        view_in(e, id, [0.0, 0.0, extent.x, extent.y])
+    }
+}
+
+fn view_with_aspect(e: &Engine, id: i32, pixel: [f32; 4], automatic_aspect: f32) -> R<View> {
     let (f, _) = props::component_fields(e, id)?;
     let custom = |name: &str| props::floats(props::field(&f, name), 16).map(|c| Mat4::from_cols_slice(&c[..16]));
     let go = e.world()?.owner(id)?;
@@ -205,7 +232,7 @@ pub(super) fn view_in(e: &Engine, id: i32, pixel: [f32; 4]) -> R<View> {
         None => {
             let near = props::get_num(e, id, "near clip plane", 0.3)? as f32;
             let far = props::get_num(e, id, "far clip plane", 1000.0)? as f32;
-            let aspect = props::get_num(e, id, "crysirror.aspect", f64::from(pixel[2] / pixel[3].max(1.0)))? as f32;
+            let aspect = props::get_num(e, id, "crysirror.aspect", f64::from(automatic_aspect))? as f32;
             if props::get_num(e, id, "orthographic", 0.0)? != 0.0 {
                 let size = props::get_num(e, id, "orthographic size", 5.0)? as f32;
                 Mat4::orthographic_rh_gl(-size * aspect, size * aspect, -size, size, near, far)
@@ -245,6 +272,7 @@ impl View {
 mod remaining;
 
 pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
+    legacy_pick_55::install(vm, e);
     sorting_2017::install(vm, e);
     culling_2017::install(vm, e);
     legacy3_coordinates::install(vm, e);
@@ -486,6 +514,9 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     on(vm, e, C, &["ViewportPointToRay_Injected"], 3, false, move |e, vm, a| ray(e, vm, &a[0], &a[1], &a[3], true));
     on(vm, e, C, &["INTERNAL_CALL_ViewportPointToRay"], 3, true, move |e, vm, a| ray(e, vm, &a[0], &a[1], &a[2], true));
     modern_space::install(vm, e);
+    modern_matrices::install(vm, e);
+    modern_surface::install(vm, e);
+    modern_registry::install(vm, e);
     on(vm, e, C, &["Render"], 0, false, |e, vm, a| {
         let camera = e.world()?.id(&a[0])?;
         if super::srp::legacy2017::run_manual(e, vm, camera)? {

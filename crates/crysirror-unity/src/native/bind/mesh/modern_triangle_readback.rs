@@ -22,14 +22,19 @@ const ALLOC: &str = "UnityEngine.Bindings.BindingsAllocator";
 const FREE: &str = "FreeNativeOwnedMemory";
 
 #[derive(Clone, Default)]
-struct NativeArrayOwners(Arc<Mutex<HashSet<usize>>>);
+pub(super) struct NativeArrayOwners(Arc<Mutex<HashSet<usize>>>);
 
 impl NativeArrayOwners {
     /// NativeOwnedMemory has one leading field, the payload pointer. The
     /// original managed GetNativeOwnedDataPointer reads it, not native code.
-    fn create(&self, vm: &mut Runtime, words: &[i32]) -> R<usize> {
-        if words.is_empty() || words.len() > crate::MAX_OBJECTS {
-            return Err(host("invalid returned mesh array length"));
+    fn create(&self, vm: &mut Runtime, words: &[i32], stride: usize) -> R<usize> {
+        if words.is_empty()
+            || stride == 0
+            || stride > 16
+            || words.len() % stride != 0
+            || words.len() / stride > crate::MAX_OBJECTS
+        {
+            return Err(host("invalid returned mesh array length or stride"));
         }
         let bytes = words
             .len()
@@ -106,6 +111,7 @@ fn write_out(
     out: &Value,
     wrapper_ty: &TypeHandle,
     nested: bool,
+    stride: usize,
     items: &[i32],
 ) -> R<()> {
     let Value::ByRef(dest) = out else {
@@ -122,11 +128,15 @@ fn write_out(
     {
         return Err(host("Mesh array output must be a fresh marshalling slot"));
     }
-    let units = i32::try_from(items.len()).map_err(|_| host("Mesh output count overflow"))?;
+    if stride == 0 || stride > 16 || items.len() % stride != 0 {
+        return Err(host("invalid Mesh output record width"));
+    }
+    let units =
+        i32::try_from(items.len() / stride).map_err(|_| host("Mesh output count overflow"))?;
     let address = if items.is_empty() {
         0
     } else {
-        owners.create(vm, items)?
+        owners.create(vm, items, stride)?
     };
     let result = (|| -> R<()> {
         let a = Value::NativeInt(address as isize);
@@ -164,26 +174,49 @@ fn write_out(
     result
 }
 
-pub(super) fn install(vm: &mut Runtime, e: &Shared) {
-    install_with_owners(vm, e, NativeArrayOwners::default());
+#[derive(Clone)]
+pub(super) struct ArrayCapsule {
+    owners: NativeArrayOwners,
+    pub(super) ty: TypeHandle,
+    nested: bool,
 }
 
-fn install_with_owners(vm: &mut Runtime, e: &Shared, owners: NativeArrayOwners) {
+impl ArrayCapsule {
+    pub(super) fn write_words(
+        &self,
+        vm: &mut Runtime,
+        out: &Value,
+        stride: usize,
+        items: &[i32],
+    ) -> R<()> {
+        write_out(vm, &self.owners, out, &self.ty, self.nested, stride, items)
+    }
+}
+
+pub(super) fn install(vm: &mut Runtime, e: &Shared) -> Option<ArrayCapsule> {
+    install_with_owners(vm, e, NativeArrayOwners::default())
+}
+
+fn install_with_owners(
+    vm: &mut Runtime,
+    e: &Shared,
+    owners: NativeArrayOwners,
+) -> Option<ArrayCapsule> {
     let Some((asm, _)) = vm
         .assemblies()
         .find(|(_, a)| a.name == CORE && mono6::verified_linux_core(e, a.module_version_id))
     else {
-        return;
+        return None;
     };
     let (has_lod, shape) = match e.unity_version.as_str() {
         "2023.1.22f1" => (false, None),
         "2023.2.22f1" | "6000.0.85f2" | "6000.1.17f1" => (false, Some(false)),
         "6000.2.15f1" | "6000.3.30f1" | "6000.4.12f1" => (true, Some(false)),
         "6000.5.11f1" | "6000.6.12f1" | "6000.7.0f1" => (true, Some(true)),
-        _ => return,
+        _ => return None,
     };
     let Ok(owner) = vm.find_type(asm, MESH) else {
-        return;
+        return None;
     };
     let mut params = vec![TypeSig::I, TypeSig::I4, TypeSig::Bool];
     let mut names = vec!["System.IntPtr", "System.Int32", "System.Boolean"];
@@ -193,37 +226,37 @@ fn install_with_owners(vm: &mut Runtime, e: &Shared, owners: NativeArrayOwners) 
     }
     let arity = params.len() + usize::from(shape.is_some());
     let Ok(method) = vm.find_method(asm, MESH, GET, arity) else {
-        return;
+        return None;
     };
     let Ok(def) = vm
         .assembly(asm)
         .and_then(|m| m.method(method.token))
         .cloned()
     else {
-        return;
+        return None;
     };
     let (route, ret, allocator) = if let Some(nested) = shape {
         let Some(out @ TypeSig::ByRef(inner)) = def.signature.params.last() else {
-            return;
+            return None;
         };
         let Ok(ty) = vm.signature_type(asm, inner, &[], &[]) else {
-            return;
+            return None;
         };
         if vm.type_name(&ty).ok().as_deref() != Some(WRAPPER) {
-            return;
+            return None;
         }
         let Ok(free) = vm.find_method(ty.assembly, ALLOC, FREE, 1) else {
-            return;
+            return None;
         };
         let Ok(free_def) = vm.assembly(ty.assembly).and_then(|a| a.method(free.token)) else {
-            return;
+            return None;
         };
         if !mono6::matches_call(
             free_def,
             &[TypeSig::Ptr(Box::new(TypeSig::Void))],
             &TypeSig::Void,
         ) {
-            return;
+            return None;
         }
         params.push(out.clone());
         names.push("UnityEngine.Bindings.BlittableArrayWrapper&");
@@ -236,7 +269,7 @@ fn install_with_owners(vm: &mut Runtime, e: &Shared, owners: NativeArrayOwners) 
         )
     };
     if !mono6::matches_call(&def, &params, &ret) {
-        return;
+        return None;
     }
 
     if allocator.is_some() {
@@ -254,14 +287,21 @@ fn install_with_owners(vm: &mut Runtime, e: &Shared, owners: NativeArrayOwners) 
             },
         );
     }
+    let capsule = if let Return::Wrapper(ty, nested) = &route {
+        Some(ArrayCapsule {
+            owners: owners.clone(),
+            ty: ty.clone(),
+            nested: *nested,
+        })
+    } else {
+        None
+    };
     let engine = e.clone();
     vm.bind(MethodKey::new(MESH, GET, &names, true), move |vm, args| {
-        let [raw, Value::I32(-1), apply, rest @ ..] = args else {
-            return Err(host("only whole-mesh triangle readback is supported"));
+        let [raw, Value::I32(submesh), apply, rest @ ..] = args else {
+            return Err(host("unexpected Mesh triangle array arguments"));
         };
-        if !bool_arg(apply)? {
-            return Err(host("whole-mesh triangles require applied base vertices"));
-        }
+        let apply = bool_arg(apply)?;
         let out = match (has_lod, &route, rest) {
             (false, Return::Direct, []) => None,
             (false, Return::Wrapper(_, _), [out]) => Some(out),
@@ -271,32 +311,9 @@ fn install_with_owners(vm: &mut Runtime, e: &Shared, owners: NativeArrayOwners) 
         let object = mono6::asset_receiver(&engine, vm, &owner, CLASS_MESH, raw)?;
         let id = engine.world()?.id(&object)?;
         let data = mesh(&engine, id)?;
-        if data.script_access_disabled {
-            return Err(host("Mesh triangle readback is not CPU-accessible"));
-        }
-        let mut words = Vec::new();
-        for s in &data.submeshes {
-            if s.topology != 0 || s.indices.len() % 3 != 0 {
-                return Err(host("triangle readback does not support mixed topology"));
-            }
-            if words
-                .len()
-                .checked_add(s.indices.len())
-                .is_none_or(|n| n > crate::MAX_OBJECTS)
-            {
-                return Err(host("Mesh triangle readback exceeds output budget"));
-            }
-            for &item in &s.indices {
-                let absolute = item
-                    .checked_add(s.base_vertex)
-                    .filter(|&i| (i as usize) < data.positions.len())
-                    .and_then(|i| i32::try_from(i).ok())
-                    .ok_or_else(|| host("invalid Mesh triangle vertex index"))?;
-                words.push(absolute);
-            }
-        }
+        let words = super::modern_index_queries::rows(&data, *submesh, apply, true)?;
         if let (Some(out), Return::Wrapper(ty, nested)) = (out, &route) {
-            write_out(vm, &owners, out, ty, *nested, &words)?;
+            write_out(vm, &owners, out, ty, *nested, 1, &words)?;
             return Ok(None);
         }
         let int = vm.builtin("System.Int32");
@@ -305,6 +322,7 @@ fn install_with_owners(vm: &mut Runtime, e: &Shared, owners: NativeArrayOwners) 
             words.into_iter().map(Value::I32).collect(),
         )?)))
     });
+    capsule
 }
 
 #[cfg(test)]
@@ -324,7 +342,7 @@ mod tests {
         let mut sample = vec![0; 1030];
         sample[1023] = 1_000_003;
         sample[1024] = 1_000_019;
-        let data = owners.create(&mut vm, &sample)?;
+        let data = owners.create(&mut vm, &sample, 1)?;
         assert_eq!(vm.read_native(data, 8)?, ((data + 8) as u64).to_le_bytes());
         assert_eq!(
             vm.read_native(data + 8 + 4 * 1023, 8)?,
@@ -358,7 +376,7 @@ mod tests {
         let e = session::empty_engine_for_target(&version, [320, 180], Some(24));
         bind::install(&mut vm, &e);
         let owners = NativeArrayOwners::default();
-        install_with_owners(&mut vm, &e, owners.clone());
+        let _capsule = install_with_owners(&mut vm, &e, owners.clone());
         let mesh_class = vm.find_type(asm, MESH)?;
         let vec = vm.find_type(asm, "UnityEngine.Vector3")?;
         let object = Value::Object(vm.new_object(&mesh_class)?);

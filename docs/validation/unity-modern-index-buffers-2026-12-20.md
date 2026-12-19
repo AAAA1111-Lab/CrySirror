@@ -19,3 +19,19 @@ the mesh. This validation covers default flags and CPU triangle descriptors.
 Run the ignored `original_mesh_index_buffer_publishes_two_real_submeshes`
 test with `UNITY_FRAMEWORK_VERSION` and `UNITY_FRAMEWORK_DIR` set to the
 matching original standalone modules.
+
+## Bulk publication and vertex streams
+
+The same ten original managed profiles published two descriptors through
+both `SetSubMeshes` routes and preserved the physical index capacity.
+An invalid second descriptor left the earlier table in place. They also
+configured vertex stream descriptors from both managed containers, read
+the original packed offsets and strides, and wrote byte ranges into the
+resident mesh. The tracked writes rejected a released allocation.
+The tested streams and descriptors use the CPU mesh used by the renderer.
+
+The original per-submesh readback tests verified base-vertex application
+and caller-owned lists. The original skin tests verified matrix and
+four-influence weight array round trips, reads into a caller-owned list,
+and retirement of temporary result memory. All ten releases also ran
+the original default BakeMesh wrapper and checked the resulting positions.

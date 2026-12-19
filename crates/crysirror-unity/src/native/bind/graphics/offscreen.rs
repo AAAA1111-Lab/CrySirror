@@ -501,7 +501,7 @@ pub(crate) fn render_meshes_to_target(
         let p = &g.textures[&target];
         (p.width, p.height, g.gl.invert_culling)
     };
-    let view = camera::view_in(e, cam, [0., 0., w as f32, h as f32])?;
+    let view = camera::view_on_render_texture(e, cam, [w, h])?;
     let clip = camera::culling(&cam_fields, &view);
     let linear = e.settings()?.quality.color_space == 1;
     let srgb = linear && props::get_num(e, target, "m_Flags", 0.)? as i64 & 4 != 0;
