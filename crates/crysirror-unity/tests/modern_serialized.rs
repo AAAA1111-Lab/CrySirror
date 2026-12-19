@@ -72,3 +72,75 @@ fn official_unity_6_and_7_archives() -> anyhow::Result<()> {
     assert_eq!(checked, 15);
     Ok(())
 }
+
+#[test]
+#[ignore = "set UNITY_2019_STOCK_ASSETS to the extracted original Win64 support resources"]
+fn original_unity_2019_resource_envelopes() -> anyhow::Result<()> {
+    let root = std::path::PathBuf::from(std::env::var("UNITY_2019_STOCK_ASSETS")?);
+    for (release, writer, format) in [
+        ("2019.1.15f1", "2019.1.0b1", 19),
+        ("2019.2.23f1", "2019.2.0a7", 20),
+        ("2019.3.17f1", "2019.3.3f1", 21),
+    ] {
+        let bytes = std::fs::read(root.join(release).join("unity default resources"))?;
+        let file = SerializedFile::open(Arc::new(MemoryAssetReader(bytes.into())))?;
+        assert_eq!(
+            (file.unity_version.as_str(), file.platform, file.format),
+            (writer, 5, format)
+        );
+        assert_eq!(file.types.len(), 9);
+        assert!(file.objects.len() >= 60);
+        let cube = file.object(10202).expect("original built-in Cube path ID");
+        assert_eq!(cube.class_id, class_id::MESH);
+        let member = file.bytes(cube)?;
+        assert_eq!(
+            crysirror_unity::reader::Reader::new(&member).string()?,
+            "Cube"
+        );
+        assert!(file.tree(cube).is_none());
+        eprintln!(
+            "{release} Win64: format {format}, writer {writer}, {} objects",
+            file.objects.len()
+        );
+    }
+    Ok(())
+}
+
+/// Format 20 stores reference rows with trees and leaves their identity
+/// strings to the later format. Two rows exercise the record boundary.
+#[test]
+fn format20_reference_rows_without_identity_strings() -> anyhow::Result<()> {
+    let mut meta = b"2019.2.0a7\0".to_vec();
+    let i32s = |out: &mut Vec<u8>, words: &[i32]| {
+        for word in words {
+            out.extend_from_slice(&word.to_le_bytes());
+        }
+    };
+    i32s(&mut meta, &[5]);
+    meta.push(1); // type trees
+    i32s(&mut meta, &[0, 0, 0, 0, 2]); // types, objects, scripts, externals, references
+    for class in [1, 4] {
+        i32s(&mut meta, &[class]);
+        meta.push(0);
+        meta.extend_from_slice(&(-1_i16).to_le_bytes());
+        meta.extend_from_slice(&[0; 16]);
+        let names = b"int\0Base\0";
+        i32s(&mut meta, &[1, names.len() as i32]);
+        meta.extend_from_slice(&[1, 0, 0, 0]);
+        i32s(&mut meta, &[0, 4, 4, 0, 0]);
+        meta.extend_from_slice(&[0; 8]);
+        meta.extend_from_slice(names);
+    }
+    meta.push(0); // user information
+    let end = 20 + meta.len() as u32;
+    let mut file = Vec::new();
+    for word in [meta.len() as u32, end, 20, end] {
+        file.extend_from_slice(&word.to_be_bytes());
+    }
+    file.extend_from_slice(&[0; 4]);
+    file.extend(meta);
+    let opened = SerializedFile::open(Arc::new(MemoryAssetReader(file.into())))?;
+    assert_eq!(opened.format, 20);
+    assert!(opened.ref_types.is_empty());
+    Ok(())
+}

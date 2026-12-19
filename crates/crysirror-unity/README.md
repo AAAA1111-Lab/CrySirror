@@ -486,6 +486,18 @@ The COM3D2 5.6.4p2 profile reads object tables with 64-bit path IDs and
 channels. The [COM3D2 startup validation](../../docs/validation/com3d2.md)
 uses these readers on the retail title scene.
 
+## Unity 2019 serialized resources
+
+The shared serialized reader accepts the inline headers used by formats
+18–21. Format 20 reference type rows end after their optional type tree,
+and format 21 adds the reference identity strings. An ignored fixture test
+opens the original Win64 support packages' default resource files for
+2019.1.15f1, 2019.2.23f1 and 2019.3.17f1. It resolves the built-in Cube
+record in format 19, 20 and 21 respectively. The files contain 72, 77 and
+78 objects. The test sets `UNITY_2019_STOCK_ASSETS` to the directory
+containing the three extracted release directories. This evidence covers
+resource envelopes and object lookup.
+
 ## Unity 2020+ data (serialized format 22, UnityFS)
 
 - `bundle.rs`: UnityFS archives (formats 6–8; LZ4/LZ4HC, LZMA and stored

@@ -173,7 +173,7 @@ impl SerializedFile {
                 }
                 Self::open_recursive(source, length, &header)
             }
-            15..=17 | 21 => {
+            15..=21 => {
                 read_exact(source.as_ref(), 16, &mut header[16..20])?;
                 let (size, offset) = (be(&header, 0) as u64, be(&header, 12) as u64);
                 ensure!(header[16] == 0 && be(&header, 4) as u64 == length, "invalid Unity serialized header");
@@ -502,23 +502,28 @@ fn read_type(r: &mut Reader, type_trees: bool, format: u32) -> Result<(Serialize
     Ok((SerializedType { class_id, script_type_index, script_id, type_hash, tree }, frame))
 }
 
-/// A format-22 reference `SerializedType` with its class, namespace and
-/// assembly names.
+/// Reference identity names are present starting with format 21.
 type RefTypeNames = (String, String, String);
 
 fn read_ref_type(r: &mut Reader, type_trees: bool, format: u32) -> Result<(SerializedType, Option<RefTypeNames>, Option<modern_trees::TreeFrame>)> {
     let class_id = r.i32()?;
     let _stripped = r.u8()?;
     let script_type_index = r.i16()?;
-    let has_script = script_type_index >= 0 || (format >= 23 && matches!(class_id, -1 | class_id::MONO_BEHAVIOUR));
+    let has_script = class_id == class_id::MONO_BEHAVIOUR
+        || script_type_index >= 0
+        || (format >= 23 && class_id == -1);
     let script_id = if has_script { Some(r.take(16)?.try_into()?) } else { None };
     let type_hash = r.take(16)?.try_into()?;
     if !type_trees {
         return Ok((SerializedType { class_id, script_type_index, script_id, type_hash, tree: None }, None, None));
     }
     let (tree, frame) = read_type_tree(r, format)?;
-    let names = (r.cstring()?, r.cstring()?, r.cstring()?);
-    Ok((SerializedType { class_id, script_type_index, script_id, type_hash, tree }, Some(names), frame))
+    let names = if format >= 21 {
+        Some((r.cstring()?, r.cstring()?, r.cstring()?))
+    } else {
+        None
+    };
+    Ok((SerializedType { class_id, script_type_index, script_id, type_hash, tree }, names, frame))
 }
 
 fn read_type_tree(r: &mut Reader, format: u32) -> Result<(Option<Arc<typetree::TypeTree>>, Option<modern_trees::TreeFrame>)> {
