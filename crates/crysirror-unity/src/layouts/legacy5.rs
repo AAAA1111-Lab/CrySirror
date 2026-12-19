@@ -44,6 +44,7 @@ pub(super) fn layouts(version: &str) -> Option<Vec<(i32, TypeTree)>> {
     let minor = match version {
         "5.0.4f1" => 0,
         "5.1.5f1" => 1,
+        "5.2.5f1" => 2,
         "5.3.8f2" => 3,
         "5.4.6f3" => 4,
         "5.6.2f1" | "5.6.7f1" => 6,

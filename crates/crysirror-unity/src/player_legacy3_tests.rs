@@ -112,6 +112,7 @@ fn original_early5_boots_main_data_with_wide_pointers() -> Result<()> {
     let (writer, count) = match player_file.unity_version.as_str() {
         "5.0.4f1" => ("5.0.1p3", 80),
         "5.1.5f1" => ("5.1.0b5", 81),
+        "5.2.5f1" => ("5.2.1p3", 82),
         release => anyhow::bail!("unexpected stock fixture release {release}"),
     };
     assert_eq!((atlas.format, atlas.platform, atlas.unity_version.as_str()), (15, 5, writer));
@@ -137,10 +138,16 @@ fn original_early5_boots_main_data_with_wide_pointers() -> Result<()> {
     assert_eq!(session.finish_quit(&mut vm)?, Some(0));
     let log = session.take_log();
     let markers: Vec<_> = log.iter().filter_map(|line| line.split_once("CRYS5MAIN:").map(|(_, marker)| marker)).collect();
-    assert_eq!(markers, [
-        "awake.1", "enable.1", "loaded.0", "callback.2", "callback.1", "start.1", "update.1",
-        "awake.2", "enable.2", "loaded.1", "start.2", "update.2", "quit.2",
-    ], "{log:?}");
+    let startup = if player_file.unity_version == "5.2.5f1" {
+        ["callback.1", "awake.1", "enable.1", "loaded.0", "callback.2"]
+    } else {
+        ["awake.1", "enable.1", "loaded.0", "callback.2", "callback.1"]
+    };
+    let later = [
+        "start.1", "update.1", "awake.2", "enable.2", "loaded.1",
+        "start.2", "update.2", "quit.2",
+    ];
+    assert_eq!(markers, [startup.as_slice(), later.as_slice()].concat(), "{log:?}");
     let files = session.engine.files()?;
     assert!(files.files.iter().any(|entry| entry.name == "maindata"));
     assert!(files.files.iter().any(|entry| entry.name == "level0"));

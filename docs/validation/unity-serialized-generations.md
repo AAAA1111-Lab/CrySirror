@@ -80,8 +80,7 @@ is a static validation of the two format-15 files.
 ### Unity 5.2 Win64 resources
 
 The 5.2.5f1 Win64 Mono player ships 82 built-in resource objects under the
-5.2.1p3 writer stamp. The same format-15 reader and checksum-independent
-object assertions passed for all three packages. The original 5.2 native
+5.2.1p3 writer stamp. The format-15 asset test passed for all three packages. The original 5.2 native
 executable selects `mainData` and numbered levels. The 5.3 and 5.4
 executables select `globalgamemanagers` and numbered levels.
 [Unity release archive](https://unity.com/releases/editor/archive)

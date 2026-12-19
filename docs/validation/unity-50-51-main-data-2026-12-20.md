@@ -67,3 +67,19 @@ Set `type_trees=True` with a fresh fixture directory to repeat the embedded
 tree case. Stage the official player `UnityEngine.dll` and the companion
 libraries from that editor package's `Contents/Frameworks/Mono/lib/mono/2.0`
 in the input Managed directory.
+
+## Unity 5.2.5f1 Win64
+
+The non-development Win64 Mono player keeps the first scene in
+`mainData`. Its BuildSettings loader selects subsequent levels with a
+zero-based file suffix. The PlayerSettings reader includes an aligned
+`useOnDemandResources` flag. The initialization manager adds separate
+before-scene and after-scene execution lists, and the original first
+scene routine calls both phases around scene loading.
+
+Two Release cases used the original Win64 managed player, its own Mono
+framework, and an authored format-15 player. Both the embedded and
+omitted type-tree cases passed all 13 callback markers, high 64-bit
+PathIDs, Resources.Load, two camera clears, second-scene loading, and
+quit. The original default resource archive contains 82 objects. The
+four 5.0 and 5.1 startup controls also passed after adding this profile.

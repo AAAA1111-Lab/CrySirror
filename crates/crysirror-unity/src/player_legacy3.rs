@@ -376,7 +376,7 @@ pub(super) fn prepare(
         (
             legacy5::build_scenes(&main)?,
             crate::player_init::assembly_names(&main, || unreachable!("Unity 5 uses a binary MonoManager"))?,
-            crate::player_init::early_main_data_callbacks(&main)?,
+            legacy5::callbacks(&main)?,
             legacy5::identity(&main, config.canvas)?,
         )
     } else {

@@ -13,7 +13,7 @@ import subprocess
 SOURCE = Path(__file__).with_name("LifecycleSmoke.cs")
 SCRIPT = "Assembly-CSharp.dll"
 TITLE = "CrySirrorLifecycleSmoke"
-EARLY_MAIN_DATA = ("5.0.4f1", "5.1.5f1")
+EARLY_MAIN_DATA = ("5.0.4f1", "5.1.5f1", "5.2.5f1")
 EXPECTED = SOURCE.with_name("expected.txt").read_text(encoding="utf8").splitlines()
 
 
@@ -145,7 +145,7 @@ def scene_objects(release, fmt, name, role):
         camera_path = path_start + 105
         component_data += i32(20) + pptr(camera_path)
         color = (0, 0, 1, 1) if role == 1 else (0, 1, 0, 1)
-        target_eye = release == "5.1.5f1"
+        target_eye = release != "5.0.4f1"
         camera_tree = structure("Camera", "Base", ptr("GameObject", "m_GameObject"),
             leaf("bool", "m_Enabled", 1, True), leaf("int", "m_ClearFlags", 4),
             structure("ColorRGBA", "m_BackGroundColor", *(leaf("float", c, 4) for c in "rgba")),
@@ -210,14 +210,18 @@ def early_main_data_fields(release):
     build_fields += i32(1, 115) + bytes(16) + i32(1) + bytes(32)
     if not first:
         build_fields += i32(1, 2)
-    settings = bytes(4) + bytes(24 if first else 16) + string("CrySirror tests") + string(TITLE)
+    on_demand = release == "5.2.5f1"
+    settings = bytes(4) + bytes(24 if first else 20 if on_demand else 16)
+    settings += string("CrySirror tests") + string(TITLE)
     if first:
         settings += string("")
     settings += pptr(0) + bytes(8) + b"\1\0\0\0" + i32(320, 240)
     settings_tree = structure("PlayerSettings", "Base", leaf("bool", "AndroidProfiler", 1, True),
         leaf("int", "defaultScreenOrientation", 4), leaf("int", "targetDevice", 4),
         *([leaf("int", n, 4) for n in ("targetGlesGraphics", "targetIOSGraphics")] if first else []),
-        leaf("int", "targetResolution", 4), leaf("int", "accelerometerFrequency", 4),
+        leaf("int", "targetResolution", 4),
+        *([leaf("bool", "useOnDemandResources", 1, True)] if on_demand else []),
+        leaf("int", "accelerometerFrequency", 4),
         leaf("string", "companyName", -1, True), leaf("string", "productName", -1, True),
         *([leaf("string", "cloudProjectId", -1, True)] if first else []),
         leaf("PPtr<Texture2D>", "defaultCursor", 12),
@@ -289,7 +293,7 @@ def build(root, managed, release, fmt, target, compiler, unload_by_index, *, sou
         callbacks = strings(["Assembly-CSharp"]) + strings([""]) + i32(1, 0, 0)
         callbacks += string("LifecycleSmoke") + i32(2, 0, 0) + i32(2)
         callbacks += b"".join(i32(0)+string(m)+i32(0) for m in methods)
-        if early_main:
+        if early_main and release != "5.2.5f1":
             callbacks += i32(0, 2, 1, 0)  # Unity empty; game in serialized order.
         else:
             callbacks += i32(0, 0, 1, 0, 1, 1)  # Unity empty; game before and after.

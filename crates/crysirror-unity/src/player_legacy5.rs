@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Original Win64 Unity 5.0 and 5.1 `mainData` startup records. These
+//! Original Win64 Unity 5.0–5.2 `mainData` startup records. These
 //! templates still embed the first build scene alongside the managers.
 
 use super::{PlayerIdentity, legacy3};
@@ -9,15 +9,17 @@ use crysirror_dotnet::clr::{Runtime, metadata::Assembly};
 
 const UNITY_50: &str = "5.0.4f1";
 const UNITY_51: &str = "5.1.5f1";
+const UNITY_52: &str = "5.2.5f1";
 
 pub(crate) fn release(version: &str) -> bool {
-    matches!(version, UNITY_50 | UNITY_51)
+    matches!(version, UNITY_50 | UNITY_51 | UNITY_52)
 }
 
 pub(super) fn original_assembly(assembly: &Assembly, version: &str) -> bool {
     let mvid = match version {
         UNITY_50 => [0xd0, 0xfb, 0x40, 0xeb, 0xbd, 0xed, 0xfd, 0x43, 0xa4, 0x21, 0x84, 0xba, 0x1f, 0x98, 0x87, 0xd2],
         UNITY_51 => [0x81, 0xd2, 0x27, 0x31, 0x91, 0xdb, 0xa8, 0x4f, 0xae, 0xe8, 0x6d, 0x63, 0xa9, 0x33, 0x19, 0xee],
+        UNITY_52 => [0xcc, 0xe1, 0x1e, 0x92, 0xeb, 0xec, 0x77, 0x44, 0x85, 0xd8, 0x69, 0xa3, 0xe0, 0xa5, 0x9e, 0xc8],
         _ => return false,
     };
     assembly.name == "UnityEngine" && assembly.module_version_id == mvid
@@ -30,6 +32,14 @@ pub(crate) fn original_engine(vm: &Runtime, version: &str) -> Option<usize> {
 pub(crate) fn matches_main_data(file: &SerializedFile, version: &str) -> bool {
     release(version) && file.unity_version == version && !file.big_endian
         && (file.format, file.platform) == (15, 19)
+}
+
+pub(super) fn callbacks(main: &SerializedFile) -> Result<Vec<crate::player_init::Callback>> {
+    match main.unity_version.as_str() {
+        UNITY_50 | UNITY_51 => crate::player_init::early_main_data_callbacks(main),
+        UNITY_52 => crate::player_init::load(main, || unreachable!("Unity 5 uses a binary initialization manager")),
+        _ => anyhow::bail!("unverified Unity 5 initialization manager"),
+    }
 }
 
 pub(super) fn build_scenes(main: &SerializedFile) -> Result<Vec<String>> {
@@ -48,7 +58,7 @@ pub(super) fn build_scenes(main: &SerializedFile) -> Result<Vec<String>> {
     r.take(classes * 20)?;
     let scripts = rows(&mut r, 32, "BuildSettings.scriptHashes")?;
     r.take(scripts * 32)?;
-    if main.unity_version == UNITY_51 {
+    if matches!(main.unity_version.as_str(), UNITY_51 | UNITY_52) {
         let apis = rows(&mut r, 4, "BuildSettings.m_GraphicsAPIs")?;
         r.take(apis * 4)?;
     }
@@ -62,7 +72,17 @@ pub(super) fn identity(main: &SerializedFile, canvas: Option<[u32; 2]>) -> Resul
     let mut r = Reader::new(&bytes);
     flag(&mut r)?; // AndroidProfiler
     align(&mut r)?;
-    r.take(if main.unity_version == UNITY_50 { 24 } else { 16 })?;
+    match main.unity_version.as_str() {
+        UNITY_50 => { r.take(24)?; }
+        UNITY_51 => { r.take(16)?; }
+        UNITY_52 => {
+            r.take(12)?;
+            flag(&mut r)?; // useOnDemandResources
+            align(&mut r)?;
+            r.i32()?; // accelerometerFrequency
+        }
+        _ => anyhow::bail!("unverified Unity 5 PlayerSettings layout"),
+    }
     let company_name = string(&mut r)?;
     let product_name = string(&mut r)?;
     if main.unity_version == UNITY_50 {
