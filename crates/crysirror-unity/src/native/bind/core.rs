@@ -528,16 +528,27 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared, binding_spans: Option<&super
     remaining::install(vm, e);
     const O: &str = "UnityEngine.Object";
     if !world::reference::install(vm, e) {
-        // 2019+ reads the id from the native object at m_CachedPtr; the cached
-        // pointer is the instance id here.
+        let serialized_id = super::assets::resources_2017::profile(e, vm).is_some();
+        let engine = std::sync::Arc::downgrade(e);
         vm.bind(
             crysirror_dotnet::clr::runtime::MethodKey::new("UnityEngine.Object", "GetInstanceID", &[], false),
-            |vm, a| match vm.get_field(a[0].as_object()?, "m_CachedPtr")? {
-                Value::NativeInt(p) => Ok(Some(Value::I32(p as i32))),
-                _ => Ok(Some(Value::I32(0))),
+            move |vm, a| {
+                let Value::NativeInt(cache) = vm.get_field(a[0].as_object()?, "m_CachedPtr")? else {
+                    return Ok(Some(Value::I32(0)));
+                };
+                if serialized_id && cache > 0 && let Some(e) = engine.upgrade() {
+                    let world = e.world()?;
+                    if let Some(generation) = world.try_id(&a[0]) {
+                        return Ok(Some(Value::I32(world.instance_id(generation)?)));
+                    }
+                }
+                Ok(Some(Value::I32(cache as i32)))
             },
         );
-        on(vm, e, O, &["GetInstanceID"], 0, false, |e, _, a| Ok(Some(Value::I32(e.world()?.id(&a[0])?))));
+        on(vm, e, O, &["GetInstanceID"], 0, false, |e, _, a| {
+            let world = e.world()?;
+            Ok(Some(Value::I32(world.instance_id(world.id(&a[0])?)?)))
+        });
     }
     if let Some(allocator) = binding_spans {
         modern_names::install(vm, e, allocator.clone());
@@ -585,10 +596,11 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared, binding_spans: Option<&super
     on(vm, e, O, &["GetOffsetOfInstanceIDInCPlusPlusObject"], 0, true, |_, _, _| Ok(Some(Value::I32(8))));
     on(vm, e, O, &["EnsureRunningOnMainThread"], 0, false, |_, _, _| Ok(None));
     on(vm, e, O, &["DoesObjectWithInstanceIDExist"], 1, true, |e, _, a| {
-        Ok(boolean(e.world()?.objects.contains_key(&a[0].as_i32()?)))
+        Ok(boolean(e.world()?.generation_from_instance_id(a[0].as_i32()?).is_some()))
     });
     on(vm, e, O, &["FindObjectFromInstanceID"], 1, true, |e, _, a| {
-        Ok(Some(e.world()?.wrapper_opt(Some(a[0].as_i32()?))))
+        let world = e.world()?;
+        Ok(Some(world.wrapper_opt(world.generation_from_instance_id(a[0].as_i32()?))))
     });
     let destroy_names: &[&str] = if modern_object_destroy::install(vm, e) {
         &["DestroyObject"]

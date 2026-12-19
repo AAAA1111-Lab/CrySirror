@@ -316,6 +316,37 @@ pub(crate) fn original_windows_mono56(vm: &Runtime, version: &str) -> bool {
         .any(|(_, assembly)| assembly.name == "UnityEngine" && assembly.module_version_id == mvid)
 }
 
+/// Exact Win64 Mono scene and exception metadata.
+#[derive(Clone, Copy)]
+pub(crate) struct Win64MonoScene17 {
+    pub(crate) module: usize,
+    pub(crate) argument_ref: u32,
+    pub(crate) index_ref: u32,
+}
+
+pub(crate) fn win64_mono_scene17(vm: &Runtime, version: &str, target: i32) -> Option<Win64MonoScene17> {
+    if target != 19 {
+        return None;
+    }
+    let (name, mvid, argument_rid, index_rid) = match version {
+        "2017.1.5f1" => ("UnityEngine", [
+            0xa6, 0xd0, 0x74, 0x2a, 0x1b, 0x18, 0x08, 0x4b, 0x9d, 0xcc, 0x36, 0xd9, 0x0f, 0xb1, 0x45, 0x3c,
+        ], 44, 65),
+        "2017.2.5f1" => ("UnityEngine.CoreModule", [
+            0xd2, 0xef, 0xbb, 0x21, 0xf2, 0xbc, 0x36, 0x4f, 0x89, 0x8b, 0x34, 0x07, 0x46, 0x58, 0x6b, 0x64,
+        ], 44, 66),
+        "2017.3.1f1" => ("UnityEngine.CoreModule", [
+            0x9e, 0x93, 0x58, 0x4b, 0x7a, 0x89, 0x34, 0x4c, 0x94, 0x2e, 0xfe, 0x34, 0x4a, 0xe2, 0x50, 0xa9,
+        ], 48, 71),
+        _ => return None,
+    };
+    vm.assemblies().find_map(|(module, asm)| {
+        (asm.name == name && asm.module_version_id == mvid).then_some(Win64MonoScene17 {
+            module, argument_ref: 0x0100_0000 | argument_rid, index_ref: 0x0100_0000 | index_rid,
+        })
+    })
+}
+
 /// These monolithic players register MonoBehaviour::.ctor at a return-only native entry.
 /// Scene attachment supplies the native identity.
 pub(crate) fn install_legacy_constructor(vm: &mut Runtime, version: &str) -> Result<()> {
@@ -345,6 +376,17 @@ pub(crate) fn install_legacy_constructor(vm: &mut Runtime, version: &str) -> Res
     let Some(module) = module else {
         return Ok(());
     };
+    install_verified_constructor(vm, module)
+}
+
+pub(crate) fn install_early_2017_constructor(vm: &mut Runtime, version: &str, target: i32) -> Result<()> {
+    if version == "2017.1.5f1" && let Some(profile) = win64_mono_scene17(vm, version, target) {
+        install_verified_constructor(vm, profile.module)?;
+    }
+    Ok(())
+}
+
+fn install_verified_constructor(vm: &mut Runtime, module: usize) -> Result<()> {
     let ctor = vm.find_method(module, "UnityEngine.MonoBehaviour", ".ctor", 0)?;
     let def = vm.assembly(module)?.method(ctor.token)?;
     if def.body.is_none()

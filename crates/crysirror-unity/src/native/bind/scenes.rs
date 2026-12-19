@@ -46,6 +46,7 @@ pub(crate) struct Operation {
     pub deferred: bool,
     pub skip_bundle_checks: bool,
     pub legacy_2017_bundle: Option<super::assets::request_2017::Pending>,
+    pub(crate) local_resources_2017: Option<super::assets::resources_2017::Pending>,
 }
 
 #[derive(Clone)]
@@ -110,6 +111,7 @@ impl Engine {
             super::assets::request_2017::finish(self, vm, id)?;
         }
         super::assets::resources_async::publish(self, vm, id)?;
+        super::assets::resources_2017::finish(self, vm, id)?;
         let (wrapper, release_root) = self.with_op(id, |o| {
             o.done = true;
             o.progress = 1.0;
@@ -196,12 +198,16 @@ fn invoke_scene_event(e: &Engine, vm: &mut Runtime, name: &str, args: Vec<Value>
 fn load_requested(e: &Engine, vm: &mut Runtime, source: SceneSource, additive: bool, handle: i32) -> R<i32> {
     let (_, _, file) = source.file(e)?;
     let previous = e.world()?.active_scene;
-    if !additive { unload_all(e, vm)?; }
+    let legacy_single = !additive && crate::player_objects::win64_mono_scene17(
+        vm, &e.unity_version, e.build_target.unwrap_or(-1),
+    ).is_some();
+    if !additive { unload_all(e, vm, legacy_single)?; }
+    let early_active = (legacy_single && previous != handle).then_some(previous);
     let file = source::instance_file(e, file)?;
     if !additive || e.world()?.scene(previous).is_none_or(|s| !s.loaded) {
         e.world()?.active_scene = handle;
     }
-    if let Err(err) = load_file_into(e, vm, file, handle, additive) {
+    if let Err(err) = load_file_into(e, vm, file, handle, additive, early_active) {
         crate::native::realtime_gi_2017::release_scene(e, handle)?;
         // Leave no publicly loaded empty scene when a file cannot be decoded.
         let mut w = e.world()?;
@@ -213,7 +219,9 @@ fn load_requested(e: &Engine, vm: &mut Runtime, source: SceneSource, additive: b
         super::auto::release_scene(e, handle)?;
         return Err(err);
     }
-    if previous != e.world()?.active_scene && !legacy_application::historical_level_messages(e, vm) {
+    if early_active.is_none() && previous != e.world()?.active_scene
+        && !legacy_application::historical_level_messages(e, vm)
+    {
         let old = scene_value(e, vm, previous)?;
         let new = scene_value(e, vm, handle)?;
         invoke_scene_event(e, vm, "Internal_ActiveSceneChanged", vec![old, new])?;
@@ -224,10 +232,13 @@ fn load_requested(e: &Engine, vm: &mut Runtime, source: SceneSource, additive: b
 /// Bootstrap the first player scene into the handle created by Session.
 pub(crate) fn load_into(e: &Engine, vm: &mut Runtime, index: i32, handle: i32) -> R<()> {
     let (_, _, file) = SceneSource::Build(index).file(e)?;
-    load_file_into(e, vm, file, handle, false)
+    load_file_into(e, vm, file, handle, false, None)
 }
 
-fn load_file_into(e: &Engine, vm: &mut Runtime, file: usize, handle: i32, additive: bool) -> R<()> {
+fn load_file_into(
+    e: &Engine, vm: &mut Runtime, file: usize, handle: i32, additive: bool,
+    early_active: Option<i32>,
+) -> R<()> {
     super::auto::release_scene(e, handle)?;
     if let Some(s) = e.world()?.scene_mut(handle) { s.source_file = Some(file); }
     let gos = loader::load_scene(e, vm, file, handle)?;
@@ -244,21 +255,29 @@ fn load_file_into(e: &Engine, vm: &mut Runtime, file: usize, handle: i32, additi
         let index = e.world()?.scene(handle).map_or(-1, |s| s.build_index);
         legacy_application::level_loaded(e, vm, index)?;
     } else {
+        if let Some(old) = early_active {
+            let active = e.world()?.active_scene;
+            if active != old {
+                let (old, new) = (scene_value(e, vm, old)?, scene_value(e, vm, active)?);
+                invoke_scene_event(e, vm, "Internal_ActiveSceneChanged", vec![old, new])?;
+            }
+        }
         let scene = scene_value(e, vm, handle)?;
         invoke_scene_event(e, vm, "Internal_SceneLoaded", vec![scene, Value::I32(i32::from(additive))])?;
     }
     Ok(())
 }
 
-fn unload_scene(e: &Engine, vm: &mut Runtime, handle: i32) -> R<()> {
+fn unload_scene(e: &Engine, vm: &mut Runtime, handle: i32, legacy_single: bool) -> R<()> {
     let roots = e.world()?.roots(handle);
     for r in roots {
         lifecycle::destroy_now(e, vm, r)?;
     }
     crate::native::realtime_gi_2017::release_scene(e, handle)?;
-    // Event handlers can still inspect the just-unloaded scene's name and
-    // path. Its roots have been removed and isLoaded already reports false.
-    if let Some(s) = e.world()?.scene_mut(handle) { s.loaded = false; }
+    // Early Win64 Single replacement keeps isLoaded through the unload callback.
+    if !legacy_single && let Some(s) = e.world()?.scene_mut(handle) {
+        s.loaded = false;
+    }
     let notified = if legacy_application::historical_level_messages(e, vm) {
         Ok(())
     } else {
@@ -270,10 +289,10 @@ fn unload_scene(e: &Engine, vm: &mut Runtime, handle: i32) -> R<()> {
     notified
 }
 
-fn unload_all(e: &Engine, vm: &mut Runtime) -> R<()> {
+fn unload_all(e: &Engine, vm: &mut Runtime, legacy_single: bool) -> R<()> {
     let handles: Vec<i32> = e.world()?.scenes.iter().filter(|s| s.loaded).map(|s| s.handle).collect();
     for h in handles {
-        unload_scene(e, vm, h)?;
+        unload_scene(e, vm, h, legacy_single)?;
     }
     Ok(())
 }
@@ -285,7 +304,7 @@ fn unload_selected(e: &Engine, vm: &mut Runtime, handle: i32) -> R<()> {
         let Some(other) = w.scenes.iter().find(|s| s.loaded && s.handle != handle) else { return Ok(()); };
         (w.active_scene == handle).then_some(other.handle)
     };
-    unload_scene(e, vm, handle)?;
+    unload_scene(e, vm, handle, false)?;
     if let Some(next) = replacement {
         e.world()?.active_scene = next;
         let old = scene_value(e, vm, handle)?;
@@ -419,7 +438,34 @@ fn enqueue_load(e: &Engine, source: SceneSource, additive: bool, must_complete_n
     Ok(())
 }
 
+fn exception_win64_mono_scene17(
+    vm: &mut Runtime,
+    profile: crate::player_objects::Win64MonoScene17,
+    index: bool,
+    message: &str,
+) -> R<crysirror_dotnet::clr::Error> {
+    let (class, token) = if index {
+        ("System.IndexOutOfRangeException", profile.index_ref)
+    } else {
+        ("System.ArgumentException", profile.argument_ref)
+    };
+    if vm.assembly(profile.module)?.type_name(token)? != class {
+        return Err(host("Win64 2017 scene exception references the wrong type"));
+    }
+    let ty = vm.resolve_type(profile.module, token, &[], &[])?;
+    if ty.is_builtin() {
+        Ok(crysirror_dotnet::clr::Error::Managed {
+            type_name: class.into(), message: message.into(), stack_trace: Vec::new(),
+        })
+    } else {
+        vm.guest_exception(&ty, message)
+    }
+}
+
 pub(super) fn install(vm: &mut Runtime, e: &Shared, binding_spans: Option<&super::binding_spans::Allocator>) {
+    let win64_scene17 = crate::player_objects::win64_mono_scene17(
+        vm, &e.unity_version, e.build_target.unwrap_or(-1),
+    );
     modern_mono_move::install(vm, e);
     let modern_scene_metadata = binding_spans.is_some_and(|allocator| {
         modern_mono_metadata::install(vm, e, allocator)
@@ -456,35 +502,74 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared, binding_spans: Option<&super
         let h = e.world()?.active_scene;
         Ok(Some(scene_value(e, vm, h)?))
     });
-    on(vm, e, SM, &["SetActiveScene_Injected", "INTERNAL_CALL_SetActiveScene"], 1, true, |e, vm, a| {
+    on(vm, e, SM, &["SetActiveScene_Injected", "INTERNAL_CALL_SetActiveScene"], 1, true, move |e, vm, a| {
         let h = handle_arg(e, vm, &a[0])?;
-        let ok = {
+        let (exists, current, loaded) = {
             let w = e.world()?;
             let q = e.scene_requests.lock().map_err(|_| host("scene requests"))?;
-            w.scene(h).is_some_and(|s| s.loaded && !queued_unload(&q, s.handle))
+            let scene = w.scene(h);
+            (scene.is_some(), w.active_scene,
+             scene.is_some_and(|s| s.loaded && !queued_unload(&q, s.handle)))
         };
-        if ok && e.world()?.active_scene != h {
-            let old = e.world()?.active_scene;
-            e.world()?.active_scene = h;
-            let (o, n) = (scene_value(e, vm, old)?, scene_value(e, vm, h)?);
-            invoke_scene_event(e, vm, "Internal_ActiveSceneChanged", vec![o, n])?;
+        if let Some(profile) = win64_scene17 {
+            if !exists {
+                return Err(exception_win64_mono_scene17(
+                    vm, profile, false, "SceneManager.SetActiveScene failed; invalid scene",
+                )?);
+            }
+            if current == h {
+                return Ok(boolean(false));
+            }
         }
-        Ok(boolean(ok))
+        if loaded && current != h {
+            e.world()?.active_scene = h;
+            let (old, new) = (scene_value(e, vm, current)?, scene_value(e, vm, h)?);
+            invoke_scene_event(e, vm, "Internal_ActiveSceneChanged", vec![old, new])?;
+        }
+        Ok(boolean(loaded))
     });
-    on(vm, e, SM, &["GetSceneAt_Injected", "INTERNAL_CALL_GetSceneAt"], 2, true, |e, vm, a| {
+    on(vm, e, SM, &["GetSceneAt_Injected", "INTERNAL_CALL_GetSceneAt"], 2, true, move |e, vm, a| {
         let i = a[0].as_i32()?;
-        let h = e.world()?.scenes.get(i.max(0) as usize).map_or(0, |s| s.handle);
-        let v = scene_value(e, vm, h)?;
-        put(vm, &a[1], v)?;
+        let index = if win64_scene17.is_some() { usize::try_from(i).ok() } else { Some(i.max(0) as usize) };
+        let h = {
+            let w = e.world()?;
+            index.and_then(|index| w.scenes.get(index).map(|s| s.handle))
+        };
+        if let (Some(profile), None) = (win64_scene17, h) {
+            return Err(exception_win64_mono_scene17(
+                vm, profile, true, &format!("Scene index \"{i}\" is out of range."),
+            )?);
+        }
+        let scene = scene_value(e, vm, h.unwrap_or(0))?;
+        put(vm, &a[1], scene)?;
         Ok(None)
     });
-    on(vm, e, SM, &["GetSceneByName_Injected", "INTERNAL_CALL_GetSceneByName", "GetSceneByPath_Injected", "INTERNAL_CALL_GetSceneByPath"], 2, true, |e, vm, a| {
-        let n = text(vm, &a[0])?.to_ascii_lowercase();
-        let h = e.world()?.scenes.iter().find(|s| s.name.to_ascii_lowercase() == n || s.path.to_ascii_lowercase() == n).map_or(0, |s| s.handle);
-        let v = scene_value(e, vm, h)?;
-        put(vm, &a[1], v)?;
-        Ok(None)
-    });
+    for (names, by_path) in [
+        (["GetSceneByName_Injected", "INTERNAL_CALL_GetSceneByName"], false),
+        (["GetSceneByPath_Injected", "INTERNAL_CALL_GetSceneByPath"], true),
+    ] {
+        on(vm, e, SM, &names, 2, true, move |e, vm, a| {
+            let lookup = if win64_scene17.is_some() && a[0].is_null() {
+                String::new()
+            } else {
+                text(vm, &a[0])?
+            };
+            let h = e.world()?.scenes.iter().find(|s| {
+                if win64_scene17.is_some() {
+                    !lookup.is_empty() && if by_path {
+                        s.path == lookup
+                    } else {
+                        s.name.eq_ignore_ascii_case(&lookup)
+                    }
+                } else {
+                    s.name.eq_ignore_ascii_case(&lookup) || s.path.eq_ignore_ascii_case(&lookup)
+                }
+            }).map_or(0, |s| s.handle);
+            let scene = scene_value(e, vm, h)?;
+            put(vm, &a[1], scene)?;
+            Ok(None)
+        });
+    }
     on(vm, e, SM, &["GetSceneByBuildIndex_Injected", "INTERNAL_CALL_GetSceneByBuildIndex"], 2, true, |e, vm, a| {
         let i = a[0].as_i32()?;
         let h = e.world()?.scenes.iter().find(|s| i >= 0 && s.build_index == i).map_or(0, |s| s.handle);
@@ -530,6 +615,12 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared, binding_spans: Option<&super
         };
         let result = match h {
             Some(h) => request_unload(e, vm, h, bool_arg(&a[2])?)?,
+            None if arity == 4
+                && (!name.is_empty() || a[1].as_i32()? >= 0)
+                && let Some(profile) = win64_scene17 =>
+            {
+                return Err(exception_win64_mono_scene17(vm, profile, false, "Scene to unload is invalid")?);
+            }
             None => Some(Value::Null),
         };
         if let Value::ByRef(_) = &a[arity - 1] {
@@ -624,9 +715,16 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared, binding_spans: Option<&super
         if bool_arg(&a[1])? { set.insert(h); } else { set.remove(&h); }
         Ok(None)
     });
-    on(vm, e, SC, &["IsValidInternal"], 1, true, |e, _, a| Ok(boolean(e.world()?.scene(a[0].as_i32()?).is_some())));
-    on(vm, e, SC, &["GetIsLoadedInternal"], 1, true, |e, _, a| {
+    on(vm, e, SC, &["IsValidInternal"], 1, true, move |e, _, a| {
         let h = a[0].as_i32()?;
+        Ok(boolean((win64_scene17.is_some() && h == crate::native::world::PERSISTENT_SCENE)
+            || e.world()?.scene(h).is_some()))
+    });
+    on(vm, e, SC, &["GetIsLoadedInternal"], 1, true, move |e, _, a| {
+        let h = a[0].as_i32()?;
+        if win64_scene17.is_some() && h == crate::native::world::PERSISTENT_SCENE {
+            return Ok(boolean(true));
+        }
         let w = e.world()?;
         let q = e.scene_requests.lock().map_err(|_| host("scene requests"))?;
         Ok(boolean(w.scene(h).is_some_and(|s| s.loaded && !queued_unload(&q, h))))
@@ -648,8 +746,12 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared, binding_spans: Option<&super
         drop(files);
         e.string(vm,&guid)
     });
-    on(vm, e, SC, &["GetNameInternal"], 1, true, |e, vm, a| {
-        let n = e.world()?.scene(a[0].as_i32()?).map(|s| s.name.clone());
+    on(vm, e, SC, &["GetNameInternal"], 1, true, move |e, vm, a| {
+        let h = a[0].as_i32()?;
+        if win64_scene17.is_some() && h == crate::native::world::PERSISTENT_SCENE {
+            return e.string(vm, "DontDestroyOnLoad");
+        }
+        let n = e.world()?.scene(h).map(|s| s.name.clone());
         match n {
             Some(n) => e.string(vm, &n),
             None => Ok(Some(Value::Null)),

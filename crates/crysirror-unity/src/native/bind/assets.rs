@@ -279,6 +279,7 @@ mod patch;
 mod patch_2017;
 mod recompress;
 pub(super) mod request_2017;
+pub(in crate::native) mod resources_2017;
 pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     patch::install(vm,e);
     recompress::install(vm, e);
@@ -645,32 +646,7 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     resources_mono::install(vm, e);
 
     // Resources.
-    let resources_load = |e: &Engine, vm: &mut Runtime, path: &Value, ty: &Value, all: bool| -> R<Vec<Value>> {
-        let p = text(vm, path)?.replace('\\', "/").to_ascii_lowercase();
-        let ty = type_arg(vm, ty)?;
-        let (file, ptrs) = {
-            let b = e.bundles()?;
-            let Some(file) = b.resource_file else { return Ok(Vec::new()) };
-            let ptrs: Vec<PPtr> = b
-                .resources
-                .iter()
-                .filter(|(n, _)| if all { p.is_empty() || n == &p || n.starts_with(&format!("{p}/")) } else { n == &p })
-                .map(|(_, ptr)| *ptr)
-                .collect();
-            (file, ptrs)
-        };
-        let mut out = Vec::new();
-        for ptr in ptrs {
-            let v = loader::load_pptr(e, vm, file, ptr)?;
-            if matches(vm, &v, &ty)? && !out.contains(&v) {
-                out.push(v);
-                if !all {
-                    break;
-                }
-            }
-        }
-        Ok(out)
-    };
+    let original_resources = resources_2017::profile(e, vm);
     for owner in ["UnityEngine.Resources", "UnityEngine.ResourcesAPIInternal"] {
         on(vm, e, owner, &["Load"], 2, true, move |e, vm, a| {
             Ok(Some(resources_load(e, vm, &a[0], &a[1], false)?.into_iter().next().unwrap_or(Value::Null)))
@@ -681,7 +657,12 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
             Ok(Some(object_array(e, vm, found, &ty)?))
         });
         on(vm, e, owner, &["FindObjectsOfTypeAll"], 1, true, find_objects_of_type_all);
-        on(vm, e, owner, &["UnloadAsset"], 1, true, |_, _, _| Ok(None));
+        on(vm, e, owner, &["UnloadAsset"], 1, true, move |e, vm, a| {
+            if original_resources.is_some() {
+                resources_2017::unload_asset(e, vm, &a[0])?;
+            }
+            Ok(None)
+        });
         on(vm, e, owner, &["UnloadUnusedAssets"], 0, true, |e, vm, _| {
             let (obj, id) = e.new_operation(vm, "UnityEngine.AsyncOperation", Operation::default())?;
             e.defer_op(id)?;
@@ -708,6 +689,9 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     // 2017.4–2019.4 `Resources.LoadAsyncInternal`, later moved to
     // `ResourcesAPIInternal`.
     let load_async = move |e: &Engine, vm: &mut Runtime, a: &[Value]| -> R<Option<Value>> {
+        if let Some(profile) = original_resources {
+            return resources_2017::load_async(e, vm, &a[0], &a[1], profile);
+        }
         let found = resources_load(e, vm, &a[0], &a[1], false)?;
         let first = match found.first() {
             Some(Value::Object(o)) => Some(vm.root(*o)?),
@@ -719,6 +703,45 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     };
     on(vm, e, "UnityEngine.Resources", &["LoadAsyncInternal"], 2, true, load_async);
     on(vm, e, "UnityEngine.ResourcesAPIInternal", &["LoadAsyncInternal"], 2, true, load_async);
+    if matches!(original_resources, Some(resources_2017::Profile::PublicNative)) {
+        on(vm, e, "UnityEngine.Resources", &["LoadAsync"], 2, true, load_async);
+    }
+}
+
+fn resources_path(vm: &Runtime, path: &Value) -> R<String> {
+    Ok(text(vm, path)?.replace('\\', "/").to_ascii_lowercase())
+}
+
+fn resources_load(e: &Engine, vm: &mut Runtime, path: &Value, ty: &Value, all: bool) -> R<Vec<Value>> {
+    let path = resources_path(vm, path)?;
+    let ty = type_arg(vm, ty)?;
+    resource_objects(e, vm, &path, &ty, all)
+}
+
+fn resource_objects(
+    e: &Engine, vm: &mut Runtime, path: &str, ty: &Option<TypeHandle>, all: bool,
+) -> R<Vec<Value>> {
+    let (file, ptrs) = {
+        let b = e.bundles()?;
+        let Some(file) = b.resource_file else { return Ok(Vec::new()) };
+        let prefix = format!("{path}/");
+        let ptrs: Vec<PPtr> = b.resources.iter()
+            .filter(|(name, _)| name == path || (all && (path.is_empty() || name.starts_with(&prefix))))
+            .map(|(_, ptr)| *ptr)
+            .collect();
+        (file, ptrs)
+    };
+    let mut out = Vec::new();
+    for ptr in ptrs {
+        let value = loader::load_pptr(e, vm, file, ptr)?;
+        if matches(vm, &value, ty)? && !out.contains(&value) {
+            out.push(value);
+            if !all {
+                break;
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// `Resources.FindObjectsOfTypeAll` (and the obsolete

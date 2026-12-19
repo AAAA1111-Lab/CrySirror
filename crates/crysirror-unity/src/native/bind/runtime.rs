@@ -382,7 +382,10 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         }
         Ok(None)
     });
-    let log = |e: &Engine, vm: &mut Runtime, level: &Value, msg: &Value| -> R<Option<Value>> {
+    let exact_repeated_logs = crate::player_objects::win64_mono_scene17(
+        vm, &e.unity_version, e.build_target.unwrap_or(-1),
+    ).is_some();
+    let log = move |e: &Engine, vm: &mut Runtime, level: &Value, msg: &Value| -> R<Option<Value>> {
         let m = if msg.is_null() { String::new() } else { text(vm, msg)? };
         let kind = match level.as_i32().unwrap_or(3) {
             0 => "Error",
@@ -391,7 +394,15 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
             4 => "Exception",
             _ => "Log",
         };
-        e.warn(format!("Debug.{kind}: {m}"));
+        let message = format!("Debug.{kind}: {m}");
+        if exact_repeated_logs {
+            let mut log = crate::native::lock(&e.log, "Debug log")?;
+            if log.len() < 10_000 {
+                log.push(message);
+            }
+        } else {
+            e.warn(message);
+        }
         Ok(None)
     };
     on(vm, e, D, &["Internal_Log"], 3, true, move |e, vm, a| log(e, vm, &a[0], &a[1]));

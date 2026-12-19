@@ -289,6 +289,9 @@ fn load_one(engine: &Engine, vm: &mut Runtime, src: Source) -> R<Option<i32>> {
         let mut w = engine.world()?;
         let id = w.allocate_id(true);
         w.insert(vm, id, wrapper, class, ty.clone(), name, kind)?;
+        if class == super::bind::assets::resources_2017::TEXT_ASSET {
+            w.publish_resource_instance_id(src, id);
+        }
         id
     };
     engine.loaded.lock().map_err(|_| host("loaded lock"))?.insert(src, id);

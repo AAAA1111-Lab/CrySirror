@@ -135,6 +135,7 @@ pub(crate) enum Kind {
 
 pub(crate) struct Obj {
     pub wrapper: RootedObject,
+    instance_id: i32,
     marshal_handle: Option<isize>,
     pub class: i32,
     pub ty: TypeHandle,
@@ -176,6 +177,8 @@ pub(crate) struct World {
     reference: std::sync::OnceLock<reference::Layout>,
     pub objects: HashMap<i32, Obj>,
     pub by_wrapper: HashMap<ObjectRef, i32>,
+    resource_instance_ids: HashMap<super::assets::Source, i32>,
+    republished_resources: HashMap<i32, i32>,
     marshal_owners: HashMap<isize, i32>,
     pub rigidbodies: BTreeSet<i32>,
     pub physics_colliders: BTreeSet<i32>,
@@ -265,6 +268,8 @@ impl World {
             reference: Default::default(),
             objects: HashMap::default(),
             by_wrapper: HashMap::default(),
+            resource_instance_ids: HashMap::default(),
+            republished_resources: HashMap::default(),
             marshal_owners: HashMap::default(),
             rigidbodies: Default::default(),
             physics_colliders: Default::default(),
@@ -335,6 +340,7 @@ impl World {
             id,
             Obj {
                 wrapper: rooted,
+                instance_id: id,
                 marshal_handle: None,
                 class,
                 ty,
@@ -413,6 +419,29 @@ impl World {
         o.rev = revision;
         Ok(o)
     }
+    pub(crate) fn instance_id(&self, generation: i32) -> R<i32> {
+        Ok(self.obj(generation)?.instance_id)
+    }
+
+    pub(crate) fn generation_from_instance_id(&self, instance: i32) -> Option<i32> {
+        self.republished_resources.get(&instance).copied().or_else(|| {
+            self.objects.get(&instance).filter(|o| o.instance_id == instance).map(|_| instance)
+        })
+    }
+
+    pub(crate) fn retain_resource_instance_id(&mut self, source: super::assets::Source, instance: i32) {
+        self.resource_instance_ids.entry(source).or_insert(instance);
+    }
+
+    pub(crate) fn publish_resource_instance_id(&mut self, source: super::assets::Source, generation: i32) {
+        if let Some(&instance) = self.resource_instance_ids.get(&source)
+            && let Some(obj) = self.objects.get_mut(&generation)
+        {
+            obj.instance_id = instance;
+            self.republished_resources.insert(instance, generation);
+        }
+    }
+
     pub fn wrapper(&self, id: i32) -> R<Value> {
         Ok(Value::Object(self.obj(id)?.wrapper.object()))
     }
@@ -950,6 +979,9 @@ impl World {
         self.revision += 1;
         self.membership += 1;
         let Some(obj) = self.objects.remove(&id) else { return Ok(None) };
+        if obj.instance_id != id {
+            self.republished_resources.remove(&obj.instance_id);
+        }
         if obj.class == CLASS_GAME_OBJECT && let Some(tags) = &mut self.historical_tags {
             tags.unlink(id);
         }

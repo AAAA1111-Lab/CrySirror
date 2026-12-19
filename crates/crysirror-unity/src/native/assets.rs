@@ -389,6 +389,22 @@ impl Files {
         Ok(found)
     }
 
+    pub(crate) fn references_loaded(&self, origin: usize, ptr: crate::PPtr, source: Source) -> bool {
+        if ptr.is_null() || ptr.path_id != source.path_id {
+            return false;
+        }
+        let Some(file) = self.files.get(origin) else { return false };
+        let target = match ptr.file_id {
+            0 => Some(origin),
+            id if id > 0 => file.externals.get((id - 1) as usize).copied().flatten().or_else(|| {
+                let name = file.file.external(id).ok()?;
+                self.by_name.get(&key(name)).copied()
+            }),
+            _ => None,
+        };
+        target == Some(source.file)
+    }
+
     pub fn info(&self, src: Source) -> Result<crate::ObjectInfo> {
         self.files[src.file]
             .file

@@ -23,12 +23,35 @@ pub fn for_version(version: &str) -> Vec<(i32, TypeTree)> {
     if let Some(layouts) = legacy5::layouts(version) {
         return layouts;
     }
+    if let Some(layouts) = early_2017_lifecycle(version) {
+        return layouts;
+    }
     let minor = |v: &str| v.splitn(3, '.').take(2).collect::<Vec<_>>().join(".");
     let text = FILES.iter().find(|(v, _)| *v == version).or_else(|| {
         FILES.iter().filter(|(v, _)| minor(v) == minor(version) && *v <= version).last()
     });
     let Some((_, text)) = text else { return Vec::new() };
     parse(text)
+}
+
+fn early_2017_lifecycle(version: &str) -> Option<Vec<(i32, TypeTree)>> {
+    let delta = match version {
+        "2017.1.5f1" => include_str!("layouts/2017.1.5f1.txt"),
+        "2017.2.5f1" => "",
+        "2017.3.1f1" => include_str!("layouts/2017.3.1f1.txt"),
+        _ => return None,
+    };
+    let mut common = parse(include_str!("layouts/2017.2.5f1.txt"));
+    for (source, ids) in [
+        (RELEASE_2017, &[5, 11, 13, 47, 78, 98, 126, 141, 300, 310][..]),
+        (RELEASE_2018_3, &[1, 4][..]),
+    ] {
+        common.extend(parse(source).into_iter().filter(|(id, _)| ids.contains(id)));
+    }
+    let specific = parse(delta);
+    common.retain(|(id, _)| !specific.iter().any(|(other, _)| id == other));
+    common.extend(specific);
+    Some(common)
 }
 
 fn parse(text: &str) -> Vec<(i32, TypeTree)> {

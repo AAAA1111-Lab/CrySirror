@@ -19,6 +19,11 @@ impl Profile {
     pub(super) fn for_player(vm: &Runtime, version: &str, build_target: i32) -> Option<Self> {
         match (build_target, version) {
             (19, "5.5.6f1" | "2017.4.24f1") => Some(Self::Legacy),
+            (19, "2017.1.5f1" | "2017.2.5f1" | "2017.3.1f1")
+                if crate::player_objects::win64_mono_scene17(vm, version, build_target).is_some() =>
+            {
+                Some(Self::Legacy)
+            }
             (19, "5.6.2f1" | "5.6.7f1")
                 if crate::player_objects::original_windows_mono56(vm, version) =>
             {

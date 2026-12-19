@@ -88,6 +88,7 @@ fn standalone_framework() -> Result<()> {
     let engine = empty_engine_for_target(&version, [640, 480], Some(target));
     crate::player_bindings::install_platform(&mut vm, target);
     crate::player_objects::install_legacy_constructor(&mut vm, &version)?;
+    crate::player_objects::install_early_2017_constructor(&mut vm, &version, target)?;
     crate::player_prefs::install(&mut vm, engine.storage.clone(), "Harness", "Inventory")?;
     crate::player_paths::install(&mut vm, "Harness_Data", engine.storage.clone());
     crate::burst::install(&mut vm);

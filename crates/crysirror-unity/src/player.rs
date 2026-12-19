@@ -242,6 +242,9 @@ fn prepare(config: Config, storage: Arc<dyn ClientStorage>, cancel: Cancellation
     vm.set_game_network_interfaces(Vec::new())?;
     player_bindings::install_platform(&mut vm, managers.platform);
     crate::player_objects::install_legacy_constructor(&mut vm, &managers.unity_version)?;
+    crate::player_objects::install_early_2017_constructor(
+        &mut vm, &managers.unity_version, managers.platform,
+    )?;
     crate::player_prefs::install(&mut vm, storage.clone(), &identity.company_name, &identity.product_name)?;
     let catalog = crate::player_paths::install(&mut vm, &config.data_dir, storage.clone());
     drop(resources);
