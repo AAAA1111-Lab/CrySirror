@@ -28,7 +28,9 @@ fn standalone_mono_two_scene_lifecycle() -> Result<()> {
         .clone();
     let startup_markers: &[&str] = match engine.unity_version.as_str() {
         "2019.1.15f1" => &["assemblies.loaded", "before.splash"],
-        "2019.2.23f1" => &["subsystem.registration", "assemblies.loaded", "before.splash"],
+        "2019.2.23f1" | "2019.3.17f1" => {
+            &["subsystem.registration", "assemblies.loaded", "before.splash"]
+        }
         _ => &[],
     };
     ensure!(live.startup_callbacks == 2 + startup_markers.len() && live.receiver_count == 1);

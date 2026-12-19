@@ -259,12 +259,12 @@ def build(root, managed, release, fmt, target, compiler, unload_by_index, *, sou
         if release in EARLY_MAIN_DATA:
             defines = (*defines, "CRYS_STOCK_MESH_EARLY_WINDING")
 
-    extended_startup = source == SOURCE and fmt in (19, 20)
+    extended_startup = source == SOURCE and fmt in (19, 20, 21)
     methods = ("Before", "After")
     if extended_startup:
         defines = (*defines, "CRYS_LIFECYCLE_2019_STARTUP")
         methods += ("Loaded", "Splash")
-        if fmt == 20:
+        if fmt in (20, 21):
             defines = (*defines, "CRYS_LIFECYCLE_2019_SUBSYSTEM")
             methods += ("Subsystem",)
 
@@ -318,7 +318,7 @@ def build(root, managed, release, fmt, target, compiler, unload_by_index, *, sou
             callbacks += i32(0, 0, 1, 0, 1, 1)  # Unity empty; game before and after.
         if extended_startup:
             callbacks += i32(0, 1, 2, 0, 1, 3)  # Game assembly-loaded and splash callbacks.
-            if fmt == 20:
+            if fmt in (20, 21):
                 callbacks += i32(0, 1, 4)  # Game subsystem-registration callback.
         elif fmt in (19, 20, 21):
             callbacks += i32(0, 0, 0, 0)  # Assembly-loaded and splash lists.
@@ -390,10 +390,9 @@ def main():
     reports = [json.loads(line) for line in (root / "play.log").read_text(encoding="utf8").splitlines()
                if line.startswith('{"output"')]
     owner_frame = reports[-1].get("runtime", {}).get("frame") if reports else None
-    startup = {
-        19: ["assemblies.loaded", "before.splash"],
-        20: ["subsystem.registration", "assemblies.loaded", "before.splash"],
-    }.get(args.format, [])
+    startup = ["assemblies.loaded", "before.splash"] if args.format in (19, 20, 21) else []
+    if args.format in (20, 21):
+        startup.insert(0, "subsystem.registration")
     if result.returncode or owner_frame != 32 or actual != startup + EXPECTED:
         print(f"FAIL: exit={result.returncode}, owner_frame={owner_frame}, markers={actual!r}; see {root/'play.log'}")
         return 1

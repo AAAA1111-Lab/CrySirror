@@ -518,7 +518,7 @@ containing the three extracted release directories. This evidence covers
 resource envelopes and object lookup.
 
 The [Win64 Mono startup tests](../../docs/validation/unity-191-192-2026-12-20.md)
-also run the original 2019.1 and 2019.2 managed wrappers through
+also run the original 2019.1 through 2019.3 managed wrappers through
 initialization, scene loading and scene unloading.
 
 ## Unity 2020+ data (serialized format 22, UnityFS)

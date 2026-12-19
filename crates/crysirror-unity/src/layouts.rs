@@ -17,6 +17,7 @@ const FILES: &[(&str, &str)] = &[
     ("2018.3.10f1", RELEASE_2018_3),
     ("2019.1.15f1", RELEASE_2019_EARLY),
     ("2019.2.23f1", RELEASE_2019_EARLY),
+    ("2019.3.17f1", RELEASE_2019_EARLY),
     ("2019.4.9f1", include_str!("layouts/2019.4.9f1.txt")),
 ];
 
