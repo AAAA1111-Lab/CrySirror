@@ -105,6 +105,8 @@ def main():
         with target.open("xb") as output:
             output.write(source.read_bytes())
     defines = ["-define:FORMAT_9"] if format_9 else []
+    if a.release == UNITY_47:
+        defines.append("-define:UNITY_47")
     subprocess.run(
         ["mcs","-nologo","-nostdlib","-sdk:2","-target:library", *defines,
          f"-r:{managed/'mscorlib.dll'}",f"-r:{managed/'UnityEngine.dll'}",f"-out:{managed/'FixtureRoot.dll'}",

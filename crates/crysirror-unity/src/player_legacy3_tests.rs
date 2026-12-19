@@ -124,6 +124,32 @@ fn original_47_boots_authored_format9_player() -> Result<()> {
 }
 
 #[test]
+#[ignore = "generate one historical scene fixture and set UNITY_LEGACY_CAMERA_BOOT"]
+fn original_historical_cameras_use_public_projection_methods() -> Result<()> {
+    use crysirror_dotnet::clr::Value;
+    let root = PathBuf::from(env::var_os("UNITY_LEGACY_CAMERA_BOOT").context("UNITY_LEGACY_CAMERA_BOOT")?);
+    let config = Config {
+        data_dir: "Fixture_Data".into(),
+        canvas: None,
+        backend: Backend::Mono,
+    };
+    let live = Live::start(prepare(config, Fixture::storage(&root), Cancellation::default())?, 0)?;
+    let engine = &live.session.as_ref().context("native scene")?.engine;
+    let mut vm = live.domain.lock()?;
+    let (module, receiver) = {
+        let world = engine.world()?;
+        let script = world.objects.values()
+            .find(|object| matches!(object.kind, crate::native::world::Kind::Script(_)))
+            .context("fixture script")?;
+        (script.ty.assembly, Value::Object(script.wrapper.object()))
+    };
+    let probe = vm.find_method(module, "HistoricalFixture.First", "ProbeCamera", 0)?;
+    let result = vm.invoke(probe, &[receiver])?.context("Camera probe result")?;
+    assert_eq!(crate::native::text(&vm, &result)?, "ok", "{}", engine.unity_version);
+    Ok(())
+}
+
+#[test]
 #[ignore = "generate the 3.5.7f6 fixture with --audio and set UNITY_35_AUDIO_BOOT"]
 fn original_35_audio_source_plays_authored_pcm() -> Result<()> {
     use crate::native::bind::audio::{loading, output};

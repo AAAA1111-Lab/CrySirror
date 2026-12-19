@@ -11,6 +11,76 @@ namespace HistoricalFixture
         {
             return (Mesh) Resources.GetBuiltinResource(typeof(Mesh), "Cube");
         }
+        static bool Near(float actual, float expected)
+        {
+            float delta = actual - expected;
+            return delta > -0.003f && delta < 0.003f;
+        }
+        static bool Near(Vector3 actual, Vector3 expected)
+        {
+            return Near(actual.x, expected.x) && Near(actual.y, expected.y)
+                && Near(actual.z, expected.z);
+        }
+        public string ProbeCamera()
+        {
+            Camera value = (Camera) GetComponent(typeof(Camera));
+            Rect previous = value.rect;
+            value.rect = new Rect(0.25f, 0.125f, 0.5f, 0.75f);
+            try
+            {
+#pragma warning disable 618
+                if (value.GetScreenWidth() != 320f || value.GetScreenHeight() != 240f)
+                    return "screen dimensions";
+#pragma warning restore 618
+                Vector3 point = new Vector3(1f, 2f, 5f);
+                Vector3 screen = value.WorldToScreenPoint(point);
+                if (!Near(screen, new Vector3(170.3923f, 140.7846f, 15f)))
+                    return "screen projection";
+                Vector3 viewport = value.WorldToViewportPoint(point);
+                if (!Near(viewport, new Vector3(0.56495f, 0.61547f, 15f)))
+                    return "viewport projection";
+                if (!Near(value.ScreenToWorldPoint(screen), point)
+                    || !Near(value.ViewportToWorldPoint(viewport), point))
+                    return "world projection";
+                if (!Near(value.ScreenToViewportPoint(screen), viewport)
+                    || !Near(value.ViewportToScreenPoint(viewport), screen))
+                    return "screen and viewport conversion";
+                Ray screenRay = value.ScreenPointToRay(screen);
+                Ray viewportRay = value.ViewportPointToRay(viewport);
+                if (!Near(screenRay.origin, new Vector3(0.02f, 0.04f, -9.7f))
+                    || !Near(screenRay.direction, new Vector3(0.06594f, 0.13188f, 0.98907f)))
+                    return "screen ray";
+                if (!Near(viewportRay.origin, screenRay.origin) || !Near(viewportRay.direction, screenRay.direction))
+                    return "viewport ray";
+                value.rect = new Rect(0.1015625f, 0.2021484375f, 0.501953125f, 0.4033203125f);
+                value.aspect = 2f;
+#if UNITY_47
+                Vector3 fractional = new Vector3(117.6188f, 108.0851f, 15f);
+#else
+                Vector3 fractional = new Vector3(118.1477f, 108.7006f, 15f);
+#endif
+                if (!Near(value.WorldToScreenPoint(point), fractional)
+                    || !Near(value.ScreenToWorldPoint(fractional), point))
+                    return "fractional viewport projection";
+                value.rect = new Rect(0.25f, 0.25f, 0f, 0f);
+                Ray fallback = value.ScreenPointToRay(new Vector3(80f, 60f, 25f));
+                if (!Near(value.ScreenToWorldPoint(new Vector3(80f, 60f, 3f)), new Vector3(0f, 0f, 0f))
+                    || !Near(fallback.origin, new Vector3(0f, 0f, -10f))
+                    || !Near(fallback.direction, new Vector3(0f, 0f, 1f)))
+                    return "zero pixel viewport";
+#if UNITY_47
+                Matrix4x4 clipped = value.CalculateObliqueMatrix(new Vector4(0f, 0f, -1f, -1f));
+                if (!Near((-clipped.m22 + clipped.m23) / (-clipped.m32 + clipped.m33), -1f))
+                    return "oblique near plane";
+#endif
+                return "ok";
+            }
+            finally
+            {
+                value.ResetAspect();
+                value.rect = previous;
+            }
+        }
         void Awake()
         {
             bool matches = (Transform) GetComponent(typeof(Transform)) == transform;

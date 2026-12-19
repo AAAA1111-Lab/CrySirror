@@ -67,6 +67,7 @@ At least one release uses the listed engine. **Unverified** means this page has 
 
 ## Validation
 
+- [Historical Camera projection and ray calls (2026-12-20)](../../validation/unity-historical-camera-coordinates-2026-12-20.md)
 - [Unity 4.7.2f1 Win64 development standalone bootstrap (2026-12-20)](../../validation/unity-47-win64-bootstrap-2026-12-20.md)
 - [Unity 3.5.7f6 Win64 standalone bootstrap and audio (2026-12-20)](../../validation/unity-35-win64-bootstrap-2026-12-20.md)
 - [Camera callbacks, dynamic sky lighting and shader arrays (2026-12-14)](../../validation/unity-camera-environment-2026-12-14.md)

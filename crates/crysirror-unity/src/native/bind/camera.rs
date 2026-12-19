@@ -18,6 +18,7 @@ pub(super) mod modern;
 pub(crate) mod pass;
 pub(crate) mod sorting_2017;
 pub(super) mod culling_2017;
+mod legacy3_coordinates;
 pub(crate) const CLASS_CAMERA: i32 = 20;
 const C: &str = "UnityEngine.Camera";
 
@@ -176,6 +177,7 @@ mod remaining;
 pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     sorting_2017::install(vm, e);
     culling_2017::install(vm, e);
+    legacy3_coordinates::install(vm, e);
     table(vm, e, C, &[
         ("fieldOfView", "field of view", P::Float(60.0)),
         ("nearClipPlane", "near clip plane", P::Float(0.3)),
