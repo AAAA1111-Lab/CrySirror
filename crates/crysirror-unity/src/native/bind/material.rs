@@ -3,6 +3,7 @@
 //! ImageConversion and the presentation-only Graphics/RenderTexture calls.
 pub(crate) mod volume;
 mod introspection;
+mod modern_material;
 pub(crate) use introspection::tag_id;
 pub(crate) use introspection::{info as shader_info, render_type_tag};
 mod sprite_data;
@@ -570,6 +571,7 @@ pub(crate) fn sprite_uv(e: &Engine, s: &SpriteInfo, inner: bool) -> R<Vec4> {
 }
 
 pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
+    modern_material::install(vm, e);
     volume::install(vm, e);
     volume::install_array(vm, e);
     volume::install_cube(vm, e);

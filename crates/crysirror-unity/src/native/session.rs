@@ -108,6 +108,7 @@ fn initialize(vm: &mut Runtime, c: &Callback) -> Result<()> {
 /// tests can use a completely empty domain with no player files or callbacks.
 #[derive(Default)]
 struct Managers {
+    build_target: Option<i32>,
     tags: Vec<String>,
     layers: Vec<String>,
     sorting_layers: Vec<(String, u32)>,
@@ -122,7 +123,7 @@ struct Managers {
 
 impl Managers {
     fn into_engine(self, setup: Setup, files: Files) -> Shared {
-        let Self { tags, layers, sorting_layers, resources, resource_file,
+        let Self { tags, layers, sorting_layers, resources, resource_file, build_target,
             clock, quality, nav_settings, input, vfx } = self;
         Arc::new(Engine {
             world: Mutex::new(World::new()),
@@ -140,6 +141,8 @@ impl Managers {
             build_scenes: setup.build_scenes,
             data_dir: setup.data_dir,
             unity_version: setup.unity_version,
+            build_target,
+            physics_2d: Default::default(),
             natives: Mutex::new((HashMap::new(), 0)),
             screen: Mutex::new(setup.canvas),
             settings: Mutex::new(bind::runtime::Settings { quality, ..Default::default() }),
@@ -190,6 +193,11 @@ impl Managers {
 
 #[cfg(test)]
 pub(crate) fn empty_engine(version: &str, canvas: [u32; 2]) -> Shared {
+    empty_engine_for_target(version, canvas, None)
+}
+
+#[cfg(test)]
+pub(crate) fn empty_engine_for_target(version: &str, canvas: [u32; 2], build_target: Option<i32>) -> Shared {
     use crysirror_core::path::{Mount, VfsPath};
     struct Empty;
     impl ClientStorage for Empty {
@@ -216,7 +224,7 @@ pub(crate) fn empty_engine(version: &str, canvas: [u32; 2]) -> Shared {
         },
     };
     let files = Files::new(setup.storage.clone(), "", TreeRegistry::default());
-    Managers::default().into_engine(setup, files)
+    Managers { build_target, ..Default::default() }.into_engine(setup, files)
 }
 
 /// Attach player assets to an empty engine for component tests without
@@ -268,7 +276,7 @@ impl Session {
         let vfx = bind::vfx::spawner::Manager::load(&files, managers_index)?;
         let engine = Managers {
             tags, layers, sorting_layers, resources, resource_file: Some(managers_index),
-            clock, quality, nav_settings, input, vfx,
+            build_target: Some(managers.platform), clock, quality, nav_settings, input, vfx,
         }.into_engine(setup, files);
         bind::install(vm, &engine);
         let missing = std::env::var_os("CRYSIRROR_UNITY_ICALL_REPORT");
@@ -683,6 +691,9 @@ pub(crate) fn texture_path(e: &Engine, host: &mut dyn crysirror_core::service::H
     g.retired_uploads.remove(&path);
     Ok(Some(path))
 }
+
+#[cfg(test)]
+mod mono_inventory;
 
 /// Inspect framework declarations without loading a scene, application DLL,
 /// streaming asset, startup hook, storage root or desktop player.

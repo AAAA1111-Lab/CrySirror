@@ -22,6 +22,9 @@ use crate::PPtr;
 use crysirror_dotnet::clr::{Runtime, Value};
 use glam::{Mat4, Vec2, Vec3, Vec4};
 
+mod modern_mono;
+mod legacy_property_block;
+
 fn instance_ref(id: i32) -> managed::Value {
     managed::Value::PPtr(PPtr { file_id: props::INSTANCE_FILE, path_id: i64::from(id) })
 }
@@ -188,13 +191,17 @@ fn prop_name(e: &Engine, v: &Value) -> R<String> {
     Ok(e.gfx()?.property_name(v.as_i32()?))
 }
 
+fn is_visible(e: &Engine, id: i32) -> R<bool> {
+    let gfx = e.gfx()?;
+    Ok(gfx.visible_world.contains(&id) || gfx.visible_sprites.contains(&id))
+}
+
 pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     const RE: &str = "UnityEngine.Renderer";
+    modern_mono::install(vm, e);
     on(vm, e, RE, &["get_isVisible"], 0, false, |e, _, a| {
         let id = e.world()?.id(&a[0])?;
-        let gfx = e.gfx()?;
-        let visible = gfx.visible_world.contains(&id) || gfx.visible_sprites.contains(&id);
-        Ok(Some(Value::I32(i32::from(visible))))
+        Ok(Some(Value::I32(i32::from(is_visible(e, id)?))))
     });
     on(vm, e, RE, &["GetSharedMaterial"], 0, false, |e, vm, a| {
         let id = e.world()?.id(&a[0])?;
@@ -474,6 +481,9 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     });
 
     const PB: &str = "UnityEngine.MaterialPropertyBlock";
+    let legacy_block = legacy_property_block::verified(vm, e);
+    let legacy_value_return = legacy_block && matches!(e.unity_version.as_str(),
+        "5.0.4f1" | "5.1.5f1" | "5.2.5f1");
     let new_block = |e: &Engine| e.native_new(NativeValue::Block(MaterialData::default()));
     on(vm, e, PB, &["CreateImpl"], 0, true, move |e, _, _| Ok(Some(Value::NativeInt(new_block(e)?))));
     on(vm, e, PB, &["InitBlock"], 0, false, move |e, vm, a| {
@@ -482,10 +492,20 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         Ok(None)
     });
     on(vm, e, PB, &["DestroyImpl"], 1, true, |_, _, _| Ok(None));
-    on(vm, e, PB, &["DestroyBlock"], 0, false, |_, _, _| Ok(None));
-    for arity in [0, 1] {
-        on(vm, e, PB, &["Clear"], arity, false, |e, vm, a| {
+    on(vm, e, PB, &["DestroyBlock"], 0, false, move |e, vm, a| {
+        if legacy_block {
             let p = block_ptr(vm, &a[0])?;
+            if p != 0 {
+                let _ = block(e, vm, &a[0])?;
+                e.native_drop(p);
+                vm.set_field(a[0].as_object()?, "m_Ptr", Value::NativeInt(0))?;
+            }
+        }
+        Ok(None)
+    });
+    for arity in [0, 1] {
+        on(vm, e, PB, &["Clear"], arity, false, move |e, vm, a| {
+            let p = if legacy_block { block(e, vm, &a[0])?.0 } else { block_ptr(vm, &a[0])? };
             e.native_set(p, NativeValue::Block(MaterialData::default()))?;
             Ok(None)
         });
@@ -494,13 +514,15 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         let (_, b) = block(e, vm, &a[0])?;
         Ok(Some(Value::I32(i32::from(b.floats.is_empty() && b.colors.is_empty() && b.textures.is_empty() && b.matrices.is_empty()))))
     });
-    on(vm, e, PB, &["SetFloatImpl"], 2, false, |e, vm, a| {
+    let float_set: &[&str] = if legacy_block { &["SetFloat"] } else { &["SetFloatImpl"] };
+    on(vm, e, PB, float_set, 2, false, |e, vm, a| {
         let (p, mut b) = block(e, vm, &a[0])?;
         b.floats.insert(prop_name(e, &a[1])?, f32_arg(&a[2])?);
         e.native_set(p, NativeValue::Block(b))
             .map(|_| None)
     });
-    on(vm, e, PB, &["GetFloatImpl"], 1, false, |e, vm, a| {
+    let float_get: &[&str] = if legacy_block { &["GetFloat"] } else { &["GetFloatImpl"] };
+    on(vm, e, PB, float_get, 1, false, |e, vm, a| {
         let (_, b) = block(e, vm, &a[0])?;
         Ok(Some(Value::F32(b.floats.get(&prop_name(e, &a[1])?).copied().unwrap_or(0.0))))
     });
@@ -520,7 +542,12 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     for (names, color) in [(&["SetVectorImpl_Injected"][..], false), (&["SetColorImpl_Injected"], true)] {
         on(vm, e, PB, names, 2, false, move |e, vm, a| set_vec(e, vm, &a[0], &a[1], &a[2], color));
     }
-    for (names, color) in [(&["INTERNAL_CALL_SetVectorImpl"][..], false), (&["INTERNAL_CALL_SetColorImpl"], true)] {
+    let legacy_vec_set = if legacy_block {
+        [(&["INTERNAL_CALL_SetVector"][..], false), (&["INTERNAL_CALL_SetColor"][..], true)]
+    } else {
+        [(&["INTERNAL_CALL_SetVectorImpl"][..], false), (&["INTERNAL_CALL_SetColorImpl"][..], true)]
+    };
+    for (names, color) in legacy_vec_set {
         on(vm, e, PB, names, 3, true, move |e, vm, a| set_vec(e, vm, &a[0], &a[1], &a[2], color));
     }
     for (names, color) in [(&["GetVectorImpl_Injected"][..], false), (&["GetColorImpl_Injected"], true)] {
@@ -528,6 +555,15 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     }
     for (names, color) in [(&["INTERNAL_CALL_GetVectorImpl"][..], false), (&["INTERNAL_CALL_GetColorImpl"], true)] {
         on(vm, e, PB, names, 3, true, move |e, vm, a| get_vec(e, vm, &a[0], &a[1], &a[2], color));
+    }
+    if legacy_value_return {
+        on(vm, e, PB, &["GetVector"], 1, false, |e, vm, a| {
+            let (_, b) = block(e, vm, &a[0])?;
+            let v = b.colors.get(&prop_name(e, &a[1])?).copied().unwrap_or(Vec4::ZERO);
+            Ok(Some(e.layouts.make(vm, "UnityEngine.Vector4", &v.to_array())?))
+        });
+    } else if legacy_block {
+        on(vm, e, PB, &["INTERNAL_CALL_GetVector"], 3, true, move |e, vm, a| get_vec(e, vm, &a[0], &a[1], &a[2], false));
     }
     let set_mat = |e: &Engine, vm: &mut Runtime, this: &Value, name: &Value, v: &Value| -> R<Option<Value>> {
         let (p, mut b) = block(e, vm, this)?;
@@ -537,7 +573,8 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         Ok(None)
     };
     on(vm, e, PB, &["SetMatrixImpl_Injected"], 2, false, move |e, vm, a| set_mat(e, vm, &a[0], &a[1], &a[2]));
-    on(vm, e, PB, &["INTERNAL_CALL_SetMatrixImpl"], 3, true, move |e, vm, a| set_mat(e, vm, &a[0], &a[1], &a[2]));
+    let matrix_set: &[&str] = if legacy_block { &["INTERNAL_CALL_SetMatrix"] } else { &["INTERNAL_CALL_SetMatrixImpl"] };
+    on(vm, e, PB, matrix_set, 3, true, move |e, vm, a| set_mat(e, vm, &a[0], &a[1], &a[2]));
     let get_mat = |e: &Engine, vm: &mut Runtime, this: &Value, name: &Value, out: &Value| -> R<Option<Value>> {
         let (_, b) = block(e, vm, this)?;
         let m = b.matrices.get(&prop_name(e, name)?).copied().unwrap_or(Mat4::IDENTITY);
@@ -545,8 +582,18 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         Ok(None)
     };
     on(vm, e, PB, &["GetMatrixImpl_Injected"], 2, false, move |e, vm, a| get_mat(e, vm, &a[0], &a[1], &a[2]));
-    on(vm, e, PB, &["INTERNAL_CALL_GetMatrixImpl"], 3, true, move |e, vm, a| get_mat(e, vm, &a[0], &a[1], &a[2]));
-    on(vm, e, PB, &["SetTextureImpl"], 2, false, |e, vm, a| {
+    if legacy_value_return {
+        on(vm, e, PB, &["GetMatrix"], 1, false, |e, vm, a| {
+            let (_, b) = block(e, vm, &a[0])?;
+            let m = b.matrices.get(&prop_name(e, &a[1])?).copied().unwrap_or(Mat4::IDENTITY);
+            Ok(Some(e.layouts.make(vm, "UnityEngine.Matrix4x4", &m.to_cols_array())?))
+        });
+    } else {
+        let names: &[&str] = if legacy_block { &["INTERNAL_CALL_GetMatrix"] } else { &["INTERNAL_CALL_GetMatrixImpl"] };
+        on(vm, e, PB, names, 3, true, move |e, vm, a| get_mat(e, vm, &a[0], &a[1], &a[2]));
+    }
+    let tex_set: &[&str] = if legacy_block { &["SetTexture"] } else { &["SetTextureImpl"] };
+    on(vm, e, PB, tex_set, 2, false, |e, vm, a| {
         let (p, mut b) = block(e, vm, &a[0])?;
         let t = e.world()?.try_id(&a[2]);
         b.textures.insert(prop_name(e, &a[1])?, TexEnv { texture: t, scale: Vec2::ONE, offset: Vec2::ZERO });
@@ -561,7 +608,8 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         e.native_set(p, NativeValue::Block(b))?;
         Ok(None)
     });
-    on(vm, e, PB, &["GetTextureImpl"], 1, false, |e, vm, a| {
+    let tex_get: &[&str] = if legacy_block { &["GetTexture"] } else { &["GetTextureImpl"] };
+    on(vm, e, PB, tex_get, 1, false, |e, vm, a| {
         let (_, b) = block(e, vm, &a[0])?;
         let t = b.textures.get(&prop_name(e, &a[1])?).and_then(|t| t.texture);
         Ok(Some(e.world()?.wrapper_opt(t)))

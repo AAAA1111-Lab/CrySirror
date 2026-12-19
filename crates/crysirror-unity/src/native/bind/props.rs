@@ -2,6 +2,7 @@
 //! Built-in component properties stored in the component's serialized
 //! fields. One table entry provides `get_x`/`set_x`, the 2017.4
 //! `INTERNAL_get_x`/`INTERNAL_set_x` and 2018+ `get_x_Injected` forms.
+pub(in crate::native::bind) mod mono6;
 use super::on;
 use crate::managed::{self, Fields};
 use crate::native::{

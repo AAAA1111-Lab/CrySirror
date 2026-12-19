@@ -756,7 +756,14 @@ pub(crate) fn will_render_canvases(engine: &Engine, vm: &mut Runtime) -> R<()> {
         return Ok(());
     }
     super::bind::ui::drive_root_canvases(engine, vm)?;
-    let ty = engine.managed_type(vm, "UnityEngine.Canvas")?;
+    // No loaded Canvas is a valid standalone configuration if and only if
+    // the actual world has no Canvas components. Preserve loaded static events.
+    let Some(ty) = engine.managed_type_if_loaded(vm, "UnityEngine.Canvas")? else {
+        if !engine.world()?.component_ids(super::bind::ui::CLASS_CANVAS).is_empty() {
+            return Err(host("Canvas components require loaded UnityEngine.Canvas"));
+        }
+        return super::bind::ui::refresh_canvas_depths(engine);
+    };
     let method = {
         let asm = vm.assembly(ty.assembly)?;
         let def = asm.type_def(ty.token)?;

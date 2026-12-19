@@ -92,7 +92,7 @@ use crysirror_dotnet::clr::{
     metadata::{MethodDef, TypeSig},
 };
 
-fn matches_static_icall(method: &MethodDef, params: &[TypeSig], ret: &TypeSig) -> bool {
+pub(in crate::native::bind) fn matches_static_icall(method: &MethodDef, params: &[TypeSig], ret: &TypeSig) -> bool {
     const STATIC: u16 = 0x10;
     const ABSTRACT_OR_PINVOKE: u16 = 0x0400 | 0x2000;
     const INTERNAL_CALL: u16 = 0x1000;

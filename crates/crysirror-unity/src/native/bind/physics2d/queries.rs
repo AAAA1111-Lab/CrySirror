@@ -998,32 +998,56 @@ fn install_components(vm: &mut Runtime, e: &Shared) {
         pend(e, id, |p| p.impulse += v * scale)?;
         Ok(None)
     });
-    for (name, f) in [
-        ("GetPoint_Injected", (|p: Vec2, at: Vec2, angle: f32| rotate(p - at, -angle)) as fn(Vec2, Vec2, f32) -> Vec2),
-        ("GetRelativePoint_Injected", |p, at, angle| at + rotate(p, angle)),
-        ("GetVector_Injected", |v, _, angle| rotate(v, -angle)),
-        ("GetRelativeVector_Injected", |v, _, angle| rotate(v, angle)),
+    let legacy_pose = legacy_rays::verified(vm, e)
+        && !matches!(e.unity_version.as_str(), "4.3.4" | "4.3.4f1");
+    for (name, legacy, f) in [
+        ("GetPoint_Injected", "INTERNAL_CALL_Rigidbody2D_CUSTOM_INTERNAL_GetPoint",
+            (|p: Vec2, at: Vec2, angle: f32| rotate(p - at, -angle)) as fn(Vec2, Vec2, f32) -> Vec2),
+        ("GetRelativePoint_Injected", "INTERNAL_CALL_Rigidbody2D_CUSTOM_INTERNAL_GetRelativePoint",
+            |p, at, angle| at + rotate(p, angle)),
+        ("GetVector_Injected", "INTERNAL_CALL_Rigidbody2D_CUSTOM_INTERNAL_GetVector",
+            |v, _, angle| rotate(v, -angle)),
+        ("GetRelativeVector_Injected", "INTERNAL_CALL_Rigidbody2D_CUSTOM_INTERNAL_GetRelativeVector",
+            |v, _, angle| rotate(v, angle)),
     ] {
-        on(vm, e, RB, &[name], 2, false, move |e, vm, a| {
+        let apply = move |e: &Engine, vm: &mut Runtime, a: &[Value]| {
             let id = me(e, a)?;
             let (at, angle) = body_pose(e, id)?;
             let v = f(e.layouts.vec2(vm, &a[1])?, at, angle);
             e.layouts.put_vec2(vm, &a[2], v)?;
             Ok(None)
-        });
+        };
+        on(vm, e, RB, &[name], 2, false, apply);
+        if legacy_pose {
+            on(vm, e, RB, &[legacy], 3, true, apply);
+        }
     }
-    // Velocity of a point: v + omega x r (angular velocity in radians).
-    for (name, relative) in [("GetPointVelocity_Injected", false), ("GetRelativePointVelocity_Injected", true)] {
-        on(vm, e, RB, &[name], 2, false, move |e, vm, a| {
+    // The body position is only a coordinate basis. Angular velocity
+    // produces motion about the physics body's mass center, not that basis.
+    for (name, legacy, relative) in [
+        ("GetPointVelocity_Injected", "INTERNAL_CALL_Rigidbody2D_CUSTOM_INTERNAL_GetPointVelocity", false),
+        ("GetRelativePointVelocity_Injected", "INTERNAL_CALL_Rigidbody2D_CUSTOM_INTERNAL_GetRelativePointVelocity", true),
+    ] {
+        let apply = move |e: &Engine, vm: &mut Runtime, a: &[Value]| {
             let id = me(e, a)?;
-            let (at, angle) = body_pose(e, id)?;
-            let p = e.layouts.vec2(vm, &a[1])?;
-            let world = if relative { at + rotate(p, angle) } else { p };
-            let (v, w) = with_body(e, id, |s, h| Ok(h.map(|h| s.world.state(h).map(|st| (st.linear_velocity.truncate(), st.angular_velocity.z))).transpose().map_err(anyhow_err)?.unwrap_or((Vec2::ZERO, 0.0))))?;
-            let r = world - at;
-            e.layouts.put_vec2(vm, &a[2], v + Vec2::new(-r.y, r.x) * w)?;
+            let point = e.layouts.vec2(vm, &a[1])?;
+            let velocity = with_body(e, id, |s, h| {
+                let Some(h) = h else { return Ok(Vec2::ZERO) };
+                let sample = if relative {
+                    let pose = s.world.state(h).map_err(anyhow_err)?.pose;
+                    pose.translation.truncate() + rotate(point, angle_of(pose.rotation))
+                } else {
+                    point
+                };
+                s.world.point_velocity(h, sample.extend(0.0)).map(Vec3::truncate).map_err(anyhow_err)
+            })?;
+            e.layouts.put_vec2(vm, &a[2], velocity)?;
             Ok(None)
-        });
+        };
+        on(vm, e, RB, &[name], 2, false, apply);
+        if legacy_pose {
+            on(vm, e, RB, &[legacy], 3, true, apply);
+        }
     }
     for (names, out) in [(&["GetAttachedColliders", "GetAttachedCollidersArray_Internal"][..], Out::Buffer), (&["GetAttachedCollidersList_Internal"], Out::List)] {
         on(vm, e, RB, names, 1, false, move |e, vm, a| {
@@ -1249,3 +1273,11 @@ mod tests {
         assert!(sweep(std::slice::from_ref(&target), &f, &rotated_box(Vec2::ZERO, Vec2::new(1.0, 1.0), 0.0), Vec2::Y, 10.0).is_empty());
     }
 }
+
+#[cfg(test)]
+#[path = "legacy_pose_tests.rs"]
+mod legacy_pose_tests;
+
+#[cfg(test)]
+#[path = "point_velocity_tests.rs"]
+mod point_velocity_tests;

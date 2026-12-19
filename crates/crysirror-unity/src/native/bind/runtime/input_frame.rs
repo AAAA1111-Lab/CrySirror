@@ -135,15 +135,22 @@ impl InputState {
     }
 
     pub(super) fn axis_value(&self, name: &str, raw: bool) -> R<f32> {
+        self.configured_axis_value(name, raw).ok_or_else(|| absent(name))
+    }
+
+    pub(super) fn configured_axis_value(&self, name: &str, raw: bool) -> Option<f32> {
         self.axes
             .iter()
             .filter(|a| a.name == name)
             .map(|a| if raw { a.raw } else { a.value })
             .reduce(|a, b| if b.abs() > a.abs() { b } else { a })
-            .ok_or_else(|| absent(name))
     }
 
     pub(super) fn axis_button(&self, name: &str, edge: usize) -> R<bool> {
+        self.configured_axis_button(name, edge).ok_or_else(|| absent(name))
+    }
+
+    pub(super) fn configured_axis_button(&self, name: &str, edge: usize) -> Option<bool> {
         let keys = match edge {
             0 => &self.keys,
             1 => &self.keys_down,
@@ -154,7 +161,6 @@ impl InputState {
             .filter(|a| a.name == name)
             .map(|a| a.positive.iter().flatten().any(|key| keys.contains(key)))
             .reduce(|a, b| a || b)
-            .ok_or_else(|| absent(name))
     }
     /// Host pointer coordinates use the canvas top-left. Unity uses the
     /// bottom-left, including when a cursor moves outside the game window.

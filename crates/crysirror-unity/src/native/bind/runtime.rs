@@ -33,7 +33,10 @@ pub(crate) struct InputState {
 
 #[path = "runtime/input_frame.rs"]
 mod input_frame;
+#[path = "runtime/input6.rs"]
+mod input6;
 mod legacy_math;
+mod time_precision;
 pub(crate) mod native_events;
 #[path = "runtime/ime.rs"]
 pub(crate) mod ime;
@@ -266,6 +269,7 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     on(vm, e, A, &["get_absoluteURL"], 0, true, |e, vm, _| e.string(vm, ""));
 
     const T: &str = "UnityEngine.Time";
+    time_precision::install(vm, e);
     let time = |name: &'static str, f: fn(&crate::native::Clock) -> Value| (name, f);
     for (name, f) in [
         time("get_time", |c| Value::F32(c.current_time() as f32)),
@@ -646,6 +650,7 @@ pub(crate) fn html_color(s: &str) -> Option<[u8; 4]> {
 
 fn input(vm: &mut Runtime, e: &Shared) {
     native_events::install(vm, e);
+    input6::install(vm, e);
     const I: &str = "UnityEngine.Input";
     on(vm, e, I, &["GetKeyInt", "GetKey"], 1, true, |e, vm, a| {
         let code = match &a[0] {

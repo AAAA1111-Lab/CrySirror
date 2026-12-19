@@ -132,6 +132,8 @@ pub(crate) struct Engine {
     pub build_scenes: Vec<String>,
     pub data_dir: String,
     pub unity_version: String,
+    pub build_target: Option<i32>,
+    pub physics_2d: Mutex<Option<bind::physics2d::Sim>>,
 }
 
 impl Engine {
@@ -178,20 +180,25 @@ impl Engine {
     /// A managed type by full name across the loaded assemblies, preferring
     /// UnityEngine modules.
     pub fn managed_type(&self, vm: &Runtime, name: &str) -> R<TypeHandle> {
+        self.managed_type_if_loaded(vm, name)?
+            .ok_or_else(|| host(format!("type {name} is not loaded")))
+    }
+
+    pub(crate) fn managed_type_if_loaded(&self, vm: &Runtime, name: &str) -> R<Option<TypeHandle>> {
         if let Some(t) = self.types.lock().map_err(|_| host("type lock"))?.get(name) {
-            return Ok(t.clone());
+            return Ok(Some(t.clone()));
         }
-        let ty = crate::player_resources::managed_type(vm, name, None)
-            .or_else(|_| {
-                let mut found = vm.assemblies().filter_map(|(id, _)| vm.find_type(id, name).ok());
-                found.next().ok_or_else(|| anyhow::anyhow!("type {name} is not loaded"))
-            })
-            .map_err(anyhow_err)?;
+        let Some(ty) = crate::player_resources::managed_type(vm, name, None)
+            .ok()
+            .or_else(|| vm.assemblies().find_map(|(id, _)| vm.find_type(id, name).ok()))
+        else {
+            return Ok(None);
+        };
         self.types
             .lock()
             .map_err(|_| host("type lock"))?
             .insert(name.to_owned(), ty.clone());
-        Ok(ty)
+        Ok(Some(ty))
     }
 
     /// A parameterless instance message (Awake, Start, …) on the most

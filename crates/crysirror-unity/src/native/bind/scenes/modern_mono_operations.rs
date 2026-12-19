@@ -68,12 +68,18 @@ fn with_live<T>(
 }
 
 pub(super) fn install(vm: &mut Runtime, e: &Shared) {
-    if !e.unity_version.starts_with("6000.") {
+    let version = e.unity_version.as_str();
+    // 2023.1 uses a managed object and String instead; do not route it
+    // through the IntPtr and ManagedSpanWrapper ABI for this release.
+    if !version.starts_with("6000.") && version != "2023.2.22f1" {
         return;
     }
     let Some(a) = vm
         .assemblies()
-        .find(|(_, a)| a.name == "UnityEngine.CoreModule")
+        .find(|(_, a)| {
+            a.name == "UnityEngine.CoreModule"
+                && crate::native::bind::props::mono6::pointer_abi_profile(version, a.module_version_id)
+        })
         .map(|(a, _)| a)
     else {
         return;
