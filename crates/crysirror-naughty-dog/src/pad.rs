@@ -65,6 +65,94 @@ pub(crate) fn preset_restrictions(preset: u32) -> u32 {
     }
 }
 
+/// CellPad DIGITAL1/2 converted by UC1 cdce8..cdfc0 using the retail
+/// byte selectors at 100a28e0 and masks at 100a28d0. The host Pad uses
+/// a separate order. Keep native simultaneous bits for OldPlayer input.
+const UC1_PHYSICAL: [u32; 16] = [
+    UP, DOWN, LEFT, RIGHT, TRIANGLE, CROSS, SQUARE, CIRCLE,
+    L1, L2, R1, R2, START, SELECT, L3, R3,
+];
+pub(crate) fn uc1_native_buttons(bits: u32) -> u32 {
+    UC1_PHYSICAL.iter().enumerate().fold(0, |mask, (index, &button)| {
+        mask | if bits & button != 0 { 1 << index } else { 0 }
+    })
+}
+
+/// UC1 195d90..195dcc -> cf828 and UC2 145a98..145acc -> ad2bc
+/// both use inner 0.5 and outer 1. The script dead zone is radial,
+/// and full diagonals clamp to unit length.
+pub(crate) fn retail_script_stick(stick: [f32; 2]) -> [f32; 2] {
+    radial_stick(stick, 0.5)
+}
+
+pub(crate) fn radial_stick([x, y]: [f32; 2], inner: f32) -> [f32; 2] {
+    if !x.is_finite() || !y.is_finite() { return [0.; 2]; }
+    let length = x.mul_add(x, y * y).sqrt();
+    if length <= inner || !length.is_finite() { return [0.; 2]; }
+    let scale = ((length - inner) / (1. - inner)).min(1.);
+    let inverse = length.recip();
+    [(x * inverse) * scale, (y * inverse) * scale]
+}
+
+/// BCAS25009 ordinary default controller +80/+84 stores 0.3/1.0.
+/// 875C64 first admits only a length strictly beyond max(0.1, inner),
+/// then normalizes and scales with the 0..1 clamped radial interval.
+/// This is not the raw stick sampled by mode-1 script commands.
+pub(crate) fn uc3_default_physical_stick(stick:[f32;2])->[f32;2] {
+    radial_stick(stick, f32::from_bits(0x3e99_999a))
+}
+
+#[test]
+fn uc3_default_physical_radial_is_not_uc12_script_radial() {
+    let read=uc3_default_physical_stick;
+    assert_eq!(read([0.3,0.]),[0.,0.]);
+    assert_eq!(read([0.,-0.2]),[0.,0.]);
+    assert!((read([0.5,0.])[0]-2./7.).abs()<1e-6);
+    assert_eq!(retail_script_stick([0.5,0.]),[0.,0.]);
+    assert_eq!(read([0.,-1.]),[0.,-1.]);
+    assert_eq!(read([f32::NAN,0.]),[0.,0.]);
+    let diagonal=glam::Vec2::from_array(read([1.,1.]));
+    assert!(diagonal.abs_diff_eq(glam::Vec2::splat(std::f32::consts::FRAC_1_SQRT_2),1e-6));
+}
+
+/// Retail UC3's generated physical buttons (bits 16..21).
+/// CellPad's additional face-pressure bits are independent of the
+/// ordinary digital Square/Cross bits. 874F54/874F60 load byte indices
+/// 14/15; 8751F4/8751FC scale by 1/255; 876C94 sets bits 20/21 only
+/// above the original normalized 0.1 threshold.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Uc3PadExtras {
+    words: [u32; 3],
+}
+
+impl Uc3PadExtras {
+    pub(crate) const SQUARE: u32 = 0x10_0000;
+    pub(crate) const CROSS: u32 = 0x20_0000;
+
+    pub(crate) fn sample(&mut self, aggregate: &InputFrame, sources: Option<&InputSourcesFrame>, left: [f32;2]) {
+        let raw = sources.filter(|s| s.controller_backend);
+        let keys = raw.map_or(aggregate, |s| &s.keyboard_pointer).buttons_down;
+        let controller = raw.and_then(|s| s.controllers.iter().min_by_key(|p| p.id));
+        let pressure = |key, button: Button| {
+            if keys & key != 0 { return true; }
+            let v = controller.map_or(0., |device| device.buttons[button as usize]);
+            if !v.is_finite() { return false; }
+            (v.clamp(0.,1.)*255.).round() * f32::from_bits(0x3b80_8081) > 0.1
+        };
+        // 876C20–876C90 compare the *left* axes directly against
+        // the original strict +/-0.5. Native raw Y points down.
+        let [x,y] = left;
+        let held = (if pressure(b::KEY_Z,Button::West) { Self::SQUARE } else { 0 })
+            | (if pressure(b::SPACE,Button::South) { Self::CROSS } else { 0 })
+            | (u32::from(y > 0.5) << 16) | (u32::from(y < -0.5) << 17)
+            | (u32::from(x < -0.5) << 18) | (u32::from(x > 0.5) << 19);
+        let before = self.words[2];
+        self.words = [held & !before, before & !held, held];
+    }
+
+    pub(crate) fn words(self) -> [u32; 3] { self.words }
+}
+
 /// Host key → pad button.
 pub const KEYS: [(u64, u32); 16] = [
     (b::ENTER, START),
@@ -181,6 +269,19 @@ impl Pad {
         }
     }
 
+    /// UC1 OldPlayer's zero-argument disable-all-controls fills both
+    /// retail control slots with 01 01 01 01. The active filters clear the
+    /// analogue input and all action bits except 0x2000 (Start).
+    pub(crate) fn uc1_cinematic(self) -> Self {
+        Self {
+            held: self.held & START,
+            pressed: self.pressed & START,
+            released: self.released & START,
+            left: [0.; 2],
+            right: [0.; 2],
+        }
+    }
+
     pub fn down(&self, button: u32) -> bool {
         self.held & button != 0
     }
@@ -228,6 +329,31 @@ mod tests {
         sources.keyboard_pointer=navigation;
         let keyboard=Pad::read_sources(&Pad::default(),&navigation,Some(&sources));assert_eq!(keyboard.pressed,START);
     }
+    #[test]
+    fn uc3_face_pressure_uses_the_original_byte_threshold_and_primary_port() {
+        use crysirror_core::service::ControllerInputSample;
+        let primary=ControllerInputSample::default();
+        let mut secondary=ControllerInputSample {id:1,..Default::default()};
+        secondary.buttons[Button::West as usize]=1.;
+        let mut input=InputSourcesFrame {controller_backend:true,controllers:vec![secondary,primary],..Default::default()};
+        let mut p=Uc3PadExtras::default();
+        let nav=InputFrame {buttons_down:b::ENTER,..Default::default()};
+        input.controllers[1].buttons[Button::West as usize]=25./255.;
+        p.sample(&nav,Some(&input),[0.;2]);
+        assert_eq!(p.words(),[0,0,0]);
+        input.controllers[1].buttons[Button::West as usize]=26./255.;
+        p.sample(&nav,Some(&input),[0.;2]);
+        assert_eq!(p.words(),[Uc3PadExtras::SQUARE,0,Uc3PadExtras::SQUARE]);
+        assert!(!Pad::read_sources(&Pad::default(),&nav,Some(&input)).down(SQUARE),
+            "weak authored face pressure is not the ordinary digital button");
+        input.keyboard_pointer.buttons_down=b::SPACE;
+        p.sample(&nav,Some(&input),[0.;2]);
+        assert_eq!(p.words(),[Uc3PadExtras::CROSS,0,Uc3PadExtras::CROSS | Uc3PadExtras::SQUARE]);
+        input.controllers.clear();
+        p.sample(&nav,Some(&input),[0.;2]);
+        assert_eq!(p.words(),[0,Uc3PadExtras::SQUARE,Uc3PadExtras::CROSS]);
+    }
+
     #[test]
     fn keys_map_to_distinct_buttons() {
         let all = KEYS.iter().fold(0u32, |acc, (_, v)| {

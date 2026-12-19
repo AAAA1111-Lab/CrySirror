@@ -295,6 +295,22 @@ pub enum SceneTexture {
     /// depth render texture by clip-space screen position. (`Color` keeps
     /// the top row first, as a copy of the presented target.)
     ReversedDepth,
+    /// Primary opaque color encoded for the original UC1 LogLuv consumer.
+    PrimaryLogLuv,
+    /// Positive eye-space perspective W in alpha, at the primary depth
+    /// sample positions used by the original UC1 water receiver.
+    CameraDepthAlpha,
+    /// Current opaque camera depth in the original A/R/G D24 byte
+    /// representation. UC1 volumetric particles decode A first, not
+    /// the metric alpha or reversed-red read by other native materials.
+    NativePackedDepth,
+    /// This frame's actual mirrored opaque-scene color, not primary color.
+    PlanarColor,
+    /// The original UC1 packed sun depth atlas, sampled by a comparison
+    /// sampler. This is not the screen-sized shadow visibility below.
+    NativeSunAtlasDepth,
+    /// Four RGBA32F transforms produced with the same native sun atlas.
+    NativeSunAtlasLookup,
     /// Sun shadow visibility (1 lit, 0 shadowed, the light's shadow
     /// strength applied) of the opaque depth in red, bottom row first: a
     /// screen-space shadow mask addressed by clip-space screen position.
@@ -349,19 +365,46 @@ impl ProgramSpec {
     }
 }
 
+/// A material's authored sky variants use different camera constants
+/// and must be routed to separate color targets. Existing ordinary
+/// program assets omit the field and retain their earlier behavior.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProgramTarget {
+    #[default]
+    Scene,
+    PrimarySky,
+    PlanarSky,
+}
+
 /// A [`ProgramPackage`] as a GLB container: JSON `extras.crysirror_program`
 /// and the vertex/index bytes as its BIN chunk.
 pub fn encode_package(package: &ProgramPackage, bin: &[u8]) -> Result<Vec<u8>> {
+    encode_target_package(package,bin,ProgramTarget::Scene)
+}
+
+pub fn encode_target_package(package:&ProgramPackage,bin:&[u8],target:ProgramTarget)->Result<Vec<u8>> {
+    let mut extras=serde_json::json!({"crysirror_program":package});
+    if target!=ProgramTarget::Scene {
+        extras["crysirror_program_target"]=serde_json::to_value(target)?;
+    }
     glb(serde_json::json!({
         "asset": {"version": "2.0", "generator": "crysirror program package"},
         "buffers": [{"byteLength": bin.len()}],
-        "extras": {"crysirror_program": package},
-    }), bin)
+        "extras": extras,
+    }),bin)
 }
 
 /// Read a [`encode_package`] container, validating its ranges.
 pub fn decode_package(bytes: &[u8]) -> Result<(ProgramPackage, &[u8])> {
+    let (package,bin,_)=decode_target_package(bytes)?;
+    Ok((package,bin))
+}
+
+pub fn decode_target_package(bytes:&[u8])->Result<(ProgramPackage,&[u8],ProgramTarget)> {
     let (value, bin) = read_glb(bytes)?;
+    let target=value.pointer("/extras/crysirror_program_target")
+        .map(ProgramTarget::deserialize).transpose()?.unwrap_or_default();
     let Some(p) = value.get("extras").and_then(|e| e.get("crysirror_program")) else { bail!("GLB without a program package") };
     let package: ProgramPackage = serde_json::from_value(p.clone())?;
     let inside = |r: [u32; 2]| r[0] <= r[1] && (r[1] as usize) <= bin.len();
@@ -376,7 +419,7 @@ pub fn decode_package(bytes: &[u8]) -> Result<(ProgramPackage, &[u8])> {
         ensure!(inside(k.joints) && inside(k.weights) && (!skinned || (k.joints[1] - k.joints[0] == n * 16 && k.weights[1] - k.weights[0] == n * 16)), "program skin influences");
         ensure!(k.morphs.len() <= 4096 && k.morphs.iter().all(|&r| inside(r) && (r[1] - r[0]) % MORPH_DELTA_BYTES == 0), "program blend shapes");
     }
-    Ok((package, bin))
+    Ok((package, bin, target))
 }
 
 /// A program texture as a GLB container whose BIN chunk is one encoded
@@ -579,24 +622,27 @@ fn program_bc_rgba_transport_preserves_legacy_dxt_alpha_and_orientation() -> Res
 /// Authored block compression used by ordinary Unity Texture2D color maps.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub enum BcFormat { Bc1, Bc3, Bc7 }
+pub enum BcFormat { Bc1, Bc2, Bc3, Bc7 }
 
 impl BcFormat {
     pub fn block_bytes(self) -> u32 {
-        match self { Self::Bc1 => 8, Self::Bc3 | Self::Bc7 => 16 }
+        match self { Self::Bc1 => 8, Self::Bc2 | Self::Bc3 | Self::Bc7 => 16 }
     }
     pub fn level_bytes(self, width: u32, height: u32) -> usize {
         (u64::from(width.div_ceil(4)) * u64::from(height.div_ceil(4)) * u64::from(self.block_bytes())) as usize
     }
     pub fn decode(self, width: u32, height: u32, bytes: &[u8]) -> Result<crysirror_image::ImageSurface> {
         use crysirror_image::block_compressed::{Block, decode};
-        decode(match self { Self::Bc1 => Block::Bc1, Self::Bc3 => Block::Bc3, Self::Bc7 => Block::Bc7 }, width, height, bytes)
+        decode(match self { Self::Bc1 => Block::Bc1, Self::Bc2 => Block::Bc2, Self::Bc3 => Block::Bc3, Self::Bc7 => Block::Bc7 }, width, height, bytes)
     }
 
     fn legacy_base(self, width: u32, height: u32, bytes: &[u8]) -> Result<crysirror_image::ImageSurface> {
         use crysirror_image::block_compressed::Block;
         if width.is_multiple_of(4) && height.is_multiple_of(4) && self != Self::Bc7 {
-            let kind = if self == Self::Bc1 { Block::Bc1 } else { Block::Bc3 };
+            let kind = match self {
+                Self::Bc1 => Block::Bc1, Self::Bc2 => Block::Bc2, Self::Bc3 => Block::Bc3,
+                Self::Bc7 => unreachable!(),
+            };
             crysirror_image::decode_dxt_level(kind, width, height, bytes)
         } else {
             self.decode(width, height, bytes)
@@ -612,6 +658,8 @@ struct BcHeader {
     // Old low-tier GLBs and their portable decoding are unchanged.
     #[serde(default, skip_serializing_if = "is_false")]
     legacy_rgba_fallback: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    authored_mip_count: Option<u32>,
 }
 fn is_false(value: &bool) -> bool { !*value }
 
@@ -667,17 +715,28 @@ fn bc_sizes(width: u32, height: u32) -> Result<Vec<(u32, u32)>> {
 }
 
 pub fn encode_bc_texture(width: u32, height: u32, format: BcFormat, levels: Vec<Vec<u8>>) -> Result<Vec<u8>> {
-    encode_bc_texture_impl(width, height, format, levels, false)
+    encode_bc_texture_impl(width, height, format, levels, false, None)
 }
 
 /// Full original levels for a capability-guarded native GPU upload. Readers
 /// without BC sampling reuse the legacy RGBA base decoder, not native mip data.
 pub fn encode_full_bc_texture(width: u32, height: u32, format: BcFormat, levels: Vec<Vec<u8>>) -> Result<Vec<u8>> {
-    encode_bc_texture_impl(width, height, format, levels, true)
+    encode_bc_texture_impl(width, height, format, levels, true, None)
 }
 
-fn encode_bc_texture_impl(width: u32, height: u32, format: BcFormat, levels: Vec<Vec<u8>>, legacy_rgba_fallback: bool) -> Result<Vec<u8>> {
-    let sizes = bc_sizes(width, height)?;
+/// Preserve an exact shorter chain from an original resource. A
+/// base-only texture must not acquire regenerated mips on supported GPUs.
+pub fn encode_authored_bc_prefix(width:u32,height:u32,format:BcFormat,levels:Vec<Vec<u8>>) -> Result<Vec<u8>> {
+    let count=u32::try_from(levels.len())?;
+    encode_bc_texture_impl(width,height,format,levels,true,Some(count))
+}
+
+fn encode_bc_texture_impl(width: u32, height: u32, format: BcFormat, levels: Vec<Vec<u8>>, legacy_rgba_fallback: bool, authored_mip_count:Option<u32>) -> Result<Vec<u8>> {
+    let mut sizes = bc_sizes(width, height)?;
+    if let Some(count)=authored_mip_count {
+        ensure!(count>0 && (count as usize)<=sizes.len(),"invalid authored BC level count");
+        sizes.truncate(count as usize);
+    }
     ensure!(sizes.len() == levels.len()
         && sizes.iter().zip(&levels).all(|(&(w, h), l)| l.len() == format.level_bytes(w, h)),
         "invalid authored BC mip chain");
@@ -685,7 +744,7 @@ fn encode_bc_texture_impl(width: u32, height: u32, format: BcFormat, levels: Vec
     glb(serde_json::json!({
         "asset": {"version": "2.0", "generator": "crysirror program texture"},
         "buffers": [{"byteLength": bytes.len()}],
-        "extras": {"crysirror_bc_texture": BcHeader { width, height, format, legacy_rgba_fallback }},
+        "extras": {"crysirror_bc_texture": BcHeader { width, height, format, legacy_rgba_fallback, authored_mip_count }},
     }), &bytes)
 }
 
@@ -693,7 +752,11 @@ pub fn decode_bc_texture(bytes: &[u8]) -> Result<Option<BcTexture<'_>>> {
     let (value, bin) = read_glb(bytes)?;
     let Some(header) = value.pointer("/extras/crysirror_bc_texture") else { return Ok(None); };
     let header = BcHeader::deserialize(header)?;
-    let extent = bc_sizes(header.width, header.height)?;
+    let mut extent = bc_sizes(header.width, header.height)?;
+    if let Some(count)=header.authored_mip_count {
+        ensure!(count>0 && (count as usize)<=extent.len(),"invalid authored BC level count");
+        extent.truncate(count as usize);
+    }
     let len = value.pointer("/buffers/0/byteLength").and_then(serde_json::Value::as_u64)
         .and_then(|n| usize::try_from(n).ok()).context("program BC texture length")?;
     let mut data = bin.get(..len).context("program BC texture bytes")?;
@@ -719,6 +782,21 @@ fn program_bc_preserves_full_mip_chain_and_color() -> Result<()> {
         [(8,4,16),(4,2,8),(2,1,8),(1,1,8)]);
     assert_eq!(texture.format.decode(8, 4, texture.levels[0].2)?.rgba, [255,0,0,255].repeat(32));
     assert!(encode_bc_texture(8, 4, BcFormat::Bc1, vec![block.to_vec()]).is_err());
+    let base=encode_authored_bc_prefix(8,4,BcFormat::Bc1,vec![block.repeat(2)])?;
+    assert_eq!(decode_bc_texture(&base)?.unwrap().levels,vec![(8,4,&block.repeat(2)[..])]);
+    Ok(())
+}
+
+#[test]
+fn program_bc2_preserves_explicit_alpha_and_all_authored_mips() -> Result<()> {
+    let block = [0x10,0x32,0x54,0x76,0x98,0xba,0xdc,0xfe,0,248,0,248,0,0,0,0];
+    let bytes=encode_bc_texture(4,4,BcFormat::Bc2,vec![block.to_vec();3])?;
+    let p=decode_bc_texture(&bytes)?.unwrap();
+    assert_eq!(p.format,BcFormat::Bc2);
+    assert_eq!(p.levels,vec![(4,4,&block[..]),(2,2,&block[..]),(1,1,&block[..])]);
+    let rgba=p.format.decode(4,4,p.levels[0].2)?.rgba;
+    assert_eq!(rgba.chunks_exact(4).map(|px|px[3]).collect::<Vec<_>>(),(0..16).map(|i|i*17).collect::<Vec<_>>());
+    assert!(rgba.chunks_exact(4).all(|px|px[..3]==[255,0,0]));
     Ok(())
 }
 

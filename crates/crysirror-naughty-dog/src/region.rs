@@ -52,15 +52,27 @@ pub fn package_origin(p: &Loaded) -> Result<glam::Vec3> {
 pub(crate) fn no_display_key(k:u32)->bool{
     k==sid("level-no-display") || (1..=8).any(|i|k==sid(&format!("level-no-display-{i}")))
 }
-fn level_key(k:u32)->bool{
+pub(crate) fn level_key(k:u32)->bool{
     k==KEY_ALWAYS || k==sid("level") || k==sid("level-no-display") ||
         (1..=8).any(|i|k==sid(&format!("level-{i}"))||k==sid(&format!("level-no-display-{i}")))
+}
+
+/// The package writer emits a null grid and null first region for an
+/// empty tree (retail UC1 menu-ingame.pak, payload 0x6b78).
+/// Nonzero unrelocated values remain errors.
+pub(crate) fn tree_grid(p: &Loaded, payload: usize) -> Result<Option<usize>> {
+    if p.u32(payload)? == 0 && p.u32(payload + 4)? == 0
+        && p.ptr(payload).is_err() && p.ptr(payload + 4).is_err()
+    {
+        return Ok(None);
+    }
+    Ok(Some(p.ptr(payload)?))
 }
 
 /// The level-selection regions of a `REGION_TREE` payload.
 pub fn load_regions(p: &Loaded, payload: usize) -> Result<Vec<LoadRegion>> {
     let mut out = Vec::new();
-    let grid=p.ptr(payload)?;
+    let Some(grid) = tree_grid(p, payload)? else { return Ok(out) };
     for i in 1..=65536 {
         let Ok(r) = p.ptr(payload + 4 * i) else { break };
         if r==grid{break;}

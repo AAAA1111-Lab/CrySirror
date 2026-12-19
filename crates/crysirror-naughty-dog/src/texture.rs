@@ -116,12 +116,70 @@ impl VramDesc {
     /// Packed font masks select storage planes directly via their metrics.
     /// Deswizzle the bytes but do not apply the colour sampler's selectors.
     pub(crate) fn decode_storage(&self, source: &dyn AssetReader, texture_base: u64) -> Result<crysirror_image::ImageSurface> {
-        let len = self.level_bytes(0) as usize;
-        let mut data = vec![0; len];
-        let at = texture_base.checked_add(self.offset).context("ND texture offset")?;
-        ensure!(at + len as u64 <= source.len()?, "ND texture outside package");
+        self.decode_storage_level(source, texture_base, 0)
+    }
+
+    fn read_level(&self, source: &dyn AssetReader, texture_base: u64, level: u32) -> Result<Vec<u8>> {
+        ensure!(level < self.levels, "ND texture mip outside descriptor");
+        let preceding = (0..level).map(|i| self.level_bytes(i)).sum::<u64>();
+        let len = self.level_bytes(level);
+        ensure!(preceding + len <= self.size, "ND texture mip exceeds recorded range");
+        let at = texture_base.checked_add(self.offset).and_then(|base| base.checked_add(preceding))
+            .context("ND texture offset")?;
+        let source_len = source.len()?;
+        ensure!(at.checked_add(len).is_some_and(|end| end <= source_len), "ND texture outside package");
+        let mut data = vec![0; len as usize];
         read_exact_at(source, at, &mut data)?;
-        decode_level(self.format, self.width, self.height, &data)
+        Ok(data)
+    }
+
+    fn decode_storage_level(&self, source: &dyn AssetReader, texture_base: u64, level: u32) -> Result<crysirror_image::ImageSurface> {
+        let data = self.read_level(source, texture_base, level)?;
+        decode_level(self.format, (self.width >> level).max(1), (self.height >> level).max(1), &data)
+    }
+
+    /// Preserve authored BC blocks and every authored level in storage order.
+    /// This path excludes descriptors requiring a texture-lane remap.
+    pub(crate) fn encode_native_2d_bc(&self, source: &dyn AssetReader, texture_base: u64) -> Result<Vec<u8>> {
+        use crysirror_scene::program::{BcFormat, encode_bc_texture};
+        ensure!(self.faces == 1 && self.remap == 0xaae4, "expected identity ND 2D BC texture");
+        let format = match self.format {
+            Format::Dxt1 => BcFormat::Bc1,
+            Format::Dxt5 => BcFormat::Bc3,
+            _ => bail!("ND texture cannot be sent as native BC1/BC3"),
+        };
+        let levels = (0..self.levels).map(|i| self.read_level(source, texture_base, i)).collect::<Result<Vec<_>>>()?;
+        encode_bc_texture(self.width, self.height, format, levels)
+    }
+
+    /// The UC1 waterfall height mask stores explicit four-bit alpha
+    /// endpoints in BC2. Carry its complete authored mip set unchanged.
+    pub(crate) fn encode_uc1_bc2(&self,source:&dyn AssetReader,texture_base:u64)->Result<Vec<u8>> {
+        use crysirror_scene::program::{BcFormat,encode_bc_texture};
+        ensure!(self.faces==1 && self.remap==0xaae4 && self.format==Format::Dxt3,
+            "expected identity ND BC2 texture");
+        let levels=(0..self.levels).map(|i|self.read_level(source,texture_base,i)).collect::<Result<Vec<_>>>()?;
+        encode_bc_texture(self.width,self.height,BcFormat::Bc2,levels)
+    }
+
+    pub(crate) fn encode_native_2d_bc_base(&self,source:&dyn AssetReader,texture_base:u64)->Result<Vec<u8>> {
+        use crysirror_scene::program::{BcFormat,encode_authored_bc_prefix};
+        ensure!(self.faces==1 && self.remap==0xaae4 && self.levels==1 && self.format==Format::Dxt1,
+            "expected original one-level ND BC1 texture");
+        encode_authored_bc_prefix(self.width,self.height,BcFormat::Bc1,vec![self.read_level(source,texture_base,0)?])
+    }
+
+    /// Decode an authored level of an ordinary two-dimensional texture.
+    /// The first face and arbitrary descriptor remaps keep their original
+    /// semantics; this API refuses cubes with their separate face pitch.
+    #[cfg(test)]
+    pub(crate) fn decode_2d_mip(&self, source: &dyn AssetReader, texture_base: u64, level: u32) -> Result<crysirror_image::ImageSurface> {
+        ensure!(self.faces == 1, "expected an original ND 2D texture");
+        let mut image = self.decode_storage_level(source, texture_base, level)?;
+        if self.format == Format::Argb8 && self.remap != 0xaae4 {
+            remap_argb(&mut image.rgba, self.remap)?;
+        }
+        Ok(image)
     }
 
     /// Decode the first level of the first face to RGBA8.

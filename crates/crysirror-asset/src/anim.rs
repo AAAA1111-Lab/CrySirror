@@ -121,25 +121,53 @@ pub fn local_pose_layered(model: &PbrModel, layers: &[PoseLayer<&Clip>]) -> Vec<
 }
 
 /// An opt-in delta is local to the preceding base joint, not an offset
-/// in parent space on the final result. A pair is a single layer in the
-/// outer blend: it contributes the base mask and uses the outer weight once.
-/// Each index identifies the second member of a same-weight pair.
+/// in parent space on the final result. Ordered consecutive offsets are
+/// one layer in the outer blend: they share its mask and outer weight.
+/// Each index identifies a full-strength offset in its base's chain.
 pub fn local_pose_with_joint_deltas(
     model: &PbrModel, layers: &[PoseLayer<&Clip>], joint_deltas: &[usize],
 ) -> Vec<Trs> {
+    local_pose_with_joint_delta_mixes(model, layers, joint_deltas, &[])
+}
+
+/// Pre-compose ordered offsets and explicit sibling transitions. A mix
+/// item is indexed by the second offset; its two values are incoming
+/// child weight then total strength against identity after interpolation.
+pub fn local_pose_with_joint_delta_mixes(
+    model: &PbrModel, layers: &[PoseLayer<&Clip>], joint_deltas: &[usize],
+    mixes: &[(usize, [f32; 2])],
+) -> Vec<Trs> {
+    local_pose_with_ordered_crossfades(model, layers, joint_deltas, mixes, &[])
+}
+
+/// Evaluate a left-associated sequence of binary fades instead of normalising
+/// every weight together. Each `(layer index, incoming fraction)` blends the
+/// complete current result into one incoming base clip (with its own local
+/// joint offsets already composed). Omit this metadata for ordinary layers.
+pub fn local_pose_with_ordered_crossfades(
+    model: &PbrModel, layers: &[PoseLayer<&Clip>], joint_deltas: &[usize],
+    mixes: &[(usize, [f32; 2])], crossfades: &[(usize, f32)],
+) -> Vec<Trs> {
     let mut base = Vec::with_capacity(layers.len());
+    let mut base_crossfades = Vec::with_capacity(crossfades.len());
     let mut additive = Vec::new();
     let mut pairs = Vec::with_capacity(joint_deltas.len());
+    let mut local_to = None;
     for (i, layer) in layers.iter().enumerate() {
         if !layer.additive {
+            local_to = Some(base.len());
+            if let Some((_, fraction)) = crossfades.iter().find(|(input, _)| *input == i) {
+                base_crossfades.push((base.len(), *fraction));
+            }
             base.push(layer.clone());
-        } else if i > 0 && joint_deltas.contains(&i) && !layers[i - 1].additive {
-            pairs.push((base.len() - 1, layer));
+        } else if let Some(index) = local_to.filter(|_| joint_deltas.contains(&i)) {
+            pairs.push((index, i, layer));
         } else {
+            local_to = None;
             additive.push(layer);
         }
     }
-    let mut pose = blend_layers(model, &base, &pairs);
+    let mut pose = blend_layers(model, &base, &pairs, mixes, &base_crossfades);
     for l in additive.into_iter().filter(|l| l.weight > 1e-6) {
         let w = l.weight.min(1.);
         let mut delta: Vec<Trs> = model.nodes.iter().map(|n| n.rest).collect();
@@ -172,8 +200,20 @@ where
     }
 }
 
+fn mix_joint_delta(a: Trs, b: Trs, w: f32) -> Trs {
+    // Match the outer blender: align hemispheres before normalizing.
+    let q = if a.rotation.dot(b.rotation) < 0. { -b.rotation } else { b.rotation };
+    let r = Vec4::from(a.rotation).lerp(Vec4::from(q), w).normalize();
+    Trs {
+        translation: a.translation.lerp(b.translation, w),
+        rotation: Quat::from_vec4(r),
+        scale: a.scale.lerp(b.scale, w),
+    }
+}
+
 fn blend_layers(
-    model: &PbrModel, layers: &[PoseLayer<&Clip>], pairs: &[(usize, &PoseLayer<&Clip>)],
+    model: &PbrModel, layers: &[PoseLayer<&Clip>], pairs: &[(usize, usize, &PoseLayer<&Clip>)],
+    mixes: &[(usize, [f32; 2])], crossfades: &[(usize, f32)],
 ) -> Vec<Trs> {
     let rest: Vec<Trs> = model.nodes.iter().map(|n| n.rest).collect();
     if layers.iter().all(|l| l.weight <= 1e-6) {
@@ -192,11 +232,26 @@ fn blend_layers(
         }
         samples.push((p, mask));
     }
-    for &(index, layer) in pairs {
-        // Delta-only joints have no base to transform. Unkeyed channels
-        // of a delta are identity, not the rest transform of that joint.
-        let mut delta = vec![Trs { translation: Vec3::ZERO, rotation: Quat::IDENTITY, scale: Vec3::ONE }; n];
-        sample_clip(model, layer.clip, clip_time(layer), &mut delta);
+    let identity = Trs { translation: Vec3::ZERO, rotation: Quat::IDENTITY, scale: Vec3::ONE };
+    let sample_delta = |layer: &PoseLayer<&Clip>| {
+        // Unkeyed channels of a delta use identity, never the node rest.
+        let mut offset = vec![identity; n];
+        sample_clip(model, layer.clip, clip_time(layer), &mut offset);
+        offset
+    };
+    let mut pending = pairs.iter().peekable();
+    while let Some(&(index, original_i, layer)) = pending.next() {
+        let mut delta = sample_delta(layer);
+        if let Some(&&(next_index, next_i, incoming)) = pending.peek()
+            && index == next_index && next_i == original_i + 1
+            && let Some((_, [child_mix, strength])) = mixes.iter().find(|(i, _)| *i == next_i)
+        {
+            pending.next();
+            for (old, new) in delta.iter_mut().zip(sample_delta(incoming)) {
+                *old = mix_joint_delta(identity, mix_joint_delta(*old, new, *child_mix), *strength);
+            }
+        }
+        // Delta-only joints have no base to transform.
         let (p, mask) = &mut samples[index];
         for ((joint, active), d) in p.iter_mut().zip(mask).zip(delta) {
             if *active {
@@ -205,6 +260,30 @@ fn blend_layers(
                 joint.scale *= d.scale;
             }
         }
+    }
+    if !crossfades.is_empty() && crossfades.len() + 1 == samples.len()
+        && crossfades.iter().enumerate().all(|(i, (child, fraction))|
+            *child == i + 1 && (0. ..=1.).contains(fraction))
+    {
+        let mut children = samples.into_iter();
+        let (mut tree, mut mask) = children.next().expect("complete crossfade has a base");
+        for ((incoming, available), (_, fraction)) in children.zip(crossfades) {
+            for (((joint, present), next), has_next) in tree.iter_mut().zip(&mut mask)
+                .zip(incoming).zip(available)
+            {
+                if has_next {
+                    if *present {
+                        joint.rotation = joint.rotation.slerp(next.rotation, *fraction);
+                        joint.translation = joint.translation.lerp(next.translation, *fraction);
+                        joint.scale = joint.scale.lerp(next.scale, *fraction);
+                    } else {
+                        *joint = next;
+                        *present = true;
+                    }
+                }
+            }
+        }
+        return tree;
     }
     let mut order: Vec<usize> = (0..layers.len()).collect();
     order.sort_by_key(|i| std::cmp::Reverse(layers[*i].layer));
@@ -532,6 +611,102 @@ mod tests {
     }
 
     #[test]
+    fn consecutive_joint_offsets_share_the_mask_and_compose_in_tree_order() {
+        let m = two_bone();
+        let bend = &m.animations[0];
+        let mut q = bend.clone();
+        let mut tr = q.channels[0].clone();
+        tr.path = ChannelPath::Translation;
+        tr.values = vec![[1., 0., 0., 0.]; 2];
+        q.channels = vec![tr.clone(), Channel { node: 1, ..tr }];
+        let base = PoseLayer {clip: bend, time: 0., weight: 0.5, looping: false, layer: 0, additive: false};
+        let turn = PoseLayer {time: 1., additive: true, ..base.clone()};
+        let offset = PoseLayer {clip: &q, additive: true, ..base.clone()};
+        let other = base.clone();
+        let forward = local_pose_with_joint_deltas(&m,
+            &[base.clone(), turn.clone(), offset.clone(), other.clone()], &[1, 2]);
+        let reverse = local_pose_with_joint_deltas(&m, &[base, offset, turn, other], &[1, 2]);
+        assert!(forward[0].translation.abs_diff_eq(Vec3::Y * 0.5, 1e-5));
+        assert!(reverse[0].translation.abs_diff_eq(Vec3::X * 0.5, 1e-5));
+        assert_eq!(forward[1], m.nodes[1].rest);
+        assert_eq!(reverse[1], m.nodes[1].rest);
+    }
+
+    #[test]
+    fn binary_crossfade_matches_nested_sparse_stock_pose() {
+        let mut m = two_bone();
+        m.nodes.push(m.nodes[1].clone());
+        m.nodes.push(m.nodes[1].clone());
+        let original = &m.animations[0];
+        let variant = |q: Quat, t: [f32; 3], sc: [f32; 3], exclusive: usize| {
+            let channel = |node, path, value| Channel { node, path, values: vec![value; 2],
+                ..original.channels[0].clone() };
+            let mut clip = original.clone();
+            clip.channels = [0, exclusive].into_iter().flat_map(|node| [
+                channel(node, ChannelPath::Rotation, q.to_array()),
+                channel(node, ChannelPath::Translation, Vec3::from_array(t).extend(1.).to_array()),
+                channel(node, ChannelPath::Scale, Vec3::from_array(sc).extend(1.).to_array()),
+            ]).collect();
+            clip
+        };
+        let a = variant(Quat::from_rotation_x(1.3), [10.,4.,-3.], [3.,2.,1.], 1);
+        let b = variant(-Quat::from_rotation_y(1.8), [-2.,5.,8.], [1.,5.,2.], 2);
+        let c = variant(Quat::from_rotation_z(2.2), [-6.,4.,-2.], [4.,7.,3.], 2);
+        let layers: Vec<_> = [&a,&b,&c].into_iter().map(|clip| PoseLayer {
+            clip, time: 0., weight: 1., looping: false, layer: 0, additive: false
+        }).collect();
+        let nested = local_pose_with_ordered_crossfades(&m, &layers, &[], &[], &[(1,0.55),(2,0.27)]);
+        // BCUS98103 original SPU command 32, mode 1: same result with either
+        // in-place destination. Do not flatten the retained outgoing tree.
+        assert!(nested[0].rotation.abs_diff_eq(Quat::from_xyzw(
+            0.26165769,0.40621454,0.30375293,0.82114643),2e-5));
+        assert!(nested[0].translation.abs_diff_eq(Vec3::new(0.86200005,4.4015002,1.6865001),2e-5));
+        assert!(nested[0].scale.abs_diff_eq(Vec3::new(2.467,4.5545,1.9415001),2e-5));
+        assert_eq!(nested[1], local_pose_layered(&m, &layers[..1])[1]);
+        assert_eq!(nested[3], m.nodes[3].rest);
+        let flat = local_pose_layered(&m, &[
+            PoseLayer {weight: 0.45*0.73, ..layers[0].clone()},
+            PoseLayer {weight: 0.55*0.73, ..layers[1].clone()},
+            PoseLayer {weight: 0.27, ..layers[2].clone()},
+        ]);
+        assert!(!nested[0].rotation.abs_diff_eq(flat[0].rotation, 0.004));
+    }
+
+    #[test]
+    fn sibling_offsets_mix_before_outer_strength_without_chaining_rotations() {
+        let m = two_bone();
+        let original = &m.animations[0];
+        let variant = |q: Quat, t: Vec3| {
+            let mut a = original.clone();
+            a.channels[0].values = vec![q.to_array(); 2];
+            let mut tr = a.channels[0].clone();
+            tr.path = ChannelPath::Translation;
+            tr.values = vec![t.extend(0.).to_array(); 2];
+            a.channels.push(tr);
+            a
+        };
+        let x = Quat::from_rotation_x(1.);
+        let y = Quat::from_rotation_y(2.);
+        let (out, incoming) = (variant(x, Vec3::X), variant(y, Vec3::Y * 2.));
+        let base = PoseLayer {clip:original, time:1., weight:1., looping:false, layer:0, additive:false};
+        let layers = [base.clone(), PoseLayer {clip:&out, additive:true, ..base.clone()},
+            PoseLayer {clip:&incoming, additive:true, ..base.clone()}];
+        let (cross, strength) = (0.3, 0.4);
+        let result = local_pose_with_joint_delta_mixes(&m, &layers, &[1,2], &[(2,[cross,strength])]);
+        let identity = Vec4::from(Quat::IDENTITY);
+        let children = (Vec4::from(x) * 0.7 + Vec4::from(y) * 0.3).normalize();
+        let local = Quat::from_vec4((identity * 0.6 + children * 0.4).normalize());
+        let base_pose = local_pose_layered(&m, &[base]);
+        let expected = base_pose[0].rotation * local;
+        assert!(result[0].rotation.abs_diff_eq(expected,1e-6));
+        let translation = base_pose[0].rotation * Vec3::new(0.28,0.24,0.);
+        assert!(result[0].translation.abs_diff_eq(translation,1e-6));
+        assert!(!result[0].rotation.abs_diff_eq(
+            local_pose_with_joint_deltas(&m,&layers,&[1,2])[0].rotation,1e-3));
+        assert_eq!(result[1],base_pose[1]);
+    }
+
+    #[test]
     fn retargeted_clips_follow_and_overrides_bind_by_name() {
         let library = two_bone();
         // A part: different node order, an extra node, the same bone names.
@@ -616,7 +791,29 @@ pub fn local_poses_parallel_with_joint_deltas(
     requests: &[LocalPoseRequest],
     joint_deltas: &[Vec<usize>],
 ) -> anyhow::Result<Vec<Vec<Trs>>> {
-    anyhow::ensure!(joint_deltas.is_empty() || joint_deltas.len() == requests.len(), "pose request count mismatch");
+    local_poses_parallel_with_joint_delta_mixes(pool, requests, joint_deltas, &[])
+}
+
+/// Parallel evaluation retaining the same nested mixes as the direct CPU pose.
+pub fn local_poses_parallel_with_joint_delta_mixes(
+    pool: &crysirror_tasks::TaskPool,
+    requests: &[LocalPoseRequest],
+    joint_deltas: &[Vec<usize>],
+    mixes: &[Vec<(usize, [f32; 2])>],
+) -> anyhow::Result<Vec<Vec<Trs>>> {
+    local_poses_parallel_with_ordered_crossfades(pool, requests, joint_deltas, mixes, &[])
+}
+
+pub fn local_poses_parallel_with_ordered_crossfades(
+    pool: &crysirror_tasks::TaskPool,
+    requests: &[LocalPoseRequest],
+    joint_deltas: &[Vec<usize>],
+    mixes: &[Vec<(usize, [f32; 2])>],
+    crossfades: &[Vec<(usize, f32)>],
+) -> anyhow::Result<Vec<Vec<Trs>>> {
+    anyhow::ensure!((joint_deltas.is_empty() || joint_deltas.len() == requests.len())
+        && (mixes.is_empty() || mixes.len() == requests.len())
+        && (crossfades.is_empty() || crossfades.len() == requests.len()), "pose request count mismatch");
     let mut out = Vec::with_capacity(requests.len());
     let batch = pool.stats().workers.max(1) * 2;
     for chunk in requests.chunks(batch) {
@@ -625,6 +822,8 @@ pub fn local_poses_parallel_with_joint_deltas(
             .enumerate()
             .map(|(index, (model, layers))| {
                 let offsets = joint_deltas.get(out.len() + index).cloned().unwrap_or_default();
+                let mixes = mixes.get(out.len() + index).cloned().unwrap_or_default();
+                let fades = crossfades.get(out.len() + index).cloned().unwrap_or_default();
                 let model = model.clone();
                 let layers = layers.clone();
                 pool.spawn(move |cancel| {
@@ -633,7 +832,7 @@ pub fn local_poses_parallel_with_joint_deltas(
                         .iter()
                         .map(|l| PoseLayer { clip: l.clip.as_ref(), time: l.time, weight: l.weight, looping: l.looping, layer: l.layer, additive: l.additive })
                         .collect();
-                    Ok(local_pose_with_joint_deltas(&model, &bound, &offsets))
+                    Ok(local_pose_with_ordered_crossfades(&model, &bound, &offsets, &mixes, &fades))
                 })
             })
             .collect::<anyhow::Result<Vec<_>>>()?;

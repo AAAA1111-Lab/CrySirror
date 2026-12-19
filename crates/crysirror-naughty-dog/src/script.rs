@@ -20,6 +20,13 @@ use crate::dc::{Dc, TYPE_SCRIPT_LAMBDA};
 use anyhow::{Context, Result, bail, ensure};
 
 pub const ARG_BASE: usize = 24;
+/// UC1 passes arguments in registers 64..80.
+pub const UC1_ARG_BASE: usize = 64;
+
+/// The first argument register of `dc`'s title.
+pub fn arg_base(dc: &Dc) -> usize {
+    if dc.uc1 { UC1_ARG_BASE } else { ARG_BASE }
+}
 pub const MAX_ARGS: usize = 16;
 /// Frame depth of the PPU frame pool is not established; this bounds
 /// runaway recursion.
@@ -102,7 +109,8 @@ impl Thread {
     pub fn new(dc: &Dc, lambda: u32, args: &[u32]) -> Result<Self> {
         ensure!(args.len() <= MAX_ARGS, "too many script arguments");
         let mut f = frame(dc, lambda, args.len() as u32, 0)?;
-        f.regs[ARG_BASE..ARG_BASE + args.len()].copy_from_slice(args);
+        let base = arg_base(dc);
+        f.regs[base..base + args.len()].copy_from_slice(args);
         Ok(Self { frames: vec![f] })
     }
 
@@ -120,6 +128,7 @@ impl Thread {
 
     fn eval(&mut self, dc: &mut Dc, natives: &mut dyn Natives, immediate: bool) -> Result<Outcome> {
         let mut steps = 0u64;
+        let base = arg_base(dc);
         loop {
             steps += 1;
             ensure!(steps <= MAX_STEPS, "script lambda exceeded {MAX_STEPS} instructions");
@@ -163,7 +172,9 @@ impl Thread {
                     r[a] = v;
                 }
                 0x13..=0x15 => {
-                    let name = dc.mem.u32(f.statics + 4 * b as u32)?;
+                    // UC1 compiles `ldstatic rN; lookup rN, rN`: the
+                    // StringId is already in the register.
+                    let name = if dc.uc1 { r[b] } else { dc.mem.u32(f.statics + 4 * b as u32)? };
                     r[a] = match natives.lookup(name) {
                         Some(id) => NATIVE_BASE + id,
                         None => match dc.symbols.get(&name) {
@@ -186,9 +197,9 @@ impl Thread {
                         continue;
                     }
                     ensure!(depth < MAX_DEPTH, "script call depth");
-                    let args: [u32; MAX_ARGS] = r[ARG_BASE..ARG_BASE + MAX_ARGS].try_into()?;
+                    let args: [u32; MAX_ARGS] = r[base..base + MAX_ARGS].try_into()?;
                     let mut callee = frame(dc, target, c as u32, a as u8)?;
-                    callee.regs[ARG_BASE..ARG_BASE + c.min(MAX_ARGS)].copy_from_slice(&args[..c.min(MAX_ARGS)]);
+                    callee.regs[base..base + c.min(MAX_ARGS)].copy_from_slice(&args[..c.min(MAX_ARGS)]);
                     self.frames.push(callee);
                 }
                 0x1c => {
@@ -197,7 +208,7 @@ impl Thread {
                         continue;
                     }
                     ensure!(target >= NATIVE_BASE, "Call through non-native {target:#010x}");
-                    let args: [u32; MAX_ARGS] = r[ARG_BASE..ARG_BASE + MAX_ARGS].try_into()?;
+                    let args: [u32; MAX_ARGS] = r[base..base + MAX_ARGS].try_into()?;
                     let (value, status) = natives.call(dc, target - NATIVE_BASE, &args, c as u32)?;
                     if crate::ss::trace_natives().is_some() {
                         eprintln!("[native result] {value:#010x} {status:?}");
@@ -208,8 +219,8 @@ impl Thread {
                     if immediate {
                         match status {
                             Status::Continue => {}
-                            Status::Suspend => r[ARG_BASE - 1] = 1,
-                            Status::Abort => r[ARG_BASE - 1] = 2,
+                            Status::Suspend => r[base - 1] = 1,
+                            Status::Abort => r[base - 1] = 2,
                         }
                         r[a] = value;
                         continue;
@@ -293,7 +304,7 @@ pub fn lambda_code(dc: &Dc, lambda: u32) -> Result<(u32, Vec<u32>)> {
 /// Never evaluates script writes, waits, branches, or other calls. A caller
 /// must still execute the original lambda and own its scheduling/authority.
 pub(crate) fn literal_native(dc: &Dc, lambda: u32) -> Option<(u32, Vec<u32>)> {
-    if dc.mem.type_of(lambda).ok()? != TYPE_SCRIPT_LAMBDA { return None; }
+    if dc.uc1 || dc.mem.type_of(lambda).ok()? != TYPE_SCRIPT_LAMBDA { return None; }
     let code = dc.mem.u32(lambda).ok()?;
     let statics = dc.mem.u32(lambda.checked_add(4)?).ok()?;
     let bytes = statics.checked_sub(code.checked_add(4)?)?;

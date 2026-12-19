@@ -280,7 +280,7 @@ impl Ctx<'_> {
             }
             "heli-enable-wind" => {
                 let until = self.inner.frame + 30;
-                self.inner.settings.insert(SETTING_HELI_WIND, super::Setting { value: 1, until });
+                self.inner.settings.insert(SETTING_HELI_WIND, super::Setting::through_frame(1, until));
                 ok(0)
             }
             // (heli-set-target-locator heli locator [radius]).

@@ -29,6 +29,69 @@ const CELL: f32 = 4.;
 const MIN_UP: f32 = 0.5;
 const MAX_TRIANGLES: usize = 6 << 20;
 
+/// Positive separation only. The expanded axis-aligned boxes may
+/// intersect at a corner while a diagonal plane separates the entire
+/// swept ball from a face. This covers the original Dive corner we can
+/// certify; lack of such a plane is not a native hit or miss result.
+fn uc1_foreground_diagonal_separates(from:Vec3,delta:Vec3,radius:f32,vertices:[Vec3;3])->bool {
+    use glam::DVec3;
+    let start=from.as_dvec3();
+    let relative=vertices.map(|p|p.as_dvec3()-start);
+    let travel=delta.as_dvec3();
+    // All audited axes have norm sqrt(2); inflate by coordinate
+    // magnitude to cover the preceding f32 piece/frame math too.
+    let magnitude=from.abs().max_element().max(delta.abs().max_element())
+        .max(vertices.into_iter().map(|v|v.abs().max_element()).fold(0_f32,f32::max));
+    let expanded=(f64::from(radius)+f64::from(magnitude.max(1.))*64.*f64::from(f32::EPSILON))
+        *std::f64::consts::SQRT_2;
+    [(DVec3::X,DVec3::Y),(DVec3::Y,DVec3::Z),(DVec3::Z,DVec3::X)]
+        .into_iter().any(|(a,b)|[a+b,a-b].into_iter().any(|axis|{
+            let [p,q,r]=relative.map(|v|v.dot(axis));
+            let sweep=travel.dot(axis);
+            p.min(q).min(r)>sweep.max(0.)+expanded || p.max(q).max(r)<sweep.min(0.)-expanded
+        }))
+}
+
+
+/// Additional strictly valid separating projections for a tilted native
+/// foreground face. The triangle normal and segment×edge axes are not
+/// hit normals: they are only used to prove disjoint enclosures. They
+/// can prove a miss an arbitrary fixed diagonal cannot, without resolving
+/// any overlap, side flag, edge normal or collision response.
+fn uc1_foreground_feature_axes_separate(from:Vec3,delta:Vec3,radius:f32,vertices:[Vec3;3])->bool {
+    let start=from.as_dvec3();
+    let travel=delta.as_dvec3();
+    let relative=vertices.map(|v|v.as_dvec3()-start);
+    let [a,b,c]=relative;
+    let edges=[b-a,c-b,a-c];
+    let normal=edges[0].cross(edges[1]);
+    let magnitude=from.abs().max_element().max(delta.abs().max_element())
+        .max(vertices.into_iter().map(|v|v.abs().max_element()).fold(0_f32,f32::max));
+    let r=f64::from(radius)+f64::from(magnitude.max(1.))*64.*f64::from(f32::EPSILON);
+
+    // Primal support intervals for the swept sphere and for the entire
+    // triangle. A positive gap for ANY finite nonzero axis suffices.
+    // Inflate by the existing f32 snapshot guard before projecting.
+    let separates=|axis:glam::DVec3| {
+        let length=axis.length();
+        if !length.is_finite() || length==0. {return false;}
+        let [p,q,t]=relative.map(|point|point.dot(axis));
+        let sweep=travel.dot(axis);
+        let extent=r*length;
+        p.min(q).min(t)>sweep.max(0.)+extent || p.max(q).max(t)<sweep.min(0.)-extent
+    };
+    separates(normal) || edges.into_iter().any(|edge|separates(travel.cross(edge)))
+        // Vertex against the interior of the center segment can be the
+        // separating direction even when the nearest feature of the
+        // projected triangle is not an entire edge.
+        || relative.into_iter().any(|point| {
+            let length=travel.length_squared();
+            let nearest=if length>0. {travel*(point.dot(travel)/length).clamp(0.,1.)}
+                else {glam::DVec3::ZERO};
+            separates(point-nearest)
+        })
+}
+
 #[derive(Default)]
 pub struct Ground {
     tris: Vec<[[f32; 3]; 3]>,
@@ -94,6 +157,8 @@ struct Body {
     stand: Vec<bool>,
     pat: Vec<u32>,
     groups: Vec<CollisionGroup>,
+    /// Unfiltered original UC1 type-2 faces, kept separate from walkable triangles.
+    uc1_raw_foreground: Option<Vec<Vec<Triangle>>>,
     edges_local: Vec<Edge>,
     edges: Vec<Edge>,
     edge_query: Vec<collision::EdgeQuery>,
@@ -316,7 +381,7 @@ impl Ground {
         }
         let (stand, pat) = (vec![true; local.len()], vec![0; local.len()]);
         let groups = vec![CollisionGroup { hulls:Default::default(), nav_box:None, attachments:vec![],driven:None,solved:None,mass:None,motion:Default::default(),motion_type:None, bound_world:Mat4::IDENTITY, joint: None, triangles: 0..local.len(), edges: 0..0, skin: Mat4::IDENTITY }];
-        let mut body = Body { parenting_joint:None, freeze_nonphysical:false, local, world: Vec::new(), stand, pat, groups, edges_local: Vec::new(), edges: Vec::new(), edge_query: Vec::new(), lo: [0.; 3], hi: [0.; 3], enabled, features: true, character_collision: true, transform: [0.; 16] };
+        let mut body = Body { parenting_joint:None, freeze_nonphysical:false, local, world: Vec::new(), stand, pat, groups, uc1_raw_foreground: None, edges_local: Vec::new(), edges: Vec::new(), edge_query: Vec::new(), lo: [0.; 3], hi: [0.; 3], enabled, features: true, character_collision: true, transform: [0.; 16] };
         body.place(world);
         self.bodies.insert(id, body);
     }
@@ -336,6 +401,15 @@ impl Ground {
         }}
     }
 
+    pub(crate) fn add_uc1_art_collision(
+        &mut self, id: u32, objects: &[collision::Object], world: [f32; 16], enabled: bool,
+    ) {
+        self.add_art_collision(id, objects, world, enabled);
+        if let Some(body) = self.bodies.get_mut(&id) {
+            body.uc1_raw_foreground = Some(objects.iter().map(|object| object.triangles.clone()).collect());
+        }
+    }
+
     fn add_groups<'a>(&mut self, id: u32, objects: impl Iterator<Item = (Option<usize>, Option<u8>, Option<crate::prop_motion::MassFrame>, &'a [Triangle], &'a [Edge])>, world: [f32; 16], enabled: bool) {
         let (mut local, mut stand, mut pat, mut edges_local, mut groups) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
         for (joint, motion_type, mass, triangles, edges) in objects {
@@ -349,7 +423,7 @@ impl Ground {
             collision::append_edges(&mut edges_local, edges);
             groups.push(CollisionGroup { hulls:Default::default(), nav_box:None, attachments:vec![],driven:None,solved:None,mass, motion:Default::default(),bound_world:Mat4::IDENTITY, motion_type, joint, triangles: start..local.len(), edges: edge_start..edges_local.len(), skin: Mat4::IDENTITY });
         }
-        let mut body = Body { parenting_joint:None, freeze_nonphysical:false, local, world: Vec::new(), stand, pat, groups, edges_local, edges: Vec::new(), edge_query: Vec::new(), lo: [0.; 3], hi: [0.; 3], enabled, features: true, character_collision: true, transform: [0.; 16] };
+        let mut body = Body { parenting_joint:None, freeze_nonphysical:false, local, world: Vec::new(), stand, pat, groups, uc1_raw_foreground: None, edges_local, edges: Vec::new(), edge_query: Vec::new(), lo: [0.; 3], hi: [0.; 3], enabled, features: true, character_collision: true, transform: [0.; 16] };
         body.place(world);
         self.bodies.insert(id, body);
     }
@@ -681,6 +755,179 @@ impl Ground {
     /// query. Result +32 bit 6 is checked by the caller.
     pub(crate) fn player_registration_hit(&self, at: Vec3) -> Option<(Option<Support>, RayHit)> {
         self.sphere_cast_owned(at + Vec3::Y * 0.5, -Vec3::Y * 0.85, 0.4, |_| true).ok()?
+    }
+
+    /// Conservative coverage check for a documented native foreground
+    /// group. This never admits visual fallback triangles to the UC1
+    /// camera solver, and disabled bodies do not own active colliders.
+    pub(crate) fn uc1_foreground_bounds_overlap(
+        &self, entity: u32, from: Vec3, delta: Vec3, radius: f32,
+    ) -> Option<bool> {
+        let body = self.bodies.get(&entity)?;
+        let lo = from.min(from + delta) - Vec3::splat(radius);
+        let hi = from.max(from + delta) + Vec3::splat(radius);
+        Some(body.enabled && lo.cmple(body.hi.into()).all() && hi.cmpge(body.lo.into()).all())
+    }
+
+    /// Qualification for the mounted UC1 plate's original geometry.
+    /// Require the still-enabled single original joint group, not the
+    /// entity's render transform or a retired posed-material cache.
+    #[allow(dead_code)]
+    pub(crate) fn uc1_mode5_foreground_piece_frame(&self, entity:u32, joint:usize)->Option<Mat4> {
+        let body=self.bodies.get(&entity)?;
+        let [group]=body.groups.as_slice() else{return None;};
+        let [source]=body.uc1_raw_foreground.as_deref()? else{return None;};
+        (body.enabled && group.joint==Some(joint) && source.len()==12
+            && group.solved.is_none() && group.bound_world.is_finite()).then_some(group.bound_world)
+    }
+
+    /// Conservative overlap against all enabled foreground bodies in a
+    /// mounted native stage, including bodies without translated metadata.
+    pub(crate) fn uc1_foreground_registered_bounds_overlap(
+        &self, from: Vec3, delta: Vec3, radius: f32,
+    ) -> bool {
+        self.bodies.keys().any(|&entity|
+            self.uc1_foreground_bounds_overlap(entity, from, delta, radius) == Some(true))
+    }
+
+    /// Narrow negative receipt for the early UC1 914 movement query.
+    /// A registered compound AABB is only a candidate; exclude it if
+    /// every actual original piece's transformed triangle is disjoint.
+    /// Deliberately don't interpret any foreground PAT bits or trust a
+    /// numerical nearest-point miss. An unported, dirty or malformed
+    /// candidate remains unresolved. Other readers keep their old path.
+    #[allow(dead_code)]
+    pub(crate) fn uc1_foreground_disjoint_native_faces(
+        &self, entity:u32, from:Vec3, delta:Vec3, radius:f32,
+    )->Option<bool>
+    {
+        let body=self.bodies.get(&entity)?;
+        if !body.enabled {return Some(true);}
+        // Body.lo/hi come from the separately filtered host walker
+        // triangles, not necessarily this raw original face stream.
+        // Do not let those bounds hide an original PAT candidate.
+        let faces=body.uc1_raw_foreground.as_ref()?;
+        if faces.is_empty() || body.groups.len()!=faces.len() {return None;}
+        let lo=from.min(from+delta)-Vec3::splat(radius);
+        let hi=from.max(from+delta)+Vec3::splat(radius);
+        if !lo.is_finite() || !hi.is_finite() || radius<=0. {return None;}
+        for (group,faces) in body.groups.iter().zip(faces) {
+            if !group.bound_world.is_finite() || group.bound_world.row(3)!=glam::Vec4::W
+                || faces.is_empty() {return None;}
+            for face in faces {
+                let [a,b,c]=face.vertices.map(|p|group.bound_world.transform_point3(p));
+                if !a.is_finite() || !b.is_finite() || !c.is_finite(){return None;}
+                if a.min(b).min(c).cmple(hi).all() && a.max(b).max(c).cmpge(lo).all()
+                    && !uc1_foreground_diagonal_separates(from,delta,radius,[a,b,c])
+                    && !uc1_foreground_feature_axes_separate(from,delta,radius,[a,b,c])
+                {return Some(false);}
+            }
+        }
+        Some(true)
+    }
+
+    /// Returns only evidence about the *other* bodies; a separately
+    /// admitted mode-5 plate retains its own mandatory narrowphase.
+    pub(crate) fn uc1_foreground_except_native_plate_clear(&self,
+        from:Vec3,delta:Vec3,radius:f32, plate:u32, native_914:bool, allow:impl Fn(u32)->bool,
+    )->bool {
+        self.bodies.iter().all(|(&id,body)|!body.enabled || (allow(id)
+            && (id==plate || if native_914 {
+                self.uc1_foreground_disjoint_native_faces(id,from,delta,radius)==Some(true)
+            }else{
+                self.uc1_foreground_bounds_overlap(id,from,delta,radius)==Some(false)
+            })))
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn uc1_foreground_all_native_faces_disjoint(&self,
+        from:Vec3,delta:Vec3,radius:f32, allow:impl Fn(u32)->bool)->bool
+    {
+        self.bodies.iter().all(|(&entity,body)|{
+            !body.enabled || (allow(entity)
+                && self.uc1_foreground_disjoint_native_faces(entity,from,delta,radius)==Some(true))
+        })
+    }
+
+    /// A near body with no native faces is unresolved, never a false miss.
+    pub(crate) fn uc1_foreground_registered_camera_probe(
+        &self, from: Vec3, delta: Vec3, radius: f32, pat_mask: u32,
+    ) -> Option<Option<f32>> {
+        let mut nearest = None;
+        for &entity in self.bodies.keys() {
+            if self.uc1_foreground_bounds_overlap(entity, from, delta, radius) != Some(true) {
+                continue;
+            }
+            let result = self.uc1_foreground_camera_probe(entity, from, delta, radius, pat_mask)?;
+            if let Some(hit) = result && nearest.is_none_or(|t| hit < t) {
+                nearest = Some(hit);
+            }
+        }
+        Some(nearest)
+    }
+
+    /// Projected sphere cast against the original authored faces in their
+    /// current rigid-group frames, without the character-contact PAT filter.
+    /// The outer option means the authored geometry is known, not that it hit.
+    pub(crate) fn uc1_foreground_camera_probe(
+        &self, entity: u32, from: Vec3, delta: Vec3, radius: f32, pat_mask: u32,
+    ) -> Option<Option<f32>> {
+        let body = self.bodies.get(&entity)?;
+        if !body.enabled { return Some(None); }
+        let faces = body.uc1_raw_foreground.as_ref()?;
+        let lo = from.min(from + delta) - Vec3::splat(radius);
+        let hi = from.max(from + delta) + Vec3::splat(radius);
+        let mut nearest = None::<f32>;
+        for (group, faces) in body.groups.iter().zip(faces) {
+            for face in faces.iter().filter(|face| face.pat & pat_mask == 0) {
+                let vertices = face.vertices.map(|p| group.bound_world.transform_point3(p));
+                let [a, b, c] = vertices;
+                if !a.min(b).min(c).cmple(hi).all() || !a.max(b).max(c).cmpge(lo).all()
+                    || (b - a).cross(c - a).length_squared() == 0.
+                { continue; }
+                if let Some((t, normal)) = crysirror_physics::sweep_ball_triangle_projected(
+                    from, delta, radius, vertices, nearest.unwrap_or(1.),
+                    crysirror_physics::SweepRefinement {
+                        contact_distance: 1e-5, min_closing: 0., max_iterations: 24,
+                    },
+                ) && normal.dot(delta) < 0. && nearest.is_none_or(|old| t < old)
+                { nearest = Some(t); }
+            }
+        }
+        Some(nearest)
+    }
+
+    /// First compatible native foreground piece. The original aiming
+    /// helper is a 301500 ray lane (not the capsule/sphere approximation).
+    pub(crate) fn uc1_foreground_aim_ray(&self, entity: u32, from: Vec3, delta: Vec3)
+        -> Option<Option<f32>>
+    {
+        self.uc1_foreground_joint_hit(entity,from,delta).map(|hit|hit.map(|(fraction,_)|fraction))
+    }
+
+    /// Same stock face order/mask as the existing foreground ray.
+    /// Preserve ownership of a hit on a currently posed joint; shape
+    /// group order is not itself a joint index.
+    pub(crate) fn uc1_foreground_joint_hit(&self, entity: u32, from: Vec3, delta: Vec3)
+        -> Option<Option<(f32,Option<usize>)>>
+    {
+        let body = self.bodies.get(&entity)?;
+        if !body.enabled { return Some(None); }
+        let faces = body.uc1_raw_foreground.as_ref()?;
+        let lo = from.min(from + delta);
+        let hi = from.max(from + delta);
+        let mut best = None::<(f32,Option<usize>)>;
+        for (group, faces) in body.groups.iter().zip(faces) {
+            for face in faces.iter().filter(|face| face.pat & 0x0200 == 0) {
+                let vertices = face.vertices.map(|p| group.bound_world.transform_point3(p));
+                let [a,b,c] = vertices;
+                if a.min(b).min(c).cmple(hi).all() && a.max(b).max(c).cmpge(lo).all()
+                    && let Some(t) = uc1_front_ray_triangle(from,delta,vertices)
+                    && best.is_none_or(|(old,_)|t < old)
+                { best = Some((t,group.joint)); }
+            }
+        }
+        Some(best)
     }
 
     /// A previously standing rider can still have feet on its current
@@ -1058,6 +1305,15 @@ impl Ground {
         self.bodies.get(&id).map(|b| Mat4::from_cols_array(&b.transform))
     }
 
+    #[cfg(all(test,feature="runtime"))]
+    pub(crate) fn uc1_test_body_triangle(&self,id:u32,triangle:usize)->Option<[[f32;3];3]>{
+        self.bodies.get(&id)?.world.get(triangle).copied()
+    }
+
+    pub(crate) fn uc1_binding_state(&self, id: u32) -> Option<(bool, usize)> {
+        self.bodies.get(&id).map(|body| (body.enabled, body.world.len()))
+    }
+
     pub(crate) fn support_transform(&self, contact: Support) -> Option<Mat4> {
         let body = self.bodies.get(&contact.entity).filter(|b| b.enabled && b.character_collision)?;
         Some(body.groups.get(contact.group)?.bound_world)
@@ -1126,6 +1382,14 @@ fn sub(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
 }
 
 /// Möller–Trumbore: the ray parameter of the hit, both faces.
+/// 301310..301348 accepts a negative dot against the hit normal.
+/// Preserve the ray's normalized segment parameter, not metres cut.
+pub(crate) fn uc1_front_ray_triangle(from: Vec3, delta: Vec3, [a,b,c]: [Vec3; 3]) -> Option<f32> {
+    if (b-a).cross(c-a).dot(delta) >= 0. { return None; }
+    let t = ray_triangle(from.to_array(),delta.to_array(),[a.to_array(),b.to_array(),c.to_array()])?;
+    (t <= 1.).then_some(t)
+}
+
 pub(crate) fn ray_triangle(o: [f32; 3], d: [f32; 3], [a, b, c]: [[f32; 3]; 3]) -> Option<f32> {
     let cross = |u: [f32; 3], v: [f32; 3]| [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
     let dot = |u: [f32; 3], v: [f32; 3]| u[0] * v[0] + u[1] * v[1] + u[2] * v[2];
@@ -1212,4 +1476,65 @@ fn articulated_terrain_survives_new_sector_rebuilding_leaf_zero() -> anyhow::Res
     assert_eq!(collect(&mut ground)?, vec![tri(0.5).map(Vec3::from_array)]);
     assert!(collect(&mut ground)?.is_empty());
     Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn uc1_native_914_foreground_feature_axis_excludes_only_strict_gap() {
+    let normal=Vec3::new(1.,2.,3.).normalize();
+    let tangent=normal.cross(Vec3::X).normalize();
+    let bitangent=normal.cross(tangent).normalize();
+    let face=|offset:f32| {
+        let b=normal*offset;
+        [b+6.*tangent+6.*bitangent,b-6.*tangent+6.*bitangent,b-6.*bitangent]
+    };
+    let start=Vec3::ZERO;
+    let move_along=tangent*0.2;
+    let far=face(0.52);
+    assert!(!uc1_foreground_diagonal_separates(start,move_along,0.5,far));
+    assert!(uc1_foreground_feature_axes_separate(start,move_along,0.5,far));
+    assert!(!uc1_foreground_feature_axes_separate(start,move_along,0.5,face(0.5)),
+        "the new projection must not certify a tangent as separated");
+    assert!(!uc1_foreground_feature_axes_separate(start,move_along+normal*0.25,0.5,far),
+        "positive initial gap is not enough when the requested sweep closes it");
+}
+
+#[test]
+fn uc1_native_914_foreground_diagonal_excludes_an_aabb_corner_only() {
+    let corner=|offset:f32|[
+        Vec3::new(-1.,-offset,offset),Vec3::new(1.,-offset,offset),
+        Vec3::new(-1.,-offset,offset+1.),
+    ];
+    let start=Vec3::ZERO;
+    let tangent=Vec3::new(0.2,0.,0.);
+    assert!(uc1_foreground_diagonal_separates(start,tangent,0.501,corner(0.4)));
+    assert!(!uc1_foreground_diagonal_separates(start,tangent,0.501,
+        corner(0.501_f32*std::f32::consts::FRAC_1_SQRT_2)));
+    assert!(!uc1_foreground_diagonal_separates(start,Vec3::new(0.2,-0.3,0.3),0.501,corner(0.4)));
+}
+
+#[cfg(test)]
+#[test]
+fn uc1_native_foreground_miss_checks_raw_faces_and_live_piece_admission() {
+    let mut ground=Ground::default();
+    let face=|x:f32,pat|Triangle{
+        vertices:[Vec3::new(x,0.,-0.25),Vec3::new(x,1.,0.25),Vec3::new(x,0.,0.25)],pat,
+    };
+    let mut compound=collision::Object{triangles:vec![face(-2.,0x17),face(2.,0x17)],..Default::default()};
+    let pos=Vec3::new(0.,0.5,-0.25);
+    let delta=Vec3::new(0.,0.,0.5);
+    let radius=0.501;
+    ground.add_uc1_art_collision(12,&[compound.clone()],Mat4::IDENTITY.to_cols_array(),true);
+    assert_eq!(ground.uc1_foreground_bounds_overlap(12,pos,delta,radius),Some(true));
+    assert!(ground.uc1_foreground_all_native_faces_disjoint(pos,delta,radius,|id|id==12));
+    assert!(!ground.uc1_foreground_all_native_faces_disjoint(pos,delta,radius,|_|false),
+        "an original-looking body without an admitted live owner is not proof");
+    // Filtered host body bounds at x=2 cannot erase the raw original
+    // face at x=0; this narrow helper doesn't infer a PAT rule for it.
+    compound.triangles=vec![face(2.,0x17),face(0.,collision::PAT_PASS_THRU)];
+    ground.add_uc1_art_collision(12,&[compound],Mat4::IDENTITY.to_cols_array(),true);
+    assert_eq!(ground.uc1_foreground_bounds_overlap(12,pos,delta,radius),Some(false));
+    assert!(!ground.uc1_foreground_all_native_faces_disjoint(pos,delta,radius,|_|true));
+    ground.enable_body(12,false);
+    assert!(ground.uc1_foreground_all_native_faces_disjoint(pos,delta,radius,|_|true));
 }

@@ -35,9 +35,10 @@ pub const UC1: Title = Title {
     actors: "actor20.psarc",
     modules: "dc1",
     text: "text1",
-    // DC00 modules without state scripts: the EBOOT has no `Dc*` natives
-    // (the in-game cinematic `igc-*` system), not yet ported.
-    scripts: false,
+    // UC1 DC modules (`ScriptFile` roots, class-tagged values) run in the
+    // shared VM; behaviour is `igc`, state objects and task managers
+    // instead of state scripts (`crate::ss_uc1`).
+    scripts: true,
     packages: true,
     uc2_eboot: false,
 };

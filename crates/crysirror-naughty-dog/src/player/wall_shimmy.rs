@@ -18,6 +18,12 @@ pub(super) const STATES: [&str; 8] = [
     "wall-shimmy-exit-right",
 ];
 const ATTACH: [u32; 2] = [sid(STATES[0]), sid(STATES[1])];
+const UC3_EXIT_STATES: [&str; 2] = [
+    "wall-shimmy-exit-left-run",
+    "wall-shimmy-exit-right-run",
+];
+const UC3_EXIT: [u32; 2] = [sid(UC3_EXIT_STATES[0]), sid(UC3_EXIT_STATES[1])];
+const UC3_EXIT_CLIP: &str = "ledge-walk-r-exit^run";
 const WALK: [u32; 2] = [sid(STATES[4]), sid(STATES[5])];
 const RELEASE: [u32; 2] = [sid(STATES[6]), sid(STATES[7])];
 const CLIPS: [&str; 4] = [
@@ -28,7 +34,7 @@ const CLIPS: [&str; 4] = [
 ];
 
 pub(super) fn owns(id: u32) -> bool {
-    matches!(
+    UC3_EXIT.contains(&id) || matches!(
         id,
         0xef24673a
             | 0x011e0e0c
@@ -50,8 +56,11 @@ pub struct Target {
     distance: f32,
     normal: Vec3,
     enter: u32,
+    uc3: bool,
 }
 impl Target {
+    pub(crate) const UC3_EXIT_STATES: [&str; 2] = UC3_EXIT_STATES;
+
     /// 3ADE0 tests the polygonal hull first; 340C0 seeds the closest
     /// parameter on the nearest chord. 35DB8 refines it with four
     /// projected tangent steps (normalised over the whole curve).
@@ -161,8 +170,75 @@ impl Target {
             distance,
             normal,
             enter,
+            uc3: false,
         }))
     }
+    /// Stock UC3 ordinary ground receiver: 559BAC -> 5592F0 -> 559854.
+    /// This is not the 558B50 -> 559084 climb-up call. Limit this first
+    /// path to open ordinary rows; ambiguous/unsupported candidates are
+    /// not permission to choose a further rail.
+    pub(crate) fn acquire_uc3<'a>(
+        paths: impl Iterator<Item = &'a Spline>,
+        root: Vec3,
+        stick: Vec3,
+        actor_z: Vec3,
+    ) -> Option<Self> {
+        let wish = horizontal(stick);
+        if wish == Vec3::ZERO || !root.is_finite() || !actor_z.is_finite() {
+            return None;
+        }
+        let mut winner = None;
+        let mut best = f32::INFINITY;
+        let mut ambiguous = false;
+        let mut count = 0;
+        for path in paths {
+            if !path.properties.contains(&(0x2566_6a68, 4, 0xedf7_9e36)) || path.segments() == 0 {
+                continue;
+            }
+            let Some((point, distance)) = Self::project(path, root) else { continue };
+            count += 1;
+            if count > 32 {
+                return None;
+            }
+            // 556318 reads the inverted 8c9a and both other mode bytes;
+            // 559584 can apply a different end preference/dot threshold.
+            // The basic ground path never guesses those command semantics.
+            if path.parent.is_some() || path.flags != 0 || !path.ordinary_wall_point_profile
+                || path.properties.iter().any(|&(k, _, v)| {
+                    matches!(k, 0x8c9a_8234 | 0x8861_55f6 | 0x26b1_c0dc | 0x5772_8c61) && v != 0
+                })
+            {
+                return None;
+            }
+            let offset = point - root;
+            // 55979C ordinary dot > .1, then lower full XYZ distance
+            // score; the native finite candidate array controls ties.
+            if horizontal(offset).dot(wish) <= 0.1 {
+                continue;
+            }
+            let score = offset.length_squared();
+            let forward = -Vec3::Y.cross(path.at(distance).1).normalize_or_zero();
+            if forward == Vec3::ZERO || score > best {
+                continue;
+            }
+            if score == best {
+                ambiguous = true;
+                continue;
+            }
+            let x = Vec3::Y.cross(forward);
+            // 559940 / 559970: the original actor's +Z against the
+            // advancing spline frame's +X chooses left for a negative dot,
+            // not the offset from the actor to the path.
+            let enter = ATTACH[usize::from(actor_z.dot(x) >= 0.)];
+            winner = Some(Self {
+                path: Box::new(path.clone()), distance, normal: forward, enter, uc3: true,
+            });
+            ambiguous = false;
+            best = score;
+        }
+        (!ambiguous).then_some(winner).flatten()
+    }
+
     fn right(&self) -> Vec3 {
         Vec3::Y.cross(self.normal)
     }
@@ -183,6 +259,18 @@ impl Target {
             }
         }
     }
+    // The stock UC3 channel tests use the live AP translation (7D6F70),
+    // not the rendered pelvis offset. The cutoffs are squared distances.
+    // 557A78 -> subclass +3c (5571F4) uses .05; 55756C fallback uses .025
+    // and requests idle instead of the older title's forced exit-to-idle.
+    fn uc3_outbound(&self, dir: Vec3, limit_squared: f32) -> bool {
+        let point = self.path.at(self.distance).0;
+        [0., self.path.length()].into_iter().any(|s| {
+            let (end, tangent) = self.path.at(s);
+            let out = if s == 0. { -tangent } else { tangent };
+            point.distance_squared(end) < limit_squared && out.dot(dir) >= 0.
+        })
+    }
     // 6A8B28 is directional; simply arriving at either end isn't release.
     fn exiting(&self, dir: Vec3) -> bool {
         let point = self.path.at(self.distance).0;
@@ -198,6 +286,7 @@ impl Target {
 pub(super) struct Action {
     target: Target,
     exit_clip: Option<u32>,
+    exit_run_available: bool,
 }
 impl Action {
     pub(super) fn start(
@@ -220,17 +309,34 @@ impl Action {
                 }
             }
         }
+        let exit_run_available = target.uc3
+            && UC3_EXIT.into_iter().all(|s| table.get(s).is_some())
+            && [sid(UC3_EXIT_CLIP), sid("ledge-walk-r-exit^run@mirror")]
+                .into_iter().all(|s| clips.get(&s).is_some_and(|c| c.phase_period() > 0.
+                    && c.grip_goal_at(0.).is_some()));
         // 6A81D4: first request owns channel 0 until it hands off to idle.
         anim.machine.force(target.enter, 0.2);
         Some(Self {
             target: target.clone(),
             exit_clip: None,
+            exit_run_available,
         })
     }
     pub(super) fn tick(&mut self, anim: &mut Animator, table: &StateTable, frame: &Frame) -> bool {
         let id = anim.machine.state;
         if frame.death.is_some() || !owns(id) {
             return false;
+        }
+        if self.target.uc3 && UC3_EXIT.contains(&id) {
+            // Installed +86B00/+86B30 target the run role at the
+            // authored pre-tick phase (.8); do not wait for clip end.
+            let duration = anim.clock_duration();
+            if duration > 0. && table.get(id).and_then(|s| s.auto())
+                .filter(|e| e.target == sid("run")).and_then(|e| e.phase_start())
+                .is_some_and(|at| anim.machine.time / duration >= at) {
+                anim.machine.request(table, sid("auto"));
+            }
+            return true;
         }
         if ATTACH.contains(&id) || RELEASE.contains(&id) {
             return true;
@@ -245,7 +351,22 @@ impl Action {
             anim.machine.request(table, 0x4d45adc7);
         } else if lateral.abs() > 0.5 {
             let right = lateral > 0.;
-            if self.target.exiting(side * lateral.signum()) {
+            let direction = side * lateral.signum();
+            if self.target.uc3 {
+                let sign = usize::from(right);
+                if self.exit_run_available && self.target.uc3_outbound(direction, 0.05) {
+                    self.exit_clip = Some(if right {
+                        sid(UC3_EXIT_CLIP)
+                    } else {
+                        sid("ledge-walk-r-exit^run@mirror")
+                    });
+                    anim.machine.force(UC3_EXIT[sign], 0.2);
+                } else if self.target.uc3_outbound(direction, 0.025) {
+                    anim.machine.request(table, 0x4d45adc7);
+                } else {
+                    anim.machine.request(table, if right { 0xe2d1872c } else { 0x8e6fcc68 });
+                }
+            } else if self.target.exiting(direction) {
                 let sign = usize::from(right);
                 self.exit_clip = Some(if right {
                     sid(CLIPS[3])
@@ -277,7 +398,9 @@ impl Action {
             anim.main_sample()?
         } else {
             let key = self.exit_clip?;
-            (key, clips.get(&key)?.phase_period())
+            let time = anim.machine.previous.filter(|(from, _)| self.target.uc3 && UC3_EXIT.contains(from))
+                .map_or_else(|| clips.get(&key).map(|c| c.phase_period()), |(_, time)| Some(time))?;
+            (key, time)
         };
         if WALK.contains(&state) {
             let l = layers.iter().find(|l| sid(&l.clip) == key)?;
@@ -292,7 +415,7 @@ impl Action {
         let rot = face * turn;
         // The acquire and release contracts use the ordinary D720B8
         // AP owner with a .2 s transition, not a snap to the first key.
-        let weight = if ATTACH.contains(&state) || RELEASE.contains(&state) {
+        let weight = if ATTACH.contains(&state) || RELEASE.contains(&state) || UC3_EXIT.contains(&state) {
             layers
                 .iter()
                 .find(|l| sid(&l.clip) == key)?

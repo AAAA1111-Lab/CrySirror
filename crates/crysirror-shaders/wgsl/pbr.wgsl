@@ -441,7 +441,27 @@ fn range_window(d2: f32, r: f32) -> f32 {
 fn shared_point(light:Light)->bool {
     return light.direction_kind.w<0.5 && light.intensity.w<0.0 && !(frame.rt_shadow.y>0.5 && light.cone.w>0.5);
 }
+// Original RSX half destinations round the signed normalized radius and
+// LUT sample. Implement binary16 round-to-even without requiring Metal
+// SHADER_FLOAT16_IN_FLOAT32 (ordinary WGSL f32 and u32 are sufficient).
+fn radial_half(v:f32)->f32 {
+    let m=abs(v);
+    let bits=bitcast<u32>(m);
+    if m >= 0.00006103515625 {
+        return sign(v)*bitcast<f32>((bits+4095u+((bits>>13u)&1u))&0xffffe000u);
+    }
+    let span=m*16777216.;
+    let floor_span=floor(span);
+    let fraction=span-floor_span;
+    let round_up=fraction>0.5 || (fraction==0.5 && (u32(floor_span)&1u)!=0u);
+    return sign(v)*(floor_span+select(0.,1.,round_up))*0.000000059604644775390625;
+}
 fn point_attenuation(d2:f32, r:f32, exponent:f32)->f32 {
+    if exponent == -100. {
+        // 256 equal UNORM8 texel values, sample between texel centres.
+        let u=radial_half(1.+radial_half(-min(sqrt(d2)/r,1.)));
+        return radial_half(clamp((256.*u-.5)/255.,0.,1.));
+    }
     if exponent>0. {return pow(clamp(1.-d2/(r*r),0.,1.),exponent);}
     if exponent<0. {return pow(clamp(1.-sqrt(d2)/r,0.,1.),-exponent-1.);}
     return range_window(d2,r)/d2;
@@ -533,7 +553,21 @@ fn fs_screen_light(@builtin(position) clip:vec4<f32>)->@location(0) vec4<f32> {
     return vec4<f32>(irradiance,visibility);
 }
 
-fn local_lights(world: vec3<f32>, clip: vec2<f32>, ng: vec3<f32>, n: vec3<f32>, v: vec3<f32>, base: vec3<f32>, metallic: f32, f0: vec3<f32>, a: f32, nv: f32) -> vec3<f32> {
+fn temple_stone_point_normal(uv:vec2<f32>,mask:f32,ng:vec3<f32>,tangent:vec4<f32>)->vec3<f32>{
+    let softness=material.indirect.w;
+    let h=textureSample(t_opacity,s_material,uv).g;
+    let a=textureSample(t_normal,s_material,uv).ag;
+    let b=textureSample(t_mr,s_material,uv*material.liquid_tiling.z).ag;
+    // Native normal FP51 +0x020..+0x250: it mixes the two encoded AG
+    // pairs first, and reconstructs Z only after the height interpolation.
+    let w=clamp((h-fma(mask,1.+2.*softness,-2.*softness))/(2.*softness),0.,1.);
+    let xy=2.*mix(b,a,w)-1.;
+    let n=layered_prepass_normal(ng,tangent,vec3<f32>(xy,sqrt(max(1.-dot(xy,xy),0.))));
+    // Native buffer stores the shifted signed vectors in 8-bit lanes. The
+    // post sphere reads them back as-is; no final GLSL normalize().
+    return 2.*round(clamp(0.5*n+0.5,vec3<f32>(0.),vec3<f32>(1.))*255.)/255.-1.;
+}
+fn local_lights(world: vec3<f32>, clip: vec2<f32>, ng: vec3<f32>, n: vec3<f32>, legacy_n: vec3<f32>, v: vec3<f32>, base: vec3<f32>, metallic: f32, f0: vec3<f32>, a: f32, nv: f32) -> vec3<f32> {
     if frame.clusters.z < 0.5 {
         return vec3<f32>(0.0);
     }
@@ -593,6 +627,8 @@ fn local_lights(world: vec3<f32>, clip: vec2<f32>, ng: vec3<f32>, n: vec3<f32>, 
         var atten = range_window(d2, r) / d2;
         if exponent > 0.0 {
             atten = pow(clamp(1.0 - d2 / (r * r), 0.0, 1.0), exponent);
+        } else if exponent == -100. {
+            atten = point_attenuation(d2,r,exponent);
         } else if exponent < 0.0 {
             atten = pow(clamp(1.0 - sqrt(d2) / r, 0.0, 1.0), -exponent - 1.0);
         }
@@ -606,8 +642,10 @@ fn local_lights(world: vec3<f32>, clip: vec2<f32>, ng: vec3<f32>, n: vec3<f32>, 
                 vis = local_shadow(li.intensity.w, kind, world, li.position_range.xyz, ng);
             }
         }
+        let lambert=base*max(dot(n,l),0.);
         var lobe=brdf(n,v,l,base,metallic,f0,a,nv);
-        if use_screen_points && shared_point(li) {lobe-=base*max(dot(n,l),0.);}
+        if exponent == -100. {lobe=base*max(dot(legacy_n,l),0.);}
+        if use_screen_points && shared_point(li) {lobe-=lambert;}
         sum+=lobe*li.intensity.rgb*(emit*atten*vis);
     }
     return sum;
@@ -1722,7 +1760,11 @@ fn fs_main(i: VertexOut, @builtin(front_facing) front: bool) -> @location(0) vec
         base_ambient=base.rgb*instance_diffuse_light(n,diffuse_irr);
     }
     let ambient = (base_ambient + specular_ibl) * occlusion * material.indirect.x;
-    let local = local_lights(i.world, i.clip.xy, ng, n, v, base.rgb, metallic, f0, max(a, 0.002), nv);
+    var legacy_n=n;
+    if material.indirect.w>0. {
+        legacy_n=temple_stone_point_normal(uv,i.aux.w,ng,i.tangent);
+    }
+    let local = local_lights(i.world, i.clip.xy, ng, n, legacy_n, v, base.rgb, metallic, f0, max(a, 0.002), nv);
     let fog = height_fog(i.world);
     let color=mix(direct+local+ambient+emissive, fog.rgb, fog.a);
     if frame.misc.w > 0.5 {

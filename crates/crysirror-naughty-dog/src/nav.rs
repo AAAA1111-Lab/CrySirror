@@ -40,7 +40,7 @@ use crate::collision::Edge;
 use crate::mesh::Loaded;
 use anyhow::{Context, Result, ensure};
 use glam::Vec3;
-use std::collections::{BinaryHeap, HashMap};
+use std::collections::{BinaryHeap, HashMap, HashSet};
 
 // Stage and Navigation also compile without the runtime registration feature.
 pub(crate) mod local_contact;
@@ -152,6 +152,72 @@ impl NavMesh {
         Ok(Self { name: name.unwrap_or_default(), id: p.u32(at + 0x48)?, parent: (parent != 0).then_some(parent), origin: v(at)?, polys, links })
     }
 
+    /// Retail UC1 fixed-frame NAV_MESH_1. 0x458390/0x4583d0 read
+    /// the 16-bit polygon count (+0x20) and table (+0x24), stepping by
+    /// 80 bytes. 0x454b08/0x455be8 use count +1/adjacency +2..+5.
+    /// For original seam pairs 0x458428..0x45873c links 16-byte rows
+    /// through +0x30 with SID and the authored +0xc/+0xd polygon bytes.
+    fn read_uc1(p: &Loaded, at: usize, level_translation: Vec3) -> Result<Option<Self>> {
+        let count = usize::from(p.u16(at + 0x20)?);
+        let byte = |o: usize| p.data.get(o).copied().context("UC1 nav field outside package");
+        if count == 0 { return Ok(None) }
+        ensure!(count <= 255, "UC1 nav polygon count");
+        let link_count = usize::from(byte(at + 0x22)?);
+        let mut links = Vec::with_capacity(link_count);
+        if link_count > 0 {
+            let base = p.ptr(at + 0x30)?;
+            let mut ids = HashSet::new();
+            let mut used = HashSet::new();
+            for i in 0..link_count {
+                let a = base + 16 * i;
+                let (id, poly, pre_link) = (p.u32(a)?, byte(a + 12)?, byte(a + 13)?);
+                if id == 0 || !ids.insert(id) || poly == pre_link
+                    || usize::from(poly) >= count || usize::from(pre_link) >= count
+                    || !used.insert(poly) || !used.insert(pre_link)
+                    || p.u32(a + 4)? != 0 || p.u32(a + 8)? != 0 || p.u16(a + 14)? != u16::MAX
+                { return Ok(None); }
+                links.push(Link { id, poly, pre_link });
+            }
+        } else if p.u32(at + 0x30)? != 0 {
+            return Ok(None);
+        }
+        let base = p.ptr(at + 0x24)?;
+        let vector = |o: usize| -> Result<Vec3> {
+            let v = Vec3::new(p.f32(o)?, p.f32(o + 4)?, p.f32(o + 8)?);
+            ensure!(v.is_finite(), "invalid UC1 nav coordinate");
+            Ok(v)
+        };
+        let mut polys = Vec::with_capacity(count);
+        for i in 0..count {
+            let a = base + 80 * i;
+            let (flags, link) = match p.data.get(a + 6..a + 12).context("UC1 nav polygon header")? {
+                [0, NONE, 0, 0, 0, 0] if !links.iter().any(|l| usize::from(l.poly) == i || usize::from(l.pre_link) == i) => (0, NONE),
+                [0, link, 0x20, 0, 0, 0]
+                    if links.get(usize::from(*link)).is_some_and(|l| usize::from(l.poly) == i)
+                    => (POLY_LINK, *link),
+                // Pre-link stays a local traversable face before its
+                // partner loads; it is not itself a redirect portal.
+                [0, link, 0x40, 0, 0, 0]
+                    if links.get(usize::from(*link)).is_some_and(|l| usize::from(l.pre_link) == i)
+                    => (0, NONE),
+                _ => return Ok(None),
+            };
+            ensure!(usize::from(byte(a)?) == i, "UC1 nav polygon index");
+            let n = usize::from(byte(a + 1)?);
+            ensure!((3..=4).contains(&n), "UC1 nav polygon vertex count");
+            let neighbours = [byte(a + 2)?, byte(a + 3)?, byte(a + 4)?, byte(a + 5)?];
+            ensure!(neighbours.iter().all(|&edge| edge == NONE || usize::from(edge) < count),
+                "UC1 nav neighbour outside this mesh");
+            let vertices = [vector(a + 0x10)?, vector(a + 0x20)?, vector(a + 0x30)?, vector(a + 0x40)?];
+            ensure!(n == 4 || (vertices[3] == vertices[0] && neighbours[3] == NONE),
+                "UC1 ordinary triangle padding");
+            polys.push(Poly { vertices, count: n, flags, link, neighbours, cost: 1. });
+        }
+        let origin = vector(at)? + level_translation;
+        ensure!(origin.is_finite(), "invalid UC1 nav origin");
+        Ok(Some(Self { name: String::new(), id: 0, parent: None, origin, polys, links }))
+    }
+
     /// The polygon holding `point` (level frame): not blocked, containing
     /// it in XZ, the least vertical distance outside its height range and
     /// within the tolerance (`sub_2B8748`; the lookup grid only narrows the
@@ -197,6 +263,7 @@ pub struct Navigation {
     pub meshes: Vec<NavMesh>,
     /// `(mesh, link)` → the partner's pre-link polygon.
     partners: HashMap<(usize, usize), PolyRef>,
+    uc1_link_meshes: HashSet<usize>,
     contact_residents: Vec<local_contact::ResidentContactMesh>,
     object_face_grids: HashMap<local_contact::ResidentContactMesh, object_face::ObjectFaceGrid>,
 }
@@ -210,7 +277,8 @@ impl Clone for Navigation {
         let object_face_grids = self.contact_residents.iter().zip(&contact_residents)
             .filter_map(|(old, new)| Some((*new, self.object_face_grids.get(old)?.clone())))
             .collect();
-        Self { meshes: self.meshes.clone(), partners: self.partners.clone(), contact_residents, object_face_grids }
+        Self { meshes: self.meshes.clone(), partners: self.partners.clone(), uc1_link_meshes: self.uc1_link_meshes.clone(),
+            contact_residents, object_face_grids }
     }
 }
 
@@ -262,6 +330,18 @@ impl Navigation {
         Ok(())
     }
 
+    pub(crate) fn add_uc1_package(&mut self, p: &Loaded, level_translation: Vec3) -> Result<usize> {
+        let meshes = p.directory.items.iter().filter(|i| i.kind == "NAV_MESH_1")
+            .map(|item| NavMesh::read_uc1(p, item.payload_offset as usize, level_translation))
+            .collect::<Result<Vec<_>>>()?;
+        let skipped = meshes.iter().filter(|mesh| mesh.is_none()).count();
+        for mesh in meshes.into_iter().flatten() {
+            if !mesh.links.is_empty() { self.uc1_link_meshes.insert(self.meshes.len()); }
+            self.add(mesh);
+        }
+        Ok(skipped)
+    }
+
     pub(crate) fn contact_resident(&self, index: usize) -> Option<local_contact::ResidentContactMesh> {
         let mesh = self.meshes.get(index)?;
         let resident = *self.contact_residents.get(index)?;
@@ -277,24 +357,34 @@ impl Navigation {
     /// polygon must be a quad with a vertex within 5 cm of the link
     /// polygon's vertex 1 (`LoginLink`, `sub_2BBC30`).
     fn link(&mut self) {
-        let mut by_id: HashMap<u32, Vec<(usize, usize)>> = HashMap::new();
+        let mut by_id: HashMap<(bool, u32), Vec<(usize, usize)>> = HashMap::new();
         for (m, mesh) in self.meshes.iter().enumerate() {
             for (k, l) in mesh.links.iter().enumerate() {
-                by_id.entry(l.id).or_default().push((m, k));
+                by_id.entry((self.uc1_link_meshes.contains(&m), l.id)).or_default().push((m, k));
             }
         }
         self.partners.clear();
-        for pair in by_id.values().filter(|v| v.len() == 2) {
-            for (&(m, k), &(n, l)) in [(&pair[0], &pair[1]), (&pair[1], &pair[0])] {
-                let (a, b) = (&self.meshes[m], &self.meshes[n]);
-                let Some(lp) = a.polys.get(usize::from(a.links[k].poly)) else { continue };
-                let target = usize::from(b.links[l].pre_link);
-                let Some(dp) = b.polys.get(target) else { continue };
-                let anchor = a.origin + lp.vertices[1];
-                if dp.count == 4 && dp.vertices.iter().any(|v| (b.origin + *v).distance_squared(anchor) < 0.0025) {
-                    self.partners.insert((m, k), (n, target));
-                }
-            }
+        for (&(uc1, _), pair) in by_id.iter().filter(|(_, v)| v.len() == 2) {
+            let validate = |(m,k): (usize, usize), (n,l): (usize, usize)| {
+                let (a,b): (&NavMesh, &NavMesh) = (&self.meshes[m], &self.meshes[n]);
+                let lp = a.polys.get(usize::from(a.links.get(k)?.poly))?;
+                let target = usize::from(b.links.get(l)?.pre_link);
+                let dp = b.polys.get(target)?;
+                // UC1 native 0x457d90..0x457f84 tests the first source
+                // vertex against the destination quad. 0x7a2858 is
+                // 0.0001 square metres, not the sequel's 5 cm radius.
+                let anchor = a.origin + lp.vertices[if uc1 { 0 } else { 1 }];
+                let tolerance = if uc1 { f32::from_bits(0x38d1_b717) } else { 0.0025 };
+                (dp.count == 4 && dp.vertices.iter().any(|v|
+                    (b.origin + *v).distance_squared(anchor) < tolerance)).then_some((n, target))
+            };
+            let (a, b) = (pair[0], pair[1]);
+            let (ab, ba) = (validate(a,b), validate(b,a));
+            // UC1 Login tests both directions (0x458740/0x458754)
+            // and tears down both registrations if either side fails.
+            if uc1 && (a.0 == b.0 || ab.is_none() || ba.is_none()) { continue; }
+            if let Some(target) = ab { self.partners.insert(a, target); }
+            if let Some(target) = ba { self.partners.insert(b, target); }
         }
     }
 
@@ -404,6 +494,41 @@ impl Navigation {
         // need a separate traversal action. Do not invent a new connection.
         let (s,p)=self.find(start).map(|s|(s,start)).or_else(||project(start,1.,Some(g.0)))?;
         self.path_between(self.resolve(s)?,self.resolve(g)?,p,q)
+    }
+
+    /// BCUS98103 3c08e0 -> 458f78 -> 457828 plus 4590e8.
+    /// The 0.5 and 1.0 fields are *not* separate reach cutoffs:
+    /// 45792c squares and sums them; 457a0c..457a48 compares
+    /// horizontal displacement plus the vertical excess above the
+    /// second field. Keep this separate from the sequel SSC projection.
+    pub(crate) fn uc1_igc_projected_path(&self,start:Vec3,goal:Vec3)->Option<Vec<Vec3>>{
+        if let Some(direct)=self.path(start,goal){return Some(direct)}
+        let nearest=|at:Vec3|->Option<(PolyRef,Vec3)>{
+            if let Some(face)=self.find(at){return Some((face,self.floor_point(at)?))}
+            let mut best=None;
+            let mut cost=0.5f32.mul_add(0.5,1.);
+            for (m,mesh) in self.meshes.iter().enumerate(){
+                for (i,poly) in mesh.polys.iter().enumerate(){
+                    if poly.flags&POLY_BLOCKED!=0{continue}
+                    for k in 0..poly.count{
+                        let v=mesh.origin+poly.vertices[k];
+                        let edge=poly.vertices[(k+1)%poly.count]-poly.vertices[k];
+                        let r=at-v;
+                        let horizontal=edge.x.mul_add(edge.x,edge.z*edge.z);
+                        if horizontal<=1e-10{continue}
+                        let q=v+edge*(r.x.mul_add(edge.x,r.z*edge.z)/horizontal).clamp(0.,1.);
+                        let d=q-at;
+                        let vertical=(d.y.abs()-1.).max(0.);
+                        let weight=d.x.mul_add(d.x,d.z.mul_add(d.z,vertical*vertical));
+                        if weight<cost{cost=weight;best=Some(((m,i),q));}
+                    }
+                }
+            }
+            best
+        };
+        let (start_poly,start)=nearest(start)?;
+        let (goal_poly,goal)=nearest(goal)?;
+        self.path_between(self.resolve(start_poly)?,self.resolve(goal_poly)?,start,goal)
     }
 
     fn path_between(&self,s:PolyRef,g:PolyRef,start:Vec3,goal:Vec3)->Option<Vec<Vec3>> {
@@ -553,6 +678,10 @@ pub struct Spline {
     pub properties: Vec<(u32, u32, u32)>,
     /// +2C, per-point fields read by 33A8C and 33B9C (actions/delays).
     pub has_point_properties: bool,
+    /// Retail ordinary WallShimmy spline point-schema receipt. This is
+    /// separate from a waypoint action/delay table and never makes an
+    /// unsupported path eligible for an ordinary scripted patrol.
+    pub(crate) ordinary_wall_point_profile: bool,
     /// Supported arrival table, including empty slots; None means that
     /// this schema is not handled, not permission to ignore its effects.
     pub patrol_knots: Option<Vec<PatrolKnot>>,
@@ -580,6 +709,17 @@ impl Spline {
 
     pub fn segments(&self) -> usize {
         (self.points.len() + usize::from(self.closed())).saturating_sub(1)
+    }
+
+    fn build_arc(&mut self) {
+        let mut total = 0.;
+        for s in 0..self.segments() {
+            total += self.arc_length(s, 1.);
+            self.cumulative.push(total);
+        }
+        if !self.linear() {
+            self.arc = (0..self.segments()).map(|s| self.arc_table(s)).collect();
+        }
     }
 
     pub fn length(&self) -> f32 {
@@ -704,6 +844,47 @@ impl Spline {
     }
 }
 
+/// The plain BCAS25009 wall profiles retain a constant waypoint yaw
+/// (EA68570B: 15C1A0, waypoint-facing, not the ground WallShimmy selector),
+/// null alternate event and default point scale when the columns exist.
+/// Accept the observed one/three-column schemas only; do not use this to
+/// discard unknown values or to admit a path with nondefault node effects.
+fn ordinary_wall_point_profile(p: &Loaded, at: usize, n: usize) -> bool {
+    let parse = || -> Option<bool> {
+        if n < 2 || p.u32(at).ok()? as usize != n {
+            return Some(false);
+        }
+        let fields = p.u32(at + 4).ok()?;
+        if !matches!(fields, 1 | 3) {
+            return Some(false);
+        }
+        let columns = p.ptr(at + 8).ok()?;
+        let mut seen = 0u8;
+        for i in 0..fields as usize {
+            let column = columns + 12 * i;
+            let vals = p.ptr(column + 8).ok()?;
+            let (flag, expected) = match (p.u32(column).ok()?, p.u32(column + 4).ok()?) {
+                (0xea68_570b, 2) => {
+                    let bits = p.u32(vals).ok()?;
+                    if !f32::from_bits(bits).is_finite() {
+                        return Some(false);
+                    }
+                    (1, bits)
+                }
+                (0xc3a0_a758, 0) => (2, 0),
+                (0x1af5_251c, 2) => (4, 1.0f32.to_bits()),
+                _ => return Some(false),
+            };
+            if seen & flag != 0 || (0..n).any(|k| p.u32(vals + 4 * k).ok() != Some(expected)) {
+                return Some(false);
+            }
+            seen |= flag;
+        }
+        Some(seen == if fields == 1 { 1 } else { 7 })
+    };
+    parse().unwrap_or(false)
+}
+
 /// Every spline of a package's `SPLINE_TABLE` items (`u32` count, 48-byte
 /// records); lengths and arc tables are computed as at login.
 pub fn splines(p: &Loaded, directory: &crate::package::Directory) -> Result<Vec<Spline>> {
@@ -742,19 +923,85 @@ pub fn splines(p: &Loaded, directory: &crate::package::Directory) -> Result<Vec<
                 Err(_) => Vec::new(),
             };
             let mut spline = Spline { id: p.u32(a)?, parent, flags: p.u32(a + 0xc)?, properties, has_point_properties: p.ptr(a + 0x2c).is_ok(),
+                ordinary_wall_point_profile: p.ptr(a + 0x2c).ok().is_some_and(|at| ordinary_wall_point_profile(p, at, count)),
                 patrol_knots: p.ptr(a + 0x2c).ok().and_then(|t| PatrolKnot::read(p, t, count)), points, cumulative: Vec::new(), arc: Vec::new() };
-            let mut total = 0.;
-            for s in 0..spline.segments() {
-                total += spline.arc_length(s, 1.);
-                spline.cumulative.push(total);
-            }
-            if !spline.linear() {
-                spline.arc = (0..spline.segments()).map(|s| spline.arc_table(s)).collect();
-            }
+            spline.build_arc();
             out.push(spline);
         }
     }
     Ok(out)
+}
+
+/// Retail UC1 SplineData records are 20 bytes and do not contain
+/// UC2 parent/loop flags and precomputed arcs. 0x1a5100 reads the
+/// node count and +4 control points and clamps at both ends. Admit
+/// named ordinary paths only; typed/audio/rail-entry attributes are
+/// not radial controls and need their own consumer.
+pub(crate) fn uc1_named_splines(p: &Loaded, origin: Vec3) -> Result<(Vec<Spline>, usize)> {
+    uc1_level_splines(p,origin,false)
+}
+
+/// Calendar's StateObject controls the original typed ladder registry
+/// entry. Keep that entry typed; it isn't an ordinary NPC/rail route.
+pub(crate) fn uc1_level_splines(p:&Loaded,origin:Vec3,calendar_ladder:bool)->Result<(Vec<Spline>,usize)> {
+    let mut out = Vec::new();
+    let mut skipped = 0;
+    let mut ids = std::collections::HashSet::new();
+    for item in p.directory.items.iter().filter(|i| i.kind == "SPLINE_TABLE") {
+        let at = item.payload_offset as usize;
+        let count = p.u32(at)? as usize;
+        ensure!(count <= 4096, "UC1 spline count");
+        for i in 0..count {
+            let a = at + 4 + i * 20;
+            let point_count = p.u32(a)? as usize;
+            ensure!(point_count <= 4096, "UC1 spline point count");
+            let id = p.u32(a + 8)?;
+            let prop_count=p.u32(a+0xc)?;
+            let typed_ladder=calendar_ladder && point_count==3 && prop_count==2 && id==crate::dc::sid("spline-675");
+            if point_count < 3 || !(prop_count==1 || typed_ladder) {
+                skipped+=1;
+                continue;
+            }
+            let prop=p.ptr(a+0x10)?;
+            let row=|p_at|->Result<Option<(u32,u32,u32)>>{
+                if p.u32(p_at+4)?!=3{return Ok(None);}
+                let text_ptr=p.ptr(p_at+8)?;
+                let text=p.data.get(text_ptr..).context("UC1 spline field outside package")?;
+                let end=text.iter().take(512).position(|&c|c==0).context("UC1 spline string not terminated")?;
+                Ok(Some((p.u32(p_at)?,3,crate::dc::sid_bytes(&text[..end]))))
+            };
+            let Some(first_prop)=row(prop)? else{skipped+=1;continue;};
+            let properties=if typed_ladder{
+                let expected_type=(crate::dc::sid("type"),3,crate::dc::sid("ladder"));
+                let expected_name=(crate::dc::sid("name"),3,id);
+                if first_prop!=expected_type || row(prop+12)?!=Some(expected_name) {
+                    skipped+=1;continue;
+                }
+                vec![first_prop,expected_name]
+            }else{
+                if first_prop.0!=crate::dc::sid("name"){skipped+=1;continue;}
+                vec![first_prop]
+            };
+            // The retail manager (1ab900) registers the SplineData
+            // record itself, then 1a49f8/1a4a50 compare its +8 stored ID.
+            // The 'name' property is independent metadata. Renamed original
+            // paths in temple-0a have different property hashes; rejecting
+            // them used to discard all the package's ordinary splines.
+            ensure!(ids.insert(id), "duplicate UC1 spline id {id:08x}");
+            let first = p.ptr(a + 4)?;
+            let points = (0..point_count).map(|n| {
+                let q = first + n * 16;
+                let v = Vec3::new(p.f32(q)?, p.f32(q + 4)?, p.f32(q + 8)?) + origin;
+                ensure!(v.is_finite(), "invalid UC1 spline point");
+                Ok(v)
+            }).collect::<Result<Vec<_>>>()?;
+            let mut spline = Spline { id, parent: None, flags: 0, properties,
+                has_point_properties:false, ordinary_wall_point_profile:false, patrol_knots:None, points, cumulative:Vec::new(), arc:Vec::new() };
+            spline.build_arc();
+            out.push(spline);
+        }
+    }
+    Ok((out, skipped))
 }
 
 /// A cover point (`sub_197F10`).
@@ -866,7 +1113,7 @@ mod tests {
 
     #[test]
     fn catmull_rom_spline_ends_and_length() {
-        let mut s = Spline { id: 0, parent: None, flags: 0, has_point_properties: false, patrol_knots: None, properties: vec![], points: vec![Vec3::ZERO, Vec3::X, Vec3::new(2., 0., 0.)], cumulative: vec![], arc: vec![] };
+        let mut s = Spline { id: 0, parent: None, flags: 0, has_point_properties: false, ordinary_wall_point_profile: false, patrol_knots: None, properties: vec![], points: vec![Vec3::ZERO, Vec3::X, Vec3::new(2., 0., 0.)], cumulative: vec![], arc: vec![] };
         let mut total = 0.;
         for i in 0..s.segments() {
             total += s.arc_length(i, 1.);

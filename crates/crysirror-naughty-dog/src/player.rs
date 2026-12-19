@@ -303,6 +303,22 @@ pub(crate) fn ground_action_class(state: &str) -> Option<&'static str> {
     else { None }
 }
 
+// BCAS25009 603D74 and 603C10 read the same live "base" animation
+// controller via 835D9C -> 7C2AD8 -> 7D5F80. Match the compiled names,
+// not their English prefixes (run-idle is not RUNNING).
+pub(crate) const UC3_MELEE_RUNNING: [u32; 11] = [
+    sid("run"), sid("idle-run-f"), sid("idle-run-fr"), sid("idle-run-r"),
+    sid("idle-run-br"), sid("idle-run-b"), sid("idle-run-bl"), sid("idle-run-l"),
+    sid("idle-run-fl"), sid("aim-run-forward"), sid("aim-run-backward"),
+];
+pub(crate) const UC3_MELEE_LANDING: [u32; 11] = [
+    sid("fall-land-soft-idle"), sid("fall-land-soft-run"),
+    sid("fall-land-medium-idle"), sid("fall-land-medium-run"),
+    sid("fall-land-hard-idle"), sid("fall-land-hard-run"),
+    sid("jump-long-land-idle"), sid("jump-long-land-idle-med"), sid("jump-long-land-idle-no-stumble"),
+    sid("jump-long-land-run"), sid("jump-long-land-run-hard"),
+];
+
 const AMBIENT_AFTER: f32 = 10.;
 const JUMP_LIFT: f32 = 4.5;
 const FALL_AFTER: f32 = 0.5;
@@ -1111,6 +1127,8 @@ pub struct Frame {
     pub ground_ledge_valid:bool,
     /// Desired world heading (radians, as `yaw`) while the stick is held.
     pub heading: Option<f32>,
+    /// BCAS20097 turn-only script controller. Never an ordinary move stick.
+    pub(crate) uc2_script_turn: Option<(u64, glam::Vec2)>,
     /// 6C7F38 gates the in-place fallback, not all uses of Cross.
     pub in_place_jump_disabled: bool,
     /// 300 Hz game clock, independent of the host presentation rate.
@@ -1147,6 +1165,8 @@ pub struct Frame {
     /// Ground rise per metre ahead.
     pub slope: f32,
     pub movement: u32,
+    /// Neutral UC3 run state's selected full-body overlay leaf.
+    pub(crate) uc3_stealth_ground: Option<crate::uc3_movement_profile::StealthGround>,
     pub ground_speed: f32,
     pub weapon: u32,
     pub seconds: f32,
@@ -1785,6 +1805,7 @@ impl Animator {
         let native_clock = climb_edge(self.machine.state) || self.push_channel.is_some() || vault_clock || knee::owns(self.machine.state) || wall_shimmy::owns(self.machine.state) || pipe_clock || bar_clock || self.bar_contact || corner_clock || vertical_exit
             || self.machine.state == fall_grip || catch_exit
             || upward || launch || ground_flight || short_climb_exit(self.machine.state) || basic
+            || table.pickup_reach_frames(self.machine.state).is_some()
             || (self.machine.state == sid("jump-long") && self.machine.previous.is_some_and(|(id, _)| basic_preparation(id)));
         if native_clock && automatic {
             // 2E2BB4/2E4318 store overshoot in seconds at node +240.
@@ -1839,6 +1860,9 @@ impl Animator {
         // Mirrored states play the mirrored clips where they were built.
         let mirrored = table.get(self.machine.state).is_some_and(|s| graph.mirrored(s.mirror));
         let mirror = |c: u32| clips.get(&c).map(|i| sid(&format!("{}{}", i.name, crate::anim::MIRROR_SUFFIX))).filter(|m| clips.contains_key(m)).unwrap_or(c);
+        let uc3 = graph.dc.uc3;
+        let stealth_ground_transition = |logical| uc3
+            && crate::uc3_movement_profile::is_stealth_ground_transition(logical) && map(logical) != logical;
         let map = |c: u32| if mirrored { mirror(map(c)) } else { map(c) };
         // Inspect one authored state without changing its selection or pose.
         static TRACE_STATE: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
@@ -1909,8 +1933,10 @@ impl Animator {
                 // +9BF0 reaches its last key before the request.
                 // 2E4318 keeps the predecessor at phase 1 while the
                 // rise blends in, even as the host layer time advances.
-                looping: !ap_entry && !ap_exit_clock && (i.looping || (!native_clock && !landing_clock && !matches!(i.name.trim_end_matches(crate::anim::MIRROR_SUFFIX),
-                    "ledge-grab-chest^ledge-grab-knee-hurt" | "jump-onto-1m" | "jump-onto-1m-close" | "climb-onto-1m"))),
+                looping: !ap_entry && !ap_exit_clock && (i.looping || (!native_clock && !landing_clock
+                    && !stealth_ground_transition(l.clip)
+                    && !matches!(i.name.trim_end_matches(crate::anim::MIRROR_SUFFIX),
+                        "ledge-grab-chest^ledge-grab-knee-hurt" | "jump-onto-1m" | "jump-onto-1m-close" | "climb-onto-1m"))),
                 weight: if l.additive || l.partial || base <= 1e-4 { l.weight } else { l.weight / base },
                 additive: l.additive, partial:l.partial,
             })
@@ -2187,6 +2213,8 @@ impl BasicJump {
 }
 
 pub struct Controller {
+    uc2_script_turn_motion: Option<crate::uc2_script_turn::Motion>,
+    uc2_pickup_reach: Option<u32>,
     pub anim: Animator,
     pub yaw: f32,
     rest_time: f32,
@@ -2266,7 +2294,7 @@ fn wrap(a: f32) -> f32 {
 
 impl Controller {
     pub fn new(table: &StateTable, yaw: f32) -> Self {
-        Self { anim: Animator::new(Machine::new(table)), yaw, rest_time: 0., yaw_rate: 0., ambient: 0, hand: false, jump_parts: None, jump_drive: None, basic_jump: None, ground_evade: None, short_run_rate: 1., vault: None, knee: None, wall_shimmy: None, upward_jump: None, supported_corner: None, pending_bar_release:false,bar_sweep:None,bar_blend:None,balance_motion:[0.;2],ledge_blend:None,pullup_support:None,shimmy_blend:None,run_shot:None,cover_goal:None,cover_side:None,shot_interval:0.,shot_rng:0x91a8_d375 }
+        Self { uc2_script_turn_motion: None, uc2_pickup_reach: None, anim: Animator::new(Machine::new(table)), yaw, rest_time: 0., yaw_rate: 0., ambient: 0, hand: false, jump_parts: None, jump_drive: None, basic_jump: None, ground_evade: None, short_run_rate: 1., vault: None, knee: None, wall_shimmy: None, upward_jump: None, supported_corner: None, pending_bar_release:false,bar_sweep:None,bar_blend:None,balance_motion:[0.;2],ledge_blend:None,pullup_support:None,shimmy_blend:None,run_shot:None,cover_goal:None,cover_side:None,shot_interval:0.,shot_rng:0x91a8_d375 }
     }
 
     fn shot_random(&mut self)->u32 {
@@ -2437,6 +2465,7 @@ impl Controller {
         clips: &HashMap<u32, ClipInfo>, (movement, weapon): (u32,u32), state: u32,
     ) -> Result<()> {
         self.anim = Animator::new(Machine::new(table));
+        self.uc2_pickup_reach = None;
         self.ground_evade = None;
         self.ledge_blend = None;
         self.pullup_support = None;
@@ -2458,6 +2487,110 @@ impl Controller {
 
     pub(crate) fn edge_push_rate(&self) -> Option<f32> {
         self.anim.push_channel.map(|(_, rate)| rate)
+    }
+
+    pub(crate) fn arm_uc2_pickup_reach(&mut self, table: &StateTable,
+        clips: &HashMap<u32, ClipInfo>, player_minus_item_y: f32) -> Option<u32> {
+        if self.anim.machine.state != sid("idle") || self.uc2_pickup_reach.is_some()
+            || !player_minus_item_y.is_finite() { return None; }
+        // BCAS20097 6661E0 uses actor root minus current target root Y.
+        let (state, leaf) = if player_minus_item_y < f32::from_bits(0xbf33_3333) {
+            (0x7ca2_0b13, 0x894f_3448)
+        } else { (0xbd34_a465, 0x1d9e_9093) };
+        let row = table.get(state)?;
+        let threshold = table.pickup_reach_frames(state)?;
+        let clip = clips.get(&leaf)?;
+        let length = clip.phase_period();
+        if row.animation != leaf || clip.looping || clip.partial || clip.additive
+            || !length.is_finite() || length * 30. <= threshold
+            || row.transition(sid("idle")).and_then(|e| e.phase_start()).is_none()
+        { return None; }
+        self.uc2_pickup_reach = Some(state);
+        Some(state)
+    }
+
+    /// The bound head and its actual clip clock, not frame delta, skin
+    /// weight, a timer, or another state using the same pose.
+    pub(crate) fn uc2_pickup_reach_sample(&self, state: u32, table: &StateTable,
+        clips: &HashMap<u32, ClipInfo>) -> Option<bool> {
+        if self.uc2_pickup_reach != Some(state) || self.anim.machine.state != state { return None; }
+        let leaf = table.get(state)?.animation;
+        let threshold = table.pickup_reach_frames(state)?;
+        let (bound, time) = self.anim.main?;
+        let clip = clips.get(&leaf)?;
+        if bound != leaf || clip.phase_frames <= 1 || clip.phase_period() <= 0. || !time.is_finite() { return None; }
+        // 2E3A8C -> 2EADC4: nominal clip frames, including non-30 fps assets.
+        let phase = time / clip.phase_period();
+        let nominal_frames = (clip.phase_frames - 1) as f32 * (30. / clip.fps);
+        Some(phase * nominal_frames >= threshold)
+    }
+
+    fn uc2_pickup_reach_step(&mut self, graph: &mut Graph, table: &StateTable,
+        clips: &HashMap<u32, ClipInfo>, f: &Frame, before: u32) -> Result<Option<Step>> {
+        let Some(reach) = self.uc2_pickup_reach else { return Ok(None) };
+        if !f.grounded || f.hurt.is_some() || f.death.is_some() || f.swim || f.scripted_jump
+            || f.aim.is_some() || f.throw || f.melee || f.jump || f.ground_evade
+        {
+            // The overriding ordinary action is processed by the caller.
+            self.uc2_pickup_reach = None;
+            return Ok(None);
+        }
+        if before == sid("idle") {
+            // 666234/666260: original phase-zero entry, 0.2 s pose fade.
+            self.anim.machine.force(reach, 0.2);
+        } else if before != reach {
+            self.uc2_pickup_reach = None;
+            return Ok(None);
+        } else if self.anim.duration > 0.
+            && let Some(edge) = table.get(reach).and_then(|s| s.transition(sid("idle")))
+            && edge.phase_start().is_some_and(|phase| self.anim.machine.time / self.anim.duration >= phase)
+        {
+            // Only the stationary exit lane. Running pickup and carry
+            // requests do not use this host receiver.
+            self.anim.machine.request(table, sid("idle"));
+            self.uc2_pickup_reach = None;
+        }
+        let mut step = self.finish(graph, table, clips, f, before, None, 0.)?;
+        step.speed = 0.;
+        Ok(Some(step))
+    }
+
+    fn uc2_script_turn_step(&mut self, graph: &mut Graph, table: &StateTable,
+        clips: &HashMap<u32, ClipInfo>, f: &Frame, before: u32) -> Result<Option<Step>> {
+        let input = f.uc2_script_turn.filter(|_| f.grounded && f.death.is_none()
+            && self.mode(table) == Mode::Ground && f.hurt.is_none() && f.aim.is_none()
+            && !f.throw && !f.melee && !f.scripted_jump);
+        let Some((ticket, target)) = input else {
+            self.uc2_script_turn_motion = None;
+            return Ok(None);
+        };
+        if !self.uc2_script_turn_motion.is_some_and(|motion| motion.ticket == ticket && motion.state == before) {
+            self.uc2_script_turn_motion = None;
+            if before != sid("idle") { return Ok(None); }
+            let Some(motion) = crate::uc2_script_turn::Motion::start(ticket, self.yaw, target) else {
+                return Ok(None);
+            };
+            let Some(state) = table.get(motion.state) else { return Ok(None); };
+            if !state.auto().is_some_and(|t| t.target == sid("idle"))
+                || !clips.get(&state.animation).is_some_and(|c| !c.looping && c.phase_period() > 0.) {
+                return Ok(None);
+            }
+            self.uc2_script_turn_motion = Some(motion);
+            // 63E15C installs the native 0.1s entry fade. The anim-player
+            // auto edge (not the waiter) controls when actual idle returns.
+            self.anim.machine.force(motion.state, 0.1);
+        }
+        let motion = self.uc2_script_turn_motion.expect("bound UC2 scripted turn");
+        let mut out = self.finish(graph, table, clips, f, before, None, 0.)?;
+        if self.anim.machine.state == motion.state {
+            let phase = self.anim.machine.time / self.anim.duration.max(f32::EPSILON);
+            self.yaw = motion.yaw(phase);
+        } else if self.anim.machine.state == sid("idle") {
+            self.yaw = motion.yaw(1.);
+            self.uc2_script_turn_motion = None;
+        }
+        out.speed = 0.;
+        Ok(Some(out))
     }
 
     pub fn step(&mut self, graph: &mut Graph, table: &StateTable, clips: &HashMap<u32, ClipInfo>, f: &Frame) -> Result<Step> {
@@ -2485,6 +2618,12 @@ impl Controller {
         let state = self.name(table);
         let finished = self.anim.duration > 0. && self.anim.machine.time >= self.anim.duration;
         let mode = self.mode(table);
+        if let Some(step) = self.uc2_script_turn_step(graph, table, clips, f, before)? {
+            return Ok(step);
+        }
+        if let Some(step) = self.uc2_pickup_reach_step(graph, table, clips, f, before)? {
+            return Ok(step);
+        }
         self.tick_shot_input(f,&state,mode);
         if f.shimmy_input.is_none() { self.shimmy_blend = None; }
         if let Some(action) = &mut self.ground_evade {
@@ -3349,7 +3488,19 @@ impl Controller {
             jump.publish(&mut inputs);
         }
         let parts = self.jump_parts;
-        let map = |id| parts.and_then(|p| JUMP_LEAVES.iter().position(|&leaf| leaf == id).map(|i| p[i])).unwrap_or(id);
+        let stealth_ground = f.uc3_stealth_ground.filter(|_| graph.dc.uc3
+            && matches!(state, x if x == sid("run") || x == sid("run-idle")
+                || x == sid("idle-run-f") || x == sid("idle-run-fr") || x == sid("idle-run-fl")
+                || x == sid("idle-run-r") || x == sid("idle-run-l") || x == sid("idle-run-b")
+                || x == sid("idle-run-br") || x == sid("idle-run-bl")));
+        let map = |id| {
+            if let Some(native) = stealth_ground.and_then(|overlay| overlay.clip(id))
+                && clips.get(&native).is_some_and(|c| !c.partial && !c.additive && c.duration > 0.
+                    && (id != sid("relaxed-run") || c.looping)) {
+                return native;
+            }
+            parts.and_then(|p| JUMP_LEAVES.iter().position(|&leaf| leaf == id).map(|i| p[i])).unwrap_or(id)
+        };
         // 561FD4 timestamps the request, 561998 samples the 300 Hz
         // world clock, including the entry tick. A loop is not re-entry.
         let id = self.anim.machine.state;

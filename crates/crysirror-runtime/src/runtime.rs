@@ -1298,6 +1298,13 @@ impl HostServices for SharedHost {
                 serde_json::to_value(self.engine.input_routes.receiver(client, id))
             }
             Q::InputRouteStats => serde_json::to_value(self.engine.input_routes.stats(client)),
+            Q::EntityPoseSeed(id) => {
+                let world=&self.engine.world;
+                let entity=world.handle(client,id).ok().and_then(|handle|world.entity(handle).ok());
+                Ok(serde_json::json!(entity.filter(|e|e.parent.is_none())
+                    .map(|entity|serde_json::json!({"clock_ms":self.clock_ms,
+                        "transform":entity.transform,"animation":entity.animation}))))
+            }
             Q::VfxSequence {
                 entity,
                 revision,

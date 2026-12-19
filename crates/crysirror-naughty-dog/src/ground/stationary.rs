@@ -27,9 +27,17 @@ pub(super) struct Hull {
 
 impl PropCollision {
     pub(crate) fn read(p: &Loaded, bind: &dyn Fn(usize) -> Option<Mat4>) -> Result<Self> {
+        Self::read_geometry(p, bind, false)
+    }
+
+    pub(crate) fn read_uc3_london_blocker(p: &Loaded, bind: &dyn Fn(usize) -> Option<Mat4>) -> Result<Self> {
+        Self::read_geometry(p, bind, true)
+    }
+
+    fn read_geometry(p: &Loaded, bind: &dyn Fn(usize) -> Option<Mat4>, london_blocker: bool) -> Result<Self> {
         let mut groups: Vec<Vec<Hull>> = Vec::new();
         let mut nav_boxes = Vec::new();
-        let objects = collision::prop_geometry(p, bind, &mut |group, leaf| {
+        let mut append = |group: usize, leaf: collision::ConvexLeaf<'_>| {
             let collision::ConvexLeaf {
                 points,
                 m,
@@ -65,10 +73,15 @@ impl PropCollision {
                 radius,
                 pat,
             });
-        }, &mut |i, nav_box| {
-            nav_boxes.resize(i + 1, None);
-            nav_boxes[i] = Some(nav_box);
-        })?;
+        };
+        let objects = if london_blocker {
+            collision::uc3_london_blocker_geometry(p, bind, &mut append)?
+        } else {
+            collision::prop_geometry(p, bind, &mut append, &mut |i, nav_box| {
+                nav_boxes.resize(i + 1, None);
+                nav_boxes[i] = Some(nav_box);
+            })?
+        };
         // FB298 uses the fallback object root only if the rig does
         // not contain joint 255. Validate this from the installed
         // hierarchy rather than interpreting 255 as always special.

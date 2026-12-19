@@ -119,6 +119,37 @@ pub(super) fn posed_player(stage: &Stage) -> Option<[f32; 3]> {
     spine_world(pos, rot, &pose.snow_joints())
 }
 
+/// Post-Flynn standing light Soldier, BCAS20097. 1B56B4/1B0814
+/// publish the posed head's targEye position; 2519D0/F36E4 requests
+/// the Player's grounded slot zero (targChest), not a capsule point.
+/// This supplies the endpoints only; it does not recreate the native
+/// vision scheduler, acquisition timings or other Soldier variants.
+pub(super) fn first_train_sight_scope(session: &Session, name: u32, agent: &crate::npc::Agent) -> bool {
+    if name != sid("ai-propane-guy-1") || agent.bound.is_some() || agent.ap.is_some() {
+        return false;
+    }
+    let Some(game) = &session.game else {return false;};
+    let Some((node, sub)) = game.rt.inner.task else {return false;};
+    !game.rt.dc.uc1 && !game.rt.dc.uc3
+        && game.rt.inner.tasks.nodes.get(node).and_then(|n| n.subnodes.get(sub))
+            .is_some_and(|sub| sub.id == sid("train-wreck-flaming-boxcar"))
+        && session.stage.spawners.get(&name)
+            .is_some_and(|s| s.process_type == sid("Soldier") && s.art_group.as_deref() == Some("npc-normal-base"))
+}
+
+pub(super) fn first_train_sight_segment(session: &Session, name: u32, agent: &crate::npc::Agent) -> Option<(Vec3, Vec3)> {
+    let stage = &session.stage;
+    let birth = stage.binding_generation(name);
+    let head = session.npcs.iter().filter(|npc| npc.name == name && !npc.guardian
+            && npc.birth.as_ref().and_then(|b| b.last_generation) == Some(birth)
+            && stage.entities.get(&name).is_some_and(|all| all.contains(&npc.entity)))
+        .find_map(|npc| npc.sensor_head)?;
+    let body = glam::Mat4::from_rotation_translation(Quat::from_rotation_y(agent.yaw), agent.position.into());
+    let eye = (body * head).transform_point3(Vec3::Z * 0.07);
+    let chest = Vec3::from_array(sighted_player(session)?);
+    (eye.is_finite() && chest.is_finite() && eye.distance_squared(chest) > 1e-8).then_some((eye, chest))
+}
+
 pub(super) fn step(session: &mut Session, dt: f32) {
     let mut state = std::mem::take(&mut session.stage.upper);
     let stage = &session.stage;

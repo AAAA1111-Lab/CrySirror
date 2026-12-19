@@ -62,11 +62,15 @@ pub struct Memory {
     /// UC3 top-level values carry no type word; their script-file entry
     /// names the type instead (see [`Dc::load`]).
     root_types: std::collections::HashMap<u32, u32>,
+    /// UC1 tags values with the `StringId` of their C++ class
+    /// (`ScriptLambda`, `GameTaskSubnode`); this maps the classes the
+    /// runtime tests to the DC type names UC2 stores (`script-lambda`).
+    class_types: std::collections::HashMap<u32, u32>,
 }
 
 impl Default for Memory {
     fn default() -> Self {
-        Self { regions: vec![Region { base: HEAP_BASE, data: Vec::new() }], root_types: Default::default() }
+        Self { regions: vec![Region { base: HEAP_BASE, data: Vec::new() }], root_types: Default::default(), class_types: Default::default() }
     }
 }
 
@@ -112,7 +116,8 @@ impl Memory {
         if let Some(t) = self.root_types.get(&value) {
             return Ok(*t);
         }
-        self.u32(value.checked_sub(4).context("DC value at address 0")?)
+        let tag = self.u32(value.checked_sub(4).context("DC value at address 0")?)?;
+        Ok(self.class_types.get(&tag).copied().unwrap_or(tag))
     }
     /// Allocate `len` zeroed heap bytes (4-byte aligned).
     pub fn alloc(&mut self, len: usize) -> Result<u32> {
@@ -156,9 +161,68 @@ pub struct Dc {
     /// `map` values are then `{count, keys, values}` instead of
     /// `{count, [(key, value)]}`.
     pub uc3: bool,
+    /// Modules use the UC1 layout (`ScriptFile` root, class-tagged values).
+    pub uc1: bool,
 }
 
+const CLASS_SCRIPT_FILE: u32 = sid("ScriptFile");
+const UC1_LITERAL_STRING: u32 = 0x260d_2308;
+
+/// UC1 value classes read by the shared runtime, with the DC type name UC2
+/// tags the same record with.
+const UC1_CLASSES: [(&str, &str); 14] = [
+    ("ScriptFile", "script-file"),
+    ("ScriptLambda", "script-lambda"),
+    ("String", "string"),
+    ("Array", "array"),
+    ("Map", "map"),
+    ("Symbol", "symbol"),
+    ("Vector", "vector"),
+    ("Point", "point"),
+    ("Locator", "locator"),
+    ("Continue", "continue"),
+    ("GameTaskGraph", "game-task-graph"),
+    ("GameTaskNode", "game-task-node"),
+    ("GameTaskSubnode", "game-task-subnode"),
+    ("StateObject", "state-object"),
+];
+
 impl Dc {
+    /// The first game's region script is a DC00 with a ScriptLambda
+    /// root. Its relocation list is relative to this file, not its PAK.
+    pub(crate) fn uc1_region_lambda(&mut self, bytes: &[u8]) -> Result<u32> {
+        ensure!(self.uc1 && bytes.starts_with(b"DC00"), "expected UC1 DC00 region");
+        let word = |at: usize| -> Result<usize> {
+            Ok(u32::from_be_bytes(bytes.get(at..at + 4).context("short UC1 DC00")?.try_into()?) as usize)
+        };
+        let size = word(8)?;
+        ensure!(word(4)? == 1 && (0x24..=bytes.len()).contains(&size), "UC1 region DC00 size");
+        let root = word(16)?;
+        ensure!(root >= 0x18 && root + 12 <= size && word(root - 4)? == sid("ScriptLambda") as usize,
+            "UC1 region lambda root");
+        let count = word(size)?;
+        ensure!(count <= size / 4 && size + 4 + 4 * count <= bytes.len(), "UC1 region relocation count");
+        // A corrupt relocation must not consume any of the VM heap.
+        let relocations = || (0..count).map(|i| word(size + 4 + i * 4));
+        for at in relocations() {
+            let at = at?;
+            ensure!(at % 4 == 0 && at + 4 <= size && word(at)? <= size, "UC1 region pointer");
+        }
+        let base = self.mem.alloc(size)?;
+        let off = (base - HEAP_BASE) as usize;
+        let data = &mut self.mem.regions[0].data[off..off + size];
+        data.copy_from_slice(&bytes[..size]);
+        for at in relocations() {
+            let at = at?;
+            data[at..at + 4].copy_from_slice(&(base + word(at)? as u32).to_be_bytes());
+        }
+        let root = base + root as u32;
+        // Inline roots do not go through Dc::load and must have the
+        // validated ScriptLambda class normalized independently.
+        self.mem.root_types.insert(root, TYPE_SCRIPT_LAMBDA);
+        Ok(root)
+    }
+
     /// Map a relocated level package (pointer words hold package offsets)
     /// so script lambdas stored in it can run. Returns the package base.
     pub fn map_package(&mut self, name: u32, data: &[u8], pointers: impl Iterator<Item = usize>) -> Result<u32> {
@@ -257,6 +321,10 @@ impl Dc {
             return (0..n).map(|i| Ok((self.mem.u32(keys + 4 * i)?, self.mem.u32(values + 4 * i)?))).collect();
         }
         let e = self.mem.u32(at + 4)?;
+        // UC1 `Map` entries are `(name string, StringId, value)`.
+        if self.uc1 && self.mem.type_of(at)? == sid("map") {
+            return (0..n).map(|i| Ok((self.mem.u32(e + 12 * i + 4)?, self.mem.u32(e + 12 * i + 8)?))).collect();
+        }
         (0..n).map(|i| Ok((self.mem.u32(e + 8 * i)?, self.mem.u32(e + 8 * i + 4)?))).collect()
     }
 
@@ -302,15 +370,27 @@ impl Dc {
         }
         self.mem.regions.push(Region { base, data });
         self.uc3 |= bitmap;
-        // UC1/UC2: 0x10 points at a typed `script-file {1, count, [(name,
-        // value)]}`. UC3: the script-file is inline at 0x10 and each entry
-        // also names the value's type: `[(name, type, value)]`.
-        let (root, stride) = if bitmap {
-            (base + 0x10, 12)
+        // UC2: 0x10 points at a typed `script-file {1, count, [(name,
+        // value)]}`. UC1: a `ScriptFile {1, 0, count, [(name, type, name
+        // string, 0, value)]}`. UC3: the script-file is inline at 0x10 and
+        // each entry also names the value's type: `[(name, type, value)]`.
+        let (root, stride, typed) = if bitmap {
+            (base + 0x10, 12, true)
         } else {
             let root = self.mem.u32(base + 0x10)?;
-            ensure!(self.mem.type_of(root)? == TYPE_SCRIPT_FILE, "DC root is not a script-file");
-            (root, 8)
+            if self.mem.u32(root.wrapping_sub(4)).ok() == Some(CLASS_SCRIPT_FILE) {
+                if !self.uc1 {
+                    self.uc1 = true;
+                    self.mem.class_types = UC1_CLASSES.iter().map(|(class, name)| (sid(class), sid(name))).collect();
+                    // Statics and literal strings carry this class tag;
+                    // its class name is not recovered.
+                    self.mem.class_types.insert(UC1_LITERAL_STRING, TYPE_STRING);
+                }
+                (root + 4, 20, true)
+            } else {
+                ensure!(self.mem.type_of(root)? == TYPE_SCRIPT_FILE, "DC root is not a script-file");
+                (root, 8, false)
+            }
         };
         let count = self.mem.u32(root + 4)?;
         ensure!(count < 65536, "DC entry count");
@@ -318,7 +398,7 @@ impl Dc {
         for i in 0..count {
             let at = root + 8 + stride * i;
             let (n, mut v) = (self.mem.u32(at)?, self.mem.u32(at + stride - 4)?);
-            if bitmap {
+            if typed {
                 let t = self.mem.u32(at + 4)?;
                 if t == TYPE_STATE_SCRIPT {
                     v = self.uc3_state_script(v)?;
@@ -359,6 +439,25 @@ mod tests {
         b.extend_from_slice(&2u32.to_be_bytes());
         b.extend_from_slice(&[0b0000_0000, 0b1000_0000]);
         b
+    }
+
+    #[test]
+    fn uc1_bad_region_fixup_does_not_advance_heap() -> Result<()> {
+        let mut dc = Dc { uc1: true, ..Default::default() };
+        let mut file = [0u8; 0x2c];
+        file[..4].copy_from_slice(b"DC00");
+        for (offset, value) in [(4, 1), (8, 0x24), (16, 0x18), (20, sid("ScriptLambda")),
+                                (0x24, 1), (0x28, 0x24)] {
+            file[offset..offset + 4].copy_from_slice(&value.to_be_bytes());
+        }
+        assert!(dc.uc1_region_lambda(&file).is_err());
+        assert!(dc.mem.regions[0].data.is_empty());
+        file[0x28..].copy_from_slice(&16u32.to_be_bytes());
+        let root = dc.uc1_region_lambda(&file)?;
+        assert_eq!(root, HEAP_BASE + 0x18);
+        assert_eq!(dc.mem.u32(HEAP_BASE + 16)?, root);
+        assert_eq!(dc.mem.type_of(root)?, TYPE_SCRIPT_LAMBDA);
+        Ok(())
     }
 
     #[test]

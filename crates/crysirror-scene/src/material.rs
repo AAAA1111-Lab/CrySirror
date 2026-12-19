@@ -336,6 +336,13 @@ pub struct Material<T = String> {
     /// At a value of one in the runtime UV mask, multiply linear albedo by this value.
     #[serde(skip_serializing_if="Option::is_none")]
     pub uv_mask_diffuse: Option<f32>,
+    /// Opt-in UC1 Temple legacy point receiver. [height softness, secondary
+    /// normal UV multiplier]. Normal/metallic-roughness/opacity slots carry
+    /// the original T1/T2/T0 respectively; these do not alter PBR opacity
+    /// or metalness. AUX.w carries the source pre-interpolated mask.
+    #[serde(skip_serializing_if="Option::is_none")]
+    pub temple_stone_normal: Option<[f32; 2]>,
+
     /// Opaque, mask (cutout) or one of the transparent blend modes.
     pub alpha_mode: AlphaMode,
     /// This source subset is an invisible lighting proxy, even on an otherwise visible model.
@@ -406,6 +413,7 @@ impl<T> Default for Material<T> {
             specular_factor: 1.,
             indirect_light_scale: 1.,
             uv_mask_diffuse: None,
+            temple_stone_normal: None,
             alpha_mode: AlphaMode::Opaque,
             shadow_only: false,
             raster_queue: None,
@@ -532,6 +540,14 @@ impl<T> Material<T> {
             "material scalar must be finite 0..1"
         );
         ensure!(self.uv_mask_diffuse.is_none_or(|v|v.is_finite() && v>=0.),"invalid UV mask albedo multiplier");
+        if let Some([softness,uv])=self.temple_stone_normal {
+            ensure!((1e-4..=16.).contains(&softness) && (1e-4..=256.).contains(&uv)
+                && self.normal_texture.is_some() && self.metallic_roughness_texture.is_some()
+                && self.opacity_texture.is_some() && self.normal_encoding==NormalEncoding::Ag
+                && self.alpha_mode==AlphaMode::Opaque && !self.unlit && self.toon.is_none(),
+                "UC1 Temple stock normal slots/ranges");
+        }
+
         ensure!(self.indirect_light_scale.is_finite(), "nonfinite indirect light scale");
         ensure!(
             self.normal_scale.is_finite() && self.normal_scale.abs() <= 100.,

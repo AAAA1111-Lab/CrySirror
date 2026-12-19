@@ -82,6 +82,9 @@ fn spawner_world(p: &mesh::Loaded, s: usize, depth: u32) -> Result<Option<(glam:
 /// world: a spawner with a parent (+0x40) is placed in its parent's frame.
 pub fn spawner_records(p: &mesh::Loaded, payload: usize) -> Result<Vec<SpawnerRecord>> {
     use crate::ss::Property;
+    if p.ptr(payload + 4).is_err() && p.ptr(payload + 0x14).is_ok() {
+        return uc1_spawner_records(p, payload);
+    }
     let count = p.u32(payload + 8)? as usize;
     anyhow::ensure!(count <= 65536, "ND spawner count");
     let mut out = Vec::new();
@@ -130,6 +133,105 @@ pub fn spawner_records(p: &mesh::Loaded, payload: usize) -> Result<Vec<SpawnerRe
         });
     }
     Ok(out)
+}
+
+/// UC1 `SPAWNER_GROUP`: four zero words, the spawner count (+0x10), a
+/// pointer (+0x14) and the spawners inline from +0x18, 0x70 bytes each:
+/// position (+0), rotation xyzw (+0x10), scale (+0x20), four 0x12345
+/// words, a `StringId` (+0x44), properties (+0x50), name (+0x54), process
+/// type (+0x58: the `StringId` of the actor name for placed actors) and the
+/// group (+0x5c). Properties are `{count, [(StringId, value)]}`; a value is
+/// `{StringId, u16 1, u16 type, u16 size, padding, data at +0x10}` with
+/// types 4 float, 6 string (data is a text pointer) and 8 vector (12
+/// bytes); other types are skipped. The original does not put the art
+/// name on each spawner. 0xa2da4 → 0xd4c38 resolves the raw +0x58 type
+/// against the local table at group +0x14; the matching 16-byte row is
+/// {alias, factory class, art string, options}. Options are not mapped
+/// to birth or visibility. UC1 has no direct parent field in this layout.
+fn uc1_spawner_records(p: &mesh::Loaded, payload: usize) -> Result<Vec<SpawnerRecord>> {
+    use crate::ss::Property;
+    let count = p.u32(payload + 0x10)? as usize;
+    anyhow::ensure!(count <= 65536, "ND UC1 spawner count");
+    let defs = uc1_spawner_art_table(p, payload + 0x14)?;
+    let mut out = Vec::with_capacity(count);
+    for i in 0..count {
+        let s = payload + 0x18 + 0x70 * i;
+        let f = |k: usize| p.f32(s + 4 * k);
+        let position = [f(0)?, f(1)?, f(2)?];
+        let q = glam::Quat::from_array([f(4)?, f(5)?, f(6)?, f(7)?]);
+        if !position.iter().all(|v| v.is_finite()) || !q.is_finite() || q.length_squared() == 0. {
+            continue;
+        }
+        let mut properties = Vec::new();
+        if let Ok(list) = p.ptr(s + 0x50) {
+            let n = p.u32(list)? as usize;
+            anyhow::ensure!(n <= 4096, "ND UC1 spawner property count");
+            for k in 0..n {
+                let id = p.u32(list + 4 + 8 * k)?;
+                let Ok(v) = p.ptr(list + 8 + 8 * k) else { continue };
+                let data = v + 0x10;
+                let value = match p.u16(v + 6)? {
+                    4 => Property::Float(p.f32(data)?),
+                    6 => match p.ptr(data) {
+                        Ok(t) => Property::Str(text_at(p, t)),
+                        Err(_) => continue,
+                    },
+                    8 => Property::Vec4([p.f32(data)?, p.f32(data + 4)?, p.f32(data + 8)?, 0.]),
+                    _ => continue,
+                };
+                properties.push((id, value));
+            }
+        }
+        let alias = p.u32(s + 0x58)?;
+        // 0xd4c38 returns the first matching alias. Keeping the unknown
+        // alias instead of constructing an actor when not found preserves
+        // the locator record for diagnostics and script lookup.
+        let (process_type, art_group) = defs.get(&alias)
+            .map_or((alias, None), |(process, art)| (*process, art.clone()));
+        if process_type == crate::dc::sid("PartSpawner") {
+            // Original PartSpawner copies the locator pos/quat/scale block
+            // into +0xa4, then 0x1160f0..0x116120 takes its scale member.
+            let scale = [f(8)?,f(9)?,f(10)?];
+            if scale.iter().all(|v|v.is_finite()) {
+                properties.push((crate::uc1_particles::LOCATOR_SCALE,
+                    Property::Vec4([scale[0],scale[1],scale[2],0.])));
+            }
+        }
+        out.push(SpawnerRecord {
+            name: p.ptr(s + 0x54).map(|a| text_at(p, a)).unwrap_or_default(),
+            art_group,
+            process_type,
+            // The stock encounter tests bits 18–21 at the resident
+            // source +0x68. Keep only that domain; other title flags
+            // in SpawnerRecord must not inherit unknown UC1 meanings.
+            flags: p.u32(s + 0x68)? & crate::uc1_encounter::GROUP_SPAWN_BLOCKED,
+            position,
+            rotation: q.normalize().to_array(),
+            properties,
+            parent: None,
+        });
+    }
+    Ok(out)
+}
+
+fn uc1_spawner_art_table(
+    p: &mesh::Loaded,
+    slot: usize,
+) -> Result<std::collections::HashMap<u32, (u32, Option<String>)>> {
+    let table = p.ptr(slot)?;
+    let count = p.u32(table + 4)? as usize;
+    anyhow::ensure!(count <= 4096, "ND UC1 spawner type count");
+    let end = table + 8 + 16 * count;
+    anyhow::ensure!(end <= p.data.len(), "ND UC1 spawner type table bounds");
+    let mut defs = std::collections::HashMap::with_capacity(count);
+    for i in 0..count {
+        let at = table + 8 + 16 * i;
+        let alias = p.u32(at)?;
+        let factory = p.u32(at + 4)?;
+        let art = p.ptr(at + 8).ok().map(|a| text_at(p, a)).filter(|s| !s.is_empty());
+        defs.entry(alias).or_insert((factory, art));
+    }
+    Ok(defs)
 }
 
 /// Spawners of a `SPAWNER_GROUP` payload that name an art group.
@@ -794,6 +896,32 @@ pub(crate) fn document_layers(name: &str, main: Layer<'_>, cloth: Option<Layer<'
                 };
                 engine.normal_texture = image_of(Some(id))?;
             }
+            // This UC1 optical profile is qualified by exact normal and
+            // resolve programs. Reuse dormant slots on these opaque draws
+            // only; do not move the surrounding baked/ambient color path.
+            let mut temple_stone=None;
+            if !mesh.skinned && !blended && cutout.is_none()
+                && engine.metallic_roughness_texture.is_none() && engine.opacity_texture.is_none()
+                && std::env::var_os("ND_DIAG_SKIP_TEMPLE_STONE_NORMAL").is_none()
+                && let Some(profile)=group.material.uc1_temple_stone_light
+                && mesh.fragments[group.fragments.clone()].iter().filter(|f|!f.triangles.is_empty()).all(|f|{
+                    f.normals.len()==f.positions.len() && f.masks.len()==f.positions.len()
+                        && f.tangents.len()==f.positions.len()
+                        && f.tangents.iter().all(|t| t.iter().all(|x|x.is_finite())
+                            && (t[3].abs()-1.).abs()<0.01
+                            && glam::Vec3::new(t[0],t[1],t[2]).length_squared()>0.5)
+                })
+                && let (Some(mask),Some(base),Some(upper))=(image_of(Some(profile.normal_inputs[0]))?,
+                    image_of(Some(profile.normal_inputs[1]))?,image_of(Some(profile.normal_inputs[2]))?)
+            {
+                engine.normal_texture=Some(base);
+                engine.normal_encoding=crysirror_scene::material::NormalEncoding::Ag;
+                engine.metallic_roughness_texture=Some(upper);
+                engine.opacity_texture=Some(mask);
+                engine.temple_stone_normal=Some([profile.softness,profile.uv_scale]);
+                temple_stone=Some(profile);
+            }
+
             // Pass state: blending and culling (`Material::state`).
             if let Some((_, reference)) = cutout {
                 // WGSL discards < cutoff; the RSX pass keeps alpha > ref.
@@ -1177,6 +1305,12 @@ pub(crate) fn document_layers(name: &str, main: Layer<'_>, cloth: Option<Layer<'
                         a[3] = if dual_blinn { m[0] } else { m[0].clamp(0., 1.).powf(exponent).clamp(0., 1.) };
                     }
                 }
+                if let Some(profile)=temple_stone {
+                    aux.resize(f.positions.len(),[0.,0.,0.,1.]);
+                    for (a,m) in aux.iter_mut().zip(&f.masks) {
+                        a[3]=m[0].clamp(0.,1.).powf(profile.mask_power).clamp(0.,1.);
+                    }
+                }
                 if group.material.foreground_diffuse.is_some() && f.masks.len()==f.positions.len() {
                     aux.resize(f.positions.len(),[0.,0.,0.,1.]);
                     // VP 6/15/20/23; exponent precedes interpolation.
@@ -1197,7 +1331,7 @@ pub(crate) fn document_layers(name: &str, main: Layer<'_>, cloth: Option<Layer<'
                     // The verified layered normal prepass takes attribute 3,
                     // and constructs B = (T × N) * native.w, the opposite
                     // cross order to glTF. Do not guess for other permutations.
-                    tangents: if (dual_blinn || group.material.local_normal.is_some()) && std::env::var_os("ND_CAPTURE_GENERATED_TANGENTS").is_none() && f.tangents.len()==f.positions.len()
+                    tangents: if (dual_blinn || group.material.local_normal.is_some() || temple_stone.is_some()) && std::env::var_os("ND_CAPTURE_GENERATED_TANGENTS").is_none() && f.tangents.len()==f.positions.len()
                         && f.tangents.iter().all(|t|t.iter().all(|x|x.is_finite()) &&
                             (t[3].abs()-1.).abs()<0.01 && glam::Vec3::new(t[0],t[1],t[2]).length_squared()>0.5) {
                         f.tangents.iter().map(|t|glam::Vec3::new(t[0],t[1],t[2]).normalize().extend(-t[3].signum()).to_array()).collect()

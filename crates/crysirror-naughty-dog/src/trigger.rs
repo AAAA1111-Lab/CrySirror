@@ -42,6 +42,8 @@ use glam::{Quat, Vec3};
 pub enum Shape {
     /// Face planes `(n, d)`: inside when every `n·p + d < 0`.
     Planes(Vec<(Vec3, f32)>),
+    /// Retail UC1 treats an exactly coincident face point as inside.
+    Uc1Planes(Vec<(Vec3, f32)>),
     Sphere(Vec3, f32),
     Cylinder { base: Vec3, rotation: Quat, radius: f32, height: f32 },
     Quads,
@@ -54,6 +56,7 @@ impl Shape {
     pub fn contains_with_margin(&self,p:Vec3,margin:f32)->bool {
         match self {
             Self::Planes(planes) => !planes.is_empty() && planes.iter().map(|(n, d)| n.dot(p) + d).fold(f32::MIN, f32::max) < margin,
+            Self::Uc1Planes(planes) => !planes.is_empty() && planes.iter().all(|(n, d)| n.dot(p) + d <= margin),
             Self::Sphere(c, r) => (p - *c).length() <= *r+margin,
             Self::Cylinder { base, rotation, radius, height } => {
                 let d = p - *base;
@@ -152,7 +155,7 @@ fn shape(p: &Loaded, at: usize) -> Result<Shape> {
 
 /// Every trigger region of a `REGION_TREE` payload.
 pub fn regions(p: &Loaded, payload: usize) -> Result<Vec<Region>> {
-    let grid = p.ptr(payload)?;
+    let Some(grid) = crate::region::tree_grid(p, payload)? else { return Ok(Vec::new()) };
     let mut out = Vec::new();
     let mut addresses = Vec::new();
     for i in 1..65536 {

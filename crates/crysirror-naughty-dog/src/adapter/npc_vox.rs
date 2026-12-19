@@ -83,6 +83,10 @@ impl VoiceProcesses {
         self.0.retain(|owner, _| owner.object != object);
     }
 
+    pub fn channels(&self) -> impl Iterator<Item = u32> + '_ {
+        self.0.values().map(|p| p.channel)
+    }
+
     pub fn reset(&mut self) {
         self.0.clear();
     }

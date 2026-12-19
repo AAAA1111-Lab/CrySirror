@@ -4892,7 +4892,7 @@ mod npc_attachment_tests {
         let mut rt = crate::ss::Runtime::new(crate::dc::Dc::default());
         assert_eq!(secondary_task_override(&rt), None);
         rt.dc.load(sid("tasks"), &read_all(files.open("tasks.bin")?.as_ref(), PACKAGE_LIMIT)?)?;
-        rt.inner.tasks = crate::task::Graph::read(&rt.dc)?;
+        rt.inner.tasks = crate::task::Graph::read(&mut rt.dc)?;
         assert_eq!(controls.len(),2);
         for f in controls {
             let source = Loaded::read(level.open(&f.area)?.as_ref(), PACKAGE_LIMIT)?;

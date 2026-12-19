@@ -11,6 +11,8 @@ use crysirror_core::{
 const MOVIE: u32 = 0x30;
 const MUSIC: u32 = 0x31;
 const STINGER: u32 = 0x32;
+const UC1_MUSIC_ARCHIVE: &str = "sound1/music.psarc";
+const UC1_MUSIC_ENTRY_LIMIT: u64 = 16 << 20;
 
 #[derive(Clone, Debug)]
 struct Cue {
@@ -46,6 +48,59 @@ fn cues(dc: &Dc, id: u32) -> Result<(u8, Vec<Cue>)> {
         })
         .collect::<Result<Vec<_>>>()?;
     Ok((mode, cues))
+}
+
+/// The UC1 music manager calls the active task settings helper (0x1db988)
+/// which reads subnode +0x34 (0x51e024). The default background selection
+/// loads the record's +0x1c StringId at 0x1db9b0..0x1db9c4. This differs
+/// from the task entry stinger at +0x0c (0x52680c) and from the UC2 shadow.
+fn uc1_menu_cues(dc: &Dc, subnode: u32) -> Result<Option<(u8, Vec<Cue>)>> {
+    let mem = &dc.mem;
+    let settings = mem.u32(subnode + 0x34)?;
+    if settings == 0 { return Ok(None); }
+    let id = mem.u32(settings + 0x1c)?;
+    if id == 0 || id == crate::dc::sid("none") { return Ok(None); }
+    let (mode, list) = uc1_playlist(dc, id)?;
+    // Menu uses sequential mode with initial history -1.
+    ensure!(mode == 1, "unverified UC1 menu music selection mode {mode}");
+    Ok(Some((mode, list)))
+}
+
+fn uc1_playlist(dc: &Dc, id: u32) -> Result<(u8, Vec<Cue>)> {
+    let mem = &dc.mem;
+    let &at = dc.symbols.get(&id).context("unresolved UC1 task music playlist")?;
+    ensure!(mem.type_of(at)? == 0x40a4_3830, "UC1 music playlist type");
+    // 0x1dc580 reads the full word. Only the modes used by the
+    // admitted sequential menu and single-entry stinger are accepted.
+    let mode = mem.u32(at)?;
+    ensure!(mode <= 1, "unverified UC1 playlist selection mode {mode}");
+    let count = mem.u32(at + 0xd4)?;
+    ensure!(count <= 1024, "UC1 music playlist size");
+    let entries = mem.u32(at + 0xd8)?;
+    let list = (0..count).map(|i| {
+        // 0x1dc774..0x1dc798 uses stride 16, filename and f32 dB.
+        let entry = entries + 16 * i;
+        let name = mem.cstr(mem.u32(entry)?)?;
+        ensure!(!name.is_empty() && !name.contains(['/', '\\'])
+            && crate::dc::sid(&name) == mem.u32(entry + 4)?, "UC1 music filename/StringId");
+        let db = mem.f32(entry + 8)?;
+        ensure!(db.is_finite(), "UC1 music dB");
+        // 0x1dcb8c..0x1dcbac caps at 0 dB and converts 10^(dB * .05).
+        Ok(Cue { name, gain: 10f32.powf(db.min(0.) * 0.05) })
+    }).collect::<Result<_>>()?;
+    Ok((mode as u8, list))
+}
+
+fn open_uc1_music(host: &mut dyn HostServices, client: ClientId) -> Result<crysirror_resource::ArchiveMount> {
+    use crysirror_resource::{DecodeContext, FormatRegistry};
+    let mut registry = FormatRegistry::default();
+    crysirror_formats_arc::register(&mut registry)?;
+    let path = VfsPath::new(Mount::Asset, &format!("{}/{}", super::adapter::MAIN, UC1_MUSIC_ARCHIVE))?;
+    let archive = host.storage(client)?.open_asset(&path)?;
+    let mut context = DecodeContext::new(client);
+    context.limits.max_entry_size = UC1_MUSIC_ENTRY_LIMIT;
+    let (_, archive) = registry.open(archive, Some("sony/psarc"), &context)?;
+    crysirror_resource::ArchiveMount::new(archive, context)
 }
 
 fn asset(directory: &str, name: &str) -> Result<VfsPath> {
@@ -250,18 +305,29 @@ impl Selection {
 #[derive(Default)]
 pub(crate) struct Soundtrack {
     movie: Option<MovieVoice>,
+    uc1_speech_directory: Option<&'static str>,
     companion_serial: u64,
     last_companion_retired: u64,
     preroll_seconds: i32,
     music: Option<Voice>,
     stinger: Option<Voice>,
     menu_list: Option<(u8, Vec<Cue>)>,
+    menu_uc1: bool,
+    uc1_music_archive: Option<crysirror_resource::ArchiveMount>,
     menu_selection: Selection,
     stinger_selections: std::collections::HashMap<u32, Selection>,
     random: u32,
 }
 
 impl Soundtrack {
+    pub(crate) fn owns_movie_voice(&self) -> bool {
+        self.movie.is_some()
+    }
+
+    pub(crate) fn set_uc1_speech_archive(&mut self, archive: &'static str) {
+        self.uc1_speech_directory = archive.strip_prefix("sound1/").and_then(|path| path.strip_suffix(".psarc"));
+    }
+
     pub(crate) fn start_movie(
         &mut self,
         host: &mut dyn HostServices,
@@ -270,9 +336,12 @@ impl Soundtrack {
         archived: Option<Vec<u8>>,
     ) -> Result<CompanionId> {
         // The logo is an unlocalized stream. Story film mixes live beside the
-        // dialogue of the active speech language (English on this disc).
+        // dialogue of the active speech language. Keep UC1's archive identity
+        // in the path so selecting a different dub is not reported as English.
         let directory = if name == "sce-ndi-logos" {
             "streams"
+        } else if archived.is_some() {
+            self.uc1_speech_directory.unwrap_or("speech/english")
         } else {
             "speech/english"
         };
@@ -435,10 +504,16 @@ impl Soundtrack {
     }
 
     pub(crate) fn start_menu(&mut self, dc: &Dc, subnode: u32) -> Result<()> {
-        let settings = dc.mem.u32(subnode + 0x2c)?;
-        if settings != 0 {
-            self.menu_list = Some(cues(dc, dc.mem.u32(settings + 0x0c)?)?);
+        self.menu_uc1 = dc.uc1;
+        if self.menu_uc1 {
+            self.menu_list = uc1_menu_cues(dc, subnode)?;
             self.menu_selection = Selection::default();
+        } else {
+            let settings = dc.mem.u32(subnode + 0x2c)?;
+            if settings != 0 {
+                self.menu_list = Some(cues(dc, dc.mem.u32(settings + 0x0c)?)?);
+                self.menu_selection = Selection::default();
+            }
         }
         Ok(())
     }
@@ -449,6 +524,8 @@ impl Soundtrack {
         client: ClientId,
     ) -> Result<()> {
         self.menu_list = None;
+        self.menu_uc1 = false;
+        self.uc1_music_archive = None;
         if let Some(voice) = self.music.take() {
             voice.stop(host, client)?;
         }
@@ -465,26 +542,37 @@ impl Soundtrack {
         if id == 0 || id == crate::dc::sid("none") {
             return Ok(());
         }
-        let (mode, tracks) = cues(dc, id)?;
-        let Some(index) = self.stinger_selections.entry(id).or_default().pick(
-            mode,
-            tracks.len(),
-            &mut self.random,
-        ) else {
-            return Ok(());
+        let (index, tracks) = if dc.uc1 {
+            // Timer child from retail Dive Boat, not a claim that every
+            // UC1 stinger/sound variant follows this single-cue branch.
+            ensure!(id == crate::dc::sid("*music-playlist-dive-boat-plane*"),
+                "unverified UC1 stinger playlist {id:#010x}");
+            let (mode, tracks) = uc1_playlist(dc, id)?;
+            ensure!(mode == 0 && tracks.len() == 1, "unexpected UC1 Dive Boat stinger selection");
+            (0, tracks)
+        } else {
+            let (mode, tracks) = cues(dc, id)?;
+            let Some(index) = self.stinger_selections.entry(id).or_default().pick(
+                mode, tracks.len(), &mut self.random,
+            ) else { return Ok(()); };
+            (index, tracks)
         };
         if let Some(old) = self.stinger.take() {
             old.stop(host, client)?;
         }
         let cue = &tracks[index];
-        self.stinger = Some(Voice::start(
-            host,
-            client,
-            STINGER,
-            asset("music", &cue.name)?,
-            PcmBus::Music,
-            cue.gain,
-        )?);
+        let path = asset("music", &cue.name)?;
+        self.stinger = Some(if dc.uc1 {
+            if self.uc1_music_archive.is_none() {
+                self.uc1_music_archive = Some(open_uc1_music(host, client)?);
+            }
+            let archive = self.uc1_music_archive.as_ref().expect("opened UC1 music archive");
+            let entry = archive.open_entry(&format!("{}.xvag", cue.name))?;
+            let bytes = crysirror_resource::read_all(entry.as_ref(), UC1_MUSIC_ENTRY_LIMIT)?;
+            Voice::start_bytes(host, client, STINGER, path, bytes, PcmBus::Music, cue.gain)?
+        } else {
+            Voice::start(host, client, STINGER, path, PcmBus::Music, cue.gain)?
+        });
         Ok(())
     }
 
@@ -525,14 +613,20 @@ impl Soundtrack {
                 return Ok(());
             };
             let cue = &list[index];
-            self.music = Some(Voice::start(
-                host,
-                client,
-                MUSIC,
-                asset("music", &cue.name)?,
-                PcmBus::Music,
-                cue.gain,
-            )?);
+            let path = asset("music", &cue.name)?;
+            self.music = Some(if self.menu_uc1 {
+                if self.uc1_music_archive.is_none() {
+                    self.uc1_music_archive = Some(open_uc1_music(host, client)?);
+                }
+                let archive = self.uc1_music_archive.as_ref().expect("opened UC1 music archive");
+                // The archive is seekable; read only the currently selected
+                // track, never the entire 1.1 GiB archive.
+                let entry = archive.open_entry(&format!("{}.xvag", cue.name))?;
+                let bytes = crysirror_resource::read_all(entry.as_ref(), UC1_MUSIC_ENTRY_LIMIT)?;
+                Voice::start_bytes(host, client, MUSIC, path, bytes, PcmBus::Music, cue.gain)?
+            } else {
+                Voice::start(host, client, MUSIC, path, PcmBus::Music, cue.gain)?
+            });
         }
         Ok(())
     }
@@ -541,6 +635,30 @@ impl Soundtrack {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires original UC1 tasks and music-settings DC data"]
+    fn uc1_retail_menu_has_four_ordered_stock_music_cues() -> Result<()> {
+        use crate::dc::sid;
+        let dir = std::path::PathBuf::from(std::env::var_os("ND_UC1_MAIN").context("set ND_UC1_MAIN")?);
+        let mut dc = Dc::default();
+        let tasks = dc.load(sid("tasks"), &std::fs::read(dir.join("dc1/tasks.bin"))?)?.clone();
+        dc.load(sid("music-settings"), &std::fs::read(dir.join("dc1/music-settings.bin"))?)?;
+        // Authentic GameTaskSubnode for main-menu/menu. The native value is
+        // checked explicitly to keep this fixture distinct from a shadow.
+        let addr = tasks.base + 0x11e2c;
+        assert_eq!(dc.mem.type_of(addr)?, sid("game-task-subnode"));
+        assert_eq!(dc.mem.u32(addr + 0x0c)?, sid("main-menu-menu"));
+        let (mode, cues) = uc1_menu_cues(&dc, addr)?.context("retail menu playlist")?;
+        assert_eq!(mode, 1);
+        assert_eq!(cues.iter().map(|cue| cue.name.as_str()).collect::<Vec<_>>(),
+            ["129_NatesTheme", "342_Pause_LOOP2", "52_SirFrancisDrakeTheme", "126_UnchartedMainTitles"]);
+        assert!(cues.iter().all(|cue| (cue.gain - 0.7079458).abs() < 1e-6));
+        let mut selection = Selection::default();
+        assert_eq!((0..6).map(|_| selection.pick(mode, cues.len(), &mut 0))
+            .collect::<Vec<_>>(), [Some(0), Some(1), Some(2), Some(3), Some(0), Some(1)]);
+        Ok(())
+    }
 
     #[test]
     fn movie_companion_reads_preparation_and_exact_retained_mixer_endpoint() -> Result<()> {

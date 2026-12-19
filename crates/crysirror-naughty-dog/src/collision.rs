@@ -603,6 +603,27 @@ pub(crate) fn single_foreground(p: &Loaded) -> bool {
     owns(0x28, "FOREGROUND_SECTION") && owns(0x30, "COLLISION_DATA_FOREGROUND")
 }
 
+/// Actor outfits can own an explicit empty foreground collision descriptor.
+/// Require the relocated ARTGROUP +0x30 link, not the absence of an item
+/// with a particular directory type. The installed boarder outfits put
+/// this same marker/count/table in PM_COLLECTION_2 "collision", not in
+/// COLLISION_DATA_FOREGROUND. A nonempty or unrecognized package is unknown.
+pub(crate) fn uc1_empty_foreground_descriptor(p: &Loaded) -> bool {
+    let mut art = p.directory.items.iter().filter(|item| item.kind == "ARTGROUP_DATA");
+    let Some(group) = art.next() else { return false; };
+    if art.next().is_some() { return false; }
+    let Ok(header) = p.ptr(group.payload_offset as usize + 0x30) else { return false; };
+    let Some(payload) = header.checked_add(32) else { return false; };
+    let mut item = p.directory.items.iter().filter(|i|
+        i.payload_offset == payload as u64 && i.kind == "PM_COLLECTION_2" && i.name == "collision");
+    item.next().is_some() && item.next().is_none()
+        && !p.directory.items.iter().any(|i| i.kind == "COLLISION_DATA_FOREGROUND")
+        && p.u32(payload).ok() == Some(0x1001)
+        && p.u32(payload + 4).ok() == Some(0)
+        && p.u32(payload + 8).ok() == Some(0)
+        && p.ptr(payload + 8).is_err()
+}
+
 /// Prop collision objects of an art-group package in the art-group frame;
 /// `bind` gives each joint's bind-pose transform.
 pub fn prop_objects(p: &Loaded, bind: &dyn Fn(usize) -> Option<Mat4>) -> Result<Vec<Object>> {
@@ -650,6 +671,464 @@ pub(crate) struct ConvexLeaf<'a> {
     pub radius: f32,
     pub pat: u32,
     pub faces: std::ops::Range<usize>,
+}
+
+/// Local triangle data in the retail UC1 foreground piece table. Native
+/// 0x11a058/0x11a080 reads the table at header+8 and size at +4;
+/// 0x119b6c..0x119b78 reads each piece's shape at +4 and type at +0.
+/// The first piece word selects the original joint (0x11a0b0/0x11a1c0).
+/// No Havok packfile participates. Runtime locator/solver setup is a
+/// separate path; these records alone do not publish any collider.
+#[derive(Debug)]
+pub(crate) struct Uc1PropPiece {
+    pub joint: usize,
+    pub placement: Mat4,
+    pub shape_offset: Mat4,
+    pub triangles: Vec<Triangle>,
+}
+
+pub(crate) fn uc1_foreground_pieces(p: &Loaded) -> Result<Vec<Uc1PropPiece>> {
+    uc1_pieces_from_records(p,p.directory.items.iter().filter(|i|i.kind=="COLLISION_DATA_FOREGROUND")
+        .map(|i|i.payload_offset as usize))
+}
+
+/// Calendar's explosive prop has no joint attachments in its default
+/// 0x1001 descriptor. The art table separately names a bare COL2 shape
+/// `col`. Expose its authored faces for validation, not an inferred
+/// default runtime receiver or a replacement for the empty skin.
+pub(crate) fn uc1_calendar_barrel_named_col(p:&Loaded)->Result<Vec<Triangle>>{
+    let mut groups=p.directory.items.iter().filter(|i|i.kind=="ARTGROUP_DATA"
+        && i.name==crate::uc1_temple_scaffold::calendar_props::ART);
+    let root=groups.next().context("original Calendar barrel art group")?.payload_offset as usize;
+    ensure!(groups.next().is_none(), "ambiguous Calendar barrel art group");
+    let empty=p.ptr(root+0x30)?+32;
+    ensure!(p.u32(empty)?==0x1001 && p.u32(empty+4)?==0 && p.u32(empty+8)?==0,
+        "Calendar barrel has no default skinned foreground");
+    ensure!(p.u32(root+0xc4)?==crate::dc::sid("col") && p.ptr(root+0xc8)?==root+0x40,"barrel named col owner");
+    let at=p.ptr(root+0x40)?+32;
+    ensure!(p.directory.items.iter().filter(|i|i.kind=="COLLISION_DATA_FOREGROUND").map(|i|i.payload_offset as usize).eq([at])
+        && p.u32(at+0x4c)?==18 && p.u32(at+0x50)?==32,"Calendar barrel standalone COL2 bounds");
+    uc1_type2_triangles(p,at,&mut 0)
+}
+
+/// These two Temple cart art groups both use ARTGROUP+0x30 for their
+/// initial joint body. The crushed variant has an independent type-3
+/// terminal descriptor; deliberately don't feed it to the skin reader.
+pub(crate) fn uc1_temple_cart_initial_shapes(p:&Loaded,part:crate::uc1_temple_props::CartPart)->Result<Vec<Uc1PropPiece>>{
+    let mut groups=p.directory.items.iter().filter(|i|i.kind=="ARTGROUP_DATA" && i.name==part.art());
+    let group=groups.next().context("stock Temple cart art group")?;
+    ensure!(groups.next().is_none(),"ambiguous Temple cart art group");
+    let at=p.ptr(group.payload_offset as usize+0x30)?+32;
+    ensure!(p.directory.items.iter().any(|i|i.kind=="COLLISION_DATA_FOREGROUND"&&i.payload_offset as usize==at),
+        "cart body is not the original foreground descriptor");
+    let out=uc1_pieces_from_records(p,[at])?;
+    ensure!(out.len()==1,"stock Temple cart single initial joint body");
+    Ok(out)
+}
+
+pub(crate) fn uc1_temple_cart_terminal_shapes(p:&Loaded)->Result<Vec<Object>>{
+    let group=p.directory.items.iter().find(|i|i.kind=="ARTGROUP_DATA"&&i.name=="temple-spanish-cart-crush")
+        .context("stock crushed cart art group")?;
+    let root=group.payload_offset as usize;
+    ensure!(p.u32(root+0x104)?==crate::dc::sid("col_end"),"stock crushed cart col_end key");
+    let record=p.ptr(root+0x108)?;
+    ensure!(record==root+0x48,"stock crushed cart col_end record");
+    let at=p.ptr(record)?+32;
+    ensure!(p.directory.items.iter().any(|i|i.kind=="COLLISION_DATA_FOREGROUND"&&i.payload_offset as usize==at)
+        && p.u32(at)?==3 && p.u32(at+0x60)?==2,"two independent stock cart terminal bodies");
+    let composite=uc1_shape_locator(p,at+0x64)?.inverse();
+    let table=p.ptr(at+0x54)?;
+    let mut total=0;
+    (0..2).map(|i|{
+        let row=table+i*0x48;
+        let shape=p.ptr(row)?;
+        let frame=composite*uc1_shape_locator(p,row+0x28)?;
+        let triangles=uc1_type2_triangles(p,shape,&mut total)?;
+        Ok(Object{triangles:triangles.into_iter().map(|tri|Triangle{
+            vertices:tri.vertices.map(|v|frame.transform_point3(v)),pat:tri.pat,
+        }).collect(),..Default::default()})
+    }).collect()
+}
+
+/// ARTGROUP+0x30 owns the idle physical object. The separately keyed
+/// `col_end` section is not a 0x1001 record and is not parsed as idle.
+pub(crate) fn uc1_temple_statue_idle_pieces(p:&Loaded)->Result<Vec<Uc1PropPiece>>{
+    let mut items=p.directory.items.iter().filter(|i|i.kind=="ARTGROUP_DATA");
+    let group=items.next().context("stock Temple statue art group")?;
+    ensure!(items.next().is_none(),"ambiguous Temple statue art group");
+    let at=p.ptr(group.payload_offset as usize+0x30)?+32;
+    ensure!(p.directory.items.iter().any(|i|i.kind=="COLLISION_DATA_FOREGROUND" && i.payload_offset as usize==at),
+        "stock Temple statue collision owner");
+    let pieces=uc1_pieces_from_records(p,[at])?;
+    ensure!(pieces.iter().map(|piece|piece.joint).eq([1,0]),"stock Temple statue collision joints");
+    Ok(pieces)
+}
+
+fn uc1_pieces_from_records(p:&Loaded,records:impl IntoIterator<Item=usize>)->Result<Vec<Uc1PropPiece>>{
+    let mut out = Vec::new();
+    let mut total = 0usize;
+    for at in records {
+        ensure!(p.u32(at)? == 0x1001, "UC1 foreground marker");
+        let count = p.u32(at + 4)? as usize;
+        ensure!(count <= 4096, "UC1 foreground piece count");
+        if count == 0 { continue; }
+        let entries = p.ptr(at + 8)?;
+        for i in 0..count {
+            let row = p.ptr(entries + 4 * i)?;
+            let joint = p.u32(row)? as usize;
+            let shape = p.ptr(row + 4)?;
+            let placement = uc1_shape_locator(p,row + 8)?;
+            let shape_offset = uc1_shape_locator(p,shape + 0xc0)?;
+            let triangles=uc1_type2_triangles(p,shape,&mut total)?;
+            out.push(Uc1PropPiece { joint, placement, shape_offset, triangles });
+        }
+    }
+    Ok(out)
+}
+
+fn uc1_shape_point(p:&Loaded, at:usize)->Result<Vec3>{
+    let out=Vec3::new(p.f32(at)?,p.f32(at+4)?,p.f32(at+8)?);
+    ensure!(out.is_finite(),"invalid UC1 foreground vector");
+    Ok(out)
+}
+
+fn uc1_shape_locator(p:&Loaded,at:usize)->Result<Mat4>{
+    let q=glam::Quat::from_xyzw(p.f32(at+16)?,p.f32(at+20)?,p.f32(at+24)?,p.f32(at+28)?);
+    ensure!(q.is_finite() && (q.length_squared()-1.).abs()<0.001,"invalid UC1 foreground rotation");
+    Ok(Mat4::from_rotation_translation(q.normalize(),uc1_shape_point(p,at)?))
+}
+
+fn uc1_type2_triangles(p:&Loaded,shape:usize,total:&mut usize)->Result<Vec<Triangle>>{
+    ensure!(p.u32(shape)? == 2 && p.data.get(p.ptr(shape + 0x9c)?) == Some(&5),
+        "unsupported UC1 foreground shape type or native acceleration format");
+    let nv = p.u32(shape + 0x4c)? as usize;
+    let nt = p.u32(shape + 0x50)? as usize;
+    ensure!((4..=65536).contains(&nv) && (4..=65536).contains(&nt), "UC1 foreground table size");
+    *total += nt;
+    ensure!(*total <= MAX_TRIANGLES, "UC1 foreground total triangle count");
+    let point_table = p.ptr(shape + 0x60)?;
+    let plane_table = p.ptr(shape + 0x68)?;
+    let triangle_table = p.ptr(shape + 0x70)?;
+    let material_table = p.ptr(shape + 0x74)?;
+    let verts = (0..nv).map(|i| uc1_shape_point(p,point_table + 12 * i)).collect::<Result<Vec<_>>>()?;
+    let mut triangles = Vec::with_capacity(nt);
+    for i in 0..nt {
+        let vert = |k: usize| -> Result<Vec3> {
+            verts.get(p.u16(triangle_table + 18 * i + 2 * k)? as usize)
+                .copied().context("bad UC1 foreground triangle index")
+        };
+        let [a, b, c] = [vert(0)?, vert(1)?, vert(2)?];
+        // Independently authored planes attest point frame and index order.
+        let plane = plane_table + 16 * i;
+        let normal = uc1_shape_point(p,plane)?;
+        let d = p.f32(plane + 12)?;
+        ensure!(d.is_finite() && (normal.length_squared() - 1.).abs() < 0.005
+            && (b - a).cross(c - a).normalize_or_zero().dot(normal) > 0.99
+            && [a, b, c].iter().all(|&v| (normal.dot(v) + d).abs() < 0.005),
+            "UC1 foreground triangles disagree with their authored planes");
+        triangles.push(Triangle { vertices: [a,b,c], pat: p.u32(material_table + 4 * i)? });
+    }
+    Ok(triangles)
+}
+
+/// Source receipt for the only currently qualified UC1 dynamic plate.
+/// The CPU sphere job uses the quantized mode-5 mesh, not the separate
+/// float triangle and plane arrays. These bounds are in COL2 local
+/// space; a live joint/registration still has to supply its frame.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[allow(dead_code)]
+pub(crate) struct Uc1DivePlateMode5 {
+    pub(crate) placement: Mat4,
+    pub(crate) shape_offset: Mat4,
+    pub(crate) min_q11: Vec3,
+    pub(crate) max_q11: Vec3,
+    pub(crate) packet_pat: u16,
+}
+
+/// Mode-5 positive contact with the finite upper near corner.
+/// This is an independently verified geometric kernel subset, not
+/// a row score, whole-candidate iteration, or a reduced fraction.
+/// The caller must supply the original prepared shape-local vector.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[allow(dead_code)]
+pub(crate) struct Uc1DivePlateCorner {
+    pub(crate) clip_distance:f32,
+    pub(crate) normal_q15:[i16;3],
+    pub(crate) local_point_offset:Vec3,
+}
+
+#[allow(dead_code)]
+impl Uc1DivePlateMode5 {
+    /// The Q11 packet is one authored axis-aligned box in its owned
+    /// shape frame. Axis intervals lower-bound the distance of the
+    /// *entire* segment to that box. Two distinct axes can exclude the
+    /// staged proper collision even when every separate AABB overlaps.
+    pub(crate) fn outside_world_staging(self,start:Vec3,delta:Vec3,radius:f32)->bool {
+        if self.packet_pat!=0x17 || radius!=0.5 || !start.is_finite() || !delta.is_finite()
+        {return false;}
+        let p=start.as_dvec3();
+        let end=p+delta.as_dvec3();
+        let lo=p.min(end);
+        let hi=p.max(end);
+        let gap=(self.min_q11.as_dvec3()-hi).max(lo-self.max_q11.as_dvec3())
+            .max(glam::DVec3::ZERO);
+        // Native stage +.01 and a separate rounding fence. Never
+        // use this as the radius of an accepted physical hit.
+        gap.length()>f64::from(radius)+0.0101
+    }
+
+    /// A subsequent residual remains in the same outward corner cone.
+    /// Under the same native f32 projection the discriminant is
+    /// strictly negative by at least two rounded squared-radius ulps.
+    /// Do not treat an exact tangent, a spherical hit, a different
+    /// closest feature, or a non-rigid frame as a clear packet.
+    pub(crate) fn corner_retry_clears(self,start:Vec3,axis:Vec3,distance:f32)->bool {
+        if self.packet_pat!=0x17 || !start.is_finite() || !axis.is_finite()
+            || !distance.is_finite() || distance<=0.
+            || (axis.length_squared()-1.).abs()>1e-5
+        {return false;}
+        let corner=Vec3::new(self.min_q11.x,self.max_q11.y,self.min_q11.z);
+        let inside=|p:Vec3|p.x<corner.x && p.y>corner.y && p.z<corner.z;
+        let end=axis.mul_add(Vec3::splat(distance),start);
+        if !inside(start) || !inside(end) {return false;}
+        let q=corner-start;
+        let along=q.x.mul_add(axis.x,q.y.mul_add(axis.y,q.z*axis.z)).clamp(0.,distance);
+        let residual=(-axis).mul_add(Vec3::splat(along),q);
+        let square=residual.x.mul_add(residual.x,
+            residual.y.mul_add(residual.y,residual.z*residual.z));
+        // Two ULPs on the external side, not a relaxed score threshold.
+        square>=f32::from_bits(0x3e80_0002)
+    }
+
+    /// 786 selection can only shorten the primary travel at the first
+    /// admitted result. Conservatively exclude the full mode-5 staging
+    /// radius up to the earlier proven deck hit, not the whole downward
+    /// query. This bounds a competing shape rather than deleting it.
+    pub(crate) fn primary_prefix_clear(self,from:Vec3,to:Vec3,radius:f32)->bool {
+        if !from.is_finite() || !to.is_finite() || radius!=0.1
+            || from.x!=to.x || from.z!=to.z || from.y<to.y || to.y<=self.max_q11.y
+        {return false;}
+        let q=to.as_dvec3();
+        let nearest=q.clamp(self.min_q11.as_dvec3(),self.max_q11.as_dvec3());
+        q.distance(nearest)>f64::from(radius)+0.01025
+    }
+
+    pub(crate) fn near_upper_corner(
+        self, start:Vec3, axis:Vec3, distance:f32,
+    )->Option<Uc1DivePlateCorner> {
+        if self.packet_pat!=0x17 || !start.is_finite() || !axis.is_finite()
+            || !distance.is_finite() || distance<=0. || axis.y!=0.
+            || (axis.length_squared()-1.).abs()>1e-5 || axis.x<=0. || axis.z>=0.
+            || start.y<=self.max_q11.y || start.x>=self.min_q11.x
+            || start.z<=self.min_q11.z || start.z>=self.max_q11.z
+        {return None;}
+        let closest=Vec3::new(self.min_q11.x,self.max_q11.y,self.min_q11.z);
+        let exit=(closest.z-start.z)/axis.z;
+        let end=axis.mul_add(Vec3::splat(distance),start);
+        if exit<=0. || distance<=exit || end.x>=closest.x || end.z>=closest.z {
+            return None;
+        }
+        // The XY edge was the nearest competing feature before leaving
+        // its Z interval. Its distance decreases across that time.
+        // If it might have physically touched first, do not claim a
+        // corner winner. The separate setup has .51 broadphase staging.
+        let xgap=closest.x-axis.x.mul_add(exit,start.x);
+        let ygap=start.y-closest.y;
+        if xgap*xgap+ygap*ygap<=0.25 {return None;}
+        let dot=|a:Vec3,b:Vec3|(a.x*b.x+a.y*b.y)+a.z*b.z;
+        let toward=closest-start;
+        // This bound branch has zero Y lane; the remaining products
+        // retain the native fused accumulation order.
+        let along=toward.x.mul_add(axis.x,toward.z*axis.z);
+        let perpendicular=(-axis).mul_add(Vec3::splat(along),toward);
+        // The original unpadded-radius squared minus the projected
+        // closest-point squared, not |toward|² − dot² in a new order.
+        let squared=perpendicular.x.mul_add(perpendicular.x,
+            perpendicular.y.mul_add(perpendicular.y,perpendicular.z*perpendicular.z));
+        let disc=0.25-squared;
+        if !disc.is_finite() || disc<=f32::MIN_POSITIVE {return None;}
+        let seed=1./disc.sqrt();
+        let refined=(-(seed*seed)).mul_add(disc,1.).mul_add(seed*0.5,seed);
+        let travel=along-disc*refined;
+        if !travel.is_finite() || travel<=exit || travel>=distance {return None;}
+        let center=axis.mul_add(Vec3::splat(travel),start);
+        let offset=closest-center;
+        if offset.x<=0. || offset.y>=0. || offset.z<=0.
+            || dot(-offset,axis)>=0.
+        {return None;}
+        let native=offset.to_array().map(|v|((-v)*65536.).clamp(-32768.,32767.) as i16);
+        Some(Uc1DivePlateCorner {clip_distance:travel,normal_q15:native,local_point_offset:offset})
+    }
+}
+
+#[allow(dead_code)]
+pub(crate) fn uc1_dive_plate_mode5(p:&Loaded)->Result<Uc1DivePlateMode5> {
+    let mut records=p.directory.items.iter().filter(|i|i.kind=="COLLISION_DATA_FOREGROUND");
+    let at=records.next().context("groundplate collision source")?.payload_offset as usize;
+    ensure!(records.next().is_none() && p.u32(at)?==0x1001 && p.u32(at+4)?==1,
+        "unqualified original groundplate collision owner");
+    let row=p.ptr(p.ptr(at+8)?)?;
+    let shape=p.ptr(row+4)?;
+    ensure!(p.u32(row)?==1 && p.u32(shape)?==2
+        && p.u32(shape+0x4c)?==8 && p.u32(shape+0x50)?==12,"unqualified groundplate shape");
+    let materials=p.ptr(shape+0x74)?;
+    for key in 0..12 {
+        ensure!(p.u32(materials+key*4)?==0x0800_0017,"groundplate float material mismatch");
+    }
+    let source=p.ptr(shape+0x6c)?;
+    let accel=p.ptr(shape+0x9c)?;
+    let group=p.ptr(source+8)?;
+    let packets=p.ptr(source+12)?;
+    // PPU 567A48–D4 admits acceleration byte 5 and requires the same
+    // packet pointer immediately after the rounded group-size payload.
+    ensure!(p.u32(source)?==16 && p.u32(source+4)?==1 && p.u32(group+12)?==16
+        && p.ptr(group+28)?==packets && packets.checked_add(2*160)==Some(accel)
+        && p.data.get(accel)==Some(&5),"groundplate mode-5 packet ownership");
+    let min_q11=uc1_shape_point(p,group)?;
+    let max_q11=uc1_shape_point(p,group+16)?;
+    ensure!(min_q11.cmplt(max_q11).all()
+        && min_q11.to_array().into_iter().chain(max_q11.to_array()).all(|v|(v*2048.).fract()==0.),
+        "invalid groundplate packet rectangle");
+    let mut first_rows=[[Vec3::ZERO;3];12];
+    let mut plane_count=[0u8;6];
+    for i in 0..16 {
+        let lane=packets+(i/8)*160+2*(i%8);
+        ensure!(p.u16(lane+144)?==0x17,"groundplate packed PAT mismatch");
+        let decode=|base:usize,signed:bool| -> Result<Vec3> {
+            let read=|i:usize| -> Result<f32> {
+                let word=p.u16(lane+base+i*16)?;
+                Ok(if signed {f32::from(word as i16)} else {f32::from(word)} / 2048.)
+            };
+            Ok(Vec3::new(read(0)?,read(1)?,read(2)?))
+        };
+        let a=min_q11+decode(0,false)?;
+        let verts=[a,a+decode(48,true)?,a+decode(96,true)?];
+        ensure!(verts.into_iter().all(|v|(0..3).all(|axis|
+            v[axis]==min_q11[axis] || v[axis]==max_q11[axis])),"mode-5 vertex outside exact box");
+        if i>=12 {
+            ensure!(verts==first_rows[11],"groundplate padded-lane order mismatch");
+            continue;
+        }
+        ensure!(!first_rows[..i].contains(&verts),"groundplate source triangle duplicates");
+        first_rows[i]=verts;
+        let [a,b,c]=verts;
+        let normal=(b-a).cross(c-a).normalize_or_zero();
+        let face=(0..3).find_map(|axis| {
+            if normal[axis]==1. && a[axis]==max_q11[axis] {Some(axis*2+1)}
+            else if normal[axis]==-1. && a[axis]==min_q11[axis] {Some(axis*2)}
+            else {None}
+        }).context("groundplate oriented native plane")?;
+        plane_count[face]+=1;
+    }
+    ensure!(plane_count==[2;6],"groundplate wall coverage");
+    Ok(Uc1DivePlateMode5 {placement:uc1_shape_locator(p,row+8)?,
+        shape_offset:uc1_shape_locator(p,shape+0xc0)?,min_q11,max_q11,packet_pat:0x17})
+}
+
+/// Temple 1 scaffold's idle joint descriptor and exact named terminal
+/// shape. The key is `col-end` in this ARTGROUP, not the cart's col_end.
+/// Original replacement 11AA80/11AE08 multiplies the published object
+/// frame by inverse(COL2+0xc0), without any skeleton joint input.
+pub(crate) fn uc1_temple_scaffold_shapes(p:&Loaded)->Result<(Vec<Uc1PropPiece>,Object)> {
+    use crate::{dc::sid,uc1_temple_scaffold::ART};
+    let mut groups=p.directory.items.iter().filter(|i|i.kind=="ARTGROUP_DATA" && i.name==ART);
+    let root=groups.next().context("stock Temple 1 scaffold art")?.payload_offset as usize;
+    ensure!(groups.next().is_none(),"ambiguous Temple 1 scaffold art");
+    let member=|at|->Result<usize>{
+        let address=p.ptr(at)?+32;
+        ensure!(p.directory.items.iter().any(|i|i.kind=="COLLISION_DATA_FOREGROUND"
+            && i.payload_offset as usize==address),"stock scaffold foreground record");
+        Ok(address)
+    };
+    ensure!(p.u32(root+0xec)?==sid("col-end") && p.ptr(root+0xf0)?==root+0x48,
+        "stock Temple scaffold col-end art-key binding");
+    let idle=uc1_pieces_from_records(p,[member(root+0x30)?])?;
+    ensure!(idle.len()==1,"stock Temple scaffold idle body count");
+    let final_shape=member(root+0x48)?;
+    let frame=uc1_shape_locator(p,final_shape+0xc0)?.inverse();
+    let triangles=uc1_type2_triangles(p,final_shape,&mut 0)?.into_iter().map(|tri|Triangle {
+        vertices:tri.vertices.map(|v|frame.transform_point3(v)),pat:tri.pat,
+    }).collect();
+    Ok((idle,Object{triangles,..Default::default()}))
+}
+
+/// The statue's named `col_end`: StateObject 1b2f40→11aa80 resolves
+/// the key in this specific ARTGROUP and selects type 3. 11b2c4..11b3d8
+/// makes four independent bodies from the inverse composite locator and
+/// the 0x48-byte child placements. They are not skin-joint shapes.
+pub(crate) fn uc1_temple_statue_end_shapes(p:&Loaded)->Result<Vec<Object>>{
+    let group=p.directory.items.iter().find(|i|i.kind=="ARTGROUP_DATA" && i.name=="temple-entrance-expose")
+        .context("stock Temple statue named art group")?;
+    let root=group.payload_offset as usize;
+    // Linked ARTGROUP hash row (+0xe4); pointer gives its record and
+    // that specifically points to a COL3 directory header.
+    ensure!(p.u32(root+0xe4)?==crate::dc::sid("col_end"),"Temple statue completed collision key");
+    let record=p.ptr(root+0xe8)?;
+    ensure!(record==root+0x40,"Temple statue completed collision record");
+    let at=p.ptr(record)?+32;
+    ensure!(p.directory.items.iter().any(|i|i.kind=="COLLISION_DATA_FOREGROUND" && i.payload_offset as usize==at)
+        && p.u32(at)?==3 && p.u32(at+0x60)?==4,"Temple statue type-3 collision owner");
+    let base=uc1_shape_locator(p,at+0x64)?.inverse();
+    ensure!(base==Mat4::IDENTITY,"unexpected Temple statue composite pivot");
+    let mut total=0;
+    let table=p.ptr(at+0x54)?;
+    let mut out=Vec::new();
+    for i in 0..4{
+        let row=table+0x48*i;
+        let shape=p.ptr(row)?;
+        // 5382e8 copies the supplied child locator as the new body's
+        // live pose. Do not apply the shape's stored offset a second time.
+        let frame=base*uc1_shape_locator(p,row+0x28)?;
+        ensure!(frame==uc1_shape_locator(p,shape+0xc0)?,"Temple statue type-3 child pivot");
+        let triangles=uc1_type2_triangles(p,shape,&mut total)?;
+        ensure!(triangles.len()==12,"Temple statue type-3 child geometry");
+        out.push(Object{triangles:triangles.into_iter().map(|tri|Triangle{
+            vertices:tri.vertices.map(|v|frame.transform_point3(v)),pat:tri.pat,
+        }).collect(),..Default::default()});
+    }
+    Ok(out)
+}
+
+/// Temple Calendar's giant pillar. The initial eight tag/joint groups
+/// remain separate from the named ten-piece static COL3 result. The
+/// native 11b2c4/11b3d8 path consumes the supplied child locator, then
+/// applies the composite inverse only once.
+pub(crate) fn uc1_temple_calendar_pillar_shapes(p:&Loaded)->Result<(Vec<Uc1PropPiece>,Vec<Object>)>{
+    use crate::{dc::sid,uc1_temple_scaffold::calendar_pillar::ART};
+    let mut groups=p.directory.items.iter().filter(|i|i.kind=="ARTGROUP_DATA" && i.name==ART);
+    let root=groups.next().context("stock Calendar pillar artgroup")?.payload_offset as usize;
+    ensure!(groups.next().is_none(),"ambiguous Calendar pillar artgroup");
+    let member=|at|->Result<usize>{
+        let address=p.ptr(at)?+32;
+        ensure!(p.directory.items.iter().any(|i|i.kind=="COLLISION_DATA_FOREGROUND"
+            && i.payload_offset as usize==address),"missing Calendar pillar collision record");
+        Ok(address)
+    };
+    let idle=uc1_pieces_from_records(p,[member(root+0x30)?])?;
+    ensure!(idle.iter().map(|p|(p.joint,p.triangles.len()))
+        .eq([(2,24),(6,24),(0,20),(0,26),(0,18),(0,18),(0,18),(0,44)]),
+        "stock Calendar pillar foreground table");
+    ensure!(p.u32(root+0x104)?==sid("col_end") && p.ptr(root+0x108)?==root+0x48,
+        "stock Calendar pillar col_end key");
+    let at=member(root+0x48)?;
+    ensure!(p.u32(at)?==3 && p.u32(at+0x60)?==10,"stock Calendar pillar composite count");
+    let base=uc1_shape_locator(p,at+0x64)?.inverse();
+    ensure!(base==Mat4::IDENTITY,"stock Calendar pillar composite pivot");
+    let table=p.ptr(at+0x54)?;
+    let mut out=Vec::new();
+    let mut total=0;
+    for (i,expected) in [28,30,46,30,26,20,26,44,82,16].into_iter().enumerate(){
+        let row=table+0x48*i;
+        let shape=p.ptr(row)?;
+        let frame=base*uc1_shape_locator(p,row+0x28)?;
+        ensure!(frame==uc1_shape_locator(p,shape+0xc0)?,"stock Calendar pillar child pivot {i}");
+        let faces=uc1_type2_triangles(p,shape,&mut total)?;
+        ensure!(faces.len()==expected,"stock Calendar pillar child {i} face count");
+        out.push(Object{triangles:faces.into_iter().map(|triangle|Triangle{
+            vertices:triangle.vertices.map(|v|frame.transform_point3(v)),pat:triangle.pat,
+        }).collect(),..Default::default()});
+    }
+    Ok((idle,out))
 }
 
 /// Also visit each original convex leaf with its rigid-group index.
@@ -725,6 +1204,73 @@ pub(crate) fn prop_geometry(
         }
     }
     Ok(out)
+}
+
+/// Exact HK2010 convex used by the London office's scripted invisible
+/// blockers. Do not treat the 0x1004 header as a UC2 0x1001 or read the
+/// 2010 array from the older +0x50 location.
+pub(crate) fn uc3_london_blocker_geometry(
+    p: &Loaded,
+    bind: &dyn Fn(usize) -> Option<Mat4>,
+    convex: &mut dyn FnMut(usize, ConvexLeaf<'_>),
+) -> Result<Vec<Object>> {
+    let unique = |kind: &str| -> Result<usize> {
+        let mut items = p.directory.items.iter().filter(|i| i.kind == kind);
+        let at = items.next().with_context(|| format!("London {kind}"))?.payload_offset as usize;
+        ensure!(items.next().is_none(), "ambiguous London {kind}");
+        Ok(at)
+    };
+    let art = unique("ARTGROUP_DATA")?;
+    let at = unique("COLLISION_DATA_FOREGROUND")?;
+    ensure!(p.ptr(art + 0x28)? + 32 == unique("FOREGROUND_SECTION_2")?
+        && p.ptr(art + 0x30)? + 32 == at && p.u32(at)? == 0x1004 && p.u32(at + 4)? == 1,
+        "London blocker foreground owner");
+    let entry = p.ptr(p.ptr(at + 8)?)?;
+    let local = [0, 0, 0, 0x3f80_0000, 0, 0, 0, 0x3f80_0000];
+    for (i, expected) in local.into_iter().enumerate() {
+        ensure!(p.u32(entry + 4 * i)? == expected, "London blocker local frame");
+    }
+    let joint = usize::try_from(p.u32(entry + 0x20)?)?;
+    let frame = bind(joint).filter(|m|m.is_finite()).context("London blocker bind joint")?;
+    let base = p.ptr(entry + 0x28)? + 0x30;
+    ensure!(p.data.get(base + 40..base + 54) == Some(b"hk_2010.2.0-r1"), "London blocker Havok profile");
+    let hk = Packfile::read(&p.data, base)?;
+    let r = hk.root;
+    ensure!(hk.classes.get(&r).is_some_and(|name| name=="hkpRigidBody")
+        && hk.b.get(r + 0xe8) == Some(&4), "London original keyframed rigid body");
+    // The actual package stores the body-local rigid transform; these
+    // four registrations use it only in its authored identity state.
+    for (i, want) in [Vec3::X, Vec3::Y, Vec3::Z, Vec3::ZERO].into_iter().enumerate() {
+        ensure!(hk.vec3(r + 0xf0 + i * 0x10)? == want, "London blocker body frame");
+    }
+    let shape = hk.ptr(r + 0x10)?;
+    ensure!(hk.classes.get(&shape).is_some_and(|name| name=="hkpConvexVerticesShape"), "London convex shape");
+    let (blocks, count) = hk.array(shape + 0x40)?;
+    let (plane_table, np) = hk.array(shape + 0x58)?;
+    ensure!(count == 2 && hk.u32(shape + 0x4c)? == 8 && np == 6, "London original convex layout");
+    let mut vertices = [Vec3::ZERO; 8];
+    for (i, v) in vertices.iter_mut().enumerate() {
+        let o = blocks + 48 * (i / 4) + 4 * (i % 4);
+        *v = Vec3::new(hk.f32(o)?, hk.f32(o + 16)?, hk.f32(o + 32)?);
+    }
+    let mut planes = [(Vec3::ZERO, 0.); 6];
+    for (i, (n, d)) in planes.iter_mut().enumerate() {
+        let at = plane_table + 16 * i;
+        (*n, *d) = (hk.vec3(at)?, hk.f32(at + 12)?);
+    }
+    let radius = hk.f32(shape + 0x10)?;
+    let pat = hk.u32(shape + 8)?;
+    ensure!((0. ..=0.1).contains(&radius) && pat & (PAT_PASS_THRU | PAT_WATER) == 0
+        && vertices.iter().all(|v|v.is_finite())
+        && planes.iter().all(|(n,d)|n.is_normalized() && d.is_finite()), "London blocker hull data");
+    let triangles = hull(&vertices, &planes, radius).into_iter().map(|vertices| Triangle {
+        vertices: vertices.map(|v|frame.transform_point3(v)), pat,
+    }).collect::<Vec<_>>();
+    ensure!(triangles.len() == 12, "London blocker hull winding");
+    convex(0, ConvexLeaf { points: &vertices, m:frame, radius, pat, faces:0..triangles.len() });
+    // Already transformed from the installed starting joint frame. The
+    // owner remains keyframed at its spawner, never a dynamic legacy body.
+    Ok(vec![Object { triangles, ..Default::default() }])
 }
 
 /// Level collision triangles (`COLLISION_DATA_HAVOK_BG`) and the level's

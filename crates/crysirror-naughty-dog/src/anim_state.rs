@@ -107,6 +107,9 @@ pub struct StateTable {
     ordinary_sprint_reselect: Option<SprintReselect>,
     // 527EB8: live state +40, or the original 3534AA56 default row.
     player_hand_targets: std::collections::HashMap<u32, u32>,
+    // BCAS20097 527EB8 -> 665C54: ordinary reach threshold on the
+    // currently bound base state's motion-settings record.
+    pickup_reach_frames: std::collections::HashMap<u32, f32>,
     /// UC3 `default-player-transition-set`: 18 role slots naming states
     /// (+0x20 run, +0x24 the run stop, +0x2c idle). UC3 locomotion states
     /// have no `auto` rows; the hand-over at the end of a start or stop
@@ -184,6 +187,10 @@ impl StateTable {
         let name = &self.get(state)?.name;
         let next = if name.starts_with("idle-run-") { roles[8] } else if state == roles[9] { roles[11] } else { return None };
         self.get(next).map(|s| s.id)
+    }
+
+    pub(crate) fn pickup_reach_frames(&self, state: u32) -> Option<f32> {
+        self.pickup_reach_frames.get(&state).copied()
     }
 
     pub(crate) fn player_hand_target(&self, state: u32) -> Option<u32> {
@@ -267,7 +274,9 @@ pub fn parse_module(dc: &Dc, name: u32) -> Result<StateTable> {
                     || (module.name == sid("anim-player") && (crate::player::ground_ledge_launch(m.u32(s + 4)?)
                         || crate::player::short_climb_exit(m.u32(s + 4)?)
                         || matches!(name.as_str(), "run-jump-long" | "idle-jump-long"
-                            | "idle-run-b" | "from-edge-jump-medium-back" | "knee-grab" | "knee-grab-idle" | "knee-grab-run")))
+                            | "idle-run-b" | "from-edge-jump-medium-back" | "knee-grab" | "knee-grab-idle" | "knee-grab-run"
+                            | "idle-pick-up" | "idle-pick-up-1m"
+                            | "wall-shimmy-exit-right-run" | "wall-shimmy-exit-left-run")))
                     || matches!(name.as_str(),
                     "stiff-vine-idle" | "ledge-overhead-swing" | "ledge-jump-mid" | "1-hand-grab-hang" | "2-hand-grab" | "2-hand-grab-2") {
                     // Only supported predicates are a normalized phase interval.
@@ -538,6 +547,7 @@ pub fn parse_module(dc: &Dc, name: u32) -> Result<StateTable> {
         }
     }
     let mut player_hand_targets = std::collections::HashMap::new();
+    let mut pickup_reach_frames = std::collections::HashMap::new();
     if module.name == sid("anim-player") {
         let default = module.entries.iter().find(|(key, _)| *key == 0x3534_aa56).map(|(_, at)| *at);
         let admitted: Vec<_> = [(sid("idle-hands"), sid("idle-hands")),
@@ -550,6 +560,11 @@ pub fn parse_module(dc: &Dc, name: u32) -> Result<StateTable> {
             }).collect();
         for state in &states {
             let Some(row) = m.u32(state.address + 0x40).ok().filter(|&p| p != 0).or(default) else { continue };
+            if !dc.uc1 && !dc.uc3
+                && matches!(state.id, 0xbd34_a465 | 0x7ca2_0b13)
+                && m.type_of(row).ok() == Some(0x5f32_c12e)
+                && let Some(frames) = m.f32(row + 0xfc).ok().filter(|f| f.is_finite() && *f >= 0.)
+            { pickup_reach_frames.insert(state.id, frames); }
             if m.type_of(row).ok() == Some(0x5f32_c12e)
                 && let Some(hand) = m.u32(row + 0x0c).ok().filter(|v| admitted.contains(v))
             {
@@ -576,7 +591,7 @@ pub fn parse_module(dc: &Dc, name: u32) -> Result<StateTable> {
             }
         }
     }
-    Ok(StateTable { states, initial, guard_stop, move_stop, armed_idle_combat, unarmed_idle_aware, scripted_ap_exit, ordinary_sprint, ordinary_sprint_reselect, player_hand_targets, roles, aliases })
+    Ok(StateTable { states, initial, guard_stop, move_stop, armed_idle_combat, unarmed_idle_aware, scripted_ap_exit, ordinary_sprint, ordinary_sprint_reselect, player_hand_targets, pickup_reach_frames, roles, aliases })
 }
 
 /// A running instance: the current state, the time in it and the state

@@ -5,8 +5,8 @@ fn sample_surface(uv: vec2<f32>, world: vec3<f32>, normal: vec3<f32>, camera: ve
     let op_sample=textureSample(t_opacity,s_material,uv);
     // FP41's separate green coverage is a binary normal/depth predicate,
     // not additional fractional alpha on the colour layer.
-    let opacity=select(opacity_channel(op_sample),1.,material.surface.y==25. && material.effect_params[0].x>0.);
-    let mr = select(textureSample(t_mr,s_material,uv), vec4<f32>(1.0), material.surface.y == 6.0);
+    let opacity=select(opacity_channel(op_sample),1.,(material.surface.y==25. && material.effect_params[0].x>0.) || material.indirect.w>0.);
+    let mr = select(textureSample(t_mr,s_material,uv), vec4<f32>(1.0), material.surface.y == 6.0 || material.indirect.w>0.);
     let emission = textureSample(t_emissive,s_material,uv).rgb*material.emissive.rgb*material.emissive.a;
     let direction = camera-world;
     let view_dir = direction/max(length(direction),0.00001);

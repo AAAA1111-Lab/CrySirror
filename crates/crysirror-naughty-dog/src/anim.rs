@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
-//! `ANIM` clips: ICE "CD" clip data (magic `0x43440107`).
+//! `ANIM` clips: ICE "CD" clip data (1.6 and 1.7).
+//! In 1.6 the sample count is at +0xa, the descriptors are indirect,
+//! the sample rate is at +0x20 and command arities are implicit. The
+//! following header offsets describe 1.7 (magic `0x43440107`).
 //!
 //! The `ANIM` item holds the clip pointer at +8 and the skeleton's
 //! hierarchy hash in the clip at +4. Clip header words: total size +8,
@@ -53,6 +56,7 @@ use crate::mesh::Loaded;
 use anyhow::{Context, Result, ensure};
 use glam::{Quat, Vec3};
 
+const UC1_MAGIC: u32 = 0x4344_0106;
 pub const MAGIC: u32 = 0x4344_0107;
 const SLOT: usize = 32;
 
@@ -78,6 +82,10 @@ pub struct Clip {
     pub phase_per_frame: f32,
     /// Per animated joint.
     pub joints: Vec<JointTrack>,
+    /// UC1 CD 1.6 scalar channels, indexed separately from the joints.
+    /// The original JH binding table distinguishes blend shapes from
+    /// shader parameters. No unverified host consumer is implied.
+    pub scalars: Vec<Option<Vec<f32>>>,
     /// Horizontal root-motion speed (metres per second) of the `align`
     /// channel, 0 without one.
     pub root_speed: f32,
@@ -189,7 +197,11 @@ pub(crate) fn looping(p: &Loaded, payload: usize) -> Result<bool> {
 /// per frame; a closing duplicate key does not extend the period.
 pub(crate) fn duration(p: &Loaded, payload: usize) -> Result<f32> {
     let data = p.ptr(payload + 8)?;
-    let seconds = p.f32(data + 0x28)? * p.f32(data + 0x2c)?;
+    let seconds = if p.u32(data)? == UC1_MAGIC {
+        f32::from(p.u16(data + 10)?.saturating_sub(1)) * p.f32(data + 0x24)?
+    } else {
+        p.f32(data + 0x28)? * p.f32(data + 0x2c)?
+    };
     ensure!(seconds.is_finite() && seconds >= 0., "invalid ND animation duration");
     Ok(seconds)
 }
@@ -197,7 +209,7 @@ pub(crate) fn duration(p: &Loaded, payload: usize) -> Result<f32> {
 /// The `JOINT_HIERARCHY` hash an `ANIM` payload's clip animates.
 pub fn hierarchy(p: &Loaded, payload: usize) -> Result<u32> {
     let cd = p.ptr(payload + 8)?;
-    ensure!(p.u32(cd)? == MAGIC, "ND clip magic");
+    ensure!(matches!(p.u32(cd)?, MAGIC | UC1_MAGIC), "ND clip magic");
     p.u32(cd + 4)
 }
 
@@ -220,15 +232,24 @@ pub fn streamed(p: &Loaded, payload: usize) -> bool {
 /// animated joints.
 pub fn decode(p: &Loaded, payload: usize, name: &str, animated: usize) -> Result<Clip> {
     let cd = p.ptr(payload + 8)?;
-    ensure!(p.u32(cd)? == MAGIC, "ND clip magic");
-    let size = p.u32(cd + 8)? as usize;
+    let magic = p.u32(cd)?;
+    ensure!(matches!(magic, MAGIC | UC1_MAGIC), "ND clip magic");
+    let legacy = magic == UC1_MAGIC;
+    // CD 1.6 has no clip-size field: +8 stores flags and sample count.
+    // Its static programs and DMA sample segments each declare their extent.
+    let size = if legacy {
+        let bytes = p.data.get(cd..).context("ND clip outside package")?;
+        let groups = legacy_joint_groups(bytes)?;
+        groups.iter().map(|group| group.program_end.max(group.frame_end))
+            .max().context("empty CD 1.6 clip")?
+    } else { p.u32(cd + 8)? as usize };
     let data = p.data.get(cd..cd + size).context("ND clip outside package")?;
     let u16_at = |at: usize| -> Result<u16> { Ok(u16::from_be_bytes(data.get(at..at + 2).context("ND clip read")?.try_into()?)) };
     let u32_at = |at: usize| -> Result<u32> { Ok(u32::from_be_bytes(data.get(at..at + 4).context("ND clip read")?.try_into()?)) };
-    let frames = usize::from(u16_at(0xe)?).max(1);
+    let frames = usize::from(u16_at(if legacy { 0xa } else { 0xe })?).max(1);
     ensure!(frames <= 1 << 14, "ND clip frame count");
-    let fps = f32::from_bits(u32_at(0x1c)?);
-    let (joints, unsupported) = decode_joint_groups(data, animated, frames)?;
+    let fps = f32::from_bits(u32_at(if legacy { 0x20 } else { 0x1c })?);
+    let (joints, scalars, unsupported) = decode_joint_groups(data, animated, frames)?;
     let align = raw_channel(p, payload, crate::dc::sid("align")).unwrap_or_default();
     let ap_reference = raw_channel(p, payload, crate::dc::sid("apReference")).unwrap_or_default();
     let ankles = match (raw_channel(p, payload, crate::dc::sid("lAnkle")), raw_channel(p, payload, crate::dc::sid("rAnkle"))) {
@@ -243,18 +264,111 @@ pub fn decode(p: &Loaded, payload: usize, name: &str, animated: usize) -> Result
         }
         _ => 0.,
     };
-    Ok(Clip { looping: looping(p, payload)?, additive: p.u32(payload + 4)? & 2 != 0, name: name.to_owned(), hierarchy: u32_at(4)?, frames, fps, phase_per_frame: f32::from_bits(u32_at(0x24)?), joints, root_speed, align, ap_reference, ankles, phase_frames: usize::from(u16_at(0x22)?), unsupported })
+    // UC1 stores the delta bit in the CD header, e.g. idle-base
+    // (1) and idle (3) both have the same ANIM flags (1).
+    let additive = if legacy { u16_at(8)? & 2 != 0 } else { p.u32(payload + 4)? & 2 != 0 };
+    Ok(Clip { looping: looping(p, payload)?, additive, name: name.to_owned(), hierarchy: u32_at(4)?, frames, fps, phase_per_frame: if legacy { if frames == 1 { 0. } else { f32::from_bits(u32_at(0x28)?) } } else { f32::from_bits(u32_at(0x24)?) }, joints, scalars, root_speed, align, ap_reference, ankles, phase_frames: if legacy { frames - 1 } else { usize::from(u16_at(0x22)?) }, unsupported })
+}
+
+struct LegacyJointGroup {
+    program: usize,
+    program_end: usize,
+    frame: usize,
+    frame_end: usize,
+    joints: usize,
+    scalars: usize,
+}
+
+/// Original CD 1.6 keeps its static programs separate from the frame DMA
+/// segments. In Elena's 68+62 joint outfit the second program writes joint
+/// 0 relative to group 2, and reads its own 91-byte frame stride (group 1
+/// reads 27). Additive clips can reserve a group with zero frame bytes.
+fn legacy_joint_groups(data: &[u8]) -> Result<Vec<LegacyJointGroup>> {
+    let short = |at: usize| -> Result<usize> {
+        Ok(usize::from(u16::from_be_bytes(data.get(at..at + 2).context("CD 1.6 descriptor")?.try_into()?)))
+    };
+    let offset = |at: usize| -> Result<usize> {
+        Ok(u32::from_be_bytes(data.get(at..at + 4).context("CD 1.6 descriptor")?.try_into()?) as usize)
+    };
+    let count = short(0xc)?;
+    let segment_count = short(0xe)?;
+    let descriptors = offset(0x18)?;
+    let segments = offset(0x1c)?;
+    let frames = short(0xa)?.max(1);
+    ensure!(count > 0 && count <= 32 && count == segment_count,
+        "unsupported CD 1.6 group layout");
+    let table_end = segments + 8 * count;
+    ensure!(descriptors >= 0x30 && descriptors + 16 * count <= segments && table_end <= data.len(),
+        "CD 1.6 tables outside clip");
+    let mut groups = Vec::with_capacity(count);
+    let mut used_segments = vec![false; segment_count];
+    for i in 0..count {
+        let desc = descriptors + 16 * i;
+        let block = offset(desc)?;
+        let segment = short(desc + 4)?;
+        ensure!(short(desc + 6)? == 1 && segment < segment_count && !used_segments[segment],
+            "unsupported CD 1.6 segment grouping");
+        used_segments[segment] = true;
+        let stride = short(desc + 0xa)?;
+        let joints = usize::from(data[desc + 14]);
+        let floats = usize::from(data[desc + 15]);
+        let program = block + 16 * (joints.div_ceil(128) + floats.div_ceil(128));
+        // +8 counts the static program after—not including—the two
+        // validity masks. The next descriptor's buffer can begin at this
+        // exact boundary (e.g. Elena's first base-idle group).
+        let program_end = program + short(desc + 8)?;
+        let frame = offset(segments + 8 * segment)?;
+        let frame_size = 16 * offset(segments + 8 * segment + 4)?;
+        let frame_end = frame + frame_size;
+        ensure!(joints > 0 && block >= table_end && program <= program_end
+            && program_end <= frame && frame_end <= data.len() && stride * frames <= frame_size,
+            "CD 1.6 group bounds");
+        if program == program_end {
+            // Stock groups with a zero validity mask may have only the
+            // mask itself, no command bytes and no frame data.
+            ensure!(stride == 0 && data[block..program_end].iter().all(|byte| *byte == 0),
+                "CD 1.6 group has no program");
+        }
+        groups.push(LegacyJointGroup { program, program_end, frame, frame_end, joints, scalars: floats });
+    }
+    Ok(groups)
 }
 
 /// CD descriptors are *per work group*: the reference output buffer and
 /// its write-discard slot start over in every descriptor. The player rig
 /// has 111+93 joints; index 111 in the first group is padding, not the
 /// left lip corner (real joint 111 belongs to the second group).
-fn decode_joint_groups(data: &[u8], animated: usize, frames: usize) -> Result<(Vec<JointTrack>, Vec<&'static str>)> {
+type DecodedTracks = (Vec<JointTrack>, Vec<Option<Vec<f32>>>, Vec<&'static str>);
+
+fn decode_joint_groups(data: &[u8], animated: usize, frames: usize) -> Result<DecodedTracks> {
+    if data.starts_with(&UC1_MAGIC.to_be_bytes()) {
+        let mut joints = Vec::with_capacity(animated);
+        let mut scalars = Vec::new();
+        let mut unsupported = Vec::new();
+        for group in legacy_joint_groups(data)? {
+            if group.program == group.program_end {
+                joints.resize_with(joints.len() + group.joints, JointTrack::default);
+                scalars.resize_with(scalars.len() + group.scalars, || None);
+                continue;
+            }
+            let (tracks, float_tracks, skipped) = decode_joint_program(
+                &data[..group.program_end.max(group.frame_end)],
+                group.joints, frames, group.program, group.frame, Some(group.program_end), group.scalars,
+            )?;
+            joints.extend(tracks);
+            scalars.extend(float_tracks);
+            unsupported.extend(skipped);
+        }
+        ensure!(joints.len() == animated, "CD 1.6 joint count mismatch");
+        unsupported.sort_unstable();
+        unsupported.dedup();
+        return Ok((joints, scalars, unsupported));
+    }
     let group_count = usize::from(u16::from_be_bytes(data.get(0x0c..0x0e).context("ND group count")?.try_into()?));
     let descriptors = data.get(0x30..0x30+16*group_count).context("ND group table")?;
     let mut joints = vec![JointTrack::default(); animated];
     let mut unsupported = Vec::new();
+    let mut scalars = Vec::new();
     let mut first_joint = 0usize;
     for d in descriptors.chunks_exact(16) {
         let block = u32::from_be_bytes(d[0..4].try_into()?) as usize;
@@ -265,20 +379,27 @@ fn decode_joint_groups(data: &[u8], animated: usize, frames: usize) -> Result<(V
         // and one per group of float channels. Program-relative addresses
         // start *after* both, not universally at block + 0x10.
         let base = block + 16*(joint_count.div_ceil(128) + float_count.div_ceil(128));
-        if joint_count > 0 && first_joint < animated {
-            let (group, skipped) = decode_joint_program(data, joint_count, frames, base, first_frame)?;
-            for (dest, src) in joints[first_joint..].iter_mut().zip(group) { *dest = src; }
+        if (joint_count > 0 && first_joint < animated) || float_count > 0 {
+            let (group, float_tracks, skipped) =
+                decode_joint_program(data, joint_count, frames, base, first_frame, None, float_count)?;
+            if let Some(tail) = joints.get_mut(first_joint..) {
+                for (dest, src) in tail.iter_mut().zip(group) { *dest = src; }
+            }
+            scalars.extend(float_tracks);
             unsupported.extend(skipped);
         }
         first_joint += joint_count;
     }
     unsupported.sort_unstable();
     unsupported.dedup();
-    Ok((joints, unsupported))
+    Ok((joints, scalars, unsupported))
 }
 
-fn decode_joint_program(data: &[u8], animated: usize, frames: usize, base: usize, first_frame: usize) -> Result<(Vec<JointTrack>, Vec<&'static str>)> {
+fn decode_joint_program(data: &[u8], animated: usize, frames: usize, base: usize, first_frame: usize,
+    program_end: Option<usize>, scalar_count: usize) -> Result<DecodedTracks>
+{
     let size = data.len();
+    let static_data = &data[..program_end.unwrap_or(size)];
     let u16_at = |at: usize| -> Result<u16> { Ok(u16::from_be_bytes(data.get(at..at + 2).context("ND clip read")?.try_into()?)) };
     let u32_at = |at: usize| -> Result<u32> { Ok(u32::from_be_bytes(data.get(at..at + 4).context("ND clip read")?.try_into()?)) };
     // Per frame, per joint-parameter offset: the value written.
@@ -307,16 +428,36 @@ fn decode_joint_program(data: &[u8], animated: usize, frames: usize, base: usize
         Value::Quat(q) => set_quat(o, f, *q, joints),
     };
     let mut keys: Vec<Vec<Option<Value>>> = Vec::new();
+    let mut scalars = vec![None; scalar_count];
+    let mut scalar_cache: Option<(usize, usize, usize, usize)> = None;
     let mut unsupported = Vec::new();
     let mut sizes: Vec<u8> = Vec::new();
-    let list = |off: usize, n: usize| -> Result<Vec<usize>> { (0..n).map(|i| Ok(usize::from(u16_at(base + off + 2 * i)?))).collect() };
+    let list = |off: usize, n: usize| -> Result<Vec<usize>> {
+        ensure!(base + off + 2 * n <= static_data.len(), "ND output list outside group");
+        (0..n).map(|i| Ok(usize::from(u16_at(base + off + 2 * i)?))).collect()
+    };
     let mut at = base;
+    let legacy = data.starts_with(&UC1_MAGIC.to_be_bytes());
     let mut item_bits: Vec<Vec<u128>> = Vec::new();
     loop {
+        ensure!(program_end.is_none_or(|end| at + 2 <= end), "CD 1.6 program missing end command");
         let (n, op) = (*data.get(at).context("ND clip program")? as usize, *data.get(at + 1).context("ND clip program")?);
         if n == 0 && op == 0 {
             break;
         }
+        // CD 1.6 uses a full 16-bit opcode with an implicit argument
+        // count. All offsets below still refer to the unmodified bytes.
+        let n = if legacy {
+            ensure!(n == 0, "invalid CD 1.6 opcode");
+            let argc = match op {
+                11 | 12 => 6,
+                15..=17 | 26..=30 => 4,
+                21..=25 => 3,
+                _ => anyhow::bail!("unsupported CD 1.6 command {op}"),
+            };
+            ensure!(program_end.is_some_and(|end| at + 2 + argc * 2 <= end), "CD 1.6 command overrun");
+            argc
+        } else { n };
         let args: Vec<usize> = (0..n).map(|i| u16_at(at + 2 + 2 * i).map(usize::from)).collect::<Result<_>>()?;
         at += 2 + 2 * n;
         let count = args.first().copied().unwrap_or(0) & 0xfff;
@@ -329,7 +470,8 @@ fn decode_joint_program(data: &[u8], animated: usize, frames: usize, base: usize
                 // output whose values may lie past the clip: stop there.
                 for (i, o) in outs.into_iter().enumerate() {
                     let width = [12, 6, 16, 6][usize::from(op - 21)];
-                    if values + width * (i + 1) > size {
+                    if values + width * (i + 1) > static_data.len() {
+                        ensure!(!legacy || o / 48 >= animated, "CD 1.6 constant outside group");
                         break;
                     }
                     let v = match op {
@@ -346,9 +488,10 @@ fn decode_joint_program(data: &[u8], animated: usize, frames: usize, base: usize
             }
             // CopyUniformDataToKeyCache(count, buffer, sizes, cache, byte offset in frame, stride).
             11 => {
-                sizes = data.get(base + args[2]..base + args[2] + count).context("ND clip sizes")?.to_vec();
+                sizes = static_data.get(base + args[2]..base + args[2] + count).context("ND clip sizes")?.to_vec();
                 let stride = *args.get(5).context("ND uniform stride")?;
-                ensure!(stride > 0 && first_frame + stride * frames <= size + 16, "ND clip frames");
+                ensure!(stride > 0 && first_frame + stride * frames <= size + if legacy { 0 } else { 16 },
+                    "ND clip frames");
                 // A program can refill the key cache several times for the
                 // same sample. Each group starts at its own byte offset in
                 // the interleaved frame, after padding the previous bitpack.
@@ -393,7 +536,7 @@ fn decode_joint_program(data: &[u8], animated: usize, frames: usize, base: usize
             28 => {
                 let first = args[3] / SLOT;
                 for i in 0..count {
-                    let d = data.get(base + args[2] + 4 * i..base + args[2] + 4 * i + 4).context("ND quat descriptor")?;
+                    let d = static_data.get(base + args[2] + 4 * i..base + args[2] + 4 * i + 4).context("ND quat descriptor")?;
                     let (a, b, c) = (u32::from(d[0]), u32::from(d[1]), u32::from(d[3]));
                     if a + b + c + 2 != u32::from(sizes.get(first + i).copied().unwrap_or(0)) {
                         continue;
@@ -412,12 +555,12 @@ fn decode_joint_program(data: &[u8], animated: usize, frames: usize, base: usize
                 let records = base + args[2];
                 let widths = records + 16 * count;
                 for i in 0..count {
-                    let w = data.get(widths + 4 * i..widths + 4 * i + 4).context("ND range widths")?;
+                    let w = static_data.get(widths + 4 * i..widths + 4 * i + 4).context("ND range widths")?;
                     let (wa, wb, wc) = (u32::from(w[0] & 0x3f), u32::from(w[1] & 0x3f), u32::from(w[3] & 0x3f));
                     if wa + wb + wc != u32::from(sizes.get(first + i).copied().unwrap_or(0)) {
                         continue;
                     }
-                    let r = u128::from_be_bytes(data.get(records + 16 * i..records + 16 * i + 16).context("ND range record")?.try_into()?);
+                    let r = u128::from_be_bytes(static_data.get(records + 16 * i..records + 16 * i + 16).context("ND range record")?.try_into()?);
                     let (step, min) = range_record(r);
                     let flags = [w[0] >> 6, w[1] >> 6, w[3] >> 6];
                     for (f, k) in keys.iter_mut().enumerate() {
@@ -441,7 +584,7 @@ fn decode_joint_program(data: &[u8], animated: usize, frames: usize, base: usize
             // slot): `q0 ⊗ exp(v)` / `P ⊗ exp(v) ⊗ Q` in place.
             29 | 30 => {
                 let first = args[3] / SLOT;
-                let params = log_params(data, base + args[2], count, op == 30)?;
+                let params = log_params(static_data, base + args[2], count, op == 30)?;
                 for k in keys.iter_mut() {
                     for (i, (p, q)) in params.iter().enumerate() {
                         if let Some(slot) = k.get_mut(first + i) {
@@ -464,13 +607,69 @@ fn decode_joint_program(data: &[u8], animated: usize, frames: usize, base: usize
                     }
                 }
             }
-            12 | 13 | 14 | 17..=20 => unsupported.push("non-uniform or float keys"),
+            // 1.6 and the supported UC3 CD group use the same
+            // CopyUniformDataToScalarCache/Stow form: F32 descriptor,
+            // sample offset/stride, and group-local byte output slots.
+            // Original hero-e-atk-bk-bear-hug-enter group 2 has 75
+            // joints, 23 floats; op12/17 writes eight of those floats.
+            // Other modern command descriptors remain explicitly unknown.
+            12 if legacy || (scalar_count>0 && args.len()==6) => {
+                let d = static_data.get(base + args[2]..base + args[2] + 16)
+                    .context("CD scalar cache descriptor")?;
+                let (offset, stride) = (args[4], args[5]);
+                let known=d[0] == 32 && d[1..].iter().all(|byte| *byte == 0)
+                    && stride > 0 && offset + 4 * count <= stride
+                    && first_frame + stride * frames <= size;
+                if !known {
+                    ensure!(!legacy,"unsupported CD 1.6 scalar format");
+                    scalar_cache=None;
+                    unsupported.push("non-uniform or float keys");
+                    continue;
+                }
+                scalar_cache = Some((args[3], count, offset, stride));
+            }
+            17 if legacy || (scalar_cache.is_some() && args.len()==4) => {
+                let (key, n, offset, stride) = scalar_cache.context("CD scalar cache missing")?;
+                let outputs=list(args[2], count)?;
+                let known=key==args[3] && n==count
+                    && outputs.iter().all(|&output| output%4==0 && output<=16*(scalar_count*4).div_ceil(16));
+                if !known {
+                    ensure!(!legacy,"invalid CD 1.6 scalar index or output");
+                    unsupported.push("non-uniform or float keys");
+                    continue;
+                }
+                for (i, output) in outputs.into_iter().enumerate() {
+                    if let Some(track) = scalars.get_mut(output / 4) {
+                        let values: Vec<f32> = (0..frames).map(|f|
+                            u32_at(first_frame + stride * f + offset + i * 4).map(f32::from_bits))
+                            .collect::<Result<_>>()?;
+                        ensure!(values.iter().all(|value| value.is_finite()), "CD scalar key");
+                        *track = Some(values);
+                    }
+                }
+            }
+            25 if legacy => {
+                let outs = list(args[2], count)?;
+                let values = base + args[2] + (2 * count).div_ceil(16) * 16;
+                for (i, output) in outs.into_iter().enumerate() {
+                    ensure!(output % 4 == 0 && output <= 16 * (scalar_count * 4).div_ceil(16),
+                        "CD 1.6 constant scalar output");
+                    if let Some(track) = scalars.get_mut(output / 4) {
+                        let at = values + 4 * i;
+                        ensure!(at + 4 <= static_data.len(), "CD 1.6 constant scalar outside group");
+                        let value = f32::from_bits(u32_at(at)?);
+                        ensure!(value.is_finite(), "CD 1.6 constant scalar");
+                        *track = Some(vec![value; frames]);
+                    }
+                }
+            }
+            12 | 13 | 14 | 17..=20 | 25 => unsupported.push("non-uniform or float keys"),
             _ => unsupported.push("other command"),
         }
     }
     unsupported.sort_unstable();
     unsupported.dedup();
-    Ok((joints, unsupported))
+    Ok((joints, scalars, unsupported))
 }
 
 /// `ANIM_RAWCHANNELS` (`ANIM` +0xc): `{count, fps, entry pointers}`, an
@@ -717,6 +916,7 @@ pub fn mirror(clip: &Clip, skel: &crate::skeleton::Skeleton) -> Clip {
     Clip {
         name: format!("{}{MIRROR_SUFFIX}", clip.name),
         joints,
+        scalars: Vec::new(),
         align: clip.align.iter().copied().map(reflect).collect(),
         ankles: clip.ankles.iter().map(|[l, r]| [*r, *l].map(|v| Vec3::new(-v.x, v.y, v.z))).collect(),
         ap_reference: clip.ap_reference.iter().copied().map(reflect).collect(),
@@ -735,6 +935,26 @@ mod tests {
     use crate::skeleton::Skeleton;
 
     #[test]
+    fn uc1_fixed_arity_program_addresses_follow_both_masks() -> Result<()> {
+        let mut data = [0u8; 0xa0];
+        for (at, word) in [(0, UC1_MAGIC), (0x18, 0x30), (0x1c, 0x40), (0x30, 0x50), (0x40, 0xa0)] {
+            data[at..at+4].copy_from_slice(&word.to_be_bytes());
+        }
+        data[0xa..0x10].copy_from_slice(&[0, 2, 0, 1, 0, 1]);
+        data[0x34..0x3e].copy_from_slice(&[0, 0, 0, 1, 0, 0x30, 0, 0, 0, 0]);
+        data[0x3e..0x40].copy_from_slice(&[1, 1]);
+        data[0x70..0x78].copy_from_slice(&[0, 22, 0, 1, 0, 12, 0, 16]);
+        data[0x80..0x82].copy_from_slice(&32u16.to_be_bytes());
+        data[0x90..0x96].copy_from_slice(&[0x3c, 0, 0xc0, 0, 0x38, 0]);
+        let (joints, _, skipped) = decode_joint_groups(&data, 1, 2)?;
+        assert!(skipped.is_empty());
+        assert_eq!(joints[0].translation, Some(vec![Vec3::new(1., -2., 0.5); 2]));
+        data[0x71] = 255;
+        assert!(decode_joint_groups(&data, 1, 2).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn group_scratch_does_not_animate_the_following_groups_first_joint() -> Result<()> {
         let mut data = vec![0u8;0x150];
         data[0x0c..0x0e].copy_from_slice(&2u16.to_be_bytes());
@@ -748,7 +968,7 @@ mod tests {
             data[base+16..base+20].copy_from_slice(&[0,32,0,48]);
             data[base+32..base+44].copy_from_slice(&[0x3c+n as u8*4,0,0,0,0,0,0xe0,0,0xe0,0,0xe0,0]);
         }
-        let (j,_) = decode_joint_groups(&data, 2, 1)?;
+        let (j,_,_) = decode_joint_groups(&data, 2, 1)?;
         assert_eq!(j[0].translation.as_deref(),Some([Vec3::X].as_slice()));
         assert_eq!(j[1].translation.as_deref(),Some([2.*Vec3::X].as_slice()));
         assert!(j.iter().all(|t| t.scale.is_none()));
@@ -777,7 +997,7 @@ mod tests {
         for (i, h) in [0x3c00u16,0,0, 0x4000,0,0, 0x4200,0,0, 0x4400,0,0].into_iter().enumerate() {
             data[0xe0 + 2*i..0xe2 + 2*i].copy_from_slice(&h.to_be_bytes());
         }
-        let (joints, unsupported) = decode_joint_program(&data, 2, 2, 0x10, 0xe0)?;
+        let (joints, _, unsupported) = decode_joint_program(&data, 2, 2, 0x10, 0xe0, None, 0)?;
         assert!(unsupported.is_empty());
         assert_eq!(joints[0].translation.as_deref(), Some([Vec3::X, 3.*Vec3::X].as_slice()));
         assert_eq!(joints[1].translation.as_deref(), Some([2.*Vec3::X, 4.*Vec3::X].as_slice()));
@@ -821,6 +1041,7 @@ mod tests {
             phase_per_frame: 1.,
             ankles: Default::default(),
             phase_frames: 2,
+            scalars: Vec::new(),
             joints: vec![JointTrack::default(), JointTrack { rotation: Some(rotations.to_vec()), ..Default::default() }, JointTrack::default()],
             root_speed: 0.,
             align: vec![(Vec3::new(0.2, 0., 0.), Quat::from_rotation_y(0.3)); 2],

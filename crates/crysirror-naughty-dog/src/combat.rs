@@ -287,6 +287,9 @@ pub struct CombatData {
     pub pickup_models: HashMap<u32,u32>,
     /// SP player-weapon-settings.bin inclusive default collectible ranges, not magazine capacities.
     pub pickup_amounts: HashMap<u32,[i32;2]>,
+    /// BCAS20097 ordinary single-player maximum of magazine + reserve.
+    /// Adaptive/unknown table rows are not representable by this receipt.
+    uc2_stock_pickup_caps: HashMap<u32, i32>,
     pub bullets: HashMap<u32, BulletDef>,
     pub traversal: HashMap<u32, TraversalDef>,
     /// 195298: AI cinematic-action-pack definitions, not traversal links.
@@ -402,6 +405,16 @@ impl CombatData {
                 let limits = [dc.mem.u32(v+0x94)? as i32, dc.mem.u32(v+0x98)? as i32];
                 if limits[0] >= 0 && limits[1] >= limits[0] {
                     data.pickup_amounts.insert(weapon, limits);
+                }
+                // 873EB4..EE8 counts both magazine and reserve. It passes
+                // the row's +298 mode to 460A30; mode 0 returns +8C unchanged,
+                // even in the DDA branch. Keep narrower than other modes or
+                // a co-op settings row (when the distinct weapon class is 4).
+                if !dc.uc1 && !dc.uc3 && dc.mem.type_of(v).ok()==Some(0x05dc_f870)
+                    && dc.mem.u32(v+0x298).ok()==Some(0)
+                    && let Ok(cap) = dc.mem.u32(v+0x8c).map(|w| w as i32) && cap>=0
+                {
+                    data.uc2_stock_pickup_caps.insert(weapon, cap);
                 }
             }
         }
@@ -559,6 +572,25 @@ impl CombatData {
             }
         }
         Ok(data)
+    }
+
+    fn uc2_stock_pickup_remaining_capacity(&self, weapon: u32, total: Option<i32>) -> Option<i32> {
+        // 89F524 lets a weapon not yet in the inventory be considered.
+        // Negative host inventory sentinels and unknown rows aren't a
+        // verified ordinary native ammo store; do not infer a cap for them.
+        let total = total.filter(|&n| n >= 0)?;
+        self.uc2_stock_pickup_caps.get(&weapon).map(|&cap| cap.saturating_sub(total).max(0))
+    }
+
+    pub(crate) fn uc2_stock_pickup_has_room(&self, weapon: u32, total: Option<i32>) -> bool {
+        self.uc2_stock_pickup_remaining_capacity(weapon, total).is_none_or(|room| room > 0)
+    }
+
+    pub(crate) fn uc2_stock_pickup_amount(&self, weapon: u32, total: Option<i32>, quantity: i32) -> i32 {
+        // 6BFB4C -> virtual +7C (6BEC98) -> 872B48 transfers same-weapon
+        // ammunition only into reserve, capped to stock maximum minus
+        // loaded rounds (872C08..40). The host already stores both together.
+        self.uc2_stock_pickup_remaining_capacity(weapon, total).map_or(quantity, |room| quantity.min(room))
     }
 
     /// 0x86f840, standard SP with no bonus modifier: choose from min..=max.

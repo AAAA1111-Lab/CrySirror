@@ -34,6 +34,17 @@ impl Cone {
             (p.x.abs() * self.h.1 - p.z * self.h.0 <= CONTACT_RADIUS &&
              p.y.abs() * self.v.1 - p.z * self.v.0 <= CONTACT_RADIUS))
     }
+
+    /// The later "VisionSphereCheck" has cylindrical vertical support,
+    /// not the old UC2 four independent planes. Central/range screening
+    /// still uses the sphere centre. Exact BCAS25009 body at SPU 0x128.
+    fn uc3_contains(&self, p: Vec3) -> bool {
+        let d2=p.length_squared();
+        d2 <= self.range_squared && (d2 < CONTACT_RADIUS * CONTACT_RADIUS ||
+            (p.z > 0. && p.x.abs() * self.h.1 - p.z * self.h.0 <= CONTACT_RADIUS
+                && p.y.abs() * self.v.1
+                    - (p.x*p.x + p.z*p.z).sqrt() * self.v.0 <= CONTACT_RADIUS))
+    }
 }
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Profile([Cone; 2]);
@@ -78,9 +89,258 @@ impl Catalog {
             self.0.get(&class).or_else(||self.0.get(&DEFAULT)).and_then(|g|g[slot].as_ref()))
     }
 }
+/// Cleared against the same animated, collision-tested target. A
+/// broadphase sphere candidate cannot itself advance the contact meter.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Reached { None, Outer, Inner }
+
+/// One exact BCAS25009 default row and the authored angular broadphase.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Uc3DefaultVision { pub(crate) row: [f32;8], pub(crate) profile: Profile }
+
+impl Uc3DefaultVision {
+    pub(crate) fn read(bytes: &[u8]) -> Result<Self> {
+        use anyhow::Context;
+        use crate::dc::sid;
+        let mut dc = Dc::default();
+        let ai = dc.load(sid("ai"),bytes)?.clone();
+        ensure!(dc.uc3 && !dc.uc1, "BCAS25009 default vision layout");
+        let (_, root) = ai.entries.iter().find(|r|r.0==sid("*ai-global-info*")).copied()
+            .context("UC3 vision global info")?;
+        let m=&dc.mem;
+        // 16D530 reads the split UC3 map at +16 (UC2 map is +12).
+        // Retail EuroThug vslot +358 -> D4F38 returns DEFAULT.
+        let map=m.u32(root+16)?;
+        ensure!(m.type_of(root)?==0x002b_74d6 && m.type_of(map)?==0x1609_4dd2
+            && m.u32(map)?==18, "UC3 vision matrix shape");
+        let (keys,groups)=(m.u32(map+4)?,m.u32(map+8)?);
+        let group=(0..18).find_map(|i|(m.u32(keys+4*i).ok()==Some(DEFAULT))
+            .then(||m.u32(groups+4*i))).transpose()?.context("UC3 default vision group")?;
+        ensure!(m.type_of(group)?==0xf04a_9a86,"UC3 default vision group type");
+        let base=m.u32(group)?;
+        ensure!(m.type_of(base)?==0xc081_3049,"UC3 ambient vision source");
+        let mut row=[0.;8];
+        for (i,value) in row.iter_mut().enumerate() { *value=m.f32(base+4*i as u32)?; }
+        ensure!(row==[15.,30.,50.,2.,45.,170.,50.,3.5], "unproven ambient vision row");
+        Ok(Self { row, profile:Profile::from_row(row) })
+    }
+
+    pub(crate) fn candidates(&self, local: Vec3) -> (bool,bool) {
+        let inner=self.profile.0[0].uc3_contains(local);
+        (inner,inner || self.profile.0[1].uc3_contains(local))
+    }
+}
+
+/// Player +B4/589BFC uses the cached ordinary primary focus.
+/// Its default 58A10C candidate casts down 1.5 m from root +0.7,
+/// caps the result at root Y, then adds the actor's 1.3 m up vector.
+/// 36 cases checked against the original PPU with external sweep
+/// results injected (not against a replica of the same Rust helper).
+pub(crate) fn uc3_ground_focus(root: Vec3, floor_fraction: f32) -> Vec3 {
+    root + Vec3::Y * (1.3 + (0.5 - 1.5 * floor_fraction).min(0.))
+}
+
+/// The generation-bound current visibility entry read by 156FFC, not
+/// the accumulated contact threshold in the separate 144-byte row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Uc3CurrentVisibility {
+    pub observer: u64,
+    pub target: u64,
+    pub clear: bool,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Uc3Evidence { None, AlertOnly, Confirm }
+
+/// BCAS25009 unconfirmed, ordinary contact update, 158864..158A58.
+/// Special role/near-contact flags are not implemented here. The two
+/// evidence bands are distinct; peripheral sight cannot fill band 2.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Uc3FirstContact { evidence:f32, retain:f32 }
+
+impl Uc3FirstContact {
+    pub(crate) fn tick(&mut self, row:[f32;8], reach:Reached, distance:f32, dt:f32) {
+        if !distance.is_finite() || distance < 0. || !dt.is_finite() || dt <= 0. { return; }
+        let delta = |range:f32, duration:f32| {
+            let denom = (distance / range).clamp(0.,1.) * duration;
+            // The native division reaches infinity at zero distance;
+            // the subsequent band clamp, not a denominator guard, caps it.
+            dt / denom
+        };
+        let first = self.evidence.min(1.);
+        let second = (self.evidence - 1.).max(0.);
+        self.evidence = match reach {
+            Reached::None => {
+                let decrement = dt * 0.2;
+                let upper = (second - decrement).max(0.);
+                if upper > 0. { 1. + upper } else { (first - decrement).max(0.) }
+            }
+            Reached::Outer if second > 0. => self.evidence,
+            Reached::Outer => (first + delta(row[6],row[7])).min(1.),
+            Reached::Inner => {
+                let upper = (second + delta(row[2],row[3])).min(1.);
+                if upper > 0. { 1. + upper } else { first }
+            }
+        };
+        self.retain = (self.retain - dt).max(0.);
+    }
+
+    pub(crate) fn value(&self) -> f32 { self.evidence }
+
+    /// 157D44 reaches its raw alert-3 threshold at one and its confirmation threshold at two.
+    pub(crate) fn threshold(&self) -> Uc3Evidence {
+        if self.evidence >= 2. { Uc3Evidence::Confirm }
+        else if self.evidence >= 1. { Uc3Evidence::AlertOnly }
+        else { Uc3Evidence::None }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// Observed against the unmodified BCAS25009 PPU float update, not
+    /// a Rust fixture used as both the expected and actual implementation.
+    #[test]
+    fn uc3_first_contact_meter_saturates_at_retail_zero_distance() {
+        let row = [15.,30.,50.,2.,45.,170.,50.,3.5];
+        for (reach, old, expected) in [
+            (Reached::None, 0.002, 0.),
+            (Reached::Outer, 0., 1.),
+            (Reached::Outer, 1.004, 1.004),
+            (Reached::Inner, 0., 2.),
+            (Reached::Inner, 1.004, 2.),
+        ] {
+            let mut contact = Uc3FirstContact { evidence: old, retain: 0.25 };
+            contact.tick(row, reach, 0., 1. / 30.);
+            assert_eq!(contact.value(), expected, "{reach:?} at initial {old}");
+        }
+    }
+
+    #[test]
+    fn uc3_first_contact_meter_matches_original_default_profile() {
+        let row = [15.,30.,50.,2.,45.,170.,50.,3.5];
+        for (sample,distance,old,step,expected,hold) in [
+            (1, 0x3f800000, 0x00000000, 0x3d088889, 0x00000000, 0x3e5dddde),
+            (1, 0x3f800000, 0x3f7d70a4, 0x3d088889, 0x3f7bbbbc, 0x3e5dddde),
+            (1, 0x3f800000, 0x3f800000, 0x3d088889, 0x3f7e4b18, 0x3e5dddde),
+            (1, 0x3f800000, 0x3f8ccccd, 0x3d088889, 0x3f8bf259, 0x3e5dddde),
+            (1, 0x3f800000, 0x3ff33333, 0x3d088889, 0x3ff258bf, 0x3e5dddde),
+            (1, 0x3f800000, 0x40000000, 0x3d088889, 0x3fff258c, 0x3e5dddde),
+            (1, 0x40a00000, 0x00000000, 0x3d088889, 0x00000000, 0x3e5dddde),
+            (1, 0x40a00000, 0x3f7d70a4, 0x3d088889, 0x3f7bbbbc, 0x3e5dddde),
+            (1, 0x40a00000, 0x3f800000, 0x3d088889, 0x3f7e4b18, 0x3e5dddde),
+            (1, 0x40a00000, 0x3f8ccccd, 0x3d088889, 0x3f8bf259, 0x3e5dddde),
+            (1, 0x40a00000, 0x3ff33333, 0x3d088889, 0x3ff258bf, 0x3e5dddde),
+            (1, 0x40a00000, 0x40000000, 0x3d088889, 0x3fff258c, 0x3e5dddde),
+            (1, 0x41480000, 0x00000000, 0x3d088889, 0x00000000, 0x3e5dddde),
+            (1, 0x41480000, 0x3f7d70a4, 0x3d088889, 0x3f7bbbbc, 0x3e5dddde),
+            (1, 0x41480000, 0x3f800000, 0x3d088889, 0x3f7e4b18, 0x3e5dddde),
+            (1, 0x41480000, 0x3f8ccccd, 0x3d088889, 0x3f8bf259, 0x3e5dddde),
+            (1, 0x41480000, 0x3ff33333, 0x3d088889, 0x3ff258bf, 0x3e5dddde),
+            (1, 0x41480000, 0x40000000, 0x3d088889, 0x3fff258c, 0x3e5dddde),
+            (1, 0x41f00000, 0x00000000, 0x3d088889, 0x00000000, 0x3e5dddde),
+            (1, 0x41f00000, 0x3f7d70a4, 0x3d088889, 0x3f7bbbbc, 0x3e5dddde),
+            (1, 0x41f00000, 0x3f800000, 0x3d088889, 0x3f7e4b18, 0x3e5dddde),
+            (1, 0x41f00000, 0x3f8ccccd, 0x3d088889, 0x3f8bf259, 0x3e5dddde),
+            (1, 0x41f00000, 0x3ff33333, 0x3d088889, 0x3ff258bf, 0x3e5dddde),
+            (1, 0x41f00000, 0x40000000, 0x3d088889, 0x3fff258c, 0x3e5dddde),
+            (2, 0x3f800000, 0x00000000, 0x3d088889, 0x3ef3cf3e, 0x3e5dddde),
+            (2, 0x3f800000, 0x3f7d70a4, 0x3d088889, 0x3f800000, 0x3e5dddde),
+            (2, 0x3f800000, 0x3f800000, 0x3d088889, 0x3f800000, 0x3e5dddde),
+            (2, 0x3f800000, 0x3f8ccccd, 0x3d088889, 0x3f8ccccd, 0x3e5dddde),
+            (2, 0x3f800000, 0x3ff33333, 0x3d088889, 0x3ff33333, 0x3e5dddde),
+            (2, 0x3f800000, 0x40000000, 0x3d088889, 0x40000000, 0x3e5dddde),
+            (2, 0x40a00000, 0x00000000, 0x3d088889, 0x3dc30c32, 0x3e5dddde),
+            (2, 0x40a00000, 0x3f7d70a4, 0x3d088889, 0x3f800000, 0x3e5dddde),
+            (2, 0x40a00000, 0x3f800000, 0x3d088889, 0x3f800000, 0x3e5dddde),
+            (2, 0x40a00000, 0x3f8ccccd, 0x3d088889, 0x3f8ccccd, 0x3e5dddde),
+            (2, 0x40a00000, 0x3ff33333, 0x3d088889, 0x3ff33333, 0x3e5dddde),
+            (2, 0x40a00000, 0x40000000, 0x3d088889, 0x40000000, 0x3e5dddde),
+            (2, 0x41480000, 0x00000000, 0x3d088889, 0x3d1c09c1, 0x3e5dddde),
+            (2, 0x41480000, 0x3f7d70a4, 0x3d088889, 0x3f800000, 0x3e5dddde),
+            (2, 0x41480000, 0x3f800000, 0x3d088889, 0x3f800000, 0x3e5dddde),
+            (2, 0x41480000, 0x3f8ccccd, 0x3d088889, 0x3f8ccccd, 0x3e5dddde),
+            (2, 0x41480000, 0x3ff33333, 0x3d088889, 0x3ff33333, 0x3e5dddde),
+            (2, 0x41480000, 0x40000000, 0x3d088889, 0x40000000, 0x3e5dddde),
+            (2, 0x41f00000, 0x00000000, 0x3d088889, 0x3c820820, 0x3e5dddde),
+            (2, 0x41f00000, 0x3f7d70a4, 0x3d088889, 0x3f800000, 0x3e5dddde),
+            (2, 0x41f00000, 0x3f800000, 0x3d088889, 0x3f800000, 0x3e5dddde),
+            (2, 0x41f00000, 0x3f8ccccd, 0x3d088889, 0x3f8ccccd, 0x3e5dddde),
+            (2, 0x41f00000, 0x3ff33333, 0x3d088889, 0x3ff33333, 0x3e5dddde),
+            (2, 0x41f00000, 0x40000000, 0x3d088889, 0x40000000, 0x3e5dddde),
+            (3, 0x3f800000, 0x00000000, 0x3d088889, 0x3feaaaab, 0x3e5dddde),
+            (3, 0x3f800000, 0x3f7d70a4, 0x3d088889, 0x3feaaaab, 0x3e5dddde),
+            (3, 0x3f800000, 0x3f800000, 0x3d088889, 0x3feaaaab, 0x3e5dddde),
+            (3, 0x3f800000, 0x3f8ccccd, 0x3d088889, 0x3ff77778, 0x3e5dddde),
+            (3, 0x3f800000, 0x3ff33333, 0x3d088889, 0x40000000, 0x3e5dddde),
+            (3, 0x3f800000, 0x40000000, 0x3d088889, 0x40000000, 0x3e5dddde),
+            (3, 0x40a00000, 0x00000000, 0x3d088889, 0x3f955555, 0x3e5dddde),
+            (3, 0x40a00000, 0x3f7d70a4, 0x3d088889, 0x3f955555, 0x3e5dddde),
+            (3, 0x40a00000, 0x3f800000, 0x3d088889, 0x3f955555, 0x3e5dddde),
+            (3, 0x40a00000, 0x3f8ccccd, 0x3d088889, 0x3fa22222, 0x3e5dddde),
+            (3, 0x40a00000, 0x3ff33333, 0x3d088889, 0x40000000, 0x3e5dddde),
+            (3, 0x40a00000, 0x40000000, 0x3d088889, 0x40000000, 0x3e5dddde),
+            (3, 0x41480000, 0x00000000, 0x3d088889, 0x3f888889, 0x3e5dddde),
+            (3, 0x41480000, 0x3f7d70a4, 0x3d088889, 0x3f888889, 0x3e5dddde),
+            (3, 0x41480000, 0x3f800000, 0x3d088889, 0x3f888889, 0x3e5dddde),
+            (3, 0x41480000, 0x3f8ccccd, 0x3d088889, 0x3f955556, 0x3e5dddde),
+            (3, 0x41480000, 0x3ff33333, 0x3d088889, 0x3ffbbbbc, 0x3e5dddde),
+            (3, 0x41480000, 0x40000000, 0x3d088889, 0x40000000, 0x3e5dddde),
+            (3, 0x41f00000, 0x00000000, 0x3d088889, 0x3f838e39, 0x3e5dddde),
+            (3, 0x41f00000, 0x3f7d70a4, 0x3d088889, 0x3f838e39, 0x3e5dddde),
+            (3, 0x41f00000, 0x3f800000, 0x3d088889, 0x3f838e39, 0x3e5dddde),
+            (3, 0x41f00000, 0x3f8ccccd, 0x3d088889, 0x3f905b06, 0x3e5dddde),
+            (3, 0x41f00000, 0x3ff33333, 0x3d088889, 0x3ff6c16c, 0x3e5dddde),
+            (3, 0x41f00000, 0x40000000, 0x3d088889, 0x40000000, 0x3e5dddde),
+        ] {
+            let mut m = Uc3FirstContact { evidence:f32::from_bits(old), retain:0.25 };
+            let sample = match sample { 1=>Reached::None, 2=>Reached::Outer, 3=>Reached::Inner, _=>unreachable!() };
+            m.tick(row,sample,f32::from_bits(distance),f32::from_bits(step));
+            assert!((m.evidence-f32::from_bits(expected)).abs()<3.0e-7, "{sample:?} {distance:08x} {old:08x}");
+            assert_eq!(m.retain.to_bits(),hold);
+        }
+        let mut m=Uc3FirstContact::default();
+        for _ in 0..240 {m.tick(row,Reached::Outer,8.,1./60.);}
+        assert_eq!(m.threshold(), Uc3Evidence::AlertOnly);
+        let mut reached = None;
+        for frame in 0..120 {
+            m.tick(row,Reached::Inner,8.,1./60.);
+            if m.threshold()==Uc3Evidence::Confirm {
+                reached=Some(frame);
+                break;
+            }
+        }
+        assert_eq!(reached,Some(19));
+    }
+
+    /// Captured from BCAS25009's VisionSphereCheck SPU body with the
+    /// power-on default radius/row, rather than using UC2's planes again.
+    #[test]
+    fn uc3_sphere_masks_match_retail_cylindrical_projection() {
+        let mut pts=Vec::new();
+        for axis in [Vec3::X,Vec3::Y,Vec3::Z] {
+            for sign in [-1.,1.] {
+                for d in [0.,0.39f32,0.401,1.,2.,4.,10.,34.99,35.01,49.99,50.01,74.99,75.01] {
+                    pts.push(axis*(sign*d));
+                }
+            }
+        }
+        let mut seed=0x128u32;
+        let mut sample=|| {
+            seed=seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            ((seed>>16) as i32-32768) as f32/32768.
+        };
+        for scale in [1.,3.,12.,48.,85.] {
+            for _ in 0..48 { pts.push(Vec3::new(sample()*scale,sample()*scale,sample()*scale)); }
+        }
+        for (cone,expected) in [(Cone::from_angles(15.,30.,50.),0x96ae58d2),
+                               (Cone::from_angles(45.,170.,50.),0x651b0c56)] {
+            let hash=pts.iter().fold(2166136261u32,|h,&p|
+                (h^u32::from(cone.uc3_contains(p))).wrapping_mul(16777619));
+            assert_eq!(hash,expected);
+        }
+    }
+
     #[test]
     fn ambient_sensor_matches_retail_virtual_getter() {
         use glam::{Mat4,Quat};
@@ -128,6 +388,9 @@ mod tests {
 /// 1A6B84 keeps its horizontal direction and obtains the vertical component
 /// from the current look target. This overload covers an ambient, unbound NPC
 /// without a scripted gun/aim action overriding the resulting orientation.
+/// BCAS25009 EuroThug +3D8→DCE84 constructs the same local transform,
+/// DD6B4→DD6DC binds headb→targEye, and the original 8591EC returns
+/// the same independently checked ambient projections for nine poses.
 pub(crate) fn ambient_sensor(head:glam::Mat4, gaze:Vec3)->(Vec3,glam::Quat) {
     use glam::{Mat3,Quat};
     let (_, r, _) = head.to_scale_rotation_translation();

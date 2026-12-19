@@ -126,9 +126,217 @@ const PARTICLES: u32 = 0x440;
 const TONEMAP: u32 = 0x4b0;
 const FOG: u32 = 0x1b0;
 
+/// BCUS98103 stores this group at offset 0 of the legacy record.
+/// `*render-setting-menu-entries*` describes the fields; 0x16d550 and
+/// 0x16df50 submit them at the same offsets. This is not RenderSettings2.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Uc1Lighting {
+    pub shadow_distance: f32,
+    pub ambient_scale: f32,
+}
+impl Uc1Lighting {
+    /// 0x16e070..0x16e080: round B*t, then fuse A*(1-t) plus that term.
+    pub fn blend(self, other: Self, t: f32) -> Self {
+        let mix = |a: f32, b: f32| a.mul_add(1. - t, b * t);
+        Self {
+            shadow_distance: mix(self.shadow_distance, other.shadow_distance),
+            ambient_scale: mix(self.ambient_scale, other.ambient_scale),
+        }
+    }
+}
+
+/// Camera interval is timed from the last stable application (0x501684,
+/// 0x501764), not from the first frame after entering the new region.
+pub(crate) type Uc1RenderChoice = (u32, Option<(u32, f32)>);
+
+#[derive(Debug, Default)]
+pub(crate) struct Uc1RenderCamera {
+    pub stable: Option<u32>,
+    applied_at: f64,
+    pub choice: Option<Uc1RenderChoice>,
+}
+impl Uc1RenderCamera {
+    pub fn advance(&mut self, target: Option<u32>, seconds: f64, duration: f32) {
+        let Some(b) = target else { return; };
+        let elapsed = (seconds - self.applied_at) as f32;
+        if let Some(a) = self.stable
+            && a != b && duration.is_finite() && elapsed >= 0. && elapsed < duration
+        {
+            self.choice = Some((a, Some((b, elapsed / duration))));
+        } else {
+            self.choice = Some((b, None));
+            self.stable = Some(b);
+            self.applied_at = seconds;
+        }
+    }
+}
+
+/// Retail lookup uses the current DC export table (0x53308), including
+/// cutscene records when loaded. Require both the UC1 export and class
+/// to avoid accepting UI metadata/other assets or the sequel layout.
+pub(crate) fn read_uc1_lighting(dc: &Dc, name: u32) -> Result<Option<Uc1Lighting>> {
+    if !dc.uc1 { return Ok(None); }
+    let Some(&at) = dc.symbols.get(&name) else { return Ok(None); };
+    let m = &dc.mem;
+    if m.type_of(at).ok() != Some(0x65ca_bc1c) ||
+        at.checked_sub(4).and_then(|tag| m.u32(tag).ok()) != Some(0xbeee_60d8)
+    {
+        return Ok(None);
+    }
+    let (shadow_distance, ambient_scale) = (m.f32(at + 0xc0)?, m.f32(at + 0xcc)?);
+    Ok((shadow_distance.is_finite() && ambient_scale.is_finite())
+        .then_some(Uc1Lighting { shadow_distance, ambient_scale }))
+}
+
+/// Ordinary UC1 renderer settings read by the native cascade camera.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Uc1SunAtlasSettings {
+    pub(crate) direction: [f32; 3],
+    pub(crate) shadow_distance: f32,
+    pub(crate) region_cap: f32,
+    pub(crate) sampling_scale: f32,
+    pub(crate) compare_bias: [f32; 2],
+    pub(crate) uses_region_bias: bool,
+}
+
+impl Uc1SunAtlasSettings {
+    pub(crate) fn blend(self, other: Self, t: f32) -> Option<Self> {
+        if self.uses_region_bias != other.uses_region_bias || !(0. ..=1.).contains(&t) {
+            return None;
+        }
+        let mix = |a: f32, b: f32| a.mul_add(1. - t, b * t);
+        Some(Self {
+            direction: std::array::from_fn(|i| mix(self.direction[i], other.direction[i])),
+            shadow_distance: mix(self.shadow_distance, other.shadow_distance),
+            region_cap: mix(self.region_cap, other.region_cap),
+            sampling_scale: mix(self.sampling_scale, other.sampling_scale),
+            compare_bias: std::array::from_fn(|i| mix(self.compare_bias[i], other.compare_bias[i])),
+            uses_region_bias: self.uses_region_bias,
+        })
+    }
+}
+
+/// Original runtime record: 0x8e70c..0x8e7a4 selects RGB-independent sun
+/// direction at +0x20..28; 0x8e63c..0x8e650 reads +0xc0 and +0x404
+/// together. The +0x400 authored group is loaded by 0x16da3c..0x16da8c.
+/// The +0xf8 receiver scale is multiplied by 61 at publication.
+pub(crate) fn read_uc1_sun_atlas(dc: &Dc, name: u32) -> Result<Option<Uc1SunAtlasSettings>> {
+    let Some(lighting) = read_uc1_lighting(dc, name)? else { return Ok(None); };
+    let at = dc.symbols[&name];
+    let m = &dc.mem;
+    let out = Uc1SunAtlasSettings {
+        direction: [m.f32(at + 0x20)?,m.f32(at + 0x24)?,m.f32(at + 0x28)?],
+        shadow_distance: lighting.shadow_distance,
+        region_cap: m.f32(at + 0x404)?,
+        sampling_scale: m.f32(at + 0xf8)?,
+        compare_bias: [m.f32(at + 0x108)?,m.f32(at + 0x10c)?],
+        uses_region_bias: m.u32(at + 0x140)? == 0,
+    };
+    Ok(out.direction.iter().chain(&out.compare_bias).chain([out.region_cap,out.sampling_scale].iter())
+        .all(|v| v.is_finite()).then_some(out))
+}
+
+/// UC1 group 5: 0x16d8c4..0x16d938 copies the authored particle
+/// controls from +0x220 into the active bank. RGBI is distinct from
+/// ambient/fog and from the sequel's +0x440 particle bank.
+pub(crate) fn read_uc1_shaft_tint(dc: &Dc, name: u32) -> Result<Option<[f32; 4]>> {
+    if read_uc1_lighting(dc,name)?.is_none() { return Ok(None); }
+    let p = dc.symbols[&name] + 0x220;
+    let [r,g,b,i] = [dc.mem.f32(p)?,dc.mem.f32(p+4)?,dc.mem.f32(p+8)?,dc.mem.f32(p+12)?];
+    let tint=[r*i,g*i,b*i,0.];
+    Ok(tint.into_iter().all(f32::is_finite).then_some(tint))
+}
+
+/// Legacy group +0x150, confirmed by the BCUS98103 setting copy at
+/// 0x16d6f4 and the 0x9b670 fog panel; the sky group is separate.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Uc1Fog([f32;10]);
+impl Uc1Fog {
+    pub(crate) fn blend(self,other:Self,t:f32)->Self {
+        Self(std::array::from_fn(|i|self.0[i].mul_add(1.-t,other.0[i]*t)))
+    }
+
+    /// Direct UC1 material packet at 48b620 -> 48b398. The material
+    /// requests sun coordinates (flag 0x200000), selecting ordinary
+    /// fog range/density even though the sky has its own fog RGB.
+    pub(crate) fn sky_material_uniforms(self)->Option<([f32;4],[f32;2])> {
+        let [_,_,_,on,start,span,low,height,density,_]=self.0;
+        if height==0. {return None;}
+        let published=if on<1.{0.}else{density};
+        Some(([start,span*f32::from_bits(0x3f55_224d),1./height,-low/height],[published,1.-published]))
+    }
+
+    /// Legacy forward fog constants consumed by the original water
+    /// program: distance, reciprocal height and retained transmittance.
+    pub(crate) fn forward(self)->Option<([f32;4],[f32;3],[f32;2])> {
+        let [r,g,b,on,start,span,low,height,density,_distance_scale]=self.0;
+        if span==0. || height==0. { return None; }
+        let a=f32::from_bits(0x3f99_be61)/span;
+        let d=if on<1.{0.}else{density};
+        Some(([a,-start*a,-1./height,low/height+1.],[r,g,b],[d,1.-d]))
+    }
+}
+
+pub(crate) fn read_uc1_fog(dc:&Dc,name:u32)->Result<Option<Uc1Fog>> {
+    if read_uc1_lighting(dc,name)?.is_none(){return Ok(None)}
+    let at=dc.symbols[&name]+0x150;
+    let f=(0..10).map(|i|dc.mem.f32(at+4*i)).collect::<Result<Vec<_>>>()?;
+    Ok(f.iter().all(|v|v.is_finite()).then(||Uc1Fog(f.try_into().unwrap())))
+}
+
+/// Legacy Sky and SkyFog fields copied by the original regional
+/// renderer at 0x16d7e4 / 0x16d85c. The exported menu schema names
+/// each relative offset. Rotation and sun direction remain in authored
+/// degrees here (not the VP/FP's eventual published coordinate units).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Uc1Sky {
+    pub intensity:f32,
+    pub rotation_degrees:f32,
+    pub scale:f32,
+    pub height:f32,
+    pub reflection_intensity:[f32;4],
+    pub sun_longitude_degrees:f32,
+    pub sun_altitude_degrees:f32,
+    pub sky_fog_color:[f32;3],
+}
+
+impl Uc1Sky {
+    pub(crate) fn blend(self,other:Self,t:f32)->Self {
+        let mix=|a:f32,b:f32|a.mul_add(1.-t,b*t);
+        Self{
+            intensity:mix(self.intensity,other.intensity),
+            rotation_degrees:mix(self.rotation_degrees,other.rotation_degrees),
+            scale:mix(self.scale,other.scale),height:mix(self.height,other.height),
+            reflection_intensity:std::array::from_fn(|i|mix(self.reflection_intensity[i],other.reflection_intensity[i])),
+            sun_longitude_degrees:mix(self.sun_longitude_degrees,other.sun_longitude_degrees),
+            sun_altitude_degrees:mix(self.sun_altitude_degrees,other.sun_altitude_degrees),
+            sky_fog_color:std::array::from_fn(|i|mix(self.sky_fog_color[i],other.sky_fog_color[i])),
+        }
+    }
+}
+
+pub(crate) fn read_uc1_sky(dc:&Dc,name:u32)->Result<Option<Uc1Sky>> {
+    if read_uc1_lighting(dc,name)?.is_none(){return Ok(None);}
+    let a=dc.symbols[&name];
+    let f=|o|dc.mem.f32(a+o);
+    let mut fields=[0.;13];
+    for (i,value) in fields.iter_mut().enumerate(){
+        *value=f(if i<10{0x1b0+4*i as u32}else{0x1f0+4*(i-10) as u32})?;
+    }
+    let [intensity,rotation_degrees,scale,height,r,g,b,a,sun_longitude_degrees,sun_altitude_degrees,sr,sg,sb]=fields;
+    Ok(fields.iter().all(|x|x.is_finite()).then_some(Uc1Sky{
+        intensity,rotation_degrees,scale,height,reflection_intensity:[r,g,b,a],
+        sun_longitude_degrees,sun_altitude_degrees,sky_fog_color:[sr,sg,sb],
+    }))
+}
+
 /// The record named `name` (a `StringId`) of the loaded `render-settings`
 /// module.
 pub fn read(dc: &Dc, name: u32) -> Result<Option<RenderSettings>> {
+    // UC1 serializes the same export TypeId with a different class and
+    // a much shorter body. Without the family check these reads can spill
+    // into the next export and silently produce unrelated field values.
+    if dc.uc1 { return Ok(None); }
     let Some(module) = dc.module(crate::dc::sid("render-settings")) else { return Ok(None) };
     let Some(at) = module.entries.iter().find(|(n, _)| *n == name).map(|(_, a)| *a) else { return Ok(None) };
     let m = &dc.mem;
@@ -474,4 +682,47 @@ fn read_lighting(dc: &Dc, at: u32) -> Option<LevelLighting> {
         character_scale: f(0xd4)?,
         shadow_distance: f(0xc0)?,
     })
+}
+
+/// Retail particle controls copied by 0x16d8c4 and scaled per RGBI
+/// vector into shader globals by 0x48b630..0x48b76c.
+#[derive(Clone,Copy,Debug,PartialEq)]
+pub(crate) struct Uc1MistRegisters {
+    pub(crate) tint:[f32;4],
+    pub(crate) ambient:[f32;4],
+    pub(crate) light_scale:[f32;4],
+    pub(crate) fog_range:[f32;4],
+    pub(crate) fog_color:[f32;4],
+    pub(crate) fog_density:[f32;4],
+    pub(crate) direction:[f32;4],
+}
+impl Uc1MistRegisters {
+    pub(crate) fn blend(self,next:Self,t:f32)->Option<Self>{
+        if !(0. ..=1.).contains(&t){return None;}
+        let mix=|a:[f32;4],b:[f32;4]|std::array::from_fn(|i|a[i].mul_add(1.-t,b[i]*t));
+        Some(Self{
+            tint:mix(self.tint,next.tint),ambient:mix(self.ambient,next.ambient),
+            light_scale:mix(self.light_scale,next.light_scale),fog_range:mix(self.fog_range,next.fog_range),
+            fog_color:mix(self.fog_color,next.fog_color),fog_density:mix(self.fog_density,next.fog_density),
+            direction:mix(self.direction,next.direction),
+        })
+    }
+}
+
+pub(crate) fn read_uc1_mist(dc:&Dc,name:u32)->Result<Option<Uc1MistRegisters>>{
+    let Some(fog)=read_uc1_fog(dc,name)? else {return Ok(None);};
+    let Some((range,[density,retained]))=fog.sky_material_uniforms() else{return Ok(None);};
+    let m=&dc.mem;
+    let a=dc.symbols[&name];
+    let color=|p|->Result<[f32;4]>{
+        let i=m.f32(a+p+12)?;
+        Ok([m.f32(a+p)?*i,m.f32(a+p+4)?*i,m.f32(a+p+8)?*i,0.])
+    };
+    let reg=Uc1MistRegisters{
+        tint:color(0x220)?,ambient:color(0x230)?,light_scale:color(0x240)?,
+        fog_range:range,fog_color:[fog.0[0],fog.0[1],fog.0[2],0.],fog_density:[density,retained,0.,0.],
+        direction:[m.f32(a+0x20)?,m.f32(a+0x24)?,m.f32(a+0x28)?,0.],
+    };
+    Ok([reg.tint,reg.ambient,reg.light_scale,reg.fog_range,reg.fog_color,reg.fog_density,reg.direction]
+        .into_iter().flatten().all(f32::is_finite).then_some(reg))
 }

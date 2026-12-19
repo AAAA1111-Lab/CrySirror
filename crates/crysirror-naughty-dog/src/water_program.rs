@@ -5,6 +5,8 @@
 //! active water body's own material and execute against this frame's buffers.
 #[path="cascade_program.rs"]
 mod cascade;
+#[path="uc1_waterfall_sheet.rs"]
+pub(crate) mod uc1_sheet;
 use crate::mesh::Loaded;
 use anyhow::{Context, Result, bail, ensure};
 use std::collections::BTreeMap;
@@ -48,19 +50,11 @@ fn floats(p: &Loaded, offset: usize) -> Result<[f32; 4]> {
 fn xyz(j: usize) -> char {
     b"xyzw"[j] as char
 }
-fn vp_src(x: u32, d: u32, input: u32, const_id: u32, slot: usize) -> Result<String> {
+fn vp_src(x: u32, d: u32, input: u32, const_id: u32, slot: usize,
+    attribute: impl Fn(u32) -> Result<String>) -> Result<String> {
     let r = match x & 3 {
         1 => format!("r[{}]", (x >> 2) & 63),
-        2 => match input {
-            0 => "vec4<f32>(pos,1.)".into(),
-            1 => "vec4<f32>(uv,0.,1.)".into(),
-            2 => "vec4<f32>(normal,1.)".into(),
-            3 => "tangent4".into(),
-            4 => "flow".into(),
-            5 => "vec4<f32>(uv2,0.,1.)".into(),
-            13 => "vec4<f32>(binormal,1.)".into(),
-            _ => bail!("unsupported WaterDisp vertex attribute {input}"),
-        },
+        2 => attribute(input)?,
         3 => format!("c{const_id}"),
         _ => bail!("unsupported vertex operand"),
     };
@@ -160,6 +154,28 @@ let flow=vec4<f32>(source_flow.xy,foam,source_flow.w);
             s += &format!("let c{reg}={expr};\n");
         }
     }
+    emit_water_vertex_ops(p, base, n, &mut s)?;
+    if fall {s+="return InOut(o[0],o[7],o[8],o[9],o[10],o[11],o[12],o[13],o[14],o[1]);}";}
+    else {s+="return InOut(o[0],o[7],o[8],o[9],o[10],o[11],o[12],o[13],o[14]);}";}
+    Ok(s)
+}
+/// Emit the shared RSX vertex instruction subset. Callers supply
+/// the vertex stream and the register bank for their own original material.
+pub(crate) fn emit_water_vertex_ops(p: &Loaded, base: usize, n: usize, s: &mut String) -> Result<()> {
+    emit_rsx_vertex_ops(p, base, n, s, |input| Ok(match input {
+        0 => "vec4<f32>(pos,1.)",
+        1 => "vec4<f32>(uv,0.,1.)",
+        2 => "vec4<f32>(normal,1.)",
+        3 => "tangent4",
+        4 => "flow",
+        5 => "vec4<f32>(uv2,0.,1.)",
+        13 => "vec4<f32>(binormal,1.)",
+        _ => bail!("unsupported WaterDisp vertex attribute {input}"),
+    }.into()))
+}
+
+pub(crate) fn emit_rsx_vertex_ops(p: &Loaded, base: usize, n: usize, s: &mut String,
+    attribute: impl Fn(u32) -> Result<String>) -> Result<()> {
     for i in 0..n {
         let k = base + 16 * i;
         let (a, b, c, d) = (p.u32(k)?, p.u32(k + 4)?, p.u32(k + 8)?, p.u32(k + 12)?);
@@ -170,7 +186,7 @@ let flow=vec4<f32>(source_flow.xy,foam,source_flow.w);
         ];
         let op = b >> 22 & 31;
         let scalar = b >> 27;
-        let src = |j: usize| vp_src(bits[j], a, b >> 8 & 15, b >> 12 & 1023, j);
+        let src = |j: usize| vp_src(bits[j], a, b >> 8 & 15, b >> 12 & 1023, j, &attribute);
         if op != 0 {
             let x = src(0)?;
             let y = || src(1);
@@ -187,16 +203,18 @@ let flow=vec4<f32>(source_flow.xy,foam,source_flow.w);
                 15 => format!("floor({x})"),
                 _ => bail!("unsupported water VP op {op}"),
             };
-            s += &format!("let a{i}={e};\n");
+            *s += &format!("let a{i}={e};\n");
         }
         if scalar != 0 {
             let x = src(2)?;
             let e = match scalar {
                 2 => format!("1.0/({x}).x"),
                 4 => format!("inverseSqrt(abs(({x}).x))"),
+                15 => format!("sin(({x}).x)"),
+                16 => format!("cos(({x}).x)"),
                 _ => bail!("unsupported water VP scalar {scalar}"),
             };
-            s += &format!("let b{i}=vec4<f32>({e});\n");
+            *s += &format!("let b{i}=vec4<f32>({e});\n");
         }
         for (is_vec, opc, tmp, mask_top) in [
             (true, op, a >> 15 & 63, 16),
@@ -211,21 +229,122 @@ let flow=vec4<f32>(source_flow.xy,foam,source_flow.w);
                 if d >> (mask_top - j) & 1 != 0 {
                     let l = xyz(j);
                     if tmp != 63 {
-                        s += &format!("r[{tmp}].{l}={var}{i}.{l};");
+                        *s += &format!("r[{tmp}].{l}={var}{i}.{l};");
                     }
                     if (a >> 30 & 1 != 0) == is_vec && dst != 31 {
                         ensure!(dst <= 14, "water VP output {dst}");
-                        s += &format!("o[{dst}].{l}={var}{i}.{l};");
+                        *s += &format!("o[{dst}].{l}={var}{i}.{l};");
                     }
                 }
             }
             s.push('\n');
         }
     }
-    if fall {s+="return InOut(o[0],o[7],o[8],o[9],o[10],o[11],o[12],o[13],o[14],o[1]);}";}
-    else {s+="return InOut(o[0],o[7],o[8],o[9],o[10],o[11],o[12],o[13],o[14]);}";}
-    Ok(s)
+    Ok(())
 }
+pub(crate) fn water_fp_source(v: u32, dst: u32, j: usize, konst: &str,
+    input: impl FnOnce(u8) -> Result<String>) -> Result<String> {
+    let mut x = match v & 3 {
+        0 => format!(
+            "{}[{}]",
+            if v >> 8 & 1 != 0 { "h" } else { "r" },
+            (v >> 2) & 63
+        ),
+        1 => input(((dst >> 13) & 15) as u8)?,
+        2 => konst.to_owned(),
+        _ => bail!("unsupported river FP operand"),
+    };
+    let sw = (0..4)
+        .map(|l| xyz(((v >> (9 + 2 * l)) & 3) as usize))
+        .collect::<String>();
+    x = format!("({x}).{sw}");
+    if v >> (if j == 0 { 29 } else { 18 }) & 1 != 0 {
+        x = format!("abs({x})");
+    }
+    if v >> 17 & 1 != 0 {
+        x = format!("(-{x})");
+    }
+    Ok(x)
+}
+
+pub(crate) fn water_fp_expression(opcode: u32, texture: u8, x: &str,
+    src: impl Fn(usize) -> Result<String>, lookup: impl FnOnce(u8, &str) -> Result<String>,
+) -> Result<String> {
+    let y = || src(1);
+    let z = || src(2);
+    Ok(match opcode {
+        1 => x.to_owned(),
+        2 => format!("({x}*{})", y()?),
+        3 => format!("({x}+{})", y()?),
+        4 => format!("fma({x},{},{})", y()?, z()?),
+        5 => format!("vec4<f32>(dot(({x}).xyz,({}).xyz))", y()?),
+        6 => format!("vec4<f32>(dot({x},{}))",y()?),
+        8 => format!("min({x},{})", y()?),
+        9 => format!("max({x},{})", y()?),
+        12 => format!("select(vec4<f32>(0.),vec4<f32>(1.),{x}<={})", y()?),
+        13 => format!("select(vec4<f32>(0.),vec4<f32>(1.),{x}>{})", y()?),
+        16 => format!("fract({x})"),
+        17 => format!("floor({x})"),
+        0x17 => lookup(texture, x)?,
+        0x1a => format!("vec4<f32>(1./({x}).x)"),
+        0x1b => format!("vec4<f32>(inverseSqrt(abs(({x}).x)))"),
+        0x1c => format!("vec4<f32>(exp2(({x}).x))"),
+        0x1d => format!("vec4<f32>(log2(abs(({x}).x)))"),
+        0x39 => format!("vec4<f32>(normalize(({x}).xyz),1.)"),
+        0x3a => format!("({x}/({}).x)", y()?),
+        0x3b => format!("({x}*inverseSqrt(abs(({}).x)))",y()?),
+        _ => bail!("unsupported native water FP opcode {opcode}"),
+    })
+}
+
+pub(crate) fn store_water_fp(s: &mut String, mut e: String, ins: usize, [dst, a, b, _]: [u32;4]) -> Result<()> {
+    match (b >> 28) & 7 {
+        0 => (),
+        1 => e = format!("(({e})*2.)"),
+        5 => e = format!("(({e})*.5)"),
+        6 => e=format!("(({e})*.25)"),
+        k => bail!("river FP scale {k}"),
+    }
+    if dst >> 31 != 0 {
+        e = format!("clamp({e},vec4<f32>(0.),vec4<f32>(1.))");
+    }
+    if dst >> 7 & 1 != 0 || dst >> 22 & 3 == 1 {
+        e = format!("quantizeToF16({e})");
+    }
+    *s += &format!("let t{ins}={e};\n");
+    let idx = (dst >> 1) & 63;
+    for j in 0..4 {
+        if dst >> (9 + j) & 1 == 0 {
+            continue;
+        }
+        let l = xyz(j);
+        let pred = (a >> 18) & 7;
+        let cl = xyz(((a >> (21 + j * 2)) & 3) as usize);
+        if pred != 7 {
+            let cmp = match pred {
+                2 => "==",
+                5 => "!=",
+                _ => bail!("unsupported native water predicate {pred}"),
+            };
+            *s += &format!("if cc.{cl}{cmp}0. {{");
+        }
+        if dst >> 30 & 1 == 0 {
+            *s += &format!(
+                "{}[{idx}].{l}=t{ins}.{l};",
+                if dst >> 7 & 1 != 0 { "h" } else { "r" }
+            );
+        }
+        if dst >> 8 & 1 != 0 {
+            *s += &format!("cc.{l}=t{ins}.{l};");
+        }
+        if pred != 7 {
+            s.push('}');
+        }
+    }
+    s.push('\n');
+    Ok(())
+}
+
 fn fragment(p: &Loaded, fp: usize, pass: usize) -> Result<String> {
     let base = fp + p.u32(fp + 16)? as usize;
     let length = p.u32(fp)? as usize;
@@ -238,7 +357,7 @@ fn fragment(p: &Loaded, fp: usize, pass: usize) -> Result<String> {
         ),
         "unrecognized river fragment program"
     );
-    let cube=water_cube(hash(code)) as u32;
+    let cube=water_cube(hash(code)) as u8;
     // Patch offsets are 16-byte slots in the FP program, not material-table
     // binding numbers. Vertex and fragment constants can have the same index.
     let names = crate::rsx::binding_names(p, pass)?;
@@ -388,52 +507,15 @@ fn depth_tap(pos:vec4<f32>)->vec4<f32>{
             }
             continue;
         }
-        let src = |j: usize| -> Result<String> {
-            let v = regs[j];
-            let mut x = match v & 3 {
-                0 => format!(
-                    "{}[{}]",
-                    if v >> 8 & 1 != 0 { "h" } else { "r" },
-                    (v >> 2) & 63
-                ),
-                1 => match (dst >> 13) & 15 {
-                    0 => "p".into(),
-                    1 if fall=>"i.diffuse".into(),
-                    u @ 4..=11 => format!("i.t{}", u - 4),
-                    bad => bail!("unsupported river FP input {bad}"),
-                },
-                2 => konst.clone(),
-                _ => bail!("unsupported river FP operand"),
-            };
-            let sw = (0..4)
-                .map(|l| xyz(((v >> (9 + 2 * l)) & 3) as usize))
-                .collect::<String>();
-            x = format!("({x}).{sw}");
-            if v >> (if j == 0 { 29 } else { 18 }) & 1 != 0 {
-                x = format!("abs({x})");
-            }
-            if v >> 17 & 1 != 0 {
-                x = format!("(-{x})");
-            }
-            Ok(x)
-        };
+        let src = |j: usize| water_fp_source(regs[j], dst, j, &konst, |input| match input {
+            0 => Ok("p".into()),
+            1 if fall => Ok("i.diffuse".into()),
+            u @ 4..=11 => Ok(format!("i.t{}", u - 4)),
+            bad => bail!("unsupported river FP input {bad}"),
+        });
         let x = src(0)?;
-        let y = || src(1);
-        let z = || src(2);
-        let mut e = match opcode {
-            1 => x.clone(),
-            2 => format!("({x}*{})", y()?),
-            3 => format!("({x}+{})", y()?),
-            4 => format!("fma({x},{},{})", y()?, z()?),
-            5 => format!("vec4<f32>(dot(({x}).xyz,({}).xyz))", y()?),
-            6 => format!("vec4<f32>(dot({x},{}))",y()?),
-            8 => format!("min({x},{})", y()?),
-            9 => format!("max({x},{})", y()?),
-            12 => format!("select(vec4<f32>(0.),vec4<f32>(1.),{x}<={})", y()?),
-            13 => format!("select(vec4<f32>(0.),vec4<f32>(1.),{x}>{})", y()?),
-            16 => format!("fract({x})"),
-            17 => format!("floor({x})"),
-            0x17 => match (dst >> 17) & 15 {
+        let mut e = water_fp_expression(opcode, ((dst >> 17) & 15) as u8, &x, src, |unit, x| {
+            Ok(match unit {
                 11 if fall =>"depth_tap(p)".into(),
                 12 if fall =>"vec4<f32>(surface_sun_visibility(i.t2.xyz,i.t3.xyz))".into(),
                 u if u == cube => format!("cubemap(({x}).xyz)"),
@@ -444,16 +526,8 @@ fn depth_tap(pos:vec4<f32>)->vec4<f32>{
                 ),
                 14 => format!("depth_at(({x}).xy)"),
                 u => bail!("unknown river texture {u}"),
-            },
-            0x1a => format!("vec4<f32>(1./({x}).x)"),
-            0x1b => format!("vec4<f32>(inverseSqrt(abs(({x}).x)))"),
-            0x1c => format!("vec4<f32>(exp2(({x}).x))"),
-            0x1d => format!("vec4<f32>(log2(abs(({x}).x)))"),
-            0x39 => format!("vec4<f32>(normalize(({x}).xyz),1.)"),
-            0x3a => format!("({x}/({}).x)", y()?),
-            0x3b => format!("({x}*inverseSqrt(abs(({}).x)))",y()?),
-            _ => bail!("unsupported native water FP opcode {opcode}"),
-        };
+            })
+        })?;
         if reading.is_some() && opcode==0x17 {
             let unit=(dst>>17)&15;
             if unit==13 && !fall{
@@ -466,50 +540,7 @@ fn depth_tap(pos:vec4<f32>)->vec4<f32>{
             }
             if unit==14 && !fall {ztaps+=1;s+=&format!("d_last={e};\n");if ztaps==1{s+="d_first=d_last;\n";}}
         }
-        match (b >> 28) & 7 {
-            0 => (),
-            1 => e = format!("(({e})*2.)"),
-            5 => e = format!("(({e})*.5)"),
-            6 => e=format!("(({e})*.25)"),
-            k => bail!("river FP scale {k}"),
-        }
-        if dst >> 31 != 0 {
-            e = format!("clamp({e},vec4<f32>(0.),vec4<f32>(1.))");
-        }
-        if dst >> 7 & 1 != 0 || dst >> 22 & 3 == 1 {
-            e = format!("quantizeToF16({e})");
-        }
-        s += &format!("let t{ins}={e};\n");
-        let idx = (dst >> 1) & 63;
-        for j in 0..4 {
-            if dst >> (9 + j) & 1 == 0 {
-                continue;
-            }
-            let l = xyz(j);
-            let pred = (a >> 18) & 7;
-            let cl = xyz(((a >> (21 + j * 2)) & 3) as usize);
-            if pred != 7 {
-                let cmp = match pred {
-                    2 => "==",
-                    5 => "!=",
-                    _ => bail!("unsupported native water predicate {pred}"),
-                };
-                s += &format!("if cc.{cl}{cmp}0. {{");
-            }
-            if dst >> 30 & 1 == 0 {
-                s += &format!(
-                    "{}[{idx}].{l}=t{ins}.{l};",
-                    if dst >> 7 & 1 != 0 { "h" } else { "r" }
-                );
-            }
-            if dst >> 8 & 1 != 0 {
-                s += &format!("cc.{l}=t{ins}.{l};");
-            }
-            if pred != 7 {
-                s.push('}');
-            }
-        }
-        s.push('\n');
+        store_water_fp(&mut s, e, ins, w)?;
         if reading.is_some() && !fall && hash(code)==0xc247853a9d7b74d4 {
             if ins==0x6e0{s+="layers.x=h[3].x;layers.y=r[1].w;\n";}
             if ins==0xc60{s+="layers.z=h[0].x;layers.w=h[2].w;\n";}

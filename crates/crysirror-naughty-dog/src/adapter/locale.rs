@@ -4,8 +4,62 @@
 //! 0x97DF4 accepts that region or *any* Japanese text/voice/subtitle
 //! selection (internal id 8). 0x9266C0 writes 11 at record 8 + 12;
 //! 0x92979C passes that field to the "%s/%s%i.%s" archive lookup.
-//! This adapter currently selects a single common/subtitles catalogue
-//! and English-only speech. There is no separate region override.
+//! This adapter selects a single common/subtitles catalogue. UC1 has
+//! its own independent speech package selector; other titles default
+//! to English speech. There is no separate region override.
+
+/// BCUS98103 0x1C04C0 reads the separate speech setting at +0x2f0.
+/// 0x1C0708/0x1C0714 use the chosen language's +0x14 name to open
+/// `sound1/speech/%s.psarc`. These eight values are both native labels
+/// and installed archive names. Text catalogs are not used to pick speech.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Uc1Speech {
+    Dutch,
+    #[default]
+    English,
+    French,
+    German,
+    Italian,
+    Japanese,
+    Portuguese,
+    Spanish,
+}
+
+impl Uc1Speech {
+    // Records 0..8 of the BCUS98103 36-byte language table, initialized
+    // at d311c. The archive gate deliberately omits Danish (record 5).
+    pub(super) const ORDER: [Self; 8] = [
+        Self::English, Self::French, Self::Italian, Self::German, Self::Spanish,
+        Self::Portuguese, Self::Dutch, Self::Japanese,
+    ];
+
+    pub(super) const fn label(self) -> u32 {
+        match self {
+            Self::English => 0x93da_30bb,
+            Self::French => 0x83fc_c51a,
+            Self::Italian => 0x98e5_499e,
+            Self::German => 0xb36e_1886,
+            Self::Spanish => 0xe99f_4001,
+            Self::Portuguese => 0x444f_d5b4,
+            Self::Dutch => 0x50ff_f313,
+            Self::Japanese => 0x2af9_444e,
+        }
+    }
+
+    pub(super) const fn archive(self) -> &'static str {
+        match self {
+            Self::Dutch => "sound1/speech/dutch.psarc",
+            Self::English => "sound1/speech/english.psarc",
+            Self::French => "sound1/speech/french.psarc",
+            Self::German => "sound1/speech/german.psarc",
+            Self::Italian => "sound1/speech/italian.psarc",
+            Self::Japanese => "sound1/speech/japanese.psarc",
+            Self::Portuguese => "sound1/speech/portuguese.psarc",
+            Self::Spanish => "sound1/speech/spanish.psarc",
+        }
+    }
+}
 
 /// Read just the string value of TITLE_ID from the little-endian PSF
 /// directory. Do not search arbitrary strings (e.g. a translated title).
@@ -50,6 +104,31 @@ pub(super) fn is_japan(psf: &[u8], catalogue: u32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn uc1_speech_language_is_separate_from_text_and_sequel_configs() -> anyhow::Result<()> {
+        use crate::Config;
+        use serde_json::{from_value, json};
+        let japanese_voice: Config = from_value(json!({
+            "title": "uc1", "language": 2, "speech_language": "japanese"
+        }))?;
+        japanese_voice.validate()?;
+        assert_eq!(japanese_voice.language, Some(2));
+        assert_eq!(japanese_voice.speech_language.unwrap().archive(),
+            "sound1/speech/japanese.psarc");
+        let japanese_text: Config = from_value(json!({"title": "uc1", "language": 11}))?;
+        japanese_text.validate()?;
+        assert_eq!(japanese_text.speech_language.unwrap_or_default().archive(),
+            "sound1/speech/english.psarc");
+        for title in ["uc2", "uc3"] {
+            let other: Config = from_value(json!({"title": title, "speech_language": "japanese"}))?;
+            assert!(other.validate().is_err());
+        }
+        for invalid in ["../english", "path/to/japanese", "danish"] {
+            assert!(from_value::<Config>(json!({"title": "uc1", "speech_language": invalid})).is_err());
+        }
+        Ok(())
+    }
 
     #[test]
     fn language_selector_not_filename_or_display_text() {

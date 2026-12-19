@@ -590,6 +590,26 @@ pub(crate) fn uc3_anim_actor(dc: &mut Dc, module: u32) -> Result<()> {
                     let w = dc.mem.u32(t3 + from)?;
                     dc.mem.write_u32(t2 + to, w)?;
                 }
+                // BCAS25009 +86B00/+86B30: one pointer in the UC3
+                // predicate array, not the UC2 {bounds, type, next} list.
+                // Convert only the verified WallShimmy exit-run auto row.
+                if module == sid("anim-player")
+                    && matches!(dc.mem.u32(s3 + 4)?, 0xb6b1_18a4 | 0x07da_0dc9)
+                    && dc.mem.u32(t3)? == sid("auto") && dc.mem.u32(t3 + 4)? == 0x80
+                    && dc.mem.u32(t3 + 0x10)? == sid("run") && dc.mem.u32(t3 + 0xc)? == 1
+                {
+                    let at = dc.mem.u32(t3 + 8)?;
+                    let bounds = if at != 0 { dc.mem.u32(at)? } else { 0 };
+                    if bounds != 0 && dc.mem.u32(bounds)? == 2
+                        && (0. ..=1.).contains(&dc.mem.f32(bounds + 4)?)
+                    {
+                        let converted = dc.mem.alloc(12)?;
+                        dc.mem.write_u32(converted, bounds)?;
+                        dc.mem.write_u32(converted + 4, 1)?;
+                        dc.mem.write_u32(converted + 8, 0)?;
+                        dc.mem.write_u32(t2 + 8, converted)?;
+                    }
+                }
             }
             g
         };

@@ -64,6 +64,10 @@ pub(super) struct ObjectContactCut {
 pub(super) struct Objects(HashMap<u32, Live>, RectangularContacts, Option<u64>);
 
 impl Objects {
+    pub(super) fn owns(&self, name: u32, entity: u32) -> bool {
+        self.0.get(&name).is_some_and(|live| live.entity == entity)
+    }
+
     fn birth(&mut self, name: u32, entity: u32, nav: &mut Navigation) -> bool {
         if self.0.get(&name).is_some_and(|live| live.entity == entity) {
             return false;
@@ -223,21 +227,43 @@ impl Objects {
 }
 
 impl Stage {
-    pub(super) fn note_game_object_birth(&mut self, name: u32) {
+    pub(super) fn note_game_object_birth(&mut self, name: u32) -> bool {
         // A locator template or an allocated but inactive art resource
         // is not a process. Call from actual auto/scripted birth only;
         // set-visible/generic hiding is not creation or retirement.
         let Some(spawner) = self.spawners.get(&name).filter(|spawner| spawner.process_type != 0) else {
-            return;
+            return false;
         };
-        if let Some(ids) = self.entities.get(&name) && let Some(&entity) = ids.first() {
-            if self.object_navigation.birth(name, entity, &mut self.navigation)
-                && ids.len() == 1 && ordinary_shape(spawner) {
-                // Original 80E00 passes raw spawner+40 as request+44;
-                // F9898 only copies a non-null parent's +24 into +272.
-                self.object_navigation.initialise_shape(name, &self.ground, &self.navigation);
-            }
+        let Some(ids) = self.entities.get(&name) else { return false; };
+        let Some(&entity) = ids.first() else { return false; };
+        let born = self.object_navigation.birth(name, entity, &mut self.navigation);
+        if born && ids.len() == 1 && ordinary_shape(spawner) {
+            // Original 80E00 passes raw spawner+40 as request+44;
+            // F9898 only copies a non-null parent's +24 into +272.
+            self.object_navigation.initialise_shape(name, &self.ground, &self.navigation);
         }
+        if born && let Some(&source) = self.uc1_native_seat_sources.get(&name) {
+            self.uc1_crew_hull_retired.remove(&name);
+            self.uc1_native_seats.insert(name,
+                super::uc1_crew::LiveSeats::new(source, entity, crate::ss::World::binding_generation(self, name)));
+        }
+        if born && name == crate::dc::sid("pirate-boat-d-1") && self.uc1_deck_attachment.is_some() {
+            self.uc1_deck_live = Some((entity, self.binding_generations.get(&name).copied().unwrap_or_default(), None));
+        }
+        if born && name == crate::uc1_state_object::DIVE_WHEELHOUSE_ID
+            && let Some(rig) = self.uc1_wheelhouse_rig
+            && crate::ss::World::animate(self, name, rig.initial_clip(), &crate::ss::Animate::default())
+        {
+            self.uc1_wheelhouse_live = Some((entity,
+                self.binding_generations.get(&name).copied().unwrap_or_default(), 0));
+        }
+        if born && self.uc1_dive_props.contains_key(&name)
+            && crate::ss::World::animate(self, name, crate::uc1_state_object::DiveProp::INITIAL, &crate::ss::Animate::default())
+        {
+            self.uc1_dive_prop_states.insert(name, (entity,
+                self.binding_generations.get(&name).copied().unwrap_or_default(), crate::uc1_state_object::DiveProp::INITIAL));
+        }
+        born
     }
 }
 

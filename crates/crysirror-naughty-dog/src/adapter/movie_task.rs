@@ -146,6 +146,14 @@ impl Orders {
         Some(&self.active.as_ref()?.media.as_ref()?.name)
     }
 
+    pub(super) fn can_pause(&self) -> bool {
+        self.active.as_ref().filter(|owner| owner.failure.is_none())
+            .and_then(|owner| owner.media.as_ref()).is_some_and(|media| {
+                media.first_picture && !media.skipped && !media.decoder_eof
+                    && !media.video_retired && media.closing.is_none()
+            })
+    }
+
     pub(super) fn video_retired(&self) -> bool {
         self.active
             .as_ref()

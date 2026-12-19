@@ -69,6 +69,239 @@ pub(crate) fn fixed_looks(bytes: &[u8]) -> Result<std::collections::HashMap<u32,
     Ok(out)
 }
 
+/// The two mutable zero-randomize branch nodes the London office actors
+/// can share with other original looks. Preserve the group identity, not
+/// a hand-picked outfit from the byte initially stored in each node.
+pub(crate) const LONDON_OFFICE_LOOK: &str = "eurothug-pistol-auto-random-melee";
+pub(crate) const LONDON_MELEE_LOOK: &str = "eurothug-random-melee";
+
+#[derive(Clone, Debug)]
+pub(crate) struct LondonLook {
+    pub prepared: FixedLook,
+    pub melee_core: FixedLook,
+    pub chateau_guard_core: Option<FixedLook>,
+    pub cursors: [u8; 3],
+    pub options: [Vec<u32>; 3],
+    pub users: HashMap<u32, [bool; 3]>,
+}
+
+pub(crate) fn london_office_look(bytes: &[u8]) -> Result<Option<LondonLook>> {
+    let mut dc = Dc::default();
+    dc.uc3 = true;
+    let module = dc.load(sid("looks"), bytes)?.clone();
+    let Some((key, row)) = module.entries.iter().copied().find(|(name,_)|*name==sid(LONDON_OFFICE_LOOK)) else {return Ok(None)};
+    let m = &dc.mem;
+    let base = "npc-normal-base";
+    ensure!(m.type_of(row)?==sid("look") && m.u32(row)?==key && m.u32(row+4)?==sid(base)
+        && m.u32(row+0x14)?==0x0200_0000, "unsupported London office look root");
+    let list=m.u32(row+0xc)?;
+    let melee_key=sid(LONDON_MELEE_LOOK);
+    let (_, melee)=module.entries.iter().copied().find(|(name,_)|*name==melee_key)
+        .context("authored London melee core look")?;
+    ensure!(m.type_of(melee)?==sid("look") && m.u32(melee)?==melee_key && m.u32(melee+4)?==sid(base)
+        && m.u32(melee+0x14)?==0x0300_0000, "unsupported London melee look root");
+    let melee_list=m.u32(melee+0xc)?;
+    ensure!(m.u32(list)?==m.u32(melee_list+4)?, "original shared head node");
+    let groups: [(u32,u32, &[&str]);3] = [
+        (m.u32(list)?,0xffe3_14d3,&["eurothug-head-a","eurothug-head-b","eurothug-head-c","eurothug-head-d"]),
+        (m.u32(list+4)?,0x91f8_f26c,&["eurothug-body-h","eurothug-body-j"]),
+        (m.u32(melee_list+8)?,0xf9ff_673a,&["eurothug-body-a","eurothug-body-b","eurothug-body-c",
+            "eurothug-body-d","eurothug-body-e","eurothug-body-f","eurothug-body-g"]),
+    ];
+    let mut options: [Vec<u32>;3]=Default::default();
+    let mut cursors=[0;3];
+    let mut shared=[0;3];
+    for (i,(group,tag,expected)) in groups.into_iter().enumerate() {
+        shared[i]=group;
+        ensure!(m.type_of(group)?==0xa9a1_0760 && m.u32(group)?==tag
+            && m.u32(group+4)?==0 && m.u32(group+8)?==0 && m.u32(group+0xc)?==0
+            && m.u32(group+0x14)? & 0xffff_00ff==((expected.len() as u32)<<16)
+            && m.u32(group+0x18)?==0, "unsupported London look selection mask");
+        let branches=m.u32(group+0x10)?;
+        // BCAS25009 839710 -> 839730 and 9DDC48 -> 9DDC68: a
+        // zero word +18 takes the stored byte +16 modulo child count.
+        cursors[i]=((m.u32(group+0x14)?>>8)&0xff) as u8;
+        for (j, label) in expected.iter().enumerate() {
+            let child=m.u32(branches+4*j as u32)?;
+            let asset=m.u32(child+4)?;
+            ensure!(m.type_of(child)?==0xa9a1_0760 && m.u32(child)?==0 && asset==sid(label)
+                && m.bytes(child+8,20)?.iter().all(|&b|b==0), "unsupported London look child");
+            options[i].push(asset);
+        }
+    }
+    let packs=m.u32(row+0x10)?;
+    let keys=m.u32(packs+4)?;
+    let expected=[base,"anim-soldier-base","anim-soldier-combat","anim-soldier-melee",
+        "anim-eurothug","eurothug-body-full-all","eurothug-heads-all"];
+    ensure!(m.u32(packs)?==expected.len() as u32,"unsupported London look packages");
+    let mut packages=Vec::new();
+    for (i,name) in expected.into_iter().enumerate() {
+        let item=keys+8*i as u32;
+        let text=m.cstr(m.u32(item)?)?;
+        let melee_packs=m.u32(melee+0x10)?;
+        let second=m.u32(melee_packs+4)?+8*i as u32;
+        ensure!(m.u32(melee_packs)?==expected.len() as u32 && text==name
+            && m.u32(item+4)?==sid(name) && m.cstr(m.u32(second)?)?==name
+            && m.u32(second+4)?==sid(name),"unsupported London look package identity");
+        packages.push(text);
+    }
+    let mut users=HashMap::new();
+    for &(_, other) in &module.entries {
+        if other==0 || m.type_of(other)?!=sid("look") { continue; }
+        let children=m.u32(other+0xc)?;
+        let count=m.u32(other+0x14)? >> 24;
+        if children==0 {continue;}
+        let mut mask=[false;3];
+        for i in 0..count {
+            let child=m.u32(children+4*i)?;
+            for (slot, node) in shared.into_iter().enumerate() {
+                if child==node {
+                    ensure!(!mask[slot],"duplicated London shared appearance group");
+                    mask[slot]=true;
+                }
+            }
+        }
+        if mask!=[false;3] { users.insert(m.u32(other)?,mask); }
+    }
+    ensure!(users.len()==5 && users.get(&key)==Some(&[true,true,false])
+        && users.get(&melee_key)==Some(&[true,false,true]), "London branch alias census");
+    let chateau_key = sid("eurothug-random");
+    let chateau_guard_core = module.entries.iter().find(|(key,_)| *key==chateau_key)
+        .map(|&(_,at)| -> Result<FixedLook> {
+            let fields = m.u32(at+0xc)?;
+            ensure!(m.type_of(at)?==sid("look") && m.u32(at)?==chateau_key && m.u32(at+4)?==sid(base)
+                && m.u32(at+0x14)?==0x0300_0000
+                && m.u32(fields)?==m.u32(melee_list)?
+                && m.u32(fields+4)?==shared[0] && m.u32(fields+8)?==shared[2]
+                && users.get(&chateau_key)==Some(&[true,false,true]), "Chateau guard look does not share original core");
+            let list = m.u32(at+0x10)?;
+            let rows = m.u32(list+4)?;
+            let expected = [base, "anim-soldier-base", "anim-soldier-combat", "anim-soldier-melee",
+                "anim-soldier-reaction", "anim-eurothug", "eurothug-body-full-all", "eurothug-heads-all"];
+            ensure!(m.u32(list)? as usize==expected.len(), "Chateau guard resident rig bank count");
+            for (i,name) in expected.into_iter().enumerate() {
+                let r=rows+8*i as u32;
+                ensure!(m.cstr(m.u32(r)?)?==name && m.u32(r+4)?==sid(name), "Chateau guard resident rig bank");
+            }
+            // The optional random attachment node is outside this basic
+            // movement slice. Equip neither an arbitrary hat nor a weapon.
+            Ok(FixedLook { base:base.into(), packages:expected.into_iter().map(str::to_owned).collect(),
+                parts:options[0].iter().chain(&options[2]).copied().collect() })
+        }).transpose().ok().flatten();
+    let parts=options[0].iter().chain(&options[1]).copied().collect();
+    // The independently randomized optional hat node is not replaced
+    // with a guessed asset. The ordinary rig, head and body are certain.
+    let melee_parts=options[0].iter().chain(&options[2]).copied().collect();
+    Ok(Some(LondonLook {prepared:FixedLook{ base:base.into(), packages:packages.clone(),parts },
+        melee_core:FixedLook{base:base.into(),packages,parts:melee_parts},chateau_guard_core,options,cursors,users}))
+}
+
+pub(crate) const VICTORIAN_FIRST_PASS_LOOK: &str = "agent-base-light-random-no-glasses";
+pub(crate) const VICTORIAN_FIRST_PASS_ANIM: &str = "anim-victorian-station";
+pub(crate) const VICTORIAN_FIRST_PASS_CLIPS: [&str; 4] = [
+    "ldn-vic-station-drake-into-forced-cover-end-npc-a",
+    "ldn-vic-station-drake-into-forced-cover-end-npc-b",
+    "ldn-vic-station-drake-into-forced-cover-npc-a",
+    "ldn-vic-station-drake-into-forced-cover-npc-b",
+];
+pub(crate) const VICTORIAN_TRAINING_ENEMY_CLIPS: [&str; 2] = [
+    "ldn-vic-station-hands-up-enemy",
+    "ldn-vic-station-hands-up-idle-enemy",
+];
+
+#[derive(Clone, Debug)]
+pub(crate) struct VictorianLook {
+    pub prepared: FixedLook,
+    pub head_cursor: u8,
+    pub head_options: [u32; 5],
+    pub users: std::collections::HashSet<u32>,
+}
+
+impl VictorianLook {
+    pub(crate) fn body() -> u32 { sid("agent-a") }
+
+    pub(crate) fn read(bytes: &[u8]) -> Result<Option<Self>> {
+        let mut dc = Dc::default();
+        dc.uc3 = true;
+        let module = dc.load(sid("looks"), bytes)?.clone();
+        let key = sid(VICTORIAN_FIRST_PASS_LOOK);
+        let Some((_, row)) = module.entries.iter().copied().find(|(name, _)| *name == key) else {
+            return Ok(None);
+        };
+        let m = &dc.mem;
+        let base = "npc-normal-base";
+        ensure!(m.type_of(row)? == sid("look") && m.u32(row)? == key
+            && m.u32(row + 4)? == sid(base) && m.u32(row + 0x14)? == 0x0200_0000,
+            "unsupported station Enforcer look");
+        let list = m.u32(row + 0xc)?;
+        let body = m.u32(list)?;
+        let head = m.u32(list + 4)?;
+        for (group, tag, len, mode) in [(body, 0x942c_4de4, 1, 1), (head, 0xda13_446c, 5, 0)] {
+            ensure!(m.type_of(group)? == 0xa9a1_0760 && m.u32(group)? == tag
+                && (4..=12).step_by(4).all(|i| m.u32(group + i).ok() == Some(0))
+                && m.u32(group + 0x14)? & 0xffff_00ff == len << 16
+                && m.u32(group + 0x18)? == mode, "unsupported station appearance group");
+        }
+        let child = |group, index, section| -> Result<()> {
+            let children = m.u32(group + 0x10)?;
+            let part = m.u32(children + 4 * index)?;
+            ensure!(m.type_of(part)? == 0xa9a1_0760 && m.u32(part)? == 0 && m.u32(part + 4)? == section
+                && m.bytes(part + 8, 20)?.iter().all(|&b| b == 0), "unsupported station appearance option");
+            Ok(())
+        };
+        child(body, 0u32, Self::body())?;
+        let head_options = ["agent-head-a", "agent-head-b", "agent-head-c", "agent-head-d", "agent-head-e"].map(sid);
+        for (index, section) in head_options.into_iter().enumerate() {
+            child(head, index as u32, section)?;
+        }
+        let pack_ptr = m.u32(row + 0x10)?;
+        let packs = m.u32(pack_ptr + 4)?;
+        let expected = [base, "agent-all", "agent-head-all", "agent-misc-all", "anim-soldier-base",
+            "anim-soldier-combat", "anim-soldier-melee", "anim-soldier-reaction", "anim-enforcer"];
+        ensure!(m.u32(pack_ptr)? as usize == expected.len(), "station look package count");
+        let mut packages = Vec::new();
+        for (i, name) in expected.into_iter().enumerate() {
+            let at = packs + 8 * i as u32;
+            let text = m.cstr(m.u32(at)?)?;
+            ensure!(text == name && m.u32(at + 4)? == sid(name), "station look package mismatch");
+            packages.push(text);
+        }
+        let mut users = std::collections::HashSet::new();
+        for (_, row) in module.entries {
+            if row == 0 || m.type_of(row)? != sid("look") { continue; }
+            let list = m.u32(row + 0xc)?;
+            if list == 0 { continue; }
+            let count = m.u32(row + 0x14)? >> 24;
+            let mut shared = false;
+            for i in 0..count {
+                if m.u32(list + i * 4)? == head {
+                    ensure!(!shared, "duplicate shared station head node");
+                    shared = true;
+                }
+            }
+            if shared { users.insert(m.u32(row)?); }
+        }
+        let expected_users = [VICTORIAN_FIRST_PASS_LOOK, "agent-base-light-random", "agent-base-light-random-coop",
+            "agent-base-medium-grappler-coop", "agent-base-past-random"];
+        ensure!(users.len() == expected_users.len() && expected_users.into_iter().all(|name| users.contains(&sid(name))),
+            "station look shared-node users changed");
+        let parts = std::iter::once(Self::body()).chain(head_options).collect();
+        Ok(Some(Self {
+            prepared: FixedLook { base: base.into(), packages, parts },
+            head_cursor: ((m.u32(head + 0x14)? >> 8) & 0xff) as u8, head_options, users,
+        }))
+    }
+
+    pub(crate) fn elect_head(&mut self, look: u32) -> Option<u32> {
+        self.users.get(&look)?;
+        // Enforcer vtable +188 (82756C) reaches the shared 839670
+        // implementation. 839730 uses byte +16, 8397BC advances it.
+        let slot = usize::from(self.head_cursor) % self.head_options.len();
+        self.head_cursor = self.head_cursor.wrapping_add(1);
+        Some(self.head_options[slot])
+    }
+}
+
 pub fn parse(bytes: &[u8]) -> Result<Vec<Character>> {
     let mut dc = Dc::default();
     let module = dc.load(sid("spawn-character"), bytes)?.clone();

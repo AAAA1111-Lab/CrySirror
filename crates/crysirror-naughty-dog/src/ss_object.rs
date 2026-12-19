@@ -162,6 +162,15 @@ impl Ctx<'_> {
                 }
                 ok(0)
             }
+            // BCUS98103 190208 hashes the literal C string, then
+            // 190458 dispatches the stock unnamed grenade variant at
+            // 50cb08. Do not reuse the sequel's grenade camera clip.
+            "camera-shake" if dc.uc1 => {
+                if n != 2 || a[0] == 0 { return ok(0); }
+                let name = dc.mem.cstr(a[0])?;
+                if name != "grenade-shake" { return ok(0); }
+                ok(u32::from(self.world.uc1_grenade_camera_shake(f32::from_bits(a[1]))))
+            }
             // (camera-shake type amount [name]).
             "camera-shake" => {
                 if n <= 1 {

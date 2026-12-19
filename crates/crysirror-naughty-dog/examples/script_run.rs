@@ -32,13 +32,25 @@ fn file(dir: &Dir, path: &str) -> Result<Arc<dyn AssetReader>> {
     Ok(Arc::new(File(Mutex::new(f), len)))
 }
 
-struct Modules(ArchiveMount);
+/// DC modules: an archive (UC2 `dc1.psarc`, UC3 `bin.psarc`) or a
+/// directory of `NAME.bin` files (UC1 `dc1/`).
+enum Modules {
+    Archive(ArchiveMount),
+    Dir(std::path::PathBuf),
+}
 impl ModuleSource for Modules {
     fn names(&self) -> Vec<String> {
-        ModuleSource::names(&self.0)
+        match self {
+            Modules::Archive(a) => ModuleSource::names(a),
+            Modules::Dir(d) => std::fs::read_dir(d).into_iter().flatten().flatten()
+                .filter_map(|e| e.file_name().to_str()?.strip_suffix(".bin").map(str::to_owned)).collect(),
+        }
     }
     fn read(&self, name: &str) -> Result<Vec<u8>> {
-        ModuleSource::read(&self.0, name)
+        match self {
+            Modules::Archive(a) => ModuleSource::read(a, name),
+            Modules::Dir(d) => std::fs::read(d.join(format!("{name}.bin"))).with_context(|| format!("DC module {name} is not installed")),
+        }
     }
 }
 
@@ -47,6 +59,7 @@ struct Stub {
     time: f64,
     spawners: HashMap<u32, scene::SpawnerRecord>,
     spawned: std::collections::HashSet<u32>,
+    spawn_attempts: Vec<(u32, bool)>,
     agents: crysirror_naughty_dog::npc::Agents,
     vehicles: crysirror_naughty_dog::vehicle::Vehicles,
 }
@@ -64,6 +77,8 @@ impl World for Stub {
         self.spawned.contains(&name)
     }
     fn spawn(&mut self, name: u32) -> bool {
+        let found = self.spawners.contains_key(&name);
+        self.spawn_attempts.push((name, found));
         let Some(s) = self.spawners.get(&name) else { return false };
         if s.process_type == sid("Soldier") {
             self.agents.agents.insert(name, crysirror_naughty_dog::npc::Agent::new(s.position, s.rotation));
@@ -230,7 +245,11 @@ fn main() -> Result<()> {
         .find(|t| disc.exists(format!("{main}/{}", t.manifest())) && disc.exists(format!("{main}/{}", t.package_archive())))
         .context("no Uncharted level manifest")?;
     println!("title {}", title.name);
-    let modules = Modules(open(title.modules)?);
+    let modules = if title.modules.ends_with(".psarc") {
+        Modules::Archive(open(title.modules)?)
+    } else {
+        Modules::Dir(std::path::Path::new(root).join(main).join(title.modules))
+    };
     if args.get(1).is_some_and(|a| a == "--all") {
         let manifest = read_all(file(&disc, &format!("{main}/{}", title.manifest()))?.as_ref(), 4 << 20)?;
         let all = levels(std::str::from_utf8(&manifest)?)?;
@@ -293,14 +312,35 @@ fn main() -> Result<()> {
     }
     game.load_symbols(&modules, &mut world, &symbols)?;
     let started = game.start(&modules, &mut world, &records)?;
+    if let Some(catalog) = &game.uc1_encounters {
+        println!(
+            "retail encounter catalogue: {} definitions, {} commands",
+            catalog.definitions().len(),
+            catalog.definitions().iter().map(|definition| definition.commands.len()).sum::<usize>(),
+        );
+    }
+    if let Some(encounter) = game.selected_uc1_encounter() {
+        println!("selected UC1 encounter {:?}: {} commands", encounter.name.text, encounter.commands.len());
+    }
     println!("packages {} spawners {} processes {started}; modules now {}", packages.len(), records.len(), game.loaded.len());
     for f in 0..frames {
         world.time = f64::from(f) / 30.;
         world.agents.step(1. / 30.);
-        game.rt.tick(&mut world)?;
-        game.load_requested(&modules, &mut world)?;
+        game.tick(&modules, &mut world)?;
+    }
+    if let Some(stop) = game.uc1_encounter_stop() {
+        println!("UC1 encounter cursor: {stop:?}");
     }
     let names: HashMap<u32, &str> = records.iter().map(|r| (sid(&r.name), r.name.as_str())).collect();
+    if game.rt.dc.uc1 {
+        for (id, found) in &world.spawn_attempts {
+            let name = names.get(id).copied().unwrap_or("<unresolved>");
+            let stock = world.spawners.get(id);
+            let art = stock.and_then(|record| record.art_group.as_deref());
+            let state_object = stock.and_then(|record| game.uc1_state_object(record)).map(|d| d.name.as_str());
+            println!("  UC1 spawn {name} ({id:#010x}): stock spawner {found}, original art {art:?}, state object {state_object:?}");
+        }
+    }
     let mut states: HashMap<String, usize> = HashMap::new();
     for (i, p) in game.rt.inner.procs.iter().enumerate() {
         let state = game.rt.state_name(i).map(|s| format!("{s:#010x}")).unwrap_or_default();

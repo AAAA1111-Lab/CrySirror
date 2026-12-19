@@ -167,7 +167,18 @@ impl Ctx<'_> {
             "camera-set-default-follow" => {
                 let profile = dc.symbols.get(&a[0]).copied();
                 if let Some(profile) = profile.filter(|p| dc.mem.type_of(*p).ok() == Some(sid("camera-follow-settings"))) {
-                    self.world.set_follow_profile(dc.mem.f32(profile + 0x18)?, dc.mem.f32(profile + 0x20)?);
+                    // BCAS25009 7E23C -> 1D4528 requests the named
+                    // profile. The UC3 camera-follow-settings record
+                    // includes a prefix and additional fields. The
+                    // *camera-cha-forest-tight-settings* callback uses
+                    // +70 distance (3 m) and +78 horizontal FOV (90°);
+                    // UC2's +18/+20 are zero there, not optical values.
+                    let (distance, hfov) = if dc.uc3 && !dc.uc1 {
+                        (0x70, 0x78)
+                    } else {
+                        (0x18, 0x20)
+                    };
+                    self.world.set_follow_profile(dc.mem.f32(profile + distance)?, dc.mem.f32(profile + hfov)?);
                 } else {
                     self.inner.error(format!("camera-set-default-follow: unknown follow profile {:#010x}", a[0]));
                 }
@@ -392,6 +403,12 @@ impl Ctx<'_> {
             }
             // (display-button-hud element): show a `hud-settings` element
             // (`sub_8A26D0`); scripts repeat it while it should show.
+            "display-button-hud" if dc.uc1 && n > 0 => {
+                // 188ee0 ignores extra arguments and latches the registered
+                // button through bbdf8; the draw clears the latch.
+                self.world.uc1_display_button_hud(a[0]);
+                ok(0)
+            }
             "display-button-hud" if n > 0 => {
                 self.world.display_hud(Some(a[0]));
                 ok(0)
@@ -415,6 +432,19 @@ impl Ctx<'_> {
             // priority 140 (`sub_12A7D0`) or blend two (`sub_127BA4`); 1
             // when the records exist. (set-render-settings-defaults) drops
             // the script's choice.
+            "set-render-settings" if dc.uc1 => {
+                // BCUS98103 0x193578 allows exactly 1 or 3 words
+                // and only calls the priority-140 writer if both resolve.
+                let supported = matches!(n, 1 | 3);
+                let first = || crate::render_settings::read_uc1_lighting(dc, a[0]).ok().flatten().is_some();
+                let second = || crate::render_settings::read_uc1_lighting(dc, a[1]).ok().flatten().is_some();
+                let weight = f32::from_bits(a[2]);
+                if !(supported && first() && (n == 1 || (weight.is_finite() && second()))) {
+                    return ok(0);
+                }
+                self.world.set_render_settings(Some((a[0], (n == 3).then_some((a[1], weight)))));
+                ok(1)
+            }
             "set-render-settings" => {
                 if n == 0 {
                     return ok(0);
@@ -822,6 +852,17 @@ impl Ctx<'_> {
                 });
                 ok(1)
             }
+            "use-water-unit-for-reflection" if dc.uc1 => {
+                if n < 2 { return ok(0); }
+                // BCUS98103 0x188778 -> 0x395e08: false clears the
+                // enable byte and writes -1, unlike the sequel native.
+                self.inner.game.water_reflection = if a[1] == 0 {
+                    crate::water::ReflectionChoice::Unset
+                } else {
+                    crate::water::ReflectionChoice::Unit(a[0])
+                };
+                ok(1)
+            }
             "use-water-unit-for-reflection" => {
                 if n<2 { return ok(0); }
                 if a[1]!=0 { self.inner.game.water_reflection=crate::water::ReflectionChoice::Unit(a[0]); }
@@ -965,9 +1006,13 @@ impl Ctx<'_> {
                 self.inner.game.movie_sound = Some((dc.mem.cstr(a[0])?, a[1] as i32));
                 ok(0)
             }
-            // sub_13BA68 looks up a music-settings record; it returns zero.
             "play-music-stinger" => {
-                if n > 0 { self.inner.game.stingers.push(a[0]); }
+                if n > 0 {
+                    // UC1 0x189430 -> 0x6894c0 takes a string and hashes
+                    // it before calling the music manager at 0x1dcbd8.
+                    let id = if dc.uc1 { sid(&dc.mem.cstr(a[0])?) } else { a[0] };
+                    self.inner.game.stingers.push(id);
+                }
                 ok(0)
             }
             // (play-sound-attached name object joint [volume] [pitch]).
@@ -1019,22 +1064,56 @@ impl Ctx<'_> {
             // BCAS20097 sub_14555C installs the player's destination and
             // suspends the calling state track. sub_139788 is the turn variant.
             "wait-player-move-to" => {
-                if self.proc.is_none() {
+                if dc.uc3 {
+                    if arg(0) == 0 { return ok(0); }
+                    // Retail 512D68 reads only the first locator; London
+                    // ships three legacy trailing operands. No process wait:
+                    // the actual next authored lambda runs its own 10s wait.
+                    if dc.mem.bytes(a[0], 32).is_ok() {
+                        let (target, rotation) = Self::frame(dc, a[0])?;
+                        if self.world.uc3_queue_precise_move(target, rotation) {
+                            return ok(0);
+                        }
+                    }
+                }
+                if self.proc.is_none() || (!dc.uc1 && !dc.uc3 && self.track.is_none()) {
                     self.inner.error("wait-player-move-to - called outside state script context".into());
                     return ok(0);
                 }
                 if arg(0) == 0 { return ok(0); }
                 let point = vec3(dc, a[0])?;
+                if !dc.uc1 && !dc.uc3 {
+                    // BCAS20097 14555C -> 5794D8 sends argument 2
+                    // as +6496. It is not a gait index or a tolerance.
+                    return match self.world.uc2_walk_player_to(point, n >= 2 && a[1] != 0) {
+                        Some(order) => Ok(Some((0,self.suspend(super::Wait::Uc2PlayerWalk(order)).1))),
+                        None => ok(0),
+                    };
+                }
                 match self.world.walk_player_to(point) {
                     Some(order) => Ok(Some((0, self.suspend(super::Wait::PlayerWalk(order)).1))),
                     None => ok(0),
                 }
             }
             "wait-player-turn-to" => {
-                if arg(0) != 0 {
-                    self.world.player_request(super::player_natives::PlayerRequest::TurnTo(vec3(dc, a[0])?));
+                if dc.uc1 || dc.uc3 {
+                    if arg(0) != 0 {
+                        self.world.player_request(super::player_natives::PlayerRequest::TurnTo(vec3(dc, a[0])?));
+                    }
+                    return ok(0);
                 }
-                ok(0)
+                // BCAS20097 139788 binds the currently executing script
+                // track to the live primary before queuing the turn-only
+                // controller packet. This does not set the actor yaw.
+                if self.proc.is_none() || self.track.is_none() {
+                    self.inner.error("wait-player-turn-to - called outside state script context".into());
+                    return ok(0);
+                }
+                if arg(0) == 0 { return ok(0); }
+                match self.world.uc2_turn_player_to(vec3(dc, a[0])?) {
+                    Some(order) => Ok(Some((0, self.suspend(super::Wait::Uc2PlayerTurn(order)).1))),
+                    None => ok(0),
+                }
             }
             "wait-until-net-time" => {
                 self.inner.error("wait-until-net-time: You must specify is-net-timer in the options block if you want to use this function".into());
@@ -1145,7 +1224,7 @@ impl Ctx<'_> {
                 None => ok(0),
             },
             "is-camera-stick-pressed" => ok(u32::from(self.world.sticks(0)[2..].iter().any(|v| v.abs() > 0.3))),
-            "get-water-offset" => {
+            "get-water-offset" if !dc.uc1 => {
                 let at = dc.mem.alloc(16)?;
                 ok(at)
             }

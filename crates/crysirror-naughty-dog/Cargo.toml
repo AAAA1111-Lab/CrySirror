@@ -28,6 +28,7 @@ crysirror-image.workspace = true
 crysirror-physics.workspace = true
 crysirror-vfx.workspace = true
 
-[dev-dependencies]
 naga = { version = "=30.0.1", features = ["wgsl-in"] }
+
+[dev-dependencies]
 crysirror-capfs.workspace = true

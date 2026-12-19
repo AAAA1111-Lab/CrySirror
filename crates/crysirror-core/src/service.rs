@@ -1358,6 +1358,9 @@ pub enum EngineQuery {
         canvas: [u32; 2],
         root: Option<u32>,
     },
+    /// Sample an owned root entity's accepted transform and animation
+    /// controller, at the host simulation clock (no renderer readback).
+    EntityPoseSeed(u32),
     /// Query completed worker state for this owner's VFX entity/revision.
     /// A declaration or admitted task is not a completion receipt. Results are
     /// pending until the requested tick and RNG exchange have completed.

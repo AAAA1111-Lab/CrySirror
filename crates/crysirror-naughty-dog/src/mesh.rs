@@ -167,6 +167,7 @@ pub struct Material {
     pub paint_mix: bool,
     pub directional_probe_blinn:bool,
     pub screen_local_diffuse:bool,
+    pub(crate) uc1_temple_stone_light: Option<crate::uc1_temple_light::TempleStoneLight>,
     pub local_normal:Option<[u32;2]>,
     pub(crate) actor_bc1_rg_normal: Option<u32>,
     pub foreground_diffuse: Option<usize>,
@@ -550,6 +551,16 @@ pub(crate) fn source_colour(p: &Loaded, fragment: usize, vertices: usize) -> Res
     Ok(dequantize(&raw))
 }
 
+/// The UC1 waterfall format pairs the kind-0 packed ATTR_COL stream
+/// with the exact unsigned 3-byte RSX output. The input widths [0,8,7]
+/// omit unused high bits, not color precision: 0, 26, 38, 64 are actual
+/// stored byte numbers, not signed normal vector fields.
+pub(crate) fn uc1_waterfall_source_bytes(p:&Loaded,f:usize,n:usize)->Result<Vec<[f32;3]>> {
+    let raw=raw_attribute::<3>(p,f,ATTR_LAYER_MASK,n)?.context("missing UC1 waterfall ATTR_COL")?;
+    ensure!((raw.kind,raw.depths)==(0,[0,8,7]),"UC1 waterfall packed color lanes");
+    Ok(raw.values.into_iter().map(|rgb|rgb.map(|v|v as f32/255.)).collect())
+}
+
 fn cstring(p: &Loaded, at: usize) -> Result<String> {
     let bytes = p.data.get(at..).context("ND string outside package")?;
     let end = bytes.iter().take(1024).position(|b| *b == 0).context("unterminated ND string")?;
@@ -588,6 +599,33 @@ fn uc1_samplers(p: &Loaded, data: usize) -> Result<Vec<u32>> {
     records.into_iter().map(|r| p.u32(p.ptr(r)?)).collect()
 }
 
+/// The two original UC1 Temple web depth passes copy green from an
+/// independent transparency texture to H0.a, retaining pixels strictly
+/// greater than 0x7f. Without this exact coverage contract the imported
+/// depth-equal colour pass turns each web into an opaque rectangle.
+fn uc1_temple_web_cutout(p:&Loaded,name:&str,list:usize,n:usize)->Result<Option<(u32,u8)>>{
+    if name!="Levels/amazon/temple-1/tmpl1-spiderweb-02/Default" || n!=8{return Ok(None)}
+    let table=p.directory.items.iter().find(|i|i.kind=="MATERIAL_TABLE_1")
+        .context("original UC1 Temple web material table")?.payload_offset as usize;
+    let shaders=p.ptr(table+28)?;
+    let fingerprint=|offset:usize,n:usize|->Result<u64>{Ok(p.data.get(offset..offset+n)
+        .context("UC1 Temple web shader bytecode")?.iter().fold(0xcbf2_9ce4_8422_2325,
+        |h,v|(h^u64::from(*v)).wrapping_mul(0x0100_0000_01b3)))};
+    for (i,mode,width,hash) in [(2,&[1][..],32,0x2ea4_4a11_3fd6_5adc),(3,&[2,8][..],64,0x507a_64a6_ca64_d1a1)] {
+        let pass=p.ptr(list+4*i)?;
+        let Some(data)=uc1_pass_data(p,pass)?else{return Ok(None)};
+        if !mode.contains(&p.u32(pass+4)?) || (p.u32(data+0x20)?,p.u32(data+0x24)?)!=(0x8580_7f00,0x0204_0203)
+            || uc1_samplers(p,data)?.as_slice()!=[0x958d_8d27] {return Ok(None);}
+        let index=p.u32(data)? as usize;
+        if index>=p.u32(table+8)? as usize{return Ok(None);}
+        let (vp,fp)=(p.ptr(shaders+24*index+16)?,p.ptr(shaders+24*index+20)?);
+        if (p.u16(vp)?,p.u32(fp)?)!=(5,width)
+            || fingerprint(vp+p.u32(vp+16)? as usize,80)?!=0x0982_1bb9_7385_c41f
+            || fingerprint(fp+p.u32(fp+16)? as usize,width as usize)?!=hash{return Ok(None);}
+    }
+    Ok(Some((0x958d_8d27,0x7f)))
+}
+
 /// The material record at `m` (name, passes, samplers, layer blend and
 /// constants).
 pub fn material(p: &Loaded, m: usize) -> Result<Material> {
@@ -614,7 +652,12 @@ pub fn material(p: &Loaded, m: usize) -> Result<Material> {
     // samplers and the render state word (+0x20, as in UC2).
     if let Some(data) = uc1_pass_data(p, p.ptr(list)?)? {
         let passes = (0..passes as usize).map(|i| p.ptr(list + 4 * i).and_then(pass_samplers)).collect::<Result<Vec<_>>>()?;
-        return Ok(Material { name, samplers, passes, state: p.u16(data + 0x20)?, ..Default::default() });
+        let depth_cutout=uc1_temple_web_cutout(p,&name,list,passes.len())?;
+        let uc1_temple_stone_light=if name.starts_with("Levels/amazon/temple-1/"){
+            crate::uc1_temple_light::TempleStoneLight::read(p,m)?
+        }else{None};
+        return Ok(Material { name, samplers, passes, state: p.u16(data + 0x20)?, depth_cutout,
+            uc1_temple_stone_light, ..Default::default() });
     }
     let first=p.ptr(list)?;
     let paint_column=crate::rsx::paint_column_layers(p,p.ptr(first+16)?)?;
@@ -775,7 +818,8 @@ pub fn material(p: &Loaded, m: usize) -> Result<Material> {
             }
         }
     }
-    Ok(Material { name, samplers, screen_local_diffuse, local_normal, actor_bc1_rg_normal, angular_snow, baked_cube_blinn, foreground_diffuse, baked_transmission, directional_probe_blinn, window_glass, paint_mix, planar_water:false, actor_frost_slots, player_wet_diffuse,uses_actor_light_buffers, solid_actor_depth, passes, layers, blinn_masks, parameters, state, hair_coverage, depth_cutout })
+    Ok(Material { name, samplers, screen_local_diffuse, local_normal, actor_bc1_rg_normal, angular_snow, baked_cube_blinn, foreground_diffuse, baked_transmission, directional_probe_blinn, window_glass, paint_mix, planar_water:false, actor_frost_slots, player_wet_diffuse,uses_actor_light_buffers, solid_actor_depth, passes, layers, blinn_masks, parameters, state, hair_coverage, depth_cutout,
+        uc1_temple_stone_light: None })
 }
 
 /// First word of the collision-mesh collections in actor packages (the

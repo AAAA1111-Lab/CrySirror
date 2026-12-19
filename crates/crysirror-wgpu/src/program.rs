@@ -21,6 +21,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 struct Package {
+    target:program::ProgramTarget,
     surface_sun:bool,
     vertex: wgpu::ShaderModule,
     fragment: wgpu::ShaderModule,
@@ -139,6 +140,7 @@ struct Instance {
     samplers: HashMap<(u32, u32), wgpu::Sampler>,
     /// Bindings that take this frame's scene textures.
     scene: Vec<((u32, u32), SceneTexture)>,
+    missing_required_scene_view: bool,
     pipeline: u64,
     depth_pipeline: Option<u64>,
 }
@@ -160,6 +162,12 @@ struct DepthCopy {
     target: Option<(wgpu::Extent3d, wgpu::TextureView)>,
 }
 
+mod native_primary;
+pub(crate) mod native_sun;
+pub(crate) mod native_motion;
+pub(crate) mod native_motion_depth;
+mod native_planar;
+
 #[derive(Default)]
 pub(crate) struct ProgramRenderer {
     pub(crate) surface_frame:Option<wgpu::BindGroupLayout>,
@@ -174,6 +182,10 @@ pub(crate) struct ProgramRenderer {
     /// This frame's draws: (queue, instance key).
     frame: Vec<(u16, u64)>,
     depth_copy: Option<DepthCopy>,
+    native_primary: Option<native_primary::Targets>,
+    native_packed_depth: Option<native_motion_depth::MotionDepth>,
+    native_planar: Option<native_planar::PlanarMips>,
+    native_sun_frame: Option<(u32, native_sun::Frame)>,
     shadow_mask: Option<ShadowMask>,
     deform: Option<DeformPipelines>,
 }
@@ -196,6 +208,10 @@ const DEPTH_COPY: &str = include_str!("program/depth_copy.wgsl");
 fn hash<T: std::hash::Hash>(v: T) -> u64 {
     use std::hash::{BuildHasher, BuildHasherDefault};
     BuildHasherDefault::<std::collections::hash_map::DefaultHasher>::default().hash_one(v)
+}
+
+fn requires_native_sun(scene: &[((u32, u32), SceneTexture)]) -> bool {
+    scene.iter().any(|(_, kind)| matches!(kind, SceneTexture::NativeSunAtlasDepth | SceneTexture::NativeSunAtlasLookup))
 }
 
 fn compare(c: Compare) -> wgpu::CompareFunction {
@@ -300,7 +316,7 @@ impl ProgramRenderer {
         }
         ensure!(self.packages.len() < 4096, "program package limit");
         let bytes = assets.read_for(ClientId(client), asset)?;
-        let (pkg, bin) = program::decode_package(&bytes)?;
+        let (pkg,bin,target) = program::decode_target_package(&bytes)?;
         let d = &gpu.device;
         let module = |label: &str, src: &str| -> Result<wgpu::ShaderModule> {
             let scope = d.push_error_scope(wgpu::ErrorFilter::Validation);
@@ -355,7 +371,7 @@ impl ProgramRenderer {
             }
             PackageSkin { spec: k.clone(), influences: storage("program influences", &influences), deltas: storage("program blend shapes", &deltas), morphs, skinned }
         });
-        let p = Arc::new(Package { surface_sun, vertex, fragment, layouts, pipeline_layout, streams, index, vertex_count: pkg.vertex_count, bindings: pkg.bindings, hash: hash((&pkg.vertex, &pkg.fragment, key.as_str())), skin });
+        let p = Arc::new(Package { target,surface_sun, vertex, fragment, layouts, pipeline_layout, streams, index, vertex_count: pkg.vertex_count, bindings: pkg.bindings, hash: hash((&pkg.vertex, &pkg.fragment, key.as_str())), skin });
         self.packages.insert(key, p.clone());
         Ok(p)
     }
@@ -451,7 +467,9 @@ impl ProgramRenderer {
             return Ok(v);
         }
         let (mut surface, generate) = if let Some(bc) = compressed.as_ref() {
-            (bc.rgba_fallback_base()?, true)
+            // A base-only native stream never gains synthesized levels
+            // when the device falls back to software BC expansion.
+            (bc.rgba_fallback_base()?, bc.levels.len()>1)
         } else if path.ends_with(".glb") {
             program::decode_texture_with_mips(&bytes)?
         } else {
@@ -485,6 +503,8 @@ impl ProgramRenderer {
         let format = match (image.format, srgb) {
             (BcFormat::Bc1, false) => wgpu::TextureFormat::Bc1RgbaUnorm,
             (BcFormat::Bc1, true) => wgpu::TextureFormat::Bc1RgbaUnormSrgb,
+            (BcFormat::Bc2, false) => wgpu::TextureFormat::Bc2RgbaUnorm,
+            (BcFormat::Bc2, true) => wgpu::TextureFormat::Bc2RgbaUnormSrgb,
             (BcFormat::Bc3, false) => wgpu::TextureFormat::Bc3RgbaUnorm,
             (BcFormat::Bc3, true) => wgpu::TextureFormat::Bc3RgbaUnormSrgb,
             (BcFormat::Bc7, false) => wgpu::TextureFormat::Bc7RgbaUnorm,
@@ -658,6 +678,7 @@ impl ProgramRenderer {
     pub(crate) fn prepare(&mut self, gpu: &Gpu, assets: &mut Assets, scene: &crysirror_scene::view::PbrScene, samples: u32) -> Result<Vec<String>> {
         let mut errors = Vec::new();
         self.frame.clear();
+        self.native_sun_frame = None;
         self.staged_texture_bytes = 0;
         let mut live = std::collections::HashSet::new();
         let mut sources = billboards::sources(scene)?;
@@ -666,7 +687,9 @@ impl ProgramRenderer {
             live.insert(inst.key);
             let source = sources.remove(&inst.key);
             let prepared = self.instance(gpu, assets, *client, inst.key, spec, samples).and_then(|_| {
-                self.instances.get_mut(&inst.key).context("prepared program")?.stream(gpu,source.as_ref(),&scene.camera)
+                let i = self.instances.get_mut(&inst.key).context("prepared program")?;
+                i.missing_required_scene_view = requires_native_sun(&i.scene);
+                i.stream(gpu,source.as_ref(),&scene.camera)
             });
             match prepared {
                 Ok(true) => self.frame.push((spec.queue, inst.key)),
@@ -719,6 +742,12 @@ impl ProgramRenderer {
         self.views_changed = true;
         let package = self.package(gpu, assets, client, &spec.package)?;
         ensure!(!package.surface_sun||spec.queue>2500,"surface-sun shader requires the transparent pass");
+        if package.target!=program::ProgramTarget::Scene {
+            ensure!(spec.queue<=2500 && !spec.state.depth_write && spec.state.blend.is_none()
+                && spec.skin.is_none() && package.skin.is_none() && !package.surface_sun
+                && spec.textures.iter().all(|texture|texture.scene.is_none()),
+                "a sky target can only read material textures and write opaque background color");
+        }
         let d = &gpu.device;
         use wgpu::util::DeviceExt;
         let mut buffers = Vec::new();
@@ -738,8 +767,19 @@ impl ProgramRenderer {
                 }
                 BindingLayout::Texture { group, binding, dim, sample } => {
                     let t = spec.textures.iter().find(|t| t.group == group && t.binding == binding);
-                    if let Some(kind) = t.and_then(|t| t.scene).filter(|k| dim == TextureKind::D2 && sample == TextureSample::Float && (spec.queue > 2500 || *k == SceneTexture::ShadowMask)) {
-                        scene.push(((group, binding), kind));
+                    if let Some(texture) = t && let Some(kind) = texture.scene {
+                        if matches!(kind, SceneTexture::NativeSunAtlasDepth | SceneTexture::NativeSunAtlasLookup) {
+                            let expected = if kind == SceneTexture::NativeSunAtlasDepth {
+                                TextureSample::Depth
+                            } else { TextureSample::Float };
+                            ensure!(dim == TextureKind::D2 && sample == expected && spec.queue > 2500
+                                && texture.image.is_none(),
+                                "native sun atlas requires a typed transparent frame texture");
+                            scene.push(((group, binding), kind));
+                        } else if dim == TextureKind::D2 && sample == TextureSample::Float
+                            && (spec.queue > 2500 || kind == SceneTexture::ShadowMask) {
+                            scene.push(((group, binding), kind));
+                        }
                     }
                     let view = match t.and_then(|t| t.image.as_ref().map(|i| (i, t.srgb, t.bottom_up))) {
                         Some((image, srgb, bottom_up)) if dim == TextureKind::D2 && sample == TextureSample::Float => self.image(gpu, assets, client, image, srgb, bottom_up)?,
@@ -785,26 +825,82 @@ impl ProgramRenderer {
             Some(k) => Some(self.deform_instance(gpu, &package, k, spec.skin.as_ref().map_or(1, |p| p.palette.len().clamp(1, 4096)))?),
             None => None,
         };
-        self.instances.insert(key, Instance { billboards: None, spec: spec.clone(), package, groups, deform, buffers, views, samplers, scene, pipeline, depth_pipeline });
+        let missing_required_scene_view = requires_native_sun(&scene);
+        if missing_required_scene_view {
+            for want in [SceneTexture::NativeSunAtlasDepth, SceneTexture::NativeSunAtlasLookup] {
+                ensure!(scene.iter().filter(|(_, kind)| *kind == want).count() == 1,
+                    "native sun receiver must bind the depth and lookup pair exactly once");
+            }
+        }
+        self.instances.insert(key, Instance { billboards: None, spec: spec.clone(), package, groups, deform, buffers, views, samplers, scene, missing_required_scene_view, pipeline, depth_pipeline });
         Ok(())
+    }
+
+    /// Admit the current frame's paired atlas/lookup only after the native
+    /// caster pass has recorded it. `prepare` invalidates it every frame.
+    pub(crate) fn needs_native_sun(&self, owner: u32) -> bool {
+        self.frame.iter().any(|(_, key)| (*key >> 32) as u32 == owner && self.instances.get(key).is_some_and(|i| {
+            let uses = |search| i.scene.iter().any(|(_, kind)| *kind == search);
+            uses(SceneTexture::NativeSunAtlasDepth) && uses(SceneTexture::NativeSunAtlasLookup)
+        }))
+    }
+
+    pub(crate) fn publish_native_sun(&mut self, owner: u32, frame: native_sun::Frame) {
+        self.native_sun_frame = Some((owner, frame));
     }
 
     /// Bind this frame's scene textures to the draws after the opaque
     /// stage that sample them: `color` (the opaque HDR copy) and `depth`
     /// (the prepass depth, converted here to reversed depth).
-    pub(crate) fn bind_scene(&mut self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, color: &wgpu::TextureView, depth: &wgpu::TextureView, size: wgpu::Extent3d) {
+    pub(crate) fn bind_scene(&mut self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder,
+        color: &wgpu::TextureView, depth: &wgpu::TextureView, size: wgpu::Extent3d,
+        planar: Option<&wgpu::TextureView>, projection: glam::Mat4, far: f32,
+    ) {
         let live: Vec<u64> = self.frame.iter().map(|&(_, k)| k).filter(|k| self.instances.get(k).is_some_and(|i| i.scene.iter().any(|(_, s)| *s != SceneTexture::ShadowMask))).collect();
         if live.is_empty() {
             return;
         }
         let needs_depth = live.iter().any(|k| self.instances[k].scene.iter().any(|(_, s)| *s == SceneTexture::ReversedDepth));
         let reversed = needs_depth.then(|| self.reversed_depth(gpu, encoder, depth, size));
+        let needs_native = live.iter().any(|k| self.instances[k].scene.iter().any(|(_, kind)|
+            matches!(kind, SceneTexture::PrimaryLogLuv | SceneTexture::CameraDepthAlpha)));
+        let native = needs_native.then(|| self.native_primary.get_or_insert_with(|| native_primary::Targets::new(gpu))
+            .render(gpu, encoder, color, depth, size, projection, far));
+        let needs_packed = live.iter().any(|k| self.instances[k].scene.iter()
+            .any(|(_,kind)| *kind==SceneTexture::NativePackedDepth));
+        let packed=needs_packed.then(||self.native_packed_depth.get_or_insert_with(||native_motion_depth::MotionDepth::new(gpu))
+            .encode(gpu,encoder,depth,size));
+        let needs_planar = live.iter().any(|k| self.instances[k].scene.iter()
+            .any(|(_,s)| *s==SceneTexture::PlanarColor));
+        let planar = planar.filter(|_|needs_planar).map(|src|self.native_planar
+            .get_or_insert_with(||native_planar::PlanarMips::new(gpu)).render(gpu,encoder,src,size));
         for k in live {
             let i = self.instances.get_mut(&k).expect("live instance");
             let mut changed = false;
+            i.missing_required_scene_view = false;
             for &(slot, kind) in &i.scene {
                 let view = match kind {
                     SceneTexture::Color => color.clone(),
+                    SceneTexture::PrimaryLogLuv => native.as_ref().expect("primary attachments")[0].clone(),
+                    SceneTexture::CameraDepthAlpha => native.as_ref().expect("primary attachments")[1].clone(),
+                    SceneTexture::NativePackedDepth => packed.as_ref().expect("current packed camera depth").clone(),
+                    SceneTexture::PlanarColor => {
+                        let Some(view) = planar.as_ref() else {
+                            // A receiver cannot reuse a previous frame's view.
+                            i.missing_required_scene_view = true;
+                            continue;
+                        };
+                        view.clone()
+                    }
+                    SceneTexture::NativeSunAtlasDepth | SceneTexture::NativeSunAtlasLookup => {
+                        let Some((_, frame)) = self.native_sun_frame.as_ref().filter(|(owner, _)| *owner == (k >> 32) as u32) else {
+                            i.missing_required_scene_view = true;
+                            continue;
+                        };
+                        if kind == SceneTexture::NativeSunAtlasDepth {
+                            frame.depth.clone()
+                        } else { frame.lookup.clone() }
+                    }
                     SceneTexture::ReversedDepth => reversed.clone().expect("reversed depth"),
                     // Bound before the opaque stage.
                     SceneTexture::ShadowMask => continue,
@@ -1064,12 +1160,24 @@ impl ProgramRenderer {
 
     /// Record the opaque (queue ≤ 2500) or transparent draws.
     pub(crate) fn draw<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>, transparent: bool, frame:&'a wgpu::BindGroup) {
-        self.record(pass,Some(frame), |q, i| ((q > 2500) == transparent).then_some(i.pipeline));
+        self.record(pass,Some(frame), |q, i| (i.package.target==program::ProgramTarget::Scene
+            && (q > 2500) == transparent).then_some(i.pipeline));
+    }
+
+    pub(crate) fn draw_sky<'a>(&'a self,pass:&mut wgpu::RenderPass<'a>,planar:bool)->bool {
+        let target=if planar{program::ProgramTarget::PlanarSky}else{program::ProgramTarget::PrimarySky};
+        let ready=self.frame.iter().any(|(_,key)|self.instances.get(key)
+            .is_some_and(|i|i.package.target==target && !i.missing_required_scene_view));
+        if ready {
+            self.record(pass,None,|_,i|(i.package.target==target).then_some(i.pipeline));
+        }
+        ready
     }
 
     fn record<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>, frame:Option<&'a wgpu::BindGroup>, pick: impl Fn(u16, &Instance) -> Option<u64>) {
         for &(queue, key) in &self.frame {
             let Some(i) = self.instances.get(&key) else { continue };
+            if i.missing_required_scene_view { continue; }
             let Some(pipeline) = pick(queue, i).and_then(|p| self.pipelines.get(&p)) else { continue };
             pass.set_pipeline(pipeline);
             pass.set_bind_group(0, &i.groups[0], &[]);

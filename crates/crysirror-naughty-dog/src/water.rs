@@ -8,6 +8,11 @@ use crate::mesh::Loaded;
 use anyhow::{Result, ensure};
 use glam::Vec3;
 
+pub(crate) mod uc1_river;
+pub(crate) mod uc1_ocean;
+mod uc1_spectrum;
+pub(crate) mod uc1_wake;
+
 const RECORD: usize = 0x70;
 
 /// Native WaterDisp's base stream, before optional simulation displacement.
@@ -42,6 +47,17 @@ impl SurfaceVertex {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Water {
+    /// UC1 WATER_DATA +0x08, used by WaterUnit +0x44 to index the global settings.
+    pub profile_index: u32,
+    /// UC1 WaterUnit+0x94: runtime script offset, independent of static
+    /// package bounds and the water unit's parent transform.
+    pub(crate) uc1_offset: Vec3,
+    /// UC1 WaterUnit+0xa0: origin of the owning level, captured at registration.
+    pub(crate) uc1_origin: Vec3,
+    /// Native enabled byte is per registration, even for a repeated ID.
+    pub(crate) enabled: bool,
+    /// Disk +0x14 -> native WaterUnit +0x20 (398e78/398e94).
+    pub(crate) uc1_bump_mode: u32,
     /// WATER_DATA +0x0c, not the scene mesh or spawner id (+0x04).
     pub id: u32,
     pub kind: u32,
@@ -53,6 +69,15 @@ pub struct Water {
 }
 
 impl Water {
+    /// BCUS-98103 1b06e0: seed the three hull contacts with the
+    /// WaterUnit's level origin (+a0) plus its persistent offset (+94).
+    /// On this retail path 0x3a05d0 clears all three displacement vectors;
+    /// 0x1b0ad0/ae4 then reduce the world Y values by the literal 0.33.
+    pub(crate) fn uc1_idle_boat_height(&self) -> f32 {
+        let y = self.uc1_origin.y + self.uc1_offset.y;
+        ((y + y) + y) * f32::from_bits(0x3ea8_f5c3)
+    }
+
     /// Use authored triangles inside the broad-phase footprint. In some
     /// packages the plane is defined at local zero far above the world mesh.
     pub fn surface(&self, x: f32, z: f32) -> Option<f32> {
@@ -83,6 +108,110 @@ impl Water {
         }
         let h = (self.d - self.normal.x * x - self.normal.z * z) / self.normal.y;
         (h >= self.min.y - 0.02 && h <= self.max.y + 0.02).then_some(h)
+    }
+}
+
+/// BCUS-98103 0x3970f0: walk enabled units newest-first. Insertion at
+/// 0x398dbc..0x398e14 splices each entry before the previous list head;
+/// the input slice is in disk/registration order. XZ only, both endpoints
+/// inclusive. A missing triangle does not exclude the authored water unit.
+pub(crate) fn uc1_contact_unit(registered: &[Water], x: f32, z: f32) -> Option<&Water> {
+    registered.iter().rev().find(|unit| unit.kind != 0 && unit.enabled
+        && x >= unit.min.x && x <= unit.max.x && z >= unit.min.z && z <= unit.max.z)
+}
+
+/// Original 0x397070/0x395d68 search the same list as boat queries,
+/// but by numeric ID and without looking at the enable byte. The newest
+/// matching incarnation alone owns +0x94. Unknown IDs read zero.
+pub(crate) fn uc1_offset(registered: &[Water], id: u32) -> Vec3 {
+    registered.iter().rev().find(|unit| unit.kind != 0 && unit.id == id)
+        .map_or(Vec3::ZERO, |unit| unit.uc1_offset)
+}
+
+pub(crate) fn uc1_set_offset(registered: &mut [Water], id: u32, offset: Vec3) {
+    if let Some(unit) = registered.iter_mut().rev().find(|u| u.kind != 0 && u.id == id) {
+        unit.uc1_offset = offset;
+    }
+}
+
+/// BCUS-98103 WaterMgr::Init (0x3a0a28) reads the exported object
+/// and copies its 0x7628-byte inline table: an 8-byte header and thirty
+/// 0x3f0-byte profiles. The index consumed by 0x3a0388 is not the WaterUnit ID.
+#[derive(Debug)]
+pub(crate) struct Uc1Profiles(Vec<Uc1SurfaceProfile>);
+
+#[derive(Debug)]
+pub(crate) struct Uc1SurfaceProfile {
+    pub name: String,
+    pub uv_scale: f32,
+    /// The original PPU selects job flags 1, 2 or 4 using three byte
+    /// fields in the global profile table (0x3984a8, 0x3988f4).
+    /// PPC mask 29..29 denotes host bit 2, not bit 3.
+    pub job_flags: u8,
+    /// WaterDisp offsets +112,+116,+120,+124,+128, emitted only
+    /// for the original spectrum option at profile +724.
+    pub spectral_job: Option<[f32; 5]>,
+    pub spectrum: Option<uc1_spectrum::Controls>,
+}
+
+impl Uc1Profiles {
+    pub(crate) fn read(bytes: &[u8]) -> Result<Self> {
+        use crate::dc::{Dc, sid};
+        const LEN: u32 = 30;
+        const STRIDE: u32 = 0x3f0;
+        let mut dc = Dc::default();
+        let module = dc.load(sid("water-parameters"), bytes)?.clone();
+        ensure!(dc.uc1 && !dc.uc3, "not UC1 water profile layout");
+        let roots = module.entries.iter().filter(|(id, _)| *id == sid("*global-water-params-tuning*"))
+            .map(|(_, root)| *root).collect::<Vec<_>>();
+        let &[root] = roots.as_slice() else { anyhow::bail!("missing unique UC1 water profiles export") };
+        let m = &dc.mem;
+        let start = root.checked_sub(4).ok_or_else(|| anyhow::anyhow!("null water profiles root"))?;
+        ensure!(start >= module.base && m.u32(start)? == 0x0c1f_2d22, "UC1 water profiles class");
+        m.bytes(root, (8 + LEN * STRIDE) as usize)?;
+        ensure!(m.u32(root + 4)? == LEN, "UC1 water profile count");
+        let first = root + 8;
+        let strings_start = first + LEN * STRIDE;
+        (0..LEN).map(|i| {
+            let name = m.u32(first + i * STRIDE + 4)?;
+            ensure!(name >= strings_start + 4 && name < module.base + module.len
+                && m.u32(name - 4)? == 0x637b_db3e, "UC1 water profile {i}: invalid text pointer");
+            let name = m.cstr(name)?;
+            ensure!(!name.is_empty(), "empty UC1 water profile {i}");
+            let p = root + i * STRIDE;
+            let uv_scale = m.f32(p + 24)?;
+            ensure!(uv_scale.is_finite(), "invalid UC1 water profile UV scale");
+            let enabled = |at| Ok::<_, anyhow::Error>(m.bytes(p + at, 1)?[0] != 0);
+            let job_flags = if enabled(76)? { 1 }
+                else if enabled(208)? { 2 }
+                else {
+                    let spectrum = u32::from(m.bytes(p + 724, 1)?[0]);
+                    (0u32.wrapping_sub(spectrum).rotate_left(3) & 4) as u8
+                };
+            let spectral_job = if enabled(724)? {
+                let values = [796,776,780,764,768].map(|off| m.f32(p + off)).into_iter()
+                    .collect::<Result<Vec<_>>>()?;
+                ensure!(values.iter().copied().all(f32::is_finite), "invalid UC1 spectral job controls");
+                Some(values.try_into().unwrap())
+            } else { None };
+            // The program points at the profile object eight bytes after
+            // this array record base (e.g. +716 native = +724 here).
+            let spectrum = if enabled(724)? && !enabled(725)? {
+                let [amplitude,elevation,direction,chop,x,y,z,gravity,speed] =
+                    [728,732,736,740,744,748,752,756,760].map(|off|m.f32(p+off)).into_iter()
+                    .collect::<Result<Vec<_>>>()?.try_into().unwrap();
+                Some(uc1_spectrum::Controls { amplitude,elevation,direction,chop,wind:[x,y,z],gravity,speed })
+            } else { None };
+            Ok(Uc1SurfaceProfile { name, uv_scale, job_flags, spectral_job,spectrum })
+        }).collect::<Result<Vec<_>>>().map(Self)
+    }
+
+    pub(crate) fn name(&self, index: u32) -> Option<&str> {
+        self.surface(index).map(|p| p.name.as_str())
+    }
+
+    pub(crate) fn surface(&self, index: u32) -> Option<&Uc1SurfaceProfile> {
+        self.0.get(index as usize)
     }
 }
 
@@ -202,6 +331,20 @@ pub struct ReflectionVolume {
     pub max: Vec3,
 }
 
+/// Retail UC1 WaterMgr 0x399978 searches its registrations newest-first
+/// by numeric ID. 0x399a04..0x399a80 applies the WaterUnit origin + script
+/// offset to the stored plane; there is no per-unit enabled check here.
+pub(crate) fn uc1_reflection_plane(choice: ReflectionChoice, units: &[Water]) -> Option<[f32; 4]> {
+    let ReflectionChoice::Unit(id) = choice else { return None; };
+    let unit = units.iter().rev().find(|u| u.id == id && u.kind != 0)?;
+    let t = unit.uc1_origin + unit.uc1_offset;
+    let n = unit.normal;
+    let dot_yx = t.x.mul_add(n.x, t.y * n.y);
+    let w = -t.z.mul_add(n.z, dot_yx) - unit.d;
+    (n.is_finite() && w.is_finite() && n.length_squared() > 1e-10)
+        .then_some(n.extend(w).to_array())
+}
+
 impl ReflectionChoice {
     /// Resolve the installed units every time: script commands may precede
     /// streaming, and an unloaded unit must not keep a dangling old plane.
@@ -267,6 +410,8 @@ pub fn read(p: &Loaded, payload: usize) -> Result<Vec<Water>> {
                 }
             }
             Ok(Water {
+                profile_index: p.u32(r + 8)?, uc1_offset: Vec3::ZERO, uc1_origin: Vec3::ZERO,
+                enabled: true, uc1_bump_mode:p.u32(r + 0x14)?,
                 id: p.u32(r + 12)?, kind: p.u32(r + 16)?,
                 triangles,
                 normal: vec3(p, r + 0x1c)?,
@@ -346,6 +491,7 @@ pub fn bodies(p: &Loaded, directory: &crate::package::Directory) -> Result<Vec<W
 pub fn surface_at(bodies: &[Water], point: Vec3) -> Option<f32> {
     bodies
         .iter()
+        .filter(|w| w.enabled)
         .filter_map(|w| w.surface(point.x, point.z))
         .filter(|h| *h > point.y - 0.5)
         .min_by(|a, b| a.total_cmp(b))
@@ -403,7 +549,7 @@ mod tests {
     #[test]
     fn world_triangles_reject_empty_corners_and_do_not_use_zero_reflection_plane() {
         let w = Water {
-            id: 0, kind: 1,
+            profile_index: 0, uc1_offset: Vec3::ZERO, uc1_origin: Vec3::ZERO, enabled: true, uc1_bump_mode:0, id: 0, kind: 1,
             normal: Vec3::Y,
             d: 0.,
             min: Vec3::new(0., -30., 0.),
@@ -429,9 +575,28 @@ mod tests {
     }
 
     #[test]
+    fn uc1_contact_bounds_use_reverse_registration_not_triangles_or_height() {
+        let body = |id, kind| Water {
+            profile_index: 14, uc1_offset: Vec3::ZERO, uc1_origin: Vec3::ZERO, enabled: true, uc1_bump_mode:0, id, kind, triangles: vec![],
+            normal: Vec3::Y, d: 0., min: Vec3::new(-5., 3., -4.), max: Vec3::new(5., 4., 4.),
+        };
+        let mut bodies = [body(14, 5), body(100, 4), body(100, 4), body(777, 0)];
+        bodies[2].uc1_origin.y = -2.;
+        assert_eq!(bodies[1].surface(5., -4.), None);
+        assert_eq!(uc1_contact_unit(&bodies, 5., -4.), Some(&bodies[2]));
+        bodies[2].enabled = false;
+        assert_eq!(uc1_contact_unit(&bodies, 5., -4.), Some(&bodies[1]));
+        bodies[1].enabled = false;
+        assert_eq!(uc1_contact_unit(&bodies, 5., -4.), Some(&bodies[0]));
+        assert!(uc1_contact_unit(&bodies, 5.001, -4.).is_none());
+        bodies[0].enabled = false;
+        assert!(uc1_contact_unit(&bodies, 5., -4.).is_none());
+    }
+
+    #[test]
     fn tilted_surface_height() {
         let w = Water {
-            id: 0, kind: 1,
+            profile_index: 0, uc1_offset: Vec3::ZERO, uc1_origin: Vec3::ZERO, enabled: true, uc1_bump_mode:0, id: 0, kind: 1,
             triangles: vec![],
             normal: Vec3::Y,
             d: -103.5,

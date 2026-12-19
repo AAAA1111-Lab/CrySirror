@@ -196,10 +196,20 @@ pub struct AnimationLayer {
     /// normalisation.
     #[serde(default, skip_serializing_if = "is_false")]
     pub additive: bool,
-    /// Compose this full-strength local offset into the preceding clip
-    /// *before* its outer crossfade. Both entries share the fade weight.
+    /// Chain this full-strength local offset into the preceding base pose
+    /// *before* its outer crossfade. The chain shares the base's fade weight.
     #[serde(default, skip_serializing_if = "is_false")]
     pub joint_delta: bool,
+    /// This joint delta and its previous sibling are alternatives, not
+    /// sequential transforms. Blend the children, then blend their joint
+    /// delta against identity. The pair remains inside its base pose.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub joint_delta_mix: Option<[f32; 2]>,
+    /// Incoming fraction in an explicit binary pose fold. The previous base
+    /// result is the outgoing pose; this base and its local joint deltas form
+    /// the incoming pose. All bases in a fold use one source and unit weight.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crossfade_to: Option<f32>,
 }
 fn is_zero(v: &u32) -> bool {
     *v == 0
@@ -315,14 +325,31 @@ impl AnimationState {
             self.layers.len() <= MAX_ANIMATION_LAYERS,
             "too many animation layers"
         );
+        if self.layers.iter().any(|layer| layer.crossfade_to.is_some()) {
+            let root = &self.layers[0];
+            ensure!(!root.additive && root.crossfade_to.is_none() && self.machine.is_none()
+                && self.montage.is_none() && self.layers.iter().enumerate().all(|(i, layer)|
+                    layer.weight == 1. && layer.target_weight == 1. && layer.fade == 0.
+                    && layer.blend_layer == root.blend_layer && layer.source == root.source
+                    && (if layer.additive { layer.joint_delta && layer.crossfade_to.is_none() }
+                        else { i == 0 || layer.crossfade_to.is_some_and(|w| (0. ..=1.).contains(&w)) })),
+                "ordered binary crossfade requires one complete same-source pose fold");
+        }
         for (index, l) in self.layers.iter().enumerate() {
+            if let Some([incoming, strength]) = l.joint_delta_mix {
+                let outgoing = index.checked_sub(1).and_then(|i| self.layers.get(i));
+                ensure!(l.joint_delta && outgoing.is_some_and(|p| p.joint_delta
+                        && p.joint_delta_mix.is_none())
+                    && [incoming, strength].into_iter().all(|v| (0. ..=1.).contains(&v)),
+                    "joint-delta mix needs a preceding non-mixed delta and weights in [0,1]");
+            }
             if l.joint_delta {
                 let base = index.checked_sub(1).and_then(|i| self.layers.get(i));
                 ensure!(
-                    l.additive && base.is_some_and(|b| !b.additive && b.source == l.source
+                    l.additive && base.is_some_and(|b| (!b.additive || b.joint_delta) && b.source == l.source
                         && b.blend_layer == l.blend_layer && b.weight == l.weight
                         && b.target_weight == l.target_weight && b.fade == l.fade),
-                    "joint delta requires an adjacent absolute layer with matching source and fade"
+                    "joint delta requires an adjacent base or joint-delta layer with matching source and fade"
                 );
             }
             ensure!(
@@ -388,6 +415,11 @@ impl AnimationState {
     /// Cross-fade to `clip` over `fade_seconds` (0 = cut). Re-playing the
     /// active clip only updates its speed.
     pub fn play(&mut self, clip: &str, speed: f32, fade_seconds: f32, looping: bool) {
+        // Unit-weight operands in an explicit fold are not independent
+        // outgoing layers. An ordinary play request replaces that owner.
+        if self.layers.iter().any(|layer| layer.crossfade_to.is_some()) {
+            self.layers.clear();
+        }
         let rate = if fade_seconds > 0. {
             (1. / fade_seconds).min(1000.)
         } else {
@@ -435,6 +467,8 @@ impl AnimationState {
                 blend_layer: 0,
                 additive: false,
                 joint_delta: false,
+                joint_delta_mix: None,
+                crossfade_to: None,
             });
         }
     }
@@ -688,6 +722,58 @@ mod tests {
         a.validate().unwrap();
     }
     #[test]
+    fn chained_joint_offsets_cannot_cross_an_unrelated_additive_layer() {
+        let mut a = AnimationState::default();
+        a.play("base", 1., 0., false);
+        let mut d = a.layers[0].clone();
+        d.additive = true;
+        d.joint_delta = true;
+        let mut d2 = d.clone();
+        d.clip = "horizontal".into();
+        d2.clip = "vertical".into();
+        a.layers.extend([d, d2]);
+        a.validate().unwrap();
+        a.layers[1].joint_delta = false;
+        assert!(a.validate().is_err());
+        a.layers[1].joint_delta = true;
+        a.layers[2].source = Some("different.glb".into());
+        assert!(a.validate().is_err());
+        a.layers[2].source = None;
+        a.layers.remove(0);
+        assert!(a.validate().is_err());
+    }
+
+    #[test]
+    fn binary_crossfade_validates_complete_pose_and_retires_as_one_owner() {
+        let mut a = AnimationState::default();
+        a.play("base", 1., 0., false);
+        a.layers[0].fade = 0.;
+        let mut incoming = a.layers[0].clone();
+        incoming.clip = "incoming".into();
+        incoming.crossfade_to = Some(0.);
+        let mut next = incoming.clone();
+        next.clip = "next".into();
+        next.crossfade_to = Some(0.75);
+        a.layers.extend([incoming, next]);
+        a.validate().unwrap();
+        let mut bad = a.clone();
+        bad.layers[1].crossfade_to = None;
+        assert!(bad.validate().is_err());
+        let mut bad = a.clone();
+        bad.layers[2].source = Some("separate.glb".into());
+        assert!(bad.validate().is_err());
+        let mut bad = a.clone();
+        bad.layers[2].crossfade_to = Some(f32::NAN);
+        assert!(bad.validate().is_err());
+        a.advance(0.15);
+        assert_eq!(a.layers[1].crossfade_to, Some(0.));
+        a.play("takeover", 1., 0.2, false);
+        assert_eq!(a.layers.len(), 1);
+        assert_eq!(a.layers[0].clip, "takeover");
+        a.validate().unwrap();
+    }
+
+    #[test]
     fn crossfade_moves_weights_and_drops_faded_layers() {
         let mut a = AnimationState::default();
         a.play("walk", 1., 0.2, true);
@@ -875,6 +961,10 @@ pub enum Falloff {
     /// punctual lights of WebGL engines without physical units).
     /// Intensity is the illuminance at the light's position.
     Linear { exponent: f32 },
+    /// Direct diffuse response of a legacy 256-texel R8 linear ramp,
+    /// bilinear sampled at u=1-d/r and clamped at both ends. Only
+    /// admissible on a point light, with independently attested source.
+    LinearRamp256,
 }
 /// Photometric unit of [`LightSpec::intensity`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -993,6 +1083,10 @@ impl LightSpec {
                 exponent.is_finite() && (0.01..=64.).contains(&exponent),
                 "invalid light falloff exponent"
             );
+        }
+        if self.falloff == Falloff::LinearRamp256 {
+            ensure!(self.shape == LightShape::Point && !self.shadows,
+                "legacy linear ramp requires an unshadowed point");
         }
         if let Falloff::Linear { exponent } = self.falloff {
             ensure!(

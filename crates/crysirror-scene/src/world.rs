@@ -435,6 +435,7 @@ pub enum WorldCommand {
         video: Option<VideoSpec>,
     },
     SetPlanarReflection { plane:Option<[f32;4]> },
+    SetNativeSunAtlas { packet: Option<crate::view::NativeSunAtlas> },
     SetDrawableUvMask { field:Option<std::sync::Arc<Vec<u32>>> },
     SetProjectedNormals {
         field: Option<std::sync::Arc<crate::surface_print::ProjectedNormals>>,
@@ -707,6 +708,12 @@ impl World {
                     let env=staged_view.environment.get_or_insert_with(||(client.0,Default::default()));
                     ensure!(env.0==client.0,"reflection belongs to another environment owner");
                     env.1.planar_reflection=*plane;
+                }
+                WorldCommand::SetNativeSunAtlas { packet } => {
+                    ensure!(packet.as_ref().is_none_or(|p| p.valid()), "invalid native sun atlas packet");
+                    let (owner, environment) = staged_view.environment.as_mut().context("native sun atlas has no environment owner")?;
+                    ensure!(*owner == client.0, "native sun atlas belongs to another environment owner");
+                    environment.native_sun_atlas = packet.clone();
                 }
                 WorldCommand::SetDrawableUvMask{field}=>{
                     ensure!(field.as_ref().is_none_or(|p|p.len()==1024),"invalid drawable UV mask");

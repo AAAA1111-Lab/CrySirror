@@ -24,6 +24,16 @@ pub struct Track {
 pub struct Vox {
     pub speaker: u32,
     pub tracks: Vec<Track>,
+    /// The UC1 namespace IDs are kept distinct; neither the animation nor
+    /// caption names are alternate spellings of the audio file.
+    pub uc1_line: Option<Uc1LineIds>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Uc1LineIds {
+    pub audio: u32,
+    pub animation: Option<u32>,
+    pub subtitle: Option<u32>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -48,6 +58,12 @@ impl VoxTable {
             if dc.mem.type_of(at).ok() != Some(kind) {
                 continue;
             }
+            if dc.uc1 {
+                if let Some(voice) = uc1_single_line(dc, module, name, at)? {
+                    ensure!(vox.insert(name, voice).is_none(), "duplicate UC1 voice");
+                }
+                continue;
+            }
             let (count, tracks) = (dc.mem.u32(at + 0x20)?, dc.mem.u32(at + 0x24)?);
             ensure!(count <= 256, "vox track count");
             let mut out = Vec::with_capacity(count as usize);
@@ -67,9 +83,19 @@ impl VoxTable {
                 }
                 out.push(Track { speaker: dc.mem.u32(r)?, lines: names });
             }
-            vox.insert(name, Vox { speaker: dc.mem.u32(at + 0x18)?, tracks: out });
+            vox.insert(name, Vox { speaker: dc.mem.u32(at + 0x18)?, tracks: out, uc1_line: None });
         }
         Ok(Self { vox })
+    }
+
+    /// UC1's admitted one-track/one-line profiles must have a mounted
+    /// stream before speech can report success or bind an IGC receipt.
+    pub(crate) fn retain_uc1_mounted_streams(&mut self, mut present: impl FnMut(&str) -> bool) {
+        self.vox.retain(|_, voice| {
+            matches!(voice.tracks.as_slice(), [track]
+                if track.speaker == TRACK_ANY
+                    && matches!(track.lines.as_slice(), [key] if present(key)))
+        });
     }
 
     /// The line `speaker` says for `id`: the speaker's own track, else
@@ -88,6 +114,65 @@ impl VoxTable {
             .or_else(|| v.tracks.iter().find(|t| !t.lines.is_empty()))?;
         Some(&track.lines)
     }
+}
+
+/// UC1 uses a 24-byte track (speaker text/hash, style, gain, count,
+/// pointer), not the UC2 16-byte track. Its 24-byte line carries three
+/// name/hash pairs: the first keys audio (PPU 1E0348..1E0360),
+/// the second names animation, the third keys the localized text table
+/// (PPU 1E0798..1E08BC traces each in that order). These are independent.
+/// This only admits a single line on a single `any` track; repeat rules,
+/// mixing/variant choice, facial animation and caption display are separate.
+fn uc1_single_line(dc: &Dc, module: &crate::dc::Module, id: u32, at: u32) -> Result<Option<Vox>> {
+    let mem = &dc.mem;
+    let within = |at: u32, bytes: u32| at.checked_sub(module.base)
+        .and_then(|start| start.checked_add(bytes)).is_some_and(|end| end <= module.len);
+    ensure!(within(at, 0x2c), "UC1 voice header outside module");
+    if mem.u32(at + 4)? != id || mem.u32(at + 8)? != 7 || mem.u32(at + 0xc)? != 0
+        || mem.u32(at + 0x10)? != 1f32.to_bits() || mem.u32(at + 0x1c)? != 0
+        || mem.u32(at + 0x20)? != 1 {
+        return Ok(None);
+    }
+    let track = mem.u32(at + 0x24)?;
+    ensure!(within(track, 24), "UC1 voice track outside module");
+    if mem.u32(track + 4)? != TRACK_ANY || mem.u32(track + 8)? != 4
+        || mem.u32(track + 12)? != 1f32.to_bits() || mem.u32(track + 16)? != 1 {
+        return Ok(None);
+    }
+    let speaker = mem.u32(track)?;
+    ensure!(within(speaker, 4) && mem.cstr(speaker)? == "any", "invalid UC1 wildcard voice track");
+    let line = mem.u32(track + 20)?;
+    ensure!(within(line, 24), "UC1 voice line outside module");
+    let mut ids = [None; 3];
+    let mut audio = None;
+    for (i, slot) in ids.iter_mut().enumerate() {
+        let pair = line + 8 * i as u32;
+        let (address, hash) = (mem.u32(pair)?, mem.u32(pair + 4)?);
+        if address == 0 && hash == 0 { continue; }
+        ensure!(within(address, 1), "UC1 voice name outside module");
+        let name = mem.cstr(address)?;
+        if name.is_empty() && hash == 0 { continue; }
+        if name.is_empty() || name.len() > 256 || !within(address, name.len() as u32 + 1)
+            || sid(&name) != hash || hash == 0 {
+            return Ok(None);
+        }
+        *slot = Some(hash);
+        if i == 0 {
+            // Only the sound name is canonicalized into an archive key.
+            if name.len() > 96 || !name.bytes().all(|byte|
+                byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-') {
+                return Ok(None);
+            }
+            audio = Some(name.to_ascii_lowercase().replace('_', "-"));
+        }
+    }
+    let [Some(audio_id), animation, subtitle] = ids else { return Ok(None); };
+    let Some(audio) = audio else { return Ok(None); };
+    Ok(Some(Vox {
+        speaker: mem.u32(at + 0x18)?,
+        tracks: vec![Track { speaker: TRACK_ANY, lines: vec![audio] }],
+        uc1_line: Some(Uc1LineIds { audio: audio_id, animation, subtitle }),
+    }))
 }
 
 /// Result of a script wait-say submission. Non-NPC actors retain their

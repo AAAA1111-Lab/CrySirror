@@ -89,6 +89,8 @@ pub fn gpu_light(l: &PbrLight, shadow_slot: i32) -> GpuLight {
         crysirror_scene::components::Falloff::Exponent { exponent } => exponent,
         // Negative: linear in distance, exponent = −z − 1.
         crysirror_scene::components::Falloff::Linear { exponent } => -1. - exponent.max(0.),
+        // Distinct from the validated Linear exponent range 0..64.
+        crysirror_scene::components::Falloff::LinearRamp256 => -100.,
     };
     let v4 = |v: [f32; 3], w: f32| [v[0], v[1], v[2], w];
     GpuLight {

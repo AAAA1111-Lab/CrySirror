@@ -3,7 +3,7 @@
 use super::{Ctx, Setting};
 use crate::dc::{Dc, sid};
 use crate::script::{MAX_ARGS, Status};
-use anyhow::Result;
+use anyhow::{Context, Result};
 
 /// PPU 0x14d574: the radial controller dead zone is 0.2 (0xad2bc);
 /// compare the normalized camera-space heading with the target at dot > 0.7.
@@ -20,7 +20,7 @@ fn stick_towards(stick:[f32;2],camera:[f32;3],player:[f32;3],target:[f32;3])->bo
 /// BCAS20097 678810..6788CC. Project the offset, not the actor's
 /// forward. A vertically aligned point uses world +Z, including when
 /// the player faces the opposite way. The angular boundary is exclusive.
-fn facing_position(p: [f32; 3], q: [f32; 4], target: [f32; 3], degrees: f32) -> bool {
+pub(crate) fn facing_position(p: [f32; 3], q: [f32; 4], target: [f32; 3], degrees: f32) -> bool {
     let offset = glam::Vec3::new(target[0] - p[0], 0., target[2] - p[2]);
     let direction = if offset.length_squared() > 1e-30 {
         offset.normalize()
@@ -31,9 +31,72 @@ fn facing_position(p: [f32; 3], q: [f32; 4], target: [f32; 3], degrees: f32) -> 
     forward.dot(direction).clamp(-1., 1.).acos().to_degrees() < degrees
 }
 
-/// Original fresh-game/chapter loadout (PPU 0x7e84cc). Not invoked on
-/// natural subnode or level changes; an empty saved loadout is legitimate.
+/// The UC1 restore template is owned by the chapter/save path, not the
+/// live player's selected weapon. BCUS98103 0x5241b0 only replaces the
+/// global 36-byte record. The host's explicit fresh-game/chapter entry
+/// separately installs that template into the new inventory.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Uc1StartingSet([(u32, i32); 3]);
+
+impl Uc1StartingSet {
+    fn read(dc: &Dc) -> Result<Option<Self>> {
+        let Some(module) = dc.module(sid("player-settings")) else { return Ok(None); };
+        let Some(&(_, set)) = module.entries.iter()
+            .find(|(name, _)| *name == sid("*player-starting-weapons*")) else { return Ok(None); };
+        let within = |p: u32, n: u32| p.checked_sub(module.base).and_then(|i| i.checked_add(n))
+            .is_some_and(|end| end <= module.len);
+        let header = set.checked_sub(4).context("missing UC1 weapon set class")?;
+        anyhow::ensure!(within(header, 40) && dc.mem.u32(header)? == 0xb220_a6c4,
+            "invalid UC1 starting weapon set");
+        let mut slots = [(0, 0); 3];
+        for (i, slot) in slots.iter_mut().enumerate() {
+            let row = set + 12 * i as u32;
+            let string = dc.mem.u32(row)?;
+            anyhow::ensure!(within(string, 1), "UC1 starting weapon name outside player settings");
+            let name = dc.mem.cstr(string)?;
+            let weapon = dc.mem.u32(row + 4)?;
+            let ammo = dc.mem.u32(row + 8)? as i32;
+            anyhow::ensure!(within(string, u32::try_from(name.len())? + 1)
+                && !name.is_empty() && sid(&name) == weapon && ammo >= 0,
+                "invalid UC1 starting weapon row");
+            *slot = (weapon, ammo);
+        }
+        Ok(Some(Self(slots)))
+    }
+
+    fn start_new_inventory(self, inner: &mut super::Inner) -> Result<()> {
+        let mut weapons = std::collections::BTreeMap::new();
+        let mut selected = None;
+        for (i, (weapon, ammo)) in self.0.into_iter().enumerate() {
+            if weapon != sid("none") {
+                anyhow::ensure!(weapons.insert(weapon, ammo).is_none(), "duplicate UC1 starting weapon");
+                if i != 2 { selected.get_or_insert(weapon); }
+            }
+        }
+        inner.weapons = weapons;
+        inner.current_weapon = selected;
+        inner.holstered = true;
+        Ok(())
+    }
+}
+
+fn reset_uc1_checkpoint_weapon_template(dc: &Dc, inner: &mut super::Inner) -> Result<()> {
+    if let Some(template) = Uc1StartingSet::read(dc)? {
+        inner.uc1_starting_weapon_set = Some(template);
+    }
+    Ok(())
+}
+
+/// Original fresh-game/chapter loadout. Not invoked on natural subnode
+/// or level changes; an empty saved loadout is legitimate.
 pub(super) fn reset_starting_weapons(dc: &Dc, inner: &mut super::Inner) -> Result<()> {
+    if dc.uc1 {
+        reset_uc1_checkpoint_weapon_template(dc, inner)?;
+        if let Some(template) = inner.uc1_starting_weapon_set {
+            template.start_new_inventory(inner)?;
+        }
+        return Ok(());
+    }
     if let Some(&set) = dc.symbols.get(&sid("*player-starting-weapons*")) {
         inner.weapons.clear();
         inner.current_weapon = None;
@@ -87,11 +150,15 @@ pub const SETTING_FORCE_HARD_LAND: u32 = 0x00f5_04f1;
 pub const SETTING_CAMERA_CUT_COMPENSATE: u32 = 0xfaa7_265b;
 // 67350C: E10674 -> DC627C; DBE42C -> F5047D. Sibling force-stealth
 // reads DBE434 -> F5047C instead. Both pass zero extra ticks to 15F480.
+pub const SETTING_FORCE_STEALTH: u32 = 0x00f5_047c;
 pub const SETTING_FORCE_NO_STEALTH: u32 = 0x00f5_047d;
 // 6723CC: TOC DBE398 -> F504A0, owner 97E5FDAB, byte true, 30 extra ticks.
 // Retail 5409FC returns 0.5 in place of collision object member +E4 while set.
 // Do not replace every world collision radius: these are scoped controller reads.
 pub const SETTING_FORCE_UBOAT_COLLISION: u32 = 0x00f5_04a0;
+// BCAS25009 4B95DC / 4B950C: independent per-mode walk/run slots.
+// This runtime currently exposes the ordinary player mode (index zero).
+pub(super) const UC3_STEALTH_GAIT: [u32; 2] = [0x0126_5ee0, 0x0126_5ef0];
 const SETTING_FRAMES: u64 = 9;
 
 /// Flag overrides set to true by their natives, keyed by the setting
@@ -114,13 +181,13 @@ pub const FLAG_SETTINGS: &[(&str, u32)] = &[
     // exit/vault inhibitors is this around-the-side gate (55EC7C).
     ("disable-low-cover-exit-around", 0x00f5_0528),
     ("force-stealth-off", 0x00e1_63f4),
-    ("player-disable-jump", 0x00f5_04e4),
+    ("player-disable-jump", SETTING_DISABLE_JUMP),
     ("player-disable-jump-from-edge", SETTING_DISABLE_EDGE_JUMP),
     ("player-disable-edge-180", SETTING_DISABLE_EDGE_180),
     ("player-force-dyno-jump-up", SETTING_FORCE_DYNO_UP),
     ("player-train-wreck-dyno-jump-hack", SETTING_DYNO_TRAIN_SLOPE_BYPASS),
     ("player-force-medium-combo-tutorial", 0x00f4_0e1b),
-    ("player-force-stealth", 0x00f5_047c),
+    ("player-force-stealth", SETTING_FORCE_STEALTH),
     ("player-force-no-stealth", SETTING_FORCE_NO_STEALTH),
     ("player-hide-weapons", 0x00f5_0536),
     ("player-set-teaching-combo-mode", 0x00f4_0e1d),
@@ -173,14 +240,14 @@ type Reply = Option<(u32, Status)>;
 impl Ctx<'_> {
     fn set_setting(&mut self, id: u32, value: u32) {
         let until = self.inner.frame + SETTING_FRAMES;
-        self.inner.settings.insert(id, Setting { value, until });
+        self.inner.settings.insert(id, Setting::through_frame(value, until));
     }
     /// An override held `seconds` longer (the last `sub_15F480` argument
     /// adds ticks to the expiry).
     fn set_setting_for(&mut self, id: u32, value: u32, seconds: f32) {
         let frames = (seconds.max(0.) / self.world.frame_seconds().max(1e-3)).ceil() as u64;
         let until = self.inner.frame + SETTING_FRAMES + frames;
-        self.inner.settings.insert(id, Setting { value, until });
+        self.inner.settings.insert(id, Setting::through_frame(value, until));
     }
 
     pub(super) fn player_native(&mut self, dc: &mut Dc, name: &str, a: &[u32; MAX_ARGS], n: usize) -> Result<Reply> {
@@ -194,10 +261,44 @@ impl Ctx<'_> {
             if var == SETTING_FORCE_DYNO_UP { self.world.force_dyno_jump_up(); }
             // 672124 also uses 15F480, +9 game ticks with no extension.
             if var == SETTING_DISABLE_FLAT_JUMP { self.world.suppress_in_place_jump(); }
-            self.set_setting(var, 1);
+            if dc.uc3 && matches!(var, SETTING_FORCE_STEALTH | SETTING_FORCE_NO_STEALTH) {
+                // Distinct UC3 slots at 126EF0E/0F, registered by
+                // 50C9E8/50CA88. Both reset their base to false then
+                // publish true, priority 100 and no extra time via
+                // 9B0EE4. Preserve separate shadow keys for the host.
+                self.inner.settings.insert(var, Setting::uc3_through_tick(1, self.world.now(), 9));
+            } else if dc.uc3 && matches!(var, SETTING_DISABLE_JUMP | SETTING_DISABLE_EDGE_JUMP | SETTING_DISABLE_ROLL) {
+                // BCAS25009 50C1BC/50E558/50E20C -> 9B0EE4: true,
+                // priority 100, extra 0. +9 ticks on world clock +136
+                // (9D70D0..7104; 1/300s), inclusive at 9B07AC..7C4.
+                self.inner.settings.insert(var, Setting::uc3_through_tick(1, self.world.now(), 9));
+            } else {
+                self.set_setting(var, 1);
+            }
             return ok(0);
         }
         match name {
+            "player-fell-to-death?" if dc.uc3 && !dc.uc1 && n == 0 => {
+                // BCAS25009 OPD 1176BC0 -> 5109C4. The zero-argument
+                // calls in Victorian Station and Yemen have no actor:
+                // 97D538 returns null, 510AB8 skips the actor operation
+                // and 510B40 writes false. An unbound sentinel reads as
+                // true in the source's negated guard. Do not infer the
+                // nonzero-argument receiver or use a host death flag.
+                return ok(0);
+            }
+            "set-stealth-walk-type" | "set-stealth-run-type" if dc.uc3 && !dc.uc1 => {
+                // 51855C/51843C validate the ID in *player-movement-anim-list*.
+                // 4B950C/4B95DC restore the native default then enqueue
+                // the StringId for +9 world ticks (9B0DA4, extra time 0).
+                // Original Victorian +1D70/+1D88 pass an explicit
+                // zero as the second argument; both PPU wrappers
+                // dispatch the validated ID with r4 (mode) equal to zero.
+                if (n == 1 || (n == 2 && a[1] == 0)) && self.world.uc3_movement_row_exists(a[0]) {
+                    let slot = UC3_STEALTH_GAIT[usize::from(name == "set-stealth-run-type")];
+                    self.inner.settings.insert(slot, Setting::uc3_through_tick(a[0], self.world.now(), 9));
+                }
+            }
             // 671FBC: script/DBE370 -> F504F0, true, priority 100,
             // no extra ticks. This setting uses the 300 Hz game clock.
             "player-disable-ledge-grab" => self.world.suppress_top_ledge_grab(),
@@ -212,7 +313,7 @@ impl Ctx<'_> {
             }
             "force-uboat-collision" => {
                 self.inner.settings.insert(SETTING_FORCE_UBOAT_COLLISION,
-                    Setting { value: 1, until: self.inner.frame + SETTING_FRAMES + 30 });
+                    Setting::through_frame(1, self.inner.frame + SETTING_FRAMES + 30));
             }
             "set-player-max-fall-height" => self.set_setting(SETTING_MAX_FALL_HEIGHT, if n > 0 { a[0] } else { DEFAULT_MAX_FALL_HEIGHT.to_bits() }),
             "player-set-dyno-jump-aim-angle" => {
@@ -233,7 +334,7 @@ impl Ctx<'_> {
             // (set-reload-pistol-if-empty on): a persistent variable write
             // (`sub_15F8AC`, 0xF5049A), like infinite ammo.
             "set-reload-pistol-if-empty" if n == 1 => {
-                self.inner.settings.insert(0x00f5_049a, Setting { value: u32::from(a[0] != 0), until: u64::MAX });
+                self.inner.settings.insert(0x00f5_049a, Setting::through_frame(u32::from(a[0] != 0), u64::MAX));
             }
             "player-disable-brutal-melee" => self.set_setting(SETTING_BRUTAL_MELEE_DISABLED, 1),
             "set-ragdoll-flow" if n > 0 => self.set_setting(SETTING_RAGDOLL_FLOW, a[0]),
@@ -242,6 +343,8 @@ impl Ctx<'_> {
             // (player-disable-controls-explicit mask): as
             // `player-disable-controls`; mask 0 disables nothing.
             "player-disable-controls-explicit" => {
+                // UC3 50B254 is likewise a diagnostic-only native.
+                if dc.uc3 { return ok(0); }
                 self.world.player_control_mask(if n == 0 { 0 } else { a[0] });
             }
             "set-player-invincible" => self.set_setting(SETTING_INVINCIBLE, 1),
@@ -288,12 +391,14 @@ impl Ctx<'_> {
                 }
                 return ok(0);
             }
-            // (weapon-set-reset): copy the `*player-starting-weapons*`
-            // weapon-set (80 bytes: four 16-byte slots {name, weapon, ammo,
-            // 0}) over the saved set (`sub_7E84CC`) the player's inventory
-            // is restored from; here it replaces the inventory.
+            // UC1 0x1883b0 -> 0x5241b0 overwrites its saved set, not a
+            // live player's weapon or holster. UC2 has a separate layout.
             "weapon-set-reset" => {
-                reset_starting_weapons(dc, self.inner)?;
+                if dc.uc1 {
+                    reset_uc1_checkpoint_weapon_template(dc, self.inner)?;
+                } else {
+                    reset_starting_weapons(dc, self.inner)?;
+                }
                 return ok(0);
             }
             // (player-set-prone-mode settings): the prone settings record
@@ -497,6 +602,16 @@ impl Ctx<'_> {
                 }
                 ok(0)
             }
+            // UC1 DC handler 195368 posts 2e0a4317 with a constant zero
+            // payload. OldPlayer 2c3b20..2c3b74 resolves its controller
+            // +0x110, vtable +0xfc -> 32b5e0, the immediate stow operation.
+            // Script words must not leak into the later title's mode API.
+            "holster-player-weapon" if dc.uc1 => {
+                if self.world.uc1_has_live_weapon_controller() {
+                    self.inner.holstered = true;
+                }
+                ok(0)
+            }
             // (holster-player-weapon mode): `immediate`, `fast`, `slow` or
             // `false` (draw again).
             "holster-player-weapon" => {
@@ -549,7 +664,9 @@ impl Ctx<'_> {
                 ok(u32::from(stick_towards([s[0],s[1]],cam,p,point(dc,a[0])?)))
             }
             // (pad-get-button-press-interval pad button).
-            "pad-get-button-press-interval" => okf(if n < 2 { 0. } else { self.world.button_press_interval(a[0],a[1]) }),
+            "pad-get-button-press-interval" => okf(if n < 2 { 0. } else if dc.uc1 {
+                self.world.uc1_button_press_interval(a[0], a[1])
+            } else { self.world.button_press_interval(a[0], a[1]) }),
             "calc-start-phase" | "calc-start-phase-range" | "calc-start-phase-max-frames" | "calc-new-phase-from-speed" => {
                 let op = crate::player::phase_native(sid(name)).expect("phase native");
                 okf(op.evaluate(&a[..n], |id| self.world.player_clip(id), || self.world.player_ankles())?)
@@ -626,7 +743,7 @@ impl Ctx<'_> {
                 self.inner.move_mode = if n > 0 { Some(a[0]) } else { None };
                 ok(0)
             }
-            "set-walk-mode" => {
+            "set-walk-mode" if !dc.uc1 => {
                 self.inner.error("set-walk-mode: This is no longer supported, talk to a programmer!".into());
                 ok(0)
             }

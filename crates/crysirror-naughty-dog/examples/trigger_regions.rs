@@ -19,7 +19,7 @@ fn main() -> Result<()> {
     for item in p.directory.items.iter().filter(|i| i.kind == "REGION_TREE") {
         regions.extend(trigger::regions(&p, item.payload_offset as usize)?);
     }
-    let kinds = |r: &trigger::Region| r.shapes.iter().map(|s| match s { trigger::Shape::Planes(f) => format!("planes{}", f.len()), trigger::Shape::Sphere(..) => "sphere".into(), trigger::Shape::Cylinder { .. } => "cylinder".into(), trigger::Shape::Quads => "quads".into() }).collect::<Vec<_>>().join(",");
+    let kinds = |r: &trigger::Region| r.shapes.iter().map(|s| match s { trigger::Shape::Planes(f) => format!("planes{}", f.len()), trigger::Shape::Uc1Planes(f) => format!("uc1-planes{}", f.len()), trigger::Shape::Sphere(..) => "sphere".into(), trigger::Shape::Cylinder { .. } => "cylinder".into(), trigger::Shape::Quads => "quads".into() }).collect::<Vec<_>>().join(",");
     if std::env::var_os("ND_TRIGGER_PLANES_JSON").is_some() {
         let rows: Vec<_> = regions.iter().map(|r| {
             let hulls: Vec<_> = r.shapes.iter().filter_map(|shape| match shape {
