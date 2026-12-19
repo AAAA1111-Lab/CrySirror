@@ -19,3 +19,13 @@ with a RectTransform retires the previously allocated wrapper handle across
 2023.1, 2023.2 and the eight audited Unity 6 releases. Owned output lists
 validate the reference element type and publish the prepared results as a
 single list edit.
+
+## Scene object cloning
+
+Two focused Release cases passed on each original profile. The mounted
+player test calls the original public `Object.Instantiate` wrappers for a
+scene-root GameObject and a parented clone. The native-boundary test checks
+world and parent membership, wrapper and temporary handle ownership, and
+validation before mutation. The admitted paths cover the source fixture's
+empty GameObject with its Transform. Other object types, scripted templates,
+and Instantiate overloads are outside this result.

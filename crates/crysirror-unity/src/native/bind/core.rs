@@ -7,6 +7,7 @@ mod historical_tags;
 mod hierarchy;
 mod modern_add_component;
 mod modern_behaviour;
+mod modern_clone;
 mod modern_component_refs;
 pub(super) mod modern_gameobject_activation;
 mod modern_mono_transform;
@@ -658,6 +659,7 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared, binding_spans: Option<&super
         }
         component_array(e, vm, &found, ty).map(Some)
     });
+    modern_clone::install(vm, e);
     on(vm, e, O, &["Internal_CloneSingle"], 1, true, |e, vm, a| clone_object(e, vm, &a[0], None).map(Some));
     on(vm, e, O, &["Internal_CloneSingleWithParent"], 3, true, |e, vm, a| {
         let parent = e.world()?.id(&a[1])?;
