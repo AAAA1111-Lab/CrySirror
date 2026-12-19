@@ -129,7 +129,7 @@ def main():
         arg.error("--format8 applies to the 3.4.2f3 Win64 fixture")
     if win64 and (a.builtins or a.compare_profiles):
         arg.error("--builtins and --compare-profiles only apply to the Win32 fixtures")
-    if a.builtin_mesh and a.release not in (UNITY_35, UNITY_43, UNITY_45, UNITY_46, UNITY_47):
+    if a.builtin_mesh and a.release not in (UNITY_35, UNITY_40, UNITY_41, UNITY_42, UNITY_43, UNITY_45, UNITY_46, UNITY_47):
         arg.error("--builtin-mesh requires a verified Win64 stock Mesh profile")
     if a.audio and a.release != UNITY_35:
         arg.error("--audio requires the 3.5.7f6 profile")
@@ -160,6 +160,10 @@ def main():
         defines.append("-define:SCRIPT_FIELDS")
     if a.builtin_mesh:
         defines.append("-define:STOCK_MESH")
+        if a.release == UNITY_40:
+            defines.append("-define:STOCK_MESH_40")
+        if a.release in (UNITY_41, UNITY_42):
+            defines.append("-define:STOCK_MESH_41_42")
     subprocess.run(
         ["mcs","-nologo","-nostdlib","-sdk:2","-target:library", *defines,
          f"-r:{managed/'mscorlib.dll'}",f"-r:{managed/'UnityEngine.dll'}",f"-out:{managed/'FixtureRoot.dll'}",

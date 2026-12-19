@@ -524,6 +524,8 @@ const CHANNEL_TANGENT_5: usize = 7;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum HistoricalMeshLayout {
     Unity35,
+    Unity40,
+    Unity41,
     Unity4,
     Unity5,
 }
@@ -544,10 +546,10 @@ pub(crate) struct HistoricalMesh {
 
 impl Mesh {
     pub fn read(bytes: &[u8]) -> Result<Self> {
-        Self::read_layout(&mut Reader::new(bytes), false, None)
+        Self::read_layout(&mut Reader::new(bytes), HistoricalMeshLayout::Unity4, None)
     }
     pub fn read_56(bytes: &[u8]) -> Result<Self> {
-        Self::read_layout(&mut Reader::new(bytes), true, None)
+        Self::read_layout(&mut Reader::new(bytes), HistoricalMeshLayout::Unity5, None)
     }
     pub(crate) fn read_historical_rigid(bytes: &[u8], layout: HistoricalMeshLayout) -> Result<HistoricalMesh> {
         use crate::unity6::{Mesh6, SubMesh6};
@@ -558,7 +560,7 @@ impl Mesh {
         let mut reader = Reader::new(bytes);
         let mut native = RigidVertexData::default();
         let unity5 = layout == HistoricalMeshLayout::Unity5;
-        let mesh = Self::read_layout(&mut reader, unity5, Some(&mut native))?;
+        let mesh = Self::read_layout(&mut reader, layout, Some(&mut native))?;
         // Five packed float vectors. Unity 5 replaced the final packed integer
         // colors with a UV information word and added dedicated collision blobs.
         let compressed_size = 5 * 20 + if unity5 { 5 * 12 + 4 } else { 6 * 12 };
@@ -627,9 +629,11 @@ impl Mesh {
 
     fn read_layout(
         r: &mut Reader<'_>,
-        unity56: bool,
+        layout: HistoricalMeshLayout,
         rigid: Option<&mut RigidVertexData>,
     ) -> Result<Self> {
+        let unity56 = layout == HistoricalMeshLayout::Unity5;
+        let early_unity4 = matches!(layout, HistoricalMeshLayout::Unity40 | HistoricalMeshLayout::Unity41);
         let name = r.string()?;
         let n = r.count(44)?;
         let mut submeshes = Vec::with_capacity(n);
@@ -638,30 +642,37 @@ impl Mesh {
             r.f32s::<6>()?;
             submeshes.push(s);
         }
-        // m_Shapes (BlendShapeData).
-        let n = r.count(40)?;
-        let mut deformation = n != 0;
-        r.take(n * 40)?;
-        let n = r.count(12)?;
-        deformation |= n != 0;
-        r.take(n * 12)?;
-        let n = r.count(16)?;
-        deformation |= n != 0;
-        for _ in 0..n {
-            r.string()?;
-            r.take(12)?;
+        let mut deformation = false;
+        if early_unity4 {
+            if layout == HistoricalMeshLayout::Unity41 {
+                ensure!(r.u32()? == 0 && r.u32()? == 0, "deformed Unity 4.1/4.2 mesh {name} is unsupported");
+            }
+        } else {
+            // m_Shapes (BlendShapeData).
+            let n = r.count(40)?;
+            deformation |= n != 0;
+            r.take(n * 40)?;
+            let n = r.count(12)?;
+            deformation |= n != 0;
+            r.take(n * 12)?;
+            let n = r.count(16)?;
+            deformation |= n != 0;
+            for _ in 0..n {
+                r.string()?;
+                r.take(12)?;
+            }
+            let n = r.count(4)?;
+            deformation |= n != 0;
+            r.take(n * 4)?;
+            // Bind poses, bone hashes, root bone hash.
+            let n = r.count(64)?;
+            deformation |= n != 0;
+            r.take(n * 64)?;
+            let n = r.count(4)?;
+            deformation |= n != 0;
+            r.take(n * 4)?;
+            r.u32()?;
         }
-        let n = r.count(4)?;
-        deformation |= n != 0;
-        r.take(n * 4)?;
-        // Bind poses, bone hashes, root bone hash.
-        let n = r.count(64)?;
-        deformation |= n != 0;
-        r.take(n * 64)?;
-        let n = r.count(4)?;
-        deformation |= n != 0;
-        r.take(n * 4)?;
-        r.u32()?;
         let compression = r.u8()?;
         let stream_compression = if unity56 { 0 } else { r.u8()? };
         let readable = r.u8()?;
@@ -681,6 +692,9 @@ impl Mesh {
             );
         }
         r.take(n * 32)?;
+        if early_unity4 {
+            ensure!(r.u32()? == 0, "bound Unity 4.0–4.2 mesh {name} is unsupported");
+        }
         // m_VertexData.
         let _current = r.u32()?;
         let vertex_count = r.u32()? as usize;

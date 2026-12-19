@@ -480,13 +480,10 @@ impl Files {
             Some(HistoricalMeshLayout::Unity5)
         } else if self.original_stock_mesh35(src) {
             Some(HistoricalMeshLayout::Unity35)
-        } else if release.is_some_and(|release| {
-            legacy3::rigid_mesh_release(release)
-                && (legacy3::matches_main_data(file, release) || source.is_original_builtin_mesh(release))
-        }) {
-            Some(HistoricalMeshLayout::Unity4)
         } else {
-            None
+            release.filter(|release| {
+                legacy3::matches_main_data(file, release) || source.is_original_builtin_mesh(release)
+            }).and_then(legacy3::rigid_mesh_layout)
         };
         if !format8 && layout.is_none() {
             return Ok(None);
