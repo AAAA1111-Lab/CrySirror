@@ -467,9 +467,27 @@ fn shaderlab_name(script: &[u8]) -> Result<String> {
     Ok(title.to_owned())
 }
 
+fn mono_behaviour_fields(r: &mut Reader<'_>) -> Result<Vec<(&'static str, Value)>> {
+    let owner = r.pptr()?;
+    let enabled = flag(r)?;
+    align(r)?;
+    Ok(vec![
+        ("m_GameObject", Value::PPtr(owner)),
+        ("m_Enabled", enabled),
+        ("m_Script", Value::PPtr(r.pptr()?)),
+        ("m_Name", Value::String(string(r)?)),
+    ])
+}
+
+pub(crate) fn attached_script_fields(data: &[u8]) -> Result<(Fields, &[u8])> {
+    let mut r = Reader::new(data);
+    let fields = mono_behaviour_fields(&mut r)?;
+    let fields = Fields(fields.into_iter().map(|(name, value)| (name.into(), value)).collect());
+    Ok((fields, &data[r.position()..]))
+}
+
 /// Decode only native field layouts proven in the exact Player templates, after
-/// session admission. Unknown native classes and managed tails stay errors
-/// rather than falling through to unrelated modern layouts.
+/// session admission. Managed tails require a schema-aware reader.
 pub(crate) fn decode(class: i32, data: &[u8]) -> Result<Fields> {
     decode_scene_object(class, data, "")
 }
@@ -535,49 +553,43 @@ fn decode_scene_object(class: i32, data: &[u8], release: &str) -> Result<Fields>
             ]
             .concat()
         }
-        id::MONO_BEHAVIOUR | id::CAMERA => {
+        id::MONO_BEHAVIOUR => mono_behaviour_fields(&mut r)?,
+        id::CAMERA => {
             let mut values = vec![
                 ("m_GameObject", Value::PPtr(r.pptr()?)),
                 ("m_Enabled", flag(&mut r)?),
             ];
             align(&mut r)?;
-            if class == id::MONO_BEHAVIOUR {
-                values.extend([
-                    ("m_Script", Value::PPtr(r.pptr()?)),
-                    ("m_Name", Value::String(string(&mut r)?)),
-                ]);
-            } else {
-                values.extend([
-                    ("m_ClearFlags", Value::Int(i64::from(r.u32()?))),
-                    ("m_BackGroundColor", floats::<4>(&mut r)?),
-                    ("m_NormalizedViewPortRect", floats::<4>(&mut r)?),
-                    ("near clip plane", scalar(&mut r)?),
-                    ("far clip plane", scalar(&mut r)?),
-                    ("field of view", scalar(&mut r)?),
-                    ("orthographic", flag(&mut r)?),
-                ]);
+            values.extend([
+                ("m_ClearFlags", Value::Int(i64::from(r.u32()?))),
+                ("m_BackGroundColor", floats::<4>(&mut r)?),
+                ("m_NormalizedViewPortRect", floats::<4>(&mut r)?),
+                ("near clip plane", scalar(&mut r)?),
+                ("far clip plane", scalar(&mut r)?),
+                ("field of view", scalar(&mut r)?),
+                ("orthographic", flag(&mut r)?),
+            ]);
+            align(&mut r)?;
+            values.extend([
+                ("orthographic size", scalar(&mut r)?),
+                ("m_Depth", scalar(&mut r)?),
+                ("m_CullingMask", Value::Int(i64::from(r.u32()?))),
+                ("m_RenderingPath", Value::Int(i64::from(r.i32()?))),
+                ("m_TargetTexture", Value::PPtr(r.pptr()?)),
+            ]);
+            if release == UNITY_47 {
+                values.push(("m_TargetDisplay", Value::Int(i64::from(r.i32()?))));
+            }
+            if format9_player(release) {
+                values.push(("m_HDR", flag(&mut r)?));
+            }
+            if release == UNITY_47 {
+                values.push(("m_OcclusionCulling", flag(&mut r)?));
                 align(&mut r)?;
                 values.extend([
-                    ("orthographic size", scalar(&mut r)?),
-                    ("m_Depth", scalar(&mut r)?),
-                    ("m_CullingMask", Value::Int(i64::from(r.u32()?))),
-                    ("m_RenderingPath", Value::Int(i64::from(r.i32()?))),
-                    ("m_TargetTexture", Value::PPtr(r.pptr()?)),
+                    ("m_StereoConvergence", scalar(&mut r)?),
+                    ("m_StereoSeparation", scalar(&mut r)?),
                 ]);
-                if release == UNITY_47 {
-                    values.push(("m_TargetDisplay", Value::Int(i64::from(r.i32()?))));
-                }
-                if format9_player(release) {
-                    values.push(("m_HDR", flag(&mut r)?));
-                }
-                if release == UNITY_47 {
-                    values.push(("m_OcclusionCulling", flag(&mut r)?));
-                    align(&mut r)?;
-                    values.extend([
-                        ("m_StereoConvergence", scalar(&mut r)?),
-                        ("m_StereoSeparation", scalar(&mut r)?),
-                    ]);
-                }
             }
             values
         }

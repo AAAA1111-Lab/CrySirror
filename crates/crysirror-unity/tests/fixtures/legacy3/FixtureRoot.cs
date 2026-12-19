@@ -3,8 +3,34 @@ using UnityEngine;
 
 namespace HistoricalFixture
 {
-    public class First : MonoBehaviour
+#if SCRIPT_FIELDS
+    public class ScalarFixture : MonoBehaviour
     {
+        public int InheritedInteger = -900;
+        public bool InheritedFirst = false;
+        public bool InheritedSecond = false;
+        public float InheritedSingle = -900f;
+        [System.NonSerialized] public int Omitted = 123;
+        public readonly int ReadOnly = 234;
+        private int constructorValue = 345;
+
+        protected bool CheckInherited(int integer, bool first, bool second, float single)
+        {
+            return InheritedInteger == integer && InheritedFirst == first && InheritedSecond == second
+                && InheritedSingle == single && Omitted == 123 && ReadOnly == 234
+                && constructorValue == 345;
+        }
+    }
+
+    public class First : ScalarFixture
+#else
+    public class First : MonoBehaviour
+#endif
+    {
+#if SCRIPT_FIELDS
+        public string Caption = "constructor";
+        public int Count = -1;
+#endif
         public static string Trace = "";
         public static string ReadTrace() { return Trace; }
         public static Mesh StockCube()
@@ -84,6 +110,10 @@ namespace HistoricalFixture
         void Awake()
         {
             bool matches = (Transform) GetComponent(typeof(Transform)) == transform;
+#if SCRIPT_FIELDS
+            matches = matches && CheckInherited(172, true, false, 0.25f)
+                && Caption == "Unity 測試 😀" && Count == 101;
+#endif
 #if FORMAT_9
             Camera[] cameras = GetComponents<Camera>();
             Camera[] descendants = gameObject.GetComponentsInChildren<Camera>(true);
@@ -111,9 +141,27 @@ namespace HistoricalFixture
         void OnDestroy() { Trace += "X"; }
     }
 
+#if SCRIPT_FIELDS
+    public class Second : ScalarFixture
+#else
     public class Second : MonoBehaviour
+#endif
     {
-        void Awake() { First.Trace += "B"; }
+#if SCRIPT_FIELDS
+        public int Count = -1;
+        public string Caption = "constructor";
+        public float Scale = 7f;
+#endif
+        void Awake()
+        {
+#if SCRIPT_FIELDS
+            bool matches = CheckInherited(-43, false, true, 2.5f)
+                && Count == 42 && Caption == "" && Scale == -1.5f;
+            First.Trace += matches ? "B" : "?";
+#else
+            First.Trace += "B";
+#endif
+        }
         void OnEnable() { First.Trace += "F"; }
         void OnLevelWasLoaded(int n) { if (n == 1) First.Trace += "1"; }
         void Start() { First.Trace += "T"; }

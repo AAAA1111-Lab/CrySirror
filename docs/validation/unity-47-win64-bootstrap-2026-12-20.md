@@ -26,10 +26,11 @@
 CrySirror uses its native session for the historical file names, CLR objects,
 typed component lookup, render packets, keyboard events and preferences.
 The selected stripped layout covers the startup managers, GameObject,
-Transform, Camera, MonoBehaviour metadata, MonoScript and TextAsset.
-Managed script field tails, unverified native classes and resource dependency
-preloading remain unsupported. The admitted managed module is the Win64
-development variation. Full game startup and device output remain unverified.
+Transform, Camera, MonoBehaviour metadata, MonoScript, TextAsset and
+[verified scalar script fields](unity-historical-script-fields-2026-12-20.md).
+Other script tails, unverified native classes and resource dependency preloading
+remain unsupported. The admitted managed module is the Win64 development
+variation. Full game startup and device output remain unverified.
 
 ## Compilation and behavior
 

@@ -433,6 +433,40 @@ impl Files {
         file.bytes(&info).map(Some)
     }
 
+    pub(super) fn original_attached_script(
+        &self,
+        src: Source,
+        info: &crate::ObjectInfo,
+    ) -> Result<Option<(Fields, Vec<u8>)>> {
+        use crate::{class_id, player::legacy3};
+        let file = &self.files[src.file].file;
+        if info.class_id != class_id::MONO_BEHAVIOUR
+            || info.type_id >= 0
+            || file.tree(info).is_some()
+            || !self.historical_main_data.as_deref().is_some_and(|release| {
+                legacy3::matches_main_data(file, release)
+            })
+        {
+            return Ok(None);
+        }
+        anyhow::ensure!(info.size <= 64 << 10, "Unity legacy scalar script exceeds byte budget");
+        let bytes = file.bytes(info)?;
+        let (prefix, tail) = legacy3::attached_script_fields(&bytes)?;
+        let owner = prefix.pptr("m_GameObject").context("MonoBehaviour owner pointer")?;
+        let script = prefix.pptr("m_Script").context("MonoBehaviour script pointer")?;
+        if tail.is_empty() && (owner.is_null() || script.is_null()) {
+            return Ok(None);
+        }
+        anyhow::ensure!(
+            owner.file_id == 0
+                && !owner.is_null()
+                && file.object(owner.path_id).is_some_and(|info| info.class_id == class_id::GAME_OBJECT)
+                && !script.is_null(),
+            "Unity legacy scalar script requires a local GameObject and a MonoScript"
+        );
+        Ok(Some((prefix, tail.to_vec())))
+    }
+
     /// Retain a reader into the original CAB instead of duplicating large
     /// inline images in every live texture. The usual mip and raw-data
     /// readers validate ranges against this image, never the enclosing CAB.

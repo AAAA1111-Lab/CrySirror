@@ -22,7 +22,7 @@ def field(s):
     return align(u32(len(s)) + s)
 def pptr(path, file=0): return le([file, path])
 def strings(values): return u32(len(values)) + b"".join(map(field, values))
-def encode(rel, rows, externals=()):
+def encode(rel, rows, externals=(), script_type=None):
     format_9 = rel in (UNITY_35, UNITY_47)
     body = bytearray()
     order = b"" if format_9 else b"\0"
@@ -30,7 +30,8 @@ def encode(rel, rows, externals=()):
     for key, klass, value in rows:
         offset = len(body) if format_9 else 16 + len(body)
         assert offset % 4 == 0
-        meta += struct.pack("<iIIiHH", key, offset, len(value), klass, klass, 0)
+        type_id = script_type if klass == 114 and script_type is not None else klass
+        meta += struct.pack("<iIIiHH", key, offset, len(value), type_id, klass, 0)
         body += align(value)
     meta += u32(len(externals))
     for name in externals:
@@ -41,7 +42,19 @@ def encode(rel, rows, externals=()):
         header = struct.pack(">4I", len(meta), len(preamble) + len(body), 9, len(preamble))
         return header + preamble[16:] + body
     return struct.pack(">4I", len(meta), 16+len(body)+len(meta), 8, 0) + body + meta
-def scene(stage, release, audio=False):
+def script_fields(stage, variant):
+    base = i32(172 if stage == 0 else -43)
+    base += bytes([int(stage == 0), 0xE1, 0xE2, 0xE3]) + bytes([int(stage != 0), 0, 0, 0])
+    base += floats([0.25 if stage == 0 else 2.5])
+    if stage == 1:
+        return base + i32(42) + field("") + floats([-1.5])
+    if variant == "invalid-bool":
+        base = base[:4] + b"\x02" + base[5:]
+    text = b"\xff" if variant == "invalid-string" else "Unity 測試 😀"
+    tail = base + field(text) + i32(101)
+    return tail + bytes(4) if variant == "extra-tail" else tail
+
+def scene(stage, release, audio=False, script_variant=None):
     format_9 = release in (UNITY_35, UNITY_47)
     name = "First" if stage == 0 else "Second"
     color = [0.,0.,1.,1.] if stage == 0 else [0.,1.,0.,1.]
@@ -67,6 +80,8 @@ def scene(stage, release, audio=False):
     elif release == UNITY_35:
         camera += b"\0"  # m_HDR
     mono = pptr(1) + b"\1\0\0\0" + pptr(5) + field("")
+    if script_variant:
+        mono += script_fields(stage, script_variant)
     properties = bytes(8) if format_9 else b""
     script = field(name) + properties + field(name) + field("HistoricalFixture") + field("FixtureRoot.dll") + b"\0"
     return [(1,1,owner),(2,4,transform),(3,20,camera),(4,114,mono),(5,115,script)] + clips
@@ -84,6 +99,9 @@ def main():
     arg.add_argument("--compare-profiles", action="store_true", help="write mismatch control in addition to both scenes")
     arg.add_argument("--builtins", type=Path, help="stage an original local Win32 built-in Cube and Diffuse material")
     arg.add_argument("--audio", action="store_true", help="include a generated PCM clip in the 3.5 player fixture")
+    arg.add_argument("--script-fields", nargs="?", const="valid",
+                     choices=["valid", "invalid-bool", "invalid-string", "extra-tail", "wrong-type"],
+                     help="include custom MonoBehaviour scalar fields or an invalid control")
     a=arg.parse_args()
     format_9 = a.release in (UNITY_35, UNITY_47)
     if format_9 and (a.builtins or a.compare_profiles):
@@ -107,6 +125,8 @@ def main():
     defines = ["-define:FORMAT_9"] if format_9 else []
     if a.release == UNITY_47:
         defines.append("-define:UNITY_47")
+    if a.script_fields:
+        defines.append("-define:SCRIPT_FIELDS")
     subprocess.run(
         ["mcs","-nologo","-nostdlib","-sdk:2","-target:library", *defines,
          f"-r:{managed/'mscorlib.dll'}",f"-r:{managed/'UnityEngine.dll'}",f"-out:{managed/'FixtureRoot.dll'}",
@@ -125,14 +145,16 @@ def main():
             settings = bytes(24) + field("Historical Test") + field("Format 9 測試") + field("") + le([320,240])
         resource += u32(0)  # ResourceManager.m_DependentAssets
     text = field("Sentinel") + field("Unity 3.0 — scene resource") + field("Assets/Resources/Catalog/Sentinel.txt")
-    authored=scene(0, a.release, a.audio)+[(10,141,build),(11,116,manager),(12,129,settings),(13,147,resource),(14,49,text)]
+    scenes = scene(0, a.release, a.audio, a.script_fields)
+    authored=scenes+[(10,141,build),(11,116,manager),(12,129,settings),(13,147,resource),(14,49,text)]
     if a.builtins:
         stock=out/"Resources"
         stock.mkdir(exist_ok=True)
         shutil.copyfile(a.builtins, stock/"unity default resources")
         authored += stock_cube()
-    (out/"mainData").write_bytes(encode(a.release, authored, ["library/unity default resources"] if a.builtins else []))
-    (out/"level0").write_bytes(encode(a.release, scene(1, a.release)))
+    script_type = -1 if a.script_fields and a.script_fields != "wrong-type" else None
+    (out/"mainData").write_bytes(encode(a.release, authored, ["library/unity default resources"] if a.builtins else [], script_type))
+    (out/"level0").write_bytes(encode(a.release, scene(1, a.release, script_variant=a.script_fields), script_type=script_type))
     if a.compare_profiles:
         other="3.1.0f4" if a.release=="3.0.0f5" else "3.0.0f5"
         (out/"wrongLevel").write_bytes(encode(other, scene(1, other)))

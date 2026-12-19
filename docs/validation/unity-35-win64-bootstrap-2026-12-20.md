@@ -25,10 +25,11 @@ The component array routes preserve the original typed-array option, and the
 Camera and AudioSource shortcut properties query their component owner.
 
 The authorized fixture uses only the original framework DLLs and authored
-data. The native executable and symbols were inspected as files. The format-9
-stripped player currently reports script field tails, unverified native
-classes, resource dependency preloading, and external AudioClip stream mode
-as unsupported. No full game's startup has been measured for this profile.
+data. The native executable and symbols were inspected as files. The
+stripped player admits the [verified scalar script fields](unity-historical-script-fields-2026-12-20.md).
+Other script tails, unverified native classes, resource dependency preloading
+and external AudioClip stream mode remain unsupported. Full game startup
+remains unverified for this profile.
 
 ## Compilation and behavior
 

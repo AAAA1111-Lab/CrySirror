@@ -150,6 +150,36 @@ fn original_historical_cameras_use_public_projection_methods() -> Result<()> {
 }
 
 #[test]
+#[ignore = "generate an original historical scene fixture with --script-fields and set UNITY_LEGACY_SCALAR_BOOT"]
+fn original_historical_loads_typed_mono_behaviour_scalars() -> Result<()> {
+    let root = PathBuf::from(env::var_os("UNITY_LEGACY_SCALAR_BOOT").context("UNITY_LEGACY_SCALAR_BOOT")?);
+    let config = Config {
+        data_dir: "Fixture_Data".into(),
+        canvas: None,
+        backend: Backend::Mono,
+    };
+    verify_authored_scene_boot(root, config, None)
+}
+
+#[test]
+#[ignore = "generate an invalid --script-fields fixture and set UNITY_LEGACY_SCALAR_INVALID and UNITY_LEGACY_SCALAR_ERROR"]
+fn original_historical_rejects_corrupt_mono_behaviour_scalars() -> Result<()> {
+    let root = PathBuf::from(env::var_os("UNITY_LEGACY_SCALAR_INVALID").context("UNITY_LEGACY_SCALAR_INVALID")?);
+    let expected = env::var("UNITY_LEGACY_SCALAR_ERROR").context("UNITY_LEGACY_SCALAR_ERROR")?;
+    let config = Config {
+        data_dir: "Fixture_Data".into(),
+        canvas: None,
+        backend: Backend::Mono,
+    };
+    let prepared = prepare(config, Fixture::storage(&root), Cancellation::default())?;
+    let Err(error) = Live::start(prepared, 0) else {
+        anyhow::bail!("corrupt historical MonoBehaviour reached startup");
+    };
+    assert!(format!("{error:#}").contains(&expected), "{error:#}");
+    Ok(())
+}
+
+#[test]
 #[ignore = "generate the 3.5.7f6 fixture with --audio and set UNITY_35_AUDIO_BOOT"]
 fn original_35_audio_source_plays_authored_pcm() -> Result<()> {
     use crate::native::bind::audio::{loading, output};

@@ -45,7 +45,7 @@ pub(crate) struct Schedule {
 impl Default for Schedule {
     fn default() -> Self {
         Self {
-            pending: Pending { restores: Vec::new(), draining: false },
+            pending: Pending::default(),
             coroutines: Vec::new(),
             next_coroutine: 1,
             invokes: Vec::new(),
