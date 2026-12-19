@@ -135,6 +135,7 @@ pub(crate) enum Kind {
 
 pub(crate) struct Obj {
     pub wrapper: RootedObject,
+    marshal_handle: Option<isize>,
     pub class: i32,
     pub ty: TypeHandle,
     pub name: String,
@@ -162,6 +163,7 @@ pub(crate) struct World {
     reference: std::sync::OnceLock<reference::Layout>,
     pub objects: HashMap<i32, Obj>,
     pub by_wrapper: HashMap<ObjectRef, i32>,
+    marshal_owners: HashMap<isize, i32>,
     pub rigidbodies: BTreeSet<i32>,
     pub physics_colliders: BTreeSet<i32>,
     // Physics queries preserve registration order, including ties between
@@ -217,6 +219,7 @@ impl World {
             reference: Default::default(),
             objects: HashMap::default(),
             by_wrapper: HashMap::default(),
+            marshal_owners: HashMap::default(),
             rigidbodies: Default::default(),
             physics_colliders: Default::default(),
             query_colliders: Default::default(),
@@ -279,10 +282,23 @@ impl World {
         if matches!(&kind, Kind::Component(_)) {
             self.component_classes.take();
         }
-        self.objects.insert(
+        let previous = self.objects.insert(
             id,
-            Obj { wrapper: rooted, class, ty, name, hide_flags: 0, kind, particle_source: None, rev: self.revision },
+            Obj {
+                wrapper: rooted,
+                marshal_handle: None,
+                class,
+                ty,
+                name,
+                hide_flags: 0,
+                kind,
+                particle_source: None,
+                rev: self.revision,
+            },
         );
+        if let Some(previous) = previous {
+            self.release_marshal_handle(vm, &previous)?;
+        }
         if class == legacy_views::CLASS
             && let Some(views) = &mut self.legacy_views
         {
@@ -351,6 +367,44 @@ impl World {
     pub fn wrapper_opt(&self, id: Option<i32>) -> Value {
         id.and_then(|id| self.objects.get(&id))
             .map_or(Value::Null, |o| Value::Object(o.wrapper.object()))
+    }
+
+    /// Cache the borrowed CLR handle read by the original managed wrappers.
+    pub(crate) fn marshal_handle(&mut self, vm: &mut Runtime, id: i32) -> R<isize> {
+        let obj = self.objects.get_mut(&id).ok_or_else(destroyed)?;
+        let wrapper = obj.wrapper.object();
+        if let Some(handle) = obj.marshal_handle
+            && vm.gc_handle_targets(handle, wrapper)
+        {
+            return Ok(handle);
+        }
+        self.marshal_owners.try_reserve(1)
+            .map_err(|_| Error::ResourceLimit("Unity managed return handles".into()))?;
+        let handle = vm.create_rooted_gc_handle(wrapper)?;
+        if let Some(old) = obj.marshal_handle.replace(handle) {
+            self.marshal_owners.remove(&old);
+        }
+        self.marshal_owners.insert(handle, id);
+        Ok(handle)
+    }
+
+    pub(crate) fn resolve_marshal_handle(&self, vm: &mut Runtime, handle: isize) -> R<Value> {
+        let id = self.marshal_owners.get(&handle).copied().ok_or_else(destroyed)?;
+        let obj = self.obj(id)?;
+        if !vm.gc_handle_targets(handle, obj.wrapper.object()) {
+            return Err(destroyed());
+        }
+        vm.materialize_gc_handle(handle)
+    }
+
+    fn release_marshal_handle(&mut self, vm: &mut Runtime, obj: &Obj) -> R<()> {
+        if let Some(handle) = obj.marshal_handle {
+            self.marshal_owners.remove(&handle);
+            if vm.gc_handle_targets(handle, obj.wrapper.object()) {
+                vm.free_gc_handle(handle)?;
+            }
+        }
+        Ok(())
     }
 
     pub fn go(&self, id: i32) -> R<&GameObject> {
@@ -784,6 +838,7 @@ impl World {
         self.physics_2d.remove(&id);
         self.by_wrapper.remove(&obj.wrapper.object());
         let _ = self.set_wrapper(vm, obj.wrapper.object(), 0);
+        self.release_marshal_handle(vm, &obj)?;
         Ok(Some(obj))
     }
 }

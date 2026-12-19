@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Typed Unity Mono native receivers and original player profiles.
-use crate::native::{Engine, R, host, world::{self, Kind}};
-use crysirror_dotnet::clr::{Runtime, TypeHandle, Value};
+use crate::native::{Engine, R, Shared, host, world::{self, Kind}};
+use crysirror_dotnet::clr::{Runtime, TypeHandle, Value, metadata::TypeSig, runtime::MethodKey};
 pub(in crate::native::bind) use crate::native::bind::matches_static_icall as matches_call;
 
 // Official Mono module MVIDs as little-endian metadata #GUID bytes.
@@ -130,4 +130,67 @@ pub(in crate::native::bind) fn asset_receiver(
         return Err(world::destroyed());
     }
     Ok(value)
+}
+
+pub(in crate::native::bind) fn install_owned_handle_marshaller(vm: &mut Runtime, e: &Shared) -> bool {
+    let Some((asm, _)) = vm.assemblies().find(|(_, a)| {
+        a.name == "UnityEngine.CoreModule" && verified_linux_core(e,a.module_version_id)
+    }) else {
+        return false;
+    };
+    install_handle_boundary(vm, e, asm)
+}
+
+/// Resolve the original Mono unmarshal helper against this world's borrowed CLR handles.
+fn install_handle_boundary(vm: &mut Runtime, e: &Shared, asm: usize) -> bool {
+    let (token, owner) = match e.unity_version.as_str() {
+        "2023.2.22f1" => (0x060027dd, "UnityEngine.Bindings.Unmarshal"),
+        "6000.0.85f2" => (0x060028bc, "UnityEngine.Bindings.Unmarshal"),
+        "6000.1.17f1" => (0x06002947, "UnityEngine.Bindings.Unmarshal"),
+        "6000.2.15f1" => (0x06002a69, "UnityEngine.Bindings.Unmarshal"),
+        "6000.3.30f1" => (0x06002cab, "UnityEngine.Bindings.Unmarshal"),
+        "6000.4.12f1" => (0x06002f9f, "UnityEngine.Bindings.Unmarshal"),
+        "6000.5.11f1" => (0x06002dcd, "UnityEngine.Bindings.Unmarshal"),
+        "6000.6.12f1" => (0x06002665, "UnityEngine.Object+MarshalledUnityObject"),
+        "6000.7.0f1" => (0x060025c2, "UnityEngine.Object+MarshalledUnityObject"),
+        _ => return false,
+    };
+    let Ok(module) = vm.assembly(asm) else {
+        return false;
+    };
+    let Ok(method) = module.method(token) else {
+        return false;
+    };
+    let signature = &method.signature;
+    if method.name != "FromIntPtrUnsafe"
+        || method.body.is_none()
+        || module.type_name(method.owner).ok().as_deref() != Some(owner)
+        || signature.has_this
+        || signature.explicit_this
+        || signature.generic_arity != 0
+        || signature.params.as_slice() != [TypeSig::I]
+    {
+        return false;
+    }
+    let out = signature.return_type.clone();
+    let Ok(handle) = vm.signature_type(asm, &out, &[], &[]) else {
+        return false;
+    };
+    if handle != vm.builtin("System.Runtime.InteropServices.GCHandle") {
+        return false;
+    }
+    if vm.has_any_binding(owner, "FromIntPtrUnsafe", 1, true) {
+        return true;
+    }
+    let e = e.clone();
+    vm.bind(
+        MethodKey::new(owner, "FromIntPtrUnsafe", &["System.IntPtr"], true),
+        move |vm, args| {
+            let [Value::NativeInt(raw)] = args else {
+                return Err(host("unexpected Unity GCHandle materialization ABI"));
+            };
+            Ok(Some(e.world()?.resolve_marshal_handle(vm, *raw)?))
+        },
+    );
+    true
 }

@@ -4,6 +4,9 @@
 mod config;
 mod historical_components;
 mod hierarchy;
+mod modern_behaviour;
+mod modern_component_refs;
+mod modern_gameobject_activation;
 mod modern_mono_transform;
 #[cfg(test)]
 mod modern_mono_rect_tests;
@@ -296,6 +299,42 @@ fn component_array(e: &Engine, vm: &mut Runtime, ids: &[i32], element: TypeHandl
     let values: Vec<Value> = ids.iter().filter_map(|&i| w.wrapper(i).ok()).collect();
     drop(w);
     Ok(Value::Object(vm.new_array(element, values)?))
+}
+
+fn set_behaviour_enabled(
+    e: &Engine,
+    vm: &mut Runtime,
+    cid: i32,
+    enabled: bool,
+    retain_scene_field: bool,
+) -> R<()> {
+    let is_script = {
+        let mut w = e.world()?;
+        let obj = w.obj_mut(cid)?;
+        match &mut obj.kind {
+            Kind::Script(s) => {
+                s.enabled = enabled;
+                true
+            }
+            Kind::Component(c) => {
+                c.enabled = enabled;
+                if retain_scene_field {
+                    super::props::set_field(&mut c.fields, "m_Enabled", crate::managed::Value::Bool(enabled));
+                }
+                if obj.class == world::legacy_views::CLASS {
+                    w.refresh_legacy_view(cid)?;
+                }
+                false
+            }
+            _ => false,
+        }
+    };
+    if is_script {
+        lifecycle::refresh(e, vm, &[cid])?;
+    } else {
+        super::camera::sorting_2017::refresh(e, cid)?;
+    }
+    Ok(())
 }
 
 pub(super) fn set_active(e: &Engine, vm: &mut Runtime, go: i32, active: bool) -> R<()> {
@@ -651,6 +690,8 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         set_active(e, vm, go, bool_arg(&a[1])?)?;
         Ok(None)
     });
+    modern_gameobject_activation::install(vm, e);
+    modern_component_refs::install(vm, e);
     on(vm, e, GO, &["get_scene_Injected"], 1, false, |e, vm, a| {
         let scene = e.at(&a[0])?.go()?.scene;
         let v = scene_value(e, vm, scene)?;
@@ -845,30 +886,9 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         }))
     });
     on(vm, e, B, &["set_enabled"], 1, false, |e, vm, a| {
-        let v = bool_arg(&a[1])?;
-        let cid = id(e, &a[0])?;
-        let is_script = {
-            let mut w = e.world()?;
-            match &mut w.obj_mut(cid)?.kind {
-                Kind::Script(s) => {
-                    s.enabled = v;
-                    true
-                }
-                Kind::Component(c) => {
-                    c.enabled = v;
-                    if w.obj(cid)?.class == world::legacy_views::CLASS {
-                        w.refresh_legacy_view(cid)?;
-                    }
-                    false
-                }
-                _ => false,
-            }
-        };
-        if is_script {
-            lifecycle::refresh(e, vm, &[cid])?;
-        } else {
-            super::camera::sorting_2017::refresh(e, cid)?;
-        }
+        let enabled = bool_arg(&a[1])?;
+        let component = id(e, &a[0])?;
+        set_behaviour_enabled(e, vm, component, enabled, false)?;
         Ok(None)
     });
     on(vm, e, B, &["get_isActiveAndEnabled"], 0, false, |e, _, a| {
@@ -881,6 +901,8 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         };
         Ok(boolean(enabled && w.owner(cid).is_ok_and(|g| w.active_in_hierarchy(g))))
     });
+
+    modern_behaviour::install(vm, e);
 
     const MB: &str = "UnityEngine.MonoBehaviour";
     let start = start_routine;

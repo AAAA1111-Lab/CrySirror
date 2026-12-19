@@ -25,7 +25,7 @@ impl Runtime {
         Ok((id, address))
     }
 
-    /// Release a GC handle made by [`Runtime::pin_gc_object`].
+    /// Release a GC handle allocated by the embedding host.
     pub fn free_gc_handle(&mut self, handle: isize) -> Result<()> {
         self.heap.free_gc_handle(handle)
     }
