@@ -76,3 +76,30 @@ Malformed keys, mismatched class IDs and invalid flags return errors.
 The format-16 test uses the authored envelope. The original resource check
 is a static validation of the two format-15 files.
 [Reference parser at the pinned AssetStudio revision](https://github.com/Perfare/AssetStudio/blob/d158e864b556b5970709c2a52e47944d53aa98a2/AssetStudio/SerializedFile.cs)
+
+### Unity 5.2 Win64 resources
+
+The 5.2.5f1 Win64 Mono player ships 82 built-in resource objects under the
+5.2.1p3 writer stamp. The same format-15 reader and checksum-independent
+object assertions passed for all three packages. The original 5.2 native
+executable selects `mainData` and numbered levels. The 5.3 and 5.4
+executables select `globalgamemanagers` and numbered levels.
+[Unity release archive](https://unity.com/releases/editor/archive)
+
+### Unity 5.3 and 5.4 Mono startup
+
+Four Release cases passed through the player preparation and update path.
+Each used an original Win64 standalone `UnityEngine.dll`, unmodified
+Mono 2.0 libraries from the same release, and an authored format-15 scene
+and managers. Both profiles passed with their authored type trees enabled
+and with the trees omitted. The omitted-tree path admitted GameObject,
+Transform, MonoScript and the startup manager layouts. It reconstructed
+the script fields from the loaded assembly. The authored BuildSettings
+only contains the scene list, which the startup reader validated
+separately.
+
+The guest observed the before-scene callback, Awake, OnEnable, the
+after-scene callback, Start and Update in that order. The script checked
+its serialized field and GameObject identity and read back its modified
+Transform position. This validates the scoped startup route and those
+native bindings on the authored scene.

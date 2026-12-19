@@ -93,7 +93,7 @@ impl StartupScene {
         mut open_external: impl FnMut(&str) -> Result<SerializedFile>,
     ) -> Result<Self> {
         ensure!(
-            matches!(level.format, 17 | 21 | 22),
+            matches!(level.format, 15 | 17 | 21 | 22),
             "unsupported player scene format {}",
             level.format
         );
@@ -116,9 +116,13 @@ impl StartupScene {
             let id = info.path_id;
             match info.class_id {
                 c::GAME_OBJECT => {
-                    let count = r.count(12)?;
+                    let has_component_class = level.format == 15;
+                    let count = r.count(if has_component_class { 16 } else { 12 })?;
                     let mut components = Vec::with_capacity(count);
                     for _ in 0..count {
+                        if has_component_class {
+                            r.i32()?;
+                        }
                         let component = local_id(r.pptr64()?)?;
                         ensure!(
                             owners.insert(component, id).is_none(),

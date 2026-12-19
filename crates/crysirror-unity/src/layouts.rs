@@ -6,7 +6,7 @@
 //! A layout is only used after it decodes the player's own objects exactly.
 use crate::typetree::{TypeNode, TypeTree};
 
-mod mono56;
+mod legacy5;
 
 const RELEASE_2017: &str = include_str!("layouts/2017.4.24f1.txt");
 const RELEASE_2018_3: &str = include_str!("layouts/2018.3.10f1.txt");
@@ -20,8 +20,8 @@ const FILES: &[(&str, &str)] = &[
 /// Layouts for `version`: the exact release, else the newest earlier
 /// release of the same major.minor.
 pub fn for_version(version: &str) -> Vec<(i32, TypeTree)> {
-    if matches!(version, "5.6.2f1" | "5.6.7f1") {
-        return mono56::layouts();
+    if let Some(layouts) = legacy5::layouts(version) {
+        return layouts;
     }
     let minor = |v: &str| v.splitn(3, '.').take(2).collect::<Vec<_>>().join(".");
     let text = FILES.iter().find(|(v, _)| *v == version).or_else(|| {

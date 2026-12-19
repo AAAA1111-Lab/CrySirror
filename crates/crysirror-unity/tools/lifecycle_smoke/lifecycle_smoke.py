@@ -80,25 +80,39 @@ def structure(ty, name, *children):
     return ty, name, -1, False, False, children
 
 
-def container(release, fmt, target, objects):
-    """Minimal format-17/-21/-22 little-endian assets with embedded type trees."""
-    assert fmt in (17, 21, 22)
+def container(release, fmt, target, objects, *, type_trees=True):
+    """Minimal little-endian player assets with embedded type trees."""
+    assert fmt in (15, 16, 17, 21, 22)
     types = list(dict.fromkeys((cls, tree) for _, cls, tree, _ in objects))
-    meta = z(release) + i32(target) + b"\1" + i32(len(types))
-    for cls, tree in types:
-        meta += struct.pack("<iBh", cls, 0, 0 if cls == 114 else -1)
+    keys = [-1 - n if cls == 114 else cls for n, (cls, _) in enumerate(types)]
+    if fmt == 15 and len(keys) != len(set(keys)):
+        raise ValueError("format 15 requires one fixture layout per native class")
+    meta = z(release) + i32(target) + bytes([type_trees]) + i32(len(types))
+    for n, (cls, tree) in enumerate(types):
+        meta += i32(keys[n] if fmt == 15 else cls)
+        if fmt >= 16:
+            meta += b"\0"
+        if fmt >= 17:
+            meta += struct.pack("<h", 0 if cls == 114 else -1)
         if cls == 114:
             meta += bytes.fromhex("c0e2516e0010437972536d6f6b650001")
-        meta += bytes(16) + tree_blob(tree, fmt)
-        if fmt >= 21:
-            meta += i32(0)  # Type dependencies.
+        meta += bytes(16)
+        if type_trees:
+            meta += tree_blob(tree, fmt)
+            if fmt >= 21:
+                meta += i32(0)  # Type dependencies.
     meta += i32(len(objects))
     data = b""
     for path, cls, tree, payload in objects:
         data = aligned(data, 8)
         meta = aligned(meta) + struct.pack("<q", path)
         meta += struct.pack("<q" if fmt == 22 else "<I", len(data))
-        meta += i32(len(payload), types.index((cls, tree)))
+        index = types.index((cls, tree))
+        meta += i32(len(payload), keys[index] if fmt == 15 else index)
+        if fmt == 15:
+            meta += struct.pack("<H", cls)
+        if fmt < 17:
+            meta += struct.pack("<hB", 0 if cls == 114 else -1, 0)
         data += payload
     meta += i32(0, 0)  # No external script pointers or external files.
     if fmt >= 20:
@@ -113,12 +127,17 @@ def container(release, fmt, target, objects):
     return head + meta + bytes(data_offset - len(head) - len(meta)) + data
 
 
-def make_scene(release, fmt, target, name, role):
+def make_scene(release, fmt, target, name, role, *, type_trees=True):
     go, tr, behavior, script = 101, 102, 103, 104
     def ptr(ty, name):
         return leaf("PPtr<" + ty + ">", name, 12)
 
-    obj = structure("GameObject", "Base", vec("m_Component", ptr("Component", "data")),
+    component = ptr("Component", "data")
+    component_data = pptr(tr) + pptr(behavior)
+    if fmt == 15:
+        component = structure("pair", "data", leaf("int", "first", 4), ptr("Component", "second"))
+        component_data = i32(4) + pptr(tr) + i32(114) + pptr(behavior)
+    obj = structure("GameObject", "Base", vec("m_Component", component),
                     leaf("unsigned int", "m_Layer", 4), leaf("string", "m_Name", -1, True),
                     leaf("UInt16", "m_Tag", 2), leaf("bool", "m_IsActive", 1))
     transform = structure("Transform", "Base", ptr("GameObject", "m_GameObject"),
@@ -130,22 +149,25 @@ def make_scene(release, fmt, target, name, role):
     mono = structure("MonoBehaviour", "Base", ptr("GameObject", "m_GameObject"),
                      leaf("bool", "m_Enabled", 1, True), ptr("MonoScript", "m_Script"),
                      leaf("string", "m_Name", -1, True), leaf("int", "Role", 4))
+    early_script_flag = (leaf("bool", "m_IsEditorScript", 1),) if fmt == 15 else ()
     mono_script = structure("MonoScript", "Base", leaf("string", "m_Name", -1, True),
                             leaf("int", "m_ExecutionOrder", 4),
                             structure("Hash128", "m_PropertiesHash",
                                       *(leaf("UInt32", str(i), 4) for i in range(4))),
                             *(leaf("string", n, -1, True)
-                              for n in ("m_ClassName", "m_Namespace", "m_AssemblyName")))
+                              for n in ("m_ClassName", "m_Namespace", "m_AssemblyName")),
+                            *early_script_flag)
     return container(release, fmt, target, [
-        (go, 1, obj, i32(2)+pptr(tr)+pptr(behavior)+i32(0)+string(name)+b"\0\0\1"),
+        (go, 1, obj, i32(2)+component_data+i32(0)+string(name)+b"\0\0\1"),
         (tr, 4, transform, pptr(go)+struct.pack("<10f", 0,0,0,1, 0,0,0, 1,1,1)+i32(0)+pptr(0)),
         (behavior, 114, mono, pptr(go)+b"\1\0\0\0"+pptr(script)+string("")+i32(role)),
         (script, 115, mono_script, string("LifecycleSmoke")+i32(0)+bytes(16)
-                                    +string("LifecycleSmoke")+string("")+string(SCRIPT)),
-    ])
+                                    +string("LifecycleSmoke")+string("")+string(SCRIPT)
+                                    +(b"\0" if early_script_flag else b"")),
+    ], type_trees=type_trees)
 
 
-def build(root, managed, release, fmt, target, compiler, unload_by_index, *, source=SOURCE, defines=(), compile_refs=()):
+def build(root, managed, release, fmt, target, compiler, unload_by_index, *, source=SOURCE, defines=(), compile_refs=(), type_trees=True):
     if not re.fullmatch(r"(?:\d+\.){2}\d+[abfp]\d+", release):
         raise ValueError("use the exact original Managed release, e.g. 2019.4.9f1")
     if not (managed / "mscorlib.dll").is_file():
@@ -203,11 +225,11 @@ def build(root, managed, release, fmt, target, compiler, unload_by_index, *, sou
         for path, cls, name, payload in [(2,116,"MonoManager",listed),
                                           (3,300,"RuntimeInitializeOnLoadManager",callbacks)]:
             managers.append((path, cls, structure(name, "Base"), payload))
-    (data / "globalgamemanagers").write_bytes(container(release, fmt, target, managers))
+    (data / "globalgamemanagers").write_bytes(container(release, fmt, target, managers, type_trees=type_trees))
     for i, name in enumerate(["First", "Second"]):
-        (data / f"level{i}").write_bytes(make_scene(release, fmt, target, name, i+1))
+        (data / f"level{i}").write_bytes(make_scene(release, fmt, target, name, i+1, type_trees=type_trees))
     (root / "fixture-manifest.json").write_text(json.dumps(
-        dict(version=release, target=target, format=fmt, backend="mono", origin="synthetic",
+        dict(version=release, target=target, format=fmt, type_trees=type_trees, backend="mono", origin="synthetic",
              unload_by_index=unload_by_index, framework_sha256=dll_hashes, fixture_csharp_sha256=hashlib.sha256(source.read_bytes()).hexdigest()),
         indent=2, sort_keys=True)+"\n")
 
@@ -217,7 +239,7 @@ def main():
     parser.add_argument("--crysirror", type=Path, help="run the desktop player; omit to generate only")
     parser.add_argument("--managed", type=Path, required=True)
     parser.add_argument("--version", required=True)
-    parser.add_argument("--format", type=int, choices=(17, 21, 22), required=True)
+    parser.add_argument("--format", type=int, choices=(15, 16, 17, 21, 22), required=True)
     parser.add_argument("--build-target", type=int, choices=(19, 24), required=True,
                         help="19=Windows64; 24=Linux64; same target as Managed")
     parser.add_argument("--mcs", default="mcs")

@@ -71,7 +71,7 @@ pub fn assembly_names(
     json: impl FnOnce() -> Result<Vec<u8>>,
 ) -> Result<Vec<String>> {
     let names = match managers.format {
-        17 | 21 => {
+        15 | 17 | 21 => {
             let bytes = manager_bytes(managers, 116)?;
             let mut r = Reader::new(&bytes);
             let scripts = r.count(12)?;
@@ -79,7 +79,7 @@ pub fn assembly_names(
             let names: Vec<_> = names(&mut r)?.into_iter().map(str::to_owned).collect();
             // The Unity 5 layout ends immediately after the names. Later players
             // append a parallel type array, including slots whose name is empty.
-            if !(managers.format == 17 && managers.unity_version.starts_with("5.")) {
+            if !(managers.format <= 17 && managers.unity_version.starts_with("5.")) {
                 let types = r.count(4)?;
                 ensure!(
                     types == names.len(),
@@ -136,7 +136,7 @@ pub fn load(
     json: impl FnOnce() -> Result<Vec<u8>>,
 ) -> Result<Vec<Callback>> {
     match managers.format {
-        17 | 21 => binary_callbacks(&manager_bytes(managers, 300)?, managers.format),
+        15 | 17 | 21 => binary_callbacks(&manager_bytes(managers, 300)?, managers.format),
         22 => json_callbacks(&json()?),
         format => bail!("unsupported Unity runtime initialization manager format {format}"),
     }
@@ -246,7 +246,7 @@ fn binary_callbacks(bytes: &[u8], format: u32) -> Result<Vec<Callback>> {
     // The earlier player stores before/after Unity callbacks, then before/after game
     // callbacks. The 2019 player appends paired Unity/game lists for three more stages.
     let lists: &[i32] = match format {
-        17 => &[1, 0, 1, 0],
+        15 | 17 => &[1, 0, 1, 0],
         21 => &[1, 0, 1, 0, 2, 2, 3, 3, 4, 4],
         _ => bail!("unsupported Unity binary initialization table format {format}"),
     };

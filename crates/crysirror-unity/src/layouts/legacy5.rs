@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Standalone 5.6 release trees adapted from Dot's historical class layouts.
+//! Standalone Unity 5 release trees adapted from Dot's historical class layouts.
 use super::{RELEASE_2017, RELEASE_2018_3, TypeNode, TypeTree, parse};
 
 fn position(tree: &TypeTree, name: &str) -> usize {
@@ -18,25 +18,47 @@ fn remove(tree: &mut TypeTree, name: &str) {
     tree.nodes.drain(start..end);
 }
 
-fn trailing_flag(tree: &mut TypeTree, name: &str) {
-    tree.nodes.push(TypeNode {
-        level: 1,
-        type_name: "bool".into(),
+fn node(level: u8, ty: &str, name: &str, byte_size: i32) -> TypeNode {
+    TypeNode {
+        level,
+        type_name: ty.into(),
         name: name.into(),
-        byte_size: 1,
-        is_array: false,
+        byte_size,
+        is_array: ty == "Array",
         meta_flag: 0,
-    });
+    }
 }
 
-pub(super) fn layouts() -> Vec<(i32, TypeTree)> {
-    let managers = [
-        5, 13, 45, 78, 92, 94, 98, 109, 116, 131, 132, 141, 142, 147, 149, 155, 184, 200, 240, 241,
-        243, 245, 258, 272, 273, 290, 300, 301, 303,
+fn component_pairs(tree: &mut TypeTree) {
+    let pair = tree
+        .nodes
+        .iter()
+        .position(|n| n.type_name == "ComponentPair")
+        .expect("ComponentPair in the checked-in GameObject template");
+    tree.nodes[pair] = node(3, "pair", "data", 16);
+    tree.nodes[pair + 1].name = "second".into();
+    tree.nodes.insert(pair + 1, node(4, "int", "first", 4));
+}
+
+pub(super) fn layouts(version: &str) -> Option<Vec<(i32, TypeTree)>> {
+    let minor = match version {
+        "5.3.8f2" => 3,
+        "5.4.6f3" => 4,
+        "5.6.2f1" | "5.6.7f1" => 6,
+        _ => return None,
+    };
+    let mut managers = vec![
+        13, 45, 78, 92, 94, 98, 109, 116, 131, 132, 141, 142, 147, 149, 155, 184, 200, 243, 245,
+        272, 273, 290, 300, 301, 303,
     ];
-    let scene = [
-        1, 4, 20, 33, 49, 61, 65, 81, 102, 104, 111, 115, 124, 223, 224, 225,
-    ];
+    let mut scene = vec![1, 4, 20, 33, 49, 65, 81, 102, 104, 111, 115, 124, 224, 225];
+    if minor >= 4 {
+        managers.extend([240, 241]);
+    }
+    if minor == 6 {
+        managers.extend([5, 258]);
+        scene.extend([61, 223]);
+    }
     let mut out = Vec::new();
     for (table, classes) in [
         (RELEASE_2017, managers.as_slice()),
@@ -47,13 +69,19 @@ pub(super) fn layouts() -> Vec<(i32, TypeTree)> {
                 continue;
             }
             match class {
+                1 if minor < 6 => component_pairs(&mut tree),
                 20 => {
                     let start = position(&tree, "m_projectionMatrixMode");
                     let end = position(&tree, "m_NormalizedViewPortRect");
                     tree.nodes.drain(start..end);
                     remove(&mut tree, "m_AllowDynamicResolution");
-                    trailing_flag(&mut tree, "m_StereoMirrorMode");
+                    tree.nodes.push(node(1, "bool", "m_StereoMirrorMode", 1));
                     tree.nodes[0].byte_size -= 28;
+                    if minor < 6 {
+                        remove(&mut tree, "m_AllowMSAA");
+                        remove(&mut tree, "m_ForceIntoRT");
+                        tree.nodes[0].byte_size -= 2;
+                    }
                 }
                 49 | 109 => {
                     let mut path =
@@ -64,18 +92,52 @@ pub(super) fn layouts() -> Vec<(i32, TypeTree)> {
                 104 => {
                     remove(&mut tree, "m_UseRadianceAmbientProbe");
                     tree.nodes[0].byte_size -= 1;
+                    if minor < 6 {
+                        remove(&mut tree, "m_SubtractiveShadowColor");
+                        tree.nodes[0].byte_size -= 16;
+                    }
+                    if minor == 3 {
+                        remove(&mut tree, "m_IndirectSpecularColor");
+                        tree.nodes[0].byte_size -= 16;
+                    }
                 }
-                115 => trailing_flag(&mut tree, "m_IsEditorScript"),
+                115 => tree.nodes.push(node(1, "bool", "m_IsEditorScript", 1)),
                 116 => remove(&mut tree, "m_AssemblyTypes"),
+                141 if minor < 6 => {
+                    remove(&mut tree, "buildTags");
+                    remove(&mut tree, "buildGUID");
+                    for entry in &mut tree.nodes {
+                        if entry.type_name == "Type*" && entry.name == "first" {
+                            entry.type_name = "int".into();
+                        }
+                    }
+                    if minor == 3 {
+                        remove(&mut tree, "enabledVRDevices");
+                    }
+                }
                 142 => {
                     for field in ["m_ExplicitDataLayout", "m_SceneHashes", "m_PathFlags"] {
                         remove(&mut tree, field);
+                    }
+                    if minor == 4 {
+                        let at = position(&tree, "m_RuntimeCompatibility");
+                        tree.nodes.splice(
+                            at..at,
+                            [
+                                node(1, "map", "m_ClassVersionMap", -1),
+                                node(2, "Array", "Array", -1),
+                                node(3, "int", "size", 4),
+                                node(3, "pair", "data", 8),
+                                node(4, "int", "first", 4),
+                                node(4, "int", "second", 4),
+                            ],
+                        );
                     }
                 }
                 _ => {}
             }
             if class != 184 {
-                // Standalone 5.6 aligns strings and Substance package bytes.
+                // These release trees align strings and Substance package bytes.
                 for i in 1..tree.nodes.len() {
                     if tree.nodes[i].is_array && tree.nodes[i - 1].type_name != "string" {
                         tree.nodes[i].meta_flag &= !0x4000;
@@ -85,7 +147,7 @@ pub(super) fn layouts() -> Vec<(i32, TypeTree)> {
             out.push((class, tree));
         }
     }
-    out
+    Some(out)
 }
 
 #[cfg(test)]

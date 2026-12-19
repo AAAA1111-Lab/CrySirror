@@ -90,10 +90,14 @@ fn blob_format_15_rejects_invalid_type_keys_and_class_ids() {
 }
 
 #[test]
-#[ignore = "set UNITY_LEGACY5_STOCK_DIR to extracted 5.3.8f2 and 5.4.6f3 Win64 resources"]
+#[ignore = "set UNITY_LEGACY5_STOCK_DIR to extracted 5.2.5f1, 5.3.8f2 and 5.4.6f3 Win64 resources"]
 fn unity_legacy5_stock_resources_keep_signed_script_keys() -> anyhow::Result<()> {
     let root = std::path::PathBuf::from(std::env::var("UNITY_LEGACY5_STOCK_DIR")?);
-    for (package, writer, count) in [("5.3.8f2", "5.3.7f1", 83), ("5.4.6f3", "5.4.4p1", 66)] {
+    for (package, writer, count) in [
+        ("5.2.5f1", "5.2.1p3", 82),
+        ("5.3.8f2", "5.3.7f1", 83),
+        ("5.4.6f3", "5.4.4p1", 66),
+    ] {
         let file = open(std::fs::read(
             root.join(package).join("Resources/unity default resources"),
         )?)?;

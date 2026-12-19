@@ -759,6 +759,33 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "set UNITY_LEGACY5_STARTUP_FIXTURE and an isolated UNITY_QA_STATE directory"]
+    fn original_legacy5_format15_executes_startup_callbacks() -> Result<()> {
+        let root = PathBuf::from(std::env::var_os("UNITY_LEGACY5_STARTUP_FIXTURE")
+            .context("UNITY_LEGACY5_STARTUP_FIXTURE")?);
+        let scratch = PathBuf::from(std::env::var_os("UNITY_QA_STATE").context("UNITY_QA_STATE")?);
+        let mut vfs = crysirror_runtime::vfs::DiskVfs::new(&root, &scratch)?;
+        let client = ClientId(1);
+        vfs.register(client, "unity", "format15-startup")?;
+        let boot = prepare(
+            Config { data_dir: "CrySirrorLifecycleSmoke_Data".into(), backend: Backend::Mono, canvas: None },
+            vfs.storage(client)?,
+            Cancellation::default(),
+        )?;
+        let mut live = Live::start(boot, 0)?;
+        let mut output = String::new();
+        for now in [0, 16, 32] {
+            output.push_str(&live.update(now)?);
+        }
+        let observed: Vec<_> = output.lines().filter_map(|line| line.split_once("CRYS5START:")
+            .map(|(_, marker)| marker)).collect();
+        assert_eq!(observed, ["before", "awake", "enable", "after", "start", "update"], "{output}");
+        assert_eq!(live.frame, 3);
+        assert_eq!(live.receiver_count, 1);
+        Ok(())
+    }
+
+    #[test]
     #[ignore = "set UNITY_MONO_DATA to a Mono player's Data directory and UNITY_QA_STATE to a scratch directory"]
     fn installed_mono_bootstrap_through_three_updates() -> Result<()> {
         let data = PathBuf::from(std::env::var_os("UNITY_MONO_DATA").context("UNITY_MONO_DATA")?);
