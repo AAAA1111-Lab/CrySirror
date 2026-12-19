@@ -33,7 +33,7 @@ pub(crate) struct Setup {
 /// sorting layers (name, unique id). Sorting layer entries end with a
 /// `locked` flag in the players that serialize one; the layout that
 /// consumes the object exactly is used, and none when neither does.
-fn tag_manager(managers: &SerializedFile) -> (Vec<String>, Vec<String>, Vec<(String, u32)>) {
+pub(super) fn tag_manager(managers: &SerializedFile) -> (Vec<String>, Vec<String>, Vec<(String, u32)>) {
     let Some(info) = managers.objects.iter().find(|o| o.class_id == 78) else { return Default::default() };
     let Ok(bytes) = managers.bytes(info) else { return Default::default() };
     let mut r = Reader::new(&bytes);
@@ -67,6 +67,7 @@ fn tag_manager(managers: &SerializedFile) -> (Vec<String>, Vec<String>, Vec<(Str
 }
 
 mod quit;
+mod quit_early_linux;
 
 pub(crate) struct Session {
     quit_profile: Option<quit::Profile>,

@@ -12,6 +12,7 @@ pub(super) enum Profile {
     Legacy,
     Events,
     Linux6000_7,
+    LinuxBroadcastOnVeto,
 }
 
 impl Profile {
@@ -25,6 +26,9 @@ impl Profile {
             }
             (19, "2018.2.21f1" | "2019.4.9f1") => Some(Self::Events),
             (24, "6000.7.0f1") => Some(Self::Linux6000_7),
+            (24, _) if super::quit_early_linux::verified(vm, version) => {
+                Some(Self::LinuxBroadcastOnVeto)
+            }
             _ => None,
         }
     }
@@ -52,11 +56,18 @@ pub(super) fn finish(e: &Engine, vm: &mut Runtime, profile: Profile) -> R<Option
         }
         settings.quit_exit_code
     };
-    if matches!(profile, Profile::Linux6000_7) && !can_quit(e, vm)? {
+    let broadcasts_on_veto = matches!(profile, Profile::LinuxBroadcastOnVeto);
+    if broadcasts_on_veto {
+        // The earlier Linux player latches the code before dispatching callbacks.
+        e.settings()?.quit_exit_code = 0;
+    }
+    if (broadcasts_on_veto || matches!(profile, Profile::Linux6000_7)) && !can_quit(e, vm)? {
         let mut settings = e.settings()?;
         settings.quit_requested = false;
         settings.quit_exit_code = 0;
-        return Ok(None);
+        if !broadcasts_on_veto {
+            return Ok(None);
+        }
     }
     for id in lifecycle::all_scripts(e)? {
         let live_active = {
@@ -104,6 +115,12 @@ pub(super) fn finish(e: &Engine, vm: &mut Runtime, profile: Profile) -> R<Option
     let mut w = e.world()?;
     w.scenes.clear();
     w.active_scene = 0;
+    drop(w);
+    if broadcasts_on_veto {
+        let mut settings = e.settings()?;
+        settings.quit_requested = false;
+        settings.quit_exit_code = 0;
+    }
     Ok(Some(code))
 }
 

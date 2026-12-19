@@ -99,3 +99,12 @@ lifecycle markers, including the pre-scene callback, canceled first request,
 continued update, and second accepted request followed by disable and destroy.
 The macOS arm64 host rendered using Apple M4 Max Metal in headless mode.
 Both guest sessions reached `Halted` at frame 3 and the host exited with code 0.
+
+The original Linux Mono CoreModules for 2023.2.22f1 and 6000.0.85f2 have a
+separate order. CrySirror latches the requested code, runs the managed veto,
+and still sends `OnApplicationQuit` for a rejected request. The request
+flags control whether the loop resumes. An accepted request sends the
+managed committing event once, tears down the scene and retires the VM.
+Four Release cases passed across the two profiles using the original wrappers
+and an authored scene. Both Win64 5.6 profiles and the separate 6000.7.0f1
+Linux profile used their independently verified order.
