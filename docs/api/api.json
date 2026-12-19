@@ -22314,6 +22314,12 @@
         },
         {
           "default": null,
+          "doc": "Native sunlight depth atlas. Not a replacement for ordinary PBR shadows.",
+          "name": "native_sun_atlas",
+          "rust_type": "Option<NativeSunAtlas>"
+        },
+        {
+          "default": null,
           "doc": "Equirectangular Radiance `.hdr` asset for image-based lighting and the sky. `None` uses a procedural gradient sky.",
           "name": "hdr",
           "rust_type": "Option<String>"
@@ -23134,6 +23140,12 @@
           "doc": "At a value of one in the runtime UV mask, multiply linear albedo by this value.",
           "name": "uv_mask_diffuse",
           "rust_type": "Option<f32>"
+        },
+        {
+          "default": null,
+          "doc": "Opt-in UC1 Temple legacy point receiver. [height softness, secondary normal UV multiplier]. Normal/metallic-roughness/opacity slots carry the original T1/T2/T0 respectively; these do not alter PBR opacity or metalness. AUX.w carries the source pre-interpolated mask.",
+          "name": "temple_stone_normal",
+          "rust_type": "Option<[f32; 2]>"
         },
         {
           "default": "opaque",
@@ -24078,6 +24090,12 @@
           "doc": "`(1 − d/r)^exponent` with no 1/d² term, linear in distance (the punctual lights of WebGL engines without physical units). Intensity is the illuminance at the light's position.",
           "name": "linear",
           "rust_type": "exponent: f32"
+        },
+        {
+          "default": null,
+          "doc": "Direct diffuse response of a legacy 256-texel R8 linear ramp, bilinear sampled at u=1-d/r and clamped at both ends. Only admissible on a point light, with independently attested source.",
+          "name": "linear_ramp256",
+          "rust_type": ""
         }
       ],
       "name": "Falloff",
@@ -30241,6 +30259,12 @@
         {
           "default": null,
           "doc": "",
+          "name": "set_native_sun_atlas",
+          "rust_type": "packet: Option<crate::view::NativeSunAtlas>"
+        },
+        {
+          "default": null,
+          "doc": "",
           "name": "set_drawable_uv_mask",
           "rust_type": "field: Option<std::sync::Arc<Vec<u32>>>"
         },
@@ -31732,7 +31756,7 @@
       "used_by": "UiEvent.widget client/local identity"
     }
   ],
-  "fingerprint": "eabed56830f43989",
+  "fingerprint": "127d16f4e4da3184",
   "generated_by": "crysirror-engine api_doc (tests/api_docs.rs)",
   "globals": [
     {
