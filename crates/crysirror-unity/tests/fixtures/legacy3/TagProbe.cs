@@ -3,7 +3,7 @@ using UnityEngine;
 
 namespace HistoricalFixture
 {
-    // Adapted from Dot's Win32 tag fixtures. The 4.7 assertions also check
+    // Adapted from Dot's Win32 tag fixtures. The 4.x assertions also check
     // its inherited activity and its earlier native tag-list update.
     public class Tags : MonoBehaviour
     {
@@ -79,7 +79,7 @@ namespace HistoricalFixture
             parent.tag = "Finish";
             child.tag = "Finish";
             parent.active = false;
-#if UNITY_47
+#if UNITY_4
             if (child.transform.active || !child.activeSelf || !Ordered("Finish"))
                 return "inherited activity";
             child.transform.parent = null;
@@ -107,7 +107,7 @@ namespace HistoricalFixture
             watched.active = false;
             if (!Ordered("GameController"))
                 return "disabled callback owner";
-#if UNITY_47
+#if UNITY_4
             if (!SeenDuringEnable || SeenDuringDisable) return "queue tag visibility";
 #else
             if (SeenDuringEnable || !SeenDuringDisable) return "local callback tag visibility";

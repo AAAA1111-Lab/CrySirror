@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Windows standalone Unity 3.0.0f5, 3.1.0f4, 3.5.7f6 and 4.7.2f1.
+//! Windows standalone Unity 3.0.0f5, 3.1.0f4, 3.5.7f6, 4.0.1f2 and 4.7.2f1.
 //! These use mainData and narrow PPtrs. The serialized envelope alone is
 //! insufficient to select the player layout.
 #[path = "player_legacy3/audio.rs"]
@@ -27,25 +27,31 @@ pub(crate) fn exact_release(version: &str) -> bool {
 }
 
 pub(crate) const UNITY_35: &str = "3.5.7f6";
+pub(crate) const UNITY_40: &str = "4.0.1f2";
 pub(crate) const UNITY_47: &str = "4.7.2f1";
 
 pub(crate) fn format9_player(version: &str) -> bool {
-    matches!(version, UNITY_35 | UNITY_47)
+    matches!(version, UNITY_35 | UNITY_40 | UNITY_47)
 }
 
 pub(crate) fn original_main_data_assembly(
     assembly: &crysirror_dotnet::clr::metadata::Assembly,
     version: &str,
 ) -> bool {
-    if version == UNITY_47 {
-        // Win64 development variation from the 4.7.2f1 installer.
-        const MVID: [u8; 16] = [
+    let mvid = match version {
+        // Original Win64 standalone player from the 4.0.1f2 installer.
+        UNITY_40 => [
+            0x26, 0x60, 0x05, 0xfe, 0x02, 0x24, 0x39, 0x49, 0x9d, 0x00, 0x00, 0xbb, 0xf5, 0xff,
+            0x46, 0x4b,
+        ],
+        // Original Win64 development variation from the 4.7.2f1 installer.
+        UNITY_47 => [
             0x7e, 0xd7, 0x8a, 0x10, 0xe6, 0xe8, 0x12, 0x42, 0xa5, 0x6e, 0x1b, 0x6e, 0x5d, 0x20,
             0xee, 0x03,
-        ];
-        return assembly.name == "UnityEngine" && assembly.module_version_id == MVID;
-    }
-    crate::player_objects::original_unity3_assembly(assembly, version)
+        ],
+        _ => return crate::player_objects::original_unity3_assembly(assembly, version),
+    };
+    assembly.name == "UnityEngine" && assembly.module_version_id == mvid
 }
 
 pub(crate) fn original_main_data_engine(
@@ -60,7 +66,7 @@ pub(crate) fn original_main_data_engine(
 pub(crate) fn matches_main_data(file: &SerializedFile, version: &str) -> bool {
     let layout = match version {
         "3.0.0f5" | "3.1.0f4" => (8, 5),
-        UNITY_35 | UNITY_47 => (9, 19),
+        UNITY_35 | UNITY_40 | UNITY_47 => (9, 19),
         _ => return false,
     };
     !file.big_endian && file.unity_version == version && (file.format, file.platform) == layout
@@ -125,6 +131,7 @@ fn build_scenes(main: &SerializedFile) -> Result<Vec<String>> {
     let count = match main.unity_version.as_str() {
         "3.1.0f4" => 8,
         UNITY_35 => 10,
+        UNITY_40 => 12,
         UNITY_47 => 15,
         _ => 7,
     };
@@ -187,7 +194,7 @@ fn identity(
         UNITY_35 => {
             bytes(&mut r)?;
         }
-        UNITY_47 => {
+        UNITY_40 | UNITY_47 => {
             r.pptr()?; // defaultCursor
             floats::<2>(&mut r)?; // cursorHotspot
         }
@@ -248,7 +255,7 @@ fn probe(
         return Ok(None);
     }
     let main = SerializedFile::open(main)?;
-    if !matches_main_data(&main, &main.unity_version) || (!unity4 && main.unity_version == UNITY_47) {
+    if !matches_main_data(&main, &main.unity_version) || (!unity4 && matches!(main.unity_version.as_str(), UNITY_40 | UNITY_47)) {
         return Ok(None);
     }
     let bytes = crysirror_resource::read_all(framework.as_ref(), 8 << 20)?;
@@ -492,20 +499,16 @@ pub(crate) fn decode(class: i32, data: &[u8]) -> Result<Fields> {
     decode_scene_object(class, data, "")
 }
 
-pub(crate) fn decode_35(class: i32, data: &[u8]) -> Result<Fields> {
+pub(crate) fn decode_format9(class: i32, data: &[u8], release: &str) -> Result<Fields> {
+    ensure!(format9_player(release), "unsupported Unity format-9 version {release}");
     ensure!(
-        matches!(class, id::GAME_OBJECT | id::TRANSFORM | id::MONO_BEHAVIOUR | id::CAMERA | id::MONO_SCRIPT | id::TEXT_ASSET | 81..=83),
-        "unsupported Unity 3.5 stripped native class {class}"
+        matches!(
+            class,
+            id::GAME_OBJECT | id::TRANSFORM | id::MONO_BEHAVIOUR | id::CAMERA | id::MONO_SCRIPT | id::TEXT_ASSET | 81..=83
+        ),
+        "unsupported Unity {release} stripped native class {class}"
     );
-    decode_scene_object(class, data, UNITY_35)
-}
-
-pub(crate) fn decode_47(class: i32, data: &[u8]) -> Result<Fields> {
-    ensure!(
-        matches!(class, id::GAME_OBJECT | id::TRANSFORM | id::MONO_BEHAVIOUR | id::CAMERA | id::MONO_SCRIPT | id::TEXT_ASSET | 81..=83),
-        "unsupported Unity 4.7 stripped native class {class}"
-    );
-    decode_scene_object(class, data, UNITY_47)
+    decode_scene_object(class, data, release)
 }
 
 fn decode_scene_object(class: i32, data: &[u8], release: &str) -> Result<Fields> {

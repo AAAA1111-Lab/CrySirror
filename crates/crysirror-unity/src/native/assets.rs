@@ -515,23 +515,19 @@ impl Files {
             return crate::player::legacy3::decode(info.class_id, &f.file.bytes(&info)?)
                 .with_context(|| format!("{} format-8 object {}", f.name, src.path_id));
         }
-        if self.historical_main_data.as_deref() == Some(crate::player::legacy3::UNITY_35)
-            && (crate::player::legacy3::matches_main_data(&f.file, crate::player::legacy3::UNITY_35)
-                || (f.file.format == 9
+        use crate::player::legacy3;
+        if let Some(release) = self.historical_main_data.as_deref()
+            && legacy3::format9_player(release)
+            && (legacy3::matches_main_data(&f.file, release)
+                || (release == legacy3::UNITY_35
+                    && f.file.format == 9
                     && f.file.platform == 5
                     && !f.file.big_endian
                     && f.file.unity_version == "3.5.3f3"
                     && info.class_id == crate::class_id::MONO_SCRIPT))
         {
             anyhow::ensure!(info.size <= 65 << 20, "Unity format-9 object exceeds byte budget");
-            return crate::player::legacy3::decode_35(info.class_id, &f.file.bytes(&info)?)
-                .with_context(|| format!("{} format-9 object {}", f.name, src.path_id));
-        }
-        if self.historical_main_data.as_deref() == Some(crate::player::legacy3::UNITY_47)
-            && crate::player::legacy3::matches_main_data(&f.file, crate::player::legacy3::UNITY_47)
-        {
-            anyhow::ensure!(info.size <= 65 << 20, "Unity format-9 object exceeds byte budget");
-            return crate::player::legacy3::decode_47(info.class_id, &f.file.bytes(&info)?)
+            return legacy3::decode_format9(info.class_id, &f.file.bytes(&info)?, release)
                 .with_context(|| format!("{} format-9 object {}", f.name, src.path_id));
         }
         let tree = self.tree(src).with_context(|| {
