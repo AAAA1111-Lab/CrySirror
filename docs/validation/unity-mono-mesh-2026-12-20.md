@@ -17,3 +17,11 @@ The regular Release suite passed 265 tests in the same build.
 
 Set `UNITY_FRAMEWORK_DIR` and `UNITY_FRAMEWORK_VERSION` to an original
 player profile before running the ignored tests in `native::bind::mesh`.
+
+## Scalar submesh metadata
+
+Ten additional Release cases called the stock managed wrappers on the
+same Linux profiles. Dot's bindings read submesh count, topology, base
+vertex and index extents from the retained geometry. Resizing updates
+the renderer's descriptor range and existing buffer layout. The fixture
+covers the public invalid-index behavior and the native base LOD shape.

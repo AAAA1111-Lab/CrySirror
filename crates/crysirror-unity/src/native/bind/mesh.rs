@@ -6,6 +6,7 @@ mod managed_buffer;
 mod modern_array;
 mod modern_indices;
 mod modern_mono;
+mod modern_submesh;
 mod modern_triangle_readback;
 mod upload;
 pub(crate) use buffers::{VertexImage, vertex_image};
@@ -340,6 +341,7 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     modern_array::install(vm, e);
     modern_indices::install(vm, e);
     modern_triangle_readback::install(vm, e);
+    modern_submesh::install(vm, e);
     const M: &str = "UnityEngine.Mesh";
     on(vm, e, M, &["Internal_Create"], 1, true, |e, vm, a| {
         let obj = a[0].as_object()?;
