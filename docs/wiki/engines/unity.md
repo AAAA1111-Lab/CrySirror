@@ -67,6 +67,7 @@ At least one release uses the listed engine. **Unverified** means this page has 
 
 ## Validation
 
+- [Historical owner tags and active search order (2026-12-20)](../../validation/unity-historical-tag-search-2026-12-20.md)
 - [Historical component shortcuts and parenting (2026-12-20)](../../validation/unity-historical-component-shortcuts-2026-12-20.md)
 - [Historical MonoBehaviour scalar field restoration (2026-12-20)](../../validation/unity-historical-script-fields-2026-12-20.md)
 - [Historical Camera projection and ray calls (2026-12-20)](../../validation/unity-historical-camera-coordinates-2026-12-20.md)

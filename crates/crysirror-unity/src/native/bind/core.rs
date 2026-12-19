@@ -3,6 +3,7 @@
 //! Transform and RectTransform.
 mod config;
 mod historical_components;
+mod historical_tags;
 mod hierarchy;
 mod modern_behaviour;
 mod modern_component_refs;
@@ -338,21 +339,34 @@ fn set_behaviour_enabled(
 }
 
 pub(super) fn set_active(e: &Engine, vm: &mut Runtime, go: i32, active: bool) -> R<()> {
-    if e.world()?.go(go)?.active_self == active {
-        return Ok(());
-    }
-    {
+    let (gos, local_activation) = {
         let mut world = e.world()?;
+        if world.go(go)?.active_self == active {
+            return Ok(());
+        }
         world.go_mut(go)?.active_self = active;
         world.refresh_legacy_view_hierarchy(go)?;
-    }
-    let gos = e.world()?.hierarchy(go);
+        let local = world.uses_local_activation();
+        let gos = if local {
+            vec![go]
+        } else {
+            world.sync_historical_tag_subtree(go)?;
+            world.hierarchy(go)
+        };
+        (gos, local)
+    };
     super::camera::sorting_2017::refresh_objects(e, &gos)?;
     let scripts = lifecycle::scripts_of(e, &gos)?;
-    if e.world()?.go(go)?.scene != loader::ASSET_SCENE {
-        lifecycle::refresh(e, vm, &scripts)?;
+    let result = if e.world()?.go(go)?.scene != loader::ASSET_SCENE {
+        lifecycle::refresh(e, vm, &scripts)
+    } else {
+        Ok(())
+    };
+    if local_activation {
+        // The pre-4.0 tagged list is updated after the owner's callbacks.
+        e.world()?.sync_historical_tag(go, false)?;
     }
-    Ok(())
+    result
 }
 
 /// Clone for `Instantiate`: GameObjects/components clone their hierarchy,
@@ -702,25 +716,27 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         let path = text(vm, &a[0])?;
         Ok(Some(find_path(e, &path)?))
     });
-    on(vm, e, GO, &["FindGameObjectWithTag", "FindWithTag"], 1, true, |e, vm, a| {
-        let tag = text(vm, &a[0])?;
-        let w = e.world()?;
-        let found = w.order.iter().copied().find(|&i| {
-            w.go(i).is_ok_and(|g| g.tag == tag && g.scene != loader::ASSET_SCENE) && w.active_in_hierarchy(i)
-        });
-        Ok(Some(w.wrapper_opt(found)))
-    });
-    on(vm, e, GO, &["FindGameObjectsWithTag"], 1, true, |e, vm, a| {
-        let tag = text(vm, &a[0])?;
-        let found: Vec<i32> = {
+    if !historical_tags::install(vm, e) {
+        on(vm, e, GO, &["FindGameObjectWithTag", "FindWithTag"], 1, true, |e, vm, a| {
+            let tag = text(vm, &a[0])?;
             let w = e.world()?;
-            w.order.iter().copied().filter(|&i| {
+            let found = w.order.iter().copied().find(|&i| {
                 w.go(i).is_ok_and(|g| g.tag == tag && g.scene != loader::ASSET_SCENE) && w.active_in_hierarchy(i)
-            }).collect()
-        };
-        let ty = e.managed_type(vm, "UnityEngine.GameObject")?;
-        component_array(e, vm, &found, ty).map(Some)
-    });
+            });
+            Ok(Some(w.wrapper_opt(found)))
+        });
+        on(vm, e, GO, &["FindGameObjectsWithTag"], 1, true, |e, vm, a| {
+            let tag = text(vm, &a[0])?;
+            let found: Vec<i32> = {
+                let w = e.world()?;
+                w.order.iter().copied().filter(|&i| {
+                    w.go(i).is_ok_and(|g| g.tag == tag && g.scene != loader::ASSET_SCENE) && w.active_in_hierarchy(i)
+                }).collect()
+            };
+            let ty = e.managed_type(vm, "UnityEngine.GameObject")?;
+            component_array(e, vm, &found, ty).map(Some)
+        });
+    }
     on(vm, e, GO, &["Internal_AddComponentWithType", "AddComponentInternal"], 1, false, |e, vm, a| {
         let go = id(e, &a[0])?;
         let ty = type_arg(vm, &a[1])?;

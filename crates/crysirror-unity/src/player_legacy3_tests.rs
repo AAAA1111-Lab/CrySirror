@@ -191,6 +191,30 @@ fn original_historical_rejects_corrupt_mono_behaviour_scalars() -> Result<()> {
 }
 
 #[test]
+#[ignore = "generate one historical scene fixture and set UNITY_LEGACY_TAG_BOOT"]
+fn original_historical_tags_preserve_registration_order_and_activity() -> Result<()> {
+    let root = PathBuf::from(env::var_os("UNITY_LEGACY_TAG_BOOT").context("UNITY_LEGACY_TAG_BOOT")?);
+    let config = Config {
+        data_dir: "Fixture_Data".into(),
+        canvas: None,
+        backend: Backend::Mono,
+    };
+    let mut live = Live::start(prepare(config, Fixture::storage(&root), Cancellation::default())?, 0)?;
+    let mut vm = live.domain.lock()?;
+    let module = vm.assemblies().find(|(_, assembly)| assembly.name == "FixtureRoot")
+        .context("historical fixture assembly")?.0;
+    let probe = vm.invoke_static(module, "HistoricalFixture.Tags", "Probe", &[])?
+        .context("tag probe result")?;
+    assert_eq!(crate::native::text(&vm, &probe)?, "ok");
+    let session = live.session.as_mut().context("native scene")?;
+    session.update(&mut vm, 16)?;
+    let cleared = vm.invoke_static(module, "HistoricalFixture.Tags", "SceneTagsCleared", &[])?
+        .context("scene tag cleanup result")?;
+    assert_eq!(cleared.as_i32()?, 1);
+    Ok(())
+}
+
+#[test]
 #[ignore = "generate the 3.5.7f6 fixture with --audio and set UNITY_35_AUDIO_BOOT"]
 fn original_35_audio_source_plays_authored_pcm() -> Result<()> {
     use crate::native::bind::audio::{loading, output};

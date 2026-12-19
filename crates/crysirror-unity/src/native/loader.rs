@@ -424,7 +424,7 @@ pub(crate) fn load_scene(
     let mut w = engine.world()?;
     let mut roots = Vec::new();
     for &g in &gos {
-        w.go_mut(g)?.scene = scene;
+        w.place_game_object(g, scene)?;
         let tr = w.transform_of(g)?;
         if w.tr(tr)?.parent.is_none() {
             roots.push(g);

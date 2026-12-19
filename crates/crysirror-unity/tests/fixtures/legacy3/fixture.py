@@ -130,7 +130,8 @@ def main():
     subprocess.run(
         ["mcs","-nologo","-nostdlib","-sdk:2","-target:library", *defines,
          f"-r:{managed/'mscorlib.dll'}",f"-r:{managed/'UnityEngine.dll'}",f"-out:{managed/'FixtureRoot.dll'}",
-         str(Path(__file__).with_name("FixtureRoot.cs"))],check=True)
+         str(Path(__file__).with_name("FixtureRoot.cs")), str(Path(__file__).with_name("TagProbe.cs"))],
+        check=True)
     flags = {UNITY_35: 10, UNITY_47: 15}.get(a.release, 8)
     build = align(strings(["Assets/First.unity","Assets/Second.unity"]) + bytes(flags))
     build += field(a.release) + field("")
