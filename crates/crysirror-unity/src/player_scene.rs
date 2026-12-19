@@ -59,7 +59,7 @@ impl MonoScript {
             "{script:?} is class {}, expected MonoScript",
             info.class_id
         );
-        if file.format == 8 || (file.format <= 9 && file.tree(info).is_some()) {
+        if file.format <= 9 {
             let script = crate::classes::MonoScript::read_legacy(file, info)?;
             return Ok(Self {
                 class_name: script.full_name(),

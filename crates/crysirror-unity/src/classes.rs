@@ -118,18 +118,24 @@ impl MonoScript {
                     .context("missing legacy MonoScript assembly")?.to_owned(),
             });
         }
-        ensure!(
-            file.format == 8 && file.platform == 5
-                && matches!(file.unity_version.as_str(), "3.0.0f2" | "3.1.0a1"),
-            "unsupported stripped Unity 3.x MonoScript profile"
-        );
-        // The original Win32 MonoScript record contains four aligned
-        // strings followed by m_IsEditorScript.
+        let properties_word = match (file.format, file.platform, file.unity_version.as_str()) {
+            (8, 5, "3.0.0f2" | "3.1.0a1") => false,
+            (9, 5, "3.5.3f3") => true,
+            _ => anyhow::bail!("unsupported stripped Unity 3.x MonoScript profile"),
+        };
         let bytes = file.bytes(info)?;
         let mut r = Reader::with_byte_order(&bytes, file.big_endian);
+        let name = r.string()?;
+        let execution_order = if properties_word {
+            let order = r.i32()?;
+            r.take(4)?;
+            order
+        } else {
+            0
+        };
         let script = Self {
-            name: r.string()?,
-            execution_order: 0,
+            name,
+            execution_order,
             class_name: r.string()?,
             namespace: r.string()?,
             assembly: r.string()?,
@@ -163,6 +169,22 @@ fn original_win32_format8_monoscripts() -> Result<()> {
         let script = MonoScript::read_legacy(&file, file.object(id).unwrap())?;
         assert_eq!(script.full_name(), format!("UnityEngine.{name}"));
         assert_eq!(script.assembly, "UnityEngine.dll");
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires the original Unity 3.5.7 standalone default resources"]
+fn original_win32_format9_monoscripts() -> Result<()> {
+    use crysirror_core::service::MemoryAssetReader;
+    let path = std::env::var_os("UNITY_FORMAT9_RESOURCES").context("UNITY_FORMAT9_RESOURCES")?;
+    let file = crate::SerializedFile::open(std::sync::Arc::new(MemoryAssetReader(std::fs::read(path)?.into())))?;
+    assert_eq!(file.format, 9);
+    for (id, name) in [(12000, "Terrain"), (12001, "GUISkin")] {
+        let script = MonoScript::read_legacy(&file, file.object(id).context("stock MonoScript")?)?;
+        assert_eq!(script.full_name(), format!("UnityEngine.{name}"));
+        assert_eq!(script.assembly, "UnityEngine.dll");
+        assert_eq!(script.execution_order, 0);
     }
     Ok(())
 }

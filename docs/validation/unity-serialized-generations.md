@@ -5,11 +5,13 @@ rendering and input require separate runtime validation.
 
 | Source | Evidence |
 | --- | --- |
+| Unity 1.2.2 installer examples | Format 5 object tables for the FPS Playground and Ragdoll Funhouse scenes, with 1,013 and 575 objects. Their scene meshes reference external editor assets |
 | Unity 1.6.2 desktop resources and FPS Tutorial | Format 5 inventories for 69 built-in objects and the three original editor scenes containing 49, 1,659 and 189 objects |
 | Unity 2.6.1 installer | Format 6 matches the original big- and little-endian standalone material records. The Island Demo editor scene has 4,802 objects and 777 decoded GameObject/Transform pairs |
 | Unity 3.0.0 installer | Format 8 reads 20,380 Bootcamp editor objects and 2,477 GameObject/Transform pairs |
 | Unity 3.5.7 installer | Format 9 reads 25,218 Angry Bots editor objects and 5,118 GameObject/Transform pairs, along with 131 built-in resource objects in both the editor and stripped standalone samples |
 | Unity 3.5.7 Win32 managed profile | The original `UnityEngine.dll` resolves its reference to the release's desktop `mscorlib` 2.0.0.0. CrySirror's CLR invokes the original integer `Mathf.Clamp` at the low bound, in range and at the high bound |
+| Unity 3.5.7 standalone default resources | The stripped format-9 `3.5.3f3` resource records resolve `UnityEngine.Terrain` and `UnityEngine.GUISkin` to `UnityEngine.dll`, including their execution-order values |
 | Unity 6000.6.0b3 | Format 23 framed type tree and decoded AssetBundle container from the original LZMA archive |
 | Unity 6000.7.0b2 and 7000.0.0b2 | UnityFS version 9 archives with padding between LZ4 blocks, serialized formats 26 and 29, shared type tree expansion and decoded GameObject/Transform references in both sample scenes per build. All 15 Unity 7 content directory files also opened |
 
