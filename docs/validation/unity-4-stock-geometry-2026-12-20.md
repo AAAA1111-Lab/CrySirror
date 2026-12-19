@@ -39,8 +39,15 @@ in 4.1.5f1 and 4.2.2f1.
 It assigned and read material slots through the direct original accessors.
 CrySirror's regular session presentation submitted a world spawn and uploaded
 one GLB containing 24 vertices and 36 indices to the in-memory host. This
-validates native scene submission and the data sent to the renderer. GPU output,
-preplaced MeshRenderer objects and built-in shader execution need separate fixtures.
+validates native scene submission and the data sent to the renderer.
+
+The standard desktop Player also rendered the fixtures for 4.0.1f2, 4.1.5f1
+and 4.2.2f1 on Apple M4 Max Metal. Each frame-4 image was 320×240 and had
+484 pixels that differed from the blue clear. The center pixel was RGBA
+`(170, 185, 216, 255)` in every capture. Each host trace recorded the Stock
+Cube world entity, model upload and GPU frame. The desktop fixtures used the
+shared material on a MeshRenderer created in managed code. Built-in shaders
+and preplaced MeshRenderer objects need separate fixtures.
 
 For 4.0.1f2, 4.1.5f1 and 4.2.2f1, the original managed fixture and a separate
 check of every original stock Mesh payload passed for each release. The
@@ -58,4 +65,7 @@ UNITY_4_STOCK_MESH_BOOT="$fixture_dir" cargo test --release --locked \
 UNITY_4_STOCK_MESH_BOOT="$fixture_dir" cargo test --release --locked \
   -p crysirror-unity --features player,legacy-web --lib \
   original_early4_decodes_each_stock_mesh_payload -- --ignored --nocapture
+printf '%s\n' 'authored Unity fixture marker' > "$fixture_dir/Fixture.exe"
+crysirror play "$fixture_dir/Fixture.exe" --headless --no-audio \
+  --frames 4 --data-dir "$scratch_state" --capture "$frame_png"
 ```
