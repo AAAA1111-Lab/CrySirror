@@ -75,10 +75,9 @@ impl SceneSource {
                     .get(*i as usize)
                     .cloned()
                     .ok_or_else(|| host(format!("invalid build scene {i}")))?;
-                let file = e
-                    .files()?
-                    .player_file(&format!("level{i}"))
-                    .map_err(anyhow_err)?;
+                let mut files = e.files()?;
+                let name = files.player_level_name(*i);
+                let file = files.player_file(&name).map_err(anyhow_err)?;
                 Ok((path, *i, file))
             }
             Self::Bundle { path, file } => Ok((path.clone(), -1, *file)),

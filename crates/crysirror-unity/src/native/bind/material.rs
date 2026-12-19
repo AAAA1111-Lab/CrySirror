@@ -167,6 +167,7 @@ pub(crate) fn find_shader(e: &Engine, vm: &mut Runtime, name: &str) -> R<Option<
 pub(crate) fn shader_field_name(f: &Fields) -> String {
     f.fields("m_ParsedForm")
         .and_then(|p| p.string("m_Name"))
+        .or_else(|| f.string("m_Format8ShaderName"))
         .or_else(|| f.string("m_Name"))
         .unwrap_or("")
         .to_owned()

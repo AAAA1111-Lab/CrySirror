@@ -748,6 +748,13 @@ pub(crate) fn run_destroys(engine: &Engine, vm: &mut Runtime) -> R<()> {
 /// `Canvas.SendWillRenderCanvases`: the UI layout and graphic rebuild pass.
 pub(crate) fn will_render_canvases(engine: &Engine, vm: &mut Runtime) -> R<()> {
     super::bind::text::notify_rebuilt(engine, vm)?;
+    // These original engines have immediate-mode GUI, not Canvas/uGUI.
+    // Do not turn a missing modern Canvas module into a silent fallback.
+    if crate::player_objects::original_unity3_engine(vm, &engine.unity_version)
+        .is_some_and(|id| vm.find_type(id, "UnityEngine.Canvas").is_err())
+    {
+        return Ok(());
+    }
     super::bind::ui::drive_root_canvases(engine, vm)?;
     let ty = engine.managed_type(vm, "UnityEngine.Canvas")?;
     let method = {

@@ -2,10 +2,71 @@
 //! Application scene queries predating the managed SceneManager wrappers.
 //! Unity 1.6 calls private internal methods; 2.6–5.2 marks the getters
 //! themselves InternalCall. 5.3 retains only get_levelCount as native.
-use super::{Runtime, Shared, Value, on};
+use super::{Engine, R, Runtime, Shared, Value, host, lifecycle, on, request};
+use crate::native::{
+    math::bool_arg,
+    world::{Kind, PERSISTENT_SCENE},
+};
+use crysirror_dotnet::clr::MethodHandle;
 use crysirror_dotnet::clr::metadata::TypeSig;
 
 const APP: &str = "UnityEngine.Application";
+
+pub(super) fn legacy3(e: &Engine, vm: &Runtime) -> bool {
+    crate::player_objects::original_unity3_engine(vm, &e.unity_version).is_some()
+}
+
+/// The Win32 Unity 3.0 and 3.1 scene-load branches send an int build index
+/// to active GameObjects, not a SceneManager event. Recheck membership after
+/// each callback because earlier receivers may have destroyed an object.
+pub(super) fn level_loaded(e: &Engine, vm: &mut Runtime, index: i32) -> R<()> {
+    const EVENT: &str = "OnLevelWasLoaded";
+    for id in lifecycle::all_scripts(e)? {
+        let candidate = {
+            let w = e.world()?;
+            w.objects.get(&id).and_then(|o| {
+                let Kind::Script(s) = &o.kind else {
+                    return None;
+                };
+                let go = s.go?;
+                let scene = w.go(go).ok()?.scene;
+                (w.active_in_hierarchy(go)
+                    && (scene == PERSISTENT_SCENE || w.scene(scene).is_some_and(|s| s.loaded)))
+                .then(|| (o.wrapper.object(), o.ty.clone()))
+            })
+        };
+        let Some((wrapper, mut ty)) = candidate else {
+            continue;
+        };
+        let mut visited = std::collections::HashSet::new();
+        while !ty.is_builtin() {
+            if visited.len() == 128 || !visited.insert(ty.clone()) {
+                return Err(host("invalid legacy scene receiver inheritance"));
+            }
+            let a = vm.assembly(ty.assembly)?;
+            let def = a.type_def(ty.token)?;
+            if let Some(token) = def.methods.iter().copied().find(|&token| {
+                a.method(token).is_ok_and(|m| {
+                    m.name == EVENT
+                        && m.signature.has_this
+                        && m.signature.generic_arity == 0
+                        && m.signature.params == [TypeSig::I4]
+                        && m.signature.return_type == TypeSig::Void
+                })
+            }) {
+                let mut method = MethodHandle::new(ty.assembly, token);
+                method.type_args = ty.generic_args.into();
+                lifecycle::guarded(e, vm, EVENT, |vm| {
+                    vm.invoke(method, &[Value::Object(wrapper), Value::I32(index)])
+                })?;
+                break;
+            }
+            let Some(base) = def.extends else { break };
+            ty = vm.resolve_type(ty.assembly, base, &ty.generic_args, &[])?;
+        }
+    }
+    Ok(())
+}
 
 pub(super) fn install(vm: &mut Runtime, e: &Shared) {
     let Some(module) = vm
@@ -15,6 +76,21 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
     else {
         return;
     };
+    if legacy3(e, vm)
+        && let Ok(h) = vm.find_method(module, APP, "LoadLevelAsync", 4)
+        && let Ok(a) = vm.assembly(module)
+        && a.method(h.token).is_ok_and(|m| {
+            m.body.is_none() && m.impl_flags & 0x1000 != 0 && !m.signature.has_this
+                && m.signature.generic_arity == 0
+                && m.signature.params == [TypeSig::String, TypeSig::I4, TypeSig::Bool, TypeSig::Bool]
+                && matches!(m.signature.return_type, TypeSig::Class(t) if a.type_name(t).is_ok_and(|s| s == "UnityEngine.AsyncOperation"))
+        })
+    {
+        on(vm, e, APP, &["LoadLevelAsync"], 4, true, |e, vm, a| {
+            request(e, vm, &a[0], a[1].as_i32()?, bool_arg(&a[2])?, bool_arg(&a[3])?)
+        });
+    }
+
     for (public, internal, result) in [
         (
             "get_loadedLevel",

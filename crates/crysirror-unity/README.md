@@ -443,6 +443,19 @@ For example, from the project root:
   RoomGirl_Data mscorlib System.Array CombineHashCodes 7 11
 ```
 
+## Unity 3.0 and 3.1 standalone player (serialized format 8)
+
+The Windows x86 Mono profiles for **3.0.0f5** and **3.1.0f4** use
+`mainData` for player settings and the first scene. Later build slots use
+`level0`, `level1`, and so on. The adapter selects the original engine
+module and compact Mono profile, then uses CrySirror's scene, input,
+rendering, audio and save services. The format-8 path supports a subset
+of native object types, including cameras, stock static meshes, materials,
+text assets and inline PCM16 WAV or Ogg Vorbis clips.
+
+See [Unity 3.x standalone validation](../../docs/validation/unity-3x-standalone.md)
+for fixture setup and the scope of the tested behavior.
+
 ## Unity 5.6 player data (serialized format 17)
 
 The COM3D2 5.6.4p2 profile reads object tables with 64-bit path IDs and

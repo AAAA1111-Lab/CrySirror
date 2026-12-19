@@ -240,14 +240,21 @@ pub(crate) fn mount_test_assets(e: &Engine, modules: &std::path::Path, scope: &s
 impl Session {
     pub fn start(vm: &mut Runtime, mut setup: Setup, callbacks: &[Callback], now: u64) -> Result<Self> {
         let mut files = Files::new(setup.storage.clone(), &setup.data_dir, std::mem::take(&mut setup.registry));
-        let managers_index = files.player_file("globalgamemanagers")?;
+        files.select_original_player(vm, &setup.unity_version);
+        let manager_name = files.manager_filename();
+        let managers_index = files.player_file(manager_name)?;
         let managers = &files.files[managers_index].file;
-        let quit_profile = quit::Profile::for_player(&setup.unity_version, managers.platform);
+        let quit_profile = if manager_name == "mainData" {
+            Some(quit::Profile::Legacy)
+        } else {
+            quit::Profile::for_player(&setup.unity_version, managers.platform)
+        };
         let (tags, layers, sorting_layers) = tag_manager(managers);
-        let resources = {
-            let f = &files.files[managers_index].file;
-            match f.objects.iter().find(|o| o.class_id == class_id::RESOURCE_MANAGER) {
-                Some(info) => crate::classes::resource_container_64(&f.bytes(info)?)?
+        let resources = if manager_name == "mainData" {
+            crate::player::legacy3::resources(managers)?
+        } else {
+            match managers.objects.iter().find(|o| o.class_id == class_id::RESOURCE_MANAGER) {
+                Some(info) => crate::classes::resource_container_64(&managers.bytes(info)?)?
                     .into_iter()
                     .map(|(n, p)| (n.to_ascii_lowercase(), p))
                     .collect(),

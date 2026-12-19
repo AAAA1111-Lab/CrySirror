@@ -6,6 +6,7 @@ pub(crate) use buffers::{VertexImage, vertex_image};
 mod static_batch;
 pub(crate) use buffers::Buffers;
 mod skin_channels;
+mod legacy3;
 use super::on;
 use crate::native::{
     Engine, R, Shared,
@@ -41,6 +42,14 @@ pub(crate) fn mesh(e: &Engine, id: i32) -> R<std::sync::Arc<MeshData>> {
             _ => (None, None),
         }
     };
+    if let Some(src) = source
+        && let Some(raw) = e.files()?.original3_mesh_body(src).map_err(crate::native::anyhow_err)?
+    {
+        let geometry = legacy3::decode(&raw).map_err(crate::native::anyhow_err)?;
+        let mut gfx = e.gfx()?;
+        gfx.store_mesh(id, geometry);
+        return gfx.meshes.get(&id).cloned().ok_or_else(|| host("Unity format-8 mesh storage"));
+    }
     if fields.is_none() && let Some(src) = source {
         fields = Some(e.files()?.decode(src).map_err(crate::native::anyhow_err)?);
     }
@@ -297,6 +306,7 @@ fn recalculate_surface(mesh: &mut MeshData, tangents: bool) {
 }
 
 pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
+    legacy3::install(vm, e);
     static_batch::install(vm,e);
     skin_channels::install(vm, e);
     const M: &str = "UnityEngine.Mesh";

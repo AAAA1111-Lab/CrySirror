@@ -5,7 +5,7 @@ mod dynamic;
 use crate::player_scene::StartupScene;
 use anyhow::{Context, Result};
 use crysirror_dotnet::clr::{
-    Error, ObjectRef, Runtime, TypeHandle, Value, heap::RootedObject, runtime::MethodKey,
+    Error, ObjectRef, Runtime, TypeHandle, Value, heap::RootedObject, metadata::{Assembly, TypeSig}, runtime::MethodKey,
 };
 use std::{
     collections::HashMap,
@@ -278,23 +278,43 @@ pub(crate) fn install_identity(vm: &mut Runtime) {
     );
 }
 
-/// Unity 5.6 registers MonoBehaviour::.ctor at a return-only native entry
-/// (Windows x64 RVA 0x828730). Scene attachment supplies the native identity.
-/// The later CoreModule ABI provides the managed Behaviour constructor chain.
-pub(crate) fn install_legacy_constructor(vm: &mut Runtime, version: &str) -> Result<()> {
-    if !version.starts_with("5.6.") {
-        return Ok(());
-    }
-    let Some(module) = vm
-        .assemblies()
-        .find(|(_, a)| a.name == "UnityEngine")
+pub(crate) fn original_unity3_assembly(assembly: &Assembly, version: &str) -> bool {
+    let mvid = match version {
+        "3.0.0f5" => [0xbd, 0x07, 0x22, 0xce, 0x93, 0x26, 0x7f, 0x4b, 0xa7, 0x05, 0x62, 0xb2, 0x65, 0x1d, 0x02, 0xfd],
+        "3.1.0f4" => [0x42, 0x4b, 0xd5, 0xa7, 0xdf, 0xc0, 0x65, 0x41, 0xbe, 0x50, 0xf7, 0xf7, 0x64, 0x76, 0xc2, 0x74],
+        _ => return false,
+    };
+    assembly.name == "UnityEngine" && assembly.module_version_id == mvid
+}
+
+pub(crate) fn original_unity3_engine(vm: &Runtime, version: &str) -> Option<usize> {
+    vm.assemblies()
+        .find(|(_, assembly)| original_unity3_assembly(assembly, version))
         .map(|(id, _)| id)
-    else {
+}
+
+/// These monolithic players register MonoBehaviour::.ctor at a return-only native entry.
+/// Scene attachment supplies the native identity.
+pub(crate) fn install_legacy_constructor(vm: &mut Runtime, version: &str) -> Result<()> {
+    let module = if version.starts_with("5.6.") {
+        vm.assemblies()
+            .find(|(_, assembly)| assembly.name == "UnityEngine")
+            .map(|(id, _)| id)
+    } else {
+        original_unity3_engine(vm, version)
+    };
+    let Some(module) = module else {
         return Ok(());
     };
     let ctor = vm.find_method(module, "UnityEngine.MonoBehaviour", ".ctor", 0)?;
     let def = vm.assembly(module)?.method(ctor.token)?;
-    if def.body.is_none() && def.impl_flags & 0x1000 != 0 {
+    if def.body.is_none()
+        && def.impl_flags & 0x1000 != 0
+        && def.signature.has_this
+        && def.signature.params.is_empty()
+        && def.signature.generic_arity == 0
+        && def.signature.return_type == TypeSig::Void
+    {
         vm.bind(
             MethodKey::new("UnityEngine.MonoBehaviour", ".ctor", &[], false),
             |_, _| Ok(None),

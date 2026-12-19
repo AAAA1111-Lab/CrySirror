@@ -9,6 +9,7 @@ pub(crate) mod loading;
 pub(crate) mod output;
 pub(crate) mod remaining;
 pub(crate) mod clip_provider;
+mod legacy3;
 mod lowpass_2019;
 use super::{
     on,
@@ -429,15 +430,29 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     };
     on(vm, e, AS, &["PlayOneShotHelper"], 3, true, shot);
     on(vm, e, AS, &["PlayOneShotHelper"], 2, false, shot);
-    on(vm, e, AS, &["Stop"], 0, false, |e, _, a| {
-        let id = e.world()?.id(&a[0])?;
-        if let Some(v) = e.audio()?.voices.get_mut(&id) {
-            v.playing = false;
-            v.cursor = 0.;
-            v.stop_one_shots();
-        }
-        Ok(None)
-    });
+    if legacy3::source_icall(vm, e, "PlayOneShot", false, |assembly| {
+        use crysirror_dotnet::clr::metadata::TypeSig;
+        Some(vec![TypeSig::Class(assembly.type_def_by_name("UnityEngine.AudioClip")?), TypeSig::R4])
+    }, 2) {
+        on(vm, e, AS, &["PlayOneShot"], 2, false, shot);
+    }
+    if legacy3::source_icall(vm, e, "INTERNAL_CALL_Stop", true, |assembly| {
+        use crysirror_dotnet::clr::metadata::TypeSig;
+        Some(vec![TypeSig::Class(assembly.type_def_by_name(AS)?)])
+    }, 1) {
+        on(vm, e, AS, &["INTERNAL_CALL_Stop"], 1, true, |e, _, a| legacy3::stop(e, &a[0]));
+    }
+    if crate::player_objects::original_unity3_engine(vm, &e.unity_version).is_none() {
+        on(vm, e, AS, &["Stop"], 0, false, |e, _, a| {
+            let id = e.world()?.id(&a[0])?;
+            if let Some(v) = e.audio()?.voices.get_mut(&id) {
+                v.playing = false;
+                v.cursor = 0.;
+                v.stop_one_shots();
+            }
+            Ok(None)
+        });
+    }
     on(vm, e, AS, &["Stop"], 1, false, |e, _, a| {
         let id = e.world()?.id(&a[0])?;
         if let Some(v) = e.audio()?.voices.get_mut(&id) {
@@ -569,6 +584,9 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         let id = e.world()?.id(&a[0])?;
         if let Some(pcm) = e.audio()?.runtime_clips.get(&id) {
             return Ok(Some(Value::I32(pcm.frames)));
+        }
+        if let Some(frames) = legacy3::samples(e, id)? {
+            return Ok(Some(Value::I32(frames)));
         }
         let len = props::get_num(e, id, "m_Length", 0.0)?;
         let freq = props::get_num(e, id, "m_Frequency", 44100.0)?;

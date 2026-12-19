@@ -53,7 +53,7 @@ impl Engine {
         let id = t.1;
         t.0.insert(id, Operation { wrapper: Some(rooted), allow_activation: true, ..op });
         drop(t);
-        vm.set_field(obj, "m_Ptr", Value::NativeInt(id))?;
+        vm.set_field(obj, operation_pointer_field(self, vm), Value::NativeInt(id))?;
         Ok((obj, id))
     }
     pub(crate) fn with_op<T>(&self, id: isize, f: impl FnOnce(&mut Operation) -> T) -> R<T> {
@@ -103,10 +103,19 @@ impl Engine {
     }
 }
 
-fn op_id(vm: &mut Runtime, this: &Value) -> R<isize> {
-    match vm.get_field(this.as_object()?, "m_Ptr")? {
+fn operation_pointer_field(e: &Engine, vm: &Runtime) -> &'static str {
+    if crate::player_objects::original_unity3_engine(vm, &e.unity_version).is_some() {
+        "m_AsyncOperation"
+    } else {
+        "m_Ptr"
+    }
+}
+
+fn op_id(e: &Engine, vm: &mut Runtime, this: &Value) -> R<isize> {
+    let field = operation_pointer_field(e, vm);
+    match vm.get_field(this.as_object()?, field)? {
         Value::NativeInt(p) => Ok(p),
-        other => Err(host(format!("AsyncOperation m_Ptr {}", other.kind()))),
+        other => Err(host(format!("AsyncOperation {field} {}", other.kind()))),
     }
 }
 
@@ -160,7 +169,7 @@ fn load_requested(e: &Engine, vm: &mut Runtime, source: SceneSource, additive: b
         super::auto::release_scene(e, handle)?;
         return Err(err);
     }
-    if previous != e.world()?.active_scene {
+    if previous != e.world()?.active_scene && !legacy_application::legacy3(e, vm) {
         let old = scene_value(e, vm, previous)?;
         let new = scene_value(e, vm, handle)?;
         invoke_scene_event(e, vm, "Internal_ActiveSceneChanged", vec![old, new])?;
@@ -187,8 +196,13 @@ fn load_file_into(e: &Engine, vm: &mut Runtime, file: usize, handle: i32, additi
     }
     let scripts = lifecycle::scripts_of(e, &gos)?;
     lifecycle::activate(e, vm, &scripts)?;
-    let scene = scene_value(e, vm, handle)?;
-    invoke_scene_event(e, vm, "Internal_SceneLoaded", vec![scene, Value::I32(i32::from(additive))])?;
+    if legacy_application::legacy3(e, vm) {
+        let index = e.world()?.scene(handle).map_or(-1, |s| s.build_index);
+        legacy_application::level_loaded(e, vm, index)?;
+    } else {
+        let scene = scene_value(e, vm, handle)?;
+        invoke_scene_event(e, vm, "Internal_SceneLoaded", vec![scene, Value::I32(i32::from(additive))])?;
+    }
     Ok(())
 }
 
@@ -201,8 +215,12 @@ fn unload_scene(e: &Engine, vm: &mut Runtime, handle: i32) -> R<()> {
     // Event handlers can still inspect the just-unloaded scene's name and
     // path. Its roots have been removed and isLoaded already reports false.
     if let Some(s) = e.world()?.scene_mut(handle) { s.loaded = false; }
-    let scene = scene_value(e, vm, handle)?;
-    let notified = invoke_scene_event(e, vm, "Internal_SceneUnloaded", vec![scene]);
+    let notified = if legacy_application::legacy3(e, vm) {
+        Ok(())
+    } else {
+        let scene = scene_value(e, vm, handle)?;
+        invoke_scene_event(e, vm, "Internal_SceneUnloaded", vec![scene])
+    };
     e.world()?.scenes.retain(|s| s.handle != handle);
     super::auto::release_scene(e, handle)?;
     notified
@@ -585,19 +603,19 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
 
     const AO: &str = "UnityEngine.AsyncOperation";
     on(vm, e, AO, &["get_isDone"], 0, false, |e, vm, a| {
-        let id = op_id(vm, &a[0])?;
+        let id = op_id(e, vm, &a[0])?;
         Ok(boolean(e.with_op(id, |o| o.done)?))
     });
     on(vm, e, AO, &["get_progress"], 0, false, |e, vm, a| {
-        let id = op_id(vm, &a[0])?;
+        let id = op_id(e, vm, &a[0])?;
         Ok(Some(Value::F32(e.with_op(id, |o| o.progress)?)))
     });
     on(vm, e, AO, &["get_allowSceneActivation"], 0, false, |e, vm, a| {
-        let id = op_id(vm, &a[0])?;
+        let id = op_id(e, vm, &a[0])?;
         Ok(boolean(e.with_op(id, |o| o.allow_activation)?))
     });
     on(vm, e, AO, &["set_allowSceneActivation"], 1, false, |e, vm, a| {
-        let id = op_id(vm, &a[0])?;
+        let id = op_id(e, vm, &a[0])?;
         let v = bool_arg(&a[1])?;
         e.with_op(id, |o| {
             // The standalone LoadSceneOperation overrides this setter; the
@@ -607,11 +625,11 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         Ok(None)
     });
     on(vm, e, AO, &["get_priority"], 0, false, |e, vm, a| {
-        let id = op_id(vm, &a[0])?;
+        let id = op_id(e, vm, &a[0])?;
         Ok(Some(Value::I32(e.with_op(id, |o| o.priority)?)))
     });
     on(vm, e, AO, &["set_priority"], 1, false, |e, vm, a| {
-        let id = op_id(vm, &a[0])?;
+        let id = op_id(e, vm, &a[0])?;
         let v = a[1].as_i32()?;
         e.with_op(id, |o| o.priority = v)?;
         Ok(None)

@@ -170,6 +170,9 @@ pub(super) fn load_imported(
     id: i32,
     permit: crysirror_tasks::TaskPermit,
 ) -> Result<Task<super::loading::Data>> {
+    if let Some(clip) = super::legacy3::inline(e, id)? {
+        return permit.spawn(move |cancel| clip.prepare(&cancel));
+    }
     let (fields, _) = props::component_fields(e, id)?;
     let channels = fields
         .int("m_Channels")

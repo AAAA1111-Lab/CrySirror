@@ -1,0 +1,448 @@
+// SPDX-License-Identifier: MPL-2.0
+use super::*;
+use crate::{
+    native::render,
+    player::{Backend, Live, prepare},
+};
+use crysirror_core::service::{InputFrame, buttons};
+use std::{
+    collections::BTreeMap,
+    env, fs,
+    path::{Path, PathBuf},
+    sync::Mutex,
+};
+
+struct Fixture {
+    root: PathBuf,
+    saves: Mutex<BTreeMap<String, Vec<u8>>>,
+    overrides: Mutex<BTreeMap<String, Vec<u8>>>,
+    read_assets: Mutex<Vec<String>>,
+}
+impl Fixture {
+    fn storage(root: &Path) -> Arc<Fixture> {
+        Arc::new(Fixture {
+            root: root.into(),
+            saves: Mutex::default(),
+            overrides: Mutex::default(),
+            read_assets: Mutex::default(),
+        })
+    }
+}
+impl ClientStorage for Fixture {
+    fn read(&self, path: &VfsPath) -> crysirror_core::Result<Vec<u8>> {
+        if path.mount() == Mount::Save {
+            return self
+                .saves
+                .lock()
+                .unwrap()
+                .get(path.relative())
+                .cloned()
+                .ok_or(Error::NotFound);
+        }
+        self.read_assets
+            .lock()
+            .unwrap()
+            .push(path.relative().to_owned());
+        if let Some(buffer) = self.overrides.lock().unwrap().get(path.relative()) {
+            return Ok(buffer.clone());
+        }
+        fs::read(self.root.join(path.relative())).map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                Error::NotFound
+            } else {
+                Error::Invalid("format-8 fixture read")
+            }
+        })
+    }
+    fn write_atomic(&self, path: &VfsPath, data: &[u8]) -> crysirror_core::Result<()> {
+        assert_eq!(path.mount(), Mount::Save);
+        self.saves
+            .lock()
+            .unwrap()
+            .insert(path.relative().to_owned(), data.to_vec());
+        Ok(())
+    }
+    fn remove(&self, path: &VfsPath) -> crysirror_core::Result<()> {
+        assert_eq!(path.mount(), Mount::Save);
+        self.saves.lock().unwrap().remove(path.relative());
+        Ok(())
+    }
+    fn list(&self, _: Mount, _: &str) -> crysirror_core::Result<Vec<String>> {
+        Ok(vec![])
+    }
+}
+
+fn fixture() -> Result<(PathBuf, Config)> {
+    let root = PathBuf::from(env::var_os("UNITY_3_FORMAT8_BOOT").context("UNITY_3_FORMAT8_BOOT")?);
+    let config = Config {
+        data_dir: "Fixture_Data".into(),
+        canvas: None,
+        backend: Backend::Mono,
+    };
+    Ok((root, config))
+}
+
+#[test]
+#[ignore = "compile and build fixture.py with the exact original 3.0.0f5 or 3.1.0f4 Win32 Mono frameworks; set UNITY_3_FORMAT8_BOOT"]
+fn original_compact3_boots_authored_format8_player() -> Result<()> {
+    let (root, config) = fixture()?;
+    let storage = Fixture::storage(&root);
+    let mut live = Live::start(
+        prepare(config, storage.clone(), Cancellation::default())?,
+        0,
+    )?;
+    assert_eq!(live.scene_name, "Assets/First.unity");
+    assert_eq!(live.receiver_count, 1);
+    assert!(
+        !storage
+            .read_assets
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|p| p.ends_with("/level0"))
+    );
+
+    let session = live.session.as_mut().context("native world")?;
+    let mut vm = live.domain.lock()?;
+    let script = vm
+        .assemblies()
+        .find(|(_, a)| a.name == "FixtureRoot")
+        .map(|(id, _)| id)
+        .context("script assembly")?;
+    let trace = |vm: &mut crysirror_dotnet::clr::Runtime| -> Result<String> {
+        let value = vm
+            .invoke_static(script, "HistoricalFixture.First", "ReadTrace", &[])?
+            .context("marker")?;
+        Ok(crate::native::text(vm, &value)?)
+    };
+    assert_eq!(trace(&mut vm)?, "ARE0", "{:?}", session.take_log());
+    let render_a = render::frame(&session.engine, &mut vm)?;
+    assert_eq!(
+        render_a.clears,
+        vec![(0, [0., 0., 320., 240.], [0, 0, 255, 255])]
+    );
+    session.update(&mut vm, 16)?;
+    assert_eq!(trace(&mut vm)?, "ARE0SU");
+    session.engine.input()?.receive(
+        InputFrame {
+            buttons_pressed: buttons::SPACE,
+            buttons_down: buttons::SPACE,
+            ..Default::default()
+        },
+        240.,
+    );
+    session.update(&mut vm, 32)?;
+    assert_eq!(trace(&mut vm)?, "ARE0SUUK");
+    session.engine.input()?.receive(InputFrame::default(), 240.);
+    session.update(&mut vm, 48)?;
+    assert_eq!(trace(&mut vm)?, "ARE0SUUKDXBF1TW");
+    assert!(
+        storage
+            .read_assets
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|p| p.ends_with("/level0"))
+    );
+
+    let render_b = render::frame(&session.engine, &mut vm)?;
+    assert_eq!(
+        render_b.clears,
+        vec![(0, [0., 0., 320., 240.], [0, 255, 0, 255])]
+    );
+    session.engine.input()?.receive(
+        InputFrame {
+            buttons_pressed: buttons::ESCAPE,
+            buttons_down: buttons::ESCAPE,
+            ..Default::default()
+        },
+        240.,
+    );
+    session.update(&mut vm, 64)?;
+    assert!(session.quit_pending()?);
+    assert_eq!(session.finish_quit(&mut vm)?, Some(0));
+    assert_eq!(
+        trace(&mut vm)?,
+        "ARE0SUUKDXBF1TWWVQdx",
+        "{:?}",
+        session.take_log()
+    );
+    {
+        let world = session.engine.world()?;
+        assert!(world.scenes.is_empty());
+        assert!(
+            world
+                .objects
+                .values()
+                .all(|o| matches!(o.kind, crate::native::world::Kind::Asset(_))),
+            "historical scene teardown left live scene objects"
+        );
+    }
+    let version = session.engine.unity_version.clone();
+    let weak = Arc::downgrade(&session.engine);
+    drop(vm);
+    drop(live); // the real public Player drops Live after accepted quit, too
+    assert!(
+        weak.upgrade().is_none(),
+        "session/asset cache survived Player shutdown"
+    );
+    let state = storage.saves.lock().unwrap();
+    assert_eq!(state.len(), 1);
+    let prefs = state.values().next().unwrap();
+    assert!(prefs.starts_with(b"CSUPREF1"));
+    let marker: Vec<_> = "ARE0SUUKDXBF1TWWVQdx"
+        .encode_utf16()
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    assert!(prefs.windows(marker.len()).any(|part| part == marker));
+    assert!(
+        !storage
+            .read_assets
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|p| p.ends_with("/globalgamemanagers"))
+    );
+
+    eprintln!(
+        "{}: authored mainData scene A and level0 scene B, official DLLs; ARE0SUUKDXBF1TWWVQdx; TextAsset/keyboard/clear blue→green/exit 0",
+        version
+    );
+    Ok(())
+}
+
+#[test]
+fn compact3_format8_class_decoders_do_not_consume_guessed_script_fields() -> Result<()> {
+    // Exact original MonoBehaviour prefix; future serializer tails require
+    // proved class layout and cannot silently be dropped.
+    let mut mb = Vec::new();
+    mb.extend([0, 1].into_iter().flat_map(i32::to_le_bytes));
+    mb.extend([1, 0, 0, 0]);
+    mb.extend([0, 5, 0].into_iter().flat_map(i32::to_le_bytes));
+    assert_eq!(
+        decode(id::MONO_BEHAVIOUR, &mb)?.pptr("m_Script"),
+        Some(PPtr {
+            file_id: 0,
+            path_id: 5
+        })
+    );
+    mb.extend([0x42, 0, 0, 0]);
+    assert!(
+        decode(id::MONO_BEHAVIOUR, &mb)
+            .unwrap_err()
+            .to_string()
+            .contains("managed fields")
+    );
+    assert!(
+        decode(999, &[])
+            .unwrap_err()
+            .to_string()
+            .contains("unsupported")
+    );
+    assert!(!plain_dll("../FixtureRoot.dll"));
+    assert!(!plain_dll("C:\\FixtureRoot.dll"));
+    assert!(!plain_dll("foo\0.dll"));
+    Ok(())
+}
+
+#[test]
+#[ignore = "set UNITY_3_FORMAT8_BOOT and build fixture.py with --compare-profiles"]
+fn original_compact3_format8_rejects_editor_wrong_module_and_scene() -> Result<()> {
+    let (root, config) = fixture()?;
+    let storage = Fixture::storage(&root);
+    let main_path = "Fixture_Data/mainData";
+    let main_bytes = fs::read(root.join(main_path))?;
+    let mut editor = main_bytes.clone();
+    let len = u32::from_be_bytes(editor[..4].try_into()?) as usize;
+    let footer = editor.len() - len;
+    let version_end = editor[footer + 1..].iter().position(|&b| b == 0).unwrap();
+    let platform = footer + 2 + version_end;
+    editor[platform..platform + 4].copy_from_slice(&(-2i32).to_le_bytes());
+    storage
+        .overrides
+        .lock()
+        .unwrap()
+        .insert(main_path.into(), editor);
+    let error = prepare(config.clone(), storage.clone(), Cancellation::default())
+        .err()
+        .context("Editor-format negative")?;
+    assert!(format!("{error:#}").contains("target platform -2"));
+    storage.overrides.lock().unwrap().clear();
+
+    let dll_path = "Fixture_Data/Managed/UnityEngine.dll";
+    let mut engine = fs::read(root.join(dll_path))?;
+    let rel = std::str::from_utf8(&main_bytes[footer + 1..platform - 1])?;
+    let mvid = match rel {
+        "3.0.0f5" => [
+            0xbd, 0x07, 0x22, 0xce, 0x93, 0x26, 0x7f, 0x4b, 0xa7, 0x05, 0x62, 0xb2, 0x65, 0x1d,
+            0x02, 0xfd,
+        ],
+        "3.1.0f4" => [
+            0x42, 0x4b, 0xd5, 0xa7, 0xdf, 0xc0, 0x65, 0x41, 0xbe, 0x50, 0xf7, 0xf7, 0x64, 0x76,
+            0xc2, 0x74,
+        ],
+        _ => bail!("unexpected version {rel}"),
+    };
+    let offset = engine
+        .windows(16)
+        .position(|bytes| bytes == mvid)
+        .context("original MVID literal")?;
+    engine[offset] ^= 1;
+    storage
+        .overrides
+        .lock()
+        .unwrap()
+        .insert(dll_path.into(), engine);
+    let error = prepare(config.clone(), storage.clone(), Cancellation::default())
+        .err()
+        .context("wrong-module negative")?;
+    assert!(
+        format!("{error:#}").contains("original Win32 UnityEngine module"),
+        "{error:#}"
+    );
+    storage.overrides.lock().unwrap().clear();
+
+    storage.overrides.lock().unwrap().insert(
+        "Fixture_Data/level0".into(),
+        fs::read(root.join("Fixture_Data/wrongLevel"))?,
+    );
+    let mut live = Live::start(prepare(config, storage, Cancellation::default())?, 0)?;
+    let session = live.session.as_mut().context("native")?;
+    let mut vm = live.domain.lock()?;
+    session.engine.input()?.receive(
+        InputFrame {
+            buttons_pressed: buttons::SPACE,
+            buttons_down: buttons::SPACE,
+            ..Default::default()
+        },
+        240.,
+    );
+    session.update(&mut vm, 16)?;
+    let error = session
+        .update(&mut vm, 32)
+        .err()
+        .context("wrong-release scene negative")?;
+    assert!(
+        error.to_string().contains("scene release mismatch"),
+        "{error}"
+    );
+    let frame = render::frame(&session.engine, &mut vm)?;
+    assert_eq!(
+        frame.clears,
+        vec![(0, [0., 0., 320., 240.], [0, 0, 255, 255])]
+    );
+    eprintln!(
+        "{rel}: Editor platform, altered UnityEngine MVID and mismatched level0 rejected; scene A stays live"
+    );
+    Ok(())
+}
+
+#[test]
+#[ignore = "generate the extended fixture and set UNITY_3_FORMAT8_BOOT + UNITY_FORMAT8_RESOURCES_FILENAME for exact original stock resources"]
+fn original_compact3_mesh_public_cube() -> Result<()> {
+    use crate::native::gfx::MeshData;
+    use crysirror_dotnet::clr::Value;
+    let (root, config) = fixture()?;
+    let storage = Fixture::storage(&root);
+    storage.overrides.lock().unwrap().insert(
+        "Fixture_Data/Resources/unity default resources".into(),
+        fs::read(env::var("UNITY_FORMAT8_RESOURCES_FILENAME")?)?,
+    );
+    let live = Live::start(prepare(config, storage, Cancellation::default())?, 0)?;
+    let session = live.session.as_ref().context("native")?;
+    let mut vm = live.domain.lock()?;
+    let script = vm
+        .assemblies()
+        .find(|(_, a)| a.name == "FixtureRoot")
+        .map(|(id, _)| id)
+        .context("script assembly")?;
+    let cube = vm
+        .invoke_static(script, "HistoricalFixture.First", "StockCube", &[])?
+        .context("stock Cube")?;
+    let id = session.engine.world()?.id(&cube)?;
+    let original: std::sync::Arc<MeshData> = crate::native::bind::mesh::mesh(&session.engine, id)?;
+    assert_eq!(original.positions.len(), 24);
+    assert_eq!(original.submeshes[0].indices.len(), 36);
+    let mesh = crate::player_objects::original_unity3_engine(&vm, &session.engine.unity_version)
+        .context("original ABI")?;
+    let owner = "UnityEngine.Mesh";
+    for (name, count) in [
+        ("get_vertices", 24),
+        ("get_normals", 24),
+        ("get_tangents", 24),
+        ("get_uv", 24),
+        ("get_uv2", 24),
+        ("get_colors", 0),
+        ("get_triangles", 36),
+    ] {
+        let h = vm.find_method(mesh, owner, name, 0)?;
+        assert!(vm.has_any_binding(owner, name, 0, false));
+        let result = vm
+            .invoke(h, std::slice::from_ref(&cube))?
+            .context("mesh channel")?;
+        assert_eq!(vm.array_values(&result)?.len(), count, "{name}");
+    }
+    let h = vm.find_method(mesh, owner, "GetTriangles", 1)?;
+    let result = vm
+        .invoke(h.clone(), &[cube.clone(), Value::I32(0)])?
+        .context("mesh triangles")?;
+    let managed: Vec<_> = vm
+        .array_values(&result)?
+        .iter()
+        .map(|v| v.as_i32().map(|i| i as u32))
+        .collect::<Result<_, _>>()?;
+    assert_eq!(managed, original.submeshes[0].indices);
+    let result = vm
+        .invoke(h, &[cube, Value::I32(-1)])?
+        .context("negative GetTriangles")?;
+    assert!(vm.array_values(&result)?.is_empty());
+    eprintln!(
+        "{} original Resources.GetBuiltinResource→Cube→eight managed Mesh readers",
+        session.engine.unity_version
+    );
+    Ok(())
+}
+
+#[test]
+#[ignore = "set UNITY_3_FORMAT8_BOOT to the authored fixture with --builtins copied from the original Win32 default resources"]
+fn original_compact3_scene_emits_stock_cube_geometry() -> Result<()> {
+    let (root, config) = fixture()?;
+    let authored = Fixture::storage(&root);
+    let live = Live::start(prepare(config, authored, Cancellation::default())?, 0)?;
+    let session = live.session.as_ref().context("native session")?;
+    let mut vm = live.domain.lock()?;
+    let e = &session.engine;
+    let frame = render::frame(e, &mut vm)?;
+    assert_eq!(frame.clears[0].2, [0, 0, 255, 255]);
+    let entries: Vec<_> = e
+        .world()?
+        .objects
+        .values()
+        .filter(|o| o.class == crate::class_id::MESH_RENDERER)
+        .map(|o| o.name.clone())
+        .collect();
+    assert_eq!(entries.len(), 1);
+    let file = e.files()?.player_file("library/unity default resources")?;
+    let material = e.files()?.decode(crate::native::assets::Source {
+        file,
+        path_id: 10302,
+    })?;
+    assert_eq!(material.string("m_Name"), Some("Default-Diffuse"));
+    assert_eq!(
+        material.pptr("m_Shader"),
+        Some(PPtr {
+            file_id: 0,
+            path_id: 7
+        })
+    );
+    let shader = e
+        .files()?
+        .decode(crate::native::assets::Source { file, path_id: 7 })?;
+    assert_eq!(shader.string("m_Name"), Some("Normal-Diffuse"));
+    assert_eq!(shader.string("m_Format8ShaderName"), Some("Diffuse"));
+    eprintln!(
+        "{}: scene MeshRenderer references real original Cube / Default-Diffuse / Diffuse",
+        e.unity_version
+    );
+    Ok(())
+}

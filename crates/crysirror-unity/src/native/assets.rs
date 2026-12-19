@@ -96,6 +96,7 @@ pub(crate) use particle_source::ParticleSource;
 pub(crate) struct Files {
     pub(super) sources: Arc<sources::Sources>,
     data_dir: String,
+    original_unity3: Option<String>,
     pub files: Vec<LoadedFile>,
     pub(super) unavailable_after_patch: std::collections::HashSet<Source>,
     by_name: HashMap<String, usize>,
@@ -120,6 +121,7 @@ impl Files {
         Self {
             sources: Arc::new(sources::Sources::new(storage)),
             data_dir: data_dir.to_owned(),
+            original_unity3: None,
             files: Vec::new(),
             unavailable_after_patch: std::collections::HashSet::new(),
             by_name: HashMap::new(),
@@ -131,11 +133,32 @@ impl Files {
         }
     }
 
+    pub(super) fn select_original_player(&mut self, vm: &super::Runtime, version: &str) {
+        self.original_unity3 =
+            crate::player_objects::original_unity3_engine(vm, version).map(|_| version.to_owned());
+    }
+
+    pub(super) fn manager_filename(&self) -> &'static str {
+        if self.original_unity3.is_some() {
+            "mainData"
+        } else {
+            "globalgamemanagers"
+        }
+    }
+
+    pub(super) fn player_level_name(&self, index: i32) -> std::borrow::Cow<'static, str> {
+        match (self.original_unity3.is_some(), index) {
+            (true, 0) => "mainData".into(),
+            (true, i) if i > 0 => format!("level{}", i - 1).into(),
+            (_, i) => format!("level{i}").into(),
+        }
+    }
+
     /// ScriptMapper (class 94) indexes included shaders across the player
     /// files. The index stores PPtrs, so lookup never scans shader bytecode.
     pub fn registered_shader(&mut self, name: &str) -> Result<Option<(usize, crate::PPtr)>> {
         if self.shader_catalog.is_none() {
-            let managers = self.player_file("globalgamemanagers")?;
+            let managers = self.player_file(self.manager_filename())?;
             let file = &self.files[managers].file;
             let mut catalog = HashMap::new();
             for info in file.objects.iter().filter(|o| o.class_id == 94) {
@@ -174,6 +197,7 @@ impl Files {
         }
         // Built-in resources live under `Resources/` in the data directory.
         let relative = match k.as_str() {
+            "maindata" if self.original_unity3.is_some() => "mainData".to_owned(),
             "library/unity default resources" => "Resources/unity default resources".to_owned(),
             "resources/unity_builtin_extra" => "Resources/unity_builtin_extra".to_owned(),
             other => other.to_owned(),
@@ -181,6 +205,17 @@ impl Files {
         let path = self.data_path(&relative)?;
         let source = self.reader(&path)?;
         let file = SerializedFile::open(source).with_context(|| format!("Unity file {name}"))?;
+        if let Some(expected) = &self.original_unity3
+            && (k == "maindata" || k.strip_prefix("level").is_some_and(|n| {
+                !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())
+            }))
+        {
+            anyhow::ensure!(
+                file.format == 8 && !file.big_endian && file.platform == 5
+                    && file.unity_version == *expected,
+                "Unity format-8 scene release mismatch in {name}"
+            );
+        }
         let mut streams = HashMap::new();
         for suffix in [".resS", ".resource"] {
             let stream = format!("{relative}{suffix}");
@@ -384,12 +419,28 @@ impl Files {
         Ok(String::from_utf8(buf).ok())
     }
 
+    pub(super) fn original3_mesh_body(&self, src: Source) -> Result<Option<Vec<u8>>> {
+        let file = &self.files[src.file].file;
+        if file.format != 8 || self.original_unity3.is_none() {
+            return Ok(None);
+        }
+        let info = self.info(src)?;
+        if info.class_id != crate::class_id::MESH {
+            return Ok(None);
+        }
+        anyhow::ensure!(info.size <= 64 << 20, "Unity format-8 Mesh exceeds byte budget");
+        file.bytes(&info).map(Some)
+    }
+
     /// Retain a reader into the original CAB instead of duplicating large
     /// inline images in every live texture. The usual mip and raw-data
     /// readers validate ranges against this image, never the enclosing CAB.
     pub fn decode_live(&mut self, src: Source, info: &crate::ObjectInfo) -> Result<Fields> {
         use crate::managed::Value;
-        if !matches!(info.class_id, 28 | 89 | 117 | 187) || info.size < 256 * 1024 {
+        if self.files[src.file].file.format <= 9
+            || !matches!(info.class_id, 28 | 89 | 117 | 187)
+            || info.size < 256 * 1024
+        {
             return self.decode(src);
         }
         let file = &self.files[src.file].file;
@@ -417,6 +468,16 @@ impl Files {
     pub fn decode(&self, src: Source) -> Result<Fields> {
         let f = &self.files[src.file];
         let info = self.info(src)?;
+        if f.file.format <= 9 && f.file.tree(&info).is_some() {
+            return f.file.decode(&info)
+                .with_context(|| format!("{} legacy object {}", f.name, src.path_id));
+        }
+        if f.file.format == 8 && self.original_unity3.is_some() {
+            anyhow::ensure!(!f.file.big_endian, "big-endian Unity format-8 player object");
+            anyhow::ensure!(info.size <= 65 << 20, "Unity format-8 object exceeds byte budget");
+            return crate::player::legacy3::decode(info.class_id, &f.file.bytes(&info)?)
+                .with_context(|| format!("{} format-8 object {}", f.name, src.path_id));
+        }
         let tree = self.tree(src).with_context(|| {
             format!(
                 "{} object {} (class {}) has no type tree",

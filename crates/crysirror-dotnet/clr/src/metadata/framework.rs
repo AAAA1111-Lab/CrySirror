@@ -139,6 +139,39 @@ pub fn public_key_token(public_key: &[u8]) -> [u8; 8] {
     std::array::from_fn(|index| digest[19 - index])
 }
 
+impl Assembly {
+    /// Identify the exact original shared compact desktop corlib (true),
+    /// or the exact System / System.Xml images (false) of Unity 3.0/3.1.
+    /// No name-based fallback or signing exception is established here.
+    pub(crate) fn original_unity3_compact_role(&self) -> Option<bool> {
+        if self.version != [2, 0, 5, 0]
+            || self.flags != 1
+            || !self.culture.is_empty()
+            || self.pe_machine != 0x014c
+            || self.pe_magic != 0x010b
+            || self.metadata_version != "v2.0.50727"
+        {
+            return None;
+        }
+        let (core, expected) = match (self.name.as_str(), self.module_name.as_str(), self.image.len()) {
+            ("mscorlib", "mscorlib.dll", 2_495_488) => (true, [
+                0xf3, 0x55, 0x59, 0x79, 0xe7, 0xe2, 0x16, 0x51, 0x9d, 0xf3,
+                0x48, 0xdf, 0xf9, 0x8f, 0x4d, 0x57, 0x2b, 0x5d, 0x6c, 0x94,
+            ]),
+            ("System", "System.dll", 1_068_544) => (false, [
+                0xbe, 0x19, 0x57, 0x51, 0x43, 0x11, 0x3b, 0x95, 0xf2, 0x73,
+                0x9f, 0x4d, 0xd9, 0xc3, 0xe3, 0x57, 0x1b, 0x00, 0x37, 0xd7,
+            ]),
+            ("System.Xml", "System.Xml.dll", 1_232_384) => (false, [
+                0x26, 0x94, 0xb4, 0x4c, 0x4b, 0x3b, 0x56, 0x87, 0x4e, 0xd0,
+                0xcc, 0xbe, 0x73, 0x6c, 0xd1, 0x52, 0x4f, 0x91, 0x31, 0x36,
+            ]),
+            _ => return None,
+        };
+        (sha1(&self.image) == expected).then_some(core)
+    }
+}
+
 pub(super) fn sha1(input: &[u8]) -> [u8; 20] {
     fn block(state: &mut [u32; 5], bytes: &[u8]) {
         let mut words = [0u32; 80];

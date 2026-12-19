@@ -21,7 +21,13 @@ pub(super) fn detect(
             continue;
         };
         let root = dir.join(data);
-        if !root.join("globalgamemanagers").is_file() || !root.join("level0").is_file() {
+        if !root.join("globalgamemanagers").is_file() {
+            if let Some(size) = legacy_win32(dir, &root)? {
+                candidates.push((exe, data, "mono", Some(size)));
+            }
+            continue;
+        }
+        if !root.join("level0").is_file() {
             continue;
         }
         let backend = if dir.join("GameAssembly.dll").is_file()
@@ -35,7 +41,7 @@ pub(super) fn detect(
         } else {
             continue;
         };
-        candidates.push((exe, data, backend));
+        candidates.push((exe, data, backend, None));
     }
     if candidates.is_empty() {
         return Ok(None);
@@ -45,19 +51,23 @@ pub(super) fn detect(
         "multiple Unity players found ({}), select the game executable",
         candidates
             .iter()
-            .map(|(e, _, _)| e.as_str())
+            .map(|(e, _, _, _)| e.as_str())
             .collect::<Vec<_>>()
             .join(", ")
     );
-    let (_, data, backend) = candidates[0];
-    let managers = dir.join(data).join("globalgamemanagers").canonicalize()?;
-    ensure!(
-        managers.starts_with(dir.canonicalize()?),
-        "Unity settings outside game root"
-    );
-    let source = crate::source_path::SourceFile::open(managers)?.into_reader();
-    let managers = crysirror_unity::SerializedFile::open(source)?;
-    let size = crysirror_unity::player_settings::screen_size(&managers)?.unwrap_or([1280, 720]);
+    let (_, data, backend, historical_size) = candidates[0];
+    let size = if let Some(size) = historical_size {
+        size
+    } else {
+        let managers = dir.join(data).join("globalgamemanagers").canonicalize()?;
+        ensure!(
+            managers.starts_with(dir.canonicalize()?),
+            "Unity settings outside game root"
+        );
+        let source = crate::source_path::SourceFile::open(managers)?.into_reader();
+        let managers = crysirror_unity::SerializedFile::open(source)?;
+        crysirror_unity::player_settings::screen_size(&managers)?.unwrap_or([1280, 720])
+    };
     Ok(Some(Plan {
         engine: "Unity",
         project: project(
@@ -70,4 +80,24 @@ pub(super) fn detect(
         profiles: Default::default(),
         mounts: Vec::new(),
     }))
+}
+
+fn legacy_win32(dir: &SourcePath, data: &SourcePath) -> Result<Option<[u32; 2]>> {
+    let main = data.join("mainData");
+    let framework = data.join("Managed/UnityEngine.dll");
+    let corlib = data.join("Managed/mscorlib.dll");
+    if !main.is_file() || !framework.is_file() || !corlib.is_file() {
+        return Ok(None);
+    }
+    let root = dir.canonicalize()?;
+    let confined = |path: SourcePath| {
+        let path = path.canonicalize()?;
+        ensure!(path.starts_with(&root), "Unity 3.x path outside game root");
+        Ok(path)
+    };
+    confined(corlib)?;
+    let open = |path| {
+        Ok::<_, anyhow::Error>(crate::source_path::SourceFile::open(confined(path)?)?.into_reader())
+    };
+    crysirror_unity::player::probe_unity3_win32(open(framework)?, open(main)?)
 }

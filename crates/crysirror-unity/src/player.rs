@@ -2,6 +2,9 @@
 //! Standalone player bootstrap. Build assets select scripts, assemblies and the first scene.
 #[path = "player_camera.rs"]
 mod camera;
+#[path = "player_legacy3.rs"]
+pub(crate) mod legacy3;
+pub use legacy3::probe_unity3_win32;
 use camera::DisplayClears;
 use crate::{
     SerializedFile, class_id, classes,
@@ -92,6 +95,11 @@ fn prepare(config: Config, storage: Arc<dyn ClientStorage>, cancel: Cancellation
         SerializedFile::open(open(&data_path(name)?)?)
             .with_context(|| format!("Unity asset {name}"))
     };
+    if matches!(config.backend, Backend::Mono)
+        && let Some(prepared) = legacy3::prepare(&config, storage.clone(), &cancel)?
+    {
+        return Ok(Boot::Mono(prepared));
+    }
     let managers = serialized("globalgamemanagers")?;
     let build = managers
         .objects
@@ -374,9 +382,22 @@ impl Live {
         let mut vm = p.domain.lock()?;
         let scene_name = p.build_scenes[0].clone();
         if let Some(setup) = p.native {
+            let original_unity3 =
+                crate::player_objects::original_unity3_engine(&vm, &setup.unity_version).is_some();
             crate::burst::install(&mut vm);
             crate::scene_utility::install(&mut vm, p.build_scenes);
             let session = crate::native::session::Session::start(&mut vm, setup, &p.callbacks, now)?;
+            let receiver_count = if original_unity3 {
+                session
+                    .engine
+                    .world()?
+                    .objects
+                    .values()
+                    .filter(|obj| matches!(obj.kind, crate::native::world::Kind::Script(_)))
+                    .count()
+            } else {
+                p.scene.behaviours.len()
+            };
             drop(vm);
             return Ok(Self {
                 session: Some(session),
@@ -384,7 +405,7 @@ impl Live {
                 native_module,
                 domain: p.domain,
                 scene_name,
-                receiver_count: p.scene.behaviours.len(),
+                receiver_count,
                 startup_callbacks: p.callbacks.len(),
                 clock: PlayerClock::default(),
                 scripts: SceneScripts::empty(),
