@@ -58,30 +58,9 @@ fn unity_mono_modern_clone_public_player() -> Result<()> {
             ensure!(Instant::now() < until, "Clone Player boot timeout");
             std::thread::sleep(Duration::from_millis(2));
         }
-        let pending_parent = route == 2 && witness.file_name().is_some_and(|v| v == "6000.7.0f1");
-        let mut blocked = false;
         for f in 0..8 {
-            let result = rt.tick_control(16, InputFrame::default());
-            if pending_parent && let Err(err) = &result {
-                let detail = format!("{err:?} {err}");
-                ensure!(
-                    f == 0 && detail.contains("GameObject::IsDestroying_Injected"),
-                    "{detail}"
-                );
-                println!(
-                    "{witness:?} route 2 intentionally pending original parent prerequisite: GameObject::IsDestroying_Injected"
-                );
-                blocked = true;
-                break;
-            }
-            result.with_context(|| format!("profile {witness:?} route {route} frame {f}"))?;
-        }
-        if pending_parent {
-            ensure!(
-                blocked,
-                "6.7 parent path was not expected to run without original teardown state"
-            );
-            continue;
+            rt.tick_control(16, InputFrame::default())
+                .with_context(|| format!("profile {witness:?} route {route} frame {f}"))?;
         }
         let log = rt
             .host
@@ -205,11 +184,7 @@ fn unity_mono_modern_clone_original_cil_and_ownership() -> Result<()> {
     }
     crate::native::bind::install(&mut vm, &e);
     assert!(vm.has_any_binding(OBJECT, ROOT_WIRE, 1, true));
-    let parent_supported = version != "6000.7.0f1";
-    assert_eq!(
-        vm.has_any_binding(OBJECT, PARENT_WIRE, 3, true),
-        parent_supported
-    );
+    assert!(vm.has_any_binding(OBJECT, PARENT_WIRE, 3, true));
     assert!(!vm.has_any_binding(OBJECT, "Instantiate", 1, true));
     assert!(!vm.has_any_binding(OBJECT, "Instantiate", 3, true));
 
@@ -226,22 +201,20 @@ fn unity_mono_modern_clone_original_cil_and_ownership() -> Result<()> {
         vm.invoke(private_root, &[Value::NativeInt(isize::MAX)])
             .is_err()
     );
-    if parent_supported {
-        assert!(
-            vm.invoke(
-                private_parent.clone(),
-                &[raw.clone(), raw.clone(), Value::I32(1)]
-            )
-            .is_err()
-        );
-        assert!(
-            vm.invoke(
-                private_parent,
-                &[raw.clone(), par_raw.clone(), Value::I32(8)]
-            )
-            .is_err()
-        );
-    }
+    assert!(
+        vm.invoke(
+            private_parent.clone(),
+            &[raw.clone(), raw.clone(), Value::I32(1)]
+        )
+        .is_err()
+    );
+    assert!(
+        vm.invoke(
+            private_parent,
+            &[raw.clone(), par_raw.clone(), Value::I32(8)]
+        )
+        .is_err()
+    );
     let err = vm.invoke(root.clone(), &[asset]).unwrap_err().to_string();
     ensure!(err.contains("only a live scene GameObject"), "{err}");
     let err = vm
@@ -268,22 +241,6 @@ fn unity_mono_modern_clone_original_cil_and_ownership() -> Result<()> {
     assert!(vm.gc_handle_targets(handle, plain.as_object()?));
     lifecycle::destroy_now(&e, &mut vm, clone)?;
     assert!(!vm.gc_handle_targets(handle, plain.as_object()?));
-    if !parent_supported {
-        let old_count = e.world()?.objects.len();
-        let missing = vm
-            .invoke(with_parent, &[data, holder_tr, Value::I32(1)])
-            .unwrap_err()
-            .to_string();
-        ensure!(
-            missing.contains("GameObject::IsDestroying_Injected"),
-            "{missing}"
-        );
-        assert_eq!(e.world()?.objects.len(), old_count);
-        println!(
-            "{version}: exact root CIL and null-parent fallback green; nonnull parent deferred at original IsDestroying"
-        );
-        return Ok(());
-    }
     for (world, x) in [(0, 11.0), (1, 1.0)] {
         let c = vm
             .invoke(
@@ -310,6 +267,18 @@ fn unity_mono_modern_clone_original_cil_and_ownership() -> Result<()> {
     ensure!(err.contains("singular or invalid pose"), "{err}");
     assert_eq!(e.world()?.objects.len(), count);
     assert!(e.world()?.id(&data).is_ok());
+    if version != "6000.7.0f1" {
+        assert!(!vm.has_any_binding("UnityEngine.GameObject", "IsDestroying_Injected", 1, true));
+        // Compatibility control, not an oracle claim about the older native getter.
+        let name = "Earlier 雛🚀\0Kept";
+        let id = create_game_object(&e, &mut vm, None, name, false)?;
+        let owner = e.world()?.wrapper(id)?;
+        let get = vm.find_method(a, OBJECT, "get_name", 0)?;
+        let read = vm.invoke(get, &[owner])?.context("outer Object.name")?;
+        assert_eq!(vm.string_value(&read)?, name.encode_utf16().collect::<Vec<_>>());
+        lifecycle::destroy_now(&e, &mut vm, id)?;
+        println!("{version}: prior mounted Object.name behavior with embedded NUL unchanged");
+    }
     println!(
         "{version}: exact two original clone leaves; null parent fallback; owned hierarchy/GCHandle, invalid source, parent, bool, scale and assets checked"
     );
@@ -331,5 +300,7 @@ fn unity_mono_modern_clone_does_not_enable_bare() {
         assert!(!install(&mut vm, &e));
         assert!(!vm.has_any_binding(OBJECT, ROOT_WIRE, 1, true));
         assert!(!vm.has_any_binding(OBJECT, PARENT_WIRE, 3, true));
+        assert!(!vm.has_any_binding("UnityEngine.GameObject", "IsDestroying_Injected", 1, true));
+        assert!(!vm.has_any_binding(OBJECT, "GetName_Injected", 2, true));
     }
 }

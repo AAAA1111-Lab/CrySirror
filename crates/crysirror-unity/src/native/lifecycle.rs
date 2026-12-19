@@ -639,42 +639,116 @@ pub(crate) fn run_invokes(engine: &Engine, vm: &mut Runtime) -> R<()> {
     Ok(())
 }
 
-/// Destroy an object now: OnDisable/OnDestroy for affected scripts, then
-/// removal of the whole hierarchy of a GameObject.
+fn destroy_script(engine: &Engine, vm: &mut Runtime, s: i32) -> R<()> {
+    let Some((_, _, awoken, enable_called)) = script_state(engine, s)? else { return Ok(()) };
+    set_script(engine, s, |x| x.destroying = true)?;
+    if enable_called {
+        set_script(engine, s, |x| x.enable_called = false)?;
+        send(engine, vm, s, "OnDisable")?;
+    }
+    if awoken {
+        send(engine, vm, s, "OnDestroy")?;
+    }
+    stop_coroutines(engine, s, None)?;
+    engine.schedule()?.invokes.retain(|i| i.owner != s);
+    Ok(())
+}
+
+/// 6.7's explicit GO destruction first deactivates the subtree, then sets
+/// bit 4 on each individual GO immediately before its component callbacks,
+/// then visits its *current* children. Reading the children after callbacks
+/// is important: a still-unmarked child can accept a clone from its parent's
+/// OnDestroy; that clone is owned by the hierarchy still being destroyed.
+fn explicit_targets607(engine: &Engine, vm: &mut Runtime, id: i32) -> R<Vec<i32>> {
+    use super::world::Destruction607;
+    super::bind::core::set_active(engine, vm, id, false)?;
+    let mut stack = vec![id];
+    let mut visited = std::collections::HashSet::new();
+    let mut nodes = Vec::new();
+    let mut targets = Vec::new();
+    while let Some(go) = stack.pop() {
+        if !visited.insert(go) {
+            continue;
+        }
+        let scripts = {
+            let mut w = engine.world()?;
+            let Ok(g) = w.go(go) else { continue };
+            let scripts = g.components.iter().copied().filter(|c| {
+                matches!(w.objects.get(c).map(|o| &o.kind), Some(Kind::Script(s)) if s.go == Some(go))
+            }).collect::<Vec<_>>();
+            w.destruction607.insert(go, Destruction607::Mark);
+            scripts
+        };
+        nodes.push(go);
+        for s in scripts {
+            destroy_script(engine, vm, s)?;
+        }
+        let w = engine.world()?;
+        let Ok(g) = w.go(go) else { continue };
+        targets.extend_from_slice(&g.components);
+        if let Ok(t) = w.transform_of(go).and_then(|tr| w.tr(tr)) {
+            stack.extend(t.children.iter().rev().filter_map(|&c| w.tr(c).ok().map(|t| t.go)));
+        }
+    }
+    targets.extend(nodes);
+    Ok(targets)
+}
+
+pub(in crate::native) fn destroy_explicit(engine: &Engine, vm: &mut Runtime, id: i32) -> R<()> {
+    release_hierarchy(engine, vm, id, true)
+}
+
+/// Generic unload/quit use the legacy traversal. They are not evidence for
+/// the separate 6.7 GameObject flag during those callbacks.
 pub(crate) fn destroy_now(engine: &Engine, vm: &mut Runtime, id: i32) -> R<()> {
-    let (targets, scripts) = {
+    release_hierarchy(engine, vm, id, false)
+}
+
+fn release_hierarchy(engine: &Engine, vm: &mut Runtime, id: i32, explicit: bool) -> R<()> {
+    use super::bind::core::modern_destruction607;
+    use super::world::Destruction607;
+    let active = modern_destruction607::active(vm, engine);
+    let exact_tree = {
         let w = engine.world()?;
         let Ok(o) = w.obj(id) else { return Ok(()) };
-        match &o.kind {
-            Kind::GameObject(_) => {
-                let gos = w.hierarchy(id);
-                let mut all = Vec::new();
-                for &g in &gos {
-                    all.extend(w.go(g)?.components.iter().copied());
-                }
-                all.extend(gos.iter().copied());
-                drop(w);
-                (all, scripts_of(engine, &gos)?)
-            }
-            Kind::Transform(_) => return Err(host("Destroying the transform component is not allowed")),
-            Kind::Script(_) => (vec![id], vec![id]),
-            _ => (vec![id], vec![]),
+        if w.destruction607.get(&id) == Some(&Destruction607::Mark) {
+            return Ok(());
         }
+        active && explicit && matches!(&o.kind, Kind::GameObject(g)
+            if w.scene(g.scene).is_some_and(|s| s.loaded))
     };
-    engine.world()?.retire_legacy_views(id);
-    for &s in &scripts {
-        let Some((_, _, awoken, enable_called)) = script_state(engine, s)? else { continue };
-        set_script(engine, s, |x| x.destroying = true)?;
-        if enable_called {
-            set_script(engine, s, |x| x.enable_called = false)?;
-            send(engine, vm, s, "OnDisable")?;
+    let targets = if exact_tree {
+        engine.world()?.retire_legacy_views(id);
+        explicit_targets607(engine, vm, id)?
+    } else {
+        let (targets, scripts) = {
+            let mut w = engine.world()?;
+            let Ok(o) = w.obj(id) else { return Ok(()) };
+            match &o.kind {
+                Kind::GameObject(_) => {
+                    let gos = w.hierarchy(id);
+                    let mut all = Vec::new();
+                    for &g in &gos {
+                        all.extend(w.go(g)?.components.iter().copied());
+                        if active {
+                            w.destruction607.entry(g).or_insert(Destruction607::Unverified);
+                        }
+                    }
+                    all.extend(gos.iter().copied());
+                    drop(w);
+                    (all, scripts_of(engine, &gos)?)
+                }
+                Kind::Transform(_) => return Err(host("Destroying the transform component is not allowed")),
+                Kind::Script(_) => (vec![id], vec![id]),
+                _ => (vec![id], vec![]),
+            }
+        };
+        engine.world()?.retire_legacy_views(id);
+        for s in scripts {
+            destroy_script(engine, vm, s)?;
         }
-        if awoken {
-            send(engine, vm, s, "OnDestroy")?;
-        }
-        stop_coroutines(engine, s, None)?;
-        engine.schedule()?.invokes.retain(|i| i.owner != s);
-    }
+        targets
+    };
     let mut w = engine.world()?;
     // Detach the root from its parent or scene.
     if let Ok(o) = w.obj(id) {
@@ -744,7 +818,7 @@ pub(crate) fn run_destroys(engine: &Engine, vm: &mut Runtime) -> R<()> {
         due
     };
     for id in due {
-        destroy_now(engine, vm, id)?;
+        destroy_explicit(engine, vm, id)?;
     }
     Ok(())
 }

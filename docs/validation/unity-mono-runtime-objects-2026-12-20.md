@@ -24,9 +24,8 @@ single list edit.
 
 Two focused Release cases passed on each original profile. The mounted
 player test calls the original public `Object.Instantiate` wrappers for a
-scene-root GameObject in all three profiles and a parented clone in 2023.2
-and 6000.0. The 6000.7 public parented wrapper stops at its original
-`GameObject.IsDestroying` native call. The native-boundary test checks
+scene-root GameObject and a parented clone in all three profiles. The
+native-boundary test checks
 world and parent membership, wrapper and temporary handle ownership, and
 validation before mutation. The admitted paths cover the source fixture's
 empty GameObject with its Transform. Other object types, scripted templates,
@@ -41,3 +40,20 @@ component identity. Public SendMessage, SendMessageUpwards and
 BroadcastMessage exercise their different walks through the live hierarchy.
 The cases also cover disabled receivers, original argument selection,
 callback phase diagnostics and invalid or retired handles.
+
+## Unity 6.7 explicit teardown and parented clones
+
+The original 6000.7 wrapper calls `GameObject.IsDestroying` before cloning
+under a parent. The verified binding reads world-owned teardown state.
+Explicit GameObject teardown deactivates the hierarchy, then marks each
+object as its destruction callbacks run. This preserves the original
+difference between cloning into a parent already being destroyed and
+cloning into a child whose destruction has yet to begin.
+
+Two focused cases passed against the original Linux Mono player modules.
+The public fixture exercised immediate, zero-delay and delayed
+GameObject destruction, plus destruction of a single component. The
+ABI case checked the native leaf, live name and handle ownership, and
+the original parent rule. Eighteen additional Release cases passed on
+the three supported profiles for immediate and deferred destruction and
+cloning. Scene unload and shutdown retain their own lifecycle paths.

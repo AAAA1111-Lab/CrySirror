@@ -119,10 +119,10 @@ fn run(e: &Engine, vm: &mut Runtime, a: &[Value]) -> R<Option<Value>> {
     // SetActive's low-level deactivation routine runs before native removal.
     // Do not allow another immediate teardown to inherit this scope.
     let _teardown = replace_scope(e, std::ptr::null());
-    if is_gameobject {
+    if is_gameobject && !super::modern_destruction607::active(vm, e) {
         set_active(e, vm, id, false)?;
     }
-    lifecycle::destroy_now(e, vm, id)?;
+    lifecycle::destroy_explicit(e, vm, id)?;
     Ok(None)
 }
 

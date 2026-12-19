@@ -10,6 +10,7 @@ mod modern_behaviour;
 mod modern_clone;
 pub(in crate::native) mod modern_component_messages;
 mod modern_component_refs;
+pub(in crate::native) mod modern_destruction607;
 pub(super) mod modern_gameobject_activation;
 mod modern_mono_transform;
 mod modern_names;
@@ -346,7 +347,7 @@ fn set_behaviour_enabled(
     Ok(())
 }
 
-pub(super) fn set_active(e: &Engine, vm: &mut Runtime, go: i32, active: bool) -> R<()> {
+pub(in crate::native) fn set_active(e: &Engine, vm: &mut Runtime, go: i32, active: bool) -> R<()> {
     let (gos, local_activation) = {
         let mut world = e.world()?;
         if world.go(go)?.active_self == active {

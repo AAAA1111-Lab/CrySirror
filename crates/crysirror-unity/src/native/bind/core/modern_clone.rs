@@ -5,6 +5,7 @@ use super::hierarchy;
 use crate::native::{
     Engine, R, Shared,
     bind::props::mono6::{install_owned_handle_marshaller, matches_call, verified_linux_core},
+    bind::core::modern_destruction607,
     host, lifecycle, loader,
     world::{self, Kind, World},
 };
@@ -223,6 +224,7 @@ fn live_object(
             ));
         }
         if as_parent
+            && e.unity_version != "6000.7.0f1"
             && g.components.iter().any(|c| {
                 w.objects
                     .get(c)
@@ -311,6 +313,21 @@ fn copy(
     let parent = target
         .map(|(wire, world)| live_object(e, vm, entry, wire, true).map(|(tr, g)| (tr, g, world)))
         .transpose()?;
+    let parent = if let Some((_, go, _)) = parent
+        && e.unity_version == "6000.7.0f1"
+        && {
+            let w = e.world()?;
+            modern_destruction607::flag(w.destruction607.get(&go))?
+        }
+    {
+        // The original public managed path throws its own ArgumentException
+        // before reaching here. A direct leaf call logs and falls back to
+        // an unattached clone, without adding an object to the retiring GO.
+        e.warn("Cannot clone object using the new parent because it is currently being destroyed. New object will be created without a parent.");
+        None
+    } else {
+        parent
+    };
     let (scene, desired) = {
         let w = e.world()?;
         let scene = w.go(root)?.scene;
@@ -377,18 +394,15 @@ fn write_pose(e: &Engine, new_root: i32, position: Vec3, rotation: Quat) -> R<()
     w.set_local_rotation(tr, rotation)
 }
 
-fn supports_parent(version: &str) -> bool {
-    // 6.7's public route now checks GameObject.IsDestroying before
-    // cloning. Without the real GameObject teardown state it is not
-    // legitimate to install that route, even with a matching IntPtr ABI.
-    matches!(version, "2023.2.22f1" | "6000.0.85f2")
-}
-
 pub(super) fn install(vm: &mut Runtime, e: &Shared) -> bool {
     let Some(entry) = installed(vm, e) else {
         return false;
     };
-    let parent_supported = supports_parent(&e.unity_version);
+    let parent_supported = if e.unity_version == "6000.7.0f1" {
+        modern_destruction607::install_query(vm, e)
+    } else {
+        true
+    };
     if vm.has_any_binding(OBJECT, ROOT_WIRE, 1, true)
         || (parent_supported && vm.has_any_binding(OBJECT, PARENT_WIRE, 3, true))
         || !install_owned_handle_marshaller(vm, e)
