@@ -547,6 +547,10 @@ The [Unity 7 format-28 asset tests](../../docs/validation/unity-7-builtin-textur
 decode the stripped built-in textures from the original Linux CoreCLR
 Player support package through the shared image decoder.
 
+The [Mono line and trail tests](../../docs/validation/unity-mono-ribbon-2026-12-20.md)
+exercise explicit trail points, endpoint widths and colors, and shared CPU
+mesh baking on three original Linux standalone profiles.
+
 Owner-corpus evidence (甘夏ろけーしょん, Unity 6000.0.65f1):
 `UNITY6_BUNDLES=<game> UNITY6_DATA=<game>/AmanatsuLocation_Data UNITY6_ASSEMBLIES=<cpp2il dummy dir> cargo test --release -p crysirror-unity --test unity6_bundles -- --ignored`.
 All 392 `lib/` bundles (358,891 objects) and the Addressables bundles decode

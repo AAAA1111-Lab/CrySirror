@@ -172,7 +172,6 @@ fn prepare(config: Config, storage: Arc<dyn ClientStorage>, cancel: Cancellation
             canvas,
         });
     }
-    let display = DisplayClears::read(&level, &scene, canvas)?;
     let mut tree_log = Vec::new();
     let started = std::time::Instant::now();
     let registry = crate::native::trees::build(&*storage, &config.data_dir, &|| Ok(cancel.check()?), &mut tree_log)?;
@@ -180,6 +179,7 @@ fn prepare(config: Config, storage: Arc<dyn ClientStorage>, cancel: Cancellation
     for line in &tree_log {
         eprintln!("unity: {line}");
     }
+    let display = DisplayClears::read(&level, &scene, &registry, canvas)?;
     let resources = crate::player_resources::prepare(&managers, serialized)?;
     let mut roots: BTreeSet<_> = callbacks
         .iter()

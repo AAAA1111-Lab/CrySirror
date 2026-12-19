@@ -9,11 +9,19 @@ use crate::native::{
 };
 use glam::{Mat4, Vec4};
 
+/// Width endpoint access and mesh sampling must share the serialized multiplier.
+pub(super) fn width_multiplier(f: &Fields) -> f32 {
+    props::num(f.get("m_WidthMultiplier"))
+        .or_else(|| props::num(props::field(f, "m_Parameters.widthMultiplier")))
+        .unwrap_or(1.) as f32
+}
+
 struct Ribbon {
     width: f32,
     curve: values::Curve,
     color: GradientData,
     mode: i32,
+    tile_basis: Option<Mat4>,
     closed: bool,
     light: bool,
     caps: usize,
@@ -38,10 +46,11 @@ impl Ribbon {
             .map(values::gradient_from_fields)
             .unwrap_or_default();
         Self {
-            width: n("widthMultiplier", 1.) as f32,
+            width: width_multiplier(f),
             curve,
             color,
             mode: n("textureMode", 0.) as i32,
+            tile_basis: None,
             closed: !trail && f.bool("m_Loop").unwrap_or(false),
             light: n("generateLightingData", 0.) != 0.,
             caps: n("numCapVertices", 0.).clamp(0., 256.) as usize,
@@ -74,10 +83,18 @@ impl Ribbon {
         if pts.len().saturating_mul(1 + self.round) > 1_048_576 {
             return Err(host("line tessellation too large"));
         }
+        let mut tiled_length = 0.0;
         for i in 0..=segments {
             let point = pts[i];
+            if let (Some(m), 1..) = (self.tile_basis, i) {
+                tiled_length += m.transform_vector3(point - pts[i - 1]).length();
+                if !tiled_length.is_finite() {
+                    return Err(host("invalid ribbon world length"));
+                }
+            }
             let t = length[i] / span;
             let u = match self.mode {
+                1 if self.tile_basis.is_some() => tiled_length,
                 1 => length[i],
                 2 => i as f32 / segments as f32,
                 3 => i as f32,
@@ -163,53 +180,75 @@ impl Ribbon {
         Ok(data)
     }
 }
+pub(super) fn bake(
+    e: &Engine,
+    id: i32,
+    mesh: i32,
+    camera: Option<i32>,
+    use_transform: bool,
+    trail: bool,
+    checked_modes: bool,
+) -> R<()> {
+    let matrix = {
+        let w = e.world()?;
+        w.world_matrix(w.transform_of(w.owner(id)?)?)?
+    };
+    let (f, _) = props::component_fields(e, id)?;
+    let absolute = trail || f.bool("m_UseWorldSpace").unwrap_or(true);
+    let mut rs = matrix;
+    rs.w_axis = Vec4::W;
+    let mut data = Ribbon::read(&f, trail);
+    if checked_modes && !absolute && data.mode == 1 {
+        data.tile_basis = Some(rs);
+    }
+    let align = f
+        .int("m_Alignment")
+        .or_else(|| f.fields("m_Parameters")?.int("alignment"))
+        .unwrap_or(0);
+    // Static trail UVs depend on per-emission distance. The explicit point
+    // buffer does not model that history; never silently bake Stretch instead.
+    if checked_modes && (!(0..=3).contains(&data.mode) || !(0..=1).contains(&align)) {
+        return Err(host("unsupported ribbon texture mode or alignment"));
+    }
+    let face = if align == 1 {
+        rs.transform_vector3(Vec3::Z)
+    } else {
+        let camera = camera.ok_or_else(|| host("camera required to bake a view-aligned line"))?;
+        camera::view(e, camera)?
+            .world_to_camera
+            .inverse()
+            .transform_vector3(Vec3::Z)
+    };
+    let normal = if absolute {
+        face
+    } else {
+        rs.inverse().transform_vector3(face)
+    }
+    .normalize_or_zero();
+    let transform = match (absolute, use_transform) {
+        (true, false) => matrix.inverse(),
+        (true, true) => Mat4::from_translation(-matrix.w_axis.truncate()),
+        (false, false) => Mat4::IDENTITY,
+        (false, true) => rs,
+    };
+    let output = data.mesh(positions(e, id)?, normal, transform)?;
+    e.gfx()?.store_mesh(mesh, output);
+    Ok(())
+}
+
 pub(super) fn install(vm: &mut Runtime, e: &Shared) {
     for ty in [LR, TR] {
         on(vm, e, ty, &["BakeMesh"], 3, false, move |e, _, a| {
-            let (id, mesh, matrix, cam) = {
+            let (id, mesh, cam) = {
                 let w = e.world()?;
                 let id = w.id(&a[0])?;
                 let mesh = w.id(&a[1])?;
                 if w.obj(mesh)?.class != 43 {
                     return Err(host("BakeMesh requires a Mesh"));
                 }
-                let tr = w.transform_of(w.owner(id)?)?;
-                (id, mesh, w.world_matrix(tr)?, w.try_id(&a[2]))
+                (id, mesh, w.try_id(&a[2]))
             };
-            let (f, _) = props::component_fields(e, id)?;
-            let absolute = ty == TR || f.bool("m_UseWorldSpace").unwrap_or(true);
-            let use_transform = bool_arg(&a[3])?;
-            let mut rs = matrix;
-            rs.w_axis = Vec4::W;
-            let data = Ribbon::read(&f, ty == TR);
-            let align = f
-                .int("m_Alignment")
-                .or_else(|| f.fields("m_Parameters")?.int("alignment"))
-                .unwrap_or(0);
-            let face = if align == 1 {
-                rs.transform_vector3(Vec3::Z)
-            } else {
-                let camera =
-                    cam.ok_or_else(|| host("camera required to bake a view-aligned line"))?;
-                camera::view(e, camera)?
-                    .world_to_camera
-                    .inverse()
-                    .transform_vector3(Vec3::Z)
-            };
-            let normal = if absolute {
-                face
-            } else {
-                rs.inverse().transform_vector3(face)
-            }
-            .normalize_or_zero();
-            let transform = match (absolute, use_transform) {
-                (true, false) => matrix.inverse(),
-                (true, true) => Mat4::from_translation(-matrix.w_axis.truncate()),
-                (false, false) => Mat4::IDENTITY,
-                (false, true) => rs,
-            };
-            let output = data.mesh(positions(e, id)?, normal, transform)?;
-            e.gfx()?.store_mesh(mesh, output);
+            bake(e, id, mesh, cam, bool_arg(&a[3])?, ty == TR, false)?;
             Ok(None)
         });
     }
