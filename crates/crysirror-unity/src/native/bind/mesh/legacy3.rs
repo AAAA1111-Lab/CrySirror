@@ -39,10 +39,10 @@ fn get(e: &Engine, value: &Value) -> R<Arc<MeshData>> {
 /// Only direct ICALLs present in the original exact public Managed image.
 /// Older 1.x can have identical public text but private CIL targets.
 pub(super) fn install(vm: &mut Runtime, e: &Shared) {
-    use crate::player::legacy3::{exact_release, original_main_data_engine, rigid_mesh_release};
+    use crate::player::legacy3::{UNITY_35, exact_release, original_main_data_engine, rigid_mesh_release};
     let release = &e.unity_version;
     let stock = crate::player::legacy5::original_stock_mesh_engine(vm, release);
-    let module = if exact_release(release) || rigid_mesh_release(release) {
+    let module = if exact_release(release) || release == UNITY_35 || rigid_mesh_release(release) {
         original_main_data_engine(vm, release)
     } else {
         stock.map(|profile| profile.module)
@@ -63,7 +63,8 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
         ("get_triangles", "System.Int32", 0),
         ("GetTriangles", "System.Int32", 1),
     ] {
-        if stock.is_none() && matches!(name, "get_uv3" | "get_uv4" | "get_colors32") {
+        if stock.is_none() && (matches!(name, "get_uv3" | "get_uv4")
+            || name == "get_colors32" && release != UNITY_35) {
             continue;
         }
         let matches = (|| {

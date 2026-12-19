@@ -311,6 +311,17 @@ fn invoke_historical_probe(
 #[ignore = "generate the original Win64 fixture with --builtin-mesh and set UNITY_4_STOCK_MESH_BOOT"]
 fn original_win64_stock_mesh_reaches_the_world_model_upload() -> Result<()> {
     let root = PathBuf::from(env::var_os("UNITY_4_STOCK_MESH_BOOT").context("UNITY_4_STOCK_MESH_BOOT")?);
+    verify_original_rigid_cube_upload(root)
+}
+
+#[test]
+#[ignore = "generate the original 3.5.7f6 Win64 fixture with --builtin-mesh and set UNITY_35_STOCK_MESH_BOOT"]
+fn original_35_stock_mesh_reaches_the_world_model_upload() -> Result<()> {
+    let root = PathBuf::from(env::var_os("UNITY_35_STOCK_MESH_BOOT").context("UNITY_35_STOCK_MESH_BOOT")?);
+    verify_original_rigid_cube_upload(root)
+}
+
+fn verify_original_rigid_cube_upload(root: PathBuf) -> Result<()> {
     let config = Config {
         data_dir: "Fixture_Data".into(),
         canvas: None,

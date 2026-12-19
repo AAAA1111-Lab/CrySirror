@@ -49,6 +49,7 @@ pub(crate) fn rigid_mesh_release(version: &str) -> bool {
 
 pub(crate) fn matches_builtin_mesh(file: &SerializedFile, version: &str) -> bool {
     let stamp = match version {
+        UNITY_35 => return crate::legacy_scene::mesh35::matches_stock(file),
         UNITY_43 => "4.3.0b5",
         UNITY_45 => "4.5.0f1",
         UNITY_46 | UNITY_47 => "4.6.4p4",

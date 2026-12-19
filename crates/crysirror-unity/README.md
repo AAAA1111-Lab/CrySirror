@@ -48,6 +48,8 @@ The original Unity 3.2.0f4 and 3.3.0f4 Bootcamp projects use format-8
 geometry. Supply their project directory with `--asset-root` and the original
 Player's `unity default resources` with `--stock-resources`. See the
 [Bootcamp asset validation](../../docs/validation/unity-32-33-assets-2026-12-20.md).
+The [AngryBots asset validation](../../docs/validation/unity-34-35-assets-2026-12-20.md)
+covers the original Unity 3.4.2f3 and 3.5.7f6 projects and stock resources.
 
 ## Standalone player bootstrap (adopt)
 

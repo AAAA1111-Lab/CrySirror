@@ -262,12 +262,12 @@ impl Material {
     pub fn read_56(bytes: &[u8]) -> Result<Self> {
         Self::read_layout(bytes, true)
     }
-    pub(crate) fn read_stock8(bytes: &[u8]) -> Result<Self> {
+    pub(crate) fn read_legacy_stock(bytes: &[u8]) -> Result<Self> {
         let mut r = Reader::new(bytes);
         let name = r.string()?;
         let shader = r.pptr()?;
         let mat = Self::read_properties(&mut r, name, shader, Vec::new(), -1, false)?;
-        ensure!(r.remaining() == 0, "unexpected fields in the Unity format-8 stock material");
+        ensure!(r.remaining() == 0, "unexpected fields in the early Unity stock material");
         Ok(mat)
     }
     fn read_layout(bytes: &[u8], unity56: bool) -> Result<Self> {
@@ -523,6 +523,7 @@ const CHANNEL_TANGENT_5: usize = 7;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum HistoricalMeshLayout {
+    Unity35,
     Unity4,
     Unity5,
 }
@@ -551,6 +552,9 @@ impl Mesh {
     pub(crate) fn read_historical_rigid(bytes: &[u8], layout: HistoricalMeshLayout) -> Result<HistoricalMesh> {
         use crate::unity6::{Mesh6, SubMesh6};
 
+        if layout == HistoricalMeshLayout::Unity35 {
+            return crate::legacy_scene::mesh35::decode_stock(bytes);
+        }
         let mut reader = Reader::new(bytes);
         let mut native = RigidVertexData::default();
         let unity5 = layout == HistoricalMeshLayout::Unity5;

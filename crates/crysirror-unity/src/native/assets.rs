@@ -436,7 +436,7 @@ impl Files {
     /// directly to the graphics cache on demand, including after Unload(false).
     pub(super) fn mesh_name(&self, src: Source, info: &crate::ObjectInfo) -> Result<Option<String>> {
         if info.size < 4 || !(self.tree(src).is_some_and(TypeTree::has_leading_name)
-            || self.original_stock_mesh5(src))
+            || self.original_stock_mesh35(src) || self.original_stock_mesh5(src))
         {
             return Ok(None);
         }
@@ -450,6 +450,13 @@ impl Files {
         let mut buf = vec![0; n];
         crate::read_exact(reader, info.offset.checked_add(4).context("mesh name offset")?, &mut buf)?;
         Ok(String::from_utf8(buf).ok())
+    }
+
+    fn original_stock_mesh35(&self, src: Source) -> bool {
+        let source = &self.files[src.file];
+        self.historical_main_data.as_deref() == Some(crate::player::legacy3::UNITY_35)
+            && source.bundle.is_none()
+            && source.is_original_builtin_mesh(crate::player::legacy3::UNITY_35)
     }
 
     fn original_stock_mesh5(&self, src: Source) -> bool {
@@ -471,6 +478,8 @@ impl Files {
         let format8 = file.format == 8 && release.is_some_and(legacy3::exact_release);
         let layout = if self.original_stock_mesh5(src) {
             Some(HistoricalMeshLayout::Unity5)
+        } else if self.original_stock_mesh35(src) {
+            Some(HistoricalMeshLayout::Unity35)
         } else if release.is_some_and(|release| {
             legacy3::rigid_mesh_release(release)
                 && (legacy3::matches_main_data(file, release) || source.is_original_builtin_mesh(release))
@@ -564,8 +573,8 @@ impl Files {
     pub fn decode(&self, src: Source) -> Result<Fields> {
         let f = &self.files[src.file];
         let info = self.info(src)?;
-        if info.class_id == crate::class_id::MESH && self.original_stock_mesh5(src) {
-            let name = self.mesh_name(src, &info)?.context("original Unity 5 stock Mesh name")?;
+        if info.class_id == crate::class_id::MESH && (self.original_stock_mesh35(src) || self.original_stock_mesh5(src)) {
+            let name = self.mesh_name(src, &info)?.context("original Unity stock Mesh name")?;
             return Ok(Fields(vec![("m_Name".into(), crate::managed::Value::String(name))]));
         }
         if f.file.format <= 9 && f.file.tree(&info).is_some() {

@@ -14,6 +14,7 @@ use crysirror_image::ImageSurface;
 use std::{collections::HashMap, sync::Arc};
 
 mod mesh20;
+pub(crate) mod mesh35;
 pub(crate) mod mesh8_stock;
 pub(crate) use mesh20::read_bind_poses;
 
@@ -31,7 +32,8 @@ pub fn import(
         meshes: HashMap::new(),
     };
     let file = assets.file(name)?.context("missing Unity scene")?;
-    ensure!(matches!(file.format, 5 | 6 | 8), "unsupported early Unity scene format {}", file.format);
+    ensure!(matches!(file.format, 5 | 6 | 8) || (file.format == 9 && file.unity_version.starts_with("3.5.")),
+        "unsupported early Unity scene format {}", file.format);
     ensure!(!file.types.is_empty(), "missing early Unity scene type trees");
     let mut scene = Scene6::load(&file, &TreeRegistry::default(), &|_| String::new())?;
     let expected = file
@@ -94,7 +96,7 @@ impl Assets<'_> {
         }
         let file = (self.open)(name)?.map(Arc::new);
         if let Some(file) = &file {
-            ensure!((5..=8).contains(&file.format), "Unity asset {name} has unsupported early format {}", file.format);
+            ensure!((5..=9).contains(&file.format), "Unity asset {name} has unsupported early format {}", file.format);
         }
         self.files.insert(name.to_owned(), file.clone());
         Ok(file)
@@ -118,12 +120,16 @@ impl Assets<'_> {
 fn original_stock8(file: &SerializedFile, name: &str) -> bool {
     name.eq_ignore_ascii_case("library/unity default resources")
         && (file.format, file.platform, file.big_endian) == (8, 5, false)
-        && file.unity_version == "3.2.0b3"
+        && matches!(file.unity_version.as_str(), "3.2.0b3" | "3.4.0f1")
         && file.types.is_empty()
 }
 
-fn stock_material8(bytes: &[u8]) -> Result<Fields> {
-    let material = crate::classes::Material::read_stock8(bytes)?;
+fn original_stock35(file: &SerializedFile, name: &str) -> bool {
+    name.eq_ignore_ascii_case("library/unity default resources") && mesh35::matches_stock(file)
+}
+
+fn legacy_stock_material(bytes: &[u8]) -> Result<Fields> {
+    let material = crate::classes::Material::read_legacy_stock(bytes)?;
     let pair = |name, value| Value::Struct(Fields(vec![
         ("first".into(), Value::String(name)),
         ("second".into(), value),
@@ -165,9 +171,10 @@ impl SceneAssets for Assets<'_> {
         let Some(obj) = source.object(p.path_id) else {
             return Ok(None);
         };
+        let stock = original_stock8(&source, target) || original_stock35(&source, target);
         let fields = match obj.class_id {
-            class_id::MATERIAL if original_stock8(&source, target) => stock_material8(&source.bytes(obj)?)?,
-            world6::SHADER if original_stock8(&source, target) => {
+            class_id::MATERIAL if stock => legacy_stock_material(&source.bytes(obj)?)?,
+            world6::SHADER if stock => {
                 let name = crate::classes::shader_name(&source.bytes(obj)?)?;
                 Fields(vec![("m_Name".into(), Value::String(name))])
             }
@@ -183,22 +190,25 @@ impl SceneAssets for Assets<'_> {
             return Ok(mesh.clone());
         }
         let source = self.file(file)?.context("missing Unity mesh source")?;
-        if original_stock8(&source, file) {
-            let info = source.object(path_id).context("missing Unity format-8 stock Mesh")?;
-            ensure!(info.class_id == class_id::MESH, "unexpected Unity format-8 stock class");
-            let decoded = Arc::new(mesh8_stock::decode(&source.bytes(info)?)?.geometry);
-            self.meshes.insert(key, decoded.clone());
-            return Ok(decoded);
-        }
-        let fields = self.fields(file, path_id, class_id::MESH)?;
-        let decoded = if fields.get("m_IndexBuffer").is_some() {
-            ensure!(
-                source.format != 5 || source.big_endian,
-                "Unity format-5 indexed mesh requires the original byte order"
-            );
-            mesh20::decode(&fields, source.format, source.big_endian)?
+        let info = source.object(path_id).context("missing early Unity Mesh")?;
+        ensure!(info.class_id == class_id::MESH, "unexpected early Unity Mesh class");
+        let decoded = if original_stock8(&source, file) {
+            mesh8_stock::decode(&source.bytes(info)?)?.geometry
+        } else if original_stock35(&source, file) {
+            mesh35::decode_stock(&source.bytes(info)?)?.geometry
         } else {
-            decode_mesh(&fields)?
+            let fields = source.decode(info)?;
+            if (source.format, source.platform, source.big_endian) == (9, -2, false)
+                && source.unity_version.starts_with("3.5.")
+            {
+                mesh35::decode_editor(&fields)?
+            } else if fields.get("m_IndexBuffer").is_some() {
+                ensure!(source.format != 5 || source.big_endian,
+                    "Unity format-5 indexed mesh requires the original byte order");
+                mesh20::decode(&fields, source.format, source.big_endian)?
+            } else {
+                decode_mesh(&fields)?
+            }
         };
         let decoded = Arc::new(decoded);
         self.meshes.insert(key, decoded.clone());
@@ -431,6 +441,61 @@ mod tests {
         }
         assert_eq!(skins, 11);
         assert!(soldier, "original Soldier skin and two material primitives did not reach the GLB");
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "set UNITY_3_ANGRYBOTS_PROJECT and UNITY_3_ANGRYBOTS_STOCK to the original 3.4.2f3 or 3.5.7f6 example and resource file"]
+    fn original_unity_34_35_angrybots_exports_static_models() -> Result<()> {
+        const SCENE: &str = "Assets/AngryBots.unity";
+        const STOCK: &str = "library/unity default resources";
+        let project = PathBuf::from(std::env::var_os("UNITY_3_ANGRYBOTS_PROJECT").context("UNITY_3_ANGRYBOTS_PROJECT")?);
+        let stock = PathBuf::from(std::env::var_os("UNITY_3_ANGRYBOTS_STOCK").context("UNITY_3_ANGRYBOTS_STOCK")?);
+        let mut open_file = |name: &str| {
+            let path = if name == STOCK { stock.clone() } else { project.join(name) };
+            path.is_file().then(|| open(&path)).transpose()
+        };
+        let mut assets = Assets { open: &mut open_file, files: HashMap::new(), meshes: HashMap::new() };
+        let scene = assets.file(SCENE)?.context("original AngryBots scene")?;
+        let builtin = assets.file(STOCK)?.context("original resource file")?;
+        assert_eq!(scene.format, builtin.format);
+        match builtin.format {
+            8 => {
+                assert_eq!((scene.unity_version.as_str(), scene.objects.len(), scene.externals.len()), ("3.4.0f3", 48_439, 478));
+                assert_eq!((builtin.unity_version.as_str(), builtin.objects.len()), ("3.4.0f1", 126));
+            }
+            9 => {
+                assert_eq!((scene.unity_version.as_str(), scene.objects.len(), scene.externals.len()), ("3.5.0f5", 25_218, 475));
+                assert_eq!((builtin.unity_version.as_str(), builtin.objects.len()), ("3.5.3f3", 131));
+            }
+            _ => anyhow::bail!("unexpected original AngryBots resource format {}", builtin.format),
+        }
+        let stock_meshes: Vec<_> = builtin.objects.iter().filter(|object| object.class_id == class_id::MESH).collect();
+        assert_eq!(stock_meshes.len(), 9);
+        for object in stock_meshes {
+            let mesh = assets.mesh(STOCK, object.path_id)?;
+            assert!(!mesh.positions.is_empty() && !mesh.indices.is_empty());
+            assert_eq!(mesh.normals.len(), mesh.positions.len());
+            assert_eq!(mesh.tangents.len(), mesh.positions.len());
+        }
+        let cube = assets.mesh(STOCK, 10202)?;
+        assert_eq!(cube.positions[0], [0.5, -0.5, 0.5]);
+        assert_eq!((cube.positions.len(), cube.indices.len(), cube.uv[1].len()), (24, 36, 24));
+        assert_eq!(index_digest(&cube), "d105b81edc5ed352c7e39b7810c096f710651b32b03300bae8ddbba7bf834d66");
+        drop(assets);
+
+        let (models, report) = import(SCENE, open_file, &GlbOptions::default())?;
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        assert_eq!((report.renderers, report.materials, report.textures), (3211, 57, 55));
+        let [glb] = models.as_slice() else { anyhow::bail!("expected one original AngryBots GLB") };
+        let json_bytes = u32::from_le_bytes(glb[12..16].try_into()?) as usize;
+        let doc: serde_json::Value = serde_json::from_slice(&glb[20..20 + json_bytes])?;
+        assert_eq!(doc["skins"].as_array().context("AngryBots GLB skins")?.len(), 1);
+        assert!(doc["meshes"].as_array().context("AngryBots GLB meshes")?.iter().any(|mesh| {
+            mesh["name"] == "main_player_lorez" && mesh["primitives"].as_array().is_some_and(|primitives| {
+                primitives.len() == 2 && primitives.iter().all(|primitive| primitive["attributes"]["JOINTS_0"].is_number())
+            })
+        }));
         Ok(())
     }
 

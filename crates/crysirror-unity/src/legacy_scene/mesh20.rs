@@ -91,7 +91,7 @@ pub(super) fn decode(fields: &Fields, format: u32, big_endian: bool) -> Result<M
         read_skin(&mut mesh, skin, records("m_BindPose")?)?;
     }
     for part in parts {
-        append_submesh(&mut mesh, structure(part)?, raw, big_endian)?;
+        IndexedPart::from_fields(structure(part)?)?.append(&mut mesh, raw, big_endian)?;
     }
     Ok(mesh)
 }
@@ -101,69 +101,84 @@ fn vertex_channel<const N: usize>(records: &[Value], keys: [&str; N], count: usi
     records.iter().map(|record| vector(structure(record)?, keys)).collect()
 }
 
-fn append_submesh(mesh: &mut Mesh6, part: &Fields, buffer: &[u8], big_endian: bool) -> Result<()> {
-    let count = |name| -> Result<usize> {
-        usize::try_from(part.int(name).with_context(|| format!("early Unity Mesh submesh {name}"))?)
-            .with_context(|| format!("early Unity Mesh submesh {name} range"))
-    };
-    let start = count("firstByte")?;
-    let indices = count("indexCount")?;
-    let triangles = count("triangleCount")?;
-    let strip = count("isTriStrip")?;
-    ensure!(matches!(strip, 0 | 2) && start % 2 == 0, "unsupported early Unity Mesh topology or alignment");
-    ensure!(indices <= 8 << 20 && triangles <= 2 << 20, "early Unity Mesh index budget");
-    let end = start.checked_add(2 * indices).context("early Unity Mesh index buffer range")?;
-    let raw = buffer.get(start..end).context("early Unity Mesh submesh outside index buffer")?;
+pub(super) struct IndexedPart {
+    pub start: usize,
+    pub indices: usize,
+    pub triangles: usize,
+    pub strip: usize,
+}
 
-    // The format-6 stock templates store the same UInt16 strips in the
-    // byte order of each native Player resource file.
-    let index = if big_endian { u16::from_be_bytes } else { u16::from_le_bytes };
-    let source: Vec<_> = raw
-        .chunks_exact(2)
-        .map(|pair| u32::from(index([pair[0], pair[1]])))
-        .collect();
-    ensure!(
-        source.iter().all(|&index| (index as usize) < mesh.positions.len()),
-        "early Unity Mesh index outside vertices"
-    );
-    let first_index = mesh.indices.len();
-    let expanded = triangles * 3;
-    ensure!(first_index + expanded <= 6 << 20, "early Unity Mesh expanded index budget");
-    if strip == 0 {
+impl IndexedPart {
+    pub fn from_fields(part: &Fields) -> Result<Self> {
+        let count = |name| -> Result<usize> {
+            usize::try_from(part.int(name).with_context(|| format!("early Unity Mesh submesh {name}"))?)
+                .with_context(|| format!("early Unity Mesh submesh {name} range"))
+        };
+        Ok(Self {
+            start: count("firstByte")?,
+            indices: count("indexCount")?,
+            triangles: count("triangleCount")?,
+            strip: count("isTriStrip")?,
+        })
+    }
+
+    pub fn append(self, mesh: &mut Mesh6, buffer: &[u8], big_endian: bool) -> Result<()> {
+        let Self { start, indices, triangles, strip } = self;
+        ensure!(matches!(strip, 0 | 2) && start % 2 == 0, "unsupported early Unity Mesh topology or alignment");
+        ensure!(indices <= 8 << 20 && triangles <= 2 << 20, "early Unity Mesh index budget");
+        let end = start.checked_add(2 * indices).context("early Unity Mesh index buffer range")?;
+        let raw = buffer.get(start..end).context("early Unity Mesh submesh outside index buffer")?;
+
+        // The format-6 stock templates store the same UInt16 strips in the
+        // byte order of each native Player resource file.
+        let index = if big_endian { u16::from_be_bytes } else { u16::from_le_bytes };
+        let source: Vec<_> = raw
+            .chunks_exact(2)
+            .map(|pair| u32::from(index([pair[0], pair[1]])))
+            .collect();
         ensure!(
-            source.len() == expanded,
-            "early Unity Mesh triangle-list count"
+            source.iter().all(|&index| (index as usize) < mesh.positions.len()),
+            "early Unity Mesh index outside vertices"
         );
-        mesh.indices.extend(source);
-    } else {
-        mesh.indices.try_reserve(expanded)?;
-        // Original strip parity advances even when a repeated index drops a triangle.
-        for (at, triple) in source.windows(3).enumerate() {
-            let [mut a, mut b, c] = <[u32; 3]>::try_from(triple)?;
-            if a == b || b == c || a == c {
-                continue;
+        let first_index = mesh.indices.len();
+        let expanded = triangles * 3;
+        ensure!(first_index + expanded <= 6 << 20, "early Unity Mesh expanded index budget");
+        if strip == 0 {
+            ensure!(
+                source.len() == expanded,
+                "early Unity Mesh triangle-list count"
+            );
+            mesh.indices.extend(source);
+        } else {
+            mesh.indices.try_reserve(expanded)?;
+            // Original strip parity advances even when a repeated index drops a triangle.
+            for (at, triple) in source.windows(3).enumerate() {
+                let [mut a, mut b, c] = <[u32; 3]>::try_from(triple)?;
+                if a == b || b == c || a == c {
+                    continue;
+                }
+                ensure!(
+                    mesh.indices.len() - first_index < expanded,
+                    "early Unity Mesh strip triangle count"
+                );
+                if at % 2 == 1 {
+                    std::mem::swap(&mut a, &mut b);
+                }
+                mesh.indices.extend([a, b, c]);
             }
             ensure!(
-                mesh.indices.len() - first_index < expanded,
+                mesh.indices.len() - first_index == expanded,
                 "early Unity Mesh strip triangle count"
             );
-            if at % 2 == 1 {
-                std::mem::swap(&mut a, &mut b);
-            }
-            mesh.indices.extend([a, b, c]);
         }
-        ensure!(
-            mesh.indices.len() - first_index == expanded,
-            "early Unity Mesh strip triangle count"
-        );
+        mesh.submeshes.push(SubMesh6 {
+            first_index: u32::try_from(first_index)?,
+            index_count: u32::try_from(expanded)?,
+            topology: 0,
+            base_vertex: 0,
+        });
+        Ok(())
     }
-    mesh.submeshes.push(SubMesh6 {
-        first_index: u32::try_from(first_index)?,
-        index_count: u32::try_from(expanded)?,
-        topology: 0,
-        base_vertex: 0,
-    });
-    Ok(())
 }
 
 pub(crate) fn read_bind_poses(poses: &[Value]) -> Result<Vec<[f32; 16]>> {
@@ -181,7 +196,7 @@ pub(crate) fn read_bind_poses(poses: &[Value]) -> Result<Vec<[f32; 16]>> {
     Ok(bind_poses)
 }
 
-fn read_skin(mesh: &mut Mesh6, influences: &[Value], poses: &[Value]) -> Result<()> {
+pub(super) fn read_skin(mesh: &mut Mesh6, influences: &[Value], poses: &[Value]) -> Result<()> {
     ensure!(influences.len() == mesh.positions.len(), "early Unity skin shape");
     mesh.bind_poses = read_bind_poses(poses)?;
     for influence in influences {

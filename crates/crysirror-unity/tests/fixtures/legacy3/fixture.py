@@ -117,7 +117,7 @@ def main():
     arg.add_argument("--compare-profiles", action="store_true", help="write mismatch control in addition to both scenes")
     arg.add_argument("--format8", action="store_true", help="use the older serialized envelope for 3.4.2f3")
     arg.add_argument("--builtins", type=Path, help="stage an original local Win32 built-in Cube and Diffuse material")
-    arg.add_argument("--builtin-mesh", type=Path, help="stage original 4.3–4.7 Win64 default resources for the geometry probe")
+    arg.add_argument("--builtin-mesh", type=Path, help="stage original Win64 default resources for the geometry probe")
     arg.add_argument("--audio", action="store_true", help="include a generated PCM clip in the 3.5 player fixture")
     arg.add_argument("--audio-cursors", action="store_true", help="include a longer cursor test clip on Win64")
     arg.add_argument("--script-fields", nargs="?", const="valid",
@@ -129,8 +129,8 @@ def main():
         arg.error("--format8 applies to the 3.4.2f3 Win64 fixture")
     if win64 and (a.builtins or a.compare_profiles):
         arg.error("--builtins and --compare-profiles only apply to the Win32 fixtures")
-    if a.builtin_mesh and a.release not in (UNITY_43, UNITY_45, UNITY_46, UNITY_47):
-        arg.error("--builtin-mesh requires a 4.3–4.7 Win64 profile")
+    if a.builtin_mesh and a.release not in (UNITY_35, UNITY_43, UNITY_45, UNITY_46, UNITY_47):
+        arg.error("--builtin-mesh requires a verified Win64 stock Mesh profile")
     if a.audio and a.release != UNITY_35:
         arg.error("--audio requires the 3.5.7f6 profile")
     if a.audio_cursors and not win64:

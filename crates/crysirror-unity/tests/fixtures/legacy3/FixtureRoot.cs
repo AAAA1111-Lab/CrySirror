@@ -224,7 +224,14 @@ namespace HistoricalFixture
         }
         void OnEnable() { Trace += "E"; }
         void OnLevelWasLoaded(int n) { if (n == 0) Trace += "0"; }
-        void Start() { Trace += "S"; }
+        void Start()
+        {
+            Trace += "S";
+#if STOCK_MESH
+            string result = ProbeStockGeometry();
+            if (result != "ok") throw new System.InvalidOperationException(result);
+#endif
+        }
         void Update()
         {
             Trace += "U";
