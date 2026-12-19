@@ -107,3 +107,12 @@ original Collider.Raycast hit layout. The CharacterController fixtures
 exercise explicit movement, live transforms, collisions, flags, and velocity.
 Movement history belongs to the controller's owning world. The same build
 passed 265 ordinary tests.
+
+## Unity 6.7 scene root collections
+
+Four focused Release cases passed with the original 6000.7.0f1 Linux
+Mono CoreModule and an authored scene. The public array and list overloads
+report the owning scene's root objects in order. The cases cover additive
+scene isolation, caller-owned buffers, resizing and clearing, and
+membership after unload. Native boundary cases verify type and domain
+ownership before writing the supplied array or list.

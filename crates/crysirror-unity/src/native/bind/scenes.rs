@@ -9,6 +9,7 @@ mod modern_mono;
 mod modern_mono_metadata;
 mod modern_mono_move;
 mod modern_mono_operations;
+mod roots_607;
 #[cfg(test)]
 mod modern_mono_tests;
 #[cfg(test)]
@@ -602,6 +603,7 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared, binding_spans: Option<&super
     }
 
     modern_mono::install(vm, e);
+    roots_607::install(vm, e);
     const SC: &str = "UnityEngine.SceneManagement.Scene";
     on(vm, e, SC, &["GetLoadingStateInternal"], 1, true, |e, _, a| {
         Ok(Some(Value::I32(scene_loading_state(e, a[0].as_i32()?)?)))
