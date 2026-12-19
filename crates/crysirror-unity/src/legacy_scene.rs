@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Static scenes from early format-5 files, using the shared GLB importer.
+//! Static scenes from early format-5 and format-6 files, using the shared GLB importer.
 
 use crate::{
     PPtr, SerializedFile, TreeRegistry, class_id,
@@ -14,6 +14,7 @@ use crysirror_image::ImageSurface;
 use std::{collections::HashMap, sync::Arc};
 
 mod mesh20;
+pub(crate) use mesh20::read_bind_poses;
 
 /// Import the static geometry of `name`, including the referenced materials
 /// and texture base levels. `open` resolves relative serialized filenames
@@ -71,7 +72,7 @@ pub fn import(
         &scene.roots,
         &mut assets,
         options,
-        "CrySirror Unity format 5",
+        &format!("CrySirror Unity format {}", file.format),
     )
 }
 
@@ -90,7 +91,7 @@ impl Assets<'_> {
         }
         let file = (self.open)(name)?.map(Arc::new);
         if let Some(file) = &file {
-            ensure!(file.format == 5, "Unity asset {name} is not format 5");
+            ensure!(matches!(file.format, 5 | 6), "Unity asset {name} has unsupported early format {}", file.format);
         }
         self.files.insert(name.to_owned(), file.clone());
         Ok(file)
@@ -146,10 +147,10 @@ impl SceneAssets for Assets<'_> {
         let decoded = if fields.get("m_IndexBuffer").is_some() {
             let source = self.file(file)?.context("missing Unity mesh source")?;
             ensure!(
-                source.big_endian,
+                source.format == 6 || source.big_endian,
                 "Unity format-5 indexed mesh requires the original byte order"
             );
-            mesh20::decode(&fields)?
+            mesh20::decode(&fields, source.format, source.big_endian)?
         } else {
             decode_mesh(&fields)?
         };
@@ -293,6 +294,34 @@ mod tests {
             .collect()
     }
 
+    fn check_indexed_stock(assets: &mut Assets<'_>, file: &str) -> Result<()> {
+        for (path, vertices, triangles) in [
+            (10200, 439, 760),
+            (10202, 24, 12),
+            (10203, 124, 80),
+            (10204, 121, 200),
+            (10205, 394, 636),
+            (10206, 124, 80),
+            (10207, 439, 760),
+            (10208, 394, 636),
+            (10209, 121, 200),
+        ] {
+            let mesh = assets.mesh(file, path)?;
+            assert_eq!(mesh.positions.len(), vertices);
+            assert_eq!(mesh.normals.len(), vertices);
+            assert_eq!(mesh.tangents.len(), vertices);
+            assert_eq!(mesh.uv[0].len(), vertices);
+            assert_eq!(mesh.indices.len(), triangles * 3);
+        }
+        let referenced = assets.mesh(file, 10205)?;
+        assert_eq!(referenced.name, "polySurface2");
+        assert_eq!(
+            index_digest(&referenced),
+            "25bcd102fbd8369c1ec48af749f0001fa36f64f40458c2aa50e87ef6e7e35d52"
+        );
+        Ok(())
+    }
+
     // Dot's official-lod3d.tsv records the original mesh stream digests.
     #[test]
     #[ignore = "requires the original Unity 1.2.2 builtin resources and authored LodMesh witness"]
@@ -385,30 +414,113 @@ mod tests {
                 .count(),
             9
         );
-        for (path, vertices, triangles) in [
-            (10200, 439, 760),
-            (10202, 24, 12),
-            (10203, 124, 80),
-            (10204, 121, 200),
-            (10205, 394, 636),
-            (10206, 124, 80),
-            (10207, 439, 760),
-            (10208, 394, 636),
-            (10209, 121, 200),
-        ] {
-            let mesh = assets.mesh(&file, path)?;
-            assert_eq!(mesh.positions.len(), vertices);
-            assert_eq!(mesh.normals.len(), vertices);
-            assert_eq!(mesh.tangents.len(), vertices);
-            assert_eq!(mesh.uv[0].len(), vertices);
-            assert_eq!(mesh.indices.len(), triangles * 3);
+        check_indexed_stock(&mut assets, &file)
+    }
+
+    fn check_format6_island(project: &Path, stock: &Path, owner: i64, filter: i64, stock_count: usize) -> Result<()> {
+        for (order, big_endian) in [("little", false), ("big", true)] {
+            let builtin = stock.join(format!("unity default resources player {order} endian"));
+            let mut open_file = |name: &str| match name {
+                "assets/islands.unity" => Ok(Some(open(&project.join("Assets/Islands.unity"))?)),
+                "library/unity default resources" => Ok(Some(open(&builtin)?)),
+                _ => Ok(None),
+            };
+            let mut assets = Assets { open: &mut open_file, files: HashMap::new(), meshes: HashMap::new() };
+            let scene = assets.file("assets/islands.unity")?.context("original Island scene")?;
+            assert_eq!((scene.format, scene.objects.len(), scene.externals.len()), (6, 4802, 87));
+            let hier = Scene6::load(&scene, &TreeRegistry::default(), &|_| String::new())?;
+            assert_eq!(hier.nodes.len(), 777);
+            let node = &hier.nodes[hier.by_game_object[&owner]];
+            assert_eq!(node.name, "Graphics");
+            let filter = scene.decode(scene.object(filter).context("original Island MeshFilter")?)?;
+            let mesh = filter.pptr("m_Mesh").context("original Island MeshFilter.m_Mesh")?;
+            let (file, path, class, _) = assets.object("assets/islands.unity", mesh)?.context("original Island mesh")?;
+            assert_eq!((path, class), (10205, class_id::MESH));
+            let source = assets.file(&file)?.context("original stock resources")?;
+            assert_eq!((source.format, source.big_endian, source.objects.len()), (6, big_endian, stock_count));
+            check_indexed_stock(&mut assets, &file)?;
         }
-        let referenced = assets.mesh(&file, id)?;
-        assert_eq!(referenced.name, "polySurface2");
-        assert_eq!(
-            index_digest(&referenced),
-            "25bcd102fbd8369c1ec48af749f0001fa36f64f40458c2aa50e87ef6e7e35d52"
-        );
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "set UNITY_25_INSTALLER_EXTRACT to the original 2.5.1 Windows Editor archive extraction"]
+    fn original_unity_251_island_uses_format6_meshes_in_both_byte_orders() -> Result<()> {
+        let root = PathBuf::from(std::env::var_os("UNITY_25_INSTALLER_EXTRACT").context("UNITY_25_INSTALLER_EXTRACT")?);
+        check_format6_island(&root.join("$DOCUMENTS/Unity Projects/Island Demo"),
+            &root.join("Data/Resources"), 4748, 4751, 126)
+    }
+
+    #[test]
+    #[ignore = "set UNITY_21_INSTALLER_EXTRACT to the original 2.1.0f5 Unity and Examples package extraction"]
+    fn original_unity_210_island_uses_format6_meshes_in_both_byte_orders() -> Result<()> {
+        let root = PathBuf::from(std::env::var_os("UNITY_21_INSTALLER_EXTRACT").context("UNITY_21_INSTALLER_EXTRACT")?);
+        let project = root.join("example/Unity/Island Demo");
+        check_format6_island(&project, &root.join("original/Unity/Unity.app/Contents/Resources"), 69, 72, 121)?;
+        let (models, report) = import("assets/islands.unity", |name| {
+            let path = project.join(name);
+            path.is_file().then(|| open(&path)).transpose()
+        }, &GlbOptions { max_texture: 256, ..Default::default() })?;
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        assert_eq!(report.renderers, 163, "{report:?}");
+        assert_eq!(models.len(), 1);
+        let bytes = u32::from_le_bytes(models[0][12..16].try_into()?) as usize;
+        let json: serde_json::Value = serde_json::from_slice(&models[0][20..20 + bytes])?;
+        assert!(json["skins"].as_array().is_some_and(|skins| skins.iter().any(|skin| {
+            skin["joints"].as_array().is_some_and(|joints| joints.len() == 11)
+        })), "original 2.1 renderer bind poses did not reach the GLB");
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "set UNITY_25_INSTALLER_EXTRACT to the original 2.5.1 archive scene, imported assets and stock resources"]
+    fn original_unity_251_island_exports_static_models() -> Result<()> {
+        let root = PathBuf::from(std::env::var_os("UNITY_25_INSTALLER_EXTRACT").context("UNITY_25_INSTALLER_EXTRACT")?);
+        let project = root.join("$DOCUMENTS/Unity Projects/Island Demo");
+        let builtin = root.join("Data/Resources/unity default resources player little endian");
+        let mut open_file = |name: &str| {
+            let path = if name == "library/unity default resources" { builtin.clone() } else { project.join(name) };
+            path.is_file().then(|| open(&path)).transpose()
+        };
+        let mut assets = Assets { open: &mut open_file, files: HashMap::new(), meshes: HashMap::new() };
+        let helicopter = assets.mesh("library/metadata/1c/1c633570899f44905a4b3965c9138d47", 4300006)?;
+        assert_eq!(helicopter.colors.len(), 950);
+        assert_eq!(helicopter.colors[0], [15., 14., 6., 255.].map(|channel| channel / 255.));
+        let (models, report) = import("assets/islands.unity", open_file, &GlbOptions { max_texture: 256, ..Default::default() })?;
+        assert_eq!(report.renderers, 163, "{report:?}");
+        assert_eq!(report.textures, 15, "{report:?}");
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        let mut bridge = false;
+        let mut bird = false;
+        let mut colored_model = false;
+        for model in &models {
+            assert_eq!(&model[..4], b"glTF");
+            let bytes = u32::from_le_bytes(model[12..16].try_into()?) as usize;
+            let json: serde_json::Value = serde_json::from_slice(&model[20..20 + bytes])?;
+            for mesh in json["meshes"].as_array().into_iter().flatten() {
+                if mesh["name"] == "polySurface1" {
+                    let counts = mesh["primitives"].as_array().into_iter().flatten().map(|part| {
+                        let index = part["indices"].as_u64().unwrap() as usize;
+                        json["accessors"][index]["count"].as_u64().unwrap()
+                    }).collect::<Vec<_>>();
+                    bridge |= counts == [2038 * 3, 1484 * 3];
+                }
+                if mesh["name"] == "Seagull" {
+                    bird |= mesh["primitives"][0]["attributes"]["JOINTS_0"].is_number()
+                        && mesh["primitives"][0]["attributes"]["WEIGHTS_0"].is_number();
+                }
+                if mesh["name"] == "body" {
+                    let part = &mesh["primitives"][0];
+                    let index = part["indices"].as_u64().unwrap() as usize;
+                    colored_model |= json["accessors"][index]["count"] == 737 * 3;
+                }
+            }
+        }
+        assert!(bridge, "original Footbridge_2 submeshes were not exported");
+        assert!(bird, "original Seagull skin was not exported");
+        assert!(colored_model, "original helicopter body was not exported");
+        eprintln!("original Unity 2.5.1 Island static world: {} renderers, {} GLBs, {} reported issues",
+            report.renderers, models.len(), report.errors.len());
         Ok(())
     }
 }

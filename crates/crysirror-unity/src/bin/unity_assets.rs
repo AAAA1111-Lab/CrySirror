@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Inspect Unity asset files or import a static Unity 1.x scene.
+//! Inspect Unity asset files or import early static Unity scenes.
 
 use anyhow::{Context, Result, ensure};
 use crysirror_capfs::{
@@ -17,7 +17,7 @@ use std::{
 };
 
 const MAX_INPUT: u64 = 256 << 20;
-const USAGE: &str = "crysirror-unity-assets inspect INPUT\ncrysirror-unity-assets scene INPUT NEW_OUTPUT_DIR\n\nINPUT is a serialized file (e.g. Contents/Data/level0) or a Unity 1.x .unityweb file.";
+const USAGE: &str = "crysirror-unity-assets inspect INPUT\ncrysirror-unity-assets scene INPUT NEW_OUTPUT_DIR [--asset-root DIRECTORY]\n\nINPUT is a serialized file (e.g. Contents/Data/level0) or a Unity 1.x .unityweb file. Set --asset-root for project-relative scene references.";
 
 fn load(file: File) -> Result<Vec<u8>> {
     ensure!(file.metadata()?.is_file(), "expected an asset file");
@@ -34,6 +34,21 @@ fn serialized(file: File) -> Result<SerializedFile> {
     SerializedFile::open(Arc::new(MemoryAssetReader(load(file)?.into())))
 }
 
+fn input_root(input: &Path, root: Option<PathBuf>) -> Result<(PathBuf, String)> {
+    if let Some(root) = root {
+        let root = root.canonicalize().context("Unity asset root")?;
+        let asset = input.canonicalize().context("Unity input")?;
+        let relative = asset.strip_prefix(&root).context("Unity input lies outside its asset root")?;
+        let components: Vec<_> = relative.components().map(|part| {
+            part.as_os_str().to_str().context("invalid Unity input filename")
+        }).collect::<Result<_>>()?;
+        return Ok((root, components.join("/")));
+    }
+    let parent = input.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let name = input.file_name().and_then(|s| s.to_str()).context("invalid Unity input filename")?;
+    Ok((parent.to_owned(), name.to_owned()))
+}
+
 fn main() -> Result<()> {
     let mut args = std::env::args_os().skip(1);
     let mode = args.next().context(USAGE)?;
@@ -48,18 +63,17 @@ fn main() -> Result<()> {
     } else {
         None
     };
+    let root = if let Some(option) = args.next() {
+        ensure!(mode == "scene" && option == "--asset-root", "{USAGE}");
+        Some(PathBuf::from(args.next().context(USAGE)?))
+    } else {
+        None
+    };
     ensure!(args.next().is_none(), "{USAGE}");
-    let dir = input
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    let dir = Dir::open_ambient_dir(dir, ambient_authority())?;
-    let input_name = input
-        .file_name()
-        .and_then(|s| s.to_str())
-        .context("invalid Unity input filename")?;
+    let (root, input_name) = input_root(&input, root)?;
+    let dir = Dir::open_ambient_dir(root, ambient_authority())?;
     let web = if input.extension().and_then(|s| s.to_str()) == Some("unityweb") {
-        Some(load(dir.open(input_name)?)?)
+        Some(load(dir.open(&input_name)?)?)
     } else {
         None
     };
@@ -67,7 +81,7 @@ fn main() -> Result<()> {
     let filename = if web.is_some() {
         "mainData"
     } else {
-        input_name
+        &input_name
     };
     if let Some(output) = output {
         let (models, report) = legacy_scene::import(
