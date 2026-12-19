@@ -28,6 +28,15 @@ Separate geometry tests matched the topology and vertex channels of all nine
 stock meshes and loaded Cube through the original public Mesh APIs. The
 scene's render packet used the stock Cube and Diffuse material.
 
+The rebuilt desktop also launched both authored installs through game
+detection, drew the stock Cube on Metal, switched to the second scene,
+and halted at frame 47 with guest exit code 0. The six captures for each
+profile agreed with Dot's reference colors and pixel counts. Both runs
+captured 39,168 stereo samples per channel at 48 kHz and produced the
+expected WAV and Vorbis playback and stop intervals. A muted fixture
+produced zero PCM. An incorrectly labeled PCM clip failed before the first
+frame with an invalid RIFF header. The audio output was captured offline.
+
 The Rust suite returned 251 passes, 248 fixture-dependent skips, and one
 existing UNet failure (`unet_profile_does_not_override_managed_wrappers`).
 The same failure reproduces on the pre-port test binary. The Python Unity
