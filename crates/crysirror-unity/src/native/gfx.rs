@@ -328,7 +328,12 @@ impl Gfx {
     }
     pub(crate) fn store_mesh(&mut self, id: i32, mesh: impl Into<std::sync::Arc<MeshData>>) {
         let mut mesh = mesh.into();
-        std::sync::Arc::make_mut(&mut mesh).revision = self.revision();
+        let next = std::sync::Arc::make_mut(&mut mesh);
+        next.revision = self.revision();
+        if let Some(previous) = self.meshes.get(&id) {
+            next.dynamic |= previous.dynamic;
+            next.script_access_disabled |= previous.script_access_disabled;
+        }
         self.meshes.insert(id, mesh);
     }
 
