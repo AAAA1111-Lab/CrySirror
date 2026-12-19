@@ -39,14 +39,15 @@ presentation submitted a world spawn and uploaded a GLB with 24 vertices and
 readers and material slots, and the model data sent to the renderer. The four
 Unity 4 stock geometry regressions and 267 ordinary release tests also passed.
 
-The original 5.5.6f1, 5.6.2f1 and 5.6.7f1 profiles also passed four frames
-through the desktop player's offscreen Apple M4 Max Metal renderer. The
-desktop trace recorded a model upload, and each 1280×720 capture had 4,356
-pixels on the rendered Cube and its antialiased edge. The center pixel was
-RGBA `(170, 185, 216, 255)` and the clear at the corner was
-`(48, 77, 120, 255)`. This uses the shared renderer's material on a dynamically
-assembled object. Stock shader execution and placed MeshRenderer assets require
-separate validation. The 5.5.6f1 fixture uses the same release's original
+All eight profiles also passed four frames through the desktop player's
+offscreen Apple M4 Max Metal renderer. Every trace recorded a model upload
+and GPU frame. The 5.0–5.2 captures were 320×240, with 484 Cube and edge pixels
+against a clear of `(0, 0, 255, 255)`. The 5.3–5.6 captures were 1280×720,
+with 4,356 Cube and edge pixels against a clear of `(48, 77, 120, 255)`.
+All eight center pixels were RGBA `(170, 185, 216, 255)`. The fixtures render
+dynamically assembled objects through the shared renderer's material.
+Stock shader execution and placed MeshRenderer assets remain unverified.
+The 5.5.6f1 fixture uses the same release's original
 `Editor/Data/Mono/lib/mono/2.0` framework and the Win64 standalone UnityEngine.
 
 ```sh
