@@ -6,21 +6,32 @@
 //! A layout is only used after it decodes the player's own objects exactly.
 use crate::typetree::{TypeNode, TypeTree};
 
+mod mono56;
+
+const RELEASE_2017: &str = include_str!("layouts/2017.4.24f1.txt");
+const RELEASE_2018_3: &str = include_str!("layouts/2018.3.10f1.txt");
 const FILES: &[(&str, &str)] = &[
-    ("2017.4.24f1", include_str!("layouts/2017.4.24f1.txt")),
+    ("2017.4.24f1", RELEASE_2017),
     ("2018.2.21f1", include_str!("layouts/2018.2.21f1.txt")),
-    ("2018.3.10f1", include_str!("layouts/2018.3.10f1.txt")),
+    ("2018.3.10f1", RELEASE_2018_3),
     ("2019.4.9f1", include_str!("layouts/2019.4.9f1.txt")),
 ];
 
 /// Layouts for `version`: the exact release, else the newest earlier
 /// release of the same major.minor.
 pub fn for_version(version: &str) -> Vec<(i32, TypeTree)> {
+    if matches!(version, "5.6.2f1" | "5.6.7f1") {
+        return mono56::layouts();
+    }
     let minor = |v: &str| v.splitn(3, '.').take(2).collect::<Vec<_>>().join(".");
     let text = FILES.iter().find(|(v, _)| *v == version).or_else(|| {
         FILES.iter().filter(|(v, _)| minor(v) == minor(version) && *v <= version).last()
     });
     let Some((_, text)) = text else { return Vec::new() };
+    parse(text)
+}
+
+fn parse(text: &str) -> Vec<(i32, TypeTree)> {
     let mut out = Vec::new();
     let mut current: Option<(i32, Vec<TypeNode>)> = None;
     for line in text.lines() {
