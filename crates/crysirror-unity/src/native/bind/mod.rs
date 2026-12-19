@@ -191,7 +191,7 @@ pub(crate) fn install(vm: &mut Runtime, engine: &Shared) {
     });
     caching::install(vm, engine);
     components_extra::install(vm, engine);
-    scenes::install(vm, engine);
+    scenes::install(vm, engine, binding_spans.as_ref());
     assets::install(vm, engine);
     json::install(vm, engine);
     camera::install(vm, engine);

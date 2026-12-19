@@ -6,6 +6,8 @@ mod legacy_application;
 mod source;
 pub(in crate::native::bind) mod handle;
 mod modern_mono;
+mod modern_mono_metadata;
+mod modern_mono_move;
 mod modern_mono_operations;
 #[cfg(test)]
 mod modern_mono_tests;
@@ -400,7 +402,11 @@ fn enqueue_load(e: &Engine, source: SceneSource, additive: bool, must_complete_n
     Ok(())
 }
 
-pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
+pub(super) fn install(vm: &mut Runtime, e: &Shared, binding_spans: Option<&super::binding_spans::Allocator>) {
+    modern_mono_move::install(vm, e);
+    let modern_scene_metadata = binding_spans.is_some_and(|allocator| {
+        modern_mono_metadata::install(vm, e, allocator)
+    });
     legacy_application::install(vm, e);
     const SM: &str = "UnityEngine.SceneManagement.SceneManager";
     on(vm, e, SM, &["LoadSceneAsyncNameIndexInternal"], 4, true, |e, vm, a| {
@@ -518,6 +524,9 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
 
     // CreateScene: an empty loaded scene with no path or build index.
     for (name, arity) in [("CreateScene_Injected", 2usize), ("INTERNAL_CALL_CreateScene", 2), ("CreateScene_Injected", 3)] {
+        if modern_scene_metadata && arity == 3 {
+            continue;
+        }
         on(vm, e, SM, &[name], arity, true, move |e, vm, a| {
             let scene_name = if a[0].is_null() { String::new() } else { text(vm, &a[0])? };
             if scene_name.is_empty() {

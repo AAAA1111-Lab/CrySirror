@@ -43,3 +43,13 @@ cargo test --release --locked -p crysirror-unity --features player --lib \
 cargo test --release --locked -p crysirror-unity --features player --lib \
   unity607_native_linux_order_guest_quit_reaches_session_exit -- --ignored
 ```
+
+The mounted scene metadata and scene-move routes also passed nine Release
+cases on 2023.2.22f1, 6000.0.85f2 and 6000.7.0f1. The original CIL reads
+the live name and path, creates and renames a runtime scene, rejects changes
+to the name of a saved scene, and observes distinct null and empty results.
+The public test changes active scenes, unloads both runtime and saved scenes,
+and reaches `Halted` with guest exit code 47. Scene-move tests verify the
+original typed ownership path and reject moving a child or moving to an
+unavailable destination. The moves retain the original hierarchy and managed
+wrapper identities.
