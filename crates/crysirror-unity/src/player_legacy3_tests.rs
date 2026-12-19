@@ -315,6 +315,33 @@ fn original_win64_stock_mesh_reaches_the_world_model_upload() -> Result<()> {
 }
 
 #[test]
+#[ignore = "generate the verified Unity 4.0–4.2 Win64 fixture with --builtin-mesh and set UNITY_4_STOCK_MESH_BOOT"]
+fn original_early4_decodes_each_stock_mesh_payload() -> Result<()> {
+    let root = PathBuf::from(env::var_os("UNITY_4_STOCK_MESH_BOOT").context("UNITY_4_STOCK_MESH_BOOT")?);
+    let bytes = fs::read(root.join("Fixture_Data/Resources/unity default resources"))?;
+    let stock = SerializedFile::open(crysirror_resource::io::memory(bytes))?;
+    let (release, count) = match stock.unity_version.as_str() {
+        "4.0.0b12" => (UNITY_40, 9),
+        "4.1.0b3" => (UNITY_41, 9),
+        "4.2.0f1" => (UNITY_42, 10),
+        _ => anyhow::bail!("unexpected Unity 4 stock fixture {}", stock.unity_version),
+    };
+    assert!(matches_builtin_mesh(&stock, release));
+    let layout = rigid_mesh_layout(release).context("original early Unity 4 layout")?;
+    let meshes: Vec<_> = stock.objects.iter().filter(|info| info.class_id == crate::class_id::MESH).collect();
+    assert_eq!(meshes.len(), count);
+    for info in meshes {
+        let decoded = crate::classes::Mesh::read_historical_rigid(&stock.bytes(info)?, layout)
+            .with_context(|| format!("original stock Mesh {}", info.path_id))?;
+        assert!(!decoded.geometry.positions.is_empty());
+        assert!(!decoded.geometry.indices.is_empty());
+        assert_eq!(decoded.geometry.positions.len(), decoded.geometry.normals.len());
+        assert_eq!(decoded.geometry.positions.len(), decoded.geometry.tangents.len());
+    }
+    Ok(())
+}
+
+#[test]
 #[ignore = "generate the original 3.5.7f6 Win64 fixture with --builtin-mesh and set UNITY_35_STOCK_MESH_BOOT"]
 fn original_35_stock_mesh_reaches_the_world_model_upload() -> Result<()> {
     let root = PathBuf::from(env::var_os("UNITY_35_STOCK_MESH_BOOT").context("UNITY_35_STOCK_MESH_BOOT")?);

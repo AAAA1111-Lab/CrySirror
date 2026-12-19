@@ -44,12 +44,25 @@ pub(crate) fn win64_release(version: &str) -> bool {
 }
 
 pub(crate) fn rigid_mesh_release(version: &str) -> bool {
-    matches!(version, UNITY_43 | UNITY_45 | UNITY_46 | UNITY_47)
+    rigid_mesh_layout(version).is_some()
+}
+
+pub(crate) fn rigid_mesh_layout(version: &str) -> Option<crate::classes::HistoricalMeshLayout> {
+    use crate::classes::HistoricalMeshLayout;
+    match version {
+        UNITY_40 => Some(HistoricalMeshLayout::Unity40),
+        UNITY_41 | UNITY_42 => Some(HistoricalMeshLayout::Unity41),
+        UNITY_43 | UNITY_45 | UNITY_46 | UNITY_47 => Some(HistoricalMeshLayout::Unity4),
+        _ => None,
+    }
 }
 
 pub(crate) fn matches_builtin_mesh(file: &SerializedFile, version: &str) -> bool {
     let stamp = match version {
         UNITY_35 => return crate::legacy_scene::mesh35::matches_stock(file),
+        UNITY_40 => "4.0.0b12",
+        UNITY_41 => "4.1.0b3",
+        UNITY_42 => "4.2.0f1",
         UNITY_43 => "4.3.0b5",
         UNITY_45 => "4.5.0f1",
         UNITY_46 | UNITY_47 => "4.6.4p4",

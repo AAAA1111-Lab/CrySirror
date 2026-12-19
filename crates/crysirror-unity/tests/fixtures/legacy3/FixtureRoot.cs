@@ -53,6 +53,13 @@ namespace HistoricalFixture
                 return "stock mesh indices";
             foreach (int index in indices)
                 if (index < 0 || index >= value.vertexCount) return "stock vertex index";
+#if STOCK_MESH_40
+            if (indices[0] != 0 || indices[1] != 1 || indices[2] != 2)
+                return "4.0 stock triangle order";
+#elif STOCK_MESH_41_42
+            if (indices[0] != 0 || indices[1] != 3 || indices[2] != 1)
+                return "4.1/4.2 stock triangle order";
+#endif
 
             GameObject cube = new GameObject("Stock Cube");
             MeshFilter filter = (MeshFilter) cube.AddComponent(typeof(MeshFilter));
