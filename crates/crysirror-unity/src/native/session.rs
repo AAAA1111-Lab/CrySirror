@@ -288,7 +288,7 @@ impl Session {
         let missing = std::env::var_os("CRYSIRROR_UNITY_ICALL_REPORT");
         let inventory = std::env::var_os("CRYSIRROR_UNITY_ICALL_MATRIX");
         if missing.is_some() || inventory.is_some() {
-            if let Err(error) = icall_report(vm, missing.as_deref().map(std::path::Path::new),
+            if let Err(error) = icall_report(vm, &engine, missing.as_deref().map(std::path::Path::new),
                 inventory.as_deref().map(std::path::Path::new)) {
                 engine.warn(format!("Unity internal-call diagnostics: {error}"));
             }
@@ -623,7 +623,7 @@ fn heap_report(vm: &Runtime, e: &Engine, models: &super::render::static_world::P
 /// Preserve the legacy call list and optionally identify each declaration by
 /// module and MethodDef token. A matching registration is only a candidate:
 /// same-arity overloads, placeholders and partial handlers need behavior tests.
-fn icall_report(vm: &Runtime, missing: Option<&std::path::Path>, matrix: Option<&std::path::Path>) -> Result<()> {
+fn icall_report(vm: &Runtime, engine: &Engine, missing: Option<&std::path::Path>, matrix: Option<&std::path::Path>) -> Result<()> {
     use std::fmt::Write as _;
     let mut lines = std::collections::BTreeSet::new();
     let mut rows = String::from("module\tmvid\ttoken\tbinding\n");
@@ -650,12 +650,21 @@ fn icall_report(vm: &Runtime, missing: Option<&std::path::Path>, matrix: Option<
                 }
                 let arity = method.signature.params.len();
                 let found = vm.has_any_binding(&owner, &method.name, arity, !method.signature.has_this);
-                if !found && missing.is_some() {
+                let unavailable = bind::player_stubs::known_native_unavailable(
+                    engine, &asm.module_name, asm.module_version_id, token,
+                );
+                if !found && !unavailable && missing.is_some() {
                     lines.insert(format!("{type_name}::{}/{arity}", method.name));
                 }
                 if matrix.is_some() {
-                    writeln!(rows, "{}\t{mvid}\t{token:08X}\t{}", asm.module_name,
-                        if found { "candidate" } else { "unbound" })?;
+                    let status = if unavailable {
+                        "native-unavailable"
+                    } else if found {
+                        "candidate"
+                    } else {
+                        "unbound"
+                    };
+                    writeln!(rows, "{}\t{mvid}\t{token:08X}\t{status}", asm.module_name)?;
                 }
             }
         }
@@ -739,7 +748,7 @@ fn framework_icall_inventory() -> Result<()> {
         let matrix = output.join(format!("{version}.tsv"));
         let missing = output.join(format!("{version}.missing"));
         anyhow::ensure!(!matrix.exists() && !missing.exists(), "use a fresh matrix directory");
-        icall_report(&vm, Some(&missing), Some(&matrix))?;
+        icall_report(&vm, &e, Some(&missing), Some(&matrix))?;
         let data = fs::read_to_string(matrix)?;
         let count = data.lines().skip(1).count();
         let unresolved = data.lines().filter(|l| l.ends_with("\tunbound")).count();

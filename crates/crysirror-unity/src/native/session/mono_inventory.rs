@@ -95,7 +95,7 @@ fn standalone_framework() -> Result<()> {
     bind::install(&mut vm, &engine);
     fs::create_dir(&output).context("use a fresh inventory output directory")?;
     let matrix = output.join("bindings.tsv");
-    icall_report(&vm, Some(&output.join("missing.txt")), Some(&matrix))?;
+    icall_report(&vm, &engine, Some(&output.join("missing.txt")), Some(&matrix))?;
     let rows = fs::read_to_string(matrix)?;
     ensure!(rows.lines().count() > 1, "no Mono internal calls");
     Ok(())

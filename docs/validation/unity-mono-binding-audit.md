@@ -116,3 +116,19 @@ report the owning scene's root objects in order. The cases cover additive
 scene isolation, caller-owned buffers, resizing and clearing, and
 membership after unload. Native boundary cases verify type and domain
 ownership before writing the supplied array or list.
+
+## Declarations absent from original Windows players
+
+Eight focused cases reproduced Dot's original Win64 Mono exception probes
+for 5.6.2f1, 2017.1.5f1, 2017.2.5f1, 2017.3.1f1, 2017.4.24f1, and
+2018.1.9f2. These player binaries leave specific Android JNI and legacy
+CSS declarations unregistered. CrySirror reports the original managed
+MissingMethodException for the verified profile and preserves the
+caller's by-reference values. The registry audit labels such declarations
+`native-unavailable`. The label uses the original module identity,
+MethodDef token, and Windows x64 build target.
+
+The expanded metadata scan at this stage covered 67 profiles with
+366,168 declarations, 246,407 registration candidates, 1,180 confirmed
+native absences, and 118,581 unbound declarations. Each profile contributes
+its own rows. Candidate counts do not establish runtime correctness.
