@@ -13,7 +13,7 @@ namespace HistoricalFixture
         }
         void Awake()
         {
-            Trace += "A";
+            if ((Transform) GetComponent(typeof(Transform)) == transform) Trace += "A";
             TextAsset notice = (TextAsset) Resources.Load("CATALOG/Sentinel", typeof(TextAsset));
             if (notice != null && notice.text == "Unity 3.0 — scene resource") Trace += "R";
         }

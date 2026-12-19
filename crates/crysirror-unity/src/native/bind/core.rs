@@ -760,6 +760,21 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     });
 
     const C: &str = "UnityEngine.Component";
+    if crate::player_objects::original_unity3_engine(vm, &e.unity_version).is_some() {
+        let engine = e.clone();
+        vm.bind(
+            crysirror_dotnet::clr::runtime::MethodKey::new(C, "GetComponent", &["System.Type"], false),
+            move |vm, args| {
+                let go = {
+                    let world = engine.world()?;
+                    world.owner(world.id(&args[0])?)?
+                };
+                let target = type_arg(vm, &args[1])?;
+                let found = find_component(&engine, vm, go, &target)?;
+                Ok(Some(engine.world()?.wrapper_opt(found)))
+            },
+        );
+    }
     on(vm, e, C, &["get_transform"], 0, false, |e, _, a| {
         let w = e.world()?;
         let go = w.owner(w.id(&a[0])?)?;
