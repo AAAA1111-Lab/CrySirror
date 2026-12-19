@@ -11,8 +11,11 @@ pub(super) fn detect(
     entry: Option<&str>,
 ) -> Result<Option<Plan>> {
     let mut candidates = Vec::new();
-    for exe in
-        with_ext(names, "exe").filter(|exe| entry.is_none_or(|s| s.eq_ignore_ascii_case(exe)))
+    let executables = with_ext(names, "exe")
+        .map(|exe| (exe, true))
+        .chain(with_ext(names, "x86_64").map(|exe| (exe, false)));
+    for (exe, windows) in
+        executables.filter(|(exe, _)| entry.is_none_or(|s| s.eq_ignore_ascii_case(exe)))
     {
         let Some(stem) = Path::new(exe).file_stem().and_then(|n| n.to_str()) else {
             continue;
@@ -22,7 +25,7 @@ pub(super) fn detect(
         };
         let root = dir.join(data);
         if !root.join("globalgamemanagers").is_file() {
-            if let Some(size) = legacy_standalone(dir, &root)? {
+            if windows && let Some(size) = legacy_standalone(dir, &root)? {
                 candidates.push((exe, data, "mono", Some(size)));
             }
             continue;
@@ -30,7 +33,15 @@ pub(super) fn detect(
         if !root.join("level0").is_file() {
             continue;
         }
-        let backend = if dir.join("GameAssembly.dll").is_file()
+        if !windows
+            && (!dir.join("UnityPlayer.so").is_file()
+                || !root.join("Managed/UnityEngine.CoreModule.dll").is_file()
+                || dir.join("GameAssembly.so").is_file()
+                || root.join("il2cpp_data/Metadata/global-metadata.dat").is_file())
+        {
+            continue;
+        }
+        let backend = if windows && dir.join("GameAssembly.dll").is_file()
             && root
                 .join("il2cpp_data/Metadata/global-metadata.dat")
                 .is_file()

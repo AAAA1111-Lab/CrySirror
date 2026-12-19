@@ -193,6 +193,12 @@ fn prepare(config: Config, storage: Arc<dyn ClientStorage>, cancel: Cancellation
             roots.insert(framework.to_owned());
         }
     }
+    // The host drives Canvas lifecycle even when the first guest assembly has
+    // no CIL reference to the UI module. Include it when the player shipped it.
+    const UI_MODULE: &str = "UnityEngine.UIModule.dll";
+    if shipped.contains(UI_MODULE) {
+        roots.insert(UI_MODULE.to_owned());
+    }
     let mut limits = ResourceLimits::default();
     limits.max_loaded_assemblies = Some(1024);
     limits.max_metadata_bytes = Some(512 << 20);

@@ -27,6 +27,11 @@ The fixtures run the original managed wrappers in CrySirror's CLR and
 exercise the native adapter session. The release tests model the Linux
 player's observed behavior on a macOS host.
 
+The Desktop CLI also opened the Linux x64 Mono layout using the authored
+6000.7.0f1 fixture and the original managed assemblies. On an Apple M4 Max
+with headless Metal output, the session halted at guest frame 6 and reported
+guest exit code 23. The original native executable was not run.
+
 Set `UNITY_FRAMEWORK_DIR` to the matching original Managed directory,
 `UNITY_SUPPORT_DIR` to the accompanying support assemblies, and
 `UNITY_FRAMEWORK_VERSION` to the exact release. Set `UNITY_LOAD_FIXTURE`
