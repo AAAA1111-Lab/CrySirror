@@ -785,6 +785,7 @@ fn pend(e: &Engine, id: i32, f: impl FnOnce(&mut Pending)) -> R<()> {
 mod queries;
 mod legacy_overlaps;
 mod legacy_rays;
+mod legacy_collider_ray55;
 mod legacy_shape_casts;
 #[path = "physics2d/joints.rs"]
 mod joints;
@@ -1112,6 +1113,7 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     });
     queries::install(vm, e);
     legacy_rays::install(vm, e);
+    legacy_collider_ray55::install(vm, e);
     legacy_overlaps::install(vm, e);
     legacy_shape_casts::install(vm, e);
     joints::install(vm, e);

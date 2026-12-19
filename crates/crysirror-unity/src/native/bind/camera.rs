@@ -22,7 +22,10 @@ mod legacy_pick_55;
 pub(crate) const CLASS_CAMERA: i32 = 20;
 const C: &str = "UnityEngine.Camera";
 
+mod modern_frustum;
+mod modern_lens;
 mod modern_matrices;
+mod modern_oblique;
 mod modern_registry;
 mod modern_space;
 mod modern_surface;
@@ -199,7 +202,7 @@ pub(crate) fn view(e: &Engine, id: i32) -> R<View> {
 }
 
 pub(super) fn view_in(e: &Engine, id: i32, pixel: [f32; 4]) -> R<View> {
-    view_with_aspect(e, id, pixel, pixel[2] / pixel[3].max(1.0))
+    view_with_aspect(e, id, pixel, pixel[2] / pixel[3].max(1.0), false)
 }
 
 /// An offscreen pass still owns the entire texture; its projection takes the
@@ -213,7 +216,7 @@ pub(super) fn view_on_render_texture(e: &Engine, id: i32, extent: [u32; 2]) -> R
     }
 }
 
-fn view_with_aspect(e: &Engine, id: i32, pixel: [f32; 4], automatic_aspect: f32) -> R<View> {
+fn view_with_aspect(e: &Engine, id: i32, pixel: [f32; 4], automatic_aspect: f32, exact_lens: bool) -> R<View> {
     let (f, _) = props::component_fields(e, id)?;
     let custom = |name: &str| props::floats(props::field(&f, name), 16).map(|c| Mat4::from_cols_slice(&c[..16]));
     let go = e.world()?.owner(id)?;
@@ -233,7 +236,9 @@ fn view_with_aspect(e: &Engine, id: i32, pixel: [f32; 4], automatic_aspect: f32)
             let near = props::get_num(e, id, "near clip plane", 0.3)? as f32;
             let far = props::get_num(e, id, "far clip plane", 1000.0)? as f32;
             let aspect = props::get_num(e, id, "crysirror.aspect", f64::from(automatic_aspect))? as f32;
-            if props::get_num(e, id, "orthographic", 0.0)? != 0.0 {
+            if exact_lens && modern_lens::is_physical(&f) {
+                modern_lens::projection(&f, aspect, near, far)
+            } else if props::get_num(e, id, "orthographic", 0.0)? != 0.0 {
                 let size = props::get_num(e, id, "orthographic size", 5.0)? as f32;
                 Mat4::orthographic_rh_gl(-size * aspect, size * aspect, -size, size, near, far)
             } else {
@@ -553,6 +558,9 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         Ok(None)
     });
     remaining::install(vm, e);
+    modern_lens::install(vm, e);
+    modern_oblique::install(vm, e);
+    modern_frustum::install(vm, e);
 }
 
 pub(crate) fn culling(f: &crate::managed::Fields, v: &View) -> Mat4 {
@@ -562,8 +570,12 @@ pub(crate) fn culling(f: &crate::managed::Fields, v: &View) -> Mat4 {
         })
 }
 
-fn oblique(mut m: Mat4, plane: Vec4) -> R<Mat4> {
-    let q = m.inverse() * Vec4::new(plane.x.signum(), plane.y.signum(), 1., 1.);
+fn oblique(m: Mat4, plane: Vec4) -> R<Mat4> {
+    oblique_from_corner(m, plane, Vec2::new(plane.x.signum(), plane.y.signum()))
+}
+
+fn oblique_from_corner(mut m: Mat4, plane: Vec4, corner: Vec2) -> R<Mat4> {
+    let q = m.inverse() * Vec4::new(corner.x, corner.y, 1., 1.);
     let d = plane.dot(q);
     if !d.is_finite() || d == 0. || plane.truncate() == Vec3::ZERO {
         return Err(host("invalid oblique clip plane"));

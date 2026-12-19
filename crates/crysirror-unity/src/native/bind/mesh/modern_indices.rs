@@ -2,7 +2,7 @@
 //! Verified recent Mesh CPU triangle uploads from typed arrays and spans.
 //! Preserve the original whole-mesh (-1) replacement separately from
 //! the explicit submesh route. This is not a borrowed NativeArray path.
-use super::{CLASS_MESH, SubMesh, buffers, ints, managed_buffer, mesh, update};
+use super::{CLASS_MESH, SubMesh, buffers, ints, managed_buffer, mesh, modern_native_geometry, update};
 use crate::native::{
     R, Shared,
     bind::{managed_utf16, props::mono6},
@@ -70,6 +70,9 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
             let Some((_, span)) = managed_utf16::parameter(vm, asm, &sig) else {
                 return;
             };
+            if !managed_buffer::declared_vertex_span_module(vm, e, asm, &span) {
+                return;
+            }
             (
                 Source::Span(span),
                 "UnityEngine.Bindings.ManagedSpanWrapper&",
@@ -152,9 +155,7 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
             }
         } else {
             let sub = usize::try_from(*sub).map_err(|_| host("invalid CPU Mesh submesh"))?;
-            if sub >= current.submeshes.len() {
-                return Err(host("Mesh submesh outside its configured count"));
-            }
+            modern_native_geometry::prepare_cpu_submesh(&engine, id, sub, count)?;
         }
         let set = match &source {
             Source::Array if src.is_null() && end == 0 => Vec::new(),
@@ -194,6 +195,12 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
                 Ok(u32::from_le_bytes(row))
             })?,
         };
+        if !whole {
+            drop(current);
+            return modern_native_geometry::publish_cpu_submesh(
+                &engine, id, *sub as usize, base, set, bounds,
+            ).map(|()| None);
+        }
         if current.index_format == 0 && set.iter().any(|&i| i > u32::from(u16::MAX)) {
             return Err(host("triangle index exceeds the Mesh UInt16 index format"));
         }
@@ -212,19 +219,13 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
             base_vertex: base,
         };
         update(&engine, id, |mesh| {
-            if whole {
-                mesh.submeshes = vec![triangles];
-            } else {
-                mesh.submeshes[*sub as usize] = triangles;
-            }
+            mesh.submeshes = vec![triangles];
             mesh.index_starts.clear();
             if bounds {
                 mesh.recalculate_bounds();
             }
         })?;
-        if whole {
-            buffers::truncate_descriptors(&engine, id, 1)?;
-        }
+        buffers::truncate_descriptors(&engine, id, 1)?;
         buffers::repack_existing(&engine, id)?;
         Ok(None)
     });
@@ -387,3 +388,7 @@ mod tests {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "modern_index_array_tests.rs"]
+mod array_tests;

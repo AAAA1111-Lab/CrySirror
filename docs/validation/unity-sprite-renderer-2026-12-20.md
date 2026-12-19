@@ -37,3 +37,23 @@ registered setter leaves the player probe data intact.
 
 On this integration the release test binary passed 267 ordinary tests
 and 162 targeted runs against the original managed modules and fixtures.
+
+## Physical cameras and canvas state
+
+The physical camera checks cover all ten original Linux profiles, with
+gate fit and lens shift feeding projection. The oblique projection leaves
+the stored Camera state intact. Frustum corners write through a checked
+pin on the exact caller-owned Vector3 array.
+
+CanvasGroup, CanvasRenderer and Canvas sorting pass 18 tests across
+2023.2.22f1, 6000.0.85f2 and 6000.7.0f1. The public Runtime fixtures
+emit 18 CanvasGroup markers, nine CanvasRenderer markers and 14 Canvas
+sorting markers per release. The other tests check the original managed
+wrappers, ancestry, draw packets and wrong-target controls using mounted
+Linux assets.
+
+The 5.5.6f1 Win64 comparison adds Collider2D.Raycast and ParticleSystem
+playback. Ray results retain the caller's unused output slots, and all
+124 particle clock samples match the captured stock values bit-for-bit.
+These fixtures cover CPU queries, emitter state and particle array
+transfer.

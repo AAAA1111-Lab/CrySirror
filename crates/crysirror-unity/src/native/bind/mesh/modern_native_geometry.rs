@@ -215,55 +215,75 @@ fn install_indices(vm: &mut Runtime, e: &Shared, asm: usize, owner: &TypeHandle)
             let recalc = bool_arg(bounds)?;
             let obj = mono6::asset_receiver(&e, vm, &owner, CLASS_MESH, raw)?;
             let id = e.world()?.id(&obj)?;
-            let current = mesh(&e, id)?;
-            if current.script_access_disabled || sub >= current.submeshes.len() || count % 3 != 0 {
-                return Err(host("invalid or inaccessible NativeArray triangle submesh"));
-            }
-            if current
-                .submeshes
-                .iter()
-                .enumerate()
-                .filter(|(i, _)| *i != sub)
-                .try_fold(count, |n, (_, s)| n.checked_add(s.indices.len()))
-                .is_none_or(|n| n > crate::MAX_OBJECTS)
-            {
-                return Err(host("combined Mesh index output exceeds budget"));
-            }
+            prepare_cpu_submesh(&e, id, sub, count)?;
             let bytes = read_rows(&e, vm, source, start, count, width, None)?;
-            let mut indices = Vec::with_capacity(count);
-            for row in bytes.chunks_exact(width) {
-                let index = if width == 2 {
-                    u16::from_le_bytes(row.try_into().unwrap()) as u32
-                } else {
-                    u32::from_le_bytes(row.try_into().unwrap())
-                };
-                if (current.index_format == 0 && index > u32::from(u16::MAX))
-                    || index
-                        .checked_add(base)
-                        .is_none_or(|i| (i as usize) >= current.positions.len())
-                {
-                    return Err(host(
-                        "NativeArray triangle index outside Mesh vertex range or format",
-                    ));
-                }
-                indices.push(index);
-            }
-            drop(current);
-            update(&e, id, |m| {
-                m.submeshes[sub] = SubMesh {
-                    topology: 0,
-                    indices,
-                    base_vertex: base,
-                };
-                m.index_starts.clear();
-                if recalc {
-                    m.recalculate_bounds();
-                }
-            })?;
-            buffers::repack_existing(&e, id)?;
+            let indices = bytes
+                .chunks_exact(width)
+                .map(|row| {
+                    if width == 2 {
+                        u32::from(u16::from_le_bytes(row.try_into().unwrap()))
+                    } else {
+                        u32::from_le_bytes(row.try_into().unwrap())
+                    }
+                })
+                .collect();
+            publish_cpu_submesh(&e, id, sub, base, indices, recalc)?;
             Ok(None)
         },
     );
+}
+
+pub(super) fn prepare_cpu_submesh(e: &Engine, id: i32, sub: usize, count: usize) -> R<()> {
+    let data = mesh(e, id)?;
+    if data.script_access_disabled || sub >= data.submeshes.len() || count % 3 != 0 {
+        return Err(host("invalid or inaccessible CPU triangle submesh"));
+    }
+    if data
+        .submeshes
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| *i != sub)
+        .try_fold(count, |n, (_, s)| n.checked_add(s.indices.len()))
+        .is_none_or(|n| n > crate::MAX_OBJECTS)
+    {
+        return Err(host("combined Mesh index output exceeds budget"));
+    }
+    Ok(())
+}
+
+pub(super) fn publish_cpu_submesh(
+    e: &Engine,
+    id: i32,
+    sub: usize,
+    base: u32,
+    indices: Vec<u32>,
+    recalc: bool,
+) -> R<()> {
+    prepare_cpu_submesh(e, id, sub, indices.len())?;
+    let data = mesh(e, id)?;
+    if indices.iter().any(|index| {
+        (data.index_format == 0 && *index > u32::from(u16::MAX))
+            || index
+                .checked_add(base)
+                .is_none_or(|i| (i as usize) >= data.positions.len())
+    }) {
+        return Err(host(
+            "CPU triangle index outside Mesh vertex range or format",
+        ));
+    }
+    drop(data);
+    update(e, id, |m| {
+        m.submeshes[sub] = SubMesh {
+            topology: 0,
+            indices,
+            base_vertex: base,
+        };
+        m.index_starts.clear();
+        if recalc {
+            m.recalculate_bounds();
+        }
+    })?;
+    buffers::repack_existing(e, id)
 }
 
 pub(super) fn install(vm: &mut Runtime, e: &Shared) {

@@ -35,3 +35,9 @@ and caller-owned lists. The original skin tests verified matrix and
 four-influence weight array round trips, reads into a caller-owned list,
 and retirement of temporary result memory. The original SkinnedMeshRenderer
 wrappers preserve bone order and identity across repeated reads and GC.
+
+The additional managed index-window tests exercise the original Int32
+and UInt16 arrays and an Int32 list. Each updates the requested submesh
+and preserves its neighbors. The vertex attribute tests also exercise
+repeated reads into caller-owned lists, including capacity growth for
+vertex descriptors and reuse of the backing array for channel data.

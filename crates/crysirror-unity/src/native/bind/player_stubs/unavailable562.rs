@@ -9,6 +9,9 @@ use crysirror_dotnet::clr::Runtime;
 const MVID_562: [u8; 16] = [
     0x11, 0x44, 0x85, 0xe5, 0xf0, 0x3c, 0x04, 0x4d, 0x8d, 0xa5, 0x31, 0x80, 0xf0, 0x32, 0x97, 0xfe,
 ];
+const MVID_567: [u8; 16] = [
+    0x22, 0x46, 0xf9, 0x70, 0xee, 0xf0, 0xe4, 0x40, 0xba, 0x11, 0xdc, 0x12, 0x8c, 0x0b, 0xe4, 0xa6,
+];
 const MVID_181: [u8; 16] = [0x1d, 0xd2, 0x4f, 0xb4, 0x27, 0x6d, 0x0e, 0x42, 0xbf, 0x31, 0x8f, 0xe5, 0x5a, 0xef, 0x09, 0x78];
 
 // These specific profiles have the same absent MethodDef tokens in different modules.
@@ -38,13 +41,14 @@ pub(super) fn in_profile(e: &Engine, name: &str, mvid: [u8; 16]) -> bool {
     e.build_target == Some(19)
         && match e.unity_version.as_str() {
             "5.6.2f1" => name == "UnityEngine.dll" && mvid == MVID_562,
+            "5.6.7f1" => name == "UnityEngine.dll" && mvid == MVID_567,
             "2018.1.9f2" => name == "UnityEngine.CoreModule.dll" && mvid == MVID_181,
             _ => false,
         }
 }
 
 pub(super) fn keys(vm: &Runtime, e: &Engine) -> Vec<(String, String, u8, bool)> {
-    if e.build_target != Some(19) || !matches!(e.unity_version.as_str(), "5.6.2f1" | "2018.1.9f2") {
+    if e.build_target != Some(19) || !matches!(e.unity_version.as_str(), "5.6.2f1" | "5.6.7f1" | "2018.1.9f2") {
         return Vec::new();
     }
     let Some((_, asm)) = vm

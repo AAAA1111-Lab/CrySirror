@@ -37,15 +37,26 @@ fn unity_562_win64_guest_catches_native_unavailable() -> Result<()> {
 #[test]
 #[ignore = "set UNITY_LEGACY_DATA to exact original 5.6.2f1 assemblies"]
 fn unity_562_win64_all_146_original_unavailable_are_managed_errors() -> Result<()> {
+    check_unavailable_tokens("5.6.2f1", "UNITY_LEGACY_DATA")
+}
+
+#[test]
+#[ignore = "set UNITY_567_DATA to the exact original 5.6.7f1 Win64 data directory"]
+fn unity_567_win64_all_146_original_unavailable_are_managed_errors() -> Result<()> {
+    check_unavailable_tokens("5.6.7f1", "UNITY_567_DATA")
+}
+
+fn check_unavailable_tokens(version: &str, data_env: &str) -> Result<()> {
     use crate::native::bind::player_stubs::unavailable562::TOKENS;
     use crysirror_dotnet::clr::{Error, MethodHandle, metadata::TypeSig, value::ManagedByRef};
 
-    let data = std::env::var_os("UNITY_LEGACY_DATA").context("5.6.2f1 files")?;
+    let data = std::env::var_os(data_env).with_context(|| format!("missing {version} framework"))?;
     let md = Path::new(&data).join("Managed");
     let mut vm = Runtime::with_game_config(Default::default());
     vm.load_assembly(&fs::read(md.join("mscorlib.dll"))?)?;
     let module = vm.load_assembly(&fs::read(md.join("UnityEngine.dll"))?)?;
-    let e = empty_engine_for_target("5.6.2f1", [64, 64], Some(19));
+    let e = empty_engine_for_target(version, [64, 64], Some(19));
+    let win32 = empty_engine_for_target(version, [64, 64], Some(5));
     bind::install(&mut vm, &e);
 
     let asm = vm.assembly(module)?;
@@ -59,6 +70,12 @@ fn unity_562_win64_all_146_original_unavailable_are_managed_errors() -> Result<(
         assert!(!s.has_this);
         assert!(crate::native::bind::player_stubs::known_native_unavailable(
             &e,
+            "UnityEngine.dll",
+            mvid,
+            token
+        ));
+        assert!(!crate::native::bind::player_stubs::known_native_unavailable(
+            &win32,
             "UnityEngine.dll",
             mvid,
             token

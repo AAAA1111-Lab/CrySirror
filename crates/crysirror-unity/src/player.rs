@@ -875,3 +875,13 @@ mod scene_activation_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[path = "player_quit_smoke.rs"]
 mod quit_smoke_tests;
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "player_canvas_group_smoke.rs"]
+mod canvas_group_smoke_tests;
+#[cfg(test)]
+#[path = "player_canvas_renderer_smoke.rs"]
+mod canvas_renderer_smoke_tests;
+#[cfg(test)]
+#[path = "player_canvas_sort_smoke.rs"]
+mod canvas_sort_smoke_tests;

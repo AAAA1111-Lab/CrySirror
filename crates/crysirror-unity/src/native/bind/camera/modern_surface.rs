@@ -114,7 +114,13 @@ fn automatic_aspect(rect: [f32; 4]) -> f32 {
 
 pub(super) fn view_on_extent(e: &Engine, id: i32, extent: Vec2) -> R<View> {
     let pixel = clipped_rect(e, id, extent)?;
-    view_with_aspect(e, id, pixel, automatic_aspect(pixel))
+    let physical = e.gfx()?.cameras.exact_physical_lens;
+    view_with_aspect(e, id, pixel, automatic_aspect(pixel), physical)
+}
+
+pub(super) fn effective_aspect(e: &Engine, id: i32) -> R<f32> {
+    let pixel = clipped_rect(e, id, target_extent(e, id)?)?;
+    Ok(props::get_num(e, id, ASPECT, f64::from(automatic_aspect(pixel)))? as f32)
 }
 
 #[derive(Clone, Copy)]
@@ -232,15 +238,7 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
             let obj = component_receiver(&e, vm, &camera, CLASS_CAMERA, &a[0])?;
             let id = e.world()?.id(&obj)?;
             match op {
-                Op::ReadAspect => {
-                    let pixel = clipped_rect(&e, id, target_extent(&e, id)?)?;
-                    Ok(Some(Value::F32(props::get_num(
-                        &e,
-                        id,
-                        ASPECT,
-                        f64::from(automatic_aspect(pixel)),
-                    )? as f32)))
-                }
+                Op::ReadAspect => Ok(Some(Value::F32(effective_aspect(&e, id)?))),
                 Op::WriteAspect => {
                     let Value::F32(value) = a[1] else {
                         return Err(host("Camera aspect requires Single"));

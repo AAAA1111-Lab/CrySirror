@@ -3,6 +3,9 @@
 //! UIVertex stream helpers and UISystemProfilerApi. Graphic/layout logic is
 //! the shipped UnityEngine.UI IL; this side keeps what it hands to the
 //! renderer and drives root canvas rects from the screen.
+mod canvas_group_native;
+mod canvas_renderer_native;
+mod canvas_sort_native;
 use super::{
     on,
     props::{self, P, table},
@@ -256,6 +259,7 @@ fn uivertex(e: &Engine, vm: &mut Runtime, v: &Value) -> R<Vec<(String, Value)>> 
 
 pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     const CV: &str = "UnityEngine.Canvas";
+    canvas_sort_native::install(vm, e);
     table(vm, e, CV, &[
         ("renderMode", "m_RenderMode", P::Int(0)),
         ("worldCamera", "m_Camera", P::Object),
@@ -308,6 +312,7 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     on(vm, e, CV, &["GetDefaultCanvasMaterial", "GetDefaultCanvasTextMaterial", "GetETC1SupportedCanvasMaterial"], 0, true, |e, vm, _| default_material(e, vm).map(Some));
 
     const CR: &str = "UnityEngine.CanvasRenderer";
+    canvas_renderer_native::install(vm, e);
     on(vm, e, CR, &["SetMesh"], 1, false, |e, _, a| {
         let id = e.world()?.id(&a[0])?;
         let m = match e.world()?.try_id(&a[1]) {
@@ -548,6 +553,8 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         ("blocksRaycasts", "m_BlocksRaycasts", P::Bool(true)),
         ("ignoreParentGroups", "m_IgnoreParentGroups", P::Bool(false)),
     ]);
+
+    canvas_group_native::install(vm, e);
 
     const RU: &str = "UnityEngine.RectTransformUtility";
     let contains = |e: &Engine, vm: &mut Runtime, rect: &Value, point: &Value, cam: &Value| -> R<bool> {

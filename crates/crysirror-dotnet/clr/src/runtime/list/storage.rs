@@ -393,6 +393,45 @@ impl Runtime {
         Ok(())
     }
 
+    /// Grow a typed List with an exact, live read-only span payload.
+    /// This preserves the List's identity and installs a new typed
+    /// backing atomically after validating and copying the span contents.
+    /// Used by verified engine interop without a List layout reinterpretation.
+    pub fn list_grow_from_readonly_span(
+        &mut self,
+        object: ObjectRef,
+        source: &Value,
+        max_items: usize,
+    ) -> Result<()> {
+        let actual = self.object_type_data(self.heap.get(object)?);
+        let list = self.collection_native_base(&actual)?;
+        if self.base_type_name(&list)? != LIST || list.generic_args.len() != 1 {
+            return Err(argument("expected constructed List<T> output"));
+        }
+        let (span, _, _, length) = self.span_parts(source)?;
+        let size = usize::try_from(length).map_err(|_| argument("invalid span length"))?;
+        let element = &list.generic_args[0];
+        if self.base_type_name(&span)? != "System.ReadOnlySpan`1"
+            || span.generic_args.as_slice() != std::slice::from_ref(element)
+            || self.list_has_references(element)?
+            || size > max_items
+            || size <= self.list_number(object, CAPACITY)? as usize
+        {
+            return Err(argument("invalid typed List growth from readonly span"));
+        }
+        let size = count(size)?;
+        let (copied_type, values) = self.span_elements(source)?;
+        if &copied_type != element || values.len() != size as usize {
+            return Err(argument("inconsistent typed List span contents"));
+        }
+        let replacement = self.make_array(element.clone(), values)?;
+        let _root = self.root(replacement)?;
+        self.list_put(object, DATA, Value::Object(replacement))?;
+        self.list_put(object, CAPACITY, Value::I32(size))?;
+        self.list_put(object, COUNT, Value::I32(size))?;
+        self.list_bump(object)
+    }
+
     pub(crate) fn list_marshal_set_count(
         &mut self,
         object: ObjectRef,

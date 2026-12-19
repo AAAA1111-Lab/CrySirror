@@ -113,7 +113,7 @@ fn explicit(attrs: &[buffers::Attr]) -> R<MeshChannelLayout> {
     Ok(result)
 }
 
-fn reported(e: &Engine, id: i32) -> R<MeshChannelLayout> {
+pub(super) fn reported(e: &Engine, id: i32) -> R<MeshChannelLayout> {
     if let Some(attrs) = buffers::explicit_layout(e, id)? {
         return explicit(&attrs);
     }
@@ -139,28 +139,21 @@ fn reported(e: &Engine, id: i32) -> R<MeshChannelLayout> {
     }
 }
 
-fn configure_descriptors(
-    e: &Engine,
-    vm: &Runtime,
-    id: i32,
-    count: usize,
-    payload: &[u8],
-) -> R<()> {
+fn configure_descriptors(e: &Engine, vm: &Runtime, id: i32, count: usize, payload: &[u8]) -> R<()> {
     if count > crate::MAX_OBJECTS
         || !(16..=14 * 16).contains(&payload.len())
         || payload.len() % 16 != 0
         || mesh(e, id)?.script_access_disabled
     {
-        return Err(host("unsupported vertex descriptor payload or inaccessible Mesh"));
+        return Err(host(
+            "unsupported vertex descriptor payload or inaccessible Mesh",
+        ));
     }
     let mut attrs: Vec<_> = payload
         .chunks_exact(16)
         .map(|row| {
-            let i = |n| {
-                i32::from_le_bytes(
-                    row[n..n + 4].try_into().expect("descriptor field width"),
-                )
-            };
+            let i =
+                |n| i32::from_le_bytes(row[n..n + 4].try_into().expect("descriptor field width"));
             buffers::Attr {
                 attr: i(0),
                 format: i(4),
@@ -218,11 +211,22 @@ pub(super) fn install_tracked(vm: &mut Runtime, e: &Shared) {
         MethodKey::new(
             OWNER,
             CONFIGURE_TRACKED,
-            &["System.IntPtr", "System.Int32", "System.IntPtr", "System.Int32"],
+            &[
+                "System.IntPtr",
+                "System.Int32",
+                "System.IntPtr",
+                "System.Int32",
+            ],
             true,
         ),
         move |vm, args| {
-            let [receiver, Value::I32(vertices), pointer, Value::I32(descriptors)] = args else {
+            let [
+                receiver,
+                Value::I32(vertices),
+                pointer,
+                Value::I32(descriptors),
+            ] = args
+            else {
                 return Err(host("unexpected tracked Mesh descriptor arguments"));
             };
             let count = usize::try_from(*vertices)

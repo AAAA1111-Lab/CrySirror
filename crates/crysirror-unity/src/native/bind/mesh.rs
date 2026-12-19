@@ -4,6 +4,8 @@
 mod buffers;
 mod managed_buffer;
 mod modern_array;
+mod modern_channel_readback;
+mod modern_descriptor_list;
 mod modern_index_buffer;
 mod modern_index_queries;
 mod modern_indices;
@@ -364,9 +366,11 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     skin_channels::install(vm, e);
     upload::install(vm, e);
     modern_array::install(vm, e);
+    modern_channel_readback::install(vm, e);
     modern_indices::install(vm, e);
     modern_index_buffer::install(vm, e);
     let array_capsule = modern_triangle_readback::install(vm, e);
+    modern_descriptor_list::install(vm, e, array_capsule.as_ref());
     modern_skin_readback::install(vm, e, array_capsule.as_ref());
     modern_index_queries::install(vm, e, array_capsule.as_ref());
     modern_native_geometry::install(vm, e);

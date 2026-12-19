@@ -87,7 +87,7 @@ enum Return {
     Wrapper(TypeHandle, bool),
 }
 
-fn edit_struct(vm: &Runtime, record: &mut Value, fields: &[(&str, Value)]) -> R<()> {
+pub(super) fn edit_struct(vm: &Runtime, record: &mut Value, fields: &[(&str, Value)]) -> R<()> {
     let Value::Struct(structure) = record else {
         return Err(host("native-owned Array output is not a struct"));
     };
@@ -182,6 +182,23 @@ pub(super) struct ArrayCapsule {
 }
 
 impl ArrayCapsule {
+    /// Publish an owned contiguous payload under an original typed wrapper.
+    /// Roll back the domain allocation if its checked write-back fails.
+    pub(super) fn with_owned_words(
+        &self,
+        vm: &mut Runtime,
+        words: &[i32],
+        stride: usize,
+        publish: impl FnOnce(&mut Runtime, usize) -> R<()>,
+    ) -> R<()> {
+        let address = self.owners.create(vm, words, stride)?;
+        let result = publish(vm, address);
+        if result.is_err() {
+            self.owners.release(vm, address)?;
+        }
+        result
+    }
+
     pub(super) fn write_words(
         &self,
         vm: &mut Runtime,

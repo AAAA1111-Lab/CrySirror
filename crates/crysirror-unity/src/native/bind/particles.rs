@@ -14,6 +14,7 @@
 //! particles. These carry birth attributes independently of current values.
 pub(crate) mod legacy;
 mod jobs_2019;
+mod playback55;
 mod script;
 mod rest;
 mod sub_emitters;
@@ -34,6 +35,8 @@ struct Playback {
     origin: f64,
     paused_time: f32,
     initialized: bool,
+    /// Old Standalone keeps a paused clock when Clear stops a 5.5 emitter.
+    legacy55_resume: bool,
     /// Bumped when live particles are discarded (Clear, Stop with
     /// StopEmittingAndClear, restarting Simulate); the presented VFX
     /// system restarts with it.
@@ -452,6 +455,7 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     rest::install(vm, e);
     jobs_2019::install(vm, e);
     script::install(vm, e);
+    playback55::install(vm, e);
     on(vm, e, PS, &["Play"], 1, false, |e, _, a| {
         let id = e.world()?.id(&a[0])?;
         let now = e.clock()?.time;
@@ -569,9 +573,13 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
             let offset = if arity == 3 { a[3].as_i32()?.max(0) as usize } else { 0 };
             let particles = live(e, id)?;
             let ty = particle_layout(e, vm)?;
+            if size == 0 || offset >= particles.len() {
+                return Ok(Some(Value::I32(0)));
+            }
+            let frame = particle_io_frame(e, vm, id)?.ok_or_else(|| host("unpublished particle system"))?;
             let mut n = 0;
             for (i, p) in particles.iter().skip(offset).take(size).enumerate() {
-                let value = to_unity(e, vm, &ty, id, p)?;
+                let value = to_unity_in_frame(e, vm, &ty, &frame, p)?;
                 vm.write_byref(&crysirror_dotnet::clr::value::ManagedByRef::ArrayElement { array, index: i }, value)?;
                 n += 1;
             }
@@ -586,9 +594,11 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
             let offset = if arity == 3 { a[3].as_i32()?.max(0) as usize } else { 0 };
             // SetParticles with an offset replaces from that index on.
             let mut list = if offset > 0 { live(e, id)?.into_iter().take(offset).collect() } else { Vec::new() };
-            for item in items.iter().take(size) {
-                if let Some(p) = from_unity(e, vm, id, item, list.len() as u64)? {
-                    list.push(p);
+            if size > 0 && let Some(frame) = particle_io_frame(e, vm, id)? {
+                for item in items.iter().take(size) {
+                    if let Some(p) = from_unity_in_frame(e, vm, &frame, item, list.len() as u64)? {
+                        list.push(p);
+                    }
                 }
             }
             let restarts = playback(e, id)?.restarts;
@@ -884,6 +894,34 @@ fn published_frame(e: &Engine, id: i32) -> R<Option<Published>> {
     Ok(e.particles()?.published.get(&id).map(|p| Published { system: crysirror_vfx::SystemSpec::default(), engine: p.engine, unity: p.unity, local: p.local }))
 }
 
+fn particle_io_frame(e: &Engine, vm: &mut Runtime, id: i32) -> R<Option<Published>> {
+    let already_published = published_frame(e, id)?;
+    if already_published.is_some() || !playback55::verified(vm, e) {
+        return Ok(already_published);
+    }
+    // The old standalone API works with no active draw pass. Ask the live
+    // World and imported settings for the same coordinate frame the
+    // retained renderer uses; do not register a synthetic emitter.
+    let fields = effective_fields(e, vm, id)?;
+    let local = match fields.int("moveWithTransform").unwrap_or(0) {
+        0 => true,
+        1 => false,
+        _ => return Err(host("Unity 5.5 ParticleSystem: custom simulation space before publication is not implemented")),
+    };
+    let unity = {
+        let world = e.world()?;
+        world.world_matrix(world.transform_of(world.owner(id)?)?)?
+    };
+    if !unity.is_finite() || unity.determinant() == 0.0 {
+        return Err(host("Unity 5.5 ParticleSystem: invalid simulation transform"));
+    }
+    let frame = crate::particles::emitter_frame(&fields, unity);
+    let rotation = glam::Quat::from_array(crate::gltf::mirror_quat(frame.rotation.to_array())).normalize();
+    let position = glam::Vec3::from(crate::gltf::mirror_point(frame.position.to_array()));
+    let engine = glam::Mat4::from_rotation_translation(rotation, position);
+    Ok(Some(Published { system: crysirror_vfx::SystemSpec::default(), engine, unity, local }))
+}
+
 fn srgb(e: &Engine) -> R<bool> {
     Ok(e.settings()?.quality.color_space == 1)
 }
@@ -912,19 +950,19 @@ fn engine_point(p: &Published, v: glam::Vec3, point: bool) -> glam::Vec3 {
 }
 
 fn to_unity(e: &Engine, vm: &mut Runtime, layout: &crate::native::math::Layout, id: i32, p: &crysirror_vfx::Particle) -> R<Value> {
-    let published = {
-        let s = e.particles()?;
-        let pb = s.published.get(&id).ok_or_else(|| host("unpublished particle system"))?;
-        Published { system: crysirror_vfx::SystemSpec::default(), engine: pb.engine, unity: pb.unity, local: pb.local }
-    };
+    let frame = particle_io_frame(e, vm, id)?.ok_or_else(|| host("unpublished particle system"))?;
+    to_unity_in_frame(e, vm, layout, &frame, p)
+}
+
+fn to_unity_in_frame(e: &Engine, vm: &mut Runtime, layout: &crate::native::math::Layout, published: &Published, p: &crysirror_vfx::Particle) -> R<Value> {
     let linear = srgb(e)?;
     let gamma = |c: f32| {
         let c = c.clamp(0., 1.);
         let c = if linear { if c <= 0.003_130_8 { c * 12.92 } else { 1.055 * c.powf(1. / 2.4) - 0.055 } } else { c };
         (c * 255.).round()
     };
-    let position = unity_point(&published, glam::Vec3::from(p.position), true);
-    let velocity = unity_point(&published, glam::Vec3::from(p.velocity), false);
+    let position = unity_point(published, glam::Vec3::from(p.position), true);
+    let velocity = unity_point(published, glam::Vec3::from(p.velocity), false);
     let Value::Struct(mut s) = vm.default_value(&layout.ty)? else { return Err(host("ParticleSystem.Particle layout")) };
     for field in &layout.fields {
         let name = vm.assembly(field.assembly)?.field(field.token)?.name.clone();
@@ -946,11 +984,11 @@ fn to_unity(e: &Engine, vm: &mut Runtime, layout: &crate::native::math::Layout, 
 }
 
 fn from_unity(e: &Engine, vm: &mut Runtime, id: i32, item: &Value, index: u64) -> R<Option<crysirror_vfx::Particle>> {
-    let published = {
-        let s = e.particles()?;
-        let Some(pb) = s.published.get(&id) else { return Ok(None) };
-        Published { system: crysirror_vfx::SystemSpec::default(), engine: pb.engine, unity: pb.unity, local: pb.local }
-    };
+    let Some(frame) = particle_io_frame(e, vm, id)? else { return Ok(None) };
+    from_unity_in_frame(e, vm, &frame, item, index)
+}
+
+fn from_unity_in_frame(e: &Engine, vm: &mut Runtime, published: &Published, item: &Value, index: u64) -> R<Option<crysirror_vfx::Particle>> {
     let linear = srgb(e)?;
     let Value::Struct(s) = crate::native::math::deref(vm, item)? else { return Err(host("ParticleSystem.Particle value")) };
     let mut fields = HashMap::new();
@@ -963,8 +1001,8 @@ fn from_unity(e: &Engine, vm: &mut Runtime, id: i32, item: &Value, index: u64) -
         return Ok(None);
     }
     let vec = |vm: &mut Runtime, n: &str| fields.get(n).map(|v| e.layouts.vec3(vm, v)).transpose().map(|v| v.unwrap_or(glam::Vec3::ZERO));
-    let position = engine_point(&published, vec(vm, "m_Position")?, true);
-    let velocity = engine_point(&published, vec(vm, "m_Velocity")?, false);
+    let position = engine_point(published, vec(vm, "m_Position")?, true);
+    let velocity = engine_point(published, vec(vm, "m_Velocity")?, false);
     let size = vec(vm, "m_StartSize")?;
     let rotation = vec(vm, "m_Rotation")?;
     let color = match fields.get("m_StartColor") { Some(v) => e.layouts.read(vm, "UnityEngine.Color32", v)?, None => vec![255.; 4] };
