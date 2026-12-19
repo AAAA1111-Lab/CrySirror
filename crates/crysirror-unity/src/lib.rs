@@ -173,7 +173,7 @@ impl SerializedFile {
                 }
                 Self::open_recursive(source, length, &header)
             }
-            17 | 21 => {
+            15..=17 | 21 => {
                 read_exact(source.as_ref(), 16, &mut header[16..20])?;
                 let (size, offset) = (be(&header, 0) as u64, be(&header, 12) as u64);
                 ensure!(header[16] == 0 && be(&header, 4) as u64 == length, "invalid Unity serialized header");
@@ -199,18 +199,28 @@ impl SerializedFile {
         }
     }
 
-    /// Format 22 metadata (Unity 2020.1+): type tree types, 64-bit object
-    /// offsets, script types, externals, reference types, user information.
+    /// The blob type-tree layout has 64-bit path IDs. The early object
+    /// tables store per-object script indices, with signed type keys in 15.
     fn metadata(source: Arc<dyn AssetReader>, length: u64, data_offset: u64, meta: &[u8], format: u32) -> Result<Self> {
         let mut r = Reader::new(meta);
         let unity_version = r.cstring()?;
         let platform = r.i32()?;
         let type_trees = r.bool()?;
-        let type_count = r.count(23)?;
+        let min_type_size = match format { 15 => 20, 16 => 21, _ => 23 };
+        let type_count = r.count(min_type_size)?;
+        ensure!(type_count <= MAX_OBJECTS, "Unity serialized type limit");
         let mut types = Vec::with_capacity(type_count);
+        let mut type_keys = HashMap::new();
         let mut framed_types = Vec::new();
         for index in 0..type_count {
-            let (ty, frame) = read_type(&mut r, type_trees, format)?;
+            let (mut ty, frame) = read_type(&mut r, type_trees, format)?;
+            if format == 15 {
+                let key = ty.class_id;
+                ensure!(type_keys.insert(key, index).is_none(), "duplicate Unity type key {key}");
+                if key < 0 {
+                    ty.class_id = class_id::MONO_BEHAVIOUR;
+                }
+            }
             types.push(ty);
             if let Some(frame) = frame {
                 framed_types.push((index, frame));
@@ -221,18 +231,34 @@ impl SerializedFile {
         let mut objects = Vec::with_capacity(count);
         let mut by_path = HashMap::with_capacity(count);
         for i in 0..count {
-            // Object entries align to 4 bytes from the metadata start
-            // (the metadata itself starts 4-aligned at 48).
+            // The object table and both supported header sizes align to four bytes.
             r.align()?;
             let path_id = r.i64()?;
             let relative = if format < 22 { u64::from(r.u32()?) } else { u64::try_from(r.i64()?).context("negative Unity object offset")? };
             let offset = data_offset.checked_add(relative).context("Unity object offset overflow")?;
             let size = r.u32()?;
-            let type_index = r.i32()?;
-            let ti = usize::try_from(type_index).ok().filter(|t| *t < types.len()).with_context(|| format!("Unity object {path_id} type index {type_index}"))?;
+            let type_id = r.i32()?;
+            let ti = if format == 15 {
+                let class = i32::from(r.u16()?);
+                let &index = type_keys.get(&type_id)
+                    .with_context(|| format!("Unity object {path_id} unknown type key {type_id}"))?;
+                ensure!(types[index].class_id == class, "Unity object {path_id} inconsistent class {class} for type {type_id}");
+                index
+            } else {
+                usize::try_from(type_id).ok().filter(|index| *index < types.len())
+                    .with_context(|| format!("Unity object {path_id} type index {type_id}"))?
+            };
+            if format < 17 {
+                let script = r.i16()?;
+                ensure!(r.u8()? <= 1, "Unity object {path_id} invalid stripped flag");
+                let slot = &mut types[ti].script_type_index;
+                ensure!(script >= -1 && (*slot == -1 || *slot == script),
+                    "Unity object {path_id} conflicting script index {script}");
+                *slot = script;
+            }
             ensure!(u64::from(size) <= MAX_OBJECT_BYTES && offset <= length && u64::from(size) <= length - offset, "Unity object {path_id} outside the file");
             ensure!(by_path.insert(path_id, i).is_none(), "duplicate Unity path id {path_id}");
-            objects.push(ObjectInfo { path_id, offset, size, type_id: type_index, class_id: types[ti].class_id, type_index: Some(ti) });
+            objects.push(ObjectInfo { path_id, offset, size, type_id, class_id: types[ti].class_id, type_index: Some(ti) });
         }
         let scripts = r.count(12)?;
         for _ in 0..scripts {
@@ -249,7 +275,7 @@ impl SerializedFile {
             let _kind = r.i32()?;
             externals.push(r.cstring()?);
         }
-        let ref_count = if format == 17 { 0 } else { r.count(23)? };
+        let ref_count = if format < 20 { 0 } else { r.count(23)? };
         let mut ref_types = Vec::with_capacity(ref_count);
         let mut framed_ref_types = Vec::new();
         for _ in 0..ref_count {
@@ -449,12 +475,19 @@ impl TreeRegistry {
     }
 }
 
-/// A format-22 `SerializedType` (reference types carry class names).
+/// A blob-format `SerializedType` (reference types carry class names).
 fn read_type(r: &mut Reader, type_trees: bool, format: u32) -> Result<(SerializedType, Option<modern_trees::TreeFrame>)> {
     let class_id = r.i32()?;
-    let _stripped = r.u8()?;
-    let script_type_index = r.i16()?;
-    let has_script = class_id == class_id::MONO_BEHAVIOUR || (format >= 23 && (class_id == -1 || script_type_index >= 0));
+    if format >= 16 {
+        let stripped = r.u8()?;
+        ensure!(format != 16 || stripped <= 1, "invalid Unity stripped type flag");
+    }
+    let script_type_index = if format >= 17 { r.i16()? } else { -1 };
+    let has_script = if format == 15 {
+        class_id < 0
+    } else {
+        class_id == class_id::MONO_BEHAVIOUR || (format >= 23 && (class_id == -1 || script_type_index >= 0))
+    };
     let script_id = if has_script { Some(r.take(16)?.try_into()?) } else { None };
     let type_hash = r.take(16)?.try_into()?;
     let mut tree = None;

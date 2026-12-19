@@ -7,6 +7,119 @@ fn open(bytes: Vec<u8>) -> anyhow::Result<SerializedFile> {
     SerializedFile::open(Arc::new(MemoryAssetReader(bytes.into())))
 }
 
+// An early blob table with a signed MonoBehaviour key in format 15 and
+// a table index in format 16. It carries a separate script-table reference.
+fn early_blob(format: u32) -> (Vec<u8>, usize) {
+    let mut metadata = b"5.4.0f1\0".to_vec();
+    metadata.extend(19i32.to_le_bytes());
+    metadata.push(0);
+    metadata.extend(1i32.to_le_bytes());
+    let type_key = if format == 15 { -7i32 } else { 114 };
+    metadata.extend(type_key.to_le_bytes());
+    if format == 16 {
+        metadata.push(0);
+    }
+    metadata.extend([0x31; 16]);
+    metadata.extend([0x42; 16]);
+    metadata.extend(1i32.to_le_bytes());
+    metadata.resize(metadata.len().next_multiple_of(4), 0);
+    metadata.extend(120i64.to_le_bytes());
+    metadata.extend(0u32.to_le_bytes());
+    metadata.extend(4u32.to_le_bytes());
+    let object_type_offset = 20 + metadata.len();
+    if format == 15 {
+        metadata.extend(type_key.to_le_bytes());
+        metadata.extend(114u16.to_le_bytes());
+    } else {
+        metadata.extend(0i32.to_le_bytes());
+    }
+    metadata.extend(0i16.to_le_bytes());
+    metadata.push(1);
+    metadata.extend(1i32.to_le_bytes());
+    metadata.extend(0i32.to_le_bytes());
+    metadata.resize(metadata.len().next_multiple_of(4), 0);
+    metadata.extend(34i64.to_le_bytes());
+    metadata.extend(0i32.to_le_bytes());
+    metadata.push(0);
+    let data_offset = (20 + metadata.len()).next_multiple_of(16);
+    let mut bytes = Vec::new();
+    for field in [
+        metadata.len() as u32,
+        data_offset as u32 + 4,
+        format,
+        data_offset as u32,
+        0,
+    ] {
+        bytes.extend(field.to_be_bytes());
+    }
+    bytes.extend(metadata);
+    bytes.resize(data_offset, 0);
+    bytes.extend(b"body");
+    (bytes, object_type_offset)
+}
+
+#[test]
+fn blob_formats_15_and_16_resolve_early_script_types() -> anyhow::Result<()> {
+    for format in [15, 16] {
+        let file = open(early_blob(format).0)?;
+        assert_eq!(file.format, format);
+        let object = file.object(120).unwrap();
+        assert_eq!(object.class_id, class_id::MONO_BEHAVIOUR);
+        assert_eq!(object.type_index, Some(0));
+        assert_eq!(object.type_id, if format == 15 { -7 } else { 0 });
+        assert_eq!(file.types[0].script_type_index, 0);
+        assert_eq!(file.types[0].script_id, Some([0x31; 16]));
+        assert_eq!(file.bytes(object)?, b"body");
+    }
+    Ok(())
+}
+
+#[test]
+fn blob_format_15_rejects_invalid_type_keys_and_class_ids() {
+    let (example, key) = early_blob(15);
+    for (offset, byte, description) in [
+        (0, 0xf8, "unknown type key"),
+        (4, 4, "inconsistent class"),
+        (8, 3, "invalid stripped flag"),
+    ] {
+        let mut bytes = example.clone();
+        bytes[key + offset] = byte;
+        let error = open(bytes).err().expect(description);
+        assert!(error.to_string().contains(description), "{error}");
+    }
+}
+
+#[test]
+#[ignore = "set UNITY_LEGACY5_STOCK_DIR to extracted 5.3.8f2 and 5.4.6f3 Win64 resources"]
+fn unity_legacy5_stock_resources_keep_signed_script_keys() -> anyhow::Result<()> {
+    let root = std::path::PathBuf::from(std::env::var("UNITY_LEGACY5_STOCK_DIR")?);
+    for (package, writer, count) in [("5.3.8f2", "5.3.7f1", 83), ("5.4.6f3", "5.4.4p1", 66)] {
+        let file = open(std::fs::read(
+            root.join(package).join("Resources/unity default resources"),
+        )?)?;
+        assert_eq!(file.format, 15);
+        assert_eq!(file.unity_version, writer);
+        assert_eq!(file.platform, 5);
+        assert_eq!(file.objects.len(), count);
+        assert_eq!(file.types.len(), 7);
+        let script = file
+            .objects
+            .iter()
+            .find(|o| o.class_id == class_id::MONO_BEHAVIOUR)
+            .unwrap();
+        assert!(script.type_id < 0);
+        assert!(file.types[script.type_index.unwrap()].script_id.is_some());
+        assert!(file.tree(script).is_none());
+        let cube = file.object(10202).unwrap();
+        assert_eq!(cube.class_id, class_id::MESH);
+        assert_eq!(
+            crysirror_unity::reader::Reader::new(&file.bytes(cube)?).string()?,
+            "Cube"
+        );
+    }
+    Ok(())
+}
+
 fn append_i32s(data: &mut Vec<u8>, values: &[i32]) {
     for value in values {
         data.extend(value.to_be_bytes());

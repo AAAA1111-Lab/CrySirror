@@ -59,3 +59,20 @@ cargo test --release --locked -p crysirror-unity --features legacy-web \
 cargo test --release --locked -p crysirror-clr \
   --test legacy_resource_directory -- --include-ignored
 ```
+
+## Unity 5.3 and 5.4 blob type tables
+
+The reader accepted the original default resources from the 5.3.8f2 and
+5.4.6f3 Win64 standalone support packages. The serialized format is 15.
+The files carry writer versions 5.3.7f1 and 5.4.4p1 and platform 5 inside
+those Win64 packages. Their object tables contain 83 and 66 entries
+respectively. Both signed MonoBehaviour type keys resolve to the runtime
+class, carry their script IDs, and leave stripped trees absent. The shared
+Cube mesh resource resolves by its original path ID and stored name.
+
+Synthetic format-15 and format-16 tests cover signed type keys, indexed
+type tables, per-object script indices, and original class identification.
+Malformed keys, mismatched class IDs and invalid flags return errors.
+The format-16 test uses the authored envelope. The original resource check
+is a static validation of the two format-15 files.
+[Reference parser at the pinned AssetStudio revision](https://github.com/Perfare/AssetStudio/blob/d158e864b556b5970709c2a52e47944d53aa98a2/AssetStudio/SerializedFile.cs)
