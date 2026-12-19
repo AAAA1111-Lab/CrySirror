@@ -12,11 +12,11 @@ use crysirror_dotnet::clr::metadata::TypeSig;
 
 const APP: &str = "UnityEngine.Application";
 
-pub(super) fn legacy3(e: &Engine, vm: &Runtime) -> bool {
-    crate::player_objects::original_unity3_engine(vm, &e.unity_version).is_some()
+pub(super) fn historical_level_messages(e: &Engine, vm: &Runtime) -> bool {
+    crate::player::legacy3::original_main_data_engine(vm, &e.unity_version).is_some()
 }
 
-/// The Win32 Unity 3.0 and 3.1 scene-load branches send an int build index
+/// These original mainData players send an int build index
 /// to active GameObjects, not a SceneManager event. Recheck membership after
 /// each callback because earlier receivers may have destroyed an object.
 pub(super) fn level_loaded(e: &Engine, vm: &mut Runtime, index: i32) -> R<()> {
@@ -76,7 +76,7 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
     else {
         return;
     };
-    if legacy3(e, vm)
+    if historical_level_messages(e, vm)
         && let Ok(h) = vm.find_method(module, APP, "LoadLevelAsync", 4)
         && let Ok(a) = vm.assembly(module)
         && a.method(h.token).is_ok_and(|m| {

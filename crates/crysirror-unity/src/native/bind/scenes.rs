@@ -200,7 +200,7 @@ fn load_requested(e: &Engine, vm: &mut Runtime, source: SceneSource, additive: b
         super::auto::release_scene(e, handle)?;
         return Err(err);
     }
-    if previous != e.world()?.active_scene && !legacy_application::legacy3(e, vm) {
+    if previous != e.world()?.active_scene && !legacy_application::historical_level_messages(e, vm) {
         let old = scene_value(e, vm, previous)?;
         let new = scene_value(e, vm, handle)?;
         invoke_scene_event(e, vm, "Internal_ActiveSceneChanged", vec![old, new])?;
@@ -227,7 +227,7 @@ fn load_file_into(e: &Engine, vm: &mut Runtime, file: usize, handle: i32, additi
     }
     let scripts = lifecycle::scripts_of(e, &gos)?;
     lifecycle::activate(e, vm, &scripts)?;
-    if legacy_application::legacy3(e, vm) {
+    if legacy_application::historical_level_messages(e, vm) {
         let index = e.world()?.scene(handle).map_or(-1, |s| s.build_index);
         legacy_application::level_loaded(e, vm, index)?;
     } else {
@@ -246,7 +246,7 @@ fn unload_scene(e: &Engine, vm: &mut Runtime, handle: i32) -> R<()> {
     // Event handlers can still inspect the just-unloaded scene's name and
     // path. Its roots have been removed and isLoaded already reports false.
     if let Some(s) = e.world()?.scene_mut(handle) { s.loaded = false; }
-    let notified = if legacy_application::legacy3(e, vm) {
+    let notified = if legacy_application::historical_level_messages(e, vm) {
         Ok(())
     } else {
         let scene = scene_value(e, vm, handle)?;

@@ -10,6 +10,7 @@ import subprocess
 import wave
 
 UNITY_35 = "3.5.7f6"
+UNITY_47 = "4.7.2f1"
 
 def u32(x): return struct.pack("<I", x)
 def i32(x): return struct.pack("<i", x)
@@ -22,7 +23,7 @@ def field(s):
 def pptr(path, file=0): return le([file, path])
 def strings(values): return u32(len(values)) + b"".join(map(field, values))
 def encode(rel, rows, externals=()):
-    format_9 = rel == UNITY_35
+    format_9 = rel in (UNITY_35, UNITY_47)
     body = bytearray()
     order = b"" if format_9 else b"\0"
     meta = bytearray(order + rel.encode() + b"\0" + le([19 if format_9 else 5, 0, 0, len(rows)]))
@@ -40,7 +41,8 @@ def encode(rel, rows, externals=()):
         header = struct.pack(">4I", len(meta), len(preamble) + len(body), 9, len(preamble))
         return header + preamble[16:] + body
     return struct.pack(">4I", len(meta), 16+len(body)+len(meta), 8, 0) + body + meta
-def scene(stage, format_9, audio=False):
+def scene(stage, release, audio=False):
+    format_9 = release in (UNITY_35, UNITY_47)
     name = "First" if stage == 0 else "Second"
     color = [0.,0.,1.,1.] if stage == 0 else [0.,1.,0.,1.]
     components = [4, 0, 2, 20, 0, 3, 114, 0, 4]
@@ -60,7 +62,9 @@ def scene(stage, format_9, audio=False):
     owner = le([len(components) // 3, *components, 0]) + field(name) + struct.pack("<HB",5,1)
     transform = pptr(1) + floats([0.,0.,0.,1.,0.,0.,-10.,1.,1.,1.]) + u32(0) + pptr(0)
     camera = pptr(1) + b"\1\0\0\0" + u32(2) + floats(color + [0.,0.,1.,1.,.3,1000.,60.]) + bytes(4) + floats([5.,0.]) + struct.pack("<Ii", 0xffffffff,-1) + pptr(0)
-    if format_9:
+    if release == UNITY_47:
+        camera += u32(0) + b"\0\1\0\0" + floats([10., .022])
+    elif release == UNITY_35:
         camera += b"\0"  # m_HDR
     mono = pptr(1) + b"\1\0\0\0" + pptr(5) + field("")
     properties = bytes(8) if format_9 else b""
@@ -74,17 +78,17 @@ def stock_cube():
     return [(21,1,go),(22,4,transform),(23,33,meshfilter),(24,23,renderer)]
 def main():
     arg=argparse.ArgumentParser()
-    arg.add_argument("release", choices=["3.0.0f5", "3.1.0f4", UNITY_35])
+    arg.add_argument("release", choices=["3.0.0f5", "3.1.0f4", UNITY_35, UNITY_47])
     arg.add_argument("original_managed", type=Path)
     arg.add_argument("output", type=Path)
     arg.add_argument("--compare-profiles", action="store_true", help="write mismatch control in addition to both scenes")
     arg.add_argument("--builtins", type=Path, help="stage an original local Win32 built-in Cube and Diffuse material")
     arg.add_argument("--audio", action="store_true", help="include a generated PCM clip in the 3.5 player fixture")
     a=arg.parse_args()
-    format_9 = a.release == UNITY_35
+    format_9 = a.release in (UNITY_35, UNITY_47)
     if format_9 and (a.builtins or a.compare_profiles):
         arg.error("--builtins and --compare-profiles only apply to the format-8 fixtures")
-    if a.audio and not format_9:
+    if a.audio and a.release != UNITY_35:
         arg.error("--audio requires the 3.5.7f6 profile")
     out=a.output / "Fixture_Data"
     managed=out / "Managed"
@@ -100,30 +104,34 @@ def main():
         # Launcher reads must stay within the authored install directory.
         with target.open("xb") as output:
             output.write(source.read_bytes())
-    defines = ["-define:UNITY_35"] if format_9 else []
+    defines = ["-define:FORMAT_9"] if format_9 else []
     subprocess.run(
         ["mcs","-nologo","-nostdlib","-sdk:2","-target:library", *defines,
          f"-r:{managed/'mscorlib.dll'}",f"-r:{managed/'UnityEngine.dll'}",f"-out:{managed/'FixtureRoot.dll'}",
          str(Path(__file__).with_name("FixtureRoot.cs"))],check=True)
-    build = align(strings(["Assets/First.unity","Assets/Second.unity"]) + bytes(10 if format_9 else 8))
+    flags = {UNITY_35: 10, UNITY_47: 15}.get(a.release, 8)
+    build = align(strings(["Assets/First.unity","Assets/Second.unity"]) + bytes(flags))
     build += field(a.release) + field("")
     manager=u32(1) + pptr(5) + strings(["FixtureRoot.dll"])
     settings=field("") + bytes(20) + field("Historical Test") + field("Format 8 測試") + le([320,240])
     resource = u32(1) + field("catalog/sentinel") + pptr(14)
     if format_9:
         build += u32(0)  # BuildSettings map
-        settings = bytes(24) + field("Historical Test") + field("Format 9 測試") + field("") + le([320,240])
+        if a.release == UNITY_47:
+            settings = bytes(28) + field("Historical Test") + field("Format 9 測試") + bytes(16) + le([320,240])
+        else:
+            settings = bytes(24) + field("Historical Test") + field("Format 9 測試") + field("") + le([320,240])
         resource += u32(0)  # ResourceManager.m_DependentAssets
     text = field("Sentinel") + field("Unity 3.0 — scene resource") + field("Assets/Resources/Catalog/Sentinel.txt")
-    authored=scene(0, format_9, a.audio)+[(10,141,build),(11,116,manager),(12,129,settings),(13,147,resource),(14,49,text)]
+    authored=scene(0, a.release, a.audio)+[(10,141,build),(11,116,manager),(12,129,settings),(13,147,resource),(14,49,text)]
     if a.builtins:
         stock=out/"Resources"
         stock.mkdir(exist_ok=True)
         shutil.copyfile(a.builtins, stock/"unity default resources")
         authored += stock_cube()
     (out/"mainData").write_bytes(encode(a.release, authored, ["library/unity default resources"] if a.builtins else []))
-    (out/"level0").write_bytes(encode(a.release, scene(1, format_9)))
+    (out/"level0").write_bytes(encode(a.release, scene(1, a.release)))
     if a.compare_profiles:
         other="3.1.0f4" if a.release=="3.0.0f5" else "3.0.0f5"
-        (out/"wrongLevel").write_bytes(encode(other, scene(1, format_9)))
+        (out/"wrongLevel").write_bytes(encode(other, scene(1, other)))
 if __name__=="__main__": main()

@@ -103,12 +103,12 @@ fn legacy_standalone(dir: &SourcePath, data: &SourcePath) -> Result<Option<[u32;
     let root = dir.canonicalize()?;
     let confined = |path: SourcePath| {
         let path = path.canonicalize()?;
-        ensure!(path.starts_with(&root), "Unity 3.x path outside game root");
+        ensure!(path.starts_with(&root), "Unity mainData path outside game root");
         Ok(path)
     };
     confined(corlib)?;
     let open = |path| {
         Ok::<_, anyhow::Error>(crate::source_path::SourceFile::open(confined(path)?)?.into_reader())
     };
-    crysirror_unity::player::probe_unity3_standalone(open(framework)?, open(main)?)
+    crysirror_unity::player::probe_historical_standalone(open(framework)?, open(main)?)
 }

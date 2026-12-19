@@ -1,27 +1,29 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Original 3.5 Win64 component query entrypoints.
+//! Original Win64 component query entrypoints before the result-list argument.
 
 use super::{
-    Runtime, Shared, bool_arg, component_array, components_matching, find_component, on, type_arg,
+    Runtime, Shared, bool_arg, component_array, components_in_parents, components_matching,
+    find_component, on, type_arg,
 };
-use crate::{player::legacy3::UNITY_35, player_objects::original_unity3_engine};
+use crate::player::legacy3::{UNITY_47, format9_player, original_main_data_engine};
 
 const COMPONENT: &str = "UnityEngine.Component";
 const GAME_OBJECT: &str = "UnityEngine.GameObject";
 
 pub(super) fn install(vm: &mut Runtime, e: &Shared) {
-    if e.unity_version != UNITY_35 || original_unity3_engine(vm, UNITY_35).is_none() {
+    if !format9_player(&e.unity_version) || original_main_data_engine(vm, &e.unity_version).is_none() {
         return;
     }
 
-    // The old wrappers pass three booleans. The later overload adds
-    // reverse traversal and an optional result-list destination.
+    // The 4.7 wrapper adds reverse traversal. A later overload adds
+    // an optional result-list destination.
+    let arity = if e.unity_version == UNITY_47 { 5 } else { 4 };
     on(
         vm,
         e,
         GAME_OBJECT,
         &["GetComponentsInternal"],
-        4,
+        arity,
         false,
         |e, vm, a| {
             let go = e.world()?.id(&a[0])?;
@@ -29,7 +31,12 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
             let typed_array = bool_arg(&a[2])?;
             let recursive = bool_arg(&a[3])?;
             let include_inactive = bool_arg(&a[4])?;
-            let matches = components_matching(e, vm, go, &ty, recursive, include_inactive)?;
+            let reverse = a.get(5).map(bool_arg).transpose()?.unwrap_or(false);
+            let matches = if reverse {
+                components_in_parents(e, vm, go, &ty, include_inactive)?
+            } else {
+                components_matching(e, vm, go, &ty, recursive, include_inactive)?
+            };
             let element = if typed_array {
                 ty
             } else {

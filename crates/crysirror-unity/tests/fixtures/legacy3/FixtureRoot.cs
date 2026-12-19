@@ -14,7 +14,7 @@ namespace HistoricalFixture
         void Awake()
         {
             bool matches = (Transform) GetComponent(typeof(Transform)) == transform;
-#if UNITY_35
+#if FORMAT_9
             Camera[] cameras = GetComponents<Camera>();
             Camera[] descendants = gameObject.GetComponentsInChildren<Camera>(true);
             Component[] components = GetComponents(typeof(Camera));

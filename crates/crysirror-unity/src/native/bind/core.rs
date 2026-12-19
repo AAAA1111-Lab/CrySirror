@@ -2,7 +2,7 @@
 //! Object, GameObject, Component, Behaviour, MonoBehaviour, ScriptableObject,
 //! Transform and RectTransform.
 mod config;
-mod components35;
+mod historical_components;
 mod hierarchy;
 mod modern_mono_transform;
 #[cfg(test)]
@@ -271,6 +271,26 @@ fn components_matching(
     Ok(out)
 }
 
+fn components_in_parents(
+    e: &Engine,
+    vm: &mut Runtime,
+    go: i32,
+    ty: &TypeHandle,
+    include_inactive: bool,
+) -> R<Vec<i32>> {
+    let mut found = Vec::new();
+    let mut current = Some(go);
+    while let Some(go) = current {
+        if include_inactive || e.world()?.active_in_hierarchy(go) {
+            found.extend(components_matching(e, vm, go, ty, false, true)?);
+        }
+        let world = e.world()?;
+        current = world.tr(world.transform_of(go)?)?.parent
+            .and_then(|parent| world.tr(parent).ok().map(|t| t.go));
+    }
+    Ok(found)
+}
+
 fn component_array(e: &Engine, vm: &mut Runtime, ids: &[i32], element: TypeHandle) -> R<Value> {
     let w = e.world()?;
     let values: Vec<Value> = ids.iter().filter_map(|&i| w.wrapper(i).ok()).collect();
@@ -425,7 +445,7 @@ pub(crate) fn screen_size(e: &Engine) -> Vec2 {
 }
 
 pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
-    components35::install(vm, e);
+    historical_components::install(vm, e);
     config::install(vm, e);
     primitive::install(vm,e);
     remaining::install(vm, e);
@@ -716,17 +736,7 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         let include_inactive = bool_arg(&a[4])?;
         let reverse = bool_arg(&a[5])?;
         let mut found = if reverse {
-            // Parents (GetComponentsInParent).
-            let mut out = Vec::new();
-            let mut g = Some(go);
-            while let Some(x) = g {
-                if include_inactive || e.world()?.active_in_hierarchy(x) {
-                    out.extend(components_matching(e, vm, x, &ty, false, true)?);
-                }
-                let w = e.world()?;
-                g = w.tr(w.transform_of(x)?)?.parent.and_then(|p| w.tr(p).ok().map(|t| t.go));
-            }
-            out
+            components_in_parents(e, vm, go, &ty, include_inactive)?
         } else {
             components_matching(e, vm, go, &ty, recursive, include_inactive)?
         };
@@ -765,7 +775,7 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     });
 
     const C: &str = "UnityEngine.Component";
-    if crate::player_objects::original_unity3_engine(vm, &e.unity_version).is_some() {
+    if crate::player::legacy3::original_main_data_engine(vm, &e.unity_version).is_some() {
         let engine = e.clone();
         vm.bind(
             crysirror_dotnet::clr::runtime::MethodKey::new(C, "GetComponent", &["System.Type"], false),
@@ -780,12 +790,12 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
             },
         );
     }
-    on(vm, e, C, &["get_transform"], 0, false, |e, _, a| {
+    on(vm, e, C, &["get_transform", "InternalGetTransform"], 0, false, |e, _, a| {
         let w = e.world()?;
         let go = w.owner(w.id(&a[0])?)?;
         w.wrapper(w.transform_of(go)?).map(Some)
     });
-    on(vm, e, C, &["get_gameObject"], 0, false, |e, _, a| {
+    on(vm, e, C, &["get_gameObject", "InternalGetGameObject"], 0, false, |e, _, a| {
         let w = e.world()?;
         let go = w.owner(w.id(&a[0])?)?;
         w.wrapper(go).map(Some)

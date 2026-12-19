@@ -456,6 +456,16 @@ text assets and inline PCM16 WAV or Ogg Vorbis clips.
 See [Unity 3.x standalone validation](../../docs/validation/unity-3x-standalone.md)
 for fixture setup and the scope of the tested behavior.
 
+## Unity 3.5 and 4.7 standalone player (serialized format 9)
+
+The Windows x64 Mono profiles for **3.5.7f6** and the **4.7.2f1 development
+player** still start from `mainData`. Each profile supplies its own
+manager and stripped object layouts. Scene messages, typed component
+queries, keyboard input, camera clears and saved preferences travel through
+CrySirror's native session. See the [3.5 evidence](../../docs/validation/unity-35-win64-bootstrap-2026-12-20.md)
+and [4.7 evidence](../../docs/validation/unity-47-win64-bootstrap-2026-12-20.md)
+for the exact original managed modules and fixture scope.
+
 ## Unity 5.6 player data (serialized format 17)
 
 The COM3D2 5.6.4p2 profile reads object tables with 64-bit path IDs and

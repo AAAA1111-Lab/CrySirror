@@ -4,7 +4,7 @@
 mod camera;
 #[path = "player_legacy3.rs"]
 pub(crate) mod legacy3;
-pub use legacy3::{probe_unity3_standalone, probe_unity3_win32};
+pub use legacy3::{probe_historical_standalone, probe_unity3_standalone, probe_unity3_win32};
 use camera::DisplayClears;
 use crate::{
     SerializedFile, class_id, classes,
@@ -388,12 +388,12 @@ impl Live {
         let mut vm = p.domain.lock()?;
         let scene_name = p.build_scenes[0].clone();
         if let Some(setup) = p.native {
-            let original_unity3 =
-                crate::player_objects::original_unity3_engine(&vm, &setup.unity_version).is_some();
+            let historical_main_data =
+                legacy3::original_main_data_engine(&vm, &setup.unity_version).is_some();
             crate::burst::install(&mut vm);
             crate::scene_utility::install(&mut vm, p.build_scenes);
             let session = crate::native::session::Session::start(&mut vm, setup, &p.callbacks, now)?;
-            let receiver_count = if original_unity3 {
+            let receiver_count = if historical_main_data {
                 session
                     .engine
                     .world()?
