@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 license = "MPL-2.0"
 publish = false
-description = "Bounded readers for Unity serialized files (format 9 and 22 with type trees) and UnityFS bundles as engine data"
+description = "Bounded readers for Unity serialized files and bundles as engine data"
 autoexamples = false
 autobenches = false
 
@@ -12,6 +12,7 @@ autobenches = false
 doctest = false
 
 [features]
+legacy-web = ["dep:crysirror-capfs", "dep:crysirror-resource", "dep:roxmltree", "dep:crc32fast"]
 player = ["managed-runtime", "dep:crysirror-substance", "dep:roxmltree", "dep:rayon", "dep:crysirror-audio", "dep:url", "dep:percent-encoding", "dep:http", "dep:crc32fast", "dep:crysirror-physics", "dep:crysirror-runtime", "dep:crysirror-tasks", "dep:crysirror-text", "dep:crysirror-video"]
 managed-cli = ["managed-runtime", "dep:crysirror-capfs", "dep:crysirror-network"]
 managed-runtime = ["crysirror-dotnet/managed-runtime", "dep:crysirror-il2cpp", "crysirror-il2cpp/runtime", "dep:crysirror-resource"]
@@ -62,3 +63,8 @@ naga = { version = "=30.0.1", features = ["wgsl-in"] }
 name = "crysirror-unity-managed"
 path = "src/bin/unity_managed.rs"
 required-features = ["managed-cli"]
+
+[[bin]]
+name = "crysirror-unity-assets"
+path = "src/bin/unity_assets.rs"
+required-features = ["legacy-web"]

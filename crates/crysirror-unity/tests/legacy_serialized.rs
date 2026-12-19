@@ -1,0 +1,158 @@
+// SPDX-License-Identifier: MPL-2.0
+use crysirror_core::service::MemoryAssetReader;
+use crysirror_unity::{PPtr, SerializedFile, class_id};
+use std::sync::Arc;
+
+fn open(bytes: Vec<u8>) -> anyhow::Result<SerializedFile> {
+    SerializedFile::open(Arc::new(MemoryAssetReader(bytes.into())))
+}
+
+fn append_i32s(data: &mut Vec<u8>, values: &[i32]) {
+    for value in values {
+        data.extend(value.to_be_bytes());
+    }
+}
+
+fn node(meta: &mut Vec<u8>, kind: &[u8], name: &[u8], size: i32, children: i32) {
+    meta.extend(kind);
+    meta.push(0);
+    meta.extend(name);
+    meta.push(0);
+    append_i32s(meta, &[size, 0, 0, 1, 0, children]);
+}
+
+fn format5(object_offset: i32) -> Vec<u8> {
+    let mut data = vec![0; 16];
+    append_i32s(&mut data, &[3]);
+    data.extend(b"abc");
+    data.push(1);
+    append_i32s(&mut data, &[1, -2]);
+    let mut meta = vec![1];
+    append_i32s(&mut meta, &[1, -7]);
+    node(&mut meta, b"MonoBehaviour", b"Base", -1, 3);
+    node(&mut meta, b"string", b"m_Name", -1, 0);
+    node(&mut meta, b"bool", b"m_Enabled", 1, 0);
+    node(&mut meta, b"PPtr<GameObject>", b"m_GameObject", 8, 0);
+    append_i32s(&mut meta, &[1, -9, object_offset, 16, -7]);
+    meta.extend(114u16.to_be_bytes());
+    meta.extend(0u16.to_be_bytes());
+    append_i32s(&mut meta, &[1]);
+    meta.extend([0; 16]);
+    append_i32s(&mut meta, &[0]);
+    meta.extend(b"sharedassets.assets\0\0");
+    let metadata_size = meta.len() as u32;
+    data.extend(meta);
+    let size = data.len() as u32;
+    for (word, value) in data[..16]
+        .chunks_exact_mut(4)
+        .zip([metadata_size, size, 5, 0])
+    {
+        word.copy_from_slice(&value.to_be_bytes());
+    }
+    data
+}
+
+#[test]
+fn recursive_tree_resolves_signed_types_and_decodes_big_endian_fields() -> anyhow::Result<()> {
+    let file = open(format5(16))?;
+    let object = file.object(-9).unwrap();
+    assert_eq!(object.class_id, class_id::MONO_BEHAVIOUR);
+    assert_eq!(object.type_id, -7);
+    assert_eq!(file.external(1)?, "sharedassets.assets");
+    let fields = file.decode(object)?;
+    assert_eq!(fields.string("m_Name"), Some("abc"));
+    assert_eq!(fields.bool("m_Enabled"), Some(true));
+    assert_eq!(
+        fields.pptr("m_GameObject"),
+        Some(PPtr {
+            file_id: 1,
+            path_id: -2
+        })
+    );
+    Ok(())
+}
+
+#[test]
+fn format5_objects_cannot_overlap_the_metadata() {
+    assert!(open(format5(17)).is_err());
+}
+
+#[test]
+#[ignore = "requires the original Unity 1.x samples named in the validation note"]
+fn unity_1x_installed_assets() -> anyhow::Result<()> {
+    let demo = std::path::PathBuf::from(std::env::var_os("UNITY_1X_SAMPLE_DIR").unwrap());
+    for (name, count) in [
+        ("ShaderMatrix-mainData", 243),
+        ("ShaderMatrix-sharedassets.assets", 57),
+    ] {
+        let file = open(std::fs::read(demo.join(name))?)?;
+        assert_eq!(file.objects.len(), count, "{name}");
+        for class in [
+            class_id::GAME_OBJECT,
+            class_id::TRANSFORM,
+            class_id::MATERIAL,
+            class_id::TEXTURE_2D,
+        ] {
+            for object in file.objects.iter().filter(|o| o.class_id == class) {
+                file.decode(object).map_err(|error| {
+                    anyhow::anyhow!("{name} class {class} object {}: {error}", object.path_id)
+                })?;
+            }
+        }
+    }
+    let bundle = std::path::PathBuf::from(std::env::var_os("UNITY_1X_GOOBALL_DATA").unwrap());
+    let file = open(std::fs::read(bundle.join("level0"))?)?;
+    assert_eq!(file.objects.len(), 656);
+    for object in file
+        .objects
+        .iter()
+        .filter(|o| matches!(o.class_id, class_id::GAME_OBJECT | class_id::TRANSFORM))
+    {
+        file.decode(object)?;
+    }
+    use crysirror_unity::{legacy_scene, world6::GlbOptions};
+    let (models, report) = legacy_scene::import(
+        "level3",
+        |name| match std::fs::read(bundle.join(name)) {
+            Ok(bytes) => Ok(Some(open(bytes)?)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e.into()),
+        },
+        &GlbOptions::default(),
+    )?;
+    assert!(report.errors.is_empty(), "{:?}", report.errors);
+    assert_eq!(report.renderers, 101);
+    assert_eq!(report.textures, 20);
+    assert_eq!(models.len(), 1);
+    Ok(())
+}
+
+#[cfg(feature = "legacy-web")]
+#[test]
+#[ignore = "requires the original Unity 1.x web packages named in the validation note"]
+fn unity_1x_web_packages_import_static_scenes() -> anyhow::Result<()> {
+    use crysirror_unity::{legacy_scene, legacy_web::WebPlayer, world6::GlbOptions};
+    let directory = std::path::PathBuf::from(std::env::var_os("UNITY_1X_SAMPLE_DIR").unwrap());
+    for (name, version, objects, renderers, textures) in [
+        ("ShaderMatrix.unityweb", "1.5.0f1", 243, 22, 5),
+        ("ShaderWater.unityweb", "1.5.0f1", 99, 8, 6),
+        ("CarDemo01.unityweb", "1.5.0b5", 359, 46, 30),
+    ] {
+        let bytes = std::fs::read(directory.join(name))?;
+        let web = WebPlayer::open(&bytes)?;
+        assert_eq!(web.build_version(), version, "{name}");
+        let scene = web.serialized("mainData")?.unwrap();
+        assert_eq!(scene.objects.len(), objects, "{name}");
+        let (models, report) = legacy_scene::import(
+            "mainData",
+            |name| web.serialized(name),
+            &GlbOptions::default(),
+        )?;
+        assert!(report.errors.is_empty(), "{name}: {:?}", report.errors);
+        assert_eq!(report.renderers, renderers, "{name}");
+        assert_eq!(report.textures, textures, "{name}");
+        assert_eq!(models.len(), 1, "{name}");
+        assert_eq!(&models[0][..8], b"glTF\x02\x00\x00\x00", "{name}");
+    }
+    Ok(())
+}

@@ -9,6 +9,7 @@ pub const ARGB4444: i32 = 2;
 pub const RGB24: i32 = 3;
 pub const RGBA32: i32 = 4;
 pub const ARGB32: i32 = 5;
+pub const RGB565: i32 = 7;
 pub const DXT1: i32 = 10;
 pub const DXT5: i32 = 12;
 
@@ -32,6 +33,15 @@ pub fn decode(t: &Texture2D) -> Result<ImageSurface> {
         RGB24 => take(pixels * 3)?.chunks_exact(3).for_each(|p| rgba.extend([p[0], p[1], p[2], 255])),
         RGBA32 => rgba.extend_from_slice(take(pixels * 4)?),
         ARGB32 => take(pixels * 4)?.chunks_exact(4).for_each(|p| rgba.extend([p[1], p[2], p[3], p[0]])),
+        RGB565 => {
+            for p in take(pixels * 2)?.chunks_exact(2) {
+                let v = u16::from_le_bytes([p[0], p[1]]);
+                let r = (v >> 11) as u8;
+                let g = ((v >> 5) & 63) as u8;
+                let b = (v & 31) as u8;
+                rgba.extend([(r << 3) | (r >> 2), (g << 2) | (g >> 4), (b << 3) | (b >> 2), 255]);
+            }
+        }
         DXT1 | DXT5 => {
             use crysirror_image::block_compressed::Block;
             let kind = if t.format == DXT1 { Block::Bc1 } else { Block::Bc3 };

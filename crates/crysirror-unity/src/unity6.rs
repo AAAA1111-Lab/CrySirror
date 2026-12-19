@@ -61,8 +61,9 @@ pub(crate) fn decode_texture_level(w: u32, h: u32, format: i32, data: Vec<u8>) -
         // The DDS frontend requires block-aligned dimensions. The standalone
         // decoder crops edge blocks correctly, including 2x2 and 1x1 mips.
         10 if w % 4 != 0 || h % 4 != 0 => block(Block::Bc1)?,
+        11 => block(Block::Bc2)?,
         12 if w % 4 != 0 || h % 4 != 0 => block(Block::Bc3)?,
-        1..=3 | 5 | 10 | 12 => {
+        1..=3 | 5 | 7 | 10 | 12 => {
             let t = crate::classes::Texture2D {
                 name: String::new(),
                 width: w,

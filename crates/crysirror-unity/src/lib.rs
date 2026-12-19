@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Unity 4.x serialized files (`level*`, `mainData`, `*.assets`; format 9)
-//! read as engine-owned data. Player builds of this generation carry no type
+//! Unity serialized files read as engine-owned data. Unity 1.5 and 1.6
+//! format-5 files store recursive type trees in their big-endian footer.
+//! Unity 4.x format-9 player builds of this generation carry no type
 //! trees, so each supported class has a fixed reader for the recorded Unity
 //! version; unknown versions and classes fail visibly. The optional `managed-runtime` feature loads Unity Mono assemblies into a caller-owned
 //! interpreter. The serialized-file readers do not execute code.
@@ -20,6 +21,10 @@ pub mod events;
 pub mod classes;
 pub mod gltf;
 pub mod humanoid;
+mod legacy_serialized;
+pub mod legacy_scene;
+#[cfg(feature = "legacy-web")]
+pub mod legacy_web;
 pub mod managed;
 #[cfg(feature = "managed-runtime")]
 pub mod managed_runtime;
@@ -93,13 +98,15 @@ pub struct ObjectInfo {
     pub size: u32,
     pub type_id: i32,
     pub class_id: i32,
-    /// Index into [`SerializedFile::types`] (format ≥ 16).
+    /// Index into [`SerializedFile::types`] when the file declares the type.
     pub type_index: Option<usize>,
 }
 
-/// A serialized type entry (format ≥ 13): class, script and type tree.
+/// A type tree and its serialized identity.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SerializedType {
+    /// Class ID in formats 13 and later. In format 5 this is the original
+    /// signed type ID. The class is stored in each `ObjectInfo` instead.
     pub class_id: i32,
     pub script_type_index: i16,
     pub script_id: Option<[u8; 16]>,
@@ -121,9 +128,10 @@ impl PPtr {
 }
 
 pub struct SerializedFile {
+    /// Engine version from serialized metadata. Format 5 has no version string.
     pub unity_version: String,
     pub platform: i32,
-    /// Serialized file format (9 for Unity 4, 17 for Unity 5.6, 22 for Unity 2020+).
+    /// Serialized file format (5 in the Unity 1.x builds verified here).
     pub format: u32,
     pub types: Vec<SerializedType>,
     /// Format ≥ 20 reference types (`[SerializeReference]` classes).
@@ -153,12 +161,17 @@ impl SerializedFile {
     pub fn open(source: Arc<dyn AssetReader>) -> Result<Self> {
         let length = source.len().map_err(|e| anyhow::anyhow!("Unity file length: {e}"))?;
         let mut header = [0u8; 48];
-        read_exact(source.as_ref(), 0, &mut header[..20])?;
+        read_exact(source.as_ref(), 0, &mut header[..16])?;
         let be = |h: &[u8], at: usize| u32::from_be_bytes(h[at..at + 4].try_into().unwrap());
         let format = be(&header, 8);
         match format {
-            9 => Self::open_9(source, length, &header),
+            5 => Self::open_5(source, length, &header),
+            9 => {
+                read_exact(source.as_ref(), 16, &mut header[16..20])?;
+                Self::open_9(source, length, &header)
+            }
             17 | 21 => {
+                read_exact(source.as_ref(), 16, &mut header[16..20])?;
                 let (size, offset) = (be(&header, 0) as u64, be(&header, 12) as u64);
                 ensure!(header[16] == 0 && be(&header, 4) as u64 == length, "invalid Unity serialized header");
                 ensure!(size <= MAX_METADATA_BYTES && 20 + size <= offset && offset <= length, "Unity serialized metadata extent");
@@ -287,7 +300,7 @@ impl SerializedFile {
         Ok(Self { unity_version, platform, format: 9, types: Vec::new(), ref_types: Vec::new(), objects, externals, external_guids, by_path, source })
     }
 
-    /// The type tree of an object (format ≥ 13 files with type trees).
+    /// The type tree declared for an object by its file.
     pub fn tree(&self, info: &ObjectInfo) -> Option<&typetree::TypeTree> {
         info.type_index.and_then(|i| self.types.get(i)).and_then(|t| t.tree.as_deref())
     }
@@ -295,14 +308,19 @@ impl SerializedFile {
     /// Decode an object under its type tree.
     pub fn decode(&self, info: &ObjectInfo) -> Result<managed::Fields> {
         let tree = self.tree(info).with_context(|| format!("Unity object {} has no type tree", info.path_id))?;
-        tree.decode_with(&self.bytes(info)?, &self.ref_types)
+        let bytes = self.bytes(info)?;
+        if self.format == 5 {
+            tree.decode_legacy(&bytes)
+        } else {
+            tree.decode_with(&bytes, &self.ref_types)
+        }
     }
 
     /// Decode an object under its own type tree, else the registry's tree
     /// for its class or script (player files are built without trees).
     pub fn decode_using(&self, info: &ObjectInfo, registry: &TreeRegistry) -> Result<managed::Fields> {
-        if let Some(tree) = self.tree(info) {
-            return tree.decode_with(&self.bytes(info)?, &self.ref_types);
+        if self.format == 5 || self.tree(info).is_some() {
+            return self.decode(info);
         }
         let ty = info.type_index.and_then(|i| self.types.get(i));
         let tree = registry
@@ -377,6 +395,11 @@ impl TreeRegistry {
 
     /// Record the trees of a file (the first tree of a key wins).
     pub fn add(&mut self, file: &SerializedFile) {
+        // Format 5 objects already carry recursive trees. Their byte order
+        // and field encodings differ from the tree-less player formats.
+        if file.format == 5 {
+            return;
+        }
         for t in &file.types {
             let Some(tree) = &t.tree else { continue };
             match (t.class_id, t.script_id) {

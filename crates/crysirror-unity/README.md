@@ -10,6 +10,29 @@ decodes MonoBehaviour fields under a consumer-supplied schema (see
 `tools/unity_managed_schema.py`); `gltf.rs` assembles hierarchies into GLB for
 the world renderer. The default asset reader opens serialized data without executing scripts.
 
+## Unity 1.x assets
+
+The serialized reader supports the big-endian format 5 files found in
+Unity 1.5 Web Player builds and the Unity 1.6.1 macOS standalone player.
+It reads the recursive type trees and 32-bit object references from the
+original files. The original Web Player ZIP supplies the build version
+through `Data/version.plist`.
+
+The `legacy-web` feature builds a tool that inventories serialized objects
+and imports static scenes through CrySirror's shared GLB pipeline.
+
+```sh
+cargo build --release -p crysirror-unity --features legacy-web --bin crysirror-unity-assets
+target/release/crysirror-unity-assets inspect ShaderMatrix.unityweb
+target/release/crysirror-unity-assets scene ShaderMatrix.unityweb shader-matrix-scene
+target/release/crysirror-unity-assets scene GooBall.app/Contents/Data/level3 gooball-scene
+```
+
+The scene import uses the highest mesh LOD and the available material
+textures. ShaderLab materials use the shared shader mapping, which may
+approximate the original. Unity 1.x game execution remains unsupported in
+`crysirror play`. See the [original-build validation](../../docs/validation/unity-1x-assets.md).
+
 ## Standalone player bootstrap (adopt)
 
 The desktop `crysirror play` registry tries this adapter after specialized game

@@ -92,7 +92,10 @@ impl UnityMaterial {
                 .unwrap_or(&[])
                 .iter()
                 .filter_map(|e| match e {
-                    Value::Struct(s) => Some((s.string("first")?.to_owned(), s.get("second")?.clone())),
+                    Value::Struct(s) => {
+                        let name = s.string("first").or_else(|| s.fields("first")?.string("name"))?;
+                        Some((name.to_owned(), s.get("second")?.clone()))
+                    }
                     _ => None,
                 })
                 .collect()
