@@ -12,10 +12,13 @@ import wave
 UNITY_34 = "3.4.2f3"
 UNITY_35 = "3.5.7f6"
 UNITY_40 = "4.0.1f2"
+UNITY_41 = "4.1.5f1"
 UNITY_42 = "4.2.2f1"
 UNITY_43 = "4.3.4f1"
+UNITY_45 = "4.5.5f1"
+UNITY_46 = "4.6.9f1"
 UNITY_47 = "4.7.2f1"
-WIN64_RELEASES = (UNITY_34, UNITY_35, UNITY_40, UNITY_42, UNITY_43, UNITY_47)
+WIN64_RELEASES = (UNITY_34, UNITY_35, UNITY_40, UNITY_41, UNITY_42, UNITY_43, UNITY_45, UNITY_46, UNITY_47)
 
 def u32(x): return struct.pack("<I", x)
 def i32(x): return struct.pack("<i", x)
@@ -71,7 +74,7 @@ def scene(stage, release, audio=False, script_variant=None, audio_cursors=False)
         listener = pptr(1) + le([1])
         source = listener + pptr(8) + le([0]) + floats([1., 1.])
         source += le([0, 128]) + floats([1., 1., 500., 0.]) + u32(0)
-        source += b"\x00\x01\x00\x00" if release in (UNITY_42, UNITY_43, UNITY_47) else u32(0)
+        source += b"\x00\x01\x00\x00" if release in (UNITY_42, UNITY_43, UNITY_45, UNITY_46, UNITY_47) else u32(0)
         if audio_cursors:
             source += le([0, 2, 2])  # rolloff
             source += u32(1) + floats([0., 0.25, 0., 0.]) + le([2, 2])  # pan level
@@ -88,7 +91,7 @@ def scene(stage, release, audio=False, script_variant=None, audio_cursors=False)
     owner = le([len(components) // 3, *components, 0]) + field(name) + struct.pack("<HB",5,1)
     transform = pptr(1) + floats([0.,0.,0.,1.,0.,0.,-10.,1.,1.,1.]) + u32(0) + pptr(0)
     camera = pptr(1) + b"\1\0\0\0" + u32(2) + floats(color + [0.,0.,1.,1.,.3,1000.,60.]) + bytes(4) + floats([5.,0.]) + struct.pack("<Ii", 0xffffffff,-1) + pptr(0)
-    if release == UNITY_47:
+    if release in (UNITY_45, UNITY_46, UNITY_47):
         camera += u32(0) + b"\0\1\0\0" + floats([10., .022])
     elif release == UNITY_43:
         camera += b"\0\1"  # m_HDR, m_OcclusionCulling
@@ -144,12 +147,12 @@ def main():
         with target.open("xb") as output:
             output.write(source.read_bytes())
     defines = ["-define:FORMAT_9"] if win64 and a.release != UNITY_34 else []
-    if a.release in (UNITY_40, UNITY_42, UNITY_43, UNITY_47):
+    if a.release in (UNITY_40, UNITY_41, UNITY_42, UNITY_43, UNITY_45, UNITY_46, UNITY_47):
         defines.append("-define:UNITY_4")
-    if a.release in (UNITY_43, UNITY_47):
+    if a.release in (UNITY_43, UNITY_45, UNITY_46, UNITY_47):
         defines.extend(["-define:UNITY_ROUNDED_EDGES", "-define:UNITY_PHYSICS_2D"])
-    if a.release == UNITY_47:
-        defines.append("-define:UNITY_47")
+    if a.release in (UNITY_45, UNITY_46, UNITY_47):
+        defines.extend(["-define:UNITY_OBLIQUE_CAMERA", "-define:UNITY_COMPONENTS_IN_PARENT"])
     if a.script_fields:
         defines.append("-define:SCRIPT_FIELDS")
     subprocess.run(
@@ -157,7 +160,7 @@ def main():
          f"-r:{managed/'mscorlib.dll'}",f"-r:{managed/'UnityEngine.dll'}",f"-out:{managed/'FixtureRoot.dll'}",
          str(Path(__file__).with_name("FixtureRoot.cs")), str(Path(__file__).with_name("TagProbe.cs"))],
         check=True)
-    flags = {UNITY_35: 10, UNITY_40: 12, UNITY_42: 14, UNITY_43: 14, UNITY_47: 15}.get(a.release, 8)
+    flags = {UNITY_35: 10, UNITY_40: 12, UNITY_41: 12, UNITY_42: 14, UNITY_43: 14, UNITY_45: 14, UNITY_46: 15, UNITY_47: 15}.get(a.release, 8)
     build = align(strings(["Assets/First.unity","Assets/Second.unity"]) + bytes(flags))
     build += field(a.release) + field("")
     manager=u32(1) + pptr(5) + strings(["FixtureRoot.dll"])
@@ -167,9 +170,9 @@ def main():
         settings = bytes(20) + field("Historical Test") + field("Format 8 測試") + field("") + le([320,240])
     elif win64:
         build += u32(0)  # BuildSettings map
-        if a.release == UNITY_47:
+        if a.release in (UNITY_46, UNITY_47):
             settings = bytes(28) + field("Historical Test") + field("Format 9 測試") + bytes(16) + le([320,240])
-        elif a.release in (UNITY_40, UNITY_42, UNITY_43):
+        elif a.release in (UNITY_40, UNITY_41, UNITY_42, UNITY_43, UNITY_45):
             settings = bytes(24) + field("Historical Test") + field("Format 9 測試") + bytes(16) + le([320,240])
         else:
             settings = bytes(24) + field("Historical Test") + field("Format 9 測試") + field("") + le([320,240])

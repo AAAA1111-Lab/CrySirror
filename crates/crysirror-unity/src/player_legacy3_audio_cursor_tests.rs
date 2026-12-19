@@ -601,7 +601,7 @@ fn original_win64_audio_cursor_uses_live_channel_and_cached_preset() -> Result<(
     let s = live.session.as_mut().context("Win64 audio session")?;
     let mut vm = live.domain.lock()?;
     let version = s.engine.unity_version.clone();
-    let dsp_transport = matches!(version.as_str(), UNITY_42 | UNITY_43 | UNITY_47);
+    let dsp_transport = matches!(version.as_str(), UNITY_42 | UNITY_43 | UNITY_45 | UNITY_46 | UNITY_47);
     assert!(win64_release(&version));
     let module = crate::player::legacy3::original_main_data_engine(&vm, &version)
         .context("original Win64 player module")?;

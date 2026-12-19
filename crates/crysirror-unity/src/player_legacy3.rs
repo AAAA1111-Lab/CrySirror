@@ -29,12 +29,18 @@ pub(crate) fn exact_release(version: &str) -> bool {
 pub(crate) const UNITY_34: &str = "3.4.2f3";
 pub(crate) const UNITY_35: &str = "3.5.7f6";
 pub(crate) const UNITY_40: &str = "4.0.1f2";
+pub(crate) const UNITY_41: &str = "4.1.5f1";
 pub(crate) const UNITY_42: &str = "4.2.2f1";
 pub(crate) const UNITY_43: &str = "4.3.4f1";
+pub(crate) const UNITY_45: &str = "4.5.5f1";
+pub(crate) const UNITY_46: &str = "4.6.9f1";
 pub(crate) const UNITY_47: &str = "4.7.2f1";
 
 pub(crate) fn win64_release(version: &str) -> bool {
-    matches!(version, UNITY_34 | UNITY_35 | UNITY_40 | UNITY_42 | UNITY_43 | UNITY_47)
+    matches!(
+        version,
+        UNITY_34 | UNITY_35 | UNITY_40 | UNITY_41 | UNITY_42 | UNITY_43 | UNITY_45 | UNITY_46 | UNITY_47
+    )
 }
 
 pub(crate) fn original_main_data_assembly(
@@ -51,6 +57,10 @@ pub(crate) fn original_main_data_assembly(
             0x26, 0x60, 0x05, 0xfe, 0x02, 0x24, 0x39, 0x49, 0x9d, 0x00, 0x00, 0xbb, 0xf5, 0xff,
             0x46, 0x4b,
         ],
+        UNITY_41 => [
+            0x6d, 0x3a, 0x01, 0xe0, 0x5e, 0xd3, 0x6b, 0x44, 0x95, 0x3b, 0x6e, 0x8f, 0xdf, 0x15,
+            0xb5, 0xe7,
+        ],
         UNITY_42 => [
             0x9f, 0xf6, 0x16, 0x26, 0xf7, 0xc3, 0x77, 0x4f, 0xb2, 0x2d, 0xf2, 0xba, 0xf8, 0x71,
             0xb1, 0xf8,
@@ -59,7 +69,15 @@ pub(crate) fn original_main_data_assembly(
             0x00, 0x42, 0x4f, 0x9f, 0x1e, 0x11, 0xa6, 0x41, 0x95, 0x40, 0x83, 0xe8, 0x59, 0x98,
             0xd4, 0x6a,
         ],
-        // Original Win64 development variation from the 4.7.2f1 installer.
+        // Original Win64 development player variations.
+        UNITY_45 => [
+            0x1f, 0x52, 0x4f, 0x5f, 0x88, 0xed, 0x73, 0x4a, 0xb5, 0x6a, 0x5d, 0x90, 0x67, 0x75,
+            0x70, 0x70,
+        ],
+        UNITY_46 => [
+            0x89, 0xd7, 0x03, 0x88, 0xe8, 0xa5, 0x81, 0x4f, 0x8d, 0xc7, 0x79, 0xf1, 0xb0, 0x24,
+            0x88, 0x37,
+        ],
         UNITY_47 => [
             0x7e, 0xd7, 0x8a, 0x10, 0xe6, 0xe8, 0x12, 0x42, 0xa5, 0x6e, 0x1b, 0x6e, 0x5d, 0x20,
             0xee, 0x03,
@@ -149,9 +167,9 @@ fn build_scenes(main: &SerializedFile) -> Result<Vec<String>> {
     let count = match main.unity_version.as_str() {
         "3.1.0f4" | UNITY_34 => 8,
         UNITY_35 => 10,
-        UNITY_40 => 12,
-        UNITY_42 | UNITY_43 => 14,
-        UNITY_47 => 15,
+        UNITY_40 | UNITY_41 => 12,
+        UNITY_42 | UNITY_43 | UNITY_45 => 14,
+        UNITY_46 | UNITY_47 => 15,
         _ => 7,
     };
     ensure!(
@@ -201,7 +219,7 @@ fn identity(
         align(&mut r)?;
         let fields = match main.unity_version.as_str() {
             UNITY_34 => 4,
-            UNITY_47 => 6,
+            UNITY_46 | UNITY_47 => 6,
             _ => 5,
         };
         r.take(fields * 4)?;
@@ -217,7 +235,7 @@ fn identity(
         UNITY_34 | UNITY_35 => {
             bytes(&mut r)?;
         }
-        UNITY_40 | UNITY_42 | UNITY_43 | UNITY_47 => {
+        UNITY_40 | UNITY_41 | UNITY_42 | UNITY_43 | UNITY_45 | UNITY_46 | UNITY_47 => {
             r.pptr()?; // defaultCursor
             floats::<2>(&mut r)?; // cursorHotspot
         }
@@ -280,7 +298,7 @@ fn probe(
     let main = SerializedFile::open(main)?;
     if !matches_main_data(&main, &main.unity_version)
         || (!win64 && main.platform != 5)
-        || (!unity4 && matches!(main.unity_version.as_str(), UNITY_40 | UNITY_42 | UNITY_43 | UNITY_47))
+        || (!unity4 && main.unity_version.starts_with("4."))
     {
         return Ok(None);
     }
@@ -605,16 +623,16 @@ fn decode_scene_object(class: i32, data: &[u8], release: &str) -> Result<Fields>
                 ("m_RenderingPath", Value::Int(i64::from(r.i32()?))),
                 ("m_TargetTexture", Value::PPtr(r.pptr()?)),
             ]);
-            if release == UNITY_47 {
+            if matches!(release, UNITY_45 | UNITY_46 | UNITY_47) {
                 values.push(("m_TargetDisplay", Value::Int(i64::from(r.i32()?))));
             }
             if win64_release(release) && release != UNITY_34 {
                 values.push(("m_HDR", flag(&mut r)?));
             }
-            if matches!(release, UNITY_43 | UNITY_47) {
+            if matches!(release, UNITY_43 | UNITY_45 | UNITY_46 | UNITY_47) {
                 values.push(("m_OcclusionCulling", flag(&mut r)?));
             }
-            if release == UNITY_47 {
+            if matches!(release, UNITY_45 | UNITY_46 | UNITY_47) {
                 align(&mut r)?;
                 values.extend([
                     ("m_StereoConvergence", scalar(&mut r)?),

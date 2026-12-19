@@ -5,7 +5,7 @@ use super::{
     Runtime, Shared, bool_arg, component_array, components_in_parents, components_matching,
     find_component, hierarchy, on, type_arg,
 };
-use crate::player::legacy3::{UNITY_34, UNITY_47, original_main_data_engine, win64_release};
+use crate::player::legacy3::{UNITY_34, UNITY_45, UNITY_46, UNITY_47, original_main_data_engine, win64_release};
 use crysirror_dotnet::clr::metadata::TypeSig;
 
 const COMPONENT: &str = "UnityEngine.Component";
@@ -16,9 +16,10 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
         return;
     };
     shortcuts(vm, e, module);
-    if e.unity_version != UNITY_47 {
-        // The 3.x public properties are the native entrypoints. The 4.7
-        // properties relay to get/set_parentInternal in managed code.
+    let reverse = matches!(e.unity_version.as_str(), UNITY_45 | UNITY_46 | UNITY_47);
+    if !matches!(e.unity_version.as_str(), UNITY_46 | UNITY_47) {
+        // Through 4.5 the public properties are native entrypoints. 4.6 and
+        // 4.7 relay to get/set_parentInternal in managed code.
         const TRANSFORM: &str = "UnityEngine.Transform";
         on(vm, e, TRANSFORM, &["get_parent"], 0, false, |e, _, args| {
             let world = e.world()?;
@@ -49,9 +50,9 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
         return;
     }
 
-    // The 4.7 wrapper adds reverse traversal. A later overload adds
+    // These later 4.x wrappers add reverse traversal. A later overload adds
     // an optional result-list destination.
-    let arity = if e.unity_version == UNITY_47 { 5 } else { 4 };
+    let arity = if reverse { 5 } else { 4 };
     on(
         vm,
         e,

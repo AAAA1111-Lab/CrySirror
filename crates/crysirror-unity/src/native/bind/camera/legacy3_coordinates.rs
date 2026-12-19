@@ -4,7 +4,7 @@
 use super::{
     C, CLASS_CAMERA, Engine, R, Runtime, Shared, Value, View, host, oblique, on, props, screen_size,
 };
-use crate::player::legacy3::{UNITY_43, UNITY_47, win64_release, original_main_data_engine};
+use crate::player::legacy3::{UNITY_43, UNITY_45, UNITY_46, UNITY_47, original_main_data_engine, win64_release};
 use crysirror_dotnet::clr::{
     metadata::{MethodDef, TypeSig},
     value::StructValue,
@@ -137,7 +137,7 @@ fn whole_pixel(r: [f32; 4], version: &str) -> [f32; 4] {
     };
     let x = start(r[0]);
     let y = start(r[1]);
-    let (w, h) = if matches!(version, UNITY_43 | UNITY_47) {
+    let (w, h) = if matches!(version, UNITY_43 | UNITY_45 | UNITY_46 | UNITY_47) {
         // These Win64 readers convert both edges and subtracts the origin.
         (
             ((r[0] + r[2] + 0.5) as i32).saturating_sub(x),
@@ -374,7 +374,7 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
             });
         }
     }
-    if e.unity_version == UNITY_47
+    if matches!(e.unity_version.as_str(), UNITY_45 | UNITY_46 | UNITY_47)
         && let Some((vector, matrix)) = oblique_types
         && bound_thunk(
             vm,

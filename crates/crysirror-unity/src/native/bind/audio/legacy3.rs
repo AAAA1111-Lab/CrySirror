@@ -4,7 +4,7 @@ use super::{Engine, R, Runtime, Shared, Value, boolean, cursor, f32_arg, host, m
 use crate::managed::{Fields, Value as Field};
 use crate::{
     native::world::Kind,
-    player::legacy3::{UNITY_42, UNITY_43, UNITY_47, audio, exact_release, matches_main_data, original_main_data_engine, win64_release},
+    player::legacy3::{UNITY_41, UNITY_42, UNITY_43, UNITY_45, UNITY_46, UNITY_47, audio, exact_release, matches_main_data, original_main_data_engine, win64_release},
 };
 use anyhow::{Context, Result, ensure};
 use crysirror_core::service::{AssetReader, EncodedAudio};
@@ -292,7 +292,7 @@ fn is_primary_playing(e: &Engine, id: i32) -> R<bool> {
 }
 
 fn dsp_transport(version: &str) -> bool {
-    matches!(version, UNITY_42 | UNITY_43 | UNITY_47)
+    matches!(version, UNITY_41 | UNITY_42 | UNITY_43 | UNITY_45 | UNITY_46 | UNITY_47)
 }
 
 fn has_primary(v: &super::Voice) -> bool {
@@ -347,8 +347,8 @@ fn set_position(
     } else {
         (seconds * freq as f32) as i64 as u32
     };
-    // The DSP-based setters also update the cached PCM position on a live seek.
-    if !playing || dsp_transport(&e.unity_version) {
+    // The 4.2 through 4.7 setters also update the cached frame on a live seek.
+    if !playing || (dsp_transport(&e.unity_version) && e.unity_version != UNITY_41) {
         e.audio()?.voices.entry(id).or_default().legacy3_pending_frame = preset;
     }
     if !playing {

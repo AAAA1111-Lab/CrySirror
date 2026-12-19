@@ -94,7 +94,7 @@ namespace HistoricalFixture
                     || !Near(fallback.origin, new Vector3(0f, 0f, -10f))
                     || !Near(fallback.direction, new Vector3(0f, 0f, 1f)))
                     return "zero pixel viewport";
-#if UNITY_47
+#if UNITY_OBLIQUE_CAMERA
                 Matrix4x4 clipped = value.CalculateObliqueMatrix(new Vector4(0f, 0f, -1f, -1f));
                 if (!Near((-clipped.m22 + clipped.m23) / (-clipped.m32 + clipped.m33), -1f))
                     return "oblique near plane";
@@ -137,6 +137,11 @@ namespace HistoricalFixture
             if (!object.ReferenceEquals(child.rigidbody, null) || !object.ReferenceEquals(child.transform.collider, null)
                 || !object.ReferenceEquals(child.transform.light, null))
                 return "ancestor excluded from direct lookup";
+#if UNITY_COMPONENTS_IN_PARENT
+            Camera[] parents = child.transform.GetComponentsInParent<Camera>(true);
+            if (parents.Length != 1 || !object.ReferenceEquals(parents[0], eye))
+                return "parent component traversal";
+#endif
             if (!object.ReferenceEquals(owner.renderer, renderer) || !object.ReferenceEquals(component.renderer, renderer)
                 || !object.ReferenceEquals(owner.camera, eye) || !object.ReferenceEquals(component.camera, eye)
                 || !object.ReferenceEquals(owner.light, lamp) || !object.ReferenceEquals(component.light, lamp)
