@@ -226,7 +226,9 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
             return Err(host("missing AsyncOperation wrapper"));
         };
         let wrapper = object.as_object()?;
-        if vm.runtime_type(object)? != ao || vm.get_field(wrapper, "m_Ptr")? != Value::NativeInt(0)
+        let kind = engine.with_op(id, |o| o.resource_async.as_ref().map(|r| r.request.clone()))?;
+        if vm.runtime_type(object)? != *kind.as_ref().unwrap_or(&ao)
+            || vm.get_field(wrapper, "m_Ptr")? != Value::NativeInt(0)
         {
             return Err(host("expected the fresh original AsyncOperation wrapper"));
         }

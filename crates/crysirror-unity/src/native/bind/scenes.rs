@@ -38,6 +38,7 @@ pub(crate) struct Operation {
     pub wrapper: Option<RootedObject>,
     pub owner_heap: u64,
     pub native_pending: bool,
+    pub resource_async: Option<super::assets::resources_async::ResourceLoad>,
     /// Non-rooted managed identity after an original wrapper takes ownership.
     pub native_owner: Option<ObjectRef>,
     /// Completes at the start of the next frame.
@@ -86,13 +87,17 @@ impl Engine {
     }
     /// Complete the operations deferred during the previous frame.
     pub(crate) fn complete_deferred(&self, vm: &mut Runtime) -> R<()> {
+        let frame = self.clock()?.frame;
         let ids: Vec<isize> = {
             let t = self.ops.lock().map_err(|_| host("operation lock"))?;
-            let mut ids: Vec<isize> = t.0.iter().filter(|(_, o)| o.deferred && !o.done).map(|(&id, _)| id).collect();
+            let mut ids: Vec<isize> = t.0.iter().filter(|(_, o)| o.deferred && !o.done && o.resource_async.as_ref().is_none_or(|r| r.created_frame != frame)).map(|(&id, _)| id).collect();
             ids.sort_unstable();
             ids
         };
         for id in ids {
+            if super::assets::resources_async::discard_unclaimed(self, id)? {
+                continue;
+            }
             self.with_op(id, |o| o.deferred = false)?;
             self.complete_op(vm, id)?;
         }
@@ -103,6 +108,7 @@ impl Engine {
         if super::assets::request_2017::active(self) {
             super::assets::request_2017::finish(self, vm, id)?;
         }
+        super::assets::resources_async::publish(self, vm, id)?;
         let (wrapper, release_root) = self.with_op(id, |o| {
             o.done = true;
             o.progress = 1.0;
@@ -328,6 +334,12 @@ pub(crate) fn process_requests(e: &Engine, vm: &mut Runtime) -> R<()> {
     for i in 0..count {
         let request = e.scene_requests.lock().map_err(|_| host("scene requests"))?
             .front().cloned().ok_or_else(|| host("scene request disappeared"))?;
+        if forced.is_some_and(|until| i <= until) {
+            // Native forced scene loads drain earlier preload operations
+            // before the corresponding scene can enter Awake. Keep the
+            // separately verified TextAsset queue in that earlier order.
+            super::assets::resources_async::complete_before_scene(e, vm, request.op)?;
+        }
         let result = match request.action {
             SceneAction::Load { source, additive, handle } => {
                 let held = forced.is_none_or(|until| i > until)

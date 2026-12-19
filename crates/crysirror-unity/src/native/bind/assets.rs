@@ -2,6 +2,10 @@
 //! AssetBundle loading and queries, AssetBundleManifest, and Resources over
 //! the player's `ResourceManager` container. Loads complete synchronously;
 //! asynchronous requests are already done when returned.
+pub(in crate::native) mod resources_async;
+mod resources_mono;
+pub(in crate::native) use resources_mono::release_for_quit as release_resources_for_quit;
+
 use super::on;
 use crate::native::{
     Engine, R, Shared, anyhow_err,
@@ -40,6 +44,7 @@ pub(crate) struct Bundles {
     pub(crate) patched_2017_wrappers: HashMap<String, RootedObject>,
     pub resources: Vec<(String, PPtr)>,
     pub resource_file: Option<usize>,
+    pub(in crate::native) resource_text_owners: HashMap<Source, i32>,
     pub(crate) recompress: HashMap<isize, recompress::Recompress>,
 }
 
@@ -636,6 +641,8 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     };
     on(vm, e, MF, &["GetAssetBundleHash_Injected"], 2, false, bundle_hash);
     on(vm, e, MF, &["INTERNAL_CALL_GetAssetBundleHash"], 3, true, bundle_hash);
+
+    resources_mono::install(vm, e);
 
     // Resources.
     let resources_load = |e: &Engine, vm: &mut Runtime, path: &Value, ty: &Value, all: bool| -> R<Vec<Value>> {
