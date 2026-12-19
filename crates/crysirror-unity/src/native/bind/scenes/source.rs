@@ -2,7 +2,7 @@
 use crate::native::{Engine, R, anyhow_err, host};
 use std::collections::HashSet;
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum SceneSource {
     Build(i32),
     Bundle { path: String, file: usize },

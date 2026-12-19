@@ -145,7 +145,7 @@ impl Managers {
             ops: Mutex::new((HashMap::new(), 0)),
             collection_memory: Default::default(),
             transform_arrays: Default::default(),
-            scene_requests: Mutex::new(Vec::new()),
+            scene_requests: Mutex::default(),
             bundles: Mutex::new(bind::assets::Bundles {
                 resources,
                 resource_file,

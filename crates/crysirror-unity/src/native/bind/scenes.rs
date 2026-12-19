@@ -20,6 +20,7 @@ pub(crate) struct Operation {
     pub done: bool,
     pub progress: f32,
     pub allow_activation: bool,
+    pub(crate) scene_load: bool,
     pub priority: i32,
     pub result: Option<RootedObject>,
     pub results: Vec<RootedObject>,
@@ -30,10 +31,12 @@ pub(crate) struct Operation {
     pub legacy_2017_bundle: Option<super::assets::request_2017::Pending>,
 }
 
+#[derive(Clone)]
 enum SceneAction {
     Load { source: SceneSource, additive: bool, handle: i32 },
     Unload(i32),
 }
+#[derive(Clone)]
 pub(crate) struct SceneRequest {
     action: SceneAction,
     must_complete_next_frame: bool,
@@ -234,7 +237,7 @@ fn request_unload(e: &Engine, vm: &mut Runtime, h: i32, immediately: bool) -> R<
     {
         let w = e.world()?;
         let queue = e.scene_requests.lock().map_err(|_| host("scene requests"))?;
-        let unloading = |id| queue.iter().any(|r| matches!(r.action, SceneAction::Unload(handle) if handle == id));
+        let unloading = |id| queued_unload(&queue, id);
         if !w.scene(h).is_some_and(|s| s.loaded) || unloading(h)
             || !w.scenes.iter().any(|s| s.loaded && s.handle != h && !unloading(s.handle)) {
             return Ok(Some(Value::Null));
@@ -245,42 +248,58 @@ fn request_unload(e: &Engine, vm: &mut Runtime, h: i32, immediately: bool) -> R<
         unload_selected(e, vm, h)?;
         e.complete_op(vm, op)?;
     } else {
-        e.scene_requests.lock().map_err(|_| host("scene requests"))?.push(SceneRequest {
+        e.scene_requests.lock().map_err(|_| host("scene requests"))?.push_back(SceneRequest {
             action: SceneAction::Unload(h), must_complete_next_frame: false, op,
         });
     }
     Ok(Some(Value::Object(obj)))
 }
 
-/// Scene loads requested in the previous frame.
+/// Advance scene operations from the previous frame. Leave the unprocessed
+/// queue visible during callbacks: a queued unload already affects public
+/// Scene.isLoaded, although its hierarchy remains active until teardown.
 pub(crate) fn process_requests(e: &Engine, vm: &mut Runtime) -> R<()> {
-    let requests: Vec<SceneRequest> = std::mem::take(&mut *e.scene_requests.lock().map_err(|_| host("scene requests"))?);
-    let forced = requests.iter().rposition(|r| r.must_complete_next_frame);
-    let mut remaining = requests.into_iter().enumerate();
-    while let Some((i, request)) = remaining.next() {
-        if matches!(&request.action, SceneAction::Load { .. }) && forced.is_none_or(|until| i > until)
-            && !e.with_op(request.op, |o| o.allow_activation)? {
-            // Unity holds subsequent scene operations behind the activation
-            // gate. Calls made from earlier callbacks stay after the batch.
-            let mut waiting = vec![request];
-            waiting.extend(remaining.map(|(_, r)| r));
-            let mut next = e.scene_requests.lock().map_err(|_| host("scene requests"))?;
-            waiting.append(&mut next);
-            *next = waiting;
-            break;
-        }
-        match request.action {
+    let (count, forced) = {
+        let queue = e.scene_requests.lock().map_err(|_| host("scene requests"))?;
+        (queue.len(), queue.iter().rposition(|r| r.must_complete_next_frame))
+    };
+    for i in 0..count {
+        let request = e.scene_requests.lock().map_err(|_| host("scene requests"))?
+            .front().cloned().ok_or_else(|| host("scene request disappeared"))?;
+        let result = match request.action {
             SceneAction::Load { source, additive, handle } => {
-                if let Err(err) = load_requested(e, vm, source, additive, handle) {
-                    e.world()?.scenes.retain(|s| s.handle != handle);
-                    return Err(err);
-                }
+                let held = forced.is_none_or(|until| i > until)
+                    && !e.with_op(request.op, |o| o.allow_activation)?;
+                if held {
+                    // Resolve the serialized scene before publishing readiness,
+                    // but do not materialize objects or invoke guest callbacks.
+                    match source.file(e) {
+                        Ok(_) => {
+                            e.with_op(request.op, |o| o.progress = 0.9)?;
+                            break;
+                        }
+                        Err(err) => Err(err),
+                    }
+                } else {
+                    load_requested(e, vm, source, additive, handle).map(|_| ())
+                }.inspect_err(|_| {
+                    if let Ok(mut w) = e.world() {
+                        w.scenes.retain(|s| s.handle != handle);
+                    }
+                })
             }
-            SceneAction::Unload(handle) => { unload_selected(e, vm, handle)?; }
-        }
+            SceneAction::Unload(handle) => unload_selected(e, vm, handle),
+        };
+        let popped = e.scene_requests.lock().map_err(|_| host("scene requests"))?.pop_front();
+        debug_assert!(popped.is_some_and(|r| r.op == request.op));
+        result?;
         e.complete_op(vm, request.op)?;
     }
     Ok(())
+}
+
+fn queued_unload(queue: &std::collections::VecDeque<SceneRequest>, handle: i32) -> bool {
+    queue.iter().any(|r| matches!(r.action, SceneAction::Unload(h) if h == handle))
 }
 
 fn request(e: &Engine, vm: &mut Runtime, name: &Value, index: i32, additive: bool, must_complete_next_frame: bool) -> R<Option<Value>> {
@@ -294,7 +313,9 @@ fn request(e: &Engine, vm: &mut Runtime, name: &Value, index: i32, additive: boo
         e.warn(format!("Scene '{requested}' is unavailable in build settings and loaded AssetBundles"));
         return Ok(Some(Value::Null));
     };
-    let (obj, op) = e.new_operation(vm, "UnityEngine.AsyncOperation", Operation::default())?;
+    let (obj, op) = e.new_operation(vm, "UnityEngine.AsyncOperation", Operation {
+        scene_load: true, ..Operation::default()
+    })?;
     // The public Scene is a value type holding a stable handle. Scripts
     // can cache it immediately after LoadScene and wait on that same
     // handle, before the hierarchy becomes reachable on the next frame.
@@ -306,7 +327,7 @@ fn request(e: &Engine, vm: &mut Runtime, name: &Value, index: i32, additive: boo
     let mut world = e.world()?;
     let mut queue = e.scene_requests.lock().map_err(|_| host("scene requests"))?;
     let handle = world.new_scene(stem, path, index);
-    queue.push(SceneRequest {
+    queue.push_back(SceneRequest {
         action: SceneAction::Load { source, additive, handle }, must_complete_next_frame, op,
     });
     Ok(Some(Value::Object(obj)))
@@ -328,7 +349,12 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         request(e, vm, &a[0], a[1].as_i32()?, additive, bool_arg(&a[3])?)
     });
     on(vm, e, SM, &["get_sceneCount"], 0, true, |e, _, _| Ok(Some(Value::I32(e.world()?.scenes.len() as i32))));
-    on(vm, e, SM, &["get_loadedSceneCount"], 0, true, |e, _, _| Ok(Some(Value::I32(e.world()?.scenes.iter().filter(|s| s.loaded).count() as i32))));
+    on(vm, e, SM, &["get_loadedSceneCount"], 0, true, |e, _, _| {
+        let w = e.world()?;
+        let q = e.scene_requests.lock().map_err(|_| host("scene requests"))?;
+        let count = w.scenes.iter().filter(|s| s.loaded && !queued_unload(&q, s.handle)).count();
+        Ok(Some(Value::I32(count as i32)))
+    });
     on(vm, e, SM, &["get_sceneCountInBuildSettings"], 0, true, |e, _, _| Ok(Some(Value::I32(e.build_scenes.len() as i32))));
     on(vm, e, SM, &["GetActiveScene_Injected", "INTERNAL_CALL_GetActiveScene"], 1, true, |e, vm, a| {
         let h = e.world()?.active_scene;
@@ -342,7 +368,11 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     });
     on(vm, e, SM, &["SetActiveScene_Injected", "INTERNAL_CALL_SetActiveScene"], 1, true, |e, vm, a| {
         let h = handle_arg(e, vm, &a[0])?;
-        let ok = e.world()?.scene(h).is_some_and(|s| s.loaded);
+        let ok = {
+            let w = e.world()?;
+            let q = e.scene_requests.lock().map_err(|_| host("scene requests"))?;
+            w.scene(h).is_some_and(|s| s.loaded && !queued_unload(&q, s.handle))
+        };
         if ok && e.world()?.active_scene != h {
             let old = e.world()?.active_scene;
             e.world()?.active_scene = h;
@@ -398,11 +428,14 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     // UnloadSceneOptions before the out parameter.
     for arity in [4usize, 5] {
     on(vm, e, SM, &["UnloadSceneNameIndexInternal"], arity, true, move |e, vm, a| {
-        let h = if a[0].is_null() {
+        // The public int overload passes a literal empty string beside the
+        // build index (e.g. 2019.4.9f1 CoreModule MethodDef 0x06001907).
+        let name = if a[0].is_null() { String::new() } else { text(vm, &a[0])? };
+        let h = if name.is_empty() {
             let i = a[1].as_i32()?;
             e.world()?.scenes.iter().find(|s| i >= 0 && s.build_index == i).map(|s| s.handle)
         } else {
-            let n = text(vm, &a[0])?.to_ascii_lowercase();
+            let n = name.to_ascii_lowercase();
             e.world()?.scenes.iter().find(|s| s.name.to_ascii_lowercase() == n || s.path.to_ascii_lowercase() == n).map(|s| s.handle)
         };
         let result = match h {
@@ -479,9 +512,11 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     const SC: &str = "UnityEngine.SceneManagement.Scene";
     on(vm, e, SC, &["GetLoadingStateInternal"], 1, true, |e, _, a| {
         let h = a[0].as_i32()?;
-        let loading = e.scene_requests.lock().map_err(|_| host("scene requests"))?.iter().any(|r| matches!(r.action, SceneAction::Load { handle, .. } if handle == h));
-        let unloading = e.scene_requests.lock().map_err(|_| host("scene requests"))?.iter().any(|r| matches!(r.action, SceneAction::Unload(x) if x == h));
-        let loaded = e.world()?.scene(h).is_some_and(|s| s.loaded);
+        let w = e.world()?;
+        let q = e.scene_requests.lock().map_err(|_| host("scene requests"))?;
+        let loaded = w.scene(h).is_some_and(|s| s.loaded);
+        let loading = q.iter().any(|r| matches!(r.action, SceneAction::Load { handle, .. } if handle == h));
+        let unloading = w.scene(h).is_some() && queued_unload(&q, h);
         Ok(Some(Value::I32(if unloading { 3 } else if loaded { 2 } else if loading { 1 } else { 0 })))
     });
     on(vm, e, SC, &["SetNameInternal"], 2, true, |e, vm, a| {
@@ -501,7 +536,12 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         Ok(None)
     });
     on(vm, e, SC, &["IsValidInternal"], 1, true, |e, _, a| Ok(boolean(e.world()?.scene(a[0].as_i32()?).is_some())));
-    on(vm, e, SC, &["GetIsLoadedInternal"], 1, true, |e, _, a| Ok(boolean(e.world()?.scene(a[0].as_i32()?).is_some_and(|s| s.loaded))));
+    on(vm, e, SC, &["GetIsLoadedInternal"], 1, true, |e, _, a| {
+        let h = a[0].as_i32()?;
+        let w = e.world()?;
+        let q = e.scene_requests.lock().map_err(|_| host("scene requests"))?;
+        Ok(boolean(w.scene(h).is_some_and(|s| s.loaded && !queued_unload(&q, h))))
+    });
     on(vm, e, SC, &["GetGUIDInternal"], 1, true, |e, vm, a| {
         let scene = e.world()?.scene(a[0].as_i32()?).cloned();
         let Some(scene) = scene else { return Ok(Some(Value::Null)) };
@@ -550,8 +590,7 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     });
     on(vm, e, AO, &["get_progress"], 0, false, |e, vm, a| {
         let id = op_id(vm, &a[0])?;
-        // Scene loads waiting for activation report 0.9, as Unity does.
-        Ok(Some(Value::F32(e.with_op(id, |o| if o.done { 1.0 } else if !o.allow_activation { 0.9 } else { o.progress })?)))
+        Ok(Some(Value::F32(e.with_op(id, |o| o.progress)?)))
     });
     on(vm, e, AO, &["get_allowSceneActivation"], 0, false, |e, vm, a| {
         let id = op_id(vm, &a[0])?;
@@ -560,7 +599,11 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     on(vm, e, AO, &["set_allowSceneActivation"], 1, false, |e, vm, a| {
         let id = op_id(vm, &a[0])?;
         let v = bool_arg(&a[1])?;
-        e.with_op(id, |o| o.allow_activation = v)?;
+        e.with_op(id, |o| {
+            // The standalone LoadSceneOperation overrides this setter; the
+            // base AsyncOperation (including scene unload) does not.
+            if o.scene_load { o.allow_activation = v; }
+        })?;
         Ok(None)
     });
     on(vm, e, AO, &["get_priority"], 0, false, |e, vm, a| {

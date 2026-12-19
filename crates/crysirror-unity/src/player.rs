@@ -762,3 +762,11 @@ mod installed_graphics_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[path = "native/bind/runtime_api_installed.rs"]
 mod installed_runtime_api_tests;
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "player_lifecycle_smoke.rs"]
+mod lifecycle_smoke_tests;
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "player_scene_activation.rs"]
+mod scene_activation_tests;

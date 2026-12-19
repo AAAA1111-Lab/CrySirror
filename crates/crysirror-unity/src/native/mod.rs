@@ -21,7 +21,7 @@ pub(crate) mod world;
 
 use crysirror_dotnet::clr::{Error, MethodHandle, ObjectRef, Runtime, TypeHandle, Value};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     sync::{Arc, Mutex, MutexGuard},
 };
 use world::World;
@@ -106,7 +106,7 @@ pub(crate) struct Engine {
     pub ops: Mutex<(HashMap<isize, bind::scenes::Operation>, isize)>,
     pub collection_memory: Mutex<bind::collections::Allocations>,
     pub transform_arrays: Mutex<bind::jobs::Arrays>,
-    pub scene_requests: Mutex<Vec<bind::scenes::SceneRequest>>,
+    pub scene_requests: Mutex<VecDeque<bind::scenes::SceneRequest>>,
     pub bundles: Mutex<bind::assets::Bundles>,
     pub storage: Arc<dyn crysirror_core::service::ClientStorage>,
     /// Objects created during a restore or clone, rooted until the

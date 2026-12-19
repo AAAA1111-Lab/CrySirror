@@ -1,0 +1,262 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
+"""Generate and run an offline, synthetic Mono standalone lifecycle probe."""
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import re
+import shutil
+import struct
+import subprocess
+
+SOURCE = Path(__file__).with_name("LifecycleSmoke.cs")
+SCRIPT = "Assembly-CSharp.dll"
+TITLE = "CrySirrorLifecycleSmoke"
+EXPECTED = SOURCE.with_name("expected.txt").read_text(encoding="utf8").splitlines()
+
+
+def i32(*values):
+    return struct.pack("<" + "i" * len(values), *values)
+
+
+def z(value):
+    return value.encode() + b"\0"
+
+
+def aligned(buf, alignment=4):
+    return buf + bytes(-len(buf) % alignment)
+
+
+def string(s):
+    data = s.encode()
+    return aligned(i32(len(data)) + data)
+
+
+def strings(seq):
+    return i32(len(seq)) + b"".join(map(string, seq))
+
+
+def pptr(path):
+    return struct.pack("<iq", 0, path)
+
+
+def leaf(ty, name, size, align=False):
+    return ty, name, size, align, False, ()
+
+
+def vec(name, element):
+    return "vector", name, -1, False, False, (
+        ("Array", "Array", -1, False, True, (leaf("int", "size", 4), element)),)
+
+
+def tree_blob(tree, version):
+    nodes = bytearray()
+    table = bytearray()
+    offsets = {}
+
+    def offset(s):
+        if s not in offsets:
+            offsets[s] = len(table)
+            table.extend(z(s))
+        return offsets[s]
+
+    def visit(node, depth):
+        ty, name, size, align, is_array, children = node
+        stride = 32 if version >= 19 else 24
+        nodes.extend(struct.pack("<hBBIIiiI", 1, depth, int(is_array), offset(ty),
+                                 offset(name), size, len(nodes) // stride,
+                                 0x4000 if align else 0))
+        if stride == 32:
+            nodes.extend(bytes(8))
+        for child in children:
+            visit(child, depth + 1)
+
+    visit(tree, 0)
+    return i32(len(nodes) // (32 if version >= 19 else 24), len(table)) + nodes + table
+
+
+def structure(ty, name, *children):
+    return ty, name, -1, False, False, children
+
+
+def container(release, fmt, target, objects):
+    """Minimal format-17/-21/-22 little-endian assets with embedded type trees."""
+    assert fmt in (17, 21, 22)
+    types = list(dict.fromkeys((cls, tree) for _, cls, tree, _ in objects))
+    meta = z(release) + i32(target) + b"\1" + i32(len(types))
+    for cls, tree in types:
+        meta += struct.pack("<iBh", cls, 0, 0 if cls == 114 else -1)
+        if cls == 114:
+            meta += bytes.fromhex("c0e2516e0010437972536d6f6b650001")
+        meta += bytes(16) + tree_blob(tree, fmt)
+        if fmt >= 21:
+            meta += i32(0)  # Type dependencies.
+    meta += i32(len(objects))
+    data = b""
+    for path, cls, tree, payload in objects:
+        data = aligned(data, 8)
+        meta = aligned(meta) + struct.pack("<q", path)
+        meta += struct.pack("<q" if fmt == 22 else "<I", len(data))
+        meta += i32(len(payload), types.index((cls, tree)))
+        data += payload
+    meta += i32(0, 0)  # No external script pointers or external files.
+    if fmt >= 20:
+        meta += i32(0)  # No reference types.
+    header_len = 48 if fmt == 22 else 20
+    data_offset = (header_len + len(meta) + 15) & ~15
+    length = data_offset + len(data)
+    if fmt == 22:
+        head = struct.pack(">4I4xI3Q", 0, 0, fmt, 0, len(meta), length, data_offset, 0)
+    else:
+        head = struct.pack(">4I4x", len(meta), length, fmt, data_offset)
+    return head + meta + bytes(data_offset - len(head) - len(meta)) + data
+
+
+def make_scene(release, fmt, target, name, role):
+    go, tr, behavior, script = 101, 102, 103, 104
+    def ptr(ty, name):
+        return leaf("PPtr<" + ty + ">", name, 12)
+
+    obj = structure("GameObject", "Base", vec("m_Component", ptr("Component", "data")),
+                    leaf("unsigned int", "m_Layer", 4), leaf("string", "m_Name", -1, True),
+                    leaf("UInt16", "m_Tag", 2), leaf("bool", "m_IsActive", 1))
+    transform = structure("Transform", "Base", ptr("GameObject", "m_GameObject"),
+                          structure("Quaternionf", "m_LocalRotation",
+                                    *(leaf("float", n, 4) for n in "xyzw")),
+                          *(structure("Vector3f", n, *(leaf("float", v, 4) for v in "xyz"))
+                            for n in ("m_LocalPosition", "m_LocalScale")),
+                          vec("m_Children", ptr("Transform", "data")), ptr("Transform", "m_Father"))
+    mono = structure("MonoBehaviour", "Base", ptr("GameObject", "m_GameObject"),
+                     leaf("bool", "m_Enabled", 1, True), ptr("MonoScript", "m_Script"),
+                     leaf("string", "m_Name", -1, True), leaf("int", "Role", 4))
+    mono_script = structure("MonoScript", "Base", leaf("string", "m_Name", -1, True),
+                            leaf("int", "m_ExecutionOrder", 4),
+                            structure("Hash128", "m_PropertiesHash",
+                                      *(leaf("UInt32", str(i), 4) for i in range(4))),
+                            *(leaf("string", n, -1, True)
+                              for n in ("m_ClassName", "m_Namespace", "m_AssemblyName")))
+    return container(release, fmt, target, [
+        (go, 1, obj, i32(2)+pptr(tr)+pptr(behavior)+i32(0)+string(name)+b"\0\0\1"),
+        (tr, 4, transform, pptr(go)+struct.pack("<10f", 0,0,0,1, 0,0,0, 1,1,1)+i32(0)+pptr(0)),
+        (behavior, 114, mono, pptr(go)+b"\1\0\0\0"+pptr(script)+string("")+i32(role)),
+        (script, 115, mono_script, string("LifecycleSmoke")+i32(0)+bytes(16)
+                                    +string("LifecycleSmoke")+string("")+string(SCRIPT)),
+    ])
+
+
+def build(root, managed, release, fmt, target, compiler, unload_by_index):
+    if not re.fullmatch(r"(?:\d+\.){2}\d+[abfp]\d+", release):
+        raise ValueError("use the exact original Managed release, e.g. 2019.4.9f1")
+    if not (managed / "mscorlib.dll").is_file():
+        raise ValueError("Managed must contain the same player's original mscorlib.dll")
+    core = managed / "UnityEngine.CoreModule.dll"
+    if not core.is_file():
+        core = managed / "UnityEngine.dll"
+    if not core.is_file():
+        raise ValueError("Managed must contain the original UnityEngine/CoreModule DLL")
+
+    # Never overwrite an existing installation/scratch directory.
+    root.mkdir()
+    data = root / (TITLE + "_Data")
+    libs = data / "Managed"
+    libs.mkdir(parents=True)
+    framework = sorted(p for p in managed.glob("*.dll")
+                       if p.name.startswith("UnityEngine.") or p.name.startswith("System.")
+                       or p.name in ("UnityEngine.dll", "mscorlib.dll", "System.dll",
+                                     "Mono.Security.dll", "Mono.Posix.dll", "netstandard.dll"))
+    dll_hashes = {}
+    for p in framework:
+        dest = libs / p.name
+        shutil.copyfile(p, dest)
+        dll_hashes[p.name] = hashlib.sha256(dest.read_bytes()).hexdigest()
+    subprocess.run([compiler, "-nologo", "-nostdlib", "-target:library",
+                    "-r:" + str(libs / "mscorlib.dll"), "-r:" + str(libs / core.name),
+                    *(["-r:" + str(libs / "UnityEngine.UIModule.dll")] if core.name != "UnityEngine.dll" else []),
+                    *(["-define:CRYS_LIFECYCLE_UNLOAD_BY_INDEX"] if unload_by_index else []),
+                    "-out:" + str(libs / SCRIPT), str(SOURCE)], check=True)
+
+    # CrySirror's name-based standalone selector uses this sentinel; it's
+    # not a native Unity executable and is never run.
+    (root / (TITLE + ".exe")).write_bytes(b"synthetic scene marker only\n")
+    (data / "app.info").write_text("CrySirror tests\n" + TITLE + "\n", encoding="utf8")
+    methods = ("Before", "After")
+    managers = [(1, 141, structure("BuildSettings", "Base", vec("levels", leaf("string", "data", -1, True))),
+                 strings(["Assets/First.unity", "Assets/Second.unity"]))]
+    if fmt == 22:
+        (data / "ScriptingAssemblies.json").write_text(json.dumps({"names": [SCRIPT], "types": [16]}))
+        (data / "RuntimeInitializeOnLoads.json").write_text(json.dumps({"root": [
+            dict(assemblyName="Assembly-CSharp", nameSpace="", className="LifecycleSmoke",
+                 methodName=m, loadTypes=1-i) for i, m in enumerate(methods)]}))
+    else:
+        listed = i32(0) + strings([SCRIPT])
+        if not release.startswith("5."):
+            listed += i32(1, 16)
+        callbacks = strings(["Assembly-CSharp"]) + strings([""]) + i32(1, 0, 0)
+        callbacks += string("LifecycleSmoke") + i32(2, 0, 0) + i32(2)
+        callbacks += b"".join(i32(0)+string(m)+i32(0) for m in methods)
+        callbacks += i32(0, 0, 1, 0, 1, 1)  # Unity empty; game before and after.
+        if fmt == 21:
+            callbacks += i32(0, 0, 0, 0, 0, 0)  # Additional empty startup phases.
+        for path, cls, name, payload in [(2,116,"MonoManager",listed),
+                                          (3,300,"RuntimeInitializeOnLoadManager",callbacks)]:
+            managers.append((path, cls, structure(name, "Base"), payload))
+    (data / "globalgamemanagers").write_bytes(container(release, fmt, target, managers))
+    for i, name in enumerate(["First", "Second"]):
+        (data / f"level{i}").write_bytes(make_scene(release, fmt, target, name, i+1))
+    (root / "fixture-manifest.json").write_text(json.dumps(
+        dict(version=release, target=target, format=fmt, backend="mono", origin="synthetic",
+             unload_by_index=unload_by_index, framework_sha256=dll_hashes, fixture_csharp_sha256=hashlib.sha256(SOURCE.read_bytes()).hexdigest()),
+        indent=2, sort_keys=True)+"\n")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--crysirror", type=Path, help="run the desktop player; omit to generate only")
+    parser.add_argument("--managed", type=Path, required=True)
+    parser.add_argument("--version", required=True)
+    parser.add_argument("--format", type=int, choices=(17, 21, 22), required=True)
+    parser.add_argument("--build-target", type=int, choices=(19, 24), required=True,
+                        help="19=Windows64; 24=Linux64; same target as Managed")
+    parser.add_argument("--mcs", default="mcs")
+    parser.add_argument("--unload-by-index", action="store_true", help="exercise the original int overload")
+    parser.add_argument("--out", type=Path, required=True, help="new scratch directory, retained for inspection")
+    args = parser.parse_args()
+    root = args.out.resolve()
+    build(root, args.managed.resolve(), args.version, args.format, args.build_target, args.mcs, args.unload_by_index)
+    if args.crysirror is None:
+        print(f"Generated synthetic fixture at {root}")
+        return 0
+    # Stop after a bounded number of owner frames, with no audio device,
+    # game installation, or captures.
+    cmd = [str(args.crysirror.resolve()), "play", str(root / (TITLE + ".exe")),
+           "--headless", "--no-audio", "--frames", "32", "--data-dir", str(root / "state")]
+    with (root / "play.log").open("w") as log:
+        result = subprocess.run(cmd, stdout=log, stderr=subprocess.STDOUT, timeout=30)
+    prefs = list((root / "state").glob("**/crysirror-unity-playerprefs/*"))
+    if len(prefs) == 1:
+        if prefs[0].stat().st_size > 4096:
+            raise ValueError("lifecycle preference exceeds byte budget")
+        raw = prefs[0].read_bytes()
+        if raw[:8] != b"CSUPREF1" or raw[8:23] != i32(5)+b"t\0r\0a\0c\0e\0\2":
+            raise ValueError("unexpected lifecycle preference schema")
+        units = struct.unpack_from("<I", raw, 23)[0]
+        if len(raw) != 27 + units*2:
+            raise ValueError("unexpected lifecycle preference length")
+        actual = raw[27:].decode("utf-16-le").splitlines()
+        (root / "markers.txt").write_text("\n".join(actual)+"\n")
+    else:
+        actual = []
+
+    reports = [json.loads(line) for line in (root / "play.log").read_text(encoding="utf8").splitlines()
+               if line.startswith('{"output"')]
+    owner_frame = reports[-1].get("runtime", {}).get("frame") if reports else None
+    if result.returncode or owner_frame != 32 or actual != EXPECTED:
+        print(f"FAIL: exit={result.returncode}, owner_frame={owner_frame}, markers={actual!r}; see {root/'play.log'}")
+        return 1
+    print(f"PASS: {args.version} Mono format {args.format}, source target {args.build_target}; {len(actual)} ordered lifecycle markers")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
