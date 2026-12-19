@@ -6,6 +6,9 @@ use crate::native::{Engine, R, Shared, host, lock};
 use crysirror_dotnet::clr::{Runtime, Value};
 use std::collections::{HashMap, HashSet};
 
+mod tracked;
+pub(super) use tracked::read_mesh_source;
+
 const TEMP: i32 = 2;
 const TEMP_JOB: i32 = 3;
 const PERSISTENT: i32 = 4;
@@ -14,6 +17,7 @@ const PERSISTENT: i32 = 4;
 pub(crate) struct Allocations {
     labels: HashMap<usize, i32>,
     temporary: HashSet<usize>,
+    tracked_persistent: HashSet<usize>,
 }
 
 impl Allocations {
@@ -21,12 +25,13 @@ impl Allocations {
     pub(crate) fn forget(&mut self, address: usize) {
         self.labels.remove(&address);
         self.temporary.remove(&address);
+        self.tracked_persistent.remove(&address);
     }
 }
 
 pub(crate) fn expire_temp(e: &Engine, vm: &mut Runtime) -> R<()> {
     let mut allocations = lock(&e.collection_memory, "Unity allocations")?;
-    let Allocations { labels, temporary } = &mut *allocations;
+    let Allocations { labels, temporary, .. } = &mut *allocations;
     for address in temporary.drain() {
         vm.release_domain_storage(address)?;
         labels.remove(&address);
@@ -55,6 +60,9 @@ pub(crate) fn persistent_bytes(e: &crate::native::Engine, vm: &mut Runtime, byte
 }
 
 pub(crate) fn install(vm: &mut Runtime, engine: &Shared) {
+    if tracked::install(vm, engine) {
+        super::mesh::install_tracked_uploads(vm, engine);
+    }
     const TY: &str = "Unity.Collections.LowLevel.Unsafe.UnsafeUtility";
     for owner in [TY, "UnityEngine.UnsafeUtility"] {
         on(vm, engine, owner, &["Malloc"], 3, true, |e, vm, a| {
@@ -98,10 +106,7 @@ pub(crate) fn install(vm: &mut Runtime, engine: &Shared) {
                 ));
             }
             vm.release_domain_storage(address)?;
-            allocations.labels.remove(&address);
-            if allocator == TEMP {
-                allocations.temporary.remove(&address);
-            }
+            allocations.forget(address);
             Ok(None)
         });
         on(

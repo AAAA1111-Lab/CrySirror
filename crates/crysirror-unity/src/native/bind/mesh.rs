@@ -4,6 +4,7 @@
 mod buffers;
 mod managed_buffer;
 mod modern_array;
+mod modern_index_buffer;
 mod modern_indices;
 mod modern_mono;
 mod modern_submesh;
@@ -333,6 +334,10 @@ fn original(
     }
 }
 
+pub(super) fn install_tracked_uploads(vm: &mut Runtime, e: &Shared) {
+    modern_index_buffer::install_tracked(vm, e);
+}
+
 pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     legacy3::install(vm, e);
     static_batch::install(vm,e);
@@ -340,6 +345,7 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     upload::install(vm, e);
     modern_array::install(vm, e);
     modern_indices::install(vm, e);
+    modern_index_buffer::install(vm, e);
     modern_triangle_readback::install(vm, e);
     modern_submesh::install(vm, e);
     const M: &str = "UnityEngine.Mesh";

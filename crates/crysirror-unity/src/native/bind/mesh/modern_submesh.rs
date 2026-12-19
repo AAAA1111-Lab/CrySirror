@@ -108,7 +108,7 @@ pub(super) fn install(vm: &mut Runtime, engine: &Shared) {
                             m.index_starts.truncate(n);
                         })?;
                         buffers::truncate_descriptors(&engine, id, n)?;
-                        buffers::repack_existing(&engine, id)?;
+                        buffers::repack_after_submesh_resize(&engine, id)?;
                     }
                     return Ok(None);
                 }

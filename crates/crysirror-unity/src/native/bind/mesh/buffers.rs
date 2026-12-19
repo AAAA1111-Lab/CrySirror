@@ -65,6 +65,7 @@ impl Descriptor {
 pub(crate) struct Buffers {
     layout: Vec<Attr>,
     indices: Vec<u32>,
+    explicit_index: bool,
     descriptors: HashMap<i32, Descriptor>,
 }
 
@@ -76,6 +77,7 @@ pub(super) fn repack_existing(e:&Engine,id:i32) -> R<()> {
     let mut gfx=e.gfx()?;
     let b=gfx.mesh_buffers.get_mut(&id).ok_or_else(||host("missing mesh buffers"))?;
     b.indices.clear();
+    b.explicit_index = false;
     b.descriptors.clear();
     for (i,sub) in mesh.submeshes.iter().enumerate() {
         let start=b.indices.len() as i32;
@@ -90,6 +92,60 @@ pub(super) fn repack_existing(e:&Engine,id:i32) -> R<()> {
         d.recalculate(&mesh.positions, &sub.indices);
         b.descriptors.insert(i as i32, d);
     }
+    Ok(())
+}
+
+/// Explicit byte-buffer uploads can precede setting the number of
+/// submeshes. Resizing only descriptors must not repack away those bytes.
+pub(super) fn repack_after_submesh_resize(e: &Engine, id: i32) -> R<()> {
+    if e.gfx()?.mesh_buffers.get(&id).is_some_and(|b| b.explicit_index) {
+        return Ok(());
+    }
+    repack_existing(e, id)
+}
+
+pub(super) fn explicit_index_capacity(e: &Engine, id: i32) -> R<Option<usize>> {
+    Ok(e.gfx()?.mesh_buffers.get(&id).filter(|b| b.explicit_index).map(|b| b.indices.len()))
+}
+
+pub(super) fn allocate_index_buffer(
+    e: &Engine,
+    vm: &Runtime,
+    id: i32,
+    count: usize,
+    format: i32,
+    explicit_index: bool,
+) -> R<()> {
+    if !matches!(format, 0 | 1)
+        || vm.resource_limits().max_native_allocation_bytes.is_some_and(|limit| count > limit / 4)
+    {
+        return Err(host("mesh index buffer format or size out of range"));
+    }
+    if explicit_index {
+        let data = mesh(e, id)?;
+        if data.script_access_disabled || count > crate::MAX_OBJECTS {
+            return Err(host("inaccessible Mesh or excessive index buffer count"));
+        }
+        // Original SetIndexBufferParams exits before reallocation if the
+        // actual byte count and index format are unchanged.
+        if data.index_format == format && explicit_index_capacity(e, id)? == Some(count) {
+            return Ok(());
+        }
+    }
+    let mut indices = Vec::new();
+    indices.try_reserve_exact(count).map_err(|_| host("mesh index allocation failed"))?;
+    indices.resize(count, 0);
+    update(e, id, |m| {
+        m.index_format = format;
+        m.index_starts.clear();
+        m.submeshes.clear();
+        m.submeshes.push(SubMesh::default());
+    })?;
+    let mut gfx = e.gfx()?;
+    let b = gfx.mesh_buffers.entry(id).or_default();
+    b.indices = indices;
+    b.explicit_index = explicit_index;
+    b.descriptors.clear();
     Ok(())
 }
 
@@ -111,12 +167,14 @@ pub(super) fn retain_vertex_layout(e: &Engine, id: i32) -> R<()> {
 pub(super) fn discard_index_staging(gfx: &mut crate::native::gfx::Gfx, id: i32) {
     if let Some(buffer) = gfx.mesh_buffers.get_mut(&id) {
         buffer.indices = Vec::new();
+        buffer.explicit_index = false;
     }
 }
 
 pub(super) fn clear_indices(e: &Engine, id: i32) -> R<()> {
     if let Some(b) = e.gfx()?.mesh_buffers.get_mut(&id) {
         b.indices = Vec::new();
+        b.explicit_index = false;
         b.descriptors.clear();
     }
     Ok(())
@@ -311,7 +369,7 @@ fn set_vertex_data(e: &Engine, id: i32, stream: i32, bytes: &[u8], first: i32, c
     result
 }
 
-fn set_index_data(e: &Engine, id: i32, values: Vec<u32>, first: i32) -> R<()> {
+pub(super) fn set_index_data(e: &Engine, id: i32, values: Vec<u32>, first: i32) -> R<()> {
     let first = usize::try_from(first).map_err(|_|host("negative index buffer offset"))?;
     let end = first.checked_add(values.len()).ok_or_else(||host("index range overflow"))?;
     let ranges = {
@@ -403,6 +461,74 @@ fn descriptor_from(e: &Engine, vm: &mut Runtime, v: &Value) -> R<Descriptor> {
         }
     }
     Ok(d)
+}
+
+pub(super) fn set_submesh_from_staged_indices(
+    e: &Engine,
+    vm: &mut Runtime,
+    id: i32,
+    index: i32,
+    value: &Value,
+    flags: i32,
+    modern: bool,
+) -> R<()> {
+    let mut d = descriptor_from(e, vm, value)?;
+    let start = usize::try_from(d.index_start).map_err(|_| host("negative submesh index start"))?;
+    let count = usize::try_from(d.index_count).map_err(|_| host("negative submesh index count"))?;
+    let end = start.checked_add(count).ok_or_else(|| host("submesh index overflow"))?;
+    let recalculate = flags & 8 == 0;
+    let current = mesh(e, id)?;
+    let index = usize::try_from(index).ok().filter(|i| *i < current.submeshes.len())
+        .ok_or_else(|| host("submesh is out of range"))?;
+    if modern
+        && (current.script_access_disabled || flags != 0 || d.topology != 0 || count % 3 != 0
+            || d.base_vertex < 0)
+    {
+        return Err(host("only accessible default-flag staged triangle submeshes are verified"));
+    }
+    let indices = {
+        let gfx = e.gfx()?;
+        let b = gfx.mesh_buffers.get(&id).filter(|b| !modern || b.explicit_index)
+            .ok_or_else(|| host("SetSubMesh requires SetIndexBufferParams"))?;
+        b.indices.get(start..end).ok_or_else(|| host("submesh index range exceeds the index buffer"))?.to_vec()
+    };
+    if modern && indices.iter().any(|&n| (n as usize).checked_add(d.base_vertex as usize)
+            .is_none_or(|vertex| vertex >= current.positions.len()))
+    {
+        return Err(host("published triangle index exceeds the vertex buffer"));
+    }
+    drop(current);
+    update(e, id, |m| {
+        if recalculate {
+            d.recalculate(&m.positions, &indices);
+        }
+        if m.index_starts.len() != m.submeshes.len() {
+            m.index_starts = (0..m.submeshes.len()).map(|i| m.index_start(i)).collect();
+        }
+        m.index_starts[index] = d.index_start as u32;
+        m.submeshes[index] = SubMesh { topology: d.topology, indices, base_vertex: d.base_vertex as u32 };
+    })?;
+    e.gfx()?.mesh_buffers.entry(id).or_default().descriptors.insert(index as i32, d);
+    Ok(())
+}
+
+pub(super) fn read_submesh_descriptor(e: &Engine, vm: &mut Runtime, id: i32, index: i32) -> R<Value> {
+    let m = mesh(e, id)?;
+    let s = m.submeshes.get(index as usize).ok_or_else(|| host(format!("submesh index {index} out of range")))?;
+    let stored = e.gfx()?.mesh_buffers.get(&id).and_then(|b| b.descriptors.get(&index).copied());
+    let start = m.index_start(index as usize);
+    let d = stored.unwrap_or_else(|| {
+        let mut d = Descriptor {
+            index_start: start as i32,
+            index_count: s.indices.len() as i32,
+            topology: s.topology,
+            base_vertex: s.base_vertex as i32,
+            ..Descriptor::default()
+        };
+        d.recalculate(&m.positions, &s.indices);
+        d
+    });
+    descriptor_value(e, vm, d)
 }
 
 pub(super) fn install(vm: &mut Runtime, e: &Shared) {
@@ -519,22 +645,7 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
         let id = me(e, a)?;
         let count = usize::try_from(a[1].as_i32()?).map_err(|_|host("negative mesh index count"))?;
         let format = a[2].as_i32()?;
-        if !matches!(format,0|1) || vm.resource_limits().max_native_allocation_bytes.is_some_and(|limit| count > limit / 4) {
-            return Err(host("mesh index buffer format or size out of range"));
-        }
-        let mut indices = Vec::new();
-        indices.try_reserve_exact(count).map_err(|_|host("mesh index allocation failed"))?;
-        indices.resize(count,0);
-        update(e,id,|m| {
-            m.index_format = format;
-            m.index_starts.clear();
-            m.submeshes.clear();
-            m.submeshes.push(SubMesh::default());
-        })?;
-        let mut gfx=e.gfx()?;
-        let b=gfx.mesh_buffers.entry(id).or_default();
-        b.indices=indices;
-        b.descriptors.clear();
+        allocate_index_buffer(e, vm, id, count, format, false)?;
         Ok(None)
     });
     on(vm, e, M, &["InternalSetIndexBufferDataFromArray"], 6, false, |e, vm, a| {
@@ -555,50 +666,12 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
     on(vm, e, M, &["SetSubMesh_Injected"], 3, false, |e, vm, a| {
         let id = me(e, a)?;
         let index = a[1].as_i32()?;
-        let mut d = descriptor_from(e, vm, &a[2])?;
-        let start = usize::try_from(d.index_start).map_err(|_| host("negative submesh index start"))?;
-        let count = usize::try_from(d.index_count).map_err(|_| host("negative submesh index count"))?;
-        let recalculate = a[3].as_i32()? & 8 == 0; // MeshUpdateFlags.DontRecalculateBounds
-        let indices = {
-            let gfx = e.gfx()?;
-            let b = gfx.mesh_buffers.get(&id).ok_or_else(|| host("SetSubMesh requires SetIndexBufferParams"))?;
-            b.indices.get(start..start + count).ok_or_else(|| host("submesh index range exceeds the index buffer"))?.to_vec()
-        };
-        if index < 0 || index as usize >= mesh(e, id)?.submeshes.len() {
-            return Err(host(format!("submesh index {index} out of range")));
-        }
-        update(e, id, |m| {
-            if recalculate {
-                d.recalculate(&m.positions, &indices);
-            }
-            if m.index_starts.len() != m.submeshes.len() {
-                m.index_starts = (0..m.submeshes.len()).map(|i| m.index_start(i)).collect();
-            }
-            m.index_starts[index as usize] = d.index_start as u32;
-            m.submeshes[index as usize] = SubMesh { topology: d.topology, indices, base_vertex: d.base_vertex as u32 };
-        })?;
-        e.gfx()?.mesh_buffers.entry(id).or_default().descriptors.insert(index, d);
+        set_submesh_from_staged_indices(e, vm, id, index, &a[2], a[3].as_i32()?, false)?;
         Ok(None)
     });
     on(vm, e, M, &["GetSubMesh_Injected"], 2, false, |e, vm, a| {
         let id = me(e, a)?;
-        let index = a[1].as_i32()?;
-        let m = mesh(e, id)?;
-        let s = m.submeshes.get(index as usize).ok_or_else(|| host(format!("submesh index {index} out of range")))?;
-        let stored = e.gfx()?.mesh_buffers.get(&id).and_then(|b| b.descriptors.get(&index).copied());
-        let start = m.index_start(index as usize);
-        let d = stored.unwrap_or_else(|| {
-            let mut d = Descriptor {
-                index_start: start as i32,
-                index_count: s.indices.len() as i32,
-                topology: s.topology,
-                base_vertex: s.base_vertex as i32,
-                ..Descriptor::default()
-            };
-            d.recalculate(&m.positions, &s.indices);
-            d
-        });
-        let v = descriptor_value(e, vm, d)?;
+        let v = read_submesh_descriptor(e, vm, id, a[1].as_i32()?)?;
         crate::native::math::put(vm, &a[2], v)?;
         Ok(None)
     });
