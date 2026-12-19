@@ -36,6 +36,13 @@ four aligned strings followed by the editor-script flag. Unity 1.6.x still
 requires a verified standalone bootstrap using `mainData`, its original
 managed framework and its native script lifecycle.
 
+Dot's independent patches now contribute the legacy object and asset
+wrappers, math and scene queries, and the 1.6.2 `Main` and enumerable
+startup behavior. The early internal-call relays use the current adapter's
+binding entry point. The camera, streamed audio, and VFX changes came from
+the separate Unity integration handoff. The original patch filenames are
+recorded in the port commit.
+
 Set `UNITY_23_INSTALLER_ASSETS` to a directory containing the installer
 members under `two`, `three0` and `three` as named in the tests. The
 archive test reads the UnityDataTools samples under

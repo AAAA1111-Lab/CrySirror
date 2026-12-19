@@ -2,6 +2,7 @@
 //! SceneManager, Scene and AsyncOperation. Loads requested during a frame
 //! complete at the start of the next frame, as in the player; Single loads
 //! destroy every non-persistent scene first.
+mod legacy_application;
 mod source;
 use source::SceneSource;
 use super::on;
@@ -312,6 +313,7 @@ fn request(e: &Engine, vm: &mut Runtime, name: &Value, index: i32, additive: boo
 }
 
 pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
+    legacy_application::install(vm, e);
     const SM: &str = "UnityEngine.SceneManagement.SceneManager";
     on(vm, e, SM, &["LoadSceneAsyncNameIndexInternal"], 4, true, |e, vm, a| {
         // 2017.4: (name, index, isAdditive, mustCompleteNextFrame); 2018+: (name, index, LoadSceneParameters, mustCompleteNextFrame)

@@ -247,6 +247,9 @@ pub(crate) fn table(vm: &mut Runtime, e: &Shared, ty: &'static str, rows: &[(&'s
             update_fields(e, id, |f| set_field(f, path, mv))?;
             Ok(None)
         };
+        if ty == "UnityEngine.Camera" && e.unity_version.starts_with("6000.") {
+            super::camera::modern::bind_property(vm, e, prop, kind, getter, setter);
+        }
         if byref {
             on(vm, e, ty, &get[1..], 1, false, getter);
             on(vm, e, ty, &set[1..], 1, false, setter);

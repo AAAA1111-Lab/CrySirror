@@ -179,8 +179,8 @@ pub(crate) fn add_component(e: &Engine, vm: &mut Runtime, go: i32, ty: &TypeHand
             let mut w = e.world()?;
             let old = w.obj(tr)?.wrapper.object();
             w.by_wrapper.remove(&old);
-            let _ = vm.set_field(old, "m_CachedPtr", Value::NativeInt(0));
-            vm.set_field(wrapper, "m_CachedPtr", Value::NativeInt(tr as isize))?;
+            let _ = w.set_wrapper(vm, old, 0);
+            w.set_wrapper(vm, wrapper, tr)?;
             let rooted = vm.root(wrapper)?;
             w.by_wrapper.insert(wrapper, tr);
             let o = w.obj_mut(tr)?;
@@ -424,16 +424,19 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     config::install(vm, e);
     primitive::install(vm,e);
     remaining::install(vm, e);
-    // 2019+ reads the id from the native object at m_CachedPtr; the cached
-    // pointer is the instance id here.
-    vm.bind(
-        crysirror_dotnet::clr::runtime::MethodKey::new("UnityEngine.Object", "GetInstanceID", &[], false),
-        |vm, a| match vm.get_field(a[0].as_object()?, "m_CachedPtr")? {
-            Value::NativeInt(p) => Ok(Some(Value::I32(p as i32))),
-            _ => Ok(Some(Value::I32(0))),
-        },
-    );
     const O: &str = "UnityEngine.Object";
+    if !world::reference::install(vm, e) {
+        // 2019+ reads the id from the native object at m_CachedPtr; the cached
+        // pointer is the instance id here.
+        vm.bind(
+            crysirror_dotnet::clr::runtime::MethodKey::new("UnityEngine.Object", "GetInstanceID", &[], false),
+            |vm, a| match vm.get_field(a[0].as_object()?, "m_CachedPtr")? {
+                Value::NativeInt(p) => Ok(Some(Value::I32(p as i32))),
+                _ => Ok(Some(Value::I32(0))),
+            },
+        );
+        on(vm, e, O, &["GetInstanceID"], 0, false, |e, _, a| Ok(Some(Value::I32(e.world()?.id(&a[0])?))));
+    }
     fn name_target(w: &crate::native::world::World, id: i32) -> i32 {
         w.owner(id)
             .ok()
@@ -448,7 +451,6 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         w.obj_mut(target)?.name = name;
         Ok(None)
     }
-    on(vm, e, O, &["GetInstanceID"], 0, false, |e, _, a| Ok(Some(Value::I32(e.world()?.id(&a[0])?))));
     on(vm, e, O, &["get_name", "GetName"], 0, false, |e, vm, a| {
         let n = {
             let w = e.world()?;

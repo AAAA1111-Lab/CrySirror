@@ -143,7 +143,7 @@ fn create_bundle_wrapper(e:&Engine,vm:&mut Runtime,path:&VfsPath,index:usize)->R
     let ty = e.managed_type(vm, "UnityEngine.AssetBundle")?;
     let obj = vm.new_object(&ty)?;
     let wrapper = vm.root(obj)?;
-    vm.set_field(obj, "m_CachedPtr", Value::NativeInt(1_000_000 + index as isize))?;
+    crate::native::world::reference::store_bundle(vm, obj, Some(index))?;
     let manifest = {
         let files = e.files()?;
         let f = &files.files[file].file;
@@ -535,7 +535,7 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
             }
         }
         e.loaded.lock().map_err(|_| host("loaded lock"))?.retain(|s, _| !files.contains(&s.file));
-        let _ = vm.set_field(lb.wrapper.object(), "m_CachedPtr", Value::NativeInt(0));
+        let _ = crate::native::world::reference::store_bundle(vm, lb.wrapper.object(), None);
         Ok(())
     };
     on(vm, e, AB, &["Unload"], 1, false, move |e, vm, a| {

@@ -103,6 +103,40 @@ impl MonoScript {
             assembly: r.string()?,
         })
     }
+
+    #[cfg(any(feature = "player", test))]
+    pub(crate) fn read_legacy(file: &crate::SerializedFile, info: &crate::ObjectInfo) -> Result<Self> {
+        if file.tree(info).is_some() {
+            let fields = file.decode(info)?;
+            return Ok(Self {
+                name: fields.string("m_Name").unwrap_or("").to_owned(),
+                execution_order: i32::try_from(fields.int("m_ExecutionOrder").unwrap_or(0))?,
+                class_name: fields.string("m_ClassName").context("missing legacy MonoScript class")?.to_owned(),
+                namespace: fields.string("m_Namespace").unwrap_or("").to_owned(),
+                assembly: fields.string("m_AssemblyName")
+                    .or_else(|| fields.string("m_AssemblyIdentifier"))
+                    .context("missing legacy MonoScript assembly")?.to_owned(),
+            });
+        }
+        ensure!(
+            file.format == 8 && file.platform == 5
+                && matches!(file.unity_version.as_str(), "3.0.0f2" | "3.1.0a1"),
+            "unsupported stripped Unity 3.x MonoScript profile"
+        );
+        // The original Win32 MonoScript record contains four aligned
+        // strings followed by m_IsEditorScript.
+        let bytes = file.bytes(info)?;
+        let mut r = Reader::with_byte_order(&bytes, file.big_endian);
+        let script = Self {
+            name: r.string()?,
+            execution_order: 0,
+            class_name: r.string()?,
+            namespace: r.string()?,
+            assembly: r.string()?,
+        };
+        ensure!(r.u8()? == 0 && r.remaining() == 0, "invalid Unity 3.x standalone MonoScript record");
+        Ok(script)
+    }
     /// `Namespace.Class`, or the class alone.
     pub fn full_name(&self) -> String {
         if self.namespace.is_empty() {
@@ -111,6 +145,26 @@ impl MonoScript {
             format!("{}.{}", self.namespace, self.class_name)
         }
     }
+}
+
+#[test]
+#[ignore = "requires the original format-8 Windows standalone resources"]
+fn original_win32_format8_monoscripts() -> Result<()> {
+    use crysirror_core::service::MemoryAssetReader;
+    let path = std::env::var_os("UNITY_FORMAT8_RESOURCES").context("UNITY_FORMAT8_RESOURCES")?;
+    let file = crate::SerializedFile::open(std::sync::Arc::new(MemoryAssetReader(std::fs::read(path)?.into())))?;
+    assert_eq!(file.format, 8);
+    for (id, name) in [
+        (12000, "Terrain"),
+        (12001, "GUISkin"),
+        (13003, "GraphBehaviour"),
+        (13004, "TriggerDummy"),
+    ] {
+        let script = MonoScript::read_legacy(&file, file.object(id).unwrap())?;
+        assert_eq!(script.full_name(), format!("UnityEngine.{name}"));
+        assert_eq!(script.assembly, "UnityEngine.dll");
+    }
+    Ok(())
 }
 
 #[derive(Clone, Debug, PartialEq)]

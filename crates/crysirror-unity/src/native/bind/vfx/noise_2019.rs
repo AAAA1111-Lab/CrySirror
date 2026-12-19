@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Unity 2019.4.9f1 VFX CPU value noise, distinct from Mathf.PerlinNoise.
+//! Unity 2019 VFX CPU value noise, distinct from Mathf.PerlinNoise.
 use super::{Runtime, Shared, f32_arg, host, on};
 #[cfg(test)]
 use crysirror_dotnet::clr::Value;
@@ -8,7 +8,18 @@ mod cellular;
 mod perlin;
 mod voro;
 
-const OWNER: &str = "UnityEngine.VFX.VFXExpressionNoise";
+// Win64 Mono: all 16 icall signatures are identical after the 2019.3
+// namespace move. Only bind the exact owner present in each verified DLL.
+const EXPERIMENTAL: &str = "UnityEngine.Experimental.VFX.VFXExpressionNoise";
+const RELEASED: &str = "UnityEngine.VFX.VFXExpressionNoise";
+
+fn noise_type(version: &str) -> Option<&'static str> {
+    match version {
+        "2019.1.15f1" | "2019.2.23f1" => Some(EXPERIMENTAL),
+        "2019.3.17f1" | "2019.4.9f1" | "2019.4.41f2" => Some(RELEASED),
+        _ => None,
+    }
+}
 
 fn retail_floor(x: f32) -> f32 {
     // cvtps2dq (nearest-even, integer indefinite on overflow), then <= floor.
@@ -166,12 +177,12 @@ fn octaves<const N: usize>(
 }
 
 pub(super) fn install(vm: &mut Runtime, e: &Shared) {
-    if e.unity_version != "2019.4.9f1" {
+    let Some(owner) = noise_type(&e.unity_version) else {
         return;
-    }
-    cellular::install(vm, e);
-    perlin::install(vm, e);
-    voro::install(vm, e);
+    };
+    cellular::install(vm, e, owner);
+    perlin::install(vm, e, owner);
+    voro::install(vm, e, owner);
     for (kind, method) in [
         "GenerateValueNoise1D_Injected",
         "GenerateValueNoise2D_Injected",
@@ -182,7 +193,7 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
     .into_iter()
     .enumerate()
     {
-        on(vm, e, OWNER, &[method], 6, true, move |e, vm, a| {
+        on(vm, e, owner, &[method], 6, true, move |e, vm, a| {
             let count = a[2].as_i32()?;
             if count > 4096 {
                 return Err(host("VFX noise octave workload exceeds 4096"));
@@ -231,11 +242,17 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
 #[ignore = "installed Koikatsu Sunshine 2019.4.9f1 VFXModule and CoreModule"]
 fn installed_kks_2019_value_noise_1d() -> anyhow::Result<()> {
     let dir = std::path::PathBuf::from(std::env::var("UNITY_MODULES_2019")?);
+    check_value("2019.4.9f1", &dir, RELEASED)
+}
+
+#[cfg(test)]
+fn check_value(version: &str, dir: &std::path::Path, owner: &str) -> anyhow::Result<()> {
+    let core = std::path::PathBuf::from(std::env::var("UNITY_MODULES_2019")?);
     let mut vm = Runtime::with_game_config(Default::default());
-    vm.load_assembly(&std::fs::read(dir.join("mscorlib.dll"))?)?;
+    vm.load_assembly(&std::fs::read(core.join("mscorlib.dll"))?)?;
     vm.load_assembly(&std::fs::read(dir.join("UnityEngine.CoreModule.dll"))?)?;
     let vfx = vm.load_assembly(&std::fs::read(dir.join("UnityEngine.VFXModule.dll"))?)?;
-    let e = crate::native::session::empty_engine("2019.4.9f1", [640, 480]);
+    let e = crate::native::session::empty_engine(version, [640, 480]);
     crate::native::bind::install(&mut vm, &e);
     for (octaves, expected) in [
         (0, [f32::NAN, f32::NAN]),
@@ -247,7 +264,7 @@ fn installed_kks_2019_value_noise_1d() -> anyhow::Result<()> {
         let v = vm
             .invoke_static(
                 vfx,
-                OWNER,
+                owner,
                 "GenerateValueNoise1D",
                 &[
                     Value::F32(-1.875),
@@ -284,7 +301,7 @@ fn installed_kks_2019_value_noise_1d() -> anyhow::Result<()> {
         let v = vm
             .invoke_static(
                 vfx,
-                OWNER,
+                owner,
                 name,
                 &[
                     input.clone(),
@@ -318,7 +335,7 @@ fn installed_kks_2019_value_noise_1d() -> anyhow::Result<()> {
         let v = vm
             .invoke_static(
                 vfx,
-                OWNER,
+                owner,
                 name,
                 &[
                     input.clone(),
@@ -333,6 +350,63 @@ fn installed_kks_2019_value_noise_1d() -> anyhow::Result<()> {
         for (actual, expected) in out.into_iter().zip(expected) {
             assert_eq!(actual.to_bits(), expected.to_bits(), "{name}");
         }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn noise_namespace_tracks_the_player_release() {
+    for (version, experimental, released) in [
+        ("2018.4.36f1", false, false),
+        ("2019.1.15f1", true, false),
+        ("2019.2.23f1", true, false),
+        ("2019.3.17f1", false, true),
+        ("2019.4.9f1", false, true),
+        ("2019.4.41f2", false, true),
+        ("2020.1.0f1", false, false),
+    ] {
+        let e = crate::native::session::empty_engine(version, [640, 480]);
+        let mut vm = Runtime::new();
+        install(&mut vm, &e);
+        for (ty, expected) in [(EXPERIMENTAL, experimental), (RELEASED, released)] {
+            for (method, argc) in [
+                ("GenerateValueNoise1D_Injected", 6),
+                ("GeneratePerlinCurlNoise2D_Injected", 6),
+                ("GenerateCellularNoise3D_Injected", 6),
+                ("GenerateVoroNoise2D_Injected", 4),
+            ] {
+                assert_eq!(
+                    vm.has_named_binding(ty, method, argc, true),
+                    expected,
+                    "{version}: {ty}::{method}"
+                );
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "requires UNITY_MONO_FRAMEWORKS/<version> and UNITY_MODULES_2019/mscorlib.dll"]
+fn standalone_mono_vfx_noise() -> anyhow::Result<()> {
+    // Replay the 2019.4.9f1 CPU vectors through each player assembly's CIL.
+    // This checks managed dispatch, not native code equality between builds.
+    use anyhow::Context;
+    let root = std::path::PathBuf::from(std::env::var("UNITY_MONO_FRAMEWORKS")?);
+    for version in [
+        "2019.1.15f1",
+        "2019.2.23f1",
+        "2019.3.17f1",
+        "2019.4.9f1",
+        "2019.4.41f2",
+    ] {
+        let dir = root.join(version);
+        let ty = noise_type(version).unwrap();
+        check_value(version, &dir, ty).context(version)?;
+        perlin::check_perlin(version, &dir, ty).context(version)?;
+        cellular::check_cellular(version, &dir, ty).context(version)?;
+        voro::check_voro(version, &dir, ty).context(version)?;
     }
     Ok(())
 }

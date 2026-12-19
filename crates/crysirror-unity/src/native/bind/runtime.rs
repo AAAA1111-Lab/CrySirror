@@ -33,6 +33,7 @@ pub(crate) struct InputState {
 
 #[path = "runtime/input_frame.rs"]
 mod input_frame;
+mod legacy_math;
 pub(crate) mod native_events;
 #[path = "runtime/ime.rs"]
 pub(crate) mod ime;
@@ -749,12 +750,10 @@ fn math(vm: &mut Runtime, e: &Shared) {
     on(vm, e, M, &["HalfToFloat"], 1, true, |_, _, a| Ok(Some(Value::F32(half_to_f32(a[0].as_i32()? as u16)))));
 
     const QN: &str = "UnityEngine.Quaternion";
-    let l = |e: &Engine| &e.layouts as *const crate::native::math::Layouts;
-    let _ = l;
-    on(vm, e, QN, &["Inverse_Injected", "INTERNAL_CALL_Inverse"], 2, true, |e, vm, a| {
+    use legacy_math::{F32, VEC3, value_result};
+    value_result(vm, e, QN, &["Inverse_Injected", "INTERNAL_CALL_Inverse"], &[QN], |e, vm, a| {
         let q = e.layouts.quat(vm, &a[0])?;
-        e.layouts.put_quat(vm, &a[1], q.inverse())?;
-        Ok(None)
+        Ok(q.inverse().to_array())
     });
     for (names, slerp, clamp) in [
         (&["Slerp_Injected", "INTERNAL_CALL_Slerp"][..], true, true),
@@ -762,35 +761,31 @@ fn math(vm: &mut Runtime, e: &Shared) {
         (&["Lerp_Injected", "INTERNAL_CALL_Lerp"], false, true),
         (&["LerpUnclamped_Injected", "INTERNAL_CALL_LerpUnclamped"], false, false),
     ] {
-        on(vm, e, QN, names, 4, true, move |e, vm, a| {
+        value_result(vm, e, QN, names, &[QN, QN, F32], move |e, vm, a| {
             let p = e.layouts.quat(vm, &a[0])?;
             let q = e.layouts.quat(vm, &a[1])?;
             let t = f32_arg(&a[2])?;
             let t = if clamp { t.clamp(0.0, 1.0) } else { t };
             let r = if slerp { p.slerp(q, t) } else { p.lerp(if p.dot(q) < 0.0 { -q } else { q }, t).normalize() };
-            e.layouts.put_quat(vm, &a[3], r)?;
-            Ok(None)
+            Ok(r.to_array())
         });
     }
-    on(vm, e, QN, &["AngleAxis_Injected", "INTERNAL_CALL_AngleAxis"], 3, true, |e, vm, a| {
+    value_result(vm, e, QN, &["AngleAxis_Injected", "INTERNAL_CALL_AngleAxis"], &[F32, VEC3], |e, vm, a| {
         let angle = f32_arg(&a[0])?.to_radians();
         let axis = e.layouts.vec3(vm, &a[1])?.normalize_or_zero();
         let q = if axis == Vec3::ZERO { Quat::IDENTITY } else { Quat::from_axis_angle(axis, angle) };
-        e.layouts.put_quat(vm, &a[2], q)?;
-        Ok(None)
+        Ok(q.to_array())
     });
-    on(vm, e, QN, &["FromToRotation_Injected", "INTERNAL_CALL_FromToRotation"], 3, true, |e, vm, a| {
+    value_result(vm, e, QN, &["FromToRotation_Injected", "INTERNAL_CALL_FromToRotation"], &[VEC3, VEC3], |e, vm, a| {
         let f = e.layouts.vec3(vm, &a[0])?.normalize_or_zero();
         let t = e.layouts.vec3(vm, &a[1])?.normalize_or_zero();
-        e.layouts.put_quat(vm, &a[2], Quat::from_rotation_arc(f, t))?;
-        Ok(None)
+        Ok(Quat::from_rotation_arc(f, t).to_array())
     });
-    on(vm, e, QN, &["LookRotation_Injected", "INTERNAL_CALL_LookRotation"], 3, true, |e, vm, a| {
+    value_result(vm, e, QN, &["LookRotation_Injected", "INTERNAL_CALL_LookRotation"], &[VEC3, VEC3], |e, vm, a| {
         let f = e.layouts.vec3(vm, &a[0])?;
         let u = e.layouts.vec3(vm, &a[1])?;
         let q = if f.length_squared() < 1e-12 { Quat::IDENTITY } else { look_rotation(f, u) };
-        e.layouts.put_quat(vm, &a[2], q)?;
-        Ok(None)
+        Ok(q.to_array())
     });
     on(vm, e, QN, &["Internal_FromEulerRad_Injected", "INTERNAL_CALL_Internal_FromEulerRad"], 2, true, |e, vm, a| {
         let v = e.layouts.vec3(vm, &a[0])?;
@@ -841,32 +836,27 @@ fn math(vm: &mut Runtime, e: &Shared) {
     });
 
     const MX: &str = "UnityEngine.Matrix4x4";
-    on(vm, e, MX, &["Inverse_Injected", "INTERNAL_CALL_Inverse"], 2, true, |e, vm, a| {
+    value_result(vm, e, MX, &["Inverse_Injected", "INTERNAL_CALL_Inverse"], &[MX], |e, vm, a| {
         let m = e.layouts.mat4(vm, &a[0])?;
-        e.layouts.put_mat4(vm, &a[1], m.inverse())?;
-        Ok(None)
+        Ok(m.inverse().to_cols_array())
     });
-    on(vm, e, MX, &["Transpose_Injected", "INTERNAL_CALL_Transpose"], 2, true, |e, vm, a| {
+    value_result(vm, e, MX, &["Transpose_Injected", "INTERNAL_CALL_Transpose"], &[MX], |e, vm, a| {
         let m = e.layouts.mat4(vm, &a[0])?;
-        e.layouts.put_mat4(vm, &a[1], m.transpose())?;
-        Ok(None)
+        Ok(m.transpose().to_cols_array())
     });
-    on(vm, e, MX, &["TRS_Injected", "INTERNAL_CALL_TRS"], 4, true, |e, vm, a| {
+    value_result(vm, e, MX, &["TRS_Injected", "INTERNAL_CALL_TRS"], &[VEC3, QN, VEC3], |e, vm, a| {
         let p = e.layouts.vec3(vm, &a[0])?;
         let q = e.layouts.quat(vm, &a[1])?;
         let s = e.layouts.vec3(vm, &a[2])?;
-        e.layouts.put_mat4(vm, &a[3], Mat4::from_scale_rotation_translation(s, q, p))?;
-        Ok(None)
+        Ok(Mat4::from_scale_rotation_translation(s, q, p).to_cols_array())
     });
-    on(vm, e, MX, &["Ortho_Injected", "INTERNAL_CALL_Ortho"], 7, true, |e, vm, a| {
+    value_result(vm, e, MX, &["Ortho_Injected", "INTERNAL_CALL_Ortho"], &[F32; 6], |_, _, a| {
         let f: Vec<f32> = a[..6].iter().map(f32_arg).collect::<R<_>>()?;
-        e.layouts.put_mat4(vm, &a[6], Mat4::orthographic_rh_gl(f[0], f[1], f[2], f[3], f[4], f[5]))?;
-        Ok(None)
+        Ok(Mat4::orthographic_rh_gl(f[0], f[1], f[2], f[3], f[4], f[5]).to_cols_array())
     });
-    on(vm, e, MX, &["Perspective_Injected", "INTERNAL_CALL_Perspective"], 5, true, |e, vm, a| {
+    value_result(vm, e, MX, &["Perspective_Injected", "INTERNAL_CALL_Perspective"], &[F32; 4], |_, _, a| {
         let f: Vec<f32> = a[..4].iter().map(f32_arg).collect::<R<_>>()?;
-        e.layouts.put_mat4(vm, &a[4], Mat4::perspective_rh_gl(f[0].to_radians(), f[1], f[2], f[3]))?;
-        Ok(None)
+        Ok(Mat4::perspective_rh_gl(f[0].to_radians(), f[1], f[2], f[3]).to_cols_array())
     });
     on(vm, e, MX, &["GetRotation_Injected"], 2, true, |e, vm, a| {
         let m = e.layouts.mat4(vm, &a[0])?;

@@ -14,6 +14,7 @@ use crate::native::{
 use crysirror_dotnet::clr::{Runtime, Value};
 use glam::{Mat4, Vec3, Vec4};
 
+pub(super) mod modern;
 pub(crate) mod pass;
 pub(crate) mod sorting_2017;
 pub(super) mod culling_2017;
@@ -535,3 +536,7 @@ fn oblique_clips_at_tilted_plane_and_reset_keeps_other_fields() {
     assert!(props::field(&f, "crysirror.projection").is_none());
     assert!(props::field(&f, "crysirror.aspect").is_some());
 }
+
+#[cfg(test)]
+#[path = "camera/modern_tests.rs"]
+mod modern_tests;

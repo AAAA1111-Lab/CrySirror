@@ -2,7 +2,7 @@
 //! Native object registry of a standalone player: every `UnityEngine.Object`
 //! with its managed wrapper, the GameObject/Transform hierarchy, components,
 //! scripts, assets and loaded scenes. Instance ids are the registry keys;
-//! `m_CachedPtr` holds the id while the native object is alive.
+//! the wrapper cache holds the id while the native object is alive.
 use crate::managed::Fields;
 use crysirror_dotnet::clr::{Error, ObjectRef, Runtime, TypeHandle, Value, heap::RootedObject};
 use glam::{Mat4, Quat, Vec2, Vec3};
@@ -43,6 +43,7 @@ fn world_labels_preserve_unity_names_within_the_service_limit() {
 }
 
 pub(crate) mod legacy_views;
+pub(crate) mod reference;
 
 pub(crate) const CLASS_GAME_OBJECT: i32 = 1;
 pub(crate) const CLASS_TRANSFORM: i32 = 4;
@@ -158,6 +159,7 @@ pub(crate) struct SceneInfo {
 }
 
 pub(crate) struct World {
+    reference: std::sync::OnceLock<reference::Layout>,
     pub objects: HashMap<i32, Obj>,
     pub by_wrapper: HashMap<ObjectRef, i32>,
     pub rigidbodies: BTreeSet<i32>,
@@ -212,6 +214,7 @@ pub(crate) type R<T> = Result<T, Error>;
 impl World {
     pub fn new() -> Self {
         Self {
+            reference: Default::default(),
             objects: HashMap::default(),
             by_wrapper: HashMap::default(),
             rigidbodies: Default::default(),
@@ -265,7 +268,7 @@ impl World {
         if self.objects.len() >= crate::MAX_OBJECTS {
             return Err(Error::ResourceLimit("Unity object limit".into()));
         }
-        vm.set_field(wrapper, "m_CachedPtr", Value::NativeInt(id as isize))?;
+        self.set_wrapper(vm, wrapper, id)?;
         let rooted = vm.root(wrapper)?;
         self.by_wrapper.insert(wrapper, id);
         self.revision += 1;
@@ -780,7 +783,7 @@ impl World {
         if !self.hidden_bones.is_empty() { self.hidden_bones.retain(|_,root| *root != id); }
         self.physics_2d.remove(&id);
         self.by_wrapper.remove(&obj.wrapper.object());
-        let _ = vm.set_field(obj.wrapper.object(), "m_CachedPtr", Value::NativeInt(0));
+        let _ = self.set_wrapper(vm, obj.wrapper.object(), 0);
         Ok(Some(obj))
     }
 }

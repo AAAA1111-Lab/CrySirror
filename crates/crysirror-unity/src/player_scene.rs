@@ -59,6 +59,14 @@ impl MonoScript {
             "{script:?} is class {}, expected MonoScript",
             info.class_id
         );
+        if file.format == 8 || (file.format <= 9 && file.tree(info).is_some()) {
+            let script = crate::classes::MonoScript::read_legacy(file, info)?;
+            return Ok(Self {
+                class_name: script.full_name(),
+                assembly: script.assembly,
+                execution_order: script.execution_order,
+            });
+        }
         let bytes = file.bytes(info)?;
         let mut r = Reader::new(&bytes);
         let _asset_name = r.string()?;

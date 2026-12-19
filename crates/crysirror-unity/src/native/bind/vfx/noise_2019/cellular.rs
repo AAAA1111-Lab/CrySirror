@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //! KKS Cellular nearest-jittered-corner distance and analytic derivative.
 //! Unlike the engine's Voro entrypoint, this samples four or eight corners.
-#[cfg(test)]
-use super::OWNER;
 use super::{Runtime, Shared, perlin, retail_floor};
 
 fn jitter(h: f32, amount: f32) -> f32 {
@@ -67,10 +65,11 @@ fn c3(x: f32, y: f32, z: f32) -> [f32; 4] {
     best.map(|d| d * 0.75)
 }
 
-pub(super) fn install(vm: &mut Runtime, e: &Shared) {
+pub(super) fn install(vm: &mut Runtime, e: &Shared, owner: &str) {
     perlin::install_family(
         vm,
         e,
+        owner,
         [
             "GenerateCellularNoise1D_Injected",
             "GenerateCellularNoise2D_Injected",
@@ -90,13 +89,23 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
 #[test]
 #[ignore = "requires installed KKS 2019.4.9f1 VFXModule and CoreModule"]
 fn installed_kks_2019_cellular_and_curl_noise() -> anyhow::Result<()> {
-    use crysirror_dotnet::clr::Value;
     let dir = std::path::PathBuf::from(std::env::var("UNITY_MODULES_2019")?);
+    check_cellular("2019.4.9f1", &dir, super::RELEASED)
+}
+
+#[cfg(test)]
+pub(super) fn check_cellular(
+    version: &str,
+    dir: &std::path::Path,
+    owner: &str,
+) -> anyhow::Result<()> {
+    use crysirror_dotnet::clr::Value;
+    let core = std::path::PathBuf::from(std::env::var("UNITY_MODULES_2019")?);
     let mut vm = Runtime::with_game_config(Default::default());
-    vm.load_assembly(&std::fs::read(dir.join("mscorlib.dll"))?)?;
+    vm.load_assembly(&std::fs::read(core.join("mscorlib.dll"))?)?;
     vm.load_assembly(&std::fs::read(dir.join("UnityEngine.CoreModule.dll"))?)?;
     let vfx = vm.load_assembly(&std::fs::read(dir.join("UnityEngine.VFXModule.dll"))?)?;
-    let e = crate::native::session::empty_engine("2019.4.9f1", [640, 480]);
+    let e = crate::native::session::empty_engine(version, [640, 480]);
     crate::native::bind::install(&mut vm, &e);
     let one = Value::F32(-0.375);
     let two = e
@@ -141,7 +150,7 @@ fn installed_kks_2019_cellular_and_curl_noise() -> anyhow::Result<()> {
             let output_value = vm
                 .invoke_static(
                     vfx,
-                    OWNER,
+                    owner,
                     method,
                     &[
                         input.clone(),

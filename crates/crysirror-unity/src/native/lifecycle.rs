@@ -288,8 +288,11 @@ fn pending_starts(w: &super::world::World) -> Vec<i32> {
     ids
 }
 
+mod legacy_start;
+
 /// Start for scripts that became enabled since the last call.
 pub(crate) fn run_starts(engine: &Engine, vm: &mut Runtime) -> R<()> {
+    let legacy = legacy_start::enabled(engine, vm);
     // Scripts on inactive objects keep their pending Start until activated;
     // repeat only while Start calls enable further scripts.
     loop {
@@ -305,11 +308,26 @@ pub(crate) fn run_starts(engine: &Engine, vm: &mut Runtime) -> R<()> {
                 continue;
             }
             set_script(engine, id, |s| s.started = true)?;
-            let result = send(engine, vm, id, "Start")?;
-            // An IEnumerator Start runs as a coroutine.
-            if let Some(Value::Object(e)) = result {
-                start_coroutine(engine, vm, id, e)?;
+            let begin = |vm: &mut Runtime, name: &str| -> R<()> {
+                if let Some(Value::Object(result)) = send(engine, vm, id, name)? {
+                    let enumerator = if legacy {
+                        legacy_start::enumerator(engine, vm, result)?
+                    } else {
+                        Some(result)
+                    };
+                    if let Some(iter) = enumerator {
+                        start_coroutine(engine, vm, id, iter)?;
+                    }
+                }
+                Ok(())
+            };
+            if legacy {
+                begin(vm, "Main")?;
+                if !runnable(engine, id)? {
+                    continue;
+                }
             }
+            begin(vm, "Start")?;
         }
     }
 }

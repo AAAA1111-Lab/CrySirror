@@ -8,6 +8,7 @@ pub(crate) mod audio;
 pub(crate) mod auto;
 pub(crate) mod camera;
 pub(crate) mod commandbuffer;
+mod early_wrappers;
 mod framework18;
 mod tiers;
 pub(crate) mod indirect;
@@ -97,10 +98,18 @@ pub(crate) fn on(
     f: impl Fn(&Engine, &mut Runtime, &[Value]) -> R<Option<Value>> + Send + Sync + Clone + 'static,
 ) {
     for &name in names {
-        let label = format!("{ty}::{name}");
+        // Unity 1.6 forwards these public methods through their managed IL
+        // into a private InternalCall with the same signature.
+        let relay = if is_static && engine.unity_version.starts_with("1.6.") {
+            early_wrappers::target(vm, ty, name, arity)
+        } else {
+            None
+        };
+        let target = relay.as_deref().unwrap_or(name);
+        let label = format!("{ty}::{target}");
         let e = engine.clone();
         let f = f.clone();
-        vm.bind_named(ty, name, arity, is_static, move |vm, a| {
+        vm.bind_named(ty, target, arity, is_static, move |vm, a| {
             f(&e, vm, a).map_err(|err| match err {
                 crysirror_dotnet::clr::Error::InvalidProgram(m) => {
                     crysirror_dotnet::clr::Error::InvalidProgram(format!("{m} (in native {label})"))

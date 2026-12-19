@@ -131,7 +131,7 @@ pub(super) fn advance(e: &Engine, vm: &mut Runtime, id: i32, looped: bool) -> R<
 }
 
 pub(super) fn install(vm: &mut Runtime, e: &Shared) {
-    if !(e.unity_version.starts_with("2018.2.") || e.unity_version.starts_with("2019.4.")) {
+    if !provider::supported(&e.unity_version) {
         return;
     }
     on(
@@ -248,18 +248,60 @@ mod tests {
     #[ignore = "requires Unity 2018.2 and 2019.4 modules and the AudioFrames harnesses"]
     fn audio_frames() -> anyhow::Result<()> {
         let root = PathBuf::from(std::env::var_os("LEGACY_GUI_PROBES").unwrap());
-        for version in ["2018.2.21f1", "2019.4.9f1"] {
+        check_frames(&root, &["2018.2.21f1", "2019.4.9f1"], None)
+    }
+
+    #[test]
+    #[ignore = "UNITY_MONO_FRAMEWORKS/<version> and UNITY_MONO_AUDIO_PROBES/AudioFrames<version>.dll with pulse.mp4"]
+    fn standalone_mono_audio_frames() -> anyhow::Result<()> {
+        use anyhow::Context;
+        let frames = PathBuf::from(
+            std::env::var_os("UNITY_MONO_AUDIO_PROBES").context("UNITY_MONO_AUDIO_PROBES")?,
+        );
+        let modules = PathBuf::from(
+            std::env::var_os("UNITY_MONO_FRAMEWORKS").context("UNITY_MONO_FRAMEWORKS")?,
+        );
+        check_frames(
+            &frames,
+            &[
+                "2018.1.9f2",
+                "2018.2.21f1",
+                "2018.3.14f1",
+                "2018.4.36f1",
+                "2019.1.15f1",
+                "2019.2.23f1",
+                "2019.3.17f1",
+                "2019.4.9f1",
+                "2019.4.41f2",
+            ],
+            Some(&modules),
+        )
+    }
+
+    fn check_frames(
+        root: &std::path::Path,
+        versions: &[&str],
+        modules: Option<&std::path::Path>,
+    ) -> anyhow::Result<()> {
+        for &version in versions {
             let year = &version[..4];
-            let dir = PathBuf::from(std::env::var_os(format!("UNITY_MODULES_{year}")).unwrap());
+            let (dir, fixture) = match modules {
+                Some(path) => (path.join(version), version),
+                None => (
+                    PathBuf::from(std::env::var_os(format!("UNITY_MODULES_{year}")).unwrap()),
+                    year,
+                ),
+            };
             let mut vm = Runtime::with_game_config(Default::default());
             for module in ["CoreModule", "AudioModule", "VideoModule"] {
                 vm.load_assembly(&fs::read(dir.join(format!("UnityEngine.{module}.dll")))?)?;
             }
-            if year == "2019" {
+            let dsp_graph = year == "2019" && version != "2019.1.15f1";
+            if dsp_graph {
                 vm.load_assembly(&fs::read(dir.join("UnityEngine.DSPGraphModule.dll"))?)?;
             }
             let probe =
-                vm.load_assembly(&fs::read(root.join(format!("AudioFrames{year}.dll")))?)?;
+                vm.load_assembly(&fs::read(root.join(format!("AudioFrames{fixture}.dll")))?)?;
             let mut e = session::empty_engine(version, [640, 480]);
             std::sync::Arc::get_mut(&mut e).unwrap().storage =
                 std::sync::Arc::new(Media(fs::read(root.join("pulse.mp4"))?));
@@ -346,7 +388,7 @@ mod tests {
                     audio: second,
                 },
             );
-            if year == "2019" {
+            if dsp_graph {
                 let dsp = "Unity.Audio.DSPSampleProviderInternal";
                 let module = e.managed_type(&vm, dsp)?.assembly;
                 for (name, expected) in [
