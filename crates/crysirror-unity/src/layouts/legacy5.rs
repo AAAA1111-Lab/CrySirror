@@ -42,6 +42,8 @@ fn component_pairs(tree: &mut TypeTree) {
 
 pub(super) fn layouts(version: &str) -> Option<Vec<(i32, TypeTree)>> {
     let minor = match version {
+        "5.0.4f1" => 0,
+        "5.1.5f1" => 1,
         "5.3.8f2" => 3,
         "5.4.6f3" => 4,
         "5.6.2f1" | "5.6.7f1" => 6,
@@ -52,6 +54,11 @@ pub(super) fn layouts(version: &str) -> Option<Vec<(i32, TypeTree)>> {
         272, 273, 290, 300, 301, 303,
     ];
     let mut scene = vec![1, 4, 20, 33, 49, 65, 81, 102, 104, 111, 115, 124, 224, 225];
+    if minor < 3 {
+        // Only the streamed class layouts proven in the earlier Win64 Players.
+        managers.clear();
+        scene.retain(|class| matches!(class, 1 | 4 | 20 | 49 | 115));
+    }
     if minor >= 4 {
         managers.extend([240, 241]);
     }
@@ -75,7 +82,12 @@ pub(super) fn layouts(version: &str) -> Option<Vec<(i32, TypeTree)>> {
                     let end = position(&tree, "m_NormalizedViewPortRect");
                     tree.nodes.drain(start..end);
                     remove(&mut tree, "m_AllowDynamicResolution");
-                    tree.nodes.push(node(1, "bool", "m_StereoMirrorMode", 1));
+                    if minor > 0 {
+                        tree.nodes.push(node(1, "bool", "m_StereoMirrorMode", 1));
+                    } else {
+                        remove(&mut tree, "m_TargetEye");
+                        tree.nodes[0].byte_size -= 5;
+                    }
                     tree.nodes[0].byte_size -= 28;
                     if minor < 6 {
                         remove(&mut tree, "m_AllowMSAA");

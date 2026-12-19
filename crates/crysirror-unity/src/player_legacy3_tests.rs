@@ -90,6 +90,66 @@ fn original_compact3_boots_authored_format8_player() -> Result<()> {
 }
 
 #[test]
+#[ignore = "set UNITY_EARLY_5_MAIN_DATA and UNITY_QA_STATE to the original Win64 fixture and scratch state"]
+fn original_early5_boots_main_data_with_wide_pointers() -> Result<()> {
+    use crysirror_core::state::ClientId;
+
+    const DATA: &str = "CrySirrorLifecycleSmoke_Data";
+    let root = PathBuf::from(env::var_os("UNITY_EARLY_5_MAIN_DATA").context("UNITY_EARLY_5_MAIN_DATA")?);
+    let state = PathBuf::from(env::var_os("UNITY_QA_STATE").context("UNITY_QA_STATE")?);
+    let mut vfs = crysirror_runtime::vfs::DiskVfs::new(&root, &state)?;
+    let client = ClientId(1);
+    vfs.register(client, "unity", "original-mainData5")?;
+    let storage = vfs.storage(client)?;
+
+    let engine = storage.open_asset(&VfsPath::new(Mount::Asset, &format!("{DATA}/Managed/UnityEngine.dll"))?)?;
+    let main = storage.open_asset(&VfsPath::new(Mount::Asset, &format!("{DATA}/mainData"))?)?;
+    assert_eq!(probe_historical_standalone(engine.clone(), main.clone())?, Some([320, 240]));
+    assert_eq!(probe_unity3_standalone(engine, main.clone())?, None);
+    let player_file = SerializedFile::open(main)?;
+    let atlas = storage.open_asset(&VfsPath::new(Mount::Asset, &format!("{DATA}/Resources/unity default resources"))?)?;
+    let atlas = SerializedFile::open(atlas)?;
+    let (writer, count) = match player_file.unity_version.as_str() {
+        "5.0.4f1" => ("5.0.1p3", 80),
+        "5.1.5f1" => ("5.1.0b5", 81),
+        release => anyhow::bail!("unexpected stock fixture release {release}"),
+    };
+    assert_eq!((atlas.format, atlas.platform, atlas.unity_version.as_str()), (15, 5, writer));
+    assert_eq!(atlas.objects.len(), count);
+    let script = atlas.objects.iter().find(|info| info.class_id == id::MONO_BEHAVIOUR).context("stock script")?;
+    assert!(script.type_id < 0 && atlas.tree(script).is_none());
+    assert_eq!(atlas.object(10202).context("stock Cube")?.class_id, id::MESH);
+
+    let config = Config { data_dir: DATA.into(), canvas: None, backend: Backend::Mono };
+    let mut live = Live::start(prepare(config, storage, Cancellation::default())?, 0)?;
+    assert_eq!(live.receiver_count, 1);
+    assert_eq!(live.startup_callbacks, 2);
+    let session = live.session.as_mut().context("native Unity 5 session")?;
+    let mut vm = live.domain.lock()?;
+    let clears = |session: &crate::native::session::Session, vm: &mut crysirror_dotnet::clr::Runtime| -> Result<_> {
+        Ok(render::frame(&session.engine, vm)?.clears)
+    };
+    assert_eq!(clears(session, &mut vm)?, [(0, [0., 0., 320., 240.], [0, 0, 255, 255])]);
+    session.update(&mut vm, 16)?;
+    session.update(&mut vm, 32)?;
+    assert_eq!(clears(session, &mut vm)?, [(0, [0., 0., 320., 240.], [0, 255, 0, 255])]);
+    assert!(session.quit_pending()?);
+    assert_eq!(session.finish_quit(&mut vm)?, Some(0));
+    let log = session.take_log();
+    let markers: Vec<_> = log.iter().filter_map(|line| line.split_once("CRYS5MAIN:").map(|(_, marker)| marker)).collect();
+    assert_eq!(markers, [
+        "awake.1", "enable.1", "loaded.0", "callback.2", "callback.1", "start.1", "update.1",
+        "awake.2", "enable.2", "loaded.1", "start.2", "update.2", "quit.2",
+    ], "{log:?}");
+    let files = session.engine.files()?;
+    assert!(files.files.iter().any(|entry| entry.name == "maindata"));
+    assert!(files.files.iter().any(|entry| entry.name == "level0"));
+    assert!(files.files.iter().all(|entry| entry.name != "globalgamemanagers"));
+    eprintln!("{}: original Mono CIL, exact wide mainData/level0, 13 lifecycle markers and camera clears", session.engine.unity_version);
+    Ok(())
+}
+
+#[test]
 #[ignore = "build an original Unity 3.4.2f3 Win64 format-8 or format-9 fixture and set UNITY_34_BOOT"]
 fn original_34_boots_authored_player() -> Result<()> {
     let root = PathBuf::from(env::var_os("UNITY_34_BOOT").context("UNITY_34_BOOT")?);

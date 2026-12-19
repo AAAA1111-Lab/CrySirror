@@ -13,6 +13,7 @@ import subprocess
 SOURCE = Path(__file__).with_name("LifecycleSmoke.cs")
 SCRIPT = "Assembly-CSharp.dll"
 TITLE = "CrySirrorLifecycleSmoke"
+EARLY_MAIN_DATA = ("5.0.4f1", "5.1.5f1")
 EXPECTED = SOURCE.with_name("expected.txt").read_text(encoding="utf8").splitlines()
 
 
@@ -127,16 +128,48 @@ def container(release, fmt, target, objects, *, type_trees=True):
     return head + meta + bytes(data_offset - len(head) - len(meta)) + data
 
 
-def make_scene(release, fmt, target, name, role, *, type_trees=True):
-    go, tr, behavior, script = 101, 102, 103, 104
+def scene_objects(release, fmt, name, role):
+    early_main = fmt == 15 and release in EARLY_MAIN_DATA
+    path_start = (1 << 32) if early_main else 0
+    go, tr, behavior, script = (path_start + i for i in (101, 102, 103, 104))
     def ptr(ty, name):
         return leaf("PPtr<" + ty + ">", name, 12)
 
     component = ptr("Component", "data")
     component_data = pptr(tr) + pptr(behavior)
+    extra = []
     if fmt == 15:
         component = structure("pair", "data", leaf("int", "first", 4), ptr("Component", "second"))
         component_data = i32(4) + pptr(tr) + i32(114) + pptr(behavior)
+    if early_main:
+        camera_path = path_start + 105
+        component_data += i32(20) + pptr(camera_path)
+        color = (0, 0, 1, 1) if role == 1 else (0, 1, 0, 1)
+        target_eye = release == "5.1.5f1"
+        camera_tree = structure("Camera", "Base", ptr("GameObject", "m_GameObject"),
+            leaf("bool", "m_Enabled", 1, True), leaf("int", "m_ClearFlags", 4),
+            structure("ColorRGBA", "m_BackGroundColor", *(leaf("float", c, 4) for c in "rgba")),
+            structure("Rectf", "m_NormalizedViewPortRect",
+                      *(leaf("float", n, 4) for n in ("x", "y", "width", "height"))),
+            *(leaf("float", n, 4) for n in ("near clip plane", "far clip plane", "field of view")),
+            leaf("bool", "orthographic", 1, True), leaf("float", "orthographic size", 4),
+            leaf("float", "m_Depth", 4),
+            structure("BitField", "m_CullingMask", leaf("unsigned int", "m_Bits", 4)),
+            leaf("int", "m_RenderingPath", 4), ptr("RenderTexture", "m_TargetTexture"),
+            leaf("int", "m_TargetDisplay", 4),
+            *([leaf("int", "m_TargetEye", 4)] if target_eye else []),
+            leaf("bool", "m_HDR", 1), leaf("bool", "m_OcclusionCulling", 1, True),
+            leaf("float", "m_StereoConvergence", 4), leaf("float", "m_StereoSeparation", 4),
+            *([leaf("bool", "m_StereoMirrorMode", 1)] if target_eye else []))
+        camera = pptr(go) + b"\1\0\0\0" + i32(2)
+        camera += struct.pack("<11f", *color, 0, 0, 1, 1, .3, 1000, 60)
+        camera += i32(0) + struct.pack("<2f", 5, 0) + i32(-1, -1) + pptr(0) + i32(0)
+        if target_eye:
+            camera += i32(3)
+        camera += b"\0\1\0\0" + struct.pack("<2f", 10, .022)
+        if target_eye:
+            camera += b"\0"
+        extra.append((camera_path, 20, camera_tree, camera))
     obj = structure("GameObject", "Base", vec("m_Component", component),
                     leaf("unsigned int", "m_Layer", 4), leaf("string", "m_Name", -1, True),
                     leaf("UInt16", "m_Tag", 2), leaf("bool", "m_IsActive", 1))
@@ -157,14 +190,50 @@ def make_scene(release, fmt, target, name, role, *, type_trees=True):
                             *(leaf("string", n, -1, True)
                               for n in ("m_ClassName", "m_Namespace", "m_AssemblyName")),
                             *early_script_flag)
-    return container(release, fmt, target, [
-        (go, 1, obj, i32(2)+component_data+i32(0)+string(name)+b"\0\0\1"),
+    return [
+        (go, 1, obj, i32(2 + len(extra))+component_data+i32(0)+string(name)+b"\0\0\1"),
         (tr, 4, transform, pptr(go)+struct.pack("<10f", 0,0,0,1, 0,0,0, 1,1,1)+i32(0)+pptr(0)),
         (behavior, 114, mono, pptr(go)+b"\1\0\0\0"+pptr(script)+string("")+i32(role)),
         (script, 115, mono_script, string("LifecycleSmoke")+i32(0)+bytes(16)
                                     +string("LifecycleSmoke")+string("")+string(SCRIPT)
                                     +(b"\0" if early_script_flag else b"")),
-    ], type_trees=type_trees)
+    ] + extra
+
+
+def make_scene(release, fmt, target, name, role, *, type_trees=True):
+    return container(release, fmt, target, scene_objects(release, fmt, name, role), type_trees=type_trees)
+
+
+def early_main_data_fields(release):
+    first = release == "5.0.4f1"
+    build_fields = i32(0) + bytes(16) + string(release) + string("")
+    build_fields += i32(1, 115) + bytes(16) + i32(1) + bytes(32)
+    if not first:
+        build_fields += i32(1, 2)
+    settings = bytes(4) + bytes(24 if first else 16) + string("CrySirror tests") + string(TITLE)
+    if first:
+        settings += string("")
+    settings += pptr(0) + bytes(8) + b"\1\0\0\0" + i32(320, 240)
+    settings_tree = structure("PlayerSettings", "Base", leaf("bool", "AndroidProfiler", 1, True),
+        leaf("int", "defaultScreenOrientation", 4), leaf("int", "targetDevice", 4),
+        *([leaf("int", n, 4) for n in ("targetGlesGraphics", "targetIOSGraphics")] if first else []),
+        leaf("int", "targetResolution", 4), leaf("int", "accelerometerFrequency", 4),
+        leaf("string", "companyName", -1, True), leaf("string", "productName", -1, True),
+        *([leaf("string", "cloudProjectId", -1, True)] if first else []),
+        leaf("PPtr<Texture2D>", "defaultCursor", 12),
+        structure("Vector2f", "cursorHotspot", leaf("float", "x", 4), leaf("float", "y", 4)),
+        leaf("bool", "m_ShowUnitySplashScreen", 1, True), leaf("int", "defaultScreenWidth", 4),
+        leaf("int", "defaultScreenHeight", 4))
+    text_path = (1 << 32) + 6
+    resource = i32(1) + string("catalog/sentinel") + pptr(text_path) + i32(0)
+    text = string("Sentinel") + string("early mainData catalogue") + string("")
+    text_tree = structure("TextAsset", "Base", *(leaf("string", n, -1, True)
+                                                  for n in ("m_Name", "m_Script", "m_PathName")))
+    return build_fields, [
+        (4, 129, settings_tree, settings),
+        (5, 147, structure("ResourceManager", "Base"), resource),
+        (text_path, 49, text_tree, text),
+    ]
 
 
 def build(root, managed, release, fmt, target, compiler, unload_by_index, *, source=SOURCE, defines=(), compile_refs=(), type_trees=True):
@@ -205,6 +274,7 @@ def build(root, managed, release, fmt, target, compiler, unload_by_index, *, sou
     (root / (TITLE + ".exe")).write_bytes(b"synthetic scene marker only\n")
     (data / "app.info").write_text("CrySirror tests\n" + TITLE + "\n", encoding="utf8")
     methods = ("Before", "After")
+    early_main = fmt == 15 and release in EARLY_MAIN_DATA
     managers = [(1, 141, structure("BuildSettings", "Base", vec("levels", leaf("string", "data", -1, True))),
                  strings(["Assets/First.unity", "Assets/Second.unity"]))]
     if fmt == 22:
@@ -213,21 +283,33 @@ def build(root, managed, release, fmt, target, compiler, unload_by_index, *, sou
             dict(assemblyName="Assembly-CSharp", nameSpace="", className="LifecycleSmoke",
                  methodName=m, loadTypes=1-i) for i, m in enumerate(methods)]}))
     else:
-        listed = i32(0) + strings([SCRIPT])
+        listed = (i32(1) + pptr((1 << 32) + 104) if early_main else i32(0)) + strings([SCRIPT])
         if not release.startswith("5."):
             listed += i32(1, 16)
         callbacks = strings(["Assembly-CSharp"]) + strings([""]) + i32(1, 0, 0)
         callbacks += string("LifecycleSmoke") + i32(2, 0, 0) + i32(2)
         callbacks += b"".join(i32(0)+string(m)+i32(0) for m in methods)
-        callbacks += i32(0, 0, 1, 0, 1, 1)  # Unity empty; game before and after.
+        if early_main:
+            callbacks += i32(0, 2, 1, 0)  # Unity empty; game in serialized order.
+        else:
+            callbacks += i32(0, 0, 1, 0, 1, 1)  # Unity empty; game before and after.
         if fmt == 21:
             callbacks += i32(0, 0, 0, 0, 0, 0)  # Additional empty startup phases.
         for path, cls, name, payload in [(2,116,"MonoManager",listed),
                                           (3,300,"RuntimeInitializeOnLoadManager",callbacks)]:
             managers.append((path, cls, structure(name, "Base"), payload))
-    (data / "globalgamemanagers").write_bytes(container(release, fmt, target, managers, type_trees=type_trees))
-    for i, name in enumerate(["First", "Second"]):
-        (data / f"level{i}").write_bytes(make_scene(release, fmt, target, name, i+1, type_trees=type_trees))
+    if early_main:
+        build_fields, extra_managers = early_main_data_fields(release)
+        path, cls, tree, payload = managers[0]
+        managers[0] = (path, cls, tree, payload + build_fields)
+        objects = managers + extra_managers + scene_objects(release, fmt, "First", 1)
+        (data / "mainData").write_bytes(container(release, fmt, target, objects, type_trees=type_trees))
+        (data / "level0").write_bytes(make_scene(release, fmt, target, "Second", 2, type_trees=type_trees))
+        (data / "app.info").unlink()
+    else:
+        (data / "globalgamemanagers").write_bytes(container(release, fmt, target, managers, type_trees=type_trees))
+        for i, name in enumerate(["First", "Second"]):
+            (data / f"level{i}").write_bytes(make_scene(release, fmt, target, name, i+1, type_trees=type_trees))
     (root / "fixture-manifest.json").write_text(json.dumps(
         dict(version=release, target=target, format=fmt, type_trees=type_trees, backend="mono", origin="synthetic",
              unload_by_index=unload_by_index, framework_sha256=dll_hashes, fixture_csharp_sha256=hashlib.sha256(source.read_bytes()).hexdigest()),

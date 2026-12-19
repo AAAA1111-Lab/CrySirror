@@ -340,7 +340,7 @@ pub(crate) fn install_legacy_constructor(vm: &mut Runtime, version: &str) -> Res
         version if version.starts_with("5.6.") => vm
             .assemblies()
             .find_map(|(id, assembly)| (assembly.name == "UnityEngine").then_some(id)),
-        _ => crate::player::legacy3::original_main_data_engine(vm, version),
+        _ => crate::player::original_main_data_engine(vm, version),
     };
     let Some(module) = module else {
         return Ok(());

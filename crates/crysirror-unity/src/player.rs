@@ -4,6 +4,8 @@
 mod camera;
 #[path = "player_legacy3.rs"]
 pub(crate) mod legacy3;
+#[path = "player_legacy5.rs"]
+pub(crate) mod legacy5;
 pub use legacy3::{probe_historical_standalone, probe_unity3_standalone, probe_unity3_win32};
 use camera::DisplayClears;
 use crate::{
@@ -72,6 +74,10 @@ fn filename(name: &str) -> String {
     } else {
         format!("{name}.dll")
     }
+}
+
+pub(crate) fn original_main_data_engine(vm: &Runtime, version: &str) -> Option<usize> {
+    legacy3::original_main_data_engine(vm, version).or_else(|| legacy5::original_engine(vm, version))
 }
 
 fn prepare(config: Config, storage: Arc<dyn ClientStorage>, cancel: Cancellation) -> Result<Boot> {
@@ -388,8 +394,7 @@ impl Live {
         let mut vm = p.domain.lock()?;
         let scene_name = p.build_scenes[0].clone();
         if let Some(setup) = p.native {
-            let historical_main_data =
-                legacy3::original_main_data_engine(&vm, &setup.unity_version).is_some();
+            let historical_main_data = original_main_data_engine(&vm, &setup.unity_version).is_some();
             crate::burst::install(&mut vm);
             crate::scene_utility::install(&mut vm, p.build_scenes);
             let session = crate::native::session::Session::start(&mut vm, setup, &p.callbacks, now)?;

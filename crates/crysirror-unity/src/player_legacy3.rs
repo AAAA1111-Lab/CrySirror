@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Original Windows standalone Unity 3 and 4 mainData profiles.
-//! These use mainData and narrow PPtrs. The serialized envelope alone is
+//! Original Windows standalone Unity `mainData` startup and the Unity 3 and
+//! 4 native layouts with narrow PPtrs. The serialized envelope alone is
 //! insufficient to select the player layout.
 #[path = "player_legacy3/audio.rs"]
 pub(crate) mod audio;
 
-use super::{Config, DisplayClears, Prepared, StartupScene};
+use super::{Config, DisplayClears, Prepared, StartupScene, legacy5};
 use crate::{
     PPtr, Reader, SerializedFile, TreeRegistry, class_id as id,
     managed::{Fields, Value},
@@ -122,32 +122,32 @@ pub(crate) fn matches_main_data(file: &SerializedFile, version: &str) -> bool {
     }
 }
 
-fn rows(r: &mut Reader<'_>, width: usize, context: &str) -> Result<usize> {
+pub(super) fn rows(r: &mut Reader<'_>, width: usize, context: &str) -> Result<usize> {
     let n = r.count(width)?;
     ensure!(n <= MAX_ROWS, "Unity legacy {context} exceeds row budget");
     Ok(n)
 }
-fn align(r: &mut Reader<'_>) -> Result<()> {
+pub(super) fn align(r: &mut Reader<'_>) -> Result<()> {
     r.take((4 - r.position() % 4) % 4)?;
     Ok(())
 }
-fn bytes<'a>(r: &mut Reader<'a>) -> Result<&'a [u8]> {
+pub(super) fn bytes<'a>(r: &mut Reader<'a>) -> Result<&'a [u8]> {
     let count = r.count(1)?;
     let raw = r.take(count)?;
     align(r)?;
     Ok(raw)
 }
-fn string(r: &mut Reader<'_>) -> Result<String> {
+pub(super) fn string(r: &mut Reader<'_>) -> Result<String> {
     let raw = bytes(r)?;
     ensure!(raw.len() <= 16 * 1024, "Unity legacy string bound");
     Ok(std::str::from_utf8(raw)
         .context("invalid Unity legacy UTF-8")?
         .to_owned())
 }
-fn strings(r: &mut Reader<'_>, context: &str) -> Result<Vec<String>> {
+pub(super) fn strings(r: &mut Reader<'_>, context: &str) -> Result<Vec<String>> {
     (0..rows(r, 4, context)?).map(|_| string(r)).collect()
 }
-fn end(r: &Reader<'_>, record: &str) -> Result<()> {
+pub(super) fn end(r: &Reader<'_>, record: &str) -> Result<()> {
     ensure!(
         r.remaining() == 0,
         "unexpected Unity legacy {record} tail: {} B",
@@ -155,7 +155,7 @@ fn end(r: &Reader<'_>, record: &str) -> Result<()> {
     );
     Ok(())
 }
-fn manager(main: &SerializedFile, class: i32) -> Result<Vec<u8>> {
+pub(super) fn manager(main: &SerializedFile, class: i32) -> Result<Vec<u8>> {
     let mut found = main.objects.iter().filter(|o| o.class_id == class);
     let one = found
         .next()
@@ -301,18 +301,21 @@ fn probe(
     framework: Arc<dyn AssetReader>,
     main: Arc<dyn AssetReader>,
     win64: bool,
-    unity4: bool,
+    newer: bool,
 ) -> Result<Option<[u32; 2]>> {
     let mut format = [0; 4];
-    if crate::read_exact(main.as_ref(), 8, &mut format).is_err()
-        || (u32::from_be_bytes(format) != 8 && !(win64 && u32::from_be_bytes(format) == 9))
-    {
+    if crate::read_exact(main.as_ref(), 8, &mut format).is_err() {
+        return Ok(None);
+    }
+    let format = u32::from_be_bytes(format);
+    if format != 8 && !(win64 && format == 9) && !(newer && format == 15) {
         return Ok(None);
     }
     let main = SerializedFile::open(main)?;
-    if !matches_main_data(&main, &main.unity_version)
+    let early5 = legacy5::matches_main_data(&main, &main.unity_version);
+    if (!early5 && !matches_main_data(&main, &main.unity_version))
         || (!win64 && main.platform != 5)
-        || (!unity4 && main.unity_version.starts_with("4."))
+        || (!newer && main.unity_version.starts_with("4."))
     {
         return Ok(None);
     }
@@ -320,6 +323,14 @@ fn probe(
     let Ok(managed) = crysirror_dotnet::clr::metadata::Assembly::parse(&bytes) else {
         return Ok(None);
     };
+    if early5 {
+        if !legacy5::original_assembly(&managed, &main.unity_version) {
+            return Ok(None);
+        }
+        legacy5::build_scenes(&main)?;
+        crate::player_init::assembly_names(&main, || unreachable!("Unity 5 uses a binary MonoManager"))?;
+        return Ok(Some(legacy5::identity(&main, None)?.1));
+    }
     if !original_main_data_assembly(&managed, &main.unity_version) {
         return Ok(None);
     }
@@ -343,22 +354,38 @@ pub(super) fn prepare(
     let mut fmt = [0u8; 4];
     crate::read_exact(source.as_ref(), 8, &mut fmt)?;
     let format = u32::from_be_bytes(fmt);
-    if !matches!(format, 8 | 9) {
+    if !matches!(format, 8 | 9 | 15) {
         return Ok(None);
     }
     let main = SerializedFile::open(source).context("Unity mainData")?;
     // Early postsplit producers of format 9 can coexist with modern
     // globalgamemanagers. Only select named format-9 revisions.
-    if format == 9 && !win64_release(&main.unity_version) {
+    if (format == 9 && !win64_release(&main.unity_version))
+        || (format == 15 && !legacy5::release(&main.unity_version))
+    {
         return Ok(None);
     }
+    let early5 = format == 15;
     ensure!(
-        matches_main_data(&main, &main.unity_version),
+        matches_main_data(&main, &main.unity_version)
+            || legacy5::matches_main_data(&main, &main.unity_version),
         "unverified Unity format-{format} release {} on target platform {}",
         main.unity_version, main.platform
     );
-    let scenes = build_scenes(&main)?;
-    let mut scripts = assembly_names(&main)?;
+    let (scenes, mut scripts, mut callbacks, (identity, canvas)) = if early5 {
+        (
+            legacy5::build_scenes(&main)?,
+            crate::player_init::assembly_names(&main, || unreachable!("Unity 5 uses a binary MonoManager"))?,
+            crate::player_init::early_main_data_callbacks(&main)?,
+            legacy5::identity(&main, config.canvas)?,
+        )
+    } else {
+        (build_scenes(&main)?, assembly_names(&main)?, Vec::new(), identity(&main, config.canvas)?)
+    };
+    callbacks.retain(|callback| {
+        let filename = super::filename(&callback.assembly);
+        filename == "UnityEngine.dll" || scripts.iter().any(|name| name.eq_ignore_ascii_case(&filename))
+    });
     for assembly in ["mscorlib.dll", "System.dll", "System.Xml.dll"] {
         if !scripts.iter().any(|s| s.eq_ignore_ascii_case(assembly)) {
             scripts.push(assembly.into());
@@ -382,7 +409,7 @@ pub(super) fn prepare(
         },
     )?;
     ensure!(
-        original_main_data_engine(&vm, &main.unity_version).is_some(),
+        super::original_main_data_engine(&vm, &main.unity_version).is_some(),
         "mainData does not identify its original UnityEngine module"
     );
     let corlib = vm
@@ -393,7 +420,12 @@ pub(super) fn prepare(
     vm.select_core_library_types(corlib, crate::native::CORLIB_IL_TYPES)?;
     crate::player_objects::install_legacy_constructor(&mut vm, &main.unity_version)?;
     vm.set_game_network_interfaces(Vec::new())?;
-    let (identity, canvas) = identity(&main, config.canvas)?;
+    let mut log = Vec::new();
+    let registry = if early5 {
+        crate::native::trees::build(&*storage, &config.data_dir, &|| Ok(cancel.check()?), &mut log)?
+    } else {
+        TreeRegistry::default()
+    };
     crate::player_prefs::install(
         &mut vm,
         storage.clone(),
@@ -405,7 +437,7 @@ pub(super) fn prepare(
         catalog,
         storage,
         data_dir: config.data_dir.clone(),
-        registry: TreeRegistry::default(),
+        registry,
         build_scenes: scenes.clone(),
         unity_version: identity.unity_version.clone(),
         identity: crate::player_settings::ApplicationInfo {
@@ -417,7 +449,7 @@ pub(super) fn prepare(
             pro_build: None,
         },
         canvas,
-        log: Vec::new(),
+        log,
     };
     Ok(Some(Prepared {
         native: Some(setup),
@@ -430,7 +462,7 @@ pub(super) fn prepare(
             behaviours: vec![],
         },
         build_scenes: scenes,
-        callbacks: vec![],
+        callbacks,
     }))
 }
 
@@ -461,7 +493,7 @@ pub(crate) fn resources(main: &SerializedFile) -> Result<Vec<(String, PPtr)>> {
     Ok(names)
 }
 
-fn floats<const N: usize>(r: &mut Reader<'_>) -> Result<Value> {
+pub(super) fn floats<const N: usize>(r: &mut Reader<'_>) -> Result<Value> {
     let tuple = r.f32s::<N>()?;
     ensure!(
         tuple.iter().all(|v| v.is_finite()),
@@ -474,7 +506,7 @@ fn scalar(r: &mut Reader<'_>) -> Result<Value> {
     ensure!(value.is_finite(), "nonfinite Unity legacy float");
     Ok(Value::Float(f64::from(value)))
 }
-fn flag(r: &mut Reader<'_>) -> Result<Value> {
+pub(super) fn flag(r: &mut Reader<'_>) -> Result<Value> {
     let byte = r.u8()?;
     ensure!(byte <= 1, "invalid Unity legacy boolean");
     Ok(Value::Bool(byte == 1))

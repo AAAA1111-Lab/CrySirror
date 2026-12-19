@@ -471,6 +471,13 @@ templates also project rigid uncompressed stock meshes into the shared
 world renderer. The [stock geometry validation](../../docs/validation/unity-4-stock-geometry-2026-12-20.md)
 records the serialized layouts, managed accessors and world submission.
 
+## Unity 5.0 and 5.1 Win64 Mono player (serialized format 15)
+
+The original nondevelopment 5.0.4f1 and 5.1.5f1 Win64 Players store their
+first scene in `mainData` and later scenes in `level0`, `level1`, and so on.
+The [mainData startup validation](../../docs/validation/unity-50-51-main-data-2026-12-20.md)
+records the exact original framework and the tested scene, resources and callbacks.
+
 ## Unity 5.6 player data (serialized format 17)
 
 The COM3D2 5.6.4p2 profile reads object tables with 64-bit path IDs and

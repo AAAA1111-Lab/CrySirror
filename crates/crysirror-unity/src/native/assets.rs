@@ -147,7 +147,7 @@ impl Files {
 
     pub(super) fn select_original_player(&mut self, vm: &super::Runtime, version: &str) {
         self.historical_main_data =
-            crate::player::legacy3::original_main_data_engine(vm, version).map(|_| version.to_owned());
+            crate::player::original_main_data_engine(vm, version).map(|_| version.to_owned());
     }
 
     pub(super) fn manager_filename(&self) -> &'static str {
@@ -223,7 +223,8 @@ impl Files {
             }))
         {
             anyhow::ensure!(
-                crate::player::legacy3::matches_main_data(&file, expected),
+                crate::player::legacy3::matches_main_data(&file, expected)
+                    || crate::player::legacy5::matches_main_data(&file, expected),
                 "Unity scene release mismatch in {name}"
             );
         }

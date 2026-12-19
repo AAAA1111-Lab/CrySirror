@@ -13,7 +13,7 @@ use crysirror_dotnet::clr::metadata::TypeSig;
 const APP: &str = "UnityEngine.Application";
 
 pub(super) fn historical_level_messages(e: &Engine, vm: &Runtime) -> bool {
-    crate::player::legacy3::original_main_data_engine(vm, &e.unity_version).is_some()
+    crate::player::original_main_data_engine(vm, &e.unity_version).is_some()
 }
 
 /// These original mainData players send an int build index

@@ -193,6 +193,22 @@ fn index(r: &mut Reader<'_>, len: usize, table: &str) -> Result<usize> {
 }
 
 fn binary_callbacks(bytes: &[u8], format: u32) -> Result<Vec<Callback>> {
+    // Later players store before/after Unity callbacks, then before/after game
+    // callbacks. The 2019 player appends paired Unity/game lists for three more stages.
+    let lists: &[i32] = match format {
+        15 | 17 => &[1, 0, 1, 0],
+        21 => &[1, 0, 1, 0, 2, 2, 3, 3, 4, 4],
+        _ => bail!("unsupported Unity binary initialization table format {format}"),
+    };
+    binary_callback_lists(bytes, lists)
+}
+
+pub(crate) fn early_main_data_callbacks(managers: &SerializedFile) -> Result<Vec<Callback>> {
+    // Unity 5.0 and 5.1 run their single pair after the first scene's Awake.
+    binary_callback_lists(&manager_bytes(managers, 300)?, &[0, 0])
+}
+
+fn binary_callback_lists(bytes: &[u8], lists: &[i32]) -> Result<Vec<Callback>> {
     let mut r = Reader::new(bytes);
     struct ClassInfo<'a> {
         assembly: &'a str,
@@ -243,13 +259,6 @@ fn binary_callbacks(bytes: &[u8], format: u32) -> Result<Vec<Callback>> {
         r.i32()?; // m_OrderNumber; the generated execution lists already specify order.
         methods.push((class, method));
     }
-    // The earlier player stores before/after Unity callbacks, then before/after game
-    // callbacks. The 2019 player appends paired Unity/game lists for three more stages.
-    let lists: &[i32] = match format {
-        15 | 17 => &[1, 0, 1, 0],
-        21 => &[1, 0, 1, 0, 2, 2, 3, 3, 4, 4],
-        _ => bail!("unsupported Unity binary initialization table format {format}"),
-    };
     let mut by_phase: [Vec<Callback>; 5] = Default::default();
     let mut rows_left = MAX_TABLE_ROWS;
     let mut name_bytes_left = MAX_CALLBACK_NAME_BYTES;

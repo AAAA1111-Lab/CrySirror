@@ -412,6 +412,17 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         Ok(None)
     });
     const DBG: &str = "UnityEngine.Debug";
+    if let Some(module) = crate::player::legacy5::original_engine(vm, &e.unity_version)
+        && let Ok(handle) = vm.find_method(module, DBG, "Internal_Log", 3)
+        && let Ok(assembly) = vm.assembly(module)
+        && let Some(object) = assembly.type_def_by_name("UnityEngine.Object")
+        && let Ok(method) = assembly.method(handle.token)
+    {
+        use crysirror_dotnet::clr::metadata::TypeSig;
+        if super::matches_static_icall(method, &[TypeSig::I4, TypeSig::String, TypeSig::Class(object)], &TypeSig::Void) {
+            on(vm, e, DBG, &["Internal_Log"], 3, true, move |e, vm, a| log(e, vm, &a[0], &a[1]));
+        }
+    }
     on(vm, e, DBG, &["get_isDebugBuild"], 0, true, |_, _, _| Ok(boolean(false)));
     on(vm, e, DBG, &["get_developerConsoleVisible"], 0, true, |_, _, _| Ok(boolean(false)));
     on(vm, e, DBG, &["set_developerConsoleVisible"], 1, true, |_, _, _| Ok(None));

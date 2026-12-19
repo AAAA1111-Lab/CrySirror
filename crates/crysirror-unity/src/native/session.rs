@@ -261,7 +261,11 @@ impl Session {
         };
         let (tags, layers, sorting_layers) = tag_manager(managers);
         let resources = if manager_name == "mainData" {
-            crate::player::legacy3::resources(managers)?
+            if crate::player::legacy5::matches_main_data(managers, &setup.unity_version) {
+                crate::player::legacy5::resources(managers)?
+            } else {
+                crate::player::legacy3::resources(managers)?
+            }
         } else {
             match managers.objects.iter().find(|o| o.class_id == class_id::RESOURCE_MANAGER) {
                 Some(info) => crate::classes::resource_container_64(&managers.bytes(info)?)?
