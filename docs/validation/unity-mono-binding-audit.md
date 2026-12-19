@@ -132,3 +132,15 @@ The expanded metadata scan at this stage covered 67 profiles with
 366,168 declarations, 246,407 registration candidates, 1,180 confirmed
 native absences, and 118,581 unbound declarations. Each profile contributes
 its own rows. Candidate counts do not establish runtime correctness.
+
+## December 20 integration scan
+
+The final bare scan counted 367,093 declarations across 68 profiles,
+including Unity 1.6.2. It found 247,549 registration candidates, 1,326
+confirmed native absences and 118,218 unbound rows. The scan loads metadata
+without mounting a Player scene. Some bindings require a mounted standalone
+profile and appear in the separate behavior evidence.
+
+The [mounted Line/Trail cases](unity-mono-ribbon-2026-12-20.md) passed all
+12 targeted checks. The final integration build also passed 269 ordinary
+tests, 224 mesh and renderer cases, and 18 Canvas cases.

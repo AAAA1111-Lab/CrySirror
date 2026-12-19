@@ -39,7 +39,7 @@ requires a verified standalone bootstrap using `mainData`, its original
 managed framework and its native script lifecycle.
 
 The 2026-12-20 release run checked the 1.6.2 framework files byte for byte
-against the Read-only Editor archive. Both original-framework lifecycle
+against the original Editor archive. Both original-framework lifecycle
 probes stopped while loading the managed images with `Assembly public key
 requires the PublicKey flag`. Their original managed callbacks remain
 unverified.
