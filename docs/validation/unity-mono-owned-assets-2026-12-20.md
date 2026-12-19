@@ -65,3 +65,15 @@ runtime property values survive Material copying and its saved-property
 constructor. The original three-argument Cubemap constructor allocates
 through the adapter's shared cubemap storage. These cases check retained
 CPU state and original diagnostics.
+
+## AudioSource transport and mixed output
+
+Thirty-eight focused Release cases passed with the original Linux Mono
+managed wrappers and authored audio assets. Eight Unity 6 profiles
+exercised play, delay, rewind and stop. Ten profiles each exercised
+pause/resume, pitch changes, and playback after writes to imported
+decompressed PCM. The owner read the completed mixer cursor before
+dispatching guest updates. The tests compared exact stereo samples,
+verified silence during pause and delay, and checked continuation on
+the same host channel after pitch changes. The output was the host
+mixer's PCM buffer.

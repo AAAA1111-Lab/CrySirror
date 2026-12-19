@@ -48,6 +48,7 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
         return;
     }
     super::modern_clip::install(vm, e, asm, &clip, direct);
+    super::modern_transport::install(vm, e, asm, &source);
     let slots: &[&str] = match version {
         "2023.1.22f1" => &["clip"],
         "2023.2.22f1" => &["clip", "resource"],

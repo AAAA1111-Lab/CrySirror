@@ -5,6 +5,7 @@
 mod clip;
 mod readback;
 mod modern_clip;
+mod modern_transport;
 mod mixer;
 pub(crate) mod provider;
 pub(crate) mod loading;
@@ -38,6 +39,7 @@ pub(crate) struct Voice {
     pub started: f64,
     pub paused_at: Option<f64>,
     pub cursor: f64,
+    observed_source_frame: Option<(u64, u32)>,
     pub scheduled_end: Option<f64>,
     pub one_shots: Vec<(i32, f64, f32)>,
     pub outstanding_shots: usize,
@@ -197,6 +199,65 @@ fn cursor(e: &Engine, id: i32, v: &Voice) -> R<f64> {
     }
     Ok(pos.max(0.))
 }
+fn set_paused(e: &Engine, id: i32, paused: bool) -> R<()> {
+    let t = now(e)?;
+    let mut audio = e.audio()?;
+    if let Some(v) = audio.voices.get_mut(&id) {
+        if paused {
+            v.paused_at.get_or_insert(t);
+        } else if let Some(p) = v.paused_at.take() {
+            v.started += t - p;
+        }
+    }
+    Ok(())
+}
+
+fn playback_position(e: &Engine, id: i32, frames: bool) -> R<Value> {
+    let v = e.audio()?.voices.get(&id).cloned().unwrap_or_default();
+    let t = cursor(e, id, &v)?;
+    if !frames {
+        return Ok(Value::F32(t as f32));
+    }
+    let rate = match v.clip {
+        Some(c) => props::get_num(e, c, "m_Frequency", 0.)?,
+        None => 0.,
+    };
+    Ok(Value::I32((t * rate).round() as i32))
+}
+
+fn observed_playback_position(e: &Engine, id: i32, frames: bool) -> R<Value> {
+    let observed = e.audio()?.voices.get(&id).and_then(|v| v.observed_source_frame);
+    if let Some((position, rate)) = observed {
+        return Ok(if frames {
+            Value::I32(i32::try_from(position).map_err(|_| host("AudioSource frame position exceeds Int32"))?)
+        } else {
+            Value::F32((position as f64 / f64::from(rate)) as f32)
+        });
+    }
+    playback_position(e, id, frames)
+}
+
+fn set_pitch(e: &Engine, id: i32, pitch: f32, prefer_observed: bool) -> R<()> {
+    let state = e.audio()?.voices.get(&id).cloned();
+    if let Some(voice) = state {
+        let now = now(e)?;
+        if now >= voice.started {
+            let observed = prefer_observed.then_some(voice.observed_source_frame).flatten();
+            let pos = match observed {
+                Some((frame, rate)) => frame as f64 / f64::from(rate),
+                None => cursor(e, id, &voice)?,
+            };
+            if let Some(v) = e.audio()?.voices.get_mut(&id) {
+                v.cursor = pos;
+                v.started = v.paused_at.unwrap_or(now);
+            }
+        }
+    }
+    props::update_fields(e, id, |f| {
+        props::set_field(f, "m_Pitch", managed::Value::Float(f64::from(pitch)))
+    })
+}
+
 fn seek(e: &Engine, vm: &mut Runtime, id: i32, seconds: f64) -> R<()> {
     let clip = props::object_id(e, vm, id, "m_audioClip")?;
     let now = now(e)?;
@@ -204,6 +265,7 @@ fn seek(e: &Engine, vm: &mut Runtime, id: i32, seconds: f64) -> R<()> {
     let v = audio.voices.entry(id).or_default();
     v.clip = clip;
     v.cursor = seconds.max(0.);
+    v.observed_source_frame = None;
     v.started = now;
     if v.paused_at.is_some() {
         v.paused_at = Some(now);
@@ -228,6 +290,7 @@ pub(crate) fn play(e: &Engine, vm: &mut Runtime, id: i32, delay: f64) -> R<()> {
     v.clip = clip;
     v.scheduled_end = None;
     v.started = t;
+    v.observed_source_frame = None;
     v.paused_at = None;
     v.playing = clip.is_some();
     v.clear_legacy3_transport();
@@ -284,6 +347,18 @@ pub(crate) fn activate_sources(e: &Engine, vm: &mut Runtime) -> R<()> {
 }
 
 mod owned_clip;
+
+fn stop(e: &Engine, id: i32, stop_one_shots: bool) -> R<()> {
+    if let Some(v) = e.audio()?.voices.get_mut(&id) {
+        v.playing = false;
+        v.cursor = 0.;
+        v.observed_source_frame = None;
+        if stop_one_shots {
+            v.stop_one_shots();
+        }
+    }
+    Ok(())
+}
 
 pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     owned_clip::install(vm, e);
@@ -371,20 +446,7 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
             |e, _, a| {
                 let id = e.world()?.id(&a[0])?;
                 let pitch = f32_arg(&a[1])?.clamp(-3., 3.);
-                let state = e.audio()?.voices.get(&id).cloned();
-                if let Some(voice) = state {
-                    let now = now(e)?;
-                    if now >= voice.started {
-                        let pos = cursor(e, id, &voice)?;
-                        if let Some(v) = e.audio()?.voices.get_mut(&id) {
-                            v.cursor = pos;
-                            v.started = v.paused_at.unwrap_or(now);
-                        }
-                    }
-                }
-                props::update_fields(e, id, |f| {
-                    props::set_field(f, "m_Pitch", managed::Value::Float(f64::from(pitch)))
-                })?;
+                set_pitch(e, id, pitch, false)?;
                 Ok(None)
             },
         );

@@ -433,6 +433,42 @@ impl Channel {
 }
 
 impl Output {
+    /// Sample the completed host cursor before dispatching the next guest frame.
+    pub(crate) fn observe_transport(
+        &self,
+        e: &Engine,
+        host: &dyn HostServices,
+        client: ClientId,
+    ) -> Result<()> {
+        let version = e.unity_version.as_str();
+        if e.build_target != Some(24)
+            || !(version.starts_with("6000.") || matches!(version, "2023.1.22f1" | "2023.2.22f1"))
+        {
+            return Ok(());
+        }
+        for voice in e.audio()?.voices.values_mut() {
+            voice.observed_source_frame = None;
+        }
+        for channel in &self.channels {
+            if channel.one_shot || !matches!(channel.stage, Stage::Live) {
+                continue;
+            }
+            let status = match host.audio_info(client, channel.id) {
+                Ok(status) => status,
+                Err(crysirror_core::Error::Unsupported(_)) => return Ok(()),
+                Err(error) => return Err(error.into()),
+            };
+            if let Some(voice) = e.audio()?.voices.get_mut(&channel.owner)
+                .filter(|v| v.playing && v.revision == channel.revision)
+            {
+                voice.observed_source_frame = status
+                    .filter(|snapshot| snapshot.source_rate > 0)
+                    .map(|snapshot| (snapshot.position_frames, snapshot.source_rate));
+            }
+        }
+        Ok(())
+    }
+
     fn start(
         &mut self,
         e: &Engine,

@@ -553,6 +553,7 @@ impl Player {
                         let size = crate::native::bind::core::screen_size(&session.engine);
                         session.engine.input()?.receive(input, size.y);
                         session.keyboard.poll(&session.engine, host, self.client)?;
+                        session.sound.observe_transport(&session.engine, host, self.client)?;
                         let mut vm = live.domain.lock()?;
                         crate::native::bind::web::poll(&session.engine, &mut vm, &mut |request| host.begin_http(self.client, request), &self.pool)?;
                     }
@@ -690,6 +691,10 @@ impl crysirror_runtime::runtime::VmFactory for Factory {
 pub fn register(registry: &mut crysirror_runtime::AdapterRegistry) -> Result<()> {
     registry.register("unity", Arc::new(Factory))
 }
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "player_pcm_smoke.rs"]
+mod player_pcm_smoke;
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
