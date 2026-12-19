@@ -33,5 +33,5 @@ The tested streams and descriptors use the CPU mesh used by the renderer.
 The original per-submesh readback tests verified base-vertex application
 and caller-owned lists. The original skin tests verified matrix and
 four-influence weight array round trips, reads into a caller-owned list,
-and retirement of temporary result memory. All ten releases also ran
-the original default BakeMesh wrapper and checked the resulting positions.
+and retirement of temporary result memory. The original SkinnedMeshRenderer
+wrappers preserve bone order and identity across repeated reads and GC.
