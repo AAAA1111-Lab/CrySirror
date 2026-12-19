@@ -18,7 +18,9 @@ impl Profile {
     pub(super) fn for_player(vm: &Runtime, version: &str, build_target: i32) -> Option<Self> {
         match (build_target, version) {
             (19, "5.5.6f1" | "2017.4.24f1") => Some(Self::Legacy),
-            (19, "5.6.2f1" | "5.6.7f1") if original_windows_mono56(vm, version) => {
+            (19, "5.6.2f1" | "5.6.7f1")
+                if crate::player_objects::original_windows_mono56(vm, version) =>
+            {
                 Some(Self::Legacy)
             }
             (19, "2018.2.21f1" | "2019.4.9f1") => Some(Self::Events),
@@ -26,25 +28,6 @@ impl Profile {
             _ => None,
         }
     }
-}
-
-// A version string is not enough to identify the standalone native ABI.
-// UnityEngine.dll ModuleVersionId is the exact official Mono module for
-// the two original Windows x64 executions used as the lifecycle oracle.
-fn original_windows_mono56(vm: &Runtime, version: &str) -> bool {
-    let mvid = match version {
-        "5.6.2f1" => [
-            0x11, 0x44, 0x85, 0xe5, 0xf0, 0x3c, 0x04, 0x4d, 0x8d, 0xa5, 0x31, 0x80, 0xf0, 0x32,
-            0x97, 0xfe,
-        ],
-        "5.6.7f1" => [
-            0x22, 0x46, 0xf9, 0x70, 0xee, 0xf0, 0xe4, 0x40, 0xba, 0x11, 0xdc, 0x12, 0x8c, 0x0b,
-            0xe4, 0xa6,
-        ],
-        _ => return false,
-    };
-    vm.assemblies()
-        .any(|(_, assembly)| assembly.name == "UnityEngine" && assembly.module_version_id == mvid)
 }
 
 fn call_event(e: &Engine, vm: &mut Runtime, name: &str) -> R<Option<Value>> {

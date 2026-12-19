@@ -163,6 +163,7 @@ impl Managers {
             msgpack: Default::default(),
             catalog: setup.catalog,
             bags: Default::default(),
+            gui: Default::default(),
             fonts: Default::default(),
             player_loop: Default::default(),
             auto: Default::default(),

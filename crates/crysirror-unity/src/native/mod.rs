@@ -117,6 +117,7 @@ pub(crate) struct Engine {
     pub audio: Mutex<bind::audio::Audio>,
     pub video: Mutex<HashMap<i32, bind::video::Playback>>,
     pub bags: Mutex<bind::imgui::Bags>,
+    pub gui: Mutex<bind::imgui::state::Gui>,
     pub fonts: Mutex<bind::text::Fonts>,
     pub player_loop: Mutex<bind::playerloop::Loop>,
     pub auto: Mutex<bind::auto::Statics>,

@@ -121,7 +121,7 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
     });
 
     const U: &str = "UnityEngine.GUIUtility";
-    on(vm, e, U, &["Internal_ExitGUI", "Internal_EndContainer", "SetKeyboardControlToFirstControlId", "SetKeyboardControlToLastControlId", "UpdateUndoName"], 0, true, |_, _, _| Ok(None));
+    on(vm, e, U, &["Internal_ExitGUI", "SetKeyboardControlToFirstControlId", "SetKeyboardControlToLastControlId", "UpdateUndoName"], 0, true, |_, _, _| Ok(None));
     on(vm, e, U, &["BeginContainerFromOwner", "BeginContainer", "SetDidGUIWindowsEatLastEvent"], 1, true, |_, _, _| Ok(None));
     on(vm, e, U, &["Internal_GetBuiltinSkin"], 1, true, |e, vm, _| draw::default_skin(e, vm).map(Some));
     on(vm, e, U, &["GetChanged"], 0, true, |e, _, _| Ok(boolean(gui(e)?.changed)));

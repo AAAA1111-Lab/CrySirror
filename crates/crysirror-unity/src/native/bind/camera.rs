@@ -12,7 +12,7 @@ use crate::native::{
     world::Kind,
 };
 use crysirror_dotnet::clr::{Runtime, Value};
-use glam::{Mat4, Vec3, Vec4};
+use glam::{Mat4, Vec2, Vec3, Vec4};
 
 pub(crate) mod pass;
 pub(crate) mod sorting_2017;
@@ -20,6 +20,77 @@ pub(super) mod culling_2017;
 mod legacy3_coordinates;
 pub(crate) const CLASS_CAMERA: i32 = 20;
 const C: &str = "UnityEngine.Camera";
+
+mod modern_space;
+
+type Convert = fn(&View, Vec3) -> Vec3;
+struct Conversion {
+    injected: &'static str,
+    legacy: &'static str,
+    eye: bool,
+    convert: Convert,
+}
+
+const CONVERSIONS: [Conversion; 6] = [
+    Conversion {
+        injected: "WorldToScreenPoint_Injected",
+        legacy: "INTERNAL_CALL_WorldToScreenPoint",
+        eye: true,
+        convert: |v, p| v.world_to_screen(p),
+    },
+    Conversion {
+        injected: "ScreenToWorldPoint_Injected",
+        legacy: "INTERNAL_CALL_ScreenToWorldPoint",
+        eye: true,
+        convert: |v, p| v.screen_to_world(p),
+    },
+    Conversion {
+        injected: "WorldToViewportPoint_Injected",
+        legacy: "INTERNAL_CALL_WorldToViewportPoint",
+        eye: true,
+        convert: |v, p| {
+            let s = v.world_to_screen(p);
+            Vec3::new((s.x - v.pixel[0]) / v.pixel[2], (s.y - v.pixel[1]) / v.pixel[3], s.z)
+        },
+    },
+    Conversion {
+        injected: "ViewportToWorldPoint_Injected",
+        legacy: "INTERNAL_CALL_ViewportToWorldPoint",
+        eye: true,
+        convert: |v, p| v.screen_to_world(Vec3::new(v.pixel[0] + p.x * v.pixel[2], v.pixel[1] + p.y * v.pixel[3], p.z)),
+    },
+    Conversion {
+        injected: "ScreenToViewportPoint_Injected",
+        legacy: "INTERNAL_CALL_ScreenToViewportPoint",
+        eye: false,
+        convert: |v, p| Vec3::new((p.x - v.pixel[0]) / v.pixel[2], (p.y - v.pixel[1]) / v.pixel[3], p.z),
+    },
+    Conversion {
+        injected: "ViewportToScreenPoint_Injected",
+        legacy: "INTERNAL_CALL_ViewportToScreenPoint",
+        eye: false,
+        convert: |v, p| Vec3::new(v.pixel[0] + p.x * v.pixel[2], v.pixel[1] + p.y * v.pixel[3], p.z),
+    },
+];
+
+fn ray_from_screen(e: &Engine, vm: &mut Runtime, id: i32, v: &View, mut s: Vec2, out: &Value, viewport: bool) -> R<Option<Value>> {
+    if viewport {
+        s = Vec2::new(v.pixel[0] + s.x * v.pixel[2], v.pixel[1] + s.y * v.pixel[3]);
+    }
+    let near = props::get_num(e, id, "near clip plane", 0.3)? as f32;
+    let origin = v.screen_to_world(Vec3::new(s.x, s.y, near));
+    let far = v.screen_to_world(Vec3::new(s.x, s.y, near + 1.0));
+    let dir = (far - origin).normalize_or_zero();
+    let o = e.layouts.new_vec3(vm, origin)?;
+    let d = e.layouts.new_vec3(vm, dir)?;
+    let layout = e.layouts.get(vm, "UnityEngine.Ray")?;
+    let mut r = crysirror_dotnet::clr::value::StructValue::new(layout.ty.clone());
+    for (f, val) in layout.fields.iter().zip([o, d]) {
+        r.fields.insert(f.clone(), val);
+    }
+    crate::native::math::put(vm, out, Value::Struct(Box::new(r)))?;
+    Ok(None)
+}
 
 /// Cameras that render: enabled, on an active GameObject, in a scene.
 pub(crate) fn cameras(e: &Engine) -> R<Vec<i32>> {
@@ -390,28 +461,14 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         e.layouts.put_mat4(vm, &a[2], m)?;
         Ok(None)
     });
-    type Conv = fn(&View, Vec3) -> Vec3;
-    let convs: [(&str, Conv); 6] = [
-        ("WorldToScreenPoint", |v, p| v.world_to_screen(p)),
-        ("ScreenToWorldPoint", |v, p| v.screen_to_world(p)),
-        ("WorldToViewportPoint", |v, p| {
-            let s = v.world_to_screen(p);
-            Vec3::new((s.x - v.pixel[0]) / v.pixel[2], (s.y - v.pixel[1]) / v.pixel[3], s.z)
-        }),
-        ("ViewportToWorldPoint", |v, p| v.screen_to_world(Vec3::new(v.pixel[0] + p.x * v.pixel[2], v.pixel[1] + p.y * v.pixel[3], p.z))),
-        ("ScreenToViewportPoint", |v, p| Vec3::new((p.x - v.pixel[0]) / v.pixel[2], (p.y - v.pixel[1]) / v.pixel[3], p.z)),
-        ("ViewportToScreenPoint", |v, p| Vec3::new(v.pixel[0] + p.x * v.pixel[2], v.pixel[1] + p.y * v.pixel[3], p.z)),
-    ];
-    for (name, f) in convs {
+    for Conversion { injected, legacy, convert, .. } in CONVERSIONS {
         let run = move |e: &Engine, vm: &mut Runtime, this: &Value, p: &Value, out: &Value| -> R<Option<Value>> {
             let id = e.world()?.id(this)?;
             let v = view(e, id)?;
             let p = e.layouts.vec3(vm, p)?;
-            e.layouts.put_vec3(vm, out, f(&v, p))?;
+            e.layouts.put_vec3(vm, out, convert(&v, p))?;
             Ok(None)
         };
-        let injected: &'static str = Box::leak(format!("{name}_Injected").into_boxed_str());
-        let legacy: &'static str = Box::leak(format!("INTERNAL_CALL_{name}").into_boxed_str());
         on(vm, e, C, &[injected], 2, false, move |e, vm, a| run(e, vm, &a[0], &a[1], &a[2]));
         on(vm, e, C, &[injected], 3, false, move |e, vm, a| run(e, vm, &a[0], &a[1], &a[3]));
         on(vm, e, C, &[legacy], 3, true, move |e, vm, a| run(e, vm, &a[0], &a[1], &a[2]));
@@ -419,23 +476,8 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     let ray = |e: &Engine, vm: &mut Runtime, this: &Value, p: &Value, out: &Value, viewport: bool| -> R<Option<Value>> {
         let id = e.world()?.id(this)?;
         let v = view(e, id)?;
-        let mut s = e.layouts.vec3(vm, p)?;
-        if viewport {
-            s = Vec3::new(v.pixel[0] + s.x * v.pixel[2], v.pixel[1] + s.y * v.pixel[3], s.z);
-        }
-        let near = props::get_num(e, id, "near clip plane", 0.3)? as f32;
-        let origin = v.screen_to_world(Vec3::new(s.x, s.y, near));
-        let far = v.screen_to_world(Vec3::new(s.x, s.y, near + 1.0));
-        let dir = (far - origin).normalize_or_zero();
-        let o = e.layouts.new_vec3(vm, origin)?;
-        let d = e.layouts.new_vec3(vm, dir)?;
-        let layout = e.layouts.get(vm, "UnityEngine.Ray")?;
-        let mut r = crysirror_dotnet::clr::value::StructValue::new(layout.ty.clone());
-        for (f, val) in layout.fields.iter().zip([o, d]) {
-            r.fields.insert(f.clone(), val);
-        }
-        crate::native::math::put(vm, out, Value::Struct(Box::new(r)))?;
-        Ok(None)
+        let point = e.layouts.vec3(vm, p)?.truncate();
+        ray_from_screen(e, vm, id, &v, point, out, viewport)
     };
     on(vm, e, C, &["ScreenPointToRay_Injected"], 2, false, move |e, vm, a| ray(e, vm, &a[0], &a[1], &a[2], false));
     on(vm, e, C, &["ScreenPointToRay_Injected"], 3, false, move |e, vm, a| ray(e, vm, &a[0], &a[1], &a[3], false));
@@ -443,6 +485,7 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     on(vm, e, C, &["ViewportPointToRay_Injected"], 2, false, move |e, vm, a| ray(e, vm, &a[0], &a[1], &a[2], true));
     on(vm, e, C, &["ViewportPointToRay_Injected"], 3, false, move |e, vm, a| ray(e, vm, &a[0], &a[1], &a[3], true));
     on(vm, e, C, &["INTERNAL_CALL_ViewportPointToRay"], 3, true, move |e, vm, a| ray(e, vm, &a[0], &a[1], &a[2], true));
+    modern_space::install(vm, e);
     on(vm, e, C, &["Render"], 0, false, |e, vm, a| {
         let camera = e.world()?.id(&a[0])?;
         if super::srp::legacy2017::run_manual(e, vm, camera)? {

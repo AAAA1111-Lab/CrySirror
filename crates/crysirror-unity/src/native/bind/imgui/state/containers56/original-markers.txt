@@ -1,0 +1,15 @@
+CRYSGUI56:outside=depth=0;hot=0;keyboard=0;r=1;changed=False;enabled=True;paintDepth=0;bg.r=1;content.r=1
+CRYSGUI56:beginA=depth=1;hot=0;keyboard=0;r=1;changed=False;enabled=True;paintDepth=1;bg.r=1;content.r=1
+CRYSGUI56:idsA=1,2,3
+CRYSGUI56:setA=depth=1;hot=26;keyboard=27;r=0.5;changed=True;enabled=False;paintDepth=8;bg.r=0.5;content.r=0.5
+CRYSGUI56:beginB=depth=2;hot=26;keyboard=27;r=1;changed=False;enabled=True;paintDepth=1;bg.r=1;content.r=1
+CRYSGUI56:idsB=4,5,6
+CRYSGUI56:setB=depth=2;hot=28;keyboard=29;r=0.75;changed=True;enabled=False;paintDepth=9;bg.r=0.75;content.r=0.75
+CRYSGUI56:returnA=depth=1;hot=28;keyboard=29;r=0.75;changed=True;enabled=False;paintDepth=9;bg.r=0.75;content.r=0.75
+CRYSGUI56:idsReturnA=7,8,9
+CRYSGUI56:afterA=depth=0;hot=28;keyboard=29;r=0.75;changed=True;enabled=False;paintDepth=9;bg.r=0.75;content.r=0.75
+CRYSGUI56:repeatA=depth=1;hot=28;keyboard=29;r=1;changed=False;enabled=True;paintDepth=1;bg.r=1;content.r=1
+CRYSGUI56:idsRepeatA=1,2,3
+CRYSGUI56:repeatB=depth=1;hot=28;keyboard=29;r=1;changed=False;enabled=True;paintDepth=1;bg.r=1;content.r=1
+CRYSGUI56:idsRepeatB=4,5,6
+CRYSGUI56:result=done
