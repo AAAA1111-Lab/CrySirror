@@ -158,6 +158,26 @@ fn original_typed_component_lookup_returns_live_transform_owner_and_interface() 
                 .is_err()
         );
         vm.free_gc_handle(unrelated)?;
+
+        let other_transform = e.world()?.transform_of(other)?;
+        let old_wrapper = e.world()?.wrapper(other_transform)?.as_object()?;
+        let old_handle = e.world()?.marshal_handle(&mut vm, other_transform)?;
+        let rect = vm.find_type(core, "UnityEngine.RectTransform")?;
+        assert_eq!(
+            bind::core::add_component(&e, &mut vm, other, &rect)?,
+            other_transform
+        );
+        assert!(!vm.gc_handle_targets(old_handle, old_wrapper));
+        assert!(
+            e.world()?
+                .resolve_marshal_handle(&mut vm, old_handle)
+                .is_err()
+        );
+        let new_wrapper = e.world()?.wrapper(other_transform)?.as_object()?;
+        let new_handle = e.world()?.marshal_handle(&mut vm, other_transform)?;
+        assert_ne!(old_handle, new_handle);
+        assert!(vm.gc_handle_targets(new_handle, new_wrapper));
+
         crate::native::lifecycle::destroy_now(&e, &mut vm, id)?;
         assert!(!vm.gc_handle_targets(handle, transform.as_object()?));
         assert!(e.world()?.resolve_marshal_handle(&mut vm, handle).is_err());

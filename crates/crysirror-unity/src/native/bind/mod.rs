@@ -3,6 +3,7 @@
 //! registered by owner, name and arity, so the 2017.4 (`INTERNAL_get_x`),
 //! 2018.2 and 2019.4 (`get_x_Injected`) spellings share one implementation.
 pub(crate) mod animation;
+mod binding_spans;
 pub(crate) mod assets;
 pub(crate) mod audio;
 pub(crate) mod auto;
@@ -152,7 +153,8 @@ pub(crate) fn on(
 }
 
 pub(crate) fn install(vm: &mut Runtime, engine: &Shared) {
-    core::install(vm, engine);
+    let binding_spans = binding_spans::install(vm, engine);
+    core::install(vm, engine, binding_spans.as_ref());
     animation::install(vm, engine);
     runtime::install(vm, engine);
     values::install(vm, engine);

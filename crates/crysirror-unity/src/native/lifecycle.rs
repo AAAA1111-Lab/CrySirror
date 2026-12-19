@@ -62,6 +62,7 @@ pub(crate) fn send(engine: &Engine, vm: &mut Runtime, id: i32, name: &str) -> R<
         (o.wrapper.object(), o.ty.clone())
     };
     let Some(method) = engine.message(vm, &ty, name)? else { return Ok(None) };
+    let _update = super::bind::core::modern_object_immediate::callback_scope(engine, name);
     static TRACE_SLOW: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     let began = TRACE_SLOW.get_or_init(|| std::env::var_os("CRYSIRROR_UNITY_TRANSITION_REPORT")
         .is_some_and(|flag| flag == "1")).then(std::time::Instant::now);
@@ -333,6 +334,7 @@ pub(crate) fn run_starts(engine: &Engine, vm: &mut Runtime) -> R<()> {
 }
 
 pub(crate) fn broadcast(engine: &Engine, vm: &mut Runtime, name: &str) -> R<()> {
+    let _update = super::bind::core::modern_object_immediate::update_scope(engine, name);
     for id in receivers(engine, vm, name)? {
         if receives(engine, id)? {
             send(engine, vm, id, name)?;

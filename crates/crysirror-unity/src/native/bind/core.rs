@@ -5,10 +5,18 @@ mod config;
 mod historical_components;
 mod historical_tags;
 mod hierarchy;
+mod modern_add_component;
 mod modern_behaviour;
 mod modern_component_refs;
-mod modern_gameobject_activation;
+pub(super) mod modern_gameobject_activation;
 mod modern_mono_transform;
+mod modern_names;
+mod modern_object_destroy;
+pub(in crate::native) mod modern_object_immediate;
+mod modern_object_layer;
+mod modern_scene_birth;
+mod modern_tag_queries;
+mod modern_tags;
 #[cfg(test)]
 mod modern_mono_rect_tests;
 mod primitive;
@@ -177,6 +185,10 @@ pub(crate) fn add_component(e: &Engine, vm: &mut Runtime, go: i32, ty: &TypeHand
             add_component(e, vm, go, &req)?;
         }
     }
+    create_attached_component(e, vm, go, ty)
+}
+
+fn create_attached_component(e: &Engine, vm: &mut Runtime, go: i32, ty: &TypeHandle) -> R<i32> {
     let name = vm.type_name(ty)?;
     let is_script = e.derives(vm, ty, "UnityEngine.MonoBehaviour")?;
     if !is_script && (name == "UnityEngine.Transform" || name == "UnityEngine.RectTransform") {
@@ -185,14 +197,8 @@ pub(crate) fn add_component(e: &Engine, vm: &mut Runtime, go: i32, ty: &TypeHand
         if name == "UnityEngine.RectTransform" && e.world()?.tr(tr)?.rect.is_none() {
             let wrapper = vm.new_object(ty)?;
             let mut w = e.world()?;
-            let old = w.obj(tr)?.wrapper.object();
-            w.by_wrapper.remove(&old);
-            let _ = w.set_wrapper(vm, old, 0);
-            w.set_wrapper(vm, wrapper, tr)?;
-            let rooted = vm.root(wrapper)?;
-            w.by_wrapper.insert(wrapper, tr);
+            w.replace_wrapper(vm, tr, wrapper)?;
             let o = w.obj_mut(tr)?;
-            o.wrapper = rooted;
             o.ty = ty.clone();
             o.class = world::CLASS_RECT_TRANSFORM;
             if let Kind::Transform(t) = &mut o.kind {
@@ -497,7 +503,22 @@ pub(crate) fn screen_size(e: &Engine) -> Vec2 {
     Vec2::new(s[0] as f32, s[1] as f32)
 }
 
-pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
+fn name_target(w: &crate::native::world::World, id: i32) -> i32 {
+    w.owner(id)
+        .ok()
+        .filter(|g| w.objects.contains_key(g))
+        .unwrap_or(id)
+}
+fn object_name(w: &crate::native::world::World, id: i32) -> R<String> {
+    Ok(w.obj(name_target(w, id))?.name.clone())
+}
+fn set_object_name(w: &mut crate::native::world::World, id: i32, name: String) -> R<Option<Value>> {
+    let target = name_target(w, id);
+    w.obj_mut(target)?.name = name;
+    Ok(None)
+}
+
+pub(super) fn install(vm: &mut Runtime, e: &Shared, binding_spans: Option<&super::binding_spans::Allocator>) {
     historical_components::install(vm, e);
     config::install(vm, e);
     primitive::install(vm,e);
@@ -515,19 +536,8 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         );
         on(vm, e, O, &["GetInstanceID"], 0, false, |e, _, a| Ok(Some(Value::I32(e.world()?.id(&a[0])?))));
     }
-    fn name_target(w: &crate::native::world::World, id: i32) -> i32 {
-        w.owner(id)
-            .ok()
-            .filter(|g| w.objects.contains_key(g))
-            .unwrap_or(id)
-    }
-    fn object_name(w: &crate::native::world::World, id: i32) -> R<String> {
-        Ok(w.obj(name_target(w, id))?.name.clone())
-    }
-    fn set_object_name(w: &mut crate::native::world::World, id: i32, name: String) -> R<Option<Value>> {
-        let target = name_target(w, id);
-        w.obj_mut(target)?.name = name;
-        Ok(None)
+    if let Some(allocator) = binding_spans {
+        modern_names::install(vm, e, allocator.clone());
     }
     on(vm, e, O, &["get_name", "GetName"], 0, false, |e, vm, a| {
         let n = {
@@ -577,7 +587,12 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     on(vm, e, O, &["FindObjectFromInstanceID"], 1, true, |e, _, a| {
         Ok(Some(e.world()?.wrapper_opt(Some(a[0].as_i32()?))))
     });
-    on(vm, e, O, &["Destroy", "DestroyObject"], 2, true, |e, _, a| {
+    let destroy_names: &[&str] = if modern_object_destroy::install(vm, e) {
+        &["DestroyObject"]
+    } else {
+        &["Destroy", "DestroyObject"]
+    };
+    on(vm, e, O, destroy_names, 2, true, |e, _, a| {
         if a[0].is_null() {
             return Ok(None);
         }
@@ -590,13 +605,15 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         e.schedule()?.destroy.push((target, at));
         Ok(None)
     });
-    on(vm, e, O, &["DestroyImmediate"], 2, true, |e, vm, a| {
-        let target = e.world()?.try_id(&a[0]);
-        if let Some(target) = target {
-            lifecycle::destroy_now(e, vm, target)?;
-        }
-        Ok(None)
-    });
+    if !modern_object_immediate::install(vm, e) {
+        on(vm, e, O, &["DestroyImmediate"], 2, true, |e, vm, a| {
+            let target = e.world()?.try_id(&a[0]);
+            if let Some(target) = target {
+                lifecycle::destroy_now(e, vm, target)?;
+            }
+            Ok(None)
+        });
+    }
     on(vm, e, O, &["DontDestroyOnLoad"], 1, true, |e, _, a| {
         let mut w = e.world()?;
         let oid = w.id(&a[0])?;
@@ -663,35 +680,46 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     });
 
     const GO: &str = "UnityEngine.GameObject";
-    on(vm, e, GO, &["Internal_CreateGameObject"], 2, true, |e, vm, a| {
-        let name = if a[1].is_null() { "New Game Object".to_owned() } else { text(vm, &a[1])? };
-        create_game_object(e, vm, Some(a[0].as_object()?), &name, false)?;
-        Ok(None)
-    });
+    let modern_birth = modern_scene_birth::install(vm, e);
+    if !modern_birth {
+        on(vm, e, GO, &["Internal_CreateGameObject"], 2, true, |e, vm, a| {
+            let name = if a[1].is_null() { "New Game Object".to_owned() } else { text(vm, &a[1])? };
+            create_game_object(e, vm, Some(a[0].as_object()?), &name, false)?;
+            Ok(None)
+        });
+    }
     on(vm, e, GO, &["get_transform"], 0, false, |e, _, a| {
         let w = e.world()?;
         let go = w.id(&a[0])?;
         w.wrapper(w.transform_of(go)?).map(Some)
     });
-    on(vm, e, GO, &["get_layer"], 0, false, |e, _, a| Ok(Some(Value::I32(e.at(&a[0])?.go()?.layer))));
-    on(vm, e, GO, &["set_layer"], 1, false, |e, _, a| {
-        let l = a[1].as_i32()?;
-        e.at(&a[0])?.go_mut()?.layer = l;
-        Ok(None)
-    });
-    on(vm, e, GO, &["get_tag"], 0, false, |e, vm, a| {
-        let t = e.at(&a[0])?.go()?.tag.clone();
-        e.string(vm, &t)
-    });
-    on(vm, e, GO, &["set_tag"], 1, false, |e, vm, a| {
-        let t = text(vm, &a[1])?;
-        e.at(&a[0])?.go_mut()?.tag = t;
-        Ok(None)
-    });
-    on(vm, e, GO, &["CompareTag"], 1, false, |e, vm, a| {
-        let t = text(vm, &a[1])?;
-        Ok(boolean(e.at(&a[0])?.go()?.tag == t))
-    });
+    if !modern_object_layer::install(vm, e) {
+        on(vm, e, GO, &["get_layer"], 0, false, |e, _, a| Ok(Some(Value::I32(e.at(&a[0])?.go()?.layer))));
+        on(vm, e, GO, &["set_layer"], 1, false, |e, _, a| {
+            let l = a[1].as_i32()?;
+            e.at(&a[0])?.go_mut()?.layer = l;
+            Ok(None)
+        });
+    }
+    if let Some(allocator) = binding_spans.filter(|_| modern_tags::uses_original_tag_reads(vm, e)) {
+        modern_tags::install(vm, e, allocator.clone());
+    } else {
+        on(vm, e, GO, &["get_tag"], 0, false, |e, vm, a| {
+            let tag = e.at(&a[0])?.go()?.tag.clone();
+            e.string(vm, &tag)
+        });
+        on(vm, e, GO, &["CompareTag"], 1, false, |e, vm, a| {
+            let tag = text(vm, &a[1])?;
+            Ok(boolean(e.at(&a[0])?.go()?.tag == tag))
+        });
+    }
+    if !modern_tags::install_original_tag_set(vm, e) {
+        on(vm, e, GO, &["set_tag"], 1, false, |e, vm, a| {
+            let tag = text(vm, &a[1])?;
+            e.at(&a[0])?.go_mut()?.tag = tag;
+            Ok(None)
+        });
+    }
     on(vm, e, GO, &["get_activeSelf"], 0, false, |e, _, a| Ok(boolean(e.at(&a[0])?.go()?.active_self)));
     on(vm, e, GO, &["get_activeInHierarchy"], 0, false, |e, _, a| {
         let w = e.world()?;
@@ -712,11 +740,13 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         crate::native::math::put(vm, &a[1], v)?;
         Ok(None)
     });
-    on(vm, e, GO, &["Find"], 1, true, |e, vm, a| {
-        let path = text(vm, &a[0])?;
-        Ok(Some(find_path(e, &path)?))
-    });
-    if !historical_tags::install(vm, e) {
+    if !modern_birth {
+        on(vm, e, GO, &["Find"], 1, true, |e, vm, a| {
+            let path = text(vm, &a[0])?;
+            Ok(Some(find_path(e, &path)?))
+        });
+    }
+    if !modern_tag_queries::install(vm, e) && !historical_tags::install(vm, e) {
         on(vm, e, GO, &["FindGameObjectWithTag", "FindWithTag"], 1, true, |e, vm, a| {
             let tag = text(vm, &a[0])?;
             let w = e.world()?;
@@ -737,12 +767,14 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
             component_array(e, vm, &found, ty).map(Some)
         });
     }
-    on(vm, e, GO, &["Internal_AddComponentWithType", "AddComponentInternal"], 1, false, |e, vm, a| {
-        let go = id(e, &a[0])?;
-        let ty = type_arg(vm, &a[1])?;
-        let c = add_component(e, vm, go, &ty)?;
-        e.world()?.wrapper(c).map(Some)
-    });
+    if !modern_add_component::install(vm, e) {
+        on(vm, e, GO, &["Internal_AddComponentWithType", "AddComponentInternal"], 1, false, |e, vm, a| {
+            let go = id(e, &a[0])?;
+            let ty = type_arg(vm, &a[1])?;
+            let c = add_component(e, vm, go, &ty)?;
+            e.world()?.wrapper(c).map(Some)
+        });
+    }
     on(vm, e, GO, &["GetComponent"], 1, false, |e, vm, a| {
         let go = id(e, &a[0])?;
         let ty = type_arg(vm, &a[1])?;

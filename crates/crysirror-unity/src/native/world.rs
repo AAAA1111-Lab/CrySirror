@@ -329,7 +329,7 @@ impl World {
             },
         );
         if let Some(previous) = previous {
-            self.release_marshal_handle(vm, &previous)?;
+            self.release_marshal_handle(vm, previous.wrapper.object(), previous.marshal_handle)?;
         }
         if class == legacy_views::CLASS
             && let Some(views) = &mut self.legacy_views
@@ -404,6 +404,19 @@ impl World {
             .map_or(Value::Null, |o| Value::Object(o.wrapper.object()))
     }
 
+    pub(crate) fn replace_wrapper(&mut self, vm: &mut Runtime, id: i32, wrapper: ObjectRef) -> R<()> {
+        let previous = self.obj(id)?.wrapper.object();
+        let rooted = vm.root(wrapper)?;
+        self.set_wrapper(vm, wrapper, id)?;
+        let obj = self.obj_mut(id)?;
+        let handle = obj.marshal_handle.take();
+        let _previous_root = std::mem::replace(&mut obj.wrapper, rooted);
+        self.by_wrapper.remove(&previous);
+        self.by_wrapper.insert(wrapper, id);
+        let _ = self.set_wrapper(vm, previous, 0);
+        self.release_marshal_handle(vm, previous, handle)
+    }
+
     /// Cache the borrowed CLR handle read by the original managed wrappers.
     pub(crate) fn marshal_handle(&mut self, vm: &mut Runtime, id: i32) -> R<isize> {
         let obj = self.objects.get_mut(&id).ok_or_else(destroyed)?;
@@ -432,10 +445,10 @@ impl World {
         vm.materialize_gc_handle(handle)
     }
 
-    fn release_marshal_handle(&mut self, vm: &mut Runtime, obj: &Obj) -> R<()> {
-        if let Some(handle) = obj.marshal_handle {
+    fn release_marshal_handle(&mut self, vm: &mut Runtime, wrapper: ObjectRef, handle: Option<isize>) -> R<()> {
+        if let Some(handle) = handle {
             self.marshal_owners.remove(&handle);
-            if vm.gc_handle_targets(handle, obj.wrapper.object()) {
+            if vm.gc_handle_targets(handle, wrapper) {
                 vm.free_gc_handle(handle)?;
             }
         }
@@ -947,7 +960,7 @@ impl World {
         self.physics_2d.remove(&id);
         self.by_wrapper.remove(&obj.wrapper.object());
         let _ = self.set_wrapper(vm, obj.wrapper.object(), 0);
-        self.release_marshal_handle(vm, &obj)?;
+        self.release_marshal_handle(vm, obj.wrapper.object(), obj.marshal_handle)?;
         Ok(Some(obj))
     }
 }

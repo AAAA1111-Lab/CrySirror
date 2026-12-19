@@ -295,6 +295,104 @@ impl Runtime {
         Ok(())
     }
 
+    /// Replace a host-owned output payload in a caller-owned reference List<T>.
+    ///
+    /// Unlike List.AddRange or list_assign, the native marshaler grows only to
+    /// the required size, clears every unused reference, and publishes one edit.
+    /// Validation and any fallible allocation precede publication. This does
+    /// not alter normal managed List<T> allocation or mutation policy.
+    pub fn list_replace_reference_output(
+        &mut self,
+        object: ObjectRef,
+        element: &TypeHandle,
+        values: Vec<Value>,
+    ) -> Result<()> {
+        let actual = self.object_type_data(self.heap.get(object)?);
+        let ty = self.collection_native_base(&actual)?;
+        if !ty.is_builtin()
+            || self.base_type_name(&ty)? != LIST
+            || ty.generic_args.as_slice() != std::slice::from_ref(element)
+            || self.is_value_type(element)?
+        {
+            return Err(argument("expected the exact reference List<T> output"));
+        }
+        let ObjectData::Instance { fields, .. } = self.heap.get(object)? else {
+            return Err(invalid("List requires an instance"));
+        };
+        // Pre-resolve these keys using the same mechanics as the ordinary
+        // List methods, including Mono's selected corlib storage overlay.
+        let data_key = self.list_storage_field(&actual, DATA)?;
+        let count_key = self.list_storage_field(&actual, COUNT)?;
+        let version_key = self.list_storage_field(&actual, VERSION)?;
+        let field = |key| {
+            fields
+                .get(key)
+                .ok_or_else(|| invalid("List output storage is uninitialized"))
+        };
+        let old = field(&data_key)?.as_object()?;
+        let old_count = usize::try_from(field(&count_key)?.as_i32()?)
+            .map_err(|_| invalid("negative List count"))?;
+        let new_version = field(&version_key)?.as_i32()?.wrapping_add(1);
+        let ObjectData::Array {
+            element_type,
+            lengths,
+            lower_bounds,
+            elements: crate::value::Elements::Values(items),
+        } = self.heap.get(old)?
+        else {
+            return Err(invalid("List output requires a reference vector"));
+        };
+        let capacity = items.len();
+        if element_type != element
+            || lengths.as_slice() != [capacity]
+            || lower_bounds.as_slice() != [0]
+            || old_count > capacity
+        {
+            return Err(invalid("List output has inconsistent storage"));
+        }
+        let length = values.len();
+        let new_count = count(length)?;
+        for value in &values {
+            if !matches!(value, Value::Null | Value::Object(_))
+                || !self.value_fits(value, element)?
+            {
+                return Err(argument("List output element type"));
+            }
+        }
+
+        let replacement = if length > capacity {
+            // Construct the complete new vector first. A rejected allocation
+            // cannot change the caller's object, version, or old array.
+            Some(self.make_array(element.clone(), values)?)
+        } else {
+            let ObjectData::Array {
+                elements: crate::value::Elements::Values(items),
+                ..
+            } = self.heap.get_mut(old)?
+            else {
+                return Err(invalid("List output backing changed"));
+            };
+            for (slot, value) in items[..length].iter_mut().zip(values) {
+                *slot = value;
+            }
+            items[length..].fill(Value::Null);
+            None
+        };
+
+        let ObjectData::Instance { fields, .. } = self.heap.get_mut(object)? else {
+            return Err(invalid("List output receiver changed"));
+        };
+        // The instance's field map is unchanged since validation; no guest
+        // call or collection re-entry occurs in the publication phase.
+        if let Some(data) = replacement {
+            *fields.get_mut(&data_key).expect("validated List backing field") = Value::Object(data);
+        }
+        *fields.get_mut(&count_key).expect("validated List count field") = Value::I32(new_count);
+        *fields.get_mut(&version_key).expect("validated List version field") =
+            Value::I32(new_version);
+        Ok(())
+    }
+
     pub(crate) fn list_marshal_set_count(
         &mut self,
         object: ObjectRef,
