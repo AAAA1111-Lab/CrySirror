@@ -67,6 +67,10 @@ At least one release uses the listed engine. **Unverified** means this page has 
 
 ## Validation
 
+- [Unity Mono binding coverage](../../validation/unity-mono-binding-audit.md)
+- [Unity 2019.1–2019.3 Win64 Mono startup (2026-12-20)](../../validation/unity-191-192-2026-12-20.md)
+- [Mono LineRenderer and TrailRenderer mesh baking (2026-12-20)](../../validation/unity-mono-ribbon-2026-12-20.md)
+- [Unity 7 format-28 built-in textures (2026-12-20)](../../validation/unity-7-builtin-textures-2026-12-20.md)
 - [Unity 3.4 and 3.5 AngryBots scenes and stock geometry (2026-12-20)](../../validation/unity-34-35-assets-2026-12-20.md)
 - [Unity 3.2 and 3.3 Bootcamp static scenes (2026-12-20)](../../validation/unity-32-33-assets-2026-12-20.md)
 - [Unity 2.x stock geometry and original Island scene import (2026-12-20)](../../validation/unity-2x-assets-2026-12-20.md)
