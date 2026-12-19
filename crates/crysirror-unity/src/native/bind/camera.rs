@@ -14,7 +14,6 @@ use crate::native::{
 use crysirror_dotnet::clr::{Runtime, Value};
 use glam::{Mat4, Vec3, Vec4};
 
-pub(super) mod modern;
 pub(crate) mod pass;
 pub(crate) mod sorting_2017;
 pub(super) mod culling_2017;

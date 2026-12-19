@@ -236,3 +236,141 @@ fn geometry_width_gradient_and_seams() -> anyhow::Result<()> {
     assert_eq!(rounded.uv[0].last().unwrap().x, 4.);
     Ok(())
 }
+
+#[test]
+#[ignore = "requires exact official Unity 6 Linux x64 Mono framework module"]
+fn unity6_line_controls_reach_ribbon_geometry() -> anyhow::Result<()> {
+    use crate::native::{bind, session};
+    let dir = std::path::PathBuf::from(std::env::var("UNITY_FRAMEWORK_DIR")?);
+    let ver = std::env::var("UNITY_FRAMEWORK_VERSION")?;
+    let mut vm = Runtime::with_game_config(Default::default());
+    let a = vm.load_assembly(&std::fs::read(dir.join("UnityEngine.CoreModule.dll"))?)?;
+    let e = session::empty_engine(&ver, [1024, 768]);
+    bind::install(&mut vm, &e);
+    let scene = e.world()?.new_scene("Line", "Line.unity", 0);
+    e.world()?.active_scene = scene;
+    let go = bind::core::create_game_object(&e, &mut vm, None, "Line", false)?;
+    let ty = vm.find_type(a, LR)?;
+    let id = bind::core::add_component(&e, &mut vm, go, &ty)?;
+    assert_eq!(e.world()?.obj(id)?.class, 120);
+    let line = e.world()?.wrapper(id)?;
+    store_positions(&e, id, &[Vec3::ZERO, Vec3::X])?;
+    props::update_fields(&e, id, |f| {
+        props::set_field(f, "m_Parameters.widthMultiplier", managed::Value::Float(1.));
+        props::set_field(f, "m_WidthMultiplier", managed::Value::Float(2.));
+        props::set_field(f, "m_Parameters.numCapVertices", managed::Value::Int(0));
+        props::set_field(f, "m_Parameters.numCornerVertices", managed::Value::Int(0));
+        props::set_field(f, "m_Loop", managed::Value::Bool(false));
+    })?;
+    let pair = |vm: &mut Runtime, name: &str, old: Value, new: Value| -> anyhow::Result<()> {
+        let get = vm.find_method(a, LR, &format!("get_{name}"), 0)?;
+        let set = vm.find_method(a, LR, &format!("set_{name}"), 1)?;
+        assert!(vm.assembly(a)?.method(get.token)?.body.is_some());
+        assert!(vm.assembly(a)?.method(set.token)?.body.is_some());
+        assert_eq!(
+            vm.invoke(get.clone(), std::slice::from_ref(&line))?,
+            Some(old)
+        );
+        assert_eq!(vm.invoke(set, &[line.clone(), new.clone()])?, None);
+        assert_eq!(vm.invoke(get, std::slice::from_ref(&line))?, Some(new));
+        Ok(())
+    };
+    pair(&mut vm, "positionCount", Value::I32(2), Value::I32(3))?;
+    assert_eq!(positions(&e, id)?, [Vec3::ZERO, Vec3::X, Vec3::ZERO]);
+    let public_set = vm.find_method(a, LR, "SetPosition", 2)?;
+    let public_get = vm.find_method(a, LR, "GetPosition", 1)?;
+    assert!(vm.assembly(a)?.method(public_set.token)?.body.is_some());
+    assert!(vm.assembly(a)?.method(public_get.token)?.body.is_some());
+    for (i, p) in [Vec3::ZERO, Vec3::X * 2., Vec3::new(2., 2., 0.)]
+        .into_iter()
+        .enumerate()
+    {
+        let v = e.layouts.new_vec3(&mut vm, p)?;
+        assert_eq!(
+            vm.invoke(
+                public_set.clone(),
+                &[line.clone(), Value::I32(i as i32), v.clone()]
+            )?,
+            None
+        );
+        assert_eq!(
+            vm.invoke(public_get.clone(), &[line.clone(), Value::I32(i as i32)])?,
+            Some(v)
+        );
+    }
+    pair(&mut vm, "widthMultiplier", Value::F32(2.), Value::F32(3.))?;
+    pair(&mut vm, "numCapVertices", Value::I32(0), Value::I32(2))?;
+    pair(&mut vm, "numCornerVertices", Value::I32(0), Value::I32(2))?;
+    let fields = props::component_fields(&e, id)?.0;
+    assert_eq!(
+        props::num(props::field(&fields, "m_Parameters.widthMultiplier")),
+        Some(1.)
+    );
+    assert_eq!(
+        props::num(props::field(&fields, "m_WidthMultiplier")),
+        Some(3.)
+    );
+    assert_eq!(
+        props::num(props::field(&fields, "m_Parameters.numCapVertices")),
+        Some(2.)
+    );
+    assert_eq!(
+        props::num(props::field(&fields, "m_Parameters.numCornerVertices")),
+        Some(2.)
+    );
+    let m = Ribbon::read(&fields, false).mesh(positions(&e, id)?, Vec3::Z, Mat4::IDENTITY)?;
+    assert_eq!((m.positions.len(), m.submeshes[0].indices.len()), (24, 66));
+    assert!((m.positions[6].distance(m.positions[7]) - 3.).abs() < 1e-6);
+
+    pair(&mut vm, "loop", Value::I32(0), Value::I32(1))?;
+    let m = Ribbon::read(&props::component_fields(&e, id)?.0, false).mesh(
+        positions(&e, id)?,
+        Vec3::Z,
+        Mat4::IDENTITY,
+    )?;
+    assert_eq!((m.positions.len(), m.submeshes[0].indices.len()), (32, 90));
+
+    let width = vm.find_method(a, LR, "get_widthMultiplier_Injected", 1)?;
+    let set_count = vm.find_method(a, LR, "set_positionCount_Injected", 2)?;
+    let set_p = vm.find_method(a, LR, "SetPosition_Injected", 3)?;
+    let get_p = vm.find_method(a, LR, "GetPosition_Injected", 3)?;
+    let trail_ty = vm.find_type(a, TR)?;
+    let trail = bind::core::add_component(&e, &mut vm, go, &trail_ty)?;
+    for n in [0, go as isize, trail as isize, isize::MAX] {
+        assert!(vm.invoke(width.clone(), &[Value::NativeInt(n)]).is_err());
+        assert!(
+            vm.invoke(set_count.clone(), &[Value::NativeInt(n), Value::I32(0)])
+                .is_err()
+        );
+    }
+    let own = Value::NativeInt(id as isize);
+    assert!(
+        vm.invoke(set_count, &[own.clone(), Value::I32(i32::MAX)])
+            .is_err()
+    );
+    assert!(
+        vm.invoke(set_p, &[own.clone(), Value::I32(0), Value::NativeInt(0)])
+            .is_err()
+    );
+    assert!(
+        vm.invoke(get_p, &[own.clone(), Value::I32(0), Value::I32(9)])
+            .is_err()
+    );
+    vm.set_field(
+        line.as_object()?,
+        "m_CachedPtr",
+        Value::NativeInt(trail as isize),
+    )?;
+    assert!(
+        vm.invoke(width.clone(), std::slice::from_ref(&own))
+            .is_err()
+    );
+    vm.set_field(line.as_object()?, "m_CachedPtr", own.clone())?;
+    assert_eq!(vm.invoke(width, &[own])?, Some(Value::F32(3.)));
+    assert_eq!(
+        positions(&e, id)?,
+        [Vec3::ZERO, Vec3::X * 2., Vec3::new(2., 2., 0.)]
+    );
+    println!("line\t{ver}\t12 real icalls; open/closed ribbon widths and counts consumed, no GPU");
+    Ok(())
+}

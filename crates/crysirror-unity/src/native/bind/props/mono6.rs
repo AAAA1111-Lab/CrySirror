@@ -107,6 +107,27 @@ pub(in crate::native::bind) fn asset_receiver(
     class: i32,
     arg: &Value,
 ) -> R<Value> {
+    checked_receiver(e, vm, ty, class, arg, true)
+}
+
+pub(in crate::native::bind) fn component_receiver(
+    e: &Engine,
+    vm: &mut Runtime,
+    ty: &TypeHandle,
+    class: i32,
+    arg: &Value,
+) -> R<Value> {
+    checked_receiver(e, vm, ty, class, arg, false)
+}
+
+fn checked_receiver(
+    e: &Engine,
+    vm: &mut Runtime,
+    ty: &TypeHandle,
+    class: i32,
+    arg: &Value,
+    asset: bool,
+) -> R<Value> {
     let Value::NativeInt(raw) = arg else {
         return Err(host("Unity property: expected an IntPtr receiver"));
     };
@@ -117,7 +138,12 @@ pub(in crate::native::bind) fn asset_receiver(
     let value = {
         let w = e.world()?;
         let o = w.obj(id)?;
-        if o.class != class || &o.ty != ty || !matches!(o.kind, Kind::Asset(_)) {
+        let expected_kind = if asset {
+            matches!(o.kind, Kind::Asset(_))
+        } else {
+            matches!(o.kind, Kind::Component(_))
+        };
+        if o.class != class || &o.ty != ty || !expected_kind {
             return Err(world::destroyed());
         }
         let value = Value::Object(o.wrapper.object());

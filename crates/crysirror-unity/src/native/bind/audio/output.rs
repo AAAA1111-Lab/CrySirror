@@ -247,6 +247,15 @@ struct Controls {
     paused: bool,
     looping: bool,
 }
+fn listener_override(f: &crate::managed::Fields, path: &str) -> bool {
+    use crate::managed::Value;
+    match props::field(f, path).or_else(|| f.get(path)) {
+        Some(Value::Bool(v)) => *v,
+        Some(Value::Int(v)) => *v != 0,
+        _ => false,
+    }
+}
+
 impl Controls {
     fn read(e: &Engine, id: i32, level: f32, shot: bool, v: &Voice) -> Result<Self> {
         let (f, _) = props::component_fields(e, id)?;
@@ -257,7 +266,7 @@ impl Controls {
         } else {
             n("m_Volume", 1.)
                 * level
-                * if f.bool("crysirror.ignoreListenerVolume") == Some(true) {
+                * if listener_override(&f, "crysirror.ignoreListenerVolume") {
                     1.
                 } else {
                     a.listener_volume
@@ -287,7 +296,7 @@ impl Controls {
             rate: if rate == 0. { 1. } else { rate },
             paused: rate == 0.
                 || v.paused_at.is_some()
-                || (a.listener_paused && f.bool("crysirror.ignoreListenerPause") != Some(true)),
+                || (a.listener_paused && !listener_override(&f, "crysirror.ignoreListenerPause")),
             looping: !shot && f.bool("Loop") == Some(true),
         })
     }
@@ -738,3 +747,6 @@ pub(super) fn active_listener(w: &crate::native::world::World) -> Option<i32> {
             if rc.fields.bool("m_Enabled").unwrap_or(rc.enabled) && w.active_in_hierarchy(rc.go)))
     })
 }
+
+#[cfg(test)]
+mod typed_source_tests;

@@ -53,3 +53,18 @@ public CIL for local and world poses, point and direction conversions,
 parented transforms, and RectTransform fields and dimensions. The layout
 fixture also passed as a control on 2019.4.40f1. The regular Unity suite
 passed all 254 tests.
+
+## Camera, lights, probes, lines and audio source fields
+
+The adapter shares Dot's typed property route between the exact Linux Mono
+2023.1.22f1 and 2023.2.22f1 modules and the audited Unity 6 releases. The
+2023 AudioSource accessors additionally check the matching AudioModule.
+The accessors feed the existing camera, draw packet, probe selection,
+line geometry, and audio mixer operations.
+
+All five original CIL fixtures passed on each of the ten profiles. They
+cover camera values, point-light radiance and masks, reflection-volume
+ranking and box projection, indexed line positions and ribbon geometry,
+and audio source activation and mixer controls. The AudioSource mixer reads
+the same nested listener overrides that its managed setters update. The
+regular Unity suite passed 256 tests in this build.

@@ -442,6 +442,35 @@ fn install_render_component_reset_2019(vm: &mut Runtime, e: &Shared) {
 
 pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     install_render_component_reset_2019(vm, e);
+    // These four fields are consumed by the existing forward point-light
+    // packet. Fallbacks mirror that renderer, not a claim about fresh
+    // original Unity object defaults.
+    props::mono6_table(
+        vm,
+        e,
+        "UnityEngine.Light",
+        &[
+            ("intensity", "m_Intensity", props::P::Float(1.)),
+            ("range", "m_Range", props::P::Float(10.)),
+            ("color", "m_Color", props::P::Color([1.; 4])),
+            ("cullingMask", "m_CullingMask", props::P::Mask(-1)),
+        ],
+    );
+    // These inputs affect the actual reflection selection and forward
+    // packet, not just a managed property store. BlendDistance and texture
+    // references need distinct behavior and are deliberately not registered.
+    props::mono6_table(
+        vm,
+        e,
+        "UnityEngine.ReflectionProbe",
+        &[
+            ("size", "m_BoxSize", props::P::Vec3([10.; 3])),
+            ("center", "m_BoxOffset", props::P::Vec3([0.; 3])),
+            ("intensity", "m_IntensityMultiplier", props::P::Float(1.)),
+            ("boxProjection", "m_BoxProjection", props::P::Bool(false)),
+            ("importance", "m_Importance", props::P::Int(1)),
+        ],
+    );
     if e.unity_version == "2019.4.9f1" {
         on(vm, e, "UnityEngine.Rendering.GraphicsSettings", &["GetAllConfiguredRenderPipelines"], 0, true, |e, vm, _| {
             let (defaults, settings_file) = static_fields(e, "UnityEngine.Rendering.GraphicsSettings")?;
