@@ -674,6 +674,22 @@ fn property(name: &str, m: &MaterialData, globals: &super::super::super::gfx::Gf
     None
 }
 
+/// Use the actual renderer's constant lookup in original managed API tests.
+/// This is not a draw or an assertion about GPU output.
+#[cfg(test)]
+pub(crate) fn test_vec4_material_property(
+    e: &Engine,
+    m: &MaterialData,
+    uniform: &str,
+) -> crate::native::R<Option<Vec4>> {
+    let g = e.gfx()?;
+    let size = |id| g.textures.get(&id).map(|t| (t.width, t.height));
+    Ok(match property(uniform, m, &g, false, &BTreeSet::new(), &size) {
+        Some(Value::V(value)) => Some(value),
+        _ => None,
+    })
+}
+
 // D3D constant buffer arrays start each element on a register boundary,
 // including float[]. Matrix4x4 values arrive in Unity column-major order.
 fn write_array(words: &mut [u32], p: &Param, data: &[f32]) {

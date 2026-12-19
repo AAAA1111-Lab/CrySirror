@@ -23,3 +23,11 @@ assert authoritative CrySirror asset state, and exercise an extracted draw's
 material slots or bone palette for the applicable renderer routes. The test
 assemblies are supplied locally through `UNITY_FRAMEWORK_DIR` and
 `UNITY_FRAMEWORK_VERSION`.
+
+## Material matrices and texture transforms
+
+Two Release cases passed on each of the ten original Linux Mono profiles
+listed above. They exercised the original `Material` matrix and texture
+wrappers, then checked the retained material state and the renderer's shader
+uniform values for texture scale, offset and dimensions. The tests inspect
+the uniform data before GPU submission.

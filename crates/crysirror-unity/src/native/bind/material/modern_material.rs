@@ -15,6 +15,8 @@ use crysirror_dotnet::clr::{Runtime, Value, metadata::TypeSig, runtime::MethodKe
 use glam::Vec4;
 
 mod queue;
+mod surfaces;
+mod texture_uv;
 
 const CORE: &str = "UnityEngine.CoreModule";
 const MATERIAL: &str = "UnityEngine.Material";
@@ -49,6 +51,8 @@ fn register(
 
 pub(super) fn install(vm: &mut Runtime, engine: &Shared) {
     queue::install(vm, engine);
+    surfaces::install(vm, engine);
+    texture_uv::install(vm, engine);
     let Some((asm, _)) = vm
         .assemblies()
         .find(|(_, a)| a.name == CORE && mono6::verified_linux_core(engine, a.module_version_id))
