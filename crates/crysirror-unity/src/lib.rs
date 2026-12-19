@@ -24,6 +24,9 @@ pub mod humanoid;
 mod legacy_serialized;
 pub mod legacy_scene;
 mod modern_trees;
+mod builtin28;
+#[cfg(all(test, feature = "player"))]
+mod builtin28_tests;
 #[cfg(feature = "legacy-web")]
 pub mod legacy_web;
 pub mod managed;
@@ -318,6 +321,9 @@ impl SerializedFile {
 
     /// Decode an object under its type tree.
     pub fn decode(&self, info: &ObjectInfo) -> Result<managed::Fields> {
+        if builtin28::matches(self, info) {
+            return builtin28::decode(self, info);
+        }
         let tree = self.tree(info).with_context(|| format!("Unity object {} has no type tree", info.path_id))?;
         self.decode_tree(info, tree)
     }
@@ -325,6 +331,9 @@ impl SerializedFile {
     /// Decode an object under its own type tree, else the registry's tree
     /// for its class or script (player files are built without trees).
     pub fn decode_using(&self, info: &ObjectInfo, registry: &TreeRegistry) -> Result<managed::Fields> {
+        if builtin28::matches(self, info) {
+            return builtin28::decode(self, info);
+        }
         if self.tree(info).is_some() {
             return self.decode(info);
         }

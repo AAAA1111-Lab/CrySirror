@@ -541,6 +541,9 @@ impl Files {
     /// inline images in every live texture. The usual mip and raw-data
     /// readers validate ranges against this image, never the enclosing CAB.
     pub fn decode_live(&mut self, src: Source, info: &crate::ObjectInfo) -> Result<Fields> {
+        if crate::builtin28::matches(&self.files[src.file].file, info) {
+            return self.decode(src);
+        }
         use crate::managed::Value;
         if self.files[src.file].file.format <= 9
             || !matches!(info.class_id, 28 | 89 | 117 | 187)
@@ -573,6 +576,10 @@ impl Files {
     pub fn decode(&self, src: Source) -> Result<Fields> {
         let f = &self.files[src.file];
         let info = self.info(src)?;
+        if crate::builtin28::matches(&f.file, &info) {
+            return f.file.decode(&info)
+                .with_context(|| format!("{} built-in texture {}", f.name, src.path_id));
+        }
         if info.class_id == crate::class_id::MESH && (self.original_stock_mesh35(src) || self.original_stock_mesh5(src)) {
             let name = self.mesh_name(src, &info)?.context("original Unity stock Mesh name")?;
             return Ok(Fields(vec![("m_Name".into(), crate::managed::Value::String(name))]));

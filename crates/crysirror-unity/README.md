@@ -542,6 +542,10 @@ initialization, scene loading and scene unloading.
   processors) under Unity's serializer rules, for scripts no bundle carries.
 - `classes::resource_container_64`: `ResourceManager` with 64-bit path ids.
 
+The [Unity 7 format-28 asset tests](../../docs/validation/unity-7-builtin-textures-2026-12-20.md)
+decode the stripped built-in textures from the original Linux CoreCLR
+Player support package through the shared image decoder.
+
 Owner-corpus evidence (甘夏ろけーしょん, Unity 6000.0.65f1):
 `UNITY6_BUNDLES=<game> UNITY6_DATA=<game>/AmanatsuLocation_Data UNITY6_ASSEMBLIES=<cpp2il dummy dir> cargo test --release -p crysirror-unity --test unity6_bundles -- --ignored`.
 All 392 `lib/` bundles (358,891 objects) and the Addressables bundles decode
