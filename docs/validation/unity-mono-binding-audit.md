@@ -40,3 +40,16 @@ The Physics2D fixtures exercise runtime-created bodies with negative
 Transform IDs. Each Unity session now owns the simulation used for its
 queries and updates. The Linux input surfaces check that a string span
 belongs to guest memory before reading it.
+
+## Transform and RectTransform
+
+Dot's typed Transform and RectTransform bindings reuse the existing world
+pose and UI layout operations. They check the managed receiver and the exact
+type in each guest by-reference slot before calling those operations.
+
+The Release fixtures passed on the original Linux Mono modules from
+2023.1.22f1, 2023.2.22f1, and all eight audited Unity 6 branches. They ran
+public CIL for local and world poses, point and direction conversions,
+parented transforms, and RectTransform fields and dimensions. The layout
+fixture also passed as a control on 2019.4.40f1. The regular Unity suite
+passed all 254 tests.

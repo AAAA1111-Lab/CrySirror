@@ -4,6 +4,9 @@
 mod config;
 mod components35;
 mod hierarchy;
+mod modern_mono_transform;
+#[cfg(test)]
+mod modern_mono_rect_tests;
 mod primitive;
 mod remaining;
 use super::on;
@@ -1178,7 +1181,7 @@ fn transforms(vm: &mut Runtime, e: &Shared) {
     const T: &str = "UnityEngine.Transform";
     macro_rules! getter {
         ($names:expr, $f:expr) => {
-            on(vm, e, T, $names, 1, false, |e, vm, a| {
+            let run = |e: &Engine, vm: &mut Runtime, a: &[Value]| -> R<Option<Value>> {
                 let tr = id(e, &a[0])?;
                 let v: Vec3 = {
                     let w = e.world()?;
@@ -1187,7 +1190,12 @@ fn transforms(vm: &mut Runtime, e: &Shared) {
                 };
                 e.layouts.put_vec3(vm, &a[1], v)?;
                 Ok(None)
-            });
+            };
+            let names: &[&str] = $names;
+            if let Some(name) = names.iter().find(|n| n.ends_with("_Injected")) {
+                modern_mono_transform::bind(vm, e, name, &["UnityEngine.Vector3"], run);
+            }
+            on(vm, e, T, names, 1, false, run);
         };
     }
     getter!(&["INTERNAL_get_position", "get_position_Injected"], |w: &world::World, t| w.world_position(t));
@@ -1195,19 +1203,23 @@ fn transforms(vm: &mut Runtime, e: &Shared) {
     getter!(&["INTERNAL_get_localScale", "get_localScale_Injected"], |w: &world::World, t| -> R<Vec3> { Ok(w.tr(t)?.scale) });
     getter!(&["INTERNAL_get_lossyScale", "get_lossyScale_Injected"], |w: &world::World, t| w.lossy_scale(t));
     getter!(&["INTERNAL_get_eulerAngles"], |w: &world::World, t| -> R<Vec3> { Ok(euler(w.world_rotation(t)?)) });
-    on(vm, e, T, &["INTERNAL_set_position", "set_position_Injected"], 1, false, |e, vm, a| {
+    let run = |e: &Engine, vm: &mut Runtime, a: &[Value]| -> R<Option<Value>> {
         let tr = id(e, &a[0])?;
         let p = e.layouts.vec3(vm, &a[1])?;
         e.world()?.set_world_position(tr, p)?;
         Ok(None)
-    });
-    on(vm, e, T, &["INTERNAL_set_localPosition", "set_localPosition_Injected"], 1, false, |e, vm, a| {
+    };
+    modern_mono_transform::bind(vm, e, "set_position_Injected", &["UnityEngine.Vector3"], run);
+    on(vm, e, T, &["INTERNAL_set_position", "set_position_Injected"], 1, false, run);
+    let run = |e: &Engine, vm: &mut Runtime, a: &[Value]| -> R<Option<Value>> {
         let tr = id(e, &a[0])?;
         let p = e.layouts.vec3(vm, &a[1])?;
         e.world()?.set_local_position(tr, p)?;
         Ok(None)
-    });
-    on(vm, e, T, &["INTERNAL_set_localScale", "set_localScale_Injected"], 1, false, |e, vm, a| {
+    };
+    modern_mono_transform::bind(vm, e, "set_localPosition_Injected", &["UnityEngine.Vector3"], run);
+    on(vm, e, T, &["INTERNAL_set_localPosition", "set_localPosition_Injected"], 1, false, run);
+    let run = |e: &Engine, vm: &mut Runtime, a: &[Value]| -> R<Option<Value>> {
         let tr = id(e, &a[0])?;
         let s = e.layouts.vec3(vm, &a[1])?;
         let mut w = e.world()?;
@@ -1218,12 +1230,14 @@ fn transforms(vm: &mut Runtime, e: &Shared) {
         w.tr_mut(tr)?.scale = s;
         w.mark_changed(tr);
         Ok(None)
-    });
+    };
+    modern_mono_transform::bind(vm, e, "set_localScale_Injected", &["UnityEngine.Vector3"], run);
+    on(vm, e, T, &["INTERNAL_set_localScale", "set_localScale_Injected"], 1, false, run);
     for (names, world_space) in [
         (&["INTERNAL_get_rotation", "get_rotation_Injected"][..], true),
         (&["INTERNAL_get_localRotation", "get_localRotation_Injected"][..], false),
     ] {
-        on(vm, e, T, names, 1, false, move |e, vm, a| {
+        let run = move |e: &Engine, vm: &mut Runtime, a: &[Value]| -> R<Option<Value>> {
             let tr = id(e, &a[0])?;
             let q = {
                 let w = e.world()?;
@@ -1231,31 +1245,39 @@ fn transforms(vm: &mut Runtime, e: &Shared) {
             };
             e.layouts.put_quat(vm, &a[1], q)?;
             Ok(None)
-        });
+        };
+        modern_mono_transform::bind(vm, e, names[1], &["UnityEngine.Quaternion"], run);
+        on(vm, e, T, names, 1, false, run);
     }
-    on(vm, e, T, &["INTERNAL_set_rotation", "set_rotation_Injected"], 1, false, |e, vm, a| {
+    let run = |e: &Engine, vm: &mut Runtime, a: &[Value]| -> R<Option<Value>> {
         let tr = id(e, &a[0])?;
         let q = e.layouts.quat(vm, &a[1])?;
         e.world()?.set_world_rotation(tr, q)?;
         Ok(None)
-    });
-    on(vm, e, T, &["INTERNAL_set_localRotation", "set_localRotation_Injected"], 1, false, |e, vm, a| {
+    };
+    modern_mono_transform::bind(vm, e, "set_rotation_Injected", &["UnityEngine.Quaternion"], run);
+    on(vm, e, T, &["INTERNAL_set_rotation", "set_rotation_Injected"], 1, false, run);
+    let run = |e: &Engine, vm: &mut Runtime, a: &[Value]| -> R<Option<Value>> {
         let tr = id(e, &a[0])?;
         let q = e.layouts.quat(vm, &a[1])?;
         let mut w = e.world()?;
         w.set_local_rotation(tr, q)?;
         Ok(None)
-    });
+    };
+    modern_mono_transform::bind(vm, e, "set_localRotation_Injected", &["UnityEngine.Quaternion"], run);
+    on(vm, e, T, &["INTERNAL_set_localRotation", "set_localRotation_Injected"], 1, false, run);
     for (names, inverse) in [
         (&["INTERNAL_get_localToWorldMatrix", "get_localToWorldMatrix_Injected"][..], false),
         (&["INTERNAL_get_worldToLocalMatrix", "get_worldToLocalMatrix_Injected"][..], true),
     ] {
-        on(vm, e, T, names, 1, false, move |e, vm, a| {
+        let run = move |e: &Engine, vm: &mut Runtime, a: &[Value]| -> R<Option<Value>> {
             let tr = id(e, &a[0])?;
             let m = e.world()?.world_matrix(tr)?;
             e.layouts.put_mat4(vm, &a[1], if inverse { m.inverse() } else { m })?;
             Ok(None)
-        });
+        };
+        modern_mono_transform::bind(vm, e, names[1], &["UnityEngine.Matrix4x4"], run);
+        on(vm, e, T, names, 1, false, run);
     }
     // Static INTERNAL_CALL_* (2017) take `self` first; instance _Injected forms take it as `this`.
     type Xf = fn(&world::World, i32, Vec3) -> R<Vec3>;
@@ -1278,6 +1300,10 @@ fn transforms(vm: &mut Runtime, e: &Shared) {
             e.layouts.put_vec3(vm, out, res)?;
             Ok(None)
         };
+        modern_mono_transform::bind(
+            vm, e, instances[0], &["UnityEngine.Vector3", "UnityEngine.Vector3"],
+            move |e, vm, a| run(e, vm, &a[0], &a[1], &a[2]),
+        );
         on(vm, e, T, statics, 3, true, move |e, vm, a| run(e, vm, &a[0], &a[1], &a[2]));
         on(vm, e, T, instances, 2, false, move |e, vm, a| run(e, vm, &a[0], &a[1], &a[2]));
     }
@@ -1290,6 +1316,10 @@ fn transforms(vm: &mut Runtime, e: &Shared) {
         w.set_world_rotation(tr, q)?;
         Ok(None)
     };
+    modern_mono_transform::bind(
+        vm, e, "SetPositionAndRotation_Injected", &["UnityEngine.Vector3", "UnityEngine.Quaternion"],
+        move |e, vm, a| set_pr(e, vm, &a[0], &a[1], &a[2]),
+    );
     on(vm, e, T, &["INTERNAL_CALL_SetPositionAndRotation"], 3, true, move |e, vm, a| set_pr(e, vm, &a[0], &a[1], &a[2]));
     on(vm, e, T, &["SetPositionAndRotation_Injected"], 2, false, move |e, vm, a| set_pr(e, vm, &a[0], &a[1], &a[2]));
     let look = |e: &Engine, vm: &mut Runtime, this: &Value, target: &Value, up: &Value| -> R<Option<Value>> {
@@ -1477,19 +1507,27 @@ fn transforms(vm: &mut Runtime, e: &Shared) {
     const RT: &str = "UnityEngine.RectTransform";
     type Get = fn(&RectData) -> Vec2;
     type Set = fn(&mut RectData, Vec2);
-    let fields: [(&str, &str, Get, Set); 5] = [
-        ("anchorMin", "INTERNAL_get_anchorMin", |r| r.anchor_min, |r, v| r.anchor_min = v),
-        ("anchorMax", "INTERNAL_get_anchorMax", |r| r.anchor_max, |r, v| r.anchor_max = v),
-        ("anchoredPosition", "INTERNAL_get_anchoredPosition", |r| r.anchored_position, |r, v| r.anchored_position = v),
-        ("sizeDelta", "INTERNAL_get_sizeDelta", |r| r.size_delta, |r, v| r.size_delta = v),
-        ("pivot", "INTERNAL_get_pivot", |r| r.pivot, |r, v| r.pivot = v),
+    type RectField = ([&'static str; 2], [&'static str; 2], Get, Set, bool);
+    macro_rules! rect_field {
+        ($name:literal, $field:ident, $notify:literal) => {
+            (
+                [concat!("INTERNAL_get_", $name), concat!("get_", $name, "_Injected")],
+                [concat!("INTERNAL_set_", $name), concat!("set_", $name, "_Injected")],
+                |r| r.$field,
+                |r, v| r.$field = v,
+                $notify,
+            )
+        };
+    }
+    let fields: [RectField; 5] = [
+        rect_field!("anchorMin", anchor_min, true),
+        rect_field!("anchorMax", anchor_max, true),
+        rect_field!("anchoredPosition", anchored_position, false),
+        rect_field!("sizeDelta", size_delta, true),
+        rect_field!("pivot", pivot, true),
     ];
-    for (name, legacy, get, set) in fields {
-        let getter = [legacy.to_owned(), format!("get_{name}_Injected")];
-        let setter = [legacy.replace("_get_", "_set_"), format!("set_{name}_Injected")];
-        let getter: Vec<&'static str> = getter.into_iter().map(|s| &*Box::leak(s.into_boxed_str())).collect();
-        let setter: Vec<&'static str> = setter.into_iter().map(|s| &*Box::leak(s.into_boxed_str())).collect();
-        on(vm, e, RT, &getter, 1, false, move |e, vm, a| {
+    for (getter, setter, get, set, notify) in fields {
+        let get_value = move |e: &Engine, vm: &mut Runtime, a: &[Value]| -> R<Option<Value>> {
             let v = {
                 let w = e.world()?;
                 let t = w.tr(w.id(&a[0])?)?;
@@ -1497,29 +1535,35 @@ fn transforms(vm: &mut Runtime, e: &Shared) {
             };
             e.layouts.put_vec2(vm, &a[1], v)?;
             Ok(None)
-        });
-        on(vm, e, RT, &setter, 1, false, move |e, vm, a| {
+        };
+        let set_value = move |e: &Engine, vm: &mut Runtime, a: &[Value]| -> R<Option<Value>> {
             let v = e.layouts.vec2(vm, &a[1])?;
             let mut w = e.world()?;
             let tr = w.id(&a[0])?;
             if w.tr(tr)?.rect.as_ref().is_none_or(|rect| get(rect) == v) { return Ok(None); }
             // Anchored position alone moves the rect in its parent's space.
-            let old_rect = (name != "anchoredPosition").then(|| w.rect(tr));
+            let old_rect = notify.then(|| w.rect(tr));
             if let Some(rect) = &mut w.tr_mut(tr)?.rect { set(rect, v); }
             w.mark_changed(tr);
             drop(w);
             if let Some(old) = old_rect { super::ui::rect_changed(e, vm, tr, old)?; }
             Ok(None)
-        });
+        };
+        modern_mono_transform::bind_rect(vm, e, getter[1], &["UnityEngine.Vector2"], get_value);
+        modern_mono_transform::bind_rect(vm, e, setter[1], &["UnityEngine.Vector2"], set_value);
+        on(vm, e, RT, &getter, 1, false, get_value);
+        on(vm, e, RT, &setter, 1, false, set_value);
     }
-    on(vm, e, RT, &["INTERNAL_get_rect", "get_rect_Injected"], 1, false, |e, vm, a| {
+    let get_rect = |e: &Engine, vm: &mut Runtime, a: &[Value]| -> R<Option<Value>> {
         let r = {
             let w = e.world()?;
             w.rect(w.id(&a[0])?)
         };
         e.layouts.put_rect(vm, &a[1], r)?;
         Ok(None)
-    });
+    };
+    modern_mono_transform::bind_rect(vm, e, "get_rect_Injected", &["UnityEngine.Rect"], get_rect);
+    on(vm, e, RT, &["INTERNAL_get_rect", "get_rect_Injected"], 1, false, get_rect);
     on(vm, e, RT, &["ForceUpdateRectTransforms"], 0, false, |_, _, _| Ok(None));
 }
 

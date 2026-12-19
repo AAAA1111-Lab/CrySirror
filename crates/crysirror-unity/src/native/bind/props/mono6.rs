@@ -88,6 +88,17 @@ pub(in crate::native::bind) fn pointer_abi_profile(version: &str, mvid: [u8; 16]
     version.starts_with("6000.") || VERIFIED_LINUX_CORE_MVIDS.contains(&(version, mvid))
 }
 
+pub(in crate::native::bind) fn valid_reference(
+    vm: &mut Runtime,
+    value: &Value,
+    expected: Option<&TypeHandle>,
+) -> R<bool> {
+    let (Value::ByRef(slot), Some(ty)) = (value, expected) else {
+        return Ok(false);
+    };
+    Ok(matches!(vm.read_byref(slot)?, Value::Struct(data) if &data.ty == ty))
+}
+
 /// Check the world identity, managed type, and cached guest ID of an asset argument.
 pub(in crate::native::bind) fn asset_receiver(
     e: &Engine,
