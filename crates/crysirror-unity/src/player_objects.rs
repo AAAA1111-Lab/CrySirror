@@ -301,19 +301,7 @@ pub(crate) fn original_unity3_engine(vm: &Runtime, version: &str) -> Option<usiz
 // UnityEngine.dll ModuleVersionId is the exact official Mono module for
 // the two original Windows x64 executions used as the lifecycle oracle.
 pub(crate) fn original_windows_mono56(vm: &Runtime, version: &str) -> bool {
-    let mvid = match version {
-        "5.6.2f1" => [
-            0x11, 0x44, 0x85, 0xe5, 0xf0, 0x3c, 0x04, 0x4d, 0x8d, 0xa5, 0x31, 0x80, 0xf0, 0x32,
-            0x97, 0xfe,
-        ],
-        "5.6.7f1" => [
-            0x22, 0x46, 0xf9, 0x70, 0xee, 0xf0, 0xe4, 0x40, 0xba, 0x11, 0xdc, 0x12, 0x8c, 0x0b,
-            0xe4, 0xa6,
-        ],
-        _ => return false,
-    };
-    vm.assemblies()
-        .any(|(_, assembly)| assembly.name == "UnityEngine" && assembly.module_version_id == mvid)
+    crate::player::legacy5::original_windows_mono56(vm, version)
 }
 
 /// Exact Win64 Mono scene and exception metadata.
@@ -351,14 +339,9 @@ pub(crate) fn win64_mono_scene17(vm: &Runtime, version: &str, target: i32) -> Op
 /// Scene attachment supplies the native identity.
 pub(crate) fn install_legacy_constructor(vm: &mut Runtime, version: &str) -> Result<()> {
     let module = match version {
-        "5.3.8f2" | "5.4.6f3" => crate::player::legacy5::original_stock_mesh_engine(vm, version).map(|(id, _)| id),
-        "5.5.6f1" => vm.assemblies().find_map(|(id, assembly)| {
-            let expected = [
-                0xd2, 0xa1, 0x61, 0x50, 0xff, 0x0e, 0xa6, 0x40, 0xbe, 0x16, 0xa6, 0xc1, 0x75,
-                0x23, 0xd8, 0x09,
-            ];
-            (assembly.name == "UnityEngine" && assembly.module_version_id == expected).then_some(id)
-        }),
+        "5.3.8f2" | "5.4.6f3" | "5.5.6f1" => {
+            crate::player::legacy5::original_stock_mesh_engine(vm, version).map(|profile| profile.module)
+        }
         version if version.starts_with("5.6.") => vm
             .assemblies()
             .find_map(|(id, assembly)| (assembly.name == "UnityEngine").then_some(id)),

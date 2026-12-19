@@ -97,7 +97,7 @@ pub(crate) struct Files {
     pub(super) sources: Arc<sources::Sources>,
     data_dir: String,
     historical_main_data: Option<String>,
-    stock_mesh_writer: Option<&'static str>,
+    stock_mesh_writer: Option<crate::player::legacy5::StockMeshProfile>,
     pub files: Vec<LoadedFile>,
     pub(super) unavailable_after_patch: std::collections::HashSet<Source>,
     by_name: HashMap<String, usize>,
@@ -150,8 +150,7 @@ impl Files {
     pub(super) fn select_original_player(&mut self, vm: &super::Runtime, version: &str) {
         self.historical_main_data =
             crate::player::original_main_data_engine(vm, version).map(|_| version.to_owned());
-        self.stock_mesh_writer = crate::player::legacy5::original_stock_mesh_engine(vm, version)
-            .map(|(_, writer)| writer);
+        self.stock_mesh_writer = crate::player::legacy5::original_stock_mesh_engine(vm, version);
     }
 
     pub(super) fn manager_filename(&self) -> &'static str {
@@ -456,10 +455,12 @@ impl Files {
     fn original_stock_mesh5(&self, src: Source) -> bool {
         let source = &self.files[src.file];
         let file = &source.file;
-        self.stock_mesh_writer == Some(file.unity_version.as_str())
+        self.stock_mesh_writer.is_some_and(|profile| {
+            (profile.writer, profile.format) == (file.unity_version.as_str(), file.format)
+        })
             && source.name == "library/unity default resources"
             && source.bundle.is_none()
-            && (file.format, file.platform, file.big_endian) == (15, 5, false)
+            && (file.platform, file.big_endian) == (5, false)
     }
 
     pub(super) fn historical_mesh_body(&self, src: Source) -> Result<Option<HistoricalMeshBody>> {

@@ -1,8 +1,9 @@
-# Unity 5.0–5.4 Win64 stock geometry (2026-12-20)
+# Unity 5.0–5.6 Win64 stock geometry (2026-12-20)
 
 Each original Win64 standalone template supplies 13 built-in meshes in
 `Data/Resources/unity default resources`. The file uses little-endian format
-15 and resource target 5. Its writer stamp is independent of the Player
+15 through Unity 5.4, format 17 in Unity 5.5 and 5.6, and resource target 5.
+Its writer stamp is independent of the Player
 version and of the Win64 target 19 in scene files.
 
 | Original Player | Resource writer |
@@ -12,8 +13,11 @@ version and of the Win64 target 19 in scene files.
 | 5.2.5f1 | 5.2.1p3 |
 | 5.3.8f2 | 5.3.7f1 |
 | 5.4.6f3 | 5.4.4p1 |
+| 5.5.6f1 | 5.5.0p3 |
+| 5.6.2f1 | 5.6.1p1 |
+| 5.6.7f1 | 5.6.4p1 |
 
-The original 5.2 streamed transfer and the five resource files agree on the
+The original 5.2 streamed transfer and the eight resource files agree on the
 44-byte submesh header, UInt16 indices, four mesh flags and eight vertex
 channels. The channel table describes the stream stride. Tangents occupy
 channel 7. Five packed float vectors, five packed integer vectors and the UV
@@ -25,24 +29,34 @@ The authored C# fixture compiled against each exact original managed framework.
 It resolved Cube at PathID 10202 through `Resources.GetBuiltinResource`, read
 24 vertices, normals, tangents and both UV sets, 36 indices and half-unit
 bounds, and verified its original index order. Unity 5.0–5.3 use direct Mesh
-readers, and the 5.4.6f3 managed readers invoke their channel and single-index
+readers, and the 5.4–5.6 managed readers invoke their channel and one-argument
 native functions. The fixture assembled the MeshFilter and MeshRenderer and
 tested material assignments through the original Renderer accessors.
 
-All five cases decoded the 13 original Mesh records. Regular session
+All eight cases decoded the 13 original Mesh records. Regular session
 presentation submitted a world spawn and uploaded a GLB with 24 vertices and
 36 indices to a recording host. This covers the rigid geometry, the managed
-readers and material slots, and the model data sent to the renderer. The
-fixture uses a dynamically assembled object and material. GPU raster output,
-built-in shader execution and authored MeshRenderer serialization require
-separate validation. The four Unity 4 stock geometry regressions and 267
-ordinary release tests also passed.
+readers and material slots, and the model data sent to the renderer. The four
+Unity 4 stock geometry regressions and 267 ordinary release tests also passed.
+
+The original 5.5.6f1, 5.6.2f1 and 5.6.7f1 profiles also passed four frames
+through the desktop player's offscreen Apple M4 Max Metal renderer. The
+desktop trace recorded a model upload, and each 1280×720 capture had 4,356
+pixels on the rendered Cube and its antialiased edge. The center pixel was
+RGBA `(170, 185, 216, 255)` and the clear at the corner was
+`(48, 77, 120, 255)`. This uses the shared renderer's material on a dynamically
+assembled object. Stock shader execution and placed MeshRenderer assets require
+separate validation. The 5.5.6f1 fixture uses the same release's original
+`Editor/Data/Mono/lib/mono/2.0` framework and the Win64 standalone UnityEngine.
 
 ```sh
+format=15  # Use 17 for 5.5 and 5.6.
 python3 crates/crysirror-unity/tools/lifecycle_smoke/lifecycle_smoke.py \
-  --version "$release" --format 15 --build-target 19 --managed "$original_managed" \
+  --version "$release" --format "$format" --build-target 19 --managed "$original_managed" \
   --stock-resources "$original_stock_resources" --out "$fixture_dir"
 UNITY_5_STOCK_MESH_BOOT="$fixture_dir" cargo test --release --locked \
   -p crysirror-unity --features player,legacy-web --lib \
-  original_format15_stock_mesh_reaches_the_world_model_upload -- --ignored --nocapture
+  "original_format${format}_stock_mesh_reaches_the_world_model_upload" -- --ignored --nocapture
+crysirror play "$fixture_dir/CrySirrorLifecycleSmoke.exe" --headless --no-audio \
+  --frames 4 --data-dir "$scratch_state" --capture "$frame_png"
 ```

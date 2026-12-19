@@ -220,7 +220,7 @@ fn material_methods<'a>(
     let module = if rigid_mesh_release(&e.unity_version) {
         original_main_data_engine(vm, &e.unity_version)
     } else {
-        crate::player::legacy5::original_stock_mesh_engine(vm, &e.unity_version).map(|(id, _)| id)
+        crate::player::legacy5::original_stock_mesh_engine(vm, &e.unity_version).map(|profile| profile.module)
     };
     let Some(module) = module else {
         return names;

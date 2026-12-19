@@ -219,11 +219,11 @@ fn get(e: &Engine, value: &Value) -> R<Arc<MeshData>> {
 pub(super) fn install(vm: &mut Runtime, e: &Shared) {
     use crate::player::legacy3::{exact_release, original_main_data_engine, rigid_mesh_release};
     let release = &e.unity_version;
-    let stock = crate::player::legacy5::original_stock_mesh_engine(vm, release).map(|(id, _)| id);
+    let stock = crate::player::legacy5::original_stock_mesh_engine(vm, release);
     let module = if exact_release(release) || rigid_mesh_release(release) {
         original_main_data_engine(vm, release)
     } else {
-        stock
+        stock.map(|profile| profile.module)
     };
     let Some(module) = module else {
         return;
@@ -310,7 +310,7 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
             }))
         });
     }
-    if stock.is_some() && release == "5.4.6f3" {
+    if stock.is_some_and(|profile| profile.format == 17 || release == "5.4.6f3") {
         on(vm, e, OWNER, &["GetTrianglesImpl", "GetIndicesImpl"], 1, false, |e, vm, args| {
             let m = get(e, &args[0])?;
             let submesh = args[1].as_i32()?;

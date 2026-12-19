@@ -14,6 +14,8 @@ SOURCE = Path(__file__).with_name("LifecycleSmoke.cs")
 SCRIPT = "Assembly-CSharp.dll"
 TITLE = "CrySirrorLifecycleSmoke"
 EARLY_MAIN_DATA = ("5.0.4f1", "5.1.5f1", "5.2.5f1")
+STOCK_MESH_FORMATS = {**dict.fromkeys((*EARLY_MAIN_DATA, "5.3.8f2", "5.4.6f3"), 15),
+                     **dict.fromkeys(("5.5.6f1", "5.6.2f1", "5.6.7f1"), 17)}
 EXPECTED = SOURCE.with_name("expected.txt").read_text(encoding="utf8").splitlines()
 
 
@@ -251,8 +253,8 @@ def build(root, managed, release, fmt, target, compiler, unload_by_index, *, sou
     if not core.is_file():
         raise ValueError("Managed must contain the original UnityEngine/CoreModule DLL")
     if stock_resources is not None:
-        if (fmt, target) != (15, 19) or release not in (*EARLY_MAIN_DATA, "5.3.8f2", "5.4.6f3"):
-            raise ValueError("use the original Unity 5.0.4f1–5.4.6f3 Win64 stock resources")
+        if target != 19 or fmt != STOCK_MESH_FORMATS.get(release):
+            raise ValueError("use one of the verified original Unity 5 Win64 stock resource profiles")
         source = SOURCE.with_name("Legacy5StockMesh.cs")
         if release in EARLY_MAIN_DATA:
             defines = (*defines, "CRYS_STOCK_MESH_EARLY_WINDING")
@@ -339,7 +341,7 @@ def main():
                         help="19=Windows64; 24=Linux64; same target as Managed")
     parser.add_argument("--mcs", default="mcs")
     parser.add_argument("--unload-by-index", action="store_true", help="exercise the original int overload")
-    parser.add_argument("--stock-resources", type=Path, help="stage original Win64 Unity 5.0–5.4 resources for the stock Mesh test")
+    parser.add_argument("--stock-resources", type=Path, help="stage original Win64 Unity 5 resources for the stock Mesh test")
     parser.add_argument("--out", type=Path, required=True, help="new scratch directory, retained for inspection")
     args = parser.parse_args()
     root = args.out.resolve()

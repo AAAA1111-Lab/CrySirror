@@ -324,8 +324,18 @@ fn original_win64_stock_mesh_reaches_the_world_model_upload() -> Result<()> {
 }
 
 #[test]
-#[ignore = "generate the original Win64 format-15 fixture with --stock-resources and set UNITY_5_STOCK_MESH_BOOT"]
+#[ignore = "generate the original Win64 Unity 5 fixture with --stock-resources and set UNITY_5_STOCK_MESH_BOOT"]
 fn original_format15_stock_mesh_reaches_the_world_model_upload() -> Result<()> {
+    verify_stock_mesh_boot(15)
+}
+
+#[test]
+#[ignore = "generate the original Win64 Unity 5.5/5.6 fixture with --stock-resources and set UNITY_5_STOCK_MESH_BOOT"]
+fn original_format17_stock_mesh_reaches_the_world_model_upload() -> Result<()> {
+    verify_stock_mesh_boot(17)
+}
+
+fn verify_stock_mesh_boot(format: u32) -> Result<()> {
     const DATA: &str = "CrySirrorLifecycleSmoke_Data";
     let root = PathBuf::from(env::var_os("UNITY_5_STOCK_MESH_BOOT").context("UNITY_5_STOCK_MESH_BOOT")?);
     let storage = Fixture::storage(&root);
@@ -336,6 +346,7 @@ fn original_format15_stock_mesh_reaches_the_world_model_upload() -> Result<()> {
     let stock = SerializedFile::open(crysirror_resource::io::memory(fs::read(
         root.join(DATA).join("Resources/unity default resources"),
     )?))?;
+    assert_eq!(stock.format, format);
     let stock_meshes = stock.objects.iter().filter(|object| object.class_id == crate::class_id::MESH);
     assert_eq!(stock_meshes.clone().count(), 13);
     for object in stock_meshes {

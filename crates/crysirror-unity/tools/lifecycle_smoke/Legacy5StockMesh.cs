@@ -45,7 +45,7 @@ public sealed class LifecycleSmoke : MonoBehaviour
 #if CRYS_STOCK_MESH_EARLY_WINDING
         Check(part[0] == 0 && part[1] == 3 && part[2] == 1, "Unity 5.0–5.2 triangle order");
 #else
-        Check(part[0] == 0 && part[1] == 2 && part[2] == 3, "Unity 5.3/5.4 triangle order");
+        Check(part[0] == 0 && part[1] == 2 && part[2] == 3, "Unity 5.3–5.6 triangle order");
 #endif
 
         GameObject cube = new GameObject("Stock Cube");
