@@ -4,7 +4,7 @@
 use super::{Engine, R, Runtime, Shared, Value, access_scalar, crc32, host};
 use crate::native::bind::{
     managed_utf16,
-    props::mono6::{matches_call, receiver, verified_linux_core},
+    props::mono6::{component_receiver, matches_call, verified_linux_core},
 };
 use crysirror_dotnet::clr::{TypeHandle, metadata::TypeSig, runtime::MethodKey};
 
@@ -36,7 +36,7 @@ const MODULES: &[(&str, [u8; 16])] = &[
     ),
 ];
 
-fn verified(vm: &Runtime, e: &Engine) -> Option<usize> {
+pub(in crate::native::bind::animation) fn verified(vm: &Runtime, e: &Engine) -> Option<usize> {
     let (_, exact) = MODULES
         .iter()
         .find(|(version, _)| *version == e.unity_version.as_str())?;
@@ -159,7 +159,7 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
             let key = MethodKey::new(OWNER, &name, &arg_names, true);
             vm.bind(key, move |vm, a| {
                 let idarg = a.get(0).ok_or_else(|| host("missing Animator receiver"))?;
-                let value = receiver(&engine, vm, &ty, CLASS, idarg)?;
+                let value = component_receiver(&engine, vm, &ty, CLASS, idarg)?;
                 let id = engine.world()?.id(&value)?;
                 if a.len() != argc {
                     return Err(host("wrong Animator parameter argument count"));

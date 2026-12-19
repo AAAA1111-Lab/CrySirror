@@ -12,6 +12,7 @@ use std::collections::HashMap;
 
 #[path = "parameters_mono.rs"]
 mod modern_mono;
+pub(super) use modern_mono::verified as verified_linux_animation;
 
 #[derive(Clone, Copy)]
 pub(super) enum Scalar {

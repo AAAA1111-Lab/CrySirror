@@ -156,6 +156,9 @@ pub(crate) fn install(vm: &mut Runtime, engine: &Shared) {
     let binding_spans = binding_spans::install(vm, engine);
     core::install(vm, engine, binding_spans.as_ref());
     animation::install(vm, engine);
+    if let Some(allocator) = &binding_spans {
+        animation::install_modern_queries(vm, engine, allocator.clone());
+    }
     runtime::install(vm, engine);
     values::install(vm, engine);
     web::install(vm, engine);

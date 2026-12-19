@@ -589,6 +589,19 @@ impl Playback {
         dt: f32,
         condition: &mut dyn FnMut(usize, usize, usize) -> bool,
     ) {
+        self.advance_without_conditions_on(ctl, clips, dt, &[], condition);
+    }
+
+    /// A forced state command is the decision for that layer on this
+    /// evaluation; consume its time/pose without a second authored transition.
+    pub(crate) fn advance_without_conditions_on(
+        &mut self,
+        ctl: &Controller,
+        clips: &dyn Fn(usize) -> Option<f32>,
+        dt: f32,
+        commanded: &[usize],
+        condition: &mut dyn FnMut(usize, usize, usize) -> bool,
+    ) {
         for (li, lp) in self.layers.iter_mut().enumerate() {
             let layer = &ctl.layers[li];
             if layer.states.is_empty() {
@@ -605,7 +618,7 @@ impl Playback {
                     lp.fading = None;
                 }
             }
-            if lp.fading.is_some() {
+            if lp.fading.is_some() || commanded.contains(&li) {
                 continue;
             }
             let after = lp.current.time / len;

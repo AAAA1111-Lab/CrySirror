@@ -9,6 +9,9 @@ mod constraints;
 mod human_trait;
 mod director;
 mod info;
+mod commands_mono;
+mod evaluation_mono;
+pub(super) use info::install_modern_queries;
 mod layers;
 mod legacy;
 mod overrides;
@@ -63,6 +66,7 @@ struct Instance {
     params: blend::Values,
     scalars: parameters::Scalars,
     mixer: layers::Mixer,
+    pending_play: std::collections::BTreeMap<usize, commands_mono::Pending>,
 }
 
 impl Engine {
@@ -308,6 +312,7 @@ fn prepare(e: &Engine, id: i32) -> R<bool> {
             mixer: layers::Mixer::new(&motion.controller),
             motion,
             playback,
+            pending_play: Default::default(),
         },
     );
     Ok(true)
@@ -330,11 +335,13 @@ fn update(e: &Engine, vm: &mut Runtime, id: i32, delta: f32) -> R<()> {
             .instances
             .get_mut(&id)
             .ok_or_else(|| host("Animator component released"))?;
+        let commanded = commands_mono::consume(e, instance)?;
         let motion = &instance.motion;
-        instance.playback.advance_if(
+        instance.playback.advance_without_conditions_on(
             &motion.controller,
             &|i| motion.length(i, &instance.params),
             delta * speed,
+            &commanded,
             &mut |li, si, ti| {
                 motion
                     .parameters
@@ -469,6 +476,8 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     layers::install(vm, e);
     blend::install(vm, e);
     parameters::install(vm, e);
+    commands_mono::install(vm, e);
+    evaluation_mono::install(vm, e);
     avatar::install(vm, e);
     human_pose::install(vm, e);
     clips::install(vm, e);
