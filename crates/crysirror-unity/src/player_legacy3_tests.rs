@@ -623,3 +623,6 @@ fn original_compact3_scene_emits_stock_cube_geometry() -> Result<()> {
     );
     Ok(())
 }
+
+#[path = "player_legacy3_audio_cursor_tests.rs"]
+mod audio_cursor;

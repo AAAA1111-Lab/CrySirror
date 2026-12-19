@@ -42,9 +42,27 @@ pub(crate) struct Voice {
     pub playing: bool,
     pub revision: u64,
     pub stop_shots: u64,
+    /// Unity 3.x stores a cold PCM cursor independently of the FMOD channel.
+    legacy3_pending_frame: u32,
+    /// Explicit old PCM cursor passed to the native mixer on publication.
+    legacy3_start_frame: Option<u64>,
+    /// Last observed live mixer cursor, or the initial exact seek position.
+    legacy3_pcm_frame: Option<u64>,
+    /// A new guest seek to apply to the already allocated primary channel.
+    legacy3_seek_pending: bool,
+    /// Actual primary source state after a 3.x mixer publication. One-shots
+    /// are tracked separately and must never set this field.
+    legacy3_primary_live: Option<bool>,
 }
 
 impl Voice {
+    fn clear_legacy3_transport(&mut self) {
+        self.legacy3_start_frame = None;
+        self.legacy3_pcm_frame = None;
+        self.legacy3_seek_pending = false;
+        self.legacy3_primary_live = None;
+    }
+
     fn stop_one_shots(&mut self) {
         self.stop_shots = self.stop_shots.wrapping_add(1);
         self.one_shots.clear();
@@ -170,6 +188,9 @@ fn seek(e: &Engine, vm: &mut Runtime, id: i32, seconds: f64) -> R<()> {
     Ok(())
 }
 pub(crate) fn play(e: &Engine, vm: &mut Runtime, id: i32, delay: f64) -> R<()> {
+    if legacy3::transport_available(vm, e) {
+        return legacy3::play(e, vm, id, delay);
+    }
     let clip = props::object_id(e, vm, id, "m_audioClip")?;
     let route = mixer::route(e, vm, id)?;
     let t = now(e)? + delay;
@@ -185,6 +206,7 @@ pub(crate) fn play(e: &Engine, vm: &mut Runtime, id: i32, delay: f64) -> R<()> {
     v.started = t;
     v.paused_at = None;
     v.playing = clip.is_some();
+    v.clear_legacy3_transport();
     Ok(())
 }
 
@@ -226,6 +248,7 @@ pub(crate) fn activate_sources(e: &Engine, vm: &mut Runtime) -> R<()> {
             v.playing = false;
             v.stop_one_shots();
             v.cursor = 0.;
+            v.clear_legacy3_transport();
         }
     }
     drop(audio);
@@ -238,6 +261,7 @@ pub(crate) fn activate_sources(e: &Engine, vm: &mut Runtime) -> R<()> {
 
 pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     lowpass_2019::install(vm, e);
+    let original3_transport = legacy3::transport_available(vm, e);
     on(vm, e, "UnityEngine.AudioExtensionManager", &["GetAudioListener"], 0, true, |e, _, _| {
         let w = e.world()?;
         Ok(Some(w.wrapper_opt(output::active_listener(&w))))
@@ -352,9 +376,11 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         play(e, vm, id, delay)?;
         Ok(None)
     };
-    on(vm, e, AS, &["Play"], 0, false, move |e, vm, a| {
-        play_now(e, vm, &a[0], 0.0)
-    });
+    if !original3_transport {
+        on(vm, e, AS, &["Play"], 0, false, move |e, vm, a| {
+            play_now(e, vm, &a[0], 0.0)
+        });
+    }
     on(vm, e, AS, &["Play"], 1, false, move |e, vm, a| {
         if let Value::F64(time) = a[1] {
             return play_now(
@@ -442,7 +468,9 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     }, 1) {
         on(vm, e, AS, &["INTERNAL_CALL_Stop"], 1, true, |e, _, a| legacy3::stop(e, &a[0]));
     }
-    if crate::player_objects::original_unity3_engine(vm, &e.unity_version).is_none() {
+    if legacy3::source_icall(vm, e, "Stop", false, |_| Some(vec![]), 0) {
+        on(vm, e, AS, &["Stop"], 0, false, |e, _, a| legacy3::stop(e, &a[0]));
+    } else if !original3_transport {
         on(vm, e, AS, &["Stop"], 0, false, |e, _, a| {
             let id = e.world()?.id(&a[0])?;
             if let Some(v) = e.audio()?.voices.get_mut(&id) {
@@ -534,6 +562,7 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
             Ok(None)
         });
     }
+    legacy3::install_transport(vm, e, original3_transport);
     // Spatializer extension properties exist only with a spatializer plugin,
     // which this player does not load: the source has none.
     on(vm, e, AS, &["GetNumExtensionProperties"], 0, false, |_, _, _| Ok(Some(Value::I32(0))));

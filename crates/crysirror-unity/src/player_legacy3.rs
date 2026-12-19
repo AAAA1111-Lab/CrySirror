@@ -502,7 +502,7 @@ pub(crate) fn decode_35(class: i32, data: &[u8]) -> Result<Fields> {
 
 pub(crate) fn decode_47(class: i32, data: &[u8]) -> Result<Fields> {
     ensure!(
-        matches!(class, id::GAME_OBJECT | id::TRANSFORM | id::MONO_BEHAVIOUR | id::CAMERA | id::MONO_SCRIPT | id::TEXT_ASSET),
+        matches!(class, id::GAME_OBJECT | id::TRANSFORM | id::MONO_BEHAVIOUR | id::CAMERA | id::MONO_SCRIPT | id::TEXT_ASSET | 81..=83),
         "unsupported Unity 4.7 stripped native class {class}"
     );
     decode_scene_object(class, data, UNITY_47)
@@ -613,8 +613,8 @@ fn decode_scene_object(class: i32, data: &[u8], release: &str) -> Result<Fields>
             values
         }
         81 => audio::listener(&mut r)?,
-        82 => audio::source(&mut r)?,
-        83 if release == UNITY_35 => audio::clip_35(&mut r)?,
+        82 => audio::source(&mut r, release)?,
+        83 if format9_player(release) => audio::clip_format9(&mut r)?,
         83 => audio::clip(&mut r)?,
         id::MESH_FILTER => vec![
             ("m_GameObject", Value::PPtr(r.pptr()?)),

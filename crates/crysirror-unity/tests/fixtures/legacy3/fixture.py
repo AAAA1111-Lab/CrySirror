@@ -54,22 +54,29 @@ def script_fields(stage, variant):
     tail = base + field(text) + i32(101)
     return tail + bytes(4) if variant == "extra-tail" else tail
 
-def scene(stage, release, audio=False, script_variant=None):
+def scene(stage, release, audio=False, script_variant=None, audio_cursors=False):
     format_9 = release in (UNITY_35, UNITY_47)
     name = "First" if stage == 0 else "Second"
     color = [0.,0.,1.,1.] if stage == 0 else [0.,1.,0.,1.]
     components = [4, 0, 2, 20, 0, 3, 114, 0, 4]
     clips = []
-    if audio:
+    if audio or audio_cursors:
         components += [81, 0, 6, 82, 0, 7]
         listener = pptr(1) + le([1])
         source = listener + pptr(8) + le([0]) + floats([1., 1.])
-        source += le([0, 128]) + floats([1., 1., 500., 0.]) + le([0, 0])
-        source += le([0, 2, 2]) * 3  # three empty curves
+        source += le([0, 128]) + floats([1., 1., 500., 0.]) + u32(0)
+        source += b"\x00\x01\x00\x00" if release == UNITY_47 else u32(0)
+        if audio_cursors:
+            source += le([0, 2, 2])  # rolloff
+            source += u32(1) + floats([0., 0.25, 0., 0.]) + le([2, 2])  # pan level
+            source += le([0, 2, 2])  # spread
+        else:
+            source += le([0, 2, 2]) * 3
+        count, rate = (20_000, 48000) if audio_cursors else (128, 44100)
         buffer = io.BytesIO()
         with wave.open(buffer, "wb") as pcm:
-            pcm.setparams((1, 2, 44100, 0, "NONE", "not compressed"))
-            pcm.writeframes(struct.pack("<128h", *([8192, -8192] * 64)))
+            pcm.setparams((1, 2, rate, 0, "NONE", "not compressed"))
+            pcm.writeframes(struct.pack("<2h", 8192, -8192) * (count // 2))
         clip = field("Audio probe") + le([2, 20, 0, 0]) + field(buffer.getvalue())
         clips = [(6, 81, listener), (7, 82, source), (8, 83, clip)]
     owner = le([len(components) // 3, *components, 0]) + field(name) + struct.pack("<HB",5,1)
@@ -99,6 +106,7 @@ def main():
     arg.add_argument("--compare-profiles", action="store_true", help="write mismatch control in addition to both scenes")
     arg.add_argument("--builtins", type=Path, help="stage an original local Win32 built-in Cube and Diffuse material")
     arg.add_argument("--audio", action="store_true", help="include a generated PCM clip in the 3.5 player fixture")
+    arg.add_argument("--audio-cursors", action="store_true", help="include a longer cursor test clip on Win64")
     arg.add_argument("--script-fields", nargs="?", const="valid",
                      choices=["valid", "invalid-bool", "invalid-string", "extra-tail", "wrong-type"],
                      help="include custom MonoBehaviour scalar fields or an invalid control")
@@ -108,6 +116,8 @@ def main():
         arg.error("--builtins and --compare-profiles only apply to the format-8 fixtures")
     if a.audio and a.release != UNITY_35:
         arg.error("--audio requires the 3.5.7f6 profile")
+    if a.audio_cursors and not format_9:
+        arg.error("--audio-cursors requires a Win64 format-9 profile")
     out=a.output / "Fixture_Data"
     managed=out / "Managed"
     managed.mkdir(parents=True, exist_ok=True)
@@ -146,7 +156,7 @@ def main():
             settings = bytes(24) + field("Historical Test") + field("Format 9 測試") + field("") + le([320,240])
         resource += u32(0)  # ResourceManager.m_DependentAssets
     text = field("Sentinel") + field("Unity 3.0 — scene resource") + field("Assets/Resources/Catalog/Sentinel.txt")
-    scenes = scene(0, a.release, a.audio, a.script_fields)
+    scenes = scene(0, a.release, a.audio, a.script_fields, a.audio_cursors)
     authored=scenes+[(10,141,build),(11,116,manager),(12,129,settings),(13,147,resource),(14,49,text)]
     if a.builtins:
         stock=out/"Resources"

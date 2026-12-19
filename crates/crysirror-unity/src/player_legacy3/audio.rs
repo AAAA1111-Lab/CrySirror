@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Exact early Unity 3 audio transfers, including inline format-9 clips.
+//! Exact early Unity audio transfers, including inline format-9 clips.
 //! Stock Bootcamp's imported class 83 objects have the same audio body, after
 //! removing the editor-only Object/EditorExtension prefix.
 
@@ -15,8 +15,9 @@ fn integer(value: i32) -> Value {
     Value::Int(i64::from(value))
 }
 
-fn curve(r: &mut Reader<'_>) -> Result<Value> {
-    let n = rows(r, 20, "AudioSource keyframes")?;
+fn curve(r: &mut Reader<'_>, format9: bool) -> Result<Value> {
+    // The Win64 standalone transfer packs four floats per key.
+    let n = rows(r, if format9 { 16 } else { 20 }, "AudioSource keyframes")?;
     let keys = (0..n)
         .map(|_| {
             let time = scalar(r)?;
@@ -24,13 +25,16 @@ fn curve(r: &mut Reader<'_>) -> Result<Value> {
             // The original unweighted Keyframe also permits stepped edges.
             let [i, o] = r.f32s()?;
             ensure!(!i.is_nan() && !o.is_nan(), "NaN in Unity 3.x audio curve");
-            Ok(Value::Struct(Fields(vec![
+            let mut key = vec![
                 ("time".into(), time),
                 ("value".into(), value),
                 ("inSlope".into(), Value::Float(f64::from(i))),
                 ("outSlope".into(), Value::Float(f64::from(o))),
-                ("tangentMode".into(), integer(r.i32()?)),
-            ])))
+            ];
+            if !format9 {
+                key.push(("tangentMode".into(), integer(r.i32()?)));
+            }
+            Ok(Value::Struct(Fields(key)))
         })
         .collect::<Result<_>>()?;
     Ok(Value::Struct(Fields(vec![
@@ -50,7 +54,7 @@ pub(super) fn listener(r: &mut Reader<'_>) -> Result<Vec<(&'static str, Value)>>
     ])
 }
 
-pub(super) fn source(r: &mut Reader<'_>) -> Result<Vec<(&'static str, Value)>> {
+pub(super) fn source(r: &mut Reader<'_>, release: &str) -> Result<Vec<(&'static str, Value)>> {
     let mut fields = listener(r)?;
     fields.extend([
         ("m_audioClip", Value::PPtr(r.pptr()?)),
@@ -73,13 +77,19 @@ pub(super) fn source(r: &mut Reader<'_>) -> Result<Vec<(&'static str, Value)>> {
         ("rolloffMode", integer(r.i32()?)),
         ("BypassEffects", flag(r)?),
     ]);
+    if release == super::UNITY_47 {
+        fields.extend([
+            ("BypassListenerEffects", flag(r)?),
+            ("BypassReverbZones", flag(r)?),
+        ]);
+    }
     align(r)?;
     for name in [
         "rolloffCustomCurve",
         "panLevelCustomCurve",
         "spreadCustomCurve",
     ] {
-        fields.push((name, curve(r)?));
+        fields.push((name, curve(r, super::format9_player(release))?));
     }
     Ok(fields)
 }
@@ -225,7 +235,7 @@ pub(super) fn clip(r: &mut Reader<'_>) -> Result<Vec<(&'static str, Value)>> {
     decode_clip(r, false)
 }
 
-pub(super) fn clip_35(r: &mut Reader<'_>) -> Result<Vec<(&'static str, Value)>> {
+pub(super) fn clip_format9(r: &mut Reader<'_>) -> Result<Vec<(&'static str, Value)>> {
     decode_clip(r, true)
 }
 
@@ -237,12 +247,12 @@ fn decode_clip(r: &mut Reader<'_>, format_9: bool) -> Result<Vec<(&'static str, 
     let hardware = flag(r)?;
     align(r)?;
     let stream_mode = if format_9 {
-        // The 3.5 native transfer reads m_Stream here. Mode 2 reads
+        // The Win64 native transfers read m_Stream here. Mode 2 reads
         // StreamingInfo from the player resource file instead of this vector.
         let mode = r.i32()?;
         ensure!(
             matches!(mode, 0 | 1),
-            "unsupported Unity 3.5 AudioClip stream mode {mode}"
+            "unsupported Unity format-9 AudioClip stream mode {mode}"
         );
         Some(integer(mode))
     } else {
