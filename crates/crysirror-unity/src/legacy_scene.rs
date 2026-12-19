@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Static scenes from Unity 1.x format-5 files, using the shared GLB importer.
+//! Static scenes from early format-5 files, using the shared GLB importer.
 
 use crate::{
     PPtr, SerializedFile, TreeRegistry, class_id,
@@ -12,6 +12,8 @@ use anyhow::{Context, Result, ensure};
 use crysirror_core::path::{Mount, VfsPath};
 use crysirror_image::ImageSurface;
 use std::{collections::HashMap, sync::Arc};
+
+mod mesh20;
 
 /// Import the static geometry of `name`, including the referenced materials
 /// and texture base levels. `open` resolves relative serialized filenames
@@ -27,7 +29,7 @@ pub fn import(
         meshes: HashMap::new(),
     };
     let file = assets.file(name)?.context("missing Unity scene")?;
-    let scene = Scene6::load(&file, &TreeRegistry::default(), &|_| String::new())?;
+    let mut scene = Scene6::load(&file, &TreeRegistry::default(), &|_| String::new())?;
     let expected = file
         .objects
         .iter()
@@ -55,13 +57,21 @@ pub fn import(
         visited.iter().all(|&node| node),
         "unreachable Unity scene nodes"
     );
+    for filter in scene.nodes.iter_mut().flat_map(|node| &mut node.components) {
+        if filter.class_id == world6::MESH_FILTER
+            && filter.fields.get("m_Mesh").is_none()
+            && let Some(mesh) = filter.fields.pptr("m_LodMesh")
+        {
+            filter.fields.0.push(("m_Mesh".into(), Value::PPtr(mesh)));
+        }
+    }
     world6::scene_glb(
         &scene,
         name,
         &scene.roots,
         &mut assets,
         options,
-        "CrySirror Unity 1.x",
+        "CrySirror Unity format 5",
     )
 }
 
@@ -132,7 +142,18 @@ impl SceneAssets for Assets<'_> {
         if let Some(mesh) = self.meshes.get(&key) {
             return Ok(mesh.clone());
         }
-        let decoded = Arc::new(decode_mesh(&self.fields(file, path_id, class_id::MESH)?)?);
+        let fields = self.fields(file, path_id, class_id::MESH)?;
+        let decoded = if fields.get("m_IndexBuffer").is_some() {
+            let source = self.file(file)?.context("missing Unity mesh source")?;
+            ensure!(
+                source.big_endian,
+                "Unity format-5 indexed mesh requires the original byte order"
+            );
+            mesh20::decode(&fields)?
+        } else {
+            decode_mesh(&fields)?
+        };
+        let decoded = Arc::new(decoded);
         self.meshes.insert(key, decoded.clone());
         Ok(decoded)
     }
@@ -243,4 +264,151 @@ fn decode_mesh(fields: &Fields) -> Result<Mesh6> {
         });
     }
     Ok(mesh)
+}
+
+#[cfg(all(test, feature = "legacy-web"))]
+mod tests {
+    use super::*;
+    use crysirror_core::service::MemoryAssetReader;
+    use crysirror_resource::checksum::sha256;
+    use std::{
+        fs,
+        path::{Path, PathBuf},
+    };
+
+    fn open(path: &Path) -> Result<SerializedFile> {
+        let bytes = fs::read(path).with_context(|| format!("open {}", path.display()))?;
+        SerializedFile::open(Arc::new(MemoryAssetReader(bytes.into())))
+    }
+
+    fn index_digest(mesh: &Mesh6) -> String {
+        let indices: Vec<_> = mesh
+            .indices
+            .iter()
+            .flat_map(|index| index.to_le_bytes())
+            .collect();
+        sha256(&indices)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect()
+    }
+
+    // Dot's official-lod3d.tsv records the original mesh stream digests.
+    #[test]
+    #[ignore = "requires the original Unity 1.2.2 builtin resources and authored LodMesh witness"]
+    fn original_unity_122_lodmesh_assets_export_static_geometry() -> Result<()> {
+        let root = PathBuf::from(
+            std::env::var_os("UNITY_12_LODMESH_BOOT").context("UNITY_12_LODMESH_BOOT")?,
+        )
+        .join("Contents");
+        let builtin = root.join("Resources/unity default resources");
+        let source = open(&builtin)?;
+        assert_eq!(source.format, 5);
+        assert_eq!(
+            source
+                .objects
+                .iter()
+                .filter(|o| o.class_id == class_id::MESH)
+                .count(),
+            5
+        );
+        for (id, vertices, triangles) in [
+            (10200, 439, 760),
+            (10202, 24, 12),
+            (10203, 124, 80),
+            (10204, 121, 200),
+            (10205, 394, 644),
+        ] {
+            let mesh = decode_mesh(&source.decode(source.object(id).context("LodMesh")?)?)?;
+            assert_eq!(mesh.positions.len(), vertices);
+            assert_eq!(mesh.normals.len(), vertices);
+            assert_eq!(mesh.uv[0].len(), vertices);
+            assert_eq!(mesh.indices.len(), triangles * 3);
+            if id == 10202 {
+                assert_eq!(
+                    index_digest(&mesh),
+                    "7f5982614f9d75cefc5c886adb0ef7fd22f50dbd091b173604f517301dc677a6"
+                );
+            }
+        }
+        let (models, report) = import(
+            "mainData",
+            |name| match name {
+                "mainData" => Ok(Some(open(&root.join("Data/mainData"))?)),
+                "library/unity default resources" => Ok(Some(open(&builtin)?)),
+                _ => Ok(None),
+            },
+            &GlbOptions::default(),
+        )?;
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        assert_eq!(report.renderers, 1);
+        assert_eq!(models.len(), 1);
+        assert_eq!(&models[0][..4], b"glTF");
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires the original Unity 2.0.0f6 Mac Island example and runtime resources"]
+    fn original_unity_200_island_reference_loads_builtin_meshes() -> Result<()> {
+        let root = PathBuf::from(std::env::var_os("UNITY_20_SOURCE").context("UNITY_20_SOURCE")?);
+        let mut open_file = |name: &str| match name {
+            "Islands.unity" => Ok(Some(open(&root.join("reference/Islands.unity"))?)),
+            "library/unity default resources" => {
+                Ok(Some(open(&root.join("runtime/unity default resources"))?))
+            }
+            _ => Ok(None),
+        };
+        let mut assets = Assets {
+            open: &mut open_file,
+            files: HashMap::new(),
+            meshes: HashMap::new(),
+        };
+        let island = assets.file("Islands.unity")?.context("Island scene")?;
+        assert_eq!(island.format, 5);
+        let filter = island.decode(island.object(4752).context("original Island MeshFilter")?)?;
+        let object = filter
+            .pptr("m_Mesh")
+            .context("Island MeshFilter reference")?;
+        let (file, id, class, _) = assets
+            .object("Islands.unity", object)?
+            .context("Island mesh")?;
+        assert_eq!((id, class), (10205, class_id::MESH));
+        let source = assets
+            .file(&file)?
+            .context("Island builtin resource file")?;
+        assert!(source.big_endian);
+        assert_eq!(
+            source
+                .objects
+                .iter()
+                .filter(|o| o.class_id == class_id::MESH)
+                .count(),
+            9
+        );
+        for (path, vertices, triangles) in [
+            (10200, 439, 760),
+            (10202, 24, 12),
+            (10203, 124, 80),
+            (10204, 121, 200),
+            (10205, 394, 636),
+            (10206, 124, 80),
+            (10207, 439, 760),
+            (10208, 394, 636),
+            (10209, 121, 200),
+        ] {
+            let mesh = assets.mesh(&file, path)?;
+            assert_eq!(mesh.positions.len(), vertices);
+            assert_eq!(mesh.normals.len(), vertices);
+            assert_eq!(mesh.tangents.len(), vertices);
+            assert_eq!(mesh.uv[0].len(), vertices);
+            assert_eq!(mesh.indices.len(), triangles * 3);
+        }
+        let referenced = assets.mesh(&file, id)?;
+        assert_eq!(referenced.name, "polySurface2");
+        assert_eq!(
+            index_digest(&referenced),
+            "25bcd102fbd8369c1ec48af749f0001fa36f64f40458c2aa50e87ef6e7e35d52"
+        );
+        Ok(())
+    }
 }

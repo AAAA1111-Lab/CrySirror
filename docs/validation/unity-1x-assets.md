@@ -55,3 +55,27 @@ and UnityEngine have a nonzero RVA for an empty managed-resource directory.
 The CLR now reads both images. Loading their original dependency closure
 still fails identity validation of the Mono 1.1 framework assemblies.
 See the [later compatibility checks](unity-serialized-generations.md).
+
+## Unity 1.2.2 LodMesh and 2.0.0f6 indexed meshes
+
+Dot's original resource witnesses cover two additional format-5 layouts. A
+class-33 Unity 1.2.2 LodMeshFilter uses `m_LodMesh`. The importer carries
+that reference into the shared static scene renderer. All five original
+mesh records decoded with the expected vertex, UV and triangle counts, and
+the Cube index stream matched Dot's reference digest. The authored scene
+with the original resource reference exported one renderer as GLB.
+
+The Unity 2.0.0f6 Mac Island example's `Graphics` object resolves its
+MeshFilter to the original big-endian builtin `polySurface2` mesh. All
+nine builtin rigid meshes decoded with the expected channel and index
+counts. The `polySurface2` index stream matched the independently recorded
+digest. These checks cover static assets and do not start either player.
+
+Set `UNITY_12_LODMESH_BOOT` to Dot's authored LodMesh witness application
+and `UNITY_20_SOURCE` to the original directory containing `reference`
+and `runtime` from his Unity 2.0.0f6 extraction.
+
+```sh
+cargo test --release --locked -p crysirror-unity --features legacy-web \
+  --lib legacy_scene::tests -- --ignored
+```
