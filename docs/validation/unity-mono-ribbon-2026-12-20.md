@@ -17,6 +17,8 @@ The exact CIL fixtures check simplification, view-dependent facing,
 lighting channels, world-space UV distances and empty rebakes. The tests
 also cover out-of-range indices, stale receivers, unrelated Worlds and
 malformed references. All 12 release cases passed across the three profiles.
+The mounted inventory matched all 44 Line/Trail declarations per profile
+by original module identity and MethodDef token.
 The two public Player cases per profile exercise typed scene Cameras through
 the mounted native session. Startup uses that session's Camera path when
 a type tree is available. Automatic trail emission and expiry, history-based

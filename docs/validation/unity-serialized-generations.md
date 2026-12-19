@@ -38,6 +38,12 @@ four aligned strings followed by the editor-script flag. Unity 1.6.x still
 requires a verified standalone bootstrap using `mainData`, its original
 managed framework and its native script lifecycle.
 
+The 2026-12-20 release run checked the 1.6.2 framework files byte for byte
+against the Read-only Editor archive. Both original-framework lifecycle
+probes stopped while loading the managed images with `Assembly public key
+requires the PublicKey flag`. Their original managed callbacks remain
+unverified.
+
 Dot's independent patches now contribute the legacy object and asset
 wrappers, math and scene queries, and the 1.6.2 `Main` and enumerable
 startup behavior. The early internal-call relays use the current adapter's
