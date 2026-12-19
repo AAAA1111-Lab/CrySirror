@@ -159,6 +159,13 @@ pub(crate) struct SceneInfo {
     pub roots: Vec<i32>,
 }
 
+/// Last capsule movement for a live CharacterController.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct CharacterMotion {
+    pub flags: i32,
+    pub velocity: Vec3,
+}
+
 pub(crate) struct World {
     reference: std::sync::OnceLock<reference::Layout>,
     pub objects: HashMap<i32, Obj>,
@@ -166,6 +173,7 @@ pub(crate) struct World {
     marshal_owners: HashMap<isize, i32>,
     pub rigidbodies: BTreeSet<i32>,
     pub physics_colliders: BTreeSet<i32>,
+    pub(crate) character_motion: HashMap<i32, CharacterMotion>,
     // Physics queries preserve registration order, including ties between
     // overlapping hits. The set above is ordered by instance id instead.
     query_colliders: std::cell::OnceCell<Vec<i32>>,
@@ -253,6 +261,7 @@ impl World {
             marshal_owners: HashMap::default(),
             rigidbodies: Default::default(),
             physics_colliders: Default::default(),
+            character_motion: Default::default(),
             query_colliders: Default::default(),
             hidden_bones: Default::default(),
             physics_2d: Default::default(),
@@ -954,6 +963,7 @@ impl World {
         }
         self.pending_starts.remove(&id);
         self.rigidbodies.remove(&id);
+        self.character_motion.remove(&id);
         if self.physics_colliders.remove(&id) { self.query_colliders.take(); }
         self.hidden_bones.remove(&id);
         if !self.hidden_bones.is_empty() { self.hidden_bones.retain(|_,root| *root != id); }

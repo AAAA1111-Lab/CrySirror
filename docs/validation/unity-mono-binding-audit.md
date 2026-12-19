@@ -95,3 +95,15 @@ With this pass the original 36-profile comparison found 127,934 candidates
 and 100,471 unbound rows. The wider scan also loaded 2.0.0, 2.1.0, 2.5.1,
 2.6.1, 4.7.2f1, 5.6.2f1 and 5.6.7f1. Across the 43 profiles there were
 248,051 declarations, 143,030 candidates and 105,021 unbound rows.
+
+## Mounted Mono primitive colliders and CharacterController
+
+Dot's 3D collision bindings passed twelve focused Release cases across
+2023.2.22f1, 6000.0.85f2 and 6000.7.0f1 using the original Linux Mono CIL.
+Box, sphere and capsule settings feed retained collider shapes and queries.
+The fixtures exercise closest-point results, trigger filtering, inherited
+activation, and retirement. The two older profiles also exercise their
+original Collider.Raycast hit layout. The CharacterController fixtures
+exercise explicit movement, live transforms, collisions, flags, and velocity.
+Movement history belongs to the controller's owning world. The same build
+passed 265 ordinary tests.
