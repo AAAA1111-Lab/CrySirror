@@ -197,6 +197,7 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
                         .map(|v| live_material(e, vm, &material, v))
                         .collect::<R<Vec<_>>>()?;
                     super::set_shared(e, r, &slots)?;
+                    super::modern_property_blocks::truncate_slots(e, r, slots.len())?;
                     Ok(None)
                 }
                 (Operation::Count, []) => {

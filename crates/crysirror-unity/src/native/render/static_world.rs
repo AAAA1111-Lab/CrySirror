@@ -11,6 +11,8 @@ mod skin;
 #[cfg(test)]
 mod renderer_shared_materials_tests;
 #[cfg(test)]
+mod renderer_property_block_tests;
+#[cfg(test)]
 mod skinned_root_bone_tests;
 pub(crate) use skin::bake_mesh;
 #[cfg(test)]
@@ -1000,23 +1002,15 @@ impl Presentation {
                         continue;
                     };
                     let (fields, file) = props::component_fields(e, id)?;
-                    let batch = fields.fields("m_StaticBatchInfo").and_then(|s| {
-                        let n = usize::try_from(s.int("subMeshCount")?).ok()?;
-                        (n > 0).then_some((usize::try_from(s.int("firstSubMesh")?).ok()?, n))
-                    });
+                    let batch = renderer::static_batch_range(&fields);
                     // A simulated Cloth replaces the skinned mesh with its
                     // renderer-local result.
                     let cloth = crate::native::bind::cloth::render_mesh(e, id)?;
-                    let (mut matrix, name, skinned) = {
+                    let mut matrix = renderer::draw_matrix(e, vm, id, &fields, file, batch.is_some())?;
+                    let (name, skinned) = {
                         let w = e.world()?;
                         let go = w.owner(id)?;
-                        let m = if batch.is_some() {
-                            Mat4::IDENTITY
-                        } else {
-                            w.world_matrix(w.transform_of(go)?)?
-                        };
                         (
-                            m,
                             super::super::world::entity_label(&w.obj(go)?.name, id),
                             w.obj(id)?.class == renderer::CLASS_SKINNED_MESH_RENDERER && cloth.is_none(),
                         )
@@ -1539,3 +1533,6 @@ mod particle_residency {
         assert!(key.needs_instance(None));
     }
 }
+
+#[cfg(test)]
+mod modern_lightmap_tests;

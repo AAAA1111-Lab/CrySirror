@@ -191,6 +191,7 @@ pub(crate) struct Gfx {
     /// Property blocks by (renderer, material index or -1); each
     /// `SetPropertyBlock` stores a new instance.
     pub property_blocks: HashMap<(i32, i32), std::sync::Arc<MaterialData>>,
+    pub property_block_owners: super::bind::renderer::PropertyBlockOwnership,
     /// Meshes created by `MeshFilter.mesh` (already instances).
     pub mesh_instances: std::collections::HashSet<i32>,
     pub active_render_texture: Option<i32>,
@@ -271,6 +272,7 @@ impl Gfx {
     }
     /// Object.Destroy and AssetBundle.Unload(true) retire the same backing.
     pub(crate) fn forget_asset(&mut self, id: i32, class: i32) {
+        self.property_block_owners.forget_renderer(&mut self.property_blocks, id);
         use super::bind::{material, mesh, rendertexture};
         match class {
             185 => {

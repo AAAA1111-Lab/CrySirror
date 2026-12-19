@@ -456,3 +456,7 @@ pub(crate) fn emit(e: &Engine, vm: &mut Runtime, screen: Vec2, groups: &mut Vec<
     e.gfx()?.visible_sprites = visible;
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "sprites/renderer_sorting_tests.rs"]
+mod renderer_sorting_tests;

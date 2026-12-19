@@ -31,3 +31,14 @@ listed above. They exercised the original `Material` matrix and texture
 wrappers, then checked the retained material state and the renderer's shader
 uniform values for texture scale, offset and dimensions. The tests inspect
 the uniform data before GPU submission.
+
+## Renderer matrices, sorting, lightmaps and property blocks
+
+Twelve focused Release cases passed across 2023.2.22f1, 6000.0.85f2
+and 6000.7.0f1 using the original Linux Mono managed modules. Dot's
+Renderer bindings share the live state used to prepare draw packets.
+The cases exercise live static-batch transforms, sprite sorting, baked
+lightmap indices and atlas coordinates, and property block snapshots for
+the renderer and individual material slots. They verify slot clearing
+when materials are removed and release renderer state when its owning
+object is destroyed. The rendering assertions inspect CPU output.

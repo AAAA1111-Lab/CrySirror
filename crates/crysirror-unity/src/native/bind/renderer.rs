@@ -22,7 +22,14 @@ use crate::PPtr;
 use crysirror_dotnet::clr::{Runtime, Value, metadata::TypeSig};
 use glam::{Mat4, Vec2, Vec3, Vec4};
 
+mod modern_draw_matrix;
+pub(crate) use modern_draw_matrix::{draw_matrix, static_batch_range};
+mod modern_lightmap;
+pub(crate) use modern_lightmap::baked_atlas_st;
 mod modern_mono;
+mod modern_property_blocks;
+pub(crate) use modern_property_blocks::PropertyBlockOwnership;
+mod modern_sorting;
 mod modern_shared_materials;
 mod modern_skin_bones;
 mod modern_skin_root;
@@ -258,6 +265,9 @@ fn material_methods<'a>(
 pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     const RE: &str = "UnityEngine.Renderer";
     modern_mono::install(vm, e);
+    modern_draw_matrix::install(vm, e);
+    modern_lightmap::install(vm, e);
+    modern_sorting::install(vm, e);
     modern_shared_materials::install(vm, e);
     modern_skin_bones::install(vm, e);
     modern_skin_root::install(vm, e);
@@ -561,13 +571,20 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     let legacy_value_return = legacy_block && matches!(e.unity_version.as_str(),
         "5.0.4f1" | "5.1.5f1" | "5.2.5f1");
     let new_block = |e: &Engine| e.native_new(NativeValue::Block(MaterialData::default()));
-    on(vm, e, PB, &["CreateImpl"], 0, true, move |e, _, _| Ok(Some(Value::NativeInt(new_block(e)?))));
+    let owned_block = modern_property_blocks::install(vm, e);
+    if !owned_block {
+        on(vm, e, PB, &["CreateImpl"], 0, true, move |e, _, _| {
+            Ok(Some(Value::NativeInt(new_block(e)?)))
+        });
+    }
     on(vm, e, PB, &["InitBlock"], 0, false, move |e, vm, a| {
         let p = new_block(e)?;
         vm.set_field(a[0].as_object()?, "m_Ptr", Value::NativeInt(p))?;
         Ok(None)
     });
-    on(vm, e, PB, &["DestroyImpl"], 1, true, |_, _, _| Ok(None));
+    if !owned_block {
+        on(vm, e, PB, &["DestroyImpl"], 1, true, |_, _, _| Ok(None));
+    }
     on(vm, e, PB, &["DestroyBlock"], 0, false, move |e, vm, a| {
         if legacy_block {
             let p = block_ptr(vm, &a[0])?;
