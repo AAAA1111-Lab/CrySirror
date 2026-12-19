@@ -33,6 +33,11 @@ textures. ShaderLab materials use the shared shader mapping, which may
 approximate the original. Unity 1.x game execution remains unsupported in
 `crysirror play`. See the [original-build validation](../../docs/validation/unity-1x-assets.md).
 
+The asset reader also handles the recursive formats observed in Unity 2.x
+and 3.x and the framed type trees used in Unity 6.6, 6.7 and 7.0 beta.
+UnityFS 9 archives use the per-block storage offsets recorded by the writer.
+See the [format and Mono validation](../../docs/validation/unity-serialized-generations.md).
+
 ## Standalone player bootstrap (adopt)
 
 The desktop `crysirror play` registry tries this adapter after specialized game

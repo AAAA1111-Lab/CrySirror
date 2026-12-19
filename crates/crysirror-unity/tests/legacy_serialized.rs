@@ -78,6 +78,90 @@ fn format5_objects_cannot_overlap_the_metadata() {
 }
 
 #[test]
+#[ignore = "requires the original Unity 2.x and 3.x installer assets"]
+fn unity_2_and_3_installer_assets() -> anyhow::Result<()> {
+    use crysirror_unity::managed::Fields;
+    let root = std::path::PathBuf::from(std::env::var_os("UNITY_23_INSTALLER_ASSETS").unwrap());
+    let read = |path: &str| open(std::fs::read(root.join(path))?);
+    let resource_root = "two/Data/Resources";
+    let big = read(&format!(
+        "{resource_root}/unity default resources player big endian"
+    ))?;
+    let little = read(&format!(
+        "{resource_root}/unity default resources player little endian"
+    ))?;
+    let materials = |file: &SerializedFile| -> anyhow::Result<Vec<Fields>> {
+        assert_eq!(file.format, 6);
+        assert_eq!(file.objects.len(), 129);
+        assert!(file.unity_version.is_empty());
+        file.objects
+            .iter()
+            .filter(|o| o.class_id == class_id::MATERIAL)
+            .map(|o| file.decode(o))
+            .collect()
+    };
+    let materials_be = materials(&big)?;
+    assert_eq!(materials_be.len(), 3);
+    assert_eq!(materials_be, materials(&little)?);
+
+    for (path, format, version, count, game_objects) in [
+        (
+            "two/$DOCUMENTS/Unity Projects/Island Demo/Assets/Islands.unity",
+            6,
+            "",
+            4802,
+            777,
+        ),
+        (
+            "three0/$DOCUMENTS/Unity Projects/Bootcamp Demo/Assets/Bootcamp.unity",
+            8,
+            "3.0.0f2",
+            20380,
+            2477,
+        ),
+        (
+            "three/$DOCUMENTS/Unity Projects/3-5_AngryBots/Assets/AngryBots.unity",
+            9,
+            "3.5.0f5",
+            25218,
+            5118,
+        ),
+    ] {
+        let scene = read(path)?;
+        assert_eq!(scene.format, format, "{path}");
+        assert_eq!(scene.unity_version, version, "{path}");
+        assert_eq!(scene.objects.len(), count, "{path}");
+        for class in [class_id::GAME_OBJECT, class_id::TRANSFORM] {
+            let mut decoded = 0;
+            for object in scene.objects.iter().filter(|o| o.class_id == class) {
+                scene.decode(object).map_err(|e| {
+                    anyhow::anyhow!("{path}, class {class} object {}: {e}", object.path_id)
+                })?;
+                decoded += 1;
+            }
+            assert_eq!(decoded, game_objects, "{path}");
+        }
+    }
+    let resources = read("three/Data/Resources/unity default resources")?;
+    assert_eq!(resources.unity_version, "3.5.3f3");
+    assert_eq!(resources.objects.len(), 131);
+    for object in resources
+        .objects
+        .iter()
+        .filter(|o| o.class_id == class_id::MATERIAL)
+    {
+        resources.decode(object)?;
+    }
+    let stripped = read(
+        "three/Data/PlaybackEngines/windowsstandaloneplayer/Data/Resources/unity default resources",
+    )?;
+    assert_eq!(stripped.unity_version, "3.5.7f5");
+    assert_eq!(stripped.objects.len(), 131);
+    assert!(stripped.types.is_empty());
+    Ok(())
+}
+
+#[test]
 #[ignore = "requires the original Unity 1.x samples named in the validation note"]
 fn unity_1x_installed_assets() -> anyhow::Result<()> {
     let demo = std::path::PathBuf::from(std::env::var_os("UNITY_1X_SAMPLE_DIR").unwrap());

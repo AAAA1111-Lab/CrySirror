@@ -523,7 +523,7 @@ mod memory_tests {
         let object = ObjectInfo { path_id: 7, offset: 0, size: encoded.len() as u32,
             type_id: 128, class_id: 128, type_index: Some(0) };
         let file = SerializedFile {
-            unity_version: "2018.2.21f1".into(), platform: 0, format: 17,
+            unity_version: "2018.2.21f1".into(), platform: 0, format: 17, big_endian: false,
             types: vec![SerializedType { class_id: 128, script_type_index: -1, script_id: None, type_hash: [0; 16],
                 tree: Some(Arc::new(TypeTree { nodes: vec![
                     make_node("Font", "Base", 0, -1),
@@ -563,7 +563,7 @@ mod memory_tests {
         let object = ObjectInfo { path_id: 4, offset: 16, size: encoded.len() as u32 - 16,
             type_id: 187, class_id: 187, type_index: Some(0) };
         let file = SerializedFile {
-            unity_version: "2018.2.21f1".into(), platform: 0, format: 17,
+            unity_version: "2018.2.21f1".into(), platform: 0, format: 17, big_endian: false,
             types: vec![SerializedType { class_id: 187, script_type_index: -1, script_id: None, type_hash: [0; 16],
                 tree: Some(Arc::new(TypeTree { nodes: vec![
                     node("Texture2DArray", "Base", 0),

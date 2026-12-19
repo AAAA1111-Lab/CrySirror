@@ -50,7 +50,8 @@ The original binaries were inspected as data. The import verifies scene
 geometry, material assets and embedded textures in GLB. Runtime graphics,
 original shaders, animation, audio, physics and script execution require
 separate evidence. GooBall's C# assembly and UnityEngine reference the
-Mono 1.1-profile `mscorlib` assembly version 1.0.5000.0. The current CLR
-preflight reports an inconsistent managed-resource directory in the
-original game and UnityEngine assemblies. It also rejects the original
-`mscorlib` metadata. A Unity 1.x game never reached startup in validation.
+Mono 1.1-profile `mscorlib` assembly version 1.0.5000.0. The game assembly
+and UnityEngine have a nonzero RVA for an empty managed-resource directory.
+The CLR now reads both images. Loading their original dependency closure
+still fails identity validation of the Mono 1.1 framework assemblies.
+See the [later compatibility checks](unity-serialized-generations.md).

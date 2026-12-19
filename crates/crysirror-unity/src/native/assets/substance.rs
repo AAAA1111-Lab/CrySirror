@@ -110,6 +110,7 @@ fn fixture() -> SerializedFile {
         unity_version: VERSION.into(),
         platform: 5,
         format: 17,
+        big_endian: false,
         types,
         ref_types: vec![],
         objects,

@@ -14,7 +14,10 @@ impl<'a> Reader<'a> {
         Self { bytes, at: 0, big_endian: false }
     }
     pub(crate) fn big_endian(bytes: &'a [u8]) -> Self {
-        Self { bytes, at: 0, big_endian: true }
+        Self::with_byte_order(bytes, true)
+    }
+    pub(crate) fn with_byte_order(bytes: &'a [u8], big_endian: bool) -> Self {
+        Self { bytes, at: 0, big_endian }
     }
     pub fn position(&self) -> usize {
         self.at
