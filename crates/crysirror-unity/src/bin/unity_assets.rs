@@ -17,7 +17,7 @@ use std::{
 };
 
 const MAX_INPUT: u64 = 256 << 20;
-const USAGE: &str = "crysirror-unity-assets inspect INPUT\ncrysirror-unity-assets scene INPUT NEW_OUTPUT_DIR [--asset-root DIRECTORY]\n\nINPUT is a serialized file (e.g. Contents/Data/level0) or a Unity 1.x .unityweb file. Set --asset-root for project-relative scene references.";
+const USAGE: &str = "crysirror-unity-assets inspect INPUT\ncrysirror-unity-assets scene INPUT NEW_OUTPUT_DIR [--asset-root DIRECTORY] [--stock-resources FILE]\n\nINPUT is a serialized file (e.g. Contents/Data/level0) or a Unity 1.x .unityweb file. Set --asset-root for project-relative scene references. --stock-resources supplies the separate original unity default resources file.";
 
 fn load(file: File) -> Result<Vec<u8>> {
     ensure!(file.metadata()?.is_file(), "expected an asset file");
@@ -63,13 +63,18 @@ fn main() -> Result<()> {
     } else {
         None
     };
-    let root = if let Some(option) = args.next() {
-        ensure!(mode == "scene" && option == "--asset-root", "{USAGE}");
-        Some(PathBuf::from(args.next().context(USAGE)?))
-    } else {
-        None
-    };
-    ensure!(args.next().is_none(), "{USAGE}");
+    let mut root = None;
+    let mut stock = None;
+    while let Some(option) = args.next() {
+        ensure!(mode == "scene", "{USAGE}");
+        let target = match option.to_str() {
+            Some("--asset-root") => &mut root,
+            Some("--stock-resources") => &mut stock,
+            _ => anyhow::bail!("{USAGE}"),
+        };
+        ensure!(target.is_none(), "duplicated Unity asset option {option:?}");
+        *target = Some(PathBuf::from(args.next().context(USAGE)?));
+    }
     let (root, input_name) = input_root(&input, root)?;
     let dir = Dir::open_ambient_dir(root, ambient_authority())?;
     let web = if input.extension().and_then(|s| s.to_str()) == Some("unityweb") {
@@ -87,6 +92,9 @@ fn main() -> Result<()> {
         let (models, report) = legacy_scene::import(
             filename,
             |name| {
+                if name.eq_ignore_ascii_case("library/unity default resources") && let Some(stock) = &stock {
+                    return serialized(File::open_ambient(stock, ambient_authority())?).map(Some);
+                }
                 if let Some(web) = &web {
                     return web.serialized(name);
                 }

@@ -44,6 +44,11 @@ Unity 2.1.0f5 and 2.5.1. For an Editor project use
 so the references can resolve through its `Assets` and `Library` directories.
 See the [Unity 2.x asset validation](../../docs/validation/unity-2x-assets-2026-12-20.md).
 
+The original Unity 3.2.0f4 and 3.3.0f4 Bootcamp projects use format-8
+geometry. Supply their project directory with `--asset-root` and the original
+Player's `unity default resources` with `--stock-resources`. See the
+[Bootcamp asset validation](../../docs/validation/unity-32-33-assets-2026-12-20.md).
+
 ## Standalone player bootstrap (adopt)
 
 The desktop `crysirror play` registry tries this adapter after specialized game

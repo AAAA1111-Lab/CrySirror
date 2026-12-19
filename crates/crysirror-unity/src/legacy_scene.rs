@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Static scenes from early format-5 and format-6 files, using the shared GLB importer.
+//! Static scenes from early recursive type trees, using the shared GLB importer.
 
 use crate::{
     PPtr, SerializedFile, TreeRegistry, class_id,
@@ -14,6 +14,7 @@ use crysirror_image::ImageSurface;
 use std::{collections::HashMap, sync::Arc};
 
 mod mesh20;
+pub(crate) mod mesh8_stock;
 pub(crate) use mesh20::read_bind_poses;
 
 /// Import the static geometry of `name`, including the referenced materials
@@ -30,6 +31,8 @@ pub fn import(
         meshes: HashMap::new(),
     };
     let file = assets.file(name)?.context("missing Unity scene")?;
+    ensure!(matches!(file.format, 5 | 6 | 8), "unsupported early Unity scene format {}", file.format);
+    ensure!(!file.types.is_empty(), "missing early Unity scene type trees");
     let mut scene = Scene6::load(&file, &TreeRegistry::default(), &|_| String::new())?;
     let expected = file
         .objects
@@ -91,7 +94,7 @@ impl Assets<'_> {
         }
         let file = (self.open)(name)?.map(Arc::new);
         if let Some(file) = &file {
-            ensure!(matches!(file.format, 5 | 6), "Unity asset {name} has unsupported early format {}", file.format);
+            ensure!((5..=8).contains(&file.format), "Unity asset {name} has unsupported early format {}", file.format);
         }
         self.files.insert(name.to_owned(), file.clone());
         Ok(file)
@@ -110,6 +113,37 @@ impl Assets<'_> {
         );
         source.decode(obj)
     }
+}
+
+fn original_stock8(file: &SerializedFile, name: &str) -> bool {
+    name.eq_ignore_ascii_case("library/unity default resources")
+        && (file.format, file.platform, file.big_endian) == (8, 5, false)
+        && file.unity_version == "3.2.0b3"
+        && file.types.is_empty()
+}
+
+fn stock_material8(bytes: &[u8]) -> Result<Fields> {
+    let material = crate::classes::Material::read_stock8(bytes)?;
+    let pair = |name, value| Value::Struct(Fields(vec![
+        ("first".into(), Value::String(name)),
+        ("second".into(), value),
+    ]));
+    let textures = material.textures.into_iter().map(|(key, texture)| pair(key, Value::Struct(Fields(vec![
+        ("m_Texture".into(), Value::PPtr(texture.texture)),
+        ("m_Scale".into(), Value::Floats(texture.scale.to_vec())),
+        ("m_Offset".into(), Value::Floats(texture.offset.to_vec())),
+    ])))).collect();
+    let floats = material.floats.into_iter().map(|(key, value)| pair(key, Value::Float(f64::from(value)))).collect();
+    let colors = material.colors.into_iter().map(|(key, value)| pair(key, Value::Floats(value.to_vec()))).collect();
+    Ok(Fields(vec![
+        ("m_Name".into(), Value::String(material.name)),
+        ("m_Shader".into(), Value::PPtr(material.shader)),
+        ("m_SavedProperties".into(), Value::Struct(Fields(vec![
+            ("m_TexEnvs".into(), Value::Array(textures)),
+            ("m_Floats".into(), Value::Array(floats)),
+            ("m_Colors".into(), Value::Array(colors)),
+        ]))),
+    ]))
 }
 
 impl SceneAssets for Assets<'_> {
@@ -132,6 +166,11 @@ impl SceneAssets for Assets<'_> {
             return Ok(None);
         };
         let fields = match obj.class_id {
+            class_id::MATERIAL if original_stock8(&source, target) => stock_material8(&source.bytes(obj)?)?,
+            world6::SHADER if original_stock8(&source, target) => {
+                let name = crate::classes::shader_name(&source.bytes(obj)?)?;
+                Fields(vec![("m_Name".into(), Value::String(name))])
+            }
             class_id::MATERIAL | world6::SHADER => source.decode(obj)?,
             _ => Fields::default(),
         };
@@ -143,11 +182,18 @@ impl SceneAssets for Assets<'_> {
         if let Some(mesh) = self.meshes.get(&key) {
             return Ok(mesh.clone());
         }
+        let source = self.file(file)?.context("missing Unity mesh source")?;
+        if original_stock8(&source, file) {
+            let info = source.object(path_id).context("missing Unity format-8 stock Mesh")?;
+            ensure!(info.class_id == class_id::MESH, "unexpected Unity format-8 stock class");
+            let decoded = Arc::new(mesh8_stock::decode(&source.bytes(info)?)?.geometry);
+            self.meshes.insert(key, decoded.clone());
+            return Ok(decoded);
+        }
         let fields = self.fields(file, path_id, class_id::MESH)?;
         let decoded = if fields.get("m_IndexBuffer").is_some() {
-            let source = self.file(file)?.context("missing Unity mesh source")?;
             ensure!(
-                source.format == 6 || source.big_endian,
+                source.format != 5 || source.big_endian,
                 "Unity format-5 indexed mesh requires the original byte order"
             );
             mesh20::decode(&fields, source.format, source.big_endian)?
@@ -319,6 +365,72 @@ mod tests {
             index_digest(&referenced),
             "25bcd102fbd8369c1ec48af749f0001fa36f64f40458c2aa50e87ef6e7e35d52"
         );
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "set UNITY_3_BOOTCAMP_PROJECT and UNITY_3_BOOTCAMP_STOCK to the original 3.2.0f4 or 3.3.0f4 example and resource file"]
+    fn original_unity_32_33_bootcamp_exports_static_models() -> Result<()> {
+        const SCENE: &str = "Assets/Bootcamp.unity";
+        const STOCK: &str = "library/unity default resources";
+        let project = PathBuf::from(std::env::var_os("UNITY_3_BOOTCAMP_PROJECT").context("UNITY_3_BOOTCAMP_PROJECT")?);
+        let stock = PathBuf::from(std::env::var_os("UNITY_3_BOOTCAMP_STOCK").context("UNITY_3_BOOTCAMP_STOCK")?);
+        let mut open_file = |name: &str| {
+            let path = if name == STOCK { stock.clone() } else { project.join(name) };
+            path.is_file().then(|| open(&path)).transpose()
+        };
+        let mut assets = Assets { open: &mut open_file, files: HashMap::new(), meshes: HashMap::new() };
+        let scene = assets.file(SCENE)?.context("original Bootcamp scene")?;
+        assert_eq!((scene.unity_version.as_str(), scene.format, scene.platform), ("3.0.0f2", 8, -2));
+        assert_eq!((scene.objects.len(), scene.externals.len()), (20_380, 549));
+        let filter = scene.decode(scene.object(6473).context("Bootcamp stock MeshFilter")?)?;
+        let (file, path, class, _) = assets.object(SCENE, filter.pptr("m_Mesh").context("MeshFilter.m_Mesh")?)?
+            .context("Bootcamp Cube resource")?;
+        assert_eq!((file.as_str(), path, class), (STOCK, 10202, class_id::MESH));
+        let stock = assets.file(STOCK)?.context("original resource file")?;
+        assert!(original_stock8(&stock, STOCK));
+        assert_eq!(stock.objects.iter().filter(|object| object.class_id == class_id::MESH).count(), 9);
+        for (path, vertices, triangles) in [
+            (10200, 439, 760), (10202, 24, 12), (10203, 124, 80), (10204, 121, 200),
+            (10205, 410, 670), (10206, 88, 80), (10207, 525, 760), (10208, 412, 670),
+            (10209, 121, 200),
+        ] {
+            let mesh = assets.mesh(STOCK, path)?;
+            for len in [mesh.positions.len(), mesh.normals.len(), mesh.tangents.len(), mesh.uv[0].len()] {
+                assert_eq!(len, vertices, "stock Mesh {path}");
+            }
+            assert_eq!(mesh.indices.len(), triangles * 3);
+        }
+        let cube = assets.mesh(STOCK, 10202)?;
+        assert_eq!(index_digest(&cube), "d105b81edc5ed352c7e39b7810c096f710651b32b03300bae8ddbba7bf834d66");
+        let (_, _, _, fields) = assets.object(STOCK, PPtr { file_id: 0, path_id: 10302 })?.context("Default-Diffuse")?;
+        let (_, _, _, shader) = assets.object(STOCK, fields.pptr("m_Shader").context("Default-Diffuse shader")?)?
+            .context("Diffuse shader")?;
+        let material = world6::UnityMaterial::decode(&fields, world6::shader_name(&shader));
+        assert_eq!(material.name, "Default-Diffuse");
+        assert_eq!(material.shader, "Diffuse");
+        assert_eq!(material.colors["_Color"], [1., 1., 1., 0.5]);
+        drop(assets);
+
+        let (models, report) = import(SCENE, open_file, &GlbOptions::default())?;
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        assert_eq!((report.renderers, report.materials, report.textures), (1089, 56, 80));
+        assert_eq!(models.len(), 2);
+        let mut skins = 0;
+        let mut soldier = false;
+        for glb in models {
+            assert_eq!(&glb[..4], b"glTF");
+            let json_bytes = u32::from_le_bytes(glb[12..16].try_into()?) as usize;
+            let doc: serde_json::Value = serde_json::from_slice(&glb[20..20 + json_bytes])?;
+            skins += doc["skins"].as_array().context("Bootcamp GLB skin array")?.len();
+            soldier |= doc["meshes"].as_array().context("Bootcamp GLB meshes")?.iter().any(|mesh| {
+                mesh["name"] == "Soldier" && mesh["primitives"].as_array().is_some_and(|primitives| {
+                    primitives.len() == 2 && primitives.iter().all(|p| p["attributes"]["JOINTS_0"].is_number())
+                })
+            });
+        }
+        assert_eq!(skins, 11);
+        assert!(soldier, "original Soldier skin and two material primitives did not reach the GLB");
         Ok(())
     }
 

@@ -262,6 +262,14 @@ impl Material {
     pub fn read_56(bytes: &[u8]) -> Result<Self> {
         Self::read_layout(bytes, true)
     }
+    pub(crate) fn read_stock8(bytes: &[u8]) -> Result<Self> {
+        let mut r = Reader::new(bytes);
+        let name = r.string()?;
+        let shader = r.pptr()?;
+        let mat = Self::read_properties(&mut r, name, shader, Vec::new(), -1, false)?;
+        ensure!(r.remaining() == 0, "unexpected fields in the Unity format-8 stock material");
+        Ok(mat)
+    }
     fn read_layout(bytes: &[u8], unity56: bool) -> Result<Self> {
         let mut r = Reader::new(bytes);
         let name = r.string()?;
@@ -277,11 +285,23 @@ impl Material {
             for _ in 0..r.count(8)? { r.string()?; r.string()?; }
             for _ in 0..r.count(4)? { r.string()?; }
         }
+        Self::read_properties(&mut r, name, shader, keywords, render_queue, unity56)
+    }
+
+    fn read_properties(
+        r: &mut Reader<'_>,
+        name: String,
+        shader: PPtr,
+        keywords: Vec<String>,
+        render_queue: i32,
+        unity56: bool,
+    ) -> Result<Self> {
         let n = r.count(28)?;
         let mut textures = Vec::with_capacity(n);
         for _ in 0..n {
             let key = r.string()?;
-            textures.push((key, TexEnv { texture: pointer(&mut r)?, scale: r.f32s()?, offset: r.f32s()? }));
+            let texture = if unity56 { r.pptr64()? } else { r.pptr()? };
+            textures.push((key, TexEnv { texture, scale: r.f32s()?, offset: r.f32s()? }));
         }
         let n = r.count(8)?;
         let mut floats = Vec::with_capacity(n);

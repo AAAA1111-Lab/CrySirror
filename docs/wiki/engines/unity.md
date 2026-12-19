@@ -67,6 +67,7 @@ At least one release uses the listed engine. **Unverified** means this page has 
 
 ## Validation
 
+- [Unity 3.2 and 3.3 Bootcamp static scenes (2026-12-20)](../../validation/unity-32-33-assets-2026-12-20.md)
 - [Unity 2.x stock geometry and original Island scene import (2026-12-20)](../../validation/unity-2x-assets-2026-12-20.md)
 - [Unity 5.0–5.6 Win64 stock geometry and desktop rendering (2026-12-20)](../../validation/unity-5-stock-geometry-2026-12-20.md)
 - [Unity 5.0 and 5.1 Win64 format-15 mainData startup (2026-12-20)](../../validation/unity-50-51-main-data-2026-12-20.md)

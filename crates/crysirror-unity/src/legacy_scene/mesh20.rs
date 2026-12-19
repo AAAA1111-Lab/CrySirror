@@ -1,26 +1,30 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Indexed meshes from the Unity 2.0–2.5 recursive type trees.
+//! Indexed meshes from the Unity 2.x and early Unity 3.x recursive type trees.
 use super::{Fields, Mesh6, SubMesh6, Value, structure, vector};
 use anyhow::{Context, Result, bail, ensure};
 
 pub(super) fn decode(fields: &Fields, format: u32, big_endian: bool) -> Result<Mesh6> {
+    let separate_basis = format == 8;
+    if separate_basis {
+        ensure!(!big_endian && fields.int("m_MeshCompression") == Some(0), "unsupported format-8 Mesh vertex encoding");
+    }
     let records = |name| {
         fields
             .array(name)
-            .with_context(|| format!("Unity 2.0 Mesh.{name}"))
+            .with_context(|| format!("early Unity Mesh.{name}"))
     };
-    ensure!(records("m_UV1")?.is_empty(), "unsupported early Unity Mesh.m_UV1");
+    ensure!(separate_basis || records("m_UV1")?.is_empty(), "unsupported early Unity Mesh.m_UV1");
     ensure!(
         fields.int("m_Use16BitIndices") == Some(1),
-        "unsupported Unity 2.0 Mesh index width"
+        "unsupported early Unity Mesh index width"
     );
     let Some(Value::Bytes(raw)) = fields.get("m_IndexBuffer") else {
-        bail!("missing Unity 2.0 Mesh index buffer");
+        bail!("missing early Unity Mesh index buffer");
     };
     let xyz = ["x", "y", "z"];
     let vertices = records("m_Vertices")?;
     let n = vertices.len();
-    ensure!(n <= 65536, "Unity 2.0 Mesh exceeds UInt16 vertex space");
+    ensure!(n <= 65536, "early Unity Mesh exceeds UInt16 vertex space");
     let mut mesh = Mesh6 {
         name: fields.string("m_Name").unwrap_or("").to_owned(),
         positions: vertices
@@ -29,33 +33,33 @@ pub(super) fn decode(fields: &Fields, format: u32, big_endian: bool) -> Result<M
             .collect::<Result<_>>()?,
         ..Default::default()
     };
-    let basis = records("m_TangentSpace")?;
-    let uv = records("m_UV")?;
     let colors = records("m_Colors")?;
-    ensure!(colors.is_empty() || (format == 6 && !big_endian && colors.len() == n),
+    ensure!(colors.is_empty() || (matches!(format, 6 | 8) && !big_endian && colors.len() == n),
         "unsupported early Unity Mesh.m_Colors layout");
-    ensure!(
-        (basis.is_empty() || basis.len() == n) && (uv.is_empty() || uv.len() == n),
-        "Unity 2.0 Mesh channel count mismatch"
-    );
-    for record in basis {
-        let frame = structure(record)?;
-        mesh.normals.push(vector(
-            frame.fields("normal").context("Unity 2.0 Mesh normal")?,
-            xyz,
-        )?);
-        let [x, y, z] = vector(
-            frame.fields("tangent").context("Unity 2.0 Mesh tangent")?,
-            xyz,
-        )?;
-        let [w] = vector(frame, ["handedness"])?;
-        mesh.tangents.push([x, y, z, w]);
+    if separate_basis {
+        mesh.normals = vertex_channel(records("m_Normals")?, xyz, n)?;
+        mesh.tangents = vertex_channel(records("m_Tangents")?, ["x", "y", "z", "w"], n)?;
+        mesh.uv[1] = vertex_channel(records("m_UV1")?, ["x", "y"], n)?;
+    } else {
+        let basis = records("m_TangentSpace")?;
+        ensure!(basis.is_empty() || basis.len() == n, "early Unity Mesh tangent space count mismatch");
+        for record in basis {
+            let frame = structure(record)?;
+            mesh.normals.push(vector(
+                frame.fields("normal").context("Unity 2.0 Mesh normal")?,
+                xyz,
+            )?);
+            let [x, y, z] = vector(
+                frame.fields("tangent").context("Unity 2.0 Mesh tangent")?,
+                xyz,
+            )?;
+            let [w] = vector(frame, ["handedness"])?;
+            mesh.tangents.push([x, y, z, w]);
+        }
     }
-    for record in uv {
-        mesh.uv[0].push(vector(structure(record)?, ["x", "y"])?);
-    }
+    mesh.uv[0] = vertex_channel(records("m_UV")?, ["x", "y"], n)?;
     for record in colors {
-        let packed = structure(record)?.int("rgba").context("Unity format-6 packed vertex color")?;
+        let packed = structure(record)?.int("rgba").context("early Unity packed vertex color")?;
         let channels = u32::try_from(packed)?.to_le_bytes();
         mesh.colors.push(channels.map(|channel| f32::from(channel) / 255.));
     }
@@ -80,16 +84,21 @@ pub(super) fn decode(fields: &Fields, format: u32, big_endian: bool) -> Result<M
     );
 
     let parts = records("m_SubMeshes")?;
-    ensure!(!parts.is_empty() && (format == 6 || parts.len() == 1), "unsupported early Unity Mesh submesh count");
+    ensure!(!parts.is_empty() && (format != 5 || parts.len() == 1), "unsupported early Unity Mesh submesh count");
     let skin = records("m_Skin")?;
     if !skin.is_empty() {
-        ensure!(format == 6, "unsupported Unity format-5 Mesh.m_Skin");
+        ensure!(matches!(format, 6 | 8), "unsupported early Unity Mesh.m_Skin");
         read_skin(&mut mesh, skin, records("m_BindPose")?)?;
     }
     for part in parts {
         append_submesh(&mut mesh, structure(part)?, raw, big_endian)?;
     }
     Ok(mesh)
+}
+
+fn vertex_channel<const N: usize>(records: &[Value], keys: [&str; N], count: usize) -> Result<Vec<[f32; N]>> {
+    ensure!(records.is_empty() || records.len() == count, "early Unity Mesh vertex channel count mismatch");
+    records.iter().map(|record| vector(structure(record)?, keys)).collect()
 }
 
 fn append_submesh(mesh: &mut Mesh6, part: &Fields, buffer: &[u8], big_endian: bool) -> Result<()> {
@@ -173,17 +182,17 @@ pub(crate) fn read_bind_poses(poses: &[Value]) -> Result<Vec<[f32; 16]>> {
 }
 
 fn read_skin(mesh: &mut Mesh6, influences: &[Value], poses: &[Value]) -> Result<()> {
-    ensure!(influences.len() == mesh.positions.len(), "Unity format-6 skin shape");
+    ensure!(influences.len() == mesh.positions.len(), "early Unity skin shape");
     mesh.bind_poses = read_bind_poses(poses)?;
     for influence in influences {
         let influence = structure(influence)?;
         let weights = vector(influence, ["weight[0]", "weight[1]", "weight[2]", "weight[3]"])?;
         ensure!(weights.iter().all(|&weight| weight >= 0.) && (weights.iter().sum::<f32>() - 1.).abs() < 0.002,
-            "invalid Unity format-6 skin weights");
+            "invalid early Unity skin weights");
         let mut joints = [0; 4];
         for (i, joint) in joints.iter_mut().enumerate() {
-            *joint = u16::try_from(influence.int(&format!("boneIndex[{i}]")).context("Unity format-6 joint")?)?;
-            ensure!(poses.is_empty() || usize::from(*joint) < poses.len(), "Unity format-6 joint outside bind poses");
+            *joint = u16::try_from(influence.int(&format!("boneIndex[{i}]")).context("early Unity joint")?)?;
+            ensure!(poses.is_empty() || usize::from(*joint) < poses.len(), "early Unity joint outside bind poses");
         }
         mesh.weights.push(weights);
         mesh.joints.push(joints);
