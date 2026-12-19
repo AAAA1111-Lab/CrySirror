@@ -594,7 +594,14 @@ mod tests {
         check_indexed_stock(&mut assets, &file)
     }
 
-    fn check_format6_island(project: &Path, stock: &Path, owner: i64, filter: i64, stock_count: usize) -> Result<()> {
+    fn check_format6_island(
+        project: &Path,
+        stock: &Path,
+        owner: i64,
+        filter: i64,
+        stock_count: usize,
+        check_meshes: impl Fn(&mut Assets<'_>, &str) -> Result<()>,
+    ) -> Result<()> {
         for (order, big_endian) in [("little", false), ("big", true)] {
             let builtin = stock.join(format!("unity default resources player {order} endian"));
             let mut open_file = |name: &str| match name {
@@ -615,7 +622,7 @@ mod tests {
             assert_eq!((path, class), (10205, class_id::MESH));
             let source = assets.file(&file)?.context("original stock resources")?;
             assert_eq!((source.format, source.big_endian, source.objects.len()), (6, big_endian, stock_count));
-            check_indexed_stock(&mut assets, &file)?;
+            check_meshes(&mut assets, &file)?;
         }
         Ok(())
     }
@@ -625,7 +632,7 @@ mod tests {
     fn original_unity_251_island_uses_format6_meshes_in_both_byte_orders() -> Result<()> {
         let root = PathBuf::from(std::env::var_os("UNITY_25_INSTALLER_EXTRACT").context("UNITY_25_INSTALLER_EXTRACT")?);
         check_format6_island(&root.join("$DOCUMENTS/Unity Projects/Island Demo"),
-            &root.join("Data/Resources"), 4748, 4751, 126)
+            &root.join("Data/Resources"), 4748, 4751, 126, check_indexed_stock)
     }
 
     #[test]
@@ -633,7 +640,7 @@ mod tests {
     fn original_unity_210_island_uses_format6_meshes_in_both_byte_orders() -> Result<()> {
         let root = PathBuf::from(std::env::var_os("UNITY_21_INSTALLER_EXTRACT").context("UNITY_21_INSTALLER_EXTRACT")?);
         let project = root.join("example/Unity/Island Demo");
-        check_format6_island(&project, &root.join("original/Unity/Unity.app/Contents/Resources"), 69, 72, 121)?;
+        check_format6_island(&project, &root.join("original/Unity/Unity.app/Contents/Resources"), 69, 72, 121, check_indexed_stock)?;
         let (models, report) = import("assets/islands.unity", |name| {
             let path = project.join(name);
             path.is_file().then(|| open(&path)).transpose()
@@ -646,6 +653,46 @@ mod tests {
         assert!(json["skins"].as_array().is_some_and(|skins| skins.iter().any(|skin| {
             skin["joints"].as_array().is_some_and(|joints| joints.len() == 11)
         })), "original 2.1 renderer bind poses did not reach the GLB");
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "set UNITY_26_INSTALLER_EXTRACT to the original Unity 2.6.1 Windows Editor archive extraction"]
+    fn original_unity_261_island_uses_separate_mesh_basis() -> Result<()> {
+        let root = PathBuf::from(std::env::var_os("UNITY_26_INSTALLER_EXTRACT").context("UNITY_26_INSTALLER_EXTRACT")?);
+        let project = root.join("$DOCUMENTS/Unity Projects/Island Demo");
+        check_format6_island(&project, &root.join("Data/Resources"), 4748, 4751, 129, |assets, file| {
+            for (path, vertices, triangles) in [
+                (10200, 421, 760), (10202, 24, 12), (10203, 106, 80), (10204, 121, 200),
+                (10205, 409, 670), (10206, 106, 80), (10207, 421, 760), (10208, 409, 670), (10209, 121, 200),
+            ] {
+                let mesh = assets.mesh(file, path)?;
+                assert_eq!(mesh.positions.len(), vertices);
+                assert_eq!(mesh.normals.len(), vertices);
+                assert_eq!(mesh.tangents.len(), vertices);
+                assert_eq!(mesh.uv[0].len(), vertices);
+                assert_eq!(mesh.indices.len(), triangles * 3);
+            }
+            let referenced = assets.mesh(file, 10205)?;
+            assert_eq!(referenced.name, "polySurface2");
+            assert_eq!(index_digest(&referenced), "40d616fb6d96ca7ee5cba601264197516a8655066d494d83cece708938313074");
+            Ok(())
+        })?;
+
+        let (models, report) = import("assets/islands.unity", |name| {
+            let path = project.join(name);
+            path.is_file().then(|| open(&path)).transpose()
+        }, &GlbOptions::default())?;
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        assert_eq!((report.renderers, report.materials, report.textures), (163, 16, 15));
+        let [glb] = models.as_slice() else { anyhow::bail!("expected one original Unity 2.6.1 Island GLB") };
+        let json_bytes = u32::from_le_bytes(glb[12..16].try_into()?) as usize;
+        let doc: serde_json::Value = serde_json::from_slice(&glb[20..20 + json_bytes])?;
+        assert!(doc["meshes"].as_array().context("Island GLB meshes")?.iter().any(|mesh| {
+            mesh["name"] == "Seagull" && mesh["primitives"].as_array().is_some_and(|primitives| {
+                primitives.iter().any(|primitive| primitive["attributes"]["JOINTS_0"].is_number())
+            })
+        }));
         Ok(())
     }
 

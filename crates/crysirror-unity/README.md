@@ -39,7 +39,7 @@ UnityFS 9 archives use the per-block storage offsets recorded by the writer.
 See the [format and Mono validation](../../docs/validation/unity-serialized-generations.md).
 
 The static importer also loads the format-6 Island projects supplied with
-Unity 2.1.0f5 and 2.5.1. For an Editor project use
+Unity 2.1.0f5, 2.5.1 and 2.6.1. For an Editor project use
 `crysirror-unity-assets scene "$project/Assets/Islands.unity" "$output" --asset-root "$project"`
 so the references can resolve through its `Assets` and `Library` directories.
 See the [Unity 2.x asset validation](../../docs/validation/unity-2x-assets-2026-12-20.md).

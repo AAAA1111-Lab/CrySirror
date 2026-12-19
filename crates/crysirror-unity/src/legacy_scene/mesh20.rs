@@ -4,9 +4,15 @@ use super::{Fields, Mesh6, SubMesh6, Value, structure, vector};
 use anyhow::{Context, Result, bail, ensure};
 
 pub(super) fn decode(fields: &Fields, format: u32, big_endian: bool) -> Result<Mesh6> {
-    let separate_basis = format == 8;
+    // Unity 2.6 keeps the format-6 envelope while storing normals and tangents
+    // in individual arrays beside the optional compressed mesh.
+    let separate_basis = format == 8 || (format == 6
+        && fields.fields("m_CompressedMesh").is_some()
+        && fields.array("m_Normals").is_some()
+        && fields.array("m_Tangents").is_some());
     if separate_basis {
-        ensure!(!big_endian && fields.int("m_MeshCompression") == Some(0), "unsupported format-8 Mesh vertex encoding");
+        ensure!((format != 8 || !big_endian) && fields.int("m_MeshCompression") == Some(0),
+            "unsupported early Unity Mesh vertex encoding");
     }
     let records = |name| {
         fields
