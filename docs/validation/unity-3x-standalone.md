@@ -40,7 +40,8 @@ frame with an invalid RIFF header. The audio output was captured offline.
 The Rust suite returned 251 passes, 248 fixture-dependent skips, and one
 existing UNet failure (`unet_profile_does_not_override_managed_wrappers`).
 The same failure reproduces on the pre-port test binary. The Python Unity
-schema tooling test passed.
+schema tooling test passed. A later Release run passed all 254 ordinary
+tests after the obsolete UNet registration was removed.
 
 ## Fixture setup
 

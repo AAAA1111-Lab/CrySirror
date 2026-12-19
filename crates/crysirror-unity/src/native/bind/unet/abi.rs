@@ -18,7 +18,6 @@ pub(super) const CALLS: &[(u8, Kind, &str, usize, bool)] = &[
     (4, NetworkTransport, "Internal_ConnectEndPoint", 5, true),
     (4, NetworkTransport, "SetPacketStat", 4, true),
     (4, NetworkTransport, "SetMulticastLock", 1, true),
-    (4, NetworkTransport, "LoadEncryptionLibraryInternal", 1, true),
     (4, NetworkTransport, "UnloadEncryptionLibraryInternal", 0, true),
     (4, NetworkTransport, "IsEncryptionActiveInternal", 0, true),
     (4, NetworkTransport, "GetEncryptionSafeMaxPacketSizeInternal", 1, true),
