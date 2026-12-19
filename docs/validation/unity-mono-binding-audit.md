@@ -90,3 +90,8 @@ rotation update the live body before the fixed step publishes its pose to the
 Transform. The tests also cover sleep and wake, live collider bounds and
 properties, attached-body identity and transforms. All 256 regular tests
 passed in the same Release build.
+
+With this pass the original 36-profile comparison found 127,934 candidates
+and 100,471 unbound rows. The wider scan also loaded 2.0.0, 2.1.0, 2.5.1,
+2.6.1, 4.7.2f1, 5.6.2f1 and 5.6.7f1. Across the 43 profiles there were
+248,051 declarations, 143,030 candidates and 105,021 unbound rows.
