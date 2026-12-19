@@ -22,7 +22,7 @@ pub(super) fn detect(
         };
         let root = dir.join(data);
         if !root.join("globalgamemanagers").is_file() {
-            if let Some(size) = legacy_win32(dir, &root)? {
+            if let Some(size) = legacy_standalone(dir, &root)? {
                 candidates.push((exe, data, "mono", Some(size)));
             }
             continue;
@@ -82,7 +82,7 @@ pub(super) fn detect(
     }))
 }
 
-fn legacy_win32(dir: &SourcePath, data: &SourcePath) -> Result<Option<[u32; 2]>> {
+fn legacy_standalone(dir: &SourcePath, data: &SourcePath) -> Result<Option<[u32; 2]>> {
     let main = data.join("mainData");
     let framework = data.join("Managed/UnityEngine.dll");
     let corlib = data.join("Managed/mscorlib.dll");
@@ -99,5 +99,5 @@ fn legacy_win32(dir: &SourcePath, data: &SourcePath) -> Result<Option<[u32; 2]>>
     let open = |path| {
         Ok::<_, anyhow::Error>(crate::source_path::SourceFile::open(confined(path)?)?.into_reader())
     };
-    crysirror_unity::player::probe_unity3_win32(open(framework)?, open(main)?)
+    crysirror_unity::player::probe_unity3_standalone(open(framework)?, open(main)?)
 }

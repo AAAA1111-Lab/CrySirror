@@ -19,6 +19,9 @@ pub(super) fn source_icall(
     parameters: impl FnOnce(&crysirror_dotnet::clr::metadata::Assembly) -> Option<Vec<TypeSig>>,
     arity: usize,
 ) -> bool {
+    if !exact_release(&e.unity_version) {
+        return false;
+    }
     (|| {
         let module = crate::player_objects::original_unity3_engine(vm, &e.unity_version)?;
         let a = vm.assembly(module).ok()?;

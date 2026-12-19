@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MPL-2.0
-"""Author two original-format Win32 format-8 data files. Not an Editor export."""
+"""Author two historical Windows player scenes using local Unity assemblies."""
 import argparse
 from pathlib import Path
 import shutil
 import struct
 import subprocess
+
+UNITY_35 = "3.5.7f6"
 
 def u32(x): return struct.pack("<I", x)
 def i32(x): return struct.pack("<i", x)
@@ -18,10 +20,12 @@ def field(s):
 def pptr(path, file=0): return le([file, path])
 def strings(values): return u32(len(values)) + b"".join(map(field, values))
 def encode(rel, rows, externals=()):
+    format_9 = rel == UNITY_35
     body = bytearray()
-    meta = bytearray(b"\0" + rel.encode() + b"\0" + le([5, 0, 0, len(rows)]))
+    order = b"" if format_9 else b"\0"
+    meta = bytearray(order + rel.encode() + b"\0" + le([19 if format_9 else 5, 0, 0, len(rows)]))
     for key, klass, value in rows:
-        offset = 16 + len(body)
+        offset = len(body) if format_9 else 16 + len(body)
         assert offset % 4 == 0
         meta += struct.pack("<iIIiHH", key, offset, len(value), klass, klass, 0)
         body += align(value)
@@ -29,15 +33,22 @@ def encode(rel, rows, externals=()):
     for name in externals:
         meta += b"\0" * 21 + name.encode() + b"\0"
     meta += b"\0" # user info
+    if format_9:
+        preamble = align(bytes(20) + meta)
+        header = struct.pack(">4I", len(meta), len(preamble) + len(body), 9, len(preamble))
+        return header + preamble[16:] + body
     return struct.pack(">4I", len(meta), 16+len(body)+len(meta), 8, 0) + body + meta
-def scene(stage):
+def scene(stage, format_9):
     name = "First" if stage == 0 else "Second"
     color = [0.,0.,1.,1.] if stage == 0 else [0.,1.,0.,1.]
     owner = le([3,4,0,2,20,0,3,114,0,4,0]) + field(name) + struct.pack("<HB",5,1)
     transform = pptr(1) + floats([0.,0.,0.,1.,0.,0.,-10.,1.,1.,1.]) + u32(0) + pptr(0)
     camera = pptr(1) + b"\1\0\0\0" + u32(2) + floats(color + [0.,0.,1.,1.,.3,1000.,60.]) + bytes(4) + floats([5.,0.]) + struct.pack("<Ii", 0xffffffff,-1) + pptr(0)
+    if format_9:
+        camera += b"\0"  # m_HDR
     mono = pptr(1) + b"\1\0\0\0" + pptr(5) + field("")
-    script = field(name) + field(name) + field("HistoricalFixture") + field("FixtureRoot.dll") + b"\0"
+    properties = bytes(8) if format_9 else b""
+    script = field(name) + properties + field(name) + field("HistoricalFixture") + field("FixtureRoot.dll") + b"\0"
     return [(1,1,owner),(2,4,transform),(3,20,camera),(4,114,mono),(5,115,script)]
 def stock_cube():
     go = le([3,4,0,22,33,0,23,23,0,24,0]) + field("Stock3D") + struct.pack("<HB",0,1)
@@ -47,16 +58,22 @@ def stock_cube():
     return [(21,1,go),(22,4,transform),(23,33,meshfilter),(24,23,renderer)]
 def main():
     arg=argparse.ArgumentParser()
-    arg.add_argument("release", choices=["3.0.0f5", "3.1.0f4"])
+    arg.add_argument("release", choices=["3.0.0f5", "3.1.0f4", UNITY_35])
     arg.add_argument("original_managed", type=Path)
     arg.add_argument("output", type=Path)
     arg.add_argument("--compare-profiles", action="store_true", help="write mismatch control in addition to both scenes")
     arg.add_argument("--builtins", type=Path, help="stage an original local Win32 built-in Cube and Diffuse material")
     a=arg.parse_args()
+    format_9 = a.release == UNITY_35
+    if format_9 and (a.builtins or a.compare_profiles):
+        arg.error("--builtins and --compare-profiles only apply to the format-8 fixtures")
     out=a.output / "Fixture_Data"
     managed=out / "Managed"
     managed.mkdir(parents=True, exist_ok=True)
-    for name in ("mscorlib.dll", "System.dll", "System.Xml.dll", "System.Core.dll", "Mono.Security.dll", "Boo.Lang.dll", "UnityScript.Lang.dll", "UnityEngine.dll"):
+    libraries = ("mscorlib.dll", "System.dll", "System.Xml.dll", "UnityEngine.dll")
+    if not format_9:
+        libraries += ("System.Core.dll", "Mono.Security.dll", "Boo.Lang.dll", "UnityScript.Lang.dll")
+    for name in libraries:
         source=(a.original_managed/name).resolve(strict=True)
         target=managed/name
         # Launcher reads must stay within the authored install directory.
@@ -66,20 +83,25 @@ def main():
         ["mcs","-nologo","-nostdlib","-sdk:2","-target:library",
          f"-r:{managed/'mscorlib.dll'}",f"-r:{managed/'UnityEngine.dll'}",f"-out:{managed/'FixtureRoot.dll'}",
          str(Path(__file__).with_name("FixtureRoot.cs"))],check=True)
-    build= strings(["Assets/First.unity","Assets/Second.unity"]) + bytes(8) + field(a.release) + field("")
+    build = align(strings(["Assets/First.unity","Assets/Second.unity"]) + bytes(10 if format_9 else 8))
+    build += field(a.release) + field("")
     manager=u32(1) + pptr(5) + strings(["FixtureRoot.dll"])
     settings=field("") + bytes(20) + field("Historical Test") + field("Format 8 測試") + le([320,240])
     resource = u32(1) + field("catalog/sentinel") + pptr(14)
+    if format_9:
+        build += u32(0)  # BuildSettings map
+        settings = bytes(24) + field("Historical Test") + field("Format 9 測試") + field("") + le([320,240])
+        resource += u32(0)  # ResourceManager.m_DependentAssets
     text = field("Sentinel") + field("Unity 3.0 — scene resource") + field("Assets/Resources/Catalog/Sentinel.txt")
-    authored=scene(0)+[(10,141,build),(11,116,manager),(12,129,settings),(13,147,resource),(14,49,text)]
+    authored=scene(0, format_9)+[(10,141,build),(11,116,manager),(12,129,settings),(13,147,resource),(14,49,text)]
     if a.builtins:
         stock=out/"Resources"
         stock.mkdir(exist_ok=True)
         shutil.copyfile(a.builtins, stock/"unity default resources")
         authored += stock_cube()
     (out/"mainData").write_bytes(encode(a.release, authored, ["library/unity default resources"] if a.builtins else []))
-    (out/"level0").write_bytes(encode(a.release, scene(1)))
+    (out/"level0").write_bytes(encode(a.release, scene(1, format_9)))
     if a.compare_profiles:
         other="3.1.0f4" if a.release=="3.0.0f5" else "3.0.0f5"
-        (out/"wrongLevel").write_bytes(encode(other, scene(1)))
+        (out/"wrongLevel").write_bytes(encode(other, scene(1, format_9)))
 if __name__=="__main__": main()

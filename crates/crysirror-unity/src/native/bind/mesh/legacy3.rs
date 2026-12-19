@@ -217,6 +217,9 @@ fn get(e: &Engine, value: &Value) -> R<Arc<MeshData>> {
 /// Only direct ICALLs present in the original exact public Managed image.
 /// Older 1.x can have identical public text but private CIL targets.
 pub(super) fn install(vm: &mut Runtime, e: &Shared) {
+    if !crate::player::legacy3::exact_release(&e.unity_version) {
+        return;
+    }
     let Some(module) = crate::player_objects::original_unity3_engine(vm, &e.unity_version) else {
         return;
     };

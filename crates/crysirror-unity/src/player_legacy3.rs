@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Windows standalone Unity 3.0.0f5 and 3.1.0f4, before wide PPtrs and
-//! globalgamemanagers. Exact native layout evidence is separate from the
-//! format-8 parser (which also opens template files from interim releases).
+//! Windows standalone Unity 3.0.0f5, 3.1.0f4 and Win64 3.5.7f6.
+//! These use mainData and narrow PPtrs. The serialized envelope alone is
+//! insufficient to select the player layout.
 #[path = "player_legacy3/audio.rs"]
 pub(crate) mod audio;
 
@@ -24,6 +24,17 @@ const MAX_ROWS: usize = 65_536;
 
 pub(crate) fn exact_release(version: &str) -> bool {
     matches!(version, "3.0.0f5" | "3.1.0f4")
+}
+
+pub(crate) const UNITY_35: &str = "3.5.7f6";
+
+pub(crate) fn matches_main_data(file: &SerializedFile, version: &str) -> bool {
+    let layout = match version {
+        "3.0.0f5" | "3.1.0f4" => (8, 5),
+        UNITY_35 => (9, 19),
+        _ => return false,
+    };
+    !file.big_endian && file.unity_version == version && (file.format, file.platform) == layout
 }
 
 fn rows(r: &mut Reader<'_>, width: usize, context: &str) -> Result<usize> {
@@ -82,10 +93,10 @@ fn build_scenes(main: &SerializedFile) -> Result<Vec<String>> {
         !paths.is_empty() && paths.iter().all(|p| !p.trim().is_empty()),
         "empty Unity format-8 scene path"
     );
-    let count = if main.unity_version == "3.1.0f4" {
-        8
-    } else {
-        7
+    let count = match main.unity_version.as_str() {
+        "3.1.0f4" => 8,
+        UNITY_35 => 10,
+        _ => 7,
     };
     ensure!(
         r.take(count)?.iter().all(|&flag| flag <= 1),
@@ -93,7 +104,11 @@ fn build_scenes(main: &SerializedFile) -> Result<Vec<String>> {
     );
     align(&mut r)?;
     let _version = string(&mut r)?;
-    let _auth = string(&mut r)?;
+    bytes(&mut r)?;
+    if main.unity_version == UNITY_35 {
+        let count = rows(&mut r, 8, "BuildSettings map")?;
+        r.take(count * 8)?;
+    }
     end(&r, "BuildSettings")?;
     Ok(paths)
 }
@@ -125,14 +140,21 @@ fn identity(
 ) -> Result<(super::PlayerIdentity, [u32; 2])> {
     let b = manager(main, 129)?;
     let mut r = Reader::new(&b);
-    // The two native PlayerSettings transfers share this initial prefix.
-    // Do not use the Editor's extra fields or read/log its license string.
-    let _android_public_key = string(&mut r)?;
-    r.take(4 * 4)?; // orientation, target device, target platform, target resolution
-    ensure!(r.u8()? <= 1, "invalid Unity format-8 audio override flag");
-    align(&mut r)?;
+    if main.unity_version == UNITY_35 {
+        flag(&mut r)?;
+        align(&mut r)?;
+        r.take(5 * 4)?;
+    } else {
+        bytes(&mut r)?;
+        r.take(4 * 4)?;
+        flag(&mut r)?;
+        align(&mut r)?;
+    }
     let company_name = string(&mut r)?;
     let product_name = string(&mut r)?;
+    if main.unity_version == UNITY_35 {
+        bytes(&mut r)?;
+    }
     let default = [r.u32()?, r.u32()?];
     // Later PlayerSettings fields are intentionally not decoded here.
     let dimensions = canvas.unwrap_or(default);
@@ -156,13 +178,30 @@ pub fn probe_unity3_win32(
     framework: Arc<dyn AssetReader>,
     main: Arc<dyn AssetReader>,
 ) -> Result<Option<[u32; 2]>> {
+    probe(framework, main, false)
+}
+
+/// Recognize the original Windows standalone mainData layouts.
+pub fn probe_unity3_standalone(
+    framework: Arc<dyn AssetReader>,
+    main: Arc<dyn AssetReader>,
+) -> Result<Option<[u32; 2]>> {
+    probe(framework, main, true)
+}
+
+fn probe(
+    framework: Arc<dyn AssetReader>,
+    main: Arc<dyn AssetReader>,
+    win64: bool,
+) -> Result<Option<[u32; 2]>> {
     let mut format = [0; 4];
-    if crate::read_exact(main.as_ref(), 8, &mut format).is_err() || u32::from_be_bytes(format) != 8
+    if crate::read_exact(main.as_ref(), 8, &mut format).is_err()
+        || (u32::from_be_bytes(format) != 8 && !(win64 && u32::from_be_bytes(format) == 9))
     {
         return Ok(None);
     }
     let main = SerializedFile::open(main)?;
-    if main.big_endian || main.platform != 5 || !exact_release(&main.unity_version) {
+    if !matches_main_data(&main, &main.unity_version) {
         return Ok(None);
     }
     let bytes = crysirror_resource::read_all(framework.as_ref(), 8 << 20)?;
@@ -191,16 +230,20 @@ pub(super) fn prepare(
     cancel.check()?;
     let mut fmt = [0u8; 4];
     crate::read_exact(source.as_ref(), 8, &mut fmt)?;
-    if u32::from_be_bytes(fmt) != 8 {
+    let format = u32::from_be_bytes(fmt);
+    if !matches!(format, 8 | 9) {
         return Ok(None);
     }
-    let main = SerializedFile::open(source).context("Unity format-8 mainData")?;
-    ensure!(main.platform == 5, "unsupported Unity format-8 target platform {}", main.platform);
-    ensure!(!main.big_endian, "unsupported big-endian Unity format-8 player");
+    let main = SerializedFile::open(source).context("Unity mainData")?;
+    // Early postsplit producers of format 9 can coexist with modern
+    // globalgamemanagers. Only select the named format-9 revision.
+    if format == 9 && main.unity_version != UNITY_35 {
+        return Ok(None);
+    }
     ensure!(
-        exact_release(&main.unity_version),
-        "unverified Unity format-8 release {}",
-        main.unity_version
+        matches_main_data(&main, &main.unity_version),
+        "unverified Unity format-{format} release {} on target platform {}",
+        main.unity_version, main.platform
     );
     let scenes = build_scenes(&main)?;
     let mut scripts = assembly_names(&main)?;
@@ -228,13 +271,13 @@ pub(super) fn prepare(
     )?;
     ensure!(
         crate::player_objects::original_unity3_engine(&vm, &main.unity_version).is_some(),
-        "format-8 mainData does not identify its original Win32 UnityEngine module"
+        "mainData does not identify its original Win32 UnityEngine module or Win64 profile"
     );
     let corlib = vm
         .assemblies()
         .find(|(_, a)| a.name == "mscorlib")
         .map(|(id, _)| id)
-        .context("original Unity compact mscorlib missing")?;
+        .context("original Unity mscorlib missing")?;
     vm.select_core_library_types(corlib, crate::native::CORLIB_IL_TYPES)?;
     crate::player_objects::install_legacy_constructor(&mut vm, &main.unity_version)?;
     vm.set_game_network_interfaces(Vec::new())?;
@@ -294,6 +337,14 @@ pub(crate) fn resources(main: &SerializedFile) -> Result<Vec<(String, PPtr)>> {
     let names = (0..rows(&mut r, 12, "ResourceManager.m_Container")?)
         .map(|_| Ok((string(&mut r)?.to_ascii_lowercase(), r.pptr()?)))
         .collect::<Result<_>>()?;
+    if main.unity_version == UNITY_35 {
+        // The additional vector stores an object with its dependent PPtrs.
+        // It needs a preload policy before a nonempty vector can be admitted.
+        ensure!(
+            rows(&mut r, 12, "ResourceManager.m_DependentAssets")? == 0,
+            "Unity 3.5 resource dependency preloading unsupported"
+        );
+    }
     end(&r, "ResourceManager")?;
     Ok(names)
 }
@@ -373,6 +424,18 @@ fn shaderlab_name(script: &[u8]) -> Result<String> {
 /// session admission. Unknown native classes and managed tails stay errors
 /// rather than falling through to unrelated modern layouts.
 pub(crate) fn decode(class: i32, data: &[u8]) -> Result<Fields> {
+    decode_scene_object(class, data, false)
+}
+
+pub(crate) fn decode_35(class: i32, data: &[u8]) -> Result<Fields> {
+    ensure!(
+        matches!(class, id::GAME_OBJECT | id::TRANSFORM | id::MONO_BEHAVIOUR | id::CAMERA | id::MONO_SCRIPT | id::TEXT_ASSET),
+        "unsupported Unity 3.5 stripped native class {class}"
+    );
+    decode_scene_object(class, data, true)
+}
+
+fn decode_scene_object(class: i32, data: &[u8], format_9: bool) -> Result<Fields> {
     let mut r = Reader::new(data);
     if class == id::MESH {
         // The rendering and managed Mesh path validates the raw body exactly
@@ -446,12 +509,24 @@ pub(crate) fn decode(class: i32, data: &[u8]) -> Result<Fields> {
                     ("m_RenderingPath", Value::Int(i64::from(r.i32()?))),
                     ("m_TargetTexture", Value::PPtr(r.pptr()?)),
                 ]);
+                if format_9 {
+                    values.push(("m_HDR", flag(&mut r)?));
+                }
             }
             values
         }
         id::MONO_SCRIPT => {
+            let name = string(&mut r)?;
+            let order = if format_9 {
+                let order = r.i32()?;
+                r.take(4)?; // properties word
+                order
+            } else {
+                0
+            };
             let values = vec![
-                ("m_Name", Value::String(string(&mut r)?)),
+                ("m_Name", Value::String(name)),
+                ("m_ExecutionOrder", Value::Int(i64::from(order))),
                 ("m_ClassName", Value::String(string(&mut r)?)),
                 ("m_Namespace", Value::String(string(&mut r)?)),
                 ("m_AssemblyName", Value::String(string(&mut r)?)),

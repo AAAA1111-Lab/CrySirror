@@ -86,6 +86,22 @@ fn fixture() -> Result<(PathBuf, Config)> {
 #[ignore = "compile and build fixture.py with the exact original 3.0.0f5 or 3.1.0f4 Win32 Mono frameworks; set UNITY_3_FORMAT8_BOOT"]
 fn original_compact3_boots_authored_format8_player() -> Result<()> {
     let (root, config) = fixture()?;
+    verify_authored_scene_boot(root, config, None)
+}
+
+#[test]
+#[ignore = "build the format-9 fixture with the original Unity 3.5.7f6 Win64 Mono DLLs and set UNITY_35_FORMAT9_BOOT"]
+fn original_35_boots_authored_format9_player() -> Result<()> {
+    let root = PathBuf::from(env::var_os("UNITY_35_FORMAT9_BOOT").context("UNITY_35_FORMAT9_BOOT")?);
+    let config = Config {
+        data_dir: "Fixture_Data".into(),
+        canvas: None,
+        backend: Backend::Mono,
+    };
+    verify_authored_scene_boot(root, config, Some(UNITY_35))
+}
+
+fn verify_authored_scene_boot(root: PathBuf, config: Config, expected_version: Option<&str>) -> Result<()> {
     let storage = Fixture::storage(&root);
     let mut live = Live::start(
         prepare(config, storage.clone(), Cancellation::default())?,
@@ -179,6 +195,9 @@ fn original_compact3_boots_authored_format8_player() -> Result<()> {
         );
     }
     let version = session.engine.unity_version.clone();
+    if let Some(expected) = expected_version {
+        assert_eq!(version, expected);
+    }
     let weak = Arc::downgrade(&session.engine);
     drop(vm);
     drop(live); // the real public Player drops Live after accepted quit, too

@@ -4,7 +4,7 @@
 mod camera;
 #[path = "player_legacy3.rs"]
 pub(crate) mod legacy3;
-pub use legacy3::probe_unity3_win32;
+pub use legacy3::{probe_unity3_standalone, probe_unity3_win32};
 use camera::DisplayClears;
 use crate::{
     SerializedFile, class_id, classes,
