@@ -10,6 +10,8 @@ use crysirror_dotnet::clr::{Runtime, metadata::Assembly};
 const UNITY_50: &str = "5.0.4f1";
 const UNITY_51: &str = "5.1.5f1";
 const UNITY_52: &str = "5.2.5f1";
+const UNITY_53: &str = "5.3.8f2";
+const UNITY_54: &str = "5.4.6f3";
 
 pub(crate) fn release(version: &str) -> bool {
     matches!(version, UNITY_50 | UNITY_51 | UNITY_52)
@@ -27,6 +29,21 @@ pub(super) fn original_assembly(assembly: &Assembly, version: &str) -> bool {
 
 pub(crate) fn original_engine(vm: &Runtime, version: &str) -> Option<usize> {
     vm.assemblies().find_map(|(id, assembly)| original_assembly(assembly, version).then_some(id))
+}
+
+/// Match the original Win64 module and its separate built-in resource writer.
+pub(crate) fn original_stock_mesh_engine(vm: &Runtime, version: &str) -> Option<(usize, &'static str)> {
+    let (mvid, writer) = match version {
+        UNITY_50 => return original_engine(vm, version).map(|id| (id, "5.0.1p3")),
+        UNITY_51 => return original_engine(vm, version).map(|id| (id, "5.1.0b5")),
+        UNITY_52 => return original_engine(vm, version).map(|id| (id, "5.2.1p3")),
+        UNITY_53 => ([0xc4, 0x35, 0xda, 0xfb, 0x53, 0xd0, 0x3b, 0x43, 0x9a, 0x4c, 0xd0, 0x54, 0xd5, 0xa8, 0x1e, 0xeb], "5.3.7f1"),
+        UNITY_54 => ([0xcb, 0x1a, 0x9b, 0xa9, 0xa3, 0xce, 0xdd, 0x4c, 0x8f, 0xe1, 0x79, 0xfa, 0x5c, 0x18, 0xc2, 0x41], "5.4.4p1"),
+        _ => return None,
+    };
+    vm.assemblies().find_map(|(id, assembly)| {
+        (assembly.name == "UnityEngine" && assembly.module_version_id == mvid).then_some((id, writer))
+    })
 }
 
 pub(crate) fn matches_main_data(file: &SerializedFile, version: &str) -> bool {

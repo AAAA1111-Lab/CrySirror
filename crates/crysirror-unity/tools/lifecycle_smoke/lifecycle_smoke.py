@@ -240,7 +240,7 @@ def early_main_data_fields(release):
     ]
 
 
-def build(root, managed, release, fmt, target, compiler, unload_by_index, *, source=SOURCE, defines=(), compile_refs=(), type_trees=True):
+def build(root, managed, release, fmt, target, compiler, unload_by_index, *, source=SOURCE, defines=(), compile_refs=(), type_trees=True, stock_resources=None):
     if not re.fullmatch(r"(?:\d+\.){2}\d+[abfp]\d+", release):
         raise ValueError("use the exact original Managed release, e.g. 2019.4.9f1")
     if not (managed / "mscorlib.dll").is_file():
@@ -250,6 +250,12 @@ def build(root, managed, release, fmt, target, compiler, unload_by_index, *, sou
         core = managed / "UnityEngine.dll"
     if not core.is_file():
         raise ValueError("Managed must contain the original UnityEngine/CoreModule DLL")
+    if stock_resources is not None:
+        if (fmt, target) != (15, 19) or release not in (*EARLY_MAIN_DATA, "5.3.8f2", "5.4.6f3"):
+            raise ValueError("use the original Unity 5.0.4f1–5.4.6f3 Win64 stock resources")
+        source = SOURCE.with_name("Legacy5StockMesh.cs")
+        if release in EARLY_MAIN_DATA:
+            defines = (*defines, "CRYS_STOCK_MESH_EARLY_WINDING")
 
     # Never overwrite an existing installation/scratch directory.
     root.mkdir()
@@ -277,6 +283,9 @@ def build(root, managed, release, fmt, target, compiler, unload_by_index, *, sou
     # not a native Unity executable and is never run.
     (root / (TITLE + ".exe")).write_bytes(b"synthetic scene marker only\n")
     (data / "app.info").write_text("CrySirror tests\n" + TITLE + "\n", encoding="utf8")
+    if stock_resources is not None:
+        (data / "Resources").mkdir()
+        shutil.copyfile(stock_resources, data / "Resources/unity default resources")
     methods = ("Before", "After")
     early_main = fmt == 15 and release in EARLY_MAIN_DATA
     managers = [(1, 141, structure("BuildSettings", "Base", vec("levels", leaf("string", "data", -1, True))),
@@ -330,10 +339,14 @@ def main():
                         help="19=Windows64; 24=Linux64; same target as Managed")
     parser.add_argument("--mcs", default="mcs")
     parser.add_argument("--unload-by-index", action="store_true", help="exercise the original int overload")
+    parser.add_argument("--stock-resources", type=Path, help="stage original Win64 Unity 5.0–5.4 resources for the stock Mesh test")
     parser.add_argument("--out", type=Path, required=True, help="new scratch directory, retained for inspection")
     args = parser.parse_args()
     root = args.out.resolve()
-    build(root, args.managed.resolve(), args.version, args.format, args.build_target, args.mcs, args.unload_by_index)
+    if args.stock_resources is not None and args.crysirror is not None:
+        parser.error("use the Rust stock Mesh test to inspect the host model submission")
+    build(root, args.managed.resolve(), args.version, args.format, args.build_target, args.mcs,
+          args.unload_by_index, stock_resources=args.stock_resources)
     if args.crysirror is None:
         print(f"Generated synthetic fixture at {root}")
         return 0

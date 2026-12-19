@@ -484,6 +484,11 @@ first scene in `mainData` and later scenes in `level0`, `level1`, and so on.
 The [mainData startup validation](../../docs/validation/unity-50-51-main-data-2026-12-20.md)
 records the exact original framework and the tested scene, resources and callbacks.
 
+The original 5.0.4f1, 5.1.5f1, 5.2.5f1, 5.3.8f2 and 5.4.6f3 Win64 Mono
+profiles populate their rigid stock meshes from the separate format-15 resource
+file. The [stock geometry validation](../../docs/validation/unity-5-stock-geometry-2026-12-20.md)
+records the original accessors and shared model submission.
+
 ## Unity 5.6 player data (serialized format 17)
 
 The COM3D2 5.6.4p2 profile reads object tables with 64-bit path IDs and

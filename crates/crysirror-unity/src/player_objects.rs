@@ -351,16 +351,7 @@ pub(crate) fn win64_mono_scene17(vm: &Runtime, version: &str, target: i32) -> Op
 /// Scene attachment supplies the native identity.
 pub(crate) fn install_legacy_constructor(vm: &mut Runtime, version: &str) -> Result<()> {
     let module = match version {
-        "5.3.8f2" | "5.4.6f3" => {
-            let expected = if version == "5.3.8f2" {
-                [0xc4, 0x35, 0xda, 0xfb, 0x53, 0xd0, 0x3b, 0x43, 0x9a, 0x4c, 0xd0, 0x54, 0xd5, 0xa8, 0x1e, 0xeb]
-            } else {
-                [0xcb, 0x1a, 0x9b, 0xa9, 0xa3, 0xce, 0xdd, 0x4c, 0x8f, 0xe1, 0x79, 0xfa, 0x5c, 0x18, 0xc2, 0x41]
-            };
-            vm.assemblies().find_map(|(id, assembly)| {
-                (assembly.name == "UnityEngine" && assembly.module_version_id == expected).then_some(id)
-            })
-        }
+        "5.3.8f2" | "5.4.6f3" => crate::player::legacy5::original_stock_mesh_engine(vm, version).map(|(id, _)| id),
         "5.5.6f1" => vm.assemblies().find_map(|(id, assembly)| {
             let expected = [
                 0xd2, 0xa1, 0x61, 0x50, 0xff, 0x0e, 0xa6, 0x40, 0xbe, 0x16, 0xa6, 0xc1, 0x75,

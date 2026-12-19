@@ -207,7 +207,7 @@ fn get(e: &Engine, value: &Value) -> R<Arc<MeshData>> {
         let w = e.world()?;
         let id = w.id(value)?;
         if w.obj(id)?.class != super::CLASS_MESH {
-            return Err(super::host("Unity 3.x Mesh reader requires a Mesh"));
+            return Err(super::host("historical Unity Mesh reader requires a Mesh"));
         }
         id
     };
@@ -218,10 +218,14 @@ fn get(e: &Engine, value: &Value) -> R<Arc<MeshData>> {
 /// Older 1.x can have identical public text but private CIL targets.
 pub(super) fn install(vm: &mut Runtime, e: &Shared) {
     use crate::player::legacy3::{exact_release, original_main_data_engine, rigid_mesh_release};
-    if !exact_release(&e.unity_version) && !rigid_mesh_release(&e.unity_version) {
-        return;
-    }
-    let Some(module) = original_main_data_engine(vm, &e.unity_version) else {
+    let release = &e.unity_version;
+    let stock = crate::player::legacy5::original_stock_mesh_engine(vm, release).map(|(id, _)| id);
+    let module = if exact_release(release) || rigid_mesh_release(release) {
+        original_main_data_engine(vm, release)
+    } else {
+        stock
+    };
+    let Some(module) = module else {
         return;
     };
     for (name, component, count) in [
@@ -230,10 +234,16 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
         ("get_tangents", "UnityEngine.Vector4", 0),
         ("get_uv", "UnityEngine.Vector2", 0),
         ("get_uv2", "UnityEngine.Vector2", 0),
+        ("get_uv3", "UnityEngine.Vector2", 0),
+        ("get_uv4", "UnityEngine.Vector2", 0),
         ("get_colors", "UnityEngine.Color", 0),
+        ("get_colors32", "UnityEngine.Color32", 0),
         ("get_triangles", "System.Int32", 0),
         ("GetTriangles", "System.Int32", 1),
     ] {
+        if stock.is_none() && matches!(name, "get_uv3" | "get_uv4" | "get_colors32") {
+            continue;
+        }
         let matches = (|| {
             let a = vm.assembly(module).ok()?;
             let method = vm.find_method(module, OWNER, name, count).ok()?;
@@ -268,15 +278,19 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
                 }
                 "get_normals" => array(e, vm, component, m.normals.iter().map(|v| v.to_array()))?,
                 "get_tangents" => array(e, vm, component, m.tangents.iter().map(|v| v.to_array()))?,
-                "get_uv" | "get_uv2" => array(
-                    e,
-                    vm,
-                    component,
-                    m.uv[usize::from(name == "get_uv2")]
-                        .iter()
-                        .map(|v| [v.x, v.y]),
-                )?,
+                "get_uv" | "get_uv2" | "get_uv3" | "get_uv4" => {
+                    let slot = match name {
+                        "get_uv2" => 1,
+                        "get_uv3" => 2,
+                        "get_uv4" => 3,
+                        _ => 0,
+                    };
+                    array(e, vm, component, m.uv[slot].iter().map(|v| [v.x, v.y]))?
+                }
                 "get_colors" => array(e, vm, component, m.colors.iter().copied())?,
+                "get_colors32" => array(e, vm, component, m.colors.iter().map(|color| {
+                    color.map(|value| (value.clamp(0., 1.) * 255.).round())
+                }))?,
                 "get_triangles" | "GetTriangles" => {
                     let s = if count == 0 {
                         m.submeshes.as_slice()
@@ -290,17 +304,32 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
                             }
                         }
                     };
-                    let v = s
-                        .iter()
-                        .flat_map(|sub| sub.indices.iter().map(|&i| Value::I32(i as i32)))
-                        .collect();
-                    let int32 = vm.builtin("System.Int32");
-                    Value::Object(vm.new_array(int32, v)?)
+                    index_array(vm, s)?
                 }
                 _ => unreachable!("shape-gated reader"),
             }))
         });
     }
+    if stock.is_some() && release == "5.4.6f3" {
+        on(vm, e, OWNER, &["GetTrianglesImpl", "GetIndicesImpl"], 1, false, |e, vm, args| {
+            let m = get(e, &args[0])?;
+            let submesh = args[1].as_i32()?;
+            let submeshes = if submesh == -1 {
+                m.submeshes.as_slice()
+            } else {
+                m.submeshes.get(submesh as usize).map_or(&[][..], std::slice::from_ref)
+            };
+            Ok(Some(index_array(vm, submeshes)?))
+        });
+    }
+}
+
+fn index_array(vm: &mut Runtime, submeshes: &[SubMesh]) -> R<Value> {
+    let values = submeshes.iter()
+        .flat_map(|submesh| submesh.indices.iter().map(|&index| Value::I32(index as i32)))
+        .collect();
+    let int32 = vm.builtin("System.Int32");
+    Ok(Value::Object(vm.new_array(int32, values)?))
 }
 
 #[cfg(test)]

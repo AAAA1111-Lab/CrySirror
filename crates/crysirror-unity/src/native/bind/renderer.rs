@@ -217,10 +217,12 @@ fn material_methods<'a>(
     use crate::player::legacy3::{original_main_data_engine, rigid_mesh_release};
 
     let mut names = current.to_vec();
-    if !rigid_mesh_release(&e.unity_version) {
-        return names;
-    }
-    let Some(module) = original_main_data_engine(vm, &e.unity_version) else {
+    let module = if rigid_mesh_release(&e.unity_version) {
+        original_main_data_engine(vm, &e.unity_version)
+    } else {
+        crate::player::legacy5::original_stock_mesh_engine(vm, &e.unity_version).map(|(id, _)| id)
+    };
+    let Some(module) = module else {
         return names;
     };
     let Ok(assembly) = vm.assembly(module) else {

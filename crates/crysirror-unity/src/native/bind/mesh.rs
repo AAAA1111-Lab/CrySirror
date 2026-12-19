@@ -64,8 +64,8 @@ pub(crate) fn mesh(e: &Engine, id: i32) -> R<std::sync::Arc<MeshData>> {
         use crate::native::assets::HistoricalMeshBody;
         let geometry = match raw {
             HistoricalMeshBody::Format8(raw) => legacy3::decode(&raw).map_err(crate::native::anyhow_err)?,
-            HistoricalMeshBody::Unity4(raw) => {
-                let mesh = crate::classes::Mesh::read_historical_rigid(&raw).map_err(crate::native::anyhow_err)?;
+            HistoricalMeshBody::Rigid(layout, raw) => {
+                let mesh = crate::classes::Mesh::read_historical_rigid(&raw, layout).map_err(crate::native::anyhow_err)?;
                 let mut geometry = from_mesh6(&mesh.geometry);
                 geometry.bounds = (Vec3::from(mesh.center), Vec3::from(mesh.extent));
                 geometry.script_access_disabled = !mesh.readable;

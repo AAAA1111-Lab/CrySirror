@@ -499,10 +499,18 @@ const CHANNEL_COLOR: usize = 2;
 const CHANNEL_UV0: usize = 3;
 const CHANNEL_UV1: usize = 4;
 const CHANNEL_TANGENT: usize = 5;
+const CHANNEL_TANGENT_5: usize = 7;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HistoricalMeshLayout {
+    Unity4,
+    Unity5,
+}
 
 #[derive(Default)]
 struct RigidVertexData {
     tangents: Vec<[f32; 4]>,
+    extra_uv: [Vec<[f32; 2]>; 2],
     readable: bool,
 }
 
@@ -520,43 +528,49 @@ impl Mesh {
     pub fn read_56(bytes: &[u8]) -> Result<Self> {
         Self::read_layout(&mut Reader::new(bytes), true, None)
     }
-    pub(crate) fn read_historical_rigid(bytes: &[u8]) -> Result<HistoricalMesh> {
+    pub(crate) fn read_historical_rigid(bytes: &[u8], layout: HistoricalMeshLayout) -> Result<HistoricalMesh> {
         use crate::unity6::{Mesh6, SubMesh6};
 
         let mut reader = Reader::new(bytes);
         let mut native = RigidVertexData::default();
-        let mesh = Self::read_layout(&mut reader, false, Some(&mut native))?;
-        // The native CompressedMesh has five empty packed float vectors
-        // and six empty packed integer vectors, even for uncompressed meshes.
+        let unity5 = layout == HistoricalMeshLayout::Unity5;
+        let mesh = Self::read_layout(&mut reader, unity5, Some(&mut native))?;
+        // Five packed float vectors. Unity 5 replaced the final packed integer
+        // colors with a UV information word and added dedicated collision blobs.
+        let compressed_size = 5 * 20 + if unity5 { 5 * 12 + 4 } else { 6 * 12 };
         ensure!(
-            reader.take(5 * 20 + 6 * 12)?.iter().all(|&byte| byte == 0),
-            "unexpected packed Unity 4 mesh channels"
+            reader.take(compressed_size)?.iter().all(|&byte| byte == 0),
+            "unexpected packed historical Unity mesh channels"
         );
         let center = reader.f32s::<3>()?;
         let extent = reader.f32s::<3>()?;
         ensure!(
             center.iter().all(|value| value.is_finite())
                 && extent.iter().all(|value| value.is_finite() && *value >= 0.),
-            "invalid Unity 4 mesh bounds"
+            "invalid historical Unity mesh bounds"
         );
         reader.u32()?; // m_MeshUsageFlags
-        ensure!(reader.remaining() == 0, "Unity 4 mesh has trailing fields");
+        if unity5 {
+            reader.bytes()?; // m_BakedConvexCollisionMesh
+            reader.bytes()?; // m_BakedTriangleCollisionMesh
+        }
+        ensure!(reader.remaining() == 0, "historical Unity mesh has trailing fields");
 
         let mut submeshes = Vec::with_capacity(mesh.submeshes.len());
         for part in mesh.submeshes {
             let first_index = part.first_byte / 2;
-            ensure!(part.first_byte % 2 == 0, "unaligned Unity 4 mesh index range");
-            ensure!((0..=5).contains(&part.topology), "unsupported Unity 4 mesh topology");
+            ensure!(part.first_byte % 2 == 0, "unaligned historical Unity mesh index range");
+            ensure!((0..=5).contains(&part.topology), "unsupported historical Unity mesh topology");
             let end = first_index
                 .checked_add(part.index_count)
-                .context("Unity 4 mesh index overflow")?;
+                .context("historical Unity mesh index overflow")?;
             let indices = mesh
                 .indices
                 .get(first_index as usize..end as usize)
-                .context("Unity 4 submesh outside index buffer")?;
+                .context("historical Unity submesh outside index buffer")?;
             ensure!(
                 indices.iter().all(|&index| usize::from(index) < mesh.positions.len()),
-                "Unity 4 mesh index outside vertex buffer"
+                "historical Unity mesh index outside vertex buffer"
             );
             submeshes.push(SubMesh6 {
                 first_index,
@@ -568,6 +582,7 @@ impl Mesh {
         let colors = mesh.colors.into_iter()
             .map(|color| color.map(|value| f32::from(value) / 255.))
             .collect();
+        let [uv2, uv3] = native.extra_uv;
         Ok(HistoricalMesh {
             geometry: Mesh6 {
                 name: mesh.name,
@@ -577,7 +592,7 @@ impl Mesh {
                 normals: mesh.normals,
                 tangents: native.tangents,
                 colors,
-                uv: [mesh.uv0, mesh.uv1, Vec::new(), Vec::new()],
+                uv: [mesh.uv0, mesh.uv1, uv2, uv3],
                 ..Default::default()
             },
             center,
@@ -633,12 +648,12 @@ impl Mesh {
         let indices = index.chunks_exact(2).map(|b| u16::from_le_bytes([b[0], b[1]])).collect();
         let n = r.count(32)?;
         if rigid.is_some() {
-            ensure!(!deformation && n == 0, "deformed Unity 4 mesh {name} is unsupported");
+            ensure!(!deformation && n == 0, "deformed historical Unity mesh {name} is unsupported");
             ensure!(stream_compression == 0, "compressed Unity 4 mesh stream");
-            ensure!(index.len() % 2 == 0, "partial Unity 4 mesh index");
+            ensure!(index.len() % 2 == 0, "partial historical Unity mesh index");
             ensure!(
                 readable <= 1 && flags.iter().all(|&flag| flag <= 1),
-                "invalid Unity 4 mesh flags"
+                "invalid historical Unity mesh flags"
             );
         }
         r.take(n * 32)?;
@@ -646,16 +661,21 @@ impl Mesh {
         let _current = r.u32()?;
         let vertex_count = r.u32()? as usize;
         let n = r.count(4)?;
+        let max_channels = if unity56 { 8 } else { 6 };
         ensure!(
-            rigid.is_none() || (n <= 6 && vertex_count <= 65536),
-            "unsupported Unity 4 mesh channels or vertex count"
+            rigid.is_none() || (n <= max_channels && vertex_count <= 65536),
+            "unsupported historical Unity mesh channels or vertex count"
         );
         let mut channels = Vec::with_capacity(n);
-        for _ in 0..n {
+        for channel in 0..n {
             let c = r.take(4)?;
             ensure!(
-                rigid.is_none() || c[3] == 0 || (c[2] <= 3 && c[3] <= 4),
-                "unsupported Unity 4 mesh channel format or dimension"
+                rigid.is_none() || c[3] == 0 || (c[3] <= 4 && if unity56 {
+                    c[2] == 0 && channel != CHANNEL_COLOR
+                } else {
+                    c[2] <= 3
+                }),
+                "unsupported historical Unity mesh channel format or dimension"
             );
             channels.push([c[0], c[1], c[2], c[3]]);
         }
@@ -690,7 +710,7 @@ impl Mesh {
         if rigid.is_some() && vertex_count != 0 {
             for (channel, &[stream, offset, format, dim]) in channels.iter().enumerate() {
                 if dim == 0 { continue; }
-                let (base, stride) = *streams.get(stream as usize).context("Unity 4 vertex stream")?;
+                let (base, stride) = *streams.get(stream as usize).context("historical Unity vertex stream")?;
                 let width = match (channel, format, dim) {
                     (CHANNEL_COLOR, 2, 1) => 4,
                     (CHANNEL_COLOR, _, _) => anyhow::bail!("unsupported Unity 4 mesh color"),
@@ -699,13 +719,13 @@ impl Mesh {
                     _ => dim as usize,
                 };
                 let end = offset as usize + width;
-                ensure!(end <= stride, "Unity 4 vertex attribute exceeds its stride");
+                ensure!(end <= stride, "historical Unity vertex attribute exceeds its stride");
                 let limit = (vertex_count - 1)
                     .checked_mul(stride)
                     .and_then(|bytes| bytes.checked_add(base))
                     .and_then(|last| last.checked_add(end))
-                    .context("Unity 4 vertex range overflow")?;
-                ensure!(limit <= data.len(), "Unity 4 vertex stream exceeds its buffer");
+                    .context("historical Unity vertex range overflow")?;
+                ensure!(limit <= data.len(), "historical Unity vertex stream exceeds its buffer");
             }
         }
         let mut mesh = Mesh { name, submeshes, indices, ..Default::default() };
@@ -753,19 +773,25 @@ impl Mesh {
         }
         ensure!(mesh.positions.len() == vertex_count, "Unity mesh without positions");
         if let Some(rigid) = rigid {
-            rigid.tangents = read(CHANNEL_TANGENT, 4)?
+            rigid.tangents = read(if unity56 { CHANNEL_TANGENT_5 } else { CHANNEL_TANGENT }, 4)?
                 .into_iter()
                 .map(|v| [v[0], v[1], v[2], v[3]])
                 .collect();
+            if unity56 {
+                for (channel, uv) in (5..=6).zip(&mut rigid.extra_uv) {
+                    *uv = read(channel, 2)?.into_iter().map(|row| [row[0], row[1]]).collect();
+                }
+            }
             rigid.readable = readable != 0;
             ensure!(
                 mesh.positions.iter().flatten()
                     .chain(mesh.normals.iter().flatten())
                     .chain(mesh.uv0.iter().flatten())
                     .chain(mesh.uv1.iter().flatten())
+                    .chain(rigid.extra_uv.iter().flatten().flatten())
                     .chain(rigid.tangents.iter().flatten())
                     .all(|value| value.is_finite()),
-                "nonfinite Unity 4 mesh attribute"
+                "nonfinite historical Unity mesh attribute"
             );
         }
         Ok(mesh)

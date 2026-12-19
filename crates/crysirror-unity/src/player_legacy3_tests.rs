@@ -310,6 +310,48 @@ fn invoke_historical_probe(
 #[test]
 #[ignore = "generate the original Win64 fixture with --builtin-mesh and set UNITY_4_STOCK_MESH_BOOT"]
 fn original_win64_stock_mesh_reaches_the_world_model_upload() -> Result<()> {
+    let root = PathBuf::from(env::var_os("UNITY_4_STOCK_MESH_BOOT").context("UNITY_4_STOCK_MESH_BOOT")?);
+    let config = Config {
+        data_dir: "Fixture_Data".into(),
+        canvas: None,
+        backend: Backend::Mono,
+    };
+    let mut live = Live::start(prepare(config, Fixture::storage(&root), Cancellation::default())?, 0)?;
+    let s = live.session.as_mut().context("historical mesh native world")?;
+    let mut vm = live.domain.lock()?;
+    assert_eq!(invoke_historical_probe(&s.engine, &mut vm, "ProbeStockGeometry")?, "ok");
+    assert_stock_cube_upload(s, &mut vm)
+}
+
+#[test]
+#[ignore = "generate the original Win64 format-15 fixture with --stock-resources and set UNITY_5_STOCK_MESH_BOOT"]
+fn original_format15_stock_mesh_reaches_the_world_model_upload() -> Result<()> {
+    const DATA: &str = "CrySirrorLifecycleSmoke_Data";
+    let root = PathBuf::from(env::var_os("UNITY_5_STOCK_MESH_BOOT").context("UNITY_5_STOCK_MESH_BOOT")?);
+    let storage = Fixture::storage(&root);
+    let config = Config { data_dir: DATA.into(), canvas: None, backend: Backend::Mono };
+    let mut live = Live::start(prepare(config, storage, Cancellation::default())?, 0)?;
+    let first = live.update(16)?;
+    assert!(first.contains("CRYS5STOCK: ready"), "{first}");
+    let stock = SerializedFile::open(crysirror_resource::io::memory(fs::read(
+        root.join(DATA).join("Resources/unity default resources"),
+    )?))?;
+    let stock_meshes = stock.objects.iter().filter(|object| object.class_id == crate::class_id::MESH);
+    assert_eq!(stock_meshes.clone().count(), 13);
+    for object in stock_meshes {
+        let decoded = crate::classes::Mesh::read_historical_rigid(
+            &stock.bytes(object)?,
+            crate::classes::HistoricalMeshLayout::Unity5,
+        ).with_context(|| format!("stock Mesh {}", object.path_id))?;
+        assert!(!decoded.geometry.positions.is_empty());
+        assert!(!decoded.geometry.indices.is_empty());
+    }
+    let s = live.session.as_mut().context("Unity 5 stock mesh native world")?;
+    let mut vm = live.domain.lock()?;
+    assert_stock_cube_upload(s, &mut vm)
+}
+
+fn assert_stock_cube_upload(s: &mut crate::native::session::Session, vm: &mut crysirror_dotnet::clr::Runtime) -> Result<()> {
     use crysirror_core::{
         service::{FileSystem, HostServices},
         state::{ClientId, Command},
@@ -341,19 +383,8 @@ fn original_win64_stock_mesh_reaches_the_world_model_upload() -> Result<()> {
         }
     }
 
-    let root = PathBuf::from(env::var_os("UNITY_4_STOCK_MESH_BOOT").context("UNITY_4_STOCK_MESH_BOOT")?);
-    let config = Config {
-        data_dir: "Fixture_Data".into(),
-        canvas: None,
-        backend: Backend::Mono,
-    };
-    let mut live = Live::start(prepare(config, Fixture::storage(&root), Cancellation::default())?, 0)?;
-    let s = live.session.as_mut().context("historical mesh native world")?;
-    let mut vm = live.domain.lock()?;
-    assert_eq!(invoke_historical_probe(&s.engine, &mut vm, "ProbeStockGeometry")?, "ok");
-
     let mut host = ModelHost { models: vec![], world: vec![] };
-    s.present(&mut vm, &mut host, ClientId(4))?;
+    s.present(vm, &mut host, ClientId(4))?;
     let [glb] = host.models.as_slice() else {
         anyhow::bail!(
             "expected one world model upload for the original stock Cube, got {}: {:?}",
