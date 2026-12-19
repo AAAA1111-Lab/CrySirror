@@ -90,3 +90,12 @@ Mono assemblies. Dot's profile checks match the exact original module for
 each release. Both players reached frame 5 with guest exit code 0 and 13
 ordered markers through the canceled request and the accepted retry.
 The profile tests also exercised mismatched modules and build targets.
+
+The two Win64 profiles also passed Dot's stripped 5.6 `BundleGate` fixture
+through the standard `crysirror play` desktop entry point. Its `level0`
+scene contains no embedded class trees. CrySirror admitted 16 built-in class
+layouts from the matching scene and managers. Each run matched the 16 original
+lifecycle markers, including the pre-scene callback, canceled first request,
+continued update, and second accepted request followed by disable and destroy.
+The macOS arm64 host rendered using Apple M4 Max Metal in headless mode.
+Both guest sessions reached `Halted` at frame 3 and the host exited with code 0.
