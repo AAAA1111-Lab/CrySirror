@@ -516,6 +516,10 @@ record in format 19, 20 and 21 respectively. The files contain 72, 77 and
 containing the three extracted release directories. This evidence covers
 resource envelopes and object lookup.
 
+The [Win64 Mono startup tests](../../docs/validation/unity-191-192-2026-12-20.md)
+also run the original 2019.1 and 2019.2 managed wrappers through
+initialization, scene loading and scene unloading.
+
 ## Unity 2020+ data (serialized format 22, UnityFS)
 
 - `bundle.rs`: UnityFS archives (formats 6–8; LZ4/LZ4HC, LZMA and stored

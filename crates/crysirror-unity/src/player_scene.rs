@@ -93,7 +93,7 @@ impl StartupScene {
         mut open_external: impl FnMut(&str) -> Result<SerializedFile>,
     ) -> Result<Self> {
         ensure!(
-            matches!(level.format, 15 | 17 | 21 | 22),
+            matches!(level.format, 15 | 17 | 19..=22),
             "unsupported player scene format {}",
             level.format
         );

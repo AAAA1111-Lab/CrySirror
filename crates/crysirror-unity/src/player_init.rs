@@ -71,7 +71,7 @@ pub fn assembly_names(
     json: impl FnOnce() -> Result<Vec<u8>>,
 ) -> Result<Vec<String>> {
     let names = match managers.format {
-        15 | 17 | 21 => {
+        15 | 17 | 19..=21 => {
             let bytes = manager_bytes(managers, 116)?;
             let mut r = Reader::new(&bytes);
             let scripts = r.count(12)?;
@@ -136,7 +136,7 @@ pub fn load(
     json: impl FnOnce() -> Result<Vec<u8>>,
 ) -> Result<Vec<Callback>> {
     match managers.format {
-        15 | 17 | 21 => binary_callbacks(&manager_bytes(managers, 300)?, managers.format),
+        15 | 17 | 19..=21 => binary_callbacks(&manager_bytes(managers, 300)?, managers.format),
         22 => json_callbacks(&json()?),
         format => bail!("unsupported Unity runtime initialization manager format {format}"),
     }
@@ -193,11 +193,13 @@ fn index(r: &mut Reader<'_>, len: usize, table: &str) -> Result<usize> {
 }
 
 fn binary_callbacks(bytes: &[u8], format: u32) -> Result<Vec<Callback>> {
-    // Later players store before/after Unity callbacks, then before/after game
-    // callbacks. The 2019 player appends paired Unity/game lists for three more stages.
+    // Startup first stores before/after Unity callbacks, then before/after
+    // game callbacks. 2019.1 adds the assembly and splash pairs. The
+    // subsystem-registration pair first appears in the 2019.2 layout.
     let lists: &[i32] = match format {
         15 | 17 => &[1, 0, 1, 0],
-        21 => &[1, 0, 1, 0, 2, 2, 3, 3, 4, 4],
+        19 => &[1, 0, 1, 0, 2, 2, 3, 3],
+        20 | 21 => &[1, 0, 1, 0, 2, 2, 3, 3, 4, 4],
         _ => bail!("unsupported Unity binary initialization table format {format}"),
     };
     binary_callback_lists(bytes, lists)
@@ -324,6 +326,18 @@ mod tests {
             .collect();
         let error = binary_callbacks(&bytes, 17).unwrap_err().to_string();
         assert!(error.contains("execution method index 0 outside 0 entries"));
+    }
+
+    #[test]
+    fn binary_startup_2019_requires_the_release_phase_table() -> Result<()> {
+        // Four empty lookup tables followed by the empty callback lists.
+        let format19 = [0; (4 + 8) * 4];
+        let format20 = [0; (4 + 10) * 4];
+        assert!(binary_callbacks(&format19, 19)?.is_empty());
+        assert!(binary_callbacks(&format20, 20)?.is_empty());
+        assert!(binary_callbacks(&format19, 20).is_err());
+        assert!(binary_callbacks(&format20, 19).is_err());
+        Ok(())
     }
 
     #[test]

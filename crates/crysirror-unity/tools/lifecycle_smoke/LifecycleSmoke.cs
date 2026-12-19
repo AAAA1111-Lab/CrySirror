@@ -38,6 +38,28 @@ public sealed class LifecycleSmoke : MonoBehaviour
         }
     }
 
+#if CRYS_LIFECYCLE_2019_STARTUP
+    [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterAssembliesLoaded)]
+    private static void Loaded()
+    {
+        Mark("assemblies.loaded");
+    }
+
+    [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.BeforeSplashScreen)]
+    private static void Splash()
+    {
+        Mark("before.splash");
+    }
+#endif
+
+#if CRYS_LIFECYCLE_2019_SUBSYSTEM
+    [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+    private static void Subsystem()
+    {
+        Mark("subsystem.registration");
+    }
+#endif
+
     [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.BeforeSceneLoad)]
     private static void Before()
     {

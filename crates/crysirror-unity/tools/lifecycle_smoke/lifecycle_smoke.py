@@ -85,7 +85,7 @@ def structure(ty, name, *children):
 
 def container(release, fmt, target, objects, *, type_trees=True):
     """Minimal little-endian player assets with embedded type trees."""
-    assert fmt in (15, 16, 17, 21, 22)
+    assert fmt in (15, 16, 17, 19, 20, 21, 22)
     types = list(dict.fromkeys((cls, tree) for _, cls, tree, _ in objects))
     keys = [-1 - n if cls == 114 else cls for n, (cls, _) in enumerate(types)]
     if fmt == 15 and len(keys) != len(set(keys)):
@@ -259,6 +259,15 @@ def build(root, managed, release, fmt, target, compiler, unload_by_index, *, sou
         if release in EARLY_MAIN_DATA:
             defines = (*defines, "CRYS_STOCK_MESH_EARLY_WINDING")
 
+    extended_startup = source == SOURCE and fmt in (19, 20)
+    methods = ("Before", "After")
+    if extended_startup:
+        defines = (*defines, "CRYS_LIFECYCLE_2019_STARTUP")
+        methods += ("Loaded", "Splash")
+        if fmt == 20:
+            defines = (*defines, "CRYS_LIFECYCLE_2019_SUBSYSTEM")
+            methods += ("Subsystem",)
+
     # Never overwrite an existing installation/scratch directory.
     root.mkdir()
     data = root / (TITLE + "_Data")
@@ -288,7 +297,6 @@ def build(root, managed, release, fmt, target, compiler, unload_by_index, *, sou
     if stock_resources is not None:
         (data / "Resources").mkdir()
         shutil.copyfile(stock_resources, data / "Resources/unity default resources")
-    methods = ("Before", "After")
     early_main = fmt == 15 and release in EARLY_MAIN_DATA
     managers = [(1, 141, structure("BuildSettings", "Base", vec("levels", leaf("string", "data", -1, True))),
                  strings(["Assets/First.unity", "Assets/Second.unity"]))]
@@ -302,14 +310,20 @@ def build(root, managed, release, fmt, target, compiler, unload_by_index, *, sou
         if not release.startswith("5."):
             listed += i32(1, 16)
         callbacks = strings(["Assembly-CSharp"]) + strings([""]) + i32(1, 0, 0)
-        callbacks += string("LifecycleSmoke") + i32(2, 0, 0) + i32(2)
+        callbacks += string("LifecycleSmoke") + i32(len(methods), 0, 0) + i32(len(methods))
         callbacks += b"".join(i32(0)+string(m)+i32(0) for m in methods)
         if early_main and release != "5.2.5f1":
             callbacks += i32(0, 2, 1, 0)  # Unity empty; game in serialized order.
         else:
             callbacks += i32(0, 0, 1, 0, 1, 1)  # Unity empty; game before and after.
-        if fmt == 21:
-            callbacks += i32(0, 0, 0, 0, 0, 0)  # Additional empty startup phases.
+        if extended_startup:
+            callbacks += i32(0, 1, 2, 0, 1, 3)  # Game assembly-loaded and splash callbacks.
+            if fmt == 20:
+                callbacks += i32(0, 1, 4)  # Game subsystem-registration callback.
+        elif fmt in (19, 20, 21):
+            callbacks += i32(0, 0, 0, 0)  # Assembly-loaded and splash lists.
+            if fmt in (20, 21):
+                callbacks += i32(0, 0)  # Subsystem-registration lists.
         for path, cls, name, payload in [(2,116,"MonoManager",listed),
                                           (3,300,"RuntimeInitializeOnLoadManager",callbacks)]:
             managers.append((path, cls, structure(name, "Base"), payload))
@@ -336,7 +350,7 @@ def main():
     parser.add_argument("--crysirror", type=Path, help="run the desktop player; omit to generate only")
     parser.add_argument("--managed", type=Path, required=True)
     parser.add_argument("--version", required=True)
-    parser.add_argument("--format", type=int, choices=(15, 16, 17, 21, 22), required=True)
+    parser.add_argument("--format", type=int, choices=(15, 16, 17, 19, 20, 21, 22), required=True)
     parser.add_argument("--build-target", type=int, choices=(19, 24), required=True,
                         help="19=Windows64; 24=Linux64; same target as Managed")
     parser.add_argument("--mcs", default="mcs")
@@ -376,7 +390,11 @@ def main():
     reports = [json.loads(line) for line in (root / "play.log").read_text(encoding="utf8").splitlines()
                if line.startswith('{"output"')]
     owner_frame = reports[-1].get("runtime", {}).get("frame") if reports else None
-    if result.returncode or owner_frame != 32 or actual != EXPECTED:
+    startup = {
+        19: ["assemblies.loaded", "before.splash"],
+        20: ["subsystem.registration", "assemblies.loaded", "before.splash"],
+    }.get(args.format, [])
+    if result.returncode or owner_frame != 32 or actual != startup + EXPECTED:
         print(f"FAIL: exit={result.returncode}, owner_frame={owner_frame}, markers={actual!r}; see {root/'play.log'}")
         return 1
     print(f"PASS: {args.version} Mono format {args.format}, source target {args.build_target}; {len(actual)} ordered lifecycle markers")

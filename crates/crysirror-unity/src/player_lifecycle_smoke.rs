@@ -20,13 +20,18 @@ fn standalone_mono_two_scene_lifecycle() -> Result<()> {
     };
     let boot = prepare(config, vfs.storage(client)?, Cancellation::default())?;
     let mut live = Live::start(boot, 0)?;
-    ensure!(live.startup_callbacks == 2 && live.receiver_count == 1);
     let engine = live
         .session
         .as_ref()
         .context("native Mono session")?
         .engine
         .clone();
+    let startup_markers: &[&str] = match engine.unity_version.as_str() {
+        "2019.1.15f1" => &["assemblies.loaded", "before.splash"],
+        "2019.2.23f1" => &["subsystem.registration", "assemblies.loaded", "before.splash"],
+        _ => &[],
+    };
+    ensure!(live.startup_callbacks == 2 + startup_markers.len() && live.receiver_count == 1);
     let (first, first_root) = {
         let w = engine.world()?;
         let handle = w.active_scene;
@@ -43,8 +48,10 @@ fn standalone_mono_two_scene_lifecycle() -> Result<()> {
         .lines()
         .filter_map(|line| line.strip_prefix("CRYSLIFE:"))
         .collect();
-    let expected: Vec<_> = include_str!("../tools/lifecycle_smoke/expected.txt")
-        .lines()
+    let expected: Vec<_> = startup_markers
+        .iter()
+        .copied()
+        .chain(include_str!("../tools/lifecycle_smoke/expected.txt").lines())
         .collect();
     ensure!(markers == expected, "lifecycle markers differ:\n{trace}");
     let w = engine.world()?;

@@ -10,10 +10,13 @@ mod legacy5;
 
 const RELEASE_2017: &str = include_str!("layouts/2017.4.24f1.txt");
 const RELEASE_2018_3: &str = include_str!("layouts/2018.3.10f1.txt");
+const RELEASE_2019_EARLY: &str = include_str!("layouts/2019.1.15f1.txt");
 const FILES: &[(&str, &str)] = &[
     ("2017.4.24f1", RELEASE_2017),
     ("2018.2.21f1", include_str!("layouts/2018.2.21f1.txt")),
     ("2018.3.10f1", RELEASE_2018_3),
+    ("2019.1.15f1", RELEASE_2019_EARLY),
+    ("2019.2.23f1", RELEASE_2019_EARLY),
     ("2019.4.9f1", include_str!("layouts/2019.4.9f1.txt")),
 ];
 
