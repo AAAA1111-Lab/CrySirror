@@ -63,6 +63,8 @@ pub(crate) fn send(engine: &Engine, vm: &mut Runtime, id: i32, name: &str) -> R<
     };
     let Some(method) = engine.message(vm, &ty, name)? else { return Ok(None) };
     let _update = super::bind::core::modern_object_immediate::callback_scope(engine, name);
+    let _native_message_phase =
+        super::bind::core::modern_component_messages::callback_phase(engine, name);
     static TRACE_SLOW: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     let began = TRACE_SLOW.get_or_init(|| std::env::var_os("CRYSIRROR_UNITY_TRANSITION_REPORT")
         .is_some_and(|flag| flag == "1")).then(std::time::Instant::now);

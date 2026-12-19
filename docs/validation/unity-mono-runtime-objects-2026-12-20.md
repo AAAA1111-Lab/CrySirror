@@ -24,8 +24,20 @@ single list edit.
 
 Two focused Release cases passed on each original profile. The mounted
 player test calls the original public `Object.Instantiate` wrappers for a
-scene-root GameObject and a parented clone. The native-boundary test checks
+scene-root GameObject in all three profiles and a parented clone in 2023.2
+and 6000.0. The 6000.7 public parented wrapper stops at its original
+`GameObject.IsDestroying` native call. The native-boundary test checks
 world and parent membership, wrapper and temporary handle ownership, and
 validation before mutation. The admitted paths cover the source fixture's
 empty GameObject with its Transform. Other object types, scripted templates,
 and Instantiate overloads are outside this result.
+
+## Component name lookup and messages
+
+Four additional focused Release cases passed on each original profile.
+The tests use the stock GameObject and Component string overloads and
+check native class names, managed script names, case rules and local
+component identity. Public SendMessage, SendMessageUpwards and
+BroadcastMessage exercise their different walks through the live hierarchy.
+The cases also cover disabled receivers, original argument selection,
+callback phase diagnostics and invalid or retired handles.

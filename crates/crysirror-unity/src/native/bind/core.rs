@@ -8,6 +8,7 @@ mod hierarchy;
 mod modern_add_component;
 mod modern_behaviour;
 mod modern_clone;
+pub(in crate::native) mod modern_component_messages;
 mod modern_component_refs;
 pub(super) mod modern_gameobject_activation;
 mod modern_mono_transform;
@@ -736,6 +737,7 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared, binding_spans: Option<&super
     });
     modern_gameobject_activation::install(vm, e);
     modern_component_refs::install(vm, e);
+    modern_component_messages::install(vm, e);
     on(vm, e, GO, &["get_scene_Injected"], 1, false, |e, vm, a| {
         let scene = e.at(&a[0])?.go()?.scene;
         let v = scene_value(e, vm, scene)?;

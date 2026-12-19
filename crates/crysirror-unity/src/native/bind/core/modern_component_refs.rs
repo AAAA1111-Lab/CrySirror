@@ -22,7 +22,7 @@ enum Query {
     InParent,
 }
 
-fn live_component(
+pub(super) fn live_component(
     e: &Engine,
     vm: &mut Runtime,
     expected: &TypeHandle,
@@ -249,8 +249,12 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
     }
     if !direct {
         inventory::install(vm, e, asm, &go_ty, &component_ty);
+        names::install(vm, e, asm, &go_ty, &component_ty);
     }
 }
+
+#[path = "modern_component_names.rs"]
+mod names;
 
 #[path = "modern_component_arrays.rs"]
 mod arrays;
