@@ -54,3 +54,14 @@ check cleanup after an unsupported streaming request, and retirement of
 the native asset and its PCM. Imported FSB5 metadata uses the bounded
 single-record frame count parser. The audio test here observes PCM storage
 before device submission.
+
+## Unity 5.5.6f1 Win64 materials and shader globals
+
+Seven focused Release cases compare the original Mono wrappers with the
+recorded stock Win64 runs. They cover typed material and global shader
+floats, vectors, colors, matrices, list-backed properties, texture scale
+and offset, and texture identity and retirement. They also check which
+runtime property values survive Material copying and its saved-property
+constructor. The original three-argument Cubemap constructor allocates
+through the adapter's shared cubemap storage. These cases check retained
+CPU state and original diagnostics.

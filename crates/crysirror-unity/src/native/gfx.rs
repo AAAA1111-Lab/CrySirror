@@ -65,6 +65,28 @@ pub(crate) struct TexEnv {
     pub offset: Vec2,
 }
 
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub(crate) enum LegacyBlockArrayKind {
+    Float,
+    Vector,
+    Matrix,
+}
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct LegacyBlockArrays {
+    pub values: HashMap<LegacyBlockArrayKind, Vec<f32>>,
+    pub projected: Option<LegacyBlockArrayKind>,
+}
+
+/// Runtime-only .555 properties excluded from Material(Material).
+#[derive(Clone, Debug, Default)]
+pub(crate) struct LegacyMaterial55Transient {
+    pub lanes: HashMap<String, u8>,
+    pub arrays: HashMap<String, LegacyBlockArrays>,
+    pub named_texenv: HashMap<String, TexEnv>,
+    pub null_uv: Option<(Vec2, Vec2)>,
+}
+
 #[derive(Clone, Debug, Default)]
 pub(crate) struct MaterialData {
     pub shader: Option<i32>,
@@ -74,6 +96,7 @@ pub(crate) struct MaterialData {
     pub matrices: HashMap<String, glam::Mat4>,
     /// Float/vector/matrix array properties as flat components.
     pub arrays: HashMap<String, Vec<f32>>,
+    pub legacy_material55_transient: Option<Box<LegacyMaterial55Transient>>,
     pub keywords: Vec<String>,
     pub render_queue: i32,
 }
@@ -177,6 +200,8 @@ pub(crate) struct Gfx {
     pub global_matrices: HashMap<String, glam::Mat4>,
     /// Global float/vector/matrix arrays as flat components.
     pub global_arrays: HashMap<String, Vec<f32>>,
+    pub(crate) legacy55_shader_projected_array: HashMap<String, usize>,
+    pub(crate) legacy55_shader_extra_arrays: [HashMap<String, Vec<f32>>; 3],
     pub global_keywords: Vec<String>,
     pub local_keywords_2019: HashMap<i32, std::sync::Arc<Vec<String>>>,
     pub keyword_registry_2019: super::bind::shader_variants::keywords2019::Registry,
@@ -347,6 +372,9 @@ impl Gfx {
         self.property_names.push(name.to_owned());
         self.property_ids.insert(name.to_owned(), id);
         id
+    }
+    pub(crate) fn registered_property_name(&self, id: i32) -> Option<&str> {
+        self.property_names.get(id as usize).map(String::as_str)
     }
     pub fn property_name(&self, id: i32) -> String {
         self.property_names.get(id as usize).cloned().unwrap_or_default()

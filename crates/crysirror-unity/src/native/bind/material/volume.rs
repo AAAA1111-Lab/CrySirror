@@ -501,6 +501,13 @@ pub(super) fn install_cube(vm: &mut Runtime, e: &Shared) {
     fn mips(flags: i32, count: i32) -> i32 {
         if flags & 1 != 0 { count } else { 1 }
     }
+    on(vm, e, CUBE, &["Internal_Create"], 4, true, |e, vm, a| {
+        let size = a[1].as_i32()?;
+        let format = a[2].as_i32()?;
+        let mips = if bool_arg(&a[3])? { -1 } else { 1 };
+        create(e, vm, &a[0], size, 1, format, mips, false)?;
+        Ok(None)
+    });
     on(vm, e, CUBE, &["Internal_Create"], 5, true, |e, vm, a| {
         create(e, vm, &a[0], a[1].as_i32()?, 1, a[2].as_i32()?, if bool_arg(&a[3])? { -1 } else { 1 }, false)?;
         Ok(None)
