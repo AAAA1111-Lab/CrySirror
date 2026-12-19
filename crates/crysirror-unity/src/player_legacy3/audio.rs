@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Exact format-8 audio transfers in the Unity 3.0.0f5/3.1.0f4 Win32 players.
+//! Exact early Unity 3 audio transfers, including inline format-9 clips.
 //! Stock Bootcamp's imported class 83 objects have the same audio body, after
 //! removing the editor-only Object/EditorExtension prefix.
 
@@ -222,12 +222,32 @@ fn wave(bytes: &[u8]) -> Result<Media> {
 }
 
 pub(super) fn clip(r: &mut Reader<'_>) -> Result<Vec<(&'static str, Value)>> {
+    decode_clip(r, false)
+}
+
+pub(super) fn clip_35(r: &mut Reader<'_>) -> Result<Vec<(&'static str, Value)>> {
+    decode_clip(r, true)
+}
+
+fn decode_clip(r: &mut Reader<'_>, format_9: bool) -> Result<Vec<(&'static str, Value)>> {
     let name = string(r)?;
     let format = r.i32()?;
     let kind = r.i32()?;
     let positional = flag(r)?;
     let hardware = flag(r)?;
     align(r)?;
+    let stream_mode = if format_9 {
+        // The 3.5 native transfer reads m_Stream here. Mode 2 reads
+        // StreamingInfo from the player resource file instead of this vector.
+        let mode = r.i32()?;
+        ensure!(
+            matches!(mode, 0 | 1),
+            "unsupported Unity 3.5 AudioClip stream mode {mode}"
+        );
+        Some(integer(mode))
+    } else {
+        None
+    };
     let count = r.count(1)?;
     ensure!(
         count as u64 <= CLIP_BYTES,
@@ -238,10 +258,13 @@ pub(super) fn clip(r: &mut Reader<'_>) -> Result<Vec<(&'static str, Value)>> {
     let media = match (format, kind) {
         (2, 14) => vorbis(data)?,
         (2, 20) => wave(data)?,
-        _ => anyhow::bail!("unverified Unity 3.x format-8 AudioClip format/type {format}/{kind}"),
+        _ => anyhow::bail!("unverified Unity 3.x AudioClip format/type {format}/{kind}"),
     };
     align(r)?;
-    let stream = flag(r)?;
+    let stream = match stream_mode {
+        Some(mode) => mode,
+        None => flag(r)?,
+    };
     Ok(vec![
         ("m_Name", Value::String(name)),
         ("m_Format", integer(format)),

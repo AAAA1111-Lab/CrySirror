@@ -93,12 +93,62 @@ fn original_compact3_boots_authored_format8_player() -> Result<()> {
 #[ignore = "build the format-9 fixture with the original Unity 3.5.7f6 Win64 Mono DLLs and set UNITY_35_FORMAT9_BOOT"]
 fn original_35_boots_authored_format9_player() -> Result<()> {
     let root = PathBuf::from(env::var_os("UNITY_35_FORMAT9_BOOT").context("UNITY_35_FORMAT9_BOOT")?);
+    let assets = Fixture::storage(&root);
+    let engine = assets.open_asset(&VfsPath::new(Mount::Asset, "Fixture_Data/Managed/UnityEngine.dll")?)?;
+    let main = assets.open_asset(&VfsPath::new(Mount::Asset, "Fixture_Data/mainData")?)?;
+    assert_eq!(probe_unity3_standalone(engine.clone(), main.clone())?, Some([320, 240]));
+    assert_eq!(probe_unity3_win32(engine, main)?, None);
     let config = Config {
         data_dir: "Fixture_Data".into(),
         canvas: None,
         backend: Backend::Mono,
     };
     verify_authored_scene_boot(root, config, Some(UNITY_35))
+}
+
+#[test]
+#[ignore = "generate the 3.5.7f6 fixture with --audio and set UNITY_35_AUDIO_BOOT"]
+fn original_35_audio_source_plays_authored_pcm() -> Result<()> {
+    use crate::native::bind::audio::{loading, output};
+    use crysirror_dotnet::clr::Value;
+    let root = PathBuf::from(env::var_os("UNITY_35_AUDIO_BOOT").context("UNITY_35_AUDIO_BOOT")?);
+    let config = Config {
+        data_dir: "Fixture_Data".into(),
+        canvas: None,
+        backend: Backend::Mono,
+    };
+    let live = Live::start(prepare(config, Fixture::storage(&root), Cancellation::default())?, 0)?;
+    let e = &live.session.as_ref().context("native audio world")?.engine;
+    let mut vm = live.domain.lock()?;
+    let module = crate::player_objects::original_unity3_engine(&vm, UNITY_35)
+        .context("original 3.5 player module")?;
+    let (id, receiver) = {
+        let world = e.world()?;
+        let (id, obj) = world.objects.iter().find(|(_, obj)| obj.class == 82)
+            .context("fixture AudioSource")?;
+        (*id, Value::Object(obj.wrapper.object()))
+    };
+    let owner = "UnityEngine.AudioSource";
+    let clip = vm.invoke(vm.find_method(module, owner, "get_clip", 0)?, &[receiver.clone()])?
+        .context("fixture AudioClip")?;
+    let clip_id = e.world()?.id(&clip)?;
+    loading::preload(e, clip_id)?;
+    let sample_count = vm.find_method(module, "UnityEngine.AudioClip", "get_samples", 0)?;
+    assert_eq!(vm.invoke(sample_count, &[clip.clone()])?, Some(Value::I32(128)));
+    let mut decoder = output::clip_decoder(e, clip_id)?;
+    assert_eq!(decoder.sample_rate(), 44100);
+    let mut frames = [[0.0; 2]; 128];
+    assert_eq!(decoder.read(&mut frames)?, 128);
+    assert!(frames[0].iter().all(|sample| *sample > 0.1));
+    assert!(frames[1].iter().all(|sample| *sample < -0.1));
+
+    let one_shot = vm.find_method(module, owner, "PlayOneShot", 2)?;
+    vm.invoke(one_shot, &[receiver.clone(), clip, Value::F32(0.5)])?;
+    assert_eq!(e.audio()?.voices.get(&id).context("one-shot voice")?.outstanding_shots, 1);
+    let stop = vm.find_method(module, owner, "Stop", 0)?;
+    vm.invoke(stop, &[receiver])?;
+    assert_eq!(e.audio()?.voices.get(&id).context("stopped voice")?.outstanding_shots, 0);
+    Ok(())
 }
 
 fn verify_authored_scene_boot(root: PathBuf, config: Config, expected_version: Option<&str>) -> Result<()> {

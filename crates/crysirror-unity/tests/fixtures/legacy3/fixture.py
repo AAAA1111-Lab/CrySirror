@@ -2,10 +2,12 @@
 # SPDX-License-Identifier: MPL-2.0
 """Author two historical Windows player scenes using local Unity assemblies."""
 import argparse
+import io
 from pathlib import Path
 import shutil
 import struct
 import subprocess
+import wave
 
 UNITY_35 = "3.5.7f6"
 
@@ -38,10 +40,24 @@ def encode(rel, rows, externals=()):
         header = struct.pack(">4I", len(meta), len(preamble) + len(body), 9, len(preamble))
         return header + preamble[16:] + body
     return struct.pack(">4I", len(meta), 16+len(body)+len(meta), 8, 0) + body + meta
-def scene(stage, format_9):
+def scene(stage, format_9, audio=False):
     name = "First" if stage == 0 else "Second"
     color = [0.,0.,1.,1.] if stage == 0 else [0.,1.,0.,1.]
-    owner = le([3,4,0,2,20,0,3,114,0,4,0]) + field(name) + struct.pack("<HB",5,1)
+    components = [4, 0, 2, 20, 0, 3, 114, 0, 4]
+    clips = []
+    if audio:
+        components += [81, 0, 6, 82, 0, 7]
+        listener = pptr(1) + le([1])
+        source = listener + pptr(8) + le([0]) + floats([1., 1.])
+        source += le([0, 128]) + floats([1., 1., 500., 0.]) + le([0, 0])
+        source += le([0, 2, 2]) * 3  # three empty curves
+        buffer = io.BytesIO()
+        with wave.open(buffer, "wb") as pcm:
+            pcm.setparams((1, 2, 44100, 0, "NONE", "not compressed"))
+            pcm.writeframes(struct.pack("<128h", *([8192, -8192] * 64)))
+        clip = field("Audio probe") + le([2, 20, 0, 0]) + field(buffer.getvalue())
+        clips = [(6, 81, listener), (7, 82, source), (8, 83, clip)]
+    owner = le([len(components) // 3, *components, 0]) + field(name) + struct.pack("<HB",5,1)
     transform = pptr(1) + floats([0.,0.,0.,1.,0.,0.,-10.,1.,1.,1.]) + u32(0) + pptr(0)
     camera = pptr(1) + b"\1\0\0\0" + u32(2) + floats(color + [0.,0.,1.,1.,.3,1000.,60.]) + bytes(4) + floats([5.,0.]) + struct.pack("<Ii", 0xffffffff,-1) + pptr(0)
     if format_9:
@@ -49,7 +65,7 @@ def scene(stage, format_9):
     mono = pptr(1) + b"\1\0\0\0" + pptr(5) + field("")
     properties = bytes(8) if format_9 else b""
     script = field(name) + properties + field(name) + field("HistoricalFixture") + field("FixtureRoot.dll") + b"\0"
-    return [(1,1,owner),(2,4,transform),(3,20,camera),(4,114,mono),(5,115,script)]
+    return [(1,1,owner),(2,4,transform),(3,20,camera),(4,114,mono),(5,115,script)] + clips
 def stock_cube():
     go = le([3,4,0,22,33,0,23,23,0,24,0]) + field("Stock3D") + struct.pack("<HB",0,1)
     transform = pptr(21) + floats([0.,0.,0.,1.,0.,0.,-5.,1.,1.,1.]) + u32(0) + pptr(0)
@@ -63,15 +79,20 @@ def main():
     arg.add_argument("output", type=Path)
     arg.add_argument("--compare-profiles", action="store_true", help="write mismatch control in addition to both scenes")
     arg.add_argument("--builtins", type=Path, help="stage an original local Win32 built-in Cube and Diffuse material")
+    arg.add_argument("--audio", action="store_true", help="include a generated PCM clip in the 3.5 player fixture")
     a=arg.parse_args()
     format_9 = a.release == UNITY_35
     if format_9 and (a.builtins or a.compare_profiles):
         arg.error("--builtins and --compare-profiles only apply to the format-8 fixtures")
+    if a.audio and not format_9:
+        arg.error("--audio requires the 3.5.7f6 profile")
     out=a.output / "Fixture_Data"
     managed=out / "Managed"
     managed.mkdir(parents=True, exist_ok=True)
     libraries = ("mscorlib.dll", "System.dll", "System.Xml.dll", "UnityEngine.dll")
-    if not format_9:
+    if format_9:
+        libraries += ("System.Configuration.dll", "System.Security.dll", "Mono.Security.dll")
+    else:
         libraries += ("System.Core.dll", "Mono.Security.dll", "Boo.Lang.dll", "UnityScript.Lang.dll")
     for name in libraries:
         source=(a.original_managed/name).resolve(strict=True)
@@ -79,8 +100,9 @@ def main():
         # Launcher reads must stay within the authored install directory.
         with target.open("xb") as output:
             output.write(source.read_bytes())
+    defines = ["-define:UNITY_35"] if format_9 else []
     subprocess.run(
-        ["mcs","-nologo","-nostdlib","-sdk:2","-target:library",
+        ["mcs","-nologo","-nostdlib","-sdk:2","-target:library", *defines,
          f"-r:{managed/'mscorlib.dll'}",f"-r:{managed/'UnityEngine.dll'}",f"-out:{managed/'FixtureRoot.dll'}",
          str(Path(__file__).with_name("FixtureRoot.cs"))],check=True)
     build = align(strings(["Assets/First.unity","Assets/Second.unity"]) + bytes(10 if format_9 else 8))
@@ -93,7 +115,7 @@ def main():
         settings = bytes(24) + field("Historical Test") + field("Format 9 測試") + field("") + le([320,240])
         resource += u32(0)  # ResourceManager.m_DependentAssets
     text = field("Sentinel") + field("Unity 3.0 — scene resource") + field("Assets/Resources/Catalog/Sentinel.txt")
-    authored=scene(0, format_9)+[(10,141,build),(11,116,manager),(12,129,settings),(13,147,resource),(14,49,text)]
+    authored=scene(0, format_9, a.audio)+[(10,141,build),(11,116,manager),(12,129,settings),(13,147,resource),(14,49,text)]
     if a.builtins:
         stock=out/"Resources"
         stock.mkdir(exist_ok=True)

@@ -2,6 +2,7 @@
 //! Object, GameObject, Component, Behaviour, MonoBehaviour, ScriptableObject,
 //! Transform and RectTransform.
 mod config;
+mod components35;
 mod hierarchy;
 mod primitive;
 mod remaining;
@@ -421,6 +422,7 @@ pub(crate) fn screen_size(e: &Engine) -> Vec2 {
 }
 
 pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
+    components35::install(vm, e);
     config::install(vm, e);
     primitive::install(vm,e);
     remaining::install(vm, e);

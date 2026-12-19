@@ -429,7 +429,7 @@ pub(crate) fn decode(class: i32, data: &[u8]) -> Result<Fields> {
 
 pub(crate) fn decode_35(class: i32, data: &[u8]) -> Result<Fields> {
     ensure!(
-        matches!(class, id::GAME_OBJECT | id::TRANSFORM | id::MONO_BEHAVIOUR | id::CAMERA | id::MONO_SCRIPT | id::TEXT_ASSET),
+        matches!(class, id::GAME_OBJECT | id::TRANSFORM | id::MONO_BEHAVIOUR | id::CAMERA | id::MONO_SCRIPT | id::TEXT_ASSET | 81..=83),
         "unsupported Unity 3.5 stripped native class {class}"
     );
     decode_scene_object(class, data, true)
@@ -536,6 +536,7 @@ fn decode_scene_object(class: i32, data: &[u8], format_9: bool) -> Result<Fields
         }
         81 => audio::listener(&mut r)?,
         82 => audio::source(&mut r)?,
+        83 if format_9 => audio::clip_35(&mut r)?,
         83 => audio::clip(&mut r)?,
         id::MESH_FILTER => vec![
             ("m_GameObject", Value::PPtr(r.pptr()?)),

@@ -67,6 +67,7 @@ At least one release uses the listed engine. **Unverified** means this page has 
 
 ## Validation
 
+- [Unity 3.5.7f6 Win64 standalone bootstrap and audio (2026-12-20)](../../validation/unity-35-win64-bootstrap-2026-12-20.md)
 - [Camera callbacks, dynamic sky lighting and shader arrays (2026-12-14)](../../validation/unity-camera-environment-2026-12-14.md)
 - [Sky faces, reflection probes and screen refraction (2026-12-14)](../../validation/unity-sky-water-2026-12-14.md)
 - [Particle simulation, animated sprites and material programs (2026-12-14)](../../validation/unity-particle-streams-2026-12-14.md)

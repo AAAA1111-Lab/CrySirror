@@ -3,7 +3,7 @@
 use super::{Engine, Runtime, Value, props};
 use crate::{
     native::world::Kind,
-    player::legacy3::{audio, exact_release},
+    player::legacy3::{UNITY_35, audio, exact_release, matches_main_data},
 };
 use anyhow::{Context, Result, ensure};
 use crysirror_core::service::{AssetReader, EncodedAudio};
@@ -19,9 +19,6 @@ pub(super) fn source_icall(
     parameters: impl FnOnce(&crysirror_dotnet::clr::metadata::Assembly) -> Option<Vec<TypeSig>>,
     arity: usize,
 ) -> bool {
-    if !exact_release(&e.unity_version) {
-        return false;
-    }
     (|| {
         let module = crate::player_objects::original_unity3_engine(vm, &e.unity_version)?;
         let a = vm.assembly(module).ok()?;
@@ -70,7 +67,7 @@ impl Inline {
 }
 
 pub(super) fn inline(e: &Engine, id: i32) -> Result<Option<Inline>> {
-    if !exact_release(&e.unity_version) {
+    if !exact_release(&e.unity_version) && e.unity_version != UNITY_35 {
         return Ok(None);
     }
     let source = {
@@ -91,7 +88,12 @@ pub(super) fn inline(e: &Engine, id: i32) -> Result<Option<Inline>> {
             .context("Unity 3.x clip file")?
             .file
             .clone();
-        if file.format != 8 {
+        let supported = if e.unity_version == UNITY_35 {
+            matches_main_data(&file, UNITY_35)
+        } else {
+            file.format == 8
+        };
+        if !supported {
             return Ok(None);
         }
         let object = file
@@ -135,7 +137,7 @@ pub(super) fn inline(e: &Engine, id: i32) -> Result<Option<Inline>> {
 // Newer source templates continue to follow their existing length/frequency
 // or resident PCM paths.
 pub(super) fn samples(e: &Engine, id: i32) -> super::R<Option<i32>> {
-    if !exact_release(&e.unity_version) {
+    if !exact_release(&e.unity_version) && e.unity_version != UNITY_35 {
         return Ok(None);
     }
     props::with_fields(e, id, |f, _| {
@@ -149,8 +151,7 @@ pub(super) fn stop(e: &Engine, value: &Value) -> super::R<Option<Value>> {
         voice.playing = false;
         voice.paused_at = None;
         voice.cursor = 0.;
-        // Both early Win32 Player stop targets traverse the one-shot channel
-        // vector after stopping the primary channel.
+        // The early Win32 and Win64 players stop the one-shot channels too.
         voice.stop_one_shots();
     }
     Ok(None)

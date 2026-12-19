@@ -442,9 +442,7 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     }, 1) {
         on(vm, e, AS, &["INTERNAL_CALL_Stop"], 1, true, |e, _, a| legacy3::stop(e, &a[0]));
     }
-    if !crate::player::legacy3::exact_release(&e.unity_version)
-        || crate::player_objects::original_unity3_engine(vm, &e.unity_version).is_none()
-    {
+    if crate::player_objects::original_unity3_engine(vm, &e.unity_version).is_none() {
         on(vm, e, AS, &["Stop"], 0, false, |e, _, a| {
             let id = e.world()?.id(&a[0])?;
             if let Some(v) = e.audio()?.voices.get_mut(&id) {

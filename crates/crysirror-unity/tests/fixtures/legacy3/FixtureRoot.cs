@@ -13,7 +13,15 @@ namespace HistoricalFixture
         }
         void Awake()
         {
-            if ((Transform) GetComponent(typeof(Transform)) == transform) Trace += "A";
+            bool matches = (Transform) GetComponent(typeof(Transform)) == transform;
+#if UNITY_35
+            Camera[] cameras = GetComponents<Camera>();
+            Camera[] descendants = gameObject.GetComponentsInChildren<Camera>(true);
+            Component[] components = GetComponents(typeof(Camera));
+            matches = matches && cameras.Length == 1 && descendants.Length == 1 && components.Length == 1
+                && cameras[0] == camera && descendants[0] == camera && components[0] == camera;
+#endif
+            if (matches) Trace += "A";
             TextAsset notice = (TextAsset) Resources.Load("CATALOG/Sentinel", typeof(TextAsset));
             if (notice != null && notice.text == "Unity 3.0 — scene resource") Trace += "R";
         }
