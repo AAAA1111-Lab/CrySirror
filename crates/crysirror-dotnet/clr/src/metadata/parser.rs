@@ -514,10 +514,10 @@ fn parse_with_framework_policy(bytes: &[u8], strict_framework_moniker: bool) -> 
     let metadata_version = std::str::from_utf8(&version_bytes[..terminator])
         .map_err(|_| bad("invalid metadata version UTF-8"))?
         .to_owned();
-    let empty_mono11_directory = metadata_version == "v1.1.4322"
-        && cli_runtime_version == [2, 0]
+    let legacy_empty_directory = cli_runtime_version == [2, 0]
+        && matches!(metadata_version.as_str(), "v1.1.4322" | "v2.0.50727")
         && managed_resources.size == 0;
-    if (managed_resources.rva == 0) != (managed_resources.size == 0) && !empty_mono11_directory {
+    if (managed_resources.rva == 0) != (managed_resources.size == 0) && !legacy_empty_directory {
         return Err(bad("inconsistent CLI managed-resource directory"));
     }
     if managed_resources.rva != 0 {
@@ -528,7 +528,7 @@ fn parse_with_framework_policy(bytes: &[u8], strict_framework_moniker: bool) -> 
             managed_resources.rva,
             managed_resources.size as usize,
         )?;
-        if empty_mono11_directory {
+        if legacy_empty_directory {
             // The old Mono writer left the would-be resource RVA even
             // when it emitted no resource data. Embedded resource rows
             // still require a length prefix inside an actual directory.

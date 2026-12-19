@@ -16,7 +16,7 @@ fn write_u32(bytes: &mut [u8], offset: usize, value: u32) {
 }
 
 #[test]
-fn mono11_empty_managed_resource_directory() {
+fn legacy_mono_empty_managed_resource_directory() {
     let pe = read_u32(IMAGE, 60) as usize;
     let optional = pe + 24;
     assert_eq!(read_u16(IMAGE, optional), 0x10b, "expected a PE32 fixture");
@@ -48,19 +48,32 @@ fn mono11_empty_managed_resource_directory() {
     );
 
     bytes[cli + 4..cli + 8].copy_from_slice(&[2, 0, 0, 0]);
-    let version = &mut bytes[metadata + 16..metadata + 16 + length];
-    version.fill(0);
-    version[..9].copy_from_slice(b"v1.1.4322");
-    let assembly = Assembly::parse(&bytes).expect("empty Mono 1.1 resource directory");
-    assert!(assembly.manifest_resources.is_empty());
-    assert_eq!(assembly.managed_resources.rva, 0);
-    assert_eq!(assembly.managed_resources.size, 0);
+    for metadata_version in [b"v1.1.4322".as_slice(), b"v2.0.50727"] {
+        let version = &mut bytes[metadata + 16..metadata + 16 + length];
+        version.fill(0);
+        version[..metadata_version.len()].copy_from_slice(metadata_version);
 
-    write_u32(&mut bytes, cli + 24, u32::MAX);
-    assert!(
-        Assembly::parse(&bytes).is_err(),
-        "the legacy profile also requires a mapped RVA"
-    );
+        let assembly = Assembly::parse(&bytes).expect("empty legacy Mono resource directory");
+        assert!(assembly.manifest_resources.is_empty());
+        assert_eq!(assembly.managed_resources.rva, 0);
+        assert_eq!(assembly.managed_resources.size, 0);
+
+        write_u32(&mut bytes, cli + 24, u32::MAX);
+        assert!(
+            Assembly::parse(&bytes).is_err(),
+            "unmapped legacy resource RVA"
+        );
+
+        write_u32(&mut bytes, cli + 24, 0);
+        write_u32(&mut bytes, cli + 28, 16);
+        assert!(
+            Assembly::parse(&bytes).is_err(),
+            "nonempty directory without an RVA"
+        );
+
+        write_u32(&mut bytes, cli + 24, metadata_rva);
+        write_u32(&mut bytes, cli + 28, 0);
+    }
 }
 
 #[test]
