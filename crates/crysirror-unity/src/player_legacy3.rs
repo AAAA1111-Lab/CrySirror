@@ -43,6 +43,20 @@ pub(crate) fn win64_release(version: &str) -> bool {
     )
 }
 
+pub(crate) fn rigid_mesh_release(version: &str) -> bool {
+    matches!(version, UNITY_43 | UNITY_45 | UNITY_46 | UNITY_47)
+}
+
+pub(crate) fn matches_builtin_mesh(file: &SerializedFile, version: &str) -> bool {
+    let stamp = match version {
+        UNITY_43 => "4.3.0b5",
+        UNITY_45 => "4.5.0f1",
+        UNITY_46 | UNITY_47 => "4.6.4p4",
+        _ => return false,
+    };
+    !file.big_endian && file.format == 9 && file.platform == 5 && file.unity_version == stamp
+}
+
 pub(crate) fn original_main_data_assembly(
     assembly: &crysirror_dotnet::clr::metadata::Assembly,
     version: &str,
@@ -548,7 +562,7 @@ pub(crate) fn decode_main_data_layout(class: i32, data: &[u8], release: &str) ->
         matches!(
             class,
             id::GAME_OBJECT | id::TRANSFORM | id::MONO_BEHAVIOUR | id::CAMERA | id::MONO_SCRIPT | id::TEXT_ASSET | 81..=83
-        ),
+        ) || (class == id::MESH && rigid_mesh_release(release)),
         "unsupported Unity {release} stripped native class {class}"
     );
     decode_scene_object(class, data, release)

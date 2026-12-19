@@ -116,6 +116,18 @@ pub(crate) fn key(name: &str) -> String {
     lower
 }
 
+pub(super) enum HistoricalMeshBody {
+    Format8(Vec<u8>),
+    Unity4(Vec<u8>),
+}
+
+impl LoadedFile {
+    fn is_original_builtin_mesh(&self, release: &str) -> bool {
+        self.name == "library/unity default resources"
+            && crate::player::legacy3::matches_builtin_mesh(&self.file, release)
+    }
+}
+
 impl Files {
     pub fn new(storage: Arc<dyn ClientStorage>, data_dir: &str, registry: TreeRegistry) -> Self {
         Self {
@@ -418,19 +430,26 @@ impl Files {
         Ok(String::from_utf8(buf).ok())
     }
 
-    pub(super) fn original3_mesh_body(&self, src: Source) -> Result<Option<Vec<u8>>> {
-        let file = &self.files[src.file].file;
-        if file.format != 8
-            || !self.historical_main_data.as_deref().is_some_and(crate::player::legacy3::exact_release)
-        {
+    pub(super) fn historical_mesh_body(&self, src: Source) -> Result<Option<HistoricalMeshBody>> {
+        use crate::player::legacy3;
+        let Some(release) = self.historical_main_data.as_deref() else {
+            return Ok(None);
+        };
+        let source = &self.files[src.file];
+        let file = &source.file;
+        let format8 = file.format == 8 && legacy3::exact_release(release);
+        let unity4 = legacy3::rigid_mesh_release(release)
+            && (legacy3::matches_main_data(file, release) || source.is_original_builtin_mesh(release));
+        if !format8 && !unity4 {
             return Ok(None);
         }
         let info = self.info(src)?;
         if info.class_id != crate::class_id::MESH {
             return Ok(None);
         }
-        anyhow::ensure!(info.size <= 64 << 20, "Unity format-8 Mesh exceeds byte budget");
-        file.bytes(&info).map(Some)
+        anyhow::ensure!(info.size <= 64 << 20, "Unity legacy Mesh exceeds byte budget");
+        let bytes = file.bytes(&info)?;
+        Ok(Some(if format8 { HistoricalMeshBody::Format8(bytes) } else { HistoricalMeshBody::Unity4(bytes) }))
     }
 
     pub(super) fn original_attached_script(
@@ -524,7 +543,8 @@ impl Files {
                     && f.file.platform == 5
                     && !f.file.big_endian
                     && f.file.unity_version == "3.5.3f3"
-                    && info.class_id == crate::class_id::MONO_SCRIPT))
+                    && info.class_id == crate::class_id::MONO_SCRIPT)
+                || (info.class_id == crate::class_id::MESH && f.is_original_builtin_mesh(release)))
         {
             anyhow::ensure!(info.size <= 65 << 20, "Unity mainData object exceeds byte budget");
             return legacy3::decode_main_data_layout(info.class_id, &f.file.bytes(&info)?, release)

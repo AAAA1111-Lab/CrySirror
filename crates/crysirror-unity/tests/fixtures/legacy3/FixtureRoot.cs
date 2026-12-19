@@ -37,6 +37,44 @@ namespace HistoricalFixture
         {
             return (Mesh) Resources.GetBuiltinResource(typeof(Mesh), "Cube");
         }
+#if STOCK_MESH
+        public string ProbeStockGeometry()
+        {
+            Mesh value = StockCube();
+            if (value == null || value.vertexCount != 24 || value.vertices.Length != 24
+                || value.normals.Length != 24 || value.tangents.Length != 24
+                || value.uv.Length != 24 || value.uv2.Length != 24 || value.triangles.Length != 36)
+                return "stock mesh channels";
+            if (!Near(value.bounds.center, Vector3.zero)
+                || !Near(value.bounds.extents, new Vector3(0.5f, 0.5f, 0.5f)))
+                return "stock mesh bounds";
+            int[] indices = value.GetTriangles(0);
+            if (indices.Length != 36)
+                return "stock mesh indices";
+            foreach (int index in indices)
+                if (index < 0 || index >= value.vertexCount) return "stock vertex index";
+
+            GameObject cube = new GameObject("Stock Cube");
+            MeshFilter filter = (MeshFilter) cube.AddComponent(typeof(MeshFilter));
+            MeshRenderer renderer = (MeshRenderer) cube.AddComponent(typeof(MeshRenderer));
+            filter.sharedMesh = value;
+            Material first = new Material((Shader) null);
+            Material second = new Material(first);
+            renderer.sharedMaterial = first;
+            if (filter.sharedMesh != value || renderer.sharedMaterial != first)
+                return "direct shared geometry";
+            renderer.sharedMaterials = new Material[] { first, second };
+            Material[] shared = renderer.sharedMaterials;
+            if (shared.Length != 2 || shared[0] != first || shared[1] != second)
+                return "direct shared materials";
+            renderer.material = second;
+            if (renderer.sharedMaterial != second) return "direct material setter";
+            renderer.materials = new Material[] { first };
+            if (renderer.sharedMaterial != first || renderer.sharedMaterials.Length != 1)
+                return "direct material array setter";
+            return "ok";
+        }
+#endif
         static bool Near(float actual, float expected)
         {
             float delta = actual - expected;

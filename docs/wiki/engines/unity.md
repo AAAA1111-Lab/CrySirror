@@ -67,6 +67,7 @@ At least one release uses the listed engine. **Unverified** means this page has 
 
 ## Validation
 
+- [Unity 4.3–4.7 Win64 stock meshes and renderer material slots (2026-12-20)](../../validation/unity-4-stock-geometry-2026-12-20.md)
 - [Historical AudioSource PCM transport (2026-12-20)](../../validation/unity-historical-audio-transport-2026-12-20.md)
 - [Historical owner tags and active search order (2026-12-20)](../../validation/unity-historical-tag-search-2026-12-20.md)
 - [Historical component shortcuts and parenting (2026-12-20)](../../validation/unity-historical-component-shortcuts-2026-12-20.md)

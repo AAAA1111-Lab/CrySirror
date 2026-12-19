@@ -19,7 +19,7 @@ use crate::native::{
     world::{self, Kind},
 };
 use crate::PPtr;
-use crysirror_dotnet::clr::{Runtime, Value};
+use crysirror_dotnet::clr::{Runtime, Value, metadata::TypeSig};
 use glam::{Mat4, Vec2, Vec3, Vec4};
 
 mod modern_mono;
@@ -199,6 +199,62 @@ fn is_visible(e: &Engine, id: i32) -> R<bool> {
     Ok(gfx.visible_world.contains(&id) || gfx.visible_sprites.contains(&id))
 }
 
+fn material_methods<'a>(
+    vm: &Runtime,
+    e: &Engine,
+    current: &'a [&'a str],
+    historical: &'a [&'a str],
+) -> Vec<&'a str> {
+    use crate::player::legacy3::{original_main_data_engine, rigid_mesh_release};
+
+    let mut names = current.to_vec();
+    if !rigid_mesh_release(&e.unity_version) {
+        return names;
+    }
+    let Some(module) = original_main_data_engine(vm, &e.unity_version) else {
+        return names;
+    };
+    let Ok(assembly) = vm.assembly(module) else {
+        return names;
+    };
+    let Some(material) = assembly.type_def_by_name("UnityEngine.Material") else {
+        return names;
+    };
+    for &name in historical {
+        let setter = name.starts_with("set_");
+        let class = TypeSig::Class(material);
+        let value = if name.ends_with('s') {
+            TypeSig::SzArray(Box::new(class))
+        } else {
+            class
+        };
+        let Ok(reference) = vm.find_method(module, "UnityEngine.Renderer", name, usize::from(setter)) else {
+            continue;
+        };
+        let Ok(method) = assembly.method(reference.token) else {
+            continue;
+        };
+        let sig = &method.signature;
+        let params = if setter { std::slice::from_ref(&value) } else { &[] };
+        let result = if setter { &TypeSig::Void } else { &value };
+        const NONPUBLIC_OR_STATIC_OR_ABSTRACT_OR_PINVOKE: u16 = 0x2417;
+        if method.body.is_none()
+            && method.flags & NONPUBLIC_OR_STATIC_OR_ABSTRACT_OR_PINVOKE == 6
+            && method.impl_flags == 0x1000
+            && sig.has_this
+            && !sig.explicit_this
+            && sig.generic_arity == 0
+            && sig.sentinel.is_none()
+            && sig.calling_convention == 0
+            && sig.params == params
+            && &sig.return_type == result
+        {
+            names.push(name);
+        }
+    }
+    names
+}
+
 pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     const RE: &str = "UnityEngine.Renderer";
     modern_mono::install(vm, e);
@@ -209,7 +265,8 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         let id = e.world()?.id(&a[0])?;
         Ok(Some(Value::I32(i32::from(is_visible(e, id)?))))
     });
-    on(vm, e, RE, &["GetSharedMaterial"], 0, false, |e, vm, a| {
+    let shared = material_methods(vm, e, &["GetSharedMaterial"], &["get_sharedMaterial"]);
+    on(vm, e, RE, &shared, 0, false, |e, vm, a| {
         let id = e.world()?.id(&a[0])?;
         let m = shared_materials(e, vm, id)?.first().copied().flatten();
         Ok(Some(e.world()?.wrapper_opt(m)))
@@ -219,7 +276,8 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         let m = instanced(e, vm, id)?.first().copied().flatten();
         Ok(Some(e.world()?.wrapper_opt(m)))
     });
-    on(vm, e, RE, &["GetSharedMaterialArray"], 0, false, |e, vm, a| {
+    let shared = material_methods(vm, e, &["GetSharedMaterialArray"], &["get_sharedMaterials"]);
+    on(vm, e, RE, &shared, 0, false, |e, vm, a| {
         let id = e.world()?.id(&a[0])?;
         let ids = shared_materials(e, vm, id)?;
         material_array(e, vm, &ids).map(Some)
@@ -245,7 +303,8 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         let id = e.world()?.id(&a[0])?;
         Ok(Some(Value::I32(shared_materials(e, vm, id)?.len() as i32)))
     });
-    on(vm, e, RE, &["SetMaterial"], 1, false, |e, vm, a| {
+    let assign = material_methods(vm, e, &["SetMaterial"], &["set_material", "set_sharedMaterial"]);
+    on(vm, e, RE, &assign, 1, false, |e, vm, a| {
         let id = e.world()?.id(&a[0])?;
         let m = e.world()?.try_id(&a[1]);
         let mut ids = shared_materials(e, vm, id)?;
@@ -258,6 +317,17 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         Ok(None)
     });
     on(vm, e, RE, &["SetMaterialArray", "SetMaterialArrayImpl"], 1, false, |e, vm, a| {
+        let id = e.world()?.id(&a[0])?;
+        let ids = ids_of(e, vm, &a[1])?;
+        set_shared(e, id, &ids)?;
+        Ok(None)
+    });
+    let assign = material_methods(vm, e, &[], &["set_materials", "set_sharedMaterials"]);
+    on(vm, e, RE, &assign, 1, false, |e, vm, a| {
+        if a[1].is_null() {
+            e.warn("Material array is null");
+            return Ok(None);
+        }
         let id = e.world()?.id(&a[0])?;
         let ids = ids_of(e, vm, &a[1])?;
         set_shared(e, id, &ids)?;

@@ -50,12 +50,22 @@ pub(crate) fn mesh(e: &Engine, id: i32) -> R<std::sync::Arc<MeshData>> {
         }
     };
     if let Some(src) = source
-        && let Some(raw) = e.files()?.original3_mesh_body(src).map_err(crate::native::anyhow_err)?
+        && let Some(raw) = e.files()?.historical_mesh_body(src).map_err(crate::native::anyhow_err)?
     {
-        let geometry = legacy3::decode(&raw).map_err(crate::native::anyhow_err)?;
+        use crate::native::assets::HistoricalMeshBody;
+        let geometry = match raw {
+            HistoricalMeshBody::Format8(raw) => legacy3::decode(&raw).map_err(crate::native::anyhow_err)?,
+            HistoricalMeshBody::Unity4(raw) => {
+                let mesh = crate::classes::Mesh::read_historical_rigid(&raw).map_err(crate::native::anyhow_err)?;
+                let mut geometry = from_mesh6(&mesh.geometry);
+                geometry.bounds = (Vec3::from(mesh.center), Vec3::from(mesh.extent));
+                geometry.script_access_disabled = !mesh.readable;
+                geometry
+            }
+        };
         let mut gfx = e.gfx()?;
         gfx.store_mesh(id, geometry);
-        return gfx.meshes.get(&id).cloned().ok_or_else(|| host("Unity format-8 mesh storage"));
+        return gfx.meshes.get(&id).cloned().ok_or_else(|| host("Unity historical mesh storage"));
     }
     if fields.is_none() && let Some(src) = source {
         fields = Some(e.files()?.decode(src).map_err(crate::native::anyhow_err)?);

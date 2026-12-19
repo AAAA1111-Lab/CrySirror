@@ -217,10 +217,11 @@ fn get(e: &Engine, value: &Value) -> R<Arc<MeshData>> {
 /// Only direct ICALLs present in the original exact public Managed image.
 /// Older 1.x can have identical public text but private CIL targets.
 pub(super) fn install(vm: &mut Runtime, e: &Shared) {
-    if !crate::player::legacy3::exact_release(&e.unity_version) {
+    use crate::player::legacy3::{exact_release, original_main_data_engine, rigid_mesh_release};
+    if !exact_release(&e.unity_version) && !rigid_mesh_release(&e.unity_version) {
         return;
     }
-    let Some(module) = crate::player_objects::original_unity3_engine(vm, &e.unity_version) else {
+    let Some(module) = original_main_data_engine(vm, &e.unity_version) else {
         return;
     };
     for (name, component, count) in [
@@ -258,6 +259,9 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
         }
         on(vm, e, OWNER, &[name], count, false, move |e, vm, args| {
             let m = get(e, &args[0])?;
+            if m.script_access_disabled {
+                return Err(crate::native::host("Unity historical mesh is not readable"));
+            }
             Ok(Some(match name {
                 "get_vertices" => {
                     array(e, vm, component, m.positions.iter().map(|v| v.to_array()))?

@@ -466,6 +466,11 @@ CrySirror's native session. See the [3.5 evidence](../../docs/validation/unity-3
 and [4.7 evidence](../../docs/validation/unity-47-win64-bootstrap-2026-12-20.md)
 for the exact original managed modules and fixture scope.
 
+The 4.3.4f1 template and 4.5.5f1, 4.6.9f1 and 4.7.2f1 development
+templates also project rigid uncompressed stock meshes into the shared
+world renderer. The [stock geometry validation](../../docs/validation/unity-4-stock-geometry-2026-12-20.md)
+records the serialized layouts, managed accessors and world submission.
+
 ## Unity 5.6 player data (serialized format 17)
 
 The COM3D2 5.6.4p2 profile reads object tables with 64-bit path IDs and

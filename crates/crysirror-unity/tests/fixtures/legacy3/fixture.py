@@ -117,6 +117,7 @@ def main():
     arg.add_argument("--compare-profiles", action="store_true", help="write mismatch control in addition to both scenes")
     arg.add_argument("--format8", action="store_true", help="use the older serialized envelope for 3.4.2f3")
     arg.add_argument("--builtins", type=Path, help="stage an original local Win32 built-in Cube and Diffuse material")
+    arg.add_argument("--builtin-mesh", type=Path, help="stage original 4.3–4.7 Win64 default resources for the geometry probe")
     arg.add_argument("--audio", action="store_true", help="include a generated PCM clip in the 3.5 player fixture")
     arg.add_argument("--audio-cursors", action="store_true", help="include a longer cursor test clip on Win64")
     arg.add_argument("--script-fields", nargs="?", const="valid",
@@ -128,6 +129,8 @@ def main():
         arg.error("--format8 applies to the 3.4.2f3 Win64 fixture")
     if win64 and (a.builtins or a.compare_profiles):
         arg.error("--builtins and --compare-profiles only apply to the Win32 fixtures")
+    if a.builtin_mesh and a.release not in (UNITY_43, UNITY_45, UNITY_46, UNITY_47):
+        arg.error("--builtin-mesh requires a 4.3–4.7 Win64 profile")
     if a.audio and a.release != UNITY_35:
         arg.error("--audio requires the 3.5.7f6 profile")
     if a.audio_cursors and not win64:
@@ -155,6 +158,8 @@ def main():
         defines.extend(["-define:UNITY_OBLIQUE_CAMERA", "-define:UNITY_COMPONENTS_IN_PARENT"])
     if a.script_fields:
         defines.append("-define:SCRIPT_FIELDS")
+    if a.builtin_mesh:
+        defines.append("-define:STOCK_MESH")
     subprocess.run(
         ["mcs","-nologo","-nostdlib","-sdk:2","-target:library", *defines,
          f"-r:{managed/'mscorlib.dll'}",f"-r:{managed/'UnityEngine.dll'}",f"-out:{managed/'FixtureRoot.dll'}",
@@ -180,10 +185,12 @@ def main():
     text = field("Sentinel") + field("Unity 3.0 — scene resource") + field("Assets/Resources/Catalog/Sentinel.txt")
     scenes = scene(0, a.release, a.audio, a.script_fields, a.audio_cursors)
     authored=scenes+[(10,141,build),(11,116,manager),(12,129,settings),(13,147,resource),(14,49,text)]
-    if a.builtins:
+    stock_resources = a.builtins or a.builtin_mesh
+    if stock_resources:
         stock=out/"Resources"
         stock.mkdir(exist_ok=True)
-        shutil.copyfile(a.builtins, stock/"unity default resources")
+        shutil.copyfile(stock_resources, stock/"unity default resources")
+    if a.builtins:
         authored += stock_cube()
     script_type = -1 if a.script_fields and a.script_fields != "wrong-type" else None
     (out/"mainData").write_bytes(encode(a.release, authored, ["library/unity default resources"] if a.builtins else [], script_type, a.format8))

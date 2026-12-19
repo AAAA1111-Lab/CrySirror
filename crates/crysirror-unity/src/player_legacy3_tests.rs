@@ -210,7 +210,6 @@ fn original_historical_component_shortcuts_search_only_the_direct_owner() -> Res
 }
 
 fn historical_public_probe(fixture_var: &str, probe: &str) -> Result<String> {
-    use crysirror_dotnet::clr::Value;
     let root = PathBuf::from(env::var_os(fixture_var).with_context(|| fixture_var.to_owned())?);
     let config = Config {
         data_dir: "Fixture_Data".into(),
@@ -220,6 +219,15 @@ fn historical_public_probe(fixture_var: &str, probe: &str) -> Result<String> {
     let live = Live::start(prepare(config, Fixture::storage(&root), Cancellation::default())?, 0)?;
     let engine = &live.session.as_ref().context("native scene")?.engine;
     let mut vm = live.domain.lock()?;
+    invoke_historical_probe(engine, &mut vm, probe)
+}
+
+fn invoke_historical_probe(
+    engine: &crate::native::Engine,
+    vm: &mut crysirror_dotnet::clr::Runtime,
+    probe: &str,
+) -> Result<String> {
+    use crysirror_dotnet::clr::Value;
     let (module, receiver) = {
         let world = engine.world()?;
         let script = world.objects.values()
@@ -229,7 +237,75 @@ fn historical_public_probe(fixture_var: &str, probe: &str) -> Result<String> {
     };
     let probe = vm.find_method(module, "HistoricalFixture.First", probe, 0)?;
     let result = vm.invoke(probe, &[receiver])?.context("historical probe result")?;
-    Ok(crate::native::text(&vm, &result)?)
+    Ok(crate::native::text(vm, &result)?)
+}
+
+#[test]
+#[ignore = "generate the original Win64 fixture with --builtin-mesh and set UNITY_4_STOCK_MESH_BOOT"]
+fn original_win64_stock_mesh_reaches_the_world_model_upload() -> Result<()> {
+    use crysirror_core::{
+        service::{FileSystem, HostServices},
+        state::{ClientId, Command},
+    };
+    struct ModelHost {
+        models: Vec<Vec<u8>>,
+        world: Vec<serde_json::Value>,
+    }
+    impl FileSystem for ModelHost {
+        fn read(&mut self, _: ClientId, _: &VfsPath) -> crysirror_core::Result<Vec<u8>> {
+            Err(Error::NotFound)
+        }
+        fn write_atomic(&mut self, _: ClientId, _: &VfsPath, _: &[u8]) -> crysirror_core::Result<()> {
+            Err(Error::ReadOnly)
+        }
+    }
+    impl HostServices for ModelHost {
+        fn now_ms(&self) -> u64 { 0 }
+        fn submit(&mut self, _: ClientId, _: &[Command]) -> crysirror_core::Result<()> { Ok(()) }
+        fn submit_engine(&mut self, _: ClientId, id: u32, data: &[u8]) -> crysirror_core::Result<()> {
+            if id == 1 {
+                self.world.push(serde_json::from_slice(data).map_err(|e| Error::Io(e.to_string()))?);
+            }
+            Ok(())
+        }
+        fn upload_model(&mut self, _: ClientId, id: u32, data: &[u8]) -> crysirror_core::Result<VfsPath> {
+            self.models.push(data.to_vec());
+            VfsPath::new(Mount::Asset, &format!("models/stock-{id}.glb"))
+        }
+    }
+
+    let root = PathBuf::from(env::var_os("UNITY_4_STOCK_MESH_BOOT").context("UNITY_4_STOCK_MESH_BOOT")?);
+    let config = Config {
+        data_dir: "Fixture_Data".into(),
+        canvas: None,
+        backend: Backend::Mono,
+    };
+    let mut live = Live::start(prepare(config, Fixture::storage(&root), Cancellation::default())?, 0)?;
+    let s = live.session.as_mut().context("historical mesh native world")?;
+    let mut vm = live.domain.lock()?;
+    assert_eq!(invoke_historical_probe(&s.engine, &mut vm, "ProbeStockGeometry")?, "ok");
+
+    let mut host = ModelHost { models: vec![], world: vec![] };
+    s.present(&mut vm, &mut host, ClientId(4))?;
+    let [glb] = host.models.as_slice() else {
+        anyhow::bail!(
+            "expected one world model upload for the original stock Cube, got {}: {:?}",
+            host.models.len(), s.take_log()
+        );
+    };
+    assert_eq!(&glb[..4], b"glTF");
+    let json_bytes = u32::from_le_bytes(glb[12..16].try_into()?) as usize;
+    let doc: serde_json::Value = serde_json::from_slice(&glb[20..20 + json_bytes])?;
+    let primitive = &doc["meshes"][0]["primitives"][0];
+    let position = primitive["attributes"]["POSITION"].as_u64().context("mesh POSITION")? as usize;
+    let indices = primitive["indices"].as_u64().context("mesh indices")? as usize;
+    assert_eq!(doc["accessors"][position]["count"], 24);
+    assert_eq!(doc["accessors"][indices]["count"], 36);
+    assert!(host.world.iter().any(|batch| batch["world"].as_array().is_some_and(|ops| {
+        ops.iter().any(|op| op["op"] == "spawn")
+    })));
+    eprintln!("{}: original stock Cube reached world upload with 24 vertices and 36 indices", s.engine.unity_version);
+    Ok(())
 }
 
 #[test]
