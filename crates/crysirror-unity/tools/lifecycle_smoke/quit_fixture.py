@@ -5,7 +5,14 @@ import argparse
 from pathlib import Path
 from lifecycle_smoke import build
 
-FORMATS = {"5.5.6f1": 17, "2017.4.24f1": 17, "2018.2.21f1": 17, "2019.4.9f1": 21}
+FORMATS = {
+    "5.5.6f1": 17,
+    "5.6.2f1": 17,
+    "5.6.7f1": 17,
+    "2017.4.24f1": 17,
+    "2018.2.21f1": 17,
+    "2019.4.9f1": 21,
+}
 
 
 def main():
@@ -15,7 +22,8 @@ def main():
     p.add_argument("--out", type=Path, required=True)
     p.add_argument("--mcs", default="mcs")
     args = p.parse_args()
-    defines = [] if args.version in ("5.5.6f1", "2017.4.24f1") else ["CRYS_QUIT_EVENTS"]
+    event_profiles = ("2018.2.21f1", "2019.4.9f1")
+    defines = ["CRYS_QUIT_EVENTS"] if args.version in event_profiles else []
     if args.version.startswith("2019."):
         defines.append("CRYS_QUIT_EXIT_CODE")
     build(args.out.resolve(), args.managed.resolve(), args.version,

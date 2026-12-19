@@ -84,3 +84,9 @@ MonoBehaviour constructor entry for an already attached script. The test
 recorded 14 ordered callbacks and state markers, including a normal scene
 unload, cancellation of the first quit, and destruction after the second.
 CrySirror halted at frame 5 with guest exit code 0.
+
+The same fixture passed with the original **5.6.2f1** and **5.6.7f1** Win64
+Mono assemblies. Dot's profile checks match the exact original module for
+each release. Both players reached frame 5 with guest exit code 0 and 13
+ordered markers through the canceled request and the accepted retry.
+The profile tests also exercised mismatched modules and build targets.

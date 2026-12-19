@@ -255,7 +255,7 @@ impl Session {
         let quit_profile = if manager_name == "mainData" {
             Some(quit::Profile::Legacy)
         } else {
-            quit::Profile::for_player(&setup.unity_version, managers.platform)
+            quit::Profile::for_player(vm, &setup.unity_version, managers.platform)
         };
         let (tags, layers, sorting_layers) = tag_manager(managers);
         let resources = if manager_name == "mainData" {

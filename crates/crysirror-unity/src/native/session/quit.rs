@@ -15,14 +15,36 @@ pub(super) enum Profile {
 }
 
 impl Profile {
-    pub(super) fn for_player(version: &str, build_target: i32) -> Option<Self> {
+    pub(super) fn for_player(vm: &Runtime, version: &str, build_target: i32) -> Option<Self> {
         match (build_target, version) {
             (19, "5.5.6f1" | "2017.4.24f1") => Some(Self::Legacy),
+            (19, "5.6.2f1" | "5.6.7f1") if original_windows_mono56(vm, version) => {
+                Some(Self::Legacy)
+            }
             (19, "2018.2.21f1" | "2019.4.9f1") => Some(Self::Events),
             (24, "6000.7.0f1") => Some(Self::Linux6000_7),
             _ => None,
         }
     }
+}
+
+// A version string is not enough to identify the standalone native ABI.
+// UnityEngine.dll ModuleVersionId is the exact official Mono module for
+// the two original Windows x64 executions used as the lifecycle oracle.
+fn original_windows_mono56(vm: &Runtime, version: &str) -> bool {
+    let mvid = match version {
+        "5.6.2f1" => [
+            0x11, 0x44, 0x85, 0xe5, 0xf0, 0x3c, 0x04, 0x4d, 0x8d, 0xa5, 0x31, 0x80, 0xf0, 0x32,
+            0x97, 0xfe,
+        ],
+        "5.6.7f1" => [
+            0x22, 0x46, 0xf9, 0x70, 0xee, 0xf0, 0xe4, 0x40, 0xba, 0x11, 0xdc, 0x12, 0x8c, 0x0b,
+            0xe4, 0xa6,
+        ],
+        _ => return false,
+    };
+    vm.assemblies()
+        .any(|(_, assembly)| assembly.name == "UnityEngine" && assembly.module_version_id == mvid)
 }
 
 fn call_event(e: &Engine, vm: &mut Runtime, name: &str) -> R<Option<Value>> {
@@ -100,4 +122,42 @@ pub(super) fn finish(e: &Engine, vm: &mut Runtime, profile: Profile) -> R<Option
     w.scenes.clear();
     w.active_scene = 0;
     Ok(Some(code))
+}
+
+#[test]
+#[ignore = "set UNITY_ORIGINAL_WIN56_MANAGED and UNITY_ORIGINAL_WIN56_VERSION to one original Win64 Player"]
+fn original_windows_mono56_quit_profile_is_exact() -> anyhow::Result<()> {
+    use std::{env, fs, path::PathBuf};
+
+    let root = PathBuf::from(env::var("UNITY_ORIGINAL_WIN56_MANAGED")?);
+    let version = env::var("UNITY_ORIGINAL_WIN56_VERSION")?;
+    let other = match version.as_str() {
+        "5.6.2f1" => "5.6.7f1",
+        "5.6.7f1" => "5.6.2f1",
+        _ => anyhow::bail!("expected an original 5.6 Win64 release, got {version}"),
+    };
+
+    let mut vm = Runtime::with_game_config(Default::default());
+    assert!(Profile::for_player(&vm, &version, 19).is_none());
+    vm.load_assembly(&fs::read(root.join("mscorlib.dll"))?)?;
+    let unity = vm.load_assembly(&fs::read(root.join("UnityEngine.dll"))?)?;
+    for name in ["Quit", "CancelQuit"] {
+        assert!(
+            vm.find_method(unity, "UnityEngine.Application", name, 0)
+                .is_ok()
+        );
+    }
+    assert!(matches!(
+        Profile::for_player(&vm, &version, 19),
+        Some(Profile::Legacy)
+    ));
+    assert!(Profile::for_player(&vm, other, 19).is_none());
+    assert!(Profile::for_player(&vm, "5.6.3f1", 19).is_none());
+    for wrong_target in [-1, 2, 5, 24] {
+        assert!(Profile::for_player(&vm, &version, wrong_target).is_none());
+    }
+    eprintln!(
+        "5.6 Win64 quit: exact official {version} module and target; foreign module/version/target refused"
+    );
+    Ok(())
 }
