@@ -83,3 +83,12 @@ omitted type-tree cases passed all 13 callback markers, high 64-bit
 PathIDs, Resources.Load, two camera clears, second-scene loading, and
 quit. The original default resource archive contains 82 objects. The
 four 5.0 and 5.1 startup controls also passed after adding this profile.
+
+## Desktop host
+
+The release desktop player ran both authored type-tree variants each for
+5.0.4f1, 5.1.5f1 and 5.2.5f1 through `crysirror play --headless` on Apple M4 Max
+with Metal. Each run emitted its 13 lifecycle markers and halted at guest
+frame 2 with requested exit code 0. Both authored variants for 5.3.8f2 and
+5.4.6f3 emitted their six startup markers, including the first Update, and
+reached the 12-frame host budget.
