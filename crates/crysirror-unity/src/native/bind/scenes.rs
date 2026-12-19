@@ -4,6 +4,15 @@
 //! destroy every non-persistent scene first.
 mod legacy_application;
 mod source;
+pub(in crate::native::bind) mod handle;
+mod modern_mono;
+mod modern_mono_operations;
+#[cfg(test)]
+mod modern_mono_tests;
+#[cfg(test)]
+mod modern_mono_operations_tests;
+#[cfg(test)]
+mod modern_mono_load_tests;
 use source::SceneSource;
 use super::on;
 use crate::native::{
@@ -25,6 +34,10 @@ pub(crate) struct Operation {
     pub result: Option<RootedObject>,
     pub results: Vec<RootedObject>,
     pub wrapper: Option<RootedObject>,
+    pub owner_heap: u64,
+    pub native_pending: bool,
+    /// Non-rooted managed identity after an original wrapper takes ownership.
+    pub native_owner: Option<ObjectRef>,
     /// Completes at the start of the next frame.
     pub deferred: bool,
     pub skip_bundle_checks: bool,
@@ -51,7 +64,7 @@ impl Engine {
         let mut t = self.ops.lock().map_err(|_| host("operation lock"))?;
         t.1 += 1;
         let id = t.1;
-        t.0.insert(id, Operation { wrapper: Some(rooted), allow_activation: true, ..op });
+        t.0.insert(id, Operation { wrapper: Some(rooted), owner_heap: vm.heap.id(), allow_activation: true, ..op });
         drop(t);
         vm.set_field(obj, operation_pointer_field(self, vm), Value::NativeInt(id))?;
         Ok((obj, id))
@@ -88,18 +101,27 @@ impl Engine {
         if super::assets::request_2017::active(self) {
             super::assets::request_2017::finish(self, vm, id)?;
         }
-        let wrapper = self.with_op(id, |o| {
+        let (wrapper, release_root) = self.with_op(id, |o| {
             o.done = true;
             o.progress = 1.0;
-            o.wrapper.as_ref().map(|w| w.object())
+            (o.wrapper.as_ref().map(|w| w.object()), o.native_owner.is_some())
         })?;
-        if let Some(w) = wrapper {
-            let ty = vm.runtime_type(&Value::Object(w))?;
-            if let Some(m) = crate::player_scene::message(vm, &ty, "InvokeCompletionEvent").map_err(anyhow_err)? {
-                lifecycle::guarded(self, vm, "AsyncOperation.completed", |vm| vm.invoke(m, &[Value::Object(w)]))?;
+        let result = (|| {
+            if let Some(w) = wrapper {
+                let ty = vm.runtime_type(&Value::Object(w))?;
+                if let Some(m) = crate::player_scene::message(vm, &ty, "InvokeCompletionEvent").map_err(anyhow_err)? {
+                    lifecycle::guarded(self, vm, "AsyncOperation.completed", |vm| vm.invoke(m, &[Value::Object(w)]))?;
+                }
             }
+            Ok(())
+        })();
+        if release_root {
+            // Keep the wrapper alive during completion; then let real guest
+            // references, not the operation table, decide its lifetime.
+            let mut t = self.ops.lock().map_err(|_| host("operation lock"))?;
+            if let Some(op) = t.0.get_mut(&id) { op.wrapper = None; }
         }
-        Ok(())
+        result
     }
 }
 
@@ -128,8 +150,17 @@ pub(crate) fn can_stream(e: &Engine, vm: &Runtime, identifier: &Value) -> R<bool
 }
 
 fn handle_arg(e: &Engine, vm: &mut Runtime, v: &Value) -> R<i32> {
-    let c = e.layouts.read(vm, "UnityEngine.SceneManagement.Scene", v)?;
-    Ok(c.first().copied().unwrap_or(0.0) as i32)
+    let ty = e.layouts.get(vm, handle::SCENE)?.ty;
+    handle::scene_id(vm, &ty, v)
+}
+
+fn scene_loading_state(e: &Engine, h: i32) -> R<i32> {
+    let w = e.world()?;
+    let q = e.scene_requests.lock().map_err(|_| host("scene requests"))?;
+    let loaded = w.scene(h).is_some_and(|s| s.loaded);
+    let loading = q.iter().any(|r| matches!(r.action, SceneAction::Load { handle, .. } if handle == h));
+    let unloading = w.scene(h).is_some() && queued_unload(&q, h);
+    Ok(if unloading { 3 } else if loaded { 2 } else if loading { 1 } else { 0 })
 }
 
 fn invoke_scene_event(e: &Engine, vm: &mut Runtime, name: &str, args: Vec<Value>) -> R<()> {
@@ -251,24 +282,31 @@ fn unload_selected(e: &Engine, vm: &mut Runtime, handle: i32) -> R<()> {
     Ok(())
 }
 
+fn unload_ready(e: &Engine, h: i32) -> R<bool> {
+    let w = e.world()?;
+    let queue = e.scene_requests.lock().map_err(|_| host("scene requests"))?;
+    let unloading = |id| queued_unload(&queue, id);
+    Ok(w.scene(h).is_some_and(|s| s.loaded) && !unloading(h)
+        && w.scenes.iter().any(|s| s.loaded && s.handle != h && !unloading(s.handle)))
+}
+
+fn enqueue_unload(e: &Engine, h: i32, op: isize) -> R<()> {
+    e.scene_requests.lock().map_err(|_| host("scene requests"))?.push_back(SceneRequest {
+        action: SceneAction::Unload(h), must_complete_next_frame: false, op,
+    });
+    Ok(())
+}
+
 fn request_unload(e: &Engine, vm: &mut Runtime, h: i32, immediately: bool) -> R<Option<Value>> {
-    {
-        let w = e.world()?;
-        let queue = e.scene_requests.lock().map_err(|_| host("scene requests"))?;
-        let unloading = |id| queued_unload(&queue, id);
-        if !w.scene(h).is_some_and(|s| s.loaded) || unloading(h)
-            || !w.scenes.iter().any(|s| s.loaded && s.handle != h && !unloading(s.handle)) {
-            return Ok(Some(Value::Null));
-        }
+    if !unload_ready(e, h)? {
+        return Ok(Some(Value::Null));
     }
     let (obj, op) = e.new_operation(vm, "UnityEngine.AsyncOperation", Operation::default())?;
     if immediately {
         unload_selected(e, vm, h)?;
         e.complete_op(vm, op)?;
     } else {
-        e.scene_requests.lock().map_err(|_| host("scene requests"))?.push_back(SceneRequest {
-            action: SceneAction::Unload(h), must_complete_next_frame: false, op,
-        });
+        enqueue_unload(e, h, op)?;
     }
     Ok(Some(Value::Object(obj)))
 }
@@ -320,20 +358,31 @@ fn queued_unload(queue: &std::collections::VecDeque<SceneRequest>, handle: i32) 
     queue.iter().any(|r| matches!(r.action, SceneAction::Unload(h) if h == handle))
 }
 
-fn request(e: &Engine, vm: &mut Runtime, name: &Value, index: i32, additive: bool, must_complete_next_frame: bool) -> R<Option<Value>> {
-    let source = if name.is_null() {
-        SceneSource::index(e, index)
-    } else {
-        SceneSource::named(e, &text(vm, name)?)?
+fn scene_source(e: &Engine, name: Option<&str>, index: i32) -> R<Option<SceneSource>> {
+    let source = match name {
+        Some(name) => SceneSource::named(e, name)?,
+        None => SceneSource::index(e, index),
     };
-    let Some(source) = source else {
-        let requested = if name.is_null() { index.to_string() } else { text(vm, name)? };
-        e.warn(format!("Scene '{requested}' is unavailable in build settings and loaded AssetBundles"));
+    if source.is_none() {
+        let index = index.to_string();
+        e.warn(format!("Scene '{}' is unavailable in build settings and loaded AssetBundles", name.unwrap_or(&index)));
+    }
+    Ok(source)
+}
+
+fn request(e: &Engine, vm: &mut Runtime, name: &Value, index: i32, additive: bool, must_complete_next_frame: bool) -> R<Option<Value>> {
+    let name = if name.is_null() { None } else { Some(text(vm, name)?) };
+    let Some(source) = scene_source(e, name.as_deref(), index)? else {
         return Ok(Some(Value::Null));
     };
     let (obj, op) = e.new_operation(vm, "UnityEngine.AsyncOperation", Operation {
         scene_load: true, ..Operation::default()
     })?;
+    enqueue_load(e, source, additive, must_complete_next_frame, op)?;
+    Ok(Some(Value::Object(obj)))
+}
+
+fn enqueue_load(e: &Engine, source: SceneSource, additive: bool, must_complete_next_frame: bool, op: isize) -> R<()> {
     // The public Scene is a value type holding a stable handle. Scripts
     // can cache it immediately after LoadScene and wait on that same
     // handle, before the hierarchy becomes reachable on the next frame.
@@ -348,7 +397,7 @@ fn request(e: &Engine, vm: &mut Runtime, name: &Value, index: i32, additive: boo
     queue.push_back(SceneRequest {
         action: SceneAction::Load { source, additive, handle }, must_complete_next_frame, op,
     });
-    Ok(Some(Value::Object(obj)))
+    Ok(())
 }
 
 pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
@@ -527,15 +576,10 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         });
     }
 
+    modern_mono::install(vm, e);
     const SC: &str = "UnityEngine.SceneManagement.Scene";
     on(vm, e, SC, &["GetLoadingStateInternal"], 1, true, |e, _, a| {
-        let h = a[0].as_i32()?;
-        let w = e.world()?;
-        let q = e.scene_requests.lock().map_err(|_| host("scene requests"))?;
-        let loaded = w.scene(h).is_some_and(|s| s.loaded);
-        let loading = q.iter().any(|r| matches!(r.action, SceneAction::Load { handle, .. } if handle == h));
-        let unloading = w.scene(h).is_some() && queued_unload(&q, h);
-        Ok(Some(Value::I32(if unloading { 3 } else if loaded { 2 } else if loading { 1 } else { 0 })))
+        Ok(Some(Value::I32(scene_loading_state(e, a[0].as_i32()?)?)))
     });
     on(vm, e, SC, &["SetNameInternal"], 2, true, |e, vm, a| {
         let name = if a[1].is_null() { String::new() } else { text(vm, &a[1])? };
@@ -642,4 +686,5 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         }
         Ok(None)
     });
+    modern_mono_operations::install(vm, e);
 }

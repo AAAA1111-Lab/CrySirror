@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Deferred standalone Windows Mono quit. UnityPlayer sends the legacy object
-//! message before testing the veto, then calls the managed quitting event
-//! only on the accepted branch (see the dated native evidence).
+//! Deferred standalone Mono quit. Windows sends the object message before
+//! testing the managed veto. The Linux 6000.7.0f1 scripting path vetoes first.
 use crate::native::{
     Engine, R, host, lifecycle,
     world::{Kind, PERSISTENT_SCENE},
@@ -12,6 +11,7 @@ use crysirror_dotnet::clr::{Runtime, Value};
 pub(super) enum Profile {
     Legacy,
     Events,
+    Linux6000_7,
 }
 
 impl Profile {
@@ -19,6 +19,7 @@ impl Profile {
         match (build_target, version) {
             (19, "5.5.6f1" | "2017.4.24f1") => Some(Self::Legacy),
             (19, "2018.2.21f1" | "2019.4.9f1") => Some(Self::Events),
+            (24, "6000.7.0f1") => Some(Self::Linux6000_7),
             _ => None,
         }
     }
@@ -30,6 +31,14 @@ fn call_event(e: &Engine, vm: &mut Runtime, name: &str) -> R<Option<Value>> {
     lifecycle::guarded(e, vm, name, |vm| vm.invoke(callback, &[]))
 }
 
+fn can_quit(e: &Engine, vm: &mut Runtime) -> R<bool> {
+    match call_event(e, vm, "Internal_ApplicationWantsToQuit")? {
+        Some(Value::I32(0)) | None => Ok(false),
+        Some(Value::I32(_)) => Ok(true),
+        Some(_) => Err(host("Application quit veto did not return Boolean")),
+    }
+}
+
 pub(super) fn finish(e: &Engine, vm: &mut Runtime, profile: Profile) -> R<Option<i32>> {
     let code = {
         let settings = e.settings()?;
@@ -38,6 +47,12 @@ pub(super) fn finish(e: &Engine, vm: &mut Runtime, profile: Profile) -> R<Option
         }
         settings.quit_exit_code
     };
+    if matches!(profile, Profile::Linux6000_7) && !can_quit(e, vm)? {
+        let mut settings = e.settings()?;
+        settings.quit_requested = false;
+        settings.quit_exit_code = 0;
+        return Ok(None);
+    }
     for id in lifecycle::all_scripts(e)? {
         let live_active = {
             let w = e.world()?;
@@ -58,18 +73,14 @@ pub(super) fn finish(e: &Engine, vm: &mut Runtime, profile: Profile) -> R<Option
         }
     }
 
-    if matches!(profile, Profile::Events) {
-        match call_event(e, vm, "Internal_ApplicationWantsToQuit")? {
-            Some(Value::I32(0)) | None => e.settings()?.quit_requested = false,
-            Some(Value::I32(_)) => {}
-            Some(_) => return Err(host("Application quit veto did not return Boolean")),
-        }
+    if matches!(profile, Profile::Events) && !can_quit(e, vm)? {
+        e.settings()?.quit_requested = false;
     }
     if !std::mem::take(&mut e.settings()?.quit_requested) {
         // A veto is not a shutdown; subsequent requests are new attempts.
         return Ok(None);
     }
-    if matches!(profile, Profile::Events) {
+    if !matches!(profile, Profile::Legacy) {
         call_event(e, vm, "Internal_ApplicationQuit")?;
     }
     let roots = {

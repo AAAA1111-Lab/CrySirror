@@ -3,6 +3,7 @@
 //! the presentation when that camera renders), and the profiling API:
 //! samples, markers and recorders are accepted without a profiler attached;
 //! memory queries report the managed heap.
+mod modern_marker;
 use super::on;
 use crate::native::{Engine, R, Shared, host, math::bool_arg};
 use crysirror_dotnet::clr::{Runtime, Value, heap::RootedObject};
@@ -57,6 +58,7 @@ pub(super) fn count(e: &Engine, owner: &Value) -> R<Option<Value>> {
 }
 
 pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
+    modern_marker::install(vm, e);
     for owner in ["UnityEngine.Camera", "UnityEngine.Light"] {
         on(vm, e, owner, &["AddCommandBufferImpl", "AddCommandBuffer"], 2, false, |e, vm, a| add(e, vm, &a[0], &a[1], &a[2]));
         on(vm, e, owner, &["AddCommandBuffer", "AddCommandBufferAsyncImpl"], 3, false, |e, vm, a| add(e, vm, &a[0], &a[1], &a[2]));

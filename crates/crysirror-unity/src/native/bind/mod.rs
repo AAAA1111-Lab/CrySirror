@@ -21,6 +21,7 @@ pub(crate) mod imgui;
 pub(crate) mod jobs;
 pub(crate) mod collections;
 pub(crate) mod instrument;
+mod managed_utf16;
 pub(crate) mod json;
 pub(crate) mod material;
 pub(crate) mod substance;
@@ -86,7 +87,27 @@ pub(crate) mod custom_render_texture;
 pub(crate) mod yoga;
 
 use super::{Engine, R, Shared};
-use crysirror_dotnet::clr::{Runtime, Value};
+use crysirror_dotnet::clr::{
+    Runtime, Value,
+    metadata::{MethodDef, TypeSig},
+};
+
+fn matches_static_icall(method: &MethodDef, params: &[TypeSig], ret: &TypeSig) -> bool {
+    const STATIC: u16 = 0x10;
+    const ABSTRACT_OR_PINVOKE: u16 = 0x0400 | 0x2000;
+    const INTERNAL_CALL: u16 = 0x1000;
+    let sig = &method.signature;
+    method.body.is_none()
+        && method.flags & (STATIC | ABSTRACT_OR_PINVOKE) == STATIC
+        && method.impl_flags == INTERNAL_CALL
+        && !sig.has_this
+        && !sig.explicit_this
+        && sig.generic_arity == 0
+        && sig.sentinel.is_none()
+        && sig.calling_convention == 0
+        && sig.params == params
+        && sig.return_type == *ret
+}
 
 pub(crate) fn on(
     vm: &mut Runtime,

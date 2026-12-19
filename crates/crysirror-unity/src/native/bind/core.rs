@@ -1169,11 +1169,7 @@ fn find_path(e: &Engine, path: &str) -> R<Value> {
 /// `UnityEngine.SceneManagement.Scene` for a handle.
 pub(crate) fn scene_value(e: &Engine, vm: &mut Runtime, handle: i32) -> R<Value> {
     let layout = e.layouts.get(vm, "UnityEngine.SceneManagement.Scene")?;
-    let mut s = crysirror_dotnet::clr::value::StructValue::new(layout.ty.clone());
-    if let Some(f) = layout.fields.first() {
-        s.fields.insert(f.clone(), Value::I32(handle));
-    }
-    Ok(Value::Struct(Box::new(s)))
+    super::scenes::handle::scene_value(vm, layout.ty, handle)
 }
 
 fn transforms(vm: &mut Runtime, e: &Shared) {
