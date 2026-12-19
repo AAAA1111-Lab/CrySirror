@@ -3,6 +3,8 @@
 //! position follows the player clock; the session hands active voices to the
 //! host's audio service.
 mod clip;
+mod readback;
+mod modern_clip;
 mod mixer;
 pub(crate) mod provider;
 pub(crate) mod loading;
@@ -80,6 +82,7 @@ pub(crate) struct Audio {
     pub listener_volume: f32,
     pub listener_paused: bool,
     pub runtime_clips: HashMap<i32, clip::Resident>,
+    imported_frame_counts: HashMap<i32, i32>,
     pub(super) vorbis_setups: std::sync::Arc<std::sync::Mutex<HashMap<u32, Vec<u8>>>>,
     imported: HashMap<i32, loading::State>,
     retired_samples: Vec<crysirror_tasks::Task<loading::Data>>,
@@ -102,6 +105,7 @@ impl Audio {
     pub(crate) fn forget_mixer(&mut self, id: i32) { self.mixers.remove(&id); }
     pub(crate) fn forget_clip(&mut self, id: i32) {
         self.runtime_clips.remove(&id);
+        self.imported_frame_counts.remove(&id);
         if let Some(loading::State::Loading(job)) = self.imported.remove(&id) {
             job.cancel();
             self.retired_samples.push(job);
@@ -125,6 +129,26 @@ pub(crate) fn clip_length(e: &Engine, clip: i32) -> R<f32> {
         return Ok(pcm.frames as f32 / pcm.rate as f32);
     }
     Ok(props::get_num(e, clip, "m_Length", 0.0)? as f32)
+}
+
+fn clip_samples_from_source(e: &Engine, clip: i32) -> R<i32> {
+    {
+        let audio = e.audio()?;
+        if let Some(pcm) = audio.runtime_clips.get(&clip) {
+            return Ok(pcm.frames);
+        }
+        if let Some(&frames) = audio.imported_frame_counts.get(&clip) {
+            return Ok(frames);
+        }
+    }
+    let frames = output::bank_sample_frames(e, clip).map_err(crate::native::anyhow_err)?;
+    e.audio()?.imported_frame_counts.insert(clip, frames);
+    Ok(frames)
+}
+
+fn load_clip_data(e: &Engine, clip: i32) -> R<bool> {
+    let (f, _) = props::component_fields(e, clip)?;
+    loading::request(e, clip, !f.bool("m_LoadInBackground").unwrap_or(false))
 }
 
 fn now(e: &Engine) -> R<f64> {

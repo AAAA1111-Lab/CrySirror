@@ -42,3 +42,15 @@ lightmap indices and atlas coordinates, and property block snapshots for
 the renderer and individual material slots. They verify slot clearing
 when materials are removed and release renderer state when its owning
 object is destroyed. The rendering assertions inspect CPU output.
+
+## Runtime AudioClip creation and PCM
+
+Ten focused Release cases covered the original public CIL in Linux Mono
+2023.1.22f1, 2023.2.22f1 and eight Unity 6 branches. Each created a
+resident stereo AudioClip, used its original getters, wrote samples across
+the wrap point, and read back the exact interleaved values. The adapter
+uses checked guest spans and protects playback snapshots. The tests also
+check cleanup after an unsupported streaming request, and retirement of
+the native asset and its PCM. Imported FSB5 metadata uses the bounded
+single-record frame count parser. The audio test here observes PCM storage
+before device submission.

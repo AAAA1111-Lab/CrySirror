@@ -47,6 +47,7 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
     if !direct && !install_owned_handle_marshaller(vm, e) {
         return;
     }
+    super::modern_clip::install(vm, e, asm, &clip, direct);
     let slots: &[&str] = match version {
         "2023.1.22f1" => &["clip"],
         "2023.2.22f1" => &["clip", "resource"],

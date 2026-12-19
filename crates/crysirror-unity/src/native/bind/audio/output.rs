@@ -103,6 +103,19 @@ fn bank_source(e: &Engine, clip: i32) -> Result<Source> {
         reader, offset, size,
     )?))
 }
+/// Read only the bounded FSB sample prefix. Do not start/restart a
+/// decoder because a guest asks for metadata before or after loading.
+pub(super) fn bank_sample_frames(e: &Engine, clip: i32) -> Result<i32> {
+    let Source::Bank(source) = bank_source(e, clip)? else {
+        anyhow::bail!("AudioClip has no imported bank");
+    };
+    let mut header = [0_u8; fsb5::SINGLE_SAMPLE_PREFIX_LEN];
+    let bytes = source.len()?;
+    let prefix = (header.len() as u64).min(bytes) as usize;
+    crysirror_resource::read_exact_at(source.as_ref(), 0, &mut header[..prefix])?;
+    Ok(i32::try_from(fsb5::single_sample_frames(&header[..prefix], bytes)?)?)
+}
+
 fn convert(
     src: Source,
     storage: &dyn ClientStorage,
