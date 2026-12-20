@@ -592,7 +592,12 @@ pub(crate) fn read(module: &Module, mem: &Memory) -> Result<Catalog> {
         let models = (0..n)
             .map(|j| name(models + j * 8).map(|(text, _)| text))
             .collect::<Result<Vec<_>>>()?;
-        let initial_weapon = if [sid("pistol-grunt-dive-boat-boarder"), sid("pistol-grunt-easy")].contains(&id) {
+        let armed = match name_text.as_str() {
+            "pistol-grunt-dive-boat-boarder"|"pistol-grunt-easy"|"pistol-grunt-medium" => Some((sid("pistol-semi-a"),0)),
+            "mg-grunt-easy" => Some((sid("assault-rifle-a"),1)),
+            _ => None,
+        };
+        let initial_weapon = if let Some((expected,stance))=armed {
             // 3cf5fc reads archetype +0x50, 3cf760 takes that record's
             // SID, and 3cf7cc creates the NPC's own weapon process.
             // 3cf834...3cf844 passes record +0x14 to 613f90, which
@@ -600,12 +605,14 @@ pub(crate) fn read(module: &Module, mem: &Memory) -> Result<Catalog> {
             let p = mem.u32(record + 0x50)?;
             tag(p, 0x18, 0x3256_5de7)?;
             let (weapon, loaded) = (mem.u32(p)?, mem.u32(p + 0x14)?);
-            ensure!(weapon == sid("pistol-semi-a") && loaded <= 64, "unexpected UC1 audited NPC weapon");
+            ensure!(weapon == expected && mem.u32(p+4)?==stance && loaded <= 64,
+                "unexpected UC1 audited NPC weapon");
             Some(InitialWeapon { id: weapon, loaded })
         } else {
             None
         };
-        let ordinary_vision=if id==sid("pistol-grunt-easy") {
+        let ordinary_vision=if matches!(name_text.as_str(),
+            "pistol-grunt-easy"|"pistol-grunt-medium"|"mg-grunt-easy") {
             // 3CF1C8 -> 407428 selects this original archetype, then
             // 408C34..74 copies its +64/+6C into Perception +90/+94.
             let vision=mem.u32(record+0x64)?;

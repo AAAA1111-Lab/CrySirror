@@ -511,14 +511,27 @@ impl Ctx<'_> {
                 // frame via 88FD84; DA9D0 queues that spawner, not its
                 // currently animated object. The mode-3 receiver samples
                 // the same source, including a valid parent's frame.
-                let destination = if dc.uc3 { self.world.spawner_locator(spawner).map(|(f, _)| f) }
-                    else { self.world.locator(spawner) };
-                let Some((target, rotation)) = destination else {
+                let destination = if dc.uc3 { self.world.spawner_locator(spawner) }
+                    else { self.world.locator(spawner).map(|frame| (frame,None)) };
+                let Some(((target, rotation), parent)) = destination else {
                     self.inner.error("npc-move-to-spawner: Expected at least two arguments (npc-name string) (spawner-name string)".into());
                     return ok(0);
                 };
                 let radius = match self.world.property(spawner, TAG_ZONE_RADIUS) {
                     Some(super::Property::Float(r)) if r > 0. => r,
+                    // BCAS25009 139F94 supplies .5 to 11894 when
+                    // +A28A0AEC is absent. DA9D0 stores it separately
+                    // from the named spawner. Scope to the four proved
+                    // Docks terminal callbacks and their live wharf.
+                    None if dc.uc3 && name == "wait-npc-move-to-spawner"
+                        && parent == Some(sid("wharf-cluster-b-1"))
+                        && self.world.object_type(who) == Some(sid("Pirate"))
+                        && [
+                            (sid("npc-docks-runner-1"), sid("pos-runner-goal-a-3")),
+                            (sid("npc-docks-runner-2"), sid("pos-runner-goal-b-3")),
+                            (sid("npc-docks-runner-3"), sid("pos-runner-goal-c-3")),
+                            (sid("npc-docks-runner-4"), sid("pos-runner-goal-d-3")),
+                        ].contains(&(who,spawner)) => 0.5,
                     _ => 0.,
                 };
                 let forward = glam::Quat::from_array(rotation).normalize() * glam::Vec3::Z;

@@ -1547,6 +1547,30 @@ impl SensorRig {
     pub(crate) fn sample(&self,layers:&[crate::player::Layer])->glam::Mat4{
         self.sample_contacts(layers).head
     }
+    #[cfg(test)]
+    pub(crate) fn diagnostic_uc3_live_root(&self, published: &[crysirror_scene::components::AnimationLayer]) -> Result<glam::Mat4> {
+        use crysirror_asset::anim::{PoseLayer, global_pose, local_pose_layered};
+        let mut root = self.model.nodes.iter().enumerate().filter(|(_, n)| n.name == "root");
+        let (index, _) = root.next().context("stock sensor skeleton has no unique root")?;
+        anyhow::ensure!(index == 0 && root.next().is_none(), "not the mounted NPC root index");
+        let mut pose = Vec::new();
+        for l in published.iter().filter(|l| l.weight > 0.) {
+            anyhow::ensure!(!l.joint_delta && l.crossfade_to.is_none(), "untested pose fold in original guard");
+            let clip = self.model.animations.iter().find(|c| c.name == l.clip).with_context(|| format!("original guard clip {} unavailable", l.clip))?;
+            pose.push(PoseLayer {clip, time:l.time, weight:l.weight, looping:l.looping, layer:l.blend_layer, additive:l.additive});
+        }
+        anyhow::ensure!(!pose.is_empty(), "guard had no published asset pose");
+        Ok(global_pose(&self.model, &local_pose_layered(&self.model, &pose))[index])
+    }
+    pub(crate) fn uc3_standing_root(&self,label_layers:&[crate::player::Layer])->Option<glam::Mat4>{
+        use crysirror_asset::anim::{PoseLayer,global_pose,local_pose_layered};
+        let [l]=label_layers else{return None};
+        if l.clip!="sol-p-patrol-idle" || l.additive || l.partial || l.weight!=1.
+            || self.model.nodes.first()?.name!="root" { return None; }
+        let clip=self.model.animations.iter().find(|c|c.name==l.clip)?;
+        let layer=PoseLayer {clip,time:l.time,weight:l.weight,looping:l.looping,layer:0,additive:false};
+        Some(global_pose(&self.model,&local_pose_layered(&self.model,&[layer]))[0])
+    }
     pub(crate) fn sample_contacts(&self,layers:&[crate::player::Layer])->SensorPose{
         let layers:Vec<_>=layers.iter().filter_map(|l|{
             let clip=self.model.animations.iter().find(|c|c.name==l.clip)?;

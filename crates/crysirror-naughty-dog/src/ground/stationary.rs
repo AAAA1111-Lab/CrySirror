@@ -27,14 +27,23 @@ pub(super) struct Hull {
 
 impl PropCollision {
     pub(crate) fn read(p: &Loaded, bind: &dyn Fn(usize) -> Option<Mat4>) -> Result<Self> {
-        Self::read_geometry(p, bind, false)
+        Self::read_geometry(p, bind, None)
     }
 
     pub(crate) fn read_uc3_london_blocker(p: &Loaded, bind: &dyn Fn(usize) -> Option<Mat4>) -> Result<Self> {
-        Self::read_geometry(p, bind, true)
+        Self::read_geometry(p, bind, Some(collision::Uc3KeyframedBox::LondonBlocker))
     }
 
-    fn read_geometry(p: &Loaded, bind: &dyn Fn(usize) -> Option<Mat4>, london_blocker: bool) -> Result<Self> {
+    pub(crate) fn read_uc3_docks_bridge(p: &Loaded, bind: &dyn Fn(usize) -> Option<Mat4>) -> Result<Self> {
+        Self::read_geometry(p, bind, Some(collision::Uc3KeyframedBox::DocksBridge))
+    }
+
+    pub(crate) fn read_uc3_docks_winch_blocker(p: &Loaded, bind: &dyn Fn(usize) -> Option<Mat4>) -> Result<Self> {
+        Self::read_geometry(p, bind, Some(collision::Uc3KeyframedBox::DocksWinchBlocker))
+    }
+
+    fn read_geometry(p: &Loaded, bind: &dyn Fn(usize) -> Option<Mat4>,
+        uc3_box: Option<collision::Uc3KeyframedBox>) -> Result<Self> {
         let mut groups: Vec<Vec<Hull>> = Vec::new();
         let mut nav_boxes = Vec::new();
         let mut append = |group: usize, leaf: collision::ConvexLeaf<'_>| {
@@ -74,8 +83,8 @@ impl PropCollision {
                 pat,
             });
         };
-        let objects = if london_blocker {
-            collision::uc3_london_blocker_geometry(p, bind, &mut append)?
+        let objects = if let Some(profile) = uc3_box {
+            collision::uc3_keyframed_box_geometry(p, bind, &mut append, profile)?
         } else {
             collision::prop_geometry(p, bind, &mut append, &mut |i, nav_box| {
                 nav_boxes.resize(i + 1, None);

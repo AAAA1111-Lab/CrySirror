@@ -29,7 +29,7 @@ struct Active {
     base:GroundGraphOwner,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct MoveLifetime {
     pending:Option<Pending>,
     active:Option<Active>,
@@ -95,6 +95,105 @@ impl MoveLifetime {
     }
 }
 
+/// Local receipt for one old-player grounded Pool16 jump. It is
+/// published by the animation request first and then used by the
+/// separate native Process scheduler; not a renderer/input shortcut.
+#[cfg(test)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct MediumJumpAp {
+    pub(super) player:LevelSpawnPlayer,
+    pub(super) base:GroundGraphOwner,
+    pub(super) move_incarnation:u64,
+    pub(super) ap_head:GroundGraphOwner,
+}
+
+#[cfg(test)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct ActiveMediumJump {
+    pub(super) player:LevelSpawnPlayer,
+    pub(super) incarnation:u64,
+    pub(super) ap_head:GroundGraphOwner,
+}
+
+#[cfg(test)]
+#[derive(Default)]
+pub(super) struct MediumJumpLifetime {
+    pending:Option<MediumJumpAp>,
+    active:Option<ActiveMediumJump>,
+    prior_move:Option<(GroundGraphOwner,u64)>,
+    next:u64,
+}
+
+#[cfg(test)]
+impl MediumJumpLifetime {
+    pub(super) const DESCRIPTOR:(u32,i32)=(0x5ec9_a3e7,4);
+
+    /// 1256E0: current +50 remains Move while queued +54 changes.
+    /// An already queued flag of equal priority does not get replaced.
+    pub(super) fn queue(&mut self,ap:MediumJumpAp,move_owner:&MoveLifetime,
+        existing_priority:Option<i32>)->Option<(u32,i32)> {
+        if self.pending.is_some() || self.active.is_some()
+            || ap.ap_head.generation==0 || ap.ap_head==ap.base
+            || !matches!(ap.ap_head.selector,0x8fb6_25f4|0xcf87_200a|0xc18b_26d9|0xb86d_6a85)
+            || move_owner.current_ordinary_move(ap.player,ap.base)!=Some(ap.move_incarnation)
+            || existing_priority.is_some_and(|existing|Self::DESCRIPTOR.1>=existing)
+        {return None;}
+        self.pending=Some(ap);
+        Some(Self::DESCRIPTOR)
+    }
+
+    /// 127D0C retires prior state, then 127770→127944 publishes the
+    /// newly created same-player process in current +50 and clears +54.
+    /// Pool16 Enter's return-false branch did not replay the GRAF request.
+    pub(super) fn enter(&mut self,live:LevelSpawnPlayer,ap_head:GroundGraphOwner,
+        selected:(u32,i32),move_owner:&mut MoveLifetime)->Option<ActiveMediumJump> {
+        let saved=self.pending.take()?;
+        if self.active.is_some() || saved.player!=live || saved.ap_head!=ap_head
+            || selected!=Self::DESCRIPTOR
+            || move_owner.current_ordinary_move(live,saved.base)!=Some(saved.move_incarnation)
+        {return None;}
+        let incarnation=self.next.checked_add(1)?;
+        let active=ActiveMediumJump{player:live,incarnation,ap_head};
+        move_owner.reset();
+        self.next=incarnation;
+        self.active=Some(active);
+        self.prior_move=Some((saved.base,saved.move_incarnation));
+        Some(active)
+    }
+
+    /// 3395B8 sends the authored Knee request, then 3395EC sets
+    /// the separate JumpController interruption word. The same
+    /// same-player 35AC54→35D098 receiver observes it, and this
+    /// Pool16's literal-zero +1C/+18 exits to 35AFE0→282468.
+    /// Do not move the body or install the posted Move as current.
+    pub(super) fn post_move_after_idle_knee(&self,player:LevelSpawnPlayer,
+        opening:GroundGraphOwner,mid:GroundGraphOwner,knee:GroundGraphOwner,
+        completed:u64,requested:u64,ordinary:&mut MoveLifetime)->bool {
+        let Some((base,prior))=self.prior_move else{return false;};
+        if self.active(player,opening).is_none() || opening.selector!=0x8fb6_25f4
+            || mid.selector!=0x51c9_26f0 || knee.selector!=0xb247_4ef3
+            || opening.generation!=mid.generation || mid.generation!=knee.generation
+            || completed>=requested || ordinary.next!=prior || ordinary.active.is_some()
+            || ordinary.pending.is_some() || player.uc1_graph_epoch()!=Some(base.generation)
+        {return false;}
+        ordinary.pending=Some(Pending{player,name:MOVE,priority:4});
+        true
+    }
+
+    pub(super) fn outgoing_move_is_posted(&self,player:LevelSpawnPlayer,opening:GroundGraphOwner,
+        ordinary:&MoveLifetime)->bool {
+        self.active(player,opening).is_some()
+            && self.prior_move.is_some_and(|(_,prior)|prior==ordinary.next)
+            && ordinary.active.is_none()
+            && ordinary.pending==Some(Pending{player,name:MOVE,priority:4})
+    }
+
+    pub(super) fn active(&self,player:LevelSpawnPlayer,ap_head:GroundGraphOwner)->Option<ActiveMediumJump> {
+        self.active.filter(|active| active.player==player && active.ap_head==ap_head)
+    }
+
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -102,6 +201,31 @@ mod tests {
     fn ordinary_case()->(LevelSpawnPlayer,GroundGraphOwner){
         (LevelSpawnPlayer{spawner:SCOPED_PLAYER,entity:71,generation:0,spawner_generation:19},
          GroundGraphOwner{selector:sid("*idle*"),generation:1})
+    }
+
+    #[test]
+    fn native_pool16_idle_knee_posts_move_without_retiring_current_jump(){
+        let (player,base)=ordinary_case();
+        let opening=GroundGraphOwner{selector:0x8fb6_25f4,generation:2};
+        let mid=GroundGraphOwner{selector:0x51c9_26f0,..opening};
+        let knee=GroundGraphOwner{selector:0xb247_4ef3,..opening};
+        let mut normal=MoveLifetime::default();
+        let mut jump=MediumJumpLifetime::default();
+        normal.queue_bound_continue(player,OLD_PLAYER,TASK);
+        normal.ordinary_tick(player,Some(base),0.,false);
+        let selected=jump.queue(MediumJumpAp{player,base,move_incarnation:1,ap_head:opening},
+            &normal,None).unwrap();
+        assert!(jump.enter(player,opening,selected,&mut normal).is_some());
+        assert!(!jump.post_move_after_idle_knee(player,opening,mid,knee,75,75,&mut normal));
+        assert!(!jump.post_move_after_idle_knee(player,opening,mid,
+            GroundGraphOwner{generation:3,..knee},75,77,&mut normal));
+        assert!(!jump.post_move_after_idle_knee(LevelSpawnPlayer{generation:2,..player},
+            opening,mid,knee,75,77,&mut normal));
+        assert!(jump.post_move_after_idle_knee(player,opening,mid,knee,75,77,&mut normal));
+        assert!(jump.outgoing_move_is_posted(player,opening,&normal));
+        assert!(!jump.post_move_after_idle_knee(player,opening,mid,knee,75,78,&mut normal));
+        assert_eq!(normal.current_ordinary_move(player,base),None);
+        assert!(jump.active(player,opening).is_some());
     }
 
     #[test]

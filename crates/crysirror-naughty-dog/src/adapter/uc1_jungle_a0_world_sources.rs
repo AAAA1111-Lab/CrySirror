@@ -64,6 +64,7 @@ impl EstablishedMove {
 pub(super) struct WorldScope {
     pub(super) east_move_support:Option<EstablishedMove>,
     levels:[Option<Background>;8],
+    climb_sources:[Option<EastClimbSources>;8],
     unsafe_regions:Vec<Region>,
     spawners:std::collections::HashMap<u32,(usize,super::SpawnerRecord)>,
     actor_bounds:Option<std::collections::HashMap<u32,super::uc1_jungle_pickup_birds::Envelope>>,
@@ -72,6 +73,71 @@ pub(super) struct WorldScope {
     prior_foot:Option<Vec3>,
     early_feet:Vec<Vec3>,
     denied:bool,
+}
+
+/// Raw FEATURE_DB_2 edge windows and the only adjacent installed
+/// fixed-rope root. This does not use the compatibility climb registry's
+/// less complete choice of mounted PAK or currently drawable objects.
+struct EastClimbSources {
+    edges: Vec<crate::collision::Edge>,
+    rope_min_x: Option<f32>,
+}
+
+impl EastClimbSources {
+    fn load(index:usize, p:&Loaded)->Result<Self> {
+        let mut edges=Vec::new();
+        for row in p.directory.items.iter().filter(|i|i.kind=="FEATURE_DB_2") {
+            edges.extend(crate::collision::feature_db(p,row.payload_offset as usize)?.edges);
+        }
+        ensure!(edges.len()==match index {1=>76,3=>455,_=>0},
+            "A0 original competing feature census changed");
+        let mut rope_min_x=None;
+        let mut count=0;
+        for row in p.directory.items.iter().filter(|i|i.kind=="SPLINE_TABLE") {
+            let at=row.payload_offset as usize;
+            let n=p.u32(at)?;
+            ensure!(n<=9,"unexpected A0 source spline span");
+            count+=n;
+            for i in 0..n as usize {
+                let a=at+4+i*20;
+                let props=p.u32(a+12)? as usize;
+                if props==0 {continue;}
+                ensure!(props<=16,"unexpected original spline property table");
+                let base=p.ptr(a+16)?;
+                for j in 0..props {
+                    let at=base+j*12;
+                    if p.u32(at)?!=sid("type") {continue;}
+                    let type_id=match p.u32(at+4)? {
+                        1=>p.u32(at+8)?,
+                        3=>{
+                            let off=p.ptr(at+8)?;
+                            let label=p.data.get(off..).ok_or_else(||anyhow::anyhow!("bad spline type name"))?;
+                            let n=label.iter().take(128).position(|&c|c==0)
+                                .ok_or_else(||anyhow::anyhow!("bad spline type label"))?;
+                            crate::dc::sid_bytes(&label[..n])
+                        }
+                        _=>anyhow::bail!("unsupported original spline type field"),
+                    };
+                    if type_id!=0x7093_5cee {continue;}
+                    ensure!(index==3 && rope_min_x.is_none() && p.u32(a+8)?==0x5f14_a6b2
+                        && p.u32(a)?==5,"unexpected fixed-rope competitor");
+                    let base=p.ptr(a+4)?;
+                    let (mut lo,mut hi)=(f32::INFINITY,f32::NEG_INFINITY);
+                    for j in 0..5 {
+                        let x=p.f32(base+j*16)?;
+                        ensure!(x.is_finite(),"nonfinite stock rope");
+                        lo=lo.min(x); hi=hi.max(x);
+                    }
+                    // Original clamped Catmull controls: negative basis
+                    // weights cannot extend either side by a whole span.
+                    rope_min_x=Some(lo-(hi-lo));
+                }
+            }
+        }
+        ensure!(count==if index==3{9}else{0} && rope_min_x.is_some()==(index==3),
+            "A0 fixed-rope source coverage changed");
+        Ok(Self{edges,rope_min_x})
+    }
 }
 
 impl WorldScope {
@@ -165,6 +231,7 @@ impl WorldScope {
         self.levels[index]=Some(Background::read(loaded,origin)?);
         // Loss of an independent jump source must not reject ordinary
         // collision/pickup wrappers that were already verified.
+        self.climb_sources[index]=EastClimbSources::load(index,loaded).ok();
         Ok(())
     }
 
@@ -405,6 +472,524 @@ impl WorldScope {
             {return Ok(None);}
         }
         Ok(Some(vote))
+    }
+
+    /// A planted A0 lip support vote; no world step, velocity or
+    /// standstill inferred. Both possible preceding +134 values must
+    /// independently lead to the same admission on the closed world.
+    pub(super) fn eastern_climb_plant_support(&self,stage:&Stage,actor:LevelSpawnPlayer,
+        feet:Vec3)->Result<Option<[[f32;2];2]>> {
+        if self.prior_foot!=Some(feet) || self.same_player!=Some(actor)
+            || stage.current_player_component()!=Some(actor)
+        {return Ok(None);}
+        self.east_ordinary_first_body_votes(stage,actor,feet)
+    }
+
+    #[cfg(test)]
+    fn east_pool16_body_scope(&self,stage:&Stage,actor:LevelSpawnPlayer,
+        before:Vec3,after:Vec3,queued:&[serde_json::Value])->bool {
+        if self.prior_foot!=Some(before) || self.same_player!=Some(actor)
+            || stage.current_player_component()!=Some(actor) || !after.is_finite()
+            || (after-before).length()>0.05 || after.y<=before.y
+            || self.unsafe_regions.iter().any(|region|region.flags&1==0
+                && (region.categories.is_empty() || region.categories.contains(&sid("player")))
+                && region.shapes.iter().any(|shape|
+                    super::uc1_jungle_pickup_regions::touches(shape,before,after)))
+            || queued.iter().any(|command|matches!(command["op"].as_str(),
+                Some("clear"|"spawn"|"despawn"|"set_physics"|"set_transform"|"set_parent")))
+        {return false;}
+        true
+    }
+
+    #[cfg(test)]
+    pub(super) fn east_first_pool16_body_support(&self,stage:&Stage,actor:LevelSpawnPlayer,
+        before:Vec3,after:Vec3,queued:&[serde_json::Value])->Result<Option<[[f32;2];2]>> {
+        if !self.east_pool16_body_scope(stage,actor,before,after,queued) {return Ok(None);}
+        self.east_ordinary_first_body_votes(stage,actor,after)
+    }
+
+    /// Distinguish an actual established-query miss from the absence of
+    /// our one known positive face. This reports the following exact
+    /// source request; it does not pretend the following solver ran.
+    #[cfg(test)]
+    pub(super) fn east_pool16_established_primary_miss(&self,stage:&Stage,actor:LevelSpawnPlayer,
+        before:Vec3,after:Vec3,queued:&[serde_json::Value])->Result<Option<[f32;3]>> {
+        if !self.east_pool16_body_scope(stage,actor,before,after,queued) {return Ok(None);}
+        let Some(q)=GroundCollisionMove::support_at(after.to_array(),true) else{return Ok(None);};
+        for level in &self.levels {
+            let Some(level)=level.as_ref() else{return Ok(None);};
+            if !level.is_clear_of_established_primary_prefix(q,1.0)? {return Ok(None);}
+        }
+        let allow_treasure=super::uc1_jungle_treasure_receiver::live(stage).is_some();
+        if self.foreground_subset(stage,actor,q.origin.into(),q.delta.into(),allow_treasure).is_none() {
+            return Ok(None);
+        }
+        let mut state=GroundSupportState::native_birth(false);
+        let Some(drop)=state.accept_primary(None) else{return Ok(None);};
+        // Both original r10=1 shape centers need current role closure.
+        // No secondary background contact/final support is guessed.
+        for height in [0.5,1.25] {
+            if self.foreground_sphere_subset(stage,actor,after+Vec3::Y*height,
+                drop.into(),0.52,allow_treasure).is_none()
+            {return Ok(None);}
+        }
+        Ok(Some(drop))
+    }
+
+    /// Complete the first real missed-primary frame only. The same
+    /// restored Stage/registered body, all background wrappers and both
+    /// current foreground envelopes must cover each native worker batch.
+    #[cfg(test)]
+    pub(super) fn east_pool16_solve_first_drop(&self,stage:&Stage,actor:LevelSpawnPlayer,
+        before:Vec3,after:Vec3,queued:&[serde_json::Value])->Result<Option<([f32;3],bool)>> {
+        use crate::uc1_player_graph::GroundDropZeroRetry;
+        if !self.east_pool16_body_scope(stage,actor,before,after,queued) {return Ok(None);}
+        let Some(delta)=self.east_pool16_warm_rejection(stage,actor,after)?else{return Ok(None);};
+        let Some(main)=self.levels.first().and_then(Option::as_ref)else{return Ok(None);};
+        let Some([lower,upper])=main.a0_drop_first_zero_rows(after)?else{return Ok(None);};
+        let Some(retry)=GroundDropZeroRetry::from_reduced(after.to_array(),[0.;2],lower,upper)
+        else{return Ok(None);};
+        let treasure=super::uc1_jungle_treasure_receiver::live(stage).is_some();
+        let init=after+Vec3::Y*0.5;
+        let again=Vec3::from_array(retry.lower_center);
+        let original=Vec3::from_array(delta);
+        let residual=Vec3::from_array(retry.delta);
+        for (first,by) in [(init,original),(init+Vec3::Y*0.75,original),
+            (again,residual),(again+Vec3::Y*0.75,residual)]
+        {
+            if self.foreground_sphere_subset(stage,actor,first,by,0.52,treasure).is_none() {
+                return Ok(None);
+            }
+            for level in &self.levels[1..] {
+                let Some(level)=level.as_ref()else{return Ok(None);};
+                if !level.a0_drop_entire_other_shape_clear(first,by)? {return Ok(None);}
+            }
+        }
+        if !main.a0_drop_second_lower_separates(again,residual)?
+            || !main.a0_drop_entire_other_shape_clear(again+Vec3::Y*0.75,residual)?
+        {return Ok(None);}
+        let movement=retry.after_certified_double_miss();
+        let mut state=GroundSupportState::native_birth(false);
+        state.accept_primary(None);
+        if !state.accept_drop(movement) {return Ok(None);}
+        Ok(Some((movement,state.supported)))
+    }
+
+    /// The same already-owned Pool16 frame may reach the other
+    /// native 2DE8F8 branch as the stock clip rises. Verify all live
+    /// registrations for both initial swept slots AND retry slots
+    /// independently. This is only a retained next request: neither
+    /// retry receipt nor support/root publication is asserted.
+    #[cfg(test)]
+    pub(super) fn east_pool16_prepare_late_lower(&self,stage:&Stage,actor:LevelSpawnPlayer,
+        before:Vec3,after:Vec3,queued:&[serde_json::Value])
+        ->Result<Option<crate::uc1_player_graph::GroundDropZeroRetry>>
+    {
+        use crate::uc1_player_graph::GroundDropZeroRetry;
+        if !self.east_pool16_body_scope(stage,actor,before,after,queued) {return Ok(None);}
+        let Some(delta)=self.east_pool16_warm_rejection(stage,actor,after)?else{return Ok(None);};
+        let Some(main)=self.levels.first().and_then(Option::as_ref)else{return Ok(None);};
+        let Some(lower)=main.a0_drop_initial_lower_precedes_upper(after)?else{return Ok(None);};
+        let Some(retry)=GroundDropZeroRetry::from_certified_upper_nonzero(after.to_array(),lower)
+        else{return Ok(None);};
+        let treasure=super::uc1_jungle_treasure_receiver::live(stage).is_some();
+        let initial=after+Vec3::Y*0.5;
+        let retried:Vec3=retry.lower_center.into();
+        for (root,delta) in [(initial,Vec3::from_array(delta)),(retried,Vec3::from_array(retry.delta))] {
+            for center in [root,root+Vec3::Y*0.75] {
+                if self.foreground_sphere_subset(stage,actor,center,delta,0.52,treasure).is_none() {
+                    return Ok(None);
+                }
+                for level in &self.levels[1..] {
+                    let Some(level)=level.as_ref()else{return Ok(None);};
+                    if !level.a0_drop_entire_other_shape_clear(center,delta)?{return Ok(None);}
+                }
+            }
+        }
+        Ok(Some(retry))
+    }
+
+    /// Ambiguous local stock lower face ordering may still own the
+    /// same support bit and no +0 change. Close both alternative
+    /// packets independently; never report one displacement/winner
+    /// as the native answer. Both queries must be true no-row cuts.
+    #[cfg(test)]
+    pub(super) fn east_pool16_late_lower_unsupported_consensus(&self,stage:&Stage,actor:LevelSpawnPlayer,
+        before:Vec3,after:Vec3,queued:&[serde_json::Value])->Result<Option<[f32;2]>>
+    {
+        use crate::uc1_player_graph::GroundDropZeroRetry;
+        if !self.east_pool16_body_scope(stage,actor,before,after,queued) {return Ok(None);}
+        let Some(delta)=self.east_pool16_warm_rejection(stage,actor,after)?else{return Ok(None);};
+        let Some(main)=self.levels.first().and_then(Option::as_ref)else{return Ok(None);};
+        let Some(rows)=main.a0_drop_initial_lower_possible_parents(after)?else{return Ok(None);};
+        if !(2..=3).contains(&rows.len()) {return Ok(None);}
+        let initial=after+Vec3::Y*0.5;
+        let treasure=super::uc1_jungle_treasure_receiver::live(stage).is_some();
+        let mut bounds=[f32::INFINITY,0f32];
+        for (_,row) in rows {
+            if row.surface!=3 || f32::from(row.normal_q15[1])/32768.>=0.4 {return Ok(None);}
+            let Some(retry)=GroundDropZeroRetry::from_certified_upper_nonzero(after.to_array(),row)
+            else{return Ok(None);};
+            let center:Vec3=retry.lower_center.into();
+            let projected:Vec3=retry.delta.into();
+            for (base,delta) in [(initial,Vec3::from_array(delta)),(center,projected)] {
+                for from in [base,base+Vec3::Y*0.75] {
+                    if self.foreground_sphere_subset(stage,actor,from,delta,0.52,treasure).is_none() {
+                        return Ok(None);
+                    }
+                    for level in &self.levels[1..] {
+                        let Some(level)=level.as_ref()else{return Ok(None);};
+                        if !level.a0_drop_late_miss_at_endpoint(from,delta)?{return Ok(None);}
+                    }
+                }
+            }
+            if !main.a0_drop_late_miss_at_endpoint(center,projected)?
+                || !main.a0_drop_late_miss_at_endpoint(center+Vec3::Y*0.75,projected)?
+            {return Ok(None);}
+            let result=retry.after_certified_double_miss();
+            let mut state=GroundSupportState::native_birth(false);
+            if state.accept_world_normal(row.normal_q15.map(|n|f32::from(n)/32768.),3)
+                || state.accept_primary(None)!=Some([0.,-0.5,0.])
+                || !state.accept_drop(result) || state.supported
+            {return Ok(None);}
+            let len=Vec3::from_array(result).length();
+            bounds=[bounds[0].min(len),bounds[1].max(len)];
+        }
+        Ok(Some(bounds))
+    }
+
+    /// A later same-frame fallback contains two actual positive lower
+    /// slots and a tiny final remainder. All other stage owners must
+    /// still independently cover both new sweeps of each iteration.
+    #[cfg(test)]
+    pub(super) fn east_pool16_finish_late_lower(&self,stage:&Stage,actor:LevelSpawnPlayer,
+        first:crate::uc1_player_graph::GroundDropZeroRetry)->Result<Option<([f32;3],bool)>>
+    {
+        let Some(main)=self.levels.first().and_then(Option::as_ref)else{return Ok(None);};
+        let treasure=super::uc1_jungle_treasure_receiver::live(stage).is_some();
+        let mut retry=first;
+        for last in [false,true] {
+            let start:Vec3=retry.lower_center.into();
+            let delta:Vec3=retry.delta.into();
+            let upper=start+Vec3::Y*0.75;
+            if !main.a0_drop_entire_other_shape_clear(upper,delta)? {
+                eprintln!("Pool16 later stock upper wrapper unresolved, last={last}, {upper} along {delta}");
+                return Ok(None);
+            }
+            for center in [start,upper] {
+                if self.foreground_sphere_subset(stage,actor,center,delta,0.52,treasure).is_none() {
+                    eprintln!("Pool16 later live foreground exclusion unresolved, last={last}, {center} along {delta}");
+                    return Ok(None);
+                }
+                for (i,level) in self.levels[1..].iter().enumerate() {
+                    let Some(level)=level.as_ref()else{return Ok(None);};
+                    if !level.a0_drop_entire_other_shape_clear(center,delta)? {
+                        eprintln!("Pool16 later adjacent wrapper {} unresolved, last={last}, {center} along {delta}",i+1);
+                        return Ok(None);
+                    }
+                }
+            }
+            if !last && main.a0_drop_late_miss_at_endpoint(start,delta)?
+                && main.a0_drop_late_miss_at_endpoint(upper,delta)?
+            {
+                let motion=retry.after_certified_double_miss();
+                let mut support=GroundSupportState::native_birth(false);
+                support.accept_primary(None);
+                if !support.accept_drop(motion) {return Ok(None);}
+                return Ok(Some((motion,support.supported)));
+            }
+            let Some((row,center,fraction))=main.a0_drop_late_3155_retry(start,delta,last)?
+            else{
+                eprintln!("Pool16 later lower finite carrier unresolved, last={last}, {start} along {delta}");
+                return Ok(None);
+            };
+            if !last {
+                let Some(next)=retry.after_second_lower(row,fraction,center)else{
+                    eprintln!("Pool16 later lower recenter rejected actual fraction {fraction}, row {row:?}");
+                    return Ok(None);
+                };
+                retry=next;
+            }else{
+                let Some(motion)=retry.finish_on_tiny_third_lower(row,fraction)else{
+                    eprintln!("Pool16 later lower finish rejected actual fraction {fraction}, row {row:?}");
+                    return Ok(None);
+                };
+                let mut support=GroundSupportState::native_birth(false);
+                support.accept_primary(None);
+                if !support.accept_drop(motion) {return Ok(None);}
+                return Ok(Some((motion,support.supported)));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Final original AP position has a cold primary miss and a
+    /// separate *zero accepted displacement* fallback. Current weak
+    /// foreground + every loaded wrapper must be closed for all three
+    /// request packets. Do not write an analytical edge normal to +0.
+    #[cfg(test)]
+    pub(super) fn east_pool16_terminal_body(&self,stage:&Stage,actor:LevelSpawnPlayer,
+        before:Vec3,after:Vec3,queued:&[serde_json::Value])->Result<Option<()>>
+    {
+        if !self.east_pool16_body_scope(stage,actor,before,after,queued) {return Ok(None);}
+        let Some(main)=self.levels.first().and_then(Option::as_ref) else{return Ok(None);};
+        let Some(cold)=GroundCollisionMove::support_at(after.to_array(),false) else{return Ok(None);};
+        let allow_treasure=super::uc1_jungle_treasure_receiver::live(stage).is_some();
+        if !main.a0_pool16_terminal_cold_miss(cold)?
+            || self.foreground_subset(stage,actor,cold.origin.into(),cold.delta.into(),allow_treasure).is_none()
+        {return Ok(None);}
+        for level in &self.levels[1..] {
+            let Some(level)=level.as_ref() else{return Ok(None);};
+            if !level.is_clear_of_established_primary_prefix(cold,1.)? {return Ok(None);}
+        }
+        self.east_pool16_terminal_dual(stage,actor,after,allow_treasure)
+    }
+
+    /// The world update one tick later has identical registered XYZ
+    /// but selects the established primary request. The real warm
+    /// PAT3 hit rejects its support threshold; the same secondary
+    /// proof follows without moving the root a second time.
+    #[cfg(test)]
+    pub(super) fn east_pool16_terminal_unchanged(&self,stage:&Stage,actor:LevelSpawnPlayer,
+        root:Vec3,queued:&[serde_json::Value])->Result<Option<()>>
+    {
+        if self.prior_foot!=Some(root) || self.same_player!=Some(actor)
+            || stage.current_player_component()!=Some(actor) || !root.is_finite()
+            || self.unsafe_regions.iter().any(|region|region.flags&1==0
+                && (region.categories.is_empty() || region.categories.contains(&sid("player")))
+                && region.shapes.iter().any(|shape|
+                    super::uc1_jungle_pickup_regions::touches(shape,root,root)))
+            || queued.iter().any(|command|matches!(command["op"].as_str(),
+                Some("clear"|"spawn"|"despawn"|"set_physics"|"set_transform"|"set_parent")))
+            || self.east_pool16_warm_rejection(stage,actor,root)?!=Some([0.,-0.5,0.])
+        {return Ok(None);}
+        self.east_pool16_terminal_dual(stage,actor,root,
+            super::uc1_jungle_treasure_receiver::live(stage).is_some())
+    }
+
+    #[cfg(test)]
+    fn east_pool16_terminal_dual(&self,stage:&Stage,actor:LevelSpawnPlayer,
+        after:Vec3,allow_treasure:bool)->Result<Option<()>>
+    {
+        use crate::uc1_player_graph::{ground_unadvanced_zero_drop,GroundUnadvancedDrop,
+            select_ground_dual_contact_rows};
+        let Some(main)=self.levels.first().and_then(Option::as_ref) else{return Ok(None);};
+        let lower=after+Vec3::Y*0.5;
+        let upper=lower+Vec3::Y*0.75;
+        if !main.a0_pool16_terminal_upper_initial_clear(upper)? {return Ok(None);}
+        let mut inbound=[0.,-0.5,0.];
+        let down=[0.,-1.,0.];
+        for iteration in 0..3 {
+            let delta:Vec3=inbound.into();
+            if iteration>0 && !main.a0_drop_late_miss_at_endpoint(upper,delta)? {return Ok(None);}
+            for center in [lower,upper] {
+                if self.foreground_sphere_subset(stage,actor,center,delta,0.52,allow_treasure).is_none() {
+                    return Ok(None);
+                }
+                for other in &self.levels[1..] {
+                    let Some(other)=other.as_ref() else{return Ok(None);};
+                    if !other.a0_drop_late_miss_at_endpoint(center,delta)? {return Ok(None);}
+                }
+            }
+            let Some((plate,edge))=main.a0_pool16_terminal_source(lower,delta)? else{return Ok(None);};
+            if iteration<2 {
+                if select_ground_dual_contact_rows(inbound,&[plate,edge])!=Some([Some(plate),None]) {
+                    return Ok(None);
+                }
+                let Some(GroundUnadvancedDrop::Retry(next))=ground_unadvanced_zero_drop(
+                    lower.to_array(),inbound,down,0.,plate) else{return Ok(None);};
+                inbound=next;
+            }else{
+                if select_ground_dual_contact_rows(inbound,&[plate,edge])!=Some([Some(edge),None]) {
+                    return Ok(None);
+                }
+                // The edge's Q15 projection can differ slightly from
+                // original integer packing. Check a conservative cone
+                // lying strictly away from both branch thresholds.
+                // No one reconstructed retained normal is published.
+                let n=Vec3::from_array(edge.normal_q15.map(|x|f32::from(x)/32768.));
+                let projected=delta-n*n.dot(delta);
+                if n.y<=0.6 || n.dot(delta)>=-0.3
+                    || projected.try_normalize().is_none_or(|v|v.dot(Vec3::NEG_Y)>=-0.2)
+                    || !matches!(ground_unadvanced_zero_drop(lower.to_array(),inbound,down,0.,edge),
+                        Some(GroundUnadvancedDrop::Terminal{..}))
+                {return Ok(None);}
+            }
+        }
+        let mut state=GroundSupportState::native_birth(false);state.supported=false;
+        if state.accept_primary(None)!=Some([0.,-0.5,0.]) || !state.accept_drop([0.;3]) || !state.supported {
+            return Ok(None);
+        }
+        Ok(Some(()))
+    }
+
+    /// Warm can fail on an actual opposing collision as well as no row.
+    /// Only the exact finite original rock face with normal.y < .4 is
+    /// admitted as a material warm veto by this current scope.
+    #[cfg(test)]
+    fn east_pool16_warm_rejection(&self,stage:&Stage,actor:LevelSpawnPlayer,
+        after:Vec3)->Result<Option<[f32;3]>> {
+        use crate::uc1_player_graph::GroundSupportHit;
+        let Some(main)=self.levels.first().and_then(Option::as_ref)else{return Ok(None);};
+        let Some(query)=GroundCollisionMove::support_at(after.to_array(),true)else{return Ok(None);};
+        let selected=main.a0_east_pool16_rock_primary_contact(query)?;
+        let zero_pat3=selected.is_none() && main.a0_east_pool16_warm_zero_veto(query)?;
+        if selected.is_none() && !zero_pat3 && !main.is_clear_of_established_primary_prefix(query,1.)? {
+            return Ok(None);
+        }
+        for level in &self.levels[1..] {
+            let Some(level)=level.as_ref()else{return Ok(None);};
+            if !level.is_clear_of_established_primary_prefix(query,selected.map_or(
+                if zero_pat3{0.}else{1.},|row|row.0))?
+            {return Ok(None);}
+        }
+        let treasure=super::uc1_jungle_treasure_receiver::live(stage).is_some();
+        if self.foreground_subset(stage,actor,query.origin.into(),query.delta.into(),treasure).is_none()
+        {return Ok(None);}
+        let mut support=GroundSupportState::native_birth(false);
+        // For a zero-cut closure we prove the outcome, not the
+        // winning normal value. PAT3 clears the same fast-mix lane and
+        // all admitted normalized Y are below the warm threshold.
+        if zero_pat3 {return Ok(Some([0.,-0.5,0.]));}
+        let hit=selected.map(|(_,n,p)|GroundSupportHit{native_pat:p.into(),normal_y:f32::from(n[1])/32768.});
+        Ok(support.accept_primary(hit))
+    }
+
+    /// The following original primary must select its cold shape from
+    /// the preceding rejected fallback, not from the generic grounded
+    /// flag. Only the actually queried cold shape must be proved here;
+    /// a counterfactual warm probe is not part of this native branch.
+    #[cfg(test)]
+    pub(super) fn east_pool16_reacquire_after_drop(&self,stage:&Stage,actor:LevelSpawnPlayer,
+        before:Vec3,after:Vec3,queued:&[serde_json::Value])->Result<Option<[f32;2]>> {
+        use crate::uc1_player_graph::GroundSupportHit;
+        if !self.east_pool16_body_scope(stage,actor,before,after,queued) {return Ok(None);}
+        let Some(main)=self.levels.first().and_then(Option::as_ref)else{return Ok(None);};
+        let Some(cold)=GroundCollisionMove::support_at(after.to_array(),false) else{return Ok(None);};
+        let floor=main.a0_east_planted_primary_contact(cold)?;
+        let rock=match main.a0_east_pool16_rock_primary_contact(cold)? {
+            Some(hit)=>Some(hit),None=>main.a0_east_pool16_cold_initial_zero(cold)?,
+        };
+        let (fraction,normal,pat)=match (floor,rock){
+            (Some(one),None)|(None,Some(one))=>one,
+            _=>return Ok(None),
+        };
+        for level in &self.levels[1..] {
+            let Some(level)=level.as_ref()else{return Ok(None);};
+            if !level.is_clear_of_established_primary_prefix(cold,fraction)? {
+                return Ok(None);
+            }
+        }
+        let treasure=super::uc1_jungle_treasure_receiver::live(stage).is_some();
+        if self.foreground_subset(stage,actor,cold.origin.into(),cold.delta.into(),treasure).is_none()
+        {return Ok(None);}
+        let normal_y=f32::from(normal[1])/32768.;
+        let mut state=GroundSupportState::native_birth(false);
+        state.supported=false;
+        if state.accept_primary(Some(GroundSupportHit{native_pat:pat.into(),normal_y})).is_some()
+            || !state.supported {return Ok(None);}
+        Ok(Some([fraction,normal_y]))
+    }
+
+    fn east_ordinary_first_body_votes(&self,stage:&Stage,actor:LevelSpawnPlayer,
+        feet:Vec3)->Result<Option<[[f32;2];2]>> {
+        use crate::uc1_player_graph::GroundSupportHit;
+        let treasure=super::uc1_jungle_treasure_receiver::live(stage).is_some();
+        let Some(main)=self.levels.first().and_then(Option::as_ref) else{return Ok(None);};
+        let mut receipts=[[0.;2];2];
+        for (established,receipt) in [false,true].into_iter().zip(&mut receipts) {
+            let Some(packet)=GroundCollisionMove::support_at(feet.to_array(),established) else{return Ok(None);};
+            let Some((fraction,normal,pat))=main.a0_east_planted_primary_contact(packet)? else{return Ok(None);};
+            for level in &self.levels[1..] {
+                let Some(level)=level.as_ref() else{return Ok(None);};
+                if !level.is_clear_of_established_primary_prefix(packet,fraction)? {return Ok(None);}
+            }
+            if self.foreground_subset(stage,actor,packet.origin.into(),packet.delta.into(),treasure).is_none() {
+                return Ok(None);
+            }
+            let normal_y=f32::from(normal[1])/32768.;
+            let mut vote=GroundSupportState::native_birth(established);
+            if vote.accept_primary(Some(GroundSupportHit{native_pat:pat.into(),normal_y})).is_some()
+                || !vote.supported
+            {return Ok(None);}
+            *receipt=[fraction,normal_y];
+        }
+        Ok(Some(receipts))
+    }
+
+    /// The higher vault and short-climb pools consume authored
+    /// edge windows and evaluate a height inside the endpoints' Y
+    /// interval. A0's original pre-query reaches six metres (35BA04)
+    /// with .3 margin (35B9C8). Bound the entire sphere, not just an
+    /// arbitrary front-facing choice. The prior fixed-rope branch is
+    /// separately excluded by witnessed spline/body ownership.
+    pub(super) fn eastern_medium_prior_competitors_clear(&self,stage:&Stage,actor:LevelSpawnPlayer,
+        feet:Vec3,mapped_radius:f32)->Option<()> {
+        if !feet.is_finite() || !(-79. ..-78.).contains(&feet.x)
+            || !(-12. ..-11.).contains(&feet.z)
+            || !(0. ..f32::from_bits(0x3f66_6666)).contains(&mapped_radius)
+            || mapped_radius==0.
+        {return None;}
+        const ENVELOPE:f32=6.32;
+        let treasure=super::uc1_jungle_treasure_receiver::live(stage).is_some();
+        self.foreground_sphere_subset(stage,actor,feet,Vec3::ZERO,ENVELOPE,treasure)?;
+        for source in &self.climb_sources {
+            let records=source.as_ref()?;
+            if records.rope_min_x.is_some_and(|x|x<=feet.x+ENVELOPE) {return None;}
+            for edge in &records.edges {
+                if !edge.p0.is_finite() || !edge.p1.is_finite() {return None;}
+                let y=(edge.p0.y.min(edge.p1.y)-feet.y,edge.p0.y.max(edge.p1.y)-feet.y);
+                // Pool17 inclusive .4..1.3 strictly contains Pool18
+                // inclusive .7..1.2, so one outward guard covers both.
+                if y.1>=0.399 && y.0<=1.301
+                    && crate::ground::segment_distance(feet,edge.p0,edge.p1)<=ENVELOPE
+                {return None;}
+            }
+        }
+        Some(())
+    }
+
+    /// Establish one interior Pool16 winner over the complete installed
+    /// static source set, including candidates the compatibility
+    /// geometry cannot evaluate. A rival gets the benefit of every
+    /// possible clear collision and best angle on its segment.
+    pub(super) fn eastern_medium_unique(&self,stage:&Stage,actor:LevelSpawnPlayer,
+        root:Vec3,direction:Vec3,mapped_radius:f32)->Result<Option<crate::uc1_player_graph::MediumClimbFit>> {
+        use crate::uc1_player_graph::MediumClimbFit;
+        if self.eastern_medium_prior_competitors_clear(stage,actor,root,mapped_radius).is_none() {
+            return Ok(None);
+        }
+        let candidates=self.climb_sources.iter().enumerate().flat_map(|(source,table)|
+            table.iter().flat_map(move |t|t.edges.iter().enumerate().map(move |(index,edge)|((source,index),edge))));
+        for (key,edge) in candidates.clone() {
+            let Some(fit)=MediumClimbFit::interior(root,direction,edge) else {continue;};
+            let Some(score)=fit.rank(root,direction) else {continue;};
+            // The values are authored float computations, not exact
+            // algebra. Never break a tie near arithmetic uncertainty.
+            if !candidates.clone().all(|(rival,edge)|rival==key
+                || MediumClimbFit::optimistic_rival_rank(root,direction,edge)
+                    .is_some_and(|bound|bound>f64::from(score)+0.002)) {continue;}
+            if self.eastern_medium_climb_fit(stage,actor,fit)?.is_some() {return Ok(Some(fit));}
+        }
+        Ok(None)
+    }
+
+    /// Same live scene/actor cut for both original medium-climb packets.
+    /// Positive does not offer selection: prioritization, input and the
+    /// current frame's script mutation/physics publication stay separate.
+    pub(super) fn eastern_medium_climb_fit(&self,stage:&Stage,actor:LevelSpawnPlayer,
+        fit:crate::uc1_player_graph::MediumClimbFit)->Result<Option<()>> {
+        let treasure=super::uc1_jungle_treasure_receiver::live(stage).is_some();
+        for (packet,fraction,radius) in [(fit.approach,1.,0.22),(fit.support,0.0851,0.18)] {
+            for level in &self.levels {
+                let Some(level)=level.as_ref() else{return Ok(None);};
+                if !level.uc1_medium_climb_prefix_clear(packet)? {return Ok(None);}
+            }
+            let Some(())=self.foreground_sphere_subset(stage,actor,
+                packet.center,packet.delta*fraction,radius,treasure)
+            else{return Ok(None);};
+        }
+        Ok(Some(()))
     }
 
     /// Exact ordinary stationary pickup input. The calling frame must

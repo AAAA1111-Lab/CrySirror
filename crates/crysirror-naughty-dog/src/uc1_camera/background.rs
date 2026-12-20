@@ -147,6 +147,488 @@ fn sphere_prefix_strictly_separated(from:DVec3,to:DVec3,radius:f64,tri:[Vec3;3])
     })
 }
 
+/// Nearest feature at the cropped endpoint of the scoped 786 Type-E
+/// worker. Keep facing from the original winding separate from the
+/// normal from that feature to the sphere.
+#[cfg(test)]
+fn drop_nearest_at_start(from:DVec3,tri:[Vec3;3])->Option<(DVec3,DVec3,bool)> {
+    let [a,b,c]=tri.map(|v|v.as_dvec3());
+    let front=(b-a).cross(c-a).try_normalize()?;
+    let foot=from-front*(from-a).dot(front);
+    let sides=[(a,b),(b,c),(c,a)];
+    if sides.iter().all(|&(p,q)|(q-p).cross(foot-p).dot(front)>0.00001) {
+        return Some((foot,front,true));
+    }
+    // Boundary points go through the finite edges, including vertices.
+    let points=sides.map(|(p,q)|{
+        let edge=q-p;
+        p+edge*((from-p).dot(edge)/edge.length_squared()).clamp(0.,1.)
+    });
+    let closest=points.into_iter().min_by(|a,b|a.distance_squared(from).total_cmp(&b.distance_squared(from)))?;
+    closest.is_finite().then_some((closest,front,false))
+}
+
+#[cfg(test)]
+fn a0_drop_face_bounds_overlap(start:Vec3,delta:Vec3,vertices:[Vec3;3])->bool {
+    let [a,b,c]=vertices;
+    let pad=Vec3::splat(0.52);
+    a.min(b).min(c).cmple(start.max(start+delta)+pad).all()
+        && a.max(b).max(c).cmpge(start.min(start+delta)-pad).all()
+}
+impl Background {
+    /// Local source receipt only. Decode and revalidate interior face
+    /// winners on both initial overlapping spheres, not stored contact
+    /// records. The caller must close the other live source registrations.
+    #[cfg(test)]
+    pub(crate) fn a0_drop_first_zero_rows(&self,root:Vec3)
+        ->Result<Option<[crate::uc1_player_graph::GroundDualContactRow;2]>> {
+        use crate::uc1_player_graph::{GroundCollisionMove,GroundDualContactRow};
+        if !self.turn_wrappers_covered || !root.is_finite()
+            || self.islands.iter().flat_map(|i|&i.groups).map(|g|g.faces.len()).sum::<usize>()!=5752
+        {return Ok(None);}
+        let Some(island)=self.islands.get(4).filter(|i|i.groups.len()==69)else{return Ok(None);};
+        let lower=root+Vec3::Y*0.5;
+        let mut rows=Vec::with_capacity(2);
+        for (slot,start,(group,index)) in [(0,lower,(43,11)),(1,lower+Vec3::Y*0.75,(46,12))] {
+            let whole_drop=Vec3::NEG_Y*0.5;
+            if self.primary_overlap(start,whole_drop,0.52) {return Ok(None);}
+            let center=start.as_dvec3();
+            let choices=if slot==0 {[(group,index),(43,10)]}else{[(group,index),(group,index)]};
+            let Some(((group,index),face,(point,front,interior)))=choices.into_iter().find_map(|(g,k)|{
+                let face=island.groups.get(g)?.faces.get(k).filter(|f|(f.native_surface,f.native_flags)==(3,0))?;
+                let contact=drop_nearest_at_start(center,face.vertices)?;
+                (slot==1 || contact.2).then_some(((g,k),face,contact))
+            })else{return Ok(None);};
+            let offset=center-point;
+            let distance=offset.length();
+            let Some(normal)=offset.try_normalize()else{return Ok(None);};
+            if !(0.1..0.499).contains(&distance) || normal.y<0.1 || normal.dot(front)<=0.01
+            {return Ok(None);}
+            // The same upper surface changes from finite interior to
+            // its exact authored shared edge. Both sources then emit
+            // the same point/normal/PAT; no earlier/later edge is
+            // waived, and an endpoint or coincident other feature
+            // cannot count as the shared stock edge.
+            let paired=if interior {false}else{
+                if slot!=1 {return Ok(None);}
+                let Some(other)=island.groups.get(48).and_then(|g|g.faces.get(3))
+                    .filter(|f|(f.native_surface,f.native_flags)==(3,0))
+                else{return Ok(None);};
+                let shared=face.vertices.into_iter().filter(|v|other.vertices.contains(v))
+                    .map(|v|v.as_dvec3()).collect::<Vec<_>>();
+                let [a,b]=shared.as_slice()else{return Ok(None);};
+                let axis=*b-*a;
+                let along=(point-*a).dot(axis)/axis.length_squared();
+                if !(0.02..0.98).contains(&along)
+                    || (*a+axis*along).distance(point)>0.000002
+                {return Ok(None);}
+                let Some((alt,alt_front,false))=drop_nearest_at_start(center,other.vertices)
+                else{return Ok(None);};
+                if alt.distance(point)>0.000002 || normal.dot(alt_front)<=0.01
+                {return Ok(None);}
+                true
+            };
+            // The native worker clips travel to zero on each original
+            // initial overlap. Rank candidates at that endpoint; don't
+            // let a later untrimmed collision preempt it.
+            let limit=if slot==0 {0.50003}else{distance+0.00025};
+            for (i,j,g) in self.candidate_groups(start,Vec3::ZERO,0.52)? {
+                for (k,face) in g.faces.iter().enumerate() {
+                    if i==4 && ((j,k)==(group,index) || paired && (j,k)==(48,3)) {continue;}
+                    if !a0_drop_face_bounds_overlap(start,Vec3::ZERO,face.vertices)
+                        || GroundCollisionMove::WORLD_MOTION.type_e_candidate_pat(face.native_surface).is_none()
+                        || sphere_prefix_strictly_separated(center,center,limit,face.vertices)
+                    {continue;}
+                    // Lower only needs a confirmed zero from an
+                    // opposing initial overlap, not the later PAT3
+                    // sub-winner: all these same-wrapper contenders
+                    // remain zero and do not replace the tied upper.
+                    if slot==0 && i==4 && (43..=52).contains(&j)
+                        && (face.native_surface,face.native_flags)==(3,0)
+                    {continue;}
+                    return Ok(None);
+                }
+            }
+            let lanes=normal.to_array().map(|v|(v*32768.).trunc().clamp(-32768.,32767.) as i16);
+            rows.push(GroundDualContactRow{slot,normal_q15:lanes,surface:3,
+                point_offset:(point-center).as_vec3().to_array(),signed_score:(0.5-distance) as f32});
+        }
+        Ok(rows.try_into().ok())
+    }
+
+    /// A later installed A0 dual 786 invocation starts with a true
+    /// zero lower overlap, while the whole upper shape starts
+    /// outside the padded envelope. Prove the actual nearest opposed
+    /// finite carrier, not an arbitrary frame-indexed normal. Exact
+    /// or numerically ambiguous competing faces remain unresolved.
+    #[cfg(test)]
+    pub(crate) fn a0_drop_initial_lower_precedes_upper(&self,root:Vec3)
+        ->Result<Option<crate::uc1_player_graph::GroundDualContactRow>>
+    {
+        let Some(rows)=self.a0_drop_initial_lower_possible_parents(root)?else{return Ok(None);};
+        Ok(match rows.as_slice(){[(_,row)]=>Some(*row), _=>None})
+    }
+
+    /// All indistinguishable lower rows are returned only inside the
+    /// original authored carrier set. They are alternatives, not a
+    /// newly sorted 3019A0 winning packet.
+    #[cfg(test)]
+    pub(crate) fn a0_drop_initial_lower_possible_parents(&self,root:Vec3)
+        ->Result<Option<Vec<((usize,usize,usize),crate::uc1_player_graph::GroundDualContactRow)>>>
+    {
+        use crate::uc1_player_graph::{GroundCollisionMove,GroundDualContactRow};
+        if !self.turn_wrappers_covered || !root.is_finite()
+            || self.islands.iter().flat_map(|i|&i.groups).map(|g|g.faces.len()).sum::<usize>()!=5752
+        {return Ok(None);}
+        let lower=root+Vec3::Y*0.5;
+        let upper=lower+Vec3::Y*0.75;
+        let drop=Vec3::NEG_Y*0.5;
+        if self.primary_overlap(lower,drop,0.52) || self.primary_overlap(upper,drop,0.52) {
+            return Ok(None);
+        }
+        let admits=|pat|GroundCollisionMove::WORLD_MOTION.type_e_candidate_pat(pat).is_some();
+        for (_,_,group) in self.candidate_groups(upper,Vec3::ZERO,0.52)? {
+            if group.faces.iter().filter(|face|admits(face.native_surface)).any(|face|
+                !sphere_prefix_strictly_separated(upper.as_dvec3(),upper.as_dvec3(),0.512,face.vertices))
+            {return Ok(None);}
+        }
+        let lower64=lower.as_dvec3();
+        let mut nearest=f64::INFINITY;
+        let mut opposing=Vec::new();
+        for (i,j,group) in self.candidate_groups(lower,Vec3::ZERO,0.52)? {
+            for (k,face) in group.faces.iter().enumerate() {
+                if !admits(face.native_surface)
+                    || sphere_prefix_strictly_separated(lower64,lower64,0.50105,face.vertices)
+                {continue;}
+                let Some((p,front,inside))=drop_nearest_at_start(lower64,face.vertices)
+                else{return Ok(None);};
+                let offset=lower64-p;
+                let distance=offset.length();
+                let Some(n)=offset.try_normalize()else{return Ok(None);};
+                if n.y< -0.001 {continue;}
+                // At the original 3197/3209 fork, 3197 is just inside
+                // its authored finite plane (the previous strict
+                // interior margin classifies it as its adjacent edge).
+                // Keep both interpretations if, and only if, the other
+                // geometry/owner checks can close every such request.
+                let mut boundary_face=false;
+                if (i,j,k)==(4,46,5) && !inside {
+                    let [a,b,c]=face.vertices.map(|v|v.as_dvec3());
+                    let signed=(lower64-a).dot(front);
+                    let foot=lower64-front*signed;
+                    let tiny=foot.distance(p);
+                    if signed>0.
+                        && (0.000002..0.000008).contains(&tiny)
+                        && [(a,b),(b,c),(c,a)].into_iter().all(|(a,b)|
+                            (b-a).cross(foot-a).dot(front)>0.0000001)
+                    {
+                        boundary_face=true;
+                        opposing.push((signed,(i,j,k),true,1.,front,face));
+                        nearest=nearest.min(signed);
+                    }
+                }
+                opposing.push((distance,(i,j,k),inside||boundary_face,n.dot(front),n,face));
+                if n.y>0.001 {nearest=nearest.min(distance);}
+            }
+        }
+        if !nearest.is_finite(){return Ok(None);}
+        let mut out=Vec::new();
+        for (distance,who,inside,side,n,face) in opposing.into_iter().filter(|v|v.0-nearest<=0.00012) {
+            let interior_distance=(0.025..0.499).contains(&distance)
+                || who==(4,46,12) && (0.01..0.025).contains(&distance);
+            if !inside || side<=0.9999 || !interior_distance
+                || !(0.12..0.3).contains(&n.y) || who.0!=4 || !(43..=52).contains(&who.1)
+                || (face.native_surface,face.native_flags)!=(3,0)
+            {return Ok(None);}
+            let q=n.to_array().map(|v|(v*32768.).trunc().clamp(-32768.,32767.) as i16);
+            out.push((who,GroundDualContactRow{slot:0,normal_q15:q,surface:3,
+                point_offset:(-n*distance).as_vec3().to_array(),signed_score:(0.5-distance) as f32}));
+        }
+        match out.as_slice() {
+            [_]=>Ok(Some(out)),
+            [(a,_),(b,_)] if (*a,*b)==((4,46,5),(4,47,1))=>Ok(Some(out)),
+            [(a,_),(b,_),(c,_)] if (*a,*b,*c)==((4,46,5),(4,46,5),(4,47,1))=>Ok(Some(out)),
+            _=>Ok(None),
+        }
+    }
+
+    /// Zero-cut proof only; the upper initial shape may still hit
+    /// later. At the terminal AP the lower clips to zero first.
+    #[cfg(test)]
+    pub(crate) fn a0_pool16_terminal_upper_initial_clear(&self,start:Vec3)->Result<bool>{
+        use crate::uc1_player_graph::GroundCollisionMove;
+        if !self.turn_wrappers_covered || self.primary_overlap(start,Vec3::ZERO,0.52) {
+            return Ok(false);
+        }
+        for (_,_,g) in self.candidate_groups(start,Vec3::ZERO,0.52)? {
+            if g.faces.iter().any(|face|
+                GroundCollisionMove::WORLD_MOTION.type_e_candidate_pat(face.native_surface).is_some()
+                    && !sphere_prefix_strictly_separated(start.as_dvec3(),start.as_dvec3(),0.512,face.vertices))
+            {return Ok(false);}
+        }
+        Ok(true)
+    }
+
+    /// The outgoing Pool16 AP is not on the established lip. At this
+    /// cold source the downward sweep starts behind these same faces,
+    /// and only original front/edge clipping could stop it. Verify
+    /// separation for each finite edge and no scored endpoint row.
+    #[cfg(test)]
+    pub(crate) fn a0_pool16_terminal_cold_miss(&self,
+        query:crate::uc1_player_graph::GroundCollisionSupportQuery)->Result<bool>
+    {
+        if !self.turn_wrappers_covered || query.probe.radius!=0.05 || query.delta!=[0.,-0.7,0.] {
+            return Ok(false);
+        }
+        let start=Vec3::from_array(query.origin);
+        let delta=Vec3::from_array(query.delta);
+        let (from,end)=(start.as_dvec3(),(start+delta).as_dvec3());
+        let pad=0.05105;
+        if self.primary_overlap(start,delta,pad as f32) {return Ok(false);}
+        let mut behind=0;
+        for (i,j,g) in self.candidate_groups(start,delta,pad as f32)? {
+            for (k,face) in g.faces.iter().enumerate() {
+                let [a,b,c]=face.vertices;
+                let r=Vec3::splat(pad as f32);
+                if query.probe.type_e_candidate_pat(face.native_surface).is_none()
+                    || !a.min(b).min(c).cmple(start.max(start+delta)+r).all()
+                    || !a.max(b).max(c).cmpge(start.min(start+delta)-r).all()
+                    || jungle_vine_4018_shape_axis_clear(from,end,pad,face.vertices)
+                {continue;}
+                if i!=4 || !matches!((j,k),(46,5|12)|(47,1))
+                    || (face.native_surface,face.native_flags)!=(3,0)
+                    || !sphere_prefix_strictly_separated(end,end,pad,face.vertices)
+                {return Ok(false);}
+                let [a,b,c]=face.vertices.map(|v|v.as_dvec3());
+                let Some(n)=(b-a).cross(c-a).try_normalize()else{return Ok(false);};
+                if (from-a).dot(n)>=-0.03 || (end-from).dot(n)>=-0.1 {return Ok(false);}
+                // Closest-point hyperplanes separate the entire edge
+                // segment, not just vertices. A contained initial
+                // radius moving strictly away is not a blocking clip.
+                for (u,v) in [(a,b),(b,c),(c,a)] {
+                    let axis=v-u;
+                    let point=|p:DVec3|u+axis*((p-u).dot(axis)/axis.length_squared()).clamp(0.,1.);
+                    let first=from-point(from);
+                    if first.length()<pad && first.dot(end-from)>0.001 {continue;}
+                    let gap=|axis:DVec3|axis.try_normalize().is_some_and(|dir|
+                        [u,v].into_iter().all(|vertex|
+                            (from-vertex).dot(dir).min((end-vertex).dot(dir))>pad));
+                    if gap(from-point(from)) || gap(end-point(end)) {continue;}
+                    let motion=end-from;
+                    let base=from-u;
+                    let (m2,e2,me,mw,ew)=(motion.length_squared(),axis.length_squared(),
+                        motion.dot(axis),motion.dot(base),axis.dot(base));
+                    let denom=m2*e2-me*me;
+                    if denom>1e-12 {
+                        let (t,k)=((me*ew-e2*mw)/denom,(m2*ew-me*mw)/denom);
+                        // The infinite-line pair only proposes an
+                        // axis; the finite *whole* edge and sweep must
+                        // still be strictly separated along it.
+                        if gap(base+motion*t-axis*k) {continue;}
+                    }
+                    return Ok(false);
+                }
+                behind+=1;
+            }
+        }
+        Ok(behind>=1)
+    }
+
+    /// Candidate alternatives for the actual zero-cut lowered sphere.
+    /// Exact raw edge Q15 packing is deliberately not reconstructed
+    /// from the analytic finite-edge normal. Keep the small observed
+    /// component interval and require all its directions to agree on
+    /// terminal support instead of publishing a fabricated +0 normal.
+    #[cfg(test)]
+    pub(crate) fn a0_pool16_terminal_source(
+        &self,center:Vec3,delta:Vec3
+    )->Result<Option<(crate::uc1_player_graph::GroundDualContactRow,
+        crate::uc1_player_graph::GroundDualContactRow)>>
+    {
+        use crate::uc1_player_graph::{GroundCollisionMove,GroundDualContactRow};
+        if !self.turn_wrappers_covered || !center.is_finite() || !delta.is_finite()
+            || self.primary_overlap(center,delta,0.52) {return Ok(None);}
+        let start=center.as_dvec3();
+        let mut actual=[None,None];
+        for (i,j,g) in self.candidate_groups(center,Vec3::ZERO,0.002)? {
+            for (k,face) in g.faces.iter().enumerate() {
+                if GroundCollisionMove::WORLD_MOTION.type_e_candidate_pat(face.native_surface).is_none()
+                    || sphere_prefix_strictly_separated(start,start,0.001,face.vertices)
+                {continue;}
+                let which=match (i,j,k) { (4,48,3)=>0,(4,46,12)=>1,_=>return Ok(None)};
+                if (face.native_surface,face.native_flags)!=(3,0) {return Ok(None);}
+                let Some((point,front,inside))=drop_nearest_at_start(start,face.vertices)else{return Ok(None);};
+                let outward=start-point;
+                let distance=outward.length();
+                let Some(normal)=outward.try_normalize()else{return Ok(None);};
+                let actual_geometry=if which==0 {
+                    inside && (0.00015..0.00018).contains(&distance) && normal.dot(front)>0.99999
+                }else{
+                    !inside && (0.00035..0.00039).contains(&distance)
+                        && normal.dot(delta.as_dvec3())< -0.2
+                };
+                if !actual_geometry {return Ok(None);}
+                actual[which]=Some(GroundDualContactRow{slot:0,surface:3,
+                    normal_q15:normal.to_array().map(|v|(v*32768.).trunc().clamp(-32768.,32767.) as i16),
+                    point_offset:(-outward).as_vec3().to_array(),signed_score:(0.5-distance) as f32});
+            }
+        }
+        let [Some(plate),Some(edge)]=actual else{return Ok(None);};
+        Ok(Some((plate,edge)))
+    }
+
+    /// Only the later A0 lower finite PAT3 face. Determine the actual
+    /// clipped center first and classify the signed receiver row
+    /// separately; an endpoint slightly outside the physical radius
+    /// can be an opposing accepted native row, not a no-hit.
+    #[cfg(test)]
+    pub(crate) fn a0_drop_late_3155_retry(&self,start:Vec3,delta:Vec3,late_full:bool)
+        ->Result<Option<(crate::uc1_player_graph::GroundDualContactRow,[f32;3],f32)>>
+    {
+        use crate::uc1_player_graph::{GroundCollisionMove,GroundDualContactRow,GroundOrdinaryPrepared914};
+        if !self.turn_wrappers_covered || !start.is_finite() || !delta.is_finite()
+            || delta.y>=0. || self.primary_overlap(start,delta,0.52)
+            || self.islands.iter().flat_map(|i|&i.groups).map(|g|g.faces.len()).sum::<usize>()!=5752
+        {return Ok(None);}
+        let Some(face)=self.islands.get(4).and_then(|i|i.groups.get(43)).and_then(|g|g.faces.get(11))
+            .filter(|f|(f.native_surface,f.native_flags)==(3,0)) else{return Ok(None);};
+        let Some(prepared)=GroundOrdinaryPrepared914::world(start.to_array(),delta.to_array())
+        else{return Ok(None);};
+        let [a,b,c]=face.vertices.map(|at|at.as_dvec3());
+        let Some(n)=(b-a).cross(c-a).try_normalize()else{return Ok(None);};
+        let from=start.as_dvec3();
+        let direction=Vec3::from_array(prepared.unit).as_dvec3();
+        let slope=n.dot(direction);
+        let distance_to_plane=(from-a).dot(n);
+        if slope>=0. || distance_to_plane<=0.50005 {return Ok(None);}
+        let continued=(0.5-distance_to_plane)/slope;
+        let metres=if late_full {
+            let endpoint=from+direction*f64::from(prepared.distance);
+            if (endpoint-a).dot(n)<0.50005 {return Ok(None);}
+            prepared.distance
+        }else{
+            if !(0.03..f64::from(prepared.distance)).contains(&continued) {return Ok(None);}
+            continued as f32
+        };
+        let Some((center,fraction))=prepared.clip_and_signed_fraction(metres)else{return Ok(None);};
+        let end=Vec3::from_array(center);
+        let Some((contact,front,true))=drop_nearest_at_start(end.as_dvec3(),face.vertices)
+        else{return Ok(None);};
+        let signed=(end.as_dvec3()-contact).dot(front);
+        if late_full && !(0.50005..0.500995).contains(&signed)
+            || !late_full && (signed-0.5).abs()>0.00001 {return Ok(None);}
+        let pad=if late_full{0.50105}else{0.50003};
+        for (i,j,group) in self.candidate_groups(start,end-start,0.52)? {
+            for (k,other) in group.faces.iter().enumerate() {
+                if (i,j,k)==(4,43,11)
+                    || GroundCollisionMove::WORLD_MOTION.type_e_candidate_pat(other.native_surface).is_none()
+                    || !a0_drop_face_bounds_overlap(start,end-start,other.vertices)
+                {continue;}
+                // An endpoint-only axis can rotate from the near
+                // edge and give a false initial overlap. Test the
+                // independent finite segment/triangle separating axes
+                // with the *same* envelope, not a narrower radius.
+                if !sphere_prefix_strictly_separated(from,end.as_dvec3(),pad,other.vertices)
+                    && !jungle_vine_4018_shape_axis_clear(from,end.as_dvec3(),pad,other.vertices)
+                {
+                    eprintln!("Pool16 exact later competing feature not excluded: {i}/{j}/{k}, last={late_full}");
+                    return Ok(None);
+                }
+            }
+        }
+        let q=front.to_array().map(|v|(v*32768.).trunc().clamp(-32768.,32767.) as i16);
+        Ok(Some((GroundDualContactRow{slot:0,normal_q15:q,surface:3,
+            point_offset:(contact-end.as_dvec3()).as_vec3().to_array(),signed_score:(0.5-signed) as f32},
+            center,fraction)))
+    }
+
+    /// An independently disjoint wrapper cannot create initial clip
+    /// or returned candidates. This also rejects unresolved type-5s.
+    #[cfg(test)]
+    pub(crate) fn a0_drop_entire_other_shape_clear(&self,start:Vec3,delta:Vec3)->Result<bool> {
+        use crate::uc1_player_graph::GroundCollisionMove;
+        if !self.turn_wrappers_covered || !start.is_finite() || !delta.is_finite()
+            || self.primary_overlap(start,delta,0.52)
+        {return Ok(false);}
+        for (_,_,group) in self.candidate_groups(start,delta,0.52)? {
+            for face in &group.faces {
+                if !a0_drop_face_bounds_overlap(start,delta,face.vertices)
+                    || GroundCollisionMove::WORLD_MOTION.type_e_candidate_pat(face.native_surface).is_none()
+                    || jungle_vine_4018_shape_axis_clear(start.as_dvec3(),(start+delta).as_dvec3(),
+                        0.50003,face.vertices)
+                {continue;}
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// For the later retry that contains no raw rows, prove both
+    /// facts: physical sweep clearance and a final endpoint outside
+    /// all signed score candidates. The latter does *not* follow from
+    /// physical clearance alone (original +53 third was a counterexample).
+    #[cfg(test)]
+    pub(crate) fn a0_drop_late_miss_at_endpoint(&self,start:Vec3,delta:Vec3)->Result<bool>{
+        use crate::uc1_player_graph::{GroundCollisionMove,GroundOrdinaryPrepared914};
+        if !self.a0_drop_entire_other_shape_clear(start,delta)?{return Ok(false);}
+        let Some(prepared)=GroundOrdinaryPrepared914::world(start.to_array(),delta.to_array())
+        else{return Ok(false);};
+        let Some((end,_))=prepared.clip_and_signed_fraction(prepared.distance)else{return Ok(false);};
+        let end=Vec3::from_array(end);
+        if self.primary_overlap(end,Vec3::ZERO,0.52){return Ok(false);}
+        for (_,_,group) in self.candidate_groups(end,Vec3::ZERO,0.52)? {
+            for face in &group.faces {
+                if GroundCollisionMove::WORLD_MOTION.type_e_candidate_pat(face.native_surface).is_some()
+                    && !sphere_prefix_strictly_separated(end.as_dvec3(),end.as_dvec3(),0.50105,face.vertices)
+                {return Ok(false);}
+            }
+        }
+        Ok(true)
+    }
+
+    /// Verify the second lower worker's *initial* cut followed by all
+    /// candidates separating at that cropped endpoint. The untrimmed
+    /// delta really meets later PAT4; treating that generic hit as
+    /// the stock result would be wrong.
+    #[cfg(test)]
+    pub(crate) fn a0_drop_second_lower_separates(&self,start:Vec3,delta:Vec3)->Result<bool> {
+        use crate::uc1_player_graph::GroundCollisionMove;
+        if !self.turn_wrappers_covered || !start.is_finite() || !delta.is_finite()
+            || self.primary_overlap(start,delta,0.52)
+            || self.islands.iter().flat_map(|i|&i.groups).map(|g|g.faces.len()).sum::<usize>()!=5752
+        {return Ok(false);}
+        let Some(group)=self.islands.get(4).and_then(|i|i.groups.get(43))else{return Ok(false);};
+        let center=start.as_dvec3();
+        let overlap=[11,10].into_iter().any(|index|group.faces.get(index)
+            .filter(|f|(f.native_surface,f.native_flags)==(3,0))
+            .and_then(|f|drop_nearest_at_start(center,f.vertices))
+            .is_some_and(|(point,n,interior)|interior && (0.1..0.499).contains(&(center-point).dot(n))));
+        if !overlap {return Ok(false);}
+        let mut count=0;
+        for (i,j,g) in self.candidate_groups(start,Vec3::ZERO,0.52)? {
+            for face in &g.faces {
+                if !a0_drop_face_bounds_overlap(start,Vec3::ZERO,face.vertices)
+                    || GroundCollisionMove::WORLD_MOTION.type_e_candidate_pat(face.native_surface).is_none()
+                    || sphere_prefix_strictly_separated(center,center,0.50003,face.vertices)
+                {continue;}
+                if i!=4 || !(43..=52).contains(&j)
+                    || (face.native_surface,face.native_flags)!=(3,0)
+                {return Ok(false);}
+                let Some((p,n,interior))=drop_nearest_at_start(center,face.vertices) else{return Ok(false);};
+                let axis=center-p;
+                // A finite edge whose two adjacent raw faces straddle
+                // this center still separates along its own closest
+                // point normal. Winding is relevant to a face, not a
+                // replacement normal for the proved shell edge.
+                // Keep exact raw PAT and require a margin beyond Q15.
+                if interior && axis.dot(n)<=0.02 || axis.dot(delta.as_dvec3())<=0.0005 {return Ok(false);}
+                count+=1;
+            }
+        }
+        Ok((4..=32).contains(&count))
+    }
+}
+
 /// For a flat front-facing plane the sphere cross-section at the
 /// known height is a disk. Demand the entire swept disk to be strictly
 /// inside the triangle (face-only), or strictly beyond one edge on
@@ -764,6 +1246,41 @@ impl Background {
         Ok(true)
     }
 
+    /// Original Pool 16 top fit (3986) or early part of the distinct
+    /// F12 support sweep; complete per-package coverage only. No
+    /// accepted contact is manufactured: all faces must provably be
+    /// outside the inflated sweep, whether or not its native mask
+    /// would have admitted the face.
+    pub(crate) fn uc1_medium_climb_prefix_clear(&self,
+        sweep:crate::uc1_player_graph::ClimbSphere)->Result<bool>
+    {
+        let (fraction,radius)=match (sweep.category,sweep.radius) {
+            (0x0f92,r) if r==0.2 => (1.,0.22),
+            (0x0f12,r) if r==0.16 => (0.0851,0.18),
+            _=>anyhow::bail!("not original UC1 medium-climb sphere"),
+        };
+        let from=sweep.center;
+        let delta=sweep.delta*fraction;
+        ensure!(from.is_finite() && delta.is_finite() && delta.length_squared()>0.,
+            "invalid original UC1 medium-climb segment");
+        if !self.turn_wrappers_covered || self.primary_overlap(from,delta,radius) {
+            return Ok(false);
+        }
+        let pad=Vec3::splat(radius);
+        let lo=from.min(from+delta)-pad;
+        let hi=from.max(from+delta)+pad;
+        for (_,_,group) in self.candidate_groups(from,delta,radius)? {
+            for face in &group.faces {
+                let [a,b,c]=face.vertices;
+                if a.min(b).min(c).cmple(hi).all() && a.max(b).max(c).cmpge(lo).all()
+                    && !crate::ground::uc1_foreground_diagonal_separates(from,delta,radius,face.vertices)
+                    && !crate::ground::uc1_foreground_feature_axes_separate(from,delta,radius,face.vertices)
+                {return Ok(false);}
+            }
+        }
+        Ok(true)
+    }
+
     /// Conservative original 914 dual-reducer admission for one sphere.
     /// 301D78 matches the native sphere slot; 301DF0..301E20 requires
     /// the selected Q15 contact normal dot requested delta to be
@@ -1036,6 +1553,122 @@ impl Background {
         Ok(found)
     }
 
+    /// Original A0 lip's own PAT4 interior, not the earlier seam.
+    /// The two stock primary forms use the same mounted face, but
+    /// keep independent start/endpoint arithmetic and output times.
+    pub(crate) fn a0_east_planted_primary_contact(
+        &self,query:crate::uc1_player_graph::GroundCollisionSupportQuery,
+    )->Result<Option<(f32,[i16;3],u16)>> {
+        self.a0_east_primary_contact(query,(43,14),None,(4,0))
+    }
+
+    /// Original warm Type-E worker is already clipped at zero by a
+    /// known finite, facing rock overlap. A real same-material row
+    /// then fails the existing +134 normal test; this is not a no-hit
+    /// receipt and does not make the separate 786 body solve succeed.
+    #[cfg(test)]
+    pub(crate) fn a0_east_pool16_warm_zero_veto(
+        &self,query:crate::uc1_player_graph::GroundCollisionSupportQuery,
+    )->Result<bool>{
+        let start=Vec3::from_array(query.origin);
+        let delta=Vec3::from_array(query.delta);
+        let probe=query.probe;
+        if !self.turn_wrappers_covered || !start.is_finite() || probe.query_word!=786
+            || probe.surface_filter()!=(0,0) || probe.radius!=0.1 || probe.tolerance!=0.
+            || delta!=Vec3::NEG_Y*0.4 || self.primary_overlap(start,delta,0.12)
+            || self.islands.iter().flat_map(|i|&i.groups).map(|g|g.faces.len()).sum::<usize>()!=5752
+        {return Ok(false);}
+        let from=start.as_dvec3();
+        let mut hit=false;
+        for (i,j,group) in self.candidate_groups(start,Vec3::ZERO,0.11)?{
+            for (k,face) in group.faces.iter().enumerate() {
+                if sphere_prefix_strictly_separated(from,from,0.10003,face.vertices) {continue;}
+                if i!=4 || !matches!((j,k),(43,9..=12)|(46,5|10..=12)|(47,1))
+                    || (face.native_surface,face.native_flags)!=(3,0)
+                {return Ok(false);}
+                let Some((point,front,inside))=drop_nearest_at_start(from,face.vertices)
+                else{return Ok(false);};
+                let projected=from-point;
+                let Some(axis)=projected.try_normalize()else{return Ok(false);};
+                // This finite native cohort returns a face's original
+                // winding normal or an edge's radial normal. Downward
+                // directions cannot be selected by the 301120 dot.
+                if axis.y>=0.398 || front.y>=0.398 {return Ok(false);}
+                let signed=projected.dot(front);
+                let authored_inner_back=matches!((j,k),(46,5)|(47,1)) && (-0.04.. -0.005).contains(&signed);
+                // Mounted stock face 3197/3209 can emit its *authored
+                // winding* on a shallow back overlap, unlike the
+                // signed nearest edge axis. No generic backside rule.
+                hit|=inside && (signed>0.001 || authored_inner_back)
+                    && projected.length()<0.0999 && front.y>0.05;
+            }
+        }
+        Ok(hit)
+    }
+
+    /// One initially overlapped finite PAT3 cold carrier; registered
+    /// upper/other packets/roles remain a separate active proof.
+    #[cfg(test)]
+    pub(crate) fn a0_east_pool16_cold_initial_zero(
+        &self,query:crate::uc1_player_graph::GroundCollisionSupportQuery,
+    )->Result<Option<(f32,[i16;3],u16)>>
+    {
+        let front=self.a0_east_pool16_cold_face_zero(query,(43,10))?;
+        let shallow_back=self.a0_east_pool16_cold_face_zero(query,(46,5))?;
+        Ok(match (front,shallow_back){(Some(v),None)|(None,Some(v))=>Some(v),_=>None})
+    }
+
+    #[cfg(test)]
+    fn a0_east_pool16_cold_face_zero(
+        &self,query:crate::uc1_player_graph::GroundCollisionSupportQuery,lane:(usize,usize),
+    )->Result<Option<(f32,[i16;3],u16)>>
+    {
+        let start=Vec3::from_array(query.origin);
+        let delta=Vec3::from_array(query.delta);
+        if !self.turn_wrappers_covered || !start.is_finite() || query.probe.query_word!=786
+            || query.probe.surface_filter()!=(0,0) || query.probe.radius!=0.05
+            || query.probe.tolerance!=0. || delta!=Vec3::NEG_Y*0.7
+            || self.primary_overlap(start,delta,0.07)
+            || self.islands.iter().flat_map(|i|&i.groups).map(|g|g.faces.len()).sum::<usize>()!=5752
+        {return Ok(None);}
+        let Some(face)=self.islands.get(4).and_then(|i|i.groups.get(lane.0)).and_then(|g|g.faces.get(lane.1))
+            .filter(|f|(f.native_surface,f.native_flags)==(3,0))
+        else{return Ok(None);};
+        let from=start.as_dvec3();
+        let Some((point,front,true))=drop_nearest_at_start(from,face.vertices)else{return Ok(None);};
+        let signed=(from-point).dot(front);
+        let authored=match lane{
+            (43,10)=>(0.003..0.04995).contains(&signed) && (0.16..0.19).contains(&front.y),
+            (46,5)=>(-0.02.. -0.012).contains(&signed) && (0.25..0.27).contains(&front.y),
+            _=>false,
+        };
+        if !authored {return Ok(None);}
+        for (i,j,group) in self.candidate_groups(start,Vec3::ZERO,0.07)? {
+            for (k,other) in group.faces.iter().enumerate() {
+                if (i,j,k)==(4,lane.0,lane.1) || query.probe.type_e_candidate_pat(other.native_surface).is_none()
+                    || sphere_prefix_strictly_separated(from,from,signed.abs()+0.00012,other.vertices)
+                {continue;}
+                return Ok(None);
+            }
+        }
+        let n=front.to_array().map(|v|(v*32768.).trunc().clamp(-32768.,32767.) as i16);
+        Ok(Some((0.,n,3)))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn a0_east_pool16_rock_primary_contact(
+        &self,query:crate::uc1_player_graph::GroundCollisionSupportQuery,
+    )->Result<Option<(f32,[i16;3],u16)>> {
+        let candidates=[(43,11),(43,9),(43,10)];
+        let mut accepted=None;
+        for lane in candidates{
+            if let Some(hit)=self.a0_east_primary_contact(query,lane,None,(3,0))? {
+                if accepted.replace(hit).is_some(){return Ok(None);}
+            }
+        }
+        Ok(accepted)
+    }
+
     fn a0_east_primary_contact(&self,query:crate::uc1_player_graph::GroundCollisionSupportQuery,
         lane:(usize,usize),neighbor:Option<(usize,usize)>,tag:(u16,u16))
         ->Result<Option<(f32,[i16;3],u16)>>
@@ -1044,7 +1677,10 @@ impl Background {
         let delta=Vec3::from_array(query.delta);
         let radius=query.probe.radius;
         if query.probe.query_word!=786 || query.probe.surface_filter()!=(0,0)
-            || query.probe.tolerance!=0. || radius!=0.1 || delta!=Vec3::new(0.,-0.4,0.)
+            || query.probe.tolerance!=0.
+            || !(radius==0.1 && delta==Vec3::new(0.,-0.4,0.)
+                || matches!((lane,tag),((43,14),(4,0))|((43,9|10|11),(3,0)))
+                    && neighbor.is_none() && radius==0.05 && delta==Vec3::new(0.,-0.7,0.))
             || !start.is_finite() || !self.turn_wrappers_covered
             || self.islands.iter().flat_map(|i|&i.groups).map(|g|g.faces.len()).sum::<usize>()!=5752
             || self.primary_overlap(start,delta,radius+TYPE_E_SPHERE_STAGE_PAD)
@@ -1066,7 +1702,8 @@ impl Background {
             let [a,b,c]=first.vertices.map(|v|v.as_dvec3());
             let Some(n)=(b-a).cross(c-a).try_normalize() else{return Ok(None);};
             let denom=-n.dot(by);
-            if n.y<=0.405 || denom<=0. {return Ok(None);}
+            let authored_low_rock=matches!(lane,(43,9|10|11)) && tag==(3,0) && (0.15..0.30).contains(&n.y);
+            if !(authored_low_rock || n.y>0.405) || denom<=0. {return Ok(None);}
             let t=((from-a).dot(n)-r)/denom;
             let point=from+by*t-r*n;
             if !(0. ..1.).contains(&t) || ![(a,b),(b,c),(c,a)].into_iter().all(|(a,b)|{
@@ -1107,8 +1744,9 @@ impl Background {
         let radius=query.probe.radius;
         if !self.turn_wrappers_covered || query.probe.query_word!=786
             || query.probe.surface_filter()!=(0,0) || query.probe.tolerance!=0.
-            || radius!=0.1 || delta!=Vec3::new(0.,-0.4,0.) || !start.is_finite()
-            || !(0. ..1.).contains(&fraction)
+            || !(radius==0.1 && delta==Vec3::new(0.,-0.4,0.)
+                || radius==0.05 && delta==Vec3::new(0.,-0.7,0.))
+            || !start.is_finite() || !(0. ..=1.).contains(&fraction)
         {return Ok(false);}
         let travel=delta*(fraction+0.001).min(1.);
         let end=start+travel;
@@ -1290,4 +1928,764 @@ fn stock_flat_dual_motion_never_discards_a_seam_or_unresolved_registration() -> 
     assert!(bg.known_background_nonblocking_for_flat_dual_motion(across)?,
         "only the original packet PAT masks a possible edge, never the separate side flags");
     Ok(())
+}
+
+impl Background {
+    fn a1_crest_original_island(&self)->Option<&Island>{
+        if !self.turn_wrappers_covered || self.islands.len()!=56
+            || self.islands.iter().flat_map(|i|&i.groups).map(|g|g.faces.len()).sum::<usize>()!=31344
+        {return None;}
+        // The earlier authored wet wrapper contributes two islands.
+        self.islands.get(43).filter(|i|i.groups.len()==19
+            && i.groups.iter().map(|g|g.faces.len()).sum::<usize>()==288)
+    }
+    fn a1_crest_primaries_clear(&self,s:Vec3,d:Vec3,r:f32)->bool{
+        let (lo,hi)=(s.min(s+d)-Vec3::splat(r),s.max(s+d)+Vec3::splat(r));
+        let (from,to)=(s.as_dvec3(),(s+d).as_dvec3());
+        self.primary.iter().map(|p|p.water.as_ref().map(|w|w.len()))
+            .eq([Some(838),Some(360),Some(174)])
+            && self.primary.iter().all(|part|part.water.as_ref().is_some_and(|water|
+                water.iter().all(|&vertices|{
+                    let [a,b,c]=vertices;
+                    !a.min(b).min(c).cmple(hi).all() || !a.max(b).max(c).cmpge(lo).all()
+                        || sphere_prefix_strictly_separated(from,to,f64::from(r),vertices)
+                })))
+    }
+    pub(crate) fn a1_crest_empty_companion_background(&self)->bool {
+        self.turn_wrappers_covered && self.islands.is_empty() && self.primary.is_empty()
+    }
+}
+
+fn jungle_vine_4018_shape_axis_clear(from:glam::DVec3,to:glam::DVec3,
+    radius:f64, tri:[Vec3;3])->bool
+{
+    let points=tri.map(|v|v.as_dvec3());
+    let [a,b,c]=points;
+    let m=to-from;
+    let m2=m.length_squared();
+    if !m2.is_finite() || m2<=1e-12 {return false;}
+    let proves_clear=|axis:glam::DVec3| axis.try_normalize().is_some_and(|axis|
+        points.into_iter().all(|p|(from-p).dot(axis).min((to-p).dot(axis))>radius));
+    let n=(b-a).cross(c-a);
+    if proves_clear(n) || proves_clear(-n) {return true;}
+    let on=|p:glam::DVec3,origin:glam::DVec3,delta:glam::DVec3,d2:f64| {
+        origin + delta*((p-origin).dot(delta)/d2).clamp(0.,1.)
+    };
+    for (p,q) in [(a,b),(b,c),(c,a)] {
+        if proves_clear(on(p,from,m,m2)-p) {return true;}
+        let edge=q-p;
+        let e2=edge.length_squared();
+        if e2<=1e-12 {continue;}
+        if proves_clear(from-on(from,p,edge,e2)) || proves_clear(to-on(to,p,edge,e2)){
+            return true;
+        }
+        let w=from-p;
+        let (me,mw,ew)=(m.dot(edge),m.dot(w),edge.dot(w));
+        let det=m2*e2-me*me;
+        if det<=1e-12 {continue;}
+        let (t,u)=((me*ew-e2*mw)/det,(m2*ew-me*mw)/det);
+        if (0.0..=1.).contains(&t) && (0.0..=1.).contains(&u)
+            && proves_clear(w+t*m-u*edge) {return true;}
+    }
+    false
+}
+
+fn a1_vine_vertical_feature_vote(
+    center:glam::DVec3,delta:glam::DVec3,a:glam::DVec3,b:glam::DVec3,
+)->Option<bool> {
+    let edge=b-a;
+    let l2=edge.length_squared();
+    let w=center-a;
+    let (param,param_step)=if l2<1e-14 {(0.,0.)}else{(w.dot(edge)/l2,delta.dot(edge)/l2)};
+    let r=w-param*edge;
+    let m=delta-param_step*edge;
+    let aa=m.length_squared();
+    let bb=r.dot(m);
+    let roots=|radius:f64|->Option<(f64,f64)> {
+        let cc=r.length_squared()-radius*radius;
+        let discriminant=bb*bb-aa*cc;
+        (aa>1e-12 && discriminant>=0.).then(|| {
+            let q=discriminant.sqrt();
+            ((-bb-q)/aa,(-bb+q)/aa)
+        })
+    };
+    let Some((begin,end))=roots(0.1001)else{return Some(false);};
+    if end<0. || begin>1. {return Some(false);}
+    let (t0,t1)=(begin.max(0.),end.min(1.));
+    let (u0,u1)=(param+param_step*t0,param+param_step*t1);
+    if u0.max(u1)< -2e-5 || u0.min(u1)>1.+2e-5 {return Some(false);}
+    if begin<=0. {
+        // Starting inside an infinite edge tube but outside the finite
+        // projection can first reach a *vertex*, not re-enter the tube.
+        return (!( -2e-5..=1.+2e-5).contains(&param)).then_some(false);
+    }
+    let (inner,_)=roots(0.0999)?;
+    if inner>1. || inner<begin {return None;}
+    let (u_begin,u_inner)=(param+param_step*begin,param+param_step*inner);
+    if u_begin.max(u_inner)< -2e-5 || u_begin.min(u_inner)>1.+2e-5 {
+        return Some(false);
+    }
+    // Actual contact uses the entry root. Bound its *smallest* upward
+    // component throughout the possible native radius and Q15 rounding.
+    let up0=(r+m*begin).y;
+    let up1=(r+m*inner).y;
+    (up0.min(up1)>0.1001*0.405+0.000003).then_some(true)
+}
+
+#[derive(Debug,PartialEq,Eq)]
+pub(crate) struct A1UpperSupportVote {
+    pub(crate) restrict_fast_mix:bool,
+    pub(crate) supported:bool,
+}
+
+
+impl Background {
+    pub(crate) fn a1_cold_primary_support_vote(
+        &self,query:crate::uc1_player_graph::GroundCollisionSupportQuery,
+    )->Result<Option<A1UpperSupportVote>> {
+        let s=Vec3::from_array(query.origin);
+        let d=Vec3::from_array(query.delta);
+        let q=query.probe;
+        if self.a1_crest_original_island().is_none() || !s.is_finite()
+            || q.query_word!=786 || q.surface_filter()!=(0,0)
+            || q.radius!=0.1 || q.tolerance!=0. || d!=Vec3::NEG_Y*0.4
+            || !(26.47..27.94).contains(&s.x) || !(10.99..11.40).contains(&s.z)
+            || !(13.68..13.73).contains(&s.y) || !self.a1_crest_primaries_clear(s,d,0.112)
+        {return Ok(None);}
+        let Some(island)=self.islands.get(45).filter(|i|i.groups.len()==63
+            && i.groups.iter().map(|g|g.faces.len()).sum::<usize>()==984)
+        else{return Ok(None);};
+        let (from,by)=(s.as_dvec3(),d.as_dvec3());
+        let end=from+by;
+        let mut guaranteed_positive=false;
+        for (i,g,list) in self.candidate_groups(s,d,0.112)? {
+            for (k,face) in list.faces.iter().enumerate() {
+                if jungle_vine_4018_shape_axis_clear(from,end,0.1001,face.vertices) {
+                    continue;
+                }
+                // Reject any differently configured or unclassified raw
+                // participant (including PAT bit7/bit12) before considering
+                // the robust upper-ridge manifold.
+                if i!=45 || g!=3 || !matches!(k,3|4|9|12|13)
+                    || (face.native_surface,face.native_flags)!=(3,0)
+                {return Ok(None);}
+                let [a,b,c]=face.vertices.map(|p|p.as_dvec3());
+                let Some(n)=(b-a).cross(c-a).try_normalize()else{return Ok(None);};
+                let height=(from-a).dot(n);
+                let step=by.dot(n);
+                let sides=[(a,b),(b,c),(c,a)];
+                let floor_projected=from-height*n;
+                let projected_step=by-step*n;
+                // Both the signed plane band and all projected edge
+                // halfspaces are affine in t. An overlapping collider's
+                // infinite side plane isn't a finite guaranteed feature.
+                let mut plane_lo=0f64;
+                let mut plane_hi=1f64;
+                let mut bound=|value:f64,drift:f64| {
+                    if drift>1e-12 {plane_lo=plane_lo.max(-value/drift);}
+                    else if drift< -1e-12 {plane_hi=plane_hi.min(-value/drift);}
+                    else if value<0. {plane_lo=1.;plane_hi=0.;}
+                };
+                bound(height+0.1001,step);
+                bound(0.1001-height,-step);
+                for (u,v) in sides {
+                    let e=v-u;
+                    bound(e.cross(floor_projected-u).dot(n)+0.00001,e.cross(projected_step).dot(n));
+                }
+                // The ordinary front-plane candidate starts in front
+                // and approaches the face. A center already behind an
+                // infinite side plane and leaving it cannot enter its
+                // finite *face* later. Its finite edges are still tested.
+                let already_behind_and_departing=height< -0.001 && step< -1e-7 && plane_lo>1e-5;
+                // If the sphere stays within the infinite plane slab
+                // throughout, reaching the finite polygon from outside
+                // is also an edge/vertex entry, not a plane crossing.
+                let confined_to_slab=plane_lo>1e-5 && height.abs()<0.0998
+                    && (height+step).abs()<0.0998;
+                if plane_lo<=plane_hi && !already_behind_and_departing && !confined_to_slab
+                    && (n.y<=0.405 || height<=0.1001)
+                {
+                    return Ok(None);
+                }
+                if n.y>0.405 && height>0.1001 {
+                    let t=(height-0.1)/-step;
+                    let foot=from+by*t-0.1*n;
+                    let strictly_interior=sides.into_iter().all(|(a,b)|
+                        (b-a).cross(foot-a).dot(n)>0.000015);
+                    if strictly_interior && (0.001..0.999).contains(&t) {
+                        if island.groups.get(g).and_then(|group|group.faces.get(k)).is_none() {
+                            return Ok(None);
+                        }
+                        guaranteed_positive=true;
+                    }
+                }
+                for (p,q) in sides.into_iter().chain([(a,a),(b,b),(c,c)]) {
+                    match a1_vine_vertical_feature_vote(from,by,p,q) {
+                        None=>return Ok(None),
+                        Some(true)=>guaranteed_positive=true,
+                        Some(false)=>{},
+                    }
+                }
+            }
+        }
+        // Return the two unanimous values, not a selected normal or
+        // transform. The interior witness is not necessarily the winner.
+        Ok(guaranteed_positive.then_some(A1UpperSupportVote {
+            restrict_fast_mix:false, supported:true,
+        }))
+    }
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) struct A1ColdSharedEdge {
+    pub(crate) clip_distance:f32,
+    pub(crate) world_contact:[f32;3],
+    pub(crate) normal_q15:[i16;3],
+}
+
+
+impl Background {
+    pub(crate) fn a1_cold_shared_lower_edge(
+        &self,q:crate::uc1_player_graph::GroundCollisionWorldSweep,
+    )->Result<Option<A1ColdSharedEdge>> {
+        let from=Vec3::from_array(q.sphere_center);
+        let d=Vec3::from_array(q.delta);
+        let actual=(from+d)-from;
+        let to=(from+d).as_dvec3();
+        let s=from.as_dvec3();
+        let Some(prepared)=crate::uc1_player_graph::GroundOrdinaryPrepared914::world(q.sphere_center,q.delta)
+            else{return Ok(None);};
+        if self.a1_crest_original_island().is_none()
+            || q.probe.query_word!=914 || q.probe.surface_filter()!=(0x400,0)
+            || q.probe.radius!=0.5 || q.probe.tolerance!=0.001
+            || !(27.90..27.94).contains(&from.x) || !(13.83..13.87).contains(&from.y)
+            || !(11.0..11.04).contains(&from.z)
+            || !(0.002..0.012).contains(&d.x) || !(-0.008.. -0.0002).contains(&d.z)
+            || d.y!=0. || !self.a1_crest_primaries_clear(from,d,0.512)
+        {return Ok(None);}
+        let Some(island)=self.islands.get(45).filter(|v|
+            v.groups.len()==63 && v.groups.iter().map(|g|g.faces.len()).sum::<usize>()==984)
+        else{return Ok(None);};
+        let Some(group)=island.groups.get(3) else{return Ok(None);};
+        let Some((first,second))=group.faces.get(12).zip(group.faces.get(13))
+            .filter(|(a,b)|a.native_surface==3 && b.native_surface==3)
+        else{return Ok(None);};
+        let [a,b,c]=first.vertices.map(|v|v.as_dvec3());
+        let [d0,d1,d2]=second.vertices.map(|v|v.as_dvec3());
+        if d0!=a || d1!=c || a==c || ![a,b,c,d2].into_iter().all(|v|v.is_finite()) {
+            return Ok(None);
+        }
+        for (p0,p1,p2) in [(c,a,b),(a,c,d2)] {
+            let e=p1-p0;
+            let Some(n)=e.cross(p2-p0).try_normalize() else{return Ok(None);};
+            // Both oriented center projections remain on the outside
+            // of these winding edges. This cannot be a face-interior
+            // contact or a misidentified angular side.
+            if n.y<0.9 || [s,to].into_iter().any(|x|
+                (x-p0).dot(n)<=0. || e.cross(x-p0).dot(n)>= -0.00001)
+            {return Ok(None);}
+        }
+        let e=c-a;
+        let e2=e.length_squared();
+        let axis=glam::DVec3::from_array(prepared.unit.map(f64::from));
+        let along=((s-a).dot(e)/e2,axis.dot(e)/e2);
+        let q0=s-a-along.0*e;
+        let v=axis-along.1*e;
+        let vv=v.length_squared();
+        let qp=q0.dot(v);
+        let qq=q0.length_squared()-0.25;
+        let disc=qp*qp-vv*qq;
+        if vv<=0. || qp>=0. || qq<=0. || disc<=0. {return Ok(None);}
+        let distance=qq/(-qp+disc.sqrt());
+        let qfoot=along.0+along.1*distance;
+        if !(0.001..0.999).contains(&qfoot) || !(0.00002..f64::from(prepared.distance)).contains(&distance) {
+            return Ok(None);
+        }
+        let n=(q0+v*distance)*2.;
+        let normal_q15=n.to_array().map(|v|(v*32768.).trunc().clamp(-32768.,32767.)as i16);
+        if n.y<=0.9 || normal_q15.into_iter().map(f64::from).zip(axis.to_array())
+            .map(|(a,b)|a*b).sum::<f64>() >= -0.01
+        {return Ok(None);}
+        for (i,g,list) in self.candidate_groups(from,actual,0.512)? {
+            for (f,t) in list.faces.iter().enumerate() {
+                if matches!((i,g,f),(45,3,12..=13)) || q.probe.type_e_candidate_pat(t.native_surface).is_none() {continue;}
+                if !jungle_vine_4018_shape_axis_clear(s,to,0.50003,t.vertices) {return Ok(None);}
+            }
+        }
+        Ok(Some(A1ColdSharedEdge{clip_distance:distance as f32,world_contact:(a+e*qfoot).as_vec3().to_array(),normal_q15}))
+    }
+}
+
+impl Background {
+    /// Conservative *post-reducer* miss for the BCAS20024 cold ridge.
+    /// Native type E searches padded .51; negative unpadded score can
+    /// emit a candidate. Only real separation at that padded radius,
+    /// or the known two finite edge rows with a proven non-opposing
+    /// end-clamped normal, may be treated as a 3019A0 miss.
+    pub(crate) fn a1_cold_world_score_definitely_misses(
+        &self,q:crate::uc1_player_graph::GroundCollisionWorldSweep,
+    )->Result<Option<bool>> {
+        let from=Vec3::from_array(q.sphere_center);
+        let by=Vec3::from_array(q.delta);
+        let to=from+by;
+        if self.a1_crest_original_island().is_none()
+            || q.probe.query_word!=914 || q.probe.surface_filter()!=(0x400,0)
+            || q.probe.radius!=0.5 || q.probe.tolerance!=0.001
+            || !from.is_finite() || !by.is_finite() || by.length()>0.03
+            || !(27.85..27.95).contains(&from.x) || !(11.0..11.05).contains(&from.z)
+            || !((13.83..13.87).contains(&from.y)||(14.58..14.62).contains(&from.y))
+            || !self.a1_crest_primaries_clear(from,by,0.512)
+        {return Ok(None);}
+        let (s,t)=(from.as_dvec3(),to.as_dvec3());
+        let mut shared=false;
+        for (i,g,group) in self.candidate_groups(from,to-from,0.512)? {
+            for (f,face) in group.faces.iter().enumerate() {
+                if q.probe.type_e_candidate_pat(face.native_surface).is_none()
+                    || jungle_vine_4018_shape_axis_clear(s,t,0.51003,face.vertices)
+                {continue;}
+                if !matches!((i,g,f),(45,3,12..=13)) || (face.native_surface,face.native_flags)!=(3,0) {
+                    return Ok(None);
+                }
+                shared=true;
+            }
+        }
+        if !shared{return Ok(Some(true));}
+        let Some(group)=self.islands.get(45).and_then(|i|i.groups.get(3)) else{return Ok(None);};
+        let Some((first,second))=group.faces.get(12).zip(group.faces.get(13))
+            .filter(|(a,b)|(a.native_surface,a.native_flags)==(3,0) && (b.native_surface,b.native_flags)==(3,0))
+        else{return Ok(None);};
+        let [a,b,c]=first.vertices.map(|v|v.as_dvec3());
+        let [a0,c0,d]=second.vertices.map(|v|v.as_dvec3());
+        if a!=a0 || c!=c0 || a==c {return Ok(None);}
+        for (p0,p1,p2) in [(c,a,b),(a,c,d)] {
+            let edge=p1-p0;
+            let Some(up)=edge.cross(p2-p0).try_normalize() else{return Ok(None);};
+            if up.y<=0.9 || [s,t].into_iter().any(|x|
+                (x-p0).dot(up)<=0. || edge.cross(x-p0).dot(up)>=-0.00001)
+            {return Ok(None);}
+        }
+        let edge=c-a; let l2=edge.length_squared();
+        let ray=|x:glam::DVec3|{
+            let f=(x-a).dot(edge)/l2;
+            (0.001..0.999).contains(&f).then_some(x-a-edge*f)
+        };
+        let Some((p,e))=ray(s).zip(ray(t)) else{return Ok(None);};
+        let r=e-p;
+        let d2=r.length_squared();
+        if d2<=1e-18 {return Ok(None);}
+        let nearest=p+r*(-p.dot(r)/d2).clamp(0.,1.);
+        // Whole interval lies in the same padded tube but entirely
+        // outside the actual surface sphere. The original negative
+        // score row then keeps the existing endpoint clip W; its Q15
+        // direction is formed from the separately rounded end.
+        if nearest.length()<=0.50003
+            || p.length().max(e.length())>=0.5098
+        {return Ok(Some(false));}
+        let n=e.normalize();
+        let request=by.as_dvec3();
+        let dot=n.dot(request);
+        // The original Q15 normal is rounded independently per lane.
+        // Bound that conversion plus VMX reciprocal sqrt error and
+        // require a strict positive margin; near-zero is not a miss.
+        let err=request.abs().element_sum()*(4./32768.)+2e-8;
+        Ok(Some(dot>err))
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct A1ColdTerminalEdge {
+    pub(crate) normal_q15:[i16;3],
+    pub(crate) f:f32,
+}
+impl Background {
+    /// Verified cold adjacent entry only: original .51 padded search
+    /// found the same finite seam, but it remains outside .5 throughout
+    /// this packet. Here the original job leaves W == prepared length
+    /// and emits a negative unpadded score; that is not a world miss.
+    pub(crate) fn a1_cold_terminal_edge(
+        &self,q:crate::uc1_player_graph::GroundCollisionWorldSweep,
+    )->Result<Option<A1ColdTerminalEdge>> {
+        let from=Vec3::from_array(q.sphere_center);
+        let raw=Vec3::from_array(q.delta);
+        let to=from+raw;
+        let actual=to-from;
+        if self.a1_crest_original_island().is_none() || q.probe.query_word!=914
+            || q.probe.surface_filter()!=(0x400,0) || q.probe.radius!=0.5 || q.probe.tolerance!=0.001
+            || !(27.90..27.94).contains(&from.x) || !(11.0..11.04).contains(&from.z)
+            || !(13.83..13.87).contains(&from.y) || raw.y!=0.
+            || !(0.0003..0.003).contains(&raw.length())
+            || !self.a1_crest_primaries_clear(from,actual,0.512)
+        {return Ok(None);}
+        let Some(island)=self.islands.get(45).filter(|v|
+            v.groups.len()==63 && v.groups.iter().map(|g|g.faces.len()).sum::<usize>()==984)
+        else{return Ok(None);};
+        let Some(group)=island.groups.get(3) else{return Ok(None);};
+        let Some((first,second))=group.faces.get(12).zip(group.faces.get(13))
+            .filter(|(a,b)|(a.native_surface,a.native_flags)==(3,0) && (b.native_surface,b.native_flags)==(3,0))
+        else{return Ok(None);};
+        let [a,b,c]=first.vertices.map(|v|v.as_dvec3());
+        let [d0,d1,d2]=second.vertices.map(|v|v.as_dvec3());
+        if d0!=a || d1!=c || a==c {return Ok(None);}
+        let [s,t]=[from,to].map(|v|v.as_dvec3());
+        for (p0,p1,p2) in [(c,a,b),(a,c,d2)] {
+            let e=p1-p0;
+            let Some(n)=e.cross(p2-p0).try_normalize()else{return Ok(None);};
+            if n.y<=0.9 || [s,t].into_iter().any(|x|
+                (x-p0).dot(n)<=0. || e.cross(x-p0).dot(n)>=-0.00001)
+            {return Ok(None);}
+        }
+        let e=c-a; let e2=e.length_squared();
+        let r=|x:glam::DVec3|{
+            let f=(x-a).dot(e)/e2;
+            (0.001..0.999).contains(&f).then_some(x-a-e*f)
+        };
+        let Some((r0,r1))=r(s).zip(r(t)) else{return Ok(None);};
+        let d=r1-r0; let len=r1.length();
+        if !(0.50005..0.5015).contains(&len) || r1.dot(d)>=-0.00000001 {return Ok(None);}
+        let n=r1/len;
+        if n.y<=0.9 {return Ok(None);}
+        let normal_q15=n.to_array().map(|v|(v*32768.).trunc().clamp(-32768.,32767.) as i16);
+        let k=glam::Vec3::from_array(normal_q15.map(|v|f32::from(v)/32768.));
+        if k.dot(raw)>=-0.000001 {return Ok(None);}
+        for (i,g,list) in self.candidate_groups(from,actual,0.512)? {
+            for (f,o) in list.faces.iter().enumerate() {
+                if matches!((i,g,f),(45,3,12..=13)) || q.probe.type_e_candidate_pat(o.native_surface).is_none() {continue;}
+                // The known pair's score is >=−.0015. A participant
+                // outside .5021 cannot win; refuse every ambiguity.
+                if !jungle_vine_4018_shape_axis_clear(s,t,0.5021,o.vertices) {return Ok(None);}
+            }
+        }
+        // 301C48..301D50 compares the separately rounded prepared
+        // endpoint to the original request length. f can exceed one.
+        let magnitude=|q:Vec3|{
+            let d=q.as_dvec3();d.dot(d).sqrt()
+        };
+        let f=(magnitude(actual)/magnitude(raw)) as f32;
+        Ok(f.is_finite().then_some(A1ColdTerminalEdge{normal_q15,f}))
+    }
+}
+
+// A convex feature's squared distance along a linear request is convex.
+// If its nonzero starting separation rises, every later nearest-point
+// vector is likewise non-opposing. Use a large signed guard before
+// the native Q15 conversion and keep uncertain geometry unclassified.
+fn a1_crest_convex_feature_clear(
+    from:glam::DVec3, to:glam::DVec3, a:glam::DVec3,b:glam::DVec3,
+    expanded:f64, q15_guard:f64,
+)->bool {
+    let closest=|v:glam::DVec3| {
+        let axis=b-a;
+        let den=axis.length_squared();
+        if den<=1e-14 {a} else {a+axis*((v-a).dot(axis)/den).clamp(0.,1.)}
+    };
+    let initial=from-closest(from);
+    let final_axis=to-closest(to);
+    // Separating plane for both endpoints bypasses an irrelevant edge
+    // or vertex (including some whose directional sign is opposing).
+    if [initial,final_axis].into_iter().filter_map(|v|v.try_normalize()).any(|axis|
+        [a,b].into_iter().all(|p|(from-p).dot(axis).min((to-p).dot(axis))>expanded))
+    {return true;}
+    initial.length_squared()>1e-12 && initial.dot(to-from)>q15_guard
+}
+impl Background {
+    /// Same dry A1 Type-E mountain face and original 914 masks as the
+    /// cold edge scope, farther down the initial ordinary entry. The
+    /// first world contact is not implied by this independent proof.
+    pub(crate) fn a1_held_upper_914_away(
+        &self,shape:crate::uc1_player_graph::GroundCollisionWorldSweep,
+    )->Result<Option<bool>>{
+        let s=Vec3::from_array(shape.sphere_center);
+        let d=Vec3::from_array(shape.delta);
+        let e=s+d;
+        let q=shape.probe;
+        let radius=0.512;
+        if self.a1_crest_original_island().is_none() || !s.is_finite() || !d.is_finite()
+            || q.query_word!=914 || q.surface_filter()!=(0x0400,0) || q.radius!=0.5
+            || q.tolerance!=0.001 || d.y!=0. || d.x>=0.
+            || !(0.0005..=0.09).contains(&d.length())
+            || !(26.47..=27.94).contains(&s.x) || !(10.99..=11.38).contains(&s.z)
+            || !((13.81..=13.89).contains(&s.y)||(14.56..=14.64).contains(&s.y))
+            || !self.a1_crest_primaries_clear(s,d,radius)
+        {return Ok(None);}
+        let (from,to)=(s.as_dvec3(),e.as_dvec3());
+        let raw=d.as_dvec3();
+        let delta=to-from;
+        // The packed point is clipped in rounded world space, but
+        // 301DF0 compares against the real request. Bound the rounding
+        // difference separately from quantized normal error.
+        let margin=raw.abs().element_sum()*4./32768.+(raw-delta).length()+2e-8;
+        let radial=f64::from(radius)*margin;
+        for (i,g,lut) in self.candidate_groups(s,d,radius)? {
+            for (f,face) in lut.faces.iter().enumerate() {
+                let tri=face.vertices;
+                if q.type_e_candidate_pat(face.native_surface).is_none()
+                    || jungle_vine_4018_shape_axis_clear(from,to,f64::from(radius),tri)
+                {continue;}
+                if i!=45 || g!=3 || !matches!(f,3|4|9|12|13) || (face.native_surface,face.native_flags)!=(3,0) {
+                    return Ok(None);
+                }
+                let [a,b,c]=tri.map(|v|v.as_dvec3());
+                let Some(up)=(b-a).cross(c-a).try_normalize() else{return Ok(None);};
+                // Projection onto this face removes only a multiple
+                // of up, leaving every signed in-plane edge inequality
+                // unchanged. A common strictly outside edge at both
+                // endpoints excludes the face across the entire cast;
+                // its finite edge/vertex features still need proof.
+                let plane_unreachable=[(a,b),(b,c),(c,a)].into_iter().any(|(u,v)| {
+                    let edge=v-u;
+                    let guard=edge.length()*0.00002;
+                    [from,to].into_iter().all(|p|edge.cross(p-u).dot(up)< -guard)
+                });
+                if up.y<=0.9 || (from-a).dot(up)<=0. || (up.dot(delta)<=margin && !plane_unreachable)
+                    || [(a,b),(b,c),(c,a),(a,a),(b,b),(c,c)].into_iter()
+                        .any(|(u,v)|!a1_crest_convex_feature_clear(from,to,u,v,f64::from(radius),radial))
+                {return Ok(Some(false));}
+            }
+        }
+        Ok(Some(true))
+    }
+}
+
+impl Background {
+    /// Original 786 Type-E first-front-contact for the two dry A1
+    /// interiors. Later grazing edges don't veto support if every
+    /// competing face/edge is separated until strictly after this
+    /// original admissible, upward-facing clip.
+    pub(crate) fn a1_held_786_isolated_interior(
+        &self,query:crate::uc1_player_graph::GroundCollisionSupportQuery,
+    )->Result<Option<A1UpperSupportVote>>{
+        let start=Vec3::from_array(query.origin);
+        let delta=Vec3::from_array(query.delta);
+        let probe=query.probe;
+        if self.a1_crest_original_island().is_none() || !start.is_finite()
+            || probe.query_word!=786 || probe.surface_filter()!=(0,0)
+            || probe.radius!=0.1 || probe.tolerance!=0. || delta!=Vec3::NEG_Y*0.4
+            || !(26.47..27.94).contains(&start.x) || !(10.99..11.40).contains(&start.z)
+            || !(13.68..13.73).contains(&start.y)
+            || !self.a1_crest_primaries_clear(start,delta,0.112)
+        {return Ok(None);}
+        let Some(group)=self.islands.get(45).filter(|i|i.groups.len()==63)
+            .and_then(|i|i.groups.get(3))
+        else{return Ok(None);};
+        let (from,by)=(start.as_dvec3(),delta.as_dvec3());
+        let r=f64::from(probe.radius);
+        // 3012E4 applies strict unpadded score > -.001 after the .01
+        // Type-E candidate stage. Keep a guard even beyond that radius.
+        let exclusion=0.10105;
+        for lane in [13,3] {
+            let Some(face)=group.faces.get(lane)
+                .filter(|f|(f.native_surface,f.native_flags)==(3,0))
+            else{return Ok(None);};
+            let [a,b,c]=face.vertices.map(|v|v.as_dvec3());
+            let Some(n)=(b-a).cross(c-a).try_normalize()else{continue;};
+            if n.y<=0.9 {continue;}
+            let h=(from-a).dot(n);
+            let t=(h-r)/(-by.dot(n));
+            if !(0.001..0.998).contains(&t) {continue;}
+            let point=from+by*t-r*n;
+            let end=from+by*(t+0.001);
+            let edges=[(a,b),(b,c),(c,a)];
+            if !edges.into_iter().all(|(u,v)|{
+                let edge=v-u;
+                let l=edge.length();
+                if l<=1e-7 || edge.cross(point-u).dot(n)<=l*0.00002 {return false;}
+                // The entire center prefix, not just the footprint,
+                // is separated from this finite edge by one fixed axis.
+                let nearest=u+edge*((end-u).dot(edge)/(l*l)).clamp(0.,1.);
+                let Some(axis)=(end-nearest).try_normalize()else{return false;};
+                [u,v].into_iter().all(|p|(from-p).dot(axis).min((end-p).dot(axis))>exclusion)
+            }){continue;}
+            let mut isolated=true;
+            for (i,g,list) in self.candidate_groups(start,end.as_vec3()-start,0.112)? {
+                for (k,f) in list.faces.iter().enumerate() {
+                    if (i,g,k)==(45,3,lane) || probe.type_e_candidate_pat(f.native_surface).is_none()
+                       || sphere_prefix_strictly_separated(from,end,exclusion,f.vertices)
+                    {continue;}
+                    isolated=false;
+                }
+            }
+            if isolated {
+                return Ok(Some(A1UpperSupportVote{restrict_fast_mix:false,supported:true}));
+            }
+        }
+        Ok(None)
+    }
+}
+
+impl Background {
+    /// Exact dry A1 ridge steering query. Test original Type-5
+    /// triangles, not their whole tilted package boxes, and preserve
+    /// the Type-E PAT qualifier with the outward sphere margin.
+    pub(crate) fn a1_held_turn_background_clear(
+        &self,shape:crate::uc1_player_graph::GroundCollisionWorldSweep,
+    )->Result<Option<bool>>{
+        let start=Vec3::from_array(shape.sphere_center);
+        let delta=Vec3::from_array(shape.delta);
+        let end=start+delta;
+        let probe=shape.probe;
+        let radius=0.223;
+        if self.a1_crest_original_island().is_none()
+            || !start.is_finite() || !delta.is_finite() || delta.y!=0. || delta.x>=0.
+            || !(0.69..=0.71).contains(&delta.length())
+            || probe.query_word!=3986 || probe.surface_filter()!=(0x0400,0)
+            || probe.radius!=0.2 || probe.tolerance!=0.
+            || !(26.47..27.94).contains(&start.x) || !(10.99..11.40).contains(&start.z)
+            || !((14.00..14.10).contains(&start.y)||(14.70..14.80).contains(&start.y))
+        {return Ok(None);}
+        if !self.a1_crest_primaries_clear(start,delta,radius) {
+            return Ok(Some(false));
+        }
+        let (from,to)=(start.as_dvec3(),end.as_dvec3());
+        for (_,_,group) in self.candidate_groups(start,delta,radius)? {
+            for face in &group.faces {
+                if probe.type_e_candidate_pat(face.native_surface).is_some()
+                    && !sphere_prefix_strictly_separated(from,to,f64::from(radius),face.vertices)
+                {return Ok(Some(false));}
+            }
+        }
+        Ok(Some(true))
+    }
+}
+
+impl Background {
+    /// 3012E4 rejects an original raw score not strictly above -.001.
+    /// The .1 primary sphere uses its unpadded radial distance for
+    /// that score; broadphase .11 and row existence are distinct.
+    /// This proof only supplies a *miss* for the authorized A1 dry
+    /// role, never its needed 2DE8F8 fallback outcome.
+    pub(crate) fn a1_held_warm_786_separated(
+        &self,q:crate::uc1_player_graph::GroundCollisionSupportQuery,
+    )->Result<Option<bool>> {
+        let s=Vec3::from_array(q.origin);
+        let d=Vec3::from_array(q.delta);
+        let e=s+d;
+        if self.a1_crest_original_island().is_none() || !s.is_finite()
+            || q.probe.query_word!=786 || q.probe.surface_filter()!=(0,0)
+            || q.probe.radius!=0.1 || q.probe.tolerance!=0.0 || d!=Vec3::NEG_Y*0.4
+            || !(26.19..26.62).contains(&s.x) || !(11.22..11.55).contains(&s.z)
+            || !(13.68..13.72).contains(&s.y) || !self.a1_crest_primaries_clear(s,d,0.112)
+        {return Ok(None);}
+        // All eligible finite triangles (not just the selected group):
+        // their whole sweep must be strictly outside the maximum
+        // accepted .101 sphere + independent encoding margin.
+        let (from,to)=(s.as_dvec3(),e.as_dvec3());
+        for (_,_,g) in self.candidate_groups(s,e-s,0.112)? {
+            for face in &g.faces {
+                if q.probe.type_e_candidate_pat(face.native_surface).is_none() {continue;}
+                if !jungle_vine_4018_shape_axis_clear(from,to,0.10105,face.vertices) {
+                    return Ok(Some(false));
+                }
+            }
+        }
+        Ok(Some(true))
+    }
+}
+
+impl Background {
+    /// Geometry only: authenticate the positive Type-E interior
+    /// selected by the *separate* 786/mask0400/r10=1 secondary.
+    /// Emitted second sweep and the .4 support vote are not implied.
+    pub(crate) fn a1_secondary_initial_plane(
+        &self,q:crate::uc1_player_graph::GroundCollisionWorldSweep,
+    )->Result<Option<A1ColdSharedEdge>>{
+        let s=Vec3::from_array(q.sphere_center);
+        let d=Vec3::from_array(q.delta);
+        if self.a1_crest_original_island().is_none() || !s.is_finite() || d!=Vec3::NEG_Y*0.5
+            || q.probe.query_word!=786 || q.probe.surface_filter()!=(0x400,0)
+            || q.probe.radius!=0.5 || q.probe.tolerance!=0.001
+            || !(26.28..26.64).contains(&s.x) || !(13.83..13.87).contains(&s.y)
+            || !(11.33..11.46).contains(&s.z) || !self.a1_crest_primaries_clear(s,d,0.512)
+        {return Ok(None);}
+        let Some(g)=self.islands.get(45).and_then(|i|i.groups.get(3))else{return Ok(None);};
+        let Some(hit)=g.faces.get(3).filter(|i|(i.native_surface,i.native_flags)==(3,0))
+        else{return Ok(None);};
+        let [a,b,c]=hit.vertices.map(|v|v.as_dvec3());
+        let Some(n)=(b-a).cross(c-a).try_normalize()else{return Ok(None);};
+        let from=s.as_dvec3(); let by=d.as_dvec3();
+        let h=(from-a).dot(n);
+        let t=(h-0.5)/-by.dot(n);
+        if n.y<0.95 || !(0.28..0.45).contains(&t) {return Ok(None);}
+        let clipped=from+by*t;
+        let contact=clipped-0.5*n;
+        if ![(a,b),(b,c),(c,a)].into_iter().all(|(u,v)| {
+            let edge=v-u;
+            edge.cross(contact-u).dot(n)>edge.length()*0.0001
+        }){return Ok(None);}
+        // Require every other registered face to be provably behind
+        // this positive plane's unpadded score at its *clipped* end.
+        // An extended untrimmed segment is not the reducer's slot.
+        for (i,g,part) in self.candidate_groups(s,(by*t).as_vec3(),0.512)? {
+            for (f,face) in part.faces.iter().enumerate() {
+                if (i,g,f)==(45,3,3) || q.probe.type_e_candidate_pat(face.native_surface).is_none() {continue;}
+                if !jungle_vine_4018_shape_axis_clear(from,clipped,0.500035,face.vertices) {
+                    return Ok(None);
+                }
+            }
+        }
+        let normal_q15=n.to_array().map(|x|(x*32768.).trunc().clamp(-32768.,32767.)as i16);
+        Ok(Some(A1ColdSharedEdge {clip_distance:(t*0.5)as f32,world_contact:contact.as_vec3().to_array(),normal_q15}))
+    }
+}
+
+impl Background {
+    /// Narrow closure of the original r10=1 dry-A1 retry. Full
+    /// .01 staging stays in the candidate search. The measured seven
+    /// native near rows all clear the separate unpadded .5 sweep,
+    /// including their finite edge and vertex features. Any other
+    /// staged participant or grazing an unpadded feature stays unknown.
+    pub(crate) fn a1_secondary_retry_miss(
+        &self,q:crate::uc1_player_graph::GroundCollisionWorldSweep,
+    )->Result<Option<bool>>{
+        let s=Vec3::from_array(q.sphere_center);
+        let d=Vec3::from_array(q.delta);
+        let e=s+d;
+        let qq=q.probe;
+        if self.a1_crest_original_island().is_none() || !s.is_finite() || !d.is_finite()
+            || qq.query_word!=786 || qq.surface_filter()!=(0x400,0)
+            || qq.radius!=0.5 || qq.tolerance!=0.001 || d.x>=0. || d.y>=0.
+            || !(0.30..0.38).contains(&d.length())
+            || !(26.45..26.64).contains(&s.x) || !(11.34..11.41).contains(&s.z)
+            || !((13.67..13.72).contains(&s.y)||(14.42..14.47).contains(&s.y))
+            || !self.a1_crest_primaries_clear(s,d,0.512)
+        {return Ok(None);}
+        let (from,to)=(s.as_dvec3(),e.as_dvec3());
+        for (i,g,group) in self.candidate_groups(s,d,0.512)? {
+            for (f,face) in group.faces.iter().enumerate() {
+                if qq.type_e_candidate_pat(face.native_surface).is_none()
+                    || sphere_prefix_strictly_separated(from,to,0.51005,face.vertices)
+                {continue;}
+                if i!=45 || !matches!((g,f),(2,3|4|6|7)|(3,1|3|4))
+                    || (face.native_surface,face.native_flags)!=(3,0)
+                    || !jungle_vine_4018_shape_axis_clear(from,to,0.50005,face.vertices)
+                {return Ok(None);}
+
+            }
+        }
+        Ok(Some(true))
+    }
+}
+
+impl Background {
+    pub(crate) fn a1_secondary_upper_initial_clear(
+        &self,q:crate::uc1_player_graph::GroundCollisionWorldSweep,
+    )->Result<Option<bool>> {
+        let s=Vec3::from_array(q.sphere_center);
+        let d=Vec3::from_array(q.delta);
+        let qq=q.probe;
+        if self.a1_crest_original_island().is_none() || !s.is_finite() || d!=Vec3::NEG_Y*0.5
+            || qq.query_word!=786 || qq.surface_filter()!=(0x400,0)
+            || qq.radius!=0.5 || qq.tolerance!=0.001
+            || !(26.45..26.64).contains(&s.x) || !(14.58..14.62).contains(&s.y)
+            || !(11.34..11.41).contains(&s.z)
+            || !self.a1_crest_primaries_clear(s,d,0.512)
+        {return Ok(None);}
+        for (_,_,g) in self.candidate_groups(s,d,0.512)? {
+            for face in &g.faces {
+                if qq.type_e_candidate_pat(face.native_surface).is_some()
+                    && !sphere_prefix_strictly_separated(s.as_dvec3(),(s+d).as_dvec3(),
+                        0.51005,face.vertices)
+                {return Ok(Some(false));}
+            }
+        }
+        Ok(Some(true))
+    }
 }

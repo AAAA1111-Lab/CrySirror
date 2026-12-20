@@ -42,6 +42,8 @@ use serde_json::json;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+mod uc3_chateau_contact;
+mod uc3_docks_nav;
 mod carried;
 mod garment;
 mod melee_actions;
@@ -72,6 +74,8 @@ mod uc1_temple_scaffold;
 mod nd_opening_baseline;
 mod uc1_swimming;
 mod uc1_jungle_visual;
+mod uc1_a2_warriors;
+mod uc1_jungle_cold_ground;
 mod uc1_jungle_crate;
 mod uc1_jungle_factory;
 mod uc1_jungle_rubble;
@@ -790,6 +794,7 @@ impl VictorianLookCursors {
 #[derive(Default)]
 struct Stage {
     japanese_content: bool,
+    uc3_docks_floors: uc3_docks_nav::DocksFloors,
     // Preloaded sections share their controller, but start on actual
     // creation in Stage::spawn, not while hidden in the loading queue.
     ragdoll_loops: HashMap<u32, (String, String)>,
@@ -799,6 +804,10 @@ struct Stage {
     uc1_npc_controls: HashMap<u32, crate::uc1_npc::ScriptControl>,
     uc1_weapons: Option<crate::uc1_weapons::Catalog>,
     uc1_capsules: Option<crate::uc1_capsule::Catalog>,
+    uc3_chateau_contact_shape: Option<uc3_chateau_contact::RootShape>,
+    uc3_chateau_contact_pose: Option<(u64, glam::Mat4)>,
+    #[cfg(test)]
+    uc3_chateau_contact_receipts: usize,
     uc3_npc_demeanors: Option<Arc<crate::uc3_npc_demeanor::Catalog>>,
     uc3_chateau_vision: Option<crate::vision::Uc3DefaultVision>,
     uc1_aim_settings: Option<crate::uc1_aim_settings::Catalog>,
@@ -816,6 +825,8 @@ struct Stage {
     uc1_boarder_live: HashMap<u32, uc1_boarder::Live>,
     uc1_swimmer_profiles: HashMap<u32, crate::uc1_npc::NativeBirth>,
     uc1_jungle_profiles: HashMap<u32, crate::uc1_npc::NativeBirth>,
+    uc1_a2_warrior_sources: HashMap<u32,uc1_a2_warriors::Source>,
+    uc1_a2_warrior_prepared: HashMap<u32,uc1_a2_warriors::Prepared>,
     uc1_jungle_pickup_sources: HashMap<u32, uc1_jungle_pickup_mount::RestingPickup>,
     uc1_a0_treasure_source: Option<uc1_jungle_treasure_mount::Ambient>,
     uc1_a0_treasure_live: Option<uc1_jungle_treasure_mount::Registered>,
@@ -2374,6 +2385,8 @@ impl Stage {
         self.uc1_npc_pending.clear();
         self.uc1_swimmer_profiles.clear();
         self.uc1_jungle_profiles.clear();
+        self.uc1_a2_warrior_sources.clear();
+        self.uc1_a2_warrior_prepared.clear();
         self.uc1_jungle_pickup_sources.clear();
         self.uc1_a0_treasure_source=None;
         self.uc1_a0_treasure_live=None;
@@ -3486,6 +3499,28 @@ impl Stage {
                 match prop {Property::Str(p)=>sid(p)==PUB_BRUTE_ARCHETYPE,Property::Sid(p)=>*p==PUB_BRUTE_ARCHETYPE,_=>false})
     }
 
+    fn uc3_docks_pirate_default_faction(spawn: &SpawnerRecord) -> Option<crate::npc::RetailUc3Faction> {
+        // BCAS25009 Pirate vslot +10 -> 10AC0C begins with Soldier
+        // 10DFE0 (faction 3 at 10E044). Its separate proposed override
+        // reads the original spawn descriptor +34 via 92ECAC/DA558, not
+        // the archetype. The six authored second-wave runners hash mounted
+        // pirate-base-medium-random art to B265A850, not 6F602639.
+        let id = sid(&spawn.name);
+        if ![0x1748_e7bf, 0x1a0b_c166, 0x1eca_dcd1, 0x008d_8cd4, 0x044c_9163, 0x090f_b7ba].contains(&id)
+            || spawn.process_type != sid("Pirate")
+            || spawn.art_group.as_deref() != Some("pirate-base-medium-random")
+            || !spawn.properties.iter().any(|(key, val)|
+                *key == sid("archetype") && match val {
+                    Property::Str(value) => value == "pirate-medium",
+                    Property::Sid(value) => *value == sid("pirate-medium"),
+                    _ => false,
+                })
+        {
+            return None;
+        }
+        Some(crate::npc::RetailUc3Faction::SOLDIER)
+    }
+
     fn sync_agents(&mut self) {
         let live: Vec<u32> = self.npc_declarations.iter().copied().filter(|n| self.npc(*n) == Some(false)).collect();
         self.agents.agents.retain(|name, _| live.contains(name));
@@ -3509,7 +3544,8 @@ impl Stage {
                     agent.faction=self.spawners.get(&name).and_then(|s|crate::npc::spawn_faction(s.process_type));
                     if self.uc3_npc_demeanors.is_some() {
                         agent.uc3_faction = self.spawners.get(&name)
-                            .and_then(|spawn| crate::npc::RetailUc3Faction::known_spawn(spawn.process_type));
+                            .and_then(|spawn| crate::npc::RetailUc3Faction::known_spawn(spawn.process_type)
+                                .or_else(|| Self::uc3_docks_pirate_default_faction(spawn)));
                     }
                     if let Some((demeanor,gunout))=self.spawners.get(&name).and_then(security_guard_spawn_stance) {
                         agent.demeanor=demeanor;
@@ -3561,6 +3597,17 @@ impl Stage {
                             if self.uc3_chateau_vision.is_some() {
                                 agent.uc3_first_contact = Some(Default::default());
                             }
+                        }
+                        if Self::uc3_docks_pirate_default_faction(source).is_some()
+                            && let Some((skills, points)) = bank.docks_pirate_medium_birth() {
+                            // 15B754/15B788 materializes spawn-config +94.
+                            // E7AD4 honors only a strictly positive override.
+                            let points = source.properties.iter().find_map(|(key, value)| match value {
+                                Property::Int(v) if *key == 0x10e2_f7bc && *v > 0 => Some(*v as u32),
+                                _ => None,
+                            }).unwrap_or(points);
+                            agent.config.skills = skills;
+                            agent.initialize_archetype_health(self.now, points, 0.);
                         }
                         if let Some((skills, points)) = bank.victorian_station_birth(source) {
                             agent.config.skills = skills;
@@ -4598,6 +4645,7 @@ impl Stage {
     }
 
     fn step_agents(&mut self, seconds: f32) {
+        uc3_docks_nav::DocksFloors::refresh(self);
         self.sync_agents();
         let player = self.player_locator.map(|(p, _)| p);
         self.update_combat_zones(player);
@@ -5242,7 +5290,14 @@ impl Stage {
     fn install_level_spawner(&mut self, record: SpawnerRecord) {
         let known_victorian = self.uc3_npc_demeanors.as_ref()
             .is_some_and(|bank| bank.victorian_station_birth(&record).is_some());
-        let npc = (is_native_npc_process(record.process_type) || known_victorian).then(|| sid(&record.name));
+        // The stock Docks second-wave script invokes c-spawn-npc through
+        // spawn-npc-attack-player. A placed Pirate otherwise only becomes
+        // visible: it never registers an actor before the synchronous
+        // contact call or the subsequent scripted move.
+        let known_docks_runner = self.uc3_npc_demeanors.is_some()
+            && Self::uc3_docks_pirate_default_faction(&record).is_some();
+        let npc = (is_native_npc_process(record.process_type) || known_victorian || known_docks_runner)
+            .then(|| sid(&record.name));
         self.install_spawner(record);
         if let Some(id) = npc { self.declare_npc(id); }
     }
@@ -7755,6 +7810,11 @@ impl World for Stage {
     }
     fn spawner_locator(&self,name:u32)->Option<(([f32;3],[f32;4]),Option<u32>)>{
         let name=self.party_actor(name);
+        if let Some(child) = self.spawners.get(&name)
+            && let Some(frame) = self.uc3_docks_script_locator(child)
+        {
+            return Some(frame);
+        }
         // 0x14BF58 / 0x14C138 → 0x7FA3C: a child of a live bound actor
         // composes its own local transform with the native parent foreground
         // body (0xFAED8), not the AP at which that actor animation began.
@@ -9062,6 +9122,62 @@ impl Uc1BinaryTransition {
 }
 const UC1_BINARY_VALUE_SLOTS: [u32; 4] = [8, 9, UI_LAYERS, UI_LAYERS + 1];
 
+/// Same-frame Pool16 selection/first AP command. This is not a
+/// queued or active Jump process, and cannot authorize root publication.
+#[allow(dead_code)]
+#[derive(Clone, Copy)]
+struct Uc1MediumClimbOffer {
+    actor:LevelSpawnPlayer,
+    body:crate::uc1_player_graph::GroundCollisionBody,
+    base:crate::uc1_player_graph::GroundGraphOwner,
+    move_serial:u64,
+    fit:crate::uc1_player_graph::MediumClimbFit,
+    command:crate::uc1_player_graph::MediumClimbEntry,
+    emitted_at:f64,
+}
+
+/// Render-carrier witness only. Before the physical Jump recipient
+/// and exact world motion are available, the solver never opts user
+/// gameplay into this bounded probe.
+#[cfg(test)]
+struct Uc1MediumOpenCarrierProbe {
+    offer:Uc1MediumClimbOffer,
+    head:crate::uc1_player_graph::GroundGraphOwner,
+    clock:crate::uc1_player_graph::MediumClimbOpeningClock,
+    clip:String,
+    since:f64,
+    mid:Option<Uc1MediumMidCarrierProbe>,
+    jump:Option<uc1_jungle_pickup_action::MediumJumpLifetime>,
+    cached_mirror:Option<crate::uc1_player_graph::MediumClimbMirror>,
+}
+
+#[cfg(test)]
+enum Uc1MediumBodySupportCut {
+    Primaries([[f32;2];2]),
+    EstablishedMiss([f32;3]),
+    EstablishedFallback([f32;3],bool),
+    EstablishedInvariantUnsupported([f32;2]),
+    TerminalColdSupport,
+    ReacquiredCold([f32;2]),
+}
+
+#[cfg(test)]
+struct Uc1MediumMidCarrierProbe {
+    head:crate::uc1_player_graph::GroundGraphOwner,
+    world:crate::uc1_player_graph::MediumTransitionWorldClock,
+    fade:crate::uc1_player_graph::GroundTransitionPhase,
+    since:f64,
+    orientations:[glam::Quat;2],
+    body_receipt:Option<(glam::Vec3,glam::Vec3,Uc1MediumBodySupportCut)>,
+    body_frames:u8,
+    late_lower:Option<(glam::Vec3,crate::uc1_player_graph::GroundDropZeroRetry)>,
+    settled_terminal:Option<u64>,
+    knee_offer:Option<(u64,u32,crate::uc1_player_graph::GroundTransitionFade)>,
+    knee_ap:Option<crate::uc1_player_graph::MediumKneeAp>,
+    knee_graph_entered:Option<crate::uc1_player_graph::GroundGraphOwner>,
+    knee_skin_step:Option<(u64,f32,f32)>,
+}
+
 struct Session {
     train_replay: Option<crate::train_replay::Guard>,
     uc2_pickup_reach: Option<Uc2PickupReach>,
@@ -9209,7 +9325,19 @@ struct Session {
     anim_graph: Option<crate::anim_tree::Graph>,
     uc1_neutral_idle: Option<crate::uc1_player_graph::NeutralIdle>,
     uc1_ground_graphs: Option<crate::uc1_player_graph::OrdinaryGroundGraphs>,
+    uc1_a0_medium_climb_graph: Option<crate::uc1_player_graph::MediumClimbGraph>,
+    uc1_a0_medium_plant: Option<crate::uc1_player_graph::MediumClimbPlant>,
+    #[cfg(test)]
+    uc1_a0_short_mirror: uc1_jungle_visual::ShortMirrorHistory,
+    uc1_a0_medium_offer: Option<Uc1MediumClimbOffer>,
+    #[cfg(test)]
+    uc1_a0_medium_open_carrier: Option<Uc1MediumOpenCarrierProbe>,
     uc1_jungle_visual: uc1_jungle_visual::State,
+    uc1_a1_cold_history: Option<(LevelSpawnPlayer,bool)>,
+    uc1_a1_cold_verified: Option<(LevelSpawnPlayer,crate::uc1_player_graph::GroundGraphOwner,f64)>,
+    uc1_a1_cold_directed: Option<uc1_jungle_cold_ground::FirstMotion>,
+    #[cfg(test)]
+    uc1_a1_cold_actual: Option<uc1_jungle_cold_ground::FirstMotion>,
     uc1_pistol_motions: Vec<(crate::uc1_player_graph::PistolPose,String)>,
     // UC1's stagger counter starts at zero. Currently advanced by
     // the admitted neutral Dive Boat continue, not other GRAF states.
@@ -10513,6 +10641,9 @@ impl NaughtyDogVm {
                             if let Err(error) = bank.register_victorian_first_pass(&arch) {
                                 session.stage.log(format!("UC3 Victorian archetype records: {error:#}"));
                             }
+                            if let Err(error) = bank.register_docks_pirate_medium(&arch) {
+                                session.stage.log(format!("UC3 original Docks Pirate birth: {error:#}"));
+                            }
                             match crate::game::ModuleSource::read(modules, "ai-weapon-skills") {
                                 Ok(weapons) => {
                                     if let Err(error) = bank.register_victorian_sullivan(&matrices, &arch, &weapons) {
@@ -10570,6 +10701,10 @@ impl NaughtyDogVm {
                         match crate::uc1_player_graph::LowPickup::read(&bytes) {
                             Ok(graph)=>session.uc1_a0_low_graph=Some(graph),
                             Err(error)=>session.stage.log(format!("UC1 A0 low GRAF: {error:#}")),
+                        }
+                        match crate::uc1_player_graph::MediumClimbGraph::read(&bytes) {
+                            Ok(graph)=>session.uc1_a0_medium_climb_graph=Some(graph),
+                            Err(error)=>session.stage.log(format!("UC1 A0 Pool16 GRAF: {error:#}")),
                         }
                     }
                     match crate::uc1_player_graph::OrdinaryGroundGraphs::read(&bytes) {
@@ -10796,7 +10931,19 @@ impl NaughtyDogVm {
             anim_graph: None,
             uc1_neutral_idle: None,
             uc1_ground_graphs:None,
+            uc1_a0_medium_climb_graph:None,
+            uc1_a0_medium_plant:None,
+            #[cfg(test)]
+            uc1_a0_short_mirror:Default::default(),
+            uc1_a0_medium_offer:None,
+            #[cfg(test)]
+            uc1_a0_medium_open_carrier:None,
             uc1_jungle_visual: Default::default(),
+            uc1_a1_cold_history: None,
+            uc1_a1_cold_verified: None,
+            uc1_a1_cold_directed: None,
+            #[cfg(test)]
+            uc1_a1_cold_actual: None,
             uc1_pistol_motions:Vec::new(),
             uc1_idle_stagger_counter: 0,
             characters: Vec::new(),
@@ -11009,6 +11156,14 @@ impl NaughtyDogVm {
                     Err(_)=>None,
                 };
             }
+            if game.rt.dc.uc3 {
+                match crate::game::ModuleSource::read(&modules,uc3_chateau_contact::MODULE)
+                    .and_then(|raw|uc3_chateau_contact::RootShape::read(&raw)) {
+                    Ok(shape)=>session.stage.uc3_chateau_contact_shape=Some(shape),
+                    Err(e)=>session.stage.log(format!("UC3 original NPC collision settings: {e:#}")),
+                }
+            }
+
             if game.rt.dc.uc3 && modules.exists("melee.bin") {
                 for module in ["script-user-funcs", "melee-script-funcs", "melee"] {
                     if modules.exists(&format!("{module}.bin")) {
@@ -11339,6 +11494,15 @@ impl NaughtyDogVm {
         if !n.world.is_empty() && !levels.contains(&n.world) {
             levels.push(n.world.clone());
         }
+        // Reconstruct only the audited shared world of this saved checkpoint.
+        // The A2 level itself remains the camera-volume manager's decision.
+        if game.rt.dc.uc1
+            && let Some(world)=game.rt.inner.tasks.uc1_a2_first_encounter_world((node,sub))
+            && session.plan.as_ref().is_none_or(|old|old.levels.iter().any(|level|level==world))
+            && !levels.iter().any(|level|level==world)
+        {
+            levels.push(world.into());
+        }
         // The retail walk from Temple-0 picks World-0. Later Temple/U-boat
         // graph nodes carry no new world SID; 52680C–526844 only issues the
         // resource request for a nonzero SID. Carry the *prior* active
@@ -11509,6 +11673,7 @@ impl NaughtyDogVm {
         }
         session.stage.joints.retain(|k, _| *k == sid("player"));
         session.stage.navigation.clear();
+        session.stage.uc3_docks_floors = Default::default();
         session.stage.water.clear();
         session.stage.uc1_ocean_receiver = None;
         session.stage.uc1_ocean_units = None;
@@ -11913,7 +12078,19 @@ impl NaughtyDogVm {
                                 session.all_levels.get(&plan.level).map(|l| l.actors.as_slice()).unwrap_or_default())?
                         } else { None };
                         let swim_puppet = crate::uc1_npc::dive_swim_failure_outfit(&package_name, &s);
-                        if let Some(art) = hero.or_else(|| session.plan.as_ref().and_then(|plan|
+                        let warrior=if package_name==uc1_a2_warriors::PACKAGE
+                            && game.rt.inner.task.is_some_and(|at|game.rt.inner.tasks.uc1_a2_first_encounter_world(at).is_some())
+                        {
+                            uc1_a2_warriors::Source::read(&loaded,item.payload_offset as usize,&s)?
+                                .filter(|source|session.actors.exists(&format!("{}.pak",source.art)))
+                        }else{None};
+                        if let Some(source)=warrior {
+                            session.stage.uc1_a2_warrior_sources.insert(sid(&s.name),source);
+                            s.art_group=Some(source.art.into());
+                            // The art can load before the original automatic
+                            // process gate; it must not birth a generic prop.
+                            s.flags|=NO_AUTO_BIRTH;
+                        }else if let Some(art) = hero.or_else(|| session.plan.as_ref().and_then(|plan|
                             uc1_checkpoint_art(game, &s, &plan.level, &plan.continue_roles, &plan.continue_allies)))
                             .or_else(|| crate::uc1_npc::StockNpcEntry::of_spawner(&package_name, &s).map(|a| a.outfit))
                             .or_else(|| crate::uc1_npc::jungle_combat_outfit(&package_name, &s))
@@ -12126,6 +12303,13 @@ impl NaughtyDogVm {
                         Ok(0) => (),
                         Ok(n) => session.stage.log(format!("{package_name}: {n} non-ordinary UC1 nav meshes not attached")),
                         Err(e) => session.stage.log(format!("{package_name}: UC1 nav meshes: {e:#}")),
+                    }
+                } else if package_name == uc3_docks_nav::PACKAGE
+                    && session.game.as_ref().is_some_and(|game| game.rt.dc.uc3) {
+                    let stage = &mut session.stage;
+                    match stage.uc3_docks_floors.install(&mut stage.navigation, &loaded, &stage.spawners) {
+                        Ok(()) => uc3_docks_nav::DocksFloors::refresh(stage),
+                        Err(e) => stage.log(format!("{package_name}: Docks nav meshes: {e:#}")),
                     }
                 } else if let Err(e) = session.stage.navigation.add_package(&loaded, directory) {
                     session.stage.log(format!("{package_name}: nav meshes: {e:#}"));
@@ -12447,6 +12631,7 @@ impl NaughtyDogVm {
         if session.pending.is_empty() && session.game.is_some() {
             // Display schemes are known now. Eligible foreground bodies must
             // exist before initial ground preparation and player placement.
+            uc1_a2_warriors::release(session)?;
             session.level_scripts.release_actors(&mut session.stage);
             if let Err(e) = scripted_ap::prepare_stage(session, |next, glb| {
                 *next += 1;
@@ -13097,7 +13282,16 @@ impl NaughtyDogVm {
                 // pixels alone. Never bake it into the HDR lighting probe.
                 if let Some(light) = lighting && let Some((fog, edge)) = light.fog_resolve {
                     let reduced = std::env::var_os("ND_DIAG_NATIVE_PARTICLE_COMPOSITE").is_some();
-                    if reduced || Self::uc3_front_end(session) {
+                    // BCAS25009 cha.bin:d5b84e0c and post-98's FP146
+                    // consume this bank. Keep unverified regions, materials,
+                    // particle LOD and generic inline fog out of this slice.
+                    let native_scene_fog = !reduced && !Self::uc3_front_end(session)
+                        && session.stage.render_override.map(|(id,_)|id)
+                            .or_else(||Self::camera_region_settings(&session.stage)) == Some(0xd5b8_4e0c);
+                    if native_scene_fog {
+                        env["environment"]["native_scene_fog"] = json!(true);
+                    }
+                    if reduced || Self::uc3_front_end(session) || native_scene_fog {
                         env["environment"]["post_fog_layers"] = json!(fog);
                     }
                     // The complete particle resolve needs the original packed depth
@@ -20305,8 +20499,22 @@ impl NaughtyDogVm {
                     matches!((plan.level.as_str(),scheme),("temple-1",1)|("temple-1-return",2|3)),
                 None=>false,
             };
-            let original_jungle=game.rt.dc.uc1 && jungle.is_some()
-                && matches!(plan.level.as_str(),"jungle-a-0"|"jungle-a-1");
+            let original_jungle=game.rt.dc.uc1 && match jungle {
+                Some(crate::uc1_region::JungleLoad::Intro|crate::uc1_region::JungleLoad::Approach) =>
+                    matches!(plan.level.as_str(),"jungle-a-0"|"jungle-a-1"),
+                Some(crate::uc1_region::JungleLoad::EncounterOneApproach) => {
+                    // Retail A2/1a starts on A1. Its saved A1 camera enters
+                    // world-1 level-load-3, whose literal display set requests
+                    // A2. A2 isn't the Continue's initial level or a preload.
+                    plan.level == "jungle-a-1"
+                        && plan.continue_camera.as_deref()==Some("continue-camera-ja1-encounter1-1")
+                        && game.rt.inner.task.is_some_and(|(chapter, sub)| {
+                            let task=&game.rt.inner.tasks.nodes[chapter];
+                            task.id==sid("jungle-a-2") && task.subnodes[sub].id==sid("encounter-1a")
+                        })
+                }
+                None => false,
+            };
             if game.rt.dc.uc1 && shown.iter().any(|level| !plan.levels.contains(level)) {
                 // The Dive Boat camera volume explicitly brings the ocean,
                 // wide scene and sky into the running level. Only admit this
@@ -20453,6 +20661,7 @@ impl NaughtyDogVm {
     /// Player movement on the walkable surfaces, the script tick and the
     /// presentation of their effects.
     fn play(&self, host: &mut dyn HostServices, session: &mut Session, input: &InputFrame, seconds: f32) -> Result<()> {
+        session.uc1_a0_medium_offer=None;
         let mut world = Vec::new();
         let prior_a0_supported=session.uc1_a0_world_sources.east_move_support.take();
         let mut player_selectors = None;
@@ -20758,6 +20967,140 @@ impl NaughtyDogVm {
                     }
                 }
             }
+            #[cfg(test)]
+            if std::env::var_os("ND_TEST_UC1_A0_EAST_OWNED_KNEE_AP").is_some()
+                && self.config.task.as_deref()==Some("jungle-a-0/introduction")
+                && !pad.hit(pb::CROSS) && session.uc1_a0_medium_open_carrier.is_none()
+                && let (Some(actor),Some(base),Some(graphs))=(session.stage.current_player_component(),
+                    session.stage.uc1_neutral_graph_origin(),session.uc1_ground_graphs.as_ref())
+                && let Some(serial)=session.uc1_jungle_move.current_ordinary_move(actor,base)
+            {
+                let ordinary=mode==crate::player::Mode::Ground && p.controls && p.anim.is_none()
+                    && p.fall==0. && p.air_top.is_none() && p.grip.is_none()
+                    && p.ground_ledge.is_none() && p.platform.is_none()
+                    && !pad.down(pb::L1) && !pad.down(pb::L2)
+                    && session.death.is_none() && !session.player_hidden
+                    && session.journal.is_none() && session.ui.is_none() && session.movie_orders.video().is_none()
+                    && scripted_walk.is_none() && !session.stage.animations.contains_key(&sid("player"))
+                    && session.stage.uc1_requested_walk_mode()==Some(sid("run"))
+                    && session.game.as_ref().is_some_and(Game::uc1_direct_a0_world_task_quiet);
+                if !ordinary && std::env::var_os("ND_TEST_UC1_A0_EAST_MIRROR_TRACE").is_some() {
+                    eprintln!("A0 mirror ordinary reject {} mode={mode:?} ctrl={} p.anim={} vy={} air={} grip={} ledge={} plat={} hide={} script={} quiet={} gait={:?}",
+                        session.stage.now,p.controls,p.anim.is_some(),p.fall,p.air_top.is_some(),
+                        p.grip.is_some(),p.ground_ledge.is_some(),p.platform.is_some(),session.player_hidden,
+                        scripted_walk.is_some(),session.game.as_ref().is_some_and(Game::uc1_direct_a0_world_task_quiet),
+                        session.stage.uc1_requested_walk_mode());
+                }
+                session.uc1_a0_short_mirror.observe(actor,base,serial,
+                    prior_physics_sample,session.stage.now,ordinary,graphs,&session.uc1_jungle_visual,p.yaw);
+            }
+            // Original Move 28AC24→35C3F0 selects and emits the
+            // Pool16 AP request before the deferred Jump state.
+            // Only prepare the compatible, exactly proven first
+            // receipt here; neither generic climb nor rendering can
+            // acknowledge the native scheduler or write the root yet.
+            if pad.hit(pb::CROSS) && self.config.task.as_deref()==Some("jungle-a-0/introduction")
+                && mode==crate::player::Mode::Ground && p.controls && p.anim.is_none()
+                && p.fall==0. && p.air_top.is_none() && p.grip.is_none()
+                && p.ground_ledge.is_none() && p.platform.is_none()
+                && !pad.down(pb::L1) && !pad.down(pb::L2)
+                && session.death.is_none() && !session.player_hidden
+                && session.journal.is_none() && session.ui.is_none() && session.movie_orders.video().is_none()
+                && scripted_walk.is_none() && !session.stage.animations.contains_key(&sid("player"))
+                && session.game.as_ref().is_some_and(Game::uc1_direct_a0_world_task_quiet)
+                && uc1_jungle_a0_world_sources::WorldScope::loaded_exactly(&session.loaded_uc1_packages)
+            {
+                use crate::uc1_player_graph::{GroundCollisionBody,MediumClimbGraph};
+                session.uc1_a0_medium_offer=(|| {
+                    let actor=session.stage.current_player_component()?;
+                    let base=session.stage.uc1_neutral_graph_origin()?;
+                    let move_serial=session.uc1_jungle_move.current_ordinary_move(actor,base)?;
+                    if actor.spawner!=sid("continue-player-statue-1") || p.entity!=Some(actor.entity)
+                        || session.uc1_jungle_visual.returned_neutral_head(actor,base)!=Some(base)
+                    {return None;}
+                    let body=GroundCollisionBody{id:actor.entity,generation:actor.generation,
+                        registered_position:p.position,contact_offset:[0.;3]};
+                    let (upper,_)=session.uc1_a0_medium_plant.take()?
+                        .for_cross(body,base,move_serial,session.stage.now)?;
+                    if pad.right!=[0.;2] {return None;}
+                    let (_,forward,_,_)=session.stage.camera_view?;
+                    let (heading,power)=MediumClimbGraph::small_stick_heading(
+                        pb::retail_script_stick(pad.left),forward.into())?;
+                    let fit=session.uc1_a0_world_sources.eastern_medium_unique(
+                        &session.stage,actor,p.position.into(),heading,power).ok()??;
+                    let graph=session.uc1_a0_medium_climb_graph.as_ref()?;
+                    let (command,clip,_)=graph.begin_bounded_payload(body,body,fit.projection,upper)?;
+                    let Some(Some((_,clips)))=session.player_rig.as_ref() else {return None;};
+                    if !clips.iter().any(|c|c.name==clip && !c.looping && !c.additive && c.unsupported.is_empty()) {
+                        return None;
+                    }
+                    Some(Uc1MediumClimbOffer{actor,body,base,move_serial,fit,command,emitted_at:session.stage.now})
+                })();
+                #[cfg(test)]
+                if std::env::var_os("ND_TEST_UC1_A0_EAST_MEDIUM_CARRIER").is_some() {
+                    use crate::uc1_player_graph::{GroundGraphOwner,MediumClimbOpeningClock};
+                    session.uc1_a0_medium_open_carrier=(|| {
+                        let offer=session.uc1_a0_medium_offer?;
+                        let graph=session.uc1_a0_medium_climb_graph.as_ref()?;
+                        let new_head=GroundGraphOwner{selector:offer.command.selector,
+                            generation:offer.base.generation.checked_add(1)?};
+                        let Some(Some((_,clips)))=session.player_rig.as_ref() else{return None;};
+                        // Only the exact idle-close branch is proved for
+                        // the current physical checkpoint.
+                        let clip=clips.iter().find(|clip|clip.name=="idle^jump-onto-1m-close")?;
+                        let clock=MediumClimbOpeningClock::bind(graph,new_head,offer.command,clip)?;
+                        let jump=if std::env::var_os("ND_TEST_UC1_A0_EAST_MEDIUM_OWNED_JUMP").is_some() {
+                            let ap=uc1_jungle_pickup_action::MediumJumpAp{player:offer.actor,base:offer.base,
+                                move_incarnation:offer.move_serial,ap_head:new_head};
+                            let mut jump=uc1_jungle_pickup_action::MediumJumpLifetime::default();
+                            jump.queue(ap,&session.uc1_jungle_move,None)?;
+                            Some(jump)
+                        }else{None};
+                        let cached_mirror=session.uc1_a0_short_mirror.capture(offer.actor,offer.base,
+                            offer.move_serial,prior_physics_sample,session.stage.now,&session.uc1_jungle_visual);
+                        Some(Uc1MediumOpenCarrierProbe{offer,head:new_head,clock,clip:clip.name.clone(),
+                            since:session.stage.now,mid:None,jump,cached_mirror})
+                    })();
+                }
+            }
+            #[cfg(test)]
+            if let Some(probe)=session.uc1_a0_medium_open_carrier.as_mut()
+                && let Some(jump)=probe.jump.as_mut()
+                && session.stage.now>probe.since
+                && session.stage.current_player_component()==Some(probe.offer.actor)
+                && p.entity==Some(probe.offer.actor.entity) && p.position==probe.offer.body.registered_position
+                && session.stage.uc1_neutral_graph_origin()==Some(probe.offer.base)
+                && session.stage.walk_destination.is_none()
+                && !session.stage.animations.contains_key(&sid("player"))
+                && session.death.is_none() && session.ui.is_none() && session.journal.is_none()
+                && jump.active(probe.offer.actor,probe.head).is_none()
+            {
+                let _=jump.enter(probe.offer.actor,probe.head,
+                    uc1_jungle_pickup_action::MediumJumpLifetime::DESCRIPTOR,&mut session.uc1_jungle_move);
+            }
+            #[cfg(test)]
+            let medium_owned_span=std::env::var_os("ND_TEST_UC1_A0_EAST_MEDIUM_BODY_SPAN").is_some()
+                && session.uc1_a0_medium_open_carrier.as_ref().is_some_and(|probe|
+                    session.stage.current_player_component()==Some(probe.offer.actor)
+                    && p.entity==Some(probe.offer.actor.entity)
+                    && probe.jump.as_ref().and_then(|jump|jump.active(probe.offer.actor,probe.head)).is_some()
+                    && !session.stage.animations.contains_key(&sid("player"))
+                    && session.death.is_none() && session.ui.is_none() && session.journal.is_none());
+            #[cfg(not(test))]
+            let medium_owned_span=false;
+            // At the witnessed original admission, its pad edge is
+            // consumed by Move→Jump, not spent a second time by generic
+            // ground movement. Keep raw Stage pad and script input intact.
+            // Limited to the engine-body witness until the complete stock
+            // motion/return ownership is available.
+            #[cfg(test)]
+            let pad=if medium_owned_span || (session.uc1_a0_medium_open_carrier.is_some()
+                && session.uc1_a0_medium_offer.is_some()
+                && std::env::var_os("ND_TEST_UC1_A0_EAST_MEDIUM_FIRST_BODY").is_some())
+            {
+                mv=[0.;2];
+                pb::Pad{held:pad.held&!pb::CROSS,pressed:pad.pressed&!pb::CROSS,left:[0.;2],..pad}
+            }else{pad};
             let len = (mv[0] * mv[0] + mv[1] * mv[1]).sqrt();
             let mut heading = (len > 0.).then(|| mv[0].atan2(mv[1]));
             if pad.hit(pb::CROSS) && p.controls && p.air_top.is_none() && p.fall==0. && mode==crate::player::Mode::Ground {
@@ -22636,6 +22979,72 @@ impl NaughtyDogVm {
                 && p.platform.is_none() && p.grip.is_none() && p.ground_ledge.is_none() && aim.is_none()
                 && p.level_drop.is_none() && p.controls && p.anim.is_none())
                 .then(||session.stage.uc1_dive_registered_stock_root(p,&world)).flatten();
+            let prior_a1_cold=session.uc1_a1_cold_directed.take();
+            let uc1_a1_cold_step=(uc1_stock_root.is_none()
+                && !medium_owned_span && step_mode==crate::player::Mode::Ground && p.controls && p.anim.is_none()
+                && p.fall==0. && p.air_top.is_none() && p.level_drop.is_none()
+                && !ap_owned && session.stage.player_stopped_ap.is_none()
+                && !on_edge && !climbing_over && !in_flight && !swim
+                && in_arc.is_none() && vault_pose.is_none() && swing_pose.is_none()
+                && landing.is_none() && jump_travel.is_none() && aim.is_none()
+                && p.platform.is_none() && p.grip.is_none() && p.ground_ledge.is_none()
+                && !pad.down(pb::CROSS) && !pad.down(pb::CIRCLE) && !pad.down(pb::TRIANGLE)
+                && !pad.down(pb::SQUARE) && !pad.down(pb::L1) && !pad.down(pb::L2)
+                && !pad.down(pb::R1) && scripted_walk.is_none()
+                && session.stage.walk_destination.is_none()
+                && !session.stage.animations.contains_key(&sid("player"))
+                && session.death.is_none() && !session.player_hidden && session.journal.is_none()
+                && session.movie_orders.video().is_none() && session.ui.is_none()
+                && session.pending.is_empty())
+                .then(||{
+                    let Some((actor,pad))=session.stage.uc1_ground_stick else{return None;};
+                    if let Some(prior)=prior_a1_cold {
+                        let graphs=session.uc1_ground_graphs.as_ref()?;
+                        let base=session.stage.uc1_neutral_graph_origin()?;
+                        let entry=session.uc1_jungle_visual.directional_entry_motion(actor,base,graphs)?;
+                        session.uc1_jungle_move.current_ordinary_move(actor,base)?;
+                        let g=session.game.as_ref().filter(|g|g.rt.dc.uc1)?;
+                        let (story,task)=g.rt.inner.task?;
+                        let story=g.rt.inner.tasks.nodes.get(story)?;
+                        if story.id!=sid("jungle-a-1") || story.subnodes.get(task)?.id!=sid("post-traversal")
+                            || session.loaded_uc1_packages.len()!=2
+                            || !session.loaded_uc1_packages.contains("jungle-a-1")
+                            || !session.loaded_uc1_packages.contains("jungle-a-1-ingame")
+                        {return None;}
+                        let scope=uc1_jungle_cold_ground::NextScope{
+                            stage:&session.stage,domain:&session.uc1_jungle_domain,
+                            birds:session.uc1_jungle_birds.as_ref()?,graphs,prior,entry,
+                        };
+                        return uc1_jungle_cold_ground::FirstMotion::next_step(scope,p,mv,pad.power,seconds);
+                    }
+                    let native=uc1_jungle_cold_ground::Scope{
+                        stage:&session.stage,game:session.game.as_ref()?,
+                        packages:&session.loaded_uc1_packages,neutral:session.uc1_neutral_idle.as_ref()?,
+                        graphs:session.uc1_ground_graphs.as_ref()?,domain:&session.uc1_jungle_domain,
+                        birds:session.uc1_jungle_birds.as_ref()?,prior:session.uc1_a1_cold_history?,
+                        verified:session.uc1_a1_cold_verified?,
+                    };
+                    uc1_jungle_cold_ground::FirstMotion::first_step(native,p,mv,pad.power,seconds)
+                }).flatten();
+            let uc1_stock_root=uc1_stock_root.or_else(||{
+                let step=uc1_a1_cold_step?;
+                let heading=step.heading()?;
+                let owner=session.stage.current_player_component()?;
+                if owner!=step.actor {return None;}
+                session.uc1_a1_cold_history=Some((owner,false));
+                session.uc1_a1_cold_verified=None;
+                session.uc1_a1_cold_directed=Some(step);
+                let _requested=step.velocity();
+                #[cfg(test)] {
+                    session.uc1_a1_cold_actual=Some(step);
+                    if std::env::var_os("ND_TEST_UC1_VINE_COLD_INGRESS_ONLY").is_some() {
+                        eprintln!("A1 native physical first original registered write {:?} from {:?}, request {:?}",
+                            step.root,p.position,_requested);
+                    }
+                }
+                p.yaw=heading;
+                Some(step.root)
+            });
             if let Some(position)=uc1_stock_root {
                 p.position=position;
                 p.level_stance=None;
@@ -22651,6 +23060,28 @@ impl NaughtyDogVm {
             } else if swing_pose.is_none() && in_arc.is_none() && travel.length_squared() > 0. {
                 let mut travel = session.stage.limit_walk_step(p.position, travel);
                 if step_mode==crate::player::Mode::Ground && !swim {
+                    if grounded && !in_flight && aim.is_none() && p.controls
+                        && p.platform.is_none() && p.grip.is_none() && p.ground_ledge.is_none()
+                        && !ap_owned && !climbing_over && !on_edge && walk_step.is_none()
+                        && session.stage.player_stopped_ap.is_none() && carried.is_none()
+                        && session.stage.uc3_chateau_vision.is_some()
+                        && let Some(shape)=session.stage.uc3_chateau_contact_shape
+                        && let Some((generation,root))=session.stage.uc3_chateau_contact_pose
+                        && generation==session.stage.binding_generation(uc3_chateau_contact::GUARD)
+                        && let Some(g)=session.stage.agents.get(uc3_chateau_contact::GUARD).filter(|g|
+                            g.uc3_first_contact.is_some() && g.hit_points>0. && !g.ignored
+                                && g.bound.is_none() && g.order.is_none() && g.ap.is_none() && g.anim_gunout==Some(true))
+                        && !session.stage.animations.contains_key(&uc3_chateau_contact::GUARD)
+                        && session.stage.npc(uc3_chateau_contact::GUARD)==Some(false)
+                        && (glam::Vec3::from(p.position)-glam::Vec3::from(g.position)).length_squared()<(2.+travel.length()).powi(2)
+                    {
+                        let local=glam::Mat4::from_rotation_translation(glam::Quat::from_rotation_y(g.yaw),g.position.into())*root;
+                        let target=shape.bind(local)?;
+                        let response=uc3_chateau_contact::move_against_pose(&target,p.position.into(),travel)?;
+                        travel=response.0;
+                        #[cfg(test)]
+                        if response.1 {session.stage.uc3_chateau_contact_receipts+=1;}
+                    }
                     if grounded && !in_flight && aim.is_none()
                         && p.grip.is_none() && p.ground_ledge.is_none()
                     {
@@ -22718,7 +23149,84 @@ impl NaughtyDogVm {
             let supported = |height: f32, root: f32, fall: f32| {
                 fall >= 0. && height >= root - fall * seconds - 0.05
             };
-            let support = if let Some(position)=uc1_stock_root {
+            // Only the exact A1 post-traversal Continue birth can use
+            // the Original neutral stationary body receipt. While held
+            // original movement, AP and scripts remain separate.
+            let a1_stationary_native_support=(|| {
+                use crate::uc1_player_graph::{GroundCollisionBody,GroundCollisionMove,GroundCollisionShapeBatch};
+                let actor=session.stage.current_player_component()?;
+                let pair=session.game.as_ref().filter(|g|g.rt.dc.uc1).and_then(|g|{
+                    let (node,sub)=g.rt.inner.task?;
+                    let task=g.rt.inner.tasks.nodes.get(node)?;
+                    Some([task.id,task.subnodes.get(sub)?.id])
+                })?;
+                if pair!=[sid("jungle-a-1"),sid("post-traversal")]
+                    || actor.spawner!=sid("continue-player-ja1-post-traversal-1") {return None;}
+                let competing=travel.length_squared()!=0. || ap_owned || in_flight || p.fall!=0.
+                    || p.grip.is_some() || p.platform.is_some() || in_arc.is_some() || swim
+                    || p.air_top.is_some() || jump_travel.is_some() || vault_pose.is_some()
+                    || swing_pose.is_some() || p.position!=before_walk
+                    || session.stage.walk_destination.is_some()
+                    || pad.left!=[0.;2] || pad.down(pb::CROSS) || pad.down(pb::CIRCLE)
+                    || pad.down(pb::TRIANGLE) || pad.down(pb::SQUARE) || pad.down(pb::L1)
+                    || pad.down(pb::L2) || pad.down(pb::R1)
+                    || session.stage.animations.contains_key(&sid("player"));
+                let mut state=session.uc1_a1_cold_history.filter(|(owner,_)|*owner==actor)
+                    .unwrap_or((actor,true));
+                state.1 &= !competing;
+                session.uc1_a1_cold_history=Some(state);
+                if !state.1 || p.entity!=Some(actor.entity)
+                    || p.anim.is_some() || !p.controls || !session.pending.is_empty()
+                    || step_mode!=crate::player::Mode::Ground || p.fall!=0. || p.air_top.is_some()
+                    || p.platform.is_some() || p.grip.is_some() || p.ground_ledge.is_some()
+                    || swim || in_flight || ap_owned || climbing_over || on_edge || in_arc.is_some()
+                    || vault_pose.is_some() || swing_pose.is_some() || jump_travel.is_some() || landing.is_some()
+                    || aim.is_some() || p.level_drop.is_some() || travel.length_squared()!=0.
+                    || pad.down(pb::CROSS) || pad.down(pb::TRIANGLE) || pad.down(pb::CIRCLE)
+                    || pad.down(pb::SQUARE) || pad.down(pb::L1) || pad.down(pb::L2) || pad.down(pb::R1)
+                    || session.stage.player_stopped_ap.is_some() || session.stage.walk_destination.is_some()
+                    || session.death.is_some() || session.player_hidden || session.journal.is_some()
+                    || session.movie_orders.video().is_some() || session.ui.is_some()
+                    || session.stage.animations.contains_key(&sid("player"))
+                    || session.loaded_uc1_packages.len()!=2
+                    || !session.loaded_uc1_packages.contains("jungle-a-1")
+                    || !session.loaded_uc1_packages.contains("jungle-a-1-ingame")
+                    || !session.stage.uc1_ground_stick.is_some_and(|(owner,stick)|owner==actor&&stick.power==0.)
+                {return None;}
+                let origin=session.stage.uc1_neutral_graph_origin()?;
+                if !session.uc1_neutral_idle.as_ref()?.admits_authored_completed_move_phase(origin) {
+                    return None;
+                }
+                let source=session.stage.spawners.get(&actor.spawner)?;
+                // This checks exact position and does not move the actor
+                // back to the source after another owner takes control.
+                if p.position!=before_walk || source.position!=before_walk {return None;}
+                let body=GroundCollisionBody{id:actor.entity,generation:actor.generation,
+                    registered_position:source.position,contact_offset:[0.;3]};
+                let request=GroundCollisionMove::from_velocity(body,[0.;3],seconds)?;
+                let GroundCollisionShapeBatch::Dual(world)=request.world_shapes(body,0,0)?
+                    else{return None;};
+                let q=GroundCollisionMove::support_at(body.registered_position,true)?;
+                if !world.into_iter().all(|s|s.delta==[0.;3]) {return None;}
+                let vote=session.stage.uc1_jungle_pickup_background.a1_cold_stationary_support(q)?;
+                if !vote.supported || vote.restrict_fast_mix
+                    || session.uc1_jungle_domain.crest_shaped_nonplayer_bodies_clear(&session.stage,
+                        actor,session.uc1_jungle_birds.as_ref()?,world,[q,q])!=Some(true)
+                {return None;}
+                #[cfg(test)]
+                if std::env::var_os("ND_TEST_UC1_VINE_COLD_INGRESS_ONLY").is_some() {
+                    eprintln!("A1 stock stationary birth #{} gen{} {:?} accepted exact original 786 support; root preserved",
+                        actor.entity,actor.generation,body.registered_position);
+                }
+                session.uc1_a1_cold_verified=Some((actor,origin,session.stage.now));
+                Some(body.registered_position)
+            })();
+            let support = if medium_owned_span {
+                // The isolated active original Jump owns the body. Do
+                // not manufacture a compatibility floor/air receipt;
+                // its actual per-tick 786 follows the kinematic write.
+                None
+            } else if let Some(position)=uc1_stock_root.or(a1_stationary_native_support) {
                 Some((position[1],None))
             } else if climbing_over || vault_pose.is_some() || swing_pose.is_some() || on_edge || in_arc.is_some() {
                 None
@@ -22907,7 +23415,54 @@ impl NaughtyDogVm {
                 session.uc1_a0_world_sources.foot_sample(
                     &session.stage,actor,p.position.into(),actual_ground);
             }
-            if self.config.title().id=="uc1"
+            // Cache the finite original neutral-speed envelope after
+            // the last actual planted frame, never during the Cross
+            // tick. A compatible stationary root by itself is not a
+            // native velocity input.
+            session.uc1_a0_medium_plant=(|| {
+                use crate::uc1_player_graph::{GroundCollisionBody,MediumClimbPlant};
+                let actor=session.stage.current_player_component()?;
+                let base=session.stage.uc1_neutral_graph_origin()?;
+                let move_serial=session.uc1_jungle_move.current_ordinary_move(actor,base)?;
+                let idle=session.uc1_neutral_idle.as_ref()?;
+                let now=session.stage.now;
+                if !a0_visual || actor.spawner!=sid("continue-player-statue-1")
+                    || p.entity!=Some(actor.entity) || !p.controls || p.position!=before_walk
+                    || p.anim.is_some() || step_mode!=crate::player::Mode::Ground
+                    || p.fall!=0. || p.air_top.is_some() || p.platform.is_some() || p.grip.is_some()
+                    || p.ground_ledge.is_some() || in_flight || swim || ap_owned || climbing_over || on_edge
+                    || aim.is_some() || pad.down(pb::L1) || pad.down(pb::L2) || pad.down(pb::CROSS)
+                    || session.death.is_some() || session.player_hidden || session.journal.is_some()
+                    || session.movie_orders.video().is_some() || session.ui.is_some()
+                    || session.stage.walk_destination.is_some() || session.stage.uc1_requested_walk_mode()!=Some(sid("run"))
+                    || session.stage.animations.contains_key(&sid("player"))
+                    || session.uc1_jungle_visual.returned_neutral_head(actor,base)!=Some(base)
+                    || !session.game.as_ref().is_some_and(Game::uc1_direct_a0_world_task_quiet)
+                    || !uc1_jungle_a0_world_sources::WorldScope::loaded_exactly(&session.loaded_uc1_packages)
+                    || session.stage.uc1_ground_stick.is_none_or(|(owner,input)|owner!=actor || input.power!=0.)
+                {return None;}
+                let body=GroundCollisionBody{id:actor.entity,generation:actor.generation,
+                    registered_position:p.position,contact_offset:[0.;3]};
+                session.uc1_a0_world_sources.eastern_climb_plant_support(
+                    &session.stage,actor,p.position.into()).ok()??;
+                // 6 m/s is the scoped original ordinary run target
+                // ceiling used before the bounded neutral chase; no
+                // external velocity/animation producer passed the cut.
+                let previous=session.uc1_a0_medium_plant.or_else(||
+                    MediumClimbPlant::start(body,base,move_serial,6.,now-f64::from(seconds)))?;
+                previous.observe(idle,body,base,move_serial,now,0.,true)
+            })();
+            #[cfg(test)]
+            let knee_pose_only=medium_owned_span
+                && std::env::var_os("ND_TEST_UC1_A0_EAST_KNEE_NONZERO_SKIN").is_some()
+                && session.uc1_a0_medium_open_carrier.as_ref().and_then(|x|x.mid.as_ref())
+                    .is_some_and(|mid|mid.knee_graph_entered.is_some());
+            #[cfg(not(test))]
+            let knee_pose_only=false;
+            // During the isolated skin receipt, generic ordinary handling
+            // cannot consume or drop the Jump-owned pending Move. This
+            // deliberately does not model the real resume scheduler.
+            if !knee_pose_only && self.config.title().id=="uc1"
                 && let Some(actor)=session.stage.current_player_component()
                 && session.game.as_ref().filter(|g|g.rt.dc.uc1).is_some_and(|g|
                     g.rt.inner.task.is_some_and(|(node,sub)|g.rt.inner.tasks.nodes.get(node)
@@ -23088,7 +23643,7 @@ impl NaughtyDogVm {
                         actor_yaw:p.yaw,moved,dt:seconds},||current_pose(host))) {
                     world.push(json!({"op":"set_animation","id":actor.entity,"animation":animation}));
                 }
-            } else {
+            } else if !knee_pose_only {
                 #[cfg(test)]
                 if std::env::var_os("ND_TEST_UC1_PICKUP_SHORT_PULSES").is_some()
                     && let Some(owner)=session.stage.current_player_component()
@@ -23102,6 +23657,383 @@ impl NaughtyDogVm {
                 session.uc1_jungle_move.reset();
                 session.uc1_jungle_pickup.cancel();
                 session.uc1_a0_treasure_reach.cancel();
+            }
+            #[cfg(test)]
+            if let Some(mut probe)=session.uc1_a0_medium_open_carrier.take() {
+                let age=session.stage.now-probe.since;
+                if session.stage.current_player_component()==Some(probe.offer.actor)
+                    && p.entity==Some(probe.offer.actor.entity)
+                    && session.stage.uc1_neutral_graph_origin()==Some(probe.offer.base)
+                    && match probe.jump.as_ref() {
+                        Some(jump) if age>0. => jump.active(probe.offer.actor,probe.head).is_some()
+                            && session.uc1_jungle_move.current_ordinary_move(probe.offer.actor,probe.offer.base).is_none(),
+                        _=>session.uc1_jungle_move.current_ordinary_move(probe.offer.actor,probe.offer.base)
+                            ==Some(probe.offer.move_serial),
+                    }
+                    && session.stage.walk_destination.is_none()
+                    && !session.stage.animations.contains_key(&sid("player"))
+                    && session.death.is_none() && session.ui.is_none() && session.journal.is_none()
+                {
+                    use crate::uc1_player_graph::{GroundGraphOwner,MediumTransitionWorldClock};
+                    let mut keep=true;
+                    let mut render=None;
+                    let mut knee_pose=None;
+                    let now=session.stage.now;
+                    let tick=(now*300.).round() as u64;
+                    if let Some(mid)=probe.mid.as_mut() {
+                        let knee_terminal=std::env::var_os("ND_TEST_UC1_A0_EAST_MEDIUM_TERMINAL_KNEE").is_some();
+                        if std::env::var_os("ND_TEST_UC1_A0_EAST_KNEE_NONZERO_SKIN").is_some()
+                            && let Some(head)=mid.knee_graph_entered
+                        {
+                            knee_pose=(|| {
+                                use crate::uc1_player_graph::GroundLeafPlayback;
+                                use crysirror_scene::components::AnimationState;
+                                use crysirror_core::service::EngineQuery;
+                                #[derive(serde::Deserialize)]
+                                struct Prior {transform:Transform,animation:AnimationState}
+                                let (birth,selector,fades)=mid.knee_offer?;
+                                let (root,_,Uc1MediumBodySupportCut::TerminalColdSupport)=mid.body_receipt.as_ref()? else{return None;};
+                                eprintln!("East same Knee frame candidate {birth}->{tick}, dt {seconds}, body {:?}, settled {root:?}, controls {}, fall {}, raw {}, retained Move {}",
+                                    p.position,p.controls,p.fall,
+                                    session.stage.uc1_ground_stick.is_some_and(|(actor,input)|actor==probe.offer.actor && input.power==0.),
+                                    probe.jump.as_ref()?.outgoing_move_is_posted(probe.offer.actor,probe.head,&session.uc1_jungle_move));
+                                if head.selector!=selector || head.generation!=mid.head.generation
+                                    || mid.knee_skin_step.is_some() || !matches!(tick.checked_sub(birth)?,2|3)
+                                    || seconds!=0.008 || *root!=glam::Vec3::from_array(p.position)
+                                    || !p.controls || p.fall!=0.
+                                    || !session.stage.uc1_ground_stick.is_some_and(|(owner,packet)|
+                                        owner==probe.offer.actor && packet.power==0.)
+                                    || !probe.jump.as_ref()?.outgoing_move_is_posted(probe.offer.actor,
+                                        probe.head,&session.uc1_jungle_move)
+                                {return None;}
+                                let packet=host.query_engine(self.client,EngineQuery::EntityPoseSeed(probe.offer.actor.entity)).ok()?;
+                                let prior:Prior=serde_json::from_slice(&packet).ok()?;
+                                let mut animation=prior.animation;
+                                if prior.transform.translation!=root.to_array() || prior.transform.scale!=[1.;3]
+                                    || animation.machine.is_some() || animation.montage.is_some()
+                                    || animation.follow.is_some() || !animation.nodes.is_empty()
+                                {return None;}
+                                let [outgoing,incoming]=animation.layers.as_mut_slice() else{return None;};
+                                let source=session.rig_libraries.get("Player")?;
+                                if outgoing.clip!="jump-onto-1m-close" || outgoing.time!=0.2
+                                    || incoming.clip!="jump-up-1.5m^ledge-knee" || incoming.time!=0.
+                                    || [outgoing.source.as_ref(),incoming.source.as_ref()]!=[Some(source);2]
+                                    || [outgoing.weight,incoming.weight]!=[1.,0.]
+                                    || [outgoing.target_weight,incoming.target_weight]!=[1.;2]
+                                    || [&*outgoing,&*incoming].iter().any(|l| l.speed!=0.
+                                        || l.fade!=0. || l.looping || l.additive || l.joint_delta
+                                        || l.blend_layer!=0 || l.crossfade_to.is_some())
+                                {return None;}
+                                let (_,clips)=session.player_rig.as_ref()?.as_ref()?;
+                                let clip=clips.iter().find(|clip|clip.name==incoming.clip)?;
+                                let mut leaf=GroundLeafPlayback::from_clip(clip.frames,clip.fps,clip.looping,-1.,0.,1.)?;
+                                let phase=leaf.tick(seconds,None)?;
+                                let [skin,_movement]=fades.start()?.tick(seconds)?;
+                                outgoing.weight=1.-skin;
+                                outgoing.target_weight=outgoing.weight;
+                                incoming.weight=skin;
+                                incoming.target_weight=skin;
+                                incoming.time=phase.source_seconds;
+                                animation.validate().ok()?;
+                                mid.knee_skin_step=Some((tick,phase.source_seconds,skin));
+                                Some(animation)
+                            })();
+                            keep=knee_pose.is_some();
+                        } else if knee_terminal && let Some(prior_world)=mid.settled_terminal && tick>prior_world
+                            && let Some((root,_,Uc1MediumBodySupportCut::TerminalColdSupport))=mid.body_receipt
+                            && p.position==root.to_array() && p.controls && p.fall==0.
+                            && session.stage.uc1_ground_stick.is_some_and(|(actor,input)|
+                                actor==probe.offer.actor && input.power==0.)
+                        {
+                            // The native reader sees the completed world
+                            // latch one update later. This registers the
+                            // original incoming pose but does not own any
+                            // of its nonzero AP delta or retirement yet.
+                            mid.knee_offer=mid.world.final_knee_command(mid.head,tick,0.)
+                                .map(|(sid,fade)|(tick,sid,fade));
+                            keep=mid.knee_offer.is_some();
+                            if std::env::var_os("ND_TEST_UC1_A0_EAST_OWNED_KNEE_AP").is_some() {
+                                mid.knee_ap=(||{
+                                    let (_,selector,_)=mid.knee_offer?;
+                                    if selector!=0xb247_4ef3 {return None;}
+                                    let Some(Some((_,clips)))=session.player_rig.as_ref() else{return None;};
+                                    let knee=clips.iter().find(|clip|clip.name=="jump-up-1.5m^ledge-knee")?;
+                                    let sample=probe.offer.fit.idle_knee_ap(knee,probe.cached_mirror?)?;
+                                    if !sample.first.0.abs_diff_eq(root,1e-7) {return None;}
+                                    Some(sample)
+                                })();
+                            }
+                            if keep && std::env::var_os("ND_TEST_UC1_A0_EAST_KNEE_POSE_BIRTH").is_some() {
+                                knee_pose=(|| {
+                                    use crysirror_scene::components::AnimationState;
+                                    use crysirror_core::service::EngineQuery;
+                                    #[derive(serde::Deserialize)]
+                                    struct Prior {transform:Transform,animation:AnimationState}
+                                    let (_,selector,fades)=mid.knee_offer?;
+                                    let first=mid.knee_ap.as_ref()?.first;
+                                    // The initial LocoAnimAP frame has the same
+                                    // established XYZ/yaw; the mounted next key
+                                    // does not. This registers only the zero-time
+                                    // incoming graph. No new position is applied.
+                                    if mid.knee_graph_entered.is_some()
+                                        || selector!=0xb247_4ef3
+                                        || (fades.primary_span,fades.secondary_span,fades.curve)!=(0.1,0.2,0)
+                                        || !first.0.abs_diff_eq(root,1e-7)
+                                        || !first.1.abs_diff_eq(glam::Quat::from_rotation_y(p.yaw),5e-7)
+                                    {return None;}
+                                    let [0.,0.]=fades.start()?.tick(0.)? else{return None;};
+                                    let source=session.rig_libraries.get("Player")?;
+                                    let packet=host.query_engine(self.client,EngineQuery::EntityPoseSeed(probe.offer.actor.entity)).ok()?;
+                                    let prior:Prior=serde_json::from_slice(&packet).ok()?;
+                                    let mut animation=prior.animation;
+                                    if prior.transform.translation!=root.to_array() || prior.transform.scale!=[1.;3]
+                                        || animation.machine.is_some() || animation.montage.is_some()
+                                        || animation.follow.is_some() || !animation.nodes.is_empty()
+                                    {return None;}
+                                    let [outgoing]=animation.layers.as_slice() else{return None;};
+                                    if outgoing.clip!="jump-onto-1m-close" || outgoing.time!=0.2
+                                        || outgoing.source.as_ref()!=Some(source) || outgoing.speed!=0.
+                                        || outgoing.weight!=1. || outgoing.target_weight!=1.
+                                        || outgoing.fade!=0. || outgoing.looping || outgoing.additive
+                                        || outgoing.blend_layer!=0 || outgoing.joint_delta
+                                        || outgoing.crossfade_to.is_some()
+                                    {return None;}
+                                    let mut incoming=outgoing.clone();
+                                    incoming.clip="jump-up-1.5m^ledge-knee".into();
+                                    incoming.time=0.;
+                                    incoming.weight=0.;
+                                    // Retain the authored incoming owner during the
+                                    // zero-weight start. Host advance discards 0→0;
+                                    // only the native fade clock supplies the next weight.
+                                    incoming.target_weight=f32::from(std::env::var_os("ND_TEST_UC1_A0_EAST_KNEE_NONZERO_SKIN").is_some());
+                                    animation.layers.push(incoming);
+                                    animation.validate().ok()?;
+                                    let head=GroundGraphOwner{selector,..mid.head};
+                                    if std::env::var_os("ND_TEST_UC1_A0_EAST_KNEE_NEXT_MOVE").is_some()
+                                        && !probe.jump.as_ref()?.post_move_after_idle_knee(probe.offer.actor,
+                                            probe.head,mid.head,head,prior_world,tick,&mut session.uc1_jungle_move)
+                                    {return None;}
+                                    mid.knee_graph_entered=Some(head);
+                                    Some(animation)
+                                })();
+                                keep=knee_pose.is_some();
+                            } else if keep {render=Some(("jump-onto-1m-close",0.2));}
+                        }else{
+                        // Derive the visible mid phase from the same anchored world
+                        // clock but never apply the candidate root in this probe.
+                        if let Some((next_root,prior_finished))=mid.world.sample(mid.head,tick)
+                            && !prior_finished
+                            && let Some(phase)=mid.world.graph_phase(mid.head,tick)
+                            && let Some(weight)=mid.fade.tick(if now==mid.since{0.}else{seconds})
+                        {
+                            // One isolated first nonzero body step. The
+                            // mounted fixture stops at this real host write;
+                            // ordinary gameplay cannot opt in to it.
+                            let with_body=std::env::var_os("ND_TEST_UC1_A0_EAST_MEDIUM_FIRST_BODY").is_some();
+                            if with_body && now>mid.since && age<0.26 {
+                                eprintln!("first Pool16 probe {age:.5}s tick {tick}: ctrl {} anim {} air {} fall {} still {} plat {} grip {} ledge {} swim {swim} flight {in_flight} climb {climbing_over} edge {on_edge} AP {ap_owned}",
+                                    p.controls,p.anim.is_some(),p.air_top.is_some(),p.fall,p.position==before_walk,
+                                    p.platform.is_some(),p.grip.is_some(),p.ground_ledge.is_some());
+                            }
+                            let through_miss=std::env::var_os("ND_TEST_UC1_A0_EAST_MEDIUM_FIRST_FALLBACK").is_some();
+                            let reacquire=std::env::var_os("ND_TEST_UC1_A0_EAST_MEDIUM_FIRST_REACQUIRE").is_some();
+                            let repeat=std::env::var_os("ND_TEST_UC1_A0_EAST_MEDIUM_REPEAT_DROP").is_some();
+                            let rock=std::env::var_os("ND_TEST_UC1_A0_EAST_MEDIUM_ROCK_VETO").is_some();
+                            let long_rock=std::env::var_os("ND_TEST_UC1_A0_EAST_MEDIUM_LATE_EDGE").is_some();
+                            let zero_rock=std::env::var_os("ND_TEST_UC1_A0_EAST_MEDIUM_ZERO_WARM").is_some();
+                            let late_lower=std::env::var_os("ND_TEST_UC1_A0_EAST_MEDIUM_LATE_LOWER_REQUEST").is_some();
+                            let late_reprise=std::env::var_os("ND_TEST_UC1_A0_EAST_MEDIUM_LATE_LOWER_REPRISE").is_some();
+                            let late_consensus=std::env::var_os("ND_TEST_UC1_A0_EAST_MEDIUM_LATE_LOWER_CONSENSUS").is_some();
+                            let late_backface=std::env::var_os("ND_TEST_UC1_A0_EAST_MEDIUM_LATE_LOWER_BACKFACE").is_some();
+                            let terminal=std::env::var_os("ND_TEST_UC1_A0_EAST_MEDIUM_TERMINAL_BODY").is_some();
+                            if with_body && now>mid.since
+                                && (mid.body_receipt.is_none() || (medium_owned_span
+                                    && mid.body_frames<if through_miss&&reacquire&&repeat&&rock&&long_rock&&zero_rock&&late_lower&&late_reprise&&late_consensus&&late_backface&&terminal{31}
+                                        else if through_miss&&reacquire&&repeat&&rock&&long_rock&&zero_rock&&late_lower&&late_reprise&&late_consensus&&late_backface{30}
+                                        else if through_miss&&reacquire&&repeat&&rock&&long_rock&&zero_rock&&late_lower&&late_reprise&&late_consensus{27}
+                                        else if through_miss&&reacquire&&repeat&&rock&&long_rock&&zero_rock&&late_lower&&late_reprise{24}
+                                        else if through_miss&&reacquire&&repeat&&rock&&long_rock&&zero_rock&&late_lower{22}
+                                        else if through_miss&&reacquire&&repeat&&rock&&long_rock&&zero_rock{21}
+                                        else if through_miss&&reacquire&&repeat&&rock&&long_rock{19}
+                                        else if through_miss&&reacquire&&repeat&&rock{15}
+                                        else if through_miss&&reacquire&&repeat{11}
+                                        else if through_miss&&reacquire{7}else if through_miss{6}else{5}))
+                                && p.controls && p.anim.is_none() && p.air_top.is_none()
+                                && p.fall==0. && p.position==before_walk
+                                && p.platform.is_none() && p.grip.is_none()
+                                && p.ground_ledge.is_none() && !swim && !in_flight
+                                && !climbing_over && !on_edge && !ap_owned
+                            {
+                                let actor=probe.offer.actor;
+                                let current=crate::uc1_player_graph::GroundCollisionBody{
+                                    id:actor.entity,generation:actor.generation,
+                                    registered_position:p.position,contact_offset:[0.;3],
+                                };
+                                let expected=crate::uc1_player_graph::GroundCollisionBody{
+                                    registered_position:mid.body_receipt.as_ref().map_or(probe.offer.body.registered_position,
+                                        |(previous,_,_)|previous.to_array()),
+                                    ..probe.offer.body
+                                };
+                                let delivered=(|| {
+                                    let body=crate::uc1_player_graph::medium_first_body_step(
+                                        expected,current,actor.generation.checked_add(1)?,seconds,next_root);
+                                    if body.is_none() && age<0.26 {
+                                        eprintln!("first Pool16 body blocked at {age:.5}s: offer {:?}, current {current:?}, dt {seconds:?}, next {next_root}",probe.offer.body);
+                                    }
+                                    let (next,velocity)=body?;
+                                    if terminal && mid.body_frames==30
+                                        && matches!(&mid.body_receipt,Some((_,_,Uc1MediumBodySupportCut::EstablishedFallback(_,false))))
+                                    {
+                                        let terminal=session.uc1_a0_world_sources.east_pool16_terminal_body(
+                                            &session.stage,actor,p.position.into(),next,&world);
+                                        if !matches!(terminal,Ok(Some(()))) {
+                                            eprintln!("Pool16 original terminal body remains unresolved: {next}: {terminal:?}");
+                                        }
+                                        terminal.ok()??;
+                                        return Some((next,velocity,Uc1MediumBodySupportCut::TerminalColdSupport));
+                                    }
+                                    if late_lower && (mid.body_frames==21 || late_reprise && mid.body_frames==23
+                                        || late_backface && matches!(mid.body_frames,27|29))
+                                        && matches!(&mid.body_receipt,Some((_,_,Uc1MediumBodySupportCut::ReacquiredCold(_))))
+                                    {
+                                        let first=session.uc1_a0_world_sources.east_pool16_prepare_late_lower(
+                                            &session.stage,actor,p.position.into(),next,&world).ok()??;
+                                        if std::env::var_os("ND_TEST_UC1_A0_EAST_MEDIUM_LATE_LOWER_SOLVED").is_some() {
+                                            let result=session.uc1_a0_world_sources.east_pool16_finish_late_lower(
+                                                &session.stage,actor,first);
+                                            if !matches!(result,Ok(Some(_))) {
+                                                eprintln!("Pool16 later lower result stayed unresolved at {next}: {result:?}");
+                                            }
+                                            let (motion,supported)=result.ok()??;
+                                            return Some((next,velocity,Uc1MediumBodySupportCut::EstablishedFallback(motion,supported)));
+                                        }
+                                        // The request-only mode can't acknowledge
+                                        // the new root in the absence of the third result.
+                                        mid.late_lower=Some((next,first));
+                                        return None;
+                                    }
+                                    if late_consensus && mid.body_frames==25
+                                        && matches!(&mid.body_receipt,Some((_,_,Uc1MediumBodySupportCut::ReacquiredCold(_))))
+                                    {
+                                        let both=session.uc1_a0_world_sources.east_pool16_late_lower_unsupported_consensus(
+                                            &session.stage,actor,p.position.into(),next,&world);
+                                        if !matches!(both,Ok(Some(_))) {
+                                            eprintln!("Pool16 late lower support consensus remained unresolved at {next}: {both:?}");
+                                        }
+                                        return Some((next,velocity,Uc1MediumBodySupportCut::EstablishedInvariantUnsupported(both.ok()??)));
+                                    }
+                                    let recover_step=match mid.body_frames{
+                                        6=>true,8|10=>repeat,12|14=>repeat&&rock,
+                                        16|18=>repeat&&rock&&long_rock,20=>repeat&&rock&&long_rock&&zero_rock,
+                                        22=>repeat&&rock&&long_rock&&zero_rock&&late_lower&&late_reprise,
+                                        24|26=>repeat&&rock&&long_rock&&zero_rock&&late_lower&&late_reprise&&late_consensus,
+                                        28=>repeat&&rock&&long_rock&&zero_rock&&late_lower&&late_reprise&&late_consensus&&late_backface,
+                                        _=>false,
+                                    };
+                                    if through_miss && reacquire && recover_step {
+                                        if !matches!(mid.body_receipt.as_ref(),Some((_,_,
+                                            Uc1MediumBodySupportCut::EstablishedFallback(_,false)
+                                            | Uc1MediumBodySupportCut::EstablishedInvariantUnsupported(_)))) {return None;}
+                                        let vote=session.uc1_a0_world_sources.east_pool16_reacquire_after_drop(
+                                            &session.stage,actor,p.position.into(),next,&world);
+                                        if !matches!(vote,Ok(Some(_))) {
+                                            eprintln!("Pool16 actual cold support not certified at body frame {} tick {tick}, requested root {next}: {vote:?}",mid.body_frames+1);
+                                        }
+                                        return Some((next,velocity,Uc1MediumBodySupportCut::ReacquiredCold(vote.ok()??)));
+                                    }
+                                    let repeated_step=match mid.body_frames{
+                                        7|9=>repeat,11|13=>repeat&&rock,
+                                        15|17=>repeat&&rock&&long_rock,19=>repeat&&rock&&long_rock&&zero_rock,
+                                        _=>false,
+                                    };
+                                    if through_miss && (mid.body_frames==5 || repeated_step
+                                        && matches!(mid.body_receipt.as_ref(),Some((_,_,
+                                            Uc1MediumBodySupportCut::ReacquiredCold(_))))) {
+                                        if std::env::var_os("ND_TEST_UC1_A0_EAST_MEDIUM_FIRST_FALLBACK_SOLVED").is_some() {
+                                            let (motion,supported)=session.uc1_a0_world_sources.east_pool16_solve_first_drop(
+                                                &session.stage,actor,p.position.into(),next,&world).ok()??;
+                                            return Some((next,velocity,Uc1MediumBodySupportCut::EstablishedFallback(motion,supported)));
+                                        }
+                                        let pending=session.uc1_a0_world_sources.east_pool16_established_primary_miss(
+                                            &session.stage,actor,p.position.into(),next,&world).ok()??;
+                                        return Some((next,velocity,Uc1MediumBodySupportCut::EstablishedMiss(pending)));
+                                    }
+                                    let votes=session.uc1_a0_world_sources.east_first_pool16_body_support(
+                                        &session.stage,actor,p.position.into(),next,&world);
+                                    if !matches!(votes,Ok(Some(_))) && age<0.26 {
+                                        eprintln!("first Pool16 mounted support cut blocked at {age:.5}s: from {:?}, next {next}, queued {:?}: {votes:?}",
+                                            p.position,world.iter().map(|command|(&command["op"],&command["id"])).collect::<Vec<_>>());
+                                    }
+                                    Some((next,velocity,Uc1MediumBodySupportCut::Primaries(votes.ok()??)))
+                                })();
+                                if let Some((next,_,_))=delivered.as_ref()
+                                    && let Some(rotation)=mid.world.orientation_at(
+                                        mid.head,tick,mid.orientations[0],mid.orientations[1])
+                                {
+                                    p.position=next.to_array();
+                                    p.yaw=yaw_of(rotation.to_array());
+                                    mid.body_receipt=delivered;
+                                    mid.body_frames+=1;
+                                } else if mid.body_frames>0 && mid.late_lower.is_none() {
+                                    keep=false;
+                                }
+                            }
+                            if knee_terminal && mid.body_frames==31 && mid.settled_terminal.is_none()
+                                && let Some((root,_,Uc1MediumBodySupportCut::TerminalColdSupport))=mid.body_receipt
+                                && mid.world.final_knee_command(mid.head,tick,0.).is_some()
+                            {
+                                if p.position==root.to_array() && root==next_root && p.controls && p.fall==0.
+                                    && session.uc1_a0_world_sources.east_pool16_terminal_unchanged(
+                                        &session.stage,probe.offer.actor,root,&world).ok().flatten().is_some()
+                                {
+                                    mid.settled_terminal=Some(tick);
+                                }else{
+                                    eprintln!("Pool16 final warm validation unresolved at {root} pos {:?}, clock {next_root}",p.position);
+                                    keep=false;
+                                }
+                            }
+                            if weight[0]>=1. {
+                                render=Some(("jump-onto-1m-close",phase.routed_word()*0.2));
+                            }
+                        } else {keep=false;}
+                        }
+                    } else if let Some((leaf,next))=probe.clock.sample(probe.head,if age==0.{0.}else{seconds}) {
+                        if let Some(next)=next {
+                            probe.mid=(||{
+                                let (selector,fade)=next.commit(probe.head,Some(probe.offer.command.next_selector),
+                                    |s|s==sid("*climb-medium-mid-jump-close*"))?;
+                                let Some(Some((_,clips)))=session.player_rig.as_ref() else{return None;};
+                                let knee=clips.iter().find(|clip|clip.name=="jump-up-1.5m^ledge-knee")?;
+                                let _mid=clips.iter().find(|clip|clip.name=="jump-onto-1m-close" && clip.frames==7
+                                    && clip.fps==30. && !clip.looping && !clip.additive && clip.unsupported.is_empty())?;
+                                let head=GroundGraphOwner{selector,..probe.head};
+                                let (end,orientation)=probe.offer.fit.knee_world_endpoint(knee)?;
+                                let world=MediumTransitionWorldClock::bind(head,p.position.into(),end,tick)?;
+                                let orientations=[glam::Quat::from_rotation_y(p.yaw),orientation];
+                                Some(Uc1MediumMidCarrierProbe{head,world,fade,since:now,
+                                    orientations,body_receipt:None,body_frames:0,late_lower:None,
+                                    settled_terminal:None,knee_offer:None,knee_ap:None,knee_graph_entered:None,knee_skin_step:None})
+                            })();
+                            keep=probe.mid.is_some();
+                        } else if age>=f64::from(probe.offer.command.primary_fade_span) {
+                            render=Some((probe.clip.as_str(),leaf.source_seconds));
+                        }
+                    } else {keep=false;}
+                    if let Some(animation)=knee_pose {
+                        world.push(json!({"op":"set_animation","id":probe.offer.actor.entity,"animation":animation}));
+                    } else if let Some((clip,time))=render
+                        && let Some(source)=session.rig_libraries.get("Player") {
+                        let animation=crysirror_scene::components::AnimationState {
+                            layers:vec![crysirror_scene::components::AnimationLayer{
+                                source:Some(source.clone()),clip:clip.to_owned(),time,
+                                speed:0.,weight:1.,target_weight:1.,fade:0.,looping:false,blend_layer:0,
+                                additive:false,joint_delta:false,joint_delta_mix:None,crossfade_to:None}],
+                            ..Default::default()
+                        };
+                        world.push(json!({"op":"set_animation","id":probe.offer.actor.entity,"animation":animation}));
+                    }
+                    if keep { session.uc1_a0_medium_open_carrier=Some(probe); }
+                }
             }
             session.stage.finish_walk_step(p.position);
             if uc2_walk_ground_owner && grounded && step_mode == crate::player::Mode::Ground {
@@ -23635,7 +24567,9 @@ impl NaughtyDogVm {
                 crate::player::Mode::Climb => "EdgeClimbUp",
                 crate::player::Mode::Leap => "JumpAcross",
                 crate::player::Mode::Cover => "Cover",
-                crate::player::Mode::Swim => "Swimming",
+                crate::player::Mode::Swim => crate::player::script_swim_action(
+                    session.game.as_ref().is_some_and(|game| game.rt.dc.uc3 && !game.rt.dc.uc1),
+                ),
                 crate::player::Mode::Rope => "Rope",
                 crate::player::Mode::WallRope => "WallRope",
                 crate::player::Mode::Pipe => "StiffVine",
@@ -23695,6 +24629,7 @@ impl NaughtyDogVm {
             upper::step(session, seconds as f32);
             gaze::step(session, seconds as f32);
             let mut sampled_heads = HashSet::new();
+            session.stage.uc3_chateau_contact_pose=None;
             let mut guard_demeanor_receipts = Vec::new();
             for npc in &mut session.npcs {
                 if (session.stage.uc3_london_look.prepared.contains_key(&npc.name)
@@ -23918,6 +24853,10 @@ impl NaughtyDogVm {
                                 // headb→targEye socket, shared by both sections.
                                 npc.sensor_head = (!layers.is_empty()
                                     && sampled_heads.insert(npc.name)).then(||rig.sample(&layers));
+                                if npc.name==uc3_chateau_contact::GUARD && npc.sensor_head.is_some()
+                                    && let Some(root)=rig.uc3_standing_root(&layers) {
+                                    session.stage.uc3_chateau_contact_pose=Some((session.stage.binding_generation(npc.name),root));
+                                }
                             }
                         }
                         let source = ap_library.map(|(_, source)| source)
@@ -25400,6 +26339,14 @@ impl NaughtyDogVm {
             scene::section_meshes(&loaded,&directory,art)?
         }else{scene::meshes_of(&loaded,&directory)?};
         if meshes.iter().all(|m| m.fragments.iter().all(|f| f.triangles.is_empty())) {
+            if part.is_none() && origin == uc3_docks_nav::PACKAGE
+                && session.game.as_ref().is_some_and(|g| g.rt.dc.uc3)
+            {
+                session.stage.mount_uc3_docks_external_bodies(art, &loaded, spawners,
+                    &mut session.next_model, world)?;
+                session.stage.mount_uc3_docks_winch_blockers(art, &loaded, spawners,
+                    &mut session.next_model, world)?;
+            }
             if session.game.is_some() && soldier.is_none() && !armor {
                 if let Err(e) = session.stage.load_rigid_nodes(art, &loaded, spawners, &mut session.next_model, world) {
                     session.stage.log(format!("art {art}: rigid node: {e:#}"));
@@ -25413,6 +26360,25 @@ impl NaughtyDogVm {
         // models to the `proto.pak` rig, NPCs to their `*-base` package.
         let skinned = meshes.iter().any(|m| m.skinned);
         let own = crate::skeleton::of_package(&loaded)?;
+        let docks_bridge_collision = if part.is_none() && art == "grave-bridge-metal-2x2o5"
+            && session.game.as_ref().is_some_and(|g| g.rt.dc.uc3)
+            && spawners.iter().any(|s| uc3_docks_nav::bridge_source(origin, s))
+        {
+            let rig = own.as_ref().context("Docks stock middle bridge rig")?;
+            let bind = |joint: usize| rig.inverse_bind.get(joint)
+                .map(|m| glam::Mat4::from_cols_array(m).inverse());
+            Some(crate::ground::PropCollision::read_uc3_docks_bridge(&loaded, &bind)?)
+        } else { None };
+        let docks_ramp_collision = if part.is_none() && art == "docks-gangplank-ramp"
+            && session.game.as_ref().is_some_and(|g| g.rt.dc.uc3)
+            && spawners.iter().any(|s| uc3_docks_nav::ramp_source(origin, s))
+        {
+            let rig = own.as_ref().filter(|r| r.hash == 0x3376_cd53 && r.animation_bank == 0x5916_c96b)
+                .context("Docks original ramp hierarchy")?;
+            let bind = |joint: usize| rig.inverse_bind.get(joint)
+                .map(|m| glam::Mat4::from_cols_array(m).inverse());
+            Some(crate::collision::uc3_docks_ramp_geometry(&loaded, &bind)?)
+        } else { None };
         // The installed London bartender is a look even though its
         // visible section also has a same-named physical package. The
         // native look supplies its hierarchy; the dev spawn list does not.
@@ -25501,6 +26467,9 @@ impl NaughtyDogVm {
                 }
                 if let Some(low)=&session.uc1_a0_low_graph {
                     wanted.insert(sid(low.clip()));
+                }
+                if let Some(graph)=&session.uc1_a0_medium_climb_graph {
+                    wanted.extend(graph.clips.iter().map(|clip|sid(clip)));
                 }
                 if session.uc1_stationary_draw_ports
                     && let Some(graph) = &session.stage.uc1_aim_locomotion {
@@ -25755,7 +26724,32 @@ impl NaughtyDogVm {
                 Err(error) => { session.stage.log(format!("UC1 Jungle pirate ambient birth pose: {error:#}")); None }
             }
         } else { None };
-        let rig = match (&rig, checkpoint_pose.as_ref().or(jungle_ambient.as_ref())) {
+        let a2_warrior_ambient = if origin==uc1_a2_warriors::PACKAGE
+            && let (Some(game),Some(skeleton))=(session.game.as_ref().filter(|g|g.rt.dc.uc1),
+                own.as_ref().filter(|_|skinned))
+            && let Some(warrior)=spawners.iter().find_map(|row| session.stage.uc1_a2_warrior_sources
+                .get(&sid(&row.name)).copied().filter(|source|source.art==art))
+        {
+            let read=||->Result<_>{
+                let bank=session.actors.open(uc1_boarder::BANK)?;
+                let bank=crate::mesh::Loaded::read(bank.as_ref(),PACKAGE_LIMIT)?;
+                let pose=crate::uc1_anim::ordinary_pirate_ambient_birth_pose(&game.rt.dc,warrior.long_gun)?;
+                let (pose,clips)=uc1_authored_pose_clips(pose,&bank,skeleton)?;
+                let cycle=crate::uc1_anim::ordinary_pirate_ambient_cycle(&game.rt.dc,
+                    warrior.long_gun,clips.first().context("original A2 base idle clip")?)?;
+                let profile=game.uc1_archetype(sid(warrior.profile))
+                    .context("stock A2 warrior archetype")?.native_birth();
+                ensure!(profile.initial_weapon.is_some() && profile.ordinary_vision.is_some(),
+                    "stock A2 warrior archetype has no weapon or perception record");
+                Ok(((pose,clips),profile,cycle))
+            };
+            match read(){
+                Ok(pose)=>Some(pose),
+                Err(error)=>{session.stage.log(format!("UC1 A2 warrior {art} ambient birth: {error:#}"));None},
+            }
+        }else{None};
+        let rig = match (&rig, checkpoint_pose.as_ref().or(jungle_ambient.as_ref())
+            .or(a2_warrior_ambient.as_ref().map(|pair|&pair.0))) {
             (Some(r), Some((_, clips))) => Some(scene::Rig { skeleton: r.skeleton, clips }),
             _ => rig,
         };
@@ -26068,7 +27062,7 @@ impl NaughtyDogVm {
         let collision = if task && !authored_calendar_prop && binding.is_none() && restored_collision.is_none()
             && original_jungle_crate.is_none() && jungle_rubble.is_none() && uc1_boat_collision.is_none() && native_dive_prop_collision.is_none() && temple_statue.is_none() && temple_block.is_none()
             && temple_door.is_none() && cart.is_none() && scaffold.is_none()
-            && calendar_pillar.is_none() && temple_lamp_collision.is_none() {
+            && calendar_pillar.is_none() && temple_lamp_collision.is_none() && docks_ramp_collision.is_none() {
             crate::ground::PropCollision::read(&loaded, &bind).unwrap_or_else(|e| {
                 session.stage.log(format!("art {art}: collision: {e:#}"));
                 Default::default()
@@ -26160,11 +27154,34 @@ impl NaughtyDogVm {
                 }
                 session.stage.uc1_jungle_birth_pose = Some((id, animation));
             }
+            if let (Some(source),Some(((pose,clips),profile,cycle)))=(&library,&a2_warrior_ambient)
+                && session.stage.uc1_a2_warrior_sources.get(&sid(&s.name)).is_some_and(|proof|proof.art==art)
+            {
+                let mut draw=uc1_checkpoint_pose_op(id,source,pose,clips);
+                if let Some(layers)=draw["animation"]["layers"].as_array_mut(){
+                    // The verified GRAF self edge, not ANIM metadata,
+                    // owns the 47/15-second base idle repetition.
+                    if *cycle{layers[0]["looping"]=json!(true);}
+                    for layer in layers.iter_mut().skip(1){layer["joint_delta"]=json!(true);}
+                }
+                let name=sid(&s.name);
+                ensure!(session.stage.uc1_a2_warrior_prepared.insert(name,
+                    uc1_a2_warriors::Prepared{entity:id,draw,profile:*profile}).is_none(),
+                    "duplicate A2 Warrior outfit preparation");
+            }
             // BCAS20097 prop bodies come from native foreground Havok records.
             // A render mesh is not an implicit collider. The animated train
             // lamps have zero foreground collision items; their bind-pose
             // render triangles used to wall off the playable car A doorway.
-            if let (Some((actor, pose)), Some(shapes)) = (restoration, restored_collision.as_ref()) {
+            if let Some(bridge) = docks_bridge_collision.as_ref()
+                .filter(|_| uc3_docks_nav::bridge_source(origin, s)) {
+                let frame = glam::Mat4::from_rotation_translation(q, position.into());
+                session.stage.ground.add_prop_collision(id, bridge, frame.to_cols_array(), visible);
+            } else if let Some(ramp) = docks_ramp_collision.as_ref()
+                .filter(|_| uc3_docks_nav::ramp_source(origin, s)) {
+                let frame = glam::Mat4::from_rotation_translation(q, position.into());
+                session.stage.ground.add_art_collision(id, ramp, frame.to_cols_array(), visible);
+            } else if let (Some((actor, pose)), Some(shapes)) = (restoration, restored_collision.as_ref()) {
                 let world = glam::Mat4::from_rotation_translation(q, s.position.into()).to_cols_array();
                 session.stage.ground.add_uc1_art_collision(id, shapes, world, visible && actor.collision);
                 session.stage.ground.pose_body(id, &pose.palette);
@@ -46626,6 +47643,116 @@ pub(crate) mod tests {
 
     #[cfg(feature = "runtime")]
     #[test]
+    #[ignore = "mounted Jungle-A1 actual physical press into original fixed vine selector"]
+    fn uc1_retail_jungle_a1_native_cold_physical_steps() -> Result<()> {
+        use crysirror_core::service::{ControllerAxis, ControllerInputSample, InputSourcesFrame};
+        use glam::Vec2;
+        let disc = std::path::PathBuf::from(std::env::var_os("ND_UC1_MAIN").context("ND_UC1_MAIN")?);
+        let game_root = disc.ancestors().nth(4).context("UC1 retail disc")?;
+        let writable = std::env::temp_dir().join(format!("crysirror-uc1-jungle-native-cold-move-{}", std::process::id()));
+        struct Scratch(std::path::PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
+        }
+        std::fs::create_dir(&writable)?;
+        let scratch = Scratch(writable);
+        let project = serde_json::from_value(json!({
+            "schema":2, "name":"UC1 retail Jungle native cold Move witness", "content_revision":"1",
+            "canvas":[1280,720], "assets":"PS3_GAME",
+            "clients":[{"name":"fixture-transport","adapter":"crysirror-script-v1","game":"transport","program":[]}]
+        }))?;
+        let mut runtime = crysirror_runtime::runtime::Runtime::with_asset_root(project, game_root,
+            &scratch.0, crysirror_runtime::AdapterRegistry::default())?;
+        let config = Config { title:Some("uc1".into()), task:Some("jungle-a-1/post-traversal".into()), ..Default::default() };
+        let mut vm = NaughtyDogVm::new(CLIENT, config)?;
+        let mut current_owner = None;
+        for _ in 0..750 {
+            runtime.tick(16, InputFrame::default())?;
+            vm.step(&mut runtime.host, InputFrame::default(), 1_000_000)?;
+            runtime.tick(0, InputFrame::default())?;
+            if let Some(s) = vm.state.as_ref().filter(|s| s.started && s.pending.is_empty())
+                && let Some(owner) = s.stage.current_player_component()
+                && s.player.as_ref().is_some_and(|p|p.controls)
+            {
+                assert_eq!(owner.spawner, sid("continue-player-ja1-post-traversal-1"));
+                current_owner = Some(owner);
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        let owner = current_owner.with_context(||String::from_utf8_lossy(&vm.diagnostics()).to_string())?;
+        let target=Vec2::new(12.1,15.);
+        for tick in 0..36 {
+            let s=vm.state.as_ref().context("real mounted post-traversal")?;
+            assert!(s.stage.current_player_component()==Some(owner));
+            let actor=s.player.as_ref().context("actual original physical player")?;
+            let motion_start=actor.position;
+            let mut pad=ControllerInputSample{id:1,..Default::default()};
+            let authored=s.stage.spawners.get(&owner.spawner).context("exact original birth role")?;
+            if tick<=3 {
+                assert_eq!(actor.position,authored.position);
+                assert!(actor.fall==0. && actor.air_top.is_none());
+            }
+            if tick>=3 {
+                let direction=(target-Vec2::new(actor.position[0],actor.position[2])).normalize_or_zero();
+                let forward=Vec2::new(actor.view_yaw.sin(),-actor.view_yaw.cos());
+                pad.axes[ControllerAxis::LeftX as usize]=direction.dot(Vec2::new(-forward.y,forward.x)).clamp(-1.,1.);
+                pad.axes[ControllerAxis::LeftY as usize]=direction.dot(forward).clamp(-1.,1.);
+            }
+            runtime.host.publish_input_sources(InputSourcesFrame{
+                controller_backend:true,controllers:vec![pad],..Default::default()
+            })?;
+            runtime.tick(16,InputFrame::default())?;
+            vm.step(&mut runtime.host,InputFrame::default(),1_000_000)?;
+            runtime.tick(0,InputFrame::default())?;
+            if tick>=3 {
+                let s=vm.state.as_ref().context("physical input reached original actor")?;
+                let player=s.player.as_ref().context("same physical body after 914 and 786")?;
+                let receipt=s.uc1_a1_cold_actual.context("original physical pad receipt must resolve 914")?;
+                assert!(receipt.actor==owner && player.position==receipt.root);
+                assert!(player.air_top.is_none() && player.fall==0.);
+                assert!(s.stage.uc1_ground_stick.is_some_and(|(actual,power)|actual==owner && power.power>=0.95));
+                assert!(s.uc1_a1_cold_history==Some((owner,false)) && s.uc1_a1_cold_verified.is_none());
+                if tick==3 {
+                    let v=receipt.velocity();
+                    assert!((v[0]-0.2178989).abs()<1e-6 && (v[2]+0.10059865).abs()<1e-6);
+                    assert_eq!(player.position.map(f32::to_bits),[27.914139f32,13.346409,11.021751].map(f32::to_bits));
+                } else {
+                    assert_eq!(receipt.steps,tick as u16-2);
+                    let base=s.stage.uc1_neutral_graph_origin().context("same original actor graph")?;
+                    assert!(s.uc1_jungle_move.current_ordinary_move(owner,base).is_some());
+                    match tick {
+                        4=>assert_eq!(player.position.map(f32::to_bits),[0x41df4fb1,0x41558ae4,0x4130567f]),
+                        7=>assert!(player.position[0]<27.90 && player.position[0]>27.88),
+                        _=>(),
+                    }
+                    if tick == 14 {
+                        assert_eq!(player.position.map(f32::to_bits),[0x41dda8b5,0x41558ae4,0x41311880]);
+                    }
+                    if tick == 32 {
+                        assert_eq!(player.position.map(f32::to_bits),[0x41d548a4,0x41558ae4,0x41354d9c]);
+                    }
+                    if matches!(tick,34|35) {
+                        assert_eq!(receipt.drop_probe_center,Some([
+                            motion_start[0],motion_start[1]+0.5,motion_start[2],
+                        ]));
+                        assert!(receipt.contact.supported);
+                        assert_ne!(receipt.drop_probe_center.map(|v|[v[0],v[2]]),
+                            Some([player.position[0],player.position[2]]));
+                        assert_eq!(receipt.contact.normal(),[-3230i16,32606,-353].map(|n|f32::from(n)/32768.));
+                        let expect=if tick==34 {[0x41d44a70,0x41558ae4,0x4135cdb4]}else{[0x41d3cb56,0x41558ae4,0x41360dc0]};
+                        assert_eq!(player.position.map(f32::to_bits),expect);
+                    } else {
+                        assert!(receipt.drop_probe_center.is_none());
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[cfg(feature = "runtime")]
+    #[test]
     #[ignore = "uses the mounted BCAS20024 Jungle A-1 post-traversal Continue"]
     fn uc1_retail_jungle_actual_pad_enters_original_directional_pose() -> Result<()> {
         let disc = std::path::PathBuf::from(std::env::var_os("ND_UC1_MAIN").context("ND_UC1_MAIN")?);
@@ -48663,6 +49790,110 @@ pub(crate) mod tests {
 
     #[cfg(feature = "runtime")]
     #[test]
+    #[ignore = "requires mounted original UC1 action graph and actor20 clip bank"]
+    fn uc1_retail_pool16_medium_jump_binds_real_knee_pose_tracks() -> Result<()> {
+        use crate::uc1_player_graph::{MediumClimbGraph as Medium,PATH};
+        let main = std::path::PathBuf::from(std::env::var_os("ND_UC1_MAIN").context("set ND_UC1_MAIN")?);
+        let root = main.ancestors().nth(4).context("mounted UC1 root")?;
+        let elf=std::fs::read(root.join("PS3_GAME/USRDIR/EBOOT.elf"))?;
+        let pp=|at:usize|u32::from_be_bytes(elf[at..at+4].try_into().unwrap());
+        for (addr, expected) in [
+            (0x336a40,0x38a0_0010), (0x336a4c,0x4802_3185),
+            (0x338e5c,0xc01e_81f8), (0x338eac,0xc01e_8158),
+            (0x34303c,0x409c_0304), (0x343288,0x9019_00fc),
+            (0x343598,0x3f60_8fb6), (0x34359c,0x637b_25f4),
+        ]{assert_eq!(pp(addr-0x10000),expected,"retail UC1 pool16 {addr:x}");}
+        let graph=Medium::read(&std::fs::read(root.join(PATH))?)?;
+        assert_eq!(graph.clips.len(),10);
+        assert_eq!(graph.incoming[0].target_selector,sid("*climb-medium-mid-jump-close*"));
+        assert_eq!(graph.incoming[2].target_selector,sid("*climb-medium-mid-jump*"));
+        use crate::uc1_player_graph::{GroundGraphOwner,GroundLeafPhase};
+        for (i,source,target) in [(0,0xb247_4ef3,0x541c_df49),(1,0x98cb_dee6,0x9210_4fb8)] {
+            let owner=GroundGraphOwner{selector:source,generation:3};
+            let row=graph.knee_content[i];
+            assert!(row.offer(owner,GroundLeafPhase::at(0.999).unwrap()).is_none());
+            let complete=row.offer(owner,GroundLeafPhase::at(1.).unwrap())
+                .context("original mounted AP leaf only hands over after its last sample")?;
+            assert!(complete.commit(owner,Some(target),|_|true).is_none());
+            let stale=GroundGraphOwner{generation:4,..owner};
+            assert!(complete.commit_pool16_knee(stale,Some(target),|_|true).is_none());
+            let (selected,mut snap)=complete.commit_pool16_knee(owner,Some(target),|s|s==target)
+                .context("native zero-span continuation belongs to the active AP owner")?;
+            assert_eq!(selected,target);
+            assert_eq!(snap.tick(0.),Some([0.,0.]));
+            assert_eq!(snap.tick(0.008),Some([1.,1.]));
+        }
+        assert_eq!(Medium::entry(0.397,0.),Some(sid("*idle-climb-medium-close*")));
+        assert_eq!(Medium::entry(1.5,2.),Some(sid("*idle-climb-medium*")));
+        assert_eq!(Medium::entry(1.49,2.01),Some(sid("*run-climb-medium-close*")));
+        assert!(Medium::meets_height_and_support(-0.8946289,0.4395319,1.412773));
+        assert!(!Medium::meets_height_and_support(-0.8946289,0.4395319,1.09));
+        let actors=installed_archive_at(&main,"uc1-pool16-original","actor20.psarc")?;
+        let bank=crate::mesh::Loaded::read(actors.open("proto.pak")?.as_ref(),PACKAGE_LIMIT)?;
+        let hero=crate::skeleton::of_package(&bank)?.context("mounted pool16 hero rig")?;
+        let clips=graph.clips.iter().map(String::as_str).collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(clips.len(),9);
+        for original in clips {
+            let (_,addr)=crate::anim::items(&bank).find(|(n,_)|*n==original)
+                .with_context(||format!("missing pool16 original track {original}"))?;
+            assert!(crate::anim::controller_clip_binds(&bank,addr,&hero)?);
+            let clip=crate::anim::decode(&bank,addr,original,hero.animated)?;
+            assert!(!clip.looping && !clip.additive && clip.unsupported.is_empty());
+            if original=="idle^jump-onto-1m-close" {
+                use crate::uc1_player_graph::{GroundCollisionBody,GroundGraphOwner,GroundLeafPhase,
+                    MediumClimbOpeningClock,MediumCloseTrackFit};
+                let body=GroundCollisionBody{id:7,generation:0,registered_position:[0.;3],contact_offset:[0.;3]};
+                let (command,_,_)=graph.begin_payload(body,body,glam::Vec3::X,glam::Vec3::ZERO)
+                    .context("retail close graph command")?;
+                let owner=GroundGraphOwner{selector:command.selector,generation:11};
+                let stale=GroundGraphOwner{generation:12,..owner};
+                let mut clock=MediumClimbOpeningClock::bind(&graph,owner,command,&clip)
+                    .context("mounted actual close LocoAnimNode inputs")?;
+                assert!(clock.sample(stale,0.1).is_none());
+                assert_eq!(clock.sample(owner,0.).unwrap().0.source_seconds,0.);
+                for _ in 0..26 { assert!(clock.sample(owner,0.008).unwrap().1.is_none()); }
+                let (live,offer)=clock.sample(owner,0.008).unwrap();
+                assert!((live.source_seconds-0.216).abs()<1e-6);
+                let offer=offer.context("authored local 0.9 phase handoff")?;
+                assert!(offer.commit(stale,None,|_|true).is_none());
+                assert!(offer.commit(owner,None,|_|false).is_none());
+                assert_eq!(offer.commit(owner,Some(0x51c9_26f0),|s|s==0x51c9_26f0).unwrap().0,0x51c9_26f0);
+                let (_,mid)=crate::anim::items(&bank).find(|(n,_)|*n=="jump-onto-1m-close")
+                    .context("actual mid close continuation")?;
+                let mid=crate::anim::decode(&bank,mid,"jump-onto-1m-close",hero.animated)?;
+                let tracks=MediumCloseTrackFit::read(&clip,&mid)
+                    .context("native close root and AP channels preserve the same authored point")?;
+                let first=tracks.sample(command.selector,GroundLeafPhase::at(0.).unwrap()).unwrap();
+                let launch=tracks.sample(command.selector,live.after).unwrap();
+                let next=tracks.sample(command.next_selector,GroundLeafPhase::at(0.).unwrap()).unwrap();
+                let end=tracks.sample(command.next_selector,GroundLeafPhase::at(1.).unwrap()).unwrap();
+                assert!(first.0==glam::Vec3::ZERO && launch.0.z< -0.32 && launch.0.y==0.);
+                assert!((next.0.y+1.0-end.0.y).abs()<1e-6);
+                assert!((first.0+first.1).abs_diff_eq(end.0+end.1,2e-5));
+                assert!(tracks.sample(sid("*idle*"),live.after).is_none());
+                eprintln!("UC1 Pool16 local original first/mid states preserve separate root and AP keys: {first:?} -> {launch:?} -> {next:?} -> {end:?}");
+                eprintln!("UC1 Pool16 close local phase {:.6} at {:.3}s offers actual 51c926f0; stale owner and missing successor denied",
+                    live.after.routed_word(),live.source_seconds);
+            }
+            if matches!(original,"jump-up-1.5m^ledge-knee"|"ledge-grab-knee^idle"|"ledge-grab-knee^run") {
+                use crate::uc1_player_graph::medium_attach_ap;
+                let anchor=(glam::Vec3::new(-78.03569794,0.44439938664,-11.656375885),
+                    glam::Quat::from_xyzw(0.,0.77019125223,0.,0.63781297207));
+                let key=*clip.ap_reference.last().context("resident real AP terminal key")?;
+                assert!(medium_attach_ap(anchor,key,None).is_none(),
+                    "unknown real mirror must not admit the asymmetric terminal pose");
+                let a=medium_attach_ap(anchor,key,Some(false)).context("original non-mirrored AP key")?;
+                let b=medium_attach_ap(anchor,key,Some(true)).context("original mirrored AP key")?;
+                assert!((a.0-b.0).length()>0.005);
+                eprintln!("original {original} terminal AP key {:?}; same anchor directed outputs {a:?}/{b:?}; still not a current owner bit",key);
+            }
+            eprintln!("UC1 pool16 authored {original}: {} frames {}Hz",clip.frames,clip.fps);
+        }
+        Ok(())
+    }
+
+    #[cfg(feature = "runtime")]
+    #[test]
     #[ignore = "mounted original A0 treasure and physical west approach"]
     fn uc1_retail_jungle_a0_treasure59_birth_and_real_west_pad() -> Result<()> {
         use crysirror_core::service::{ControllerAxis,ControllerButton,ControllerInputSample,InputSourcesFrame};
@@ -48963,7 +50194,7 @@ pub(crate) mod tests {
     #[test]
     #[ignore = "long physical route on mounted Jungle A0 Type-E, not a scripted locator override"]
     fn uc1_retail_jungle_actual_pad_reaches_stock_gate_approach() -> Result<()> {
-        use crysirror_core::service::{ControllerAxis,ControllerInputSample,InputSourcesFrame};
+        use crysirror_core::service::{ControllerAxis,ControllerButton,ControllerInputSample,InputSourcesFrame};
         use glam::{Vec2,Vec3};
         let disc=std::path::PathBuf::from(std::env::var_os("ND_UC1_MAIN").context("set ND_UC1_MAIN")?);
         let root=disc.ancestors().nth(4).context("installed PS3 game directory")?;
@@ -48995,11 +50226,22 @@ pub(crate) mod tests {
         }
         let owner=owner.context("stock A0 current player and level-load-17 arm")?;
         assert_eq!(owner.spawner,sid("continue-player-statue-1"));
-        // Reproduce either the original grounded seam at 16 ms, or the
-        // real half-frame descent to the lower edge (no climb assumed).
+        // This contour reaches the original A0 *local* climb lip. The
+        // optional external route still diagnoses the longer gate approach.
+        let alternate=std::env::var_os("ND_TEST_UC1_A0_ROUTE_FILE");
         let half_steps=std::env::var_os("ND_TEST_UC1_A0_EAST_RETAINED_LIP").is_some();
         let pulsed=half_steps && std::env::var_os("ND_TEST_UC1_A0_EAST_NEUTRAL_AT_LIP").is_some();
-        let route=if half_steps {
+        let cross_ingress=pulsed && std::env::var_os("ND_TEST_UC1_A0_EAST_MEDIUM_INGRESS").is_some();
+        let probe_climb=alternate.is_none() && !half_steps;
+        let route=if let Some(ref file)=alternate {
+            std::fs::read_to_string(file)?.lines().map(|line|->Result<_>{
+                let mut fields=line.split_ascii_whitespace();
+                let x:f32=fields.next().context("route X")?.parse()?;
+                let z:f32=fields.next().context("route Z")?.parse()?;
+                ensure!(x.is_finite() && z.is_finite() && fields.next().is_none(),"invalid fixture waypoint");
+                Ok((x,z))
+            }).collect::<Result<Vec<_>>>()?
+        } else if half_steps {
             // Original geometry-cut waypoints, one sweep of at most
             // .048m each physics step, not player/scene teleports.
             vec![(-101.375,-7.5),(-100.125,-7.625),(-97.625,-9.625),(-95.125,-9.875),
@@ -49014,17 +50256,36 @@ pub(crate) mod tests {
         ensure!(!route.is_empty(),"empty physical A0 gate route");
         let mut next=0usize;
         let mut last=Vec3::ZERO;
+        let mut still=0;
+        let mut launch: Option<(usize, Vec3)> = None;
+        let mut medium_previous_lens=None;
+        let stationary_ingress_probe=cross_ingress
+            && std::env::var_os("ND_TEST_UC1_A0_EAST_NEUTRAL_SPEED_BOUND").is_some();
+        let mut stationary=None::<(Vec3,usize,f32,f64)>;
+        let mut previous_world_time=None::<f64>;
+        let mut max_climb_y = f32::NEG_INFINITY;
+        let mut crossed_lip = false;
         let mut last_move=None;
-        let inspect_first_support=!half_steps;
+        let inspect_first_support=std::env::var_os("ND_TEST_UC1_A0_EAST_SUPPORT_FOREGROUND").is_some();
+        ensure!(!half_steps || !inspect_first_support,
+            "half-frame contour uses a distinct physical witness, not the 16ms cut");
         let step_ms=if half_steps {8}else{16};
         let mut pulse=0usize;
         let mut coasting=0usize;
         let mut releases=0usize;
+        let mut observed_breakdown=[0usize;3];
+        let inspect_mirror_route=std::env::var_os("ND_TEST_UC1_A0_EAST_SHORT_MIRROR_HISTORY").is_some();
+        let mut last_directional=None::<u64>;
+        let mut max_directional_gap=0u64;
+        let mut exact_input_frames=0u64;
+        let mut minimum_authored_heading=1.0f32;
         let mut wait_neutral_at_lip=false;
         for tick in 0..if pulsed {25000}else if half_steps {3600}else{1450} {
             let s=vm.state.as_ref().context("mounted original A0 route")?;
             assert!(s.stage.current_player_component()==Some(owner));
             let p=s.player.as_ref().context("live Drake")?;
+            let frame_dt=previous_world_time.replace(s.stage.now)
+                .map(|prior|(s.stage.now-prior) as f32);
             let feet=Vec3::from(p.position);
             let planar=Vec2::new(feet.x,feet.z);
             let origin=s.stage.uc1_neutral_graph_origin();
@@ -49041,6 +50302,29 @@ pub(crate) mod tests {
                     anyhow::bail!("same mounted Move was retired before its exact established support: {feet}");
                 }
                 last_move=move_now;
+            }
+            if inspect_mirror_route && launch.is_none() {
+                let clock=(s.stage.now*300.).round() as u64;
+                let graph=s.uc1_ground_graphs.as_ref().context("original A0 pulse graph on the same owner")?;
+                ensure!(graph.initial_short_route_mirror()==Some(0) && move_now==Some(1)
+                    && p.controls && p.fall==0. && p.anim.is_none() && p.air_top.is_none()
+                    && p.grip.is_none() && p.ground_ledge.is_none() && p.platform.is_none()
+                    && s.stage.walk_destination.is_none() && s.ui.is_none() && s.journal.is_none()
+                    && s.stage.uc1_requested_walk_mode()==Some(sid("run"))
+                    && !s.stage.animations.contains_key(&sid("player"))
+                    && s.game.as_ref().is_some_and(Game::uc1_direct_a0_world_task_quiet),
+                    "physical mirror history opened an unverified owner at tick {tick}");
+                let directional=origin.is_some_and(|base|
+                    s.uc1_jungle_visual.directional_entry_motion(owner,base,graph).is_some());
+                let last=last_directional.unwrap_or(clock);
+                max_directional_gap=max_directional_gap.max(clock.saturating_sub(last));
+                if directional || last_directional.is_none(){last_directional=Some(clock);}
+                if let Some(dot)=origin.and_then(|base|
+                    s.uc1_jungle_visual.active_short_route_heading(owner,base,p.yaw))
+                {
+                    minimum_authored_heading=minimum_authored_heading.min(dot);
+                }
+                if directional {exact_input_frames+=1;}
             }
             if inspect_first_support && (161..=165).contains(&tick) {
                 // For the same measured local segment only, keep the
@@ -49095,41 +50379,571 @@ pub(crate) mod tests {
                         "same live domain must refuse overlap with a real authored body");
                     eprintln!("A0 actual T{tick}: same Move retained; closed eight source owners, quiet task/region trace, posed raw gate/lock {restored:?}; wrong player generation and actual gate-body overlap rejected");
             }
-            if inspect_first_support && tick==165 {
+            if inspect_first_support && tick==165
+                && std::env::var_os("ND_TEST_UC1_A0_EAST_SUPPORT_CONTINUE").is_none()
+            {
                 eprintln!("A0 genuine pad retained Move 1 from first seam through T{tick}: {feet}");
                 return Ok(());
             }
-            if wait_neutral_at_lip && coasting==0 {
+            if let Some((started, lower)) = launch {
+                if cross_ingress && tick==started+1 {
+                    let physical=s.stage.gameplay_player_pad(p,s.game.as_ref());
+                    assert!(physical.hit(crate::pad::CROSS));
+                    use crate::uc1_player_graph::{MediumClimbFit,MediumClimbGraph};
+                    let (direction,radius)=MediumClimbGraph::small_stick_heading(
+                        crate::pad::retail_script_stick(physical.left),
+                        medium_previous_lens.context("previous actually composed UC1 camera")?,
+                    ).context("mapped Cross outside refreshed exact camera input subset")?;
+                    let row15=s.stage.ground.feature_edges_near(lower,2.,|edge|edge.flags==0x8006)
+                        .into_iter().find(|(id,_,parent)|*id==15 && parent.is_none())
+                        .map(|(_,edge,_)|edge).context("live original A0 row15 after physical Cross")?;
+                    let fit=MediumClimbFit::interior(lower,direction,&row15)
+                        .with_context(||format!("actual mapped stick and rendered camera are not admitted: {direction}"))?;
+                    ensure!(s.uc1_a0_world_sources.eastern_medium_climb_fit(&s.stage,owner,fit)?.is_some(),
+                        "actual projected camera+Cross direction fails installed fit: {direction}: {fit:?}");
+                    eprintln!("East physical Cross: prior composed camera {medium_previous_lens:?} -> live heading {direction}, radius {radius}");
+                    ensure!(s.uc1_a0_world_sources.eastern_medium_prior_competitors_clear(
+                        &s.stage,owner,lower,radius).is_some(),
+                        "actual medium request still has an unresolved higher vault/short/rope owner");
+                    assert!(s.uc1_a0_world_sources.eastern_medium_prior_competitors_clear(
+                        &s.stage,owner,lower,f32::from_bits(0x3f66_6666)).is_none());
+                    if stationary_ingress_probe {
+                        let unique=s.uc1_a0_world_sources.eastern_medium_unique(
+                            &s.stage,owner,lower,direction,radius)?.context("same-priority stock feature winner")?;
+                        assert_eq!(unique,fit);
+                        let rank=unique.rank(lower,direction).context("original score")?;
+                        assert!((rank-(-3.5500898361206055)).abs()<0.00002);
+                        assert!(s.uc1_a0_world_sources.eastern_medium_unique(
+                            &s.stage,owner,lower,-direction,radius)?.is_none());
+                        eprintln!("East same-priority Pool16: strict stock rank {rank:.7}, all installed raw rivals conservatively bounded");
+                        use crate::uc1_player_graph::GroundCollisionBody;
+                        let (selected_root,_,speed_upper,stationary_seconds)=
+                            stationary.context("pre-Cross stationary speed fence")?;
+                        let body=GroundCollisionBody {
+                            id:owner.entity,generation:owner.generation,
+                            registered_position:lower.to_array(),contact_offset:[0.;3],
+                        };
+                        assert_eq!(selected_root,lower);
+                        let graph=s.uc1_a0_medium_climb_graph.as_ref()
+                            .context("mounted original Pool16 GRAF on the game session")?;
+                        let (command,name,offer)=graph.begin_bounded_payload(body,body,
+                            fit.projection,speed_upper).context("original Pool16 idle-close AP choice")?;
+                        let native_anchor=Vec3::new(-78.03569794,0.4443993866,-11.65637589);
+                        assert!(fit.projection.abs_diff_eq(native_anchor,1e-5));
+                        assert_eq!((command.selector,command.next_selector),(0x8fb6_25f4,0x51c9_26f0));
+                        assert_eq!(name,"idle^jump-onto-1m-close");
+                        assert_eq!(offer.active_range[0],0.9);
+                        let produced=s.uc1_a0_medium_offer
+                            .context("actual play loop did not offer the same native Pool16 command")?;
+                        assert!(produced.actor==owner);
+                        assert_eq!((produced.body,produced.fit,produced.command,produced.emitted_at),
+                            (body,fit,command,s.stage.now));
+                        assert_eq!(produced.move_serial,1);
+                        assert_eq!(Some(produced.base),origin);
+                        eprintln!("East real play produced this same owner-bound AP offer before any Jump or root change");
+                        assert!(graph.begin_bounded_payload(body,body,fit.projection,2.00001).is_none());
+                        assert!(graph.begin_bounded_payload(body,GroundCollisionBody{
+                            generation:body.generation.wrapping_add(1),..body
+                        },fit.projection,speed_upper).is_none());
+                        let Some(Some((_,clips)))=s.player_rig.as_ref() else {anyhow::bail!("current live retail Drake rig absent");};
+                        let clip=clips.iter().find(|c|c.name==name).context("original initial clip on current Drake rig")?;
+                        ensure!(clip.unsupported.is_empty(),"original Pool16 close clip has unsupported channels");
+                        assert_eq!((clip.frames,clip.fps,clip.looping,clip.additive),(8,30.,false,false));
+                        let knee=clips.iter().find(|c|c.name=="jump-up-1.5m^ledge-knee")
+                            .context("resident original knee AP track on this actor")?;
+                        let (endpoint,rotation)=produced.fit.knee_world_endpoint(knee)
+                            .context("first sampled knee AP binds selected original feature frame")?;
+                        assert!(endpoint.abs_diff_eq(glam::Vec3::new(
+                            -78.03569794,-0.05560061,-11.65637589),2e-5),"{endpoint}");
+                        assert!(rotation.abs_diff_eq(glam::Quat::from_xyzw(
+                            0.,0.77019125,0.,0.63781297),2e-5),"{rotation:?}");
+                        assert!(produced.fit.knee_world_endpoint(clip).is_none(),
+                            "visible lead source is not the canonical knee AP track");
+                        eprintln!("East actual offered feature and mounted same-rig knee AP select absolute endpoint {endpoint} and orientation {rotation:?}, not yet a physical body update");
+
+                        eprintln!("East Pool16 AP receipt from physical Cross: weak {body:?}, anchor {:?}, {stationary_seconds:.3}s on bounded ordinary idle, selector {:08x} clip {} ({} @{}) -> {:08x}; not applied to runtime",
+                            fit.projection,command.selector,clip.name,clip.frames,clip.fps,command.next_selector);
+                    }
+                    eprintln!("medium original receipt cut: actual Cross and directional input radius={radius}, same pre-press neutral/body at {lower}");
+                    if std::env::var_os("ND_TEST_UC1_A0_EAST_MEDIUM_CARRIER").is_some() {
+                        use crysirror_core::service::EngineQuery;
+                        let initial=runtime.host.query_engine(CLIENT,EngineQuery::EntityPoseSeed(owner.entity))?;
+                        let initial:serde_json::Value=serde_json::from_slice(&initial)?;
+                        assert!(initial["animation"]["layers"].as_array().is_some_and(|layers|
+                            !layers.iter().any(|l|l["clip"]=="idle^jump-onto-1m-close")));
+                        let mut seen=None;
+                        let mut process_receipt=None;
+                        let mut mid_seen=None;
+                        let mut jump_model=uc1_jungle_pickup_action::MediumJumpLifetime::default();
+                        for _ in 0..66 {
+                            runtime.host.publish_input_sources(InputSourcesFrame{
+                                controller_backend:true,controllers:vec![ControllerInputSample{
+                                    id:1,..Default::default()
+                                }],..Default::default()
+                            })?;
+                            runtime.tick(8,InputFrame::default())?;
+                            vm.step(&mut runtime.host,InputFrame::default(),1_000_000)?;
+                            runtime.tick(0,InputFrame::default())?;
+                            let live=vm.state.as_mut().context("same mounted A0 after physical Cross")?;
+                            assert!(live.stage.current_player_component()==Some(owner));
+                            assert!(live.uc1_a0_medium_offer.is_none(),"held input is not another Cross edge");
+                            let sample=runtime.host.query_engine(CLIENT,EngineQuery::EntityPoseSeed(owner.entity))?;
+                            let sample:serde_json::Value=serde_json::from_slice(&sample)?;
+                            let layer=sample["animation"]["layers"].as_array().and_then(|layers|
+                                layers.iter().find(|l|l["clip"]=="idle^jump-onto-1m-close" && l["weight"]==1.));
+                            if let Some(layer)=layer {
+                                let seconds=layer["time"].as_f64().context("stock authored close sample clock")?;
+                                ensure!((0.15..0.216).contains(&seconds),"accepted carrier sample {seconds} outside actual phase");
+                                if seen.is_none() {
+                                    use uc1_jungle_pickup_action::{MediumJumpAp,MediumJumpLifetime};
+                                    let probe=live.uc1_a0_medium_open_carrier.as_ref()
+                                        .context("in-phase opened AP carrier must still own this first sample")?;
+                                    let age=live.stage.now-probe.since;
+                                    ensure!((age-seconds).abs()<0.000_01,"stale pose: clock {seconds}, frame age {age}");
+                                    let ap=MediumJumpAp{player:owner,base:probe.offer.base,
+                                        move_incarnation:probe.offer.move_serial,ap_head:probe.head};
+                                    if let Some(jump)=probe.jump.as_ref() {
+                                        let active=jump.active(owner,probe.head)
+                                            .context("same Stage must host original deferred Jump")?;
+                                        assert!(live.uc1_jungle_move.current_ordinary_move(owner,probe.offer.base).is_none());
+                                        assert!(active.player==owner);
+                                        process_receipt=Some(active.incarnation);
+                                        seen=Some(seconds);
+                                        continue;
+                                    }
+                                    // The independent pose-only fixture keeps the old
+                                    // compatibility Move; check the scheduler model locally.
+                                    let mut model_move=live.uc1_jungle_move.clone();
+                                    assert_eq!(jump_model.queue(ap,&model_move,Some(3)),None);
+                                    assert_eq!(jump_model.queue(ap,&model_move,Some(4)),None);
+                                    let selected=jump_model.queue(ap,&model_move,Some(5))
+                                        .context("retail lower priority owns pending Jump")?;
+                                    assert_eq!(selected,MediumJumpLifetime::DESCRIPTOR);
+                                    assert_eq!(model_move.current_ordinary_move(owner,ap.base),Some(ap.move_incarnation));
+                                    assert!(jump_model.active(owner,ap.ap_head).is_none());
+                                    let entered=jump_model.enter(owner,ap.ap_head,selected,&mut model_move)
+                                        .context("same-player native scheduler model publishes new +50")?;
+                                    assert_eq!(jump_model.active(owner,ap.ap_head).map(|x|x.incarnation),Some(entered.incarnation));
+                                    assert_eq!(model_move.current_ordinary_move(owner,ap.base),None);
+                                    assert_eq!(live.uc1_jungle_move.current_ordinary_move(owner,ap.base),Some(ap.move_incarnation));
+                                    process_receipt=Some(entered.incarnation);
+                                    seen=Some(seconds);
+                                }
+                            }
+                            if std::env::var_os("ND_TEST_UC1_A0_EAST_MEDIUM_FIRST_BODY").is_some()
+                                && let Some(mid)=live.uc1_a0_medium_open_carrier.as_ref()
+                                    .and_then(|probe|probe.mid.as_ref())
+                                && let Some((xyz,velocity,cut))=mid.body_receipt.as_ref()
+                            {
+                                let root=live.player.as_ref().context("same live player after first body step")?;
+                                assert_eq!(root.position,xyz.to_array());
+                                if let Some((requested,retry))=mid.late_lower {
+                                    assert_eq!(mid.body_frames,21);
+                                    assert_eq!(process_receipt,Some(1));
+                                    assert_eq!(root.entity,Some(owner.entity));
+                                    assert!(live.stage.current_player_component()==Some(owner));
+                                    assert!(requested.abs_diff_eq(
+                                        Vec3::new(-78.2003402709961,-0.30107972025871277,-11.656375885009766),1e-6));
+                                    assert!(Vec3::from_array(retry.lower_center).abs_diff_eq(
+                                        Vec3::new(-78.59687805175781,0.26975998282432556,-11.688971519470215),1e-6));
+                                    assert!(Vec3::from_array(retry.delta).abs_diff_eq(
+                                        Vec3::new(-0.08735137432813644,-0.4922582507133484,-0.007180569693446159),1e-7));
+                                    let accepted:[f32;3]=serde_json::from_value(sample["transform"]["translation"].clone())?;
+                                    assert_eq!(accepted,xyz.to_array());
+                                    eprintln!("East same physical Jump authority proposes #22 {requested}; real original lower zero selects live retry {retry:?}; previous #21 remains engine body pending both later results");
+                                    return Ok(());
+                                }
+                                let accepted: [f32;3]=serde_json::from_value(
+                                    sample["transform"]["translation"].clone())?;
+                                assert_eq!(accepted,xyz.to_array(), "engine scene did not receive the same root motion");
+                                let tick=(live.stage.now*300.).round() as u64;
+                                let rotation=mid.world.orientation_at(mid.head,tick,mid.orientations[0],mid.orientations[1])
+                                    .context("same embedded native transition owns orientation")?;
+                                let accepted_euler:[f32;3]=serde_json::from_value(
+                                    sample["transform"]["rotation_degrees"].clone())?;
+                                assert_eq!(accepted_euler,[0.,root.yaw.to_degrees(),0.]);
+                                assert!((root.yaw-yaw_of(rotation.to_array())).abs()<1e-6);
+                                assert_eq!(root.entity,Some(owner.entity));
+                                assert_eq!(process_receipt,Some(1));
+                                if std::env::var_os("ND_TEST_UC1_A0_EAST_MEDIUM_OWNED_JUMP").is_some() {
+                                    let probe=live.uc1_a0_medium_open_carrier.as_ref()
+                                        .context("same original control owner for engine body write")?;
+                                    assert!(probe.jump.as_ref().and_then(|jump|jump.active(owner,probe.head)).is_some());
+                                    assert!(live.uc1_jungle_move.current_ordinary_move(owner,probe.offer.base).is_none());
+                                    eprintln!("East deferred Jump4 owns returned +50 while original Move is retired on the same Stage");
+                                }
+                                assert!(xyz.y>lower.y && xyz.x>lower.x);
+                                assert!(velocity.y>0. && velocity.x>0. && velocity.z==0.);
+                                let votes=match cut {
+                                    Uc1MediumBodySupportCut::Primaries(votes)=>votes,
+                                    Uc1MediumBodySupportCut::EstablishedFallback(displacement,supported)=>{
+                                        assert!(!supported);
+                                        let expected=match mid.body_frames {
+                                            6=>(Vec3::new(-78.4847259521,-0.7250891924,-11.6563758850),
+                                                [0xbe35_8600,0xbef0_834c,0x3c8c_7800]),
+                                            8=>(Vec3::new(-78.44731140,-0.66929847,-11.65637589),
+                                                [0xbe6a_be00,0xbee6_070a,0x3c9b_d200]),
+                                            10=>(Vec3::new(-78.41737366,-0.62466592,-11.65637589),
+                                                [0xbe94_a300,0xbed4_2cfa,0x3c8b_0e00]),
+                                            12=>(Vec3::new(-78.37995148,-0.56887513,-11.65637589),
+                                                [0xbeb5_1500,0xbeb9_e1e6,0x3c00_0400]),
+                                            14=>(Vec3::new(-78.34253693,-0.51308447,-11.65637589),
+                                                [0xbecc_b300,0xbe9e_a808,0xbc13_9800]),
+                                            16=>(Vec3::new(-78.30511475,-0.45729372,-11.65637589),
+                                                [0xbedb_6c00,0xbe86_6cf1,0xbd0a_5d00]),
+                                            18=>(Vec3::new(-78.26770020,-0.40150303,-11.65637589),
+                                                [0xbee2_5200,0xbe68_304c,0xbd89_8980]),
+                                            20=>(Vec3::new(-78.23776245,-0.35687050,-11.65637589),
+                                                [0xbee2_ed00,0xbe55_7912,0xbdcf_0d80]),
+                                            22=>(Vec3::new(-78.20034027,-0.30107972,-11.65637589),
+                                                [0xbf00_5100,0xbed6_0113,0xbd17_9c00]),
+                                            24=>(Vec3::new(-78.16292572,-0.24528903,-11.65637589),
+                                                [0xbf0a_e980,0xbebd_2d68,0x3d5a_2a00]),
+                                            28=>(Vec3::new(-78.08808136,-0.13370761,-11.65637589),
+                                                [0xbf15_4b00,0xbeb7_cfcf,0x3d67_2900]),
+                                            30=>(Vec3::new(-78.05815125,-0.08907504,-11.65637589),
+                                                [0xbf19_7c80,0xbeb5_860c,0x3d6d_a700]),
+                                            _=>panic!("unexpected native fallback frame {}",mid.body_frames),
+                                        };
+                                        assert!(xyz.abs_diff_eq(expected.0,1e-6),
+                                            "frame {} produced actual {xyz}; expected native {}",mid.body_frames,expected.0);
+                                        let amount=if mid.body_frames==22{0.00002}else{0.000001};
+                                        assert!(glam::Vec3::from_array(*displacement).abs_diff_eq(
+                                            glam::Vec3::from_array(expected.1.map(f32::from_bits)),amount),
+                                            "later fallback world vector {displacement:?} vs native {:?}",expected.1.map(f32::from_bits));
+                                        eprintln!("East actual body write #{} {xyz}; original separate dual PAT3 fallback accepted {displacement:?}, +134=false; root itself unchanged",mid.body_frames);
+                                        let final_late=mid.body_frames==30
+                                            && std::env::var_os("ND_TEST_UC1_A0_EAST_MEDIUM_TERMINAL_BODY").is_none()
+                                            || mid.body_frames==24
+                                            && std::env::var_os("ND_TEST_UC1_A0_EAST_MEDIUM_LATE_LOWER_CONSENSUS").is_none()
+                                            || mid.body_frames==22
+                                            && std::env::var_os("ND_TEST_UC1_A0_EAST_MEDIUM_LATE_LOWER_REPRISE").is_none();
+                                        if !final_late && std::env::var_os("ND_TEST_UC1_A0_EAST_MEDIUM_FIRST_REACQUIRE").is_some() {
+                                            continue;
+                                        }
+                                        return Ok(());
+                                    }
+                                    Uc1MediumBodySupportCut::TerminalColdSupport=>{
+                                        assert_eq!(mid.body_frames,31);
+                                        assert!(xyz.abs_diff_eq(Vec3::new(-78.03569794,-0.05560064,-11.65637589),1e-6));
+                                        if std::env::var_os("ND_TEST_UC1_A0_EAST_MEDIUM_TERMINAL_KNEE").is_some() {
+                                            let Some((clock,sid,fades))=mid.knee_offer else{continue;};
+                                            let finished=mid.settled_terminal.context("actual same-root warm terminal receipt")?;
+                                            if std::env::var_os("ND_TEST_UC1_A0_EAST_KNEE_NONZERO_SKIN").is_some()
+                                                && let Some((skin_tick,time,weight))=mid.knee_skin_step
+                                            {
+                                                assert!(matches!(skin_tick.checked_sub(clock),Some(2|3)));
+                                                assert_eq!(skin_tick,tick);
+                                                assert!((time-0.008).abs()<1e-8);
+                                                assert!((weight-0.018176).abs()<1e-8);
+                                                let rows=sample["animation"]["layers"].as_array().context("same accepted next native pose")?;
+                                                assert_eq!(rows.len(),2);
+                                                assert_eq!(rows[0]["clip"],"jump-onto-1m-close");
+                                                assert_eq!(rows[1]["clip"],"jump-up-1.5m^ledge-knee");
+                                                assert_eq!(rows[1]["time"].as_f64().unwrap() as f32,time);
+                                                assert_eq!(rows[1]["weight"].as_f64().unwrap() as f32,weight);
+                                                assert_eq!(rows[0]["weight"].as_f64().unwrap() as f32,1.-weight);
+                                                eprintln!("East same engine entity accepts first nonzero Knee skin at stock tick {skin_tick}, sample {time}, weight {weight}; AP/world and resumed Move omitted.");
+                                                return Ok(());
+                                            }
+                                            assert!(clock>finished && clock==tick);
+                                            assert_eq!((sid,fades.primary_span,fades.secondary_span,fades.curve),
+                                                (0xb247_4ef3,0.1,0.2,0));
+                                            eprintln!("East same Jump4 world completed at stock tick {finished}, genuine neutral at {clock} offers authored idle-knee graph and fades; no mirrored AP delivery, Move successor or second root write");
+                                            if std::env::var_os("ND_TEST_UC1_A0_EAST_OWNED_KNEE_AP").is_some() {
+                                                let owner_receipt=live.uc1_a0_medium_open_carrier.as_ref()
+                                                    .and_then(|probe|probe.cached_mirror)
+                                                    .context("scoped same-player pre-Jump mirror receipt")?;
+                                                assert!(owner_receipt.saved_attachment && !owner_receipt.live_after_enter);
+                                                let ap=mid.knee_ap.as_ref().context("same-owner Knee graph AP and separate Pool16 reference")?;
+                                                assert!(ap.first.0.abs_diff_eq(*xyz,1e-7));
+                                                assert!(ap.later.0.abs_diff_eq(Vec3::new(-78.027504,-0.15560064,-11.543635),2e-6));
+                                                assert!(ap.cached_later.0.abs_diff_eq(Vec3::new(-78.06937,-0.15560064,-11.764282),2e-6));
+                                                assert!([ap.first,ap.later,ap.cached_later].iter().all(|(_,q)|
+                                                    q.abs_diff_eq(glam::Quat::from_xyzw(0.,0.77019125,0.,0.63781297),5e-7)));
+                                                eprintln!("East exact Knee AP consumes live graph mirror 0 and differs from retained Pool16 mirror 1: common first {:?}, node terminal {:?}, independent cached-world reference {:?}. No nonzero AP body commit.",ap.first,ap.later,ap.cached_later);
+                                                if std::env::var_os("ND_TEST_UC1_A0_EAST_KNEE_NATIVE_CHANNELS").is_some() {
+                                                    use crate::uc1_player_graph::GroundLeafPhase;
+                                                    let probe=live.uc1_a0_medium_open_carrier.as_ref().unwrap();
+                                                    let (_,clips)=live.player_rig.as_ref().and_then(Option::as_ref)
+                                                        .context("actual Player clip bank")?;
+                                                    let knee=clips.iter().find(|clip|clip.name=="jump-up-1.5m^ledge-knee")
+                                                        .context("actual Knee leaf")?;
+                                                    let first=GroundLeafPhase::at(0.).unwrap();
+                                                    let next=GroundLeafPhase::at(0.015).unwrap();
+                                                    let stock=probe.offer.fit.idle_knee_channels(knee,owner_receipt,first,next)
+                                                        .context("two real stock Knee channel producers")?;
+                                                    assert!(stock.align_delta.abs_diff_eq(
+                                                        Vec3::new(-0.00348600931,-0.00300002098,-0.000388979912),3e-7));
+                                                    assert!(stock.graph_ap.0.abs_diff_eq(
+                                                        Vec3::new(-78.0354309082,-0.0586006343,-11.6528787613),2e-6));
+                                                    assert!(probe.offer.fit.idle_knee_channels(knee,owner_receipt,next,first).is_none());
+                                                    eprintln!("East same mounted graphics owner: directed .015 original Align delta {:?}, independent AP position {:?}. No fader output or nonzero body accepted.",
+                                                        stock.align_delta,stock.graph_ap.0);
+                                                }
+                                                if std::env::var_os("ND_TEST_UC1_A0_EAST_KNEE_POSE_BIRTH").is_some() {
+                                                    let head=mid.knee_graph_entered.context("stock same-owner initial knee graph")?;
+                                                    assert_eq!((head.selector,head.generation),(sid,mid.head.generation));
+                                                    let rows=sample["animation"]["layers"].as_array().context("accepted CPU animation layers")?;
+                                                    assert_eq!(rows.len(),2);
+                                                    assert_eq!(rows[0]["clip"],"jump-onto-1m-close");
+                                                    assert_eq!(rows[1]["clip"],"jump-up-1.5m^ledge-knee");
+                                                    assert_eq!(rows[0]["weight"],1.);
+                                                    assert_eq!(rows[1]["weight"],0.);
+                                                    assert_eq!(rows[1]["time"],0.);
+                                                    assert_eq!(rows[0]["source"],rows[1]["source"]);
+                                                    eprintln!("East same scene entity received original Knee incoming graph at time 0, with outgoing pose at weight 1 and unchanged actual root.");
+                                                    if std::env::var_os("ND_TEST_UC1_A0_EAST_KNEE_NEXT_MOVE").is_some() {
+                                                        let probe=live.uc1_a0_medium_open_carrier.as_ref().unwrap();
+                                                        assert!(probe.jump.as_ref().unwrap().outgoing_move_is_posted(
+                                                            owner,probe.head,&live.uc1_jungle_move));
+                                                        assert!(live.uc1_jungle_move.current_ordinary_move(owner,probe.offer.base).is_none());
+                                                        eprintln!("East same Jump4 still owns +50; stock Knee completion posts priority-four Move in +54 without retirement, reactivation or body write.");
+                                                    }
+                                                }
+                                            }
+                                            if std::env::var_os("ND_TEST_UC1_A0_EAST_KNEE_NONZERO_SKIN").is_some() {continue;}
+                                        }else{
+                                            eprintln!("East actual Jump4 body #31 at original .25s endpoint {xyz}; cold miss plus three original zero-motion alternate rounds leave support=true. No selected edge normal or Knee completion assigned.");
+                                        }
+                                        return Ok(());
+                                    }
+                                    Uc1MediumBodySupportCut::EstablishedInvariantUnsupported([short,long])=>{
+                                        assert_eq!(mid.body_frames,26);
+                                        assert!(xyz.abs_diff_eq(Vec3::new(-78.12550354,-0.18949832,-11.65637589),0.000001));
+                                        assert!(*short>0.6726 && *long<0.6727 && short<=long);
+                                        eprintln!("East actual body write #26 {xyz}; both original lower PAT3 carriers, including the adjacent edge uncertainty, leave +134 false and retained normal unchanged (true alternate length range {short}..{long}); no winner/auxiliary translation claimed");
+                                        continue;
+                                    }
+                                    Uc1MediumBodySupportCut::ReacquiredCold([fraction,normal_y])=>{
+                                        let normal=match mid.body_frames{23|25|27=>5744_i16,29=>8627,21=>5780,13..=20=>6971, _=>32734};
+                                        assert_eq!(*normal_y,f32::from(normal)/32768.);
+                                        let (root,want)=match mid.body_frames {
+                                            7=>(Vec3::new(-78.46975708,-0.70277286,-11.65637589),
+                                                f32::from_bits(0x3f33_5631)),
+                                            9=>(Vec3::new(-78.43234253,-0.64698213,-11.65637589),f32::from_bits(0x3f47_d1bd)),
+                                            11=>(Vec3::new(-78.39492035,-0.59119147,-11.65637589),f32::from_bits(0x3f5c_4d4d)),
+                                            13=>(Vec3::new(-78.3575058,-0.53540075,-11.65637589),
+                                                f32::from_bits(0x3f62_b413)),
+                                            15=>(Vec3::new(-78.32756805,-0.49076819,-11.65637589),
+                                                f32::from_bits(0x3f41_605c)),
+                                            17=>(Vec3::new(-78.29014587,-0.43497747,-11.65637589),
+                                                0.59264707565),
+                                            19=>(Vec3::new(-78.25273132,-0.37918675,-11.65637589),
+                                                0.42996710539),
+                                            21=>(Vec3::new(-78.21530914,-0.32339606,-11.65637589),
+                                                0.25430124998),
+                                            23=>(Vec3::new(-78.17788696,-0.26760533,-11.65637589),
+                                                0.03598102555),
+                                            25=>(Vec3::new(-78.14795685,-0.22297277,-11.65637589),0.),
+                                            27=>(Vec3::new(-78.11053467,-0.16718206,-11.65637589),0.),
+                                            29=>(Vec3::new(-78.07312012,-0.11139135,-11.65637589),0.),
+                                            _=>panic!("unexpected native reacquired frame {}",mid.body_frames),
+                                        };
+                                        assert!(xyz.abs_diff_eq(root,0.000001));
+                                        // At +51 the hosted finite Type-E face gives
+                                        // a 9.75um travel difference from the independently
+                                        // executed original f32 worker. Keep the same PAT3
+                                        // and exact Q15 Y, bound only this face's fraction,
+                                        // and don't equate host f64 geometry with that worker.
+                                        let scalar_bound=match mid.body_frames{21=>0.000015,23=>0.000027,_=>0.000005};
+                                        assert!((fraction-want).abs()<scalar_bound,
+                                            "hosted fraction {fraction} vs native {want}, physical write {}",mid.body_frames);
+                                        eprintln!("East actual body write #{} {xyz}; original cold 786 reacquires at {fraction}, normalized Y {normal_y}, +134=true after preceding false", mid.body_frames);
+                                        if (mid.body_frames<11 && std::env::var_os("ND_TEST_UC1_A0_EAST_MEDIUM_REPEAT_DROP").is_some())
+                                            || (mid.body_frames<15 && std::env::var_os("ND_TEST_UC1_A0_EAST_MEDIUM_ROCK_VETO").is_some())
+                                            || (mid.body_frames<19 && std::env::var_os("ND_TEST_UC1_A0_EAST_MEDIUM_LATE_EDGE").is_some())
+                                            || (mid.body_frames<21 && std::env::var_os("ND_TEST_UC1_A0_EAST_MEDIUM_ZERO_WARM").is_some())
+                                            || (mid.body_frames==21 && std::env::var_os("ND_TEST_UC1_A0_EAST_MEDIUM_LATE_LOWER_REQUEST").is_some())
+                                            || (mid.body_frames==23 && std::env::var_os("ND_TEST_UC1_A0_EAST_MEDIUM_LATE_LOWER_REPRISE").is_some())
+                                            || (mid.body_frames==25 && std::env::var_os("ND_TEST_UC1_A0_EAST_MEDIUM_LATE_LOWER_CONSENSUS").is_some())
+                                            || (matches!(mid.body_frames,27|29) && std::env::var_os("ND_TEST_UC1_A0_EAST_MEDIUM_LATE_LOWER_BACKFACE").is_some()) {
+                                            continue;
+                                        }
+                                        return Ok(());
+                                    }
+                                    Uc1MediumBodySupportCut::EstablishedMiss(drop)=>{
+                                        assert_eq!(*drop,[0.,-0.5,0.]);
+                                        assert_eq!(mid.body_frames,6);
+                                        assert!(xyz.abs_diff_eq(glam::Vec3::new(
+                                            -78.4847259521,-0.7250891924,-11.6563758850),1e-6));
+                                        eprintln!("East live original Jump established short primary missed after owned body write {xyz}; emitted the distinct dual 786 drop {drop:?}; no hosted fallback solve yet");
+                                        return Ok(());
+                                    }
+                                };
+                                assert!(votes.iter().all(|vote|vote[1]==f32::from(32734_i16)/32768.
+                                    && vote[0]>0.4 && vote[0]<1.));
+                                eprintln!("East same live engine body stock kinematic step {}: {lower} -> {xyz}, velocity {velocity}; exact two primary PAT4 votes {votes:?}; test-scoped only",mid.body_frames);
+                                if std::env::var_os("ND_TEST_UC1_A0_EAST_MEDIUM_BODY_SPAN").is_none()
+                                    || (mid.body_frames==5
+                                        && std::env::var_os("ND_TEST_UC1_A0_EAST_MEDIUM_FIRST_FALLBACK").is_none())
+                                {
+                                    if mid.body_frames==5 {
+                                        assert!(xyz.y>lower.y+0.13 && xyz.x>lower.x+0.085);
+                                    }
+                                    return Ok(());
+                                }
+                                continue;
+                            }
+                            if mid_seen.is_none()
+                                && let Some(observed)=sample["animation"]["layers"].as_array().and_then(|layers|
+                                    layers.iter().find(|l|l["clip"]=="jump-onto-1m-close" && l["weight"]==1.))
+                            {
+                                let mid=live.uc1_a0_medium_open_carrier.as_ref()
+                                    .and_then(|probe|probe.mid.as_ref())
+                                    .context("first mid layer must retain the live native-clock observer")?;
+                                let tick=(live.stage.now*300.).round() as u64;
+                                let phase=mid.world.graph_phase(mid.head,tick).context("same-head native phase")?;
+                                let seen=observed["time"].as_f64().context("actual mid clip clock")?;
+                                assert!((seen-f64::from(phase.routed_word()*0.2)).abs()<1e-6);
+                                assert!(seen>0. && seen<=0.200001);
+                                mid_seen=Some(seen);
+                            }
+                        }
+                        ensure!(std::env::var_os("ND_TEST_UC1_A0_EAST_MEDIUM_FIRST_BODY").is_none(),
+                            "actual first body stage did not issue/certify a stock weak write");
+                        assert_eq!(process_receipt,Some(1));
+                        let t=mid_seen.context("same actor never received native-phase mid clip")?;
+                        eprintln!("East same actor engine carrier got original mid clip at source {t:.5}s from world +14 forced phase; no physical translate");
+
+                        let seen=seen.context("actual same actor's engine carrier did not accept mounted Pool16 close pose")?;
+                        eprintln!("East same physical Cross original clip accepted by the real engine actor carrier at {seen:.3}s; scoped test-only transport, no Jump/root claim");
+                    }
+                    return Ok(());
+                }
+                max_climb_y = max_climb_y.max(feet.y);
+                crossed_lip |= feet.x > -78.02 && feet.y > 0.3;
+                let age=tick-started;
+                if matches!(age, 1|12|30|60|120) {
+                    let cross = s.stage.gameplay_player_pad(p, s.game.as_ref()).hit(crate::pad::CROSS);
+                    let poses = s.stage.poses.contains_key(&owner.spawner);
+                    eprintln!("UC1 A0 physical Cross +{age}: root {feet}, pressed={cross}, fall={}, grip={}, ledge={}, poses={poses:?}",
+                        p.fall,p.grip.is_some(),p.ground_ledge.is_some());
+                    if age == 1 { assert!(cross,"machine sample must reach the gameplay Cross receiver"); }
+                }
+                if age==120 {
+                    ensure!(crossed_lip,"physical Cross did not carry Drake over the original A0 lip: start {lower}, peak Y {max_climb_y}, final {feet}");
+                    return Ok(());
+                }
+            }
+            let mut verify_medium_press=false;
+            if stationary_ingress_probe && wait_neutral_at_lip && launch.is_none()
+                && let (Some(origin),Some(idle))=(origin,s.uc1_neutral_idle.as_ref())
+            {
+                use crate::uc1_player_graph::GroundSteadyVelocity;
+                let ready=s.uc1_jungle_visual.returned_neutral_head(owner,origin)==Some(origin)
+                    && move_now==Some(1) && p.fall==0. && p.air_top.is_none()
+                    && p.position==last.to_array() && p.controls
+                    && s.game.as_ref().is_some_and(Game::uc1_direct_a0_world_task_quiet)
+                    && s.stage.walk_destination.is_none()
+                    && s.stage.uc1_ground_stick.is_some_and(|(actual,input)|actual==owner && input.power==0.);
+                if ready && let Some(dt)=frame_dt
+                    && s.uc1_a0_world_sources.eastern_climb_plant_support(&s.stage,owner,feet)?.is_some()
+                {
+                    let (_,count,bound,elapsed)=stationary.filter(|(root,_,_,_)|*root==feet).unwrap_or((feet,0,6.,0.));
+                    let remaining=GroundSteadyVelocity::neutral_speed_upper_bound(idle,origin,bound,dt,0.)
+                        .context("exact original neutral scalar admission")?;
+                    stationary=Some((feet,count+1,remaining,elapsed+f64::from(dt)));
+                } else {stationary=None;}
+            }
+            if wait_neutral_at_lip && coasting==0 && launch.is_none() {
                 let head=origin.and_then(|base|s.uc1_jungle_visual.returned_neutral_head(owner,base));
                 ensure!(head==origin && head.is_some() && releases>=10,
                     "at actual East lip, last stock IdleRun→GoIdle did not complete; head {head:?}, releases {releases}");
                 assert!(move_now==Some(1) && p.air_top.is_none() && p.fall==0.);
-                eprintln!("East genuine pulses finish original GoIdle on same Move at {feet}");
-                return Ok(());
+                eprintln!("East genuine pulses finish original GoIdle on same Move at {feet}; exact neutral +0x80 may participate in Cross. Completed short/regular/unresolved physical pulse releases: {observed_breakdown:?}");
+                if inspect_mirror_route {
+                    assert_eq!(observed_breakdown,[40,0,0]);
+                    assert!(exact_input_frames>400 && max_directional_gap<900,
+                        "unproven continuous short history {exact_input_frames} directional frames, maximum gap {max_directional_gap}/300s");
+                    assert!(minimum_authored_heading>=-0.45,
+                        "actual native Run180 turn-scope cut unresolved: min retained heading {minimum_authored_heading}");
+                    eprintln!("Original A0 same-owner continuous short mirror route: observed {exact_input_frames} directional frames, maximum active gap {max_directional_gap}/300s, min retained body dot {minimum_authored_heading}; quiet Run/short graph family with original zero constructor and no inbound mirror wires; no asymmetric AP yet");
+                }
+                if !cross_ingress {return Ok(());}
+                use crate::uc1_player_graph::MediumClimbFit;
+                assert!(s.game.as_ref().is_some_and(Game::uc1_direct_a0_world_task_quiet));
+                let votes=s.uc1_a0_world_sources.eastern_climb_plant_support(&s.stage,owner,feet)?
+                    .context("physical plant cannot prove both installed lip support queries")?;
+                assert!((votes[0][0]-f32::from_bits(0x3edb_642d)).abs()<4e-7);
+                assert!((votes[1][0]-f32::from_bits(0x3f1f_ef4d)).abs()<4e-7);
+                assert_eq!(votes[0][1],votes[1][1]);
+                assert!(s.uc1_a0_world_sources.eastern_climb_plant_support(&s.stage,owner,feet+Vec3::Y)?.is_none());
+                eprintln!("East planted real root original primary support both prior forms: {votes:?}");
+                if stationary_ingress_probe {
+                    let (registered,count,bound,elapsed)=stationary.context("same-owner original stationary speed cut")?;
+                    ensure!(registered==feet && count>=51 && bound==0.,
+                        "neutral speed bound unresolved: {count} accepted frames over {elapsed}s, {bound} m/s at {registered}");
+                    eprintln!("East original idle speed upper bound zero over {count} closed planted frames and {elapsed:.3}s of world time (conditional on ordinary 6 m/s boundary)");
+                }
+
+                let row15=s.stage.ground.feature_edges_near(feet,2.,|edge| edge.flags==0x8006)
+                    .into_iter().find(|(id,_,parent)|*id==15 && parent.is_none())
+                    .map(|(_,edge,_)|edge).context("original world-space A0 row 15")?;
+                let fit=MediumClimbFit::interior(feet,Vec3::X,&row15)
+                    .context("original row 15 interior admits this genuine controlled approach")?;
+                ensure!(MediumClimbFit::interior(feet,Vec3::NEG_X,&row15).is_none(),
+                    "opposite physical direction must not resolve the same feature");
+                ensure!(s.uc1_a0_world_sources.eastern_medium_climb_fit(&s.stage,owner,fit)?.is_some(),
+                    "no complete original medium geometry/foreground prefix at actual same-owner East neutral {feet}: {fit:?}");
+                medium_previous_lens=s.stage.camera_view.map(|(_,forward,_,_)|Vec3::from_array(forward));
+                verify_medium_press=true;
+                launch=Some((tick,feet));
             }
-            if !wait_neutral_at_lip && planar.distance(Vec2::new(route[next].0,route[next].1))
-                < if half_steps{0.045}else if next<4{0.23}else{0.14}
-            {
+            if !wait_neutral_at_lip && launch.is_none() && (!probe_climb || next + 1 < route.len()) && planar.distance(Vec2::new(route[next].0,route[next].1))<if half_steps{0.045}else if next<4{0.23}else{0.14} {
                 eprintln!("UC1 A0 real pad waypoint {next} tick {tick}: {feet}");
                 next+=1;
                 if next==route.len() {
-                    assert!(half_steps);
-                    assert_eq!(move_now,Some(1));
-                    assert!(p.air_top.is_none() && p.fall==0.);
-                    assert!(planar.distance(Vec2::new(-78.44,-11.68))<0.21 && feet.y<0.);
-                    if !pulsed {return Ok(());}
-                    wait_neutral_at_lip=true;
-                    if coasting==0 {coasting=314;}
+                    if half_steps {
+                        assert_eq!(move_now,Some(1));
+                        assert!(p.air_top.is_none() && p.fall==0.);
+                        assert!(planar.distance(Vec2::new(-78.44,-11.68))<0.21 && feet.y<0.);
+                        if !pulsed {
+                            eprintln!("East half-frame physical contour retains the same Move at original climb approach {feet}; no Cross/AI claim");
+                            return Ok(());
+                        }
+                        wait_neutral_at_lip=true;
+                        if coasting==0 {coasting=314;}
+                    } else {
+                    let volume=s.stage.regions.iter().find(|(r,_)|r.name=="gate-kick-2")
+                        .context("original gate region")?;
+                    assert!(volume.0.contains_local(feet+s.task_origin));
+                    return Ok(());
+                    }
                 }
             }
+            if feet.distance_squared(last)<1e-6 {still+=1;}else{still=0;}
+            let press=verify_medium_press || probe_climb && next == route.len()-1 && still==16 && launch.is_none()
+                && (-78.64..-78.05).contains(&feet.x) && (-11.88..-11.43).contains(&feet.z)
+                && (-1.08..-0.70).contains(&feet.y) && p.fall==0.;
+            if press && !verify_medium_press {
+                launch=Some((tick,feet));
+                let mounted = s.stage.ground.feature_edges_near(feet, 2., |edge| edge.flags & 2 != 0);
+                let base=s.stage.uc1_neutral_graph_origin();
+                let move_state=base.and_then(|b|s.uc1_jungle_move.current_ordinary_move(owner,b));
+                let graph=runtime.host.engine.world.entities(CLIENT).into_iter()
+                    .find(|(entity,_,_)|*entity==owner.entity).and_then(|(_,_,draw)|draw.animation.clone())
+                    .map(|pose|pose.layers.into_iter().map(|layer|(layer.clip,layer.weight)).collect::<Vec<_>>());
+                eprintln!("UC1 A0 planted owner {} gen {} at {feet}; owned Move {move_state:?}, current graph layers {graph:?}; authored near candidates {mounted:?}",
+                    owner.entity, owner.generation);
+                ensure!(!mounted.is_empty(),"A0 authored climb geometry did not mount");
+            }
+            ensure!(launch.is_some() || pulsed || still<90,"A0 genuine stick step blocked at waypoint {next}, tick {tick}, root {feet}, fall velocity {}",
+                p.fall);
             last=feet;
             let mut magnitude=1.;
             if pulsed {
                 if coasting>0 {
                     coasting-=1;
                     magnitude=0.;
-                    if coasting==0 && origin.is_some_and(|base|
-                        s.uc1_jungle_visual.returned_neutral_head(owner,base)==Some(base)) {releases+=1;}
+                    if coasting==0 {
+                        let completed=origin.and_then(|base|s.uc1_jungle_visual.completed_brake_kind(owner,base));
+                        let index=match completed{Some(true)=>0,Some(false)=>1,None=>2};
+                        observed_breakdown[index]+=1;
+                        if origin.is_some_and(|base|s.uc1_jungle_visual.returned_neutral_head(owner,base)==Some(base)){
+                            releases+=1;
+                        }
+                    }
                 } else if !wait_neutral_at_lip {
                     magnitude=if pulse<4 {0.3}else{0.85};
                     pulse+=1;
@@ -49138,10 +50952,13 @@ pub(crate) mod tests {
                     if pulse==18 {pulse=0;coasting=314;}
                 }
             }
-            let direction=route.get(next).map_or(Vec2::ZERO,
-                |&(x,z)|(Vec2::new(x,z)-planar).normalize_or_zero())*magnitude;
+            if verify_medium_press {magnitude=0.60;}
+            let direction=if launch.is_some() { Vec2::X } else {
+                route.get(next).map_or(Vec2::ZERO,|&(x,z)|(Vec2::new(x,z)-planar).normalize_or_zero())
+            }*magnitude;
             let forward=Vec2::new(p.view_yaw.sin(),-p.view_yaw.cos());
             let mut pad=ControllerInputSample{id:1,..Default::default()};
+            if press { pad.buttons[ControllerButton::South as usize]=1.; }
             pad.axes[ControllerAxis::LeftX as usize]=direction.dot(Vec2::new(-forward.y,forward.x));
             pad.axes[ControllerAxis::LeftY as usize]=direction.dot(forward);
             runtime.host.publish_input_sources(InputSourcesFrame{controller_backend:true,controllers:vec![pad],
@@ -49165,6 +50982,144 @@ pub(crate) mod tests {
     #[ignore = "mounts unmodified Jungle A0/A1; directs only two original region callbacks"]
     fn uc1_retail_jungle_prestart_timer_streams_and_carries_same_player_to_a1() -> Result<()> {
         uc1_retail_jungle_wave_fixture(true,false)
+    }
+
+    #[cfg(feature = "runtime")]
+    #[test]
+    #[ignore = "mounts the retail A2 encounter-1a Continue in A1; only observes authentic runtime birth and sight"]
+    fn uc1_retail_a2_encounter_1a_uses_authored_continue_without_directed_birth() -> Result<()> {
+        use crysirror_core::service::{ControllerInputSample,InputSourcesFrame};
+        let disc=std::path::PathBuf::from(std::env::var_os("ND_UC1_MAIN").context("set ND_UC1_MAIN")?);
+        let game_root=disc.ancestors().nth(4).context("installed original PS3 game directory")?;
+        let writable=std::path::PathBuf::from("/tmp").join(format!("crysirror-uc1-a2-continue-observer-{}",std::process::id()));
+        struct Scratch(std::path::PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {let _=std::fs::remove_dir_all(&self.0);}
+        }
+        std::fs::create_dir(&writable)?;
+        let writable=Scratch(writable);
+        let project=serde_json::from_value(json!({
+            "schema":2,"name":"UC1 original A2 encounter Continue witness","content_revision":"1",
+            "canvas":[1280,720],"assets":"PS3_GAME",
+            "clients":[{"name":"fixture-transport","adapter":"crysirror-script-v1","game":"transport","program":[]}]
+        }))?;
+        let mut runtime=crysirror_runtime::runtime::Runtime::with_asset_root(project,game_root,
+            &writable.0,crysirror_runtime::AdapterRegistry::default())?;
+        let mut vm=NaughtyDogVm::new(CLIENT,Config{title:Some("uc1".into()),
+            task:Some("jungle-a-2/encounter-1a".into()),..Default::default()})?;
+        let mut birth=None;
+        let mut last_census=None;
+        let mut count_ready=0;
+        let mut seen=None;
+        let mut idle_clocks=[None;3];
+        for _ in 0..720 {
+            let neutral=ControllerInputSample {id:1,..Default::default()};
+            runtime.host.publish_input_sources(InputSourcesFrame{controller_backend:true,controllers:vec![neutral],
+                ..Default::default()})?;
+            runtime.tick(16,InputFrame::default())?;
+            vm.step(&mut runtime.host,InputFrame::default(),1_000_000)?;
+            runtime.tick(0,InputFrame::default())?;
+            let Some(session)=vm.state.as_ref().filter(|s|s.started && s.pending.is_empty()) else {continue;};
+            let (Some(g),Some(owner),Some(player))=(session.game.as_ref(),session.stage.current_player_component(),
+                session.player.as_ref()) else{continue;};
+            if birth.is_none() {
+                let (chapter,sub)=g.rt.inner.task.context("actual restored task")?;
+                assert_eq!(g.rt.inner.tasks.nodes[chapter].id,sid("jungle-a-2"));
+                let task=&g.rt.inner.tasks.nodes[chapter].subnodes[sub];
+                assert_eq!(task.id,sid("encounter-1a"));
+                assert_eq!(task.level,"jungle-a-1");
+                assert_eq!(task.continue_player.as_deref(),Some("continue-player-ja1-encounter1-1"));
+                assert_eq!(owner.spawner,sid("continue-player-ja1-encounter1-1"));
+                assert!(session.stage.level_spawned(sid("jungle-a-1")));
+                assert_eq!(task.continue_camera.as_deref(),Some("continue-camera-ja1-encounter1-1"));
+                let plan=session.plan.as_ref().context("stock A2/1a load plan")?;
+                assert_eq!(g.rt.inner.tasks.uc1_a2_first_encounter_world((chapter,sub)),Some("world-1"));
+                assert!(session.loaded_uc1_packages.contains("world-1-ingame"));
+                let (region,scheme,shown,hidden)=plan.regions.iter()
+                    .find(|row|row.0=="level-load-3").context("stock saved camera selected level-load-3")?;
+                assert_eq!(*scheme,1);
+                assert!(shown.iter().map(String::as_str)
+                    .eq(["jungle-a-0","jungle-a-1","jungle-a-2","sky-jungle"]));
+                assert!(hidden.is_empty());
+                assert!(session.loaded_uc1_packages.contains("jungle-a-2"));
+                assert!(session.loaded_uc1_packages.contains("jungle-a-2-ingame"));
+                let residents=["warrior-110","warrior-111","warrior-112"].map(|name|sid(name));
+                for id in residents {
+                    let row=session.stage.spawners.get(&id).context("authored A2-ingame warrior")?;
+                    assert_eq!(row.process_type,sid("warrior"));
+                }
+                eprintln!("A2/1a mounted {:?} via stock {region} scheme {scheme}: first three authored residents, no NPC birth injected",shown);
+                for (index,id) in residents.into_iter().enumerate(){
+                    assert!(session.stage.uc1_npc_control_ready(id),"native A2 automatic Warrior must register");
+                    assert!(session.stage.visible.contains(&id));
+                    let chosen=&session.stage.spawners[&id];
+                    let ctrl=&session.stage.uc1_npc_controls[&id];
+                    assert_eq!(chosen.art_group.as_deref(),
+                        Some(["pir-smg-1a","pir-smg-2a","pir-smg-3a"][index]));
+                    assert_eq!(ctrl.skills,0x7e02);
+                    assert!(!ctrl.requested_combat_birth && ctrl.ordinary_vision.is_some());
+                    let weapon=ctrl.initial_weapon.context("original A2 NPC weapon")?;
+                    assert_eq!((weapon.id,weapon.loaded), if index==1 {(sid("pistol-semi-a"),8)}
+                        else{(sid("assault-rifle-a"),30)});
+                    assert!(ctrl.ordinary_sight.is_none(),"first registration must not synthesize acquisition");
+                }
+                assert!(["warrior-132","warrior-681"].into_iter().map(sid)
+                    .all(|id| !session.stage.uc1_npc_controls.contains_key(&id)));
+                birth=Some(owner);
+                eprintln!("A2/1a genuine original Continue {:?} actor={}/{} root={:?} manager={:?}",
+                    task.continue_player,owner.entity,owner.generation,player.position,task.manager);
+            }
+            assert!(birth==Some(owner),"probe must retain the same current original Continue actor");
+            let living=runtime.host.engine.world.entities(CLIENT);
+            for (i,name) in uc1_a2_warriors::ACTORS.iter().enumerate(){
+                let [id]=session.stage.entities[&sid(name)].as_slice() else{panic!("unique original Warrior");};
+                let (_,generation,body)=living.iter().find(|(entity,_,_)|entity==id)
+                    .context("same mounted Warrior drawable")?;
+                let [base,x,y]=body.animation.as_ref().context("original A2 published pose")?.layers.as_slice()
+                    else{panic!("the composed original ordinary pose has three leaves");};
+                assert!(body.visible && base.clip=="idle" && base.looping && base.speed==1.0);
+                assert!(x.joint_delta && y.joint_delta && x.speed==0. && y.speed==0.);
+                if let Some((entity,incarnation,prior))=idle_clocks[i]{
+                    assert_eq!((entity,incarnation),(*id,*generation));
+                    assert!(base.time>=prior,"retained animation was unnecessarily restarted");
+                }
+                idle_clocks[i]=Some((*id,*generation,base.time));
+            }
+            let mut roster=session.stage.uc1_npc_controls.iter().filter_map(|(&actor,ctrl)|
+                (session.stage.visible.contains(&actor) && session.stage.uc1_npc_control_ready(actor))
+                    .then_some((actor,ctrl.requested_combat_birth,ctrl.ordinary_vision.is_some(),
+                        ctrl.ordinary_sight.is_some())))
+                .collect::<Vec<_>>();
+            roster.sort_unstable();
+            if last_census.as_ref()!=Some(&roster) {
+                eprintln!("A2/1a {:.3}s grounded={}, controls={}, original generated NPC owners (actor,combat birth,profile,ordinary row): {roster:?}",
+                    session.stage.now,player.air_top.is_none(),player.controls);
+                last_census=Some(roster);
+            }
+            let target=crate::uc1_npc::SightOwner{entity:owner.entity,generation:owner.generation};
+            seen=session.stage.uc1_npc_controls.iter().find_map(|(&actor,ctrl)|
+                (!ctrl.requested_combat_birth
+                    && ctrl.ordinary_sight.as_ref().and_then(|row|row.latest_contact())==Some(target))
+                    .then_some((actor,session.stage.now)));
+            if let Some((actor,now))=seen {
+                eprintln!("A2/1a observed ordinary native sight actor={actor:08x}, retained owner={target:?}, at {now:.3}s");
+                break;
+            }
+            count_ready+=1;
+            if count_ready==500 {break;}
+        }
+        let birth=birth.context("original A2 checkpoint did not produce its retail Continue actor")?;
+        if seen.is_none() {
+            assert!(idle_clocks.into_iter().all(|entry|entry.is_some_and(|(_,_,t)|t>2.*47./15.)),
+                "actual three stock idle pose clocks must remain live for two complete graph cycles");
+            eprintln!("A2 original three ambient base idle owners repeated with fixed additive axes: {idle_clocks:?}");
+        }
+        eprintln!("A2/1a original Continue actor={} observed for {count_ready} frames without injection; contact={seen:?}",
+            birth.entity);
+        if std::env::var_os("ND_TEST_UC1_A2_REQUIRE_ORDINARY_SIGHT").is_some() {
+            ensure!(seen.is_some(),"original A2/1a checkpoint booted, but no native ordinary acquisition");
+        }
+        Ok(())
     }
 
     #[cfg(feature = "runtime")]
@@ -68907,6 +70862,101 @@ pub(crate) mod tests {
             assert!(carrier_draw::CarrierDraw::capture(&stage,&p,0).is_none());
             p.air_top=None;
         }
+        Ok(())
+    }
+
+    #[cfg(feature = "runtime")]
+    #[test]
+    #[ignore = "checks the stock A0 dual lower reduction from mounted Type-E, not actor movement"]
+    fn uc1_retail_pool16_later_lower_source_rejects_unresolved_competitors() -> Result<()> {
+        use crate::uc1_camera::background::Background;
+        use crate::uc1_player_graph::GroundDropZeroRetry;
+        let disc=std::path::PathBuf::from(std::env::var_os("ND_UC1_MAIN").context("ND_UC1_MAIN")?);
+        let pack=installed_archive_at(&disc,"uc1-a0-dual-first-lower","pak19.psarc")?;
+        let loaded=crate::mesh::Loaded::read(pack.open("jungle-a-0.pak")?.as_ref(),PACKAGE_LIMIT)?;
+        let a0=Background::read(&loaded,glam::Vec3::ZERO)?;
+        for (root,q,expect) in [
+            ([-78.2003402709961,-0.30107972025871277,-11.656375885009766],[-32152,5744,-2643],
+                [-78.59687805175781,0.26975998282432556,-11.688971519470215]),
+            ([-78.16292572021484,-0.24528902769088745,-11.656375885009766],[-31460,8627,3088],
+                [-78.57454681396484,0.367585152387619,-11.615972518920898]),
+        ] {
+            let row=a0.a0_drop_initial_lower_precedes_upper(root.into())?.context("mounted lower/upper initial cut")?;
+            assert_eq!((row.slot,row.surface,row.normal_q15),(0,3,q));
+            let retry=GroundDropZeroRetry::from_certified_upper_nonzero(root,row).context("actual raw lower enters native recenter")?;
+            assert!(glam::Vec3::from_array(retry.lower_center).abs_diff_eq(expect.into(),0.000001));
+        }
+        // +63 is two different essentially equal interior planes;
+        // their exact packet reduction cannot be inferred component-wise.
+        let unresolved=glam::Vec3::new(-78.12550354003906,-0.18949832022190094,-11.656375885009766);
+        assert!(a0.a0_drop_initial_lower_precedes_upper(unresolved)?.is_none());
+        let candidates=a0.a0_drop_initial_lower_possible_parents(unresolved)?
+            .context("same two original finite normals, no unique winner")?;
+        assert_eq!(candidates.iter().map(|(_,row)|row.normal_q15).collect::<Vec<_>>(),
+            [[-31460,8627,3088],[-31461,8624,3088],[-31492,8503,3109]]);
+        for (_,row) in candidates {
+            let cut=GroundDropZeroRetry::from_certified_upper_nonzero(unresolved.to_array(),row)
+                .context("one locally possible retry")?;
+            let p=glam::Vec3::from_array(cut.lower_center);
+            let d=glam::Vec3::from_array(cut.delta);
+            assert!(a0.a0_drop_late_miss_at_endpoint(p,d)?);
+            assert!(a0.a0_drop_late_miss_at_endpoint(p+glam::Vec3::Y*0.75,d)?);
+            assert!(glam::Vec3::from_array(cut.after_certified_double_miss()).length()>0.6726);
+        }
+        // +48 is a real upper initial zero-time contact, hence not here.
+        assert!(a0.a0_drop_initial_lower_precedes_upper(
+            [-78.23776245117188,-0.35687050223350525,-11.656375885009766].into())?.is_none());
+        Ok(())
+    }
+
+    #[cfg(feature = "runtime")]
+    #[test]
+    #[ignore = "requires mounted original BCAS20024 Jungle A0 Type-E"]
+    fn uc1_retail_pool16_terminal_cold_and_dual_sources_are_distinct() -> Result<()> {
+        use crate::uc1_camera::background::Background;
+        use crate::uc1_player_graph::{ground_unadvanced_zero_drop,GroundUnadvancedDrop,
+            GroundCollisionMove,select_ground_dual_contact_rows};
+        let disc=std::path::PathBuf::from(std::env::var_os("ND_UC1_MAIN").context("ND_UC1_MAIN")?);
+        let pack=installed_archive_at(&disc,"uc1-a0-dual-final-lower","pak19.psarc")?;
+        let loaded=crate::mesh::Loaded::read(pack.open("jungle-a-0.pak")?.as_ref(),PACKAGE_LIMIT)?;
+        let a0=Background::read(&loaded,glam::Vec3::ZERO)?;
+        let root=glam::Vec3::new(-78.0356979370,-0.0556006432,-11.6563758850);
+        let down=[0.,-1.,0.];
+        let mut delta=[0.,-0.5,0.];
+        assert!(a0.a0_pool16_terminal_cold_miss(
+            GroundCollisionMove::support_at(root.to_array(),false).context("outgoing cold shape")?)?,
+            "terminal original cold shape must not be inferred from overlap");
+        assert!(!a0.a0_pool16_terminal_cold_miss(
+            GroundCollisionMove::support_at(root.to_array(),true).context("wrong warm shape")?)?);
+        assert!(!a0.a0_pool16_terminal_cold_miss(
+            GroundCollisionMove::support_at([-78.07312012,-0.11139135,-11.65637589],false)
+                .context("known original earlier backside positive cold contact")?)?);
+        let lower=root+glam::Vec3::Y*0.5;
+        let upper=lower+glam::Vec3::Y*0.75;
+        for iteration in 0..3 {
+            let (plate,edge)=a0.a0_pool16_terminal_source(lower,delta.into())?
+                .with_context(||format!("original finite two candidate near-cut geometry, iteration {iteration}"))?;
+            assert_eq!(plate.normal_q15,[-8634,31318,-4284]);
+            assert!(edge.normal_q15.into_iter().zip([23966,21148,-7216])
+                .all(|(analytic,native)|i16::abs_diff(analytic,native)<=3),
+                "compare modeled radial direction to original packed edge, not a hosted write");
+            assert!(plate.signed_score>edge.signed_score && edge.signed_score>0.4996);
+            if iteration!=0 {assert!(a0.a0_drop_late_miss_at_endpoint(upper,delta.into())?);}
+            let row=select_ground_dual_contact_rows(delta,&[plate,edge])
+                .and_then(|rows|rows[0]).context("native lower active candidate")?;
+            if iteration==2 {
+                assert_eq!(row,edge);
+                assert!(matches!(ground_unadvanced_zero_drop(lower.to_array(),delta,down,0.,edge),
+                    Some(GroundUnadvancedDrop::Terminal{..})));
+            }else{
+                assert_eq!(row,plate);
+                let Some(GroundUnadvancedDrop::Retry(next))=
+                    ground_unadvanced_zero_drop(lower.to_array(),delta,down,0.,plate)
+                else {anyhow::bail!("original zero-body stays unadvanced in first two rounds")};
+                delta=next;
+            }
+        }
+        eprintln!("Original terminal A0 cold: no clip; separate native zero/zero/terminal lower response; source compared, not a live body/root write");
         Ok(())
     }
 

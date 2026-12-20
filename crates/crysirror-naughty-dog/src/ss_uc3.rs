@@ -323,6 +323,23 @@ impl Ctx<'_> {
                 ok(u32::from(self.world.uc3_current_visibility(
                     self.arg_or_self(a, n, 0), self.arg_or_self(a, n, 1))))
             }
+            // 13B9B4: the real two-object visual *script* report,
+            // not a sight ray, combat-mode override, or Vox request.
+            "npc-add-visual-combat-contact" if dc.uc3 && !dc.uc1 && n==2
+                && self.arg_or_self(a,n,1)==sid("player") =>
+            {
+                let player=sid("player");
+                let who=self.arg_or_self(a,n,0);
+                if !self.world.object_spawned(player) || self.world.player_focus_ignored() {
+                    return ok(0);
+                }
+                let generation=self.world.binding_generation(player);
+                let now=(self.world.now()*300.).round() as u64 as u32;
+                if let Some(agents)=self.world.agents() {
+                    agents.uc3_script_visual_player(who,generation,now);
+                }
+                ok(0)
+            }
             // 0x13bb28 resolves an NPC and a process separately. Contact
             // class 5 (combat), source 6 (script), not a visual ray hit.
             "npc-add-combat-contact" if dc.uc3 => {

@@ -1716,6 +1716,32 @@ fn uc3_chateau_restored_guard_records_first_clear_ordinary_sight() -> Result<()>
                 assert_eq!(script_visible, 1, "native lookup consumes this actual guard sample: {current:?}, live {}, {}",
                     s.stage.binding_generation(GUARD), s.stage.binding_generation(sid("player")));
                 assert!(current.is_some_and(|entry| entry.clear));
+                let authority=s.npcs.iter().find(|n| n.name==GUARD && n.sensor_head.is_some())
+                    .context("exact live guard pose producer")?;
+                let entity=visible.iter().find(|(id,_,_)| *id==authority.entity)
+                    .context("exact live guard rendered owner entity")?.2;
+                let published=&entity.animation.as_ref().context("live guard mixer")?.layers;
+                let rig=s.sensor_rigs.get(&authority.rig).and_then(Option::as_ref).context("live guard mounted rig")?;
+                let binding=rig.diagnostic_uc3_live_root(published)?;
+                let (scale, root_rotation, root_translation)=binding.to_scale_rotation_translation();
+                assert!(scale.abs_diff_eq(Vec3::ONE,1e-4), "non-unit root needs the original rigid projection: {scale:?}");
+                let root=entity.transform.matrix()*glam::Mat4::from_rotation_translation(root_rotation,root_translation);
+                let row=Quat::from_xyzw(-0.7071063,0.,0.,0.70710725).normalize();
+                let axis=root.transform_vector3(row*(Vec3::Y*0.5));
+                let center=root.w_axis.truncate();
+                assert!((axis.length()-0.5).abs()<1e-4);
+                // Independently reconstruct both native player spheres from
+                // the live foot root and measure distance to the mounted
+                // animated capsule segment, not to the guard's foot.
+                let center_dist=[0.5,1.3].map(|height| {
+                    let ball=hero_pos+Vec3::Y*height;
+                    let edge=(ball-center).dot(axis)/axis.length_squared();
+                    ball.distance(center+axis*edge.clamp(-1.,1.))
+                });
+                let receipts=s.stage.uc3_chateau_contact_receipts;
+                assert!(center_dist.iter().all(|d|*d>=0.999),"standing guard body penetrated: {center_dist:?}; {receipts} contact steps");
+                assert!(receipts>0,"new sight sample never ran a physical guard contact");
+                eprintln!("Chateau actual t={now:.3}: {receipts} guard contact steps, player sphere centers to posed guard segment {center_dist:?} m (minimum 1 m), original {:?}",published.iter().map(|l|(&l.clip,l.time,l.weight)).collect::<Vec<_>>());
                 confirmed=Some((now, hero_pos));
                 // Back out of the cone via the same already traversed
                 // ground, without changing a player transform or sensor.
@@ -1725,4 +1751,899 @@ fn uc3_chateau_restored_guard_records_first_clear_ordinary_sight() -> Result<()>
         }
         anyhow::bail!("authored Chateau checkpoint was not mounted")
     })?.join().map_err(|_| anyhow::anyhow!("Chateau ordinary sight verifier panicked"))?
+}
+
+#[test]
+#[ignore = "requires original BCAS25009 mounted Docks script"]
+fn uc3_docks_stock_script_visual_report_records_the_live_player_only() -> Result<()> {
+    use crate::game::ModuleSource;
+    let dir=std::env::var_os("ND_UC3_MAIN").context("set ND_UC3_MAIN")?;
+    let archive=tests::installed_archive_at(std::path::Path::new(&dir),"uc3-visual-report-context","bin.psarc")?;
+    let module="ss-grave/ss-grave-03-docks-ai";
+    let mut rt=crate::ss::Runtime::new(crate::dc::Dc::default());
+    let source=rt.dc.load(sid(module),&ModuleSource::read(&archive,module)?)?.clone();
+    assert!(rt.dc.uc3 && !rt.dc.uc1);
+    let lambda=source.base+0x6b14;
+    let (statics, code)=crate::script::lambda_code(&rt.dc,lambda)?;
+    assert_eq!(code,[0x15000000,0x3f010100,0x3f020200,0x43180100,0x43190200,0x1c000002]);
+    let observer=0x1748_e7bf;
+    let player=sid("player");
+    assert_eq!(rt.dc.mem.u32(statics)?,sid("npc-add-visual-combat-contact"));
+    assert_eq!((rt.dc.mem.u32(statics+4)?,rt.dc.mem.u32(statics+8)?),(observer,player));
+    // Directed scene fixture: use mounted authored spawners and the ordinary
+    // lifecycle; the original state-script lambda is invoked independently,
+    // so this does not imply a natural Docks story progression.
+    let pak=tests::installed_archive_at(std::path::Path::new(&dir),"uc3-docks-visual-pak","pak23.psarc")?;
+    let p=crate::mesh::Loaded::read(pak.open("grave-03-docks-barges-ingame12.pak")?.as_ref(),PACKAGE_LIMIT)?;
+    let runners=[observer,0x1a0b_c166,0x1eca_dcd1,0x008d_8cd4];
+    let catalog=crate::uc3_npc_demeanor::Catalog::read(
+        &ModuleSource::read(&archive,"npc-demeanors")?,
+        &ModuleSource::read(&archive,"npc-demeanor-matrix")?,
+    )?;
+    let mut stage=Stage {
+        now:4.25,
+        uc3_npc_demeanors:Some(Arc::new(catalog)),
+        ..Stage::default()
+    };
+    for group in p.directory.items.iter().filter(|i|i.kind=="SPAWNER_GROUP") {
+        for row in scene::spawner_records(&p,group.payload_offset as usize)? {
+            let id=sid(&row.name);
+            if !runners.contains(&id) {continue;}
+            assert_eq!(row.process_type,sid("Pirate"));
+            assert_eq!(Stage::uc3_docks_pirate_default_faction(&row),Some(crate::npc::RetailUc3Faction::SOLDIER));
+            let mut unsupported=row.clone();
+            unsupported.art_group=Some("different-pirate-look".into());
+            assert_eq!(Stage::uc3_docks_pirate_default_faction(&unsupported),None);
+            stage.declare_npc(id);
+            stage.spawners.insert(id,row);
+        }
+    }
+    for id in runners {assert!(World::spawn(&mut stage,id));}
+    stage.sync_agents();
+    assert_eq!(stage.agents.agents.len(),4);
+    assert!(stage.agents.agents.values().all(|a|a.uc3_faction==Some(crate::npc::RetailUc3Faction::SOLDIER)));
+    rt.run_lambda(&mut stage,lambda,&[])?;
+    assert!(stage.agents.get(observer).unwrap().contacts.is_empty());
+    stage.player_locator=Some(([4.,5.,6.],[0.,0.,0.,1.]));
+    stage.binding_generations.insert(player,41);
+    stage.player_focus_ignored=true;
+    rt.run_lambda(&mut stage,lambda,&[])?;
+    assert!(stage.agents.get(observer).unwrap().contacts.is_empty());
+    stage.player_focus_ignored=false;
+    assert_eq!(rt.run_lambda(&mut stage,lambda,&[])?,0);
+    let live=stage.agents.get(observer).context("mounted call's observer")?;
+    assert!(live.has_confirmed_contact(player));
+    assert!(stage.agents.agents.iter().filter(|(id,_)|**id!=observer).all(|(_,a)|a.contacts.is_empty()));
+    assert!(live.uc3_ordinary_visibility.is_none());
+    assert!(live.uc3_confirmed_contact_kind(player).is_none());
+    assert!(live.player_sight_point.is_none() && live.prefer_target.is_none());
+    assert_eq!(live.knowledge,0);
+    assert_eq!(stage.agents.uc3_script_visual_stamp(observer,41),Some(1275));
+    assert_eq!(stage.agents.uc3_script_visual_stamp(observer,42),None);
+    stage.agents.release_contacts(player);
+    assert_eq!(stage.agents.uc3_script_visual_stamp(observer,41),None);
+    assert!(rt.missing().is_empty(),"{:?}",rt.missing());
+    assert!(rt.inner.errors.is_empty(),"{:?}",rt.inner.errors);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires BCAS25009 mounted Docks second-wave actors"]
+fn uc3_docks_second_wave_original_spawn_lambdas_admit_six_live_runner_instances() -> Result<()> {
+    use crate::game::ModuleSource;
+    let dir=std::env::var_os("ND_UC3_MAIN").context("set ND_UC3_MAIN")?;
+    let dir=std::path::Path::new(&dir);
+    let modules=tests::installed_archive_at(dir,"uc3-docks-wave2-script","bin.psarc")?;
+    let levels=tests::installed_archive_at(dir,"uc3-docks-wave2-map","pak23.psarc")?;
+    let mut catalog=crate::uc3_npc_demeanor::Catalog::read(
+        &ModuleSource::read(&modules,"npc-demeanors")?,
+        &ModuleSource::read(&modules,"npc-demeanor-matrix")?,
+    )?;
+    assert!(catalog.register_docks_pirate_medium(&ModuleSource::read(&modules,"npc-demeanors")?).is_err());
+    catalog.register_docks_pirate_medium(&ModuleSource::read(&modules,"ai-archetypes")?)?;
+    let mut stage=Stage {uc3_npc_demeanors:Some(Arc::new(catalog)), ..Stage::default()};
+    let mut rt=crate::ss::Runtime::new(crate::dc::Dc::default());
+    for module in ["script-user-funcs","ss-grave/ss-grave-03-docks-ai"] {
+        rt.dc.load(sid(module),&ModuleSource::read(&modules,module)?)?;
+    }
+    assert!(rt.dc.uc3 && !rt.dc.uc1);
+    let source=rt.dc.module(sid("ss-grave/ss-grave-03-docks-ai")).unwrap().base;
+    let helper=rt.dc.module(sid("script-user-funcs")).unwrap().base;
+    assert_eq!(rt.dc.symbols.get(&sid("spawn-npc-attack-player")).copied(),Some(helper+0x4ae4));
+    let p=crate::mesh::Loaded::read(levels.open("grave-03-docks-barges-ingame12.pak")?.as_ref(),PACKAGE_LIMIT)?;
+    let births=[
+        (0x6a9c,0x1748_e7bf),(0x6ab4,0x044c_9163),(0x6acc,0x090f_b7ba),
+        (0x6bbc,0x1a0b_c166),(0x6cac,0x1eca_dcd1),(0x6d9c,0x008d_8cd4),
+    ];
+    for group in p.directory.items.iter().filter(|i|i.kind=="SPAWNER_GROUP") {
+        for row in scene::spawner_records(&p,group.payload_offset as usize)? {
+            stage.install_level_spawner(row);
+        }
+    }
+    assert_eq!(stage.npc_declarations.iter().filter(|id|births.iter().any(|(_,actor)|actor==*id)).count(),6);
+    assert!(births.iter().all(|(_,id)|World::npc(&stage,*id).is_none()));
+    assert!(stage.agents.agents.is_empty());
+    if let Some(unsupported)=stage.spawners.values().find(|row|row.process_type==sid("Pirate")
+        && Stage::uc3_docks_pirate_default_faction(row).is_none()) {
+        assert!(!stage.npc_spawners.contains(&sid(&unsupported.name)));
+    }
+    let player=sid("player");
+    stage.player_locator=Some(([2.,3.,4.],[0.,0.,0.,1.]));
+    stage.binding_generations.insert(player,41);
+    for (index,(offset,who)) in births.into_iter().enumerate() {
+        let lambda=source+offset;
+        let (statics,code)=crate::script::lambda_code(&rt.dc,lambda)?;
+        assert_eq!(code,[0x15000000,0x3f010100,0x0c020000,0x43180100,0x43190200,0x1b000002]);
+        assert_eq!(rt.dc.mem.u32(statics)?,sid("spawn-npc-attack-player"));
+        assert_eq!(rt.dc.mem.u32(statics+4)?,who);
+        let pos=stage.spawners[&who].position;
+        rt.run_lambda(&mut stage,lambda,&[])?;
+        assert_eq!(World::npc(&stage,who),Some(false),"{who:08x}");
+        assert_eq!(stage.agents.agents.len(),index+1,"command must not birth other dormant runners");
+        let npc=stage.agents.get(who).context("stock synchronous Pirate birth")?;
+        assert_eq!(npc.uc3_faction,Some(crate::npc::RetailUc3Faction::SOLDIER));
+        assert!(!stage.spawners[&who].properties.iter().any(|(key,p)| *key == 0x10e2_f7bc
+            && matches!(p, super::Property::Int(v) if *v > 0)));
+        assert_eq!(npc.archetype, sid("pirate-medium"));
+        assert_eq!((npc.config.skills, npc.hit_points, npc.max_hit_points), (0x0f0f_0d84, 100., 100.));
+        assert_eq!(npc.position,pos,"stock zero alternate-spawn argument must preserve placed origin");
+        assert_eq!(npc.uc3_confirmed_contact_kind(player),Some(crate::npc::RetailContactKind::ScriptCombat));
+        assert_eq!(npc.knowledge,crate::npc::KNOWLEDGE_COMBAT);
+        assert!(npc.player_sight_point.is_none() && npc.uc3_ordinary_visibility.is_none());
+        assert!(npc.order.is_none(),"birth/contact must not invent a move; next script row owns movement");
+    }
+    // Initial generation 0 is valid for a script-only actor. Retirement
+    // invalidates that incarnation; the same stock spawn can then replace it.
+    let first=births[0].1;
+    let previous=stage.binding_generation(first);
+    assert!(World::kill(&mut stage,first));
+    stage.sync_agents();
+    assert!(stage.agents.get(first).is_none());
+    assert_ne!(stage.binding_generation(first),previous);
+    rt.run_lambda(&mut stage,source+births[0].0,&[])?;
+    let recreated = stage.agents.get(first).context("recreated original Pirate")?;
+    assert_eq!((recreated.config.skills, recreated.hit_points), (0x0f0f_0d84, 100.));
+    assert_eq!(recreated.uc3_confirmed_contact_kind(player),
+        Some(crate::npc::RetailContactKind::ScriptCombat));
+    assert_eq!(stage.agents.agents.len(),6);
+    assert!(rt.missing().is_empty(),"{:?}",rt.missing());
+    assert!(rt.inner.errors.is_empty(),"{:?}",rt.inner.errors);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires a mounted original BCAS25009 Docks checkpoint"]
+fn uc3_docks_checkpoint_projects_original_npc_floor_owners() -> Result<()> {
+    std::thread::Builder::new().stack_size(16 << 20).spawn(|| {
+        let root = disc("ND_UC3_MAIN")?;
+        let out = Scratch(std::env::temp_dir().join(format!(
+            "crysirror-uc3-docks-nav-{}", std::process::id()
+        )));
+        std::fs::create_dir(&out.0)?;
+        let project = serde_json::from_value(json!({"schema":2,"name":"BCAS25009 Docks original NAV ownership",
+            "content_revision":"1","canvas":[1280,720],"assets":"PS3_GAME","clients":[{"name":"transport",
+            "adapter":"crysirror-script-v1","game":"transport","program":[]}]}))?;
+        let mut runtime = crysirror_runtime::runtime::Runtime::with_asset_root(
+            project, &root, &out.0, crysirror_runtime::AdapterRegistry::default())?;
+        let mut vm = NaughtyDogVm::new(ClientId(1), Config {
+            title: Some("uc3".into()), task: Some("grave-03-docks-mid".into()), ..Default::default()
+        })?;
+        let input = InputFrame::default();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(75);
+        let mut diagnostics = Vec::new();
+        let mut resident_samples = 0;
+        while std::time::Instant::now() < deadline {
+            runtime.tick(33, input)?;
+            vm.step(&mut runtime.host, input, 1_000_000)?;
+            let Some(s) = vm.state.as_mut().filter(|s| s.started && s.pending.is_empty()) else { continue };
+            let stage = &s.stage;
+            let nav = &stage.navigation;
+            let exact = |name:&str| nav.meshes.iter().find(|m| m.name == name);
+            diagnostics = stage.log.iter().rev().filter(|row|
+                row.contains("Docks") || row.contains("docks-barges")
+                    || row.contains("grave-col-barge") || row.contains("grave-col-wharf"))
+                .take(20).cloned().collect::<Vec<_>>();
+            let Some(source) = exact("navshape-9074+9076+9078+9082") else { continue };
+            let Some(crane) = exact("navshape-9072") else { continue };
+            let Some(wharf) = exact("navshape-9059+9063+9061") else { continue };
+            let Some(bridge) = exact("navshape-16623") else { continue };
+            let rt = &s.game.as_ref().context("mounted Docks game")?.rt;
+            let (n,k) = rt.inner.task.context("stock Docks checkpoint")?;
+            assert_eq!(rt.inner.tasks.nodes[n].subnodes[k].name, "grave-03-docks-mid");
+            let world = |name| World::locator(stage, sid(name)).map(|p| glam::Vec3::from_array(p.0))
+                .with_context(|| format!("stock Docks {name} locator"));
+            let (runner,a,b) = (world("npc-docks-runner-1")?, world("pos-runner-goal-a-1")?,
+                world("pos-runner-goal-a-2")?);
+            if [source,crane,wharf,bridge].into_iter().any(|m|m.polys.is_empty()) {
+                let states = [source,crane,wharf,bridge].map(|m| m.parent.map(|id| {
+                    let bodies = stage.entities.get(&id).map(|entities| entities.iter().map(|&e|
+                        (e,stage.ground.uc1_binding_state(e),stage.ground.body_transform(e)))
+                        .collect::<Vec<_>>());
+                    (id,stage.visible.contains(&id),bodies)
+                }));
+                diagnostics.push(format!("stock ownership active {} {} {} {}; {states:?}",
+                    source.polys.len(),crane.polys.len(),wharf.polys.len(),bridge.polys.len()));
+                resident_samples += 1;
+                if resident_samples > 4 {
+                    anyhow::bail!("stock Docks owners absent after residency: {diagnostics:?}");
+                }
+                continue;
+            }
+            assert_eq!(source.parent, Some(sid("barge-30x10-backwall-1")));
+            assert_eq!(crane.parent, Some(sid("barge-20x10-crane-1")));
+            assert_eq!(wharf.parent, Some(sid("wharf-cluster-c-1")));
+            assert_eq!((source.find(runner),crane.find(a),wharf.find(b)),(Some(0),Some(0),Some(29)));
+            // Original +6BA4 names this distinct terminal spawner. It is
+            // deliberately higher than its actual wharf contact plane.
+            let final_wharf = exact("navshape-9018+9057+14908").context("third Docks goal NAV")?;
+            let final_body = sid("wharf-cluster-b-1");
+            let final_id = sid("pos-runner-goal-a-3");
+            let final_goal = world("pos-runner-goal-a-3")?;
+            assert_eq!(final_wharf.parent, Some(final_body));
+            assert_eq!(final_wharf.find(final_goal), Some(31));
+            let ((resolved, _), owner) = World::spawner_locator(stage, final_id)
+                .context("authored third Docks waypoint")?;
+            assert_eq!(owner, Some(final_body));
+            assert!(glam::Vec3::from_array(resolved).abs_diff_eq(final_goal, 1.0e-4));
+            let &[final_entity] = stage.entities[&final_body].as_slice() else {
+                anyhow::bail!("terminal landing requires one native wharf body");
+            };
+            let (height, contact) = stage.ground.support(final_goal.x, final_goal.z, final_goal.y + 0.5)
+                .context("stock third Docks goal solid surface")?;
+            assert_eq!(contact, Some(final_entity));
+            assert!((height - 0.49987227).abs() < 1.0e-4);
+            assert!((height - final_goal.y).abs() > 0.43, "never snap the original waypoint to the surface");
+            let y = glam::Vec3::Y * 0.6;
+            assert_eq!(stage.ground.raycast_owned((final_goal + y).to_array(), (final_goal - y).to_array())
+                .map(|(owner, _)| owner), Some(Some(final_entity)));
+            assert!(!stage.navigation.meshes.iter().flat_map(|m| &m.links).any(|_| true),
+                "a separate wharf surface cannot create an AP crossing");
+            eprintln!("Docks +6BA4 stock third waypoint {final_goal:?}, physical wharf contact {height} from body {final_entity}");
+            for (floor, point) in [(source, runner), (crane, a), (wharf, b)] {
+                let owner = floor.parent.context("original physical NAV parent")?;
+                let &[entity] = stage.entities[&owner].as_slice() else {
+                    anyhow::bail!("stock Docks owner {owner:08x} must have one physical host binding")
+                };
+                let support = stage.ground.support(point.x, point.z, point.y + 0.5);
+                let ray = stage.ground.raycast_owned((point + glam::Vec3::Y * 0.6).to_array(),
+                    (point - glam::Vec3::Y * 0.6).to_array());
+                eprintln!("Docks floor {} point {point:?}: body {entity:08x}, solid {:?}, support {support:?}, ray {ray:?}",
+                    floor.name, stage.ground.uc1_binding_state(entity));
+                assert!(stage.ground.uc1_binding_state(entity).is_some_and(|(on, n)| on && n > 0));
+                assert!(support.is_some_and(|(y, on)| on == Some(entity) && (y - point.y).abs() < 0.4),
+                    "authored locator should stand on its genuine foreground owner, not just NAV");
+                assert_eq!(ray.map(|(owner, _)| owner), Some(Some(entity)));
+            }
+            let bridge_name = sid("grave-bridge-metal-2x2o5-48");
+            assert_eq!(bridge.parent, Some(bridge_name));
+            assert_eq!(bridge.polys.len(), 1);
+            let &[bridge_entity] = stage.entities[&bridge_name].as_slice() else {
+                anyhow::bail!("original Docks bridge must have one physical entity");
+            };
+            let center = bridge.origin + bridge.polys[0].centroid();
+            let raised = glam::Vec3::Y * 0.3;
+            let support = stage.ground.support(center.x, center.z, center.y + 0.3)
+                .context("stock middle bridge walkable surface")?;
+            let ray = stage.ground.raycast_owned((center + raised).to_array(), (center - raised).to_array());
+            assert_eq!(support.1, Some(bridge_entity));
+            assert!((support.0 - center.y).abs() < 0.15);
+            assert_eq!(ray.map(|(owner, _)| owner), Some(Some(bridge_entity)));
+            assert_eq!(stage.ground.uc1_binding_state(bridge_entity), Some((true, 12)));
+            assert_eq!(stage.ground.body_edges(bridge_entity).len(), 4);
+            let rounded = stage.ground.player_registration_hit(center)
+                .context("original joint-9 bridge rounded contact")?;
+            assert_eq!(rounded.0.map(|support| support.entity), Some(bridge_entity));
+            // Real AP-local endpoint offsets from retail C46EC/C4D88.
+            // The bridge can own the intervening segment without registering
+            // any artificial link to its two adjacent decks.
+            let ap_end = |name, dz| -> Result<glam::Vec3> {
+                let (p,q) = World::locator(stage,sid(name)).context("authored jump action pack")?;
+                Ok(glam::Vec3::from_array(p)
+                    + glam::Quat::from_array(q).normalize() * (glam::Vec3::Z * dz))
+            };
+            let near = ap_end("traversal-action-pack-jump-across-380", 1.)?;
+            let far = ap_end("traversal-action-pack-jump-across-647", -0.5)?;
+            assert_eq!((bridge.find(near), bridge.find(far)), (Some(0), Some(0)));
+            assert!(nav.path(near, far).is_some(), "only the bridge's own interior path may be served");
+            eprintln!("Docks stock bridge center {center:?}, CPU surface {support:?}, original AP near/far {near:?} → {far:?}");
+            let from = nav.find(runner).context("current original runner face")?;
+            assert_eq!(nav.meshes[from.0].id,source.id);
+            let own_floor = source.origin + source.polys[from.1].centroid();
+            assert!(nav.path(runner, own_floor).is_some(), "local locomotion should now have a real floor");
+            assert!(nav.path(runner, a).is_none(), "unregistered crossing cannot manufacture a walk");
+            eprintln!("Docks actual configured checkpoint {} at {:.3}: installed runner/goal0/goal1 face (0,0,29), genuine same-deck path {:.3} m, no direct crossing",
+                s.plan.as_ref().map_or("?", |plan| plan.level.as_str()), stage.now, runner.distance(own_floor));
+            // Next original AI callback (do not invoke the later move or
+            // synthesize its arrive): +6AE4 binds runner 1 to crane marker.
+            let stage = &mut s.stage;
+            let main = std::env::var_os("ND_UC3_MAIN").context("set ND_UC3_MAIN")?;
+            let modules = tests::installed_archive_at(std::path::Path::new(&main),
+                "uc3-docks-zone-marker", "bin.psarc")?;
+            let mut rt = crate::ss::Runtime::new(crate::dc::Dc::default());
+            // The mid-Docks checkpoint mounts the original floors and
+            // spawners, not this branch's AI module. Exercise the original
+            // callback from the same disc in a directed test runtime.
+            for module in ["script-user-funcs", "ss-grave/ss-grave-03-docks-ai"] {
+                let bytes = crate::game::ModuleSource::read(&modules, module)?;
+                rt.dc.load(sid(module), &bytes)?;
+            }
+            assert!(rt.dc.uc3 && !rt.dc.uc1);
+            let script = rt.dc.module(sid("ss-grave/ss-grave-03-docks-ai"))
+                .context("first Docks runner marker native module")?.base;
+            let actor = sid("npc-docks-runner-1");
+            let (args, _) = crate::script::lambda_code(&rt.dc, script + 0x6ba4)?;
+            assert_eq!((rt.dc.mem.u32(args)?, rt.dc.mem.u32(args + 4)?, rt.dc.mem.u32(args + 8)?),
+                (sid("wait-npc-move-to-spawner"), actor, final_id));
+            // The locator's original parent is not necessarily the
+            // closest support: C-1 is parented to cargo, but above wharf C.
+            let cargo = sid("barge-30x10-cargocon-1");
+            let &[cargo_entity] = stage.entities[&cargo].as_slice() else {
+                anyhow::bail!("original cargo barge must have one physical owner");
+            };
+            let cargo_nav = stage.navigation.meshes.iter().find(|m|
+                m.name == "navshape-14128+14129+14133+14134").context("cargo NAV surface")?;
+            assert_eq!(cargo_nav.parent, Some(cargo));
+            let ((c2, _), owner) = World::spawner_locator(stage,sid("pos-runner-goal-c-2"))
+                .context("original cargo C-2")?;
+            assert_eq!(owner,Some(cargo));
+            assert_eq!(cargo_nav.find(c2.into()),Some(10));
+            let (cargo_y,binding) = stage.ground.support(c2[0],c2[2],c2[1]+0.25)
+                .context("original cargo C-2 support")?;
+            assert_eq!(binding,Some(cargo_entity));
+            assert!((cargo_y-0.99998772).abs()<1.0e-4);
+            for (birth, who, rows) in [
+                (0x6a9c,actor, [(0x6ae4,"pos-runner-goal-a-1","barge-20x10-crane-1"),
+                    (0x6b44,"pos-runner-goal-a-2","wharf-cluster-c-1")]),
+                (0x6bbc,sid("npc-docks-runner-2"), [(0x6bd4,"pos-runner-goal-b-1","barge-20x10-crane-1"),
+                    (0x6c34,"pos-runner-goal-b-2","barge-30x10-cargocon-1")]),
+                (0x6cac,sid("npc-docks-runner-3"), [(0x6cc4,"pos-runner-goal-c-1","barge-30x10-cargocon-1"),
+                    (0x6d24,"pos-runner-goal-c-2","barge-30x10-cargocon-1")]),
+                (0x6d9c,sid("npc-docks-runner-4"), [(0x6db4,"pos-runner-goal-d-1","wharf-cluster-c-1"),
+                    (0x6e14,"pos-runner-goal-d-2","barge-30x10-cargocon-1")]),
+            ] {
+                if stage.agents.get(who).is_none() { rt.run_lambda(stage, script + birth, &[])?; }
+                for (offset, label,parent) in rows {
+                    let goal=sid(label);
+                    let (args,_) = crate::script::lambda_code(&rt.dc,script+offset)?;
+                    assert_eq!((rt.dc.mem.u32(args)?,rt.dc.mem.u32(args+4)?,rt.dc.mem.u32(args+8)?),
+                        (sid("npc-set-zone-marker"),who,goal));
+                    let ((p,_), owner) = World::spawner_locator(stage,goal).context("zone marker locator")?;
+                    assert_eq!(owner,Some(sid(parent)));
+                    rt.run_lambda(stage, script + offset, &[])?;
+                    let config=&stage.agents.get(who).context("stock runner birth")?.config;
+                    let binding=config.zone_marker_binding.context("stock runner marker owner")?;
+                    assert!(binding.resolve(stage).context("current original owner generation")?
+                        .w_axis.truncate().abs_diff_eq(p.into(),1.0e-4));
+                    assert_eq!(config.zone_marker,Some(p));
+                }
+            }
+            for (offset,index,c) in [(0x6ba4,1,'a'),(0x6c94,2,'b'),(0x6d84,3,'c'),(0x6e74,4,'d')] {
+                let marker=sid(&format!("pos-runner-goal-{c}-3"));
+                let (args,_) = crate::script::lambda_code(&rt.dc,script+offset)?;
+                assert_eq!((rt.dc.mem.u32(args)?,rt.dc.mem.u32(args+4)?,rt.dc.mem.u32(args+8)?),
+                    (sid("wait-npc-move-to-spawner"),sid(&format!("npc-docks-runner-{index}")),marker));
+                assert_eq!(World::spawner_locator(stage,marker).unwrap().1,Some(final_body));
+            }
+            eprintln!("Docks stock cargo solid {cargo_y}, eight original zone marker calls, four final wharf-bound locator records");
+            let final_nav=&stage.navigation.meshes.iter().find(|m|
+                m.name=="navshape-9018+9057+14908").context("terminal original wharf NAV")?;
+            let start=final_nav.polys.iter().map(|polygon|final_nav.origin+polygon.centroid())
+                .find(|&p| p.distance(final_goal)>0.6
+                    && stage.navigation.path(p,final_goal).is_some())
+                .context("controlled reachable original wharf position")?;
+            let old_position=stage.agents.get(actor).unwrap().position;
+            stage.agents.get_mut(actor).unwrap().position=start.into();
+            let process=rt.spawn(sid("ss-grave-docks-combat"),sid("ss-grave-docks-combat"),None)?;
+            assert_eq!(rt.run_owned_lambda_for_test(stage,process,script+0x6ba4)?,
+                crate::script::Outcome::Suspended);
+            let terminal_runner=stage.agents.get_mut(actor).unwrap();
+            assert!(matches!(&terminal_runner.order,Some(crate::npc::Order::Move{radius,path,..})
+                if *radius==0.5 && path.last().is_some_and(|&p|
+                    glam::Vec3::from_array(p).abs_diff_eq(final_goal,1.0e-4))));
+            terminal_runner.position=old_position;
+            terminal_runner.replace_lower_order(None);
+            eprintln!("Docks +6BA4 original terminal command accepted with original missing-property 0.5 m threshold");
+            let marker = sid("pos-runner-goal-a-1");
+            let owner = sid("barge-20x10-crane-1");
+            let (args,_) = crate::script::lambda_code(&rt.dc, script + 0x6ae4)?;
+            assert_eq!((rt.dc.mem.u32(args)?, rt.dc.mem.u32(args + 4)?, rt.dc.mem.u32(args + 8)?),
+                (sid("npc-set-zone-marker"), actor, marker));
+            if stage.agents.get(actor).is_none() {
+                rt.run_lambda(stage, script + 0x6a9c, &[])?;
+            }
+            rt.run_lambda(stage, script + 0x6ae4, &[])?;
+            let npc = stage.agents.get(actor).context("original Docks runner from native birth")?;
+            let weak = npc.config.zone_marker_binding.context("actual native zone marker parent")?;
+            assert_eq!(npc.config.zone_update_method, 3);
+            assert_eq!(World::spawner_locator(stage, marker).unwrap().1, Some(owner));
+            assert!(glam::Vec3::from_array(npc.config.zone_marker.unwrap()).abs_diff_eq(a, 1e-4));
+            let &[entity] = stage.entities[&owner].as_slice() else {
+                anyhow::bail!("crane marker requires one genuine parent body");
+            };
+            let actual = stage.ground.body_transform(entity).context("crane collision frame")?;
+            let pivot = actual.transform_point3(glam::Vec3::ZERO);
+            let delta = glam::Mat4::from_translation(pivot + glam::Vec3::new(0.5, 0.1, -0.2))
+                * glam::Mat4::from_rotation_y(0.21) * glam::Mat4::from_translation(-pivot);
+            // Isolated test-only move of the same live body, not a
+            // modification of the mounted stage data or its shader.
+            stage.ground.move_body(entity, (delta * actual).to_cols_array());
+            stage.update_combat_zones(None);
+            let moved = glam::Vec3::from_array(stage.agents.get(actor)
+                .unwrap().config.zone_marker.unwrap());
+            let expected = delta.transform_point3(a);
+            assert!(moved.abs_diff_eq(expected, 1.0e-4), "{moved:?} != {expected:?}");
+            assert!(moved.distance(a) > 0.2);
+            assert!(weak.resolve(stage).unwrap().transform_point3(glam::Vec3::ZERO).abs_diff_eq(expected, 1.0e-4));
+            assert!(stage.agents.get(actor).unwrap().order.is_none(), "zone update cannot issue a jump");
+            let pitch = glam::Mat4::from_translation(pivot + glam::Vec3::new(0.1, 0.2, -0.3))
+                * glam::Mat4::from_rotation_x(0.31) * glam::Mat4::from_translation(-pivot);
+            stage.ground.move_body(entity, (pitch * actual).to_cols_array());
+            uc3_docks_nav::DocksFloors::refresh(stage);
+            assert!(stage.navigation.meshes.iter().find(|m| m.name == "navshape-9072")
+                .context("tilted crane NAV entry preserved")?.polys.is_empty(),
+                "a non-upright original owner cannot use the XZ poly projection");
+            let pitched = pitch.transform_point3(a);
+            stage.update_combat_zones(None);
+            assert!(glam::Vec3::from_array(stage.agents.get(actor).unwrap().config.zone_marker
+                .context("pitched original script marker")?).abs_diff_eq(pitched,1.0e-4));
+            assert!(weak.resolve(stage).context("pitched marker has live actor generation")?
+                .w_axis.truncate().abs_diff_eq(pitched,1.0e-4));
+            stage.ground.enable_body(entity, false);
+            assert!(weak.resolve(stage).is_none());
+            stage.update_combat_zones(None);
+            assert!(glam::Vec3::from_array(stage.agents.get(actor).unwrap().config.zone_marker
+                .context("disabled body retains last real marker")?).abs_diff_eq(pitched,1.0e-4));
+            eprintln!("Docks original +6AE4 marker: {a:?} to yaw {moved:?}, pitch {pitched:?}; invalid body retains last marker");
+            return Ok(());
+        }
+        anyhow::bail!("stock Docks owners did not mount: {diagnostics:?}")
+    })?.join().map_err(|_| anyhow::anyhow!("Docks original floor fixture panicked"))?
+}
+
+#[test]
+#[ignore = "restore actual BCAS25009 Docks checkpoint and its original parallel AI task"]
+fn uc3_docks_mounted_checkpoint_starts_only_the_original_ai_task_owner() -> Result<()> {
+    mounted_docks_ai_checkpoint(MountedDocksProof::Idle)
+}
+
+#[test]
+#[ignore = "direct exact mounted Docks controller +6B8 completion callback"]
+fn uc3_docks_directed_stock_completion_notifies_only_after_native_status() -> Result<()> {
+    mounted_docks_ai_checkpoint(MountedDocksProof::Callback)
+}
+
+#[test]
+#[ignore = "direct exact mounted Docks winch +200C signal to the already live stock controller"]
+fn uc3_docks_directed_winch_signal_resumes_real_mid_controller() -> Result<()> {
+    mounted_docks_ai_checkpoint(MountedDocksProof::Signal)
+}
+
+#[test]
+#[ignore = "evaluate the real Docks winch predicate in the attached region with directed player-state inputs"]
+fn uc3_docks_stock_winch_predicate_rejects_swimming_in_its_live_region() -> Result<()> {
+    mounted_docks_ai_checkpoint(MountedDocksProof::SwimGate)
+}
+
+#[test]
+#[ignore = "use original winch region and physical Triangle edge on the mounted play scene"]
+fn uc3_docks_mounted_winch_triangle_enters_its_original_crane_state() -> Result<()> {
+    mounted_docks_ai_checkpoint(MountedDocksProof::WinchButton)
+}
+
+#[test]
+#[ignore = "mounted original Docks Mid; physical left stick follows stock winch deck NAV, then physical Triangle"]
+fn uc3_docks_natural_winch_approach_uses_live_walk_and_region() -> Result<()> {
+    mounted_docks_ai_checkpoint(MountedDocksProof::WinchWalk)
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum MountedDocksProof { Idle, Callback, Signal, SwimGate, WinchButton, WinchWalk }
+
+fn mounted_docks_ai_checkpoint(directed_finish: MountedDocksProof) -> Result<()> {
+    use crate::game::ModuleSource;
+    std::thread::Builder::new().stack_size(16 << 20).spawn(move || {
+        const OWNER: u32 = sid("ss-grave-docks-ai");
+        const COMBAT: u32 = sid("ss-grave-docks-combat");
+        const RUNNER: u32 = sid("npc-docks-runner-1");
+        let root = disc("ND_UC3_MAIN")?;
+        let out = Scratch(std::env::temp_dir().join(format!("crysirror-uc3-docks-task-{}-{directed_finish:?}",std::process::id())));
+        std::fs::create_dir(&out.0)?;
+        let project = serde_json::from_value(json!({"schema":2,"name":"BCAS25009 stock Docks AI owner",
+            "content_revision":"1","canvas":[1280,720],"assets":"PS3_GAME","clients":[{"name":"transport",
+            "adapter":"crysirror-script-v1","game":"transport","program":[]}]}))?;
+        let mut runtime = crysirror_runtime::runtime::Runtime::with_asset_root(
+            project, &root, &out.0, crysirror_runtime::AdapterRegistry::default(),
+        )?;
+        let mut vm = NaughtyDogVm::new(ClientId(1), Config {
+            title: Some("uc3".into()), task: Some("grave-03-docks-mid".into()), ..Default::default()
+        })?;
+        let deadline=std::time::Instant::now()+std::time::Duration::from_secs(45);
+        let input=InputFrame::default();
+        let mut ongoing=None;
+        while std::time::Instant::now()<deadline {
+            runtime.tick(33,input)?;
+            vm.step(&mut runtime.host,input,1_000_000)?;
+            let Some(s)=vm.state.as_ref().filter(|s|s.started && s.pending.is_empty()) else {continue};
+            let rt=&s.game.as_ref().context("Docks checkpoint VM")?.rt;
+            let here=rt.inner.task.context("current Docks checkpoint")?;
+            let graph=&rt.inner.tasks;
+            let index=|key:&str|graph.find_in_node(sid("grave"),sid(key)).with_context(||format!("stock {key}"));
+            let approach=index("grave-03-docks-approach")?;
+            let intro=index("grave-03-docks-intro")?;
+            let start=index("grave-03-docks-start")?;
+            let mid=index("grave-03-docks-mid")?;
+            let destroyed=index("grave-03-docks-zodiacs-destroyed")?;
+            let sea=index("grave-04-rough-seas-start")?;
+            let side=index("grave-03-docks-ai")?;
+            let node=&graph.nodes[here.0];
+            let stock=&node.subnodes[side.1];
+            assert_eq!(here,mid);
+            assert_eq!(stock.state_script,Some(OWNER));
+            assert_eq!(rt.dc.mem.u32(stock.native+0x5c)?,OWNER);
+            assert!(stock.level.is_empty() && stock.continue_player.is_none() && stock.manager==Manager::None
+                && stock.on_start.is_none() && stock.on_end.is_none());
+            let linked=|a:(usize,usize),b:(usize,usize)|
+                node.edges.contains(&(node.subnodes[a.1].id,node.subnodes[b.1].id));
+            assert!(linked(approach,side)&&linked(approach,intro)&&linked(side,sea)&&linked(destroyed,sea));
+            for task in [intro,start,mid,destroyed] {
+                assert!(graph.parallel_scripts(task).contains(&side));
+            }
+            assert!(!graph.parallel_scripts(approach).contains(&side));
+            assert!(!graph.parallel_scripts(sea).contains(&side));
+            let Some(owner)=rt.process_by_name(OWNER) else {continue;};
+            let Some(combat)=rt.process_by_name(COMBAT) else {continue;};
+            assert_ne!(owner,combat);
+            assert_eq!(rt.inner.procs[owner].script,*rt.dc.symbols.get(&OWNER).context("stock Docks AI descriptor")?);
+            assert_eq!(rt.inner.procs[combat].script,*rt.dc.symbols.get(&COMBAT).context("stock Docks combat descriptor")?);
+            assert!(rt.active_side_arms(here).contains(&side));
+            assert!(!graph.named_subnode_complete(&rt.dc,sid("grave-03-docks-mid"))?,
+                "the directed fixture must not artificially complete mid to start wave two");
+            assert!(s.stage.agents.get(RUNNER).is_none(),
+                "task restore may start AI but cannot fast-forward combat or birth wave-two actors");
+            let birth=ongoing.get_or_insert((owner,combat,s.stage.now));
+            assert_eq!((owner,combat),(birth.0,birth.1));
+            if s.stage.now-birth.2>=0.5 {
+                for completed in [intro, start] {
+                    let original = node.subnodes[completed.1].native;
+                    assert_eq!(rt.dc.mem.u32(original+0x30)?,4,"stock predecessor clock");
+                }
+                assert_ne!(rt.dc.mem.u32(node.subnodes[mid.1].native+0x30)?,4,
+                    "the initial stock combat checkpoint must not start second wave early");
+                let first=rt.process_by_name(sid("ss-grave-docks-first-runners"))
+                    .context("the live original first-runners child")?;
+                assert_eq!(rt.state_name(first),Some(sid("done")),
+                    "original completed-start branch retires the earlier runner event loop");
+                eprintln!("Docks first-runners uses original restored +30=4 on intro and start; live child state done");
+                eprintln!("Docks original parallel AI #{owner} owns child #{combat}, child source state {:?}, no second-wave birth at {:.3}s",
+                    rt.state_name(combat),s.stage.now);
+                if directed_finish==MountedDocksProof::Idle { return Ok(()); }
+                // This branch drives the verified original controller
+                // callback as a directed test. It does not claim that
+                // the live fight/boat prerequisite happened naturally.
+                let raw_mid=node.subnodes[mid.1].native;
+                let s=vm.state.as_mut().context("mounted Docks stage")?;
+                let modules=s.modules.as_ref().context("original Docks controller modules")?;
+                let game=s.game.as_mut().context("mounted Docks process context")?;
+                let module_name="ss-grave/ss-grave-03-docks-controller";
+                let module=game.rt.dc.module(sid(module_name)).or_else(||game.rt.dc.module(sid("ss-grave-03-docks-controller"))).map(|live|live.base);
+                let base=match module {
+                    Some(live)=>live,
+                    None=>game.rt.dc.load(sid(module_name),&ModuleSource::read(modules,module_name)?)?.base,
+                };
+                if directed_finish==MountedDocksProof::WinchWalk {
+                    use crysirror_core::service::{ControllerAxis, ControllerButton, ControllerInputSample, InputSourcesFrame};
+                    let region=sid("region-winch-1");
+                    let owner=sid("barge-15x10-winch-1");
+                    let winch=game.rt.process_by_name(region).context("mounted real winch script")?;
+                    assert_eq!(game.rt.state_name(winch),Some(sid("winch-available")));
+                    let shape=s.stage.regions.iter().find(|(r,_)|r.id==region)
+                        .context("winch region shape not mounted")?.0.clone();
+                    assert_eq!(shape.parent,Some(owner));
+                    let (at,q)=s.stage.region_frame(&shape).context("original winch region parent")?;
+                    let center=at+q*glam::Vec3::new(6.093865,2.004447,0.990253);
+                    let deck=s.stage.entities.get(&owner).context("native winch deck geometry")?[0];
+                    let entry=glam::Vec3::from_array(s.player.as_ref().context("original checkpoint player")?.position);
+                    let nav=&s.stage.navigation;
+                    let start=nav.floor_point(entry).context("natural Winch checkpoint NAV")?;
+                    let stop=nav.floor_point(center).context("stock winch projected arrival")?;
+                    let mesh=nav.find(start).context("winch start face")?.0;
+                    assert_eq!(nav.find(stop).context("winch end face")?.0,mesh);
+                    assert_eq!(nav.meshes[mesh].parent,Some(owner));
+                    let line=nav.path(start,stop).context("original connected winch deck polygons")?;
+                    let mut point=0usize;
+                    let mut press=None;
+                    let mut walked=false;
+                    let mut support_samples=0;
+                    let clock=s.stage.now;
+                    let mut next_trace=0.0;
+                    loop {
+                        let live=vm.state.as_ref().context("retain natural Docks checkpoint")?;
+                        let p=live.player.as_ref().context("retain natural controllable player")?;
+                        let now=live.stage.now;
+                        let winc=live.game.as_ref().and_then(|g| g.rt.state_name(winch));
+                        let pos=glam::Vec3::from_array(p.position);
+                        if winc==Some(sid("move-crane")) {
+                            assert!(press.is_some() && walked && support_samples>3);
+                            assert!(pos.with_y(0.).distance(entry.with_y(0.))>5.0);
+                            assert_ne!(live.game.as_ref().unwrap().rt.dc.mem.u32(raw_mid+0x30)?,4);
+                            eprintln!("Docks natural winch: real stick + original same-deck walking/contact {support_samples} samples, physical Triangle entered original crane at {now:.3}s, start {entry:?} → {pos:?}");
+                            return Ok(());
+                        }
+                        anyhow::ensure!(now-clock<14. && std::time::Instant::now()<deadline,
+                            "original winch region unreachable by physical input: {pos:?} target {stop:?}, node {point}/{}, state {winc:?}",line.len());
+                        let mut pad=ControllerInputSample{id:1,..Default::default()};
+                        let mode=p.anim.as_ref().zip(live.anim_table.as_ref()).map(|(a,t)|a.mode(t));
+                        let grounded=mode==Some(crate::player::Mode::Ground);
+                        walked |= grounded && p.controls && pos.with_y(0.).distance(entry.with_y(0.))>1.0;
+                        let support=live.stage.ground.support(pos.x,pos.z,pos.y+0.25)
+                            .is_some_and(|(_,which)|which==Some(deck));
+                        support_samples+=u32::from(grounded&&support);
+                        let inside=World::in_region(&live.stage,sid("player"),region);
+                        if now >= next_trace {
+                            eprintln!("Docks natural winch {:.3} root {pos:?} stock floor {support} controls {} mode {mode:?} point {point} inside {inside}",now,p.controls);
+                            next_trace=now+1.;
+                        }
+                        if inside {
+                            if press.is_none() && grounded && support && p.controls {
+                                press=Some(now);
+                                pad.buttons[ControllerButton::North as usize]=1.;
+                            }
+                        } else {
+                            while point<line.len().saturating_sub(1) && pos.with_y(0.).distance(line[point].with_y(0.))<0.4 {
+                                point+=1;
+                            }
+                            let goal=line.get(point).copied().unwrap_or(stop);
+                            let heading=(goal-pos).with_y(0.).normalize_or_zero();
+                            let orbit=(p.view_yaw.sin(),-p.view_yaw.cos());
+                            let shown=live.stage.named_follow.is_none() && live.stage.camera_semi.is_none()
+                                && live.stage.directed_camera.is_none() && (live.stage.camera_rail.as_ref().is_some_and(|r|
+                                    matches!(r.mode,crate::camera_rail::DAMPED | crate::camera_rail::FOLLOW))
+                                || live.stage.camera_rail.is_none()
+                                    && live.stage.camera.is_some_and(|id|live.stage.spawners.contains_key(&id)));
+                            let lens=if shown {live.stage.camera_view.map(|(_,f,u,_)|(f,u))}else{None};
+                            let f=ground_stick_heading([0.,1.],orbit,lens);
+                            let r=ground_stick_heading([1.,0.],orbit,lens);
+                            pad.axes[ControllerAxis::LeftX as usize]=0.7*(r[0]*heading.x+r[1]*heading.z);
+                            pad.axes[ControllerAxis::LeftY as usize]=0.7*(f[0]*heading.x+f[1]*heading.z);
+                        }
+                        runtime.host.publish_input_sources(InputSourcesFrame {
+                            controller_backend:true,controllers:vec![pad],..Default::default()
+                        })?;
+                        runtime.tick(33,InputFrame::default())?;
+                        vm.step(&mut runtime.host,InputFrame::default(),1_000_000)?;
+                    }
+                }
+                if directed_finish==MountedDocksProof::WinchButton {
+                    use crysirror_core::service::buttons::KEY_V;
+                    let region=sid("region-winch-1");
+                    let winch=game.rt.process_by_name(region).context("mounted real winch region process")?;
+                    assert_eq!(game.rt.inner.procs[winch].spawner,Some(region));
+                    assert_eq!(game.rt.state_name(winch),Some(sid("winch-available")));
+                    let r=s.stage.regions.iter().find(|(r,_)|r.id==region)
+                        .context("winch region shape not mounted")?.0.clone();
+                    assert_eq!(r.parent,Some(sid("barge-15x10-winch-1")));
+                    let (at,q)=s.stage.region_frame(&r).context("original winch region parent")?;
+                    let center=at+q*glam::Vec3::new(6.093865,2.004447,0.990253);
+                    let actual=s.stage.player_locator.context("live mounted player")?;
+                    let press=InputFrame{buttons_down:KEY_V,buttons_pressed:KEY_V,..Default::default()};
+                    let hold=InputFrame{buttons_down:KEY_V,..Default::default()};
+                    assert!(!World::in_region(&s.stage,sid("player"),region));
+                    s.stage.read_pad(&press,None);
+                    // Outside: the same physical press emits no inside event.
+                    assert_eq!(crate::trigger::cache_event(false,false),None);
+                    s.stage.now+=0.033;
+                    game.rt.tick(&mut s.stage)?;
+                    assert_eq!(game.rt.state_name(winch),Some(sid("winch-available")));
+                    s.stage.player_locator=Some((center.to_array(),actual.1));
+                    assert!(World::in_region(&s.stage,sid("player"),region));
+                    // Directed placement for the region gate; dispatch the
+                    // original trigger event phase, not a direct state set.
+                    let (_,inside)=crate::trigger::cache_event(true,true).context("mounted inside event")?;
+                    assert_eq!(inside,sid("inside"));
+                    s.stage.read_pad(&hold,None);
+                    game.rt.post_region_event(region,inside,sid("player"));
+                    s.stage.now+=0.033;
+                    game.rt.tick(&mut s.stage)?;
+                    assert_eq!(game.rt.state_name(winch),Some(sid("winch-available")),"held Triangle has no rising edge");
+                    s.stage.read_pad(&InputFrame::default(),None);
+                    s.stage.now+=0.033;
+                    game.rt.tick(&mut s.stage)?;
+                    s.stage.read_pad(&press,None);
+                    game.rt.post_region_event(region,inside,sid("player"));
+                    s.stage.now+=0.033;
+                    game.rt.tick(&mut s.stage)?;
+                    assert_eq!(game.rt.process_by_name(region),Some(winch));
+                    assert_eq!(game.rt.state_name(winch),Some(sid("move-crane")));
+                    assert_ne!(game.rt.dc.mem.u32(raw_mid+0x30)?,4,"button alone cannot complete Mid");
+                    eprintln!("Docks stock winch +1B74: outside and held input do not activate it; directed original region plus new keyboard Triangle edge enters move-crane on the same native bound process");
+                    // Mounted stock shape proof; no render substitute or
+                    // second animation dispatch after the real button.
+                    let ramp=sid("ob-gangplank-ramp-1");
+                    let deck=sid("barge-15x10-winch-1");
+                    let single=|stage:&Stage,name| -> Result<u32> {
+                        let ids=stage.entities.get(&name).context("mounted stock physical owner")?;
+                        anyhow::ensure!(ids.len()==1,"stock collision must share the real owning instance");
+                        Ok(ids[0])
+                    };
+                    let names=["sa-docks-collision-1","sa-docks-collision-2"].map(sid);
+                    let blockers=[single(&s.stage,names[0])?,single(&s.stage,names[1])?];
+                    assert_ne!(blockers[0],blockers[1]);
+                    for (name,id) in names.into_iter().zip(blockers) {
+                        assert!(World::object_spawned(&s.stage,name));
+                        assert_eq!(s.stage.ground.uc1_binding_state(id),Some((true,12)));
+                    }
+                    // Not every same-art placement is activated by this native owner.
+                    assert!(!s.stage.entities.contains_key(&sid("sa-docks-collision-11")));
+                    let deck_id=single(&s.stage,deck)?;
+                    let ramp_id=single(&s.stage,ramp)?;
+                    let (deck_on,deck_faces)=s.stage.ground.uc1_binding_state(deck_id)
+                        .context("stock winch deck lacks physical shapes")?;
+                    let (ramp_on,ramp_faces)=s.stage.ground.uc1_binding_state(ramp_id)
+                        .context("stock gangplank lacks three original physical shapes")?;
+                    anyhow::ensure!(deck_on&&ramp_on&&deck_faces==202&&ramp_faces==126,
+                        "stock shapes not enabled/solid {deck_faces}/{ramp_faces}");
+                    let body_points=|stage:&Stage, id, count| (0..count).map(|i|
+                        stage.ground.uc1_test_body_triangle(id,i)).collect::<Option<Vec<_>>>();
+                    let start_ramp=body_points(&s.stage,ramp_id,ramp_faces).context("all ramp source faces")?;
+                    let ramp_world=s.stage.ground.body_transform(ramp_id).context("stock ramp body frame")?;
+                    let clock_start=s.stage.now;
+                    let mut max_delta=0.0f32;
+                    let mut seen_phase=false;
+                    while vm.state.as_ref().unwrap().stage.now-clock_start<8.0 {
+                        runtime.tick(33,InputFrame::default())?;
+                        vm.step(&mut runtime.host,InputFrame::default(),1_000_000)?;
+                        let live=vm.state.as_ref().context("keep mounted Docks checkpoint")?;
+                        let rt=&live.game.as_ref().context("keep mounted original runtime")?.rt;
+                        assert_eq!(rt.process_by_name(region),Some(winch));
+                        assert_eq!(single(&live.stage,ramp)?,ramp_id);
+                        assert_eq!(single(&live.stage,deck)?,deck_id);
+                        assert_eq!(live.stage.ground.uc1_binding_state(deck_id),Some((true,deck_faces)));
+                        assert_eq!(live.stage.ground.uc1_binding_state(ramp_id),Some((true,ramp_faces)));
+                        let posed_world=live.stage.ground.body_transform(ramp_id)
+                            .context("same stock ramp body frame")?.inverse();
+                        if let Some(phase)=World::animation_phase(&live.stage,ramp) {
+                            seen_phase |= phase > 0.1 && phase < 0.9;
+                        }
+                        let points=body_points(&live.stage,ramp_id,ramp_faces).context("same original source faces")?;
+                        for (a,b) in start_ramp.iter().flatten().zip(points.iter().flatten()) {
+                            let d=ramp_world.inverse().transform_point3(glam::Vec3::from_array(*a))
+                                -posed_world.transform_point3(glam::Vec3::from_array(*b));
+                            max_delta=max_delta.max(d.length());
+                        }
+                        if rt.state_name(winch)==Some(sid("wait-blow-up-rafts")) {
+                            assert_ne!(rt.dc.mem.u32(raw_mid+0x30)?,4);
+                            for (name,id) in names.into_iter().zip(blockers) {
+                                assert!(!World::object_spawned(&live.stage,name));
+                                assert_eq!(live.stage.ground.uc1_binding_state(id),Some((false,12)),
+                                    "the genuine authored kill retires physical contact");
+                            }
+                            assert!(seen_phase && max_delta>0.2,
+                                "normal ramp clip must move its real collider, not just show a clip: phase={seen_phase} delta={max_delta}");
+                            eprintln!("stock winch real deck {deck_faces} + ramp {ramp_faces} solid faces, actual authored ramp delta {max_delta:.3}m, same live wait at {:.3}s",live.stage.now);
+                            return Ok(());
+                        }
+                    }
+                    anyhow::bail!("stock crane did not publish its next genuine waiting state");
+                }
+                if directed_finish==MountedDocksProof::SwimGate {
+                    use crate::script::Outcome;
+                    let name=sid("ss-grave-docks-raft-winch");
+                    let winch=game.rt.process_by_name(sid("region-winch-1")).context("mounted original live winch region")?;
+                    assert_eq!(Some(&game.rt.inner.procs[winch].script),game.rt.dc.symbols.get(&name));
+                    let source=game.rt.dc.module(sid("ss-grave/ss-grave-03-docks-ai"))
+                        .or_else(||game.rt.dc.module(sid("ss-grave-03-docks-ai")))
+                        .context("mounted stock AI module")?.base;
+                    let eligibility=source+0x1d24;
+                    let (args,ops)=crate::script::lambda_code(&game.rt.dc,eligibility)?;
+                    assert_eq!(ops,[0x15000000,0x3f010100,0x0c020200,0x43180100,0x43190200,
+                        0x1c000002,0x2f0e0000,0x15000200,0x15010300,0x3f020400,0x43180200,
+                        0x1c010101,0x43180100,0x1b000001,0x2f130000,0x15000500,0x3f010600,
+                        0x43180100,0x1c000001]);
+                    let words=(0..7).map(|i|game.rt.dc.mem.u32(args+4*i)).collect::<Result<Vec<_>,_>>()?;
+                    let region=sid("region-winch-4");
+                    assert_eq!(words,[sid("player-in-region?"),region,0x9ce2_ab57,
+                        sid("player-in-state?"),sid("Swim"),sid("go"),sid("blow-up-rafts")]);
+                    let region_ptr=s.stage.regions.iter().find(|(vol,_)|vol.id==region)
+                        .context("mounted winch4 shape")?.0.clone();
+                    assert_eq!(region_ptr.parent,Some(sid("ob-gangplank-ramp-1")));
+                    assert_eq!(region_ptr.name,"region-winch-4");
+                    assert!(matches!(&region_ptr.shapes[..],
+                        [crate::trigger::Shape::Planes(rows)] if rows.len()==6));
+                    let (origin,rotation)=s.stage.region_frame(&region_ptr)
+                        .context("live authored gangplank frame")?;
+                    let inside=origin+rotation*glam::Vec3::new(5.6445,2.1972,-0.0029);
+                    // Directed locator at the centroid of the six original
+                    // planes; every native call and process remains stock.
+                    let pose=s.stage.player_locator.context("live mounted primary player")?.1;
+                    let swimmer=sid(crate::player::script_swim_action(true));
+                    assert_eq!(swimmer,0xb713_a9fd);
+                    assert_eq!(crate::player::script_swim_action(false),"Swimming");
+                    s.stage.player_locator=Some(((inside+rotation*glam::Vec3::X*6.).to_array(),pose));
+                    s.stage.publish_player_action(Some(sid("Move")),false);
+                    assert!(!World::in_region(&s.stage,sid("player"),region));
+                    assert!(!matches!(game.rt.run_owned_lambda_for_test(&mut s.stage,winch,eligibility)?,Outcome::Aborted));
+                    s.stage.player_locator=Some((inside.to_array(),pose));
+                    assert!(World::in_region(&s.stage,sid("player"),region));
+                    s.stage.publish_player_action(Some(swimmer),false);
+                    assert_eq!(game.rt.call_for_test(&mut s.stage,"player-in-state?",&[sid("Swim")])?,1);
+                    assert!(!matches!(game.rt.run_owned_lambda_for_test(&mut s.stage,winch,eligibility)?,Outcome::Aborted));
+                    s.stage.publish_player_action(Some(sid("Move")),false);
+                    assert_eq!(game.rt.run_owned_lambda_for_test(&mut s.stage,winch,eligibility)?,Outcome::Aborted);
+                    assert_ne!(game.rt.dc.mem.u32(raw_mid+0x30)?,4,"eligibility is not task completion");
+                    assert_eq!(game.rt.inner.task_change,None);
+                    eprintln!("Docks stock winch +1D24: original parented six-plane region rejects outside and live Swim class, accepts in-region Move on same owner; no task advanced");
+                    return Ok(());
+                }
+                if directed_finish==MountedDocksProof::Signal {
+                    let manager=game.rt.process_by_name(sid("ss-grave-03-docks-manager-1"))
+                        .context("mounted natural manager spawner missing")?;
+                    let ctl=game.rt.process_by_name(sid("ss-grave-03-docks-controller"))
+                        .context("original manager spawned no named controller")?;
+                    let winch=game.rt.process_by_name(sid("region-winch-1"))
+                        .context("original mounted winch region owns no live script")?;
+                    assert_eq!(Some(&game.rt.inner.procs[winch].script),
+                        game.rt.dc.symbols.get(&sid("ss-grave-docks-raft-winch")));
+                    assert_ne!(manager,ctl);
+                    let mid_id=sid("mid");
+                    assert_eq!(game.rt.state_name(ctl),Some(mid_id));
+                    assert_eq!(game.rt.inner.procs[ctl].vars.get(&mid_id).copied().unwrap_or(0),0);
+                    let descriptor=game.rt.inner.procs[winch].script;
+                    assert_eq!(game.rt.dc.mem.u32(descriptor)?,sid("ss-grave-docks-raft-winch"));
+                    let source=game.rt.dc.module(sid("ss-grave/ss-grave-03-docks-ai"))
+                        .or_else(||game.rt.dc.module(sid("ss-grave-03-docks-ai")))
+                        .context("mounted stock AI module")?.base;
+                    // Verify mounted code independently of descriptor
+                    // addresses: registration may project a region script
+                    // to a separate owner record.
+                    let signal=source+0x200c;
+                    let (args,ops)=crate::script::lambda_code(&game.rt.dc,signal)?;
+                    assert_eq!(ops,[0x15000000,0x3f010100,0x0c02ffff,0x3f030200,
+                        0x43180100,0x43190200,0x431a0300,0x1c000003]);
+                    assert_eq!((game.rt.dc.mem.u32(args)?,game.rt.dc.mem.u32(args+4)?,
+                        game.rt.dc.mem.u32(args+8)?),(sid("set-boolean"),mid_id,
+                            sid("ss-grave-03-docks-controller")));
+                    // Direct only the original winch sender. Leave the
+                    // live controller waiter and +6B8 to run by scheduling.
+                    assert!(matches!(game.rt.run_owned_lambda_for_test(&mut s.stage,winch,signal)?,
+                        crate::script::Outcome::Returned(_)));
+                    assert_eq!(game.rt.inner.procs[ctl].vars.get(&mid_id),Some(&1));
+                    assert_ne!(game.rt.dc.mem.u32(raw_mid+0x30)?,4);
+                    assert_eq!(game.rt.inner.task_change,None);
+                    for _ in 0..12 {
+                        s.stage.now+=0.033;
+                        game.rt.tick(&mut s.stage)?;
+                        if game.rt.state_name(combat)==Some(sid("combat-second-wave")) {
+                            assert_eq!(game.rt.dc.mem.u32(raw_mid+0x30)?,4);
+                            assert_eq!(game.rt.inner.task_change,Some(destroyed));
+                            assert_eq!(game.rt.process_by_name(COMBAT),Some(combat));
+                            eprintln!("Docks original winch +200C released live controller #{ctl}; stock +688/+6A0→+6B8 wrote Mid completion and the natural Combat child received its original state edge");
+                            return Ok(());
+                        }
+                    }
+                    anyhow::bail!("live controller did not advance after original winch signal");
+                }
+                let callback=base+0x6b8;
+                let (args,ops)=crate::script::lambda_code(&game.rt.dc,callback)?;
+                assert_eq!(ops,[0x15000000,0x3f010100,0x3f020200,0x43180100,
+                    0x43190200,0x1b000002]);
+                assert_eq!((game.rt.dc.mem.u32(args)?,game.rt.dc.mem.u32(args+4)?,game.rt.dc.mem.u32(args+8)?),
+                    (sid("task-complete!"),sid("grave"),sid("grave-03-docks-mid")));
+                game.rt.run_lambda(&mut s.stage,callback,&[])?;
+                assert_eq!(game.rt.dc.mem.u32(raw_mid+0x30)?,4,"write must already precede event delivery");
+                assert_eq!(game.rt.state_name(combat),Some(sid("initial")),"completion does not jump the child");
+                assert_eq!(game.rt.inner.task_change,Some(destroyed));
+                for _ in 0..6 {
+                    s.stage.now+=0.033;
+                    game.rt.tick(&mut s.stage)?;
+                    if game.rt.state_name(combat)==Some(sid("combat-second-wave")) {
+                        assert_eq!(game.rt.process_by_name(COMBAT),Some(combat));
+                        eprintln!("Docks stock +6B8 completed real Mid; exact same Combat child observed posted 15469F61 and entered second wave");
+                        return Ok(());
+                    }
+                }
+                anyhow::bail!("original Combat child did not consume Mid completion");
+            }
+        }
+        anyhow::bail!("mounted real Docks task failed to start its original AI and combat child")
+    })?.join().map_err(|_| anyhow::anyhow!("Docks original task worker panicked"))?
 }

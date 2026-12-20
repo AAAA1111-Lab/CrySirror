@@ -18,6 +18,8 @@ pub(super) struct State {
     /// Last positively completed original GoIdle graph. A fallback or
     /// visual idle alone never sets this owner.
     returned_neutral: Option<(LevelSpawnPlayer,GroundGraphOwner)>,
+    #[cfg(test)]
+    neutral_brake_kind: Option<bool>,
     stagger_counter: i32,
 }
 
@@ -81,6 +83,9 @@ impl State {
                     self.returned_neutral=(!moved
                         && idle.admits_authored_completed_move_phase(base))
                         .then_some((actor,base));
+                    #[cfg(test)]
+                    {self.neutral_brake_kind=self.returned_neutral.and_then(|_|
+                        entry.brake.as_ref().map(|brake|brake.short));}
                     Some(pose)
                 }
                 Some((pose,false)) => {self.entry=Some(entry); Some(pose)}
@@ -154,12 +159,41 @@ impl State {
         Some(state)
     }
 
+    pub(super) fn directional_entry_motion(
+        &self,actor:LevelSpawnPlayer,base:GroundGraphOwner,graphs:&OrdinaryGroundGraphs,
+    )->Option<IdleRunRequest> {
+        let entry=self.entry.as_ref()?;
+        if entry.actor!=actor || entry.graph!=base
+            || entry.brake.is_some() || entry.idle_return.is_some()
+            || entry.clock.candidate(graphs.entry(entry.request.direction)).is_some()
+        {return None;}
+        Some(entry.request)
+    }
+
     /// Pose graph head only. Caller still needs the matching native
     /// active Move process, original body, and the live pickup weak item.
     #[allow(dead_code)]
     pub(super) fn returned_neutral_head(&self, actor:LevelSpawnPlayer,
         current:GroundGraphOwner)->Option<GroundGraphOwner> {
         (self.returned_neutral==Some((actor,current))).then_some(current)
+    }
+
+    #[cfg(test)]
+    pub(super) fn completed_brake_kind(&self,actor:LevelSpawnPlayer,
+        base:GroundGraphOwner)->Option<bool>{
+        self.returned_neutral_head(actor,base)?;self.neutral_brake_kind
+    }
+
+    /// 290CC0..290D20 uses retained *move-ctrl* +192 and this
+    /// same OldPlayer body forward; it is not raw camera steering.
+    #[cfg(test)]
+    pub(super) fn active_short_route_heading(&self,actor:LevelSpawnPlayer,
+        base:GroundGraphOwner,current_yaw:f32)->Option<f32>{
+        let entry=self.entry.as_ref()?;
+        if entry.actor!=actor || entry.graph!=base || !current_yaw.is_finite() {return None;}
+        let current=glam::Quat::from_rotation_y(current_yaw)*glam::Vec3::Z;
+        let alignment=current.dot(entry.desired.desired.into());
+        alignment.is_finite().then_some(alignment)
     }
 
     pub(super) fn shared_idle_counter(&mut self)->&mut i32{&mut self.stagger_counter}
@@ -170,11 +204,109 @@ impl State {
         base:GroundGraphOwner,idle:&NeutralIdle){
         self.entry=None;
         self.used=None;
+        #[cfg(test)] {self.neutral_brake_kind=None;}
         self.returned_neutral=idle.admits_authored_completed_move_phase(base)
             .then_some((actor,base));
     }
 
-    pub(super) fn clear(&mut self) {self.entry=None;self.returned_neutral=None;}
+    pub(super) fn clear(&mut self) {
+        self.entry=None;
+        self.returned_neutral=None;
+        #[cfg(test)] {self.neutral_brake_kind=None;}
+    }
+}
+
+/// Observer for the one tested direct-introduction OldPlayer, not a
+/// substitute for a registered original node on general controller routes.
+/// Unknown mode, turn, opposing heading or a skipped sample permanently
+/// withholds this owner's native cached AP parity.
+#[cfg(test)]
+#[derive(Default)]
+pub(super) struct ShortMirrorHistory {
+    proof:Option<(LevelSpawnPlayer,GroundGraphOwner,u64,f64)>,
+    eligible:bool,
+    directional_seen:bool,
+    short_cycles:u32,
+    fresh_at:u64,
+}
+
+#[cfg(test)]
+impl ShortMirrorHistory {
+    pub(super) fn observe(&mut self,actor:LevelSpawnPlayer,base:GroundGraphOwner,serial:u64,
+        prior_play:f64,now:f64,ordinary:bool,graphs:&OrdinaryGroundGraphs,visual:&State,yaw:f32,
+    ) {
+        let clock=(now*300.).round() as u64;
+        let old=self.proof;
+        if self.proof.is_none() {
+            self.proof=Some((actor,base,serial,now));
+            self.eligible=ordinary && serial==1 && base.generation==1
+                && graphs.initial_short_route_mirror()==Some(0);
+            self.fresh_at=clock;
+            eprintln!("A0 original mirror owner began at {clock}, ordinary={ordinary}, graph={base:?}, serial={serial}, birth={:?}",
+                graphs.initial_short_route_mirror());
+        }
+        let Some((observed,head,action,_))=self.proof else{return;};
+        if !self.eligible || !ordinary || (actor,base,serial)!=(observed,head,action)
+            // The Stage advances once for this actual play call.
+            // Streaming may suspend play (and leave Stage unchanged)
+            // while real time elapses. A skipped observer in a real
+            // advancing play update is different and must reject.
+            || !Self::continuous(old.map(|(_,_,_,sample)|sample),prior_play,now)
+            || clock.saturating_sub(self.fresh_at)>=3000
+        {
+            if self.eligible {
+                eprintln!("A0 original mirror history lost at {clock}, prior-clock={:?}, quiet/ordinary={ordinary}, last-directional={}",old.map(|(_,_,_,last)|(last*300.).round() as u64),self.fresh_at);
+            }
+            self.eligible=false;return;
+        }
+        if let Some(dot)=visual.active_short_route_heading(actor,base,yaw).filter(|dot|*dot<= -0.45) {
+            eprintln!("A0 original mirror Run180 guard entered at {clock}, dot={dot}");
+            self.eligible=false;return;
+        }
+        if visual.directional_entry_motion(actor,base,graphs).is_some() {
+            self.fresh_at=clock;
+            self.directional_seen=true;
+        }else if self.directional_seen {
+            match visual.completed_brake_kind(actor,base) {
+                Some(true)=>{self.short_cycles=self.short_cycles.saturating_add(1);self.directional_seen=false;}
+                Some(false)=>{self.eligible=false;return;}
+                None=>{}
+            }
+        }
+        self.proof=Some((actor,base,serial,now));
+    }
+
+    fn continuous(old:Option<f64>,prior:f64,now:f64)->bool{
+        prior.is_finite() && now.is_finite() && prior>=0. && now>=prior
+            && old.is_none_or(|time|time.to_bits()==prior.to_bits())
+    }
+
+    pub(super) fn capture(&self,actor:LevelSpawnPlayer,base:GroundGraphOwner,
+        serial:u64,prior_play:f64,now:f64,visual:&State)->Option<crate::uc1_player_graph::MediumClimbMirror> {
+        let clock=(now*300.).round() as u64;
+        let (live,head,action,when)=self.proof?;
+        if !(self.eligible && !self.directional_seen && self.short_cycles>0
+            && (live,head,action)==(actor,base,serial) && Self::continuous(Some(when),prior_play,now)
+            && clock.saturating_sub(self.fresh_at)<3000
+            && visual.completed_brake_kind(actor,base)==Some(true))
+        {
+            eprintln!("A0 original mirror capture refused at {clock}: last={} prior={} same={}, eligible={}, pending={}, short={}, current={:?}",
+                (when*300.).round(),(prior_play*300.).round(),
+                (live,head,action)==(actor,base,serial),self.eligible,self.directional_seen,
+                self.short_cycles,visual.completed_brake_kind(actor,base));
+            return None;
+        }
+        crate::uc1_player_graph::MediumClimbMirror::capture(Some(0))
+    }
+}
+
+#[test]
+fn uc1_mirror_observes_every_stage_update_not_an_assumed_wall_interval() {
+    let frozen = 62. / 300.;
+    let next = 94. / 300.;
+    assert!(ShortMirrorHistory::continuous(Some(frozen),frozen,next));
+    assert!(!ShortMirrorHistory::continuous(Some(frozen),63. / 300.,next));
+    assert!(!ShortMirrorHistory::continuous(Some(frozen),frozen,0.));
 }
 
 impl Entry {

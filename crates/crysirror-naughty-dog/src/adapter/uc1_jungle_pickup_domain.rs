@@ -100,6 +100,11 @@ impl Scope {
     /// absent just because the host currently has two registered props.
     pub(super) fn known_foreground_bound(&self,stage:&Stage,actor:LevelSpawnPlayer,
         from:glam::Vec3,delta:glam::Vec3)->Option<bool>{
+        self.known_foreground_bound_expanded(stage,actor,from,delta,0.12)
+    }
+    fn known_foreground_bound_expanded(&self,stage:&Stage,actor:LevelSpawnPlayer,
+        from:glam::Vec3,delta:glam::Vec3,expanded:f32)->Option<bool>{
+        if !(0.12..=0.512).contains(&expanded) {return None;}
         let expected=self.required.as_ref()?;
         if self.invalid || !self.world_without_spawners || stage.current_player_component()!=Some(actor) {
             return None;
@@ -131,7 +136,7 @@ impl Scope {
             if stage.ground.uc1_binding_state(*entity)!=Some((true,face_count))
                 || !ids.insert(*entity) {return None;}
         }
-        Some(stage.ground.uc1_foreground_all_native_faces_disjoint(from,delta,0.12,
+        Some(stage.ground.uc1_foreground_all_native_faces_disjoint(from,delta,expanded,
             |entity|ids.contains(&entity)))
     }
 }
@@ -175,5 +180,106 @@ impl Scope {
         // above. Original player pair, IGC/turret/region and runtime intake
         // still need the independent direct-Continue action fence.
         Ok(Some(true))
+    }
+}
+
+impl Scope {
+    pub(super) fn cold_turn_nonplayer_cut(
+        &self,stage:&Stage,actor:LevelSpawnPlayer,
+        birds:&HashMap<u32,super::uc1_jungle_pickup_birds::Envelope>,
+        q:crate::uc1_player_graph::GroundCollisionWorldSweep,
+    )->Option<bool>{
+        let [from,by]=[q.sphere_center,q.delta].map(glam::Vec3::from_array);
+        let expected=self.required.as_ref()?;
+        if q.probe.query_word!=3986 || q.probe.surface_filter()!=(0x400,0)
+            || q.probe.radius!=0.2 || q.probe.tolerance!=0. || birds.len()!=3 {return None;}
+        let radius=0.223;
+        Some(self.known_foreground_bound_expanded(stage,actor,from,by,radius)?
+            && expected.iter().filter(|(_, (role,_))|*role==Role::Bird)
+            .all(|(id,_)|birds.get(id).and_then(|bird|bird.strictly_disjoint_sphere(from,by,radius))==Some(true)))
+    }
+    pub(super) fn a1_cold_transaction_nonplayer_clear(
+        &self,stage:&Stage,actor:LevelSpawnPlayer,
+        birds:&HashMap<u32,super::uc1_jungle_pickup_birds::Envelope>,
+        shapes:&[[crate::uc1_player_graph::GroundCollisionWorldSweep;2]],
+        supports:[crate::uc1_player_graph::GroundCollisionSupportQuery;2],
+    )->Option<bool>{
+        use glam::Vec3;
+        let expected=self.required.as_ref()?;
+        if birds.len()!=3 || shapes.is_empty() || shapes.len()>2 || !shapes.iter().all(|[lower,upper]|
+            lower.delta==upper.delta && upper.sphere_center==[
+                lower.sphere_center[0],lower.sphere_center[1]+0.75,lower.sphere_center[2]])
+            || !shapes.iter().flatten().copied().all(|q| q.probe.query_word==914 && q.probe.radius==0.5
+                && q.probe.tolerance==0.001 && q.probe.surface_filter()==(0x400,0))
+            || !supports.iter().all(|q|q.probe.query_word==786 && q.probe.radius==0.1
+                && q.probe.tolerance==0. && q.probe.surface_filter()==(0,0)
+                && Vec3::from_array(q.delta)==Vec3::NEG_Y*0.4)
+        {return None;}
+        for (from,by,margin) in shapes.iter().flatten().copied().map(|q|(q.sphere_center,q.delta,0.512))
+            .chain(supports.into_iter().map(|q|(q.origin,q.delta,0.12))) {
+            let [from,by]=[from,by].map(Vec3::from_array);
+            if !self.known_foreground_bound_expanded(stage,actor,from,by,margin)?
+                || expected.iter().filter(|(_, (role,_))|*role==Role::Bird)
+                    .any(|(id,_)|birds.get(id)
+                        .and_then(|bird|bird.strictly_disjoint_sphere(from,by,margin))!=Some(true))
+            {return Some(false);}
+        }
+        Some(true)
+    }
+    pub(super) fn crest_shaped_nonplayer_bodies_clear(
+        &self,stage:&Stage,actor:LevelSpawnPlayer,
+        birds:&HashMap<u32,super::uc1_jungle_pickup_birds::Envelope>,
+        world:[crate::uc1_player_graph::GroundCollisionWorldSweep;2],
+        support:[crate::uc1_player_graph::GroundCollisionSupportQuery;2],
+    )->Option<bool>{
+        use glam::Vec3;
+        let slots=world.map(|q|(Vec3::from_array(q.sphere_center),Vec3::from_array(q.delta)));
+        let supports=support.map(|q|(Vec3::from_array(q.origin),Vec3::from_array(q.delta)));
+        if !world.iter().all(|q|q.probe.query_word==914 && q.probe.surface_filter()==(0x400,0)
+            && q.probe.radius==0.5 && q.probe.tolerance==0.001)
+            || !support.iter().all(|q|q.probe.query_word==786 && q.probe.surface_filter()==(0,0)
+                && q.probe.radius==0.1 && q.probe.tolerance==0.)
+            || slots[0].1!=slots[1].1 || slots[1].0!=slots[0].0+0.75*Vec3::Y
+            || supports[1].0!=supports[0].0+slots[0].1
+            || supports[0].1!=Vec3::NEG_Y*0.4 || supports[1].1!=supports[0].1 || birds.len()!=3
+        {return None;}
+        let expected=self.required.as_ref()?;
+        for ((from,delta),radius) in slots.into_iter().map(|q|(q,0.512))
+            .chain(supports.into_iter().map(|q|(q,0.12))){
+            if !self.known_foreground_bound_expanded(stage,actor,from,delta,radius)?
+                || expected.iter().any(|(&id,(role,_))|*role==Role::Bird
+                    && birds.get(&id).and_then(|v|v.strictly_disjoint_sphere(from,delta,radius))!=Some(true))
+            {return Some(false);}
+        }
+        Some(true)
+    }
+}
+
+impl Scope {
+    pub(super) fn a1_held_secondary_nonplayer_clear(
+        &self,stage:&Stage,actor:LevelSpawnPlayer,
+        birds:&HashMap<u32,super::uc1_jungle_pickup_birds::Envelope>,
+        pairs:[[crate::uc1_player_graph::GroundCollisionWorldSweep;2];2],
+    )->Option<bool>{
+        use glam::Vec3;
+        let expected=self.required.as_ref()?;
+        let original=pairs[0][0];
+        if birds.len()!=3 || original.delta!=[0.,-0.5,0.]
+            || !pairs.into_iter().all(|[a,b]|a.delta==b.delta
+                && b.sphere_center==[a.sphere_center[0],a.sphere_center[1]+0.75,a.sphere_center[2]]
+                && a.probe==b.probe && a.probe==original.probe)
+            || original.probe.query_word!=786 || original.probe.surface_filter()!=(0x400,0)
+            || original.probe.radius!=0.5 || original.probe.tolerance!=0.001
+        {return None;}
+        for q in pairs.into_iter().flatten() {
+            let [from,by]=[q.sphere_center,q.delta].map(Vec3::from_array);
+            let radius=0.512;
+            if !self.known_foreground_bound_expanded(stage,actor,from,by,radius)?
+                || expected.iter().filter(|(_, (role,_))|*role==Role::Bird)
+                    .any(|(id,_)|birds.get(id)
+                        .and_then(|bird|bird.strictly_disjoint_sphere(from,by,radius))!=Some(true))
+            {return Some(false);}
+        }
+        Some(true)
     }
 }

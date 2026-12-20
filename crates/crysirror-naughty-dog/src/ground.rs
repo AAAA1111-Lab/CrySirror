@@ -33,7 +33,7 @@ const MAX_TRIANGLES: usize = 6 << 20;
 /// intersect at a corner while a diagonal plane separates the entire
 /// swept ball from a face. This covers the original Dive corner we can
 /// certify; lack of such a plane is not a native hit or miss result.
-fn uc1_foreground_diagonal_separates(from:Vec3,delta:Vec3,radius:f32,vertices:[Vec3;3])->bool {
+pub(crate) fn uc1_foreground_diagonal_separates(from:Vec3,delta:Vec3,radius:f32,vertices:[Vec3;3])->bool {
     use glam::DVec3;
     let start=from.as_dvec3();
     let relative=vertices.map(|p|p.as_dvec3()-start);
@@ -58,7 +58,7 @@ fn uc1_foreground_diagonal_separates(from:Vec3,delta:Vec3,radius:f32,vertices:[V
 /// hit normals: they are only used to prove disjoint enclosures. They
 /// can prove a miss an arbitrary fixed diagonal cannot, without resolving
 /// any overlap, side flag, edge normal or collision response.
-fn uc1_foreground_feature_axes_separate(from:Vec3,delta:Vec3,radius:f32,vertices:[Vec3;3])->bool {
+pub(crate) fn uc1_foreground_feature_axes_separate(from:Vec3,delta:Vec3,radius:f32,vertices:[Vec3;3])->bool {
     let start=from.as_dvec3();
     let travel=delta.as_dvec3();
     let relative=vertices.map(|v|v.as_dvec3()-start);

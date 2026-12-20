@@ -382,6 +382,9 @@ pub struct Agent {
     /// Contact statuses by process name (`npc-override-contact-status`).
     pub contacts: HashMap<u32, u32>,
     uc3_player_script_contact: bool,
+    // BCAS25009 13BAA8 stores the observer's 300Hz clock for the
+    // visual script row. Keep the target incarnation separately from LOS.
+    uc3_player_script_visual: Option<(u64, u32)>,
     /// Posed point of the last ordinary player report (contact +64),
     /// from perception or script. A report does not select a primary.
     pub player_sight_point: Option<[f32; 3]>,
@@ -539,6 +542,7 @@ impl Agent {
             knowledge: KNOWLEDGE_UNAWARE,
             contacts: HashMap::new(),
             uc3_player_script_contact:false,
+            uc3_player_script_visual:None,
             player_sight_point: None,
             prefer_target: None,
             demeanor: 0,
@@ -1349,6 +1353,7 @@ impl Agents {
     pub(crate) fn on_defeat(&mut self, name: u32) {
         if let Some(a) = self.agents.get_mut(&name) {
             a.uc3_player_script_contact=false;
+            a.uc3_player_script_visual=None;
             self.defeated_contacts.insert(name, std::mem::take(&mut a.contacts));
         }
     }
@@ -1356,7 +1361,10 @@ impl Agents {
     pub(crate) fn release_contacts(&mut self, name: u32) {
         self.defeated_contacts.remove(&name);
         if name==crate::dc::sid("player") {
-            for agent in self.agents.values_mut() { agent.uc3_player_script_contact=false; }
+            for agent in self.agents.values_mut() {
+                agent.uc3_player_script_contact=false;
+                agent.uc3_player_script_visual=None;
+            }
         }
         for contacts in self.defeated_contacts.values_mut() {
             contacts.remove(&name);
@@ -1368,6 +1376,29 @@ impl Agents {
     pub(crate) fn contacts(&self, name: u32) -> Option<&HashMap<u32, u32>> {
         let name = self.object_name(name);
         self.defeated_contacts.get(&name).or_else(|| self.agents.get(&name).map(|a| &a.contacts))
+    }
+
+    /// BCAS25009 13B9B4→159394: script-sourced contact kind 5 and
+    /// 13BAA8's observer clock, distinct from directly observed sight.
+    /// Only the resolved hostile Soldier→Player branch is owned here.
+    /// The optional native demeanor request has its own clock predicate.
+    pub(crate) fn uc3_script_visual_player(&mut self, who:u32, generation:u64, now:u32) {
+        let name=self.object_name(who);
+        let player=crate::dc::sid("player");
+        if name==player || self.defeated_contacts.contains_key(&name) {return;}
+        let Some(actor)=self.agents.get_mut(&name).filter(|a|
+            a.uc3_faction==Some(RetailUc3Faction::SOLDIER) && !a.defunct && a.hit_points>0.)
+            else {return};
+        actor.contacts.insert(player,3);
+        actor.uc3_player_script_contact=false;
+        actor.uc3_player_script_visual=Some((generation,now));
+    }
+
+    #[cfg(test)]
+    pub(crate) fn uc3_script_visual_stamp(&self, who:u32, generation:u64)->Option<u32> {
+        let actor=self.get(who)?;
+        let (target,now)=actor.uc3_player_script_visual?;
+        (target==generation && actor.has_confirmed_contact(crate::dc::sid("player"))).then_some(now)
     }
 
     pub(crate) fn override_contact(&mut self, who: u32, contact: u32, status: u32, player_point: Option<[f32; 3]>) -> bool {
@@ -1404,6 +1435,7 @@ impl Agents {
             // caller can restore that witness after this write.
             if contact == crate::dc::sid("player") {
                 agent.uc3_player_script_contact=false;
+                agent.uc3_player_script_visual=None;
                 // 1D6B60..1D6B94 and 1D6CDC..1D6D08 use 23A97C for
                 // both a new and an existing contact, even at equal status.
                 // Never substitute the player's origin or reuse a stale pose.

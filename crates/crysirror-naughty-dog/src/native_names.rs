@@ -900,6 +900,7 @@ pub const UC3_NATIVES: &[&str] = &[
     "npc-set-ai-mode-interrupt",
     "npc-set-ai-mode-default-interrupt",
     "player-fell-to-death?",
+    "npc-add-visual-combat-contact",
 ];
 
 /// Natives the Uncharted 1 EBOOT registers that neither table above

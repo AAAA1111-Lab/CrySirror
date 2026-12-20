@@ -2298,6 +2298,29 @@ impl Runtime {
                 }
             }
         }
+        // These two stock Docks rows are read through nd-script-funcs
+        // EBEE8318 and 1A0506FC by the original first-runners process
+        // (+3BC/+3D4/+3EC of ss-grave-03-docks-ai). The shadow record
+        // below is not their +30 word. Re-entering mid already follows
+        // intro and start in the original task graph: do not replay
+        // the older wave. This does not publish mid's combat completion.
+        if self.dc.uc3 && !self.dc.uc1 {
+            let tasks = &self.inner.tasks;
+            if let Some((node, side)) = tasks.find_in_node(sid("grave"), sid("grave-03-docks-ai"))
+                && tasks.nodes[node].subnodes[side].level.is_empty()
+                && tasks.nodes[node].subnodes[side].state_script == Some(sid("ss-grave-docks-ai"))
+            {
+                for id in [sid("grave-03-docks-intro"), sid("grave-03-docks-start")] {
+                    if let Some(selected) = tasks.find_in_node(sid("grave"), id) {
+                        let subnode = &tasks.nodes[selected.0].subnodes[selected.1];
+                        if self.dc.mem.u32(subnode.native+4)? != id { continue; }
+                        let status = if completed.contains(&selected) { 4 }
+                            else if selected == at { 3 } else { 0 };
+                        self.dc.mem.write_u32(subnode.native+0x30,status)?;
+                    }
+                }
+            }
+        }
         for i in 0..self.inner.tasks.nodes.len() {
             for j in 0..self.inner.tasks.nodes[i].subnodes.len() {
                 let record = self.dc.mem.u32(self.inner.tasks.nodes[i].subnodes[j].address + 0x1c)?;
@@ -2545,10 +2568,20 @@ impl Ctx<'_> {
     // sub_7E6108 commits state 3 before invoking the subnode's +0x3c
     // lambda. A recursive completion must see the task as already ended.
     fn finish_task(&mut self, dc: &mut Dc, at: (usize, usize), complete: bool) -> Result<()> {
-        let sub = &self.inner.tasks.nodes[at.0].subnodes[at.1];
+        let node = &self.inner.tasks.nodes[at.0];
+        let sub = &node.subnodes[at.1];
         let (address, native, callback) = (sub.address, sub.native, sub.on_end);
         let record = dc.mem.u32(address + 0x1c)?;
         if record == 0 || dc.mem.u32(record)? == 3 { return Ok(()); }
+        // Original Docks controller +6B8 completes exactly the current
+        // Mid task. 9D8550 publishes native status before callbacks;
+        // the shadow record alone cannot wake ss-grave-docks-combat.
+        let docks_mid = complete && self.inner.task==Some(at) && dc.uc3 && !dc.uc1
+            && node.id==sid("grave") && sub.id==sid("grave-03-docks-mid")
+            && dc.mem.u32(native+4)?==sub.id && node.subnodes.iter().any(|source|
+                source.id==sid("grave-03-docks-ai") && source.state_script==Some(sid("ss-grave-docks-ai")));
+        let subnode_id=sub.id;
+        if docks_mid { dc.mem.write_u32(native+0x30,4)?; }
         dc.mem.write_u32(record, 3)?;
         // Native 0x7E6108 releases the SSC process handle at runtime-record
         // +0xc before executing the end callback. Never retire a level actor.
@@ -2567,6 +2600,20 @@ impl Ctx<'_> {
         }
         if let Some(lambda) = callback {
             self.invoke(dc, lambda, &[native, u32::from(complete)])?;
+        }
+        if docks_mid {
+            // 9D8698–9D86D8 sends TASK-COMPLETE after the callback,
+            // with the actual finished subnode's +4 StringId, not its
+            // object address. This is notification, not a state jump.
+            let event=0x1546_9f61;
+            for process in self.inner.procs.iter_mut().filter(|process|!process.dead) {
+                let Some(state)=process.state else { continue; };
+                if event_handlers(dc,process,state,event)?.iter().any(Option::is_some) {
+                    process.events.push_back((event,EventArgs::Script {
+                        words: vec![subnode_id], tags: vec![3],
+                    },None));
+                }
+            }
         }
         Ok(())
     }

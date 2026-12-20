@@ -465,10 +465,13 @@ impl Graph {
                 };
                 // BCAS25009 9D89A8 loads +5c and 9BD280 starts that
                 // process before the +64 callback; 9D7F50 retires it.
-                // The Chateau fork is the verified owner. Leave other
-                // UC3 task processes unchanged until their joins are tested.
+                // Admit only task forks with verified process owners.
+                // Grave 03's approach forks into the Docks intro and
+                // parallel AI; both join before Rough Seas starts.
                 let state_script = if id == sid("chateau") && sid_ == sid("cha-manor-north-ai") {
                     Some(dc.mem.u32(s + 0x5c)?).filter(|&script| script == sid("ss-manor-north-ai"))
+                } else if id == sid("grave") && sid_ == sid("grave-03-docks-ai") {
+                    Some(dc.mem.u32(s + 0x5c)?).filter(|&script| script == sid("ss-grave-docks-ai"))
                 } else { None };
                 // Chateau north's mounted raw Continue has its Hang bit
                 // set (0x0a at +0x40), not the ordinary north mid-combat
@@ -690,6 +693,33 @@ impl Graph {
             if p!=current && out.insert(p){visit.push(p);}
         }}
         out
+    }
+
+    /// The A2/1a saved checkpoint is located in A1. Both chapters
+    /// leave their world field nil and directly follow the chapter that
+    /// established World 1. The original task manager reads back through
+    /// earlier records (51DFF0), not through the Continue level's cache.
+    /// Only reconstruct this unambiguous authored predecessor chain.
+    pub(crate) fn uc1_a2_first_encounter_world(&self, at: (usize,usize)) -> Option<&str> {
+        let node=self.nodes.get(at.0)?;
+        let saved=node.subnodes.get(at.1)?;
+        if node.id!=sid("jungle-a-2") || !node.world.is_empty() || saved.id!=sid("encounter-1a")
+            || saved.manager!=Manager::Uc1Ai(0x49d2_f7b7) || saved.level!="jungle-a-1"
+            || saved.continue_player.as_deref()!=Some("continue-player-ja1-encounter1-1")
+            || saved.continue_camera.as_deref()!=Some("continue-camera-ja1-encounter1-1")
+        {return None;}
+        let previous=|current| {
+            let mut parents=self.node_edges.iter().filter(|&&(_,to)|to==current);
+            let &(id,_)=parents.next()?;
+            if parents.next().is_some(){return None;}
+            let mut sources=self.nodes.iter().filter(|n|n.id==id);
+            let prev=sources.next()?;
+            sources.next().is_none().then_some(prev)
+        };
+        let a1=previous(node.id)?;
+        let a0=previous(a1.id)?;
+        (a1.id==sid("jungle-a-1") && a1.world.is_empty()
+            && a0.id==sid("jungle-a-0") && a0.world=="world-1").then_some(a0.world.as_str())
     }
 
     /// Rebuild original task records for a checkpoint. Traversal listing

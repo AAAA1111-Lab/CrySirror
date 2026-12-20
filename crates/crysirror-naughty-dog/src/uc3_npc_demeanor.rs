@@ -33,6 +33,7 @@ pub(crate) struct Catalog {
     stock_victorian_sullivan: Option<[u32;3]>,
     stock_victorian_training_enemy: Option<(u64,u32)>,
     stock_chateau_guard: Option<([u32; 3],u64,u32)>,
+    stock_docks_pirate_medium: Option<(u64, u32)>,
 }
 
 impl Catalog {
@@ -60,7 +61,7 @@ impl Catalog {
         // Pub branch; the distinct shotgun-class row is not returned.
         ensure!(stock_sullivan==SULLIVAN_PROFILES && SULLIVAN_PROFILES.iter().all(|key|profiles.contains_key(key)),
             "unexpected original Pub Sullivan demeanor slots");
-        Ok(Self {profiles,stock_sullivan,stock_pub_brute:None,stock_london_normal:None,stock_london_thug1_birth:None,stock_victorian_first_pass_birth:None,stock_victorian_sullivan:None,stock_victorian_training_enemy:None,stock_chateau_guard:None})
+        Ok(Self {profiles,stock_sullivan,stock_pub_brute:None,stock_london_normal:None,stock_london_thug1_birth:None,stock_victorian_first_pass_birth:None,stock_victorian_sullivan:None,stock_victorian_training_enemy:None,stock_chateau_guard:None,stock_docks_pirate_medium:None})
     }
     pub(crate) fn register_pub_brute(&mut self,demeanors:&[u8],matrices:&[u8],archetypes:&[u8])->Result<()> {
         let mut dc=Dc::default();
@@ -144,6 +145,30 @@ impl Catalog {
         self.stock_london_thug1_birth=Some((stock_skills,stock_points));
         self.stock_london_normal=Some(skills);
         Ok(())
+    }
+
+    /// Pirate +10 (10AC0C) enters Soldier 10DFE0. The common
+    /// E7B94/E7B9C initialization copies the actual UC3 archetype skill
+    /// word. Its E7AC4/E7B4C health path uses the same source record.
+    pub(crate) fn register_docks_pirate_medium(&mut self, archetypes: &[u8]) -> Result<()> {
+        let mut dc = Dc::default();
+        let bank = dc.load(sid("ai-archetypes"), archetypes)?.clone();
+        ensure!(dc.uc3 && !dc.uc1, "Docks Pirate archetype layout");
+        let (_, row) = bank.entries.iter().copied().find(|(id, _)| *id == sid("pirate-medium"))
+            .context("Docks Pirate medium archetype")?;
+        let m = &dc.mem;
+        ensure!(m.type_of(row)? == 0xd72c_76c1 && m.u32(row + 0x10)? == 0x0494_adba
+            && m.u32(row + 0x3c)? == 0 && m.u32(row + 0x40)? == 0,
+            "unexpected Docks Pirate birth record");
+        let skills = (u64::from(m.u32(row + 0x20)?) << 32) | u64::from(m.u32(row + 0x24)?);
+        let points = m.u32(row + 0x34)?;
+        ensure!(skills == 0x0f0f_0d84 && points == 100, "unexpected Docks Pirate source values");
+        self.stock_docks_pirate_medium = Some((skills, points));
+        Ok(())
+    }
+
+    pub(crate) fn docks_pirate_medium_birth(&self) -> Option<(u64, u32)> {
+        self.stock_docks_pirate_medium
     }
 
     /// Native Enforcer +10 (105DB8) enters the soldier birth receiver
