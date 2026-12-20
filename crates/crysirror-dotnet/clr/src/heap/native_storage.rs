@@ -653,6 +653,42 @@ impl Heap {
         Ok(())
     }
 
+    pub(crate) fn resolve_pinned_vector(
+        &self,
+        address: usize,
+        element_type: &crate::value::TypeHandle,
+        length: usize,
+        stride: usize,
+    ) -> Result<ObjectRef> {
+        let mismatch = || Error::InvalidProgram("expected the full active pin of a typed vector".into());
+        if address == 0 || length == 0 || stride == 0 {
+            return Err(mismatch());
+        }
+        let bytes = length.checked_mul(stride).ok_or_else(&mismatch)?;
+        let (array, offset) = self.native_access(address as isize, bytes)?;
+        let ObjectData::Array {
+            element_type: actual,
+            lengths,
+            lower_bounds,
+            elements,
+        } = self.get(array)?
+        else {
+            return Err(mismatch());
+        };
+        let storage = self.native_pins.get(&array).ok_or_else(&mismatch)?;
+        if offset != 0
+            || actual != element_type
+            || lengths.as_slice() != [length]
+            || lower_bounds.as_slice() != [0]
+            || elements.len() != length
+            || !matches!(&storage.layout, NativeObjectLayout::Array { element, length: n }
+                         if element.size == stride && *n == length)
+        {
+            return Err(mismatch());
+        }
+        Ok(array)
+    }
+
     fn native_access(&self, address: isize, width: usize) -> Result<(ObjectRef, usize)> {
         self.native_pins
             .iter()

@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Layer identifiers and AnimatorStateInfo come from the original controller.
 use super::{Engine, R, Shared, prepare};
+#[path = "info_mono.rs"]
+mod modern_mono;
+pub(in crate::native::bind) use modern_mono::install as install_modern_queries;
 use crate::{
     animator::{Controller, items},
     managed::Fields,
@@ -11,7 +14,15 @@ use crysirror_dotnet::clr::{Runtime, Value};
 pub(super) struct LayerData {
     pub(super) mask: super::layers::Mask,
     name: String,
-    states: Vec<(u32, bool)>,
+    binding: u32,
+    pub(super) synchronized: bool,
+    states: Vec<(u32, bool, bool)>,
+}
+
+impl LayerData {
+    pub(super) fn has_plain_clock(&self, index: usize) -> bool {
+        self.states.get(index).is_some_and(|&(_, _, driven)| !driven)
+    }
 }
 
 pub(super) fn layers(fields: &Fields, controller: &Controller) -> R<Vec<LayerData>> {
@@ -29,6 +40,9 @@ pub(super) fn layers(fields: &Fields, controller: &Controller) -> R<Vec<LayerDat
                 (
                     s.int("m_TagID").unwrap_or(0) as u32,
                     s.bool("m_Loop").unwrap_or(false),
+                    ["m_SpeedParamID", "m_TimeParamID", "m_CycleOffsetParamID"]
+                        .iter()
+                        .any(|n| s.int(n).is_some_and(|i| i != 0 && i != -1 && i != i64::from(u32::MAX))),
                 )
             })
             .collect();
@@ -43,6 +57,8 @@ pub(super) fn layers(fields: &Fields, controller: &Controller) -> R<Vec<LayerDat
         let name = controller.names.get(&id).cloned().unwrap_or_default();
         result.push(LayerData {
             name,
+            binding: id,
+            synchronized: layer.int("m_StateMachineSynchronizedLayerIndex").unwrap_or(0) != 0,
             states,
             mask: super::layers::Mask::read(layer)?,
         });
@@ -55,11 +71,20 @@ const STATE: &str = "UnityEngine.AnimatorStateInfo";
 
 fn state_info(e: &Engine, vm: &mut Runtime, id: i32, layer: i32, index: i32) -> R<Value> {
     let layout = e.layouts.get(vm, STATE)?;
-    let Value::Struct(mut value) = vm.default_value(&layout.ty)? else {
-        return Err(host("AnimatorStateInfo layout"));
-    };
+    match state_sample(e, vm, id, layer, index, &layout, false)? {
+        Some(value) => Ok(value),
+        None => Ok(vm.default_value(&layout.ty)?),
+    }
+}
+
+/// An absent controller/cursor does not write to the original native out slot.
+/// Public CIL starts with a zero-initialized local in those cases.
+fn state_sample(
+    e: &Engine, vm: &mut Runtime, id: i32, layer: i32, index: i32,
+    layout: &crate::native::math::Layout, exact_modern: bool,
+) -> R<Option<Value>> {
     if !prepare(e, id)? {
-        return Ok(Value::Struct(value));
+        return Ok(None);
     }
     let state = e.animators()?;
     let inst = &state.instances[&id];
@@ -68,12 +93,18 @@ fn state_info(e: &Engine, vm: &mut Runtime, id: i32, layer: i32, index: i32) -> 
         return Err(host(format!("unsupported AnimatorStateInfo index {index}")));
     }
     let Some((i, elapsed)) = inst.playback.state_cursor(li, index == 1) else {
-        return Ok(Value::Struct(value));
+        return Ok(None);
     };
     let Some(s) = inst.motion.controller.layers[li].states.get(i) else {
-        return Ok(Value::Struct(value));
+        return Ok(None);
     };
-    let (tag, loops) = inst.motion.layers[li].states[i];
+    let (tag, loops, parameter_driven_time) = inst.motion.layers[li].states[i];
+    if exact_modern && parameter_driven_time {
+        return Err(host("parameter-driven Animator state clocks are not implemented"));
+    }
+    let Value::Struct(mut value) = vm.default_value(&layout.ty)? else {
+        return Err(host("AnimatorStateInfo layout"));
+    };
     let length = s
         .clip
         .and_then(|c| inst.motion.length(c, &inst.params))
@@ -94,7 +125,7 @@ fn state_info(e: &Engine, vm: &mut Runtime, id: i32, layer: i32, index: i32) -> 
         };
         value.fields.insert(field.clone(), v);
     }
-    Ok(Value::Struct(value))
+    Ok(Some(Value::Struct(value)))
 }
 
 fn clips(e: &Engine, id: i32, layer: i32, next: bool) -> R<Vec<(super::overrides::Asset, f32)>> {

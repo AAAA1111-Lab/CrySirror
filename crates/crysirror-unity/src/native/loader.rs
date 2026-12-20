@@ -9,16 +9,24 @@ use super::{
     world::{self, Component, GameObject, Kind, RectData, Script, Transform},
 };
 use crate::{PPtr, managed::{self, Fields}};
-use crysirror_dotnet::clr::{Runtime, TypeHandle, Value, value::ObjectData};
+use crysirror_dotnet::clr::{Runtime, TypeHandle, Value, value::{ManagedByRef, ObjectData}};
 use glam::{Quat, Vec2, Vec3};
 use std::collections::HashMap;
+
+mod legacy3_scalars;
 
 /// Scene handle of objects that belong to an asset (prefab) rather than a scene.
 pub(crate) const ASSET_SCENE: i32 = 0;
 
+#[derive(Default)]
 pub(crate) struct Pending {
-    pub restores: Vec<(i32, Source, Fields)>,
-    pub draining: bool,
+    restores: Vec<(i32, Restore)>,
+    draining: bool,
+}
+
+enum Restore {
+    TypeTree { file: usize, fields: Fields },
+    Historical(legacy3_scalars::RestoreFields),
 }
 
 fn tag_name(engine: &Engine, tag: i64) -> String {
@@ -56,7 +64,13 @@ fn vec2(f: &Fields, name: &str, default: Vec2) -> Vec2 {
 }
 
 /// The managed script class of a MonoBehaviour's `m_Script`.
-fn script_type(engine: &Engine, vm: &mut Runtime, file: usize, script: PPtr) -> R<Option<TypeHandle>> {
+fn script_type(
+    engine: &Engine,
+    vm: &mut Runtime,
+    file: usize,
+    script: PPtr,
+    require_mono_script: bool,
+) -> R<Option<TypeHandle>> {
     if script.is_null() {
         return Ok(None);
     }
@@ -65,7 +79,13 @@ fn script_type(engine: &Engine, vm: &mut Runtime, file: usize, script: PPtr) -> 
         let Some(target) = files.resolve(file, script.file_id).map_err(anyhow_err)? else {
             return Ok(None);
         };
-        files.decode(Source { file: target, path_id: script.path_id }).map_err(anyhow_err)?
+        let source = Source { file: target, path_id: script.path_id };
+        if require_mono_script
+            && files.info(source).map_err(anyhow_err)?.class_id != crate::class_id::MONO_SCRIPT
+        {
+            return Err(host("Unity legacy m_Script must point to a MonoScript"));
+        }
+        files.decode(source).map_err(anyhow_err)?
     };
     let class = fields.string("m_ClassName").unwrap_or_default();
     let ns = fields.string("m_Namespace").unwrap_or_default();
@@ -122,7 +142,7 @@ pub(crate) fn drain(engine: &Engine, vm: &mut Runtime) -> R<()> {
     let result = (|| -> R<()> {
         loop {
             let next = engine.schedule()?.pending.restores.pop();
-            let Some((id, src, fields)) = next else { return Ok(()) };
+            let Some((id, restore)) = next else { return Ok(()) };
             let (wrapper, ty) = {
                 let w = engine.world()?;
                 let Ok(o) = w.obj(id) else { continue };
@@ -131,8 +151,18 @@ pub(crate) fn drain(engine: &Engine, vm: &mut Runtime) -> R<()> {
             if let Some(ctor) = engine.message(vm, &ty, ".ctor")? {
                 vm.invoke(ctor, &[Value::Object(wrapper)])?;
             }
-            serial::restore(engine, vm, wrapper, &ty, &fields, Context::File(src.file), 0)
-                .map_err(|e| host(format!("{}: {e}", vm.type_name(&ty).unwrap_or_default())))?;
+            match restore {
+                Restore::TypeTree { file, fields } => {
+                    serial::restore(engine, vm, wrapper, &ty, &fields, Context::File(file), 0)
+                        .map_err(|e| host(format!("{}: {e}", vm.type_name(&ty).unwrap_or_default())))?;
+                }
+                Restore::Historical(fields) => {
+                    for (field, value) in fields {
+                        let value = value.materialize(vm)?;
+                        vm.write_byref(&ManagedByRef::Field { object: wrapper, field }, value)?;
+                    }
+                }
+            }
             serial::after_deserialize(engine, vm, wrapper, &ty)?;
             // ScriptableObject assets receive Awake/OnEnable when loaded.
             let is_asset = matches!(&engine.world()?.obj(id)?.kind, Kind::Script(s) if s.go.is_none());
@@ -151,7 +181,7 @@ fn load_one(engine: &Engine, vm: &mut Runtime, src: Source) -> R<Option<i32>> {
     {
         return Ok(Some(id));
     }
-    let (info, mut fields, deferred_name, particle) = {
+    let (info, mut fields, deferred_name, particle, script_payload) = {
         let mut files = engine.files()?;
         if files.unavailable_after_patch.contains(&src) {
             return Ok(None);
@@ -162,14 +192,16 @@ fn load_one(engine: &Engine, vm: &mut Runtime, src: Source) -> R<Option<i32>> {
         } else {
             None
         };
-        let (fields, particle) = if deferred.is_some() {
-            (Fields::default(), None)
+        let (fields, particle, script_payload) = if deferred.is_some() {
+            (Fields::default(), None, None)
         } else if let Some((header, source)) = files.particle_source(src, &info).map_err(anyhow_err)? {
-            (header, Some(source))
+            (header, Some(source), None)
+        } else if let Some((header, payload)) = files.original_attached_script(src, &info).map_err(anyhow_err)? {
+            (header, None, Some(payload))
         } else {
-            (files.decode_live(src, &info).map_err(anyhow_err)?, None)
+            (files.decode_live(src, &info).map_err(anyhow_err)?, None, None)
         };
-        (info, fields, deferred, particle)
+        (info, fields, deferred, particle, script_payload)
     };
     let class = info.class_id;
     let deferred = deferred_name.is_some();
@@ -185,8 +217,11 @@ fn load_one(engine: &Engine, vm: &mut Runtime, src: Source) -> R<Option<i32>> {
     }
     // Wrapper type.
     let ty = if class == world::CLASS_MONO_BEHAVIOUR {
-        match script_type(engine, vm, src.file, fields.pptr("m_Script").unwrap_or_default())? {
+        match script_type(
+            engine, vm, src.file, fields.pptr("m_Script").unwrap_or_default(), script_payload.is_some()
+        )? {
             Some(t) => t,
+            None if script_payload.is_some() => return Err(host("Unity legacy scalar script type unresolved")),
             None => return Ok(None),
         }
     } else {
@@ -202,6 +237,9 @@ fn load_one(engine: &Engine, vm: &mut Runtime, src: Source) -> R<Option<i32>> {
             }
         }
     };
+    let script_fields = script_payload
+        .map(|bytes| legacy3_scalars::read(engine, vm, &ty, &bytes))
+        .transpose()?;
     let wrapper = engine.new_wrapper(vm, &ty)?;
     let root = vm.root(wrapper)?;
     let kind = match class {
@@ -251,6 +289,9 @@ fn load_one(engine: &Engine, vm: &mut Runtime, src: Source) -> R<Option<i32>> {
         let mut w = engine.world()?;
         let id = w.allocate_id(true);
         w.insert(vm, id, wrapper, class, ty.clone(), name, kind)?;
+        if class == super::bind::assets::resources_2017::TEXT_ASSET {
+            w.publish_resource_instance_id(src, id);
+        }
         id
     };
     engine.loaded.lock().map_err(|_| host("loaded lock"))?.insert(src, id);
@@ -329,7 +370,11 @@ fn load_one(engine: &Engine, vm: &mut Runtime, src: Source) -> R<Option<i32>> {
                 w.membership += 1;
                 w.script_generation += 1;
             }
-            engine.schedule()?.pending.restores.push((id, src, fields));
+            let restore = match script_fields {
+                Some(fields) => Restore::Historical(fields),
+                None => Restore::TypeTree { file: src.file, fields },
+            };
+            engine.schedule()?.pending.restores.push((id, restore));
         }
         c if classes::is_component(c) => {
             let go = link(vm, fields.pptr("m_GameObject"))?;
@@ -382,7 +427,7 @@ pub(crate) fn load_scene(
     let mut w = engine.world()?;
     let mut roots = Vec::new();
     for &g in &gos {
-        w.go_mut(g)?.scene = scene;
+        w.place_game_object(g, scene)?;
         let tr = w.transform_of(g)?;
         if w.tr(tr)?.parent.is_none() {
             roots.push(g);

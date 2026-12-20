@@ -2,6 +2,8 @@
 //! Built-in component properties stored in the component's serialized
 //! fields. One table entry provides `get_x`/`set_x`, the 2017.4
 //! `INTERNAL_get_x`/`INTERNAL_set_x` and 2018+ `get_x_Injected` forms.
+pub(in crate::native::bind) mod mono6;
+pub(in crate::native::bind) mod typed;
 use super::on;
 use crate::managed::{self, Fields};
 use crate::native::{
@@ -195,6 +197,23 @@ pub(crate) fn set_object(e: &Engine, id: i32, path: &str, v: &Value) -> R<()> {
 
 /// Register `(property, serialized path, kind)` for managed class `ty`.
 pub(crate) fn table(vm: &mut Runtime, e: &Shared, ty: &'static str, rows: &[(&'static str, &'static str, P)]) {
+    table_fields(vm, e, ty, rows, false);
+}
+
+pub(super) fn mono6_table(
+    vm: &mut Runtime, e: &Shared, ty: &'static str, rows: &[(&'static str, &'static str, P)],
+) {
+    if typed::typed_property_profile(vm, e, ty) {
+        table_fields(vm, e, ty, rows, true);
+    }
+}
+
+fn table_fields(
+    vm: &mut Runtime, e: &Shared, ty: &'static str, rows: &[(&'static str, &'static str, P)],
+    only_injected: bool,
+) {
+    let typed_pair = (only_injected || matches!(ty, "UnityEngine.Camera" | "UnityEngine.AudioSource"))
+        && typed::typed_property_profile(vm, e, ty);
     for &(prop, path, kind) in rows {
         let getters = [format!("get_{prop}"), format!("INTERNAL_get_{prop}"), format!("get_{prop}_Injected")];
         let setters = [format!("set_{prop}"), format!("INTERNAL_set_{prop}"), format!("set_{prop}_Injected")];
@@ -247,6 +266,12 @@ pub(crate) fn table(vm: &mut Runtime, e: &Shared, ty: &'static str, rows: &[(&'s
             update_fields(e, id, |f| set_field(f, path, mv))?;
             Ok(None)
         };
+        if typed_pair {
+            typed::bind_property(vm, e, ty, prop, kind, getter, setter);
+        }
+        if only_injected {
+            continue;
+        }
         if byref {
             on(vm, e, ty, &get[1..], 1, false, getter);
             on(vm, e, ty, &set[1..], 1, false, setter);

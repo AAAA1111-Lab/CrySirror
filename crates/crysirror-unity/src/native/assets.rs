@@ -3,7 +3,7 @@
 //! resources) and of loaded AssetBundles, read through the client's asset
 //! capability. Objects decode through their own type tree, a tree harvested
 //! from the installation's bundles, or one derived from managed metadata.
-use crate::{SerializedFile, TreeRegistry, bundle::Bundle, managed::Fields, typetree::TypeTree};
+use crate::{SerializedFile, TreeRegistry, bundle::Bundle, classes::HistoricalMeshLayout, managed::Fields, typetree::TypeTree};
 use anyhow::{Context, Result, bail};
 use crysirror_core::{
     path::{Mount, VfsPath},
@@ -96,6 +96,8 @@ pub(crate) use particle_source::ParticleSource;
 pub(crate) struct Files {
     pub(super) sources: Arc<sources::Sources>,
     data_dir: String,
+    historical_main_data: Option<String>,
+    stock_mesh_writer: Option<crate::player::legacy5::StockMeshProfile>,
     pub files: Vec<LoadedFile>,
     pub(super) unavailable_after_patch: std::collections::HashSet<Source>,
     by_name: HashMap<String, usize>,
@@ -115,11 +117,25 @@ pub(crate) fn key(name: &str) -> String {
     lower
 }
 
+pub(super) enum HistoricalMeshBody {
+    Format8(Vec<u8>),
+    Rigid(HistoricalMeshLayout, Vec<u8>),
+}
+
+impl LoadedFile {
+    fn is_original_builtin_mesh(&self, release: &str) -> bool {
+        self.name == "library/unity default resources"
+            && crate::player::legacy3::matches_builtin_mesh(&self.file, release)
+    }
+}
+
 impl Files {
     pub fn new(storage: Arc<dyn ClientStorage>, data_dir: &str, registry: TreeRegistry) -> Self {
         Self {
             sources: Arc::new(sources::Sources::new(storage)),
             data_dir: data_dir.to_owned(),
+            historical_main_data: None,
+            stock_mesh_writer: None,
             files: Vec::new(),
             unavailable_after_patch: std::collections::HashSet::new(),
             by_name: HashMap::new(),
@@ -131,11 +147,33 @@ impl Files {
         }
     }
 
+    pub(super) fn select_original_player(&mut self, vm: &super::Runtime, version: &str) {
+        self.historical_main_data =
+            crate::player::original_main_data_engine(vm, version).map(|_| version.to_owned());
+        self.stock_mesh_writer = crate::player::legacy5::original_stock_mesh_engine(vm, version);
+    }
+
+    pub(super) fn manager_filename(&self) -> &'static str {
+        if self.historical_main_data.is_some() {
+            "mainData"
+        } else {
+            "globalgamemanagers"
+        }
+    }
+
+    pub(super) fn player_level_name(&self, index: i32) -> std::borrow::Cow<'static, str> {
+        match (self.historical_main_data.is_some(), index) {
+            (true, 0) => "mainData".into(),
+            (true, i) if i > 0 => format!("level{}", i - 1).into(),
+            (_, i) => format!("level{i}").into(),
+        }
+    }
+
     /// ScriptMapper (class 94) indexes included shaders across the player
     /// files. The index stores PPtrs, so lookup never scans shader bytecode.
     pub fn registered_shader(&mut self, name: &str) -> Result<Option<(usize, crate::PPtr)>> {
         if self.shader_catalog.is_none() {
-            let managers = self.player_file("globalgamemanagers")?;
+            let managers = self.player_file(self.manager_filename())?;
             let file = &self.files[managers].file;
             let mut catalog = HashMap::new();
             for info in file.objects.iter().filter(|o| o.class_id == 94) {
@@ -174,6 +212,7 @@ impl Files {
         }
         // Built-in resources live under `Resources/` in the data directory.
         let relative = match k.as_str() {
+            "maindata" if self.historical_main_data.is_some() => "mainData".to_owned(),
             "library/unity default resources" => "Resources/unity default resources".to_owned(),
             "resources/unity_builtin_extra" => "Resources/unity_builtin_extra".to_owned(),
             other => other.to_owned(),
@@ -181,6 +220,17 @@ impl Files {
         let path = self.data_path(&relative)?;
         let source = self.reader(&path)?;
         let file = SerializedFile::open(source).with_context(|| format!("Unity file {name}"))?;
+        if let Some(expected) = &self.historical_main_data
+            && (k == "maindata" || k.strip_prefix("level").is_some_and(|n| {
+                !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())
+            }))
+        {
+            anyhow::ensure!(
+                crate::player::legacy3::matches_main_data(&file, expected)
+                    || crate::player::legacy5::matches_main_data(&file, expected),
+                "Unity scene release mismatch in {name}"
+            );
+        }
         let mut streams = HashMap::new();
         for suffix in [".resS", ".resource"] {
             let stream = format!("{relative}{suffix}");
@@ -342,6 +392,22 @@ impl Files {
         Ok(found)
     }
 
+    pub(crate) fn references_loaded(&self, origin: usize, ptr: crate::PPtr, source: Source) -> bool {
+        if ptr.is_null() || ptr.path_id != source.path_id {
+            return false;
+        }
+        let Some(file) = self.files.get(origin) else { return false };
+        let target = match ptr.file_id {
+            0 => Some(origin),
+            id if id > 0 => file.externals.get((id - 1) as usize).copied().flatten().or_else(|| {
+                let name = file.file.external(id).ok()?;
+                self.by_name.get(&key(name)).copied()
+            }),
+            _ => None,
+        };
+        target == Some(source.file)
+    }
+
     pub fn info(&self, src: Source) -> Result<crate::ObjectInfo> {
         self.files[src.file]
             .file
@@ -369,7 +435,9 @@ impl Files {
     /// A mesh wrapper needs its name at registration. Decode geometry
     /// directly to the graphics cache on demand, including after Unload(false).
     pub(super) fn mesh_name(&self, src: Source, info: &crate::ObjectInfo) -> Result<Option<String>> {
-        if info.size < 4 || !self.tree(src).is_some_and(TypeTree::has_leading_name) {
+        if info.size < 4 || !(self.tree(src).is_some_and(TypeTree::has_leading_name)
+            || self.original_stock_mesh35(src) || self.original_stock_mesh5(src))
+        {
             return Ok(None);
         }
         let reader = self.files[src.file].file.source.as_ref();
@@ -384,12 +452,100 @@ impl Files {
         Ok(String::from_utf8(buf).ok())
     }
 
+    fn original_stock_mesh35(&self, src: Source) -> bool {
+        let source = &self.files[src.file];
+        self.historical_main_data.as_deref() == Some(crate::player::legacy3::UNITY_35)
+            && source.bundle.is_none()
+            && source.is_original_builtin_mesh(crate::player::legacy3::UNITY_35)
+    }
+
+    fn original_stock_mesh5(&self, src: Source) -> bool {
+        let source = &self.files[src.file];
+        let file = &source.file;
+        self.stock_mesh_writer.is_some_and(|profile| {
+            (profile.writer, profile.format) == (file.unity_version.as_str(), file.format)
+        })
+            && source.name == "library/unity default resources"
+            && source.bundle.is_none()
+            && (file.platform, file.big_endian) == (5, false)
+    }
+
+    pub(super) fn historical_mesh_body(&self, src: Source) -> Result<Option<HistoricalMeshBody>> {
+        use crate::player::legacy3;
+        let source = &self.files[src.file];
+        let file = &source.file;
+        let release = self.historical_main_data.as_deref();
+        let format8 = file.format == 8 && release.is_some_and(legacy3::exact_release);
+        let layout = if self.original_stock_mesh5(src) {
+            Some(HistoricalMeshLayout::Unity5)
+        } else if self.original_stock_mesh35(src) {
+            Some(HistoricalMeshLayout::Unity35)
+        } else {
+            release.filter(|release| {
+                legacy3::matches_main_data(file, release) || source.is_original_builtin_mesh(release)
+            }).and_then(legacy3::rigid_mesh_layout)
+        };
+        if !format8 && layout.is_none() {
+            return Ok(None);
+        }
+        let info = self.info(src)?;
+        if info.class_id != crate::class_id::MESH {
+            return Ok(None);
+        }
+        anyhow::ensure!(info.size <= 64 << 20, "Unity legacy Mesh exceeds byte budget");
+        let bytes = file.bytes(&info)?;
+        Ok(Some(match layout {
+            Some(layout) => HistoricalMeshBody::Rigid(layout, bytes),
+            None => HistoricalMeshBody::Format8(bytes),
+        }))
+    }
+
+    pub(super) fn original_attached_script(
+        &self,
+        src: Source,
+        info: &crate::ObjectInfo,
+    ) -> Result<Option<(Fields, Vec<u8>)>> {
+        use crate::{class_id, player::legacy3};
+        let file = &self.files[src.file].file;
+        if info.class_id != class_id::MONO_BEHAVIOUR
+            || info.type_id >= 0
+            || file.tree(info).is_some()
+            || !self.historical_main_data.as_deref().is_some_and(|release| {
+                legacy3::matches_main_data(file, release)
+            })
+        {
+            return Ok(None);
+        }
+        anyhow::ensure!(info.size <= 64 << 10, "Unity legacy scalar script exceeds byte budget");
+        let bytes = file.bytes(info)?;
+        let (prefix, tail) = legacy3::attached_script_fields(&bytes)?;
+        let owner = prefix.pptr("m_GameObject").context("MonoBehaviour owner pointer")?;
+        let script = prefix.pptr("m_Script").context("MonoBehaviour script pointer")?;
+        if tail.is_empty() && (owner.is_null() || script.is_null()) {
+            return Ok(None);
+        }
+        anyhow::ensure!(
+            owner.file_id == 0
+                && !owner.is_null()
+                && file.object(owner.path_id).is_some_and(|info| info.class_id == class_id::GAME_OBJECT)
+                && !script.is_null(),
+            "Unity legacy scalar script requires a local GameObject and a MonoScript"
+        );
+        Ok(Some((prefix, tail.to_vec())))
+    }
+
     /// Retain a reader into the original CAB instead of duplicating large
     /// inline images in every live texture. The usual mip and raw-data
     /// readers validate ranges against this image, never the enclosing CAB.
     pub fn decode_live(&mut self, src: Source, info: &crate::ObjectInfo) -> Result<Fields> {
+        if crate::builtin28::matches(&self.files[src.file].file, info) {
+            return self.decode(src);
+        }
         use crate::managed::Value;
-        if !matches!(info.class_id, 28 | 89 | 117 | 187) || info.size < 256 * 1024 {
+        if self.files[src.file].file.format <= 9
+            || !matches!(info.class_id, 28 | 89 | 117 | 187)
+            || info.size < 256 * 1024
+        {
             return self.decode(src);
         }
         let file = &self.files[src.file].file;
@@ -417,6 +573,42 @@ impl Files {
     pub fn decode(&self, src: Source) -> Result<Fields> {
         let f = &self.files[src.file];
         let info = self.info(src)?;
+        if crate::builtin28::matches(&f.file, &info) {
+            return f.file.decode(&info)
+                .with_context(|| format!("{} built-in texture {}", f.name, src.path_id));
+        }
+        if info.class_id == crate::class_id::MESH && (self.original_stock_mesh35(src) || self.original_stock_mesh5(src)) {
+            let name = self.mesh_name(src, &info)?.context("original Unity stock Mesh name")?;
+            return Ok(Fields(vec![("m_Name".into(), crate::managed::Value::String(name))]));
+        }
+        if f.file.format <= 9 && f.file.tree(&info).is_some() {
+            return f.file.decode(&info)
+                .with_context(|| format!("{} legacy object {}", f.name, src.path_id));
+        }
+        if f.file.format == 8
+            && self.historical_main_data.as_deref().is_some_and(crate::player::legacy3::exact_release)
+        {
+            anyhow::ensure!(!f.file.big_endian, "big-endian Unity format-8 player object");
+            anyhow::ensure!(info.size <= 65 << 20, "Unity format-8 object exceeds byte budget");
+            return crate::player::legacy3::decode(info.class_id, &f.file.bytes(&info)?)
+                .with_context(|| format!("{} format-8 object {}", f.name, src.path_id));
+        }
+        use crate::player::legacy3;
+        if let Some(release) = self.historical_main_data.as_deref()
+            && !legacy3::exact_release(release)
+            && (legacy3::matches_main_data(&f.file, release)
+                || (release == legacy3::UNITY_35
+                    && f.file.format == 9
+                    && f.file.platform == 5
+                    && !f.file.big_endian
+                    && f.file.unity_version == "3.5.3f3"
+                    && info.class_id == crate::class_id::MONO_SCRIPT)
+                || (info.class_id == crate::class_id::MESH && f.is_original_builtin_mesh(release)))
+        {
+            anyhow::ensure!(info.size <= 65 << 20, "Unity mainData object exceeds byte budget");
+            return legacy3::decode_main_data_layout(info.class_id, &f.file.bytes(&info)?, release)
+                .with_context(|| format!("{} format-{} object {}", f.name, f.file.format, src.path_id));
+        }
         let tree = self.tree(src).with_context(|| {
             format!(
                 "{} object {} (class {}) has no type tree",
@@ -523,7 +715,7 @@ mod memory_tests {
         let object = ObjectInfo { path_id: 7, offset: 0, size: encoded.len() as u32,
             type_id: 128, class_id: 128, type_index: Some(0) };
         let file = SerializedFile {
-            unity_version: "2018.2.21f1".into(), platform: 0, format: 17,
+            unity_version: "2018.2.21f1".into(), platform: 0, format: 17, big_endian: false,
             types: vec![SerializedType { class_id: 128, script_type_index: -1, script_id: None, type_hash: [0; 16],
                 tree: Some(Arc::new(TypeTree { nodes: vec![
                     make_node("Font", "Base", 0, -1),
@@ -563,7 +755,7 @@ mod memory_tests {
         let object = ObjectInfo { path_id: 4, offset: 16, size: encoded.len() as u32 - 16,
             type_id: 187, class_id: 187, type_index: Some(0) };
         let file = SerializedFile {
-            unity_version: "2018.2.21f1".into(), platform: 0, format: 17,
+            unity_version: "2018.2.21f1".into(), platform: 0, format: 17, big_endian: false,
             types: vec![SerializedType { class_id: 187, script_type_index: -1, script_id: None, type_hash: [0; 16],
                 tree: Some(Arc::new(TypeTree { nodes: vec![
                     node("Texture2DArray", "Base", 0),

@@ -51,7 +51,7 @@ impl TypeTree {
                     Value::Bytes(pixels.to_vec())
                 }
             } else {
-                self.value(&mut r, i, refs)?
+                self.value(&mut r, i, refs, false)?
             };
             fields.0.push((node.name.clone(), value));
         }

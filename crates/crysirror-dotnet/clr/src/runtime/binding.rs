@@ -207,10 +207,20 @@ impl Runtime {
         if self.binding_frozen {
             return Err(Error::Host("core-library types must be selected before execution".into()));
         }
-        let identity = canonical_identity(&self.assembly(assembly)?.identity()?)?;
-        if !matches!(intrinsic_assembly_profile(&identity), Some(IntrinsicAssemblyProfile::CoreLibrary)) {
+        let image = self.assembly(assembly)?;
+        let identity = canonical_identity(&image.identity()?)?;
+        let compact = identity.name == "mscorlib"
+            && identity.version == [2, 0, 5, 0]
+            && identity.public_key_token == Some(CORELIB_TOKEN)
+            && self.assembly_identities.get(&identity) == Some(&assembly)
+            && self.managed_loading.is_default_host_image(assembly)
+            && image.original_unity3_compact_role() == Some(true);
+        if !compact
+            && !matches!(intrinsic_assembly_profile(&identity), Some(IntrinsicAssemblyProfile::CoreLibrary))
+        {
             return Err(Error::TypeLoad("core-library types require the core library image".into()));
         }
+        self.original_compact_corlib = compact.then_some(identity);
         self.corlib_il = Some(assembly);
         self.corlib_il_types.extend(names.iter().map(|n| (*n).to_owned()));
         Ok(())
@@ -224,6 +234,22 @@ impl Runtime {
         self.corlib_il_types.iter().any(|t| {
             name == t || name.strip_prefix(t.as_str()).is_some_and(|rest| rest.starts_with('/') || rest.starts_with('+'))
         })
+    }
+
+    /// The exact compact profiles keep these assemblies as ordinary, loaded
+    /// implementations. They are not modern intrinsic framework facades.
+    pub fn is_original_unity3_managed_facade(&self, assembly: usize) -> Result<bool> {
+        let image = self.assembly(assembly)?;
+        if image.original_unity3_compact_role() != Some(false)
+            || !self.managed_loading.is_default_host_image(assembly)
+        {
+            return Ok(false);
+        }
+        Ok(self.assemblies().any(|(id, a)| {
+            a.name == "mscorlib"
+                && self.managed_loading.is_default_host_image(id)
+                && a.original_unity3_compact_role() == Some(true)
+        }))
     }
 
     pub fn select_managed_framework_assembly(&mut self, assembly: usize) -> Result<()> {
@@ -379,6 +405,18 @@ impl Runtime {
             }
             effective = next.clone();
         }
+        // Unlike the stock intrinsic fallback, this requires prior explicit
+        // selection of the exact already-loaded original file. A missing
+        // compact dependency or an identity redirect is not synthesized.
+        if requested == effective
+            && self.original_compact_corlib.as_ref() == Some(&effective)
+        {
+            return Ok(AssemblyBinding::Intrinsic {
+                requested,
+                effective,
+                profile: IntrinsicAssemblyProfile::CoreLibrary,
+            });
+        }
         if let Some(profile) = intrinsic_assembly_profile(&effective) {
             if self.managed_framework_assemblies.contains(&effective) {
                 let assembly = *self.assembly_identities.get(&effective).ok_or_else(||
@@ -509,6 +547,7 @@ impl Runtime {
             AssemblyBinding::Intrinsic { effective, profile, .. }
                 if matches!(profile, IntrinsicAssemblyProfile::CoreLibrary)
                     && self.corlib_il.is_some()
+                    && self.original_compact_corlib.as_ref().is_none_or(|id| *id == effective)
                     && self.corlib_il_allowed(name) =>
             {
                 let _ = effective;

@@ -15,6 +15,9 @@ use crysirror_dotnet::clr::{Runtime, Value};
 use glam::Vec3;
 
 mod bake;
+mod modern_mono;
+mod ribbon_mono;
+pub(super) const CLASS_LINE_RENDERER: i32 = 120;
 const LR: &str = "UnityEngine.LineRenderer";
 const TR: &str = "UnityEngine.TrailRenderer";
 const SR: &str = "UnityEngine.SpriteRenderer";
@@ -22,7 +25,7 @@ const SR: &str = "UnityEngine.SpriteRenderer";
 fn positions(e: &Engine, id: i32) -> R<Vec<Vec3>> {
     let (f, _) = props::component_fields(e, id)?;
     Ok(match props::field(&f, "m_Positions") {
-        Some(managed::Value::Array(items)) => items.iter().filter_map(|p| props::floats(Some(p), 3)).map(|p| Vec3::new(p[0], p[1], p[2])).collect(),
+        Some(managed::Value::Array(items)) => items.iter().filter_map(|p| props::floats(Some(p), 3)).filter(|p| p.len() >= 3).map(|p| Vec3::new(p[0], p[1], p[2])).collect(),
         _ => Vec::new(),
     })
 }
@@ -112,6 +115,8 @@ pub(crate) fn store_curve(e: &Engine, vm: &mut Runtime, id: i32, path: &str, cur
 
 pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     bake::install(vm,e);
+    modern_mono::install(vm, e);
+    ribbon_mono::install(vm, e);
     fn me(e: &Engine, a: &[Value]) -> R<i32> { e.world()?.id(&a[0]) }
     // ---- LineUtility ----
     const LU: &str = "UnityEngine.LineUtility";

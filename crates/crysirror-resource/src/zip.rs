@@ -39,13 +39,13 @@ pub struct Archive<'a> {
 }
 
 fn u16_at(d: &[u8], o: usize) -> Option<u16> {
-    d.get(o..o + 2).map(|b| u16::from_le_bytes([b[0], b[1]]))
+    d.get(o..)?.first_chunk().copied().map(u16::from_le_bytes)
 }
 fn u32_at(d: &[u8], o: usize) -> Option<u32> {
-    d.get(o..o + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+    d.get(o..)?.first_chunk().copied().map(u32::from_le_bytes)
 }
 fn u64_at(d: &[u8], o: usize) -> Option<u64> {
-    d.get(o..o + 8).map(|b| u64::from_le_bytes(b.try_into().unwrap()))
+    d.get(o..)?.first_chunk().copied().map(u64::from_le_bytes)
 }
 
 /// Whether `bytes` starts like a ZIP archive (local header or empty archive).
@@ -55,6 +55,7 @@ pub fn is_zip(bytes: &[u8]) -> bool {
 
 impl<'a> Archive<'a> {
     pub fn parse(data: &'a [u8]) -> Result<Self> {
+        ensure!(data.len() >= 22, "zip: truncated end of central directory record");
         // The end record is the last signature within 22 + 65535 bytes.
         let min = data.len().saturating_sub(22 + 0xffff);
         let eocd = (min..=data.len().saturating_sub(22))
@@ -128,7 +129,10 @@ impl<'a> Archive<'a> {
         let end = start.checked_add(entry.compressed_size as usize).context("zip: size")?;
         let raw = self.data.get(start..end).with_context(|| format!("zip: {} extends past the archive", entry.name))?;
         let out = match entry.method {
-            0 => raw.to_vec(),
+            0 => {
+                ensure!(entry.compressed_size == entry.size, "zip: inconsistent stored size for {}", entry.name);
+                raw.to_vec()
+            }
             8 => {
                 let mut out = Vec::with_capacity(entry.size as usize);
                 flate2::read::DeflateDecoder::new(raw).take(limit as u64 + 1).read_to_end(&mut out).with_context(|| format!("zip: inflating {}", entry.name))?;
@@ -212,6 +216,7 @@ mod tests {
     fn rejects_truncated_archives() {
         let zip = build(&[("a", b"x", false)]);
         assert!(Archive::parse(&zip[..zip.len() - 4]).is_err());
+        assert!(Archive::parse(&EOCD.to_le_bytes()).is_err());
         assert!(Archive::parse(b"not a zip").is_err());
     }
 }

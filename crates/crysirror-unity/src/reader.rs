@@ -1,16 +1,23 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Little-endian object reader with Unity's 4-byte alignment rules.
+//! Unity object reader with 4-byte alignment and an explicit byte order.
 use crate::PPtr;
 use anyhow::{bail, ensure, Context, Result};
 
 pub struct Reader<'a> {
     bytes: &'a [u8],
     at: usize,
+    big_endian: bool,
 }
 
 impl<'a> Reader<'a> {
     pub fn new(bytes: &'a [u8]) -> Self {
-        Self { bytes, at: 0 }
+        Self { bytes, at: 0, big_endian: false }
+    }
+    pub(crate) fn big_endian(bytes: &'a [u8]) -> Self {
+        Self::with_byte_order(bytes, true)
+    }
+    pub(crate) fn with_byte_order(bytes: &'a [u8], big_endian: bool) -> Self {
+        Self { bytes, at: 0, big_endian }
     }
     pub fn position(&self) -> usize {
         self.at
@@ -46,22 +53,28 @@ impl<'a> Reader<'a> {
         Ok(self.u8()? != 0)
     }
     pub fn i16(&mut self) -> Result<i16> {
-        Ok(i16::from_le_bytes(self.take(2)?.try_into()?))
+        Ok(self.u16()? as i16)
     }
     pub fn u16(&mut self) -> Result<u16> {
-        Ok(u16::from_le_bytes(self.take(2)?.try_into()?))
+        let bytes = self.take(2)?.try_into()?;
+        Ok(if self.big_endian { u16::from_be_bytes(bytes) } else { u16::from_le_bytes(bytes) })
     }
     pub fn i32(&mut self) -> Result<i32> {
-        Ok(i32::from_le_bytes(self.take(4)?.try_into()?))
+        Ok(self.u32()? as i32)
     }
     pub fn u32(&mut self) -> Result<u32> {
-        Ok(u32::from_le_bytes(self.take(4)?.try_into()?))
+        let bytes = self.take(4)?.try_into()?;
+        Ok(if self.big_endian { u32::from_be_bytes(bytes) } else { u32::from_le_bytes(bytes) })
     }
     pub fn i64(&mut self) -> Result<i64> {
-        Ok(i64::from_le_bytes(self.take(8)?.try_into()?))
+        let bytes = self.take(8)?.try_into()?;
+        Ok(if self.big_endian { i64::from_be_bytes(bytes) } else { i64::from_le_bytes(bytes) })
     }
     pub fn f32(&mut self) -> Result<f32> {
-        Ok(f32::from_le_bytes(self.take(4)?.try_into()?))
+        Ok(f32::from_bits(self.u32()?))
+    }
+    pub(crate) fn f64(&mut self) -> Result<f64> {
+        Ok(f64::from_bits(self.i64()? as u64))
     }
     pub fn f32s<const N: usize>(&mut self) -> Result<[f32; N]> {
         let mut out = [0.; N];
@@ -101,10 +114,11 @@ impl<'a> Reader<'a> {
         self.at += end + 1;
         Ok(s)
     }
-    /// `PPtr<T>` of format 9: i32 file id, i32 path id.
+    /// `PPtr<T>` with a 64-bit path ID.
     pub fn pptr64(&mut self) -> Result<PPtr> {
         Ok(PPtr { file_id: self.i32()?, path_id: self.i64()? })
     }
+    /// `PPtr<T>` with a 32-bit path ID, as in formats 5 and 9.
     pub fn pptr(&mut self) -> Result<PPtr> {
         Ok(PPtr { file_id: self.i32()?, path_id: i64::from(self.i32()?) })
     }

@@ -3,12 +3,16 @@
 //! position follows the player clock; the session hands active voices to the
 //! host's audio service.
 mod clip;
+mod readback;
+mod modern_clip;
+mod modern_transport;
 mod mixer;
 pub(crate) mod provider;
 pub(crate) mod loading;
 pub(crate) mod output;
 pub(crate) mod remaining;
 pub(crate) mod clip_provider;
+mod legacy3;
 mod lowpass_2019;
 use super::{
     on,
@@ -35,15 +39,34 @@ pub(crate) struct Voice {
     pub started: f64,
     pub paused_at: Option<f64>,
     pub cursor: f64,
+    observed_source_frame: Option<(u64, u32)>,
     pub scheduled_end: Option<f64>,
     pub one_shots: Vec<(i32, f64, f32)>,
     pub outstanding_shots: usize,
     pub playing: bool,
     pub revision: u64,
     pub stop_shots: u64,
+    /// Unity 3.x stores a cold PCM cursor independently of the FMOD channel.
+    legacy3_pending_frame: u32,
+    /// Explicit old PCM cursor passed to the native mixer on publication.
+    legacy3_start_frame: Option<u64>,
+    /// Last observed live mixer cursor, or the initial exact seek position.
+    legacy3_pcm_frame: Option<u64>,
+    /// A new guest seek to apply to the already allocated primary channel.
+    legacy3_seek_pending: bool,
+    /// Actual primary source state after a 3.x mixer publication. One-shots
+    /// are tracked separately and must never set this field.
+    legacy3_primary_live: Option<bool>,
 }
 
 impl Voice {
+    fn clear_legacy3_transport(&mut self) {
+        self.legacy3_start_frame = None;
+        self.legacy3_pcm_frame = None;
+        self.legacy3_seek_pending = false;
+        self.legacy3_primary_live = None;
+    }
+
     fn stop_one_shots(&mut self) {
         self.stop_shots = self.stop_shots.wrapping_add(1);
         self.one_shots.clear();
@@ -61,6 +84,7 @@ pub(crate) struct Audio {
     pub listener_volume: f32,
     pub listener_paused: bool,
     pub runtime_clips: HashMap<i32, clip::Resident>,
+    imported_frame_counts: HashMap<i32, i32>,
     pub(super) vorbis_setups: std::sync::Arc<std::sync::Mutex<HashMap<u32, Vec<u8>>>>,
     imported: HashMap<i32, loading::State>,
     retired_samples: Vec<crysirror_tasks::Task<loading::Data>>,
@@ -83,6 +107,7 @@ impl Audio {
     pub(crate) fn forget_mixer(&mut self, id: i32) { self.mixers.remove(&id); }
     pub(crate) fn forget_clip(&mut self, id: i32) {
         self.runtime_clips.remove(&id);
+        self.imported_frame_counts.remove(&id);
         if let Some(loading::State::Loading(job)) = self.imported.remove(&id) {
             job.cancel();
             self.retired_samples.push(job);
@@ -106,6 +131,26 @@ pub(crate) fn clip_length(e: &Engine, clip: i32) -> R<f32> {
         return Ok(pcm.frames as f32 / pcm.rate as f32);
     }
     Ok(props::get_num(e, clip, "m_Length", 0.0)? as f32)
+}
+
+fn clip_samples_from_source(e: &Engine, clip: i32) -> R<i32> {
+    {
+        let audio = e.audio()?;
+        if let Some(pcm) = audio.runtime_clips.get(&clip) {
+            return Ok(pcm.frames);
+        }
+        if let Some(&frames) = audio.imported_frame_counts.get(&clip) {
+            return Ok(frames);
+        }
+    }
+    let frames = output::bank_sample_frames(e, clip).map_err(crate::native::anyhow_err)?;
+    e.audio()?.imported_frame_counts.insert(clip, frames);
+    Ok(frames)
+}
+
+fn load_clip_data(e: &Engine, clip: i32) -> R<bool> {
+    let (f, _) = props::component_fields(e, clip)?;
+    loading::request(e, clip, !f.bool("m_LoadInBackground").unwrap_or(false))
 }
 
 fn now(e: &Engine) -> R<f64> {
@@ -154,6 +199,65 @@ fn cursor(e: &Engine, id: i32, v: &Voice) -> R<f64> {
     }
     Ok(pos.max(0.))
 }
+fn set_paused(e: &Engine, id: i32, paused: bool) -> R<()> {
+    let t = now(e)?;
+    let mut audio = e.audio()?;
+    if let Some(v) = audio.voices.get_mut(&id) {
+        if paused {
+            v.paused_at.get_or_insert(t);
+        } else if let Some(p) = v.paused_at.take() {
+            v.started += t - p;
+        }
+    }
+    Ok(())
+}
+
+fn playback_position(e: &Engine, id: i32, frames: bool) -> R<Value> {
+    let v = e.audio()?.voices.get(&id).cloned().unwrap_or_default();
+    let t = cursor(e, id, &v)?;
+    if !frames {
+        return Ok(Value::F32(t as f32));
+    }
+    let rate = match v.clip {
+        Some(c) => props::get_num(e, c, "m_Frequency", 0.)?,
+        None => 0.,
+    };
+    Ok(Value::I32((t * rate).round() as i32))
+}
+
+fn observed_playback_position(e: &Engine, id: i32, frames: bool) -> R<Value> {
+    let observed = e.audio()?.voices.get(&id).and_then(|v| v.observed_source_frame);
+    if let Some((position, rate)) = observed {
+        return Ok(if frames {
+            Value::I32(i32::try_from(position).map_err(|_| host("AudioSource frame position exceeds Int32"))?)
+        } else {
+            Value::F32((position as f64 / f64::from(rate)) as f32)
+        });
+    }
+    playback_position(e, id, frames)
+}
+
+fn set_pitch(e: &Engine, id: i32, pitch: f32, prefer_observed: bool) -> R<()> {
+    let state = e.audio()?.voices.get(&id).cloned();
+    if let Some(voice) = state {
+        let now = now(e)?;
+        if now >= voice.started {
+            let observed = prefer_observed.then_some(voice.observed_source_frame).flatten();
+            let pos = match observed {
+                Some((frame, rate)) => frame as f64 / f64::from(rate),
+                None => cursor(e, id, &voice)?,
+            };
+            if let Some(v) = e.audio()?.voices.get_mut(&id) {
+                v.cursor = pos;
+                v.started = v.paused_at.unwrap_or(now);
+            }
+        }
+    }
+    props::update_fields(e, id, |f| {
+        props::set_field(f, "m_Pitch", managed::Value::Float(f64::from(pitch)))
+    })
+}
+
 fn seek(e: &Engine, vm: &mut Runtime, id: i32, seconds: f64) -> R<()> {
     let clip = props::object_id(e, vm, id, "m_audioClip")?;
     let now = now(e)?;
@@ -161,6 +265,7 @@ fn seek(e: &Engine, vm: &mut Runtime, id: i32, seconds: f64) -> R<()> {
     let v = audio.voices.entry(id).or_default();
     v.clip = clip;
     v.cursor = seconds.max(0.);
+    v.observed_source_frame = None;
     v.started = now;
     if v.paused_at.is_some() {
         v.paused_at = Some(now);
@@ -169,6 +274,9 @@ fn seek(e: &Engine, vm: &mut Runtime, id: i32, seconds: f64) -> R<()> {
     Ok(())
 }
 pub(crate) fn play(e: &Engine, vm: &mut Runtime, id: i32, delay: f64) -> R<()> {
+    if legacy3::transport_available(vm, e) {
+        return legacy3::play(e, vm, id, delay);
+    }
     let clip = props::object_id(e, vm, id, "m_audioClip")?;
     let route = mixer::route(e, vm, id)?;
     let t = now(e)? + delay;
@@ -182,8 +290,10 @@ pub(crate) fn play(e: &Engine, vm: &mut Runtime, id: i32, delay: f64) -> R<()> {
     v.clip = clip;
     v.scheduled_end = None;
     v.started = t;
+    v.observed_source_frame = None;
     v.paused_at = None;
     v.playing = clip.is_some();
+    v.clear_legacy3_transport();
     Ok(())
 }
 
@@ -225,6 +335,7 @@ pub(crate) fn activate_sources(e: &Engine, vm: &mut Runtime) -> R<()> {
             v.playing = false;
             v.stop_one_shots();
             v.cursor = 0.;
+            v.clear_legacy3_transport();
         }
     }
     drop(audio);
@@ -235,8 +346,24 @@ pub(crate) fn activate_sources(e: &Engine, vm: &mut Runtime) -> R<()> {
     Ok(())
 }
 
+mod owned_clip;
+
+fn stop(e: &Engine, id: i32, stop_one_shots: bool) -> R<()> {
+    if let Some(v) = e.audio()?.voices.get_mut(&id) {
+        v.playing = false;
+        v.cursor = 0.;
+        v.observed_source_frame = None;
+        if stop_one_shots {
+            v.stop_one_shots();
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
+    owned_clip::install(vm, e);
     lowpass_2019::install(vm, e);
+    let original3_transport = legacy3::transport_available(vm, e);
     on(vm, e, "UnityEngine.AudioExtensionManager", &["GetAudioListener"], 0, true, |e, _, _| {
         let w = e.world()?;
         Ok(Some(w.wrapper_opt(output::active_listener(&w))))
@@ -319,20 +446,7 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
             |e, _, a| {
                 let id = e.world()?.id(&a[0])?;
                 let pitch = f32_arg(&a[1])?.clamp(-3., 3.);
-                let state = e.audio()?.voices.get(&id).cloned();
-                if let Some(voice) = state {
-                    let now = now(e)?;
-                    if now >= voice.started {
-                        let pos = cursor(e, id, &voice)?;
-                        if let Some(v) = e.audio()?.voices.get_mut(&id) {
-                            v.cursor = pos;
-                            v.started = v.paused_at.unwrap_or(now);
-                        }
-                    }
-                }
-                props::update_fields(e, id, |f| {
-                    props::set_field(f, "m_Pitch", managed::Value::Float(f64::from(pitch)))
-                })?;
+                set_pitch(e, id, pitch, false)?;
                 Ok(None)
             },
         );
@@ -351,9 +465,11 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         play(e, vm, id, delay)?;
         Ok(None)
     };
-    on(vm, e, AS, &["Play"], 0, false, move |e, vm, a| {
-        play_now(e, vm, &a[0], 0.0)
-    });
+    if !original3_transport {
+        on(vm, e, AS, &["Play"], 0, false, move |e, vm, a| {
+            play_now(e, vm, &a[0], 0.0)
+        });
+    }
     on(vm, e, AS, &["Play"], 1, false, move |e, vm, a| {
         if let Value::F64(time) = a[1] {
             return play_now(
@@ -429,15 +545,31 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     };
     on(vm, e, AS, &["PlayOneShotHelper"], 3, true, shot);
     on(vm, e, AS, &["PlayOneShotHelper"], 2, false, shot);
-    on(vm, e, AS, &["Stop"], 0, false, |e, _, a| {
-        let id = e.world()?.id(&a[0])?;
-        if let Some(v) = e.audio()?.voices.get_mut(&id) {
-            v.playing = false;
-            v.cursor = 0.;
-            v.stop_one_shots();
-        }
-        Ok(None)
-    });
+    if legacy3::source_icall(vm, e, "PlayOneShot", false, |assembly| {
+        use crysirror_dotnet::clr::metadata::TypeSig;
+        Some(vec![TypeSig::Class(assembly.type_def_by_name("UnityEngine.AudioClip")?), TypeSig::R4])
+    }, 2) {
+        on(vm, e, AS, &["PlayOneShot"], 2, false, shot);
+    }
+    if legacy3::source_icall(vm, e, "INTERNAL_CALL_Stop", true, |assembly| {
+        use crysirror_dotnet::clr::metadata::TypeSig;
+        Some(vec![TypeSig::Class(assembly.type_def_by_name(AS)?)])
+    }, 1) {
+        on(vm, e, AS, &["INTERNAL_CALL_Stop"], 1, true, |e, _, a| legacy3::stop(e, &a[0]));
+    }
+    if legacy3::source_icall(vm, e, "Stop", false, |_| Some(vec![]), 0) {
+        on(vm, e, AS, &["Stop"], 0, false, |e, _, a| legacy3::stop(e, &a[0]));
+    } else if !original3_transport {
+        on(vm, e, AS, &["Stop"], 0, false, |e, _, a| {
+            let id = e.world()?.id(&a[0])?;
+            if let Some(v) = e.audio()?.voices.get_mut(&id) {
+                v.playing = false;
+                v.cursor = 0.;
+                v.stop_one_shots();
+            }
+            Ok(None)
+        });
+    }
     on(vm, e, AS, &["Stop"], 1, false, |e, _, a| {
         let id = e.world()?.id(&a[0])?;
         if let Some(v) = e.audio()?.voices.get_mut(&id) {
@@ -519,6 +651,7 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
             Ok(None)
         });
     }
+    legacy3::install_transport(vm, e, original3_transport);
     // Spatializer extension properties exist only with a spatializer plugin,
     // which this player does not load: the source has none.
     on(vm, e, AS, &["GetNumExtensionProperties"], 0, false, |_, _, _| Ok(Some(Value::I32(0))));
@@ -569,6 +702,9 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         let id = e.world()?.id(&a[0])?;
         if let Some(pcm) = e.audio()?.runtime_clips.get(&id) {
             return Ok(Some(Value::I32(pcm.frames)));
+        }
+        if let Some(frames) = legacy3::samples(e, id)? {
+            return Ok(Some(Value::I32(frames)));
         }
         let len = props::get_num(e, id, "m_Length", 0.0)?;
         let freq = props::get_num(e, id, "m_Frequency", 44100.0)?;

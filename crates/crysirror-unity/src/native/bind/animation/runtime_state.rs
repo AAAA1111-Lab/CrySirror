@@ -37,6 +37,12 @@ pub(super) struct Extras {
     recorder_stop: Option<f32>,
 }
 
+impl Extras {
+    pub(super) fn recorder_active(&self) -> bool {
+        self.recording || self.playback
+    }
+}
+
 fn extras<T>(e: &Engine, id: i32, f: impl FnOnce(&mut Extras) -> T) -> R<T> {
     let mut a = e.animators()?;
     Ok(f(a.extras.entry(id).or_default()))

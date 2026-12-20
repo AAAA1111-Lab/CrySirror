@@ -33,7 +33,7 @@ pub(crate) struct Setup {
 /// sorting layers (name, unique id). Sorting layer entries end with a
 /// `locked` flag in the players that serialize one; the layout that
 /// consumes the object exactly is used, and none when neither does.
-fn tag_manager(managers: &SerializedFile) -> (Vec<String>, Vec<String>, Vec<(String, u32)>) {
+pub(super) fn tag_manager(managers: &SerializedFile) -> (Vec<String>, Vec<String>, Vec<(String, u32)>) {
     let Some(info) = managers.objects.iter().find(|o| o.class_id == 78) else { return Default::default() };
     let Ok(bytes) = managers.bytes(info) else { return Default::default() };
     let mut r = Reader::new(&bytes);
@@ -66,7 +66,11 @@ fn tag_manager(managers: &SerializedFile) -> (Vec<String>, Vec<String>, Vec<(Str
     (tags, layers, sorting)
 }
 
+mod quit;
+mod quit_early_linux;
+
 pub(crate) struct Session {
+    quit_profile: Option<quit::Profile>,
     pub engine: Shared,
     started: u64,
     previous: u64,
@@ -105,6 +109,7 @@ fn initialize(vm: &mut Runtime, c: &Callback) -> Result<()> {
 /// tests can use a completely empty domain with no player files or callbacks.
 #[derive(Default)]
 struct Managers {
+    build_target: Option<i32>,
     tags: Vec<String>,
     layers: Vec<String>,
     sorting_layers: Vec<(String, u32)>,
@@ -119,7 +124,7 @@ struct Managers {
 
 impl Managers {
     fn into_engine(self, setup: Setup, files: Files) -> Shared {
-        let Self { tags, layers, sorting_layers, resources, resource_file,
+        let Self { tags, layers, sorting_layers, resources, resource_file, build_target,
             clock, quality, nav_settings, input, vfx } = self;
         Arc::new(Engine {
             world: Mutex::new(World::new()),
@@ -137,6 +142,8 @@ impl Managers {
             build_scenes: setup.build_scenes,
             data_dir: setup.data_dir,
             unity_version: setup.unity_version,
+            build_target,
+            physics_2d: Default::default(),
             natives: Mutex::new((HashMap::new(), 0)),
             screen: Mutex::new(setup.canvas),
             settings: Mutex::new(bind::runtime::Settings { quality, ..Default::default() }),
@@ -145,7 +152,7 @@ impl Managers {
             ops: Mutex::new((HashMap::new(), 0)),
             collection_memory: Default::default(),
             transform_arrays: Default::default(),
-            scene_requests: Mutex::new(Vec::new()),
+            scene_requests: Mutex::default(),
             bundles: Mutex::new(bind::assets::Bundles {
                 resources,
                 resource_file,
@@ -157,6 +164,7 @@ impl Managers {
             msgpack: Default::default(),
             catalog: setup.catalog,
             bags: Default::default(),
+            gui: Default::default(),
             fonts: Default::default(),
             player_loop: Default::default(),
             auto: Default::default(),
@@ -187,6 +195,11 @@ impl Managers {
 
 #[cfg(test)]
 pub(crate) fn empty_engine(version: &str, canvas: [u32; 2]) -> Shared {
+    empty_engine_for_target(version, canvas, None)
+}
+
+#[cfg(test)]
+pub(crate) fn empty_engine_for_target(version: &str, canvas: [u32; 2], build_target: Option<i32>) -> Shared {
     use crysirror_core::path::{Mount, VfsPath};
     struct Empty;
     impl ClientStorage for Empty {
@@ -213,7 +226,7 @@ pub(crate) fn empty_engine(version: &str, canvas: [u32; 2]) -> Shared {
         },
     };
     let files = Files::new(setup.storage.clone(), "", TreeRegistry::default());
-    Managers::default().into_engine(setup, files)
+    Managers { build_target, ..Default::default() }.into_engine(setup, files)
 }
 
 /// Attach player assets to an empty engine for component tests without
@@ -237,12 +250,25 @@ pub(crate) fn mount_test_assets(e: &Engine, modules: &std::path::Path, scope: &s
 impl Session {
     pub fn start(vm: &mut Runtime, mut setup: Setup, callbacks: &[Callback], now: u64) -> Result<Self> {
         let mut files = Files::new(setup.storage.clone(), &setup.data_dir, std::mem::take(&mut setup.registry));
-        let managers_index = files.player_file("globalgamemanagers")?;
-        let (tags, layers, sorting_layers) = tag_manager(&files.files[managers_index].file);
-        let resources = {
-            let f = &files.files[managers_index].file;
-            match f.objects.iter().find(|o| o.class_id == class_id::RESOURCE_MANAGER) {
-                Some(info) => crate::classes::resource_container_64(&f.bytes(info)?)?
+        files.select_original_player(vm, &setup.unity_version);
+        let manager_name = files.manager_filename();
+        let managers_index = files.player_file(manager_name)?;
+        let managers = &files.files[managers_index].file;
+        let quit_profile = if manager_name == "mainData" {
+            Some(quit::Profile::Legacy)
+        } else {
+            quit::Profile::for_player(vm, &setup.unity_version, managers.platform)
+        };
+        let (tags, layers, sorting_layers) = tag_manager(managers);
+        let resources = if manager_name == "mainData" {
+            if crate::player::legacy5::matches_main_data(managers, &setup.unity_version) {
+                crate::player::legacy5::resources(managers)?
+            } else {
+                crate::player::legacy3::resources(managers)?
+            }
+        } else {
+            match managers.objects.iter().find(|o| o.class_id == class_id::RESOURCE_MANAGER) {
+                Some(info) => crate::classes::resource_container_64(&managers.bytes(info)?)?
                     .into_iter()
                     .map(|(n, p)| (n.to_ascii_lowercase(), p))
                     .collect(),
@@ -256,13 +282,13 @@ impl Session {
         let vfx = bind::vfx::spawner::Manager::load(&files, managers_index)?;
         let engine = Managers {
             tags, layers, sorting_layers, resources, resource_file: Some(managers_index),
-            clock, quality, nav_settings, input, vfx,
+            build_target: Some(managers.platform), clock, quality, nav_settings, input, vfx,
         }.into_engine(setup, files);
         bind::install(vm, &engine);
         let missing = std::env::var_os("CRYSIRROR_UNITY_ICALL_REPORT");
         let inventory = std::env::var_os("CRYSIRROR_UNITY_ICALL_MATRIX");
         if missing.is_some() || inventory.is_some() {
-            if let Err(error) = icall_report(vm, missing.as_deref().map(std::path::Path::new),
+            if let Err(error) = icall_report(vm, &engine, missing.as_deref().map(std::path::Path::new),
                 inventory.as_deref().map(std::path::Path::new)) {
                 engine.warn(format!("Unity internal-call diagnostics: {error}"));
             }
@@ -279,7 +305,19 @@ impl Session {
         for c in callbacks.iter().filter(|c| c.phase == 0) {
             initialize(vm, c).with_context(|| format!("Unity startup {}!{}.{}::{}", c.assembly, c.namespace, c.class, c.method))?;
         }
-        Ok(Self { engine, started: now, previous: now, presented: Vec::new(), static_world: Default::default(), keyboard: Default::default(), sound: Default::default() })
+        Ok(Self { quit_profile, engine, started: now, previous: now, presented: Vec::new(), static_world: Default::default(), keyboard: Default::default(), sound: Default::default() })
+    }
+
+    pub(crate) fn quit_pending(&self) -> R<bool> {
+        Ok(self.quit_profile.is_some() && self.engine.settings()?.quit_requested)
+    }
+
+    pub(crate) fn finish_quit(&self, vm: &mut Runtime) -> R<Option<i32>> {
+        if let Some(profile) = self.quit_profile {
+            quit::finish(&self.engine, vm, profile)
+        } else {
+            Ok(None)
+        }
     }
 
     pub fn update(&mut self, vm: &mut Runtime, now: u64) -> R<()> {
@@ -585,7 +623,7 @@ fn heap_report(vm: &Runtime, e: &Engine, models: &super::render::static_world::P
 /// Preserve the legacy call list and optionally identify each declaration by
 /// module and MethodDef token. A matching registration is only a candidate:
 /// same-arity overloads, placeholders and partial handlers need behavior tests.
-fn icall_report(vm: &Runtime, missing: Option<&std::path::Path>, matrix: Option<&std::path::Path>) -> Result<()> {
+fn icall_report(vm: &Runtime, engine: &Engine, missing: Option<&std::path::Path>, matrix: Option<&std::path::Path>) -> Result<()> {
     use std::fmt::Write as _;
     let mut lines = std::collections::BTreeSet::new();
     let mut rows = String::from("module\tmvid\ttoken\tbinding\n");
@@ -612,12 +650,21 @@ fn icall_report(vm: &Runtime, missing: Option<&std::path::Path>, matrix: Option<
                 }
                 let arity = method.signature.params.len();
                 let found = vm.has_any_binding(&owner, &method.name, arity, !method.signature.has_this);
-                if !found && missing.is_some() {
+                let unavailable = bind::player_stubs::known_native_unavailable(
+                    engine, &asm.module_name, asm.module_version_id, token,
+                );
+                if !found && !unavailable && missing.is_some() {
                     lines.insert(format!("{type_name}::{}/{arity}", method.name));
                 }
                 if matrix.is_some() {
-                    writeln!(rows, "{}\t{mvid}\t{token:08X}\t{}", asm.module_name,
-                        if found { "candidate" } else { "unbound" })?;
+                    let status = if unavailable {
+                        "native-unavailable"
+                    } else if found {
+                        "candidate"
+                    } else {
+                        "unbound"
+                    };
+                    writeln!(rows, "{}\t{mvid}\t{token:08X}\t{status}", asm.module_name)?;
                 }
             }
         }
@@ -660,6 +707,9 @@ pub(crate) fn texture_path(e: &Engine, host: &mut dyn crysirror_core::service::H
     Ok(Some(path))
 }
 
+#[cfg(test)]
+mod mono_inventory;
+
 /// Inspect framework declarations without loading a scene, application DLL,
 /// streaming asset, startup hook, storage root or desktop player.
 #[cfg(test)]
@@ -698,7 +748,7 @@ fn framework_icall_inventory() -> Result<()> {
         let matrix = output.join(format!("{version}.tsv"));
         let missing = output.join(format!("{version}.missing"));
         anyhow::ensure!(!matrix.exists() && !missing.exists(), "use a fresh matrix directory");
-        icall_report(&vm, Some(&missing), Some(&matrix))?;
+        icall_report(&vm, &e, Some(&missing), Some(&matrix))?;
         let data = fs::read_to_string(matrix)?;
         let count = data.lines().skip(1).count();
         let unresolved = data.lines().filter(|l| l.ends_with("\tunbound")).count();

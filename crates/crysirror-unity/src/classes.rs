@@ -103,6 +103,46 @@ impl MonoScript {
             assembly: r.string()?,
         })
     }
+
+    #[cfg(any(feature = "player", test))]
+    pub(crate) fn read_legacy(file: &crate::SerializedFile, info: &crate::ObjectInfo) -> Result<Self> {
+        if file.tree(info).is_some() {
+            let fields = file.decode(info)?;
+            return Ok(Self {
+                name: fields.string("m_Name").unwrap_or("").to_owned(),
+                execution_order: i32::try_from(fields.int("m_ExecutionOrder").unwrap_or(0))?,
+                class_name: fields.string("m_ClassName").context("missing legacy MonoScript class")?.to_owned(),
+                namespace: fields.string("m_Namespace").unwrap_or("").to_owned(),
+                assembly: fields.string("m_AssemblyName")
+                    .or_else(|| fields.string("m_AssemblyIdentifier"))
+                    .context("missing legacy MonoScript assembly")?.to_owned(),
+            });
+        }
+        let properties_word = match (file.format, file.platform, file.unity_version.as_str()) {
+            (8, 5, "3.0.0f2" | "3.1.0a1") => false,
+            (9, 5, "3.5.3f3") => true,
+            _ => anyhow::bail!("unsupported stripped Unity 3.x MonoScript profile"),
+        };
+        let bytes = file.bytes(info)?;
+        let mut r = Reader::with_byte_order(&bytes, file.big_endian);
+        let name = r.string()?;
+        let execution_order = if properties_word {
+            let order = r.i32()?;
+            r.take(4)?;
+            order
+        } else {
+            0
+        };
+        let script = Self {
+            name,
+            execution_order,
+            class_name: r.string()?,
+            namespace: r.string()?,
+            assembly: r.string()?,
+        };
+        ensure!(r.u8()? == 0 && r.remaining() == 0, "invalid Unity 3.x standalone MonoScript record");
+        Ok(script)
+    }
     /// `Namespace.Class`, or the class alone.
     pub fn full_name(&self) -> String {
         if self.namespace.is_empty() {
@@ -111,6 +151,42 @@ impl MonoScript {
             format!("{}.{}", self.namespace, self.class_name)
         }
     }
+}
+
+#[test]
+#[ignore = "requires the original format-8 Windows standalone resources"]
+fn original_win32_format8_monoscripts() -> Result<()> {
+    use crysirror_core::service::MemoryAssetReader;
+    let path = std::env::var_os("UNITY_FORMAT8_RESOURCES").context("UNITY_FORMAT8_RESOURCES")?;
+    let file = crate::SerializedFile::open(std::sync::Arc::new(MemoryAssetReader(std::fs::read(path)?.into())))?;
+    assert_eq!(file.format, 8);
+    for (id, name) in [
+        (12000, "Terrain"),
+        (12001, "GUISkin"),
+        (13003, "GraphBehaviour"),
+        (13004, "TriggerDummy"),
+    ] {
+        let script = MonoScript::read_legacy(&file, file.object(id).unwrap())?;
+        assert_eq!(script.full_name(), format!("UnityEngine.{name}"));
+        assert_eq!(script.assembly, "UnityEngine.dll");
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires the original Unity 3.5.7 standalone default resources"]
+fn original_win32_format9_monoscripts() -> Result<()> {
+    use crysirror_core::service::MemoryAssetReader;
+    let path = std::env::var_os("UNITY_FORMAT9_RESOURCES").context("UNITY_FORMAT9_RESOURCES")?;
+    let file = crate::SerializedFile::open(std::sync::Arc::new(MemoryAssetReader(std::fs::read(path)?.into())))?;
+    assert_eq!(file.format, 9);
+    for (id, name) in [(12000, "Terrain"), (12001, "GUISkin")] {
+        let script = MonoScript::read_legacy(&file, file.object(id).context("stock MonoScript")?)?;
+        assert_eq!(script.full_name(), format!("UnityEngine.{name}"));
+        assert_eq!(script.assembly, "UnityEngine.dll");
+        assert_eq!(script.execution_order, 0);
+    }
+    Ok(())
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -186,6 +262,14 @@ impl Material {
     pub fn read_56(bytes: &[u8]) -> Result<Self> {
         Self::read_layout(bytes, true)
     }
+    pub(crate) fn read_legacy_stock(bytes: &[u8]) -> Result<Self> {
+        let mut r = Reader::new(bytes);
+        let name = r.string()?;
+        let shader = r.pptr()?;
+        let mat = Self::read_properties(&mut r, name, shader, Vec::new(), -1, false)?;
+        ensure!(r.remaining() == 0, "unexpected fields in the early Unity stock material");
+        Ok(mat)
+    }
     fn read_layout(bytes: &[u8], unity56: bool) -> Result<Self> {
         let mut r = Reader::new(bytes);
         let name = r.string()?;
@@ -201,11 +285,23 @@ impl Material {
             for _ in 0..r.count(8)? { r.string()?; r.string()?; }
             for _ in 0..r.count(4)? { r.string()?; }
         }
+        Self::read_properties(&mut r, name, shader, keywords, render_queue, unity56)
+    }
+
+    fn read_properties(
+        r: &mut Reader<'_>,
+        name: String,
+        shader: PPtr,
+        keywords: Vec<String>,
+        render_queue: i32,
+        unity56: bool,
+    ) -> Result<Self> {
         let n = r.count(28)?;
         let mut textures = Vec::with_capacity(n);
         for _ in 0..n {
             let key = r.string()?;
-            textures.push((key, TexEnv { texture: pointer(&mut r)?, scale: r.f32s()?, offset: r.f32s()? }));
+            let texture = if unity56 { r.pptr64()? } else { r.pptr()? };
+            textures.push((key, TexEnv { texture, scale: r.f32s()?, offset: r.f32s()? }));
         }
         let n = r.count(8)?;
         let mut floats = Vec::with_capacity(n);
@@ -422,16 +518,122 @@ const CHANNEL_NORMAL: usize = 1;
 const CHANNEL_COLOR: usize = 2;
 const CHANNEL_UV0: usize = 3;
 const CHANNEL_UV1: usize = 4;
+const CHANNEL_TANGENT: usize = 5;
+const CHANNEL_TANGENT_5: usize = 7;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HistoricalMeshLayout {
+    Unity35,
+    Unity40,
+    Unity41,
+    Unity4,
+    Unity5,
+}
+
+#[derive(Default)]
+struct RigidVertexData {
+    tangents: Vec<[f32; 4]>,
+    extra_uv: [Vec<[f32; 2]>; 2],
+    readable: bool,
+}
+
+pub(crate) struct HistoricalMesh {
+    pub geometry: crate::unity6::Mesh6,
+    pub center: [f32; 3],
+    pub extent: [f32; 3],
+    pub readable: bool,
+}
 
 impl Mesh {
     pub fn read(bytes: &[u8]) -> Result<Self> {
-        Self::read_layout(bytes, false)
+        Self::read_layout(&mut Reader::new(bytes), HistoricalMeshLayout::Unity4, None)
     }
     pub fn read_56(bytes: &[u8]) -> Result<Self> {
-        Self::read_layout(bytes, true)
+        Self::read_layout(&mut Reader::new(bytes), HistoricalMeshLayout::Unity5, None)
     }
-    fn read_layout(bytes: &[u8], unity56: bool) -> Result<Self> {
-        let mut r = Reader::new(bytes);
+    pub(crate) fn read_historical_rigid(bytes: &[u8], layout: HistoricalMeshLayout) -> Result<HistoricalMesh> {
+        use crate::unity6::{Mesh6, SubMesh6};
+
+        if layout == HistoricalMeshLayout::Unity35 {
+            return crate::legacy_scene::mesh35::decode_stock(bytes);
+        }
+        let mut reader = Reader::new(bytes);
+        let mut native = RigidVertexData::default();
+        let unity5 = layout == HistoricalMeshLayout::Unity5;
+        let mesh = Self::read_layout(&mut reader, layout, Some(&mut native))?;
+        // Five packed float vectors. Unity 5 replaced the final packed integer
+        // colors with a UV information word and added dedicated collision blobs.
+        let compressed_size = 5 * 20 + if unity5 { 5 * 12 + 4 } else { 6 * 12 };
+        ensure!(
+            reader.take(compressed_size)?.iter().all(|&byte| byte == 0),
+            "unexpected packed historical Unity mesh channels"
+        );
+        let center = reader.f32s::<3>()?;
+        let extent = reader.f32s::<3>()?;
+        ensure!(
+            center.iter().all(|value| value.is_finite())
+                && extent.iter().all(|value| value.is_finite() && *value >= 0.),
+            "invalid historical Unity mesh bounds"
+        );
+        reader.u32()?; // m_MeshUsageFlags
+        if unity5 {
+            reader.bytes()?; // m_BakedConvexCollisionMesh
+            reader.bytes()?; // m_BakedTriangleCollisionMesh
+        }
+        ensure!(reader.remaining() == 0, "historical Unity mesh has trailing fields");
+
+        let mut submeshes = Vec::with_capacity(mesh.submeshes.len());
+        for part in mesh.submeshes {
+            let first_index = part.first_byte / 2;
+            ensure!(part.first_byte % 2 == 0, "unaligned historical Unity mesh index range");
+            ensure!((0..=5).contains(&part.topology), "unsupported historical Unity mesh topology");
+            let end = first_index
+                .checked_add(part.index_count)
+                .context("historical Unity mesh index overflow")?;
+            let indices = mesh
+                .indices
+                .get(first_index as usize..end as usize)
+                .context("historical Unity submesh outside index buffer")?;
+            ensure!(
+                indices.iter().all(|&index| usize::from(index) < mesh.positions.len()),
+                "historical Unity mesh index outside vertex buffer"
+            );
+            submeshes.push(SubMesh6 {
+                first_index,
+                index_count: part.index_count,
+                topology: part.topology,
+                base_vertex: 0,
+            });
+        }
+        let colors = mesh.colors.into_iter()
+            .map(|color| color.map(|value| f32::from(value) / 255.))
+            .collect();
+        let [uv2, uv3] = native.extra_uv;
+        Ok(HistoricalMesh {
+            geometry: Mesh6 {
+                name: mesh.name,
+                submeshes,
+                indices: mesh.indices.into_iter().map(u32::from).collect(),
+                positions: mesh.positions,
+                normals: mesh.normals,
+                tangents: native.tangents,
+                colors,
+                uv: [mesh.uv0, mesh.uv1, uv2, uv3],
+                ..Default::default()
+            },
+            center,
+            extent,
+            readable: native.readable,
+        })
+    }
+
+    fn read_layout(
+        r: &mut Reader<'_>,
+        layout: HistoricalMeshLayout,
+        rigid: Option<&mut RigidVertexData>,
+    ) -> Result<Self> {
+        let unity56 = layout == HistoricalMeshLayout::Unity5;
+        let early_unity4 = matches!(layout, HistoricalMeshLayout::Unity40 | HistoricalMeshLayout::Unity41);
         let name = r.string()?;
         let n = r.count(44)?;
         let mut submeshes = Vec::with_capacity(n);
@@ -440,40 +642,79 @@ impl Mesh {
             r.f32s::<6>()?;
             submeshes.push(s);
         }
-        // m_Shapes (BlendShapeData).
-        let n = r.count(40)?;
-        r.take(n * 40)?;
-        let n = r.count(12)?;
-        r.take(n * 12)?;
-        let n = r.count(16)?;
-        for _ in 0..n {
-            r.string()?;
-            r.take(12)?;
+        let mut deformation = false;
+        if early_unity4 {
+            if layout == HistoricalMeshLayout::Unity41 {
+                ensure!(r.u32()? == 0 && r.u32()? == 0, "deformed Unity 4.1/4.2 mesh {name} is unsupported");
+            }
+        } else {
+            // m_Shapes (BlendShapeData).
+            let n = r.count(40)?;
+            deformation |= n != 0;
+            r.take(n * 40)?;
+            let n = r.count(12)?;
+            deformation |= n != 0;
+            r.take(n * 12)?;
+            let n = r.count(16)?;
+            deformation |= n != 0;
+            for _ in 0..n {
+                r.string()?;
+                r.take(12)?;
+            }
+            let n = r.count(4)?;
+            deformation |= n != 0;
+            r.take(n * 4)?;
+            // Bind poses, bone hashes, root bone hash.
+            let n = r.count(64)?;
+            deformation |= n != 0;
+            r.take(n * 64)?;
+            let n = r.count(4)?;
+            deformation |= n != 0;
+            r.take(n * 4)?;
+            r.u32()?;
         }
-        let n = r.count(4)?;
-        r.take(n * 4)?;
-        // Bind poses, bone hashes, root bone hash.
-        let n = r.count(64)?;
-        r.take(n * 64)?;
-        let n = r.count(4)?;
-        r.take(n * 4)?;
-        r.u32()?;
         let compression = r.u8()?;
-        if !unity56 { r.u8()?; }
-        r.take(3)?;
+        let stream_compression = if unity56 { 0 } else { r.u8()? };
+        let readable = r.u8()?;
+        let flags = r.take(2)?;
         r.align()?;
         ensure!(compression == 0, "compressed Unity mesh {name} is not supported");
         let index = r.bytes()?;
         let indices = index.chunks_exact(2).map(|b| u16::from_le_bytes([b[0], b[1]])).collect();
         let n = r.count(32)?;
+        if rigid.is_some() {
+            ensure!(!deformation && n == 0, "deformed historical Unity mesh {name} is unsupported");
+            ensure!(stream_compression == 0, "compressed Unity 4 mesh stream");
+            ensure!(index.len() % 2 == 0, "partial historical Unity mesh index");
+            ensure!(
+                readable <= 1 && flags.iter().all(|&flag| flag <= 1),
+                "invalid historical Unity mesh flags"
+            );
+        }
         r.take(n * 32)?;
+        if early_unity4 {
+            ensure!(r.u32()? == 0, "bound Unity 4.0–4.2 mesh {name} is unsupported");
+        }
         // m_VertexData.
         let _current = r.u32()?;
         let vertex_count = r.u32()? as usize;
         let n = r.count(4)?;
+        let max_channels = if unity56 { 8 } else { 6 };
+        ensure!(
+            rigid.is_none() || (n <= max_channels && vertex_count <= 65536),
+            "unsupported historical Unity mesh channels or vertex count"
+        );
         let mut channels = Vec::with_capacity(n);
-        for _ in 0..n {
+        for channel in 0..n {
             let c = r.take(4)?;
+            ensure!(
+                rigid.is_none() || c[3] == 0 || (c[3] <= 4 && if unity56 {
+                    c[2] == 0 && channel != CHANNEL_COLOR
+                } else {
+                    c[2] <= 3
+                }),
+                "unsupported historical Unity mesh channel format or dimension"
+            );
             channels.push([c[0], c[1], c[2], c[3]]);
         }
         let mut streams = Vec::new();
@@ -504,6 +745,27 @@ impl Mesh {
         }
         let data = r.bytes()?;
         ensure!(vertex_count <= data.len(), "Unity vertex count exceeds buffer");
+        if rigid.is_some() && vertex_count != 0 {
+            for (channel, &[stream, offset, format, dim]) in channels.iter().enumerate() {
+                if dim == 0 { continue; }
+                let (base, stride) = *streams.get(stream as usize).context("historical Unity vertex stream")?;
+                let width = match (channel, format, dim) {
+                    (CHANNEL_COLOR, 2, 1) => 4,
+                    (CHANNEL_COLOR, _, _) => anyhow::bail!("unsupported Unity 4 mesh color"),
+                    (_, 0, _) => 4 * dim as usize,
+                    (_, 1, _) => 2 * dim as usize,
+                    _ => dim as usize,
+                };
+                let end = offset as usize + width;
+                ensure!(end <= stride, "historical Unity vertex attribute exceeds its stride");
+                let limit = (vertex_count - 1)
+                    .checked_mul(stride)
+                    .and_then(|bytes| bytes.checked_add(base))
+                    .and_then(|last| last.checked_add(end))
+                    .context("historical Unity vertex range overflow")?;
+                ensure!(limit <= data.len(), "historical Unity vertex stream exceeds its buffer");
+            }
+        }
         let mut mesh = Mesh { name, submeshes, indices, ..Default::default() };
         let read = |channel: usize, out_dim: usize| -> Result<Vec<Vec<f32>>> {
             let Some(&[stream, offset, format, dim]) = channels.get(channel) else { return Ok(Vec::new()) };
@@ -548,6 +810,28 @@ impl Mesh {
             }
         }
         ensure!(mesh.positions.len() == vertex_count, "Unity mesh without positions");
+        if let Some(rigid) = rigid {
+            rigid.tangents = read(if unity56 { CHANNEL_TANGENT_5 } else { CHANNEL_TANGENT }, 4)?
+                .into_iter()
+                .map(|v| [v[0], v[1], v[2], v[3]])
+                .collect();
+            if unity56 {
+                for (channel, uv) in (5..=6).zip(&mut rigid.extra_uv) {
+                    *uv = read(channel, 2)?.into_iter().map(|row| [row[0], row[1]]).collect();
+                }
+            }
+            rigid.readable = readable != 0;
+            ensure!(
+                mesh.positions.iter().flatten()
+                    .chain(mesh.normals.iter().flatten())
+                    .chain(mesh.uv0.iter().flatten())
+                    .chain(mesh.uv1.iter().flatten())
+                    .chain(rigid.extra_uv.iter().flatten().flatten())
+                    .chain(rigid.tangents.iter().flatten())
+                    .all(|value| value.is_finite()),
+                "nonfinite historical Unity mesh attribute"
+            );
+        }
         Ok(mesh)
     }
 }

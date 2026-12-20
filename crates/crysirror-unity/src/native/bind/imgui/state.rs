@@ -18,6 +18,7 @@ pub(crate) struct Gui {
     pub next_id: i32,
     pub hot: i32,
     pub keyboard: i32,
+    pub(super) containers56: containers56::Containers,
     pub clips: Vec<[f32; 4]>,
     pub copy_buffer: String,
     pub frame: i32,
@@ -47,6 +48,7 @@ impl Default for Gui {
             next_id: 0,
             hot: 0,
             keyboard: 0,
+            containers56: Default::default(),
             clips: Vec::new(),
             copy_buffer: String::new(),
             frame: 0,
@@ -61,11 +63,10 @@ impl Default for Gui {
     }
 }
 
-pub(crate) fn gui(e: &Engine) -> R<std::sync::MutexGuard<'static, Gui>> {
-    static GUI: std::sync::OnceLock<std::sync::Mutex<Gui>> = std::sync::OnceLock::new();
-    let mut g = GUI.get_or_init(Default::default).lock().map_err(|_| host("IMGUI state lock"))?;
+pub(crate) fn gui(e: &Engine) -> R<std::sync::MutexGuard<'_, Gui>> {
     // Control ids restart every frame, as each OnGUI pass reassigns them.
     let frame = e.clock()?.frame;
+    let mut g = e.gui.try_lock().map_err(|_| host("IMGUI state lock"))?;
     if g.frame != frame {
         g.frame = frame;
         g.next_id = 0;
@@ -83,11 +84,29 @@ fn pointer_in(e: &Engine, rect: [f32; 4]) -> R<(bool, bool, bool)> {
     Ok((inside, input.pressed[0], input.released[0]))
 }
 
-fn next_id(e: &Engine) -> R<i32> {
+fn next_id(e: &Engine, hint: i32) -> R<i32> {
     let mut g = gui(e)?;
-    g.next_id += 1;
-    Ok(g.next_id)
+    if g.containers56.active() {
+        return g.containers56.allocate(hint);
+    }
+    g.next_id = g.next_id.checked_add(1).ok_or_else(|| host("IMGUI control ID exhausted"))?;
+    let next = g.next_id;
+    g.containers56.reserve(next);
+    Ok(next)
 }
+
+pub(super) fn begin_container56(e: &Engine, owner: i32) -> R<()> {
+    let mut g = gui(e)?;
+    g.containers56.begin(owner)?;
+    g.color = [1.; 4];
+    g.background = [1.; 4];
+    g.content = [1.; 4];
+    g.changed = false;
+    g.enabled = true;
+    g.depth = 1;
+    Ok(())
+}
+
 
 /// Press makes the control hot; release over it while hot is a click.
 fn click(e: &Engine, id: i32, rect: [f32; 4]) -> R<bool> {
@@ -124,6 +143,7 @@ pub(super) fn invoke(e: &Engine, vm: &mut Runtime, d: &Value, arg: Value) -> R<(
 }
 
 pub(super) fn install(vm: &mut Runtime, e: &Shared) {
+    focus55::install(vm, e);
     const G: &str = "UnityEngine.GUI";
     for (names, which, set) in [
         (&["get_color_Injected", "INTERNAL_get_color"][..], 0usize, false),
@@ -170,7 +190,7 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
     // Native controls: hit-test, then draw with the control's state in Repaint.
     on(vm, e, G, &["DoButton_Injected", "INTERNAL_CALL_DoButton"], 3, true, |e, vm, a| {
         let r = e.layouts.rect(vm, &a[0])?;
-        let id = next_id(e)?;
+        let id = next_id(e, 0)?;
         let clicked = click(e, id, r)?;
         let (hover, active, focus) = super::draw::control_flags(e, r, id)?;
         let style = a[2].as_native_int()?;
@@ -211,14 +231,31 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
     on(vm, e, "UnityEngine.GUISettings", &["Internal_GetCursorFlashSpeed"], 0, true, |_, _, _| Ok(Some(Value::F32(2.0))));
 
     const U: &str = "UnityEngine.GUIUtility";
-    on(vm, e, U, &["GetControlID"], 2, true, |e, _, _| Ok(Some(Value::I32(next_id(e)?))));
-    on(vm, e, U, &["GetControlID_Injected", "INTERNAL_CALL_Internal_GetNextControlID2"], 3, true, |e, _, _| Ok(Some(Value::I32(next_id(e)?))));
+    if e.build_target == Some(19)
+        && crate::player_objects::original_windows_mono56(vm, &e.unity_version)
+    {
+        on(vm, e, U, &["Internal_BeginContainer"], 1, true, |e, _, a| {
+            begin_container56(e, a[0].as_i32()?)?;
+            Ok(None)
+        });
+        on(vm, e, U, &["Internal_EndContainer"], 0, true, |e, _, _| {
+            gui(e)?.containers56.end()?;
+            Ok(None)
+        });
+    } else {
+        on(vm, e, U, &["Internal_EndContainer"], 0, true, |_, _, _| Ok(None));
+    }
+    on(vm, e, U, &["GetControlID"], 2, true, |e, _, a| Ok(Some(Value::I32(next_id(e, a[0].as_i32()?)?))));
+    on(vm, e, U, &["GetControlID_Injected", "INTERNAL_CALL_Internal_GetNextControlID2"], 3, true, |e, _, a| Ok(Some(Value::I32(next_id(e, a[0].as_i32()?)?))));
     on(vm, e, U, &["Internal_GetHotControl"], 0, true, |e, _, _| Ok(Some(Value::I32(gui(e)?.hot))));
     on(vm, e, U, &["Internal_SetHotControl"], 1, true, |e, _, a| { gui(e)?.hot = a[0].as_i32()?; Ok(None) });
     on(vm, e, U, &["Internal_GetKeyboardControl"], 0, true, |e, _, _| Ok(Some(Value::I32(gui(e)?.keyboard))));
     on(vm, e, U, &["Internal_SetKeyboardControl"], 1, true, |e, _, a| { gui(e)?.keyboard = a[0].as_i32()?; Ok(None) });
     // One while an OnGUI pass runs (GUI functions check it).
-    on(vm, e, U, &["Internal_GetGUIDepth", "get_guiDepth"], 0, true, |e, _, _| Ok(Some(Value::I32(i32::from(gui(e)?.in_gui)))));
+    on(vm, e, U, &["Internal_GetGUIDepth", "get_guiDepth"], 0, true, |e, _, _| {
+        let gui = gui(e)?;
+        Ok(Some(Value::I32(i32::from(gui.in_gui) + gui.containers56.depth())))
+    });
     on(vm, e, U, &["get_pixelsPerPoint"], 0, true, |_, _, _| Ok(Some(Value::F32(1.0))));
     on(vm, e, U, &["set_mouseUsed"], 1, true, |_, _, _| Ok(None));
     on(vm, e, U, &["get_systemCopyBuffer"], 0, true, |e, vm, _| {
@@ -240,3 +277,6 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
     });
     let _ = (get_field, put_fields);
 }
+
+mod containers56;
+mod focus55;

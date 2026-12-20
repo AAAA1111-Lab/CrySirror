@@ -84,10 +84,7 @@ impl List {
                 pair
             }
         };
-        let st = fields
-            .components("m_LightmapTilingOffset")
-            .and_then(|v| <[f32; 4]>::try_from(v).ok())
-            .unwrap_or([1., 1., 0., 0.]);
+        let st = crate::native::bind::renderer::baked_atlas_st(e, vm, fields);
         Ok(ids.map(|(color, direction)| Receiver {
             color,
             direction,

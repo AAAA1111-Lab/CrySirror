@@ -28,6 +28,26 @@ fn object(value: &Value) -> Result<Option<ObjectRef>> {
 }
 
 impl Runtime {
+    /// Root a live managed object behind an opaque, domain-owned CLR handle.
+    /// The embedding owner must retire the handle when it releases the object.
+    /// This is not a pin and grants no unmanaged address access.
+    pub fn create_rooted_gc_handle(&mut self, object: ObjectRef) -> Result<isize> {
+        self.heap.allocate_gc_handle(GcHandleKind::Normal, Some(object), None)
+    }
+
+    /// Check a cached embedding handle without transferring its ownership.
+    pub fn gc_handle_targets(&self, handle: isize, object: ObjectRef) -> bool {
+        self.heap.gc_handle_target(handle).is_ok_and(|value| value == Some(object))
+    }
+
+    /// Materialize a live domain handle as the CLR value expected by managed
+    /// GCHandle.Target. It is not a reinterpretation of an arbitrary pointer.
+    pub fn materialize_gc_handle(&mut self, handle: isize) -> Result<Value> {
+        self.heap.gc_handle_target(handle)?;
+        let ty = self.builtin(HANDLE);
+        Ok(self.gc_handle_value(&ty, handle))
+    }
+
     pub(crate) fn gc_handle_default_value(&mut self, ty: &TypeHandle) -> Result<Option<Value>> {
         if ty.is_builtin() && self.base_type_name(ty)? == HANDLE && ty.generic_args.is_empty() {
             return Ok(Some(self.gc_handle_value(ty, 0)));

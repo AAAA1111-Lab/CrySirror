@@ -259,7 +259,8 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
     });
     on(vm, e, SH, &["GetGlobalVectorImpl_Injected", "INTERNAL_CALL_GetGlobalVectorImpl", "INTERNAL_CALL_GetGlobalColorImpl", "GetGlobalColorImpl_Injected"], 2, true, |e, vm, a| {
         let name = global_name(e, &a[0])?;
-        let v = e.gfx()?.global_vectors.get(&name).copied().unwrap_or(Vec4::ZERO);
+        let v = e.gfx()?.global_vectors.get(&name).copied()
+            .unwrap_or_else(|| super::super::graphics::vertex_lights_56::default_vector(e, &name));
         e.layouts.put_vec4(vm, &a[1], v)?;
         Ok(None)
     });

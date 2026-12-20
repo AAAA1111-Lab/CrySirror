@@ -1,5 +1,14 @@
 # API change log
 
+## `127d16f4e4da3184` (2026-12-20) — Native lighting declarations
+
+Regeneration includes the existing `Environment.native_sun_atlas`,
+`Material.temple_stone_normal`, `WorldCommand::SetNativeSunAtlas`, and
+`Falloff::LinearRamp256` declarations. Rust struct literals can
+leave the new lighting fields unset with `None`. Exhaustive enum matches
+need the new command and attenuation variants. The previous fingerprint
+was `eabed56830f43989`.
+
 ## `eabed56830f43989` (2026-12-18) — Probe-lit materials
 
 `probe_lit_surface` selects directional diffuse, coloured scattering, ambient

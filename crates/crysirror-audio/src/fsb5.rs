@@ -38,6 +38,60 @@ fn u32le(b: &[u8], o: usize) -> Result<u32> {
     Ok(u32::from_le_bytes(b.get(o..o + 4).context("FSB5 truncated")?.try_into()?))
 }
 
+/// Biggest FSB5 file header plus its first packed sample record. Extensions
+/// do not change the frame-count field in either supported header version.
+pub const SINGLE_SAMPLE_PREFIX_LEN: usize = 0x40 + 8;
+
+/// A single-sample bank's declared frame count, independent of whether the
+/// sample is resident or compressed. Like Bank::parse, this reads the count
+/// from the first sample record, not the byte length or a rounded duration.
+/// It is not a decode/integrity check on the audio payload.
+pub fn single_sample_frames(prefix: &[u8], source_len: u64) -> Result<u32> {
+    ensure!(prefix.get(..4) == Some(b"FSB5".as_slice()), "not an FSB5 bank");
+    ensure!(prefix.len() as u64 <= source_len, "FSB5 prefix exceeds source length");
+    let base: u64 = match u32le(prefix, 4)? {
+        0 => 0x40,
+        1 => 0x3c,
+        v => bail!("FSB5 version {v}"),
+    };
+    ensure!(u32le(prefix, 8)? == 1, "expected one FSB5 AudioClip sample");
+    let headers = u64::from(u32le(prefix, 12)?);
+    let names = u64::from(u32le(prefix, 16)?);
+    let payload = u64::from(u32le(prefix, 20)?);
+    ensure!(headers >= 8 && payload > 0, "invalid FSB5 sample span");
+    ensure!(base + headers + names + payload <= source_len, "FSB5 bank data truncated");
+    let at = base as usize;
+    let record = u64::from_le_bytes(prefix.get(at..at + 8).context("FSB5 sample record truncated")?.try_into()?);
+    ensure!(((record >> 6) & 0x0fff_ffff) * 16 < payload, "FSB5 sample offset outside payload");
+    let frames = (record >> 34) as u32;
+    ensure!(frames > 0, "empty FSB5 sample");
+    Ok(frames)
+}
+
+#[test]
+fn bounded_single_clip_count_matches_the_original_full_bank_parser() -> Result<()> {
+    for (version, base) in [(0_u32, 0x40_usize), (1, 0x3c)] {
+        let frames = 37_u32;
+        let mut bytes = vec![0_u8; base + 8 + (frames * 2) as usize];
+        bytes[..4].copy_from_slice(b"FSB5");
+        for (word, value) in [version, 1, 8, 0, frames * 2, MODE_PCM16].into_iter().enumerate() {
+            bytes[4 + word * 4..8 + word * 4].copy_from_slice(&value.to_le_bytes());
+        }
+        bytes[base..base + 8].copy_from_slice(&((9_u64 << 1) | (u64::from(frames) << 34)).to_le_bytes());
+        let source_len = bytes.len() as u64;
+        assert_eq!(single_sample_frames(&bytes[..base + 8], source_len)?, frames);
+        assert_eq!(Bank::parse(&bytes)?.samples[0].frames, u64::from(frames));
+        assert!(single_sample_frames(&bytes[..base + 7], source_len).is_err());
+        assert!(single_sample_frames(&bytes[..base + 8], source_len - 1).is_err());
+        bytes[8..12].copy_from_slice(&2_u32.to_le_bytes());
+        assert!(single_sample_frames(&bytes[..base + 8], source_len).is_err());
+        bytes[8..12].copy_from_slice(&1_u32.to_le_bytes());
+        bytes[base..base + 8].copy_from_slice(&((10_u64 << 6) | (u64::from(frames) << 34)).to_le_bytes());
+        assert!(single_sample_frames(&bytes[..base + 8], source_len).is_err());
+    }
+    Ok(())
+}
+
 impl Bank {
     pub fn parse(b: &[u8]) -> Result<Self> {
         ensure!(b.get(..4) == Some(b"FSB5".as_slice()), "not an FSB5 bank");

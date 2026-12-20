@@ -33,6 +33,10 @@ pub(crate) struct InputState {
 
 #[path = "runtime/input_frame.rs"]
 mod input_frame;
+#[path = "runtime/input6.rs"]
+mod input6;
+mod legacy_math;
+mod time_precision;
 pub(crate) mod native_events;
 #[path = "runtime/ime.rs"]
 pub(crate) mod ime;
@@ -79,6 +83,8 @@ pub(crate) struct Settings {
     pub cursor_lock: i32,
     pub fullscreen: bool,
     pub quit_requested: bool,
+    pub quit_exit_code: i32,
+    pub unload_requested: bool,
     pub random: [u32; 4],
 }
 
@@ -97,6 +103,8 @@ impl Default for Settings {
             cursor_lock: 0,
             fullscreen: false,
             quit_requested: false,
+            quit_exit_code: 0,
+            unload_requested: false,
             random: seed(0x1234_5678),
         }
     }
@@ -230,15 +238,22 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     on(vm, e, A, &["get_systemLanguage"], 0, true, |_, _, _| Ok(Some(Value::I32(22)))); // Japanese
     on(vm, e, A, &["get_internetReachability"], 0, true, |_, _, _| Ok(Some(Value::I32(0))));
     on(vm, e, A, &["Quit"], 0, true, |e, _, _| {
-        e.settings()?.quit_requested = true;
+        let mut s = e.settings()?;
+        s.quit_requested = true;
+        s.quit_exit_code = 0;
         Ok(None)
     });
-    on(vm, e, A, &["Quit"], 1, true, |e, _, _| {
-        e.settings()?.quit_requested = true;
+    on(vm, e, A, &["Quit"], 1, true, |e, _, a| {
+        let code = a[0].as_i32()?;
+        let mut s = e.settings()?;
+        s.quit_requested = true;
+        s.quit_exit_code = code;
         Ok(None)
     });
     on(vm, e, A, &["CancelQuit"], 0, true, |e, _, _| {
-        e.settings()?.quit_requested = false;
+        let mut s = e.settings()?;
+        s.quit_requested = false;
+        s.quit_exit_code = 0;
         Ok(None)
     });
     on(vm, e, A, &["OpenURL"], 1, true, |e, vm, a| {
@@ -254,6 +269,7 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     on(vm, e, A, &["get_absoluteURL"], 0, true, |e, vm, _| e.string(vm, ""));
 
     const T: &str = "UnityEngine.Time";
+    time_precision::install(vm, e);
     let time = |name: &'static str, f: fn(&crate::native::Clock) -> Value| (name, f);
     for (name, f) in [
         time("get_time", |c| Value::F32(c.current_time() as f32)),
@@ -366,7 +382,10 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         }
         Ok(None)
     });
-    let log = |e: &Engine, vm: &mut Runtime, level: &Value, msg: &Value| -> R<Option<Value>> {
+    let exact_repeated_logs = crate::player_objects::win64_mono_scene17(
+        vm, &e.unity_version, e.build_target.unwrap_or(-1),
+    ).is_some();
+    let log = move |e: &Engine, vm: &mut Runtime, level: &Value, msg: &Value| -> R<Option<Value>> {
         let m = if msg.is_null() { String::new() } else { text(vm, msg)? };
         let kind = match level.as_i32().unwrap_or(3) {
             0 => "Error",
@@ -375,7 +394,15 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
             4 => "Exception",
             _ => "Log",
         };
-        e.warn(format!("Debug.{kind}: {m}"));
+        let message = format!("Debug.{kind}: {m}");
+        if exact_repeated_logs {
+            let mut log = crate::native::lock(&e.log, "Debug log")?;
+            if log.len() < 10_000 {
+                log.push(message);
+            }
+        } else {
+            e.warn(message);
+        }
         Ok(None)
     };
     on(vm, e, D, &["Internal_Log"], 3, true, move |e, vm, a| log(e, vm, &a[0], &a[1]));
@@ -396,6 +423,17 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         Ok(None)
     });
     const DBG: &str = "UnityEngine.Debug";
+    if let Some(module) = crate::player::legacy5::original_engine(vm, &e.unity_version)
+        && let Ok(handle) = vm.find_method(module, DBG, "Internal_Log", 3)
+        && let Ok(assembly) = vm.assembly(module)
+        && let Some(object) = assembly.type_def_by_name("UnityEngine.Object")
+        && let Ok(method) = assembly.method(handle.token)
+    {
+        use crysirror_dotnet::clr::metadata::TypeSig;
+        if super::matches_static_icall(method, &[TypeSig::I4, TypeSig::String, TypeSig::Class(object)], &TypeSig::Void) {
+            on(vm, e, DBG, &["Internal_Log"], 3, true, move |e, vm, a| log(e, vm, &a[0], &a[1]));
+        }
+    }
     on(vm, e, DBG, &["get_isDebugBuild"], 0, true, |_, _, _| Ok(boolean(false)));
     on(vm, e, DBG, &["get_developerConsoleVisible"], 0, true, |_, _, _| Ok(boolean(false)));
     on(vm, e, DBG, &["set_developerConsoleVisible"], 1, true, |_, _, _| Ok(None));
@@ -634,6 +672,7 @@ pub(crate) fn html_color(s: &str) -> Option<[u8; 4]> {
 
 fn input(vm: &mut Runtime, e: &Shared) {
     native_events::install(vm, e);
+    input6::install(vm, e);
     const I: &str = "UnityEngine.Input";
     on(vm, e, I, &["GetKeyInt", "GetKey"], 1, true, |e, vm, a| {
         let code = match &a[0] {
@@ -749,12 +788,10 @@ fn math(vm: &mut Runtime, e: &Shared) {
     on(vm, e, M, &["HalfToFloat"], 1, true, |_, _, a| Ok(Some(Value::F32(half_to_f32(a[0].as_i32()? as u16)))));
 
     const QN: &str = "UnityEngine.Quaternion";
-    let l = |e: &Engine| &e.layouts as *const crate::native::math::Layouts;
-    let _ = l;
-    on(vm, e, QN, &["Inverse_Injected", "INTERNAL_CALL_Inverse"], 2, true, |e, vm, a| {
+    use legacy_math::{F32, VEC3, value_result};
+    value_result(vm, e, QN, &["Inverse_Injected", "INTERNAL_CALL_Inverse"], &[QN], |e, vm, a| {
         let q = e.layouts.quat(vm, &a[0])?;
-        e.layouts.put_quat(vm, &a[1], q.inverse())?;
-        Ok(None)
+        Ok(q.inverse().to_array())
     });
     for (names, slerp, clamp) in [
         (&["Slerp_Injected", "INTERNAL_CALL_Slerp"][..], true, true),
@@ -762,35 +799,31 @@ fn math(vm: &mut Runtime, e: &Shared) {
         (&["Lerp_Injected", "INTERNAL_CALL_Lerp"], false, true),
         (&["LerpUnclamped_Injected", "INTERNAL_CALL_LerpUnclamped"], false, false),
     ] {
-        on(vm, e, QN, names, 4, true, move |e, vm, a| {
+        value_result(vm, e, QN, names, &[QN, QN, F32], move |e, vm, a| {
             let p = e.layouts.quat(vm, &a[0])?;
             let q = e.layouts.quat(vm, &a[1])?;
             let t = f32_arg(&a[2])?;
             let t = if clamp { t.clamp(0.0, 1.0) } else { t };
             let r = if slerp { p.slerp(q, t) } else { p.lerp(if p.dot(q) < 0.0 { -q } else { q }, t).normalize() };
-            e.layouts.put_quat(vm, &a[3], r)?;
-            Ok(None)
+            Ok(r.to_array())
         });
     }
-    on(vm, e, QN, &["AngleAxis_Injected", "INTERNAL_CALL_AngleAxis"], 3, true, |e, vm, a| {
+    value_result(vm, e, QN, &["AngleAxis_Injected", "INTERNAL_CALL_AngleAxis"], &[F32, VEC3], |e, vm, a| {
         let angle = f32_arg(&a[0])?.to_radians();
         let axis = e.layouts.vec3(vm, &a[1])?.normalize_or_zero();
         let q = if axis == Vec3::ZERO { Quat::IDENTITY } else { Quat::from_axis_angle(axis, angle) };
-        e.layouts.put_quat(vm, &a[2], q)?;
-        Ok(None)
+        Ok(q.to_array())
     });
-    on(vm, e, QN, &["FromToRotation_Injected", "INTERNAL_CALL_FromToRotation"], 3, true, |e, vm, a| {
+    value_result(vm, e, QN, &["FromToRotation_Injected", "INTERNAL_CALL_FromToRotation"], &[VEC3, VEC3], |e, vm, a| {
         let f = e.layouts.vec3(vm, &a[0])?.normalize_or_zero();
         let t = e.layouts.vec3(vm, &a[1])?.normalize_or_zero();
-        e.layouts.put_quat(vm, &a[2], Quat::from_rotation_arc(f, t))?;
-        Ok(None)
+        Ok(Quat::from_rotation_arc(f, t).to_array())
     });
-    on(vm, e, QN, &["LookRotation_Injected", "INTERNAL_CALL_LookRotation"], 3, true, |e, vm, a| {
+    value_result(vm, e, QN, &["LookRotation_Injected", "INTERNAL_CALL_LookRotation"], &[VEC3, VEC3], |e, vm, a| {
         let f = e.layouts.vec3(vm, &a[0])?;
         let u = e.layouts.vec3(vm, &a[1])?;
         let q = if f.length_squared() < 1e-12 { Quat::IDENTITY } else { look_rotation(f, u) };
-        e.layouts.put_quat(vm, &a[2], q)?;
-        Ok(None)
+        Ok(q.to_array())
     });
     on(vm, e, QN, &["Internal_FromEulerRad_Injected", "INTERNAL_CALL_Internal_FromEulerRad"], 2, true, |e, vm, a| {
         let v = e.layouts.vec3(vm, &a[0])?;
@@ -841,32 +874,27 @@ fn math(vm: &mut Runtime, e: &Shared) {
     });
 
     const MX: &str = "UnityEngine.Matrix4x4";
-    on(vm, e, MX, &["Inverse_Injected", "INTERNAL_CALL_Inverse"], 2, true, |e, vm, a| {
+    value_result(vm, e, MX, &["Inverse_Injected", "INTERNAL_CALL_Inverse"], &[MX], |e, vm, a| {
         let m = e.layouts.mat4(vm, &a[0])?;
-        e.layouts.put_mat4(vm, &a[1], m.inverse())?;
-        Ok(None)
+        Ok(m.inverse().to_cols_array())
     });
-    on(vm, e, MX, &["Transpose_Injected", "INTERNAL_CALL_Transpose"], 2, true, |e, vm, a| {
+    value_result(vm, e, MX, &["Transpose_Injected", "INTERNAL_CALL_Transpose"], &[MX], |e, vm, a| {
         let m = e.layouts.mat4(vm, &a[0])?;
-        e.layouts.put_mat4(vm, &a[1], m.transpose())?;
-        Ok(None)
+        Ok(m.transpose().to_cols_array())
     });
-    on(vm, e, MX, &["TRS_Injected", "INTERNAL_CALL_TRS"], 4, true, |e, vm, a| {
+    value_result(vm, e, MX, &["TRS_Injected", "INTERNAL_CALL_TRS"], &[VEC3, QN, VEC3], |e, vm, a| {
         let p = e.layouts.vec3(vm, &a[0])?;
         let q = e.layouts.quat(vm, &a[1])?;
         let s = e.layouts.vec3(vm, &a[2])?;
-        e.layouts.put_mat4(vm, &a[3], Mat4::from_scale_rotation_translation(s, q, p))?;
-        Ok(None)
+        Ok(Mat4::from_scale_rotation_translation(s, q, p).to_cols_array())
     });
-    on(vm, e, MX, &["Ortho_Injected", "INTERNAL_CALL_Ortho"], 7, true, |e, vm, a| {
+    value_result(vm, e, MX, &["Ortho_Injected", "INTERNAL_CALL_Ortho"], &[F32; 6], |_, _, a| {
         let f: Vec<f32> = a[..6].iter().map(f32_arg).collect::<R<_>>()?;
-        e.layouts.put_mat4(vm, &a[6], Mat4::orthographic_rh_gl(f[0], f[1], f[2], f[3], f[4], f[5]))?;
-        Ok(None)
+        Ok(Mat4::orthographic_rh_gl(f[0], f[1], f[2], f[3], f[4], f[5]).to_cols_array())
     });
-    on(vm, e, MX, &["Perspective_Injected", "INTERNAL_CALL_Perspective"], 5, true, |e, vm, a| {
+    value_result(vm, e, MX, &["Perspective_Injected", "INTERNAL_CALL_Perspective"], &[F32; 4], |_, _, a| {
         let f: Vec<f32> = a[..4].iter().map(f32_arg).collect::<R<_>>()?;
-        e.layouts.put_mat4(vm, &a[4], Mat4::perspective_rh_gl(f[0].to_radians(), f[1], f[2], f[3]))?;
-        Ok(None)
+        Ok(Mat4::perspective_rh_gl(f[0].to_radians(), f[1], f[2], f[3]).to_cols_array())
     });
     on(vm, e, MX, &["GetRotation_Injected"], 2, true, |e, vm, a| {
         let m = e.layouts.mat4(vm, &a[0])?;

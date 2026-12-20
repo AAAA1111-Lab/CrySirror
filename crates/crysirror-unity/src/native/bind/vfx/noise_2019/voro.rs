@@ -2,7 +2,7 @@
 //! KKS retail Voronoise at 2BA9B0: 25 weighted hash cells, with the original
 //! polynomial sine and unnormalized smoothstep range. In the CPU entrypoint
 //! the negative log operands can make ordinary inputs return NaN.
-use super::{OWNER, Runtime, Shared, f32_arg, on, retail_floor};
+use super::{Runtime, Shared, f32_arg, on, retail_floor};
 use crysirror_dotnet::clr::Value;
 
 fn hash(angle: f32) -> f32 {
@@ -49,11 +49,11 @@ fn voro(x: f32, y: f32, f: f32, warp: f32, smooth: f32) -> f32 {
     2. * (c / w) - 1.
 }
 
-pub(super) fn install(vm: &mut Runtime, e: &Shared) {
+pub(super) fn install(vm: &mut Runtime, e: &Shared, owner: &str) {
     on(
         vm,
         e,
-        OWNER,
+        owner,
         &["GenerateVoroNoise2D_Injected"],
         4,
         true,
@@ -70,12 +70,18 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
 #[test]
 #[ignore = "requires installed KKS 2019.4.9f1 VFXModule and CoreModule"]
 fn installed_kks_2019_voro_retains_native_log_domain() -> anyhow::Result<()> {
-    let d = std::path::PathBuf::from(std::env::var("UNITY_MODULES_2019")?);
+    let dir = std::path::PathBuf::from(std::env::var("UNITY_MODULES_2019")?);
+    check_voro("2019.4.9f1", &dir, super::RELEASED)
+}
+
+#[cfg(test)]
+pub(super) fn check_voro(version: &str, dir: &std::path::Path, owner: &str) -> anyhow::Result<()> {
+    let core = std::path::PathBuf::from(std::env::var("UNITY_MODULES_2019")?);
     let mut vm = Runtime::with_game_config(Default::default());
-    vm.load_assembly(&std::fs::read(d.join("mscorlib.dll"))?)?;
-    vm.load_assembly(&std::fs::read(d.join("UnityEngine.CoreModule.dll"))?)?;
-    let vfx = vm.load_assembly(&std::fs::read(d.join("UnityEngine.VFXModule.dll"))?)?;
-    let e = crate::native::session::empty_engine("2019.4.9f1", [640, 480]);
+    vm.load_assembly(&std::fs::read(core.join("mscorlib.dll"))?)?;
+    vm.load_assembly(&std::fs::read(dir.join("UnityEngine.CoreModule.dll"))?)?;
+    let vfx = vm.load_assembly(&std::fs::read(dir.join("UnityEngine.VFXModule.dll"))?)?;
+    let e = crate::native::session::empty_engine(version, [640, 480]);
     crate::native::bind::install(&mut vm, &e);
     let p = e
         .layouts
@@ -83,7 +89,7 @@ fn installed_kks_2019_voro_retains_native_log_domain() -> anyhow::Result<()> {
     let v = vm
         .invoke_static(
             vfx,
-            OWNER,
+            owner,
             "GenerateVoroNoise2D",
             &[p, Value::F32(0.5), Value::F32(0.65), Value::F32(0.25)],
         )?

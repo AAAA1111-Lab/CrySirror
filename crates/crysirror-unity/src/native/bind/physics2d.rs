@@ -512,7 +512,8 @@ fn fill_buffer(vm: &mut Runtime, out: &Value, items: Vec<Value>) -> R<Option<Val
 
 struct Body2 {
     handle: BodyHandle,
-    transform: i32,
+    // Runtime-created Transform IDs can be negative.
+    transform: Option<i32>,
     desc: BodyDesc,
     shapes: Vec<ColliderDesc>,
     published: (Vec2, f32),
@@ -531,15 +532,14 @@ struct Pending {
     sleep: Option<bool>,
 }
 
-struct Sim {
+pub(crate) struct Sim {
     world: PhysicsWorld,
     bodies: BTreeMap<i32, Body2>,
     pending: BTreeMap<i32, Pending>,
 }
 
-fn sim() -> R<MutexGuard<'static, Option<Sim>>> {
-    static S: std::sync::OnceLock<Mutex<Option<Sim>>> = std::sync::OnceLock::new();
-    S.get_or_init(Default::default).try_lock().map_err(|_| host("reentrant Physics2D world"))
+fn sim(e: &Engine) -> R<MutexGuard<'_, Option<Sim>>> {
+    e.physics_2d.try_lock().map_err(|_| host("reentrant Physics2D world"))
 }
 
 fn key(id: i32) -> BodyKey {
@@ -589,7 +589,7 @@ fn layer_filter(settings: &managed::Fields, layer: u32) -> u32 {
 fn sync(e: &Engine, s: &mut Sim, settings: &managed::Fields) -> R<()> {
     let cols = colliders(e)?;
     let w = e.world()?;
-    let mut actors: BTreeMap<i32, (i32, BodyDesc, Vec<ColliderDesc>, f32)> = BTreeMap::new();
+    let mut actors: BTreeMap<i32, (Option<i32>, BodyDesc, Vec<ColliderDesc>, f32)> = BTreeMap::new();
     for &id in &w.physics_2d {
         let o = w.obj(id)?;
         if o.class != CLASS_RIGIDBODY_2D {
@@ -618,13 +618,13 @@ fn sync(e: &Engine, s: &mut Sim, settings: &managed::Fields) -> R<()> {
             locked_rotation: [true, true, bits & 4 != 0],
             ..Default::default()
         };
-        actors.insert(id, (tr, desc, Vec::new(), angle));
+        actors.insert(id, (Some(tr), desc, Vec::new(), angle));
     }
     for c in &cols {
         let groups = CollisionGroups { memberships: 1 << c.layer, filter: layer_filter(settings, c.layer) };
         let owner = c.body.filter(|b| actors.contains_key(b)).unwrap_or(c.id);
         if owner == c.id && !actors.contains_key(&c.id) {
-            actors.insert(c.id, (-1, BodyDesc::default(), Vec::new(), 0.0));
+            actors.insert(c.id, (None, BodyDesc::default(), Vec::new(), 0.0));
         }
         let (_, desc, shapes, angle) = actors.get_mut(&owner).expect("actor");
         let origin = desc.pose.translation.truncate();
@@ -641,14 +641,14 @@ fn sync(e: &Engine, s: &mut Sim, settings: &managed::Fields) -> R<()> {
         match s.bodies.get_mut(&id) {
             Some(b) => {
                 let moved = observed.0.distance_squared(b.published.0) > 1e-12 || (observed.1 - b.published.1).abs() > 1e-6;
-                if moved && tr >= 0 {
+                if moved && tr.is_some() {
                     s.world.set_pose(b.handle, desc.pose, true).map_err(anyhow_err)?;
                     b.published = observed;
                 }
                 desc.pose = s.world.state(b.handle).map_err(anyhow_err)?.pose;
                 let same_desc = BodyDesc { pose: b.desc.pose, linear_velocity: b.desc.linear_velocity, angular_velocity: b.desc.angular_velocity, ..desc.clone() } == b.desc;
-                if !same_desc || b.shapes != shapes || tr < 0 && moved {
-                    if tr < 0 {
+                if !same_desc || b.shapes != shapes || tr.is_none() && moved {
+                    if tr.is_none() {
                         desc.pose = Pose::default();
                     }
                     s.world.upsert(key(id), &desc, &shapes).map_err(anyhow_err)?;
@@ -658,7 +658,7 @@ fn sync(e: &Engine, s: &mut Sim, settings: &managed::Fields) -> R<()> {
             }
             None => {
                 // Static colliders are baked in world space on a fixed body at the origin.
-                if tr < 0 {
+                if tr.is_none() {
                     desc.pose = Pose::default();
                 }
                 let handle = s.world.upsert(key(id), &desc, &shapes).map_err(anyhow_err)?;
@@ -693,7 +693,7 @@ pub(crate) fn fixed(e: &Engine) -> R<()> {
 }
 
 fn simulate(e: &Engine, dt: f32) -> R<()> {
-    let mut slot = sim()?;
+    let mut slot = sim(e)?;
     let has_bodies = { let w = e.world()?; w.physics_2d.iter().any(|id| w.obj(*id).is_ok_and(|o| o.class == CLASS_RIGIDBODY_2D)) };
     if !has_bodies && slot.is_none() {
         return Ok(());
@@ -745,16 +745,17 @@ fn simulate(e: &Engine, dt: f32) -> R<()> {
     s.world.step_fixed(dt).map_err(anyhow_err)?;
     s.world.drain_events();
     let mut w = e.world()?;
-    for b in s.bodies.values_mut().filter(|b| b.transform >= 0 && b.desc.kind != BodyKind::Fixed) {
+    for b in s.bodies.values_mut().filter(|b| b.desc.kind != BodyKind::Fixed) {
+        let Some(transform) = b.transform else { continue };
         let pose = s.world.state(b.handle).map_err(anyhow_err)?.pose;
         let now = (pose.translation.truncate(), angle_of(pose.rotation));
         if now.0.distance_squared(b.published.0) <= 1e-14 && (now.1 - b.published.1).abs() <= 1e-7 {
             continue;
         }
-        let old = w.world_position(b.transform)?;
-        let rot = w.world_rotation(b.transform)?;
-        w.set_world_position(b.transform, now.0.extend(old.z))?;
-        w.set_world_rotation(b.transform, Quat::from_rotation_z(now.1 - angle_of(rot)) * rot)?;
+        let old = w.world_position(transform)?;
+        let rot = w.world_rotation(transform)?;
+        w.set_world_position(transform, now.0.extend(old.z))?;
+        w.set_world_rotation(transform, Quat::from_rotation_z(now.1 - angle_of(rot)) * rot)?;
         b.published = now;
         b.angle = now.1;
     }
@@ -762,7 +763,7 @@ fn simulate(e: &Engine, dt: f32) -> R<()> {
 }
 
 fn with_body<T>(e: &Engine, id: i32, f: impl FnOnce(&mut Sim, Option<BodyHandle>) -> R<T>) -> R<T> {
-    let mut slot = sim()?;
+    let mut slot = sim(e)?;
     let dt = e.clock()?.fixed_delta;
     let s = prepare(&mut slot, e, dt)?;
     let h = s.bodies.get(&id).map(|b| b.handle);
@@ -770,7 +771,7 @@ fn with_body<T>(e: &Engine, id: i32, f: impl FnOnce(&mut Sim, Option<BodyHandle>
 }
 
 fn pend(e: &Engine, id: i32, f: impl FnOnce(&mut Pending)) -> R<()> {
-    let mut slot = sim()?;
+    let mut slot = sim(e)?;
     if slot.is_none() {
         prepare(&mut slot, e, e.clock()?.fixed_delta)?;
     }
@@ -782,6 +783,10 @@ fn pend(e: &Engine, id: i32, f: impl FnOnce(&mut Pending)) -> R<()> {
 
 #[path = "physics2d/queries.rs"]
 mod queries;
+mod legacy_overlaps;
+mod legacy_rays;
+mod legacy_collider_ray55;
+mod legacy_shape_casts;
 #[path = "physics2d/joints.rs"]
 mod joints;
 #[path = "physics2d/contact_normal.rs"]
@@ -1107,6 +1112,10 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         Ok(Some(Value::F32(r)))
     });
     queries::install(vm, e);
+    legacy_rays::install(vm, e);
+    legacy_collider_ray55::install(vm, e);
+    legacy_overlaps::install(vm, e);
+    legacy_shape_casts::install(vm, e);
     joints::install(vm, e);
 }
 

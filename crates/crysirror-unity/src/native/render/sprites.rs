@@ -17,6 +17,8 @@ use crysirror_dotnet::clr::Runtime;
 use crysirror_scene::projected_mesh::Part;
 use glam::{Vec2, Vec3, Vec4};
 
+use crate::native::bind::sprite_data::{modern_flip, modern_sort_point};
+
 const CLASS_MESH_RENDERER: i32 = 23;
 const CLASS_TEXT_MESH: i32 = 102;
 const CLASS_SPRITE_RENDERER: i32 = 212;
@@ -60,6 +62,7 @@ struct SortedItem {
     sorting_layer: i32,
     sorting_order: i32,
     depth: f32,
+    sort_center: bool,
     kind: ItemKind,
 }
 
@@ -81,6 +84,9 @@ pub(crate) fn emit(e: &Engine, vm: &mut Runtime, screen: Vec2, groups: &mut Vec<
     crate::native::bind::sprite_shape::refresh(e, vm)?;
     let mut visible = std::collections::HashSet::new();
     let cameras = camera::cameras(e)?;
+    let native_sort_points = modern_sort_point::supported(e, vm);
+    let native_flips = modern_flip::supported(e, vm);
+    let mut sort_centers = std::collections::HashMap::<i32, Vec3>::new();
     for (cam_idx, cam) in cameras.into_iter().enumerate() {
         let (cam_fields, _) = props::component_fields(e, cam)?;
         if !super::screen_camera(&cam_fields) {
@@ -93,6 +99,13 @@ pub(crate) fn emit(e: &Engine, vm: &mut Runtime, screen: Vec2, groups: &mut Vec<
         let culling_mask = super::static_world::mask_value(&cam_fields, "m_CullingMask");
         let near = cam_fields.float("near clip plane").unwrap_or(0.3) as f32;
         let far = cam_fields.float("far clip plane").unwrap_or(1000.0) as f32;
+        let sort_centers_for_view = native_sort_points
+            && cam_fields.bool("orthographic").unwrap_or(false)
+            && matches!(
+                props::num(props::field(&cam_fields, "crysirror.transparencySortMode"))
+                    .unwrap_or(0.) as i32,
+                0 | 2
+            );
         let clip: Clip = [
             view.pixel[0],
             view.pixel[1],
@@ -125,6 +138,7 @@ pub(crate) fn emit(e: &Engine, vm: &mut Runtime, screen: Vec2, groups: &mut Vec<
                     sorting_order,
                     depth,
                     path: sorting::path(e,&w,tr,view.world_to_camera,sorting::Key(sorting_layer,sorting_order,depth,rid))?,
+                    sort_center: sort_centers_for_view && modern_sort_point::uses_center(o.class, &c.fields),
                     kind: ItemKind::Sprite {
                         renderer: rid,
                         go: c.go,
@@ -164,6 +178,7 @@ pub(crate) fn emit(e: &Engine, vm: &mut Runtime, screen: Vec2, groups: &mut Vec<
                     sorting_order,
                     depth,
                     path: sorting::path(e,&w,tr,view.world_to_camera,sorting::Key(sorting_layer,sorting_order,depth,tid))?,
+                    sort_center: false,
                     kind: ItemKind::TextMesh {
                         text_mesh: tid,
                         mesh_renderer: mesh_renderer.map(|(id, _)| id),
@@ -171,6 +186,30 @@ pub(crate) fn emit(e: &Engine, vm: &mut Runtime, screen: Vec2, groups: &mut Vec<
                         tr,
                     },
                 });
+            }
+        }
+
+        if sort_centers_for_view {
+            for item in &mut items {
+                let ItemKind::Sprite { renderer, .. } = &item.kind else { continue };
+                if !item.sort_center || item.path.len() != 1 {
+                    continue;
+                }
+                // Center and pivot alter only sort depth. Read the shared
+                // bounds once across this frame's cameras. Keep clipping and
+                // the enclosing SortingGroup priority on their old routes.
+                let center = if let Some(center) = sort_centers.get(renderer) {
+                    *center
+                } else {
+                    let center = renderer::world_bounds(e, vm, *renderer)?.0;
+                    sort_centers.insert(*renderer, center);
+                    center
+                };
+                let depth = -(view.world_to_camera * center.extend(1.0)).z;
+                if depth.is_finite() {
+                    item.depth = depth;
+                    item.path[0].2 = depth;
+                }
             }
         }
 
@@ -192,6 +231,7 @@ pub(crate) fn emit(e: &Engine, vm: &mut Runtime, screen: Vec2, groups: &mut Vec<
                 sorting_order,
                 depth,
                 path: vec![sorting::Key(sorting_layer, sorting_order, depth, i32::MIN + index as i32)],
+                sort_center: false,
                 kind: ItemKind::Group(index),
             });
         }
@@ -266,6 +306,11 @@ pub(crate) fn emit(e: &Engine, vm: &mut Runtime, screen: Vec2, groups: &mut Vec<
                     let (u0, u1) = if flip_x { (uv.z, uv.x) } else { (uv.x, uv.z) };
                     let (v0, v1) = if flip_y { (uv.w, uv.y) } else { (uv.y, uv.w) };
                     let mut matrix = e.world()?.world_matrix(tr)?;
+                    // Mesh-backed Simple sprites already reflect their
+                    // vertices below. The default quad needs the same
+                    // effect about the pivot, in addition to reversing UV.
+                    let (x0, x1) = modern_flip::reflect_range(x0, x1, native_flips && mode == 0 && flip_x);
+                    let (y0, y1) = modern_flip::reflect_range(y0, y1, native_flips && mode == 0 && flip_y);
                     let local = [
                         (Vec3::new(x0, y0, 0.0), Vec2::new(u0, v0)),
                         (Vec3::new(x1, y0, 0.0), Vec2::new(u1, v0)),
@@ -456,3 +501,19 @@ pub(crate) fn emit(e: &Engine, vm: &mut Runtime, screen: Vec2, groups: &mut Vec<
     e.gfx()?.visible_sprites = visible;
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "sprites/renderer_sorting_tests.rs"]
+mod renderer_sorting_tests;
+
+#[cfg(test)]
+#[path = "sprites/sort_point_tests.rs"]
+mod sort_point_tests;
+
+#[cfg(test)]
+#[path = "sprites/flip_geometry_tests.rs"]
+mod flip_geometry_tests;
+
+#[cfg(test)]
+#[path = "sprites/appearance_tests.rs"]
+mod appearance_tests;

@@ -10,6 +10,47 @@ decodes MonoBehaviour fields under a consumer-supplied schema (see
 `tools/unity_managed_schema.py`); `gltf.rs` assembles hierarchies into GLB for
 the world renderer. The default asset reader opens serialized data without executing scripts.
 
+## Unity 1.x assets
+
+The serialized reader supports the big-endian format 5 files found in
+Unity 1.5 Web Player builds and the Unity 1.6.1 macOS standalone player.
+It reads the recursive type trees and 32-bit object references from the
+original files. The original Web Player ZIP supplies the build version
+through `Data/version.plist`.
+
+The `legacy-web` feature builds a tool that inventories serialized objects
+and imports static scenes through CrySirror's shared GLB pipeline.
+
+```sh
+cargo build --release -p crysirror-unity --features legacy-web --bin crysirror-unity-assets
+target/release/crysirror-unity-assets inspect ShaderMatrix.unityweb
+target/release/crysirror-unity-assets scene ShaderMatrix.unityweb shader-matrix-scene
+target/release/crysirror-unity-assets scene GooBall.app/Contents/Data/level3 gooball-scene
+```
+
+The scene import uses the highest mesh LOD and the available material
+textures. ShaderLab materials use the shared shader mapping, which may
+approximate the original. Unity 1.x game execution remains unsupported in
+`crysirror play`. See the [original-build validation](../../docs/validation/unity-1x-assets.md).
+
+The asset reader also handles the recursive formats observed in Unity 2.x
+and 3.x and the framed type trees used in Unity 6.6, 6.7 and 7.0 beta.
+UnityFS 9 archives use the per-block storage offsets recorded by the writer.
+See the [format and Mono validation](../../docs/validation/unity-serialized-generations.md).
+
+The static importer also loads the format-6 Island projects supplied with
+Unity 2.1.0f5, 2.5.1 and 2.6.1. For an Editor project use
+`crysirror-unity-assets scene "$project/Assets/Islands.unity" "$output" --asset-root "$project"`
+so the references can resolve through its `Assets` and `Library` directories.
+See the [Unity 2.x asset validation](../../docs/validation/unity-2x-assets-2026-12-20.md).
+
+The original Unity 3.2.0f4 and 3.3.0f4 Bootcamp projects use format-8
+geometry. Supply their project directory with `--asset-root` and the original
+Player's `unity default resources` with `--stock-resources`. See the
+[Bootcamp asset validation](../../docs/validation/unity-32-33-assets-2026-12-20.md).
+The [AngryBots asset validation](../../docs/validation/unity-34-35-assets-2026-12-20.md)
+covers the original Unity 3.4.2f3 and 3.5.7f6 projects and stock resources.
+
 ## Standalone player bootstrap (adopt)
 
 The desktop `crysirror play` registry tries this adapter after specialized game
@@ -415,6 +456,47 @@ For example, from the project root:
   RoomGirl_Data mscorlib System.Array CombineHashCodes 7 11
 ```
 
+## Unity 3.0 and 3.1 standalone player (serialized format 8)
+
+The Windows x86 Mono profiles for **3.0.0f5** and **3.1.0f4** use
+`mainData` for player settings and the first scene. Later build slots use
+`level0`, `level1`, and so on. The adapter selects the original engine
+module and compact Mono profile, then uses CrySirror's scene, input,
+rendering, audio and save services. The format-8 path supports a subset
+of native object types, including cameras, stock static meshes, materials,
+text assets and inline PCM16 WAV or Ogg Vorbis clips.
+
+See [Unity 3.x standalone validation](../../docs/validation/unity-3x-standalone.md)
+for fixture setup and the scope of the tested behavior.
+
+## Unity 3.5 and 4.7 standalone player (serialized format 9)
+
+The Windows x64 Mono profiles for **3.5.7f6** and the **4.7.2f1 development
+player** still start from `mainData`. Each profile supplies its own
+manager and stripped object layouts. Scene messages, typed component
+queries, keyboard input, camera clears and saved preferences travel through
+CrySirror's native session. See the [3.5 evidence](../../docs/validation/unity-35-win64-bootstrap-2026-12-20.md)
+and [4.7 evidence](../../docs/validation/unity-47-win64-bootstrap-2026-12-20.md)
+for the exact original managed modules and fixture scope.
+
+The 4.0.1f2, 4.1.5f1, 4.2.2f1 and 4.3.4f1 templates and the 4.5.5f1,
+4.6.9f1 and 4.7.2f1 development templates project rigid uncompressed stock
+meshes into the shared world renderer. The
+[stock geometry validation](../../docs/validation/unity-4-stock-geometry-2026-12-20.md)
+records the serialized layouts, managed accessors and world submission.
+
+## Unity 5.0 and 5.1 Win64 Mono player (serialized format 15)
+
+The original nondevelopment 5.0.4f1 and 5.1.5f1 Win64 Players store their
+first scene in `mainData` and later scenes in `level0`, `level1`, and so on.
+The [mainData startup validation](../../docs/validation/unity-50-51-main-data-2026-12-20.md)
+records the exact original framework and the tested scene, resources and callbacks.
+
+The verified original Unity 5.0–5.6 Win64 Mono profiles populate their rigid
+stock meshes from the separate format-15 or format-17 resource file. The
+[stock geometry validation](../../docs/validation/unity-5-stock-geometry-2026-12-20.md)
+records the original accessors, model submission and desktop raster runs.
+
 ## Unity 5.6 player data (serialized format 17)
 
 The COM3D2 5.6.4p2 profile reads object tables with 64-bit path IDs and
@@ -422,6 +504,22 @@ The COM3D2 5.6.4p2 profile reads object tables with 64-bit path IDs and
 `.resS` data, material texture bindings, and uncompressed static mesh
 channels. The [COM3D2 startup validation](../../docs/validation/com3d2.md)
 uses these readers on the retail title scene.
+
+## Unity 2019 serialized resources
+
+The shared serialized reader accepts the inline headers used by formats
+18–21. Format 20 reference type rows end after their optional type tree,
+and format 21 adds the reference identity strings. An ignored fixture test
+opens the original Win64 support packages' default resource files for
+2019.1.15f1, 2019.2.23f1 and 2019.3.17f1. It resolves the built-in Cube
+record in format 19, 20 and 21 respectively. The files contain 72, 77 and
+78 objects. The test sets `UNITY_2019_STOCK_ASSETS` to the directory
+containing the three extracted release directories. This evidence covers
+resource envelopes and object lookup.
+
+The [Win64 Mono startup tests](../../docs/validation/unity-191-192-2026-12-20.md)
+also run the original 2019.1 through 2019.3 managed wrappers through
+initialization, scene loading and scene unloading.
 
 ## Unity 2020+ data (serialized format 22, UnityFS)
 
@@ -444,6 +542,14 @@ uses these readers on the retail title scene.
   metadata-only assemblies regenerated by Cpp2IL with its attribute
   processors) under Unity's serializer rules, for scripts no bundle carries.
 - `classes::resource_container_64`: `ResourceManager` with 64-bit path ids.
+
+The [Unity 7 format-28 asset tests](../../docs/validation/unity-7-builtin-textures-2026-12-20.md)
+decode the stripped built-in textures from the original Linux CoreCLR
+Player support package through the shared image decoder.
+
+The [Mono line and trail tests](../../docs/validation/unity-mono-ribbon-2026-12-20.md)
+exercise explicit trail points, endpoint widths and colors, and shared CPU
+mesh baking on three original Linux standalone profiles.
 
 Owner-corpus evidence (甘夏ろけーしょん, Unity 6000.0.65f1):
 `UNITY6_BUNDLES=<game> UNITY6_DATA=<game>/AmanatsuLocation_Data UNITY6_ASSEMBLIES=<cpp2il dummy dir> cargo test --release -p crysirror-unity --test unity6_bundles -- --ignored`.

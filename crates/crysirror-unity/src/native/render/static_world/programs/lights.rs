@@ -147,3 +147,135 @@ fn vertex_light_mask_range_rank_and_array_layout() {
     assert_eq!(f32::from_bits(words[8]), 3.);
     assert!(words[12..].iter().all(|w| *w == 0));
 }
+
+#[test]
+#[ignore = "requires an exact official 2023 or Unity 6 Linux standalone Mono Managed directory"]
+fn unity6_light_point_properties_feed_render_packet() -> anyhow::Result<()> {
+    use crate::{
+        managed::Value as FieldValue,
+        native::{bind, session},
+    };
+    use crysirror_dotnet::clr::{Runtime, Value};
+    let dir = std::path::PathBuf::from(std::env::var("UNITY_FRAMEWORK_DIR")?);
+    let version = std::env::var("UNITY_FRAMEWORK_VERSION")?;
+    let mut vm = Runtime::with_game_config(Default::default());
+    let a = vm.load_assembly(&std::fs::read(dir.join("UnityEngine.CoreModule.dll"))?)?;
+    let e = session::empty_engine(&version, [1280, 720]);
+    bind::install(&mut vm, &e);
+    let scene = e.world()?.new_scene("Lights", "Lights.unity", 0);
+    e.world()?.active_scene = scene;
+    let go = bind::core::create_game_object(&e, &mut vm, None, "Point", false)?;
+    let class = "UnityEngine.Light";
+    let ty = vm.find_type(a, class)?;
+    let id = bind::core::add_component(&e, &mut vm, go, &ty)?;
+    let obj = e.world()?.wrapper(id)?;
+    props::update_fields(&e, id, |f| {
+        props::set_field(f, "m_Type", FieldValue::Int(2)); // Known point fixture.
+        props::set_field(f, "m_Intensity", FieldValue::Float(1.5));
+        props::set_field(f, "m_Range", FieldValue::Float(6.));
+        props::set_field(f, "m_Color", FieldValue::Floats(vec![0.5, 0.25, 0.5, 1.]));
+        props::set_field(f, "m_CullingMask.m_Bits", FieldValue::Int(1 << 1));
+    })?;
+    let initial = points(&e, false, false)?;
+    assert_eq!(initial.len(), 1);
+    assert_eq!(
+        (initial[0].radius, initial[0].mask, initial[0].radiance),
+        (6., 1 << 1, Vec3::new(0.75, 0.375, 0.75))
+    );
+    assert_eq!(
+        Packed::new(&initial, 1, Vec3::ZERO, Vec3::ZERO).colors[0],
+        Vec4::new(0.75, 0.375, 0.75, 1.)
+    );
+
+    let pair = |vm: &mut Runtime, name: &str, value: Value, old: Value| -> anyhow::Result<()> {
+        let get = vm.find_method(a, class, &format!("get_{name}"), 0)?;
+        let set = vm.find_method(a, class, &format!("set_{name}"), 1)?;
+        for method in [&get, &set] {
+            assert!(vm.assembly(a)?.method(method.token)?.body.is_some());
+        }
+        assert_eq!(
+            vm.invoke(get.clone(), std::slice::from_ref(&obj))?,
+            Some(old),
+            "{name} old"
+        );
+        assert_eq!(vm.invoke(set, &[obj.clone(), value.clone()])?, None);
+        assert_eq!(
+            vm.invoke(get, std::slice::from_ref(&obj))?,
+            Some(value),
+            "{name} new"
+        );
+        Ok(())
+    };
+    pair(&mut vm, "intensity", Value::F32(2.), Value::F32(1.5))?;
+    pair(&mut vm, "range", Value::F32(7.5), Value::F32(6.))?;
+    pair(
+        &mut vm,
+        "cullingMask",
+        Value::I32((1 << 2) | (1 << 23)),
+        Value::I32(1 << 1),
+    )?;
+    let new_color = e
+        .layouts
+        .make(&mut vm, "UnityEngine.Color", &[0.25, 0.5, 1., 1.])?;
+    let old_color = e
+        .layouts
+        .make(&mut vm, "UnityEngine.Color", &[0.5, 0.25, 0.5, 1.])?;
+    pair(&mut vm, "color", new_color, old_color)?;
+
+    let current = points(&e, false, false)?;
+    assert_eq!(current.len(), 1);
+    let light = &current[0];
+    assert_eq!(
+        (light.radius, light.mask, light.radiance),
+        (7.5, (1 << 2) | (1 << 23), Vec3::new(0.5, 1., 2.))
+    );
+    for layer in [2, 23] {
+        let packed = Packed::new(&current, layer, Vec3::ZERO, Vec3::ZERO);
+        assert_eq!(packed.colors[0], Vec4::new(0.5, 1., 2., 1.));
+        assert_eq!(packed.attenuation[0], 25. / (7.5 * 7.5));
+    }
+    assert_eq!(
+        Packed::new(&current, 1, Vec3::ZERO, Vec3::ZERO).colors[0],
+        Vec4::ZERO
+    );
+    assert_eq!(
+        Packed::new(&current, 2, Vec3::X * 8., Vec3::ZERO).colors[0],
+        Vec4::ZERO
+    );
+    assert_eq!(
+        props::with_fields(&e, id, |f, _| props::num(props::field(
+            f,
+            "m_CullingMask.m_Bits"
+        )))?,
+        Some(f64::from((1 << 2) | (1 << 23)))
+    );
+
+    let get = vm.find_method(a, class, "get_intensity_Injected", 1)?;
+    let set = vm.find_method(a, class, "set_intensity_Injected", 2)?;
+    let bad = |vm: &mut Runtime, arg: Value| {
+        assert!(vm.invoke(get.clone(), std::slice::from_ref(&arg)).is_err());
+        assert!(vm.invoke(set.clone(), &[arg, Value::F32(55.)]).is_err());
+    };
+    let camera_ty = vm.find_type(a, "UnityEngine.Camera")?;
+    let camera = bind::core::add_component(&e, &mut vm, go, &camera_ty)?;
+    for raw in [0, go as isize, camera as isize, isize::MAX] {
+        bad(&mut vm, Value::NativeInt(raw));
+    }
+    #[cfg(target_pointer_width = "64")]
+    bad(&mut vm, Value::NativeInt(id as u32 as isize));
+    let handle = Value::NativeInt(id as isize);
+    let color_set = vm.find_method(a, class, "set_color_Injected", 2)?;
+    assert!(
+        vm.invoke(color_set, &[handle.clone(), Value::I32(0)])
+            .is_err()
+    );
+    let own = obj.as_object()?;
+    vm.set_field(own, "m_CachedPtr", Value::NativeInt(camera as isize))?;
+    bad(&mut vm, handle.clone());
+    vm.set_field(own, "m_CachedPtr", handle.clone())?;
+    assert_eq!(vm.invoke(get, &[handle])?, Some(Value::F32(2.)));
+    println!(
+        "light\t{version}\t4 pairs; packed forward point color/range/layers verified, no GPU claim"
+    );
+    Ok(())
+}

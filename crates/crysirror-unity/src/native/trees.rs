@@ -21,7 +21,7 @@ pub(crate) fn player_file_names(storage: &dyn ClientStorage, data_dir: &str) -> 
             let l = n.to_ascii_lowercase();
             ((l.starts_with("level") && l[5..].chars().all(|c| c.is_ascii_digit()))
                 || l.ends_with(".assets")
-                || l == "globalgamemanagers")
+                || matches!(l.as_str(), "maindata" | "globalgamemanagers"))
                 && !l.ends_with(".ress")
         })
         .collect();

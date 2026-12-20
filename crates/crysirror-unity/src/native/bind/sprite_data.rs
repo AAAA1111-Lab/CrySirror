@@ -11,6 +11,9 @@ use glam::{Vec2, Vec3, Vec4};
 use std::collections::HashMap;
 
 mod raw19;
+mod modern_color;
+pub(crate) mod modern_flip;
+pub(crate) mod modern_sort_point;
 
 const DATA: &str = "UnityEngine.Experimental.U2D.SpriteDataAccessExtensions";
 const DATA_2019: &str = "UnityEngine.U2D.SpriteDataAccessExtensions";
@@ -604,6 +607,9 @@ fn install_group_2019(vm: &mut Runtime, e: &Shared) {
 }
 
 pub(super) fn install(vm: &mut Runtime, e: &Shared) {
+    modern_sort_point::install(vm, e);
+    modern_color::install(vm, e);
+    modern_flip::install(vm, e);
     if e.unity_version == "2019.4.9f1" {
         install_group_2019(vm, e);
     }

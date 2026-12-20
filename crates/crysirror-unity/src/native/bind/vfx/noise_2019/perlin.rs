@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Unity 2019.4.9f1 VFX Perlin gradients and analytic derivatives. The
 //! pointer-free math differs from the public Mathf.PerlinNoise.
-use super::{OWNER, Runtime, Shared, f32_arg, host, octaves, on, retail_floor};
+use super::{Runtime, Shared, f32_arg, host, octaves, on, retail_floor};
 
 fn perlin_grad(x: f32, y: f32) -> [f32; 2] {
     let wrap = |x| x - retail_floor(x * f32::from_bits(0x3c66c2b4)) * 71.;
@@ -138,10 +138,11 @@ fn curl3(
     ]
 }
 
-pub(super) fn install(vm: &mut Runtime, e: &Shared) {
+pub(super) fn install(vm: &mut Runtime, e: &Shared, owner: &str) {
     install_family(
         vm,
         e,
+        owner,
         [
             "GeneratePerlinNoise1D_Injected",
             "GeneratePerlinNoise2D_Injected",
@@ -158,13 +159,14 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
 pub(super) fn install_family(
     vm: &mut Runtime,
     e: &Shared,
+    owner: &str,
     methods: [&str; 5],
     sample1: fn(f32) -> [f32; 2],
     sample2: fn(f32, f32) -> [f32; 3],
     sample3: fn(f32, f32, f32) -> [f32; 4],
 ) {
     for (kind, method) in methods.into_iter().enumerate() {
-        on(vm, e, OWNER, &[method], 6, true, move |e, vm, a| {
+        on(vm, e, owner, &[method], 6, true, move |e, vm, a| {
             let count = a[2].as_i32()?;
             if count > 4096 {
                 return Err(host("VFX noise octave workload exceeds 4096"));
@@ -210,13 +212,23 @@ pub(super) fn install_family(
 #[test]
 #[ignore = "requires installed KKS 2019.4.9f1 VFXModule and CoreModule"]
 fn installed_kks_2019_perlin_and_curl_noise() -> anyhow::Result<()> {
-    use crysirror_dotnet::clr::Value;
     let dir = std::path::PathBuf::from(std::env::var("UNITY_MODULES_2019")?);
+    check_perlin("2019.4.9f1", &dir, super::RELEASED)
+}
+
+#[cfg(test)]
+pub(super) fn check_perlin(
+    version: &str,
+    dir: &std::path::Path,
+    owner: &str,
+) -> anyhow::Result<()> {
+    use crysirror_dotnet::clr::Value;
+    let core = std::path::PathBuf::from(std::env::var("UNITY_MODULES_2019")?);
     let mut vm = Runtime::with_game_config(Default::default());
-    vm.load_assembly(&std::fs::read(dir.join("mscorlib.dll"))?)?;
+    vm.load_assembly(&std::fs::read(core.join("mscorlib.dll"))?)?;
     vm.load_assembly(&std::fs::read(dir.join("UnityEngine.CoreModule.dll"))?)?;
     let vfx = vm.load_assembly(&std::fs::read(dir.join("UnityEngine.VFXModule.dll"))?)?;
-    let e = crate::native::session::empty_engine("2019.4.9f1", [640, 480]);
+    let e = crate::native::session::empty_engine(version, [640, 480]);
     crate::native::bind::install(&mut vm, &e);
     let one = Value::F32(-0.375);
     let two = e
@@ -261,7 +273,7 @@ fn installed_kks_2019_perlin_and_curl_noise() -> anyhow::Result<()> {
             let output_value = vm
                 .invoke_static(
                     vfx,
-                    OWNER,
+                    owner,
                     method,
                     &[
                         input.clone(),

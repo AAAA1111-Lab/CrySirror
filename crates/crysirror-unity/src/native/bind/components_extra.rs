@@ -15,6 +15,8 @@ use crate::native::{Engine, R, Shared, host};
 use crysirror_dotnet::clr::{Runtime, Value};
 use glam::{Vec3, Vec4};
 
+mod probe_group55;
+
 fn me(e: &Engine, a: &[Value]) -> R<i32> {
     e.world()?.id(&a[0])
 }
@@ -272,18 +274,20 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         crate::native::math::put(vm, &a[1], b)?;
         Ok(None)
     });
-    // Probe positions are editor data a player build keeps only when
-    // serialized (`m_SourcePositions`); otherwise the array is empty.
-    on(vm, e, "UnityEngine.LightProbeGroup", &["get_probePositions"], 0, false, |e, vm, a| {
-        let id = me(e, a)?;
-        let points = props::with_fields(e, id, |f, _| match props::field(f, "m_SourcePositions") {
-            Some(managed::Value::Array(v)) => v.iter().filter_map(|p| props::floats(Some(p), 3)).collect::<Vec<_>>(),
-            _ => Vec::new(),
-        })?;
-        let values = points.into_iter().map(|p| e.layouts.new_vec3(vm, glam::Vec3::new(p[0], p[1], p[2]))).collect::<R<Vec<_>>>()?;
-        let ty = e.managed_type(vm, "UnityEngine.Vector3")?;
-        Ok(Some(Value::Object(vm.new_array(ty, values)?)))
-    });
+    // Original Win64 5.5.6f1 Player ignores the editor-only positions;
+    // its getter publishes a newly allocated empty Vector3 array.
+    if !probe_group55::install(vm, e) {
+        on(vm, e, "UnityEngine.LightProbeGroup", &["get_probePositions"], 0, false, |e, vm, a| {
+            let id = me(e, a)?;
+            let points = props::with_fields(e, id, |f, _| match props::field(f, "m_SourcePositions") {
+                Some(managed::Value::Array(v)) => v.iter().filter_map(|p| props::floats(Some(p), 3)).collect::<Vec<_>>(),
+                _ => Vec::new(),
+            })?;
+            let values = points.into_iter().map(|p| e.layouts.new_vec3(vm, glam::Vec3::new(p[0], p[1], p[2]))).collect::<R<Vec<_>>>()?;
+            let ty = e.managed_type(vm, "UnityEngine.Vector3")?;
+            Ok(Some(Value::Object(vm.new_array(ty, values)?)))
+        });
+    }
     // The world renderer reads the forced level before preparing geometry.
     // -1 restores camera-relative selection.
     on(vm, e, LG, &["ForceLOD"], 1, false, |e, _, a| {

@@ -2,6 +2,11 @@
 //! Standalone player bootstrap. Build assets select scripts, assemblies and the first scene.
 #[path = "player_camera.rs"]
 mod camera;
+#[path = "player_legacy3.rs"]
+pub(crate) mod legacy3;
+#[path = "player_legacy5.rs"]
+pub(crate) mod legacy5;
+pub use legacy3::{probe_historical_standalone, probe_unity3_standalone, probe_unity3_win32};
 use camera::DisplayClears;
 use crate::{
     SerializedFile, class_id, classes,
@@ -71,6 +76,10 @@ fn filename(name: &str) -> String {
     }
 }
 
+pub(crate) fn original_main_data_engine(vm: &Runtime, version: &str) -> Option<usize> {
+    legacy3::original_main_data_engine(vm, version).or_else(|| legacy5::original_engine(vm, version))
+}
+
 fn prepare(config: Config, storage: Arc<dyn ClientStorage>, cancel: Cancellation) -> Result<Boot> {
     let data_path = |name: &str| -> Result<VfsPath> {
         let relative = VfsPath::new(Mount::Asset, name)?;
@@ -92,13 +101,19 @@ fn prepare(config: Config, storage: Arc<dyn ClientStorage>, cancel: Cancellation
         SerializedFile::open(open(&data_path(name)?)?)
             .with_context(|| format!("Unity asset {name}"))
     };
+    if matches!(config.backend, Backend::Mono)
+        && let Some(prepared) = legacy3::prepare(&config, storage.clone(), &cancel)?
+    {
+        return Ok(Boot::Mono(prepared));
+    }
     let managers = serialized("globalgamemanagers")?;
     let build = managers
         .objects
         .iter()
         .find(|i| i.class_id == class_id::BUILD_SETTINGS)
         .context("Unity BuildSettings missing")?;
-    let build_scenes = classes::build_levels(&managers.bytes(build)?)?;
+    let build_scenes = classes::build_levels(&managers.bytes(build)?)
+        .context("read Unity BuildSettings scene list")?;
     let scene_name = build_scenes
         .first()
         .context("empty Unity build scene list")?;
@@ -111,10 +126,12 @@ fn prepare(config: Config, storage: Arc<dyn ClientStorage>, cancel: Cancellation
         StartupScene::read(&level, serialized).with_context(|| format!("load {scene_name}"))?;
     let mut callbacks = player_init::load(&managers, || {
         read(&data_path("RuntimeInitializeOnLoads.json")?, 4 << 20)
-    })?;
+    })
+    .context("read Unity initialization callbacks")?;
     let shipped: BTreeSet<_> = player_init::assembly_names(&managers, || {
         read(&data_path("ScriptingAssemblies.json")?, 4 << 20)
-    })?
+    })
+    .context("read Unity scripting assemblies")?
     .into_iter()
     .collect();
     // Generated lists can retain editor callbacks from assemblies stripped from the player.
@@ -155,7 +172,6 @@ fn prepare(config: Config, storage: Arc<dyn ClientStorage>, cancel: Cancellation
             canvas,
         });
     }
-    let display = DisplayClears::read(&level, &scene, canvas)?;
     let mut tree_log = Vec::new();
     let started = std::time::Instant::now();
     let registry = crate::native::trees::build(&*storage, &config.data_dir, &|| Ok(cancel.check()?), &mut tree_log)?;
@@ -163,6 +179,7 @@ fn prepare(config: Config, storage: Arc<dyn ClientStorage>, cancel: Cancellation
     for line in &tree_log {
         eprintln!("unity: {line}");
     }
+    let display = DisplayClears::read(&level, &scene, &registry, canvas)?;
     let resources = crate::player_resources::prepare(&managers, serialized)?;
     let mut roots: BTreeSet<_> = callbacks
         .iter()
@@ -181,6 +198,12 @@ fn prepare(config: Config, storage: Arc<dyn ClientStorage>, cancel: Cancellation
         if storage.exists(&data_path(&format!("Managed/{framework}"))?) {
             roots.insert(framework.to_owned());
         }
+    }
+    // The host drives Canvas lifecycle even when the first guest assembly has
+    // no CIL reference to the UI module. Include it when the player shipped it.
+    const UI_MODULE: &str = "UnityEngine.UIModule.dll";
+    if shipped.contains(UI_MODULE) {
+        roots.insert(UI_MODULE.to_owned());
     }
     let mut limits = ResourceLimits::default();
     limits.max_loaded_assemblies = Some(1024);
@@ -219,6 +242,9 @@ fn prepare(config: Config, storage: Arc<dyn ClientStorage>, cancel: Cancellation
     vm.set_game_network_interfaces(Vec::new())?;
     player_bindings::install_platform(&mut vm, managers.platform);
     crate::player_objects::install_legacy_constructor(&mut vm, &managers.unity_version)?;
+    crate::player_objects::install_early_2017_constructor(
+        &mut vm, &managers.unity_version, managers.platform,
+    )?;
     crate::player_prefs::install(&mut vm, storage.clone(), &identity.company_name, &identity.product_name)?;
     let catalog = crate::player_paths::install(&mut vm, &config.data_dir, storage.clone());
     drop(resources);
@@ -371,9 +397,21 @@ impl Live {
         let mut vm = p.domain.lock()?;
         let scene_name = p.build_scenes[0].clone();
         if let Some(setup) = p.native {
+            let historical_main_data = original_main_data_engine(&vm, &setup.unity_version).is_some();
             crate::burst::install(&mut vm);
             crate::scene_utility::install(&mut vm, p.build_scenes);
             let session = crate::native::session::Session::start(&mut vm, setup, &p.callbacks, now)?;
+            let receiver_count = if historical_main_data {
+                session
+                    .engine
+                    .world()?
+                    .objects
+                    .values()
+                    .filter(|obj| matches!(obj.kind, crate::native::world::Kind::Script(_)))
+                    .count()
+            } else {
+                p.scene.behaviours.len()
+            };
             drop(vm);
             return Ok(Self {
                 session: Some(session),
@@ -381,7 +419,7 @@ impl Live {
                 native_module,
                 domain: p.domain,
                 scene_name,
-                receiver_count: p.scene.behaviours.len(),
+                receiver_count,
                 startup_callbacks: p.callbacks.len(),
                 clock: PlayerClock::default(),
                 scripts: SceneScripts::empty(),
@@ -481,6 +519,7 @@ enum State {
     Preparing(Task<Boot>),
     Prepared(Boot),
     Live(Live),
+    Halted { frame: i32, requested_exit_code: i32 },
     Failed,
 }
 struct Player {
@@ -517,10 +556,11 @@ impl Player {
                         let size = crate::native::bind::core::screen_size(&session.engine);
                         session.engine.input()?.receive(input, size.y);
                         session.keyboard.poll(&session.engine, host, self.client)?;
+                        session.sound.observe_transport(&session.engine, host, self.client)?;
                         let mut vm = live.domain.lock()?;
                         crate::native::bind::web::poll(&session.engine, &mut vm, &mut |request| host.begin_http(self.client, request), &self.pool)?;
                     }
-                    let output = live.update(now)?;
+                    let mut output = live.update(now)?;
                     if let Some(session) = &mut live.session {
                         let mut vm = live.domain.lock()?;
                         crate::native::bind::audio::clip_provider::feed_all(&session.engine, &mut vm)?;
@@ -550,11 +590,35 @@ impl Player {
                         host.submit_engine(self.client, 1, batch)?;
                         live.display.batch = None;
                     }
+                    let exit = if let Some(session) = &mut live.session
+                        && session.quit_pending()?
+                    {
+                        let mut vm = live.domain.lock()?;
+                        let exit = session.finish_quit(&mut vm)?;
+                        output.push_str(&vm.take_output());
+                        for line in session.take_log() {
+                            output.push_str(&line);
+                            output.push('\n');
+                        }
+                        drop(vm);
+                        if exit.is_some() {
+                            session.sound.sync(&session.engine, host, self.client, &self.pool)?;
+                        }
+                        exit
+                    } else {
+                        None
+                    };
                     for line in output.lines() {
                         host.append_log(self.client, line)?;
                     }
+                    if let Some(requested_exit_code) = exit {
+                        let frame = live.frame;
+                        self.state = State::Halted { frame, requested_exit_code };
+                        return Ok(VmYield::Halted);
+                    }
                 }
             }
+            State::Halted { .. } => return Ok(VmYield::Halted),
             State::Failed => bail!("Unity player startup failed"),
         }
         Ok(VmYield::BudgetExhausted)
@@ -565,6 +629,12 @@ impl VmAdapter for Player {
         "unity"
     }
     fn diagnostics(&self) -> Vec<u8> {
+        if let State::Halted { frame, requested_exit_code } = self.state {
+            return serde_json::to_vec(&serde_json::json!({
+                "frame": frame,
+                "requested_exit_code": requested_exit_code,
+            })).unwrap_or_default();
+        }
         let State::Live(live) = &self.state else {
             return Vec::new();
         };
@@ -624,6 +694,10 @@ impl crysirror_runtime::runtime::VmFactory for Factory {
 pub fn register(registry: &mut crysirror_runtime::AdapterRegistry) -> Result<()> {
     registry.register("unity", Arc::new(Factory))
 }
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "player_pcm_smoke.rs"]
+mod player_pcm_smoke;
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
@@ -698,6 +772,33 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "set UNITY_LEGACY5_STARTUP_FIXTURE and an isolated UNITY_QA_STATE directory"]
+    fn original_legacy5_format15_executes_startup_callbacks() -> Result<()> {
+        let root = PathBuf::from(std::env::var_os("UNITY_LEGACY5_STARTUP_FIXTURE")
+            .context("UNITY_LEGACY5_STARTUP_FIXTURE")?);
+        let scratch = PathBuf::from(std::env::var_os("UNITY_QA_STATE").context("UNITY_QA_STATE")?);
+        let mut vfs = crysirror_runtime::vfs::DiskVfs::new(&root, &scratch)?;
+        let client = ClientId(1);
+        vfs.register(client, "unity", "format15-startup")?;
+        let boot = prepare(
+            Config { data_dir: "CrySirrorLifecycleSmoke_Data".into(), backend: Backend::Mono, canvas: None },
+            vfs.storage(client)?,
+            Cancellation::default(),
+        )?;
+        let mut live = Live::start(boot, 0)?;
+        let mut output = String::new();
+        for now in [0, 16, 32] {
+            output.push_str(&live.update(now)?);
+        }
+        let observed: Vec<_> = output.lines().filter_map(|line| line.split_once("CRYS5START:")
+            .map(|(_, marker)| marker)).collect();
+        assert_eq!(observed, ["before", "awake", "enable", "after", "start", "update"], "{output}");
+        assert_eq!(live.frame, 3);
+        assert_eq!(live.receiver_count, 1);
+        Ok(())
+    }
+
+    #[test]
     #[ignore = "set UNITY_MONO_DATA to a Mono player's Data directory and UNITY_QA_STATE to a scratch directory"]
     fn installed_mono_bootstrap_through_three_updates() -> Result<()> {
         let data = PathBuf::from(std::env::var_os("UNITY_MONO_DATA").context("UNITY_MONO_DATA")?);
@@ -762,3 +863,25 @@ mod installed_graphics_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[path = "native/bind/runtime_api_installed.rs"]
 mod installed_runtime_api_tests;
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "player_lifecycle_smoke.rs"]
+mod lifecycle_smoke_tests;
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "player_scene_activation.rs"]
+mod scene_activation_tests;
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "player_quit_smoke.rs"]
+mod quit_smoke_tests;
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "player_canvas_group_smoke.rs"]
+mod canvas_group_smoke_tests;
+#[cfg(test)]
+#[path = "player_canvas_renderer_smoke.rs"]
+mod canvas_renderer_smoke_tests;
+#[cfg(test)]
+#[path = "player_canvas_sort_smoke.rs"]
+mod canvas_sort_smoke_tests;

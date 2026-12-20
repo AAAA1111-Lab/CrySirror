@@ -2,7 +2,7 @@
 //! Built-in Windows Camera serialization in the 2017.4, 2018.2 and 2019.4
 //! release profiles. SolidColor clears of the primary backbuffer are retained
 //! rectangles in CrySirror's existing layer compositor.
-use crate::{Reader, SerializedFile, class_id, player_scene::StartupScene};
+use crate::{Reader, SerializedFile, TreeRegistry, class_id, player_scene::StartupScene};
 use anyhow::{Context, Result, ensure};
 use std::collections::HashMap;
 
@@ -67,7 +67,12 @@ pub(super) struct DisplayClears {
     pub batch: Option<Vec<u8>>,
 }
 impl DisplayClears {
-    pub fn read(level: &SerializedFile, scene: &StartupScene, canvas: [u32; 2]) -> Result<Self> {
+    pub fn read(
+        level: &SerializedFile,
+        scene: &StartupScene,
+        registry: &TreeRegistry,
+        canvas: [u32; 2],
+    ) -> Result<Self> {
         let infos = level
             .objects
             .iter()
@@ -82,6 +87,12 @@ impl DisplayClears {
                 (17, "2017.4.24f1") => 0,
                 (17, "2018.2.21f1") => 24,
                 (21, "2019.4.9f1") => 28,
+                _ if level.tree(entry).is_some()
+                    || registry.lookup(class_id::CAMERA, None).is_some() =>
+                {
+                    // The mounted scene owns cameras with a verified type tree.
+                    continue;
+                }
                 _ => anyhow::bail!(
                     "unsupported serialized Camera layout {} (format {})",
                     level.unity_version,

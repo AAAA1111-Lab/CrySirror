@@ -705,7 +705,6 @@ impl Domain {
             // plug-ins are never executed here, so the load takes the
             // original "Could not find supplied encryption library." path
             // and encryption stays inactive.
-            "LoadEncryptionLibraryInternal" => number(0),
             "UnloadEncryptionLibraryInternal" => Ok(None),
             "IsEncryptionActiveInternal" => number(0),
             // C92AC0: without a plug-in the safe size is the requested size.

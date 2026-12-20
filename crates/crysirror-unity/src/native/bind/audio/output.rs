@@ -44,6 +44,7 @@ struct Channel {
     level: f32,
     stage: Stage,
     controls: Option<Controls>,
+    legacy3_seek: Option<u64>,
 }
 #[derive(Default)]
 pub(crate) struct Output {
@@ -102,6 +103,19 @@ fn bank_source(e: &Engine, clip: i32) -> Result<Source> {
         reader, offset, size,
     )?))
 }
+/// Read only the bounded FSB sample prefix. Do not start/restart a
+/// decoder because a guest asks for metadata before or after loading.
+pub(super) fn bank_sample_frames(e: &Engine, clip: i32) -> Result<i32> {
+    let Source::Bank(source) = bank_source(e, clip)? else {
+        anyhow::bail!("AudioClip has no imported bank");
+    };
+    let mut header = [0_u8; fsb5::SINGLE_SAMPLE_PREFIX_LEN];
+    let bytes = source.len()?;
+    let prefix = (header.len() as u64).min(bytes) as usize;
+    crysirror_resource::read_exact_at(source.as_ref(), 0, &mut header[..prefix])?;
+    Ok(i32::try_from(fsb5::single_sample_frames(&header[..prefix], bytes)?)?)
+}
+
 fn convert(
     src: Source,
     storage: &dyn ClientStorage,
@@ -170,6 +184,9 @@ pub(super) fn load_imported(
     id: i32,
     permit: crysirror_tasks::TaskPermit,
 ) -> Result<Task<super::loading::Data>> {
+    if let Some(clip) = super::legacy3::inline(e, id)? {
+        return permit.spawn(move |cancel| clip.prepare(&cancel));
+    }
     let (fields, _) = props::component_fields(e, id)?;
     let channels = fields
         .int("m_Channels")
@@ -244,6 +261,15 @@ struct Controls {
     paused: bool,
     looping: bool,
 }
+fn listener_override(f: &crate::managed::Fields, path: &str) -> bool {
+    use crate::managed::Value;
+    match props::field(f, path).or_else(|| f.get(path)) {
+        Some(Value::Bool(v)) => *v,
+        Some(Value::Int(v)) => *v != 0,
+        _ => false,
+    }
+}
+
 impl Controls {
     fn read(e: &Engine, id: i32, level: f32, shot: bool, v: &Voice) -> Result<Self> {
         let (f, _) = props::component_fields(e, id)?;
@@ -254,7 +280,7 @@ impl Controls {
         } else {
             n("m_Volume", 1.)
                 * level
-                * if f.bool("crysirror.ignoreListenerVolume") == Some(true) {
+                * if listener_override(&f, "crysirror.ignoreListenerVolume") {
                     1.
                 } else {
                     a.listener_volume
@@ -284,7 +310,7 @@ impl Controls {
             rate: if rate == 0. { 1. } else { rate },
             paused: rate == 0.
                 || v.paused_at.is_some()
-                || (a.listener_paused && f.bool("crysirror.ignoreListenerPause") != Some(true)),
+                || (a.listener_paused && !listener_override(&f, "crysirror.ignoreListenerPause")),
             looping: !shot && f.bool("Loop") == Some(true),
         })
     }
@@ -326,7 +352,123 @@ fn spatial(e: &Engine, id: i32, f: &crate::managed::Fields) -> Result<Option<(f3
     Ok(Some((attenuation.clamp(0., 1.), pan.clamp(-1., 1.))))
 }
 
+impl Channel {
+    fn release_legacy3_seek(&mut self, host: &mut dyn HostServices, client: ClientId) -> Result<()> {
+        if let Some(ticket) = self.legacy3_seek {
+            host.release_audio_seek(client, ticket)?;
+            self.legacy3_seek = None;
+        }
+        Ok(())
+    }
+
+    fn update_legacy3_cursor(
+        &mut self,
+        e: &Engine,
+        host: &mut dyn HostServices,
+        client: ClientId,
+        v: &Voice,
+    ) -> Result<()> {
+        if self.one_shot || v.legacy3_start_frame.is_none() {
+            return Ok(());
+        }
+        if v.legacy3_seek_pending {
+            self.release_legacy3_seek(host, client)?;
+            let frame = v.legacy3_start_frame.context("Unity 3.x requested PCM seek")?;
+            match host.begin_audio_seek(client, self.id, frame) {
+                Ok(ticket) => {
+                    self.legacy3_seek = Some(ticket);
+                    {
+                        let mut audio = e.audio()?;
+                        if let Some(state) = audio.voices.get_mut(&self.owner)
+                            && state.revision == self.revision
+                        {
+                            state.legacy3_seek_pending = false;
+                        } else {
+                            drop(audio);
+                            self.release_legacy3_seek(host, client)?;
+                            return Ok(());
+                        }
+                    }
+                }
+                // Older host implementations restart at the exact frame.
+                Err(crysirror_core::Error::Unsupported(_)) => {
+                    if let Some(state) = e.audio()?.voices.get_mut(&self.owner)
+                        && state.revision == self.revision
+                    {
+                        state.revision = state.revision.wrapping_add(1);
+                        state.legacy3_seek_pending = false;
+                        state.legacy3_primary_live = None;
+                    }
+                    return Ok(());
+                }
+                Err(error) => return Err(error.into()),
+            }
+        }
+        if let Some(ticket) = self.legacy3_seek {
+            let phase = host.audio_seek_preparation(client, ticket)?;
+            if phase.phase == AudioPreparePhase::Pending {
+                return Ok(());
+            }
+            self.release_legacy3_seek(host, client)?;
+            ensure!(
+                phase.phase == AudioPreparePhase::Ready,
+                "Unity 3.x PCM seek: {}",
+                phase.error.as_deref().unwrap_or("cursor publication failed")
+            );
+        }
+        match host.audio_info(client, self.id) {
+            Ok(Some(observed)) => {
+                if let Some(state) = e.audio()?.voices.get_mut(&self.owner)
+                    && state.revision == self.revision
+                {
+                    state.legacy3_pcm_frame = Some(observed.position_frames);
+                    state.legacy3_primary_live = Some(observed.source_playing);
+                }
+            }
+            Ok(None) | Err(crysirror_core::Error::Unsupported(_)) => {}
+            Err(error) => return Err(error.into()),
+        }
+        Ok(())
+    }
+}
+
 impl Output {
+    /// Sample the completed host cursor before dispatching the next guest frame.
+    pub(crate) fn observe_transport(
+        &self,
+        e: &Engine,
+        host: &dyn HostServices,
+        client: ClientId,
+    ) -> Result<()> {
+        let version = e.unity_version.as_str();
+        if e.build_target != Some(24)
+            || !(version.starts_with("6000.") || matches!(version, "2023.1.22f1" | "2023.2.22f1"))
+        {
+            return Ok(());
+        }
+        for voice in e.audio()?.voices.values_mut() {
+            voice.observed_source_frame = None;
+        }
+        for channel in &self.channels {
+            if channel.one_shot || !matches!(channel.stage, Stage::Live) {
+                continue;
+            }
+            let status = match host.audio_info(client, channel.id) {
+                Ok(status) => status,
+                Err(crysirror_core::Error::Unsupported(_)) => return Ok(()),
+                Err(error) => return Err(error.into()),
+            };
+            if let Some(voice) = e.audio()?.voices.get_mut(&channel.owner)
+                .filter(|v| v.playing && v.revision == channel.revision)
+            {
+                voice.observed_source_frame = status
+                    .filter(|snapshot| snapshot.source_rate > 0)
+                    .map(|snapshot| (snapshot.position_frames, snapshot.source_rate));
+            }
+        }
+        Ok(())
+    }
+
     fn start(
         &mut self,
         e: &Engine,
@@ -356,6 +498,7 @@ impl Output {
             level,
             stage,
             controls: None,
+            legacy3_seek: None,
         });
         Ok(())
     }
@@ -460,6 +603,7 @@ impl Output {
                 }
             });
             let Some(v) = current else {
+                c.release_legacy3_seek(host, client)?;
                 if let Stage::Publishing(ticket) = c.stage {
                     host.release_audio(client, ticket)?;
                 }
@@ -514,6 +658,7 @@ impl Output {
                             } else {
                                 (v.cursor * 1000.).round() as u64
                             },
+                            start_frame: if c.one_shot { None } else { v.legacy3_start_frame },
                             gain: settings.gain,
                             rate: settings.rate,
                             pan: settings.pan,
@@ -544,6 +689,14 @@ impl Output {
                             }
                         };
                         c.controls = Some(settings);
+                        // The queued request used the latest offset, with no
+                        // already allocated voice to seek.
+                        if !c.one_shot && v.legacy3_seek_pending
+                            && let Some(state) = e.audio()?.voices.get_mut(&c.owner)
+                            && state.revision == c.revision
+                        {
+                            state.legacy3_seek_pending = false;
+                        }
                     }
                 }
                 Stage::Publishing(ticket) => {
@@ -611,7 +764,19 @@ impl Output {
                         )?;
                     }
                     c.controls = Some(settings);
-                    if !settings.paused && !host.audio_playing(client, c.id)? {
+                    let playing = (v.legacy3_start_frame.is_some() || !settings.paused)
+                        && host.audio_playing(client, c.id)?;
+                    if playing {
+                        c.update_legacy3_cursor(e, host, client, v)?;
+                    }
+                    if !settings.paused && !playing {
+                        c.release_legacy3_seek(host, client)?;
+                        if !c.one_shot && v.legacy3_start_frame.is_some()
+                            && let Some(state) = e.audio()?.voices.get_mut(&c.owner)
+                            && state.revision == c.revision
+                        {
+                            state.legacy3_primary_live = Some(false);
+                        }
                         if c.one_shot
                             && let Some(v) = e.audio()?.voices.get_mut(&c.owner)
                             && c.revision == v.stop_shots
@@ -735,3 +900,6 @@ pub(super) fn active_listener(w: &crate::native::world::World) -> Option<i32> {
             if rc.fields.bool("m_Enabled").unwrap_or(rc.enabled) && w.active_in_hierarchy(rc.go)))
     })
 }
+
+#[cfg(test)]
+mod typed_source_tests;

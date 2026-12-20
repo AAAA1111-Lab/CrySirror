@@ -72,16 +72,22 @@ pub(crate) fn load_player_domain(
 
     let root = load(&mut vm, script)?;
     let mut pending = VecDeque::from([root]);
+    let mut facade_roots = Vec::new();
     for filename in other_scripts {
         let name = filename.strip_suffix(".dll").context("Unity script assembly extension")?;
         if !vm.assemblies().any(|(_, a)| a.name.eq_ignore_ascii_case(name)) {
             let id = load(&mut vm, filename)?;
             ensure!(vm.assembly(id)?.name.eq_ignore_ascii_case(name), "Unity script assembly name mismatch for {filename}");
             if MANAGED_FACADES.contains(&filename.as_str()) {
-                vm.select_managed_framework_assembly(id)
-                    .with_context(|| format!("select managed {filename}"))?;
+                facade_roots.push((id, filename));
             }
             pending.push_back(id);
+        }
+    }
+    for (id, filename) in facade_roots {
+        if !vm.is_original_unity3_managed_facade(id)? {
+            vm.select_managed_framework_assembly(id)
+                .with_context(|| format!("select managed {filename}"))?;
         }
     }
     while let Some(id) = pending.pop_front() {
@@ -172,3 +178,7 @@ mod tests {
         assert!(result.err().unwrap().to_string().contains("requested ["));
     }
 }
+
+#[cfg(all(test, feature = "player"))]
+#[path = "managed_runtime_compact3.rs"]
+mod compact3;

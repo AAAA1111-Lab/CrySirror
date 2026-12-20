@@ -266,7 +266,34 @@ fn blend(f: Option<&Fields>) -> BlendTarget {
     BlendTarget { src: get("srcBlend", 1.), dst: get("destBlend", 0.), src_alpha: get("srcBlendAlpha", 1.), dst_alpha: get("destBlendAlpha", 0.), op: get("blendOp", 0.), op_alpha: get("blendOpAlpha", 0.), mask: get("colMask", 15.) }
 }
 
+/// Resolve the same ShaderLab render queue for public queries and draw ordering.
+pub(crate) fn queue_of(tag: Option<&str>, custom: i32) -> u16 {
+    if custom >= 0 {
+        return custom.clamp(0, 5000) as u16;
+    }
+    let Some(tag) = tag else { return 2000 };
+    let (base, rest) = match tag.find(['+', '-']) {
+        Some(i) => tag.split_at(i),
+        None => (tag, ""),
+    };
+    let base: i32 = match base.trim().to_ascii_lowercase().as_str() {
+        "background" => 1000,
+        "geometry" => 2000,
+        "alphatest" => 2450,
+        "transparent" => 3000,
+        "overlay" => 4000,
+        _ => 2000,
+    };
+    let offset: i32 = rest.replace('+', "").trim().parse().unwrap_or(0);
+    base.saturating_add(offset).clamp(0, 5000) as u16
+}
+
 impl ShaderInfo {
+    pub(crate) fn queue(&self) -> i32 {
+        let tag = self.sub_shaders.first().and_then(|shader| shader.tags.get("QUEUE"));
+        i32::from(queue_of(tag.map(String::as_str), -1))
+    }
+
     pub fn decode(fields: &Fields) -> Result<Self> {
         let form = fields.fields("m_ParsedForm").context("Shader.m_ParsedForm")?;
         let mut sub_shaders = Vec::new();

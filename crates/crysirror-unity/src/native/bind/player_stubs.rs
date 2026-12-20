@@ -19,6 +19,17 @@ use crate::native::Shared;
 use crysirror_dotnet::clr::{Runtime, Value};
 
 mod rows;
+mod unavailable174;
+mod unavailable562;
+mod unavailable_early17;
+#[cfg(test)]
+mod unavailable174_tests;
+#[cfg(test)]
+mod unavailable181_tests;
+#[cfg(test)]
+mod unavailable562_tests;
+#[cfg(test)]
+mod unavailable_early17_tests;
 
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Stub {
@@ -47,6 +58,12 @@ fn version_bit(version: &str) -> u8 {
 }
 
 pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
+    unavailable_early17::install(vm, e);
+    for (owner, name, arity, is_static) in unavailable562::keys(vm, e) {
+        vm.bind_named(&owner, &name, usize::from(arity), is_static, |_, _| {
+            Err(retail_unavailable())
+        });
+    }
     let bit = version_bit(&e.unity_version);
     // 2019.4 347820/347840/347860: the string-returning JNI calls build a
     // managed string from an empty literal rather than returning null.
@@ -84,4 +101,25 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
             })
         });
     }
+}
+
+fn retail_unavailable() -> crysirror_dotnet::clr::Error {
+    crysirror_dotnet::clr::Error::Managed {
+        type_name: "System.MissingMethodException".into(),
+        message: "Cannot find the requested method.".into(),
+        stack_trace: Vec::new(),
+    }
+}
+
+/// The exact native player never registers these managed declarations.
+pub(crate) fn known_native_unavailable(
+    e: &crate::native::Engine,
+    module: &str,
+    mvid: [u8; 16],
+    token: u32,
+) -> bool {
+    unavailable_early17::contains(e, module, mvid, token)
+        || unavailable174::contains(e, module, mvid, token)
+        || (unavailable562::in_profile(e, module, mvid)
+            && unavailable562::TOKENS.binary_search(&token).is_ok())
 }

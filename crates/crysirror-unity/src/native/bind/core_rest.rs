@@ -44,7 +44,7 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
 
     const A: &str = "UnityEngine.Application";
     on(vm, e, A, &["Unload"], 0, true, |e, _, _| {
-        e.settings()?.quit_requested = true;
+        e.settings()?.unload_requested = true;
         Ok(None)
     });
     on(vm, e, A, &["ForceCrash"], 1, true, |_, _, a| Err(host(&format!("Application.ForceCrash({}) requested by the game", a[0].as_i32()?))));

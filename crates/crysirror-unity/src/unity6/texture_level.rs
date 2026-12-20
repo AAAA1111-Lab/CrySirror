@@ -36,11 +36,11 @@ pub(crate) fn mip_count(fields: &Fields) -> i64 {
 pub(crate) fn encoded_size(format: i32, w: u32, h: u32) -> Result<usize> {
     let (block, bytes) = match format {
         1 | 63 => (1, 1),
-        2 => (1, 2),
+        2 | 7 => (1, 2),
         3 => (1, 3),
         4 | 5 | 14 => (1, 4),
         10 | 26 => (4, 8),
-        12 | 24 | 25 | 27 => (4, 16),
+        11 | 12 | 24 | 25 | 27 => (4, 16),
         _ => bail!("unsupported Unity texture format {format}"),
     };
     Ok(usize::try_from(
@@ -124,6 +124,19 @@ impl TextureLevel {
         super::decode_texture_level(w, h, fmt, self.bytes(resolve)?)
     }
 
+    pub(crate) fn decode_legacy(self) -> Result<ImageSurface> {
+        let (w, h, fmt) = (self.width, self.height, self.format);
+        let mut bytes = self.bytes(&|_| None)?;
+        // Format 5 stores native 16-bit pixels in big-endian order.
+        // DXT blocks retain their normal byte order.
+        if matches!(fmt, 2 | 7) {
+            for word in bytes.chunks_exact_mut(2) {
+                word.swap(0, 1);
+            }
+        }
+        super::decode_texture_level(w, h, fmt, bytes)
+    }
+
     pub(crate) fn bytes(self, resolve: StreamResolver) -> Result<Vec<u8>> {
         let data = match self.payload {
             Payload::Inline(data) => data,
@@ -153,6 +166,19 @@ mod tests {
     use super::*;
     use crysirror_core::service::AssetReader;
     use std::sync::{Arc, Mutex};
+
+    #[test]
+    fn legacy_rgb565_uses_big_endian_pixel_words() -> Result<()> {
+        let fields = Fields(vec![
+            ("m_Width".into(), Value::Int(2)),
+            ("m_Height".into(), Value::Int(1)),
+            ("m_TextureFormat".into(), Value::Int(7)),
+            ("image data".into(), Value::Bytes(vec![0xf8, 0, 0, 0x1f])),
+        ]);
+        let image = TextureLevel::select(&fields, 0)?.decode_legacy()?;
+        assert_eq!(image.rgba, [255, 0, 0, 255, 0, 0, 255, 255]);
+        Ok(())
+    }
 
     struct Source {
         bytes: Vec<u8>,

@@ -8,6 +8,8 @@ use crate::native::{lifecycle, render::static_world};
 #[derive(Default)]
 pub(crate) struct Cameras {
     pub current: Option<i32>,
+    pub(super) exact_surface_geometry: bool,
+    pub(super) exact_physical_lens: bool,
     active: Vec<i32>,
     pub(crate) sort_2017: super::sorting_2017::History,
     pub(crate) culling_2017: super::culling_2017::CullingState,

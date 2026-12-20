@@ -3,6 +3,13 @@
 //! ImageConversion and the presentation-only Graphics/RenderTexture calls.
 pub(crate) mod volume;
 mod introspection;
+mod modern_material;
+mod legacy_scalar55;
+mod legacy_material_lists55;
+mod legacy_texture_uv55;
+mod legacy_texture55;
+mod legacy_globals55;
+mod legacy_global_texture55;
 pub(crate) use introspection::tag_id;
 pub(crate) use introspection::{info as shader_info, render_type_tag};
 mod sprite_data;
@@ -167,6 +174,7 @@ pub(crate) fn find_shader(e: &Engine, vm: &mut Runtime, name: &str) -> R<Option<
 pub(crate) fn shader_field_name(f: &Fields) -> String {
     f.fields("m_ParsedForm")
         .and_then(|p| p.string("m_Name"))
+        .or_else(|| f.string("m_Format8ShaderName"))
         .or_else(|| f.string("m_Name"))
         .unwrap_or("")
         .to_owned()
@@ -569,6 +577,14 @@ pub(crate) fn sprite_uv(e: &Engine, s: &SpriteInfo, inner: bool) -> R<Vec4> {
 }
 
 pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
+    modern_material::install(vm, e);
+    let stock_scalar55 = legacy_scalar55::install(vm, e);
+    let stock_uv55 = stock_scalar55 && legacy_texture_uv55::install(vm, e);
+    if stock_uv55 {
+        legacy_texture55::install(vm, e);
+    }
+    legacy_globals55::install(vm, e);
+    legacy_global_texture55::install(vm, e);
     volume::install(vm, e);
     volume::install_array(vm, e);
     volume::install_cube(vm, e);
@@ -596,7 +612,12 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         let src = e.world()?.id(&a[1])?;
         let m = material(e, vm, src)?;
         let name = e.world()?.obj(src)?.name.clone();
-        create(e, vm, &a[0], Some((*m).clone()), m.shader)?;
+        let data = if stock_scalar55 {
+            legacy_scalar55::saved_copy(&m)
+        } else {
+            (*m).clone()
+        };
+        create(e, vm, &a[0], Some(data), m.shader)?;
         let id = e.world()?.id(&a[0])?;
         e.world()?.obj_mut(id)?.name = name;
         Ok(None)
@@ -633,7 +654,15 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
             v => text(vm, v)?,
         };
         let m = material(e, vm, id)?;
-        Ok(boolean(declared_property(e, &m, &n)?.is_some()))
+        let transient_uv = stock_uv55 && legacy_texture_uv55::contains_named(&m, &n)
+            && match &a[1] {
+                Value::I32(key) => e.gfx()?.registered_property_name(*key).is_some(),
+                _ => true,
+            };
+        let transient_value = stock_scalar55
+            && (legacy_scalar55::contains_scalar(&m, &n)
+                || legacy_material_lists55::contains_array(&m, &n));
+        Ok(boolean(transient_uv || transient_value || declared_property(e, &m, &n)?.is_some()))
     });
     for (name, integer) in [("GetFloatImpl", false), ("GetIntImpl", true)] {
         on(vm, e, MA, &[name], 1, false, move |e, vm, a| {

@@ -22,6 +22,8 @@ use glam::Vec3;
 use std::collections::HashMap;
 use std::sync::Mutex;
 
+mod modern_self;
+
 const LP: &str = "UnityEngine.LightProbes";
 const SH: &str = "UnityEngine.Rendering.SphericalHarmonicsL2";
 
@@ -311,6 +313,7 @@ fn get_interpolated(e: &Engine, vm: &mut Runtime, position: &Value, renderer: &V
 }
 
 pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
+    modern_self::install(vm, e);
     on(vm, e, LP, &["GetInterpolatedProbe_Injected", "INTERNAL_CALL_GetInterpolatedProbe"], 3, true, |e, vm, a| {
         get_interpolated(e, vm, &a[0], &a[1], &a[2])
     });

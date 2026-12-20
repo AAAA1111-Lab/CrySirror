@@ -10,6 +10,10 @@ use crate::{
 use crysirror_dotnet::clr::{Runtime, Value};
 use std::collections::HashMap;
 
+#[path = "parameters_mono.rs"]
+mod modern_mono;
+pub(super) use modern_mono::verified as verified_linux_animation;
+
 #[derive(Clone, Copy)]
 pub(super) enum Scalar {
     Float(f32),
@@ -203,7 +207,54 @@ fn declarations(e: &Engine, vm: &mut Runtime, id: i32) -> R<Value> {
     }
     Ok(Value::Object(vm.new_array(ty, out)?))
 }
+fn access_scalar(
+    e: &Engine,
+    id: i32,
+    hash: u32,
+    kind: i32,
+    write: bool,
+    toggle: bool,
+    value: Option<&Value>,
+) -> R<Option<Value>> {
+    if prepare(e, id)? {
+        let mut state = e.animators()?;
+        let values = &mut state
+            .instances
+            .get_mut(&id)
+            .ok_or_else(|| host("Animator released"))?
+            .scalars;
+        if let Some(v) = values.get_mut(&hash).filter(|v| v.kind() == kind) {
+            let original = match *v {
+                Scalar::Integer(i) => i,
+                Scalar::Bool(b) | Scalar::Trigger(b) => i32::from(b),
+                Scalar::Float(_) => unreachable!(),
+            };
+            if !write {
+                return Ok(Some(Value::I32(original)));
+            }
+            *v = match kind {
+                3 => Scalar::Integer(
+                    value
+                        .ok_or_else(|| host("Animator parameter value missing"))?
+                        .as_i32()?,
+                ),
+                4 => Scalar::Bool(
+                    value
+                        .ok_or_else(|| host("Animator parameter value missing"))?
+                        .as_i32()?
+                        != 0,
+                ),
+                _ => Scalar::Trigger(toggle),
+            };
+            return Ok(None);
+        }
+        e.warn(format!("Animator has no type-{kind} parameter {hash}"));
+    }
+    Ok(if write { None } else { Some(Value::I32(0)) })
+}
+
 pub(super) fn install(vm: &mut Runtime, e: &Shared) {
+    modern_mono::install(vm, e);
     super::on_twin(vm, e, &["get_parameterCount"], 0, &["GetParameterCountInternal"], |e, vm, a| {
         let id = super::subject(e, vm, &a[0])?;
         let n = if prepare(e, id)? {
@@ -243,32 +294,7 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
                         Value::I32(i) => *i as u32,
                         v => crc32(&text(vm, v)?),
                     };
-                    if prepare(e, id)? {
-                        let mut state = e.animators()?;
-                        let values = &mut state
-                            .instances
-                            .get_mut(&id)
-                            .ok_or_else(|| host("Animator released"))?
-                            .scalars;
-                        if let Some(v) = values.get_mut(&hash).filter(|v| v.kind() == kind) {
-                            let original = match *v {
-                                Scalar::Integer(i) => i,
-                                Scalar::Bool(b) | Scalar::Trigger(b) => i32::from(b),
-                                Scalar::Float(_) => unreachable!(),
-                            };
-                            if !write {
-                                return Ok(Some(Value::I32(original)));
-                            }
-                            *v = match kind {
-                                3 => Scalar::Integer(a[2].as_i32()?),
-                                4 => Scalar::Bool(a[2].as_i32()? != 0),
-                                _ => Scalar::Trigger(toggle),
-                            };
-                            return Ok(None);
-                        }
-                        e.warn(format!("Animator has no type-{kind} parameter {hash}"));
-                    }
-                    Ok(if write { None } else { Some(Value::I32(0)) })
+                    access_scalar(e, id, hash, kind, write, toggle, a.get(2))
                 },
             )
         }

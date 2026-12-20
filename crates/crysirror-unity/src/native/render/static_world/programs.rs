@@ -246,27 +246,6 @@ impl Programs {
     }
 }
 
-fn queue_of(tag: Option<&str>, custom: i32) -> u16 {
-    if custom >= 0 {
-        return custom.clamp(0, 5000) as u16;
-    }
-    let Some(tag) = tag else { return 2000 };
-    let (base, rest) = match tag.find(['+', '-']) {
-        Some(i) => tag.split_at(i),
-        None => (tag, ""),
-    };
-    let base = match base.trim().to_ascii_lowercase().as_str() {
-        "background" => 1000,
-        "geometry" => 2000,
-        "alphatest" => 2450,
-        "transparent" => 3000,
-        "overlay" => 4000,
-        _ => 2000,
-    };
-    let offset: i32 = rest.replace('+', "").trim().parse().unwrap_or(0);
-    (base + offset).clamp(0, 5000) as u16
-}
-
 fn factor(v: f32) -> sp::Factor {
     use sp::Factor as F;
     // UnityEngine.Rendering.BlendMode.
@@ -693,6 +672,22 @@ fn property(name: &str, m: &MaterialData, globals: &super::super::super::gfx::Gf
         return Some(Value::V(Vec4::new(1., 1., 0., 0.)));
     }
     None
+}
+
+/// Use the actual renderer's constant lookup in original managed API tests.
+/// This is not a draw or an assertion about GPU output.
+#[cfg(test)]
+pub(crate) fn test_vec4_material_property(
+    e: &Engine,
+    m: &MaterialData,
+    uniform: &str,
+) -> crate::native::R<Option<Vec4>> {
+    let g = e.gfx()?;
+    let size = |id| g.textures.get(&id).map(|t| (t.width, t.height));
+    Ok(match property(uniform, m, &g, false, &BTreeSet::new(), &size) {
+        Some(Value::V(value)) => Some(value),
+        _ => None,
+    })
 }
 
 // D3D constant buffer arrays start each element on a register boundary,
@@ -1171,7 +1166,7 @@ fn resolve(
             }
         }
     }
-    let queue = queue_of(t.queue_tag.as_deref(), m.render_queue);
+    let queue = crate::shader::queue_of(t.queue_tag.as_deref(), m.render_queue);
     let state = state(&t.state, m);
     Ok(Some(Resolved { material: m.clone(), block: None, mesh_revision: data.revision, keywords: frame.keywords, receive_shadows, translated: t, texture_ids, package, textures, samplers, state, queue }))
 }

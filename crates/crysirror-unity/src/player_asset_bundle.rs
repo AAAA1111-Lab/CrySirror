@@ -40,7 +40,7 @@ fn archive(bundle: &Bundle) -> Result<Archive> {
             continue;
         };
         ensure!(
-            matches!(file.format, 17 | 21 | 22),
+            matches!(file.format, 17 | 19..=22),
             "AssetBundle container format {}",
             file.format
         );

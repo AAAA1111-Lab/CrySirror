@@ -12,3 +12,14 @@ this data describes serialized layouts for interoperability only.
 
 The player admits a layout for a class only after it decodes a sample object
 of that class from the player's own files and consumes it exactly.
+
+The Win64 Mono bootstrap profiles 2017.1.5f1, 2017.2.5f1 and 2017.3.1f1
+carry only the layouts needed by their tested format 17 players. Dot
+transcribed the release trees from UnityPy's versioned class database and
+checked their application against same-release standalone scene records.
+See the [early Win64 validation](../../../../docs/validation/unity-early-2017-win64-2026-12-20.md).
+
+The 2019.1.15f1 and 2019.2.23f1 startup profiles share the class layouts
+recorded in `2019.1.15f1.txt`. The release trees come from UnityPy's
+versioned class database. Startup callback tables are read separately
+because the second release adds the subsystem-registration lists.

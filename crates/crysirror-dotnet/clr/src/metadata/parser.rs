@@ -491,22 +491,10 @@ fn parse_with_framework_policy(bytes: &[u8], strict_framework_moniker: bool) -> 
     let cli_flags = u32_at(cli, 16)?;
     let cli_runtime_version = [u16_at(cli, 4)?, u16_at(cli, 6)?];
     let entry_point = u32_at(cli, 20)?;
-    let managed_resources = ResourceDirectory {
+    let mut managed_resources = ResourceDirectory {
         rva: u32_at(cli, 24)?,
         size: u32_at(cli, 28)?,
     };
-    if (managed_resources.rva == 0) != (managed_resources.size == 0) {
-        return Err(bad("inconsistent CLI managed-resource directory"));
-    }
-    if managed_resources.rva != 0 {
-        map_rva(
-            &sections,
-            size_of_headers,
-            bytes.len(),
-            managed_resources.rva,
-            managed_resources.size as usize,
-        )?;
-    }
     let mut r = Reader::new(metadata);
     if r.u32()? != 0x424a5342 {
         return Err(bad("missing metadata BSJB signature"));
@@ -526,6 +514,27 @@ fn parse_with_framework_policy(bytes: &[u8], strict_framework_moniker: bool) -> 
     let metadata_version = std::str::from_utf8(&version_bytes[..terminator])
         .map_err(|_| bad("invalid metadata version UTF-8"))?
         .to_owned();
+    let legacy_empty_directory = cli_runtime_version == [2, 0]
+        && matches!(metadata_version.as_str(), "v1.1.4322" | "v2.0.50727")
+        && managed_resources.size == 0;
+    if (managed_resources.rva == 0) != (managed_resources.size == 0) && !legacy_empty_directory {
+        return Err(bad("inconsistent CLI managed-resource directory"));
+    }
+    if managed_resources.rva != 0 {
+        map_rva(
+            &sections,
+            size_of_headers,
+            bytes.len(),
+            managed_resources.rva,
+            managed_resources.size as usize,
+        )?;
+        if legacy_empty_directory {
+            // The old Mono writer left the would-be resource RVA even
+            // when it emitted no resource data. Embedded resource rows
+            // still require a length prefix inside an actual directory.
+            managed_resources = ResourceDirectory::default();
+        }
+    }
     r.pos = align4(r.pos)?;
     r.u16()?;
     let stream_count = r.u16()?;

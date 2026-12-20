@@ -143,17 +143,21 @@ pub fn detect_source(dir: &SourcePath) -> Result<Plan> {
 /// Preserve a file explicitly selected by the host. Directory discovery keeps
 /// the existing ranking. The selected entry must belong to this directory.
 pub fn detect_source_with_entry(dir: &SourcePath, entry: Option<&str>) -> Result<Plan> {
-    let explicit_exe = entry.filter(|s| s.to_ascii_lowercase().ends_with(".exe"));
-    if let Some(entry) = explicit_exe {
+    let executable = entry.filter(|name| {
+        let name = name.to_ascii_lowercase();
+        name.ends_with(".exe") || name.ends_with(".x86_64")
+    });
+    if let Some(entry) = executable {
         ensure!(!entry.contains(['/', '\\', ':']) && !entry.contains('\0'), "invalid executable name");
     }
+    let explicit_exe = executable.filter(|s| s.to_ascii_lowercase().ends_with(".exe"));
     let movie = entry.filter(|s| s.to_ascii_lowercase().ends_with(".swf"));
     let mut plan = match movie {
         Some(movie) => {
             let name = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "game".into());
             flash::plan(dir, movie, &name)?
         }
-        None => detect_layout(dir, explicit_exe)?,
+        None => detect_layout(dir, explicit_exe, executable)?,
     };
     // Original engines clear the game screen to black before their first
     // draw; the authored-project default is a demo colour.
@@ -226,7 +230,7 @@ pub fn detect_source_with_entry(dir: &SourcePath, entry: Option<&str>) -> Result
     Ok(plan)
 }
 
-fn detect_layout(dir: &SourcePath, explicit_exe: Option<&str>) -> Result<Plan> {
+fn detect_layout(dir: &SourcePath, explicit_exe: Option<&str>, _unity_executable: Option<&str>) -> Result<Plan> {
     let names = listing(dir)?;
     let name = dir
         .file_name()
@@ -429,7 +433,7 @@ fn detect_layout(dir: &SourcePath, explicit_exe: Option<&str>) -> Result<Plan> {
     }
     if let Some(plan) = flash::detect(dir, &names, &name)? { return Ok(plan); }
     #[cfg(feature = "unity-player")]
-    if let Some(plan) = unity::detect(dir, &names, &name, explicit_exe)? { return Ok(plan); }
+    if let Some(plan) = unity::detect(dir, &names, &name, _unity_executable)? { return Ok(plan); }
     bail!("no supported game engine recognized in {}", dir.display())
 }
 

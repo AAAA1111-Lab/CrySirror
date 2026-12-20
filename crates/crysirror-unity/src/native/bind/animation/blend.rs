@@ -290,6 +290,52 @@ fn damp(previous: f32, target: f32, duration: f32, delta: f32) -> f32 {
     }
 }
 
+/// The public Mono and legacy entry points write the same retiming-aware float.
+pub(super) fn access_float(
+    e: &super::Engine,
+    id: i32,
+    hash: u32,
+    write: bool,
+    damped: bool,
+    args: &[Value],
+) -> R<Option<Value>> {
+    if !prepare(e, id)? {
+        return Ok(if write { None } else { Some(Value::F32(0.)) });
+    }
+    let mut state = e.animators()?;
+    let instance = state
+        .instances
+        .get_mut(&id)
+        .ok_or_else(|| host("Animator instance"))?;
+    let Some(&old) = instance.params.get(&hash) else {
+        e.warn(format!("Animator has no float parameter {hash}"));
+        return Ok(if write { None } else { Some(Value::F32(0.)) });
+    };
+    if !write {
+        return Ok(Some(Value::F32(old)));
+    }
+    let target = f32_arg(&args[0])?;
+    let value = if damped {
+        damp(old, target, f32_arg(&args[1])?, f32_arg(&args[2])?)
+    } else {
+        target
+    };
+    if !value.is_finite() {
+        return Err(host("non-finite Animator blend parameter"));
+    }
+    if old != value {
+        let before = instance.params.clone();
+        instance.params.insert(hash, value);
+        let motion = &instance.motion;
+        instance
+            .playback
+            .retime(&motion.controller, &|s| motion.length(s, &before), &|s| {
+                motion.length(s, &instance.params)
+            });
+    }
+    Ok(None)
+}
+
 pub(super) fn install(vm: &mut Runtime, e: &Shared) {
     for (name, write, damped) in [
         ("GetFloatString", false, false),
@@ -317,41 +363,7 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
                     Value::I32(i) => *i as u32,
                     v => crc32(&text(vm, v)?),
                 };
-                if !prepare(e, id)? {
-                    return Ok(if write { None } else { Some(Value::F32(0.)) });
-                }
-                let mut state = e.animators()?;
-                let instance = state
-                    .instances
-                    .get_mut(&id)
-                    .ok_or_else(|| host("Animator instance"))?;
-                let Some(&old) = instance.params.get(&hash) else {
-                    e.warn(format!("Animator has no float parameter {hash}"));
-                    return Ok(if write { None } else { Some(Value::F32(0.)) });
-                };
-                if !write {
-                    return Ok(Some(Value::F32(old)));
-                }
-                let target = f32_arg(&a[2])?;
-                let value = if damped {
-                    damp(old, target, f32_arg(&a[3])?, f32_arg(&a[4])?)
-                } else {
-                    target
-                };
-                if !value.is_finite() {
-                    return Err(host("non-finite Animator blend parameter"));
-                }
-                if old != value {
-                    let before = instance.params.clone();
-                    instance.params.insert(hash, value);
-                    let motion = &instance.motion;
-                    instance.playback.retime(
-                        &motion.controller,
-                        &|s| motion.length(s, &before),
-                        &|s| motion.length(s, &instance.params),
-                    );
-                }
-                Ok(None)
+                access_float(e, id, hash, write, damped, &a[2..])
             },
         );
     }

@@ -6,6 +6,7 @@ mod bounds;
 pub(crate) mod body;
 mod planes;
 mod geometry;
+mod primitive_mono;
 
 /// A local post-processing volume uses the closest enabled 3D collider
 /// on its owner, including trigger shapes. Distances are in world units.
@@ -182,6 +183,7 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         });
     }
     bounds::install(vm, e);
+    primitive_mono::install(vm, e);
     body::install(vm, e);
     planes::install(vm, e);
     batch::install(vm,e);
@@ -382,6 +384,20 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
 /// triggers per `Physics.queriesHitTriggers` (OnMouse event picking).
 pub(crate) fn first_hit(e: &Engine, vm: &mut Runtime, origin: Vec3, direction: Vec3, distance: f32, mask: i32) -> R<Option<i32>> {
     let triggers = auto::physics_flag(e, vm, "m_QueriesHitTriggers", true)?;
+    first_hit_filtered(e, vm, origin, direction, distance, mask, triggers)
+}
+
+/// The same scene query with an explicit trigger filter. Some old Camera
+/// methods pass a per-call policy instead of using the global default.
+pub(super) fn first_hit_filtered(
+    e: &Engine,
+    vm: &mut Runtime,
+    origin: Vec3,
+    direction: Vec3,
+    distance: f32,
+    mask: i32,
+    triggers: bool,
+) -> R<Option<i32>> {
     let backfaces = auto::physics_flag(e, vm, "m_QueriesHitBackfaces", false)?;
     let mut best: Option<(i32, f32)> = None;
     for id in geometry::eligible(e, mask, triggers)? {

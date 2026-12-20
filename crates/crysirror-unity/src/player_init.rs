@@ -71,15 +71,15 @@ pub fn assembly_names(
     json: impl FnOnce() -> Result<Vec<u8>>,
 ) -> Result<Vec<String>> {
     let names = match managers.format {
-        17 | 21 => {
+        15 | 17 | 19..=21 => {
             let bytes = manager_bytes(managers, 116)?;
             let mut r = Reader::new(&bytes);
             let scripts = r.count(12)?;
             r.take(scripts * 12)?;
             let names: Vec<_> = names(&mut r)?.into_iter().map(str::to_owned).collect();
-            // The 5.6 layout ends immediately after the names. Later players
+            // The Unity 5 layout ends immediately after the names. Later players
             // append a parallel type array, including slots whose name is empty.
-            if !(managers.format == 17 && managers.unity_version.starts_with("5.6.")) {
+            if !(managers.format <= 17 && managers.unity_version.starts_with("5.")) {
                 let types = r.count(4)?;
                 ensure!(
                     types == names.len(),
@@ -136,7 +136,7 @@ pub fn load(
     json: impl FnOnce() -> Result<Vec<u8>>,
 ) -> Result<Vec<Callback>> {
     match managers.format {
-        17 | 21 => binary_callbacks(&manager_bytes(managers, 300)?, managers.format),
+        15 | 17 | 19..=21 => binary_callbacks(&manager_bytes(managers, 300)?, managers.format),
         22 => json_callbacks(&json()?),
         format => bail!("unsupported Unity runtime initialization manager format {format}"),
     }
@@ -193,6 +193,24 @@ fn index(r: &mut Reader<'_>, len: usize, table: &str) -> Result<usize> {
 }
 
 fn binary_callbacks(bytes: &[u8], format: u32) -> Result<Vec<Callback>> {
+    // Startup first stores before/after Unity callbacks, then before/after
+    // game callbacks. 2019.1 adds the assembly and splash pairs. The
+    // subsystem-registration pair first appears in the 2019.2 layout.
+    let lists: &[i32] = match format {
+        15 | 17 => &[1, 0, 1, 0],
+        19 => &[1, 0, 1, 0, 2, 2, 3, 3],
+        20 | 21 => &[1, 0, 1, 0, 2, 2, 3, 3, 4, 4],
+        _ => bail!("unsupported Unity binary initialization table format {format}"),
+    };
+    binary_callback_lists(bytes, lists)
+}
+
+pub(crate) fn early_main_data_callbacks(managers: &SerializedFile) -> Result<Vec<Callback>> {
+    // Unity 5.0 and 5.1 run their single pair after the first scene's Awake.
+    binary_callback_lists(&manager_bytes(managers, 300)?, &[0, 0])
+}
+
+fn binary_callback_lists(bytes: &[u8], lists: &[i32]) -> Result<Vec<Callback>> {
     let mut r = Reader::new(bytes);
     struct ClassInfo<'a> {
         assembly: &'a str,
@@ -243,13 +261,6 @@ fn binary_callbacks(bytes: &[u8], format: u32) -> Result<Vec<Callback>> {
         r.i32()?; // m_OrderNumber; the generated execution lists already specify order.
         methods.push((class, method));
     }
-    // The earlier player stores before/after Unity callbacks, then before/after game
-    // callbacks. The 2019 player appends paired Unity/game lists for three more stages.
-    let lists: &[i32] = match format {
-        17 => &[1, 0, 1, 0],
-        21 => &[1, 0, 1, 0, 2, 2, 3, 3, 4, 4],
-        _ => bail!("unsupported Unity binary initialization table format {format}"),
-    };
     let mut by_phase: [Vec<Callback>; 5] = Default::default();
     let mut rows_left = MAX_TABLE_ROWS;
     let mut name_bytes_left = MAX_CALLBACK_NAME_BYTES;
@@ -315,6 +326,18 @@ mod tests {
             .collect();
         let error = binary_callbacks(&bytes, 17).unwrap_err().to_string();
         assert!(error.contains("execution method index 0 outside 0 entries"));
+    }
+
+    #[test]
+    fn binary_startup_2019_requires_the_release_phase_table() -> Result<()> {
+        // Four empty lookup tables followed by the empty callback lists.
+        let format19 = [0; (4 + 8) * 4];
+        let format20 = [0; (4 + 10) * 4];
+        assert!(binary_callbacks(&format19, 19)?.is_empty());
+        assert!(binary_callbacks(&format20, 20)?.is_empty());
+        assert!(binary_callbacks(&format19, 20).is_err());
+        assert!(binary_callbacks(&format20, 19).is_err());
+        Ok(())
     }
 
     #[test]

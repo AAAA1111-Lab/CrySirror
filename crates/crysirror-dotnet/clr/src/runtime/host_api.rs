@@ -25,7 +25,19 @@ impl Runtime {
         Ok((id, address))
     }
 
-    /// Release a GC handle made by [`Runtime::pin_gc_object`].
+    /// Identify an entire live pin on a zero-based array of the given element
+    /// type, length and stride. The returned object stays owned by the runtime.
+    pub fn resolve_pinned_vector(
+        &self,
+        address: usize,
+        element_type: &TypeHandle,
+        length: usize,
+        stride: usize,
+    ) -> Result<ObjectRef> {
+        self.heap.resolve_pinned_vector(address, element_type, length, stride)
+    }
+
+    /// Release a GC handle allocated by the embedding host.
     pub fn free_gc_handle(&mut self, handle: isize) -> Result<()> {
         self.heap.free_gc_handle(handle)
     }

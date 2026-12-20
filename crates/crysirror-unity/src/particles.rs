@@ -308,6 +308,40 @@ pub(crate) fn script_system(ps: &Fields, world: Mat4, seed: u32, t: f32) -> Resu
     convert_system(ps, None, world, None, seed, t, None)
 }
 
+/// Shared retained/script I/O frame even before a renderer publishes
+/// a ParticleSystem. This computes only transforms; no preview emitter.
+pub(crate) struct EmitterFrame {
+    pub position: Vec3,
+    pub rotation: Quat,
+    scale: Vec3,
+    shape_rotation: Quat,
+    shape_scale: Vec3,
+}
+
+pub(crate) fn emitter_frame(ps: &Fields, world: Mat4) -> EmitterFrame {
+    // Transform: node world × shape offset, then the Y→Z emission turn.
+    let (scale, rot, pos) = world.to_scale_rotation_translation();
+    let shape = ps.fields("ShapeModule").filter(|m| enabled(m));
+    let (shape_pos, shape_rotation, shape_scale) =
+        shape.map_or((Vec3::ZERO, Quat::IDENTITY, Vec3::ONE), |s| {
+            let r = vec3(s.get("m_Rotation"), 0.);
+            (
+                vec3(s.get("m_Position"), 0.),
+                Quat::from_euler(glam::EulerRot::ZXY, r.z.to_radians(), r.x.to_radians(), r.y.to_radians()),
+                vec3(s.get("m_Scale"), 1.),
+            )
+        });
+    let emitter = Mat4::from_scale_rotation_translation(Vec3::ONE, rot, pos)
+        * Mat4::from_translation(shape_pos * scale);
+    EmitterFrame {
+        position: emitter.w_axis.truncate(),
+        rotation: rot * shape_rotation * Quat::from_rotation_x(std::f32::consts::FRAC_PI_2),
+        scale,
+        shape_rotation,
+        shape_scale,
+    }
+}
+
 fn convert_system(ps:&Fields, renderer:Option<&Fields>, world:Mat4, material:Option<&UnityMaterial>, seed:u32, t:f32, program:Option<crysirror_vfx::BillboardProgram>) -> Result<ParticleImport> {
     let mut notes = Vec::new();
     let module = |k: &str| ps.fields(k).filter(|m| enabled(m));
@@ -322,18 +356,12 @@ fn convert_system(ps:&Fields, renderer:Option<&Fields>, world:Mat4, material:Opt
     };
     notes.extend(note);
 
-    // Transform: node world × shape offset, then the Y→Z emission turn.
-    let (scale, rot, pos) = world.to_scale_rotation_translation();
     let shape = module("ShapeModule");
-    let (shape_pos, shape_rot, shape_scale) = shape.map_or((Vec3::ZERO, Quat::IDENTITY, Vec3::ONE), |s| {
-        let r = vec3(s.get("m_Rotation"), 0.);
-        (vec3(s.get("m_Position"), 0.), Quat::from_euler(glam::EulerRot::ZXY, r.z.to_radians(), r.x.to_radians(), r.y.to_radians()), vec3(s.get("m_Scale"), 1.))
-    });
+    let EmitterFrame { position, rotation: frame, scale, shape_rotation: shape_rot, shape_scale } =
+        emitter_frame(ps, world);
     let scaling = ps.int("scalingMode").unwrap_or(1);
     // Hierarchy (0) and Local (1) scale sizes and shapes; Shape (2) shapes only.
     let size_scale = if scaling == 2 { 1. } else { scale.max_element() };
-    let emitter = Mat4::from_scale_rotation_translation(Vec3::ONE, rot, pos) * Mat4::from_translation(shape_pos * scale);
-    let frame = rot * shape_rot * Quat::from_rotation_x(std::f32::consts::FRAC_PI_2);
 
     // Shape (in the engine frame: engine y = Unity z).
     let mut spread = 0.;
@@ -563,7 +591,7 @@ fn convert_system(ps:&Fields, renderer:Option<&Fields>, world:Mat4, material:Opt
         ..Default::default()
     };
     let system = SystemSpec { emitters: vec![emitter_spec], warmup_seconds: if ps.bool("prewarm").unwrap_or(false) { duration.min(10.) } else { 0. }, time_scale: simulation_speed, ..Default::default() };
-    Ok(ParticleImport { system, position: emitter.w_axis.truncate().to_array(), rotation: frame.to_array(), texture: if streamed {None} else {material.and_then(|m| m.texture("_MainTex")).map(|t| t.texture)}, notes, time_dependent })
+    Ok(ParticleImport { system, position: position.to_array(), rotation: frame.to_array(), texture: if streamed {None} else {material.and_then(|m| m.texture("_MainTex")).map(|t| t.texture)}, notes, time_dependent })
 }
 
 #[cfg(test)]

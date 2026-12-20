@@ -3,11 +3,13 @@
 //! registered by owner, name and arity, so the 2017.4 (`INTERNAL_get_x`),
 //! 2018.2 and 2019.4 (`get_x_Injected`) spellings share one implementation.
 pub(crate) mod animation;
+mod binding_spans;
 pub(crate) mod assets;
 pub(crate) mod audio;
 pub(crate) mod auto;
 pub(crate) mod camera;
 pub(crate) mod commandbuffer;
+mod early_wrappers;
 mod framework18;
 mod tiers;
 pub(crate) mod indirect;
@@ -20,6 +22,7 @@ pub(crate) mod imgui;
 pub(crate) mod jobs;
 pub(crate) mod collections;
 pub(crate) mod instrument;
+mod managed_utf16;
 pub(crate) mod json;
 pub(crate) mod material;
 pub(crate) mod substance;
@@ -85,7 +88,27 @@ pub(crate) mod custom_render_texture;
 pub(crate) mod yoga;
 
 use super::{Engine, R, Shared};
-use crysirror_dotnet::clr::{Runtime, Value};
+use crysirror_dotnet::clr::{
+    Runtime, Value,
+    metadata::{MethodDef, TypeSig},
+};
+
+pub(in crate::native::bind) fn matches_static_icall(method: &MethodDef, params: &[TypeSig], ret: &TypeSig) -> bool {
+    const STATIC: u16 = 0x10;
+    const ABSTRACT_OR_PINVOKE: u16 = 0x0400 | 0x2000;
+    const INTERNAL_CALL: u16 = 0x1000;
+    let sig = &method.signature;
+    method.body.is_none()
+        && method.flags & (STATIC | ABSTRACT_OR_PINVOKE) == STATIC
+        && method.impl_flags == INTERNAL_CALL
+        && !sig.has_this
+        && !sig.explicit_this
+        && sig.generic_arity == 0
+        && sig.sentinel.is_none()
+        && sig.calling_convention == 0
+        && sig.params == params
+        && sig.return_type == *ret
+}
 
 pub(crate) fn on(
     vm: &mut Runtime,
@@ -97,10 +120,18 @@ pub(crate) fn on(
     f: impl Fn(&Engine, &mut Runtime, &[Value]) -> R<Option<Value>> + Send + Sync + Clone + 'static,
 ) {
     for &name in names {
-        let label = format!("{ty}::{name}");
+        // Unity 1.6 forwards these public methods through their managed IL
+        // into a private InternalCall with the same signature.
+        let relay = if is_static && engine.unity_version.starts_with("1.6.") {
+            early_wrappers::target(vm, ty, name, arity)
+        } else {
+            None
+        };
+        let target = relay.as_deref().unwrap_or(name);
+        let label = format!("{ty}::{target}");
         let e = engine.clone();
         let f = f.clone();
-        vm.bind_named(ty, name, arity, is_static, move |vm, a| {
+        vm.bind_named(ty, target, arity, is_static, move |vm, a| {
             f(&e, vm, a).map_err(|err| match err {
                 crysirror_dotnet::clr::Error::InvalidProgram(m) => {
                     crysirror_dotnet::clr::Error::InvalidProgram(format!("{m} (in native {label})"))
@@ -122,8 +153,12 @@ pub(crate) fn on(
 }
 
 pub(crate) fn install(vm: &mut Runtime, engine: &Shared) {
-    core::install(vm, engine);
+    let binding_spans = binding_spans::install(vm, engine);
+    core::install(vm, engine, binding_spans.as_ref());
     animation::install(vm, engine);
+    if let Some(allocator) = &binding_spans {
+        animation::install_modern_queries(vm, engine, allocator.clone());
+    }
     runtime::install(vm, engine);
     values::install(vm, engine);
     web::install(vm, engine);
@@ -156,7 +191,7 @@ pub(crate) fn install(vm: &mut Runtime, engine: &Shared) {
     });
     caching::install(vm, engine);
     components_extra::install(vm, engine);
-    scenes::install(vm, engine);
+    scenes::install(vm, engine, binding_spans.as_ref());
     assets::install(vm, engine);
     json::install(vm, engine);
     camera::install(vm, engine);

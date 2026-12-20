@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Unity type trees (serialized format ≥ 12 blob layout) and a generic
+//! Unity recursive and blob type trees and a generic
 //! decoder of objects under them, producing [`managed::Fields`].
 //!
 //! Blob: i32 node count, i32 string buffer size, nodes `{u16 version, u8
@@ -9,11 +9,11 @@
 //! Unity's common string table. Meta flag 0x4000 aligns the stream to 4
 //! bytes after the field.
 use crate::managed::{Fields, Value};
-use crate::{PPtr, Reader};
+use crate::Reader;
 use anyhow::{bail, ensure, Context, Result};
 
 /// Unity's `CommonString` buffer (offsets with bit 31 set).
-const COMMON: &str = "AABB\0AnimationClip\0AnimationCurve\0AnimationState\0Array\0Base\0BitField\0bitset\0bool\0char\0ColorRGBA\0Component\0data\0deque\0double\0dynamic_array\0FastPropertyName\0first\0float\0Font\0GameObject\0Generic Mono\0GradientNEW\0GUID\0GUIStyle\0int\0list\0long long\0map\0Matrix4x4f\0MdFour\0MonoBehaviour\0MonoScript\0m_ByteSize\0m_Curve\0m_EditorClassIdentifier\0m_EditorHideFlags\0m_Enabled\0m_ExtensionPtr\0m_GameObject\0m_Index\0m_IsArray\0m_IsStatic\0m_MetaFlag\0m_Name\0m_ObjectHideFlags\0m_PrefabInternal\0m_PrefabParentObject\0m_Script\0m_StaticEditorFlags\0m_Type\0m_Version\0Object\0pair\0PPtr<Component>\0PPtr<GameObject>\0PPtr<Material>\0PPtr<MonoBehaviour>\0PPtr<MonoScript>\0PPtr<Object>\0PPtr<Prefab>\0PPtr<Sprite>\0PPtr<TextAsset>\0PPtr<Texture>\0PPtr<Texture2D>\0PPtr<Transform>\0Prefab\0Quaternionf\0Rectf\0RectInt\0RectOffset\0second\0set\0short\0size\0SInt16\0SInt32\0SInt64\0SInt8\0staticvector\0string\0TextAsset\0TextMesh\0Texture\0Texture2D\0Transform\0TypelessData\0UInt16\0UInt32\0UInt64\0UInt8\0unsigned int\0unsigned long long\0unsigned short\0vector\0Vector2f\0Vector3f\0Vector4f\0m_ScriptingClassIdentifier\0Gradient\0Type*\0int2_storage\0int3_storage\0BoundsInt\0m_CorrespondingSourceObject\0m_PrefabInstance\0m_PrefabAsset\0FileSize\0Hash128\0RenderingLayerMask\0";
+const COMMON: &str = "AABB\0AnimationClip\0AnimationCurve\0AnimationState\0Array\0Base\0BitField\0bitset\0bool\0char\0ColorRGBA\0Component\0data\0deque\0double\0dynamic_array\0FastPropertyName\0first\0float\0Font\0GameObject\0Generic Mono\0GradientNEW\0GUID\0GUIStyle\0int\0list\0long long\0map\0Matrix4x4f\0MdFour\0MonoBehaviour\0MonoScript\0m_ByteSize\0m_Curve\0m_EditorClassIdentifier\0m_EditorHideFlags\0m_Enabled\0m_ExtensionPtr\0m_GameObject\0m_Index\0m_IsArray\0m_IsStatic\0m_MetaFlag\0m_Name\0m_ObjectHideFlags\0m_PrefabInternal\0m_PrefabParentObject\0m_Script\0m_StaticEditorFlags\0m_Type\0m_Version\0Object\0pair\0PPtr<Component>\0PPtr<GameObject>\0PPtr<Material>\0PPtr<MonoBehaviour>\0PPtr<MonoScript>\0PPtr<Object>\0PPtr<Prefab>\0PPtr<Sprite>\0PPtr<TextAsset>\0PPtr<Texture>\0PPtr<Texture2D>\0PPtr<Transform>\0Prefab\0Quaternionf\0Rectf\0RectInt\0RectOffset\0second\0set\0short\0size\0SInt16\0SInt32\0SInt64\0SInt8\0staticvector\0string\0TextAsset\0TextMesh\0Texture\0Texture2D\0Transform\0TypelessData\0UInt16\0UInt32\0UInt64\0UInt8\0unsigned int\0unsigned long long\0unsigned short\0vector\0Vector2f\0Vector3f\0Vector4f\0m_ScriptingClassIdentifier\0Gradient\0Type*\0int2_storage\0int3_storage\0BoundsInt\0m_CorrespondingSourceObject\0m_PrefabInstance\0m_PrefabAsset\0FileSize\0Hash128\0RenderingLayerMask\0fixed_array\0EntityId\0LoadableObjectId\0LoadableSceneId\0";
 
 /// Bound of nodes in one type tree.
 const MAX_NODES: usize = 1 << 20;
@@ -45,8 +45,56 @@ fn string_at(local: &[u8], offset: u32) -> Result<String> {
 }
 
 impl TypeTree {
+    /// Recursive formats encode the tree as a preorder traversal with inline strings
+    /// and a child count on each node.
+    pub(crate) fn read_legacy(r: &mut Reader, node_budget: &mut usize) -> Result<Self> {
+        fn read_node(
+            r: &mut Reader,
+            nodes: &mut Vec<TypeNode>,
+            node_budget: &mut usize,
+            level: u8,
+        ) -> Result<()> {
+            ensure!(level < 64, "Unity recursive type tree depth limit");
+            ensure!(*node_budget > 0, "Unity recursive type tree node limit");
+            *node_budget -= 1;
+            let type_name = r.cstring()?;
+            let name = r.cstring()?;
+            let byte_size = r.i32()?;
+            let _index = r.i32()?;
+            let flags = r.u32()?;
+            let _version = r.i32()?;
+            let meta_flag = r.u32()?;
+            let children = r.count(26)?;
+            ensure!(children <= *node_budget, "Unity recursive type tree node limit");
+            nodes.push(TypeNode {
+                type_name,
+                name,
+                byte_size,
+                level,
+                is_array: flags & 1 != 0,
+                meta_flag,
+            });
+            for _ in 0..children {
+                read_node(r, nodes, node_budget, level + 1)?;
+            }
+            Ok(())
+        }
+
+        let mut nodes = Vec::new();
+        read_node(r, &mut nodes, node_budget, 0)?;
+        Ok(Self { nodes })
+    }
+
     /// The blob layout at the reader (format ≥ 12).
     pub fn read_blob(r: &mut Reader, format: u32) -> Result<Self> {
+        Self::read_blob_nodes(r, format, None)
+    }
+
+    pub(crate) fn read_blob_nodes(
+        r: &mut Reader,
+        format: u32,
+        mut subtree_indices: Option<&mut Vec<Option<usize>>>,
+    ) -> Result<Self> {
         let count = r.count(24)?;
         ensure!(count <= MAX_NODES, "type tree node limit");
         let strings = r.count(1)?;
@@ -56,6 +104,14 @@ impl TypeTree {
         let mut nodes = Vec::with_capacity(count);
         for c in raw.chunks_exact(node_size) {
             let u32_at = |i: usize| u32::from_le_bytes(c[i..i + 4].try_into().unwrap());
+            if let Some(indices) = subtree_indices.as_mut() {
+                let index = if format >= 32 && c[3] & 32 != 0 {
+                    Some(usize::try_from(u64::from_le_bytes(c[24..32].try_into()?))?)
+                } else {
+                    None
+                };
+                indices.push(index);
+            }
             nodes.push(TypeNode {
                 level: c[2],
                 is_array: c[3] & 1 != 0,
@@ -92,19 +148,27 @@ impl TypeTree {
     /// Decode a whole object; `refs` are the file's reference types
     /// (`[SerializeReference]` data of a `ManagedReferencesRegistry`).
     pub fn decode_with(&self, bytes: &[u8], refs: &[RefType]) -> Result<Fields> {
-        let mut r = Reader::new(bytes);
-        let v = self.value(&mut r, 0, refs)?;
-        ensure!(r.remaining() == 0, "type tree {} left {} of {} bytes", self.nodes[0].type_name, r.remaining(), bytes.len());
+        self.decode_reader(Reader::new(bytes), refs, false)
+    }
+
+    pub(crate) fn decode_legacy(&self, bytes: &[u8], big_endian: bool) -> Result<Fields> {
+        self.decode_reader(Reader::with_byte_order(bytes, big_endian), &[], true)
+    }
+
+    fn decode_reader(&self, mut r: Reader, refs: &[RefType], legacy: bool) -> Result<Fields> {
+        let length = r.remaining();
+        let v = self.value(&mut r, 0, refs, legacy)?;
+        ensure!(r.remaining() == 0, "type tree {} left {} of {} bytes", self.nodes[0].type_name, r.remaining(), length);
         match v {
             Value::Struct(f) => Ok(f),
             other => Ok(Fields(vec![(self.nodes[0].name.clone(), other)])),
         }
     }
 
-    fn value(&self, r: &mut Reader, i: usize, refs: &[RefType]) -> Result<Value> {
+    fn value(&self, r: &mut Reader, i: usize, refs: &[RefType], legacy: bool) -> Result<Value> {
         let n = &self.nodes[i];
-        let v = if n.is_array {
-            self.array(r, i, refs)?
+        let v = if n.is_array && !(legacy && n.type_name == "TypelessData") {
+            self.array(r, i, refs, legacy)?
         } else {
             match n.type_name.as_str() {
                 "bool" => Value::Bool(r.u8()? != 0),
@@ -112,12 +176,13 @@ impl TypeTree {
                 "UInt8" | "char" => Value::Int(i64::from(r.u8()?)),
                 "SInt16" | "short" => Value::Int(i64::from(r.i16()?)),
                 "UInt16" | "unsigned short" => Value::Int(i64::from(r.u16()?)),
+                "BitField" if legacy && n.byte_size == 2 => Value::Int(i64::from(r.u16()?)),
                 "SInt32" | "int" | "Type*" => Value::Int(i64::from(r.i32()?)),
                 "UInt32" | "unsigned int" => Value::Int(i64::from(r.u32()?)),
                 "SInt64" | "long long" | "FileSize" => Value::Int(r.i64()?),
                 "UInt64" | "unsigned long long" => Value::Int(r.i64()?),
                 "float" => Value::Float(f64::from(r.f32()?)),
-                "double" => Value::Float(f64::from_le_bytes(r.take(8)?.try_into()?)),
+                "double" => Value::Float(r.f64()?),
                 // PropertyName is a `string` node holding an `int id` in
                 // release data; it decodes as that struct below.
                 "string" if self.children(i).iter().all(|&k| self.nodes[k].is_array) => {
@@ -128,7 +193,9 @@ impl TypeTree {
                         Ok(s) => Value::String(s.to_owned()),
                         Err(_) => Value::Bytes(raw.to_vec()),
                     };
-                    r.align()?;
+                    if !legacy || self.children(i).iter().any(|&k| self.nodes[k].meta_flag & 0x4000 != 0) {
+                        r.align()?;
+                    }
                     v
                 }
                 "TypelessData" => {
@@ -137,19 +204,19 @@ impl TypeTree {
                 }
                 "ManagedReferencesRegistry" => registry(r, refs)?,
                 t if t.starts_with("PPtr<") => {
-                    let file_id = r.i32()?;
-                    let path_id = r.i64()?;
-                    Value::PPtr(PPtr { file_id, path_id })
+                    Value::PPtr(if legacy { r.pptr()? } else { r.pptr64()? })
                 }
                 _ => {
                     let kids = self.children(i);
                     // vector/map/set/staticvector wrap one array child.
                     if kids.len() == 1 && self.nodes[kids[0]].is_array {
-                        self.value(r, kids[0], refs)?
+                        self.value(r, kids[0], refs, legacy)?
+                    } else if legacy && kids.is_empty() && n.byte_size > 0 {
+                        Value::Bytes(r.take(n.byte_size as usize)?.to_vec())
                     } else {
                         let mut f = Vec::with_capacity(kids.len());
                         for k in kids {
-                            f.push((self.nodes[k].name.clone(), self.value(r, k, refs)?));
+                            f.push((self.nodes[k].name.clone(), self.value(r, k, refs, legacy)?));
                         }
                         Value::Struct(Fields(f))
                     }
@@ -162,7 +229,7 @@ impl TypeTree {
         Ok(v)
     }
 
-    fn array(&self, r: &mut Reader, i: usize, refs: &[RefType]) -> Result<Value> {
+    fn array(&self, r: &mut Reader, i: usize, refs: &[RefType], legacy: bool) -> Result<Value> {
         let kids = self.children(i);
         ensure!(kids.len() == 2, "type tree array {} without size and data", self.nodes[i].name);
         let n = r.i32()?;
@@ -189,7 +256,7 @@ impl TypeTree {
         }
         let mut out = Vec::with_capacity(n.min(1 << 16));
         for _ in 0..n {
-            out.push(self.value(r, kids[1], refs)?);
+            out.push(self.value(r, kids[1], refs, legacy)?);
         }
         Ok(Value::Array(out))
     }
@@ -234,7 +301,7 @@ fn registry(r: &mut Reader, refs: &[RefType]) -> Result<Value> {
                 .with_context(|| format!("SerializeReference type {namespace}.{class} ({assembly}) has no type tree"))?;
             let mut fields = Vec::new();
             for k in t.tree.children(0) {
-                fields.push((t.tree.nodes[k].name.clone(), t.tree.value(r, k, refs)?));
+                fields.push((t.tree.nodes[k].name.clone(), t.tree.value(r, k, refs, false)?));
             }
             Value::Struct(Fields(fields))
         };

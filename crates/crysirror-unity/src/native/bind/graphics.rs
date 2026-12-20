@@ -5,6 +5,7 @@
 //! Recognized cooked material passes evaluate their original pixel semantics.
 //! Other material blits currently copy the source and report the shader once.
 mod weather;
+pub(super) mod vertex_lights_56;
 mod copy;
 pub(crate) mod offscreen;
 pub(super) use offscreen::render_meshes_to_target;
@@ -283,6 +284,7 @@ fn gpu_projection_tracks_reversed_z_and_target_y() {
 }
 
 pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
+    vertex_lights_56::install(vm, e);
     const G: &str = "UnityEngine.Graphics";
     on(vm, e, G, &["Blit", "Blit2"], 2, true, |e, _, a| {
         blit_target(e, id_of(e, &a[0])?, id_of(e, &a[1])?, Vec2::ONE, Vec2::ZERO)?;
@@ -497,7 +499,7 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         gl(e, &mut |g| g.model_view *= m)?;
         Ok(None)
     });
-    on(vm, e, GL, &["SetViewMatrix_Injected", "INTERNAL_CALL_SetViewMatrix"], 1, true, move |e, vm, a| {
+    on(vm, e, GL, &["SetViewMatrix_Injected", "INTERNAL_CALL_SetViewMatrix", "INTERNAL_set_modelview"], 1, true, move |e, vm, a| {
         let m = e.layouts.mat4(vm, &a[0])?;
         gl(e, &mut |g| g.model_view = m)?;
         Ok(None)
@@ -507,7 +509,7 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         gl(e, &mut |g| g.projection = m)?;
         Ok(None)
     });
-    on(vm, e, GL, &["GetWorldViewMatrix_Injected", "INTERNAL_CALL_GetWorldViewMatrix"], 1, true, |e, vm, a| {
+    on(vm, e, GL, &["GetWorldViewMatrix_Injected", "INTERNAL_CALL_GetWorldViewMatrix", "INTERNAL_get_modelview"], 1, true, |e, vm, a| {
         let m = e.gfx()?.gl.model_view;
         e.layouts.put_mat4(vm, &a[0], m)?;
         Ok(None)

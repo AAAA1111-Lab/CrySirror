@@ -5,7 +5,7 @@ mod dynamic;
 use crate::player_scene::StartupScene;
 use anyhow::{Context, Result};
 use crysirror_dotnet::clr::{
-    Error, ObjectRef, Runtime, TypeHandle, Value, heap::RootedObject, runtime::MethodKey,
+    Error, ObjectRef, Runtime, TypeHandle, Value, heap::RootedObject, metadata::{Assembly, TypeSig}, runtime::MethodKey,
 };
 use std::{
     collections::HashMap,
@@ -278,23 +278,98 @@ pub(crate) fn install_identity(vm: &mut Runtime) {
     );
 }
 
-/// Unity 5.6 registers MonoBehaviour::.ctor at a return-only native entry
-/// (Windows x64 RVA 0x828730). Scene attachment supplies the native identity.
-/// The later CoreModule ABI provides the managed Behaviour constructor chain.
-pub(crate) fn install_legacy_constructor(vm: &mut Runtime, version: &str) -> Result<()> {
-    if !version.starts_with("5.6.") {
-        return Ok(());
-    }
-    let Some(module) = vm
-        .assemblies()
-        .find(|(_, a)| a.name == "UnityEngine")
+pub(crate) fn original_unity3_assembly(assembly: &Assembly, version: &str) -> bool {
+    let mvid = match version {
+        "3.0.0f5" => [0xbd, 0x07, 0x22, 0xce, 0x93, 0x26, 0x7f, 0x4b, 0xa7, 0x05, 0x62, 0xb2, 0x65, 0x1d, 0x02, 0xfd],
+        "3.1.0f4" => [0x42, 0x4b, 0xd5, 0xa7, 0xdf, 0xc0, 0x65, 0x41, 0xbe, 0x50, 0xf7, 0xf7, 0x64, 0x76, 0xc2, 0x74],
+        crate::player::legacy3::UNITY_35 => [
+            0x97, 0x7c, 0x68, 0x15, 0x78, 0x1e, 0xb1, 0x43, 0x9a, 0x72, 0x8c, 0x5f, 0x0a,
+            0xd4, 0x9c, 0x85,
+        ],
+        _ => return false,
+    };
+    assembly.name == "UnityEngine" && assembly.module_version_id == mvid
+}
+
+pub(crate) fn original_unity3_engine(vm: &Runtime, version: &str) -> Option<usize> {
+    vm.assemblies()
+        .find(|(_, assembly)| original_unity3_assembly(assembly, version))
         .map(|(id, _)| id)
-    else {
+}
+
+// A version string is not enough to identify the standalone native ABI.
+// UnityEngine.dll ModuleVersionId is the exact official Mono module for
+// the two original Windows x64 executions used as the lifecycle oracle.
+pub(crate) fn original_windows_mono56(vm: &Runtime, version: &str) -> bool {
+    crate::player::legacy5::original_windows_mono56(vm, version)
+}
+
+/// Exact Win64 Mono scene and exception metadata.
+#[derive(Clone, Copy)]
+pub(crate) struct Win64MonoScene17 {
+    pub(crate) module: usize,
+    pub(crate) argument_ref: u32,
+    pub(crate) index_ref: u32,
+}
+
+pub(crate) fn win64_mono_scene17(vm: &Runtime, version: &str, target: i32) -> Option<Win64MonoScene17> {
+    if target != 19 {
+        return None;
+    }
+    let (name, mvid, argument_rid, index_rid) = match version {
+        "2017.1.5f1" => ("UnityEngine", [
+            0xa6, 0xd0, 0x74, 0x2a, 0x1b, 0x18, 0x08, 0x4b, 0x9d, 0xcc, 0x36, 0xd9, 0x0f, 0xb1, 0x45, 0x3c,
+        ], 44, 65),
+        "2017.2.5f1" => ("UnityEngine.CoreModule", [
+            0xd2, 0xef, 0xbb, 0x21, 0xf2, 0xbc, 0x36, 0x4f, 0x89, 0x8b, 0x34, 0x07, 0x46, 0x58, 0x6b, 0x64,
+        ], 44, 66),
+        "2017.3.1f1" => ("UnityEngine.CoreModule", [
+            0x9e, 0x93, 0x58, 0x4b, 0x7a, 0x89, 0x34, 0x4c, 0x94, 0x2e, 0xfe, 0x34, 0x4a, 0xe2, 0x50, 0xa9,
+        ], 48, 71),
+        _ => return None,
+    };
+    vm.assemblies().find_map(|(module, asm)| {
+        (asm.name == name && asm.module_version_id == mvid).then_some(Win64MonoScene17 {
+            module, argument_ref: 0x0100_0000 | argument_rid, index_ref: 0x0100_0000 | index_rid,
+        })
+    })
+}
+
+/// These monolithic players register MonoBehaviour::.ctor at a return-only native entry.
+/// Scene attachment supplies the native identity.
+pub(crate) fn install_legacy_constructor(vm: &mut Runtime, version: &str) -> Result<()> {
+    let module = match version {
+        "5.3.8f2" | "5.4.6f3" | "5.5.6f1" => {
+            crate::player::legacy5::original_stock_mesh_engine(vm, version).map(|profile| profile.module)
+        }
+        version if version.starts_with("5.6.") => vm
+            .assemblies()
+            .find_map(|(id, assembly)| (assembly.name == "UnityEngine").then_some(id)),
+        _ => crate::player::original_main_data_engine(vm, version),
+    };
+    let Some(module) = module else {
         return Ok(());
     };
+    install_verified_constructor(vm, module)
+}
+
+pub(crate) fn install_early_2017_constructor(vm: &mut Runtime, version: &str, target: i32) -> Result<()> {
+    if version == "2017.1.5f1" && let Some(profile) = win64_mono_scene17(vm, version, target) {
+        install_verified_constructor(vm, profile.module)?;
+    }
+    Ok(())
+}
+
+fn install_verified_constructor(vm: &mut Runtime, module: usize) -> Result<()> {
     let ctor = vm.find_method(module, "UnityEngine.MonoBehaviour", ".ctor", 0)?;
     let def = vm.assembly(module)?.method(ctor.token)?;
-    if def.body.is_none() && def.impl_flags & 0x1000 != 0 {
+    if def.body.is_none()
+        && def.impl_flags & 0x1000 != 0
+        && def.signature.has_this
+        && def.signature.params.is_empty()
+        && def.signature.generic_arity == 0
+        && def.signature.return_type == TypeSig::Void
+    {
         vm.bind(
             MethodKey::new("UnityEngine.MonoBehaviour", ".ctor", &[], false),
             |_, _| Ok(None),

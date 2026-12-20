@@ -14,6 +14,17 @@ pub(crate) struct Resident {
 
 const CLIP: &str = "UnityEngine.AudioClip";
 
+/// Imported clips decode on demand only in decompressed load mode.
+pub(super) fn prepare_readback(e: &Engine, id: i32) -> R<bool> {
+    if e.audio()?.runtime_clips.contains_key(&id) {
+        return Ok(true);
+    }
+    Ok(props::get_num(e, id, "m_LoadType", 0.)? == 0.0
+        && super::loading::request(e, id, true)?
+        && e.audio()?.runtime_clips.contains_key(&id))
+}
+
+
 pub(super) fn install(vm: &mut Runtime, e: &Shared) {
     on(
         vm,
@@ -59,21 +70,16 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
                     return Err(host("AudioClip sample buffer"));
                 };
                 let count = elements.len();
-                if !e.audio()?.runtime_clips.contains_key(&id) {
-                    let readable = props::get_num(e, id, "m_LoadType", 0.)? == 0.
-                        && super::loading::request(e, id, true)?
-                        && e.audio()?.runtime_clips.contains_key(&id);
-                    if !readable {
-                        if !writing {
-                            for i in 0..count {
-                                vm.write_byref(
-                                    &ManagedByRef::ArrayElement { array, index: i },
-                                    Value::F32(0.),
-                                )?;
-                            }
+                if !prepare_readback(e, id)? {
+                    if !writing {
+                        for i in 0..count {
+                            vm.write_byref(
+                                &ManagedByRef::ArrayElement { array, index: i },
+                                Value::F32(0.),
+                            )?;
                         }
-                        return Ok(boolean(false));
                     }
+                    return Ok(boolean(false));
                 }
                 let mut audio = e.audio()?;
                 let pcm = audio
@@ -119,10 +125,20 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
 }
 
 fn create(e: &Engine, vm: &mut Runtime, a: &[Value]) -> R<Option<Value>> {
-    let id = e.world()?.id(&a[0])?;
     let name = text(vm, &a[1])?;
-    let (frames, channels, rate) = (a[2].as_i32()?, a[3].as_i32()?, a[4].as_i32()?);
-    if bool_arg(&a[5])? {
+    create_resident(e, vm, &a[0], name, &a[2..])
+}
+
+pub(super) fn create_resident(
+    e: &Engine,
+    vm: &mut Runtime,
+    clip: &Value,
+    name: String,
+    args: &[Value],
+) -> R<Option<Value>> {
+    let id = e.world()?.id(clip)?;
+    let (frames, channels, rate) = (args[0].as_i32()?, args[1].as_i32()?, args[2].as_i32()?);
+    if bool_arg(&args[3])? {
         return Err(host(
             "streamed AudioClip callbacks require an audio playback cursor",
         ));
@@ -151,7 +167,7 @@ fn create(e: &Engine, vm: &mut Runtime, a: &[Value]) -> R<Option<Value>> {
         );
     })?;
     if !vm
-        .get_field(a[0].as_object()?, "m_PCMReaderCallback")?
+        .get_field(clip.as_object()?, "m_PCMReaderCallback")?
         .is_null()
     {
         let float = TypeHandle::builtin(12);
@@ -168,7 +184,7 @@ fn create(e: &Engine, vm: &mut Runtime, a: &[Value]) -> R<Option<Value>> {
         buffer.resize(n, zero);
         let buf = vm.new_array(float, buffer)?;
         let _root = vm.root(buf)?;
-        vm.invoke(callback, &[a[0].clone(), Value::Object(buf)])?;
+        vm.invoke(callback, &[clip.clone(), Value::Object(buf)])?;
         let ObjectData::Array { elements, .. } = vm.heap.get(buf)? else {
             return Err(host("invalid PCM callback buffer"));
         };

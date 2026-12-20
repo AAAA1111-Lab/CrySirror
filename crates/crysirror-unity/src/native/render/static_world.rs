@@ -8,6 +8,12 @@ mod model;
 pub(crate) mod volumes;
 pub(crate) mod programs;
 mod skin;
+#[cfg(test)]
+mod renderer_shared_materials_tests;
+#[cfg(test)]
+mod renderer_property_block_tests;
+#[cfg(test)]
+mod skinned_root_bone_tests;
 pub(crate) use skin::bake_mesh;
 #[cfg(test)]
 mod tests;
@@ -19,6 +25,14 @@ use super::super::{
     world::Kind,
 };
 use crate::{gltf, world6::UnityMaterial};
+
+/// The draw extraction uses the renderer's override instead of the mesh
+/// AABB only when that renderer has one. The box is already in world space.
+pub(crate) fn renderer_override_outside(
+    e: &Engine, renderer_id: i32, clip: Mat4,
+) -> crate::native::R<Option<bool>> {
+    Ok(renderer::world_bounds_override(e, renderer_id)?.map(|bounds| lod::outside(clip, bounds)))
+}
 use anyhow::{Context, Result};
 use crysirror_core::{path::VfsPath, service::HostServices, state::ClientId};
 use crysirror_dotnet::clr::Runtime;
@@ -883,6 +897,9 @@ impl Presentation {
         } else { None };
         let mut uploads = Vec::new();
         self.batch_bounds.retire();
+        // Once per extraction; don't acquire the Gfx lock again for each
+        // mesh in the common case that no renderer overrides its bounds.
+        let have_bounds_overrides = !e.gfx()?.renderer_bounds.is_empty();
         self.image_uris.retain(|_, uri| uri.strong_count() != 0);
         let mut shadow_only = 0usize;
         let mut rejected_batches = 0usize;
@@ -996,23 +1013,15 @@ impl Presentation {
                         continue;
                     };
                     let (fields, file) = props::component_fields(e, id)?;
-                    let batch = fields.fields("m_StaticBatchInfo").and_then(|s| {
-                        let n = usize::try_from(s.int("subMeshCount")?).ok()?;
-                        (n > 0).then_some((usize::try_from(s.int("firstSubMesh")?).ok()?, n))
-                    });
+                    let batch = renderer::static_batch_range(&fields);
                     // A simulated Cloth replaces the skinned mesh with its
                     // renderer-local result.
                     let cloth = crate::native::bind::cloth::render_mesh(e, id)?;
-                    let (mut matrix, name, skinned) = {
+                    let mut matrix = renderer::draw_matrix(e, vm, id, &fields, file, batch.is_some())?;
+                    let (name, skinned) = {
                         let w = e.world()?;
                         let go = w.owner(id)?;
-                        let m = if batch.is_some() {
-                            Mat4::IDENTITY
-                        } else {
-                            w.world_matrix(w.transform_of(go)?)?
-                        };
                         (
-                            m,
                             super::super::world::entity_label(&w.obj(go)?.name, id),
                             w.obj(id)?.class == renderer::CLASS_SKINNED_MESH_RENDERER && cloth.is_none(),
                         )
@@ -1062,7 +1071,14 @@ impl Presentation {
                         3 => ShadowCasting::Only,
                         _ => ShadowCasting::On,
                     };
-                    let outside = if !skinned && cloth.is_none() {
+                    let override_outside = if have_bounds_overrides {
+                        renderer_override_outside(e, id, clip)?
+                    } else {
+                        None
+                    };
+                    let outside = if let Some(outside) = override_outside {
+                        outside
+                    } else if !skinned && cloth.is_none() {
                         let data = mesh::mesh(e, mid)?;
                         let bounds = match batch {
                             Some(range) => self.batch_bounds.get(mid, &data, range),
@@ -1094,10 +1110,7 @@ impl Presentation {
                         let deformation = match (&rig, &skin_data) {
                             (Some(rig), Some(k)) => {
                                 let made = (|| -> Result<(programs::Deformation, Mat4)> {
-                                    let root = match props::object_id(e, vm, id, "m_RootBone")? {
-                                        Some(r) if !rig.bones.is_empty() => e.world()?.world_matrix(r)?,
-                                        _ => renderer_world,
-                                    };
+                                    let root = skin::draw_space(e, vm, id, !rig.bones.is_empty(), renderer_world)?;
                                     let frames = skin::frame_weights(&k.shapes, &props::floats(fields.get("m_BlendShapeWeights"), 0).unwrap_or_default())?;
                                     let palette = if rig.bones.is_empty() { Vec::new() } else { skin::palette(e, rig, k, root)? };
                                     Ok((programs::Deformation { palette, frames }, root))
@@ -1538,3 +1551,6 @@ mod particle_residency {
         assert!(key.needs_instance(None));
     }
 }
+
+#[cfg(test)]
+mod modern_lightmap_tests;

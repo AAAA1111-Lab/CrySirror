@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Unity 4.x serialized files (`level*`, `mainData`, `*.assets`; format 9)
-//! read as engine-owned data. Player builds of this generation carry no type
-//! trees, so each supported class has a fixed reader for the recorded Unity
-//! version; unknown versions and classes fail visibly. The optional `managed-runtime` feature loads Unity Mono assemblies into a caller-owned
+//! Unity serialized files read as engine-owned data. Unity 1.5 and 1.6
+//! format-5 files store recursive type trees in their big-endian footer.
+//! Formats 6–9 cover later recursive serialized files. Unity 3.x and 4.x
+//! standalone player files can omit those trees. The optional
+//! `managed-runtime` feature loads Unity Mono assemblies into a caller-owned
 //! interpreter. The serialized-file readers do not execute code.
 //!
 //! Layout of format 9 (big-endian header, then the declared endianness):
@@ -20,6 +21,14 @@ pub mod events;
 pub mod classes;
 pub mod gltf;
 pub mod humanoid;
+mod legacy_serialized;
+pub mod legacy_scene;
+mod modern_trees;
+mod builtin28;
+#[cfg(all(test, feature = "player"))]
+mod builtin28_tests;
+#[cfg(feature = "legacy-web")]
+pub mod legacy_web;
 pub mod managed;
 #[cfg(feature = "managed-runtime")]
 pub mod managed_runtime;
@@ -93,13 +102,15 @@ pub struct ObjectInfo {
     pub size: u32,
     pub type_id: i32,
     pub class_id: i32,
-    /// Index into [`SerializedFile::types`] (format ≥ 16).
+    /// Index into [`SerializedFile::types`] when the file declares the type.
     pub type_index: Option<usize>,
 }
 
-/// A serialized type entry (format ≥ 13): class, script and type tree.
+/// A type tree and its serialized identity.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SerializedType {
+    /// Class ID in modern formats. In formats 5–9 this is the original
+    /// signed type ID. The class is stored in each `ObjectInfo` instead.
     pub class_id: i32,
     pub script_type_index: i16,
     pub script_id: Option<[u8; 16]>,
@@ -121,10 +132,12 @@ impl PPtr {
 }
 
 pub struct SerializedFile {
+    /// Engine version from serialized metadata. Formats 5 and 6 have no version string.
     pub unity_version: String,
     pub platform: i32,
-    /// Serialized file format (9 for Unity 4, 17 for Unity 5.6, 22 for Unity 2020+).
+    /// Serialized file format (5 in the Unity 1.x builds verified here).
     pub format: u32,
+    big_endian: bool,
     pub types: Vec<SerializedType>,
     /// Format ≥ 20 reference types (`[SerializeReference]` classes).
     pub ref_types: Vec<typetree::RefType>,
@@ -153,12 +166,18 @@ impl SerializedFile {
     pub fn open(source: Arc<dyn AssetReader>) -> Result<Self> {
         let length = source.len().map_err(|e| anyhow::anyhow!("Unity file length: {e}"))?;
         let mut header = [0u8; 48];
-        read_exact(source.as_ref(), 0, &mut header[..20])?;
+        read_exact(source.as_ref(), 0, &mut header[..16])?;
         let be = |h: &[u8], at: usize| u32::from_be_bytes(h[at..at + 4].try_into().unwrap());
         let format = be(&header, 8);
         match format {
-            9 => Self::open_9(source, length, &header),
-            17 | 21 => {
+            5..=9 => {
+                if format == 9 {
+                    read_exact(source.as_ref(), 16, &mut header[16..20])?;
+                }
+                Self::open_recursive(source, length, &header)
+            }
+            15..=21 => {
+                read_exact(source.as_ref(), 16, &mut header[16..20])?;
                 let (size, offset) = (be(&header, 0) as u64, be(&header, 12) as u64);
                 ensure!(header[16] == 0 && be(&header, 4) as u64 == length, "invalid Unity serialized header");
                 ensure!(size <= MAX_METADATA_BYTES && 20 + size <= offset && offset <= length, "Unity serialized metadata extent");
@@ -166,14 +185,15 @@ impl SerializedFile {
                 read_exact(source.as_ref(), 20, &mut meta)?;
                 Self::metadata(source, length, offset, &meta, format)
             }
-            22 => {
+            22..=29 => {
                 read_exact(source.as_ref(), 0, &mut header)?;
                 let be64 = |at: usize| u64::from_be_bytes(header[at..at + 8].try_into().unwrap());
-                let (metadata_size, file_size, data_offset) = (be(&header, 20), be64(24), be64(32));
-                ensure!(header[16] == 0, "big-endian Unity data is unsupported");
+                let metadata_size = if format == 22 { u64::from(be(&header, 20)) } else { be64(16) };
+                let (file_size, data_offset) = (be64(24), be64(32));
+                ensure!(header[if format == 22 { 16 } else { 40 }] == 0, "big-endian Unity data is unsupported");
                 ensure!(file_size == length, "Unity file size mismatch");
-                ensure!(u64::from(metadata_size) <= MAX_METADATA_BYTES && 48 + u64::from(metadata_size) <= length, "Unity metadata size");
-                ensure!(data_offset <= length, "Unity data offset");
+                ensure!(metadata_size <= MAX_METADATA_BYTES && 48 + metadata_size <= length, "Unity metadata size");
+                ensure!(48 + metadata_size <= data_offset && data_offset <= length, "Unity data offset");
                 let mut meta = vec![0u8; metadata_size as usize];
                 read_exact(source.as_ref(), 48, &mut meta)?;
                 Self::metadata(source, length, data_offset, &meta, format)
@@ -182,35 +202,66 @@ impl SerializedFile {
         }
     }
 
-    /// Format 22 metadata (Unity 2020.1+): type tree types, 64-bit object
-    /// offsets, script types, externals, reference types, user information.
+    /// The blob type-tree layout has 64-bit path IDs. The early object
+    /// tables store per-object script indices, with signed type keys in 15.
     fn metadata(source: Arc<dyn AssetReader>, length: u64, data_offset: u64, meta: &[u8], format: u32) -> Result<Self> {
         let mut r = Reader::new(meta);
         let unity_version = r.cstring()?;
         let platform = r.i32()?;
         let type_trees = r.bool()?;
-        let type_count = r.count(23)?;
+        let min_type_size = match format { 15 => 20, 16 => 21, _ => 23 };
+        let type_count = r.count(min_type_size)?;
+        ensure!(type_count <= MAX_OBJECTS, "Unity serialized type limit");
         let mut types = Vec::with_capacity(type_count);
-        for _ in 0..type_count {
-            types.push(read_type(&mut r, type_trees, format)?);
+        let mut type_keys = HashMap::new();
+        let mut framed_types = Vec::new();
+        for index in 0..type_count {
+            let (mut ty, frame) = read_type(&mut r, type_trees, format)?;
+            if format == 15 {
+                let key = ty.class_id;
+                ensure!(type_keys.insert(key, index).is_none(), "duplicate Unity type key {key}");
+                if key < 0 {
+                    ty.class_id = class_id::MONO_BEHAVIOUR;
+                }
+            }
+            types.push(ty);
+            if let Some(frame) = frame {
+                framed_types.push((index, frame));
+            }
         }
         let count = r.count(20)?;
         ensure!(count <= MAX_OBJECTS, "Unity object limit");
         let mut objects = Vec::with_capacity(count);
         let mut by_path = HashMap::with_capacity(count);
         for i in 0..count {
-            // Object entries align to 4 bytes from the metadata start
-            // (the metadata itself starts 4-aligned at 48).
+            // The object table and both supported header sizes align to four bytes.
             r.align()?;
             let path_id = r.i64()?;
             let relative = if format < 22 { u64::from(r.u32()?) } else { u64::try_from(r.i64()?).context("negative Unity object offset")? };
             let offset = data_offset.checked_add(relative).context("Unity object offset overflow")?;
             let size = r.u32()?;
-            let type_index = r.i32()?;
-            let ti = usize::try_from(type_index).ok().filter(|t| *t < types.len()).with_context(|| format!("Unity object {path_id} type index {type_index}"))?;
+            let type_id = r.i32()?;
+            let ti = if format == 15 {
+                let class = i32::from(r.u16()?);
+                let &index = type_keys.get(&type_id)
+                    .with_context(|| format!("Unity object {path_id} unknown type key {type_id}"))?;
+                ensure!(types[index].class_id == class, "Unity object {path_id} inconsistent class {class} for type {type_id}");
+                index
+            } else {
+                usize::try_from(type_id).ok().filter(|index| *index < types.len())
+                    .with_context(|| format!("Unity object {path_id} type index {type_id}"))?
+            };
+            if format < 17 {
+                let script = r.i16()?;
+                ensure!(r.u8()? <= 1, "Unity object {path_id} invalid stripped flag");
+                let slot = &mut types[ti].script_type_index;
+                ensure!(script >= -1 && (*slot == -1 || *slot == script),
+                    "Unity object {path_id} conflicting script index {script}");
+                *slot = script;
+            }
             ensure!(u64::from(size) <= MAX_OBJECT_BYTES && offset <= length && u64::from(size) <= length - offset, "Unity object {path_id} outside the file");
             ensure!(by_path.insert(path_id, i).is_none(), "duplicate Unity path id {path_id}");
-            objects.push(ObjectInfo { path_id, offset, size, type_id: type_index, class_id: types[ti].class_id, type_index: Some(ti) });
+            objects.push(ObjectInfo { path_id, offset, size, type_id, class_id: types[ti].class_id, type_index: Some(ti) });
         }
         let scripts = r.count(12)?;
         for _ in 0..scripts {
@@ -227,88 +278,84 @@ impl SerializedFile {
             let _kind = r.i32()?;
             externals.push(r.cstring()?);
         }
-        let ref_count = if format == 17 { 0 } else { r.count(23)? };
+        let ref_count = if format < 20 { 0 } else { r.count(23)? };
         let mut ref_types = Vec::with_capacity(ref_count);
+        let mut framed_ref_types = Vec::new();
         for _ in 0..ref_count {
-            let (t, names) = read_ref_type(&mut r, type_trees, format)?;
-            if let (Some(tree), Some((class, namespace, assembly))) = (t.tree, names) {
-                ref_types.push(typetree::RefType { class, namespace, assembly, tree });
+            let (t, names, frame) = read_ref_type(&mut r, type_trees, format)?;
+            if let Some((class, namespace, assembly)) = names {
+                if let Some(tree) = t.tree {
+                    ref_types.push(typetree::RefType { class, namespace, assembly, tree });
+                } else if let Some(frame) = frame {
+                    framed_ref_types.push((class, namespace, assembly, frame));
+                }
             }
         }
-        Ok(Self { unity_version, platform, format, types, ref_types, objects, externals, external_guids, by_path, source })
+        if format >= 23 {
+            let shared = if format >= 26 {
+                modern_trees::read_shared_trees(&mut r, format)?
+            } else {
+                modern_trees::SharedTrees::new()
+            };
+            let _user_information = r.cstring()?;
+            modern_trees::read_component_tables(&mut r, format)?;
+            ensure!(r.remaining() == 0, "trailing Unity serialized metadata");
+
+            let mut budget = 1 << 20;
+            for (index, frame) in framed_types {
+                types[index].tree = frame.resolve(&shared, &mut budget)?;
+            }
+            for (class, namespace, assembly, frame) in framed_ref_types {
+                if let Some(tree) = frame.resolve(&shared, &mut budget)? {
+                    ref_types.push(typetree::RefType { class, namespace, assembly, tree });
+                }
+            }
+        }
+        Ok(Self { unity_version, platform, format, big_endian: false, types, ref_types, objects, externals, external_guids, by_path, source })
     }
 
-    fn open_9(source: Arc<dyn AssetReader>, length: u64, header: &[u8]) -> Result<Self> {
-        let be = |at: usize| u32::from_be_bytes(header[at..at + 4].try_into().unwrap());
-        let (metadata_size, file_size, format, data_offset) = (be(0), be(4), be(8), be(12));
-        ensure!(format == 9, "unsupported Unity serialized format {format}");
-        ensure!(u64::from(file_size) == length, "Unity file size mismatch");
-        ensure!(u64::from(metadata_size) <= MAX_METADATA_BYTES, "Unity metadata size");
-        ensure!(header[16] == 0, "big-endian Unity data is unsupported");
-        ensure!(u64::from(data_offset) <= length, "Unity data offset");
-        // Player files of this generation place the metadata after the header.
-        ensure!(20 + u64::from(metadata_size) <= length, "Unity metadata outside the file");
-        let mut meta = vec![0u8; metadata_size as usize];
-        read_exact(source.as_ref(), 20, &mut meta)?;
-        let mut r = Reader::new(&meta);
-        let unity_version = r.cstring()?;
-        ensure!(unity_version.starts_with("4."), "unsupported Unity version {unity_version}");
-        let platform = r.i32()?;
-        let types = r.i32()?;
-        ensure!(types == 0, "Unity type trees are not supported by this reader");
-        let _reserved = r.i32()?;
-        let count = r.count(20)?;
-        ensure!(count <= MAX_OBJECTS, "Unity object limit");
-        let mut objects = Vec::with_capacity(count);
-        let mut by_path = HashMap::with_capacity(count);
-        for i in 0..count {
-            let path_id = i64::from(r.i32()?);
-            let offset = u64::from(r.u32()?) + u64::from(data_offset);
-            let size = r.u32()?;
-            let type_id = r.i32()?;
-            let class_id = i32::from(r.i16()?);
-            let _destroyed = r.i16()?;
-            ensure!(
-                u64::from(size) <= MAX_OBJECT_BYTES && offset <= length && u64::from(size) <= length - offset,
-                "Unity object {path_id} outside the file"
-            );
-            ensure!(by_path.insert(path_id, i).is_none(), "duplicate Unity path id {path_id}");
-            objects.push(ObjectInfo { path_id, offset, size, type_id, class_id, type_index: None });
-        }
-        let externals_count = r.count(22)?;
-        let mut externals = Vec::with_capacity(externals_count);
-        let mut external_guids = Vec::with_capacity(externals_count);
-        for _ in 0..externals_count {
-            let _asset_path = r.cstring()?;
-            external_guids.push(r.take(16)?.try_into().unwrap());
-            let _kind = r.i32()?;
-            externals.push(r.cstring()?);
-        }
-        Ok(Self { unity_version, platform, format: 9, types: Vec::new(), ref_types: Vec::new(), objects, externals, external_guids, by_path, source })
-    }
-
-    /// The type tree of an object (format ≥ 13 files with type trees).
+    /// The type tree declared for an object by its file.
     pub fn tree(&self, info: &ObjectInfo) -> Option<&typetree::TypeTree> {
         info.type_index.and_then(|i| self.types.get(i)).and_then(|t| t.tree.as_deref())
     }
 
     /// Decode an object under its type tree.
     pub fn decode(&self, info: &ObjectInfo) -> Result<managed::Fields> {
+        if builtin28::matches(self, info) {
+            return builtin28::decode(self, info);
+        }
         let tree = self.tree(info).with_context(|| format!("Unity object {} has no type tree", info.path_id))?;
-        tree.decode_with(&self.bytes(info)?, &self.ref_types)
+        self.decode_tree(info, tree)
     }
 
     /// Decode an object under its own type tree, else the registry's tree
     /// for its class or script (player files are built without trees).
     pub fn decode_using(&self, info: &ObjectInfo, registry: &TreeRegistry) -> Result<managed::Fields> {
-        if let Some(tree) = self.tree(info) {
-            return tree.decode_with(&self.bytes(info)?, &self.ref_types);
+        if builtin28::matches(self, info) {
+            return builtin28::decode(self, info);
+        }
+        if self.tree(info).is_some() {
+            return self.decode(info);
         }
         let ty = info.type_index.and_then(|i| self.types.get(i));
         let tree = registry
             .lookup(info.class_id, ty.and_then(|t| t.script_id))
             .with_context(|| format!("Unity object {} (class {}) has no type tree in the file or the registry", info.path_id, info.class_id))?;
-        tree.decode_with(&self.bytes(info)?, &self.ref_types)
+        self.decode_tree(info, tree)
+    }
+
+    fn decode_tree(&self, info: &ObjectInfo, tree: &typetree::TypeTree) -> Result<managed::Fields> {
+        if self.format >= 25 && matches!(info.class_id, -1 | class_id::MONO_BEHAVIOUR) {
+            // Script objects can insert a leading managed reference registry
+            // which is no longer represented in their ordinary type tree.
+            anyhow::bail!("unsupported Unity script object layout (serialized format {})", self.format);
+        }
+        let bytes = self.bytes(info)?;
+        if self.format <= 9 {
+            tree.decode_legacy(&bytes, self.big_endian)
+        } else {
+            tree.decode_with(&bytes, &self.ref_types)
+        }
     }
 
     pub fn object(&self, path_id: i64) -> Option<&ObjectInfo> {
@@ -377,6 +424,11 @@ impl TreeRegistry {
 
     /// Record the trees of a file (the first tree of a key wins).
     pub fn add(&mut self, file: &SerializedFile) {
+        // The registry supplies modern player type trees. Legacy files
+        // use a different path ID width and may use a different byte order.
+        if file.format <= 9 {
+            return;
+        }
         for t in &file.types {
             let Some(tree) = &t.tree else { continue };
             match (t.class_id, t.script_id) {
@@ -432,38 +484,65 @@ impl TreeRegistry {
     }
 }
 
-/// A format-22 `SerializedType` (reference types carry class names).
-fn read_type(r: &mut Reader, type_trees: bool, format: u32) -> Result<SerializedType> {
+/// A blob-format `SerializedType` (reference types carry class names).
+fn read_type(r: &mut Reader, type_trees: bool, format: u32) -> Result<(SerializedType, Option<modern_trees::TreeFrame>)> {
     let class_id = r.i32()?;
-    let _stripped = r.u8()?;
-    let script_type_index = r.i16()?;
-    let script_id = if class_id == class_id::MONO_BEHAVIOUR { Some(r.take(16)?.try_into()?) } else { None };
+    if format >= 16 {
+        let stripped = r.u8()?;
+        ensure!(format != 16 || stripped <= 1, "invalid Unity stripped type flag");
+    }
+    let script_type_index = if format >= 17 { r.i16()? } else { -1 };
+    let has_script = if format == 15 {
+        class_id < 0
+    } else {
+        class_id == class_id::MONO_BEHAVIOUR || (format >= 23 && (class_id == -1 || script_type_index >= 0))
+    };
+    let script_id = if has_script { Some(r.take(16)?.try_into()?) } else { None };
     let type_hash = r.take(16)?.try_into()?;
     let mut tree = None;
+    let mut frame = None;
     if type_trees {
-        tree = Some(std::sync::Arc::new(typetree::TypeTree::read_blob(r, format)?));
+        (tree, frame) = read_type_tree(r, format)?;
         if format >= 21 {
             let deps = r.count(4)?;
             r.take(deps * 4)?;
         }
     }
-    Ok(SerializedType { class_id, script_type_index, script_id, type_hash, tree })
+    Ok((SerializedType { class_id, script_type_index, script_id, type_hash, tree }, frame))
 }
 
-/// A format-22 reference `SerializedType` with its class, namespace and
-/// assembly names.
-fn read_ref_type(r: &mut Reader, type_trees: bool, format: u32) -> Result<(SerializedType, Option<(String, String, String)>)> {
+/// Reference identity names are present starting with format 21.
+type RefTypeNames = (String, String, String);
+
+fn read_ref_type(r: &mut Reader, type_trees: bool, format: u32) -> Result<(SerializedType, Option<RefTypeNames>, Option<modern_trees::TreeFrame>)> {
     let class_id = r.i32()?;
     let _stripped = r.u8()?;
     let script_type_index = r.i16()?;
-    let script_id = if script_type_index >= 0 { Some(r.take(16)?.try_into()?) } else { None };
+    let has_script = class_id == class_id::MONO_BEHAVIOUR
+        || script_type_index >= 0
+        || (format >= 23 && class_id == -1);
+    let script_id = if has_script { Some(r.take(16)?.try_into()?) } else { None };
     let type_hash = r.take(16)?.try_into()?;
     if !type_trees {
-        return Ok((SerializedType { class_id, script_type_index, script_id, type_hash, tree: None }, None));
+        return Ok((SerializedType { class_id, script_type_index, script_id, type_hash, tree: None }, None, None));
     }
-    let tree = std::sync::Arc::new(typetree::TypeTree::read_blob(r, format)?);
-    let names = (r.cstring()?, r.cstring()?, r.cstring()?);
-    Ok((SerializedType { class_id, script_type_index, script_id, type_hash, tree: Some(tree) }, Some(names)))
+    let (tree, frame) = read_type_tree(r, format)?;
+    let names = if format >= 21 {
+        Some((r.cstring()?, r.cstring()?, r.cstring()?))
+    } else {
+        None
+    };
+    Ok((SerializedType { class_id, script_type_index, script_id, type_hash, tree }, names, frame))
+}
+
+fn read_type_tree(r: &mut Reader, format: u32) -> Result<(Option<Arc<typetree::TypeTree>>, Option<modern_trees::TreeFrame>)> {
+    if format < 23 {
+        return Ok((Some(Arc::new(typetree::TypeTree::read_blob(r, format)?)), None));
+    }
+    // A zero-sized frame indicates an external store. The object table can
+    // still be used, and decode reports the missing tree for that object.
+    let (_id, frame) = modern_trees::TreeFrame::read(r, format)?;
+    Ok((None, frame))
 }
 
 /// Unity class ids used by the readers.

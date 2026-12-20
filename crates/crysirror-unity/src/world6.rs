@@ -92,7 +92,10 @@ impl UnityMaterial {
                 .unwrap_or(&[])
                 .iter()
                 .filter_map(|e| match e {
-                    Value::Struct(s) => Some((s.string("first")?.to_owned(), s.get("second")?.clone())),
+                    Value::Struct(s) => {
+                        let name = s.string("first").or_else(|| s.fields("first")?.string("name"))?;
+                        Some((name.to_owned(), s.get("second")?.clone()))
+                    }
                     _ => None,
                 })
                 .collect()
@@ -832,10 +835,19 @@ fn assemble(scene: &Scene6, file: &str, roots: &[usize], assets: &mut dyn SceneA
                         None => holder,
                     });
                 }
-                anyhow::ensure!(mesh.bind_poses.len() == joints.len(), "skin of {} has {} bones for {} bind poses", mesh.name, joints.len(), mesh.bind_poses.len());
+                let bind_poses = if let Some(poses) = r.fields.array("m_BindPose").filter(|_| mesh.bind_poses.is_empty()) {
+                    // The Unity 2.1 renderer owns the original bind poses.
+                    let poses = crate::legacy_scene::read_bind_poses(poses)?;
+                    anyhow::ensure!(mesh.joints.iter().flatten().all(|&joint| usize::from(joint) < poses.len()),
+                        "skin of {} references a missing renderer bind pose", mesh.name);
+                    std::borrow::Cow::Owned(poses)
+                } else {
+                    std::borrow::Cow::Borrowed(mesh.bind_poses.as_slice())
+                };
+                anyhow::ensure!(bind_poses.len() == joints.len(), "skin of {} has {} bones for {} bind poses", mesh.name, joints.len(), bind_poses.len());
                 let index = chunk.glb.mesh6_full(holder, &mesh, range, &ids, true, options.morph_targets)?;
                 if let Some(index) = index {
-                    chunk.glb.bind_mesh_skin(holder, index, joints, &mesh.bind_poses)?;
+                    chunk.glb.bind_mesh_skin(holder, index, joints, &bind_poses)?;
                 }
                 return Ok(index.is_some());
             }
