@@ -75,6 +75,7 @@ adapter, not that every release, feature or platform has been tested.
 | [TyranoScript](engines/tyrano.md) | `tyrano` |
 | [Visual Novel Maker](engines/vnm.md) | `vnm` |
 | [WillPlus / AdvHD](engines/willplus.md) | `willplus` |
+| [YU-RIS / ERIS](engines/yuris.md) | `yuris` |
 
 ### Other project types
 

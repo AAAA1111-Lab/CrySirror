@@ -1,0 +1,1010 @@
+// SPDX-License-Identifier: MPL-2.0
+use super::{
+    CANVAS, Config, ENGINE_ID,
+    design::{self, Action},
+    source::*,
+};
+use anyhow::{Context, Result, bail, ensure};
+use crysirror_core::{
+    Error,
+    path::{Mount, VfsPath},
+    service::{
+        AudioAsset, AudioParameters, AudioPreparePhase, AudioRequest, ClientStorage, HostServices,
+        InputFrame, buttons,
+    },
+    state::ClientId,
+    vm::{VmAdapter, VmYield},
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc::{self, Receiver, TryRecvError},
+    },
+};
+
+const BG: u32 = 0x7900;
+const CURTAIN: u32 = 0x7901;
+const TEXT: u32 = 0x7902;
+const TEXT_BACK: u32 = 0x7903;
+const TITLE: u32 = 0x7920;
+const CHOICE: u32 = 0x7940;
+const BGM: u32 = 20;
+const SE: u32 = 21;
+const ADVANCE: u64 = buttons::ENTER | buttons::SPACE | buttons::MOUSE_LEFT;
+const LIMIT: usize = 2 * 1024 * 1024;
+const MAX_SNAPSHOT: usize = 8 * 1024 * 1024;
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SourceBundle {
+    scripts: Vec<String>,
+    title: String,
+    selection: String,
+    transitions: String,
+}
+
+struct Sources {
+    code: Program,
+    title: Vec<design::Button>,
+    choices: design::ChoiceGeometry,
+    rules: BTreeMap<u16, (String, u16)>,
+    identity: [u8; 32],
+    bundle: SourceBundle,
+}
+
+impl Sources {
+    fn load(
+        storage: &dyn ClientStorage,
+        cfg: &Config,
+        cancelled: impl Fn() -> bool,
+    ) -> Result<Self> {
+        let mut remaining = LIMIT;
+        let mut load = |path: &str| -> Result<String> {
+            ensure!(!cancelled(), "ERIS boot cancelled");
+            let reader = storage.open_asset(&VfsPath::new(Mount::Asset, path)?)?;
+            let length = usize::try_from(reader.len()?)?;
+            ensure!(
+                (1..=remaining.min(256 * 1024)).contains(&length),
+                "ERIS loose source byte limit"
+            );
+            remaining -= length;
+            let mut data = vec![0; length];
+            let mut offset = 0;
+            while offset < length {
+                ensure!(!cancelled(), "ERIS boot cancelled");
+                let end = (offset + 65536).min(length);
+                let n = reader.read_at(offset as u64, &mut data[offset..end])?;
+                ensure!(n > 0 && n <= end - offset, "incomplete ERIS source read");
+                offset += n;
+            }
+            decode(&data).with_context(|| format!("ERIS source {path}"))
+        };
+        let mut text = Vec::with_capacity(cfg.scripts.len());
+        for path in &cfg.scripts {
+            text.push(load(path)?);
+        }
+        Self::assemble(
+            SourceBundle {
+                scripts: text,
+                title: load(&format!(
+                    "{}/script/UserDesign/タイトル画面設計.txt",
+                    cfg.root
+                ))?,
+                selection: load(&format!("{}/script/UserDefine/選択肢定義.txt", cfg.root))?,
+                transitions: load(&format!(
+                    "{}/script/UserDefine/トランジション定義.txt",
+                    cfg.root
+                ))?,
+            },
+            cfg,
+        )
+    }
+
+    fn assemble(bundle: SourceBundle, cfg: &Config) -> Result<Self> {
+        ensure!(
+            bundle.scripts.len() == cfg.scripts.len(),
+            "ERIS source count mismatch"
+        );
+        let mut hash = Sha256::new();
+        let mut total = 0usize;
+        for piece in
+            bundle
+                .scripts
+                .iter()
+                .chain([&bundle.title, &bundle.selection, &bundle.transitions])
+        {
+            total = total
+                .checked_add(piece.len())
+                .context("ERIS decoded byte overflow")?;
+            ensure!(
+                !piece.is_empty()
+                    && piece.len() <= 512 * 1024
+                    && total <= LIMIT * 2
+                    && !piece.as_bytes().contains(&0),
+                "ERIS decoded source budget"
+            );
+            hash.update((piece.len() as u64).to_le_bytes());
+            hash.update(piece.as_bytes());
+        }
+        let code = Program::parse(&bundle.scripts)?;
+        let title = design::title(&bundle.title).context("parse loose ERIS title design")?;
+        let choices = design::selection(&bundle.selection)
+            .context("parse loose ERIS selection definition")?;
+        let rules = transition_rules(&bundle.transitions)
+            .context("parse loose ERIS transition definition")?;
+        Ok(Self {
+            code,
+            title,
+            choices,
+            rules,
+            identity: hash.finalize().into(),
+            bundle,
+        })
+    }
+}
+
+fn transition_rules(src: &str) -> Result<BTreeMap<u16, (String, u16)>> {
+    let mut out = BTreeMap::new();
+    let (mut asset, mut width) = (None, 128u16);
+    for line in src
+        .lines()
+        .map(line_code)
+        .map(str::trim)
+        .filter(|x| x.starts_with("\\TR"))
+    {
+        let (name, a) = command(line)?;
+        match (name, a.as_slice()) {
+            ("TR.FILE", [name]) => {
+                let name = string(name);
+                if name.is_empty() {
+                    asset = None;
+                } else {
+                    relative(name)?;
+                    asset = Some(name.to_owned());
+                }
+            }
+            ("TR.A", [x]) => {
+                width = string(x).parse()?;
+            }
+            ("TRDEF", [id]) => {
+                if let (Ok(id), Some(asset)) = (string(id).parse::<u16>(), asset.take()) {
+                    ensure!((1..=4096).contains(&width), "ERIS transition width");
+                    out.insert(id, (asset, width));
+                }
+                width = 128;
+            }
+            _ => {}
+        }
+    }
+    Ok(out)
+}
+
+struct Boot {
+    receiver: Receiver<Result<Sources, String>>,
+    stop: Arc<AtomicBool>,
+}
+impl Drop for Boot {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+enum Wait {
+    Run,
+    Text,
+    Title(u16),
+    Choice(Vec<String>),
+    Delay { until: u64, click: bool },
+    End,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct State {
+    pc: usize,
+    wait: Wait,
+    selection: usize,
+    variables: BTreeMap<u16, i32>,
+    choice_targets: Vec<String>,
+    transcript: String,
+    curtain: bool,
+    last_label: String,
+    layers: BTreeSet<u32>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Snapshot {
+    identity: [u8; 32],
+    config: Config,
+    state: State,
+    source: SourceBundle,
+}
+
+pub(crate) struct Runtime {
+    client: ClientId,
+    config: Config,
+    sources: Option<Sources>,
+    boot: Option<Boot>,
+    state: Option<State>,
+    title_rects: Vec<[i32; 4]>,
+    choice_rects: Vec<[i32; 4]>,
+    audio: Option<u64>,
+}
+impl Runtime {
+    pub(crate) fn new(client: ClientId, config: Config) -> Result<Self> {
+        config.validate()?;
+        Ok(Self {
+            client,
+            config,
+            sources: None,
+            boot: None,
+            state: None,
+            title_rects: vec![],
+            choice_rects: vec![],
+            audio: None,
+        })
+    }
+
+    fn load_poll(&mut self, h: &mut dyn HostServices) -> Result<bool> {
+        if self.sources.is_some() {
+            return Ok(true);
+        }
+        if self.boot.is_none() {
+            let storage = h.storage(self.client)?;
+            let config = self.config.clone();
+            let stop = Arc::new(AtomicBool::new(false));
+            let flag = stop.clone();
+            let (tx, rx) = mpsc::sync_channel(1);
+            std::thread::Builder::new()
+                .name("crysirror-eris-source".into())
+                .spawn(move || {
+                    let _ = tx.send(
+                        Sources::load(storage.as_ref(), &config, || flag.load(Ordering::Acquire))
+                            .map_err(|e| format!("{e:#}")),
+                    );
+                })?;
+            self.boot = Some(Boot { receiver: rx, stop });
+            return Ok(false);
+        }
+        let data = match self.boot.as_ref().unwrap().receiver.try_recv() {
+            Ok(r) => r.map_err(anyhow::Error::msg)?,
+            Err(TryRecvError::Empty) => return Ok(false),
+            Err(TryRecvError::Disconnected) => bail!("ERIS source worker stopped"),
+        };
+        self.state = Some(State {
+            pc: data.code.target("SCENARIO_START")?,
+            wait: Wait::Run,
+            selection: 0,
+            choice_targets: vec![],
+            variables: BTreeMap::new(),
+            transcript: String::new(),
+            curtain: false,
+            last_label: "SCENARIO_START".into(),
+            layers: BTreeSet::new(),
+        });
+        self.sources = Some(data);
+        self.boot = None;
+        Ok(true)
+    }
+
+    fn s(&self) -> &State {
+        self.state.as_ref().expect("prepared ERIS state")
+    }
+    fn s_mut(&mut self) -> &mut State {
+        self.state.as_mut().expect("prepared ERIS state")
+    }
+    fn src(&self) -> &Sources {
+        self.sources.as_ref().expect("loaded ERIS source")
+    }
+
+    fn submit(&mut self, h: &mut dyn HostServices, mut commands: Vec<Value>) -> Result<()> {
+        // The layer store rejects removal of a missing layer. Retain only
+        // removals for this adapter's already published owned layer IDs.
+        let mut layers = self.s().layers.clone();
+        commands.retain(|op| match op["op"].as_str() {
+            Some("remove") => op["id"]
+                .as_u64()
+                .is_some_and(|id| layers.remove(&(id as u32))),
+            Some("put") => {
+                layers.insert(
+                    op["layer"]["id"]
+                        .as_u64()
+                        .expect("typed ERIS layer identity") as u32,
+                );
+                true
+            }
+            _ => true,
+        });
+        if !commands.is_empty() {
+            h.submit_engine(
+                self.client,
+                1,
+                &serde_json::to_vec(&json!({"layers":commands}))?,
+            )?;
+            self.s_mut().layers = layers;
+        }
+        Ok(())
+    }
+
+    fn asset(
+        &self,
+        h: &mut dyn HostServices,
+        base: &str,
+        name: &str,
+        extensions: &[&str],
+    ) -> Result<String> {
+        relative(name)?;
+        let storage = h.storage(self.client)?;
+        for ext in extensions.iter().copied().chain(std::iter::once("")) {
+            let candidate = format!("{}/{base}/{name}{ext}", self.config.root);
+            relative(&candidate)?;
+            if storage.metadata(Mount::Asset, &candidate)?.is_some() {
+                return Ok(candidate);
+            }
+        }
+        bail!("missing ERIS asset in {base}: {name}")
+    }
+
+    fn image(
+        &self,
+        h: &mut dyn HostServices,
+        path: &str,
+        xy: [i32; 2],
+        id: u32,
+        z: i32,
+    ) -> Result<(Value, [i32; 4])> {
+        let [w, height] = h.image_size(self.client, path)?;
+        ensure!(
+            w <= 8192 && height <= 8192 && xy.iter().all(|v| (-8192..=8192).contains(v)),
+            "ERIS image bounds"
+        );
+        let rect = [xy[0], xy[1], w as i32, height as i32];
+        Ok((put(id, z, rect, json!({"kind":"image","asset":path})), rect))
+    }
+
+    fn jump(&mut self, to: &str) -> Result<()> {
+        let pc = self.src().code.target(to)?;
+        self.s_mut().pc = pc;
+        self.s_mut().last_label = normalize(to);
+        Ok(())
+    }
+
+    fn paint_title(&mut self, h: &mut dyn HostServices, replace: bool) -> Result<()> {
+        let mut ops = Vec::new();
+        if replace {
+            ops.extend([BG, CURTAIN, TEXT, TEXT_BACK].into_iter().map(remove));
+            ops.extend((0..24).map(|i| remove(TITLE + i)));
+        }
+        let mut rects = Vec::new();
+        for (i, item) in self.src().title.iter().enumerate() {
+            let resource = if matches!(item.action, Action::Background) {
+                item.resource.clone()
+            } else {
+                let suffix = if self.s().selection == i {
+                    "_over"
+                } else {
+                    "_off"
+                };
+                format!("{}{suffix}", item.resource)
+            };
+            let path = self.asset(h, "cgsys", &resource, &[".png"])?;
+            let (command, rect) = self.image(h, &path, item.xy, TITLE + i as u32, item.z)?;
+            ops.push(command);
+            rects.push(rect);
+        }
+        self.submit(h, ops)?;
+        self.title_rects = rects;
+        Ok(())
+    }
+
+    fn paint_choices(&mut self, h: &mut dyn HostServices, labels: &[String]) -> Result<()> {
+        let style = self.src().choices;
+        let n = i32::try_from(labels.len())?;
+        let mut cmds = vec![remove(TEXT), remove(TEXT_BACK)];
+        let mut rects = vec![];
+        for (i, label) in labels.iter().enumerate() {
+            let i = i as i32;
+            // Original ES.SEL.REF uses the number of bars, not n-1.
+            let y = style.center_y - n * style.step / 2 + i * style.step;
+            let state = if self.s().selection == i as usize {
+                "over"
+            } else {
+                "off"
+            };
+            let path = self.asset(h, "cgsys", &format!("select/btn_select_{state}"), &[".png"])?;
+            let (img, rect) = self.image(h, &path, [style.x, y], CHOICE + i as u32 * 2, 1000)?;
+            cmds.push(img);
+            rects.push(rect);
+            cmds.push(put(CHOICE+i as u32*2+1,1001,[rect[0]+14,rect[1]+3,rect[2]-28,rect[3]-6],
+                json!({"kind":"text","text":label,"font":self.config.font,"size":21,"color":[136,204,238,255]})));
+        }
+        self.submit(h, cmds)?;
+        self.choice_rects = rects;
+        Ok(())
+    }
+
+    fn dialogue(&mut self, h: &mut dyn HostServices, text: &str) -> Result<()> {
+        ensure!(
+            !text.contains('\\') && text.chars().count() < 240,
+            "unsupported ERIS inline text control or long page"
+        );
+        self.submit(h,vec![
+            put(TEXT_BACK,1200,[18,425,764,157],json!({"kind":"solid","color":[0,0,0,140]})),
+            put(TEXT,1201,[41,451,716,107],json!({"kind":"text","text":text,"font":self.config.font,"size":23,"color":[239,246,255,255]})),
+        ])?;
+        self.s_mut().transcript = text.into();
+        self.s_mut().wait = Wait::Text;
+        Ok(())
+    }
+
+    fn boot_title(&mut self, h: &mut dyn HostServices, variable: u16) -> Result<()> {
+        let index = self
+            .src()
+            .title
+            .iter()
+            .position(|b| matches!(b.action, Action::Start(_)))
+            .context("ERIS title start button")?;
+        self.s_mut().selection = index;
+        self.paint_title(h, true)?;
+        self.s_mut().wait = Wait::Title(variable);
+        self.s_mut().curtain = false;
+        self.s_mut().transcript.clear();
+        Ok(())
+    }
+
+    fn leave_title(&mut self, h: &mut dyn HostServices) -> Result<()> {
+        self.submit(
+            h,
+            (0..self.src().title.len())
+                .map(|i| remove(TITLE + i as u32))
+                .collect(),
+        )?;
+        self.title_rects.clear();
+        Ok(())
+    }
+
+    fn poll(
+        &mut self,
+        h: &mut dyn HostServices,
+        input: &mut InputFrame,
+    ) -> Result<Option<VmYield>> {
+        if let Some(ticket) = self.audio {
+            let p = h.audio_preparation(self.client, ticket)?;
+            match p.phase {
+                AudioPreparePhase::Pending => return Ok(Some(VmYield::BudgetExhausted)),
+                AudioPreparePhase::Failed => {
+                    h.release_audio(self.client, ticket)?;
+                    self.audio = None;
+                    bail!("ERIS audio preparation failed: {:?}", p.error);
+                }
+                AudioPreparePhase::Ready => {
+                    h.release_audio(self.client, ticket)?;
+                    self.audio = None;
+                }
+            }
+        }
+        match self.s().wait.clone() {
+            Wait::Run => return Ok(None),
+            Wait::End => return Ok(Some(VmYield::Halted)),
+            Wait::Delay { until, click }
+                if h.now_ms() < until && !(click && input.buttons_pressed & ADVANCE != 0) =>
+            {
+                return Ok(Some(VmYield::WaitUntil(until)));
+            }
+            Wait::Delay { .. } => {}
+            Wait::Text => {
+                if input.buttons_pressed & ADVANCE == 0 {
+                    return Ok(Some(VmYield::WaitForInput));
+                }
+                self.submit(h, vec![remove(TEXT), remove(TEXT_BACK)])?;
+                self.s_mut().transcript.clear();
+            }
+            Wait::Title(variable) => {
+                if self.title_rects.is_empty() {
+                    self.paint_title(h, false)?;
+                }
+                let actions = self
+                    .src()
+                    .title
+                    .iter()
+                    .map(|b| !matches!(b.action, Action::Background))
+                    .collect::<Vec<_>>();
+                let (next, execute) =
+                    interact(input, &self.title_rects, &actions, self.s().selection);
+                if next != self.s().selection {
+                    self.s_mut().selection = next;
+                    self.paint_title(h, false)?;
+                }
+                let action = if input.buttons_pressed & buttons::ESCAPE != 0 {
+                    Some(Action::End)
+                } else if execute {
+                    Some(self.src().title[next].action.clone())
+                } else {
+                    None
+                };
+                match action {
+                    None => return Ok(Some(VmYield::WaitForInput)),
+                    Some(Action::Start(value)) => {
+                        self.leave_title(h)?;
+                        self.s_mut().variables.insert(variable, value);
+                    }
+                    Some(Action::End) => {
+                        self.s_mut().wait = Wait::End;
+                        return Ok(Some(VmYield::Halted));
+                    }
+                    Some(Action::Load) => bail!(
+                        "ERIS original save screen is unsupported; F9 restores a CrySirror snapshot"
+                    ),
+                    Some(Action::Unsupported(s)) => {
+                        bail!("ERIS title action {s} is not implemented")
+                    }
+                    Some(Action::Background) => return Ok(Some(VmYield::WaitForInput)),
+                }
+            }
+            Wait::Choice(labels) => {
+                if self.choice_rects.is_empty() {
+                    self.paint_choices(h, &labels)?;
+                }
+                let (next, execute) = interact(
+                    input,
+                    &self.choice_rects,
+                    &vec![true; labels.len()],
+                    self.s().selection,
+                );
+                if next != self.s().selection {
+                    self.s_mut().selection = next;
+                    self.paint_choices(h, &labels)?;
+                }
+                if !execute {
+                    return Ok(Some(VmYield::WaitForInput));
+                }
+                let dest = self.s().choice_targets[next].clone();
+                self.jump(&dest)?;
+                self.submit(
+                    h,
+                    (0..labels.len() as u32 * 2)
+                        .map(|i| remove(CHOICE + i))
+                        .collect(),
+                )?;
+                self.s_mut().choice_targets.clear();
+                self.choice_rects.clear();
+            }
+        }
+        input.buttons_pressed &= !ADVANCE;
+        self.s_mut().wait = Wait::Run;
+        Ok(None)
+    }
+
+    fn transition(
+        &mut self,
+        h: &mut dyn HostServices,
+        ms: u64,
+        mode: u16,
+        mut ops: Vec<Value>,
+    ) -> Result<()> {
+        if ms > 0 {
+            let effect = if mode == 0 {
+                json!({"kind":"crossfade"})
+            } else {
+                let (asset, vague) = self
+                    .src()
+                    .rules
+                    .get(&mode)
+                    .with_context(|| format!("unsupported ERIS transition {mode}"))?;
+                let path = self.asset(h, "cg/tr", asset, &[".png"])?;
+                json!({"kind":"mask","asset":path,"vague":vague})
+            };
+            ops.insert(
+                0,
+                json!({"op":"transition","transition":{"effect":effect,"duration_ms":ms}}),
+            );
+        }
+        self.submit(h, ops)
+    }
+
+    fn duration(a: Option<&&str>) -> Result<u64> {
+        let Some(a) = a.filter(|s| !s.is_empty()) else {
+            return Ok(0);
+        };
+        let t = a.parse()?;
+        ensure!(t <= 60_000, "ERIS native duration budget");
+        Ok(t)
+    }
+
+    fn execute(&mut self, h: &mut dyn HostServices, raw: &str) -> Result<()> {
+        if raw.is_empty() {
+            bail!("ERIS scenario reached file end without a transfer");
+        }
+        if !raw.starts_with('\\') {
+            return self.dialogue(h, raw);
+        }
+        let (name, a) = command(raw)?;
+        match (name.to_ascii_uppercase().as_str(), a.as_slice()) {
+            ("GO", [dest]) => self.jump(string(dest))?,
+            ("GO.IF", [test, dest]) => {
+                let (l, r) = test
+                    .split_once("==")
+                    .context("unsupported ERIS conditional expression")?;
+                if *self.s().variables.get(&local(l.trim())?).unwrap_or(&0) == num(r.trim())? {
+                    self.jump(string(dest))?;
+                }
+            }
+            ("TITLE", [v, "-1"]) => self.boot_title(h, local(v)?)?,
+            ("GO.TITLE", []) => self.jump("SCENARIO_TITLE")?,
+            ("END", []) => {
+                self.s_mut().wait = Wait::End;
+            }
+            ("SEL.GO", targets) if !targets.is_empty() && targets.len() <= 12 => {
+                for t in targets {
+                    self.src().code.target(string(t))?;
+                }
+                self.s_mut().choice_targets =
+                    targets.iter().map(|t| normalize(string(t))).collect();
+            }
+            ("SEL", labels)
+                if !labels.is_empty() && labels.len() == self.s().choice_targets.len() =>
+            {
+                ensure!(
+                    labels
+                        .iter()
+                        .all(|s| !s.is_empty() && s.chars().count() <= 60),
+                    "ERIS choice label bounds"
+                );
+                let labels = labels
+                    .iter()
+                    .map(|s| string(s).to_string())
+                    .collect::<Vec<_>>();
+                self.s_mut().selection = 0;
+                self.paint_choices(h, &labels)?;
+                self.s_mut().wait = Wait::Choice(labels);
+            }
+            ("WA", fields)
+                if (1..=4).contains(&fields.len())
+                    && fields.iter().skip(1).all(|v| matches!(*v, "" | "0" | "1")) =>
+            {
+                let click = a.get(2).is_none_or(|v| *v != "1");
+                self.s_mut().wait = Wait::Delay {
+                    until: h.now_ms().saturating_add(Self::duration(a.first())?),
+                    click,
+                };
+            }
+            ("BG.CMXYZ", ["0", "0", "0"]) => { /* The supported background always uses the stock zero transform. */
+            }
+            ("BG", fields) if (1..=7).contains(&fields.len()) => {
+                ensure!(
+                    a.iter().skip(4).take(2).all(|x| x.is_empty())
+                        && a.get(6).is_none_or(|f| matches!(*f, "" | "0" | "1")),
+                    "unsupported ERIS background arguments"
+                );
+                let name = string(a[0]);
+                // The second native operand is camera depth, not a delay.
+                // Only the distributed sample's flat initial logo witness
+                // accepts depth 200; real 3D background projection is open.
+                let depth = a
+                    .get(1)
+                    .filter(|s| !s.is_empty())
+                    .map(|s| num(s))
+                    .transpose()?
+                    .unwrap_or(-1);
+                ensure!(
+                    matches!(depth, -1 | 0)
+                        || (depth == 200
+                            && name == "logo"
+                            && self.s().last_label == "SCENARIO_START"),
+                    "unsupported ERIS background camera depth {depth}"
+                );
+                let path = self.asset(h, "cg/bg", name, &[".jpg", ".png"])?;
+                let (op, _) = self.image(h, &path, [0, 0], BG, 0)?;
+                let length = Self::duration(a.get(2))?;
+                let mode = a
+                    .get(3)
+                    .filter(|s| !s.is_empty())
+                    .map(|s| s.parse())
+                    .transpose()?
+                    .unwrap_or(0);
+                self.transition(h, length, mode, vec![op])?;
+                let delay = length;
+                if delay > 0 {
+                    self.s_mut().wait = Wait::Delay {
+                        until: h.now_ms().saturating_add(delay),
+                        click: false,
+                    };
+                }
+            }
+            ("FIN" | "FOUT", fields) if (1..=2).contains(&fields.len()) => {
+                let dark = name.eq_ignore_ascii_case("FOUT");
+                let delay = Self::duration(a.first())?;
+                let mode = a
+                    .get(1)
+                    .filter(|s| !s.is_empty())
+                    .map(|s| s.parse())
+                    .transpose()?
+                    .unwrap_or(0);
+                let op = if dark {
+                    put(
+                        CURTAIN,
+                        900,
+                        [0, 0, CANVAS[0] as i32, CANVAS[1] as i32],
+                        json!({"kind":"solid","color":[0,0,0,255]}),
+                    )
+                } else {
+                    remove(CURTAIN)
+                };
+                self.transition(h, delay, mode, vec![op])?;
+                self.s_mut().curtain = dark;
+                if delay > 0 {
+                    self.s_mut().wait = Wait::Delay {
+                        until: h.now_ms().saturating_add(delay),
+                        click: false,
+                    };
+                }
+            }
+            ("BGM" | "SE", fields) if (1..=4).contains(&fields.len()) => {
+                let music = name.eq_ignore_ascii_case("BGM");
+                let channel = if music { BGM } else { SE };
+                let sound = string(a[0]);
+                let fade = Self::duration(a.get(1))? as f32;
+                ensure!(
+                    a.get(2).is_none_or(|v| v.is_empty())
+                        && a.get(3).is_none_or(|v| matches!(*v, "" | "0")),
+                    "unsupported ERIS sound arguments"
+                );
+                if sound.is_empty() {
+                    h.submit_audio(
+                        self.client,
+                        AudioRequest::Stop {
+                            channel,
+                            fade_ms: fade,
+                        },
+                    )?;
+                } else {
+                    let path = self.asset(
+                        h,
+                        if music { "bgm" } else { "se" },
+                        sound,
+                        &[".ogg", ".wav"],
+                    )?;
+                    self.audio = Some(h.begin_audio(
+                        self.client,
+                        AudioRequest::PlayAsset {
+                            channel,
+                            source: AudioAsset {
+                                path: VfsPath::new(Mount::Asset, &path)?,
+                                frame_limit: None,
+                            },
+                            intro: None,
+                            parameters: AudioParameters {
+                                looping: music || a.get(3) == Some(&"0"),
+                                fade_ms: fade,
+                                ..Default::default()
+                            },
+                        },
+                    )?);
+                }
+            }
+            _ => fail(raw)?,
+        }
+        Ok(())
+    }
+
+    fn run(&mut self, h: &mut dyn HostServices, mut i: InputFrame, budget: u32) -> Result<VmYield> {
+        if !self.load_poll(h)? {
+            return Ok(VmYield::BudgetExhausted);
+        }
+        for _ in 0..budget.min(1024) {
+            if let Some(y) = self.poll(h, &mut i)? {
+                return Ok(y);
+            }
+            let line = self
+                .src()
+                .code
+                .lines
+                .get(self.s().pc)
+                .context("ERIS invalid scenario program counter")?
+                .clone();
+            self.s_mut().pc += 1;
+            self.execute(h, &line.source)
+                .with_context(|| format!("{}:{}", self.config.scripts[line.path], line.number))?;
+            // One edge cannot advance a wait created on the same tick.
+            if self.s().wait != Wait::Run || self.audio.is_some() {
+                i.buttons_pressed = 0;
+                return Ok(self.poll(h, &mut i)?.unwrap_or(VmYield::BudgetExhausted));
+            }
+        }
+        Ok(VmYield::BudgetExhausted)
+    }
+
+    fn validate_state(s: &State, p: &Sources) -> Result<()> {
+        ensure!(
+            s.pc <= p.code.lines.len()
+                && s.transcript.len() <= 2048
+                && s.variables.len() <= 4096
+                && s.variables.keys().all(|v| *v < 20_000)
+                && s.choice_targets.len() <= 12
+                && s.layers.len() <= 52
+                && s.layers
+                    .iter()
+                    .all(|id| matches!(*id, BG | CURTAIN | TEXT | TEXT_BACK)
+                        || (TITLE..TITLE + 24).contains(id)
+                        || (CHOICE..CHOICE + 24).contains(id)),
+            "invalid ERIS snapshot bounds"
+        );
+        p.code.target(&s.last_label)?;
+        for target in &s.choice_targets {
+            p.code.target(target)?;
+        }
+        match &s.wait {
+            Wait::Title(v) => ensure!(
+                *v < 20_000 && s.selection < p.title.len(),
+                "invalid ERIS title snapshot"
+            ),
+            Wait::Choice(labels) => ensure!(
+                !labels.is_empty()
+                    && s.selection < labels.len()
+                    && labels.len() == s.choice_targets.len()
+                    && labels
+                        .iter()
+                        .all(|l| l.chars().count() <= 60 && !l.is_empty()),
+                "invalid ERIS choice snapshot"
+            ),
+            Wait::Text => ensure!(!s.transcript.is_empty(), "invalid ERIS text snapshot"),
+            Wait::End => {}
+            _ => bail!("ERIS snapshot was not made at a stable wait"),
+        }
+        Ok(())
+    }
+}
+
+fn put(id: u32, z: i32, rect: [i32; 4], paint: Value) -> Value {
+    json!({"op":"put","layer":{"id":id,"rect":rect,"order":[z,0],"paint":paint}})
+}
+fn remove(id: u32) -> Value {
+    json!({"op":"remove","id":id})
+}
+
+fn interact(
+    i: &InputFrame,
+    rects: &[[i32; 4]],
+    buttons_on: &[bool],
+    current: usize,
+) -> (usize, bool) {
+    if i.buttons_pressed & buttons::MOUSE_LEFT != 0 {
+        if let Some(idx) = rects.iter().enumerate().rev().position(|(idx, r)| {
+            buttons_on[idx]
+                && r[0] <= i.pointer_x
+                && i.pointer_x < r[0] + r[2]
+                && r[1] <= i.pointer_y
+                && i.pointer_y < r[1] + r[3]
+        }) {
+            return (rects.len() - idx - 1, true);
+        }
+    }
+    if i.buttons_pressed & (buttons::UP | buttons::DOWN) != 0 {
+        let n = rects.len();
+        let up = i.buttons_pressed & buttons::UP != 0;
+        for delta in 1..=n {
+            let ix = if up {
+                (current + n - delta) % n
+            } else {
+                (current + delta) % n
+            };
+            if buttons_on[ix] {
+                return (ix, false);
+            }
+        }
+    }
+    (
+        current,
+        i.buttons_pressed & (buttons::ENTER | buttons::SPACE) != 0 && buttons_on[current],
+    )
+}
+
+fn error(e: anyhow::Error) -> Error {
+    Error::Io(format!("{e:#}"))
+}
+
+impl VmAdapter for Runtime {
+    fn engine_id(&self) -> &'static str {
+        ENGINE_ID
+    }
+    fn snapshot_schema(&self) -> u32 {
+        1
+    }
+    fn preparation_pending(&self) -> bool {
+        self.sources.is_none()
+    }
+    fn step(
+        &mut self,
+        host: &mut dyn HostServices,
+        input: InputFrame,
+        budget: u32,
+    ) -> crysirror_core::Result<VmYield> {
+        // The host can settle source preparation without advancing the scenario.
+        if self.sources.is_none() {
+            self.load_poll(host).map_err(error)?;
+            return Ok(VmYield::BudgetExhausted);
+        }
+        self.run(host, input, budget).map_err(error)
+    }
+    fn snapshot(&self) -> crysirror_core::Result<Vec<u8>> {
+        let (Some(s), Some(src)) = (&self.state, &self.sources) else {
+            return Err(Error::Unsupported("ERIS boot snapshot"));
+        };
+        if self.audio.is_some() {
+            return Err(Error::Unsupported("ERIS pending audio snapshot"));
+        }
+        Self::validate_state(s, src).map_err(error)?;
+        let payload = serde_json::to_vec(&Snapshot {
+            identity: src.identity,
+            config: self.config.clone(),
+            state: s.clone(),
+            source: src.bundle.clone(),
+        })
+        .map_err(|e| Error::Io(e.to_string()))?;
+        if payload.len() > MAX_SNAPSHOT {
+            return Err(Error::Invalid("ERIS snapshot byte budget"));
+        }
+        Ok(payload)
+    }
+    fn restore(&mut self, bytes: &[u8]) -> crysirror_core::Result<()> {
+        if bytes.len() > MAX_SNAPSHOT {
+            return Err(Error::Invalid("ERIS snapshot byte budget"));
+        }
+        let saved: Snapshot =
+            serde_json::from_slice(bytes).map_err(|e| Error::Io(e.to_string()))?;
+        if saved.config != self.config {
+            return Err(Error::Invalid("ERIS snapshot config mismatch"));
+        }
+        if self.audio.is_some() || self.boot.is_some() {
+            return Err(Error::Unsupported(
+                "ERIS direct restore with pending workers",
+            ));
+        }
+        // Framework restore deliberately provides no file access to the
+        // staged adapter. Decode our bounded logical scenario from the save,
+        // not from a Windows process and not through a widened host capability.
+        let loaded = Sources::assemble(saved.source, &self.config).map_err(error)?;
+        if loaded.identity != saved.identity
+            || self
+                .sources
+                .as_ref()
+                .is_some_and(|source| source.identity != loaded.identity)
+        {
+            return Err(Error::Invalid("ERIS snapshot source identity mismatch"));
+        }
+        Self::validate_state(&saved.state, &loaded).map_err(error)?;
+        self.sources = Some(loaded);
+        self.state = Some(saved.state);
+        self.title_rects.clear();
+        self.choice_rects.clear();
+        Ok(())
+    }
+    fn diagnostics(&self) -> Vec<u8> {
+        self.state.as_ref().map(|s|serde_json::to_vec(&json!({"scenario":s.last_label,"pc":s.pc,
+            "wait":s.wait,"dialogue":s.transcript,"selected":s.selection,"scope":"eris-loose-source"})).unwrap_or_default()).unwrap_or_default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn transition_zero_needs_no_asset_but_a_nonzero_rule_keeps_its_width() {
+        let src = r#"\TR.FILE("")
+\TR.A(0)
+\TRDEF("0")
+\TR.FILE("cell")
+\TR.A(128)
+\TRDEF("23")"#;
+        let rules = transition_rules(src).unwrap();
+        assert!(!rules.contains_key(&0));
+        assert_eq!(rules[&23], ("cell".into(), 128));
+    }
+}

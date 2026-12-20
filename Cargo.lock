@@ -2804,6 +2804,7 @@ dependencies = [
  "crysirror-wgpu",
  "crysirror-willplus",
  "crysirror-wolf",
+ "crysirror-yuris",
  "encoding_rs",
  "image 0.24.9",
  "log",
@@ -4107,6 +4108,20 @@ dependencies = [
 [[package]]
 name = "crysirror-x86"
 version = "0.2.0"
+
+[[package]]
+name = "crysirror-yuris"
+version = "0.2.0"
+dependencies = [
+ "anyhow",
+ "crysirror-core",
+ "crysirror-runtime",
+ "encoding_rs",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+]
 
 [[package]]
 name = "csv"
