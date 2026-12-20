@@ -893,6 +893,7 @@ pub struct PbrRenderer {
     local_shadows: LocalShadows,
     pipelines: SurfacePipelines,
     screen_surface_pipe: wgpu::RenderPipeline,
+    native_scene_fog_pipe:Option<wgpu::RenderPipeline>,
     reduced_pipes:Option<(wgpu::RenderPipeline,crate::vfx_reduced::HalfParticleDepth,crate::vfx_reduced::ReducedParticleComposite)>,
     custom_pipelines: HashMap<String, SurfacePipelines>,
     programs: crate::program::ProgramRenderer,
@@ -2286,7 +2287,7 @@ impl PbrRenderer {
             ssao_bgl, fog_pattern_bgl, fog_pattern_pipe, fog_pattern_image:None, color_lut:None,
             blur_bgl,
             taa_bgl, dof_bgl, dof_pipes,
-            ssao_pipe, screen_surface_pipe, reduced_pipes:None,
+            ssao_pipe, screen_surface_pipe, native_scene_fog_pipe:None, reduced_pipes:None,
             ssr_bgl,
             ssr_pipe,
             blur_pipe,
@@ -4697,6 +4698,9 @@ impl PbrRenderer {
         // Keep ordinary MSAA for world geometry. Reduced particles and the post-
         // resolve foreground use independent single-sample raster pipelines.
         let reduced_edge=env.reduced_particle_edge.filter(|x|x.is_finite() && *x>=0. && !self.photo_alpha && hdr_probe::surface_channel(scene.time)==0. && !hdr_probe::geometry_only(scene.time));
+        let native_scene_fog=env.native_scene_fog && env.post_fog_layers.is_some()
+            && reduced_edge.is_none() && !self.photo_alpha
+            && hdr_probe::surface_channel(scene.time)==0. && !hdr_probe::geometry_only(scene.time);
         let mut fu = FrameUniform {
             view_proj: view_proj.to_cols_array_2d(),
             inv_view_proj: inv_vp.to_cols_array_2d(),
@@ -4798,7 +4802,7 @@ impl PbrRenderer {
             snow_rim:env.snow_sheen.map_or([0.;4],|s|[s.rim[0],s.rim[1],s.rim[2],0.]),
             snow_scatter:env.snow_sheen.map_or([0.;4],|s|[s.scatter[0],s.scatter[1],s.scatter[2],0.]),
             raster_inverse:view_proj.inverse().to_cols_array_2d(),
-            reduced_fog:[f32::from(reduced_edge.is_some()),f32::from(reduced_edge.is_some() && env.post_fog_layers.is_some()),0.,0.],
+            reduced_fog:[f32::from(reduced_edge.is_some()),f32::from(native_scene_fog || reduced_edge.is_some() && env.post_fog_layers.is_some()),0.,0.],
             post_fog_bank:env.post_fog_layers.map_or([[0.;4];6],|p|[
                 p.range,p.density,[p.color[0],p.color[1],p.color[2],0.],
                 [p.floor_height[0],p.floor_height[1],0.,0.],p.remote_range,
@@ -5309,6 +5313,20 @@ impl PbrRenderer {
 
         let d = &self.gpu.device;
         let late_writer = draws.iter().any(|r| r.raster.queue.is_some_and(|q| q.order > 2500 && q.depth_write));
+        if native_scene_fog && self.native_scene_fog_pipe.is_none() {
+            let layout=d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label:Some("native scene fog resolve"),bind_group_layouts:&[Some(&self.frame_bgl)],immediate_size:0,
+            });
+            self.native_scene_fog_pipe=Some(d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label:Some("premultiplied scene atmosphere"),layout:Some(&layout),cache:None,
+                vertex:wgpu::VertexState{module:&self.pipelines.forward_module,entry_point:Some("vs_screen_light"),buffers:&[],compilation_options:Default::default()},
+                fragment:Some(wgpu::FragmentState{module:&self.pipelines.forward_module,entry_point:Some("fs_reduced_scene_fog"),
+                    targets:&[Some(wgpu::ColorTargetState{format:HDR,blend:Some(wgpu::BlendState{color:wgpu::BlendComponent::OVER,
+                        alpha:wgpu::BlendComponent{src_factor:wgpu::BlendFactor::Zero,dst_factor:wgpu::BlendFactor::One,operation:wgpu::BlendOperation::Add}}),
+                        write_mask:wgpu::ColorWrites::ALL})],compilation_options:Default::default()}),
+                primitive:Default::default(),depth_stencil:None,multisample:Default::default(),multiview_mask:None,
+            }));
+        }
         if reduced_edge.is_some() && self.reduced_pipes.is_none(){
             let screen_layout=d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor{label:Some("reduced particle fog"),bind_group_layouts:&[Some(&self.frame_bgl)],immediate_size:0});
         let reduced_fog_pipe=d.create_render_pipeline(&wgpu::RenderPipelineDescriptor{
@@ -6857,6 +6875,21 @@ impl PbrRenderer {
                 resolve.draw(&mut rp,&source);}
             {let mut rp=encoder.begin_render_pass(&wgpu::RenderPassDescriptor{label:Some("full resolution foreground effects"),color_attachments:&[color()],depth_stencil_attachment:Some(wgpu::RenderPassDepthStencilAttachment{view:&t.pre_depth,depth_ops:None,stencil_ops:None}),timestamp_writes:None,occlusion_query_set:None,multiview_mask:None});
                 self.particles.draw_bucket_range(&mut rp,2);}
+        }
+        // The native fog program supplies premultiplied HDR scatter from
+        // the opaque depth attachment. Keep the ordinary draw buckets and
+        // coverage path intact; do not enable reduced particle composition.
+        if native_scene_fog && let Some(pipe)=&self.native_scene_fog_pipe {
+            let source=frame_bind_for(&t.pre_depth);
+            let mut pass=encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label:Some("native depth-resolved scene atmosphere"),
+                color_attachments:&[Some(wgpu::RenderPassColorAttachment{view:&t.resolved,depth_slice:None,resolve_target:None,
+                    ops:wgpu::Operations{load:wgpu::LoadOp::Load,store:wgpu::StoreOp::Store}})],
+                depth_stencil_attachment:None,timestamp_writes:None,occlusion_query_set:None,multiview_mask:None,
+            });
+            pass.set_pipeline(pipe);
+            pass.set_bind_group(0,&source,&[]);
+            pass.draw(0..3,0..1);
         }
         // 5. TAA resolve into the history ping-pong.
         let write = (self.frame_index % 2) as usize;

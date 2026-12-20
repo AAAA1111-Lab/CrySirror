@@ -303,6 +303,13 @@ pub(crate) fn ground_action_class(state: &str) -> Option<&'static str> {
     else { None }
 }
 
+/// BCAS25009 reports the active Swim action as B713A9FD. Docks
+/// raft-winch +1D24 explicitly rejects this class inside region-winch-4.
+/// Older title publishing is left untouched.
+pub(crate) fn script_swim_action(uc3: bool) -> &'static str {
+    if uc3 { "Swim" } else { "Swimming" }
+}
+
 // BCAS25009 603D74 and 603C10 read the same live "base" animation
 // controller via 835D9C -> 7C2AD8 -> 7D5F80. Match the compiled names,
 // not their English prefixes (run-idle is not RUNNING).

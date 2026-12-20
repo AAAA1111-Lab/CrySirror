@@ -752,6 +752,9 @@ pub struct Environment {
     /// Authored screen resolve bank. Never apply together with per-surface fog.
     #[serde(default,skip_serializing_if="Option::is_none")]
     pub post_fog_layers:Option<PostFogLayers>,
+    /// The original opaque HDR screen fog pass, without reduced particles.
+    #[serde(default,skip_serializing_if="std::ops::Not::not")]
+    pub native_scene_fog:bool,
     /// Bloom mix strength (0 disables).
     #[serde(default = "bloom")]
     pub bloom: f32,
@@ -876,7 +879,7 @@ impl Default for Environment {
             baked_vertex_scale: 1.,
             material_directional_radiance: None,
             snow_sheen: None,
-            particle_ambient_tint: None, particle_field_lighting:None, particle_tint:None, particle_layer_distances:None, reduced_particle_edge:None, post_fog_layers:None,
+            particle_ambient_tint: None, particle_field_lighting:None, particle_tint:None, particle_layer_distances:None, reduced_particle_edge:None, post_fog_layers:None, native_scene_fog:false,
             color_lut: None,
             glow: None,
             nd_title_glow: None,
@@ -967,6 +970,7 @@ impl Environment {
                 && self.particle_tint.is_none_or(|v|v.iter().all(|x|x.is_finite() && *x>=0.))
                 && self.particle_field_lighting.is_none_or(|v|v.finite())
                 && self.post_fog_layers.is_none_or(|v|v.finite())
+                && (!self.native_scene_fog || self.post_fog_layers.is_some() && self.fog.is_none())
                 && self.particle_ambient_tint.is_none_or(|v|v.iter().all(|x|x.is_finite() && *x>=0.))
                 && self.snow_sheen.is_none_or(|s|s.rim.iter().chain(&s.scatter).all(|v|v.is_finite() && *v>=0.) && s.cosines.iter().all(|v|v.is_finite()))
                 && self.material_directional_radiance.is_none_or(|v|v.iter().all(|c| c.is_finite() && *c>=0.))

@@ -11,6 +11,16 @@ pub(crate) const PATH: &str = "PS3_GAME/USRDIR/prog/animation/proto/ps3/proto.bi
 
 #[path="uc1_pickup_graph.rs"]
 mod pickup;
+#[path="uc1_climb_short_graph.rs"]
+mod climb_short;
+#[cfg(feature="runtime")]
+pub(crate) use climb_short::{MediumClimbGraph, MediumClimbEntry, MediumClimbPlant};
+#[cfg(test)]
+pub(crate) use climb_short::{MediumClimbMirror, MediumClimbOpeningClock, MediumKneeAp,
+    MediumCloseTrackFit, MediumTransitionWorldClock};
+#[cfg(all(test, feature="runtime"))]
+pub(crate) use climb_short::{medium_first_body_step,medium_attach_ap};
+pub(crate) use climb_short::{ClimbSphere,MediumClimbFit};
 pub(crate) use pickup::{LowPickup,RaisedPickup,RaisedPickupPlayback};
 
 #[derive(Clone)]
@@ -2246,6 +2256,23 @@ impl GroundHandoffOffer {
             || !resolves_selector(self.target) {return None;}
         Some((self.target,self.fade.start()?))
     }
+
+    /// Dedicated Pool16 AP completion with native primary span zero.
+    /// 3785C4 divides by +0; the constructor clamps infinity to
+    /// 1e10, while its -1 secondary span inherits that same rate.
+    /// This does not change the generic transition contract.
+    pub(crate) fn commit_pool16_knee(self,active:GroundGraphOwner,
+        desired:Option<u32>,resolves_selector:impl FnOnce(u32)->bool)
+        ->Option<(u32,GroundTransitionPhase)> {
+        if self.source!=active || active.generation==0
+            || !matches!((active.selector,self.target),
+                (0xb247_4ef3,0x541c_df49)|(0x98cb_dee6,0x9210_4fb8))
+            || (desired!=Some(self.target) && self.flags&1==0)
+            || self.fade!= (GroundTransitionFade{primary_span:0.,secondary_span:-1.,curve:0})
+            || !resolves_selector(self.target)
+        {return None;}
+        Some((self.target,GroundTransitionPhase{progress:[0.;2],rate:[1.0e10;2],curve:0}))
+    }
 }
 
 #[allow(dead_code)]
@@ -3623,6 +3650,24 @@ impl GroundSteadyVelocity {
             GroundTurnFacingGate{word_7c:0,word_80,phase_70:0.,start_74:0.,end_78:0.})
     }
 
+    /// Conservative upper bound under an independently established
+    /// ordinary Move, resetting to the authored idle graph. A nonzero
+    /// pad, script owner, airborne state, or final nonexact bound
+    /// cannot turn a stationary compatibility position into source
+    /// PlayerCollision +16. The initial upper bound must come from
+    /// the caller's separate active gait and room authority.
+    pub(crate) fn neutral_speed_upper_bound(idle:&NeutralIdle,active:GroundGraphOwner,
+        previous_upper:f32,dt:f32,mapped_power:f32)->Option<f32>
+    {
+        if mapped_power!=0. || !(0. ..=0.0334).contains(&dt) || dt==0.
+            || !idle.admits_authored_completed_move_phase(active)
+        {return None;}
+        // Actual 2856FC uses no contribution from the previous +16
+        // vector when +128=1. 282630..654 gives the literal zero target.
+        let gate=GroundTurnFacingGate{word_7c:0,word_80:1,phase_70:0.,start_74:0.,end_78:0.};
+        Some(Self::ordinary_step(active,sid("run"),previous_upper,0.,[0.;3],[0.,0.,1.],dt,gate)?.scalar_180)
+    }
+
     fn ordinary_step(active:GroundGraphOwner,gait:u32,previous_scalar:f32,
         desired_speed:f32,collision_velocity_word:[f32;3],axis_144:[f32;3],dt:f32,
         words:GroundTurnFacingGate)->Option<Self>
@@ -3784,12 +3829,12 @@ pub(crate) struct GroundSupportHit {
 impl GroundSupportState {
     /// Unlike the primary support vote, this receipt is accepted by
     /// 2DE8F8 after its world sweep (including the optional fallback).
-    /// At 2DEC34 non-bit7 faces take the strictly positive Y test
+    /// At 2DEC34 non-bit7 faces take the strict Y > .4 test
     /// 2DEFD8..2DF004; bit12 may admit a non-upward native normal.
     /// 2DEC74 writes PlayerCollision +0 without changing +134.
     pub(crate) fn accept_world_normal(&mut self, normal:[f32;3], pat:u32)->bool {
         if normal.iter().all(|v|v.is_finite())
-            && (pat&(1<<12)!=0 || (pat&(1<<7)==0 && normal[1]>0.)) {
+            && (pat&(1<<12)!=0 || (pat&(1<<7)==0 && normal[1]>0.4)) {
             self.retained_normal=normal;
             true
         }else{false}
@@ -3830,6 +3875,86 @@ impl GroundSupportState {
         self.supported=length<0.4;
         true
     }
+}
+
+/// Same activated original Fall process and same weak collision body.
+/// A rendered Fall clip alone (or compatibility `grounded`) cannot create this.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
+pub(crate) struct OrdinaryFallOwner {
+    pub(crate) body: (u32, u64),
+    pub(crate) incarnation: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[allow(dead_code)]
+pub(crate) struct OrdinaryDryFallFrame {
+    pub(crate) owner: OrdinaryFallOwner,
+    pub(crate) tick: u64,
+    /// OldPlayer +D8 and current pose +A0/+4 Y; independent of the
+    /// FallController +14 and its object's +10/+8 landing-graph Y.
+    pub(crate) old_player_start_y: f32,
+    pub(crate) old_player_world_y: f32,
+    pub(crate) fall_seconds: f32,
+    pub(crate) player_mode_word: i32,
+    /// This frame's completed 251078 collision advance, not spawn +134,
+    /// compatibility touching-ground, or the previous frame's vote.
+    pub(crate) collision: (OrdinaryFallOwner, u64, GroundSupportState),
+}
+
+#[allow(dead_code)]
+impl OrdinaryDryFallFrame {
+    /// Fall 251848 advances its +1C clock, potentially sets the sign
+    /// flag after 5s at 251C08, reads the inverse of native +134 through
+    /// 250E18, then tests the exact 8m cutoff. This only offers the
+    /// nonfatal dry branch. Other native successor branches are not
+    /// emulated here and cannot silently become a Move enqueue.
+    pub(crate) fn ordinary_move_offer(self, live: OrdinaryFallOwner) -> bool {
+        let drop = self.old_player_start_y - self.old_player_world_y;
+        self.owner == live && live.body.0 != 0 && live.incarnation != 0
+            && (self.collision.0, self.collision.1) == (live, self.tick)
+            && self.collision.2.supported
+            && (0. ..=5.).contains(&self.fall_seconds)
+            && self.player_mode_word >= 0 && drop.is_finite() && drop <= 8.
+    }
+}
+
+/// Original 2512C0's animation request is separate from the 252194
+/// Move enqueue. A known fit miss is not a disconnected host query.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
+pub(crate) enum OrdinaryLandingFit { Pending, NativeMiss, NativeHit }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
+pub(crate) enum OrdinaryLandingPose { Suppressed, AwaitFit, Request(u32) }
+
+/// Receiver for the mounted FallController graph commands. The height
+/// is calculated from its own +14 initial sample, not the OldPlayer
+/// process's separate lethal threshold at +D8. The game tests mapped
+/// radius for exact zero, not the already squared Run blend parameter.
+#[allow(dead_code)]
+pub(crate) fn ordinary_landing_pose(current: u32, start_y: f32, collision_y: f32,
+    mapped_radius: f32, fit: OrdinaryLandingFit) -> Option<OrdinaryLandingPose>
+{
+    if matches!(current, 0x32d5_2e7a | 0x1e55_99ca) {
+        return Some(OrdinaryLandingPose::Suppressed);
+    }
+    let drop = start_y - collision_y;
+    if !drop.is_finite() || !(0. ..=1.).contains(&mapped_radius) { return None; }
+    let moving = if mapped_radius == 0. { false } else {
+        match fit {
+            OrdinaryLandingFit::Pending => return Some(OrdinaryLandingPose::AwaitFit),
+            OrdinaryLandingFit::NativeMiss => true,
+            OrdinaryLandingFit::NativeHit => false,
+        }
+    };
+    let command = if drop > 1.5 {
+        if moving { 0xf2ae_98fa } else { 0x542e_42b2 }
+    } else if drop > 0.5 {
+        if moving { 0x87fe_ce0a } else { 0xf309_c43e }
+    } else if moving { 0x164f_e932 } else { 0x63f2_da17 };
+    Some(OrdinaryLandingPose::Request(command))
 }
 
 /// One original 32-byte returned row (541190). The fourth float in
@@ -4020,7 +4145,17 @@ impl GroundOrdinaryPrepared914 {
 
     pub(crate) fn reduced_fraction(self,clip_distance:f32)->Option<f32> {
         if !(0.<clip_distance && clip_distance<self.distance){return None;}
-        let clipped=std::array::from_fn(|i|self.unit[i].mul_add(clip_distance,self.start[i])-self.start[i]);
+        let (_,fraction)=self.clip_and_signed_fraction(clip_distance)?;
+        (0.<fraction && fraction<1.).then_some(fraction)
+    }
+
+    /// Reproduce 5FFE30 actual adjusted endpoint and 301D50's signed
+    /// reduced fraction separately. A genuine full-length accepted
+    /// row can measure above one after rounded endpoint subtraction.
+    pub(crate) fn clip_and_signed_fraction(self,clip_distance:f32)->Option<([f32;3],f32)> {
+        if !(0.<clip_distance && clip_distance<=self.distance){return None;}
+        let center:[f32;3]=std::array::from_fn(|i|self.unit[i].mul_add(clip_distance,self.start[i]));
+        let clipped=std::array::from_fn(|i|center[i]-self.start[i]);
         let raw2=Self::dot(self.requested,self.requested);
         let clip2=Self::dot(clipped,clipped);
         let raw=raw2*Self::inv_sqrt(raw2)?;
@@ -4028,8 +4163,276 @@ impl GroundOrdinaryPrepared914 {
         let seed=1./raw;
         let inverse=(-seed).mul_add(raw,1.).mul_add(seed,seed);
         let value=adjusted*inverse;
-        (0.<value && value<1.).then_some(value)
+        (0.<value && value.is_finite()).then_some((center,value))
     }
+}
+
+/// Scoped original 2DE168/2DE19C tie and 2DE244/278 recentering in
+/// a 786 vertical drop. This is a consumer of *already reduced* live
+/// Type-E hits, not a narrowphase, and does not assert a second miss.
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct GroundDropZeroRetry {
+    initial_root: [f32; 3],
+    pub(crate) lower_center: [f32; 3],
+    pub(crate) delta: [f32; 3],
+}
+#[allow(dead_code)]
+impl GroundDropZeroRetry {
+    pub(crate) fn from_reduced(
+        initial_root:[f32;3],
+        fractions:[f32;2],
+        lower:GroundDualContactRow,
+        upper:GroundDualContactRow,
+    )->Option<Self>{
+        // The retail cross-slot compare is strict lower < upper; at
+        // equal zero it uses upper (+204), independent of which row
+        // had the greater signed score within its own sphere.
+        let incoming=[0.,-0.5,0.];
+        if fractions!=[0.;2] || lower.slot!=0 || upper.slot!=1
+            || lower.surface!=3 || upper.surface!=3
+            || !initial_root.into_iter().all(f32::is_finite)
+            || select_ground_dual_contact_rows(incoming,&[lower,upper])?!=[Some(lower),Some(upper)]
+        {return None;}
+        Self::from_selected(initial_root,upper)
+    }
+
+    /// Original 2DE194/19C on the lower zero slot. An independently
+    /// reduced upper may miss or have a *positive* time; exact zero
+    /// is a tie and cannot use this native lower-contact branch.
+    pub(crate) fn from_lower_zero(initial_root:[f32;3],lower:GroundDualContactRow,
+        upper_reduced_fraction:f32)->Option<Self>{
+        if !(upper_reduced_fraction == -1. || upper_reduced_fraction>0.
+            && upper_reduced_fraction.is_finite())
+        {return None;}
+        Self::from_certified_upper_nonzero(initial_root,lower)
+    }
+
+    /// An initially disjoint entire upper shape certifies only that
+    /// its reduced time cannot be zero; it is not a full upper miss.
+    /// The caller also owns the reduced exact lower slot at zero.
+    pub(crate) fn from_certified_upper_nonzero(initial_root:[f32;3],lower:GroundDualContactRow)->Option<Self>{
+        if lower.slot!=0 || lower.surface!=3
+            || select_ground_dual_contact_rows([0.,-0.5,0.],&[lower])?!=[Some(lower),None]
+        {return None;}
+        Self::from_selected(initial_root,lower)
+    }
+
+    fn from_selected(initial_root:[f32;3],row:GroundDualContactRow)->Option<Self>{
+        if !initial_root.into_iter().all(f32::is_finite) {return None;}
+        let incoming=[0.,-0.5,0.];
+        let n=row.normal_q15.map(|v|f32::from(v)/32768.);
+        if (GroundOrdinaryPrepared914::dot(n,n)-1.).abs()>0.0001 {return None;}
+        let offset=if row.slot==1{0.75}else{0.};
+        let center=[initial_root[0],(initial_root[1]+0.5)+offset,initial_root[2]];
+        let contact:[f32;3]=std::array::from_fn(|i|center[i]+row.point_offset[i]);
+        let mut lower_center=std::array::from_fn(|i|n[i].mul_add(f32::from_bits(0x3f00_4189),contact[i]));
+        lower_center[1]-=offset;
+        let along=GroundOrdinaryPrepared914::dot(n,incoming);
+        let projected:[f32;3]=std::array::from_fn(|i|incoming[i]-along*n[i]);
+        let scale=GroundOrdinaryPrepared914::inv_sqrt(
+            GroundOrdinaryPrepared914::dot(projected,projected))?;
+        let delta=projected.map(|v|v*scale*0.5);
+        if !lower_center.into_iter().chain(delta).all(f32::is_finite)
+            || GroundOrdinaryPrepared914::dot(delta,incoming)<=0.
+        {return None;}
+        Some(Self{initial_root,lower_center,delta})
+    }
+
+    /// This local Type-E case has a real second lower status. The
+    /// normalized hit fraction advances the clipped center, but the
+    /// projected retry starts at the reconstructed physical contact
+    /// plus the original .501 skin; neither XYZ is inferred from W.
+    #[cfg(test)]
+    pub(crate) fn after_second_lower(self,row:GroundDualContactRow,fraction:f32,
+        actual_clipped_center:[f32;3])->Option<Self>{
+        if row.slot!=0 || row.surface!=3 || !(0.<fraction && fraction<1.)
+            || select_ground_dual_contact_rows(self.delta,&[row])?!=[Some(row),None]
+        {return None;}
+        let n=row.normal_q15.map(|v|f32::from(v)/32768.);
+        let dot=GroundOrdinaryPrepared914::dot;
+        if (dot(n,n)-1.).abs()>0.0001 {return None;}
+        let estimated:[f32;3]=std::array::from_fn(|i|self.delta[i].mul_add(fraction,self.lower_center[i]));
+        if !actual_clipped_center.into_iter().zip(estimated).all(|(have,want)|
+            have.is_finite() && (have-want).abs()<0.00002) {return None;}
+        let row_contact:[f32;3]=std::array::from_fn(|i|actual_clipped_center[i]+row.point_offset[i]);
+        let lower_center=std::array::from_fn(|i|
+            n[i].mul_add(f32::from_bits(0x3f00_4189),row_contact[i]));
+        let rem=self.delta.map(|v|v*(1.-fraction));
+        let along=dot(rem,n);
+        let proj:[f32;3]=std::array::from_fn(|i|rem[i]-along*n[i]);
+        let inv=GroundOrdinaryPrepared914::inv_sqrt(dot(proj,proj))?;
+        let size2=dot(rem,rem);
+        let magnitude=size2*GroundOrdinaryPrepared914::inv_sqrt(size2)?;
+        let delta=proj.map(|v|v*inv*magnitude);
+        if !lower_center.into_iter().chain(delta).all(f32::is_finite)
+            || dot(delta,self.delta)<=0. {return None;}
+        Some(Self{lower_center,delta,..self})
+    }
+
+    /// 2DEDD4 uses the untouched TOC 798108=1e-4 *remaining length*
+    /// (not hit fraction) before 2DF0A8 returns the advanced center.
+    /// Only after an actual qualifying row; even a real result slightly
+    /// over 1 must not be converted to an invented miss or clamp.
+    #[cfg(test)]
+    pub(crate) fn finish_on_tiny_third_lower(self,row:GroundDualContactRow,fraction:f32)
+        ->Option<[f32;3]>
+    {
+        if row.slot!=0 || row.surface!=3 || !fraction.is_finite() || fraction<0.
+            || select_ground_dual_contact_rows(self.delta,&[row])?!=[Some(row),None]
+        {return None;}
+        let remaining=self.delta.map(|v|v*(1.-fraction));
+        if GroundOrdinaryPrepared914::dot(remaining,remaining).sqrt()
+            >=f32::from_bits(0x38d1_b717) {return None;}
+        let mut reached:[f32;3]=std::array::from_fn(|i|self.delta[i].mul_add(fraction,self.lower_center[i]));
+        reached[1]-=0.5;
+        Some(std::array::from_fn(|i|reached[i]-self.initial_root[i]))
+    }
+
+    /// Only a proven double miss of the new request owns these final
+    /// XYZ. Do not apply this drop to the frame's already-written root;
+    /// this vector feeds only the original 2E0364 support-length vote.
+    pub(crate) fn after_certified_double_miss(self)->[f32;3] {
+        let mut reached:[f32;3]=std::array::from_fn(|i|self.lower_center[i]+self.delta[i]);
+        reached[1]-=0.5;
+        std::array::from_fn(|i|reached[i]-self.initial_root[i])
+    }
+}
+
+/// Zero-fraction 2DE8F8 arm using an already decoded and owner-bound
+/// picked row. If the contact skin point is not closer than .5, the
+/// original keeps the unadvanced center rather than rebasing it.
+#[derive(Clone,Copy,Debug,PartialEq)]
+#[cfg(test)]
+pub(crate) enum GroundUnadvancedDrop {
+    Retry([f32;3]),
+    Terminal{retained_normal:[i16;3]},
+}
+
+#[cfg(test)]
+pub(crate) fn ground_unadvanced_zero_drop(
+    start:[f32;3], incoming:[f32;3], original_unit:[f32;3],
+    fraction:f32, row:GroundDualContactRow,
+)->Option<GroundUnadvancedDrop> {
+    let dot=GroundOrdinaryPrepared914::dot;
+    if fraction!=0. || row.surface!=3 || row.slot!=0
+        || !start.into_iter().chain(incoming).chain(original_unit).all(f32::is_finite)
+        || select_ground_dual_contact_rows(incoming,&[row])?!=[Some(row),None]
+        || (dot(original_unit,original_unit)-1.).abs()>0.0001
+    {return None;}
+    let n=row.normal_q15.map(|v|f32::from(v)/32768.);
+    if (dot(n,n)-1.).abs()>0.0001 {return None;}
+    let projection=dot(n,incoming);
+    let remain:[f32;3]=std::array::from_fn(|i|incoming[i]-n[i]*projection);
+    let inverse=GroundOrdinaryPrepared914::inv_sqrt(dot(remain,remain))?;
+    let length=f32::sqrt(dot(incoming,incoming));
+    let outgoing=remain.map(|lane|(lane*inverse)*length);
+    let epsilon=f32::from_bits(0x38d1_b717);
+    if length<epsilon || dot(outgoing,original_unit)<=0. {
+        return Some(GroundUnadvancedDrop::Terminal{retained_normal:row.normal_q15});
+    }
+    // The PPU uses the actual unclipped sphere center and reconstructs
+    // the world contact relative to it before applying raw .501.
+    let skin_deviation=std::array::from_fn(|i|
+        n[i].mul_add(f32::from_bits(0x3f00_4189),start[i]+row.point_offset[i])-start[i]);
+    if dot(skin_deviation,skin_deviation)<0.25 {return None;}
+    Some(GroundUnadvancedDrop::Retry(outgoing))
+}
+
+#[cfg(test)]
+#[test]
+fn uc1_east_786_zero_world_can_keep_unadvanced_center_then_exit_on_direction() {
+    let center=[-78.0356979370,0.4443993568,-11.6563758850];
+    let row=GroundDualContactRow{slot:0,surface:3,normal_q15:[-8634,31318,-4284],
+        point_offset:[0.00004363833,-0.00015828598,0.00002165550],signed_score:0.4998343885};
+    let alternate=GroundDualContactRow{slot:0,surface:3,normal_q15:[23966,21148,-7216],
+        point_offset:[-0.000267451687,-0.000235998144,0.0000805331],signed_score:0.4996343255};
+    let incoming=[0.,-0.5,0.];
+    let down=[0.,-1.,0.];
+    let Some(GroundUnadvancedDrop::Retry(first))=
+        ground_unadvanced_zero_drop(center,incoming,down,0.,row)else{panic!("first original zero should not rebase");};
+    assert_eq!(first.map(f32::to_bits),[0xbedb_2c2f,0xbe16_a3eb,0xbe59_7f48]);
+    let Some(GroundUnadvancedDrop::Retry(second))=
+        ground_unadvanced_zero_drop(center,first,down,0.,row)else{panic!("second original zero should not rebase");};
+    assert_eq!(second.map(f32::to_bits),[0xbedb_2d8b,0xbe16_9a0a,0xbe59_80a1]);
+    assert_eq!(select_ground_dual_contact_rows(second,&[row,alternate]),Some([Some(alternate),None]));
+    assert_eq!(ground_unadvanced_zero_drop(center,second,down,0.,alternate),
+        Some(GroundUnadvancedDrop::Terminal{retained_normal:alternate.normal_q15}));
+    assert!(ground_unadvanced_zero_drop(center,second,down,0.,row).is_none());
+    assert!(ground_unadvanced_zero_drop(center,incoming,down,0.01,row).is_none());
+    assert!(ground_unadvanced_zero_drop(center,incoming,down,0.,GroundDualContactRow{
+        point_offset:[0.026,-0.095,0.013],..row}).is_none());
+    let mut state=GroundSupportState::native_birth(false);
+    assert_eq!(state.accept_primary(None),Some(incoming));
+    assert!(state.accept_world_normal(alternate.normal_q15.map(|lane|f32::from(lane)/32768.),3));
+    assert!(state.accept_drop([0.;3]));
+    assert!(state.supported && state.normal()[1]>0.6);
+}
+
+#[cfg(test)]
+#[test]
+fn uc1_east_786_dual_zero_fraction_uses_the_upper_contact_before_the_retry() {
+    // Original BCAS20024 Type-E and 3019A0 receipt from the East +15
+    // trajectory frame. Positive signed scores are not fractions.
+    let row=|slot,normal_q15,point_offset,signed_score| GroundDualContactRow{
+        slot,normal_q15,point_offset,signed_score,surface:3,
+    };
+    let root=[-78.4847259521,-0.7250891924,-11.6563758850];
+    let lower=row(0,[-31615,6971,5060],[0.28577083349,-0.06301759183,-0.04573800787],0.20381063);
+    let upper=row(1,[-31475,8587,3046],[0.43437936902,-0.11851347238,-0.04204435274],0.047784805);
+    assert!(lower.signed_score>upper.signed_score);
+    let native_retry=GroundDropZeroRetry::from_reduced(root,[0.;2],lower,upper).unwrap();
+    assert_eq!(native_retry.lower_center,[-78.53157806396484,-0.21231341361999512,-11.651849746704102]);
+    let requested=[-0.13041482866,-0.48252743483,0.01262092218];
+    assert!(glam::Vec3::from_array(native_retry.delta).abs_diff_eq(requested.into(),0.0000001));
+    let accepted=native_retry.after_certified_double_miss();
+    let mut support=GroundSupportState::native_birth(false);
+    assert_eq!(support.accept_primary(None),Some([0.,-0.5,0.]));
+    assert!(support.accept_drop(accepted));
+    assert!(!support.supported);
+    assert!(glam::Vec3::from_array(accepted).abs_diff_eq(
+        [-0.17726898194,-0.46975171566,0.01714706421].into(),0.000001));
+    // An unequal native fraction or incomplete slot belongs to other
+    // routes; neither distance score nor stale PAT grants this cut.
+    assert!(GroundDropZeroRetry::from_reduced(root,[0.,0.01],lower,upper).is_none());
+    assert!(GroundDropZeroRetry::from_reduced(root,[0.,-1.],lower,upper).is_none());
+    assert!(GroundDropZeroRetry::from_reduced(root,[0.;2],lower,
+        GroundDualContactRow{surface:4,..upper}).is_none());
+}
+
+#[test]
+fn uc1_east_786_late_lower_zero_is_not_an_upper_zero_tie() {
+    // Mounted original Type-E job + 3019A0 / real 2DE8F8 at +53.
+    let root=[-78.2003402709961,-0.30107972025871277,-11.656375885009766];
+    let row=GroundDualContactRow{slot:0,normal_q15:[-32152,5744,-2643],surface:3,
+        point_offset:[0.09505030512809753,-0.016982072964310646,0.007814232259988785],
+        signed_score:0.40312889218330383};
+    let next=GroundDropZeroRetry::from_lower_zero(root,row,f32::from_bits(0x3d6c_de9f)).unwrap();
+    assert_eq!(next.lower_center,[-78.59687805175781,0.26975998282432556,-11.688971519470215]);
+    assert!(glam::Vec3::from_array(next.delta).abs_diff_eq(
+        [-0.08735137432813644,-0.4922582507133484,-0.007180569693446159].into(),0.0000001));
+    assert_eq!(Some(next),GroundDropZeroRetry::from_lower_zero(root,row,-1.));
+    assert!(GroundDropZeroRetry::from_lower_zero(root,row,0.).is_none());
+    assert!(GroundDropZeroRetry::from_lower_zero(root,row,f32::NAN).is_none());
+    // The original second lower retry hits finite raw face 3155;
+    // the third has a real fraction slightly over one with tiny
+    // remainder. Neither can be reclassified as a no-hit sentinel.
+    let other=GroundDualContactRow{slot:0,normal_q15:[-31615,6971,5060],surface:3,
+        point_offset:[0.4824109673500061,-0.10638026148080826,-0.07721053063869476],
+        signed_score:1.430511474609375e-06};
+    let again=next.after_second_lower(other,f32::from_bits(0x3e5c_98f3),
+        [-78.61569213867188,0.1637134999036789,-11.690518379211426]).unwrap();
+    assert!(glam::Vec3::from_array(again.lower_center).abs_diff_eq(
+        [-78.61664581298828,0.1639149934053421,-11.690364837646484].into(),0.000001));
+    assert!(glam::Vec3::from_array(again.delta).abs_diff_eq(
+        [-0.08492743223905563,-0.38297101855278015,-0.003025270299986005].into(),0.0000001));
+    let third=GroundDualContactRow{signed_score:-0.0009797215461730957,
+        point_offset:[0.48335763812065125,-0.10658901929855347,-0.0773620456457138],..other};
+    assert!(again.finish_on_tiny_third_lower(third,-1.).is_none());
+    assert!(again.finish_on_tiny_third_lower(third,0.98).is_none());
+    let settled=again.finish_on_tiny_third_lower(third,f32::from_bits(0x3f80_000e)).unwrap();
+    assert!(glam::Vec3::from_array(settled).abs_diff_eq(
+        [-0.5012359619140625,-0.4179769456386566,-0.037014007568359375].into(),0.000001));
 }
 
 /// A positive-time lower-shape contact on the ordinary PAT17 retry
@@ -4200,6 +4603,24 @@ impl GroundCollisionMove {
         let mut b = a;
         b.sphere_center[1] += 0.75;
         b.sphere_center[1].is_finite().then_some(GroundCollisionShapeBatch::Dual([a,b]))
+    }
+
+    /// 2E0280..2E02CC re-resolves the still-registered +80 body
+    /// and its +112 contact offset before r10=1 at 2E02D0. The
+    /// primary received the unclamped post-world result, but the
+    /// secondary intentionally does not use it. This does not move
+    /// the registered root; it only supplies support/normal inputs.
+    pub(crate) fn support_drop_pair(self, body:GroundCollisionBody,
+        global:u8,owner:u8)->Option<[GroundCollisionWorldSweep;2]> {
+        if global!=0 || owner!=0 {return None;}
+        let [x,y,z]=self.resolved_contact(body,[0.;3])?;
+        if [x,y,z]!=self.origin {return None;}
+        let a=GroundCollisionWorldSweep{
+            probe:GroundCollisionProbe{query_word:786,..Self::WORLD_MOTION},
+            sphere_center:[x,y+0.5,z],delta:[0.,-0.5,0.],
+        };
+        let b=GroundCollisionWorldSweep{sphere_center:[x,a.sphere_center[1]+0.75,z],..a};
+        b.sphere_center[1].is_finite().then_some([a,b])
     }
 
     /// 2DF0E4/114/118 no-hit write order. The world receiver subtracts
@@ -4393,6 +4814,8 @@ pub(crate) struct OrdinaryGroundGraphs {
     turn: Option<[GroundIdleTurnTopology;4]>,
     turn_routes: Option<[GroundIdleTurnRoutes;4]>,
     mirror_birth: Option<GroundMirrorBirth>,
+    #[cfg(test)]
+    mirror_short_route_wires_closed: bool,
     idle_to_entry: [GroundHandoff;4],
 }
 
@@ -4441,6 +4864,23 @@ impl OrdinaryGroundGraphs {
                 GroundIdleTurnRoutes::read(&file,dir)
             ).into_iter().collect::<Result<Vec<_>>>().ok().and_then(|states|states.try_into().ok()),
             mirror_birth: GroundMirrorBirth::read(&file).ok(),
+            #[cfg(test)]
+            mirror_short_route_wires_closed: ["*player-base*","*idle*","*idle-run-fl*",
+                "*idle-run-fr*","*idle-run-bl*","*idle-run-br*","*run-idle-short*"].into_iter().all(|name|
+                (||->Result<bool>{
+                    let state=file.export(name)?;
+                    let count=file.word(state+4)?>>16;
+                    if count==0 {return Ok(name=="*player-base*");}
+                    let wires=file.ptr(state+12)?;
+                    let mut outgoing=0;
+                    for i in 0..count as usize {
+                        let row=wires+i*12;
+                        let wire=PlayerWire::read([file.word(row)?,file.word(row+4)?,file.word(row+8)?]);
+                        if wire.destination.0==0 && wire.destination.1==4 {return Ok(false);}
+                        if wire.source.0==0 && wire.source.1==4 {outgoing+=1;}
+                    }
+                    Ok(outgoing==if name=="*idle*"{3}else{1})
+                })().unwrap_or(false)),
             move_control_birth: GroundMoveControlBirth::read(&file)?,
             routes:GroundRoutes::read(&file)?,
             idle_to_entry:[
@@ -4467,6 +4907,14 @@ impl OrdinaryGroundGraphs {
     #[allow(dead_code)]
     pub(crate) fn initial_mirror_word(&self) -> Option<u32> {
         self.mirror_birth.map(GroundMirrorBirth::initial_word)
+    }
+
+    /// Initial parity of this mounted original graph family only; its
+    /// route data cannot write mirror by itself. The caller still has
+    /// to exclude native procedures and all other live graph owners.
+    #[cfg(test)]
+    pub(crate) fn initial_short_route_mirror(&self)->Option<u32> {
+        self.mirror_short_route_wires_closed.then(||self.initial_mirror_word()).flatten()
     }
 
     /// Resolve the current directional receiver's early release. The
@@ -5213,6 +5661,56 @@ impl GroundSpeedInput {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn uc1_original_dry_fall_move_requires_fresh_support_and_exact_cutoffs() {
+        let own = OrdinaryFallOwner {body:(12,0),incarnation:1};
+        let mut supported=GroundSupportState::native_birth(false);
+        assert!(supported.accept_primary(None).is_some());
+        assert!(supported.accept_drop([0.,-0.2,0.]));
+        let frame = OrdinaryDryFallFrame {owner:own,tick:100,old_player_start_y:8.,
+            old_player_world_y:0.,fall_seconds:5.,player_mode_word:0,
+            collision:(own,100,supported)};
+        assert!(frame.ordinary_move_offer(own));
+        assert!(!frame.ordinary_move_offer(OrdinaryFallOwner {incarnation:2,..own}));
+        assert!(!OrdinaryDryFallFrame {collision:(OrdinaryFallOwner {body:(12,1),..own},100,supported),
+            ..frame}.ordinary_move_offer(own));
+        assert!(!OrdinaryDryFallFrame {collision:(own,99,supported),..frame}.ordinary_move_offer(own));
+        assert!(!OrdinaryDryFallFrame {old_player_world_y:-0.01,..frame}.ordinary_move_offer(own));
+        assert!(!OrdinaryDryFallFrame {fall_seconds:5.001,..frame}.ordinary_move_offer(own));
+        assert!(!OrdinaryDryFallFrame {player_mode_word:i32::MIN,..frame}.ordinary_move_offer(own));
+        let mut no = supported;
+        assert!(no.accept_primary(None).is_some());
+        assert!(no.accept_drop([0.06315613,-0.1467592,-0.38270760]));
+        assert!(!OrdinaryDryFallFrame {collision:(own,100,no),..frame}.ordinary_move_offer(own));
+    }
+
+    #[test]
+    #[ignore = "requires the original external UC1 proto graph"]
+    fn uc1_retail_ordinary_landing_selects_exact_retail_graph_exports() -> Result<()> {
+        let main = std::path::PathBuf::from(std::env::var_os("ND_UC1_MAIN").context("set ND_UC1_MAIN")?);
+        let bytes = std::fs::read(main.ancestors().nth(4).context("installed UC1")?.join(PATH))?;
+        let g = PlayerGraph::read(&bytes)?;
+        for (drop, tier) in [(0., "soft"), (0.5,"soft"), (0.501,"medium"),
+            (1.5,"medium"), (1.501,"hard")]
+        {
+            for (radius,fit,suffix) in [(0.,OrdinaryLandingFit::Pending,"idle"),
+                (0.1,OrdinaryLandingFit::NativeMiss,"run"),(0.1,OrdinaryLandingFit::NativeHit,"idle")]
+            {
+                let name = format!("*fall-land-{tier}-{suffix}*");
+                assert!(g.export(&name)? > 0);
+                assert_eq!(ordinary_landing_pose(0,drop,0.,radius,fit),
+                    Some(OrdinaryLandingPose::Request(sid(&name))));
+            }
+        }
+        assert_eq!(ordinary_landing_pose(0,0.3,0.,0.1,OrdinaryLandingFit::Pending),
+            Some(OrdinaryLandingPose::AwaitFit));
+        for state in [0x32d5_2e7a,0x1e55_99ca] {
+            assert_eq!(ordinary_landing_pose(state,0.3,0.,0.1,OrdinaryLandingFit::Pending),
+                Some(OrdinaryLandingPose::Suppressed));
+        }
+        Ok(())
+    }
 
     #[test]
     #[ignore = "requires the original external UC1 proto graph"]
@@ -7074,7 +7572,14 @@ mod tests {
         assert!(state.supported && !state.restrict_fast_mix);
         let sloped=[0.,0.6,0.8];
         assert!(!state.accept_world_normal(sloped,1<<7));
-        assert!(!state.accept_world_normal([1.,0.,0.],0), "upward comparison is strict");
+        assert!(!state.accept_world_normal([1.,0.,0.],0));
+        assert!(state.accept_world_normal(sloped,0));
+        assert!(!state.accept_world_normal([0.9,0.3,0.],0));
+        assert!(!state.accept_world_normal([0.9,0.4,0.],0), "2DEFFC is strict against TOC .4");
+        assert_eq!(state.normal(),sloped,"failed world candidates cannot replace +0");
+        let above=f32::from_bits(0.4_f32.to_bits()+1);
+        assert!(state.accept_world_normal([0.9,above,0.],0));
+        assert_eq!(state.normal(),[0.9,above,0.]);
         assert!(state.accept_world_normal(sloped,0));
         assert_eq!(state.normal(),sloped);
         assert_eq!(state.accept_primary(ground(0,0.95)),None);

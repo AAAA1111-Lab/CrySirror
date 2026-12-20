@@ -800,7 +800,13 @@ fn uc1_sullivan_walk_tree_has_two_real_gaze_selectors_and_authored_root_motion()
 /// birth. anim-pirate-1p selects s_ambient-idle, with the base clip's
 /// current phase and two weight-one additive look leaves.
 pub(crate) fn pirate_ambient_birth_pose(dc: &Dc) -> Result<Vec<PoseLayer>> {
-    let graph = Graph::read(dc, sid("anim-pirate-1p"))?;
+    ordinary_pirate_ambient_birth_pose(dc,false)
+}
+
+/// BCAS20024 3AE838 and 3B0234 choose the ordinary 1lg graph for the
+/// original archetype weapon category 1, and 1p for category 0.
+pub(crate) fn ordinary_pirate_ambient_birth_pose(dc:&Dc,long_gun:bool)->Result<Vec<PoseLayer>> {
+    let graph = Graph::read(dc, if long_gun {sid("anim-pirate-1lg")} else {sid("anim-pirate-1p")})?;
     ensure!(graph.initial == sid("s_ambient-idle"), "unexpected UC1 pirate startup state");
     let mut states = graph.states_named(graph.initial);
     let state = states.next().context("UC1 pirate ambient birth state")?;
@@ -841,8 +847,39 @@ pub(crate) fn pirate_ambient_birth_pose(dc: &Dc) -> Result<Vec<PoseLayer>> {
     };
     Ok(vec![
         leaf(base, "idle", None)?,
-        leaf(horizontal, "1p-cover-stand-aim-add-look-at--left-right", Some(0x30))?,
-        leaf(vertical, "1p-cover-stand-aim-add-look-at--up-down", Some(0x34))?,
+        leaf(horizontal, if long_gun {"1lg-cover-stand-aim-add-look-at--left-right"}
+            else {"1p-cover-stand-aim-add-look-at--left-right"}, Some(0x30))?,
+        leaf(vertical, if long_gun {"1lg-cover-stand-aim-add-look-at--up-down"}
+            else {"1p-cover-stand-aim-add-look-at--up-down"}, Some(0x34))?,
+    ])
+}
+
+/// Original ordinary ambient-idle repeats through the zero-blend automatic
+/// graph edge, independently of the physical ANIM bank's loop flag.
+pub(crate) fn ordinary_pirate_ambient_cycle(dc:&Dc,long_gun:bool,
+    clip:&crate::anim::Clip)->Result<bool>{
+    let graph=Graph::read(dc,if long_gun{sid("anim-pirate-1lg")}else{sid("anim-pirate-1p")})?;
+    if graph.initial!=sid("s_ambient-idle") || clip.name!="idle" || clip.additive
+        || clip.looping || clip.frames!=48 || clip.phase_frames!=47 || clip.fps!=15.
+        || clip.phase_per_frame.to_bits()!=0x3cae_4c41
+    {return Ok(false);}
+    let mut states=graph.states_named(graph.initial);
+    let Some(state)=states.next() else{return Ok(false);};
+    let mut autos=state.transitions.iter().filter(|edge|edge.request.id==sid("auto"));
+    let Some(edge)=autos.next() else{return Ok(false);};
+    let Some(cond)=edge.condition else{return Ok(false);};
+    let m=&dc.mem;
+    let range=m.u32(cond)?;
+    if states.next().is_some() || autos.next().is_some() || edge.target.id!=graph.initial
+        || edge.flags!=0x40 || edge.params!=[0,(-1f32).to_bits(),0]
+        || m.u32(cond+4)?!=1 || m.u32(cond+8)?!=0 || m.type_of(range)?!=0x5af7_39bd
+        || m.u32(range)?!=2 || m.u32(range+4)?!=1f32.to_bits() || m.u32(range+8)?!=0
+    {return Ok(false);}
+    let (statics,code)=crate::script::lambda_code(dc,state.callbacks[0])?;
+    Ok(m.u32(statics)?==sid("from-ups") && code==[
+        0x16004000,0x16014100,0x16024200,0x16034300,0x16044400,0x17050200,
+        0x0c060000,0x09060600,0x15060600,0x17070300,0x17080400,0x16400700,
+        0x16410800,0x1c060602,0x05050506,0x00050500,
     ])
 }
 

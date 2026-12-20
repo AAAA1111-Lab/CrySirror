@@ -497,16 +497,16 @@ fn stock_level_task_wrapper(dc: &crate::dc::Dc) -> Result<bool> {
         && dc.mem.u32(args)?==sid("task-find") && dc.mem.u32(args+4)?==sid("task-subnode-complete?"))
 }
 
-/// Only the two mounted world-1 camera regions that connect A0 to A1.
+/// Mounted world-1 camera entry regions for the first Jungle areas.
 /// A cache declaration on its own neither selects a scheme nor owns display.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum JungleLoad { Intro, Approach }
+pub(crate) enum JungleLoad { Intro, Approach, EncounterOneApproach }
 
 impl JungleLoad {
     pub(crate) fn select(self, rt: &crate::ss::Runtime) -> Result<u32> {
         Ok(match self {
             Self::Intro if rt.inner.tasks.uc1_named_task_complete(&rt.dc,"jungle-a-0-pre-start")? => 2,
-            Self::Intro | Self::Approach => 1,
+            Self::Intro | Self::Approach | Self::EncounterOneApproach => 1,
         })
     }
 }
@@ -526,6 +526,9 @@ pub(crate) fn jungle_load_contact(
         }
         ("level-load-1",2,[None,None,None]) if levels.scheme.is_none() => {
             (JungleLoad::Approach,&[&["jungle-a-1","sky-jungle","jungle-a-0"]])
+        }
+        ("level-load-3",2,[None,None,None]) if levels.scheme.is_none() => {
+            (JungleLoad::EncounterOneApproach,&[&["jungle-a-0","jungle-a-1","jungle-a-2","sky-jungle"]])
         }
         _=>return Ok(None),
     };

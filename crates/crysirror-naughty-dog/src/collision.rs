@@ -1206,14 +1206,23 @@ pub(crate) fn prop_geometry(
     Ok(out)
 }
 
-/// Exact HK2010 convex used by the London office's scripted invisible
-/// blockers. Do not treat the 0x1004 header as a UC2 0x1001 or read the
-/// 2010 array from the older +0x50 location.
-pub(crate) fn uc3_london_blocker_geometry(
+#[derive(Clone, Copy)]
+pub(crate) enum Uc3KeyframedBox {
+    LondonBlocker,
+    DocksBridge,
+    DocksWinchBlocker,
+}
+
+/// Exact HK2010 convex shared by the mounted London scripted blockers and
+/// Docks bridge -48. The 2010 convex's plane array is not the UC2 +0x50 array.
+pub(crate) fn uc3_keyframed_box_geometry(
     p: &Loaded,
     bind: &dyn Fn(usize) -> Option<Mat4>,
     convex: &mut dyn FnMut(usize, ConvexLeaf<'_>),
+    profile: Uc3KeyframedBox,
 ) -> Result<Vec<Object>> {
+    let bridge = matches!(profile, Uc3KeyframedBox::DocksBridge);
+    let winch = matches!(profile, Uc3KeyframedBox::DocksWinchBlocker);
     let unique = |kind: &str| -> Result<usize> {
         let mut items = p.directory.items.iter().filter(|i| i.kind == kind);
         let at = items.next().with_context(|| format!("London {kind}"))?.payload_offset as usize;
@@ -1232,7 +1241,16 @@ pub(crate) fn uc3_london_blocker_geometry(
     }
     let joint = usize::try_from(p.u32(entry + 0x20)?)?;
     let frame = bind(joint).filter(|m|m.is_finite()).context("London blocker bind joint")?;
-    let base = p.ptr(entry + 0x28)? + 0x30;
+    let wrapper = p.ptr(entry + 0x28)?;
+    if bridge {
+        ensure!(joint == 9 && p.u32(wrapper + 4)? == 3 && p.ptr(wrapper + 0x24).is_err(),
+            "Docks bridge must own its original embedded joint-9 shape");
+    }
+    if winch {
+        ensure!(joint == 1 && p.u32(wrapper + 4)? == 3 && p.ptr(wrapper + 0x24).is_err(),
+            "Docks temporary blocker stock joint and embedded convex");
+    }
+    let base = wrapper + 0x30;
     ensure!(p.data.get(base + 40..base + 54) == Some(b"hk_2010.2.0-r1"), "London blocker Havok profile");
     let hk = Packfile::read(&p.data, base)?;
     let r = hk.root;
@@ -1267,10 +1285,29 @@ pub(crate) fn uc3_london_blocker_geometry(
         vertices: vertices.map(|v|frame.transform_point3(v)), pat,
     }).collect::<Vec<_>>();
     ensure!(triangles.len() == 12, "London blocker hull winding");
+    if bridge {
+        ensure!(radius.to_bits() == 0.02f32.to_bits() && pat == 0, "Docks bridge rounded profile");
+    }
+    if winch {
+        ensure!(radius.to_bits() == 0.02f32.to_bits() && pat == 0x1001_2301,
+            "Docks original temporary blocker shape and surface");
+    }
     convex(0, ConvexLeaf { points: &vertices, m:frame, radius, pat, faces:0..triangles.len() });
     // Already transformed from the installed starting joint frame. The
     // owner remains keyframed at its spawner, never a dynamic legacy body.
-    Ok(vec![Object { triangles, ..Default::default() }])
+    let mut object = Object { triangles, ..Default::default() };
+    if bridge {
+        let features = feature_db(p, p.ptr(wrapper + 0x10)?)?.transformed(frame);
+        ensure!(features.edges.len() == 4 && features.corners.len() == 8,
+            "Docks bridge-48 has its original rails and corner features");
+        object.features = features;
+        object.joint = Some(joint);
+        object.motion_type = Some(4);
+    } else if winch {
+        object.joint = Some(joint);
+        object.motion_type = Some(4);
+    }
+    Ok(vec![object])
 }
 
 /// Level collision triangles (`COLLISION_DATA_HAVOK_BG`) and the level's
@@ -1371,6 +1408,80 @@ fn level_object_visit(p: &Loaded, source: &mut impl FnMut(BackgroundSupportWord)
     Ok(Object { attachments:vec![],render_joint:None,mass_frame:None, motion_type:None, joint: None, triangles, features })
 }
 
+/// BCAS25009 Docks barges: 8CE74C reads the wrapper's external +24
+/// shape; 8CE78C–8CE7AC constructs it through 8CE4E8 and installs it
+/// on the embedded keyframed body. This is not background registration.
+pub(crate) fn uc3_docks_external_geometry(
+    p: &Loaded, expected: usize, bind: &dyn Fn(usize) -> Option<Mat4>,
+) -> Result<Vec<Object>> {
+    uc3_docks_shape_geometry(p, expected, &|i| i + 1, bind)
+}
+
+/// The animated stock ramp uses three nonconsecutive model joints. No
+/// render geometry or replacement Havok body is substituted.
+pub(crate) fn uc3_docks_ramp_geometry(
+    p: &Loaded, bind: &dyn Fn(usize) -> Option<Mat4>,
+) -> Result<Vec<Object>> {
+    let joints = [0, 1, 5];
+    let pieces = uc3_docks_shape_geometry(p, joints.len(), &|i| joints[i], bind)?;
+    ensure!(pieces.iter().map(|p| p.triangles.len()).eq([58, 44, 24]),
+        "Docks ramp exact external shape sizes");
+    Ok(pieces)
+}
+
+fn uc3_docks_shape_geometry(
+    p: &Loaded, expected: usize, joint_at: &dyn Fn(usize) -> usize,
+    bind: &dyn Fn(usize) -> Option<Mat4>,
+) -> Result<Vec<Object>> {
+    let unique = |kind: &str| -> Result<usize> {
+        let mut items = p.directory.items.iter().filter(|i| i.kind == kind);
+        let at = items.next().with_context(|| format!("Docks {kind}"))?.payload_offset as usize;
+        ensure!(items.next().is_none(), "ambiguous Docks {kind}");
+        Ok(at)
+    };
+    let art = unique("ARTGROUP_DATA")?;
+    let at = unique("COLLISION_DATA_FOREGROUND")?;
+    ensure!(p.ptr(art + 0x28)? + 32 == unique("FOREGROUND_SECTION_2")?
+        && p.ptr(art + 0x30)? + 32 == at
+        && p.u32(at)? == 0x1004 && p.u32(at + 4)? as usize == expected,
+        "Docks external body owner");
+    let entries = p.ptr(at + 8)?;
+    let mut out = Vec::with_capacity(expected);
+    for i in 0..expected {
+        let entry = p.ptr(entries + 4 * i)?;
+        for (n, word) in [0, 0, 0, 0x3f80_0000, 0, 0, 0, 0x3f80_0000].into_iter().enumerate() {
+            ensure!(p.u32(entry + 4 * n)? == word, "Docks descriptor local frame");
+        }
+        let joint = p.u32(entry + 0x20)? as usize;
+        ensure!(joint == joint_at(i), "Docks external body joint order");
+        let frame = bind(joint).filter(|m| m.is_finite()).context("Docks external body bind joint")?;
+        let wrapper = p.ptr(entry + 0x28)?;
+        ensure!(p.u32(wrapper + 4)? == 3, "Docks external body wrapper");
+        let base = wrapper + 0x30;
+        ensure!(p.data.get(base + 40..base + 54) == Some(b"hk_2010.2.0-r1"),
+            "Docks external body Havok version");
+        let hk = Packfile::read(&p.data, base)?;
+        let r = hk.root;
+        ensure!(hk.classes.get(&r).is_some_and(|name| name == "hkpRigidBody")
+            && hk.b.get(r + 0xe8) == Some(&4) && hk.ptr(r + 0x10).is_err(),
+            "Docks external shape must belong to a real keyframed body");
+        for (n, axis) in [Vec3::X, Vec3::Y, Vec3::Z, Vec3::ZERO].into_iter().enumerate() {
+            ensure!(hk.vec3(r + 0xf0 + n * 0x10)? == axis, "Docks embedded body frame");
+        }
+        let mut triangles = Vec::new();
+        uc3_quantized_shape(p, p.ptr(wrapper + 0x24)?, &mut triangles, &mut |_| {})?;
+        ensure!(!triangles.is_empty(), "Docks external body has no triangles");
+        for tri in &mut triangles {
+            tri.vertices = tri.vertices.map(|v| frame.transform_point3(v));
+            ensure!(tri.vertices.iter().all(|v| v.is_finite()), "Docks non-finite triangle");
+        }
+        let features = feature_db(p, p.ptr(wrapper + 0x10)?)?.transformed(frame);
+        out.push(Object { joint: Some(joint), motion_type: Some(4), triangles, features,
+            ..Default::default() });
+    }
+    Ok(out)
+}
+
 /// UC3 background collision (COLLISION_DATA_HAVOK_BG version 6, EBOOT
 /// `sub_8CF088` → `sub_8CED88` → shape `sub_8CE4E8`, queries `sub_B3D890`).
 ///
@@ -1386,6 +1497,11 @@ fn level_object_visit(p: &Loaded, source: &mut impl FnMut(BackgroundSupportWord)
 /// triangle (`sub_B3BB94` key).
 fn uc3_background(p: &Loaded, at: usize, triangles: &mut Vec<Triangle>, source: &mut impl FnMut(BackgroundSupportWord)) -> Result<()> {
     let Ok(shape) = p.ptr(at + 0x40) else { return Ok(()) };
+    uc3_quantized_shape(p, shape, triangles, source)
+}
+
+fn uc3_quantized_shape(p: &Loaded, shape: usize, triangles: &mut Vec<Triangle>,
+    source: &mut impl FnMut(BackgroundSupportWord)) -> Result<()> {
     let (leaves, surfaces_n) = (p.u32(shape + 0x18)? as usize, p.u32(shape + 0x24)? as usize);
     ensure!(leaves <= 1 << 16 && surfaces_n <= 4096, "UC3 collision counts");
     let (records, boxes) = (p.ptr(shape + 0x34)?, p.ptr(shape + 0x38)?);
