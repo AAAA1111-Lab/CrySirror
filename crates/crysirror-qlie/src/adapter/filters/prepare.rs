@@ -141,10 +141,22 @@ impl Preparation {
                             let effects = serde_json::to_vec(&[
                                 crysirror_image::effects::ImageEffect::AffineBlend { spec },
                             ])?;
-                            self.pending = Some(Pending::Process(
-                                h.image_metadata(client)?
-                                    .begin_process(input, effects.into())?,
-                            ));
+                            match h
+                                .image_metadata(client)?
+                                .begin_process(input, effects.into())
+                            {
+                                Ok(job) => self.pending = Some(Pending::Process(job)),
+                                Err(crysirror_core::Error::Limit(reason))
+                                    if reason != "image preparation task capacity" =>
+                                {
+                                    log::warn!(
+                                        "QLIE resource blend filter exceeded host limit ({reason}), keeping the previous image"
+                                    );
+                                    self.steps.clear();
+                                    return Ok(Some(self.current.clone()));
+                                }
+                                Err(error) => return Err(error.into()),
+                            }
                         }
                     },
                     Pending::Process(mut job) => match job.poll()? {
@@ -167,10 +179,22 @@ impl Preparation {
             match self.steps.pop_front() {
                 None => return Ok(Some(self.current.clone())),
                 Some(Step::Effects(effects)) => {
-                    self.pending = Some(Pending::Process(
-                        h.image_metadata(client)?
-                            .begin_process(ImageInput::Resource(self.current.clone()), effects)?,
-                    ));
+                    match h
+                        .image_metadata(client)?
+                        .begin_process(ImageInput::Resource(self.current.clone()), effects)
+                    {
+                        Ok(job) => self.pending = Some(Pending::Process(job)),
+                        Err(crysirror_core::Error::Limit(reason))
+                            if reason != "image preparation task capacity" =>
+                        {
+                            log::warn!(
+                                "QLIE resource filter exceeded host limit ({reason}), keeping the previous image"
+                            );
+                            self.steps.clear();
+                            return Ok(Some(self.current.clone()));
+                        }
+                        Err(error) => return Err(error.into()),
+                    }
                 }
                 Some(Step::Blend { path, spec, back }) => {
                     let storage = h.storage(client)?;

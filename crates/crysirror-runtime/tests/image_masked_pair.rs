@@ -138,7 +138,7 @@ fn ternary_third_input_and_output_are_admitted_before_large_allocations() {
         .to_string()
         .contains("composition byte budget"));
     let bad = ImageInput::Ternary {
-        destination: solid([4097, 1024]),
+        destination: solid([4097, 3072]),
         first: solid([1, 1]),
         second: solid([1, 1]),
     };

@@ -7,7 +7,9 @@ use crate::ImageSurface;
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 /// CPU pixel limit bounds scratch memory independently of the decoder budget.
-pub const MAX_EFFECT_PIXELS: u64 = 4_194_304;
+/// 12 MP accommodates 1.5x-1080p (2880x1620) and 4K (3840x2160) CGs with
+/// filter canvas margins while staying below the 16 MP resource decode cap.
+pub const MAX_EFFECT_PIXELS: u64 = 12 * 1024 * 1024;
 /// Reusable image operations. All channels are straight RGBA bytes; RGB-only
 /// transforms preserve alpha. Effects never silently select a different effect.
 #[derive(Clone, Debug, Serialize, Deserialize)]

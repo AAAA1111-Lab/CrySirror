@@ -20,7 +20,7 @@ pub(crate) mod spectrum;
 /// Live decoded resources plus in-flight decode/effect scratch.
 const BUDGET: usize = 1024 * 1024 * 1024;
 /// Resource decoding/composition has a separate bounded budget from expensive
-/// image effects. Native sprite sheets routinely exceed a4MP effect target.
+/// image effects. Native sprite sheets can exceed the 12MP effect target.
 const MAX_RESOURCE_PIXELS: u64 = 16 * 1024 * 1024;
 // Bounded scanline maps need more than64KiB even for a native600-row canvas.
 // Rectangle counts and total pixel writes retain their independent limits.
@@ -1500,5 +1500,28 @@ mod budget_tests {
             "{result:?}"
         );
         assert_eq!(memory.load(Ordering::Acquire), 0);
+    }
+
+    #[test]
+    fn high_res_1080p_oversampled_cg_fits_effect_pixel_and_scratch_budgets() {
+        let effects = vec![
+            ImageEffect::CanvasMargins {
+                margins: [10, 10, 10, 0],
+                fill: [136, 136, 136, 0],
+            },
+            ImageEffect::BoxBlurClamped {
+                spec: crysirror_image::box_blur_clamped::BoxBlurClamped {
+                    radii: [5, 5],
+                    passes: 2,
+                },
+            },
+        ];
+        assert_eq!(
+            effect_output_size([2880, 1620], &effects).unwrap(),
+            [2900, 1630]
+        );
+        let scratch = effect_scratch_bytes([2880, 1620], &effects).unwrap();
+        assert!(scratch < BUDGET);
+        assert!(effect_output_size([4097, 3072], &effects).is_err());
     }
 }
