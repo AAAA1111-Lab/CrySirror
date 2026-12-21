@@ -575,3 +575,14 @@ while it is up. The earlier neutral counter decayed to zero and thus
 could bypass 001's exact `IF[@_KEY_Z<0]` gate. The corrected test holds
 at original line 873 with no Z and no clickable-map layers before feeding
 an actual press. Existing shooters still read the pressed edge as 1.
+
+The exact `33b1de06` Metal release independently completed this
+unchanged route. At frame 3300 with no Z, the original keyboard gate
+is still active and the map is absent. After real Z input and a
+transparent click, opaque hover has switched both native layers at
+frame 3630. An opaque click removes the map; at frame 3800 the original
+ending caption is visible and line 1052's authored `END[]` has halted
+the VM. A second launch on the same save capability reaches the Z gate
+again and writes value 2 to slot 1. These four 640 × 480 captures used
+1 ms wall pacing to accommodate the asynchronous storage acknowledgement
+without changing game-frame time or the input track.
