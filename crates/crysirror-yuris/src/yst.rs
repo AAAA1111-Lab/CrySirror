@@ -567,6 +567,8 @@ struct Runtime {
     bitmap: Option<(u32, Layer, ImageJob)>,
     owned_bitmaps: BTreeSet<String>,
     save_write: Option<Box<dyn StorageWrite>>,
+    #[cfg(not(any(target_os = "vita", target_os = "horizon", target_arch = "wasm32")))]
+    flash: Option<FlashMovie>,
     host_os: Option<String>,
     monitor_window: bool,
     monitor_immediate_close: bool,
@@ -575,7 +577,182 @@ struct Runtime {
     now: u64,
 }
 
+#[cfg(not(any(target_os = "vita", target_os = "horizon", target_arch = "wasm32")))]
+const FLASH_LAYER: u32 = 0xf1a5_0000;
+
+#[cfg(not(any(target_os = "vita", target_os = "horizon", target_arch = "wasm32")))]
+struct FlashMovie {
+    player: crysirror_bgi_integrated::flash::InlineSwf,
+    rect: [i32; 4],
+    last_tick: Option<u64>,
+    shown: bool,
+}
+
 impl Runtime {
+    #[cfg(not(any(target_os = "vita", target_os = "horizon", target_arch = "wasm32")))]
+    fn flash_command(&mut self, name: &str, raw: &str, host: &mut dyn HostServices) -> Result<()> {
+        ensure!(
+            self.current_id.is_none(),
+            "YST FLASH commands require SYSTEM"
+        );
+        let a = syn::args(raw)?;
+        match name {
+            "FLASH" => {
+                only(&a, &["FILE", "X", "Y", "SX", "SY", "PLAY"])?;
+                let asset = self.string_expr(a.get("FILE").context("YST FLASH needs FILE")?)?;
+                source::relative(&asset)?;
+                ensure!(
+                    asset.to_ascii_lowercase().ends_with(".swf"),
+                    "YST FLASH needs a loose SWF"
+                );
+                ensure!(
+                    !asset.to_ascii_lowercase().ends_with(".flv.swf"),
+                    "YST FLASH external FLV wrapper needs a scoped media backend"
+                );
+                let x = a
+                    .get("X")
+                    .map(|v| self.integer(v, -8192, 8192))
+                    .transpose()?
+                    .unwrap_or(0);
+                let y = a
+                    .get("Y")
+                    .map(|v| self.integer(v, -8192, 8192))
+                    .transpose()?
+                    .unwrap_or(0);
+                let w = a
+                    .get("SX")
+                    .map(|v| self.integer(v, 1, 8192))
+                    .transpose()?
+                    .unwrap_or(self.config.canvas[0] as i32);
+                let h = a
+                    .get("SY")
+                    .map(|v| self.integer(v, 1, 8192))
+                    .transpose()?
+                    .unwrap_or(self.config.canvas[1] as i32);
+                let autoplay = a
+                    .get("PLAY")
+                    .map(|v| self.integer(v, 0, 1))
+                    .transpose()?
+                    .unwrap_or(0)
+                    == 1;
+                self.end_flash(host)?;
+                let path = VfsPath::new(Mount::Asset, &asset)?;
+                let storage = host.storage(self.id)?;
+                ensure!(
+                    storage.metadata(Mount::Asset, &asset)?.is_some(),
+                    "missing YST SWF: {asset}"
+                );
+                let player =
+                    crysirror_bgi_integrated::flash::InlineSwf::start(storage, path, autoplay)?;
+                self.flash = Some(FlashMovie {
+                    player,
+                    rect: [x, y, w, h],
+                    last_tick: None,
+                    shown: false,
+                });
+                Ok(())
+            }
+            "FLASHEND" => {
+                only(&a, &[])?;
+                self.end_flash(host)
+            }
+            "FLASHINFO" => {
+                let keys = ["PLAY", "FRAME", "TOTALFRAME", "X", "Y", "SX", "SY"];
+                only(
+                    &a,
+                    &["PLAY", "FRAME", "TOTALFRAME", "X", "Y", "SX", "SY", "LET"],
+                )?;
+                let mut fields = keys.into_iter().filter(|key| a.contains_key(*key));
+                let field = fields.next().context("missing YST FLASHINFO field")?;
+                ensure!(fields.next().is_none(), "multiple YST FLASHINFO fields");
+                self.arg(&a, field, 1, 1)?;
+                let film = self.flash.as_ref().context("YST FLASHINFO without movie")?;
+                let value = match field {
+                    "PLAY" => i32::from(film.player.position.playing),
+                    "FRAME" => i32::from(film.player.position.frame),
+                    "TOTALFRAME" => {
+                        i32::from(film.player.total_frames().context("pending SWF timeline")?)
+                    }
+                    "X" => film.rect[0],
+                    "Y" => film.rect[1],
+                    "SX" => film.rect[2],
+                    "SY" => film.rect[3],
+                    _ => unreachable!(),
+                };
+                self.write_value(
+                    a.get("LET").context("missing YST FLASHINFO LET")?,
+                    f64::from(value),
+                )
+            }
+            _ => unreachable!(),
+        }
+    }
+    #[cfg(any(target_os = "vita", target_os = "horizon", target_arch = "wasm32"))]
+    fn flash_command(&mut self, _: &str, _: &str, _: &mut dyn HostServices) -> Result<()> {
+        bail!("YST embedded Flash is not supported on this target")
+    }
+    #[cfg(not(any(target_os = "vita", target_os = "horizon", target_arch = "wasm32")))]
+    fn end_flash(&mut self, host: &mut dyn HostServices) -> Result<()> {
+        if self.flash.take().is_some_and(|film| film.shown) {
+            self.layers.remove(&FLASH_LAYER);
+            self.dirty.insert(FLASH_LAYER);
+            host.release_surface(self.id, FLASH_LAYER)?;
+        }
+        Ok(())
+    }
+    fn flash_pending(&self) -> bool {
+        #[cfg(not(any(target_os = "vita", target_os = "horizon", target_arch = "wasm32")))]
+        return self.flash.as_ref().is_some_and(|film| !film.shown);
+        #[cfg(any(target_os = "vita", target_os = "horizon", target_arch = "wasm32"))]
+        false
+    }
+    fn flash_tick(&mut self, host: &mut dyn HostServices) -> Result<bool> {
+        #[cfg(not(any(target_os = "vita", target_os = "horizon", target_arch = "wasm32")))]
+        {
+            let Some(film) = self.flash.as_mut() else {
+                return Ok(false);
+            };
+            let frame = film.player.poll()?;
+            let now = self.now;
+            let delta = film.last_tick.map_or(17, |last| now.saturating_sub(last));
+            let playing = film.player.position.playing;
+            if (!film.shown && frame.is_none() || playing)
+                && delta > 0
+                && film.player.tick(delta)?
+            {
+                film.last_tick = Some(now);
+            }
+            if let Some(frame) = frame {
+                let path = host.present_surface(
+                    self.id,
+                    FLASH_LAYER,
+                    frame.size[0],
+                    frame.size[1],
+                    &frame.rgba,
+                )?;
+                if self.config.sound && !frame.pcm.is_empty() {
+                    host.submit_pcm(
+                        self.id,
+                        crysirror_bgi_integrated::flash::InlineSwf::SAMPLE_RATE,
+                        &frame.pcm,
+                    )?;
+                }
+                if !film.shown {
+                    film.shown = true;
+                    let mut layer = Layer::new(i32::MAX);
+                    layer.rect = film.rect;
+                    layer.asset = Some(path.relative().to_owned());
+                    self.insert(FLASH_LAYER, layer)?;
+                }
+            }
+            return Ok(playing);
+        }
+        #[cfg(any(target_os = "vita", target_os = "horizon", target_arch = "wasm32"))]
+        {
+            let _ = host;
+            Ok(false)
+        }
+    }
     fn new(id: ClientId, config: YstConfig) -> Self {
         Self {
             id,
@@ -617,6 +794,8 @@ impl Runtime {
             bitmap: None,
             owned_bitmaps: BTreeSet::new(),
             save_write: None,
+            #[cfg(not(any(target_os = "vita", target_os = "horizon", target_arch = "wasm32")))]
+            flash: None,
             host_os: None,
             monitor_window: false,
             monitor_immediate_close: false,
@@ -2162,6 +2341,10 @@ impl Runtime {
                 StorageWriteState::Failed(error) => bail!("YST native save: {error}"),
             }
         }
+        let flash_playing = self.flash_tick(host).context("YST embedded Flash")?;
+        if self.flash_pending() {
+            return Ok(VmYield::BudgetExhausted);
+        }
         self.menus.poll(host, self.id)?;
         if self.menu_code == 0 {
             self.menu_code = self.menus.next().unwrap_or(0);
@@ -2235,6 +2418,7 @@ impl Runtime {
                 || self.seed.is_some()
                 || self.civil_request.is_some()
                 || self.save_write.is_some()
+                || self.flash_pending()
             {
                 break;
             }
@@ -2251,6 +2435,12 @@ impl Runtime {
             // A task created during this pass was not in its priority list.
             // A position write can also wake a fiber that already ran.
             VmYield::BudgetExhausted
+        } else if flash_playing {
+            let wake = self.now.saturating_add(1);
+            match next {
+                VmYield::WaitUntil(at) => VmYield::WaitUntil(wake.min(at)),
+                _ => VmYield::WaitUntil(wake),
+            }
         } else {
             next
         })
@@ -2358,6 +2548,7 @@ impl Runtime {
                 || self.seed.is_some()
                 || self.text.reveal.is_some()
                 || self.save_write.is_some()
+                || self.flash_pending()
             {
                 return Ok(VmYield::BudgetExhausted);
             }
@@ -2650,6 +2841,7 @@ impl Runtime {
                     );
                 }
                 match name.as_str() {
+                    "FLASH" | "FLASHINFO" | "FLASHEND" => self.flash_command(&name, &raw, host)?,
                     "CG" => self.canvas_layer(&raw, host)?,
                     "CGACT" => self.canvas_edit(&raw, host, at)?,
                     "CGINFO" => {
@@ -3125,7 +3317,12 @@ impl VmAdapter for Runtime {
         let visible = self.text.reveal.map_or(self.text.content.len(), |r| {
             glyph_prefix(&self.text.content, &mut (r.before + r.visible))
         });
-        serde_json::to_vec(&json!({"scope":"yst_loose","path":self.current.last,"line":self.current.line,"dialogue":&self.text.content[..visible],"text_revealing":self.text.reveal.is_some(),"canvas":self.config.canvas,
+        #[cfg(not(any(target_os = "vita", target_os = "horizon", target_arch = "wasm32")))]
+        let flash = self.flash.as_ref().map(|film| json!({"rect":film.rect,"current":film.player.position.frame,
+            "total":film.player.total_frames(),"playing":film.player.position.playing,"published":film.shown}));
+        #[cfg(any(target_os = "vita", target_os = "horizon", target_arch = "wasm32"))]
+        let flash = json!(null);
+        serde_json::to_vec(&json!({"scope":"yst_loose","flash":flash,"path":self.current.last,"line":self.current.line,"dialogue":&self.text.content[..visible],"text_revealing":self.text.reveal.is_some(),"canvas":self.config.canvas,
             "native_monitor_window":self.monitor_window,"native_immediate_close":self.monitor_immediate_close,
             "pc":self.current.pc,"coverage_pending":self.coverage.pending(),"waiting_for_input":self.current.click,"halted":self.halt,"loops":self.current.repeats.len()})).unwrap_or_default()
     }

@@ -49,7 +49,10 @@ describes the verified native routes separately.
 | Other dated entries without a reference sample identified in this audit | 416 |
 | Verified loose compiled YBN / unprotected packaged YPF | 0 / 0 |
 
-The 0.276 developer demos are separate from the later 0.292 ERIS route.
+The 0.276 developer demos are separate from the later 0.292 ERIS route. Native loose YST now has a bounded self-contained SWF bridge over
+the existing Ruffle backend, separate from those nine stock routes. 009's
+referenced SWF and 011's required companion FLV are absent from the stock
+bundle; 011 also needs a restricted companion-video service and decoder.
 Do not assume support for native YST demos, or for other dated versions,
 from an ERIS title and dialogue pass.
 

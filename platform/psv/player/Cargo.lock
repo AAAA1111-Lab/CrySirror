@@ -1681,6 +1681,7 @@ version = "0.2.0"
 dependencies = [
  "ab_glyph",
  "anyhow",
+ "async-channel",
  "bytemuck",
  "byteorder",
  "core-foundation",
@@ -1690,8 +1691,10 @@ dependencies = [
  "crysirror-core",
  "crysirror-runtime",
  "encoding_rs",
+ "flate2",
  "getrandom 0.3.4",
  "image 0.25.10",
+ "indexmap",
  "kira 0.8.7",
  "libc",
  "objc2-core-graphics",
@@ -1715,6 +1718,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "ttf-parser",
+ "url",
  "vitasdk-sys",
  "wgpu",
 ]

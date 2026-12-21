@@ -29,9 +29,9 @@ through rotation, opacity, the interpolated benchmark text and its authored
 `END[]`. Host layer admission resolved the sample's original JPEG. This
 validates the scale/rotation route, not pixel parity with original YU-RIS.
 
-The profile does not implement general native YST: original disk save/snapshot
-formats, custom text macros, movie/Flash and general native cursor/window
-behavior remain outside the verified scope. The supported
+This initial checkpoint did not establish general native YST compatibility:
+original disk save/snapshot formats, custom text macros, movie/Flash and
+general native cursor/window behavior were outside that verification. The supported
 text path uses an authorized host font and host-owned advance wait; native
 glyph pacing and original Win32 text-layout parity are unverified.
 Script frame waits use the CrySirror simulation clock. Benchmark timings are
@@ -477,8 +477,9 @@ not claims about Windows border rounding or the original random stream.
 
 The separate Flash demos remain outside this slice. Stock 009 refers to
 `swf/○○○.swf`, which is not supplied by the original demo archive.
-Stock 011 does supply the referenced `.flv.swf`, but neither example's
-`FLASH` call is implemented by this YST profile; neither runs.
+Stock 011 supplies the referenced `.flv.swf` wrapper, but not its companion
+video. Neither stock Flash example ran in this slice; the later self-contained
+SWF bridge is documented below.
 
 The exact stock release Runtime suite passed 11/11. In 001 it observes
 the original captions and distinct bitmap generations through both mirrors,
@@ -617,3 +618,34 @@ of unoccluded presentation. This is a scoped macOS route, not native OS
 screensaver interoperability or Windows parity. The exact release suite
 passed 13/13 stock tests (including 010's intentional headless refusal)
 and 19/19 units.
+
+## Loose YST Flash commands: scoped self-contained SWF
+
+On supported desktop targets `FLASH`, `FLASHINFO` and `FLASHEND` now
+use the existing CrySirror Ruffle worker, not an installed Flash Player.
+The movie is loaded only through the current client's asset capability.
+Embedded navigation refuses file, network and socket access. Plain FWS
+and bounded zlib CWS are admitted; protected tags and unsupported
+encodings are rejected. Output is an owner-scoped top layer at the
+scripted rectangle; its frame count, position and play state come from
+Ruffle. Ending the movie removes the layer and releases its surface.
+
+This path is not a 009 or 011 playback result. Original 009 references an
+absent SWF. Original 011 supplies a small SWF wrapper but its authoring
+notes require an independently supplied, matching FLV. Companion-resource
+playback and a video decoder are not wired into this embedded service.
+It does not fall back to filesystem paths or substitute another asset.
+
+The self-authored offscreen Runtime check is self-contained:
+
+```sh
+cargo test -p crysirror-yuris --release --offline --test inline_swf -- --ignored
+```
+
+On macOS arm64 this passed: the actual SWF rendered blue pixels in a
+32 × 24 native texture displayed in the authored (17,13) 80 × 60
+rectangle; multiple actual timeline frames were observed; the declared
+eight frames and queried X coordinate matched; frame 8 stopped through
+its real AVM1 Stop action. The YST script then removed the movie and its
+texture and exposed its post-movie background color. No stock Flash clip,
+physical audio or interactive SWF input is claimed.
