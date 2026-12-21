@@ -658,3 +658,6 @@ At tick 400 both were the authored final (34,85,17,255), and the VM had
 halted after removing the layer. The bounded replay used a 10 ms wall
 pause between simulated ticks to let the asynchronous GPU worker start
 and render. These are offscreen readbacks, not on-screen presentation.
+An authored CWS conversion stopped on the same frame 8 and gave byte-for-byte
+identical RGBA capture; a version with a one-byte declared-size mismatch
+failed with `inline SWF length mismatch` and produced no image.
