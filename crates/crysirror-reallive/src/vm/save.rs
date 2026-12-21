@@ -296,10 +296,8 @@ pub fn sys_query(machine: &mut Machine, store: &mut dyn Store, command: &Command
             machine.store = 0;
             return Ok(());
         };
-        let saved = Memory {
-            local,
-            ..Memory::default()
-        };
+        let mut saved = Memory::default();
+        saved.local = local;
         for param in command.params.iter().skip(1) {
             let Expr::Special { tag, pieces } = &param.value else {
                 continue;

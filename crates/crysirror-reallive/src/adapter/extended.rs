@@ -1140,6 +1140,7 @@ impl RealLiveVm {
         let mut gfx = std::mem::take(&mut m.sys.gfx);
         let loader = gfx.loader.take();
         m.sys.gfx = crate::vm::graphics::Gfx { loader, width: gfx.width, height: gfx.height, ..Default::default() };
+        m.memory.clear_dynamic();
         m.memory.local = Default::default();
         m.init_local_memory();
         m.stack = vec![Frame::new(scenario, ip, FrameKind::Root)];

@@ -287,15 +287,15 @@ pub fn dispatch(machine: &mut Machine, command: &Command) -> Result<Option<Next>
         1121 => machine.store = machine.line,
         // GET_RETURNWAIT (the second number for it)
         342 => machine.store = remembered(machine, 341, 0),
-        // H/I/J_FLAG_ALLOC(count) / _FREE: RealLiveMax's extra variable
-        // banks. Their sizes are kept; the bytecode reader has no bank codes
-        // for them, so no script can address them.
-        3600 | 3610 | 3620 => {
-            let count = machine.int_param(command, 0)?;
-            machine.sys.remembered.insert(opcode, count);
-        }
-        3601 | 3611 | 3621 => {
-            machine.sys.remembered.remove(&(opcode - 1));
+        // H/I/J_FLAG_ALLOC/_FREE allocate real transient packed banks.
+        3600 | 3601 | 3610 | 3611 | 3620 | 3621 => {
+            let slot = usize::from((opcode - 3600) / 10);
+            let count = if opcode % 10 == 0 {
+                Some(machine.int_param(command, 0)?)
+            } else {
+                None
+            };
+            machine.memory.allocate_dynamic(slot, count)?;
         }
         // GET_SELPOINTMOD / SELPOINT_CHECK
         1220 => machine.store = i32::from(machine.selpoint_auto),

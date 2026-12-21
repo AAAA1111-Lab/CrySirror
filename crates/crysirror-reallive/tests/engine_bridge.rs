@@ -516,3 +516,87 @@ fn native_empty_object_clip_draws_nothing_and_can_be_restored() {
     assert!(runtime.host.engine.layers.get(ClientId(1), 1_000_000).is_none());
     assert_eq!(runtime.inspect()["sessions"][0]["native"]["error"], serde_json::Value::Null);
 }
+
+#[test]
+#[ignore = "set CRYSIRROR_REALLIVE_TEST_FONT to a local OpenType/TrueType font"]
+fn upstream_selection_labels_and_cancel_run_through_the_retained_host() {
+    use crysirror_reallive::vm::expr::bank::STR_S;
+
+    fn authored_menu(opcode: u16) -> Vec<u8> {
+        let mut code = asm::command(Opcode::new(0, 2, opcode, 0), 2, &[]);
+        code.push(b'{');
+        code.extend(asm::line(10));
+        code.extend(asm::line(11));
+        code.extend_from_slice(b"\"Part \"bare###PRINT(");
+        code.extend(encode::int(7));
+        code.extend_from_slice(b")\" end\"");
+        code.extend(asm::line(12));
+        code.push(b',');
+        code.extend(asm::line(13));
+        code.extend_from_slice(b"\"Second\"");
+        code.extend(asm::line(14));
+        code.push(b'}');
+        let dest = encode::mem(STR_S, 0);
+        // Set the host title from the actual script store after the menu
+        // finishes; this consumes the result through native bytecode.
+        code.extend(command(10, 17, &[vec![b'$', 0xc8], dest.clone()]));
+        code.extend(command(4, 0, &[dest]));
+        code
+    }
+
+    let font = std::fs::read(
+        std::env::var_os("CRYSIRROR_REALLIVE_TEST_FONT").expect("local TrueType path"),
+    )
+    .unwrap();
+    for opcode in [0, 10, 11, 12, 13] {
+        let (_dir, mut runtime) = fixture(authored_menu(opcode));
+        runtime.host.text.add_font("default", font.clone()).unwrap();
+        runtime.assets.text.add_font("default", font.clone()).unwrap();
+        runtime.tick(0, InputFrame::default()).unwrap();
+        let id = ClientId(1);
+        let label = serde_json::to_value(runtime.host.engine.layers.get(id, 605_000).unwrap())
+            .unwrap();
+        let glyphs: String = label["paint"]["glyphs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|glyph| glyph["character"].as_str().unwrap())
+            .collect();
+        assert_eq!(glyphs, "Part bare7 endSecond");
+        assert!(runtime.host.engine.ui.title.is_none());
+
+        runtime
+            .tick(
+                1,
+                InputFrame {
+                    buttons_pressed: if opcode % 2 == 0 {
+                        buttons::ESCAPE
+                    } else {
+                        buttons::MOUSE_RIGHT
+                    },
+                    ..InputFrame::default()
+                },
+            )
+            .unwrap();
+        if opcode == 0 {
+            assert!(runtime.host.engine.ui.title.is_none());
+            assert!(runtime.host.engine.layers.get(id, 605_000).is_some());
+            runtime
+                .tick(
+                    1,
+                    InputFrame {
+                        buttons_pressed: buttons::KEY_2,
+                        ..InputFrame::default()
+                    },
+                )
+                .unwrap();
+        }
+        assert_eq!(
+            runtime.host.engine.ui.title.as_ref().map(|(_, title)| title.as_str()),
+            Some(if opcode == 0 { "1" } else { "-1" }),
+            "opcode {opcode}: {}",
+            runtime.inspect()["sessions"][0]["native"],
+        );
+        assert!(runtime.host.engine.layers.get(id, 605_000).is_none());
+    }
+}

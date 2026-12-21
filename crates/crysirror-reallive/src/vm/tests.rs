@@ -332,3 +332,150 @@ fn upstream_string_buffers_use_full_payload_without_splitting_characters() {
     assert_eq!(Nls::Utf8.prefix_bytes("a夏b", 3), "a");
     assert_eq!(Nls::Sjis.prefix_bytes("a\0b", 4), "a");
 }
+
+#[test]
+fn upstream_selection_decimal_forms_parse_and_hexadecimal_sixteen_is_plain() {
+    use bytecode::{CommandKind, Element, Script};
+
+    for opcode in [0, 1, 2, 3, 10, 11, 12, 13] {
+        let mut code = asm::command(Opcode::new(0, 2, opcode, 0), 2, &[]);
+        code.push(b'{');
+        code.extend(asm::line(20));
+        code.extend(asm::line(21));
+        code.extend_from_slice(b"\"Part \"bare###PRINT(");
+        code.extend(encode::int(7));
+        code.extend_from_slice(b")\" end\"");
+        code.extend(asm::line(22));
+        code.push(b',');
+        code.extend(asm::line(23));
+        code.extend_from_slice(b"\"Second\"");
+        code.extend(asm::line(24));
+        code.extend(asm::line(25));
+        code.push(b'}');
+
+        let parsed = Script::parse(&code, &[], Nls::Sjis).unwrap();
+        let Element::Command(c) = &parsed.elements[0] else {
+            panic!("select command expected");
+        };
+        let CommandKind::Select(selection) = &c.kind else {
+            panic!("wrong form for opcode {opcode}");
+        };
+        assert_eq!(selection.options.len(), 2);
+        assert_eq!(selection.options[0].line, 22);
+        assert_eq!(
+            selection.options[0].text,
+            expr::Expr::Complex(vec![
+                expr::Expr::Str(b"Part bare".to_vec()),
+                expr::Expr::Print(Box::new(expr::Expr::Int(7))),
+                expr::Expr::Str(b" end".to_vec()),
+            ])
+        );
+        assert_eq!(selection.options[1].line, 24);
+    }
+
+    let plain = Opcode::new(0, 2, 0x10, 0);
+    let mut code = asm::command(plain, 0, &[]);
+    code.extend(asm::line(26));
+    let parsed = Script::parse(&code, &[], Nls::Sjis).unwrap();
+    assert_eq!(parsed.elements.len(), 2);
+    assert!(matches!(&parsed.elements[0], Element::Command(c) if c.kind == CommandKind::Plain));
+    assert_eq!(opcodes::name(plain), None);
+    assert_eq!(opcodes::name(Opcode::new(0, 2, 10, 0)), Some("SELCANCEL"));
+}
+
+#[test]
+fn upstream_max_dynamic_flag_banks_follow_native_width_and_savepoint_rules() {
+    use machine::SavepointKind;
+
+    let mut code = Vec::new();
+    for (slot, opcode) in [3600, 3610, 3620].into_iter().enumerate() {
+        code.extend(command(1, 4, opcode, &[encode::int(2)]));
+        // Byte access to high byte of the second word, observed later
+        // through the independent un-packed word reference in the script.
+        let wire = 7 + slot as u8;
+        code.extend(encode::binary(
+            &encode::mem(wire + 26 * 4, 7),
+            op::ASSIGN,
+            &encode::int(40 + slot as i32),
+        ));
+        code.extend(encode::binary(
+            &encode::int_a(20 + slot as i32),
+            op::ASSIGN,
+            &encode::mem(wire, 1),
+        ));
+    }
+    code.extend(command(1, 4, 0, &[encode::quoted(b"allocated")]));
+    for opcode in [3601, 3611, 3621] {
+        code.extend(command(1, 4, opcode, &[]));
+        code.extend(command(1, 4, 0, &[encode::quoted(b"freed one")]));
+    }
+    let mut vm = make(vec![(1, code)]);
+    let savepoint_serial = vm.savepoint_serial;
+    let fingerprint = save::global_fingerprint(&vm);
+    assert!(matches!(vm.run_budget(100).unwrap(), RunResult::Event(_)));
+    assert_eq!(save::global_fingerprint(&vm), fingerprint);
+    for (slot, letter) in ["H", "I", "J"].into_iter().enumerate() {
+        let word = IntRef::named(letter, 1).unwrap();
+        let wire = 7 + slot as u8;
+        assert_eq!(word.to_bytecode(), wire);
+        assert_eq!(vm.read_int(word).unwrap(), (40 + slot as i32) << 24);
+        assert_eq!(vm.memory.local.ints[0][20 + slot], (40 + slot as i32) << 24);
+        for (width, bits) in [32, 1, 2, 4, 8].into_iter().enumerate() {
+            let packed_wire = wire + 26 * width as u8;
+            let last = 64 / bits - 1;
+            let addr = IntRef::from_bytecode(packed_wire, last).unwrap();
+            assert_eq!(addr.to_bytecode(), packed_wire);
+            assert_eq!(addr.bank, word.bank);
+            let value = 40 + slot as i32;
+            let expected = if bits == 32 {
+                value << 24
+            } else {
+                value >> (8 - bits)
+            };
+            assert_eq!(vm.read_int(addr).unwrap(), expected);
+            assert!(
+                vm.read_int(IntRef {
+                    index: last + 1,
+                    ..addr
+                })
+                .is_err()
+            );
+        }
+    }
+    for (slot, letter) in ["H", "I", "J"].into_iter().enumerate() {
+        assert!(!vm.should_set_savepoint(SavepointKind::Selcom));
+        vm.mark_savepoint();
+        assert_eq!(vm.savepoint_serial, savepoint_serial);
+        vm.ack(Next::Advance).unwrap();
+        assert!(matches!(vm.run_budget(25).unwrap(), RunResult::Event(_)));
+        assert!(vm.read_int(IntRef::named(letter, 0).unwrap()).is_err());
+        assert_eq!(vm.memory.has_dynamic(), slot != 2);
+    }
+    assert!(vm.should_set_savepoint(SavepointKind::Selcom));
+    vm.mark_savepoint();
+    assert_eq!(vm.savepoint_serial, savepoint_serial + 1);
+    assert_eq!(vm.memory.savepoint.ints[0][20], 40 << 24);
+}
+
+#[test]
+fn upstream_max_dynamic_resize_zeroes_data_and_invalid_size_releases_storage() {
+    let mut code = command(1, 4, 3600, &[encode::int(2)]);
+    code.extend(encode::binary(
+        &encode::mem(7, 0),
+        op::ASSIGN,
+        &encode::int(42),
+    ));
+    code.extend(command(1, 4, 3600, &[encode::int(1)]));
+    code.extend(command(1, 4, 0, &[encode::quoted(b"resized")]));
+    code.extend(command(1, 4, 3600, &[encode::int(1_000_000)]));
+    let mut vm = make(vec![(1, code)]);
+    assert!(matches!(vm.run_budget(25).unwrap(), RunResult::Event(_)));
+    assert_eq!(vm.read_int(IntRef::named("H", 0).unwrap()).unwrap(), 0);
+    assert!(vm.read_int(IntRef::named("H", 1).unwrap()).is_err());
+
+    vm.ack(Next::Advance).unwrap();
+    let error = format!("{:#}", vm.run_budget(25).unwrap_err());
+    assert!(error.contains("H_FLAG_ALLOC"), "{error}");
+    assert!(!vm.memory.has_dynamic());
+    assert!(vm.read_int(IntRef::named("H", 0).unwrap()).is_err());
+}

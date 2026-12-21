@@ -6,12 +6,30 @@
 use super::*;
 use crate::vm::{
     bytecode::{Select, select_effect},
+    expr::Expr,
     graphics::Image,
     settings::WindowAttr,
 };
 use crysirror_image::g00::Region;
 
+const CHOICE_SCOPE: u32 = 599_999;
 const FIRST_WIDGET: u32 = 600_000;
+const CHOICE_CANCEL: u64 = buttons::ESCAPE | buttons::MOUSE_RIGHT;
+const CHOICE_KEYS: &[(u64, &str)] = &[
+    (buttons::UP | buttons::LEFT, "choice_previous"),
+    (buttons::DOWN | buttons::RIGHT | buttons::TAB, "choice_next"),
+    (buttons::ENTER | buttons::SPACE, "choice_accept"),
+    (buttons::KEY_1, "choice_1"),
+    (buttons::KEY_2, "choice_2"),
+    (buttons::KEY_3, "choice_3"),
+    (buttons::KEY_4, "choice_4"),
+    (buttons::KEY_5, "choice_5"),
+    (buttons::KEY_6, "choice_6"),
+    (buttons::KEY_7, "choice_7"),
+    (buttons::KEY_8, "choice_8"),
+    (buttons::KEY_9, "choice_9"),
+    (CHOICE_CANCEL, "choice_cancel"),
+];
 const TEXT_LAYER: u32 = 605_000;
 const SHADOW_LAYER: u32 = 605_001;
 const BAR_LAYER: u32 = 605_002;
@@ -51,6 +69,7 @@ enum Layout {
 #[derive(Debug)]
 pub(super) struct Selection {
     layout: Layout,
+    cancelable: bool,
     choices: Vec<Choice>,
     /// Absolute canvas rectangles.
     rects: Vec<[i32; 4]>,
@@ -244,7 +263,19 @@ impl RealLiveVm {
         let mut choices = Vec::new();
         let mut cursor = None;
         for (index, option) in select.options.iter().enumerate() {
-            let mut choice = Choice { index, text: m.eval_str(&option.text)?, enabled: true, blank: false, colour: None };
+            // A composite choice label consists of concatenated fragments,
+            // unlike a tuple used as an ordinary VM expression.
+            let text = match &option.text {
+                Expr::Complex(parts) => {
+                    let mut label = String::new();
+                    for part in parts {
+                        label.push_str(&m.eval_str(part)?);
+                    }
+                    label
+                }
+                other => m.eval_str(other)?,
+            };
+            let mut choice = Choice { index, text, enabled: true, blank: false, colour: None };
             let mut hidden = false;
             for condition in &option.conditions {
                 let applies = match &condition.condition {
@@ -285,11 +316,13 @@ impl RealLiveVm {
         let CommandKind::Select(select) = &c.kind else {
             bail!("selection without native choice data")
         };
+        let opcode = c.op.opcode;
+        ensure!(matches!(opcode, 0..=3 | 10..=13), "unsupported native choice opcode {opcode}");
         if m.should_set_savepoint(crate::vm::machine::SavepointKind::Selcom) {
             m.mark_savepoint();
         }
         let (choices, cursor) = self.evaluate_choices(m, select)?;
-        let mut selection = match c.op.opcode {
+        let mut selection = match opcode % 10 {
             2 | 3 => self.button_selection(m, select, choices)?,
             0 => {
                 let computed = select.window.as_ref().map(|e| m.eval_int(e)).transpose()?.unwrap_or(-1);
@@ -299,12 +332,24 @@ impl RealLiveVm {
             }
             _ => self.window_selection(m, h, choices, None)?,
         };
+        selection.cancelable = opcode >= 10;
         selection.highlighted = cursor;
         self.draw_selection(m, h, &mut selection)?;
-        let ops: Vec<Value> = selection.rects.iter().zip(&selection.choices).enumerate().map(|(i, (rect, choice))| {
-            json!({"op":"put","widget":{"id":FIRST_WIDGET + i as u32,"kind":"button","rect":rect,
+        // UI consumes raw input over retained widgets. Deliver keyboard
+        // and right-button controls back through this choice's owned scope
+        // instead of bypassing the shared host's routing.
+        let key_events: Vec<Value> = CHOICE_KEYS.iter()
+            .filter(|&&(bits, _)| bits != CHOICE_CANCEL || selection.cancelable)
+            .map(|&(bits, event)| json!({"buttons":bits,"edge":"press","event":event}))
+            .collect();
+        let mut ops = vec![json!({"op":"put","widget":{"id":CHOICE_SCOPE,
+            "rect":[0,0,self.width,self.height],"kind":"panel","interaction_only":true,
+            "keyboard_focusable":false,"keyboard_navigation":false,"keyboard_activation":false,
+            "key_event_scope":true,"key_events":key_events}})];
+        ops.extend(selection.rects.iter().zip(&selection.choices).enumerate().map(|(i, (rect, choice))| {
+            json!({"op":"put","widget":{"id":FIRST_WIDGET + i as u32,"parent":CHOICE_SCOPE,"kind":"button","rect":rect,
                 "interaction_only":true,"keyboard_focusable":false,"enabled":choice.enabled}})
-        }).collect();
+        }));
         self.submit(h, json!({"ui":ops}))?;
         self.wait = Some(Wait::Choice(Box::new(selection)));
         Ok(Next::Advance)
@@ -368,6 +413,7 @@ impl RealLiveVm {
         self.toolbar.open.insert(window);
         Ok(Selection {
             layout: Layout::Window { window, restore },
+            cancelable: false,
             choices,
             rects,
             origin: g.text,
@@ -434,6 +480,7 @@ impl RealLiveVm {
         let rects = (0..count).map(|i| [x + rep.0 * i, y + rep.1 * i, size.0, size.1]).collect();
         Ok(Selection {
             layout: Layout::Buttons(style),
+            cancelable: false,
             choices,
             rects,
             origin: [0, 0],
@@ -562,9 +609,23 @@ impl RealLiveVm {
         self.submit(h, json!({ "layers": ops }))
     }
 
-    /// Returns true when an option was chosen.
+    /// Returns true when an option was chosen or a cancelable choice canceled.
     pub(super) fn poll_selection(&mut self, m: &mut Machine, h: &mut dyn HostServices, input: InputFrame, s: &mut Selection) -> Result<bool> {
         let count = s.choices.len();
+        let events: Vec<crysirror_scene::ui::UiEvent> =
+            serde_json::from_value(self.query(h, EngineQuery::UiSubtreeEvents(CHOICE_SCOPE))?)?;
+        let mut pressed = input.buttons_pressed;
+        for event in events.iter().filter(|event| event.widget.id == CHOICE_SCOPE) {
+            if let Some(&(bits, _)) = CHOICE_KEYS.iter().find(|&&(_, name)| name == event.kind) {
+                pressed |= bits;
+            }
+        }
+        if s.cancelable && !self.input_used && pressed & CHOICE_CANCEL != 0 {
+            m.store = -1;
+            self.input_used = true;
+            self.finish_selection(h, s)?;
+            return Ok(true);
+        }
         let pointer = [input.pointer_x, input.pointer_y];
         let hit = s.rects.iter().position(|r| pointer[0] >= r[0] && pointer[1] >= r[1] && pointer[0] < r[0] + r[2] && pointer[1] < r[1] + r[3]);
         let hovered = hit.filter(|i| s.choices[*i].enabled);
@@ -582,7 +643,7 @@ impl RealLiveVm {
             }
             from
         };
-        let edge = |bit: u64| input.buttons_pressed & bit != 0;
+        let edge = |bit: u64| pressed & bit != 0;
         let mut chosen = None;
         if !self.input_used {
             if edge(buttons::UP) || edge(buttons::LEFT) {
@@ -603,7 +664,6 @@ impl RealLiveVm {
             }
         }
         s.pressed = input.buttons_down & buttons::MOUSE_LEFT != 0;
-        let events: Vec<crysirror_scene::ui::UiEvent> = serde_json::from_value(self.query(h, EngineQuery::UiEvents)?)?;
         for event in &events {
             if matches!(event.kind.as_str(), "activate" | "click") {
                 if let Some(at) = event.widget.id.checked_sub(FIRST_WIDGET).map(|n| n as usize).filter(|n| *n < count) {
@@ -620,7 +680,12 @@ impl RealLiveVm {
         self.play_numbered_se(m, h, 1)?;
         m.store = s.choices[at].index as i32;
         self.input_used = true;
-        let widgets: Vec<Value> = (0..count).map(|i| json!({"op":"remove","id":FIRST_WIDGET + i as u32})).collect();
+        self.finish_selection(h, s)?;
+        Ok(true)
+    }
+
+    fn finish_selection(&mut self, h: &mut dyn HostServices, s: &Selection) -> Result<()> {
+        let widgets = [json!({"op":"remove","id":CHOICE_SCOPE})];
         let layers: Vec<Value> = s.layer_ids.iter().map(|id| json!({"op":"remove","id":id})).collect();
         self.submit(h, json!({"ui":widgets,"layers":layers}))?;
         if let Layout::Window { window, restore } = &s.layout {
@@ -632,7 +697,7 @@ impl RealLiveVm {
                 None => self.clear_window(h, *window)?,
             }
         }
-        Ok(true)
+        Ok(())
     }
 }
 

@@ -459,13 +459,16 @@ impl Machine {
     // ---- savepoints -----------------------------------------------------
 
     pub fn mark_savepoint(&mut self) {
+        if self.memory.has_dynamic() {
+            return;
+        }
         self.savepoint_stack = self.stack.clone();
         self.memory.take_savepoint();
         self.savepoint_serial = self.savepoint_serial.saturating_add(1);
     }
 
     pub fn should_set_savepoint(&self, kind: SavepointKind) -> bool {
-        if !self.mark_savepoints {
+        if !self.mark_savepoints || self.memory.has_dynamic() {
             return false;
         }
         let header = &self.scenario().header;

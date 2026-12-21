@@ -281,7 +281,7 @@ fn flow_kind(module: u8, opcode: u16) -> Option<Flow> {
         (1 | 5 | 6, 3 | 8) => Flow::GotoOn,
         (1 | 5 | 6, 4 | 9) => Flow::GotoCase,
         (1 | 6, 16) => Flow::GosubWith,
-        (2, 0..=3 | 16) => Flow::Select,
+        (2, 0..=3 | 10..=13) => Flow::Select,
         _ => return None,
     })
 }
@@ -556,6 +556,53 @@ impl Reader<'_> {
         Ok(params)
     }
 
+    /// Max can concatenate quoted and bare spans with runtime PRINT
+    /// operands. A line marker is a separator only outside those spans
+    /// and outside a multibyte character.
+    fn select_label(&mut self) -> Result<Expr> {
+        let mut pieces = Vec::new();
+        let mut start = self.pos;
+        let mut quoted = false;
+        loop {
+            let Some(&byte) = self.data.get(self.pos) else {
+                bail!("reallive: unterminated select label");
+            };
+            match byte {
+                b'\n' if !quoted => break,
+                b'}' if !quoted => bail!("reallive: missing line marker after select label"),
+                b'"' => {
+                    quoted = !quoted;
+                    self.pos += 1;
+                }
+                b'\\' if quoted && self.at(1) == b'"' => self.pos += 2,
+                b'#' if !quoted && self.data[self.pos..].starts_with(b"###PRINT(") => {
+                    if start < self.pos {
+                        pieces.push(Expr::Str(Element::text(
+                            &self.data[start..self.pos],
+                            self.nls,
+                        )));
+                    }
+                    self.pos += b"###PRINT(".len();
+                    pieces.push(Expr::Print(Box::new(self.expression()?)));
+                    self.expect(b')')?;
+                    start = self.pos;
+                }
+                _ => self.pos += self.nls.char_len(byte),
+            }
+        }
+        if start < self.pos || pieces.is_empty() {
+            pieces.push(Expr::Str(Element::text(
+                &self.data[start..self.pos],
+                self.nls,
+            )));
+        }
+        Ok(if pieces.len() == 1 {
+            pieces.pop().unwrap()
+        } else {
+            Expr::Complex(pieces)
+        })
+    }
+
     fn select(&mut self, argc: u16) -> Result<Select> {
         let window = if self.at(0) == b'(' {
             self.pos += 1;
@@ -566,13 +613,17 @@ impl Reader<'_> {
             None
         };
         self.expect(b'{')?;
-        if self.at(0) == b'\n' {
-            self.pos += 3;
-        }
         let mut options = Vec::with_capacity(usize::from(argc));
         for _ in 0..argc {
-            while self.at(0) == b',' {
-                self.pos += 1;
+            loop {
+                match self.at(0) {
+                    b',' => self.pos += 1,
+                    b'\n' => {
+                        self.pos += 1;
+                        self.read_i16()?;
+                    }
+                    _ => break,
+                }
             }
             let mut conditions = Vec::new();
             if self.at(0) == b'(' {
@@ -603,19 +654,8 @@ impl Reader<'_> {
                 }
                 self.pos += 1;
             }
-            let parser = self.parser();
-            let length = parser.string_len()?;
-            let raw = &self.data[self.pos..self.pos + length];
-            let text = if raw.is_empty() {
-                Expr::Str(Vec::new())
-            } else {
-                Parser::new(raw, self.nls).data()?
-            };
-            self.pos += length;
-            if self.at(0) != b'\n' {
-                bail!("reallive: expected a line marker after a select option");
-            }
-            self.pos += 1;
+            let text = self.select_label()?;
+            self.expect(b'\n')?;
             let line = self.read_i16()?;
             options.push(SelectOption {
                 conditions,
@@ -624,7 +664,8 @@ impl Reader<'_> {
             });
         }
         while self.at(0) == b'\n' {
-            self.pos += 3;
+            self.pos += 1;
+            self.read_i16()?;
         }
         self.expect(b'}')?;
         Ok(Select { window, options })
