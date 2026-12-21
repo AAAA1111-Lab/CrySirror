@@ -496,3 +496,29 @@ advance, the actual frame and VM diagnostic show the remaining inline
 `FONT[COLOR=...]` commands printed literally within the text on original
 line 633. This is a structural text-run compatibility gap, not a graphics
 success or a full 001 playthrough.
+
+## Mixed inline text colours
+
+The initial text-position test later printed the control tokens from
+original line 633 literally. The scoped inline `FONT[COLOR=...]` parser
+now consumes only those controls and preserves other prose, existing
+explicit line breaks and ordinary same-line script input. Each contiguous
+run is styled before it is sent to the same native painter; the shared
+font advances place successive runs horizontally. Inline face and size
+changes are not supported by this slice.
+
+In the actual 640 × 480 release Metal capture at frame 1920, the original
+full line appears without control tokens. Its six runs begin at X =
+20, 68, 92, 116, 140 and 188 on the same Y = 20 line, and actual
+yellow, white, red, white, blue and white ink is present in those six
+regions. The next page uses the restored white style. The first later
+unimplemented behaviour is original `TEXT[WAIT=80]` glyph pacing at
+line 641: the next utterance draws immediately. Continuing past that
+known visual gap encounters the first hard interpreter stop at frame
+2614, original line 807, on indexed `@_TIME`. The OS, persistent data and
+input sections later in this tutorial are not established by this run.
+
+The stock release Runtime suite also passed 11/11 with the scoped CJK
+font service installed by the bare Runtime fixture. It asserts all six
+authored spans, one shared line, and the restored single white run after
+the next page.

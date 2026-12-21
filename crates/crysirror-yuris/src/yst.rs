@@ -1109,10 +1109,19 @@ impl Runtime {
                     .layers
                     .get(&self.text.layer)
                     .context("YST styled text layer missing")?;
-                let mut y = l.rect[1] as f32;
+                let origin_x = l.rect[0] as f32;
+                let origin_y = l.rect[1] as f32;
+                let (mut x, mut y) = (origin_x, origin_y);
+                let mut line_height = 0.0_f32;
+                let font_service = host.text_measurement(self.id)?;
                 for (index, span) in self.text.spans.iter().enumerate() {
                     if index > 0 {
-                        let rect = [l.rect[0] as f32, y, l.rect[2] as f32, l.rect[3] as f32];
+                        let rect = [
+                            x,
+                            y,
+                            (l.rect[2] as f32 - (x - origin_x)).max(1.),
+                            (l.rect[3] as f32 - (y - origin_y)).max(1.),
+                        ];
                         ops.push(json!({"op":"put","layer":{
                             "id":SPAN_BASE+index as u32,"rect":rect,"order":[l.order,index],
                             "opacity":u32::from(l.opacity)*255/256,"visible":l.shown,
@@ -1121,13 +1130,25 @@ impl Runtime {
                         }}));
                     }
                     if index < count {
-                        let font = host.text_measurement(self.id)?.measure_simple(
-                            &span.font,
-                            span.size as f32,
-                            "",
-                        )?;
-                        y += font.line_height
-                            * span.content.bytes().filter(|c| *c == b'\n').count() as f32;
+                        let mut lines = span.content.split('\n').peekable();
+                        while let Some(fragment) = lines.next() {
+                            if fragment.is_empty() && lines.peek().is_none() {
+                                break;
+                            }
+                            let metrics = font_service.measure_simple(
+                                &span.font,
+                                span.size as f32,
+                                fragment,
+                            )?;
+                            line_height = line_height.max(metrics.line_height);
+                            if lines.peek().is_some() {
+                                x = origin_x;
+                                y += line_height;
+                                line_height = 0.;
+                            } else {
+                                x += metrics.advance;
+                            }
+                        }
                     }
                 }
             }
@@ -1616,14 +1637,37 @@ impl Runtime {
         let mut s = String::new();
         let mut inline_click = false;
         loop {
-            let next = tail.find(r"_[").into_iter().chain(tail.find('\\')).min();
+            let inline_font = tail
+                .as_bytes()
+                .windows(5)
+                .position(|w| w.eq_ignore_ascii_case(b"FONT["));
+            let next = tail
+                .find(r"_[")
+                .into_iter()
+                .chain(tail.find('\\'))
+                .chain(inline_font)
+                .min();
             let Some(i) = next else {
                 s.push_str(tail);
                 break;
             };
             s.push_str(&tail[..i]);
             tail = &tail[i..];
-            if let Some(after) = tail.strip_prefix(r"\r") {
+            if inline_font == Some(i) {
+                let (raw, after) = tail[5..]
+                    .split_once(']')
+                    .context("unclosed YST inline FONT")?;
+                let args = syn::args(raw)?;
+                // Colour-only inline states preserve the native line metrics.
+                // Mixed faces/sizes need an explicit shared baseline policy.
+                only(&args, &["COLOR"])?;
+                let [_, r, g, b] = self.arg(&args, "COLOR", 0, 0xffffff)?.to_be_bytes();
+                self.text.content.push_str(&s);
+                self.append_span(&s)?;
+                s.clear();
+                self.text.color = [r, g, b, 255];
+                tail = after;
+            } else if let Some(after) = tail.strip_prefix(r"\r") {
                 s.push('\n');
                 tail = after;
             } else if let Some(after) = tail.strip_prefix(r"\c")
@@ -1680,15 +1724,7 @@ impl Runtime {
         }) {
             last.content.push_str(s);
         } else if !s.is_empty() {
-            ensure!(
-                self.text.spans.len() < 16
-                    && self
-                        .text
-                        .spans
-                        .last()
-                        .is_none_or(|t| t.content.ends_with('\n')),
-                "unsupported YST inline style change or styled text budget"
-            );
+            ensure!(self.text.spans.len() < 16, "YST styled text budget");
             self.text.spans.push(TextSpan {
                 font: self.text.font.clone(),
                 size: self.text.size,

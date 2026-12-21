@@ -41,6 +41,24 @@ fn boot(root: &Path, save: &Path) -> Runtime {
     crysirror_yuris::register(&mut registry).unwrap();
     Runtime::with_asset_root(p, root, save, registry).unwrap()
 }
+fn add_cjk_test_font(rt: &mut Runtime) {
+    let font = std::env::var_os("CRYSIRROR_YST_TEST_FONT")
+        .map(std::path::PathBuf::from)
+        .or_else(|| {
+            [
+                "/System/Library/Fonts/ヒラギノ角ゴシック W3.ttc",
+                "/System/Library/Fonts/Hiragino Sans GB.ttc",
+            ]
+            .into_iter()
+            .map(std::path::PathBuf::from)
+            .find(|p| p.is_file())
+        })
+        .expect("set CRYSIRROR_YST_TEST_FONT to a local CJK font");
+    rt.host
+        .text
+        .add_font("default", std::fs::read(font).unwrap())
+        .unwrap();
+}
 fn state(rt: &Runtime) -> Value {
     rt.inspect()["sessions"][0]["native"].clone()
 }
@@ -239,22 +257,7 @@ fn official_standalone_text_analysis_task_updates_counter_icon_and_completes() {
     let mut rt = boot(&bundle().join("sample_007"), save.path());
     // The desktop host loads this fallback before ticking. A bare Runtime
     // test must provide the same font service when exercising TEXTINFO.
-    let font = std::env::var_os("CRYSIRROR_YST_TEST_FONT")
-        .map(std::path::PathBuf::from)
-        .or_else(|| {
-            [
-                "/System/Library/Fonts/ヒラギノ角ゴシック W3.ttc",
-                "/System/Library/Fonts/Hiragino Sans GB.ttc",
-            ]
-            .into_iter()
-            .map(std::path::PathBuf::from)
-            .find(|p| p.is_file())
-        })
-        .expect("set CRYSIRROR_YST_TEST_FONT to a local CJK font");
-    rt.host
-        .text
-        .add_font("default", std::fs::read(font).unwrap())
-        .unwrap();
+    add_cjk_test_font(&mut rt);
     let layers = |r: &Runtime| r.inspect()["engine"]["layers"]["clients"]["1"].clone();
     let visible_icon = |r: &Runtime| {
         layers(r)
@@ -483,6 +486,7 @@ fn official_standalone_tutorial_uses_original_click_breaks_layers_and_fades() {
 fn official_standalone_tutorial_uses_original_independent_rule_transitions() {
     let save = tempfile::tempdir().unwrap();
     let mut rt = boot(&bundle().join("sample_001"), save.path());
+    add_cjk_test_font(&mut rt);
     let layer = |r: &Runtime, id: &str| r.inspect()["engine"]["layers"]["clients"]["1"][id].clone();
     let phase = |r: &Runtime, id: &str| {
         layer(r, id)["filter"]["mask"]["coverage"]["progress"]
@@ -659,6 +663,34 @@ fn official_standalone_tutorial_uses_original_independent_rule_transitions() {
     let text = layer(&rt, "250");
     assert_eq!(text["rect"][0], 20.);
     assert_eq!(text["rect"][1], 20.);
+    advance(&mut rt, "文字の色を変更しました。");
+    assert_eq!(state(&rt)["dialogue"], "文字の色を変更しました。\n");
+    let mut last_x = 19.;
+    for (id, content, color) in [
+        ("250", "文字", [255, 255, 68, 255]),
+        ("32000001", "の", [255, 255, 255, 255]),
+        ("32000002", "色", [255, 34, 0, 255]),
+        ("32000003", "を", [255, 255, 255, 255]),
+        ("32000004", "変更", [85, 153, 255, 255]),
+        ("32000005", "しました。\n", [255, 255, 255, 255]),
+    ] {
+        let r = layer(&rt, id);
+        assert_eq!(r["paint"]["text"], content);
+        assert_eq!(r["paint"]["color"], json!(color));
+        assert_eq!(r["paint"]["size"], 24);
+        assert_eq!(r["rect"][1], 20.);
+        let x = r["rect"][0].as_f64().unwrap();
+        assert!(last_x < x, "same-line runs overlap or were reordered");
+        last_x = x;
+    }
+    advance(&mut rt, "文字の表示速度を変更");
+    assert_eq!(
+        layer(&rt, "250")["paint"]["color"],
+        json!([255, 255, 255, 255])
+    );
+    for id in ["32000001", "32000002", "32000003", "32000004", "32000005"] {
+        assert!(layer(&rt, id).is_null());
+    }
 }
 
 #[test]
@@ -756,22 +788,7 @@ fn official_standalone_shooter_starts_moves_and_fires_from_keyboard() {
 fn official_standalone_adv_runs_declared_style_and_image_fade_macros() {
     let save = tempfile::tempdir().unwrap();
     let mut rt = boot(&bundle().join("sample_002"), save.path());
-    let font = std::env::var_os("CRYSIRROR_YST_TEST_FONT")
-        .map(std::path::PathBuf::from)
-        .or_else(|| {
-            [
-                "/System/Library/Fonts/ヒラギノ角ゴシック W3.ttc",
-                "/System/Library/Fonts/Hiragino Sans GB.ttc",
-            ]
-            .into_iter()
-            .map(std::path::PathBuf::from)
-            .find(|p| p.is_file())
-        })
-        .expect("set CRYSIRROR_YST_TEST_FONT to a local CJK font");
-    rt.host
-        .text
-        .add_font("default", std::fs::read(font).unwrap())
-        .unwrap();
+    add_cjk_test_font(&mut rt);
     let layers = |r: &Runtime| r.inspect()["engine"]["layers"]["clients"]["1"].clone();
     let find = |r: &Runtime, prefix: &str| {
         layers(r)
@@ -842,22 +859,7 @@ fn official_standalone_adv_runs_declared_style_and_image_fade_macros() {
 fn official_standalone_adv_selects_original_park_branch_and_completes() {
     let save = tempfile::tempdir().unwrap();
     let mut rt = boot(&bundle().join("sample_002"), save.path());
-    let font = std::env::var_os("CRYSIRROR_YST_TEST_FONT")
-        .map(std::path::PathBuf::from)
-        .or_else(|| {
-            [
-                "/System/Library/Fonts/ヒラギノ角ゴシック W3.ttc",
-                "/System/Library/Fonts/Hiragino Sans GB.ttc",
-            ]
-            .into_iter()
-            .map(std::path::PathBuf::from)
-            .find(|p| p.is_file())
-        })
-        .expect("set CRYSIRROR_YST_TEST_FONT to a local CJK font");
-    rt.host
-        .text
-        .add_font("default", std::fs::read(font).unwrap())
-        .unwrap();
+    add_cjk_test_font(&mut rt);
     let layer = |r: &Runtime, id: &str| r.inspect()["engine"]["layers"]["clients"]["1"][id].clone();
     until(&mut rt, |r| state(r)["waiting_for_input"] == true);
     for _ in 0..850 {

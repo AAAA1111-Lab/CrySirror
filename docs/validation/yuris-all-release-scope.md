@@ -26,6 +26,16 @@ an artifact was publicly distributed. The separate
 does affirm release, but no reference sample was obtained in this audit.
 None of these publication observations implies runtime compatibility.
 
+The [official β1 changelog](https://yu-ris.net/history/index_b1.html)
+records 0.147 on 2005-01-14 and 0.148 on 2005-05-08. At the latter
+boundary it documents moving from `THREAD`/`THREADEND` to
+`TASK`/`TASKEND` and from `CHANGE`/`COPY` to
+`CGSWAP`/`CGCOPY`. This is release-specific grammar evidence, not
+proof of compatibility with the old engine. The author's forum mentioned
+a separate 0.147 `MOVIE2` sample; the announced transfer returned 404
+(Firstia) and 500 (current site) to the read-only checks. No reference
+source was obtained or executed.
+
 The per-entry [inventory](yuris-release-inventory.csv) can be regenerated
 with `python3 tools/audit_yuris_releases.py docs/validation/yuris-release-inventory.csv`.
 The upstream Japanese HTML is decoded as CP932. It is not the program's
@@ -35,7 +45,7 @@ describes the verified native routes separately.
 | Evidence | Results |
 | --- | --- |
 | Official ERIS authoring distributions with Metal title and dialogue | 4 (β3 0.292/0.92, β4.5 0.466/0.19, β4.7 0.479/0.14, β4.8 0.495/0.32) |
-| Additional official 0.276 plain YST demo bundle | 11 demos in the bundle; eight distinct stock routes verified in the native release Runtime and CrySirror Metal desktop: 001 tutorial through its authored overlapping rule transitions, colour and spatial bitmap effects, and repositioned text origin, 002 authored menu/Exit, all three branches, and Park playthrough through the ending, 003 keyboard title-to-game movement and firing, 004 right-click script-position rewind and ending, 005 scale/rotation through the ending, 006 pixel-alpha drag, 007 concurrent text analysis through the ending, and 008 mouse maze loss/retry and ending ([details](yuris-yst-0276.md)). These passes are scoped to the listed behavior. |
+| Additional official 0.276 plain YST demo bundle | 11 demos in the bundle; eight distinct stock routes verified in the native release Runtime and CrySirror Metal desktop: 001 tutorial through its authored overlapping rule transitions, colour and spatial bitmap effects, and mixed inline text colours at the repositioned text origin, 002 authored menu/Exit, all three branches, and Park playthrough through the ending, 003 keyboard title-to-game movement and firing, 004 right-click script-position rewind and ending, 005 scale/rotation through the ending, 006 pixel-alpha drag, 007 concurrent text analysis through the ending, and 008 mouse maze loss/retry and ending ([details](yuris-yst-0276.md)). These passes are scoped to the listed behavior. |
 | Other dated entries without a reference sample identified in this audit | 416 |
 | Verified loose compiled YBN / unprotected packaged YPF | 0 / 0 |
 
