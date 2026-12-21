@@ -461,3 +461,26 @@ lifecycle. Before the authored `WINDOWINFO` calls the script demands an
 always-on-top window and a particular close mode. The current scoped
 window policy does not expose those controls. No synthetic canvas size
 or ignored window command was used to call 010 supported.
+
+## Original tutorial: spatial bitmap effects
+
+The standalone adapter applies the rest of 001's bitmap block through its
+native image and layer APIs. `MOSAIC` fills each complete square with its
+stored-channel mean. `DIFFUSION` uses a session-seeded, radius-bounded
+neighbour sample of the immutable RGBA source, not added colour noise.
+`BLUR` averages a symmetric clipped neighbourhood. Both mirror commands
+copy stored texels along the original image axes. The sample then uses
+the existing resize and rotation paths and removes its image layers.
+These are defined native equivalents for the documented operations,
+not claims about Windows border rounding or the original random stream.
+
+The separate Flash demos remain outside this slice. Stock 009 refers to
+`swf/○○○.swf`, which is not supplied by the original demo archive.
+Stock 011 does supply the referenced `.flv.swf`, but neither example's
+`FLASH` call is implemented by this YST profile; neither runs.
+
+The exact stock release Runtime suite passed 11/11. In 001 it observes
+the original captions and distinct bitmap generations through both mirrors,
+then the original 1440 × 720 size, 20° rotation, layer removal, and moved
+text origin at (20, 20). The generated-image lease count drops to zero
+when the source image returns for resize.

@@ -10,15 +10,19 @@ use serde_json::{Value, json};
 
 const NATIVE_LUMA_WEIGHTS: [i32; 3] = [77, 150, 29];
 
-pub(super) enum ColorEdit {
+pub(super) enum BitmapEdit {
     Saturation(i32),
     Lightness([i32; 3]),
     Brightness(i32),
     Reverse,
     Monochrome(i32),
+    Mosaic(u16),
+    Diffusion { radius: u16, seed: u32 },
+    Blur(i32),
+    Flip { horizontal: bool },
 }
 
-impl ColorEdit {
+impl BitmapEdit {
     fn effect(&self) -> Value {
         let (matrix, offset, divisor) = match *self {
             Self::Saturation(value) => {
@@ -59,6 +63,16 @@ impl ColorEdit {
                     "index":{"kind":"weighted_rgb","coefficients":NATIVE_LUMA_WEIGHTS,"fractional_bits":8},
                     "table":table,"preserve_alpha":true
                 }});
+            }
+            Self::Mosaic(cell) => return json!({"kind":"full_block_average","cell":cell}),
+            Self::Diffusion { radius, seed } => {
+                return json!({"kind":"pixel_scatter","radius":radius,"seed":seed});
+            }
+            Self::Blur(radius) => {
+                return json!({"kind":"box_blur","area":[-radius,-radius,radius,radius]});
+            }
+            Self::Flip { horizontal } => {
+                return json!({"kind":"flip","horizontal":horizontal,"vertical":!horizontal});
             }
         };
         json!({"kind":"integer_color_matrix","spec":{"matrix":matrix,"offset":offset,"divisor":divisor}})

@@ -609,6 +609,11 @@ fn official_standalone_tutorial_uses_original_independent_rule_transitions() {
         "明るさを８０",
         "ネガポジ反転",
         "２階調化",
+        "モザイク",
+        "拡散",
+        "ぼかし",
+        "水平反転",
+        "垂直反転",
     ] {
         tick(&mut rt, true);
         until(&mut rt, |r| state(r)["waiting_for_input"] == true);
@@ -627,6 +632,33 @@ fn official_standalone_tutorial_uses_original_independent_rule_transitions() {
         assert_eq!(leases["resources"], 1);
         assert_eq!(leases["retired"], 0);
     }
+    let advance = |r: &mut Runtime, expected: &str| {
+        tick(r, true);
+        until(r, |r| state(r)["waiting_for_input"] == true);
+        assert!(
+            state(r)["dialogue"].as_str().unwrap().contains(expected),
+            "{}",
+            state(r)
+        );
+    };
+    advance(&mut rt, "拡大縮小");
+    assert_eq!(layer(&rt, "10")["paint"]["asset"], "cg/back.jpg");
+    assert_eq!(layer(&rt, "10")["rect"], json!([0., 0., 1440., 720.]));
+    assert_eq!(rt.inspect()["published_images"]["resources"], 0);
+    advance(&mut rt, "回転");
+    assert_eq!(layer(&rt, "10")["rect"], json!([0., 0., 960., 480.]));
+    assert_eq!(layer(&rt, "5")["opacity"], 0);
+    let angle = layer(&rt, "10")["transform"]["rotate"].as_f64().unwrap();
+    assert!((angle.to_degrees() - 20.).abs() < 0.001);
+    advance(&mut rt, "レイヤーを消去しました");
+    for id in ["5", "10", "50", "51"] {
+        assert!(layer(&rt, id).is_null());
+    }
+    advance(&mut rt, "テキスト系命令");
+    advance(&mut rt, "テキスト表示位置を変更");
+    let text = layer(&rt, "250");
+    assert_eq!(text["rect"][0], 20.);
+    assert_eq!(text["rect"][1], 20.);
 }
 
 #[test]

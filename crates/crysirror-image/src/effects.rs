@@ -372,6 +372,9 @@ pub enum ImageEffect {
         amplitude: u8,
         monochrome: bool,
     },
+    /// Sample a seeded neighbour independently for every destination pixel.
+    /// Each coordinate is bounded by the radius and clamped to the image.
+    PixelScatter { radius: u16, seed: u32 },
     Flip {
         horizontal: bool,
         vertical: bool,
@@ -560,6 +563,7 @@ impl ImageEffect {
                 matches!(degrees, 90 | 180 | 270),
                 "rotation must be a quarter turn"
             ),
+            Self::PixelScatter { radius, .. } => ensure!(*radius <= 1024, "pixel scatter radius"),
             Self::GaussianBlur { sigma } => ensure!(
                 sigma.is_finite() && (0.0..=16.).contains(sigma),
                 "blur sigma must be 0..16"
@@ -858,7 +862,9 @@ impl ImageSurface {
         let w = self.width as usize;
         let h = self.height as usize;
         let mut seed = match effect {
-            ImageEffect::Noise { seed, .. } | ImageEffect::WhiteNoise { seed } => *seed,
+            ImageEffect::Noise { seed, .. }
+            | ImageEffect::WhiteNoise { seed }
+            | ImageEffect::PixelScatter { seed, .. } => *seed,
             _ => 0,
         };
         if seed == 0 {
@@ -972,6 +978,15 @@ impl ImageSurface {
                             }
                             out.rgba[at + c] = (i32::from(p[c]) + noise).clamp(0, 255) as u8;
                         }
+                    }
+                    ImageEffect::PixelScatter { radius, .. } => {
+                        let radius = i64::from(*radius);
+                        let span = (2 * radius + 1) as u32;
+                        let offset = |word| i64::from(word % span) - radius;
+                        let sx = (x as i64 + offset(random())).clamp(0, w as i64 - 1) as usize;
+                        let sy = (y as i64 + offset(random())).clamp(0, h as i64 - 1) as usize;
+                        let from = (sy * w + sx) * 4;
+                        out.rgba[at..at + 4].copy_from_slice(&self.rgba[from..from + 4]);
                     }
                     ImageEffect::Flip {
                         horizontal,
@@ -1202,6 +1217,25 @@ mod tests {
             height: h,
             rgba: px.concat(),
         }
+    }
+
+    #[test]
+    fn pixel_scatter_is_repeatable_and_copies_bounded_original_rgba() {
+        let pixels = (0u8..12).map(|i| [i % 4, i / 4, 88, i + 11]).collect::<Vec<_>>();
+        let image = surface(4, 3, &pixels);
+        let effect = ImageEffect::PixelScatter { radius: 1, seed: 156 };
+        let result = image.apply_effect(&effect).unwrap();
+        assert_ne!(result.rgba, image.rgba);
+        assert_eq!(result.rgba, image.apply_effect(&effect).unwrap().rgba);
+        for (i, pixel) in result.rgba.chunks_exact(4).enumerate() {
+            let x = usize::from(pixel[0]);
+            let y = usize::from(pixel[1]);
+            assert!((i % 4).abs_diff(x) <= 1 && (i / 4).abs_diff(y) <= 1);
+            assert_eq!(pixel, pixels[y * 4 + x]);
+        }
+        let none = ImageEffect::PixelScatter { radius: 0, seed: 156 };
+        assert_eq!(image.rgba, image.apply_effect(&none).unwrap().rgba);
+        assert!(image.apply_effect(&ImageEffect::PixelScatter { radius: 1025, seed: 1 }).is_err());
     }
 
     #[test]

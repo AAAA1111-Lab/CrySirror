@@ -4,7 +4,7 @@ use super::{
     source,
     yst_input::Controls,
     yst_pointer::{Coverage, HitValue, Pointer},
-    yst_raster::ColorEdit,
+    yst_raster::BitmapEdit,
     yst_syntax as syn,
     yst_ui::{Dialog, MenuDecl, Menus},
 };
@@ -1382,7 +1382,7 @@ impl Runtime {
         }
         Ok(())
     }
-    fn canvas_edit(&mut self, raw: &str, host: &mut dyn HostServices) -> Result<()> {
+    fn canvas_edit(&mut self, raw: &str, host: &mut dyn HostServices, at: usize) -> Result<()> {
         let a = syn::args(raw)?;
         let id = self.layer_id(&a, "NO", "ID")?;
         let src = self
@@ -1453,25 +1453,55 @@ impl Runtime {
             }
             return self.insert(dst, src);
         }
-        if let Some(operation) = ["SAIDO", "MEIDO", "AKARUSA", "REVERSE", "MONO"]
-            .into_iter()
-            .find(|key| a.contains_key(*key))
+        if let Some(operation) = [
+            "SAIDO",
+            "MEIDO",
+            "AKARUSA",
+            "REVERSE",
+            "MONO",
+            "MOSAIC",
+            "DIFFUSION",
+            "BLUR",
+            "HORIZONTAL",
+            "VERTICAL",
+        ]
+        .into_iter()
+        .find(|key| a.contains_key(*key))
         {
             let mut keys = vec!["NO", "ID", "NO2", "ID2", operation];
-            if operation != "REVERSE" {
+            if !matches!(operation, "REVERSE" | "HORIZONTAL" | "VERTICAL") {
                 keys.push("SET");
             }
             only(&a, &keys)?;
             self.arg(&a, operation, 1, 1)?;
             let edit = match operation {
-                "SAIDO" => ColorEdit::Saturation(self.arg(&a, "SET", 0, 256)?),
+                "SAIDO" => BitmapEdit::Saturation(self.arg(&a, "SET", 0, 256)?),
                 "MEIDO" => {
                     let [_, r, g, b] = self.arg(&a, "SET", 0, 0xffffff)?.to_be_bytes();
-                    ColorEdit::Lightness([r, g, b].map(i32::from))
+                    BitmapEdit::Lightness([r, g, b].map(i32::from))
                 }
-                "AKARUSA" => ColorEdit::Brightness(self.arg(&a, "SET", 0, 256)?),
-                "MONO" => ColorEdit::Monochrome(self.arg(&a, "SET", 0, 256)?),
-                _ => ColorEdit::Reverse,
+                "AKARUSA" => BitmapEdit::Brightness(self.arg(&a, "SET", 0, 256)?),
+                "MONO" => BitmapEdit::Monochrome(self.arg(&a, "SET", 0, 256)?),
+                "MOSAIC" => BitmapEdit::Mosaic(self.arg(&a, "SET", 1, 1024)? as u16),
+                "BLUR" => BitmapEdit::Blur(self.arg(&a, "SET", 0, 1024)?),
+                "DIFFUSION" => {
+                    let radius = self.arg(&a, "SET", 0, 1024)? as u16;
+                    let Some(state) = self.random.as_mut() else {
+                        self.seed = Some(
+                            host.begin_session_seed(self.id, SessionSeedSource::Os { words: 2 })?,
+                        );
+                        self.current.pc = at;
+                        return Ok(());
+                    };
+                    BitmapEdit::Diffusion {
+                        radius,
+                        seed: Self::random_word(state) as u32,
+                    }
+                }
+                "HORIZONTAL" | "VERTICAL" => BitmapEdit::Flip {
+                    horizontal: operation == "HORIZONTAL",
+                },
+                _ => BitmapEdit::Reverse,
             };
             ensure!(
                 self.bitmap.is_none() && src.rotate_deg == 0.,
@@ -2115,6 +2145,13 @@ impl Runtime {
             test = p.branch_next[&test];
         }
     }
+    fn random_word(state: &mut u64) -> u64 {
+        *state = state.wrapping_add(0x9e3779b97f4a7c15);
+        let mut mixed = *state;
+        mixed = (mixed ^ (mixed >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
+        mixed = (mixed ^ (mixed >> 27)).wrapping_mul(0x94d049bb133111eb);
+        mixed ^ (mixed >> 31)
+    }
     fn math(&mut self, host: &mut dyn HostServices, raw: &str, at: usize) -> Result<()> {
         const OPS: [&str; 4] = ["SIN", "COS", "ATAN2", "RND"];
         let a = syn::args(raw)?;
@@ -2158,11 +2195,7 @@ impl Runtime {
                 let mut word = None;
                 // Session-local game stream, not a Windows RNG equivalence claim.
                 for _ in 0..16 {
-                    *state = state.wrapping_add(0x9e3779b97f4a7c15);
-                    let mut mixed = *state;
-                    mixed = (mixed ^ (mixed >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
-                    mixed = (mixed ^ (mixed >> 27)).wrapping_mul(0x94d049bb133111eb);
-                    mixed ^= mixed >> 31;
+                    let mixed = Self::random_word(state);
                     if mixed >= threshold {
                         word = Some(mixed);
                         break;
@@ -2201,7 +2234,7 @@ impl Runtime {
                 }
                 match name.as_str() {
                     "CG" => self.canvas_layer(&raw, host)?,
-                    "CGACT" => self.canvas_edit(&raw, host)?,
+                    "CGACT" => self.canvas_edit(&raw, host, at)?,
                     "CGINFO" => {
                         ensure!(
                             self.current_id.is_none(),
