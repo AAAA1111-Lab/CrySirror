@@ -933,6 +933,10 @@ impl MovieManager {
         drain_mpeg2_stream_state(path.as_path(), state, desired_frame_idx, timer_ms)?;
 
         if state.frames.is_empty() {
+            // EOF without any decoded frame is a terminal decode failure, not warmup.
+            if state.done && state.decoded_frames == 0 {
+                bail!("mpeg2 decoder produced no frames: {}", path.display());
+            }
             return Ok(None);
         }
 
@@ -954,12 +958,11 @@ impl MovieManager {
         } else {
             None
         };
-        let audio_total_ms = state.audio.as_ref().map(|a| a.end_ms());
-        let total_ms = match (audio_total_ms, video_total_ms) {
-            (Some(a), Some(v)) => Some(a.max(v)),
-            (Some(a), None) => Some(a),
-            (None, Some(v)) => Some(v),
-            (None, None) => None,
+        // An already-finished (or shorter) audio track cannot end active video.
+        let total_ms = if state.done {
+            video_total_ms.max(state.audio.as_ref().map(MovieAudio::end_ms))
+        } else {
+            video_total_ms
         };
 
         let audio = state
@@ -5863,6 +5866,71 @@ mod mpeg_video_pts_tests {
             decoded_any_this_poll: false,
             request_frames: Arc::new(AtomicUsize::new(0)),
         }
+    }
+
+    #[test]
+    fn mpeg_stream_end_uses_the_longer_track_after_video_eof() {
+        let path = std::path::PathBuf::from("short-audio.mpg");
+        let mut player = super::MovieManager::new(std::env::temp_dir());
+        let (tx, rx) = mpsc::channel();
+        let mut stream = state(VecDeque::from([frame(9, 27_000)]), 300);
+        stream.rx = rx;
+        player.mpeg2_streams.insert(path.clone(), stream);
+        let audio = super::MovieAudio {
+            samples: Arc::new(Vec::new()),
+            mpeg_stream: None,
+            wmv_stream: None,
+            channels: 2,
+            sample_rate: 44_100,
+            start_ms: 0,
+            duration_ms: Some(261),
+        };
+        player.mpeg2_audio_cache.insert(path.clone(), Some(audio));
+
+        let poll = |player: &mut super::MovieManager| {
+            player
+                .poll_mpeg2_stream_frame_for_path(path.clone(), 300)
+                .unwrap()
+                .unwrap()
+                .total_ms
+        };
+        assert_eq!(poll(&mut player), None);
+        tx.send(Ok(Mpeg2StreamEvent::Done)).unwrap();
+        assert_eq!(poll(&mut player), Some(333));
+        player
+            .mpeg2_audio_cache
+            .get_mut(&path)
+            .unwrap()
+            .as_mut()
+            .unwrap()
+            .duration_ms = Some(500);
+        assert_eq!(poll(&mut player), Some(500));
+    }
+
+    #[test]
+    fn mpeg_empty_eof_is_not_decoder_warmup() {
+        let path = std::path::PathBuf::from("empty.mpg");
+        let mut player = super::MovieManager::new(std::env::temp_dir());
+        let (tx, rx) = mpsc::channel();
+        let mut stream = state(VecDeque::new(), 0);
+        stream.rx = rx;
+        stream.decoded_frames = 0;
+        stream.last_video_timeline_ms = None;
+        player.mpeg2_audio_cache.insert(path.clone(), None);
+        player.mpeg2_streams.insert(path.clone(), stream);
+
+        assert!(
+            player
+                .poll_mpeg2_stream_frame_for_path(path.clone(), 0)
+                .unwrap()
+                .is_none()
+        );
+        tx.send(Ok(Mpeg2StreamEvent::Done)).unwrap();
+        let result = player.poll_mpeg2_stream_frame_for_path(path, 0);
+        let Some(error) = result.err() else {
+            panic!("empty MPEG at EOF must be a terminal decode error");
+        };
+        assert!(error.to_string().contains("decoder produced no frames"));
     }
 
     #[test]
