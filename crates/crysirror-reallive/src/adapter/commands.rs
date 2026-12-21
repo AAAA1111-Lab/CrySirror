@@ -826,12 +826,13 @@ impl RealLiveVm {
                     || !settings.enabled[crate::vm::settings::channel::KOE]
                     || (honour && character.is_some_and(|ch| settings.use_koe.get(&ch) == Some(&false)));
                 // Original `koe_play`: remembered for replay and the backlog.
-                m.sys.sound.last_koe = (id, character.unwrap_or(0));
+                m.sys.sound.last_koe = (id, character.unwrap_or(-1));
                 h.submit_audio(self.client, AudioRequest::Stop { channel, fade_ms: 0. }).map_err(err)?;
                 if muted || m.sys.should_fast_forward() {
+                    self.ext.pending_audio_key = false;
                     return Ok(());
                 }
-                self.play_koe(m, h, id, matches!(op, 1 | 7 | 9 | 10))?;
+                self.play_koe(m, h, id, Some(character.unwrap_or(-1)), matches!(op, 1 | 7 | 9 | 10))?;
                 return Ok(());
             }
             // se(number): `#SE.number` = file, played once over other SEs
@@ -875,8 +876,11 @@ impl RealLiveVm {
     }
     /// Starts voice `id` (sample id % 100000 of archive id / 100000) on the
     /// voice channel; `wait` holds the script until it ends.
-    pub(super) fn play_koe(&mut self, m: &mut Machine, h: &mut dyn HostServices, id: i32, wait: bool) -> Result<()> {
+    pub(super) fn play_koe(&mut self, m: &mut Machine, h: &mut dyn HostServices, id: i32, control: Option<i32>, wait: bool) -> Result<()> {
         let channel = 1;
+        if !wait {
+            self.ext.pending_audio_key = false;
+        }
         let (file, sample) = (id / 100_000, id % 100_000);
         let archive = self.resources.as_ref().context("RealLive resources")?.borrow_mut().find(&m.gameexe, "koe", &format!("z{file:04}")).ok();
         let asset = match archive {
@@ -901,6 +905,7 @@ impl RealLiveVm {
                         log::warn!(
                             "RealLive voice '{id}' unavailable, continuing without it: not in {archive}"
                         );
+                        self.ext.pending_audio_key = false;
                         return Ok(());
                     }
                 };
@@ -917,25 +922,31 @@ impl RealLiveVm {
                         log::warn!(
                             "RealLive voice '{id}' unavailable, continuing without it: {error:#}"
                         );
+                        self.ext.pending_audio_key = false;
                         return Ok(());
                     }
                 }
             }
         };
-        let volume = settings_volume(&m.sys.settings, crate::vm::settings::channel::KOE)
+        let settings = &m.sys.settings;
+        let volume = settings_volume(settings, crate::vm::settings::channel::KOE)
             * m.sys.sound.koe_volume.value(m.sys.now()) as f32 / 255.;
-        let ticket = h
-            .begin_audio(
-                self.client,
-                AudioRequest::PlayAsset {
-                    channel,
-                    source: AudioAsset { path: VfsPath::new(Mount::Asset, &asset).map_err(err)?, frame_limit: None },
-                    intro: None,
-                    parameters: AudioParameters { gain: volume, bus: PcmBus::Voice, ..Default::default() },
-                },
-            )
-            .map_err(err)?;
-        self.pending_audio = Some((ticket, wait.then_some(channel)));
+        let parameters = AudioParameters { gain: volume, bus: PcmBus::Voice, ..Default::default() };
+        let mode = if control.is_none() { 2 } else { usize::from(settings.auto_mode) };
+        let percent = if settings.koe_speed_enabled[mode] { settings.koe_speed_percent as u16 } else { 100 };
+        let control_gain = control.and_then(|c| settings.koe_control_gain.get(c as usize)).copied().unwrap_or(255);
+        let source = AudioAsset { path: VfsPath::new(Mount::Asset, &asset).map_err(err)?, frame_limit: None };
+        if percent != 100 || control_gain != 255 {
+            let ticket = h.begin_transformed_audio_resource(
+                self.client, source, AudioResourceTransform::RealLiveMaxVoice { percent, control_gain },
+            ).map_err(err)?;
+            self.pending_voice_transform = Some((ticket, parameters, wait));
+        } else {
+            let ticket = h.begin_audio(
+                self.client, AudioRequest::PlayAsset { channel, source, intro: None, parameters },
+            ).map_err(err)?;
+            self.pending_audio = Some((ticket, wait.then_some(channel)));
+        }
         self.poll_audio(h)?;
         Ok(())
     }

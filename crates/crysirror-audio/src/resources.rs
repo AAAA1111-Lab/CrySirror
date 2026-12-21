@@ -313,6 +313,7 @@ impl AudioResources {
         }
         enum Work {
             Jitan(u16),
+            RealLiveMax(u16, u8),
             Filters(Arc<[crysirror_core::service::PcmFilter]>),
             Wave(Arc<[crysirror_core::service::WaveFilter]>),
         }
@@ -326,6 +327,9 @@ impl AudioResources {
             {
                 Some(Work::Jitan(percent))
             }
+            Some(crysirror_core::service::AudioResourceTransform::RealLiveMaxVoice {
+                percent, control_gain,
+            }) if percent != 100 || control_gain != 255 => Some(Work::RealLiveMax(percent, control_gain)),
             Some(crysirror_core::service::AudioResourceTransform::PcmFilters(chain)) => {
                 Some(Work::Filters(chain))
             }
@@ -472,6 +476,16 @@ impl AudioResources {
             let rate = source.sample_rate();
             let mut frame_limit = asset.frame_limit;
             let mut stored_len = len;
+            // With no gain adjustment, known ineligible cues keep their original
+            // encoding/decoder rather than making a decoded PCM copy.
+            let compression = compression.filter(|work| match work {
+                Work::RealLiveMax(_, 255) => {
+                    source.channel_count() == Some(1)
+                        && source.frame_count().map(|n| n.min(asset.frame_limit.unwrap_or(u64::MAX)))
+                            .is_none_or(|n| n >= u64::from(rate / 10))
+                }
+                _ => true,
+            });
             if let Some(work) = compression {
                 let channels = source
                     .channel_count()
@@ -532,6 +546,9 @@ impl AudioResources {
                 let converted = match work {
                     Work::Jitan(percent) => crate::voice_compression::siglus_jitan_cancellable(
                         &pcm, channels, rate, percent, &cancel,
+                    )?,
+                    Work::RealLiveMax(percent, gain) => crate::reallive_voice::prepare(
+                        std::mem::take(&mut pcm), channels, rate, percent, gain, &cancel,
                     )?,
                     Work::Filters(chain) => crate::voice_compression::Pcm16 {
                         rate,

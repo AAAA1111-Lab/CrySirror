@@ -54,6 +54,7 @@ pub mod carriers;
 pub mod phase_vocoder;
 pub mod multitrack;
 pub mod voice_compression;
+mod reallive_voice;
 pub mod render_job;
 pub mod scene;
 pub mod sequence;

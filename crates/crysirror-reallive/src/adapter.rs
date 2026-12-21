@@ -14,7 +14,7 @@ use crysirror_core::{
     Error,
     path::{Mount, VfsPath},
     service::{
-        AudioAsset, AudioParameters, AudioPreparePhase, AudioRequest, EngineQuery, HostServices,
+        AudioAsset, AudioParameters, AudioPreparePhase, AudioRequest, AudioResourceTransform, EngineQuery, HostServices,
         InputFrame, MediaPhase, MediaRequest, PcmBus, buttons,
     },
     state::ClientId,
@@ -181,6 +181,7 @@ pub struct RealLiveVm {
     page_rest: Option<String>,
     wait: Option<Wait>,
     pending_audio: Option<(u64, Option<u32>)>,
+    pending_voice_transform: Option<(u64, AudioParameters, bool)>,
     width: u32,
     height: u32,
     last_down: u64,
@@ -228,6 +229,7 @@ impl RealLiveVm {
             image_pending:false,
             wait: None,
             pending_audio: None,
+            pending_voice_transform: None,
             width: 640,
             height: 480,
             last_down: 0,
@@ -695,6 +697,31 @@ impl RealLiveVm {
         Ok(done)
     }
     fn poll_audio(&mut self, h: &mut dyn HostServices) -> Result<bool> {
+        if let Some((resource_ticket, ..)) = self.pending_voice_transform {
+            let status = h.audio_resource_preparation(self.client, resource_ticket).map_err(err)?;
+            if status.phase == AudioPreparePhase::Pending {
+                return Ok(false);
+            }
+            let (_, parameters, wait) = self.pending_voice_transform.take().expect("transform was pending");
+            h.release_audio_resource_preparation(self.client, resource_ticket).map_err(err)?;
+            match status.phase {
+                AudioPreparePhase::Ready => {
+                    let resource = status.resource.context("ready RealLive voice resource missing")?;
+                    let channel = 1;
+                    let voice = h.begin_audio(self.client, AudioRequest::PlayResource {
+                        channel, resource, parameters,
+                    });
+                    // Admitted playback retains its immutable resource.
+                    h.release_audio_resource(self.client, resource).map_err(err)?;
+                    self.pending_audio = Some((voice.map_err(err)?, wait.then_some(channel)));
+                }
+                AudioPreparePhase::Failed => {
+                    self.ext.pending_audio_key = false;
+                    log::warn!("RealLive voice unavailable: {}", status.error.unwrap_or_else(|| "transform failed".into()));
+                }
+                AudioPreparePhase::Pending => unreachable!("handled above"),
+            }
+        }
         let Some((ticket, wait_channel)) = self.pending_audio else {
             return Ok(true);
         };
@@ -717,6 +744,7 @@ impl RealLiveVm {
             AudioPreparePhase::Failed => {
                 let _ = h.release_audio(self.client, ticket);
                 self.pending_audio = None;
+                self.ext.pending_audio_key = false;
                 // The sound or voice never started, so the command that asked
                 // for it completes as if it had ended.
                 log::warn!(
@@ -781,7 +809,7 @@ impl RealLiveVm {
             if !self.sync_cursor(&m, h)? {
                 return Ok(VmYield::BudgetExhausted);
             }
-            if self.pending_audio.is_some() {
+            if self.pending_audio.is_some() || self.pending_voice_transform.is_some() {
                 if !self.poll_audio(h)? {
                     return Ok(VmYield::BudgetExhausted);
                 }
@@ -825,7 +853,7 @@ impl RealLiveVm {
                                 Next::Advance
                             }
                         };
-                        if self.pending_audio.is_some() || self.image_pending {
+                        if self.pending_audio.is_some() || self.pending_voice_transform.is_some() || self.image_pending {
                             return Ok(VmYield::BudgetExhausted);
                         }
                         m.ack(next)?;

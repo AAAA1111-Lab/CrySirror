@@ -378,7 +378,7 @@ impl RealLiveVm {
                 Kind::Voice => {
                     let (id, _) = m.sys.sound.last_koe;
                     if id >= 0 {
-                        self.play_koe(m, h, id, false)?;
+                        self.play_koe(m, h, id, None, false)?;
                     }
                 }
                 Kind::Skip => m.skip_mode = !m.skip_mode,

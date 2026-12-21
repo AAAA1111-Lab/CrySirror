@@ -351,6 +351,18 @@ pub fn dispatch(machine: &mut Machine, command: &Command) -> Result<Option<Next>
         }
         1131 => machine.sys.default_grp = machine.str_param(command, 0)?,
         1133 => machine.sys.default_bgr = machine.str_param(command, 0)?,
+        2239 | 2339 => {
+            let control = machine.int_param(command, 0)? as usize;
+            if command.op.opcode == 2239 {
+                let volume = machine.int_param(command, 1)?.clamp(0, 255) as u8;
+                if let Some(slot) = machine.sys.settings.koe_control_gain.get_mut(control) {
+                    *slot = volume;
+                }
+            } else {
+                machine.store = i32::from(machine.sys.settings.koe_control_gain
+                    .get(control).copied().unwrap_or(255));
+            }
+        }
         2221..=2276 | 2321..=2376 | 2600..=2621 => return settings_op(machine, command).map(Some),
         _ => return Ok(None),
     }

@@ -134,6 +134,10 @@ pub struct Settings {
     pub message_no_wait: bool,
     /// Text only, text and voice, voice only.
     pub koe_mode: i32,
+    pub koe_control_gain: [u8; 64],
+    /// Manual, auto and replay voice-speed switches.
+    pub koe_speed_enabled: [bool; 3],
+    pub koe_speed_percent: i32,
     pub bgm_koe_fade: bool,
     pub bgm_koe_fade_vol: i32,
     /// BGM, KOE, PCM, SE volumes (0-255).
@@ -176,6 +180,9 @@ impl Settings {
             message_speed: exe.int_or("INIT_MESSAGE_SPEED", 30),
             message_no_wait: flag("INIT_MESSAGE_SPEED_MOD", false),
             koe_mode: exe.int_or("INIT_KOEMODE", 0),
+            koe_control_gain: [255; 64],
+            koe_speed_enabled: [false; 3],
+            koe_speed_percent: 200,
             bgm_koe_fade: flag("INIT_BGMKOEFADE", true),
             bgm_koe_fade_vol: exe.int_or("INIT_BGMKOEFADEVOL", 128),
             volume: [

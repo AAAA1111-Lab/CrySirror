@@ -558,7 +558,8 @@ impl RealLiveVm {
                 let wait = (op - 15) % 3;
                 if !m.sys.should_fast_forward() && !muted {
                     self.ext.pending_audio_key = wait == 2;
-                    self.play_koe(m, h, id, wait != 0)?;
+                    let control = m.int_param_or(c, 1, -1)?;
+                    self.play_koe(m, h, id, Some(control), wait != 0)?;
                 }
             }
             // KOE_REPLAY_CLEAR: drop the voice-replay markers.
@@ -1265,7 +1266,7 @@ impl RealLiveVm {
             795 => {
                 let (koe, _) = m.sys.sound.last_koe;
                 if koe >= 0 && !m.sys.should_fast_forward() {
-                    self.play_koe(m, h, koe, false)?;
+                    self.play_koe(m, h, koe, None, false)?;
                 }
             }
             796 => m.store = i32::from(h.audio_playing(self.client, 1).map_err(err)?),

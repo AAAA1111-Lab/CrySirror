@@ -38,12 +38,7 @@ const REMEMBERED: &[(u16, u16, i32)] = &[
     // SET/GET_MMX_USE
     (380, 381, 0),
     // system flags (22xx setters, 23xx getters) with no counterpart here
-    (2239, 2339, 255),
     (2280, 2380, 0),
-    (2281, 2381, 0),
-    (2282, 2382, 0),
-    (2283, 2383, 0),
-    (2284, 2384, 100),
 ];
 
 /// `ON`/`OFF` setter pairs remembered under the first opcode.
@@ -124,6 +119,15 @@ pub fn dispatch(machine: &mut Machine, command: &Command) -> Result<Option<Next>
     }
     let now = machine.sys.now();
     match opcode {
+        2281..=2283 => {
+            let on = machine.int_param(command, 0)? != 0;
+            machine.sys.settings.koe_speed_enabled[usize::from(opcode - 2281)] = on;
+        }
+        2381..=2383 => {
+            machine.store = i32::from(machine.sys.settings.koe_speed_enabled[usize::from(opcode - 2381)]);
+        }
+        2284 => machine.sys.settings.koe_speed_percent = machine.int_param(command, 0)?.clamp(100, 300),
+        2384 => machine.store = machine.sys.settings.koe_speed_percent,
         // SLEEP: give up the rest of the frame.
         1 => machine.yield_frame = true,
         // SetTimer / SetExTimer and CmpTimer / CmpExTimer run in the adapter
@@ -384,9 +388,9 @@ fn system_default(machine: &Machine, opcode: u16) -> i32 {
         2663 => i32::from(d.confirm_save_load),
         2666 => d.sound_quality,
         // character voices on, full volume, normal speed, the rest off
-        2628 | 2660 | 2664 | 2665 => 1,
+        2628 | 2665 => 1,
         2639 => 255,
-        2643 => 100,
+        2643 => d.koe_speed_percent,
         _ => 0,
     }
 }

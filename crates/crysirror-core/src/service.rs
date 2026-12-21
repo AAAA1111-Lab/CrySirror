@@ -460,6 +460,9 @@ pub struct AudioAsset {
 pub enum AudioResourceTransform {
     /// Pinned mono PCM16 splice profile; 100..400 percent, 100 exact identity.
     SiglusJitan { percent: u16 },
+    /// Max 20111129 voice PCM16 splice, preserving the decoded sample rate
+    /// and layout; short and stereo clips are not compressed.
+    RealLiveMaxVoice { percent: u16, control_gain: u8 },
     /// Ordered integer stereo filter chain applied to the decoded PCM16
     /// (at most 16 stages); see [`PcmFilter`].
     PcmFilters(alloc::sync::Arc<[PcmFilter]>),
@@ -502,6 +505,7 @@ impl AudioResourceTransform {
     pub fn validate(&self) -> Result<()> {
         match self {
             Self::SiglusJitan { percent } if (100..=400).contains(percent) => Ok(()),
+            Self::RealLiveMaxVoice { percent, .. } if (100..=300).contains(percent) => Ok(()),
             Self::PcmFilters(chain) if !chain.is_empty() && chain.len() <= 16 => {
                 chain.iter().try_for_each(PcmFilter::validate)
             }

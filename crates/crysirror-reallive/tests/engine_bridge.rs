@@ -748,3 +748,88 @@ fn upstream_owner_wait_discounts_reveal_without_requiring_toolbar_auto_mode() {
     runtime.tick(1, InputFrame::default()).unwrap();
     assert_eq!(title(&runtime), "second wait done");
 }
+
+#[test]
+fn upstream_voice_selects_manual_auto_replay_and_waits_for_the_published_cue() {
+    use std::time::{Duration, Instant};
+
+    fn wave() -> Vec<u8> {
+        let size = 16000u32;
+        let mut bytes = b"RIFF".to_vec();
+        bytes.extend((36 + size).to_le_bytes());
+        bytes.extend(b"WAVEfmt ");
+        bytes.extend(16u32.to_le_bytes());
+        bytes.extend(1u16.to_le_bytes());
+        bytes.extend(1u16.to_le_bytes());
+        bytes.extend(8000u32.to_le_bytes());
+        bytes.extend(16000u32.to_le_bytes());
+        bytes.extend(2u16.to_le_bytes());
+        bytes.extend(16u16.to_le_bytes());
+        bytes.extend(b"data");
+        bytes.extend(size.to_le_bytes());
+        for _ in 0..8000 {
+            bytes.extend(20000i16.to_le_bytes());
+        }
+        bytes
+    }
+
+    for (auto, replay, enabled, frames) in [
+        (false, false, 2281, 4000),
+        (true, false, 2281, 8000),
+        (true, false, 2282, 4000),
+        (false, true, 2283, 4000),
+    ] {
+        let mut code = command(4, enabled, &[encode::int(1)]);
+        code.extend(command(4, 2284, &[encode::int(200)]));
+        code.extend(command(4, 2239, &[encode::int(7), encode::int(51)]));
+        if auto {
+            code.extend(command(4, 2250, &[encode::int(1)]));
+        }
+        if replay {
+            code.extend(command(4, 781, &[encode::int(1), encode::int(7)]));
+            code.extend(command(4, 795, &[]));
+            code.extend(command(23, 3, &[]));
+        } else {
+            code.extend(command(23, 1, &[encode::int(1), encode::int(7)]));
+        }
+        code.extend(command(4, 0, &[encode::quoted(b"voice ended")]));
+        let (dir, mut r) = fixture(code);
+        std::fs::create_dir(dir.path().join("assets/KOE")).unwrap();
+        std::fs::write(dir.path().join("assets/KOE/z000000001.wav"), wave()).unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let info = loop {
+            r.tick(0, InputFrame::default()).unwrap();
+            if let Some(info) = r
+                .host
+                .audio_info(ClientId(1), 1)
+                .unwrap()
+                .filter(|i| i.source_playing)
+            {
+                break info;
+            }
+            assert!(
+                r.host.engine.ui.title.is_none(),
+                "voice unexpectedly skipped: {}",
+                r.inspect()["sessions"][0]
+            );
+            assert!(Instant::now() < deadline, "voice never published");
+            std::thread::sleep(Duration::from_millis(1));
+        };
+        assert_eq!(
+            (info.source_rate, info.source_frames),
+            (8000, Some(frames)),
+            "auto={auto} replay={replay}"
+        );
+        let duration = frames / 8;
+        r.tick(duration - 1, InputFrame::default()).unwrap();
+        assert!(r.host.engine.ui.title.is_none());
+        r.tick(2, InputFrame::default()).unwrap();
+        // Mixer publication is after VM stepping; the next owner poll sees EOF.
+        r.tick(0, InputFrame::default()).unwrap();
+        assert_eq!(
+            r.host.engine.ui.title.as_ref().map(|(_, t)| t.as_str()),
+            Some("voice ended")
+        );
+    }
+}
