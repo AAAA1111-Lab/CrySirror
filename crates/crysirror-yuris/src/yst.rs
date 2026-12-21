@@ -152,6 +152,8 @@ struct Program {
     code: Vec<Line>,
     labels: BTreeMap<String, usize>,
     pairs: BTreeMap<usize, usize>,
+    branch_next: BTreeMap<usize, usize>,
+    inline_click: bool,
     loop_end: BTreeMap<usize, usize>,
     globals: Vec<Line>,
 }
@@ -179,9 +181,25 @@ impl Program {
         Ok(p)
     }
     fn add(&mut self, path: &str, text: &str) -> Result<()> {
-        // A macro table is data, not executable script. Invocation is
-        // explicitly rejected by this subset rather than executing it.
+        // The macro table is data, not executable script. Admit only the
+        // canonical single-character click expansion for now.
         if path.eq_ignore_ascii_case("script/macro.yst") {
+            for line in text.lines().map(source::line_code).map(str::trim) {
+                let Ok(Some((name, args, tail))) = syn::command(line) else {
+                    continue;
+                };
+                if !name.eq_ignore_ascii_case("MACRO") || !tail.is_empty() {
+                    continue;
+                }
+                let Ok(a) = syn::args(args) else {
+                    continue;
+                };
+                if a.get("NAME").is_some_and(|v| syn::value(v) == "c") {
+                    let expansion = a.get("STR").map(|v| syn::value(v)).unwrap_or("");
+                    self.inline_click =
+                        a.len() == 2 && expansion.eq_ignore_ascii_case("TEXT[CLICK=1]");
+                }
+            }
             return Ok(());
         }
         let global = path.eq_ignore_ascii_case("script/global.yst");
@@ -245,16 +263,26 @@ impl Program {
                 continue;
             };
             match name.as_str() {
-                "IF" => open_if.push((pc, false)),
+                "IF" => open_if.push(vec![pc]),
                 "ELSE" => {
-                    let (previous, already_else) = open_if.pop().context("YST ELSE outside IF")?;
-                    ensure!(!already_else, "repeated YST ELSE");
-                    self.pairs.insert(previous, pc + 1);
-                    open_if.push((pc, true));
+                    let chain = open_if.last_mut().context("YST ELSE outside IF")?;
+                    let previous = *chain.last().unwrap();
+                    ensure!(
+                        chain.len() == 1
+                            || matches!(&self.code[previous].op, Op::Native(_, cond) if !cond.is_empty()),
+                        "YST ELSE after unconditional alternative"
+                    );
+                    chain.push(pc);
                 }
                 "IFEND" => {
-                    let (previous, _) = open_if.pop().context("YST IFEND outside IF")?;
-                    self.pairs.insert(previous, pc + 1);
+                    let chain = open_if.pop().context("YST IFEND outside IF")?;
+                    for (i, marker) in chain.iter().copied().enumerate() {
+                        self.branch_next
+                            .insert(marker, chain.get(i + 1).copied().unwrap_or(pc));
+                        if i != 0 {
+                            self.pairs.insert(marker, pc + 1);
+                        }
+                    }
                 }
                 "LOOP" => loops.push(pc),
                 "LOOPEND" => {
@@ -365,6 +393,7 @@ struct Fiber {
     repeats: Vec<Repeat>,
     calls: Vec<usize>,
     last: String,
+    text_tail: Option<String>,
     line: usize,
     wait_us: Option<u64>,
     wait_cursor_us: Option<u64>,
@@ -900,6 +929,11 @@ impl Runtime {
                 "SY" => l.rect[3] = self.integer(&v, 1, 8192)?,
                 "Z" => l.order = self.integer(&v, -16_777_216, 16_777_216)?,
                 "A" => l.opacity = self.integer(&v, 0, 256)? as u16,
+                "A+" | "A-" => {
+                    let delta = self.integer(&v, -256, 256)?;
+                    let sign = if k.ends_with('+') { 1 } else { -1 };
+                    l.opacity = (i32::from(l.opacity) + sign * delta).clamp(0, 256) as u16;
+                }
                 "E" => l.shown = self.integer(&v, 0, 1)? != 0,
                 _ => bail!("unsupported YST CG option {k}"),
             }
@@ -1061,6 +1095,7 @@ impl Runtime {
         }
         let mut tail = line;
         let mut s = String::new();
+        let mut inline_click = false;
         loop {
             let next = tail.find(r"_[").into_iter().chain(tail.find('\\')).min();
             let Some(i) = next else {
@@ -1072,6 +1107,16 @@ impl Runtime {
             if let Some(after) = tail.strip_prefix(r"\r") {
                 s.push('\n');
                 tail = after;
+            } else if let Some(after) = tail.strip_prefix(r"\c")
+                && self.program.as_ref().is_some_and(|p| p.inline_click)
+                && after
+                    .bytes()
+                    .next()
+                    .is_none_or(|c| !c.is_ascii_alphabetic())
+            {
+                self.current.text_tail = Some(after.to_owned());
+                inline_click = true;
+                break;
             } else if let Some(after) = tail.strip_prefix("_[") {
                 let (expr, after) = after
                     .split_once(']')
@@ -1084,7 +1129,7 @@ impl Runtime {
         }
         self.text.content.push_str(&s);
         self.text.source_text = self.text.content.clone();
-        if self.text.auto_return {
+        if !inline_click && self.text.auto_return {
             self.text.content.push('\n');
         }
         ensure!(
@@ -1096,7 +1141,9 @@ impl Runtime {
             "YST text target is missing"
         );
         self.dirty.insert(self.text.layer);
-        if self.text.auto_click {
+        if inline_click {
+            self.current.click = true;
+        } else if self.text.auto_click {
             self.current.click = true;
             self.text.clear_next = self.text.auto_page;
         } else {
@@ -1251,6 +1298,16 @@ impl Runtime {
             self.current.wait_us = None;
             self.current.wait_cursor_us = Some(at);
         }
+        if let Some(tail) = self.current.text_tail.take() {
+            self.say(&tail)
+                .with_context(|| format!("YST {}:{}", self.current.last, self.current.line))?;
+            if self.current.click {
+                return Ok(VmYield::WaitForInput);
+            }
+            if let Some(at) = self.current.wait_us {
+                return Ok(VmYield::WaitUntil(at.div_ceil(1000)));
+            }
+        }
         for _ in 0..budget.min(2048) {
             let p = self.program.as_ref().unwrap();
             let global = self.current_id.is_none() && self.init < p.globals.len();
@@ -1361,6 +1418,7 @@ impl Runtime {
             target.repeats = pos.repeats;
             target.calls = pos.calls;
             target.click = false;
+            target.text_tail = None;
             target.wait_us = None;
             target.wait_cursor_us = None;
             return Ok(());
@@ -1451,6 +1509,19 @@ impl Runtime {
         Ok(())
     }
 
+    fn select_else(&self, at: usize) -> Result<usize> {
+        let p = self.program.as_ref().unwrap();
+        let mut test = p.branch_next[&at];
+        loop {
+            let Op::Native(name, cond) = &p.code[test].op else {
+                bail!("YST invalid branch boundary");
+            };
+            if name == "IFEND" || cond.is_empty() || self.n(cond)? != 0. {
+                return Ok(test + 1);
+            }
+            test = p.branch_next[&test];
+        }
+    }
     fn execute(
         &mut self,
         host: &mut dyn HostServices,
@@ -1606,13 +1677,10 @@ impl Runtime {
                     }
                     "IF" => {
                         if self.n(&raw)? == 0. {
-                            self.current.pc = self.program.as_ref().unwrap().pairs[&at];
+                            self.current.pc = self.select_else(at)?;
                         }
                     }
-                    "ELSE" => {
-                        ensure!(raw.is_empty(), "unexpected YST ELSE arguments");
-                        self.current.pc = self.program.as_ref().unwrap().pairs[&at];
-                    }
+                    "ELSE" => self.current.pc = self.program.as_ref().unwrap().pairs[&at],
                     "IFEND" => ensure!(raw.is_empty(), "unexpected YST IFEND arguments"),
                     "GO" | "GOSUB" => {
                         let a = syn::args(&raw)?;
@@ -1828,5 +1896,40 @@ impl VmAdapter for Runtime {
     fn diagnostics(&self) -> Vec<u8> {
         serde_json::to_vec(&json!({"scope":"yst_loose","path":self.current.last,"line":self.current.line,"dialogue":self.text.content,
             "pc":self.current.pc,"coverage_pending":self.coverage.pending(),"waiting_for_input":self.current.click,"halted":self.halt,"loops":self.current.repeats.len()})).unwrap_or_default()
+    }
+}
+
+#[cfg(test)]
+mod branch_tests {
+    use super::*;
+
+    #[test]
+    fn native_else_chain_selects_first_truth_and_does_not_enter_later_alternatives() {
+        let mut p = Program::default();
+        p.add(YST_SYSTEM_SOURCE, "#SYSTEM_START\nIF[0]\nA\nELSE[0]\nB\nELSE[1]\nC\nELSE[@NO_SUCH_VAR]\nD\nELSE[]\nE\nIFEND[]\nEND[]").unwrap();
+        p.link().unwrap();
+        assert_eq!(p.pairs[&3], 12);
+        assert_eq!(p.pairs[&5], 12);
+        let mut rt = Runtime::new(
+            ClientId(1),
+            YstConfig {
+                scripts: vec![],
+                canvas: [640, 480],
+                sound: true,
+            },
+        );
+        rt.program = Some(p);
+        assert_eq!(rt.select_else(1).unwrap(), 6);
+    }
+
+    #[test]
+    fn native_else_chain_rejects_conditional_branch_after_unconditional_else() {
+        let mut p = Program::default();
+        p.add(
+            YST_SYSTEM_SOURCE,
+            "#SYSTEM_START\nIF[0]\nELSE[]\nELSE[1]\nIFEND[]",
+        )
+        .unwrap();
+        assert!(p.link().is_err());
     }
 }

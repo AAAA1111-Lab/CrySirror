@@ -420,3 +420,60 @@ fn official_standalone_maze_obeys_transparent_pixels_and_authored_probe_offsets(
     assert!(win_shake);
     assert_eq!(state(&rt)["halted"], true, "{}", state(&rt));
 }
+
+#[test]
+#[ignore = "set CRYSIRROR_YST_0276_BUNDLE to the original 11-demo directory"]
+fn official_standalone_tutorial_uses_original_click_breaks_layers_and_fades() {
+    let save = tempfile::tempdir().unwrap();
+    let mut rt = boot(&bundle().join("sample_001"), save.path());
+    let layer = |r: &Runtime, id: &str| r.inspect()["engine"]["layers"]["clients"]["1"][id].clone();
+    until(&mut rt, |r| state(r)["waiting_for_input"] == true);
+    assert_eq!(state(&rt)["dialogue"], "ユーリスの世界へようこそ。\n");
+    tick(&mut rt, true);
+    assert_eq!(
+        state(&rt)["dialogue"],
+        "ユーリスの簡単な機能説明を行います。"
+    );
+    tick(&mut rt, false);
+    assert_eq!(state(&rt)["waiting_for_input"], true);
+    tick(&mut rt, true);
+    let line = state(&rt)["dialogue"].as_str().unwrap().to_owned();
+    assert!(line.contains("行います。スクリプトファイル sample.yst"));
+    tick(&mut rt, true);
+    assert_eq!(layer(&rt, "10")["paint"]["asset"], "cg/back.jpg");
+    tick(&mut rt, true);
+    assert_eq!(layer(&rt, "50")["paint"]["asset"], "cg/frame.png");
+    tick(&mut rt, true);
+    assert_eq!(layer(&rt, "10")["rect"][0], 150.);
+    assert_eq!(layer(&rt, "10")["rect"][1], 50.);
+    tick(&mut rt, true);
+    assert_eq!(layer(&rt, "10")["rect"][0], 0.);
+    tick(&mut rt, true);
+    assert_eq!(layer(&rt, "20")["paint"]["asset"], "cg/back3.jpg");
+    tick(&mut rt, true);
+    assert_eq!(layer(&rt, "20")["opacity"], 95);
+    tick(&mut rt, true);
+    assert!(layer(&rt, "20").is_null());
+    tick(&mut rt, true);
+    let moved = layer(&rt, "10")["rect"][0].as_f64().unwrap();
+    assert!(moved < 0.);
+    until(&mut rt, |r| state(r)["waiting_for_input"] == true);
+    assert_eq!(layer(&rt, "10")["rect"][0], -200.);
+    tick(&mut rt, true);
+    let mut fades_to_zero = false;
+    for _ in 0..220 {
+        fades_to_zero |= layer(&rt, "10")["opacity"] == 0;
+        if state(&rt)["waiting_for_input"] == true {
+            break;
+        }
+        tick(&mut rt, false);
+    }
+    assert!(fades_to_zero);
+    assert_eq!(layer(&rt, "10")["opacity"], 255);
+    assert!(
+        state(&rt)["dialogue"]
+            .as_str()
+            .unwrap()
+            .contains("不透明度")
+    );
+}

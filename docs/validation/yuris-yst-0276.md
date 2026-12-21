@@ -231,3 +231,19 @@ A separate 003 desktop probe on that binary passes array/layer setup but
 stops before rendering a frame at the original title input expression,
 `script/sample.yst:109: unbound YST variable @_KEY_ENTER`. No shooter
 route is inferred from the array implementation.
+
+## Original introductory tutorial
+
+The 001 script now links its chained `ELSE[condition]` blocks. The linker
+distinguishes branch tests from the unconditional jump at the end of an
+already-selected branch. The supplied macro table's exact `c` → `TEXT[CLICK=1]`
+declaration allows a pause inside an original text line: the rest remains
+undisplayed until the next advance, then continues on the same line.
+Other custom macro definitions are not executed.
+
+The release Runtime uses the untouched 001 tutorial to verify the
+introductory dialogue, its real mid-line click pause and continuation, the
+original background and frame images, explicit layer movement and removal,
+and timed movement to X = −200 followed by the original fade-out and
+fade-in. The seven stock Runtime routes passed. The later 001 conditional
+examples and mask transitions are not claimed by this introductory route.
