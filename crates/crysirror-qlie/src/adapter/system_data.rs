@@ -36,6 +36,9 @@ pub(super) const CONFIG_KEYS: &[(&str, &str)] = &[
 pub(super) struct State {
     pub config: Option<String>,
     config_boot: Option<Task<Option<Vec<u8>>>>,
+    shipped_config_boot: Option<Task<Option<Vec<u8>>>>,
+    user_config_bytes: Option<Vec<u8>>,
+    shipped_config_bytes: Option<Vec<u8>>,
     config_written: Option<u64>,
     config_write: Option<Task<()>>,
     boot: Option<Task<Option<Vec<u8>>>>,
@@ -179,6 +182,131 @@ pub(super) fn read_file(
     let reader = storage.open_read(&VfsPath::new(Mount::Save, file)?)?;
     Ok(Some(crysirror_resource::read_all(reader.as_ref(), LIMIT)?))
 }
+fn read_shipped_config(
+    storage: Arc<dyn ClientStorage>,
+    cancel: &crysirror_tasks::Cancellation,
+) -> Result<Option<Vec<u8>>> {
+    const CANDIDATES: &[&str] = &[
+        "GameData/System/config.txt",
+        "GameData/System/Config.txt",
+        "gamedata/system/config.txt",
+        "System/config.txt",
+        "System/Config.txt",
+        "system/config.txt",
+    ];
+    for &rel in CANDIDATES {
+        cancel.check()?;
+        let path = VfsPath::new(Mount::Asset, rel)?;
+        match storage.open_asset(&path) {
+            Ok(reader) => {
+                if reader.len()? <= LIMIT {
+                    return Ok(Some(crysirror_resource::read_all(reader.as_ref(), LIMIT)?));
+                }
+            }
+            Err(Error::NotFound) => continue,
+            Err(e) => return Err(e.into()),
+        }
+    }
+    let find_ci = |dir: &str, target: &str| -> Result<Option<String>> {
+        cancel.check()?;
+        match storage.list(Mount::Asset, dir) {
+            Ok(entries) => Ok(entries
+                .into_iter()
+                .find(|name| name.eq_ignore_ascii_case(target))),
+            Err(Error::NotFound | Error::Unsupported(_)) => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    };
+    let mut resolved = None;
+    if let Some(gd) = find_ci("", "gamedata")? {
+        if let Some(sys) = find_ci(&gd, "system")? {
+            let dir = format!("{gd}/{sys}");
+            if let Some(cfg) = find_ci(&dir, "config.txt")? {
+                resolved = Some(format!("{dir}/{cfg}"));
+            }
+        }
+    }
+    if resolved.is_none() {
+        if let Some(sys) = find_ci("", "system")? {
+            if let Some(cfg) = find_ci(&sys, "config.txt")? {
+                resolved = Some(format!("{sys}/{cfg}"));
+            }
+        }
+    }
+    if let Some(rel) = resolved {
+        cancel.check()?;
+        let path = VfsPath::new(Mount::Asset, &rel)?;
+        match storage.open_asset(&path) {
+            Ok(reader) if reader.len()? <= LIMIT => {
+                return Ok(Some(crysirror_resource::read_all(reader.as_ref(), LIMIT)?));
+            }
+            Ok(_) | Err(Error::NotFound) => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Ok(None)
+}
+fn parse_config_kv(text: &str) -> BTreeMap<String, String> {
+    text.lines()
+        .filter_map(|line| line.split_once('='))
+        .map(|(k, v)| (k.trim().to_ascii_lowercase(), v.trim().to_owned()))
+        .collect()
+}
+fn is_unseeded_font0_stub(user_text: &str, shipped_text: &str) -> bool {
+    let user = parse_config_kv(user_text);
+    if user.contains_key("font[0].name") {
+        return false;
+    }
+    let int_of = |map: &BTreeMap<String, String>, key: &str, default: i32| {
+        map.get(key)
+            .and_then(|v| crate::expression::parse_integer(v))
+            .unwrap_or(default)
+    };
+    if int_of(&user, "font[0].style", 0) != 0
+        || int_of(&user, "font[0].stylecolor", 0) != 0
+        || int_of(&user, "font[0].aa", 1) != 1
+    {
+        return false;
+    }
+    let shipped = parse_config_kv(shipped_text);
+    shipped.contains_key("font[0].name")
+        || int_of(&shipped, "font[0].style", 0) != 0
+        || int_of(&shipped, "font[0].stylecolor", 0) != 0
+        || int_of(&shipped, "font[0].aa", 1) != 1
+}
+fn merge_shipped_into_unseeded_config(user_text: &str, shipped_text: &str) -> String {
+    let mut user_values = BTreeMap::new();
+    for line in user_text.lines() {
+        if let Some((key, value)) = line.split_once('=') {
+            let lower = key.trim().to_ascii_lowercase();
+            // Backfill unseeded Font[0] defaults from the shipped config.
+            if matches!(
+                lower.as_str(),
+                "font[0].style" | "font[0].stylecolor" | "font[0].aa" | "font[0].il"
+            ) {
+                continue;
+            }
+            user_values.insert(lower, (key.trim().to_owned(), value.trim().to_owned()));
+        }
+    }
+    let mut lines = Vec::new();
+    for line in shipped_text.lines() {
+        if let Some((key, _)) = line.split_once('=') {
+            let lower = key.trim().to_ascii_lowercase();
+            if let Some((name, value)) = user_values.remove(&lower) {
+                lines.push(format!("{name}={value}"));
+                continue;
+            }
+        }
+        lines.push(line.to_owned());
+    }
+    lines.extend(
+        user_values
+            .into_values()
+            .map(|(name, value)| format!("{name}={value}")),
+    );
+    lines.join("\r\n")
+}
 fn digest(bytes: &[u8]) -> u64 {
     // FNV-1a; only detects whether a rewrite is needed.
     bytes.iter().fold(0xcbf29ce484222325, |h, b| (h ^ u64::from(*b)).wrapping_mul(0x100000001b3))
@@ -196,31 +324,70 @@ impl QlieVm {
         if self.system_data.boot.is_none() {
             let storage = h.storage(self.client)?;
             let config = storage.clone();
+            let shipped_config = storage.clone();
             let key = self.save_key();
             self.system_data.boot = Some(self.pool.spawn(move |cancel| read(storage, &cancel, key))?);
             self.system_data.config_boot =
                 Some(self.pool.spawn(move |cancel| read_file(config, CONFIG, &cancel))?);
+            self.system_data.shipped_config_boot = Some(
+                self.pool
+                    .spawn(move |cancel| read_shipped_config(shipped_config, &cancel))?,
+            );
         }
         if let Some(task) = self.system_data.config_boot.as_mut() {
-            let Some(bytes) = task.try_take()? else {
-                return Ok(false);
-            };
-            self.system_data.config_boot = None;
-            if let Some(bytes) = bytes {
-                // TStrings.SaveToFile writes UTF-16LE with a byte-order mark.
-                let units = bytes
-                    .strip_prefix(&[0xff, 0xfe])
-                    .context("QLIE user config encoding")?
-                    .chunks_exact(2)
-                    .map(|p| u16::from_le_bytes([p[0], p[1]]))
-                    .collect::<Vec<_>>();
-                self.system_data.config_written = Some(digest(&bytes));
-                self.system_data.config = Some(String::from_utf16(&units)?);
+            if let Some(bytes) = task.try_take()? {
+                self.system_data.config_boot = None;
+                self.system_data.user_config_bytes = bytes;
             }
         }
+        if let Some(task) = self.system_data.shipped_config_boot.as_mut() {
+            if let Some(bytes) = task.try_take()? {
+                self.system_data.shipped_config_boot = None;
+                self.system_data.shipped_config_bytes = bytes;
+            }
+        }
+        if self.system_data.config_boot.is_some() || self.system_data.shipped_config_boot.is_some() { return Ok(false); }
         let Some(bytes) = self.system_data.boot.as_mut().unwrap().try_take()? else {
             return Ok(false);
         };
+        let user_config = if let Some(bytes) = self.system_data.user_config_bytes.take() {
+            // TStrings.SaveToFile writes UTF-16LE with a byte-order mark.
+            let units = bytes
+                .strip_prefix(&[0xff, 0xfe])
+                .context("QLIE user config encoding")?
+                .chunks_exact(2)
+                .map(|p| u16::from_le_bytes([p[0], p[1]]))
+                .collect::<Vec<_>>();
+            Some((String::from_utf16(&units)?, digest(&bytes)))
+        } else {
+            None
+        };
+        let shipped_config = if let Some(bytes) = self.system_data.shipped_config_bytes.take() {
+            Some(crate::program::decode_text(&bytes).context("QLIE shipped config encoding")?)
+        } else {
+            None
+        };
+        match (user_config, shipped_config) {
+            (Some((user_text, user_hash)), Some(shipped_text)) => {
+                if is_unseeded_font0_stub(&user_text, &shipped_text) {
+                    self.system_data.config =
+                        Some(merge_shipped_into_unseeded_config(&user_text, &shipped_text));
+                    self.system_data.config_written = None;
+                } else {
+                    self.system_data.config = Some(user_text);
+                    self.system_data.config_written = Some(user_hash);
+                }
+            }
+            (Some((user_text, user_hash)), None) => {
+                self.system_data.config = Some(user_text);
+                self.system_data.config_written = Some(user_hash);
+            }
+            (None, Some(shipped_text)) => {
+                self.system_data.config = Some(shipped_text);
+                self.system_data.config_written = None;
+            }
+            (None, None) => {}
+        }
         self.system_data.boot = None;
         if let Some(bytes) = bytes {
             self.apply_system_data(h, m, &bytes)?;
@@ -465,5 +632,96 @@ mod tests {
         check_destination(existing.as_ref(),&path).unwrap();
         let protected = Profile { local:Some(pc),pc:vec![] };
         assert!(check_destination(&protected,&path).is_err());
+    }
+
+    struct ConfigStorage {
+        shipped_path: String,
+        shipped_bytes: Vec<u8>,
+        dirs: BTreeMap<String, Vec<String>>,
+    }
+    impl ClientStorage for ConfigStorage {
+        fn read(&self, p: &VfsPath) -> CoreResult<Vec<u8>> {
+            if p.mount() == Mount::Asset && p.relative() == self.shipped_path {
+                Ok(self.shipped_bytes.clone())
+            } else {
+                Err(Error::NotFound)
+            }
+        }
+        fn open_read(&self, p: &VfsPath) -> CoreResult<Arc<dyn AssetReader>> {
+            Ok(Arc::new(MemoryAssetReader(self.read(p)?.into())))
+        }
+        fn metadata(&self, mount: Mount, path: &str) -> CoreResult<Option<StorageMetadata>> {
+            Ok(self.read(&VfsPath::new(mount, path)?).ok().map(|v| StorageMetadata {
+                is_directory: false,
+                size: Some(v.len() as u64),
+                created_ms: None,
+                modified_ms: None,
+                accessed_ms: None,
+            }))
+        }
+        fn write_atomic(&self, _: &VfsPath, _: &[u8]) -> CoreResult<()> {
+            panic!("shipped config read must not write")
+        }
+        fn remove(&self, _: &VfsPath) -> CoreResult<()> {
+            panic!("shipped config read must not remove")
+        }
+        fn list(&self, mount: Mount, dir: &str) -> CoreResult<Vec<String>> {
+            if mount != Mount::Asset {
+                return Ok(vec![]);
+            }
+            Ok(self.dirs.get(dir).cloned().unwrap_or_default())
+        }
+    }
+
+    fn utf16le_bom(text: &str) -> Vec<u8> {
+        let mut out = vec![0xff, 0xfe];
+        for unit in text.encode_utf16() {
+            out.extend_from_slice(&unit.to_le_bytes());
+        }
+        out
+    }
+
+    #[test]
+    fn shipped_config_reads_standard_and_mixed_case_asset_paths() {
+        let cancel = crysirror_tasks::Cancellation::default();
+        let body = utf16le_bom("Font[0].Name=Sans\r\nFont[0].Style=13\r\nFont[0].StyleColor=$204060\r\nFont[0].AA=3\r\n");
+
+        let direct = Arc::new(ConfigStorage {
+            shipped_path: "GameData/System/config.txt".into(),
+            shipped_bytes: body.clone(),
+            dirs: BTreeMap::new(),
+        });
+        assert_eq!(read_shipped_config(direct, &cancel).unwrap().as_deref(), Some(body.as_slice()));
+
+        let mixed = Arc::new(ConfigStorage {
+            shipped_path: "GAMEDATA/system/CONFIG.TXT".into(),
+            shipped_bytes: body.clone(),
+            dirs: BTreeMap::from([
+                ("".into(), vec!["GAMEDATA".into()]),
+                ("GAMEDATA".into(), vec!["system".into()]),
+                ("GAMEDATA/system".into(), vec!["CONFIG.TXT".into()]),
+            ]),
+        });
+        assert_eq!(read_shipped_config(mixed, &cancel).unwrap().as_deref(), Some(body.as_slice()));
+    }
+
+    #[test]
+    fn unseeded_user_config_backfills_shipped_font0_while_preserving_user_settings() {
+        let shipped = "MessageSpeed=10\r\nFont[0].Name=Sans\r\nFont[0].Style=13\r\nFont[0].StyleColor=$204060\r\nFont[0].AA=3\r\nFont[0].IL=75\r\n";
+        let unseeded_user = "MessageSpeed=5\r\nFont[0].AA=1\r\nFont[0].IL=0\r\nFont[0].Style=0\r\nFont[0].StyleColor=0\r\n";
+
+        assert!(is_unseeded_font0_stub(unseeded_user, shipped));
+        let merged = merge_shipped_into_unseeded_config(unseeded_user, shipped);
+        let kv = parse_config_kv(&merged);
+        assert_eq!(kv.get("messagespeed").map(String::as_str), Some("5"));
+        assert_eq!(kv.get("font[0].name").map(String::as_str), Some("Sans"));
+        assert_eq!(kv.get("font[0].style").map(String::as_str), Some("13"));
+        assert_eq!(kv.get("font[0].stylecolor").map(String::as_str), Some("$204060"));
+        assert_eq!(kv.get("font[0].aa").map(String::as_str), Some("3"));
+        assert_eq!(kv.get("font[0].il").map(String::as_str), Some("75"));
+
+        // Once Font[0].Name is recorded, even an explicit Style=0 is respected.
+        let customized_user = "MessageSpeed=5\r\nFont[0].Name=Sans\r\nFont[0].Style=0\r\nFont[0].StyleColor=0\r\nFont[0].AA=1\r\n";
+        assert!(!is_unseeded_font0_stub(customized_user, shipped));
     }
 }
