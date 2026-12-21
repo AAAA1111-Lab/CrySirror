@@ -484,3 +484,15 @@ the original captions and distinct bitmap generations through both mirrors,
 then the original 1440 × 720 size, 20° rotation, layer removal, and moved
 text origin at (20, 20). The generated-image lease count drops to zero
 when the source image returns for resize.
+
+Ten 640 × 480 captures from the `90b9635f` native Metal release
+independently cover original source through graphics cleanup and the
+moved text origin. All 10,400 complete 4 × 4 image blocks in the
+unobstructed crop match the expected mosaic means. All 1,995 diffusion
+probes match a real original RGB neighbour within radius 8 (1,985
+changed in this run). The blur matches the implemented 9 × 9 means and
+both mirrors match the original 960 × 480 coordinates. At the next
+advance, the actual frame and VM diagnostic show the remaining inline
+`FONT[COLOR=...]` commands printed literally within the text on original
+line 633. This is a structural text-run compatibility gap, not a graphics
+success or a full 001 playthrough.
