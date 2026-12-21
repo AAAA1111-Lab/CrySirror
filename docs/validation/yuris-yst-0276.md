@@ -287,3 +287,15 @@ authored rule falling from full coverage to zero, the second rule's cosine
 reveal and reverse, and separate rule layers updating concurrently. The
 original dialogue after the simultaneous transitions is reached; rule
 images remain hidden as ordinary layers while their masks are consumed.
+
+The `304eea4c` CrySirror release separately took eight 640 × 480 Metal
+captures from the original source using desktop input replay. The first
+rule's measured phase was 1.000 → 0.547 → 0.000. From those native endpoint
+and intermediate RGB frames, the recovered median source-image coverage
+was 0.576 over dark rule pixels and 0.526 over bright rule pixels, so the
+presented effect depends on the original rule's pixels rather than a
+uniform dissolve. The later capture at frame 1085 has two simultaneously
+partial masks (0.922 and 0.422), and frame 1130 shows the original dialogue
+after all three rules finish. A further input replay leaves the completed
+transition section and reaches `script/sample.yst:381`, where `CGACT[COPY=1]`
+is not yet implemented. The release library suite passed 16/16.
