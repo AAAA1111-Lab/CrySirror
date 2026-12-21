@@ -568,3 +568,10 @@ layers on opaque hover, admits an opaque left click, and reaches the
 original ending and `END`. A second launch on the same isolated save
 mount reads the prior value and prints the authored second-start
 message. All 12 stock release Runtime tests and 19 unit tests passed.
+
+The [official YST input guide](https://yu-ris.net/manual/yu-ris/html/basic/input.html)
+describes positive frame age while a key is down and negative frame age
+while it is up. The earlier neutral counter decayed to zero and thus
+could bypass 001's exact `IF[@_KEY_Z<0]` gate. The corrected test holds
+at original line 873 with no Z and no clickable-map layers before feeding
+an actual press. Existing shooters still read the pressed edge as 1.

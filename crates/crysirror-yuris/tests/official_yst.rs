@@ -1040,6 +1040,12 @@ fn official_standalone_tutorial_persists_counter_and_finishes_original_input_rou
             tick(&mut rt, false);
         }
         assert!(dialogue(&rt, "Ｚ"));
+        assert_eq!(
+            state(&rt)["line"],
+            873,
+            "original keyboard loop must remain active without Z"
+        );
+        assert!(layer(&rt, "21").is_null());
         if !first {
             continue;
         }

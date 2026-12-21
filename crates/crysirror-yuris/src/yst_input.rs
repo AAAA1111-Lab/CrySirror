@@ -35,7 +35,9 @@ impl Counter {
         } else if self.value > 0 {
             -1
         } else {
-            0
+            // Official YST input counters count negative frame age while up.
+            // A neutral tick is negative even before the first physical press.
+            self.value.saturating_sub(1)
         };
         self.pressed = false;
     }
@@ -151,6 +153,8 @@ mod tests {
     #[test]
     fn key_edge_between_script_frames_is_consumed_only_once() {
         let mut c = Controls::default();
+        c.advance();
+        assert_eq!(c.key("_KEY_Z"), Some(-1));
         c.observe(
             InputFrame {
                 buttons_pressed: buttons::KEY_Z,
@@ -167,6 +171,6 @@ mod tests {
         c.advance();
         assert_eq!(c.key("_KEY_Z"), Some(-1));
         c.advance();
-        assert_eq!(c.key("_KEY_Z"), Some(0));
+        assert_eq!(c.key("_KEY_Z"), Some(-2));
     }
 }
