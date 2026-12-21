@@ -35,6 +35,8 @@ const TEXT: u32 = 0x7902;
 const TEXT_BACK: u32 = 0x7903;
 const TITLE: u32 = 0x7920;
 const CHOICE: u32 = 0x7940;
+const LEGACY_PORTRAIT: u32 = 0x79c0;
+const LEGACY_PORTRAIT_LAYERS: u32 = 32;
 const ADVANCE: u64 = buttons::ENTER | buttons::SPACE | buttons::MOUSE_LEFT;
 const LIMIT: usize = 2 * 1024 * 1024;
 const MAX_SNAPSHOT: usize = 8 * 1024 * 1024;
@@ -52,6 +54,8 @@ struct SourceBundle {
     voices: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     stands: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    legacy_macros: Option<String>,
 }
 
 struct Sources {
@@ -64,6 +68,7 @@ struct Sources {
     sound_folders: design::SoundFolders,
     voice_routes: VoiceRoutes,
     stand_routes: StandRoutes,
+    portraits: legacy::Portraits,
     identity: [u8; 32],
     bundle: SourceBundle,
 }
@@ -105,16 +110,16 @@ impl Sources {
             .map(|_| load(&folders))
             .transpose()?;
         let mut optional_definition = |file: &str| -> Result<Option<String>> {
-            if cfg.profile == Profile::Eris092 {
-                return Ok(None);
-            }
             let path = format!("{}/script/UserDefine/{file}", cfg.root);
             storage
                 .metadata(Mount::Asset, &path)?
                 .map(|_| load(&path))
                 .transpose()
         };
-        let voices = optional_definition("キャラ番号・音声定義.txt")?;
+        let (voices, legacy_macros) = match cfg.profile {
+            Profile::Eris092 => (None, optional_definition("macro.txt")?),
+            Profile::Eris4 => (optional_definition("キャラ番号・音声定義.txt")?, None),
+        };
         let stands = optional_definition("立ち絵定義.txt")?;
         Self::assemble(
             SourceBundle {
@@ -128,6 +133,7 @@ impl Sources {
                 folders,
                 voices,
                 stands,
+                legacy_macros,
             },
             cfg,
         )
@@ -147,6 +153,7 @@ impl Sources {
             .chain(bundle.folders.iter())
             .chain(bundle.voices.iter())
             .chain(bundle.stands.iter())
+            .chain(bundle.legacy_macros.iter())
         {
             total = total
                 .checked_add(piece.len())
@@ -189,7 +196,19 @@ impl Sources {
             .context("parse loose ERIS transition definition")?;
         let sound_folders = design::sound_folders(bundle.folders.as_deref())?;
         let voice_routes = VoiceRoutes::parse(bundle.voices.as_deref())?;
-        let stand_routes = StandRoutes::parse(bundle.stands.as_deref())?;
+        let (stand_routes, portraits) = match cfg.profile {
+            Profile::Eris092 => (
+                StandRoutes::default(),
+                legacy::Portraits::parse(
+                    bundle.legacy_macros.as_deref(),
+                    bundle.stands.as_deref(),
+                )?,
+            ),
+            Profile::Eris4 => (
+                StandRoutes::parse(bundle.stands.as_deref())?,
+                legacy::Portraits::default(),
+            ),
+        };
         Ok(Self {
             code,
             title,
@@ -200,6 +219,7 @@ impl Sources {
             sound_folders,
             voice_routes,
             stand_routes,
+            portraits,
             identity: hash.finalize().into(),
             bundle,
         })
@@ -302,6 +322,7 @@ pub(crate) struct Runtime {
     choice_rects: Vec<[i32; 4]>,
     audio: Option<u64>,
     sprites: Sprites,
+    pending_portraits: BTreeMap<u32, legacy::Portrait>,
 }
 impl Runtime {
     pub(crate) fn new(client: ClientId, config: Config) -> Result<Self> {
@@ -316,6 +337,7 @@ impl Runtime {
             choice_rects: vec![],
             audio: None,
             sprites: Sprites::default(),
+            pending_portraits: BTreeMap::new(),
         })
     }
 
@@ -456,6 +478,7 @@ impl Runtime {
         if replace {
             ops.extend([BG, CURTAIN, TEXT, TEXT_BACK].into_iter().map(remove));
             ops.extend((0..24).map(|i| remove(TITLE + i)));
+            ops.extend((0..LEGACY_PORTRAIT_LAYERS).map(|i| remove(LEGACY_PORTRAIT + i)));
         }
         let mut rects = Vec::new();
         for (i, item) in self.src().title.iter().enumerate() {
@@ -526,6 +549,35 @@ impl Runtime {
         Ok(())
     }
 
+    fn publish_portraits(&mut self, h: &mut dyn HostServices) -> Result<()> {
+        if self.pending_portraits.is_empty() {
+            return Ok(());
+        }
+        let mut ops = Vec::new();
+        for pose in self.pending_portraits.values() {
+            let slot = (pose.actor - 1) * 2;
+            let body = self.asset(h, "", &pose.body, &[".png", ".jpg"])?;
+            let face = self.asset(h, "", &pose.face, &[".png", ".jpg"])?;
+            let (base, [bx, by, bw, bh]) =
+                self.image(h, &body, pose.at, LEGACY_PORTRAIT + slot, 500 + slot as i32)?;
+            let (expression, [fx, fy, fw, fh]) = self.image(
+                h,
+                &face,
+                pose.face_at,
+                LEGACY_PORTRAIT + slot + 1,
+                501 + slot as i32,
+            )?;
+            ensure!(
+                fx >= bx && fy >= by && fx + fw <= bx + bw && fy + fh <= by + bh,
+                "legacy portrait expression exceeds body bounds"
+            );
+            ops.extend([base, expression]);
+        }
+        self.transition(h, self.src().portraits.fade, 0, ops)?;
+        self.pending_portraits.clear();
+        Ok(())
+    }
+
     fn dialogue(&mut self, h: &mut dyn HostServices, text: &str) -> Result<()> {
         let keep = self.config.profile == Profile::Eris092 && self.s().legacy_keep_text;
         let text = if keep {
@@ -537,6 +589,7 @@ impl Runtime {
             !text.contains('\\') && text.chars().count() < 240,
             "unsupported ERIS inline text control or long page"
         );
+        self.publish_portraits(h)?;
         self.submit(h,vec![
             put(TEXT_BACK,1200,[18,425,764,157],json!({"kind":"solid","color":[0,0,0,140]})),
             put(TEXT,1201,[41,451,716,107],json!({"kind":"text","text":text,"font":self.config.font,"size":23,"color":[239,246,255,255]})),
@@ -550,6 +603,7 @@ impl Runtime {
 
     fn boot_title(&mut self, h: &mut dyn HostServices, variable: Option<u16>) -> Result<()> {
         self.sprites.clear(h, self.client)?;
+        self.pending_portraits.clear();
         let index = self
             .src()
             .title
@@ -869,6 +923,12 @@ impl Runtime {
         }
         let (name, a) = command(raw)?;
         let upper = name.to_ascii_uppercase();
+        if self.config.profile == Profile::Eris092
+            && let Some(pose) = self.src().portraits.resolve(name, &a)?
+        {
+            self.pending_portraits.insert(pose.actor, pose);
+            return Ok(());
+        }
         if self.config.profile == Profile::Eris4 {
             match self
                 .sprites
@@ -992,6 +1052,7 @@ impl Runtime {
                 if (1..=4).contains(&fields.len())
                     && fields.iter().skip(1).all(|v| matches!(*v, "" | "0" | "1")) =>
             {
+                self.publish_portraits(h)?;
                 let click = if self.config.profile == Profile::Eris092 {
                     a.get(1) == Some(&"1")
                 } else {
@@ -1012,6 +1073,7 @@ impl Runtime {
                         && a.get(4).is_none_or(|f| matches!(*f, "" | "0" | "1")),
                     "unsupported ERIS 0.92 background flags"
                 );
+                self.publish_portraits(h)?;
                 let asset = self.asset(h, "cg/bg", string(a[0]), &[".jpg", ".png"])?;
                 let (op, _) = self.image(h, &asset, [0, 0], BG, 0)?;
                 let ms = Self::duration(a.get(1))?;
@@ -1153,12 +1215,14 @@ impl Runtime {
                 && s.variables.len() <= 4096
                 && s.variables.keys().all(|v| *v < 20_000)
                 && s.choice_targets.len() <= 12
-                && s.layers.len() <= 52
+                && s.layers.len() <= 52 + LEGACY_PORTRAIT_LAYERS as usize
                 && s.layers
                     .iter()
                     .all(|id| matches!(*id, BG | CURTAIN | TEXT | TEXT_BACK)
                         || (TITLE..TITLE + 24).contains(id)
-                        || (CHOICE..CHOICE + 24).contains(id)),
+                        || (CHOICE..CHOICE + 24).contains(id)
+                        || (LEGACY_PORTRAIT..LEGACY_PORTRAIT + LEGACY_PORTRAIT_LAYERS)
+                            .contains(id)),
             "invalid ERIS snapshot bounds"
         );
         p.code.target(&s.last_label)?;
@@ -1266,6 +1330,9 @@ impl VmAdapter for Runtime {
         let (Some(s), Some(src)) = (&self.state, &self.sources) else {
             return Err(Error::Unsupported("ERIS boot snapshot"));
         };
+        if !self.pending_portraits.is_empty() {
+            return Err(Error::Unsupported("ERIS pending legacy portrait snapshot"));
+        }
         if self.audio.is_some() {
             return Err(Error::Unsupported("ERIS pending audio snapshot"));
         }
@@ -1316,6 +1383,7 @@ impl VmAdapter for Runtime {
         Self::validate_state(&saved.state, &loaded).map_err(error)?;
         self.sprites
             .set_routes(loaded.voice_routes.clone(), loaded.stand_routes.clone());
+        self.pending_portraits.clear();
         self.sources = Some(loaded);
         self.state = Some(saved.state);
         self.title_rects.clear();

@@ -232,3 +232,50 @@ fn official_legacy_title_choice_and_restart() {
         String::from_utf8_lossy(&child.stderr)
     );
 }
+
+#[test]
+#[ignore = "set CRYSIRROR_YURIS_LEGACY_REFERENCE to the original β3 system directory"]
+fn official_legacy_sprite_intro_uses_stock_body_and_expressions() {
+    let root =
+        std::path::PathBuf::from(std::env::var_os("CRYSIRROR_YURIS_LEGACY_REFERENCE").unwrap());
+    let save = tempfile::tempdir().unwrap();
+    let mut rt = boot(&root, save.path());
+    until(&mut rt, |s| s["wait"] == "LegacyTitle");
+    press(&mut rt, buttons::ENTER);
+    until(&mut rt, |s| choice_len(s, 4));
+    press(&mut rt, buttons::DOWN);
+    press(&mut rt, buttons::ENTER);
+    until(&mut rt, |s| s["wait"] == "Text");
+    assert_eq!(state(&rt)["dialogue"], "枝理「こんにちはっ」");
+    let inspect =
+        |rt: &Runtime, whose: &str| rt.inspect()["engine"]["layers"]["clients"]["1"][whose].clone();
+    let body = (0x79c0u32 + 2).to_string();
+    let face = (0x79c0u32 + 3).to_string();
+    assert_eq!(
+        inspect(&rt, &body)["paint"]["asset"],
+        "sample/cg/stand/eri/P1.png"
+    );
+    assert_eq!(inspect(&rt, &body)["rect"], json!([200., 104., 405., 496.]));
+    assert_eq!(
+        inspect(&rt, &face)["paint"]["asset"],
+        "sample/cg/stand/eri/21.png"
+    );
+    assert_eq!(inspect(&rt, &face)["rect"], json!([200., 104., 294., 250.]));
+    for _ in 0..24 {
+        rt.tick(16, InputFrame::default()).unwrap();
+    }
+    press(&mut rt, buttons::ENTER);
+    assert_eq!(
+        state(&rt)["dialogue"],
+        "枝理「これから『簡易スプライト機能』について説明しますね♪」"
+    );
+    assert_eq!(
+        inspect(&rt, &face)["paint"]["asset"],
+        "sample/cg/stand/eri/03.png"
+    );
+    assert_eq!(
+        inspect(&rt, &body)["paint"]["asset"],
+        "sample/cg/stand/eri/P1.png"
+    );
+    assert!(rt.host.audio_playing(ClientId(1), 20).unwrap());
+}

@@ -232,3 +232,146 @@ pub(crate) fn selection(input: &str) -> Result<ChoiceGeometry> {
         arts: Some(arts.context("missing legacy ERIS selection skins")?),
     })
 }
+
+/// Stock legacy two-image standing portraits: body and expression are
+/// declared by the user macro and composited in CrySirror-owned layers.
+#[derive(Default)]
+pub(crate) struct Portraits {
+    actors: BTreeMap<String, u32>,
+    folders: BTreeMap<u32, String>,
+    positions: BTreeMap<u32, [i32; 2]>,
+    face_offsets: BTreeMap<u32, [i32; 2]>,
+    root: String,
+    split_folders: bool,
+    pub(crate) fade: u64,
+}
+
+pub(crate) struct Portrait {
+    pub(crate) actor: u32,
+    pub(crate) body: String,
+    pub(crate) face: String,
+    pub(crate) at: [i32; 2],
+    pub(crate) face_at: [i32; 2],
+}
+
+impl Portraits {
+    pub(crate) fn parse(macros: Option<&str>, design: Option<&str>) -> Result<Self> {
+        use crate::yst_syntax as ys;
+        let mut out = Self::default();
+        for line in blocks(macros.unwrap_or(""))?
+            .lines()
+            .map(line_code)
+            .map(str::trim)
+        {
+            if !line.starts_with("macro[") {
+                continue;
+            }
+            let Some((_, raw, "")) = ys::command(line)? else {
+                continue;
+            };
+            let args = ys::args(raw)?;
+            let Some(actor) = args.get("STR").and_then(|v| {
+                ys::value(v)
+                    .strip_prefix(r"\_ST(")?
+                    .strip_suffix(", $_M,$_M2,$_M3,$_M4)")
+            }) else {
+                continue;
+            };
+            let name = ys::value(args.get("NAME").context("legacy portrait macro name")?);
+            let actor = actor.trim().parse()?;
+            ensure!(
+                (1..=16).contains(&actor) && !name.is_empty(),
+                "legacy portrait actor"
+            );
+            ensure!(
+                out.actors.insert(name.into(), actor).is_none(),
+                "duplicate portrait macro"
+            );
+        }
+        let folder = |raw: &str| -> Result<String> {
+            ensure!(
+                raw.starts_with('"') && raw.ends_with('"'),
+                "expected portrait folder literal"
+            );
+            let raw = string(raw).trim_end_matches('/');
+            relative(raw)?;
+            Ok(raw.to_owned())
+        };
+        for line in blocks(design.unwrap_or(""))?
+            .lines()
+            .map(line_code)
+            .map(str::trim)
+        {
+            if !line.starts_with(r"\ST.") {
+                continue;
+            }
+            let line = line.split(';').next().unwrap().trim();
+            let (op, a) = command(line)?;
+            match (op, a.as_slice()) {
+                ("ST.PATH", [v]) => {
+                    out.root = folder(v)?;
+                    relative(&out.root)?;
+                }
+                ("ST.PATH.CHARAFLAG", ["0"]) => out.split_folders = false,
+                ("ST.PATH.CHARAFLAG", ["1"]) => out.split_folders = true,
+                ("ST.PATH.CHARA", [id, v]) => {
+                    let path = folder(v)?;
+                    relative(&path)?;
+                    out.folders.insert(id.parse()?, path);
+                }
+                ("ST.CHARA.XY" | "ST.CHARA.XY2", [id, x, y]) => {
+                    let coords = [num(x)?, num(y)?];
+                    ensure!(
+                        coords.iter().all(|v| (-4096..=4096).contains(v)),
+                        "portrait bounds"
+                    );
+                    let map = if op.ends_with("XY2") {
+                        &mut out.face_offsets
+                    } else {
+                        &mut out.positions
+                    };
+                    map.insert(id.parse()?, coords);
+                }
+                ("ST.FADE.DEF", [v]) => {
+                    out.fade = v.parse()?;
+                    ensure!(out.fade <= 10_000, "legacy portrait fade");
+                }
+                _ => {}
+            }
+        }
+        Ok(out)
+    }
+
+    pub(crate) fn resolve(&self, name: &str, args: &[&str]) -> Result<Option<Portrait>> {
+        let Some(&actor) = self.actors.get(name) else {
+            return Ok(None);
+        };
+        let [raw] = args else {
+            bail!("unsupported legacy portrait operands");
+        };
+        let (body, face) = string(raw)
+            .split_once('>')
+            .context("legacy body and expression")?;
+        relative(body)?;
+        relative(face)?;
+        ensure!(!self.root.is_empty(), "legacy portrait path not declared");
+        let dir = if self.split_folders {
+            format!(
+                "{}/{}",
+                self.root,
+                self.folders.get(&actor).context("legacy portrait folder")?
+            )
+        } else {
+            self.root.clone()
+        };
+        let at = self.positions.get(&actor).copied().unwrap_or([0, 0]);
+        let offset = self.face_offsets.get(&actor).copied().unwrap_or([0, 0]);
+        Ok(Some(Portrait {
+            actor,
+            body: format!("{dir}/{body}"),
+            face: format!("{dir}/{face}"),
+            at,
+            face_at: [at[0] + offset[0], at[1] + offset[1]],
+        }))
+    }
+}

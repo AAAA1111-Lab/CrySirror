@@ -84,6 +84,27 @@ A synthetic launcher check also confirmed that an invalid legacy title
 marker does not match and that a nested scenario symlink outside the
 game root is rejected.
 
+## Legacy standing portrait checkpoint
+
+The β3 sprite tutorial's original named actor macro resolves through
+`UserDefine/macro.txt` to `_ST`. The adapter reads the original folder,
+per-actor location, and fade declarations from `立ち絵定義.txt`. For the
+documented two-image form, CrySirror uses two owned image layers at the
+scripted location, with the expression above the body. The queued
+portrait is published at dialogue, wait, or background boundaries.
+This does not execute the original Windows macro interpreter.
+
+The focused test selects the stock sprite tutorial from the title,
+then checks that the body is at (200,104), expression 21 is present
+with the first original line, and expression 03 replaces it on the
+next real Enter without replacing the body. It also checks that the
+script's BGM is active. The macOS arm64 release suite passed both legacy
+routes on each of 0.285 and 0.292, and the existing β4.5, β4.7, and β4.8
+routes also passed (seven executions total). The shared transition is not a measurement of
+the vendor framebuffer's compositing or timing. Position keywords,
+body-only variants, the subsequent `LSP` tutorial, and the later
+minigame handoff are outside this checkpoint.
+
 ## Remaining distinctions
 
 - The stock archive downloads do not contain ready-to-run YBN/YPF witnesses.
