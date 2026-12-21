@@ -442,6 +442,14 @@ its authored two-tone caption after seven independently generated image
 stops, with one live bitmap generation and no retired generations at each
 stop. The exact stock release Runtime suite passed 11/11.
 
+The `a79d807b` release desktop reached the untouched 001 two-tone caption
+at frame 1480 using ordinary advance input. With the native Metal frame at
+1200 as the source, all 166,400 unobstructed pixels matched the selected
+threshold mapping at 1480: 129,365 black and 37,035 white. The next
+advance at frame 1490 stops on the original unimplemented `MOSAIC`
+command at `script/sample.yst:511`. These frames do not establish
+Win32 pixel parity.
+
 ### Separate 010 screensaver blocker
 
 The unchanged 010 project still fails detection at authored
